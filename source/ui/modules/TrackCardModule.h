@@ -35,9 +35,17 @@ class TrackCardModule : public ModulePanel,
 public:
     enum class Style : int
     {
-        studioPlate = 0,
-        compactBar  = 1
+        studioPlate      = 0,
+        compactBar       = 1,
+        posterHero       = 2,
+        cdJewel          = 3,
+        cassetteTape     = 4,
+        editorialMinimal = 5
     };
+    static constexpr int   kStyleCount       = 6;
+    static constexpr float kMinFontScalePct  = 70.0f;
+    static constexpr float kMaxFontScalePct  = 180.0f;
+    static constexpr float kDefaultFontScale = 100.0f;
 
     explicit TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost = false);
     ~TrackCardModule() override;
@@ -69,6 +77,9 @@ public:
     // ---- 公开状态读写（供业务层与单测直接验证）----
     Style getStyle() const noexcept { return style_; }
     void  setStyle (Style s);
+
+    float getFontScalePercent() const noexcept { return fontScalePct_; }
+    void  setFontScalePercent (float percent);
 
     juce::String getTrackTitle() const noexcept { return trackTitle_; }
     void setTrackTitle (const juce::String& title);
@@ -180,18 +191,45 @@ private:
                                     float& outProgress01,
                                     bool& outActiveTransport) const;
 
-    void paintStudioPlate (juce::Graphics& g,
-                           juce::Rectangle<int> area,
-                           const HostPlayheadSnapshot& ph,
-                           const y2k::media::SystemMediaSnapshot& mediaSnap,
-                           bool transparentOverlay,
-                           bool greenScreenOverlay);
-    void paintCompactBar  (juce::Graphics& g,
-                           juce::Rectangle<int> area,
-                           const HostPlayheadSnapshot& ph,
-                           const y2k::media::SystemMediaSnapshot& mediaSnap,
-                           bool transparentOverlay,
-                           bool greenScreenOverlay);
+    float fontScaleFactor() const noexcept;
+    juce::Font makeScaledNoteFont (float basePt, int maxHeightPx, int styleFlags) const;
+
+    void paintStudioPlate      (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
+    void paintCompactBar       (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
+    void paintPosterHero       (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
+    void paintCdJewel          (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
+    void paintCassetteTape     (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
+    void paintEditorialMinimal (juce::Graphics& g,
+                                juce::Rectangle<int> area,
+                                const HostPlayheadSnapshot& ph,
+                                const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                bool transparentOverlay,
+                                bool greenScreenOverlay);
 
     void drawCoverBox (juce::Graphics& g,
                        juce::Rectangle<int> box,
@@ -220,6 +258,7 @@ private:
 
     // 持久化配置（可导出脱敏，不含任何路径或 SMTC 私密曲目）
     Style        style_             = Style::studioPlate;
+    float        fontScalePct_      = kDefaultFontScale;
     juce::String trackTitle_        { "UNTITLED PROJECT" };
     juce::String producerCredit_    { "PROD. BY @Y2K" };
     juce::String customBpm_;

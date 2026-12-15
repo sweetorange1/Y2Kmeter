@@ -2825,149 +2825,143 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
 void OfflineVideoExporter::encoderWorkerLoop()
 {
     encoderWorkerThreadId_ = std::this_thread::get_id();
+    bool signaledOpen = false;
 
-    if (! encoder_.open (pendingEncCfg_))
+    auto signalOpenResult = [this, &signaledOpen] (bool succeeded)
     {
-        {
-            std::lock_guard<std::mutex> lk (errorMutex_);
-            lastError_ = encoder_.getLastError();
-        }
+        if (signaledOpen)
+            return;
         {
             std::lock_guard<std::mutex> lk (openMutex_);
-            openSucceeded_ = false;
+            openSucceeded_ = succeeded;
             openReady_     = true;
         }
+        signaledOpen = true;
         openCv_.notify_all();
-        return;
-    }
+    };
 
-    usedHwEncoder_.store (encoder_.usedHardwareEncoder(), std::memory_order_release);
+    try
     {
-        std::lock_guard<std::mutex> lk (openMutex_);
-        openSucceeded_ = true;
-        openReady_     = true;
-    }
-    openCv_.notify_all();
-
-    // #08: Decode ONLY the selected [trimStartSec, trimEndSec] (+1s DSP pre-roll) window directly on worker thread!
-    if (! audioDecodeReady_.load (std::memory_order_acquire))
-    {
-        juce::String decErr;
-        const bool decOk = decodeAudioWindowForExport (workerDecodedAudio_.sourceFile,
-                                                       pendingDecodeStartSec_,
-                                                       pendingDecodeEndSec_,
-                                                       workerDecodedAudio_,
-                                                       &cancelRequested_,
-                                                       decErr);
-        if (! decOk)
+        if (! encoder_.open (pendingEncCfg_))
         {
             {
-                std::lock_guard<std::mutex> qlk (queueMutex_);
-                if (! cancelRequested_.load (std::memory_order_acquire))
-                {
-                    std::lock_guard<std::mutex> lk (errorMutex_);
-                    lastError_ = decErr.isNotEmpty() ? decErr : "Failed to decode selected audio trim window.";
-                    workerFailed_.store (true, std::memory_order_release);
-                }
+                std::lock_guard<std::mutex> lk (errorMutex_);
+                lastError_ = encoder_.getLastError();
             }
-            encoder_.abort();
-            queueCv_.notify_all();
+            signalOpenResult (false);
             return;
         }
 
+        usedHwEncoder_.store (encoder_.usedHardwareEncoder(), std::memory_order_release);
+        signalOpenResult (true);
+
+        // #08: Decode ONLY the selected [trimStartSec, trimEndSec] (+1s DSP pre-roll) window directly on worker thread!
+        if (! audioDecodeReady_.load (std::memory_order_acquire))
         {
-            std::lock_guard<std::mutex> qlk (queueMutex_);
-            audioDecodeReady_.store (true, std::memory_order_release);
+            juce::String decErr;
+            const bool decOk = decodeAudioWindowForExport (workerDecodedAudio_.sourceFile,
+                                                           pendingDecodeStartSec_,
+                                                           pendingDecodeEndSec_,
+                                                           workerDecodedAudio_,
+                                                           &cancelRequested_,
+                                                           decErr);
+            if (! decOk)
+            {
+                {
+                    std::lock_guard<std::mutex> qlk (queueMutex_);
+                    if (! cancelRequested_.load (std::memory_order_acquire))
+                    {
+                        std::lock_guard<std::mutex> lk (errorMutex_);
+                        lastError_ = decErr.isNotEmpty() ? decErr : "Failed to decode selected audio trim window.";
+                        workerFailed_.store (true, std::memory_order_release);
+                    }
+                }
+                encoder_.abort();
+                queueCv_.notify_all();
+                return;
+            }
+
+            {
+                std::lock_guard<std::mutex> qlk (queueMutex_);
+                audioDecodeReady_.store (true, std::memory_order_release);
+            }
+            queueCv_.notify_all();
         }
-        queueCv_.notify_all();
-    }
 
-    std::vector<uint8_t> nv12Buf;
-    juce::Image fullFrame (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
-    double lastPreviewEmitMs = 0.0;
-    bool ok = true;
+        std::vector<uint8_t> nv12Buf;
+        juce::Image fullFrame (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
+        double lastPreviewEmitMs = 0.0;
+        bool ok = true;
 
-    for (;;)
-    {
-        QueuedFrame item;
+        for (;;)
         {
-            std::unique_lock<std::mutex> lk (queueMutex_);
-            queueCv_.wait (lk, [this]()
+            QueuedFrame item;
             {
-                return ! pendingQueue_.empty()
-                    || producerFinished_
-                    || cancelRequested_.load (std::memory_order_acquire);
-            });
+                std::unique_lock<std::mutex> lk (queueMutex_);
+                queueCv_.wait (lk, [this]()
+                {
+                    return ! pendingQueue_.empty()
+                        || producerFinished_
+                        || cancelRequested_.load (std::memory_order_acquire);
+                });
 
-            if (cancelRequested_.load (std::memory_order_acquire))
+                if (cancelRequested_.load (std::memory_order_acquire))
+                {
+                    ok = false;
+                    break;
+                }
+
+                if (pendingQueue_.empty())
+                {
+                    if (producerFinished_)
+                        break;
+                    continue;
+                }
+
+                item = std::move (pendingQueue_.front());
+                pendingQueue_.pop_front();
+            }
+            queueCv_.notify_all();
+
+            compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame);
+
+            if (spec_.onPreviewFrame)
             {
+                const double nowMs = juce::Time::getMillisecondCounterHiRes();
+                const bool isBoundaryFrame = (item.frameIndex == 0 || (item.frameIndex + 1) >= totalFrames_);
+                if (isBoundaryFrame || (nowMs - lastPreviewEmitMs) >= 75.0)
+                {
+                    lastPreviewEmitMs = nowMs;
+                    const int maxEdge = juce::jlimit (120, 960, spec_.previewMaxEdge);
+                    int pw = outW_;
+                    int ph = outH_;
+                    if (pw >= ph && pw > maxEdge)
+                    {
+                        ph = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outH_ / (double) outW_));
+                        pw = maxEdge;
+                    }
+                    else if (ph > pw && ph > maxEdge)
+                    {
+                        pw = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outW_ / (double) outH_));
+                        ph = maxEdge;
+                    }
+                    juce::Image prevImg (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType {});
+                    y2k::sharecard::blitImageSoftwareCrisp (prevImg, prevImg.getBounds(), fullFrame, false, false);
+                    const double curSec = static_cast<double> (item.frameIndex + 1) / static_cast<double> (juce::jmax (1, spec_.fps));
+                    spec_.onPreviewFrame (std::move (prevImg), static_cast<int> (item.frameIndex + 1), totalFrames_, curSec);
+                }
+            }
+
+            if (! convertSoftwareImageToNv12Bt709 (fullFrame, nv12Buf))
+            {
+                std::lock_guard<std::mutex> lk (errorMutex_);
+                lastError_ = "BT.709 RGB -> NV12 conversion failed.";
+                workerFailed_.store (true, std::memory_order_release);
                 ok = false;
                 break;
             }
 
-            if (pendingQueue_.empty())
-            {
-                if (producerFinished_)
-                    break;
-                continue;
-            }
-
-            item = std::move (pendingQueue_.front());
-            pendingQueue_.pop_front();
-        }
-        queueCv_.notify_all();
-
-        compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame);
-
-        if (spec_.onPreviewFrame)
-        {
-            const double nowMs = juce::Time::getMillisecondCounterHiRes();
-            const bool isBoundaryFrame = (item.frameIndex == 0 || (item.frameIndex + 1) >= totalFrames_);
-            if (isBoundaryFrame || (nowMs - lastPreviewEmitMs) >= 75.0)
-            {
-                lastPreviewEmitMs = nowMs;
-                const int maxEdge = juce::jlimit (120, 960, spec_.previewMaxEdge);
-                int pw = outW_;
-                int ph = outH_;
-                if (pw >= ph && pw > maxEdge)
-                {
-                    ph = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outH_ / (double) outW_));
-                    pw = maxEdge;
-                }
-                else if (ph > pw && ph > maxEdge)
-                {
-                    pw = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outW_ / (double) outH_));
-                    ph = maxEdge;
-                }
-                juce::Image prevImg (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType {});
-                y2k::sharecard::blitImageSoftwareCrisp (prevImg, prevImg.getBounds(), fullFrame, false, false);
-                const double curSec = static_cast<double> (item.frameIndex + 1) / static_cast<double> (juce::jmax (1, spec_.fps));
-                spec_.onPreviewFrame (std::move (prevImg), static_cast<int> (item.frameIndex + 1), totalFrames_, curSec);
-            }
-        }
-
-        if (! convertSoftwareImageToNv12Bt709 (fullFrame, nv12Buf))
-        {
-            std::lock_guard<std::mutex> lk (errorMutex_);
-            lastError_ = "BT.709 RGB -> NV12 conversion failed.";
-            workerFailed_.store (true, std::memory_order_release);
-            ok = false;
-            break;
-        }
-
-        if (! encoder_.writeVideoFrameNv12 (nv12Buf.data(), nv12Buf.size(), item.frameIndex))
-        {
-            std::lock_guard<std::mutex> lk (errorMutex_);
-            lastError_ = encoder_.getLastError();
-            workerFailed_.store (true, std::memory_order_release);
-            ok = false;
-            break;
-        }
-
-        const int audioFrames = static_cast<int> (item.pcm16Stereo.size() / 2u);
-        if (audioFrames > 0)
-        {
-            if (! encoder_.writeAudioSamplesInt16 (item.pcm16Stereo.data(), audioFrames, item.audioStartSample))
+            if (! encoder_.writeVideoFrameNv12 (nv12Buf.data(), nv12Buf.size(), item.frameIndex))
             {
                 std::lock_guard<std::mutex> lk (errorMutex_);
                 lastError_ = encoder_.getLastError();
@@ -2975,32 +2969,69 @@ void OfflineVideoExporter::encoderWorkerLoop()
                 ok = false;
                 break;
             }
+
+            const int audioFrames = static_cast<int> (item.pcm16Stereo.size() / 2u);
+            if (audioFrames > 0)
+            {
+                if (! encoder_.writeAudioSamplesInt16 (item.pcm16Stereo.data(), audioFrames, item.audioStartSample))
+                {
+                    std::lock_guard<std::mutex> lk (errorMutex_);
+                    lastError_ = encoder_.getLastError();
+                    workerFailed_.store (true, std::memory_order_release);
+                    ok = false;
+                    break;
+                }
+            }
+
+            encodedFrames_.store ((int) (item.frameIndex + 1), std::memory_order_release);
         }
 
-        encodedFrames_.store ((int) (item.frameIndex + 1), std::memory_order_release);
-    }
-
-    if (ok && ! cancelRequested_.load (std::memory_order_acquire) && ! workerFailed_.load (std::memory_order_acquire))
-    {
-        finalizing_.store (true, std::memory_order_release);
-        const bool finOk = encoder_.finish();
-        finalizing_.store (false, std::memory_order_release);
-        if (finOk)
+        if (ok && ! cancelRequested_.load (std::memory_order_acquire) && ! workerFailed_.load (std::memory_order_acquire))
         {
-            completed_.store (true, std::memory_order_release);
+            finalizing_.store (true, std::memory_order_release);
+            const bool finOk = encoder_.finish();
+            finalizing_.store (false, std::memory_order_release);
+            if (finOk)
+            {
+                completed_.store (true, std::memory_order_release);
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lk (errorMutex_);
+                lastError_ = encoder_.getLastError();
+                workerFailed_.store (true, std::memory_order_release);
+                encoder_.abort();
+            }
         }
         else
         {
-            std::lock_guard<std::mutex> lk (errorMutex_);
-            lastError_ = encoder_.getLastError();
-            workerFailed_.store (true, std::memory_order_release);
+            finalizing_.store (false, std::memory_order_release);
             encoder_.abort();
         }
     }
-    else
+    catch (const std::exception& ex)
     {
+        {
+            std::lock_guard<std::mutex> lk (errorMutex_);
+            lastError_ = juce::String ("Video encoder error: ") + juce::String (ex.what());
+        }
+        workerFailed_.store (true, std::memory_order_release);
         finalizing_.store (false, std::memory_order_release);
         encoder_.abort();
+        signalOpenResult (false);
+        queueCv_.notify_all();
+    }
+    catch (...)
+    {
+        {
+            std::lock_guard<std::mutex> lk (errorMutex_);
+            lastError_ = "Unexpected video encoder error.";
+        }
+        workerFailed_.store (true, std::memory_order_release);
+        finalizing_.store (false, std::memory_order_release);
+        encoder_.abort();
+        signalOpenResult (false);
+        queueCv_.notify_all();
     }
 }
 

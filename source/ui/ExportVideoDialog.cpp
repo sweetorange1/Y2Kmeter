@@ -2094,7 +2094,12 @@ void ExportVideoContent::openAudioFileChooser()
         if (res.existsAsFile())
         {
             PinkXP::RememberedFolder::set ("audio", res);
-            self->loadAudioFile (res);
+            // Defer out of macOS NSOpenPanel completion handler so panel teardown never collides with offscreen preview setup.
+            juce::MessageManager::callAsync ([safe, res]()
+            {
+                if (auto* s = safe.getComponent())
+                    s->loadAudioFile (res);
+            });
         }
     });
 }
@@ -2128,7 +2133,13 @@ void ExportVideoContent::openExportSaveChooser()
         if (! dest.hasFileExtension (".mp4"))
             dest = dest.withFileExtension (".mp4");
         PinkXP::RememberedFolder::set ("video", dest);
-        self->startExportToFile (dest);
+        // Defer out of macOS NSSavePanel completion handler so panel teardown finishes cleanly
+        // before OfflineVideoExporter creates its offscreen workspace and opens AVAssetWriter.
+        juce::MessageManager::callAsync ([safe, dest]()
+        {
+            if (auto* s = safe.getComponent())
+                s->startExportToFile (dest);
+        });
     });
 }
 

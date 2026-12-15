@@ -3335,6 +3335,7 @@ void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surfac
 
   bool ok = false;
   std::vector<uint8_t> pixels;
+  glBindFramebuffer (GL_FRAMEBUFFER, export_fbo_);
   if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
   {
     if (! export_preset_locked_)
@@ -3408,9 +3409,9 @@ void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surfac
           export_post_w_ = renderW;
           export_post_h_ = renderH;
         }
+        glBindFramebuffer (GL_FRAMEBUFFER, export_post_fbo_);
         if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
         {
-          glBindFramebuffer (GL_FRAMEBUFFER, export_post_fbo_);
           glViewport (0, 0, renderW, renderH);
           for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
           if (tint_pass_->apply (export_tex_, visual_state))

@@ -96,7 +96,7 @@ namespace
             "vinylSpin", "presetFileName", "autoSwitch", "autoCycle",
             "paletteMode", "colorMode", "smoothing", "logScale", "dbRange",
             // Real persisted module state keys (Utility / TrackCard / Spectrum / Waveform / VU / Polar / Harmonic / 3D)
-            "tool", "showBpmKey", "showCoverSlot", "showTransportBar", "pixelCoverFilter",
+            "tool", "showBpmKey", "showCoverSlot", "showTransportBar", "pixelCoverFilter", "fontScale",
             "fillStyle", "colorMap", "colorSource", "colourMode", "paletteId", "scatterPaletteId",
             "meterType", "needleDialStyle", "ballistics", "showPeakLed",
             "fftScale", "freqRange", "curve", "slope", "sharp", "barBands",

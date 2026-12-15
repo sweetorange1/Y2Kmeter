@@ -1551,6 +1551,7 @@ bool TrackCardModule::hasNonDefaultContentForStickySeed() const noexcept
         || customKey_.isNotEmpty()
         || cachedCoverPngB64_.isNotEmpty()
         || (style_ != Style::studioPlate)
+        || (std::abs (fontScalePct_ - kDefaultFontScale) > 0.5f)
         || (! showBpmKey_)
         || (! showTransportBar_)
         || (! showCoverSlot_)
@@ -1567,7 +1568,8 @@ void TrackCardModule::tryRestoreStickyBackup()
     const bool prevSuppress = suppressStickySave_;
     suppressStickySave_ = true;
 
-    style_            = static_cast<Style> (juce::jlimit (0, 1, data.style));
+    style_            = static_cast<Style> (juce::jlimit (0, kStyleCount - 1, data.style));
+    fontScalePct_     = juce::jlimit (kMinFontScalePct, kMaxFontScalePct, data.fontScale);
     trackTitle_       = data.trackTitle.substring (0, 80);
     producerCredit_   = data.producerCredit.substring (0, 60);
     customBpm_        = data.customBpm.trim().substring (0, 16);
@@ -1619,6 +1621,7 @@ void TrackCardModule::saveStickyBackupIfPrimary() const
     data.customBpm        = customBpm_;
     data.customKey        = customKey_;
     data.style            = (int) style_;
+    data.fontScale        = fontScalePct_;
     data.showBpmKey       = showBpmKey_;
     data.showTransportBar = showTransportBar_;
     data.showCoverSlot    = showCoverSlot_;
@@ -1798,8 +1801,18 @@ void TrackCardModule::rebuildCachedCoversIfNeeded (const y2k::media::SystemMedia
 // ==========================================================
 void TrackCardModule::setStyle (Style s)
 {
-    if (style_ == s) return;
-    style_ = s;
+    const auto clamped = static_cast<Style> (juce::jlimit (0, kStyleCount - 1, (int) s));
+    if (style_ == clamped) return;
+    style_ = clamped;
+    saveStickyBackupIfPrimary();
+    repaint();
+}
+
+void TrackCardModule::setFontScalePercent (float percent)
+{
+    const float clamped = juce::jlimit (kMinFontScalePct, kMaxFontScalePct, percent);
+    if (std::abs (fontScalePct_ - clamped) < 0.05f) return;
+    fontScalePct_ = clamped;
     saveStickyBackupIfPrimary();
     repaint();
 }
@@ -2073,6 +2086,7 @@ juce::ValueTree TrackCardModule::saveModuleSpecificState() const
 {
     juce::ValueTree t ("state");
     t.setProperty ("style",             (int) style_,       nullptr);
+    t.setProperty ("fontScale",         (double) fontScalePct_, nullptr);
     t.setProperty ("trackTitle",        trackTitle_,        nullptr);
     t.setProperty ("producerCredit",    producerCredit_,    nullptr);
     t.setProperty ("customBpm",         customBpm_,         nullptr);
@@ -2096,8 +2110,10 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     const bool prevSuppress = suppressStickySave_;
     suppressStickySave_ = true;
 
-    const int rawStyle = juce::jlimit (0, 1, (int) state.getProperty ("style", (int) Style::studioPlate));
+    const int rawStyle = juce::jlimit (0, kStyleCount - 1, (int) state.getProperty ("style", (int) Style::studioPlate));
     style_             = static_cast<Style> (rawStyle);
+    fontScalePct_      = juce::jlimit (kMinFontScalePct, kMaxFontScalePct,
+                                       (float) (double) state.getProperty ("fontScale", (double) kDefaultFontScale));
     trackTitle_        = state.getProperty ("trackTitle",       "UNTITLED PROJECT").toString().substring (0, 80);
     producerCredit_    = state.getProperty ("producerCredit",   "PROD. BY @Y2K").toString().substring (0, 60);
     customBpm_         = state.getProperty ("customBpm",        "").toString().trim().substring (0, 16);
@@ -2160,8 +2176,12 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
     }
 
     out.push_back (ParamDef::choice ("style", "Layout style",
-                                     { "Studio Plate", "Compact Bar" },
-                                     "Choose between full Studio Plate (with cover slot & hardware strip) or slim Compact Bar.")
+                                     { "Studio Plate", "Compact Bar", "Poster Hero", "CD Jewel", "Cassette Tape", "Editorial Minimal" },
+                                     "Choose between 6 visual card layouts: Studio Plate, Compact Bar, Poster Hero, CD Jewel, Cassette Tape, or Editorial Minimal.")
+                       .in ("Display"));
+    out.push_back (ParamDef::slider ("fontScale", "Font size",
+                                     (double) kMinFontScalePct, (double) kMaxFontScalePct, 5.0, "%",
+                                     "Scale the track title, producer credit, and metadata text size (70% - 180%).")
                        .in ("Display"));
     out.push_back (ParamDef::toggle ("showBpmKey", "Show BPM / Key / Peak",
                                      "Display BPM, musical key and peak level LEDs.")
@@ -2198,6 +2218,7 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
 double TrackCardModule::getParamValue (const juce::String& id) const
 {
     if (id == "style")             return (double) (int) style_;
+    if (id == "fontScale")         return (double) fontScalePct_;
     if (id == "showBpmKey")        return showBpmKey_        ? 1.0 : 0.0;
     if (id == "showTransportBar")  return (isPluginHost_ && showTransportBar_) ? 1.0 : 0.0;
     if (id == "showCoverSlot")     return showCoverSlot_     ? 1.0 : 0.0;
@@ -2212,7 +2233,9 @@ double TrackCardModule::getParamValue (const juce::String& id) const
 void TrackCardModule::setParamValue (const juce::String& id, double v)
 {
     if (id == "style")
-        setStyle (static_cast<Style> (juce::jlimit (0, 1, juce::roundToInt (v))));
+        setStyle (static_cast<Style> (juce::jlimit (0, kStyleCount - 1, juce::roundToInt (v))));
+    else if (id == "fontScale")
+        setFontScalePercent ((float) v);
     else if (id == "showBpmKey")
         setShowBpmKeyEnabled (v >= 0.5);
     else if (id == "showTransportBar")
@@ -2362,7 +2385,11 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
     inlineEditor_->setMultiLine (false);
     inlineEditor_->setReturnKeyStartsNewLine (false);
     inlineEditor_->setInputRestrictions (isTagField ? 16 : (field == InlineEditField::title ? 80 : 60));
-    inlineEditor_->setFont (PinkXP::getNoteFont (isTagField ? 9.5f : (field == InlineEditField::title ? 13.0f : 10.5f),
+    const float edScale = fontScaleFactor();
+    const float edPt = isTagField
+                           ? juce::jlimit (8.5f, 14.0f, 9.5f * (0.78f + 0.22f * edScale))
+                           : juce::jlimit (9.5f, 24.0f, (field == InlineEditField::title ? 14.0f : 11.0f) * edScale);
+    inlineEditor_->setFont (PinkXP::getNoteFont (edPt,
                                                  (field == InlineEditField::title || isTagField) ? juce::Font::bold : juce::Font::plain));
     inlineEditor_->setColour (juce::TextEditor::backgroundColourId,     PinkXP::content);
     inlineEditor_->setColour (juce::TextEditor::textColourId,           PinkXP::ink);
@@ -2630,6 +2657,28 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
     }
 }
 
+float TrackCardModule::fontScaleFactor() const noexcept
+{
+    return juce::jlimit (kMinFontScalePct, kMaxFontScalePct, fontScalePct_) * 0.01f;
+}
+
+juce::Font TrackCardModule::makeScaledNoteFont (float basePt, int maxHeightPx, int styleFlags) const
+{
+    float targetPt = juce::jlimit (7.5f, 44.0f, basePt * fontScaleFactor());
+    auto font = PinkXP::getNoteFont (targetPt, styleFlags);
+    if (maxHeightPx > 0)
+    {
+        const float maxH = juce::jmax (9.0f, (float) maxHeightPx * 1.04f);
+        const float curH = font.getHeight();
+        if (curH > maxH && curH > 1.0f)
+        {
+            targetPt = juce::jmax (7.5f, targetPt * (maxH / curH));
+            font = PinkXP::getNoteFont (targetPt, styleFlags);
+        }
+    }
+    return font;
+}
+
 void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     if (contentBounds.isEmpty())
@@ -2671,10 +2720,32 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     if (inner.getWidth() < 80 || inner.getHeight() < 34)
         return;
 
-    if (style_ == Style::compactBar || inner.getHeight() < PinkXP::ui (72))
+    if (style_ == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
+    {
         paintCompactBar (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-    else
-        paintStudioPlate (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+        return;
+    }
+
+    switch (style_)
+    {
+        case Style::posterHero:
+            paintPosterHero (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+            break;
+        case Style::cdJewel:
+            paintCdJewel (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+            break;
+        case Style::cassetteTape:
+            paintCassetteTape (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+            break;
+        case Style::editorialMinimal:
+            paintEditorialMinimal (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+            break;
+        case Style::studioPlate:
+        case Style::compactBar:
+        default:
+            paintStudioPlate (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+            break;
+    }
 }
 
 void TrackCardModule::drawCoverBox (juce::Graphics& g,
@@ -2802,8 +2873,8 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
         return;
 
     auto work = row;
-    // 720p 手机端视频压缩抗糊字号：Studio Plate 10.0f bold (19px 铭牌)、Compact Bar 9.5f bold (17px 铭牌)
-    float badgePt   = compact ? 9.5f : 10.0f;
+    const float gentleScale = juce::jlimit (0.90f, 1.12f, 0.85f + 0.15f * fontScaleFactor());
+    float badgePt   = (compact ? 9.5f : 10.0f) * gentleScale;
     int   pillPad   = PinkXP::ui (10);
     int   pillGap   = PinkXP::ui (5);
     auto  badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
@@ -2858,6 +2929,9 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
     }
 }
 
+// ==========================================================
+// Style 0: Studio Plate（升级版硬件工作室铭牌）
+// ==========================================================
 void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                         juce::Rectangle<int> area,
                                         const HostPlayheadSnapshot& ph,
@@ -2866,11 +2940,12 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                         bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
     auto work = area;
 
-    // 当卡片被拉高时保持紧凑居中，维持工作室铭牌比例
-    const int naturalH = PinkXP::ui (158);
-    if (work.getHeight() > naturalH + PinkXP::ui (18))
+    // 随字号缩放放宽高度上限，保证大字号下充分舒展
+    const int naturalH = PinkXP::ui (juce::roundToInt (168.0f * juce::jmax (1.0f, scale * 0.92f)));
+    if (work.getHeight() > naturalH + PinkXP::ui (24))
         work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
 
     if (overlayMode)
@@ -2878,6 +2953,21 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         drawCardOverlayPlaque (g, work, greenScreenOverlay);
         work = work.reduced (PinkXP::ui (8), PinkXP::ui (7));
     }
+    else
+    {
+        // 硬边工作室铭牌外框 + 左侧 3px 主题强调脊线 + 角落微像素铆钉
+        g.setColour (PinkXP::ink.withAlpha (0.18f));
+        g.drawRect (work, 1);
+        g.setColour (PinkXP::sel);
+        g.fillRect (work.getX(), work.getY(), PinkXP::ui (3), work.getHeight());
+        g.setColour (PinkXP::sel.withAlpha (0.75f));
+        g.fillRect (work.getRight() - 4, work.getY() + 2, 2, 2);
+        g.fillRect (work.getRight() - 4, work.getBottom() - 4, 2, 2);
+        work = work.withTrimmedLeft (PinkXP::ui (8)).reduced (PinkXP::ui (6), PinkXP::ui (6));
+    }
+
+    if (work.getWidth() < 70 || work.getHeight() < 40)
+        return;
 
     juce::String titleText, prodText, bpmText, keyText, transportText;
     float progress01 = 0.0f;
@@ -2887,35 +2977,36 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 左侧 1:1 封面 / Logo 槽
+    // 左侧 1:1 封面 / Logo 槽（硬像素偏移阴影）
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (200))
     {
-        const int maxSide = juce::jmin (PinkXP::ui (124), juce::jmin (work.getHeight(), work.getWidth() / 3));
-        const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight());
+        const int maxSide = juce::jmin (PinkXP::ui (150), juce::jmin (work.getHeight() - 2, work.getWidth() * 34 / 100));
+        const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight() - 2);
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
+        g.setColour (overlayMode ? juce::Colour (0xcc000000) : PinkXP::dark.withAlpha (0.35f));
+        g.fillRect (artRc.translated (2, 2));
         drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
-        work.removeFromLeft (PinkXP::ui (10));
+        work.removeFromLeft (PinkXP::ui (11));
     }
 
-    const auto tagFont   = PinkXP::getNoteFont (9.0f,  juce::Font::bold);
-    const auto titleFont = PinkXP::getNoteFont (14.5f, juce::Font::bold);
-    const auto prodFont  = PinkXP::getNoteFont (10.5f, juce::Font::plain);
+    const float tagScale = juce::jlimit (0.85f, 1.25f, 0.78f + 0.22f * scale);
+    const auto  tagFont  = PinkXP::getNoteFont (9.0f * tagScale, juce::Font::bold);
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22), juce::roundToInt (tagFont.getHeight() + 4.0f));
 
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
 
-    // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED
+    // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED + 1px 硬分隔线
     if ((showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (68))
     {
-        auto topRow = work.removeFromTop (PinkXP::ui (18));
-        work.removeFromTop (PinkXP::ui (4));
+        auto topRow = work.removeFromTop (pillH + PinkXP::ui (2));
+        work.removeFromTop (PinkXP::ui (3));
 
         const auto pillBg  = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
         const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
         const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
 
-        // 最右侧放紧凑峰值电平 LED 灯（仅空间充足且开启 BPM/Key/Peak）
-        if (showBpmKey_ && topRow.getWidth() >= PinkXP::ui (150))
+        if (showBpmKey_ && topRow.getWidth() >= PinkXP::ui (140))
         {
             const auto ledRc = topRow.removeFromRight (PinkXP::ui (54));
             topRow.removeFromRight (PinkXP::ui (5));
@@ -2928,10 +3019,10 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             if (txt.isEmpty()) return;
             const int w = measureTagPillWidth (txt, tagFont);
             if (topRow.getWidth() < w) return;
-            const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, PinkXP::ui (16));
+            const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
             if (outHitRc != nullptr)
                 *outHitRc = rc;
-            const auto fgCol = accent ? PinkXP::selInk : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
             const auto bdCol = accent ? PinkXP::dark   : (dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
             drawTagPill (g, rc, txt, tagFont,
                          accent ? PinkXP::sel : pillBg,
@@ -2950,16 +3041,36 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             if (keyText.isNotEmpty() || showKeyPlaceholder)
                 addTag (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPlaceholder, &keyHitRc_);
         }
+
+        // 精细硬件分隔线（左端 18px 亮色强调 + 右侧 1px 淡线）
+        const int sepY = work.getY();
+        g.setColour (overlayMode ? PinkXP::sel.withAlpha (0.50f) : PinkXP::ink.withAlpha (0.14f));
+        g.fillRect (work.getX(), sepY, work.getWidth(), 1);
+        g.setColour (PinkXP::sel);
+        g.fillRect (work.getX(), sepY, juce::jmin (PinkXP::ui (22), work.getWidth()), 1);
+        work.removeFromTop (PinkXP::ui (4));
     }
 
-    // 底部行：进度条 + WS #ID + Y2K METER // FREE 硬件丝印（22px 保证 10pt bold 抗 720p 压缩清晰）
-    const auto footerRc = work.removeFromBottom (PinkXP::ui (22));
-    work.removeFromBottom (PinkXP::ui (4));
+    // 底部行：进度条（仅 VST3）+ Y2K METER // FREE 硬件丝印
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (21));
+    work.removeFromBottom (PinkXP::ui (3));
 
-    // 中部：歌曲名 / 工程名 + 制作人署名（单遍渲染，零 Emoji 糊团）
-    const int titleH = juce::jmax (PinkXP::ui (18), work.getHeight() * 58 / 100);
-    titleHitRc_    = work.removeFromTop (titleH);
-    producerHitRc_ = work;
+    // 中部：歌曲名 / 工程名 + 制作人署名（紧凑锁组居中，杜绝过大行距，并按 fontScalePct_ 自由缩放）
+    const int availTextH = work.getHeight();
+    const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
+    const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
+    const auto titleFont = makeScaledNoteFont (16.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledNoteFont (11.0f, maxProdH,  juce::Font::plain);
+
+    const int gapTp  = PinkXP::ui (3);
+    const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
+    const int realPH = juce::jmin (maxProdH,  juce::jmax (PinkXP::ui (13), (int) std::ceil (prodFont.getHeight()  * 1.08f)));
+    const int pairH  = juce::jmin (availTextH, realTH + gapTp + realPH);
+    auto pairRc      = work.withSizeKeepingCentre (work.getWidth(), pairH);
+    titleHitRc_      = pairRc.removeFromTop (juce::jmin (realTH, pairRc.getHeight()));
+    if (pairRc.getHeight() > gapTp)
+        pairRc.removeFromTop (gapTp);
+    producerHitRc_   = pairRc;
 
     const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
     const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
@@ -2973,15 +3084,25 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
+        auto pRc = producerHitRc_;
+        if (prodText.isNotEmpty() && pRc.getWidth() >= PinkXP::ui (40))
+        {
+            g.setColour (PinkXP::sel);
+            g.fillRect (pRc.getX(), pRc.getCentreY() - 2, 4, 4);
+            pRc.removeFromLeft (PinkXP::ui (8));
+        }
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
         g.setFont (prodFont);
         g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
-        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+        g.drawText (showProd, pRc, juce::Justification::centredLeft, true);
     }
 
     drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
 }
 
+// ==========================================================
+// Style 1: Compact Bar（极简横条 / 下三分之一条）
+// ==========================================================
 void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                        juce::Rectangle<int> area,
                                        const HostPlayheadSnapshot& ph,
@@ -2990,12 +3111,19 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                        bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
     auto work = area;
 
     if (overlayMode)
     {
         drawCardOverlayPlaque (g, work, greenScreenOverlay);
         work = work.reduced (PinkXP::ui (6), PinkXP::ui (4));
+    }
+    else
+    {
+        g.setColour (PinkXP::sel);
+        g.fillRect (work.getX(), work.getY(), PinkXP::ui (3), work.getHeight());
+        work = work.withTrimmedLeft (PinkXP::ui (7));
     }
 
     juce::String titleText, prodText, bpmText, keyText, transportText;
@@ -3006,31 +3134,31 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 底部 19px 紧凑丝印 + 进度条（9.5pt bold 抗 720p 视频压缩清晰）
     const auto footerRc = work.removeFromBottom (PinkXP::ui (19));
     work.removeFromBottom (PinkXP::ui (2));
 
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (180))
     {
-        const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (36), work.getHeight());
+        const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (44), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_      = artRc;
         drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
-        work.removeFromLeft (PinkXP::ui (6));
+        work.removeFromLeft (PinkXP::ui (7));
     }
 
-    const auto tagFont   = PinkXP::getNoteFont (8.5f, juce::Font::bold);
-    const auto titleFont = PinkXP::getNoteFont (12.0f, juce::Font::bold);
+    const float tagScale = juce::jlimit (0.85f, 1.20f, 0.80f + 0.20f * scale);
+    const auto  tagFont  = PinkXP::getNoteFont (8.5f * tagScale, juce::Font::bold);
+    const int   pillH    = juce::jlimit (PinkXP::ui (14), juce::jmax (PinkXP::ui (15), work.getHeight() - 2),
+                                         juce::roundToInt (tagFont.getHeight() + 4.0f));
     const auto pillBg    = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
     const auto pillBdr   = overlayMode ? PinkXP::pink400           : PinkXP::dark;
     const auto pillFg    = overlayMode ? juce::Colours::white      : PinkXP::ink;
 
-    // 窄卡优先级：BAR（最高）-> BPM -> KEY，选定后保持与 Studio Plate 一致的 BAR | BPM | KEY 顺序
     enum class CompactTagKind { transport = 0, bpm = 1, key = 2 };
     struct PendingTag { juce::String text; int width = 0; bool accent = false; bool dimmed = false; CompactTagKind kind = CompactTagKind::transport; };
     std::vector<PendingTag> selectedTags;
     selectedTags.reserve (3);
-    const int minTitleReserve = PinkXP::ui (72);
+    const int minTitleReserve = PinkXP::ui (80);
     const int tagGap          = PinkXP::ui (4);
     int budget = work.getWidth() - minTitleReserve;
     auto trySelectTag = [&] (const juce::String& txt, bool accent, bool dimmed, CompactTagKind kind)
@@ -3066,14 +3194,14 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         for (size_t i = 0; i < selectedTags.size(); ++i)
         {
             const auto& t = selectedTags[i];
-            const auto rc = tagsZone.removeFromLeft (t.width).withSizeKeepingCentre (t.width, PinkXP::ui (15));
+            const auto rc = tagsZone.removeFromLeft (t.width).withSizeKeepingCentre (t.width, pillH);
             if (t.kind == CompactTagKind::transport)
                 transportTagRc_ = rc;
             else if (t.kind == CompactTagKind::bpm)
                 bpmHitRc_ = rc;
             else if (t.kind == CompactTagKind::key)
                 keyHitRc_ = rc;
-            const auto fgCol = t.accent ? PinkXP::selInk : (t.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto fgCol = t.accent ? PinkXP::readableInkOn (PinkXP::sel) : (t.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
             const auto bdCol = t.accent ? PinkXP::dark   : (t.dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
             drawTagPill (g, rc, t.text, tagFont,
                          t.accent ? PinkXP::sel : pillBg,
@@ -3083,16 +3211,796 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         }
     }
 
-    titleHitRc_ = work;
-    const juce::String line = prodText.isNotEmpty()
-                                  ? (titleText + juce::String::fromUTF8 (" — ") + prodText)
-                                  : titleText;
-    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    const auto titleCol = overlayMode ? juce::Colours::white      : PinkXP::ink;
+    const auto prodCol  = overlayMode ? juce::Colour (0xffe0d0e0) : PinkXP::ink.withAlpha (0.72f);
+
+    if (work.getHeight() >= PinkXP::ui (36))
     {
-        g.setFont (titleFont);
-        g.setColour (overlayMode ? juce::Colours::white : PinkXP::ink);
-        g.drawText (line, titleHitRc_, juce::Justification::centredLeft, true);
+        const int th = juce::jmax (PinkXP::ui (16), work.getHeight() * 58 / 100);
+        titleHitRc_    = work.removeFromTop (th);
+        producerHitRc_ = work;
+        const auto titleFont = makeScaledNoteFont (13.0f, titleHitRc_.getHeight(), juce::Font::bold);
+        const auto prodFont  = makeScaledNoteFont (9.8f,  juce::jmax (11, producerHitRc_.getHeight()), juce::Font::plain);
+
+        if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+        {
+            g.setFont (titleFont);
+            g.setColour (titleCol);
+            g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
+        }
+        if (! producerHitRc_.isEmpty() && prodText.isNotEmpty()
+            && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+        {
+            g.setFont (prodFont);
+            g.setColour (prodCol);
+            g.drawText (prodText, producerHitRc_, juce::Justification::centredLeft, true);
+        }
+    }
+    else
+    {
+        titleHitRc_ = work;
+        const auto titleFont = makeScaledNoteFont (12.5f, titleHitRc_.getHeight(), juce::Font::bold);
+        const juce::String line = prodText.isNotEmpty()
+                                      ? (titleText + juce::String ("  //  ") + prodText)
+                                      : titleText;
+        if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+        {
+            g.setFont (titleFont);
+            g.setColour (titleCol);
+            g.drawText (line, titleHitRc_, juce::Justification::centredLeft, true);
+        }
     }
 
     drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, true);
+}
+
+// ==========================================================
+// Style 2: Poster Hero（竖屏海报 / 居中专辑展示卡）
+// ==========================================================
+void TrackCardModule::paintPosterHero (juce::Graphics& g,
+                                       juce::Rectangle<int> area,
+                                       const HostPlayheadSnapshot& ph,
+                                       const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                       bool transparentOverlay,
+                                       bool greenScreenOverlay)
+{
+    const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
+    auto work = area;
+
+    if (overlayMode)
+    {
+        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        work = work.reduced (PinkXP::ui (8), PinkXP::ui (7));
+    }
+    else
+    {
+        // 海报极细内框 + 四角十字对位准星（硬边零圆角）
+        g.setColour (PinkXP::ink.withAlpha (0.20f));
+        g.drawRect (work, 1);
+        const auto tickCol = PinkXP::sel.withAlpha (0.85f);
+        auto drawTick = [&] (int x, int y)
+        {
+            g.setColour (tickCol);
+            g.fillRect (x - 3, y, 7, 1);
+            g.fillRect (x, y - 3, 1, 7);
+        };
+        drawTick (work.getX() + 6,     work.getY() + 6);
+        drawTick (work.getRight() - 7, work.getY() + 6);
+        drawTick (work.getX() + 6,     work.getBottom() - 7);
+        drawTick (work.getRight() - 7, work.getBottom() - 7);
+        work = work.reduced (PinkXP::ui (10), PinkXP::ui (8));
+    }
+
+    if (work.getWidth() < 70 || work.getHeight() < 56)
+        return;
+
+    juce::String titleText, prodText, bpmText, keyText, transportText;
+    float progress01 = 0.0f;
+    bool  activeTransport = false;
+    resolveLiveDisplayStrings (ph, mediaSnap, titleText, prodText, bpmText, keyText, transportText, progress01, activeTransport);
+
+    const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
+    const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
+
+    const bool showTransportUi = isPluginHost_ && showTransportBar_;
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (20));
+    work.removeFromBottom (PinkXP::ui (4));
+
+    const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
+    const auto  tagFont  = PinkXP::getNoteFont (8.8f * tagScale, juce::Font::bold);
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21), juce::roundToInt (tagFont.getHeight() + 4.0f));
+
+    // 计算文本区与标签区所需最小高度，避免小高卡下封面挤压歌名
+    const bool wantTagRow = (showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (72);
+    const int  tagRowH    = wantTagRow ? (pillH + PinkXP::ui (4)) : 0;
+    const int  minTextH   = juce::jlimit (PinkXP::ui (36), PinkXP::ui (96),
+                                          PinkXP::ui (juce::roundToInt (46.0f * juce::jlimit (0.85f, 1.55f, scale))));
+
+    // 居中大封面（带硬像素阴影）
+    if (showCoverSlot_)
+    {
+        const int availForArt = work.getHeight() - minTextH - tagRowH - PinkXP::ui (8);
+        if (availForArt >= PinkXP::ui (44))
+        {
+            const int side = juce::jlimit (PinkXP::ui (44),
+                                           juce::jmin (PinkXP::ui (210), juce::jmin (availForArt, work.getWidth() - PinkXP::ui (24))),
+                                           juce::jmin (availForArt, work.getWidth() * 68 / 100));
+            const auto artRow = work.removeFromTop (side);
+            const auto artRc  = artRow.withSizeKeepingCentre (side, side);
+            coverHitRc_       = artRc;
+            g.setColour (overlayMode ? juce::Colour (0xd0000000) : PinkXP::dark.withAlpha (0.48f));
+            g.fillRect (artRc.translated (3, 3));
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+            work.removeFromTop (PinkXP::ui (8));
+        }
+    }
+
+    // 底部居中遥测胶囊行（先预留，确保不和正文重叠）
+    juce::Rectangle<int> tagRowRc;
+    if (wantTagRow && work.getHeight() >= tagRowH + PinkXP::ui (28))
+    {
+        tagRowRc = work.removeFromBottom (pillH);
+        work.removeFromBottom (PinkXP::ui (4));
+    }
+
+    // 居中标题 + 主题短杠 + 居中制作人（紧凑锁组居中）
+    const int sepH       = PinkXP::ui (7);
+    const int availTextH = juce::jmax (PinkXP::ui (24), work.getHeight() - sepH);
+    const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
+    const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
+    const auto titleFont = makeScaledNoteFont (18.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledNoteFont (11.0f, maxProdH,  juce::Font::plain);
+
+    const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
+    const int realPH = juce::jmin (maxProdH,  juce::jmax (PinkXP::ui (13), (int) std::ceil (prodFont.getHeight()  * 1.08f)));
+    const int pairH  = juce::jmin (work.getHeight(), realTH + sepH + realPH);
+    auto pairRc      = work.withSizeKeepingCentre (work.getWidth(), pairH);
+    titleHitRc_      = pairRc.removeFromTop (juce::jmin (realTH, pairRc.getHeight()));
+
+    const auto sepRc = pairRc.removeFromTop (juce::jmin (sepH, pairRc.getHeight()));
+    const int barW = juce::jmin (PinkXP::ui (36), juce::jmax (PinkXP::ui (16), work.getWidth() / 6));
+    g.setColour (PinkXP::sel);
+    g.fillRect (sepRc.getCentreX() - barW / 2, sepRc.getCentreY() - 1, barW, 2);
+
+    producerHitRc_ = pairRc;
+
+    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
+    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
+
+    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    {
+        g.setFont (titleFont);
+        g.setColour (titleCol);
+        g.drawText (titleText, titleHitRc_, juce::Justification::centred, true);
+    }
+
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    {
+        const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
+        g.setFont (prodFont);
+        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
+        g.drawText (showProd, producerHitRc_, juce::Justification::centred, true);
+    }
+
+    // 居中绘制遥测胶囊 + Peak LED
+    if (! tagRowRc.isEmpty())
+    {
+        struct TagItem { juce::String txt; int w = 0; bool accent = false; bool dimmed = false; juce::Rectangle<int>* hit = nullptr; };
+        std::vector<TagItem> items;
+        if (showTransportUi && transportText.isNotEmpty())
+            items.push_back ({ transportText, measureTagPillWidth (transportText, tagFont), ph.valid && ph.isPlaying, false, &transportTagRc_ });
+        if (showBpmKey_)
+        {
+            const bool showBpmPh = bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+            const bool showKeyPh = keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+            if (bpmText.isNotEmpty() || showBpmPh)
+            {
+                const juce::String t = bpmText.isNotEmpty() ? bpmText : juce::String ("-- BPM");
+                items.push_back ({ t, measureTagPillWidth (t, tagFont), false, showBpmPh, &bpmHitRc_ });
+            }
+            if (keyText.isNotEmpty() || showKeyPh)
+            {
+                const juce::String t = keyText.isNotEmpty() ? keyText : juce::String ("KEY +");
+                items.push_back ({ t, measureTagPillWidth (t, tagFont), false, showKeyPh, &keyHitRc_ });
+            }
+        }
+
+        const int gap = PinkXP::ui (5);
+        int totalW = 0;
+        for (size_t i = 0; i < items.size(); ++i)
+            totalW += items[i].w + (i > 0 ? gap : 0);
+
+        const int ledW = PinkXP::ui (48);
+        const bool drawLed = showBpmKey_ && (totalW + (items.empty() ? 0 : gap) + ledW <= tagRowRc.getWidth());
+        if (drawLed)
+            totalW += (items.empty() ? 0 : gap) + ledW;
+
+        int x = tagRowRc.getCentreX() - juce::jmin (totalW, tagRowRc.getWidth()) / 2;
+        const auto pillBg  = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
+        const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
+        const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
+
+        for (const auto& it : items)
+        {
+            if (x + it.w > tagRowRc.getRight()) break;
+            const juce::Rectangle<int> rc (x, tagRowRc.getCentreY() - pillH / 2, it.w, pillH);
+            if (it.hit != nullptr) *it.hit = rc;
+            const auto fgCol = it.accent ? PinkXP::readableInkOn (PinkXP::sel) : (it.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto bdCol = it.accent ? PinkXP::dark   : (it.dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
+            drawTagPill (g, rc, it.txt, tagFont, it.accent ? PinkXP::sel : pillBg, bdCol, fgCol);
+            x += it.w + gap;
+        }
+        if (drawLed && x + ledW <= tagRowRc.getRight())
+        {
+            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+            drawPeakLedMeter (g, { x, tagRowRc.getY(), ledW, tagRowRc.getHeight() }, peakDb, overlayMode);
+        }
+    }
+
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+}
+
+// ==========================================================
+// Style 3: CD Jewel（千禧实体 CD 透明棱纹盒 + 日式 OBI 规格卡）
+// ==========================================================
+void TrackCardModule::paintCdJewel (juce::Graphics& g,
+                                    juce::Rectangle<int> area,
+                                    const HostPlayheadSnapshot& ph,
+                                    const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                    bool transparentOverlay,
+                                    bool greenScreenOverlay)
+{
+    const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
+    auto work = area;
+
+    const int naturalH = PinkXP::ui (juce::roundToInt (176.0f * juce::jmax (1.0f, scale * 0.92f)));
+    if (work.getHeight() > naturalH + PinkXP::ui (24))
+        work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
+
+    const bool isDarkSurface = overlayMode || (PinkXP::content.getPerceivedBrightness() < 0.45f);
+    const auto crispFrameCol = isDarkSurface ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark;
+
+    if (overlayMode)
+    {
+        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        work = work.reduced (PinkXP::ui (7), PinkXP::ui (7));
+    }
+    else
+    {
+        g.setColour (crispFrameCol);
+        g.drawRect (work, 2);
+        work = work.reduced (PinkXP::ui (6), PinkXP::ui (6));
+    }
+
+    if (work.getWidth() < 80 || work.getHeight() < 46)
+        return;
+
+    juce::String titleText, prodText, bpmText, keyText, transportText;
+    float progress01 = 0.0f;
+    bool  activeTransport = false;
+    resolveLiveDisplayStrings (ph, mediaSnap, titleText, prodText, bpmText, keyText, transportText, progress01, activeTransport);
+
+    const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
+    const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
+
+    // 左侧：千禧 CD 棱纹透明脊 + 1:1 封面盒
+    if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (210))
+    {
+        const int spineW  = PinkXP::ui (10);
+        const int maxSide = juce::jmin (PinkXP::ui (156), juce::jmin (work.getHeight(), work.getWidth() * 34 / 100));
+        const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight());
+        auto caseZone     = work.removeFromLeft (spineW + side).withSizeKeepingCentre (spineW + side, side);
+
+        // 左侧垂直棱纹塑料托盘脊
+        const auto spineRc = caseZone.removeFromLeft (spineW);
+        g.setColour (overlayMode ? juce::Colour (0xff1c1020) : PinkXP::face);
+        g.fillRect (spineRc);
+        g.setColour (PinkXP::dark);
+        g.drawRect (spineRc, 1);
+        g.setColour (PinkXP::sel.withAlpha (0.85f));
+        g.fillRect (spineRc.getX() + 1, spineRc.getY() + 1, 2, spineRc.getHeight() - 2);
+        // 横向防滑塑料细纹（每 3px 一道硬边刻痕）
+        g.setColour (overlayMode ? juce::Colours::white.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.45f));
+        for (int y = spineRc.getY() + 3; y < spineRc.getBottom() - 2; y += 3)
+            g.fillRect (spineRc.getX() + 4, y, juce::jmax (1, spineRc.getWidth() - 6), 1);
+
+        coverHitRc_ = caseZone;
+        drawCoverBox (g, caseZone, displayCover, activeTransport, overlayMode, fileDragOver_);
+        work.removeFromLeft (PinkXP::ui (10));
+    }
+
+    // 右侧：日式 OBI 规格卡顶部黑底条（TRACK // 01 + Peak LED）
+    const int hdrH = PinkXP::ui (18);
+    if (work.getHeight() >= PinkXP::ui (72))
+    {
+        auto hdr = work.removeFromTop (hdrH);
+        const auto hdrBg = overlayMode ? juce::Colour (0xff1a0a18) : PinkXP::dark;
+        g.setColour (hdrBg);
+        g.fillRect (hdr);
+        g.setColour (PinkXP::sel);
+        g.fillRect (hdr.getX(), hdr.getY(), PinkXP::ui (4), hdr.getHeight());
+        hdr.removeFromLeft (PinkXP::ui (8));
+
+        if (showBpmKey_ && hdr.getWidth() >= PinkXP::ui (130))
+        {
+            const auto ledRc = hdr.removeFromRight (PinkXP::ui (52));
+            hdr.removeFromRight (PinkXP::ui (6));
+            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+            drawPeakLedMeter (g, ledRc.reduced (0, 2), peakDb, true);
+        }
+
+        const juce::String hdrLabel = activeTransport ? "COMPACT DISC // PLAY" : "COMPACT DISC // TRACK 01";
+        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+        g.setColour (juce::Colours::white);
+        g.drawText (hdrLabel, hdr, juce::Justification::centredLeft, true);
+        work.removeFromTop (PinkXP::ui (4));
+    }
+
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (20));
+    work.removeFromBottom (PinkXP::ui (4));
+
+    const bool showTransportUi = isPluginHost_ && showTransportBar_;
+    const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
+    const auto  specValFont = PinkXP::getNoteFont (9.2f * tagScale, juce::Font::bold);
+    const auto  specKeyFont = PinkXP::getNoteFont (7.6f, juce::Font::bold);
+
+    // 底部上方：日式 OBI 表格规格栏（BPM | KEY | BAR）
+    juce::Rectangle<int> specRow;
+    const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+    const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+    const bool hasAnySpec = (showTransportUi && transportText.isNotEmpty())
+                         || (showBpmKey_ && (bpmText.isNotEmpty() || keyText.isNotEmpty() || showBpmPh || showKeyPh));
+    const int specRowH = juce::jlimit (PinkXP::ui (18), PinkXP::ui (24), juce::roundToInt (specValFont.getHeight() + 6.0f));
+    if (hasAnySpec && work.getHeight() >= specRowH + PinkXP::ui (30))
+    {
+        specRow = work.removeFromBottom (specRowH);
+        work.removeFromBottom (PinkXP::ui (4));
+    }
+
+    // 歌曲标题 + 制作人署名（紧凑锁组居中）
+    const int availTextH = work.getHeight();
+    const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
+    const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
+    const auto titleFont = makeScaledNoteFont (17.0f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledNoteFont (10.8f, maxProdH,  juce::Font::plain);
+
+    const int gapTp  = PinkXP::ui (3);
+    const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
+    const int realPH = juce::jmin (maxProdH,  juce::jmax (PinkXP::ui (13), (int) std::ceil (prodFont.getHeight()  * 1.08f)));
+    const int pairH  = juce::jmin (availTextH, realTH + gapTp + realPH);
+    auto pairRc      = work.withSizeKeepingCentre (work.getWidth(), pairH);
+    titleHitRc_      = pairRc.removeFromTop (juce::jmin (realTH, pairRc.getHeight()));
+    if (pairRc.getHeight() > gapTp)
+        pairRc.removeFromTop (gapTp);
+    producerHitRc_   = pairRc;
+
+    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
+    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
+
+    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    {
+        g.setFont (titleFont);
+        g.setColour (titleCol);
+        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
+    }
+
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    {
+        const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
+        g.setFont (prodFont);
+        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
+        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+    }
+
+    // 规格表格单元格绘制（硬边 1px 网格；BPM 单元格剥离冗余 "BPM" 后缀，呈现更利落的 BPM | 142）
+    if (! specRow.isEmpty())
+    {
+        struct SpecCell { juce::String key; juce::String val; bool accent = false; bool dimmed = false; juce::Rectangle<int>* hit = nullptr; };
+        std::vector<SpecCell> cells;
+        if (showTransportUi && transportText.isNotEmpty())
+            cells.push_back ({ "POS", transportText, ph.valid && ph.isPlaying, false, &transportTagRc_ });
+        if (showBpmKey_ && (bpmText.isNotEmpty() || showBpmPh))
+        {
+            juce::String bpmNum = bpmText;
+            if (bpmNum.endsWithIgnoreCase (" bpm"))
+                bpmNum = bpmNum.dropLastCharacters (4).trim();
+            else if (bpmNum.endsWithIgnoreCase ("bpm"))
+                bpmNum = bpmNum.dropLastCharacters (3).trim();
+            cells.push_back ({ "BPM", bpmNum.isNotEmpty() ? bpmNum : "--", false, showBpmPh, &bpmHitRc_ });
+        }
+        if (showBpmKey_ && (keyText.isNotEmpty() || showKeyPh))
+            cells.push_back ({ "KEY", keyText.isNotEmpty() ? keyText : "+", false, showKeyPh, &keyHitRc_ });
+
+        if (! cells.empty())
+        {
+            const int n = (int) cells.size();
+            const int gap = PinkXP::ui (4);
+            const int cellW = juce::jmax (PinkXP::ui (44), (specRow.getWidth() - gap * (n - 1)) / n);
+            const auto cellBg  = overlayMode ? juce::Colour (0xff1d0d1c) : PinkXP::face;
+            const auto cellBdr = overlayMode ? PinkXP::pink400.withAlpha (0.75f)
+                                             : (isDarkSurface ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark);
+            const auto cellFg  = overlayMode ? juce::Colours::white : PinkXP::ink;
+
+            auto rowWork = specRow;
+            for (int i = 0; i < n; ++i)
+            {
+                const int w = (i + 1 == n) ? rowWork.getWidth() : juce::jmin (cellW, rowWork.getWidth());
+                if (w < PinkXP::ui (36)) break;
+                auto rc = rowWork.removeFromLeft (w);
+                if (cells[(size_t) i].hit != nullptr)
+                    *cells[(size_t) i].hit = rc;
+
+                const bool acc = cells[(size_t) i].accent;
+                const bool dim = cells[(size_t) i].dimmed;
+                g.setColour (acc ? PinkXP::sel : cellBg);
+                g.fillRect (rc);
+                g.setColour (dim ? cellBdr.withAlpha (0.50f) : cellBdr);
+                g.drawRect (rc, 1);
+
+                // 左侧小色块键标
+                const int keyW = juce::jmin (PinkXP::ui (26), rc.getWidth() / 3);
+                const auto kRc = rc.removeFromLeft (keyW);
+                g.setColour (acc ? PinkXP::dark : PinkXP::sel.withAlpha (0.22f));
+                g.fillRect (kRc.reduced (1));
+                g.setFont (specKeyFont);
+                g.setColour (acc ? juce::Colours::white : cellFg.withAlpha (0.72f));
+                g.drawText (cells[(size_t) i].key, kRc, juce::Justification::centred, false);
+
+                g.setFont (specValFont);
+                g.setColour (acc ? PinkXP::readableInkOn (PinkXP::sel) : (dim ? cellFg.withAlpha (0.52f) : cellFg));
+                g.drawText (cells[(size_t) i].val, rc.reduced (PinkXP::ui (4), 0), juce::Justification::centredLeft, true);
+
+                if (i + 1 < n && rowWork.getWidth() > gap)
+                    rowWork.removeFromLeft (gap);
+            }
+        }
+    }
+
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+}
+
+// ==========================================================
+// Style 4: Cassette Tape（复古磁带 J-Card / MiniDisc 硬件标签）
+// ==========================================================
+void TrackCardModule::paintCassetteTape (juce::Graphics& g,
+                                         juce::Rectangle<int> area,
+                                         const HostPlayheadSnapshot& ph,
+                                         const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                         bool transparentOverlay,
+                                         bool greenScreenOverlay)
+{
+    const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
+    auto work = area;
+
+    const int naturalH = PinkXP::ui (juce::roundToInt (176.0f * juce::jmax (1.0f, scale * 0.92f)));
+    if (work.getHeight() > naturalH + PinkXP::ui (24))
+        work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
+
+    const bool isDarkSurface = overlayMode || (PinkXP::content.getPerceivedBrightness() < 0.45f);
+    if (overlayMode)
+    {
+        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        work = work.reduced (PinkXP::ui (3), PinkXP::ui (3));
+    }
+    else
+    {
+        g.setColour (isDarkSurface ? PinkXP::ink.withAlpha (0.30f) : PinkXP::dark);
+        g.drawRect (work, 2);
+        work = work.reduced (2);
+    }
+
+    if (work.getWidth() < 80 || work.getHeight() < 52)
+        return;
+
+    juce::String titleText, prodText, bpmText, keyText, transportText;
+    float progress01 = 0.0f;
+    bool  activeTransport = false;
+    resolveLiveDisplayStrings (ph, mediaSnap, titleText, prodText, bpmText, keyText, transportText, progress01, activeTransport);
+
+    const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
+    const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
+
+    // 顶部满幅磁带彩色标签带（SIDE A // TAPE + 像素螺丝孔 + Peak LED）
+    const int bannerH = PinkXP::ui (20);
+    {
+        auto banner = work.removeFromTop (bannerH);
+        g.setColour (PinkXP::sel);
+        g.fillRect (banner);
+        g.setColour (PinkXP::dark);
+        g.fillRect (banner.getX(), banner.getBottom() - 1, banner.getWidth(), 1);
+
+        const auto bannerInk = PinkXP::readableInkOn (PinkXP::sel);
+        // 左右微像素磁带螺丝孔
+        g.setColour (bannerInk.withAlpha (0.75f));
+        g.fillRect (banner.getX() + PinkXP::ui (5), banner.getCentreY() - 2, 4, 4);
+        banner.removeFromLeft (PinkXP::ui (13));
+
+        if (showBpmKey_ && banner.getWidth() >= PinkXP::ui (130))
+        {
+            const auto ledRc = banner.removeFromRight (PinkXP::ui (54));
+            banner.removeFromRight (PinkXP::ui (6));
+            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+            drawPeakLedMeter (g, ledRc.reduced (0, 3), peakDb, true);
+        }
+
+        const juce::String tapeLabel = activeTransport ? "SIDE A // REC" : "SIDE A // C-60 TYPE II";
+        g.setFont (PinkXP::getNoteFont (8.8f, juce::Font::bold));
+        g.setColour (bannerInk);
+        g.drawText (tapeLabel, banner.withTrimmedRight (PinkXP::ui (4)), juce::Justification::centredLeft, true);
+    }
+
+    work = work.reduced (PinkXP::ui (7), PinkXP::ui (6));
+    if (work.getWidth() < 70 || work.getHeight() < 36)
+        return;
+
+    // 左侧 MiniDisc 方形贴纸封面
+    if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (200))
+    {
+        const int maxSide = juce::jmin (PinkXP::ui (138), juce::jmin (work.getHeight(), work.getWidth() * 32 / 100));
+        const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
+        const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
+        coverHitRc_       = artRc;
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        work.removeFromLeft (PinkXP::ui (10));
+    }
+
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (20));
+    work.removeFromBottom (PinkXP::ui (4));
+
+    const bool showTransportUi = isPluginHost_ && showTransportBar_;
+    const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
+    const auto  tagFont  = PinkXP::getNoteFont (8.8f * tagScale, juce::Font::bold);
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21), juce::roundToInt (tagFont.getHeight() + 4.0f));
+
+    // 热敏打印规格签行（底行上方）
+    juce::Rectangle<int> tagRow;
+    const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+    const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+    if ((showTransportUi || (showBpmKey_ && (bpmText.isNotEmpty() || keyText.isNotEmpty() || showBpmPh || showKeyPh)))
+        && work.getHeight() >= pillH + PinkXP::ui (30))
+    {
+        tagRow = work.removeFromBottom (pillH);
+        work.removeFromBottom (PinkXP::ui (4));
+    }
+
+    // 手写感 J-Card 横格线 + 大标题 + 制作人
+    const int titleH = juce::jmax (PinkXP::ui (18), work.getHeight() * 60 / 100);
+    titleHitRc_    = work.removeFromTop (titleH);
+    producerHitRc_ = work;
+
+    const auto titleFont = makeScaledNoteFont (16.5f, titleHitRc_.getHeight(), juce::Font::bold);
+    const auto prodFont  = makeScaledNoteFont (10.8f, juce::jmax (12, producerHitRc_.getHeight()), juce::Font::plain);
+
+    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
+    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.80f);
+    const auto ruleCol  = overlayMode ? juce::Colours::white.withAlpha (0.24f) : PinkXP::ink.withAlpha (0.24f);
+
+    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    {
+        g.setFont (titleFont);
+        g.setColour (titleCol);
+        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
+    }
+    // 磁带内页标尺实线
+    g.setColour (ruleCol);
+    g.fillRect (titleHitRc_.getX(), titleHitRc_.getBottom() - 1, titleHitRc_.getWidth(), 1);
+
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    {
+        const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
+        g.setFont (prodFont);
+        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
+        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+
+        // 虚线底格（纯 3px 硬像素虚线）
+        g.setColour (ruleCol.withAlpha (0.70f));
+        for (int x = producerHitRc_.getX(); x < producerHitRc_.getRight(); x += 6)
+            g.fillRect (x, producerHitRc_.getBottom() - 1, juce::jmin (3, producerHitRc_.getRight() - x), 1);
+    }
+
+    if (! tagRow.isEmpty())
+    {
+        const auto pillBg  = overlayMode ? juce::Colour (0xff200e1e) : PinkXP::face;
+        const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
+        const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
+
+        auto addTapeTag = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHit)
+        {
+            if (txt.isEmpty()) return;
+            const int w = measureTagPillWidth (txt, tagFont);
+            if (tagRow.getWidth() < w) return;
+            const auto rc = tagRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
+            if (outHit != nullptr) *outHit = rc;
+            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto bdCol = accent ? PinkXP::dark : (dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
+            drawTagPill (g, rc, txt, tagFont, accent ? PinkXP::sel : pillBg, bdCol, fgCol);
+            tagRow.removeFromLeft (PinkXP::ui (4));
+        };
+
+        if (showTransportUi)
+            addTapeTag (transportText, ph.valid && ph.isPlaying, false, &transportTagRc_);
+        if (showBpmKey_)
+        {
+            if (bpmText.isNotEmpty() || showBpmPh)
+                addTapeTag (bpmText.isNotEmpty() ? bpmText : juce::String ("-- BPM"), false, showBpmPh, &bpmHitRc_);
+            if (keyText.isNotEmpty() || showKeyPh)
+                addTapeTag (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPh, &keyHitRc_);
+        }
+    }
+
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+}
+
+// ==========================================================
+// Style 5: Editorial Minimal（极简杂志 / 无框大字排版，隐藏与透明模式神器）
+// ==========================================================
+void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
+                                             juce::Rectangle<int> area,
+                                             const HostPlayheadSnapshot& ph,
+                                             const y2k::media::SystemMediaSnapshot& mediaSnap,
+                                             bool transparentOverlay,
+                                             bool greenScreenOverlay)
+{
+    const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const float scale = fontScaleFactor();
+    auto work = area;
+
+    const int naturalH = PinkXP::ui (juce::roundToInt (176.0f * juce::jmax (1.0f, scale * 0.95f)));
+    if (work.getHeight() > naturalH + PinkXP::ui (24))
+        work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
+
+    if (overlayMode)
+    {
+        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        work = work.reduced (PinkXP::ui (9), PinkXP::ui (8));
+    }
+    else
+    {
+        work = work.reduced (PinkXP::ui (4), PinkXP::ui (4));
+    }
+
+    if (work.getWidth() < 70 || work.getHeight() < 44)
+        return;
+
+    juce::String titleText, prodText, bpmText, keyText, transportText;
+    float progress01 = 0.0f;
+    bool  activeTransport = false;
+    resolveLiveDisplayStrings (ph, mediaSnap, titleText, prodText, bpmText, keyText, transportText, progress01, activeTransport);
+
+    const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
+    const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
+
+    // 左侧极简细框封面（无重投影、极克制留白）
+    if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (196))
+    {
+        const int maxSide = juce::jmin (PinkXP::ui (154), juce::jmin (work.getHeight(), work.getWidth() * 34 / 100));
+        const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
+        const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
+        coverHitRc_       = artRc;
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        work.removeFromLeft (PinkXP::ui (13));
+    }
+
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (20));
+    work.removeFromBottom (PinkXP::ui (3));
+
+    const bool showTransportUi = isPluginHost_ && showTransportBar_;
+    const float metaScale = juce::jlimit (0.85f, 1.30f, 0.76f + 0.24f * scale);
+    const auto  metaFont  = PinkXP::getNoteFont (9.8f * metaScale, juce::Font::bold);
+    const int   metaRowH  = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22), juce::roundToInt (metaFont.getHeight() + 3.0f));
+
+    const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+    const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+    const bool wantMetaRow = (showBpmKey_ || showTransportUi) && work.getHeight() >= metaRowH + PinkXP::ui (34);
+    juce::Rectangle<int> metaRow;
+    if (wantMetaRow)
+    {
+        metaRow = work.removeFromBottom (metaRowH);
+        work.removeFromBottom (PinkXP::ui (5));
+    }
+
+    // 极简强调细线（左端 42px 主题强调色 + 右侧极淡延伸线）
+    juce::Rectangle<int> accentLineRc;
+    if (work.getHeight() >= PinkXP::ui (36))
+    {
+        accentLineRc = work.removeFromBottom (PinkXP::ui (6));
+        work.removeFromBottom (PinkXP::ui (2));
+    }
+
+    // 超大号主标题 + 极简署名（紧凑锁组居中，强化视觉聚焦）
+    const int availTextH = work.getHeight();
+    const int maxTitleH  = juce::jmax (PinkXP::ui (20), availTextH * 64 / 100);
+    const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
+    const auto titleFont = makeScaledNoteFont (19.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledNoteFont (11.5f, maxProdH,  juce::Font::plain);
+
+    const int gapTp  = PinkXP::ui (4);
+    const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (18), (int) std::ceil (titleFont.getHeight() * 1.06f)));
+    const int realPH = juce::jmin (maxProdH,  juce::jmax (PinkXP::ui (13), (int) std::ceil (prodFont.getHeight()  * 1.08f)));
+    const int pairH  = juce::jmin (availTextH, realTH + gapTp + realPH);
+    auto pairRc      = work.withSizeKeepingCentre (work.getWidth(), pairH);
+    titleHitRc_      = pairRc.removeFromTop (juce::jmin (realTH, pairRc.getHeight()));
+    if (pairRc.getHeight() > gapTp)
+        pairRc.removeFromTop (gapTp);
+    producerHitRc_   = pairRc;
+
+    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
+    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.72f);
+
+    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    {
+        g.setFont (titleFont);
+        g.setColour (titleCol);
+        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
+    }
+
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    {
+        const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
+        g.setFont (prodFont);
+        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.45f));
+        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+    }
+
+    if (! accentLineRc.isEmpty())
+    {
+        const int ly = accentLineRc.getCentreY();
+        g.setColour (overlayMode ? juce::Colours::white.withAlpha (0.18f) : PinkXP::ink.withAlpha (0.12f));
+        g.fillRect (accentLineRc.getX(), ly, accentLineRc.getWidth(), 1);
+        g.setColour (PinkXP::sel);
+        g.fillRect (accentLineRc.getX(), ly - 1, juce::jmin (PinkXP::ui (46), accentLineRc.getWidth()), 2);
+    }
+
+    // 无笨重胶囊框的内联遥测文字（142 BPM  /  F#m  /  BAR 017.2 + 极简峰值 LED）
+    if (! metaRow.isEmpty())
+    {
+        auto mWork = metaRow;
+        if (showBpmKey_ && mWork.getWidth() >= PinkXP::ui (130))
+        {
+            const auto ledRc = mWork.removeFromRight (PinkXP::ui (48));
+            mWork.removeFromRight (PinkXP::ui (6));
+            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+            drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
+        }
+
+        const auto metaFg = overlayMode ? juce::Colour (0xfff0e4f0) : PinkXP::ink.withAlpha (0.86f);
+        const auto sepFg  = PinkXP::sel.withAlpha (0.80f);
+        bool drewAny = false;
+
+        auto addInlineToken = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHit)
+        {
+            if (txt.isEmpty()) return;
+            const int sepW = drewAny ? PinkXP::ui (14) : 0;
+            const int tw   = (int) std::ceil (juce::GlyphArrangement::getStringWidth (metaFont, txt)) + PinkXP::ui (4);
+            if (mWork.getWidth() < sepW + tw) return;
+            if (drewAny)
+            {
+                const auto sRc = mWork.removeFromLeft (sepW);
+                g.setFont (metaFont);
+                g.setColour (sepFg);
+                g.drawText ("/", sRc, juce::Justification::centred, false);
+            }
+            const auto tRc = mWork.removeFromLeft (tw);
+            if (outHit != nullptr) *outHit = tRc;
+            g.setFont (metaFont);
+            g.setColour (accent ? PinkXP::sel : (dimmed ? metaFg.withAlpha (0.45f) : metaFg));
+            g.drawText (txt, tRc, juce::Justification::centredLeft, true);
+            drewAny = true;
+        };
+
+        if (showTransportUi)
+            addInlineToken (transportText, ph.valid && ph.isPlaying, false, &transportTagRc_);
+        if (showBpmKey_)
+        {
+            if (bpmText.isNotEmpty() || showBpmPh)
+                addInlineToken (bpmText.isNotEmpty() ? bpmText : juce::String ("-- BPM"), false, showBpmPh, &bpmHitRc_);
+            if (keyText.isNotEmpty() || showKeyPh)
+                addInlineToken (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPh, &keyHitRc_);
+        }
+    }
+
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
 }

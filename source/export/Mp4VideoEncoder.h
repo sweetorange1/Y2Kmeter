@@ -96,6 +96,22 @@ struct Mp4EncoderConfig
     uint32_t   audioBitrateBps = 192000u;
 };
 
+// Atomic temporary output path next to the destination MP4.
+// On macOS, AVAssetWriter with AVFileTypeMPEG4 expects an ".mp4" extension,
+// so keep ".y2kpart.mp4" rather than trailing ".y2kpart".
+inline juce::File makeTempPartFileForMp4 (const juce::File& outputFile)
+{
+    if (outputFile == juce::File {})
+        return {};
+   #if JUCE_MAC
+    const auto stem = outputFile.getFileNameWithoutExtension();
+    const auto base = stem.isNotEmpty() ? stem : juce::String ("export");
+    return outputFile.getSiblingFile (base + ".y2kpart.mp4");
+   #else
+    return juce::File (outputFile.getFullPathName() + ".y2kpart");
+   #endif
+}
+
 struct YuvPixel
 {
     uint8_t y = 16;

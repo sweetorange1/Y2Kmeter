@@ -39,6 +39,7 @@ public:
         juce::String customBpm;
         juce::String customKey;
         int          style            = 0;
+        float        fontScale        = 100.0f;
         bool         showBpmKey       = true;
         bool         showTransportBar = true;
         bool         showCoverSlot    = true;

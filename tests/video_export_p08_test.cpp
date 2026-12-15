@@ -457,7 +457,7 @@ void testEndToEndMp4Exports (const juce::File& tempDir)
         const int changedPx  = countChangedPixels (probed.firstFrame, probed.midFrame);
         const bool ok = prog.completed && ! prog.failed
                      && mp4File.existsAsFile() && mp4File.getSize() > 4096
-                     && ! juce::File (mp4File.getFullPathName() + ".y2kpart").existsAsFile()
+                     && ! makeTempPartFileForMp4 (mp4File).existsAsFile()
                      && probed.valid && probed.isH264 && probed.hasAudio && probed.isAac
                      && probed.width == fc.w && probed.height == fc.h
                      && probed.audioSampleRate == 48000 && probed.audioChannels == 2
@@ -476,7 +476,7 @@ void testEndToEndMp4Exports (const juce::File& tempDir)
        #else
         const bool ok = prog.completed && ! prog.failed
                      && mp4File.existsAsFile() && mp4File.getSize() > 4096
-                     && ! juce::File (mp4File.getFullPathName() + ".y2kpart").existsAsFile();
+                     && ! makeTempPartFileForMp4 (mp4File).existsAsFile();
         check (ok,
                "T3." + juce::String (idx) + " End-to-end " + juce::String (fc.tag)
                    + " MP4 (" + juce::String (fc.w) + "x" + juce::String (fc.h)
@@ -563,7 +563,7 @@ void testEndToEndMp4Exports (const juce::File& tempDir)
 
         // Pre-create a non-empty directory at the exact .y2kpart path so open() fails cleanly on encoderThread_
         const auto failMp4     = tempDir.getChildFile ("p08_mta_fail.mp4");
-        const auto failPartDir = juce::File (failMp4.getFullPathName() + ".y2kpart");
+        const auto failPartDir = makeTempPartFileForMp4 (failMp4);
         failPartDir.createDirectory();
         failPartDir.getChildFile ("lock.txt").replaceWithText ("non_empty");
         OfflineExportSpec failSpec = okSpec;
@@ -634,7 +634,7 @@ void testMidExportCancelCleanup (const juce::File& tempDir)
     using namespace y2k::video_export;
 
     const auto mp4File  = tempDir.getChildFile ("p08_cancel_test.mp4");
-    const auto partFile = juce::File (mp4File.getFullPathName() + ".y2kpart");
+    const auto partFile = makeTempPartFileForMp4 (mp4File);
     if (mp4File.existsAsFile())  mp4File.deleteFile();
     if (partFile.existsAsFile()) partFile.deleteFile();
 

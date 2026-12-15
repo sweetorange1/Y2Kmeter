@@ -20423,8 +20423,8 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                 snap.floatingModules.push_back (std::move (fm));
             }
 
-            // Wire strictly NON-BLOCKING async GPU projectM-4.dll frame provider (docked Editor OR floating MilkdropModule!)
-            juce::Component::SafePointer<MilkdropModule> floatingMd;
+            // Wire strictly NON-BLOCKING async GPU projectM-4 frame provider (docked Editor OR floating/macOS MilkdropModule!)
+            juce::Component::SafePointer<MilkdropModule> directMd;
             if (self->floating_milkdrop_count_ > 0)
             {
                 for (const auto& wnd : self->floatingWindows_)
@@ -20433,15 +20433,29 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                         continue;
                     if (auto* md = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
                     {
-                        floatingMd = md;
+                        directMd = md;
                         break;
                     }
                 }
             }
-
-            snap.milkdropAsyncProvider.submit = [safeEd, floatingMd] (const y2k::video_export::MilkdropFrameRequest& req) -> bool
+           #if JUCE_MAC
+            // On macOS, docked MilkDrop runs in its own MilkdropModule::GLView OpenGL context (not Editor's).
+            if (directMd == nullptr && self->workspace != nullptr)
             {
-                if (auto* fmd = floatingMd.getComponent())
+                for (int i = 0; i < self->workspace->getNumModules(); ++i)
+                {
+                    if (auto* md = dynamic_cast<MilkdropModule*> (self->workspace->getModule (i)))
+                    {
+                        directMd = md;
+                        break;
+                    }
+                }
+            }
+           #endif
+
+            snap.milkdropAsyncProvider.submit = [safeEd, directMd] (const y2k::video_export::MilkdropFrameRequest& req) -> bool
+            {
+                if (auto* fmd = directMd.getComponent())
                     if (fmd->submitExportFrameAsync (req.pcmInterleaved, req.numFrames, req.width, req.height, req.exportFps))
                         return true;
                 if (auto* ed = safeEd.getComponent())
@@ -20449,9 +20463,9 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                                                                req.width, req.height, req.exportFps);
                 return false;
             };
-            snap.milkdropAsyncProvider.poll = [safeEd, floatingMd] (juce::Image& outImg) -> y2k::video_export::MilkdropPollResult
+            snap.milkdropAsyncProvider.poll = [safeEd, directMd] (juce::Image& outImg) -> y2k::video_export::MilkdropPollResult
             {
-                if (auto* fmd = floatingMd.getComponent())
+                if (auto* fmd = directMd.getComponent())
                 {
                     const int st = fmd->pollExportFrameAsync (outImg);
                     if (st != 2)
@@ -20461,23 +20475,23 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                     return static_cast<y2k::video_export::MilkdropPollResult> (ed->pollMilkdropExportFrameAsync (outImg));
                 return y2k::video_export::MilkdropPollResult::unavailable;
             };
-            snap.milkdropAsyncProvider.cancelPending = [safeEd, floatingMd]()
+            snap.milkdropAsyncProvider.cancelPending = [safeEd, directMd]()
             {
-                if (auto* fmd = floatingMd.getComponent())
+                if (auto* fmd = directMd.getComponent())
                     fmd->cancelExportFrameAsync();
                 if (auto* ed = safeEd.getComponent())
                     ed->cancelMilkdropExportFrameAsync();
             };
-            snap.onMilkdropExportStarted = [safeEd, floatingMd]()
+            snap.onMilkdropExportStarted = [safeEd, directMd]()
             {
-                if (auto* fmd = floatingMd.getComponent())
+                if (auto* fmd = directMd.getComponent())
                     fmd->beginExportSession();
                 if (auto* ed = safeEd.getComponent())
                     ed->beginMilkdropExportSession();
             };
-            snap.onMilkdropExportFinished = [safeEd, floatingMd]()
+            snap.onMilkdropExportFinished = [safeEd, directMd]()
             {
-                if (auto* fmd = floatingMd.getComponent())
+                if (auto* fmd = directMd.getComponent())
                     fmd->endExportSession();
                 if (auto* ed = safeEd.getComponent())
                     ed->endMilkdropExportSession();
@@ -20667,6 +20681,7 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
 
     bool ok = false;
     std::vector<uint8_t> pixels;
+    glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
     {
         // Lock user's exact active preset for the entire export session (zero random auto-cuts!)
@@ -20739,9 +20754,9 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
                 milkdrop_export_post_w_ = renderW;
                 milkdrop_export_post_h_ = renderH;
             }
+            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_post_fbo_);
             if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
             {
-                glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_post_fbo_);
                 glViewport (0, 0, renderW, renderH);
                 for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
                 if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state))

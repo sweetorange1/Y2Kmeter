@@ -284,18 +284,23 @@ void testTrackCardRenderingSkinsAndBadges()
     for (auto skin : skins)
     {
         PinkXP::applySkin (skin);
-        for (int st = 0; st < 2; ++st)
+        for (int st = 0; st < TrackCardModule::kStyleCount; ++st)
         {
             card.setStyle (static_cast<TrackCardModule::Style> (st));
-            juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
+            const int cardH = (st == (int) TrackCardModule::Style::posterHero) ? 240 : 152;
+            card.setSize (440, cardH);
+            juce::Image img (juce::Image::ARGB, 440, cardH, true, juce::SoftwareImageType {});
             juce::Graphics g (img);
             card.paintEntireComponent (g, true);
-            if (countNonBlankPixels (img) > 800)
+            const bool hasBadge = ! card.getHardwareBadgeBounds().isEmpty();
+            const bool hasTitle = ! card.getTitleHitBounds().isEmpty();
+            if (countNonBlankPixels (img) > 800 && hasBadge && hasTitle)
                 ++okCombos;
         }
     }
+    card.setSize (440, 152);
     PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-    check (okCombos == 12, "T2.1 TrackCard renders non-blank across all 6 skins x 2 styles (with empty Drop-Logo placeholder)");
+    check (okCombos == 36, "T2.1 TrackCard renders non-blank with valid badge & title across all 6 skins x 6 styles");
 
     // 校验 Y2K METER // FREE 常驻强制显示（无法关闭、零 WS #ID 残留）
     card.setStyle (TrackCardModule::Style::studioPlate);
@@ -308,7 +313,7 @@ void testTrackCardRenderingSkinsAndBadges()
     check (! hwRc.isEmpty() && card.getLastHardwareBadgeTextForTest() == "Y2K METER // FREE",
            "T2.2 Hardware badge (Y2K METER // FREE) is ALWAYS ON at >=320px");
 
-    // 绿幕模式下托板为 100% 不透明（alpha == 255，杜绝 OBS 色度键绿边）
+    // 绿幕模式下全 6 种样式托板均为 100% 不透明（alpha == 255，杜绝 OBS 色度键绿边）
     card.setCustomCoverImage (makeProducerCoverArt());
     {
         struct ScopedGreen
@@ -317,13 +322,24 @@ void testTrackCardRenderingSkinsAndBadges()
             ScopedGreen()  { PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen); }
             ~ScopedGreen() { PinkXP::applyBackdropMode (prev); }
         } sg;
-        juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
+        int greenOpaqueCount = 0;
+        for (int st = 0; st < TrackCardModule::kStyleCount; ++st)
         {
-            juce::Graphics g (img);
-            card.paintEntireComponent (g, true);
+            card.setStyle (static_cast<TrackCardModule::Style> (st));
+            card.setSize (440, st == (int) TrackCardModule::Style::posterHero ? 240 : 152);
+            juce::Image img (juce::Image::ARGB, card.getWidth(), card.getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (img);
+                card.paintEntireComponent (g, true);
+            }
+            const auto px = img.getPixelAt (card.getWidth() / 2, card.getHeight() / 2);
+            if (px.getAlpha() == 255)
+                ++greenOpaqueCount;
         }
-        const auto px = img.getPixelAt (220, 76);
-        check (px.getAlpha() == 255, "T2.3 Green-screen TrackCard backing plaque is 100% opaque (zero green fringe)");
+        card.setStyle (TrackCardModule::Style::studioPlate);
+        card.setSize (440, 152);
+        check (greenOpaqueCount == TrackCardModule::kStyleCount,
+               "T2.3 Green-screen TrackCard backing plaque is 100% opaque across all 6 styles (zero green fringe)");
     }
 }
 
@@ -632,6 +648,13 @@ void testFifthOnboardingSceneAndI18n()
         "Track Card",
         "Studio Plate",
         "Compact Bar",
+        "Poster Hero",
+        "CD Jewel",
+        "Cassette Tape",
+        "Editorial Minimal",
+        "Font size",
+        "Choose between 6 visual card layouts: Studio Plate, Compact Bar, Poster Hero, CD Jewel, Cassette Tape, or Editorial Minimal.",
+        "Scale the track title, producer credit, and metadata text size (70% - 180%).",
         "Card",
         "Track / Project",
         "Producer Credit",
@@ -1807,6 +1830,259 @@ void testDirective3SixBugFixesHardening()
     tempDir.deleteRecursively();
 }
 
+// ==========================================================
+// T11: 6 Styles + Font Scale (70%..180%) Persistence, Sticky Backup & Gallery Dump
+// ==========================================================
+void testSixStylesAndFontScale()
+{
+    using y2k::ui::ModuleStickyBackup;
+    loadFreshLanguageAndTypeface ("zh-CN");
+    AnalyserHub hub;
+
+    // 1) ParamDef verifies 6 style choices + fontScale slider (70..180, step 5)
+    {
+        TrackCardModule card (hub, /*isPluginHost=*/false);
+        std::vector<ParamDef> defs;
+        card.buildParamDefs (defs);
+        int styleChoices = 0;
+        bool hasFontSlider = false;
+        for (const auto& d : defs)
+        {
+            if (d.id == "style" && d.kind == ParamDef::Kind::choice)
+                styleChoices = d.choices.size();
+            if (d.id == "fontScale" && d.kind == ParamDef::Kind::slider
+                && d.minV == 70.0 && d.maxV == 180.0 && d.step == 5.0 && d.suffix == "%")
+                hasFontSlider = true;
+        }
+        check (styleChoices == 6 && hasFontSlider,
+               "T11.1 TrackCard drawer exposes 6 layout styles + Font size slider (70%-180%)");
+
+        // Clamping & state save/restore
+        card.setParamValue ("style", 4.0);      // Cassette Tape
+        card.setParamValue ("fontScale", 145.0);
+        check (card.getStyle() == TrackCardModule::Style::cassetteTape
+               && std::abs (card.getFontScalePercent() - 145.0f) < 0.05f,
+               "T11.2 setParamValue applies style=CassetteTape & fontScale=145%");
+
+        card.setFontScalePercent (20.0f);
+        const bool loClamped = (std::abs (card.getFontScalePercent() - 70.0f) < 0.05f);
+        card.setFontScalePercent (300.0f);
+        const bool hiClamped = (std::abs (card.getFontScalePercent() - 180.0f) < 0.05f);
+        card.setFontScalePercent (135.0f);
+        const auto saved = card.saveModuleSpecificState();
+
+        TrackCardModule restored (hub, /*isPluginHost=*/false);
+        restored.restoreModuleSpecificState (saved);
+        const auto sanitized = y2k::preset::sanitizeModuleStateForShare ("track_card", saved);
+        check (loClamped && hiClamped
+               && restored.getStyle() == TrackCardModule::Style::cassetteTape
+               && std::abs (restored.getFontScalePercent() - 135.0f) < 0.05f
+               && (int) sanitized.getProperty ("style", -1) == 4
+               && std::abs ((double) sanitized.getProperty ("fontScale", 0.0) - 135.0) < 0.1,
+               "T11.3 style & fontScale clamp safely and round-trip through state & preset sanitization");
+    }
+
+    // 2) Sticky backup preserves style=5 (Editorial Minimal) & fontScale=155% across delete & re-add
+    {
+        const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2k_tc_styles_sticky_" + juce::String (juce::Time::currentTimeMillis()));
+        tempDir.createDirectory();
+        ModuleStickyBackup::setFileOverride (tempDir.getChildFile ("sticky.settings"));
+        ModuleStickyBackup::clearFileForTest();
+        {
+            TrackCardModule c1 (hub, false);
+            c1.setStyle (TrackCardModule::Style::editorialMinimal);
+            c1.setFontScalePercent (155.0f);
+            c1.setTrackTitle ("NIGHT DRIVE 2002");
+        }
+        {
+            TrackCardModule c2 (hub, false);
+            check (c2.getStyle() == TrackCardModule::Style::editorialMinimal
+                   && std::abs (c2.getFontScalePercent() - 155.0f) < 0.05f
+                   && c2.getTrackTitle() == "NIGHT DRIVE 2002",
+                   "T11.4 StickyBackup restores new style (Editorial Minimal) and fontScale (155%) after delete/re-add");
+        }
+        ModuleStickyBackup::setFileOverride ({});
+        tempDir.deleteRecursively();
+    }
+
+    // 3) All 7 non-English language packs translate all new style & fontSize keys
+    {
+        const char* langs[] = { "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
+        const char* newKeys[] = {
+            "Poster Hero", "CD Jewel", "Cassette Tape", "Editorial Minimal", "Font size",
+            "Choose between 6 visual card layouts: Studio Plate, Compact Bar, Poster Hero, CD Jewel, Cassette Tape, or Editorial Minimal.",
+            "Scale the track title, producer credit, and metadata text size (70% - 180%)."
+        };
+        int missing = 0;
+        juce::String firstMiss;
+        for (const char* lg : langs)
+        {
+            loadFreshLanguageAndTypeface (lg);
+            for (const char* k : newKeys)
+            {
+                const juce::String s (k);
+                if (y2k::tr (s) == s)
+                {
+                    ++missing;
+                    if (firstMiss.isEmpty())
+                        firstMiss = juce::String (lg) + ":" + s;
+                }
+            }
+        }
+        loadFreshLanguageAndTypeface ("zh-CN");
+        check (missing == 0, "T11.5 All 7 non-English language packs translate all 6 TrackCard styles & Font size",
+               firstMiss);
+    }
+}
+
+void dumpTrackCardStylesGallery (const juce::File& outDir, const juce::File& sampleCoverFile)
+{
+    outDir.createDirectory();
+    y2k::ui::ModuleStickyBackup::ScopedSuppress suppressSticky;
+    AnalyserHub hub;
+
+    juce::Image coverImg;
+    if (sampleCoverFile.existsAsFile())
+        coverImg = juce::ImageFileFormat::loadFrom (sampleCoverFile);
+    if (! coverImg.isValid())
+        coverImg = makeProducerCoverArt();
+
+    auto renderSheet = [&] (PinkXP::ThemeId theme, PinkXP::SkinId skin, bool pureMeter, const juce::String& fileName)
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        PinkXP::applySkin (skin);
+        PinkXP::applyTheme (theme);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        constexpr int kW = 1480;
+        constexpr int kH = 720;
+        juce::Image sheet (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+        juce::Graphics g (sheet);
+        g.fillAll (PinkXP::desktop);
+
+        const char* names[6] = {
+            "0. Studio Plate (工作室铭牌)",
+            "1. Compact Bar (极简横条)",
+            "2. Poster Hero (竖屏海报)",
+            "3. CD Jewel (千禧 CD 盒)",
+            "4. Cassette Tape (复古磁带签)",
+            "5. Editorial Minimal (极简杂志)"
+        };
+
+        const int cols = 3;
+        const int cellW = 466;
+        const int padX = 20;
+        const int gapX = 21;
+        const int topY = 20;
+
+        for (int i = 0; i < 6; ++i)
+        {
+            const int col = i % cols;
+            const int row = i / cols;
+            const int x = padX + col * (cellW + gapX);
+            const int y = topY + row * 348;
+
+            g.setFont (PinkXP::getNoteFont (12.0f, juce::Font::bold));
+            g.setColour (PinkXP::readableInkOn (PinkXP::desktop));
+            g.drawText (juce::String::fromUTF8 (names[i]), x, y, cellW, 20, juce::Justification::centredLeft, true);
+
+            TrackCardModule card (hub, /*isPluginHost=*/false);
+            card.setTrackTitle (juce::String::fromUTF8 ("TOKYO DRIFT 2001 (VIP MIX)"));
+            card.setProducerCredit ("PROD. BY @IISAAC");
+            card.setCustomBpm ("142");
+            card.setCustomKey ("F#m");
+            card.setPeakDbOverrideForTest (true, -6.5f);
+            card.setCustomCoverImage (coverImg);
+            card.setStyle (static_cast<TrackCardModule::Style> (i));
+            card.setMeterOnlyMode (pureMeter);
+
+            const int cardW = (i == 2) ? 310 : cellW;
+            const int cardH = (i == 1) ? 96 : (i == 2 ? 300 : 186);
+            card.setSize (cardW, cardH);
+
+            juce::Image cardImg (juce::Image::ARGB, cardW, cardH, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics cg (cardImg);
+                card.paintEntireComponent (cg, true);
+            }
+            g.drawImageAt (cardImg, x + (cellW - cardW) / 2, y + 26);
+        }
+
+        savePng (sheet, outDir.getChildFile (fileName));
+    };
+
+    renderSheet (PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP, false, "01_trackcard_6styles_dark_pixelxp.png");
+    renderSheet (PinkXP::ThemeId::paperGrey, PinkXP::SkinId::modern, false, "02_trackcard_6styles_light_modern.png");
+    renderSheet (PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP, true,  "03_trackcard_6styles_hide_mode.png");
+
+    // 4) Font size progression sheet (80% / 100% / 140% / 170%) + Gear drawer preview
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        constexpr int kW = 1400;
+        constexpr int kH = 520;
+        juce::Image sheet (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+        juce::Graphics g (sheet);
+        g.fillAll (PinkXP::desktop);
+
+        const float scales[4] = { 80.0f, 100.0f, 140.0f, 170.0f };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int col = i % 2;
+            const int row = i / 2;
+            const int x = 24 + col * 500;
+            const int y = 20 + row * 246;
+
+            g.setFont (PinkXP::getNoteFont (12.0f, juce::Font::bold));
+            g.setColour (PinkXP::readableInkOn (PinkXP::desktop));
+            g.drawText ("Font size = " + juce::String ((int) scales[i]) + "%", x, y, 476, 20, juce::Justification::centredLeft, true);
+
+            TrackCardModule card (hub, /*isPluginHost=*/false);
+            card.setTrackTitle ("NIGHT DRIVE 2002");
+            card.setProducerCredit ("PROD. BY @IISAAC");
+            card.setCustomBpm ("128");
+            card.setCustomKey ("Am");
+            card.setPeakDbOverrideForTest (true, -8.0f);
+            card.setCustomCoverImage (coverImg);
+            card.setStyle (i % 2 == 0 ? TrackCardModule::Style::editorialMinimal : TrackCardModule::Style::cdJewel);
+            card.setFontScalePercent (scales[i]);
+            card.setSize (476, 206);
+
+            juce::Image ci (juce::Image::ARGB, 476, 206, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics cg (ci);
+                card.paintEntireComponent (cg, true);
+            }
+            g.drawImageAt (ci, x, y + 24);
+        }
+
+        // Right column: Gear Drawer ("Display" tab) showing 6 style buttons + Font size slider
+        TrackCardModule drawerHost (hub, /*isPluginHost=*/false);
+        drawerHost.setStyle (TrackCardModule::Style::cdJewel);
+        drawerHost.setFontScalePercent (130.0f);
+        ModuleControlDrawer drawer (drawerHost);
+        drawer.setLookAndFeel (&getPinkXPLookAndFeel());
+        if (drawer.getTabCount() > 1)
+            drawer.selectTab (1);
+        const int dw = juce::jmin (356, drawer.getPreferredOuterWidth());
+        const int dh = juce::jmin (470, drawer.getPreferredTotalHeight (dw));
+        drawer.setBounds (0, 0, dw, dh);
+        juce::Image di (juce::Image::ARGB, dw, dh, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics dg (di);
+            drawer.paintEntireComponent (dg, true);
+        }
+        drawer.setLookAndFeel (nullptr);
+        g.drawImageAt (di, 1022, 30);
+
+        savePng (sheet, outDir.getChildFile ("04_trackcard_fontscale_and_drawer.png"));
+    }
+}
+
 } // namespace
 
 int main (int argc, char* argv[])
@@ -1814,10 +2090,16 @@ int main (int argc, char* argv[])
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     juce::File dumpDir;
+    juce::File galleryDir;
+    juce::File sampleCoverFile;
     for (int i = 1; i + 1 < argc; ++i)
     {
         if (std::string (argv[i]) == "--dump-p05-screenshots")
             dumpDir = juce::File (juce::String::fromUTF8 (argv[i + 1]));
+        else if (std::string (argv[i]) == "--dump-trackcard-gallery")
+            galleryDir = juce::File (juce::String::fromUTF8 (argv[i + 1]));
+        else if (std::string (argv[i]) == "--sample-cover")
+            sampleCoverFile = juce::File (juce::String::fromUTF8 (argv[i + 1]));
     }
 
     testPlayheadBarFormattingAndKeySpelling();
@@ -1830,9 +2112,12 @@ int main (int argc, char* argv[])
     testRound2NarrowCardImageBombAndOnboardingPolish();
     testDirective3StickyBackupForTrackCardAndNotes();
     testDirective3SixBugFixesHardening();
+    testSixStylesAndFontScale();
 
     if (dumpDir != juce::File())
         dumpP05Screenshots (dumpDir);
+    if (galleryDir != juce::File())
+        dumpTrackCardStylesGallery (galleryDir, sampleCoverFile);
 
     y2k::media::SystemMediaService::getInstance().Shutdown();
 
