@@ -127,11 +127,11 @@ int getStepCount (Scenario s) noexcept
 {
     switch (s)
     {
-        case Scenario::musicDesk:     return 3;
-        case Scenario::pixelPet:      return 3;
-        case Scenario::proAudio:      return isStickModeSupportedOnPlatform() ? 4 : 3;
+        case Scenario::musicDesk:     return 4;
+        case Scenario::pixelPet:      return 4;
+        case Scenario::proAudio:      return isStickModeSupportedOnPlatform() ? 5 : 4;
         case Scenario::streamOverlay: return 4;
-        case Scenario::dawRecording:  return 3;
+        case Scenario::dawRecording:  return 4;
         case Scenario::none:
         default:                      return 0;
     }
@@ -181,7 +181,7 @@ const char* scenarioSubtitleKey (Scenario s) noexcept
         case Scenario::streamOverlay:
             return "Ready-to-capture audio bar with Green Screen & Transparent mode.";
         case Scenario::dawRecording:
-            return "Producer Track Card (BPM/Key/BAR), spectrum & clean transparent capture.";
+            return "Producer Track Card, spectrum, 1-click MP4 video export & clean capture.";
         case Scenario::none:
         default:
             return "";
@@ -201,7 +201,7 @@ std::array<const char*, 3> scenarioTagKeys (Scenario s, bool isSteamBuild) noexc
         case Scenario::streamOverlay:
             return { "Green Screen", "Transparent", "OBS Ready" };
         case Scenario::dawRecording:
-            return { "Track Card", "BPM / BAR", "Zero Crop" };
+            return { "Track Card", "Export Video", "Hide Mode" };
         case Scenario::none:
         default:
             return { "", "", "" };
@@ -235,7 +235,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight             = SpotlightKind::moduleBounds;
                 d.action                = ActionKind::openRetroPlayer;
                 d.preferSideOfSpotlight = true;
-                d.titleKey              = "DESK SETUP (1/3)";
+                d.titleKey              = "DESK SETUP (1/4)";
                 d.bodyKey               = "Your retro desk is ready! Click below to launch the retro Winamp player, browse 105,000+ classic skins & tune into global radio.";
                 d.actionButtonKey       = "Open Retro Player & Radio";
             }
@@ -243,19 +243,29 @@ StepDescriptor getStepDescriptor (Scenario s,
             {
                 d.spotlight       = SpotlightKind::themeAndSkin;
                 d.action          = ActionKind::openPalette;
-                d.titleKey        = "DESK SETUP (2/3)";
+                d.titleKey        = "DESK SETUP (2/4)";
                 d.bodyKey         = "Pick any swatch or click SKIN to switch 6 visual styles & Transparent backdrop. Press Ctrl+P anytime for click-through!";
                 d.actionButtonKey = "Open Palette";
             }
-            else
+            else if (d.stepIndex == 2)
             {
                 d.spotlight       = SpotlightKind::presetsAndStick;
                 d.action          = isSteamBuild ? ActionKind::openWorkshop : ActionKind::none;
-                d.titleKey        = "DESK SETUP (3/3)";
+                d.titleKey        = "DESK SETUP (3/4)";
                 d.bodyKey         = isSteamBuild
-                    ? "Open Presets for 1-click layouts or Steam Workshop desks! Use STICK to dock to any screen edge, or close to tray."
+                    ? "Open Presets for 1-click layouts or Workshop desks! Use STICK to dock to any screen edge, or close to tray."
                     : "Open Presets for 1-click full-screen or mini-bar setups! Use STICK to dock to any screen edge, or close to tray.";
                 d.actionButtonKey = isSteamBuild ? "Open Workshop" : "";
+            }
+            else
+            {
+                d.spotlight       = SpotlightKind::hideChrome;
+                d.action          = ActionKind::none;
+                d.titleKey        = "DESK SETUP (4/4)";
+                d.bodyKey         = chromeHidden
+                    ? "Awesome! Pure-Meter Mode is active for a clean, borderless desk! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
+                    : "Try clicking the highlighted Hide button to enter borderless Pure-Meter Mode for a clean music desk! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
+                d.actionButtonKey = "";
             }
             break;
 
@@ -265,7 +275,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight                   = SpotlightKind::fullCanvas;
                 d.action                      = ActionKind::adoptVirtuPet;
                 d.allowCanvasRightClickForPet = true;
-                d.titleKey                    = petMenuOpen ? "NOW CHOOSE IT! (1/3)" : "PIXEL PET (1/3)";
+                d.titleKey                    = petMenuOpen ? "NOW CHOOSE IT! (1/4)" : "PIXEL PET (1/4)";
                 d.bodyKey                     = petMenuOpen
                     ? "Click 'VirtuPet' in the menu to bring your pixel egg home! <3"
                     : "Right-click the canvas and pick 'VirtuPet' (or click Adopt Now below) to summon your audio-reactive pixel pet!";
@@ -276,18 +286,28 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight             = SpotlightKind::moduleBounds;
                 d.action                = ActionKind::none;
                 d.preferSideOfSpotlight = true;
-                d.titleKey              = "PIXEL PET (2/3)";
+                d.titleKey              = "PIXEL PET (2/4)";
                 d.bodyKey               = "Play any music on your PC - audio energy hatches the egg & keeps your pet fed! Drag the pet around to play. :3";
                 d.actionButtonKey       = "";
             }
-            else
+            else if (d.stepIndex == 2)
             {
                 d.spotlight       = SpotlightKind::themeAndSkin;
                 d.action          = ActionKind::none;
-                d.titleKey        = "PIXEL PET (3/3)";
+                d.titleKey        = "PIXEL PET (3/4)";
                 d.bodyKey         = isTransparent
                     ? "Awesome - Transparent backdrop is ON! Press Ctrl+P anytime for click-through. To return to Normal anytime, click Normal in SKIN or right-click the Tray / Taskbar icon!"
                     : "Want your pet floating right over your desktop? Click the highlighted SKIN button yourself and pick Transparent! Anytime you want to revert, pick Normal in SKIN or right-click the Tray / Taskbar icon.";
+                d.actionButtonKey = "";
+            }
+            else
+            {
+                d.spotlight       = SpotlightKind::hideChrome;
+                d.action          = ActionKind::none;
+                d.titleKey        = "PIXEL PET (4/4)";
+                d.bodyKey         = chromeHidden
+                    ? "Awesome! Pure-Meter Mode is active - only your pet and meters remain! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
+                    : "Want zero toolbars around your pet? Click the highlighted Hide button to enter Pure-Meter Mode! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
                 d.actionButtonKey = "";
             }
             break;
@@ -300,7 +320,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight             = SpotlightKind::moduleBounds;
                 d.action                = ActionKind::openModuleGear;
                 d.preferSideOfSpotlight = true;
-                d.titleKey              = hasStickStep ? "PRO AUDIO (1/4)" : "PRO AUDIO (1/3)";
+                d.titleKey              = hasStickStep ? "PRO AUDIO (1/5)" : "PRO AUDIO (1/4)";
                 d.bodyKey               = "Every meter has a Gear icon for deep DSP controls (LUFS target, bands, scale). Click below to open & try adjusting live!";
                 d.actionButtonKey       = "Open Gear Panel";
             }
@@ -308,7 +328,7 @@ StepDescriptor getStepDescriptor (Scenario s,
             {
                 d.spotlight       = SpotlightKind::audioSource;
                 d.action          = ActionKind::none;
-                d.titleKey        = hasStickStep ? "PRO AUDIO (2/4)" : "PRO AUDIO (2/3)";
+                d.titleKey        = hasStickStep ? "PRO AUDIO (2/5)" : "PRO AUDIO (2/4)";
                 d.bodyKey         = "Pick System Output to meter everything, or choose App Audio Capture to isolate a single DAW, browser, or player.";
                 d.actionButtonKey = "";
             }
@@ -316,19 +336,29 @@ StepDescriptor getStepDescriptor (Scenario s,
             {
                 d.spotlight       = SpotlightKind::stickControl;
                 d.action          = ActionKind::toggleStickMode;
-                d.titleKey        = "PRO AUDIO (3/4)";
+                d.titleKey        = "PRO AUDIO (3/5)";
                 d.bodyKey         = stickActive
                     ? "Stick mode is ON! Switch Top/Bottom/Left/Right edge in the toolbar, drag the border to resize, or click below to exit."
                     : "Enable Stick mode to dock Y2Kmeter along your screen top/bottom/side edge so your DAW stays 100% unobstructed while mixing!";
                 d.actionButtonKey = stickActive ? "Exit Stick Mode" : "Enable Stick Mode";
             }
-            else
+            else if (d.stepIndex == (hasStickStep ? 3 : 2))
             {
                 d.spotlight       = SpotlightKind::presetsAndStick;
                 d.action          = ActionKind::switchToTranscriber;
-                d.titleKey        = hasStickStep ? "PRO AUDIO (4/4)" : "PRO AUDIO (3/3)";
+                d.titleKey        = hasStickStep ? "PRO AUDIO (4/5)" : "PRO AUDIO (3/4)";
                 d.bodyKey         = "Switch between Mixing, Mastering, Vocal, or Transcriber Studio in Presets. Right-click canvas anytime to add meters.";
                 d.actionButtonKey = "Try Transcriber";
+            }
+            else
+            {
+                d.spotlight       = SpotlightKind::hideChrome;
+                d.action          = ActionKind::none;
+                d.titleKey        = hasStickStep ? "PRO AUDIO (5/5)" : "PRO AUDIO (4/4)";
+                d.bodyKey         = chromeHidden
+                    ? "Great! Pure-Meter Mode is active for full-focus metering! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
+                    : "Want a distraction-free metering wall while mixing? Click the highlighted Hide button to enter Pure-Meter Mode! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
+                d.actionButtonKey = "";
             }
             break;
         }
@@ -380,7 +410,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight             = SpotlightKind::moduleBounds;
                 d.action                = ActionKind::openModuleGear;
                 d.preferSideOfSpotlight = true;
-                d.titleKey              = "DAW RECORDING (1/3)";
+                d.titleKey              = "DAW RECORDING (1/4)";
                 d.bodyKey               = "Your Track Card nameplate is live! Double-click its title, producer, BPM or Key to edit inline, drop a cover PNG, or open Gear to adjust layout & display.";
                 d.actionButtonKey       = "Open Gear Panel";
             }
@@ -388,18 +418,26 @@ StepDescriptor getStepDescriptor (Scenario s,
             {
                 d.spotlight       = SpotlightKind::audioSource;
                 d.action          = ActionKind::none;
-                d.titleKey        = "DAW RECORDING (2/3)";
+                d.titleKey        = "DAW RECORDING (2/4)";
                 d.bodyKey         = "Load Y2Kmeter VST3/AU on your DAW master bus for exact BAR/BPM sync, or pick App Audio Capture here to isolate FL Studio / Ableton / Logic.";
                 d.actionButtonKey = "";
             }
+            else if (d.stepIndex == 2)
+            {
+                d.spotlight       = SpotlightKind::exportVideo;
+                d.action          = ActionKind::openExportVideo;
+                d.titleKey        = "DAW RECORDING (3/4)";
+                d.bodyKey         = "No screen recorder needed! Click Open Export Video below (or right-click canvas -> Export Video) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in.";
+                d.actionButtonKey = "Open Export Video";
+            }
             else
             {
-                d.spotlight       = SpotlightKind::themeAndSkin;
+                d.spotlight       = SpotlightKind::hideChrome;
                 d.action          = ActionKind::none;
-                d.titleKey        = "DAW RECORDING (3/3)";
-                d.bodyKey         = (isTransparent || chromeHidden)
-                    ? "Awesome - your clean DAW capture look is live! To return to Normal anytime, click Normal in SKIN or right-click the Tray / Taskbar icon!"
-                    : "Click the highlighted SKIN button yourself to pick Transparent (or use Hide for zero borders) when recording over your DAW! Revert anytime via Normal in SKIN or right-clicking the Tray / Taskbar icon.";
+                d.titleKey        = "DAW RECORDING (4/4)";
+                d.bodyKey         = (chromeHidden || isTransparent)
+                    ? "Awesome! Pure-Meter Mode is active for clean DAW screen recording! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore controls."
+                    : "Recording live over your DAW? Click the highlighted Hide button for borderless Pure-Meter Mode (or pick Transparent in SKIN). Right-click, press Esc, or hover bottom-right anytime to restore.";
                 d.actionButtonKey = "";
             }
             break;
@@ -1213,7 +1251,7 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
     int minFooterW = PinkXP::ui (560);
     if (isSteamBuild_)
     {
-        const auto wsLabel   = y2k::tr ("Or browse Steam Workshop presets ->");
+        const auto wsLabel   = y2k::tr ("Or browse Workshop presets ->");
         const auto skipLabel = y2k::tr ("Skip (Keep Default)");
         const auto btnFont   = PinkXP::SymbolGlyphs::buttonFont (wsLabel, 9.0f, juce::Font::bold);
         const auto skipFont  = PinkXP::SymbolGlyphs::buttonFont (skipLabel, 9.0f, juce::Font::bold);
@@ -1350,7 +1388,7 @@ juce::Rectangle<int> OnboardingChooserContent::getWorkshopButtonBounds() const
         return {};
     const auto footer = getFooterBounds();
     const auto skip   = getSkipButtonBounds();
-    const auto label  = y2k::tr ("Or browse Steam Workshop presets ->");
+    const auto label  = y2k::tr ("Or browse Workshop presets ->");
     const auto font   = PinkXP::SymbolGlyphs::buttonFont (label, 8.5f, juce::Font::bold);
     const int  maxW   = juce::jmax (PinkXP::ui (160), skip.getX() - footer.getX() - PinkXP::ui (12));
     const int  btnW   = juce::jmin (maxW, juce::jmax (PinkXP::ui (210), measureSingleLineWidth (label, font) + PinkXP::ui (24)));
@@ -1600,7 +1638,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
             g.setColour (PinkXP::sel);
             g.drawRect (wsBtn, workshopHovered_ ? 2 : 1);
             g.setColour (PinkXP::ink);
-            const auto wsLabel = y2k::tr ("Or browse Steam Workshop presets ->");
+            const auto wsLabel = y2k::tr ("Or browse Workshop presets ->");
             PinkXP::SymbolGlyphs::drawText (g, wsLabel, wsBtn,
                                             juce::Justification::centred,
                                             PinkXP::SymbolGlyphs::buttonFont (wsLabel, 8.5f, juce::Font::bold));
@@ -1854,7 +1892,7 @@ juce::String OnboardingChooserContent::getTooltip()
     if (autostartHovered_)
         return y2k::help::make ("Start with System", "Launch Y2K Meter automatically at login so your music desk is always ready.");
     if (workshopHovered_)
-        return y2k::help::make ("Browse Workshop", "Explore community layouts and custom palettes on Steam Workshop.");
+        return y2k::help::make ("Browse Workshop", "Explore community layouts and custom palettes in the Workshop.");
     if (skipHovered_)
         return y2k::help::make ("Skip Setup", "Close this chooser and start directly with the default workspace.");
     if (hoveredCard_ >= 0 && hoveredCard_ < kScenarioCount)

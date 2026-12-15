@@ -5883,6 +5883,15 @@ juce::Rectangle<int> ModuleWorkspace::getOnboardingSpotlightBounds (OnboardingSp
                 return expandSafely (hideBtn.getBounds());
             return ! toolbar.isEmpty() ? toolbar : canvas;
 
+        case OnboardingSpotlightTarget::exportVideo:
+            if (exportVideoBtn.isVisible() && ! exportVideoBtn.getBounds().isEmpty())
+                return expandSafely (exportVideoBtn.getBounds());
+            if (toolbarOverflowBtn.isVisible() && ! toolbarOverflowBtn.getBounds().isEmpty())
+                return expandSafely (toolbarOverflowBtn.getBounds());
+            if (layoutPresetBox.isVisible() && ! layoutPresetBox.getBounds().isEmpty())
+                return expandSafely (layoutPresetBox.getBounds());
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+
         case OnboardingSpotlightTarget::canvas:
         default:
             return canvas;
@@ -5923,7 +5932,7 @@ void ModuleWorkspace::updatePresetBoxTooltip()
     {
         layoutPresetBox.setTooltip (y2k::help::make ("Presets",
             "Save or load local .settings presets, copy/import Desk Short Codes, share or download "
-            "community Workshop presets, or switch built-in one-click layouts."));
+            "Workshop presets, or switch built-in one-click layouts."));
     }
     else if (saveLoadUiVisible && layoutPresetUiVisible)
     {

@@ -53,6 +53,15 @@ public:
     void       setExportMvEnabled (bool enabled);
     bool       isExportMvEnabled() const noexcept { return exportMvEnabled_; }
     bool       isExportMvButtonVisibleForTest() const noexcept { return exportMvButton.isVisible(); }
+    juce::Rectangle<int> getDotHitBoundsForTest() const { return getDotHitBounds(); }
+    juce::Rectangle<int> getDotBandBoundsForTest() const
+    {
+        const auto r = computeRects (getContentBounds());
+        if (r.header.isEmpty() || r.time.isEmpty())
+            return {};
+        return juce::Rectangle<int>::leftTopRightBottom (r.header.getX(), r.header.getBottom(),
+                                                         r.header.getRight(), r.time.getY());
+    }
 
     AudioRecorder::OutputFormat getOutputFormat() const noexcept { return recorder.getOutputFormat(); }
     void                        setOutputFormat (AudioRecorder::OutputFormat fmt);

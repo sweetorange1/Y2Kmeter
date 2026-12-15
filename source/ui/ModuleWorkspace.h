@@ -1453,7 +1453,8 @@ public:
         audioSource,
         presetsAndStick,
         stickControl,
-        hideChrome
+        hideChrome,
+        exportVideo
     };
     juce::Rectangle<int> getOnboardingSpotlightBounds (OnboardingSpotlightTarget target) const;
 

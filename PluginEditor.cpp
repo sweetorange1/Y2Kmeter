@@ -7097,7 +7097,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
         y2k::steam::workshop::anyWorkshopBackendLinked(),
         onboardingPetMenuOpen_,
         PinkXP::getBackdropMode(),
-        isStickModeActive());
+        isStickModeActive(),
+        ! isChromeVisible());
 
     switch (desc.spotlight)
     {
@@ -7126,6 +7127,10 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
         case y2k::onboarding::SpotlightKind::hideChrome:
             return workspace->getOnboardingSpotlightBounds (
                 ModuleWorkspace::OnboardingSpotlightTarget::hideChrome).translated (wsPos.x, wsPos.y);
+
+        case y2k::onboarding::SpotlightKind::exportVideo:
+            return workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::exportVideo).translated (wsPos.x, wsPos.y);
 
         case y2k::onboarding::SpotlightKind::moduleBounds:
         {
@@ -7204,8 +7209,10 @@ void Y2KmeterAudioProcessorEditor::updateOnboardingSpotlightGeometry()
             || desc.spotlight == y2k::onboarding::SpotlightKind::presetsAndStick
             || desc.spotlight == y2k::onboarding::SpotlightKind::stickControl
             || desc.spotlight == y2k::onboarding::SpotlightKind::hideChrome
+            || desc.spotlight == y2k::onboarding::SpotlightKind::exportVideo
             || (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet && onboardingStepIndex_ == 1)
-            || (onboardingScenario_ == y2k::onboarding::Scenario::proAudio && onboardingStepIndex_ == 0))
+            || (onboardingScenario_ == y2k::onboarding::Scenario::proAudio && onboardingStepIndex_ == 0)
+            || (onboardingScenario_ == y2k::onboarding::Scenario::dawRecording && onboardingStepIndex_ == 0))
         {
             passThrough = passThrough.isEmpty() ? spotlight : passThrough.getUnion (spotlight);
         }
@@ -7766,6 +7773,17 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
             }
             break;
 
+        case AK::openExportVideo:
+        {
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent(); ed != nullptr && ! ed->editorBeingDestructed)
+                    ed->openExportVideoDialog();
+            });
+            break;
+        }
+
         case AK::none:
         default:
             break;
@@ -7944,8 +7962,10 @@ void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
         else if (onboardingStepIndex_ == 2)
         {
             const auto latest = y2k::onboarding::getStepDescriptor (
-                onboardingScenario_, 2, y2k::steam::workshop::anyWorkshopBackendLinked(), false, PinkXP::getBackdropMode());
-            if (tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
+                onboardingScenario_, 2, y2k::steam::workshop::anyWorkshopBackendLinked(), false,
+                PinkXP::getBackdropMode(), isStickModeActive(), ! isChromeVisible());
+            if (tutorialOverlay->getCurrentDescriptor().bodyKey != latest.bodyKey
+                || tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
                 tutorialOverlay->updateDescriptor (latest);
             updateOnboardingSpotlightGeometry();
         }
@@ -7992,6 +8012,10 @@ void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
 
     // 听歌桌搭：持续同步调色板展开后的聚光灯与点击穿透边界
     if (onboardingScenario_ == y2k::onboarding::Scenario::musicDesk && onboardingStepIndex_ == 1)
+    {
+        updateOnboardingSpotlightGeometry();
+    }
+    else if (onboardingScenario_ == y2k::onboarding::Scenario::dawRecording && onboardingStepIndex_ == 0)
     {
         updateOnboardingSpotlightGeometry();
     }

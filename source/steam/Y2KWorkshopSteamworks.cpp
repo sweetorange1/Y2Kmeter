@@ -45,11 +45,11 @@ namespace
             case k_EResultInsufficientPrivilege:   return "Insufficient Steam privilege (EResult 24)";
             case k_EResultLimitExceeded:           return "Limit exceeded (check preview < 1 MB or quota) (EResult 25)";
             case k_EResultInvalidParam:            return "Invalid Workshop parameter (EResult 8)";
-            case k_EResultBusy:                    return "Steam Workshop is busy, try again (EResult 10)";
+            case k_EResultBusy:                    return "Workshop is busy, try again (EResult 10)";
             case k_EResultRateLimitExceeded:       return "Rate limit exceeded, wait briefly and retry (EResult 84)";
             case k_EResultNotLoggedOn:             return "Not signed in to Steam (EResult 21)";
-            case k_EResultServiceUnavailable:      return "Steam Workshop service temporarily unavailable (EResult 20)";
-            case k_EResultLockingFailed:           return "Steam Workshop locking failed (EResult 33)";
+            case k_EResultServiceUnavailable:      return "Workshop service temporarily unavailable (EResult 20)";
+            case k_EResultLockingFailed:           return "Workshop locking failed (EResult 33)";
             default:                               return "Steam error (EResult " + std::to_string ((int) r) + ")";
         }
     }
@@ -458,7 +458,7 @@ namespace
                 if (bIOFailure || pResult == nullptr || ugc == nullptr)
                 {
                     out.ok           = false;
-                    out.errorMessage = "Steam Workshop query I/O error.";
+                    out.errorMessage = "Workshop query I/O error.";
                 }
                 else if (pResult->m_eResult != k_EResultOK)
                 {

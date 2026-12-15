@@ -116,9 +116,7 @@ void testStateMachineAndDescriptors()
 
     for (Scenario s : all)
     {
-        const int expectedSteps = (s == Scenario::streamOverlay)
-                                      ? 4
-                                      : (s == Scenario::proAudio && isStickModeSupportedOnPlatform() ? 4 : 3);
+        const int expectedSteps = (s == Scenario::proAudio && isStickModeSupportedOnPlatform()) ? 5 : 4;
         check (getStepCount (s) == expectedSteps, "scenario step count matches design");
         check (juce::String (scenarioTitleKey (s)).isNotEmpty(),    "scenario title non-empty");
         check (juce::String (scenarioSubtitleKey (s)).isNotEmpty(), "scenario subtitle non-empty");
@@ -128,6 +126,7 @@ void testStateMachineAndDescriptors()
             for (const char* t : tags)
                 check (juce::String (t).isNotEmpty(), "scenario tag non-empty");
 
+            bool hasHideModeStep = false;
             for (int step = 0; step < expectedSteps; ++step)
             {
                 const auto d = getStepDescriptor (s, step, steam, false, PinkXP::BackdropMode::normal);
@@ -136,9 +135,14 @@ void testStateMachineAndDescriptors()
                 check (d.totalSteps == expectedSteps, "descriptor totalSteps matches");
                 check (juce::String (d.titleKey).isNotEmpty(), "step title non-empty");
                 check (juce::String (d.bodyKey).isNotEmpty(),  "step body non-empty");
+                check (! juce::String (d.bodyKey).containsIgnoreCase ("Steam Workshop"),
+                       "step body never says Steam Workshop");
+                if (d.spotlight == SpotlightKind::hideChrome)
+                    hasHideModeStep = true;
                 if (d.action != ActionKind::none)
                     check (juce::String (d.actionButtonKey).isNotEmpty(), "action has label");
             }
+            check (hasHideModeStep, "every onboarding scenario guides Pure-Meter Hide Mode");
         }
     }
 
@@ -185,14 +189,19 @@ void testStateMachineAndDescriptors()
            && juce::String (dStream3Vis.bodyKey) != juce::String (dStream3Hid.bodyKey),
            "stream step 3 spotlights Hide and dynamically celebrates when chrome is hidden");
 
-    // 验证 DAW Screen-Rec Step 3 同样不自动切透明，手动切换后动态反馈
-    const auto dDaw2Norm  = getStepDescriptor (Scenario::dawRecording, 2, false, false, PinkXP::BackdropMode::normal, false, false);
-    const auto dDaw2Trans = getStepDescriptor (Scenario::dawRecording, 2, false, false, PinkXP::BackdropMode::transparent, false, false);
-    check (dDaw2Norm.action == ActionKind::none && dDaw2Norm.spotlight == SpotlightKind::themeAndSkin
-           && juce::String (dDaw2Norm.bodyKey) != juce::String (dDaw2Trans.bodyKey),
-           "dawRecording step 3 hands-on spotlights SKIN and dynamically reacts to manual Transparent");
+    // 验证 DAW Screen-Rec Step 3 引导直接导出音视频 MP4，Step 4 引导隐藏模式（动态庆祝反馈）
+    const auto dDaw2Export = getStepDescriptor (Scenario::dawRecording, 2, false, false, PinkXP::BackdropMode::normal, false, false);
+    check (dDaw2Export.spotlight == SpotlightKind::exportVideo
+           && dDaw2Export.action == ActionKind::openExportVideo
+           && juce::String (dDaw2Export.actionButtonKey) == "Open Export Video",
+           "dawRecording step 3 guides direct Export Video (MP4)");
+    const auto dDaw3Vis = getStepDescriptor (Scenario::dawRecording, 3, false, false, PinkXP::BackdropMode::normal, false, false);
+    const auto dDaw3Hid = getStepDescriptor (Scenario::dawRecording, 3, false, false, PinkXP::BackdropMode::normal, false, true);
+    check (dDaw3Vis.action == ActionKind::none && dDaw3Vis.spotlight == SpotlightKind::hideChrome
+           && juce::String (dDaw3Vis.bodyKey) != juce::String (dDaw3Hid.bodyKey),
+           "dawRecording step 4 hands-on spotlights Hide Mode and dynamically reacts to chromeHidden");
 
-    // 验证专业混音赛道 Windows 下第 3 步 Stick 贴边模式引导与开/关文案切换
+    // 验证专业混音赛道 Windows 下第 3 步 Stick 贴边模式引导、第 4 步扒谱、第 5 步隐藏模式
     if (isStickModeSupportedOnPlatform())
     {
         const auto dStickOff = getStepDescriptor (Scenario::proAudio, 2, false, false, PinkXP::BackdropMode::normal, false);
@@ -201,8 +210,13 @@ void testStateMachineAndDescriptors()
         check (dStickOff.action == ActionKind::toggleStickMode,    "proAudio step 3 toggles stick mode");
         check (juce::String (dStickOff.actionButtonKey) != juce::String (dStickOn.actionButtonKey),
                "proAudio step 3 flips label between Enable and Exit Stick Mode");
-        const auto dProLast = getStepDescriptor (Scenario::proAudio, 3, false, false, PinkXP::BackdropMode::normal, false);
-        check (dProLast.action == ActionKind::switchToTranscriber, "proAudio step 4 offers Try Transcriber");
+        const auto dProStep4 = getStepDescriptor (Scenario::proAudio, 3, false, false, PinkXP::BackdropMode::normal, false);
+        check (dProStep4.action == ActionKind::switchToTranscriber, "proAudio step 4 offers Try Transcriber");
+        const auto dProLastVis = getStepDescriptor (Scenario::proAudio, 4, false, false, PinkXP::BackdropMode::normal, false, false);
+        const auto dProLastHid = getStepDescriptor (Scenario::proAudio, 4, false, false, PinkXP::BackdropMode::normal, false, true);
+        check (dProLastVis.spotlight == SpotlightKind::hideChrome
+               && juce::String (dProLastVis.bodyKey) != juce::String (dProLastHid.bodyKey),
+               "proAudio step 5 spotlights Hide Mode and dynamically reacts to chromeHidden");
     }
 }
 
@@ -998,7 +1012,9 @@ void testSteamReviewBannerLogicAndUi()
     const char* const p04ZhKeys[] = {
         "Start at Login",
         "Start Y2K Meter at login (can disable anytime in System Tray)",
-        "Or browse Steam Workshop presets ->",
+        "Or browse Workshop presets ->",
+        "Open Export Video",
+        "Hide Mode",
         "Enjoying Y2K Meter? It's 100% free & open-source - an honest review on Steam really helps an indie dev!",
         "Leave a Review on Steam",
         "Don't Ask Again"
@@ -1009,6 +1025,8 @@ void testSteamReviewBannerLogicAndUi()
         check (translated.isNotEmpty() && translated != juce::String (k),
                "P04 zh-CN translation exists and differs from English key");
     }
+    check (! y2k::tr ("Or browse Workshop presets ->").containsIgnoreCase ("Steam"),
+           "Workshop chooser CTA zh-CN translation never mentions Steam");
 
     // 6) 真实 PluginEditor 零裁切悬浮几何不变量 + Pixel Pet 清爽无重叠布局不变量
     {

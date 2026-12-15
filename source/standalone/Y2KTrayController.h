@@ -359,7 +359,7 @@ private:
         const juce::String launchWinampLabel         = y2k::tr ("Launch Winamp");
         const juce::String closeWinampLabel          = y2k::tr ("Close Winamp");
         const juce::String winampMenuLabel           = closeWinampNow ? closeWinampLabel : launchWinampLabel;
-        const juce::String workshopMenuLabel         = y2k::tr (steamBuild ? "Steam Workshop" : "Community Workshop");
+        const juce::String workshopMenuLabel         = y2k::tr ("Workshop");
         const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
         const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");

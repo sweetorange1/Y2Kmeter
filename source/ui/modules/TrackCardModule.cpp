@@ -20,13 +20,42 @@
 
 namespace
 {
-    // 强制转换为 SoftwareImageType 并等比中心裁切缩放到 maxSide x maxSide（零 Direct2D、零 Image::rescaled）
+    constexpr int    kTrackCardCoverMaxSide  = 512;
+    constexpr size_t kMaxCoverRawBytes       = 192u * 1024u;
+    constexpr int    kMaxCoverBase64Length   = 262144;
+
+    int resolveMasterCoverSide (const juce::Image& src) noexcept
+    {
+        if (! src.isValid())
+            return kTrackCardCoverMaxSide;
+        const int crop = juce::jmin (src.getWidth(), src.getHeight());
+        return juce::jlimit (16, kTrackCardCoverMaxSide, crop);
+    }
+
+    bool imageHasNonOpaquePixels (const juce::Image& img)
+    {
+        if (! img.isValid() || ! img.hasAlphaChannel())
+            return false;
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+        const int w = img.getWidth();
+        const int h = img.getHeight();
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (bd.getPixelColour (x, y).getAlpha() < 252)
+                    return true;
+        return false;
+    }
+
+    // 强制转换为 SoftwareImageType 并等比中心裁切高质量重采样到 side x side（纯 CPU，零 Direct2D、零 Image::rescaled）：
+    //   · 降采样（crop > side）：预乘 Alpha 面积盒式滤波（INTER_AREA 级抗锯齿，细线条/插画边缘锐利零锯齿、透明 Logo 零黑边）；
+    //   · 1:1（crop == side）：无损逐像素拷贝；
+    //   · 升采样（crop < side）：预乘 Alpha 双线性插值。
     juce::Image makeSquareSoftwareCover (const juce::Image& src, int targetSide)
     {
         if (! src.isValid() || src.getWidth() <= 0 || src.getHeight() <= 0)
             return {};
 
-        const int side = juce::jlimit (16, 256, targetSide);
+        const int side = juce::jlimit (16, kTrackCardCoverMaxSide, targetSide);
         const int sw   = src.getWidth();
         const int sh   = src.getHeight();
         const int crop = juce::jmin (sw, sh);
@@ -35,14 +64,116 @@ namespace
 
         juce::Image out (juce::Image::ARGB, side, side, true, juce::SoftwareImageType {});
         {
+            juce::Image::BitmapData srcBd (src, juce::Image::BitmapData::readOnly);
             juce::Image::BitmapData dstBd (out, juce::Image::BitmapData::writeOnly);
-            for (int y = 0; y < side; ++y)
+
+            if (crop == side)
             {
-                const int sy = juce::jlimit (0, sh - 1, oy + (y * crop) / side);
-                for (int x = 0; x < side; ++x)
+                for (int y = 0; y < side; ++y)
+                    for (int x = 0; x < side; ++x)
+                        dstBd.setPixelColour (x, y, srcBd.getPixelColour (ox + x, oy + y));
+            }
+            else if (crop > side)
+            {
+                const double scale = (double) crop / (double) side;
+                for (int y = 0; y < side; ++y)
                 {
-                    const int sx = juce::jlimit (0, sw - 1, ox + (x * crop) / side);
-                    dstBd.setPixelColour (x, y, src.getPixelAt (sx, sy));
+                    const double sy0 = (double) oy + (double) y * scale;
+                    const double sy1 = (double) oy + (double) (y + 1) * scale;
+                    const int    iy0 = juce::jlimit (0, sh - 1, (int) std::floor (sy0));
+                    const int    iy1 = juce::jlimit (iy0, sh - 1, (int) std::ceil (sy1) - 1);
+
+                    for (int x = 0; x < side; ++x)
+                    {
+                        const double sx0 = (double) ox + (double) x * scale;
+                        const double sx1 = (double) ox + (double) (x + 1) * scale;
+                        const int    ix0 = juce::jlimit (0, sw - 1, (int) std::floor (sx0));
+                        const int    ix1 = juce::jlimit (ix0, sw - 1, (int) std::ceil (sx1) - 1);
+
+                        double sumW = 0.0, sumA = 0.0, sumR = 0.0, sumG = 0.0, sumB = 0.0;
+                        for (int iy = iy0; iy <= iy1; ++iy)
+                        {
+                            const double wy = juce::jmin (sy1, (double) (iy + 1)) - juce::jmax (sy0, (double) iy);
+                            if (wy <= 0.0)
+                                continue;
+                            for (int ix = ix0; ix <= ix1; ++ix)
+                            {
+                                const double wx = juce::jmin (sx1, (double) (ix + 1)) - juce::jmax (sx0, (double) ix);
+                                if (wx <= 0.0)
+                                    continue;
+                                const double w = wx * wy;
+                                const auto   c = srcBd.getPixelColour (ix, iy);
+                                const double af = (double) c.getAlpha() * (1.0 / 255.0);
+                                const double wa = w * af;
+                                sumW += w;
+                                sumA += wa;
+                                sumR += wa * (double) c.getRed();
+                                sumG += wa * (double) c.getGreen();
+                                sumB += wa * (double) c.getBlue();
+                            }
+                        }
+
+                        if (sumW > 0.0 && sumA > 1.0e-7)
+                        {
+                            const int a = juce::jlimit (0, 255, (int) std::lround ((sumA / sumW) * 255.0));
+                            const int r = juce::jlimit (0, 255, (int) std::lround (sumR / sumA));
+                            const int g = juce::jlimit (0, 255, (int) std::lround (sumG / sumA));
+                            const int b = juce::jlimit (0, 255, (int) std::lround (sumB / sumA));
+                            dstBd.setPixelColour (x, y, juce::Colour::fromRGBA ((uint8_t) r, (uint8_t) g, (uint8_t) b, (uint8_t) a));
+                        }
+                        else
+                        {
+                            dstBd.setPixelColour (x, y, juce::Colour ((juce::uint32) 0));
+                        }
+                    }
+                }
+            }
+            else
+            {
+                const double scale = (double) crop / (double) side;
+                for (int y = 0; y < side; ++y)
+                {
+                    const double sy = (double) oy + ((double) y + 0.5) * scale - 0.5;
+                    const int    y0 = juce::jlimit (0, sh - 1, (int) std::floor (sy));
+                    const int    y1 = juce::jlimit (0, sh - 1, y0 + 1);
+                    const double fy = juce::jlimit (0.0, 1.0, sy - (double) y0);
+
+                    for (int x = 0; x < side; ++x)
+                    {
+                        const double sx = (double) ox + ((double) x + 0.5) * scale - 0.5;
+                        const int    x0 = juce::jlimit (0, sw - 1, (int) std::floor (sx));
+                        const int    x1 = juce::jlimit (0, sw - 1, x0 + 1);
+                        const double fx = juce::jlimit (0.0, 1.0, sx - (double) x0);
+
+                        const double w00 = (1.0 - fx) * (1.0 - fy);
+                        const double w10 = fx * (1.0 - fy);
+                        const double w01 = (1.0 - fx) * fy;
+                        const double w11 = fx * fy;
+
+                        const auto c00 = srcBd.getPixelColour (x0, y0);
+                        const auto c10 = srcBd.getPixelColour (x1, y0);
+                        const auto c01 = srcBd.getPixelColour (x0, y1);
+                        const auto c11 = srcBd.getPixelColour (x1, y1);
+
+                        const double a00 = w00 * (double) c00.getAlpha() * (1.0 / 255.0);
+                        const double a10 = w10 * (double) c10.getAlpha() * (1.0 / 255.0);
+                        const double a01 = w01 * (double) c01.getAlpha() * (1.0 / 255.0);
+                        const double a11 = w11 * (double) c11.getAlpha() * (1.0 / 255.0);
+                        const double sumA = a00 + a10 + a01 + a11;
+
+                        if (sumA > 1.0e-7)
+                        {
+                            const int a = juce::jlimit (0, 255, (int) std::lround (sumA * 255.0));
+                            const int r = juce::jlimit (0, 255, (int) std::lround ((a00 * c00.getRed()   + a10 * c10.getRed()   + a01 * c01.getRed()   + a11 * c11.getRed())   / sumA));
+                            const int g = juce::jlimit (0, 255, (int) std::lround ((a00 * c00.getGreen() + a10 * c10.getGreen() + a01 * c01.getGreen() + a11 * c11.getGreen()) / sumA));
+                            const int b = juce::jlimit (0, 255, (int) std::lround ((a00 * c00.getBlue()  + a10 * c10.getBlue()  + a01 * c01.getBlue()  + a11 * c11.getBlue())  / sumA));
+                            dstBd.setPixelColour (x, y, juce::Colour::fromRGBA ((uint8_t) r, (uint8_t) g, (uint8_t) b, (uint8_t) a));
+                        }
+                        else
+                        {
+                            dstBd.setPixelColour (x, y, juce::Colour ((juce::uint32) 0));
+                        }
+                    }
                 }
             }
         }
@@ -54,33 +185,81 @@ namespace
         if (! src.isValid())
             return {};
 
-        // Cascade PNG 128 -> 96 -> 64 -> 48 -> JPEG 96 -> JPEG 64 so NO valid dropped cover
-        // can ever silently drop to empty Base64 (<= 96 KB raw / <= 128 KB Base64).
-        constexpr size_t kMaxRawBytes = 96u * 1024u;
-        static constexpr int kPngSides[] = { 128, 96, 64, 48 };
-        for (int side : kPngSides)
+        const int nativeSide = resolveMasterCoverSide (src);
+        const bool hasAlpha  = imageHasNonOpaquePixels (src);
+
+        auto tryPng = [&] (int side, size_t maxBytes) -> juce::String
         {
-            const auto thumb = makeSquareSoftwareCover (src, side);
+            const int effSide = juce::jmin (nativeSide, side);
+            const auto thumb = (src.getWidth() == effSide && src.getHeight() == effSide)
+                                   ? src
+                                   : makeSquareSoftwareCover (src, effSide);
             juce::MemoryOutputStream mos;
             juce::PNGImageFormat png;
-            if (png.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= kMaxRawBytes)
+            if (png.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= maxBytes)
                 return juce::Base64::toBase64 (mos.getData(), mos.getDataSize());
-        }
-
-        const struct JpegAttempt { int side; float quality; } kJpegAttempts[] = {
-            { 96, 0.88f },
-            { 64, 0.72f }
+            return {};
         };
-        for (const auto& ja : kJpegAttempts)
+
+        auto tryJpeg = [&] (int side, float quality, size_t maxBytes) -> juce::String
         {
-            const auto thumb = makeSquareSoftwareCover (src, ja.side);
+            const int effSide = juce::jmin (nativeSide, side);
+            const auto thumb = (src.getWidth() == effSide && src.getHeight() == effSide)
+                                   ? src
+                                   : makeSquareSoftwareCover (src, effSide);
             juce::MemoryOutputStream mos;
             juce::JPEGImageFormat jpg;
-            jpg.setQuality (ja.quality);
-            if (jpg.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= kMaxRawBytes)
+            jpg.setQuality (quality);
+            if (jpg.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= maxBytes)
                 return juce::Base64::toBase64 (mos.getData(), mos.getDataSize());
+            return {};
+        };
+
+        if (hasAlpha)
+        {
+            // 带透明通道的制作人 Logo：优先保留无损 PNG（512 -> 384 -> 256 -> 192 -> 128 -> 96 -> 64）
+            static constexpr int kAlphaPngSides[] = { 512, 384, 256, 192, 128, 96, 64 };
+            int lastSide = -1;
+            for (int side : kAlphaPngSides)
+            {
+                const int eff = juce::jmin (nativeSide, side);
+                if (eff == lastSide) continue;
+                lastSide = eff;
+                if (auto b64 = tryPng (eff, kMaxCoverRawBytes); b64.isNotEmpty())
+                    return b64;
+            }
         }
-        return {};
+        else
+        {
+            // 不透明小图/像素 Logo（<=256px 且无损 PNG <= 96 KB）：优先无损 PNG
+            if (nativeSide <= 256)
+            {
+                if (auto b64 = tryPng (nativeSide, 96u * 1024u); b64.isNotEmpty())
+                    return b64;
+            }
+
+            // 不透明高清封面/插画：优先高画质 512px JPEG（4K 导出与 200% DPI 下依然锐利，体积仅 ~50-110 KB）
+            const struct JpegAttempt { int side; float quality; } kHighResJpeg[] = {
+                { 512, 0.94f },
+                { 512, 0.88f },
+                { 384, 0.90f },
+                { 256, 0.88f },
+                { 192, 0.84f },
+                { 128, 0.80f },
+                {  96, 0.78f },
+                {  64, 0.72f }
+            };
+            for (const auto& ja : kHighResJpeg)
+            {
+                if (auto b64 = tryJpeg (ja.side, ja.quality, kMaxCoverRawBytes); b64.isNotEmpty())
+                    return b64;
+            }
+        }
+
+        // 兜底：极端情况压缩回低尺寸 JPEG，确保绝不静默丢图
+        if (auto b64 = tryJpeg (128, 0.78f, kMaxCoverRawBytes); b64.isNotEmpty())
+            return b64;
+        return tryJpeg (64, 0.72f, kMaxCoverRawBytes);
     }
 
     juce::Image decodeRawCoverBytes (const void* data, size_t sizeBytes, int maxSide = 4096)
@@ -90,18 +269,18 @@ namespace
 
         // 1) Try JUCE built-in ImageFileFormat first, then Windows WIC (IWICImagingFactory) fallback for .webp / .bmp
         if (auto raw = juce::ImageFileFormat::loadFrom (data, sizeBytes); raw.isValid())
-            return makeSquareSoftwareCover (raw, 128);
+            return makeSquareSoftwareCover (raw, resolveMasterCoverSide (raw));
 
        #if JUCE_WINDOWS
         if (auto wicImg = y2k::winwic::decodeMemoryToSoftwareArgb (data, sizeBytes, maxSide); wicImg.isValid())
-            return makeSquareSoftwareCover (wicImg, 128);
+            return makeSquareSoftwareCover (wicImg, resolveMasterCoverSide (wicImg));
        #endif
         return {};
     }
 
     juce::Image decodeCoverFromBase64 (const juce::String& b64)
     {
-        if (b64.isEmpty() || b64.length() > 163840)
+        if (b64.isEmpty() || b64.length() > kMaxCoverBase64Length)
             return {};
 
         juce::MemoryOutputStream decoded;
@@ -111,7 +290,7 @@ namespace
         if (! TrackCardModule::validateCoverImageHeaderBytes (decoded.getData(), decoded.getDataSize(), 4096, 2u * 1024u * 1024u))
             return {};
 
-        return decodeRawCoverBytes (decoded.getData(), decoded.getDataSize(), 512);
+        return decodeRawCoverBytes (decoded.getData(), decoded.getDataSize(), 1024);
     }
 
     // ------------------------------------------------------------------
@@ -1399,15 +1578,17 @@ void TrackCardModule::tryRestoreStickyBackup()
     pixelCoverFilter_ = data.pixelCoverFilter;
     followSystem_     = (! isPluginHost_) && data.followSystem;
 
-    customCoverSrc_     = {};
-    customCoverDisplay_ = {};
+    customCoverSrc_         = {};
+    customCoverDisplay_     = {};
+    customCoverScaledCache_ = {};
+    customCoverScaledSide_  = 0;
     cachedCoverPngB64_.clear();
     if (data.coverArtPngB64.isNotEmpty())
     {
         auto decoded = decodeCoverFromBase64 (data.coverArtPngB64);
         if (decoded.isValid())
         {
-            customCoverSrc_       = makeSquareSoftwareCover (decoded, 128);
+            customCoverSrc_       = makeSquareSoftwareCover (decoded, resolveMasterCoverSide (decoded));
             customCoverPixelFlag_ = ! pixelCoverFilter_;
             cachedCoverPngB64_    = data.coverArtPngB64;
             rebuildCachedCoversIfNeeded (latestMediaSnap_);
@@ -1738,10 +1919,12 @@ bool TrackCardModule::setCustomCoverImage (const juce::Image& image)
     if (! image.isValid() || image.getWidth() <= 0 || image.getHeight() <= 0)
         return false;
 
-    customCoverSrc_       = makeSquareSoftwareCover (image, 128);
-    customCoverDisplay_   = {};
-    customCoverPixelFlag_ = ! pixelCoverFilter_;
-    cachedCoverPngB64_    = encodeCoverToCompactBase64 (customCoverSrc_);
+    customCoverSrc_         = makeSquareSoftwareCover (image, resolveMasterCoverSide (image));
+    customCoverDisplay_     = {};
+    customCoverScaledCache_ = {};
+    customCoverScaledSide_  = 0;
+    customCoverPixelFlag_   = ! pixelCoverFilter_;
+    cachedCoverPngB64_      = encodeCoverToCompactBase64 (customCoverSrc_);
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
     saveStickyBackupIfPrimary();
     if (isControlPanelOpen())
@@ -1861,8 +2044,10 @@ void TrackCardModule::launchImportAudioMetadataDialog()
 
 void TrackCardModule::clearCustomCoverImage()
 {
-    customCoverSrc_     = {};
-    customCoverDisplay_ = {};
+    customCoverSrc_         = {};
+    customCoverDisplay_     = {};
+    customCoverScaledCache_ = {};
+    customCoverScaledSide_  = 0;
     cachedCoverPngB64_.clear();
     saveStickyBackupIfPrimary();
     if (isControlPanelOpen())
@@ -1923,8 +2108,10 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     pixelCoverFilter_  = (bool) state.getProperty ("pixelCoverFilter",  false);
     followSystem_      = (! isPluginHost_) && (bool) state.getProperty ("followSystem", false);
 
-    customCoverSrc_     = {};
-    customCoverDisplay_ = {};
+    customCoverSrc_         = {};
+    customCoverDisplay_     = {};
+    customCoverScaledCache_ = {};
+    customCoverScaledSide_  = 0;
     cachedCoverPngB64_.clear();
     const auto b64 = state.getProperty ("coverArtPngB64", "").toString();
     if (b64.isNotEmpty())
@@ -1932,7 +2119,7 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
         auto decoded = decodeCoverFromBase64 (b64);
         if (decoded.isValid())
         {
-            customCoverSrc_       = makeSquareSoftwareCover (decoded, 128);
+            customCoverSrc_       = makeSquareSoftwareCover (decoded, resolveMasterCoverSide (decoded));
             customCoverPixelFlag_ = ! pixelCoverFilter_;
             cachedCoverPngB64_    = b64;
             rebuildCachedCoversIfNeeded (latestMediaSnap_);
@@ -2507,12 +2694,53 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
 
     if (coverImg.isValid())
     {
-        g.setImageResamplingQuality (pixelCoverFilter_
-                                         ? juce::Graphics::lowResamplingQuality
-                                         : juce::Graphics::mediumResamplingQuality);
-        g.drawImage (coverImg,
-                     inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
-                     0, 0, coverImg.getWidth(), coverImg.getHeight());
+        if (pixelCoverFilter_)
+        {
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            g.drawImage (coverImg,
+                         inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
+                         0, 0, coverImg.getWidth(), coverImg.getHeight());
+        }
+        else
+        {
+            const float physScale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+            const int targetPhysSide = juce::jlimit (16, kTrackCardCoverMaxSide,
+                juce::roundToInt ((float) juce::jmax (inner.getWidth(), inner.getHeight()) * physScale));
+
+            const juce::Image* imgToDraw = &coverImg;
+            if (coverImg.getWidth() > targetPhysSide || coverImg.getHeight() > targetPhysSide)
+            {
+                const bool isCustom = (&coverImg == &customCoverDisplay_);
+                if (isCustom)
+                {
+                    if (! customCoverScaledCache_.isValid() || customCoverScaledSide_ != targetPhysSide)
+                    {
+                        customCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
+                        customCoverScaledSide_  = targetPhysSide;
+                    }
+                    if (customCoverScaledCache_.isValid())
+                        imgToDraw = &customCoverScaledCache_;
+                }
+                else
+                {
+                    if (! mediaCoverScaledCache_.isValid()
+                        || mediaCoverScaledSide_ != targetPhysSide
+                        || mediaCoverScaledGen_ != cachedMediaArtGen_)
+                    {
+                        mediaCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
+                        mediaCoverScaledSide_  = targetPhysSide;
+                        mediaCoverScaledGen_   = cachedMediaArtGen_;
+                    }
+                    if (mediaCoverScaledCache_.isValid())
+                        imgToDraw = &mediaCoverScaledCache_;
+                }
+            }
+
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (*imgToDraw,
+                         inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
+                         0, 0, imgToDraw->getWidth(), imgToDraw->getHeight());
+        }
     }
     else
     {

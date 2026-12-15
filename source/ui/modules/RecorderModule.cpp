@@ -465,8 +465,8 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
     r.value = r.slider.removeFromRight (valueW);
     r.slider.removeFromRight (PinkXP::ui (2));
 
-    // 剩余空间给红点区，然后收紧到「红点 + 光晕」的实际高度：
-    //   多出来的空白留在上方，红点贴住下面的计时器，而不是悬在中间。
+    // 剩余空间给红点区，收紧到「红点 + 光晕」的实际高度并在可用区垂直居中：
+    //   无论模块拉多高多大，红点按钮始终稳居中央而非沉底贴着计时器。
     r.dot = area;
 
     const int cell = computeDotCell (r.dot);
@@ -474,7 +474,7 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
     {
         const int need = cell * kDotSpan + cell;
         if (r.dot.getHeight() > need)
-            r.dot = r.dot.withTop (r.dot.getBottom() - need);
+            r.dot = r.dot.withSizeKeepingCentre (r.dot.getWidth(), need);
     }
 
     return r;

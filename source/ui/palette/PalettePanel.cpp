@@ -1408,8 +1408,8 @@ PalettePanel::PalettePanel()
     addChildComponent(importBtn_);
 
     workshopBtn_.setButtonText("Workshop");
-    workshopBtn_.setTooltip(y2k::help::make("Steam Workshop",
-        "Share or browse color palettes on Steam Workshop"));
+    workshopBtn_.setTooltip(y2k::help::make("Workshop",
+        "Share or browse color palettes in the Workshop"));
     workshopBtn_.onClick = [this]
     {
         if (onOpenWorkshopPalette)

@@ -1138,7 +1138,7 @@ namespace
                 }
                 else
                 {
-                    res.errorMessage = "Invalid response from Community Workshop server.";
+                    res.errorMessage = "Invalid response from Workshop server.";
                 }
             }
             else
@@ -1502,7 +1502,7 @@ namespace
                 y2k::steam::workshop::ActionResult r;
                 r.ok           = false;
                 r.itemId       = id;
-                r.errorMessage = "Published Community Workshop items cannot be deleted directly from the client.";
+                r.errorMessage = "Published Workshop items cannot be deleted directly from the client.";
                 juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable { cb (std::move (r)); });
             }
             return false;
@@ -1968,7 +1968,7 @@ void fetchAndLoadPackageByCode (const juce::String& rawCodeId,
                 }
                 else
                 {
-                    res.errorMessage = "Invalid item metadata returned from Community Workshop.";
+                    res.errorMessage = "Invalid item metadata returned from Workshop.";
                 }
             }
         }

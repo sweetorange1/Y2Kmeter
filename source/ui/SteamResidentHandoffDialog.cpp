@@ -8,11 +8,11 @@ namespace y2k::ui
 
 namespace
 {
-    constexpr const char* kTitleKey    = "Y2K METER // STEAM WORKSHOP";
+    constexpr const char* kTitleKey    = "Y2K METER // WORKSHOP";
     constexpr const char* kHeadlineKey = "Running in Silent Resident Mode";
     constexpr const char* kBodyKey     =
         "Y2K Meter started silently without launching Steam so it won't hijack your \"In-Game\" status or Family Sharing.\n\n"
-        "To browse or publish Steam Workshop presets, relaunch via Steam.";
+        "To browse or publish Workshop presets, relaunch via Steam.";
     constexpr const char* kRelaunchKey = "Relaunch via Steam";
     constexpr const char* kStayKey     = "Stay in Silent Mode";
 

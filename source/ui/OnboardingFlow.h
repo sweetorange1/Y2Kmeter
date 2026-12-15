@@ -53,7 +53,8 @@ enum class SpotlightKind : int
     audioSource     = 3,
     presetsAndStick = 4,
     hideChrome      = 5,
-    stickControl    = 6
+    stickControl    = 6,
+    exportVideo     = 7
 };
 
 enum class ActionKind : int
@@ -65,7 +66,8 @@ enum class ActionKind : int
     adoptVirtuPet        = 4,
     openModuleGear       = 5,
     switchToTranscriber  = 6,
-    toggleStickMode      = 7
+    toggleStickMode      = 7,
+    openExportVideo      = 8
 };
 
 struct StepDescriptor

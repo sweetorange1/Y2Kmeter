@@ -351,10 +351,9 @@ namespace
 
     juce::String buildDecodedSummary (const DecodedShortCode& d)
     {
-        if (d.kind == DecodedShortCodeKind::workshopSteam)
-            return y2k::trf ("Steam Workshop Preset #{0}", juce::String (d.workshopItemId));
-        if (d.kind == DecodedShortCodeKind::workshopWeb)
-            return y2k::trf ("Community Workshop Preset #{0}", juce::String (d.workshopItemId));
+        if (d.kind == DecodedShortCodeKind::workshopSteam
+            || d.kind == DecodedShortCodeKind::workshopWeb)
+            return y2k::trf ("Workshop Preset #{0}", juce::String (d.workshopItemId));
         if (d.kind != DecodedShortCodeKind::offlineSetup)
             return {};
 

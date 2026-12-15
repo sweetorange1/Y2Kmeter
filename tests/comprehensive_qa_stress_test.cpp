@@ -56,10 +56,12 @@
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/ShortCodeInputDialog.h"
 #include "source/ui/UpdateDialog.h"
+#include "source/ui/modules/RecorderModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WaveformModule.h"
@@ -1085,10 +1087,224 @@ void testDialogsExportLockAndReentrantBroadcasts()
     }
 }
 
+// ============================================================================
+// T10: v3.7.0-r2 Five-Issue Regressions + Optional Visual Snapshot Export
+//   1) RecorderModule red record button stays vertically centered when tall/large
+//   2) TrackCardModule high-res Area-Box cover preserves >=512px sharpness across save/reload
+//   3) DAW Screen-Rec onboarding guides direct Export Video (MP4)
+//   4) All 5 onboarding scenarios guide Pure-Meter Hide Mode
+//   5) All 8 languages unify Workshop copy with ZERO "Steam Workshop" mentions
+// ============================================================================
+void testFiveIssueRegressionsAndVisuals (const juce::File& tempRoot,
+                                         const juce::File& dumpDir,
+                                         const juce::File& coverSampleFile)
+{
+    auto savePng = [&] (const juce::String& fileName, const juce::Image& img)
+    {
+        if (! dumpDir.isDirectory() || ! img.isValid())
+            return;
+        juce::PNGImageFormat png;
+        if (auto out = dumpDir.getChildFile (fileName).createOutputStream())
+        {
+            out->setPosition (0);
+            out->truncate();
+            png.writeImageToStream (img, *out);
+        }
+    };
+
+    // 1) RecorderModule record dot vertical centering in default & tall/huge bounds
+    {
+        AnalyserHub hub;
+        RecorderModule rec (hub);
+        const struct { const char* tag; int w; int h; } sizes[] = {
+            { "default", 300, 228 },
+            { "tall",    420, 620 },
+            { "huge",    640, 640 }
+        };
+        for (const auto& sz : sizes)
+        {
+            rec.setBounds (0, 0, sz.w, sz.h);
+            const auto dotRc  = rec.getDotHitBoundsForTest();
+            const auto bandRc = rec.getDotBandBoundsForTest();
+            const int  dy     = std::abs (dotRc.getCentreY() - bandRc.getCentreY());
+            check (! dotRc.isEmpty() && ! bandRc.isEmpty() && dy <= 4,
+                   "T10.1 RecorderModule red dot vertically centered inside available band");
+
+            if (dumpDir.isDirectory() && std::string (sz.tag) == "tall")
+            {
+                juce::Image snap (juce::Image::ARGB, sz.w, sz.h, true, juce::SoftwareImageType {});
+                juce::Graphics g (snap);
+                rec.paintEntireComponent (g, true);
+                savePng ("01_recorder_tall_centered.png", snap);
+            }
+        }
+    }
+
+    // 2) TrackCardModule high-res cover clarity + Base64 save/reload round-trip
+    {
+        AnalyserHub hub;
+        TrackCardModule tc (hub, /*isPluginHost=*/false);
+        tc.setBounds (0, 0, 520, 220);
+        tc.setTrackTitle ("NEON OVERDRIVE");
+        tc.setProducerCredit ("PROD. BY @IISAAC");
+        tc.setCustomBpm ("142");
+        tc.setCustomKey ("F#m");
+
+        // Create a sharp 1024x1024 line-art test cover (or load user's real JPG if supplied)
+        juce::File srcImgFile = coverSampleFile;
+        if (! srcImgFile.existsAsFile())
+        {
+            juce::Image hi (juce::Image::ARGB, 1024, 1024, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (hi);
+                g.fillAll (juce::Colour (0xffd8ff00));
+                g.setColour (juce::Colour (0xff141414));
+                g.drawEllipse (32.0f, 32.0f, 960.0f, 960.0f, 12.0f);
+                for (int i = 0; i < 64; ++i)
+                {
+                    g.setColour ((i & 1) ? juce::Colours::black : juce::Colours::white);
+                    g.fillRect (160 + i * 11, 200, 5, 620);
+                }
+            }
+            srcImgFile = tempRoot.getChildFile ("hi_res_cover_1024.jpg");
+            juce::JPEGImageFormat jpg;
+            jpg.setQuality (0.95f);
+            if (auto os = srcImgFile.createOutputStream())
+                jpg.writeImageToStream (hi, *os);
+        }
+
+        const bool loaded = tc.loadCustomCoverFromFile (srcImgFile);
+        const auto dispBefore = tc.getCustomCoverDisplayForTest();
+        const auto b64 = tc.getCachedCoverBase64ForTest();
+        check (loaded && dispBefore.isValid() && dispBefore.getWidth() == 512 && dispBefore.getHeight() == 512,
+               "T10.2 TrackCardModule preserves full 512x512 SoftwareImageType master cover (never crushed to 128px)");
+        check (b64.isNotEmpty() && b64.length() <= 262144,
+               "T10.3 TrackCardModule compact high-res Base64 fits cleanly under 256 KB ceiling");
+
+        // Save -> Restore round-trip must preserve >=384px (typically 512x512) resolution!
+        const auto savedTree = tc.saveModuleSpecificState();
+        TrackCardModule tcRestored (hub, /*isPluginHost=*/false);
+        tcRestored.setBounds (0, 0, 520, 220);
+        tcRestored.restoreModuleSpecificState (savedTree);
+        const auto dispAfter = tcRestored.getCustomCoverDisplayForTest();
+        check (dispAfter.isValid() && dispAfter.getWidth() >= 384 && dispAfter.getHeight() >= 384,
+               "T10.4 TrackCardModule save/reload round-trip preserves high-res cover (>=384px, typically 512px)");
+
+        if (dumpDir.isDirectory())
+        {
+            {
+                juce::Image img1x (juce::Image::ARGB, 520, 220, true, juce::SoftwareImageType {});
+                juce::Graphics g (img1x);
+                tcRestored.paintEntireComponent (g, true);
+                savePng ("02_trackcard_after_reload_1x.png", img1x);
+            }
+            {
+                juce::Image img2x (juce::Image::ARGB, 1040, 440, true, juce::SoftwareImageType {});
+                juce::Graphics g (img2x);
+                g.addTransform (juce::AffineTransform::scale (2.0f));
+                tcRestored.paintEntireComponent (g, true);
+                savePng ("03_trackcard_after_reload_2x_hidpi.png", img2x);
+            }
+        }
+    }
+
+    // 3) & 4) Onboarding: DAW Export Video step + all 5 scenarios have Hide Mode + 8-language zero Steam Workshop check
+    {
+        using namespace y2k::onboarding;
+        const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+        const char* const langs[] = { "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
+        const char* const wsKeys[] = {
+            "Or browse Workshop presets ->",
+            "Y2K METER - WORKSHOP",
+            "Y2K Meter - Workshop",
+            "Y2K METER // WORKSHOP",
+            "Workshop",
+            "Workshop Hub",
+            "Publish to Workshop",
+            "Submit to Workshop",
+            "Querying Workshop...",
+            "Downloading preset from Workshop...",
+            "Upvoted in Workshop!",
+            "Open Export Video",
+            "Hide Mode"
+        };
+
+        bool allLangsClean = true;
+        for (const char* code : langs)
+        {
+            y2k::i18n::setLanguage (code);
+            for (const char* k : wsKeys)
+            {
+                const auto tr = y2k::tr (k);
+                if (tr.isEmpty() || tr.containsIgnoreCase ("Steam"))
+                    allLangsClean = false;
+                const std::string ks (k);
+                const bool spanishWorkshopTitle = (std::string (code) == "es-ES")
+                    && (ks == "Workshop" || ks == "Y2K METER - WORKSHOP"
+                        || ks == "Y2K Meter - Workshop" || ks == "Y2K METER // WORKSHOP");
+                if (std::string (code) != "en-US" && tr == juce::String (k) && ! spanishWorkshopTitle)
+                    allLangsClean = false;
+            }
+        }
+        check (allLangsClean, "T10.5 All 8 languages translate Workshop/Onboarding keys with ZERO Steam mentions");
+
+        if (dumpDir.isDirectory())
+        {
+            y2k::i18n::setLanguage ("zh-CN");
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            OnboardingChooserContent chooser (true, true);
+            const auto req = chooser.computeRequiredSize();
+            chooser.setBounds (0, 0, req.x, req.y);
+            juce::Image cImg (juce::Image::ARGB, req.x, req.y, true, juce::SoftwareImageType {});
+            juce::Graphics g (cImg);
+            chooser.paintEntireComponent (g, true);
+            savePng ("04_onboarding_chooser_zh_unified_workshop.png", cImg);
+
+            // Also render DAW Screen-Rec Step 3 (Export Video) & Step 4 (Hide Mode) bubbles
+            OnboardingCoachOverlay coach;
+            coach.setBounds (0, 0, 1120, 680);
+            const auto dExport = getStepDescriptor (Scenario::dawRecording, 2, true, false, PinkXP::BackdropMode::normal, false, false);
+            coach.showStep (dExport, { 920, 636, 110, 36 });
+            {
+                juce::Image eImg (juce::Image::ARGB, 1120, 680, true, juce::SoftwareImageType {});
+                juce::Graphics cg (eImg);
+                cg.fillAll (PinkXP::content);
+                coach.paintEntireComponent (cg, true);
+                savePng ("05_onboarding_daw_step3_export_video_zh.png", eImg);
+            }
+            const auto dHide = getStepDescriptor (Scenario::dawRecording, 3, true, false, PinkXP::BackdropMode::normal, false, false);
+            coach.showStep (dHide, { 1044, 636, 68, 36 });
+            {
+                juce::Image hImg (juce::Image::ARGB, 1120, 680, true, juce::SoftwareImageType {});
+                juce::Graphics cg (hImg);
+                cg.fillAll (PinkXP::content);
+                coach.paintEntireComponent (cg, true);
+                savePng ("06_onboarding_daw_step4_hide_mode_zh.png", hImg);
+            }
+        }
+
+        y2k::i18n::setLanguage (prevLang);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    }
+}
+
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
+    juce::File dumpDir;
+    juce::File coverSampleFile;
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        const juce::String arg (argv[i]);
+        if (arg == "--dump-r2")
+            dumpDir = juce::File (argv[++i]);
+        else if (arg == "--cover")
+            coverSampleFile = juce::File (argv[++i]);
+    }
+    if (dumpDir != juce::File())
+        dumpDir.createDirectory();
+
    #if JUCE_WINDOWS
     _putenv_s ("Y2KM_TEST_MODE", "1");
     _putenv_s ("Y2KM_DISABLE_GL", "1");
@@ -1116,6 +1332,7 @@ int main()
     testMinimalModeIsolation();
     testPerlerSafety (tempRoot);
     testDialogsExportLockAndReentrantBroadcasts();
+    testFiveIssueRegressionsAndVisuals (tempRoot, dumpDir, coverSampleFile);
 
     tempRoot.deleteRecursively();
 

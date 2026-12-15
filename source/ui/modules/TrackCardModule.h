@@ -235,6 +235,8 @@ private:
     juce::Image  customCoverDisplay_;
     bool         customCoverPixelFlag_ = false;
     juce::String cachedCoverPngB64_;
+    mutable juce::Image customCoverScaledCache_;
+    mutable int         customCoverScaledSide_ = 0;
 
     // SMTC 订阅与封面缓存（仅 Standalone + followSystem_ 时按需持有）
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> mediaSub_;
@@ -242,6 +244,9 @@ private:
     uint32_t     cachedMediaArtGen_   = 0;
     bool         cachedMediaArtPixel_ = false;
     juce::Image  cachedMediaCover_;
+    mutable juce::Image mediaCoverScaledCache_;
+    mutable int         mediaCoverScaledSide_ = 0;
+    mutable uint32_t    mediaCoverScaledGen_  = 0;
 
     // 实时音频电平快照缓存（仅驱动 Peak LED，零 BPM/Key 自动猜测）
     float        livePeakDb_        = -144.0f;

@@ -787,12 +787,10 @@ namespace
                 if (! rects.copyCode.isEmpty())
                     drawMiniBtn (rects.copyCode, y2k::tr ("Code"), HitBtn::copyCode, false);
 
-                // Steam client / Community Web link button (hidden on pending/rejected cards not yet live)
+                // External Workshop page link button (hidden on pending/rejected cards not yet live)
                 if (! rects.steam.isEmpty())
                 {
-                    const bool isComm = y2k::steam::workshop::isCommunitySourceActive()
-                                     || y2k::steam::workshop::isCommunityItemId (item.id);
-                    drawMiniBtn (rects.steam, isComm ? y2k::tr ("Web") : juce::String ("Steam"), HitBtn::steam, false);
+                    drawMiniBtn (rects.steam, y2k::tr ("Web"), HitBtn::steam, false);
                 }
             }
         }
@@ -1014,23 +1012,15 @@ namespace
 
             if (hoverBtn_ == HitBtn::steam)
             {
-                if (isComm)
-                    setTooltip (y2k::help::make ("Open in Community Web",
-                        "Open this preset on the Community Workshop web page in your browser to view details or share its link."));
-                else
-                    setTooltip (y2k::help::make ("Open Item on Steam",
-                        "Open this preset's Steam Workshop page in a separate Steam client window (or your browser) to view comments, ratings, or report issues."));
+                setTooltip (y2k::help::make ("Open Workshop Page",
+                    "Open this preset's Workshop page in your browser to view details, comments, or share its link."));
                 return;
             }
 
             if (hoverBtn_ == HitBtn::vote)
             {
-                if (isComm)
-                    setTooltip (y2k::help::make ("Upvote Preset",
-                        "Give this preset a thumbs-up vote in the Community Workshop."));
-                else
-                    setTooltip (y2k::help::make ("Upvote on Steam",
-                        "Give this Workshop preset a thumbs-up vote on Steam."));
+                setTooltip (y2k::help::make ("Upvote Preset",
+                    "Give this preset a thumbs-up vote in the Workshop."));
                 return;
             }
 
@@ -1054,10 +1044,10 @@ namespace
                     }
                     else if (item.id != 0 && pendingDeleteConfirmId_ == item.id)
                         setTooltip (y2k::help::make ("Confirm Permanent Delete",
-                            "Click again to permanently delete this item from Steam Workshop. This cannot be undone."));
+                            "Click again to permanently delete this item from the Workshop. This cannot be undone."));
                     else
                         setTooltip (y2k::help::make ("Delete Workshop Item",
-                            "Remove this published item from Steam Workshop (requires a second click to confirm)."));
+                            "Remove this published item from the Workshop (requires a second click to confirm)."));
                 }
                 else if (mode_ == Mode::subscribed)
                 {
@@ -1066,7 +1056,7 @@ namespace
                             "Remove this preset from your local saved list and clear its cached files."));
                     else
                         setTooltip (y2k::help::make ("Unsubscribe",
-                            "Unsubscribe from this preset on Steam Workshop and remove it from your Subscribed list."));
+                            "Unsubscribe from this preset in the Workshop and remove it from your Subscribed list."));
                 }
                 else
                 {
@@ -1083,15 +1073,13 @@ namespace
                         "Load this pending submission onto your live workspace so you can tweak it before clicking 'Edit & Resubmit'."));
                 else if (item.local.downloading || isAutoApply)
                     setTooltip (y2k::help::make ("Downloading Preset",
-                        isComm ? "Downloading this preset from the Community Workshop. It will be applied automatically once finished."
-                               : "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
+                        "Downloading this preset from the Workshop. It will be applied automatically once finished."));
                 else if (item.local.installed && ! item.local.needsUpdate)
                     setTooltip (y2k::help::make ("Apply Preset",
                         "Hot-apply this published Workshop preset immediately with zero restart. Click Revert or press Ctrl+Z to undo."));
                 else
                     setTooltip (y2k::help::make ("Apply Preset",
-                        isComm ? "Download this preset from the Community Workshop and hot-apply it live (undoable with Revert or Ctrl+Z)."
-                               : "Download this published preset from Steam Workshop and hot-apply it live (undoable with Revert or Ctrl+Z)."));
+                        "Download this preset from the Workshop and hot-apply it live (undoable with Revert or Ctrl+Z)."));
                 return;
             }
 
@@ -1111,16 +1099,14 @@ namespace
                         "Hot-apply this downloaded Workshop preset immediately with zero restart. Click Revert or press Ctrl+Z to undo."));
                 else if (item.local.downloading || isAutoApply)
                     setTooltip (y2k::help::make ("Downloading Preset",
-                        isComm ? "Downloading this preset from the Community Workshop. It will be applied automatically once finished."
-                               : "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
+                        "Downloading this preset from the Workshop. It will be applied automatically once finished."));
                 else if (item.local.subscribed)
                     setTooltip (y2k::help::make ("Download & Apply",
-                        isComm ? "Download this saved preset from the Community Workshop now and apply it automatically when ready."
-                               : "Request Steam to download this subscribed preset now and apply it automatically when ready."));
+                        "Download this saved preset from the Workshop now and apply it automatically when ready."));
                 else
                     setTooltip (y2k::help::make (isComm ? "Download & Apply" : "Subscribe & Apply",
-                        isComm ? "Save and download this preset from the Community Workshop, then hot-apply it live (undoable with Revert or Ctrl+Z)."
-                               : "Subscribe to this preset on Steam Workshop, download it via Steam, and hot-apply it live (undoable with Revert or Ctrl+Z)."));
+                        isComm ? "Save and download this preset from the Workshop, then hot-apply it live (undoable with Revert or Ctrl+Z)."
+                               : "Subscribe to this preset in the Workshop, download it, and hot-apply it live (undoable with Revert or Ctrl+Z)."));
                 return;
             }
 
@@ -1175,7 +1161,7 @@ namespace
             else if (item.local.installed)
                 body << y2k::tr ("Downloaded locally. Click card to hot-apply immediately.");
             else if (item.local.downloading || isAutoApply)
-                body << y2k::tr (isComm ? "Downloading from Community Workshop..." : "Downloading via Steam...");
+                body << y2k::tr ("Downloading from Workshop...");
             else if (item.local.subscribed)
                 body << y2k::tr ("Subscribed. Click card to download and apply.");
             else
@@ -1390,9 +1376,9 @@ public:
         revertBtn_.onClick = [this]() { performRevert(); };
         addAndMakeVisible (revertBtn_);
 
-        openHubBtn_.setButtonText ("Steam Hub");
-        openHubBtn_.setTooltip (y2k::help::make ("Open Steam Workshop",
-            "Open the Y2K Meter Steam Workshop page in a separate Steam client window (or your browser if offline)."));
+        openHubBtn_.setButtonText ("Workshop Hub");
+        openHubBtn_.setTooltip (y2k::help::make ("Open Workshop",
+            "Open the Y2K Meter Workshop gallery page in your browser."));
         openHubBtn_.onClick = [this]()
         {
             openWorkshopHubExternal (owner_);
@@ -1428,16 +1414,16 @@ public:
         };
         setupTab (tabExploreBtn_,     "Explore",      InitialTab::explore);
         tabExploreBtn_.setTooltip (y2k::help::make ("Explore Workshop",
-            "Browse and search community-published Y2K Meter layouts, full setups, and color palettes on Steam Workshop."));
+            "Browse and search community-published Y2K Meter layouts, full setups, and color palettes in the Workshop."));
         setupTab (tabSubscribedBtn_,  "Subscribed",   InitialTab::subscribed);
         tabSubscribedBtn_.setTooltip (y2k::help::make ("Subscribed Presets",
-            "View presets you subscribed to on Steam Workshop, hot-apply them anytime, or unsubscribe."));
+            "View presets you subscribed to in the Workshop, hot-apply them anytime, or unsubscribe."));
         setupTab (tabMyPublishedBtn_, "My Published", InitialTab::myPublished);
         tabMyPublishedBtn_.setTooltip (y2k::help::make ("My Published Items",
-            "Manage presets you uploaded to Steam Workshop: push updates, open on Steam, or delete items."));
+            "Manage presets you uploaded to the Workshop: push updates, open page, or delete items."));
         setupTab (tabPublishBtn_,     "+ Publish",    InitialTab::publish);
         tabPublishBtn_.setTooltip (y2k::help::make ("Publish Preset",
-            "Package and share your current workspace layout, color palette, or full setup to Steam Workshop."));
+            "Package and share your current workspace layout, color palette, or full setup to the Workshop."));
 
         // Explore filter bar
         auto setupFilter = [this] (juce::TextButton& btn, const char* label, int idx)
@@ -1454,7 +1440,7 @@ public:
         };
         setupFilter (filterAllBtn_,     "All",        0);
         filterAllBtn_.setTooltip (y2k::help::make ("All Presets",
-            "Show all Steam Workshop presets regardless of type."));
+            "Show all Workshop presets regardless of type."));
         setupFilter (filterFullBtn_,    "Full Setup", 1);
         filterFullBtn_.setTooltip (y2k::help::make ("Filter: Full Setup",
             "Show only complete setups that include both module layout and color theme."));
@@ -1489,13 +1475,13 @@ public:
 
         searchBtn_.setButtonText ("Search");
         searchBtn_.setTooltip (y2k::help::make ("Search",
-            "Run the keyword search on Steam Workshop."));
+            "Run the keyword search in the Workshop."));
         searchBtn_.onClick = [this]() { explorePage_ = 1; fetchExplorePage(); };
         addAndMakeVisible (searchBtn_);
 
         refreshBtn_.setButtonText ("Refresh");
         refreshBtn_.setTooltip (y2k::help::make ("Refresh",
-            "Reload the current tab list and local subscription status from Steam Workshop."));
+            "Reload the current tab list and local subscription status from the Workshop."));
         refreshBtn_.onClick = [this]() { refreshCurrentTab (true); };
         addAndMakeVisible (refreshBtn_);
 
@@ -1558,7 +1544,7 @@ public:
 
         // ---- Publish tab controls ----
         previewPanel_.setTooltip (y2k::help::make ("Workshop Cover Preview (16:9)",
-            "This 16:9 image will be uploaded as your Steam Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
+            "This 16:9 image will be uploaded as your Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
         addChildComponent (previewPanel_);
 
         recaptureBtn_.setButtonText ("Recapture");
@@ -1569,7 +1555,7 @@ public:
 
         chooseImgBtn_.setButtonText ("Choose Image...");
         chooseImgBtn_.setTooltip (y2k::help::make ("Custom preview image",
-            "Pick a local PNG/JPG image as the 16:9 Steam Workshop cover (auto-fitted under 1 MB)."));
+            "Pick a local PNG/JPG image as the 16:9 Workshop cover (auto-fitted under 1 MB)."));
         chooseImgBtn_.onClick = [this]() { chooseCustomPreviewImage(); };
         addChildComponent (chooseImgBtn_);
 
@@ -1609,7 +1595,7 @@ public:
         titleEditor_.setMultiLine (false);
         titleEditor_.setInputRestrictions (y2k::preset::Limits::kMaxTitleLength);
         titleEditor_.setTooltip (y2k::help::make ("Preset Title",
-            "Required title shown on Steam Workshop (up to 128 characters)."));
+            "Required title shown in the Workshop (up to 128 characters)."));
         addChildComponent (titleEditor_);
 
         descEditor_.setLookAndFeel (&editorLnf_);
@@ -1624,7 +1610,7 @@ public:
         changeNoteEditor_.setMultiLine (false);
         changeNoteEditor_.setInputRestrictions (256);
         changeNoteEditor_.setTooltip (y2k::help::make ("Update Change Note",
-            "Optional changelog shown on Steam Workshop's Change Notes tab for this update."));
+            "Optional changelog shown on the Workshop's Change Notes tab for this update."));
         addChildComponent (changeNoteEditor_);
 
         visBox_.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -1633,7 +1619,7 @@ public:
         visBox_.addItem (y2k::tr ("Private"),      3);
         visBox_.setSelectedId (1, juce::dontSendNotification);
         visBox_.setTooltip (y2k::help::make ("Workshop Visibility",
-            "Control who can see this item on Steam Workshop: Public (everyone), Friends Only, or Private (only you)."));
+            "Control who can see this item in the Workshop: Public (everyone), Friends Only, or Private (only you)."));
         addChildComponent (visBox_);
 
         includeStickersToggle_.setButtonText ("Include Perler stickers (re-encoded, no local paths)");
@@ -1655,14 +1641,14 @@ public:
             addChildComponent (tagBtns_[i]);
         }
 
-        publishNowBtn_.setButtonText ("Publish to Steam Workshop");
+        publishNowBtn_.setButtonText ("Publish to Workshop");
         publishNowBtn_.onClick = [this]() { startPublishFlow(); };
         addChildComponent (publishNowBtn_);
         refreshPublishButtonTooltip();
 
         legalBtn_.setButtonText ("Open Legal Agreement");
-        legalBtn_.setTooltip (y2k::help::make ("Steam Workshop Legal Agreement",
-            "Open Steam's Subscriber & Workshop Legal Agreement page so your published items can become visible to other users."));
+        legalBtn_.setTooltip (y2k::help::make ("Workshop Legal Agreement",
+            "Open the Workshop Subscriber & Legal Agreement page so your published items can become visible to other users."));
         legalBtn_.onClick = [this]()
         {
             openLegalAgreementExternal (owner_);
@@ -1752,9 +1738,7 @@ public:
 
         // Custom PinkXP title bar
         const auto tb = bounds.reduced (2).removeFromTop (kTitleBarH);
-        const auto barTitle = y2k::steam::workshop::isCommunitySourceActive()
-                                  ? y2k::tr ("Y2K Meter - Community Workshop")
-                                  : y2k::tr ("Y2K METER - STEAM WORKSHOP");
+        const auto barTitle = y2k::tr ("Y2K METER - WORKSHOP");
         PinkXP::drawPinkTitleBar (g, tb, barTitle, 12.0f);
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom() - 1, tb.getWidth(), 1);
@@ -2177,11 +2161,11 @@ public:
                         "Close the Workshop window. Your current workspace and applied presets remain active."));
                     break;
                 case ContentHoverZone::titleBar:
-                    setTooltip (y2k::help::make (isComm ? "Y2K Meter - Community Workshop" : "Y2K Meter - Steam Workshop",
+                    setTooltip (y2k::help::make ("Y2K Meter - Workshop",
                         "Drag the title bar to move this window."));
                     break;
                 case ContentHoverZone::offlineBanner:
-                    setTooltip (y2k::help::make ("Steam Not Connected",
+                    setTooltip (y2k::help::make ("Workshop Offline",
                         "Launch Y2K Meter from your Steam Library with the Steam client running to browse, subscribe, or publish presets."));
                     break;
                 case ContentHoverZone::summaryBox:
@@ -2190,8 +2174,7 @@ public:
                     break;
                 case ContentHoverZone::uploadBar:
                     setTooltip (y2k::help::make ("Upload Progress",
-                        isComm ? "Displays preset packaging and Community Workshop submission progress in real time."
-                               : "Displays Steam Workshop packaging and SteamPipe upload progress in real time."));
+                        "Displays preset packaging and Workshop upload progress in real time."));
                     break;
                 case ContentHoverZone::pageInfo:
                     setTooltip (y2k::help::make ("Page Indicator",
@@ -2199,8 +2182,7 @@ public:
                     break;
                 case ContentHoverZone::statusBar:
                     setTooltip (y2k::help::make ("Workshop Status",
-                        isComm ? "Shows the latest Community Workshop sync, download, apply, or submission message."
-                               : "Shows the latest Steam Workshop sync, download, apply, or upload message."));
+                        "Shows the latest Workshop sync, download, apply, or upload message."));
                     break;
                 case ContentHoverZone::none:
                 default:
@@ -2248,8 +2230,8 @@ private:
                     case y2k::steam::workshop::UploadStage::uploadingPreview:  publishStatusText_ = y2k::tr ("Uploading preview image..."); break;
                     case y2k::steam::workshop::UploadStage::committingChanges:
                         publishStatusText_ = y2k::tr (y2k::steam::workshop::isCommunitySourceActive()
-                                                          ? "Submitting to Community Workshop..."
-                                                          : "Committing to Steam...");
+                                                          ? "Submitting to Workshop..."
+                                                          : "Committing to Workshop...");
                         break;
                     default:                                                   publishStatusText_ = y2k::tr ("Uploading..."); break;
                 }
@@ -2355,53 +2337,43 @@ private:
         hoverZone_ = ContentHoverZone::none;
         setTooltip ({});
         const bool isComm = y2k::steam::workshop::isCommunitySourceActive();
-        owner_.setName (isComm ? y2k::tr ("Y2K Meter - Community Workshop")
-                               : y2k::tr ("Y2K Meter - Steam Workshop"));
-        openHubBtn_.setButtonText (isComm ? y2k::tr ("Web Hub") : y2k::tr ("Steam Hub"));
-        openHubBtn_.setTooltip (isComm
-            ? y2k::help::make ("Open Community Workshop Web",
-                "Open the Community Workshop gallery web page in your browser.")
-            : y2k::help::make ("Open Steam Workshop",
-                "Open the Y2K Meter Steam Workshop page in a separate Steam client window (or your browser if offline)."));
-        sourceSwitchBtn_.setButtonText (isComm ? y2k::tr ("Src: Web <->") : y2k::tr ("Src: Steam <->"));
+        owner_.setName (y2k::tr ("Y2K Meter - Workshop"));
+        openHubBtn_.setButtonText (y2k::tr ("Workshop Hub"));
+        openHubBtn_.setTooltip (y2k::help::make ("Open Workshop",
+            "Open the Y2K Meter Workshop gallery page in your browser."));
+        sourceSwitchBtn_.setButtonText (isComm ? y2k::tr ("Src: Web <->") : y2k::tr ("Src: Cloud <->"));
         tabExploreBtn_.setTooltip (y2k::help::make ("Explore Workshop",
-            isComm ? "Browse and search Y2K Meter layouts, full setups, and color palettes from the Community Workshop server."
-                   : "Browse and search community-published Y2K Meter layouts, full setups, and color palettes on Steam Workshop."));
+            "Browse and search community-published Y2K Meter layouts, full setups, and color palettes in the Workshop."));
         tabSubscribedBtn_.setTooltip (y2k::help::make (isComm ? "Saved Presets" : "Subscribed Presets",
-            isComm ? "View presets you saved from the Community Workshop, hot-apply them anytime, or remove them."
-                   : "View presets you subscribed to on Steam Workshop, hot-apply them anytime, or unsubscribe."));
+            isComm ? "View presets you saved from the Workshop, hot-apply them anytime, or remove them."
+                   : "View presets you subscribed to in the Workshop, hot-apply them anytime, or unsubscribe."));
         tabMyPublishedBtn_.setButtonText (isComm ? y2k::tr ("My Submissions") : y2k::tr ("My Published"));
         tabMyPublishedBtn_.setTooltip (y2k::help::make (isComm ? "My Submissions" : "My Published Items",
-            isComm ? "Track review status of presets you submitted to the Community Workshop."
-                   : "Manage presets you uploaded to Steam Workshop: push updates, open on Steam, or delete items."));
+            isComm ? "Track review status of presets you submitted to the Workshop."
+                   : "Manage presets you uploaded to the Workshop: push updates, open page, or delete items."));
         tabPublishBtn_.setTooltip (y2k::help::make ("Publish Preset",
-            isComm ? "Package and submit your current workspace layout, color palette, or full setup to the Community Workshop for review."
-                   : "Package and share your current workspace layout, color palette, or full setup to Steam Workshop."));
+            isComm ? "Package and submit your current workspace layout, color palette, or full setup to the Workshop for review."
+                   : "Package and share your current workspace layout, color palette, or full setup to the Workshop."));
         filterAllBtn_.setTooltip (y2k::help::make ("All Presets",
-            isComm ? "Show all Community Workshop presets regardless of type."
-                   : "Show all Steam Workshop presets regardless of type."));
+            "Show all Workshop presets regardless of type."));
         searchBtn_.setTooltip (y2k::help::make ("Search",
-            isComm ? "Run the keyword search on the Community Workshop server."
-                   : "Run the keyword search on Steam Workshop."));
+            "Run the keyword search in the Workshop."));
         refreshBtn_.setTooltip (y2k::help::make ("Refresh",
-            isComm ? "Reload the current tab list from the Community Workshop server."
-                   : "Reload the current tab list and local subscription status from Steam Workshop."));
+            "Reload the current tab list and local subscription status from the Workshop."));
         previewPanel_.setTooltip (y2k::help::make ("Workshop Cover Preview (16:9)",
-            isComm ? "This 16:9 image will be uploaded as your Community Workshop cover. Use Recapture or Choose Image below to update it."
-                   : "This 16:9 image will be uploaded as your Steam Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
+            "This 16:9 image will be uploaded as your Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
         chooseImgBtn_.setTooltip (y2k::help::make ("Custom preview image",
-            isComm ? "Pick a local PNG/JPG image as the 16:9 Community Workshop cover."
-                   : "Pick a local PNG/JPG image as the 16:9 Steam Workshop cover (auto-fitted under 1 MB)."));
+            "Pick a local PNG/JPG image as the 16:9 Workshop cover (auto-fitted under 1 MB)."));
         titleEditor_.setTooltip (y2k::help::make ("Preset Title",
-            isComm ? "Required title shown in the Community Workshop (up to 120 characters)."
-                   : "Required title shown on Steam Workshop (up to 128 characters)."));
+            isComm ? "Required title shown in the Workshop (up to 120 characters)."
+                   : "Required title shown in the Workshop (up to 128 characters)."));
         changeNoteEditor_.setTooltip (isComm
             ? y2k::help::make ("Author Nickname",
-                "Optional creator nickname displayed on your Community Workshop preset card.")
+                "Optional creator nickname displayed on your Workshop preset card.")
             : y2k::help::make ("Update Change Note",
-                "Optional changelog shown on Steam Workshop's Change Notes tab for this update."));
+                "Optional changelog shown on the Workshop's Change Notes tab for this update."));
         publishNowBtn_.setButtonText (isComm ? y2k::tr ("Submit for Review")
-                                             : y2k::tr ("Publish to Steam Workshop"));
+                                             : y2k::tr ("Publish to Workshop"));
         refreshPublishButtonTooltip();
         updateSubscribedTabLabel();
 
@@ -2606,8 +2578,7 @@ private:
         else if (exploreKindFilter_ == 3) req.requiredTags.push_back ("Palette");
 
         const bool isComm = y2k::steam::workshop::isCommunitySourceActive();
-        setStatus (isComm ? y2k::trf ("Querying Community Workshop ({0})...", y2k::workshop_web::getBaseUrl())
-                          : y2k::tr ("Querying Steam Workshop..."));
+        setStatus (y2k::tr ("Querying Workshop..."));
         const uint32_t seq = ++querySeq_;
         juce::Component::SafePointer<Content> safe (this);
         y2k::steam::workshop::queryBrowse (req, [safe, seq, isComm] (y2k::steam::workshop::QueryResult res)
@@ -2621,13 +2592,13 @@ private:
                 if (isComm)
                 {
                     safe->grid_.setEmptyMessage (
-                        y2k::tr ("Could not load Community Workshop items.") + "\n"
+                        y2k::tr ("Could not load Workshop items.") + "\n"
                         + y2k::workshop_web::getBaseUrl() + "  (" + errMsg + ")");
                 }
                 else
                 {
                     safe->grid_.setEmptyMessage (
-                        y2k::tr ("Could not load Steam Workshop items.") + "\n" + errMsg);
+                        y2k::tr ("Could not load Workshop items.") + "\n" + errMsg);
                 }
                 safe->grid_.setItems ({});
                 safe->setStatus (errMsg);
@@ -2657,7 +2628,7 @@ private:
             const bool isComm = y2k::steam::workshop::isCommunitySourceActive();
             grid_.setEmptyMessage (isComm
                 ? y2k::tr ("No saved Workshop presets yet.\nBrowse the 'Explore' tab to download and save presets.")
-                : y2k::tr ("No subscribed Workshop presets yet.\nBrowse the 'Explore' tab or Steam Workshop to subscribe."));
+                : y2k::tr ("No subscribed Workshop presets yet.\nBrowse the 'Explore' tab in the Workshop to subscribe."));
             grid_.setItems ({});
             setStatus (y2k::tr ("0 subscribed items"));
             return;
@@ -2796,9 +2767,7 @@ private:
         grid_.setPendingApplyId (item.id);
         if (y2k::steam::workshop::requestDownload (item.id, true))
         {
-            setStatus (y2k::tr (y2k::steam::workshop::isCommunitySourceActive()
-                                    ? "Downloading preset from Community Workshop..."
-                                    : "Downloading preset from Steam Workshop..."));
+            setStatus (y2k::tr ("Downloading preset from Workshop..."));
             grid_.refreshLocalStates();
             return;
         }
@@ -2850,9 +2819,7 @@ private:
             grid_.setPendingApplyId (item.id);
             if (y2k::steam::workshop::requestDownload (item.id, true))
             {
-                setStatus (y2k::tr (y2k::steam::workshop::isCommunitySourceActive()
-                                        ? "Downloading preset from Community Workshop..."
-                                        : "Downloading preset from Steam Workshop..."));
+                setStatus (y2k::tr ("Downloading preset from Workshop..."));
                 grid_.refreshLocalStates();
                 return;
             }
@@ -2980,9 +2947,7 @@ private:
             {
                 safe->exploreBypassCacheOnce_ = true;
                 safe->grid_.markVotedUp (res.itemId);
-                safe->setStatus (y2k::tr (y2k::steam::workshop::isCommunitySourceActive()
-                                              ? "Upvoted in Community Workshop!"
-                                              : "Upvoted on Steam Workshop!"));
+                safe->setStatus (y2k::tr ("Upvoted in Workshop!"));
             }
             else
             {
@@ -3218,17 +3183,17 @@ private:
                 publishNowBtn_.setTooltip (y2k::help::make ("Resubmit Pending Preset",
                     "Replace your pending submission with the updated preset, preview, title, description, or tags and resubmit it for review."));
             else
-                publishNowBtn_.setTooltip (y2k::help::make ("Submit to Community Workshop",
-                    "Sanitize your preset, compress the 16:9 preview, and submit it to the Community Workshop server for review."));
+                publishNowBtn_.setTooltip (y2k::help::make ("Submit to Workshop",
+                    "Sanitize your preset, compress the 16:9 preview, and submit it to the Workshop server for review."));
             return;
         }
-        publishNowBtn_.setButtonText (y2k::tr ("Publish to Steam Workshop"));
+        publishNowBtn_.setButtonText (y2k::tr ("Publish to Workshop"));
         if (targetItemBox_.getSelectedId() > 1)
             publishNowBtn_.setTooltip (y2k::help::make ("Upload Workshop Update",
-                "Package your current preset and push a new revision to the selected Steam Workshop item."));
+                "Package your current preset and push a new revision to the selected Workshop item."));
         else
-            publishNowBtn_.setTooltip (y2k::help::make ("Publish to Steam Workshop",
-                "Sanitize your preset, compress the 16:9 preview under 1 MB, and upload it to Steam Workshop."));
+            publishNowBtn_.setTooltip (y2k::help::make ("Publish to Workshop",
+                "Sanitize your preset, compress the 16:9 preview under 1 MB, and upload it to the Workshop."));
     }
 
     void updatePublishSummaryOnly()
@@ -3492,9 +3457,9 @@ private:
         publishNowBtn_.setEnabled (false);
         showLegalButton_   = false;
         publishStatusText_ = y2k::tr (isCommSrc
-                                          ? (wasRevisingSubmission ? "Updating & resubmitting to Community Workshop..."
-                                                                   : "Submitting to Community Workshop...")
-                                          : "Uploading to Steam Workshop...");
+                                          ? (wasRevisingSubmission ? "Updating & resubmitting to Workshop..."
+                                                                   : "Submitting to Workshop...")
+                                          : "Uploading to Workshop...");
         setStatus (publishStatusText_);
         repaint();
 
@@ -3543,11 +3508,11 @@ private:
                 {
                     const auto idText = juce::String ((juce::uint64) res.itemId);
                     safe->publishStatusText_ = res.needsLegalAgreement
-                        ? y2k::tr ("Published! Please accept the Steam Workshop Legal Agreement to make it public.")
+                        ? y2k::tr ("Published! Please accept the Workshop Legal Agreement to make it public.")
                         : y2k::trf ("Published successfully! Item #{0}", idText);
                     safe->setStatus (res.needsLegalAgreement
                         ? safe->publishStatusText_
-                        : y2k::trf ("Published #{0}! Visible now in 'My Published'; Steam's 'Explore' index syncs within ~1 min.", idText));
+                        : y2k::trf ("Published #{0}! Visible now in 'My Published'; the 'Explore' index syncs within ~1 min.", idText));
                 }
                 safe->myPublishedItems_.clear();
                 safe->targetSelectableItems_.clear();
@@ -3661,9 +3626,7 @@ WorkshopBrowserWindow::WorkshopBrowserWindow (juce::Rectangle<int> anchorScreenB
                                               HostCallbacks callbacks,
                                               InitialTab initialTab,
                                               y2k::preset::PresetKind initialPublishKind)
-    : juce::DocumentWindow (y2k::steam::workshop::isCommunitySourceActive()
-                                ? y2k::tr ("Y2K Meter - Community Workshop")
-                                : y2k::tr ("Y2K Meter - Steam Workshop"),
+    : juce::DocumentWindow (y2k::tr ("Y2K Meter - Workshop"),
                             PinkXP::face,
                             0,
                             false /*addToDesktop*/),

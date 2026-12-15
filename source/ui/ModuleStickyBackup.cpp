@@ -249,7 +249,7 @@ void ModuleStickyBackup::saveTrackCard (const TrackCardData& data)
     tc.setProperty ("showCoverSlot",    data.showCoverSlot,                       nullptr);
     tc.setProperty ("pixelCoverFilter", data.pixelCoverFilter,                    nullptr);
     tc.setProperty ("followSystem",     data.followSystem,                        nullptr);
-    if (data.coverArtPngB64.isNotEmpty() && data.coverArtPngB64.length() <= 163840)
+    if (data.coverArtPngB64.isNotEmpty() && data.coverArtPngB64.length() <= 262144)
         tc.setProperty ("coverArtPngB64", data.coverArtPngB64, nullptr);
     root.appendChild (tc, nullptr);
 

@@ -773,7 +773,7 @@ void testI18nCoverage()
         "ECO 15fps",
         "Y2Kmeter (Eco 15fps)",
         "Y2Kmeter (Paused for Fullscreen)",
-        "Y2K METER // STEAM WORKSHOP",
+        "Y2K METER // WORKSHOP",
         "Running in Silent Resident Mode",
         "Relaunch via Steam",
         "Stay in Silent Mode"
@@ -1179,7 +1179,7 @@ void dumpP02Screenshots (const juce::File& outDir)
         const std::vector<MenuRowSpec> mainRows = {
             { y2k::tr ("Hide to Tray"),                          false, false, false, false },
             { y2k::tr ("Launch Winamp"),                         false, false, false, false },
-            { y2k::tr ("Steam Workshop"),                        false, false, false, false },
+            { y2k::tr ("Workshop"),                              false, false, false, false },
             { y2k::tr ("Quick Setup Wizard..."),                 false, false, false, false },
             { y2k::tr ("Always on Top"),                         true,  false, false, false },
             { {},                                                false, false, false, true  },

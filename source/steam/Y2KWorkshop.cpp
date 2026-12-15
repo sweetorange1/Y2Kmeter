@@ -242,7 +242,7 @@ bool queryBrowse (const QueryRequest& req, std::function<void (QueryResult)> cb)
         if (cb)
         {
             QueryResult r;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -258,7 +258,7 @@ bool queryUserPublished (uint32_t page, std::function<void (QueryResult)> cb)
         if (cb)
         {
             QueryResult r;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -274,7 +274,7 @@ bool queryItemDetails (const std::vector<ItemId>& ids, std::function<void (Query
         if (cb)
         {
             QueryResult r;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -291,7 +291,7 @@ bool subscribe (ItemId id, std::function<void (ActionResult)> cb)
         {
             ActionResult r;
             r.itemId       = id;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -308,7 +308,7 @@ bool unsubscribe (ItemId id, std::function<void (ActionResult)> cb)
         {
             ActionResult r;
             r.itemId       = id;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -325,7 +325,7 @@ bool voteUp (ItemId id, bool up, std::function<void (ActionResult)> cb)
         {
             ActionResult r;
             r.itemId       = id;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -342,7 +342,7 @@ bool deleteItem (ItemId id, std::function<void (ActionResult)> cb)
         {
             ActionResult r;
             r.itemId       = id;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
@@ -358,7 +358,7 @@ bool publishItem (const PublishRequest& req, std::function<void (PublishResult)>
         if (cb)
         {
             PublishResult r;
-            r.errorMessage = "Steam Workshop backend is not available.";
+            r.errorMessage = "Workshop backend is not available.";
             cb (std::move (r));
         }
         return false;
