@@ -33,6 +33,7 @@ namespace y2k::preset { enum class VerticalFramePresetId : int; struct DecodedSh
 namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace y2k::sharecard { class ShareCardDialog; }
 namespace y2k::video_export { class ExportVideoDialog; }
+namespace y2k::winresize { class BorderlessEdgeResizer; }
 namespace PinkXP { enum class BackdropMode : int; }
 
 // ==========================================================
@@ -337,6 +338,28 @@ public:
         return false;
        #endif
     }
+    int getStickEdgeForResize() const noexcept
+    {
+       #if JUCE_WINDOWS
+        return (int) stickEdge;
+       #else
+        return 0;
+       #endif
+    }
+    // 判定给定 Editor 本地坐标是否落在顶部标题栏右上角按钮或纯仪表右下角 Show 按钮上（用于 Windows 边界拖拽避让）
+    bool isPointOnWindowChromeButton (juce::Point<int> posInEditor) const noexcept;
+
+    // 窗口边界实时拖拽缩放会话（Windows BorderlessEdgeResizer 显式起止，macOS/VST3 连续 resized 自动接入）
+    void beginInteractiveWindowResize();
+    void endInteractiveWindowResize();
+    bool isInteractiveWindowResizeSessionActive() const noexcept
+    {
+        return explicitInteractiveResizeActive_ || autoInteractiveResizeActive_;
+    }
+
+    // Windows Standalone VBlank 合帧回调：在每个 VBlank 起点落盘挂起的窗口边界拖拽目标矩形
+    std::function<bool()>     onBeforeVBlankFlushResize;
+    std::function<void(bool)> onExternalVBlankPacingChanged;
 
     // 伪全屏（双击抬头 / 全屏预设）状态与"进入前"的窗口 bounds。
     //   退出时若正处于伪全屏，App 侧应当落盘进入全屏前的 bounds，
@@ -983,11 +1006,35 @@ private:
     void onDisplayVBlank (double timestampSec);
     void updateFrameClockWatchdog();
     void performFrameDispatch (bool fromVBlank, double vblankSec, double nowWallMs);
-    void tryDispatchFromVBlank (double nowWallMs, double timestampSec);
+    bool tryDispatchFromVBlank (double nowWallMs, double timestampSec);
     void tryDispatchFromFallbackTimer (double nowWallMs);
+    void flushResizeOnlyRepaints();
     void updateFramePacingFallbackTimer();
     void syncExternalFramePacing (bool active);
     void syncToyExpectedFps();
+
+    class AutoResizeSettleTimer final : public juce::Timer
+    {
+    public:
+        explicit AutoResizeSettleTimer (Y2KmeterAudioProcessorEditor& e) noexcept : owner (e) {}
+        void timerCallback() override
+        {
+            stopTimer();
+            owner.settleAutoInteractiveWindowResize();
+        }
+    private:
+        Y2KmeterAudioProcessorEditor& owner;
+    };
+    void notifyImplicitWindowResizeTick();
+    void settleAutoInteractiveWindowResize();
+    void finishInteractiveWindowResizeVisuals();
+
+    bool                  explicitInteractiveResizeActive_ = false;
+    bool                  autoInteractiveResizeActive_     = false;
+    bool                  glSwapIntervalZeroForResize_     = false;
+    juce::Point<int>      lastResizeSize_                  { 0, 0 };
+    double                lastImplicitResizeMs_            = 0.0;
+    AutoResizeSettleTimer autoResizeSettleTimer_           { *this };
     std::unique_ptr<juce::VBlankAttachment> vblankAttachment;
 
     class FramePacingFallbackTimer;
@@ -1085,6 +1132,9 @@ private:
         void resized() override;
         void minimisationStateChanged (bool isNowMinimised) override;
         juce::BorderSize<int> getBorderThickness() const override;
+       #if JUCE_WINDOWS
+        int getDesktopWindowStyleFlags() const override;
+       #endif
         juce::Rectangle<int> getSavedBounds() const noexcept { return savedBounds_; }
         ModulePanel& getModulePanel() const noexcept { return module_; }
         void setLayoutLocked(bool locked);
@@ -1211,6 +1261,11 @@ private:
         // 子级 GL 宿主容器（先于 tooltip_ 与 glContext_ 声明，保证反向析构时最后销毁）
         GlHostComponent      glHost_ { *this };
         bool                 moduleAttached_ = false;
+        bool                 glSwapIntervalZeroForResize_ = false;
+       #if JUCE_WINDOWS
+        std::unique_ptr<y2k::winresize::BorderlessEdgeResizer> winEdgeResizer_;
+        bool                 floatingInteractiveResizing_ = false;
+       #endif
 
         // 浮窗是独立的顶层 peer，Editor 的提示窗口管不到这里 —— 每个浮动窗口
         //   自带一个（挂在 glHost_ 内，随浮窗 OpenGL 管线一并合成，不被子 GL HWND 遮挡）。

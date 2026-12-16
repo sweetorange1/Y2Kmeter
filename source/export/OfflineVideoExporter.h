@@ -344,8 +344,9 @@ private:
     std::atomic<bool>                        audioDecodeReady_      { true };
     LoadedExportAudio                        workerDecodedAudio_;
 
-    // Pre-computed static showcase mat background (painted once per export for maximum speed!)
+    // Pre-computed static showcase mat background & module-display-area backdrop (painted once per export!)
     juce::Image                              staticBackdrop_;
+    juce::Image                              cachedCanvasBackdrop_;
     juce::Rectangle<int>                     canvasDrawRc_;
     float                                    canvasDrawScale_  = 1.0f;
     bool                                     drawFrameBezel_   = false;

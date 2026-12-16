@@ -54,6 +54,7 @@
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/WindowsFullScreenGuard.h"
+#include "source/ui/WinBorderlessEdgeResizer.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
@@ -2431,6 +2432,55 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     // 悬停提示：挂到 glHost_ 内，与模块共享浮窗 OpenGL 合成层，不会被子 GL HWND 遮挡
     tooltip_ = std::make_unique<Y2KTooltipWindow> (&glHost_);
     glOpacityPass_ = std::make_unique<y2k::ui::GlOpacityPass>();
+
+   #if JUCE_WINDOWS
+    winEdgeResizer_ = std::make_unique<y2k::winresize::BorderlessEdgeResizer> (*this, 5, 12);
+    winEdgeResizer_->getAllowedEdgesMask = [this]() -> int
+    {
+        if (module_.usesCustomFramelessChrome()
+            || module_.isFloatingLayoutLocked()
+            || pseudoFullScreen_
+            || exportBusyLocked_)
+            return y2k::winresize::kNone;
+        return y2k::winresize::kAll;
+    };
+    winEdgeResizer_->isPointExcluded = [this] (juce::Point<int> pt) -> bool
+    {
+        if (! moduleAttached_)
+            return false;
+        const auto localPt = module_.getLocalPoint (this, pt);
+        return module_.getCloseButtonBoundsForTest().contains (localPt)
+            || module_.getPopOutButtonBoundsForTest().contains (localPt)
+            || module_.getControlButtonBoundsForTest().contains (localPt);
+    };
+    winEdgeResizer_->onResizeStarted = [this]()
+    {
+        if (! floatingInteractiveResizing_)
+        {
+            floatingInteractiveResizing_ = true;
+            PinkXP::beginInteractiveWindowResize();
+        }
+    };
+    winEdgeResizer_->onResizeEnded = [this]()
+    {
+        if (floatingInteractiveResizing_)
+        {
+            floatingInteractiveResizing_ = false;
+            PinkXP::endInteractiveWindowResize();
+        }
+        if (moduleAttached_)
+        {
+            const auto mt = module_.getModuleType();
+            if (mt == ModuleType::waveform || mt == ModuleType::spectrogram)
+                module_.resized();
+            module_.repaint();
+        }
+        requestGlFrame();
+        if (editor_ != nullptr)
+            triggerAsyncUpdate();
+    };
+    juce::Component::addAndMakeVisible (winEdgeResizer_.get());
+   #endif
 }
 
 Y2KmeterAudioProcessorEditor::FloatingModuleWindow::~FloatingModuleWindow()
@@ -2441,6 +2491,14 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::~FloatingModuleWindow()
     detachGlContext (false, true);
     cancelCloakReveal (false);
 
+   #if JUCE_WINDOWS
+    winEdgeResizer_.reset();
+    if (floatingInteractiveResizing_)
+    {
+        floatingInteractiveResizing_ = false;
+        PinkXP::endInteractiveWindowResize();
+    }
+   #endif
     tooltip_.reset();
     detachHostedModule();
     clearContentComponent();
@@ -2640,6 +2698,17 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
 
     glFrameCounter_.fetch_add (1, std::memory_order_relaxed);
 
+   #if JUCE_WINDOWS
+    // 窗口边界实时拖拽期临时关闭 WGL 冗余 swapInterval(1)（DWM 窗口模式自带合成防撕裂），
+    // 避免与 VBlank 叠加导致 SwapBuffers 二次等帧（60→30fps / 144→72fps 断崖掉帧）。
+    const bool wantZeroSwap = PinkXP::isInteractiveWindowResizeActive();
+    if (wantZeroSwap != glSwapIntervalZeroForResize_)
+    {
+        glContext_.setSwapInterval (wantZeroSwap ? 0 : 1);
+        glSwapIntervalZeroForResize_ = wantZeroSwap;
+    }
+   #endif
+
     GLint origViewport[4];
     glGetIntegerv (GL_VIEWPORT, origViewport);
 
@@ -2713,6 +2782,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGLPostCompone
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 {
+    glSwapIntervalZeroForResize_ = false;
     if (glOpacityPass_ != nullptr)
         glOpacityPass_->release();
     if (glDirectRenderer_ != nullptr)
@@ -3478,6 +3548,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::resized()
     checkManualResizeExitFromPseudoFullScreen();
 
     glHost_.setBounds (getLocalBounds());
+   #if JUCE_WINDOWS
+    if (winEdgeResizer_ != nullptr)
+    {
+        const auto local = getLocalBounds();
+        if (winEdgeResizer_->getBounds() != local)
+            winEdgeResizer_->setBounds (local);
+        if (getIndexOfChildComponent (winEdgeResizer_.get()) != getNumChildComponents() - 1)
+            winEdgeResizer_->toFront (false);
+    }
+   #endif
     if (moduleAttached_)
     {
         module_.setBounds (glHost_.getLocalBounds());
@@ -3488,9 +3568,14 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::resized()
                 exportLockShield_->toFront (false);
         }
         requestGlFrame();
-        // resize → 更新持久化 screenBounds；Milkdrop 还会借此触发 GL 重绘更新共享帧。
+        // resize → 更新持久化 screenBounds；拖拽进行中延后到 onResizeEnded 再落盘，避免每帧触发 XML 通知。
+       #if JUCE_WINDOWS
+        if (editor_ != nullptr && ! floatingInteractiveResizing_)
+            triggerAsyncUpdate();
+       #else
         if (editor_ != nullptr)
             triggerAsyncUpdate();
+       #endif
     }
 }
 
@@ -3554,6 +3639,15 @@ juce::BorderSize<int> Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getBor
     // 无边框设计：窗口内容（ModulePanel）紧贴窗口边缘
     return {};
 }
+
+#if JUCE_WINDOWS
+int Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getDesktopWindowStyleFlags() const
+{
+    // 剥离 windowIsResizable 以防止 JUCE WM_NCHITTEST 在无 WS_THICKFRAME 的 WS_POPUP 窗口上
+    // 拦截四边拖拽却被 DefWindowProc 忽略；改为全透明 8 向 BorderlessEdgeResizer 接管。
+    return juce::DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowIsResizable;
+}
+#endif
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::applyModuleResizeLimits()
 {
@@ -4963,9 +5057,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     addAndMakeVisible(*workspace);
 
     // 2) 统一窗口缩放约束（单一事实源 syncWindowResizeLimits）：
-    //    · 插件模式：50×50 .. 8192×8192；
-    //    · Standalone：Show 240×120 / Hide 240×64 .. 32768×32768（仅 Stick 态锁固定轴）。
-    setResizable (true, true);
+    //    · 插件模式：50×50 .. 8192×8192（保留隐形右下角缩放热区以兼容无外框拉伸的 DAW，斜线已由 LnF 移除）；
+    //    · Standalone：Show 240×120 / Hide 240×64 .. 32768×32768（四边/四角由顶层窗口直接拖拽，
+    //      不再叠放右下角 ResizableCornerComponent 与三条斜线，也不遮挡右下角按钮）。
+    setResizable (true, isPluginHost);
     syncWindowResizeLimits();
 
     // ------------------------------------------------------------------
@@ -6709,6 +6804,13 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // 0) 先停掉 Editor 自身的 timer，避免 workspace.reset() 中途被调
     stopTimer();
+    autoResizeSettleTimer_.stopTimer();
+    if (explicitInteractiveResizeActive_ || autoInteractiveResizeActive_)
+    {
+        explicitInteractiveResizeActive_ = false;
+        autoInteractiveResizeActive_     = false;
+        PinkXP::endInteractiveWindowResize();
+    }
 
     // v2.9：先拆掉 vblank 帧时钟与兜底 Timer，避免之后的析构过程中仍有分发
     vblankAttachment.reset();
@@ -9530,13 +9632,16 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
             juce::Graphics::ScopedSaveState save (g);
             g.reduceClipRegion (wsBounds);
 
-            if (PinkXP::isThemeLivePreviewActive())
+            if (PinkXP::isThemeLivePreviewActive() || PinkXP::isInteractiveWindowResizeActive())
             {
-                // 拖动实时调色期：直接用 GPU 轻量渐变/纯色 + 缓存 Logo 绘制，
-                // 避免 2560×1440 / 4K 下每次微调分配 ~22MB 软件位图与 CPU 径向渐变软烘焙。
+                // 拖动实时调色 / 窗口边界实时拖拽缩放期：直接用 GPU 轻量渐变/纯色 + 缓存 Logo 绘制，
+                // 避免 2560×1440 / 4K 下每次变化 1px 就分配 ~22MB 软件位图、CPU 软烘焙与重采样 Logo 阻塞 MessageManager 锁。
                 PinkXP::drawDesktopLivePreview (g, wsBounds);
-                if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop())
+                if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop() && ! PinkXP::isChromaKeySkin())
+                {
+                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
                     PinkXP::drawLogo (g, wsBounds, logoImage);
+                }
             }
             else
             {
@@ -9815,9 +9920,93 @@ void Y2KmeterAudioProcessorEditor::checkManualResizeExitFromPseudoFullScreen() n
     }
 }
 
+void Y2KmeterAudioProcessorEditor::beginInteractiveWindowResize()
+{
+    if (explicitInteractiveResizeActive_)
+        return;
+
+    explicitInteractiveResizeActive_ = true;
+    if (autoInteractiveResizeActive_)
+    {
+        autoResizeSettleTimer_.stopTimer();
+        autoInteractiveResizeActive_ = false;
+        // 复用已持有的 1 次 PinkXP 引用计数
+        return;
+    }
+
+    PinkXP::beginInteractiveWindowResize();
+}
+
+void Y2KmeterAudioProcessorEditor::endInteractiveWindowResize()
+{
+    if (! explicitInteractiveResizeActive_)
+        return;
+
+    explicitInteractiveResizeActive_ = false;
+    if (! autoInteractiveResizeActive_)
+    {
+        PinkXP::endInteractiveWindowResize();
+        finishInteractiveWindowResizeVisuals();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::notifyImplicitWindowResizeTick()
+{
+    const juce::Point<int> curSize (getWidth(), getHeight());
+    if (curSize == lastResizeSize_)
+        return;
+
+    const bool hadPrev = (lastResizeSize_.x > 0 && lastResizeSize_.y > 0);
+    lastResizeSize_ = curSize;
+
+    if (! hadPrev || explicitInteractiveResizeActive_ || editorBeingDestructed.load (std::memory_order_acquire))
+        return;
+
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    if (autoInteractiveResizeActive_)
+    {
+        autoResizeSettleTimer_.startTimer (120);
+    }
+    else if (lastImplicitResizeMs_ > 0.0 && (nowMs - lastImplicitResizeMs_) <= 90.0)
+    {
+        // 90ms 内连续第 2 次尺寸变化（macOS 原生拖边 / VST3 宿主连续缩放）：进入轻量实时拖拽态，
+        // 单次程序化 setSize（启动恢复 / 切换预设 / 自动化单测）不受影响。
+        autoInteractiveResizeActive_ = true;
+        PinkXP::beginInteractiveWindowResize();
+        autoResizeSettleTimer_.startTimer (120);
+    }
+    lastImplicitResizeMs_ = nowMs;
+}
+
+void Y2KmeterAudioProcessorEditor::settleAutoInteractiveWindowResize()
+{
+    if (! autoInteractiveResizeActive_)
+        return;
+
+    autoInteractiveResizeActive_ = false;
+    if (! explicitInteractiveResizeActive_)
+    {
+        PinkXP::endInteractiveWindowResize();
+        finishInteractiveWindowResizeVisuals();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::finishInteractiveWindowResizeVisuals()
+{
+    if (editorBeingDestructed.load (std::memory_order_acquire))
+        return;
+
+    invalidateDesktopCache();
+    if (workspace != nullptr)
+        workspace->onInteractiveWindowResizeEnded();
+    repaint();
+    RequestGlFrame();
+}
+
 void Y2KmeterAudioProcessorEditor::resized()
 {
     checkManualResizeExitFromPseudoFullScreen();
+    notifyImplicitWindowResizeTick();
     // 注意：这里**不再**无条件 invalidateDesktopCache()。
     //   · rebuildDesktopCacheIfNeeded() 内部已经做了 bounds 对比，workspace 尺寸
     //     真正变化时会自己走重建分支；
@@ -10490,6 +10679,31 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getFloatingCloseButtonBounds(
     constexpr int margin = 4;
     const int s = PinkXP::ui(closeButtonSize);
     return { getWidth() - margin - s, margin, s, s };
+}
+
+bool Y2KmeterAudioProcessorEditor::isPointOnWindowChromeButton (juce::Point<int> posInEditor) const noexcept
+{
+    if (! chromeDim)
+    {
+        if (getCloseButtonBounds().contains (posInEditor)
+            || getPinButtonBounds().contains (posInEditor)
+            || getMinimiseButtonBounds().contains (posInEditor))
+            return true;
+    }
+    if (workspace != nullptr)
+    {
+        const auto wsPt = posInEditor - workspace->getPosition();
+        if (workspace->isPureMeterMode() && workspace->isCornerShowButtonRevealed()
+            && workspace->getCornerShowButtonBounds().contains (wsPt))
+            return true;
+        if (workspace->isToolbarShown())
+        {
+            const auto hideRc = workspace->getHideButtonForTest().getBounds();
+            if (! hideRc.isEmpty() && hideRc.contains (wsPt))
+                return true;
+        }
+    }
+    return false;
 }
 
 // ==========================================================
@@ -14678,6 +14892,8 @@ void Y2KmeterAudioProcessorEditor::syncExternalFramePacing (bool active)
 #else
     juce::ignoreUnused (active);
 #endif
+    if (onExternalVBlankPacingChanged)
+        onExternalVBlankPacingChanged (active);
 }
 
 int Y2KmeterAudioProcessorEditor::effectiveRequestedFpsLimit() const noexcept
@@ -14702,11 +14918,24 @@ void Y2KmeterAudioProcessorEditor::syncToyExpectedFps()
     }
 }
 
+void Y2KmeterAudioProcessorEditor::flushResizeOnlyRepaints()
+{
+    if (openGLContext.isAttached())
+        openGLContext.flushPacedRepaint();
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr)
+            wnd->flushPacedRepaint();
+}
+
 void Y2KmeterAudioProcessorEditor::onDisplayVBlank (double timestampSec)
 {
     if (mainWindowHiddenInTray_
         || powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen)
         return;
+
+    // Windows 边界拖拽合帧：在每个 VBlank 起点一次性提交最新窗口几何，
+    // 让 SetWindowPos / resized / 自适应模块布局与本帧 GL 渲染 1:1 同步。
+    const bool flushedResize = (onBeforeVBlankFlushResize ? onBeforeVBlankFlushResize() : false);
 
     const double nowWallMs = juce::Time::getMillisecondCounterHiRes();
     vblankLastWallMs = nowWallMs;
@@ -14722,10 +14951,16 @@ void Y2KmeterAudioProcessorEditor::onDisplayVBlank (double timestampSec)
         updateFramePacingFallbackTimer();
         if (vblankPacer_.shouldDispatchOnVBlank (effectiveRequestedFpsLimit(), 0.0, nowWallMs))
             performFrameDispatch (true, timestampSec, nowWallMs);
+        else if (flushedResize || PinkXP::isInteractiveWindowResizeActive())
+            flushResizeOnlyRepaints();
         return;
     }
 
-    tryDispatchFromVBlank (nowWallMs, timestampSec);
+    const bool dispatched = tryDispatchFromVBlank (nowWallMs, timestampSec);
+    // 拖拽窗口边界期间即使处于静音节能（15FPS）或 30/60FPS 限帧，也在每个显示器 VBlank 立刻刷新 GL，
+    // 让窗口尺寸跟随显示器原生 60/120/144/240Hz 丝滑重绘，同时音频分析保持原节能节拍。
+    if (! dispatched && (flushedResize || PinkXP::isInteractiveWindowResizeActive()))
+        flushResizeOnlyRepaints();
 }
 
 void Y2KmeterAudioProcessorEditor::performFrameDispatch (bool fromVBlank, double vblankSec, double nowWallMs)
@@ -14735,14 +14970,10 @@ void Y2KmeterAudioProcessorEditor::performFrameDispatch (bool fromVBlank, double
 
     // Win/非 macOS（JUCE 补丁 0010）：将本帧分发期间各模块与 ToyBox 产生的 repaint /
     //   RequestGlFrame 合并为一次统一唤醒，保持 1:1 VBlank 节奏并消除中途争锁。
-    if (openGLContext.isAttached())
-        openGLContext.flushPacedRepaint();
-    for (auto& wnd : floatingWindows_)
-        if (wnd != nullptr)
-            wnd->flushPacedRepaint();
+    flushResizeOnlyRepaints();
 }
 
-void Y2KmeterAudioProcessorEditor::tryDispatchFromVBlank (double nowWallMs, double timestampSec)
+bool Y2KmeterAudioProcessorEditor::tryDispatchFromVBlank (double nowWallMs, double timestampSec)
 {
     double dtMs = 0.0;
     if (vblankLastSec > 0.0)
@@ -14757,7 +14988,11 @@ void Y2KmeterAudioProcessorEditor::tryDispatchFromVBlank (double nowWallMs, doub
     updateFramePacingFallbackTimer();
 
     if (shouldDispatch)
+    {
         performFrameDispatch (true, timestampSec, nowWallMs);
+        return true;
+    }
+    return false;
 }
 
 void Y2KmeterAudioProcessorEditor::tryDispatchFromFallbackTimer (double nowWallMs)
@@ -16578,6 +16813,17 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   // v2.9：真实出帧计数（GL 线程每出一帧调用一次 renderOpenGL）
   glFrameCounter.fetch_add(1, std::memory_order_relaxed);
 
+ #if JUCE_WINDOWS
+  // 窗口边界实时拖拽期临时切到 swapInterval=0（由 VBlank + DWM 负责节奏与防撕裂），
+  // 消除 WGL SwapBuffers 与外部 VBlank 双重等帧导致的掉半帧与黑边滞后；松手首帧立刻恢复 1。
+  const bool wantZeroSwap = PinkXP::isInteractiveWindowResizeActive();
+  if (wantZeroSwap != glSwapIntervalZeroForResize_)
+  {
+    openGLContext.setSwapInterval (wantZeroSwap ? 0 : 1);
+    glSwapIntervalZeroForResize_ = wantZeroSwap;
+  }
+ #endif
+
   // v2.9.3：GL 帧耗时统计（诊断构建）
   Y2K_PERF_FRAME_SCOPE("glFrame");
 
@@ -16663,6 +16909,17 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   int fbo_h = static_cast<int>(max_h * dpi_scale) / mdScale;
   fbo_w = std::max(fbo_w, 1);
   fbo_h = std::max(fbo_h, 1);
+
+  // 窗口边界实时拖拽缩放期：保持当前离屏 FBO 尺寸不变，使 renderOpenGLPreLock() 锁外预渲染
+  // 100% 命中 reusePre，由硬件 glBlitFramebuffer(GL_LINEAR) 实时拉伸到新模块矩形，
+  // 消除持 MessageManager 锁期 glTexImage2D 重分配与 projectM 双渲染卡顿；松手后首帧即重建精确分辨率。
+  if (PinkXP::isInteractiveWindowResizeActive()
+      && milkdrop_render_fbo_ != 0
+      && milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
+  {
+    fbo_w = milkdrop_last_fbo_w_;
+    fbo_h = milkdrop_last_fbo_h_;
+  }
 
 
   // Win 性能优化：projectM 渲染 + 染色后处理优先复用 renderOpenGLPreLock() 在锁外完成的结果；
@@ -17210,6 +17467,7 @@ void Y2KmeterAudioProcessorEditor::openGLContextClosing() {
   y2k::diag::setPhase ("Editor::openGLContextClosing");
   Y2K_DIAGC ("GL", "openGLContextClosing enter (释放 GL 资源)");
   milkdrop_gl_context_ready_.store (false, std::memory_order_release);
+  glSwapIntervalZeroForResize_ = false;
 
   if (glToyRenderer_ != nullptr)
     glToyRenderer_->releaseResources();

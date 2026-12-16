@@ -1269,7 +1269,7 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
 
     auto dialArea = area;
 
-    if (! chromaKey)
+    if (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
     {
         const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
         const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);

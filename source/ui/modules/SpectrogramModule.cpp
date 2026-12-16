@@ -598,6 +598,13 @@ void SpectrogramModule::resized()
 // ----------------------------------------------------------
 void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
 {
+    // 窗口边界实时拖拽缩放期保留现有网格与瀑布纹理（GL / CPU 绘制路径均已支持线性拉伸到 plot），
+    // 避免每拖动 1px 就清空整个语谱瀑布并重新分配 gridData 与 imageBuf。
+    if (PinkXP::isInteractiveWindowResizeActive()
+        && rows > 0 && cols > 0
+        && (int) gridData.size() == rows * cols)
+        return;
+
     canvasW = juce::jmax (1, canvasW);
     canvasH = juce::jmax (1, canvasH);
 

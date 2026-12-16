@@ -1028,6 +1028,7 @@ public:
     void setChromeVisible (bool shouldBeVisible, bool syncPureMeterMode = true);
     bool isChromeVisible() const noexcept { return chromeVisible; }
     bool isPureMeterMode() const noexcept { return pureMeterMode_; }
+    bool isGridOverlayVisible() const noexcept { return gridOverlayVisible; }
     bool isToolbarShown()  const noexcept { return ! minimalMode_ && (chromeVisible || toolbarOverlayRevealed); }
 
     // 极简模式（milkdrop-only 插件变体）：隐藏底部 toolbar、canvas 满铺。
@@ -1618,6 +1619,9 @@ public:
     // 收集工作区内需要遮挡 GL ToyBox 粒子的覆盖层矩形（映射到 targetSpace 坐标系）
     void collectToyExclusionRects (const juce::Component& targetSpace,
                                    std::vector<juce::Rectangle<int>>& out) const;
+
+    // 窗口边界实时拖拽缩放结束结算：提交延迟的 Undo 基线与布局持久化、重建高清底纹与波形/语谱缓冲
+    void onInteractiveWindowResizeEnded();
 
     static constexpr int getGridSize() noexcept { return gridSize; }
 
@@ -2343,6 +2347,42 @@ private:
     void applyPureMeterVerticalStretch();
     void restorePureMeterVerticalStretch (juce::Rectangle<int> previousHiddenCanvas);
     void clearPureMeterStretchBackup() noexcept;
+
+    // 窗口边界拖拽智能自适应参考快照（无损双向共缝缩放，消除漂移与乱飞）
+    struct ResizeReferenceState
+    {
+        bool                 valid = false;
+        juce::Rectangle<int> refCanvas;
+        juce::Rectangle<int> lastAppliedCanvas;
+        std::unordered_map<const ModulePanel*, juce::Rectangle<int>> refBounds;
+        std::unordered_map<const ModulePanel*, juce::Rectangle<int>> lastAppliedBounds;
+    };
+    ResizeReferenceState resizeRef_;
+    bool                 deferredResizeCommitPending_ = false;
+    void captureResizeReference();
+    void invalidateResizeReference() noexcept;
+    void adaptModulesToCanvasResize();
+
+    // 工具栏文案实测宽度缓存：避免拖拽窗口每像素重复调用 ~12 次 HarfBuzz / GlyphArrangement 塑形
+    struct ToolbarMetricsCache
+    {
+        bool         valid            = false;
+        juce::uint32 appearanceGen    = 0;
+        juce::uint32 fontGen          = 0;
+        int          btnW             = 0;
+        int          btnH             = 0;
+        juce::String langCode;
+        juce::String sourceLabelText;
+        juce::String fftLabelText;
+        int          sourceLabelW     = 0;
+        int          fftLabelW        = 0;
+        bool         fftEndsWideColon = false;
+        int          fftBtnW          = 0;
+        int          fpsLabelW        = 0;
+        int          fpsBtnW          = 0;
+        int          shareCardBtnW    = 0;
+    };
+    ToolbarMetricsCache toolbarMetricsCache_;
 
     juce::OwnedArray<PerlerImage>     perlerImages;
     // 平行数组：每个索引 i 对应 perlerImages[i] 的子 Component。

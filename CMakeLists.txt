@@ -720,6 +720,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleControlDrawer.cpp
   source/ui/ModuleWorkspace.h
   source/ui/ModuleWorkspace.cpp
+  source/ui/ResponsiveLayoutSolver.h
   source/ui/PresetAccordionPopup.h
   source/ui/PresetAccordionPopup.cpp
   source/ui/ModuleStickyBackup.h
@@ -934,6 +935,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/BackdropMenuWidgets.h
   source/ui/WindowClickThrough.h
   source/ui/WindowsFullScreenGuard.h
+  source/ui/WinBorderlessEdgeResizer.h
   source/ui/AlwaysAboveMainGuard.h
   source/standalone/WasapiLoopbackCapture.h
   source/standalone/WasapiLoopbackCapture.cpp
@@ -2105,6 +2107,22 @@ if (MSVC)
   target_compile_options(Y2Kmeter_comprehensive_qa_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_comprehensive_qa_test COMMAND Y2Kmeter_comprehensive_qa_test)
+
+# 窗口边界缩放 / 导出底纹 / 双向共缝自适应布局回归测试
+add_executable(Y2Kmeter_window_resize_export_backdrop_test tests/window_resize_export_backdrop_test.cpp)
+target_compile_features(Y2Kmeter_window_resize_export_backdrop_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_window_resize_export_backdrop_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_window_resize_export_backdrop_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_window_resize_export_backdrop_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_window_resize_export_backdrop_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_window_resize_export_backdrop_test COMMAND Y2Kmeter_window_resize_export_backdrop_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

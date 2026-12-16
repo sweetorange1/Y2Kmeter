@@ -2212,8 +2212,15 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
         g.setColour(backdrop);
         g.fillRect(contentBounds);
 
-        rebuildStaticLayerIfNeeded(contentBounds);
-        drawStaticLayer(g, contentBounds);
+        if (PinkXP::isInteractiveWindowResizeActive())
+        {
+            drawBackground (g, canvas);
+        }
+        else
+        {
+            rebuildStaticLayerIfNeeded(contentBounds);
+            drawStaticLayer(g, contentBounds);
+        }
     }
 
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)

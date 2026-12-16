@@ -72,6 +72,15 @@ namespace
             if (imageBounds.isEmpty())
                 return;
 
+            // 窗口边界实时拖拽缩放期：模块尺寸每帧都在变化，直接绘制到 OpenGLContext GPU FBO，
+            // 避免每帧为每个缓存模块分配新 SoftwareImageType 位图 + CPU 光栅化 + GL 纹理上传/淘汰。
+            if (PinkXP::isInteractiveWindowResizeActive())
+            {
+                validArea.clear();
+                owner.paintEntireComponent (g, false);
+                return;
+            }
+
             // 超过 200 万物理像素（如被拉大到接近/全屏 4K 的模块）时自动旁路整组件软件位图缓存并释放旧图：
             //   JUCE OpenGLTexture::loadImage 不支持局部 glTexSubImage2D，哪怕只脏一个小区域也会触发
             //   8~32 MB 整图 malloc + CPU Y-flip + glTexImage2D；直接绘制到 OpenGLContext 自带 GPU FBO

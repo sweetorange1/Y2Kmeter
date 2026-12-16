@@ -1299,11 +1299,20 @@ void WaveformModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 void WaveformModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
     // 画布宽度变化（含首次布局）时重建列缓冲 —— 列数严格 = 画布内部宽
+    // 窗口边界实时拖拽缩放期：已有有效缓冲时延后到松手一次性重建，由 GPU 线性拉伸现有环形纹理，
+    // 消除每像素分配 vector + 清零并重光栅化全列（10万+ 像素）与冲毁历史波形的问题。
     auto canvas = getCanvasBounds (contentBounds).reduced (4);
     const int newW = juce::jmax (1, canvas.getWidth());
     const int newH = juce::jmax (1, canvas.getHeight());
-    rebuildColumnBuffer (newW);
-    ensureRingSurface (newW, newH);
+    const bool deferHeavyResize = PinkXP::isInteractiveWindowResizeActive()
+                                  && cachedCanvasWidth > 0
+                                  && ! columnHistory.empty()
+                                  && ringW_ > 0 && ringH_ > 0;
+    if (! deferHeavyResize)
+    {
+        rebuildColumnBuffer (newW);
+        ensureRingSurface (newW, newH);
+    }
 
     // 几何变化 → 立即重建 GL 快照（尺寸守卫防 layout 风暴）
     if (glCanvasSizeChanged (getGlCanvasBounds (contentBounds)))
@@ -1700,7 +1709,8 @@ void WaveformModule::updateRingAfterDrain (int drainedCount)
     if (PinkXP::getAppearanceGeneration() != lastRasterAppearanceGen_)
         invalidateRingVisuals();
 
-    ensureRingSurface (inner.getWidth(), inner.getHeight());
+    if (! PinkXP::isInteractiveWindowResizeActive() || ringW_ <= 0 || ringH_ <= 0)
+        ensureRingSurface (inner.getWidth(), inner.getHeight());
 
     if (ringFullRebuild_)
     {
@@ -1797,7 +1807,8 @@ void WaveformModule::buildGlSnapshot()
     if (appGen != lastRasterAppearanceGen_)
         invalidateRingVisuals();
 
-    ensureRingSurface (inner.getWidth(), inner.getHeight());
+    if (! PinkXP::isInteractiveWindowResizeActive() || ringW_ <= 0 || ringH_ <= 0)
+        ensureRingSurface (inner.getWidth(), inner.getHeight());
     if (ringFullRebuild_)
         rasterizeAllRingColumns();
 
@@ -2134,33 +2145,45 @@ void WaveformModule::drawWaveform (juce::Graphics& g, juce::Rectangle<int> canva
     auto* self = const_cast<WaveformModule*> (this);
     if (PinkXP::getAppearanceGeneration() != lastRasterAppearanceGen_)
         self->invalidateRingVisuals();
-    self->ensureRingSurface (iw, ih);
+    if (! PinkXP::isInteractiveWindowResizeActive() || ringW_ <= 0 || ringH_ <= 0)
+        self->ensureRingSurface (iw, ih);
     if (ringFullRebuild_)
         self->rasterizeAllRingColumns();
 
-    syncSoftwareRingImage (iw, ih);
+    const int drawRingW = juce::jmax (1, ringW_);
+    const int drawRingH = juce::jmax (1, ringH_);
+    syncSoftwareRingImage (drawRingW, drawRingH);
     if (! waveSwImg_.isValid())
         return;
 
     const int ix = inner.getX();
     const int iy = inner.getY();
-    const int wc = juce::jlimit (0, ringW_, writeCol % juce::jmax (1, ringW_));
-    const int olderCount = ringW_ - wc;
+    const int wc = juce::jlimit (0, drawRingW, writeCol % drawRingW);
+    const int olderCount = drawRingW - wc;
 
     juce::Graphics::ScopedSaveState ss (g);
     g.reduceClipRegion (inner);
     g.setOpacity (1.0f);
     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
 
+    if (drawRingW != iw || drawRingH != ih)
+    {
+        const float sx = (float) iw / (float) drawRingW;
+        const float sy = (float) ih / (float) drawRingH;
+        g.addTransform (juce::AffineTransform::translation ((float) -ix, (float) -iy)
+                            .scaled (sx, sy)
+                            .translated ((float) ix, (float) iy));
+    }
+
     if (scrollDirection == 1)
     {
         // 向右推进（最新在左、最旧在右）：对两段环形切片做水平镜像映射
         g.addTransform (juce::AffineTransform::scale (-1.0f, 1.0f)
-                            .translated ((float) (ix * 2 + ringW_), 0.0f));
+                            .translated ((float) (ix * 2 + drawRingW), 0.0f));
     }
 
     if (olderCount > 0)
-        g.drawImage (waveSwImg_, ix, iy, olderCount, ringH_, wc, 0, olderCount, ringH_);
+        g.drawImage (waveSwImg_, ix, iy, olderCount, drawRingH, wc, 0, olderCount, drawRingH);
     if (wc > 0)
-        g.drawImage (waveSwImg_, ix + olderCount, iy, wc, ringH_, 0, 0, wc, ringH_);
+        g.drawImage (waveSwImg_, ix + olderCount, iy, wc, drawRingH, 0, 0, wc, drawRingH);
 }

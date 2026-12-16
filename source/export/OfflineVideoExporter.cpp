@@ -318,6 +318,83 @@ void drawCornerTick (juce::Graphics& g, int cx, int cy, int arm, juce::Colour co
     g.fillRect (cx, cy - arm, 1, arm * 2 + 1);
 }
 
+// 1:1 复现实时界面模块显示区底纹（Editor 桌面底图 + ModuleWorkspace 凹槽底板 + 点阵 + 可选 Grid 线），
+// 用于离线视频导出与预览中未被模块覆盖的空白区域，消除纯黑空洞。
+juce::Image renderModuleDisplayAreaBackdrop (int w,
+                                             int h,
+                                             bool includeSunkenAndDots,
+                                             bool includeGridOverlay,
+                                             bool drawSunkenOuterBorder = true)
+{
+    if (w <= 0 || h <= 0)
+        return {};
+
+    juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics g (img);
+        // 1) 与 Editor::paint 一致的主题/皮肤桌面底纹（忽略绿幕/透明早退，纯只读不改全局）
+        PinkXP::drawNormalDesktop (g, { 0, 0, w, h });
+
+        // 2) 非纯仪表隐藏态下叠加与 ModuleWorkspace::rebuildCanvasBgCacheIfNeeded 一致的画布底色/凹槽底板
+        if (includeSunkenAndDots)
+        {
+            if (drawSunkenOuterBorder)
+            {
+                PinkXP::drawSunken (g, { 0, 0, w, h }, PinkXP::content.withAlpha (0.70f));
+            }
+            else
+            {
+                g.setColour (PinkXP::content.withAlpha (0.70f));
+                g.fillRect (0, 0, w, h);
+            }
+        }
+    }
+
+    // 3) 网格点阵（与 ModuleWorkspace::rebuildCanvasBgCacheIfNeeded 逐像素一致）
+    const int gridSize = ModuleWorkspace::getGridSize();
+    if (includeSunkenAndDots && gridSize > 0)
+    {
+        const auto& tokens = PinkXP::getSkinTokens();
+        const float dotAlpha = (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel) ? 0.35f
+                             : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass) ? 0.20f
+                             : 0.28f;
+        const juce::Colour dotCol = PinkXP::pink200.withAlpha (dotAlpha);
+        juce::PixelARGB dotPx (dotCol.getAlpha(), dotCol.getRed(), dotCol.getGreen(), dotCol.getBlue());
+        dotPx.premultiply();
+
+        const int xStep = gridSize * 2;
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
+        for (int y = 0; y < h; y += gridSize)
+        {
+            auto* row = reinterpret_cast<juce::PixelARGB*> (bd.getLinePointer (y));
+            for (int x = 0; x < w; x += xStep)
+                row[x].blend (dotPx);
+        }
+    }
+
+    // 4) 用户若开启了 Grid 叠加网格线，一并忠实还原
+    if (includeSunkenAndDots && includeGridOverlay && gridSize > 0)
+    {
+        juce::Graphics g (img);
+        const int major = gridSize * 8;
+
+        g.setColour (PinkXP::pink300.withAlpha (0.22f));
+        for (int x = 0; x < w; x += gridSize)
+            g.fillRect (x, 0, 1, h);
+        for (int y = 0; y < h; y += gridSize)
+            g.fillRect (0, y, w, 1);
+
+        g.setColour (PinkXP::pink500.withAlpha (0.30f));
+        for (int x = 0; x < w; x += major)
+            g.fillRect (x, 0, 1, h);
+        for (int y = 0; y < h; y += major)
+            g.fillRect (0, y, w, 1);
+    }
+
+    return img;
+}
+
 inline int16_t floatSampleToInt16 (float s) noexcept
 {
     if (! std::isfinite (s))
@@ -1861,6 +1938,8 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     const double aspectDiff = std::abs (srcAspect - dstAspect) / juce::jmax (0.01, dstAspect);
 
     const bool isGreenScreen = (spec.sourceBackdrop == PinkXP::BackdropMode::greenScreen);
+    const bool isTransparent = (spec.sourceBackdrop == PinkXP::BackdropMode::transparent
+                                || spec.sourceBackdrop == PinkXP::BackdropMode::transparentClickThrough);
     const bool isLightTheme  = (PinkXP::face.getPerceivedBrightness() >= 0.45f);
     usedLightMat_            = isLightTheme;
     isGreenScreenMat_        = isGreenScreen;
@@ -1886,12 +1965,51 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     canvasDrawRc_   = juce::Rectangle<int> (0, 0, outW_, outH_).withSizeKeepingCentre (drawW, drawH);
     bezelFrameRc_   = canvasDrawRc_.expanded (bezelPx);
 
+    // 预烘焙模块显示区底纹（单次构造，逐帧 memcpy 零开销）：
+    //   · Normal 模式：完整绘制桌面底图 + 画布底板 + 点阵（+ 可选 Grid），消除未被模块覆盖处的纯黑；
+    //   · Full-bleed 同比例导出时直接从整帧底纹精确裁剪出 canvasDrawRc_，像素 100% 对齐无接缝；
+    //   · GreenScreen 模式：铺满 #00FF00 抠像绿；
+    //   · Transparent 模式：保持空图，让透明背景透出 staticBackdrop_ 展示垫板。
+    cachedCanvasBackdrop_ = {};
+    const bool includeCanvasSunkenAndDots = ! spec.pureMeterMode;
+    const bool includeCanvasGrid          = offlineWorkspace_->isGridOverlayVisible();
+
     staticBackdrop_ = juce::Image (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
     {
         juce::Graphics bg (staticBackdrop_);
         if (isGreenScreen)
         {
             bg.fillAll (juce::Colour (0xff00ff00));
+            cachedCanvasBackdrop_ = juce::Image (juce::Image::ARGB, drawW, drawH, false, juce::SoftwareImageType {});
+            juce::Graphics cg (cachedCanvasBackdrop_);
+            cg.fillAll (PinkXP::chromaKeyGreen());
+        }
+        else if (! drawFrameBezel_ && ! isTransparent)
+        {
+            // Full-bleed 同比例导出：整帧按统一逻辑比例烘焙真实模块显示区底纹，再裁出 canvasDrawRc_ 实现 0 接缝
+            const int fullBgW = juce::jmax (srcW, juce::roundToInt ((double) outW_ / juce::jmax (0.25, (double) canvasDrawScale_)));
+            const int fullBgH = juce::jmax (srcH, juce::roundToInt ((double) outH_ / juce::jmax (0.25, (double) canvasDrawScale_)));
+            const auto fullLogicalBg = renderModuleDisplayAreaBackdrop (
+                fullBgW, fullBgH, includeCanvasSunkenAndDots, includeCanvasGrid, /*drawSunkenOuterBorder=*/ false);
+            if (fullLogicalBg.isValid())
+            {
+                y2k::sharecard::blitImageSoftwareCrisp (staticBackdrop_,
+                                                        staticBackdrop_.getBounds(),
+                                                        fullLogicalBg,
+                                                        false,
+                                                        false);
+                if (staticBackdrop_.getBounds().contains (canvasDrawRc_))
+                {
+                    cachedCanvasBackdrop_ = juce::Image (juce::Image::ARGB, drawW, drawH, false, juce::SoftwareImageType {});
+                    const juce::Image::BitmapData srcBd (staticBackdrop_, juce::Image::BitmapData::readOnly);
+                    juce::Image::BitmapData dstBd (cachedCanvasBackdrop_, juce::Image::BitmapData::writeOnly);
+                    const size_t rowBytes = static_cast<size_t> (drawW) * static_cast<size_t> (dstBd.pixelStride);
+                    for (int y = 0; y < drawH; ++y)
+                        std::memcpy (dstBd.getLinePointer (y),
+                                     srcBd.getPixelPointer (canvasDrawRc_.getX(), canvasDrawRc_.getY() + y),
+                                     rowBytes);
+                }
+            }
         }
         else
         {
@@ -1935,6 +2053,21 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
                 const juce::Colour wellGrid = isLightTheme ? PinkXP::dark.withAlpha (0.08f) : PinkXP::sel.withAlpha (0.12f);
                 drawHardPixelGridMat (bg, canvasDrawRc_, wellBg, wellGrid, wellGridStep);
             }
+
+            if (! isTransparent)
+            {
+                const auto logicalCanvasBg = renderModuleDisplayAreaBackdrop (
+                    srcW, srcH, includeCanvasSunkenAndDots, includeCanvasGrid, /*drawSunkenOuterBorder=*/ true);
+                if (logicalCanvasBg.isValid())
+                {
+                    cachedCanvasBackdrop_ = juce::Image (juce::Image::ARGB, drawW, drawH, true, juce::SoftwareImageType {});
+                    y2k::sharecard::blitImageSoftwareCrisp (cachedCanvasBackdrop_,
+                                                            cachedCanvasBackdrop_.getBounds(),
+                                                            logicalCanvasBg,
+                                                            false,
+                                                            false);
+                }
+            }
         }
     }
 
@@ -1963,6 +2096,7 @@ void OfflineVideoExporter::teardownOfflineWorkspace (bool invokeExportFinishedCa
     offlineWorkspace_.reset();
     offlineProc_.reset();
     staticBackdrop_ = {};
+    cachedCanvasBackdrop_ = {};
     if (invokeExportFinishedCallback)
     {
         spec_.onMilkdropExportStarted = nullptr;
@@ -2375,7 +2509,18 @@ void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
 {
     const int dstW = juce::jmax (64, canvasDrawRc_.getWidth());
     const int dstH = juce::jmax (64, canvasDrawRc_.getHeight());
-    dst = juce::Image (juce::Image::ARGB, dstW, dstH, true, juce::SoftwareImageType {});
+    const bool hasBackdrop = cachedCanvasBackdrop_.isValid()
+                          && cachedCanvasBackdrop_.getWidth()  == dstW
+                          && cachedCanvasBackdrop_.getHeight() == dstH;
+    dst = juce::Image (juce::Image::ARGB, dstW, dstH, ! hasBackdrop, juce::SoftwareImageType {});
+    if (hasBackdrop)
+    {
+        const juce::Image::BitmapData srcBd (cachedCanvasBackdrop_, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData dstBd (dst, juce::Image::BitmapData::writeOnly);
+        const size_t rowBytes = static_cast<size_t> (dstW) * static_cast<size_t> (dstBd.pixelStride);
+        for (int y = 0; y < dstH; ++y)
+            std::memcpy (dstBd.getLinePointer (y), srcBd.getLinePointer (y), rowBytes);
+    }
     juce::Graphics g (dst);
     const float sx = static_cast<float> (dstW) / static_cast<float> (juce::jmax (1, srcW_));
     const float sy = static_cast<float> (dstH) / static_cast<float> (juce::jmax (1, srcH_));

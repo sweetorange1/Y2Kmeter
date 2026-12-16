@@ -94,6 +94,7 @@
 #include "GlobalClickThroughHotkey.h"
 #include "../ui/WindowClickThrough.h"
 #include "../ui/WindowsFullScreenGuard.h"
+#include "../ui/WinBorderlessEdgeResizer.h"
 // macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
 #include "MacAppLifecycle.h"
 
@@ -265,7 +266,44 @@ public:
         setResizable (true, false);
         setDropShadowEnabled (false);
         setWantsKeyboardFocus (true);
+
+       #if JUCE_WINDOWS
+        winEdgeResizer_ = std::make_unique<y2k::winresize::BorderlessEdgeResizer> (*this, 5, 12);
+        juce::Component::addAndMakeVisible (winEdgeResizer_.get());
+       #endif
     }
+
+    ~Y2KMainWindow() override
+    {
+       #if JUCE_WINDOWS
+        winEdgeResizer_.reset();
+       #endif
+    }
+
+   #if JUCE_WINDOWS
+    y2k::winresize::BorderlessEdgeResizer* getWinEdgeResizer() noexcept { return winEdgeResizer_.get(); }
+
+    int getDesktopWindowStyleFlags() const override
+    {
+        // Windows 无边框 WS_POPUP (setDropShadowEnabled(false)) 不含 WS_THICKFRAME：
+        // 剥离 windowIsResizable 避免 JUCE WM_NCHITTEST 拦截四边拖拽后被 DefWindowProc 静默丢弃，
+        // 改由全透明 8 向 BorderlessEdgeResizer 接管（0 边框、0 Win11 圆角、不破坏 DWM 透明）。
+        return juce::DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowIsResizable;
+    }
+
+    void resized() override
+    {
+        juce::DocumentWindow::resized();
+        if (winEdgeResizer_ != nullptr)
+        {
+            const auto local = getLocalBounds();
+            if (winEdgeResizer_->getBounds() != local)
+                winEdgeResizer_->setBounds (local);
+            if (getIndexOfChildComponent (winEdgeResizer_.get()) != getNumChildComponents() - 1)
+                winEdgeResizer_->toFront (false);
+        }
+    }
+   #endif
 
     // 关闭请求钩子：由 Y2KStandaloneApp 挂载以支持「关闭时最小化到托盘（ui.closeToTray）」；
     // 未挂载时直接走 JUCEApplicationBase::systemRequestedQuit()。
@@ -310,6 +348,11 @@ public:
     {
         return {};
     }
+
+private:
+   #if JUCE_WINDOWS
+    std::unique_ptr<y2k::winresize::BorderlessEdgeResizer> winEdgeResizer_;
+   #endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KMainWindow)
 };
@@ -1012,6 +1055,67 @@ public:
                     {
                         handleWindowCloseRequested();
                     };
+                   #if JUCE_WINDOWS
+                    if (auto* resizer = mainWindow->getWinEdgeResizer())
+                    {
+                        resizer->getAllowedEdgesMask = [this]() -> int
+                        {
+                            if (shuttingDown_ || cachedEditor == nullptr)
+                                return y2k::winresize::kNone;
+                            if (cachedEditor->isPseudoFullScreen()
+                                || cachedEditor->isWindowSizeLocked()
+                                || cachedEditor->isUserResizeGateBlockedForTest())
+                                return y2k::winresize::kNone;
+                            if (cachedEditor->isStickModeActive())
+                            {
+                                // Stick 吸附条仅允许拖动内侧自由边（顶吸附拖底边 / 底吸附拖顶边 / 左吸附拖右边 / 右吸附拖左边）
+                                switch (cachedEditor->getStickEdgeForResize())
+                                {
+                                    case 0:  return y2k::winresize::kBottom;
+                                    case 1:  return y2k::winresize::kTop;
+                                    case 2:  return y2k::winresize::kRight;
+                                    case 3:  return y2k::winresize::kLeft;
+                                    default: return y2k::winresize::kNone;
+                                }
+                            }
+                            return y2k::winresize::kAll;
+                        };
+                        resizer->isPointExcluded = [this] (juce::Point<int> ptInMainWindow) -> bool
+                        {
+                            if (cachedEditor == nullptr)
+                                return false;
+                            const auto ptInEditor = cachedEditor->getLocalPoint (mainWindow.get(), ptInMainWindow);
+                            return cachedEditor->isPointOnWindowChromeButton (ptInEditor);
+                        };
+                        resizer->onResizeStarted = [this]()
+                        {
+                            if (! shuttingDown_ && cachedEditor != nullptr)
+                                cachedEditor->beginInteractiveWindowResize();
+                        };
+                        resizer->onResizeEnded = [this]()
+                        {
+                            if (! shuttingDown_ && cachedEditor != nullptr)
+                                cachedEditor->endInteractiveWindowResize();
+                        };
+                        y2kEditor->onBeforeVBlankFlushResize = [this]() -> bool
+                        {
+                            if (shuttingDown_ || mainWindow == nullptr)
+                                return false;
+                            if (auto* r = mainWindow->getWinEdgeResizer())
+                                return r->flushPendingDragResize();
+                            return false;
+                        };
+                        y2kEditor->onExternalVBlankPacingChanged = [this] (bool active)
+                        {
+                            if (shuttingDown_ || mainWindow == nullptr)
+                                return;
+                            if (auto* r = mainWindow->getWinEdgeResizer())
+                                r->setExternalVBlankPacing (active);
+                        };
+                        if (auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (proc))
+                            resizer->setExternalVBlankPacing (y2kProc->getAnalyserHub().isUsingExternalFrameClock());
+                    }
+                   #endif
                    #if JUCE_MAC
                     y2kEditor->onWindowGeometryChangeRequested = [this]()
                     {

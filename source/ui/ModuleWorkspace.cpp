@@ -1,4 +1,5 @@
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ResponsiveLayoutSolver.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/PerlerBeadRaster.h"
@@ -2036,6 +2037,7 @@ void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
         maximizedPanel = nullptr;
         panel.setBounds (restore);
         panel.repaint();
+        captureResizeReference();
         notifyLayoutChanged();
         commitUndoFromBaseline (y2k::trf ("Restore {0}", y2k::tr (panel.getTitleText())), {}, true);
         return;
@@ -2066,6 +2068,7 @@ void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
     panel.toFront (false);      // 提到最前，但不抢键盘焦点
     maximizedPanel = &panel;
     panel.repaint();
+    captureResizeReference();
     notifyLayoutChanged();
     commitUndoFromBaseline (y2k::trf ("Maximize {0}", y2k::tr (panel.getTitleText())), {}, true);
 }
@@ -2300,6 +2303,7 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         // Toybox：模块几何变化（缩放/移动）后，取消该面板的 actor（§7.1 步骤 5）
         if (toyDirector != nullptr)
             toyDirector->clock->cancelPanel (p);
+        captureResizeReference();
         notifyLayoutChanged();
         commitUndoFromBaseline (y2k::trf ("Move / resize {0}", y2k::tr (p.getTitleText())), {}, true);
     };
@@ -2311,6 +2315,7 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         clearDragPreview();
         if (toyDirector != nullptr)
             toyDirector->clock->cancelPanel (p);
+        captureResizeReference();
         notifyLayoutChanged();
 
         // Coalesce rapid Ctrl+Wheel resize notches so saveLayoutTree() runs once after wheel settles
@@ -2671,6 +2676,7 @@ ModulePanel& ModuleWorkspace::addModule(std::unique_ptr<ModulePanel> panel, bool
         return *raw;
     }
 
+    captureResizeReference();
     notifyLayoutChanged();
     if (beforeUndo.isValid())
         recordUndoStep (beforeUndo, saveLayoutTree(),
@@ -2712,6 +2718,7 @@ void ModuleWorkspace::removeModule(ModulePanel& panel)
 
             pureMeterStretch_.moduleBounds.erase (&panel);
             modules.remove(i);  // OwnedArray 会自动 delete
+            captureResizeReference();
             repaint();
             notifyLayoutChanged();
 
@@ -2785,6 +2792,7 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel, bool manuallyDeta
             floatingModuleStates_[panel.getModuleId()] = {
                 panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState, effectiveManual };
 
+            captureResizeReference();
             repaint();
             notifyLayoutChanged();
             syncUndoBaseline();
@@ -2872,6 +2880,7 @@ void ModuleWorkspace::dockModule(ModulePanel& panel, juce::Rectangle<int> savedB
 
     // v2.9.6：dock 后不再强制置顶 Milkdrop（Editor GL 按 z 序合成，旧 hack 已移除）。
 
+    captureResizeReference();
     repaint();
     notifyLayoutChanged();
     syncUndoBaseline();
@@ -2886,6 +2895,7 @@ void ModuleWorkspace::clearAllModules()
 {
     pendingPreChangeTree_ = juce::ValueTree();
     clearPureMeterStretchBackup();
+    invalidateResizeReference();
 
     // OwnedArray 析构时会自动 delete 每个 ModulePanel；先在面板仍存活时静默收起抽屉，避免析构中途触发提交
     {
@@ -2950,6 +2960,7 @@ void ModuleWorkspace::autoLayout()
         currentRowHeight = juce::jmax(currentRowHeight, h);
         ++col;
     }
+    captureResizeReference();
 }
 
 // ----------------------------------------------------------
@@ -4278,7 +4289,7 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         {
             auto canvasOuter = minimalMode_ ? getLocalBounds()
                                             : getLocalBounds().withTrimmedBottom(PinkXP::ui(toolbarHeight));
-            if (PinkXP::isThemeLivePreviewActive())
+            if (PinkXP::isThemeLivePreviewActive() || PinkXP::isInteractiveWindowResizeActive())
             {
                 if (PinkXP::isGreenScreenBackdrop())
                 {
@@ -4818,43 +4829,79 @@ void ModuleWorkspace::resized()
         hideBtn.setBounds (hideArea.withSizeKeepingCentre (hideBtnW, btnH));
         hideBtn.setVisible (true);
 
-        // 2) 各区精确动态测量宽度（随语言与当前皮肤字体自动收紧，消除冗余空隙）
-        const int sourceBoxW   = PinkXP::ui (180);
-        const int sourceLabelW = measureLabelW (audioSourceLabel.getText(), PinkXP::ui (24), 5);
+        // 2) 各区精确动态测量宽度（按外观代次 / 字体代次 / 语言 / 按钮尺寸 / 标签文本缓存，
+        //    窗口边界拖拽缩放期间 0 次 HarfBuzz / GlyphArrangement 重复塑形）
+        const auto curAppGen      = PinkXP::getAppearanceGeneration();
+        const auto curFontGen     = PinkXP::getFontGeneration();
+        const auto curLangCode    = y2k::i18n::getCurrentLanguageCode();
+        const auto curSourceText  = audioSourceLabel.getText();
+        const auto curFftText     = fftSizeLabel.getText();
+        if (! toolbarMetricsCache_.valid
+            || toolbarMetricsCache_.appearanceGen   != curAppGen
+            || toolbarMetricsCache_.fontGen         != curFontGen
+            || toolbarMetricsCache_.btnW            != btnW
+            || toolbarMetricsCache_.btnH            != btnH
+            || toolbarMetricsCache_.langCode        != curLangCode
+            || toolbarMetricsCache_.sourceLabelText != curSourceText
+            || toolbarMetricsCache_.fftLabelText    != curFftText)
+        {
+            toolbarMetricsCache_.valid           = true;
+            toolbarMetricsCache_.appearanceGen   = curAppGen;
+            toolbarMetricsCache_.fontGen         = curFontGen;
+            toolbarMetricsCache_.btnW            = btnW;
+            toolbarMetricsCache_.btnH            = btnH;
+            toolbarMetricsCache_.langCode        = curLangCode;
+            toolbarMetricsCache_.sourceLabelText = curSourceText;
+            toolbarMetricsCache_.fftLabelText    = curFftText;
 
-        const juce::String fftShownText = y2k::tr (fftSizeLabel.getText());
-        const bool fftEndsWideColon     = fftShownText.endsWithChar ((juce::juce_wchar) 0xff1a);
-        // 中文全角冒号 "：" 字形右侧自带约半个字宽空白，收紧右侧留白让中英文视觉间距一致
-        const int fftLabelW    = measureLabelW (fftSizeLabel.getText(), PinkXP::ui (36),
-                                                fftEndsWideColon ? 4 : 5);
-        const int fftLblGap    = fftEndsWideColon ? 0 : lblGap;
-        const int fftBtnW      = [&]
-        {
-            const juce::String sample = "16384";
-            const float w = PinkXP::SymbolGlyphs::getTextWidth (
-                sample, PinkXP::SymbolGlyphs::buttonFont (sample, 12.0f, juce::Font::bold));
-            return juce::jmax (btnW, (int) std::ceil (w) + PinkXP::ui (12));
-        }();
+            toolbarMetricsCache_.sourceLabelW = measureLabelW (curSourceText, PinkXP::ui (24), 5);
 
-        const int fpsLabelW    = [&]
-        {
-            int w = PinkXP::ui (44);
-            for (const char* s : { "120.0 fps", "240.0 fps", "-- fps" })
-                w = juce::jmax (w, measureLabelW (s, PinkXP::ui (44), 5));
-            return w;
-        }();
-        const int fpsBtnW      = [&]
-        {
-            float textW = 0.0f;
-            for (const char* s : { "30FPS", "60FPS", "120FPS", "no limit" })
+            const juce::String fftShownText = y2k::tr (curFftText);
+            toolbarMetricsCache_.fftEndsWideColon = fftShownText.endsWithChar ((juce::juce_wchar) 0xff1a);
+            // 中文全角冒号 "：" 字形右侧自带约半个字宽空白，收紧右侧留白让中英文视觉间距一致
+            toolbarMetricsCache_.fftLabelW = measureLabelW (curFftText, PinkXP::ui (36),
+                                                            toolbarMetricsCache_.fftEndsWideColon ? 4 : 5);
+            toolbarMetricsCache_.fftBtnW = [&]
             {
-                const juce::String shown = y2k::tr (s);
-                textW = juce::jmax (textW, PinkXP::SymbolGlyphs::getTextWidth (
-                    shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold)));
-            }
-            return juce::jmax (btnW + PinkXP::ui (10),
-                               (int) std::ceil (textW) + PinkXP::ui (10));
-        }();
+                const juce::String sample = "16384";
+                const float w = PinkXP::SymbolGlyphs::getTextWidth (
+                    sample, PinkXP::SymbolGlyphs::buttonFont (sample, 12.0f, juce::Font::bold));
+                return juce::jmax (btnW, (int) std::ceil (w) + PinkXP::ui (12));
+            }();
+            toolbarMetricsCache_.fpsLabelW = [&]
+            {
+                int w = PinkXP::ui (44);
+                for (const char* s : { "120.0 fps", "240.0 fps", "-- fps" })
+                    w = juce::jmax (w, measureLabelW (s, PinkXP::ui (44), 5));
+                return w;
+            }();
+            toolbarMetricsCache_.fpsBtnW = [&]
+            {
+                float textW = 0.0f;
+                for (const char* s : { "30FPS", "60FPS", "120FPS", "no limit" })
+                {
+                    const juce::String shown = y2k::tr (s);
+                    textW = juce::jmax (textW, PinkXP::SymbolGlyphs::getTextWidth (
+                        shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold)));
+                }
+                return juce::jmax (btnW + PinkXP::ui (10),
+                                   (int) std::ceil (textW) + PinkXP::ui (10));
+            }();
+            toolbarMetricsCache_.shareCardBtnW = [&]()
+            {
+                const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+                const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
+                return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
+            }();
+        }
+
+        const int sourceBoxW    = PinkXP::ui (180);
+        const int sourceLabelW  = toolbarMetricsCache_.sourceLabelW;
+        const int fftLabelW     = toolbarMetricsCache_.fftLabelW;
+        const int fftLblGap     = toolbarMetricsCache_.fftEndsWideColon ? 0 : lblGap;
+        const int fftBtnW       = toolbarMetricsCache_.fftBtnW;
+        const int fpsLabelW     = toolbarMetricsCache_.fpsLabelW;
+        const int fpsBtnW       = toolbarMetricsCache_.fpsBtnW;
 
         const int langBtnW       = PinkXP::ui (94);   // 下拉框：容纳 "简体中文"/"English"/"Português" + 箭头
         const bool presetBoxAvail = isPresetDropdownAvailable();
@@ -4864,12 +4911,7 @@ void ModuleWorkspace::resized()
                                                                                              : (layoutPresetUiVisible ? 150 : 96))));
         const int overflowBtnW   = verticalStick ? PinkXP::ui (44)
                                                  : (narrowToolbar ? PinkXP::ui (46) : (btnW + PinkXP::ui (12)));
-        const int shareCardBtnW  = [&]()
-        {
-            const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
-            const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
-            return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
-        }();
+        const int shareCardBtnW  = toolbarMetricsCache_.shareCardBtnW;
         const int minThemeW      = PinkXP::ui (verticalStick ? 28 : (narrowToolbar ? 126 : 220));
 
        #if JUCE_WINDOWS
@@ -5477,7 +5519,7 @@ void ModuleWorkspace::resized()
     else if (! chromeTransitionActive && ! isLayoutLocked()
              && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_ && ! backdropWindowTransitionPending_)
     {
-        resolveCanvasRowOverlaps (false);
+        adaptModulesToCanvasResize();
     }
 
     // ⚠ bug1 三次修复（2026-04-23）：
@@ -5519,8 +5561,9 @@ void ModuleWorkspace::resized()
     if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
         palettePanel->toFront (false);
 
-    // 同步透明背景模式下工具栏与浮层底板的透明度
-    runWorkspaceTransparentSync (this);
+    // 同步透明背景模式下工具栏与浮层底板的透明度（非透明模式拖拽期跳过无意义的 map 查表）
+    if (! PinkXP::isInteractiveWindowResizeActive() || PinkXP::isTransparentBackdrop())
+        runWorkspaceTransparentSync (this);
 }
 
 void ModuleWorkspace::relayoutToolbarOnly()
@@ -5712,6 +5755,7 @@ void ModuleWorkspace::restorePureMeterVerticalStretch (juce::Rectangle<int> prev
     }
 
     clearPureMeterStretchBackup();
+    captureResizeReference();
 }
 
 void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeterMode)
@@ -7124,6 +7168,7 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
     gainDragPreChangeTree_ = juce::ValueTree();
     gainDragDirty_         = false;
     clearPureMeterStretchBackup();
+    invalidateResizeReference();
 
     // 清空现有 canvas 模块 + 拼豆贴画。
     //   注意：不动 floatingModuleStates_ —— 布局槽只负责 canvas 内模块，
@@ -10675,6 +10720,7 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
     gainDragPreChangeTree_ = juce::ValueTree();
     gainDragDirty_         = false;
     clearPureMeterStretchBackup();
+    invalidateResizeReference();
 
     // 1) 恢复网格可见性
     if (targetTree.hasProperty ("gridVisible"))
@@ -10887,6 +10933,7 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
     }
 
     raisePerlerLayersAboveModules();
+    captureResizeReference();
     if (isToolbarShown())
         raiseToolbarOverlay();
 
@@ -11783,6 +11830,224 @@ void ModuleWorkspace::resolveCanvasRowOverlaps (bool forceAllRows)
 
     if (anyChanged && ! suspendNotifications && ! undoSuspended_)
         syncUndoBaseline();
+
+    captureResizeReference();
+}
+
+void ModuleWorkspace::invalidateResizeReference() noexcept
+{
+    resizeRef_.valid = false;
+    resizeRef_.refCanvas = {};
+    resizeRef_.lastAppliedCanvas = {};
+    resizeRef_.refBounds.clear();
+    resizeRef_.lastAppliedBounds.clear();
+}
+
+void ModuleWorkspace::captureResizeReference()
+{
+    const auto canvas = getCanvasArea();
+    if (minimalMode_ || canvas.getWidth() < PinkXP::ui (120) || canvas.getHeight() < PinkXP::ui (64))
+    {
+        invalidateResizeReference();
+        return;
+    }
+
+    int maxRight  = canvas.getRight();
+    int maxBottom = canvas.getBottom();
+    resizeRef_.refBounds.clear();
+    resizeRef_.lastAppliedBounds.clear();
+
+    for (auto* m : modules)
+    {
+        if (m == nullptr || ! m->isVisible() || isModuleMaximized (*m))
+            continue;
+        const auto b = m->getBounds();
+        resizeRef_.refBounds[m]         = b;
+        resizeRef_.lastAppliedBounds[m] = b;
+        maxRight  = juce::jmax (maxRight,  b.getRight());
+        maxBottom = juce::jmax (maxBottom, b.getBottom());
+    }
+
+    resizeRef_.refCanvas         = { canvas.getX(), canvas.getY(),
+                                     juce::jmax (1, maxRight  - canvas.getX()),
+                                     juce::jmax (1, maxBottom - canvas.getY()) };
+    resizeRef_.lastAppliedCanvas = canvas;
+    resizeRef_.valid             = true;
+}
+
+void ModuleWorkspace::adaptModulesToCanvasResize()
+{
+    const auto canvas = getCanvasArea();
+    if (minimalMode_ || canvas.getWidth() <= 0 || canvas.getHeight() <= 0)
+        return;
+
+    std::vector<ModulePanel*> eligible;
+    eligible.reserve ((size_t) modules.size());
+    for (auto* m : modules)
+    {
+        if (m == nullptr || ! m->isVisible() || isModuleMaximized (*m))
+            continue;
+        eligible.push_back (m);
+    }
+
+    if (eligible.empty())
+    {
+        resizeRef_.lastAppliedCanvas = canvas;
+        return;
+    }
+
+    // 极小过渡画布保护（<120×64）：仅做边界夹紧且绝不覆写参考快照，避免污染用户布局
+    if (canvas.getWidth() < PinkXP::ui (120) || canvas.getHeight() < PinkXP::ui (64))
+    {
+        bool tinyChanged = false;
+        for (auto* m : eligible)
+        {
+            auto b = m->getBounds();
+            if (! m->usesCustomFramelessChrome())
+            {
+                if (b.getWidth()  > canvas.getWidth())  b.setWidth  (canvas.getWidth());
+                if (b.getHeight() > canvas.getHeight()) b.setHeight (canvas.getHeight());
+            }
+            if (b.getX() < canvas.getX())          b.setX (canvas.getX());
+            if (b.getY() < canvas.getY())          b.setY (canvas.getY());
+            if (b.getX() > canvas.getRight()  - 1) b.setX (juce::jmax (canvas.getX(), canvas.getRight()  - b.getWidth()));
+            if (b.getY() > canvas.getBottom() - 1) b.setY (juce::jmax (canvas.getY(), canvas.getBottom() - b.getHeight()));
+            if (b != m->getBounds())
+            {
+                m->setBounds (b);
+                tinyChanged = true;
+            }
+        }
+        if (tinyChanged)
+        {
+            if (PinkXP::isInteractiveWindowResizeActive())
+                deferredResizeCommitPending_ = true;
+            else if (! suspendNotifications && ! undoSuspended_)
+                syncUndoBaseline();
+        }
+        return;
+    }
+
+    // 检测模块集合或坐标是否被外部代码直接修改（如单测/预设脚本直接调 m->setBounds），
+    // 若发生变化则先以变更前的画布（或当前画布）重建参考快照，绝不用过期基线覆盖新布局。
+    bool needRebaseline = (! resizeRef_.valid
+                           || resizeRef_.refCanvas.getWidth() <= 0
+                           || resizeRef_.refCanvas.getHeight() <= 0
+                           || resizeRef_.refBounds.size() != eligible.size());
+    if (! needRebaseline)
+    {
+        for (auto* m : eligible)
+        {
+            const auto it = resizeRef_.lastAppliedBounds.find (m);
+            if (it == resizeRef_.lastAppliedBounds.end() || it->second != m->getBounds())
+            {
+                needRebaseline = true;
+                break;
+            }
+        }
+    }
+
+    if (needRebaseline)
+    {
+        const bool hasPrevCanvas = (! resizeRef_.lastAppliedCanvas.isEmpty()
+                                    && resizeRef_.lastAppliedCanvas.getWidth()  >= PinkXP::ui (120)
+                                    && resizeRef_.lastAppliedCanvas.getHeight() >= PinkXP::ui (64));
+        const auto baseCanvas = hasPrevCanvas ? resizeRef_.lastAppliedCanvas : canvas;
+        int maxRight  = baseCanvas.getRight();
+        int maxBottom = baseCanvas.getBottom();
+        resizeRef_.refBounds.clear();
+        resizeRef_.lastAppliedBounds.clear();
+        for (auto* m : eligible)
+        {
+            const auto b = m->getBounds();
+            resizeRef_.refBounds[m]         = b;
+            resizeRef_.lastAppliedBounds[m] = b;
+            maxRight  = juce::jmax (maxRight,  b.getRight());
+            maxBottom = juce::jmax (maxBottom, b.getBottom());
+        }
+        resizeRef_.refCanvas         = { baseCanvas.getX(), baseCanvas.getY(),
+                                         juce::jmax (1, maxRight  - baseCanvas.getX()),
+                                         juce::jmax (1, maxBottom - baseCanvas.getY()) };
+        resizeRef_.lastAppliedCanvas = baseCanvas;
+        resizeRef_.valid             = true;
+    }
+
+    // 若画布尺寸未变且所有模块均已在画布内，直接跳过
+    if (canvas == resizeRef_.lastAppliedCanvas && resizeRef_.refCanvas == canvas)
+        return;
+
+    std::vector<y2k::layout::ResponsiveItem> items;
+    items.reserve (eligible.size());
+    for (auto* m : eligible)
+    {
+        const auto refIt = resizeRef_.refBounds.find (m);
+        const auto refRc = (refIt != resizeRef_.refBounds.end()) ? refIt->second : m->getBounds();
+        const bool fixed = m->usesCustomFramelessChrome() || m->getModuleType() == ModuleType::virtuPet;
+        y2k::layout::ResponsiveItem item;
+        item.refBounds = refRc;
+        item.fixedSize = fixed;
+        item.minWidth  = fixed ? refRc.getWidth()  : juce::jmax (PinkXP::ui (80), m->getMinWidth());
+        item.minHeight = fixed ? refRc.getHeight() : juce::jmax (PinkXP::ui (56), m->getMinHeight());
+        items.push_back (item);
+    }
+
+    const auto solved = y2k::layout::solveResponsiveLayout (resizeRef_.refCanvas, canvas, items);
+
+    bool anyChanged = false;
+    resizeRef_.lastAppliedBounds.clear();
+    for (size_t i = 0; i < eligible.size(); ++i)
+    {
+        auto* m = eligible[i];
+        const auto nextRc = solved[i];
+        resizeRef_.lastAppliedBounds[m] = nextRc;
+        if (nextRc != m->getBounds())
+        {
+            m->setBounds (nextRc);
+            anyChanged = true;
+        }
+    }
+    resizeRef_.lastAppliedCanvas = canvas;
+
+    if (anyChanged)
+    {
+        if (PinkXP::isInteractiveWindowResizeActive())
+        {
+            // 实时边界拖拽期绝不每帧序列化整棵 ValueTree（saveLayoutTree / XML），
+            // 统一推迟到松手或停顿结算时一次性提交 Undo 基线与持久化。
+            deferredResizeCommitPending_ = true;
+        }
+        else
+        {
+            if (! suspendNotifications && ! undoSuspended_)
+                syncUndoBaseline();
+            notifyLayoutChanged();
+        }
+    }
+}
+
+void ModuleWorkspace::onInteractiveWindowResizeEnded()
+{
+    canvasBgCacheDirty = true;
+
+    // 拖拽期跳过了 Waveform/Spectrogram 的历史缓冲重建，松手后按最终精确像素一次性补建
+    for (auto* m : modules)
+    {
+        if (m == nullptr || ! m->isVisible())
+            continue;
+        const auto mt = m->getModuleType();
+        if (mt == ModuleType::waveform || mt == ModuleType::spectrogram)
+            m->resized();
+    }
+
+    if (deferredResizeCommitPending_)
+    {
+        deferredResizeCommitPending_ = false;
+        if (! suspendNotifications && ! undoSuspended_)
+            syncUndoBaseline();
+        notifyLayoutChanged();
+    }
+
+    repaint();
 }
 
 juce::StringArray ModuleWorkspace::getActiveModuleDisplayNames() const

@@ -361,7 +361,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
 {
     const auto& tokens    = PinkXP::getSkinTokens();
     const bool  chromaKey = tokens.isChromaKey;
-    const bool  hasStatic = (! chromaKey && staticLayer.isValid());
+    const bool  hasStatic = (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive() && staticLayer.isValid());
 
     // 非静态层路径（无缓冲回退）：绘制凹槽；有静态层时静态层已画完凹槽 + 暗格，避免双画
     if (! hasStatic)
@@ -832,19 +832,28 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
     const bool greenScreen = PinkXP::isGreenScreenBackdrop();
     const float curScale = juce::jlimit (0.5f, 4.0f,
         std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
+    const bool liveResize = PinkXP::isInteractiveWindowResizeActive();
     if (! greenScreen)
     {
-        rebuildStaticLayerIfNeeded(contentBounds, curScale);
-        if (staticLayer.isValid())
-            drawStaticLayer(g, contentBounds, curScale);
-        else if (! PinkXP::shouldHideModuleBackplate())
-            PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+        if (liveResize)
+        {
+            if (! PinkXP::shouldHideModuleBackplate())
+                PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+        }
+        else
+        {
+            rebuildStaticLayerIfNeeded(contentBounds, curScale);
+            if (staticLayer.isValid())
+                drawStaticLayer(g, contentBounds, curScale);
+            else if (! PinkXP::shouldHideModuleBackplate())
+                PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+        }
     }
 
     for (size_t i = 0; i < slots.size() && i < barAreas.size(); ++i)
         drawMeterBar(g, barAreas[i], *slots[i].bar, slots[i].isLufs);
 
-    if (! greenScreen && ! staticLayer.isValid())
+    if (! greenScreen && (liveResize || ! staticLayer.isValid()))
         drawScale(g, areaScale);
 
     // 底部标签 + 数字读数（与 computeBarGeometry 共用同一份布局区，内部直接绘制于 PinkXP::content 画布内）

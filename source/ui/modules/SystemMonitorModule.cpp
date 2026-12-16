@@ -1655,7 +1655,7 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
     const float scale     = quantiseDeviceScale (g);
 
     bool hasStatic = false;
-    if (! chromaKey)
+    if (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
     {
         rebuildStaticBackdropIfNeeded (contentBounds, scale, views);
         if (staticBackdropImage_.isValid())

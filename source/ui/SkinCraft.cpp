@@ -1849,8 +1849,9 @@ namespace PinkXP
                 return;
             }
 
-            // 色环实时拖动预览期绕过精灵位图缓存，避免每帧分配并上传数十张临时小纹理拖垮 GL 帧率。
-            if (isThemeLivePreviewActive())
+            // 色环实时拖动预览期或窗口边界拖拽缩放期绕过精灵位图缓存，
+            // 避免每帧按变化后的 wQ/hQ 分配并上传数十张临时小纹理拖垮 GL 帧率。
+            if (isThemeLivePreviewActive() || isInteractiveWindowResizeActive())
             {
                 drawMeterCellUncached (g, r, col, lit, pulse);
                 return;
@@ -3434,9 +3435,10 @@ namespace PinkXP
                 return;
             }
 
-            // 实时色环拖动期，霓虹边框走轻量直绘避免 60Hz 清空/重建高 DPI 4 边纹理；
-            // CRT / Glass / Chrome 表面覆盖不依赖主题色相，不再绑 AppearanceGeneration 避免误失效。
-            if (t.frameStyle == FrameStyle::neonTube && isThemeLivePreviewActive())
+            // 实时色环拖动期（霓虹边框）或窗口边界拖拽缩放期（全风格宽高每帧变化），
+            // 走轻量直绘避免 60~240Hz 重复分配/上传高 DPI 四边纹理。
+            if ((t.frameStyle == FrameStyle::neonTube && isThemeLivePreviewActive())
+                || isInteractiveWindowResizeActive())
             {
                 drawCanvasFinishOverlayUncached (g, r);
                 return;

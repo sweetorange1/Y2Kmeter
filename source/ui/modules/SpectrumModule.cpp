@@ -1475,34 +1475,44 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
     const int ch = contentBounds.getHeight();
     if (cw <= 0 || ch <= 0) return;
 
-    // 1) 静态层：尺寸 / DPI / 主题配色 / 外观代次 / 字体代次 / 绿幕显露态变化时才重建
-    const float physScale       = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    const auto  colourKey       = computeThemeColourKey();
-    const auto  appearanceGen   = PinkXP::getAppearanceGeneration();
-    const auto  fontGen         = PinkXP::getFontGeneration();
-    const bool  chromaHidden    = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
-    if (! staticLayer_.isValid()
-        || staticLayerBounds_ != contentBounds
-        || std::abs (staticLayerScale_ - physScale) > 0.01f
-        || staticLayerColourKey_ != colourKey
-        || staticLayerAppearanceGen_ != appearanceGen
-        || staticLayerFontGen_ != fontGen
-        || staticLayerChromaHidden_ != chromaHidden)
+    // 1) 静态层：尺寸 / DPI / 主题配色 / 外观代次 / 字体代次 / 绿幕显露态变化时才重建；
+    //    窗口边界实时拖拽缩放期绕过离屏位图分配，直接在当前上下文绘制背景与网格。
+    auto canvas = getCanvasBounds(contentBounds);
+    if (PinkXP::isInteractiveWindowResizeActive())
     {
-        renderStaticLayer (contentBounds, physScale);
-        staticLayerColourKey_     = colourKey;
-        staticLayerAppearanceGen_ = appearanceGen;
-        staticLayerFontGen_       = fontGen;
-        staticLayerChromaHidden_  = chromaHidden;
+        drawBackground (g, canvas);
+        if (canvas.getWidth() > 8 && canvas.getHeight() > 8)
+            drawGrid (g, canvas);
+    }
+    else
+    {
+        const float physScale       = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        const auto  colourKey       = computeThemeColourKey();
+        const auto  appearanceGen   = PinkXP::getAppearanceGeneration();
+        const auto  fontGen         = PinkXP::getFontGeneration();
+        const bool  chromaHidden    = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
+        if (! staticLayer_.isValid()
+            || staticLayerBounds_ != contentBounds
+            || std::abs (staticLayerScale_ - physScale) > 0.01f
+            || staticLayerColourKey_ != colourKey
+            || staticLayerAppearanceGen_ != appearanceGen
+            || staticLayerFontGen_ != fontGen
+            || staticLayerChromaHidden_ != chromaHidden)
+        {
+            renderStaticLayer (contentBounds, physScale);
+            staticLayerColourKey_     = colourKey;
+            staticLayerAppearanceGen_ = appearanceGen;
+            staticLayerFontGen_       = fontGen;
+            staticLayerChromaHidden_  = chromaHidden;
+        }
+
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (staticLayer_,
+                                juce::AffineTransform::scale (1.0f / staticLayerScale_)
+                                    .translated ((float) contentBounds.getX(), (float) contentBounds.getY()));
     }
 
-    g.setOpacity (1.0f);
-    g.drawImageTransformed (staticLayer_,
-                            juce::AffineTransform::scale (1.0f / staticLayerScale_)
-                                .translated ((float) contentBounds.getX(), (float) contentBounds.getY()));
-
     // 2) 动态曲线：每帧直接画，画布内部刻度铭牌叠在曲线之上（与 GL 路径一致）
-    auto canvas = getCanvasBounds(contentBounds);
     if (canvas.getWidth() > 8 && canvas.getHeight() > 8)
     {
         {

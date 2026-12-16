@@ -82,6 +82,8 @@ namespace PinkXP
     void drawPressed  (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = face);
     void drawHardShadow(juce::Graphics& g, juce::Rectangle<int> r, int offset = 4);
     void drawDesktop  (juce::Graphics& g, juce::Rectangle<int> r);
+    // 始终绘制当前主题/皮肤的正常桌面底纹（忽略绿幕/透明早退，供离屏视频导出保真绘制模块显示区底纹）
+    void drawNormalDesktop (juce::Graphics& g, juce::Rectangle<int> r);
     // 调色工作室拖动实时预览期间使用的轻量 GPU 桌面绘制（跳过高耗 CPU 纹理软烘焙与大图重传）
     void drawDesktopLivePreview (juce::Graphics& g, juce::Rectangle<int> r);
 
@@ -694,6 +696,15 @@ namespace PinkXP
     void setThemeLivePreviewActive (bool active) noexcept;
     bool isThemeLivePreviewActive() noexcept;
 
+    // 窗口边界实时拖拽缩放态（跨线程原子引用计数，0 锁开销）：
+    //   · 激活期间：桌面纹理/工作区底纹/SkinCraft 尺寸缓存/模块静态位图缓存走 GPU 轻量直绘，
+    //     MilkDrop 保持当前离屏 FBO 尺寸由 GPU 线性拉伸（避免持 MessageManager 锁重建与双渲染），
+    //     Waveform/Spectrogram 延迟到松手后重建历史网格，Workspace 延迟到松手后再提交 Undo 基线与落盘；
+    //   · 松手或停顿结算后：引用计数归零，立即重建高精度离线缓存并提交一次 Undo/持久化。
+    void beginInteractiveWindowResize() noexcept;
+    void endInteractiveWindowResize() noexcept;
+    bool isInteractiveWindowResizeActive() noexcept;
+
     // 当前主题对应的 ThemeSpec（SSOT 唯一事实源）：
     //   · 若当前为生成器主题（custom），返回其原始 spec；
     //   · 若当前为官方预设，直接返回该预设的真实 ThemeSpec（叠加任何预设装饰覆盖），
@@ -984,6 +995,9 @@ public:
                                            juce::Point<int> screenPos,
                                            juce::Rectangle<int> parentArea) override;
     void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
+
+    // 取消 JUCE 默认在右下角绘制的 3 条灰色缩放斜线（无边框主窗通过四边/四角透明热区直接拖拽缩放）
+    void drawCornerResizer (juce::Graphics&, int, int, bool, bool) override {}
 };
 
 // 进程级单例 LookAndFeel

@@ -58,6 +58,8 @@ namespace PinkXP
 
     // 调色工作室实时拖动预览态（见头文件 setThemeLivePreviewActive 说明）
     static std::atomic<bool> gThemeLivePreviewActive { false };
+    // 窗口边界实时拖拽缩放态（引用计数，支持主窗/浮窗嵌套且防负值）
+    static std::atomic<int>  gInteractiveWindowResizeDepth { 0 };
 
     // 当前语言字号换算（initCustomTypeface 时从 y2k::i18n 读取）
     static float gFontScale     = 1.0f;
@@ -3508,6 +3510,14 @@ namespace PinkXP
         if (isTransparentBackdrop())
             return;
 
+        drawNormalDesktop (g, r);
+    }
+
+    void drawNormalDesktop(juce::Graphics& g, juce::Rectangle<int> r)
+    {
+        if (r.isEmpty())
+            return;
+
         // 用户选择的纹理 + 主题纹理色（与像素风格同一来源，按风格降低不透明度）
         const DesktopPattern userPattern = getCurrentTheme().desktopPattern;
         const juce::Colour   texBase     = makeDesktopTextureColour();
@@ -4938,6 +4948,26 @@ namespace PinkXP
     bool isThemeLivePreviewActive() noexcept
     {
         return gThemeLivePreviewActive.load (std::memory_order_acquire);
+    }
+
+    void beginInteractiveWindowResize() noexcept
+    {
+        gInteractiveWindowResizeDepth.fetch_add (1, std::memory_order_acq_rel);
+    }
+
+    void endInteractiveWindowResize() noexcept
+    {
+        int cur = gInteractiveWindowResizeDepth.load (std::memory_order_acquire);
+        while (cur > 0)
+        {
+            if (gInteractiveWindowResizeDepth.compare_exchange_weak (cur, cur - 1, std::memory_order_acq_rel))
+                return;
+        }
+    }
+
+    bool isInteractiveWindowResizeActive() noexcept
+    {
+        return gInteractiveWindowResizeDepth.load (std::memory_order_acquire) > 0;
     }
 
     // ==================================================
