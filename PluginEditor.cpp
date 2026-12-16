@@ -14820,8 +14820,22 @@ void Y2KmeterAudioProcessorEditor::updateFrameClockWatchdog()
 
 namespace {
   constexpr int kMilkdropTargetFps        = 60;
-  constexpr int kMilkdropDefaultMeshW     = 128;
-  constexpr int kMilkdropDefaultMeshH     = 80;
+
+  // MilkDrop 画质阶梯（GL 线程使用）。
+  //   网格尺寸是 projectM 单帧 CPU 成本的主因：per_pixel_* 公式由解释器逐顶点执行，
+  //   128x80 = 10240 次/帧，重预设直接吃掉 50ms+；降到 32x20（projectM 默认）≈1/16。
+  //   只有在网格已经降到 24x16 仍然慢时，才继续降 FBO 分辨率（像素成本）。
+  struct MilkdropQualityStep { int meshW, meshH, fboScale; };
+  constexpr MilkdropQualityStep kMilkdropQualityLadder[] = {
+      { 128, 80, 1 },   // 0：默认，最清晰
+      {  64, 40, 1 },   // 1
+      {  32, 20, 1 },   // 2：与 milkdrop / projectM 默认网格一致
+      {  24, 16, 1 },   // 3
+      {  24, 16, 2 },   // 4：极端弱机才用
+      {  24, 16, 4 },   // 5
+  };
+  constexpr int kMilkdropQualityLevels =
+      (int) (sizeof (kMilkdropQualityLadder) / sizeof (kMilkdropQualityLadder[0]));
   constexpr double kMilkdropPresetDuration = 20.0;
   constexpr double kMilkdropSoftCut        = 1.0;
   // 进程内 projectM handle 计数（libprojectM Windows/GLEW 全局指针表限制）
@@ -15363,8 +15377,12 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
   }
   milkdrop_last_init_fail_ms_ = 0.0;
 
+  // 网格按当前画质档位设置：重预设可能已经把档位降下来了，重新初始化时不能被
+  //   硬编码的 128x80 顶回去（否则降档信息丢失，又会掉回 15fps）。
+  const int initMeshLevel = juce::jlimit (0, kMilkdropQualityLevels - 1, milkdrop_quality_level_);
   api.setMeshSize(milkdrop_pm_handle_,
-                  kMilkdropDefaultMeshW, kMilkdropDefaultMeshH);
+                  (size_t) kMilkdropQualityLadder[initMeshLevel].meshW,
+                  (size_t) kMilkdropQualityLadder[initMeshLevel].meshH);
   api.setFps(milkdrop_pm_handle_, kMilkdropTargetFps);
   api.setPresetDuration(milkdrop_pm_handle_, kMilkdropPresetDuration);
   api.setSoftCutDuration(milkdrop_pm_handle_, kMilkdropSoftCut);
@@ -15486,8 +15504,9 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
                         + " presetsReady=" + (fullListReadyForLib ? "1" : "0")
                         + " idx=" + juce::String (milkdrop_current_preset_)
                         + " tintPass=" + (milkdrop_tint_pass_ != nullptr ? "1" : "0")
-                        + " mesh=" + juce::String (kMilkdropDefaultMeshW) + "x"
-                                   + juce::String (kMilkdropDefaultMeshH)
+                        + " mesh=" + juce::String (kMilkdropQualityLadder[initMeshLevel].meshW) + "x"
+                                   + juce::String (kMilkdropQualityLadder[initMeshLevel].meshH)
+                        + " qlevel=" + juce::String (initMeshLevel)
                         + " fps=" + juce::String (kMilkdropTargetFps));
 }
 
@@ -15619,7 +15638,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
     //   glTexImage2D 会明显卡顿甚至失败。
     Y2K_DIAG ("GL", "milkdrop FBO resize -> " + juce::String (fbo_w) + "x" + juce::String (fbo_h)
                           + " (dpi=" + juce::String (openGLContext.getRenderingScale(), 2)
-                          + " renderScale=1/" + juce::String (milkdrop_render_scale_) + ")");
+                          + " renderScale=1/" + juce::String (GetEffectiveMilkdropRenderScale()) + ")");
     Y2K_DIAG_PHASE ("gl:TexImage2D (milkdrop render FBO)");
   }
   if (need_realloc) {
@@ -15669,7 +15688,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
                           + " status=0x" + juce::String::toHexString ((int) st)
                           + (st == juce::gl::GL_FRAMEBUFFER_COMPLETE ? " (complete)"
                                                                     : " (!! INCOMPLETE)")
-                          + " scale=1/" + juce::String (milkdrop_render_scale_)
+                          + " scale=1/" + juce::String (GetEffectiveMilkdropRenderScale())
                           + " alloc#=" + juce::String (gMdDiag.allocCount));
   }
 
@@ -15683,6 +15702,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
   //   上 NSOpenGL 驱动 draw call 成本高。节流后 blit 仍每帧执行，画面位置
   //   实时跟随模块拖动；FBO 保留上一帧内容，视觉无跳变。
   const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+  const double mdCoreT0Ms = juce::Time::getMillisecondCounterHiRes();
   // Win 性能优化：节流改为"相位累加"。旧写法（距上次渲染 < 1/60s 就跳过）在帧周期不能整除
   //   16.67ms 时会系统性偏低（例如 6.5ms 一帧 → 每 3 帧渲染一次 = 51fps）；
   //   按下一次到期时刻累加，长期平均严格等于 kMilkdropTargetFps。
@@ -15863,6 +15883,12 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
     // 回到中性：post FBO 内容不再代表当前画面，下次启用时必须重算。
     milkdrop_post_valid_ = false;
   }
+
+  // 自适应降采样采样点：本帧 projectM 的真实渲染耗时（被 60fps 节流跳过的帧为 0，
+  //   updateMilkdropAutoRenderScale 会忽略，避免被"假便宜"的帧把均值拉低）。
+  updateMilkdropAutoRenderScale (skipProjectMRender
+                                     ? 0.0
+                                     : juce::Time::getMillisecondCounterHiRes() - mdCoreT0Ms);
 
   // ================================================================
   // 诊断：内容自检 + 5s 汇总
@@ -16632,8 +16658,9 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     }
   }
 
-  int fbo_w = static_cast<int>(max_w * dpi_scale) / milkdrop_render_scale_;
-  int fbo_h = static_cast<int>(max_h * dpi_scale) / milkdrop_render_scale_;
+  const int mdScale = GetEffectiveMilkdropRenderScale();
+  int fbo_w = static_cast<int>(max_w * dpi_scale) / mdScale;
+  int fbo_h = static_cast<int>(max_h * dpi_scale) / mdScale;
   fbo_w = std::max(fbo_w, 1);
   fbo_h = std::max(fbo_h, 1);
 
@@ -16752,9 +16779,9 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     //   模块的 max_w/max_h，不同模块长宽比可能不同，直接捕整个 FBO 会导致
     //   paintContent 中 stretchToFit 非等比拉伸 → STALE_FRAME → 黑屏。
     const int capture_w = juce::jmax(
-        static_cast<int>(floating_cw * dpi_scale) / milkdrop_render_scale_, 1);
+        static_cast<int>(floating_cw * dpi_scale) / mdScale, 1);
     const int capture_h = juce::jmax(
-        static_cast<int>(floating_ch * dpi_scale) / milkdrop_render_scale_, 1);
+        static_cast<int>(floating_ch * dpi_scale) / mdScale, 1);
     {
       // 诊断：浮动窗口共享帧锁（UI 线程读帧、GL 线程写帧）
       Y2K_DIAG_PHASE ("gl:wait milkdrop_shared_frame_mutex_");
@@ -16994,8 +17021,9 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
             int gw = juce::jmax (1, (int) std::ceil (fx1) - gx);
             int gh = juce::jmax (1, (int) std::ceil (fy1) - gy);
 
-            int sw = std::max (gw / milkdrop_render_scale_, 1);
-            int sh = std::max (gh / milkdrop_render_scale_, 1);
+            const int mdSrcScale = GetEffectiveMilkdropRenderScale();
+            int sw = std::max (gw / mdSrcScale, 1);
+            int sh = std::max (gh / mdSrcScale, 1);
             if (milkdropBlitSourceFbo != 0
                 && (milkdropBlitSourceFbo == milkdrop_export_fbo_ || milkdropBlitSourceFbo == milkdrop_export_post_fbo_)
                 && milkdrop_export_w_ > 0 && milkdrop_export_h_ > 0)
@@ -17565,6 +17593,152 @@ void Y2KmeterAudioProcessorEditor::RequestMilkdropRenderScale() {
   int s = milkdrop_render_scale_;
   s = (s == 1) ? 2 : (s == 2) ? 4 : 1;
   milkdrop_render_scale_ = s;
+}
+
+void Y2KmeterAudioProcessorEditor::updateMilkdropAutoRenderScale (double projectMFrameMs)
+{
+  // 只在"本帧真的渲染了 projectM"时调用（跳过节流的帧传 0，直接忽略）。
+  //
+  // 现场实测（Intel Iris Plus / 预设在 1528x1082）：单帧 60ms 里 projectM 自己
+  //   占 53ms，且**与 FBO 分辨率完全无关**（降到 382x270 仍是 53ms）。采样栈显示
+  //   81% 的 GL 线程时间在 PerPixelMesh::CalculateMesh → projectm_eval_code_execute
+  //   —— projectM 用解释器在 CPU 上按网格顶点逐条跑预设的 per_pixel_* 公式，
+  //   128x80 网格 = 10240 次/帧。所以真正的杠杆是**网格尺寸**，不是像素数。
+  //   降到 32x20（=projectM/milkdrop 默认）≈ 1/16 的 CPU 工作量。
+  if (projectMFrameMs <= 0.0)
+    return;
+
+  constexpr double kBudgetMs = 1000.0 / 60.0;          // projectM 节流帧率对应的一帧时间
+  constexpr double kSlowMs   = kBudgetMs * 1.6;        // ≈26.7ms：连着这么慢就是扛不住
+  constexpr double kFastMs   = kBudgetMs * 0.5;        // ≈8.3ms：连续大幅富余才升回清晰度
+
+  milkdrop_render_ms_ema_ = (milkdrop_render_ms_ema_ <= 0.0)
+                                ? projectMFrameMs
+                                : milkdrop_render_ms_ema_ * 0.8 + projectMFrameMs * 0.2;
+
+  // 刚切完档的几帧包含网格/FBO 重建尖峰，只采样不动作。
+  if (milkdrop_scale_grace_ > 0)
+  {
+    --milkdrop_scale_grace_;
+    return;
+  }
+
+  if (milkdrop_render_ms_ema_ > kSlowMs)
+  {
+    milkdrop_fast_frames_ = 0;
+    if (milkdrop_quality_level_ < kMilkdropQualityLevels - 1 && ++milkdrop_slow_frames_ >= 15)
+    {
+      milkdrop_slow_frames_ = 0;
+      milkdrop_scale_grace_ = 8;
+      applyMilkdropQualityLevel (milkdrop_quality_level_ + 1, milkdrop_render_ms_ema_);
+    }
+  }
+  else if (milkdrop_quality_level_ > 0 && milkdrop_render_ms_ema_ < kFastMs)
+  {
+    milkdrop_slow_frames_ = 0;
+    if (++milkdrop_fast_frames_ >= 240)   // 约 4s 连续富余才升档，避免来回抖
+    {
+      milkdrop_fast_frames_ = 0;
+      milkdrop_scale_grace_ = 8;
+      applyMilkdropQualityLevel (milkdrop_quality_level_ - 1, milkdrop_render_ms_ema_);
+    }
+  }
+  else
+  {
+    milkdrop_slow_frames_ = 0;
+    milkdrop_fast_frames_ = 0;
+  }
+}
+
+void Y2KmeterAudioProcessorEditor::applyMilkdropQualityLevel (int level, double measuredMs)
+{
+  level = juce::jlimit (0, kMilkdropQualityLevels - 1, level);
+  if (level == milkdrop_quality_level_)
+    return;
+
+  milkdrop_quality_level_     = level;
+  milkdrop_auto_render_scale_ = kMilkdropQualityLadder[level].fboScale;
+
+  auto& api = projectm_api::Api::instance();
+  if (milkdrop_pm_handle_ != nullptr && api.isAvailable())
+    api.setMeshSize (milkdrop_pm_handle_,
+                     (size_t) kMilkdropQualityLadder[level].meshW,
+                     (size_t) kMilkdropQualityLadder[level].meshH);
+
+  Y2K_DIAG ("MD", "quality level -> " + juce::String (level)
+           + " (mesh " + juce::String (kMilkdropQualityLadder[level].meshW) + "x"
+           + juce::String (kMilkdropQualityLadder[level].meshH)
+           + ", fbo 1/" + juce::String (kMilkdropQualityLadder[level].fboScale)
+           + ", measured " + juce::String (measuredMs, 1) + "ms/frame)");
+}
+
+void Y2KmeterAudioProcessorEditor::updateMilkdropExportQuality (double frameMs, int exportFps)
+{
+  // 导出帧同样死在 projectM 的解释器上（与渲染尺寸无关），所以在导出期间单独按
+  //   实测耗时降网格档位：不改 live 画质档位，导出结束后恢复。
+  if (frameMs <= 0.0 || milkdrop_pm_handle_ == nullptr)
+    return;
+
+  auto& api = projectm_api::Api::instance();
+  if (! api.isAvailable())
+    return;
+
+  if (milkdrop_export_quality_level_ < 0)
+    milkdrop_export_quality_level_ = juce::jlimit (0, kMilkdropQualityLevels - 1, milkdrop_quality_level_);
+
+  milkdrop_export_ms_ema_ = (milkdrop_export_ms_ema_ <= 0.0)
+                                ? frameMs
+                                : milkdrop_export_ms_ema_ * 0.7 + frameMs * 0.3;
+
+  if (milkdrop_export_grace_ > 0)
+  {
+    --milkdrop_export_grace_;
+    return;
+  }
+
+  // 预算：一帧的墙钟时间尽量别超过 50ms（60fps 导出 = 3 分钟歌约 10 分钟出片）。
+  const double budget = juce::jmax (50.0, 1000.0 / (double) juce::jlimit (24, 120, exportFps));
+  int lvl = milkdrop_export_quality_level_;
+
+  if (milkdrop_export_ms_ema_ > budget && lvl < kMilkdropQualityLevels - 1)
+  {
+    milkdrop_export_fast_ = 0;
+    if (++milkdrop_export_slow_ >= 3)
+    {
+      ++lvl;
+      milkdrop_export_slow_ = 0;
+      milkdrop_export_grace_ = 2;
+      milkdrop_export_ms_ema_ = 0.0;
+      api.setMeshSize (milkdrop_pm_handle_,
+                       (size_t) kMilkdropQualityLadder[lvl].meshW,
+                       (size_t) kMilkdropQualityLadder[lvl].meshH);
+      Y2K_DIAG ("MD", "export mesh -> "
+               + juce::String (kMilkdropQualityLadder[lvl].meshW) + "x"
+               + juce::String (kMilkdropQualityLadder[lvl].meshH)
+               + " (" + juce::String (frameMs, 0) + "ms/frame)");
+    }
+  }
+  else if (lvl > 0 && milkdrop_export_ms_ema_ < budget * 0.35)
+  {
+    milkdrop_export_slow_ = 0;
+    if (++milkdrop_export_fast_ >= 900)
+    {
+      --lvl;
+      milkdrop_export_fast_ = 0;
+      milkdrop_export_grace_ = 2;
+      milkdrop_export_ms_ema_ = 0.0;
+      api.setMeshSize (milkdrop_pm_handle_,
+                       (size_t) kMilkdropQualityLadder[lvl].meshW,
+                       (size_t) kMilkdropQualityLadder[lvl].meshH);
+    }
+  }
+  else
+  {
+    milkdrop_export_slow_ = 0;
+    milkdrop_export_fast_ = 0;
+  }
+
+  milkdrop_export_quality_level_ = lvl;
 }
 
 void Y2KmeterAudioProcessorEditor::SetMilkdropVisualState(const MilkdropVisualState& state) {
@@ -18727,6 +18901,57 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         return false;
     }
 
+   #if JUCE_MAC
+    // macOS 原生全屏（独立 Space）下应用"非全屏"工坊预设：必须先退出系统全屏。
+    //   原生全屏里 setBounds 会被 AppKit 忽略，窗口会一直留在全屏 Space。
+    //   退出动画是异步的：先抓取全屏态回退快照（Revert 可连原生全屏一起还原），
+    //   发起退出后在 continueWorkshopPresetApplyAfterFullScreenExit 里等动画真正
+    //   结束再重新进入本函数（与 applyLayoutPreset 的 bug4 修复同源）。
+    //   仅 macOS 生效，Windows 伪全屏路径完全不受影响。
+    if (! isPluginHost && opts.allowWindowResize
+        && juce::JUCEApplicationBase::isStandaloneApp()
+        && pkg.kind != y2k::preset::PresetKind::paletteOnly)
+    {
+        const bool hasLayoutOrFloatingPkg = pkg.layoutTree.isValid()
+                                         || (pkg.floatingTree.isValid()
+                                             && pkg.floatingTree.getNumChildren() > 0);
+        if (hasLayoutOrFloatingPkg)
+        {
+            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent()))
+            {
+                const bool inNativeFullScreen =
+                    rw->isFullScreen()
+                    || y2k::maclifecycle::isWindowInFullScreenTransition (rw->getWindowHandle());
+                if (inNativeFullScreen)
+                {
+                    const auto winPlan = y2k::preset::planAdaptiveWindowGeometry (
+                        pkg, getWorkshopLogicalWorkArea(), getChromeHeightPx(),
+                        isPluginHost, opts.allowWindowResize);
+                    if (! winPlan.wantPseudoFullScreen)
+                    {
+                        if (onWindowGeometryChangeRequested)
+                            onWindowGeometryChangeRequested();
+                        capturePreApplySnapshotIfEmpty();
+
+                        const uint64_t gen = ++workshopFsExitApplyGen_;
+                        if (rw->isFullScreen())
+                            rw->setFullScreen (false);
+
+                        auto self = juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> (this);
+                        y2k::preset::PresetPackage pkgCopy = pkg;
+                        juce::Timer::callAfterDelay (80, [self, pkgCopy = std::move (pkgCopy), opts, gen]() mutable
+                        {
+                            continueWorkshopPresetApplyAfterFullScreenExit (
+                                self, std::move (pkgCopy), opts, gen, 40);
+                        });
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+   #endif
+
     // 0) If the main meter window was hidden to system tray or minimized while Workshop
     //    stayed open, automatically wake it (resuming audio capture, GL, timers, and Stick AppBar).
     ensureMainWindowVisibleForWorkshop();
@@ -18939,6 +19164,44 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     repaint();
     return true;
 }
+
+#if JUCE_MAC
+void Y2KmeterAudioProcessorEditor::continueWorkshopPresetApplyAfterFullScreenExit (
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self,
+    y2k::preset::PresetPackage pkg,
+    y2k::preset::ApplyOptions opts,
+    uint64_t gen,
+    int triesLeft)
+{
+    auto* ed = self.getComponent();
+    if (ed == nullptr || ed->editorBeingDestructed || ed->workshopFsExitApplyGen_ != gen)
+        return;
+
+    if (auto* rw = dynamic_cast<juce::ResizableWindow*> (ed->getTopLevelComponent()))
+    {
+        const bool stillFullScreen =
+            rw->isFullScreen()
+            || y2k::maclifecycle::isWindowInFullScreenTransition (rw->getWindowHandle());
+        if (stillFullScreen && triesLeft > 0)
+        {
+            juce::Timer::callAfterDelay (80, [self, pkg = std::move (pkg), opts, gen, triesLeft]() mutable
+            {
+                continueWorkshopPresetApplyAfterFullScreenExit (
+                    self, std::move (pkg), opts, gen, triesLeft - 1);
+            });
+            return;
+        }
+    }
+
+    juce::String err;
+    if (! ed->applyWorkshopPresetPackage (pkg, err, opts))
+    {
+        if (ed->workspace != nullptr)
+            ed->workspace->showStatusToast (
+                err.isNotEmpty() ? err : y2k::tr ("Failed to apply Workshop preset."));
+    }
+}
+#endif
 
 bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 {
@@ -20675,6 +20938,7 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
 
     bool ok = false;
     std::vector<uint8_t> pixels;
+    const double mdExpT0Ms = juce::Time::getMillisecondCounterHiRes();
     glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
     {
@@ -20766,6 +21030,10 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
         ok = true;
     }
 
+    // 导出帧耗时 → 网格档位自适应（瓶颈在 projectM 的 CPU per_pixel 解释执行）
+    if (ok)
+        updateMilkdropExportQuality (juce::Time::getMillisecondCounterHiRes() - mdExpT0Ms, fps);
+
     glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
     glViewport (prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
 
@@ -20814,14 +21082,37 @@ int Y2KmeterAudioProcessorEditor::pollMilkdropExportFrameAsync (juce::Image& out
     // Vertically flip GL bottom-up RGBA buffer into pure SoftwareImageType juce::Image
     outImage = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
     juce::Image::BitmapData dstBd (outImage, juce::Image::BitmapData::writeOnly);
-    for (int y = 0; y < h; ++y)
+    if (dstBd.pixelStride == 4)
     {
+      // 逐像素 setPixelColour 在 2K/4K 上是 370 万~830 万次调用，单帧几十到上百毫秒，
+      //   导出时每帧都做 → 看起来像"卡在一个地方导不完"。ARGB int 在小端内存里就是
+      //   B,G,R,A，按行做一次 32bit 的 R/B 交换即可（上下翻转保持原样）。
+      for (int y = 0; y < h; ++y)
+      {
+        const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
+        auto* dst32 = reinterpret_cast<juce::uint32*> (dstBd.getLinePointer (y));
+        const auto* src32 = reinterpret_cast<const juce::uint32*> (srcRow);
+        for (int x = 0; x < w; ++x)
+        {
+          const juce::uint32 p = src32[x];   // 0xAABBGGRR（字节序 R,G,B,A）
+          dst32[x] = 0xFF000000u
+                   | ((p & 0x000000FFu) << 16)   // R
+                   | (p & 0x0000FF00u)           // G
+                   | ((p & 0x00FF0000u) >> 16);  // B
+        }
+      }
+    }
+    else
+    {
+      for (int y = 0; y < h; ++y)
+      {
         const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
         for (int x = 0; x < w; ++x)
         {
-            const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
-            dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+          const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+          dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
         }
+      }
     }
     return 0; // ready
 }
@@ -21044,6 +21335,11 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
             milkdrop_export_fps_           = 0;
             milkdrop_export_preset_locked_ = false;
             milkdrop_export_last_blit_fbo_ = 0;
+            milkdrop_export_quality_level_ = -1;
+            milkdrop_export_ms_ema_        = 0.0;
+            milkdrop_export_grace_         = 0;
+            milkdrop_export_slow_          = 0;
+            milkdrop_export_fast_          = 0;
             // Item 1: Reset frame throttle & post-tint validity so live real-time audio MilkDrop resumes in <16ms!
             milkdrop_next_render_sec_      = 0.0;
             milkdrop_post_valid_           = false;
@@ -21056,6 +21352,16 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
                 {
                     if (milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
                         api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
+                    // 导出期可能为了速度降过网格，退出时恢复 live 档位的网格。
+                    api.setMeshSize (milkdrop_pm_handle_,
+                                     (size_t) kMilkdropQualityLadder[juce::jlimit (0, kMilkdropQualityLevels - 1,
+                                                                                   milkdrop_quality_level_)].meshW,
+                                     (size_t) kMilkdropQualityLadder[juce::jlimit (0, kMilkdropQualityLevels - 1,
+                                                                                   milkdrop_quality_level_)].meshH);
+                    milkdrop_render_ms_ema_  = 0.0;
+                    milkdrop_slow_frames_    = 0;
+                    milkdrop_fast_frames_    = 0;
+                    milkdrop_scale_grace_    = 8;
                     api.setFps (milkdrop_pm_handle_, kMilkdropTargetFps);
                     api.setPresetLocked (milkdrop_pm_handle_, false);
                     api.setPresetDuration (milkdrop_pm_handle_, kMilkdropPresetDuration);

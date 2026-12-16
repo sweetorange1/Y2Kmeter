@@ -89,6 +89,11 @@ public:
     // 渲染缩放（循环 1→2→4→1，来自 MilkdropModule Overlay 的 [1:n] 按钮）
     void RequestMilkdropRenderScale();
     int  GetMilkdropRenderScale() const noexcept { return milkdrop_render_scale_; }
+    // 实际生效的降采样档位 = max(手动档, 自适应档)。
+    //   自适应档来自画质阶梯：先降 projectM 网格尺寸（CPU per_pixel 解释执行是主因），
+    //   网格到底仍慢才继续降 FBO 分辨率（1/2、1/4）。
+    int  GetEffectiveMilkdropRenderScale() const noexcept
+    { return juce::jmax (milkdrop_render_scale_, milkdrop_auto_render_scale_); }
 
     // ---- Milkdrop 收藏库（like library）桥接 ----
     // 当前是否浏览收藏库（全局共享，仅一个 Milkdrop 模块）。
@@ -1049,6 +1054,11 @@ private:
                                         bool milkdropReady, unsigned int milkdropBlitSourceFbo);
     // Win 性能优化：projectM 渲染 + 染色后处理（GL 线程；可在锁外预渲染里调用）
     unsigned int renderMilkdropFrameCore (int fboW, int fboH, bool forceRender);
+    // 自适应降采样：按 projectM 单帧实测耗时升降画质档位（GL 线程）
+    void updateMilkdropAutoRenderScale (double projectMFrameMs);
+    void applyMilkdropQualityLevel (int level, double measuredMs);
+    // 导出帧耗时 → 导出期网格档位（GL 线程，只改 mesh，不动 live 画质档位）
+    void updateMilkdropExportQuality (double frameMs, int exportFps);
     // Editor 侧 GL 直渲染管线（与 FloatingModuleWindow 共享同一套 GlDirectRenderer 实现）
     std::unique_ptr<GlDirectRenderer> glDirectRenderer_;
 
@@ -1328,6 +1338,19 @@ private:
     GLuint milkdrop_render_fbo_   = 0;
     GLuint milkdrop_render_tex_   = 0;
     int    milkdrop_render_scale_ = 1;  // 1=全分辨率, 2=半分辨率, 4=1/4分辨率
+    // 自适应降采样（GL 线程独占读写）。实测单帧耗时持续超预算就降一档，
+    //   长期富余再升回来；带滞回 + 切换后冷却，避免来回抖。
+    int    milkdrop_quality_level_     = 0;   ///< 画质阶梯档位（0=最清晰，见 cpp 内表）
+    int    milkdrop_auto_render_scale_ = 1;   ///< 当前档位对应的 FBO 降采样（1 / 2 / 4）
+    int    milkdrop_export_quality_level_ = -1;///< 导出会话自己的档位（-1=未初始化，按 live 档位起步）
+    double milkdrop_export_ms_ema_     = 0.0; ///< 导出帧耗时指数平滑（ms）
+    int    milkdrop_export_grace_      = 0;
+    int    milkdrop_export_slow_       = 0;
+    int    milkdrop_export_fast_       = 0;
+    double milkdrop_render_ms_ema_     = 0.0; ///< projectM 单帧耗时指数平滑（ms）
+    int    milkdrop_scale_grace_       = 0;   ///< 切档后跳过的采样帧数（网格/FBO 重建会尖峰）
+    int    milkdrop_slow_frames_       = 0;   ///< 连续超预算帧数
+    int    milkdrop_fast_frames_       = 0;   ///< 连续富余帧数
     int    milkdrop_last_fbo_w_   = 0;
     int    milkdrop_last_fbo_h_   = 0;
     double milkdrop_last_render_sec_ = 0.0;  // 上次 projectM 渲染时刻（60fps 节流）
@@ -1604,6 +1627,14 @@ private:
                         juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self,
                         juce::ValueTree state,
                         bool wantFs,
+                        uint64_t gen,
+                        int triesLeft);
+    // macOS 原生全屏（独立 Space）下应用"非全屏"工坊预设：先退出全屏，动画结束后再继续应用。
+    uint64_t        workshopFsExitApplyGen_ = 0;
+    static void     continueWorkshopPresetApplyAfterFullScreenExit (
+                        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self,
+                        y2k::preset::PresetPackage pkg,
+                        y2k::preset::ApplyOptions opts,
                         uint64_t gen,
                         int triesLeft);
    #endif

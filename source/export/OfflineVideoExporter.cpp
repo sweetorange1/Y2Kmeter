@@ -2,6 +2,7 @@
 #include "source/ui/ModuleStickyBackup.h"
 
 #include "PluginProcessor.h"
+#include "source/Y2KLogging.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -2200,6 +2201,14 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     consecutiveInputYields_ = 0;
     mdAsyncPending_         = false;
     mdPendingSinceMs_       = 0.0;
+    mdExportDownscale_      = 1;
+    mdFrameMsEma_           = 0.0;
+    mdLastFrameMs_          = 0.0;
+    mdDownscaleCooldown_    = 0;
+    mdSlowStreak_           = 0;
+    mdFastStreak_           = 0;
+    mdTimeoutStreak_        = 0;
+    mdAsyncDisabled_        = false;
     startWallSec_           = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     cancelRequested_.store (false, std::memory_order_release);
@@ -2623,6 +2632,102 @@ void OfflineVideoExporter::finishAndEnqueueFrame (PendingFrameContext& ctx, cons
     ++producedFrames_;
 }
 
+int OfflineVideoExporter::milkdropExportRequestWidth (int reqW) const noexcept
+{
+    const int s = juce::jmax (1, mdExportDownscale_);
+    // 降采样后必须仍 ≥64（projectM 与 FBO 校验的下限），否则宁可保持原尺寸，
+    //   避免宽高被各自夹紧后长宽比失真。
+    return (reqW <= 0 || reqW / s < 64) ? reqW : reqW / s;
+}
+
+int OfflineVideoExporter::milkdropExportRequestHeight (int reqH) const noexcept
+{
+    const int s = juce::jmax (1, mdExportDownscale_);
+    return (reqH <= 0 || reqH / s < 64) ? reqH : reqH / s;
+}
+
+double OfflineVideoExporter::milkdropWaitTimeoutMs() const noexcept
+{
+    // 单帧实测耗时 × 3 + 500ms 余量，夹在 2s~4s。
+    //   原来死写 2000ms：4K + 重预设一帧 >2s 时每帧都被判超时 → 丢弃成 fallback 帧，
+    //   进度条一直在爬却永远到不了终点，正是"导出一段时间就卡住"的现场。
+    return juce::jlimit (2000.0, 4000.0, mdLastFrameMs_ * 3.0 + 500.0);
+}
+
+void OfflineVideoExporter::noteMilkdropExportFrameMs (double frameMs, bool timedOut)
+{
+    if (frameMs > 0.0)
+    {
+        mdLastFrameMs_ = frameMs;
+        mdFrameMsEma_  = (mdFrameMsEma_ <= 0.0) ? frameMs : mdFrameMsEma_ * 0.7 + frameMs * 0.3;
+    }
+
+    if (timedOut)
+    {
+        // 连续超时说明 GL 侧根本来不及出帧（或上下文不在出帧）。降档没用就直接停用
+        //   GPU 取帧，退回 CPU fallback，保证导出一定能走完，而不是整晚卡住。
+        if (++mdTimeoutStreak_ >= 8 && ! mdAsyncDisabled_)
+        {
+            mdAsyncDisabled_ = true;
+            Y2K_LOG ("[Export] MilkDrop GPU frames disabled after " + juce::String (mdTimeoutStreak_)
+                     + " consecutive timeouts (" + juce::String (mdLastFrameMs_, 0) + "ms/frame)");
+        }
+    }
+    else
+    {
+        mdTimeoutStreak_ = 0;
+    }
+
+    if (mdFrameMsEma_ <= 0.0)
+        return;
+
+    if (mdDownscaleCooldown_ > 0)
+    {
+        --mdDownscaleCooldown_;
+        return;
+    }
+
+    // 预算：只有"慢到明显不正常"才降渲染尺寸（≥120ms/帧）。CPU 侧的 per_pixel
+    //   解释执行已由 GL 线程的网格阶梯处理，这里只兜底 GPU/回读侧，避免双重降质。
+    const double budget = juce::jmax (120.0, 2000.0 / (double) juce::jmax (1, spec_.fps));
+
+    if (mdFrameMsEma_ > budget && mdExportDownscale_ < 4)
+    {
+        mdFastStreak_ = 0;
+        if (++mdSlowStreak_ >= 3)
+        {
+            const int next = (mdExportDownscale_ == 1) ? 2 : 4;
+            Y2K_LOG ("[Export] MilkDrop render 1/" + juce::String (mdExportDownscale_)
+                     + " -> 1/" + juce::String (next) + " (" + juce::String (mdFrameMsEma_, 0)
+                     + "ms/frame, budget " + juce::String (budget, 0) + "ms)");
+            mdExportDownscale_   = next;
+            mdSlowStreak_        = 0;
+            mdFrameMsEma_        = 0.0;
+            mdDownscaleCooldown_ = 3;
+        }
+    }
+    else if (mdExportDownscale_ > 1 && mdFrameMsEma_ < budget * 0.25)
+    {
+        mdSlowStreak_ = 0;
+        if (++mdFastStreak_ >= 600)   // 约 10s 大幅富余才升回清晰度，避免来回抖
+        {
+            const int next = (mdExportDownscale_ == 4) ? 2 : 1;
+            Y2K_LOG ("[Export] MilkDrop render 1/" + juce::String (mdExportDownscale_)
+                     + " -> 1/" + juce::String (next) + " (" + juce::String (mdFrameMsEma_, 0)
+                     + "ms/frame)");
+            mdExportDownscale_   = next;
+            mdFastStreak_        = 0;
+            mdFrameMsEma_        = 0.0;
+            mdDownscaleCooldown_ = 3;
+        }
+    }
+    else
+    {
+        mdSlowStreak_ = 0;
+        mdFastStreak_ = 0;
+    }
+}
+
 void OfflineVideoExporter::renderNextFrameAndEnqueue()
 {
     if (! warmupPrepared_)
@@ -2641,13 +2746,14 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     juce::Image mdImg;
     if (! offlineMilkdropPanels_.empty())
     {
-        if (spec_.milkdropAsyncProvider.isValid() && ctx.mdWidth > 0 && ctx.mdHeight > 0)
+        if (spec_.milkdropAsyncProvider.isValid() && ctx.mdWidth > 0 && ctx.mdHeight > 0
+            && ! mdAsyncDisabled_)
         {
             MilkdropFrameRequest req;
             req.pcmInterleaved = ctx.pcmInterleaved.data();
             req.numFrames      = ctx.frameSamps;
-            req.width          = ctx.mdWidth;
-            req.height         = ctx.mdHeight;
+            req.width          = milkdropExportRequestWidth (ctx.mdWidth);
+            req.height         = milkdropExportRequestHeight (ctx.mdHeight);
             req.exportFps      = spec_.fps;
             req.simTimeSec     = ctx.simTimeSec;
             if (spec_.milkdropAsyncProvider.submit (req))
@@ -2658,20 +2764,26 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
                     const auto res = spec_.milkdropAsyncProvider.poll (mdImg);
                     if (res == MilkdropPollResult::ready || res == MilkdropPollResult::unavailable)
                         break;
-                    if (juce::Time::getMillisecondCounterHiRes() - tStart >= 2000.0)
+                    if (juce::Time::getMillisecondCounterHiRes() - tStart >= milkdropWaitTimeoutMs())
                     {
                         if (spec_.milkdropAsyncProvider.cancelPending)
                             spec_.milkdropAsyncProvider.cancelPending();
+                        mdImg = juce::Image {};
+                        noteMilkdropExportFrameMs (juce::Time::getMillisecondCounterHiRes() - tStart, true);
                         break;
                     }
                     juce::Thread::sleep (1);
                 }
+                if (mdImg.isValid())
+                    noteMilkdropExportFrameMs (juce::Time::getMillisecondCounterHiRes() - tStart, false);
             }
         }
         else if (spec_.milkdropFrameProvider && ctx.mdWidth > 0 && ctx.mdHeight > 0)
         {
             mdImg = spec_.milkdropFrameProvider (ctx.pcmInterleaved.data(), ctx.frameSamps,
-                                                 ctx.mdWidth, ctx.mdHeight, ctx.simTimeSec);
+                                                 milkdropExportRequestWidth (ctx.mdWidth),
+                                                 milkdropExportRequestHeight (ctx.mdHeight),
+                                                 ctx.simTimeSec);
         }
     }
 
@@ -2734,7 +2846,8 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
 
         const double t0 = juce::Time::getMillisecondCounterHiRes();
 
-        if (! offlineMilkdropPanels_.empty() && spec_.milkdropAsyncProvider.isValid())
+        if (! offlineMilkdropPanels_.empty() && spec_.milkdropAsyncProvider.isValid()
+            && ! mdAsyncDisabled_)
         {
             if (! mdAsyncPending_)
             {
@@ -2742,8 +2855,8 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
                 MilkdropFrameRequest req;
                 req.pcmInterleaved = pendingFrameCtx_.pcmInterleaved.data();
                 req.numFrames      = pendingFrameCtx_.frameSamps;
-                req.width          = pendingFrameCtx_.mdWidth;
-                req.height         = pendingFrameCtx_.mdHeight;
+                req.width          = milkdropExportRequestWidth (pendingFrameCtx_.mdWidth);
+                req.height         = milkdropExportRequestHeight (pendingFrameCtx_.mdHeight);
                 req.exportFps      = spec_.fps;
                 req.simTimeSec     = pendingFrameCtx_.simTimeSec;
 
@@ -2759,6 +2872,7 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
                         return true;
                     }
                     mdAsyncPending_ = false;
+                    noteMilkdropExportFrameMs (juce::Time::getMillisecondCounterHiRes() - mdPendingSinceMs_, false);
                     finishAndEnqueueFrame (pendingFrameCtx_, fastRes == MilkdropPollResult::ready ? fastImg : juce::Image {});
                     lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
                     return true;
@@ -2776,7 +2890,7 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
                 const auto res = spec_.milkdropAsyncProvider.poll (polledImg);
                 if (res == MilkdropPollResult::pending)
                 {
-                    if ((t0 - mdPendingSinceMs_) < 2000.0)
+                    if ((t0 - mdPendingSinceMs_) < milkdropWaitTimeoutMs())
                     {
                         lastInteractivePaintMs_ = 0.0;
                         return true;
@@ -2784,11 +2898,13 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
                     if (spec_.milkdropAsyncProvider.cancelPending)
                         spec_.milkdropAsyncProvider.cancelPending();
                     mdAsyncPending_ = false;
+                    noteMilkdropExportFrameMs (t0 - mdPendingSinceMs_, true);
                     finishAndEnqueueFrame (pendingFrameCtx_, {});
                     lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
                     return true;
                 }
                 mdAsyncPending_ = false;
+                noteMilkdropExportFrameMs (t0 - mdPendingSinceMs_, false);
                 finishAndEnqueueFrame (pendingFrameCtx_, res == MilkdropPollResult::ready ? polledImg : juce::Image {});
                 lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
                 return true;
@@ -2985,6 +3101,10 @@ void OfflineVideoExporter::encoderWorkerLoop()
 
             encodedFrames_.store ((int) (item.frameIndex + 1), std::memory_order_release);
         }
+
+        // 无论因何退出循环都唤醒生产者：worker 失败时若不通知，主线程会永久停在
+        //   finishAndEnqueueFrame 的"队列已满"等待里 —— 导出进度条卡在同一处永不结束。
+        queueCv_.notify_all();
 
         if (ok && ! cancelRequested_.load (std::memory_order_acquire) && ! workerFailed_.load (std::memory_order_acquire))
         {

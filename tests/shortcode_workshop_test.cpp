@@ -1037,6 +1037,35 @@ namespace
             expect (! decoded.isValid(), "P0-7 Image-bomb 30000x30000 PNG rejected O(1) before decode");
         }
 
+       #if JUCE_MAC
+        // A2) macOS WebP thumbnails (Workshop server serves RIFF/WEBP .webp previews;
+        //     JUCE's ImageFileFormat cannot decode them, macOS uses ImageIO instead).
+        {
+            juce::Image src (juce::Image::ARGB, 64, 36, false, juce::SoftwareImageType {});
+            for (int y = 0; y < 36; ++y)
+                for (int x = 0; x < 64; ++x)
+                    src.setPixelAt (x, y, x < 32 ? juce::Colour::fromRGB (0x20, 0x80, 0xE0)
+                                                 : juce::Colour::fromRGB (0xE0, 0x40, 0x10));
+            std::vector<uint8_t> webpBytes;
+            const bool encoded = y2k::sharecard::encodeLosslessWebpVp8lBytes (src, webpBytes);
+            const auto decodedWebp = encoded
+                ? y2k::winwic::decodeMemorySafe (webpBytes.data(), webpBytes.size(), 4096)
+                : juce::Image {};
+            const auto cLeft  = decodedWebp.isValid() ? decodedWebp.getPixelAt (4, 4)  : juce::Colour {};
+            const auto cRight = decodedWebp.isValid() ? decodedWebp.getPixelAt (48, 4) : juce::Colour {};
+            const bool channelsOk =
+                std::abs ((int) cLeft.getRed()   - 0x20) <= 2
+                && std::abs ((int) cLeft.getGreen() - 0x80) <= 2
+                && std::abs ((int) cLeft.getBlue()  - 0xE0) <= 2
+                && std::abs ((int) cRight.getRed()   - 0xE0) <= 2
+                && std::abs ((int) cRight.getGreen() - 0x40) <= 2
+                && std::abs ((int) cRight.getBlue()  - 0x10) <= 2;
+            expect (encoded && decodedWebp.isValid()
+                    && decodedWebp.getWidth() == 64 && decodedWebp.getHeight() == 36 && channelsOk,
+                    "macOS WebP thumbnail decode via ImageIO (valid, 64x36, RGB channel order preserved)");
+        }
+       #endif
+
         // B) SSRF allowlist
         {
             y2k::workshop_web::setBaseUrl ("https://iisaacbeats.cn");

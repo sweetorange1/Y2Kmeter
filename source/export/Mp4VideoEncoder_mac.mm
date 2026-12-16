@@ -391,7 +391,12 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
                 impl_->releaseAll();
                 return false;
             }
-            impl_->audioInput.expectsMediaDataInRealTime = NO;
+            // 音频输入必须声明"实时喂数据"，否则 AVAssetWriter 会用有界前瞻去等音频轨
+            //   追上视频轨：本机实测视频输入在约 1.1s 处 readyForMoreMediaData 永久转 false
+            //   （writer 仍是 Writing、无 error、压缩线程全空闲），导出就此卡死。
+            //   我们是离线全速灌数据，声明实时即让 writer 按到达顺序直接落盘，
+            //   2K/4K 长片实测均能完整走完且音轨时长精确。
+            impl_->audioInput.expectsMediaDataInRealTime = YES;
 
             [impl_->writer addInput: impl_->videoInput];
             [impl_->writer addInput: impl_->audioInput];

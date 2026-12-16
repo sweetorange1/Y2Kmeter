@@ -293,6 +293,13 @@ namespace detail
     }
 } // namespace detail
 
+#if JUCE_MAC
+// macOS-only ImageIO decoder (implemented in source/ui/MacImageDecode_mac.mm).
+// JUCE's ImageFileFormat has no WebP decoder, while the Workshop server serves
+// WebP thumbnails/previews; macOS decodes those via the system ImageIO.
+juce::Image decodeWithMacImageIO (const void* data, size_t sizeBytes, int maxDimension = 16384) noexcept;
+#endif
+
 inline juce::Image decodeMemorySafe (const void* data, size_t sizeBytes, int maxDimension = 16384)
 {
     if (! detail::checkImageHeaderWithinLimits (data, sizeBytes, maxDimension))
@@ -300,6 +307,18 @@ inline juce::Image decodeMemorySafe (const void* data, size_t sizeBytes, int max
    #if JUCE_WINDOWS
     if (auto img = decodeMemoryToSoftwareArgb (data, sizeBytes, maxDimension); img.isValid())
         return img;
+   #elif JUCE_MAC
+    {
+        const auto* headerBytes = static_cast<const uint8_t*> (data);
+        const bool isWebp = (headerBytes != nullptr && sizeBytes >= 12
+                             && std::memcmp (headerBytes, "RIFF", 4) == 0
+                             && std::memcmp (headerBytes + 8, "WEBP", 4) == 0);
+        if (isWebp)
+        {
+            if (auto img = decodeWithMacImageIO (data, sizeBytes, maxDimension); img.isValid())
+                return img;
+        }
+    }
    #endif
     auto img = juce::ImageFileFormat::loadFrom (data, sizeBytes);
     if (! img.isValid()

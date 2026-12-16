@@ -320,6 +320,22 @@ private:
     int                                      consecutiveInputYields_ = 0;
     bool                                     mdAsyncPending_   = false;
     double                                   mdPendingSinceMs_ = 0.0;
+    // 导出期 MilkDrop 自适应降采样：按 submit→ready 的实测耗时把请求尺寸降档
+    //   （1/2、1/4）。弱 GPU（Intel iGPU）+ 重 warp shader 预设下，3840x2160 的
+    //   projectM 单帧要几百毫秒到数秒，不降档时每帧都会撞等待超时、只能反复丢帧，
+    //   表现为"导出一晚上也完成不了"。
+    int                                      mdExportDownscale_   = 1;
+    double                                   mdFrameMsEma_        = 0.0;
+    double                                   mdLastFrameMs_       = 0.0;
+    int                                      mdDownscaleCooldown_ = 0;
+    int                                      mdSlowStreak_        = 0;
+    int                                      mdFastStreak_        = 0;
+    int                                      mdTimeoutStreak_     = 0;
+    bool                                     mdAsyncDisabled_     = false;
+    void noteMilkdropExportFrameMs (double frameMs, bool timedOut);
+    int  milkdropExportRequestWidth (int reqW) const noexcept;
+    int  milkdropExportRequestHeight (int reqH) const noexcept;
+    double milkdropWaitTimeoutMs() const noexcept;
     PendingFrameContext                      pendingFrameCtx_;
 
     // Deferred worker-thread windowed audio decode state (#08: tracks > 12:00 up to 2 hours)

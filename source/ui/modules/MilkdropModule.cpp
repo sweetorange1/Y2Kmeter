@@ -3469,13 +3469,36 @@ int MilkdropModule::GLView::PollExportFrameAsync (juce::Image& outImage)
 
   outImage = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
   juce::Image::BitmapData dstBd (outImage, juce::Image::BitmapData::writeOnly);
-  for (int y = 0; y < h; ++y)
+  if (dstBd.pixelStride == 4)
   {
-    const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
-    for (int x = 0; x < w; ++x)
+    // 4K 一帧 830 万像素，逐像素 setPixelColour（函数调用 + 边界检查 + Colour 构造）
+    //   要几十到上百毫秒，导出时每帧都做 → 导出慢到像卡死。ARGB int 在小端内存里
+    //   就是 B,G,R,A，所以按行做一次 32bit 的 R/B 交换即可（上下翻转保持原样）。
+    for (int y = 0; y < h; ++y)
     {
-      const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
-      dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+      const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
+      auto* dst32 = reinterpret_cast<juce::uint32*> (dstBd.getLinePointer (y));
+      const auto* src32 = reinterpret_cast<const juce::uint32*> (srcRow);
+      for (int x = 0; x < w; ++x)
+      {
+        const juce::uint32 p = src32[x];   // 0xAABBGGRR（字节序 R,G,B,A）
+        dst32[x] = 0xFF000000u
+                 | ((p & 0x000000FFu) << 16)   // R
+                 | (p & 0x0000FF00u)           // G
+                 | ((p & 0x00FF0000u) >> 16);  // B
+      }
+    }
+  }
+  else
+  {
+    for (int y = 0; y < h; ++y)
+    {
+      const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
+      for (int x = 0; x < w; ++x)
+      {
+        const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+        dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+      }
     }
   }
   return 0;

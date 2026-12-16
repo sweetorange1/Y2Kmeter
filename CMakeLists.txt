@@ -980,6 +980,7 @@ if (APPLE)
     source/standalone/MacAppLifecycle_mac.mm
     source/system/SystemMediaInfo_mac.mm
     source/ui/ClipboardImage_mac.mm
+    source/ui/MacImageDecode_mac.mm
     source/export/Mp4VideoEncoder_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
@@ -1064,6 +1065,7 @@ if (APPLE)
     "-framework CoreVideo"
     "-framework Foundation"
     "-framework Carbon"
+    "-framework ImageIO"
   )
   target_link_libraries(Y2Kmeter_milkdrop PRIVATE
     "-framework ScreenCaptureKit"
@@ -1072,6 +1074,7 @@ if (APPLE)
     "-framework CoreVideo"
     "-framework Foundation"
     "-framework Carbon"
+    "-framework ImageIO"
   )
 endif()
 
