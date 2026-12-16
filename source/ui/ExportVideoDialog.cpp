@@ -941,7 +941,7 @@ void ExportVideoContent::timerCallback()
                 livePreviewTimeSec_ = juce::jmax (0.0, trimEndSec_ - trimStartSec_);
             if (auto cb = callbacks_.onStatusFeedback)
                 cb (y2k::tr ("Exported Beat Visual MV MP4!"));
-            y2k::ach::reportVideoExported (resolution_ == VideoExportResolution::p4k);
+            y2k::ach::reportVideoExported();
         }
         else if (prog.cancelled)
         {

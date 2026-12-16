@@ -18,7 +18,7 @@
 //   T5: Utility Module Quick-Switch Bar Setting (default ON, hide, param sync).
 //   T6: Multi-Click Non-Sticking Language Dropdown Lifecycle (4 entry points,
 //       3 open/dismiss/select cycles each) + 8-Language Full Translation Audit.
-//   T7: P11-A 28 Steam Achievements + Bug #2 60-120 Hz Dead-Pipe IPC Storm
+//   T7: P11-A 19 Steam Achievements + Bug #2 60-120 Hz Dead-Pipe IPC Storm
 //       Regression (mock y2k::steam::Backend proves 200x LUFS = 1 IPC call).
 //
 //   Safety: 100% pure offscreen SoftwareImageType, Y2KM_TEST_MODE=1,
@@ -240,7 +240,7 @@ int countDifferentPixels (const juce::Image& a, const juce::Image& b, juce::Rect
 }
 
 // ============================================================================
-// Mock Steamworks backend for T7 (Bug #2 dead-pipe anti-storm + 28 achievements)
+// Mock Steamworks backend for T7 (Bug #2 dead-pipe anti-storm + 19 achievements)
 // ============================================================================
 struct MockSteamState
 {
@@ -703,7 +703,7 @@ void runAllTests (const juce::File& dumpDir)
     }
 
     // ========================================================================
-    // T7: P11-A 28 Steam Achievements + Bug #2 60-120 Hz IPC Storm Anti-Latch
+    // T7: P11-A 19 Steam Achievements + Bug #2 60-120 Hz IPC Storm Anti-Latch
     // ========================================================================
     {
         gMockSteam = {};
@@ -729,13 +729,11 @@ void runAllTests (const juce::File& dumpDir)
             for (int r = 0; r < 2; ++r)
             {
                 y2k::ach::reportShareCardSaved();
-                y2k::ach::reportVideoExported (true);
+                y2k::ach::reportVideoExported();
                 y2k::ach::reportWinampUsed();
                 y2k::ach::reportWinampSkinApplied();
                 y2k::ach::reportPetHatched();
-                y2k::ach::reportPetFavoriteSnack();
                 y2k::ach::reportPetIntimacyLevel (9);
-                y2k::ach::reportPetTaskbarCompanion();
                 y2k::ach::reportPetToyPlayed();
                 y2k::ach::reportTrackCardEdited();
                 y2k::ach::reportSkinSwitched (0);
@@ -743,9 +741,8 @@ void runAllTests (const juce::File& dumpDir)
                 y2k::ach::reportSkinSwitched (2);
                 y2k::ach::reportBackdropSwitched (1);
                 for (int pid = 52; pid <= 56; ++pid)
-                    y2k::ach::reportLayoutPresetApplied (pid, pid == 52);
+                    y2k::ach::reportLayoutPresetApplied (pid);
                 y2k::ach::reportStickDockUsed();
-                y2k::ach::reportLanguageSwitched ("ja-JP");
             }
             y2k::ach::detach();
         }
@@ -753,14 +750,18 @@ void runAllTests (const juce::File& dumpDir)
 
         const int lufsCalls = gMockSteam.unlockCounts[y2k::ach::ids::loudnessMaster];
         const int shareCalls = gMockSteam.unlockCounts[y2k::ach::ids::shareCard];
-        const int mv4kCalls = gMockSteam.unlockCounts[y2k::ach::ids::beatMv4k];
-        const int petLv9Calls = gMockSteam.unlockCounts[y2k::ach::ids::petBondLv9];
+        const int beatMvCalls = gMockSteam.unlockCounts[y2k::ach::ids::beatMv];
+        const int petLv3Calls = gMockSteam.unlockCounts[y2k::ach::ids::petBondLv3];
         const int distinctUnlocked = (int) gMockSteam.unlockCounts.size();
+        bool allOnce = true;
+        for (const auto& kv : gMockSteam.unlockCounts)
+            if (kv.second != 1)
+                allOnce = false;
 
-        check (y2k::ach::ids::kTotalAchievementCount == 28
-               && lufsCalls == 1 && shareCalls == 1 && mv4kCalls == 1 && petLv9Calls == 1
-               && distinctUnlocked >= 20,
-               "T7 P11-A 28 Steam achievements & Bug #2 anti-IPC-storm latch (200x LUFS -> exactly 1 IPC call)",
+        check (y2k::ach::ids::kTotalAchievementCount == 19
+               && lufsCalls == 1 && shareCalls == 1 && beatMvCalls == 1 && petLv3Calls == 1
+               && distinctUnlocked == 13 && allOnce,
+               "T7 P11-A 19 Steam achievements & Bug #2 anti-IPC-storm latch (200x LUFS -> exactly 1 IPC call)",
                "lufsCalls=" + juce::String (lufsCalls) + " distinct=" + juce::String (distinctUnlocked));
     }
 }

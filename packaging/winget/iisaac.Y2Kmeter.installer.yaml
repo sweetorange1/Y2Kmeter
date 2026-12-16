@@ -16,7 +16,7 @@ UpgradeBehavior: install
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.0/Y2Kmeter_Setup_3.7.0_x64.exe
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 599CA60D6E2436E50C8AC8C2F84DC1E1D79865C0D8F48F48CC4019309A0E963A
     AppsAndFeaturesEntries:
       - DisplayName: Y2Kmeter
         Publisher: iisaacbeats.cn

@@ -8360,12 +8360,7 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     activePresetDisplayName_  = layoutPresetDisplayName (presetId);
     activeVerticalPresetSlug_ = verticalSlugForLayoutPresetId (presetId);
     workspace->setActiveLayoutPresetId (presetId);
-    {
-        const auto pspec = resolvePresetSpec (presetId);
-        const bool isVert9x16 = activeVerticalPresetSlug_.isNotEmpty()
-                             || (pspec.targetW == 540 && pspec.targetH == 960);
-        y2k::ach::reportLayoutPresetApplied (presetId, isVert9x16);
-    }
+    y2k::ach::reportLayoutPresetApplied (presetId);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
    #if JUCE_MAC

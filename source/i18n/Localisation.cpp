@@ -1,5 +1,4 @@
 #include "source/i18n/Localisation.h"
-#include "source/steam/Y2KAchievements.h"
 #include "source/ui/UiPrefs.h"
 #include "Y2KI18nData.h"
 
@@ -566,7 +565,6 @@ namespace y2k::i18n
 
         r.current.store (idx);
         ++r.generation;
-        y2k::ach::reportLanguageSwitched (r.packs[(size_t) idx].info.code);
         {
             const juce::SpinLock::ScopedLockType sl (r.cacheLock);
             r.cache.clear();

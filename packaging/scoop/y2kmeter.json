@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.0/Y2Kmeter_Setup_3.7.0_x64.exe",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "599ca60d6e2436e50c8ac8c2f84dc1e1d79865c0d8f48f48cc4019309a0e963a"
         }
     },
     "innosetup": true,

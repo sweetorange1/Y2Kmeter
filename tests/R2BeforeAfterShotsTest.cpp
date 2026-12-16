@@ -1905,23 +1905,20 @@ void runFastRound2HermeticAssertions()
                    "v3.7.x-#5 Grouped Overlay Visibility checkboxes work across Transparent/GreenScreen/ClickThrough");
         }
 
-        // 11) P11-A & P11-C: 28 Steam Achievements safe detached calls + 8-language global i18n packs
+        // 11) P11-A & P11-C: 19 Steam Achievements safe detached calls + 8-language global i18n packs
         {
             y2k::ach::reportShareCardSaved();
-            y2k::ach::reportVideoExported (true);
+            y2k::ach::reportVideoExported();
             y2k::ach::reportWinampUsed();
             y2k::ach::reportWinampSkinApplied();
             y2k::ach::reportPetHatched();
-            y2k::ach::reportPetFavoriteSnack();
-            y2k::ach::reportPetIntimacyLevel (9);
-            y2k::ach::reportPetTaskbarCompanion();
+            y2k::ach::reportPetIntimacyLevel (3);
             y2k::ach::reportPetToyPlayed();
             y2k::ach::reportTrackCardEdited();
             y2k::ach::reportSkinSwitched (1);
             y2k::ach::reportBackdropSwitched (1);
-            y2k::ach::reportLayoutPresetApplied (52, true);
+            y2k::ach::reportLayoutPresetApplied (52);
             y2k::ach::reportStickDockUsed();
-            y2k::ach::reportLanguageSwitched ("ja-JP");
 
             const auto prevLang = y2k::i18n::getCurrentLanguageCode();
             const char* expectedLangs[] = { "en", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "ru-RU", "es-ES", "pt-BR" };
@@ -2070,8 +2067,8 @@ void runFastRound2HermeticAssertions()
             }
             y2k::i18n::setLanguage (prevLang);
 
-            check (y2k::ach::ids::kTotalAchievementCount == 28 && allLangsOk && dropdownsOk,
-                   "P11-A/C 28 Steam achievements, full 8-lang coverage & multi-click non-sticking dropdowns (toolbar + onboarding + OBS)",
+            check (y2k::ach::ids::kTotalAchievementCount == 19 && allLangsOk && dropdownsOk,
+                   "P11-A/C 19 Steam achievements, full 8-lang coverage & multi-click non-sticking dropdowns (toolbar + onboarding + OBS)",
                    "langs=" + juce::String (y2k::i18n::getNumLanguages())
                    + " dropdowns=" + juce::String (dropdownsOk ? 1 : 0)
                    + (firstUntranslated.isNotEmpty() ? (" untranslated=" + firstUntranslated) : juce::String()));

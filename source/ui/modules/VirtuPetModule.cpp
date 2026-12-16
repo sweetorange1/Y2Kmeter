@@ -1143,7 +1143,6 @@ void VirtuPetModule::setTaskbarClickThroughEnabled (bool enabled)
     {
         setFocusVisual (false);
         showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Click-through ON \xe2\x80\x94 recall from Tray")), 72);
-        y2k::ach::reportPetTaskbarCompanion();
     }
     if (stageCallbacks_.onClickThroughChanged)
         stageCallbacks_.onClickThroughChanged (enabled);
@@ -1188,7 +1187,6 @@ void VirtuPetModule::snapToTaskbarNow()
     perchedSurfaceId_      = "taskbar";
     perchedSurfaceKind_    = SurfaceKind::taskbar;
     perchedSurfaceTracked_ = false;
-    y2k::ach::reportPetTaskbarCompanion();
     if (stageCallbacks_.getMonitorWorkArea && stageCallbacks_.getWindowScreenBounds && stageCallbacks_.moveWindowTopLeft)
     {
         const auto work = stageCallbacks_.getMonitorWorkArea();
@@ -7327,7 +7325,6 @@ bool VirtuPetModule::addIntimacyPoints (int delta) noexcept
 
 void VirtuPetModule::spawnFavoriteHeartCritBurst (float centerX, float topY)
 {
-    y2k::ach::reportPetFavoriteSnack();
     auto& rng = juce::Random::getSystemRandom();
     for (int i = 0; i < 12; ++i)
     {

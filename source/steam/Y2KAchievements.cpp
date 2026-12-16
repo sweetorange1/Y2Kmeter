@@ -35,10 +35,8 @@ namespace
     constexpr const char* kKeyLayoutIds      = "steam.layoutIds";
 
     // ---- 判定阈值 ----
-    //   ★ 设计目标：除 10h / 50h / 100h 陪伴时长外，全部成就都应当"顺手就能拿到"。
+    //   ★ 设计目标：除 10h 陪伴时长外，全部成就都应当"顺手就能拿到"。
     constexpr double kMarathonSeconds     = 10.0 * 3600.0;   // #2 累计 10 小时
-    constexpr double kMarathon50hSeconds  = 50.0 * 3600.0;   // P11 累计 50 小时
-    constexpr double kMarathon100hSeconds = 100.0 * 3600.0;  // P11 累计 100 小时
     constexpr double kLoudnessHoldSeconds = 1.0;             // #6 稳定 1 s（原 2 s，过严）
     constexpr float  kLoudnessTargetLufs  = -14.0f;
     constexpr float  kLoudnessTolerance   = 10.0f;           // ±10 LU（覆盖 -24 ~ -4）
@@ -64,8 +62,6 @@ namespace
     // 在已解锁后持续向 Steam 主线程发送重复 IPC 请求（退出 Steam 时会引发死管道阻塞）。
     bool gFirstBootLatched       = false;
     bool gMarathonLatched        = false;
-    bool gMarathon50hLatched     = false;
-    bool gMarathon100hLatched    = false;
     bool gMilkdropDiverLatched   = false;
     bool gPaletteSmithLatched    = false;
     bool gCaptureLatched         = false;
@@ -73,23 +69,16 @@ namespace
     bool gWebsiteVisitedLatched  = false;
     bool gShareCardLatched       = false;
     bool gBeatMvLatched          = false;
-    bool gBeatMv4kLatched        = false;
     bool gWinampDjLatched        = false;
     bool gWinampSkinLatched      = false;
     bool gPetHatchLatched        = false;
-    bool gPetFavSnackLatched     = false;
     bool gPetBondLv3Latched      = false;
-    bool gPetBondLv5Latched      = false;
-    bool gPetBondLv9Latched      = false;
-    bool gPetTaskbarLatched      = false;
     bool gPetToyPlayLatched      = false;
     bool gTrackCardLatched       = false;
     bool gSkinExplorerLatched    = false;
     bool gTransparentModeLatched = false;
     bool gPresetSwitcherLatched  = false;
-    bool gVertical9x16Latched    = false;
     bool gStickDockLatched       = false;
-    bool gPolyglotLatched        = false;
 
     uint32_t gTriedSkinsMask = 0u;
     juce::StringArray gTriedLayoutIds;
@@ -98,8 +87,6 @@ namespace
     {
         gFirstBootLatched       = false;
         gMarathonLatched        = false;
-        gMarathon50hLatched     = false;
-        gMarathon100hLatched    = false;
         gMilkdropDiverLatched   = false;
         gPaletteSmithLatched    = false;
         gCaptureLatched         = false;
@@ -107,23 +94,16 @@ namespace
         gWebsiteVisitedLatched  = false;
         gShareCardLatched       = false;
         gBeatMvLatched          = false;
-        gBeatMv4kLatched        = false;
         gWinampDjLatched        = false;
         gWinampSkinLatched      = false;
         gPetHatchLatched        = false;
-        gPetFavSnackLatched     = false;
         gPetBondLv3Latched      = false;
-        gPetBondLv5Latched      = false;
-        gPetBondLv9Latched      = false;
-        gPetTaskbarLatched      = false;
         gPetToyPlayLatched      = false;
         gTrackCardLatched       = false;
         gSkinExplorerLatched    = false;
         gTransparentModeLatched = false;
         gPresetSwitcherLatched  = false;
-        gVertical9x16Latched    = false;
         gStickDockLatched       = false;
-        gPolyglotLatched        = false;
     }
 
     int countBits (uint32_t v) noexcept
@@ -330,10 +310,6 @@ void sessionTick (double deltaSeconds)
 
     if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
         unlockOnce (ids::marathon, gMarathonLatched);
-    if (! gMarathon50hLatched && gRuntimeSeconds >= kMarathon50hSeconds)
-        unlockOnce (ids::marathon50h, gMarathon50hLatched);
-    if (! gMarathon100hLatched && gRuntimeSeconds >= kMarathon100hSeconds)
-        unlockOnce (ids::marathon100h, gMarathon100hLatched);
 
     gSecondsSincePersist += dt;
     if (gSecondsSincePersist >= kPersistIntervalSeconds)
@@ -369,13 +345,11 @@ void reportShareCardSaved()
     unlockOnce (ids::shareCard, gShareCardLatched);
 }
 
-void reportVideoExported (bool is4k)
+void reportVideoExported()
 {
     if (gSettings == nullptr)
         return;
     unlockOnce (ids::beatMv, gBeatMvLatched);
-    if (is4k)
-        unlockOnce (ids::beatMv4k, gBeatMv4kLatched);
 }
 
 void reportWinampUsed()
@@ -399,30 +373,12 @@ void reportPetHatched()
     unlockOnce (ids::petHatch, gPetHatchLatched);
 }
 
-void reportPetFavoriteSnack()
-{
-    if (gSettings == nullptr)
-        return;
-    unlockOnce (ids::petFavSnack, gPetFavSnackLatched);
-}
-
 void reportPetIntimacyLevel (int level)
 {
     if (gSettings == nullptr)
         return;
     if (level >= 3)
         unlockOnce (ids::petBondLv3, gPetBondLv3Latched);
-    if (level >= 5)
-        unlockOnce (ids::petBondLv5, gPetBondLv5Latched);
-    if (level >= 9)
-        unlockOnce (ids::petBondLv9, gPetBondLv9Latched);
-}
-
-void reportPetTaskbarCompanion()
-{
-    if (gSettings == nullptr)
-        return;
-    unlockOnce (ids::petTaskbar, gPetTaskbarLatched);
 }
 
 void reportPetToyPlayed()
@@ -462,13 +418,10 @@ void reportBackdropSwitched (int backdropMode)
         unlockOnce (ids::transparentMode, gTransparentModeLatched);
 }
 
-void reportLayoutPresetApplied (int presetId, bool isVertical9x16)
+void reportLayoutPresetApplied (int presetId)
 {
     if (gSettings == nullptr)
         return;
-
-    if (isVertical9x16)
-        unlockOnce (ids::vertical9x16, gVertical9x16Latched);
 
     if (presetId > 0)
     {
@@ -490,13 +443,6 @@ void reportStickDockUsed()
     if (gSettings == nullptr)
         return;
     unlockOnce (ids::stickDock, gStickDockLatched);
-}
-
-void reportLanguageSwitched (const juce::String& langCode)
-{
-    if (gSettings == nullptr || langCode.isEmpty())
-        return;
-    unlockOnce (ids::polyglot, gPolyglotLatched);
 }
 
 } // namespace y2k::ach
