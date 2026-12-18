@@ -18,11 +18,14 @@
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/palette/OkLchUtils.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/Y2KLogging.h"
 #include "PluginEditor.h"
 
 #include "projectM-4/projectM.h"
+
+#include <atomic>
 
 #include <cctype>
 #include <chrono>
@@ -806,6 +809,210 @@ namespace
 // ==========================================================
 // MilkdropTintPass —— projectM 输出帧的整体染色后处理着色器
 // ==========================================================
+namespace
+{
+    struct AtomicMilkdropThemeGradeCache
+    {
+        std::atomic<uint32_t> shadowRgb    { 0x08050Au };
+        std::atomic<uint32_t> primaryRgb   { 0xFF47A3u };
+        std::atomic<uint32_t> secondaryRgb { 0xFF8FCCu };
+        std::atomic<uint32_t> tertiaryRgb  { 0xDB70F5u };
+        std::atomic<uint32_t> highlightRgb { 0xFDEAF5u };
+        std::atomic<bool>     achromatic   { false };
+        std::atomic<bool>     initialized  { false };
+    };
+
+    AtomicMilkdropThemeGradeCache& milkdropThemeGradeCache() noexcept
+    {
+        static AtomicMilkdropThemeGradeCache cache;
+        return cache;
+    }
+
+    inline uint32_t packFloatRgb24 (const float rgb[3]) noexcept
+    {
+        const uint32_t r = (uint32_t) juce::jlimit (0, 255, (int) std::lround (juce::jlimit (0.0f, 1.0f, rgb[0]) * 255.0f));
+        const uint32_t g = (uint32_t) juce::jlimit (0, 255, (int) std::lround (juce::jlimit (0.0f, 1.0f, rgb[1]) * 255.0f));
+        const uint32_t b = (uint32_t) juce::jlimit (0, 255, (int) std::lround (juce::jlimit (0.0f, 1.0f, rgb[2]) * 255.0f));
+        return (r << 16) | (g << 8) | b;
+    }
+
+    inline void unpackFloatRgb24 (uint32_t packed, float out[3]) noexcept
+    {
+        out[0] = (float) ((packed >> 16) & 0xFFu) / 255.0f;
+        out[1] = (float) ((packed >>  8) & 0xFFu) / 255.0f;
+        out[2] = (float) ( packed        & 0xFFu) / 255.0f;
+    }
+
+    inline void storeRgb8ToFloat3 (const y2kpal::Rgb8& c, float out[3]) noexcept
+    {
+        out[0] = (float) c.r / 255.0f;
+        out[1] = (float) c.g / 255.0f;
+        out[2] = (float) c.b / 255.0f;
+    }
+
+    inline float shortestHueDiffDeg (float h1, float h2) noexcept
+    {
+        const float d = std::fabs (y2kpal::wrapHue (h1 - h2));
+        return (d > 180.0f) ? (360.0f - d) : d;
+    }
+
+    // 把主题语义色映射到深色 MilkDrop 舞台：严格忠实原色相，适度提亮与保彩度
+    //   （允许亮黄/薄荷青保持至 L=0.86 不发暗发橄榄，深红/深蓝提亮至 L>=0.65 不发脏褐）
+    inline y2kpal::Rgb8 mapToStageAnchor (const y2kpal::OkLch& src,
+                                          float minL, float maxL,
+                                          float minRelC, float maxRelC) noexcept
+    {
+        const float srcMaxC = std::max (0.03f, y2kpal::maxChromaAt (src.L, src.H));
+        const float relC    = y2kpal::clamp01 (src.C / srcMaxC);
+        const float targetL = juce::jlimit (minL, maxL, std::max (src.L, minL + 0.03f));
+        const float maxC    = y2kpal::maxChromaAt (targetL, src.H);
+        const float targetC = maxC * juce::jlimit (minRelC, maxRelC, 0.36f + 0.64f * relC);
+        return y2kpal::okLchToRgb8 (y2kpal::gamutClamp ({ targetL, targetC, src.H }));
+    }
+
+    inline y2kpal::Rgb8 makeAnalogousStageAnchor (const y2kpal::OkLch& base,
+                                                  float hueOffsetDeg,
+                                                  float targetL,
+                                                  float minRelC, float maxRelC) noexcept
+    {
+        const float srcMaxC = std::max (0.03f, y2kpal::maxChromaAt (base.L, base.H));
+        const float relC    = y2kpal::clamp01 (base.C / srcMaxC);
+        const float hue     = y2kpal::wrapHue (base.H + hueOffsetDeg);
+        const float maxC    = y2kpal::maxChromaAt (targetL, hue);
+        const float targetC = maxC * juce::jlimit (minRelC, maxRelC, 0.32f + 0.56f * relC);
+        return y2kpal::okLchToRgb8 (y2kpal::gamutClamp ({ targetL, targetC, hue }));
+    }
+}
+
+MilkdropTintPass::ThemeGrade MilkdropTintPass::computeThemeGradeForCurrentTheme() noexcept
+{
+    ThemeGrade g;
+
+    const auto toOkLch = [] (juce::Colour c) noexcept -> y2kpal::OkLch
+    {
+        return y2kpal::rgbToOkLch (y2kpal::Rgb8 { c.getRed(), c.getGreen(), c.getBlue() });
+    };
+
+    // 读取 4 个真实主题角色：
+    //   · Role::Accent     (PinkXP::sel)         — 主题主色 / 强调色（绝对主体）
+    //   · Role::Accent2    (PinkXP::accent2)     — 强调色 2（第一点缀色）
+    //   · Role::Chart      (PinkXP::chartAnchor) — 仪表主色（第二点缀色）
+    //   · Role::Background (PinkXP::desktop)     — 桌面背景（暗部舞台底色相）
+    const juce::Colour rawAccent  = PinkXP::sel.isTransparent()         ? juce::Colour (0xFFFF4D9Eu) : PinkXP::sel;
+    const juce::Colour rawAccent2 = PinkXP::accent2.isTransparent()     ? rawAccent : PinkXP::accent2;
+    const juce::Colour rawChart   = PinkXP::chartAnchor.isTransparent() ? rawAccent : PinkXP::chartAnchor;
+    const juce::Colour rawBg      = PinkXP::desktop;
+
+    const y2kpal::OkLch accO = toOkLch (rawAccent);
+    const y2kpal::OkLch a2O  = toOkLch (rawAccent2);
+    const y2kpal::OkLch chO  = toOkLch (rawChart);
+    const y2kpal::OkLch bgO  = toOkLch (rawBg);
+
+    constexpr float kChromaThresh   = 0.028f;
+    constexpr float kDistinctHueDeg = 18.0f;
+
+    // 纯无彩度主题（Void Grey / Paper Grey / 自定义 vibe=0）：保持高对比纯银灰黑白质感，零意外色偏
+    if (accO.C < kChromaThresh && a2O.C < kChromaThresh && chO.C < kChromaThresh)
+    {
+        g.achromatic   = true;
+        g.shadow[0]    = 0.022f; g.shadow[1]    = 0.022f; g.shadow[2]    = 0.026f;
+        g.primary[0]   = 0.80f;  g.primary[1]   = 0.81f;  g.primary[2]   = 0.82f;
+        g.secondary[0] = 0.52f;  g.secondary[1] = 0.53f;  g.secondary[2] = 0.545f;
+        g.tertiary[0]  = 0.66f;  g.tertiary[1]  = 0.67f;  g.tertiary[2]  = 0.685f;
+        g.highlight[0] = 0.99f;  g.highlight[1] = 0.99f;  g.highlight[2] = 1.00f;
+        return g;
+    }
+
+    g.achromatic = false;
+
+    // 1) Primary（主体核心）：严格以 Role::Accent（主题强调色）为主；
+    //    仅当用户把 Accent 设成纯黑白灰而 Chart / Accent2 有彩度时回退到有彩度角色。
+    const y2kpal::OkLch primaryO = (accO.C >= kChromaThresh)
+                                 ? accO
+                                 : ((chO.C >= kChromaThresh) ? chO : a2O);
+    storeRgb8ToFloat3 (mapToStageAnchor (primaryO, 0.64f, 0.86f, 0.70f, 0.96f), g.primary);
+
+    // 2) Secondary & Tertiary（选择性点缀通道：Accent 2 与 Chart 仪表主色）
+    const bool hasDistinctA2 = (a2O.C >= kChromaThresh)
+                            && (shortestHueDiffDeg (a2O.H, primaryO.H) >= kDistinctHueDeg);
+    const bool hasDistinctCh = (chO.C >= kChromaThresh)
+                            && (shortestHueDiffDeg (chO.H, primaryO.H) >= kDistinctHueDeg);
+    const bool chDistinctFromA2 = shortestHueDiffDeg (chO.H, a2O.H) >= kDistinctHueDeg;
+
+    const float priStageL = juce::jlimit (0.64f, 0.86f, std::max (primaryO.L, 0.67f));
+    const float anaStageL = juce::jlimit (0.70f, 0.86f, priStageL + 0.05f);
+
+    if (hasDistinctA2 && hasDistinctCh && chDistinctFromA2)
+    {
+        // 三色主题（如赛博丁香：粉紫主 + 薄荷青/丁香紫点缀，或自定义三色）：三角色全部忠实呈现
+        storeRgb8ToFloat3 (mapToStageAnchor (a2O, 0.66f, 0.86f, 0.68f, 0.96f), g.secondary);
+        storeRgb8ToFloat3 (mapToStageAnchor (chO, 0.66f, 0.86f, 0.68f, 0.96f), g.tertiary);
+    }
+    else if (hasDistinctA2)
+    {
+        // 双色（Accent + Accent2，如橘子汽水 / 珍珠水蓝 / 异色和谐自动仪表）：Accent2 作主点缀，第三通道保持 Accent 邻近高光不乱串色
+        storeRgb8ToFloat3 (mapToStageAnchor (a2O, 0.66f, 0.86f, 0.68f, 0.96f), g.secondary);
+        storeRgb8ToFloat3 (makeAnalogousStageAnchor (primaryO, +26.0f, anaStageL, 0.60f, 0.90f), g.tertiary);
+    }
+    else if (hasDistinctCh)
+    {
+        // 双色（Accent == Accent2 但 Chart 独立，如星光金+蓝 / 抹茶苏打粉+绿）：Chart 作主点缀，第三通道保持 Accent 邻近高光
+        storeRgb8ToFloat3 (mapToStageAnchor (chO, 0.66f, 0.86f, 0.68f, 0.96f), g.secondary);
+        storeRgb8ToFloat3 (makeAnalogousStageAnchor (primaryO, +26.0f, anaStageL, 0.60f, 0.90f), g.tertiary);
+    }
+    else
+    {
+        // 纯单色主题（黑粉 / 泡泡糖 / 丛林绿 / WinXP / 绯红夜色）：Accent 左右微幅邻近谐调，保留层次且绝对忠于主题色
+        storeRgb8ToFloat3 (makeAnalogousStageAnchor (primaryO, +30.0f, anaStageL, 0.58f, 0.88f), g.secondary);
+        storeRgb8ToFloat3 (makeAnalogousStageAnchor (primaryO, -22.0f, juce::jlimit (0.62f, 0.82f, priStageL - 0.03f), 0.58f, 0.88f), g.tertiary);
+    }
+
+    // 3) Shadow（深色染色舞台暗底）：有彩度背景（如星光午夜蓝 / 赛博暗紫 / WinXP 蓝）沿用背景色相，
+    //    中性黑/白底则微染主色相，确保浅色主题也维持深邃高对比发光舞台。
+    const bool  useBgHue = (bgO.C >= 0.025f);
+    const float shHue    = useBgHue ? bgO.H : primaryO.H;
+    const float shL      = useBgHue ? 0.145f : 0.140f;
+    const float shMaxC   = useBgHue ? 0.055f : 0.042f;
+    const float shC      = std::min (shMaxC, y2kpal::maxChromaAt (shL, shHue) * 0.55f);
+    storeRgb8ToFloat3 (y2kpal::okLchToRgb8 (y2kpal::gamutClamp ({ shL, shC, shHue })), g.shadow);
+
+    // 4) Highlight（炽白高光核心）：锚定主色 Accent 微染，确保高光与主体视觉统一
+    const float hiL = 0.945f;
+    const float hiC = std::min (0.068f, y2kpal::maxChromaAt (hiL, primaryO.H) * 0.58f);
+    storeRgb8ToFloat3 (y2kpal::okLchToRgb8 (y2kpal::gamutClamp ({ hiL, hiC, primaryO.H })), g.highlight);
+
+    return g;
+}
+
+void MilkdropTintPass::refreshActiveThemeGradeFromUi() noexcept
+{
+    const auto g = computeThemeGradeForCurrentTheme();
+    auto& cache = milkdropThemeGradeCache();
+    cache.shadowRgb.store    (packFloatRgb24 (g.shadow),    std::memory_order_relaxed);
+    cache.primaryRgb.store   (packFloatRgb24 (g.primary),   std::memory_order_relaxed);
+    cache.secondaryRgb.store (packFloatRgb24 (g.secondary), std::memory_order_relaxed);
+    cache.tertiaryRgb.store  (packFloatRgb24 (g.tertiary),  std::memory_order_relaxed);
+    cache.highlightRgb.store (packFloatRgb24 (g.highlight), std::memory_order_relaxed);
+    cache.achromatic.store   (g.achromatic,                 std::memory_order_relaxed);
+    cache.initialized.store  (true,                         std::memory_order_release);
+}
+
+MilkdropTintPass::ThemeGrade MilkdropTintPass::getCachedThemeGrade() noexcept
+{
+    auto& cache = milkdropThemeGradeCache();
+    if (! cache.initialized.load (std::memory_order_acquire))
+        return computeThemeGradeForCurrentTheme();
+
+    ThemeGrade g;
+    unpackFloatRgb24 (cache.shadowRgb.load    (std::memory_order_relaxed), g.shadow);
+    unpackFloatRgb24 (cache.primaryRgb.load   (std::memory_order_relaxed), g.primary);
+    unpackFloatRgb24 (cache.secondaryRgb.load (std::memory_order_relaxed), g.secondary);
+    unpackFloatRgb24 (cache.tertiaryRgb.load  (std::memory_order_relaxed), g.tertiary);
+    unpackFloatRgb24 (cache.highlightRgb.load (std::memory_order_relaxed), g.highlight);
+    g.achromatic = cache.achromatic.load (std::memory_order_relaxed);
+    return g;
+}
+
 MilkdropTintPass::MilkdropTintPass (juce::OpenGLContext& context)
     : context_ (context)
 {
@@ -839,6 +1046,12 @@ bool MilkdropTintPass::init()
             "uniform sampler2D uTex;\n"
             "uniform vec3 uTint;\n"
             "uniform float uBrightness;\n"
+            "uniform float uFollowTheme;\n"
+            "uniform vec3 uThemeShadow;\n"
+            "uniform vec3 uThemePrimary;\n"
+            "uniform vec3 uThemeSecondary;\n"
+            "uniform vec3 uThemeTertiary;\n"
+            "uniform vec3 uThemeHighlight;\n"
             "uniform float uInvert;\n"
             "uniform float uShadows;\n"
             "uniform float uShadowsStrength;\n"
@@ -998,6 +1211,38 @@ bool MilkdropTintPass::init()
             "    uv = vec2(p.x * co - p.y * s, p.x * s + p.y * co) + 0.5;\n"
             "  }\n"
             "  vec4 c = texture(uTex, uv);\n"
+            "  // Follow Theme: Accent-dominant 3-anchor grading on a deep tinted MilkDrop stage.\n"
+            "  //   uThemePrimary   = Role::Accent  (main body ~65-70%)\n"
+            "  //   uThemeSecondary = Role::Accent2 (selective accent ~15-17%)\n"
+            "  //   uThemeTertiary  = Role::Chart   (selective accent ~14-16%)\n"
+            "  if (uFollowTheme > 0.5) {\n"
+            "    vec3 src = clamp(c.rgb, 0.0, 1.0);\n"
+            "    float l = dot(src, vec3(0.2126, 0.7152, 0.0722));\n"
+            "    float maxC = max(src.r, max(src.g, src.b));\n"
+            "    float minC = min(src.r, min(src.g, src.b));\n"
+            "    float sat = (maxC - minC) / max(maxC, 0.001);\n"
+            "    float oppA = src.r - 0.5 * (src.g + src.b);\n"
+            "    float oppB = 0.8660254 * (src.g - src.b);\n"
+            "    vec2 oppDir = vec2(oppA, oppB) / max(length(vec2(oppA, oppB)), 0.0001);\n"
+            "    float satMask = smoothstep(0.14, 0.68, sat);\n"
+            "    float wSec = smoothstep(0.50, 0.96, dot(oppDir, vec2(-0.5,  0.8660254))) * satMask * 0.85;\n"
+            "    float wTer = smoothstep(0.50, 0.96, dot(oppDir, vec2(-0.5, -0.8660254))) * satMask * 0.78;\n"
+            "    float wSum = wSec + wTer;\n"
+            "    float wScale = (wSum > 0.88) ? (0.88 / wSum) : 1.0;\n"
+            "    wSec *= wScale;\n"
+            "    wTer *= wScale;\n"
+            "    float wPri = 1.0 - wSec - wTer;\n"
+            "    vec3 bodyCol = uThemePrimary * wPri + uThemeSecondary * wSec + uThemeTertiary * wTer;\n"
+            "    float tShadow = smoothstep(0.0, 0.08, l);\n"
+            "    vec3 darkBase = mix(uThemeShadow * 0.25, uThemeShadow, tShadow);\n"
+            "    float tBody = pow(clamp(l / 0.72, 0.0, 1.0), 0.88);\n"
+            "    vec3 graded = mix(darkBase, bodyCol, tBody);\n"
+            "    float tHi = smoothstep(0.58, 0.98, l);\n"
+            "    float sparkHi = smoothstep(0.45, 0.92, l) * (1.0 - sat) * 0.45;\n"
+            "    graded = mix(graded, uThemeHighlight, clamp(tHi + sparkHi, 0.0, 1.0));\n"
+            "    graded *= smoothstep(0.0, 0.025, maxC);\n"
+            "    c.rgb = graded;\n"
+            "  }\n"
             "  // Additive tint offset: uTint=(1,1,1) is neutral; raising shifts the whole frame including blacks.\n"
             "  c.rgb += (uTint - vec3(1.0));\n"
             "  c.rgb = max(c.rgb, vec3(0.0));\n"
@@ -1165,6 +1410,12 @@ bool MilkdropTintPass::init()
             "uniform sampler2D uTex;\n"
             "uniform vec3 uTint;\n"
             "uniform float uBrightness;\n"
+            "uniform float uFollowTheme;\n"
+            "uniform vec3 uThemeShadow;\n"
+            "uniform vec3 uThemePrimary;\n"
+            "uniform vec3 uThemeSecondary;\n"
+            "uniform vec3 uThemeTertiary;\n"
+            "uniform vec3 uThemeHighlight;\n"
             "uniform float uInvert;\n"
             "uniform float uShadows;\n"
             "uniform float uShadowsStrength;\n"
@@ -1324,6 +1575,38 @@ bool MilkdropTintPass::init()
             "    uv = vec2(p.x * co - p.y * s, p.x * s + p.y * co) + 0.5;\n"
             "  }\n"
             "  vec4 c = texture2D(uTex, uv);\n"
+            "  // Follow Theme: Accent-dominant 3-anchor grading on a deep tinted MilkDrop stage.\n"
+            "  //   uThemePrimary   = Role::Accent  (main body ~65-70%)\n"
+            "  //   uThemeSecondary = Role::Accent2 (selective accent ~15-17%)\n"
+            "  //   uThemeTertiary  = Role::Chart   (selective accent ~14-16%)\n"
+            "  if (uFollowTheme > 0.5) {\n"
+            "    vec3 src = clamp(c.rgb, 0.0, 1.0);\n"
+            "    float l = dot(src, vec3(0.2126, 0.7152, 0.0722));\n"
+            "    float maxC = max(src.r, max(src.g, src.b));\n"
+            "    float minC = min(src.r, min(src.g, src.b));\n"
+            "    float sat = (maxC - minC) / max(maxC, 0.001);\n"
+            "    float oppA = src.r - 0.5 * (src.g + src.b);\n"
+            "    float oppB = 0.8660254 * (src.g - src.b);\n"
+            "    vec2 oppDir = vec2(oppA, oppB) / max(length(vec2(oppA, oppB)), 0.0001);\n"
+            "    float satMask = smoothstep(0.14, 0.68, sat);\n"
+            "    float wSec = smoothstep(0.50, 0.96, dot(oppDir, vec2(-0.5,  0.8660254))) * satMask * 0.85;\n"
+            "    float wTer = smoothstep(0.50, 0.96, dot(oppDir, vec2(-0.5, -0.8660254))) * satMask * 0.78;\n"
+            "    float wSum = wSec + wTer;\n"
+            "    float wScale = (wSum > 0.88) ? (0.88 / wSum) : 1.0;\n"
+            "    wSec *= wScale;\n"
+            "    wTer *= wScale;\n"
+            "    float wPri = 1.0 - wSec - wTer;\n"
+            "    vec3 bodyCol = uThemePrimary * wPri + uThemeSecondary * wSec + uThemeTertiary * wTer;\n"
+            "    float tShadow = smoothstep(0.0, 0.08, l);\n"
+            "    vec3 darkBase = mix(uThemeShadow * 0.25, uThemeShadow, tShadow);\n"
+            "    float tBody = pow(clamp(l / 0.72, 0.0, 1.0), 0.88);\n"
+            "    vec3 graded = mix(darkBase, bodyCol, tBody);\n"
+            "    float tHi = smoothstep(0.58, 0.98, l);\n"
+            "    float sparkHi = smoothstep(0.45, 0.92, l) * (1.0 - sat) * 0.45;\n"
+            "    graded = mix(graded, uThemeHighlight, clamp(tHi + sparkHi, 0.0, 1.0));\n"
+            "    graded *= smoothstep(0.0, 0.025, maxC);\n"
+            "    c.rgb = graded;\n"
+            "  }\n"
             "  // Additive tint offset: uTint=(1,1,1) is neutral; raising shifts the whole frame including blacks.\n"
             "  c.rgb += (uTint - vec3(1.0));\n"
             "  c.rgb = max(c.rgb, vec3(0.0));\n"
@@ -1541,6 +1824,12 @@ bool MilkdropTintPass::init()
     texLoc_             = program_->getUniformIDFromName ("uTex");
     tintLoc_            = program_->getUniformIDFromName ("uTint");
     brightnessLoc_      = program_->getUniformIDFromName ("uBrightness");
+    followThemeLoc_     = program_->getUniformIDFromName ("uFollowTheme");
+    themeShadowLoc_     = program_->getUniformIDFromName ("uThemeShadow");
+    themePrimaryLoc_    = program_->getUniformIDFromName ("uThemePrimary");
+    themeSecondaryLoc_  = program_->getUniformIDFromName ("uThemeSecondary");
+    themeTertiaryLoc_   = program_->getUniformIDFromName ("uThemeTertiary");
+    themeHighlightLoc_  = program_->getUniformIDFromName ("uThemeHighlight");
     invertLoc_          = program_->getUniformIDFromName ("uInvert");
     shadowsLoc_         = program_->getUniformIDFromName ("uShadows");
     shadowsStrengthLoc_ = program_->getUniformIDFromName ("uShadowsStrength");
@@ -1656,6 +1945,16 @@ bool MilkdropTintPass::apply (GLuint srcTex, const MilkdropVisualState& state)
 
     juce::gl::glUniform3f (tintLoc_, state.tint_r, state.tint_g, state.tint_b);
     juce::gl::glUniform1f (brightnessLoc_, state.brightness);
+    juce::gl::glUniform1f (followThemeLoc_, state.follow_theme ? 1.0f : 0.0f);
+    if (state.follow_theme)
+    {
+        const auto tg = getCachedThemeGrade();
+        juce::gl::glUniform3f (themeShadowLoc_,    tg.shadow[0],    tg.shadow[1],    tg.shadow[2]);
+        juce::gl::glUniform3f (themePrimaryLoc_,   tg.primary[0],   tg.primary[1],   tg.primary[2]);
+        juce::gl::glUniform3f (themeSecondaryLoc_, tg.secondary[0], tg.secondary[1], tg.secondary[2]);
+        juce::gl::glUniform3f (themeTertiaryLoc_,  tg.tertiary[0],  tg.tertiary[1],  tg.tertiary[2]);
+        juce::gl::glUniform3f (themeHighlightLoc_, tg.highlight[0], tg.highlight[1], tg.highlight[2]);
+    }
     juce::gl::glUniform1f (invertLoc_, state.invert ? 1.0f : 0.0f);
     juce::gl::glUniform1f (shadowsLoc_, state.shadows ? 1.0f : 0.0f);
     juce::gl::glUniform1f (shadowsStrengthLoc_, 0.8f);  // shadows 加性叠加强度
@@ -1774,10 +2073,36 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
     // 仅在 focused_ && isShowing() 时才创建 native peer。
     overlayView_ = std::make_unique<OverlayView>(*this);
 #endif
+
+    // 初始化并订阅主题变更：开启「跟随主题颜色」时，切主题或实时拖动调色色环都能无锁同步至 GL 渲染线程
+    MilkdropTintPass::refreshActiveThemeGradeFromUi();
+    {
+        juce::Component::SafePointer<MilkdropModule> safe (this);
+        themeSubToken_ = PinkXP::subscribeThemeChanged ([safe]()
+        {
+            MilkdropTintPass::refreshActiveThemeGradeFromUi();
+            if (auto* self = safe.getComponent())
+            {
+                self->repaint();
+                if (self->glView != nullptr)
+                    self->glView->repaint();
+               #if JUCE_MAC
+                if (self->overlayView_ != nullptr && self->overlayView_->isOnDesktop())
+                    self->overlayView_->repaint();
+               #endif
+            }
+        });
+    }
 }
 
 MilkdropModule::~MilkdropModule()
 {
+    if (themeSubToken_ >= 0)
+    {
+        PinkXP::unsubscribeThemeChanged (themeSubToken_);
+        themeSubToken_ = -1;
+    }
+
     // 0) 先销毁任何仍处于模态状态的预设跳转 / 轮播间隔子对话框，
     //    防止 ~MilkdropModule() 先释放 glView 后，ModalComponentManager 回调解引用悬垂引用。
     closeActiveModalDialogNow();
@@ -1990,6 +2315,7 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
     vt.setProperty("tintG", (double) vis.tint_g, nullptr);
     vt.setProperty("tintB", (double) vis.tint_b, nullptr);
     vt.setProperty("brightness", (double) vis.brightness, nullptr);
+    vt.setProperty("followTheme", vis.follow_theme, nullptr);
     for (const auto& def : GetMilkdropEffectDefs())
       if (def.implemented && def.get(vis))
         vt.setProperty(def.display_name, true, nullptr);
@@ -2033,10 +2359,11 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
   if (auto vt = state.getChildWithName("visual"); vt.isValid())
   {
     MilkdropVisualState v;
-    v.tint_r     = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintR", 1.0));
-    v.tint_g     = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintG", 1.0));
-    v.tint_b     = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintB", 1.0));
-    v.brightness = juce::jlimit(kBrightMin, kBrightMax, (float) (double) vt.getProperty("brightness", 1.0));
+    v.tint_r       = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintR", 1.0));
+    v.tint_g       = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintG", 1.0));
+    v.tint_b       = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintB", 1.0));
+    v.brightness   = juce::jlimit(kBrightMin, kBrightMax, (float) (double) vt.getProperty("brightness", 1.0));
+    v.follow_theme = (bool) vt.getProperty("followTheme", false);
     for (const auto& def : GetMilkdropEffectDefs())
       if (def.implemented)
         def.set(v, (bool) vt.getProperty(def.display_name, false));
@@ -4413,7 +4740,17 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         auto topBar = getOverlayBounds(content);
         auto panel = getColorPanelBounds(topBar);
 
-        // Reset 按钮点击（重置 RGB + Bright 四行）
+        // 跟随主题开关按钮点击（与顶部控制栏「主题 / theme」双向同步）
+        if (getTintFollowThemeBounds(panel).contains(e.getPosition()))
+        {
+            if (!focused_)
+                setFocusVisual(true);
+            touchOverlayIdleTimer();
+            toggleFollowTheme();
+            return;
+        }
+
+        // Reset 按钮点击（重置 RGB + Bright + 跟随主题）
         if (getTintResetBounds(panel).contains(e.getPosition()))
         {
             notifyBeforeUserEdit();
@@ -4424,6 +4761,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
             visualState_.tint_g = 1.0f;
             visualState_.tint_b = 1.0f;
             visualState_.brightness = 1.0f;
+            visualState_.follow_theme = false;
             applyVisualToEditor();
             notifyAfterUserEdit (y2k::tr ("MilkDrop color"), "color");
             repaint(topBar);
@@ -4976,6 +5314,13 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
             touchOverlayIdleTimer();
             setMouseCursor(juce::MouseCursor::PointingHandCursor);
         }
+        else if (isColorPanelOpen_ &&
+                 (getTintFollowThemeBounds (getColorPanelBounds (overlay)).contains (e.getPosition())
+                  || getTintResetBounds (getColorPanelBounds (overlay)).contains (e.getPosition())))
+        {
+            touchOverlayIdleTimer();
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
         else if (overlay.contains(e.getPosition()))
         {
             touchOverlayIdleTimer();
@@ -5128,6 +5473,13 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             case OverlayButton::kColor:
                 return tip (make ("Color", "Open the colour panel: tint the red / green / blue channels "
                                            "and set the overall brightness."));
+            case OverlayButton::kTheme:
+                return tip (isFollowThemeEnabled()
+                    ? make ("Theme color: ON",
+                            "MilkDrop automatically adapts its palette to your active Y2K theme in real time. "
+                            "Click to restore original preset colours.")
+                    : make ("Theme color: OFF",
+                            "Match MilkDrop's palette to your active Y2K theme in real time."));
             case OverlayButton::kEffects:
                 return tip (make ("Effects", "Open the effects panel: stack post-processing effects "
                                              "(kaleidoscope, VHS, CRT, neon, glitch...) on any preset."));
@@ -5194,6 +5546,13 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
     if (isColorPanelOpen_)
     {
         const auto panel = getColorPanelBounds (topBar);
+        if (getTintFollowThemeBounds (panel).contains (pos))
+            return tip (isFollowThemeEnabled()
+                ? make ("Theme color: ON",
+                        "MilkDrop automatically adapts its palette to your active Y2K theme in real time. "
+                        "Click to restore original preset colours.")
+                : make ("Theme color: OFF",
+                        "Match MilkDrop's palette to your active Y2K theme in real time."));
         if (getTintResetBounds (panel).contains (pos))
             return tip (make ("Reset color", "Back to neutral colours and normal brightness."));
 
@@ -5432,12 +5791,12 @@ namespace
     }
 }
 
-// 控制栏文字按钮统一宽度（auto / color / effects / wave / tweak / reset / keys）：
-//   按当前语言的按钮文本测量（中文模式下"颜色/效果/波形/画面/重置/自动/键盘"两字等宽，
+// 控制栏文字按钮统一宽度（auto / theme / color / effects / wave / tweak / reset / keys）：
+//   按当前语言的按钮文本测量（中文模式下"主题/颜色/效果/波形/画面/重置/自动/键盘"两字等宽，
 //   按钮不再长短不一），与绘制处 getFont(8.0f, bold) 同字体同字号。
 int MilkdropModule::overlayTextBtnWidth()
 {
-    static const char* const kLabels[] = { "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
+    static const char* const kLabels[] = { "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
     const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
 
     int w = 32;   // 最小宽度（图标按钮 22 + 余量）
@@ -5450,7 +5809,7 @@ juce::Rectangle<int> MilkdropModule::getOverlayBounds(juce::Rectangle<int> conte
 {
     constexpr int kSingleRowHeight = 26;
     constexpr int kTwoRowHeight    = 50;
-    const bool useTwoRows = (content.getWidth() < 480 && content.getHeight() >= kTwoRowHeight);
+    const bool useTwoRows = (content.getWidth() < 520 && content.getHeight() >= kTwoRowHeight);
     const int barH = useTwoRows ? kTwoRowHeight : kSingleRowHeight;
     return content.withHeight(juce::jmin(barH, content.getHeight()));
 }
@@ -5459,13 +5818,13 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     juce::Rectangle<int> overlay) const
 {
     constexpr int kBtnSize           = 22;
-    constexpr int kNumTextBtns       = 7;   // keys / reset / tweak / wave / effects / color / auto
+    constexpr int kNumTextBtns       = 8;   // keys / reset / tweak / wave / effects / color / theme / auto
     constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
 
-    // 窄宽模式（< 480px）：自动换行为清晰 2 行布局 (#20.1)
+    // 窄宽模式（< 520px）：自动换行为清晰 2 行布局 (#20.1)
     //   第 1 行：[<] idx/total 完整预设标题 [>] [?]
-    //   第 2 行：[keys][reset][tweak][wave][effects][color][auto]
-    if (overlay.getWidth() < 480 && overlay.getHeight() >= 50)
+    //   第 2 行：[keys][reset][tweak][wave][effects][color][theme][auto]
+    if (overlay.getWidth() < 520 && overlay.getHeight() >= 50)
     {
         constexpr int kEdgePad = 4;
         constexpr int kNavGap  = 2;
@@ -5487,7 +5846,7 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
         const int rem   = availRow2 % kNumTextBtns;
         juce::Rectangle<int>* row2Btns[kNumTextBtns] = {
             &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
-            &l.effectsBtn, &l.colorBtn, &l.autoBtn
+            &l.effectsBtn, &l.colorBtn, &l.themeBtn, &l.autoBtn
         };
         int curX = overlay.getX() + kEdgePad;
         for (int i = 0; i < kNumTextBtns; ++i)
@@ -5527,7 +5886,8 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     l.randomBtn   = { overlay.getRight() - edgePad - kBtnSize, btnY, kBtnSize, kBtnSize };
     l.nextBtn     = { l.randomBtn.getX() - gap - kBtnSize, btnY, kBtnSize, kBtnSize };
     l.autoBtn     = { l.nextBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
-    l.colorBtn    = { l.autoBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+    l.themeBtn    = { l.autoBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+    l.colorBtn    = { l.themeBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.effectsBtn  = { l.colorBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.waveBtn     = { l.effectsBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.tweakBtn    = { l.waveBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
@@ -5554,6 +5914,7 @@ MilkdropModule::OverlayButton MilkdropModule::hitTestOverlayButton(
     if (l.waveBtn.contains(pos))     return OverlayButton::kWave;
     if (l.effectsBtn.contains(pos))  return OverlayButton::kEffects;
     if (l.colorBtn.contains(pos))    return OverlayButton::kColor;
+    if (l.themeBtn.contains(pos))    return OverlayButton::kTheme;
     if (l.autoBtn.contains(pos))     return OverlayButton::kAuto;
     if (l.nextBtn.contains(pos))     return OverlayButton::kNext;
     if (l.randomBtn.contains(pos))   return OverlayButton::kRandom;
@@ -5576,6 +5937,7 @@ juce::Rectangle<int> MilkdropModule::getOverlayButtonRect(
     case OverlayButton::kRandom:     return l.randomBtn;
     case OverlayButton::kNext:       return l.nextBtn;
     case OverlayButton::kAuto:       return l.autoBtn;
+    case OverlayButton::kTheme:      return l.themeBtn;
     case OverlayButton::kColor:      return l.colorBtn;
     case OverlayButton::kEffects:    return l.effectsBtn;
     case OverlayButton::kWave:       return l.waveBtn;
@@ -5597,6 +5959,7 @@ void MilkdropModule::executeOverlayAction(OverlayButton btn)
     case OverlayButton::kRandom:     randomPreset();                  break;
     case OverlayButton::kPresetName: showPresetJumpDialog();          break;
     case OverlayButton::kAuto:       toggleAutoMode();                break;
+    case OverlayButton::kTheme:      toggleFollowTheme();             break;
     case OverlayButton::kColor:      toggleColorPanel();              break;
     case OverlayButton::kEffects:    toggleEffectsPanel();            break;
     case OverlayButton::kWave:       toggleWavePanel();               break;
@@ -5658,10 +6021,11 @@ void MilkdropModule::resetAllUserEffects()
     if (focused_)
         touchOverlayIdleTimer();
 
-    visualState_.tint_r     = 1.0f;
-    visualState_.tint_g     = 1.0f;
-    visualState_.tint_b     = 1.0f;
-    visualState_.brightness = 1.0f;
+    visualState_.tint_r       = 1.0f;
+    visualState_.tint_g       = 1.0f;
+    visualState_.tint_b       = 1.0f;
+    visualState_.brightness   = 1.0f;
+    visualState_.follow_theme = false;
     for (const auto& def : GetMilkdropEffectDefs())
         if (def.implemented)
             def.set (visualState_, false);
@@ -6455,7 +6819,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         g.fillRect (bar.getX() + 4, bar.getY() + 25, juce::jmax (1, bar.getWidth() - 8), 1);
     }
 
-    // 按钮位置: [<] nameArea [keys] [reset] [tweak] [wave] [effects] [color] [auto] [>] [?]
+    // 按钮位置: [<] nameArea [keys] [reset] [tweak] [wave] [effects] [color] [theme] [auto] [>] [?]
     const auto layout = computeOverlayBarLayout(bar);
     const auto& prevBtn     = layout.prevBtn;
     const auto& keyLockBtn  = layout.keyLockBtn;
@@ -6464,6 +6828,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     const auto& waveBtn     = layout.waveBtn;
     const auto& effectsBtn  = layout.effectsBtn;
     const auto& colorBtn    = layout.colorBtn;
+    const auto& themeBtn    = layout.themeBtn;
     const auto& autoBtn     = layout.autoBtn;
     const auto& nextBtn     = layout.nextBtn;
     const auto& randomBtn   = layout.randomBtn;
@@ -6513,6 +6878,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     };
 
     drawToggleBtn (colorBtn,   "color",   OverlayButton::kColor,   isColorPanelOpen_);
+    drawToggleBtn (themeBtn,   "theme",   OverlayButton::kTheme,   isFollowThemeEnabled());
     drawToggleBtn (effectsBtn, "effects", OverlayButton::kEffects, isEffectsPanelOpen_);
     drawToggleBtn (waveBtn,    "wave",    OverlayButton::kWave,    isWavePanelOpen_);
     drawToggleBtn (tweakBtn,   "tweak",   OverlayButton::kTweak,   isTweakPanelOpen_);
@@ -8169,10 +8535,63 @@ juce::Rectangle<int> MilkdropModule::getTintSliderBounds(juce::Rectangle<int> pa
   return juce::Rectangle<int>(sliderX, y, juce::jmax(20, sliderW), kSliderH);
 }
 
+bool MilkdropModule::isFollowThemeEnabled() const
+{
+  const MilkdropVisualState vis = (editor_ != nullptr) ? editor_->GetMilkdropVisualState() : visualState_;
+  return vis.follow_theme;
+}
+
+void MilkdropModule::setFollowTheme(bool enabled, bool recordUndo)
+{
+  if (isExportBusy())
+    return;
+
+  syncVisualFromEditor();
+  if (visualState_.follow_theme == enabled)
+    return;
+
+  if (recordUndo)
+    notifyBeforeUserEdit();
+
+  if (focused_)
+    touchOverlayIdleTimer();
+
+  MilkdropTintPass::refreshActiveThemeGradeFromUi();
+  visualState_.follow_theme = enabled;
+  applyVisualToEditor();
+
+  if (recordUndo)
+    notifyAfterUserEdit (y2k::tr ("MilkDrop theme color"), isColorPanelOpen_ ? "color" : "");
+
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+#if JUCE_MAC
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+#endif
+}
+
+void MilkdropModule::toggleFollowTheme()
+{
+  setFollowTheme (! isFollowThemeEnabled(), true);
+}
+
 juce::Rectangle<int> MilkdropModule::getTintResetBounds(juce::Rectangle<int> panel) const
 {
   constexpr int kPad = 6;
   return juce::Rectangle<int>(panel.getRight() - kPad - 44, panel.getY() + 2, 44, 18);
+}
+
+juce::Rectangle<int> MilkdropModule::getTintFollowThemeBounds(juce::Rectangle<int> panel) const
+{
+  const auto resetRect = getTintResetBounds (panel);
+  const auto label = y2k::tr ("Follow Theme");
+  const auto font  = PinkXP::getFont (8.0f, juce::Font::bold);
+  const int  textW = juce::GlyphArrangement::getStringWidthInt (font, label);
+  const int  maxW  = juce::jmax (44, panel.getWidth() - resetRect.getWidth() - 62);
+  const int  btnW  = juce::jlimit (44, maxW, textW + 12);
+  return juce::Rectangle<int> (resetRect.getX() - 4 - btnW, panel.getY() + 2, btnW, 18);
 }
 
 void MilkdropModule::paintColorPanel(juce::Graphics& g, juce::Rectangle<int> topBar)
@@ -8183,19 +8602,30 @@ void MilkdropModule::paintColorPanel(juce::Graphics& g, juce::Rectangle<int> top
   // 风格化半透明子面板容器
   drawMilkdropOverlaySurface (g, panel, false);
 
-  // Reset 按钮（先算位置，标题宽度自适应到按钮左侧，避免 VT323/Orbitron 截断）
+  // Reset 与 Follow Theme 按钮（先算位置，标题宽度自适应到按钮左侧，避免截断）
   auto resetRect = getTintResetBounds(panel);
   cachedTintResetRect_ = resetRect;
+  auto themeRect = getTintFollowThemeBounds(panel);
+  cachedTintFollowThemeRect_ = themeRect;
 
   // 标题 "COLOR"
   g.setColour(milkdropHudTitleAccent().withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("COLOR"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
-                                        juce::jmax(60, panel.getWidth() - resetRect.getWidth() - 16), 22),
+                                        juce::jmax(36, themeRect.getX() - panel.getX() - 10), 22),
                    juce::Justification::centredLeft, 1, 0.78f);
 
-  const bool resetHovered = resetRect.contains(getMouseXYRelative());
+  const auto mousePt = getMouseXYRelative();
+  const bool followThemeActive  = isFollowThemeEnabled();
+  const bool followThemeHovered = themeRect.contains(mousePt);
+  g.setColour (drawMilkdropOverlayButton (g, themeRect, followThemeActive, followThemeHovered, false));
+  g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
+  g.drawFittedText(y2k::tr ("Follow Theme"),
+                   themeRect.reduced(3, 0).translated(followThemeActive ? 1 : 0, followThemeActive ? 1 : 0),
+                   juce::Justification::centred, 1, 0.72f);
+
+  const bool resetHovered = resetRect.contains(mousePt);
   g.setColour (drawMilkdropOverlayButton (g, resetRect, false, resetHovered, false));
   g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("Reset"), resetRect.reduced(2, 0), juce::Justification::centred, 1, 0.72f);

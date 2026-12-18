@@ -173,6 +173,8 @@ namespace
         el.setAttribute ("tintG", (double) vis.tint_g);
         el.setAttribute ("tintB", (double) vis.tint_b);
         el.setAttribute ("brightness", (double) vis.brightness);
+        if (vis.follow_theme)
+            el.setAttribute ("followTheme", 1);
 
         for (const auto& def : GetMilkdropEffectDefs())
             if (def.implemented && def.get (vis))
@@ -190,10 +192,11 @@ namespace
     void readMilkdropVisualFromXml (const juce::XmlElement& el, MilkdropVisualState& vis)
     {
         vis = MilkdropVisualState {};
-        vis.tint_r     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintR", 1.0));
-        vis.tint_g     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintG", 1.0));
-        vis.tint_b     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintB", 1.0));
-        vis.brightness = juce::jlimit (0.0f, 8.0f, (float) el.getDoubleAttribute ("brightness", 1.0));
+        vis.tint_r       = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintR", 1.0));
+        vis.tint_g       = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintG", 1.0));
+        vis.tint_b       = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintB", 1.0));
+        vis.brightness   = juce::jlimit (0.0f, 8.0f, (float) el.getDoubleAttribute ("brightness", 1.0));
+        vis.follow_theme = el.getBoolAttribute ("followTheme", false);
 
         for (const auto& def : GetMilkdropEffectDefs())
             if (def.implemented && el.getBoolAttribute (def.display_name, false))

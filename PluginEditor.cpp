@@ -6140,8 +6140,18 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             repaint (getTitleBarBounds().withTrimmedBottom (-1));
     });
 
+    MilkdropTintPass::refreshActiveThemeGradeFromUi();
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
+        // 同步刷新 MilkDrop 主题调色缓存；开启「跟随主题颜色」时推进版本并请求重绘，
+        // 确保切换主题或拖动调色色环实时预览期间画面都能即时跟手换色。
+        MilkdropTintPass::refreshActiveThemeGradeFromUi();
+        if (GetMilkdropVisualState().follow_theme)
+        {
+            milkdrop_visual_version_.fetch_add (1, std::memory_order_relaxed);
+            RequestGlFrame();
+        }
+
         // 调色工作室拖动实时预览期：纯颜色微调（不会改变背景模式 / 视觉风格 / 字体），
         // 跳过整窗桌面缓存销毁与重烘焙，仅标脏待松手终帧重建并触发轻量重绘。
         if (PinkXP::isThemeLivePreviewActive())
@@ -18190,6 +18200,8 @@ void Y2KmeterAudioProcessorEditor::updateMilkdropExportQuality (double frameMs, 
 }
 
 void Y2KmeterAudioProcessorEditor::SetMilkdropVisualState(const MilkdropVisualState& state) {
+  if (state.follow_theme)
+    MilkdropTintPass::refreshActiveThemeGradeFromUi();
   {
     std::lock_guard<std::mutex> lock(milkdrop_visual_mutex_);
     milkdrop_visual_state_ = state;
@@ -18270,6 +18282,11 @@ bool Y2KmeterAudioProcessorEditor::applyVisualAndWaveFromHostParams()
         f (vs.tint_g,     apvts.getRawParameterValue (MilkdropParams::kTintG)->load());
         f (vs.tint_b,     apvts.getRawParameterValue (MilkdropParams::kTintB)->load());
         f (vs.brightness, apvts.getRawParameterValue (MilkdropParams::kBrightness)->load());
+        if (auto* ft = apvts.getRawParameterValue (MilkdropParams::kFollowTheme))
+        {
+            const bool v = ft->load() >= 0.5f;
+            if (vs.follow_theme != v) { vs.follow_theme = v; changed = true; }
+        }
 
         for (const auto& def : GetMilkdropEffectDefs())
         {
@@ -18469,10 +18486,11 @@ void Y2KmeterAudioProcessorEditor::pushMilkdropAutomationParams()
     // ---- Visual state ----
     {
         auto vs = GetMilkdropVisualState();
-        setF (MilkdropParams::kTintR,      vs.tint_r);
-        setF (MilkdropParams::kTintG,      vs.tint_g);
-        setF (MilkdropParams::kTintB,      vs.tint_b);
-        setF (MilkdropParams::kBrightness, vs.brightness);
+        setF (MilkdropParams::kTintR,       vs.tint_r);
+        setF (MilkdropParams::kTintG,       vs.tint_g);
+        setF (MilkdropParams::kTintB,       vs.tint_b);
+        setF (MilkdropParams::kBrightness,  vs.brightness);
+        setB (MilkdropParams::kFollowTheme, vs.follow_theme);
 
         for (const auto& def : GetMilkdropEffectDefs())
             if (def.implemented)

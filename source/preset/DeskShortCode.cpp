@@ -766,6 +766,15 @@ namespace
                     }
                 }
             }
+            if (mdFlags & 0x08u)
+            {
+                if (! pkg.milkdrop.hasVisual)
+                {
+                    pkg.milkdrop.hasVisual = true;
+                    pkg.milkdrop.visual    = MilkdropVisualState {};
+                }
+                pkg.milkdrop.visual.follow_theme = true;
+            }
             if (mdFlags & 0x04u)
             {
                 pkg.milkdrop.hasWave = true;
@@ -884,10 +893,12 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
 
     const bool hasLayout   = ! mods.empty();
     const bool hasFloating = ! floats.empty();
-    const bool hasMdPreset = isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName);
-    const bool hasMdVis    = pkg.milkdrop.hasVisual && isVisualNonDefault (pkg.milkdrop.visual);
-    const bool hasMdWave   = pkg.milkdrop.hasWave && pkg.milkdrop.wave.enabled;
-    const bool hasMilkdrop = pkg.kind != PresetKind::paletteOnly && (hasMdPreset || hasMdVis || hasMdWave);
+    const bool hasMdPreset      = isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName);
+    const bool hasMdVis         = pkg.milkdrop.hasVisual && isVisualNonDefault (pkg.milkdrop.visual);
+    const bool hasMdFollowTheme = pkg.milkdrop.hasVisual && pkg.milkdrop.visual.follow_theme;
+    const bool hasMdWave        = pkg.milkdrop.hasWave && pkg.milkdrop.wave.enabled;
+    const bool hasMilkdrop      = pkg.kind != PresetKind::paletteOnly
+                               && (hasMdPreset || hasMdVis || hasMdFollowTheme || hasMdWave);
 
     if (! hasTheme && ! hasLayout && ! hasFloating)
     {
@@ -1079,9 +1090,10 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
     // Milkdrop block
     if (hasMilkdrop)
     {
-        uint8_t mdFlags = (hasMdPreset ? 0x01u : 0u)
-                        | (hasMdVis    ? 0x02u : 0u)
-                        | (hasMdWave   ? 0x04u : 0u);
+        uint8_t mdFlags = (hasMdPreset      ? 0x01u : 0u)
+                        | (hasMdVis         ? 0x02u : 0u)
+                        | (hasMdWave        ? 0x04u : 0u)
+                        | (hasMdFollowTheme ? 0x08u : 0u);
         w.u8 (mdFlags);
         if (hasMdPreset)
             w.shortStr (pkg.milkdrop.presetFileName.trim(), 128);

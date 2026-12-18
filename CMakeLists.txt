@@ -2137,6 +2137,22 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_module_edge_resize_test COMMAND Y2Kmeter_module_edge_resize_test)
 
+# MilkDrop「跟随主题颜色」开关、OKLCH 主题映射、顶栏/COLOR 面板布局与全链路持久化回归测试
+add_executable(Y2Kmeter_milkdrop_follow_theme_test tests/milkdrop_follow_theme_test.cpp)
+target_compile_features(Y2Kmeter_milkdrop_follow_theme_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_milkdrop_follow_theme_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_milkdrop_follow_theme_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_milkdrop_follow_theme_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_milkdrop_follow_theme_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_milkdrop_follow_theme_test COMMAND Y2Kmeter_milkdrop_follow_theme_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================

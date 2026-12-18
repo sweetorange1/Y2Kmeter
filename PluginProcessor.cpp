@@ -628,6 +628,7 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     root.setProperty ("milkdropTintG",  (double) savedMilkdropVisualState_.tint_g,  nullptr);
     root.setProperty ("milkdropTintB",  (double) savedMilkdropVisualState_.tint_b,  nullptr);
     root.setProperty ("milkdropBrightness", (double) savedMilkdropVisualState_.brightness, nullptr);
+    root.setProperty ("milkdropFollowTheme", savedMilkdropVisualState_.follow_theme, nullptr);
     root.setProperty ("milkdropInvert",  savedMilkdropVisualState_.invert,  nullptr);
     root.setProperty ("milkdropShadows", savedMilkdropVisualState_.shadows, nullptr);
     root.setProperty ("milkdropSolarize", savedMilkdropVisualState_.solarize, nullptr);
@@ -936,6 +937,8 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
         savedMilkdropVisualState_.tint_b = (float) (double) root.getProperty ("milkdropTintB", 1.0);
     if (root.hasProperty ("milkdropBrightness"))
         savedMilkdropVisualState_.brightness = (float) (double) root.getProperty ("milkdropBrightness", 1.0);
+    if (root.hasProperty ("milkdropFollowTheme"))
+        savedMilkdropVisualState_.follow_theme = (bool) root.getProperty ("milkdropFollowTheme", false);
     if (root.hasProperty ("milkdropInvert"))
         savedMilkdropVisualState_.invert = (bool) root.getProperty ("milkdropInvert", false);
     if (root.hasProperty ("milkdropShadows"))

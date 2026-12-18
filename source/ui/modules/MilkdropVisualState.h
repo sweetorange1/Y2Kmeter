@@ -69,10 +69,11 @@
 // ==========================================================
 struct MilkdropVisualState
 {
-    float tint_r     = 1.0f;
-    float tint_g     = 1.0f;
-    float tint_b     = 1.0f;
-    float brightness = 1.0f;
+    float tint_r       = 1.0f;
+    float tint_g       = 1.0f;
+    float tint_b       = 1.0f;
+    float brightness   = 1.0f;
+    bool  follow_theme = false;  // 跟随当前 Y2K 主题配色（深色主题染色舞台：主色 + 次强调色 + 高光重映射）
     bool  invert     = false;
     bool  shadows    = false;
     bool  solarize   = false;
@@ -125,6 +126,7 @@ struct MilkdropVisualState
             && std::fabs (tint_g - 1.0f)     <= 1e-4f
             && std::fabs (tint_b - 1.0f)     <= 1e-4f
             && std::fabs (brightness - 1.0f) <= 1e-4f
+            && ! follow_theme
             && ! invert
             && ! shadows
             && ! solarize

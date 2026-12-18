@@ -26,10 +26,11 @@
 namespace MilkdropParams
 {
     // ---- color ----
-    inline constexpr const char* kTintR      = "md_tint_r";
-    inline constexpr const char* kTintG      = "md_tint_g";
-    inline constexpr const char* kTintB      = "md_tint_b";
-    inline constexpr const char* kBrightness = "md_brightness";
+    inline constexpr const char* kTintR       = "md_tint_r";
+    inline constexpr const char* kTintG       = "md_tint_g";
+    inline constexpr const char* kTintB       = "md_tint_b";
+    inline constexpr const char* kBrightness  = "md_brightness";
+    inline constexpr const char* kFollowTheme = "md_follow_theme";
 
     // ---- effects（前缀 md_fx_ + MilkdropEffectDef::display_name）----
     inline constexpr const char* kFxPrefix = "md_fx_";
@@ -118,6 +119,7 @@ namespace MilkdropParams
         layout.add (makeFloatParam (kTintG,      "Tint G",      0.0f, 2.0f, 1.0f));
         layout.add (makeFloatParam (kTintB,      "Tint B",      0.0f, 2.0f, 1.0f));
         layout.add (makeFloatParam (kBrightness, "Brightness",  0.0f, 8.0f, 1.0f));
+        layout.add (std::make_unique<juce::AudioParameterBool> (kFollowTheme, "Follow Theme", false));
 
         // ---- effects（注册表驱动）----
         for (const auto& def : GetMilkdropEffectDefs())

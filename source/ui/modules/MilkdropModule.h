@@ -95,6 +95,23 @@ class Y2KmeterAudioProcessorEditor;  // 前向声明，用于 Milkdrop 脱离后
 class MilkdropTintPass
 {
 public:
+    // 主题和谐染色锚点（深色主题染色舞台：Accent 强调色为主体核心，Accent 2 与 Chart 仪表主色作选择性色相点缀，暗部融合背景色相，高光为 Accent 微染炽白）
+    struct ThemeGrade
+    {
+        float shadow[3]    = { 0.03f, 0.02f, 0.04f };
+        float primary[3]   = { 1.00f, 0.28f, 0.64f }; // Role::Accent（主题主色，主导主体）
+        float secondary[3] = { 1.00f, 0.56f, 0.80f }; // Role::Accent2（强调色 2，选择性点缀）
+        float tertiary[3]  = { 0.86f, 0.44f, 0.96f }; // Role::Chart（仪表主色，选择性点缀）
+        float highlight[3] = { 0.99f, 0.92f, 0.96f };
+        bool  achromatic   = false;
+    };
+
+    // UI 线程：按当前 PinkXP 主题色算出 5 锚点，并同步到供 GL 线程无锁读取的原子缓存
+    static ThemeGrade computeThemeGradeForCurrentTheme() noexcept;
+    static void       refreshActiveThemeGradeFromUi() noexcept;
+    // 任意线程（含 GL 渲染线程）：无锁读取当前激活的主题染色 5 锚点
+    static ThemeGrade getCachedThemeGrade() noexcept;
+
     explicit MilkdropTintPass (juce::OpenGLContext& context);
 
     // GL 线程调用：编译着色器并建立全屏三角形顶点缓冲。
@@ -121,6 +138,12 @@ private:
     GLint  texLoc_               = -1;
     GLint  tintLoc_              = -1;
     GLint  brightnessLoc_        = -1;
+    GLint  followThemeLoc_       = -1;
+    GLint  themeShadowLoc_       = -1;
+    GLint  themePrimaryLoc_      = -1;
+    GLint  themeSecondaryLoc_    = -1;
+    GLint  themeTertiaryLoc_     = -1;
+    GLint  themeHighlightLoc_    = -1;
     GLint  invertLoc_            = -1;
     GLint  shadowsLoc_           = -1;
     GLint  shadowsStrengthLoc_   = -1;
@@ -249,6 +272,32 @@ public:
     // === 一键重置全部视觉 / 波形覆盖（color + effects + wave + tweak）===
     bool hasAnyUserVisualOverrides() const;
     void resetAllUserEffects();
+
+    // === 跟随主题颜色开关（顶部控制栏 "theme" / "主题" 按钮 + COLOR 面板顶部同步开关）===
+    bool isFollowThemeEnabled() const;
+    void setFollowTheme(bool enabled, bool recordUndo = true);
+    void toggleFollowTheme();
+
+    juce::Rectangle<int> getThemeButtonBoundsForTest() const
+    {
+        return getOverlayButtonRect (getOverlayBounds (getContentBounds()), OverlayButton::kTheme);
+    }
+    juce::Rectangle<int> getColorButtonBoundsForTest() const
+    {
+        return getOverlayButtonRect (getOverlayBounds (getContentBounds()), OverlayButton::kColor);
+    }
+    juce::Rectangle<int> getResetAllButtonBoundsForTest() const
+    {
+        return getOverlayButtonRect (getOverlayBounds (getContentBounds()), OverlayButton::kResetAll);
+    }
+    juce::Rectangle<int> getColorPanelFollowThemeBoundsForTest() const
+    {
+        return getTintFollowThemeBounds (getColorPanelBounds (getOverlayBounds (getContentBounds())));
+    }
+    juce::Rectangle<int> getColorPanelResetBoundsForTest() const
+    {
+        return getTintResetBounds (getColorPanelBounds (getOverlayBounds (getContentBounds())));
+    }
 
     // === 焦点与叠加层交互 ===
     void setFocusVisual(bool shouldFocus);
@@ -613,7 +662,7 @@ private:
     bool focused_ { false };
 
     // 叠加层按钮类型
-    enum class OverlayButton { kNone, kPrev, kNext, kRandom, kPresetName, kAuto, kRenderScale, kColor, kEffects, kWave, kTweak, kResetAll, kKeyLock, kLike, kLibraryToggle };
+    enum class OverlayButton { kNone, kPrev, kNext, kRandom, kPresetName, kAuto, kTheme, kRenderScale, kColor, kEffects, kWave, kTweak, kResetAll, kKeyLock, kLike, kLibraryToggle };
     OverlayButton hoveredOverlayBtn_ { OverlayButton::kNone };
     OverlayButton pressedOverlayBtn_ { OverlayButton::kNone };
 
@@ -626,6 +675,7 @@ private:
         juce::Rectangle<int> waveBtn;
         juce::Rectangle<int> effectsBtn;
         juce::Rectangle<int> colorBtn;
+        juce::Rectangle<int> themeBtn;
         juce::Rectangle<int> autoBtn;
         juce::Rectangle<int> nextBtn;
         juce::Rectangle<int> randomBtn;
@@ -662,12 +712,13 @@ private:
     void toggleAutoModeType();      ///< 在 时间模式 / BPM 同步模式 之间切换（UI 按钮）
     bool isHostPlayheadAvailable() const;  ///< 是否插件宿主模式（有 playhead 才有 BPM 入口）
 
-    // ---- 整体染色控制（color 按钮 + RGB/Bright 控制器）----
+    // ---- 整体染色控制（color 按钮 + RGB/Bright 控制器 + 跟随主题开关）----
     void toggleColorPanel();                                            ///< 展开/收起染色控制器
     void paintColorPanel(juce::Graphics& g, juce::Rectangle<int> topBar);
     juce::Rectangle<int> getColorPanelBounds(juce::Rectangle<int> topBar) const;
     juce::Rectangle<int> getTintSliderBounds(juce::Rectangle<int> panel, int row) const;
     juce::Rectangle<int> getTintResetBounds(juce::Rectangle<int> panel) const;
+    juce::Rectangle<int> getTintFollowThemeBounds(juce::Rectangle<int> panel) const;
     void syncVisualFromEditor();                                        ///< 从 Editor 全局视觉状态读回本地缓存
     void applyVisualToEditor();                                         ///< 写回 Editor 全局视觉状态
     void updateTintFromSlider(int row, float proportion);               ///< 0=R,1=G,2=B,3=Bright
@@ -774,8 +825,10 @@ private:
     int  draggingTweakIntRow_ { -1 };          ///< 正在拖动的 tweak 整数滑块行（0~2；-1=无）
     int  waveModeStepperHover_ { -1 };         ///< mode stepper 悬停区（-1=无，0=左，1=右）
     int  waveModeStepperPressed_ { -1 };       ///< mode stepper 按下区（-1=无，0=左，1=右）
-    juce::Rectangle<int> cachedColorPanelRect_;  ///< 缓存染色面板区域，供 hit-test
-    juce::Rectangle<int> cachedTintResetRect_;   ///< 缓存染色 Reset 按钮区域，供 hit-test
+    juce::Rectangle<int> cachedColorPanelRect_;       ///< 缓存染色面板区域，供 hit-test
+    juce::Rectangle<int> cachedTintResetRect_;        ///< 缓存染色 Reset 按钮区域，供 hit-test
+    juce::Rectangle<int> cachedTintFollowThemeRect_;  ///< 缓存染色「跟随主题」按钮区域，供 hit-test
+    int themeSubToken_ { -1 };                        ///< PinkXP 主题变更订阅（跟随主题实时联动）
     juce::Rectangle<int> cachedEffectsPanelRect_; ///< 缓存效果面板区域，供 hit-test
     juce::Rectangle<int> cachedEffectsResetRect_; ///< 缓存效果 Reset 按钮区域，供 hit-test
     juce::Rectangle<int> cachedWavePanelRect_;    ///< 缓存波形面板区域，供 hit-test
