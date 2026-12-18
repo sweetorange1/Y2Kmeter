@@ -1192,6 +1192,15 @@ void StereoMapModule::mouseMove (const juce::MouseEvent& e)
 void StereoMapModule::mouseDrag (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDrag (e);
+    if (isPanelChromePointerActive())
+    {
+        if (hoverActive)
+        {
+            hoverActive = false;
+            repaintHover (canvasBounds());
+        }
+        return;
+    }
 
     // 按住拖动期间 JUCE 只派发 mouseDrag（mouseMove 被抑制），不同步的话
     //   十字线与读数会停在按下那一刻的位置不动。
@@ -1218,6 +1227,9 @@ void StereoMapModule::onToyInteractionEnabledChanged (bool enabled)
 void StereoMapModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
+
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
 
     // 只在"左键按在画布内部（避开边缘缩放热区与抽屉）"且模块互动未关闭时进入子弹时间
     if (isToyInteractionEnabled()

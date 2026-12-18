@@ -24,11 +24,19 @@
  #endif
  #include <windows.h>
  #include <shobjidl.h>
+ #include <shlobj.h>
  #include <propkey.h>
  #include <objbase.h>
 #endif
 
 #include "source/standalone/TaskbarBackdropIntegration.h"
+
+#if JUCE_WINDOWS
+namespace juce
+{
+    extern HWND juce_messageWindowHandle;
+}
+#endif
 
 namespace y2k::standalone
 {
@@ -233,6 +241,192 @@ bool clearWindowsTaskbarJumpList (bool allowOsShellMutation)
     return ok;
    #else
     return false;
+   #endif
+}
+
+bool createWindowsDirectShortcutLnk (const juce::File& lnkFile,
+                                     const juce::File& exeFile,
+                                     const juce::String& arguments,
+                                     const juce::String& description,
+                                     bool allowOsShellMutation)
+{
+    if (! allowOsShellMutation || ! exeFile.existsAsFile())
+        return false;
+
+   #if JUCE_WINDOWS
+    const auto parentDir = lnkFile.getParentDirectory();
+    if (! parentDir.isDirectory())
+        return false;
+
+    const HRESULT hrInit = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
+    const bool didInitCom = SUCCEEDED (hrInit);
+    if (FAILED (hrInit) && hrInit != RPC_E_CHANGED_MODE)
+        return false;
+
+    bool ok = false;
+    IShellLinkW* psl = nullptr;
+    if (SUCCEEDED (::CoCreateInstance (CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS (&psl))) && psl != nullptr)
+    {
+        const auto exePath = exeFile.getFullPathName();
+        const auto workDir = exeFile.getParentDirectory().getFullPathName();
+        psl->SetPath (exePath.toWideCharPointer());
+        psl->SetWorkingDirectory (workDir.toWideCharPointer());
+        if (arguments.isNotEmpty())
+            psl->SetArguments (arguments.toWideCharPointer());
+        psl->SetIconLocation (exePath.toWideCharPointer(), 0);
+        if (description.isNotEmpty())
+            psl->SetDescription (description.toWideCharPointer());
+
+        IPersistFile* ppf = nullptr;
+        if (SUCCEEDED (psl->QueryInterface (IID_PPV_ARGS (&ppf))) && ppf != nullptr)
+        {
+            if (SUCCEEDED (ppf->Save (lnkFile.getFullPathName().toWideCharPointer(), TRUE)))
+                ok = lnkFile.existsAsFile() && lnkFile.getSize() > 0;
+            ppf->Release();
+        }
+        psl->Release();
+    }
+
+    if (didInitCom)
+        ::CoUninitialize();
+    return ok;
+   #else
+    juce::ignoreUnused (lnkFile, arguments, description);
+    return false;
+   #endif
+}
+
+int replaceSteamUrlShortcutsInDirectory (const juce::File& directory,
+                                         const juce::File& exeFile,
+                                         unsigned int targetAppId,
+                                         bool allowOsShellMutation)
+{
+    if (! allowOsShellMutation || targetAppId == 0u || ! directory.isDirectory() || ! exeFile.existsAsFile())
+        return 0;
+
+   #if JUCE_WINDOWS
+    int replaced = 0;
+    const auto urlFiles = directory.findChildFiles (juce::File::findFiles, false, "*.url");
+    for (const auto& urlFile : urlFiles)
+    {
+        const auto fileSize = urlFile.getSize();
+        if (fileSize <= 0 || fileSize > 65536)
+            continue;
+
+        const auto content = urlFile.loadFileAsString();
+        if (! isSteamAppUrlShortcutContent (content, targetAppId))
+            continue;
+
+        const auto lnkFile = urlFile.withFileExtension (".lnk");
+        if (! createWindowsDirectShortcutLnk (lnkFile, exeFile, {}, "Y2Kmeter", allowOsShellMutation))
+            continue;
+
+        urlFile.setReadOnly (false);
+        if (urlFile.deleteFile())
+            ++replaced;
+    }
+
+    if (replaced > 0)
+    {
+        ::SHChangeNotify (SHCNE_UPDATEDIR,
+                          SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                          directory.getFullPathName().toWideCharPointer(),
+                          nullptr);
+    }
+
+    return replaced;
+   #else
+    juce::ignoreUnused (directory, exeFile, targetAppId, allowOsShellMutation);
+    return 0;
+   #endif
+}
+
+int replaceDefaultWindowsSteamShortcuts (const juce::File& exeFile,
+                                         unsigned int targetAppId,
+                                         bool allowOsShellMutation)
+{
+    if (! allowOsShellMutation || targetAppId == 0u || ! exeFile.existsAsFile())
+        return 0;
+
+   #if JUCE_WINDOWS
+    juce::Array<juce::File> candidateDirs;
+    auto addUniqueDir = [&candidateDirs] (const juce::File& dir)
+    {
+        if (! dir.isDirectory())
+            return;
+        const auto norm = dir.getFullPathName().toLowerCase();
+        for (const auto& existing : candidateDirs)
+            if (existing.getFullPathName().toLowerCase() == norm)
+                return;
+        candidateDirs.add (dir);
+    };
+
+    addUniqueDir (juce::File::getSpecialLocation (juce::File::userDesktopDirectory));
+    addUniqueDir (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                      .getChildFile ("Microsoft")
+                      .getChildFile ("Windows")
+                      .getChildFile ("Start Menu")
+                      .getChildFile ("Programs")
+                      .getChildFile ("Steam"));
+
+    int totalReplaced = 0;
+    for (const auto& dir : candidateDirs)
+        totalReplaced += replaceSteamUrlShortcutsInDirectory (dir, exeFile, targetAppId, allowOsShellMutation);
+    return totalReplaced;
+   #else
+    juce::ignoreUnused (exeFile, targetAppId, allowOsShellMutation);
+    return 0;
+   #endif
+}
+
+void* getWindowsJuceMessageWindowHandle() noexcept
+{
+   #if JUCE_WINDOWS
+    return reinterpret_cast<void*> (juce::juce_messageWindowHandle);
+   #else
+    return nullptr;
+   #endif
+}
+
+bool isWindowsJuceMessageWindowAlive() noexcept
+{
+   #if JUCE_WINDOWS
+    HWND hwnd = juce::juce_messageWindowHandle;
+    return hwnd != nullptr && ::IsWindow (hwnd) != FALSE;
+   #else
+    return true;
+   #endif
+}
+
+juce::String getWindowsForegroundProcessExeName() noexcept
+{
+   #if JUCE_WINDOWS
+    HWND fg = ::GetForegroundWindow();
+    if (fg == nullptr)
+        return {};
+
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId (fg, &pid);
+    if (pid == 0)
+        return {};
+
+    HANDLE proc = ::OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (proc == nullptr)
+        return {};
+
+    wchar_t pathBuf[MAX_PATH * 4] {};
+    DWORD len = static_cast<DWORD> (sizeof (pathBuf) / sizeof (pathBuf[0]));
+    const BOOL ok = ::QueryFullProcessImageNameW (proc, 0, pathBuf, &len);
+    ::CloseHandle (proc);
+    if (! ok || len == 0)
+        return {};
+
+    const juce::String fullPath (pathBuf, static_cast<size_t> (len));
+    const int slash = juce::jmax (fullPath.lastIndexOfChar ('\\'), fullPath.lastIndexOfChar ('/'));
+    return (slash >= 0 ? fullPath.substring (slash + 1) : fullPath).trim().toLowerCase();
+   #else
+    return {};
    #endif
 }
 

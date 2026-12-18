@@ -123,6 +123,39 @@ bool isUnlocked (const char* apiName)
     return b->isUnlocked (apiName);
 }
 
+bool userStatsReady()
+{
+    const auto* b = activeBackend();
+    if (b == nullptr)
+        return false;
+
+    if (b->userStatsReady != nullptr)
+        return b->userStatsReady();
+
+    return available();
+}
+
+int unlockBatch (const char* const* apiNames, int count)
+{
+    if (apiNames == nullptr || count <= 0)
+        return 0;
+
+    const auto* b = activeBackend();
+    if (b == nullptr)
+        return 0;
+
+    if (b->unlockBatch != nullptr)
+        return b->unlockBatch (apiNames, count);
+
+    int unlocked = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        if (apiNames[i] != nullptr && unlock (apiNames[i]))
+            ++unlocked;
+    }
+    return unlocked;
+}
+
 bool isDlcInstalled (unsigned int dlcAppId)
 {
     if (dlcAppId == 0u)

@@ -565,7 +565,9 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
 
 void UtilityModule::mouseDown (const juce::MouseEvent& e)
 {
-    if (! e.mods.isPopupMenu())
+    if (! e.mods.isPopupMenu()
+        && ! (e.mods.isAltDown() && ! isLayoutLockedInHost())
+        && ! isResizeEdgePoint (e.getPosition()))
     {
         const int hit = hitTestToolTab (e.getPosition());
         if (hit >= 0)
@@ -600,6 +602,19 @@ void UtilityModule::mouseUp (const juce::MouseEvent& e)
 
 void UtilityModule::mouseMove (const juce::MouseEvent& e)
 {
+    if (isPanelChromePointerActive()
+        || isResizeEdgePoint (e.getPosition())
+        || (e.mods.isAltDown() && ! isLayoutLockedInHost()))
+    {
+        if (hoveredTabIdx_ >= 0)
+        {
+            hoveredTabIdx_ = -1;
+            invalidateSurfaceCacheAndRepaint();
+        }
+        ModulePanel::mouseMove (e);
+        return;
+    }
+
     const int hit = hitTestToolTab (e.getPosition());
     if (hit != hoveredTabIdx_)
     {

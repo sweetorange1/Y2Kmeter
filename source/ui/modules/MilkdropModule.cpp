@@ -4351,6 +4351,14 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
+    // 边界缩放热区 / Alt+左键拖动：优先交给基类处理，避免展开的叠加子面板或滑块劫持边界缩放
+    if (isResizeEdgePoint (e.getPosition())
+        || (e.mods.isAltDown() && e.mods.isLeftButtonDown() && ! isLayoutLockedInHost()))
+    {
+        ModulePanel::mouseDown (e);
+        return;
+    }
+
     // ---- auto 行 slider 拖动检测（必须在基类之前，避免基类启动拖拽状态） ----
     if (isAutoRowExpanded_ && glView != nullptr && !isDraggingSlider_)
     {
@@ -4654,6 +4662,9 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     // 均由基类完成，我们只在上层附加 overlay 按钮处理。
     ModulePanel::mouseDown(e);
 
+    if (isPanelChromePointerActive())
+        return;
+
     setFocusVisual(true);
 
     // 布局锁定只锁"布局交互"（拖拽 / 缩放 / 关闭，已在基类 ModulePanel::mouseDown
@@ -4881,6 +4892,22 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
         updateTweakIntFromSlider(draggingTweakIntRow_, proportion);
         repaint(panel);
         glView->repaint();
+        return;
+    }
+
+    // 边界缩放热区 / Alt 拖动：优先交由基类维护双向缩放/抓手光标，不被聚焦叠加层吞掉
+    if (isPanelChromePointerActive()
+        || isResizeEdgePoint (e.getPosition())
+        || (e.mods.isAltDown() && ! isLayoutLockedInHost()))
+    {
+        if (hoveredOverlayBtn_ != OverlayButton::kNone)
+        {
+            hoveredOverlayBtn_ = OverlayButton::kNone;
+            repaint();
+            if (glView != nullptr)
+                glView->repaint();
+        }
+        ModulePanel::mouseMove (e);
         return;
     }
 
@@ -5262,6 +5289,12 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
     {
         if (getContentBounds().contains (e.getPosition()))
             return;
+        ModulePanel::mouseDrag (e);
+        return;
+    }
+
+    if (isPanelChromePointerActive())
+    {
         ModulePanel::mouseDrag (e);
         return;
     }

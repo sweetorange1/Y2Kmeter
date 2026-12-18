@@ -54,6 +54,9 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
 
+    bool  isInteractiveDragging() const noexcept { return draggingInteractive; }
+    float getAttractorStrength()  const noexcept { return attractorStrength; }
+
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
     void onToyInteractionEnabledChanged (bool enabled) override;

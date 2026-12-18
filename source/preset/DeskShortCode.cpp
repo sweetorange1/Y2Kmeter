@@ -50,7 +50,7 @@ namespace
         "spectrogram3d",     // 16
         "stereo_field",      // 17
         "stereo_map",        // 18
-        "virtuPet",          // 19
+        "virtuPet",          // 19 (retired from short codes; skipped on encode & dropped on decode for wire compat)
         "milkdrop",          // 20
         "tempo_key",         // 21
         "recorder",          // 22
@@ -82,6 +82,11 @@ namespace
             if (typeStr == kModuleTypeTable[i])
                 return true;
         return false;
+    }
+
+    bool isVirtuPetModuleType (const juce::String& typeStr) noexcept
+    {
+        return typeStr == "virtuPet" || typeStr.equalsIgnoreCase ("virtupet");
     }
 
     bool isSafeVisualStatePropKey (const juce::String& key)
@@ -650,9 +655,14 @@ namespace
                     return false;
                 }
 
+                // VirtuPet is an independent companion feature decoupled from desk short codes;
+                // bytes were already consumed cleanly above to preserve legacy wire stream alignment.
+                if (isVirtuPetModuleType (typeStr))
+                    continue;
+
                 juce::ValueTree m ("Module");
                 m.setProperty ("type", typeStr, nullptr);
-                m.setProperty ("id",   juce::String (i + 1), nullptr);
+                m.setProperty ("id",   juce::String (layout.getNumChildren() + 1), nullptr);
                 m.setProperty ("x",    juce::jlimit (0, 16384, mx), nullptr);
                 m.setProperty ("y",    juce::jlimit (0, 16384, my), nullptr);
                 m.setProperty ("w",    juce::jlimit (50, 16384, mw), nullptr);
@@ -705,8 +715,12 @@ namespace
                     return false;
                 }
 
+                // VirtuPet is decoupled from desk short codes: drop legacy floating pet records cleanly.
+                if (isVirtuPetModuleType (typeStr))
+                    continue;
+
                 juce::ValueTree m ("Module");
-                m.setProperty ("id",           "f" + juce::String (i + 1), nullptr);
+                m.setProperty ("id",           "f" + juce::String (fl.getNumChildren() + 1), nullptr);
                 m.setProperty ("floating",     true, nullptr);
                 m.setProperty ("manualDetach", true, nullptr);
                 m.setProperty ("type",         typeStr, nullptr);
@@ -850,7 +864,8 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
         for (int i = 0; i < pkg.layoutTree.getNumChildren() && (int) mods.size() < Limits::kMaxModules; ++i)
         {
             const auto child = pkg.layoutTree.getChild (i);
-            if (child.hasType ("Module"))
+            if (child.hasType ("Module")
+                && ! isVirtuPetModuleType (child.getProperty ("type").toString().trim()))
                 mods.push_back (child);
         }
     }
@@ -861,7 +876,8 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
         for (int i = 0; i < pkg.floatingTree.getNumChildren() && (int) floats.size() < 16; ++i)
         {
             const auto child = pkg.floatingTree.getChild (i);
-            if (child.hasType ("Module"))
+            if (child.hasType ("Module")
+                && ! isVirtuPetModuleType (child.getProperty ("type").toString().trim()))
                 floats.push_back (child);
         }
     }

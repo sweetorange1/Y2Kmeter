@@ -2732,9 +2732,12 @@ void HarmonicRollModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
     hoverPos = e.getPosition();
+    const bool blockedByChrome = isPanelChromePointerActive()
+                              || isResizeEdgePoint (hoverPos)
+                              || (e.mods.isAltDown() && ! isLayoutLockedInHost());
     const auto panes = computePaneRects (canvasBounds());
-    const bool inside = showRoll && panes.roll.contains (hoverPos);
-    const int nextHoveredKey = isToyInteractionEnabled() ? hitTestPianoKey (hoverPos) : -1;
+    const bool inside = ! blockedByChrome && showRoll && panes.roll.contains (hoverPos);
+    const int nextHoveredKey = (! blockedByChrome && isToyInteractionEnabled()) ? hitTestPianoKey (hoverPos) : -1;
     const bool keyChanged = (nextHoveredKey != hoveredKeyMidi);
     hoveredKeyMidi = nextHoveredKey;
 
@@ -2754,6 +2757,15 @@ void HarmonicRollModule::mouseMove (const juce::MouseEvent& e)
 void HarmonicRollModule::mouseDrag (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDrag (e);
+    if (isPanelChromePointerActive())
+    {
+        if (hoverActive)
+        {
+            hoverActive = false;
+            repaintHover (canvasBounds());
+        }
+        return;
+    }
     hoverPos = e.getPosition();
     const auto panes = computePaneRects (canvasBounds());
     hoverActive = showRoll && panes.roll.contains (hoverPos);
@@ -2809,6 +2821,8 @@ void HarmonicRollModule::mouseExit (const juce::MouseEvent& e)
 void HarmonicRollModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
     if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown() || getControlDrawerBounds().contains (e.getPosition()))
         return;
 

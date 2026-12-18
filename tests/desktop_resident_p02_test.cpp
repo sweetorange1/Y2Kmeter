@@ -25,7 +25,9 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/AutostartHelper.h"
+#include "source/standalone/CloseActionDialog.h"
 #include "source/standalone/PowerThrottleController.h"
+#include "source/standalone/StandaloneClosePolicy.h"
 #include "source/standalone/TaskbarBackdropIntegration.h"
 #include "source/standalone/Y2KTrayController.h"
 #include "source/network/TelemetryClient.h"
@@ -686,6 +688,84 @@ void testAutostartDualTrackAndDryRun()
            "T4.29 Unchecked installer / portable / Steam build keeps autostart OFF");
     check (! readInstallerAutostartDefaultFromMachineRegistry(),
            "T4.30 readInstallerAutostartDefaultFromMachineRegistry is strictly dry-run isolated");
+
+    // v3.7.1: 免 Steam 直启判定（--no-steam / SteamAppId / SteamGameId / steam_appid.txt）
+    check (hasNoSteamCommandLineFlag ("--no-steam")
+           && ! hasNoSteamCommandLineFlag ("--autostart")
+           && ! hasNoSteamCommandLineFlag ("--no-steam-extra"),
+           "T4.31 --no-steam CLI flag exact match");
+
+    check (! shouldConnectSteamOnStartup (false, "", "", false, kSteamMainAppId),
+           "T4.32 Direct exe / desktop .lnk launch without SteamAppId skips Steam init");
+    check (shouldConnectSteamOnStartup (false, "4972120", "", false, kSteamMainAppId)
+           && shouldConnectSteamOnStartup (false, "", "4972120", false, kSteamMainAppId),
+           "T4.33 Launch from Steam Client (SteamAppId/SteamGameId=4972120) connects Steam");
+    check (! shouldConnectSteamOnStartup (false, "730", "730", false, kSteamMainAppId),
+           "T4.34 Unrelated Steam AppID env var does NOT falsely connect or restart");
+    check (! shouldConnectSteamOnStartup (true, "4972120", "4972120", true, kSteamMainAppId),
+           "T4.35 Explicit --autostart/--no-steam ALWAYS skips Steam even if SteamAppId is set");
+    check (shouldConnectSteamOnStartup (false, "", "", true, kSteamMainAppId),
+           "T4.36 Dev build with steam_appid.txt preserves local Steam debugging");
+
+    // v3.7.1: Steam .url 快捷方式解析与全自动静默替换（隔离在 %TEMP%，绝不触碰真实桌面）
+    const juce::String sampleSteamUrl =
+        "[{000214A0-0000-0000-C000-000000000046}]\r\n"
+        "[InternetShortcut]\r\n"
+        "URL=steam://rungameid/4972120\r\n"
+        "IconIndex=0\r\n";
+    check (isSteamAppUrlShortcutContent (sampleSteamUrl, kSteamMainAppId)
+           && isSteamAppUrlShortcutContent ("URL=steam://run/4972120//--backdrop=normal/\n", kSteamMainAppId)
+           && ! isSteamAppUrlShortcutContent ("URL=steam://rungameid/49721201\n", kSteamMainAppId)
+           && ! isSteamAppUrlShortcutContent ("URL=steam://rungameid/730\n", kSteamMainAppId)
+           && ! isSteamAppUrlShortcutContent ("URL=https://store.steampowered.com/app/4972120/\n", kSteamMainAppId),
+           "T4.37 isSteamAppUrlShortcutContent matches exact AppID 4972120 Steam URIs only");
+
+   #if JUCE_WINDOWS
+    {
+        const auto tmpRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2k_steam_shortcut_test_"
+                                                + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        const auto tmpDesktop = tmpRoot.getChildFile ("Desktop");
+        const auto tmpAppDir  = tmpRoot.getChildFile (juce::String::fromUTF8 ("\xe2\x8b\x86\xef\xbd\xa1\xc2\xb0\xe2\x9c\xa9 Y2K Meter \xe2\x9c\xa9\xc2\xb0\xef\xbd\xa1\xe2\x8b\x86"));
+        const auto fakeExe    = tmpAppDir.getChildFile ("Y2Kmeter.exe");
+        tmpDesktop.createDirectory();
+        tmpAppDir.createDirectory();
+        fakeExe.replaceWithText ("stub-exe");
+
+        const auto y2kDesktopUrl = tmpDesktop.getChildFile (juce::String::fromUTF8 ("\xe2\x8b\x86\xef\xbd\xa1\xc2\xb0\xe2\x9c\xa9 Y2K \xe2\x9c\xa9\xc2\xb0\xef\xbd\xa1Meter.url"));
+        const auto y2kStartUrl   = tmpDesktop.getChildFile (juce::String::fromUTF8 ("\xe2\x8b\x86\xef\xbd\xa1\xc2\xb0\xe2\x9c\xa9 Y2K Meter \xe2\x9c\xa9\xc2\xb0\xef\xbd\xa1\xe2\x8b\x86.url"));
+        const auto otherGameUrl  = tmpDesktop.getChildFile ("CS2.url");
+        const auto webLinkUrl    = tmpDesktop.getChildFile ("StorePage.url");
+
+        y2kDesktopUrl.replaceWithText (sampleSteamUrl);
+        y2kStartUrl.replaceWithText ("URL=steam://rungameid/4972120/\r\n");
+        otherGameUrl.replaceWithText ("[InternetShortcut]\r\nURL=steam://rungameid/730\r\n");
+        webLinkUrl.replaceWithText ("[InternetShortcut]\r\nURL=https://store.steampowered.com/app/4972120/\r\n");
+
+        const int dryCount = replaceSteamUrlShortcutsInDirectory (tmpDesktop, fakeExe, kSteamMainAppId, false);
+        check (dryCount == 0 && y2kDesktopUrl.existsAsFile() && ! y2kDesktopUrl.withFileExtension (".lnk").existsAsFile(),
+               "T4.38 replaceSteamUrlShortcutsInDirectory respects allowOsShellMutation=false");
+
+        const int replaced = replaceSteamUrlShortcutsInDirectory (tmpDesktop, fakeExe, kSteamMainAppId, true);
+        const auto y2kDesktopLnk = y2kDesktopUrl.withFileExtension (".lnk");
+        const auto y2kStartLnk   = y2kStartUrl.withFileExtension (".lnk");
+        check (replaced == 2
+               && ! y2kDesktopUrl.existsAsFile()
+               && y2kDesktopLnk.existsAsFile() && y2kDesktopLnk.getSize() > 0
+               && ! y2kStartUrl.existsAsFile()
+               && y2kStartLnk.existsAsFile() && y2kStartLnk.getSize() > 0
+               && otherGameUrl.existsAsFile()
+               && webLinkUrl.existsAsFile(),
+               "T4.39 Silent migration replaces Unicode Steam .url shortcuts with .lnk and preserves unrelated .url files",
+               "replaced=" + juce::String (replaced));
+
+        const int secondPass = replaceSteamUrlShortcutsInDirectory (tmpDesktop, fakeExe, kSteamMainAppId, true);
+        check (secondPass == 0 && y2kDesktopLnk.existsAsFile() && y2kStartLnk.existsAsFile(),
+               "T4.40 Second migration pass is a clean idempotent no-op");
+
+        tmpRoot.deleteRecursively();
+    }
+   #endif
 }
 
 void testP01TelemetryChannelAlignment()
@@ -987,7 +1067,97 @@ void testRealHwndSystemBackdropMenuAndUipi()
         check (r1 == 0x1337 && gSentinelHitCount == 1 && (restoredStyle & WS_SYSMENU) == 0,
                "T9.4 uninstall cleanly restores original WndProc chain and WS_SYSMENU bit");
 
-        ::DestroyWindow (testHwnd);
+        // T9.5: JuceMessageWindowCloseGuard 拦截外部 WM_CLOSE，防止 Steam 退出群发 WM_CLOSE 销毁消息泵导致僵尸进程
+        {
+            JuceMessageWindowCloseGuard closeGuard;
+            const bool closeAttached = closeGuard.attachToRawHwnd (testHwnd);
+            ::SendMessageW (testHwnd, WM_CLOSE, 0, 0);
+            const bool aliveAfterClose = (::IsWindow (testHwnd) != FALSE);
+            closeGuard.uninstall();
+            check (closeAttached && aliveAfterClose && ! closeGuard.isAttached(),
+                   "T9.5 JuceMessageWindowCloseGuard blocks external WM_CLOSE from destroying hidden message window");
+
+            // 卸载后 WM_CLOSE 恢复默认 DefWindowProc 正常销毁窗口
+            ::SendMessageW (testHwnd, WM_CLOSE, 0, 0);
+            const bool destroyedAfterUninstall = (::IsWindow (testHwnd) == FALSE);
+            check (destroyedAfterUninstall,
+                   "T9.6 After uninstall(), WM_CLOSE restores default destruction cleanly");
+        }
+
+        // T9.7–T9.9: SteamExitWindowCloseGuard 纯判定矩阵 + 实机 HWND 拦截/放行验证
+        {
+            check (shouldBlockExternalSteamWmClose (false, true, false, "steamwebhelper.exe", false)
+                   && shouldBlockExternalSteamWmClose (false, true, false, "steam.exe", false)
+                   && shouldBlockExternalSteamWmClose (false, true, true, "chrome.exe", false)
+                   && shouldBlockExternalSteamWmClose (false, true, false, "", true)
+                   && ! shouldBlockExternalSteamWmClose (true,  true, true, "steamwebhelper.exe", true)
+                   && ! shouldBlockExternalSteamWmClose (false, false, true, "steamwebhelper.exe", true)
+                   && ! shouldBlockExternalSteamWmClose (false, true, true, "explorer.exe", true)
+                   && ! shouldBlockExternalSteamWmClose (false, true, true, "taskmgr.exe", true)
+                   && ! shouldBlockExternalSteamWmClose (false, true, true, "Y2Kmeter.exe", true),
+                   "T9.7 shouldBlockExternalSteamWmClose accurately separates Steam exit WM_CLOSE from user closes");
+
+            HWND steamGuardHwnd = ::CreateWindowExW (
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wc.lpszClassName, L"Y2KSteamExitGuardTest",
+                WS_POPUP, -20000, -20000, 200, 120,
+                nullptr, nullptr, wc.hInstance, nullptr);
+            if (steamGuardHwnd != nullptr)
+            {
+                SteamExitWindowCloseGuard steamGuard;
+                juce::String fakeFg = "steamwebhelper.exe";
+                steamGuard.setForegroundExeProviderForTest ([&] { return fakeFg; });
+                steamGuard.setSteamState (true, false, true);
+                const bool attachedGuard = steamGuard.attachToRawHwnd (steamGuardHwnd);
+
+                // Steam 退出群发裸 WM_CLOSE → 必须拦截，窗口存活
+                ::SendMessageW (steamGuardHwnd, WM_CLOSE, 0, 0);
+                const bool survivedSteamClose = (::IsWindow (steamGuardHwnd) != FALSE);
+                check (attachedGuard && survivedSteamClose,
+                       "T9.8 SteamExitWindowCloseGuard blocks bare WM_CLOSE when Steam exits (window stays open)");
+
+                // 模拟任务栏预览 ×（前台为 explorer.exe）→ 必须放行正常关闭
+                fakeFg = "explorer.exe";
+                ::SendMessageW (steamGuardHwnd, WM_CLOSE, 0, 0);
+                const bool closedByExplorer = (::IsWindow (steamGuardHwnd) == FALSE);
+                check (closedByExplorer,
+                       "T9.9 SteamExitWindowCloseGuard allows WM_CLOSE from Explorer taskbar preview");
+
+                if (::IsWindow (steamGuardHwnd))
+                    ::DestroyWindow (steamGuardHwnd);
+                steamGuard.uninstallAll();
+            }
+            else
+            {
+                check (false, "T9.8 Created live Win32 HWND for SteamExitWindowCloseGuard test");
+            }
+
+            // Alt+F4 / SC_CLOSE 即使前台是 steamwebhelper.exe 也必须放行
+            HWND scCloseHwnd = ::CreateWindowExW (
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wc.lpszClassName, L"Y2KSteamScCloseTest",
+                WS_POPUP, -20000, -20000, 200, 120,
+                nullptr, nullptr, wc.hInstance, nullptr);
+            if (scCloseHwnd != nullptr)
+            {
+                SteamExitWindowCloseGuard steamGuard;
+                steamGuard.setForegroundExeProviderForTest ([] { return juce::String ("steamwebhelper.exe"); });
+                steamGuard.setSteamState (true, true, true);
+                steamGuard.attachToRawHwnd (scCloseHwnd);
+
+                ::SendMessageW (scCloseHwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+                const bool closedByAltF4 = (::IsWindow (scCloseHwnd) == FALSE);
+                check (closedByAltF4,
+                       "T9.10 SteamExitWindowCloseGuard never blocks user Alt+F4 / WM_SYSCOMMAND SC_CLOSE");
+
+                if (::IsWindow (scCloseHwnd))
+                    ::DestroyWindow (scCloseHwnd);
+                steamGuard.uninstallAll();
+            }
+        }
+
+        if (::IsWindow (testHwnd))
+            ::DestroyWindow (testHwnd);
     }
     else
     {
@@ -1290,6 +1460,149 @@ void dumpP02Screenshots (const juce::File& outDir)
     dumpHandoffShot ("en",    "05_p02_steam_resident_workshop_dialog_en.png");
 }
 
+void testVirtuPetClosePolicyAndDialogLayout()
+{
+    using namespace y2k::standalone;
+
+    // 1) CloseWithPetPref string serialization round-trip
+    check (std::string_view (closeWithPetPrefToString (CloseWithPetPref::ask)) == "ask"
+           && std::string_view (closeWithPetPrefToString (CloseWithPetPref::keepPet)) == "keep_pet"
+           && std::string_view (closeWithPetPrefToString (CloseWithPetPref::stashBothToTray)) == "stash_both"
+           && std::string_view (closeWithPetPrefToString (CloseWithPetPref::quitAll)) == "quit_all"
+           && closeWithPetPrefFromString ("ask") == CloseWithPetPref::ask
+           && closeWithPetPrefFromString ("keep_pet") == CloseWithPetPref::keepPet
+           && closeWithPetPrefFromString ("stash_both") == CloseWithPetPref::stashBothToTray
+           && closeWithPetPrefFromString ("quit_all") == CloseWithPetPref::quitAll
+           && closeWithPetPrefFromString ("unknown_garbage") == CloseWithPetPref::ask,
+           "T10.1 CloseWithPetPref string round-trip & unknown fallback");
+
+    // 2) Policy decision matrix when VirtuPet is desktop-visible (Win & macOS, with/without Winamp)
+    bool matrixOk = true;
+    for (bool isMac : { false, true })
+    {
+        for (bool winamp : { false, true })
+        {
+            for (bool muted : { false, true })
+            {
+                for (bool closeToTray : { false, true })
+                {
+                    if (decideMainWindowCloseAction ({ isMac, winamp, muted, closeToTray, true, CloseWithPetPref::ask })
+                        != MainWindowCloseDecision::askUserWithVirtuPet)
+                        matrixOk = false;
+                    if (decideMainWindowCloseAction ({ isMac, winamp, muted, closeToTray, true, CloseWithPetPref::keepPet })
+                        != MainWindowCloseDecision::hideToTrayKeepWinamp)
+                        matrixOk = false;
+                    if (decideMainWindowCloseAction ({ isMac, winamp, muted, closeToTray, true, CloseWithPetPref::stashBothToTray })
+                        != MainWindowCloseDecision::hideMainAndPetToTray)
+                        matrixOk = false;
+                    if (decideMainWindowCloseAction ({ isMac, winamp, muted, closeToTray, true, CloseWithPetPref::quitAll })
+                        != MainWindowCloseDecision::quitApplication)
+                        matrixOk = false;
+                }
+            }
+        }
+    }
+    // When VirtuPet is stashed in tray (virtuPetActive=false), standard close policy applies untouched
+    if (decideMainWindowCloseAction ({ false, false, false, true, false, CloseWithPetPref::quitAll })
+        != MainWindowCloseDecision::askUser)
+        matrixOk = false;
+    if (decideMainWindowCloseAction ({ false, false, true, true, false, CloseWithPetPref::quitAll })
+        != MainWindowCloseDecision::hideToTray)
+        matrixOk = false;
+    if (decideMainWindowCloseAction ({ false, false, true, false, false, CloseWithPetPref::keepPet })
+        != MainWindowCloseDecision::quitApplication)
+        matrixOk = false;
+    if (decideMainWindowCloseAction ({ false, true, true, false, false, CloseWithPetPref::quitAll })
+        != MainWindowCloseDecision::hideToTrayKeepWinamp)
+        matrixOk = false;
+    check (matrixOk, "T10.2 Main-window close policy matrix with VirtuPet visible vs stashed-in-tray");
+
+    // 3) CloseActionDialog(Mode::withVirtuPet) layout zero-overlap / zero-clipping in EN & zh-CN
+    bool dialogLayoutOk = true;
+    juce::String layoutDetail;
+    for (const char* lang : { "en", "zh-CN" })
+    {
+        loadFreshLanguageAndTypeface (lang);
+        for (bool withWinamp : { false, true })
+        {
+            y2k::CloseActionDialog dlg ({ 0, 0, 1280, 720 },
+                                        [] (y2k::CloseActionDialog::Choice, bool) {},
+                                        y2k::CloseActionDialog::Mode::withVirtuPet,
+                                        withWinamp,
+                                        /*showOnDesktop=*/false);
+            const auto m = dlg.getLayoutMetricsForTest();
+            const bool ordered = ! m.quitBtnBounds.isEmpty()
+                              && ! m.stashBothBtnBounds.isEmpty()
+                              && ! m.trayBtnBounds.isEmpty()
+                              && m.quitBtnBounds.getRight() < m.stashBothBtnBounds.getX()
+                              && m.stashBothBtnBounds.getRight() < m.trayBtnBounds.getX();
+            const bool saneSize = m.dialogSize.x >= 440 && m.dialogSize.x <= 860
+                               && m.dialogSize.y >= 240 && m.dialogSize.y <= 460;
+            if (! m.buttonsWithinDialog || ! m.buttonsNonOverlapping || ! ordered || ! saneSize)
+            {
+                dialogLayoutOk = false;
+                layoutDetail = juce::String (lang) + " w=" + juce::String (m.dialogSize.x)
+                             + " h=" + juce::String (m.dialogSize.y);
+            }
+        }
+    }
+    check (dialogLayoutOk, "T10.3 CloseActionDialog(Mode::withVirtuPet) EN & zh-CN 3-button zero-clipping layout", layoutDetail);
+
+    // 4) All 19 new VirtuPet tray & close prompt keys translated across all 7 non-English languages
+    static const char* const kNewKeys[] = {
+        "Hide Pet to Tray",
+        "Show VirtuPet",
+        "Hide pet to tray",
+        "Stash your pet in the system tray without deleting it (progress is saved; restore anytime from the tray icon).",
+        "Close Y2Kmeter & VirtuPet?",
+        "Keep Pet on Desktop",
+        "Hide Both to Tray",
+        "Quit All (With Pet)",
+        "VirtuPet is active on your desktop. Choose what happens when closing the main window:",
+        "1. Keep Pet on Desktop (Default): hides main window to tray; your pet keeps roaming.",
+        "2. Hide Both to Tray: stashes both main window and pet into tray (progress saved).",
+        "3. Quit All (With Pet): saves progress and exits Y2Kmeter, Winamp, and VirtuPet.",
+        "3. Quit All (With Pet): saves pet progress and exits Y2Kmeter completely.",
+        "Your pet is never deleted when closing. Change this anytime in the tray menu.",
+        "VirtuPet hidden to system tray",
+        "Your pet is resting in the system tray (progress saved). Right-click the tray icon and choose 'Show VirtuPet' to bring it back.",
+        "Y2Kmeter - VirtuPet active (Click to show main window)",
+        "Y2Kmeter - Main & VirtuPet in tray (Click to show)",
+        "When VirtuPet Is On Desktop",
+    };
+    static const char* const kLangs[] = { "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
+    int missCount = 0;
+    juce::String firstMiss;
+    for (const char* code : kLangs)
+    {
+        y2k::i18n::setLanguage (code);
+        for (const char* k : kNewKeys)
+        {
+            const juce::String src (k);
+            if (y2k::tr (src) == src)
+            {
+                ++missCount;
+                if (firstMiss.isEmpty())
+                    firstMiss = juce::String (code) + ":" + src;
+            }
+        }
+    }
+    y2k::i18n::setLanguage ("en");
+    check (missCount == 0, "T10.4 All 19 VirtuPet tray & close-prompt i18n keys translated in all 7 languages", firstMiss);
+
+    // 5) Tray restore policy: when all windows are hidden (or pet was hidden together with main),
+    //    activating the tray icon restores VirtuPet alongside the main window
+    const bool trayRestorePetOk =
+        shouldRestoreVirtuPetWithMainFromTray (true, true, false, false, false)
+        && shouldRestoreVirtuPetWithMainFromTray (true, true, false, false, true)
+        && shouldRestoreVirtuPetWithMainFromTray (true, true, true,  true,  true)
+        && ! shouldRestoreVirtuPetWithMainFromTray (false, true, false, false, true)
+        && ! shouldRestoreVirtuPetWithMainFromTray (true, false, false, false, true)
+        && ! shouldRestoreVirtuPetWithMainFromTray (true, true, true,  false, false)
+        && ! shouldRestoreVirtuPetWithMainFromTray (true, true, false, true,  false);
+    check (trayRestorePetOk, "T10.5 Tray activation restores stashed VirtuPet when all windows closed or hidden together");
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -1316,6 +1629,7 @@ int main (int argc, char** argv)
     testI18nCoverage();
     testInstallerUninstallCleanup();
     testRealHwndSystemBackdropMenuAndUipi();
+    testVirtuPetClosePolicyAndDialogLayout();
 
     if (screenshotDir.isNotEmpty())
         dumpP02Screenshots (juce::File (screenshotDir));

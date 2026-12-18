@@ -3972,6 +3972,7 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
             floatingWindows_.erase (it);
 
             const bool wasMilkdrop = (panel->getModuleType() == ModuleType::milkdrop);
+            const bool wasVirtuPet = (panel->getModuleType() == ModuleType::virtuPet);
             wnd->detachGlContext (false, true);
             // ★ 先递减计数并标记回嵌入态，再拆浮动窗口内容：保证 Milkdrop DetachOpenGL 的
             //   should_resume 为真，Editor renderer 能正确恢复。
@@ -3984,6 +3985,12 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
             wnd->detachHostedModule();
             wnd.reset();
             delete panel;
+
+            if (wasVirtuPet && ! hasActiveVirtuPet())
+            {
+                virtuPetHiddenInTray_       = false;
+                virtuPetHiddenByFullscreen_ = false;
+            }
 
             // 兜底：若被关闭的浮动 Milkdrop 此前已因最小化/隐藏提前 detach，确保不再残留挂起态。
             if (wasMilkdrop && floating_milkdrop_count_ == 0
@@ -4406,10 +4413,10 @@ void Y2KmeterAudioProcessorEditor::syncFloatingWindowStatesToWorkspace()
     }
 }
 
-void Y2KmeterAudioProcessorEditor::reloadFloatingModuleRecordsFromProcessor()
+void Y2KmeterAudioProcessorEditor::reloadFloatingModuleRecordsFromProcessor (bool preserveVirtuPet)
 {
     if (workspace == nullptr) return;
-    workspace->loadFloatingModulesFromXml (processor.getSavedFloatingModulesXml());
+    workspace->loadFloatingModulesFromXml (processor.getSavedFloatingModulesXml(), preserveVirtuPet);
 }
 
 // 由 workspace 的脱离态记录重建浮动窗口。
@@ -4514,7 +4521,7 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     wnd->setLayoutLocked (layoutLocked || isPureMeterLocked());
                     if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
                         hosted->setMeterOnlyMode (isPureMeterLocked());
-                    if (raw->requiresAlwaysFloating())
+                    if (raw->requiresAlwaysFloating() && wnd->isVisible())
                     {
                         wnd->setAlwaysOnTop (false);
                         wnd->setAlwaysOnTop (true);
@@ -4622,8 +4629,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.0 debug"
-                                                                               : "v3.7.0"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.1 debug"
+                                                                               : "v3.7.1"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -4670,7 +4677,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.0";
+        const juce::String versionBase = "v3.7.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -5046,6 +5053,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     });
 
     workspace->setPluginHostMode (isPluginHost);
+    workspace->setPopOutEnabled (! isPluginHost);
 
 #if JUCE_WINDOWS
     // 插件宿主模式屏蔽 stick 按钮：SHAppBarMessage 会把「宿主顶层窗口」注册成
@@ -5174,7 +5182,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             return out;
         for (const auto& wnd : floatingWindows_)
         {
-            if (wnd != nullptr)
+            if (wnd != nullptr && wnd->isVisible())
             {
                 if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->requiresAlwaysFloating())
                 {
@@ -5612,6 +5620,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                     ed->persistCurrentLayoutToProcessor();
                 }
             };
+            stageCb.onHideToTrayRequested = [safeEditor]()
+            {
+                if (auto* ed = safeEditor.getComponent())
+                    ed->hideVirtuPetToTray();
+            };
             petPanel->setDesktopStageCallbacks (std::move (stageCb));
         }
 
@@ -5718,7 +5731,19 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         //   ② setAlwaysOnTop + setVisible 完成后立即恢复 glHost_ 可见并同步 attachGlContextIfEligible()，
         //      确保任何后续 WM_PAINT 均命中 glHost_::cachedImage，且等首帧 GL SwapBuffers +
         //      子 GL HWND 显示后再瞬间揭幕。
-        if (! headlessTestNoDesktop)
+        bool startHiddenInTray = false;
+        if (auto* petPanel = dynamic_cast<VirtuPetModule*> (panel))
+        {
+            startHiddenInTray = (! isPluginHost && petPanel->isHiddenInTray());
+            virtuPetHiddenInTray_ = startHiddenInTray;
+            if (startHiddenInTray)
+            {
+                petPanel->setSimulationPaused (true);
+                window->setVisible (false);
+            }
+        }
+
+        if (! headlessTestNoDesktop && ! startHiddenInTray)
         {
             if (willUseFloatingGl)
             {
@@ -7614,6 +7639,15 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
     //   · 上排：左侧 Track Card 歌曲信息铭牌（48%）+ 右侧 实时频谱（52%）
     //   · 下排：左 示波器（38%）+ 中 响度表（34%）+ 右 节拍调性 TempoKey（28%）
     //   零重叠、对齐 8px 网格，开箱即用即可直接录屏或切透明浮在 DAW 上方！
+    //   VirtuPet 与布局解耦：若宿主内有嵌入态桌宠，先备份再原地还原，绝不误删。
+    juce::Array<juce::ValueTree> savedVirtuPets;
+    for (int i = 0; i < workspace->getNumModules(); ++i)
+    {
+        if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+            if (auto* vp = dynamic_cast<VirtuPetModule*> (m))
+                savedVirtuPets.add (vp->saveModuleSpecificState());
+    }
+
     workspace->clearAllModules();
 
     // Fix clipping bug when entering DAW Screen-Rec from a short window (e.g. 1200x280 Stream Overlay):
@@ -7675,6 +7709,28 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
         const int tx = xL + w1 + w2;
         tk->setBounds (tx, botY, juce::jmin (w3, juce::jmax (1, xR - tx)), botH);
         workspace->addModule (std::move (tk), /*autoPosition=*/false);
+    }
+
+    for (const auto& state : savedVirtuPets)
+    {
+        std::unique_ptr<VirtuPetModule> virtuPet;
+        if (state.isValid())
+        {
+            const VirtuPetModule::ScopedDeferInitialRoleLoad deferPetLoad;
+            virtuPet = std::make_unique<VirtuPetModule>();
+            virtuPet->restoreModuleSpecificState (state);
+        }
+        else
+        {
+            virtuPet = std::make_unique<VirtuPetModule>();
+        }
+        constexpr int padding = 8;
+        const int petW = virtuPet->getDefaultWidth();
+        const int petH = virtuPet->getDefaultHeight();
+        virtuPet->setBounds (canvas.getRight()  - petW - padding,
+                             canvas.getBottom() - petH - padding,
+                             petW, petH);
+        workspace->addModule (std::move (virtuPet), false);
     }
 
     activeLayoutPresetId_ = -1;
@@ -7791,6 +7847,8 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
             ModulePanel* pet = findVirtuPetModuleForTest();
             if (pet == nullptr)
                 pet = workspace->addModuleByType (ModuleType::virtuPet);
+            else if (virtuPetHiddenInTray_)
+                showVirtuPetFromTray();
             if (pet != nullptr && ! pet->isFloating())
                 positionVirtuPetInOpenPlayground (*pet);
             showOnboardingStep (1);
@@ -8756,10 +8814,8 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         placeNormalizedTiles (canvas, spec.tiles, spec.count);
     }
 
-    // 重新添加 VirtuPet 模块到 canvas 右下角（切换普通预设时保留宠物不被清除；9:16 竖屏录屏框严格排除桌宠）
-    const bool isAnyVertical9x16Preset = activeVerticalPresetSlug_.isNotEmpty()
-        || (resolvePresetSpec (presetId).targetW == 540 && resolvePresetSpec (presetId).targetH == 960);
-    if (! isAnyVertical9x16Preset)
+    // 重新添加已存在的嵌入态 VirtuPet 模块到 canvas 右下角（VirtuPet 与所有布局预设完全解耦：
+    // 预设本身永不主动添加桌宠，切换任何预设包括 9:16 竖屏预设也绝不删除用户已有的桌宠）
     for (const auto& state : virtuPetStates)
     {
         std::unique_ptr<VirtuPetModule> virtuPet;
@@ -9439,11 +9495,12 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
             {
                 // 反序列化回 Processor —— 内部会更新三槽布局
                 processor.setStateInformation (block.getData(), (int) block.getSize());
-                // 先装载独立的脱离态记录，再装载主布局：
-                //   这样老存档里仍以嵌入态保存在 PBEQ_Layout 中的 VirtuPet 迁移进 floatingModuleStates_ 时，
-                //   不会被 reloadFloatingModuleRecordsFromProcessor() 清空抹掉！
+                // 导入外部 .settings 时与 VirtuPet 完全解耦：保留现存桌宠浮窗与状态，不从文件新增/覆盖桌宠。
                 if (! isPluginHost)
-                    reloadFloatingModuleRecordsFromProcessor();
+                {
+                    closeAllFloatingWindowsForLayoutSwap (/*preserveVirtuPet=*/true);
+                    reloadFloatingModuleRecordsFromProcessor (/*preserveVirtuPet=*/true);
+                }
 
                 // 立刻把新布局灌到 workspace（不用等宿主再开关一次 Editor）
                 //   v2.8.5：装载"当前活动槽"（stick 态装载对应一侧，否则非 stick 槽）
@@ -9456,7 +9513,9 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
                         layoutXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
 
                     if (layoutXml.isNotEmpty())
-                        workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/! isPluginHost);
+                        workspace->loadLayoutFromXml (layoutXml,
+                                                      /*importLegacyFloating=*/! isPluginHost,
+                                                      /*preserveVirtuPet=*/true);
                 }
 
                 finalizeAfterSettingsReload();
@@ -9475,9 +9534,11 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
         if (block.getSize() > 0)
         {
             processor.setStateInformation (block.getData(), (int) block.getSize());
-            // 先装载脱离态记录，再装载主布局，确保旧版嵌入态 VirtuPet 迁移不被清空
             if (! isPluginHost)
-                reloadFloatingModuleRecordsFromProcessor();
+            {
+                closeAllFloatingWindowsForLayoutSwap (/*preserveVirtuPet=*/true);
+                reloadFloatingModuleRecordsFromProcessor (/*preserveVirtuPet=*/true);
+            }
 
             if (workspace != nullptr)
             {
@@ -9488,7 +9549,9 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
                     layoutXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
 
                 if (layoutXml.isNotEmpty())
-                    workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/! isPluginHost);
+                    workspace->loadLayoutFromXml (layoutXml,
+                                                  /*importLegacyFloating=*/! isPluginHost,
+                                                  /*preserveVirtuPet=*/true);
             }
 
             finalizeAfterSettingsReload();
@@ -9505,8 +9568,8 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
             static_cast<Y2KmeterAudioProcessor::LayoutSlot> (activeLayoutSlot()), layoutXml);
         if (workspace != nullptr)
         {
-            // 旧版布局文件里可能仍带 floating 节点 → Standalone 迁移成独立浮动记录，VST3 忽略
-            workspace->loadLayoutFromXml (layoutXml, ! isPluginHost);
+            // 导入裸布局文件时绝不增删现存 VirtuPet（preserveVirtuPet=true）
+            workspace->loadLayoutFromXml (layoutXml, ! isPluginHost, /*preserveVirtuPet=*/true);
         }
         finalizeAfterSettingsReload();
         return;
@@ -9704,7 +9767,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.0";
+        const juce::String versionBase = "v3.7.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -10296,7 +10359,8 @@ juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState (bool inclu
     {
         syncFloatingWindowStatesToWorkspace();
         s.setProperty ("hasFloatingSnapshot", true, nullptr);
-        s.appendChild (workspace->saveFloatingModulesTree().createCopy(), nullptr);
+        // VirtuPet 与布局/撤回快照彻底解耦：绝不纳入 HostWindowState 浮窗快照。
+        s.appendChild (workspace->saveFloatingModulesTree (/*includeVirtuPet=*/false).createCopy(), nullptr);
 
         s.setProperty ("hasWorkshopWindowModes", true, nullptr);
         s.setProperty ("chromeHidden", ! isChromeVisible(), nullptr);
@@ -10529,23 +10593,30 @@ void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::
         && workspace != nullptr && ! isPluginHost)
     {
         syncFloatingWindowStatesToWorkspace();
-        const auto currentFloating = workspace->saveFloatingModulesTree();
+        const auto currentFloating = workspace->saveFloatingModulesTree (/*includeVirtuPet=*/false);
         const auto targetFloating  = state.getChildWithName ("PBEQ_FloatingModules");
         const int  targetCount     = targetFloating.isValid() ? targetFloating.getNumChildren() : 0;
-        const bool sameFloating    = ((int) floatingWindows_.size() == targetCount)
+        int nonPetFloatingWndCount = 0;
+        for (const auto& wnd : floatingWindows_)
+            if (wnd != nullptr && wnd->getHostedModule() != nullptr
+                && wnd->getHostedModule()->getModuleType() != ModuleType::virtuPet)
+                ++nonPetFloatingWndCount;
+        const bool sameFloating    = (nonPetFloatingWndCount == targetCount)
                                   && (targetCount == 0
                                           ? (currentFloating.getNumChildren() == 0)
                                           : currentFloating.isEquivalentTo (targetFloating));
         if (! sameFloating)
         {
-            closeAllFloatingWindowsForLayoutSwap();
+            closeAllFloatingWindowsForLayoutSwap (/*preserveVirtuPet=*/true);
             if (targetFloating.isValid() && targetCount > 0)
             {
-                workspace->loadFloatingModulesFromTree (targetFloating.createCopy());
+                workspace->loadFloatingModulesFromTree (targetFloating.createCopy(), /*preserveVirtuPet=*/true);
                 restoreFloatingWindowsFromWorkspace();
                 for (auto& wnd : floatingWindows_)
                 {
                     if (wnd == nullptr)
+                        continue;
+                    if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
                         continue;
                     if (wnd->isMinimised())
                         wnd->setMinimised (false);
@@ -11245,9 +11316,27 @@ void Y2KmeterAudioProcessorEditor::handleMinimiseClicked()
 void Y2KmeterAudioProcessorEditor::notifyFloatingWindowsChanged()
 {
     if (! editorBeingDestructed && onFloatingWindowsChanged)
-        onFloatingWindowsChanged ((int) floatingWindows_.size());
+        onFloatingWindowsChanged (getVisibleFloatingWindowCount());
     if (! editorBeingDestructed && onMilkdropPresenceChanged)
         onMilkdropPresenceChanged();
+}
+
+int Y2KmeterAudioProcessorEditor::getVisibleFloatingWindowCount() const noexcept
+{
+    if (editorBeingDestructed)
+        return 0;
+
+    int count = 0;
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (const auto* hosted = wnd->getHostedModule();
+            hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet && virtuPetHiddenInTray_)
+            continue;
+        ++count;
+    }
+    return count;
 }
 
 bool Y2KmeterAudioProcessorEditor::hasActiveMilkdropModule() const noexcept
@@ -11348,6 +11437,11 @@ bool Y2KmeterAudioProcessorEditor::hasActiveVirtuPet() const noexcept
     return findVirtuPetModuleForTest() != nullptr;
 }
 
+bool Y2KmeterAudioProcessorEditor::isVirtuPetVisibleOnDesktop() const noexcept
+{
+    return hasActiveVirtuPet() && ! virtuPetHiddenInTray_;
+}
+
 bool Y2KmeterAudioProcessorEditor::isVirtuPetClickThroughActive() const noexcept
 {
     if (auto* pet = dynamic_cast<VirtuPetModule*> (findVirtuPetModuleForTest()))
@@ -11374,6 +11468,52 @@ void* Y2KmeterAudioProcessorEditor::getVirtuPetWindowHandle() const noexcept
     return nullptr;
 }
 
+void Y2KmeterAudioProcessorEditor::applyVirtuPetVisibilityState()
+{
+    if (editorBeingDestructed)
+        return;
+
+    const bool shouldHide = virtuPetHiddenInTray_ || virtuPetHiddenByFullscreen_;
+    const bool headlessTestNoDesktop =
+        (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", "").trim() == "1")
+        && ! isOnDesktop();
+
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        auto* pet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule());
+        if (pet == nullptr)
+            continue;
+
+        pet->setHiddenInTray (virtuPetHiddenInTray_);
+        if (shouldHide)
+        {
+            pet->setSimulationPaused (true);
+            if (wnd->isVisible())
+                wnd->setVisible (false);
+        }
+        else
+        {
+            pet->setSimulationPaused (false);
+            if (! headlessTestNoDesktop)
+            {
+                if (wnd->isMinimised())
+                    wnd->setMinimised (false);
+                if (! wnd->isVisible())
+                    wnd->setVisible (true);
+                wnd->setAlwaysOnTop (false);
+                wnd->setAlwaysOnTop (true);
+                wnd->syncBackdropTransparency (false);
+                wnd->repaint();
+            }
+        }
+    }
+
+    if (! shouldHide)
+        enforceAlwaysFloatingAboveMain();
+}
+
 void Y2KmeterAudioProcessorEditor::setVirtuPetHiddenByFullscreen (bool hidden)
 {
     if (editorBeingDestructed)
@@ -11383,37 +11523,41 @@ void Y2KmeterAudioProcessorEditor::setVirtuPetHiddenByFullscreen (bool hidden)
         return;
 
     virtuPetHiddenByFullscreen_ = hidden;
-    for (auto& wnd : floatingWindows_)
-    {
-        if (wnd == nullptr)
-            continue;
-        if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
-        {
-            if (auto* pet = dynamic_cast<VirtuPetModule*> (hosted))
-                pet->setSimulationPaused (hidden);
-            if (hidden)
-            {
-                if (wnd->isVisible())
-                    wnd->setVisible (false);
-            }
-            else
-            {
-                if (! wnd->isVisible())
-                    wnd->setVisible (true);
-                wnd->setAlwaysOnTop (true);
-                wnd->syncBackdropTransparency (false);
-                wnd->repaint();
-            }
-        }
-    }
+    applyVirtuPetVisibilityState();
 }
 
-void Y2KmeterAudioProcessorEditor::recallVirtuPetToTaskbar()
+void Y2KmeterAudioProcessorEditor::hideVirtuPetToTray()
 {
-    if (editorBeingDestructed)
+    if (editorBeingDestructed || isPluginHost || ! hasActiveVirtuPet())
         return;
 
+    const bool changed = ! virtuPetHiddenInTray_;
+    if (auto* pet = dynamic_cast<VirtuPetModule*> (findVirtuPetModuleForTest()))
+    {
+        pet->prepareForTrayHide();
+        pet->setHiddenInTray (true);
+    }
+
+    virtuPetHiddenInTray_ = true;
+    // 先捕获隐藏前最后可见的桌面坐标与 hiddenInTray=true 状态，再隐藏原生浮窗
+    syncFloatingWindowStatesToWorkspace();
+    applyVirtuPetVisibilityState();
+    persistCurrentLayoutToProcessor();
+    if (changed && onVirtuPetTrayStateChanged)
+        onVirtuPetTrayStateChanged (true);
+    notifyFloatingWindowsChanged();
+}
+
+void Y2KmeterAudioProcessorEditor::showVirtuPetFromTray()
+{
+    if (editorBeingDestructed || isPluginHost || ! hasActiveVirtuPet())
+        return;
+
+    const bool wasHiddenInTray = virtuPetHiddenInTray_;
+    virtuPetHiddenInTray_       = false;
     virtuPetHiddenByFullscreen_ = false;
+    applyVirtuPetVisibilityState();
+
     for (auto& wnd : floatingWindows_)
     {
         if (wnd == nullptr)
@@ -11421,15 +11565,66 @@ void Y2KmeterAudioProcessorEditor::recallVirtuPetToTaskbar()
         if (auto* pet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()))
         {
             pet->setTaskbarClickThroughEnabled (false);
-            if (wnd->isMinimised())
-                wnd->setMinimised (false);
-            wnd->setVisible (true);
-            wnd->setAlwaysOnTop (true);
-            wnd->syncBackdropTransparency (false);
-            pet->snapToTaskbarNow();
-            wnd->toFront (false);
-            wnd->repaint();
+            const auto screenBounds = wnd->getScreenBounds();
+            bool visibleOnAnyDisplay = false;
+            for (const auto& d : juce::Desktop::getInstance().getDisplays().displays)
+            {
+                if (d.totalArea.intersects (screenBounds))
+                {
+                    visibleOnAnyDisplay = true;
+                    break;
+                }
+            }
+            if (! visibleOnAnyDisplay)
+                pet->snapToTaskbarNow();
+            if (wnd->isVisible())
+            {
+                wnd->toFront (false);
+                wnd->repaint();
+            }
         }
+    }
+
+    syncFloatingWindowStatesToWorkspace();
+    persistCurrentLayoutToProcessor();
+    if (wasHiddenInTray && onVirtuPetTrayStateChanged)
+        onVirtuPetTrayStateChanged (false);
+    notifyFloatingWindowsChanged();
+}
+
+void Y2KmeterAudioProcessorEditor::recallVirtuPetToTaskbar()
+{
+    if (editorBeingDestructed)
+        return;
+
+    const bool wasHiddenInTray = virtuPetHiddenInTray_;
+    virtuPetHiddenInTray_       = false;
+    virtuPetHiddenByFullscreen_ = false;
+    applyVirtuPetVisibilityState();
+
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (auto* pet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()))
+        {
+            pet->setTaskbarClickThroughEnabled (false);
+            pet->snapToTaskbarNow();
+            if (wnd->isVisible())
+            {
+                wnd->toFront (false);
+                wnd->repaint();
+            }
+        }
+    }
+
+    if (wasHiddenInTray)
+    {
+        syncFloatingWindowStatesToWorkspace();
+        persistCurrentLayoutToProcessor();
+        if (onVirtuPetTrayStateChanged)
+            onVirtuPetTrayStateChanged (false);
+        notifyFloatingWindowsChanged();
     }
 }
 
@@ -12244,9 +12439,9 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
         bool layoutRestored = false;
         const auto normalXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         if (normalXml.isNotEmpty())
-            layoutRestored = workspace->loadLayoutFromXml (normalXml);
+            layoutRestored = workspace->loadLayoutFromXml (normalXml, false, /*preserveVirtuPet=*/true);
         if (! layoutRestored && stickBackupLayout.isValid())
-            workspace->loadLayoutFromTree (stickBackupLayout);
+            workspace->loadLayoutFromTree (stickBackupLayout, false, /*preserveVirtuPet=*/true);
 
         if (! prevPending)
             workspace->setStartupRestorePending (false);
@@ -12359,10 +12554,10 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
     {
         const auto normalXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         if (normalXml.isNotEmpty())
-            layoutRestored = workspace->loadLayoutFromXml (normalXml);
+            layoutRestored = workspace->loadLayoutFromXml (normalXml, false, /*preserveVirtuPet=*/true);
 
         if (! layoutRestored && stickBackupLayout.isValid())
-            workspace->loadLayoutFromTree (stickBackupLayout);
+            workspace->loadLayoutFromTree (stickBackupLayout, false, /*preserveVirtuPet=*/true);
 
         if (! prevPending)
             workspace->setStartupRestorePending (false);
@@ -12481,7 +12676,7 @@ bool Y2KmeterAudioProcessorEditor::loadSavedStickSlotLayout (int slot)
         static_cast<Y2KmeterAudioProcessor::LayoutSlot> (slot));
 
     if (xml.isEmpty()) return false;
-    if (! workspace->loadLayoutFromXml (xml)) return false;
+    if (! workspace->loadLayoutFromXml (xml, false, /*preserveVirtuPet=*/true)) return false;
 
     restoreFloatingWindowsFromWorkspace();
     return true;
@@ -12548,7 +12743,7 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
 
         const auto normalXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         if (normalXml.isNotEmpty())
-            workspace->loadLayoutFromXml (normalXml);
+            workspace->loadLayoutFromXml (normalXml, false, /*preserveVirtuPet=*/true);
         restoreFloatingWindowsFromWorkspace();
 
         if (wasHidden)
@@ -18520,15 +18715,25 @@ juce::String Y2KmeterAudioProcessorEditor::getBuiltInMilkdropPresetFileNameIfApp
     return {};
 }
 
-void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
+void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap (bool preserveVirtuPet)
 {
     stopFloatingDragContinuation (false);
 
     bool hadFloatingMilkdrop = false;
+    std::vector<std::unique_ptr<FloatingModuleWindow>> keptWindows;
+    keptWindows.reserve (floatingWindows_.size());
+
     for (auto& wnd : floatingWindows_)
     {
         if (wnd == nullptr)
             continue;
+        auto* hosted = wnd->getHostedModule();
+        if (preserveVirtuPet && hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
+        {
+            keptWindows.push_back (std::move (wnd));
+            continue;
+        }
+
         wnd->cancelAsyncUpdates();
         wnd->detachGlContext (false, true);
         ModulePanel* contentToDelete = nullptr;
@@ -18546,11 +18751,11 @@ void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
         wnd.reset();
         delete contentToDelete;
     }
-    floatingWindows_.clear();
+    floatingWindows_ = std::move (keptWindows);
     floating_milkdrop_count_ = 0;
 
     if (workspace != nullptr)
-        workspace->loadFloatingModulesFromTree ({});
+        workspace->loadFloatingModulesFromTree ({}, preserveVirtuPet);
 
     if (hadFloatingMilkdrop)
     {
@@ -18889,7 +19094,7 @@ void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
     syncFloatingWindowStatesToWorkspace();
     workshopPreApplySnapshot_.valid                   = true;
     workshopPreApplySnapshot_.layoutTree              = workspace->saveLayoutTree();
-    workshopPreApplySnapshot_.floatingTree            = workspace->saveFloatingModulesTree();
+    workshopPreApplySnapshot_.floatingTree            = workspace->saveFloatingModulesTree (/*includeVirtuPet=*/false);
     workshopPreApplySnapshot_.theme                   = captureCurrentThemeSnippet();
     workshopPreApplySnapshot_.milkdrop.hasVisual      = true;
     workshopPreApplySnapshot_.milkdrop.visual         = GetMilkdropVisualState();
@@ -18944,7 +19149,7 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
             };
 
             auto rawLayout   = workspace->saveLayoutTree (/*preferNormalUnstretchedBounds=*/false);
-            auto rawFloating = workspace->saveFloatingModulesTree();
+            auto rawFloating = workspace->saveFloatingModulesTree (/*includeVirtuPet=*/false);
 
             // 1) Encode normalized relative desktop coordinates (0..1) on floating modules
             //    so they respawn in the exact relative desktop corner on any resolution/monitor.
@@ -19303,8 +19508,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         if (y2k::preset::isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
             RequestMilkdropPresetByFileName (pkg.milkdrop.presetFileName);
 
-        // Load floating modules BEFORE layoutTree so legacy embedded <Module type="virtuPet">
-        // migrated by loadLayoutFromTree() is preserved alongside Winamp/other floating modules.
+        // Load non-VirtuPet floating modules while preserving any active VirtuPet untouched.
         if (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0)
         {
             auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -19319,7 +19523,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             const auto resolvedFloat   = y2k::preset::resolvePackageWinampSkinsForApply (
                 positionedFloat, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
 
-            workspace->loadFloatingModulesFromTree (resolvedFloat);
+            workspace->loadFloatingModulesFromTree (resolvedFloat, /*preserveVirtuPet=*/true);
         }
 
         if (pkg.layoutTree.isValid())
@@ -19330,7 +19534,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             const auto resolved = y2k::preset::resolvePackageWinampSkinsForApply (
                 withSt, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
 
-            if (! workspace->loadLayoutFromTree (resolved, false))
+            if (! workspace->loadLayoutFromTree (resolved, false, /*preserveVirtuPet=*/true))
             {
                 outError = "Failed to load layout modules from Workshop preset.";
                 return false;
@@ -19338,7 +19542,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         }
         else
         {
-            workspace->clearAllModules();
+            workspace->loadLayoutFromTree (juce::ValueTree ("PBEQ_Layout"), false, /*preserveVirtuPet=*/true);
         }
 
         if (! workspace->getFloatingModuleStatesRaw().empty())
@@ -19347,6 +19551,8 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             for (auto& wnd : floatingWindows_)
             {
                 if (wnd == nullptr)
+                    continue;
+                if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
                     continue;
                 if (wnd->isMinimised())
                     wnd->setMinimised (false);
@@ -19511,16 +19717,15 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
-    // Load floating modules BEFORE layoutTree (matching applyWorkshopPresetPackage) so
-    // any legacy embedded VirtuPet migration never collides or gets wiped.
+    // Revert non-VirtuPet floating modules & layout while keeping live VirtuPet completely untouched.
     if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
     {
-        workspace->loadFloatingModulesFromTree (snap.floatingTree);
+        workspace->loadFloatingModulesFromTree (snap.floatingTree, /*preserveVirtuPet=*/true);
     }
 
     if (snap.layoutTree.isValid())
     {
-        workspace->loadLayoutFromTree (snap.layoutTree, false);
+        workspace->loadLayoutFromTree (snap.layoutTree, false, /*preserveVirtuPet=*/true);
     }
 
     if (snap.chromeHidden && isChromeVisible())
@@ -19535,6 +19740,8 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
         for (auto& wnd : floatingWindows_)
         {
             if (wnd == nullptr)
+                continue;
+            if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
                 continue;
             if (wnd->isMinimised())
                 wnd->setMinimised (false);
@@ -19592,7 +19799,7 @@ void Y2KmeterAudioProcessorEditor::capturePrePresetSnapshotBeforeSwitch()
         prePresetUserSnapshot_                      = {};
         prePresetUserSnapshot_.valid                = true;
         prePresetUserSnapshot_.layoutTree           = workspace->saveLayoutTree();
-        prePresetUserSnapshot_.floatingTree         = workspace->saveFloatingModulesTree();
+        prePresetUserSnapshot_.floatingTree         = workspace->saveFloatingModulesTree (/*includeVirtuPet=*/false);
         prePresetUserSnapshot_.theme                = captureCurrentThemeSnippet();
         prePresetUserSnapshot_.milkdrop.hasVisual   = true;
         prePresetUserSnapshot_.milkdrop.visual      = GetMilkdropVisualState();
@@ -19677,10 +19884,10 @@ bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
     if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
-        workspace->loadFloatingModulesFromTree (snap.floatingTree);
+        workspace->loadFloatingModulesFromTree (snap.floatingTree, /*preserveVirtuPet=*/true);
 
     if (snap.layoutTree.isValid())
-        workspace->loadLayoutFromTree (snap.layoutTree, false);
+        workspace->loadLayoutFromTree (snap.layoutTree, false, /*preserveVirtuPet=*/true);
 
     if (snap.chromeHidden && isChromeVisible())
     {
@@ -19694,6 +19901,8 @@ bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
         for (auto& wnd : floatingWindows_)
         {
             if (wnd == nullptr)
+                continue;
+            if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
                 continue;
             if (wnd->isMinimised())
                 wnd->setMinimised (false);
@@ -19885,8 +20094,8 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
         ModuleWorkspace::ScopedUndoTransaction undoTx (
             *workspace, y2k::tr ("Load Local Preset"), /*structural=*/true, /*captureWindow=*/true);
 
-        closeAllFloatingWindowsForLayoutSwap();
-        if (! workspace->loadLayoutFromTree (layoutTree, /*importLegacyFloating=*/true))
+        closeAllFloatingWindowsForLayoutSwap (/*preserveVirtuPet=*/true);
+        if (! workspace->loadLayoutFromTree (layoutTree, /*importLegacyFloating=*/true, /*preserveVirtuPet=*/true))
         {
             outError = y2k::tr ("Could not load modules from layout XML.");
             return false;
@@ -20257,7 +20466,7 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                                                 ? disp->userArea
                                                 : juce::Rectangle<int> (0, 0, 1280, 720);
                     const auto positioned = y2k::preset::resolveFloatingTreeForDisplay (floatTree, targetArea);
-                    workspace->loadFloatingModulesFromTree (positioned);
+                    workspace->loadFloatingModulesFromTree (positioned, /*preserveVirtuPet=*/true);
                 }
             }
         }
@@ -20286,7 +20495,9 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                                 layoutTree, refCanvasW, refCanvasH, canvas.getWidth(), canvas.getHeight());
                         }
                     }
-                    loadedAnyLayout = workspace->loadLayoutFromTree (layoutTree, /*importLegacyFloating=*/true);
+                    loadedAnyLayout = workspace->loadLayoutFromTree (layoutTree,
+                                                                     /*importLegacyFloating=*/true,
+                                                                     /*preserveVirtuPet=*/true);
                 }
             }
         }
@@ -20305,6 +20516,8 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
             for (auto& wnd : floatingWindows_)
             {
                 if (wnd == nullptr) continue;
+                if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
+                    continue;
                 if (wnd->isMinimised()) wnd->setMinimised (false);
                 if (! wnd->isVisible()) wnd->setVisible (true);
             }

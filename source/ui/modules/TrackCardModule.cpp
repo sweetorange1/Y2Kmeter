@@ -3189,6 +3189,12 @@ void TrackCardModule::mouseDoubleClick (const juce::MouseEvent& e)
     if (isMeterOnlyMode())
         return;
 
+    if (isResizeEdgePoint (e.getPosition()))
+    {
+        ModulePanel::mouseDoubleClick (e);
+        return;
+    }
+
     const auto pos = e.getPosition();
     if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (pos))
     {

@@ -150,6 +150,8 @@ public:
     SeamStyle      getSeamStyle()    const noexcept { return seamStyle; }
     SyncMode       getSyncMode()     const noexcept { return syncMode; }
     bool           getWeaveSymmetry()const noexcept { return weaveSymmetry; }
+    bool           isHoldActive()    const noexcept { return hold.active; }
+    bool           isDraggingSeam()  const noexcept { return draggingSeam; }
     WeaveLayerSlot getLayerSlot (int idx) const noexcept
     {
         return (idx >= 0 && idx < kNumLayers) ? layers[(size_t) idx] : WeaveLayerSlot {};

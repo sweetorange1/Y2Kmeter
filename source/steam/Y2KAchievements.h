@@ -8,9 +8,12 @@
 //     · VST3 / 插件宿主 / 默认构建里从未 attach() → 所有接口立即返回，
 //       零磁盘写入、零 Steam 调用。
 //
-//   累计型成就（忠实用户 / 深潜）的计数会随 settings 持久化，
-//   避免"每次重启从零开始"。Steamworks 后台当前没有配置 Stat，因此这里
-//   **不调用** SetStat；等后台加了 Stat 再在 unlock 前补一次上报即可。
+//   累计型成就（忠实用户 / 深潜 / 皮肤收藏家 / 布局切换）的计数会随 settings 持久化，
+//   避免"每次重启从零开始"；同时 v3.7.1 起在 Steam 构建离线运行（未开 Steam / 免 Steam
+//   直启 / 运行中途关闭 Steam）时触发的成就也会落盘到本地待补发队列
+//   （steam.pendingAchievements），下次通过 Steam 启动时自动回放解锁并清空队列。
+//   Steamworks 后台当前没有配置 Stat，因此这里**不调用** SetStat；等后台加了 Stat 再在
+//   unlock 前补一次上报即可。
 //
 //   线程约束：全部只允许在消息线程调用（UI 回调 / juce::Timer）。
 // ==========================================================
@@ -83,6 +86,10 @@ namespace y2k::ach
 
     /** #2 会话心跳（建议 1 Hz 调用一次，驱动 10h 陪伴成就）。 */
     void sessionTick (double deltaSeconds);
+
+    /** Steam 200ms 轮询后调用：在 UserStatsReceived_t 到达瞬间自动校验原 7 条成就全解兜底，
+        校验完毕后即为单分支空操作（零额外 IPC）。 */
+    void onSteamTick();
 
     /** #3 当前 Milkdrop 预设（传完整路径或文件名均可，按文件名去重）。 */
     void reportMilkdropPreset (const juce::String& presetPath);

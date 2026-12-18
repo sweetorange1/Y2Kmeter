@@ -1167,8 +1167,10 @@ WovenScopeModule::LayoutGeom WovenScopeModule::computeLayout (juce::Rectangle<in
 
 bool WovenScopeModule::isOverSeam (juce::Point<int> pos) const
 {
+    if (isResizeEdgePoint (pos))
+        return false;
     const auto canvas = getCanvasBounds (getContentBounds());
-    if (! canvas.reduced (4).contains (pos) || getControlDrawerBounds().contains (pos))
+    if (! canvas.contains (pos) || getControlDrawerBounds().contains (pos))
         return false;
     const auto g = computeLayout (canvas);
     if (! g.valid)
@@ -1191,13 +1193,12 @@ void WovenScopeModule::layoutContent (juce::Rectangle<int> contentBounds)
 void WovenScopeModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
-    const bool over = isOverSeam (e.getPosition());
-    if (over != hoveringSeam)
-    {
-        hoveringSeam = over;
-        setMouseCursor (over ? juce::MouseCursor::LeftRightResizeCursor
-                             : juce::MouseCursor::NormalCursor);
-    }
+    const bool over = ! isPanelChromePointerActive()
+                   && ! (e.mods.isAltDown() && ! isLayoutLockedInHost())
+                   && isOverSeam (e.getPosition());
+    hoveringSeam = over;
+    if (over)
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
 }
 
 void WovenScopeModule::mouseExit (const juce::MouseEvent& e)
@@ -1223,12 +1224,12 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
 
-    if (! e.mods.isLeftButtonDown())
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()) || ! e.mods.isLeftButtonDown())
         return;
 
     const auto pos    = e.getPosition();
     const auto canvas = getCanvasBounds (getContentBounds());
-    if (! canvas.reduced (4).contains (pos) || getControlDrawerBounds().contains (pos))
+    if (! canvas.contains (pos) || getControlDrawerBounds().contains (pos))
         return;
 
     if (isOverSeam (pos))
@@ -1240,7 +1241,7 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (isToyInteractionEnabled() && canvas.reduced (6).contains (pos))
+    if (isToyInteractionEnabled())
     {
         hold.press();
         clearPendingColumns();
@@ -1251,6 +1252,13 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
 
 void WovenScopeModule::mouseDrag (const juce::MouseEvent& e)
 {
+    if (isPanelChromePointerActive())
+    {
+        draggingSeam = false;
+        ModulePanel::mouseDrag (e);
+        return;
+    }
+
     if (draggingSeam)
     {
         const auto canvas = getCanvasBounds (getContentBounds());
@@ -1275,8 +1283,10 @@ void WovenScopeModule::mouseUp (const juce::MouseEvent& e)
     {
         draggingSeam = false;
         hoveringSeam = isOverSeam (e.getPosition());
-        setMouseCursor (hoveringSeam ? juce::MouseCursor::LeftRightResizeCursor
-                                     : juce::MouseCursor::NormalCursor);
+        if (hoveringSeam)
+            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        else
+            ModulePanel::mouseMove (e);
         refreshControlPanel();
         if (onParamChangedByUser)
             onParamChangedByUser (*this);
@@ -1294,7 +1304,9 @@ void WovenScopeModule::mouseUp (const juce::MouseEvent& e)
 
 void WovenScopeModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! getControlDrawerBounds().contains (e.getPosition()) && isOverSeam (e.getPosition()))
+    if (! isResizeEdgePoint (e.getPosition())
+        && ! getControlDrawerBounds().contains (e.getPosition())
+        && isOverSeam (e.getPosition()))
     {
         draggingSeam = false;
         if (onWillChangeParamByUser)

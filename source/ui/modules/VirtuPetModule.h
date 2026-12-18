@@ -146,6 +146,7 @@ public:
         std::function<void (bool)>                    onClickThroughChanged;
         std::function<void (bool)>                    onAutoHideFullscreenChanged;
         std::function<void ()>                        onPersistentStateChanged;
+        std::function<void ()>                        onHideToTrayRequested;
         std::function<std::vector<LandingSurface>()>  getLandingSurfaces;
     };
 
@@ -167,6 +168,11 @@ public:
     bool isStayPutMode() const noexcept { return stayPutMode_; }
     void setAutoHideOnFullscreenEnabled (bool enabled);
     bool isAutoHideOnFullscreenEnabled() const noexcept { return autoHideOnFullscreen_; }
+    void setHiddenInTray (bool hidden) noexcept;
+    bool isHiddenInTray() const noexcept { return hiddenInTray_; }
+    void prepareForTrayHide();
+    void requestHideToTray();
+    bool hasTrayHideButton() const noexcept;
     void snapToTaskbarNow();
     void openPetProfileDialog();
 
@@ -260,6 +266,7 @@ public:
     void           spawnDesktopToy (DesktopToyKind kind);
     void           dismissDesktopToy();
     bool           confiscateDesktopToy();
+    bool           dispatchToysMiniGameMenuAction (int menuItemId);
     bool           tryClickToyAtForTest (juce::Point<int> localPos);
     juce::Point<int> getDesktopToyCenterForTest() const noexcept;
     DesktopToyKind getActiveToyKindForTest() const noexcept { return activeToyKind_; }
@@ -331,6 +338,7 @@ public:
     juce::Rectangle<int> getHoverHudBridgeBoundsForTest() const { return getHoverHudBridgeBounds(); }
     juce::Rectangle<int> getTrickButtonBoundsForTest() const { return getTrickButtonBounds(); }
     juce::Rectangle<int> getScaleButtonBoundsForTest() const { return getScaleButtonBounds(); }
+    juce::Rectangle<int> getTrayHideButtonBoundsForTest() const { return getTrayHideButtonBounds(); }
     juce::String getPerchedSurfaceIdForTest() const { return perchedSurfaceId_; }
     SurfaceKind  getPerchedSurfaceKindForTest() const noexcept { return perchedSurfaceKind_; }
     bool isDesktopMovementPausedForTest() const noexcept { return isDesktopMovementPaused(); }
@@ -491,6 +499,7 @@ private:
     juce::Rectangle<int> getFeedButtonBounds() const;
     juce::Rectangle<int> getTrickButtonBounds() const;
     juce::Rectangle<int> getScaleButtonBounds() const;
+    juce::Rectangle<int> getTrayHideButtonBounds() const;
     juce::Rectangle<int> getMenuButtonBounds() const;
     juce::Rectangle<int> getIntimacyBadgeBounds() const;
     juce::Rectangle<int> getFloatingHudPillBounds() const;
@@ -748,6 +757,8 @@ private:
     bool trickBtnPressed = false;
     bool scaleBtnHovered = false;
     bool scaleBtnPressed = false;
+    bool trayBtnHovered = false;
+    bool trayBtnPressed = false;
     bool menuBtnHovered = false;
     bool menuBtnPressed = false;
     bool lvBadgeHovered = false;
@@ -762,6 +773,7 @@ private:
     int  hatchGuideTimerTicks_ = 0;
     bool stayPutMode_ = false;
     bool autoHideOnFullscreen_ = true;
+    bool hiddenInTray_ = false;
     int  clickThroughHoverTicks_ = 0;
     int  clickThroughHintCooldownTicks_ = 0;
     int  intimacyPoints_ = 0;

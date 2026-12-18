@@ -65,6 +65,7 @@ public:
 
     AudioRecorder::OutputFormat getOutputFormat() const noexcept { return recorder.getOutputFormat(); }
     void                        setOutputFormat (AudioRecorder::OutputFormat fmt);
+    bool                        isTakingForTest() const noexcept { return recorder.isTaking(); }
 
     juce::ValueTree saveModuleSpecificState() const override;
     void            restoreModuleSpecificState (const juce::ValueTree& state) override;

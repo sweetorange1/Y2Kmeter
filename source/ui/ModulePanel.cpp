@@ -2874,6 +2874,29 @@ bool ModulePanel::isLayoutLockedInHost() const noexcept
     return isPanelLayoutLocked (*this);
 }
 
+bool ModulePanel::isResizeEdgePoint (juce::Point<int> localPos) const noexcept
+{
+    if (isPanelChromeHidden() || isFloating_ || isPanelLayoutLocked (*this))
+        return false;
+    if (hasControlPanel() && getControlButtonBounds().contains (localPos))
+        return false;
+    if (getCloseButtonBounds().contains (localPos))
+        return false;
+    if (popOutEnabled_ && getPopOutButtonBounds().contains (localPos))
+        return false;
+    return detectEdge (localPos) != Edge::none;
+}
+
+bool ModulePanel::isPanelChromePointerActive() const noexcept
+{
+    return dragMode != DragMode::none
+        || isDraggingFloatingWindow_
+        || altMoveDragging_
+        || closeButtonPressed
+        || popOutButtonPressed_
+        || controlButtonPressed_;
+}
+
 void ModulePanel::bringModuleToFront()
 {
     // 提到顶层（若在工作区内已是最上层普通模块，则跳过无谓的 z-order 重排与整块重绘）
@@ -2960,10 +2983,11 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 浮动态：标题栏区域（非按钮）用于拖拽整个浮动窗口
-    if (isFloating_ && getTitleBarBounds().contains(pos))
+    // 浮动态：标题栏区域（非按钮）用于拖拽整个浮动窗口；边界缩放由顶层窗口边框/WinBorderlessEdgeResizer 接管
+    if (isFloating_)
     {
-        startMoveDragSession (e, /*fromAltDrag=*/ false);
+        if (getTitleBarBounds().contains(pos))
+            startMoveDragSession (e, /*fromAltDrag=*/ false);
         return;
     }
 

@@ -30,6 +30,8 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "source/i18n/Localisation.h"
+#include "source/preset/DeskShortCode.h"
+#include "source/preset/Y2KPresetPackage.h"
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -240,11 +242,16 @@ int countDifferentPixels (const juce::Image& a, const juce::Image& b, juce::Rect
 }
 
 // ============================================================================
-// Mock Steamworks backend for T7 (Bug #2 dead-pipe anti-storm + 19 achievements)
+// Mock Steamworks backend for T7/T8/T9 (Bug #2 anti-storm + 19 achievements + offline backfill)
 // ============================================================================
 struct MockSteamState
 {
     bool available = true;
+    bool statsReady = true;
+    bool forceUnlockFail = false;
+    int  unlockAttempts = 0;
+    int  batchCalls = 0;
+    int  isUnlockedQueries = 0;
     std::map<std::string, int> unlockCounts;
 };
 
@@ -259,12 +266,16 @@ const y2k::steam::Backend kMockSteamBackend {
     {
         if (! gMockSteam.available || apiName == nullptr || apiName[0] == '\0')
             return false;
+        gMockSteam.unlockAttempts += 1;
+        if (gMockSteam.forceUnlockFail)
+            return false;
         gMockSteam.unlockCounts[apiName] += 1;
         return true;
     },
     nullptr,
     [] (const char* apiName) -> bool
     {
+        gMockSteam.isUnlockedQueries += 1;
         if (apiName == nullptr) return false;
         auto it = gMockSteam.unlockCounts.find (apiName);
         return it != gMockSteam.unlockCounts.end() && it->second > 0;
@@ -273,7 +284,28 @@ const y2k::steam::Backend kMockSteamBackend {
     [] (unsigned int) -> bool { return false; },
     nullptr,
     nullptr,
-    nullptr
+    nullptr,
+    []() -> bool { return gMockSteam.available && gMockSteam.statsReady; },
+    [] (const char* const* apiNames, int count) -> int
+    {
+        if (! gMockSteam.available || apiNames == nullptr || count <= 0)
+            return 0;
+        gMockSteam.batchCalls += 1;
+        if (gMockSteam.forceUnlockFail)
+            return 0;
+        int ok = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            const char* nm = apiNames[i];
+            if (nm == nullptr || nm[0] == '\0')
+                continue;
+            auto& cnt = gMockSteam.unlockCounts[nm];
+            if (cnt == 0)
+                cnt = 1;
+            ++ok;
+        }
+        return ok;
+    }
 };
 
 void runAllTests (const juce::File& dumpDir)
@@ -763,6 +795,808 @@ void runAllTests (const juce::File& dumpDir)
                && distinctUnlocked == 13 && allOnce,
                "T7 P11-A 19 Steam achievements & Bug #2 anti-IPC-storm latch (200x LUFS -> exactly 1 IPC call)",
                "lufsCalls=" + juce::String (lufsCalls) + " distinct=" + juce::String (distinctUnlocked));
+    }
+
+    // ========================================================================
+    // T8: Toys & Mini-Games menu options (41/42/43/44) each directly unlock
+    //     ACH_PET_TOY_PLAY ("Toybox Jam" / 玩具箱合奏)
+    // ========================================================================
+    {
+        bool allFourMenuIdsUnlock = true;
+        juce::String failDetail;
+        for (int menuId : { 41, 42, 43, 44 })
+        {
+            gMockSteam = {};
+            y2k::steam::detail::installBackend (&kMockSteamBackend);
+
+            juce::PropertiesFile::Options opts;
+            opts.applicationName = "y2k_toybox_ach_test";
+            opts.filenameSuffix  = ".settings";
+            opts.folderName      = "y2k_toybox_ach_test_" + juce::String (menuId)
+                                 + "_" + juce::String (juce::Time::currentTimeMillis());
+            opts.storageFormat   = juce::PropertiesFile::storeAsXML;
+            auto tmpFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                               .getChildFile (opts.folderName + ".xml");
+            tmpFile.deleteFile();
+            {
+                juce::PropertiesFile props (tmpFile, opts);
+                y2k::ach::attach (props);
+
+                VirtuPetModule pet;
+                pet.setSize (320, 200);
+                // Ensure option 43 also exercises active toy confiscation when a toy is present
+                if (menuId == 43)
+                {
+                    // Reset mock after spawning so we specifically verify menuId 43 itself unlocks
+                    pet.spawnDesktopToy (VirtuPetModule::DesktopToyKind::bouncyBall);
+                    y2k::ach::detach();
+                    gMockSteam = {};
+                    y2k::ach::attach (props);
+                }
+
+                const bool handled = pet.dispatchToysMiniGameMenuAction (menuId);
+                const int calls = gMockSteam.unlockCounts[y2k::ach::ids::petToyPlay];
+                if (! handled || calls != 1)
+                {
+                    allFourMenuIdsUnlock = false;
+                    failDetail << "menuId=" << menuId << "(handled=" << (handled ? 1 : 0)
+                               << ",calls=" << calls << ") ";
+                }
+                y2k::ach::detach();
+            }
+            tmpFile.deleteFile();
+        }
+
+        check (allFourMenuIdsUnlock,
+               "T8 Toys & Mini-Games menu items (41/42/43/44) each directly unlock ACH_PET_TOY_PLAY",
+               failDetail);
+    }
+
+    // ========================================================================
+    // T9: Offline Achievement Pending Backfill Queue (v3.7.1)
+    //     · Steam build offline (no-Steam direct launch / Steam closed mid-run)
+    //       persists earned achievements into steam.pendingAchievements;
+    //     · Next online Steam launch automatically replays pending + legacy
+    //       cumulative achievements, strips unknown IDs, and clears the key;
+    //     · Non-Steam build never writes steam.pendingAchievements;
+    //     · Transient unlock failure retries in sessionTick with bounded cap.
+    // ========================================================================
+    {
+        juce::PropertiesFile::Options opts;
+        opts.applicationName = "y2k_offline_ach_backfill_test";
+        opts.filenameSuffix  = ".settings";
+        opts.folderName      = "y2k_offline_ach_backfill_" + juce::String (juce::Time::currentTimeMillis());
+        opts.storageFormat   = juce::PropertiesFile::storeAsXML;
+        auto tmpFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                           .getChildFile (opts.folderName + ".xml");
+        tmpFile.deleteFile();
+
+        // Phase 1: Offline Steam session #1
+        gMockSteam = {};
+        gMockSteam.available = false;
+        y2k::steam::detail::installBackend (&kMockSteamBackend);
+        {
+            juce::PropertiesFile props (tmpFile, opts);
+            y2k::ach::attach (props);
+
+            y2k::ach::reportFirstBoot(); // Must NOT pollute pending queue
+            y2k::ach::reportPetToyPlayed();
+            y2k::ach::reportThemeSaved (1);
+            y2k::ach::reportShareCardSaved();
+            for (int f = 0; f < 200; ++f)
+                y2k::ach::reportShortTermLufs (-14.0f, 0.05);
+            for (int p = 0; p < 5; ++p)
+                y2k::ach::reportMilkdropPreset ("preset_" + juce::String (p) + ".milk");
+            y2k::ach::reportSkinSwitched (0);
+            y2k::ach::reportSkinSwitched (1);
+            y2k::ach::reportSkinSwitched (2);
+            for (int pid = 10; pid < 15; ++pid)
+                y2k::ach::reportLayoutPresetApplied (pid);
+
+            y2k::ach::detach();
+            props.saveIfNeeded();
+        }
+        const bool offlineZeroIpc = gMockSteam.unlockCounts.empty() && gMockSteam.unlockAttempts == 0;
+
+        // Phase 2: Offline Steam session #2 with injected bogus/duplicate token + 1 more achievement
+        //          + legacy v3.7.0 marathon runtime >= 10h (not in pending queue)
+        juce::String pendingAfterOffline2;
+        {
+            juce::PropertiesFile props (tmpFile, opts);
+            const auto existingPending = props.getValue ("steam.pendingAchievements");
+            props.setValue ("steam.pendingAchievements",
+                            existingPending + ",ACH_BOGUS_FAKE,ACH_PET_TOY_PLAY, ");
+            props.setValue ("steam.runtimeSeconds", 36005);
+            props.saveIfNeeded();
+
+            y2k::ach::attach (props);
+            y2k::ach::reportStickDockUsed();
+            y2k::ach::detach();
+            props.saveIfNeeded();
+            pendingAfterOffline2 = props.getValue ("steam.pendingAchievements");
+        }
+        const bool sanitizedOffline = ! pendingAfterOffline2.contains ("ACH_BOGUS_FAKE")
+                                   && ! pendingAfterOffline2.contains (y2k::ach::ids::firstBoot)
+                                   && pendingAfterOffline2.contains (y2k::ach::ids::petToyPlay)
+                                   && pendingAfterOffline2.contains (y2k::ach::ids::stickDock);
+
+        // Phase 3: Online Steam launch -> auto-replays all 8 pending + 1 legacy marathon, clears key
+        gMockSteam = {};
+        gMockSteam.available = true;
+        bool pendingClearedOnDisk = false;
+        {
+            juce::PropertiesFile props (tmpFile, opts);
+            y2k::ach::attach (props);
+            // Re-triggering an already replayed achievement in the same session must stay latched (calls == 1)
+            y2k::ach::reportPetToyPlayed();
+            pendingClearedOnDisk = ! props.containsKey ("steam.pendingAchievements");
+            y2k::ach::detach();
+            props.saveIfNeeded();
+        }
+        const bool allNineReplayedOnce =
+            gMockSteam.unlockCounts[y2k::ach::ids::petToyPlay]      == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::paletteSmith]    == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::shareCard]       == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::loudnessMaster]  == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::milkdropDiver]   == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::skinExplorer]    == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::presetSwitcher]  == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::stickDock]       == 1
+         && gMockSteam.unlockCounts[y2k::ach::ids::marathon]        == 1
+         && gMockSteam.unlockCounts.size() == 9
+         && gMockSteam.unlockCounts.count ("ACH_BOGUS_FAKE") == 0;
+        tmpFile.deleteFile();
+
+        // Phase 4: Non-Steam build (backend == nullptr) must NEVER write steam.pendingAchievements
+        auto nonSteamFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile (opts.folderName + "_nonsteam.xml");
+        nonSteamFile.deleteFile();
+        y2k::steam::detail::installBackend (nullptr);
+        bool nonSteamClean = false;
+        {
+            juce::PropertiesFile props (nonSteamFile, opts);
+            y2k::ach::attach (props);
+            y2k::ach::reportPetToyPlayed();
+            y2k::ach::reportThemeSaved (1);
+            y2k::ach::detach();
+            props.saveIfNeeded();
+            nonSteamClean = ! props.containsKey ("steam.pendingAchievements");
+        }
+        nonSteamFile.deleteFile();
+
+        // Phase 5: Transient unlock failure -> sessionTick retry succeeds & caps retries at 3
+        auto retryFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile (opts.folderName + "_retry.xml");
+        retryFile.deleteFile();
+        y2k::steam::detail::installBackend (&kMockSteamBackend);
+        bool retryRecovered = false;
+        bool retryCapped    = false;
+        {
+            gMockSteam = {};
+            gMockSteam.available = true;
+            gMockSteam.forceUnlockFail = true;
+            juce::PropertiesFile props (retryFile, opts);
+            props.setValue ("steam.pendingAchievements", y2k::ach::ids::beatMv);
+            props.saveIfNeeded();
+
+            y2k::ach::attach (props); // attempt #1 fails
+            const int afterAttach = gMockSteam.unlockAttempts;
+            y2k::ach::sessionTick (1.0); // < 2.0s -> no retry yet
+            const int after1s = gMockSteam.unlockAttempts;
+            gMockSteam.forceUnlockFail = false;
+            y2k::ach::sessionTick (1.5); // total 2.5s >= 2.0s -> retry succeeds!
+            retryRecovered = (afterAttach == 1 && after1s == 1
+                              && gMockSteam.unlockCounts[y2k::ach::ids::beatMv] == 1
+                              && ! props.containsKey ("steam.pendingAchievements"));
+            y2k::ach::detach();
+        }
+        {
+            gMockSteam = {};
+            gMockSteam.available = true;
+            gMockSteam.forceUnlockFail = true;
+            juce::PropertiesFile props (retryFile, opts);
+            props.setValue ("steam.pendingAchievements", y2k::ach::ids::capture);
+            props.saveIfNeeded();
+
+            y2k::ach::attach (props); // attempt #1
+            for (int i = 0; i < 10; ++i)
+                y2k::ach::sessionTick (2.5); // capped at 3 retries -> total 4 attempts
+            retryCapped = (gMockSteam.unlockAttempts == 4
+                           && gMockSteam.unlockCounts.empty()
+                           && props.getValue ("steam.pendingAchievements") == y2k::ach::ids::capture);
+            y2k::ach::detach();
+        }
+        retryFile.deleteFile();
+
+        check (offlineZeroIpc && sanitizedOffline && allNineReplayedOnce
+               && pendingClearedOnDisk && nonSteamClean && retryRecovered && retryCapped,
+               "T9 Offline achievement backfill queue (offline persist -> sanitize -> online replay + legacy cumulative + non-Steam isolation + bounded retry)",
+               "zeroIpc=" + juce::String (offlineZeroIpc ? 1 : 0)
+               + " sanitize=" + juce::String (sanitizedOffline ? 1 : 0)
+               + " replay9=" + juce::String (allNineReplayedOnce ? 1 : 0)
+               + " cleared=" + juce::String (pendingClearedOnDisk ? 1 : 0)
+               + " nonSteam=" + juce::String (nonSteamClean ? 1 : 0)
+               + " retryOk=" + juce::String (retryRecovered ? 1 : 0)
+               + " retryCap=" + juce::String (retryCapped ? 1 : 0));
+    }
+
+    // ========================================================================
+    // T10: Total VirtuPet Layout Decoupling across ALL layout channels (v3.7.1)
+    //      · DeskShortCode encode & legacy wire decode strip virtuPet
+    //      · Workshop sanitizeLayout/Floating & parsePayloadXml strip virtuPet
+    //      · Applying ShortCode / Workshop / Revert / Restore Pre-Preset /
+    //        Local XML/.settings / 9:16 Presets / Ctrl+Z Undo NEVER adds or
+    //        deletes or replaces an active VirtuPet!
+    // ========================================================================
+    {
+        auto makePoisonedPackage = []()
+        {
+            y2k::preset::PresetPackage pkg;
+            pkg.kind       = y2k::preset::PresetKind::layoutOnly;
+            pkg.title      = "Poisoned Pet Test";
+            pkg.refCanvasW = 1120;
+            pkg.refCanvasH = 680;
+
+            juce::ValueTree lay ("PBEQ_Layout");
+            {
+                juce::ValueTree m1 ("Module");
+                m1.setProperty ("type", "spectrum", nullptr);
+                m1.setProperty ("id", "1", nullptr);
+                m1.setProperty ("x", 0, nullptr);
+                m1.setProperty ("y", 0, nullptr);
+                m1.setProperty ("w", 560, nullptr);
+                m1.setProperty ("h", 680, nullptr);
+                lay.appendChild (m1, nullptr);
+
+                juce::ValueTree mPet ("Module");
+                mPet.setProperty ("type", "virtuPet", nullptr);
+                mPet.setProperty ("id", "2", nullptr);
+                mPet.setProperty ("x", 600, nullptr);
+                mPet.setProperty ("y", 100, nullptr);
+                mPet.setProperty ("w", 160, nullptr);
+                mPet.setProperty ("h", 160, nullptr);
+                lay.appendChild (mPet, nullptr);
+
+                juce::ValueTree m2 ("Module");
+                m2.setProperty ("type", "loudness", nullptr);
+                m2.setProperty ("id", "3", nullptr);
+                m2.setProperty ("x", 560, nullptr);
+                m2.setProperty ("y", 0, nullptr);
+                m2.setProperty ("w", 560, nullptr);
+                m2.setProperty ("h", 680, nullptr);
+                lay.appendChild (m2, nullptr);
+            }
+            pkg.layoutTree = lay;
+
+            juce::ValueTree fl ("PBEQ_FloatingModules");
+            {
+                juce::ValueTree fp ("Module");
+                fp.setProperty ("type", "virtuPet", nullptr);
+                fp.setProperty ("id", "f1", nullptr);
+                fp.setProperty ("floating", true, nullptr);
+                fp.setProperty ("w", 160, nullptr);
+                fp.setProperty ("h", 160, nullptr);
+                fp.setProperty ("sw", 160, nullptr);
+                fp.setProperty ("sh", 160, nullptr);
+                fp.setProperty ("relScreenX", 0.5, nullptr);
+                fp.setProperty ("relScreenY", 0.5, nullptr);
+                fl.appendChild (fp, nullptr);
+            }
+            pkg.floatingTree = fl;
+            return pkg;
+        };
+
+        auto treeHasVirtuPet = [] (const juce::ValueTree& tree)
+        {
+            if (! tree.isValid()) return false;
+            for (int i = 0; i < tree.getNumChildren(); ++i)
+                if (tree.getChild (i).getProperty ("type").toString().equalsIgnoreCase ("virtuPet"))
+                    return true;
+            return false;
+        };
+
+        // 1) Codec & XML sanitization strip virtuPet
+        const auto poisoned = makePoisonedPackage();
+        const auto enc = y2k::preset::encodeDeskShortCode (poisoned);
+        const auto dec = y2k::preset::decodeDeskShortCode (enc.code);
+        const bool codecStripsPet = enc.ok && enc.encodedModules == 2 && enc.encodedFloating == 0
+                                 && dec.isValid()
+                                 && ! treeHasVirtuPet (dec.package.layoutTree)
+                                 && ! treeHasVirtuPet (dec.package.floatingTree)
+                                 && dec.package.layoutTree.getNumChildren() == 2;
+
+        // 2) Legacy XML payload containing virtuPet is stripped on parsePayloadXml
+        const juce::String legacyXml =
+            "<Y2K_WorkshopPreset version=\"1\" kind=\"layout\" title=\"LegacyPet\" refCanvasW=\"1120\" refCanvasH=\"680\">"
+            "  <PBEQ_Layout>"
+            "    <Module type=\"spectrum\" id=\"1\" x=\"0\" y=\"0\" w=\"560\" h=\"680\"/>"
+            "    <Module type=\"virtuPet\" id=\"2\" x=\"100\" y=\"100\" w=\"160\" h=\"160\" virtuPetRoleName=\"cat\"/>"
+            "  </PBEQ_Layout>"
+            "  <PBEQ_FloatingModules>"
+            "    <Module type=\"virtuPet\" id=\"f1\" floating=\"1\" w=\"160\" h=\"160\"/>"
+            "  </PBEQ_FloatingModules>"
+            "</Y2K_WorkshopPreset>";
+        y2k::preset::PresetPackage parsedLegacy;
+        juce::String parseErr;
+        const bool xmlStripsPet = y2k::preset::parsePayloadXml (legacyXml, parsedLegacy, parseErr)
+                               && ! treeHasVirtuPet (parsedLegacy.layoutTree)
+                               && ! treeHasVirtuPet (parsedLegacy.floatingTree)
+                               && parsedLegacy.layoutTree.getNumChildren() == 1;
+
+        // 3) Legacy binary Y2K-SET://1-... wire stream with raw type code 19 ("virtuPet") in layout & floating
+        auto buildLegacyWireShortCodeWithPet = []() -> juce::String
+        {
+            std::vector<uint8_t> body;
+            auto u8  = [&] (uint8_t v)  { body.push_back (v); };
+            auto u16 = [&] (uint16_t v) { body.push_back ((uint8_t) (v & 0xFFu)); body.push_back ((uint8_t) ((v >> 8) & 0xFFu)); };
+            // Header: headerExt=0, stickMeta=0, optMask=0, refW=1120, refH=680
+            u8 (0); u8 (0); u8 (0); u16 (1120); u16 (680);
+            // Layout: wideCoords=0, count=3: spectrum(2), virtuPet(19), loudness(0)
+            u8 (0); u8 (3);
+            u8 (2);  u8 (0);  u8 (0); u8 (70); u8 (85); // spectrum
+            u8 (19); u8 (10); u8 (10); u8 (20); u8 (20); // virtuPet (code 19)
+            u8 (0);  u8 (70); u8 (0); u8 (70); u8 (85); // loudness
+            // Floating: count=2: virtuPet(19), winamp_player(32)
+            u8 (2);
+            u8 (19); u8 (128); u8 (128); u16 (160); u16 (160);
+            u8 (32); u8 (64);  u8 (64);  u16 (344); u16 (220);
+
+            // flags: uncompressed (0x00) | layoutOnly (1<<1) | hasLayout (0x10) | hasFloating (0x20)
+            const uint8_t flags = (uint8_t) ((1u << 1) | 0x10u | 0x20u);
+            auto crc16 = [] (const uint8_t* data, size_t len, uint16_t seed) -> uint16_t
+            {
+                uint16_t crc = seed;
+                for (size_t i = 0; i < len; ++i)
+                {
+                    crc ^= (uint16_t) ((uint16_t) data[i] << 8);
+                    for (int b = 0; b < 8; ++b)
+                        crc = (crc & 0x8000u) ? (uint16_t) ((crc << 1) ^ 0x1021u) : (uint16_t) (crc << 1);
+                }
+                return crc;
+            };
+            uint16_t crc = crc16 (&flags, 1, 0xFFFFu);
+            crc = crc16 (body.data(), body.size(), crc);
+
+            std::vector<uint8_t> wire;
+            wire.push_back (flags);
+            wire.push_back ((uint8_t) (crc & 0xFFu));
+            wire.push_back ((uint8_t) ((crc >> 8) & 0xFFu));
+            wire.insert (wire.end(), body.begin(), body.end());
+
+            constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            std::string b64;
+            for (size_t i = 0; i < wire.size(); i += 3)
+            {
+                const uint32_t a = wire[i];
+                const uint32_t b = (i + 1 < wire.size()) ? wire[i + 1] : 0u;
+                const uint32_t c = (i + 2 < wire.size()) ? wire[i + 2] : 0u;
+                const uint32_t v = (a << 16) | (b << 8) | c;
+                b64 += kB64[(v >> 18) & 63u];
+                b64 += kB64[(v >> 12) & 63u];
+                if (i + 1 < wire.size()) b64 += kB64[(v >> 6) & 63u];
+                if (i + 2 < wire.size()) b64 += kB64[v & 63u];
+            }
+            return juce::String ("Y2K-SET://1-") + juce::String (b64);
+        };
+        const auto legacyDecoded = y2k::preset::decodeDeskShortCode (buildLegacyWireShortCodeWithPet());
+        const bool legacyWireDropsPet = legacyDecoded.isValid()
+                                     && ! treeHasVirtuPet (legacyDecoded.package.layoutTree)
+                                     && ! treeHasVirtuPet (legacyDecoded.package.floatingTree)
+                                     && legacyDecoded.package.layoutTree.getNumChildren() == 2
+                                     && legacyDecoded.package.floatingTree.getNumChildren() == 1;
+
+        // 4) Live Editor end-to-end: (A) when NO pet is active, poisoned layouts/short codes/local XML add 0 pets;
+        //    (B) when a live floating VirtuPet IS active, NONE of ShortCode / Workshop / Revert / Restore Pre-Preset /
+        //        Local XML / 9:16 Vertical Preset / Ctrl+Z Undo deletes, duplicates, or resets the pet!
+        juce::String applyErr;
+        y2k::preset::ApplyOptions noResize;
+        noResize.allowWindowResize = false;
+
+        // (A) Zero pet before -> zero pet after applying poisoned package + poisoned local XML
+        const bool noPetBefore = ! ed->hasActiveVirtuPet();
+        const bool appliedPoisonedNoPet = ed->applyWorkshopPresetPackage (poisoned, applyErr, noResize);
+        const bool stillZeroAfterWorkshop = ! ed->hasActiveVirtuPet();
+
+        auto tmpLayoutXml = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_t10_poison_layout_" + juce::String (juce::Time::currentTimeMillis()) + ".xml");
+        tmpLayoutXml.replaceWithText (
+            "<PBEQ_Layout>"
+            "  <Module type=\"spectrum\" id=\"1\" x=\"0\" y=\"0\" w=\"500\" h=\"500\"/>"
+            "  <Module type=\"virtuPet\" id=\"2\" floating=\"1\" x=\"20\" y=\"20\" w=\"160\" h=\"160\"/>"
+            "  <Module type=\"virtuPet\" id=\"3\" x=\"40\" y=\"40\" w=\"160\" h=\"160\"/>"
+            "</PBEQ_Layout>");
+        juce::String localErr;
+        const bool loadedLocalNoPet = ed->hotLoadLocalArchiveFile (tmpLayoutXml, localErr);
+        const bool stillZeroAfterLocal = ! ed->hasActiveVirtuPet();
+
+        // (B) Spawn a live VirtuPet floating record + verify every layout swap preserves its exact state & HWND untouched
+        juce::ValueTree petState ("state");
+        petState.setProperty ("intimacySchemaVersion", 2, nullptr);
+        petState.setProperty ("intimacyPoints", 420, nullptr);
+        ws->addFloatingState ("pet_keep_99", ModuleType::virtuPet,
+                              { 0, 0, 160, 160 }, { 100, 100, 160, 160 },
+                              petState, true);
+
+        void* firstPetHwnd = nullptr;
+        auto verifyPreservedPetRecord = [&]() -> bool
+        {
+            if (! ed->hasActiveVirtuPet())
+                return false;
+            void* curHwnd = ed->getVirtuPetWindowHandle();
+            if (curHwnd != nullptr)
+            {
+                if (firstPetHwnd == nullptr)
+                    firstPetHwnd = curHwnd;
+                else if (firstPetHwnd != curHwnd)
+                    return false; // Must never destroy & recreate the live VirtuPet window!
+            }
+            const auto& raw = ws->getFloatingModuleStatesRaw();
+            int petCount = 0;
+            bool intact = false;
+            for (const auto& [id, st] : raw)
+            {
+                if (st.type == ModuleType::virtuPet)
+                {
+                    ++petCount;
+                    if (id == "pet_keep_99"
+                        && (int) st.moduleState.getProperty ("intimacyPoints", 0) == 420)
+                        intact = true;
+                }
+            }
+            return petCount == 1 && intact;
+        };
+
+        // Capture Workshop package / ShortCode while pet is present -> must NOT include pet
+        const auto capturedPkg = ed->captureCurrentWorkshopPreset (
+            y2k::preset::PresetKind::fullSetup, "LiveWithPet", false);
+        const bool captureExcludesPet = ! treeHasVirtuPet (capturedPkg.layoutTree)
+                                     && ! treeHasVirtuPet (capturedPkg.floatingTree);
+
+        // Apply DeskShortCode (without pet) -> pet MUST survive untouched!
+        juce::String scErr;
+        const bool scApplied = ed->applyDeskShortCodeText (enc.code, &scErr);
+        const bool petAfterShortCode = verifyPreservedPetRecord();
+
+        // Apply poisoned Workshop package (with pet) -> our pet MUST survive untouched & no 2nd pet!
+        const bool wksApplied = ed->applyWorkshopPresetPackage (poisoned, applyErr, noResize);
+        const bool petAfterWorkshop = verifyPreservedPetRecord();
+
+        // Revert Workshop -> pet MUST survive untouched!
+        ed->revertWorkshopPreApplySnapshot();
+        const bool petAfterRevert = verifyPreservedPetRecord();
+
+        // Switch to 9:16 vertical preset + Restore Pre-Preset -> pet MUST survive untouched!
+        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::verticalCyberBeat);
+        const bool petAfter9x16 = verifyPreservedPetRecord();
+        ed->restorePrePresetLayout();
+        const bool petAfterRestoreBanner = verifyPreservedPetRecord();
+
+        // Hot-load local layout XML containing poisoned pets -> our pet MUST survive untouched!
+        const bool localWithPetOk = ed->hotLoadLocalArchiveFile (tmpLayoutXml, localErr);
+        const bool petAfterLocalXml = verifyPreservedPetRecord();
+        tmpLayoutXml.deleteFile();
+
+        // Ctrl+Z layout undo -> pet MUST survive untouched!
+        ws->undo();
+        const bool petAfterUndo = verifyPreservedPetRecord();
+
+        // Clean up synthetic floating pet record (ed destructor closes the floating window cleanly)
+        ws->loadFloatingModulesFromTree ({}, /*preserveVirtuPet=*/false);
+
+        check (codecStripsPet && xmlStripsPet && legacyWireDropsPet
+               && noPetBefore && appliedPoisonedNoPet && stillZeroAfterWorkshop
+               && loadedLocalNoPet && stillZeroAfterLocal
+               && captureExcludesPet && scApplied && petAfterShortCode
+               && wksApplied && petAfterWorkshop && petAfterRevert
+               && petAfter9x16 && petAfterRestoreBanner
+               && localWithPetOk && petAfterLocalXml && petAfterUndo,
+               "T10 Total VirtuPet decoupling across DeskShortCode, Workshop, Revert, Restore Banner, 9:16 Presets, Local XML, and Ctrl+Z Undo",
+               "codec=" + juce::String (codecStripsPet ? 1 : 0)
+               + " xml=" + juce::String (xmlStripsPet ? 1 : 0)
+               + " wire=" + juce::String (legacyWireDropsPet ? 1 : 0)
+               + " noPet=" + juce::String ((noPetBefore && stillZeroAfterWorkshop && stillZeroAfterLocal) ? 1 : 0)
+               + " cap=" + juce::String (captureExcludesPet ? 1 : 0)
+               + " sc=" + juce::String ((scApplied && petAfterShortCode) ? 1 : 0)
+               + " wks=" + juce::String ((wksApplied && petAfterWorkshop) ? 1 : 0)
+               + " rev=" + juce::String (petAfterRevert ? 1 : 0)
+               + " v916=" + juce::String (petAfter9x16 ? 1 : 0)
+               + " rst=" + juce::String (petAfterRestoreBanner ? 1 : 0)
+               + " loc=" + juce::String ((localWithPetOk && petAfterLocalXml) ? 1 : 0)
+               + " undo=" + juce::String (petAfterUndo ? 1 : 0));
+    }
+
+    // ========================================================================
+    // T11: VirtuPet Hide-to-Tray HUD [–] button, state cleanup, callback order,
+    //      fullscreen orthogonality, persistence round-trip, and tray restore
+    // ========================================================================
+    {
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+        Y2KmeterAudioProcessor proc;
+        proc.prepareToPlay (48000.0, 512);
+
+        bool hudGeometryOk = false;
+        bool hideStateOk = false;
+        bool callbackOrderOk = false;
+        bool fullscreenOrthogonalOk = false;
+        bool coldRestoreHiddenOk = false;
+        bool restoreFromTrayOk = false;
+        juce::String savedFloatingXml;
+
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
+            auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+            auto* ws = (ed != nullptr) ? ed->getWorkspace() : nullptr;
+            if (ed != nullptr && ws != nullptr)
+            {
+                ed->setBounds (0, 0, 1280, 760);
+                ed->resized();
+
+                // Adopt VirtuPet (popped out to floating window with DesktopStageCallbacks wired)
+                auto* added = ws->addModuleByType (ModuleType::virtuPet);
+                auto* pet = dynamic_cast<VirtuPetModule*> (ed->findVirtuPetModuleForTest());
+                if (added != nullptr && pet != nullptr)
+                {
+                    pet->restorePersistentState ("Mametchi", 92.0f, 94.0f);
+                    pet->setIntimacyPointsForTest (60); // Lv.5 -> Trick button visible alongside [–]
+                    pet->setDesktopScale (1);           // Tightest 1x stage width (208px) -> stress test pill fit!
+                    pet->setFocusVisual (true);
+
+                    const auto pillRc  = pet->getFloatingHudPillBoundsForTest();
+                    const auto trickRc = pet->getTrickButtonBoundsForTest();
+                    const auto scaleRc = pet->getScaleButtonBoundsForTest();
+                    const auto trayRc  = pet->getTrayHideButtonBoundsForTest();
+                    hudGeometryOk = pet->hasTrayHideButton()
+                                 && ! pillRc.isEmpty()
+                                 && ! trickRc.isEmpty()
+                                 && ! scaleRc.isEmpty()
+                                 && ! trayRc.isEmpty()
+                                 && pillRc.contains (trayRc)
+                                 && ! trickRc.intersects (scaleRc)
+                                 && ! scaleRc.intersects (trayRc)
+                                 && scaleRc.getRight() < trayRc.getX();
+
+                    // Spawn toy & snack bait + click-through to verify hide-to-tray cleans all transient states
+                    pet->spawnDesktopToy (VirtuPetModule::DesktopToyKind::bouncyBall);
+                    pet->startSnackBaitTeaseMode();
+                    pet->setTaskbarClickThroughEnabled (true);
+
+                    // Record exact callback sequence: onVirtuPetTrayStateChanged(true) MUST fire BEFORE onFloatingWindowsChanged(0)
+                    std::vector<juce::String> events;
+                    ed->onVirtuPetTrayStateChanged = [&] (bool hidden)
+                    {
+                        events.push_back (hidden ? "tray:hide" : "tray:show");
+                    };
+                    ed->onFloatingWindowsChanged = [&] (int visibleCount)
+                    {
+                        events.push_back ("float:" + juce::String (visibleCount));
+                    };
+
+                    pet->requestHideToTray();
+
+                    hideStateOk = ed->hasActiveVirtuPet()
+                               && ed->isVirtuPetHiddenInTray()
+                               && ! ed->isVirtuPetVisibleOnDesktop()
+                               && ed->getFloatingWindowCount() == 1
+                               && ed->getVisibleFloatingWindowCount() == 0
+                               && ! ed->hasVisibleFloatingWindows()
+                               && pet->isHiddenInTray()
+                               && ! pet->isToyActiveForTest()
+                               && ! pet->isSnackBaitActiveForTest()
+                               && ! pet->isTaskbarClickThroughEnabled();
+
+                    callbackOrderOk = (events.size() == 2 && events[0] == "tray:hide" && events[1] == "float:0");
+
+                    // Fullscreen auto-hide enter + exit MUST NOT unhide a tray-stashed pet
+                    ed->setVirtuPetHiddenByFullscreen (true);
+                    ed->setVirtuPetHiddenByFullscreen (false);
+                    fullscreenOrthogonalOk = ed->isVirtuPetHiddenInTray()
+                                          && ! ed->isVirtuPetVisibleOnDesktop()
+                                          && ed->getVisibleFloatingWindowCount() == 0;
+
+                    savedFloatingXml = proc.getSavedFloatingModulesXml();
+                }
+            }
+        }
+
+        // Cold-start persistence round-trip: a fresh editor on the same processor restores VirtuPet STILL hidden in tray!
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> baseEd2 (proc.createEditor());
+            auto* ed2 = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd2.get());
+            auto* ws2 = (ed2 != nullptr) ? ed2->getWorkspace() : nullptr;
+            if (ed2 != nullptr && ws2 != nullptr)
+            {
+                ed2->setBounds (0, 0, 1280, 760);
+                ed2->resized();
+
+                auto* pet2 = dynamic_cast<VirtuPetModule*> (ed2->findVirtuPetModuleForTest());
+                coldRestoreHiddenOk = savedFloatingXml.contains ("hiddenInTray=\"1\"")
+                                   && pet2 != nullptr
+                                   && ed2->hasActiveVirtuPet()
+                                   && ed2->isVirtuPetHiddenInTray()
+                                   && ! ed2->isVirtuPetVisibleOnDesktop()
+                                   && ed2->getFloatingWindowCount() == 1
+                                   && ed2->getVisibleFloatingWindowCount() == 0
+                                   && pet2->isHiddenInTray()
+                                   && pet2->getIntimacyPoints() == 60
+                                   && pet2->getRoleName() == "Mametchi";
+
+                // Now restore from tray -> visible on desktop with full progress preserved
+                ed2->showVirtuPetFromTray();
+                restoreFromTrayOk = ed2->hasActiveVirtuPet()
+                                 && ! ed2->isVirtuPetHiddenInTray()
+                                 && ed2->isVirtuPetVisibleOnDesktop()
+                                 && ed2->getVisibleFloatingWindowCount() == 1
+                                 && pet2 != nullptr
+                                 && ! pet2->isHiddenInTray()
+                                 && pet2->getIntimacyPoints() == 60
+                                 && pet2->getRoleName() == "Mametchi";
+
+                ws2->loadFloatingModulesFromTree ({}, /*preserveVirtuPet=*/false);
+            }
+        }
+
+        check (hudGeometryOk && hideStateOk && callbackOrderOk
+               && fullscreenOrthogonalOk && coldRestoreHiddenOk && restoreFromTrayOk,
+               "T11 VirtuPet hide-to-tray [–] HUD geometry, state cleanup, callback order, fullscreen orthogonality & persistence round-trip",
+               "hud=" + juce::String (hudGeometryOk ? 1 : 0)
+               + " hide=" + juce::String (hideStateOk ? 1 : 0)
+               + " ord=" + juce::String (callbackOrderOk ? 1 : 0)
+               + " fs=" + juce::String (fullscreenOrthogonalOk ? 1 : 0)
+               + " cold=" + juce::String (coldRestoreHiddenOk ? 1 : 0)
+               + " show=" + juce::String (restoreFromTrayOk ? 1 : 0));
+    }
+
+    // ========================================================================
+    // T12: Legacy 7/7 -> Automatic 19/19 Steam Achievement Completion Backfill
+    //      (delayed UserStatsReceived_t, anti-IPC-storm, partial 6/7 guard,
+    //       mid-session 7th legacy unlock, offline 7th -> online backfill, non-Steam)
+    // ========================================================================
+    {
+        static const char* const kLegacy7[] = {
+            y2k::ach::ids::firstBoot,
+            y2k::ach::ids::marathon,
+            y2k::ach::ids::milkdropDiver,
+            y2k::ach::ids::paletteSmith,
+            y2k::ach::ids::capture,
+            y2k::ach::ids::loudnessMaster,
+            y2k::ach::ids::isaacDeptStore,
+        };
+
+        auto makeTempPropsFile = [] (const char* suffix) -> juce::File
+        {
+            auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile (juce::String ("y2k_t12_") + suffix + "_"
+                                        + juce::String (juce::Time::currentTimeMillis()) + ".xml");
+            f.deleteFile();
+            return f;
+        };
+
+        juce::PropertiesFile::Options opts;
+        opts.applicationName = "y2k_t12_legacy_ach";
+        opts.filenameSuffix  = ".settings";
+        opts.folderName      = "y2k_t12_legacy_ach";
+        opts.storageFormat   = juce::PropertiesFile::storeAsXML;
+
+        // 1) Veteran who already had all 7 legacy achievements on Steam server (fresh local settings,
+        //    delayed UserStatsReceived_t): waits cleanly, then unlocks all 12 expansion in 1 batch call,
+        //    and 100 subsequent ticks trigger 0 additional queries/batches!
+        bool delayedVeteranOk = false;
+        {
+            auto tmp = makeTempPropsFile ("vet");
+            gMockSteam = {};
+            gMockSteam.available = true;
+            gMockSteam.statsReady = false;
+            for (const char* id : kLegacy7)
+                gMockSteam.unlockCounts[id] = 1;
+            y2k::steam::detail::installBackend (&kMockSteamBackend);
+
+            {
+                juce::PropertiesFile props (tmp, opts);
+                y2k::ach::attach (props);
+                y2k::ach::onSteamTick();
+                const bool waitedBeforeReady = (gMockSteam.batchCalls == 0 && (int) gMockSteam.unlockCounts.size() == 7);
+
+                gMockSteam.statsReady = true;
+                y2k::ach::onSteamTick();
+                const int queriesAfterGrant = gMockSteam.isUnlockedQueries;
+                const int batchesAfterGrant = gMockSteam.batchCalls;
+                const int totalAfterGrant   = (int) gMockSteam.unlockCounts.size();
+
+                for (int i = 0; i < 100; ++i)
+                    y2k::ach::onSteamTick();
+
+                delayedVeteranOk = waitedBeforeReady
+                                && batchesAfterGrant == 1
+                                && totalAfterGrant == y2k::ach::ids::kTotalAchievementCount
+                                && gMockSteam.batchCalls == 1
+                                && gMockSteam.isUnlockedQueries == queriesAfterGrant;
+                y2k::ach::detach();
+            }
+            tmp.deleteFile();
+        }
+
+        // 2) Partial 6/7 user does NOT auto-unlock; unlocking the 7th mid-session immediately completes 19/19!
+        bool partialThenCompleteOk = false;
+        {
+            auto tmp = makeTempPropsFile ("partial");
+            gMockSteam = {};
+            gMockSteam.available = true;
+            gMockSteam.statsReady = true;
+            for (int i = 0; i < 6; ++i) // missing ACH_ISAAC_DEPT_STORE (#7)
+                gMockSteam.unlockCounts[kLegacy7[i]] = 1;
+            y2k::steam::detail::installBackend (&kMockSteamBackend);
+
+            {
+                juce::PropertiesFile props (tmp, opts);
+                y2k::ach::attach (props);
+                y2k::ach::onSteamTick();
+                const bool stillSix = (gMockSteam.batchCalls == 0 && (int) gMockSteam.unlockCounts.size() == 6);
+
+                // Unlock the 7th legacy achievement mid-session -> immediately grants all 12 expansion achievements!
+                y2k::ach::reportWebsiteVisited();
+                partialThenCompleteOk = stillSix
+                                     && gMockSteam.batchCalls == 1
+                                     && (int) gMockSteam.unlockCounts.size() == y2k::ach::ids::kTotalAchievementCount;
+                y2k::ach::detach();
+            }
+            tmp.deleteFile();
+        }
+
+        // 3) Offline 7th legacy achievement -> next Steam online launch replays 7th AND grants 19/19!
+        bool offline7thBackfillOk = false;
+        {
+            auto tmp = makeTempPropsFile ("offline7");
+            gMockSteam = {};
+            gMockSteam.available = false;
+            gMockSteam.statsReady = false;
+            y2k::steam::detail::installBackend (&kMockSteamBackend);
+            {
+                juce::PropertiesFile props (tmp, opts);
+                y2k::ach::attach (props);
+                y2k::ach::reportWebsiteVisited(); // queued offline
+                y2k::ach::detach();
+                props.saveIfNeeded();
+            }
+
+            // Reopen online via Steam with first 6 already on Steam server
+            gMockSteam = {};
+            gMockSteam.available = true;
+            gMockSteam.statsReady = true;
+            for (int i = 0; i < 6; ++i)
+                gMockSteam.unlockCounts[kLegacy7[i]] = 1;
+            {
+                juce::PropertiesFile props (tmp, opts);
+                y2k::ach::attach (props);
+                offline7thBackfillOk = (gMockSteam.batchCalls == 1)
+                                    && ((int) gMockSteam.unlockCounts.size() == y2k::ach::ids::kTotalAchievementCount)
+                                    && ! props.containsKey ("steam.pendingAchievements");
+                y2k::ach::detach();
+            }
+            tmp.deleteFile();
+        }
+
+        // 4) Non-Steam build (backend == nullptr): zero unlocks, zero pending writes
+        bool nonSteamZeroOk = false;
+        {
+            auto tmp = makeTempPropsFile ("nonsteam");
+            y2k::steam::detail::installBackend (nullptr);
+            {
+                juce::PropertiesFile props (tmp, opts);
+                y2k::ach::attach (props);
+                y2k::ach::onSteamTick();
+                y2k::ach::reportWebsiteVisited();
+                nonSteamZeroOk = ! props.containsKey ("steam.pendingAchievements");
+                y2k::ach::detach();
+            }
+            tmp.deleteFile();
+        }
+
+        check (delayedVeteranOk && partialThenCompleteOk && offline7thBackfillOk && nonSteamZeroOk,
+               "T12 Legacy 7/7 -> automatic 19/19 Steam achievement backfill (delayed stats, mid-session 7th, offline replay, non-Steam isolation)",
+               "vet=" + juce::String (delayedVeteranOk ? 1 : 0)
+               + " mid=" + juce::String (partialThenCompleteOk ? 1 : 0)
+               + " off=" + juce::String (offline7thBackfillOk ? 1 : 0)
+               + " ns=" + juce::String (nonSteamZeroOk ? 1 : 0));
     }
 }
 

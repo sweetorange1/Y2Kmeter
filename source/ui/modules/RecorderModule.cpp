@@ -1233,6 +1233,9 @@ void RecorderModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // toFront / 关闭按钮 / 标题栏拖拽 等
 
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+
     if (e.mods.isPopupMenu())
         return;
 
@@ -1270,6 +1273,18 @@ void RecorderModule::mouseUp (const juce::MouseEvent& e)
 void RecorderModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
+
+    if (isPanelChromePointerActive()
+        || isResizeEdgePoint (e.getPosition())
+        || (e.mods.isAltDown() && ! isLayoutLockedInHost()))
+    {
+        if (formatChipHovered_)
+        {
+            formatChipHovered_ = false;
+            repaint();
+        }
+        return;
+    }
 
     const auto rects = computeRects (getContentBounds());
     const bool hoverChip = ! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition());

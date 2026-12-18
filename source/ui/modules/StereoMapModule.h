@@ -56,6 +56,7 @@ public:
 
     void setMode (Mode m);
     Mode getMode() const noexcept { return mode; }
+    bool isBulletTimeActive() const noexcept { return bulletTimeActive; }
 
     // 模式 + FFT scale 写入布局存档（mode: "pan" / "cancel"；fftScale: 0 Log / 1 Mel / 2 Linear）
     juce::ValueTree saveModuleSpecificState() const override;

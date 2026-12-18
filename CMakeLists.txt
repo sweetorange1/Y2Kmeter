@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.7.0 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.7.1 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.7.0
+        VERSION 3.7.1
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.7.0
+        VERSION 3.7.1
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -2123,6 +2123,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_window_resize_export_backdrop_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_window_resize_export_backdrop_test COMMAND Y2Kmeter_window_resize_export_backdrop_test)
+
+# 全模块边界缩放防误触（极坐标声环 / 编织示波 / 扒谱 / 频谱 / 示波器 / 波形 / 语谱 / 录音机 / 小工具 / MilkDrop）回归测试
+add_executable(Y2Kmeter_module_edge_resize_test tests/module_edge_resize_test.cpp)
+target_compile_features(Y2Kmeter_module_edge_resize_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_module_edge_resize_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_module_edge_resize_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_module_edge_resize_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_module_edge_resize_test COMMAND Y2Kmeter_module_edge_resize_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

@@ -1064,7 +1064,9 @@ void ToyDirector::mouseDown (const juce::MouseEvent& e)
     }
 
     // E.5 统一 onClick：可点击 actor 优先消费（Clippo / Invader / TruePeak OK 等）
-    if (panel && panel->toyState)
+    if (panel && panel->toyState
+        && ! panel->isPanelChromePointerActive()
+        && ! panel->isResizeEdgePoint (e.getEventRelativeTo (panel).getPosition()))
     {
         const auto panelPos = e.getEventRelativeTo (panel).getPosition().toFloat();
         for (auto& a : panel->toyState->actors)
@@ -1111,7 +1113,7 @@ void ToyDirector::spawnBurst (juce::Point<float> at)
 
 void ToyDirector::routeModule (ModulePanel& panel, const juce::MouseEvent& e)
 {
-    if (! panel.isToyInteractionEnabled())
+    if (! panel.isToyInteractionEnabled() || panel.isPanelChromePointerActive())
         return;
 
     const auto p = e.getEventRelativeTo (&panel).getPosition();

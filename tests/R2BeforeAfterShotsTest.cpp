@@ -1339,12 +1339,22 @@ void runFastRound2HermeticAssertions()
                             dawLegacyKeepOk = false;
                     }
 
-                    // 3) Main-window close policy: VirtuPet keeps process alive in tray (Winamp parity) on Win & macOS
+                    // 3) Main-window close policy: visible VirtuPet prompts user by default and respects saved CloseWithPetPref
                     using namespace y2k::standalone;
-                    const bool closePolicyWinOk = (decideMainWindowCloseAction ({ false, false, true, false, true })
-                                                   == MainWindowCloseDecision::hideToTrayKeepWinamp);
-                    const bool closePolicyMacOk = (decideMainWindowCloseAction ({ true, false, true, false, true })
-                                                   == MainWindowCloseDecision::hideToTrayKeepWinamp);
+                    const bool closePolicyWinOk =
+                        (decideMainWindowCloseAction ({ false, false, true, false, true, CloseWithPetPref::ask })
+                         == MainWindowCloseDecision::askUserWithVirtuPet)
+                        && (decideMainWindowCloseAction ({ false, false, true, false, true, CloseWithPetPref::keepPet })
+                            == MainWindowCloseDecision::hideToTrayKeepWinamp)
+                        && (decideMainWindowCloseAction ({ false, false, true, false, true, CloseWithPetPref::stashBothToTray })
+                            == MainWindowCloseDecision::hideMainAndPetToTray)
+                        && (decideMainWindowCloseAction ({ false, false, true, false, true, CloseWithPetPref::quitAll })
+                            == MainWindowCloseDecision::quitApplication);
+                    const bool closePolicyMacOk =
+                        (decideMainWindowCloseAction ({ true, false, true, false, true, CloseWithPetPref::ask })
+                         == MainWindowCloseDecision::askUserWithVirtuPet)
+                        && (decideMainWindowCloseAction ({ true, false, true, false, true, CloseWithPetPref::keepPet })
+                            == MainWindowCloseDecision::hideToTrayKeepWinamp);
                     const bool closePolicyNoneOk = (decideMainWindowCloseAction ({ false, false, true, false, false })
                                                     == MainWindowCloseDecision::quitApplication);
 

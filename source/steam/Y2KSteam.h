@@ -52,6 +52,8 @@ namespace y2k::steam
         int  (*getAppInstallDir)(unsigned int appId, char* outUtf8, int outBufBytes) = nullptr;
         bool (*activateOverlayToWebPage)(const char* url)             = nullptr;
         bool (*initialiseEx)    (bool skipRestartIfNecessary)         = nullptr;
+        bool (*userStatsReady)  ()                                    = nullptr;
+        int  (*unlockBatch)     (const char* const* apiNames, int count) = nullptr;
     };
 
     namespace detail
@@ -69,9 +71,14 @@ namespace y2k::steam
 
     /** 启动时调用一次（幂等）。返回 true 表示 Steam 可用。
         返回 false 时程序必须继续以"无 Steam"模式正常工作。
-        若 skipRestartIfNecessary == true（例如开机 --autostart 静默常驻路径），
-        跳过 SteamAPI_RestartAppIfNecessary 与 SteamAPI_Init，绝不强拉 Steam 窗口、
-        不霸占好友「正在游戏」也不锁死家庭共享。
+        v3.7.1 免 Steam 直启策略：
+          · 若 skipRestartIfNecessary == true（例如 --autostart / --no-steam），
+            直接跳过 Steam 初始化；
+          · 仅当由 Steam 客户端拉起（进程环境含 SteamAppId/SteamGameId == 4972120）
+            或开发构建目录存在 steam_appid.txt 时才连接 SteamAPI_Init()；
+          · 直接双击本地 exe / 桌面 .lnk 快捷方式 / 任务栏固定图标启动时不再调
+            SteamAPI_RestartAppIfNecessary，做到零唤起 Steam、不霸占好友「正在游戏」、
+            退出 Steam 也不会把 Y2Kmeter 带关。
         若 restartRequested() 为 true，说明 Steam 请求通过客户端重启本进程，
         调用方应尽快退出。 */
     bool initialise (bool skipRestartIfNecessary = false);
@@ -112,6 +119,13 @@ namespace y2k::steam
 
     /** 查询是否已解锁。Steam 不可用时恒 false。 */
     bool isUnlocked (const char* apiName);
+
+    /** Steam 当前用户成就/统计缓存是否已从服务器拉取就绪（UserStatsReceived_t）。
+        未安装后端或 Steam 不可用时恒 false。 */
+    bool userStatsReady();
+
+    /** 批量解锁多条成就并仅触发一次 StoreStats()，返回调用后处于已解锁状态的条数。 */
+    int unlockBatch (const char* const* apiNames, int count);
 
     // ------------------------------------------------------
     // DLC / 安装目录查询（仅 Steam 版 Standalone 生效，其余构建静默返回 false / 0）

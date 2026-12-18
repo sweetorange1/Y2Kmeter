@@ -1236,6 +1236,15 @@ void SpectrogramModule::mouseMove (const juce::MouseEvent& e)
 void SpectrogramModule::mouseDrag (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDrag (e);
+    if (isPanelChromePointerActive())
+    {
+        if (hoverActive)
+        {
+            hoverActive = false;
+            repaintHover (getCanvasBounds (getContentBounds()));
+        }
+        return;
+    }
 
     const auto canvas = getCanvasBounds (getContentBounds());
     const auto pos    = e.getPosition();
@@ -1261,9 +1270,12 @@ void SpectrogramModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
 
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+
     if (isToyInteractionEnabled()
         && e.mods.isLeftButtonDown()
-        && getCanvasBounds (getContentBounds()).reduced (6).contains (e.getPosition())
+        && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
         hold.press();

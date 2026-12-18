@@ -2514,6 +2514,15 @@ void SpectrumModule::mouseMove(const juce::MouseEvent& e)
 void SpectrumModule::mouseDrag (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDrag (e);
+    if (isPanelChromePointerActive())
+    {
+        if (hoverActive)
+        {
+            hoverActive = false;
+            repaintHover (getCanvasBounds (getContentBounds()));
+        }
+        return;
+    }
 
     // 按住拖动期间 JUCE 只派发 mouseDrag（mouseMove 会被抑制），若不同步更新
     //   hoverPos，十字线与频率/dB 读数就会停在按下那一刻的位置不动。
@@ -2546,12 +2555,16 @@ void SpectrumModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
-    // 只在"左键按在频谱画布内"且模块互动未关闭时进入子弹时间：
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+
+    // 只在"左键按在频谱画布内（避开边缘缩放热区与抽屉）"且模块互动未关闭时进入子弹时间：
     //   工具栏按钮 / 标题栏 / 边缘的按下交给基类逻辑（拖动、resize），
     //   不触发减速（JUCE 的按钮点击先于本组件的 mouseDown，互不干扰）。
     if (isToyInteractionEnabled()
         && e.mods.isLeftButtonDown()
-        && getCanvasBounds (getContentBounds()).contains (e.getPosition()))
+        && getCanvasBounds (getContentBounds()).contains (e.getPosition())
+        && ! getControlDrawerBounds().contains (e.getPosition()))
     {
         bulletTimeActive = true;
         ghostMix = 1.0f;          // 曲线立即切换为残影色

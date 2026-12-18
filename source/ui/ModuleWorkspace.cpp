@@ -7139,7 +7139,9 @@ juce::ValueTree ModuleWorkspace::saveLayoutTree (bool preferNormalUnstretchedBou
     return tree;
 }
 
-bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool importLegacyFloating)
+bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree,
+                                         bool importLegacyFloating,
+                                         bool preserveVirtuPet)
 {
     if (! tree.hasType(kLayoutRoot))
         return false;
@@ -7172,12 +7174,20 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
 
     // 清空现有 canvas 模块 + 拼豆贴画。
     //   注意：不动 floatingModuleStates_ —— 布局槽只负责 canvas 内模块，
-    //   脱离态模块由独立的浮动记录（loadFloatingModulesFromTree）维护。
+    //   脱离态模块由独立的浮动记录（loadFloatingModulesFromTree）维护；
+    //   当 preserveVirtuPet == true 时同样原地保留已有的嵌入态 VirtuPet。
+    int maxId = 0;
     {
         const juce::ScopedValueSetter<bool> suspendUndo (undoSuspended_, true);
         for (int i = modules.size(); --i >= 0;)
         {
-            if (auto* m = modules.getUnchecked (i))
+            auto* m = modules.getUnchecked (i);
+            if (preserveVirtuPet && m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+            {
+                maxId = juce::jmax (maxId, m->getModuleId().getIntValue());
+                continue;
+            }
+            if (m != nullptr)
                 m->setControlPanelOpen (false);
             modules.remove(i);
         }
@@ -7197,7 +7207,6 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
     activeResizeHandle = ResizeHandle::none;
     repaint();
 
-    int maxId = 0;
     for (int i = 0; i < tree.getNumChildren(); ++i)
     {
         const auto node = tree.getChild(i);
@@ -7263,7 +7272,7 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
                 {
                     bool typeOk = false;
                     const auto type = stringToModuleType (node.getProperty (kPropType).toString(), &typeOk);
-                    if (typeOk)
+                    if (typeOk && (! preserveVirtuPet || type != ModuleType::virtuPet))
                     {
                         FloatingState legacy;
                         legacy.type   = type;
@@ -7284,8 +7293,15 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
                         if (type == ModuleType::virtuPet)
                             hydrateLegacyVirtuPetState (node, legacy.moduleState);
 
-                        floatingModuleStates_[idStr] = legacy;
-                        maxId = juce::jmax (maxId, idStr.getIntValue());
+                        juce::String targetId = idStr;
+                        if (preserveVirtuPet)
+                        {
+                            auto it = floatingModuleStates_.find (targetId);
+                            if (it != floatingModuleStates_.end() && it->second.type == ModuleType::virtuPet)
+                                targetId = juce::String (juce::jmax (nextIdCounter, maxId + 1));
+                        }
+                        floatingModuleStates_[targetId] = legacy;
+                        maxId = juce::jmax (maxId, targetId.getIntValue());
                     }
                 }
             }
@@ -7296,6 +7312,8 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
         const auto typeStr = node.getProperty(kPropType).toString();
         const auto type    = stringToModuleType(typeStr, &ok);
         if (! ok) continue;
+        if (preserveVirtuPet && type == ModuleType::virtuPet)
+            continue;
         const bool allowStandaloneOnlyModules = ! pluginHostMode_
                                                 && (juce::JUCEApplicationBase::isStandaloneApp()
                                                     || (onModulePopOutRequested != nullptr && popOutEnabled_));
@@ -7464,12 +7482,15 @@ juce::String ModuleWorkspace::saveLayoutAsXml (bool preferNormalUnstretchedBound
 // ----------------------------------------------------------
 // 脱离态模块独立存档（与 normal / stick T / stick B 槽解耦）
 // ----------------------------------------------------------
-juce::ValueTree ModuleWorkspace::saveFloatingModulesTree() const
+juce::ValueTree ModuleWorkspace::saveFloatingModulesTree (bool includeVirtuPet) const
 {
     juce::ValueTree tree (kFloatingRoot);
 
     for (const auto& [id, state] : floatingModuleStates_)
     {
+        if (! includeVirtuPet && state.type == ModuleType::virtuPet)
+            continue;
+
         juce::ValueTree node (kLayoutModule);
         node.setProperty (kPropFloating, true, nullptr);
         node.setProperty (kPropManualDetach, state.manuallyDetached, nullptr);
@@ -7505,13 +7526,36 @@ juce::String ModuleWorkspace::saveFloatingModulesAsXml() const
     return {};
 }
 
-void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
+void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree,
+                                                   bool preserveVirtuPet)
 {
-    floatingModuleStates_.clear();
-    if (! tree.isValid())
-        return;
-
     int maxId = 0;
+    if (preserveVirtuPet)
+    {
+        for (auto it = floatingModuleStates_.begin(); it != floatingModuleStates_.end();)
+        {
+            if (it->second.type == ModuleType::virtuPet)
+            {
+                maxId = juce::jmax (maxId, it->first.getIntValue());
+                ++it;
+            }
+            else
+            {
+                it = floatingModuleStates_.erase (it);
+            }
+        }
+    }
+    else
+    {
+        floatingModuleStates_.clear();
+    }
+
+    if (! tree.isValid())
+    {
+        if (maxId > 0)
+            nextIdCounter = juce::jmax (nextIdCounter, maxId + 1);
+        return;
+    }
 
     for (int i = 0; i < tree.getNumChildren(); ++i)
     {
@@ -7519,7 +7563,7 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         if (! node.hasType (kLayoutModule))
             continue;
 
-        const auto idStr = node.getProperty (kPropId).toString();
+        juce::String idStr = node.getProperty (kPropId).toString();
         if (idStr.isEmpty())
             continue;
 
@@ -7527,9 +7571,11 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         const auto type = stringToModuleType (node.getProperty (kPropType).toString(), &typeOk);
         if (! typeOk)
             continue;
+        if (preserveVirtuPet && type == ModuleType::virtuPet)
+            continue;
         const bool allowStandaloneOnlyModules = ! pluginHostMode_
                                                 && (juce::JUCEApplicationBase::isStandaloneApp()
-                                                    || (onModulePopOutRequested != nullptr && popOutEnabled_));
+                                                    || popOutEnabled_);
         if (! allowStandaloneOnlyModules && (type == ModuleType::winampPlayer || type == ModuleType::virtuPet))
             continue;
 
@@ -7572,6 +7618,13 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
                 state.moduleState.setProperty ("health", (double) node.getProperty (kPropVirtuPetHealth, 75.0), nullptr);
         }
 
+        if (preserveVirtuPet)
+        {
+            auto it = floatingModuleStates_.find (idStr);
+            if (it != floatingModuleStates_.end() && it->second.type == ModuleType::virtuPet)
+                idStr = juce::String (juce::jmax (nextIdCounter, maxId + 1));
+        }
+
         floatingModuleStates_[idStr] = state;
         maxId = juce::jmax (maxId, idStr.getIntValue());
     }
@@ -7580,27 +7633,30 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         nextIdCounter = juce::jmax (nextIdCounter, maxId + 1);
 }
 
-void ModuleWorkspace::loadFloatingModulesFromXml (const juce::String& xmlString)
+void ModuleWorkspace::loadFloatingModulesFromXml (const juce::String& xmlString,
+                                                  bool preserveVirtuPet)
 {
     if (xmlString.isEmpty())
     {
-        floatingModuleStates_.clear();
+        loadFloatingModulesFromTree ({}, preserveVirtuPet);
         return;
     }
 
     if (auto xml = juce::parseXML (xmlString))
-        loadFloatingModulesFromTree (juce::ValueTree::fromXml (*xml));
+        loadFloatingModulesFromTree (juce::ValueTree::fromXml (*xml), preserveVirtuPet);
     else
-        floatingModuleStates_.clear();
+        loadFloatingModulesFromTree ({}, preserveVirtuPet);
 }
 
-bool ModuleWorkspace::loadLayoutFromXml(const juce::String& xmlString, bool importLegacyFloating)
+bool ModuleWorkspace::loadLayoutFromXml(const juce::String& xmlString,
+                                        bool importLegacyFloating,
+                                        bool preserveVirtuPet)
 {
     if (xmlString.isEmpty()) return false;
     if (auto xml = juce::parseXML(xmlString))
     {
         const auto tree = juce::ValueTree::fromXml(*xml);
-        return loadLayoutFromTree(tree, importLegacyFloating);
+        return loadLayoutFromTree(tree, importLegacyFloating, preserveVirtuPet);
     }
     return false;
 }
@@ -10766,7 +10822,7 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
 
         bool ok = false;
         const auto type = stringToModuleType (node.getProperty (kPropType).toString(), &ok);
-        if (! ok)
+        if (! ok || type == ModuleType::virtuPet)
             continue;
 
         targets.push_back ({ node, type, node.getProperty (kPropId).toString() });
@@ -10787,11 +10843,13 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
         }
     }
 
-    // 移除不在目标快照中的模块
+    // 移除不在目标快照中的模块（VirtuPet 与布局撤回解耦，原地保留不增删）
     for (int i = modules.size(); --i >= 0;)
     {
         auto* m = modules.getUnchecked (i);
-        const bool keep = (m != nullptr && keepById.find (m->getModuleId()) != keepById.end());
+        const bool keep = (m != nullptr
+                           && (m->getModuleType() == ModuleType::virtuPet
+                               || keepById.find (m->getModuleId()) != keepById.end()));
         if (! keep)
         {
             if (maximizedPanel.getComponent() == m)

@@ -232,7 +232,8 @@ namespace
         expect (eqAutoOut.isValid(), "winamp eqAutoState preserved");
         expect (! eqAutoOut.getChildWithName ("trackPresets").isValid(), "winamp per-track EQ auto keys stripped");
 
-        // 4) All 29 canonical ModuleWorkspace type strings survive sanitization (regression for snake_case types)
+        // 4) All 28 layout-eligible canonical ModuleWorkspace type strings survive sanitization,
+        //    while "virtuPet" (decoupled independent companion) is strictly excluded from shared layouts & floating trees.
         const char* const kAllCanonicalTypes[] = {
             "loudness", "oscilloscope", "spectrum", "phase", "dynamics",
             "lufs_realtime", "true_peak", "oscilloscope_wave",
@@ -258,10 +259,28 @@ namespace
         std::vector<y2k::preset::BundledSticker> dummyStickers;
         juce::StringArray allTypesOut;
         auto cleanAll = y2k::preset::sanitizeLayoutTreeForShare (allMods, false, dummyStickers, nullptr, &allTypesOut);
-        expect (cleanAll.getNumChildren() == 29, "all 29 canonical Y2K module types survive sanitization");
+        expect (cleanAll.getNumChildren() == 28, "all 28 non-VirtuPet canonical Y2K module types survive sanitization");
+        expect (! allTypesOut.contains ("virtuPet"), "virtuPet strictly excluded from shared layout sanitization");
         expect (allTypesOut.contains ("vu_meter") && allTypesOut.contains ("stereo_field")
                 && allTypesOut.contains ("winamp_player"),
                 "snake_case module types preserved");
+
+        juce::ValueTree floatWithPet ("PBEQ_FloatingModules");
+        {
+            juce::ValueTree fp ("Module");
+            fp.setProperty ("type", "virtuPet", nullptr);
+            fp.setProperty ("id", "pet1", nullptr);
+            floatWithPet.appendChild (fp, nullptr);
+            juce::ValueTree fw ("Module");
+            fw.setProperty ("type", "winamp_player", nullptr);
+            fw.setProperty ("id", "wa1", nullptr);
+            floatWithPet.appendChild (fw, nullptr);
+        }
+        juce::StringArray floatTypesOut;
+        auto cleanFloatNoPet = y2k::preset::sanitizeFloatingTreeForShare (floatWithPet, &floatTypesOut);
+        expect (cleanFloatNoPet.getNumChildren() == 1 && ! floatTypesOut.contains ("virtuPet")
+                && floatTypesOut.contains ("winamp_player"),
+                "virtuPet strictly excluded from shared floating tree while winamp_player survives");
     }
 
     void testPackageRoundTripAndSecurity()

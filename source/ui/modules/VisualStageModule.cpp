@@ -2319,7 +2319,10 @@ void VisualStageModule::onToyInteractionEnabledChanged (bool enabled)
 void VisualStageModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
-    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown())
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown()
+        || getControlDrawerBounds().contains (e.getPosition()))
         return;
     const auto canvas = canvasBounds();
     if (! canvas.contains (e.getPosition()))
@@ -2343,6 +2346,12 @@ void VisualStageModule::mouseDown (const juce::MouseEvent& e)
 
 void VisualStageModule::mouseDrag (const juce::MouseEvent& e)
 {
+    if (isPanelChromePointerActive())
+    {
+        draggingInteractive = false;
+        ModulePanel::mouseDrag (e);
+        return;
+    }
     if (draggingInteractive && mode == (int) Mode::wireframe3D)
     {
         const auto d = e.getPosition() - lastDragPos;
@@ -2590,7 +2599,12 @@ double VisualStageModule::getParamValue (const juce::String& id) const
 
 void VisualStageModule::setParamValue (const juce::String& id, double v)
 {
-    if (id == "polar_mode")           mode          = juce::jlimit (0, 7, juce::roundToInt (v));
+    if (id == "polar_mode")
+    {
+        mode                = juce::jlimit (0, 7, juce::roundToInt (v));
+        draggingInteractive = false;
+        attractorStrength   = 0.0f;
+    }
     else if (id == "polar_wireShape") wireShape     = juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "polar_mirror")    mirrorMode    = juce::jlimit (0, 2, juce::roundToInt (v));
     else if (id == "polar_folds")     foldsIdx      = juce::jlimit (0, 2, juce::roundToInt (v));

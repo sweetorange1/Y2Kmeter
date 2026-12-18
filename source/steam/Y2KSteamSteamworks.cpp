@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #if defined(_WIN32)
  #ifndef WIN32_LEAN_AND_MEAN
@@ -41,6 +42,7 @@ namespace
     std::atomic<bool> g_restartRequest    { false };
     std::atomic<bool> g_disconnectPending { false };
     std::atomic<bool> g_gracefulShutdown  { false };
+    std::atomic<bool> g_userStatsReceived { false };
 
     std::mutex                      g_unlockCacheMutex;
     std::unordered_set<std::string> g_unlockedCache;
@@ -113,8 +115,9 @@ namespace
         ~SteamLifecycleListener() = default;
 
     private:
-        STEAM_CALLBACK (SteamLifecycleListener, onSteamShutdown, SteamShutdown_t);
-        STEAM_CALLBACK (SteamLifecycleListener, onIpcFailure,    IPCFailure_t);
+        STEAM_CALLBACK (SteamLifecycleListener, onSteamShutdown,     SteamShutdown_t);
+        STEAM_CALLBACK (SteamLifecycleListener, onIpcFailure,        IPCFailure_t);
+        STEAM_CALLBACK (SteamLifecycleListener, onUserStatsReceived, UserStatsReceived_t);
     };
 
     void SteamLifecycleListener::onSteamShutdown (SteamShutdown_t* /*param*/)
@@ -131,6 +134,12 @@ namespace
         g_disconnectPending.store (true, std::memory_order_release);
     }
 
+    void SteamLifecycleListener::onUserStatsReceived (UserStatsReceived_t* param)
+    {
+        if (param != nullptr && param->m_nGameID == kAppId && param->m_eResult == k_EResultOK)
+            g_userStatsReceived.store (true, std::memory_order_release);
+    }
+
     std::unique_ptr<SteamLifecycleListener> g_lifecycleListener;
 
     void detachSteamConnection (bool allowApiShutdown)
@@ -139,6 +148,7 @@ namespace
         const bool hadCleanup = (g_lifecycleListener != nullptr);
         g_disconnectPending.store (false, std::memory_order_release);
         g_gracefulShutdown.store (false, std::memory_order_release);
+        g_userStatsReceived.store (false, std::memory_order_release);
 
         if (! wasReady && ! hadCleanup)
         {
@@ -166,19 +176,72 @@ namespace
         closeSteamProcessHandle();
     }
 
+    bool hasExactSteamAppIdEnv (const wchar_t* envName) noexcept
+    {
+       #if defined(_WIN32)
+        wchar_t buf[64] {};
+        const DWORD len = ::GetEnvironmentVariableW (
+            envName, buf, static_cast<DWORD> (sizeof (buf) / sizeof (buf[0])));
+        if (len == 0 || len >= static_cast<DWORD> (sizeof (buf) / sizeof (buf[0])))
+            return false;
+
+        std::wstring val (buf, len);
+        while (! val.empty() && (val.front() == L' ' || val.front() == L'\t'))
+            val.erase (val.begin());
+        while (! val.empty() && (val.back() == L' ' || val.back() == L'\t'))
+            val.pop_back();
+        return val == std::to_wstring (static_cast<unsigned long long> (kAppId));
+       #else
+        (void) envName;
+        return false;
+       #endif
+    }
+
+    bool hasLaunchedBySteamEnv() noexcept
+    {
+       #if defined(_WIN32)
+        return hasExactSteamAppIdEnv (L"SteamAppId") || hasExactSteamAppIdEnv (L"SteamGameId");
+       #else
+        return false;
+       #endif
+    }
+
+    bool hasDevSteamAppIdFileNextToExe() noexcept
+    {
+       #if defined(_WIN32)
+        wchar_t exePath[MAX_PATH * 4] {};
+        const DWORD len = ::GetModuleFileNameW (
+            nullptr, exePath, static_cast<DWORD> (sizeof (exePath) / sizeof (exePath[0])));
+        if (len == 0 || len >= static_cast<DWORD> (sizeof (exePath) / sizeof (exePath[0])))
+            return false;
+
+        std::wstring path (exePath, len);
+        const size_t slash = path.find_last_of (L"\\/");
+        if (slash == std::wstring::npos)
+            return false;
+        path.resize (slash + 1);
+        path += L"steam_appid.txt";
+
+        const DWORD attrs = ::GetFileAttributesW (path.c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+       #else
+        return false;
+       #endif
+    }
+
     bool steamInitialise()
     {
         if (g_ready.load (std::memory_order_acquire))
             return true;
 
-        // 从 steamapps 目录直接双击 exe 时，交由 Steam 客户端重启本进程。
-        //   · 开发期 exe 同目录存在 steam_appid.txt → 恒返回 false。
-        //   · 返回值 true 时必须尽快退出，否则会和 Steam 拉起的新实例互斥。
-        if (SteamAPI_RestartAppIfNecessary (kAppId))
-        {
-            g_restartRequest.store (true, std::memory_order_release);
+        g_restartRequest.store (false, std::memory_order_release);
+
+        // v3.7.1：仅当由 Steam 客户端拉起（进程环境注入 SteamAppId/SteamGameId == 4972120）
+        // 或开发构建目录存在 steam_appid.txt 时才调用 SteamAPI_Init()。
+        // 直接双击本地 exe / 桌面 .lnk / 任务栏固定图标启动时不调 SteamAPI_RestartAppIfNecessary，
+        // 做到不唤起 Steam、不霸占好友「正在游戏」，关闭 Steam 也不会牵连退出。
+        if (! hasLaunchedBySteamEnv() && ! hasDevSteamAppIdFileNextToExe())
             return false;
-        }
 
         // Steam 未运行 / 无许可 / 初始化失败 → 静默降级，程序照常工作。
         if (! SteamAPI_Init())
@@ -187,6 +250,7 @@ namespace
         openSteamProcessHandle();
         g_disconnectPending.store (false, std::memory_order_release);
         g_gracefulShutdown.store (false, std::memory_order_release);
+        g_userStatsReceived.store (false, std::memory_order_release);
         g_lifecycleListener = std::make_unique<SteamLifecycleListener>();
 
         g_ready.store (true, std::memory_order_release);
@@ -305,15 +369,113 @@ namespace
 
     bool steamIsUnlocked (const char* apiName)
     {
-        if (apiName == nullptr || ! g_ready.load (std::memory_order_acquire))
+        if (apiName == nullptr || apiName[0] == '\0' || ! steamAvailable())
             return false;
+
+        {
+            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+            if (g_unlockedCache.find (apiName) != g_unlockedCache.end())
+                return true;
+        }
 
         auto* stats = SteamUserStats();
         if (stats == nullptr)
             return false;
 
         bool achieved = false;
-        return stats->GetAchievement (apiName, &achieved) && achieved;
+        if (! stats->GetAchievement (apiName, &achieved) || ! achieved)
+            return false;
+
+        {
+            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+            g_unlockedCache.insert (apiName);
+        }
+        return true;
+    }
+
+    bool steamUserStatsReady()
+    {
+        if (! steamAvailable())
+            return false;
+
+        if (g_userStatsReceived.load (std::memory_order_acquire))
+            return true;
+
+        // Steamworks SDK v1.58+ 在 SteamAPI_Init() 内自动异步拉取成就/统计；
+        // 当客户端缓存已就绪时 GetAchievement() 返回 true（未就绪时返回 false）。
+        if (auto* stats = SteamUserStats())
+        {
+            bool dummy = false;
+            if (stats->GetAchievement ("ACH_FIRST_BOOT", &dummy))
+            {
+                g_userStatsReceived.store (true, std::memory_order_release);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int steamUnlockBatch (const char* const* apiNames, int count)
+    {
+        if (apiNames == nullptr || count <= 0 || ! steamAvailable())
+            return 0;
+
+        auto* stats = SteamUserStats();
+        if (stats == nullptr)
+            return 0;
+
+        int alreadyCount = 0;
+        std::vector<std::string> newlySet;
+        newlySet.reserve (static_cast<size_t> (count));
+
+        for (int i = 0; i < count; ++i)
+        {
+            const char* name = apiNames[i];
+            if (name == nullptr || name[0] == '\0')
+                continue;
+
+            {
+                const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+                if (g_unlockedCache.find (name) != g_unlockedCache.end())
+                {
+                    ++alreadyCount;
+                    continue;
+                }
+                if (g_rejectedCache.find (name) != g_rejectedCache.end())
+                    continue;
+            }
+
+            bool alreadyAchieved = false;
+            if (stats->GetAchievement (name, &alreadyAchieved) && alreadyAchieved)
+            {
+                const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+                g_unlockedCache.insert (name);
+                ++alreadyCount;
+                continue;
+            }
+
+            if (stats->SetAchievement (name))
+            {
+                newlySet.emplace_back (name);
+            }
+            else
+            {
+                const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+                g_rejectedCache.insert (name);
+            }
+        }
+
+        if (! newlySet.empty())
+        {
+            if (! stats->StoreStats())
+                return alreadyCount;
+
+            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+            for (const auto& nm : newlySet)
+                g_unlockedCache.insert (nm);
+        }
+
+        return alreadyCount + static_cast<int> (newlySet.size());
     }
 
     bool steamRestartRequested()
@@ -364,8 +526,8 @@ namespace
     {
         if (skipRestartIfNecessary)
         {
-            // --autostart 静默常驻路径：跳过 SteamAPI_RestartAppIfNecessary 与 SteamAPI_Init，
-            // 避免开机自动启动时强拉 Steam 客户端弹窗、霸占好友「正在游戏」或锁死家庭共享。
+            // --autostart / --no-steam 显式免 Steam 路径：直接跳过 SteamAPI_Init，
+            // 绝不拉起 Steam 客户端、不霸占好友「正在游戏」也不锁死家庭共享。
             g_restartRequest.store (false, std::memory_order_release);
             return false;
         }
@@ -385,7 +547,9 @@ namespace
         &steamIsDlcInstalled,
         &steamGetAppInstallDir,
         &steamActivateOverlayToWebPage,
-        &steamInitialiseEx
+        &steamInitialiseEx,
+        &steamUserStatsReady,
+        &steamUnlockBatch
     };
 
     // 静态注册：保证 main() 之前后端就已就位（早于 JUCEApplication::initialise）。

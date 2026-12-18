@@ -23,19 +23,43 @@ namespace y2k
     class CloseActionDialog final : public juce::DocumentWindow
     {
     public:
+        enum class Mode
+        {
+            standard = 0,
+            withVirtuPet = 1
+        };
+
         enum class Choice
         {
             cancel = 0,
             minimizeToTray = 1,
-            quit = 2
+            quit = 2,
+            hideBothToTray = 3
+        };
+
+        struct LayoutMetricsForTest
+        {
+            juce::Point<int>     dialogSize;
+            juce::Rectangle<int> quitBtnBounds;
+            juce::Rectangle<int> stashBothBtnBounds;
+            juce::Rectangle<int> trayBtnBounds;
+            juce::Rectangle<int> rememberBtnBounds;
+            bool                 buttonsWithinDialog = false;
+            bool                 buttonsNonOverlapping = false;
         };
 
         CloseActionDialog (juce::Rectangle<int> anchorScreenBounds,
-                           std::function<void (Choice choice, bool rememberChoice)> onFinished)
-            : juce::DocumentWindow (y2k::tr ("Close Y2Kmeter"),
+                           std::function<void (Choice choice, bool rememberChoice)> onFinished,
+                           Mode mode = Mode::standard,
+                           bool winampAlsoActive = false,
+                           bool showOnDesktop = true)
+            : juce::DocumentWindow (mode == Mode::withVirtuPet
+                                        ? y2k::tr ("Close Y2Kmeter & VirtuPet?")
+                                        : y2k::tr ("Close Y2Kmeter"),
                                     PinkXP::face,
                                     0,
                                     false /*addToDesktop*/),
+              mode_ (mode),
               onFinished_ (std::move (onFinished))
         {
             setUsingNativeTitleBar (false);
@@ -45,13 +69,14 @@ namespace y2k
             setOpaque (true);
             setAlwaysOnTop (true);
 
-            content_ = new Content (*this);
+            content_ = new Content (*this, mode, winampAlsoActive);
             setContentOwned (content_, true);
 
             const auto size = content_->computeRequiredSize();
             const int w = size.x;
             const int h = size.y;
             setSize (w, h);
+            content_->setBounds (0, 0, w, h);
 
             // 定位到主窗口所在显示器的工作区中央
             auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -65,16 +90,41 @@ namespace y2k
                        area.getCentreY() - h / 2,
                        w, h);
 
-            addToDesktop();
-           #if JUCE_WINDOWS
-            if (auto* peer = getPeer())
-                if (peer->getAvailableRenderingEngines().size() > 1)
-                    peer->setCurrentRenderingEngine (0);
-           #endif
-            setVisible (true);
-            toFront (true);
-            if (content_ != nullptr)
-                content_->grabKeyboardFocus();
+            if (showOnDesktop)
+            {
+                addToDesktop();
+               #if JUCE_WINDOWS
+                if (auto* peer = getPeer())
+                    if (peer->getAvailableRenderingEngines().size() > 1)
+                        peer->setCurrentRenderingEngine (0);
+               #endif
+                setVisible (true);
+                toFront (true);
+                if (content_ != nullptr)
+                    content_->grabKeyboardFocus();
+            }
+        }
+
+        LayoutMetricsForTest getLayoutMetricsForTest() const
+        {
+            LayoutMetricsForTest m;
+            if (content_ == nullptr)
+                return m;
+            m.dialogSize         = { getWidth(), getHeight() };
+            m.quitBtnBounds      = content_->getQuitBtnBoundsForTest();
+            m.stashBothBtnBounds = content_->getStashBothBtnBoundsForTest();
+            m.trayBtnBounds      = content_->getTrayBtnBoundsForTest();
+            m.rememberBtnBounds  = content_->getRememberBtnBoundsForTest();
+            const auto full      = content_->getLocalBounds();
+            const bool hasMid    = (mode_ == Mode::withVirtuPet);
+            m.buttonsWithinDialog = full.contains (m.quitBtnBounds)
+                                 && full.contains (m.trayBtnBounds)
+                                 && full.contains (m.rememberBtnBounds)
+                                 && (! hasMid || full.contains (m.stashBothBtnBounds));
+            m.buttonsNonOverlapping = ! m.quitBtnBounds.intersects (m.trayBtnBounds)
+                                   && (! hasMid || (! m.quitBtnBounds.intersects (m.stashBothBtnBounds)
+                                                    && ! m.stashBothBtnBounds.intersects (m.trayBtnBounds)));
+            return m;
         }
 
         ~CloseActionDialog() override
@@ -109,8 +159,10 @@ namespace y2k
         class Content final : public juce::Component
         {
         public:
-            explicit Content (CloseActionDialog& owner)
-                : owner_ (owner)
+            Content (CloseActionDialog& owner, Mode mode, bool winampAlsoActive)
+                : owner_ (owner),
+                  mode_ (mode),
+                  winampAlsoActive_ (winampAlsoActive)
             {
                 setOpaque (true);
                 setWantsKeyboardFocus (true);
@@ -124,12 +176,29 @@ namespace y2k
                 rememberBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (rememberBtn_);
 
-                quitBtn_.setButtonText (y2k::tr ("Quit Completely"));
+                if (mode_ == Mode::withVirtuPet)
+                {
+                    quitBtn_.setButtonText (y2k::tr ("Quit All (With Pet)"));
+                    stashBothBtn_.setButtonText (y2k::tr ("Hide Both to Tray"));
+                    trayBtn_.setButtonText (y2k::tr ("Keep Pet on Desktop"));
+                }
+                else
+                {
+                    quitBtn_.setButtonText (y2k::tr ("Quit Completely"));
+                    trayBtn_.setButtonText (y2k::tr ("Hide to System Tray"));
+                }
+
                 quitBtn_.onClick = [this]() { owner_.finish (Choice::quit); };
                 quitBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (quitBtn_);
 
-                trayBtn_.setButtonText (y2k::tr ("Hide to System Tray"));
+                if (mode_ == Mode::withVirtuPet)
+                {
+                    stashBothBtn_.onClick = [this]() { owner_.finish (Choice::hideBothToTray); };
+                    stashBothBtn_.setWantsKeyboardFocus (false);
+                    addAndMakeVisible (stashBothBtn_);
+                }
+
                 trayBtn_.onClick = [this]() { owner_.finish (Choice::minimizeToTray); };
                 trayBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (trayBtn_);
@@ -142,6 +211,11 @@ namespace y2k
             {
                 setLookAndFeel (nullptr);
             }
+
+            juce::Rectangle<int> getQuitBtnBoundsForTest() const noexcept      { return quitBtn_.getBounds(); }
+            juce::Rectangle<int> getStashBothBtnBoundsForTest() const noexcept { return stashBothBtn_.getBounds(); }
+            juce::Rectangle<int> getTrayBtnBoundsForTest() const noexcept      { return trayBtn_.getBounds(); }
+            juce::Rectangle<int> getRememberBtnBoundsForTest() const noexcept  { return rememberBtn_.getBounds(); }
 
             bool isRememberChecked() const noexcept
             {
@@ -168,7 +242,12 @@ namespace y2k
 
                 const int quitW = measureButtonWidth (quitBtn_.getButtonText(), PinkXP::ui (112));
                 const int trayW = measureButtonWidth (trayBtn_.getButtonText(), PinkXP::ui (136));
-                const int buttonsRowW = quitW + trayW + gap + pad * 2 + 8;
+                int buttonsRowW = quitW + trayW + gap + pad * 2 + 8;
+                if (mode_ == Mode::withVirtuPet)
+                {
+                    const int stashW = measureButtonWidth (stashBothBtn_.getButtonText(), PinkXP::ui (124));
+                    buttonsRowW = quitW + stashW + trayW + gap * 2 + pad * 2 + 8;
+                }
 
                 const auto chkLabel = rememberBtn_.getButtonText();
                 const auto chkFont  = PinkXP::SymbolGlyphs::getFont (chkLabel, 9.0f, juce::Font::plain);
@@ -211,7 +290,16 @@ namespace y2k
                 const int quitW = measureButtonWidth (quitBtn_.getButtonText(), PinkXP::ui (112));
 
                 trayBtn_.setBounds (getWidth() - pad - trayW - 2, btnY, trayW, btnH);
-                quitBtn_.setBounds (trayBtn_.getX() - gap - quitW, btnY, quitW, btnH);
+                if (mode_ == Mode::withVirtuPet)
+                {
+                    const int stashW = measureButtonWidth (stashBothBtn_.getButtonText(), PinkXP::ui (124));
+                    stashBothBtn_.setBounds (trayBtn_.getX() - gap - stashW, btnY, stashW, btnH);
+                    quitBtn_.setBounds (stashBothBtn_.getX() - gap - quitW, btnY, quitW, btnH);
+                }
+                else
+                {
+                    quitBtn_.setBounds (trayBtn_.getX() - gap - quitW, btnY, quitW, btnH);
+                }
             }
 
             void paint (juce::Graphics& g) override
@@ -222,7 +310,9 @@ namespace y2k
                 // 顶部 PinkXP 标题栏
                 const auto tb = PinkXP::drawPinkTitleBar (
                     g, b.withHeight (PinkXP::ui (26) + 2),
-                    y2k::tr ("Close Y2Kmeter"), 11.0f);
+                    mode_ == Mode::withVirtuPet ? y2k::tr ("Close Y2Kmeter & VirtuPet?")
+                                                : y2k::tr ("Close Y2Kmeter"),
+                    11.0f);
                 g.setColour (PinkXP::titleBarDividerColour());
                 g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
 
@@ -288,18 +378,8 @@ namespace y2k
             }
 
         private:
-            static juce::TextLayout buildPromptLayout (int maxWidth)
+            juce::TextLayout buildPromptLayout (int maxWidth) const
             {
-                const auto leadStr = y2k::tr ("By default, closing the window minimizes Y2Kmeter to the system tray.");
-                const auto headStr = y2k::tr ("Choose what to do:");
-                const auto opt1Str = y2k::tr ("1. Hide to System Tray (Default): hides the main window to the tray. Click the tray icon to restore.");
-                const auto opt2Str = y2k::tr ("2. Quit Completely: saves all settings and exits Y2Kmeter.");
-                const auto noteStr = y2k::tr ("You can change this anytime from the system tray right-click menu.");
-
-                const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
-                const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, 9.0f, juce::Font::bold);
-                const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
-
                 juce::AttributedString as;
                 as.setLineSpacing ((float) PinkXP::ui (3));
                 as.setJustification (juce::Justification::topLeft);
@@ -310,11 +390,44 @@ namespace y2k
                     PinkXP::SymbolGlyphs::appendRuns (as, line, f, col);
                 };
 
-                appendLine (leadStr + "\n\n", bodyFont, PinkXP::ink);
-                appendLine (headStr + "\n",   boldFont, PinkXP::sel);
-                appendLine (opt1Str + "\n",   bodyFont, PinkXP::ink);
-                appendLine (opt2Str + "\n\n", bodyFont, PinkXP::ink);
-                appendLine (noteStr,          noteFont, PinkXP::ink.withAlpha (0.80f));
+                if (mode_ == Mode::withVirtuPet)
+                {
+                    const auto leadStr = y2k::tr ("VirtuPet is active on your desktop. Choose what happens when closing the main window:");
+                    const auto opt1Str = y2k::tr ("1. Keep Pet on Desktop (Default): hides main window to tray; your pet keeps roaming.");
+                    const auto opt2Str = y2k::tr ("2. Hide Both to Tray: stashes both main window and pet into tray (progress saved).");
+                    const auto opt3Str = winampAlsoActive_
+                                             ? y2k::tr ("3. Quit All (With Pet): saves progress and exits Y2Kmeter, Winamp, and VirtuPet.")
+                                             : y2k::tr ("3. Quit All (With Pet): saves pet progress and exits Y2Kmeter completely.");
+                    const auto noteStr = y2k::tr ("Your pet is never deleted when closing. Change this anytime in the tray menu.");
+
+                    const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
+                    const auto boldFont = PinkXP::SymbolGlyphs::getFont (leadStr, 9.0f, juce::Font::bold);
+                    const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
+
+                    appendLine (leadStr + "\n\n", boldFont, PinkXP::sel);
+                    appendLine (opt1Str + "\n",   bodyFont, PinkXP::ink);
+                    appendLine (opt2Str + "\n",   bodyFont, PinkXP::ink);
+                    appendLine (opt3Str + "\n\n", bodyFont, PinkXP::ink);
+                    appendLine (noteStr,          noteFont, PinkXP::ink.withAlpha (0.80f));
+                }
+                else
+                {
+                    const auto leadStr = y2k::tr ("By default, closing the window minimizes Y2Kmeter to the system tray.");
+                    const auto headStr = y2k::tr ("Choose what to do:");
+                    const auto opt1Str = y2k::tr ("1. Hide to System Tray (Default): hides the main window to the tray. Click the tray icon to restore.");
+                    const auto opt2Str = y2k::tr ("2. Quit Completely: saves all settings and exits Y2Kmeter.");
+                    const auto noteStr = y2k::tr ("You can change this anytime from the system tray right-click menu.");
+
+                    const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
+                    const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, 9.0f, juce::Font::bold);
+                    const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
+
+                    appendLine (leadStr + "\n\n", bodyFont, PinkXP::ink);
+                    appendLine (headStr + "\n",   boldFont, PinkXP::sel);
+                    appendLine (opt1Str + "\n",   bodyFont, PinkXP::ink);
+                    appendLine (opt2Str + "\n\n", bodyFont, PinkXP::ink);
+                    appendLine (noteStr,          noteFont, PinkXP::ink.withAlpha (0.80f));
+                }
 
                 juce::TextLayout tl;
                 tl.createLayout (as, (float) juce::jmax (100, maxWidth));
@@ -322,14 +435,18 @@ namespace y2k
             }
 
             CloseActionDialog&     owner_;
+            Mode                   mode_             = Mode::standard;
+            bool                   winampAlsoActive_ = false;
             juce::ToggleButton     rememberBtn_;
             juce::TextButton       quitBtn_;
+            juce::TextButton       stashBothBtn_;
             juce::TextButton       trayBtn_;
             PinkXP::TitleBarCloseButton closeBtn_;
             juce::ComponentDragger dragger_;
             bool                   dragging_ = false;
         };
 
+        Mode     mode_    = Mode::standard;
         Content* content_ = nullptr;
         std::function<void (Choice, bool)> onFinished_;
         bool finished_ = false;

@@ -893,11 +893,14 @@ void OscilloscopeModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+
     // 只在"左键按在画布内部（避开边缘缩放热区）"且模块互动未关闭时进入慢放；抽屉是子组件，
     //   点击它不会走到这里。
     if (isToyInteractionEnabled()
         && e.mods.isLeftButtonDown()
-        && getCanvasBounds (getContentBounds()).reduced (6).contains (e.getPosition())
+        && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
         hold.press();

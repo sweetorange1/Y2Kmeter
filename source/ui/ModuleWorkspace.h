@@ -626,6 +626,12 @@ public:
     static void setCtrlWheelTestOverride (int mode) noexcept;
     static bool isCtrlWheelModifierDown (juce::ModifierKeys mods) noexcept;
 
+    // 统一边缘缩放 / 外壳指针状态查询（单源真理，供派生模块与 ToyDirector 避让边界缩放热区）：
+    //   · isResizeEdgePoint：当前坐标是否命中有效的模块边界缩放热区（与 mouseMove/mouseDown 口径 100% 一致）；
+    //   · isPanelChromePointerActive：基类 ModulePanel 是否已接管本次按下/拖拽（边缘缩放、标题栏/Alt 移动或标题栏按钮）。
+    bool isResizeEdgePoint (juce::Point<int> localPos) const noexcept;
+    bool isPanelChromePointerActive() const noexcept;
+
 protected:
     virtual void paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds);
     virtual void layoutContent(juce::Rectangle<int> contentBounds) { juce::ignoreUnused(contentBounds); }
@@ -1001,22 +1007,30 @@ public:
     // importLegacyFloating：仅用于导入旧版"裸布局文件"（PBEQ_Layout 里还带着
     //   floating 节点）。正常槽位加载应传 false —— 浮动记录由独立存档维护，
     //   不能跟着布局槽走，否则会复活已删除的模块。
+    // preserveVirtuPet：运行期切换布局/口令/工坊/导入预设/Stick 切槽传 true，
+    //   确保虚拟宠物完全与布局解耦（不删除已有桌宠、不添加或迁移传入布局里的桌宠）；
+    //   仅冷启动恢复本机存档时传 false。
     bool            loadLayoutFromTree(const juce::ValueTree& tree,
-                                       bool importLegacyFloating = false);
+                                       bool importLegacyFloating = false,
+                                       bool preserveVirtuPet = false);
 
     // XML 便捷接口（用于 Processor::getStateInformation）
     juce::String saveLayoutAsXml (bool preferNormalUnstretchedBounds = true) const;
     bool         loadLayoutFromXml(const juce::String& xmlString,
-                                   bool importLegacyFloating = false);
+                                   bool importLegacyFloating = false,
+                                   bool preserveVirtuPet = false);
 
     // 脱离态模块独立存档：与布局槽解耦，任何槽的保存/加载都不碰这份记录。
     //   · 根节点 PBEQ_FloatingModules，子节点复用 <Module floating="true" ...>；
     //   · 删除 / 停靠浮动模块后会被下一次 persist 同步（removeFloatingState 会
-    //     触发 onLayoutChanged）。
-    juce::ValueTree saveFloatingModulesTree() const;
+    //     触发 onLayoutChanged）；
+    //   · includeVirtuPet=false / preserveVirtuPet=true 供布局分享、口令、工坊与撤回快照使用。
+    juce::ValueTree saveFloatingModulesTree (bool includeVirtuPet = true) const;
     juce::String    saveFloatingModulesAsXml() const;
-    void            loadFloatingModulesFromTree (const juce::ValueTree& tree);
-    void            loadFloatingModulesFromXml (const juce::String& xmlString);
+    void            loadFloatingModulesFromTree (const juce::ValueTree& tree,
+                                                 bool preserveVirtuPet = false);
+    void            loadFloatingModulesFromXml (const juce::String& xmlString,
+                                                bool preserveVirtuPet = false);
 
     // 用户操作布局（添加/删除/移动/缩放）后回调，由 Editor 订阅 → 写回 Processor
     std::function<void()> onLayoutChanged;

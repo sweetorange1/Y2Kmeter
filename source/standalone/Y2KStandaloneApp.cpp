@@ -497,6 +497,10 @@ public:
         y2k::diag::setPhase ("App::initialise");
         Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::initialise begin");
 
+        // 0.01) 保护 JUCE 隐藏消息队列窗口免受外部群发 WM_CLOSE（如 Steam 退出）销毁，
+        //       防止 QuitMessage / WM_COPYDATA 永久失效导致持锁僵尸进程。
+        juceMessageWindowCloseGuard_.attach();
+
         // 0.03) 卸载清理模式（--clear-jumplist）：清理 Windows 任务栏 Jump List 后静默退出
         //       不创建窗口、不触碰 settings、不初始化 Steam（由 Inno [UninstallRun] 调用）。
         if (y2k::standalone::hasClearJumpListCliArg (commandLine))
@@ -510,13 +514,15 @@ public:
             return;
         }
 
-        // 0.04) 识别开机自启参数（--autostart / --autostart-steam）：
+        // 0.04) 识别开机自启与免 Steam 启动参数（--autostart / --autostart-steam / --no-steam）：
         //       · --autostart：无感独立常驻（默认推荐），跳过 SteamAPI，绝不强拉 Steam 客户端、
         //         不霸占好友「正在游戏」状态也不锁死家庭共享；
+        //       · --no-steam：显式免 Steam 启动（不触发自启收托盘或禁用焦点）；
         //       · --autostart-steam：随 Steam 启动模式，非阻塞等待/拉起 steam://rungameid/4972120
         //         后静默退出当前引导进程（零窗口闪烁、零 CMD 黑框、零设置污染）。
         launchedViaAutostart_      = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
         launchedViaAutostartSteam_ = y2k::standalone::hasAutostartSteamCommandLineFlag (commandLine);
+        launchedWithNoSteam_       = y2k::standalone::hasNoSteamCommandLineFlag (commandLine);
         const auto startupCliBackdrop      = y2k::standalone::parseBackdropCliArg (commandLine);
         const bool startupTestReviewBanner = y2k::standalone::hasTestReviewBannerCliArg (commandLine);
         const bool startupTestShareCard    = y2k::standalone::hasTestShareCardCliArg (commandLine);
@@ -559,12 +565,11 @@ public:
         // 0.05) Steam 初始化（仅 Steam 版 exe 里有后端）
         //   · 默认构建 / VST3：backendLinked() == false → initialise() 立刻返回
         //     false，不产生任何 Steam 调用，也没有任何 Steam DLL 依赖（C1）。
-        //   · 返回 false 时程序必须继续以"无 Steam"模式完整工作（C7）：
-        //     成就与云同步静默不可用，其余功能完全正常。
-        //   · restartRequested()：从 steamapps 目录直接双击 exe 时，Steam 要求
-        //     经由客户端重启本进程；这里立刻退出，避免和 Steam 拉起的新实例
-        //     抢同一份 settings / 回环音频设备。
-        const bool steamReady = y2k::steam::initialise (launchedViaAutostart_);
+        //   · v3.7.1 免 Steam 直启策略：直接双击 exe / 桌面 .lnk / 任务栏固定图标 / --autostart / --no-steam
+        //     均跳过 Steam 初始化（不拉起 Steam、不占正在游戏、关 Steam 不牵连退出）；
+        //     仅由 Steam 客户端拉起（SteamAppId/SteamGameId == 4972120）或开发目录存在 steam_appid.txt
+        //     时才连接 SteamAPI_Init()。
+        const bool steamReady = y2k::steam::initialise (launchedViaAutostart_ || launchedWithNoSteam_);
         if (! steamReady && y2k::steam::restartRequested())
         {
             Y2K_DIAGC ("BOOT", "Steam requested restart via client -> quit this process");
@@ -991,6 +996,30 @@ public:
                     {
                         handleFloatingWindowsChanged (count);
                     };
+                    y2kEditor->onVirtuPetTrayStateChanged = [this] (bool hiddenToTray)
+                    {
+                        if (shuttingDown_)
+                            return;
+                        if (hiddenToTray)
+                        {
+                            pendingClosePromptAfterFloatingExit_ = false;
+                            if (! virtuPetTrayHintShown_)
+                            {
+                                virtuPetTrayHintShown_ = true;
+                                auto& s = getUserSettings();
+                                s.setValue ("ui.virtuPetTrayHintShown", true);
+                                s.saveIfNeeded();
+                                ensureTrayControllerCreated();
+                                if (trayController_ != nullptr)
+                                    trayController_->showVirtuPetHiddenToTrayHint();
+                            }
+                        }
+                        else
+                        {
+                            virtuPetHiddenTogetherWithMain_ = false;
+                        }
+                        refreshTrayTooltip();
+                    };
                     y2kEditor->onMilkdropPresenceChanged = [this]()
                     {
                         handlePowerThrottleTick();
@@ -1167,8 +1196,11 @@ public:
                     closeToTray_      = false;
                     closePromptMuted_ = true;
                    #endif
-                    trayHintShown_       = getUserSettings().getBoolValue ("ui.trayHintShown",       false);
-                    winampTrayHintShown_ = getUserSettings().getBoolValue ("ui.winampTrayHintShown", false);
+                    trayHintShown_         = getUserSettings().getBoolValue ("ui.trayHintShown",         false);
+                    winampTrayHintShown_   = getUserSettings().getBoolValue ("ui.winampTrayHintShown",   false);
+                    virtuPetTrayHintShown_ = getUserSettings().getBoolValue ("ui.virtuPetTrayHintShown", false);
+                    closeWithPetPref_      = y2k::standalone::closeWithPetPrefFromString (
+                        getUserSettings().getValue ("ui.closeWithPetAction", "ask").toStdString());
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
                     //   热插拔等）→ 自动刷新下拉框内容与选中项
@@ -1337,8 +1369,8 @@ public:
             hiddenInTray_ = true;
             if (cachedEditor != nullptr)
             {
-                const bool hasFloating    = cachedEditor->hasFloatingWindows();
-                const bool companionAlive = isWinampModuleLoaded() || isVirtuPetActive();
+                const bool hasFloating    = hasVisibleFloatingWindows();
+                const bool companionAlive = isWinampModuleLoaded() || isVirtuPetVisibleOnDesktop();
                 const bool recorderTaking = isAudioRecorderTaking();
                 const bool fullStandby    = ! hasFloating && ! companionAlive;
                 cachedEditor->setMainWindowTrayState (true, fullStandby);
@@ -1410,6 +1442,8 @@ public:
             ensureTrayControllerCreated();
             refreshTrayTooltip();
             attachSystemBackdropMenu();
+            syncSteamExitWindowCloseGuard();
+            scheduleSteamDesktopShortcutMigration();
             scheduleTaskbarJumpListSyncIfNeeded (/*deferred=*/true);
             langSubToken_ = y2k::i18n::subscribe ([this]()
             {
@@ -1591,7 +1625,7 @@ public:
                                           && mainWindow->isVisible()
                                           && ! mainWindow->isMinimised()
                                           && ! hiddenInTray_);
-                const bool floatingVisible = (cachedEditor != nullptr && cachedEditor->hasFloatingWindows());
+                const bool floatingVisible = hasVisibleFloatingWindows();
                 const bool hasStartupActivity = mainVisible || floatingVisible
                                                 || dailyActivityScheduler_.hadRealActivityToday();
                 if (hasStartupActivity)
@@ -1670,6 +1704,7 @@ public:
         y2k::ui::PinkXPAlertDialog::closeAll();
         y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
+        steamExitWindowCloseGuard_.uninstallAll();
         jumpListWorker_.shutdown();
         trayController_.reset();
 
@@ -1779,6 +1814,7 @@ public:
 
         // 6) 诊断日志收尾：写 session end + 刷盘。放在最后，
         //    前面的析构过程（GL 资源/编辑器销毁）也会被完整记录下来。
+        juceMessageWindowCloseGuard_.uninstall();
         Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::shutdown complete");
         y2k::diag::shutdown();
     }
@@ -1836,7 +1872,7 @@ private:
                                   && mainWindow->isVisible()
                                   && ! mainWindow->isMinimised()
                                   && ! hiddenInTray_);
-        const bool floatingVisible = (cachedEditor != nullptr && cachedEditor->hasFloatingWindows());
+        const bool floatingVisible = hasVisibleFloatingWindows();
         const bool isWindowVisible = mainVisible || floatingVisible;
         const bool hadSustainedAudio = pollSustainedAudioActivityFromHub();
         const auto channel = resolveStandaloneChannel();
@@ -1971,7 +2007,7 @@ private:
         }
 
         // 桌宠全屏游戏 / 全屏视频 / 锁屏自动隐身（独立按桌宠所在显示器探测，多屏互不干扰；退全屏立刻无缝恢复）
-        if (cachedEditor->hasActiveVirtuPet())
+        if (cachedEditor->hasActiveVirtuPet() && ! cachedEditor->isVirtuPetHiddenInTray())
         {
             if (cachedEditor->isVirtuPetAutoHideFullscreenEnabled())
             {
@@ -1985,13 +2021,46 @@ private:
         }
     }
 
+    void syncSteamExitWindowCloseGuard() noexcept
+    {
+       #if JUCE_WINDOWS
+        if (shuttingDown_ || bootAborted || ! y2k::steam::backendLinked())
+            return;
+
+        const juce::int64 nowMs = juce::Time::currentTimeMillis();
+        const bool steamAvail   = y2k::steam::available();
+        if (steamAvail)
+        {
+            steamEverConnectedThisSession_ = true;
+            steamDisconnectedTimestampMs_  = 0;
+        }
+        else if (steamEverConnectedThisSession_ && steamDisconnectedTimestampMs_ == 0)
+        {
+            steamDisconnectedTimestampMs_ = nowMs;
+        }
+
+        const bool recentlyDetached = (steamDisconnectedTimestampMs_ > 0)
+                                   && (nowMs >= steamDisconnectedTimestampMs_)
+                                   && ((nowMs - steamDisconnectedTimestampMs_) <= 20000);
+        const bool connectedOrRecent = steamAvail || recentlyDetached;
+
+        steamExitWindowCloseGuard_.setSteamState (connectedOrRecent, recentlyDetached, /*sampleForegroundNow=*/true);
+        if (connectedOrRecent)
+            steamExitWindowCloseGuard_.syncDesktopTopLevelWindows();
+       #endif
+    }
+
     void timerCallback() override
     {
         y2k::steam::tick();
+        y2k::ach::onSteamTick();
+        syncSteamExitWindowCloseGuard();
 
         // 非正常态（frozen / silenceEco / 桌宠因全屏隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
         const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal)
-                                || (cachedEditor != nullptr && cachedEditor->isVirtuPetHiddenByFullscreen());
+                                || (cachedEditor != nullptr
+                                    && cachedEditor->isVirtuPetHiddenByFullscreen()
+                                    && ! cachedEditor->isVirtuPetHiddenInTray());
         if (fastPowerPoll)
             handlePowerThrottleTick();
 
@@ -2623,8 +2692,11 @@ private:
         s.setValue ("ui.minimizeToTray",         minimizeToTray_);
         s.setValue (kCloseToTrayKey,             closeToTray_);
         s.setValue ("ui.closePromptMuted",       closePromptMuted_);
+        s.setValue ("ui.closeWithPetAction",
+                    y2k::standalone::closeWithPetPrefToString (closeWithPetPref_));
         s.setValue ("ui.trayHintShown",          trayHintShown_);
         s.setValue ("ui.winampTrayHintShown",    winampTrayHintShown_);
+        s.setValue ("ui.virtuPetTrayHintShown",  virtuPetTrayHintShown_);
         s.setValue ("ui.firstRunCompleted",      firstRunCompleted_);
         s.setValue ("ui.autostartEnabled",       autostartEnabled_);
         s.setValue (y2k::standalone::kKeyAutostartUserOptOut,       autostartUserOptOut_);
@@ -3634,6 +3706,21 @@ private:
         return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet();
     }
 
+    bool isVirtuPetHiddenInTray() const noexcept
+    {
+        return cachedEditor != nullptr && cachedEditor->isVirtuPetHiddenInTray();
+    }
+
+    bool isVirtuPetVisibleOnDesktop() const noexcept
+    {
+        return cachedEditor != nullptr && cachedEditor->isVirtuPetVisibleOnDesktop();
+    }
+
+    bool hasVisibleFloatingWindows() const noexcept
+    {
+        return cachedEditor != nullptr && cachedEditor->hasVisibleFloatingWindows();
+    }
+
     bool isMainWindowHiddenOrMinimised() const noexcept
     {
         bool pendingMacHide = false;
@@ -3656,6 +3743,34 @@ private:
             recordDailyUserInteraction();
             applyBackdropModeFromExternalTrigger (mode);
         });
+    }
+
+    void scheduleSteamDesktopShortcutMigration()
+    {
+       #if JUCE_WINDOWS
+        if (shuttingDown_ || bootAborted || y2k::standalone::detail::isAutostartDryRunMode())
+            return;
+        if (! y2k::steam::backendLinked())
+            return;
+
+        const auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        if (! exeFile.existsAsFile())
+            return;
+
+        // 开发期构建目录存在 steam_appid.txt：绝不覆盖开发者桌面上的正式 Steam 快捷方式
+        if (exeFile.getSiblingFile ("steam_appid.txt").existsAsFile())
+            return;
+
+        jumpListWorker_.enqueueSteamShortcutMigration (
+            exeFile,
+            y2k::standalone::kSteamMainAppId,
+            /*allowOsShellMutation=*/true,
+            [] (int replaced)
+            {
+                if (replaced > 0)
+                    Y2K_DIAGC ("BOOT", "Migrated Steam .url shortcut(s) to direct .lnk: count=" + juce::String (replaced));
+            });
+       #endif
     }
 
     void scheduleTaskbarJumpListSyncIfNeeded (bool deferred)
@@ -3729,11 +3844,13 @@ private:
             return closeToTray_ ? Y2KTrayController::CloseButtonAction::minimizeToTray
                                 : Y2KTrayController::CloseButtonAction::quit;
         };
+        trayCb.getCloseWithPetPref       = [this]() { return closeWithPetPref_; };
         trayCb.getBackdropMode           = []()     { return PinkXP::getBackdropMode(); };
         trayCb.isWinampActive            = [this]() { return isWinampModuleLoaded(); };
         trayCb.isVirtuPetActive          = [this]() { return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet(); };
+        trayCb.isVirtuPetHiddenInTray    = [this]() { return isVirtuPetHiddenInTray(); };
         trayCb.isVirtuPetClickThrough    = [this]() { return cachedEditor != nullptr && cachedEditor->isVirtuPetClickThroughActive(); };
-        trayCb.hasFloatingWindows        = [this]() { return cachedEditor != nullptr && cachedEditor->hasFloatingWindows(); };
+        trayCb.hasFloatingWindows        = [this]() { return hasVisibleFloatingWindows(); };
         trayCb.isPureMeterHidden         = [this]() { return cachedEditor != nullptr && ! cachedEditor->isChromeVisible(); };
         trayCb.onShowMainWindow          = [this]() { recordDailyUserInteraction(); restoreMainWindowFromTray(); };
         trayCb.onExitPureMeterMode       = [this]()
@@ -3754,6 +3871,18 @@ private:
             recordDailyUserInteraction();
             if (cachedEditor != nullptr)
                 cachedEditor->recallVirtuPetToTaskbar();
+        };
+        trayCb.onHideVirtuPetToTray      = [this]()
+        {
+            recordDailyUserInteraction();
+            if (cachedEditor != nullptr)
+                cachedEditor->hideVirtuPetToTray();
+        };
+        trayCb.onShowVirtuPetFromTray    = [this]()
+        {
+            recordDailyUserInteraction();
+            if (cachedEditor != nullptr)
+                cachedEditor->showVirtuPetFromTray();
         };
         y2k::workshop_web::ensureRegistered();
         if (y2k::steam::workshop::anyWorkshopBackendLinked())
@@ -3850,6 +3979,11 @@ private:
             recordDailyUserInteraction();
             setCloseButtonActionPreference (action);
         };
+        trayCb.onSelectCloseWithPetPref  = [this] (y2k::standalone::CloseWithPetPref pref)
+        {
+            recordDailyUserInteraction();
+            setCloseWithPetPrefPreference (pref);
+        };
         trayCb.onPreviewSteamReviewBanner = [this]()
         {
             recordDailyUserInteraction();
@@ -3871,7 +4005,9 @@ private:
                                               isMainWindowHiddenOrMinimised(),
                                               isWinampModuleLoaded(),
                                               powerThrottleController_.currentMode(),
-                                              windowSizeLocked_);
+                                              windowSizeLocked_,
+                                              isVirtuPetVisibleOnDesktop(),
+                                              isVirtuPetHiddenInTray());
     }
 
     void bringMainWindowToForeground()
@@ -4399,9 +4535,9 @@ private:
             }
         }
 
-        const bool hasFloating    = cachedEditor->hasFloatingWindows();
+        const bool hasFloating    = hasVisibleFloatingWindows();
         const bool winampActive   = isWinampModuleLoaded();
-        const bool petActive      = isVirtuPetActive();
+        const bool petActive      = isVirtuPetVisibleOnDesktop();
         const bool companionAlive = winampActive || petActive;
         const bool recorderTaking = isAudioRecorderTaking();
         const bool fullStandby    = ! hasFloating && ! companionAlive;
@@ -4480,7 +4616,12 @@ private:
                 mainWindow->setMinimised (false);
             mainWindow->setVisible (true);
             if (cachedEditor != nullptr)
+            {
                 cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+                if (virtuPetHiddenTogetherWithMain_ && cachedEditor->isVirtuPetHiddenInTray())
+                    cachedEditor->showVirtuPetFromTray();
+            }
+            virtuPetHiddenTogetherWithMain_ = false;
             bringMainWindowToForeground();
             refreshTrayTooltip();
             if (reenterFs)
@@ -4507,12 +4648,24 @@ private:
                 mainWindow->setMinimised (false);
             mainWindow->setVisible (true);
             if (cachedEditor != nullptr)
+            {
                 cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+                if (virtuPetHiddenTogetherWithMain_ && cachedEditor->isVirtuPetHiddenInTray())
+                    cachedEditor->showVirtuPetFromTray();
+            }
+            virtuPetHiddenTogetherWithMain_ = false;
             bringMainWindowToForeground();
             refreshTrayTooltip();
             return;
         }
 
+        const bool shouldRestorePet = y2k::standalone::shouldRestoreVirtuPetWithMainFromTray (
+            /*mainWasHiddenInTray=*/true,
+            isVirtuPetHiddenInTray(),
+            hasVisibleFloatingWindows(),
+            isWinampModuleLoaded(),
+            virtuPetHiddenTogetherWithMain_);
+        virtuPetHiddenTogetherWithMain_ = false;
         hiddenInTray_ = false;
 
         // 长期收起在托盘后重新唤醒：若间隔已满 7 天，同样重置穿底提示待展示标记
@@ -4593,6 +4746,8 @@ private:
         {
             cachedEditor->setMainWindowTrayState (false, false);
             cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+            if (shouldRestorePet && cachedEditor->isVirtuPetHiddenInTray())
+                cachedEditor->showVirtuPetFromTray();
         }
 
         // 5) 置前并获取前台焦点
@@ -4710,8 +4865,8 @@ private:
 
         cachedEditor->closeWinampFromTray();
 
-        // 防御性确保：主窗口藏在托盘且关闭 Winamp 后已无任何浮窗时立刻切入全待机（零残留音频，托盘图标保持存活）
-        if (hiddenInTray_ && ! isWinampModuleLoaded() && ! cachedEditor->hasFloatingWindows())
+        // 防御性确保：主窗口藏在托盘且关闭 Winamp 后已无任何可见浮窗时立刻切入全待机（零残留音频，托盘图标保持存活）
+        if (hiddenInTray_ && ! isWinampModuleLoaded() && ! isVirtuPetVisibleOnDesktop() && ! hasVisibleFloatingWindows())
         {
             cachedEditor->setMainWindowTrayState (true, true);
             if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
@@ -5122,6 +5277,18 @@ private:
        #endif
     }
 
+    void setCloseWithPetPrefPreference (y2k::standalone::CloseWithPetPref pref)
+    {
+        if (shuttingDown_)
+            return;
+
+        closeWithPetPref_ = pref;
+        auto& s = getUserSettings();
+        s.setValue ("ui.closeWithPetAction",
+                    y2k::standalone::closeWithPetPrefToString (closeWithPetPref_));
+        s.saveIfNeeded();
+    }
+
     void handleWindowCloseRequested()
     {
         if (shuttingDown_)
@@ -5134,21 +5301,34 @@ private:
         policyIn.isMacOs = false;
        #endif
         policyIn.winampActive     = isWinampModuleLoaded();
-        policyIn.virtuPetActive   = isVirtuPetActive();
+        policyIn.virtuPetActive   = isVirtuPetVisibleOnDesktop();
         policyIn.closePromptMuted = closePromptMuted_;
         policyIn.closeToTray      = closeToTray_;
+        policyIn.closeWithPetPref = closeWithPetPref_;
 
         switch (y2k::standalone::decideMainWindowCloseAction (policyIn))
         {
             case y2k::standalone::MainWindowCloseDecision::hideToTrayKeepWinamp:
-                // Winamp 不随主软件关闭而关闭：主窗口隐藏到托盘，保留进程、托盘入口与 Winamp 浮窗；
-                // 记录待续关闭意图：待最后一个浮窗（Winamp）关闭时补弹关闭确认或按偏好退出。
-                pendingClosePromptAfterFloatingExit_ = true;
+                // 若仅因 Winamp 保活（无桌宠），保留待续关闭意图：待 Winamp 关闭时补弹确认或按偏好退出；
+                // 若是用户主动选择了「仅隐藏主窗、保留桌面宠物」，直接隐藏主窗并保留桌宠。
+                if (policyIn.winampActive && ! policyIn.virtuPetActive)
+                    pendingClosePromptAfterFloatingExit_ = true;
                 hideMainWindowToTray (true);
                 return;
 
+            case y2k::standalone::MainWindowCloseDecision::askUserWithVirtuPet:
+                showCloseActionDialog (false, CloseActionDialog::Mode::withVirtuPet);
+                return;
+
+            case y2k::standalone::MainWindowCloseDecision::hideMainAndPetToTray:
+                if (cachedEditor != nullptr)
+                    cachedEditor->hideVirtuPetToTray();
+                virtuPetHiddenTogetherWithMain_ = true;
+                hideMainWindowToTray (false);
+                return;
+
             case y2k::standalone::MainWindowCloseDecision::askUser:
-                showCloseActionDialog (false);
+                showCloseActionDialog (false, CloseActionDialog::Mode::standard);
                 return;
 
             case y2k::standalone::MainWindowCloseDecision::hideToTray:
@@ -5161,7 +5341,8 @@ private:
         }
     }
 
-    void showCloseActionDialog (bool restoreMainOnCancel = false)
+    void showCloseActionDialog (bool restoreMainOnCancel = false,
+                                CloseActionDialog::Mode mode = CloseActionDialog::Mode::standard)
     {
         if (closeActionDialog_ != nullptr)
         {
@@ -5185,13 +5366,13 @@ private:
         auto alive = aliveFlag_;
         closeActionDialog_ = std::make_unique<CloseActionDialog> (
             anchor,
-            [this, alive, restoreMainOnCancel] (CloseActionDialog::Choice choice, bool rememberChoice)
+            [this, alive, restoreMainOnCancel, mode] (CloseActionDialog::Choice choice, bool rememberChoice)
             {
                 if (! alive->load (std::memory_order_acquire))
                     return;
 
                 // 异步销毁弹窗再执行后续动作，避免在按钮 onClick / keyPressed 栈内自毁 DialogWindow
-                juce::MessageManager::callAsync ([this, alive, choice, rememberChoice, restoreMainOnCancel]()
+                juce::MessageManager::callAsync ([this, alive, choice, rememberChoice, restoreMainOnCancel, mode]()
                 {
                     if (! alive->load (std::memory_order_acquire))
                         return;
@@ -5205,6 +5386,38 @@ private:
                     {
                         if (restoreMainOnCancel && hiddenInTray_)
                             restoreMainWindowFromTray();
+                        return;
+                    }
+
+                    if (mode == CloseActionDialog::Mode::withVirtuPet)
+                    {
+                        if (rememberChoice)
+                        {
+                            const auto pref = (choice == CloseActionDialog::Choice::minimizeToTray)
+                                                  ? y2k::standalone::CloseWithPetPref::keepPet
+                                              : (choice == CloseActionDialog::Choice::hideBothToTray)
+                                                  ? y2k::standalone::CloseWithPetPref::stashBothToTray
+                                                  : y2k::standalone::CloseWithPetPref::quitAll;
+                            setCloseWithPetPrefPreference (pref);
+                        }
+
+                        if (choice == CloseActionDialog::Choice::minimizeToTray)
+                        {
+                            if (! hiddenInTray_)
+                                hideMainWindowToTray (true);
+                        }
+                        else if (choice == CloseActionDialog::Choice::hideBothToTray)
+                        {
+                            if (cachedEditor != nullptr)
+                                cachedEditor->hideVirtuPetToTray();
+                            virtuPetHiddenTogetherWithMain_ = true;
+                            if (! hiddenInTray_)
+                                hideMainWindowToTray (false);
+                        }
+                        else
+                        {
+                            requestRealQuit();
+                        }
                         return;
                     }
 
@@ -5223,7 +5436,8 @@ private:
                     {
                         if (! hiddenInTray_)
                             hideMainWindowToTray();
-                        else if (cachedEditor != nullptr && ! isWinampModuleLoaded() && ! isVirtuPetActive() && ! cachedEditor->hasFloatingWindows())
+                        else if (cachedEditor != nullptr && ! isWinampModuleLoaded()
+                                 && ! isVirtuPetVisibleOnDesktop() && ! hasVisibleFloatingWindows())
                         {
                             cachedEditor->setMainWindowTrayState (true, true);
                             if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
@@ -5236,7 +5450,9 @@ private:
                         requestRealQuit();
                     }
                 });
-            });
+            },
+            mode,
+            isWinampModuleLoaded());
     }
 
     void handleFloatingWindowsChanged (int floatingCount)
@@ -5244,16 +5460,17 @@ private:
         if (shuttingDown_)
             return;
 
+        syncSteamExitWindowCloseGuard();
         refreshTrayTooltip();
 
         if (! hiddenInTray_ || cachedEditor == nullptr)
             return;
 
-        const bool companionAlive = isWinampModuleLoaded() || isVirtuPetActive();
+        const bool companionAlive = isWinampModuleLoaded() || isVirtuPetVisibleOnDesktop();
         const bool hasFloating    = (floatingCount > 0);
 
-        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗（含 Winamp / 桌宠）→ 立刻切入全待机（0% CPU / 0% GPU），
-        // 同时保持系统托盘图标存活；若此前是因为关闭主窗口而被 Winamp/桌宠保活，则补执行对称关闭确认/退出策略。
+        // 主窗口已在托盘中，用户关闭/停靠/收起了最后一个可见脱离浮窗（含 Winamp / 桌宠）→ 立刻切入全待机（0% CPU / 0% GPU），
+        // 同时保持系统托盘图标存活；若此前是因为关闭主窗口而被 Winamp 保活，则补执行对称关闭确认/退出策略。
         if (! hasFloating && ! companionAlive)
         {
             cachedEditor->setMainWindowTrayState (true, true);
@@ -5278,8 +5495,8 @@ private:
                 {
                     if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                         return;
-                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetActive()
-                        || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
+                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetVisibleOnDesktop()
+                        || hasVisibleFloatingWindows())
                         return;
                     requestRealQuit();
                 });
@@ -5291,8 +5508,8 @@ private:
                 {
                     if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                         return;
-                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetActive()
-                        || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
+                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetVisibleOnDesktop()
+                        || hasVisibleFloatingWindows())
                         return;
                     showCloseActionDialog (/*restoreMainOnCancel=*/true);
                 });
@@ -5344,6 +5561,7 @@ private:
         y2k::ui::PinkXPAlertDialog::closeAll();
         y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
+        steamExitWindowCloseGuard_.uninstallAll();
         jumpListWorker_.shutdown();
         trayController_.reset();
 
@@ -5366,6 +5584,10 @@ private:
         else
         {
             quit();
+           #if JUCE_WINDOWS
+            if (! y2k::standalone::isWindowsJuceMessageWindowAlive())
+                ::PostQuitMessage (0);
+           #endif
         }
     }
 
@@ -5662,14 +5884,17 @@ private:
     static constexpr bool                           kCloseToTrayDefault = true;
    #endif
     bool                                            hiddenInTray_     = false;
+    bool                                            virtuPetHiddenTogetherWithMain_ = false;
     bool                                            pendingClosePromptAfterFloatingExit_ = false;
     bool                                            launchingWinampFromTray_ = false;
     bool                                            closingWinampFromTray_   = false;
     bool                                            minimizeToTray_   = false;
     bool                                            closeToTray_      = kCloseToTrayDefault;
     bool                                            closePromptMuted_ = false;
-    bool                                            trayHintShown_       = false;
-    bool                                            winampTrayHintShown_ = false;
+    y2k::standalone::CloseWithPetPref               closeWithPetPref_ = y2k::standalone::CloseWithPetPref::ask;
+    bool                                            trayHintShown_         = false;
+    bool                                            winampTrayHintShown_   = false;
+    bool                                            virtuPetTrayHintShown_ = false;
     bool                                            firstRunCompleted_   = false;
     bool                                            autostartEnabled_          = false;
     bool                                            autostartUserOptOut_       = false;
@@ -5677,6 +5902,7 @@ private:
     juce::String                                    jumpListSignature_;
     bool                                            launchedViaAutostart_      = false;
     bool                                            launchedViaAutostartSteam_ = false;
+    bool                                            launchedWithNoSteam_       = false;
     y2k::standalone::AutostartLaunchMode            autostartLaunchMode_       = y2k::standalone::AutostartLaunchMode::desktop;
     y2k::standalone::SteamAutostartMode             steamAutostartMode_        = y2k::standalone::SteamAutostartMode::resident;
     bool                                            autoPowerSave_             = true;
@@ -5756,6 +5982,10 @@ private:
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
     int                                             langSubToken_ = -1;
     y2k::standalone::WindowSystemBackdropMenuGuard  systemBackdropMenuGuard_;
+    y2k::standalone::JuceMessageWindowCloseGuard    juceMessageWindowCloseGuard_;
+    y2k::standalone::SteamExitWindowCloseGuard      steamExitWindowCloseGuard_;
+    bool                                            steamEverConnectedThisSession_ = false;
+    juce::int64                                     steamDisconnectedTimestampMs_  = 0;
     y2k::standalone::TaskbarJumpListWorker          jumpListWorker_;
     std::unique_ptr<Y2KTrayController>              trayController_;
 

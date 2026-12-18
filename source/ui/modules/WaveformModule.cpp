@@ -631,10 +631,13 @@ void WaveformModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
+    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+        return;
+
     // 只在"左键按在画布内部（避开边缘缩放热区）"且模块互动未关闭时冻结；抽屉是子组件，点击不会走到这里。
     if (isToyInteractionEnabled()
         && e.mods.isLeftButtonDown()
-        && getCanvasBounds (getContentBounds()).reduced (6).contains (e.getPosition())
+        && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
         hold.press();
@@ -1975,6 +1978,15 @@ void WaveformModule::mouseMove(const juce::MouseEvent& e)
 void WaveformModule::mouseDrag(const juce::MouseEvent& e)
 {
     ModulePanel::mouseDrag(e);
+    if (isPanelChromePointerActive())
+    {
+        if (hoverActive)
+        {
+            hoverActive = false;
+            repaintHover (getCanvasBounds (getContentBounds()));
+        }
+        return;
+    }
 
     // 按住拖动期间 JUCE 只派发 mouseDrag（mouseMove 被抑制），若不同步更新
     //   hoverPos，十字线与时间 / dBFS 读数就会停在按下那一刻的位置不动。

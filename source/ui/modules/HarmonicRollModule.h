@@ -86,6 +86,7 @@ public:
     void pressPianoKey (int midi);
     void releasePianoKey();
     int  getPressedKeyMidi() const noexcept { return pressedKeyMidi; }
+    bool isHoldFreezeActive() const noexcept { return holdFreeze.active; }
     float getKeyPressFlashForTest (int midi) const noexcept
     {
         const int idx = midi - kMinMidi;

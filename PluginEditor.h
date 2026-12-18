@@ -245,6 +245,7 @@ public:
     std::function<bool()>    isClosePromptEnabled;
     std::function<void()>    onMinimiseToDockRequested;
     std::function<void(int)> onFloatingWindowsChanged;
+    std::function<void(bool)> onVirtuPetTrayStateChanged;
     std::function<void()>    onCtrlPShortcutPressed;
     std::function<void(bool)> onAutostartPreferenceChanged;
     std::function<void()>    onOnboardingCompletedOrSkipped;
@@ -255,11 +256,17 @@ public:
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
+    int  getVisibleFloatingWindowCount() const noexcept;
+    bool hasVisibleFloatingWindows() const noexcept { return getVisibleFloatingWindowCount() > 0; }
     ModulePanel* getFloatingModuleForTest (int index) const noexcept;
     void         closeFloatingModuleForTest (ModulePanel* panel) { closeFloatingModule (panel); }
     bool hasActiveWinampModule() const noexcept;
     bool hasFloatingWinampWindow() const noexcept;
     bool hasActiveVirtuPet() const noexcept;
+    bool isVirtuPetHiddenInTray() const noexcept { return virtuPetHiddenInTray_; }
+    bool isVirtuPetVisibleOnDesktop() const noexcept;
+    void hideVirtuPetToTray();
+    void showVirtuPetFromTray();
     bool isVirtuPetClickThroughActive() const noexcept;
     bool isVirtuPetAutoHideFullscreenEnabled() const noexcept;
     void* getVirtuPetWindowHandle() const noexcept;
@@ -1326,7 +1333,9 @@ private:
     bool                                               centerNextPopOutOnActiveDisplay_ = false;
     bool                                               launchingWinampFromTray_ = false;
     bool                                               closingWinampFromTray_ = false;
+    void applyVirtuPetVisibilityState();
     bool                                               virtuPetHiddenByFullscreen_ = false;
+    bool                                               virtuPetHiddenInTray_ = false;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
     std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;
@@ -1340,7 +1349,7 @@ private:
 
     // 用 Processor 里的独立存档替换 workspace 的脱离态记录（不创建窗口）。
     //   用于导入 settings / 工程状态后重新对齐浮动模块。
-    void reloadFloatingModuleRecordsFromProcessor();
+    void reloadFloatingModuleRecordsFromProcessor (bool preserveVirtuPet = true);
 
     // ================================================================
     // v3.7：5 秒首启场景 4 选 1 向导 + 四赛道定制新手引导（仅 Standalone）
@@ -1696,7 +1705,7 @@ private:
 
     // ---- Steam Workshop 浏览器与热应用 ----
     juce::String getBuiltInMilkdropPresetFileNameIfApplicable() const;
-    void closeAllFloatingWindowsForLayoutSwap();
+    void closeAllFloatingWindowsForLayoutSwap (bool preserveVirtuPet = true);
     void ensureMainWindowVisibleForWorkshop();
     juce::Rectangle<int> getWorkshopLogicalWorkArea();
     void applyWorkshopWindowModes (bool wantStick, int stickEdgeInt, int stickThickness,

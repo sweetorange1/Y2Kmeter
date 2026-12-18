@@ -81,9 +81,11 @@ public:
         std::function<bool()>                                isAutoPowerSaveEnabled;
         std::function<bool()>                                isWindowSizeLocked;
         std::function<CloseButtonAction()>                   getCloseButtonAction;
+        std::function<y2k::standalone::CloseWithPetPref()>   getCloseWithPetPref;
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
         std::function<bool()>                                isVirtuPetActive;
+        std::function<bool()>                                isVirtuPetHiddenInTray;
         std::function<bool()>                                isVirtuPetClickThrough;
         std::function<bool()>                                hasFloatingWindows;
         std::function<bool()>                                isPureMeterHidden;
@@ -95,6 +97,8 @@ public:
         std::function<void()>                                        onLaunchWinamp;
         std::function<void()>                                        onCloseWinamp;
         std::function<void()>                                        onRecallVirtuPet;
+        std::function<void()>                                        onHideVirtuPetToTray;
+        std::function<void()>                                        onShowVirtuPetFromTray;
         std::function<void()>                                        onOpenWorkshop;
         std::function<void()>                                        onOpenOnboardingWizard;
         std::function<void()>                                        onToggleWindowSizeLocked;
@@ -110,6 +114,7 @@ public:
         std::function<void(y2k::standalone::SteamAutostartMode)>     onSelectSteamAutostartMode;
         std::function<void()>                                        onToggleAutoPowerSave;
         std::function<void(CloseButtonAction)>                       onSelectCloseButtonAction;
+        std::function<void(y2k::standalone::CloseWithPetPref)>       onSelectCloseWithPetPref;
         std::function<void()>                                        onPreviewSteamReviewBanner;
         std::function<void()>                                        onQuitRequested;
     };
@@ -183,12 +188,22 @@ public:
             y2k::tr ("VirtuPet stays on your desktop while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
-    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 智能节能态动态更新托盘图标悬停提示
+    // 首次将虚拟宠物收起到系统托盘时展示一次性气泡提示（持久化 ui.virtuPetTrayHintShown）
+    void showVirtuPetHiddenToTrayHint()
+    {
+        showInfoBubble (
+            y2k::tr ("VirtuPet hidden to system tray"),
+            y2k::tr ("Your pet is resting in the system tray (progress saved). Right-click the tray icon and choose 'Show VirtuPet' to bring it back."));
+    }
+
+    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 桌宠 / 智能节能态动态更新托盘图标悬停提示
     void updateStatusTooltip (bool clickThroughActive,
                               bool mainWindowHidden,
                               bool winampActive,
                               y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
-                              bool windowSizeLocked = false)
+                              bool windowSizeLocked = false,
+                              bool virtuPetVisible = false,
+                              bool virtuPetHiddenInTray = false)
     {
         juce::String tip ("Y2Kmeter");
         if (clickThroughActive && ! mainWindowHidden)
@@ -197,6 +212,10 @@ public:
             tip = y2k::tr ("Y2Kmeter (Window Size Locked)");
         else if (mainWindowHidden && winampActive)
             tip = y2k::tr ("Y2Kmeter - Winamp running (Click to show main window)");
+        else if (mainWindowHidden && virtuPetVisible)
+            tip = y2k::tr ("Y2Kmeter - VirtuPet active (Click to show main window)");
+        else if (mainWindowHidden && virtuPetHiddenInTray)
+            tip = y2k::tr ("Y2Kmeter - Main & VirtuPet in tray (Click to show)");
         else if (mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter - Click to show main window");
         else if (powerMode == y2k::standalone::PowerThrottleMode::frozen)
@@ -295,6 +314,8 @@ private:
         kMenuOpenExportVideo         = 20,
         kMenuRecallVirtuPet          = 21,
         kMenuExitPureMeterMode       = 22,
+        kMenuShowVirtuPet            = 23,
+        kMenuHideVirtuPetToTray      = 24,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -303,6 +324,10 @@ private:
         kMenuCloseActionAsk          = 200,
         kMenuCloseActionTray         = 201,
         kMenuCloseActionQuit         = 202,
+        kMenuCloseWithPetAsk         = 205,
+        kMenuCloseWithPetKeep        = 206,
+        kMenuCloseWithPetStashBoth   = 207,
+        kMenuCloseWithPetQuitAll     = 208,
         kMenuAutostartModeDesktop    = 210,
         kMenuAutostartModeTray       = 211,
         kMenuSteamAutostartResident  = 220,
@@ -324,11 +349,16 @@ private:
         const bool hasAutoPower   = (bool) callbacks_.onToggleAutoPowerSave;
         const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled  ? callbacks_.isAutoPowerSaveEnabled()  : true;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
+        const auto closeWithPet   = callbacks_.getCloseWithPetPref     ? callbacks_.getCloseWithPetPref()     : y2k::standalone::CloseWithPetPref::ask;
+        const bool hasClosePetPref = (bool) callbacks_.onSelectCloseWithPetPref;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
         const bool petActive      = callbacks_.isVirtuPetActive        ? callbacks_.isVirtuPetActive()        : false;
+        const bool petHiddenTray  = petActive && callbacks_.isVirtuPetHiddenInTray && callbacks_.isVirtuPetHiddenInTray();
         const bool petClickThru   = callbacks_.isVirtuPetClickThrough  ? callbacks_.isVirtuPetClickThrough()  : false;
-        const bool hasRecallPet   = petActive && (bool) callbacks_.onRecallVirtuPet;
+        const bool hasShowPet     = petActive && petHiddenTray && (bool) callbacks_.onShowVirtuPetFromTray;
+        const bool hasHidePet     = petActive && ! petHiddenTray && (bool) callbacks_.onHideVirtuPetToTray;
+        const bool hasRecallPet   = petActive && ! petHiddenTray && (bool) callbacks_.onRecallVirtuPet;
         const bool hasFloating      = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
         const bool inPureMeterHidden = callbacks_.isPureMeterHidden    ? callbacks_.isPureMeterHidden()       : false;
         const bool hasExitPureMeter = inPureMeterHidden && (bool) callbacks_.onExitPureMeterMode;
@@ -368,6 +398,8 @@ private:
         const juce::String recallPetMenuLabel        = y2k::tr (petClickThru
                                                                     ? "Recall Taskbar Pet (Exit Click-Through)"
                                                                     : "Recall Taskbar Pet");
+        const juce::String showPetMenuLabel          = y2k::tr ("Show VirtuPet");
+        const juce::String hidePetMenuLabel          = y2k::tr ("Hide Pet to Tray");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
@@ -386,6 +418,10 @@ private:
         const juce::String closeAskLabel             = y2k::tr ("Ask Every Time");
         const juce::String closeTrayLabel            = y2k::tr ("Hide to System Tray");
         const juce::String closeQuitLabel            = y2k::tr ("Quit Completely");
+        const juce::String closeWithPetHeaderLabel   = y2k::tr ("When VirtuPet Is On Desktop");
+        const juce::String closeWithPetKeepLabel     = y2k::tr ("Keep Pet on Desktop");
+        const juce::String closeWithPetStashLabel    = y2k::tr ("Hide Both to Tray");
+        const juce::String closeWithPetQuitLabel     = y2k::tr ("Quit All (With Pet)");
         const juce::String reviewPreviewLabel        = y2k::tr ("[Test: Preview Review Banner]");
         const juce::String quitLabel                 = y2k::tr (menuState.useExitAllQuitLabel
                                                                     ? "Quit Y2Kmeter (Exit All)"
@@ -465,6 +501,17 @@ private:
             }
             menu.addItem (std::move (item));
         }
+        if (hasShowPet)
+        {
+            juce::PopupMenu::Item item (showPetMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onShowVirtuPetFromTray)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
         if (hasRecallPet && ! petClickThru)
         {
             juce::PopupMenu::Item item (recallPetMenuLabel);
@@ -472,6 +519,17 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onRecallVirtuPet)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasHidePet)
+        {
+            juce::PopupMenu::Item item (hidePetMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onHideVirtuPetToTray)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -738,8 +796,29 @@ private:
             });
             menu.addItem (std::move (item));
         }
-        // macOS：[×] 固定为直接关闭，不提供「Close Button」行为子菜单
-        juce::ignoreUnused (closeAction, closeButtonMenuLabel, closeAskLabel, closeTrayLabel, closeQuitLabel);
+        if (hasClosePetPref)
+        {
+            juce::PopupMenu petCloseSub;
+            auto addPetCloseItem = [&] (const juce::String& label, y2k::standalone::CloseWithPetPref pref)
+            {
+                juce::PopupMenu::Item item (label);
+                item.setTicked (closeWithPet == pref);
+                item.setAction ([safeThis, pref]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectCloseWithPetPref)
+                            fn (pref);
+                });
+                petCloseSub.addItem (std::move (item));
+            };
+            addPetCloseItem (closeAskLabel,          y2k::standalone::CloseWithPetPref::ask);
+            addPetCloseItem (closeWithPetKeepLabel,  y2k::standalone::CloseWithPetPref::keepPet);
+            addPetCloseItem (closeWithPetStashLabel, y2k::standalone::CloseWithPetPref::stashBothToTray);
+            addPetCloseItem (closeWithPetQuitLabel,  y2k::standalone::CloseWithPetPref::quitAll);
+            menu.addSubMenu (closeWithPetHeaderLabel, petCloseSub);
+        }
+        // macOS：常规 [×] 固定为直接关闭，仅在有桌面宠物时提供关闭偏好
+        juce::ignoreUnused (closeAction, closeButtonMenuLabel, closeTrayLabel, closeQuitLabel);
         menu.addSeparator();
         {
             juce::PopupMenu::Item item (quitLabel);
@@ -777,8 +856,12 @@ private:
             menu.addItem (kMenuToggleVisibility, hideTrayLabel);
         menu.addItem (closeWinampNow ? kMenuCloseWinamp : kMenuLaunchWinamp,
                       winampMenuLabel, winampItemReady, false);
+        if (hasShowPet)
+            menu.addItem (kMenuShowVirtuPet, showPetMenuLabel);
         if (hasRecallPet && ! petClickThru)
             menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
+        if (hasHidePet)
+            menu.addItem (kMenuHideVirtuPetToTray, hidePetMenuLabel);
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
@@ -838,6 +921,19 @@ private:
             closeSub.addItem (kMenuCloseActionAsk,  closeAskLabel,  true, closeAction == CloseButtonAction::ask);
             closeSub.addItem (kMenuCloseActionTray, closeTrayLabel, true, closeAction == CloseButtonAction::minimizeToTray);
             closeSub.addItem (kMenuCloseActionQuit, closeQuitLabel, true, closeAction == CloseButtonAction::quit);
+            if (hasClosePetPref)
+            {
+                closeSub.addSeparator();
+                closeSub.addSectionHeader (closeWithPetHeaderLabel);
+                closeSub.addItem (kMenuCloseWithPetAsk,       closeAskLabel,          true,
+                                  closeWithPet == y2k::standalone::CloseWithPetPref::ask);
+                closeSub.addItem (kMenuCloseWithPetKeep,      closeWithPetKeepLabel,  true,
+                                  closeWithPet == y2k::standalone::CloseWithPetPref::keepPet);
+                closeSub.addItem (kMenuCloseWithPetStashBoth, closeWithPetStashLabel, true,
+                                  closeWithPet == y2k::standalone::CloseWithPetPref::stashBothToTray);
+                closeSub.addItem (kMenuCloseWithPetQuitAll,   closeWithPetQuitLabel,  true,
+                                  closeWithPet == y2k::standalone::CloseWithPetPref::quitAll);
+            }
             menu.addSubMenu (closeButtonMenuLabel, closeSub);
         }
         if (showReviewPreview)
@@ -880,6 +976,16 @@ private:
 
                 case kMenuRecallVirtuPet:
                     if (auto fn = self->callbacks_.onRecallVirtuPet)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuShowVirtuPet:
+                    if (auto fn = self->callbacks_.onShowVirtuPetFromTray)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuHideVirtuPetToTray:
+                    if (auto fn = self->callbacks_.onHideVirtuPetToTray)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
@@ -1013,6 +1119,26 @@ private:
                 case kMenuCloseActionQuit:
                     if (auto fn = self->callbacks_.onSelectCloseButtonAction)
                         fn (CloseButtonAction::quit);
+                    break;
+
+                case kMenuCloseWithPetAsk:
+                    if (auto fn = self->callbacks_.onSelectCloseWithPetPref)
+                        fn (y2k::standalone::CloseWithPetPref::ask);
+                    break;
+
+                case kMenuCloseWithPetKeep:
+                    if (auto fn = self->callbacks_.onSelectCloseWithPetPref)
+                        fn (y2k::standalone::CloseWithPetPref::keepPet);
+                    break;
+
+                case kMenuCloseWithPetStashBoth:
+                    if (auto fn = self->callbacks_.onSelectCloseWithPetPref)
+                        fn (y2k::standalone::CloseWithPetPref::stashBothToTray);
+                    break;
+
+                case kMenuCloseWithPetQuitAll:
+                    if (auto fn = self->callbacks_.onSelectCloseWithPetPref)
+                        fn (y2k::standalone::CloseWithPetPref::quitAll);
                     break;
 
                 case kMenuQuit:

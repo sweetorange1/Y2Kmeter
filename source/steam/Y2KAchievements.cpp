@@ -28,11 +28,15 @@ namespace
     // ---- settings key ----
     //   ★ 绝对不能改名：老用户 / 测试玩家的存档里已有累计进度，
     //     改名等于把「忠实用户」「深潜」的进度清零。
-    constexpr const char* kKeyRuntimeSeconds = "steam.runtimeSeconds";
-    constexpr const char* kKeyPresetCount    = "steam.presetCount";
-    constexpr const char* kKeyPresetPrefix   = "steam.preset";
-    constexpr const char* kKeySkinsMask      = "steam.skinsMask";
-    constexpr const char* kKeyLayoutIds      = "steam.layoutIds";
+    constexpr const char* kKeyRuntimeSeconds      = "steam.runtimeSeconds";
+    constexpr const char* kKeyPresetCount         = "steam.presetCount";
+    constexpr const char* kKeyPresetPrefix        = "steam.preset";
+    constexpr const char* kKeySkinsMask           = "steam.skinsMask";
+    constexpr const char* kKeyLayoutIds           = "steam.layoutIds";
+    constexpr const char* kKeyPendingAchievements = "steam.pendingAchievements";
+
+    constexpr int    kMaxPendingRetryAttempts     = 3;
+    constexpr double kPendingRetryIntervalSeconds = 2.0;
 
     // ---- 判定阈值 ----
     //   ★ 设计目标：除 10h 陪伴时长外，全部成就都应当"顺手就能拿到"。
@@ -80,8 +84,182 @@ namespace
     bool gPresetSwitcherLatched  = false;
     bool gStickDockLatched       = false;
 
-    uint32_t gTriedSkinsMask = 0u;
+    uint32_t          gTriedSkinsMask           = 0u;
     juce::StringArray gTriedLayoutIds;
+    juce::StringArray gPendingUnlockIds;
+    int               gPendingRetryAttempts     = 0;
+    double            gSecondsSincePendingRetry = 0.0;
+    bool              gLegacyCompletionCheckedAtBoot = false;
+    bool              gLegacyCompletionGranted       = false;
+    int               gLegacyStatsWaitTicks          = 0;
+    bool              gLegacyGrantInProgress         = false;
+
+    constexpr int kMaxLegacyStatsWaitTicks = 150; // 200ms * 150 = 30s 等待 UserStatsReceived_t 上限
+
+    struct AchievementSlot
+    {
+        const char* apiName;
+        bool*       latch;
+    };
+
+    const AchievementSlot* getLegacyOriginalSlots (int& outCount) noexcept
+    {
+        static const AchievementSlot kLegacySlots[] = {
+            { ids::firstBoot,       &gFirstBootLatched },
+            { ids::marathon,        &gMarathonLatched },
+            { ids::milkdropDiver,   &gMilkdropDiverLatched },
+            { ids::paletteSmith,    &gPaletteSmithLatched },
+            { ids::capture,         &gCaptureLatched },
+            { ids::loudnessMaster,  &gLoudnessMasterLatched },
+            { ids::isaacDeptStore,  &gWebsiteVisitedLatched },
+        };
+        outCount = static_cast<int> (sizeof (kLegacySlots) / sizeof (kLegacySlots[0]));
+        return kLegacySlots;
+    }
+
+    const AchievementSlot* getExpansionSlots (int& outCount) noexcept
+    {
+        static const AchievementSlot kExpansionSlots[] = {
+            { ids::shareCard,       &gShareCardLatched },
+            { ids::beatMv,          &gBeatMvLatched },
+            { ids::winampDj,        &gWinampDjLatched },
+            { ids::winampSkin,      &gWinampSkinLatched },
+            { ids::petHatch,        &gPetHatchLatched },
+            { ids::petBondLv3,      &gPetBondLv3Latched },
+            { ids::petToyPlay,      &gPetToyPlayLatched },
+            { ids::trackCard,       &gTrackCardLatched },
+            { ids::skinExplorer,    &gSkinExplorerLatched },
+            { ids::transparentMode, &gTransparentModeLatched },
+            { ids::presetSwitcher,  &gPresetSwitcherLatched },
+            { ids::stickDock,       &gStickDockLatched },
+        };
+        outCount = static_cast<int> (sizeof (kExpansionSlots) / sizeof (kExpansionSlots[0]));
+        return kExpansionSlots;
+    }
+
+    bool isLegacyOriginalAchievement (const char* apiName) noexcept
+    {
+        if (apiName == nullptr || apiName[0] == '\0')
+            return false;
+        int n = 0;
+        const auto* legacy = getLegacyOriginalSlots (n);
+        for (int i = 0; i < n; ++i)
+            if (juce::String (apiName) == legacy[i].apiName)
+                return true;
+        return false;
+    }
+
+    void persist();
+
+    void tryGrantLegacyAllAchievementsCompletion (bool markBootCheckDoneWhenReady)
+    {
+        if (gSettings == nullptr || gLegacyCompletionGranted || gLegacyGrantInProgress)
+            return;
+
+        if (! y2k::steam::available() || ! y2k::steam::userStatsReady())
+            return;
+
+        if (markBootCheckDoneWhenReady)
+            gLegacyCompletionCheckedAtBoot = true;
+
+        int legacyCount = 0;
+        const auto* legacy = getLegacyOriginalSlots (legacyCount);
+        for (int i = 0; i < legacyCount; ++i)
+        {
+            const bool unlocked = (legacy[i].latch != nullptr && *(legacy[i].latch))
+                                  || y2k::steam::isUnlocked (legacy[i].apiName);
+            if (! unlocked)
+                return;
+            if (legacy[i].latch != nullptr)
+                *(legacy[i].latch) = true;
+        }
+
+        // 原有 7 条成就已全部达成（含老 100% 玩家及后续凑齐原 7 条的玩家）：
+        // 一次性批量解锁新增的 12 条成就（仅 1 次 StoreStats），立刻恢复/达成 19/19 全成就。
+        gLegacyGrantInProgress = true;
+
+        int expCount = 0;
+        const auto* expansion = getExpansionSlots (expCount);
+        const char* batchNames[ids::kTotalAchievementCount] {};
+        int batchCount = 0;
+        for (int i = 0; i < expCount; ++i)
+        {
+            if (expansion[i].latch == nullptr || ! *(expansion[i].latch))
+                batchNames[batchCount++] = expansion[i].apiName;
+        }
+
+        const int granted = (batchCount > 0)
+                                ? y2k::steam::unlockBatch (batchNames, batchCount)
+                                : 0;
+
+        bool pendingChanged = false;
+        bool allExpansionDone = true;
+        for (int i = 0; i < expCount; ++i)
+        {
+            const bool isNowDone = (expansion[i].latch != nullptr && *(expansion[i].latch))
+                                   || (granted == batchCount && batchCount > 0)
+                                   || y2k::steam::isUnlocked (expansion[i].apiName);
+            if (isNowDone)
+            {
+                if (expansion[i].latch != nullptr)
+                    *(expansion[i].latch) = true;
+                const juce::String id (expansion[i].apiName);
+                if (gPendingUnlockIds.contains (id))
+                {
+                    gPendingUnlockIds.removeString (id, false);
+                    pendingChanged = true;
+                }
+            }
+            else
+            {
+                allExpansionDone = false;
+            }
+        }
+
+        if (allExpansionDone)
+            gLegacyCompletionGranted = true;
+
+        if (pendingChanged)
+        {
+            persist();
+            if (gSettings != nullptr)
+                gSettings->saveIfNeeded();
+        }
+
+        gLegacyGrantInProgress = false;
+    }
+
+    const AchievementSlot* findAchievementSlot (const juce::String& apiName) noexcept
+    {
+        static const AchievementSlot kSlots[] = {
+            { ids::firstBoot,       &gFirstBootLatched },
+            { ids::marathon,        &gMarathonLatched },
+            { ids::milkdropDiver,   &gMilkdropDiverLatched },
+            { ids::paletteSmith,    &gPaletteSmithLatched },
+            { ids::capture,         &gCaptureLatched },
+            { ids::loudnessMaster,  &gLoudnessMasterLatched },
+            { ids::isaacDeptStore,  &gWebsiteVisitedLatched },
+            { ids::shareCard,       &gShareCardLatched },
+            { ids::beatMv,          &gBeatMvLatched },
+            { ids::winampDj,        &gWinampDjLatched },
+            { ids::winampSkin,      &gWinampSkinLatched },
+            { ids::petHatch,        &gPetHatchLatched },
+            { ids::petBondLv3,      &gPetBondLv3Latched },
+            { ids::petToyPlay,      &gPetToyPlayLatched },
+            { ids::trackCard,       &gTrackCardLatched },
+            { ids::skinExplorer,    &gSkinExplorerLatched },
+            { ids::transparentMode, &gTransparentModeLatched },
+            { ids::presetSwitcher,  &gPresetSwitcherLatched },
+            { ids::stickDock,       &gStickDockLatched },
+        };
+        static_assert (sizeof (kSlots) / sizeof (kSlots[0]) == ids::kTotalAchievementCount,
+                       "Achievement slot table must cover all ids::kTotalAchievementCount achievements");
+
+        for (const auto& slot : kSlots)
+            if (apiName == slot.apiName)
+                return &slot;
+        return nullptr;
+    }
 
     void resetLatches() noexcept
     {
@@ -117,14 +295,6 @@ namespace
         return n;
     }
 
-    void unlockOnce (const char* apiName, bool& latch)
-    {
-        if (latch)
-            return;
-        if (y2k::steam::unlock (apiName))
-            latch = true;
-    }
-
     juce::StringArray gPresetNames;
 
     void persist()
@@ -145,6 +315,104 @@ namespace
 
         gSettings->setValue (kKeySkinsMask, static_cast<int> (gTriedSkinsMask));
         gSettings->setValue (kKeyLayoutIds, gTriedLayoutIds.joinIntoString (","));
+
+        if (gPendingUnlockIds.isEmpty())
+        {
+            if (gSettings->containsKey (kKeyPendingAchievements))
+                gSettings->removeValue (kKeyPendingAchievements);
+        }
+        else
+        {
+            gSettings->setValue (kKeyPendingAchievements, gPendingUnlockIds.joinIntoString (","));
+        }
+    }
+
+    void unlockOnce (const char* apiName, bool& latch, bool queueWhenOffline = true)
+    {
+        if (latch || apiName == nullptr || apiName[0] == '\0')
+            return;
+
+        if (y2k::steam::unlock (apiName))
+        {
+            latch = true;
+            const juce::String id (apiName);
+            if (gPendingUnlockIds.contains (id))
+            {
+                gPendingUnlockIds.removeString (id, false);
+                persist();
+                if (gSettings != nullptr)
+                    gSettings->saveIfNeeded();
+            }
+            if (isLegacyOriginalAchievement (apiName))
+                tryGrantLegacyAllAchievementsCompletion (false);
+            return;
+        }
+
+        // Steam 构建离线运行（未开 Steam / 免 Steam 直启 / 运行中途关闭 Steam）时，
+        // 将已达成成就记入本地待补发队列并立即落盘，待下次经 Steam 启动时自动解锁；
+        // 非 Steam 构建与 VST3 插件永不写入该队列。
+        if (queueWhenOffline
+            && gSettings != nullptr
+            && y2k::steam::backendLinked()
+            && ! y2k::steam::available())
+        {
+            latch = true;
+            const juce::String id (apiName);
+            if (findAchievementSlot (id) != nullptr && ! gPendingUnlockIds.contains (id))
+            {
+                gPendingUnlockIds.add (id);
+                persist();
+                gSettings->saveIfNeeded();
+            }
+        }
+    }
+
+    void flushPendingAndCumulativeToSteam (bool checkCumulativeThresholds)
+    {
+        if (gSettings == nullptr || ! y2k::steam::available())
+            return;
+
+        bool pendingChanged = false;
+        juce::StringArray remaining;
+        for (const auto& id : gPendingUnlockIds)
+        {
+            const auto* slot = findAchievementSlot (id);
+            if (slot == nullptr)
+            {
+                pendingChanged = true;
+                continue;
+            }
+
+            if (y2k::steam::unlock (slot->apiName))
+            {
+                if (slot->latch != nullptr)
+                    *(slot->latch) = true;
+                pendingChanged = true;
+            }
+            else
+            {
+                remaining.addIfNotAlreadyThere (id);
+            }
+        }
+
+        if (pendingChanged)
+        {
+            gPendingUnlockIds = remaining;
+            persist();
+            gSettings->saveIfNeeded();
+        }
+
+        if (checkCumulativeThresholds)
+        {
+            if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
+                unlockOnce (ids::marathon, gMarathonLatched);
+            if (! gMilkdropDiverLatched && gPresetNames.size() >= kPresetsForDiver)
+                unlockOnce (ids::milkdropDiver, gMilkdropDiverLatched);
+            if (! gSkinExplorerLatched && countBits (gTriedSkinsMask) >= kSkinsForExplorer)
+                unlockOnce (ids::skinExplorer, gSkinExplorerLatched);
+            if (! gPresetSwitcherLatched && gTriedLayoutIds.size() >= kLayoutsForSwitcher)
+                unlockOnce (ids::presetSwitcher, gPresetSwitcherLatched);
+        }
     }
 }
 
@@ -181,6 +449,42 @@ void attach (juce::PropertiesFile& settings)
         while (gTriedLayoutIds.size() > kMaxTrackedLayouts)
             gTriedLayoutIds.remove (0);
     }
+
+    gPendingUnlockIds.clear();
+    gPendingRetryAttempts          = 0;
+    gSecondsSincePendingRetry      = 0.0;
+    gLegacyCompletionCheckedAtBoot = false;
+    gLegacyCompletionGranted       = false;
+    gLegacyStatsWaitTicks          = 0;
+    gLegacyGrantInProgress         = false;
+    const auto savedPending = settings.getValue (kKeyPendingAchievements);
+    if (savedPending.isNotEmpty())
+    {
+        juce::StringArray tokens;
+        tokens.addTokens (savedPending, ",", "");
+        tokens.removeEmptyStrings (true);
+        bool sanitized = false;
+        for (const auto& raw : tokens)
+        {
+            const auto token = raw.trim();
+            if (findAchievementSlot (token) == nullptr || gPendingUnlockIds.contains (token))
+            {
+                sanitized = true;
+                continue;
+            }
+            gPendingUnlockIds.add (token);
+        }
+        if (sanitized)
+        {
+            persist();
+            gSettings->saveIfNeeded();
+        }
+    }
+
+    // 若本次经 Steam 客户端启动且连接就绪，立刻回放离线积攒的待补发成就与已达标的累计型成就；
+    // 若 Steam 统计缓存已就绪，同步检查原 7 条旧成就全解兜底。
+    flushPendingAndCumulativeToSteam (/*checkCumulativeThresholds=*/ true);
+    tryGrantLegacyAllAchievementsCompletion (/*markBootCheckDoneWhenReady=*/ true);
 }
 
 void detach()
@@ -188,13 +492,20 @@ void detach()
     persist();
 
     gSettings = nullptr;
-    gRuntimeSeconds      = 0.0;
-    gLoudnessHoldSeconds = 0.0;
-    gSecondsSincePersist = 0.0;
+    gRuntimeSeconds                = 0.0;
+    gLoudnessHoldSeconds           = 0.0;
+    gSecondsSincePersist           = 0.0;
+    gPendingRetryAttempts          = 0;
+    gSecondsSincePendingRetry      = 0.0;
+    gLegacyCompletionCheckedAtBoot = false;
+    gLegacyCompletionGranted       = false;
+    gLegacyStatsWaitTicks          = 0;
+    gLegacyGrantInProgress         = false;
     resetLatches();
     gPresetNames.clear();
     gTriedSkinsMask = 0u;
     gTriedLayoutIds.clear();
+    gPendingUnlockIds.clear();
 }
 
 void flush()
@@ -221,8 +532,9 @@ void reportFirstBoot()
     if (gSettings == nullptr)
         return;
 
-    // 不做本地磁盘标记：Steam 账号侧的解锁状态才是真值，仅进程内锁存防重复 IPC。
-    unlockOnce (ids::firstBoot, gFirstBootLatched);
+    // 不做本地磁盘标记：Steam 账号侧的解锁状态才是真值，仅进程内锁存防重复 IPC；
+    // 且每次启动都会调用 reportFirstBoot()，无需写入离线待补发队列。
+    unlockOnce (ids::firstBoot, gFirstBootLatched, /*queueWhenOffline=*/ false);
 }
 
 // ----------------------------------------------------------
@@ -311,6 +623,22 @@ void sessionTick (double deltaSeconds)
     if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
         unlockOnce (ids::marathon, gMarathonLatched);
 
+    if (! gPendingUnlockIds.isEmpty()
+        && y2k::steam::available()
+        && gPendingRetryAttempts < kMaxPendingRetryAttempts)
+    {
+        gSecondsSincePendingRetry += dt;
+        if (gSecondsSincePendingRetry >= kPendingRetryIntervalSeconds)
+        {
+            gSecondsSincePendingRetry = 0.0;
+            ++gPendingRetryAttempts;
+            flushPendingAndCumulativeToSteam (/*checkCumulativeThresholds=*/ false);
+        }
+    }
+
+    if (! gLegacyCompletionCheckedAtBoot && ! gLegacyCompletionGranted)
+        onSteamTick();
+
     gSecondsSincePersist += dt;
     if (gSecondsSincePersist >= kPersistIntervalSeconds)
     {
@@ -322,6 +650,24 @@ void sessionTick (double deltaSeconds)
         if (gSettings != nullptr)
             gSettings->saveIfNeeded();
     }
+}
+
+void onSteamTick()
+{
+    if (gSettings == nullptr || gLegacyCompletionCheckedAtBoot || gLegacyCompletionGranted)
+        return;
+
+    if (! y2k::steam::available())
+        return;
+
+    if (y2k::steam::userStatsReady())
+    {
+        tryGrantLegacyAllAchievementsCompletion (/*markBootCheckDoneWhenReady=*/ true);
+        return;
+    }
+
+    if (++gLegacyStatsWaitTicks >= kMaxLegacyStatsWaitTicks)
+        gLegacyCompletionCheckedAtBoot = true;
 }
 
 // ----------------------------------------------------------

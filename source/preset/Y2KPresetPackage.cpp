@@ -141,6 +141,11 @@ namespace
         return kAllowed.find (typeStr.toStdString()) != kAllowed.end();
     }
 
+    bool isVirtuPetModuleType (const juce::String& typeStr) noexcept
+    {
+        return typeStr == "virtuPet" || typeStr.equalsIgnoreCase ("virtupet");
+    }
+
     juce::Image normalizeSoftwareImage (const juce::Image& src, int maxDim)
     {
         if (! src.isValid() || src.getWidth() <= 0 || src.getHeight() <= 0)
@@ -903,7 +908,7 @@ juce::ValueTree sanitizeLayoutTreeForShare (
                 continue;
 
             const auto typeStr = child.getProperty ("type").toString().trim();
-            if (! isKnownModuleTypeString (typeStr))
+            if (! isKnownModuleTypeString (typeStr) || isVirtuPetModuleType (typeStr))
                 continue;
 
             juce::ValueTree mod ("Module");
@@ -921,19 +926,6 @@ juce::ValueTree sanitizeLayoutTreeForShare (
                 mod.setProperty ("ry", juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("ry", 0)), nullptr);
                 mod.setProperty ("rw", juce::jlimit (kMinModuleW, kMaxCoordAbs,   (int) child.getProperty ("rw", 320)), nullptr);
                 mod.setProperty ("rh", juce::jlimit (kMinModuleH, kMaxCoordAbs,   (int) child.getProperty ("rh", 220)), nullptr);
-            }
-
-            if (typeStr == "virtuPet")
-            {
-                const auto role = child.getProperty ("virtuPetRoleName").toString().substring (0, 64);
-                if (role.isNotEmpty() && ! looksLikeAbsoluteLocalPath (role))
-                    mod.setProperty ("virtuPetRoleName", role, nullptr);
-                mod.setProperty ("virtuPetHunger",
-                                 juce::jlimit (0.0, 100.0, (double) child.getProperty ("virtuPetHunger", 75.0)),
-                                 nullptr);
-                mod.setProperty ("virtuPetHealth",
-                                 juce::jlimit (0.0, 100.0, (double) child.getProperty ("virtuPetHealth", 75.0)),
-                                 nullptr);
             }
 
             const auto rawState = child.getChildWithName ("state");
@@ -1021,7 +1013,7 @@ juce::ValueTree sanitizeFloatingTreeForShare (const juce::ValueTree& rawFloating
             continue;
 
         const auto typeStr = child.getProperty ("type").toString().trim();
-        if (! isKnownModuleTypeString (typeStr))
+        if (! isKnownModuleTypeString (typeStr) || isVirtuPetModuleType (typeStr))
             continue;
 
         juce::ValueTree mod ("Module");
@@ -2011,7 +2003,7 @@ bool parsePayloadXml (const juce::String& xmlText,
                     if (modCount >= Limits::kMaxModules)
                         continue;
                     const auto typeStr = child.getProperty ("type").toString().trim();
-                    if (! isKnownModuleTypeString (typeStr))
+                    if (! isKnownModuleTypeString (typeStr) || isVirtuPetModuleType (typeStr))
                         continue;
 
                     juce::ValueTree m ("Module");
@@ -2029,14 +2021,6 @@ bool parsePayloadXml (const juce::String& xmlText,
                         m.setProperty ("ry", juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("ry", 0)), nullptr);
                         m.setProperty ("rw", juce::jlimit (kMinModuleW, kMaxCoordAbs,   (int) child.getProperty ("rw", 320)), nullptr);
                         m.setProperty ("rh", juce::jlimit (kMinModuleH, kMaxCoordAbs,   (int) child.getProperty ("rh", 220)), nullptr);
-                    }
-                    if (typeStr == "virtuPet")
-                    {
-                        const auto role = child.getProperty ("virtuPetRoleName").toString().substring (0, 64);
-                        if (role.isNotEmpty() && ! looksLikeAbsoluteLocalPath (role))
-                            m.setProperty ("virtuPetRoleName", role, nullptr);
-                        m.setProperty ("virtuPetHunger", juce::jlimit (0.0, 100.0, (double) child.getProperty ("virtuPetHunger", 75.0)), nullptr);
-                        m.setProperty ("virtuPetHealth", juce::jlimit (0.0, 100.0, (double) child.getProperty ("virtuPetHealth", 75.0)), nullptr);
                     }
                     const auto state = child.getChildWithName ("state");
                     if (state.isValid())

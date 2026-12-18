@@ -291,6 +291,95 @@ bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
 
 bool clearWindowsTaskbarJumpList (bool allowOsShellMutation);
 
+// 纯解析：判断 .url 快捷方式文本是否指向目标 Steam AppID（steam://rungameid/<id> 或 steam://run/<id>）
+inline bool isSteamAppUrlShortcutContent (const juce::String& fileText,
+                                          unsigned int targetAppId = 4972120u)
+{
+    if (fileText.isEmpty() || targetAppId == 0u)
+        return false;
+
+    const auto appIdStr   = juce::String (targetAppId);
+    const auto prefixGame = "steam://rungameid/" + appIdStr;
+    const auto prefixRun  = "steam://run/" + appIdStr;
+
+    juce::StringArray lines;
+    lines.addLines (fileText);
+    for (const auto& rawLine : lines)
+    {
+        const auto line = rawLine.trim();
+        if (! line.startsWithIgnoreCase ("URL="))
+            continue;
+
+        const auto url = line.substring (4).trim().unquoted().trim();
+        auto matchesPrefix = [&url] (const juce::String& prefix) -> bool
+        {
+            if (! url.startsWithIgnoreCase (prefix))
+                return false;
+            if (url.length() == prefix.length())
+                return true;
+            const juce::juce_wchar next = url[prefix.length()];
+            return next == '/' || next == '?' || next == '#';
+        };
+
+        if (matchesPrefix (prefixGame) || matchesPrefix (prefixRun))
+            return true;
+    }
+
+    return false;
+}
+
+// 创建直指本地 Y2Kmeter.exe 的 Windows .lnk 快捷方式（零 UAC，严格受 allowOsShellMutation 门控）
+bool createWindowsDirectShortcutLnk (const juce::File& lnkFile,
+                                     const juce::File& exeFile,
+                                     const juce::String& arguments = {},
+                                     const juce::String& description = "Y2Kmeter",
+                                     bool allowOsShellMutation = false);
+
+// 扫描指定目录（顶层）内指向 targetAppId 的 Steam .url 快捷方式，先原子生成同名 .lnk，
+// 验真落盘成功后再删除原 .url 并通知 Explorer 刷新；返回替换成功的数量。
+int replaceSteamUrlShortcutsInDirectory (const juce::File& directory,
+                                         const juce::File& exeFile,
+                                         unsigned int targetAppId,
+                                         bool allowOsShellMutation);
+
+// 扫描当前用户桌面与开始菜单 Steam 目录，全自动静默将目标 AppID 的 .url 替换为直启 exe 的 .lnk。
+int replaceDefaultWindowsSteamShortcuts (const juce::File& exeFile,
+                                         unsigned int targetAppId,
+                                         bool allowOsShellMutation);
+
+// 返回 JUCE Windows 内部隐藏消息队列窗口（juce::juce_messageWindowHandle）及存活状态
+void*        getWindowsJuceMessageWindowHandle() noexcept;
+bool         isWindowsJuceMessageWindowAlive() noexcept;
+juce::String getWindowsForegroundProcessExeName() noexcept;
+
+// 纯判定：收到的 Win32 WM_CLOSE 是否属于 Steam 退出群发的强关信号（应拦截保留桌面主窗/浮窗）
+//   · fromSysCommandClose（Alt+F4 / 系统菜单 SC_CLOSE）→ 恒 false（永不拦截用户主动关闭）；
+//   · ! steamConnectedOrRecentlyDetached（未连 Steam 的独立模式）→ 恒 false；
+//   · 前台属 explorer.exe（任务栏预览 × / 右键关闭）、taskmgr.exe、y2kmeter.exe → 恒 false；
+//   · 其余裸 WM_CLOSE：若 Steam 刚断开/退出，或当前前台属 steam.exe / steamwebhelper.exe，
+//     或右键 Steam 托盘菜单瞬态空焦点且 1.5s 内 Steam 刚在前台 → 返回 true（拦截保活）。
+inline bool shouldBlockExternalSteamWmClose (bool fromSysCommandClose,
+                                             bool steamConnectedOrRecentlyDetached,
+                                             bool steamShuttingDownOrRecentlyDetached,
+                                             const juce::String& foregroundExeName,
+                                             bool steamWasRecentlyForeground = false) noexcept
+{
+    if (fromSysCommandClose || ! steamConnectedOrRecentlyDetached)
+        return false;
+
+    const auto fg = foregroundExeName.trim().toLowerCase();
+    if (fg == "explorer.exe" || fg == "taskmgr.exe" || fg == "y2kmeter.exe")
+        return false;
+
+    if (steamShuttingDownOrRecentlyDetached)
+        return true;
+
+    if (fg == "steam.exe" || fg == "steamwebhelper.exe")
+        return true;
+
+    return fg.isEmpty() && steamWasRecentlyForeground;
+}
+
 // 允许 Explorer（中完整性）向当前进程窗口（含提权启动场景）投递 WM_COPYDATA，
 // 确保 Jump List 二次拉起 exe 经由 JUCE MultipleInstanceHandler 必达 anotherInstanceStarted()。
 bool allowWmCopyDataThroughUipiForWindow (void* rawHwnd) noexcept;
@@ -337,12 +426,38 @@ public:
         cv_.notify_one();
     }
 
+    void enqueueSteamShortcutMigration (const juce::File& exeFile,
+                                        unsigned int targetAppId,
+                                        bool allowOsShellMutation,
+                                        std::function<void (int)> onCompleted = {})
+    {
+        if (! allowOsShellMutation || targetAppId == 0u)
+            return;
+
+        std::lock_guard<std::mutex> lock (mutex_);
+        if (stop_)
+            return;
+
+        pendingSteamShortcutJob_ = SteamShortcutJob {
+            exeFile,
+            targetAppId,
+            allowOsShellMutation,
+            std::move (onCompleted)
+        };
+
+        if (! worker_.joinable())
+            worker_ = std::thread ([this] { runLoop(); });
+
+        cv_.notify_one();
+    }
+
     void shutdown() noexcept
     {
         {
             std::lock_guard<std::mutex> lock (mutex_);
             stop_ = true;
             pendingJob_.reset();
+            pendingSteamShortcutJob_.reset();
         }
         cv_.notify_all();
         if (worker_.joinable())
@@ -360,38 +475,74 @@ private:
         std::function<void (const juce::String&)> onCommitted;
     };
 
+    struct SteamShortcutJob
+    {
+        juce::File                exeFile;
+        unsigned int              targetAppId          = 0u;
+        bool                      allowOsShellMutation = false;
+        std::function<void (int)> onCompleted;
+    };
+
     void runLoop()
     {
         for (;;)
         {
-            Job job;
+            std::optional<Job>              jumpJob;
+            std::optional<SteamShortcutJob> shortcutJob;
             {
                 std::unique_lock<std::mutex> lock (mutex_);
-                cv_.wait (lock, [this] { return stop_ || pendingJob_.has_value(); });
+                cv_.wait (lock, [this] { return stop_ || pendingJob_.has_value() || pendingSteamShortcutJob_.has_value(); });
                 if (stop_)
                     break;
-                job = std::move (*pendingJob_);
-                pendingJob_.reset();
+                if (pendingSteamShortcutJob_.has_value())
+                {
+                    shortcutJob = std::move (*pendingSteamShortcutJob_);
+                    pendingSteamShortcutJob_.reset();
+                }
+                else if (pendingJob_.has_value())
+                {
+                    jumpJob = std::move (*pendingJob_);
+                    pendingJob_.reset();
+                }
             }
 
-            const bool ok = registerWindowsTaskbarJumpListWithLabels (
-                job.exeFile, job.labels, job.allowOsShellMutation, job.isSteamBuild);
-
-            bool stoppingNow = false;
+            if (shortcutJob.has_value())
             {
-                std::lock_guard<std::mutex> lock (mutex_);
-                stoppingNow = stop_;
+                const int replaced = replaceDefaultWindowsSteamShortcuts (
+                    shortcutJob->exeFile, shortcutJob->targetAppId, shortcutJob->allowOsShellMutation);
+
+                bool stoppingNow = false;
+                {
+                    std::lock_guard<std::mutex> lock (mutex_);
+                    stoppingNow = stop_;
+                }
+                if (! stoppingNow && shortcutJob->onCompleted)
+                    shortcutJob->onCompleted (replaced);
+                continue;
             }
-            if (ok && ! stoppingNow && job.onCommitted)
-                job.onCommitted (job.signature);
+
+            if (jumpJob.has_value())
+            {
+                const bool ok = registerWindowsTaskbarJumpListWithLabels (
+                    jumpJob->exeFile, jumpJob->labels, jumpJob->allowOsShellMutation, jumpJob->isSteamBuild);
+
+                bool stoppingNow = false;
+                {
+                    std::lock_guard<std::mutex> lock (mutex_);
+                    stoppingNow = stop_;
+                }
+                if (ok && ! stoppingNow && jumpJob->onCommitted)
+                    jumpJob->onCommitted (jumpJob->signature);
+            }
         }
     }
 
-    std::mutex              mutex_;
-    std::condition_variable cv_;
-    std::optional<Job>      pendingJob_;
-    bool                    stop_ = false;
-    std::thread             worker_;
+    std::mutex                      mutex_;
+    std::condition_variable         cv_;
+    std::optional<Job>              pendingJob_;
+    std::optional<SteamShortcutJob> pendingSteamShortcutJob_;
+    bool                            stop_ = false;
+    std::thread                     worker_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaskbarJumpListWorker)
 };
@@ -694,6 +845,353 @@ private:
     std::function<void (PinkXP::BackdropMode)> onSelect_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WindowSystemBackdropMenuGuard)
+};
+
+// ==========================================================
+// JUCE 隐藏消息队列窗口 WM_CLOSE 防护守卫（Steam 退出僵尸进程根治）：
+//   · JUCE 在 Windows 上以 hWndParent=nullptr 创建顶层隐藏窗口 juce_messageWindowHandle，
+//     其默认 messageWndProc 未处理 WM_CLOSE，会落入 DefWindowProc 并销毁自身。
+//   · 当 Steam 客户端退出时，会通过 EnumWindows 向受管进程的全部顶层窗口群发 WM_CLOSE；
+//     一旦 juce_messageWindowHandle 先被销毁，随后 mainWindow 调 quit() 投递的 QuitMessage
+//     因 HWND 无效被静默丢弃，进程沦为持锁僵尸（Global\juceAppLock_Y2Kmeter），导致用户
+//     此后双击桌面快捷方式永远无法打开新实例。
+//   · 通过 comctl32 SetWindowSubclass 拦截 WM_CLOSE 返回 0，彻底免疫外部群发 WM_CLOSE 销毁。
+// ==========================================================
+class JuceMessageWindowCloseGuard
+{
+public:
+    JuceMessageWindowCloseGuard() = default;
+    ~JuceMessageWindowCloseGuard() { uninstall(); }
+
+    bool attach() noexcept
+    {
+        return attachToRawHwnd (getWindowsJuceMessageWindowHandle());
+    }
+
+    bool attachToRawHwnd (void* rawHwnd) noexcept
+    {
+        uninstall();
+
+       #if JUCE_WINDOWS
+        HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
+        if (hwnd == nullptr || ! ::IsWindow (hwnd))
+            return false;
+
+        const auto& fns = subclassFns();
+        if (! fns.valid())
+            return false;
+
+        if (fns.setSubclass (hwnd, &JuceMessageWindowCloseGuard::subclassProc,
+                             kSubclassId, reinterpret_cast<DWORD_PTR> (this)) == FALSE)
+            return false;
+
+        hwnd_ = reinterpret_cast<uintptr_t> (hwnd);
+        return true;
+       #else
+        juce::ignoreUnused (rawHwnd);
+        return false;
+       #endif
+    }
+
+    void uninstall() noexcept
+    {
+       #if JUCE_WINDOWS
+        if (hwnd_ != 0)
+        {
+            HWND hwnd = reinterpret_cast<HWND> (hwnd_);
+            const auto& fns = subclassFns();
+            if (::IsWindow (hwnd) && fns.removeSubclass != nullptr)
+                fns.removeSubclass (hwnd, &JuceMessageWindowCloseGuard::subclassProc, kSubclassId);
+            hwnd_ = 0;
+        }
+       #endif
+    }
+
+    bool isAttached() const noexcept { return hwnd_ != 0; }
+
+private:
+   #if JUCE_WINDOWS
+    static constexpr UINT_PTR kSubclassId = 0x59324B51u; // "Y2KQ"
+
+    using SubclassProcFn   = LRESULT (CALLBACK*) (HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    using SetSubclassFn    = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR, DWORD_PTR);
+    using RemoveSubclassFn = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR);
+    using DefSubclassFn    = LRESULT (WINAPI*)   (HWND, UINT, WPARAM, LPARAM);
+
+    struct SubclassFns
+    {
+        SetSubclassFn    setSubclass    = nullptr;
+        RemoveSubclassFn removeSubclass = nullptr;
+        DefSubclassFn    defSubclass    = nullptr;
+
+        bool valid() const noexcept
+        {
+            return setSubclass != nullptr && removeSubclass != nullptr && defSubclass != nullptr;
+        }
+    };
+
+    static const SubclassFns& subclassFns() noexcept
+    {
+        static const SubclassFns fns = []()
+        {
+            SubclassFns out;
+            HMODULE mod = ::GetModuleHandleW (L"comctl32.dll");
+            if (mod == nullptr)
+                mod = ::LoadLibraryW (L"comctl32.dll");
+            if (mod != nullptr)
+            {
+                out.setSubclass    = reinterpret_cast<SetSubclassFn>    (::GetProcAddress (mod, "SetWindowSubclass"));
+                out.removeSubclass = reinterpret_cast<RemoveSubclassFn> (::GetProcAddress (mod, "RemoveWindowSubclass"));
+                out.defSubclass    = reinterpret_cast<DefSubclassFn>    (::GetProcAddress (mod, "DefSubclassProc"));
+            }
+            return out;
+        }();
+        return fns;
+    }
+
+    static LRESULT CALLBACK subclassProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR subclassId, DWORD_PTR refData)
+    {
+        auto* self = reinterpret_cast<JuceMessageWindowCloseGuard*> (refData);
+        const auto& fns = subclassFns();
+
+        if (msg == WM_CLOSE)
+            return 0;
+
+        if (msg == WM_NCDESTROY)
+        {
+            if (fns.removeSubclass != nullptr)
+                fns.removeSubclass (hwnd, &JuceMessageWindowCloseGuard::subclassProc, subclassId);
+            if (self != nullptr)
+                self->hwnd_ = 0;
+        }
+
+        return (fns.defSubclass != nullptr)
+                   ? fns.defSubclass (hwnd, msg, wParam, lParam)
+                   : ::DefWindowProcW (hwnd, msg, wParam, lParam);
+    }
+   #endif
+
+    uintptr_t hwnd_ = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JuceMessageWindowCloseGuard)
+};
+
+// ==========================================================
+// Steam 退出保活窗口 WM_CLOSE 守卫（覆盖主窗 + Winamp / 桌宠 / 全部脱离浮窗）：
+//   · 当用户从 Steam 启动 Y2Kmeter 后再退出 Steam，Steam 会向进程所有可见顶层窗口群发裸 WM_CLOSE；
+//   · 本守卫仅在「连着 Steam 或刚断开 20s 内」+「非 SC_CLOSE（Alt+F4/系统菜单）」+「前台属 Steam 或
+//     Steam 正在关机」时拦截该 WM_CLOSE 返回 0，使桌面主窗与全部浮窗留在桌面上继续独立运行；
+//   · 点软件内像素 × / 托盘 Quit / Alt+F4 / 任务栏右键或预览 × / 任务管理器 / Windows 关机 100% 正常放行。
+// ==========================================================
+class SteamExitWindowCloseGuard
+{
+public:
+    SteamExitWindowCloseGuard() = default;
+    ~SteamExitWindowCloseGuard() { uninstallAll(); }
+
+    void setSteamState (bool connectedOrRecentlyDetached,
+                        bool shuttingDownOrRecentlyDetached,
+                        bool sampleForegroundNow = true) noexcept
+    {
+        steamConnectedOrRecentlyDetached_    = connectedOrRecentlyDetached;
+        steamShuttingDownOrRecentlyDetached_ = shuttingDownOrRecentlyDetached;
+
+       #if JUCE_WINDOWS
+        if (sampleForegroundNow && connectedOrRecentlyDetached)
+        {
+            const auto fg = queryForegroundExe();
+            if (fg == "steam.exe" || fg == "steamwebhelper.exe")
+                lastSteamForegroundTickMs_ = juce::Time::currentTimeMillis();
+        }
+       #else
+        juce::ignoreUnused (sampleForegroundNow);
+       #endif
+    }
+
+    void setForegroundExeProviderForTest (std::function<juce::String()> provider)
+    {
+        foregroundExeProvider_ = std::move (provider);
+    }
+
+    bool attachToRawHwnd (void* rawHwnd) noexcept
+    {
+       #if JUCE_WINDOWS
+        HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
+        if (hwnd == nullptr || ! ::IsWindow (hwnd))
+            return false;
+
+        const auto key = reinterpret_cast<uintptr_t> (hwnd);
+        if (attachedHwnds_.contains (key))
+            return true;
+
+        const auto& fns = subclassFns();
+        if (! fns.valid())
+            return false;
+
+        if (fns.setSubclass (hwnd, &SteamExitWindowCloseGuard::subclassProc,
+                             kSubclassId, reinterpret_cast<DWORD_PTR> (this)) == FALSE)
+            return false;
+
+        attachedHwnds_.add (key);
+        return true;
+       #else
+        juce::ignoreUnused (rawHwnd);
+        return false;
+       #endif
+    }
+
+    void syncDesktopTopLevelWindows() noexcept
+    {
+       #if JUCE_WINDOWS
+        // 清理已销毁的旧 HWND 句柄
+        for (int i = attachedHwnds_.size(); --i >= 0;)
+        {
+            HWND h = reinterpret_cast<HWND> (attachedHwnds_.getUnchecked (i));
+            if (h == nullptr || ! ::IsWindow (h))
+                attachedHwnds_.remove (i);
+        }
+
+        if (! steamConnectedOrRecentlyDetached_)
+            return;
+
+        auto& desktop = juce::Desktop::getInstance();
+        const int count = desktop.getNumComponents();
+        for (int i = 0; i < count; ++i)
+        {
+            if (auto* comp = desktop.getComponent (i))
+                if (auto* peer = comp->getPeer())
+                    attachToRawHwnd (peer->getNativeHandle());
+        }
+       #endif
+    }
+
+    void uninstallAll() noexcept
+    {
+       #if JUCE_WINDOWS
+        const auto& fns = subclassFns();
+        for (int i = attachedHwnds_.size(); --i >= 0;)
+        {
+            HWND hwnd = reinterpret_cast<HWND> (attachedHwnds_.getUnchecked (i));
+            if (hwnd != nullptr && ::IsWindow (hwnd) && fns.removeSubclass != nullptr)
+                fns.removeSubclass (hwnd, &SteamExitWindowCloseGuard::subclassProc, kSubclassId);
+        }
+        attachedHwnds_.clearQuick();
+        lastSysCommandCloseHwnd_   = 0;
+        lastSysCommandCloseTickMs_ = 0;
+       #endif
+    }
+
+    int getAttachedCount() const noexcept { return attachedHwnds_.size(); }
+
+private:
+   #if JUCE_WINDOWS
+    static constexpr UINT_PTR kSubclassId = 0x59324B52u; // "Y2KR"
+
+    using SubclassProcFn   = LRESULT (CALLBACK*) (HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    using SetSubclassFn    = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR, DWORD_PTR);
+    using RemoveSubclassFn = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR);
+    using DefSubclassFn    = LRESULT (WINAPI*)   (HWND, UINT, WPARAM, LPARAM);
+
+    struct SubclassFns
+    {
+        SetSubclassFn    setSubclass    = nullptr;
+        RemoveSubclassFn removeSubclass = nullptr;
+        DefSubclassFn    defSubclass    = nullptr;
+
+        bool valid() const noexcept
+        {
+            return setSubclass != nullptr && removeSubclass != nullptr && defSubclass != nullptr;
+        }
+    };
+
+    static const SubclassFns& subclassFns() noexcept
+    {
+        static const SubclassFns fns = []()
+        {
+            SubclassFns out;
+            HMODULE mod = ::GetModuleHandleW (L"comctl32.dll");
+            if (mod == nullptr)
+                mod = ::LoadLibraryW (L"comctl32.dll");
+            if (mod != nullptr)
+            {
+                out.setSubclass    = reinterpret_cast<SetSubclassFn>    (::GetProcAddress (mod, "SetWindowSubclass"));
+                out.removeSubclass = reinterpret_cast<RemoveSubclassFn> (::GetProcAddress (mod, "RemoveWindowSubclass"));
+                out.defSubclass    = reinterpret_cast<DefSubclassFn>    (::GetProcAddress (mod, "DefSubclassProc"));
+            }
+            return out;
+        }();
+        return fns;
+    }
+
+    juce::String queryForegroundExe() const noexcept
+    {
+        if (foregroundExeProvider_)
+            return foregroundExeProvider_();
+        return getWindowsForegroundProcessExeName();
+    }
+
+    static LRESULT CALLBACK subclassProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR subclassId, DWORD_PTR refData)
+    {
+        auto* self = reinterpret_cast<SteamExitWindowCloseGuard*> (refData);
+        const auto& fns = subclassFns();
+
+        if (self != nullptr && msg == WM_SYSCOMMAND)
+        {
+            if (static_cast<UINT> (wParam & 0xFFF0u) == SC_CLOSE)
+            {
+                self->lastSysCommandCloseHwnd_   = reinterpret_cast<uintptr_t> (hwnd);
+                self->lastSysCommandCloseTickMs_ = juce::Time::currentTimeMillis();
+            }
+        }
+        else if (self != nullptr && msg == WM_CLOSE)
+        {
+            const juce::int64 now = juce::Time::currentTimeMillis();
+            const bool fromSysCommand = (self->lastSysCommandCloseHwnd_ == reinterpret_cast<uintptr_t> (hwnd))
+                                     && (now >= self->lastSysCommandCloseTickMs_)
+                                     && ((now - self->lastSysCommandCloseTickMs_) <= 500);
+            self->lastSysCommandCloseHwnd_   = 0;
+            self->lastSysCommandCloseTickMs_ = 0;
+
+            const bool steamRecentlyFg = (self->lastSteamForegroundTickMs_ != 0)
+                                      && (now >= self->lastSteamForegroundTickMs_)
+                                      && ((now - self->lastSteamForegroundTickMs_) <= 1500);
+            const auto fgExe = self->queryForegroundExe();
+
+            if (shouldBlockExternalSteamWmClose (fromSysCommand,
+                                                 self->steamConnectedOrRecentlyDetached_,
+                                                 self->steamShuttingDownOrRecentlyDetached_,
+                                                 fgExe,
+                                                 steamRecentlyFg))
+            {
+                return 0;
+            }
+        }
+        else if (msg == WM_NCDESTROY)
+        {
+            if (fns.removeSubclass != nullptr)
+                fns.removeSubclass (hwnd, &SteamExitWindowCloseGuard::subclassProc, subclassId);
+            if (self != nullptr)
+                self->attachedHwnds_.removeFirstMatchingValue (reinterpret_cast<uintptr_t> (hwnd));
+        }
+
+        return (fns.defSubclass != nullptr)
+                   ? fns.defSubclass (hwnd, msg, wParam, lParam)
+                   : ::DefWindowProcW (hwnd, msg, wParam, lParam);
+    }
+
+    uintptr_t   lastSysCommandCloseHwnd_   = 0;
+    juce::int64 lastSysCommandCloseTickMs_ = 0;
+    juce::int64 lastSteamForegroundTickMs_ = 0;
+   #endif
+
+    juce::Array<uintptr_t>        attachedHwnds_;
+    bool                          steamConnectedOrRecentlyDetached_    = false;
+    bool                          steamShuttingDownOrRecentlyDetached_ = false;
+    std::function<juce::String()> foregroundExeProvider_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SteamExitWindowCloseGuard)
 };
 
 } // namespace y2k::standalone

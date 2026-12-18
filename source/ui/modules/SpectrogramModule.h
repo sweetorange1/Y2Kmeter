@@ -42,6 +42,7 @@ public:
     // ---- 按住冻结：按住画布左键 → 停止推进新列（画面完全静止），松手继续滚动 ----
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
+    bool isHoldActive() const noexcept { return hold.active; }
 
     // 像素块粒度（1 = 精细高清，2..4 = 复古像素块）
     void  setCellPx (int px);

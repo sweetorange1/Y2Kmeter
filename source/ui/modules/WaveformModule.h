@@ -78,6 +78,7 @@ public:
     y2k::palette::PaletteId getColorMap() const noexcept { return colorMap; }
 
     // ---- v3.1：按住冻结（取代 Freeze 按钮）----
+    bool isHoldActive() const noexcept { return hold.active; }
     //   按住画布左键 → 完全静止：不消费任何样本、不写新列（按下瞬间清空待写列与
     //   半列累加）；松手直接跳回实时，冻结期间的样本丢弃不补播（见 HoldSlowMo.h）。
     void mouseDown (const juce::MouseEvent& e) override;

@@ -53,7 +53,9 @@ enum class SteamAutostartMode : int
 
 inline constexpr const char* kAutostartFlag          = "--autostart";
 inline constexpr const char* kAutostartSteamFlag     = "--autostart-steam";
+inline constexpr const char* kNoSteamFlag            = "--no-steam";
 inline constexpr const char* kWaitLockReleaseFlag    = "--wait-lock-release";
+inline constexpr unsigned int kSteamMainAppId        = 4972120u;
 inline constexpr const char* kSteamRunGameIdUri      = "steam://rungameid/4972120";
 inline constexpr const char* kKeyAutostartLaunchMode       = "ui.autostartLaunchMode";
 inline constexpr const char* kKeySteamAutostartMode        = "ui.steamAutostartMode";
@@ -152,9 +154,35 @@ inline bool hasAutostartSteamCommandLineFlag (const juce::String& commandLine)
     return hasCommandLineFlagExact (commandLine, kAutostartSteamFlag);
 }
 
+inline bool hasNoSteamCommandLineFlag (const juce::String& commandLine)
+{
+    return hasCommandLineFlagExact (commandLine, kNoSteamFlag);
+}
+
 inline bool hasWaitLockReleaseCommandLineFlag (const juce::String& commandLine)
 {
     return hasCommandLineFlagExact (commandLine, kWaitLockReleaseFlag);
+}
+
+// 纯判定（v3.7.1 免 Steam 直启策略）：
+//   · explicitSkipSteam（--autostart / --no-steam）→ 恒 false；
+//   · hasDevSteamAppIdFile（开发构建目录存在 steam_appid.txt）→ true；
+//   · steamAppIdEnv / steamGameIdEnv 精确匹配目标 AppID（由 Steam 客户端拉起注入）→ true；
+//   · 其余直接双击 exe / 桌面 .lnk / 任务栏固定图标启动 → false（不唤起 Steam、不占正在游戏）。
+inline bool shouldConnectSteamOnStartup (bool explicitSkipSteam,
+                                         const juce::String& steamAppIdEnv,
+                                         const juce::String& steamGameIdEnv,
+                                         bool hasDevSteamAppIdFile,
+                                         unsigned int targetAppId = kSteamMainAppId) noexcept
+{
+    if (explicitSkipSteam || targetAppId == 0u)
+        return false;
+
+    if (hasDevSteamAppIdFile)
+        return true;
+
+    const auto expected = juce::String (targetAppId);
+    return steamAppIdEnv.trim() == expected || steamGameIdEnv.trim() == expected;
 }
 
 inline juce::String buildSteamHandoffHelperArguments (bool waitLockRelease)
