@@ -110,6 +110,15 @@ struct OsOcclusionProbeResult
     bool screenLockedOrAsleep = false;
 };
 
+// 判断前台 Windows 窗口是否为透明/分层/异形桌面覆盖层（例如 Godot 桌面挂机游戏的
+//   WS_EX_LAYERED 或 SetWindowRgn 鼠标穿透多边形窗口），此类窗口不应被误判为「全屏遮挡」。
+inline constexpr bool isDesktopOverlayWindowHint (bool hasExTransparent,
+                                                  bool hasExLayered,
+                                                  bool hasPartialOrComplexWindowRgn) noexcept
+{
+    return hasExTransparent || hasExLayered || hasPartialOrComplexWindowRgn;
+}
+
 // 纯几何 + 排除白名单判定（供单元测试与 Windows 1Hz 探测共用）
 bool isExternalFullscreenOccluder (int rectLeft, int rectTop, int rectRight, int rectBottom,
                                    int monLeft,  int monTop,  int monRight,  int monBottom,
@@ -119,26 +128,30 @@ bool isExternalFullscreenOccluder (int rectLeft, int rectTop, int rectRight, int
                                    bool isTransparentOverlay,
                                    const char* windowClassUtf8) noexcept;
 
-// 多显示器感知的边界判定（用于验证副屏桌搭不因主屏无边框全屏而被误冻结）
+// 多显示器与 Z 序感知的遮挡判定（副屏桌搭不因主屏全屏误冻结；置顶可见窗不因背后全屏/最大化窗误暂停）
 struct MonitorOcclusionQuery
 {
-    bool        fgSameMonitorAsApp   = true;
+    bool        fgSameMonitorAsApp              = true;
+    bool        ownWindowAboveForeground        = false; // 本窗口在 Z 序上严格位于前台窗口之上（当前完全可见，未被遮挡）
+    bool        respectOwnZOrderAboveForeground = true;  // 主窗/浮窗智能节能为 true；桌宠全屏避让为 false
     int         fgLeft = 0, fgTop = 0, fgRight = 0, fgBottom = 0;
     int         ownMonLeft = 0, ownMonTop = 0, ownMonRight = 0, ownMonBottom = 0;
-    bool        fgIsOwnProcess       = false;
-    bool        fgIsMinimised        = false;
-    bool        fgIsVisible          = true;
-    bool        fgIsTransparent      = false;
-    const char* fgWindowClassUtf8    = "";
-    bool        qunsD3dFullscreen    = false;
-    bool        screenLockedOrAsleep = false;
+    bool        fgIsOwnProcess                  = false;
+    bool        fgIsMinimised                   = false;
+    bool        fgIsVisible                     = true;
+    bool        fgIsCloaked                     = false; // DWMWA_CLOAKED 不可见窗口
+    bool        fgIsTransparent                 = false;
+    const char* fgWindowClassUtf8               = "";
+    bool        qunsD3dFullscreen               = false;
+    bool        screenLockedOrAsleep            = false;
 };
 
 OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuery& q) noexcept;
 
-// 轻量 OS 探测（Windows: OpenInputDesktop + SHQueryUserNotificationState + 仅检测本窗所在显示器的前台全屏遮挡；
+// 轻量 OS 探测（Windows: OpenInputDesktop + 屏保 + 所在显示器前台全屏与 Z 序遮挡判定；
 //               macOS: 所在显示器 CGDisplayIsCaptured + 息屏/会话离席通知）。仅消息线程调用。
-OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle = nullptr) noexcept;
+OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle = nullptr,
+                                              bool respectOwnZOrderAboveForeground = true) noexcept;
 
 class PowerThrottleController final
 {

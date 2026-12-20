@@ -104,13 +104,22 @@ struct AnalysisOutput
     float rmsDb = -120.0f;
 };
 
+enum class FftWindowMode : int
+{
+    multiRes   = 0, // 双窗多分辨率：低频 (<260 Hz) 8K->16K 保和弦根音分辨 + 中高频 (>=260 Hz) 2K->4K 4 倍瞬态敏捷
+    fast4k     = 1, // 敏捷 4K->8K（~85 ms 窗）：适合快速旋律/独奏/人声滑音
+    balanced8k = 2, // 均衡 8K->16K（~170 ms 窗）：经典复音和弦扒谱精度
+    deep16k    = 3  // 超深 16K 全窗（~340 ms 窗）：极低频密集爵士/管弦和弦窄主瓣分离
+};
+
 struct AnalysisConfig
 {
-    float sensitivity    = 1.0f;  // 0.4..2.4
-    bool  harmonicReject = true;  // true = Klapuri harmonic subtraction; false = raw peak energy
-    bool  polyphonic     = true;  // true = up to 6 notes; false = strict monophonic (best for 808/tuner)
-    int   minMidi        = kMinMidi;
-    int   maxMidi        = kMaxMidi;
+    float         sensitivity    = 1.0f;  // 0.4..2.4
+    bool          harmonicReject = true;  // true = Klapuri harmonic subtraction; false = raw peak energy
+    bool          polyphonic     = true;  // true = up to 6 notes; false = strict monophonic (best for 808/tuner)
+    int           minMidi        = kMinMidi;
+    int           maxMidi        = kMaxMidi;
+    FftWindowMode fftWindow      = FftWindowMode::balanced8k;
 };
 
 class HarmonicPitchEngine
@@ -214,23 +223,39 @@ public:
         AnalysisOutput out;
         out.activeNotes.reserve (kMaxPolyNotes);
 
-        // 1. Copy latest kWindowSize samples into zero-padded FFT buffer & compute RMS
+        // 1. Copy latest primary window samples into zero-padded FFT buffer & compute RMS
+        int primaryWinSize = kWindowSize; // 8192
+        int primaryFftSize = kFftSize;    // 16384
+        if (cfg.fftWindow == FftWindowMode::fast4k)
+        {
+            primaryWinSize = 4096;
+            primaryFftSize = 16384; // 4x zero-padded into 16K RealFft for smooth sub-bin chord separation
+        }
+        else if (cfg.fftWindow == FftWindowMode::deep16k)
+        {
+            primaryWinSize = 16384;
+            primaryFftSize = 16384;
+        }
+
+        const auto& primaryWin = getBlackmanHarrisWindow (primaryWinSize, primaryFftSize, primaryGainCorr_);
+
         double sumSqWindow = 0.0;
         double sumSqRecent = 0.0;
         constexpr int kRecentN = 2048;
 
-        const int startPos = (ringWrite - kWindowSize) & kRingMask;
-        for (int i = 0; i < kWindowSize; ++i)
+        const int startPos = (ringWrite - primaryWinSize) & kRingMask;
+        for (int i = 0; i < primaryWinSize; ++i)
         {
             const float s = ring[(size_t) ((startPos + i) & kRingMask)];
-            fftInput[(size_t) i] = s * window[(size_t) i];
+            fftInput[(size_t) i] = s * primaryWin[(size_t) i];
             sumSqWindow += (double) s * (double) s;
-            if (i >= kWindowSize - kRecentN)
+            if (i >= primaryWinSize - kRecentN)
                 sumSqRecent += (double) s * (double) s;
         }
-        std::fill (fftInput.begin() + kWindowSize, fftInput.end(), 0.0f);
+        if (primaryWinSize < primaryFftSize)
+            std::fill (fftInput.begin() + primaryWinSize, fftInput.begin() + primaryFftSize, 0.0f);
 
-        const float rmsWindow = (float) std::sqrt (sumSqWindow / (double) kWindowSize);
+        const float rmsWindow = (float) std::sqrt (sumSqWindow / (double) primaryWinSize);
         const float rmsRecent = (float) std::sqrt (sumSqRecent / (double) kRecentN);
         const float rmsEffRaw = std::max (rmsWindow, rmsRecent);
         const float rmsEff    = std::isfinite (rmsEffRaw) ? rmsEffRaw : 0.0f;
@@ -243,16 +268,42 @@ public:
         if (out.rmsDb < silenceGateDb || rmsRecent < 1.5e-4f || ! std::isfinite (rmsRecent))
             return out;
 
-        // 2. Run 16384-pt Blackman-Harris FFT (at decimated analysisSampleRate so 88.2k..192k preserve sub-bass resolution)
-        fft.magnitude (fftInput.data(), fftMag.data());
-        const int numBins = fft.numBins();
-        const float binHz = (float) (analysisSampleRate / (double) kFftSize);
+        // 2. Run primary Blackman-Harris FFT (and agile 2K->4K high-register FFT in Multi-Res mode)
+        auto& primaryFft = getFftEngine (primaryFftSize);
+        primaryFft.magnitude (fftInput.data(), fftMag.data());
+        const int numBins = primaryFft.numBins();
+        const float binHz = (float) (analysisSampleRate / (double) primaryFftSize);
 
-        // Correct amplitudes so full-scale sine == 1.0 (and sanitize non-finite FFT bins)
         for (int k = 0; k < numBins; ++k)
         {
-            const float mv = fftMag[(size_t) k] * windowGainCorr;
+            const float mv = fftMag[(size_t) k] * primaryGainCorr_;
             fftMag[(size_t) k] = std::isfinite (mv) ? mv : 0.0f;
+        }
+
+        float agileBinHz = binHz;
+        int   agileBins  = 0;
+        if (cfg.fftWindow == FftWindowMode::multiRes)
+        {
+            constexpr int kAgileWin = 2048;
+            constexpr int kAgileFft = 8192; // 4x zero-padded 42ms agile window for accurate upper-solo sub-bin pitch
+            float agileGain = 1.0f;
+            const auto& agileWin = getBlackmanHarrisWindow (kAgileWin, kAgileFft, agileGain);
+            fftInputAgile_.resize (kAgileFft, 0.0f);
+            const int agStart = (ringWrite - kAgileWin) & kRingMask;
+            for (int i = 0; i < kAgileWin; ++i)
+                fftInputAgile_[(size_t) i] = ring[(size_t) ((agStart + i) & kRingMask)] * agileWin[(size_t) i];
+            std::fill (fftInputAgile_.begin() + kAgileWin, fftInputAgile_.end(), 0.0f);
+
+            auto& agFft = getFftEngine (kAgileFft);
+            agileBins   = agFft.numBins();
+            fftMagAgile_.resize ((size_t) agileBins);
+            agFft.magnitude (fftInputAgile_.data(), fftMagAgile_.data());
+            for (int k = 0; k < agileBins; ++k)
+            {
+                const float mv = fftMagAgile_[(size_t) k] * agileGain;
+                fftMagAgile_[(size_t) k] = std::isfinite (mv) ? mv : 0.0f;
+            }
+            agileBinHz = (float) (analysisSampleRate / (double) kAgileFft);
         }
 
         // 3. Run fast time-domain YIN CMNDF on most recent kYinWindow samples (for sub-bass / mono precision)
@@ -268,64 +319,187 @@ public:
         float maxPeakAmp = 0.0f;
         for (int k = minBin; k <= maxBin; ++k)
             maxPeakAmp = std::max (maxPeakAmp, fftMag[(size_t) k]);
+        if (cfg.fftWindow == FftWindowMode::multiRes && agileBins > 8)
+        {
+            const int agMin = std::max (2, (int) std::floor (240.0f / agileBinHz));
+            const int agMax = std::min (agileBins - 3, (int) std::ceil (6500.0f / agileBinHz));
+            for (int k = agMin; k <= agMax; ++k)
+                maxPeakAmp = std::max (maxPeakAmp, fftMagAgile_[(size_t) k]);
+        }
 
         const float absFloor = std::pow (10.0f, (-66.0f - (cfg.sensitivity - 1.0f) * 8.0f) / 20.0f);
         const float relFloor = maxPeakAmp * (0.012f / std::max (0.4f, cfg.sensitivity));
         const float peakGate = std::max (absFloor, relFloor);
 
-        for (int k = minBin; k <= maxBin; ++k)
+        auto extractPeaksRange = [&] (const float* magArr, int totalBins, float bHz,
+                                      int winSamples, int fftSamples,
+                                      float fLoAccept, float fHiAccept,
+                                      std::vector<SpectralPeak>& dstPeaks)
         {
-            const float m = fftMag[(size_t) k];
-            if (m < peakGate)
-                continue;
-            if (m <= fftMag[(size_t) (k - 1)] || m < fftMag[(size_t) (k + 1)])
-                continue;
-
-            // Local spectral prominence check vs surrounding median background (±5..±16 bins, skipping main lobe ±4).
-            // Using median/40th-percentile (instead of mean) prevents nearby chord notes in dense polyphony
-            // from artificially inflating the noise floor while still rejecting broadband white noise / hi-hats!
-            float nbrVals[40];
-            int   nbrCnt = 0;
-            const int innerSkip = (k < 40) ? 4 : 5;
-            const int outerSpan = (k < 40) ? 12 : 16;
-            for (int d = -outerSpan; d <= outerSpan; ++d)
+            const int padRatio = std::max (1, fftSamples / std::max (1, winSamples));
+            const bool wideMainlobe = (padRatio >= 4); // 4x zero-padded agile/fast windows have 2x wider mainlobe in bins
+            const int bMin = std::max (2, (int) std::floor ((fLoAccept * 0.88f) / bHz));
+            const int bMax = std::min (totalBins - 3, (int) std::ceil ((fHiAccept * 1.08f) / bHz));
+            const int lowHzCutBin = std::max (8, (int) std::lround (115.0f / bHz));
+            for (int k = bMin; k <= bMax; ++k)
             {
-                if (std::abs (d) < innerSkip) continue;
-                const int j = k + d;
-                if (j >= 1 && j < numBins - 1 && nbrCnt < 40)
+                const float m = magArr[k];
+                if (m < peakGate)
+                    continue;
+                if (m <= magArr[k - 1] || m < magArr[k + 1])
+                    continue;
+
+                float nbrVals[64];
+                int   nbrCnt = 0;
+                const int innerSkip = wideMainlobe ? ((k < lowHzCutBin) ? 7 : 8)
+                                                   : ((k < lowHzCutBin) ? 4 : 5);
+                const int outerSpan = wideMainlobe ? ((k < lowHzCutBin) ? 20 : 24)
+                                                   : ((k < lowHzCutBin) ? 12 : 16);
+                for (int d = -outerSpan; d <= outerSpan; ++d)
                 {
-                    const float nv = fftMag[(size_t) j];
-                    if (std::isfinite (nv))
-                        nbrVals[nbrCnt++] = nv;
+                    if (std::abs (d) < innerSkip) continue;
+                    const int j = k + d;
+                    if (j >= 1 && j < totalBins - 1 && nbrCnt < 64)
+                    {
+                        const float nv = magArr[j];
+                        if (std::isfinite (nv))
+                            nbrVals[nbrCnt++] = nv;
+                    }
+                }
+                float localFloor = 0.0f;
+                if (nbrCnt > 0)
+                {
+                    // Use 30th-percentile on wide-mainlobe fast windows so nearby chord tones do not self-mask
+                    const int pctIdx = wideMainlobe ? ((nbrCnt * 3) / 10) : (nbrCnt / 2);
+                    std::nth_element (nbrVals, nbrVals + pctIdx, nbrVals + nbrCnt);
+                    localFloor = nbrVals[pctIdx];
+                }
+                const float prominenceRatio = m / std::max (1e-7f, localFloor);
+                const float minProm = (k < lowHzCutBin) ? 3.5f : (wideMainlobe ? 4.2f : 4.8f);
+                if (prominenceRatio < minProm)
+                    continue;
+
+                const float lm = std::log (std::max (1e-9f, magArr[k - 1]));
+                const float l0 = std::log (std::max (1e-9f, m));
+                const float lp = std::log (std::max (1e-9f, magArr[k + 1]));
+                const float denom = lm - 2.0f * l0 + lp;
+                float delta = 0.0f;
+                if (std::abs (denom) > 1e-8f)
+                    delta = std::clamp (0.5f * (lm - lp) / denom, -0.5f, 0.5f);
+
+                const float fEst = ((float) k + delta) * bHz;
+                const float aEst = std::exp (l0 - 0.25f * (lm - lp) * delta);
+
+                if (fEst >= fLoAccept && fEst < fHiAccept)
+                    dstPeaks.push_back ({ fEst, aEst, aEst, prominenceRatio });
+            }
+        };
+
+        // Always extract the full time-coherent primary spectrum first (preserves Cm, G7 & all mid-register chords!)
+        extractPeaksRange (fftMag.data(), numBins, binHz, primaryWinSize, primaryFftSize, 25.5f, 6200.01f, peaks);
+
+        if (cfg.fftWindow == FftWindowMode::multiRes && agileBins > 8)
+        {
+            constexpr float kSoloSplitHz = 440.0f; // A4+: agile 42ms solo tracking above dense bass/mid chord voicings
+            agilePeaks_.clear();
+            extractPeaksRange (fftMagAgile_.data(), agileBins, agileBinHz, 2048, 8192, 35.0f, 6200.01f, agilePeaks_);
+
+            auto sampleEnvAt = [] (const float* magArr, int totalB, float bHz, float fHz, int halfSpanBins) noexcept -> float
+            {
+                const int c = std::clamp ((int) std::lround (fHz / bHz), 1, totalB - 2);
+                const int lo = std::max (1, c - halfSpanBins);
+                const int hi = std::min (totalB - 2, c + halfSpanBins);
+                float pk = 0.0f;
+                for (int i = lo; i <= hi; ++i)
+                    pk = std::max (pk, magArr[i]);
+                return pk;
+            };
+
+            // Detect any newly attacking low-register fundamentals (< 440 Hz) in the agile window so their upper
+            // harmonics (>= 440 Hz) are never mistaken for standalone high-register ghost notes during bass transitions!
+            float emergingLowF0[16];
+            int   numEmergingLow = 0;
+            if (yinClarity > 0.76f && yinFreqHz >= 32.0f && yinFreqHz < kSoloSplitHz)
+            {
+                const float agLow = sampleEnvAt (fftMagAgile_.data(), agileBins, agileBinHz, yinFreqHz, 6);
+                const float prLow = sampleEnvAt (fftMag.data(),       numBins,   binHz,      yinFreqHz, 4);
+                if (agLow > prLow * 1.45f && numEmergingLow < 16)
+                    emergingLowF0[numEmergingLow++] = yinFreqHz;
+            }
+            for (const auto& ap : agilePeaks_)
+            {
+                if (ap.freqHz >= kSoloSplitHz)
+                    break;
+                const float prLow = sampleEnvAt (fftMag.data(), numBins, binHz, ap.freqHz, 4);
+                if (ap.amp > prLow * 1.65f && numEmergingLow < 16)
+                    emergingLowF0[numEmergingLow++] = ap.freqHz;
+            }
+
+            // 1. Fast release on upper-register solo peaks that have already ended in the 42ms agile window
+            size_t writeIdx = 0;
+            for (size_t i = 0; i < peaks.size(); ++i)
+            {
+                auto pk = peaks[i];
+                if (pk.freqHz >= kSoloSplitHz)
+                {
+                    const float agEnv = sampleEnvAt (fftMagAgile_.data(), agileBins, agileBinHz, pk.freqHz, 6);
+                    if (agEnv < pk.amp * 0.36f)
+                    {
+                        pk.amp      = agEnv;
+                        pk.residual = agEnv;
+                        if (pk.amp < peakGate)
+                            continue;
+                    }
+                }
+                peaks[writeIdx++] = pk;
+            }
+            peaks.resize (writeIdx);
+
+            // 2. Fast attack injection for genuinely new upper-register solo notes & their harmonics (>= 440 Hz)
+            for (const auto& ap : agilePeaks_)
+            {
+                if (ap.freqHz < kSoloSplitHz)
+                    continue;
+
+                bool isEmergingBassOvertone = false;
+                for (int ei = 0; ei < numEmergingLow; ++ei)
+                {
+                    const float ratio = ap.freqHz / emergingLowF0[ei];
+                    const int   hNear = (int) std::lround (ratio);
+                    if (hNear >= 2 && hNear <= 9 && std::fabs (ratio - (float) hNear) <= 0.032f * (float) hNear)
+                    {
+                        isEmergingBassOvertone = true;
+                        break;
+                    }
+                }
+                if (isEmergingBassOvertone)
+                    continue;
+
+                const float prEnv = sampleEnvAt (fftMag.data(), numBins, binHz, ap.freqHz, 4);
+                if (ap.amp > prEnv * 1.60f)
+                {
+                    // Replace weak ramping primary peak if nearby, or insert fresh agile peak
+                    bool merged = false;
+                    for (auto& pk : peaks)
+                    {
+                        if (std::fabs (pk.freqHz - ap.freqHz) <= std::max (agileBinHz * 1.5f, ap.freqHz * 0.018f))
+                        {
+                            if (ap.amp > pk.amp)
+                                pk = ap;
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (! merged)
+                        peaks.push_back (ap);
                 }
             }
-            float localFloor = 0.0f;
-            if (nbrCnt > 0)
+
+            if (peaks.size() > 1)
             {
-                const int midIdx = nbrCnt / 2;
-                std::nth_element (nbrVals, nbrVals + midIdx, nbrVals + nbrCnt);
-                localFloor = nbrVals[midIdx];
+                std::sort (peaks.begin(), peaks.end(),
+                           [] (const SpectralPeak& a, const SpectralPeak& b) noexcept { return a.freqHz < b.freqHz; });
             }
-            const float prominenceRatio = m / std::max (1e-7f, localFloor);
-            // Require clear tonal peak above median background (~13 dB vs median kills broadband white noise)
-            const float minProm = (k < 40) ? 3.5f : 4.8f;
-            if (prominenceRatio < minProm)
-                continue;
-
-            // Log-magnitude parabolic interpolation (exact for Gaussian/Blackman-Harris lobes)
-            const float lm = std::log (std::max (1e-9f, fftMag[(size_t) (k - 1)]));
-            const float l0 = std::log (std::max (1e-9f, m));
-            const float lp = std::log (std::max (1e-9f, fftMag[(size_t) (k + 1)]));
-            const float denom = lm - 2.0f * l0 + lp;
-            float delta = 0.0f;
-            if (std::abs (denom) > 1e-8f)
-                delta = std::clamp (0.5f * (lm - lp) / denom, -0.5f, 0.5f);
-
-            const float fEst = ((float) k + delta) * binHz;
-            const float aEst = std::exp (l0 - 0.25f * (lm - lp) * delta);
-
-            if (fEst >= 25.5f && fEst <= 6200.0f)
-                peaks.push_back ({ fEst, aEst, aEst, prominenceRatio });
         }
 
         if (peaks.empty())
@@ -417,8 +591,11 @@ public:
                         break;
 
                     // Tolerance in frequency: ~±38 cents (~2.2%), slightly wider for low bass bins
-                    const float relTol = (targetF < 80.0f) ? 0.030f : (0.022f + 0.0015f * (float) h);
-                    const float tolHz  = std::max (binHz * 0.85f, targetF * relTol);
+                    const float relTol   = (targetF < 80.0f) ? 0.030f : (0.022f + 0.0015f * (float) h);
+                    const float refBinHz = (cfg.fftWindow == FftWindowMode::multiRes && targetF >= 440.0f)
+                                               ? agileBinHz
+                                               : binHz;
+                    const float tolHz    = std::max (refBinHz * 0.85f, targetF * relTol);
 
                     // Binary-search sorted peaks (O(log P) instead of O(P) linear scan)
                     const float loF = targetF - tolHz;
@@ -1005,6 +1182,77 @@ private:
         }
     }
 
+    y2k::music::RealFft& getFftEngine (int fftLen)
+    {
+        if (fftLen == 4096)
+        {
+            if (! fft4k_.isPrepared())
+                fft4k_.prepare (4096);
+            return fft4k_;
+        }
+        if (fftLen == 8192)
+        {
+            if (! fft8k_.isPrepared())
+                fft8k_.prepare (8192);
+            return fft8k_;
+        }
+        if (! fft.isPrepared())
+            fft.prepare (kFftSize);
+        return fft;
+    }
+
+    const std::vector<float>& getBlackmanHarrisWindow (int winLen, int fftLen, float& outGainCorr)
+    {
+        if (winLen == kWindowSize && (int) window.size() == kWindowSize)
+        {
+            outGainCorr = windowGainCorr;
+            return window;
+        }
+
+        auto buildWin = [] (std::vector<float>& dst, float& gainSum, int len)
+        {
+            if ((int) dst.size() == len)
+                return;
+            dst.resize ((size_t) len);
+            double wSum = 0.0;
+            constexpr double a0 = 0.35875;
+            constexpr double a1 = 0.48829;
+            constexpr double a2 = 0.14128;
+            constexpr double a3 = 0.01168;
+            constexpr double twoPi = 6.28318530717958647692;
+            for (int i = 0; i < len; ++i)
+            {
+                const double p = twoPi * (double) i / (double) (len - 1);
+                const double w = a0 - a1 * std::cos (p) + a2 * std::cos (2.0 * p) - a3 * std::cos (3.0 * p);
+                dst[(size_t) i] = (float) w;
+                wSum += w;
+            }
+            gainSum = (float) wSum;
+        };
+
+        if (winLen == 2048)
+        {
+            buildWin (window2k_, window2kSum_, 2048);
+            outGainCorr = (window2kSum_ > 1e-6f) ? ((float) fftLen / (2.0f * window2kSum_)) : 1.0f;
+            return window2k_;
+        }
+        if (winLen == 4096)
+        {
+            buildWin (window4k_, window4kSum_, 4096);
+            outGainCorr = (window4kSum_ > 1e-6f) ? ((float) fftLen / (2.0f * window4kSum_)) : 1.0f;
+            return window4k_;
+        }
+        if (winLen == 16384)
+        {
+            buildWin (window16k_, window16kSum_, 16384);
+            outGainCorr = (window16kSum_ > 1e-6f) ? ((float) fftLen / (2.0f * window16kSum_)) : 1.0f;
+            return window16k_;
+        }
+
+        outGainCorr = windowGainCorr;
+        return window;
+    }
+
     bool   prepared_          = false;
     double sampleRate         = 44100.0;
     double analysisSampleRate = 44100.0;
@@ -1013,9 +1261,18 @@ private:
     DecimBiquad decimStage1;
     DecimBiquad decimStage2;
     y2k::music::RealFft fft;
+    y2k::music::RealFft fft8k_;
+    y2k::music::RealFft fft4k_;
     y2k::music::RealFft yinFft;
     std::vector<float> window;
-    float windowGainCorr = 1.0f;
+    std::vector<float> window2k_;
+    std::vector<float> window4k_;
+    std::vector<float> window16k_;
+    float windowGainCorr   = 1.0f;
+    float primaryGainCorr_ = 1.0f;
+    float window2kSum_     = 0.0f;
+    float window4kSum_     = 0.0f;
+    float window16kSum_    = 0.0f;
 
     std::array<float, kRingCapacity> ring {};
     int      ringWrite   = 0;
@@ -1023,12 +1280,15 @@ private:
 
     std::vector<float>  fftInput;
     std::vector<float>  fftMag;
+    std::vector<float>  fftInputAgile_;
+    std::vector<float>  fftMagAgile_;
     std::vector<float>  yinBuf;
     std::vector<float>  yinA;
     std::vector<float>  yinCorr;
     std::vector<double> yinPrefixSq;
     std::vector<float>  yinDiff;
     std::vector<SpectralPeak> peaks;
+    std::vector<SpectralPeak> agilePeaks_;
     std::vector<float>  candidatesScratch;
 };
 

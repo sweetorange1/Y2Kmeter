@@ -323,11 +323,19 @@ juce::ValueTree resolvePackageWinampSkinsForApply (
     const juce::File& packageRoot,
     const std::function<juce::File (const juce::String& dlcFileName)>& dlcSkinResolver = nullptr);
 
-// Reconstructs safe on-screen sx/sy/sw/sh bounds for a sanitized floatingTree using
-// normalized relScreenX/relScreenY (0..1) inside targetDisplayUserArea, guaranteeing
-// every detached module spawns cleanly visible on any single- or multi-monitor setup.
+// Reconstructs safe on-screen sx/sy/sw/sh bounds for a floatingTree:
+//   - Workshop packages with normalized relScreenX/relScreenY (0..1) map proportionally onto
+//     targetDisplayUserArea (or fallbackArea).
+//   - Local archives with absolute sx/sy/sw/sh preserve exact coordinates on any connected
+//     display, clamping onto the nearest display only if saved off-screen (e.g. unplugged monitor).
+//   - Legacy packages with neither relScreenX/Y nor valid sx/sy fall back to a safe cascade.
 juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedFloating,
                                                juce::Rectangle<int> targetDisplayUserArea);
+
+juce::ValueTree resolveFloatingTreeForDisplays (const juce::ValueTree& floatingTree,
+                                                const juce::Array<juce::Rectangle<int>>& displayUserAreas,
+                                                const juce::Array<juce::Rectangle<int>>& displayTotalAreas,
+                                                juce::Rectangle<int> fallbackArea);
 
 // ----------------------------------------------------------------------------
 // Serialization & Disk I/O (Workshop item content folder)

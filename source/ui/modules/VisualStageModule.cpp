@@ -679,25 +679,60 @@ void VisualStageModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     processFrameSnapshot (frame);
 }
 
+AnalyserHub::FftSpec VisualStageModule::activeFftSpec() const noexcept
+{
+    switch (fftMode)
+    {
+        case 1:  return AnalyserHub::FftSpec::beatClub();
+        case 2:  return AnalyserHub::FftSpec::fixed (2048);
+        case 3:  return AnalyserHub::FftSpec::fixed (4096);
+        case 0:
+        default: return AnalyserHub::FftSpec::multiRes();
+    }
+}
+
 void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame)
 {
     const float dt = frame.dtSec;
     simTime += (double) dt;
 
     const int nBars = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
-    hub.getSpectrumMagnitudesBlendedLR (specL, specR, nBars, 28.0f, 18000.0f, false, y2k::fscale::Scale::log);
+    const float fMinBar = (fftMode == 1) ? 34.0f : 28.0f;
+    hub.getSpectrumMagnitudesBlendedLR (specL, specR, nBars, fMinBar, 18000.0f, false, y2k::fscale::Scale::log, activeFftSpec());
 
-    const float atk = 1.0f - std::exp (-dt * 30.0f);
-    const float rel = 1.0f - std::exp (-dt * 11.0f);
-    const float pkFall = dt * 0.42f;
+    // 按 FFT 响应挡位匹配极坐标辐条包络动力学与径向对比度：
+    //   · Beat 512   : 极速俱乐部鼓点弹跳（快起快落 + 峰值陡降 + 辐条对比锐化，杜绝糊成半圆死墙）
+    //   · Multi-Res  : 低频锁定 + 外圈敏捷的默认均衡响应
+    //   · Balanced 2K: 经典工作室平滑阻尼
+    //   · Harmonic 4K: 丝滑泛音花瓣绽放与舒缓余韵
+    float atkRate = 34.0f, relRate = 13.0f, pkRate = 0.45f, contrastPow = 1.0f;
+    switch (fftMode)
+    {
+        case 1: atkRate = 54.0f; relRate = 24.0f; pkRate = 0.78f; contrastPow = 1.24f; break;
+        case 2: atkRate = 28.0f; relRate = 10.5f; pkRate = 0.40f; contrastPow = 1.02f; break;
+        case 3: atkRate = 22.0f; relRate =  7.5f; pkRate = 0.28f; contrastPow = 0.96f; break;
+        case 0:
+        default: break;
+    }
+
+    const float atk = 1.0f - std::exp (-dt * atkRate);
+    const float rel = 1.0f - std::exp (-dt * relRate);
+    const float pkFall = dt * pkRate;
     float bSum = 0.0f, mSum = 0.0f, hSum = 0.0f;
     int   bCnt = 0,    mCnt = 0,    hCnt = 0;
 
     for (int i = 0; i < nBars; ++i)
     {
         const float u     = (float) i / (float) juce::jmax (1, nBars - 1);
-        const float rawCL = (i < specL.size() ? polarDbToNorm (specL[i], u) : 0.0f) * reactivity;
-        const float rawCR = (i < specR.size() ? polarDbToNorm (specR[i], u) : 0.0f) * reactivity;
+        float normL = (i < specL.size() ? polarDbToNorm (specL[i], u) : 0.0f);
+        float normR = (i < specR.size() ? polarDbToNorm (specR[i], u) : 0.0f);
+        if (contrastPow != 1.0f)
+        {
+            normL = (normL > 0.0f) ? std::pow (normL, contrastPow) : 0.0f;
+            normR = (normR > 0.0f) ? std::pow (normR, contrastPow) : 0.0f;
+        }
+        const float rawCL = normL * reactivity;
+        const float rawCR = normR * reactivity;
         const float cL    = std::isfinite (rawCL) ? juce::jlimit (0.0f, 1.0f, rawCL) : 0.0f;
         const float cR    = std::isfinite (rawCR) ? juce::jlimit (0.0f, 1.0f, rawCR) : 0.0f;
         if (! std::isfinite (barValL[(size_t) i]))  barValL[(size_t) i]  = 0.0f;
@@ -2559,6 +2594,13 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                                      y2k::help::make ("Density", "Controls spoke count, sonar resolution, tunnel rings, orbital particles, or prism tiers."))
                        .in ("Visual"));
 
+    out.push_back (ParamDef::choice ("polar_fft", "FFT response",
+                                     { "Multi-Res", "Beat 512", "Balanced 2K", "Harmonic 4K" },
+                                     y2k::help::make ("FFT response",
+                                                      "Multi-Res: tight sub-bass kick lock with crisp outer spokes. "
+                                                      "Beat 512: ultra-fast transient club bounce. Balanced 2K: classic smooth radial motion. Harmonic 4K: sharp synth spokes."))
+                       .in ("Visual"));
+
     out.push_back (ParamDef::choice ("polar_color", "Colour mode",
                                      { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
                                        "Inferno", "Plasma", "Ice", "Viridis", "Phosphor", "Mono" },
@@ -2589,6 +2631,7 @@ double VisualStageModule::getParamValue (const juce::String& id) const
     if (id == "polar_mirror")    return (double) mirrorMode;
     if (id == "polar_folds")     return (double) foldsIdx;
     if (id == "polar_bars")      return (double) barCountIdx;
+    if (id == "polar_fft")       return (double) fftMode;
     if (id == "polar_color")     return (double) colorMode;
     if (id == "polar_speed")     return (double) rotationSpeed;
     if (id == "polar_react")     return (double) reactivity;
@@ -2613,6 +2656,7 @@ void VisualStageModule::setParamValue (const juce::String& id, double v)
         barCountIdx = juce::jlimit (0, 3, juce::roundToInt (v));
         resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
     }
+    else if (id == "polar_fft")       fftMode       = juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "polar_color")     colorMode     = juce::jlimit (0, kPolarColorCount - 1, juce::roundToInt (v));
     else if (id == "polar_speed")     rotationSpeed = (float) juce::jlimit (0.0, 2.0, v);
     else if (id == "polar_react")     reactivity    = (float) juce::jlimit (0.4, 2.4, v);
@@ -2634,6 +2678,7 @@ juce::ValueTree VisualStageModule::saveModuleSpecificState() const
     st.setProperty ("polar_mirror",    mirrorMode, nullptr);
     st.setProperty ("polar_folds",     foldsIdx, nullptr);
     st.setProperty ("polar_bars",      barCountIdx, nullptr);
+    st.setProperty ("polar_fft",       fftMode, nullptr);
     st.setProperty ("polar_color",     colorMode, nullptr);
     y2k::palette::savePaletteId (st, "paletteId", polarColorAt (colorMode));
     st.setProperty ("polar_speed",     (double) rotationSpeed, nullptr);
@@ -2653,6 +2698,7 @@ void VisualStageModule::restoreModuleSpecificState (const juce::ValueTree& st)
     if (st.hasProperty ("polar_mirror"))    mirrorMode    = juce::jlimit (0, 2, (int) st.getProperty ("polar_mirror"));
     if (st.hasProperty ("polar_folds"))     foldsIdx      = juce::jlimit (0, 2, (int) st.getProperty ("polar_folds"));
     if (st.hasProperty ("polar_bars"))      barCountIdx   = juce::jlimit (0, 3, (int) st.getProperty ("polar_bars"));
+    if (st.hasProperty ("polar_fft"))       fftMode       = juce::jlimit (0, 3, (int) st.getProperty ("polar_fft"));
     y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
     if (y2k::palette::loadPaletteId (st, "paletteId", savedPid))
         colorMode = polarColorIndexFor (savedPid);

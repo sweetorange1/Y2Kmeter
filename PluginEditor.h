@@ -128,6 +128,11 @@ public:
     int64_t GetMilkdropLastPresetSwitchTimeMs() const noexcept;
     // 浮动窗口共享帧：renderOpenGL 抓取离线 FBO → 浮动 MilkdropModule 读取绘制
     const juce::Image& GetMilkdropSharedFrame() const noexcept { return milkdrop_shared_frame_; }
+    juce::Image copyMilkdropSharedFrame()
+    {
+        std::lock_guard<std::mutex> lk (milkdrop_shared_frame_mutex_);
+        return milkdrop_shared_frame_.isValid() ? milkdrop_shared_frame_.createCopy() : juce::Image();
+    }
     // 浮动态 Milkdrop 使用自身 native OpenGL surface 渲染时，临时释放 Editor
     // 持有的 projectM handle，避免 Windows/GLEW 下跨上下文多 handle 崩溃。
     void SuspendMilkdropEditorRendererForFloating();
@@ -270,6 +275,7 @@ public:
     bool isVirtuPetClickThroughActive() const noexcept;
     bool isVirtuPetAutoHideFullscreenEnabled() const noexcept;
     void* getVirtuPetWindowHandle() const noexcept;
+    std::vector<void*> getVisibleFloatingMeterWindowHandles() const;
     void setVirtuPetHiddenByFullscreen (bool hidden);
     bool isVirtuPetHiddenByFullscreen() const noexcept { return virtuPetHiddenByFullscreen_; }
     void recallVirtuPetToTaskbar();
@@ -442,6 +448,8 @@ public:
     // Windows 顶层 HWND 重建（普通 ↔ 透明 WS_EX_LAYERED）前后挂起/恢复 Stick AppBar，防止旧 HWND 泄漏桌面占位条
     void suspendStickAppBarForPeerRebuild();
     void resumeStickAppBarAfterPeerRebuild();
+    // Windows 透明覆层空白画布缝隙跨进程点击穿透复位（切换背景模式或离开透明前调用）
+    void resetTransparentGapPassThrough();
 
     // 从持久化恢复 FPS 限制值（Standalone 启动时调用）
     void RestoreFpsLimit (int hz);
@@ -812,6 +820,7 @@ private:
     // ---- stick 模式状态（Windows 专属，支持顶/底/左/右四边）----
     bool                              stickSuspendedForTray_        = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
     bool                              stickSuspendedForPeerRebuild_ = false; // 主窗口切换透明 peer 重建 HWND 前后暂释/重贴 AppBar
+    bool                              stickSuspendedForBackdrop_    = false; // 透明背景期间不注册 AppBar，避免挤动桌面图标与 Godot 等挂机游戏
     Y2KmeterAudioProcessor::StickEdge stickEdge = Y2KmeterAudioProcessor::StickEdge::top;
     juce::ValueTree      stickBackupLayout;            // 进入 stick 前的模块布局备份
     juce::ValueTree      stickBackupHostWindowState;   // 进入 stick 前完整窗口几何/伪全屏快照
@@ -829,6 +838,7 @@ private:
          stickSavedOnscreenBottom = 0, stickSavedOnscreenRight = 0;
     bool stickOnscreenSaved = false;
     void redockStickAfterGeometryChange();
+    void syncStickBackdropAppBarMode();
     void setStickOnscreenRelaxed (bool relaxed);
 #endif
 
@@ -934,6 +944,12 @@ private:
         void timerCallback() override { if (callback) callback(); }
     };
     LambdaTimer chromeRevealPoller;
+   #if JUCE_WINDOWS
+    LambdaTimer transparentGapPoller_;
+    bool        transparentGapPassThroughActive_ = false;
+    void        syncTransparentGapPollerState();
+    void        updateTransparentGapPassThrough();
+   #endif
 
     // 标题栏是否可交互：chrome 常驻，或 Hide 下浮层正在显示
     bool isTitleBarInteractive() const noexcept { return ! chromeDim || chromeRevealed; }
@@ -1145,6 +1161,8 @@ private:
         juce::Rectangle<int> getSavedBounds() const noexcept { return savedBounds_; }
         ModulePanel& getModulePanel() const noexcept { return module_; }
         void setLayoutLocked(bool locked);
+        bool isFloatingAlwaysOnTop() const noexcept { return floatingAlwaysOnTop_; }
+        void setFloatingAlwaysOnTop (bool shouldBeOnTop);
         bool isIconicOrMinimised() const noexcept;
         bool tryGetPersistableScreenBounds (juce::Rectangle<int>& outBounds) const noexcept;
 
@@ -1291,13 +1309,16 @@ private:
         std::unique_ptr<GlDirectRenderer>       glDirectRenderer_;
         std::unique_ptr<y2k::ui::GlOpacityPass> glOpacityPass_;
         bool                              glEnabledForModule_    = false;
+        bool                              floatingAlwaysOnTop_   = true;
         bool                              transparentDwmApplied_ = false;
         bool                              clickThroughApplied_   = false;
         bool                              syncingBackdropPeer_   = false;
         std::atomic<bool>                 glClosing_ { false };
         std::atomic<bool>                 glPreserveActiveOnClose_ { false };
         std::atomic<bool>                 powerFrozen_ { false };
+        std::atomic<bool>                 externalFramePacingActive_ { false };
         std::atomic<bool>                 firstGlFrameRendered_ { false };
+        bool                              flushingSoftwareRepaint_ = false;
         std::atomic<juce::int64>          glFrameCounter_ { 0 };
         juce::OpenGLContext               glContext_;
     };
@@ -1453,6 +1474,7 @@ private:
     // 浮动窗口共享帧：renderOpenGL 抓取离线 FBO 内容 → 浮动 Milkdrop 读取
     juce::Image       milkdrop_shared_frame_;
     std::mutex        milkdrop_shared_frame_mutex_;
+    std::atomic<bool> milkdrop_shared_repaint_pending_ { false };
     int               floating_milkdrop_count_ = 0;  // 浮动 Milkdrop 窗口计数
     std::unique_ptr<uint8_t[]> milkdrop_capture_buf_;      // 预分配 glReadPixels 缓冲区
     int                        milkdrop_capture_buf_size_ = 0;
@@ -1664,6 +1686,9 @@ public:
     juce::String getActiveLayoutPresetSlug() const noexcept { return activeVerticalPresetSlug_; }
     bool         hotLoadLocalArchiveFile (const juce::File& src, juce::String& outError);
     bool         exportLocalSettingsFileFromEditor (const juce::File& dest, juce::String& outError);
+    void         flushLayoutAndFloatingStatesToProcessor();
+    bool         isFloatingModuleAlwaysOnTop (const ModulePanel* panel) const noexcept;
+    void         setFloatingModuleAlwaysOnTop (ModulePanel* panel, bool shouldBeOnTop);
     juce::Rectangle<int> getLockButtonBoundsForTest() const { return getLockButtonBounds(); }
 private:
     std::atomic<bool>                                        workshopCapturePending_ { false };

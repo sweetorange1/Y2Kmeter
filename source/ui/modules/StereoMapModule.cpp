@@ -296,6 +296,35 @@ void StereoMapModule::setMode (Mode m)
     repaint();
 }
 
+void StereoMapModule::setFftMode (FftMode m)
+{
+    if (fftMode == m)
+        return;
+
+    fftMode = m;
+    panByBand.clear();
+    strengthByBand.clear();
+    levelDbByBand.clear();
+    cancelByBand.clear();
+    peakPanByBand.clear();
+    peakCancelByBand.clear();
+
+    buildGlSnapshot();
+    repaint();
+}
+
+AnalyserHub::FftSpec StereoMapModule::activeFftSpec() const noexcept
+{
+    switch (fftMode)
+    {
+        case FftMode::fastPan1k: return AnalyserHub::FftSpec::fixed (1024);
+        case FftMode::studio2k:  return AnalyserHub::FftSpec::fixed (2048);
+        case FftMode::subMono8k: return AnalyserHub::FftSpec::fixed (8192);
+        case FftMode::multiRes:
+        default:                 return AnalyserHub::FftSpec::multiRes();
+    }
+}
+
 void StereoMapModule::setFftScale (y2k::fscale::Scale s)
 {
     if (fftScale == s)
@@ -414,6 +443,7 @@ juce::ValueTree StereoMapModule::saveModuleSpecificState() const
 {
     juce::ValueTree s ("state");
     s.setProperty ("mode", mode == Mode::cancel ? "cancel" : "pan", nullptr);
+    s.setProperty ("fftMode", (int) fftMode, nullptr);
     s.setProperty ("fftScale", (int) fftScale, nullptr);
     s.setProperty ("style", (int) visualStyle, nullptr);
     s.setProperty ("freqRange", (int) freqRange, nullptr);
@@ -430,6 +460,8 @@ void StereoMapModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
     if (state.hasProperty ("mode"))
         setMode (state.getProperty ("mode").toString() == "cancel" ? Mode::cancel : Mode::pan);
+    if (state.hasProperty ("fftMode"))
+        setFftMode ((FftMode) juce::jlimit (0, 3, (int) state.getProperty ("fftMode")));
     if (state.hasProperty ("fftScale"))
         setFftScale (y2k::fscale::fromIndex ((int) state.getProperty ("fftScale")));
     if (state.hasProperty ("style"))
@@ -479,6 +511,11 @@ void StereoMapModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Cancellation depth that reaches the bottom of the chart. Lower zooms in on subtle phase loss.")
         .in ("View").when ([this] { return mode == Mode::cancel; }));
 
+    out.push_back (ParamDef::choice ("fftMode", "FFT mode",
+        { "Multi-Res", "Fast Pan 1K", "Studio 2K", "Sub-Mono 8K" },
+        "Multi-Res: phase-matched multi-band windows (accurate low-end mono check + fast high-frequency pan tracking). "
+        "1K-8K: matched stereo windows from rapid auto-pan tracking to surgical sub-bass phase inspection.")
+        .in ("Axis"));
     out.push_back (ParamDef::choice ("fftScale", "FFT scale",
         { "Log", "Mel", "Linear" },
         "How frequency is laid out left to right. Log gives every octave equal room, "
@@ -503,6 +540,7 @@ double StereoMapModule::getParamValue (const juce::String& id) const
     if (id == "smoothing")   return (double) smoothingScale;
     if (id == "peakHold")    return peakHoldEnabled ? 1.0 : 0.0;
     if (id == "cancelScale") return (double) (cancelFullScale * 100.0f);
+    if (id == "fftMode")     return (double) (int) fftMode;
     if (id == "fftScale")    return (double) (int) fftScale;
     if (id == "freqRange")   return (double) (int) freqRange;
     if (id == "showGrid")    return showGrid ? 1.0 : 0.0;
@@ -518,6 +556,7 @@ void StereoMapModule::setParamValue (const juce::String& id, double v)
     else if (id == "smoothing")   setSmoothing ((float) v);
     else if (id == "peakHold")    setPeakHold (v >= 0.5);
     else if (id == "cancelScale") setCancelScalePct ((float) v);
+    else if (id == "fftMode")     setFftMode ((FftMode) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "fftScale")    setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
     else if (id == "freqRange")   setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "showGrid")    setShowGrid (v >= 0.5);
@@ -547,14 +586,15 @@ void StereoMapModule::computeStereoMap (float dtSec)
     const int bandCount = juce::jlimit (96, 512, cachedBandCount > 0 ? cachedBandCount : 256);
     const float fLo = activeMinFreqHz();
     const float fHi = activeMaxFreqHz();
-    hub.getSpectrumMagnitudesBlendedLR (magsL, magsR, bandCount, fLo, fHi, false, fftScale);
+    const auto fftSpec = activeFftSpec();
+    hub.getSpectrumMagnitudesBlendedLR (magsL, magsR, bandCount, fLo, fHi, false, fftScale, fftSpec);
     if (magsL.size() != bandCount || magsR.size() != bandCount)
         return;
 
     const bool wantCancel = (mode == Mode::cancel);
     if (wantCancel)
     {
-        hub.getSpectrumMagnitudesBlended (magsM, bandCount, fLo, fHi, false, fftScale);
+        hub.getSpectrumMagnitudesBlended (magsM, bandCount, fLo, fHi, false, fftScale, fftSpec);
         if (magsM.size() != bandCount)
             return;
     }
@@ -614,8 +654,11 @@ void StereoMapModule::computeStereoMap (float dtSec)
         rel = juce::jlimit (0.0f, 1.0f, (rel - gate) / juce::jmax (1.0e-4f, 1.0f - gate));
         const float relActivity = std::pow (rel, juce::jmap (std::sqrt (t), 0.85f, 0.45f));
 
-        // 方向可信度下限：当 L/R 差接近满幅（约 2:1）时，即使能量偏低也要明显偏上/偏下。
-        const float panConfidence = juce::jlimit (0.0f, 1.0f, std::abs (lrDb) / kPanFullScaleDb);
+        // 方向可信度下限：仅在真实可听信号（> -70 dBFS，于 -52 dBFS 满置信）存在时生效，
+        //   彻底杜绝 8K/Multi-Res 窄主瓣乐音之间的 -90 dBFS 旁瓣空谷制造伪随机 L/R 方波梳齿尖刺！
+        const float presenceGate = juce::jlimit (0.0f, 1.0f, (dbRaw + 70.0f) / 18.0f);
+        const float panConfidence = juce::jlimit (0.0f, 1.0f, std::abs (lrDb) / kPanFullScaleDb)
+                                  * (presenceGate * presenceGate);
         const float activityFloor = juce::jmap (std::sqrt (t), 0.42f, 0.18f) * panConfidence;
 
         float activityFinal = juce::jmax (levelActivity * relActivity, activityFloor);
@@ -629,7 +672,7 @@ void StereoMapModule::computeStereoMap (float dtSec)
         const float strengthFloor = juce::jmap (std::sqrt (t), 0.32f, 0.74f);
 
         targetPan[(size_t) i] = juce::jlimit (-1.0f, 1.0f, rawPan * activityFinal * panBoost);
-        targetStrength[(size_t) i] = strength * juce::jmax (strengthFloor, activityFinal);
+        targetStrength[(size_t) i] = strength * juce::jmax (strengthFloor * presenceGate, activityFinal);
         targetLevelDb[(size_t) i] = juce::jlimit (-100.0f, 0.0f, dbRaw);
 
         // ---- MONO 抵消量 ----
@@ -637,14 +680,41 @@ void StereoMapModule::computeStereoMap (float dtSec)
         //   参考值是"两声道不相干时"的功率和 sqrt(L²+R²)。
         //     coh = |L+R| / sqrt(L²+R²)  →  完全同相 1.41 / 不相干 1 / 反相 0
         //   抵消量 = clamp(1 - coh)：0 = mono 完全兼容，1 = 完全抵消。
+        //   乘以 presenceGate² 门控，防止 20Hz 无信号裙边或窄谷底噪产生虚假抵消凹陷。
         if (wantCancel)
         {
             const float midMag = juce::jmax (0.0f, magsM.getUnchecked (i)) * 2.0f;
             const float refMag = std::sqrt (lRaw * lRaw + rRaw * rRaw);
-            // 参考值≈0（该频段本来就没内容）时判为完全兼容，避免静音段全屏满值。
-            const float coh = (refMag > 1.0e-7f) ? (midMag / refMag) : 1.0f;
-            targetCancel[(size_t) i] = juce::jlimit (0.0f, 1.0f, 1.0f - coh);
+            const float coh = (refMag > 1.0e-6f) ? (midMag / refMag) : 1.0f;
+            const float rawCancel = juce::jlimit (0.0f, 1.0f, 1.0f - coh);
+            targetCancel[(size_t) i] = rawCancel * (presenceGate * presenceGate);
         }
+    }
+
+    // 能量加权 3 抽头空间去毛刺：强信号频段保持 100% 锐利定位，仅平滑弱谷边缘的单列孤立噪点
+    if (bandCount >= 5)
+    {
+        std::vector<float> smoothPan = targetPan;
+        std::vector<float> smoothCancel = targetCancel;
+        for (int i = 1; i < bandCount - 1; ++i)
+        {
+            const float w0 = 0.05f + targetStrength[(size_t) (i - 1)];
+            const float w1 = (0.05f + targetStrength[(size_t) i]) * 2.6f;
+            const float w2 = 0.05f + targetStrength[(size_t) (i + 1)];
+            const float wSum = w0 + w1 + w2;
+            smoothPan[(size_t) i] = (w0 * targetPan[(size_t) (i - 1)]
+                                   + w1 * targetPan[(size_t) i]
+                                   + w2 * targetPan[(size_t) (i + 1)]) / wSum;
+            if (wantCancel)
+            {
+                smoothCancel[(size_t) i] = (w0 * targetCancel[(size_t) (i - 1)]
+                                          + w1 * targetCancel[(size_t) i]
+                                          + w2 * targetCancel[(size_t) (i + 1)]) / wSum;
+            }
+        }
+        targetPan.swap (smoothPan);
+        if (wantCancel)
+            targetCancel.swap (smoothCancel);
     }
 
     const bool sizeMismatch   = ((int) panByBand.size() != bandCount)
@@ -665,7 +735,10 @@ void StereoMapModule::computeStereoMap (float dtSec)
     if (sizeMismatch || cancelMismatch)
         return;
 
-    const float dt = juce::jmax (0.0f, dtSec) * smoothingScale;
+    const float modeSpeedMul = (fftMode == FftMode::fastPan1k) ? 1.35f
+                             : (fftMode == FftMode::subMono8k) ? 0.85f
+                                                               : 1.05f;
+    const float dt = juce::jmax (0.0f, dtSec) * smoothingScale * modeSpeedMul;
     const float dtRelease = bulletTimeActive ? dt / kBulletTimeSlowdown : dt;
     const float alphaUp   = juce::jlimit (0.04f, 0.78f, dt * 12.0f);
     const float alphaDown = bulletTimeActive ? juce::jlimit (0.002f, 0.58f, dtRelease * 12.0f) : alphaUp;

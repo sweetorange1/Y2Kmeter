@@ -186,6 +186,82 @@ namespace y2k::winfs
         return avoidTrueFullScreenRect (monitorWork, monitorTotal, autoHideEdge);
     }
 
+    // Stick 模式是否应向 Windows 注册 AppBar（SHAppBarMessage 压缩系统桌面工作区 rcWork）：
+    //   · 透明覆层 / 透明穿底模式下不占用系统工作区，避免触发 SPI_SETWORKAREA 挤动桌面图标
+    //     与 Godot 等基于可用工作区定位的桌面挂机游戏；改走非侵入式屏幕边缘贴边悬浮。
+    //   · 普通/绿幕模式下默认保留既有 AppBar 行为（并允许用户显式关闭工作区挤占）。
+    constexpr bool shouldReserveStickAppBarWorkArea (bool isTransparentBackdrop,
+                                                     bool userWantsWorkAreaReserve = true) noexcept
+    {
+        return userWantsWorkAreaReserve && ! isTransparentBackdrop;
+    }
+
+    // 非侵入式 Stick 贴边物理矩形计算（不注册 AppBar、不压缩 rcWork，同时自动规避真全屏 FSO）：
+    constexpr RectPx computeOverlayStickRectPx (RectPx monitorWork,
+                                                RectPx monitorTotal,
+                                                ScreenEdge stickEdge,
+                                                int thicknessPx,
+                                                ScreenEdge autoHideEdge = ScreenEdge::bottom) noexcept
+    {
+        if (monitorWork.isEmpty() || thicknessPx <= 0)
+            return {};
+
+        const bool vertical = (stickEdge == ScreenEdge::left || stickEdge == ScreenEdge::right);
+        const int minT = vertical ? 160 : 80;
+        const int maxT = vertical ? ((monitorWork.w * 2 / 3) > 200 ? (monitorWork.w * 2 / 3) : 200)
+                                  : ((monitorWork.h * 2 / 3) > 120 ? (monitorWork.h * 2 / 3) : 120);
+        int t = thicknessPx;
+        if (t < minT) t = minT;
+        if (t > maxT) t = maxT;
+        if (vertical && t > monitorWork.w) t = monitorWork.w;
+        if (! vertical && t > monitorWork.h) t = monitorWork.h;
+
+        RectPx out {};
+        switch (stickEdge)
+        {
+            case ScreenEdge::bottom:
+                out = { monitorWork.x, monitorWork.bottom() - t, monitorWork.w, t };
+                break;
+            case ScreenEdge::left:
+                out = { monitorWork.x, monitorWork.y, t, monitorWork.h };
+                break;
+            case ScreenEdge::right:
+                out = { monitorWork.right() - t, monitorWork.y, t, monitorWork.h };
+                break;
+            case ScreenEdge::top:
+            default:
+                out = { monitorWork.x, monitorWork.y, monitorWork.w, t };
+                break;
+        }
+        return avoidTrueFullScreenRect (out, monitorTotal, autoHideEdge);
+    }
+
+    // Windows 透明覆层模式（BackdropMode::transparent，非全窗穿底）空白画布缝隙跨进程点击穿透判定：
+    //   仅当光标位于窗内纯透明空白缝隙（未命中任何模块/贴画/顶底栏热区/抽屉/缩放边带，且无弹窗/拖拽）时穿透，
+    //   使底下的桌面图标与其他桌面挂机游戏可直接悬停和点击，同时保持模块与工具栏完整可交互。
+    struct TransparentGapPassThroughInput
+    {
+        bool isTransparentOverlayMode    = false;
+        bool canvasBackdropVisible       = false;
+        bool cursorInsideWindow          = false;
+        bool cursorOverInteractiveRegion = false;
+        bool anyMouseButtonDown          = false;
+        bool currentlyPassingThrough     = false; // 按住鼠标键期间保持当前穿透态，避免拖桌面或拖模块中途跳变
+        bool draggingOrResizing          = false;
+        bool modalOrTransientOverlayOpen = false;
+    };
+
+    constexpr bool shouldPassThroughTransparentGap (const TransparentGapPassThroughInput& in) noexcept
+    {
+        if (! in.isTransparentOverlayMode || in.canvasBackdropVisible)
+            return false;
+        if (in.draggingOrResizing || in.modalOrTransientOverlayOpen)
+            return false;
+        if (in.anyMouseButtonDown)
+            return in.currentlyPassingThrough;
+        return in.cursorInsideWindow && ! in.cursorOverInteractiveRegion;
+    }
+
     // 判定窗口是否已四边贴满所在显示器（光标难以移出窗口外围，如隐藏任务栏伪全屏 /
     //   无任务栏副屏 / macOS 原生全屏）。用于 Hide 模式自动切换为「顶/底边缘热区浮现」。
     constexpr bool isWindowFillingMonitor (RectPx windowRect,

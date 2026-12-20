@@ -9,6 +9,7 @@
  #endif
  #include <windows.h>
  #include <shellapi.h>
+ #include <dwmapi.h>
  #include <tlhelp32.h>
 #endif
 
@@ -29,13 +30,86 @@ namespace
             "Shell_SecondaryTrayWnd",
             "NotifyIconOverflowWindow",
             "TaskListThumbnailWnd",
-            "Windows.UI.Core.CoreWindow"
+            "Windows.UI.Core.CoreWindow",
+            "MultitaskingViewFrame",
+            "TaskSwitcherWnd"
         };
         for (const char* name : kIgnored)
             if (std::strcmp (cls, name) == 0)
                 return true;
         return false;
     }
+
+   #if JUCE_WINDOWS
+    using FnDwmGetWindowAttribute = HRESULT (WINAPI*) (HWND, DWORD, PVOID, DWORD);
+
+    FnDwmGetWindowAttribute getDwmGetWindowAttributeFn() noexcept
+    {
+        static FnDwmGetWindowAttribute fn = []() noexcept -> FnDwmGetWindowAttribute
+        {
+            HMODULE mod = ::GetModuleHandleW (L"dwmapi.dll");
+            if (mod == nullptr)
+                mod = ::LoadLibraryW (L"dwmapi.dll");
+            return mod != nullptr
+                       ? reinterpret_cast<FnDwmGetWindowAttribute> (::GetProcAddress (mod, "DwmGetWindowAttribute"))
+                       : nullptr;
+        }();
+        return fn;
+    }
+
+    bool isWindowCloakedByDwm (HWND hwnd) noexcept
+    {
+        if (auto fn = getDwmGetWindowAttributeFn())
+        {
+            DWORD cloaked = 0;
+            if (SUCCEEDED (fn (hwnd, DWMWA_CLOAKED, &cloaked, sizeof (cloaked))) && cloaked != 0)
+                return true;
+        }
+        return false;
+    }
+
+    bool getVisibleWindowRectPx (HWND hwnd, RECT& out) noexcept
+    {
+        if (auto fn = getDwmGetWindowAttributeFn())
+        {
+            RECT ext {};
+            if (SUCCEEDED (fn (hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof (ext)))
+                && ext.right > ext.left && ext.bottom > ext.top)
+            {
+                out = ext;
+                return true;
+            }
+        }
+        return ::GetWindowRect (hwnd, &out) != FALSE;
+    }
+
+    // 检查 ownHwnd 在 Win32 Z 序上是否严格位于 fgHwnd 之上：
+    //   · 例如 Y2K Meter 开启「窗口置顶」（WS_EX_TOPMOST，默认开启）悬浮于全屏视频、无边框游戏、
+    //     或自动隐藏任务栏下的最大化应用之上时，ownHwnd 完全可见且未被 fgHwnd 遮挡。
+    bool isOwnHwndAboveForegroundInZOrder (HWND ownHwnd, HWND fgHwnd) noexcept
+    {
+        if (ownHwnd == nullptr || fgHwnd == nullptr || ownHwnd == fgHwnd)
+            return false;
+        if (! ::IsWindow (ownHwnd) || ! ::IsWindowVisible (ownHwnd) || ::IsIconic (ownHwnd))
+            return false;
+
+        const bool ownTopmost = ((::GetWindowLongPtrW (ownHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+        const bool fgTopmost  = ((::GetWindowLongPtrW (fgHwnd,  GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+        if (ownTopmost && ! fgTopmost)
+            return true;
+        if (! ownTopmost && fgTopmost)
+            return false;
+
+        HWND cur = ::GetWindow (fgHwnd, GW_HWNDPREV);
+        for (int steps = 0; cur != nullptr && steps < 512; ++steps)
+        {
+            if (cur == ownHwnd)
+                return true;
+            cur = ::GetWindow (cur, GW_HWNDPREV);
+        }
+        return false;
+    }
+   #endif
 } // namespace
 
 bool isKnownBroadcasterProcessName (const juce::String& exeNameOrPath) noexcept
@@ -165,16 +239,29 @@ OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuer
     OsOcclusionProbeResult out;
     out.screenLockedOrAsleep = q.screenLockedOrAsleep;
 
-    if (q.qunsD3dFullscreen && ! q.fgIsOwnProcess)
+    if (q.fgIsOwnProcess || q.fgIsMinimised || ! q.fgIsVisible || q.fgIsCloaked || q.fgIsTransparent)
+        return out;
+
+    if (isIgnoredDesktopShellClass (q.fgWindowClassUtf8))
+        return out;
+
+    // 物理可见性守卫：当自身窗口在 Z 序上严格位于前台窗口之上（如默认置顶浮于全屏视频、无边框游戏、
+    // 或自动隐藏任务栏的最大化应用之上），自身窗口并未被遮挡，绝不误进入「已暂停」冻结态！
+    if (q.respectOwnZOrderAboveForeground && q.ownWindowAboveForeground)
+        return out;
+
+    // 多显示器隔离：无论无边框全屏还是 Win10/11 FSO/D3D 全屏（QUNS_RUNNING_D3D_FULL_SCREEN），
+    // 只有外部前台窗口与本窗口处于同一显示器时才算遮挡；副屏桌搭绝不因主屏游戏/视频而误冻结！
+    if (! q.fgSameMonitorAsApp)
+        return out;
+
+    if (q.qunsD3dFullscreen)
     {
         out.fullscreenOccluded = true;
         return out;
     }
 
-    // 无边框全屏：仅当外部前台窗口与 Y2K Meter 处于同一显示器且完全覆盖本显示器时才冻结；
-    // 副屏桌搭（游戏/全屏视频在主屏、Y2K Meter 在副屏）绝不误冻结！
-    if (q.fgSameMonitorAsApp
-        && isExternalFullscreenOccluder (
+    if (isExternalFullscreenOccluder (
             q.fgLeft, q.fgTop, q.fgRight, q.fgBottom,
             q.ownMonLeft, q.ownMonTop, q.ownMonRight, q.ownMonBottom,
             q.fgIsOwnProcess,
@@ -189,14 +276,20 @@ OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuer
     return out;
 }
 
-OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcept
+OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle,
+                                              bool respectOwnZOrderAboveForeground) noexcept
 {
     OsOcclusionProbeResult out;
 
    #if JUCE_WINDOWS
     MonitorOcclusionQuery q;
+    q.respectOwnZOrderAboveForeground = respectOwnZOrderAboveForeground;
 
-    // 1) 系统锁屏 / 安全桌面探测：锁屏或 UAC 桌面时 OpenInputDesktop 返回 nullptr
+    // 1) 系统锁屏 / 安全桌面 / 屏保探测：
+    //    · 锁屏或 UAC 桌面时 OpenInputDesktop 返回 nullptr；
+    //    · 屏保真正激活时 SPI_GETSCREENSAVERRUNNING 返回 TRUE；
+    //    · 不再盲信 SHQueryUserNotificationState 的 QUNS_NOT_PRESENT（Win10/11 在听歌/看剧未动鼠标的
+    //      空闲超时后常误报 QUNS_NOT_PRESENT，导致有音频且亮屏可见时异常触发「已暂停」）。
     if (HDESK hInput = ::OpenInputDesktop (0, FALSE, DESKTOP_READOBJECTS))
     {
         ::CloseDesktop (hInput);
@@ -208,7 +301,17 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
             q.screenLockedOrAsleep = true;
     }
 
-    // 2) Windows 官方全屏/离开状态查询（极低开销，无进程枚举）
+    if (! q.screenLockedOrAsleep)
+    {
+        BOOL screenSaverRunning = FALSE;
+        if (::SystemParametersInfoW (SPI_GETSCREENSAVERRUNNING, 0, &screenSaverRunning, 0) != FALSE
+            && screenSaverRunning != FALSE)
+        {
+            q.screenLockedOrAsleep = true;
+        }
+    }
+
+    // 2) Windows 官方全屏状态查询（极低开销，无进程枚举）
     const DWORD ownPid = ::GetCurrentProcessId();
     HWND fg = ::GetForegroundWindow();
     DWORD fgPid = 0;
@@ -219,16 +322,14 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
     QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
     if (SUCCEEDED (::SHQueryUserNotificationState (&quns)))
     {
-        if (quns == QUNS_NOT_PRESENT)
-            q.screenLockedOrAsleep = true;
-        else if (quns == QUNS_RUNNING_D3D_FULL_SCREEN && ! q.fgIsOwnProcess)
+        if (quns == QUNS_RUNNING_D3D_FULL_SCREEN && ! q.fgIsOwnProcess)
             q.qunsD3dFullscreen = true;
     }
 
-    // 3) 仅针对 Y2K Meter 实际所在显示器（ownMainWindowHandle -> HMONITOR）检测无边框全屏遮挡
+    // 3) 始终解析前台窗口与本窗口的显示器归属、Z 序、DWM 隐身/透明与真实可见外框（含 QUNS_D3D 路径，
+    //    彻底避免副屏桌搭或置顶悬浮窗被主屏/底层 DXGI FSO 窗口误冻结）
     char clsUtf8[256] {};
-    if (! q.qunsD3dFullscreen && fg != nullptr
-        && fg != ::GetDesktopWindow() && fg != ::GetShellWindow())
+    if (fg != nullptr && fg != ::GetDesktopWindow() && fg != ::GetShellWindow())
     {
         HWND ownHwnd = reinterpret_cast<HWND> (ownMainWindowHandle);
         HMONITOR ownMon = (ownHwnd != nullptr && ::IsWindow (ownHwnd))
@@ -240,26 +341,48 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
         RECT wr {};
         MONITORINFO targetMi {};
         targetMi.cbSize = sizeof (targetMi);
-        if (targetMon != nullptr && ::GetWindowRect (fg, &wr) && ::GetMonitorInfoW (targetMon, &targetMi))
+        if (targetMon != nullptr && getVisibleWindowRectPx (fg, wr) && ::GetMonitorInfoW (targetMon, &targetMi))
         {
             wchar_t clsW[128] {};
             ::GetClassNameW (fg, clsW, 127);
             ::WideCharToMultiByte (CP_UTF8, 0, clsW, -1, clsUtf8, sizeof (clsUtf8) - 1, nullptr, nullptr);
 
             const LONG_PTR ex = ::GetWindowLongPtrW (fg, GWL_EXSTYLE);
-            q.fgSameMonitorAsApp = (ownMon == nullptr) || (fgMon == ownMon);
-            q.fgLeft             = wr.left;
-            q.fgTop              = wr.top;
-            q.fgRight            = wr.right;
-            q.fgBottom           = wr.bottom;
-            q.ownMonLeft         = targetMi.rcMonitor.left;
-            q.ownMonTop          = targetMi.rcMonitor.top;
-            q.ownMonRight        = targetMi.rcMonitor.right;
-            q.ownMonBottom       = targetMi.rcMonitor.bottom;
-            q.fgIsMinimised      = (::IsIconic (fg) != FALSE);
-            q.fgIsVisible        = (::IsWindowVisible (fg) != FALSE);
-            q.fgIsTransparent    = ((ex & WS_EX_TRANSPARENT) != 0);
-            q.fgWindowClassUtf8  = clsUtf8;
+            const bool hasExTransparent = ((ex & WS_EX_TRANSPARENT) != 0);
+            const bool hasExLayered     = ((ex & WS_EX_LAYERED)     != 0);
+            bool hasPartialOrComplexRgn = false;
+            {
+                RECT rgnBox {};
+                const int rgnType = ::GetWindowRgnBox (fg, &rgnBox);
+                if (rgnType == COMPLEXREGION)
+                {
+                    hasPartialOrComplexRgn = true;
+                }
+                else if (rgnType == SIMPLEREGION)
+                {
+                    const int rgnW = rgnBox.right  - rgnBox.left;
+                    const int rgnH = rgnBox.bottom - rgnBox.top;
+                    const int monW = targetMi.rcMonitor.right  - targetMi.rcMonitor.left;
+                    const int monH = targetMi.rcMonitor.bottom - targetMi.rcMonitor.top;
+                    if (rgnW < monW - 4 || rgnH < monH - 4)
+                        hasPartialOrComplexRgn = true;
+                }
+            }
+            q.fgSameMonitorAsApp       = (ownMon == nullptr) || (fgMon == ownMon);
+            q.ownWindowAboveForeground = isOwnHwndAboveForegroundInZOrder (ownHwnd, fg);
+            q.fgLeft                   = wr.left;
+            q.fgTop                    = wr.top;
+            q.fgRight                  = wr.right;
+            q.fgBottom                 = wr.bottom;
+            q.ownMonLeft               = targetMi.rcMonitor.left;
+            q.ownMonTop                = targetMi.rcMonitor.top;
+            q.ownMonRight              = targetMi.rcMonitor.right;
+            q.ownMonBottom             = targetMi.rcMonitor.bottom;
+            q.fgIsMinimised            = (::IsIconic (fg) != FALSE);
+            q.fgIsVisible              = (::IsWindowVisible (fg) != FALSE);
+            q.fgIsCloaked              = isWindowCloakedByDwm (fg);
+            q.fgIsTransparent          = isDesktopOverlayWindowHint (hasExTransparent, hasExLayered, hasPartialOrComplexRgn);
+            q.fgWindowClassUtf8        = clsUtf8;
         }
         else
         {
@@ -273,9 +396,10 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
 
     out = evaluateMonitorOcclusionQuery (q);
    #elif JUCE_MAC
+    juce::ignoreUnused (respectOwnZOrderAboveForeground);
     out.screenLockedOrAsleep = y2k::maclifecycle::isMacScreenLockedOrCaptured (ownMainWindowHandle);
    #else
-    juce::ignoreUnused (ownMainWindowHandle);
+    juce::ignoreUnused (ownMainWindowHandle, respectOwnZOrderAboveForeground);
    #endif
 
     return out;

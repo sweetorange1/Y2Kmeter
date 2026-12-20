@@ -2601,7 +2601,10 @@ bool ModulePanel::floatingRepaintThrottled() noexcept
         return false;
 
     const auto now = juce::Time::getMillisecondCounter();
-    const auto minGapMs = (juce::uint32) juce::jmax (1, 1000 / juce::jmax (1, floatingRepaintHz));
+    // 预留 3 ms 整数毫秒容差（如 60 Hz 周期 16.67 ms 在 getMillisecondCounter 中可能落为 15–16 ms），
+    //   防止与 VBlank 节拍打拍导致隔帧掉成 30 FPS。
+    const int  rawGapMs = juce::jmax (1, 1000 / juce::jmax (1, floatingRepaintHz));
+    const auto minGapMs = (juce::uint32) juce::jmax (1, rawGapMs - 3);
 
     if (lastFloatingRepaintMs != 0 && now - lastFloatingRepaintMs < minGapMs)
         return true;

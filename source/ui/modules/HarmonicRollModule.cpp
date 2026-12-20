@@ -997,6 +997,7 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
         cfg.sensitivity    = sensitivity;
         cfg.harmonicReject = harmonicReject;
         cfg.polyphonic     = polyphonic && (showRoll || showWheel);
+        cfg.fftWindow      = fftWindow;
         getVisibleMidiBounds (cfg.minMidi, cfg.maxMidi);
 
         if (useAsyncWorker)
@@ -2865,6 +2866,12 @@ void HarmonicRollModule::buildParamDefs (std::vector<ParamDef>& out) const
                                                       "Polyphonic: tracks chords and up to 6 simultaneous notes with harmonic cancellation.\n"
                                                       "Mono / 808: strict single-fundamental tracking with YIN sub-cent lock."))
                        .in ("Analysis"));
+    out.push_back (ParamDef::choice ("fftWindow", "FFT window",
+                                     { "Multi-Res", "Fast 4K", "Balanced 8K", "Deep 16K" },
+                                     y2k::help::make ("FFT window",
+                                                      "Multi-Res: 8K bass chord resolution below C4 + agile 2K tracking for fast upper melodies.\n"
+                                                      "Fast 4K: snappy solo/vocal tracking. Balanced 8K: classic studio chords. Deep 16K: dense low-register harmony."))
+                       .in ("Analysis"));
     out.push_back (ParamDef::toggle ("harmonicReject", "Harmonic filter",
                                      y2k::help::make ("Harmonic filter",
                                                       "Uses iterative harmonic matching & overtone subtraction so single notes do not leak octave/fifth ghost keys."))
@@ -2905,6 +2912,7 @@ double HarmonicRollModule::getParamValue (const juce::String& id) const
     if (id == "octaveRange")    return (double) (int) octaveRange;
     if (id == "colorMode")      return (double) harmonicColorToUiIndex (colorMode);
     if (id == "polyMode")       return polyphonic ? 0.0 : 1.0;
+    if (id == "fftWindow")      return (double) (int) fftWindow;
     if (id == "harmonicReject") return harmonicReject ? 1.0 : 0.0;
     if (id == "scrollSpeed")    return (double) scrollSpeed;
     if (id == "sensitivity")    return (double) sensitivity;
@@ -2931,6 +2939,7 @@ void HarmonicRollModule::setParamValue (const juce::String& id, double v)
     else if (id == "octaveRange")    octaveRange    = (OctaveRange) juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "colorMode")      colorMode      = harmonicColorFromUiIndex (juce::roundToInt (v));
     else if (id == "polyMode")       polyphonic     = (juce::roundToInt (v) == 0);
+    else if (id == "fftWindow")      fftWindow      = (FftWindowMode) juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "harmonicReject") harmonicReject = (v >= 0.5);
     else if (id == "scrollSpeed")    scrollSpeed    = (float) juce::jlimit (20.0, 180.0, v);
     else if (id == "sensitivity")    sensitivity    = (float) juce::jlimit (0.4, 2.4, v);
@@ -2954,6 +2963,7 @@ juce::ValueTree HarmonicRollModule::saveModuleSpecificState() const
     st.setProperty ("colorMode",      (int) colorMode, nullptr);
     y2k::palette::savePaletteId (st, "paletteId", harmonicColorToPaletteId (colorMode));
     st.setProperty ("polyMode",       polyphonic ? 0 : 1, nullptr);
+    st.setProperty ("fftWindow",      (int) fftWindow, nullptr);
     st.setProperty ("harmonicReject", harmonicReject, nullptr);
     st.setProperty ("scrollSpeed",    (double) scrollSpeed, nullptr);
     st.setProperty ("sensitivity",    (double) sensitivity, nullptr);
@@ -2978,6 +2988,7 @@ void HarmonicRollModule::restoreModuleSpecificState (const juce::ValueTree& st)
     else if (st.hasProperty ("colorMode"))
         colorMode = (ColorMode) juce::jlimit (0, kNumColorModes - 1, (int) st.getProperty ("colorMode"));
     if (st.hasProperty ("polyMode"))       polyphonic     = ((int) st.getProperty ("polyMode") == 0);
+    if (st.hasProperty ("fftWindow"))      fftWindow      = (FftWindowMode) juce::jlimit (0, 3, (int) st.getProperty ("fftWindow"));
     if (st.hasProperty ("harmonicReject")) harmonicReject = (bool) st.getProperty ("harmonicReject");
     if (st.hasProperty ("scrollSpeed"))    scrollSpeed    = (float) juce::jlimit (20.0, 180.0, (double) st.getProperty ("scrollSpeed"));
     if (st.hasProperty ("sensitivity"))    sensitivity    = (float) juce::jlimit (0.4, 2.4, (double) st.getProperty ("sensitivity"));

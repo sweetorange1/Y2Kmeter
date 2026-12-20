@@ -51,6 +51,11 @@ public:
     // 幅度按 2/N 归一化：满幅正弦在其所属 bin 上读数为 ≈ 1.0。
     void magnitude (const float* input, float* outMagnitude);
 
+    // 未归一化实数前向复频谱：X[k] = sum_{n=0}^{N-1} input[n] * exp(-j*2*pi*k*n/N)
+    // input 长度必须是 size()，outRe / outIm 长度均为 numBins() (= N/2 + 1)。
+    // 复用 N/2 点实数分裂基路径，供频域加窗与 Auger-Flandrin 解析频率重分配使用。
+    void forwardRealComplex (const float* input, float* outRe, float* outIm);
+
     // 线性/循环互相关：outCorr[tau] = sum_{j=0}^{N-1} a[j] * b[(j + tau) mod N]
     // 当 a[N/2..N-1] 为 0 时，tau in [0..N/2] 无混叠精确等于 sum_{j=0}^{N/2-1} a[j] * b[j + tau]。
     // a, b 长度均为 size()，outCount <= size()。

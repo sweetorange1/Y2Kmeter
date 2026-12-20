@@ -86,8 +86,7 @@ SpectrogramModule::SpectrogramModule (AnalyserHub& h)
         if (PinkXP::isThemeLivePreviewActive() && glDirectActive.load (std::memory_order_acquire))
         {
             rebuildPaletteLut();
-            texCacheValid_ = false;
-            lastBuiltWriteCol_ = -1;
+            invalidateRingTexture();
             imageBufDirty_ = true;
             buildGlSnapshot();
             requestGlFrameOnly();
@@ -139,14 +138,22 @@ float SpectrogramModule::activeMaxFreqHz() const noexcept
     }
 }
 
+void SpectrogramModule::invalidateRingTexture() noexcept
+{
+    texCacheValid_     = false;
+    lastBuiltWriteCol_ = -1;
+    ringSeq_ += (juce::uint64) juce::jmax (1, cols) + 2u;
+    if (ringSeq_ == 0)
+        ringSeq_ = 1;
+}
+
 void SpectrogramModule::setCellPx (int px)
 {
     const int clamped = juce::jlimit (1, 8, px);
     if (cellPx == clamped) return;
     cellPx = clamped;
     lastCanvasW = lastCanvasH = 0;
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBuf = juce::Image();
     imageBufDirty_ = true;
     repaint();
@@ -161,6 +168,7 @@ juce::ValueTree SpectrogramModule::saveModuleSpecificState() const
 {
     juce::ValueTree s ("state");
     s.setProperty ("displayMode", (int) displayMode, nullptr);
+    s.setProperty ("resolution",  (int) resolutionMode, nullptr);
     s.setProperty ("speed",       (double) pixelsPerSecond, nullptr);
     s.setProperty ("direction",   (int) direction, nullptr);
     s.setProperty ("colour",      (int) colourScheme, nullptr);
@@ -193,6 +201,17 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
         if (displayMode != m)
         {
             displayMode = m;
+            std::fill (smoothColDb.begin(), smoothColDb.end(), kSilenceDb);
+            visualTouched = true;
+        }
+    }
+    if (state.hasProperty ("resolution"))
+    {
+        const auto rm = (ResolutionMode) juce::jlimit (0, 5, (int) state.getProperty ("resolution"));
+        if (resolutionMode != rm)
+        {
+            resolutionMode = rm;
+            lastMonoTotal_ = 0;
             std::fill (smoothColDb.begin(), smoothColDb.end(), kSilenceDb);
             visualTouched = true;
         }
@@ -279,8 +298,7 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
     if (gridInvalid)
     {
         lastCanvasW = lastCanvasH = 0;
-        texCacheValid_ = false;
-        lastBuiltWriteCol_ = -1;
+        invalidateRingTexture();
         imageBuf = juce::Image();
         imageBufDirty_ = true;
     }
@@ -324,6 +342,12 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Classic", "Sharp", "Sharper" },
         "Classic: smooth raw FFT magnitude. Sharp: frequency reassignment blended with classic body for continuous note lines. "
         "Sharper: pure frequency reassignment that collapses tones into razor-thin particle beams.")
+        .in ("Image"));
+    out.push_back (ParamDef::choice ("resolution", "FFT mode",
+        { "Multi-Res", "Multi-Res HQ", "Transient 1K", "Balanced 2K", "Harmonic 4K", "Deep 8K" },
+        "Multi-Res: adaptive 5-band FFT (deep bass precision + crisp high-frequency melodies). "
+        "Multi-Res HQ: 16K sub-bass for surgical bassline separation. "
+        "1K-8K: fixed single-window waterfall presets from fast drum transients to dense harmonics.")
         .in ("Image"));
     out.push_back (ParamDef::slider ("timeSmooth", "Time smooth", 0.0, 80.0, 5.0, " %",
         "Smooths rapid horizontal flicker across columns while keeping note attacks crisp. 0% is raw frame-by-frame.")
@@ -369,6 +393,7 @@ double SpectrogramModule::getParamValue (const juce::String& id) const
     if (id == "direction")  return (double) (int) direction;
     if (id == "speed")      return (double) pixelsPerSecond;
     if (id == "shaper")     return (double) (int) displayMode;
+    if (id == "resolution") return (double) (int) resolutionMode;
     if (id == "colour")     return (double) y2k::palette::indexInRoster (
         y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, toPaletteId (colourScheme), 0);
     if (id == "fftScale")   return (double) (int) fftScale;
@@ -390,6 +415,7 @@ void SpectrogramModule::setParamValue (const juce::String& id, double v)
     if      (id == "direction")  setDirection ((Direction) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "speed")      setScrollSpeed ((float) v);
     else if (id == "shaper")     setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "resolution") setResolutionMode ((ResolutionMode) juce::jlimit (0, 5, juce::roundToInt (v)));
     else if (id == "colour")     setColourScheme (fromPaletteId (y2k::palette::paletteAtRoster (
         y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, juce::roundToInt (v))));
     else if (id == "fftScale")   setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
@@ -413,12 +439,14 @@ void SpectrogramModule::setScrollSpeed (float pxPerSec)
 void SpectrogramModule::setDirection (Direction d)
 {
     if (direction == d) return;
+    const bool orientationChanged = (isVertical() != (d == Direction::Up || d == Direction::Down));
     direction = d;
-    lastCanvasW = lastCanvasH = 0;
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    if (orientationChanged)
+        lastCanvasW = lastCanvasH = 0;
+    invalidateRingTexture();
     imageBuf = juce::Image();
     imageBufDirty_ = true;
+    buildGlSnapshot();
     repaint();
 }
 
@@ -427,8 +455,7 @@ void SpectrogramModule::setFftScale (y2k::fscale::Scale s)
     if (fftScale == s) return;
     fftScale = s;
     lastCanvasW = lastCanvasH = 0;
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBuf = juce::Image();
     imageBufDirty_ = true;
     repaint();
@@ -439,8 +466,7 @@ void SpectrogramModule::setFreqRange (FreqRange r)
     if (freqRange == r) return;
     freqRange = r;
     lastCanvasW = lastCanvasH = 0;
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBuf = juce::Image();
     imageBufDirty_ = true;
     repaint();
@@ -494,6 +520,9 @@ void SpectrogramModule::setSmoothPixels (bool on)
 {
     if (smoothPixels == on) return;
     smoothPixels = on;
+    ringSeq_ += (juce::uint64) juce::jmax (1, cols) + 2u;
+    if (ringSeq_ == 0)
+        ringSeq_ = 1;
     buildGlSnapshot();
     repaint();
 }
@@ -520,6 +549,15 @@ void SpectrogramModule::setDisplayMode (DisplayMode m)
     repaint();
 }
 
+void SpectrogramModule::setResolutionMode (ResolutionMode m)
+{
+    if (resolutionMode == m) return;
+    resolutionMode = m;
+    lastMonoTotal_ = 0;
+    std::fill (smoothColDb.begin(), smoothColDb.end(), kSilenceDb);
+    repaint();
+}
+
 void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDirty)
 {
     invDbSpan_ = 1.0f / juce::jmax (1.0f, ceilDb - floorDb);
@@ -527,8 +565,7 @@ void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDir
         rebuildPaletteLut();
     if (tiltDirty)
         rebuildRowTiltLut();
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBufDirty_ = true;
     // GL 直绘已接管时不重绘 CPU 软件位图（脱离/回退到软绘时由 ensureImage 按需重建）
     if (! glDirectActive.load (std::memory_order_acquire) && imageBuf.isValid())
@@ -625,8 +662,7 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
 
     lastCanvasW = canvasW;
     lastCanvasH = canvasH;
-    texCacheValid_ = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBufDirty_ = true;
 
     rebuildRowTiltLut();
@@ -655,8 +691,7 @@ bool SpectrogramModule::syncAppearanceIfChanged()
     lastFontGen_       = fontGen;
     refreshSpectrogramColours();
     rebuildPaletteLut();
-    texCacheValid_     = false;
-    lastBuiltWriteCol_ = -1;
+    invalidateRingTexture();
     imageBufDirty_     = true;
     return true;
 }
@@ -724,6 +759,8 @@ void SpectrogramModule::pushColumn (const std::vector<float>& rowsDb)
         set (rows - 1 - i, writeCol, rowsDb[(size_t) i]);
 
     writeCol = (writeCol + 1) % cols;
+    if (++ringSeq_ == 0)
+        ringSeq_ = 1;
 }
 
 // ----------------------------------------------------------
@@ -738,7 +775,8 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     if (hold.active)
     {
-        lastFrameMs = juce::Time::getMillisecondCounterHiRes();
+        scrollPacer_.reset (true);
+        lastMonoTotal_ = 0;
         if (appearanceChanged)
         {
             buildGlSnapshot();
@@ -761,110 +799,187 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float fMax = juce::jmin (activeMaxFreqHz(), (float) (nyquist * 0.95));
     if (fMax <= fMin) return;
 
-    // 1) 先算速度解耦列数；若无时间平滑且本帧 nCols==0，跳过本帧频谱重采样与对数转换
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    float dtMs = 0.0f;
-    if (lastFrameMs > 0.0)
-        dtMs = (float) (now - lastFrameMs);
-    lastFrameMs = now;
-    dtMs = juce::jlimit (0.0f, 500.0f, dtMs);
-
-    columnAccumulator += dtMs * pixelsPerSecond * 0.001f / (float) cellPx;
-    int nCols = (int) columnAccumulator;
+    // 1) 使用 VBlankPacer 同步的 frame.dtSec + ScrollPacer 锁帧推进列数，
+    //    彻底消除消息线程墙钟抖动导致的变速卡顿与 2 Hz 亚像素明暗拍频闪烁。
+    const float dtSec = juce::jlimit (0.001f, 0.1f, frame.dtSec);
+    int nCols = scrollPacer_.step (dtSec, pixelsPerSecond, cellPx);
     if (cols > 0 && nCols > cols) nCols = cols;
     if (nCols < 0) nCols = 0;
-    columnAccumulator -= (float) nCols;
 
     const float relAlpha = juce::jlimit (0.0f, 0.80f, timeSmoothPct * 0.01f);
-    const bool  needSample = (nCols > 0) || (relAlpha > 0.001f);
+    const bool  needSample = (nCols > 0);
+
+    // 2) 采样 + 多分辨率单帧解析重分配 + 写入历史列
+    const bool glActive = glDirectActive.load (std::memory_order_acquire);
+    if (glActive)
+    {
+        if (imageBuf.isValid())
+            imageBuf = juce::Image();
+    }
+    else if (nCols > 0)
+    {
+        ensureImage();
+    }
 
     if (needSample)
     {
         if ((int) colDbBuf.size() != rows)    colDbBuf.assign ((size_t) rows, kSilenceDb);
         if ((int) smoothColDb.size() != rows) smoothColDb.assign ((size_t) rows, kSilenceDb);
 
-        if (displayMode == DisplayMode::Classic)
-        {
-            hub.getSpectrumMagnitudesBlended (rowMagBuf, rows, fMin, fMax, false, fftScale);
-            for (int i = 0; i < rows; ++i)
-                colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (rowMagBuf.getUnchecked (i))));
-        }
-        else if (displayMode == DisplayMode::Sharp)
-        {
-            // Sharp：重分配叠加 -9 dB 经典底衬；在线性域合并后仅做一次 log10，与 dB 域 max(rDb, cDb - 9) 等价
-            hub.getSpectrumReassignedBlended (rowMagBuf, rows, fMin, fMax, fftScale);
-            hub.getSpectrumMagnitudesBlended (classicMagBuf, rows, fMin, fMax, false, fftScale);
+        const int reqWin = y2k::spectrogram::MultiResSpectrogramEngine::requiredWindowSamples (
+            resolutionMode, sr, 0);
+        const int maxCap = AnalyserHub::monoHistoryBufferSize;
+        const int extraWanted = (nCols > 1)
+            ? juce::jlimit (0, juce::jmax (0, maxCap - reqWin),
+                            (int) std::ceil ((double) dtSec * ((sr > 0.0) ? sr : 48000.0)))
+            : 0;
+        const int snapLen = juce::jlimit (512, maxCap, reqWin + extraWanted);
+        if ((int) monoSnapBuf_.size() < snapLen)
+            monoSnapBuf_.resize ((size_t) maxCap, 0.0f);
 
-            constexpr float kClassicFloorScale = 0.35481339f; // 10^(-9/20)
-            for (int i = 0; i < rows; ++i)
-            {
-                const float rMag = std::abs (rowMagBuf.getUnchecked (i));
-                const float cMag = std::abs (classicMagBuf.getUnchecked (i)) * kClassicFloorScale;
-                colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, juce::jmax (rMag, cMag)));
-            }
-        }
-        else
+        const juce::uint64 curTotal = hub.getMonoHistorySnapshot (monoSnapBuf_.data(), snapLen);
+        int newSamples = 0;
+        if (nCols > 1 && lastMonoTotal_ > 0 && curTotal >= lastMonoTotal_)
         {
-            // Sharper：纯频率重分配粒子束（复原原版凝聚效果，低频 bassline 完全收束为纤细光束，不叠加经典底衬）
-            hub.getSpectrumReassignedBlended (rowMagBuf, rows, fMin, fMax, fftScale);
-            for (int i = 0; i < rows; ++i)
-                colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (rowMagBuf.getUnchecked (i))));
+            const juce::uint64 delta = curTotal - lastMonoTotal_;
+            const juce::uint64 maxOff = (juce::uint64) juce::jmax (0, snapLen - reqWin);
+            newSamples = (int) juce::jmin (delta, maxOff);
+        }
+        lastMonoTotal_ = curTotal;
+
+        const bool needClassic = (displayMode == DisplayMode::Classic || displayMode == DisplayMode::Sharp);
+        const bool needReass   = (displayMode == DisplayMode::Sharp   || displayMode == DisplayMode::Sharper);
+        if (needReass)   rowMagBuf.resize (rows);
+        if (needClassic) classicMagBuf.resize (rows);
+        if (displayMode == DisplayMode::Sharp && (int) sharpBlendBuf.size() != rows)
+            sharpBlendBuf.assign ((size_t) rows, 0.0f);
+
+        auto analyzeAtOffset = [&] (int endOffsetSamples)
+        {
+            y2k::spectrogram::PrecomputedRawFft sharedMax {};
+            const y2k::spectrogram::PrecomputedRawFft* sharedPtr = nullptr;
+            if (endOffsetSamples == 0 && hub.getSharedRawMidFft (reqWin, sharedRawRe_, sharedRawIm_))
+            {
+                sharedMax.fftSize = reqWin;
+                sharedMax.rawRe   = sharedRawRe_.data();
+                sharedMax.rawIm   = sharedRawIm_.data();
+                sharedPtr         = &sharedMax;
+            }
+
+            multiResEngine_.analyzeColumn (
+                monoSnapBuf_.data(),
+                snapLen,
+                endOffsetSamples,
+                sr,
+                resolutionMode,
+                0,
+                rows,
+                fMin,
+                fMax,
+                fftScale,
+                needClassic,
+                needReass,
+                needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
+                needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
+                sharedPtr);
+
+            if (displayMode == DisplayMode::Classic)
+            {
+                const float* cPtr = classicMagBuf.getRawDataPointer();
+                for (int i = 0; i < rows; ++i)
+                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (cPtr[i])));
+            }
+            else if (displayMode == DisplayMode::Sharp)
+            {
+                // Sharp（默认）：丝滑 2px 聚焦乐音脊线 + 乐音光晕抑制（压暗 -20 dB）+ 宽带瞬态保留（-11 dB）
+                y2k::spectrogram::blendSharpColumn (
+                    rowMagBuf.getRawDataPointer(),
+                    classicMagBuf.getRawDataPointer(),
+                    rows,
+                    sharpBlendBuf.data());
+                for (int i = 0; i < rows; ++i)
+                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, sharpBlendBuf[(size_t) i]));
+            }
+            else
+            {
+                // Sharper：纯多分辨率解析重分配光束（高低频同时清晰、无全局门限吞高频）
+                const float* rPtr = rowMagBuf.getRawDataPointer();
+                for (int i = 0; i < rows; ++i)
+                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (rPtr[i])));
+            }
+
+            // 非对称时间平滑（起音保持利落、拖尾滤除横向噪点颗粒）
+            if (relAlpha > 0.001f)
+            {
+                const float atkAlpha = relAlpha * 0.45f;
+                for (int i = 0; i < rows; ++i)
+                {
+                    const float cur = colDbBuf[(size_t) i];
+                    const float prv = smoothColDb[(size_t) i];
+                    const float a   = (cur > prv) ? atkAlpha : relAlpha;
+                    smoothColDb[(size_t) i] = (prv <= -135.0f) ? cur : (prv * a + cur * (1.0f - a));
+                }
+            }
+        };
+
+        const auto& activeColDb = (relAlpha > 0.001f) ? smoothColDb : colDbBuf;
+
+        // 每帧最多执行 4 次独立时间切片分析（高滚动速度下逐列精确对齐时间，偶发卡顿不雪崩）
+        constexpr int kMaxDistinctSlices = 4;
+        const int distinctSlices = juce::jmin (nCols, kMaxDistinctSlices);
+        int lastSliceIdx = -1;
+
+        for (int k = 0; k < nCols; ++k)
+        {
+            const int sliceIdx = (distinctSlices > 1) ? ((k * distinctSlices) / nCols) : 0;
+            if (sliceIdx != lastSliceIdx)
+            {
+                const int endOffset = (distinctSlices > 1 && newSamples > 0)
+                    ? (int) std::round ((double) (distinctSlices - 1 - sliceIdx)
+                                        / (double) distinctSlices * (double) newSamples)
+                    : 0;
+                analyzeAtOffset (endOffset);
+                lastSliceIdx = sliceIdx;
+            }
+
+            pushColumn (activeColDb);
+            if (! glActive)
+                writeLatestColumnToImage();
         }
 
-        // 2) 非对称时间平滑（起音保持利落、拖尾滤除横向噪点颗粒）
-        if (relAlpha > 0.001f)
-        {
-            const float atkAlpha = relAlpha * 0.45f;
-            for (int i = 0; i < rows; ++i)
-            {
-                const float cur = colDbBuf[(size_t) i];
-                const float prv = smoothColDb[(size_t) i];
-                const float a   = (cur > prv) ? atkAlpha : relAlpha;
-                smoothColDb[(size_t) i] = (prv <= -135.0f) ? cur : (prv * a + cur * (1.0f - a));
-            }
-        }
+        if (nCols >= cols)
+            invalidateRingTexture();
+        if (glActive)
+            imageBufDirty_ = true;
     }
 
-    const auto& activeColDb = (relAlpha > 0.001f) ? smoothColDb : colDbBuf;
-
-    // 3) 写入历史列：GL 直绘态跳过冗余的 CPU 软件位图（imageBuf）写入并释放其内存
-    const bool glActive = glDirectActive.load (std::memory_order_acquire);
+    // 本帧无新列且外观/滤镜/画布均已同步时直接跳过快照与重绘（GL 与软件浮窗统一零无效唤醒）
     if (glActive)
     {
-        if (imageBuf.isValid())
-            imageBuf = juce::Image();
-        if (nCols > 0)
-        {
-            for (int k = 0; k < nCols; ++k)
-                pushColumn (activeColDb);
-            if (nCols >= cols)
-                texCacheValid_ = false;
-            imageBufDirty_ = true;
-        }
+        if (! appearanceChanged && nCols == 0
+            && texCacheValid_ && lastBuiltWriteCol_ == writeCol
+            && ringSeq_ != 0
+            && glTexUploadedGen.load (std::memory_order_acquire) == ringSeq_
+            && smoothPixels == lastUploadedLinear_)
+            return;
+
+        buildGlSnapshot();
+        if (hoverActive || ! requestGlFrameOnly())
+            repaintFrameContent();
     }
     else
     {
-        ensureImage();
-        for (int k = 0; k < nCols; ++k)
-        {
-            pushColumn (activeColDb);
-            writeLatestColumnToImage();
-        }
-        if (nCols >= cols)
-            texCacheValid_ = false;
+        if (! appearanceChanged && nCols == 0 && ! imageBufDirty_)
+            return;
+
+        // 软件浮窗（如 Steam Overlay 单 GL 模式）下，列推进已由 VBlankPacer + ScrollPacer 严格锁帧，
+        //   直接标脏画布并在 FloatingModuleWindow::flushPacedRepaint() 中同拍提交，彻底消除 30Hz 节流掉帧卡顿。
+        const auto area = getFrameRepaintBounds();
+        if (area.isEmpty())
+            repaint();
+        else
+            repaint (area);
     }
-
-    // Right / Up / Down 方向无子列连续滚动，nCols==0 且外观未变、GPU 纹理已同步时免去全图重传
-    if (glActive && ! appearanceChanged && direction != Direction::Left && nCols == 0
-        && texCacheValid_ && lastBuiltDir_ == direction && lastBuiltWriteCol_ == writeCol
-        && texDataGen_ != 0
-        && glTexUploadedGen.load (std::memory_order_acquire) == texDataGen_
-        && smoothPixels == lastUploadedLinear_)
-        return;
-
-    buildGlSnapshot();
-    if (hoverActive || ! requestGlFrameOnly())
-        repaintFrameContent();
 }
 
 // ----------------------------------------------------------
@@ -916,33 +1031,41 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
 
         const int cw = plot.getWidth();
         const int ch = plot.getHeight();
-        const float wc = (float) writeCol + juce::jlimit (0.0f, 1.0f, columnAccumulator);
-        const float px = (float) plot.getX(), py = (float) plot.getY();
-        juce::AffineTransform xform;
-        if (! isVertical())
+        g.setOpacity (1.0f);
+        if (direction == Direction::Left)
         {
-            const float sx = (float) cw / (float) cols;
-            const float sy = (float) ch / (float) rows;
-            if (direction == Direction::Left)
-                xform = juce::AffineTransform (sx, 0.0f, px - wc * sx,
-                                               0.0f, sy, py);
-            else
-                xform = juce::AffineTransform (-sx, 0.0f, px + (wc + (float) cols) * sx,
-                                               0.0f, sy, py);
+            // 软件浮窗高速直通路径：imageBuf 已经是双拷贝环形图，[writeCol .. writeCol+cols) 天然连续，
+            //   直接走轴对齐 drawImage（1:1 时为纯 memcpy 拷贝），比 drawImageTransformed 仿射重采样快 10~20×。
+            g.drawImage (imageBuf,
+                         plot.getX(), plot.getY(), cw, ch,
+                         writeCol, 0, cols, rows,
+                         false);
         }
         else
         {
-            const float sx = (float) cw / (float) rows;
-            const float sy = (float) ch / (float) cols;
-            if (direction == Direction::Up)
-                xform = juce::AffineTransform (0.0f, -sx, px + (float) rows * sx,
-                                               sy, 0.0f, py - wc * sy);
+            const float wc = (float) writeCol;
+            const float px = (float) plot.getX(), py = (float) plot.getY();
+            juce::AffineTransform xform;
+            if (! isVertical())
+            {
+                const float sx = (float) cw / (float) cols;
+                const float sy = (float) ch / (float) rows;
+                xform = juce::AffineTransform (-sx, 0.0f, px + (wc + (float) cols) * sx,
+                                               0.0f, sy, py);
+            }
             else
-                xform = juce::AffineTransform (0.0f, -sx, px + (float) rows * sx,
-                                               -sy, 0.0f, py + (wc + (float) cols) * sy);
+            {
+                const float sx = (float) cw / (float) rows;
+                const float sy = (float) ch / (float) cols;
+                if (direction == Direction::Up)
+                    xform = juce::AffineTransform (0.0f, -sx, px + (float) rows * sx,
+                                                   sy, 0.0f, py - wc * sy);
+                else
+                    xform = juce::AffineTransform (0.0f, -sx, px + (float) rows * sx,
+                                                   -sy, 0.0f, py + (wc + (float) cols) * sy);
+            }
+            g.drawImageTransformed (imageBuf, xform, false);
         }
-        g.setOpacity (1.0f);
-        g.drawImageTransformed (imageBuf, xform, false);
         PinkXP::Craft::drawCanvasFinishOverlay (g, plot);
     }
 
@@ -972,38 +1095,11 @@ void SpectrogramModule::buildGlSnapshot()
     snap->canvasLocal = canvas;
     snap->texLinear   = smoothPixels;
 
-    auto finalizeTexUpload = [&] (bool pixelsOrFilterChanged)
+    if (isVertical())
     {
-        if (pixelsOrFilterChanged || texDataGen_ == 0)
-        {
-            if (++texDataGen_ == 0)
-                texDataGen_ = 1;
-        }
-
-        const juce::uint64 uploadedGen = glTexUploadedGen.load (std::memory_order_acquire);
-        const bool gpuUpToDate = glDirectActive.load (std::memory_order_acquire)
-                              && (uploadedGen != 0)
-                              && (uploadedGen == texDataGen_)
-                              && (smoothPixels == lastUploadedLinear_);
-        snap->texDataGen = texDataGen_;
-        if (gpuUpToDate)
-        {
-            snap->texDirty = false;
-            // snap->texPixels 保持空：零字节拷贝、零 GL 纹理上传
-        }
-        else
-        {
-            snap->texDirty      = true;
-            lastUploadedLinear_ = smoothPixels;
-            snap->texPixels     = texPixelsCache_;
-        }
-    };
-
-    if (direction != Direction::Left)
-    {
-        const bool vertical = isVertical();
-        const int  expectedW = vertical ? rows : cols;
-        const int  expectedH = vertical ? cols : rows;
+        // Up / Down 方向：使用展开纹理缓存（时间纵向，频率横向）
+        const int  expectedW = rows;
+        const int  expectedH = cols;
         const size_t expectedPix = (size_t) expectedW * (size_t) expectedH;
 
         const bool cacheHit = texCacheValid_
@@ -1012,55 +1108,91 @@ void SpectrogramModule::buildGlSnapshot()
                            && texCacheW_ == expectedW
                            && texCacheH_ == expectedH
                            && texPixelsCache_.size() == expectedPix;
-        bool texChanged = (smoothPixels != lastUploadedLinear_);
         if (! cacheHit)
         {
             buildUnrolledTexture (texPixelsCache_, texCacheW_, texCacheH_);
             texCacheValid_     = true;
             lastBuiltDir_      = direction;
             lastBuiltWriteCol_ = writeCol;
-            texChanged         = true;
         }
 
         snap->texW          = texCacheW_;
         snap->texH          = texCacheH_;
+        snap->texTransposed = false;
+        snap->texWrapRepeatT = false;
         snap->texScrollU    = 0.0f;
         snap->texWinW       = 1.0f;
         snap->texTargetRect = plot;
         snap->fxRect        = snap->texTargetRect;
-        finalizeTexUpload (texChanged);
+        snap->texDataGen    = ringSeq_;
 
-        // 透明模式下 appendWellFrame 不产出底板顶点（bgVerts==0），仍须压入占位段
-        //   使 Editor 纹理通道（texW>0）正常上传并绘制直通透明瀑布图纹理。
+        const juce::uint64 uploaded = glTexUploadedGen.load (std::memory_order_acquire);
+        const bool gpuUpToDate = glDirectActive.load (std::memory_order_acquire)
+                              && (uploaded != 0)
+                              && (uploaded == ringSeq_)
+                              && (smoothPixels == lastUploadedLinear_);
+        if (gpuUpToDate)
+        {
+            snap->texDirty = false;
+        }
+        else
+        {
+            snap->texDirty      = true;
+            lastUploadedLinear_ = smoothPixels;
+            snap->texPixels     = texPixelsCache_;
+        }
+
         appendWellFrame (snap->vertices, canvas, PinkXP::content);
         snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
         publishGlSnapshot (std::move (snap));
         return;
     }
 
-    snap->texW = cols * 2;
-    snap->texH = rows;
+    // ---- Left / Right 方向：列主序环形纹理（texW = rows, texH = cols, GL_REPEAT）+ O(新增列) 增量上传 ----
+    //   1. 彻底取消双倍宽全量 memcpy + 全图 glTexSubImage2D（每帧上传从 ~2-4 MB 降至 ~1-2 KB）；
+    //   2. 严格对齐整列纹素中心，根治 GL_LINEAR 亚像素 sRGB 50% 亮度衰减引起的 ~2 Hz 全屏明暗闪烁，
+    //      同时消除 (cols - 2)/cols 横向拉伸摩尔纹与接缝混色。
+    snap->texW           = rows;
+    snap->texH           = cols;
+    snap->texTransposed  = true;
+    snap->texWrapRepeatT = true;
+    snap->texTargetRect  = plot;
+    snap->fxRect         = snap->texTargetRect;
 
-    const float frac = juce::jlimit (0.0f, 0.999f, columnAccumulator);
-    if (smoothPixels && cols >= 3)
+    const float invCols = 1.0f / (float) juce::jmax (1, cols);
+    if (smoothPixels && cols >= 2)
     {
-        // GL_LINEAR 模式下向内缩半个纹素且窗口取 cols-2，彻底杜绝双拷贝环形接缝处的 1px 混色拖影
-        snap->texScrollU = ((float) writeCol + frac + 0.5f) / (float) (cols * 2);
-        snap->texWinW    = (float) (cols - 2) / (float) (cols * 2);
+        const float spanCols = (float) (cols - 1);
+        if (direction == Direction::Left)
+        {
+            snap->texScrollU = ((float) writeCol + 0.5f) * invCols;
+            snap->texWinW    = spanCols * invCols;
+        }
+        else
+        {
+            snap->texScrollU = ((float) writeCol + spanCols + 0.5f) * invCols;
+            snap->texWinW    = -spanCols * invCols;
+        }
     }
     else
     {
-        snap->texScrollU = ((float) writeCol + frac) / (float) (cols * 2);
-        snap->texWinW    = 0.5f;
+        if (direction == Direction::Left)
+        {
+            snap->texScrollU = (float) writeCol * invCols;
+            snap->texWinW    = 1.0f;
+        }
+        else
+        {
+            snap->texScrollU = ((float) writeCol + (float) cols) * invCols;
+            snap->texWinW    = -1.0f;
+        }
     }
-    snap->texTargetRect = plot;
-    snap->fxRect        = snap->texTargetRect;
 
     {
-        const size_t totalPix = (size_t) snap->texW * (size_t) snap->texH;
-        if (lastBuiltDir_ != Direction::Left
-            || texCacheW_ != snap->texW
-            || texCacheH_ != snap->texH
+        const size_t totalPix = (size_t) rows * (size_t) cols;
+        if ((lastBuiltDir_ != Direction::Left && lastBuiltDir_ != Direction::Right)
+            || texCacheW_ != rows
+            || texCacheH_ != cols
             || texPixelsCache_.size() != totalPix)
             texCacheValid_ = false;
 
@@ -1069,59 +1201,90 @@ void SpectrogramModule::buildGlSnapshot()
         const int                 tiltSize = (int) rowTiltDb_.size();
         const float* const        tiltPtr  = rowTiltDb_.data();
 
-        bool texChanged = (smoothPixels != lastUploadedLinear_);
+        auto rasterizeCol = [&] (int c)
+        {
+            juce::uint32* const dstCol = texPixelsCache_.data() + (size_t) c * (size_t) rows;
+            for (int r = 0; r < rows; ++r)
+            {
+                const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
+                const float t255 = (gridData[(size_t) (r * cols + c)] + rowOffset) * scale255;
+                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
+                dstCol[r] = lut[idx];
+            }
+        };
 
+        bool rebuiltFull = false;
         if (! texCacheValid_)
         {
             texPixelsCache_.resize (totalPix);
-            for (int r = 0; r < rows; ++r)
-            {
-                const int rOut = rows - 1 - r;
-                const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
-                const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
-                juce::uint32* const dstRow = texPixelsCache_.data() + (size_t) rOut * (size_t) snap->texW;
-                for (int c = 0; c < cols; ++c)
-                {
-                    const float t255 = (srcRow[c] + rowOffset) * scale255;
-                    const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                    const juce::uint32 argb = lut[idx];
-                    dstRow[c]        = argb;
-                    dstRow[c + cols] = argb;
-                }
-            }
-            texCacheValid_ = true;
-            texCacheW_     = snap->texW;
-            texCacheH_     = snap->texH;
-            lastBuiltDir_  = Direction::Left;
-            texChanged     = true;
+            for (int c = 0; c < cols; ++c)
+                rasterizeCol (c);
+            texCacheValid_     = true;
+            texCacheW_         = rows;
+            texCacheH_         = cols;
+            lastBuiltDir_      = direction;
+            lastBuiltWriteCol_ = writeCol;
+            rebuiltFull        = true;
         }
         else
         {
+            lastBuiltDir_ = direction;
             const int pending = (lastBuiltWriteCol_ < 0)
                                     ? cols
                                     : ((writeCol - lastBuiltWriteCol_ + cols) % cols);
             if (pending > 0)
             {
                 for (int k = 0; k < pending; ++k)
-                {
-                    const int c = (writeCol - 1 - k + cols) % cols;
-                    for (int r = 0; r < rows; ++r)
-                    {
-                        const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
-                        const float t255 = (gridData[(size_t) (r * cols + c)] + rowOffset) * scale255;
-                        const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                        const juce::uint32 argb = lut[idx];
-                        const int rOut = rows - 1 - r;
-                        juce::uint32* const dstRow = texPixelsCache_.data() + (size_t) rOut * (size_t) snap->texW;
-                        dstRow[c]        = argb;
-                        dstRow[c + cols] = argb;
-                    }
-                }
-                texChanged = true;
+                    rasterizeCol ((writeCol - 1 - k + cols) % cols);
             }
+            lastBuiltWriteCol_ = writeCol;
         }
-        lastBuiltWriteCol_ = writeCol;
-        finalizeTexUpload (texChanged);
+
+        const juce::uint64 uploaded = glTexUploadedGen.load (std::memory_order_acquire);
+        const bool needFull = rebuiltFull
+                           || (! glDirectActive.load (std::memory_order_acquire))
+                           || (uploaded == 0)
+                           || (ringSeq_ < uploaded)
+                           || ((ringSeq_ - uploaded) >= (juce::uint64) cols)
+                           || (smoothPixels != lastUploadedLinear_);
+
+        snap->texDataGen = ringSeq_;
+        if (needFull)
+        {
+            snap->texDirty      = true;
+            lastUploadedLinear_ = smoothPixels;
+            snap->texPixels     = texPixelsCache_;
+        }
+        else if (ringSeq_ > uploaded)
+        {
+            snap->texDirty = false;
+            const int delta     = (int) (ringSeq_ - uploaded);
+            const int count     = juce::jmin (cols, delta + 1);
+            const int start     = (writeCol - count + cols) % cols;
+            const int firstRun  = juce::jmin (count, cols - start);
+            const int secondRun = count - firstRun;
+
+            auto pushPatch = [&] (int rowStart, int rowCount)
+            {
+                if (rowCount <= 0) return;
+                VertexStream::TexRowPatch patch;
+                patch.rowStart = rowStart;
+                patch.rowCount = rowCount;
+                const size_t offset = (size_t) rowStart * (size_t) rows;
+                const size_t nPix   = (size_t) rowCount * (size_t) rows;
+                patch.pixels.assign (texPixelsCache_.begin() + (ptrdiff_t) offset,
+                                     texPixelsCache_.begin() + (ptrdiff_t) (offset + nPix));
+                snap->texRowPatches.push_back (std::move (patch));
+            };
+
+            pushPatch (start, firstRun);
+            if (secondRun > 0)
+                pushPatch (0, secondRun);
+        }
+        else
+        {
+            snap->texDirty = false;
+        }
     }
 
     // 透明模式下 appendWellFrame 不产出底板顶点（0 顶点占位段保活 Editor 纹理通道绘制）

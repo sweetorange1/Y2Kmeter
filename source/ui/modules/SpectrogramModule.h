@@ -7,6 +7,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/HoldSlowMo.h"
 #include "source/analysis/AnalyserHub.h"
+#include "source/analysis/MultiResSpectrogramEngine.h"
 
 // ==========================================================
 // SpectrogramModule —— 高可调实时频谱瀑布图（v3.5 视觉重构版）
@@ -52,6 +53,11 @@ public:
     enum class DisplayMode : int { Classic = 0, Sharp = 1, Sharper = 2 };
     void        setDisplayMode (DisplayMode m);
     DisplayMode getDisplayMode() const noexcept { return displayMode; }
+
+    // ---- 分辨率模式（Multi-Res 5 频段 / Multi-Res HQ 16K 低频 / 1K..8K 单窗瀑布图预设）----
+    using ResolutionMode = y2k::spectrogram::ResolutionMode;
+    void           setResolutionMode (ResolutionMode m);
+    ResolutionMode getResolutionMode() const noexcept { return resolutionMode; }
 
     // 滚动方向：Left（默认）新数据从右侧进入；Up/Down 时间纵向、频率横向
     enum class Direction : int { Left = 0, Right = 1, Up = 2, Down = 3 };
@@ -137,6 +143,7 @@ private:
     // 重建 256 级调色 LUT（含 Contrast 幂曲线与绿幕抠像）及每行频率倾斜补偿表
     void rebuildPaletteLut();
     void rebuildRowTiltLut();
+    void invalidateRingTexture() noexcept;
     void invalidateVisualGrading (bool paletteDirty = true, bool tiltDirty = true);   // 调色/量程/倾斜改变：保留历史，按需重绘整屏
 
     juce::Colour intensityToColour (float t) const noexcept;
@@ -189,8 +196,15 @@ private:
     // 每帧复用工作缓冲（零堆分配）
     juce::Array<float> rowMagBuf;
     juce::Array<float> classicMagBuf;
+    std::vector<float> sharpBlendBuf;
     std::vector<float> colDbBuf;
     std::vector<float> smoothColDb;     // Time smooth 状态
+    std::vector<float> monoSnapBuf_;    // 连续单声道历史快照缓冲（32768 样本复用）
+    std::vector<float> sharedRawRe_;    // 从 AnalyserHub 共享缓存借用的主窗实数 FFT Re
+    std::vector<float> sharedRawIm_;    // 从 AnalyserHub 共享缓存借用的主窗实数 FFT Im
+    juce::uint64       lastMonoTotal_ = 0;
+    y2k::spectrogram::MultiResSpectrogramEngine multiResEngine_;
+    y2k::spectrogram::ScrollPacer               scrollPacer_;
 
     // 256 级 ARGB 查表 + 每行高频倾斜补偿（dB）
     std::array<juce::uint32, 256> paletteLut_ {};
@@ -198,27 +212,26 @@ private:
     double                        tiltSampleRate_ = 0.0;
     float                         invDbSpan_ = 1.0f / 76.0f;
 
-    // GL 增量纹理像素缓存（Left 环形双拷贝 / Right·Up·Down 展开缓存共用）
+    // GL 增量纹理像素缓存（Left/Right 列主序环形纹理 + texRowPatches；Up/Down 展开缓存共用）
     std::vector<juce::uint32> texPixelsCache_;
     bool         texCacheValid_      = false;
     int          lastBuiltWriteCol_  = -1;
     int          texCacheW_          = 0;
     int          texCacheH_          = 0;
     Direction    lastBuiltDir_       = Direction::Left;
-    juce::uint64 texDataGen_         = 1;     // 纹理内容/过滤/尺寸代次（永不为 0，0 保留为未上传/已重置态）
+    juce::uint64 ringSeq_            = 1;     // 单调纹理代次（每写入一列 +1，全量刷新时步进 cols+2；永不为 0）
     bool         lastUploadedLinear_ = true;  // 最近一次触发上传时的 smoothPixels 状态
 
-    // 滚动速度（与 UI 帧率解耦）
-    float  pixelsPerSecond   = 60.0f;
-    double lastFrameMs       = 0.0;
-    float  columnAccumulator = 0.0f;
+    // 滚动速度（由 VBlank 同步的 frame.dtSec + ScrollPacer 锁帧推进）
+    float  pixelsPerSecond = 60.0f;
 
     // ---- 用户可调参数 ----
-    Direction          direction     = Direction::Left;
-    ColourScheme       colourScheme  = ColourScheme::Theme;
-    DisplayMode        displayMode   = DisplayMode::Sharp;
-    y2k::fscale::Scale fftScale      = y2k::fscale::Scale::log;
-    FreqRange          freqRange     = FreqRange::Full;
+    Direction          direction      = Direction::Left;
+    ColourScheme       colourScheme   = ColourScheme::Theme;
+    DisplayMode        displayMode    = DisplayMode::Sharp;
+    ResolutionMode     resolutionMode = ResolutionMode::multiRes;
+    y2k::fscale::Scale fftScale       = y2k::fscale::Scale::log;
+    FreqRange          freqRange      = FreqRange::Full;
 
     float floorDb       = -84.0f;   // 底噪门限（-110 .. -30 dB）
     float ceilDb        =  -8.0f;   // 峰值上限（-36 .. 0 dB）

@@ -1743,16 +1743,36 @@ juce::ValueTree resolvePackageWinampSkinsForApply (
     return out;
 }
 
-juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedFloating,
-                                               juce::Rectangle<int> targetDisplayUserArea)
+juce::ValueTree resolveFloatingTreeForDisplays (const juce::ValueTree& floatingTree,
+                                                const juce::Array<juce::Rectangle<int>>& displayUserAreas,
+                                                const juce::Array<juce::Rectangle<int>>& displayTotalAreas,
+                                                juce::Rectangle<int> fallbackArea)
 {
-    if (! sanitizedFloating.isValid())
+    if (! floatingTree.isValid())
         return {};
 
-    juce::ValueTree out = sanitizedFloating.createCopy();
-    const auto area = targetDisplayUserArea.isEmpty()
+    juce::ValueTree out = floatingTree.createCopy();
+    const auto area = fallbackArea.isEmpty()
                           ? juce::Rectangle<int> (0, 0, 1280, 720)
-                          : targetDisplayUserArea;
+                          : fallbackArea;
+
+    auto getTotalForIdx = [&] (int idx) -> juce::Rectangle<int>
+    {
+        if (idx >= 0 && idx < displayTotalAreas.size() && ! displayTotalAreas[idx].isEmpty())
+            return displayTotalAreas[idx];
+        if (idx >= 0 && idx < displayUserAreas.size() && ! displayUserAreas[idx].isEmpty())
+            return displayUserAreas[idx];
+        return area;
+    };
+
+    auto getUserForIdx = [&] (int idx) -> juce::Rectangle<int>
+    {
+        if (idx >= 0 && idx < displayUserAreas.size() && ! displayUserAreas[idx].isEmpty())
+            return displayUserAreas[idx];
+        return getTotalForIdx (idx);
+    };
+
+    const int numDisplays = juce::jmax (displayUserAreas.size(), displayTotalAreas.size());
 
     int fallbackIdx = 0;
     for (int i = 0; i < out.getNumChildren(); ++i)
@@ -1763,28 +1783,136 @@ juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedF
 
         const int rawW = (int) mod.getProperty ("sw", mod.getProperty ("w", 320));
         const int rawH = (int) mod.getProperty ("sh", mod.getProperty ("h", 220));
-        const int sw   = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, area.getWidth()),  rawW);
-        const int sh   = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, area.getHeight()), rawH);
-
-        const int maxOffsetX = juce::jmax (0, area.getWidth()  - sw);
-        const int maxOffsetY = juce::jmax (0, area.getHeight() - sh);
-
-        int sx = area.getX();
-        int sy = area.getY();
 
         if (mod.hasProperty ("relScreenX") && mod.hasProperty ("relScreenY"))
         {
+            const int sw         = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, area.getWidth()),  rawW);
+            const int sh         = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, area.getHeight()), rawH);
+            const int maxOffsetX = juce::jmax (0, area.getWidth()  - sw);
+            const int maxOffsetY = juce::jmax (0, area.getHeight() - sh);
             const double rx = juce::jlimit (0.0, 1.0, (double) mod.getProperty ("relScreenX", 0.5));
             const double ry = juce::jlimit (0.0, 1.0, (double) mod.getProperty ("relScreenY", 0.5));
-            sx = area.getX() + (int) std::round (rx * (double) maxOffsetX);
-            sy = area.getY() + (int) std::round (ry * (double) maxOffsetY);
+            const int sx = area.getX() + (int) std::round (rx * (double) maxOffsetX);
+            const int sy = area.getY() + (int) std::round (ry * (double) maxOffsetY);
+
+            mod.removeProperty ("relScreenX", nullptr);
+            mod.removeProperty ("relScreenY", nullptr);
+            mod.setProperty ("sx", juce::jlimit (area.getX(), area.getX() + maxOffsetX, sx), nullptr);
+            mod.setProperty ("sy", juce::jlimit (area.getY(), area.getY() + maxOffsetY, sy), nullptr);
+            mod.setProperty ("sw", sw, nullptr);
+            mod.setProperty ("sh", sh, nullptr);
+            ++fallbackIdx;
+            continue;
         }
-        else
+
+        const bool hasSavedAbs = mod.hasProperty ("sx") && mod.hasProperty ("sy");
+        const int  savedSx     = hasSavedAbs ? (int) mod.getProperty ("sx", 0) : 0;
+        const int  savedSy     = hasSavedAbs ? (int) mod.getProperty ("sy", 0) : 0;
+        const bool validSavedAbs = hasSavedAbs
+                                && savedSx > -16000 && savedSy > -16000
+                                && savedSx <  32768 && savedSy <  32768;
+
+        if (validSavedAbs)
         {
-            const int step = 44 * fallbackIdx;
-            sx = area.getX() + juce::jmin (maxOffsetX, 48 + (step % juce::jmax (1, maxOffsetX + 1)));
-            sy = area.getY() + juce::jmin (maxOffsetY, 48 + (step % juce::jmax (1, maxOffsetY + 1)));
+            const int desiredW = juce::jmax (kMinModuleW, rawW);
+            const int desiredH = juce::jmax (kMinModuleH, rawH);
+            const juce::Rectangle<int> savedRect (savedSx, savedSy, desiredW, desiredH);
+
+            int bestIdx  = -1;
+            juce::int64 bestInterArea = 0;
+            for (int d = 0; d < numDisplays; ++d)
+            {
+                const auto tot = getTotalForIdx (d);
+                if (tot.isEmpty()) continue;
+                const auto inter = tot.getIntersection (savedRect);
+                const juce::int64 a = (juce::int64) inter.getWidth() * (juce::int64) inter.getHeight();
+                if (a > bestInterArea)
+                {
+                    bestInterArea = a;
+                    bestIdx       = d;
+                }
+            }
+
+            if (bestIdx >= 0)
+            {
+                const auto tot = getTotalForIdx (bestIdx);
+                const auto ua  = getUserForIdx (bestIdx);
+                const int sw   = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, tot.getWidth()),  desiredW);
+                const int sh   = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, tot.getHeight()), desiredH);
+                const juce::Rectangle<int> candidate (savedSx, savedSy, sw, sh);
+                const auto inter = tot.getIntersection (candidate);
+
+                const int minVisibleW = juce::jmin (64, sw);
+                const int minVisibleH = juce::jmin (32, sh);
+                const bool titlebarReachable = (savedSy >= tot.getY())
+                                            && (savedSy <= tot.getBottom() - juce::jmin (24, sh));
+
+                int finalX = savedSx;
+                int finalY = savedSy;
+                if (inter.getWidth() < minVisibleW || inter.getHeight() < minVisibleH || ! titlebarReachable)
+                {
+                    const int maxX = juce::jmax (ua.getX(), ua.getRight()  - sw);
+                    const int maxY = juce::jmax (ua.getY(), ua.getBottom() - sh);
+                    finalX = juce::jlimit (ua.getX(), maxX, savedSx);
+                    finalY = juce::jlimit (ua.getY(), maxY, savedSy);
+                }
+
+                mod.removeProperty ("relScreenX", nullptr);
+                mod.removeProperty ("relScreenY", nullptr);
+                mod.setProperty ("sx", finalX, nullptr);
+                mod.setProperty ("sy", finalY, nullptr);
+                mod.setProperty ("sw", sw, nullptr);
+                mod.setProperty ("sh", sh, nullptr);
+                ++fallbackIdx;
+                continue;
+            }
+
+            // Saved coordinates fell completely outside all connected monitors (e.g. unplugged monitor):
+            // clamp cleanly onto the nearest connected display's userArea.
+            juce::Rectangle<int> nearestUa = area;
+            if (numDisplays > 0)
+            {
+                const auto centre = savedRect.getCentre();
+                juce::int64 bestDist = (juce::int64) 1 << 62;
+                for (int d = 0; d < numDisplays; ++d)
+                {
+                    const auto ua = getUserForIdx (d);
+                    if (ua.isEmpty()) continue;
+                    const juce::Point<int> nearest (juce::jlimit (ua.getX(), ua.getRight(),  centre.x),
+                                                    juce::jlimit (ua.getY(), ua.getBottom(), centre.y));
+                    const juce::int64 dx = (juce::int64) nearest.x - (juce::int64) centre.x;
+                    const juce::int64 dy = (juce::int64) nearest.y - (juce::int64) centre.y;
+                    const juce::int64 dist = dx * dx + dy * dy;
+                    if (dist < bestDist)
+                    {
+                        bestDist  = dist;
+                        nearestUa = ua;
+                    }
+                }
+            }
+
+            const int sw   = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, nearestUa.getWidth()),  desiredW);
+            const int sh   = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, nearestUa.getHeight()), desiredH);
+            const int maxX = juce::jmax (nearestUa.getX(), nearestUa.getRight()  - sw);
+            const int maxY = juce::jmax (nearestUa.getY(), nearestUa.getBottom() - sh);
+
+            mod.removeProperty ("relScreenX", nullptr);
+            mod.removeProperty ("relScreenY", nullptr);
+            mod.setProperty ("sx", juce::jlimit (nearestUa.getX(), maxX, savedSx), nullptr);
+            mod.setProperty ("sy", juce::jlimit (nearestUa.getY(), maxY, savedSy), nullptr);
+            mod.setProperty ("sw", sw, nullptr);
+            mod.setProperty ("sh", sh, nullptr);
+            ++fallbackIdx;
+            continue;
         }
+
+        const int sw         = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, area.getWidth()),  rawW);
+        const int sh         = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, area.getHeight()), rawH);
+        const int maxOffsetX = juce::jmax (0, area.getWidth()  - sw);
+        const int maxOffsetY = juce::jmax (0, area.getHeight() - sh);
+        const int step = 44 * fallbackIdx;
+        const int sx = area.getX() + juce::jmin (maxOffsetX, 48 + (step % juce::jmax (1, maxOffsetX + 1)));
+        const int sy = area.getY() + juce::jmin (maxOffsetY, 48 + (step % juce::jmax (1, maxOffsetY + 1)));
         ++fallbackIdx;
 
         mod.removeProperty ("relScreenX", nullptr);
@@ -1796,6 +1924,17 @@ juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedF
     }
 
     return out;
+}
+
+juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedFloating,
+                                               juce::Rectangle<int> targetDisplayUserArea)
+{
+    const auto area = targetDisplayUserArea.isEmpty()
+                          ? juce::Rectangle<int> (0, 0, 1280, 720)
+                          : targetDisplayUserArea;
+    juce::Array<juce::Rectangle<int>> areas;
+    areas.add (area);
+    return resolveFloatingTreeForDisplays (sanitizedFloating, areas, areas, area);
 }
 
 juce::String buildManifestJson (const PresetPackage& pkg)

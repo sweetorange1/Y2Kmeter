@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.7.1 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.7.2 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.7.1
+        VERSION 3.7.2
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.7.1
+        VERSION 3.7.2
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -683,6 +683,8 @@ set(Y2KM_PLUGIN_SOURCES
   source/analysis/AudioRecorder.cpp
   # 扒谱模块钢琴键纯正弦波发声核心（零 JUCE 依赖，无锁音频线程安全）
   source/analysis/PianoSineSynth.h
+  # 多分辨率单帧解析重分配语谱图引擎（纯 C++17，零 JUCE 依赖）
+  source/analysis/MultiResSpectrogramEngine.h
 
   # === 实时 BPM / 调性分析（v3.1）===
   #   music/ 下除 MusicAnalysisEngine 外全部是纯 C++（不依赖 JUCE），
@@ -1793,6 +1795,18 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_harmonic_pitch_test COMMAND Y2Kmeter_harmonic_pitch_test)
 
+# 多分辨率单帧解析重分配语谱图 DSP 核心测试（零 JUCE 依赖，校验高低频共存/颤音/交叉频段/时间中心对齐）
+add_executable(Y2Kmeter_multires_spectrogram_test
+  tests/multires_spectrogram_test.cpp
+  source/analysis/music/RealFft.cpp
+)
+target_compile_features(Y2Kmeter_multires_spectrogram_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_multires_spectrogram_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+  target_compile_options(Y2Kmeter_multires_spectrogram_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_multires_spectrogram_test COMMAND Y2Kmeter_multires_spectrogram_test)
+
 # ==========================================================
 # 参数系统纯算法测试（v3.1）：频率刻度映射（log / mel / linear）+ 三频段分离
 #   不依赖 JUCE / 音频设备。
@@ -2152,6 +2166,22 @@ if (MSVC)
   target_compile_options(Y2Kmeter_milkdrop_follow_theme_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_milkdrop_follow_theme_test COMMAND Y2Kmeter_milkdrop_follow_theme_test)
+
+# MilkDrop 自动轮播扩展模式（定时/宿主拍/高潮Drop/鼓点Kick/切歌Song + 顺序/静音暂停 + 双行面板）回归测试
+add_executable(Y2Kmeter_milkdrop_auto_modes_test tests/milkdrop_auto_modes_test.cpp)
+target_compile_features(Y2Kmeter_milkdrop_auto_modes_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_milkdrop_auto_modes_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_milkdrop_auto_modes_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_milkdrop_auto_modes_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_milkdrop_auto_modes_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_milkdrop_auto_modes_test COMMAND Y2Kmeter_milkdrop_auto_modes_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

@@ -24,6 +24,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
+#include "source/ui/WindowClickThrough.h"
 #include "source/standalone/AutostartHelper.h"
 #include "source/standalone/CloseActionDialog.h"
 #include "source/standalone/PowerThrottleController.h"
@@ -357,17 +358,64 @@ void testFullscreenOccluderWhitelist()
     check (resSame.fullscreenOccluded,
            "T2.11 Same-monitor borderless fullscreen game DOES freeze Y2K Meter");
 
-    MonitorOcclusionQuery d3dExcl = dualMon;
-    d3dExcl.qunsD3dFullscreen = true;
-    auto resD3d = evaluateMonitorOcclusionQuery (d3dExcl);
-    check (resD3d.fullscreenOccluded,
-           "T2.12 Exclusive D3D fullscreen (QUNS_RUNNING_D3D_FULL_SCREEN) freezes globally");
+    MonitorOcclusionQuery d3dSame = sameMon;
+    d3dSame.qunsD3dFullscreen = true;
+    auto resD3dSame = evaluateMonitorOcclusionQuery (d3dSame);
+    check (resD3dSame.fullscreenOccluded,
+           "T2.12 Same-monitor exclusive D3D fullscreen (QUNS_RUNNING_D3D_FULL_SCREEN) freezes when below foreground");
 
     MonitorOcclusionQuery locked = dualMon;
     locked.screenLockedOrAsleep = true;
     auto resLock = evaluateMonitorOcclusionQuery (locked);
     check (resLock.screenLockedOrAsleep,
            "T2.13 Screen lock / display sleep freezes globally");
+
+    // 兼容桌面挂机游戏（如 Godot 透明/异形窗口）：WS_EX_LAYERED 或 SetWindowRgn 裁剪窗口不误判为全屏遮挡
+    using y2k::standalone::isDesktopOverlayWindowHint;
+    check (isDesktopOverlayWindowHint (false, true, false),
+           "T2.14 WS_EX_LAYERED desktop idle game window flagged as non-occluding overlay");
+    check (isDesktopOverlayWindowHint (false, false, true),
+           "T2.15 Partial/complex SetWindowRgn window (Godot mouse_passthrough_polygon) flagged as non-occluding overlay");
+    check (! isDesktopOverlayWindowHint (false, false, false),
+           "T2.16 Opaque unshaped fullscreen game is NOT flagged as desktop overlay");
+
+    MonitorOcclusionQuery godotIdle = sameMon;
+    godotIdle.fgWindowClassUtf8 = "Engine";
+    godotIdle.fgIsTransparent   = isDesktopOverlayWindowHint (false, true, true);
+    auto resGodot = evaluateMonitorOcclusionQuery (godotIdle);
+    check (! resGodot.fullscreenOccluded,
+           "T2.17 Full-monitor transparent/shaped Godot desktop idle game does NOT freeze Y2K Meter or hide VirtuPet");
+
+    // 修复有音频时误触发「已暂停」：
+    //   · 副屏桌搭即使主屏触发 QUNS_RUNNING_D3D_FULL_SCREEN (Win10/11 FSO) 也绝不误冻结；
+    //   · 本窗置顶 (ownWindowAboveForeground=true) 浮于全屏视频/无边框游戏/隐藏任务栏最大化窗之上时绝不误暂停；
+    //   · 桌宠全屏避让 (respectOwnZOrderAboveForeground=false) 仍正常感知同屏全屏并让位；
+    //   · DWMWA_CLOAKED 不可见窗口绝不触发暂停。
+    MonitorOcclusionQuery d3dDual = dualMon;
+    d3dDual.qunsD3dFullscreen = true;
+    auto resD3dDual = evaluateMonitorOcclusionQuery (d3dDual);
+    check (! resD3dDual.fullscreenOccluded,
+           "T2.18 Dual-monitor QUNS_RUNNING_D3D_FULL_SCREEN on Monitor 1 does NOT falsely pause Y2K Meter on Monitor 2");
+
+    MonitorOcclusionQuery topmostOverFs = sameMon;
+    topmostOverFs.qunsD3dFullscreen               = true;
+    topmostOverFs.ownWindowAboveForeground        = true;
+    topmostOverFs.respectOwnZOrderAboveForeground = true;
+    auto resTopmost = evaluateMonitorOcclusionQuery (topmostOverFs);
+    check (! resTopmost.fullscreenOccluded,
+           "T2.19 Always-on-top Y2K Meter above fullscreen/maximized foreground window NEVER falsely triggers PAUSED");
+
+    MonitorOcclusionQuery petOverFs = topmostOverFs;
+    petOverFs.respectOwnZOrderAboveForeground = false;
+    auto resPet = evaluateMonitorOcclusionQuery (petOverFs);
+    check (resPet.fullscreenOccluded,
+           "T2.20 VirtuPet fullscreen auto-hide still hides when same-monitor fullscreen app runs underneath");
+
+    MonitorOcclusionQuery cloakedFg = sameMon;
+    cloakedFg.fgIsCloaked = true;
+    auto resCloaked = evaluateMonitorOcclusionQuery (cloakedFg);
+    check (! resCloaked.fullscreenOccluded,
+           "T2.21 DWM-cloaked invisible foreground window never triggers PAUSED");
 }
 
 void testEditorPowerThrottleAndTaskbarBackdropWiring()
@@ -432,6 +480,31 @@ void testEditorPowerThrottleAndTaskbarBackdropWiring()
         const double afterChildWheel = ed->getLastUiInteractionTimeSec();
         check (afterChildMove > beforeChildMove && afterChildWheel > afterChildMove,
                "T3.12 Nested workspace MouseListener (move + wheel) refreshes lastUiInteractionSec_");
+
+        // 透明覆层空白缝隙命中测试：模块上为 true、空白画布缝隙为 false；
+        // Hide 隐藏态下底部空白工具栏带也不再拦截点击（仅保留右下角 Show 热区）
+        while (ws->getNumModules() > 0)
+            ws->removeModule (*ws->getModule (0));
+        if (auto* added = ws->addModuleByType (ModuleType::loudness))
+        {
+            added->setBounds (60, 60, 220, 140);
+            ws->setChromeVisible (true);
+            const auto tb = ws->getToolbarArea();
+            check (ws->isPointOnInteractiveCanvasItem ({ 120, 120 }),
+                   "T3.12b Transparent gap hit-test treats active module rect as interactive");
+            check (! ws->isPointOnInteractiveCanvasItem ({ 480, 120 }),
+                   "T3.12c Transparent gap hit-test marks empty canvas gap as pass-through");
+            check (ws->isPointOnInteractiveCanvasItem (tb.getCentre()),
+                   "T3.12d Visible toolbar stays interactive in transparent overlay mode");
+
+            ws->setChromeVisible (false);
+            const juce::Point<int> hiddenBottomLeft { 40, ws->getHeight() - 10 };
+            check (! ws->isPointOnInteractiveCanvasItem (hiddenBottomLeft),
+                   "T3.12e Hidden toolbar strip passes clicks through in Hide pure-meter mode");
+            check (ws->isPointOnInteractiveCanvasItem (ws->getCornerShowHotspotBounds().getCentre()),
+                   "T3.12f Corner Show hotspot remains interactive in Hide pure-meter mode");
+            ws->setChromeVisible (true);
+        }
     }
 
     // Round 3 Directive 1 & 3: DesktopBottomPin.h deleted + Taskbar Jump List AddUserTasks + Direct Exe + jl_v3 + Steam cold-start handoff
@@ -1603,6 +1676,28 @@ void testVirtuPetClosePolicyAndDialogLayout()
     check (trayRestorePetOk, "T10.5 Tray activation restores stashed VirtuPet when all windows closed or hidden together");
 }
 
+void testSteamOverlaySingleGlGuard()
+{
+    using y2k::winutil::shouldAvoidSecondaryGlForSteamOverlay;
+    using y2k::winutil::isWindowsSteamOverlayDllLoaded;
+    using y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow;
+
+    check (! shouldAvoidSecondaryGlForSteamOverlay (false, false, false),
+           "T11.1 No Steam Overlay DLL keeps hardware OpenGL enabled on floating windows");
+    check (shouldAvoidSecondaryGlForSteamOverlay (true, false, false),
+           "T11.2 Injected gameoverlayrenderer DLL switches secondary floating windows to single-GL mode");
+    check (shouldAvoidSecondaryGlForSteamOverlay (false, true, false),
+           "T11.3 Explicit forceEnable enables single-GL floating fallback for diagnostics/testing");
+    check (! shouldAvoidSecondaryGlForSteamOverlay (true, true, true),
+           "T11.4 Explicit forceDisable takes precedence over DLL presence and forceEnable");
+
+    const bool envSingleGl = (juce::SystemStats::getEnvironmentVariable ("Y2KM_STEAM_OVERLAY_SINGLE_GL", "").trim() == "1");
+    check (! isWindowsSteamOverlayDllLoaded(),
+           "T11.5 Clean non-Steam test process has no gameoverlayrenderer DLL loaded");
+    check (shouldAvoidSecondaryGlForSteamOverlayNow() == envSingleGl,
+           "T11.6 Runtime guard matches DLL/env override state");
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -1630,6 +1725,7 @@ int main (int argc, char** argv)
     testInstallerUninstallCleanup();
     testRealHwndSystemBackdropMenuAndUipi();
     testVirtuPetClosePolicyAndDialogLayout();
+    testSteamOverlaySingleGlGuard();
 
     if (screenshotDir.isNotEmpty())
         dumpP02Screenshots (juce::File (screenshotDir));

@@ -263,6 +263,7 @@ juce::ValueTree SpectrumModule::saveModuleSpecificState() const
     s.setProperty("floorDb",        (double) floorDb, nullptr);
     s.setProperty("ceilDb",         (double) ceilDb, nullptr);
     s.setProperty("freqRange",      (int) freqRange, nullptr);
+    s.setProperty("fftMode",        (int) fftMode, nullptr);
     s.setProperty("showGrid",       showGrid, nullptr);
     s.setProperty("showLabels",     showLabels, nullptr);
     return s;
@@ -335,6 +336,8 @@ void SpectrumModule::restoreModuleSpecificState(const juce::ValueTree& state)
         setCeilDb ((float) (double) state.getProperty("ceilDb"));
     if (state.hasProperty("freqRange"))
         setFreqRange ((FreqRange) juce::jlimit (0, 3, (int) state.getProperty("freqRange")));
+    if (state.hasProperty("fftMode"))
+        setFftMode ((FftMode) juce::jlimit (0, 5, (int) state.getProperty("fftMode")));
     if (state.hasProperty("showGrid"))
         setShowGrid ((bool) state.getProperty("showGrid"));
     if (state.hasProperty("showLabels"))
@@ -365,6 +368,36 @@ void SpectrumModule::setChannelMode (ChannelMode m)
 
     buildGlSnapshot();
     repaint();
+}
+
+void SpectrumModule::setFftMode (FftMode m)
+{
+    if (fftMode == m) return;
+    fftMode = m;
+
+    smoothedDb.clear();
+    secondaryDb.clear();
+    peakDb.clear();
+    barPeakDb.clear();
+    smoothedHz.clear();
+    secondaryHz.clear();
+    curve_cache_dirty_ = true;
+    buildGlSnapshot();
+    repaint();
+}
+
+AnalyserHub::FftSpec SpectrumModule::activeFftSpec() const noexcept
+{
+    switch (fftMode)
+    {
+        case FftMode::punchy1k:   return AnalyserHub::FftSpec::fixed (1024);
+        case FftMode::studio2k:   return AnalyserHub::FftSpec::fixed (2048);
+        case FftMode::balanced4k: return AnalyserHub::FftSpec::fixed (4096);
+        case FftMode::master8k:   return AnalyserHub::FftSpec::fixed (8192);
+        case FftMode::subBass16k: return AnalyserHub::FftSpec::fixed (16384);
+        case FftMode::multiRes:
+        default:                  return AnalyserHub::FftSpec::multiRes();
+    }
 }
 
 void SpectrumModule::setFftScale (y2k::fscale::Scale s)
@@ -430,6 +463,11 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         }));
 
     // ---- Group 2: Signal（分析与动态）----
+    out.push_back (ParamDef::choice ("fftMode", "FFT mode",
+        { "Multi-Res", "Punchy 1K", "Studio 2K", "Balanced 4K", "Master 8K", "Sub-Bass 16K" },
+        "Multi-Res: adaptive 5-band analyzer (instant high-frequency transient punch + deep 8K sub-bass separation). "
+        "1K-16K: studio fixed FFT windows from fast drum reaction to surgical sub-80 Hz inspection.")
+        .in ("Signal"));
     out.push_back (ParamDef::choice ("channel", "Channels",
         { "Mid", "Mid + Side", "Left + Right" },
         "Mid: (L+R)/2, what a mono speaker hears. Mid + Side: solid mid, faint side (L-R)/2. "
@@ -497,6 +535,7 @@ double SpectrumModule::getParamValue (const juce::String& id) const
     if (id == "floorDb")        return (double) floorDb;
     if (id == "ceilDb")         return (double) ceilDb;
     if (id == "curve")          return (double) (int) curveMode;
+    if (id == "fftMode")        return (double) (int) fftMode;
     if (id == "channel")        return (double) (int) channelMode;
     if (id == "fftScale")       return (double) (int) fftScale;
     if (id == "freqRange")      return (double) (int) freqRange;
@@ -519,6 +558,7 @@ void SpectrumModule::setParamValue (const juce::String& id, double v)
     else if (id == "floorDb")        setFloorDb ((float) v);
     else if (id == "ceilDb")         setCeilDb ((float) v);
     else if (id == "curve")          setCurveMode ((CurveMode) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "fftMode")        setFftMode ((FftMode) juce::jlimit (0, 5, juce::roundToInt (v)));
     else if (id == "channel")        setChannelMode ((ChannelMode) juce::jlimit (0, 2, juce::roundToInt (v)));
     else if (id == "fftScale")       setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
     else if (id == "freqRange")      setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
@@ -1052,48 +1092,71 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     //   bins 模式下每个 bin 只出一个点（放在该 bin 的中心频率上）再连线，
     //   低频因此自然稀疏、接近 smoot 的观感；高频 bin 密集 → 针状纹理。
     const bool binMode = (curveMode != CurveMode::smooth);
+    const auto fftSpec = activeFftSpec();
 
     if (binMode)
     {
-        // 通道模式取数（主/次两路同一帧抓取，轴与分辨率完全一致）：
-        //   MID       —— 主 = mid；MID+SIDE —— 主 = mid，次 = side
-        //   LEFT+RIGHT—— 主 = L，次 = R
-        double hz = 0.0;
-        switch (channelMode)
+        if (fftMode == FftMode::multiRes)
         {
-            case ChannelMode::mid:
-                hub.copySpectrumBins (rawBins, AnalyserHub::SpectrumSource::mid, hz);
-                break;
+            switch (channelMode)
+            {
+                case ChannelMode::mid:
+                    hub.copyMultiResSpectrumPoints (rawBins, rawPointFreqs, AnalyserHub::SpectrumSource::mid, fLo, fHi, false);
+                    break;
 
-            case ChannelMode::midSide:
-                hub.copySpectrumBins (rawBins,     AnalyserHub::SpectrumSource::mid,  hz);
-                hub.copySpectrumBins (rawBinsSide, AnalyserHub::SpectrumSource::side, hz);
-                break;
+                case ChannelMode::midSide:
+                    hub.copyMultiResSpectrumPoints (rawBins,     rawPointFreqs, AnalyserHub::SpectrumSource::mid,  fLo, fHi, false);
+                    hub.copyMultiResSpectrumPoints (rawBinsSide, rawPointFreqs, AnalyserHub::SpectrumSource::side, fLo, fHi, false);
+                    break;
 
-            case ChannelMode::leftRight:
-                hub.copySpectrumBins (rawBins,     AnalyserHub::SpectrumSource::left,  hz);
-                hub.copySpectrumBins (rawBinsSide, AnalyserHub::SpectrumSource::right, hz);
-                break;
+                case ChannelMode::leftRight:
+                    hub.copyMultiResSpectrumPoints (rawBins,     rawPointFreqs, AnalyserHub::SpectrumSource::left,  fLo, fHi, false);
+                    hub.copyMultiResSpectrumPoints (rawBinsSide, rawPointFreqs, AnalyserHub::SpectrumSource::right, fLo, fHi, false);
+                    break;
+            }
+            binHz = 0.0;
         }
-        binHz = hz;
+        else
+        {
+            double hz = 0.0;
+            rawPointFreqs.clearQuick();
+            switch (channelMode)
+            {
+                case ChannelMode::mid:
+                    hub.copySpectrumBins (rawBins, AnalyserHub::SpectrumSource::mid, hz, fftSpec);
+                    break;
+
+                case ChannelMode::midSide:
+                    hub.copySpectrumBins (rawBins,     AnalyserHub::SpectrumSource::mid,  hz, fftSpec);
+                    hub.copySpectrumBins (rawBinsSide, AnalyserHub::SpectrumSource::side, hz, fftSpec);
+                    break;
+
+                case ChannelMode::leftRight:
+                    hub.copySpectrumBins (rawBins,     AnalyserHub::SpectrumSource::left,  hz, fftSpec);
+                    hub.copySpectrumBins (rawBinsSide, AnalyserHub::SpectrumSource::right, hz, fftSpec);
+                    break;
+            }
+            binHz = hz;
+        }
     }
     else
     {
-        // 平滑模式：256 列对数轴 + 频段保峰聚合（现状）
+        // 平滑模式：256 列频率轴 + 保峰/多分辨率融合
         constexpr int N = 256;
+        rawPointFreqs.clearQuick();
         switch (channelMode)
         {
             case ChannelMode::mid:
-                hub.getSpectrumMagnitudesBlended (rawMags, N, fLo, fHi, false, fftScale);
+                hub.getSpectrumMagnitudesBlended (rawMags, N, fLo, fHi, false, fftScale, fftSpec);
                 break;
 
             case ChannelMode::midSide:
-                hub.getSpectrumMagnitudesBlended (rawMags, N, fLo, fHi, false, fftScale);
-                hub.getSpectrumMagnitudesBlendedSide (rawMagsSide, N, fLo, fHi, false, fftScale);
+                hub.getSpectrumMagnitudesBlended (rawMags, N, fLo, fHi, false, fftScale, fftSpec);
+                hub.getSpectrumMagnitudesBlendedSide (rawMagsSide, N, fLo, fHi, false, fftScale, fftSpec);
                 break;
 
             case ChannelMode::leftRight:
-                hub.getSpectrumMagnitudesBlendedLR (rawMags, rawMagsSide, N, fLo, fHi, false, fftScale);
+                hub.getSpectrumMagnitudesBlendedLR (rawMags, rawMagsSide, N, fLo, fHi, false, fftScale, fftSpec);
                 break;
         }
         binHz = 0.0;
@@ -1109,7 +1172,8 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         hub.getSpectrumReassignedPeaks (sharpPeaksScratch,
                                         fLo,
                                         fHi,
-                                        28);
+                                        28,
+                                        fftSpec);
         updateSharpLines (sharpPeaksScratch, frame.dtSec, hub.getSampleRate());
     }
 
@@ -1324,9 +1388,11 @@ void SpectrumModule::processBinSeries (const juce::Array<float>& mags, double hz
     for (int i = 0; i < count; i = groupEnd (i) + 1)
         ++pts;
 
-    // 最低可用 bin 的频率通常 > 20Hz（例如 1024FFT/48k 时是 46.9Hz）：
-    //   在最左侧补一个"延伸到 20Hz"的点（值取第一个分组），避免左下角空白。
-    const bool extendLeft = (firstBin > 1);
+    // 最低可用 bin 的频率通常 > 20Hz（例如 1024FFT/48k 时 firstBin=1 对应 46.9Hz > 20Hz）：
+    //   旧条件 `firstBin > 1` 在 1024/2048 FFT 下漏掉了 bin1 > fLoD 的情形，导致 20~47Hz 出现垂直断崖空白；
+    //   改为真实频率判断并在跨度较大时结合 bin0 裙边自然衰减延伸至视野左边界。
+    const double firstBinHz = (double) firstBin * hzPerBin;
+    const bool extendLeft = (firstBinHz > fLoD * 1.03);
     const int  off        = extendLeft ? 1 : 0;
     const int  totalPts   = pts + off;
 
@@ -1366,9 +1432,94 @@ void SpectrumModule::processBinSeries (const juce::Array<float>& mags, double hz
 
         const float fAnchor = (float) ((double) b0 * hzPerBin);
 
-        // 左侧延伸点：与第一组同值，频率放到当前视野下限
+        // 左侧延伸点：频率放到当前视野下限，结合 bin 0 裙边按频率比自然滚降，彻底消除 1K/2K 左侧垂直断崖或平顶死墙
         if (extendLeft && idx == 0)
-            feedPoint (idx++, mag, activeMinFreqHz());
+        {
+            const float dcSkirt = (mags.size() > 0) ? std::abs (mags.getUnchecked (0)) : 0.0f;
+            const float ratio   = (float) juce::jlimit (0.18, 1.0, fLoD / juce::jmax (1.0, firstBinHz));
+            const float leftMag = juce::jmax (dcSkirt * 0.65f, mag * ratio * ratio);
+            feedPoint (idx++, leftMag, activeMinFreqHz());
+        }
+
+        feedPoint (idx++, mag, fAnchor);
+        i = j + 1;
+    }
+}
+
+void SpectrumModule::processPointSeries (const juce::Array<float>& mags,
+                                         const juce::Array<float>& pointFreqs,
+                                         std::vector<float>& state,
+                                         std::vector<float>& freqs)
+{
+    freqs.clear();
+    const int count = juce::jmin (mags.size(), pointFreqs.size());
+    if (count < 2)
+    {
+        state.clear();
+        return;
+    }
+
+    const auto  canvas  = getCanvasBounds (getContentBounds());
+    const float innerX0 = (float) canvas.getX() + 2.0f;
+    const float innerW  = (float) juce::jmax (1, canvas.getWidth() - 4);
+    auto xOfHz = [&] (float f) noexcept { return innerX0 + unitOfHz (f) * innerW; };
+
+    const bool  noFill      = (channelMode != ChannelMode::mid);
+    const float lineWidthPx = (curveMode == CurveMode::raw)
+                                ? (noFill ? 1.4f : 1.1f)
+                                : (noFill ? 1.9f : 1.4f);
+    const float minGapPx    = lineWidthPx + 0.15f;
+
+    binXScratch.resize ((size_t) count);
+    for (int i = 0; i < count; ++i)
+        binXScratch[(size_t) i] = xOfHz (pointFreqs.getUnchecked (i));
+
+    auto groupEnd = [&] (int i) noexcept
+    {
+        const float xStart = binXScratch[(size_t) i];
+        int j = i;
+        while (j + 1 < count && (binXScratch[(size_t) (j + 1)] - xStart) < minGapPx)
+            ++j;
+        return j;
+    };
+
+    int pts = 0;
+    for (int i = 0; i < count; i = groupEnd (i) + 1)
+        ++pts;
+
+    const float fMinView   = activeMinFreqHz();
+    const bool  extendLeft = (pointFreqs.getUnchecked (0) > fMinView * 1.03f);
+    const int   totalPts   = pts + (extendLeft ? 1 : 0);
+
+    if ((int) state.size() != totalPts)
+        state.assign ((size_t) totalPts, floorDb);
+    freqs.resize ((size_t) totalPts);
+
+    const float releaseDt = (bulletTimeActive ? frameDtSec / bulletTimeSlowdown : frameDtSec) * releaseScale;
+    const float alphaUp   = y2k::pacing::alphaForDt (0.55f, frameDtSec);
+    const float alphaDown = y2k::pacing::alphaForDt (0.12f, releaseDt);
+
+    auto feedPoint = [&] (int idx, float mag, float fCenter)
+    {
+        freqs[(size_t) idx] = fCenter;
+        float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, mag));
+        db += slopeDbPerOct * std::log2 (juce::jmax (20.0f, fCenter) / 1000.0f);
+        const float prev  = state[(size_t) idx];
+        const float alpha = (db > prev) ? alphaUp : alphaDown;
+        state[(size_t) idx] = juce::jlimit (floorDb, ceilDb + 12.0f, prev + alpha * (db - prev));
+    };
+
+    int idx = 0;
+    for (int i = 0; i < count; )
+    {
+        const int j = groupEnd (i);
+        float mag = 0.0f;
+        for (int k = i; k <= j; ++k)
+            mag = juce::jmax (mag, std::abs (mags.getUnchecked (k)));
+
+        const float fAnchor = pointFreqs.getUnchecked (i);
+        if (extendLeft && idx == 0)
+            feedPoint (idx++, mag, fMinView);
 
         feedPoint (idx++, mag, fAnchor);
         i = j + 1;
@@ -1397,6 +1548,20 @@ void SpectrumModule::rebuildDisplay()
             processSeries (rawMagsSide, secondaryDb, secondaryBlurDb);
         else
             secondaryDb.clear();
+    }
+    else if (fftMode == FftMode::multiRes)
+    {
+        if (rawBins.size() < 2 || rawPointFreqs.size() < 2)
+            return;
+
+        processPointSeries (rawBins, rawPointFreqs, smoothedDb, smoothedHz);
+        if (channelMode != ChannelMode::mid && rawBinsSide.size() >= 2)
+            processPointSeries (rawBinsSide, rawPointFreqs, secondaryDb, secondaryHz);
+        else
+        {
+            secondaryDb.clear();
+            secondaryHz.clear();
+        }
     }
     else
     {

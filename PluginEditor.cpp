@@ -462,6 +462,71 @@ namespace {
         }
     }
 
+    y2k::winfs::ScreenEdge y2kToWinFsStickEdge (Y2KmeterAudioProcessor::StickEdge edge) noexcept
+    {
+        using SE = Y2KmeterAudioProcessor::StickEdge;
+        switch (edge)
+        {
+            case SE::bottom: return y2k::winfs::ScreenEdge::bottom;
+            case SE::left:   return y2k::winfs::ScreenEdge::left;
+            case SE::right:  return y2k::winfs::ScreenEdge::right;
+            case SE::top:
+            default:         return y2k::winfs::ScreenEdge::top;
+        }
+    }
+
+    // 非侵入式 Stick 贴边悬浮（不注册 AppBar、不压缩系统桌面工作区 rcWork）：
+    //   用于透明覆层 / 透明穿底背景下的 Stick 停靠，避免触发 SPI_SETWORKAREA 挤动桌面图标
+    //   和 Godot 等基于屏幕可用工作区定位的桌面挂机游戏。
+    bool y2kOverlayStickDock (juce::Component* window, Y2KmeterAudioProcessor::StickEdge edge,
+                              juce::Rectangle<int>* outDockedRectPx = nullptr) noexcept
+    {
+        const HWND hwnd = y2kGetWindowHwnd (window);
+        if (hwnd == nullptr)
+            return false;
+
+        // 先撤销可能存在的旧 AppBar 占位，立即恢复完整桌面工作区
+        y2kAppBarUndock (window);
+
+        const int thickness = y2kGetWindowThicknessPx (window, edge);
+        if (thickness <= 0)
+            return false;
+
+        Y2KMonitorPx mon;
+        if (! y2kGetMonitorPxForWindow (window, mon) || mon.work.isEmpty())
+            return false;
+
+        const auto autoHideEdge = y2k::winfs::detectAutoHideTaskbarEdgePx (y2kToWinFsRect (mon.total));
+        const auto targetFsRect = y2k::winfs::computeOverlayStickRectPx (
+            y2kToWinFsRect (mon.work),
+            y2kToWinFsRect (mon.total),
+            y2kToWinFsStickEdge (edge),
+            thickness,
+            autoHideEdge);
+        const auto docked = y2kFromWinFsRect (targetFsRect);
+        if (docked.isEmpty())
+            return false;
+
+        if (! y2kMoveWindowToRectPx (window, docked))
+            return false;
+
+        y2kReapplyDwmTransparencyIfActive (window);
+
+        if (outDockedRectPx != nullptr)
+            *outDockedRectPx = docked;
+
+        return true;
+    }
+
+    bool y2kDockStickWindow (juce::Component* window, Y2KmeterAudioProcessor::StickEdge edge,
+                             bool reserveWorkArea,
+                             juce::Rectangle<int>* outDockedRectPx = nullptr) noexcept
+    {
+        if (reserveWorkArea)
+            return y2kAppBarDock (window, edge, outDockedRectPx);
+        return y2kOverlayStickDock (window, edge, outDockedRectPx);
+    }
+
     // 调试用屏幕尺寸模拟（Y2KM_SIMULATE_SCREEN）开着时，跳过所有物理像素定位，
     //   保证该调试路径的既有行为不变。
     bool y2kScreenSimulationActive() noexcept
@@ -2386,7 +2451,10 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     : juce::DocumentWindow(name,
                            #if JUCE_WINDOWS
                             (module.getModuleType() == ModuleType::virtuPet
-                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
+                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
+                             || (module.getModuleType() != ModuleType::milkdrop
+                                 && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow()
+                                 && PinkXP::isTransparentBackdrop()))
                                 ? juce::Colours::transparentBlack
                                 : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face),
                            #else
@@ -2404,11 +2472,14 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     , editor_(editor)
 {
    #if JUCE_WINDOWS
-    // Windows：Winamp/WMP/VirtuPet 无框异形窗口（纯 CPU 绘制）走原生 WS_EX_LAYERED + UpdateLayeredWindow；
-    //   其余全部浮动态模块保持 setOpaque(true) + 硬件 OpenGL（60-240 FPS），透明 / 透明穿底模式通过
+    // Windows：Winamp/WMP/VirtuPet 无框异形窗口（纯 CPU 绘制）与 Steam Overlay 单 GL 模式下的常规浮窗
+    //   走原生 WS_EX_LAYERED + UpdateLayeredWindow，彻底杜绝多 HWND 并发 SwapBuffers/Present 冲突；
+    //   非 Steam Overlay 场景下常规浮窗保持 setOpaque(true) + 硬件 OpenGL（60-240 FPS），透明 / 穿底通过
     //   DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) 实现满帧率真透明（Milkdrop 走 LWA_ALPHA）。
     const bool winLayeredShape = (module_.getModuleType() == ModuleType::virtuPet)
-                                 || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+                                 || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
+                                 || (module_.getModuleType() != ModuleType::milkdrop
+                                     && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
     setOpaque (! winLayeredShape);
    #else
     const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
@@ -2699,9 +2770,11 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
     glFrameCounter_.fetch_add (1, std::memory_order_relaxed);
 
    #if JUCE_WINDOWS
-    // 窗口边界实时拖拽期临时关闭 WGL 冗余 swapInterval(1)（DWM 窗口模式自带合成防撕裂），
-    // 避免与 VBlank 叠加导致 SwapBuffers 二次等帧（60→30fps / 144→72fps 断崖掉帧）。
-    const bool wantZeroSwap = PinkXP::isInteractiveWindowResizeActive();
+    // Windows 窗口模式下 DWM 合成器天然防撕裂：当由主窗 VBlankPacer 外部锁帧（非连续自旋渲染）
+    // 或窗口边界拖拽期时，关闭 WGL 冗余 swapInterval(1)，避免浮窗独立 GL 线程与主窗 VBlank 叠加
+    // 导致 SwapBuffers 二次等帧（60→30fps / 120→60fps 断崖掉帧）。
+    const bool wantZeroSwap = PinkXP::isInteractiveWindowResizeActive()
+                           || externalFramePacingActive_.load (std::memory_order_acquire);
     if (wantZeroSwap != glSwapIntervalZeroForResize_)
     {
         glContext_.setSwapInterval (wantZeroSwap ? 0 : 1);
@@ -2802,7 +2875,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::usesNativeLayeredAlpha() const noexcept
 {
    #if JUCE_WINDOWS
-    return module_.usesCustomFramelessChrome();
+    return module_.usesCustomFramelessChrome()
+        || (module_.getModuleType() != ModuleType::milkdrop
+            && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
    #else
     return false;
    #endif
@@ -2823,13 +2898,13 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
    #if JUCE_WINDOWS
     if (usesNativeLayeredAlpha())
     {
-        // Winamp / WMP 无框异形浮窗（纯 CPU 绘制，不挂 OpenGL）：
-        //   永久保持原生 WS_EX_LAYERED + UpdateLayeredWindow 逐像素透明，彻底绕开
-        //   NVIDIA「优先在 DXGI 交换链上分层」/ AMD / Intel / 双显卡 WGL+DWM 纯黑底框问题，
-        //   并自动获得透明边距原生鼠标穿透。
+        // Winamp / WMP 无框异形浮窗，以及 Steam Overlay 单 GL 模式下的常规脱离浮窗（纯 CPU 绘制，不挂 OpenGL）：
+        //   永久保持原生 WS_EX_LAYERED + UpdateLayeredWindow，避免创建第二套 SwapBuffers/DXGI 交换链
+        //   引发 Steam 内嵌闪烁与误触截图，同时彻底免疫显卡驱动透明黑框。
         setColour (juce::ResizableWindow::backgroundColourId,
-                   wantFramelessAlpha ? juce::Colours::transparentBlack
-                                      : PinkXP::chromaKeyGreen());
+                   wantFramelessAlpha
+                       ? juce::Colours::transparentBlack
+                       : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face));
         if (isOpaque())
             setOpaque (false);
         if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
@@ -2978,7 +3053,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
     {
         const auto savedWinBounds = getBounds();
         const bool wasVisible     = isVisible();
-        const bool wasOnTop       = isAlwaysOnTop();
+        const bool wasOnTop       = floatingAlwaysOnTop_;
         removeFromDesktop();
         addToDesktop (getDesktopWindowStyleFlags());
        #if JUCE_WINDOWS
@@ -3160,6 +3235,14 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachGlContextIfEligib
         glEnabledForModule_ = false;
         cancelCloakReveal (true);
         module_.setFloatingGlHosted (false);
+        if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (&module_))
+        {
+            gmod->setGlFrameRequester (nullptr);
+            gmod->setGlHostAvailable (false);
+            if (gmod->glDirectActive.exchange (false, std::memory_order_acq_rel))
+                gmod->forceRepaintImmediate();
+            gmod->glTexUploadedGen.store (0, std::memory_order_release);
+        }
         return;
     }
 
@@ -3220,8 +3303,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachGlContextIfEligib
        #if JUCE_MAC
         glContext_.setComponentRepaintsPacedToDisplay (true);
        #else
-        glContext_.setExternalFramePacing (
-            editor_ != nullptr && editor_->processor.getAnalyserHub().isUsingExternalFrameClock());
+        const bool extPaced = (editor_ != nullptr && editor_->processor.getAnalyserHub().isUsingExternalFrameClock());
+        externalFramePacingActive_.store (extPaced, std::memory_order_release);
+        glContext_.setExternalFramePacing (extPaced);
        #endif
         // 挂载到子容器 glHost_（而非顶层 FloatingModuleWindow），保证 WM_PAINT
         //   经 glHost_::paintWithinParentContext 命中 CachedImage，绝不退回软件 GDI 绘模块！
@@ -3336,6 +3420,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setPowerFrozen (bool fr
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setExternalFramePacing (bool shouldPace)
 {
    #if ! JUCE_MAC
+    externalFramePacingActive_.store (shouldPace, std::memory_order_release);
     glContext_.setExternalFramePacing (shouldPace);
    #else
     juce::ignoreUnused (shouldPace);
@@ -3348,7 +3433,21 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::flushPacedRepaint()
         return;
 
     if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
+    {
         glContext_.flushPacedRepaint();
+        return;
+    }
+
+    // 软件浮窗（如 Steam Overlay 单 GL 兼容模式下的 WS_EX_LAYERED 脱离窗）：
+    //   在主窗 VBlank 分发完毕的同一拍立即冲刷脏区，避免延迟落入低优先级 WM_PAINT / 跨 VBlank 漂移造成卡顿。
+    if (! flushingSoftwareRepaint_ && isVisible() && ! isIconicOrMinimised())
+    {
+        if (auto* peer = getPeer())
+        {
+            const juce::ScopedValueSetter<bool> guard (flushingSoftwareRepaint_, true, false);
+            peer->performAnyPendingRepaintsNow();
+        }
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setOpenGlEnabledForBackdrop (bool enabled)
@@ -3898,6 +3997,7 @@ void Y2KmeterAudioProcessorEditor::dockFloatingModule (ModulePanel* panel,
                     panel->restoreModuleSpecificState (state);
                 }
                 floating_milkdrop_count_ = juce::jmax (0, floating_milkdrop_count_ - 1);
+                milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
             }
 
             // 目标宿主（Editor）同样有活跃 GL 时，在隐藏并释放浮窗 GL 的过程中保持 glDirectActive，
@@ -3977,7 +4077,10 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
             // ★ 先递减计数并标记回嵌入态，再拆浮动窗口内容：保证 Milkdrop DetachOpenGL 的
             //   should_resume 为真，Editor renderer 能正确恢复。
             if (wasMilkdrop)
+            {
                 floating_milkdrop_count_ = juce::jmax (0, floating_milkdrop_count_ - 1);
+                milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
+            }
             panel->setFloating (false);
             if (workspace != nullptr)
                 workspace->removeFloatingState (panel->getModuleId());
@@ -4336,6 +4439,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::refreshThemeColours()
     requestGlFrame();
 }
 
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setFloatingAlwaysOnTop (bool shouldBeOnTop)
+{
+    const bool effective = module_.requiresAlwaysFloating() ? true : shouldBeOnTop;
+    floatingAlwaysOnTop_ = effective;
+    // 先 false 再 true 绕过 JUCE setAlwaysOnTop 早退，确保原生 HWND_TOPMOST / HWND_NOTOPMOST 立即生效
+    setAlwaysOnTop (false);
+    if (effective)
+        setAlwaysOnTop (true);
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setLayoutLocked(bool locked)
 {
     module_.setFloatingLayoutLocked(locked);
@@ -4403,13 +4516,15 @@ void Y2KmeterAudioProcessorEditor::syncFloatingWindowStatesToWorkspace()
                                              panel->getBounds(),
                                              hasPersistBounds ? persistBounds : juce::Rectangle<int>{},
                                              savedState,
-                                             panel->isManuallyDetached());
+                                             panel->isManuallyDetached(),
+                                             wnd->isFloatingAlwaysOnTop());
                 continue;
             }
         }
         if (hasPersistBounds)
             workspace->updateFloatingStateScreenBounds(modId, persistBounds);
         workspace->updateFloatingStateModuleState(modId, savedState);
+        workspace->updateFloatingStateAlwaysOnTop(modId, wnd->isFloatingAlwaysOnTop());
     }
 }
 
@@ -4447,7 +4562,8 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                 workspace->addFloatingState (c->getModuleId(), c->getModuleType(),
                                              c->getBounds(), persistBounds,
                                              c->savePersistentState(),
-                                             c->isManuallyDetached());
+                                             c->isManuallyDetached(),
+                                             wnd->isFloatingAlwaysOnTop());
             }
         }
 
@@ -4518,14 +4634,13 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     if (raw->usesCustomFramelessChrome() && raw->getWidth() > 0 && raw->getHeight() > 0)
                         targetScreen.setSize (raw->getWidth(), raw->getHeight());
                     wnd->setBounds (targetScreen);
+                    if (wnd->getScreenBounds() != targetScreen)
+                        wnd->setBounds (targetScreen);
                     wnd->setLayoutLocked (layoutLocked || isPureMeterLocked());
                     if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
                         hosted->setMeterOnlyMode (isPureMeterLocked());
-                    if (raw->requiresAlwaysFloating() && wnd->isVisible())
-                    {
-                        wnd->setAlwaysOnTop (false);
-                        wnd->setAlwaysOnTop (true);
-                    }
+                    if (wnd->isVisible())
+                        wnd->setFloatingAlwaysOnTop (raw->requiresAlwaysFloating() || state.alwaysOnTop);
                     if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (wnd->getHostedModule()))
                         gmod->forceRebuildGlSnapshot();
                     wnd->requestGlFrame();
@@ -4629,8 +4744,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.1 debug"
-                                                                               : "v3.7.1"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.2 debug"
+                                                                               : "v3.7.2"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -4677,7 +4792,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.1";
+        const juce::String versionBase = "v3.7.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -5227,7 +5342,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         const bool willUseFloatingGl = (panel->getModuleType() != ModuleType::milkdrop)
                                        && ! panel->usesCustomFramelessChrome()
                                        && ! GlDirectRenderer::isGloballyDisabled()
-                                      #if ! JUCE_WINDOWS
+                                      #if JUCE_WINDOWS
+                                       && ! y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow()
+                                      #else
                                        && ! PinkXP::isTransparentBackdrop()
                                       #endif
                                        ;
@@ -5385,9 +5502,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         floatingWindows_.push_back(std::unique_ptr<FloatingModuleWindow>(window));
 
-        // 浮动 Milkdrop 窗口计数：renderOpenGL 仅在有浮动 Milkdrop 时才做帧捕获
+        // 浮动 Milkdrop 窗口计数：Steam Overlay 单 GL 模式下由主窗 Editor GL 渲染并共享帧给脱离浮窗
         if (panel->getModuleType() == ModuleType::milkdrop)
+        {
             ++floating_milkdrop_count_;
+            if (y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow())
+            {
+                milkdrop_has_module_in_editor_.store (true, std::memory_order_release);
+                if (! milkdrop_presets_ready_.load (std::memory_order_acquire))
+                    startMilkdropPresetScanAsync (milkdrop_use_like_library_.load (std::memory_order_acquire));
+            }
+        }
 
         window->setUsingNativeTitleBar(false);
         window->setTitleBarHeight(0);
@@ -5751,9 +5876,15 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 window->setGlHostVisible (false);
             }
 
-            // 先 false 再 true 绕过 JUCE setAlwaysOnTop 早退，确保原生 TOPMOST 立即生效
-            window->setAlwaysOnTop (false);
-            window->setAlwaysOnTop (true);        // native peer 已存在，置顶生效
+            // 脱离模块默认自动置顶（与主窗口置顶态解耦），用户可通过该浮窗右键菜单独立关闭/开启置顶
+            bool wantFloatOnTop = true;
+            if (! panel->requiresAlwaysFloating() && workspace != nullptr)
+            {
+                const auto& states = workspace->getFloatingModuleStatesRaw();
+                if (auto it = states.find (panel->getModuleId()); it != states.end())
+                    wantFloatOnTop = it->second.alwaysOnTop;
+            }
+            window->setFloatingAlwaysOnTop (wantFloatOnTop);
             window->setVisible(true);             // ★ DocumentWindow ctor addToDesktop=false 时 isVisible=false，
                                                   //    addToDesktop() 仅创建 peer 不保证 setVisible(true)
             if (panel->requiresAlwaysFloating())
@@ -6092,13 +6223,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
     workspace->setInputGainDb (processor.getAnalysisInputGainDb());
 
-    // 4.5) FFT size 按钮切换（反馈 #7 第二轮）→ 修改 AnalyserHub 主路 FFT 点数
-    workspace->onFftSizeChanged = [this](int size)
-    {
-        processor.getAnalyserHub().setMainFftSize (size);
-    };
-    // 初始同步：把控制台档位应用到后端（workspace 默认 2048 与 Hub 默认一致）
-    processor.getAnalyserHub().setMainFftSize (workspace->getFftSize());
+    // 4.5) 底部全局 FFT Size 控件已下线（各频谱模块拥有专属 FFT 规则并共享底层多阶 FFT 缓存池）
 
     // 颜色存档独立：把用户级的独立主题库文件（Y2Kmeter.themeLibrary.xml）读入内存。
     //   · Standalone 在 initialise 1.15 已经读过（本函数幂等，直接返回）；
@@ -6194,6 +6319,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
            #endif
         }
         syncEditorChromeAlpha();
+       #if JUCE_WINDOWS
+        syncStickBackdropAppBarMode();
+        syncTransparentGapPollerState();
+       #endif
         if (PinkXP::isClickThroughBackdrop())
         {
             if (workspace != nullptr)
@@ -6502,10 +6631,21 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             {
                 auto& apvts = processor.getApvts();
                 md->setAutoModeEnabled (apvts.getRawParameterValue (MilkdropParams::kAutoMode)->load() >= 0.5f);
-                md->setAutoBeatMode (apvts.getRawParameterValue (MilkdropParams::kAutoBeatMode)->load() >= 0.5f);
+                const bool beatParam = apvts.getRawParameterValue (MilkdropParams::kAutoBeatMode)->load() >= 0.5f;
+                auto trigMode = clampMilkdropAutoTriggerMode (
+                    juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoTriggerMode)->load()));
+                // 兼容老工程（无 md_auto_trigger 参数，默认 1=kBeat 但 md_auto_beat_mode=false）
+                if (trigMode == MilkdropAutoTriggerMode::kBeat && ! beatParam)
+                    trigMode = MilkdropAutoTriggerMode::kTime;
+                md->setAutoTriggerMode (trigMode, false);
                 md->setAutoBeats (juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoBeats)->load()));
+                md->setAutoDropSensitivity (apvts.getRawParameterValue (MilkdropParams::kAutoDropSens)->load());
+                md->setAutoKickCount (juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoKickCount)->load()));
+                md->setAutoSongGapSeconds (apvts.getRawParameterValue (MilkdropParams::kAutoSongGap)->load());
+                md->setAutoSequential (apvts.getRawParameterValue (MilkdropParams::kAutoSequential)->load() >= 0.5f, false);
+                md->setAutoPauseOnSilence (apvts.getRawParameterValue (MilkdropParams::kAutoPauseOnSilence)->load() >= 0.5f, false);
                 // applyAutoInterval 内部会触发一次 push 回写参数，放最后确保此时
-                // autoMode/autoBeatMode/autoBeats 均已恢复，push 回写的是完整状态。
+                // 全部 auto 字段均已恢复，push 回写的是完整状态。
                 md->applyAutoInterval (apvts.getRawParameterValue (MilkdropParams::kAutoInterval)->load());
             }
 
@@ -6659,6 +6799,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     }
 
     syncEditorChromeAlpha();
+   #if JUCE_WINDOWS
+    syncTransparentGapPollerState();
+   #endif
 
     // 悬停提示窗口：以 Editor 为宿主（随 GL 合成绘制；插件宿主内不开原生窗口）
     tooltipWindow = std::make_unique<Y2KTooltipWindow> (this);
@@ -6839,6 +6982,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // 0) 先停掉 Editor 自身的 timer，避免 workspace.reset() 中途被调
     stopTimer();
+    resetTransparentGapPassThrough();
     autoResizeSettleTimer_.stopTimer();
     if (explicitInteractiveResizeActive_ || autoInteractiveResizeActive_)
     {
@@ -9777,7 +9921,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.1";
+        const juce::String versionBase = "v3.7.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -11048,8 +11192,32 @@ void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
         }
     }
 
+    // 脱离模块拥有独立的默认置顶状态（可通过各自右键菜单单独开关），主窗口切换置顶不强改已脱离浮窗。
     enforceAlwaysFloatingAboveMain();
     repaint (getTitleBarBounds());
+}
+
+bool Y2KmeterAudioProcessorEditor::isFloatingModuleAlwaysOnTop (const ModulePanel* panel) const noexcept
+{
+    if (auto* wnd = findFloatingWindowFor (panel))
+        return wnd->isFloatingAlwaysOnTop();
+    return true;
+}
+
+void Y2KmeterAudioProcessorEditor::setFloatingModuleAlwaysOnTop (ModulePanel* panel, bool shouldBeOnTop)
+{
+    if (panel == nullptr || isPluginHost || editorBeingDestructed)
+        return;
+
+    if (auto* wnd = findFloatingWindowFor (panel))
+    {
+        const bool effective = panel->requiresAlwaysFloating() ? true : shouldBeOnTop;
+        wnd->setFloatingAlwaysOnTop (effective);
+        if (workspace != nullptr)
+            workspace->updateFloatingStateAlwaysOnTop (panel->getModuleId(), effective);
+        if (panel->requiresAlwaysFloating())
+            enforceAlwaysFloatingAboveMain();
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps)
@@ -11300,6 +11468,158 @@ void Y2KmeterAudioProcessorEditor::resumeStickAppBarAfterPeerRebuild()
    #endif
 }
 
+#if JUCE_WINDOWS
+void Y2KmeterAudioProcessorEditor::resetTransparentGapPassThrough()
+{
+    transparentGapPoller_.stopTimer();
+    if (transparentGapPassThroughActive_)
+    {
+        transparentGapPassThroughActive_ = false;
+        if (auto* top = getTopLevelComponent())
+            if (auto* hwnd = y2kGetWindowHwnd (top))
+                if (PinkXP::getBackdropMode() != PinkXP::BackdropMode::transparentClickThrough)
+                    y2k::winutil::applyWindowsTransparentGapPassThrough (hwnd, false);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::syncTransparentGapPollerState()
+{
+    const bool wantPoll = ! isPluginHost
+                       && ! editorBeingDestructed.load (std::memory_order_acquire)
+                       && ! mainWindowHiddenInTray_
+                       && PinkXP::getBackdropMode() == PinkXP::BackdropMode::transparent;
+    if (wantPoll)
+    {
+        if (! transparentGapPoller_.isTimerRunning())
+        {
+            transparentGapPoller_.callback = [this] { updateTransparentGapPassThrough(); };
+            transparentGapPoller_.startTimerHz (30);
+        }
+        updateTransparentGapPassThrough();
+    }
+    else
+    {
+        resetTransparentGapPassThrough();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::updateTransparentGapPassThrough()
+{
+    if (isPluginHost || editorBeingDestructed.load (std::memory_order_acquire) || mainWindowHiddenInTray_)
+    {
+        resetTransparentGapPassThrough();
+        return;
+    }
+
+    auto* top = getTopLevelComponent();
+    HWND topHwnd = (top != nullptr && top != this) ? y2kGetWindowHwnd (top) : nullptr;
+    if (topHwnd == nullptr || ! IsWindow (topHwnd) || ! IsWindowVisible (topHwnd) || IsIconic (topHwnd))
+    {
+        if (transparentGapPassThroughActive_)
+            resetTransparentGapPassThrough();
+        return;
+    }
+
+    y2k::winfs::TransparentGapPassThroughInput in;
+    in.isTransparentOverlayMode = (PinkXP::getBackdropMode() == PinkXP::BackdropMode::transparent);
+    in.canvasBackdropVisible    = ! PinkXP::shouldHideCanvasBackdrop();
+    in.anyMouseButtonDown       = juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown();
+    in.currentlyPassingThrough  = transparentGapPassThroughActive_;
+    in.draggingOrResizing       = draggingWindow
+                               || winDragPxActive
+                               || explicitInteractiveResizeActive_
+                               || autoInteractiveResizeActive_
+                               || PinkXP::isInteractiveWindowResizeActive()
+                               || PinkXP::isThemeLivePreviewActive()
+                               || (workspace != nullptr && workspace->hasActiveCanvasDragOrOverlay());
+    in.modalOrTransientOverlayOpen = (juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
+                                  || isOnboardingActive()
+                                  || isMilkdropExportBusy()
+                                  || (onboardingChooser_ != nullptr && onboardingChooser_->isVisible())
+                                  || (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
+                                  || (videoExportBusyShield_ != nullptr && videoExportBusyShield_->isVisible());
+
+    POINT cursorPx {};
+    RECT  winRectPx {};
+    if (GetCursorPos (&cursorPx) != FALSE && GetWindowRect (topHwnd, &winRectPx) != FALSE)
+    {
+        in.cursorInsideWindow = (cursorPx.x >= winRectPx.left && cursorPx.x < winRectPx.right
+                                 && cursorPx.y >= winRectPx.top && cursorPx.y < winRectPx.bottom);
+        if (in.cursorInsideWindow)
+        {
+            double scale = 1.0;
+            if (auto* peer = top->getPeer())
+                if (peer->getPlatformScaleFactor() > 0.1)
+                    scale = peer->getPlatformScaleFactor();
+
+            const juce::Point<int> topLocal (
+                y2kPxToLogical ((int) (cursorPx.x - winRectPx.left), scale),
+                y2kPxToLogical ((int) (cursorPx.y - winRectPx.top),  scale));
+            const juce::Point<int> edLocal = getLocalPoint (top, topLocal);
+
+            bool hitInteractive = false;
+            if (! layoutLocked && ! isPureMeterLocked() && ! pseudoFullScreen && ! windowSizeLocked_)
+            {
+                const int w = top->getWidth();
+                const int h = top->getHeight();
+                if (topLocal.x < 6 || topLocal.x >= w - 6 || topLocal.y < 6 || topLocal.y >= h - 6)
+                    hitInteractive = true;
+            }
+
+            if (! hitInteractive && (! chromeDim || chromeRevealed))
+            {
+                const int topBandH = getTitleBarBounds().getBottom() + 2;
+                if (edLocal.y >= 0 && edLocal.y <= topBandH)
+                    hitInteractive = true;
+            }
+
+            if (! hitInteractive && steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible()
+                && steamReviewBanner_->getBounds().contains (edLocal))
+                hitInteractive = true;
+
+            if (! hitInteractive)
+            {
+                const auto drawerBounds = ModulePanel::getOpenInWindowDrawerBoundsIn (*this);
+                if (! drawerBounds.isEmpty() && drawerBounds.contains (edLocal))
+                    hitInteractive = true;
+            }
+
+            if (! hitInteractive && workspace != nullptr)
+            {
+                const auto wsLocal = edLocal - workspace->getPosition();
+                if (workspace->isPointOnInteractiveCanvasItem (wsLocal))
+                    hitInteractive = true;
+            }
+
+            in.cursorOverInteractiveRegion = hitInteractive;
+        }
+    }
+
+    const bool wantPassThrough = y2k::winfs::shouldPassThroughTransparentGap (in);
+    if (wantPassThrough != transparentGapPassThroughActive_)
+    {
+        y2k::winutil::applyWindowsTransparentGapPassThrough (topHwnd, wantPassThrough);
+        transparentGapPassThroughActive_ = wantPassThrough;
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::syncStickBackdropAppBarMode()
+{
+    if (! stickActive || stickSuspendedForTray_ || stickSuspendedForPeerRebuild_ || mainWindowHiddenInTray_)
+        return;
+
+    const bool wantReserve = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+    const bool currentlySuspended = stickSuspendedForBackdrop_;
+    if (wantReserve != ! currentlySuspended)
+    {
+        stickSuspendedForBackdrop_ = ! wantReserve;
+        redockStickAfterGeometryChange();
+    }
+}
+#else
+void Y2KmeterAudioProcessorEditor::resetTransparentGapPassThrough() {}
+#endif
+
 // 最小化：仅当 Standalone 启用「最小化时隐藏到托盘（ui.minimizeToTray=true）」时将主窗口藏入托盘；
 // 默认（ui.minimizeToTray=false）或 VST3/AU 下走标准任务栏 / Dock 最小化。
 void Y2KmeterAudioProcessorEditor::handleMinimiseClicked()
@@ -11476,6 +11796,35 @@ void* Y2KmeterAudioProcessorEditor::getVirtuPetWindowHandle() const noexcept
             return wnd->getWindowHandle();
     }
     return nullptr;
+}
+
+std::vector<void*> Y2KmeterAudioProcessorEditor::getVisibleFloatingMeterWindowHandles() const
+{
+    std::vector<void*> out;
+    if (editorBeingDestructed.load (std::memory_order_acquire))
+        return out;
+
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr || ! wnd->isVisible() || wnd->isIconicOrMinimised())
+            continue;
+        if (auto* hosted = wnd->getHostedModule();
+            hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
+            continue;
+        if (void* h = wnd->getWindowHandle())
+            out.push_back (h);
+    }
+    return out;
+}
+
+void Y2KmeterAudioProcessorEditor::flushLayoutAndFloatingStatesToProcessor()
+{
+    if (editorBeingDestructed.load (std::memory_order_acquire) || workspace == nullptr)
+        return;
+
+    syncFloatingWindowStatesToWorkspace();
+    workspace->flushPendingLayoutChange();
+    persistCurrentLayoutToProcessor();
 }
 
 void Y2KmeterAudioProcessorEditor::applyVirtuPetVisibilityState()
@@ -11912,6 +12261,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
             titleTextHovered   = false;
 
             chromeRevealPoller.stopTimer();
+            resetTransparentGapPassThrough();
             if (chromeRevealed)
                 setChromeRevealed (false);
             if (workspace != nullptr)
@@ -12018,6 +12368,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
         stickSuspendedForTray_ = false;
         redockStickAfterGeometryChange();
     }
+    syncTransparentGapPollerState();
    #endif
 
     // 仅重建【主窗口内嵌入态】GL 直渲染模块的宿主标记与首帧快照（绝不触碰 floatingWindows_）：
@@ -12321,7 +12672,9 @@ void Y2KmeterAudioProcessorEditor::redockStickAfterGeometryChange()
     if (! stickActive) return;
 
     auto* top = getTopLevelComponent();
-    if (y2kAppBarDock (top, stickEdge, &stickDockRectPx))
+    const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+    stickSuspendedForBackdrop_ = ! reserveWorkArea;
+    if (y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
         stickPendingThicknessPx = stickDockedThicknessPx;
@@ -12422,8 +12775,10 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
         applyStickBarGeometry (stickEdge, defaultThickness);
     }
 
-    // 3.5) AppBar 驻留
-    if (! y2kAppBarDock (getTopLevelComponent(), stickEdge, &stickDockRectPx))
+    // 3.5) AppBar 驻留（透明背景下走非侵入式贴边悬浮，避免挤动桌面图标与 Godot 等挂机游戏）
+    const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+    stickSuspendedForBackdrop_ = ! reserveWorkArea;
+    if (! y2kDockStickWindow (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         const auto floatingStatesForRollback = workspace->getFloatingModuleStatesRaw();
         stickActive = false;
@@ -12510,8 +12865,9 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
     y2kAppBarUndock (getTopLevelComponent());
 
     stickActive = false;
-    stickSuspendedForTray_  = false;
-    stickDockedThicknessPx  = 0;
+    stickSuspendedForTray_     = false;
+    stickSuspendedForBackdrop_ = false;
+    stickDockedThicknessPx     = 0;
     stickPendingThicknessPx = 0;
     stickStableTicks        = 0;
     stickDockRectPx         = {};
@@ -12657,7 +13013,9 @@ void Y2KmeterAudioProcessorEditor::setStickEdge (Y2KmeterAudioProcessor::StickEd
         applyLayoutPreset ((int) defPreset);
     }
 
-    if (y2kAppBarDock (getTopLevelComponent(), stickEdge, &stickDockRectPx))
+    const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+    stickSuspendedForBackdrop_ = ! reserveWorkArea;
+    if (y2kDockStickWindow (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickDockedThicknessPx  = y2kGetWindowThicknessPx (getTopLevelComponent(), stickEdge);
         stickPendingThicknessPx = stickDockedThicknessPx;
@@ -12739,8 +13097,10 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
     // 3.5) 窗口几何就位后重载该边布局，保证与上次退出逐像素一致
     loadSavedStickSlotLayout ((int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge));
 
-    // 4) AppBar 驻留
-    if (! y2kAppBarDock (top, stickEdge, &stickDockRectPx))
+    // 4) AppBar 驻留（透明背景下走非侵入式贴边悬浮）
+    const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+    stickSuspendedForBackdrop_ = ! reserveWorkArea;
+    if (! y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickActive = false;
         setStickOnscreenRelaxed (false);
@@ -12815,7 +13175,9 @@ void Y2KmeterAudioProcessorEditor::updateStickDockGeometry()
 
         stickStableTicks = 0;
 
-        if (y2kAppBarDock (top, stickEdge, &stickDockRectPx))
+        const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
+        stickSuspendedForBackdrop_ = ! reserveWorkArea;
+        if (y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
         {
             stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
             stickPendingThicknessPx = stickDockedThicknessPx;
@@ -12923,7 +13285,10 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildPureMeterContextMenu (ModuleP
             menu.addItem (6, y2k::tr ("Upload to Workshop..."));
 
         menu.addSeparator();
-        menu.addItem (2, y2k::tr ("Always on Top"), true, alwaysOnTopActive);
+        const bool isOnTopTicked = canRemoveFloating
+                                       ? isFloatingModuleAlwaysOnTop (sourcePanel)
+                                       : alwaysOnTopActive;
+        menu.addItem (2, y2k::tr ("Always on Top"), true, isOnTopTicked);
         menu.addItem (3, y2k::tr ("Close Y2Kmeter"));
     }
     return menu;
@@ -12939,6 +13304,7 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildFloatingModuleContextMenu (Mo
     if (! isPluginHost)
     {
         menu.addSeparator();
+        menu.addItem (2, y2k::tr ("Always on Top"), true, isFloatingModuleAlwaysOnTop (&sourcePanel));
         menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
     }
     return menu;
@@ -12984,7 +13350,15 @@ void Y2KmeterAudioProcessorEditor::showPureMeterContextMenu (juce::Point<int> sc
         }
         else if (result == 2 && ! self->isPluginHost)
         {
-            self->setAlwaysOnTopActive (! self->alwaysOnTopActive);
+            if (auto* p = safePanel.getComponent();
+                p != nullptr && p->isFloating() && self->findFloatingWindowFor (p) != nullptr)
+            {
+                self->setFloatingModuleAlwaysOnTop (p, ! self->isFloatingModuleAlwaysOnTop (p));
+            }
+            else
+            {
+                self->setAlwaysOnTopActive (! self->alwaysOnTopActive);
+            }
         }
         else if (result == 3 && ! self->isPluginHost)
         {
@@ -13018,6 +13392,11 @@ void Y2KmeterAudioProcessorEditor::showFloatingModuleContextMenu (juce::Point<in
                         if (! ed->editorBeingDestructed)
                             ed->closeFloatingModule (p);
             });
+        }
+        else if (result == 2 && ! self->isPluginHost)
+        {
+            if (auto* p = safePanel.getComponent())
+                self->setFloatingModuleAlwaysOnTop (p, ! self->isFloatingModuleAlwaysOnTop (p));
         }
         else if (result == 5 && ! self->isPluginHost)
         {
@@ -13400,13 +13779,8 @@ void Y2KmeterAudioProcessorEditor::RestoreFpsLimit (int hz)
 void Y2KmeterAudioProcessorEditor::RestoreFftSize (int size)
 {
     if (workspace == nullptr) return;
-
-    // 先同步控制台按钮文案
+    // 兼容旧版工程/设置文件读档（底部全局 FFT Size 控件已移除，不再覆盖各模块专属设置）
     workspace->setFftSize (size);
-
-    // 再真正作用到后端 FFT（等同用户手动点击按钮）
-    if (workspace->onFftSizeChanged)
-        workspace->onFftSizeChanged (workspace->getFftSize());
 }
 
 int Y2KmeterAudioProcessorEditor::GetUserRequestedFftSize() const noexcept
@@ -15603,12 +15977,17 @@ static juce::File FindMilkdropLikeDir()
 
 bool Y2KmeterAudioProcessorEditor::hasEmbeddedMilkdropModule() const
 {
-  if (workspace == nullptr)
-    return false;
-  for (int i = 0; i < workspace->getNumModules(); ++i)
-    if (auto* m = workspace->getModule (i))
-      if (m->getModuleType() == ModuleType::milkdrop)
-        return true;
+  if (workspace != nullptr)
+  {
+    for (int i = 0; i < workspace->getNumModules(); ++i)
+      if (auto* m = workspace->getModule (i))
+        if (m->getModuleType() == ModuleType::milkdrop)
+          return true;
+  }
+  // Windows Steam Overlay 单 GL 模式：脱离态 MilkDrop 复用主窗 Editor 的 projectM FBO 渲染，
+  // 不创建第二套 OpenGLContext，因此存在脱离 MilkDrop 时也须保持主窗 Editor projectM 活跃。
+  if (floating_milkdrop_count_ > 0 && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow())
+    return true;
   return false;
 }
 
@@ -17224,90 +17603,86 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     diagDirectMs = juce::Time::getMillisecondCounterHiRes() - diagFrameStartMs - diagMilkdropMs;
 
   // ================================================================
-  // 浮动 Milkdrop 窗口共享帧捕获
-  //   离线 FBO → glReadPixels → juce::Image（线程安全写入）
-  //   浮动窗口的 MilkdropModule::paintContent() 读取此帧并绘制
+  // 浮动 Milkdrop 窗口共享帧捕获（仅 Windows Steam Overlay 单 GL 模式启用）
+  //   离线 FBO（含后处理染色/特效）→ glReadPixels → Y 翻转 juce::Image（线程安全写入）
+  //   脱离态 MilkdropModule::paintContent() 复制并绘制，零二次 SwapBuffers 冲突。
   // ================================================================
-  if (floating_milkdrop_count_ > 0)
+  if (floating_milkdrop_count_ > 0 && floating_cw > 0 && floating_ch > 0
+      && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow())
   {
-    juce::gl::glBindFramebuffer(juce::gl::GL_READ_FRAMEBUFFER, milkdrop_render_fbo_);
-    // ★ 共享帧捕获使用浮动模块自身 content 尺寸（与 measureMax 中追踪的
-    //   floating_cw/floating_ch 一致），而非整个 FBO 尺寸。因 FBO 基于所有
-    //   模块的 max_w/max_h，不同模块长宽比可能不同，直接捕整个 FBO 会导致
-    //   paintContent 中 stretchToFit 非等比拉伸 → STALE_FRAME → 黑屏。
-    const int capture_w = juce::jmax(
-        static_cast<int>(floating_cw * dpi_scale) / mdScale, 1);
-    const int capture_h = juce::jmax(
-        static_cast<int>(floating_ch * dpi_scale) / mdScale, 1);
+    const GLuint readFbo = (blit_source_fbo != 0) ? blit_source_fbo : milkdrop_render_fbo_;
+    const int capture_w = juce::jmax (1, fbo_w);
+    const int capture_h = juce::jmax (1, fbo_h);
+    if (readFbo != 0 && capture_w <= 4096 && capture_h <= 4096)
     {
-      // 诊断：浮动窗口共享帧锁（UI 线程读帧、GL 线程写帧）
-      Y2K_DIAG_PHASE ("gl:wait milkdrop_shared_frame_mutex_");
-      std::lock_guard<std::mutex> lock(milkdrop_shared_frame_mutex_);
-      Y2K_DIAG_PHASE ("gl:floating milkdrop capture");
-
-      // 确保共享帧 Image 尺寸匹配
-      const bool frameNeedsResize = (milkdrop_shared_frame_.getWidth() != capture_w
-          || milkdrop_shared_frame_.getHeight() != capture_h
-          || milkdrop_shared_frame_.isNull());
-      if (frameNeedsResize)
+      juce::gl::glBindFramebuffer(juce::gl::GL_READ_FRAMEBUFFER, readFbo);
       {
-        milkdrop_shared_frame_ = juce::Image(juce::Image::ARGB, capture_w, capture_h, true, juce::SoftwareImageType());
-        milkdrop_capture_buf_size_ = 0;  // 强制重新分配
-      }
+        Y2K_DIAG_PHASE ("gl:wait milkdrop_shared_frame_mutex_");
+        std::lock_guard<std::mutex> lock(milkdrop_shared_frame_mutex_);
+        Y2K_DIAG_PHASE ("gl:floating milkdrop capture");
 
-      // 预分配原始 RGBA 缓冲区（只分配一次，尺寸不变时复用）
-      const int bufSize = capture_w * capture_h * 4;
-      if (milkdrop_capture_buf_size_ < bufSize)
-      {
-        milkdrop_capture_buf_.reset(new uint8_t[bufSize]);
-        milkdrop_capture_buf_size_ = bufSize;
-      }
-
-      // 同步回读 FBO → CPU 缓冲区（仅在浮动 Milkdrop 存在时执行）
-      //   注意：glReadPixels 会强制等待 GPU 完成，是整条 GL 链路上最容易
-      //   "看起来卡死"的调用（驱动差 / 独显切换 / 软件渲染时尤其明显）。
-      Y2K_DIAG_PHASE ("gl:ReadPixels (floating milkdrop capture)");
-      juce::gl::glReadPixels(0, 0, capture_w, capture_h,
-                              juce::gl::GL_RGBA, juce::gl::GL_UNSIGNED_BYTE,
-                              milkdrop_capture_buf_.get());
-
-      // RGBA → ARGB 像素交换并写入 juce::Image。
-      // GL 帧的 alpha 在不同显卡/驱动下可能为 0 或未定义；浮动窗口使用 JUCE
-      // 2D 合成绘制时必须强制为不透明，否则放大后的新增区域会表现为透明或纯色块。
-      {
-        juce::Image::BitmapData bd(milkdrop_shared_frame_,
-                                    juce::Image::BitmapData::writeOnly);
-        auto* src = milkdrop_capture_buf_.get();
-        for (int y = 0; y < capture_h; ++y)
+        const bool frameNeedsResize = (milkdrop_shared_frame_.getWidth() != capture_w
+            || milkdrop_shared_frame_.getHeight() != capture_h
+            || milkdrop_shared_frame_.isNull());
+        if (frameNeedsResize)
         {
-          auto* dst = bd.data + y * bd.lineStride;
-          for (int x = 0; x < capture_w; ++x)
+          milkdrop_shared_frame_ = juce::Image(juce::Image::ARGB, capture_w, capture_h, true, juce::SoftwareImageType());
+          milkdrop_capture_buf_size_ = 0;
+        }
+
+        const int bufSize = capture_w * capture_h * 4;
+        if (milkdrop_capture_buf_size_ < bufSize)
+        {
+          milkdrop_capture_buf_.reset(new uint8_t[bufSize]);
+          milkdrop_capture_buf_size_ = bufSize;
+        }
+
+        Y2K_DIAG_PHASE ("gl:ReadPixels (floating milkdrop capture)");
+        juce::gl::glPixelStorei(juce::gl::GL_PACK_ALIGNMENT, 1);
+        juce::gl::glReadPixels(0, 0, capture_w, capture_h,
+                                juce::gl::GL_RGBA, juce::gl::GL_UNSIGNED_BYTE,
+                                milkdrop_capture_buf_.get());
+
+        // GL 原点在左下角，BitmapData 行 0 在顶部：逐行 Y 翻转并写入 BGRA（Windows ARGB SoftwareImage 内存布局）
+        {
+          juce::Image::BitmapData bd(milkdrop_shared_frame_,
+                                      juce::Image::BitmapData::writeOnly);
+          const auto* src = milkdrop_capture_buf_.get();
+          for (int y = 0; y < capture_h; ++y)
           {
-            dst[0] = src[2];  // R
-            dst[1] = src[1];  // G
-            dst[2] = src[0];  // B
-            dst[3] = 0xff;    // A：强制不透明
-            src += 4;
-            dst += 4;
+            auto* dst = bd.data + (capture_h - 1 - y) * bd.lineStride;
+            for (int x = 0; x < capture_w; ++x)
+            {
+              dst[0] = src[2];  // B
+              dst[1] = src[1];  // G
+              dst[2] = src[0];  // R
+              dst[3] = 0xff;    // A：强制不透明
+              src += 4;
+              dst += 4;
+            }
           }
         }
       }
-    }
-    juce::gl::glBindFramebuffer(juce::gl::GL_READ_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer(juce::gl::GL_READ_FRAMEBUFFER, 0);
 
-    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
-    juce::MessageManager::callAsync([safeEd]() {
-        auto* ed = safeEd.getComponent();
-        if (ed == nullptr || ed->editorBeingDestructed)
-            return;
-        for (auto& wnd : ed->floatingWindows_) {
-            if (wnd != nullptr) {
-                if (auto* milk = dynamic_cast<MilkdropModule*>(wnd->getHostedModule())) {
-                    milk->repaint();
+      if (! milkdrop_shared_repaint_pending_.exchange (true, std::memory_order_acq_rel))
+      {
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        juce::MessageManager::callAsync([safeEd]() {
+            auto* ed = safeEd.getComponent();
+            if (ed == nullptr || ed->editorBeingDestructed)
+                return;
+            ed->milkdrop_shared_repaint_pending_.store (false, std::memory_order_release);
+            for (auto& wnd : ed->floatingWindows_) {
+                if (wnd != nullptr) {
+                    if (auto* milk = dynamic_cast<MilkdropModule*>(wnd->getHostedModule())) {
+                        milk->repaint();
+                    }
                 }
             }
-        }
-    });
+        });
+      }
+    }
   }
 
   juce::gl::glBindFramebuffer(juce::gl::GL_READ_FRAMEBUFFER, 0);
@@ -18418,13 +18793,37 @@ void Y2KmeterAudioProcessorEditor::pullMilkdropAutomationParams()
         if (std::fabs (interval - md->getAutoIntervalSeconds()) > 1e-5f)
             md->applyAutoInterval (interval);
 
+        const auto trigMode = clampMilkdropAutoTriggerMode (
+            juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoTriggerMode)->load()));
         const bool beatMode = apvts.getRawParameterValue (MilkdropParams::kAutoBeatMode)->load() >= 0.5f;
-        if (beatMode != md->isAutoBeatMode())
+        if (trigMode != md->getAutoTriggerMode())
+            md->setAutoTriggerMode (trigMode, false);
+        else if (beatMode != md->isAutoBeatMode())
             md->setAutoBeatMode (beatMode);
 
         const int beats = juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoBeats)->load());
         if (beats != md->getAutoBeats())
             md->setAutoBeats (beats);
+
+        const float dropSens = apvts.getRawParameterValue (MilkdropParams::kAutoDropSens)->load();
+        if (std::fabs (dropSens - md->getAutoDropSensitivity()) > 1e-5f)
+            md->setAutoDropSensitivity (dropSens);
+
+        const int kicks = juce::roundToInt (apvts.getRawParameterValue (MilkdropParams::kAutoKickCount)->load());
+        if (kicks != md->getAutoKickCount())
+            md->setAutoKickCount (kicks);
+
+        const float songGap = apvts.getRawParameterValue (MilkdropParams::kAutoSongGap)->load();
+        if (std::fabs (songGap - md->getAutoSongGapSeconds()) > 1e-5f)
+            md->setAutoSongGapSeconds (songGap);
+
+        const bool seq = apvts.getRawParameterValue (MilkdropParams::kAutoSequential)->load() >= 0.5f;
+        if (seq != md->isAutoSequential())
+            md->setAutoSequential (seq, false);
+
+        const bool pauseSil = apvts.getRawParameterValue (MilkdropParams::kAutoPauseOnSilence)->load() >= 0.5f;
+        if (pauseSil != md->isAutoPauseOnSilence())
+            md->setAutoPauseOnSilence (pauseSil, false);
     }
 
     // ---- 4. 预设切换开关（宿主 off→on 触发一次，on→off 不触发）----
@@ -18543,10 +18942,16 @@ void Y2KmeterAudioProcessorEditor::pushMilkdropAutomationParams()
                     { md = m; break; }
         if (md != nullptr)
         {
-            setB (MilkdropParams::kAutoMode,     md->isAutoModeActive());
-            setF (MilkdropParams::kAutoInterval, md->getAutoIntervalSeconds());
-            setB (MilkdropParams::kAutoBeatMode, md->isAutoBeatMode());
-            setI (MilkdropParams::kAutoBeats,    md->getAutoBeats());
+            setB (MilkdropParams::kAutoMode,           md->isAutoModeActive());
+            setI (MilkdropParams::kAutoTriggerMode,    static_cast<int> (md->getAutoTriggerMode()));
+            setF (MilkdropParams::kAutoInterval,       md->getAutoIntervalSeconds());
+            setB (MilkdropParams::kAutoBeatMode,       md->isAutoBeatMode());
+            setI (MilkdropParams::kAutoBeats,          md->getAutoBeats());
+            setF (MilkdropParams::kAutoDropSens,       md->getAutoDropSensitivity());
+            setI (MilkdropParams::kAutoKickCount,      md->getAutoKickCount());
+            setF (MilkdropParams::kAutoSongGap,        md->getAutoSongGapSeconds());
+            setB (MilkdropParams::kAutoSequential,     md->isAutoSequential());
+            setB (MilkdropParams::kAutoPauseOnSilence, md->isAutoPauseOnSilence());
         }
     }
 
@@ -20306,6 +20711,25 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
     {
         processor.setStateInformation (filterStateMb.getData(), (int) filterStateMb.getSize());
 
+        // 立刻快照刚解包出来的存档数据（避免后续 exitStickMode / enterStickMode / resized 触发
+        // persistCurrentLayoutToProcessor 覆盖掉 processor 里刚载入的浮窗与布局 XML！）
+        const auto archiveFloatingXml    = processor.getSavedFloatingModulesXml();
+        const auto archiveNormalLayout   = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
+        const auto archiveMdVisual       = processor.getSavedMilkdropVisualState();
+        const auto archiveMdWave         = processor.getSavedMilkdropWaveState();
+       #if JUCE_WINDOWS
+        const bool wantStick             = ! isPluginHost && processor.isSavedStickActive();
+        const auto savedStickEdge        = processor.getSavedStickEdge();
+        const int  savedStickThick       = processor.getSavedStickThickness (savedStickEdge);
+        const auto archiveStickLayout    = wantStick
+            ? processor.getSavedLayoutXml (Y2KmeterAudioProcessor::layoutSlotForStickEdge (savedStickEdge))
+            : juce::String{};
+       #else
+        const bool wantStick             = false;
+        const int  savedStickThick       = 0;
+        const juce::String archiveStickLayout;
+       #endif
+
         // #16: Guarantee legacy archives saved with L=locked never trap the user in a locked workspace
        #ifndef Y2KMETER_MILKDROP_ONLY
         if (processor.getLayoutLocked())
@@ -20319,14 +20743,6 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
 
         const bool wantChromeVisible = getBool ("ui.chromeVisible", true);
         const bool wantPseudoFs      = ! isPluginHost && getBool ("window.fullscreen", false);
-       #if JUCE_WINDOWS
-        const bool wantStick         = ! isPluginHost && processor.isSavedStickActive();
-        const auto savedStickEdge    = processor.getSavedStickEdge();
-        const int  savedStickThick   = processor.getSavedStickThickness (savedStickEdge);
-       #else
-        const bool wantStick         = false;
-        const int  savedStickThick   = 0;
-       #endif
 
         const int savedWinX = getInt ("window.x", 0);
         const int savedWinY = getInt ("window.y", 0);
@@ -20444,9 +20860,9 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
         resized();
         workspace->resized();
 
-        // Push MilkDrop visual & wave state from processor BEFORE instantiating modules
-        SetMilkdropVisualState (processor.getSavedMilkdropVisualState());
-        SetMilkdropWaveState (processor.getSavedMilkdropWaveState());
+        // Push MilkDrop visual & wave state from archive snapshot BEFORE instantiating modules
+        SetMilkdropVisualState (archiveMdVisual);
+        SetMilkdropWaveState (archiveMdWave);
         if (hasKey ("milkdrop.currentPreset"))
         {
             const int savedMdIdx = getInt ("milkdrop.currentPreset", -1);
@@ -20454,25 +20870,21 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                 RequestMilkdropPresetJump (savedMdIdx);
         }
 
-        // Resolve active layout slot XML (with graceful fallback to normal slot if stick slot was empty)
+        // Resolve active layout slot XML from archive snapshot (graceful fallback to normal slot if stick slot was empty)
         juce::String savedLayoutXml;
        #if JUCE_WINDOWS
-        if (isStickActive())
-        {
-            savedLayoutXml = processor.getSavedLayoutXml (
-                Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge));
-        }
+        if (isStickActive() && archiveStickLayout.isNotEmpty())
+            savedLayoutXml = archiveStickLayout;
        #endif
         if (savedLayoutXml.isEmpty())
-            savedLayoutXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
+            savedLayoutXml = archiveNormalLayout;
 
         // Load modern PBEQ_FloatingModules BEFORE layoutTree so legacy inline floating="true"
         // or legacy embedded <Module type="virtuPet"> migrated during loadLayoutFromTree() are
         // merged cleanly without ever being wiped by loadFloatingModulesFromTree().
-        const auto savedFloatingXml = processor.getSavedFloatingModulesXml();
-        if (savedFloatingXml.isNotEmpty())
+        if (archiveFloatingXml.isNotEmpty())
         {
-            if (auto floatXmlElem = juce::parseXML (savedFloatingXml))
+            if (auto floatXmlElem = juce::parseXML (archiveFloatingXml))
             {
                 auto floatTree = juce::ValueTree::fromXml (*floatXmlElem);
                 if (floatTree.isValid() && floatTree.getNumChildren() > 0)
@@ -20483,7 +20895,18 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                     const auto targetArea = (disp != nullptr && ! disp->userArea.isEmpty())
                                                 ? disp->userArea
                                                 : juce::Rectangle<int> (0, 0, 1280, 720);
-                    const auto positioned = y2k::preset::resolveFloatingTreeForDisplay (floatTree, targetArea);
+                    juce::Array<juce::Rectangle<int>> userAreas;
+                    juce::Array<juce::Rectangle<int>> totalAreas;
+                    for (const auto& d : displays.displays)
+                    {
+                        if (! d.userArea.isEmpty() || ! d.totalArea.isEmpty())
+                        {
+                            userAreas.add  (! d.userArea.isEmpty()  ? d.userArea  : d.totalArea);
+                            totalAreas.add (! d.totalArea.isEmpty() ? d.totalArea : d.userArea);
+                        }
+                    }
+                    const auto positioned = y2k::preset::resolveFloatingTreeForDisplays (
+                        floatTree, userAreas, totalAreas, targetArea);
                     workspace->loadFloatingModulesFromTree (positioned, /*preserveVirtuPet=*/true);
                 }
             }
@@ -20549,8 +20972,8 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
         notifyFloatingWindowsChanged();
 
         // Re-assert MilkDrop visual/wave after modules exist
-        SetMilkdropVisualState (processor.getSavedMilkdropVisualState());
-        SetMilkdropWaveState (processor.getSavedMilkdropWaveState());
+        SetMilkdropVisualState (archiveMdVisual);
+        SetMilkdropWaveState (archiveMdWave);
     }
     else if (hasKey ("milkdrop.currentPreset"))
     {

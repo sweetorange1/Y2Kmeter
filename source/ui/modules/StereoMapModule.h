@@ -49,6 +49,14 @@ public:
         bass  = 3
     };
 
+    enum class FftMode : int
+    {
+        multiRes  = 0, // 相位匹配多频段（低频单声道相位高精度 + 高频敏捷声像追踪）
+        fastPan1k = 1, // 1024：极速自动声像/乒乓延迟追踪
+        studio2k  = 2, // 2048：经典工作室声像与单声道兼容窗
+        subMono8k = 3  // 8192：超低频单声道抵消与重叠乐器精细隔离
+    };
+
     explicit StereoMapModule (AnalyserHub& hub);
     ~StereoMapModule() override;
 
@@ -67,6 +75,9 @@ public:
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
     void setFftScale    (y2k::fscale::Scale s);
+    void setFftMode     (FftMode m);
+    FftMode getFftMode() const noexcept { return fftMode; }
+    AnalyserHub::FftSpec activeFftSpec() const noexcept;
     void setVisualStyle (VisualStyle s);
     void setFreqRange   (FreqRange r);
     void setSmoothing   (float mult);
@@ -145,6 +156,7 @@ private:
     std::vector<float> peakCancelByBand;  // 峰值保持最大抵消量
 
     Mode mode = Mode::pan;
+    FftMode fftMode = FftMode::multiRes;
     y2k::fscale::Scale fftScale = y2k::fscale::Scale::log;   // 构造默认 = 旧外观
     VisualStyle visualStyle = VisualStyle::curve;
     FreqRange   freqRange   = FreqRange::full;

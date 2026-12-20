@@ -6,6 +6,1731 @@
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
+#include "source/analysis/music/RealFft.h"
+
+// ==========================================================
+// AnalyserHub::SpectrumBank —— 共享按需多阶 FFT 与单帧解析重分配缓存引擎
+//
+// 核心性能保障（"多模块并开零重复计算、实时音频线程零 FFT"）：
+//   1. 实时音频线程（pushSamplesToSpectrum）仅做逐块消毒写入 32768 样本双声道环形缓冲，
+//      耗时恒定 < 1 µs，零 FFT、零堆分配、零大尺寸 hop 尖峰；
+//   2. UI 帧分发（FrameDispatcher::dispatch）开始时锁定一次双声道快照（epoch 自增），
+//      整个 listener fanout 期间所有模块（Spectrum / Spectrogram / Spectrogram 3D /
+//      Stereo Map / Polar Radar / VirtuPet / Pitch）共享同一份时序一致的快照；
+//   3. 7 个 2 的幂阶数槽（512 / 1024 / 2048 / 4096 / 8192 / 16384 / 32768）按需懒加载：
+//      · 同一帧内任意数量模块请求同一阶数，底层 FFT 至多执行 1 次（Mid）或 2 次（L+R 线性推导 Mid/Side）；
+//      · 采用去直流无窗实数 FFT + 7 抽头频域 4 项 Nuttall C1 连续窗（-93.3 dB 旁瓣），
+//        一次 FFT 同时产出经典平滑幅度（与原 Hann 0 dBFS 口径严格对齐）及 Auger-Flandrin 单帧解析导数重分配；
+//      · 纯静音帧（峰值 < 1e-9）直接短路跳过全部 FFT，待机 CPU 趋近于 0。
+// ==========================================================
+class AnalyserHub::SpectrumBank
+{
+public:
+    static constexpr int kMinOrder   = 9;   // 512
+    static constexpr int kMaxOrder   = 15;  // 32768
+    static constexpr int kNumOrders  = kMaxOrder - kMinOrder + 1;
+    static constexpr int kHistoryCap = AnalyserHub::stereoHistoryBufferSize; // 32768
+    static constexpr int kMaxBands   = 5;
+
+    explicit SpectrumBank (AnalyserHub& ownerRef)
+        : owner (ownerRef),
+          latchedL ((size_t) kHistoryCap, 0.0f),
+          latchedR ((size_t) kHistoryCap, 0.0f)
+    {
+        for (int i = 0; i < kNumOrders; ++i)
+            slots[(size_t) i] = std::make_unique<OrderSlot> (kMinOrder + i);
+    }
+
+    void reset()
+    {
+        const juce::ScopedLock sl (bankLock);
+        std::fill (latchedL.begin(), latchedL.end(), 0.0f);
+        std::fill (latchedR.begin(), latchedR.end(), 0.0f);
+        specDataIir.fill (0.0f);
+        latchedTotalSamples = 0;
+        latchedValidLen     = 0;
+        latchedSilent       = true;
+        inDispatchedUiFrame = false;
+        ++currentEpoch;
+    }
+
+    juce::uint64 getTotalFftExecutions() const noexcept
+    {
+        return totalFftExecutions.load (std::memory_order_relaxed);
+    }
+
+    void beginDispatchedFrame (std::array<float, AnalyserHub::spectrumMagSize>& outMag1024,
+                               std::array<float, AnalyserHub::spectrumBins>& outSpec160,
+                               int& outPitchFftSize)
+    {
+        const juce::ScopedLock sl (bankLock);
+        inDispatchedUiFrame = false;
+        ensureLatchedUnderLock();
+        inDispatchedUiFrame = true;
+
+        constexpr int kSummaryFftSize = 2048; // 1024 bins 1:1 覆盖 0..Nyquist，保证 VirtuPet 与 Pitch 口径恒定
+        outPitchFftSize = kSummaryFftSize;
+
+        if (latchedSilent)
+        {
+            outMag1024.fill (0.0f);
+            for (size_t i = 0; i < specDataIir.size(); ++i)
+            {
+                const float decayed = specDataIir[i] * 0.85f;
+                specDataIir[i] = (std::isfinite (decayed) && decayed >= 1.0e-5f) ? decayed : 0.0f;
+            }
+            outSpec160 = specDataIir;
+            return;
+        }
+
+        auto& slot = getSlotForSize (kSummaryFftSize);
+        slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+
+        const int availBins = slot.halfN; // 1024
+        const size_t copyN  = juce::jmin (outMag1024.size(), (size_t) availBins);
+        std::memcpy (outMag1024.data(), slot.magMid.data(), sizeof (float) * copyN);
+        if (copyN < outMag1024.size())
+            std::fill (outMag1024.begin() + (std::ptrdiff_t) copyN, outMag1024.end(), 0.0f);
+
+        const double sr  = getSafeSampleRate();
+        const double nyq = sr * 0.5;
+        for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
+        {
+            const float norm = (float) iBin / (float) juce::jmax (1, AnalyserHub::spectrumBins - 1);
+            const float skew = std::pow (norm, 2.3f);
+            const int   fBin = juce::jlimit (0, availBins - 1,
+                                             (int) std::lround (skew * (float) (availBins - 1)));
+            const float rawMag = slot.magMid[(size_t) fBin];
+            const float mag    = std::isfinite (rawMag) ? rawMag : 0.0f;
+            float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag));
+
+            const double freq = (double) fBin * nyq / (double) juce::jmax (1, availBins - 1);
+            db += 4.5f * (float) std::log2 (juce::jmax (20.0, freq) / 1000.0);
+
+            const float rawMapped = juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f);
+            const float mapped    = std::isfinite (rawMapped) ? juce::jlimit (0.0f, 1.0f, rawMapped) : 0.0f;
+
+            const float rawPrev = specDataIir[(size_t) iBin];
+            const float prev    = std::isfinite (rawPrev) ? rawPrev : 0.0f;
+            const float alpha   = (mapped > prev) ? 0.6f : 0.15f;
+            const float nextVal = prev + alpha * (mapped - prev);
+            specDataIir[(size_t) iBin] = std::isfinite (nextVal) ? nextVal : 0.0f;
+        }
+        outSpec160 = specDataIir;
+    }
+
+    void endDispatchedFrame() noexcept
+    {
+        const juce::ScopedLock sl (bankLock);
+        inDispatchedUiFrame = false;
+    }
+
+    void copySnapshot160 (juce::Array<float>& dest)
+    {
+        dest.resize (AnalyserHub::spectrumBins);
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (! latchedSilent && specDataUpdatedEpoch != currentEpoch)
+        {
+            auto& slot = getSlotForSize (2048);
+            slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            const int availBins = slot.halfN;
+            const double nyq    = getSafeSampleRate() * 0.5;
+            for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
+            {
+                const float norm = (float) iBin / (float) juce::jmax (1, AnalyserHub::spectrumBins - 1);
+                const float skew = std::pow (norm, 2.3f);
+                const int   fBin = juce::jlimit (0, availBins - 1,
+                                                 (int) std::lround (skew * (float) (availBins - 1)));
+                const float mag = std::isfinite (slot.magMid[(size_t) fBin]) ? slot.magMid[(size_t) fBin] : 0.0f;
+                float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag));
+                const double freq = (double) fBin * nyq / (double) juce::jmax (1, availBins - 1);
+                db += 4.5f * (float) std::log2 (juce::jmax (20.0, freq) / 1000.0);
+                const float mapped = juce::jlimit (0.0f, 1.0f, juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f));
+                const float prev   = std::isfinite (specDataIir[(size_t) iBin]) ? specDataIir[(size_t) iBin] : 0.0f;
+                const float alpha  = (mapped > prev) ? 0.6f : 0.15f;
+                specDataIir[(size_t) iBin] = prev + alpha * (mapped - prev);
+            }
+            specDataUpdatedEpoch = currentEpoch;
+        }
+        std::memcpy (dest.getRawDataPointer(), specDataIir.data(),
+                     sizeof (float) * (size_t) AnalyserHub::spectrumBins);
+    }
+
+    void copyMagnitudes1024 (juce::Array<float>& dest)
+    {
+        dest.resize (AnalyserHub::spectrumMagSize);
+        auto* out = dest.getRawDataPointer();
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (latchedSilent)
+        {
+            std::fill_n (out, (size_t) AnalyserHub::spectrumMagSize, 0.0f);
+            return;
+        }
+
+        const int legacyN = clampPow2 (owner.mainFftSizeRequest.load (std::memory_order_relaxed), 512, 32768);
+        auto& slot = getSlotForSize (legacyN);
+        slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+        const size_t n = juce::jmin ((size_t) AnalyserHub::spectrumMagSize, (size_t) slot.halfN);
+        std::memcpy (out, slot.magMid.data(), sizeof (float) * n);
+        if (n < (size_t) AnalyserHub::spectrumMagSize)
+            std::fill (out + n, out + AnalyserHub::spectrumMagSize, 0.0f);
+    }
+
+    bool getSharedRawMidFft (int fftSize, std::vector<float>& outRe, std::vector<float>& outIm)
+    {
+        int s = 1;
+        while (s < fftSize && s < 32768) s <<= 1;
+        if (s != fftSize || s < 512 || s > 32768)
+            return false;
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        const int bins = (s >> 1) + 1;
+        if (latchedSilent)
+        {
+            outRe.assign ((size_t) bins, 0.0f);
+            outIm.assign ((size_t) bins, 0.0f);
+            return true;
+        }
+
+        auto& slot = getSlotForSize (s);
+        slot.ensureRawMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+        outRe.assign (slot.rawMidRe.begin(), slot.rawMidRe.begin() + bins);
+        outIm.assign (slot.rawMidIm.begin(), slot.rawMidIm.begin() + bins);
+        return true;
+    }
+
+    void getBlendedSingleChannel (juce::Array<float>& dest,
+                                  SpectrumSource src,
+                                  int numPoints,
+                                  float fMin,
+                                  float fMax,
+                                  bool perBin,
+                                  y2k::fscale::Scale scale,
+                                  FftSpec spec)
+    {
+        numPoints = juce::jmax (2, numPoints);
+        dest.resize (numPoints);
+        float* out = dest.getRawDataPointer();
+
+        const double sr      = getSafeSampleRate();
+        const double nyquist = sr * 0.5;
+        const double fLo     = juce::jmax (1.0, (double) fMin);
+        const double fHi     = juce::jmin (nyquist, (double) fMax);
+        if (fHi <= fLo)
+        {
+            std::fill_n (out, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (latchedSilent)
+        {
+            std::fill_n (out, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        BandPlan bands[kMaxBands] {};
+        int numBands = 0;
+        buildBandPlan (spec, sr, bands, numBands);
+        if (numBands <= 0)
+        {
+            std::fill_n (out, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        ensureAxisGrid (axisGridA, numPoints, fLo, fHi, scale);
+        const bool needStereo = (src != SpectrumSource::mid);
+
+        if (numBands == 1)
+        {
+            auto& slot = getSlotForSize (bands[0].fftSize);
+            if (needStereo)
+                slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            else
+                slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+
+            const float* magPtr = slot.channelMagPtr (src);
+            const double invBinHz = (double) slot.fftSize / sr;
+            sampleSingleBandToGrid (magPtr, slot.halfN, invBinHz, axisGridA, perBin, out);
+            return;
+        }
+
+        accumA.assign ((size_t) numPoints, 0.0f);
+
+        // 预热当前需要的所有频段槽（0 重复计算），并测算低中频瞬态阶梯补偿权重：
+        //   大窗对称 Nuttall 右边缘（t=NOW）权重趋近 0，纯稳态时 S_fast <= S_slow（补偿权重=0，100% 保持 8K/16K 窄峰分离）；
+        //   底鼓/军鼓刚起音的前 16~60 ms 内 S_1K/S_2K >> S_8K，零额外 FFT 渐进借用已算好的快窗包络，消除低频视觉迟滞。
+        const OrderSlot* bandSlots[kMaxBands] {};
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            if (band.activeMaxHz < fLo * 0.95 || band.activeMinHz > fHi * 1.05)
+                continue;
+            auto& slot = getSlotForSize (band.fftSize);
+            if (needStereo)
+                slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            else
+                slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            bandSlots[b] = &slot;
+        }
+
+        const OrderSlot* fast2kSlot = nullptr;
+        const OrderSlot* fast1kSlot = nullptr;
+        for (int b = 0; b < numBands; ++b)
+        {
+            if (bandSlots[b] == nullptr) continue;
+            if (bandSlots[b]->fftSize == 2048 * sampleRateMultiplier (sr)) fast2kSlot = bandSlots[b];
+            if (bandSlots[b]->fftSize == 1024 * sampleRateMultiplier (sr)) fast1kSlot = bandSlots[b];
+        }
+        const float pFast2k = (fast2kSlot != nullptr)
+                                  ? bandRegionPower (fast2kSlot->channelMagPtr (src), fast2kSlot->halfN, sr / (double) fast2kSlot->fftSize, 560.0)
+                                  : 0.0f;
+        const float pFast1k = (fast1kSlot != nullptr)
+                                  ? bandRegionPower (fast1kSlot->channelMagPtr (src), fast1kSlot->halfN, sr / (double) fast1kSlot->fftSize, 560.0)
+                                  : 0.0f;
+
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            const OrderSlot* slotPtr = bandSlots[b];
+            if (slotPtr == nullptr)
+                continue;
+
+            const float* magPtr   = slotPtr->channelMagPtr (src);
+            const double invBinHz = (double) slotPtr->fftSize / sr;
+            const int    maxBin   = slotPtr->halfN;
+
+            float wAtk2k = 0.0f;
+            float wAtk1k = 0.0f;
+            if (slotPtr->fftSize > 2048 * sampleRateMultiplier (sr) && (fast2kSlot != nullptr || fast1kSlot != nullptr))
+            {
+                const float pSelf = bandRegionPower (magPtr, maxBin, sr / (double) slotPtr->fftSize, 560.0);
+                if (fast2kSlot != nullptr && pFast2k > pSelf * 2.2f)
+                    wAtk2k = juce::jlimit (0.0f, 0.94f, (pFast2k / juce::jmax (1.0e-12f, pSelf) - 2.2f) * 0.16f);
+                const float ref2k = juce::jmax (pSelf, pFast2k);
+                if (fast1kSlot != nullptr && pFast1k > ref2k * 2.4f)
+                    wAtk1k = juce::jlimit (0.0f, 0.90f, (pFast1k / juce::jmax (1.0e-12f, ref2k) - 2.4f) * 0.16f);
+            }
+            else if (slotPtr->fftSize == 2048 * sampleRateMultiplier (sr) && fast1kSlot != nullptr)
+            {
+                if (pFast1k > pFast2k * 2.4f)
+                    wAtk1k = juce::jlimit (0.0f, 0.88f, (pFast1k / juce::jmax (1.0e-12f, pFast2k) - 2.4f) * 0.16f);
+            }
+
+            const float* mag2k   = (wAtk2k > 0.0f && fast2kSlot != nullptr) ? fast2kSlot->channelMagPtr (src) : nullptr;
+            const double invHz2k = (mag2k != nullptr) ? ((double) fast2kSlot->fftSize / sr) : 0.0;
+            const int    maxB2k  = (mag2k != nullptr) ? fast2kSlot->halfN : 0;
+
+            const float* mag1k   = (wAtk1k > 0.0f && fast1kSlot != nullptr) ? fast1kSlot->channelMagPtr (src) : nullptr;
+            const double invHz1k = (mag1k != nullptr) ? ((double) fast1kSlot->fftSize / sr) : 0.0;
+            const int    maxB1k  = (mag1k != nullptr) ? fast1kSlot->halfN : 0;
+
+            for (int i = 0; i < numPoints; ++i)
+            {
+                const double fc = axisGridA.centerHz[(size_t) i];
+                const float  w  = bandPowerWeight (band, fc);
+                if (w <= 1.0e-6f)
+                    continue;
+
+                const double e0 = axisGridA.edgeHz[(size_t) i];
+                const double e1 = axisGridA.edgeHz[(size_t) (i + 1)];
+                const float mv  = sampleBandMag (magPtr, maxBin, invBinHz, fc, e0, e1, perBin);
+                float pVal = mv * mv;
+                if (mag2k != nullptr)
+                {
+                    const float m2 = sampleBandMag (mag2k, maxB2k, invHz2k, fc, e0, e1, perBin);
+                    pVal = juce::jmax (pVal, wAtk2k * (m2 * m2));
+                }
+                if (mag1k != nullptr)
+                {
+                    const float m1 = sampleBandMag (mag1k, maxB1k, invHz1k, fc, e0, e1, perBin);
+                    pVal = juce::jmax (pVal, wAtk1k * (m1 * m1));
+                }
+                accumA[(size_t) i] += w * pVal;
+            }
+        }
+
+        for (int i = 0; i < numPoints; ++i)
+            out[i] = std::sqrt (juce::jmax (0.0f, accumA[(size_t) i]));
+    }
+
+    void getBlendedLR (juce::Array<float>& destL,
+                       juce::Array<float>& destR,
+                       int numPoints,
+                       float fMin,
+                       float fMax,
+                       bool perBin,
+                       y2k::fscale::Scale scale,
+                       FftSpec spec)
+    {
+        numPoints = juce::jmax (2, numPoints);
+        destL.resize (numPoints);
+        destR.resize (numPoints);
+        float* outL = destL.getRawDataPointer();
+        float* outR = destR.getRawDataPointer();
+
+        const double sr      = getSafeSampleRate();
+        const double nyquist = sr * 0.5;
+        const double fLo     = juce::jmax (1.0, (double) fMin);
+        const double fHi     = juce::jmin (nyquist, (double) fMax);
+        if (fHi <= fLo)
+        {
+            std::fill_n (outL, (size_t) numPoints, 0.0f);
+            std::fill_n (outR, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (latchedSilent)
+        {
+            std::fill_n (outL, (size_t) numPoints, 0.0f);
+            std::fill_n (outR, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        BandPlan bands[kMaxBands] {};
+        int numBands = 0;
+        buildBandPlan (spec, sr, bands, numBands);
+        if (numBands <= 0)
+        {
+            std::fill_n (outL, (size_t) numPoints, 0.0f);
+            std::fill_n (outR, (size_t) numPoints, 0.0f);
+            return;
+        }
+
+        ensureAxisGrid (axisGridB, numPoints, fLo, fHi, scale);
+
+        if (numBands == 1)
+        {
+            auto& slot = getSlotForSize (bands[0].fftSize);
+            slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            const double invBinHz = (double) slot.fftSize / sr;
+            sampleSingleBandToGrid (slot.magL.data(), slot.halfN, invBinHz, axisGridB, perBin, outL);
+            sampleSingleBandToGrid (slot.magR.data(), slot.halfN, invBinHz, axisGridB, perBin, outR);
+            return;
+        }
+
+        accumA.assign ((size_t) numPoints, 0.0f);
+        accumB.assign ((size_t) numPoints, 0.0f);
+
+        const OrderSlot* bandSlots[kMaxBands] {};
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            if (band.activeMaxHz < fLo * 0.95 || band.activeMinHz > fHi * 1.05)
+                continue;
+            auto& slot = getSlotForSize (band.fftSize);
+            slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+            bandSlots[b] = &slot;
+        }
+
+        const OrderSlot* fast2kSlot = nullptr;
+        const OrderSlot* fast1kSlot = nullptr;
+        for (int b = 0; b < numBands; ++b)
+        {
+            if (bandSlots[b] == nullptr) continue;
+            if (bandSlots[b]->fftSize == 2048 * sampleRateMultiplier (sr)) fast2kSlot = bandSlots[b];
+            if (bandSlots[b]->fftSize == 1024 * sampleRateMultiplier (sr)) fast1kSlot = bandSlots[b];
+        }
+        const float pFast2k = (fast2kSlot != nullptr)
+                                  ? 0.5f * (bandRegionPower (fast2kSlot->magL.data(), fast2kSlot->halfN, sr / (double) fast2kSlot->fftSize, 560.0)
+                                          + bandRegionPower (fast2kSlot->magR.data(), fast2kSlot->halfN, sr / (double) fast2kSlot->fftSize, 560.0))
+                                  : 0.0f;
+        const float pFast1k = (fast1kSlot != nullptr)
+                                  ? 0.5f * (bandRegionPower (fast1kSlot->magL.data(), fast1kSlot->halfN, sr / (double) fast1kSlot->fftSize, 560.0)
+                                          + bandRegionPower (fast1kSlot->magR.data(), fast1kSlot->halfN, sr / (double) fast1kSlot->fftSize, 560.0))
+                                  : 0.0f;
+
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            const OrderSlot* slotPtr = bandSlots[b];
+            if (slotPtr == nullptr)
+                continue;
+
+            const float* ptrL     = slotPtr->magL.data();
+            const float* ptrR     = slotPtr->magR.data();
+            const double invBinHz = (double) slotPtr->fftSize / sr;
+            const int    maxBin   = slotPtr->halfN;
+
+            float wAtk2k = 0.0f;
+            float wAtk1k = 0.0f;
+            if (slotPtr->fftSize > 2048 * sampleRateMultiplier (sr) && (fast2kSlot != nullptr || fast1kSlot != nullptr))
+            {
+                const float pSelf = 0.5f * (bandRegionPower (ptrL, maxBin, sr / (double) slotPtr->fftSize, 560.0)
+                                          + bandRegionPower (ptrR, maxBin, sr / (double) slotPtr->fftSize, 560.0));
+                if (fast2kSlot != nullptr && pFast2k > pSelf * 2.2f)
+                    wAtk2k = juce::jlimit (0.0f, 0.94f, (pFast2k / juce::jmax (1.0e-12f, pSelf) - 2.2f) * 0.16f);
+                const float ref2k = juce::jmax (pSelf, pFast2k);
+                if (fast1kSlot != nullptr && pFast1k > ref2k * 2.4f)
+                    wAtk1k = juce::jlimit (0.0f, 0.90f, (pFast1k / juce::jmax (1.0e-12f, ref2k) - 2.4f) * 0.16f);
+            }
+            else if (slotPtr->fftSize == 2048 * sampleRateMultiplier (sr) && fast1kSlot != nullptr)
+            {
+                if (pFast1k > pFast2k * 2.4f)
+                    wAtk1k = juce::jlimit (0.0f, 0.88f, (pFast1k / juce::jmax (1.0e-12f, pFast2k) - 2.4f) * 0.16f);
+            }
+
+            const bool use2k = (wAtk2k > 0.0f && fast2kSlot != nullptr);
+            const bool use1k = (wAtk1k > 0.0f && fast1kSlot != nullptr);
+            const double invHz2k = use2k ? ((double) fast2kSlot->fftSize / sr) : 0.0;
+            const double invHz1k = use1k ? ((double) fast1kSlot->fftSize / sr) : 0.0;
+
+            for (int i = 0; i < numPoints; ++i)
+            {
+                const double fc = axisGridB.centerHz[(size_t) i];
+                const float  w  = bandPowerWeight (band, fc);
+                if (w <= 1.0e-6f)
+                    continue;
+
+                const double e0 = axisGridB.edgeHz[(size_t) i];
+                const double e1 = axisGridB.edgeHz[(size_t) (i + 1)];
+                const float mL  = sampleBandMag (ptrL, maxBin, invBinHz, fc, e0, e1, perBin);
+                const float mR  = sampleBandMag (ptrR, maxBin, invBinHz, fc, e0, e1, perBin);
+                float pL = mL * mL;
+                float pR = mR * mR;
+                if (use2k)
+                {
+                    const float mL2 = sampleBandMag (fast2kSlot->magL.data(), fast2kSlot->halfN, invHz2k, fc, e0, e1, perBin);
+                    const float mR2 = sampleBandMag (fast2kSlot->magR.data(), fast2kSlot->halfN, invHz2k, fc, e0, e1, perBin);
+                    pL = juce::jmax (pL, wAtk2k * (mL2 * mL2));
+                    pR = juce::jmax (pR, wAtk2k * (mR2 * mR2));
+                }
+                if (use1k)
+                {
+                    const float mL1 = sampleBandMag (fast1kSlot->magL.data(), fast1kSlot->halfN, invHz1k, fc, e0, e1, perBin);
+                    const float mR1 = sampleBandMag (fast1kSlot->magR.data(), fast1kSlot->halfN, invHz1k, fc, e0, e1, perBin);
+                    pL = juce::jmax (pL, wAtk1k * (mL1 * mL1));
+                    pR = juce::jmax (pR, wAtk1k * (mR1 * mR1));
+                }
+                accumA[(size_t) i] += w * pL;
+                accumB[(size_t) i] += w * pR;
+            }
+        }
+
+        for (int i = 0; i < numPoints; ++i)
+        {
+            outL[i] = std::sqrt (juce::jmax (0.0f, accumA[(size_t) i]));
+            outR[i] = std::sqrt (juce::jmax (0.0f, accumB[(size_t) i]));
+        }
+    }
+
+    void copyBins (juce::Array<float>& dest,
+                   SpectrumSource src,
+                   double& outBinHz,
+                   FftSpec spec)
+    {
+        const double sr = getSafeSampleRate();
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+
+        int targetN = owner.mainFftSizeRequest.load (std::memory_order_relaxed);
+        if (spec.rule == FftRule::fixedSize)
+        {
+            targetN = spec.fftSize;
+            if (spec.scaleWithSampleRate)
+                targetN *= sampleRateMultiplier (sr);
+        }
+        else if (spec.rule == FftRule::multiRes)
+        {
+            targetN = 4096 * sampleRateMultiplier (sr);
+        }
+        else if (spec.rule == FftRule::multiResHq)
+        {
+            targetN = 8192 * sampleRateMultiplier (sr);
+        }
+        const int fftN = clampPow2 (targetN, 512, 32768);
+        const int nBins = fftN >> 1;
+        outBinHz = sr / (double) fftN;
+
+        dest.resize (nBins);
+        if (latchedSilent)
+        {
+            std::fill_n (dest.getRawDataPointer(), (size_t) nBins, 0.0f);
+            return;
+        }
+
+        auto& slot = getSlotForSize (fftN);
+        if (src == SpectrumSource::mid)
+            slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+        else
+            slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+
+        std::memcpy (dest.getRawDataPointer(), slot.channelMagPtr (src), sizeof (float) * (size_t) nBins);
+    }
+
+    void copyMultiResPoints (juce::Array<float>& outMags,
+                             juce::Array<float>& outFreqsHz,
+                             SpectrumSource src,
+                             float fMin,
+                             float fMax,
+                             bool highResLowEnd)
+    {
+        outMags.clearQuick();
+        outFreqsHz.clearQuick();
+
+        const double sr      = getSafeSampleRate();
+        const double nyquist = sr * 0.5;
+        const double fLo     = juce::jmax (1.0, (double) fMin);
+        const double fHi     = juce::jmin (nyquist, (double) fMax);
+        if (fHi <= fLo)
+            return;
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+
+        BandPlan bands[kMaxBands] {};
+        int numBands = 0;
+        buildBandPlan (highResLowEnd ? FftSpec::multiResHq() : FftSpec::multiRes(), sr, bands, numBands);
+        if (numBands <= 0)
+            return;
+
+        const bool needStereo = (src != SpectrumSource::mid);
+        const float* bandPtrs[kMaxBands] {};
+        int          bandMaxBin[kMaxBands] {};
+        double       bandBinHz[kMaxBands] {};
+
+        if (! latchedSilent)
+        {
+            for (int b = 0; b < numBands; ++b)
+            {
+                if (bands[b].activeMaxHz < fLo * 0.90 || bands[b].activeMinHz > fHi * 1.10)
+                    continue;
+                auto& slot = getSlotForSize (bands[b].fftSize);
+                if (needStereo)
+                    slot.ensureMagStereo (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+                else
+                    slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+                bandPtrs[b]   = slot.channelMagPtr (src);
+                bandMaxBin[b] = slot.halfN;
+                bandBinHz[b]  = sr / (double) slot.fftSize;
+            }
+        }
+        else
+        {
+            for (int b = 0; b < numBands; ++b)
+            {
+                bandMaxBin[b] = bands[b].fftSize >> 1;
+                bandBinHz[b]  = sr / (double) bands[b].fftSize;
+            }
+        }
+
+        auto interpBandAt = [&] (int b, double freqHz) noexcept -> float
+        {
+            const float* ptr = bandPtrs[b];
+            if (ptr == nullptr || bandBinHz[b] <= 0.0 || bandMaxBin[b] <= 1)
+                return 0.0f;
+            const double bf = freqHz / bandBinHz[b];
+            const int i0    = juce::jlimit (0, bandMaxBin[b] - 1, (int) std::floor (bf));
+            const int i1    = juce::jmin (bandMaxBin[b] - 1, i0 + 1);
+            const float fr  = (float) juce::jlimit (0.0, 1.0, bf - (double) i0);
+            return ptr[i0] + (ptr[i1] - ptr[i0]) * fr;
+        };
+
+        outMags.ensureStorageAllocated (512);
+        outFreqsHz.ensureStorageAllocated (512);
+
+        double lastEmittedHz = 0.0;
+        for (int b = 0; b < numBands; ++b)
+        {
+            const double segLo = (b == 0)            ? fLo : juce::jmax (fLo, kCrossHz[b - 1]);
+            const double segHi = (b == numBands - 1) ? fHi : juce::jmin (fHi, kCrossHz[b]);
+            if (segHi <= segLo || bandBinHz[b] <= 0.0)
+                continue;
+
+            const double bHz = bandBinHz[b];
+            const int kStart = juce::jmax (1, (int) std::ceil (segLo / bHz));
+            const int kEnd   = juce::jmin (bandMaxBin[b] - 1, (int) std::floor (segHi / bHz));
+            for (int k = kStart; k <= kEnd; ++k)
+            {
+                const double f = (double) k * bHz;
+                if (f <= lastEmittedHz + 1.0e-3 || f < fLo || f > fHi)
+                    continue;
+
+                float mag = 0.0f;
+                if (! latchedSilent)
+                {
+                    const float wSelf = bandPowerWeight (bands[b], f);
+                    const float mSelf = (bandPtrs[b] != nullptr) ? bandPtrs[b][k] : 0.0f;
+                    if (wSelf >= 0.9999f)
+                    {
+                        mag = mSelf;
+                    }
+                    else
+                    {
+                        float eSum = wSelf * (mSelf * mSelf);
+                        if (b > 0)
+                        {
+                            const float wPrev = bandPowerWeight (bands[b - 1], f);
+                            if (wPrev > 1.0e-6f)
+                            {
+                                const float mPrev = interpBandAt (b - 1, f);
+                                eSum += wPrev * (mPrev * mPrev);
+                            }
+                        }
+                        if (b + 1 < numBands)
+                        {
+                            const float wNext = bandPowerWeight (bands[b + 1], f);
+                            if (wNext > 1.0e-6f)
+                            {
+                                const float mNext = interpBandAt (b + 1, f);
+                                eSum += wNext * (mNext * mNext);
+                            }
+                        }
+                        mag = std::sqrt (juce::jmax (0.0f, eSum));
+                    }
+                }
+
+                outFreqsHz.add ((float) f);
+                outMags.add (mag);
+                lastEmittedHz = f;
+            }
+        }
+    }
+
+    void getReassignedBlended (juce::Array<float>& dest,
+                               int numPoints,
+                               float fMin,
+                               float fMax,
+                               y2k::fscale::Scale scale,
+                               FftSpec spec)
+    {
+        numPoints = juce::jmax (2, numPoints);
+        dest.resize (numPoints);
+        float* out = dest.getRawDataPointer();
+        std::fill_n (out, (size_t) numPoints, 0.0f);
+
+        const double sr      = getSafeSampleRate();
+        const double nyquist = sr * 0.5;
+        const double fLo     = juce::jmax (1.0, (double) fMin);
+        const double fHi     = juce::jmin (nyquist, (double) fMax);
+        if (fHi <= fLo)
+            return;
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (latchedSilent)
+            return;
+
+        BandPlan bands[kMaxBands] {};
+        int numBands = 0;
+        buildBandPlan (spec, sr, bands, numBands);
+        if (numBands <= 0)
+            return;
+
+        accumA.assign ((size_t) numPoints, 0.0f);
+        constexpr float  kAbsMinM2    = 1.0e-11f;
+        constexpr float  kOctRelScale = 3.9810717e-6f; // -54 dB 局部动态门限
+        constexpr double kCohFullBins = 0.35;
+        constexpr double kCohZeroBins = 0.95;
+        constexpr double kInvCohSpan  = 1.0 / (kCohZeroBins - kCohFullBins);
+        const double     fLoGuard     = fLo * 0.985;
+        const double     fHiGuard     = fHi * 1.015;
+        const double     maxRowD      = (double) (numPoints - 1);
+
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            if (band.activeMaxHz < fLo * 0.95 || band.activeMinHz > fHi * 1.05)
+                continue;
+
+            auto& slot = getSlotForSize (band.fftSize);
+            slot.ensureReassMid (currentEpoch, sr, latchedL.data(), latchedR.data(), totalFftExecutions);
+
+            const double binHz    = sr / (double) slot.fftSize;
+            const double invBinHz = 1.0 / binHz;
+            const int    kLo      = juce::jlimit (1, slot.halfN - 1, (int) std::floor (juce::jmax (band.activeMinHz, fLo * 0.85) * invBinHz) - 4);
+            const int    kHi      = juce::jlimit (kLo, slot.halfN - 1, (int) std::ceil (juce::jmin (band.activeMaxHz, fHi * 1.15) * invBinHz) + 4);
+
+            std::array<float, 12> octMaxM2 {};
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                if (slot.reassValid[(size_t) k] == 0)
+                    continue;
+                const double fk = (double) slot.reassFhat[(size_t) k];
+                if (fk >= band.activeMinHz && fk <= band.activeMaxHz)
+                {
+                    const int oct = octaveBucket (fk);
+                    octMaxM2[(size_t) oct] = juce::jmax (octMaxM2[(size_t) oct], slot.reassM2[(size_t) k]);
+                }
+            }
+
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                if (slot.reassValid[(size_t) k] == 0)
+                    continue;
+                const float m2 = slot.reassM2[(size_t) k];
+                if (m2 < kAbsMinM2)
+                    continue;
+
+                const double fk = (double) slot.reassFhat[(size_t) k];
+                if (fk < fLoGuard || fk > fHiGuard)
+                    continue;
+
+                const float wBand = bandPowerWeight (band, fk);
+                if (wBand <= 1.0e-6f)
+                    continue;
+
+                const int oct = octaveBucket (fk);
+                float localPeak = octMaxM2[(size_t) oct];
+                if (oct > 0)  localPeak = juce::jmax (localPeak, 0.25f * octMaxM2[(size_t) (oct - 1)]);
+                if (oct < 11) localPeak = juce::jmax (localPeak, 0.25f * octMaxM2[(size_t) (oct + 1)]);
+                if (m2 < juce::jmax (kAbsMinM2, localPeak * kOctRelScale))
+                    continue;
+
+                double bestDiff = 1.0e9;
+                if (k > 1 && slot.reassValid[(size_t) (k - 1)] != 0)
+                    bestDiff = std::min (bestDiff, std::fabs (fk - (double) slot.reassFhat[(size_t) (k - 1)]) * invBinHz);
+                if (k + 1 < slot.halfN && slot.reassValid[(size_t) (k + 1)] != 0)
+                    bestDiff = std::min (bestDiff, std::fabs (fk - (double) slot.reassFhat[(size_t) (k + 1)]) * invBinHz);
+                if (bestDiff >= kCohZeroBins)
+                    continue;
+
+                float wCoh = 1.0f;
+                if (bestDiff > kCohFullBins)
+                {
+                    const double u = (bestDiff - kCohFullBins) * kInvCohSpan;
+                    wCoh = (float) (0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * u)));
+                }
+
+                const double unit = y2k::fscale::toUnit (scale, juce::jlimit (fLo, fHi, fk), fLo, fHi);
+                const double yf   = unit * maxRowD;
+                const int    r0   = juce::jlimit (0, numPoints - 1, (int) std::floor (yf));
+                const int    r1   = juce::jmin (r0 + 1, numPoints - 1);
+                const float  fr   = (float) juce::jlimit (0.0, 1.0, yf - (double) r0);
+                const float  e    = m2 * wCoh * wBand;
+                accumA[(size_t) r0] += e * (1.0f - fr);
+                accumA[(size_t) r1] += e * fr;
+            }
+        }
+
+        for (int i = 0; i < numPoints; ++i)
+            out[i] = std::sqrt (juce::jmax (0.0f, accumA[(size_t) i]));
+    }
+
+    void getReassignedPeaks (std::vector<ReassignedPeak>& out,
+                             float fMinHz,
+                             float fMaxHz,
+                             int maxPeaks,
+                             FftSpec spec)
+    {
+        out.clear();
+        if (maxPeaks <= 0)
+            return;
+
+        const double sr      = getSafeSampleRate();
+        const double nyquist = sr * 0.5;
+        const double fLo     = juce::jmax (1.0, (double) fMinHz);
+        const double fHi     = juce::jmin (nyquist, (double) fMaxHz);
+        if (fHi <= fLo)
+            return;
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        if (latchedSilent)
+            return;
+
+        BandPlan bands[kMaxBands] {};
+        int numBands = 0;
+        buildBandPlan (spec, sr, bands, numBands);
+        if (numBands <= 0)
+            return;
+
+        peakCandidates.clear();
+        segsScratch.clear();
+
+        constexpr float kAbsThreshold = 1.0e-9f;      // ~ -90 dBFS
+        constexpr float kOctRelScale  = 0.002511886f; // -26 dB 同八度显著乐音门限
+
+        for (int b = 0; b < numBands; ++b)
+        {
+            const auto& band = bands[b];
+            if (band.activeMaxHz < fLo * 0.95 || band.activeMinHz > fHi * 1.05)
+                continue;
+
+            auto& slot = getSlotForSize (band.fftSize);
+            slot.ensureReassMid (currentEpoch, sr, latchedL.data(), latchedR.data(), totalFftExecutions);
+
+            const double binHz    = sr / (double) slot.fftSize;
+            const double invBinHz = 1.0 / binHz;
+            const int    kLo      = juce::jlimit (1, slot.halfN - 1, (int) std::floor (juce::jmax (band.activeMinHz, fLo * 0.90) * invBinHz) - 3);
+            const int    kHi      = juce::jlimit (kLo, slot.halfN - 1, (int) std::ceil (juce::jmin (band.activeMaxHz, fHi * 1.10) * invBinHz) + 3);
+
+            std::array<float, 12> octMaxM2 {};
+            float globalMaxM2 = 0.0f;
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                if (slot.reassValid[(size_t) k] == 0)
+                    continue;
+                const float  m2 = slot.reassM2[(size_t) k];
+                const double fk = (double) slot.reassFhat[(size_t) k];
+                if (fk >= band.activeMinHz && fk <= band.activeMaxHz)
+                {
+                    globalMaxM2 = juce::jmax (globalMaxM2, m2);
+                    const int oct = octaveBucket (fk);
+                    octMaxM2[(size_t) oct] = juce::jmax (octMaxM2[(size_t) oct], m2);
+                }
+            }
+
+            // 全局最低 -48 dB 保护防止纯底噪八度冒出随机弱毛刺，同时保留 48 dB 高低频独立动态
+            const float globalGuard = globalMaxM2 * 1.584893e-5f;
+            segsScratch.clear();
+
+            for (int k = kLo; k <= kHi; ++k)
+            {
+                if (slot.reassValid[(size_t) k] == 0)
+                    continue;
+                const float m2 = slot.reassM2[(size_t) k];
+                if (m2 < kAbsThreshold)
+                    continue;
+
+                const double fk = (double) slot.reassFhat[(size_t) k];
+                const int oct = octaveBucket (fk);
+                float localPeak = octMaxM2[(size_t) oct];
+                if (oct > 0)  localPeak = juce::jmax (localPeak, 0.25f * octMaxM2[(size_t) (oct - 1)]);
+                if (oct < 11) localPeak = juce::jmax (localPeak, 0.25f * octMaxM2[(size_t) (oct + 1)]);
+                const float floorM2 = juce::jmax (kAbsThreshold, juce::jmax (globalGuard, localPeak * kOctRelScale));
+                if (m2 < floorM2)
+                    continue;
+
+                if (! segsScratch.empty()
+                    && segsScratch.back().lastBin == k - 1
+                    && std::fabs (fk - segsScratch.back().lastFhat) <= 0.85 * binHz)
+                {
+                    auto& s    = segsScratch.back();
+                    s.fSum    += fk * (double) m2;
+                    s.wSum    += (double) m2;
+                    s.energy  += m2;
+                    s.lastBin  = k;
+                    s.lastFhat = fk;
+                    ++s.bins;
+                }
+                else
+                {
+                    segsScratch.push_back ({ fk * (double) m2, (double) m2, m2, floorM2, fk, k, 1 });
+                }
+            }
+
+            for (const auto& s : segsScratch)
+            {
+                if (s.energy <= 0.0f || s.wSum <= 0.0)
+                    continue;
+                if (s.bins < 2 && s.energy < s.floorM2 * 4.0f)
+                    continue;
+
+                const double f = s.fSum / s.wSum;
+                if (! std::isfinite (f) || f < fLo || f > fHi)
+                    continue;
+
+                const float wBand = bandPowerWeight (band, f);
+                if (wBand <= 1.0e-5f)
+                    continue;
+
+                const float weightedE = s.energy * wBand;
+                const float mag = std::sqrt (weightedE);
+                if (! std::isfinite (mag) || mag < 1.0e-4f)
+                    continue;
+
+                peakCandidates.push_back ({ f, weightedE });
+            }
+        }
+
+        if (peakCandidates.empty())
+            return;
+
+        // 多频段过渡区内同一根稳态乐音可能由相邻两段各贡献 cos² 与 sin² 份额，
+        //   按频率排序并合并 <= 0.8% (~14 cents) 的同源峰，还原 cos²+sin² ≡ 1 完整幅度且杜绝双影线。
+        if (numBands > 1 && peakCandidates.size() > 1)
+        {
+            std::sort (peakCandidates.begin(), peakCandidates.end(),
+                       [] (const PeakCand& a, const PeakCand& b) { return a.freqHz < b.freqHz; });
+            size_t writePos = 0;
+            for (size_t i = 1; i < peakCandidates.size(); ++i)
+            {
+                auto& prev = peakCandidates[writePos];
+                const auto& cur = peakCandidates[i];
+                if (std::fabs (cur.freqHz - prev.freqHz) <= prev.freqHz * 0.008)
+                {
+                    const double e0 = (double) prev.energy;
+                    const double e1 = (double) cur.energy;
+                    const double eSum = e0 + e1;
+                    if (eSum > 0.0)
+                        prev.freqHz = (prev.freqHz * e0 + cur.freqHz * e1) / eSum;
+                    prev.energy = (float) eSum;
+                }
+                else
+                {
+                    peakCandidates[++writePos] = cur;
+                }
+            }
+            peakCandidates.resize (writePos + 1);
+        }
+
+        std::sort (peakCandidates.begin(), peakCandidates.end(),
+                   [] (const PeakCand& a, const PeakCand& b) { return a.energy > b.energy; });
+
+        const int nOut = juce::jmin (maxPeaks, (int) peakCandidates.size());
+        out.reserve ((size_t) nOut);
+        for (int i = 0; i < nOut; ++i)
+            out.push_back ({ peakCandidates[(size_t) i].freqHz, std::sqrt (peakCandidates[(size_t) i].energy) });
+    }
+
+private:
+    // 4 项 Nuttall C1 连续窗系数（与 MultiResSpectrogramEngine 严格一致）
+    static constexpr double kA0 =  0.355768;
+    static constexpr double kA1 = -0.487396;
+    static constexpr double kA2 =  0.144232;
+    static constexpr double kA3 = -0.012604;
+    static constexpr float  kW0f = (float) kA0;
+    static constexpr float  kW1f = (float) (0.5 * kA1);
+    static constexpr float  kW2f = (float) (0.5 * kA2);
+    static constexpr float  kW3f = (float) (0.5 * kA3);
+    static constexpr double kW0d =  kA0;
+    static constexpr double kW1d =  0.5 * kA1;
+    static constexpr double kW2d =  0.5 * kA2;
+    static constexpr double kW3d =  0.5 * kA3;
+    static constexpr double kD1d =  0.5 * 1.0 * kA1;
+    static constexpr double kD2d =  0.5 * 2.0 * kA2;
+    static constexpr double kD3d =  0.5 * 3.0 * kA3;
+    static constexpr double kClassicGainMatch = 0.5 / kA0;    // 0 dBFS 正弦峰值 = 1.0（与 Hann 一致）
+    static constexpr double kReassGainMatch   = 1.2107105486; // sqrt(0.375 / E_nuttall)
+
+    static constexpr double kCrossHz[4]   = { 180.0, 520.0, 1500.0, 4500.0 };
+    static constexpr double kHalfRatio    = 1.2745606273192622; // 2^(+0.35)：0.70 八度宽余弦能量守恒过渡带，兼顾正弦无损与宽带鼓噪丝滑衔接
+    static constexpr double kInvHalfRatio = 0.7845840978967507; // 2^(-0.35)
+    static constexpr double kInvLogSpan   = 1.0 / 0.70;
+
+    struct BandPlan
+    {
+        int    fftSize     = 2048;
+        double activeMinHz = 0.0;
+        double activeMaxHz = 24000.0;
+        double crossLoHz   = 0.0; // <= 0 表示最低频段无下边界衰减
+        double crossHiHz   = 0.0; // <= 0 表示最高频段无上边界衰减
+    };
+
+    struct AxisGrid
+    {
+        int                 numPoints = 0;
+        double              fLo       = 0.0;
+        double              fHi       = 0.0;
+        y2k::fscale::Scale  scale     = y2k::fscale::Scale::log;
+        std::vector<double> centerHz;
+        std::vector<double> edgeHz;
+    };
+
+    struct OrderSlot
+    {
+        explicit OrderSlot (int ord)
+            : order (ord),
+              fftSize (1 << ord),
+              halfN (1 << (ord - 1)),
+              bins ((1 << (ord - 1)) + 1)
+#if JUCE_MAC || JUCE_IOS
+            , vdspFft (ord)
+#endif
+        {}
+
+        int order   = 11;
+        int fftSize = 2048;
+        int halfN   = 1024;
+        int bins    = 1025;
+#if JUCE_MAC || JUCE_IOS
+        juce::dsp::FFT      vdspFft; // macOS/iOS 走 Apple Accelerate vDSP 硬件 SIMD
+#else
+        y2k::music::RealFft realFft; // Windows/Linux 走零分配 N/2 半长实数复解包 FFT（较 JUCE FallbackFFT 快 ~2x 且 32K 零堆分配）
+#endif
+
+        juce::uint64 rawMidEpoch    = 0;
+        juce::uint64 rawStereoEpoch = 0;
+        juce::uint64 magMidEpoch    = 0;
+        juce::uint64 magStereoEpoch = 0;
+        juce::uint64 reassMidEpoch  = 0;
+        double       reassSr        = 0.0;
+
+        std::vector<float>         workBuf;
+        std::vector<float>         rawMidRe, rawMidIm;
+        std::vector<float>         rawLRe, rawLIm, rawRRe, rawRIm;
+        std::vector<float>         magMid;
+        std::vector<float>         magL, magR, magSide;
+        std::vector<float>         reassM2, reassFhat;
+        std::vector<unsigned char> reassValid;
+
+        const float* channelMagPtr (SpectrumSource src) const noexcept
+        {
+            switch (src)
+            {
+                case SpectrumSource::side:  return magSide.data();
+                case SpectrumSource::left:  return magL.data();
+                case SpectrumSource::right: return magR.data();
+                case SpectrumSource::mid:
+                default:                    return magMid.data();
+            }
+        }
+
+        void transformTimeBufferToComplex (std::vector<float>& outRe, std::vector<float>& outIm,
+                                           std::atomic<juce::uint64>& execCounter)
+        {
+            outRe.resize ((size_t) bins);
+            outIm.resize ((size_t) bins);
+#if JUCE_MAC || JUCE_IOS
+            std::fill_n (workBuf.data() + fftSize, (size_t) fftSize, 0.0f);
+            vdspFft.performRealOnlyForwardTransform (workBuf.data(), true);
+            for (int k = 0; k <= halfN; ++k)
+            {
+                const size_t bi = (size_t) (2 * k);
+                outRe[(size_t) k] = std::isfinite (workBuf[bi])     ? workBuf[bi]     : 0.0f;
+                outIm[(size_t) k] = std::isfinite (workBuf[bi + 1]) ? workBuf[bi + 1] : 0.0f;
+            }
+#else
+            if (! realFft.isPrepared() || realFft.size() != fftSize)
+                realFft.prepare (fftSize);
+            realFft.forwardRealComplex (workBuf.data(), outRe.data(), outIm.data());
+            for (int k = 0; k <= halfN; ++k)
+            {
+                if (! std::isfinite (outRe[(size_t) k])) outRe[(size_t) k] = 0.0f;
+                if (! std::isfinite (outIm[(size_t) k])) outIm[(size_t) k] = 0.0f;
+            }
+#endif
+            execCounter.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        void runRealFftOnSlice (const float* slice, std::vector<float>& outRe, std::vector<float>& outIm,
+                                std::atomic<juce::uint64>& execCounter)
+        {
+#if JUCE_MAC || JUCE_IOS
+            workBuf.resize ((size_t) fftSize * 2u);
+#else
+            workBuf.resize ((size_t) fftSize);
+#endif
+            double sum = 0.0;
+            for (int i = 0; i < fftSize; ++i)
+                sum += (double) slice[i];
+            const float mean = (float) (sum / (double) fftSize);
+
+            for (int i = 0; i < fftSize; ++i)
+                workBuf[(size_t) i] = slice[i] - mean;
+
+            transformTimeBufferToComplex (outRe, outIm, execCounter);
+        }
+
+        void ensureRawMid (juce::uint64 epoch, const float* histL, const float* histR,
+                           std::atomic<juce::uint64>& execCounter)
+        {
+            if (rawMidEpoch == epoch)
+                return;
+
+            rawMidRe.resize ((size_t) bins);
+            rawMidIm.resize ((size_t) bins);
+
+            // 若同帧已算过立体声 L/R 无窗 FFT，利用 DFT 线性性 O(N) 直接合成 Mid（0 次额外 FFT）
+            if (rawStereoEpoch == epoch)
+            {
+                for (int k = 0; k < bins; ++k)
+                {
+                    rawMidRe[(size_t) k] = 0.5f * (rawLRe[(size_t) k] + rawRRe[(size_t) k]);
+                    rawMidIm[(size_t) k] = 0.5f * (rawLIm[(size_t) k] + rawRIm[(size_t) k]);
+                }
+                rawMidEpoch = epoch;
+                return;
+            }
+
+#if JUCE_MAC || JUCE_IOS
+            workBuf.resize ((size_t) fftSize * 2u);
+#else
+            workBuf.resize ((size_t) fftSize);
+#endif
+            const int start = kHistoryCap - fftSize;
+            const float* sL = histL + start;
+            const float* sR = histR + start;
+
+            double sum = 0.0;
+            for (int i = 0; i < fftSize; ++i)
+            {
+                const float m = 0.5f * (sL[i] + sR[i]);
+                workBuf[(size_t) i] = m;
+                sum += (double) m;
+            }
+            const float mean = (float) (sum / (double) fftSize);
+            for (int i = 0; i < fftSize; ++i)
+                workBuf[(size_t) i] -= mean;
+
+            transformTimeBufferToComplex (rawMidRe, rawMidIm, execCounter);
+            rawMidEpoch = epoch;
+        }
+
+        void ensureRawStereo (juce::uint64 epoch, const float* histL, const float* histR,
+                              std::atomic<juce::uint64>& execCounter)
+        {
+            if (rawStereoEpoch == epoch)
+                return;
+
+            const int start = kHistoryCap - fftSize;
+            runRealFftOnSlice (histL + start, rawLRe, rawLIm, execCounter);
+            runRealFftOnSlice (histR + start, rawRRe, rawRIm, execCounter);
+            rawStereoEpoch = epoch;
+
+            if (rawMidEpoch != epoch)
+            {
+                rawMidRe.resize ((size_t) bins);
+                rawMidIm.resize ((size_t) bins);
+                for (int k = 0; k < bins; ++k)
+                {
+                    rawMidRe[(size_t) k] = 0.5f * (rawLRe[(size_t) k] + rawRRe[(size_t) k]);
+                    rawMidIm[(size_t) k] = 0.5f * (rawLIm[(size_t) k] + rawRIm[(size_t) k]);
+                }
+                rawMidEpoch = epoch;
+            }
+        }
+
+        static void getReflected (const float* rArr, const float* iArr, int halfNVal, int idx,
+                                  float& outRe, float& outIm) noexcept
+        {
+            if (idx < 0)
+            {
+                const int m = juce::jmin (-idx, halfNVal);
+                outRe =  rArr[m];
+                outIm = -iArr[m];
+            }
+            else if (idx > halfNVal)
+            {
+                const int m = juce::jmax (0, 2 * halfNVal - idx);
+                outRe =  rArr[m];
+                outIm = -iArr[m];
+            }
+            else
+            {
+                outRe = rArr[idx];
+                outIm = iArr[idx];
+            }
+        }
+
+        static void nuttallTapEdge (const float* rArr, const float* iArr, int halfNVal, int k,
+                                    float& xhRe, float& xhIm) noexcept
+        {
+            float r0, i0, rm1, im1, rp1, ip1, rm2, im2, rp2, ip2, rm3, im3, rp3, ip3;
+            getReflected (rArr, iArr, halfNVal, k,     r0,  i0);
+            getReflected (rArr, iArr, halfNVal, k - 1, rm1, im1); getReflected (rArr, iArr, halfNVal, k + 1, rp1, ip1);
+            getReflected (rArr, iArr, halfNVal, k - 2, rm2, im2); getReflected (rArr, iArr, halfNVal, k + 2, rp2, ip2);
+            getReflected (rArr, iArr, halfNVal, k - 3, rm3, im3); getReflected (rArr, iArr, halfNVal, k + 3, rp3, ip3);
+            xhRe = kW0f * r0 + kW1f * (rm1 + rp1) + kW2f * (rm2 + rp2) + kW3f * (rm3 + rp3);
+            xhIm = kW0f * i0 + kW1f * (im1 + ip1) + kW2f * (im2 + ip2) + kW3f * (im3 + ip3);
+        }
+
+        void ensureMagMid (juce::uint64 epoch, const float* histL, const float* histR,
+                           std::atomic<juce::uint64>& execCounter)
+        {
+            if (magMidEpoch == epoch)
+                return;
+
+            ensureRawMid (epoch, histL, histR, execCounter);
+            magMid.resize ((size_t) bins);
+
+            const float scale = (float) ((2.0 / (double) fftSize) * kClassicGainMatch);
+            const float* r = rawMidRe.data();
+            const float* im = rawMidIm.data();
+            float* dst = magMid.data();
+
+            const int edgeLoEnd = juce::jmin (2, halfN);
+            for (int k = 0; k <= edgeLoEnd; ++k)
+            {
+                float xhRe, xhIm;
+                nuttallTapEdge (r, im, halfN, k, xhRe, xhIm);
+                dst[k] = std::sqrt (xhRe * xhRe + xhIm * xhIm) * scale;
+            }
+
+            // 内部无分支紧凑循环（编译器自动 AVX2/SSE2 向量化）
+            const int interiorEnd = halfN - 3;
+            for (int k = 3; k <= interiorEnd; ++k)
+            {
+                const float xhRe = kW0f * r[k]
+                                 + kW1f * (r[k - 1] + r[k + 1])
+                                 + kW2f * (r[k - 2] + r[k + 2])
+                                 + kW3f * (r[k - 3] + r[k + 3]);
+                const float xhIm = kW0f * im[k]
+                                 + kW1f * (im[k - 1] + im[k + 1])
+                                 + kW2f * (im[k - 2] + im[k + 2])
+                                 + kW3f * (im[k - 3] + im[k + 3]);
+                dst[k] = std::sqrt (xhRe * xhRe + xhIm * xhIm) * scale;
+            }
+
+            for (int k = juce::jmax (3, halfN - 2); k <= halfN; ++k)
+            {
+                float xhRe, xhIm;
+                nuttallTapEdge (r, im, halfN, k, xhRe, xhIm);
+                dst[k] = std::sqrt (xhRe * xhRe + xhIm * xhIm) * scale;
+            }
+
+            magMidEpoch = epoch;
+        }
+
+        void ensureMagStereo (juce::uint64 epoch, const float* histL, const float* histR,
+                              std::atomic<juce::uint64>& execCounter)
+        {
+            if (magStereoEpoch == epoch)
+                return;
+
+            ensureRawStereo (epoch, histL, histR, execCounter);
+            magL.resize ((size_t) bins);
+            magR.resize ((size_t) bins);
+            magSide.resize ((size_t) bins);
+            const bool alsoFillMid = (magMidEpoch != epoch);
+            if (alsoFillMid)
+                magMid.resize ((size_t) bins);
+
+            const float scale = (float) ((2.0 / (double) fftSize) * kClassicGainMatch);
+            const float* rL = rawLRe.data();
+            const float* iL = rawLIm.data();
+            const float* rR = rawRRe.data();
+            const float* iR = rawRIm.data();
+
+            auto writeBin = [&] (int k, float xhLRe, float xhLIm, float xhRRe, float xhRIm) noexcept
+            {
+                magL[(size_t) k] = std::sqrt (xhLRe * xhLRe + xhLIm * xhLIm) * scale;
+                magR[(size_t) k] = std::sqrt (xhRRe * xhRRe + xhRIm * xhRIm) * scale;
+                const float dRe = 0.5f * (xhLRe - xhRRe);
+                const float dIm = 0.5f * (xhLIm - xhRIm);
+                magSide[(size_t) k] = std::sqrt (dRe * dRe + dIm * dIm) * scale;
+                if (alsoFillMid)
+                {
+                    const float sRe = 0.5f * (xhLRe + xhRRe);
+                    const float sIm = 0.5f * (xhLIm + xhRIm);
+                    magMid[(size_t) k] = std::sqrt (sRe * sRe + sIm * sIm) * scale;
+                }
+            };
+
+            const int edgeLoEnd = juce::jmin (2, halfN);
+            for (int k = 0; k <= edgeLoEnd; ++k)
+            {
+                float lRe, lIm, rRe, rIm;
+                nuttallTapEdge (rL, iL, halfN, k, lRe, lIm);
+                nuttallTapEdge (rR, iR, halfN, k, rRe, rIm);
+                writeBin (k, lRe, lIm, rRe, rIm);
+            }
+
+            const int interiorEnd = halfN - 3;
+            for (int k = 3; k <= interiorEnd; ++k)
+            {
+                const float lRe = kW0f * rL[k] + kW1f * (rL[k - 1] + rL[k + 1]) + kW2f * (rL[k - 2] + rL[k + 2]) + kW3f * (rL[k - 3] + rL[k + 3]);
+                const float lIm = kW0f * iL[k] + kW1f * (iL[k - 1] + iL[k + 1]) + kW2f * (iL[k - 2] + iL[k + 2]) + kW3f * (iL[k - 3] + iL[k + 3]);
+                const float rRe = kW0f * rR[k] + kW1f * (rR[k - 1] + rR[k + 1]) + kW2f * (rR[k - 2] + rR[k + 2]) + kW3f * (rR[k - 3] + rR[k + 3]);
+                const float rIm = kW0f * iR[k] + kW1f * (iR[k - 1] + iR[k + 1]) + kW2f * (iR[k - 2] + iR[k + 2]) + kW3f * (iR[k - 3] + iR[k + 3]);
+                writeBin (k, lRe, lIm, rRe, rIm);
+            }
+
+            for (int k = juce::jmax (3, halfN - 2); k <= halfN; ++k)
+            {
+                float lRe, lIm, rRe, rIm;
+                nuttallTapEdge (rL, iL, halfN, k, lRe, lIm);
+                nuttallTapEdge (rR, iR, halfN, k, rRe, rIm);
+                writeBin (k, lRe, lIm, rRe, rIm);
+            }
+
+            magStereoEpoch = epoch;
+            if (alsoFillMid)
+                magMidEpoch = epoch;
+        }
+
+        void ensureReassMid (juce::uint64 epoch, double sr, const float* histL, const float* histR,
+                             std::atomic<juce::uint64>& execCounter)
+        {
+            if (reassMidEpoch == epoch && std::fabs (reassSr - sr) < 0.5)
+                return;
+
+            ensureRawMid (epoch, histL, histR, execCounter);
+            reassM2.resize ((size_t) bins);
+            reassFhat.resize ((size_t) bins);
+            reassValid.assign ((size_t) bins, 0);
+
+            const double binHz       = sr / (double) fftSize;
+            const double reassScale  = (2.0 / (double) fftSize) * kReassGainMatch;
+            const double reassScale2 = reassScale * reassScale;
+            constexpr float  kAbsMinM2    = 1.0e-11f;
+            constexpr double kMaxBinShift = 2.05;
+
+            const float* rArr = rawMidRe.data();
+            const float* iArr = rawMidIm.data();
+
+            reassM2[0]    = 0.0f;
+            reassFhat[0]  = 0.0f;
+            reassM2[(size_t) halfN]   = 0.0f;
+            reassFhat[(size_t) halfN] = (float) (0.5 * sr);
+
+            for (int k = 1; k < halfN; ++k)
+            {
+                float r0f, i0f, rm1f, im1f, rp1f, ip1f, rm2f, im2f, rp2f, ip2f, rm3f, im3f, rp3f, ip3f;
+                if (k >= 3 && k <= halfN - 3)
+                {
+                    r0f  = rArr[k];     i0f  = iArr[k];
+                    rm1f = rArr[k - 1]; im1f = iArr[k - 1]; rp1f = rArr[k + 1]; ip1f = iArr[k + 1];
+                    rm2f = rArr[k - 2]; im2f = iArr[k - 2]; rp2f = rArr[k + 2]; ip2f = iArr[k + 2];
+                    rm3f = rArr[k - 3]; im3f = iArr[k - 3]; rp3f = rArr[k + 3]; ip3f = iArr[k + 3];
+                }
+                else
+                {
+                    getReflected (rArr, iArr, halfN, k,     r0f,  i0f);
+                    getReflected (rArr, iArr, halfN, k - 1, rm1f, im1f); getReflected (rArr, iArr, halfN, k + 1, rp1f, ip1f);
+                    getReflected (rArr, iArr, halfN, k - 2, rm2f, im2f); getReflected (rArr, iArr, halfN, k + 2, rp2f, ip2f);
+                    getReflected (rArr, iArr, halfN, k - 3, rm3f, im3f); getReflected (rArr, iArr, halfN, k + 3, rp3f, ip3f);
+                }
+
+                const double xhRe = kW0d * (double) r0f
+                                  + kW1d * ((double) rm1f + (double) rp1f)
+                                  + kW2d * ((double) rm2f + (double) rp2f)
+                                  + kW3d * ((double) rm3f + (double) rp3f);
+                const double xhIm = kW0d * (double) i0f
+                                  + kW1d * ((double) im1f + (double) ip1f)
+                                  + kW2d * ((double) im2f + (double) ip2f)
+                                  + kW3d * ((double) im3f + (double) ip3f);
+                const double mag2Raw = xhRe * xhRe + xhIm * xhIm;
+                const float  m2      = (float) (mag2Raw * reassScale2);
+                reassM2[(size_t) k]  = m2;
+
+                if (m2 < kAbsMinM2 || mag2Raw <= 1.0e-30)
+                {
+                    reassFhat[(size_t) k] = (float) ((double) k * binHz);
+                    continue;
+                }
+
+                const double diffRe = kD1d * ((double) rm1f - (double) rp1f)
+                                    + kD2d * ((double) rm2f - (double) rp2f)
+                                    + kD3d * ((double) rm3f - (double) rp3f);
+                const double diffIm = kD1d * ((double) im1f - (double) ip1f)
+                                    + kD2d * ((double) im2f - (double) ip2f)
+                                    + kD3d * ((double) im3f - (double) ip3f);
+                const double xdhRe  = -diffIm;
+                const double xdhIm  =  diffRe;
+                const double delta  = -(xdhIm * xhRe - xdhRe * xhIm) / mag2Raw;
+                if (! std::isfinite (delta) || std::fabs (delta) > kMaxBinShift)
+                {
+                    reassFhat[(size_t) k] = (float) ((double) k * binHz);
+                    continue;
+                }
+
+                const double fk = ((double) k + delta) * binHz;
+                if (! std::isfinite (fk) || fk <= 0.0)
+                {
+                    reassFhat[(size_t) k] = (float) ((double) k * binHz);
+                    continue;
+                }
+
+                reassFhat[(size_t) k]  = (float) fk;
+                reassValid[(size_t) k] = 1;
+            }
+
+            reassMidEpoch = epoch;
+            reassSr       = sr;
+        }
+    };
+
+    struct PeakSeg
+    {
+        double fSum     = 0.0;
+        double wSum     = 0.0;
+        float  energy   = 0.0f;
+        float  floorM2  = 0.0f;
+        double lastFhat = 0.0;
+        int    lastBin  = -2;
+        int    bins     = 0;
+    };
+
+    struct PeakCand
+    {
+        double freqHz = 0.0;
+        float  energy = 0.0f;
+    };
+
+    double getSafeSampleRate() const noexcept
+    {
+        const double sr = owner.cachedSampleRate.load (std::memory_order_relaxed);
+        return (std::isfinite (sr) && sr > 1000.0) ? sr : 48000.0;
+    }
+
+    static int sampleRateMultiplier (double sr) noexcept
+    {
+        if (sr > 112000.0) return 4;
+        if (sr >  56000.0) return 2;
+        return 1;
+    }
+
+    static int clampPow2 (int v, int minPow2, int maxPow2) noexcept
+    {
+        int s = minPow2;
+        while (s < v && s < maxPow2)
+            s <<= 1;
+        return juce::jlimit (minPow2, maxPow2, s);
+    }
+
+    static int floorPow2 (int v, int minPow2, int maxPow2) noexcept
+    {
+        int s = minPow2;
+        while ((s << 1) <= v && (s << 1) <= maxPow2)
+            s <<= 1;
+        return juce::jlimit (minPow2, maxPow2, s);
+    }
+
+    static int octaveBucket (double freqHz) noexcept
+    {
+        if (freqHz <= 16.0)
+            return 0;
+        return juce::jlimit (0, 11, (int) std::floor (std::log2 (freqHz / 16.0)));
+    }
+
+    static float bandRegionPower (const float* magPtr, int halfN, double binHz, double maxFreqHz) noexcept
+    {
+        if (magPtr == nullptr || halfN <= 1 || binHz <= 0.0)
+            return 0.0f;
+        const int kHi = juce::jlimit (1, halfN - 1, juce::jmax (3, (int) std::floor (maxFreqHz / binHz)));
+        double sum = 0.0;
+        for (int k = 1; k <= kHi; ++k)
+        {
+            const double v = (double) magPtr[k];
+            if (std::isfinite (v))
+                sum += v * v;
+        }
+        return (float) sum;
+    }
+
+    static float bandPowerWeight (const BandPlan& band, double freqHz) noexcept
+    {
+        double w = 1.0;
+        if (band.crossLoHz > 0.0)
+        {
+            const double fLo = band.crossLoHz * kInvHalfRatio;
+            const double fHi = band.crossLoHz * kHalfRatio;
+            if (freqHz <= fLo) return 0.0f;
+            if (freqHz < fHi)
+            {
+                const double u = juce::jlimit (0.0, 1.0, std::log2 (freqHz / fLo) * kInvLogSpan);
+                const double s = std::sin (juce::MathConstants<double>::halfPi * u);
+                w *= (s * s);
+            }
+        }
+        if (band.crossHiHz > 0.0)
+        {
+            const double fLo = band.crossHiHz * kInvHalfRatio;
+            const double fHi = band.crossHiHz * kHalfRatio;
+            if (freqHz >= fHi) return 0.0f;
+            if (freqHz > fLo)
+            {
+                const double u = juce::jlimit (0.0, 1.0, std::log2 (freqHz / fLo) * kInvLogSpan);
+                const double c = std::cos (juce::MathConstants<double>::halfPi * u);
+                w *= (c * c);
+            }
+        }
+        return (float) w;
+    }
+
+    OrderSlot& getSlotForSize (int fftSize) noexcept
+    {
+        int order = 0;
+        int s = 1;
+        while (s < fftSize && order < kMaxOrder) { s <<= 1; ++order; }
+        const int idx = juce::jlimit (0, kNumOrders - 1, order - kMinOrder);
+        return *slots[(size_t) idx];
+    }
+
+    void ensureLatchedUnderLock()
+    {
+        if (inDispatchedUiFrame)
+            return;
+
+        const juce::uint64 totalNow = owner.stereoHistTotalSamples.load (std::memory_order_relaxed);
+        if (totalNow == latchedTotalSamples)
+            return;
+
+        juce::uint64 totalSnap = 0;
+        {
+            const juce::SpinLock::ScopedLockType sl (owner.stereoHistLock);
+            const int wp         = owner.stereoHistWritePos;
+            const int firstChunk = kHistoryCap - wp;
+            std::memcpy (latchedL.data(),              owner.stereoHistL.data() + wp, (size_t) firstChunk * sizeof (float));
+            std::memcpy (latchedR.data(),              owner.stereoHistR.data() + wp, (size_t) firstChunk * sizeof (float));
+            if (wp > 0)
+            {
+                std::memcpy (latchedL.data() + firstChunk, owner.stereoHistL.data(), (size_t) wp * sizeof (float));
+                std::memcpy (latchedR.data() + firstChunk, owner.stereoHistR.data(), (size_t) wp * sizeof (float));
+            }
+            totalSnap = owner.stereoHistTotalSamples.load (std::memory_order_relaxed);
+        }
+
+        latchedTotalSamples = totalSnap;
+        latchedValidLen     = (int) juce::jmin<juce::uint64> (totalSnap, (juce::uint64) kHistoryCap);
+
+        float peakAbs = 0.0f;
+        if (latchedValidLen > 0)
+        {
+            const int start = kHistoryCap - latchedValidLen;
+            for (int i = start; i < kHistoryCap; ++i)
+            {
+                const float aL = std::fabs (latchedL[(size_t) i]);
+                const float aR = std::fabs (latchedR[(size_t) i]);
+                if (aL > peakAbs) peakAbs = aL;
+                if (aR > peakAbs) peakAbs = aR;
+            }
+        }
+        latchedSilent = (latchedValidLen <= 0 || peakAbs < 1.0e-9f);
+        ++currentEpoch;
+    }
+
+    void buildBandPlan (FftSpec spec, double sr, BandPlan (&out)[kMaxBands], int& outNumBands) const noexcept
+    {
+        const double nyquist = sr * 0.5;
+        const int    srMul   = sampleRateMultiplier (sr);
+
+        if (spec.rule == FftRule::legacyMain || spec.rule == FftRule::fixedSize)
+        {
+            int target = (spec.rule == FftRule::legacyMain)
+                             ? owner.mainFftSizeRequest.load (std::memory_order_relaxed)
+                             : spec.fftSize;
+            if (spec.rule == FftRule::fixedSize && spec.scaleWithSampleRate)
+                target *= srMul;
+            const int n = clampPow2 (target, 512, kHistoryCap);
+            out[0]      = { n, 0.0, nyquist, 0.0, 0.0 };
+            outNumBands = 1;
+            return;
+        }
+
+        const int maxAvail = (latchedValidLen >= 512)
+                                 ? floorPow2 (juce::jmax (1024, latchedValidLen), 512, kHistoryCap)
+                                 : kHistoryCap;
+
+        if (spec.rule == FftRule::beatClub)
+        {
+            constexpr double c0 = 180.0;
+            constexpr double c1 = 1100.0;
+            out[0] = { clampPow2 (2048 * srMul, 1024, maxAvail), 0.0,                c0 * kHalfRatio, 0.0, c0 };
+            out[1] = { clampPow2 (1024 * srMul,  512, maxAvail), c0 * kInvHalfRatio, c1 * kHalfRatio, c0,  c1 };
+            out[2] = { clampPow2 (512  * srMul,  512, maxAvail), c1 * kInvHalfRatio, nyquist,         c1,  0.0 };
+            outNumBands = 3;
+            return;
+        }
+
+        const int baseLow  = (spec.rule == FftRule::multiResHq) ? 16384 : 8192;
+        const int sizes[kMaxBands] = {
+            clampPow2 (baseLow * srMul, 1024, maxAvail),
+            clampPow2 (4096    * srMul, 1024, maxAvail),
+            clampPow2 (2048    * srMul, 1024, maxAvail),
+            clampPow2 (1024    * srMul,  512, maxAvail),
+            clampPow2 (512     * srMul,  512, maxAvail)
+        };
+
+        out[0] = { sizes[0], 0.0,                         kCrossHz[0] * kHalfRatio, 0.0,         kCrossHz[0] };
+        out[1] = { sizes[1], kCrossHz[0] * kInvHalfRatio, kCrossHz[1] * kHalfRatio, kCrossHz[0], kCrossHz[1] };
+        out[2] = { sizes[2], kCrossHz[1] * kInvHalfRatio, kCrossHz[2] * kHalfRatio, kCrossHz[1], kCrossHz[2] };
+        out[3] = { sizes[3], kCrossHz[2] * kInvHalfRatio, kCrossHz[3] * kHalfRatio, kCrossHz[2], kCrossHz[3] };
+        out[4] = { sizes[4], kCrossHz[3] * kInvHalfRatio, nyquist,                 kCrossHz[3], 0.0 };
+        outNumBands = kMaxBands;
+    }
+
+    static void ensureAxisGrid (AxisGrid& grid, int numPoints, double fLo, double fHi, y2k::fscale::Scale scale)
+    {
+        if (grid.numPoints == numPoints && grid.scale == scale
+            && grid.fLo == fLo && grid.fHi == fHi
+            && (int) grid.centerHz.size() == numPoints)
+            return;
+
+        grid.numPoints = numPoints;
+        grid.fLo       = fLo;
+        grid.fHi       = fHi;
+        grid.scale     = scale;
+        grid.centerHz.resize ((size_t) numPoints);
+        grid.edgeHz.resize ((size_t) (numPoints + 1));
+
+        const double denom = (double) juce::jmax (1, numPoints - 1);
+        for (int i = 0; i < numPoints; ++i)
+            grid.centerHz[(size_t) i] = y2k::fscale::fromUnit (scale, (double) i / denom, fLo, fHi);
+
+        grid.edgeHz[0] = fLo;
+        for (int i = 1; i < numPoints; ++i)
+            grid.edgeHz[(size_t) i] = y2k::fscale::fromUnit (scale, ((double) i - 0.5) / denom, fLo, fHi);
+        grid.edgeHz[(size_t) numPoints] = fHi;
+    }
+
+    static float sampleBandMag (const float* magPtr, int maxBin, double invBinHz,
+                                double fCenter, double fEdgeLo, double fEdgeHi,
+                                bool perBin) noexcept
+    {
+        if (magPtr == nullptr || maxBin <= 0)
+            return 0.0f;
+
+        if (perBin)
+        {
+            const int b = juce::jlimit (0, maxBin - 1, (int) std::lround (fCenter * invBinHz));
+            const float v = std::fabs (magPtr[b]);
+            return std::isfinite (v) ? v : 0.0f;
+        }
+
+        const int bLo = (int) std::ceil  (fEdgeLo * invBinHz);
+        const int bHi = (int) std::floor (fEdgeHi * invBinHz);
+        if (bHi < bLo)
+        {
+            const double bf = fCenter * invBinHz;
+            const int i0    = juce::jlimit (0, maxBin - 1, (int) std::floor (bf));
+            const int i1    = juce::jmin (maxBin - 1, i0 + 1);
+            const float fr  = (float) juce::jlimit (0.0, 1.0, bf - (double) i0);
+            const float m0  = std::fabs (magPtr[i0]);
+            const float m1  = std::fabs (magPtr[i1]);
+            const float v   = m0 + (m1 - m0) * fr;
+            return std::isfinite (v) ? v : 0.0f;
+        }
+
+        const int cLo = juce::jlimit (0, maxBin - 1, bLo);
+        const int cHi = juce::jlimit (cLo, maxBin - 1, bHi);
+        float peak = 0.0f;
+        for (int k = cLo; k <= cHi; ++k)
+        {
+            const float v = std::fabs (magPtr[k]);
+            if (std::isfinite (v) && v > peak)
+                peak = v;
+        }
+        return peak;
+    }
+
+    static void sampleSingleBandToGrid (const float* magPtr, int maxBin, double invBinHz,
+                                        const AxisGrid& grid, bool perBin, float* out) noexcept
+    {
+        for (int i = 0; i < grid.numPoints; ++i)
+        {
+            out[i] = sampleBandMag (magPtr, maxBin, invBinHz,
+                                    grid.centerHz[(size_t) i],
+                                    grid.edgeHz[(size_t) i],
+                                    grid.edgeHz[(size_t) (i + 1)],
+                                    perBin);
+        }
+    }
+
+    AnalyserHub&          owner;
+    juce::CriticalSection bankLock;
+
+    std::vector<float> latchedL;
+    std::vector<float> latchedR;
+    juce::uint64       latchedTotalSamples  = 0;
+    int                latchedValidLen      = 0;
+    bool               latchedSilent        = true;
+    bool               inDispatchedUiFrame  = false;
+    juce::uint64       currentEpoch         = 1;
+    juce::uint64       specDataUpdatedEpoch = 0;
+
+    std::array<std::unique_ptr<OrderSlot>, kNumOrders> slots {};
+    std::array<float, AnalyserHub::spectrumBins>       specDataIir {};
+
+    AxisGrid              axisGridA;
+    AxisGrid              axisGridB;
+    std::vector<float>    accumA;
+    std::vector<float>    accumB;
+    std::vector<PeakSeg>  segsScratch;
+    std::vector<PeakCand> peakCandidates;
+
+    std::atomic<juce::uint64> totalFftExecutions { 0 };
+};
 
 // ==========================================================
 // Phase F —— FrameDispatcher 内部实现类
@@ -135,40 +1860,24 @@ public:
             frame->oscTotalSamples = owner.oscTotalSamples.load (std::memory_order_relaxed);
         }
 
-        if (frame->has (Kind::Spectrum))
+        struct ScopedSpectrumFrameGuard
         {
-            // 锁只包住定长 memcpy 与当帧 FFT 尺寸读取 —— chroma 折叠放在锁外，零锁竞争。
-            int fftSize = 0;
+            SpectrumBank* bank = nullptr;
+            ~ScopedSpectrumFrameGuard()
             {
-#if Y2K_ENABLE_PERF_COUNTERS
-                const auto waitStart = y2k::perf::PerformanceCounterSystem::nowNs();
-#endif
-                const juce::SpinLock::ScopedLockType sl (owner.specLock);
-#if Y2K_ENABLE_PERF_COUNTERS
-                const auto lockNs = y2k::perf::PerformanceCounterSystem::nowNs();
-                y2k::perf::PerformanceCounterSystem::instance().recordDuration(
-                    y2k::perf::FunctionId::lockSpec,
-                    y2k::perf::Partition::dataCommunication,
-                    y2k::perf::ThreadRole::ui,
-                    0,
-                    lockNs - waitStart);
-#endif
-                fftSize = owner.publishedFftSize;
-                const size_t availBins = (size_t) juce::jlimit (0, kMaxMainFftBins, owner.publishedBins);
-                const size_t n = juce::jmin ((size_t) frame->spectrumMag.size(), availBins);
-                if (n > 0)
-                    std::memcpy (frame->spectrumMag.data(), owner.magData.data(),
-                                 sizeof (float) * n);
-                if (n < frame->spectrumMag.size())
-                    std::fill (frame->spectrumMag.begin() + (std::ptrdiff_t) n,
-                               frame->spectrumMag.end(), 0.0f);
-
-                std::memcpy (frame->spectrumData.data(), owner.specData.data(),
-                             sizeof (float) * frame->spectrumData.size());
+                if (bank != nullptr)
+                    bank->endDispatchedFrame();
             }
+        } spectrumFrameGuard;
 
-            const double srNow   = owner.cachedSampleRate.load (std::memory_order_relaxed);
-            const double binHz   = (fftSize > 0 && srNow > 0.0)
+        if (frame->has (Kind::Spectrum) && owner.spectrumBank != nullptr)
+        {
+            int fftSize = 2048;
+            owner.spectrumBank->beginDispatchedFrame (frame->spectrumMag, frame->spectrumData, fftSize);
+            spectrumFrameGuard.bank = owner.spectrumBank.get();
+
+            const double srNow = owner.cachedSampleRate.load (std::memory_order_relaxed);
+            const double binHz = (fftSize > 0 && srNow > 0.0)
                                      ? srNow / (double) fftSize : 0.0;
 
             frame->pitch = owner.pitchTracker.pushSpectrum (frame->spectrumMag.data(),
@@ -452,48 +2161,10 @@ private:
 // ==========================================================
 AnalyserHub::AnalyserHub()
 {
+    stereoHistL.assign ((size_t) stereoHistoryBufferSize, 0.0f);
+    stereoHistR.assign ((size_t) stereoHistoryBufferSize, 0.0f);
+    spectrumBank    = std::make_unique<SpectrumBank> (*this);
     frameDispatcher = std::make_unique<FrameDispatcher> (*this);
-
-    // 一次性预分配全部 5 档（1024..16384）FFT 引擎、Hann 窗与最大尺寸（16384）工作/发布缓冲，
-    //   确保音频线程切换 FFT 尺寸及 SpinLock 临界区内完全零堆分配。
-    for (int idx = 0; idx < kNumMainFftOrders; ++idx)
-    {
-        const int ord = kMinMainFftOrder + idx;
-        fftPool[(size_t) idx] = std::make_unique<juce::dsp::FFT> (ord);
-        windowPool[(size_t) idx] = std::make_unique<juce::dsp::WindowingFunction<float>> (
-            (size_t) (1 << ord), juce::dsp::WindowingFunction<float>::hann);
-    }
-
-    fftFifo .assign ((size_t) kMaxMainFftSize,      0.0f);
-    fftData .assign ((size_t) kMaxMainFftSize * 2u, 0.0f);
-    fftFifoL.assign ((size_t) kMaxMainFftSize,      0.0f);
-    fftFifoR.assign ((size_t) kMaxMainFftSize,      0.0f);
-    fftDataL.assign ((size_t) kMaxMainFftSize * 2u, 0.0f);
-    fftDataR.assign ((size_t) kMaxMainFftSize * 2u, 0.0f);
-
-    magDataWork   .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataWorkL  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataWorkR  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataWorkS  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    specReWork    .assign ((size_t) kMaxMainFftBins, 0.0f);
-    specImWork    .assign ((size_t) kMaxMainFftBins, 0.0f);
-    specReWorkPrev.assign ((size_t) kMaxMainFftBins, 0.0f);
-    specImWorkPrev.assign ((size_t) kMaxMainFftBins, 0.0f);
-
-    magData   .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataL  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataR  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    magDataS  .assign ((size_t) kMaxMainFftBins, 0.0f);
-    specRe    .assign ((size_t) kMaxMainFftBins, 0.0f);
-    specIm    .assign ((size_t) kMaxMainFftBins, 0.0f);
-    prevSpecRe.assign ((size_t) kMaxMainFftBins, 0.0f);
-    prevSpecIm.assign ((size_t) kMaxMainFftBins, 0.0f);
-
-    rebuildMainFft (mainFftOrder);
-    publishedFftSize          = mainFftSize;
-    publishedHop              = mainHop;
-    publishedBins             = mainFftSize / 2;
-    publishedHasPrevSpecFrame = false;
 }
 
 // 需要显式定义（std::unique_ptr<不完整类型 FrameDispatcher> 在头里无法自动析构）
@@ -554,42 +2225,16 @@ void AnalyserHub::prepare(double sampleRate, int samplesPerBlock)
         oscTotalSamples.store (0, std::memory_order_relaxed);
     }
 
-    // 频谱工作缓冲清零（prepare 与音频 push 串行调用）
-    std::fill (fftFifo.begin(),  fftFifo.end(),  0.0f);
-    std::fill (fftData.begin(),  fftData.end(),  0.0f);
-    std::fill (fftFifoL.begin(), fftFifoL.end(), 0.0f);
-    std::fill (fftFifoR.begin(), fftFifoR.end(), 0.0f);
-    std::fill (fftDataL.begin(), fftDataL.end(), 0.0f);
-    std::fill (fftDataR.begin(), fftDataR.end(), 0.0f);
-    specDataWork.fill (0.0f);
-    std::fill (magDataWork.begin(),    magDataWork.end(),    0.0f);
-    std::fill (magDataWorkL.begin(),   magDataWorkL.end(),   0.0f);
-    std::fill (magDataWorkR.begin(),   magDataWorkR.end(),   0.0f);
-    std::fill (magDataWorkS.begin(),   magDataWorkS.end(),   0.0f);
-    std::fill (specReWork.begin(),     specReWork.end(),     0.0f);
-    std::fill (specImWork.begin(),     specImWork.end(),     0.0f);
-    std::fill (specReWorkPrev.begin(), specReWorkPrev.end(), 0.0f);
-    std::fill (specImWorkPrev.begin(), specImWorkPrev.end(), 0.0f);
-    fftFifoIndex = 0;
-    hasPrevSpecWorkFrame = false;
-
-    // 发布给 UI 的频谱快照清零
+    // 连续双声道历史环与共享多阶 FFT 缓存清零
     {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        publishedFftSize          = mainFftSize;
-        publishedHop              = mainHop;
-        publishedBins             = mainFftSize / 2;
-        publishedHasPrevSpecFrame = false;
-        specData.fill (0.0f);
-        std::fill (magData.begin(),    magData.end(),    0.0f);
-        std::fill (magDataL.begin(),   magDataL.end(),   0.0f);
-        std::fill (magDataR.begin(),   magDataR.end(),   0.0f);
-        std::fill (magDataS.begin(),   magDataS.end(),   0.0f);
-        std::fill (specRe.begin(),     specRe.end(),     0.0f);
-        std::fill (specIm.begin(),     specIm.end(),     0.0f);
-        std::fill (prevSpecRe.begin(), prevSpecRe.end(), 0.0f);
-        std::fill (prevSpecIm.begin(), prevSpecIm.end(), 0.0f);
+        const juce::SpinLock::ScopedLockType sl (stereoHistLock);
+        std::fill (stereoHistL.begin(), stereoHistL.end(), 0.0f);
+        std::fill (stereoHistR.begin(), stereoHistR.end(), 0.0f);
+        stereoHistWritePos = 0;
+        stereoHistTotalSamples.store (0, std::memory_order_relaxed);
     }
+    if (spectrumBank != nullptr)
+        spectrumBank->reset();
 
     // 响度计初始化
     loudnessMeter.prepare(sampleRate, samplesPerBlock);
@@ -853,468 +2498,174 @@ void AnalyserHub::getOscilloscopeSnapshot(juce::Array<float>& destL,
     }
 }
 
+juce::uint64 AnalyserHub::getStereoHistorySnapshot (float* destL, float* destR, int numSamples)
+{
+    if ((destL == nullptr && destR == nullptr) || numSamples <= 0)
+        return stereoHistTotalSamples.load (std::memory_order_relaxed);
+
+    const int cap = stereoHistoryBufferSize;
+    const int n   = juce::jlimit (1, cap, numSamples);
+
+    const juce::SpinLock::ScopedLockType sl (stereoHistLock);
+    const int startPos   = (stereoHistWritePos - n + cap) % cap;
+    const int firstChunk = juce::jmin (n, cap - startPos);
+    if (destL != nullptr)
+    {
+        std::memcpy (destL, stereoHistL.data() + startPos, (size_t) firstChunk * sizeof (float));
+        if (firstChunk < n)
+            std::memcpy (destL + firstChunk, stereoHistL.data(), (size_t) (n - firstChunk) * sizeof (float));
+    }
+    if (destR != nullptr)
+    {
+        std::memcpy (destR, stereoHistR.data() + startPos, (size_t) firstChunk * sizeof (float));
+        if (firstChunk < n)
+            std::memcpy (destR + firstChunk, stereoHistR.data(), (size_t) (n - firstChunk) * sizeof (float));
+    }
+    return stereoHistTotalSamples.load (std::memory_order_relaxed);
+}
+
+juce::uint64 AnalyserHub::getMonoHistorySnapshot (float* dest, int numSamples)
+{
+    if (dest == nullptr || numSamples <= 0)
+        return stereoHistTotalSamples.load (std::memory_order_relaxed);
+
+    const int cap = stereoHistoryBufferSize;
+    const int n   = juce::jlimit (1, cap, numSamples);
+
+    const juce::SpinLock::ScopedLockType sl (stereoHistLock);
+    const int startPos   = (stereoHistWritePos - n + cap) % cap;
+    const int firstChunk = juce::jmin (n, cap - startPos);
+
+    const float* l0 = stereoHistL.data() + startPos;
+    const float* r0 = stereoHistR.data() + startPos;
+    for (int i = 0; i < firstChunk; ++i)
+        dest[i] = (l0[i] + r0[i]) * 0.5f;
+
+    if (firstChunk < n)
+    {
+        const int rem   = n - firstChunk;
+        const float* l1 = stereoHistL.data();
+        const float* r1 = stereoHistR.data();
+        float* dst1     = dest + firstChunk;
+        for (int i = 0; i < rem; ++i)
+            dst1[i] = (l1[i] + r1[i]) * 0.5f;
+    }
+    return stereoHistTotalSamples.load (std::memory_order_relaxed);
+}
+
+bool AnalyserHub::getSharedRawMidFft (int fftSize, std::vector<float>& outRe, std::vector<float>& outIm)
+{
+    if (spectrumBank == nullptr)
+        return false;
+    return spectrumBank->getSharedRawMidFft (fftSize, outRe, outIm);
+}
+
+juce::uint64 AnalyserHub::getSharedFftExecutionCount() const noexcept
+{
+    return (spectrumBank != nullptr) ? spectrumBank->getTotalFftExecutions() : 0;
+}
+
 // ==========================================================
-// 频谱（L+R 混合，FFT）
+// 频谱收集（音频线程零 FFT）与按需多阶共享 FFT 查询（UI 线程）
 // ==========================================================
-// ---- 主路 FFT size 动态调整（反馈 #7）----
 void AnalyserHub::setMainFftSize (int size) noexcept
 {
-    // 仅接受 [1024, 16384] 内的 2 的幂
     int s = 1, order = 0;
     while (s < size && order < 16) { s <<= 1; ++order; }
-    if (s != size || s < 1024 || s > 16384)
+    if (s != size || s < 512 || s > 16384)
         return;
 
     mainFftSizeRequest.store (s, std::memory_order_relaxed);
 }
 
-void AnalyserHub::rebuildMainFft (int order)
-{
-    const int clampedOrder = juce::jlimit (kMinMainFftOrder, kMaxMainFftOrder, order);
-    const size_t poolIdx   = (size_t) (clampedOrder - kMinMainFftOrder);
-    activeFft    = fftPool[poolIdx].get();
-    activeWindow = windowPool[poolIdx].get();
-
-    const int fftN = (1 << clampedOrder);
-    mainFftOrder = clampedOrder;
-    mainFftSize  = fftN;
-    mainHop      = fftN / 4;   // 75% overlap：hop = size/4
-
-    const size_t magN = (size_t) (fftN / 2);
-    std::fill_n (fftFifo.data(),        (size_t) fftN,      0.0f);
-    std::fill_n (fftData.data(),        (size_t) fftN * 2u, 0.0f);
-    std::fill_n (fftFifoL.data(),       (size_t) fftN,      0.0f);
-    std::fill_n (fftFifoR.data(),       (size_t) fftN,      0.0f);
-    std::fill_n (fftDataL.data(),       (size_t) fftN * 2u, 0.0f);
-    std::fill_n (fftDataR.data(),       (size_t) fftN * 2u, 0.0f);
-    std::fill_n (magDataWork.data(),    magN, 0.0f);
-    std::fill_n (magDataWorkL.data(),   magN, 0.0f);
-    std::fill_n (magDataWorkR.data(),   magN, 0.0f);
-    std::fill_n (magDataWorkS.data(),   magN, 0.0f);
-    std::fill_n (specReWork.data(),     magN, 0.0f);
-    std::fill_n (specImWork.data(),     magN, 0.0f);
-    std::fill_n (specReWorkPrev.data(), magN, 0.0f);
-    std::fill_n (specImWorkPrev.data(), magN, 0.0f);
-    fftFifoIndex = 0;
-    hasPrevSpecWorkFrame = false;
-}
-
-void AnalyserHub::applyMainFftSizeChange()
-{
-    const int want = mainFftSizeRequest.load (std::memory_order_relaxed);
-    if (want == mainFftSize)
-        return;
-
-    int s = 1, order = 0;
-    while (s < want && order < 16) { s <<= 1; ++order; }
-    if (s != want || s < 1024 || s > 16384)
-    {
-        mainFftSizeRequest.store (mainFftSize, std::memory_order_relaxed);
-        return;
-    }
-
-    rebuildMainFft (order);
-
-    // 发布侧元数据与有效区间同步清零（预分配缓冲已就绪，零堆分配）
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        publishedFftSize          = mainFftSize;
-        publishedHop              = mainHop;
-        publishedBins             = mainFftSize / 2;
-        publishedHasPrevSpecFrame = false;
-        const size_t magN = (size_t) publishedBins;
-        std::fill_n (magData.data(),    magN, 0.0f);
-        std::fill_n (magDataL.data(),   magN, 0.0f);
-        std::fill_n (magDataR.data(),   magN, 0.0f);
-        std::fill_n (magDataS.data(),   magN, 0.0f);
-        std::fill_n (specRe.data(),     magN, 0.0f);
-        std::fill_n (specIm.data(),     magN, 0.0f);
-        std::fill_n (prevSpecRe.data(), magN, 0.0f);
-        std::fill_n (prevSpecIm.data(), magN, 0.0f);
-    }
-}
-
-void AnalyserHub::pushSamplesToSpectrum(const float* left, const float* right, int numSamples)
+void AnalyserHub::pushSamplesToSpectrum (const float* left, const float* right, int numSamples)
 {
 #if Y2K_ENABLE_PERF_COUNTERS
-    y2k::perf::ScopedPerfTimer stageTimer(y2k::perf::FunctionId::analyserSpectrum,
-                                          y2k::perf::Partition::audioAnalysis,
-                                          y2k::perf::ThreadRole::audio);
+    y2k::perf::ScopedPerfTimer stageTimer (y2k::perf::FunctionId::analyserSpectrum,
+                                           y2k::perf::Partition::audioAnalysis,
+                                           y2k::perf::ThreadRole::audio);
 #endif
-    // 反馈 #7：UI 请求的新 FFT size 在本轮开始时生效
-    applyMainFftSizeChange();
-    // 频谱 DSP 状态只由音频线程写；specLock 只包住发布给 UI 的快照拷贝。
-    // 这样 UI 读快照不会等 FFT，音频线程也不会因 UI 的频谱合成计算而自旋。
-
-    // v2.9.6 单路化：唯一一路 FFT，75% overlap（hop = size/4）。
-    //   · 大尺寸档位下仍保持较快刷新，且高低频刷新节奏天然一致；
-    //   · hop=size/4 保证重分配谱图无折叠范围恒为 ±2 bin。
-    const int hop = mainHop;
-
-    auto publishUnderSpecLock = [&] (auto&& publish)
-    {
-#if Y2K_ENABLE_PERF_COUNTERS
-        const auto waitStart = y2k::perf::PerformanceCounterSystem::nowNs();
-#endif
-        const juce::SpinLock::ScopedLockType sl (specLock);
-#if Y2K_ENABLE_PERF_COUNTERS
-        const auto lockNs = y2k::perf::PerformanceCounterSystem::nowNs();
-        stageTimer.addLockWait(lockNs - waitStart);
-        y2k::perf::PerformanceCounterSystem::instance().recordDuration(
-            y2k::perf::FunctionId::lockSpec,
-            y2k::perf::Partition::dataCommunication,
-            y2k::perf::ThreadRole::audio,
-            0,
-            lockNs - waitStart);
-#endif
-        publish();
-    };
-
-    if (activeFft == nullptr || activeWindow == nullptr)
+    if (numSamples <= 0 || (int) stereoHistL.size() != stereoHistoryBufferSize
+        || (int) stereoHistR.size() != stereoHistoryBufferSize)
         return;
 
-    bool publish = false;
-    bool workPairHasValidPrev = false;
-    constexpr float kMaxFftLinearSample = 1024.0f; // +60.2 dBFS 浮点线性余量（严禁在 ±1.0 硬削顶产生奇次谐波）
+    // 保留 >0 dBFS 浮点线性余量（严禁在 ±1.0 硬削顶产生奇次谐波），仅消毒非有限值与极端溢出
+    constexpr float kMaxFftLinearSample = 1024.0f;
 
-    for (int i = 0; i < numSamples; ++i)
+#if Y2K_ENABLE_PERF_COUNTERS
+    const auto waitStart = y2k::perf::PerformanceCounterSystem::nowNs();
+#endif
+    const juce::SpinLock::ScopedLockType sl (stereoHistLock);
+#if Y2K_ENABLE_PERF_COUNTERS
+    const auto lockNs = y2k::perf::PerformanceCounterSystem::nowNs();
+    stageTimer.addLockWait (lockNs - waitStart);
+    y2k::perf::PerformanceCounterSystem::instance().recordDuration (
+        y2k::perf::FunctionId::lockSpec,
+        y2k::perf::Partition::dataCommunication,
+        y2k::perf::ThreadRole::audio,
+        0,
+        lockNs - waitStart);
+#endif
+
+    int remaining = numSamples;
+    int srcPos    = 0;
+    while (remaining > 0)
     {
-        // 混合为 mid（L+R）/2，同时保留 L/R 各自频谱供 StereoMap 使用（保留 >0 dBFS 浮点线性余量，仅消毒非有限值与极端溢出）
-        const float rawL = left[i];
-        const float rawR = right[i];
-        const float l = std::isfinite (rawL) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawL) : 0.0f;
-        const float r = std::isfinite (rawR) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawR) : 0.0f;
-        const float s = (l + r) * 0.5f;
-
-        // ---------- 单路 FFT：环形缓冲 + 75% overlap ----------
-        fftFifo [static_cast<size_t> (fftFifoIndex)] = s;
-        fftFifoL[static_cast<size_t> (fftFifoIndex)] = l;
-        fftFifoR[static_cast<size_t> (fftFifoIndex)] = r;
-        fftFifoIndex = (fftFifoIndex + 1) % mainFftSize;
-
-        if ((fftFifoIndex % hop) != 0)
-            continue;
-
-        // 将环形 FIFO 展平到 FFT 工作区（时序：oldest → newest）
-        const int firstChunk = mainFftSize - fftFifoIndex;
-        std::memcpy (fftData.data(),              fftFifo.data() + fftFifoIndex,
-                     static_cast<size_t> (firstChunk) * sizeof (float));
-        if (fftFifoIndex > 0)
-            std::memcpy (fftData.data() + firstChunk, fftFifo.data(),
-                         static_cast<size_t> (fftFifoIndex) * sizeof (float));
-        std::memcpy (fftDataL.data(),              fftFifoL.data() + fftFifoIndex,
-                     static_cast<size_t> (firstChunk) * sizeof (float));
-        std::memcpy (fftDataR.data(),              fftFifoR.data() + fftFifoIndex,
-                     static_cast<size_t> (firstChunk) * sizeof (float));
-        if (fftFifoIndex > 0)
+        const int space = stereoHistoryBufferSize - stereoHistWritePos;
+        const int chunk = juce::jmin (remaining, space);
+        float* dstL     = stereoHistL.data() + stereoHistWritePos;
+        float* dstR     = stereoHistR.data() + stereoHistWritePos;
+        for (int k = 0; k < chunk; ++k)
         {
-            std::memcpy (fftDataL.data() + firstChunk, fftFifoL.data(),
-                         static_cast<size_t> (fftFifoIndex) * sizeof (float));
-            std::memcpy (fftDataR.data() + firstChunk, fftFifoR.data(),
-                         static_cast<size_t> (fftFifoIndex) * sizeof (float));
+            const float rawL = left[srcPos + k];
+            const float rawR = right[srcPos + k];
+            dstL[k] = std::isfinite (rawL) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawL) : 0.0f;
+            dstR[k] = std::isfinite (rawR) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawR) : 0.0f;
         }
-        // fftData 后半段（mainFftSize .. mainFftSize*2）用作 FFT 内部缓冲，填 0
-        std::fill_n (fftData.data()  + mainFftSize, (size_t) mainFftSize, 0.0f);
-        std::fill_n (fftDataL.data() + mainFftSize, (size_t) mainFftSize, 0.0f);
-        std::fill_n (fftDataR.data() + mainFftSize, (size_t) mainFftSize, 0.0f);
-
-        activeWindow->multiplyWithWindowingTable (fftData.data(),  (size_t) mainFftSize);
-        activeWindow->multiplyWithWindowingTable (fftDataL.data(), (size_t) mainFftSize);
-        activeWindow->multiplyWithWindowingTable (fftDataR.data(), (size_t) mainFftSize);
-        activeFft->performRealOnlyForwardTransform (fftData.data(),  true);
-        activeFft->performRealOnlyForwardTransform (fftDataL.data(), true);
-        activeFft->performRealOnlyForwardTransform (fftDataR.data(), true);
-
-        const int    maxBin = mainFftSize / 2;
-        const size_t magN   = (size_t) maxBin;
-        const float  invMax = 2.0f / static_cast<float> (mainFftSize);
-
-        // 1) 高精度幅度 + 复频谱帧对
-        {
-            if (hasPrevSpecWorkFrame)
-            {
-                std::memcpy (specReWorkPrev.data(), specReWork.data(), sizeof (float) * magN);
-                std::memcpy (specImWorkPrev.data(), specImWork.data(), sizeof (float) * magN);
-                workPairHasValidPrev = true;
-            }
-            else
-            {
-                std::fill_n (specReWorkPrev.data(), magN, 0.0f);
-                std::fill_n (specImWorkPrev.data(), magN, 0.0f);
-                workPairHasValidPrev = false;
-                hasPrevSpecWorkFrame = true;
-            }
-
-            for (int iBin = 0; iBin < maxBin; ++iBin)
-            {
-                const size_t bi = static_cast<size_t> (2 * iBin);
-                const float re  = std::isfinite (fftData [bi + 0]) ? fftData [bi + 0] : 0.0f;
-                const float im  = std::isfinite (fftData [bi + 1]) ? fftData [bi + 1] : 0.0f;
-                const float reL = std::isfinite (fftDataL[bi + 0]) ? fftDataL[bi + 0] : 0.0f;
-                const float imL = std::isfinite (fftDataL[bi + 1]) ? fftDataL[bi + 1] : 0.0f;
-                const float reR = std::isfinite (fftDataR[bi + 0]) ? fftDataR[bi + 0] : 0.0f;
-                const float imR = std::isfinite (fftDataR[bi + 1]) ? fftDataR[bi + 1] : 0.0f;
-
-                const float mMid = std::sqrt (re * re + im * im) * invMax;
-                const float mL   = std::sqrt (reL * reL + imL * imL) * invMax;
-                const float mR   = std::sqrt (reR * reR + imR * imR) * invMax;
-                const float dRe  = reL - reR;
-                const float dIm  = imL - imR;
-                const float mS   = std::sqrt (dRe * dRe + dIm * dIm) * 0.5f * invMax;
-
-                magDataWork [static_cast<size_t> (iBin)] = std::isfinite (mMid) ? mMid : 0.0f;
-                magDataWorkL[static_cast<size_t> (iBin)] = std::isfinite (mL)   ? mL   : 0.0f;
-                magDataWorkR[static_cast<size_t> (iBin)] = std::isfinite (mR)   ? mR   : 0.0f;
-                magDataWorkS[static_cast<size_t> (iBin)] = std::isfinite (mS)   ? mS   : 0.0f;
-
-                const float sRe = re * invMax;
-                const float sIm = im * invMax;
-                specReWork[static_cast<size_t> (iBin)] = std::isfinite (sRe) ? sRe : 0.0f;
-                specImWork[static_cast<size_t> (iBin)] = std::isfinite (sIm) ? sIm : 0.0f;
-            }
-        }
-
-        // 2) 粗粒度平滑频谱（兼容快照 / GpuUniforms，带 std::isfinite IIR 自愈）
-        for (int iBin = 0; iBin < spectrumBins; ++iBin)
-        {
-            const float norm  = static_cast<float> (iBin) / static_cast<float> (juce::jmax (1, spectrumBins - 1));
-            const float skew  = std::pow (norm, 2.3f);
-            const int   fBin  = juce::jlimit (0, maxBin - 1,
-                                    static_cast<int> (std::round (skew * static_cast<float> (maxBin - 1))));
-
-            const float re    = std::isfinite (fftData[static_cast<size_t> (2 * fBin)])     ? fftData[static_cast<size_t> (2 * fBin)]     : 0.0f;
-            const float im    = std::isfinite (fftData[static_cast<size_t> (2 * fBin + 1)]) ? fftData[static_cast<size_t> (2 * fBin + 1)] : 0.0f;
-            const float rawMag = std::sqrt (re * re + im * im) * invMax;
-            const float mag    = std::isfinite (rawMag) ? rawMag : 0.0f;
-            float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag));
-
-            const double sr   = cachedSampleRate.load (std::memory_order_relaxed);
-            const double nyq  = (std::isfinite (sr) && sr > 0.0) ? sr * 0.5 : 24000.0;
-            const double freq = static_cast<double> (fBin) * nyq / static_cast<double> (juce::jmax (1, maxBin - 1));
-            db += 4.5f * static_cast<float> (std::log2 (juce::jmax (20.0, freq) / 1000.0));
-
-            const float rawMapped = juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f);
-            const float mapped    = std::isfinite (rawMapped) ? juce::jlimit (0.0f, 1.0f, rawMapped) : 0.0f;
-
-            const float rawPrev = specDataWork[static_cast<size_t> (iBin)];
-            const float prev    = std::isfinite (rawPrev) ? rawPrev : 0.0f;
-            const float alpha   = (mapped > prev) ? 0.6f : 0.15f;
-            const float nextVal = prev + alpha * (mapped - prev);
-            specDataWork[static_cast<size_t> (iBin)] = std::isfinite (nextVal) ? nextVal : 0.0f;
-        }
-
-        publish = true;
+        stereoHistWritePos = (stereoHistWritePos + chunk) % stereoHistoryBufferSize;
+        srcPos    += chunk;
+        remaining -= chunk;
     }
-
-    if (publish)
-    {
-        const int    maxBin = mainFftSize / 2;
-        const size_t magN   = (size_t) maxBin;
-        publishUnderSpecLock ([&]
-        {
-            publishedFftSize          = mainFftSize;
-            publishedHop              = mainHop;
-            publishedBins             = maxBin;
-            publishedHasPrevSpecFrame = workPairHasValidPrev;
-
-            std::memcpy (magData.data(),    magDataWork.data(),    sizeof (float) * magN);
-            std::memcpy (magDataL.data(),   magDataWorkL.data(),   sizeof (float) * magN);
-            std::memcpy (magDataR.data(),   magDataWorkR.data(),   sizeof (float) * magN);
-            std::memcpy (magDataS.data(),   magDataWorkS.data(),   sizeof (float) * magN);
-            std::memcpy (specData.data(),   specDataWork.data(),   sizeof (float) * specData.size());
-            std::memcpy (prevSpecRe.data(), specReWorkPrev.data(), sizeof (float) * magN);
-            std::memcpy (prevSpecIm.data(), specImWorkPrev.data(), sizeof (float) * magN);
-            std::memcpy (specRe.data(),     specReWork.data(),     sizeof (float) * magN);
-            std::memcpy (specIm.data(),     specImWork.data(),     sizeof (float) * magN);
-        });
-    }
+    stereoHistTotalSamples.fetch_add ((juce::uint64) numSamples, std::memory_order_relaxed);
 }
 
-void AnalyserHub::getSpectrumSnapshot(juce::Array<float>& dest)
+void AnalyserHub::getSpectrumSnapshot (juce::Array<float>& dest)
 {
-    dest.resize(spectrumBins);
-
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        std::memcpy (dest.getRawDataPointer(), specData.data(),
-                     sizeof (float) * static_cast<size_t> (spectrumBins));
-    }
+    if (spectrumBank != nullptr)
+        spectrumBank->copySnapshot160 (dest);
+    else
+        dest.resize (spectrumBins);
 }
 
-void AnalyserHub::getSpectrumMagnitudes(juce::Array<float>& dest)
+void AnalyserHub::getSpectrumMagnitudes (juce::Array<float>& dest)
 {
 #if Y2K_ENABLE_PERF_COUNTERS
     const auto t0 = juce::Time::getHighResolutionTicks();
 #endif
 
-    dest.resize(spectrumMagSize);
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        const size_t availBins = (size_t) juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        const size_t n = juce::jmin ((size_t) spectrumMagSize, availBins);
-        if (n > 0)
-            std::memcpy (dest.getRawDataPointer(), magData.data(),
-                         sizeof (float) * n);
-        if (n < (size_t) spectrumMagSize)
-            std::fill (dest.getRawDataPointer() + (std::ptrdiff_t) n,
-                       dest.getRawDataPointer() + spectrumMagSize, 0.0f);
-    }
+    if (spectrumBank != nullptr)
+        spectrumBank->copyMagnitudes1024 (dest);
+    else
+        dest.resize (spectrumMagSize);
 
 #if Y2K_ENABLE_PERF_COUNTERS
     const auto t1 = juce::Time::getHighResolutionTicks();
-    const auto us = static_cast<juce::int64> (juce::Time::highResolutionTicksToSeconds(t1 - t0) * 1.0e6);
-    perfSnapCount.fetch_add(1,  std::memory_order_relaxed);
-    perfSnapTotalUs.fetch_add(us, std::memory_order_relaxed);
+    const auto us = static_cast<juce::int64> (juce::Time::highResolutionTicksToSeconds (t1 - t0) * 1.0e6);
+    perfSnapCount.fetch_add (1, std::memory_order_relaxed);
+    perfSnapTotalUs.fetch_add (us, std::memory_order_relaxed);
 #endif
 }
 
-// ==========================================================
-// ==========================================================
-// 对数频率轴幅度快照（v2.9.6 单路化）
-//
-//   核心做法：
-//     1) 在 [fMin, fMax] 上以 log10 均匀采样 numPoints 个中心频率 f_i；
-//     2) 对每个 f_i 算出它对应的"覆盖频率带宽"（相邻两个采样点的几何平均之差）；
-//     3) 直接在主路 magData 上取"带宽内最大幅度"（保峰）。
-//   分辨率完全由当前主路 FFT size 决定。
-// ==========================================================
 void AnalyserHub::getSpectrumMagnitudesBlended (juce::Array<float>& dest,
                                                 int   numPoints,
                                                 float fMin,
                                                 float fMax,
                                                 bool  perBin,
-                                                y2k::fscale::Scale scale)
+                                                y2k::fscale::Scale scale,
+                                                FftSpec spec)
 {
-    numPoints = juce::jmax (2, numPoints);
-    dest.resize (numPoints);
-
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-    const double nyquist = sr * 0.5;
-
-    const double fLo2 = juce::jmax (1.0, static_cast<double> (fMin));
-    const double fHi2 = juce::jmin (nyquist, static_cast<double> (fMax));
-    if (fHi2 <= fLo2)
-    {
-        auto* outData = dest.getRawDataPointer();
-        std::fill (outData, outData + numPoints, 0.0f);
-        return;
-    }
-
-    // P2-1：定长 TLS 快照数组，specLock 内只做纯 memcpy，零堆操作
-    thread_local std::array<float, kMaxMainFftBins> magSnapshot {};
-    int nBins = 0;
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        nBins = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        if (nBins > 0)
-            std::memcpy (magSnapshot.data(), magData.data(),
-                         sizeof (float) * (size_t) nBins);
-    }
-
-    // "Hz → bin" 因子（bin 数 = 当前主路 FFT size / 2）
-    const double hzToBin = (nBins > 1)
-        ? (static_cast<double> (nBins - 1) / nyquist)
-        : 0.0;
-
-    auto* outData = dest.getRawDataPointer();
-
-    // Cached frequency-to-bin plan shared across Blended / BlendedLR / BlendedSide (TLS 4-slot LRU)
-    struct SpecBinPlan
-    {
-        int                numPoints = 0;
-        double             fLo       = 0.0;
-        double             fHi       = 0.0;
-        double             hzToBin   = 0.0;
-        int                bufN      = 0;
-        bool               perBin    = false;
-        y2k::fscale::Scale scale     = y2k::fscale::Scale::log;
-        std::vector<int>   lo; // binLo (or nearest bin if perBin)
-        std::vector<int>   hi; // binHi (unused if perBin)
-    };
-    auto getSpecBinPlan = [] (int numPts, double fLo, double fHi, double hzToBinVal,
-                              int bufN, bool perBinFlag, y2k::fscale::Scale sc) -> const SpecBinPlan&
-    {
-        thread_local std::array<SpecBinPlan, 4> plans {};
-        thread_local int nextVictim = 0;
-        for (const auto& p : plans)
-        {
-            if (p.numPoints == numPts && p.bufN == bufN && p.perBin == perBinFlag && p.scale == sc
-                && p.fLo == fLo && p.fHi == fHi && p.hzToBin == hzToBinVal)
-                return p;
-        }
-        auto& dst = plans[(size_t) (nextVictim++ & 3)];
-        dst.numPoints = numPts;
-        dst.fLo       = fLo;
-        dst.fHi       = fHi;
-        dst.hzToBin   = hzToBinVal;
-        dst.bufN      = bufN;
-        dst.perBin    = perBinFlag;
-        dst.scale     = sc;
-        dst.lo.resize ((size_t) numPts);
-        dst.hi.resize ((size_t) numPts);
-
-        const double invDenom = 1.0 / static_cast<double> (numPts - 1);
-        double fPrev = y2k::fscale::fromUnit (sc, 0.0, fLo, fHi);
-        double fCur  = fPrev;
-        for (int i = 0; i < numPts; ++i)
-        {
-            const double fNext = (i + 1 < numPts)
-                ? y2k::fscale::fromUnit (sc, static_cast<double> (i + 1) * invDenom, fLo, fHi)
-                : fCur;
-            if (perBinFlag)
-            {
-                dst.lo[(size_t) i] = juce::jlimit (0, bufN - 1, (int) std::lround (fCur * hzToBinVal));
-                dst.hi[(size_t) i] = dst.lo[(size_t) i];
-            }
-            else
-            {
-                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
-                const double f1 = (i + 1 == numPts) ? fCur : std::sqrt (fCur * fNext);
-                int bLo = juce::jlimit (0, bufN - 1, static_cast<int> (std::floor (f0 * hzToBinVal)));
-                int bHi = juce::jlimit (0, bufN - 1, static_cast<int> (std::ceil  (f1 * hzToBinVal)));
-                if (bHi < bLo) std::swap (bLo, bHi);
-                dst.lo[(size_t) i] = bLo;
-                dst.hi[(size_t) i] = bHi;
-            }
-            fPrev = fCur;
-            fCur  = fNext;
-        }
-        return dst;
-    };
-
-    auto peakInRange = [] (const float* buf, int binLo, int binHi) noexcept
-    {
-        float m = 0.0f;
-        for (int b = binLo; b <= binHi; ++b)
-        {
-            const float v = std::abs (buf[b]);
-            if (std::isfinite (v) && v > m) m = v;
-        }
-        return m;
-    };
-
-    if (hzToBin <= 0.0 || nBins <= 0)
-    {
-        std::fill (outData, outData + numPoints, 0.0f);
-        return;
-    }
-
-    const auto& plan = getSpecBinPlan (numPoints, fLo2, fHi2, hzToBin,
-                                       nBins, perBin, scale);
-    const float* src = magSnapshot.data();
-    const int* loPtr = plan.lo.data();
-    const int* hiPtr = plan.hi.data();
-    if (perBin)
-    {
-        for (int i = 0; i < numPoints; ++i)
-            outData[i] = std::abs (src[loPtr[i]]);
-    }
-    else
-    {
-        for (int i = 0; i < numPoints; ++i)
-            outData[i] = peakInRange (src, loPtr[i], hiPtr[i]);
-    }
+    if (spectrumBank != nullptr)
+        spectrumBank->getBlendedSingleChannel (dest, SpectrumSource::mid, numPoints, fMin, fMax, perBin, scale, spec);
 }
 
 void AnalyserHub::getSpectrumMagnitudesBlendedLR (juce::Array<float>& destL,
@@ -1323,638 +2674,76 @@ void AnalyserHub::getSpectrumMagnitudesBlendedLR (juce::Array<float>& destL,
                                                   float fMin,
                                                   float fMax,
                                                   bool  perBin,
-                                                  y2k::fscale::Scale scale)
+                                                  y2k::fscale::Scale scale,
+                                                  FftSpec spec)
 {
-    numPoints = juce::jmax (2, numPoints);
-    destL.resize (numPoints);
-    destR.resize (numPoints);
-
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-    const double nyquist  = sr * 0.5;
-
-    const double fLo2 = juce::jmax (1.0, static_cast<double> (fMin));
-    const double fHi2 = juce::jmin (nyquist, static_cast<double> (fMax));
-    auto* outL = destL.getRawDataPointer();
-    auto* outR = destR.getRawDataPointer();
-    if (fHi2 <= fLo2)
-    {
-        std::fill (outL, outL + numPoints, 0.0f);
-        std::fill (outR, outR + numPoints, 0.0f);
-        return;
-    }
-
-    thread_local std::array<float, kMaxMainFftBins> magSnapshotL {};
-    thread_local std::array<float, kMaxMainFftBins> magSnapshotR {};
-    int nBins = 0;
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        nBins = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        if (nBins > 0)
-        {
-            std::memcpy (magSnapshotL.data(), magDataL.data(), sizeof (float) * (size_t) nBins);
-            std::memcpy (magSnapshotR.data(), magDataR.data(), sizeof (float) * (size_t) nBins);
-        }
-    }
-
-    const double hzToBin = (nBins > 1)
-        ? (static_cast<double> (nBins - 1) / nyquist)
-        : 0.0;
-    if (hzToBin <= 0.0 || nBins <= 0)
-    {
-        std::fill (outL, outL + numPoints, 0.0f);
-        std::fill (outR, outR + numPoints, 0.0f);
-        return;
-    }
-
-    struct LrBinPlan
-    {
-        int numPoints = 0, bufN = 0;
-        double fLo = 0.0, fHi = 0.0, hzToBin = 0.0;
-        bool perBin = false;
-        y2k::fscale::Scale scale = y2k::fscale::Scale::log;
-        std::vector<int> lo, hi;
-    };
-    thread_local std::array<LrBinPlan, 4> plans {};
-    thread_local int nextVictim = 0;
-    const LrBinPlan* found = nullptr;
-    for (const auto& p : plans)
-    {
-        if (p.numPoints == numPoints && p.bufN == nBins && p.perBin == perBin && p.scale == scale
-            && p.fLo == fLo2 && p.fHi == fHi2 && p.hzToBin == hzToBin)
-        {
-            found = &p;
-            break;
-        }
-    }
-    if (found == nullptr)
-    {
-        auto& dst = plans[(size_t) (nextVictim++ & 3)];
-        dst.numPoints = numPoints; dst.bufN = nBins; dst.perBin = perBin; dst.scale = scale;
-        dst.fLo = fLo2; dst.fHi = fHi2; dst.hzToBin = hzToBin;
-        dst.lo.resize ((size_t) numPoints);
-        dst.hi.resize ((size_t) numPoints);
-        const double invDenom = 1.0 / static_cast<double> (numPoints - 1);
-        double fPrev = y2k::fscale::fromUnit (scale, 0.0, fLo2, fHi2);
-        double fCur  = fPrev;
-        for (int i = 0; i < numPoints; ++i)
-        {
-            const double fNext = (i + 1 < numPoints)
-                ? y2k::fscale::fromUnit (scale, static_cast<double> (i + 1) * invDenom, fLo2, fHi2)
-                : fCur;
-            if (perBin)
-            {
-                dst.lo[(size_t) i] = juce::jlimit (0, nBins - 1, (int) std::lround (fCur * hzToBin));
-                dst.hi[(size_t) i] = dst.lo[(size_t) i];
-            }
-            else
-            {
-                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
-                const double f1 = (i + 1 == numPoints) ? fCur : std::sqrt (fCur * fNext);
-                int bLo = juce::jlimit (0, nBins - 1, static_cast<int> (std::floor (f0 * hzToBin)));
-                int bHi = juce::jlimit (0, nBins - 1, static_cast<int> (std::ceil  (f1 * hzToBin)));
-                if (bHi < bLo) std::swap (bLo, bHi);
-                dst.lo[(size_t) i] = bLo;
-                dst.hi[(size_t) i] = bHi;
-            }
-            fPrev = fCur;
-            fCur  = fNext;
-        }
-        found = &dst;
-    }
-
-    const float* srcL = magSnapshotL.data();
-    const float* srcR = magSnapshotR.data();
-    const int* loPtr = found->lo.data();
-    const int* hiPtr = found->hi.data();
-    if (perBin)
-    {
-        for (int i = 0; i < numPoints; ++i)
-        {
-            const int b = loPtr[i];
-            outL[i] = std::abs (srcL[b]);
-            outR[i] = std::abs (srcR[b]);
-        }
-    }
-    else
-    {
-        for (int i = 0; i < numPoints; ++i)
-        {
-            float mL = 0.0f, mR = 0.0f;
-            for (int b = loPtr[i]; b <= hiPtr[i]; ++b)
-            {
-                const float vL = std::abs (srcL[b]);
-                const float vR = std::abs (srcR[b]);
-                if (std::isfinite (vL) && vL > mL) mL = vL;
-                if (std::isfinite (vR) && vR > mR) mR = vR;
-            }
-            outL[i] = mL;
-            outR[i] = mR;
-        }
-    }
+    if (spectrumBank != nullptr)
+        spectrumBank->getBlendedLR (destL, destR, numPoints, fMin, fMax, perBin, scale, spec);
 }
 
-// side 路（(L-R)/2）对数频率轴幅度快照：
-//   与 getSpectrumMagnitudesBlended 同一频率轴 / 带宽聚合 / 归一化，
-//   数据源为音频线程合成的 magDataS（由 L/R 复频谱相减得到，零额外 FFT）。
 void AnalyserHub::getSpectrumMagnitudesBlendedSide (juce::Array<float>& dest,
                                                     int   numPoints,
                                                     float fMin,
                                                     float fMax,
                                                     bool  perBin,
-                                                    y2k::fscale::Scale scale)
+                                                    y2k::fscale::Scale scale,
+                                                    FftSpec spec)
 {
-    numPoints = juce::jmax (2, numPoints);
-    dest.resize (numPoints);
-
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-    const double nyquist  = sr * 0.5;
-
-    const double fLo2 = juce::jmax (1.0, static_cast<double> (fMin));
-    const double fHi2 = juce::jmin (nyquist, static_cast<double> (fMax));
-    auto* out = dest.getRawDataPointer();
-    if (fHi2 <= fLo2)
-    {
-        std::fill (out, out + numPoints, 0.0f);
-        return;
-    }
-
-    thread_local std::array<float, kMaxMainFftBins> magSnapshotS {};
-    int nBins = 0;
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        nBins = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        if (nBins > 0)
-            std::memcpy (magSnapshotS.data(), magDataS.data(), sizeof (float) * (size_t) nBins);
-    }
-
-    const double hzToBin = (nBins > 1)
-        ? (static_cast<double> (nBins - 1) / nyquist)
-        : 0.0;
-    if (hzToBin <= 0.0 || nBins <= 0)
-    {
-        std::fill (out, out + numPoints, 0.0f);
-        return;
-    }
-
-    struct SideBinPlan
-    {
-        int numPoints = 0, bufN = 0;
-        double fLo = 0.0, fHi = 0.0, hzToBin = 0.0;
-        bool perBin = false;
-        y2k::fscale::Scale scale = y2k::fscale::Scale::log;
-        std::vector<int> lo, hi;
-    };
-    thread_local std::array<SideBinPlan, 4> plans {};
-    thread_local int nextVictim = 0;
-    const SideBinPlan* found = nullptr;
-    for (const auto& p : plans)
-    {
-        if (p.numPoints == numPoints && p.bufN == nBins && p.perBin == perBin && p.scale == scale
-            && p.fLo == fLo2 && p.fHi == fHi2 && p.hzToBin == hzToBin)
-        {
-            found = &p;
-            break;
-        }
-    }
-    if (found == nullptr)
-    {
-        auto& dst = plans[(size_t) (nextVictim++ & 3)];
-        dst.numPoints = numPoints; dst.bufN = nBins; dst.perBin = perBin; dst.scale = scale;
-        dst.fLo = fLo2; dst.fHi = fHi2; dst.hzToBin = hzToBin;
-        dst.lo.resize ((size_t) numPoints);
-        dst.hi.resize ((size_t) numPoints);
-        const double invDenom = 1.0 / static_cast<double> (numPoints - 1);
-        double fPrev = y2k::fscale::fromUnit (scale, 0.0, fLo2, fHi2);
-        double fCur  = fPrev;
-        for (int i = 0; i < numPoints; ++i)
-        {
-            const double fNext = (i + 1 < numPoints)
-                ? y2k::fscale::fromUnit (scale, static_cast<double> (i + 1) * invDenom, fLo2, fHi2)
-                : fCur;
-            if (perBin)
-            {
-                dst.lo[(size_t) i] = juce::jlimit (0, nBins - 1, (int) std::lround (fCur * hzToBin));
-                dst.hi[(size_t) i] = dst.lo[(size_t) i];
-            }
-            else
-            {
-                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
-                const double f1 = (i + 1 == numPoints) ? fCur : std::sqrt (fCur * fNext);
-                int bLo = juce::jlimit (0, nBins - 1, static_cast<int> (std::floor (f0 * hzToBin)));
-                int bHi = juce::jlimit (0, nBins - 1, static_cast<int> (std::ceil  (f1 * hzToBin)));
-                if (bHi < bLo) std::swap (bLo, bHi);
-                dst.lo[(size_t) i] = bLo;
-                dst.hi[(size_t) i] = bHi;
-            }
-            fPrev = fCur;
-            fCur  = fNext;
-        }
-        found = &dst;
-    }
-
-    const float* srcS = magSnapshotS.data();
-    const int* loPtr = found->lo.data();
-    const int* hiPtr = found->hi.data();
-    if (perBin)
-    {
-        for (int i = 0; i < numPoints; ++i)
-            out[i] = std::abs (srcS[loPtr[i]]);
-    }
-    else
-    {
-        for (int i = 0; i < numPoints; ++i)
-        {
-            float m = 0.0f;
-            for (int b = loPtr[i]; b <= hiPtr[i]; ++b)
-            {
-                const float v = std::abs (srcS[b]);
-                if (std::isfinite (v) && v > m) m = v;
-            }
-            out[i] = m;
-        }
-    }
+    if (spectrumBank != nullptr)
+        spectrumBank->getBlendedSingleChannel (dest, SpectrumSource::side, numPoints, fMin, fMax, perBin, scale, spec);
 }
 
-// ==========================================================
-// 逐 bin 幅度快照（Semi / Raw 模式）：
-//   dest[i] = 第 i 个 bin 的线性幅度；bin 中心频率 = i * outBinHz。
-//   与上面的对数轴接口互补 —— 对数轴接口会把多个列映射到同一个 bin
-//   （低频列宽 < bin 宽），在低频形成大量"水平台阶"；逐 bin 接口让 UI
-//   直接以每个 bin 的中点连线，低频自然稀疏、不再有重复值的台阶。
-// ==========================================================
 void AnalyserHub::copySpectrumBins (juce::Array<float>& dest,
                                     SpectrumSource src,
-                                    double& outBinHz)
+                                    double& outBinHz,
+                                    FftSpec spec)
 {
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-
-    thread_local std::array<float, kMaxMainFftBins> binSnapshot {};
-    int n = 0;
-    int fftN = 0;
+    if (spectrumBank != nullptr)
+        spectrumBank->copyBins (dest, src, outBinHz, spec);
+    else
     {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-
-        const std::vector<float>* source = &magData;
-        switch (src)
-        {
-            case SpectrumSource::side:  source = &magDataS; break;
-            case SpectrumSource::left:  source = &magDataL; break;
-            case SpectrumSource::right: source = &magDataR; break;
-            case SpectrumSource::mid:
-            default:                    source = &magData;  break;
-        }
-
-        n    = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        fftN = publishedFftSize;
-        if (n > 0)
-            std::memcpy (binSnapshot.data(), source->data(), sizeof (float) * (size_t) n);
+        dest.clearQuick();
+        outBinHz = 0.0;
     }
-
-    dest.resize (n);
-    if (n > 0)
-        std::memcpy (dest.getRawDataPointer(), binSnapshot.data(), sizeof (float) * (size_t) n);
-
-    outBinHz = (fftN > 0) ? (sr / (double) fftN) : ((n > 0) ? sr / (2.0 * (double) n) : 0.0);
 }
 
-// ==========================================================
-// 重分配谱图（频率重分配）—— 相位差法估计瞬时频率
-//
-//   原理（重分配谱图的相位差实现，phase-vocoder 风格）：
-//     STFT 每个 bin 的"能量质心"并不在 bin 中心频率，而在"瞬时频率"
-//       ω̂_k = ω_k + Δφ_k / hopTime
-//     其中 Δφ_k = arg(X_k · conj(X_prev,k)) 是相邻帧的相位差。
-//     把 |X_k|² 从 bin 中心 ω_k 搬到瞬时频率 ω̂_k，就能把因频谱泄漏
-//     而扩散的能量重新"凝聚"到真实频率上 —— 视觉上从"脏热点"变成"粒子"。
-//
-//   v2.9.6 单路化：主路 75% overlap（hop = size/4）。相位差法的
-//   "无折叠范围"是 |Δf| ≤ fs/(2·hop) = 2·binHz —— 恒为 ±2 bin，
-//   覆盖 Hann 主瓣，任何 size 档位下都能干净收束、无折叠伪影
-//   （旧版主路非重叠只有 ±0.5 bin，主瓣边缘 bin 全折叠成伪影线）。
-//
-//   折叠伪影的去除（关键！无此过滤则正弦波显示为等间隔 fs/hop 的多根线）：
-//     无折叠范围之外的 bin，Δφ 被 atan2 折叠，散射到 f ± n·(fs/hop) 的
-//     镜像位置。真实单频成分主瓣内相邻 bin 的瞬时频率"一致"（都指向
-//     同一频率），折叠 bin 的瞬时频率与邻居"跳变" —— 这正是重分配谱图
-//     标准的相干性过滤（coherence test）。再配合帧内相对门限压掉
-//     旁瓣折叠组，正弦波才能收束成一根线。
-// ==========================================================
+void AnalyserHub::copyMultiResSpectrumPoints (juce::Array<float>& outMags,
+                                              juce::Array<float>& outFreqsHz,
+                                              SpectrumSource src,
+                                              float fMin,
+                                              float fMax,
+                                              bool highResLowEnd)
+{
+    if (spectrumBank != nullptr)
+        spectrumBank->copyMultiResPoints (outMags, outFreqsHz, src, fMin, fMax, highResLowEnd);
+    else
+    {
+        outMags.clearQuick();
+        outFreqsHz.clearQuick();
+    }
+}
+
 void AnalyserHub::getSpectrumReassignedBlended (juce::Array<float>& dest,
                                                 int   numPoints,
                                                 float fMin,
                                                 float fMax,
-                                                y2k::fscale::Scale scale)
+                                                y2k::fscale::Scale scale,
+                                                FftSpec spec)
 {
-    numPoints = juce::jmax (2, numPoints);
-    dest.resize (numPoints);
-    auto* outData = dest.getRawDataPointer();
-    std::fill (outData, outData + numPoints, 0.0f);
-
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-    const double nyquist  = sr * 0.5;
-
-    const double fLo = juce::jmax (1.0, static_cast<double> (fMin));
-    const double fHi = juce::jmin (nyquist, static_cast<double> (fMax));
-    if (fHi <= fLo) return;
-
-    // 定长 thread_local 快照：在 specLock 内与 publishedFftSize / publishedHop 原子同代读取，
-    //   避免并发切换 FFT 尺寸时新旧帧尺寸错配导致重分配频率漂移，且锁内零堆操作。
-    thread_local std::array<float, kMaxMainFftBins> reSnap {}, imSnap {}, preSnap {}, pimSnap {}, fhat {}, mag2 {};
-    int    nBins      = 0;
-    int    snapFftN   = 0;
-    int    snapHop    = 0;
-    bool   validPrev  = false;
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        nBins     = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        snapFftN  = publishedFftSize;
-        snapHop   = publishedHop;
-        validPrev = publishedHasPrevSpecFrame;
-        if (nBins > 0)
-        {
-            const size_t bytes = sizeof (float) * (size_t) nBins;
-            std::memcpy (reSnap.data(),  specRe.data(),     bytes);
-            std::memcpy (imSnap.data(),  specIm.data(),     bytes);
-            std::memcpy (preSnap.data(), prevSpecRe.data(), bytes);
-            std::memcpy (pimSnap.data(), prevSpecIm.data(), bytes);
-        }
-    }
-
-    if (nBins <= 1 || snapFftN <= 0 || snapHop <= 0)
-        return;
-
-    const double hopSamples = static_cast<double> (snapHop);
-    const double fftN       = static_cast<double> (snapFftN);
-    const double binHz      = sr / fftN;
-    const double dphiToHz   = sr / (juce::MathConstants<double>::twoPi * hopSamples);
-
-    // 绝对能量阈值：对应约 -90 dBFS（与 UI 显示下限 minDb 一致）
-    constexpr float kMag2Threshold = 1.0e-9f;
-    // 帧内相对门限：比本帧最强 bin 低 30dB 以上的不散射。
-    //   作用：压掉旁瓣的"折叠镜像组"（相邻旁瓣 bin 常折叠到同一镜像位置，
-    //   单靠相干过滤拦不住）。对复音/音乐 = Sharp 模式动态范围 30dB，
-    //   更弱的成分看 Classic。
-    constexpr float kRelMag2FloorDb = 30.0f;
-
-    // ---- Pass 1：逐 bin 瞬时频率 + 能量 ----
-    float maxMag2 = 0.0f;
-    for (int k = 0; k < nBins; ++k)
-    {
-        const float re   = reSnap[static_cast<size_t> (k)];
-        const float im   = imSnap[static_cast<size_t> (k)];
-        const float m2   = re * re + im * im;
-        mag2[static_cast<size_t> (k)] = m2;
-
-        if (m2 < kMag2Threshold)
-        {
-            fhat[static_cast<size_t> (k)] = static_cast<float> (static_cast<double> (k) * binHz);
-            continue;
-        }
-        if (m2 > maxMag2) maxMag2 = m2;
-
-        const float pre = preSnap[static_cast<size_t> (k)];
-        const float pim = pimSnap[static_cast<size_t> (k)];
-        const float pm2 = pre * pre + pim * pim;
-        if (! validPrev || ! std::isfinite (pm2) || pm2 < 1.0e-12f)
-        {
-            fhat[static_cast<size_t> (k)] = static_cast<float> (static_cast<double> (k) * binHz);
-            continue;
-        }
-
-        // 相位差（含 heterodyne 修正）：
-        //   Δφ = princarg( arg(X_cur·conj(X_prev)) − 2π·k·hop/N )
-        //   其中 −2π·k·hop/N 是"bin k 固有频率 f_k 在 hop 样本内的自然相位
-        //   推进"。JUCE 的 FFT 是切片式（窗口固定、帧信号为 x[n+t] 切片），
-        //   其相邻帧相位差 = 2π·f0·hop/fs 与 bin 无关、且对任何
-        //   f0 > fs/(2·hop) 全部折叠；必须减去这个固有推进项，才能得到真正
-        //   的瞬时频率偏移（标准 phase-vocoder / Fitz-Haken 公式）。漏掉它
-        //   会导致 f̂ 全部错误 → 相干过滤把一切拒掉（频谱全空）。
-        const double expectedPhase = juce::MathConstants<double>::twoPi
-                                   * static_cast<double> (k) * hopSamples
-                                   / fftN;
-        double dphi = static_cast<double> (std::atan2 (im * pre - re * pim, re * pre + im * pim))
-                    - expectedPhase;
-        dphi = std::atan2 (std::sin (dphi), std::cos (dphi));   // princarg 折叠到 [-π, π]
-
-        // 瞬时频率：f̂ = f_k + Δφ · fs/(2π·hop)
-        fhat[static_cast<size_t> (k)] = static_cast<float> (
-            static_cast<double> (k) * binHz + dphi * dphiToHz);
-    }
-
-    // 帧内相对门限（-30dB，能量域）
-    const float relMag2Floor = juce::jmax (kMag2Threshold,
-        maxMag2 * std::pow (10.0f, -kRelMag2FloorDb / 10.0f));
-
-    // ---- Pass 2：相干性过滤 + 散射 ----
-    //   真实成分主瓣内相邻 bin 的 f̂ 一致；折叠/噪声 bin 的 f̂ 与邻居跳变。
-    //   相干判定：与左或右任一邻居的 f̂ 差 ≤ 1 个 bin 宽即认为相干。
-    for (int k = 0; k < nBins; ++k)
-    {
-        const float m2 = mag2[static_cast<size_t> (k)];
-        if (m2 < relMag2Floor) continue;
-
-        const float fk = fhat[static_cast<size_t> (k)];
-        bool coherent = false;
-        if (k > 0
-            && std::fabs (fk - fhat[static_cast<size_t> (k - 1)]) <= binHz)
-            coherent = true;
-        if (! coherent && k < nBins - 1
-            && std::fabs (fk - fhat[static_cast<size_t> (k + 1)]) <= binHz)
-            coherent = true;
-        if (! coherent) continue;   // 折叠/噪声 bin：弃
-
-        // 落到对应对数行（clamp 到 [fLo, fHi]）
-        //   dest 顺序与 getSpectrumMagnitudesBlended 一致：index 0=低频 → 末尾=高频
-        const double f   = juce::jlimit (fLo, fHi, static_cast<double> (fk));
-        const double t   = y2k::fscale::toUnit (scale, f, fLo, fHi);   // 0=低频, 1=高频
-        const int    row = static_cast<int> (std::round (t * static_cast<double> (numPoints - 1)));
-        const int    rr  = juce::jlimit (0, numPoints - 1, row);
-
-        // 能量累加：凝聚到同一行的多个 bin 求和
-        outData[rr] += m2;
-    }
-
-    // 能量 → 幅度（与 Classic 幅度同量纲，UI 的 dB 映射无需改）
-    for (int i = 0; i < numPoints; ++i)
-        outData[i] = std::sqrt (juce::jmax (0.0f, outData[i]));
+    if (spectrumBank != nullptr)
+        spectrumBank->getReassignedBlended (dest, numPoints, fMin, fMax, scale, spec);
 }
 
-// ==========================================================
-// 重分配谱峰（Spectrum Sharper 模式）—— 乐音收束成谱线
-//
-//   相位差重分配（与 Sharp 谱图同公式）→ 逐 bin 瞬时频率 f̂_k 与能量 m2_k；
-//   门限过滤后，把"瞬时频率与邻居相干（Δf̂ ≤ binHz）"的连续 bin 聚合成
-//   谱峰段 —— 每段即一根乐音谱线（含基频与谐波），频率取段内能量加权
-//   平均（亚 bin 精度），幅度取段内凝聚能量开方。
-// ==========================================================
 void AnalyserHub::getSpectrumReassignedPeaks (std::vector<ReassignedPeak>& out,
                                               float fMinHz,
                                               float fMaxHz,
-                                              int   maxPeaks)
+                                              int   maxPeaks,
+                                              FftSpec spec)
 {
-    out.clear();
-    if (maxPeaks <= 0)
-        return;
-
-    const double cachedSr = cachedSampleRate.load (std::memory_order_relaxed);
-    const double sr       = (cachedSr > 0.0) ? cachedSr : 48000.0;
-    const double nyquist  = sr * 0.5;
-
-    const double fLo = juce::jmax (1.0, static_cast<double> (fMinHz));
-    const double fHi = juce::jmin (nyquist, static_cast<double> (fMaxHz));
-    if (fHi <= fLo)
-        return;
-
-    // 定长 thread_local 快照：specLock 内原子同代读取 publishedFftSize / publishedHop / 复频谱帧对，零锁内堆操作
-    thread_local std::array<float, kMaxMainFftBins> reSnap {}, imSnap {}, preSnap {}, pimSnap {}, fhat {}, mag2 {};
-    int  nBins     = 0;
-    int  snapFftN  = 0;
-    int  snapHop   = 0;
-    bool validPrev = false;
-    {
-        const juce::SpinLock::ScopedLockType sl (specLock);
-        nBins     = juce::jlimit (0, kMaxMainFftBins, publishedBins);
-        snapFftN  = publishedFftSize;
-        snapHop   = publishedHop;
-        validPrev = publishedHasPrevSpecFrame;
-        if (nBins > 0)
-        {
-            const size_t bytes = sizeof (float) * (size_t) nBins;
-            std::memcpy (reSnap.data(),  specRe.data(),     bytes);
-            std::memcpy (imSnap.data(),  specIm.data(),     bytes);
-            std::memcpy (preSnap.data(), prevSpecRe.data(), bytes);
-            std::memcpy (pimSnap.data(), prevSpecIm.data(), bytes);
-        }
-    }
-
-    if (nBins <= 1 || snapFftN <= 0 || snapHop <= 0)
-        return;
-
-    const double hopSamples = static_cast<double> (snapHop);
-    const double fftN       = static_cast<double> (snapFftN);
-    const double binHz      = sr / fftN;
-    const double dphiToHz   = sr / (juce::MathConstants<double>::twoPi * hopSamples);
-
-    // ---- Pass 1：逐 bin 瞬时频率 + 能量 ----
-    // 绝对能量阈值：约 -90 dBFS（与 Sharp 谱图一致）
-    constexpr float kMag2Threshold = 1.0e-9f;
-    float maxMag2 = 0.0f;
-    for (int k = 0; k < nBins; ++k)
-    {
-        const float re = reSnap[static_cast<size_t> (k)];
-        const float im = imSnap[static_cast<size_t> (k)];
-        const float m2 = re * re + im * im;
-        mag2[static_cast<size_t> (k)] = m2;
-
-        if (m2 < kMag2Threshold)
-        {
-            fhat[static_cast<size_t> (k)] = static_cast<float> (static_cast<double> (k) * binHz);
-            continue;
-        }
-        if (m2 > maxMag2) maxMag2 = m2;
-
-        const float pre = preSnap[static_cast<size_t> (k)];
-        const float pim = pimSnap[static_cast<size_t> (k)];
-        const float pm2 = pre * pre + pim * pim;
-        if (! validPrev || ! std::isfinite (pm2) || pm2 < 1.0e-12f)
-        {
-            fhat[static_cast<size_t> (k)] = static_cast<float> (static_cast<double> (k) * binHz);
-            continue;
-        }
-
-        // heterodyne 修正后的相位差 → 瞬时频率（Fitz-Haken 公式）
-        const double expectedPhase = juce::MathConstants<double>::twoPi
-                                   * static_cast<double> (k) * hopSamples / fftN;
-        double dphi = static_cast<double> (std::atan2 (im * pre - re * pim, re * pre + im * pim))
-                    - expectedPhase;
-        dphi = std::atan2 (std::sin (dphi), std::cos (dphi));
-        fhat[static_cast<size_t> (k)] = static_cast<float> (
-            static_cast<double> (k) * binHz + dphi * dphiToHz);
-    }
-
-    // 帧内相对门限：比最强 bin 低 24dB 以上不参与。
-    //   反馈修订：原 30dB 过宽，弱泛音/噪声段大量进入谱线列表；
-    //   收紧到 24dB 后只保留真正显著的音乐成分。
-    const float relFloor = juce::jmax (kMag2Threshold,
-        maxMag2 * std::pow (10.0f, -24.0f / 10.0f));
-
-    // ---- Pass 2：相干段聚合（相邻 bin 的 f̂ 差 ≤ binHz 视为同一谱线）----
-    //   一根稳态正弦在 Hann 主瓣内 2~3 个 bin 都超门限且 f̂ 一致 → 聚成一段。
-    //   段内频率取能量加权平均（亚 bin 精度、抗旁瓣抖动）。
-    struct Seg
-    {
-        double fSum = 0.0;
-        double wSum = 0.0;
-        float  energy = 0.0f;
-        int    bins   = 0;
-    };
-    thread_local std::vector<Seg> segs;
-    segs.clear();
-
-    for (int k = 0; k < nBins; ++k)
-    {
-        const float m2 = mag2[static_cast<size_t> (k)];
-        if (m2 < relFloor)
-            continue;
-
-        const double fk = static_cast<double> (fhat[static_cast<size_t> (k)]);
-        if (k > 0 && ! segs.empty()
-            && std::fabs (fk - static_cast<double> (fhat[static_cast<size_t> (k - 1)])) <= binHz)
-        {
-            Seg& s = segs.back();
-            s.fSum += fk * m2;
-            s.wSum += m2;
-            s.energy += m2;
-            ++s.bins;
-        }
-        else
-        {
-            segs.push_back ({ fk * m2, (double) m2, m2, 1 });
-        }
-    }
-
-    // ---- Pass 3：段 → 谱峰（过滤频段 + 按能量排序取 top）----
-    //   反馈修订（门限拉高）：
-    //     · 孤立单 bin 段（噪声/旁瓣毛刺）丢弃，除非能量显著（≥4×相对门限）；
-    //     · 绝对幅度下限 ≈ -74 dBFS，压掉纯噪声段。
-    thread_local std::vector<ReassignedPeak> candidates;
-    candidates.clear();
-
-    for (const auto& s : segs)
-    {
-        if (s.energy <= 0.0f || s.wSum <= 0.0)
-            continue;
-        if (s.bins < 2 && s.energy < relFloor * 4.0f)
-            continue;
-
-        const double f = s.fSum / s.wSum;
-        if (! std::isfinite (f) || f < fLo || f > fHi)
-            continue;
-
-        const float mag = std::sqrt (s.energy);
-        if (! std::isfinite (mag) || mag < 1.0e-4f)
-            continue;
-
-        ReassignedPeak p;
-        p.freqHz = f;
-        p.mag    = mag;
-        candidates.push_back (p);
-    }
-
-    std::sort (candidates.begin(), candidates.end(),
-               [] (const ReassignedPeak& a, const ReassignedPeak& b)
-               {
-                   return a.mag > b.mag;
-               });
-
-    const int nOut = juce::jmin (maxPeaks, (int) candidates.size());
-    out.reserve ((size_t) nOut);
-    for (int i = 0; i < nOut; ++i)
-        out.push_back (candidates[(size_t) i]);
+    if (spectrumBank != nullptr)
+        spectrumBank->getReassignedPeaks (out, fMinHz, fMaxHz, maxPeaks, spec);
+    else
+        out.clear();
 }
 
 // ==========================================================

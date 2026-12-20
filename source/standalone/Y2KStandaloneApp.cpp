@@ -1993,10 +1993,38 @@ private:
 
         if (autoPowerSave_ && ! captureProtected)
         {
-            const auto probe = y2k::standalone::probeOsPowerOcclusion (
-                mainWindow != nullptr ? mainWindow->getWindowHandle() : nullptr);
-            in.fullscreenOccluded   = probe.fullscreenOccluded;
-            in.screenLockedOrAsleep = probe.screenLockedOrAsleep;
+            std::vector<void*> visibleHandles;
+            if (mainWindow != nullptr && mainWindow->isVisible() && ! mainWindow->isMinimised())
+                if (void* mainH = mainWindow->getWindowHandle())
+                    visibleHandles.push_back (mainH);
+
+            const auto floatHandles = cachedEditor->getVisibleFloatingMeterWindowHandles();
+            visibleHandles.insert (visibleHandles.end(), floatHandles.begin(), floatHandles.end());
+
+            if (visibleHandles.empty())
+            {
+                const auto probe = y2k::standalone::probeOsPowerOcclusion (
+                    mainWindow != nullptr ? mainWindow->getWindowHandle() : nullptr,
+                    /*respectOwnZOrderAboveForeground=*/true);
+                in.fullscreenOccluded   = probe.fullscreenOccluded;
+                in.screenLockedOrAsleep = probe.screenLockedOrAsleep;
+            }
+            else
+            {
+                bool allOccluded = true;
+                bool anyLocked   = false;
+                for (void* h : visibleHandles)
+                {
+                    const auto probe = y2k::standalone::probeOsPowerOcclusion (
+                        h, /*respectOwnZOrderAboveForeground=*/true);
+                    if (probe.screenLockedOrAsleep)
+                        anyLocked = true;
+                    if (! probe.fullscreenOccluded)
+                        allOccluded = false;
+                }
+                in.fullscreenOccluded   = allOccluded;
+                in.screenLockedOrAsleep = anyLocked;
+            }
         }
 
         const auto dec = powerThrottleController_.evaluate (in);
@@ -2011,7 +2039,9 @@ private:
         {
             if (cachedEditor->isVirtuPetAutoHideFullscreenEnabled())
             {
-                const auto petProbe = y2k::standalone::probeOsPowerOcclusion (cachedEditor->getVirtuPetWindowHandle());
+                const auto petProbe = y2k::standalone::probeOsPowerOcclusion (
+                    cachedEditor->getVirtuPetWindowHandle(),
+                    /*respectOwnZOrderAboveForeground=*/false);
                 cachedEditor->setVirtuPetHiddenByFullscreen (petProbe.fullscreenOccluded || petProbe.screenLockedOrAsleep);
             }
             else
@@ -2581,6 +2611,9 @@ private:
     // 操作，随后的正常关闭路径仍能再刷一次。
     void flushCurrentStateToDisk()
     {
+        if (cachedEditor != nullptr)
+            cachedEditor->flushLayoutAndFloatingStatesToProcessor();
+
         sanitizeLegacySettings();
         saveMainWindowBounds();
         saveUiAndAudioState();
@@ -5645,8 +5678,13 @@ private:
         if (wantTransparent && juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
             y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
 
+        if (cachedEditor != nullptr && PinkXP::getBackdropMode() != PinkXP::BackdropMode::transparent)
+            cachedEditor->resetTransparentGapPassThrough();
+
         const bool effectiveClickThrough = wantTransparent && wantClickThrough;
-        if (forceReapply || effectiveClickThrough != lastAppliedClickThrough_)
+        const bool needStripStaleLayered = (! effectiveClickThrough
+                                            && y2k::winutil::hasWindowsLayeredOrTransparentExStyle (hwnd));
+        if (forceReapply || effectiveClickThrough != lastAppliedClickThrough_ || needStripStaleLayered)
             y2k::winutil::applyWindowsClickThrough (hwnd, effectiveClickThrough, wantTransparent);
         else
             y2k::winutil::applyWindowsDwmTransparency (hwnd, wantTransparent);

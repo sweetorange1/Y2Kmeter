@@ -397,20 +397,45 @@ public:
     // ---- 常量（FrameSnapshot / 引用计数 / 快照接口都会用到，必须在它们之前可见）----
     static constexpr int oscilloscopeBufferSize = 2048;
     static constexpr int spectrumBins           = 160;
+    // 连续双声道/单声道历史环（32768 样本 ≈ 682 ms @ 48 kHz / 341 ms @ 96 kHz）：
+    //   音频线程仅按块写入消毒后的 L/R 样本（零音频线程 FFT、零堆分配）；
+    //   UI 线程由共享按需多阶 FFT 缓存池（SpectrumBank）在每帧按各模块实际请求的阶数各计算至多一次并全局复用。
+    static constexpr int stereoHistoryBufferSize = 32768;
+    static constexpr int monoHistoryBufferSize   = stereoHistoryBufferSize;
     // 兼容快照尺寸（固定 1024）：FrameSnapshot.spectrumMag / GpuUniforms / getSpectrumMagnitudes
-    // 仍按此尺寸发布。主路 FFT 调大后（反馈 #7），该数组只取前 1024 bin（兼容层），
-    // 全分辨率数据由 getSpectrumMagnitudesBlended 直接读动态尺寸的 magData。
     static constexpr int spectrumMagSize        = 1 << 10;
 
     // ======================================================
-    // 单路自适应 FFT（v2.9.6 合并低频路）：
-    //   · 唯一一路 FFT：尺寸用户可选（1024/2048/4096/8192/16384，setMainFftSize）
-    //   · 75% overlap（hop = size/4）：大尺寸下仍保持较快刷新，且高低频段
-    //     刷新节奏天然一致；同时 hop=size/4 保证重分配谱图的无折叠范围
-    //     恒为 ±2 bin（覆盖 Hann 主瓣，Sharp/Sharper 无折叠伪影）
-    //   · 一次 FFT 同时产出：幅度（blended）、复频谱帧对（重分配谱图）、
-    //     160 bin 粗粒度谱（兼容快照 / GpuUniforms）
+    // 模块专属按需共享 FFT 规则（FftSpec）：
+    //   · 每个频谱类模块可独立声明最契合自身视觉与声学职责的 FFT 规则
+    //     （单窗 512..16384、5 频段多分辨率 Multi-Res、或 16K 超低频 Multi-Res HQ）；
+    //   · 同一 UI 帧内任意数量模块请求相同 FFT 阶数时，底层 SpectrumBank 仅执行一次
+    //     无窗实数 FFT + 7 抽头频域 Nuttall 加窗/解析导数重分配并跨模块共享。
     // ======================================================
+    enum class FftRule : int
+    {
+        legacyMain = 0, // 兼容无参调用：跟随 setMainFftSize（默认 2048）
+        fixedSize  = 1, // 指定单窗 2 的幂：512 / 1024 / 2048 / 4096 / 8192 / 16384
+        multiRes   = 2, // 5 频段自适应多分辨率（8192 / 4096 / 2048 / 1024 / 512 @ 48k，高采样率自动 2x/4x）
+        multiResHq = 3, // 5 频段高清低频多分辨率（16384 / 4096 / 2048 / 1024 / 512 @ 48k）
+        beatClub   = 4  // 3 频段极速俱乐部节拍响应（2048 低频锚点 / 1024 军鼓中频 / 512 10.7ms 踩镲外圈）
+    };
+
+    struct FftSpec
+    {
+        FftRule rule                = FftRule::legacyMain;
+        int     fftSize             = 2048;
+        bool    scaleWithSampleRate = false;
+
+        static constexpr FftSpec legacy() noexcept { return {}; }
+        static constexpr FftSpec fixed (int sz, bool scaleSr = false) noexcept
+        {
+            return { FftRule::fixedSize, sz, scaleSr };
+        }
+        static constexpr FftSpec multiRes() noexcept   { return { FftRule::multiRes,   0, true }; }
+        static constexpr FftSpec multiResHq() noexcept { return { FftRule::multiResHq, 0, true }; }
+        static constexpr FftSpec beatClub() noexcept   { return { FftRule::beatClub,   0, true }; }
+    };
 
     enum class Kind : int
     {
@@ -552,96 +577,91 @@ public:
     void getOscilloscopeSnapshot(juce::Array<float>& destL,
                                  juce::Array<float>& destR);
 
+    // 连续双声道历史快照：拷贝最新 numSamples（<= stereoHistoryBufferSize）个 L/R 样本（oldest -> newest），
+    //   返回此刻累计写入总样本数。
+    juce::uint64 getStereoHistorySnapshot (float* destL, float* destR, int numSamples);
+
+    // 连续单声道历史（多分辨率语谱图用）：拷贝最新 numSamples（<= monoHistoryBufferSize）个
+    //   单声道 (L+R)/2 样本到 dest（时间顺序 oldest -> newest），返回此刻累计写入总样本数。
+    juce::uint64 getMonoHistorySnapshot (float* dest, int numSamples);
+
+    // 从当前帧共享 FFT 缓存获取指定 fftSize（512..32768 2 的幂）最新窗口的去直流无窗 Mid 实数 FFT（长度 fftSize/2 + 1）：
+    //   若当前帧其他模块已算过则直接 O(1) 拷贝复用；若尚未计算则计算一次并写回共享缓存供同帧后续模块复用。
+    bool getSharedRawMidFft (int fftSize, std::vector<float>& outRe, std::vector<float>& outIm);
+
+    // 累计实际执行的底层 FFT 变换次数（供多模块去重基准测试与性能审计校验）
+    juce::uint64 getSharedFftExecutionCount() const noexcept;
+
     // 频谱：返回 spectrumBins 个归一化 [0,1] 幅度值
     void getSpectrumSnapshot(juce::Array<float>& dest);
 
-    // 高精度频谱幅度快照：返回 fftSize/2 = 1024 个原始幅度值
-    // （未做对数/平滑，供 SpectrumModule 自行处理）
+    // 高精度频谱幅度快照：返回 1024 个原始幅度值
     void getSpectrumMagnitudes(juce::Array<float>& dest);
 
     // ======================================================
-    // 对数频率轴幅度快照 —— 推荐 UI 频谱/瀑布图直接使用。
-    //   v2.9.6 单路化：直接在主路 magData 上做对数采样，不再交叉合并双路。
-    //
-    //   内部按 numPoints 个等对数间隔的频率中心 f_i，在 [fMin, fMax] 之间采样；
-    //   返回的 dest[i] 是"以 f_i 为中心的那一段频率"的最大线性幅度（保峰）。
-    //   分辨率完全由当前主路 FFT size 决定（分辨率 vs 刷新率由用户权衡）。
+    // 任意刻度（Log / Mel / Linear）频率轴幅度快照：
+    //   支持模块传入专属 FftSpec（固定单窗 512..16384 或 5 频段能量守恒 Multi-Res / Multi-Res HQ）。
     // ======================================================
-    //   perBin = false（默认）：每个点 = 该频段内 FFT bin 的最大幅度（保峰，
-    //     适合少量显示列 / 圆滑曲线）。
-    //   perBin = true：每个点 = 频率中心最近的单个 bin 幅度（不做带宽合并，
-    //     配 numPoints ≥ bin 数时等价"逐 bin 显示"，噪底呈针状纹理）。
     void getSpectrumMagnitudesBlended (juce::Array<float>& dest,
                                        int   numPoints,
                                        float fMin,
                                        float fMax,
                                        bool  perBin = false,
-                                       y2k::fscale::Scale scale = y2k::fscale::Scale::log);
+                                       y2k::fscale::Scale scale = y2k::fscale::Scale::log,
+                                       FftSpec spec = FftSpec::legacy());
 
-    // 双通道对数频率轴幅度快照（L/R 分开）：
-    //   与 getSpectrumMagnitudesBlended 使用同一频率轴与带宽聚合逻辑，
-    //   仅数据源改为左/右声道各自的 magData。
+    // 双通道频率轴幅度快照（L/R 分开，多分辨率下各频段 L/R 窗长与时间切片严格一致）：
     void getSpectrumMagnitudesBlendedLR (juce::Array<float>& destL,
                                          juce::Array<float>& destR,
                                          int   numPoints,
                                          float fMin,
                                          float fMax,
                                          bool  perBin = false,
-                                         y2k::fscale::Scale scale = y2k::fscale::Scale::log);
+                                         y2k::fscale::Scale scale = y2k::fscale::Scale::log,
+                                         FftSpec spec = FftSpec::legacy());
 
-    // side 路（(L-R)/2）对数频率轴幅度快照：
-    //   与 getSpectrumMagnitudesBlended 同一频率轴与带宽聚合逻辑，
-    //   数据源为 magDataS（音频线程由 L/R 复频谱相减合成，零额外 FFT）。
-    //   供 Spectrum 的 Mid/Side 模式绘制第二条（弱化）曲线。
+    // side 路（(L-R)/2）频率轴幅度快照（由同窗 L/R 复频谱线性相减合成，多分辨率下相位抵消严格精确）：
     void getSpectrumMagnitudesBlendedSide (juce::Array<float>& dest,
                                            int   numPoints,
                                            float fMin,
                                            float fMax,
                                            bool  perBin = false,
-                                           y2k::fscale::Scale scale = y2k::fscale::Scale::log);
+                                           y2k::fscale::Scale scale = y2k::fscale::Scale::log,
+                                           FftSpec spec = FftSpec::legacy());
 
     // ======================================================
-    // 逐 bin 幅度快照（v3.1，Spectrum 的 Semi / Raw 模式使用）
-    //   dest[i] = 主路第 i 个 FFT bin 的线性幅度，第 i 个 bin 的中心频率
-    //   为 i * outBinHz。UI 侧据此把"每个 bin 的中点"直接放到对数横轴上
-    //   连线 —— 不再把若干列映射到同一个 bin（那会在低频产生大量水平台阶）。
-    //   src 选择数据源：mid（(L+R)/2）/ side（(L-R)/2）/ left / right。
+    // 逐 bin 幅度快照（Spectrum 的 Semi / Raw 模式使用）：
+    //   · copySpectrumBins：单窗 FFT 逐 bin 幅度（i * outBinHz）；
+    //   · copyMultiResSpectrumPoints：多分辨率 5 频段无缝拼接原生频点（低频 8K/16K 极细频点 + 高频 512/1K 敏捷瞬态），
+    //     输出严格单调递增的 (outFreqsHz[i], outMags[i]) 供 Semi/Raw 样条与折线直接绘制。
     // ======================================================
     enum class SpectrumSource { mid = 0, side = 1, left = 2, right = 3 };
     void copySpectrumBins (juce::Array<float>& dest,
                            SpectrumSource src,
-                           double& outBinHz);
+                           double& outBinHz,
+                           FftSpec spec = FftSpec::legacy());
+
+    void copyMultiResSpectrumPoints (juce::Array<float>& outMags,
+                                     juce::Array<float>& outFreqsHz,
+                                     SpectrumSource src,
+                                     float fMin,
+                                     float fMax,
+                                     bool highResLowEnd = false);
 
     // ======================================================
-    // 重分配谱图（频率重分配 / reassigned spectrogram）——
-    //   推荐 Spectrogram 的 Sharp / Sharper 模式使用。
-    //
-    //   与 getSpectrumMagnitudesBlended 相同的对数频率轴，但能量按
-    //   "瞬时频率"重定位（相位差法，phase-vocoder 风格）：
-    //     ω̂_k = ω_k + Δφ_k / hopTime,  Δφ_k = arg(X_k · conj(X_prev,k))
-    //   把每个 bin 的能量 |X_k|² 从"bin 中心频率"搬到"瞬时频率"，
-    //   落到对应对数行 —— 产生"能量凝聚成粒子"的效果。
-    //
-    //   v2.9.6 单路化：改用主路复频谱帧对（主路 75% overlap，hop=size/4，
-    //   无折叠范围恒为 ±2 bin，覆盖 Hann 主瓣，无折叠伪影）。
+    // 单帧解析频率重分配谱（Auger-Flandrin + 4 项 Nuttall 导数窗）：
+    //   支持单窗与 5 频段多分辨率，零跨帧相位折叠伪影。
     // ======================================================
     void getSpectrumReassignedBlended (juce::Array<float>& dest,
                                        int   numPoints,
                                        float fMin,
                                        float fMax,
-                                       y2k::fscale::Scale scale = y2k::fscale::Scale::log);
+                                       y2k::fscale::Scale scale = y2k::fscale::Scale::log,
+                                       FftSpec spec = FftSpec::legacy());
 
     // ======================================================
-    // 重分配谱峰（Spectrum 模块 Sharper 模式用）——
-    //   把当前帧的乐音成分收束成"谱线列表"。
-    //
-    //   与 getSpectrumReassignedBlended 同一套相位差重分配，但输出不是
-    //   对数行能量，而是逐根谱峰：
-    //     · freqHz：相干段内按能量加权的瞬时频率（亚 bin 精度）；
-    //     · mag：该谱峰凝聚的线性幅度（与 blended 同量纲，2/N 归一化）。
-    //   算法：逐 bin 瞬时频率 → 绝对/相对门限 → 相邻 bin 相干性聚合为段
-    //     → 按能量取前 maxPeaks 个。
-    //   共享主路复频谱帧对，零新增 FFT 计算。
+    // 重分配谱峰（Spectrum 模块 Sharpening 模式用）：
+    //   支持固定单窗与 5 频段多分辨率（按八度局部动态门限解耦低频底鼓与高频泛音）。
     // ======================================================
     struct ReassignedPeak
     {
@@ -651,7 +671,8 @@ public:
     void getSpectrumReassignedPeaks (std::vector<ReassignedPeak>& out,
                                      float fMinHz,
                                      float fMaxHz,
-                                     int   maxPeaks);
+                                     int   maxPeaks,
+                                     FftSpec spec = FftSpec::legacy());
 
     // 响度：返回当前 LoudnessMeter 快照
     LoudnessMeter::Snapshot getLoudnessSnapshot();
@@ -742,18 +763,9 @@ public:
     y2k::audio::PianoSineSynth& getPianoSineSynthForTest() noexcept { return pianoSynth; }
 
 private:
-    // ---- 单路 FFT 尺寸（运行时可变，全部在构造期按最大档 16384 预分配，音频线程零分配）----
-    static constexpr int kMinMainFftOrder  = 10; // 1024
-    static constexpr int kMaxMainFftOrder  = 14; // 16384
-    static constexpr int kNumMainFftOrders = kMaxMainFftOrder - kMinMainFftOrder + 1;
-    static constexpr int kMaxMainFftSize   = 1 << kMaxMainFftOrder;
-    static constexpr int kMaxMainFftBins   = kMaxMainFftSize / 2;
-
+    // ---- 兼容无参调用的默认 FFT 尺寸（各模块现均显式传自身 FftSpec；保留 setMainFftSize 供旧测试/脚本兼容）----
     static constexpr int mainFftSizeDefault = 2048;
-    std::atomic<int>     mainFftSizeRequest { mainFftSizeDefault };  // UI 线程写 / 音频线程读
-    int mainFftSize  = mainFftSizeDefault;   // 音频线程实际生效的尺寸
-    int mainFftOrder = 11;
-    int mainHop      = mainFftSizeDefault / 4;   // 75% overlap：hop = size/4
+    std::atomic<int>     mainFftSizeRequest { mainFftSizeDefault };
 
     // ---- 示波器（立体声环形缓冲）----
     void pushSamplesToOscilloscope(const float* left, const float* right, int numSamples);
@@ -766,55 +778,18 @@ private:
     //   推进，避免用帧时钟估算带来的重复/丢样本。
     std::atomic<juce::uint64> oscTotalSamples { 0 };
 
-    // ---- 频谱（单声道混合，FFT）----
+    // ---- 连续双声道历史环（仅 Kind::Spectrum 活跃时写入，构造期预分配，零音频线程 FFT / 零堆分配）----
+    juce::SpinLock            stereoHistLock;
+    std::vector<float>        stereoHistL;
+    std::vector<float>        stereoHistR;
+    int                       stereoHistWritePos = 0;
+    std::atomic<juce::uint64> stereoHistTotalSamples { 0 };
+
+    // ---- 频谱输入收集（音频线程仅写 stereoHistL/R 环形缓冲；FFT 全部由 UI 侧 SpectrumBank 按需共享缓存执行）----
     void pushSamplesToSpectrum(const float* left, const float* right, int numSamples);
 
-    // 只保护发布给 UI 的频谱快照数组与尺寸元数据；FFT/FIFO 工作状态由音频线程单写。
-    juce::SpinLock specLock;
-    // 预分配 5 个档位（1024..16384）的 FFT 与 Hann 窗，音频线程切换档位零堆分配
-    std::array<std::unique_ptr<juce::dsp::FFT>, kNumMainFftOrders> fftPool {};
-    std::array<std::unique_ptr<juce::dsp::WindowingFunction<float>>, kNumMainFftOrders> windowPool {};
-    juce::dsp::FFT* activeFft = nullptr;
-    juce::dsp::WindowingFunction<float>* activeWindow = nullptr;
-
-    std::vector<float> fftFifo;     // 预分配 kMaxMainFftSize，有效 [0..mainFftSize)
-    std::vector<float> fftData;     // 预分配 kMaxMainFftSize * 2
-    std::vector<float> fftFifoL;
-    std::vector<float> fftFifoR;
-    std::vector<float> fftDataL;
-    std::vector<float> fftDataR;
-    std::array<float, spectrumBins> specData {};
-    std::array<float, spectrumBins> specDataWork {};
-    // 高精度 FFT 幅度缓冲（预分配 kMaxMainFftBins，有效 [0..publishedBins)）
-    std::vector<float> magData;
-    std::vector<float> magDataWork;
-    std::vector<float> magDataL;
-    std::vector<float> magDataR;
-    std::vector<float> magDataWorkL;
-    std::vector<float> magDataWorkR;
-    std::vector<float> magDataS;
-    std::vector<float> magDataWorkS;
-    int fftFifoIndex = 0;
-    bool hasPrevSpecWorkFrame = false;
-
-    // 主路复频谱帧对（预分配 kMaxMainFftBins）
-    std::vector<float> specReWork;
-    std::vector<float> specImWork;
-    std::vector<float> specReWorkPrev;
-    std::vector<float> specImWorkPrev;
-    std::vector<float> specRe;           // 发布区（specLock 保护）
-    std::vector<float> specIm;
-    std::vector<float> prevSpecRe;
-    std::vector<float> prevSpecIm;
-    int  publishedFftSize          = mainFftSizeDefault; // specLock 保护
-    int  publishedHop              = mainFftSizeDefault / 4; // specLock 保护
-    int  publishedBins             = mainFftSizeDefault / 2; // specLock 保护
-    bool publishedHasPrevSpecFrame = false; // specLock 保护
-
-    // 按指定 order 重建主路 FFT / 窗口 / 工作缓冲（音频线程）
-    void rebuildMainFft (int order);
-    // 检查 mainFftSizeRequest 是否变化，变化则重建（音频线程，push 开头调用）
-    void applyMainFftSizeChange();
+    class SpectrumBank;
+    std::unique_ptr<SpectrumBank> spectrumBank;
 
     // ---- 响度计 ----
     LoudnessMeter loudnessMeter;

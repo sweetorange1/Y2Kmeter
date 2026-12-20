@@ -980,32 +980,6 @@ ModuleWorkspace::ModuleWorkspace()
     fpsBtn.setColour (juce::TextButton::textColourOnId,  PinkXP::ink);
     addAndMakeVisible (fpsBtn);
 
-    // FFT size 按钮（反馈 #7 第三轮）：FPS 区与 Grid 之间，循环切换主路 FFT 点数
-    //   · 复用 fpsMiniLnf：drawButtonText 在绘制时硬编码主题 ink ——
-    //     与 FPS 按钮同一套字体颜色逻辑，浅色/深色主题下文字都清晰
-    fftSizeBtn.setButtonText (juce::String (fftSize));
-    fftSizeBtn.setTooltip (y2k::help::make ("FFT size",
-        "Spectrum resolution: 1024 / 2048 / 4096 / 8192 / 16384. Bigger = finer frequency "
-        "detail but slower to react and more CPU. Affects Spectrum, Spectrogram and friends."));
-    fftSizeBtn.setLookAndFeel (fpsMiniLnf.get());
-    fftSizeBtn.setColour (juce::TextButton::textColourOffId, PinkXP::ink);
-    fftSizeBtn.setColour (juce::TextButton::textColourOnId,  PinkXP::ink);
-    fftSizeBtn.onClick = [this]()
-    {
-        cycleFftSize();
-        if (onFftSizeChanged) onFftSizeChanged (fftSize);
-    };
-    addAndMakeVisible (fftSizeBtn);
-
-    // FFT Size 前缀标签（按钮左侧，右对齐紧贴切换按钮）
-    fftSizeLabel.setText ("FFT Size:", juce::dontSendNotification);
-    fftSizeLabel.setJustificationType (juce::Justification::centredRight);
-    fftSizeLabel.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
-    fftSizeLabel.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
-    fftSizeLabel.setColour (juce::Label::textColourId, PinkXP::ink);
-    fftSizeLabel.setTooltip (fftSizeBtn.getTooltip());
-    addAndMakeVisible (fftSizeLabel);
-
     // Toybox 档位切换按钮已移除：档位改由 ToyDirector 按连续互动自动升级。
 
     // gain：输入增益按钮（位于 hide 左侧）
@@ -1261,7 +1235,7 @@ ModuleWorkspace::ModuleWorkspace()
             juce::Component* toolbarComps[] = {
                 &self->themeBar, &self->audioSourceLabel, &self->audioSourceBox,
                 &self->fpsLabel, &self->fpsBtn, &self->langBox,
-                &self->fftSizeLabel, &self->fftSizeBtn, &self->gridBtn,
+                &self->gridBtn,
                 &self->layoutPresetBox,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
                 &self->toolbarOverflowBtn, &self->gainBtn, &self->gainSlider,
@@ -1316,9 +1290,6 @@ ModuleWorkspace::ModuleWorkspace()
 
         fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
         fpsLabel.repaint();
-
-        fftSizeLabel.setColour (juce::Label::textColourId, PinkXP::ink);
-        fftSizeLabel.repaint();
 
         audioSourceLabel.setColour (juce::Label::textColourId, PinkXP::ink);
         audioSourceLabel.repaint();
@@ -1444,10 +1415,9 @@ ModuleWorkspace::~ModuleWorkspace()
     layoutPresetBox.setLookAndFeel (nullptr);
     stickToggleBtn.setLookAndFeel (nullptr);
 
-    // fpsBtn / fftSizeBtn 绑定的是本对象持有的 fpsMiniLnf（unique_ptr）。
+    // fpsBtn 绑定的是本对象持有的 fpsMiniLnf（unique_ptr）。
     // 必须先解绑，再让 unique_ptr 自行析构，否则 Button 在析构时会访问已销毁的 LnF。
     fpsBtn.setLookAndFeel (nullptr);
-    fftSizeBtn.setLookAndFeel (nullptr);
 
     // 解绑主题订阅，避免析构后 gThemeSubs 仍回调到已销毁的 this
     if (themeSubToken >= 0)
@@ -1723,6 +1693,74 @@ bool ModuleWorkspace::isPointInToolbarOverlay (juce::Point<int> wsLocal) const n
     if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating()
         && palettePanel->getBounds().contains (wsLocal))
         return true;
+
+    return false;
+}
+
+bool ModuleWorkspace::isPointOnInteractiveCanvasItem (juce::Point<int> wsLocal) const noexcept
+{
+    if (chromeVisible)
+    {
+        if (isPointInToolbarOverlay (wsLocal))
+            return true;
+    }
+    else
+    {
+        if (getCornerShowHotspotBounds().contains (wsLocal))
+            return true;
+        if (cornerShowRevealed_ && getCornerShowButtonBounds().contains (wsLocal))
+            return true;
+        if (toolbarOverflowExpanded && ! toolbarOverflowPanelBounds.isEmpty()
+            && toolbarOverflowPanelBounds.contains (wsLocal))
+            return true;
+        if (gainPopupVisible && gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible()
+            && gainPopupBackdrop->getBounds().contains (wsLocal))
+            return true;
+        if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating()
+            && palettePanel->getBounds().contains (wsLocal))
+            return true;
+    }
+
+    if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible()
+        && presetRestoreBanner_->getBounds().contains (wsLocal))
+        return true;
+
+    for (int i = 0; i < getNumChildComponents(); ++i)
+    {
+        if (auto* child = getChildComponent (i))
+            if (child->isVisible() && dynamic_cast<const VirtuPetConfirmOverlay*> (child) != nullptr)
+                return true;
+    }
+
+    for (auto* m : modules)
+    {
+        if (m != nullptr && m->isVisible() && m->getBounds().expanded (4).contains (wsLocal))
+            return true;
+    }
+
+    for (auto* layer : perlerLayers)
+    {
+        if (layer != nullptr && layer->isVisible() && layer->getBounds().expanded (6).contains (wsLocal))
+            return true;
+    }
+
+    return false;
+}
+
+bool ModuleWorkspace::hasActiveCanvasDragOrOverlay() const noexcept
+{
+    if (gainSliderDragging || toolbarOverflowExpanded || gainPopupVisible
+        || isPalettePanelShowing()
+        || draggingPerlerIdx >= 0 || resizingPerlerIdx >= 0
+        || cellSizeDraggingIdx >= 0 || opacityDraggingIdx >= 0)
+        return true;
+
+    for (int i = 0; i < getNumChildComponents(); ++i)
+    {
+        if (auto* child = getChildComponent (i))
+            if (child->isVisible() && dynamic_cast<const VirtuPetConfirmOverlay*> (child) != nullptr)
+                return true;
+    }
 
     return false;
 }
@@ -2547,8 +2585,6 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == &fpsLabel
                  || child == &fpsBtn
                  || child == &langBox
-                 || child == &fftSizeLabel
-                 || child == &fftSizeBtn
                  || child == &gridBtn
                  || child == &layoutPresetBox
                  || child == &stickBtn
@@ -2782,15 +2818,19 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel, bool manuallyDeta
             auto existingState = floatingModuleStates_.find(panel.getModuleId());
             juce::Rectangle<int> existingScreenBounds;
             juce::ValueTree existingModuleState;
+            bool existingAlwaysOnTop = true;
             if (existingState != floatingModuleStates_.end())
             {
                 existingScreenBounds = existingState->second.screenBounds;
-                existingModuleState = existingState->second.moduleState;
+                existingModuleState  = existingState->second.moduleState;
+                existingAlwaysOnTop  = existingState->second.alwaysOnTop;
             }
+            if (panel.requiresAlwaysFloating())
+                existingAlwaysOnTop = true;
             if (!existingModuleState.isValid())
                 existingModuleState = panel.savePersistentState();
             floatingModuleStates_[panel.getModuleId()] = {
-                panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState, effectiveManual };
+                panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState, effectiveManual, existingAlwaysOnTop };
 
             captureResizeReference();
             repaint();
@@ -4055,8 +4095,6 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     fpsBtn.toFront (false);
     fpsLabel.toFront (false);
     langBox.toFront (false);
-    fftSizeBtn.toFront (false);
-    fftSizeLabel.toFront (false);
     gridBtn.toFront (false);
     layoutPresetBox.toFront (false);
     stickBtn.toFront (false);
@@ -4199,7 +4237,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBox,
-        &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox,
+        &gridBtn, &layoutPresetBox,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
     };
@@ -4835,15 +4873,13 @@ void ModuleWorkspace::resized()
         const auto curFontGen     = PinkXP::getFontGeneration();
         const auto curLangCode    = y2k::i18n::getCurrentLanguageCode();
         const auto curSourceText  = audioSourceLabel.getText();
-        const auto curFftText     = fftSizeLabel.getText();
         if (! toolbarMetricsCache_.valid
             || toolbarMetricsCache_.appearanceGen   != curAppGen
             || toolbarMetricsCache_.fontGen         != curFontGen
             || toolbarMetricsCache_.btnW            != btnW
             || toolbarMetricsCache_.btnH            != btnH
             || toolbarMetricsCache_.langCode        != curLangCode
-            || toolbarMetricsCache_.sourceLabelText != curSourceText
-            || toolbarMetricsCache_.fftLabelText    != curFftText)
+            || toolbarMetricsCache_.sourceLabelText != curSourceText)
         {
             toolbarMetricsCache_.valid           = true;
             toolbarMetricsCache_.appearanceGen   = curAppGen;
@@ -4852,22 +4888,8 @@ void ModuleWorkspace::resized()
             toolbarMetricsCache_.btnH            = btnH;
             toolbarMetricsCache_.langCode        = curLangCode;
             toolbarMetricsCache_.sourceLabelText = curSourceText;
-            toolbarMetricsCache_.fftLabelText    = curFftText;
 
             toolbarMetricsCache_.sourceLabelW = measureLabelW (curSourceText, PinkXP::ui (24), 5);
-
-            const juce::String fftShownText = y2k::tr (curFftText);
-            toolbarMetricsCache_.fftEndsWideColon = fftShownText.endsWithChar ((juce::juce_wchar) 0xff1a);
-            // 中文全角冒号 "：" 字形右侧自带约半个字宽空白，收紧右侧留白让中英文视觉间距一致
-            toolbarMetricsCache_.fftLabelW = measureLabelW (curFftText, PinkXP::ui (36),
-                                                            toolbarMetricsCache_.fftEndsWideColon ? 4 : 5);
-            toolbarMetricsCache_.fftBtnW = [&]
-            {
-                const juce::String sample = "16384";
-                const float w = PinkXP::SymbolGlyphs::getTextWidth (
-                    sample, PinkXP::SymbolGlyphs::buttonFont (sample, 12.0f, juce::Font::bold));
-                return juce::jmax (btnW, (int) std::ceil (w) + PinkXP::ui (12));
-            }();
             toolbarMetricsCache_.fpsLabelW = [&]
             {
                 int w = PinkXP::ui (44);
@@ -4897,9 +4919,6 @@ void ModuleWorkspace::resized()
 
         const int sourceBoxW    = PinkXP::ui (180);
         const int sourceLabelW  = toolbarMetricsCache_.sourceLabelW;
-        const int fftLabelW     = toolbarMetricsCache_.fftLabelW;
-        const int fftLblGap     = toolbarMetricsCache_.fftEndsWideColon ? 0 : lblGap;
-        const int fftBtnW       = toolbarMetricsCache_.fftBtnW;
         const int fpsLabelW     = toolbarMetricsCache_.fpsLabelW;
         const int fpsBtnW       = toolbarMetricsCache_.fpsBtnW;
 
@@ -4941,7 +4960,7 @@ void ModuleWorkspace::resized()
 
         auto measureSectionsWidth = [&] (bool sSource, bool sLang,
                                          bool sLayout, bool sStick,
-                                         bool sGrid, bool sFps, bool sGain, bool sFft,
+                                         bool sGrid, bool sFps, bool sGain,
                                          bool hasRightNeighbour, bool includeLeftBoundaryDiv,
                                          bool sShareCard = false) -> int
         {
@@ -4961,7 +4980,6 @@ void ModuleWorkspace::resized()
             if (sGrid)                           addSec (btnW);
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
             if (sGain)                           addSec (btnW);
-            if (sFft)                            addSec (fftLabelW + fftLblGap + fftBtnW);
             if (sShareCard)                      addSec (shareCardBtnW);
 
             if (includeLeftBoundaryDiv && hasPrevOnRight)
@@ -4969,7 +4987,6 @@ void ModuleWorkspace::resized()
             return total;
         };
 
-        bool showFft      = true;
         bool showGain     = true;
         bool showFps      = true;
         bool showGrid     = true;
@@ -4980,7 +4997,7 @@ void ModuleWorkspace::resized()
 
         auto hasHiddenAny = [&]()
         {
-            return ! showFft || ! showGain || ! showFps || ! showGrid
+            return ! showGain || ! showFps || ! showGrid
                 || (stickAvail && ! showStick)
                 || (presetBoxAvail && ! showLayout)
                 || ! showLang
@@ -4993,7 +5010,7 @@ void ModuleWorkspace::resized()
             const bool collapsed = hasHiddenAny();
             const int sectionsW  = measureSectionsWidth (showSource, showLang,
                                                          showLayout, showStick,
-                                                         showGrid, showFps, showGain, showFft,
+                                                         showGrid, showFps, showGain,
                                                          true /*hideBtn on right*/,
                                                          ! collapsed /*leading divider if no More*/);
             const int moreW = collapsed ? (divW + overflowBtnW + divW) : 0;
@@ -5007,7 +5024,6 @@ void ModuleWorkspace::resized()
         //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 预设下拉」保在主工具栏。
         if (stickActive)
         {
-            if (! fitsNow() && showFft)      showFft      = false;
             if (! fitsNow() && showGain)     showGain     = false;
             if (! fitsNow() && showFps)      showFps      = false;
             if (! fitsNow() && showGrid)     showGrid     = false;
@@ -5018,7 +5034,6 @@ void ModuleWorkspace::resized()
         }
         else
         {
-            if (! fitsWithTheme (langThemeMinW) && showFft)    showFft    = false;
             if (! fitsWithTheme (langThemeMinW) && showGain)   showGain   = false;
             if (! fitsWithTheme (langThemeMinW) && showFps)    showFps    = false;
             if (! fitsWithTheme (langThemeMinW) && showGrid)   showGrid   = false;
@@ -5028,7 +5043,6 @@ void ModuleWorkspace::resized()
             if (! fitsNow() && showLayout)                     showLayout = false;
         }
 
-        const bool hideFft      = ! showFft;
         const bool hideGain     = ! showGain;
         const bool hideFps      = ! showFps;
         const bool hideGrid     = ! showGrid;
@@ -5054,7 +5068,7 @@ void ModuleWorkspace::resized()
                                          bool hasRightNeighbour,
                                          bool sSource, bool sLang,
                                          bool sLayout, bool sStick,
-                                         bool sGrid, bool sFps, bool sGain, bool sFft,
+                                         bool sGrid, bool sFps, bool sGain,
                                          bool hideExcluded,
                                          bool sShareCard = false)
         {
@@ -5210,26 +5224,7 @@ void ModuleWorkspace::resized()
                 //   步骤 4 会立即把 gainBtn 重新设为可见；最终是否收起弹窗统一由步骤 4 之后的第 4780 行判定。
             }
 
-            // ---- 7. FFT 大小（最低优先级，最左）----
-            if (sFft)
-            {
-                beginSection();
-                auto fftBtnArea = area.removeFromRight (fftBtnW);
-                fftSizeBtn.setBounds (fftBtnArea.withSizeKeepingCentre (fftBtnW, btnH));
-                if (fftLblGap > 0)
-                    area.removeFromRight (fftLblGap);
-                auto fftLblArea = area.removeFromRight (fftLabelW);
-                fftSizeLabel.setBounds (fftLblArea.withSizeKeepingCentre (fftLabelW, btnH));
-                fftSizeBtn.setVisible (true);
-                fftSizeLabel.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                fftSizeBtn.setVisible (false);
-                fftSizeLabel.setVisible (false);
-            }
-
-            // ---- 8. P09 桌搭分享卡按钮（仅在 More 溢出二级控制区显示，不影响主栏宽度）----
+            // ---- 7. P09 桌搭分享卡按钮（仅在 More 溢出二级控制区显示，不影响主栏宽度）----
             if (sShareCard)
             {
                 beginSection();
@@ -5247,7 +5242,7 @@ void ModuleWorkspace::resized()
         placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
                               showSource, showLang,
                               showLayout, showStick,
-                              showGrid, showFps, showGain, showFft,
+                              showGrid, showFps, showGain,
                               true /*hideExcluded*/);
 
         // 4) 溢出开关（More / Less）与二级控制浮层
@@ -5283,7 +5278,7 @@ void ModuleWorkspace::resized()
 
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
                                                              hideLayout, hideStick,
-                                                             hideGrid, hideFps, hideGain, hideFft,
+                                                             hideGrid, hideFps, hideGain,
                                                              false /*no right neighbour*/,
                                                              false /*no left boundary div*/,
                                                              showOverflowShare);
@@ -5306,7 +5301,7 @@ void ModuleWorkspace::resized()
                     placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
                                           hideSource, hideLang,
                                           hideLayout, hideStick,
-                                          hideGrid, hideFps, hideGain, hideFft,
+                                          hideGrid, hideFps, hideGain,
                                           false /*do not hide main-bar controls*/,
                                           showOverflowShare);
                 }
@@ -5316,11 +5311,11 @@ void ModuleWorkspace::resized()
                     struct OverflowRow
                     {
                         bool src = false, lang = false, layout = false, stick = false;
-                        bool grid = false, fps = false, gain = false, fft = false;
+                        bool grid = false, fps = false, gain = false;
                         bool shareCard = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || stick || grid || fps || gain || fft
+                            return src || lang || layout || stick || grid || fps || gain
                                 || shareCard;
                         }
                     };
@@ -5335,7 +5330,7 @@ void ModuleWorkspace::resized()
                         setter (cand, true);
                         const int w = measureSectionsWidth (cand.src, cand.lang,
                                                             cand.layout, cand.stick,
-                                                            cand.grid, cand.fps, cand.gain, cand.fft,
+                                                            cand.grid, cand.fps, cand.gain,
                                                             false, false, cand.shareCard);
                         if (rows.back().any() && w > innerCap)
                         {
@@ -5355,7 +5350,6 @@ void ModuleWorkspace::resized()
                     tryAddToRow (hideGrid,           [] (OverflowRow& r, bool v) { r.grid      = v; });
                     tryAddToRow (hideFps,            [] (OverflowRow& r, bool v) { r.fps       = v; });
                     tryAddToRow (hideGain,           [] (OverflowRow& r, bool v) { r.gain      = v; });
-                    tryAddToRow (hideFft,            [] (OverflowRow& r, bool v) { r.fft       = v; });
                     tryAddToRow (showOverflowShare,  [] (OverflowRow& r, bool v) { r.shareCard = v; });
 
                     const int numRows = juce::jmax (1, (int) rows.size());
@@ -5375,7 +5369,7 @@ void ModuleWorkspace::resized()
                                                              panelW - 12, rowH).reduced (0, 2);
                         placeControlSections (rowRect, dummyDivs, false,
                                               r.src, r.lang, r.layout, r.stick,
-                                              r.grid, r.fps, r.gain, r.fft,
+                                              r.grid, r.fps, r.gain,
                                               false, r.shareCard);
                     }
                 }
@@ -5471,8 +5465,6 @@ void ModuleWorkspace::resized()
         {
             hideBtn.setVisible (false);
         }
-        fftSizeBtn.setVisible      (false);
-        fftSizeLabel.setVisible    (false);
     }
 
     // 底部工具栏背景板：正常态显示在模块之上；纯仪表隐藏态始终隐藏
@@ -6698,36 +6690,17 @@ void ModuleWorkspace::refreshLanguageUi()
 }
 
 // ==========================================================
-// FFT size 按钮（反馈 #7 第二轮）—— 控制台全局档位
+// 旧存档全局 FFT 尺寸兼容（底部全局按钮已移除，各模块现独立配置专属 FFT 规则）
 // ==========================================================
 void ModuleWorkspace::setFftSize (int size)
 {
-    // 仅接受 1024/2048/4096/8192/16384
-    static constexpr int kSizes[] = { 1024, 2048, 4096, 8192, 16384 };
+    static constexpr int kSizes[] = { 512, 1024, 2048, 4096, 8192, 16384 };
     int clamped = 2048;
     for (int s : kSizes)
     {
         if (s == size) { clamped = size; break; }
     }
     fftSize = clamped;
-    fftSizeBtn.setButtonText (juce::String (fftSize));
-}
-
-void ModuleWorkspace::cycleFftSize()
-{
-    static constexpr int kSizes[] = { 1024, 2048, 4096, 8192, 16384 };
-
-    int next = kSizes[0];
-    for (int s : kSizes)
-    {
-        if (s > fftSize)
-        {
-            next = s;
-            break;
-        }
-    }
-
-    setFftSize (next);
 }
 
 void ModuleWorkspace::setPowerStatusOverride (const juce::String& statusText)
@@ -7000,6 +6973,7 @@ static const juce::Identifier kPropVirtuPetHunger   ("virtuPetHunger");
 static const juce::Identifier kPropVirtuPetHealth   ("virtuPetHealth");
 static const juce::Identifier kPropFloating     ("floating");  // 脱离态标记（旧存档兼容）
 static const juce::Identifier kPropManualDetach ("manualDetach"); // 1=主动按钮脱离；0=拖出画布自动脱离
+static const juce::Identifier kPropAlwaysOnTop  ("alwaysOnTop");  // 脱离模块独立置顶状态（缺省 true=自动置顶）
 // v3.0.6：抬头双击"最大化"态
 //   · maximized="1" 标记该模块当前处于最大化；x/y/w/h 仍是**最大化后的实际
 //     几何**（存档里"看到什么就存什么"），双击还原用的原始 bounds 另存
@@ -7494,6 +7468,7 @@ juce::ValueTree ModuleWorkspace::saveFloatingModulesTree (bool includeVirtuPet) 
         juce::ValueTree node (kLayoutModule);
         node.setProperty (kPropFloating, true, nullptr);
         node.setProperty (kPropManualDetach, state.manuallyDetached, nullptr);
+        node.setProperty (kPropAlwaysOnTop, state.alwaysOnTop, nullptr);
         node.setProperty (kPropType, moduleTypeToString (state.type), nullptr);
         node.setProperty (kPropId,   id, nullptr);
         // dock 回位用的 workspace 内坐标
@@ -7584,6 +7559,9 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree,
         state.manuallyDetached = moduleTypeRequiresAlwaysFloating (type)
                                      ? true
                                      : (bool) node.getProperty (kPropManualDetach, true);
+        state.alwaysOnTop = moduleTypeRequiresAlwaysFloating (type)
+                                ? true
+                                : (bool) node.getProperty (kPropAlwaysOnTop, true);
         state.bounds = { (int) node.getProperty (kPropX, 0),
                          (int) node.getProperty (kPropY, 0),
                          (int) node.getProperty (kPropW, 320),

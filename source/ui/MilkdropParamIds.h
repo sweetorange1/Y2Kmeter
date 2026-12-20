@@ -63,10 +63,16 @@ namespace MilkdropParams
     inline constexpr const char* kTweakFoldY   = "md_tweak_fold_y";
 
     // ---- auto ----
-    inline constexpr const char* kAutoMode     = "md_auto_mode";
-    inline constexpr const char* kAutoInterval = "md_auto_interval";
-    inline constexpr const char* kAutoBeatMode = "md_auto_beat_mode";
-    inline constexpr const char* kAutoBeats    = "md_auto_beats";
+    inline constexpr const char* kAutoMode           = "md_auto_mode";
+    inline constexpr const char* kAutoTriggerMode    = "md_auto_trigger";
+    inline constexpr const char* kAutoInterval       = "md_auto_interval";
+    inline constexpr const char* kAutoBeatMode       = "md_auto_beat_mode";
+    inline constexpr const char* kAutoBeats          = "md_auto_beats";
+    inline constexpr const char* kAutoDropSens       = "md_auto_drop_sens";
+    inline constexpr const char* kAutoKickCount      = "md_auto_kicks";
+    inline constexpr const char* kAutoSongGap        = "md_auto_song_gap";
+    inline constexpr const char* kAutoSequential     = "md_auto_sequential";
+    inline constexpr const char* kAutoPauseOnSilence = "md_auto_pause_silence";
 
     // ---- 预设切换开关（宿主 off→on 触发一次：下一个/上一个/随机）----
     inline constexpr const char* kPresetNext   = "md_preset_next";
@@ -119,7 +125,9 @@ namespace MilkdropParams
         layout.add (makeFloatParam (kTintG,      "Tint G",      0.0f, 2.0f, 1.0f));
         layout.add (makeFloatParam (kTintB,      "Tint B",      0.0f, 2.0f, 1.0f));
         layout.add (makeFloatParam (kBrightness, "Brightness",  0.0f, 8.0f, 1.0f));
+       #ifndef Y2KMETER_MILKDROP_ONLY
         layout.add (std::make_unique<juce::AudioParameterBool> (kFollowTheme, "Follow Theme", false));
+       #endif
 
         // ---- effects（注册表驱动）----
         for (const auto& def : GetMilkdropEffectDefs())
@@ -154,10 +162,17 @@ namespace MilkdropParams
         layout.add (std::make_unique<juce::AudioParameterInt>   (kTweakFoldY,   "Tweak Fold Y",  0, 16, 0));
 
         // ---- auto ----
-        layout.add (std::make_unique<juce::AudioParameterBool>  (kAutoMode,     "Auto Mode",     false));
-        layout.add (makeFloatParam (kAutoInterval, "Auto Interval", 1.0f, 60.0f, 10.0f));
-        layout.add (std::make_unique<juce::AudioParameterBool>  (kAutoBeatMode, "Auto Beat Mode", true));
-        layout.add (std::make_unique<juce::AudioParameterInt>   (kAutoBeats,    "Auto Beats",    1, 64, 4));
+        layout.add (std::make_unique<juce::AudioParameterBool>   (kAutoMode,           "Auto Mode",             false));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (kAutoTriggerMode,    "Auto Trigger Mode",
+                                                                  juce::StringArray { "Time", "Beat", "Drop", "Kick", "Song" }, 1));
+        layout.add (makeFloatParam                               (kAutoInterval,       "Auto Interval",         1.0f, 60.0f, 10.0f));
+        layout.add (std::make_unique<juce::AudioParameterBool>   (kAutoBeatMode,       "Auto Beat Mode",        true));
+        layout.add (std::make_unique<juce::AudioParameterInt>    (kAutoBeats,          "Auto Beats",            1, 64, 4));
+        layout.add (makeFloatParam                               (kAutoDropSens,       "Auto Drop Sensitivity", 0.1f, 1.0f, 0.6f));
+        layout.add (std::make_unique<juce::AudioParameterInt>    (kAutoKickCount,      "Auto Kick Count",       1, 64, 8));
+        layout.add (makeFloatParam                               (kAutoSongGap,        "Auto Song Gap",         0.5f, 5.0f, 1.2f));
+        layout.add (std::make_unique<juce::AudioParameterBool>   (kAutoSequential,     "Auto Sequential",       false));
+        layout.add (std::make_unique<juce::AudioParameterBool>   (kAutoPauseOnSilence, "Auto Pause On Silence", false));
 
         // ---- 预设切换开关（宿主 off→on 触发一次）----
         layout.add (std::make_unique<juce::AudioParameterBool> (kPresetNext,   "Preset Next",   false));

@@ -468,12 +468,10 @@ public:
     void repaintHover (juce::Rectangle<int> area);
 
     // 浮动态重绘上限（Hz）：
-    //   浮动态模块被移出 Editor 组件树后不再走 GL 直渲染（Editor 的 GL 遍历不
-    //   覆盖它，见 GlDirectModuleBase::wantsGlSnapshot），每帧都退化成消息线程上
-    //   的 CPU 软件光栅化；叠加"按住子弹时间 + 悬停标尺"的高频鼠标事件后消息
-    //   线程被打满，表现为整个进程卡顿（频谱 / 语谱图 / 立体声频段图 / 波形历史）。
-    //   → 浮动态把"逐帧内容重绘 + 悬停重绘"统一限流到该帧率；嵌入态不生效。
-    static constexpr int floatingRepaintHz = 30;
+    //   无独立 GL 的软件浮窗（如 Steam Overlay 单 GL 兼容模式）下，悬停事件已独立走
+    //   hoverRepaintThrottled() 限流，逐帧刷新提至 60 Hz 以对齐主流 60/120 Hz 屏幕 VBlank，
+    //   避免旧 30 Hz (33 ms) 与 60 Hz 整数毫秒截断打拍造成 20/30 FPS 明显卡顿。
+    static constexpr int floatingRepaintHz = 60;
 
     // 模块是否处于"可见且在父容器可视区域内"状态（用于 onFrame/重绘裁剪）
     bool isVisuallyActiveInWorkspace() const noexcept;
@@ -887,6 +885,7 @@ public:
       juce::Rectangle<int> screenBounds; // 浮动窗口实际屏幕坐标（独立存档用）
       juce::ValueTree moduleState;       // 脱离态模块的业务状态（模式/参数/预设等）
       bool manuallyDetached = true;      // true=主动按钮脱离；false=拖出自动脱离（拖回画布自动停靠）
+      bool alwaysOnTop      = true;      // 脱离模块默认自动置顶；用户可通过该浮窗右键菜单独立关闭/开启
     };
 
     // 获取当前处于脱离态的模块信息（moduleId → type+bounds）
@@ -908,14 +907,15 @@ public:
     // 补登记一个脱离态（stick 期间新脱离的模块不在备份布局里，退出时需要补上）
     void addFloatingState (const juce::String& id, ModuleType type,
                            juce::Rectangle<int> bounds, juce::Rectangle<int> screenBounds,
-                           juce::ValueTree state, bool manuallyDetached = true)
+                           juce::ValueTree state, bool manuallyDetached = true,
+                           bool alwaysOnTop = true)
     {
-        floatingModuleStates_[id] = { type, bounds, screenBounds, state, manuallyDetached };
+        floatingModuleStates_[id] = { type, bounds, screenBounds, state, manuallyDetached, alwaysOnTop };
     }
     void setFloatingModuleStates(const std::map<juce::String, juce::Rectangle<int>>& states) {
         floatingModuleStates_.clear();
         for (const auto& [id, bounds] : states)
-            floatingModuleStates_[id] = { ModuleType::spectrum, bounds, {}, {}, true };
+            floatingModuleStates_[id] = { ModuleType::spectrum, bounds, {}, {}, true, true };
     }
 
     // 更新脱离态模块的浮动窗口屏幕位置，供 FloatingModuleWindow::handleAsyncUpdate 调用
@@ -935,6 +935,16 @@ public:
         auto it = floatingModuleStates_.find(id);
         if (it != floatingModuleStates_.end())
             it->second.moduleState = moduleState;
+    }
+
+    void updateFloatingStateAlwaysOnTop(const juce::String& id, bool onTop)
+    {
+        auto it = floatingModuleStates_.find(id);
+        if (it != floatingModuleStates_.end() && it->second.alwaysOnTop != onTop)
+        {
+            it->second.alwaysOnTop = onTop;
+            notifyLayoutChanged();
+        }
     }
 
     void removeFloatingState(const juce::String& id)
@@ -1608,6 +1618,10 @@ public:
     juce::Rectangle<int> getToolbarArea() const;
     // 判定 workspace 局部坐标点是否落在底部工具栏或其附属展开浮层（More 溢出条 / Gain 滑条 / 内嵌调色面板）内
     bool isPointInToolbarOverlay (juce::Point<int> wsLocal) const noexcept;
+    // 判定 workspace 局部坐标点是否命中任意可交互画布元素（工具栏/浮层/模块/贴画/恢复条/确认遮罩）
+    bool isPointOnInteractiveCanvasItem (juce::Point<int> wsLocal) const noexcept;
+    // 是否正在画布内拖拽/调节滑条或打开瞬态面板（透明覆层空白缝隙穿透守卫用）
+    bool hasActiveCanvasDragOrOverlay() const noexcept;
 
     // ======================================================
     // Toybox（v3.0.0）画布 / 工具栏接入
@@ -1816,14 +1830,8 @@ public:
     juce::ComboBox& getLanguageDropdownForTest() noexcept { return langBox; }
 private:
 
-    // FFT size 按钮（反馈 #7）：位于 FPS 区与 Grid 按钮之间，
-    //   左右各有一条竖直分割线，按钮左侧带 "FFT Size:" 前缀标签。
-    //   点击循环 1024/2048/4096/8192/16384，
-    //   回调由 Editor 订阅并真正作用到 AnalyserHub 的主路 FFT。
-    juce::TextButton fftSizeBtn;
-    juce::Label      fftSizeLabel;
+    // 兼容旧存档属性（底部全局 FFT Size 控件已移除，各频谱模块现均使用各自独立的 FFT 规则）
     int              fftSize = 2048;
-    void cycleFftSize();
 
     int              toyLevel = 1;   // ToyLevel::Chill
     ToyDirector*     toyDirector = nullptr;
@@ -2387,11 +2395,7 @@ private:
         int          btnH             = 0;
         juce::String langCode;
         juce::String sourceLabelText;
-        juce::String fftLabelText;
         int          sourceLabelW     = 0;
-        int          fftLabelW        = 0;
-        bool         fftEndsWideColon = false;
-        int          fftBtnW          = 0;
         int          fpsLabelW        = 0;
         int          fpsBtnW          = 0;
         int          shareCardBtnW    = 0;

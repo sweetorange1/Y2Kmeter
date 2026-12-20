@@ -13,6 +13,7 @@
 #include "source/ui/modules/MilkdropVisualState.h"
 #include "source/ui/modules/MilkdropEffect.h"
 #include "source/ui/modules/MilkdropWaveState.h"
+#include "source/ui/modules/MilkdropAutoEngine.h"
 #include "source/ui/GlOpacityPass.h"
 
 class Y2KmeterAudioProcessorEditor;  // 前向声明，用于 Milkdrop 脱离后仍能桥接项目M状态
@@ -242,12 +243,17 @@ public:
     void onExportSessionEnded();
     bool isExportBusy() const noexcept;
     void setExportBusyOverrideForTest (bool busy) noexcept;
-    void setAutoSwitchTimeForTest (juce::uint32 ms) noexcept { lastAutoSwitchTime_ = ms; }
+    void setAutoSwitchTimeForTest (juce::uint32 ms) noexcept
+    {
+        lastAutoSwitchTime_ = ms;
+        lastAutoTickMs_     = juce::Time::getMillisecondCounter();
+    }
     juce::uint32 getAutoSwitchTimeForTest() const noexcept   { return lastAutoSwitchTime_; }
     void setAutoModeStateForTest (bool enabled, bool beatMode, float intervalSec) noexcept
     {
         isAutoMode_ = enabled;
         autoModeIsBeat_ = beatMode;
+        autoTriggerMode_ = beatMode ? MilkdropAutoTriggerMode::kBeat : MilkdropAutoTriggerMode::kTime;
         autoIntervalSeconds_ = intervalSec;
     }
 
@@ -318,18 +324,61 @@ public:
     //   ② 组件层根本没被重新合成（看 paint 计数）。
     juce::String diagDescribeGlView() const;
 
-    // === 自动轮播模式 ===
+    // === 自动轮播模式（多触发模式 + 顺序/随机 + 静音暂停）===
     bool isAutoModeActive() const noexcept { return isAutoMode_; }
     float getAutoIntervalSeconds() const noexcept { return autoIntervalSeconds_; }
     void toggleAutoMode();                       ///< UI 按钮：三态循环（开→展开→关）
     void setAutoModeEnabled(bool enabled);       ///< 宿主自动化：明确设置 auto 开关状态
     void applyAutoInterval(float seconds);  // 供宿主自动化直接设置轮播间隔
 
-    // === BPM 同步自动切换（宿主播放位置驱动）===
-    bool isAutoBeatMode() const noexcept { return autoModeIsBeat_; }   ///< 是否 BPM 同步模式
+    // === BPM 同步与扩展触发模式 ===
+    bool isAutoBeatMode() const noexcept { return autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat; }
     int  getAutoBeats() const noexcept { return autoBeats_; }          ///< 每 N 拍切换
-    void setAutoBeatMode(bool beatMode);       ///< 宿主自动化：设置 BPM / 时间模式
+    void setAutoBeatMode(bool beatMode);       ///< 宿主自动化：设置 BPM / 时间模式（兼容旧参数）
     void setAutoBeats(int beats);              ///< 宿主自动化：设置拍数（1~64）
+
+    MilkdropAutoTriggerMode getAutoTriggerMode() const noexcept { return autoTriggerMode_; }
+    void  setAutoTriggerMode (MilkdropAutoTriggerMode mode, bool recordUndo = false);
+    float getAutoDropSensitivity() const noexcept { return autoDropSensitivity_; }
+    void  setAutoDropSensitivity (float sensitivity);
+    int   getAutoKickCount() const noexcept { return autoKickCount_; }
+    void  setAutoKickCount (int kicks);
+    float getAutoSongGapSeconds() const noexcept { return autoSongGapSeconds_; }
+    void  setAutoSongGapSeconds (float seconds);
+    bool  isAutoSequential() const noexcept { return autoSequential_; }
+    void  setAutoSequential (bool sequential, bool recordUndo = false);
+    bool  isAutoPauseOnSilence() const noexcept { return autoPauseOnSilence_; }
+    void  setAutoPauseOnSilence (bool pauseOnSilence, bool recordUndo = false);
+
+    // 单元测试辅助（几何查询 & 确定性音频特征注入）
+    const MilkdropAutoEngine& getAutoEngineForTest() const noexcept { return autoEngine_; }
+    void feedAutoAudioFeaturesForTest (float fullRms, float bassRms, float dtSec);
+    // -1 = 按真实 editor_->isPluginHostMode()；0 = 强制 Standalone；1 = 强制 DAW/VST3 宿主态
+    void setHostPlayheadOverrideForTest (int mode) noexcept { hostPlayheadOverrideForTest_ = mode; }
+    juce::Rectangle<int> getAutoPanelBoundsForTest() const
+    {
+        return getAutoRowBounds (getOverlayBounds (getContentBounds()));
+    }
+    juce::Rectangle<int> getAutoModePillBoundsForTest (MilkdropAutoTriggerMode mode) const
+    {
+        return computeAutoPanelLayout (getAutoPanelBoundsForTest()).modeBtns[(size_t) mode];
+    }
+    juce::Rectangle<int> getAutoOrderBtnBoundsForTest() const
+    {
+        return computeAutoPanelLayout (getAutoPanelBoundsForTest()).orderBtn;
+    }
+    juce::Rectangle<int> getAutoSilenceBtnBoundsForTest() const
+    {
+        return computeAutoPanelLayout (getAutoPanelBoundsForTest()).silenceBtn;
+    }
+    juce::Rectangle<int> getAutoSliderBoundsForTest() const
+    {
+        return computeAutoPanelLayout (getAutoPanelBoundsForTest()).sliderRect;
+    }
+    juce::Rectangle<int> getAutoValueLabelBoundsForTest() const
+    {
+        return computeAutoPanelLayout (getAutoPanelBoundsForTest()).valueLabelRect;
+    }
     // 宿主自动化 pull 修改 Editor 全局状态后，刷新本地缓存与二级面板控件。
     void refreshStateFromEditor();
     void reloadCurrentPresetForWave();                                  ///< 用当前 wave 覆盖重载当前预设
@@ -342,6 +391,10 @@ public:
     // 悬停提示：顶部控制栏 / 右下角收藏按钮 / auto 行 / color / effects / wave / tweak
     //   面板里的自绘控件逐个给出说明；未命中回落到基类（标题栏 / 模块说明）。
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+
+    // 浮动态是否使用独立本地 GLView 上下文（Windows 检测到 Steam Overlay 注入时复用主窗 Editor FBO，
+    // 避免多 HWND/多上下文并发 SwapBuffers 导致 Steam 内嵌闪烁与误触截图）。
+    bool usesLocalFloatingGl() const noexcept;
 
 #if JUCE_MAC
     // macOS：控制栏由独立顶层窗口覆盖整个内容区，Editor 的提示窗口会被原生
@@ -701,15 +754,35 @@ private:
     void PaintLoadingIndicator(juce::Graphics& g, juce::Rectangle<int> content);
     void showPresetJumpDialog();
 
-    // ---- 自动轮播控制行 ----
+    // ---- 自动轮播控制面板（紧凑双行：第 1 行模式胶囊 + 顺序/静音开关；第 2 行当前参数滑块 + 实时状态）----
+    struct AutoPanelLayout
+    {
+        juce::Rectangle<int> panel;
+        std::array<juce::Rectangle<int>, (size_t) MilkdropAutoTriggerMode::kCount> modeBtns {};
+        juce::Rectangle<int> orderBtn;
+        juce::Rectangle<int> silenceBtn;
+        juce::Rectangle<int> dividerRect;
+        juce::Rectangle<int> paramLabelRect;
+        juce::Rectangle<int> sliderRect;
+        juce::Rectangle<int> valueLabelRect;
+    };
+
     void showAutoIntervalDialog();  ///< 弹出自动轮播间隔输入对话框
     void paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int> topBar);
     juce::Rectangle<int> getAutoRowBounds(juce::Rectangle<int> topBar) const;
-    juce::Rectangle<int> getAutoModeBtnBounds(juce::Rectangle<int> autoRow) const;
+    AutoPanelLayout computeAutoPanelLayout(juce::Rectangle<int> autoRow) const;
     juce::Rectangle<int> getSliderBounds(juce::Rectangle<int> autoRow) const;
     void updateAutoIntervalFromSlider(float proportion);
     void updateAutoBeatsFromSlider(float proportion);
-    void toggleAutoModeType();      ///< 在 时间模式 / BPM 同步模式 之间切换（UI 按钮）
+    void updateAutoDropSensFromSlider(float proportion);
+    void updateAutoKickCountFromSlider(float proportion);
+    void updateAutoSongGapFromSlider(float proportion);
+    void updateActiveAutoParamFromSlider(float proportion);
+    float getActiveAutoParamProportion() const noexcept;
+    void toggleAutoOrder();
+    void toggleAutoPauseOnSilence();
+    MilkdropAutoConfig buildAutoConfig() const noexcept;
+    void performAutoPresetSwitch();
     bool isHostPlayheadAvailable() const;  ///< 是否插件宿主模式（有 playhead 才有 BPM 入口）
 
     // ---- 整体染色控制（color 按钮 + RGB/Bright 控制器 + 跟随主题开关）----
@@ -783,25 +856,33 @@ private:
     // ---- 键盘控制开关 ----
     bool keyboardControlEnabled_ { false }; ///< false(默认未按下) = 不受键盘控制；true(按下态) = 启用 Left/Right/Space 预设快捷键
 
-    // ---- 导出占用锁定（测试覆盖开关）----
+    // ---- 导出占用锁定 / 宿主态测试覆盖开关 ----
     bool exportBusyOverrideForTest_ { false };
+    int  hostPlayheadOverrideForTest_ { -1 };
 
     // ---- 自动轮播模式 ----
-    bool isAutoMode_ { false };          ///< 自动轮播开关（控制 checkAutoMode 是否工作）
-    bool isAutoRowExpanded_ { false };   ///< auto 控制条展开状态（与 color/effects/wave/tweak 面板互斥）
+    bool isAutoMode_ { false };          ///< 自动轮播开关（控制 checkAutoMode / 音频触发器是否工作）
+    bool isAutoRowExpanded_ { false };   ///< auto 控制面板展开状态（与 color/effects/wave/tweak 面板互斥）
+    MilkdropAutoTriggerMode autoTriggerMode_ { MilkdropAutoTriggerMode::kBeat };
     float autoIntervalSeconds_ { 10.0f };
+    float autoDropSensitivity_ { 0.60f };
+    int   autoKickCount_ { 8 };
+    float autoSongGapSeconds_ { 1.2f };
+    bool  autoSequential_ { false };     ///< false = 随机洗牌；true = 顺序轮播
+    bool  autoPauseOnSilence_ { false }; ///< true = 无音频输入时暂停轮播计时/计数
     juce::uint32 lastAutoSwitchTime_ { 0 };
+    juce::uint32 lastAutoTickMs_ { 0 };
     bool isDraggingSlider_ { false };
     juce::Rectangle<int> cachedAutoTimeLabel_;  ///< 缓存 auto 行数值标签区域，供 hit-test 使用
-    juce::Rectangle<int> cachedAutoModeBtnRect_; ///< 缓存 auto 行模式切换按钮区域，供 hit-test 使用
+    MilkdropAutoEngine autoEngine_;
 
     // ---- BPM 同步自动切换（宿主播放位置驱动，每 N 拍对齐切换一次）----
-    bool autoModeIsBeat_ { true };       ///< true = BPM 同步模式；false = 时间模式（默认 beat）
+    bool autoModeIsBeat_ { true };       ///< 与 autoTriggerMode_ == kBeat 保持同步（兼容旧存档/参数）
     int  autoBeats_ { 4 };               ///< BPM 模式每 N 拍切换（1~64，默认 4）
     bool   beatBucketInitialized_ { false }; ///< 拍桶基准是否已初始化（对齐宿主拍网格）
     double lastBeatBucket_ { 0.0 };      ///< 上一次采样到的拍桶（floor(ppq / N)）
 
-    static constexpr float kAutoRowHeight = 28.0f;
+    static constexpr float kAutoRowHeight = 52.0f; ///< 紧凑双行 Auto 面板高度（第 1 行模式/开关 + 第 2 行滑块）
     static constexpr int   kResBtnW  = 32;  // [1:n] 渲染缩放按钮
     // 控制栏文字按钮（auto / color / effects / wave / tweak / reset / keys）统一宽度：
     //   按翻译后文本测量（中文两字等宽，不再按英文词长写死 32~46 而长短不一），

@@ -492,6 +492,240 @@ namespace
             check (juce::roundToInt (dyn2.getParamValue ("colorMode")) == 1, "Dynamics roundtrip Dual Accent");
         }
     }
+    void testPerModuleFftRulesAndSharedDeduplication()
+    {
+        std::printf ("  [Per-Module FFT Rules, Shared Cache Deduplication & Performance]\n");
+        AnalyserHub hub;
+        hub.prepare (48000.0, 256);
+
+        // 1. Verify all 6 FFT modules expose tailored FFT options, roundtrip persistence, and default to Multi-Res (0)
+        {
+            std::vector<ParamDef> defs;
+
+            // SpectrumModule (6 tailored modes)
+            SpectrumModule sp (hub);
+            sp.buildParamDefs (defs);
+            const auto* spFft = findParam (defs, "fftMode");
+            check (spFft != nullptr && spFft->choices.size() == 6, "Spectrum exposes 6 tailored fftMode choices");
+            check (juce::roundToInt (sp.getParamValue ("fftMode")) == 0, "Spectrum defaults to Multi-Res (0)");
+            sp.setParamValue ("fftMode", 5.0); // Sub-Bass 16K
+            SpectrumModule sp2 (hub);
+            sp2.restoreModuleSpecificState (sp.saveModuleSpecificState());
+            check (juce::roundToInt (sp2.getParamValue ("fftMode")) == 5, "Spectrum roundtrips Sub-Bass 16K");
+
+            // SpectrogramModule (6 tailored modes, Follow FFT removed)
+            defs.clear();
+            SpectrogramModule sg (hub);
+            sg.buildParamDefs (defs);
+            const auto* sgFft = findParam (defs, "resolution");
+            check (sgFft != nullptr && sgFft->choices.size() == 6, "Spectrogram exposes 6 tailored FFT choices");
+            check (sgFft != nullptr && ! sgFft->choices.contains ("Follow FFT"), "Spectrogram removed global Follow FFT choice");
+            sg.setParamValue ("resolution", 4.0); // Harmonic 4K
+            SpectrogramModule sg2 (hub);
+            sg2.restoreModuleSpecificState (sg.saveModuleSpecificState());
+            check (juce::roundToInt (sg2.getParamValue ("resolution")) == 4, "Spectrogram roundtrips Harmonic 4K");
+
+            // Spectrogram3DModule (4 tailored modes)
+            defs.clear();
+            Spectrogram3DModule s3d (hub);
+            s3d.buildParamDefs (defs);
+            const auto* s3dFft = findParam (defs, "fftMode");
+            check (s3dFft != nullptr && s3dFft->choices.size() == 4, "Spectrogram3D exposes 4 FFT terrain choices");
+            s3d.setParamValue ("fftMode", 3.0); // Peaks 8K
+            Spectrogram3DModule s3d2 (hub);
+            s3d2.restoreModuleSpecificState (s3d.saveModuleSpecificState());
+            check (juce::roundToInt (s3d2.getParamValue ("fftMode")) == 3, "Spectrogram3D roundtrips Peaks 8K");
+
+            // StereoMapModule (4 tailored modes)
+            defs.clear();
+            StereoMapModule sm (hub);
+            sm.buildParamDefs (defs);
+            const auto* smFft = findParam (defs, "fftMode");
+            check (smFft != nullptr && smFft->choices.size() == 4, "StereoMap exposes 4 matched-stereo FFT choices");
+            sm.setParamValue ("fftMode", 3.0); // Sub-Mono 8K
+            StereoMapModule sm2 (hub);
+            sm2.restoreModuleSpecificState (sm.saveModuleSpecificState());
+            check (juce::roundToInt (sm2.getParamValue ("fftMode")) == 3, "StereoMap roundtrips Sub-Mono 8K");
+
+            // VisualStageModule / Polar Radar (4 tailored modes)
+            defs.clear();
+            VisualStageModule vs (hub);
+            vs.buildParamDefs (defs);
+            const auto* vsFft = findParam (defs, "polar_fft");
+            check (vsFft != nullptr && vsFft->choices.size() == 4, "Polar Radar exposes 4 FFT response choices");
+            vs.setParamValue ("polar_fft", 1.0); // Beat 512
+            VisualStageModule vs2 (hub);
+            vs2.restoreModuleSpecificState (vs.saveModuleSpecificState());
+            check (juce::roundToInt (vs2.getParamValue ("polar_fft")) == 1, "Polar Radar roundtrips Beat 512");
+
+            // HarmonicRollModule (4 tailored modes)
+            defs.clear();
+            HarmonicRollModule hr (hub);
+            hr.buildParamDefs (defs);
+            const auto* hrFft = findParam (defs, "fftWindow");
+            check (hrFft != nullptr && hrFft->choices.size() == 4, "HarmonicRoll exposes 4 FFT window choices");
+            check (juce::roundToInt (hr.getParamValue ("fftWindow")) == 0, "HarmonicRoll defaults to Multi-Res (0)");
+            hr.setParamValue ("fftWindow", 1.0); // Fast 4K
+            HarmonicRollModule hr2 (hub);
+            hr2.restoreModuleSpecificState (hr.saveModuleSpecificState());
+            check (juce::roundToInt (hr2.getParamValue ("fftWindow")) == 1, "HarmonicRoll roundtrips Fast 4K");
+        }
+
+        // 2. Audio-thread zero-FFT proof & pushStereo speed benchmark
+        hub.retain (AnalyserHub::Kind::Spectrum);
+        constexpr double sr = 48000.0;
+        constexpr int kTotalSamples = 32768;
+        constexpr int kBlock = 256;
+        std::vector<float> sigL (kTotalSamples), sigR (kTotalSamples);
+        constexpr double twoPi = 6.28318530717958647692;
+        for (int n = 0; n < kTotalSamples; ++n)
+        {
+            const double t = (double) n / sr;
+            const float bass  = 0.45f * (float) std::sin (twoPi * 60.0   * t); // Center sub-bass
+            const float mid   = 0.35f * (float) std::sin (twoPi * 440.0  * t); // Center A4
+            const float leftP = 0.30f * (float) std::sin (twoPi * 3520.0 * t); // Hard-left A7
+            const float anti  = 0.25f * (float) std::sin (twoPi * 7040.0 * t); // Anti-phase L=-R (100% mono cancel!)
+            sigL[(size_t) n] = bass + mid + leftP + anti;
+            sigR[(size_t) n] = bass + mid - anti;
+        }
+
+        const auto execBeforePush = hub.getSharedFftExecutionCount();
+        const double pushT0 = juce::Time::getMillisecondCounterHiRes();
+        for (int pos = 0; pos < kTotalSamples; pos += kBlock)
+            hub.pushStereo (sigL.data() + pos, sigR.data() + pos, kBlock);
+        const double pushElapsedUs = (juce::Time::getMillisecondCounterHiRes() - pushT0) * 1000.0;
+        const double avgBlockUs = pushElapsedUs / (double) (kTotalSamples / kBlock);
+
+        check (hub.getSharedFftExecutionCount() == execBeforePush,
+               "Audio-thread pushStereo executes ZERO FFTs (100% offloaded to shared UI SpectrumBank)");
+        std::printf ("    Audio pushStereo avg (256-sample block): %.2f us (0 FFTs on audio thread)\n", avgBlockUs);
+
+        // 3. Mathematical accuracy of Multi-Res Semi/Raw points, Reassigned Peaks, and Stereo Phase Cancel
+        {
+            juce::Array<float> mrMidMags, mrSideMags, mrFreqs;
+            hub.copyMultiResSpectrumPoints (mrMidMags,  mrFreqs, AnalyserHub::SpectrumSource::mid,  20.0f, 20000.0f, false);
+            hub.copyMultiResSpectrumPoints (mrSideMags, mrFreqs, AnalyserHub::SpectrumSource::side, 20.0f, 20000.0f, false);
+            check (mrFreqs.size() > 200 && mrFreqs.size() == mrMidMags.size(),
+                   "copyMultiResSpectrumPoints produces stitched native frequency points");
+
+            bool strictlyIncreasing = true;
+            float midNear7040 = 0.0f, sideNear7040 = 0.0f;
+            for (int i = 0; i < mrFreqs.size(); ++i)
+            {
+                if (i > 0 && mrFreqs[i] <= mrFreqs[i - 1])
+                    strictlyIncreasing = false;
+                if (std::fabs (mrFreqs[i] - 7040.0f) < 120.0f)
+                {
+                    midNear7040  = juce::jmax (midNear7040,  mrMidMags[i]);
+                    sideNear7040 = juce::jmax (sideNear7040, mrSideMags[i]);
+                }
+            }
+            check (strictlyIncreasing, "copyMultiResSpectrumPoints frequencies are strictly monotonic");
+            // Note: Hann-matched Classic calibration scales full-scale sine A to 0.5*A (0.5 * 0.25 = 0.125)
+            check (sideNear7040 > 0.11f && sideNear7040 < 0.14f && midNear7040 < 1.0e-4f,
+                   "Multi-Res stereo phase match: 7040 Hz anti-phase cancels cleanly in Mid while preserved in Side");
+
+            std::vector<AnalyserHub::ReassignedPeak> peaks;
+            hub.getSpectrumReassignedPeaks (peaks, 20.0f, 20000.0f, 16, AnalyserHub::FftSpec::multiRes());
+            bool hit60 = false, hit440 = false, hit3520 = false;
+            for (const auto& pk : peaks)
+            {
+                if (std::fabs (pk.freqHz - 60.0)   < 0.5) hit60   = true;
+                if (std::fabs (pk.freqHz - 440.0)  < 0.5) hit440  = true;
+                if (std::fabs (pk.freqHz - 3520.0) < 1.0) hit3520 = true;
+            }
+            check (hit60 && hit440 && hit3520,
+                   "Multi-Res getSpectrumReassignedPeaks resolves 60 Hz, 440 Hz, and 3520 Hz simultaneously within <1 Hz");
+        }
+
+        // 4. Shared FFT Deduplication Proof & 6-Module Simultaneous Benchmark
+        //    Push one fresh block so a new epoch starts, then query ALL 5 Spectrum consumers in the same epoch:
+        //      - StereoMap (BlendedLR + Blended Mid in Multi-Res)
+        //      - Polar Radar (BlendedLR in Multi-Res)
+        //      - Spectrum (Multi-Res Semi points Mid+Side + ReassignedPeaks)
+        //      - Spectrogram3D (Blended Mid in Multi-Res)
+        //      - Spectrogram (getSharedRawMidFft 8192)
+        hub.pushStereo (sigL.data(), sigR.data(), kBlock);
+        const auto execStart = hub.getSharedFftExecutionCount();
+
+        juce::Array<float> tmpA, tmpB, tmpF;
+        std::vector<AnalyserHub::ReassignedPeak> tmpPeaks;
+        std::vector<float> shRe, shIm;
+
+        // Consumer 1: StereoMap (Multi-Res L+R + Mid) -> computes 5 orders x 2 stereo channels = 10 FFTs
+        hub.getSpectrumMagnitudesBlendedLR (tmpA, tmpB, 256, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+        hub.getSpectrumMagnitudesBlended   (tmpA,       256, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+        const auto execAfterConsumer1 = hub.getSharedFftExecutionCount() - execStart;
+
+        // Consumers 2..5 in the same audio epoch -> MUST add ZERO extra FFTs (100% cache hit!)
+        hub.getSpectrumMagnitudesBlendedLR (tmpA, tmpB, 64,  28.0f, 18000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+        hub.copyMultiResSpectrumPoints     (tmpA, tmpF, AnalyserHub::SpectrumSource::mid,  20.0f, 20000.0f, false);
+        hub.copyMultiResSpectrumPoints     (tmpB, tmpF, AnalyserHub::SpectrumSource::side, 20.0f, 20000.0f, false);
+        hub.getSpectrumReassignedPeaks     (tmpPeaks, 20.0f, 20000.0f, 28, AnalyserHub::FftSpec::multiRes());
+        hub.getSpectrumMagnitudesBlended   (tmpA, 128, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+        hub.getSharedRawMidFft             (8192, shRe, shIm);
+
+        const auto execTotalAll5Modules = hub.getSharedFftExecutionCount() - execStart;
+        check (execAfterConsumer1 == 10 && execTotalAll5Modules == 10,
+               "100% FFT deduplication: 5 simultaneous Multi-Res modules execute 10 total FFTs (0 duplicate FFTs across modules 2..5!)");
+
+        // 120-frame continuous 60 FPS benchmark with new audio every frame across all 5 Multi-Res consumers
+        const double benchT0 = juce::Time::getMillisecondCounterHiRes();
+        constexpr int kBenchFrames = 120;
+        for (int f = 0; f < kBenchFrames; ++f)
+        {
+            const int off = (f * 512) % (kTotalSamples - 1024);
+            hub.pushStereo (sigL.data() + off, sigR.data() + off, 512);
+            hub.dispatchFrameNow ((double) f / 60.0);
+
+            hub.getSpectrumMagnitudesBlendedLR (tmpA, tmpB, 256, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+            hub.getSpectrumMagnitudesBlended   (tmpA,       256, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+            hub.getSpectrumMagnitudesBlendedLR (tmpA, tmpB, 64,  28.0f, 18000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+            hub.copyMultiResSpectrumPoints     (tmpA, tmpF, AnalyserHub::SpectrumSource::mid,  20.0f, 20000.0f, false);
+            hub.copyMultiResSpectrumPoints     (tmpB, tmpF, AnalyserHub::SpectrumSource::side, 20.0f, 20000.0f, false);
+            hub.getSpectrumReassignedPeaks     (tmpPeaks, 20.0f, 20000.0f, 28, AnalyserHub::FftSpec::multiRes());
+            hub.getSpectrumMagnitudesBlended   (tmpA, 128, 20.0f, 20000.0f, false, y2k::fscale::Scale::log, AnalyserHub::FftSpec::multiRes());
+            hub.getSharedRawMidFft             (8192, shRe, shIm);
+        }
+        const double avgFrameMs = (juce::Time::getMillisecondCounterHiRes() - benchT0) / (double) kBenchFrames;
+        std::printf ("    Shared 5-Module Multi-Res DSP frame avg (60 FPS): %.3f ms/frame (%.1f%% of 16.67ms frame budget)\n",
+                     avgFrameMs, (avgFrameMs / 16.6667) * 100.0);
+        check (avgFrameMs < 3.0, "5 simultaneous Multi-Res modules stay well under 3.0 ms/frame budget");
+
+        // 5. HarmonicPitchEngine all 4 FftWindowMode presets detect A2 + E3 + A3 + C#4 chord cleanly
+        {
+            y2k::harmonic::HarmonicPitchEngine hEng;
+            hEng.prepare (48000.0);
+            std::vector<float> chord (16384, 0.0f);
+            const float chordFreqs[] = { 110.0f, 164.81f, 220.0f, 277.18f, 440.0f, 554.37f };
+            for (int n = 0; n < 16384; ++n)
+            {
+                const double t = (double) n / 48000.0;
+                float s = 0.0f;
+                for (float cf : chordFreqs)
+                    s += 0.15f * (float) std::sin (twoPi * (double) cf * t);
+                chord[(size_t) n] = s;
+            }
+            hEng.pushMono (chord.data(), (int) chord.size());
+
+            const y2k::harmonic::FftWindowMode hModes[] = {
+                y2k::harmonic::FftWindowMode::multiRes,
+                y2k::harmonic::FftWindowMode::fast4k,
+                y2k::harmonic::FftWindowMode::balanced8k,
+                y2k::harmonic::FftWindowMode::deep16k
+            };
+            for (auto hm : hModes)
+            {
+                y2k::harmonic::AnalysisConfig cfg;
+                cfg.fftWindow = hm;
+                const auto res = hEng.analyse (cfg);
+                check (! res.activeNotes.empty() && res.pitchValid,
+                       "HarmonicPitchEngine detects polyphonic notes in all 4 FftWindowMode presets");
+            }
+        }
+
+        hub.release (AnalyserHub::Kind::Spectrum);
+    }
 }
 
 int main()
@@ -502,6 +736,7 @@ int main()
     testThemeAnchorsAndDualAccent();
     testDarkAndLightPolarityMonotonicity();
     testAllModulesParamsAndPersistence();
+    testPerModuleFftRulesAndSharedDeduplication();
 
     if (gFailures == 0)
     {

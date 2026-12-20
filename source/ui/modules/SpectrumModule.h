@@ -108,11 +108,23 @@ public:
     };
     enum class BarBands  { b31 = 0, b64 = 1, b96 = 2, b128 = 3 };
     enum class FreqRange { full = 0, music = 1, vocal = 2, bass = 3 };
+    enum class FftMode : int
+    {
+        multiRes   = 0, // 5 频段多分辨率（低频 8K 音高分离 + 高频 512/1K 零迟滞瞬态）
+        punchy1k   = 1, // 1024：紧凑鼓点/瞬态追踪
+        studio2k   = 2, // 2048：经典均衡工作室曲线
+        balanced4k = 3, // 4096：人声/中频泛音解析
+        master8k   = 4, // 8192：母带和弦与手术级频点观察
+        subBass16k = 5  // 16384：超低频底鼓/808 基频分离
+    };
 
     void      setFillStyle      (FillStyle s);
     FillStyle getFillStyle() const noexcept { return fillStyle; }
     void      setColorMap       (ColorMap m);
     ColorMap  getColorMap() const noexcept { return colorMap; }
+    void      setFftMode        (FftMode m);
+    FftMode   getFftMode() const noexcept { return fftMode; }
+    AnalyserHub::FftSpec activeFftSpec() const noexcept;
     void      setEnergyContrast (float c);
     float     getEnergyContrast() const noexcept { return energyContrast; }
     void      setBarBands       (BarBands b);
@@ -166,6 +178,10 @@ private:
                            std::vector<float>& state,
                            std::vector<float>& scratch,
                            std::vector<float>& freqs);
+    void processPointSeries (const juce::Array<float>& mags,
+                             const juce::Array<float>& pointFreqs,
+                             std::vector<float>& state,
+                             std::vector<float>& freqs);
     // 主曲线 + 次曲线（side 或 R）一起刷新
     void rebuildDisplay();
     void ensureDisplayCache (int numPoints);
@@ -229,6 +245,7 @@ private:
     // ------------------------------------------------------------------
     juce::Array<float> rawBins;
     juce::Array<float> rawBinsSide;
+    juce::Array<float> rawPointFreqs;
     double             binHz = 0.0;
     std::vector<float> smoothedHz;
     std::vector<float> secondaryHz;
@@ -306,6 +323,7 @@ private:
     float slopeDbPerOct = 4.5f;
     CurveMode   curveMode   = CurveMode::semi;    // 曲线模式（平滑 / 半平滑 / 折线）
     ChannelMode channelMode = ChannelMode::mid;   // 通道模式
+    FftMode     fftMode     = FftMode::multiRes;  // 模块专属 FFT 模式（默认自适应多分辨率）
 
     // 每个模式的实现开关（保持单一事实来源，绘制 / 数据处理共用）
     bool useSpline() const noexcept { return curveMode != CurveMode::raw; }   // 是否做样条细分

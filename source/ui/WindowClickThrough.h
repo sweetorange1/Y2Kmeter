@@ -125,6 +125,46 @@ namespace y2k::winutil
         applyWindowsDwmTransparency (topHwnd, keepDwmTransparency);
     }
 
+    // 检测顶层 HWND 当前是否带有 WS_EX_LAYERED 或 WS_EX_TRANSPARENT 扩展样式
+    inline bool hasWindowsLayeredOrTransparentExStyle (HWND topHwnd) noexcept
+    {
+        if (topHwnd == nullptr || ! IsWindow (topHwnd))
+            return false;
+        const LONG_PTR ex = GetWindowLongPtrW (topHwnd, GWL_EXSTYLE);
+        return (ex & (LONG_PTR) (WS_EX_LAYERED | WS_EX_TRANSPARENT)) != 0;
+    }
+
+    // Windows 透明覆层空白画布缝隙跨进程点击穿透（零闪烁）：
+    //   · 首次激活穿透时挂载 WS_EX_LAYERED + LWA_ALPHA=255 并重推 DWM 透明（与 Ctrl+P 同路径，
+    //     不触发慢速 UpdateLayeredWindow）；
+    //   · 后续光标在模块与空白缝隙间移动时，仅翻转单个 WS_EX_TRANSPARENT 位，零重绘、零闪烁。
+    inline void applyWindowsTransparentGapPassThrough (HWND topHwnd, bool passThrough) noexcept
+    {
+        if (topHwnd == nullptr || ! IsWindow (topHwnd))
+            return;
+
+        const LONG_PTR prevEx = GetWindowLongPtrW (topHwnd, GWL_EXSTYLE);
+        if (passThrough)
+        {
+            const bool hadLayered = ((prevEx & (LONG_PTR) WS_EX_LAYERED) != 0);
+            const LONG_PTR nextEx = prevEx | (LONG_PTR) (WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            if (nextEx != prevEx)
+                SetWindowLongPtrW (topHwnd, GWL_EXSTYLE, nextEx);
+            if (! hadLayered)
+            {
+                SetLayeredWindowAttributes (topHwnd, 0, 255, LWA_ALPHA);
+                SetWindowPos (topHwnd, nullptr, 0, 0, 0, 0,
+                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                applyWindowsDwmTransparency (topHwnd, true);
+            }
+        }
+        else
+        {
+            if ((prevEx & (LONG_PTR) WS_EX_TRANSPARENT) != 0)
+                SetWindowLongPtrW (topHwnd, GWL_EXSTYLE, prevEx & ~(LONG_PTR) WS_EX_TRANSPARENT);
+        }
+    }
+
     // 针对已处于原生 UpdateLayeredWindow 逐像素透明模式（WS_EX_LAYERED，setOpaque(false)）的窗口：
     //   仅切换 WS_EX_TRANSPARENT，严禁调用 SetLayeredWindowAttributes 或剥离 WS_EX_LAYERED
     //   （否则会破坏 UpdateLayeredWindow 合成路径，见 JUCE juce_Windowing_windows.cpp:2651）。
@@ -171,6 +211,62 @@ namespace y2k::winutil
         }
     }
 #endif
+
+    // ==========================================================
+    // Windows Steam 内嵌（gameoverlayrenderer64.dll）单 GL 上下文守卫：
+    //   · 当用户通过 Steam 启动且未关闭「在游戏中启用 Steam 界面」时，Steam 会向进程注入
+    //     gameoverlayrenderer64.dll 并全局 Hook wglSwapBuffers / SwapBuffers / DXGI Present。
+    //   · Steam Overlay 默认按单主窗设计：若脱离态 FloatingModuleWindow / 浮动 MilkDrop 再创建
+    //     第二套独立 OpenGLContext / SwapBuffers / DXGI 交换链并发出帧，gameoverlayrenderer64.dll
+    //     会在主窗与浮窗之间高频切换目标 HWND，导致右下角启动提示与右上角 FPS 疯狂闪烁，并使鼠标在
+    //     主窗口移动时误触 Steam 截图 Hook。
+    //   · 策略：仅在 Windows 且检测到 gameoverlayrenderer[64].dll 已注入本进程时，保持主窗口满速 GPU GL，
+    //     令所有脱离态浮窗走无二次 SwapBuffers/Present 的单 GL 上下文路径（常规/直渲染浮窗走原生
+    //     UpdateLayeredWindow / CPU 回退，浮动 MilkDrop 复用主窗 Editor 的共享 FBO 帧）。
+    //   · 免 Steam 直启 / --autostart / --no-steam / 关闭 Steam 内嵌 / VST3 / macOS 均返回 false，零影响。
+    // ==========================================================
+    constexpr bool shouldAvoidSecondaryGlForSteamOverlay (bool steamOverlayDllLoaded,
+                                                          bool forceEnable = false,
+                                                          bool forceDisable = false) noexcept
+    {
+        if (forceDisable)
+            return false;
+        if (forceEnable)
+            return true;
+        return steamOverlayDllLoaded;
+    }
+
+    inline bool isWindowsSteamOverlayDllLoaded() noexcept
+    {
+       #if JUCE_WINDOWS
+        return ::GetModuleHandleW (L"gameoverlayrenderer64.dll") != nullptr
+            || ::GetModuleHandleW (L"gameoverlayrenderer.dll") != nullptr;
+       #else
+        return false;
+       #endif
+    }
+
+    inline bool shouldAvoidSecondaryGlForSteamOverlayNow() noexcept
+    {
+       #if JUCE_WINDOWS
+        static const int envOverride = []() noexcept -> int
+        {
+            wchar_t buf[16] {};
+            const DWORD len = ::GetEnvironmentVariableW (L"Y2KM_STEAM_OVERLAY_SINGLE_GL", buf, 16);
+            if (len == 1)
+            {
+                if (buf[0] == L'1') return 1;
+                if (buf[0] == L'0') return 0;
+            }
+            return -1;
+        }();
+        return shouldAvoidSecondaryGlForSteamOverlay (isWindowsSteamOverlayDllLoaded(),
+                                                      envOverride == 1,
+                                                      envOverride == 0);
+       #else
+        return false;
+       #endif
+    }
 
     // 无抢焦显示窗口辅助（供 --autostart 静默桌面启动使用）
     inline void showWindowNoActivate (void* nativeWindowHandle) noexcept

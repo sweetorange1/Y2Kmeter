@@ -2038,6 +2038,205 @@ namespace
         juce::Typeface::clearTypefaceCache();
         y2k::i18n::setLanguage (savedLang);
     }
+
+    void testLocalArchiveFloatingPositionRestore()
+    {
+        // 1) Pure multi-display resolution: local .settings floating modules have exact sx/sy/sw/sh (no relScreenX/Y)
+        juce::Array<juce::Rectangle<int>> userAreas;
+        juce::Array<juce::Rectangle<int>> totalAreas;
+        // Left negative-coord monitor (-1920..0), primary monitor (0..1920), right secondary monitor (1920..3840)
+        userAreas.add  ({ -1920, 0, 1920, 1040 });
+        totalAreas.add ({ -1920, 0, 1920, 1080 });
+        userAreas.add  ({     0, 0, 1920, 1040 });
+        totalAreas.add ({     0, 0, 1920, 1080 });
+        userAreas.add  ({  1920, 0, 1920, 1040 });
+        totalAreas.add ({  1920, 0, 1920, 1080 });
+
+        juce::ValueTree rawFloat ("PBEQ_FloatingModules");
+        auto addFloatMod = [&rawFloat] (const char* id, const char* type, int sx, int sy, int sw, int sh,
+                                        bool includeAbs = true, bool includeRel = false, double rx = 0.0, double ry = 0.0)
+        {
+            juce::ValueTree m ("Module");
+            m.setProperty ("floating", true, nullptr);
+            m.setProperty ("type", type, nullptr);
+            m.setProperty ("id", id, nullptr);
+            m.setProperty ("x", 0, nullptr);
+            m.setProperty ("y", 0, nullptr);
+            m.setProperty ("w", sw, nullptr);
+            m.setProperty ("h", sh, nullptr);
+            if (includeAbs)
+            {
+                m.setProperty ("sx", sx, nullptr);
+                m.setProperty ("sy", sy, nullptr);
+                m.setProperty ("sw", sw, nullptr);
+                m.setProperty ("sh", sh, nullptr);
+            }
+            if (includeRel)
+            {
+                m.setProperty ("relScreenX", rx, nullptr);
+                m.setProperty ("relScreenY", ry, nullptr);
+            }
+            rawFloat.appendChild (m, nullptr);
+        };
+
+        addFloatMod ("1", "loudness",     1120, 420, 340, 220);                 // Primary monitor exact position
+        addFloatMod ("2", "spectrum",     2450, 310, 460, 260);                 // Right secondary monitor exact position
+        addFloatMod ("3", "oscilloscope", -980, 180, 380, 200);                 // Left negative-coord monitor exact position
+        addFloatMod ("4", "waveform",     4600, 300, 360, 200);                 // Unplugged 4th monitor -> clamp onto nearest (right monitor)
+        addFloatMod ("5", "dynamics",        0,   0, 300, 200, false, true, 1.0, 0.5); // Workshop relScreenX/Y -> primary right-middle
+        addFloatMod ("6", "phase",           0,   0, 260, 200, false, false);   // Legacy Workshop no sx/sy/rel -> safe cascade
+
+        const auto resolved = y2k::preset::resolveFloatingTreeForDisplays (
+            rawFloat, userAreas, totalAreas, userAreas[1]);
+
+        expect (resolved.getNumChildren() == 6, "All 6 floating modules preserved by resolveFloatingTreeForDisplays");
+
+        const auto m1 = resolved.getChild (0);
+        expect ((int) m1.getProperty ("sx") == 1120 && (int) m1.getProperty ("sy") == 420
+                && (int) m1.getProperty ("sw") == 340 && (int) m1.getProperty ("sh") == 220,
+                "Local archive floating module on primary monitor preserves exact archived sx/sy/sw/sh (not 48,48 cascade)");
+
+        const auto m2 = resolved.getChild (1);
+        expect ((int) m2.getProperty ("sx") == 2450 && (int) m2.getProperty ("sy") == 310,
+                "Local archive floating module on right secondary monitor preserves exact multi-monitor sx/sy");
+
+        const auto m3 = resolved.getChild (2);
+        expect ((int) m3.getProperty ("sx") == -980 && (int) m3.getProperty ("sy") == 180,
+                "Local archive floating module on negative-coord left monitor preserves exact sx/sy");
+
+        const auto m4 = resolved.getChild (3);
+        const int m4x = (int) m4.getProperty ("sx");
+        const int m4y = (int) m4.getProperty ("sy");
+        expect (m4x >= 1920 && m4x + 360 <= 3840 && m4y == 300,
+                "Disconnected monitor floating module clamps cleanly onto nearest connected monitor");
+
+        const auto m5 = resolved.getChild (4);
+        expect ((int) m5.getProperty ("sx") == 1920 - 300 && (int) m5.getProperty ("sy") == (1040 - 200) / 2,
+                "Workshop portable floating module with relScreenX/Y still resolves proportionally");
+
+        const auto m6 = resolved.getChild (5);
+        expect ((int) m6.getProperty ("sx") >= 0 && (int) m6.getProperty ("sx") < 1920
+                && (int) m6.getProperty ("sy") >= 0 && (int) m6.getProperty ("sy") < 1040,
+                "Legacy Workshop floating module without sx/sy/rel falls back to visible cascade");
+
+        // 2) Single-display wrapper resolveFloatingTreeForDisplay also honors saved sx/sy
+        const auto singleRes = y2k::preset::resolveFloatingTreeForDisplay (rawFloat, { 0, 0, 1920, 1040 });
+        expect ((int) singleRes.getChild (0).getProperty ("sx") == 1120
+                && (int) singleRes.getChild (0).getProperty ("sy") == 420,
+                "resolveFloatingTreeForDisplay honors saved absolute sx/sy on local archives");
+
+        // 3) Live E2E export -> move away -> hotLoadLocalArchiveFile restores exact floating module screen position
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            Y2KmeterAudioProcessor proc;
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+
+            std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
+            auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+            expect (ed != nullptr, "Created Standalone editor for local archive floating E2E round-trip");
+            if (ed != nullptr)
+            {
+                juce::DocumentWindow hostWin ("Y2K Archive Test", juce::Colours::black, 0);
+                hostWin.setContentNonOwned (ed, true);
+                hostWin.setBounds (80, 80, 960, 620);
+                hostWin.setVisible (true);
+                ed->resized();
+
+                auto* ws = ed->getWorkspace();
+                if (ws != nullptr)
+                {
+                    // Pick a target screen position guaranteed inside primary display userArea
+                    const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+                    const auto ua = (primary != nullptr && ! primary->userArea.isEmpty())
+                                        ? primary->userArea
+                                        : juce::Rectangle<int> (0, 0, 1280, 720);
+                    const int targetX = ua.getX() + juce::jmin (420, juce::jmax (160, ua.getWidth()  - 340));
+                    const int targetY = ua.getY() + juce::jmin (260, juce::jmax (140, ua.getHeight() - 240));
+                    const juce::Rectangle<int> savedFloatRect (targetX, targetY, 300, 190);
+
+                    if (auto* mod = ws->addModuleByType (ModuleType::loudness))
+                    {
+                        const auto modId = mod->getModuleId();
+                        ws->popOutModule (*mod, true);
+                        ws->updateFloatingStateScreenBounds (modId, savedFloatRect);
+                        ed->flushLayoutAndFloatingStatesToProcessor();
+
+                        // Put the floating window at savedFloatRect before export
+                        const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                                  .getChildFile ("y2k_local_float_pos_test.settings");
+                        tempFile.deleteFile();
+
+                        // Serialize archive via an isolated processor (without live editor flush hook overwriting id="77")
+                        Y2KmeterAudioProcessor exportProc;
+                        juce::ValueTree ft ("PBEQ_FloatingModules");
+                        juce::ValueTree fn ("Module");
+                        fn.setProperty ("floating", true, nullptr);
+                        fn.setProperty ("manualDetach", true, nullptr);
+                        fn.setProperty ("type", "loudness", nullptr);
+                        fn.setProperty ("id", "77", nullptr);
+                        fn.setProperty ("x", 20, nullptr);
+                        fn.setProperty ("y", 20, nullptr);
+                        fn.setProperty ("w", 300, nullptr);
+                        fn.setProperty ("h", 190, nullptr);
+                        fn.setProperty ("sx", savedFloatRect.getX(), nullptr);
+                        fn.setProperty ("sy", savedFloatRect.getY(), nullptr);
+                        fn.setProperty ("sw", savedFloatRect.getWidth(), nullptr);
+                        fn.setProperty ("sh", savedFloatRect.getHeight(), nullptr);
+                        ft.appendChild (fn, nullptr);
+                        if (auto fxml = ft.createXml())
+                            exportProc.setSavedFloatingModulesXml (fxml->toString (juce::XmlElement::TextFormat{}.singleLine()));
+
+                        juce::MemoryBlock mb;
+                        exportProc.getStateInformation (mb);
+                        juce::XmlElement propsRoot ("PROPERTIES");
+                        auto* v1 = propsRoot.createNewChildElement ("VALUE");
+                        v1->setAttribute ("name", "settings.schemaVersion");
+                        v1->setAttribute ("val", "1");
+                        auto* v2 = propsRoot.createNewChildElement ("VALUE");
+                        v2->setAttribute ("name", "filterState");
+                        v2->setAttribute ("val", mb.toBase64Encoding());
+                        expect (propsRoot.writeTo (tempFile), "Wrote synthetic local .settings archive");
+
+                        juce::String loadErr;
+                        expect (ed->hotLoadLocalArchiveFile (tempFile, loadErr),
+                                "hotLoadLocalArchiveFile succeeded (" + loadErr + ")");
+
+                        const auto& restoredStates = ws->getFloatingModuleStatesRaw();
+                        const auto it = restoredStates.find ("77");
+                        expect (it != restoredStates.end(), "Detached loudness module id=77 restored from local archive");
+                        if (it != restoredStates.end())
+                        {
+                            const auto actualRect = it->second.screenBounds;
+                            expect (std::abs (actualRect.getX() - savedFloatRect.getX()) <= 2
+                                    && std::abs (actualRect.getY() - savedFloatRect.getY()) <= 2,
+                                    "Detached module restored to archived position " + savedFloatRect.toString()
+                                        + " (actual=" + actualRect.toString() + ")");
+                        }
+
+                        // Round-trip #2: Export directly from live editor (exportLocalSettingsFileFromEditor) -> reload -> still exact!
+                        const auto tempFile2 = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                                   .getChildFile ("y2k_local_float_pos_test_2.settings");
+                        tempFile2.deleteFile();
+                        juce::String expErr;
+                        expect (ed->exportLocalSettingsFileFromEditor (tempFile2, expErr),
+                                "exportLocalSettingsFileFromEditor succeeded (" + expErr + ")");
+                        expect (ed->hotLoadLocalArchiveFile (tempFile2, loadErr),
+                                "Second hotLoadLocalArchiveFile round-trip succeeded (" + loadErr + ")");
+                        const auto& restored2 = ws->getFloatingModuleStatesRaw();
+                        const auto it2 = restored2.find ("77");
+                        expect (it2 != restored2.end()
+                                && std::abs (it2->second.screenBounds.getX() - savedFloatRect.getX()) <= 2
+                                && std::abs (it2->second.screenBounds.getY() - savedFloatRect.getY()) <= 2,
+                                "Live export -> reload round-trip preserves exact detached module position");
+
+                        tempFile.deleteFile();
+                        tempFile2.deleteFile();
+                    }
+                }
+                hostWin.clearContentComponent();
+            }
+        }
+    }
 } // namespace
 
 int main()
@@ -2055,6 +2254,7 @@ int main()
     testNoteFontImmuneToCustomTypefaceAndHiDpiReset();
     testSixSkinTwoLanguageFontMatrix();
     testExternalBugFixRegressions();
+    testLocalArchiveFloatingPositionRestore();
 
     if (gFailures == 0)
     {

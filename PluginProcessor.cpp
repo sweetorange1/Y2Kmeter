@@ -938,7 +938,13 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
     if (root.hasProperty ("milkdropBrightness"))
         savedMilkdropVisualState_.brightness = (float) (double) root.getProperty ("milkdropBrightness", 1.0);
     if (root.hasProperty ("milkdropFollowTheme"))
+    {
+       #ifdef Y2KMETER_MILKDROP_ONLY
+        savedMilkdropVisualState_.follow_theme = false;
+       #else
         savedMilkdropVisualState_.follow_theme = (bool) root.getProperty ("milkdropFollowTheme", false);
+       #endif
+    }
     if (root.hasProperty ("milkdropInvert"))
         savedMilkdropVisualState_.invert = (bool) root.getProperty ("milkdropInvert", false);
     if (root.hasProperty ("milkdropShadows"))

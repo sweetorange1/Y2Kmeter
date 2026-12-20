@@ -22,10 +22,14 @@ using y2k::winfs::PureMeterHoverHintInput;
 using y2k::winfs::PureMeterHoverHintState;
 using y2k::winfs::RectPx;
 using y2k::winfs::ScreenEdge;
+using y2k::winfs::TransparentGapPassThroughInput;
 using y2k::winfs::avoidTrueFullScreenRect;
+using y2k::winfs::computeOverlayStickRectPx;
 using y2k::winfs::computeSafePseudoFullScreenRect;
 using y2k::winfs::isWindowFillingMonitor;
 using y2k::winfs::rectCoversMonitor;
+using y2k::winfs::shouldPassThroughTransparentGap;
+using y2k::winfs::shouldReserveStickAppBarWorkArea;
 using y2k::winfs::stepHideChromeReveal;
 using y2k::winfs::stepPureMeterHoverHint;
 
@@ -220,6 +224,98 @@ void testPureMeterHoverHintStateMachine()
     st = stepPureMeterHoverHint (st, in);
     check (! st.visible && st.alpha == 0.0f, "opening context menu immediately hides hover hint");
 }
+
+void testStickBackdropAppBarGuard()
+{
+    check (shouldReserveStickAppBarWorkArea (false, true),
+           "normal/greenScreen backdrop reserves AppBar work area in stick mode");
+    check (! shouldReserveStickAppBarWorkArea (true, true),
+           "transparent backdrop never reserves AppBar work area (prevents shifting desktop icons & idle games)");
+    check (! shouldReserveStickAppBarWorkArea (false, false),
+           "explicit opt-out disables AppBar work area reservation");
+
+    const RectPx mon1080  { 0, 0, 1920, 1080 };
+    const RectPx work1040 { 0, 0, 1920, 1040 };
+
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::top, 220) == RectPx { 0, 0, 1920, 220 },
+           "overlay stick top snaps to top of work area");
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::bottom, 220) == RectPx { 0, 820, 1920, 220 },
+           "overlay stick bottom snaps above taskbar");
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::left, 320) == RectPx { 0, 0, 320, 1040 },
+           "overlay stick left snaps to left edge of work area");
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::right, 320) == RectPx { 1600, 0, 320, 1040 },
+           "overlay stick right snaps to right edge of work area");
+
+    // 厚度下限 / 上限夹取
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::top, 20).h == 80,
+           "overlay stick clamps tiny vertical thickness to 80px");
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::left, 40).w == 160,
+           "overlay stick clamps tiny horizontal thickness to 160px");
+    check (computeOverlayStickRectPx (work1040, mon1080, ScreenEdge::top, 9999).h == (1040 * 2 / 3),
+           "overlay stick clamps oversized thickness to 2/3 work area");
+
+    // 极端窄屏且隐藏任务栏时仍规避真全屏 FSO
+    const RectPx tinyMon { 0, 0, 1920, 100 };
+    const RectPx tinyOverlay = computeOverlayStickRectPx (tinyMon, tinyMon, ScreenEdge::top, 100, ScreenEdge::bottom);
+    check (! rectCoversMonitor (tinyOverlay, tinyMon),
+           "overlay stick never covers full monitor (avoids Windows FSO black screen)");
+}
+
+void testTransparentGapPassThroughDecision()
+{
+    TransparentGapPassThroughInput in;
+    in.isTransparentOverlayMode    = true;
+    in.canvasBackdropVisible       = false;
+    in.cursorInsideWindow          = true;
+    in.cursorOverInteractiveRegion = false;
+
+    check (shouldPassThroughTransparentGap (in),
+           "transparent overlay empty gap passes mouse events through to desktop/idle games");
+
+    in.cursorOverInteractiveRegion = true;
+    check (! shouldPassThroughTransparentGap (in),
+           "hovering a module/toolbar/titlebar disables gap pass-through so Y2K remains interactive");
+
+    in.cursorOverInteractiveRegion = false;
+    in.canvasBackdropVisible       = true;
+    check (! shouldPassThroughTransparentGap (in),
+           "visible canvas backdrop disables gap pass-through");
+
+    in.canvasBackdropVisible    = false;
+    in.isTransparentOverlayMode = false;
+    check (! shouldPassThroughTransparentGap (in),
+           "non-transparent backdrop modes never enable transparent gap pass-through");
+
+    // 鼠标按住期间锁定当前穿透态：防止拖桌面图标/挂机游戏或拖 Y2K 模块中途跳变
+    in.isTransparentOverlayMode    = true;
+    in.anyMouseButtonDown          = true;
+    in.currentlyPassingThrough     = true;
+    in.cursorOverInteractiveRegion = true;
+    check (shouldPassThroughTransparentGap (in),
+           "holding mouse button during desktop drag preserves pass-through even across a meter edge");
+
+    in.currentlyPassingThrough     = false;
+    in.cursorOverInteractiveRegion = false;
+    check (! shouldPassThroughTransparentGap (in),
+           "holding mouse button during Y2K interaction never flips to pass-through mid-drag");
+
+    // Y2K 拖拽/缩放或模态弹窗打开时强制不穿透
+    in.currentlyPassingThrough = true;
+    in.draggingOrResizing      = true;
+    check (! shouldPassThroughTransparentGap (in),
+           "active Y2K drag or window resize forces pass-through off");
+
+    in.draggingOrResizing          = false;
+    in.anyMouseButtonDown          = false;
+    in.modalOrTransientOverlayOpen = true;
+    check (! shouldPassThroughTransparentGap (in),
+           "open modal or transient overlay forces pass-through off");
+
+    in.modalOrTransientOverlayOpen = false;
+    in.cursorInsideWindow          = false;
+    check (! shouldPassThroughTransparentGap (in),
+           "cursor outside window resets gap pass-through to off");
+}
 } // namespace
 
 int main()
@@ -229,6 +325,8 @@ int main()
     testHideRevealFullMonitorEdgeBand();
     testHideRevealClassicWindow();
     testPureMeterHoverHintStateMachine();
+    testStickBackdropAppBarGuard();
+    testTransparentGapPassThroughDecision();
 
     std::printf (failures == 0 ? "ALL_OK\n" : "FAILED: %d checks\n", failures);
     return failures == 0 ? 0 : 1;

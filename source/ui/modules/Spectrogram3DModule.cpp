@@ -205,6 +205,7 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
     s.setProperty ("heightScale", (double) heightScale, nullptr);
     s.setProperty ("showRidges",  showRidges, nullptr);
     s.setProperty ("fftScale",    (int) fftScale, nullptr);
+    s.setProperty ("fftMode",     (int) fftMode, nullptr);
     s.setProperty ("freqRange",   freqRange, nullptr);
     s.setProperty ("showLabels",  showLabels, nullptr);
     return s;
@@ -233,6 +234,7 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("heightScale")) heightScale   = juce::jlimit (0.3f, 2.0f, (float) (double) state.getProperty ("heightScale"));
     if (state.hasProperty ("showRidges"))  showRidges    = (bool) state.getProperty ("showRidges");
     if (state.hasProperty ("fftScale"))    fftScale      = y2k::fscale::fromIndex ((int) state.getProperty ("fftScale"));
+    if (state.hasProperty ("fftMode"))     fftMode       = (FftMode) juce::jlimit (0, 3, (int) state.getProperty ("fftMode"));
     if (state.hasProperty ("freqRange"))   freqRange     = juce::jlimit (0, 3, (int) state.getProperty ("freqRange"));
     if (state.hasProperty ("showLabels"))  showLabels    = (bool) state.getProperty ("showLabels");
 
@@ -265,6 +267,11 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
         "How strongly distant slices fade into the background. 0% keeps far history bright and crisp.")
         .in ("Colour"));
 
+    out.push_back (ParamDef::choice ("fftMode", "FFT terrain",
+        { "Multi-Res", "Ridges 1K", "Balanced 2K", "Peaks 8K" },
+        "Multi-Res: sculpted bass mountains with crisp front-row drum ridges. "
+        "Ridges 1K: fast rhythmic slices. Balanced 2K: classic 3D terrain. Peaks 8K: tall narrow harmonic spires.")
+        .in ("3D View"));
     out.push_back (ParamDef::choice ("depthDir", "Depth direction",
         { "Back-right", "Back-left" },
         "Which way older slices recede. Back-right is the classic view; Back-left mirrors the landscape.")
@@ -300,6 +307,7 @@ double Spectrogram3DModule::getParamValue (const juce::String& id) const
     if (id == "ceilDb")      return (double) ceilDb;
     if (id == "slope")       return (double) slopeDbPerOct;
     if (id == "depthFade")   return (double) depthFadePct;
+    if (id == "fftMode")     return (double) (int) fftMode;
     if (id == "depthDir")    return (double) depthDir;
     if (id == "heightScale") return (double) heightScale;
     if (id == "showRidges")  return showRidges ? 1.0 : 0.0;
@@ -318,6 +326,15 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     else if (id == "ceilDb")      { ceilDb  = juce::jlimit (floorDb + 10.0f, 0.0f, (float) v); buildMagLut(); }
     else if (id == "slope")       { slopeDbPerOct = juce::jlimit (0.0f, 9.0f, (float) v); rebuildBinTiltGain(); }
     else if (id == "depthFade")   { depthFadePct = juce::jlimit (0.0f, 100.0f, (float) v); depthPalettesDirty = true; }
+    else if (id == "fftMode")
+    {
+        const auto nextMode = (FftMode) juce::jlimit (0, 3, juce::roundToInt (v));
+        if (fftMode != nextMode)
+        {
+            fftMode = nextMode;
+            columnAccumulator = 0.0f;
+        }
+    }
     else if (id == "depthDir")    { depthDir = juce::jlimit (0, 1, juce::roundToInt (v)); lastCanvasW = -1; }
     else if (id == "heightScale") { heightScale = juce::jlimit (0.3f, 2.0f, (float) v); lastCanvasW = -1; }
     else if (id == "showRidges")  { showRidges = (v >= 0.5); }
@@ -330,6 +347,18 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     imageCacheDirty = true;
     buildGlSnapshot();
     repaint();
+}
+
+AnalyserHub::FftSpec Spectrogram3DModule::activeFftSpec() const noexcept
+{
+    switch (fftMode)
+    {
+        case FftMode::ridges1k:   return AnalyserHub::FftSpec::fixed (1024);
+        case FftMode::balanced2k: return AnalyserHub::FftSpec::fixed (2048);
+        case FftMode::peaks8k:    return AnalyserHub::FftSpec::fixed (8192);
+        case FftMode::multiRes:
+        default:                  return AnalyserHub::FftSpec::multiRes();
+    }
 }
 
 float Spectrogram3DModule::activeMinFreqHz() const noexcept
@@ -578,11 +607,17 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const auto plot   = canvas.reduced (2);
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8) return;
 
-    // ---- 速度解耦（先判断是否需要推新列，跳过奇数 tick / nCols==0 帧的无用频谱重采样）----
+    // ---- 速度解耦（优先跟随 VBlankPacer 的 frame.dtSec，兼顾实时丝滑与离线视频导出 1:1 时间轴）----
     const double now = juce::Time::getMillisecondCounterHiRes();
     float dtMs = 0.0f;
-    if (lastFrameMs > 0.0)
+    if (std::isfinite (frame.dtSec) && frame.dtSec > 0.0f)
+    {
+        dtMs = frame.dtSec * 1000.0f;
+    }
+    else if (lastFrameMs > 0.0)
+    {
         dtMs = (float) (now - lastFrameMs);
+    }
     lastFrameMs = now;
     dtMs = juce::jlimit (0.0f, 500.0f, dtMs);
 
@@ -612,7 +647,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float fMax = juce::jmin (activeMaxFreqHz(), (float) (nyquist * 0.95));
     if (fMax <= fMin) return;
 
-    hub.getSpectrumMagnitudesBlended (rowMagBuf, numBins, fMin, fMax, false, fftScale);
+    hub.getSpectrumMagnitudesBlended (rowMagBuf, numBins, fMin, fMax, false, fftScale, activeFftSpec());
 
     // 连续 push nCols 帧（都是当前幅度快照）
     for (int k = 0; k < nCols; ++k)

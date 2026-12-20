@@ -40,6 +40,16 @@ public:
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
 
+    enum class FftMode : int
+    {
+        multiRes   = 0, // 自适应地形多分辨率（低频立体山峰 + 前排高频鼓点锐利刀脊）
+        ridges1k   = 1, // 1024：紧凑节奏切片山脊
+        balanced2k = 2, // 2048：经典均衡 3D 瀑布
+        peaks8k    = 3  // 8192：高耸窄泛音尖塔
+    };
+    FftMode getFftMode() const noexcept { return fftMode; }
+    AnalyserHub::FftSpec activeFftSpec() const noexcept;
+
     // v2.9.3：持久化着色模式；v3.1：另存 colourMode / depthDir / speed（缺键保持默认 = 旧外观）
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState (const juce::ValueTree& state) override;
@@ -133,6 +143,7 @@ private:
     int  colourMode   = 0;
     int  depthDir     = 0;
     int  freqRange    = 0;
+    FftMode fftMode   = FftMode::multiRes;
     y2k::fscale::Scale fftScale = y2k::fscale::Scale::log;
     float floorDb     = -90.0f;
     float ceilDb      =   0.0f;

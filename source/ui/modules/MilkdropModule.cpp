@@ -18,6 +18,7 @@
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/WindowClickThrough.h"
 #include "source/ui/palette/OkLchUtils.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/Y2KLogging.h"
@@ -2049,6 +2050,12 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
 {
     // 默认初始尺寸 300×250 (宽×高)
     setDefaultSize(400, 300);
+    // Standalone 无宿主 playhead，默认触发模式直接落到定时 (sec)；插件宿主保持默认 beat
+    if (! isHostPlayheadAvailable())
+    {
+        autoTriggerMode_ = MilkdropAutoTriggerMode::kTime;
+        autoModeIsBeat_  = false;
+    }
     // 最小尺寸保护：模块高度低于此值会导致 projectM 内容区（扣除 22px 标题栏
     // 和边框后）过小甚至为 0，GL FBO/纹理分配失败，模块进入纯黑不可用状态。
     setMinSize(160, 70);
@@ -2302,9 +2309,15 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
     }
   }
   s.setProperty("autoMode", isAutoMode_, nullptr);
+  s.setProperty("autoTriggerMode", static_cast<int> (autoTriggerMode_), nullptr);
   s.setProperty("autoInterval", autoIntervalSeconds_, nullptr);
-  s.setProperty("autoBeatMode", autoModeIsBeat_, nullptr);
+  s.setProperty("autoBeatMode", autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat, nullptr);
   s.setProperty("autoBeats", autoBeats_, nullptr);
+  s.setProperty("autoDropSens", autoDropSensitivity_, nullptr);
+  s.setProperty("autoKickCount", autoKickCount_, nullptr);
+  s.setProperty("autoSongGap", autoSongGapSeconds_, nullptr);
+  s.setProperty("autoSequential", autoSequential_, nullptr);
+  s.setProperty("autoPauseOnSilence", autoPauseOnSilence_, nullptr);
   s.setProperty("keyboardEnabled", keyboardControlEnabled_, nullptr);
 
   // 序列化全局视觉状态（color / effects / tweak），用于 Ctrl+Z 撤回重做与完整布局还原
@@ -2363,7 +2376,11 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
     v.tint_g       = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintG", 1.0));
     v.tint_b       = juce::jlimit(kTintMin, kTintMax, (float) (double) vt.getProperty("tintB", 1.0));
     v.brightness   = juce::jlimit(kBrightMin, kBrightMax, (float) (double) vt.getProperty("brightness", 1.0));
+   #ifdef Y2KMETER_MILKDROP_ONLY
+    v.follow_theme = false;
+   #else
     v.follow_theme = (bool) vt.getProperty("followTheme", false);
+   #endif
     for (const auto& def : GetMilkdropEffectDefs())
       if (def.implemented)
         def.set(v, (bool) vt.getProperty(def.display_name, false));
@@ -2456,22 +2473,58 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
     autoIntervalSeconds_ = juce::jlimit(kMinAutoInterval, kMaxAutoInterval,
                                         static_cast<float>(state.getProperty("autoInterval")));
   }
-  if (state.hasProperty("autoBeatMode"))
-    autoModeIsBeat_ = static_cast<bool>(state.getProperty("autoBeatMode"));
+  if (state.hasProperty("autoTriggerMode"))
+  {
+    autoTriggerMode_ = clampMilkdropAutoTriggerMode (static_cast<int> (state.getProperty ("autoTriggerMode")));
+    autoModeIsBeat_  = (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat);
+  }
+  else if (state.hasProperty("autoBeatMode"))
+  {
+    autoModeIsBeat_  = static_cast<bool>(state.getProperty("autoBeatMode"));
+    autoTriggerMode_ = autoModeIsBeat_ ? MilkdropAutoTriggerMode::kBeat : MilkdropAutoTriggerMode::kTime;
+  }
   if (state.hasProperty("autoBeats"))
   {
     autoBeats_ = juce::jlimit(kMinAutoBeats, kMaxAutoBeats,
                               static_cast<int>(state.getProperty("autoBeats")));
   }
+  if (state.hasProperty("autoDropSens"))
+  {
+    autoDropSensitivity_ = juce::jlimit(MilkdropAutoEngine::kMinDropSensitivity,
+                                        MilkdropAutoEngine::kMaxDropSensitivity,
+                                        static_cast<float>(state.getProperty("autoDropSens")));
+  }
+  if (state.hasProperty("autoKickCount"))
+  {
+    autoKickCount_ = juce::jlimit(MilkdropAutoEngine::kMinKickCount,
+                                  MilkdropAutoEngine::kMaxKickCount,
+                                  static_cast<int>(state.getProperty("autoKickCount")));
+  }
+  if (state.hasProperty("autoSongGap"))
+  {
+    autoSongGapSeconds_ = juce::jlimit(MilkdropAutoEngine::kMinSongGapSec,
+                                       MilkdropAutoEngine::kMaxSongGapSec,
+                                       static_cast<float>(state.getProperty("autoSongGap")));
+  }
+  if (state.hasProperty("autoSequential"))
+    autoSequential_ = static_cast<bool>(state.getProperty("autoSequential"));
+  if (state.hasProperty("autoPauseOnSilence"))
+    autoPauseOnSilence_ = static_cast<bool>(state.getProperty("autoPauseOnSilence"));
   if (state.hasProperty("keyboardEnabled"))
     keyboardControlEnabled_ = static_cast<bool>(state.getProperty("keyboardEnabled"));
   else if (state.hasProperty("keyboardDisabled"))
     keyboardControlEnabled_ = ! static_cast<bool>(state.getProperty("keyboardDisabled"));
   // Standalone（无宿主 playhead）下 BPM 同步模式不可用，回退时间模式。
-  //   覆盖旧存档（无 autoBeatMode 字段，默认 beat）在 Standalone 下恢复后
+  //   覆盖旧存档（无 autoBeatMode/autoTriggerMode 字段，默认 beat）在 Standalone 下恢复后
   //   auto 开启却无法切换的边界情况。
-  if (autoModeIsBeat_ && !isHostPlayheadAvailable())
-    autoModeIsBeat_ = false;
+  if (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat && !isHostPlayheadAvailable())
+  {
+    autoTriggerMode_ = MilkdropAutoTriggerMode::kTime;
+    autoModeIsBeat_  = false;
+  }
+  autoEngine_.reset (false);
+  lastAutoSwitchTime_ = juce::Time::getMillisecondCounter();
+  lastAutoTickMs_     = lastAutoSwitchTime_;
 
   if (editor_ != nullptr)
     editor_->pushMilkdropAutomationParams();
@@ -2693,9 +2746,31 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     }
   };
 
-  // 浮动态由 GLView 自己的 native OpenGL surface 直接渲染 projectM。
-  // 不再绘制 Editor 共享帧，避免画面继续受主窗口 FBO 0 尺寸裁剪。
-  if (isFloating())
+  // 浮动态渲染分流：
+  //   · 常规模式：由 GLView 自己的 native OpenGL surface 直接渲染 projectM；
+  //   · Windows Steam Overlay 单 GL 模式（usesLocalFloatingGl() == false）：复用主窗
+  //     Editor 共享 FBO 帧，避免第二套 OpenGLContext 与 gameoverlayrenderer64.dll 冲突。
+  if (isFloating() && ! usesLocalFloatingGl())
+  {
+    const auto sharedFrame = (editor_ != nullptr) ? editor_->copyMilkdropSharedFrame() : juce::Image();
+    if (sharedFrame.isValid())
+    {
+      g.drawImage (sharedFrame, content.toFloat(), juce::RectanglePlacement::stretchToFit);
+    }
+    else
+    {
+      if (! transparentBackdrop)
+        g.fillAll (juce::Colours::black);
+      if (! transparentHidden)
+      {
+        auto msg = (glView != nullptr && glView->GetError().isNotEmpty())
+                       ? y2k::trf ("Milkdrop error: {0}", y2k::tr (glView->GetError()))
+                       : y2k::tr ("Milkdrop initializing...");
+        drawStatusAvoidingOverlay (msg);
+      }
+    }
+  }
+  else if (isFloating())
   {
     if (glView == nullptr || !glView->IsRenderReady())
     {
@@ -2738,7 +2813,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
   if (! transparentHidden && glView != nullptr && glView->IsRenderReady())
     PaintLoadingIndicator(g, content);
 
-  if (! isFloating() && isExportBusy())
+  if (! usesLocalFloatingGl() && isExportBusy())
   {
     paintExportBusyOverlay (g, content);
     return;
@@ -2783,12 +2858,18 @@ void MilkdropModule::layoutContent (juce::Rectangle<int> content)
     }
 }
 
+bool MilkdropModule::usesLocalFloatingGl() const noexcept
+{
+    return isFloating()
+        && ! (editor_ != nullptr && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
+}
+
 void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (! frame.has (AnalyserHub::Kind::Oscilloscope) || glView == nullptr)
         return;
 
-    if (! isFloating() && (editor_ == nullptr || ! editor_->isEditorGlAttached()))
+    if (! usesLocalFloatingGl() && (editor_ == nullptr || ! editor_->isEditorGlAttached()))
         return;
 
     // 把 L/R 数组交错成 LRLR，供 projectM 的立体声接口消费。
@@ -2806,6 +2887,34 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     glView->PushPcm (tmp, (unsigned int) N);
 
+    // 自动轮播音频分析（仅在 auto 开启且未导出锁定时执行；关闭时零额外开销）：
+    //   驱动高潮 Drop 爆发切 / 重鼓点 Kick 计数切 / 切歌静音回升切，以及静音暂停检测。
+    if (isAutoMode_ && ! isExportBusy())
+    {
+        const double sr = (hub != nullptr) ? hub->getSampleRate() : 48000.0;
+        const auto feat = MilkdropAutoEngine::extractFeaturesFromStereoBuffer (L.data(), R.data(), N, sr);
+        const bool triggered = autoEngine_.processAudioFeatures (feat.fullRms, feat.bassRms, frame.dtSec, buildAutoConfig());
+        if (triggered)
+            performAutoPresetSwitch();
+
+        // 若双行 Auto 面板正处于可见态，按 ~15Hz（或触发瞬间）轻量刷新实时状态/计数条
+        if (focused_ && isAutoRowExpanded_
+            && (triggered
+                || ((frame.tickCount % 4u) == 0u
+                    && (autoTriggerMode_ == MilkdropAutoTriggerMode::kDrop
+                        || autoTriggerMode_ == MilkdropAutoTriggerMode::kKick
+                        || autoTriggerMode_ == MilkdropAutoTriggerMode::kSong
+                        || autoPauseOnSilence_))))
+        {
+            const auto autoPanel = getAutoRowBounds (getOverlayBounds (getContentBounds()));
+            repaint (autoPanel);
+           #if JUCE_MAC
+            if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                overlayView_->repaint();
+           #endif
+        }
+    }
+
     // 嵌入态（非脱离）：内容由 Editor GL 渲染，必须逐帧向 Editor 要一帧。
     //   · Editor 的 OpenGLContext 是 setContinuousRepainting(false) → 组件层没有
     //     脏区就不出帧；整个界面只剩 Milkdrop 时（布局预设 Only Milkdrop），
@@ -2814,7 +2923,7 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     //     repaintFrameContent()（整块内容区每帧重绘）便宜。
     //   · 浮动态由 GLView 自己的 native 上下文 setContinuousRepainting(true)
     //     连续渲染，不需要额外驱动。
-    if (! isFloating() && editor_ != nullptr)
+    if (! usesLocalFloatingGl() && editor_ != nullptr)
         editor_->RequestGlFrame();
 }
 
@@ -2982,7 +3091,9 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
   // Windows 脱离态：控制栏与导出占用覆层必须绘制在 GLView 自己的 paint 层上。
   // 由于 GLView 开启了 setComponentPaintingEnabled(true)，该 paint 会被
   // 合成到 projectM GL 帧之上。
-  if (!owner_.isFloating())
+  // 当复用主窗 Editor 共享帧（usesLocalFloatingGl() == false）时，由 MilkdropModule::paintContent
+  // 统一绘制共享帧与控制栏，此处直接返回避免双绘。
+  if (!owner_.usesLocalFloatingGl())
     return;
 
   if (owner_.isExportBusy())
@@ -3033,7 +3144,7 @@ void MilkdropModule::GLView::UpdateOpenGLAttachment() {
   //   GLView 只在浮动态 attach 自己的上下文——与 Windows 完全一致。
   //   嵌入态不再挂本地 NSOpenGLView，Milkdrop 内容由 Editor 按 z 序合成，
   //   可被其他模块正常覆盖。
-  const bool should_attach = owner_.isFloating() && isShowing() && getWidth() > 0 && getHeight() > 0;
+  const bool should_attach = owner_.usesLocalFloatingGl() && isShowing() && getWidth() > 0 && getHeight() > 0;
   if (should_attach == attached_)
     return;
 
@@ -3942,7 +4053,9 @@ void MilkdropModule::onExportSessionEnded()
 {
   // Resume auto-cycle cleanly from "now" without firing an immediate overdue jump
   lastAutoSwitchTime_    = juce::Time::getMillisecondCounter();
+  lastAutoTickMs_        = lastAutoSwitchTime_;
   beatBucketInitialized_ = false;
+  autoEngine_.reset (false);
   repaint();
   if (glView != nullptr)
     glView->repaint();
@@ -4268,8 +4381,8 @@ void MilkdropModule::GLView::renderOpenGLPostComponentBuffer() {
 
 void MilkdropModule::GLView::PushPcm(const float* interleaved_lr,
                                       unsigned int frame_count) {
-  // 嵌入态转发给 Editor renderer（Editor GL 消费），浮动态留在本地队列。
-  if (owner_.editor_ != nullptr && !owner_.isFloating())
+  // 嵌入态及 Steam Overlay 共享帧浮动态转发给 Editor renderer（Editor GL 消费），独立 GL 浮动态留在本地队列。
+  if (owner_.editor_ != nullptr && !owner_.usesLocalFloatingGl())
     owner_.editor_->PushMilkdropPcm(interleaved_lr, frame_count);
 
   std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -4278,7 +4391,7 @@ void MilkdropModule::GLView::PushPcm(const float* interleaved_lr,
 }
 
 void MilkdropModule::GLView::RequestPresetDelta(int delta) {
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     requested_preset_delta_.fetch_add(delta);
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
@@ -4287,7 +4400,7 @@ void MilkdropModule::GLView::RequestPresetDelta(int delta) {
 }
 
 void MilkdropModule::GLView::RequestPresetRandom() {
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     if (!local_preset_paths_.isEmpty())
       requested_preset_jump_.store(juce::Random::getSystemRandom().nextInt(local_preset_paths_.size()));
   } else if (owner_.editor_ != nullptr) {
@@ -4297,7 +4410,7 @@ void MilkdropModule::GLView::RequestPresetRandom() {
 }
 
 void MilkdropModule::GLView::RequestPresetJump(int index) {
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     requested_preset_jump_.store(index);
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
@@ -4308,7 +4421,7 @@ void MilkdropModule::GLView::RequestPresetJump(int index) {
 void MilkdropModule::GLView::RequestPresetByFileName(const juce::String& fileName) {
   if (fileName.isEmpty())
     return;
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     {
       std::lock_guard<std::mutex> lock(preset_paths_mutex_);
       requested_preset_filename_ = fileName;
@@ -4323,10 +4436,10 @@ void MilkdropModule::GLView::RequestPresetByFileName(const juce::String& fileNam
 }
 
 void MilkdropModule::GLView::RequestLibraryToggle() {
-  // 浮动态：翻转 Editor 全局收藏库状态并置本地重扫标志，
+  // 独立 GL 浮动态：翻转 Editor 全局收藏库状态并置本地重扫标志，
   //   由 ConsumePresetRequests 在本地 GL 线程消费。
-  // 嵌入态：由 Editor GL 线程消费切换请求，无需本地重扫。
-  if (owner_.isFloating()) {
+  // 嵌入态 / Steam Overlay 共享帧浮动态：由 Editor GL 线程消费切换请求，无需本地重扫。
+  if (owner_.usesLocalFloatingGl()) {
     if (owner_.editor_ != nullptr)
       owner_.editor_->ToggleMilkdropLibraryState();
     requested_library_toggle_.store(true);
@@ -4337,8 +4450,8 @@ void MilkdropModule::GLView::RequestLibraryToggle() {
 
 void MilkdropModule::GLView::RequestUnlinkReload() {
   // 取消收藏后（当前浏览收藏库时），预设列表少一项，需重扫并切换到下一个预设。
-  // 嵌入态由 Editor GL 线程重扫；浮动态由本地 GL 线程重扫。
-  if (owner_.isFloating()) {
+  // 嵌入态 / 共享帧浮动态由 Editor GL 线程重扫；独立 GL 浮动态由本地 GL 线程重扫。
+  if (owner_.usesLocalFloatingGl()) {
     requested_rescan_.store(true);
   } else if (owner_.editor_ != nullptr) {
     owner_.editor_->RequestMilkdropUnlinkReload();
@@ -4352,7 +4465,7 @@ void MilkdropModule::GLView::RequestRenderScale() {
   local_render_scale_ = 1;  // 始终 1:1，不允许切换
   return;
 #else
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     local_render_scale_ = (local_render_scale_ == 1) ? 2 : (local_render_scale_ == 2 ? 4 : 1);
   } else if (owner_.editor_ != nullptr) {
     owner_.editor_->RequestMilkdropRenderScale();
@@ -4377,8 +4490,8 @@ juce::String MilkdropModule::diagDescribeGlView() const
 }
 
 bool MilkdropModule::GLView::IsRenderReady() const {
-  // 嵌入态由 Editor GL 渲染，浮动态由本地上下文渲染。
-  if (owner_.isFloating())
+  // 嵌入态 / Steam Overlay 共享帧浮动态由 Editor GL 渲染，独立 GL 浮动态由本地上下文渲染。
+  if (owner_.usesLocalFloatingGl())
     return local_render_ready_;
   if (owner_.editor_ != nullptr)
     return owner_.editor_->IsMilkdropRenderReady();
@@ -4386,7 +4499,7 @@ bool MilkdropModule::GLView::IsRenderReady() const {
 }
 
 juce::String MilkdropModule::GLView::GetError() const {
-  if (owner_.isFloating())
+  if (owner_.usesLocalFloatingGl())
     return local_error_;
   if (owner_.editor_ != nullptr)
     return owner_.editor_->GetMilkdropError();
@@ -4394,7 +4507,7 @@ juce::String MilkdropModule::GLView::GetError() const {
 }
 
 int MilkdropModule::GLView::GetCurrentPresetIndex() const {
-  const bool use_local = owner_.isFloating() || attached_;
+  const bool use_local = owner_.usesLocalFloatingGl() || attached_;
   if (use_local) {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     const int total = local_preset_paths_.size();
@@ -4430,7 +4543,7 @@ void MilkdropModule::GLView::SyncOwnerPresetIndexFromRenderer() const {
 }
 
 int MilkdropModule::GLView::GetTotalPresetCount() const {
-  if (owner_.isFloating()) {
+  if (owner_.usesLocalFloatingGl()) {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     return local_preset_paths_.size();
   }
@@ -4440,7 +4553,7 @@ int MilkdropModule::GLView::GetTotalPresetCount() const {
 }
 
 juce::String MilkdropModule::GLView::GetCurrentPresetName() const {
-  const bool use_local = owner_.isFloating();
+  const bool use_local = owner_.usesLocalFloatingGl();
   if (use_local) {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     const int current = local_current_preset_.load();
@@ -4458,7 +4571,7 @@ juce::String MilkdropModule::GLView::GetCurrentPresetName() const {
 }
 
 juce::String MilkdropModule::GLView::GetCurrentPresetFilePath() const {
-  const bool use_local = owner_.isFloating();
+  const bool use_local = owner_.usesLocalFloatingGl();
   if (use_local) {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     const int current = local_current_preset_.load();
@@ -4472,7 +4585,7 @@ juce::String MilkdropModule::GLView::GetCurrentPresetFilePath() const {
 }
 
 int64_t MilkdropModule::GLView::GetLastPresetSwitchTimeMs() const {
-  if (owner_.isFloating())
+  if (owner_.usesLocalFloatingGl())
     return last_preset_switch_ms_;
   if (owner_.editor_ != nullptr)
     return owner_.editor_->GetMilkdropLastPresetSwitchTimeMs();
@@ -4686,44 +4799,67 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // ---- auto 行 slider 拖动检测（必须在基类之前，避免基类启动拖拽状态） ----
+    // ---- auto 双行控制面板交互检测（必须在基类之前，避免基类启动拖拽状态） ----
     if (isAutoRowExpanded_ && glView != nullptr && !isDraggingSlider_)
     {
         auto content = getContentBounds();
         auto topBar = getOverlayBounds(content);
         auto autoRow = getAutoRowBounds(topBar);
+        auto lay = computeAutoPanelLayout(autoRow);
 
-        // ---- 模式切换按钮点击（sec ↔ beat，仅插件宿主模式） ----
-        if (!cachedAutoModeBtnRect_.isEmpty() &&
-            cachedAutoModeBtnRect_.contains(e.getPosition()))
+        // 1) 模式胶囊点击（beat / sec / drop / kick / song）
+        for (int mi = 0; mi < static_cast<int> (MilkdropAutoTriggerMode::kCount); ++mi)
+        {
+            const auto& r = lay.modeBtns[(size_t) mi];
+            if (! r.isEmpty() && r.contains (e.getPosition()))
+            {
+                if (!focused_)
+                    setFocusVisual(true);
+                touchOverlayIdleTimer();
+                setAutoTriggerMode (static_cast<MilkdropAutoTriggerMode> (mi), true);
+                return;
+            }
+        }
+
+        // 2) 切换顺序按钮（rand ↔ seq）
+        if (! lay.orderBtn.isEmpty() && lay.orderBtn.contains (e.getPosition()))
         {
             if (!focused_)
                 setFocusVisual(true);
             touchOverlayIdleTimer();
-            toggleAutoModeType();
+            toggleAutoOrder();
             return;
         }
 
-        auto sliderBounds = getSliderBounds(autoRow);
-        if (sliderBounds.expanded(4).contains(e.getPosition()))
+        // 3) 静音暂停开关（sil）
+        if (! lay.silenceBtn.isEmpty() && lay.silenceBtn.contains (e.getPosition()))
+        {
+            if (!focused_)
+                setFocusVisual(true);
+            touchOverlayIdleTimer();
+            toggleAutoPauseOnSilence();
+            return;
+        }
+
+        // 4) 当前模式参数滑块拖动
+        if (lay.sliderRect.expanded(4).contains(e.getPosition()))
         {
             notifyBeforeUserEdit();
             isDraggingSlider_ = true;
             if (!focused_)
                 setFocusVisual(true);
             touchOverlayIdleTimer();
-            float proportion = static_cast<float>(e.getPosition().x - sliderBounds.getX())
-                               / static_cast<float>(sliderBounds.getWidth());
-            if (autoModeIsBeat_)
-                updateAutoBeatsFromSlider(proportion);
-            else
-                updateAutoIntervalFromSlider(proportion);
+            float proportion = static_cast<float>(e.getPosition().x - lay.sliderRect.getX())
+                               / static_cast<float>(juce::jmax (1, lay.sliderRect.getWidth()));
+            updateActiveAutoParamFromSlider (proportion);
             repaint(autoRow);
             glView->repaint();
             return;  // 不调用基类，避免 ModulePanel::mouseDown 启动标题栏/边缘拖拽
         }
-        // ---- 时间标签点击检测（仅时间模式弹出间隔输入对话框） ----
-        if (!autoModeIsBeat_ && cachedAutoTimeLabel_.contains(e.getPosition()))
+
+        // 5) 定时模式数值标签点击（弹出精确秒数输入框）
+        if (autoTriggerMode_ == MilkdropAutoTriggerMode::kTime
+            && lay.valueLabelRect.contains(e.getPosition()))
         {
             if (!focused_)
                 setFocusVisual(true);
@@ -5159,11 +5295,8 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
         auto autoRow = getAutoRowBounds(topBar);
         auto sliderBounds = getSliderBounds(autoRow);
         float proportion = static_cast<float>(e.getPosition().x - sliderBounds.getX())
-                           / static_cast<float>(sliderBounds.getWidth());
-        if (autoModeIsBeat_)
-            updateAutoBeatsFromSlider(proportion);
-        else
-            updateAutoIntervalFromSlider(proportion);
+                           / static_cast<float>(juce::jmax (1, sliderBounds.getWidth()));
+        updateActiveAutoParamFromSlider (proportion);
         repaint(autoRow);
         glView->repaint();
         return;
@@ -5299,20 +5432,38 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
             else
                 setMouseCursor(juce::MouseCursor::PointingHandCursor);
         }
-        else if (isAutoRowExpanded_ &&
-                 (!cachedAutoModeBtnRect_.isEmpty() &&
-                  cachedAutoModeBtnRect_.contains(e.getPosition())))
+        else if (isAutoRowExpanded_)
         {
-            // auto 模式切换按钮 hover（sec ↔ beat）
-            touchOverlayIdleTimer();
-            setMouseCursor(juce::MouseCursor::PointingHandCursor);
-        }
-        else if (isAutoRowExpanded_ && !autoModeIsBeat_ &&
-                 cachedAutoTimeLabel_.contains(e.getPosition()))
-        {
-            // 时间标签 hover（仅时间模式可点击弹框）
-            touchOverlayIdleTimer();
-            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+            const auto autoRow = getAutoRowBounds (overlay);
+            const auto lay = computeAutoPanelLayout (autoRow);
+            bool hitClickable = lay.orderBtn.contains (e.getPosition())
+                             || lay.silenceBtn.contains (e.getPosition())
+                             || lay.sliderRect.expanded (4).contains (e.getPosition())
+                             || (autoTriggerMode_ == MilkdropAutoTriggerMode::kTime
+                                 && lay.valueLabelRect.contains (e.getPosition()));
+            for (int mi = 0; ! hitClickable && mi < static_cast<int> (MilkdropAutoTriggerMode::kCount); ++mi)
+                if (! lay.modeBtns[(size_t) mi].isEmpty() && lay.modeBtns[(size_t) mi].contains (e.getPosition()))
+                    hitClickable = true;
+
+            if (hitClickable)
+            {
+                touchOverlayIdleTimer();
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            }
+            else if (autoRow.contains (e.getPosition()))
+            {
+                touchOverlayIdleTimer();
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+            }
+            else if (overlay.contains (e.getPosition()))
+            {
+                touchOverlayIdleTimer();
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+            }
+            else
+            {
+                ModulePanel::mouseMove (e);
+            }
         }
         else if (isColorPanelOpen_ &&
                  (getTintFollowThemeBounds (getColorPanelBounds (overlay)).contains (e.getPosition())
@@ -5524,21 +5675,53 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
     if (getOverlayBounds (content).contains (pos))
         return {};
 
-    // ---- auto 展开行 ----
+    // ---- auto 双行面板 ----
     if (isAutoRowExpanded_)
     {
-        if (! cachedAutoModeBtnRect_.isEmpty() && cachedAutoModeBtnRect_.contains (pos))
-            return tip (make ("Auto timing", autoModeIsBeat_
-                ? juce::String ("Beat mode: switch every N beats, locked to the DAW tempo. Click for seconds.")
-                : juce::String ("Time mode: switch every N seconds. Click for beats (DAW tempo).")));
-
         const auto autoRow = getAutoRowBounds (topBar);
-        if (getSliderBounds (autoRow).expanded (4).contains (pos))
-            return tip (make (autoModeIsBeat_ ? "Beats per switch" : "Seconds per switch",
-                              autoModeIsBeat_ ? "Drag to set how many beats each preset stays (1 - 64)."
-                                              : "Drag to set how long each preset stays (1 - 60 s)."));
+        const auto lay = computeAutoPanelLayout (autoRow);
 
-        if (! autoModeIsBeat_ && cachedAutoTimeLabel_.contains (pos))
+        if (! lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kBeat].isEmpty()
+            && lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kBeat].contains (pos))
+            return tip (make ("Beat sync", "Switch presets every N beats, locked to the DAW tempo grid."));
+        if (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kTime].contains (pos))
+            return tip (make ("Timed switch", "Switch presets automatically every N seconds."));
+        if (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kDrop].contains (pos))
+            return tip (make ("Drop surge", "Switch presets when audio energy or bass surges sharply (chorus / drop), with smart anti-flicker cooldown."));
+        if (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kKick].contains (pos))
+            return tip (make ("Kick counter", "Detect heavy kick / bass hits and switch every N hits (works without a DAW)."));
+        if (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kSong].contains (pos))
+            return tip (make ("Song break", "Switch presets automatically when a new song or section starts after a silent gap."));
+
+        if (lay.orderBtn.contains (pos))
+            return tip (autoSequential_
+                ? make ("Order: Sequential", "Step through presets in order. Click to switch to random shuffle.")
+                : make ("Order: Shuffle",    "Pick random presets without repeats. Click to switch to sequential order."));
+
+        if (lay.silenceBtn.contains (pos))
+            return tip (autoPauseOnSilence_
+                ? make ("Pause on silence: ON",  "Freeze auto switching while audio is silent; resumes as soon as sound returns.")
+                : make ("Pause on silence: OFF", "Keep auto timers running even during silence. Click to pause on silence."));
+
+        if (lay.sliderRect.expanded (4).contains (pos))
+        {
+            switch (autoTriggerMode_)
+            {
+                case MilkdropAutoTriggerMode::kBeat:
+                    return tip (make ("Beats per switch", "Drag to set how many beats each preset stays (1 - 64)."));
+                case MilkdropAutoTriggerMode::kDrop:
+                    return tip (make ("Drop sensitivity", "Higher sensitivity triggers on smaller surges with shorter cooldown; lower waits for bigger drops."));
+                case MilkdropAutoTriggerMode::kKick:
+                    return tip (make ("Kicks per switch", "Drag to set how many detected kick hits trigger the next preset (1 - 64)."));
+                case MilkdropAutoTriggerMode::kSong:
+                    return tip (make ("Silence gap", "Minimum quiet pause (0.5 - 5.0 s) required before switching when music resumes."));
+                case MilkdropAutoTriggerMode::kTime:
+                default:
+                    return tip (make ("Seconds per switch", "Drag to set how long each preset stays (1 - 60 s)."));
+            }
+        }
+
+        if (autoTriggerMode_ == MilkdropAutoTriggerMode::kTime && lay.valueLabelRect.contains (pos))
             return tip (make ("Interval", "Click to type an exact number of seconds."));
     }
 
@@ -5670,11 +5853,8 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
         auto autoRow = getAutoRowBounds(topBar);
         auto sliderBounds = getSliderBounds(autoRow);
         float proportion = static_cast<float>(e.getPosition().x - sliderBounds.getX())
-                           / static_cast<float>(sliderBounds.getWidth());
-        if (autoModeIsBeat_)
-            updateAutoBeatsFromSlider(proportion);
-        else
-            updateAutoIntervalFromSlider(proportion);
+                           / static_cast<float>(juce::jmax (1, sliderBounds.getWidth()));
+        updateActiveAutoParamFromSlider (proportion);
         repaint(autoRow);
         glView->repaint();
         return;
@@ -5796,7 +5976,11 @@ namespace
 //   按钮不再长短不一），与绘制处 getFont(8.0f, bold) 同字体同字号。
 int MilkdropModule::overlayTextBtnWidth()
 {
+   #ifdef Y2KMETER_MILKDROP_ONLY
+    static const char* const kLabels[] = { "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
+   #else
     static const char* const kLabels[] = { "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
+   #endif
     const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
 
     int w = 32;   // 最小宽度（图标按钮 22 + 余量）
@@ -5809,7 +5993,12 @@ juce::Rectangle<int> MilkdropModule::getOverlayBounds(juce::Rectangle<int> conte
 {
     constexpr int kSingleRowHeight = 26;
     constexpr int kTwoRowHeight    = 50;
-    const bool useTwoRows = (content.getWidth() < 520 && content.getHeight() >= kTwoRowHeight);
+   #ifdef Y2KMETER_MILKDROP_ONLY
+    constexpr int kTwoRowMinWidth  = 480;
+   #else
+    constexpr int kTwoRowMinWidth  = 520;
+   #endif
+    const bool useTwoRows = (content.getWidth() < kTwoRowMinWidth && content.getHeight() >= kTwoRowHeight);
     const int barH = useTwoRows ? kTwoRowHeight : kSingleRowHeight;
     return content.withHeight(juce::jmin(barH, content.getHeight()));
 }
@@ -5818,13 +6007,17 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     juce::Rectangle<int> overlay) const
 {
     constexpr int kBtnSize           = 22;
+   #ifdef Y2KMETER_MILKDROP_ONLY
+    constexpr int kNumTextBtns       = 7;   // keys / reset / tweak / wave / effects / color / auto
+    constexpr int kTwoRowMinWidth    = 480;
+   #else
     constexpr int kNumTextBtns       = 8;   // keys / reset / tweak / wave / effects / color / theme / auto
+    constexpr int kTwoRowMinWidth    = 520;
+   #endif
     constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
 
-    // 窄宽模式（< 520px）：自动换行为清晰 2 行布局 (#20.1)
-    //   第 1 行：[<] idx/total 完整预设标题 [>] [?]
-    //   第 2 行：[keys][reset][tweak][wave][effects][color][theme][auto]
-    if (overlay.getWidth() < 520 && overlay.getHeight() >= 50)
+    // 窄宽模式：自动换行为清晰 2 行布局 (#20.1)
+    if (overlay.getWidth() < kTwoRowMinWidth && overlay.getHeight() >= 50)
     {
         constexpr int kEdgePad = 4;
         constexpr int kNavGap  = 2;
@@ -5845,8 +6038,13 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
         const int baseW = availRow2 / kNumTextBtns;
         const int rem   = availRow2 % kNumTextBtns;
         juce::Rectangle<int>* row2Btns[kNumTextBtns] = {
+           #ifdef Y2KMETER_MILKDROP_ONLY
+            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
+            &l.effectsBtn, &l.colorBtn, &l.autoBtn
+           #else
             &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
             &l.effectsBtn, &l.colorBtn, &l.themeBtn, &l.autoBtn
+           #endif
         };
         int curX = overlay.getX() + kEdgePad;
         for (int i = 0; i < kNumTextBtns; ++i)
@@ -5886,8 +6084,13 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     l.randomBtn   = { overlay.getRight() - edgePad - kBtnSize, btnY, kBtnSize, kBtnSize };
     l.nextBtn     = { l.randomBtn.getX() - gap - kBtnSize, btnY, kBtnSize, kBtnSize };
     l.autoBtn     = { l.nextBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+   #ifdef Y2KMETER_MILKDROP_ONLY
+    l.themeBtn    = {};
+    l.colorBtn    = { l.autoBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+   #else
     l.themeBtn    = { l.autoBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.colorBtn    = { l.themeBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+   #endif
     l.effectsBtn  = { l.colorBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.waveBtn     = { l.effectsBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.tweakBtn    = { l.waveBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
@@ -6878,7 +7081,8 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     };
 
     drawToggleBtn (colorBtn,   "color",   OverlayButton::kColor,   isColorPanelOpen_);
-    drawToggleBtn (themeBtn,   "theme",   OverlayButton::kTheme,   isFollowThemeEnabled());
+    if (! themeBtn.isEmpty())
+        drawToggleBtn (themeBtn,   "theme",   OverlayButton::kTheme,   isFollowThemeEnabled());
     drawToggleBtn (effectsBtn, "effects", OverlayButton::kEffects, isEffectsPanelOpen_);
     drawToggleBtn (waveBtn,    "wave",    OverlayButton::kWave,    isWavePanelOpen_);
     drawToggleBtn (tweakBtn,   "tweak",   OverlayButton::kTweak,   isTweakPanelOpen_);
@@ -7923,8 +8127,45 @@ void MilkdropModule::UpdateOverlayViewPlacement()
 #endif  // JUCE_MAC
 
 // ==========================================================
-// Auto 轮播模式
+// Auto 轮播模式（定时 / DAW 拍网格 / 高潮 Drop / 重鼓点 Kick / 切歌 Song）
 // ==========================================================
+
+MilkdropAutoConfig MilkdropModule::buildAutoConfig() const noexcept
+{
+  MilkdropAutoConfig cfg;
+  cfg.enabled         = isAutoMode_;
+  cfg.mode            = autoTriggerMode_;
+  cfg.intervalSec     = autoIntervalSeconds_;
+  cfg.beats           = autoBeats_;
+  cfg.dropSensitivity = autoDropSensitivity_;
+  cfg.kickCount       = autoKickCount_;
+  cfg.songGapSec      = autoSongGapSeconds_;
+  cfg.sequential      = autoSequential_;
+  cfg.pauseOnSilence  = autoPauseOnSilence_;
+  return cfg;
+}
+
+void MilkdropModule::performAutoPresetSwitch()
+{
+  // 后台自动轮播不进入 Ctrl+Z 撤回栈（避免淹没用户操作记录）
+  pendingPresetTarget_   = -1;
+  restored_preset_index_ = -1;
+  if (glView != nullptr)
+  {
+    if (autoSequential_)
+      glView->RequestPresetDelta (+1);
+    else
+      glView->RequestPresetRandom();
+  }
+}
+
+void MilkdropModule::feedAutoAudioFeaturesForTest (float fullRms, float bassRms, float dtSec)
+{
+  if (! isAutoMode_ || isExportBusy())
+    return;
+  if (autoEngine_.processAudioFeatures (fullRms, bassRms, dtSec, buildAutoConfig()))
+    performAutoPresetSwitch();
+}
 
 void MilkdropModule::toggleAutoMode()
 {
@@ -7934,18 +8175,23 @@ void MilkdropModule::toggleAutoMode()
   notifyBeforeUserEdit();
   if (!isAutoMode_)
   {
-    // 开启 auto：进入自动轮播 + 展开时间控制条，收起其它面板。
+    // 开启 auto：进入自动轮播 + 展开双行控制面板，收起其它面板。
     isAutoMode_ = true;
     isAutoRowExpanded_ = true;
     // Standalone（无宿主 playhead）下 BPM 同步模式不可用，回退到时间模式。
-    if (autoModeIsBeat_ && !isHostPlayheadAvailable())
-        autoModeIsBeat_ = false;
+    if (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat && !isHostPlayheadAvailable())
+    {
+      autoTriggerMode_ = MilkdropAutoTriggerMode::kTime;
+      autoModeIsBeat_  = false;
+    }
     if (isColorPanelOpen_)    isColorPanelOpen_ = false;
     if (isEffectsPanelOpen_)  isEffectsPanelOpen_ = false;
     if (isWavePanelOpen_)     isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)    isTweakPanelOpen_ = false;
     lastAutoSwitchTime_ = juce::Time::getMillisecondCounter();
+    lastAutoTickMs_     = lastAutoSwitchTime_;
     beatBucketInitialized_ = false;  // 开启 auto 时重置拍桶基准，从当前拍位重新对齐
+    autoEngine_.reset (false);
   }
   else if (!isAutoRowExpanded_)
   {
@@ -7966,7 +8212,8 @@ void MilkdropModule::toggleAutoMode()
   // 重新布局并重绘
   layoutContent(getContentBounds());
   repaint();
-  glView->repaint();
+  if (glView != nullptr)
+    glView->repaint();
   // UI 修改 auto 状态 → 回写宿主参数，避免 10Hz pull 反向覆盖。
   if (editor_ != nullptr)
     editor_->pushMilkdropAutomationParams();
@@ -7980,16 +8227,21 @@ void MilkdropModule::setAutoModeEnabled(bool enabled)
 
   if (enabled)
   {
-    // 开启 auto：进入自动轮播 + 展开时间控制条，收起其它面板。
+    // 开启 auto：进入自动轮播 + 展开控制面板，收起其它面板。
     // 若开关已开启（仅控制条被其它面板收起），不重置轮播计时器。
     if (!isAutoMode_)
     {
       isAutoMode_ = true;
       // Standalone（无宿主 playhead）下 BPM 同步模式不可用，回退到时间模式。
-      if (autoModeIsBeat_ && !isHostPlayheadAvailable())
-          autoModeIsBeat_ = false;
+      if (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat && !isHostPlayheadAvailable())
+      {
+        autoTriggerMode_ = MilkdropAutoTriggerMode::kTime;
+        autoModeIsBeat_  = false;
+      }
       lastAutoSwitchTime_ = juce::Time::getMillisecondCounter();
+      lastAutoTickMs_     = lastAutoSwitchTime_;
       beatBucketInitialized_ = false;  // 开启 auto 时重置拍桶基准
+      autoEngine_.reset (false);
     }
     isAutoRowExpanded_ = true;
     if (isColorPanelOpen_)    isColorPanelOpen_ = false;
@@ -8005,7 +8257,8 @@ void MilkdropModule::setAutoModeEnabled(bool enabled)
   }
   layoutContent(getContentBounds());
   repaint();
-  glView->repaint();
+  if (glView != nullptr)
+    glView->repaint();
 }
 
 void MilkdropModule::checkAutoMode()
@@ -8013,7 +8266,13 @@ void MilkdropModule::checkAutoMode()
   if (!isAutoMode_ || isExportBusy())
     return;
 
-  if (autoModeIsBeat_)
+  const juce::uint32 now = juce::Time::getMillisecondCounter();
+  const juce::uint32 dtMs = (lastAutoTickMs_ != 0 && now >= lastAutoTickMs_)
+                          ? juce::jmin<juce::uint32> (now - lastAutoTickMs_, 1000u)
+                          : 0u;
+  lastAutoTickMs_ = now;
+
+  if (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat)
   {
     // ----------------------------------------------------------------
     // BPM 同步模式：对齐宿主拍网格，每 N 拍切换一次。
@@ -8042,11 +8301,8 @@ void MilkdropModule::checkAutoMode()
     if (bucket > lastBeatBucket_)
     {
       lastBeatBucket_ = bucket;
-      // 后台自动轮播不进入 Ctrl+Z 撤回栈（避免淹没用户操作记录）
-      pendingPresetTarget_ = -1;
-      restored_preset_index_ = -1;
-      if (glView != nullptr)
-        glView->RequestPresetRandom();
+      if (! (autoPauseOnSilence_ && autoEngine_.isSilentPaused()))
+        performAutoPresetSwitch();
     }
     else if (bucket < lastBeatBucket_)
     {
@@ -8056,17 +8312,25 @@ void MilkdropModule::checkAutoMode()
     return;
   }
 
-  // 时间模式（原有逻辑）
-  juce::uint32 now = juce::Time::getMillisecondCounter();
-  juce::uint32 intervalMs = static_cast<juce::uint32>(autoIntervalSeconds_ * 1000.0f);
-  if (now - lastAutoSwitchTime_ >= intervalMs)
+  if (autoTriggerMode_ == MilkdropAutoTriggerMode::kTime)
   {
-    lastAutoSwitchTime_ = now;
-    pendingPresetTarget_ = -1;
-    restored_preset_index_ = -1;
-    if (glView != nullptr)
-      glView->RequestPresetRandom();
+    // 静音暂停开启且当前处于静音时，平推基准时间戳以原地冻结倒计时（保留已累计进度）。
+    if (autoPauseOnSilence_ && autoEngine_.isSilentPaused())
+    {
+      lastAutoSwitchTime_ += dtMs;
+      return;
+    }
+
+    const juce::uint32 intervalMs = static_cast<juce::uint32> (autoIntervalSeconds_ * 1000.0f);
+    if (now - lastAutoSwitchTime_ >= intervalMs)
+    {
+      lastAutoSwitchTime_ = now;
+      performAutoPresetSwitch();
+    }
+    return;
   }
+
+  // kDrop / kKick / kSong 由 onFrame() 中的 MilkdropAutoEngine 60Hz 实时音频特征直接驱动。
 }
 
 void MilkdropModule::applyAutoInterval(float seconds)
@@ -8078,8 +8342,10 @@ void MilkdropModule::applyAutoInterval(float seconds)
   autoIntervalSeconds_ = seconds;
   // 用户确认间隔时始终重置计时器，从此刻起算经过完整间隔后执行第一次切换
   lastAutoSwitchTime_ = juce::Time::getMillisecondCounter();
+  lastAutoTickMs_     = lastAutoSwitchTime_;
   repaint();
-  glView->repaint();
+  if (glView != nullptr)
+    glView->repaint();
   // UI 修改 auto 间隔 → 回写宿主参数，避免 10Hz pull 反向覆盖。
   if (editor_ != nullptr)
     editor_->pushMilkdropAutomationParams();
@@ -8092,14 +8358,11 @@ void MilkdropModule::updateAutoIntervalFromSlider(float proportion)
   float seconds = kMinAutoInterval
                   + proportion * (kMaxAutoInterval - kMinAutoInterval);
   seconds = juce::jlimit(kMinAutoInterval, kMaxAutoInterval, seconds);
-  // 四舍五入到 0.001
   seconds = std::round(seconds * 1000.0f) / 1000.0f;
 
   if (seconds != autoIntervalSeconds_)
   {
     autoIntervalSeconds_ = seconds;
-    // 不重置计时器：用户拖动期间不触发自动切换
-    // 拖动过程中实时回写宿主参数，避免 10Hz pull 用旧参数把值覆盖回去。
     if (editor_ != nullptr)
       editor_->pushMilkdropAutomationParams();
   }
@@ -8115,43 +8378,134 @@ void MilkdropModule::updateAutoBeatsFromSlider(float proportion)
   if (beats != autoBeats_)
   {
     autoBeats_ = beats;
-    // 拍数变化后重置拍桶基准，避免用旧基准误触发切换。
     beatBucketInitialized_ = false;
-    // 拖动过程中实时回写宿主参数，避免 10Hz pull 用旧参数把值覆盖回去。
     if (editor_ != nullptr)
       editor_->pushMilkdropAutomationParams();
   }
 }
 
-void MilkdropModule::toggleAutoModeType()
+void MilkdropModule::updateAutoDropSensFromSlider(float proportion)
 {
-  // 仅插件宿主模式可切换到 BPM 同步模式（Standalone 无 playhead）。
-  if (! isHostPlayheadAvailable())
+  proportion = juce::jlimit (0.0f, 1.0f, proportion);
+  float sens = MilkdropAutoEngine::kMinDropSensitivity
+             + proportion * (MilkdropAutoEngine::kMaxDropSensitivity - MilkdropAutoEngine::kMinDropSensitivity);
+  sens = std::round (sens * 100.0f) / 100.0f;
+  sens = juce::jlimit (MilkdropAutoEngine::kMinDropSensitivity, MilkdropAutoEngine::kMaxDropSensitivity, sens);
+  if (std::fabs (sens - autoDropSensitivity_) > 1e-5f)
+  {
+    autoDropSensitivity_ = sens;
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+  }
+}
+
+void MilkdropModule::updateAutoKickCountFromSlider(float proportion)
+{
+  proportion = juce::jlimit (0.0f, 1.0f, proportion);
+  int kicks = MilkdropAutoEngine::kMinKickCount
+            + juce::roundToInt (proportion * (MilkdropAutoEngine::kMaxKickCount - MilkdropAutoEngine::kMinKickCount));
+  kicks = juce::jlimit (MilkdropAutoEngine::kMinKickCount, MilkdropAutoEngine::kMaxKickCount, kicks);
+  if (kicks != autoKickCount_)
+  {
+    autoKickCount_ = kicks;
+    if (autoEngine_.getKickCounter() >= autoKickCount_)
+      autoEngine_.resetKickCounter();
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+  }
+}
+
+void MilkdropModule::updateAutoSongGapFromSlider(float proportion)
+{
+  proportion = juce::jlimit (0.0f, 1.0f, proportion);
+  float gap = MilkdropAutoEngine::kMinSongGapSec
+            + proportion * (MilkdropAutoEngine::kMaxSongGapSec - MilkdropAutoEngine::kMinSongGapSec);
+  gap = std::round (gap * 10.0f) / 10.0f;
+  gap = juce::jlimit (MilkdropAutoEngine::kMinSongGapSec, MilkdropAutoEngine::kMaxSongGapSec, gap);
+  if (std::fabs (gap - autoSongGapSeconds_) > 1e-5f)
+  {
+    autoSongGapSeconds_ = gap;
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+  }
+}
+
+void MilkdropModule::updateActiveAutoParamFromSlider(float proportion)
+{
+  switch (autoTriggerMode_)
+  {
+    case MilkdropAutoTriggerMode::kBeat: updateAutoBeatsFromSlider    (proportion); break;
+    case MilkdropAutoTriggerMode::kDrop: updateAutoDropSensFromSlider (proportion); break;
+    case MilkdropAutoTriggerMode::kKick: updateAutoKickCountFromSlider(proportion); break;
+    case MilkdropAutoTriggerMode::kSong: updateAutoSongGapFromSlider  (proportion); break;
+    case MilkdropAutoTriggerMode::kTime:
+    default:                             updateAutoIntervalFromSlider (proportion); break;
+  }
+}
+
+float MilkdropModule::getActiveAutoParamProportion() const noexcept
+{
+  switch (autoTriggerMode_)
+  {
+    case MilkdropAutoTriggerMode::kBeat:
+      return static_cast<float> (autoBeats_ - kMinAutoBeats)
+           / static_cast<float> (kMaxAutoBeats - kMinAutoBeats);
+    case MilkdropAutoTriggerMode::kDrop:
+      return (autoDropSensitivity_ - MilkdropAutoEngine::kMinDropSensitivity)
+           / (MilkdropAutoEngine::kMaxDropSensitivity - MilkdropAutoEngine::kMinDropSensitivity);
+    case MilkdropAutoTriggerMode::kKick:
+      return static_cast<float> (autoKickCount_ - MilkdropAutoEngine::kMinKickCount)
+           / static_cast<float> (MilkdropAutoEngine::kMaxKickCount - MilkdropAutoEngine::kMinKickCount);
+    case MilkdropAutoTriggerMode::kSong:
+      return (autoSongGapSeconds_ - MilkdropAutoEngine::kMinSongGapSec)
+           / (MilkdropAutoEngine::kMaxSongGapSec - MilkdropAutoEngine::kMinSongGapSec);
+    case MilkdropAutoTriggerMode::kTime:
+    default:
+      return (autoIntervalSeconds_ - kMinAutoInterval)
+           / (kMaxAutoInterval - kMinAutoInterval);
+  }
+}
+
+void MilkdropModule::setAutoTriggerMode (MilkdropAutoTriggerMode mode, bool recordUndo)
+{
+  if (mode == MilkdropAutoTriggerMode::kBeat && ! isHostPlayheadAvailable())
+    mode = MilkdropAutoTriggerMode::kTime;
+
+  if (autoTriggerMode_ == mode)
     return;
 
-  notifyBeforeUserEdit();
-  autoModeIsBeat_ = !autoModeIsBeat_;
-  // 切换模式后重置拍桶基准，避免用旧基准误触发切换。
+  if (recordUndo)
+    notifyBeforeUserEdit();
+
+  autoTriggerMode_       = mode;
+  autoModeIsBeat_        = (mode == MilkdropAutoTriggerMode::kBeat);
   beatBucketInitialized_ = false;
-  lastBeatBucket_ = 0.0;
+  lastBeatBucket_        = 0.0;
+  lastAutoSwitchTime_    = juce::Time::getMillisecondCounter();
+  lastAutoTickMs_        = lastAutoSwitchTime_;
+  autoEngine_.reset (true);
 
   repaint();
-  glView->repaint();
-  // UI 修改 auto 模式类型 → 回写宿主参数。
-  if (editor_ != nullptr)
-    editor_->pushMilkdropAutomationParams();
-  notifyAfterUserEdit (y2k::tr ("MilkDrop auto"), "auto_row");
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+  if (recordUndo)
+  {
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+    notifyAfterUserEdit (y2k::tr ("MilkDrop auto"), "auto_row");
+  }
 }
 
 void MilkdropModule::setAutoBeatMode(bool beatMode)
 {
-  if (autoModeIsBeat_ == beatMode)
-    return;
-  autoModeIsBeat_ = beatMode;
-  beatBucketInitialized_ = false;
-  lastBeatBucket_ = 0.0;
-  repaint();
-  glView->repaint();
+  if (beatMode)
+    setAutoTriggerMode (MilkdropAutoTriggerMode::kBeat, false);
+  else if (autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat)
+    setAutoTriggerMode (MilkdropAutoTriggerMode::kTime, false);
 }
 
 void MilkdropModule::setAutoBeats(int beats)
@@ -8162,134 +8516,397 @@ void MilkdropModule::setAutoBeats(int beats)
   autoBeats_ = beats;
   beatBucketInitialized_ = false;
   repaint();
-  glView->repaint();
+  if (glView != nullptr)
+    glView->repaint();
+}
+
+void MilkdropModule::setAutoDropSensitivity (float sensitivity)
+{
+  sensitivity = juce::jlimit (MilkdropAutoEngine::kMinDropSensitivity,
+                              MilkdropAutoEngine::kMaxDropSensitivity,
+                              sensitivity);
+  if (std::fabs (autoDropSensitivity_ - sensitivity) < 1e-5f)
+    return;
+  autoDropSensitivity_ = sensitivity;
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+}
+
+void MilkdropModule::setAutoKickCount (int kicks)
+{
+  kicks = juce::jlimit (MilkdropAutoEngine::kMinKickCount, MilkdropAutoEngine::kMaxKickCount, kicks);
+  if (autoKickCount_ == kicks)
+    return;
+  autoKickCount_ = kicks;
+  if (autoEngine_.getKickCounter() >= autoKickCount_)
+    autoEngine_.resetKickCounter();
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+}
+
+void MilkdropModule::setAutoSongGapSeconds (float seconds)
+{
+  seconds = juce::jlimit (MilkdropAutoEngine::kMinSongGapSec, MilkdropAutoEngine::kMaxSongGapSec, seconds);
+  if (std::fabs (autoSongGapSeconds_ - seconds) < 1e-5f)
+    return;
+  autoSongGapSeconds_ = seconds;
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+}
+
+void MilkdropModule::setAutoSequential (bool sequential, bool recordUndo)
+{
+  if (autoSequential_ == sequential)
+    return;
+  if (recordUndo)
+    notifyBeforeUserEdit();
+  autoSequential_ = sequential;
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+  if (recordUndo)
+  {
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+    notifyAfterUserEdit (y2k::tr ("MilkDrop auto"), "auto_row");
+  }
+}
+
+void MilkdropModule::setAutoPauseOnSilence (bool pauseOnSilence, bool recordUndo)
+{
+  if (autoPauseOnSilence_ == pauseOnSilence)
+    return;
+  if (recordUndo)
+    notifyBeforeUserEdit();
+  autoPauseOnSilence_ = pauseOnSilence;
+  lastAutoTickMs_     = juce::Time::getMillisecondCounter();
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+  if (recordUndo)
+  {
+    if (editor_ != nullptr)
+      editor_->pushMilkdropAutomationParams();
+    notifyAfterUserEdit (y2k::tr ("MilkDrop auto"), "auto_row");
+  }
+}
+
+void MilkdropModule::toggleAutoOrder()
+{
+  setAutoSequential (! autoSequential_, true);
+}
+
+void MilkdropModule::toggleAutoPauseOnSilence()
+{
+  setAutoPauseOnSilence (! autoPauseOnSilence_, true);
 }
 
 juce::Rectangle<int> MilkdropModule::getAutoRowBounds(juce::Rectangle<int> topBar) const
 {
   return juce::Rectangle<int>(topBar.getX(), topBar.getBottom(),
-                              topBar.getWidth(), kAutoRowHeight);
+                              topBar.getWidth(), static_cast<int> (kAutoRowHeight));
 }
 
 bool MilkdropModule::isHostPlayheadAvailable() const
 {
-  // 仅插件宿主模式（VST3/AU 等）能拿到宿主播放位置；Standalone 无 playhead，
-  // 按用户需求隐藏 BPM 模式入口，只保留时间模式。
+  if (hostPlayheadOverrideForTest_ >= 0)
+    return hostPlayheadOverrideForTest_ != 0;
+  // 仅插件宿主模式（VST3/AU 等）能拿到宿主播放位置；Standalone 隐藏 DAW beat 入口，保留 sec/drop/kick/song。
   return editor_ != nullptr && editor_->isPluginHostMode();
 }
 
-juce::Rectangle<int> MilkdropModule::getAutoModeBtnBounds(juce::Rectangle<int> autoRow) const
+MilkdropModule::AutoPanelLayout MilkdropModule::computeAutoPanelLayout(juce::Rectangle<int> autoRow) const
 {
-  // Standalone（无宿主 playhead）返回空矩形 → 不绘制模式按钮，隐藏 BPM 入口。
-  if (! isHostPlayheadAvailable())
-    return {};
+  AutoPanelLayout lay;
+  lay.panel = autoRow;
+  if (autoRow.isEmpty())
+    return lay;
 
-  constexpr int kModeBtnW = 42;
-  constexpr int kModeBtnH = 20;
-  return juce::Rectangle<int>(autoRow.getX() + 6,
-                              autoRow.getY() + (autoRow.getHeight() - kModeBtnH) / 2,
-                              kModeBtnW, kModeBtnH);
+  constexpr int kPadX   = 6;
+  constexpr int kRow1Y  = 4;
+  constexpr int kRowH   = 20;
+  constexpr int kRow2Y  = 28;
+  constexpr int kSliderH = 8;
+
+  const int innerX = autoRow.getX() + kPadX;
+  const int innerW = juce::jmax (40, autoRow.getWidth() - kPadX * 2);
+
+  // ---- 第 1 行：触发模式胶囊（左） + 分隔线 + 顺序/静音开关（右）----
+  const bool showBeat = isHostPlayheadAvailable();
+  std::vector<MilkdropAutoTriggerMode> modes;
+  modes.reserve (5);
+  if (showBeat)
+    modes.push_back (MilkdropAutoTriggerMode::kBeat);
+  modes.push_back (MilkdropAutoTriggerMode::kTime);
+  modes.push_back (MilkdropAutoTriggerMode::kDrop);
+  modes.push_back (MilkdropAutoTriggerMode::kKick);
+  modes.push_back (MilkdropAutoTriggerMode::kSong);
+
+  const auto pillFont = PinkXP::getFont (8.0f, juce::Font::bold);
+  auto modeLabel = [] (MilkdropAutoTriggerMode m) -> juce::String
+  {
+    switch (m)
+    {
+      case MilkdropAutoTriggerMode::kBeat: return y2k::tr ("beat");
+      case MilkdropAutoTriggerMode::kDrop: return y2k::tr ("drop");
+      case MilkdropAutoTriggerMode::kKick: return y2k::tr ("kick");
+      case MilkdropAutoTriggerMode::kSong: return y2k::tr ("song");
+      case MilkdropAutoTriggerMode::kTime:
+      default:                             return y2k::tr ("sec");
+    }
+  };
+  auto measurePill = [&] (const juce::String& s) -> int
+  {
+    return juce::jlimit (30, 56, juce::GlyphArrangement::getStringWidthInt (pillFont, s) + 10);
+  };
+
+  std::vector<int> modeW (modes.size(), 34);
+  int sumModeW = 0;
+  for (size_t i = 0; i < modes.size(); ++i)
+  {
+    modeW[i] = measurePill (modeLabel (modes[i]));
+    sumModeW += modeW[i];
+  }
+  const int orderIdealW = juce::jmax (measurePill (y2k::tr ("rand")), measurePill (y2k::tr ("seq")));
+  const int silIdealW   = measurePill (y2k::tr ("sil"));
+
+  constexpr int kGap    = 3;
+  constexpr int kDivGap = 8;
+  const int idealTotalW = sumModeW
+                        + static_cast<int> (modes.size() - 1) * kGap
+                        + kDivGap
+                        + orderIdealW + kGap + silIdealW;
+
+  const int row1Top = autoRow.getY() + kRow1Y;
+  if (idealTotalW <= innerW)
+  {
+    int x = innerX;
+    for (size_t i = 0; i < modes.size(); ++i)
+    {
+      lay.modeBtns[(size_t) modes[i]] = juce::Rectangle<int> (x, row1Top, modeW[i], kRowH);
+      x += modeW[i] + kGap;
+    }
+    const int rightX = autoRow.getRight() - kPadX - silIdealW - kGap - orderIdealW;
+    lay.dividerRect = juce::Rectangle<int> (rightX - 5, row1Top + 3, 1, kRowH - 6);
+    lay.orderBtn    = juce::Rectangle<int> (rightX, row1Top, orderIdealW, kRowH);
+    lay.silenceBtn  = juce::Rectangle<int> (lay.orderBtn.getRight() + kGap, row1Top, silIdealW, kRowH);
+  }
+  else
+  {
+    // 极窄宽度下按比例压缩全部胶囊，确保零重叠、不越界
+    constexpr int kTightGap = 2;
+    const int totalSlots = static_cast<int> (modes.size()) + 2;
+    const int availW = juce::jmax (totalSlots * 14, innerW - (totalSlots - 1) * kTightGap - 4);
+    const float scale = static_cast<float> (availW) / static_cast<float> (juce::jmax (1, sumModeW + orderIdealW + silIdealW));
+
+    int x = innerX;
+    for (size_t i = 0; i < modes.size(); ++i)
+    {
+      const int w = juce::jmax (16, juce::roundToInt (static_cast<float> (modeW[i]) * scale));
+      lay.modeBtns[(size_t) modes[i]] = juce::Rectangle<int> (x, row1Top, w, kRowH);
+      x += w + kTightGap;
+    }
+    lay.dividerRect = juce::Rectangle<int> (x + 1, row1Top + 3, 1, kRowH - 6);
+    x += 4;
+    const int remW = juce::jmax (28, autoRow.getRight() - kPadX - x - kTightGap);
+    const int orderW = juce::jmax (14, juce::roundToInt (static_cast<float> (remW)
+                                     * (static_cast<float> (orderIdealW)
+                                        / static_cast<float> (juce::jmax (1, orderIdealW + silIdealW)))));
+    const int silW = juce::jmax (14, remW - orderW);
+    lay.orderBtn   = juce::Rectangle<int> (x, row1Top, orderW, kRowH);
+    lay.silenceBtn = juce::Rectangle<int> (lay.orderBtn.getRight() + kTightGap, row1Top, silW, kRowH);
+  }
+
+  // ---- 第 2 行：当前模式参数标签（左） + 滑块（中） + 实时数值/状态标签（右）----
+  const int row2Top = autoRow.getY() + kRow2Y;
+  const int paramW  = (innerW < 230) ? 38 : 48;
+  const int valW    = (innerW < 230) ? 46 : 54;
+  lay.paramLabelRect = juce::Rectangle<int> (innerX, row2Top, paramW, kRowH);
+  lay.valueLabelRect = juce::Rectangle<int> (autoRow.getRight() - kPadX - valW, row2Top, valW, kRowH);
+
+  const int sliderX = lay.paramLabelRect.getRight() + 4;
+  const int sliderW = juce::jmax (20, lay.valueLabelRect.getX() - 4 - sliderX);
+  lay.sliderRect    = juce::Rectangle<int> (sliderX,
+                                            row2Top + (kRowH - kSliderH) / 2,
+                                            sliderW, kSliderH);
+  return lay;
 }
 
 juce::Rectangle<int> MilkdropModule::getSliderBounds(juce::Rectangle<int> autoRow) const
 {
-  constexpr int kSliderPadR = 44;
-  constexpr int kSliderH = 8;
-  int sliderX;
-  if (isHostPlayheadAvailable())
-    sliderX = autoRow.getX() + 6 + 42 + 6;  // 模式按钮(42px) + gap
-  else
-    sliderX = autoRow.getX() + 6 + 38 + 4;  // "Auto:" 标签(38px) + gap
-  int sliderW = autoRow.getWidth() - sliderX - kSliderPadR;
-  return juce::Rectangle<int>(sliderX,
-                              autoRow.getY() + (autoRow.getHeight() - kSliderH) / 2,
-                              juce::jmax(20, sliderW), kSliderH);
+  return computeAutoPanelLayout (autoRow).sliderRect;
 }
 
 void MilkdropModule::paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int> topBar)
 {
   auto autoRow = getAutoRowBounds(topBar);
+  const auto lay = computeAutoPanelLayout (autoRow);
   const auto& tokens = PinkXP::getSkinTokens();
 
   // 风格化半透明子面板容器
   drawMilkdropOverlaySurface (g, autoRow, false);
 
   const auto mousePos = getMouseXYRelative();
-
-  // ---- 左侧：模式切换按钮（sec / beat）或 "Auto:" 标签 ----
   const auto hudTitle = milkdropHudTitleAccent();
-  auto modeBtn = getAutoModeBtnBounds(autoRow);
-  cachedAutoModeBtnRect_ = modeBtn;  // 供 hit-test（Standalone 下为空矩形）
-  if (! modeBtn.isEmpty())
+  const auto pillFont = PinkXP::getFont (8.0f, juce::Font::bold);
+
+  // ---- 第 1 行：触发模式胶囊 ----
+  auto drawPill = [&] (const juce::Rectangle<int>& r, const juce::String& text, bool active)
   {
-    // 插件宿主模式：绘制可点击的模式切换按钮（时间 ↔ BPM）
-    const bool hovered = modeBtn.contains (mousePos);
-    const auto fg = drawMilkdropOverlayButton (g, modeBtn, autoModeIsBeat_, hovered, false);
+    if (r.isEmpty())
+      return;
+    const bool hovered = r.contains (mousePos);
+    const auto fg = drawMilkdropOverlayButton (g, r, active, hovered, false);
     g.setColour (fg);
-    g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-    g.drawText (y2k::tr (autoModeIsBeat_ ? "beat" : "sec"), modeBtn, juce::Justification::centred, false);
-  }
-  else
+    g.setFont (pillFont);
+    g.drawFittedText (text, r.reduced (2, 0), juce::Justification::centred, 1);
+  };
+
+  drawPill (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kBeat], y2k::tr ("beat"), autoTriggerMode_ == MilkdropAutoTriggerMode::kBeat);
+  drawPill (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kTime], y2k::tr ("sec"),  autoTriggerMode_ == MilkdropAutoTriggerMode::kTime);
+  drawPill (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kDrop], y2k::tr ("drop"), autoTriggerMode_ == MilkdropAutoTriggerMode::kDrop);
+  drawPill (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kKick], y2k::tr ("kick"), autoTriggerMode_ == MilkdropAutoTriggerMode::kKick);
+  drawPill (lay.modeBtns[(size_t) MilkdropAutoTriggerMode::kSong], y2k::tr ("song"), autoTriggerMode_ == MilkdropAutoTriggerMode::kSong);
+
+  // 竖向分隔细线
+  if (! lay.dividerRect.isEmpty())
   {
-    // Standalone（无宿主 playhead）：只保留时间模式标签，隐藏 BPM 入口
-    g.setColour (hudTitle.withAlpha (0.95f));
-    g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-    g.drawText (y2k::tr ("Auto:"), autoRow.getX() + 6, autoRow.getY(),
-                38, autoRow.getHeight(), juce::Justification::centredLeft, false);
+    g.setColour (hudTitle.withAlpha (0.30f));
+    g.fillRect (lay.dividerRect);
   }
 
-  // ---- Slider 轨道与滑块（经由 drawMilkdropOverlaySlider 跟随当前风格）----
-  auto sliderBounds = getSliderBounds(autoRow);
-  const float proportion = autoModeIsBeat_
-      ? static_cast<float> (autoBeats_ - kMinAutoBeats)
-        / static_cast<float> (kMaxAutoBeats - kMinAutoBeats)
-      : static_cast<float> (autoIntervalSeconds_ - kMinAutoInterval)
-        / static_cast<float> (kMaxAutoInterval - kMinAutoInterval);
+  // 右侧附加开关：rand/seq（顺序模式高亮）+ sil（静音暂停高亮）
+  drawPill (lay.orderBtn,   y2k::tr (autoSequential_ ? "seq" : "rand"), autoSequential_);
+  drawPill (lay.silenceBtn, y2k::tr ("sil"),                             autoPauseOnSilence_);
 
-  drawMilkdropOverlaySlider (g, sliderBounds, proportion, hudTitle, isDraggingSlider_);
+  // 若开启静音暂停且当前正处于静音冻结中，在 sil 胶囊右上角画一个 3x3 状态像素点
+  if (autoPauseOnSilence_ && autoEngine_.isSilentPaused() && ! lay.silenceBtn.isEmpty())
+  {
+    g.setColour (PinkXP::warn);
+    g.fillRect (lay.silenceBtn.getRight() - 5, lay.silenceBtn.getY() + 2, 3, 3);
+  }
 
-  // ---- 右侧数值标签 ----
-  //   时间模式：如 "10.000s" / "1m30.000s"（可点击弹输入框）；
-  //   BPM 模式：如 "4 beat"（仅滑块调节，标签不可点击）。
+  // ---- 第 2 行左侧：当前模式参数名称 + 实时活动像素指示灯 ----
+  juce::String paramTitle;
+  bool showActivityLed = false;
+  float ledAlpha = 0.25f;
+  juce::Colour ledCol = hudTitle;
+  switch (autoTriggerMode_)
+  {
+    case MilkdropAutoTriggerMode::kBeat:
+      paramTitle = y2k::tr ("Beat");
+      break;
+    case MilkdropAutoTriggerMode::kDrop:
+      paramTitle = y2k::tr ("Sens");
+      showActivityLed = true;
+      ledAlpha = 0.25f + 0.75f * juce::jmax (autoEngine_.getDropMeter01(), autoEngine_.getKickFlashAlpha());
+      break;
+    case MilkdropAutoTriggerMode::kKick:
+      paramTitle = y2k::tr ("Kicks");
+      showActivityLed = true;
+      ledAlpha = 0.25f + 0.75f * autoEngine_.getKickFlashAlpha();
+      break;
+    case MilkdropAutoTriggerMode::kSong:
+      paramTitle = y2k::tr ("Gap");
+      showActivityLed = true;
+      ledAlpha = autoEngine_.isSongGapArmed() ? 1.0f : (0.25f + 0.75f * autoEngine_.getKickFlashAlpha());
+      ledCol   = autoEngine_.isSongGapArmed() ? PinkXP::accent2 : hudTitle;
+      break;
+    case MilkdropAutoTriggerMode::kTime:
+    default:
+      paramTitle = y2k::tr ("Time");
+      break;
+  }
+
+  auto labelArea = lay.paramLabelRect;
+  if (showActivityLed)
+  {
+    const auto ledRect = juce::Rectangle<int> (labelArea.getX(), labelArea.getCentreY() - 2, 4, 4);
+    g.setColour (ledCol.withAlpha (juce::jlimit (0.15f, 1.0f, ledAlpha)));
+    g.fillRect (ledRect);
+    labelArea = labelArea.withTrimmedLeft (7);
+  }
+  g.setColour (hudTitle.withAlpha (0.94f));
+  g.setFont (PinkXP::getFont (8.5f, juce::Font::bold));
+  g.drawFittedText (paramTitle, labelArea, juce::Justification::centredLeft, 1);
+
+  // ---- 第 2 行中部：参数滑块 + Drop 实时能量指示底条 ----
+  const float proportion = juce::jlimit (0.0f, 1.0f, getActiveAutoParamProportion());
+  drawMilkdropOverlaySlider (g, lay.sliderRect, proportion, hudTitle, isDraggingSlider_);
+
+  if (autoTriggerMode_ == MilkdropAutoTriggerMode::kDrop && isAutoMode_)
+  {
+    const float meter = autoEngine_.getDropMeter01();
+    if (meter > 0.02f)
+    {
+      const int mw = juce::jmax (2, juce::roundToInt (static_cast<float> (lay.sliderRect.getWidth()) * meter));
+      g.setColour (PinkXP::accent2.withAlpha (0.85f));
+      g.fillRect (lay.sliderRect.getX(), lay.sliderRect.getBottom() + 1, mw, 2);
+    }
+  }
+
+  // ---- 第 2 行右侧：当前模式数值 / 实时进度 ----
   juce::String valueLabel;
-  if (autoModeIsBeat_)
+  switch (autoTriggerMode_)
   {
-    valueLabel = juce::String (autoBeats_) + " beat";
-  }
-  else if (autoIntervalSeconds_ >= 60.0f)
-  {
-    int mins = static_cast<int>(autoIntervalSeconds_) / 60;
-    float secs = std::fmod(autoIntervalSeconds_, 60.0f);
-    valueLabel = juce::String(mins) + "m";
-    if (secs > 0.05f)
-      valueLabel += juce::String(secs, 3) + "s";
-  }
-  else
-  {
-    valueLabel = juce::String(autoIntervalSeconds_, 3) + "s";
+    case MilkdropAutoTriggerMode::kBeat:
+      valueLabel = juce::String (autoBeats_) + " " + y2k::tr ("beat");
+      break;
+    case MilkdropAutoTriggerMode::kDrop:
+      valueLabel = juce::String (juce::roundToInt (autoDropSensitivity_ * 100.0f)) + "%";
+      break;
+    case MilkdropAutoTriggerMode::kKick:
+      valueLabel = juce::String (autoEngine_.getKickCounter()) + "/" + juce::String (autoKickCount_);
+      break;
+    case MilkdropAutoTriggerMode::kSong:
+      valueLabel = juce::String (autoSongGapSeconds_, 1) + "s";
+      if (autoEngine_.isSongGapArmed())
+        valueLabel += " *";
+      break;
+    case MilkdropAutoTriggerMode::kTime:
+    default:
+      if (autoIntervalSeconds_ >= 60.0f)
+      {
+        int mins = static_cast<int> (autoIntervalSeconds_) / 60;
+        float secs = std::fmod (autoIntervalSeconds_, 60.0f);
+        valueLabel = juce::String (mins) + "m";
+        if (secs > 0.05f)
+          valueLabel += juce::String (secs, 2) + "s";
+      }
+      else
+      {
+        valueLabel = juce::String (autoIntervalSeconds_, 2) + "s";
+      }
+      break;
   }
 
-  auto valueLabelRect = juce::Rectangle<int>(
-      sliderBounds.getRight() + 4, autoRow.getY(),
-      40, autoRow.getHeight());
-  cachedAutoTimeLabel_ = valueLabelRect;  // 供 mouseDown/mouseMove hit-test
-
-  // 时间模式下标签可点击 → hover 微亮底色提示可点击（遵循 SkinTokens 圆角）
-  const bool labelClickable = ! autoModeIsBeat_;
-  bool labelHovered = labelClickable && valueLabelRect.contains (mousePos);
+  cachedAutoTimeLabel_ = lay.valueLabelRect;
+  const bool labelClickable = (autoTriggerMode_ == MilkdropAutoTriggerMode::kTime);
+  const bool labelHovered   = labelClickable && lay.valueLabelRect.contains (mousePos);
   if (labelHovered)
   {
-    g.setColour(juce::Colour(0xFF, 0xFF, 0xFF).withAlpha(0.10f));
-    const auto hoverR = valueLabelRect.reduced(2, 4);
+    g.setColour (juce::Colour (0xFF, 0xFF, 0xFF).withAlpha (0.10f));
+    const auto hoverR = lay.valueLabelRect.reduced (1, 2);
     if (! tokens.pixelSnapped && tokens.controlRadius > 0.5f)
-      g.fillRoundedRectangle(hoverR.toFloat(), juce::jmin(tokens.controlRadius, 3.0f));
+      g.fillRoundedRectangle (hoverR.toFloat(), juce::jmin (tokens.controlRadius, 3.0f));
     else
-      g.fillRect(hoverR);
+      g.fillRect (hoverR);
   }
 
-  g.setColour(hudTitle.withAlpha(labelHovered ? 1.0f : 0.92f));
-  g.setFont(PinkXP::getFont(8.0f, juce::Font::plain));
-  g.drawText(y2k::tr (valueLabel), valueLabelRect, juce::Justification::centredLeft, false);
+  g.setColour (hudTitle.withAlpha (labelHovered ? 1.0f : 0.94f));
+  g.setFont (PinkXP::getFont (8.0f, juce::Font::plain));
+  g.drawFittedText (valueLabel, lay.valueLabelRect, juce::Justification::centredRight, 1);
 }
 
 // ==========================================================
@@ -8537,12 +9154,20 @@ juce::Rectangle<int> MilkdropModule::getTintSliderBounds(juce::Rectangle<int> pa
 
 bool MilkdropModule::isFollowThemeEnabled() const
 {
+ #ifdef Y2KMETER_MILKDROP_ONLY
+  return false;
+ #else
   const MilkdropVisualState vis = (editor_ != nullptr) ? editor_->GetMilkdropVisualState() : visualState_;
   return vis.follow_theme;
+ #endif
 }
 
 void MilkdropModule::setFollowTheme(bool enabled, bool recordUndo)
 {
+ #ifdef Y2KMETER_MILKDROP_ONLY
+  juce::ignoreUnused (enabled, recordUndo);
+  return;
+ #else
   if (isExportBusy())
     return;
 
@@ -8566,10 +9191,11 @@ void MilkdropModule::setFollowTheme(bool enabled, bool recordUndo)
   repaint();
   if (glView != nullptr)
     glView->repaint();
-#if JUCE_MAC
+ #if JUCE_MAC
   if (overlayView_ != nullptr && overlayView_->isOnDesktop())
     overlayView_->repaint();
-#endif
+ #endif
+ #endif
 }
 
 void MilkdropModule::toggleFollowTheme()
@@ -8585,6 +9211,10 @@ juce::Rectangle<int> MilkdropModule::getTintResetBounds(juce::Rectangle<int> pan
 
 juce::Rectangle<int> MilkdropModule::getTintFollowThemeBounds(juce::Rectangle<int> panel) const
 {
+ #ifdef Y2KMETER_MILKDROP_ONLY
+  juce::ignoreUnused (panel);
+  return {};
+ #else
   const auto resetRect = getTintResetBounds (panel);
   const auto label = y2k::tr ("Follow Theme");
   const auto font  = PinkXP::getFont (8.0f, juce::Font::bold);
@@ -8592,6 +9222,7 @@ juce::Rectangle<int> MilkdropModule::getTintFollowThemeBounds(juce::Rectangle<in
   const int  maxW  = juce::jmax (44, panel.getWidth() - resetRect.getWidth() - 62);
   const int  btnW  = juce::jlimit (44, maxW, textW + 12);
   return juce::Rectangle<int> (resetRect.getX() - 4 - btnW, panel.getY() + 2, btnW, 18);
+ #endif
 }
 
 void MilkdropModule::paintColorPanel(juce::Graphics& g, juce::Rectangle<int> topBar)
@@ -8609,21 +9240,25 @@ void MilkdropModule::paintColorPanel(juce::Graphics& g, juce::Rectangle<int> top
   cachedTintFollowThemeRect_ = themeRect;
 
   // 标题 "COLOR"
+  const int titleRightX = themeRect.isEmpty() ? resetRect.getX() : themeRect.getX();
   g.setColour(milkdropHudTitleAccent().withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("COLOR"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
-                                        juce::jmax(36, themeRect.getX() - panel.getX() - 10), 22),
+                                        juce::jmax(36, titleRightX - panel.getX() - 10), 22),
                    juce::Justification::centredLeft, 1, 0.78f);
 
   const auto mousePt = getMouseXYRelative();
-  const bool followThemeActive  = isFollowThemeEnabled();
-  const bool followThemeHovered = themeRect.contains(mousePt);
-  g.setColour (drawMilkdropOverlayButton (g, themeRect, followThemeActive, followThemeHovered, false));
-  g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
-  g.drawFittedText(y2k::tr ("Follow Theme"),
-                   themeRect.reduced(3, 0).translated(followThemeActive ? 1 : 0, followThemeActive ? 1 : 0),
-                   juce::Justification::centred, 1, 0.72f);
+  if (! themeRect.isEmpty())
+  {
+    const bool followThemeActive  = isFollowThemeEnabled();
+    const bool followThemeHovered = themeRect.contains(mousePt);
+    g.setColour (drawMilkdropOverlayButton (g, themeRect, followThemeActive, followThemeHovered, false));
+    g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
+    g.drawFittedText(y2k::tr ("Follow Theme"),
+                     themeRect.reduced(3, 0).translated(followThemeActive ? 1 : 0, followThemeActive ? 1 : 0),
+                     juce::Justification::centred, 1, 0.72f);
+  }
 
   const bool resetHovered = resetRect.contains(mousePt);
   g.setColour (drawMilkdropOverlayButton (g, resetRect, false, resetHovered, false));

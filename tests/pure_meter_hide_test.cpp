@@ -172,7 +172,7 @@ void simulateAltMoveAttempt (ModulePanel& panel)
     ModulePanel::setAltDragTestOverride (0);
 }
 
-bool menuHasItem (const juce::PopupMenu& menu, int itemId, bool* outEnabled = nullptr)
+bool menuHasItem (const juce::PopupMenu& menu, int itemId, bool* outEnabled = nullptr, bool* outTicked = nullptr)
 {
     juce::PopupMenu::MenuItemIterator it (menu, true);
     while (it.next())
@@ -182,6 +182,8 @@ bool menuHasItem (const juce::PopupMenu& menu, int itemId, bool* outEnabled = nu
         {
             if (outEnabled != nullptr)
                 *outEnabled = item.isEnabled;
+            if (outTicked != nullptr)
+                *outTicked = item.isTicked;
             return true;
         }
     }
@@ -764,6 +766,8 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
         auto* normFloat = ws->addModuleByType (ModuleType::vuMeter);
         if (normFloat != nullptr)
         {
+            // 先取消主窗口置顶，再脱离模块：脱离模块必须仍默认自动置顶（与主窗口置顶解耦）
+            ed->setAlwaysOnTopActive (false);
             normFloat->setBounds (140, 140, 240, 200);
             ws->popOutModule (*normFloat, /*manuallyDetached=*/true);
 
@@ -778,11 +782,55 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
             juce::Thread::sleep (95);
             simulateRightClick (*normFloat, { 40.0f, 40.0f });
             const auto normMenu = ed->buildFloatingModuleContextMenu (*normFloat);
-            bool remEn = false, expEn = false;
+            bool remEn = false, expEn = false, topEn = false, topTicked = false;
             check (normFloatMenuHits == 1 && hitPanel == normFloat
                        && menuHasItem (normMenu, 4, &remEn) && remEn
-                       && menuHasItem (normMenu, 5, &expEn) && expEn,
-                   "T1.16 Normal Mode right-click on detached floating module offers Remove This Module & Export Video");
+                       && menuHasItem (normMenu, 5, &expEn) && expEn
+                       && menuHasItem (normMenu, 2, &topEn, &topTicked) && topEn && topTicked,
+                   "T1.16 Normal Mode right-click on detached floating module offers Remove, Always on Top (default ON) & Export Video");
+
+            auto* floatTop = normFloat->getTopLevelComponent();
+            check (ed->isFloatingModuleAlwaysOnTop (normFloat)
+                       && floatTop != nullptr && floatTop->isAlwaysOnTop()
+                       && ! ed->isAlwaysOnTopActive(),
+                   "T1.16b Detached floating module auto-enables Always on Top even when main window is unpinned");
+
+            // 右键关闭该脱离模块置顶，仅影响该浮窗自身且落入 FloatingState
+            ed->setFloatingModuleAlwaysOnTop (normFloat, false);
+            bool topTickedAfterOff = true;
+            const auto normMenuOff = ed->buildFloatingModuleContextMenu (*normFloat);
+            check (! ed->isFloatingModuleAlwaysOnTop (normFloat)
+                       && floatTop != nullptr && ! floatTop->isAlwaysOnTop()
+                       && menuHasItem (normMenuOff, 2, nullptr, &topTickedAfterOff) && ! topTickedAfterOff,
+                   "T1.16c User can turn off Always on Top per detached floating module via context menu");
+
+            // 主窗口切换置顶状态不会强改已脱离浮窗的独立置顶设定
+            ed->setAlwaysOnTopActive (true);
+            check (! ed->isFloatingModuleAlwaysOnTop (normFloat)
+                       && floatTop != nullptr && ! floatTop->isAlwaysOnTop(),
+                   "T1.16d Toggling main window Always on Top preserves detached module independent topmost state");
+
+            // 存档序列化保留 alwaysOnTop=false，且缺省旧存档回退为 true（默认自动置顶）
+            {
+                const auto savedTree = ws->saveFloatingModulesTree();
+                ModuleWorkspace wsRoundTrip;
+                wsRoundTrip.loadFloatingModulesFromTree (savedTree, false);
+                const auto& rtStates = wsRoundTrip.getFloatingModuleStatesRaw();
+                auto itRt = rtStates.find (normFloat->getModuleId());
+                const bool savedFalseOk = (itRt != rtStates.end() && ! itRt->second.alwaysOnTop);
+
+                auto legacyTree = savedTree.createCopy();
+                if (legacyTree.getNumChildren() > 0)
+                    legacyTree.getChild (0).removeProperty ("alwaysOnTop", nullptr);
+                ModuleWorkspace wsLegacy;
+                wsLegacy.loadFloatingModulesFromTree (legacyTree, false);
+                const auto& legStates = wsLegacy.getFloatingModuleStatesRaw();
+                auto itLeg = legStates.find (normFloat->getModuleId());
+                const bool legacyDefaultTrueOk = (itLeg != legStates.end() && itLeg->second.alwaysOnTop);
+                check (savedFalseOk && legacyDefaultTrueOk,
+                       "T1.16e FloatingState persists alwaysOnTop=false and defaults legacy archives without property to true");
+            }
+
             ws->onFloatingModuleContextMenuRequested = std::move (origFloatCb);
             ed->closeFloatingModuleForTest (normFloat);
         }

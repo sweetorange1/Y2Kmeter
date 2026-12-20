@@ -221,10 +221,13 @@ private:
     bool showWheel = true;
     bool showTuner = true;
 
+    using FftWindowMode = y2k::harmonic::FftWindowMode;
+
     // Analysis & Style parameters
-    OctaveRange octaveRange    = OctaveRange::full;
-    ColorMode   colorMode      = ColorMode::theme;
-    float       scrollSpeed    = 65.0f;  // px/sec
+    OctaveRange   octaveRange    = OctaveRange::full;
+    ColorMode     colorMode      = ColorMode::theme;
+    FftWindowMode fftWindow      = FftWindowMode::multiRes;
+    float         scrollSpeed    = 65.0f;  // px/sec
     float       sensitivity    = 1.0f;   // 0.4..2.4
     bool        polyphonic     = true;   // true = polyphonic chords, false = strict mono / 808
     bool        harmonicReject = true;   // Klapuri iterative harmonic subtraction

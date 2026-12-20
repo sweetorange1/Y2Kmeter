@@ -228,6 +228,63 @@ void RealFft::magnitude (const float* input, float* outMagnitude)
     }
 }
 
+void RealFft::forwardRealComplex (const float* input, float* outRe, float* outIm)
+{
+    if (! isPrepared() || input == nullptr || outRe == nullptr || outIm == nullptr)
+        return;
+
+    const int halfN = n >> 1;
+    float* rPtr = re.data();
+    float* iPtr = im.data();
+
+    for (int k = 0; k < halfN; ++k)
+    {
+        rPtr[k] = input[k * 2];
+        iPtr[k] = input[k * 2 + 1];
+    }
+
+    transformComplex (halfN, rPtr, iPtr, halfBitReverse.data(),
+                      halfCosTable.data(), halfSinTable.data());
+
+    // DC (k = 0) & Nyquist (k = halfN)
+    outRe[0]     = rPtr[0] + iPtr[0];
+    outIm[0]     = 0.0f;
+    outRe[halfN] = rPtr[0] - iPtr[0];
+    outIm[halfN] = 0.0f;
+
+    const float* cosT = cosTable.data();
+    const float* sinT = sinTable.data();
+    const int quarterN = halfN >> 1;
+
+    for (int k = 1; k < quarterN; ++k)
+    {
+        const int mk = halfN - k;
+        const float zr  = rPtr[k];
+        const float zi  = iPtr[k];
+        const float zcr = rPtr[mk];
+        const float zci = -iPtr[mk];
+
+        const float er  =  0.5f * (zr + zcr);
+        const float ei  =  0.5f * (zi + zci);
+        const float or_ =  0.5f * (zi - zci);
+        const float oi  = -0.5f * (zr - zcr);
+
+        const float wr = cosT[k];
+        const float wi = sinT[k];
+        const float tr = wr * or_ - wi * oi;
+        const float ti = wr * oi  + wi * or_;
+
+        outRe[k]  = er + tr;
+        outIm[k]  = ei + ti;
+        outRe[mk] = er - tr;
+        outIm[mk] = ti - ei;
+    }
+
+    // Midpoint k = halfN / 2: W_N^{N/4} = -j => X[N/4] = E[N/4] - j * O[N/4]
+    outRe[quarterN] =  rPtr[quarterN];
+    outIm[quarterN] = -iPtr[quarterN];
+}
+
 void RealFft::crossCorrelate (const float* a, const float* b, float* outCorr, int outCount)
 {
     if (! isPrepared() || a == nullptr || b == nullptr || outCorr == nullptr || outCount <= 0)

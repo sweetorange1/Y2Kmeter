@@ -158,11 +158,13 @@ private:
     AnalyserHub& hub;
 
     // Parameters (strictly 2 constant tabs: Mode | Tuning, 7..8 visible rows in all 8 modes)
+    AnalyserHub::FftSpec activeFftSpec() const noexcept;
     int   mode          = 0;     // 0..7 (Mode enum)
     int   wireShape     = 0;     // 0=Ico, 1=4D Hypercube, 2=Torus, 3=OctaCore (mode==2)
     int   mirrorMode    = 0;     // 0=Mirrored, 1=Full360, 2=StereoLR (mode==0)
     int   foldsIdx      = 1;     // 0=Low, 1=Medium, 2=High (mode==4,5,7)
     int   barCountIdx   = 2;     // 0=32, 1=48, 2=64, 3=96 (density across all 8 modes)
+    int   fftMode       = 0;     // 0=Multi-Res, 1=Beat 512, 2=Balanced 2K, 3=Harmonic 4K
     int   colorMode     = 0;     // Canonical Polar Radar roster index (0=Theme, 1=Dual Accent, 2..10 studio maps)
     float rotationSpeed = 0.50f; // 0.0..2.0x
     float reactivity    = 1.20f; // 0.4..2.4x
