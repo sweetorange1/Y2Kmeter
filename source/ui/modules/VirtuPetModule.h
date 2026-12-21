@@ -443,6 +443,8 @@ private:
     bool isDesktopMovementPaused() const noexcept;
     juce::Point<int> getScaledFrameSize (const juce::Image& frame) const noexcept;
     int getFrameVisualTopInsetPx (const juce::Image& frame) const noexcept;
+    int getStableVisualTopInsetPx() const noexcept;
+    void refreshStableRoleTopInset() noexcept;
     juce::Rectangle<int> getFrameOpaquePixelRect (const juce::Image& frame) const noexcept;
     juce::Rectangle<int> getPetOpaqueVisualBounds() const noexcept;
     float getStageFloorYForHeight (int drawnFrameHeight) const noexcept;
@@ -804,6 +806,7 @@ private:
     mutable juce::Image cachedInsetFrameImage_;
     mutable int         cachedInsetTopRow_      = 0;
     mutable juce::Rectangle<int> cachedOpaqueRect_;
+    int                 stableRoleTopInsetRow_  = 0;
     bool simulationPaused_     = false;
     int  hoverGraceTicks_      = 0;
 

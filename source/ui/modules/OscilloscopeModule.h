@@ -264,5 +264,13 @@ private:
     float lastDrawnAutoGain           = 1.0f;    // 上次绘制时的 autoGainFactor，用于动态层脏标记
     double lastPeriodicGainUpdateMs   = 0.0;
 
+    // 大画布静态 GL 背景+点阵网格顶点前缀缓存（避免 2560x1440 Pixel XP 每帧重建 57,600 个点阵 quad）
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgCanvas_;
+    juce::uint32         glStaticBgAppGen_    = 0;
+    juce::uint32         glStaticBgContentCol_= 0;
+    bool                 glStaticBgShowGrid_  = false;
+    bool                 glStaticBgChroma_    = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OscilloscopeModule)
 };

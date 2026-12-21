@@ -645,8 +645,21 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
     canvasW = juce::jmax (1, canvasW);
     canvasH = juce::jmax (1, canvasH);
 
-    const int newCols = juce::jmax (1, (isVertical() ? canvasH : canvasW) / cellPx);
-    const int newRows = juce::jmax (1, (isVertical() ? canvasW : canvasH) / cellPx);
+    const int spanColsPx = isVertical() ? canvasH : canvasW;
+    const int spanRowsPx = isVertical() ? canvasW : canvasH;
+    int newCols = juce::jmax (1, spanColsPx / cellPx);
+    int newRows = juce::jmax (1, spanRowsPx / cellPx);
+
+    // 软件回退大窗口/全屏保护（如 Steam 单 GL 脱离大窗或纯 CPU 绘制）：
+    //   面积 > 480k 逻辑像素时限制内部网格上限为 1280x640，将双倍环形位图从 30~65 MB 压至 <= 6.5 MB，
+    //   并大幅降低每帧多分辨率 FFT 重分配行数；onFrame 按实际列数等比缩放推进速率以保持屏幕滚动速度与悬停时间读数完全不变。
+    if (! wantsGlSnapshot()
+        && ! glDirectActive.load (std::memory_order_acquire)
+        && (juce::int64) canvasW * (juce::int64) canvasH > 480000)
+    {
+        newCols = juce::jmin (newCols, 1280);
+        newRows = juce::jmin (newRows, 640);
+    }
 
     if (canvasW == lastCanvasW && canvasH == lastCanvasH
         && newRows == rows && newCols == cols
@@ -802,7 +815,11 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // 1) 使用 VBlankPacer 同步的 frame.dtSec + ScrollPacer 锁帧推进列数，
     //    彻底消除消息线程墙钟抖动导致的变速卡顿与 2 Hz 亚像素明暗拍频闪烁。
     const float dtSec = juce::jlimit (0.001f, 0.1f, frame.dtSec);
-    int nCols = scrollPacer_.step (dtSec, pixelsPerSecond, cellPx);
+    const int spanColsPx = juce::jmax (1, isVertical() ? plot.getHeight() : plot.getWidth());
+    const float effPixelsPerSec = (cols > 0)
+        ? (pixelsPerSecond * ((float) (cols * cellPx) / (float) spanColsPx))
+        : pixelsPerSecond;
+    int nCols = scrollPacer_.step (dtSec, effPixelsPerSec, cellPx);
     if (cols > 0 && nCols > cols) nCols = cols;
     if (nCols < 0) nCols = 0;
 
@@ -1026,11 +1043,12 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
     {
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (plot);
-        g.setImageResamplingQuality (smoothPixels ? juce::Graphics::mediumResamplingQuality
-                                                  : juce::Graphics::lowResamplingQuality);
-
         const int cw = plot.getWidth();
         const int ch = plot.getHeight();
+        const bool forceLowResample = (! smoothPixels) || ((juce::int64) cw * (juce::int64) ch > 360000);
+        g.setImageResamplingQuality (forceLowResample ? juce::Graphics::lowResamplingQuality
+                                                      : juce::Graphics::mediumResamplingQuality);
+
         g.setOpacity (1.0f);
         if (direction == Direction::Left)
         {

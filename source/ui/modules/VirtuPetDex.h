@@ -29,6 +29,7 @@ inline constexpr int kTotalSpeciesCount = 20;
 
 const std::array<const char*, kTotalSpeciesCount>& getAllSpeciesNames() noexcept;
 bool isKnownSpeciesName (const juce::String& name) noexcept;
+juce::String canonicalizeSpeciesName (const juce::String& name);
 
 struct DexEntry
 {

@@ -542,5 +542,17 @@ private:
     WovenRenderIR renderIR_;
     bool          irDirty_ = true;
 
+    // Static GL background + dotted grid vertex prefix cache (avoids rebuilding 57,600 dot quads/frame at 2560x1440)
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgCanvas_;
+    float                glStaticBgSplitX_    = -1.0f;
+    juce::uint32         glStaticBgAppGen_    = 0;
+    juce::uint32         glStaticBgCol_       = 0;
+    juce::uint32         glStaticGridMajCol_  = 0;
+    juce::uint32         glStaticGridMinCol_  = 0;
+    juce::uint32         glStaticBaseCol_     = 0;
+    float                glStaticBaseAlpha_   = -1.0f;
+    uint8_t              glStaticFlags_       = 0xFFu;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WovenScopeModule)
 };

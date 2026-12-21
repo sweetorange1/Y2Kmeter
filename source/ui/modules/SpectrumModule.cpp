@@ -1672,9 +1672,17 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
         }
 
         g.setOpacity (1.0f);
-        g.drawImageTransformed (staticLayer_,
-                                juce::AffineTransform::scale (1.0f / staticLayerScale_)
-                                    .translated ((float) contentBounds.getX(), (float) contentBounds.getY()));
+        {
+            juce::Graphics::ScopedSaveState imgState (g);
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            if (std::abs (staticLayerScale_ - 1.0f) < 1.0e-3f)
+                g.drawImageAt (staticLayer_, contentBounds.getX(), contentBounds.getY(), false);
+            else
+                g.drawImageTransformed (staticLayer_,
+                                        juce::AffineTransform::scale (1.0f / staticLayerScale_)
+                                            .translated ((float) contentBounds.getX(), (float) contentBounds.getY()),
+                                        false);
+        }
     }
 
     // 2) 动态曲线：每帧直接画，画布内部刻度铭牌叠在曲线之上（与 GL 路径一致）
@@ -3097,46 +3105,82 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
         const int ih = inner.getHeight();
         if ((int) subX_.size() > 1 && iw > 0 && ih > 0)
         {
-            if (! energyCpuCache_.isValid() || energyCpuCache_.getWidth() != iw || energyCpuCache_.getHeight() != ih)
-                energyCpuCache_ = juce::Image (juce::Image::ARGB, iw, ih, true, juce::SoftwareImageType());
+            const bool capCache = ((juce::int64) iw * (juce::int64) ih > 240000);
+            const int cw = capCache ? juce::jmin (iw, 960) : iw;
+            const int ch = capCache ? juce::jmin (ih, 256) : ih;
+
+            if (! energyCpuCache_.isValid() || energyCpuCache_.getWidth() != cw || energyCpuCache_.getHeight() != ch)
+                energyCpuCache_ = juce::Image (juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType());
+
+            struct ColGradSpec
+            {
+                int   y0 = 0, y1 = 0;
+                float r0 = 0.0f, g0 = 0.0f, b0 = 0.0f, a0 = 0.0f;
+                float dr = 0.0f, dg = 0.0f, db = 0.0f, da = 0.0f;
+                float invSpan = 1.0f;
+            };
+            std::vector<ColGradSpec> specs ((size_t) cw);
+            int minActiveY0 = ch;
+
+            const int   xStart    = inner.getX();
+            const int   yStart    = inner.getY();
+            const float colScaleX = (float) iw / (float) cw;
+            const float rowScaleY = (float) ch / (float) ih;
+            int cur = 0;
+            for (int col = 0; col < cw; ++col)
+            {
+                const float px0 = (float) xStart + (float) col * colScaleX;
+                const float px1 = (float) xStart + (float) (col + 1) * colScaleX;
+                const float y   = sampleColumnPeakY (subX_, subY_, cur, px0, juce::jmax (px0 + 1.0f, px1), yBot);
+                const float h   = yBot - y;
+                auto& sp = specs[(size_t) col];
+                if (h <= 0.35f)
+                {
+                    sp.y0 = ch;
+                    sp.y1 = ch;
+                    continue;
+                }
+
+                const float norm = juce::jlimit (0.0f, 1.0f, h / spanH);
+                const float e    = std::pow (norm, energyContrast);
+                const auto  cTop = ghostTint (sampleEnergyPalette (e), PinkXP::sel).withAlpha (energyTopA);
+                const auto  cBot = makeEnergyDepthColour (cTop, e, energyBotA, darkCanvas);
+                sp.y0 = juce::jlimit (0, ch - 1, (int) std::floor ((juce::jmax (yTop, y - 1.5f) - (float) yStart) * rowScaleY));
+                sp.y1 = ch;
+                const int span = juce::jmax (1, sp.y1 - sp.y0 - 1);
+                sp.r0 = (float) cTop.getRed();   sp.g0 = (float) cTop.getGreen();
+                sp.b0 = (float) cTop.getBlue();  sp.a0 = (float) cTop.getAlpha();
+                sp.dr = (float) cBot.getRed()   - sp.r0; sp.dg = (float) cBot.getGreen() - sp.g0;
+                sp.db = (float) cBot.getBlue()  - sp.b0; sp.da = (float) cBot.getAlpha() - sp.a0;
+                sp.invSpan = 1.0f / (float) span;
+                if (sp.y0 < minActiveY0)
+                    minActiveY0 = sp.y0;
+            }
 
             {
                 juce::Image::BitmapData bd (energyCpuCache_, juce::Image::BitmapData::writeOnly);
-                for (int y = 0; y < ih; ++y)
-                    std::memset (bd.getLinePointer (y), 0, (size_t) iw * 4u);
-
-                const int xStart = inner.getX();
-                const int yStart = inner.getY();
-                int cur = 0;
-                for (int col = 0; col < iw; ++col)
+                for (int iy = 0; iy < ch; ++iy)
                 {
-                    const int pxCol = xStart + col;
-                    const float y = sampleColumnPeakY (subX_, subY_, cur,
-                                                       (float) pxCol, (float) pxCol + 1.0f, yBot);
-                    const float h = yBot - y;
-                    if (h <= 0.35f) continue;
-
-                    const float norm  = juce::jlimit (0.0f, 1.0f, h / spanH);
-                    const float e     = std::pow (norm, energyContrast);
-                    const auto  cTop  = ghostTint (sampleEnergyPalette (e), PinkXP::sel).withAlpha (energyTopA);
-                    const auto  cBot  = makeEnergyDepthColour (cTop, e, energyBotA, darkCanvas);
-                    const int y0 = juce::jlimit (0, ih - 1, (int) std::floor (juce::jmax (yTop, y - 1.0f)) - yStart);
-                    const int y1 = juce::jlimit (y0 + 1, ih, (int) std::ceil (yBot) - yStart);
-                    const int span = juce::jmax (1, y1 - y0 - 1);
-                    const float r0 = (float) cTop.getRed(),   g0 = (float) cTop.getGreen(),
-                                b0 = (float) cTop.getBlue(),  a0 = (float) cTop.getAlpha();
-                    const float dr = (float) cBot.getRed()   - r0, dg = (float) cBot.getGreen() - g0,
-                                db = (float) cBot.getBlue()  - b0, da = (float) cBot.getAlpha() - a0;
-                    const float invSpan = 1.0f / (float) span;
-
-                    for (int iy = y0; iy < y1; ++iy)
+                    auto* dstRow = reinterpret_cast<juce::uint32*> (bd.getLinePointer (iy));
+                    if (iy < minActiveY0)
                     {
-                        const float t = (float) (iy - y0) * invSpan;
-                        const juce::uint32 a = (juce::uint32) juce::jlimit (0, 255, (int) (a0 + da * t + 0.5f));
-                        const juce::uint32 r = ((juce::uint32) juce::jlimit (0, 255, (int) (r0 + dr * t + 0.5f)) * a + 127u) / 255u;
-                        const juce::uint32 gr = ((juce::uint32) juce::jlimit (0, 255, (int) (g0 + dg * t + 0.5f)) * a + 127u) / 255u;
-                        const juce::uint32 b = ((juce::uint32) juce::jlimit (0, 255, (int) (b0 + db * t + 0.5f)) * a + 127u) / 255u;
-                        reinterpret_cast<juce::uint32*> (bd.getLinePointer (iy))[col] = (a << 24) | (r << 16) | (gr << 8) | b;
+                        std::memset (dstRow, 0, (size_t) cw * 4u);
+                        continue;
+                    }
+                    for (int col = 0; col < cw; ++col)
+                    {
+                        const auto& sp = specs[(size_t) col];
+                        if (iy < sp.y0 || iy >= sp.y1)
+                        {
+                            dstRow[col] = 0u;
+                            continue;
+                        }
+                        const float t = (float) (iy - sp.y0) * sp.invSpan;
+                        const juce::uint32 a  = (juce::uint32) juce::jlimit (0, 255, (int) (sp.a0 + sp.da * t + 0.5f));
+                        const juce::uint32 r  = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.r0 + sp.dr * t + 0.5f)) * a + 127u) / 255u;
+                        const juce::uint32 gr = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.g0 + sp.dg * t + 0.5f)) * a + 127u) / 255u;
+                        const juce::uint32 b  = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.b0 + sp.db * t + 0.5f)) * a + 127u) / 255u;
+                        dstRow[col] = (a << 24) | (r << 16) | (gr << 8) | b;
                     }
                 }
             }
@@ -3144,7 +3188,11 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
             juce::Graphics::ScopedSaveState clipState (g);
             g.reduceClipRegion (fillPath);
             g.setOpacity (1.0f);
-            g.drawImageAt (energyCpuCache_, inner.getX(), inner.getY());
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            if (cw == iw && ch == ih)
+                g.drawImageAt (energyCpuCache_, inner.getX(), inner.getY(), false);
+            else
+                g.drawImage (energyCpuCache_, inner.getX(), inner.getY(), iw, ih, 0, 0, cw, ch, false);
         }
     }
     else if (isMirrorMode)
@@ -3175,46 +3223,84 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
             }
             fillPath.closeSubPath();
 
-            if (! energyCpuCache_.isValid() || energyCpuCache_.getWidth() != iw || energyCpuCache_.getHeight() != ih)
-                energyCpuCache_ = juce::Image (juce::Image::ARGB, iw, ih, true, juce::SoftwareImageType());
+            const bool capCache = ((juce::int64) iw * (juce::int64) ih > 240000);
+            const int cw = capCache ? juce::jmin (iw, 960) : iw;
+            const int ch = capCache ? juce::jmin (ih, 256) : ih;
+
+            if (! energyCpuCache_.isValid() || energyCpuCache_.getWidth() != cw || energyCpuCache_.getHeight() != ch)
+                energyCpuCache_ = juce::Image (juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType());
+
+            struct MirrorColSpec
+            {
+                int   y0 = 0, y1 = 0;
+                float rM = 0.0f, gM = 0.0f, bM = 0.0f, aM = 0.0f;
+                float dr = 0.0f, dg = 0.0f, db = 0.0f, da = 0.0f;
+                float invHalf = 1.0f;
+            };
+            std::vector<MirrorColSpec> specs ((size_t) cw);
+            int minActiveY0 = ch;
+            int maxActiveY1 = 0;
+
+            const int   xStart    = inner.getX();
+            const int   yStart    = inner.getY();
+            const float colScaleX = (float) iw / (float) cw;
+            const float rowScaleY = (float) ch / (float) ih;
+            const float yMidCache = (yMid - (float) yStart) * rowScaleY;
+            int cur = 0;
+            for (int col = 0; col < cw; ++col)
+            {
+                const float px0  = (float) xStart + (float) col * colScaleX;
+                const float px1  = (float) xStart + (float) (col + 1) * colScaleX;
+                const float y    = sampleColumnPeakY (subX_, subY_, cur, px0, juce::jmax (px0 + 1.0f, px1), yBot);
+                const float norm = juce::jlimit (0.0f, 1.0f, (yBot - y) / spanH);
+                const float dy   = norm * halfSpan;
+                auto& sp = specs[(size_t) col];
+                if (dy <= 0.35f)
+                {
+                    sp.y0 = ch;
+                    sp.y1 = 0;
+                    continue;
+                }
+
+                const float e    = std::pow (norm, energyContrast);
+                const auto  cOut = ghostTint (sampleEnergyPalette (e), PinkXP::sel).withAlpha (energyTopA);
+                const auto  cMid = makeEnergyDepthColour (cOut, e, energyBotA, darkCanvas);
+                sp.y0 = juce::jlimit (0, ch - 1, (int) std::floor ((juce::jmax (yTop, yMid - dy - 1.5f) - (float) yStart) * rowScaleY));
+                sp.y1 = juce::jlimit (sp.y0 + 1, ch, (int) std::ceil ((juce::jmin (yBot, yMid + dy + 1.5f) - (float) yStart) * rowScaleY));
+                sp.invHalf = 1.0f / juce::jmax (1.0f, (dy + 1.0f) * rowScaleY);
+                sp.rM = (float) cMid.getRed();   sp.gM = (float) cMid.getGreen();
+                sp.bM = (float) cMid.getBlue();  sp.aM = (float) cMid.getAlpha();
+                sp.dr = (float) cOut.getRed()   - sp.rM; sp.dg = (float) cOut.getGreen() - sp.gM;
+                sp.db = (float) cOut.getBlue()  - sp.bM; sp.da = (float) cOut.getAlpha() - sp.aM;
+                if (sp.y0 < minActiveY0) minActiveY0 = sp.y0;
+                if (sp.y1 > maxActiveY1) maxActiveY1 = sp.y1;
+            }
 
             {
                 juce::Image::BitmapData bd (energyCpuCache_, juce::Image::BitmapData::writeOnly);
-                for (int y = 0; y < ih; ++y)
-                    std::memset (bd.getLinePointer (y), 0, (size_t) iw * 4u);
-
-                const int xStart = inner.getX();
-                const int yStart = inner.getY();
-                const float yMidLocal = yMid - (float) yStart;
-                int cur = 0;
-                for (int col = 0; col < iw; ++col)
+                for (int iy = 0; iy < ch; ++iy)
                 {
-                    const int pxCol = xStart + col;
-                    const float y = sampleColumnPeakY (subX_, subY_, cur,
-                                                       (float) pxCol, (float) pxCol + 1.0f, yBot);
-                    const float norm = juce::jlimit (0.0f, 1.0f, (yBot - y) / spanH);
-                    const float dy   = norm * halfSpan;
-                    if (dy <= 0.35f) continue;
-
-                    const float e    = std::pow (norm, energyContrast);
-                    const auto  cOut = ghostTint (sampleEnergyPalette (e), PinkXP::sel).withAlpha (energyTopA);
-                    const auto  cMid = makeEnergyDepthColour (cOut, e, energyBotA, darkCanvas);
-                    const int y0 = juce::jlimit (0, ih - 1, (int) std::floor (juce::jmax (yTop, yMid - dy - 1.0f)) - yStart);
-                    const int y1 = juce::jlimit (y0 + 1, ih, (int) std::ceil (juce::jmin (yBot, yMid + dy + 1.0f)) - yStart);
-                    const float invHalf = 1.0f / juce::jmax (1.0f, dy + 1.0f);
-                    const float rM = (float) cMid.getRed(),   gM = (float) cMid.getGreen(),
-                                bM = (float) cMid.getBlue(),  aM = (float) cMid.getAlpha();
-                    const float dr = (float) cOut.getRed()   - rM, dg = (float) cOut.getGreen() - gM,
-                                db = (float) cOut.getBlue()  - bM, da = (float) cOut.getAlpha() - aM;
-
-                    for (int iy = y0; iy < y1; ++iy)
+                    auto* dstRow = reinterpret_cast<juce::uint32*> (bd.getLinePointer (iy));
+                    if (iy < minActiveY0 || iy >= maxActiveY1)
                     {
-                        const float t = juce::jlimit (0.0f, 1.0f, std::abs ((float) iy - yMidLocal) * invHalf);
-                        const juce::uint32 a  = (juce::uint32) juce::jlimit (0, 255, (int) (aM + da * t + 0.5f));
-                        const juce::uint32 r  = ((juce::uint32) juce::jlimit (0, 255, (int) (rM + dr * t + 0.5f)) * a + 127u) / 255u;
-                        const juce::uint32 gr = ((juce::uint32) juce::jlimit (0, 255, (int) (gM + dg * t + 0.5f)) * a + 127u) / 255u;
-                        const juce::uint32 b  = ((juce::uint32) juce::jlimit (0, 255, (int) (bM + db * t + 0.5f)) * a + 127u) / 255u;
-                        reinterpret_cast<juce::uint32*> (bd.getLinePointer (iy))[col] = (a << 24) | (r << 16) | (gr << 8) | b;
+                        std::memset (dstRow, 0, (size_t) cw * 4u);
+                        continue;
+                    }
+                    const float distMid = std::abs ((float) iy - yMidCache);
+                    for (int col = 0; col < cw; ++col)
+                    {
+                        const auto& sp = specs[(size_t) col];
+                        if (iy < sp.y0 || iy >= sp.y1)
+                        {
+                            dstRow[col] = 0u;
+                            continue;
+                        }
+                        const float t = juce::jlimit (0.0f, 1.0f, distMid * sp.invHalf);
+                        const juce::uint32 a  = (juce::uint32) juce::jlimit (0, 255, (int) (sp.aM + sp.da * t + 0.5f));
+                        const juce::uint32 r  = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.rM + sp.dr * t + 0.5f)) * a + 127u) / 255u;
+                        const juce::uint32 gr = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.gM + sp.dg * t + 0.5f)) * a + 127u) / 255u;
+                        const juce::uint32 b  = ((juce::uint32) juce::jlimit (0, 255, (int) (sp.bM + sp.db * t + 0.5f)) * a + 127u) / 255u;
+                        dstRow[col] = (a << 24) | (r << 16) | (gr << 8) | b;
                     }
                 }
             }
@@ -3222,7 +3308,11 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
             juce::Graphics::ScopedSaveState clipState (g);
             g.reduceClipRegion (fillPath);
             g.setOpacity (1.0f);
-            g.drawImageAt (energyCpuCache_, inner.getX(), inner.getY());
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            if (cw == iw && ch == ih)
+                g.drawImageAt (energyCpuCache_, inner.getX(), inner.getY(), false);
+            else
+                g.drawImage (energyCpuCache_, inner.getX(), inner.getY(), iw, ih, 0, 0, cw, ch, false);
         }
     }
     else if (isBarsMode)

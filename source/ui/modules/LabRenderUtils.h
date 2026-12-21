@@ -748,7 +748,7 @@ namespace y2k::lab
                 if (aAvg > 0.002f)
                 {
                     const auto argb = juce::Colour::fromFloatRGBA (rAvg, gAvg, bAvg, aAvg).getARGB();
-                    if (hasBatch && (argb != batchArgb || batchTris >= 24))
+                    if (hasBatch && (argb != batchArgb || batchTris >= 128))
                         flushBatch();
                     batchArgb = argb;
                     hasBatch  = true;

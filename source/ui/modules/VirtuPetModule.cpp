@@ -7,6 +7,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/WinWicImageLoader.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -542,6 +543,77 @@ juce::File findVirtuPetEggAssetsDir()
     return findVirtuPetSubdir ("egg_38x38");
 }
 
+// 无损纯 CPU 脚底基准线归一化（SoftwareImageType，零 Direct2D）：
+//   · 原始 592x368 GBC 9 行精灵表真实行距为 40px（各行底线 y = row*40 + 39），
+//     离线 xlsx 切图误按 41px 行距（y = row*41）裁切，导致第 r 行整体上漂 r 像素（最高 8 源像素 = 4x 下 32px），
+//     且 Kusatchi moveLeft(30: maxY 32<->36)、runAwayLeft(32: 31<->34)、Nyorotchi(12: 36<->28)、
+//     Oyajitchi(23: 37<->31) 等帧间底线悬空跳变，造成逐帧/切状态垂直瞬移与上下闪烁。
+//   · 加载期一次性将每帧非透明最低像素行（alpha >= 16）严格贴齐画布底行（h - 1），零像素裁切、零运行期开销。
+juce::Image normalizeSpriteFootBaseline (const juce::Image& src)
+{
+    if (src.isNull())
+        return {};
+
+    const int w = src.getWidth();
+    const int h = src.getHeight();
+    if (w <= 0 || h <= 1)
+        return src;
+
+    const juce::Image::BitmapData srcData (src, juce::Image::BitmapData::readOnly);
+    int maxOpaqueY = -1;
+    for (int y = h - 1; y >= 0 && maxOpaqueY < 0; --y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            if (srcData.getPixelColour (x, y).getAlpha() >= 16)
+            {
+                maxOpaqueY = y;
+                break;
+            }
+        }
+    }
+
+    if (maxOpaqueY < 0 || maxOpaqueY >= h - 1)
+        return src;
+
+    const int shiftY = (h - 1) - maxOpaqueY;
+    juce::Image aligned (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+    juce::Image::BitmapData dstData (aligned, juce::Image::BitmapData::writeOnly);
+
+    const bool fastMemcpy = (srcData.pixelFormat == dstData.pixelFormat
+                             && srcData.pixelStride == 4
+                             && dstData.pixelStride == 4);
+    const size_t rowBytes = (size_t) w * 4u;
+    for (int y = 0; y <= maxOpaqueY; ++y)
+    {
+        const int dstY = y + shiftY;
+        if (fastMemcpy)
+        {
+            std::memcpy (dstData.getLinePointer (dstY), srcData.getLinePointer (y), rowBytes);
+        }
+        else
+        {
+            for (int x = 0; x < w; ++x)
+                dstData.setPixelColour (x, dstY, srcData.getPixelColour (x, y));
+        }
+    }
+    return aligned;
+}
+
+int findTopOpaqueRow (const juce::Image& img) noexcept
+{
+    if (img.isNull())
+        return 0;
+    const int w = img.getWidth();
+    const int h = img.getHeight();
+    const juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (bd.getPixelColour (x, y).getAlpha() >= 16)
+                return y;
+    return 0;
+}
+
 bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleId)
 {
     outEggFrames.clearQuick();
@@ -572,7 +644,7 @@ bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleI
         {
             const int seq = (styleId - 1) * frameCount + (frame - 1);
             const auto fileName = juce::String::formatted ("egg_%03d_%d_%d.png", seq, styleId, frame);
-            const auto image = y2k::winwic::decodeFileSafe (eggDir.getChildFile (fileName));
+            const auto image = normalizeSpriteFootBaseline (y2k::winwic::decodeFileSafe (eggDir.getChildFile (fileName)));
             if (image.isNull())
             {
                 validStyle = false;
@@ -630,7 +702,7 @@ bool loadRoleFramesFromDirectory (const juce::File& roleDir,
 
         for (const auto& pf : pngFiles)
         {
-            auto src = y2k::winwic::decodeFileSafe (pf);
+            auto src = normalizeSpriteFootBaseline (y2k::winwic::decodeFileSafe (pf));
             if (src.isNull())
                 continue;
 
@@ -1455,7 +1527,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
         // ---- #3 连续 3 次削波：头顶亮起像素红灯 CLIP 警示牌（点宠物可安抚）----
         if (consecutiveClipCount_ >= 3 && ! isInEggPhase() && ! focused)
         {
-            const int headTop = drawY + getFrameVisualTopInsetPx (frame);
+            const int headTop = drawY + getStableVisualTopInsetPx();
             const bool ledOn  = ((poopVisualTick_ / 4) % 2) == 0;
             const juce::Rectangle<int> signRc (drawX + drawW / 2 - 22, juce::jmax (2, headTop - 16), 44, 13);
             g.setColour (ledOn ? juce::Colour (0xffcc1133) : juce::Colour (0xff550818));
@@ -1603,8 +1675,8 @@ void VirtuPetModule::paint (juce::Graphics& g)
             const int bubbleH = juce::jmax (14, textH + bubblePaddingY * 2);
 
             const auto pillRc = focused ? getFloatingHudPillBounds() : juce::Rectangle<int>{};
-            // 贴合精灵真实头顶像素（跳过 40x40 PNG 顶部大片透明留白，矮精灵也能紧贴脑门说话）
-            const int headInsetPx = getFrameVisualTopInsetPx (frame);
+            // 贴合角色稳态头顶像素（跳过 40x40 PNG 顶部大片透明留白，且跨帧俯仰不上下乱跳）
+            const int headInsetPx = getStableVisualTopInsetPx();
             const int visualHeadTopY = drawY + headInsetPx;
             const int stableVisualHeadTopY = (int) std::floor (stageFloorYf) + headInsetPx;
             const int anchorTopY = (! pillRc.isEmpty())
@@ -3158,6 +3230,7 @@ bool VirtuPetModule::loadRandomRoleAnimations()
 
             {
                 roleName = chosenRoleDir.getFileName();
+                refreshStableRoleTopInset();
                 eggHintShownOnHover_ = false;
                 motionMode = hasEggFrames ? MotionMode::egg : MotionMode::patrol;
                 if (motionMode == MotionMode::egg)
@@ -3182,7 +3255,7 @@ bool VirtuPetModule::loadRandomRoleAnimations()
         return false;
 
     auto selected = rolePngs.getReference (juce::Random::getSystemRandom().nextInt (rolePngs.size()));
-    auto single = y2k::winwic::decodeFileSafe (selected);
+    auto single = normalizeSpriteFootBaseline (y2k::winwic::decodeFileSafe (selected));
     if (single.isNull())
         return false;
 
@@ -3196,6 +3269,7 @@ bool VirtuPetModule::loadRandomRoleAnimations()
 
     availableAnimIds.clearQuick();
     availableAnimIds.add (1);
+    refreshStableRoleTopInset();
     eggHintShownOnHover_ = false;
     motionMode = hasEggFrames ? MotionMode::egg : MotionMode::patrol;
     if (motionMode == MotionMode::egg)
@@ -4265,6 +4339,11 @@ void VirtuPetModule::stepAudioReactivity()
                         const int grooveAnim = randomAnimFrom ({ (int) PetAnim::talkHappy,
                                                                  (int) PetAnim::talkHappier,
                                                                  (int) PetAnim::full });
+                        if (motionMode == MotionMode::eating)
+                        {
+                            eatingCurrentAnimId      = grooveAnim;
+                            eatingAnimTicksRemaining = juce::jmax (eatingAnimTicksRemaining, 40);
+                        }
                         if (currentAnimId != grooveAnim)
                             forceAnimation (grooveAnim, false);
                     }
@@ -4567,9 +4646,13 @@ VirtuPetModule::MotionMode VirtuPetModule::evaluateAutoMotionMode() const
         || motionMode == MotionMode::carried)
         return motionMode;
 
-    // 需求状态优先级：死亡 > 吃饭(含低信号保持) > 重病 > 生病 > 睡觉 > 困倦 > 极度饥饿 > 饥饿 > 巡逻
+    // 需求状态优先级：死亡 > 互动投喂追食锁态 > 吃饭(含低信号保持) > 重病 > 生病 > 睡觉 > 困倦 > 极度饥饿 > 饥饿 > 巡逻
     if (health <= 0.0f)
         return MotionMode::dead;
+
+    // 互动投喂追食 / 咀嚼 / 开心小跳期间锁定 patrol，彻底杜绝饥饿(<40)/生病(<50)/打盹态与 stepInteractiveFeeding() 20Hz 来回抢状态闪屏
+    if (! activeSnacks.empty() || feedPhase != FeedPhase::none)
+        return MotionMode::patrol;
 
     if (motionMode == MotionMode::eating
         && signalLevel01 <= 0.02f
@@ -4817,6 +4900,56 @@ int VirtuPetModule::getFrameVisualTopInsetPx (const juce::Image& frame) const no
     return juce::jmax (0, (int) std::floor ((float) opaque.getY() * logicalScale));
 }
 
+void VirtuPetModule::refreshStableRoleTopInset() noexcept
+{
+    cachedInsetFrameImage_ = {};
+    cachedInsetTopRow_     = 0;
+    cachedOpaqueRect_      = {};
+
+    std::vector<int> topRows;
+    topRows.reserve (24);
+    static constexpr int kStandingRefAnims[] = { 16, 18, 19, 28, 29 };
+    for (int aid : kStandingRefAnims)
+    {
+        const auto& arr = animFrames[(size_t) (aid - 1)];
+        for (const auto& img : arr)
+            if (! img.isNull())
+                topRows.push_back (findTopOpaqueRow (img));
+    }
+
+    if (topRows.empty())
+    {
+        for (const auto& arr : animFrames)
+            for (const auto& img : arr)
+                if (! img.isNull())
+                    topRows.push_back (findTopOpaqueRow (img));
+    }
+
+    if (topRows.empty())
+    {
+        stableRoleTopInsetRow_ = 0;
+        return;
+    }
+
+    std::sort (topRows.begin(), topRows.end());
+    stableRoleTopInsetRow_ = juce::jlimit (0, 34, topRows[topRows.size() / 4]);
+}
+
+int VirtuPetModule::getStableVisualTopInsetPx() const noexcept
+{
+    if (isInEggPhase())
+        return eggFrames.isEmpty() ? 0 : getFrameVisualTopInsetPx (eggFrames.getReference (0));
+
+    if (availableAnimIds.isEmpty())
+        return 0;
+
+    const int s = getPetSpriteScale();
+    const float dpi = getActiveDpiScale();
+    const int physMult = getPhysicalPixelMultiplierForDpi (s, dpi);
+    const float logicalScale = (float) physMult / dpi;
+    return juce::jmax (0, (int) std::floor ((float) stableRoleTopInsetRow_ * logicalScale));
+}
+
 juce::Rectangle<int> VirtuPetModule::getPetOpaqueVisualBounds() const noexcept
 {
     const auto frame = getCurrentFrame();
@@ -4871,10 +5004,18 @@ juce::Rectangle<int> VirtuPetModule::getPetVisualBoundsFor (const juce::Image& f
         return {};
 
     const auto sz = getScaledFrameSize (frame);
-    auto bounds = juce::Rectangle<int> ((int) std::floor (pos.x),
-                                        (int) std::floor (pos.y),
+    const int beatDy = (int) std::round (beatBounceOffsetY_);
+    const int clipDx = (clipAlertTicks_ > 0) ? (int) std::round (clipShakeOffsetX_) : 0;
+    const int topY   = (int) std::floor (pos.y) + juce::jmin (0, beatDy);
+    const int botY   = (int) std::floor (pos.y) + juce::jmax (0, beatDy) + sz.y;
+    auto bounds = juce::Rectangle<int> ((int) std::floor (pos.x) + clipDx,
+                                        topY,
                                         sz.x,
-                                        sz.y);
+                                        juce::jmax (sz.y, botY - topY));
+    if (landingSquashTicks_ > 0 || beatSquashTicks_ > 0)
+        bounds = bounds.expanded (juce::jmax (2, getPetSpriteScale()), 2);
+    if (std::abs (clipDx) > 0)
+        bounds = bounds.expanded (std::abs (clipDx) + 1, 0);
     if (getHeight() >= 180)
         bounds = bounds.withBottom (bounds.getBottom() + 5).expanded (4, 0);
     if (eggWobbleTicks > 0)
@@ -4913,7 +5054,7 @@ juce::Rectangle<int> VirtuPetModule::getPetVisualBoundsFor (const juce::Image& f
         const int bubbleH = juce::jmax (14, textH + bubblePaddingY * 2);
 
         const auto pillRc = focused ? getFloatingHudPillBounds() : juce::Rectangle<int>{};
-        const int headInsetPx = getFrameVisualTopInsetPx (frame);
+        const int headInsetPx = getStableVisualTopInsetPx();
         const int stableVisualHeadTopY = (int) std::floor (getStageFloorYForHeight (sz.y)) + headInsetPx;
         const int anchorTopY = (! pillRc.isEmpty())
                                    ? pillRc.getY()
@@ -5398,6 +5539,10 @@ void VirtuPetModule::stepJumpFight()
     if (! jumpFightActive)
         return;
 
+    const auto frame = getCurrentFrame();
+    if (! frame.isNull())
+        jumpFightBaseY = getStageFloorYForHeight (getScaledFrameSize (frame).y);
+
     const float progress = (float) jumpFightTick / (float) juce::jmax (1, jumpFightTotalTicks - 1);
     const float phase = progress * juce::MathConstants<float>::twoPi * (float) jumpFightCount;
     const float hop = juce::jmax (0.0f, std::sin (phase));
@@ -5699,11 +5844,12 @@ void VirtuPetModule::restorePersistentState (const juce::String& savedRoleName,
 
         for (const auto& dir : roleDirs)
         {
-            if (dir.getFileName() == savedRoleName)
+            if (dir.getFileName().equalsIgnoreCase (savedRoleName.trim()))
             {
                 if (loadRoleFramesFromDirectory (dir, mirrorRoot, animFrames, animFramesRight, availableAnimIds))
                 {
-                    roleName = savedRoleName;
+                    roleName = dir.getFileName();
+                    refreshStableRoleTopInset();
                     currentAnimId = 1;
                     currentFrameIdx = 0;
                     eggWobbleTicks = 0;
@@ -5878,7 +6024,7 @@ void VirtuPetModule::restoreModuleSpecificState (const juce::ValueTree& state)
         const auto stRole = state.getProperty ("roleName").toString();
         const float stHng = (float) (double) state.getProperty ("hunger", (double) hunger);
         const float stHp  = (float) (double) state.getProperty ("health", (double) health);
-        if (stRole.isNotEmpty() && (stRole != roleName || isInEggPhase()))
+        if (stRole.trim().isNotEmpty() && (! stRole.trim().equalsIgnoreCase (roleName) || isInEggPhase()))
         {
             restorePersistentState (stRole, stHng, stHp);
         }
@@ -6082,8 +6228,9 @@ void VirtuPetModule::stepWander()
 
     const float minX = 0.0f;
     const float maxX = (float) juce::jmax (0, playArea.getWidth() - sz.x);
+    const float minPlayY = juce::jmin ((float) playArea.getY(), floorY);
     petPos.x = juce::jlimit (minX, maxX, petGroundAnchorX - halfW);
-    petPos.y = juce::jlimit ((float) playArea.getY(), floorY, petPos.y);
+    petPos.y = juce::jlimit (minPlayY, floorY, petPos.y);
 
     const auto newPetBounds = getCurrentPetVisualBounds();
     const bool moved = std::abs (petPos.x - oldPos.x) > 0.01f || std::abs (petPos.y - oldPos.y) > 0.01f;
@@ -6111,7 +6258,7 @@ juce::Rectangle<int> VirtuPetModule::getPetBodyHitBounds() const
     const auto sz = frame.isNull()
                         ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
                         : getScaledFrameSize (frame);
-    const int headInsetPx = frame.isNull() ? 0 : getFrameVisualTopInsetPx (frame);
+    const int headInsetPx = frame.isNull() ? 0 : getStableVisualTopInsetPx();
     const int px = (int) std::floor (petPos.x);
     const int py = (int) std::floor (petPos.y + beatBounceOffsetY_) + headInsetPx;
     const int bodyH = juce::jmax (16, sz.y - headInsetPx);
@@ -6127,7 +6274,7 @@ juce::Rectangle<int> VirtuPetModule::getFloatingHudPillBounds() const
     const auto sz = frame.isNull()
                         ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
                         : getScaledFrameSize (frame);
-    const int headInsetPx = frame.isNull() ? 0 : getFrameVisualTopInsetPx (frame);
+    const int headInsetPx = frame.isNull() ? 0 : getStableVisualTopInsetPx();
     const int preferredPillW = hasTrayHideButton() ? 200 : 180;
     const int pillW = juce::jlimit (120, juce::jmax (120, getWidth() - 8), preferredPillW);
     const int pillH = 44;
@@ -7859,7 +8006,8 @@ void VirtuPetModule::stepInteractiveFeeding()
             const int elapsed = juce::jmax (0, feedHappyTotalTicks - feedPhaseTicksRemaining);
             const float progress = (float) elapsed / (float) juce::jmax (1, feedHappyTotalTicks);
             const float hop = std::abs (std::sin (progress * juce::MathConstants<float>::pi * 2.0f));
-            petPos.y = juce::jlimit ((float) playArea.getY(), floorY, floorY - hop * 6.5f);
+            const float minPlayY = juce::jmin ((float) playArea.getY(), floorY);
+            petPos.y = juce::jlimit (minPlayY, floorY, floorY - hop * 6.5f);
 
             if (--feedPhaseTicksRemaining <= 0)
             {
@@ -9754,6 +9902,8 @@ bool VirtuPetModule::tryAutonomousPlatformHopNow (bool forceForTest)
                 continue;
             if (footX >= s.leftX + 12 && footX <= s.rightX - 12)
             {
+                if (computeWindowYForSurface (s, win.getHeight()) < work.getY())
+                    continue;
                 const int dy = footY - s.surfaceY;
                 if (dy >= 18 && dy < bestDeltaY)
                 {
@@ -9859,17 +10009,18 @@ int VirtuPetModule::getUnlockedDexCount()
 
 bool VirtuPetModule::swapToSpeciesFromDex (const juce::String& targetRoleName)
 {
-    if (targetRoleName.isEmpty() || ! y2k::petdex::isKnownSpeciesName (targetRoleName))
+    const auto canonicalTarget = y2k::petdex::canonicalizeSpeciesName (targetRoleName);
+    if (canonicalTarget.isEmpty())
         return false;
 
-    const auto entry = y2k::petdex::DexStore::getInstance().getEntry (targetRoleName);
+    const auto entry = y2k::petdex::DexStore::getInstance().getEntry (canonicalTarget);
     if (! entry.unlocked)
         return false;
 
     // 先安全保存当前在岗宠物进图鉴，绝不丢失进度
     syncCurrentPetToDex();
 
-    restorePersistentState (targetRoleName, entry.lastHunger, entry.lastHealth);
+    restorePersistentState (canonicalTarget, entry.lastHunger, entry.lastHealth);
     intimacyPoints_        = entry.maxIntimacyPoints;
     companionSeconds_      = entry.companionSeconds;
     musicCompanionSeconds_ = entry.musicCompanionSeconds;
@@ -9878,7 +10029,7 @@ bool VirtuPetModule::swapToSpeciesFromDex (const juce::String& targetRoleName)
     dismissDesktopToy();
     interactiveBubbleIsClipAlert_ = false;
     showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("{0} reporting for duty! \xe2\x99\xa5"),
-                                     y2k::tr (targetRoleName)), 54);
+                                     y2k::tr (canonicalTarget)), 54);
     if (stageCallbacks_.onPersistentStateChanged)
         stageCallbacks_.onPersistentStateChanged();
     repaintSelfAndParent();
@@ -9891,8 +10042,9 @@ void VirtuPetModule::adoptNewFloatingEggFromDex (const juce::String& preferredRo
     syncCurrentPetToDex();
 
     // 2) 优先挑选图鉴中尚未解锁的精灵作为新蛋目标！
-    const juce::String nextRole = (preferredRoleName.isNotEmpty() && y2k::petdex::isKnownSpeciesName (preferredRoleName))
-                                      ? preferredRoleName
+    const auto canonicalPref = y2k::petdex::canonicalizeSpeciesName (preferredRoleName);
+    const juce::String nextRole = canonicalPref.isNotEmpty()
+                                      ? canonicalPref
                                       : y2k::petdex::DexStore::getInstance().pickNextAdoptSpeciesName (roleName);
 
     const auto root = findVirtuPetAssetsRoot();
@@ -9900,7 +10052,20 @@ void VirtuPetModule::adoptNewFloatingEggFromDex (const juce::String& preferredRo
     bool loaded = false;
     if (root.isDirectory())
     {
-        const auto dir = root.getChildFile (nextRole);
+        auto dir = root.getChildFile (nextRole);
+        if (! dir.isDirectory())
+        {
+            juce::Array<juce::File> roleDirs;
+            root.findChildFiles (roleDirs, juce::File::findDirectories, false);
+            for (const auto& candidate : roleDirs)
+            {
+                if (candidate.getFileName().equalsIgnoreCase (nextRole))
+                {
+                    dir = candidate;
+                    break;
+                }
+            }
+        }
         if (dir.isDirectory())
             loaded = loadRoleFramesFromDirectory (dir, mirrorRoot, animFrames, animFramesRight, availableAnimIds);
     }
@@ -9911,6 +10076,7 @@ void VirtuPetModule::adoptNewFloatingEggFromDex (const juce::String& preferredRo
     else
     {
         roleName = nextRole;
+        refreshStableRoleTopInset();
         currentAnimId = 1;
         currentFrameIdx = 0;
     }
@@ -9962,14 +10128,29 @@ void VirtuPetModule::adoptNewFloatingEggFromDex (const juce::String& preferredRo
 
 juce::Image VirtuPetModule::loadSpeciesPortraitForDex (const juce::String& targetRoleName)
 {
-    if (targetRoleName.isEmpty())
+    const auto canonical = y2k::petdex::canonicalizeSpeciesName (targetRoleName);
+    const auto lookupName = canonical.isNotEmpty() ? canonical : targetRoleName.trim();
+    if (lookupName.isEmpty())
         return {};
 
     // 直接从 role_cut_by_xlsx_40x40/<RoleName>/ 读取单张 40x40 正面闲置帧（role/ 下是大张合集图，文件名不同）
     const auto cutRoot = findVirtuPetAssetsRoot();
     if (cutRoot.isDirectory())
     {
-        const auto roleDir = cutRoot.getChildFile (targetRoleName);
+        auto roleDir = cutRoot.getChildFile (lookupName);
+        if (! roleDir.isDirectory())
+        {
+            juce::Array<juce::File> roleDirs;
+            cutRoot.findChildFiles (roleDirs, juce::File::findDirectories, false);
+            for (const auto& candidate : roleDirs)
+            {
+                if (candidate.getFileName().equalsIgnoreCase (lookupName))
+                {
+                    roleDir = candidate;
+                    break;
+                }
+            }
+        }
         if (roleDir.isDirectory())
         {
             juce::Array<juce::File> pngs;
@@ -9985,7 +10166,7 @@ juce::Image VirtuPetModule::loadSpeciesPortraitForDex (const juce::String& targe
                     {
                         if (f.getFileName().endsWithIgnoreCase (suf))
                         {
-                            auto img = y2k::winwic::decodeFileSafe (f);
+                            auto img = normalizeSpriteFootBaseline (y2k::winwic::decodeFileSafe (f));
                             if (img.isValid())
                                 return img;
                         }
@@ -9993,7 +10174,7 @@ juce::Image VirtuPetModule::loadSpeciesPortraitForDex (const juce::String& targe
                 }
                 for (const auto& f : pngs)
                 {
-                    auto img = y2k::winwic::decodeFileSafe (f);
+                    auto img = normalizeSpriteFootBaseline (y2k::winwic::decodeFileSafe (f));
                     if (img.isValid())
                         return img;
                 }

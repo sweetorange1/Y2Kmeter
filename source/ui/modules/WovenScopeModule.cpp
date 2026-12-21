@@ -3403,62 +3403,101 @@ void WovenScopeModule::buildGlSnapshot()
         if (renderIR_.strands[(size_t) si].pts.size() > 1)
             strandSegsTotal += renderIR_.strands[(size_t) si].pts.size() - 1;
     const size_t histReserve = renderIR_.bars.size() * 324u + renderIR_.solidCols.size() * 432u;
-    verts.reserve (histReserve + strandSegsTotal * 108u * strandPasses + 2048u);
 
-    // 1. Background well (FBO is only auto-cleared in transparent mode, so always fill opaque/green modes)
-    if (renderIR_.greenScreenBg)
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const uint8_t curBgFlags = (uint8_t) ((showGrid ? 1u : 0u)
+                                        | (renderIR_.useDarkCanvas ? 2u : 0u)
+                                        | (renderIR_.transparentBg ? 4u : 0u)
+                                        | (renderIR_.greenScreenBg ? 8u : 0u));
+    if (glStaticBgCanvas_ != canvas
+        || std::abs (glStaticBgSplitX_ - geom.splitX) > 0.01f
+        || glStaticBgAppGen_ != curAppGen
+        || glStaticBgCol_ != renderIR_.bgColour.getARGB()
+        || glStaticGridMajCol_ != renderIR_.gridMajorColour.getARGB()
+        || glStaticGridMinCol_ != renderIR_.gridMinorColour.getARGB()
+        || glStaticBaseCol_ != renderIR_.baselineColour.getARGB()
+        || std::abs (glStaticBaseAlpha_ - renderIR_.baselineAlpha) > 1.0e-4f
+        || glStaticFlags_ != curBgFlags)
     {
-        appendQuad (verts, canvas.toFloat(), PinkXP::chromaKeyGreen());
-    }
-    else if (! renderIR_.transparentBg)
-    {
-        if (PinkXP::getSkinTokens().isChromaKey)
-            appendQuad (verts, canvas.toFloat(), renderIR_.bgColour);
-        else
-            appendWellFrame (verts, canvas, renderIR_.bgColour);
-    }
-
-    // 2. Optional reference grid (studio colormaps get cohesive palette-tinted grid)
-    if (showGrid && ! renderIR_.greenScreenBg)
-    {
-        const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
+        glStaticBgVerts_.clear();
+        size_t bgReserve = 2048u;
+        if (showGrid && ! renderIR_.greenScreenBg
+            && PinkXP::getSkinTokens().gridStyle == PinkXP::GridStyle::dottedPixel
             && ! renderIR_.useDarkCanvas && ! renderIR_.transparentBg)
         {
-            const auto dot = PinkXP::pink200.withAlpha (0.35f);
-            constexpr int dotStep = 8;
-            for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
-                for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
-                     x < (int) clip.getRight(); x += dotStep)
-                    appendClampedQuad (verts, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot, clip);
+            const size_t dotCount = (size_t) (((int) clip.getWidth() / 8 + 2) * ((int) clip.getHeight() / 8 + 2));
+            bgReserve += dotCount * 36u;
+        }
+        glStaticBgVerts_.reserve (bgReserve);
+
+        // 1. Background well (FBO is only auto-cleared in transparent mode, so always fill opaque/green modes)
+        if (renderIR_.greenScreenBg)
+        {
+            appendQuad (glStaticBgVerts_, canvas.toFloat(), PinkXP::chromaKeyGreen());
+        }
+        else if (! renderIR_.transparentBg)
+        {
+            if (PinkXP::getSkinTokens().isChromaKey)
+                appendQuad (glStaticBgVerts_, canvas.toFloat(), renderIR_.bgColour);
+            else
+                appendWellFrame (glStaticBgVerts_, canvas, renderIR_.bgColour);
         }
 
-        const auto majorCol = renderIR_.gridMajorColour;
-        const auto minorCol = renderIR_.gridMinorColour;
+        // 2. Optional reference grid (studio colormaps get cohesive palette-tinted grid)
+        if (showGrid && ! renderIR_.greenScreenBg)
+        {
+            const auto& tokens = PinkXP::getSkinTokens();
+            if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
+                && ! renderIR_.useDarkCanvas && ! renderIR_.transparentBg)
+            {
+                const auto dot = PinkXP::pink200.withAlpha (0.35f);
+                constexpr int dotStep = 8;
+                for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
+                    for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                         x < (int) clip.getRight(); x += dotStep)
+                        appendClampedQuad (glStaticBgVerts_, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot, clip);
+            }
 
-        appendGridLine (verts, clip.getX(), geom.midY, clip.getRight(), geom.midY, true, majorCol);
-        appendGridLine (verts, clip.getX(), geom.midY - geom.halfH * 0.5f,
-                        clip.getRight(), geom.midY - geom.halfH * 0.5f, false, minorCol);
-        appendGridLine (verts, clip.getX(), geom.midY + geom.halfH * 0.5f,
-                        clip.getRight(), geom.midY + geom.halfH * 0.5f, false, minorCol);
-        appendGridLine (verts, clip.getX(), geom.midY - geom.halfH,
-                        clip.getRight(), geom.midY - geom.halfH, false, minorCol);
-        appendGridLine (verts, clip.getX(), geom.midY + geom.halfH,
-                        clip.getRight(), geom.midY + geom.halfH, false, minorCol);
+            const auto majorCol = renderIR_.gridMajorColour;
+            const auto minorCol = renderIR_.gridMinorColour;
 
-        appendGridLine (verts, geom.splitX, clip.getY(), geom.splitX, clip.getBottom(), true, majorCol);
-        appendGridLine (verts, geom.historyRect.getCentreX(), clip.getY(),
-                        geom.historyRect.getCentreX(), clip.getBottom(), false, minorCol);
-        appendGridLine (verts, geom.scopeRect.getCentreX(), clip.getY(),
-                        geom.scopeRect.getCentreX(), clip.getBottom(), false, minorCol);
+            appendGridLine (glStaticBgVerts_, clip.getX(), geom.midY, clip.getRight(), geom.midY, true, majorCol);
+            appendGridLine (glStaticBgVerts_, clip.getX(), geom.midY - geom.halfH * 0.5f,
+                            clip.getRight(), geom.midY - geom.halfH * 0.5f, false, minorCol);
+            appendGridLine (glStaticBgVerts_, clip.getX(), geom.midY + geom.halfH * 0.5f,
+                            clip.getRight(), geom.midY + geom.halfH * 0.5f, false, minorCol);
+            appendGridLine (glStaticBgVerts_, clip.getX(), geom.midY - geom.halfH,
+                            clip.getRight(), geom.midY - geom.halfH, false, minorCol);
+            appendGridLine (glStaticBgVerts_, clip.getX(), geom.midY + geom.halfH,
+                            clip.getRight(), geom.midY + geom.halfH, false, minorCol);
+
+            appendGridLine (glStaticBgVerts_, geom.splitX, clip.getY(), geom.splitX, clip.getBottom(), true, majorCol);
+            appendGridLine (glStaticBgVerts_, geom.historyRect.getCentreX(), clip.getY(),
+                            geom.historyRect.getCentreX(), clip.getBottom(), false, minorCol);
+            appendGridLine (glStaticBgVerts_, geom.scopeRect.getCentreX(), clip.getY(),
+                            geom.scopeRect.getCentreX(), clip.getBottom(), false, minorCol);
+        }
+
+        // Subtle centre baseline across canvas
+        if (renderIR_.baselineAlpha > 0.01f)
+        {
+            appendClampedQuad (glStaticBgVerts_, clip.getX(), geom.midY - 0.5f, clip.getRight(), geom.midY + 0.5f,
+                               renderIR_.baselineColour.withAlpha (renderIR_.baselineAlpha * 0.45f), clip);
+        }
+
+        glStaticBgCanvas_     = canvas;
+        glStaticBgSplitX_     = geom.splitX;
+        glStaticBgAppGen_     = curAppGen;
+        glStaticBgCol_        = renderIR_.bgColour.getARGB();
+        glStaticGridMajCol_   = renderIR_.gridMajorColour.getARGB();
+        glStaticGridMinCol_   = renderIR_.gridMinorColour.getARGB();
+        glStaticBaseCol_      = renderIR_.baselineColour.getARGB();
+        glStaticBaseAlpha_    = renderIR_.baselineAlpha;
+        glStaticFlags_        = curBgFlags;
     }
 
-    // Subtle centre baseline across canvas
-    if (renderIR_.baselineAlpha > 0.01f)
-    {
-        appendClampedQuad (verts, clip.getX(), geom.midY - 0.5f, clip.getRight(), geom.midY + 0.5f,
-                           renderIR_.baselineColour.withAlpha (renderIR_.baselineAlpha * 0.45f), clip);
-    }
+    verts.reserve (glStaticBgVerts_.size() + histReserve + strandSegsTotal * 108u * strandPasses + 512u);
+    verts.insert (verts.end(), glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
     // 3. History rendering (Solid uses continuous vertical-gradient strip + ridge; Bars uses rigid integer-aligned gradient columns)
     if (! renderIR_.solidCols.empty())
@@ -3648,12 +3687,35 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
             && ! renderIR_.useDarkCanvas && ! transparent)
         {
-            g.setColour (PinkXP::pink200.withAlpha (0.35f));
+            const auto dotCol = PinkXP::pink200.withAlpha (0.35f);
             constexpr int dotStep = 8;
-            for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
-                for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
-                     x < (int) clip.getRight(); x += dotStep)
-                    g.fillRect (x, y, 1, 1);
+            const auto clipInt = clip.toNearestInt();
+            if ((juce::int64) clipInt.getWidth() * (juce::int64) clipInt.getHeight() > 200000)
+            {
+                const int y0 = (int) clip.getY();
+                const int x0 = (int) clip.getX();
+                const int parity0 = ((y0 / dotStep) % 2) * (dotStep / 2);
+                const int parity1 = (((y0 + dotStep) / dotStep) % 2) * (dotStep / 2);
+                juce::Image tile (juce::Image::ARGB, 8, 16, true, juce::SoftwareImageType());
+                {
+                    juce::Graphics tg (tile);
+                    tg.setColour (dotCol);
+                    tg.fillRect (parity0, 0, 1, 1);
+                    tg.fillRect (parity1, 8, 1, 1);
+                }
+                juce::Graphics::ScopedSaveState ss (g);
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                g.setFillType (juce::FillType (tile, juce::AffineTransform::translation ((float) x0, (float) y0)));
+                g.fillRect (clipInt);
+            }
+            else
+            {
+                g.setColour (dotCol);
+                for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
+                    for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                         x < (int) clip.getRight(); x += dotStep)
+                        g.fillRect (x, y, 1, 1);
+            }
         }
 
         const float dashLens[2] = { 3.0f, 3.0f };
@@ -3681,6 +3743,8 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         g.setColour (renderIR_.baselineColour.withAlpha (renderIR_.baselineAlpha * 0.45f));
         g.fillRect (clip.getX(), geom.midY - 0.5f, clip.getWidth(), 1.0f);
     }
+
+    const juce::int64 swCanvasArea = (juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight();
 
     auto drawStrandCpu = [&] (const StrandIR& st, StrandPass pass)
     {
@@ -3716,7 +3780,10 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         if (baseAlpha <= 0.004f)
             return;
 
-        constexpr int kChunk = 6;
+        const int kChunk = (swCanvasArea > 900000) ? 18 : (swCanvasArea > 360000 ? 12 : 6);
+        const auto joinStyle = (swCanvasArea > 360000) ? juce::PathStrokeType::beveled : juce::PathStrokeType::curved;
+        const auto capStyle  = (swCanvasArea > 360000 && strokeW <= 2.4f) ? juce::PathStrokeType::butt : juce::PathStrokeType::rounded;
+        const juce::PathStrokeType strandStroke (strokeW, joinStyle, capStyle);
         for (int i = 0; i < n - 1; i += kChunk)
         {
             const int end = juce::jmin (n - 1, i + kChunk);
@@ -3750,9 +3817,7 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
                                   .withAlpha (clamp01 (baseAlpha * avgA));
 
             g.setColour (col);
-            g.strokePath (path, juce::PathStrokeType (strokeW,
-                                                      juce::PathStrokeType::curved,
-                                                      juce::PathStrokeType::rounded));
+            g.strokePath (path, strandStroke);
         }
     };
 
@@ -3763,7 +3828,7 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     {
         const auto& cols = renderIR_.solidCols;
         const int n = (int) cols.size();
-        constexpr int kChunk = 3; // Fine slices eliminate vertical colour banding on steep drum transients
+        const int kChunk = (swCanvasArea > 900000) ? 16 : (swCanvasArea > 360000 ? 10 : 3);
 
         auto drawSolidChunk = [&] (int i0, int i1, float expandY, juce::Colour colOverride,
                                    bool useOverride, float alphaMul, bool rmsOnly, bool useVGrad)
@@ -3864,7 +3929,9 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
                     botRidge.lineTo (cols[(size_t) k].x, cols[(size_t) k].botY);
                 }
                 g.setColour (mc.contourColour.withAlpha (ridgeA));
-                const juce::PathStrokeType stroke (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+                const juce::PathStrokeType stroke (1.15f,
+                                                   swCanvasArea > 360000 ? juce::PathStrokeType::beveled : juce::PathStrokeType::curved,
+                                                   swCanvasArea > 360000 ? juce::PathStrokeType::butt    : juce::PathStrokeType::rounded);
                 g.strokePath (topRidge, stroke);
                 g.strokePath (botRidge, stroke);
             }

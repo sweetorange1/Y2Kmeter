@@ -1849,7 +1849,9 @@ void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int
     drawBackground (g, canvas);
 
     const auto plot = getPlotBounds (canvas);
-    cachedBandCount = juce::jmax (64, plot.getWidth());
+    const bool largeSw = ((juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight() > 400000);
+    cachedBandCount = largeSw ? juce::jlimit (64, 256, plot.getWidth() / 4)
+                              : juce::jmax (64, plot.getWidth());
     drawCurve (g, plot);
 
     PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);

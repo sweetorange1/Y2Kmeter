@@ -28,9 +28,11 @@ namespace y2k::appaudio
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cwchar>
-#include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -44,14 +46,38 @@ namespace
 {
     using Microsoft::WRL::ComPtr;
 
-    struct ProcEntry
+    struct ComMtaScope
     {
-        DWORD        parentPid = 0;
-        juce::String exeName;
+        bool ok = false;
+        ComMtaScope()
+        {
+            const HRESULT hr = CoInitializeEx (nullptr, COINIT_MULTITHREADED);
+            ok = SUCCEEDED (hr) || hr == RPC_E_CHANGED_MODE;
+        }
+        ~ComMtaScope()
+        {
+            if (SUCCEEDED (initHr))
+                CoUninitialize();
+        }
+        HRESULT initHr = E_FAIL;
+
+        explicit ComMtaScope (int)
+        {
+            initHr = CoInitializeEx (nullptr, COINIT_MULTITHREADED);
+            ok = SUCCEEDED (initHr) || initHr == RPC_E_CHANGED_MODE;
+        }
     };
 
-    using ProcTable = std::map<DWORD, ProcEntry>;
+    struct ProcEntry
+    {
+        DWORD   pid       = 0;
+        DWORD   parentPid = 0;
+        wchar_t exeName[MAX_PATH] {};
+    };
 
+    using ProcTable = std::vector<ProcEntry>;
+
+    // 单块连续内存快照进程表（按 pid 排序供二分查找，消除每次枚举 300+ 次红黑树节点与 String 堆分配）
     ProcTable snapshotProcesses()
     {
         ProcTable table;
@@ -60,6 +86,8 @@ namespace
         if (snap == INVALID_HANDLE_VALUE)
             return table;
 
+        table.reserve (512);
+
         PROCESSENTRY32W pe {};
         pe.dwSize = sizeof (pe);
         if (Process32FirstW (snap, &pe))
@@ -67,41 +95,54 @@ namespace
             do
             {
                 ProcEntry e;
+                e.pid       = pe.th32ProcessID;
                 e.parentPid = pe.th32ParentProcessID;
-                e.exeName   = juce::String (pe.szExeFile);
-                table[pe.th32ProcessID] = std::move (e);
+                wcsncpy_s (e.exeName, pe.szExeFile, _TRUNCATE);
+                table.push_back (e);
             }
             while (Process32NextW (snap, &pe));
         }
 
         CloseHandle (snap);
+
+        std::sort (table.begin(), table.end(), [] (const ProcEntry& a, const ProcEntry& b) noexcept
+        {
+            return a.pid < b.pid;
+        });
         return table;
+    }
+
+    const ProcEntry* findProc (const ProcTable& table, DWORD pid) noexcept
+    {
+        const auto it = std::lower_bound (table.begin(), table.end(), pid,
+                                          [] (const ProcEntry& e, DWORD target) noexcept { return e.pid < target; });
+        return (it != table.end() && it->pid == pid) ? &(*it) : nullptr;
     }
 
     // 沿父进程链向上走到"同名进程树"的根：
     //   chrome.exe(子) → chrome.exe(子) → chrome.exe(浏览器主进程) → explorer.exe
     //                                     ^ 返回这个
     //   父进程已退出（查不到）或换了 exe 名就停。步数封顶防环（PID 复用的极端情况）。
-    DWORD rootOfSameExe (const ProcTable& table, DWORD pid)
+    DWORD rootOfSameExe (const ProcTable& table, DWORD pid) noexcept
     {
-        auto it = table.find (pid);
-        if (it == table.end())
+        const ProcEntry* cur = findProc (table, pid);
+        if (cur == nullptr)
             return pid;
 
-        const juce::String exe = it->second.exeName;
+        const wchar_t* const exe = cur->exeName;
 
         for (int guard = 0; guard < 64; ++guard)
         {
-            const DWORD parent = it->second.parentPid;
+            const DWORD parent = cur->parentPid;
             if (parent == 0 || parent == pid)
                 break;
 
-            auto pit = table.find (parent);
-            if (pit == table.end() || ! pit->second.exeName.equalsIgnoreCase (exe))
+            const ProcEntry* pEntry = findProc (table, parent);
+            if (pEntry == nullptr || _wcsicmp (pEntry->exeName, exe) != 0)
                 break;
 
             pid = parent;
-            it  = pit;
+            cur = pEntry;
         }
 
         return pid;
@@ -190,20 +231,27 @@ namespace
     }
 
     // 只是"有窗口"而不可能是用户想采集的系统外壳进程
-    bool isShellProcess (const juce::String& exeName)
+    bool isShellProcess (const wchar_t* exeName) noexcept
     {
-        static const juce::StringArray names
+        if (exeName == nullptr || exeName[0] == L'\0')
+            return false;
+
+        static constexpr const wchar_t* kShellNames[] =
         {
-            "explorer.exe",              // 桌面 / 任务栏 / 资源管理器
-            "ApplicationFrameHost.exe",  // UWP 窗口外框（声音来自真正的应用进程，会话枚举能拿到）
-            "TextInputHost.exe",
-            "SystemSettings.exe",
-            "ShellExperienceHost.exe",
-            "SearchHost.exe",
-            "StartMenuExperienceHost.exe",
+            L"explorer.exe",              // 桌面 / 任务栏 / 资源管理器
+            L"ApplicationFrameHost.exe",  // UWP 窗口外框（声音来自真正的应用进程，会话枚举能拿到）
+            L"TextInputHost.exe",
+            L"SystemSettings.exe",
+            L"ShellExperienceHost.exe",
+            L"SearchHost.exe",
+            L"StartMenuExperienceHost.exe",
         };
 
-        return names.contains (exeName, true);
+        for (const wchar_t* name : kShellNames)
+            if (_wcsicmp (exeName, name) == 0)
+                return true;
+
+        return false;
     }
 
     // 进程的完整 exe 路径；读不到返回空串
@@ -214,36 +262,44 @@ namespace
         return QueryFullProcessImageNameW (process, 0, path, &pathLen) ? juce::String (path) : juce::String();
     }
 
-    // exe 版本资源里的 FileDescription（"Google Chrome" / "Spotify" ...）；取不到返回空串。
-    //   · 提权 / 受保护进程 OpenProcess 会失败 → 由调用方回退到 exe 名。
-    //   · 按完整路径缓存（含空结果）：下拉弹出时在 UI 主线程枚举数十个进程，
-    //     避免每次打开都对每个 exe 重复走磁盘 GetFileVersionInfoW I/O。
-    juce::String queryFileDescription (DWORD pid)
+    juce::String queryImagePathForPid (DWORD pid)
     {
         HANDLE process = OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
         if (process == nullptr)
             return {};
-
         const juce::String path = queryImagePath (process);
         CloseHandle (process);
-        if (path.isEmpty())
-            return {};
+        return path;
+    }
 
-        const std::string cacheKey = path.toLowerCase().toStdString();
-        static std::mutex cacheMutex;
-        static std::unordered_map<std::string, juce::String> descCache;
+    std::mutex                                           gDescCacheMutex;
+    std::unordered_map<std::string, juce::String>        gDescCache;
+
+    bool tryGetCachedFileDescription (const std::string& cacheKey, juce::String& outDesc)
+    {
+        std::lock_guard<std::mutex> guard (gDescCacheMutex);
+        if (const auto it = gDescCache.find (cacheKey); it != gDescCache.end())
         {
-            std::lock_guard<std::mutex> guard (cacheMutex);
-            if (auto it = descCache.find (cacheKey); it != descCache.end())
-                return it->second;
+            outDesc = it->second;
+            return true;
+        }
+        return false;
+    }
+
+    juce::String loadAndCacheFileDescriptionFromDisk (const juce::String& path, const std::string& cacheKey)
+    {
+        {
+            juce::String cached;
+            if (tryGetCachedFileDescription (cacheKey, cached))
+                return cached;
         }
 
         auto storeCache = [&] (const juce::String& result) -> juce::String
         {
-            std::lock_guard<std::mutex> guard (cacheMutex);
-            if (descCache.size() >= 512)
-                descCache.clear();
-            descCache[cacheKey] = result;
+            std::lock_guard<std::mutex> guard (gDescCacheMutex);
+            if (gDescCache.size() >= 512)
+                gDescCache.clear();
+            gDescCache[cacheKey] = result;
             return result;
         };
 
@@ -289,6 +345,164 @@ namespace
         // 没有 Translation 表的老程序：试一下最常见的 en-US / Unicode
         return storeCache (readDescription (0x0409, 0x04B0));
     }
+
+    // 后台预热线程：启动期或下拉框超时溢出的 exe 路径在此异步解析，永不卡住 UI 线程
+    class FileDescPrewarmer
+    {
+    public:
+        static FileDescPrewarmer& instance()
+        {
+            static FileDescPrewarmer s;
+            return s;
+        }
+
+        void requestFullPrewarm()
+        {
+            std::lock_guard<std::mutex> lock (mutex_);
+            if (shuttingDown_)
+                return;
+            fullScanPending_ = true;
+            ensureWorkerLocked();
+            cv_.notify_one();
+        }
+
+        void enqueueDeferredPaths (std::vector<juce::String>&& paths)
+        {
+            if (paths.empty())
+                return;
+
+            std::lock_guard<std::mutex> lock (mutex_);
+            if (shuttingDown_)
+                return;
+
+            for (auto& p : paths)
+                if (deferredPaths_.size() < 256)
+                    deferredPaths_.push_back (std::move (p));
+
+            ensureWorkerLocked();
+            cv_.notify_one();
+        }
+
+        void shutdown()
+        {
+            std::thread toJoin;
+            {
+                std::lock_guard<std::mutex> lock (mutex_);
+                shuttingDown_    = true;
+                fullScanPending_ = false;
+                deferredPaths_.clear();
+                if (workerStarted_)
+                {
+                    toJoin         = std::move (worker_);
+                    workerStarted_ = false;
+                }
+            }
+            cv_.notify_all();
+            if (toJoin.joinable())
+                toJoin.join();
+        }
+
+    private:
+        FileDescPrewarmer() = default;
+        ~FileDescPrewarmer() = default;
+
+        void ensureWorkerLocked()
+        {
+            if (! workerStarted_)
+            {
+                worker_        = std::thread ([this] { workerLoop(); });
+                workerStarted_ = true;
+            }
+        }
+
+        void workerLoop()
+        {
+            ComMtaScope com (0);
+
+            for (;;)
+            {
+                bool doFullScan = false;
+                std::vector<juce::String> batch;
+                {
+                    std::unique_lock<std::mutex> lock (mutex_);
+                    cv_.wait (lock, [this]
+                    {
+                        return shuttingDown_ || fullScanPending_ || ! deferredPaths_.empty();
+                    });
+
+                    if (shuttingDown_)
+                        return;
+
+                    doFullScan       = fullScanPending_;
+                    fullScanPending_ = false;
+                    batch.swap (deferredPaths_);
+                }
+
+                for (const auto& path : batch)
+                {
+                    if (isShuttingDown())
+                        return;
+                    if (path.isNotEmpty())
+                        loadAndCacheFileDescriptionFromDisk (path, path.toLowerCase().toStdString());
+                }
+
+                if (doFullScan && ! isShuttingDown() && com.ok)
+                {
+                    const auto  table   = snapshotProcesses();
+                    const DWORD selfPid = GetCurrentProcessId();
+                    std::vector<DWORD> candidateRoots;
+                    candidateRoots.reserve (64);
+
+                    auto pushRoot = [&] (DWORD pid, bool fromWindow)
+                    {
+                        if (pid == 0 || pid == selfPid)
+                            return;
+                        const DWORD root = rootOfSameExe (table, pid);
+                        if (root == selfPid)
+                            return;
+                        const ProcEntry* entry = findProc (table, root);
+                        if (entry == nullptr || entry->exeName[0] == L'\0')
+                            return;
+                        if (fromWindow && isShellProcess (entry->exeName))
+                            return;
+                        if (std::find (candidateRoots.begin(), candidateRoots.end(), root) == candidateRoots.end())
+                            candidateRoots.push_back (root);
+                    };
+
+                    for (const auto& s : enumerateAudioSessions())
+                        pushRoot (s.pid, false);
+
+                    std::vector<DWORD> winPids;
+                    EnumWindows (collectWindowPids, reinterpret_cast<LPARAM> (&winPids));
+                    for (const DWORD pid : winPids)
+                        pushRoot (pid, true);
+
+                    for (const DWORD rootPid : candidateRoots)
+                    {
+                        if (isShuttingDown())
+                            return;
+                        const juce::String path = queryImagePathForPid (rootPid);
+                        if (path.isNotEmpty())
+                            loadAndCacheFileDescriptionFromDisk (path, path.toLowerCase().toStdString());
+                    }
+                }
+            }
+        }
+
+        bool isShuttingDown()
+        {
+            std::lock_guard<std::mutex> lock (mutex_);
+            return shuttingDown_;
+        }
+
+        std::mutex                mutex_;
+        std::condition_variable   cv_;
+        std::vector<juce::String> deferredPaths_;
+        bool                      fullScanPending_ = false;
+        bool                      shuttingDown_    = false;
+        bool                      workerStarted_   = false;
+        std::thread               worker_;
+    };
 } // namespace
 
 bool isProcessLoopbackSupported()
@@ -320,12 +534,35 @@ bool isProcessLoopbackSupported()
     return supported;
 }
 
+void prewarmCapturableAppsAsync()
+{
+    if (isProcessLoopbackSupported())
+        FileDescPrewarmer::instance().requestFullPrewarm();
+}
+
+void shutdownCapturableAppsPrewarmer()
+{
+    FileDescPrewarmer::instance().shutdown();
+}
+
 juce::Array<AppAudioTarget> listCapturableApps()
 {
     juce::Array<AppAudioTarget> result;
 
     if (! isProcessLoopbackSupported())
         return result;
+
+    // 400ms 短周期快照缓存：避免连续点击下拉框时重复触发跨进程 COM 音频会话查询
+    static std::mutex                            sListCacheMutex;
+    static std::chrono::steady_clock::time_point sLastListTime {};
+    static juce::Array<AppAudioTarget>           sLastListResult;
+    static bool                                  sHasCachedList = false;
+    {
+        std::lock_guard<std::mutex> guard (sListCacheMutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (sHasCachedList && (now - sLastListTime) < std::chrono::milliseconds (400))
+            return sLastListResult;
+    }
 
     const auto  table   = snapshotProcesses();
     const DWORD selfPid = GetCurrentProcessId();
@@ -336,6 +573,7 @@ juce::Array<AppAudioTarget> listCapturableApps()
         DWORD          rootPid = 0;
     };
     std::vector<Found> found;
+    found.reserve (64);
 
     // 音频会话 + 可见顶层窗口合并成一份全量列表，按 exe 名去重
     //   （一个程序可能在多个设备 / 多个子进程上各有会话，还可能同时有窗口）。
@@ -348,14 +586,14 @@ juce::Array<AppAudioTarget> listCapturableApps()
         if (root == selfPid)
             return;
 
-        const auto it = table.find (root);
-        if (it == table.end() || it->second.exeName.isEmpty())
+        const ProcEntry* entry = findProc (table, root);
+        if (entry == nullptr || entry->exeName[0] == L'\0')
             return;   // 会话还在但进程已退出
 
-        const auto& exe = it->second.exeName;
-        if (fromWindow && isShellProcess (exe))
+        if (fromWindow && isShellProcess (entry->exeName))
             return;
 
+        const juce::String exe (entry->exeName);
         for (auto& f : found)
         {
             if (f.target.exeName.equalsIgnoreCase (exe))
@@ -376,16 +614,48 @@ juce::Array<AppAudioTarget> listCapturableApps()
         addProcess (session.pid, session.active, false);
 
     std::vector<DWORD> windowPids;
+    windowPids.reserve (64);
     EnumWindows (collectWindowPids, reinterpret_cast<LPARAM> (&windowPids));
     for (const DWORD pid : windowPids)
         addProcess (pid, false, true);
 
+    // 严控未命中缓存的磁盘 GetFileVersionInfoW 总耗时 <= 4ms：
+    //   已预热条目 O(1) 内存直接命中；突发新进程若遇慢盘/杀软扫描超出 4ms 预算，
+    //   本次先用无扩展名回退显示并投递后台线程异步补全缓存，彻底杜绝点开下拉菜单卡顿。
+    constexpr double kMaxDiskIoBudgetMs = 4.0;
+    double           diskIoSpentMs      = 0.0;
+    std::vector<juce::String> deferredPaths;
+
     for (auto& f : found)
     {
-        f.target.displayName = queryFileDescription (f.rootPid);
+        const juce::String path = queryImagePathForPid (f.rootPid);
+        if (path.isNotEmpty())
+        {
+            const std::string cacheKey = path.toLowerCase().toStdString();
+            juce::String desc;
+            if (tryGetCachedFileDescription (cacheKey, desc))
+            {
+                f.target.displayName = desc;
+            }
+            else if (diskIoSpentMs < kMaxDiskIoBudgetMs)
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                f.target.displayName = loadAndCacheFileDescriptionFromDisk (path, cacheKey);
+                diskIoSpentMs += std::chrono::duration<double, std::milli> (
+                                     std::chrono::steady_clock::now() - t0).count();
+            }
+            else
+            {
+                deferredPaths.push_back (path);
+            }
+        }
+
         if (f.target.displayName.isEmpty())
             f.target.displayName = fallbackDisplayName (f.target.exeName);
     }
+
+    if (! deferredPaths.empty())
+        FileDescPrewarmer::instance().enqueueDeferredPaths (std::move (deferredPaths));
 
     // 同名消歧：不同 exe 共享同一 FileDescription 时（例如多个 Java / Electron 程序），
     //   附上括号里的 exe 名让用户能分辨；不撞名时保持清爽原名。
@@ -410,6 +680,13 @@ juce::Array<AppAudioTarget> listCapturableApps()
     for (auto& f : found)
         result.add (std::move (f.target));
 
+    {
+        std::lock_guard<std::mutex> guard (sListCacheMutex);
+        sLastListTime   = std::chrono::steady_clock::now();
+        sLastListResult = result;
+        sHasCachedList  = true;
+    }
+
     return result;
 }
 
@@ -419,12 +696,13 @@ std::uint32_t resolveTargetProcessId (const juce::String& exeName)
         return 0;
 
     const auto table = snapshotProcesses();
+    const wchar_t* const targetWide = exeName.toWideCharPointer();
 
     // 候选 = 该 exe 名下所有"进程树根"（一个程序开多份就有多个根）
     std::vector<DWORD> roots;
-    for (const auto& [pid, entry] : table)
-        if (entry.exeName.equalsIgnoreCase (exeName) && rootOfSameExe (table, pid) == pid)
-            roots.push_back (pid);
+    for (const auto& entry : table)
+        if (_wcsicmp (entry.exeName, targetWide) == 0 && rootOfSameExe (table, entry.pid) == entry.pid)
+            roots.push_back (entry.pid);
 
     if (roots.empty())
         return 0;
@@ -477,6 +755,8 @@ bool isProcessRunning (std::uint32_t pid, const juce::String& exeName)
 namespace y2k::appaudio
 {
     bool isProcessLoopbackSupported()                              { return false; }
+    void prewarmCapturableAppsAsync()                              {}
+    void shutdownCapturableAppsPrewarmer()                         {}
     juce::Array<AppAudioTarget> listCapturableApps()               { return {}; }
     std::uint32_t resolveTargetProcessId (const juce::String&)     { return 0; }
     bool isProcessRunning (std::uint32_t, const juce::String&)     { return false; }

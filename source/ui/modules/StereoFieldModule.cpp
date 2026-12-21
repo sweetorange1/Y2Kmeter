@@ -578,13 +578,23 @@ void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
         trailNeedsUpdate = false;
     }
 
-    // 逐层合成（低 → 中 → 高）；未染色的层为空图，直接跳过
-    for (auto& img : trailImage)
+    // 逐层合成（低 → 中 → 高）；未染色的层为空图，直接跳过。
+    // 大尺寸/全屏软件回退（如 1920x1080 / 2560x1440 下 trailImage 按 scale=0.25 缩至 640x360）必须走
+    // lowResamplingQuality，避免 3 层 CPU 双线性插值放大在消息线程产生 40~120 ms/帧阻塞。
     {
-        if (! img.isValid()) continue;
-        g.drawImage (img,
-                     canvas.getX(), canvas.getY(), canvas.getWidth(), canvas.getHeight(),
-                     0, 0, img.getWidth(), img.getHeight());
+        juce::Graphics::ScopedSaveState ss (g);
+        if ((juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight() > 240000
+            || g.getInternalContext().getPhysicalPixelScaleFactor() != 1.0f)
+        {
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        }
+        for (auto& img : trailImage)
+        {
+            if (! img.isValid()) continue;
+            g.drawImage (img,
+                         canvas.getX(), canvas.getY(), canvas.getWidth(), canvas.getHeight(),
+                         0, 0, img.getWidth(), img.getHeight());
+        }
     }
 
     PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);

@@ -552,8 +552,10 @@ public:
         {
             shader_->use();
 
-            const bool needSsaa = ((juce::int64) snap->logicalW * (juce::int64) snap->logicalH * 4
-                                   <= 16 * 1000 * 1000);
+            // Large canvases (> 750x500 = 375k logical px) are already crisp at 1x FBO;
+            // capping 2x SSAA here avoids 59 MB (5120x2880) FBO allocations & blits at 2560x1440.
+            const bool needSsaa = ((juce::int64) snap->logicalW * (juce::int64) snap->logicalH
+                                   <= 750 * 500);
             const int kSsaa = needSsaa ? 2 : 1;
             const int fboW  = snap->logicalW * kSsaa;
             const int fboH  = snap->logicalH * kSsaa;

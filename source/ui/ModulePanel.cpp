@@ -1950,10 +1950,20 @@ void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 {
     buildParamDefs (out);
 
-    out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
-        "ON: clicking inside this module triggers interactive Toybox effects. "
-        "OFF: disables all click interaction effects inside this module.")
-        .in ("Interact"));
+    if (moduleType == ModuleType::spectrogram3d)
+    {
+        out.push_back (ParamDef::toggle (kParamToyInteract, "View drag",
+            "ON: drag inside the 3D canvas to orbit view angle, scroll wheel to zoom, double-click to reset. "
+            "OFF: lock the 3D camera so mouse clicks pass through cleanly.")
+            .in ("Interact"));
+    }
+    else
+    {
+        out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
+            "ON: clicking inside this module triggers interactive Toybox effects. "
+            "OFF: disables all click interaction effects inside this module.")
+            .in ("Interact"));
+    }
     out.push_back (ParamDef::toggle (kParamToyEmojiBurst, "Emoji burst on click",
         "ON: clicking inside this module also pops floating emojis like clicking empty background space.")
         .in ("Interact"));

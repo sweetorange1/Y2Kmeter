@@ -1297,7 +1297,7 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
     }
 
     const int N = juce::jlimit (8, crestHistLen, juce::roundToInt (histSpanSec * (float) kHistRate));
-    const int drawN = juce::jmin (N, juce::jmax (2, plot.getWidth()));
+    const int drawN = juce::jmin (N, juce::jmax (2, juce::jmin (plot.getWidth(), 960)));
     const float w = (float) plot.getWidth();
     const float h = (float) plot.getHeight();
 

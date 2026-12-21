@@ -1772,8 +1772,22 @@ void WaveformModule::syncSoftwareRingImage (int innerW, int innerH) const
 
     if (needFull)
     {
-        for (int s = 0; s < ringW_; ++s)
-            copyColumn (s);
+        // 32x32 L1 cache-blocked transpose prevents 3.7M column-strided cache/TLB misses on 2560x1440 rebuilds.
+        constexpr int kTile = 32;
+        for (int yBase = 0; yBase < ringH_; yBase += kTile)
+        {
+            const int yEnd = juce::jmin (ringH_, yBase + kTile);
+            for (int sBase = 0; sBase < ringW_; sBase += kTile)
+            {
+                const int sEnd = juce::jmin (ringW_, sBase + kTile);
+                for (int s = sBase; s < sEnd; ++s)
+                {
+                    const juce::uint32* srcCol = ringColMajor_.data() + (size_t) s * (size_t) ringH_;
+                    for (int y = yBase; y < yEnd; ++y)
+                        reinterpret_cast<juce::uint32*> (bd.getLinePointer (y))[s] = srcCol[y];
+                }
+            }
+        }
     }
     else
     {

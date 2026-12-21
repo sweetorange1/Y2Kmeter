@@ -2442,6 +2442,22 @@ void populateBuiltInPresetAccordionMetadata (int presetId, PresetAccordionItem& 
 //   无系统标题栏，ModulePanel 自身的 PinkXP 标题栏作为窗口 chrome。
 //   关闭按钮触发 dock 回 workspace。
 // ==========================================================
+namespace
+{
+    struct FloatingSoftwareFlushPacer
+    {
+        double lastFlushEndMs  = 0.0;
+        double lastFlushCostMs = 0.0;
+        double emaFlushCostMs  = 0.0;
+    };
+
+    std::unordered_map<const void*, FloatingSoftwareFlushPacer>& floatingSoftwareFlushPacers()
+    {
+        static std::unordered_map<const void*, FloatingSoftwareFlushPacer> pacers;
+        return pacers;
+    }
+}
+
 Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     const juce::String& name,
     ModulePanel& module,
@@ -2539,6 +2555,8 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
             floatingInteractiveResizing_ = false;
             PinkXP::endInteractiveWindowResize();
         }
+        if (auto it = floatingSoftwareFlushPacers().find (this); it != floatingSoftwareFlushPacers().end())
+            it->second.lastFlushEndMs = 0.0;
         if (moduleAttached_)
         {
             const auto mt = module_.getModuleType();
@@ -2573,6 +2591,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::~FloatingModuleWindow()
     tooltip_.reset();
     detachHostedModule();
     clearContentComponent();
+    floatingSoftwareFlushPacers().erase (this);
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::GlHostComponent::resized()
@@ -3439,13 +3458,45 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::flushPacedRepaint()
     }
 
     // 软件浮窗（如 Steam Overlay 单 GL 兼容模式下的 WS_EX_LAYERED 脱离窗）：
-    //   在主窗 VBlank 分发完毕的同一拍立即冲刷脏区，避免延迟落入低优先级 WM_PAINT / 跨 VBlank 漂移造成卡顿。
+    //   · 常规小尺寸且快速完成（<= 6.5 ms）时在 VBlank 同拍立即冲刷，保持满 60 FPS；
+    //   · 超大面积（> 700,000 逻辑像素，如 1080p/2K/4K 全屏）或软件绘制 + UpdateLayeredWindow 耗时 > 6.5 ms 时，
+    //     启用自适应帧间隔保护（占空比上限 ~40%，预留 >= 60% 消息线程空闲给输入事件与主窗 GL），
+    //     同时抑制 120/144/240 Hz 显示器在大尺寸软件浮窗上高频同步阻塞消息线程。
     if (! flushingSoftwareRepaint_ && isVisible() && ! isIconicOrMinimised())
     {
         if (auto* peer = getPeer())
         {
+            auto& pacer = floatingSoftwareFlushPacers()[this];
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const juce::int64 logicalArea = (juce::int64) getWidth() * (juce::int64) getHeight();
+            const double refCostMs = juce::jmax (pacer.lastFlushCostMs, pacer.emaFlushCostMs);
+
+            double minIntervalMs = 0.0;
+            if (refCostMs > 6.5 || logicalArea > 700000)
+                minIntervalMs = juce::jlimit (15.5, 66.0, juce::jmax (15.5, refCostMs * 2.5));
+            else if (logicalArea > 350000)
+                minIntervalMs = 14.5;
+
+            if (minIntervalMs > 0.0 && pacer.lastFlushEndMs > 0.0
+                && (nowMs - pacer.lastFlushEndMs) < minIntervalMs)
+            {
+                return;
+            }
+
             const juce::ScopedValueSetter<bool> guard (flushingSoftwareRepaint_, true, false);
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
             peer->performAnyPendingRepaintsNow();
+            const double t1 = juce::Time::getMillisecondCounterHiRes();
+            const double costMs = juce::jmax (0.0, t1 - t0);
+
+            if (costMs >= 0.15 || logicalArea <= 200000)
+            {
+                pacer.lastFlushEndMs  = t1;
+                pacer.lastFlushCostMs = costMs;
+                pacer.emaFlushCostMs  = (pacer.emaFlushCostMs <= 0.0)
+                                            ? costMs
+                                            : (pacer.emaFlushCostMs * 0.70 + costMs * 0.30);
+            }
         }
     }
 }
@@ -3878,6 +3929,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         if (wasLocked)
             setLayoutLocked (true);
     }
+
+    if (auto it = floatingSoftwareFlushPacers().find (this); it != floatingSoftwareFlushPacers().end())
+        it->second.lastFlushEndMs = 0.0;
 
     triggerAsyncUpdate();
 }

@@ -2755,6 +2755,9 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     const auto sharedFrame = (editor_ != nullptr) ? editor_->copyMilkdropSharedFrame() : juce::Image();
     if (sharedFrame.isValid())
     {
+      juce::Graphics::ScopedSaveState ss (g);
+      if ((juce::int64) content.getWidth() * (juce::int64) content.getHeight() > 240000)
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
       g.drawImage (sharedFrame, content.toFloat(), juce::RectanglePlacement::stretchToFit);
     }
     else
@@ -2777,7 +2780,12 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       // 优先显示最后一帧快照，消除 detach/attach 重建期间的黑屏闪烁
       auto snapshot = (glView != nullptr) ? glView->GetLastFrameSnapshot() : juce::Image();
       if (snapshot.isValid())
+      {
+        juce::Graphics::ScopedSaveState ss (g);
+        if ((juce::int64) content.getWidth() * (juce::int64) content.getHeight() > 240000)
+          g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         g.drawImage(snapshot, content.toFloat());
+      }
       else if (! transparentBackdrop)
         g.fillAll(juce::Colours::black);
     }
@@ -2788,6 +2796,9 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       auto snapshot = glView->GetLastFrameSnapshot();
       if (snapshot.isValid())
       {
+        juce::Graphics::ScopedSaveState ss (g);
+        if ((juce::int64) content.getWidth() * (juce::int64) content.getHeight() > 240000)
+          g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
         g.drawImage(snapshot, content.toFloat());
       }
       else

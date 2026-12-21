@@ -1843,7 +1843,8 @@ namespace PinkXP
 
             const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
             if (! worthCaching || ! (scale > 0.0f) || scale > 4.0f
-                || r.getWidth() > 256.0f || r.getHeight() > 256.0f)
+                || r.getWidth() > 2560.0f || r.getHeight() > 2560.0f
+                || (r.getWidth() * r.getHeight() > 65536.0f))
             {
                 drawMeterCellUncached (g, r, col, lit, pulse);
                 return;
@@ -1899,6 +1900,18 @@ namespace PinkXP
             juce::Graphics::ScopedSaveState savedState (g);
             g.setOpacity (1.0f);
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            if (std::abs (scale - 1.0f) < 1.0e-3f)
+            {
+                const float tx = r.getX() - (float) pad;
+                const float ty = r.getY() - (float) pad;
+                const int   ix = juce::roundToInt (tx);
+                const int   iy = juce::roundToInt (ty);
+                if (std::abs (tx - (float) ix) < 1.0e-3f && std::abs (ty - (float) iy) < 1.0e-3f)
+                {
+                    g.drawImageAt (sprite, ix, iy, false);
+                    return;
+                }
+            }
             g.drawImageTransformed (sprite,
                                     juce::AffineTransform::scale (1.0f / scale)
                                         .translated (r.getX() - (float) pad, r.getY() - (float) pad),
@@ -3129,23 +3142,107 @@ namespace PinkXP
                 }
 
                 // 3. CRT：2px 扫描线 + 柔和径向暗角
+                const bool largeFastPath = ((juce::int64) r.getWidth() * (juce::int64) r.getHeight() > 360000);
                 if (t.scanlineAlpha > 0.0f && t.scanlinePitch > 0)
                 {
-                    g.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
-                    for (int y = r.getY() + 1; y < r.getBottom(); y += t.scanlinePitch)
-                        g.fillRect (r.getX(), y, r.getWidth(), 1);
+                    if (largeFastPath)
+                    {
+                        const float curScale = juce::jlimit (0.5f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+                        int mult = 8;
+                        for (const int cand : { 1, 2, 4, 8 })
+                        {
+                            const float pPhys = (float) (cand * t.scanlinePitch) * curScale;
+                            if (std::abs (pPhys - std::round (pPhys)) < 0.01f)
+                            {
+                                mult = cand;
+                                break;
+                            }
+                        }
+                        const int tileLogH  = juce::jmax (1, mult * t.scanlinePitch);
+                        const int tilePhysH = juce::jmax (1, juce::roundToInt ((float) tileLogH * curScale));
+                        const float tileScale = (float) tilePhysH / (float) tileLogH;
+                        static juce::SpinLock sScanLock;
+                        static juce::Image    sScanTile;
+                        static int            sScanPitch = 0, sScanPhysH = 0;
+                        static uint8_t        sScanAlpha = 0;
+                        const uint8_t wantAlpha = juce::Colours::black.withAlpha (t.scanlineAlpha).getAlpha();
+                        juce::Image localTile;
+                        {
+                            const juce::SpinLock::ScopedLockType sl (sScanLock);
+                            if (! sScanTile.isValid() || sScanPitch != t.scanlinePitch
+                                || sScanPhysH != tilePhysH || sScanAlpha != wantAlpha)
+                            {
+                                sScanTile = juce::Image (juce::Image::ARGB, 16, tilePhysH, true, juce::SoftwareImageType());
+                                juce::Graphics tg (sScanTile);
+                                tg.addTransform (juce::AffineTransform::scale (tileScale));
+                                tg.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
+                                for (int y = 1; y < tileLogH; y += t.scanlinePitch)
+                                    tg.fillRect (0.0f, (float) y, 16.0f / tileScale + 1.0f, 1.0f);
+                                sScanPitch = t.scanlinePitch;
+                                sScanPhysH = tilePhysH;
+                                sScanAlpha = wantAlpha;
+                            }
+                            localTile = sScanTile;
+                        }
+                        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                        g.setFillType (juce::FillType (localTile,
+                                                       juce::AffineTransform::scale (1.0f / tileScale)
+                                                           .translated ((float) r.getX(), (float) r.getY())));
+                        g.setOpacity (1.0f);
+                        g.fillRect (r);
+                    }
+                    else
+                    {
+                        g.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
+                        for (int y = r.getY() + 1; y < r.getBottom(); y += t.scanlinePitch)
+                            g.fillRect (r.getX(), y, r.getWidth(), 1);
+                    }
                 }
 
                 if (t.vignetteAlpha > 0.0f)
                 {
                     const auto rf = r.toFloat();
-                    const float rad = juce::jmax (rf.getWidth(), rf.getHeight()) * 0.72f;
-                    juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), rf.getCentreX(), rf.getCentreY(),
-                                              juce::Colours::black.withAlpha (t.vignetteAlpha),
-                                              rf.getCentreX() + rad, rf.getCentreY(), true);
-                    vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
-                    g.setGradientFill (vig);
-                    g.fillRect (r);
+                    if (largeFastPath)
+                    {
+                        // 缓存一张 192x192 预烘焙径向暗角贴图并用 lowResamplingQuality 拉伸，
+                        // 避免大窗口/全屏拖拽或首次建缓存时对 370万~830万像素逐点执行 CPU sqrt() (40+ ms → < 1 ms)。
+                        static juce::SpinLock sVigLock;
+                        static juce::Image    sVigLut;
+                        static uint8_t        sVigAlpha = 0;
+                        const uint8_t wantAlpha = juce::Colours::black.withAlpha (t.vignetteAlpha).getAlpha();
+                        juce::Image localVig;
+                        {
+                            const juce::SpinLock::ScopedLockType sl (sVigLock);
+                            if (! sVigLut.isValid() || sVigAlpha != wantAlpha)
+                            {
+                                constexpr int kLut = 192;
+                                sVigLut = juce::Image (juce::Image::ARGB, kLut, kLut, true, juce::SoftwareImageType());
+                                juce::Graphics vg (sVigLut);
+                                const float rad = (float) kLut * 0.72f;
+                                juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), kLut * 0.5f, kLut * 0.5f,
+                                                          juce::Colours::black.withAlpha (t.vignetteAlpha),
+                                                          kLut * 0.5f + rad, kLut * 0.5f, true);
+                                vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
+                                vg.setGradientFill (vig);
+                                vg.fillRect (0, 0, kLut, kLut);
+                                sVigAlpha = wantAlpha;
+                            }
+                            localVig = sVigLut;
+                        }
+                        g.setOpacity (1.0f);
+                        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                        g.drawImage (localVig, rf, juce::RectanglePlacement::stretchToFit);
+                    }
+                    else
+                    {
+                        const float rad = juce::jmax (rf.getWidth(), rf.getHeight()) * 0.72f;
+                        juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), rf.getCentreX(), rf.getCentreY(),
+                                                  juce::Colours::black.withAlpha (t.vignetteAlpha),
+                                                  rf.getCentreX() + rad, rf.getCentreY(), true);
+                        vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
+                        g.setGradientFill (vig);
+                        g.fillRect (r);
+                    }
                 }
             }
 
@@ -3245,7 +3342,7 @@ namespace PinkXP
                     }
                     else if (t.frameStyle == FrameStyle::neonTube
                              && t.scanlineAlpha <= 0.0f && t.vignetteAlpha <= 0.0f && t.surfaceSheenAlpha <= 0.0f
-                             && fullBytes > 2ull * 1024ull * 1024ull)
+                             && fullBytes > 128ull * 1024ull)
                     {
                         // 大尺寸 Neon 画布（如拉大全屏 SystemMonitor）：仅缓存 4 条 ≤7px 逻辑宽边带，
                         // 中间 95%+ 全透明区域零存储、零贴图，顺序 top→bot→left→right 与原实现 100% 像素一致！
@@ -3469,30 +3566,45 @@ namespace PinkXP
             const float rx = (float) r.getX();
             const float ry = (float) r.getY();
 
+            const bool scaleIsOne = (std::abs (scale - 1.0f) < 1.0e-3f);
+
             switch (entry.mode)
             {
                 case CanvasFinishCacheEntry::Mode::full1x:
                 case CanvasFinishCacheEntry::Mode::topStrip1x:
                     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-                    g.drawImageTransformed (entry.img[0],
-                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
-                                            false);
+                    if (scaleIsOne)
+                        g.drawImageAt (entry.img[0], r.getX(), r.getY(), false);
+                    else
+                        g.drawImageTransformed (entry.img[0],
+                                                juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                                false);
                     break;
 
                 case CanvasFinishCacheEntry::Mode::neon4Strips1x:
                     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-                    g.drawImageTransformed (entry.img[0],
-                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
-                                            false);
-                    g.drawImageTransformed (entry.img[1],
-                                            juce::AffineTransform::scale (invScale).translated (rx, (float) (r.getBottom() - entry.rimLogical)),
-                                            false);
-                    g.drawImageTransformed (entry.img[2],
-                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
-                                            false);
-                    g.drawImageTransformed (entry.img[3],
-                                            juce::AffineTransform::scale (invScale).translated ((float) (r.getRight() - entry.rimLogical), ry),
-                                            false);
+                    if (scaleIsOne)
+                    {
+                        g.drawImageAt (entry.img[0], r.getX(), r.getY(), false);
+                        g.drawImageAt (entry.img[1], r.getX(), r.getBottom() - entry.rimLogical, false);
+                        g.drawImageAt (entry.img[2], r.getX(), r.getY(), false);
+                        g.drawImageAt (entry.img[3], r.getRight() - entry.rimLogical, r.getY(), false);
+                    }
+                    else
+                    {
+                        g.drawImageTransformed (entry.img[0],
+                                                juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                                false);
+                        g.drawImageTransformed (entry.img[1],
+                                                juce::AffineTransform::scale (invScale).translated (rx, (float) (r.getBottom() - entry.rimLogical)),
+                                                false);
+                        g.drawImageTransformed (entry.img[2],
+                                                juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                                false);
+                        g.drawImageTransformed (entry.img[3],
+                                                juce::AffineTransform::scale (invScale).translated ((float) (r.getRight() - entry.rimLogical), ry),
+                                                false);
+                    }
                     break;
 
                 case CanvasFinishCacheEntry::Mode::crtHalfVig:

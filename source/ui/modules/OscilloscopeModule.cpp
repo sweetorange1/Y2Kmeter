@@ -1750,92 +1750,110 @@ void OscilloscopeModule::buildGlSnapshot()
         snap->logicalH        = canvas.getHeight();
     }
 
-    // 仅按背景网格需求预留；波形/散点通道会在进入前精确 reserve，彻底消除多次扩容重拷贝
-    size_t bgReserveFloats = 4096u;
-    if (! chromaKey && showGrid && tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
+    // ---- 背景：凹槽底（SkinCraft 令牌驱动）+ 风格化网格（按画布尺寸与外观代数缓存静态顶点前缀，避免 2K/4K 每帧重建 5.7 万个点阵 quad）----
+    const auto curAppGen     = PinkXP::getAppearanceGeneration();
+    const auto curContentCol = PinkXP::content.getARGB();
+    if (glStaticBgCanvas_ != canvas
+        || glStaticBgAppGen_ != curAppGen
+        || glStaticBgContentCol_ != curContentCol
+        || glStaticBgShowGrid_ != showGrid
+        || glStaticBgChroma_ != chromaKey)
     {
-        const size_t dotCount = (size_t) ((inner.getWidth() / 8 + 1) * (inner.getHeight() / 8 + 1));
-        bgReserveFloats += dotCount * 36u;
+        glStaticBgVerts_.clear();
+        size_t bgReserveFloats = 4096u;
+        if (! chromaKey && showGrid && tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
+        {
+            const size_t dotCount = (size_t) ((inner.getWidth() / 8 + 1) * (inner.getHeight() / 8 + 1));
+            bgReserveFloats += dotCount * 36u;
+        }
+        glStaticBgVerts_.reserve (bgReserveFloats);
+
+        appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
+        if (! chromaKey && showGrid)
+        {
+            const int cx = inner.getCentreX();
+            const int cy = inner.getCentreY();
+            const int q1x = inner.getX() + inner.getWidth() / 4;
+            const int q3x = inner.getX() + inner.getWidth() * 3 / 4;
+
+            if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
+            {
+                // Pixel XP 标志性 8px 错格像素点阵底纹 + 像素点阵十字/四分线
+                const auto dot = PinkXP::pink200.withAlpha (0.35f);
+                constexpr int dotStep = 8;
+                for (int y = inner.getY(); y < inner.getBottom(); y += dotStep)
+                    for (int x = inner.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                         x < inner.getRight(); x += dotStep)
+                        pushQuadVerts (glStaticBgVerts_, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot);
+            }
+
+            // 中心十字主线（自动按 SkinTokens：Pixel XP 点阵 / Modern 细实线 / Neon 虚线 / CRT 磷光标尺）
+            appendGridLine (glStaticBgVerts_, (float) inner.getX(), (float) cy,
+                            (float) inner.getRight(), (float) cy, true, PinkXP::pink400);
+            appendGridLine (glStaticBgVerts_, (float) cx, (float) inner.getY(),
+                            (float) cx, (float) inner.getBottom(), true, PinkXP::pink400);
+
+            // 四分辅助线（次线）
+            appendGridLine (glStaticBgVerts_, (float) q1x, (float) inner.getY(),
+                            (float) q1x, (float) inner.getBottom(), false, PinkXP::pink300);
+            appendGridLine (glStaticBgVerts_, (float) q3x, (float) inner.getY(),
+                            (float) q3x, (float) inner.getBottom(), false, PinkXP::pink300);
+
+            if (tokens.gridStyle != PinkXP::GridStyle::dottedPixel)
+            {
+                const int q1y = inner.getY() + inner.getHeight() / 4;
+                const int q3y = inner.getY() + inner.getHeight() * 3 / 4;
+                appendGridLine (glStaticBgVerts_, (float) inner.getX(), (float) q1y,
+                                (float) inner.getRight(), (float) q1y, false, PinkXP::pink300);
+                appendGridLine (glStaticBgVerts_, (float) inner.getX(), (float) q3y,
+                                (float) inner.getRight(), (float) q3y, false, PinkXP::pink300);
+            }
+
+            if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+            {
+                // Millennium Chrome：示波器主十字激光蚀刻分度微刻度（1/8 步进）
+                const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.5f;
+                const auto tickC  = PinkXP::hl.interpolatedWith (PinkXP::pink400, 0.45f)
+                                        .withAlpha (darkBg ? 0.34f : 0.28f);
+                for (int k = 1; k < 8; ++k)
+                {
+                    if (k == 4) continue;
+                    const float tx = (float) inner.getX() + (float) inner.getWidth() * ((float) k / 8.0f);
+                    const float ty = (float) inner.getY() + (float) inner.getHeight() * ((float) k / 8.0f);
+                    appendQuad (glStaticBgVerts_, { std::floor (tx), (float) cy - 2.0f, 1.0f, 5.0f }, tickC);
+                    appendQuad (glStaticBgVerts_, { (float) cx - 2.0f, std::floor (ty), 5.0f, 1.0f }, tickC);
+                }
+            }
+            else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+            {
+                // CRT Terminal：Tektronix 经典磷光示波器标尺微刻度（横轴 1/10，纵轴 1/8）
+                const auto crtTickC = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.45f).withAlpha (0.50f);
+                for (int k = 1; k < 10; ++k)
+                {
+                    if (k == 5) continue;
+                    const float tx = std::floor ((float) inner.getX() + (float) inner.getWidth() * ((float) k / 10.0f));
+                    const float hLen = (k % 5 == 0) ? 4.0f : 2.5f;
+                    appendQuad (glStaticBgVerts_, { tx, (float) cy - hLen, 1.0f, hLen * 2.0f + 1.0f }, crtTickC);
+                }
+                for (int k = 1; k < 8; ++k)
+                {
+                    if (k == 4) continue;
+                    const float ty = std::floor ((float) inner.getY() + (float) inner.getHeight() * ((float) k / 8.0f));
+                    const float wLen = (k % 2 == 0) ? 4.0f : 2.5f;
+                    appendQuad (glStaticBgVerts_, { (float) cx - wLen, ty, wLen * 2.0f + 1.0f, 1.0f }, crtTickC);
+                }
+            }
+        }
+
+        glStaticBgCanvas_     = canvas;
+        glStaticBgAppGen_     = curAppGen;
+        glStaticBgContentCol_ = curContentCol;
+        glStaticBgShowGrid_   = showGrid;
+        glStaticBgChroma_     = chromaKey;
     }
-    snap->vertices.reserve (bgReserveFloats);
 
-    // ---- 背景：凹槽底（SkinCraft 令牌驱动）+ 风格化网格（绿幕：只铺纯绿）----
-    appendWellFrame (snap->vertices, canvas, PinkXP::content);
-    if (! chromaKey && showGrid)
-    {
-        const int cx = inner.getCentreX();
-        const int cy = inner.getCentreY();
-        const int q1x = inner.getX() + inner.getWidth() / 4;
-        const int q3x = inner.getX() + inner.getWidth() * 3 / 4;
-
-        if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
-        {
-            // Pixel XP 标志性 8px 错格像素点阵底纹 + 像素点阵十字/四分线
-            const auto dot = PinkXP::pink200.withAlpha (0.35f);
-            constexpr int dotStep = 8;
-            for (int y = inner.getY(); y < inner.getBottom(); y += dotStep)
-                for (int x = inner.getX() + ((y / dotStep) % 2) * (dotStep / 2);
-                     x < inner.getRight(); x += dotStep)
-                    pushQuadVerts (snap->vertices, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot);
-        }
-
-        // 中心十字主线（自动按 SkinTokens：Pixel XP 点阵 / Modern 细实线 / Neon 虚线 / CRT 磷光标尺）
-        appendGridLine (snap->vertices, (float) inner.getX(), (float) cy,
-                        (float) inner.getRight(), (float) cy, true, PinkXP::pink400);
-        appendGridLine (snap->vertices, (float) cx, (float) inner.getY(),
-                        (float) cx, (float) inner.getBottom(), true, PinkXP::pink400);
-
-        // 四分辅助线（次线）
-        appendGridLine (snap->vertices, (float) q1x, (float) inner.getY(),
-                        (float) q1x, (float) inner.getBottom(), false, PinkXP::pink300);
-        appendGridLine (snap->vertices, (float) q3x, (float) inner.getY(),
-                        (float) q3x, (float) inner.getBottom(), false, PinkXP::pink300);
-
-        if (tokens.gridStyle != PinkXP::GridStyle::dottedPixel)
-        {
-            const int q1y = inner.getY() + inner.getHeight() / 4;
-            const int q3y = inner.getY() + inner.getHeight() * 3 / 4;
-            appendGridLine (snap->vertices, (float) inner.getX(), (float) q1y,
-                            (float) inner.getRight(), (float) q1y, false, PinkXP::pink300);
-            appendGridLine (snap->vertices, (float) inner.getX(), (float) q3y,
-                            (float) inner.getRight(), (float) q3y, false, PinkXP::pink300);
-        }
-
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            // Millennium Chrome：示波器主十字激光蚀刻分度微刻度（1/8 步进）
-            const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.5f;
-            const auto tickC  = PinkXP::hl.interpolatedWith (PinkXP::pink400, 0.45f)
-                                    .withAlpha (darkBg ? 0.34f : 0.28f);
-            for (int k = 1; k < 8; ++k)
-            {
-                if (k == 4) continue;
-                const float tx = (float) inner.getX() + (float) inner.getWidth() * ((float) k / 8.0f);
-                const float ty = (float) inner.getY() + (float) inner.getHeight() * ((float) k / 8.0f);
-                appendQuad (snap->vertices, { std::floor (tx), (float) cy - 2.0f, 1.0f, 5.0f }, tickC);
-                appendQuad (snap->vertices, { (float) cx - 2.0f, std::floor (ty), 5.0f, 1.0f }, tickC);
-            }
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            // CRT Terminal：Tektronix 经典磷光示波器标尺微刻度（横轴 1/10，纵轴 1/8）
-            const auto crtTickC = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.45f).withAlpha (0.50f);
-            for (int k = 1; k < 10; ++k)
-            {
-                if (k == 5) continue;
-                const float tx = std::floor ((float) inner.getX() + (float) inner.getWidth() * ((float) k / 10.0f));
-                const float hLen = (k % 5 == 0) ? 4.0f : 2.5f;
-                appendQuad (snap->vertices, { tx, (float) cy - hLen, 1.0f, hLen * 2.0f + 1.0f }, crtTickC);
-            }
-            for (int k = 1; k < 8; ++k)
-            {
-                if (k == 4) continue;
-                const float ty = std::floor ((float) inner.getY() + (float) inner.getHeight() * ((float) k / 8.0f));
-                const float wLen = (k % 2 == 0) ? 4.0f : 2.5f;
-                appendQuad (snap->vertices, { (float) cx - wLen, ty, wLen * 2.0f + 1.0f, 1.0f }, crtTickC);
-            }
-        }
-    }
+    snap->vertices.reserve (glStaticBgVerts_.size() + 4096u);
+    snap->vertices.insert (snap->vertices.end(), glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
     // ---- XY / Lissajous：标尺环 + 点云 ----
     if (scatterMode)
@@ -2229,14 +2247,22 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)
         return;
 
-    if (kOscUseImageCache)
+    const bool largeSwCanvas = ((juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight() > 360000);
+    if (kOscUseImageCache && ! largeSwCanvas)
     {
         redrawDynamicLayerIfNeeded(canvas);
         if (dynamicLayer.isValid())
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
             g.drawImageAt(dynamicLayer, canvas.getX(), canvas.getY());
+        }
     }
     else
     {
+        if (largeSwCanvas && dynamicLayer.isValid())
+            invalidateDynamicLayer();
+
         switch (displayMode)
         {
             case DisplayMode::waveform:  drawWaveform(g, canvas);        break;
@@ -2277,12 +2303,32 @@ void OscilloscopeModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> 
 
     if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
     {
-        g.setColour(PinkXP::pink200.withAlpha(0.35f));
+        const auto dotCol = PinkXP::pink200.withAlpha(0.35f);
         const int dotStep = 8;
-        for (int y = inner.getY(); y < inner.getBottom(); y += dotStep)
-            for (int x = inner.getX() + ((y / dotStep) % 2) * (dotStep / 2);
-                 x < inner.getRight(); x += dotStep)
-                g.fillRect(x, y, 1, 1);
+        if ((juce::int64) inner.getWidth() * (juce::int64) inner.getHeight() > 200000)
+        {
+            const int parity0 = ((inner.getY() / dotStep) % 2) * (dotStep / 2);
+            const int parity1 = (((inner.getY() + dotStep) / dotStep) % 2) * (dotStep / 2);
+            juce::Image tile (juce::Image::ARGB, 8, 16, true, juce::SoftwareImageType());
+            {
+                juce::Graphics tg (tile);
+                tg.setColour (dotCol);
+                tg.fillRect (parity0, 0, 1, 1);
+                tg.fillRect (parity1, 8, 1, 1);
+            }
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            g.setFillType (juce::FillType (tile, juce::AffineTransform::translation ((float) inner.getX(), (float) inner.getY())));
+            g.fillRect (inner);
+        }
+        else
+        {
+            g.setColour(dotCol);
+            for (int y = inner.getY(); y < inner.getBottom(); y += dotStep)
+                for (int x = inner.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                     x < inner.getRight(); x += dotStep)
+                    g.fillRect(x, y, 1, 1);
+        }
     }
 
     PinkXP::Craft::drawGridLine(g, (float) inner.getX(), (float) cy,
@@ -2789,6 +2835,8 @@ void OscilloscopeModule::drawStaticLayer(juce::Graphics& g, juce::Rectangle<int>
     if (! staticLayer.isValid() || contentBounds.isEmpty())
         return;
 
+    juce::Graphics::ScopedSaveState ss (g);
+    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
     g.drawImageAt(staticLayer, contentBounds.getX(), contentBounds.getY());
 }
 

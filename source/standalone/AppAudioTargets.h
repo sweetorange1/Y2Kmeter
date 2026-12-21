@@ -60,4 +60,12 @@ bool isProcessRunning (std::uint32_t pid, const juce::String& exeName);
 // 程序没在运行、拿不到版本信息时的显示名回退："chrome.exe" → "chrome"
 juce::String fallbackDisplayName (const juce::String& exeName);
 
+// 后台异步预热活跃会话与可见窗口进程的 FileDescription 版本信息缓存：
+//   · 启动后调用一次即可在后台线程提前完成磁盘 GetFileVersionInfoW 读取，
+//     避免用户首次点开音频源下拉菜单时在 UI 主线程同步读盘卡顿。
+void prewarmCapturableAppsAsync();
+
+// 退出前干净回收后台预热线程（若曾启动），确保进程退出零线程残留。
+void shutdownCapturableAppsPrewarmer();
+
 } // namespace y2k::appaudio

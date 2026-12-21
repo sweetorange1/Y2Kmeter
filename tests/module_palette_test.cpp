@@ -525,16 +525,58 @@ namespace
             sg2.restoreModuleSpecificState (sg.saveModuleSpecificState());
             check (juce::roundToInt (sg2.getParamValue ("resolution")) == 4, "Spectrogram roundtrips Harmonic 4K");
 
-            // Spectrogram3DModule (4 tailored modes)
+            // Spectrogram3DModule (4 tailored FFT modes + 6 3D visual styles defaulting to Floating Silk + 360-deg interactive orbit camera)
             defs.clear();
             Spectrogram3DModule s3d (hub);
+            s3d.setBounds (0, 0, 384, 256);
             s3d.buildParamDefs (defs);
-            const auto* s3dFft = findParam (defs, "fftMode");
+            const auto* s3dFft   = findParam (defs, "fftMode");
+            const auto* s3dStyle = findParam (defs, "renderStyle");
+            const auto* s3dCam   = findParam (defs, "cameraPreset");
             check (s3dFft != nullptr && s3dFft->choices.size() == 4, "Spectrogram3D exposes 4 FFT terrain choices");
-            s3d.setParamValue ("fftMode", 3.0); // Peaks 8K
+            check (s3dStyle != nullptr && s3dStyle->choices.size() == 6, "Spectrogram3D exposes 6 3D style modes including Floating Silk");
+            check (s3dCam != nullptr && s3dCam->choices.size() == 6, "Spectrogram3D exposes 6 camera view presets");
+            check (s3d.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk
+                   && juce::roundToInt (s3d.getParamValue ("renderStyle")) == 1,
+                   "Newly constructed Spectrogram3DModule defaults to Floating Silk (renderStyle == 1)");
+
+            // Legacy ValueTree without "renderStyle" property must also default to Floating Silk (1)
+            {
+                Spectrogram3DModule s3dLegacy (hub);
+                s3dLegacy.setParamValue ("renderStyle", 0.0); // mutate away from default first
+                juce::ValueTree legacyTree ("state");
+                legacyTree.setProperty ("fftMode", 2, nullptr);
+                s3dLegacy.restoreModuleSpecificState (legacyTree);
+                check (s3dLegacy.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk
+                       && juce::roundToInt (s3dLegacy.getParamValue ("renderStyle")) == 1,
+                       "Legacy Spectrogram3D ValueTree without renderStyle defaults to Floating Silk");
+            }
+
+            // Explicit renderStyle values 0..5 must roundtrip accurately
+            for (int styleIdx = 0; styleIdx <= 5; ++styleIdx)
+            {
+                Spectrogram3DModule src (hub);
+                src.setParamValue ("renderStyle", (double) styleIdx);
+                check ((int) src.getStyleMode() == styleIdx, "Spectrogram3D setParamValue sets exact StyleMode 0..5");
+                Spectrogram3DModule dst (hub);
+                dst.restoreModuleSpecificState (src.saveModuleSpecificState());
+                check ((int) dst.getStyleMode() == styleIdx
+                       && juce::roundToInt (dst.getParamValue ("renderStyle")) == styleIdx,
+                       "Spectrogram3D explicit renderStyle 0..5 roundtrips accurately");
+            }
+
+            s3d.setParamValue ("fftMode", 3.0);     // Peaks 8K
+            s3d.setParamValue ("renderStyle", 1.0); // Floating Silk
+            s3d.setParamValue ("silkFlow", 70.0);
+            s3d.setCameraAngles (42.5f, 19.0f, 1.35f);
             Spectrogram3DModule s3d2 (hub);
             s3d2.restoreModuleSpecificState (s3d.saveModuleSpecificState());
             check (juce::roundToInt (s3d2.getParamValue ("fftMode")) == 3, "Spectrogram3D roundtrips Peaks 8K");
+            check (s3d2.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk, "Spectrogram3D roundtrips Floating Silk style");
+            check (std::fabs (s3d2.getCameraYawDeg() - 42.5f) < 0.05f
+                   && std::fabs (s3d2.getCameraPitchDeg() - 19.0f) < 0.05f
+                   && std::fabs (s3d2.getCameraZoom() - 1.35f) < 0.05f,
+                   "Spectrogram3D roundtrips custom 3D orbit camera yaw, pitch, and zoom");
 
             // StereoMapModule (4 tailored modes)
             defs.clear();
@@ -722,6 +764,65 @@ namespace
                 check (! res.activeNotes.empty() && res.pitchValid,
                        "HarmonicPitchEngine detects polyphonic notes in all 4 FftWindowMode presets");
             }
+        }
+
+        // 6. Orthogonal SkinId craft signatures on Spectrogram3D (all 6 skins produce distinct 3D stage renders on dark & light themes)
+        {
+            const auto prevSkin  = PinkXP::getCurrentSkin();
+            const auto prevTheme = PinkXP::getCurrentThemeId();
+            const PinkXP::SkinId allSkins[6] = {
+                PinkXP::SkinId::pinkXP,
+                PinkXP::SkinId::chrome,
+                PinkXP::SkinId::modern,
+                PinkXP::SkinId::glass,
+                PinkXP::SkinId::neon,
+                PinkXP::SkinId::crt
+            };
+            const PinkXP::ThemeId testThemes[2] = {
+                PinkXP::ThemeId::blackPink,
+                PinkXP::ThemeId::bubblegum
+            };
+
+            Spectrogram3DModule s3dCraft (hub);
+            s3dCraft.setBounds (0, 0, 260, 180);
+            s3dCraft.setParamValue ("showLabels", 0.0); // hash pure 3D stage geometry without font changes
+
+            for (auto tid : testThemes)
+            {
+                PinkXP::applyTheme (tid);
+                juce::uint64 hashes[6] = {};
+                for (int si = 0; si < 6; ++si)
+                {
+                    PinkXP::applySkin (allSkins[si]);
+                    juce::Image img (juce::Image::ARGB, 260, 180, true, juce::SoftwareImageType());
+                    {
+                        juce::Graphics g (img);
+                        s3dCraft.paintEntireComponent (g, false);
+                    }
+                    juce::uint64 h = 14695981039346656037ull;
+                    for (int y = 34; y < 164; y += 2)
+                    {
+                        for (int x = 20; x < 240; x += 2)
+                        {
+                            h ^= (juce::uint64) img.getPixelAt (x, y).getARGB();
+                            h *= 1099511628211ull;
+                        }
+                    }
+                    hashes[si] = h;
+                }
+
+                bool allDistinct = true;
+                for (int a = 0; a < 6; ++a)
+                    for (int b = a + 1; b < 6; ++b)
+                        if (hashes[a] == hashes[b])
+                            allDistinct = false;
+
+                check (allDistinct,
+                       "Spectrogram3D renders 6 distinct orthogonal 3D stage craft signatures across all 6 SkinIds");
+            }
+
+            PinkXP::applySkin (prevSkin);
+            PinkXP::applyTheme (prevTheme);
         }
 
         hub.release (AnalyserHub::Kind::Spectrum);

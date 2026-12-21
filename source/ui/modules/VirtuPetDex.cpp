@@ -21,12 +21,24 @@ const std::array<const char*, kTotalSpeciesCount>& getAllSpeciesNames() noexcept
     return kNames;
 }
 
+juce::String canonicalizeSpeciesName (const juce::String& name)
+{
+    const auto trimmed = name.trim();
+    if (trimmed.isEmpty())
+        return {};
+    for (const char* s : getAllSpeciesNames())
+        if (trimmed.equalsIgnoreCase (s))
+            return juce::String (s);
+    return {};
+}
+
 bool isKnownSpeciesName (const juce::String& name) noexcept
 {
-    if (name.isEmpty())
+    const auto trimmed = name.trim();
+    if (trimmed.isEmpty())
         return false;
     for (const char* s : getAllSpeciesNames())
-        if (name == s)
+        if (trimmed.equalsIgnoreCase (s))
             return true;
     return false;
 }
@@ -45,8 +57,10 @@ int computeFavoriteSnackIndex (const juce::String& roleName) noexcept
     return (int) (h % 5u);
 }
 
-juce::String getSpeciesDexBio (const juce::String& roleName)
+juce::String getSpeciesDexBio (const juce::String& rawRoleName)
 {
+    const auto canonical = canonicalizeSpeciesName (rawRoleName);
+    const auto& roleName = canonical.isNotEmpty() ? canonical : rawRoleName;
     if (roleName == "Mametchi")      return y2k::tr ("Diligent honor-roll studio perfectionist who counts every dB.");
     if (roleName == "Kuchipatchi")   return y2k::tr ("Laid-back snack connoisseur who vibes to warm basslines.");
     if (roleName == "Mimitchi")      return y2k::tr ("Sharp-eared rabbit prodigy with lightning-fast groove hops.");
@@ -110,8 +124,8 @@ void DexStore::loadFromDiskLocked()
                 const auto child = tree.getChild (i);
                 if (! child.hasType ("Species"))
                     continue;
-                const auto rn = child.getProperty ("roleName").toString();
-                if (! isKnownSpeciesName (rn))
+                const auto rn = canonicalizeSpeciesName (child.getProperty ("roleName").toString());
+                if (rn.isEmpty())
                     continue;
                 DexEntry e;
                 e.roleName              = rn;
@@ -186,14 +200,15 @@ void DexStore::save()
 
 void DexStore::upsertEntry (const DexEntry& incoming, bool persistNow)
 {
-    if (! isKnownSpeciesName (incoming.roleName))
+    const auto canonicalName = canonicalizeSpeciesName (incoming.roleName);
+    if (canonicalName.isEmpty())
         return;
 
     std::lock_guard<std::mutex> lock (mutex_);
     loadFromDiskLocked();
 
-    auto& dst = entries_[incoming.roleName];
-    dst.roleName              = incoming.roleName;
+    auto& dst = entries_[canonicalName];
+    dst.roleName              = canonicalName;
     dst.unlocked              = dst.unlocked || incoming.unlocked;
     dst.maxIntimacyPoints     = juce::jmax (dst.maxIntimacyPoints, incoming.maxIntimacyPoints);
     dst.maxIntimacyLevel      = juce::jmax (dst.maxIntimacyLevel, juce::jlimit (1, 9, incoming.maxIntimacyLevel));
@@ -212,12 +227,14 @@ void DexStore::upsertEntry (const DexEntry& incoming, bool persistNow)
 
 DexEntry DexStore::getEntry (const juce::String& roleName)
 {
+    const auto canonicalName = canonicalizeSpeciesName (roleName);
+    const auto lookupKey = canonicalName.isNotEmpty() ? canonicalName : roleName;
     std::lock_guard<std::mutex> lock (mutex_);
     loadFromDiskLocked();
-    if (auto it = entries_.find (roleName); it != entries_.end())
+    if (auto it = entries_.find (lookupKey); it != entries_.end())
         return it->second;
     DexEntry empty;
-    empty.roleName = roleName;
+    empty.roleName = lookupKey;
     return empty;
 }
 
@@ -265,7 +282,7 @@ juce::String DexStore::pickNextAdoptSpeciesName (const juce::String& excludeActi
     for (const char* rn : getAllSpeciesNames())
     {
         const juce::String key (rn);
-        if (key == excludeActiveRole)
+        if (key.equalsIgnoreCase (excludeActiveRole.trim()))
             continue;
         fallbackPool.add (key);
         auto it = entries_.find (key);
@@ -321,8 +338,8 @@ void DexStore::mergeFromValueTree (const juce::ValueTree& tree, bool persistNow)
         const auto c = tree.getChild (i);
         if (! c.hasType ("Species"))
             continue;
-        const auto rn = c.getProperty ("roleName").toString();
-        if (! isKnownSpeciesName (rn))
+        const auto rn = canonicalizeSpeciesName (c.getProperty ("roleName").toString());
+        if (rn.isEmpty())
             continue;
         auto& dst = entries_[rn];
         dst.roleName              = rn;
@@ -506,7 +523,10 @@ class PixelDexContent : public juce::Component
 {
 public:
     PixelDexContent (const juce::String& activeRole, DexWindowCallbacks cbs)
-        : activeRole_ (activeRole), callbacks_ (std::move (cbs))
+        : activeRole_ (canonicalizeSpeciesName (activeRole).isNotEmpty()
+                           ? canonicalizeSpeciesName (activeRole)
+                           : activeRole),
+          callbacks_ (std::move (cbs))
     {
         setOpaque (true);
         entries_ = DexStore::getInstance().getAllEntries();

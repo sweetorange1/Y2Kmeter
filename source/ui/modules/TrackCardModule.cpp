@@ -3749,7 +3749,13 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
                     }
                 }
 
-                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                const bool preFilteredExact = (imgToDraw->getWidth() == targetPhysSide
+                                               && imgToDraw->getHeight() == targetPhysSide);
+                g.setImageResamplingQuality (preFilteredExact
+                                                 ? (std::abs (physScale - 1.0f) < 1.0e-3f
+                                                        ? juce::Graphics::lowResamplingQuality
+                                                        : juce::Graphics::mediumResamplingQuality)
+                                                 : juce::Graphics::mediumResamplingQuality);
                 g.drawImage (*imgToDraw,
                              inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
                              0, 0, imgToDraw->getWidth(), imgToDraw->getHeight());

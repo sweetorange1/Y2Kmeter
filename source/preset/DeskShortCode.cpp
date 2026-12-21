@@ -111,6 +111,7 @@ namespace
             "polar_mode", "polar_wireShape", "polar_mirror", "polar_folds", "polar_bars",
             "polar_color", "polar_speed", "polar_react", "polar_glitch", "polar_reticle",
             "shaper", "resolution", "fftMode", "polar_fft", "fftWindow",
+            "renderStyle", "cameraPreset", "camYaw", "camPitch", "camZoom", "silkFlow",
             "itemRoll", "itemWheel", "itemTuner", "toyEmojiBurst"
         };
         return kAllowed.find (key.toStdString()) != kAllowed.end();

@@ -2798,6 +2798,8 @@ void PhaseModule::drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> conten
     if (! staticLayer.isValid() || contentBounds.isEmpty())
         return;
 
+    juce::Graphics::ScopedSaveState ss (g);
+    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
     g.drawImageAt(staticLayer, contentBounds.getX(), contentBounds.getY());
 }
 
