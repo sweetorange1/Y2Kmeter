@@ -54,6 +54,7 @@
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/WindowsFullScreenGuard.h"
+#include "source/ui/WinStickDesktopIcons.h"
 #include "source/ui/WinBorderlessEdgeResizer.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/perf/FramePerfLog.h"
@@ -479,14 +480,16 @@ namespace {
     //   用于透明覆层 / 透明穿底背景下的 Stick 停靠，避免触发 SPI_SETWORKAREA 挤动桌面图标
     //   和 Godot 等基于屏幕可用工作区定位的桌面挂机游戏。
     bool y2kOverlayStickDock (juce::Component* window, Y2KmeterAudioProcessor::StickEdge edge,
-                              juce::Rectangle<int>* outDockedRectPx = nullptr) noexcept
+                              juce::Rectangle<int>* outDockedRectPx = nullptr,
+                              bool performRawUndock = true) noexcept
     {
         const HWND hwnd = y2kGetWindowHwnd (window);
         if (hwnd == nullptr)
             return false;
 
         // 先撤销可能存在的旧 AppBar 占位，立即恢复完整桌面工作区
-        y2kAppBarUndock (window);
+        if (performRawUndock)
+            y2kAppBarUndock (window);
 
         const int thickness = y2kGetWindowThicknessPx (window, edge);
         if (thickness <= 0)
@@ -5134,6 +5137,15 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     pendingStickRestore = ! isPluginHost && processor.isSavedStickActive();
     pendingStickEdge    = pendingStickRestore ? processor.getSavedStickEdge()
                                               : Y2KmeterAudioProcessor::StickEdge::top;
+    if (! isPluginHost)
+    {
+        winStickAppBar_ = std::make_unique<y2k::stickicons::WinStickAppBarController> (
+            std::wstring{},
+            [] (int delayMs, std::function<void()> task)
+            {
+                juce::Timer::callAfterDelay (delayMs, std::move (task));
+            });
+    }
 #endif
 
     // 0.5) 低分辨率适配：先按主显示器预估 UI 密度缩放（Windows 用 totalArea /
@@ -6892,6 +6904,10 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     //   嵌入子窗口时塞给我们的 ~175×85 极小中间态）都不应被 resized() 回写到
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
     editorBeingDestructed.store (true, std::memory_order_release);
+   #if JUCE_WINDOWS
+    // 兜底：若退出前尚未释放 Stick AppBar，在 Editor 析构最前端用缓存 HWND 释放系统工作区并还原桌面图标。
+    releaseStickAppBarForApplicationExit (false);
+   #endif
     gLivePluginEditors.erase (std::remove (gLivePluginEditors.begin(), gLivePluginEditors.end(), this),
                               gLivePluginEditors.end());
     if (gLivePluginEditors.empty())
@@ -11503,7 +11519,7 @@ void Y2KmeterAudioProcessorEditor::suspendStickAppBarForPeerRebuild()
    #if JUCE_WINDOWS
     if (stickActive && ! stickSuspendedForTray_ && ! stickSuspendedForPeerRebuild_)
     {
-        y2kAppBarUndock (getTopLevelComponent());
+        undockStickAppBarTemporarily();
         stickSuspendedForPeerRebuild_ = true;
     }
    #endif
@@ -11518,6 +11534,8 @@ void Y2KmeterAudioProcessorEditor::resumeStickAppBarAfterPeerRebuild()
         stickSuspendedForPeerRebuild_ = false;
         if (! stickSuspendedForTray_)
             redockStickAfterGeometryChange();
+        else
+            releaseStickAppBarAndRestoreIconsLive();
     }
    #endif
 }
@@ -12322,11 +12340,14 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
                 workspace->setCornerShowButtonRevealed (false);
 
            #if JUCE_WINDOWS
-            // Stick AppBar 保护：主窗口进托盘期间临时撤销桌面工作区保留条，
-            // 避免屏幕顶部/底部留下看不见的 AppBar 阻挡其它窗口最大化；恢复时重新驻留。
+            if (! stickStartupJournalChecked_)
+                ensureStickStartupJournalChecked (/*willDockNow=*/false);
+
+            // Stick AppBar 保护：主窗口进托盘期间临时撤销桌面工作区保留条并还原桌面图标位置，
+            // 避免屏幕顶部/底部留下看不见的 AppBar 或被挤乱的桌面图标；恢复主窗时重新快照并驻留。
             if (stickActive && ! stickSuspendedForTray_)
             {
-                y2kAppBarUndock (getTopLevelComponent());
+                releaseStickAppBarAndRestoreIconsLive();
                 stickSuspendedForTray_ = true;
             }
            #endif
@@ -12542,14 +12563,90 @@ void Y2KmeterAudioProcessorEditor::syncStickSessionFlagToProcessor()
 #endif
 }
 
+void Y2KmeterAudioProcessorEditor::releaseStickAppBarForApplicationExit (bool isOsSessionEnding)
+{
+   #if JUCE_WINDOWS
+    if (winStickAppBar_ != nullptr)
+    {
+        winStickAppBar_->releaseAppBarAndRestoreIcons (
+            y2kGetWindowHwnd (getTopLevelComponent()),
+            /*synchronousForExit=*/true,
+            isOsSessionEnding);
+    }
+    else if (stickActive)
+    {
+        y2kAppBarUndock (getTopLevelComponent());
+    }
+   #else
+    juce::ignoreUnused (isOsSessionEnding);
+   #endif
+}
+
 #if JUCE_WINDOWS
 // ==========================================================
 // stick 模式（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）
-//   进入：备份当前布局 + 窗口 bounds → 切到上次驻留边 → AppBar 驻留
+//   进入：快照桌面图标坐标 + 备份当前布局/窗口 bounds → 切到上次驻留边 → AppBar 驻留
 //         （缩小工作区，其他窗口被挤走）→ 隐藏最小化/置顶按钮
-//   退出：取消 AppBar → 恢复备份布局 + 窗口 bounds → 恢复按钮
+//   退出：取消 AppBar → 自动还原桌面图标位置 + 恢复备份布局/窗口 bounds → 恢复按钮
 //   切边：通过四边菜单在 顶(T) / 底(B) / 左(L) / 右(R) 之间任意切换
 // ==========================================================
+void Y2KmeterAudioProcessorEditor::ensureStickStartupJournalChecked (bool willDockNow)
+{
+    if (stickStartupJournalChecked_ || isPluginHost || winStickAppBar_ == nullptr)
+        return;
+    stickStartupJournalChecked_ = true;
+    winStickAppBar_->recoverPendingJournalOnStartup (
+        y2kGetWindowHwnd (getTopLevelComponent()), willDockNow);
+}
+
+bool Y2KmeterAudioProcessorEditor::dockStickWindowWithIconGuard (
+    juce::Component* window,
+    Y2KmeterAudioProcessor::StickEdge edge,
+    bool reserveWorkArea,
+    juce::Rectangle<int>* outDockedRectPx)
+{
+    ensureStickStartupJournalChecked (reserveWorkArea);
+
+    if (winStickAppBar_ == nullptr)
+        return y2kDockStickWindow (window, edge, reserveWorkArea, outDockedRectPx);
+
+    HWND hwnd = y2kGetWindowHwnd (window);
+    if (hwnd == nullptr)
+        return false;
+
+    if (reserveWorkArea)
+    {
+        y2k::stickicons::RectPx docked {};
+        if (! winStickAppBar_->dockAppBar (hwnd, static_cast<int> (edge), &docked))
+            return false;
+        if (outDockedRectPx != nullptr)
+            *outDockedRectPx = { docked.x, docked.y, docked.w, docked.h };
+        return true;
+    }
+
+    // 非侵入式透明贴边悬浮：先释放旧 AppBar 占位让工作区恢复全尺寸，计算贴边矩形后再还原桌面图标。
+    winStickAppBar_->undockTemporarilyForRedock (hwnd);
+    const bool ok = y2kOverlayStickDock (window, edge, outDockedRectPx, /*performRawUndock=*/false);
+    winStickAppBar_->releaseAppBarAndRestoreIcons (hwnd, /*synchronousForExit=*/false);
+    return ok;
+}
+
+void Y2KmeterAudioProcessorEditor::undockStickAppBarTemporarily()
+{
+    if (winStickAppBar_ != nullptr)
+        winStickAppBar_->undockTemporarilyForRedock (y2kGetWindowHwnd (getTopLevelComponent()));
+    else
+        y2kAppBarUndock (getTopLevelComponent());
+}
+
+void Y2KmeterAudioProcessorEditor::releaseStickAppBarAndRestoreIconsLive()
+{
+    if (winStickAppBar_ != nullptr)
+        winStickAppBar_->releaseAppBarAndRestoreIcons (y2kGetWindowHwnd (getTopLevelComponent()),
+                                                       /*synchronousForExit=*/false);
+    else
+        y2kAppBarUndock (getTopLevelComponent());
+}
 void Y2KmeterAudioProcessorEditor::setStickOnscreenRelaxed (bool relaxed)
 {
     auto* rw = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent());
@@ -12728,7 +12825,7 @@ void Y2KmeterAudioProcessorEditor::redockStickAfterGeometryChange()
     auto* top = getTopLevelComponent();
     const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
     stickSuspendedForBackdrop_ = ! reserveWorkArea;
-    if (y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
+    if (dockStickWindowWithIconGuard (top, stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
         stickPendingThicknessPx = stickDockedThicknessPx;
@@ -12832,7 +12929,7 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
     // 3.5) AppBar 驻留（透明背景下走非侵入式贴边悬浮，避免挤动桌面图标与 Godot 等挂机游戏）
     const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
     stickSuspendedForBackdrop_ = ! reserveWorkArea;
-    if (! y2kDockStickWindow (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
+    if (! dockStickWindowWithIconGuard (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         const auto floatingStatesForRollback = workspace->getFloatingModuleStatesRaw();
         stickActive = false;
@@ -12915,8 +13012,8 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
         persistCurrentLayoutToProcessor();
     }
 
-    // 2) 取消 AppBar（恢复工作区）
-    y2kAppBarUndock (getTopLevelComponent());
+    // 2) 取消 AppBar（恢复工作区并还原进入 Stick 前的桌面图标位置）
+    releaseStickAppBarAndRestoreIconsLive();
 
     stickActive = false;
     stickSuspendedForTray_     = false;
@@ -13028,8 +13125,8 @@ void Y2KmeterAudioProcessorEditor::setStickEdge (Y2KmeterAudioProcessor::StickEd
     const bool oldVertical = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
     const bool newVertical = Y2KmeterAudioProcessor::isVerticalStickEdge (newEdge);
 
-    // 先撤销旧边 AppBar 占位，避免新边计算工作区时把旧边占位算进去
-    y2kAppBarUndock (getTopLevelComponent());
+    // 先撤销旧边 AppBar 占位（保留进入 Stick 前的原始桌面图标快照），避免新边计算工作区时把旧边占位算进去
+    undockStickAppBarTemporarily();
 
     // 1) 保存当前边的布局与厚度到旧槽（此时 stickEdge 仍是旧边）
     if (workspace != nullptr)
@@ -13069,7 +13166,7 @@ void Y2KmeterAudioProcessorEditor::setStickEdge (Y2KmeterAudioProcessor::StickEd
 
     const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
     stickSuspendedForBackdrop_ = ! reserveWorkArea;
-    if (y2kDockStickWindow (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
+    if (dockStickWindowWithIconGuard (getTopLevelComponent(), stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickDockedThicknessPx  = y2kGetWindowThicknessPx (getTopLevelComponent(), stickEdge);
         stickPendingThicknessPx = stickDockedThicknessPx;
@@ -13154,7 +13251,7 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
     // 4) AppBar 驻留（透明背景下走非侵入式贴边悬浮）
     const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
     stickSuspendedForBackdrop_ = ! reserveWorkArea;
-    if (! y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
+    if (! dockStickWindowWithIconGuard (top, stickEdge, reserveWorkArea, &stickDockRectPx))
     {
         stickActive = false;
         setStickOnscreenRelaxed (false);
@@ -13231,7 +13328,7 @@ void Y2KmeterAudioProcessorEditor::updateStickDockGeometry()
 
         const bool reserveWorkArea = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
         stickSuspendedForBackdrop_ = ! reserveWorkArea;
-        if (y2kDockStickWindow (top, stickEdge, reserveWorkArea, &stickDockRectPx))
+        if (dockStickWindowWithIconGuard (top, stickEdge, reserveWorkArea, &stickDockRectPx))
         {
             stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
             stickPendingThicknessPx = stickDockedThicknessPx;
@@ -15180,9 +15277,12 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
         updateUiScaleForCurrentDisplay();
 
 #if JUCE_WINDOWS
-    // v2.8.5：启动恢复 stick 会话（等窗口上屏、peer 就绪后再注册 AppBar）
+    // v2.8.5：启动恢复 stick 会话（等窗口上屏、peer 就绪后再注册 AppBar）；
+    //   若本次按普通窗口启动，顺带检查并恢复上次崩溃/强杀残留的 Stick 桌面图标快照日志。
     if (! mainWindowHiddenInTray_ && pendingStickRestore && isShowing() && getPeer() != nullptr)
         restoreSavedStickSession();
+    else if (! pendingStickRestore && ! stickStartupJournalChecked_ && ! isPluginHost && getPeer() != nullptr)
+        ensureStickStartupJournalChecked (/*willDockNow=*/false);
 
     // stick 驻留态：窗口高度被改动 / 窗口被挪走时，重新对齐 AppBar 占位。
     if (stickActive && ! stickSuspendedForTray_ && ! mainWindowHiddenInTray_)

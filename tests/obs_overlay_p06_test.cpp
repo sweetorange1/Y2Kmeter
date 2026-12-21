@@ -629,7 +629,7 @@ void testPresetAccordionRealDesktopPeerClicks()
 
     auto makeClickEvent = [] (juce::Component& c, juce::Point<int> p)
     {
-        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
         const auto pf = p.toFloat();
         return juce::MouseEvent (ms, pf, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
                                  0.0f, 0.0f, 0.0f, 0.0f, 0.0f,

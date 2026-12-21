@@ -466,7 +466,7 @@ void testEditorPowerThrottleAndTaskbarBackdropWiring()
     {
         const double beforeChildMove = ed->getLastUiInteractionTimeSec();
         juce::Thread::sleep (8);
-        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
         juce::MouseEvent childMove (ms, { 40.0f, 40.0f }, juce::ModifierKeys(),
                                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                     ws, ws, juce::Time::getCurrentTime(),

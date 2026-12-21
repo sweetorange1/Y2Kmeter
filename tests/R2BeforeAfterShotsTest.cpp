@@ -464,7 +464,7 @@ void capture06PresetPopupScrolled (const juce::File& outDir)
     }
     else
     {
-        auto& mouseSrc = juce::Desktop::getInstance().getMainMouseSource();
+        auto mouseSrc = juce::Desktop::getInstance().getMainMouseSource();
         const juce::MouseEvent wheelEv (
             mouseSrc,
             juce::Point<float> (220.0f, 240.0f),

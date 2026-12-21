@@ -937,6 +937,8 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/BackdropMenuWidgets.h
   source/ui/WindowClickThrough.h
   source/ui/WindowsFullScreenGuard.h
+  source/ui/WinStickDesktopIcons.h
+  source/ui/WinStickDesktopIcons.cpp
   source/ui/WinBorderlessEdgeResizer.h
   source/ui/AlwaysAboveMainGuard.h
   source/standalone/WasapiLoopbackCapture.h
@@ -1844,6 +1846,20 @@ if (MSVC)
   target_compile_options(Y2Kmeter_win_fullscreen_guard_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_win_fullscreen_guard_test COMMAND Y2Kmeter_win_fullscreen_guard_test)
+
+add_executable(Y2Kmeter_stick_desktop_icon_test
+  tests/stick_desktop_icon_test.cpp
+  source/ui/WinStickDesktopIcons.cpp
+)
+target_compile_features(Y2Kmeter_stick_desktop_icon_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_stick_desktop_icon_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+  target_compile_options(Y2Kmeter_stick_desktop_icon_test PRIVATE /utf-8)
+endif()
+if (WIN32)
+  target_link_libraries(Y2Kmeter_stick_desktop_icon_test PRIVATE shell32 ole32 oleaut32 uuid user32)
+endif()
+add_test(NAME Y2Kmeter_stick_desktop_icon_test COMMAND Y2Kmeter_stick_desktop_icon_test)
 
 add_executable(Y2Kmeter_background_state_test tests/background_state_test.cpp)
 target_compile_features(Y2Kmeter_background_state_test PRIVATE cxx_std_17)

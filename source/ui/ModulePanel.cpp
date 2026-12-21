@@ -657,8 +657,8 @@ bool ModulePanel::isCtrlWheelModifierDown (juce::ModifierKeys mods) noexcept
 // ModulePanel
 // ==========================================================
 ModulePanel::ModulePanel(ModuleType type)
-    : moduleType(type),
-      titleText(getModuleDisplayName(type))
+    : titleText(getModuleDisplayName(type)),
+      moduleType(type)
 {
     setMouseCursor(juce::MouseCursor::NormalCursor);
     setWantsKeyboardFocus(false);

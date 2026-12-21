@@ -1790,6 +1790,11 @@ public:
         else
             persistAllSettings();
 
+        // 兜底释放 Stick AppBar 系统工作区并还原桌面图标位置（必须在 clearContentComponent 摘除 Editor 前执行；
+        // 若 requestRealQuit 已提前执行过，此处幂等零开销返回）。
+        if (! bootAborted && cachedEditor != nullptr)
+            cachedEditor->releaseStickAppBarForApplicationExit (false);
+
         // -2.1) 成就累计值（运行时长 / 见过的预设）写回 settings。
         //       必须早于下面的 appProperties.saveIfNeeded()，否则本次进度丢失。
         y2k::ach::detach();
@@ -5775,6 +5780,11 @@ private:
         steamExitWindowCloseGuard_.uninstallAll();
         jumpListWorker_.shutdown();
         trayController_.reset();
+
+        // 2.5) 若退出时仍处于 Stick 模式，先释放系统 AppBar 工作区并同步还原桌面图标位置
+        //      （此时 persistAllSettings 已把 stickActive=true 安全落盘，下次启动仍按用户习惯恢复 Stick）。
+        if (cachedEditor != nullptr)
+            cachedEditor->releaseStickAppBarForApplicationExit (false);
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
         if (mainWindow != nullptr)

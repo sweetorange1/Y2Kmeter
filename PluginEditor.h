@@ -34,6 +34,7 @@ namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace y2k::sharecard { class ShareCardDialog; }
 namespace y2k::video_export { class ExportVideoDialog; }
 namespace y2k::winresize { class BorderlessEdgeResizer; }
+namespace y2k::stickicons { class WinStickAppBarController; }
 namespace PinkXP { enum class BackdropMode : int; }
 
 // ==========================================================
@@ -325,6 +326,10 @@ public:
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
     void setMainWindowTrayState (bool hiddenInTray, bool fullStandby);
+
+    // Standalone 退程 / 系统注销关机收尾：释放 Stick AppBar 系统工作区并同步还原桌面图标位置
+    // （不修改已落盘的 stickActive 会话标记，仅向 Windows 归还 rcWork 与桌面图标坐标）。
+    void releaseStickAppBarForApplicationExit (bool isOsSessionEnding = false);
 
     // ======================================================
     // 持久化辅助接口（Standalone App 在 save/restore 时使用）
@@ -840,6 +845,16 @@ private:
     void redockStickAfterGeometryChange();
     void syncStickBackdropAppBarMode();
     void setStickOnscreenRelaxed (bool relaxed);
+
+    std::unique_ptr<y2k::stickicons::WinStickAppBarController> winStickAppBar_;
+    bool stickStartupJournalChecked_ = false;
+    void ensureStickStartupJournalChecked (bool willDockNow);
+    bool dockStickWindowWithIconGuard (juce::Component* window,
+                                       Y2KmeterAudioProcessor::StickEdge edge,
+                                       bool reserveWorkArea,
+                                       juce::Rectangle<int>* outDockedRectPx = nullptr);
+    void undockStickAppBarTemporarily();
+    void releaseStickAppBarAndRestoreIconsLive();
 #endif
 
     // v2.8.2：L 只是交互闸门，不再保存/改写 resizeLimits（旧 savedLock* / pendingLockApplyOnAttach 已移除）

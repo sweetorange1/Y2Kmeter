@@ -188,12 +188,10 @@ void pushSyntheticAudio (Y2KmeterAudioProcessor& proc)
 
 juce::MouseEvent makeSynthMouse (juce::Component& target, juce::Point<int> pt, bool down = true)
 {
-    auto* src = juce::Desktop::getInstance().getMainMouseSource().getIndex() >= 0
-                    ? &juce::Desktop::getInstance().getMainMouseSource()
-                    : nullptr;
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto mods = down ? juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier)
                            : juce::ModifierKeys::noModifiers;
-    return juce::MouseEvent (*src, pt.toFloat(), mods,
+    return juce::MouseEvent (src, pt.toFloat(), mods,
                              juce::MouseInputSource::defaultPressure,
                              juce::MouseInputSource::defaultOrientation,
                              juce::MouseInputSource::defaultRotation,

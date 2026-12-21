@@ -363,7 +363,7 @@ void testInlineEditAndDrawerTextParams()
 
     // 模拟双击歌名进入内联编辑，再退出 -> 恢复非编辑态
     const auto titlePt = card.getTitleHitBounds().getCentre();
-    auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+    auto ms = juce::Desktop::getInstance().getMainMouseSource();
     const juce::Point<float> fp ((float) titlePt.x, (float) titlePt.y);
     juce::MouseEvent dbl (ms, fp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
                           0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -904,7 +904,7 @@ void testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick()
             card.paintEntireComponent (g, true);
         }
         const auto titlePt = card.getTitleHitBounds().getCentre();
-        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
         const juce::Point<float> fp ((float) titlePt.x, (float) titlePt.y);
         juce::MouseEvent dbl (ms, fp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
                               0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -1329,7 +1329,7 @@ void dumpP05Screenshots (const juce::File& outDir)
 
         // 悬停高亮第 5 张卡「制作工程录屏」，让视觉焦点直击新场景
         const auto card5Center = chooser.getCardBounds (4).getCentre();
-        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
         const juce::Point<float> fp ((float) card5Center.x, (float) card5Center.y);
         juce::MouseEvent mv (ms, fp, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                              &chooser, &chooser, juce::Time::getCurrentTime(), fp, juce::Time::getCurrentTime(), 0, false);
@@ -1620,7 +1620,7 @@ void testDirective3SixBugFixesHardening()
         // Fix 1C: Clicking outside inlineEditor onto TrackCard commits inline edit cleanly
         tcAfter.beginInlineEditForTest (4); // key
         tcAfter.typeInlineTextForTest ("Gm");
-        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
         const juce::Point<float> outsidePt (440.0f, 148.0f);
         juce::MouseEvent clickOutside (ms, outsidePt, juce::ModifierKeys::leftButtonModifier,
                                        0.0f, 0.0f, 0.0f, 0.0f, 0.0f,

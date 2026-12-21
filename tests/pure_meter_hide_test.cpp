@@ -126,7 +126,7 @@ void clickHideButton (ModuleWorkspace& ws)
 {
     auto& btn = ws.getHideButtonForTest();
     juce::Component& comp = btn;
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::Point<float> pt ((float) (btn.getWidth() / 2), (float) (btn.getHeight() / 2));
     const juce::ModifierKeys leftDown (juce::ModifierKeys::leftButtonModifier);
@@ -139,7 +139,7 @@ void clickHideButton (ModuleWorkspace& ws)
 
 void simulateDragResizeAttempt (ModulePanel& panel)
 {
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::Point<float> corner ((float) (panel.getWidth() - 2), (float) (panel.getHeight() - 2));
     const juce::Point<float> moved  ((float) (panel.getWidth() + 64), (float) (panel.getHeight() + 48));
@@ -156,7 +156,7 @@ void simulateDragResizeAttempt (ModulePanel& panel)
 void simulateAltMoveAttempt (ModulePanel& panel)
 {
     ModulePanel::setAltDragTestOverride (1);
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::Point<float> center ((float) (panel.getWidth() / 2), (float) (panel.getHeight() / 2));
     const juce::Point<float> moved  (center.x + 80.0f, center.y + 40.0f);
@@ -192,7 +192,7 @@ bool menuHasItem (const juce::PopupMenu& menu, int itemId, bool* outEnabled = nu
 
 void simulateLeftClick (juce::Component& target, juce::Point<float> pt)
 {
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::ModifierKeys leftDown (juce::ModifierKeys::leftButtonModifier);
     target.mouseDown (juce::MouseEvent (src, pt, leftDown, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -203,7 +203,7 @@ void simulateLeftClick (juce::Component& target, juce::Point<float> pt)
 
 void simulateRightClick (juce::Component& target, juce::Point<float> pt)
 {
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::ModifierKeys rightDown (juce::ModifierKeys::rightButtonModifier);
     target.mouseDown (juce::MouseEvent (src, pt, rightDown, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -215,7 +215,7 @@ void simulateRightClick (juce::Component& target, juce::Point<float> pt)
 void simulateCtrlWheelResize (ModulePanel& panel, float deltaY)
 {
     ModulePanel::setCtrlWheelTestOverride (1);
-    auto& src = juce::Desktop::getInstance().getMainMouseSource();
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     const juce::Point<float> center ((float) (panel.getWidth() / 2), (float) (panel.getHeight() / 2));
     const juce::ModifierKeys ctrlMod (juce::ModifierKeys::ctrlModifier);
