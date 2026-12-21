@@ -1,6 +1,6 @@
 cask "y2kmeter" do
-  version "3.7.0"
-  sha256 "c8afe2813e89f4adb53c29978f0a24adce92a4dcbd62502fa1fc76d7e2e8794f"
+  version "3.7.2"
+  sha256 "b7fec047b0669354e48bea5381116662757564361967dd03d24d1743140440f9"
 
   url "https://github.com/sweetorange1/Y2Kmeter/releases/download/v#{version}/Y2Kmeter-#{version}-macOS.dmg"
   name "Y2Kmeter"

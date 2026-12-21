@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: iisaac.Y2Kmeter
-PackageVersion: 3.7.0
+PackageVersion: 3.7.2
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -15,12 +15,12 @@ InstallModes:
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.0/Y2Kmeter_Setup_3.7.0_x64.exe
-    InstallerSha256: 599CA60D6E2436E50C8AC8C2F84DC1E1D79865C0D8F48F48CC4019309A0E963A
+    InstallerUrl: https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.2/Y2Kmeter_Setup_3.7.2_x64.exe
+    InstallerSha256: 3BB819F8E4AE221BD623E875E931420B72419A457A9CB7D10B7AA93C86C31A15
     AppsAndFeaturesEntries:
       - DisplayName: Y2Kmeter
         Publisher: iisaacbeats.cn
-        DisplayVersion: 3.7.0
+        DisplayVersion: 3.7.2
         ProductCode: '{C9B9FCA5-9D58-4F34-A856-214E5F972B25}_is1'
         InstallerType: inno
 ManifestType: installer
