@@ -84,6 +84,10 @@
 #include "AutostartHelper.h"
 #include "PowerThrottleController.h"
 #include "TaskbarBackdropIntegration.h"
+#include "WindowsWallpaperHost.h"
+#if JUCE_WINDOWS
+ #include "WallpaperConsoleWindow.h"
+#endif
 #include "../ui/ObsGuideDialog.h"
 #include "../system/SystemMediaInfo.h"
 #include "../ui/OnboardingFlow.h"
@@ -94,6 +98,7 @@
 #include "GlobalClickThroughHotkey.h"
 #include "../ui/WindowClickThrough.h"
 #include "../ui/WindowsFullScreenGuard.h"
+#include "../ui/SingleMonitorPopupGuard.h"
 #include "../ui/WinBorderlessEdgeResizer.h"
 // macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
 #include "MacAppLifecycle.h"
@@ -421,6 +426,31 @@ public:
 
         recordDailyUserInteraction();
 
+       #if JUCE_WINDOWS
+        if (y2k::standalone::hasExitWallpaperCliArg (commandLine))
+        {
+            if (wallpaperModeActive_)
+            {
+                setWallpaperModeActive (false);
+            }
+            else
+            {
+                syncDesktopWallpaperContextMenu (false);
+                if (hiddenInTray_ || mainWindow->isMinimised())
+                    restoreMainWindowFromTray();
+                else
+                    bringMainWindowToForeground();
+            }
+            return;
+        }
+
+        if (y2k::standalone::hasWallpaperCliArg (commandLine))
+        {
+            setWallpaperModeActive (true);
+            return;
+        }
+       #endif
+
         if (const auto cliBackdrop = y2k::standalone::parseBackdropCliArg (commandLine))
         {
             applyBackdropModeFromExternalTrigger (*cliBackdrop);
@@ -477,6 +507,14 @@ public:
             return;
         }
 
+       #if JUCE_WINDOWS
+        if (wallpaperModeActive_)
+        {
+            setWallpaperModeActive (false);
+            return;
+        }
+       #endif
+
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
         mainWindow->setVisible (true);
@@ -508,12 +546,35 @@ public:
         {
             Y2K_DIAGC ("BOOT", "--clear-jumplist requested (uninstall cleanup)");
             bootAborted = true;
-            y2k::standalone::clearWindowsTaskbarJumpList (
-                ! y2k::standalone::detail::isAutostartDryRunMode());
+            const bool allowShell = ! y2k::standalone::detail::isAutostartDryRunMode();
+            y2k::standalone::clearWindowsTaskbarJumpList (allowShell);
+           #if JUCE_WINDOWS
+            y2k::standalone::unregisterDesktopWallpaperExitContextMenu (allowShell);
+           #endif
             setApplicationReturnValue (0);
             quit();
             return;
         }
+
+       #if JUCE_WINDOWS
+        // 0.035) 孤立桌面右键「退出壁纸模式」清理兜底：若此前进程被强杀导致注册表残留而当前无运行实例，
+        //        点击桌面右键菜单时直接清除注册表项、复位 ui.wallpaperMode=false 并刷新静态壁纸后静默退出。
+        if (y2k::standalone::hasExitWallpaperCliArg (commandLine))
+        {
+            bootAborted = true;
+            const bool allowShell = ! y2k::standalone::detail::isAutostartDryRunMode();
+            y2k::standalone::unregisterDesktopWallpaperExitContextMenu (allowShell);
+            if (auto* settings = appProperties.getUserSettings())
+            {
+                settings->setValue ("ui.wallpaperMode", false);
+                settings->saveIfNeeded();
+            }
+            y2k::standalone::refreshWindowsDesktopStaticWallpaper();
+            setApplicationReturnValue (0);
+            quit();
+            return;
+        }
+       #endif
 
         // 0.04) 识别开机自启与免 Steam 启动参数（--autostart / --autostart-steam / --no-steam）：
         //       · --autostart：无感独立常驻（默认推荐），跳过 SteamAPI，绝不强拉 Steam 客户端、
@@ -525,6 +586,7 @@ public:
         launchedViaAutostartSteam_ = y2k::standalone::hasAutostartSteamCommandLineFlag (commandLine);
         launchedWithNoSteam_       = y2k::standalone::hasNoSteamCommandLineFlag (commandLine);
         const auto startupCliBackdrop      = y2k::standalone::parseBackdropCliArg (commandLine);
+        const bool startupCliWallpaper     = y2k::standalone::hasWallpaperCliArg (commandLine);
         const bool startupTestReviewBanner = y2k::standalone::hasTestReviewBannerCliArg (commandLine);
         const bool startupTestShareCard    = y2k::standalone::hasTestShareCardCliArg (commandLine);
         const bool startupTestExportVideo  = y2k::standalone::hasTestExportVideoCliArg (commandLine);
@@ -576,7 +638,12 @@ public:
             Y2K_DIAGC ("BOOT", "Steam requested restart via client -> quit this process");
             // 若本次冷启动是由任务栏 Jump List 携带 --backdrop=<mode> 触发，落盘一次性交棒键，
             // 让 Steam 拉起的真实例在启动时立刻进入对应背景模式。
-            if (startupCliBackdrop.has_value())
+            if (startupCliWallpaper)
+            {
+                if (auto* settings = appProperties.getUserSettings())
+                    y2k::standalone::persistPendingCliWallpaper (*settings);
+            }
+            else if (startupCliBackdrop.has_value())
             {
                 if (auto* settings = appProperties.getUserSettings())
                     y2k::standalone::persistPendingCliBackdrop (*settings, *startupCliBackdrop);
@@ -733,13 +800,13 @@ public:
 
             if (y2k::standalone::isAutostartPlatformSupported())
             {
-                const bool currentOsEnabled   = y2k::standalone::isLaunchAtLoginEnabled();
-                const bool installerRequested = y2k::standalone::readInstallerAutostartDefaultFromMachineRegistry();
-                const auto effectiveSteamMode = y2k::steam::backendLinked()
-                                                    ? steamAutostartMode_
-                                                    : y2k::standalone::SteamAutostartMode::resident;
+                const bool currentOsEnabled        = y2k::standalone::isLaunchAtLoginEnabled();
+                const bool defaultAutostartAllowed = y2k::standalone::isDefaultAutostartAllowedByMachineRegistry();
+                const auto effectiveSteamMode      = y2k::steam::backendLinked()
+                                                         ? steamAutostartMode_
+                                                         : y2k::standalone::SteamAutostartMode::resident;
                 const auto action = y2k::standalone::resolveStartupAutostartAction (
-                    installerRequested, autostartUserOptOut_, autostartInstallerApplied_, currentOsEnabled);
+                    defaultAutostartAllowed, autostartUserOptOut_, autostartInstallerApplied_, currentOsEnabled);
 
                 if (action == y2k::standalone::StartupAutostartAction::enableForUser)
                 {
@@ -748,6 +815,13 @@ public:
                     s.setValue (y2k::standalone::kKeyAutostartInstallerApplied, true);
                     s.setValue ("ui.autostartEnabled", autostartEnabled_);
                     s.saveIfNeeded();
+                }
+                else if (! defaultAutostartAllowed && ! autostartInstallerApplied_)
+                {
+                    autostartInstallerApplied_ = true;
+                    s.setValue (y2k::standalone::kKeyAutostartInstallerApplied, true);
+                    s.saveIfNeeded();
+                    autostartEnabled_ = currentOsEnabled;
                 }
                 else if (action == y2k::standalone::StartupAutostartAction::disableForUser)
                 {
@@ -903,11 +977,20 @@ public:
                 s.saveIfNeeded();
             }
             Y2K_LOG ("[boot] 1.15 theme restore done");
-            const auto pendingCliBackdrop = y2k::standalone::consumePendingCliBackdrop (getUserSettings());
+            const bool pendingCliWallpaper = y2k::standalone::consumePendingCliWallpaper (getUserSettings());
+            const auto pendingCliBackdrop  = y2k::standalone::consumePendingCliBackdrop (getUserSettings());
             const auto effectiveStartupBackdrop = startupCliBackdrop.has_value()
                                                       ? startupCliBackdrop
                                                       : pendingCliBackdrop;
-            if (effectiveStartupBackdrop.has_value())
+            const bool savedWallpaperPref = getUserSettings().getBoolValue ("ui.wallpaperMode", false);
+            startupEnterWallpaperMode_ = (startupCliWallpaper || pendingCliWallpaper)
+                                      || (savedWallpaperPref && ! effectiveStartupBackdrop.has_value());
+           #if JUCE_WINDOWS
+            if (! startupEnterWallpaperMode_)
+                y2k::standalone::unregisterDesktopWallpaperExitContextMenu (
+                    ! y2k::standalone::detail::isAutostartDryRunMode());
+           #endif
+            if (! startupEnterWallpaperMode_ && effectiveStartupBackdrop.has_value())
                 PinkXP::applyBackdropMode (*effectiveStartupBackdrop);
         }
 
@@ -1056,6 +1139,32 @@ public:
                     {
                         handleCtrlPToggleClickThrough (false);
                     };
+                    y2kEditor->onUserInteractionExitPowerSave = [this]()
+                    {
+                        if (shuttingDown_)
+                            return;
+                        powerThrottleController_.reset();
+                        refreshTrayTooltip();
+                    };
+                   #if JUCE_WINDOWS
+                    y2kEditor->isWallpaperModeQuery = [this]()
+                    {
+                        return wallpaperModeActive_;
+                    };
+                    y2kEditor->onWallpaperModeRequested = [this] (bool wantWallpaper)
+                    {
+                        recordDailyUserInteraction();
+                        setWallpaperModeActive (wantWallpaper);
+                    };
+                    y2kEditor->onSelectBackdropFromEditorUi = [this] (PinkXP::BackdropMode mode)
+                    {
+                        recordDailyUserInteraction();
+                        if (wallpaperModeActive_)
+                            setWallpaperModeActive (false, mode);
+                        else
+                            PinkXP::applyBackdropMode (mode);
+                    };
+                   #endif
                     if (y2k::standalone::isAutostartPlatformSupported())
                     {
                         y2kEditor->onAutostartPreferenceChanged = [this] (bool enabled)
@@ -1101,10 +1210,7 @@ public:
                         if (windowSizeLocked_)
                         {
                             // OBS 采集锁定时立刻解除节能冻结/降帧，防止采集黑屏或掉帧
-                            powerThrottleController_.reset();
-                            if (cachedEditor != nullptr)
-                                cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal,
-                                                                    y2k::standalone::kPowerDefaultEcoFps);
+                            resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
                         }
                         refreshTrayTooltip();
                     };
@@ -1147,7 +1253,10 @@ public:
                         resizer->onResizeStarted = [this]()
                         {
                             if (! shuttingDown_ && cachedEditor != nullptr)
+                            {
+                                resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
                                 cachedEditor->beginInteractiveWindowResize();
+                            }
                         };
                         resizer->onResizeEnded = [this]()
                         {
@@ -1213,7 +1322,11 @@ public:
                     mainWindow->onWindowActivated = [this]()
                     {
                         if (! shuttingDown_ && cachedEditor != nullptr)
+                        {
+                            resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
+                            refreshTrayTooltip();
                             cachedEditor->checkClipboardForDeskShortCode();
+                        }
                     };
 
                     minimizeToTray_   = getUserSettings().getBoolValue ("ui.minimizeToTray",   false);
@@ -1227,6 +1340,7 @@ public:
                     trayHintShown_         = getUserSettings().getBoolValue ("ui.trayHintShown",         false);
                     winampTrayHintShown_   = getUserSettings().getBoolValue ("ui.winampTrayHintShown",   false);
                     virtuPetTrayHintShown_ = getUserSettings().getBoolValue ("ui.virtuPetTrayHintShown", false);
+                    wallpaperHintShown_    = getUserSettings().getBoolValue ("ui.wallpaperHintShown",    false);
                     closeWithPetPref_      = y2k::standalone::closeWithPetPrefFromString (
                         getUserSettings().getValue ("ui.closeWithPetAction", "ask").toStdString());
 
@@ -1483,6 +1597,10 @@ public:
                 systemBackdropMenuGuard_.refreshLabels();
                 scheduleTaskbarJumpListSyncIfNeeded (/*deferred=*/false);
                 refreshTrayTooltip();
+               #if JUCE_WINDOWS
+                if (wallpaperModeActive_)
+                    syncDesktopWallpaperContextMenu (true);
+               #endif
             });
         }
 
@@ -1494,7 +1612,9 @@ public:
         {
             if (shuttingDown_ || mainWindow == nullptr)
                 return;
-            systemBackdropMenuGuard_.syncCheckedMode (PinkXP::getBackdropMode());
+            systemBackdropMenuGuard_.syncCheckedMode (PinkXP::getBackdropMode(), wallpaperModeActive_);
+            if (wallpaperModeActive_)
+                return;
             if (PinkXP::isTransparentBackdrop() == lastAppliedTransparentBackdrop_
                 && PinkXP::isClickThroughBackdrop() == lastAppliedClickThrough_)
                 return;
@@ -1513,6 +1633,19 @@ public:
             });
            #endif
         });
+
+        wallpaperOptionsSubToken_ = PinkXP::subscribeWallpaperOptionsChanged (
+            [this] (const PinkXP::WallpaperOptions& opts)
+            {
+                if (shuttingDown_ || bootAborted)
+                    return;
+               #if JUCE_WINDOWS
+                if (wallpaperModeActive_ && opts.backdropStyle != PinkXP::WallpaperBackdropStyle::themeBackdrop)
+                    refreshSystemWallpaperCapture (/*forceReload=*/false);
+               #else
+                juce::ignoreUnused (opts);
+               #endif
+            });
 
         // Cold-boot directly into click-through (e.g. --backdrop=clickthrough):
         // register the global Ctrl+P exit hotkey and auto-pin without popping the modal notice.
@@ -1605,13 +1738,21 @@ public:
                 // 窗口 / 伪全屏 / chrome 几何已全部到达最终态：解除启动恢复保护并跑一次最终 resized()。
                 cachedEditor->endStartupWindowRestore();
 
-                // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 5 选 1」向导
-                if (! hiddenInTray_ && ! firstRunCompleted_)
+               #if JUCE_WINDOWS
+                if (startupEnterWallpaperMode_ && ! hiddenInTray_)
+                {
+                    startupEnterWallpaperMode_ = false;
+                    setWallpaperModeActive (true, std::nullopt, /*fromStartupRestore=*/true);
+                }
+               #endif
+
+                // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 5 选 1」向导（壁纸模式下不弹不可点击的引导框）
+                if (! hiddenInTray_ && ! wallpaperModeActive_ && ! firstRunCompleted_)
                     cachedEditor->startFirstRunOnboardingIfNeeded();
 
-                if (startupTestReviewBanner && ! hiddenInTray_)
+                if (startupTestReviewBanner && ! hiddenInTray_ && ! wallpaperModeActive_)
                     cachedEditor->showSteamReviewBanner (true);
-                else
+                else if (! wallpaperModeActive_)
                     evaluateSteamReviewBannerEligibility();
 
                 if (startupTestShareCard && ! hiddenInTray_)
@@ -1727,11 +1868,18 @@ public:
 
         steamHandoffTimer_.stopTimer();
 
+       #if JUCE_WINDOWS
+        syncDesktopWallpaperContextMenu (false);
+       #endif
+
         // 最先注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，确保退出零残留
         pendingClosePromptAfterFloatingExit_ = false;
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+       #if JUCE_WINDOWS
+        wallpaperConsole_.reset();
+       #endif
         y2k::ui::PinkXPAlertDialog::closeAll();
         y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
@@ -1757,6 +1905,11 @@ public:
         {
             PinkXP::unsubscribeThemeChanged (backdropThemeSubToken_);
             backdropThemeSubToken_ = -1;
+        }
+        if (wallpaperOptionsSubToken_ >= 0)
+        {
+            PinkXP::unsubscribeWallpaperOptionsChanged (wallpaperOptionsSubToken_);
+            wallpaperOptionsSubToken_ = -1;
         }
 
         // -3) 停掉心跳与系统媒体监听（确保退程前安全回收 MTA 线程，零静默残留）
@@ -1788,7 +1941,12 @@ public:
         if (bootAborted)
             alreadyPersisted = true;
         else
+        {
+           #if JUCE_WINDOWS
+            teardownWallpaperForApplicationExit();
+           #endif
             persistAllSettings();
+        }
 
         // 兜底释放 Stick AppBar 系统工作区并还原桌面图标位置（必须在 clearContentComponent 摘除 Editor 前执行；
         // 若 requestRealQuit 已提前执行过，此处幂等零开销返回）。
@@ -1891,11 +2049,31 @@ private:
                    : y2k::network::channels::kSteamResident;
     }
 
+    void resetPowerThrottleToNormalNow (bool markActiveInput = true)
+    {
+        powerThrottleController_.reset();
+        if (cachedEditor != nullptr)
+        {
+            if (markActiveInput)
+                cachedEditor->noteUserInteraction (true);
+            if (cachedEditor->getPowerThrottleMode() != y2k::standalone::PowerThrottleMode::normal)
+            {
+                cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal,
+                                                    y2k::standalone::kPowerDefaultEcoFps);
+            }
+        }
+    }
+
     void recordDailyUserInteraction()
     {
         if (shuttingDown_ || bootAborted)
             return;
         dailyActivityScheduler_.recordUserInteraction (juce::Time::currentTimeMillis());
+        if (initialised_ && ! hiddenInTray_)
+        {
+            resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
+            refreshTrayTooltip();
+        }
     }
 
     bool pollSustainedAudioActivityFromHub()
@@ -2017,7 +2195,7 @@ private:
         //   · 普通桌面无推流软件透明陪伴态仍保留 P02 智能节能。
         const double nowSec      = juce::Time::getMillisecondCounterHiRes() * 0.001;
         const bool isGreen       = PinkXP::isGreenScreenBackdrop();
-        const bool isTransparent = PinkXP::isTransparentBackdrop();
+        const bool isTransparent = PinkXP::isOsWindowTransparentBackdrop();
         const bool broadcasterRunning = (! windowSizeLocked_ && ! isGreen && isTransparent)
                                             ? broadcasterMonitor_.isBroadcasterRunning (nowSec)
                                             : false;
@@ -2033,11 +2211,33 @@ private:
         in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
         in.nowSeconds             = nowSec;
         in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
+        in.lastActiveInputSeconds = cachedEditor->getLastActiveUiInputTimeSec();
+        in.appProcessIsForeground = juce::Process::isForegroundProcess();
         in.userRequestedFps       = cachedEditor->GetUserRequestedFpsLimit();
         in.ecoFps                 = y2k::standalone::kPowerDefaultEcoFps;
 
         if (autoPowerSave_ && ! captureProtected)
         {
+           #if JUCE_WINDOWS
+            // 全屏 D3D 游戏切换有时会被 Windows 剥离后台窗口的 WS_EX_TOPMOST 位（而 Editor 的 alwaysOnTopActive 仍为 true）；
+            // 一旦玩家按 Alt+Tab 切出到非置顶普通窗口，立即补回置顶位，既恢复用户固定的置顶层级，也防止被最大化普通窗口误判遮挡。
+            if (! wallpaperModeActive_ && mainWindow != nullptr && mainWindow->isVisible() && ! mainWindow->isMinimised()
+                && cachedEditor->isAlwaysOnTopActive())
+            {
+                if (auto* mainHwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+                {
+                    if (::IsWindow (mainHwnd) && ((::GetWindowLongPtrW (mainHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0))
+                    {
+                        HWND fg = ::GetForegroundWindow();
+                        const bool fgIsExternalTopmost = (fg != nullptr && fg != mainHwnd
+                                                          && ((::GetWindowLongPtrW (fg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0));
+                        if (! fgIsExternalTopmost)
+                            cachedEditor->setAlwaysOnTopActive (true);
+                    }
+                }
+            }
+           #endif
+
             std::vector<void*> visibleHandles;
             if (mainWindow != nullptr && mainWindow->isVisible() && ! mainWindow->isMinimised())
                 if (void* mainH = mainWindow->getWindowHandle())
@@ -2060,8 +2260,9 @@ private:
                 bool anyLocked   = false;
                 for (void* h : visibleHandles)
                 {
+                    const bool respectZ = ! wallpaperModeActive_;
                     const auto probe = y2k::standalone::probeOsPowerOcclusion (
-                        h, /*respectOwnZOrderAboveForeground=*/true);
+                        h, /*respectOwnZOrderAboveForeground=*/respectZ);
                     if (probe.screenLockedOrAsleep)
                         anyLocked = true;
                     if (! probe.fullscreenOccluded)
@@ -2073,7 +2274,7 @@ private:
         }
 
         const auto dec = powerThrottleController_.evaluate (in);
-        if (dec.changed)
+        if (dec.changed || cachedEditor->getPowerThrottleMode() != dec.mode)
         {
             cachedEditor->setPowerThrottleMode (dec.mode, in.ecoFps);
             refreshTrayTooltip();
@@ -2145,12 +2346,17 @@ private:
             if (! fastPowerPoll)
                 handlePowerThrottleTick();
 
+           #if JUCE_WINDOWS
+            pollWallpaperHealthTick();
+           #endif
+
             if (! shuttingDown_ && ! bootAborted && pollSustainedAudioActivityFromHub())
                 dailyActivityScheduler_.recordSustainedAudioActivity (juce::Time::currentTimeMillis());
 
             if (y2k::steam::backendLinked())
             {
                 const bool windowVisibleNow = ! hiddenInTray_
+                                           && ! wallpaperModeActive_
                                            && mainWindow != nullptr
                                            && mainWindow->isVisible()
                                            && ! mainWindow->isMinimised()
@@ -2463,7 +2669,11 @@ private:
         //   退出（hiddenInTray_ == true），改用进托盘前快照的有效 bounds，保证窗口位置、
         //   伪全屏（preFullScreenBounds + window.fullscreen）与 Hide-Chrome 状态完整落盘。
         juce::Rectangle<int> b;
-        if (mainWindow->isVisible())
+        if (wallpaperModeActive_ && preWallpaperBoundsValid_)
+        {
+            b = preWallpaperMainWindowBounds_;
+        }
+        else if (mainWindow->isVisible())
         {
             b = mainWindow->getBounds();
         }
@@ -2486,7 +2696,10 @@ private:
         //   全屏态下 setAutoHideMode 并不会真的收缩窗口，反算会多算出 chrome 高度。
         bool leavingFromPseudoFullScreen = false;
 
-        if (cachedEditor != nullptr && cachedEditor->isPseudoFullScreen())
+        const bool effectivePseudoFull = wallpaperModeActive_
+                                             ? preWallpaperPseudoFs_
+                                             : (cachedEditor != nullptr && cachedEditor->isPseudoFullScreen());
+        if (effectivePseudoFull && cachedEditor != nullptr)
         {
             const auto pre = cachedEditor->getPreFullScreenBounds();
             if (! pre.isEmpty())
@@ -2519,8 +2732,7 @@ private:
         //   恢复动作由 initialise() 在窗口上屏后的 callAsync 里调用
         //   Editor::restorePseudoFullScreen() —— 必须等 peer 就绪，
         //   Windows 伪全屏要按物理像素贴合当前显示器工作区。
-        const bool wasPseudoFull = (cachedEditor != nullptr && cachedEditor->isPseudoFullScreen());
-        s.setValue ("window.fullscreen", wasPseudoFull ? 1 : 0);
+        s.setValue ("window.fullscreen", effectivePseudoFull ? 1 : 0);
     }
 
     // ----------------------------------------------------
@@ -2560,6 +2772,7 @@ private:
         // 已退役的旧功能键：静默清理
         s.removeValue ("ui.pinToDesktop");
         s.removeValue (y2k::standalone::kKeyPendingCliBackdrop);
+        s.removeValue (y2k::standalone::kKeyPendingCliWallpaper);
         s.removeValue ("ui.autoWakeOnMusic");
         s.removeValue ("ui.autoWakeTimeoutSec");
         s.removeValue ("ui.obsOverlayMode");
@@ -2595,6 +2808,8 @@ private:
             "ui.closePromptMuted",
             "ui.trayHintShown",
             "ui.winampTrayHintShown",
+            "ui.wallpaperHintShown",
+            "ui.wallpaperMode",
             "ui.firstRunCompleted",
             "ui.autostartEnabled",
             y2k::standalone::kKeyAutostartUserOptOut,
@@ -2756,13 +2971,22 @@ private:
 
         if (cachedEditor != nullptr)
         {
-            s.setValue ("ui.chromeVisible",  cachedEditor->isChromeVisible());
-            // 保存"固定置顶"状态：若当前是因透明穿底自动临时置顶，还原写入进入穿底前的用户偏好
-            const bool persistOnTop = autoPinnedForClickThrough_
-                                          ? alwaysOnTopBeforeClickThrough_
-                                          : cachedEditor->isAlwaysOnTopActive();
-            s.setValue ("ui.alwaysOnTop",    persistOnTop);
+            const bool persistChrome = wallpaperModeActive_
+                                           ? preWallpaperChromeVisible_
+                                           : cachedEditor->isChromeVisible();
+            s.setValue ("ui.chromeVisible", persistChrome);
+            // 保存"固定置顶"状态：若当前是因透明穿底或壁纸模式覆盖，还原写入用户进入前的真实偏好
+            const bool persistOnTop = wallpaperModeActive_
+                                          ? preWallpaperAlwaysOnTop_
+                                          : (autoPinnedForClickThrough_
+                                                 ? alwaysOnTopBeforeClickThrough_
+                                                 : cachedEditor->isAlwaysOnTopActive());
+            s.setValue ("ui.alwaysOnTop", persistOnTop);
         }
+
+        const bool persistWallpaperMode = wallpaperModeActive_ || persistWallpaperModeOnExit_;
+        s.setValue ("ui.wallpaperMode",          persistWallpaperMode);
+        s.setValue ("ui.wallpaperHintShown",     wallpaperHintShown_);
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
         s.setValue ("ui.autoPowerSave",          autoPowerSave_);
@@ -3941,13 +4165,15 @@ private:
         if (shuttingDown_ || bootAborted || mainWindow == nullptr)
             return;
         auto alive = aliveFlag_;
-        systemBackdropMenuGuard_.attach (mainWindow.get(), [this, alive] (PinkXP::BackdropMode mode)
-        {
-            if (! alive->load (std::memory_order_acquire) || shuttingDown_)
-                return;
-            recordDailyUserInteraction();
-            applyBackdropModeFromExternalTrigger (mode);
-        });
+        systemBackdropMenuGuard_.attach (
+            mainWindow.get(),
+            [this, alive] (PinkXP::BackdropMode mode)
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                recordDailyUserInteraction();
+                applyBackdropModeFromExternalTrigger (mode);
+            });
     }
 
     void scheduleSteamDesktopShortcutMigration()
@@ -4057,7 +4283,39 @@ private:
         trayCb.isVirtuPetClickThrough    = [this]() { return cachedEditor != nullptr && cachedEditor->isVirtuPetClickThroughActive(); };
         trayCb.hasFloatingWindows        = [this]() { return hasVisibleFloatingWindows(); };
         trayCb.isPureMeterHidden         = [this]() { return cachedEditor != nullptr && ! cachedEditor->isChromeVisible(); };
-        trayCb.onShowMainWindow          = [this]() { recordDailyUserInteraction(); restoreMainWindowFromTray(); };
+       #if JUCE_WINDOWS
+        trayCb.isWallpaperModeActive     = [this]() { return wallpaperModeActive_; };
+        trayCb.onSetWallpaperMode        = [this] (bool want)
+        {
+            recordDailyUserInteraction();
+            setWallpaperModeActive (want);
+        };
+        trayCb.onOpenWallpaperConsole    = [this]()
+        {
+            recordDailyUserInteraction();
+            if (! wallpaperModeActive_)
+            {
+                setWallpaperModeActive (true);
+                openOrRestoreWallpaperConsoleUi (/*forceExpanded=*/true, /*fromStartupRestore=*/false);
+            }
+            else
+            {
+                openOrRestoreWallpaperConsoleUi (/*forceExpanded=*/true, /*fromStartupRestore=*/false);
+            }
+        };
+       #endif
+        trayCb.onShowMainWindow          = [this]()
+        {
+            recordDailyUserInteraction();
+           #if JUCE_WINDOWS
+            if (wallpaperModeActive_)
+            {
+                setWallpaperModeActive (false);
+                return;
+            }
+           #endif
+            restoreMainWindowFromTray();
+        };
         trayCb.onExitPureMeterMode       = [this]()
         {
             recordDailyUserInteraction();
@@ -4091,8 +4349,24 @@ private:
         };
         y2k::workshop_web::ensureRegistered();
         if (y2k::steam::workshop::anyWorkshopBackendLinked())
-            trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
-        trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
+            trayCb.onOpenWorkshop        = [this]()
+            {
+                recordDailyUserInteraction();
+               #if JUCE_WINDOWS
+                if (wallpaperModeActive_)
+                    setWallpaperModeActive (false);
+               #endif
+                openWorkshopFromTray();
+            };
+        trayCb.onOpenOnboardingWizard    = [this]()
+        {
+            recordDailyUserInteraction();
+           #if JUCE_WINDOWS
+            if (wallpaperModeActive_)
+                setWallpaperModeActive (false);
+           #endif
+            openOnboardingWizardFromTray();
+        };
         trayCb.onToggleWindowSizeLocked  = [this]()
         {
             recordDailyUserInteraction();
@@ -4102,6 +4376,10 @@ private:
         trayCb.onOpenObsGuide            = [this]()
         {
             recordDailyUserInteraction();
+           #if JUCE_WINDOWS
+            if (wallpaperModeActive_)
+                setWallpaperModeActive (false);
+           #endif
             if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
                 restoreMainWindowFromTray();
             if (cachedEditor != nullptr)
@@ -4110,6 +4388,10 @@ private:
         trayCb.onOpenShareCard           = [this]()
         {
             recordDailyUserInteraction();
+           #if JUCE_WINDOWS
+            if (wallpaperModeActive_)
+                setWallpaperModeActive (false);
+           #endif
             const bool neededRestore = hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised());
             if (neededRestore)
             {
@@ -4130,6 +4412,10 @@ private:
         trayCb.onOpenExportVideo         = [this]()
         {
             recordDailyUserInteraction();
+           #if JUCE_WINDOWS
+            if (wallpaperModeActive_)
+                setWallpaperModeActive (false);
+           #endif
             if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
                 restoreMainWindowFromTray();
             if (cachedEditor != nullptr)
@@ -4212,7 +4498,8 @@ private:
                                               powerThrottleController_.currentMode(),
                                               windowSizeLocked_,
                                               isVirtuPetVisibleOnDesktop(),
-                                              isVirtuPetHiddenInTray());
+                                              isVirtuPetHiddenInTray(),
+                                              wallpaperModeActive_);
     }
 
     void bringMainWindowToForeground()
@@ -4957,7 +5244,7 @@ private:
        #endif
 
         // 4) 恢复 Editor 定时器、FrameDispatcher、Stick AppBar、嵌入态 GL 快照与 Milkdrop 预设
-        powerThrottleController_.reset();
+        resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
         if (cachedEditor != nullptr)
         {
             cachedEditor->setMainWindowTrayState (false, false);
@@ -5107,6 +5394,11 @@ private:
         if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
             return;
 
+       #if JUCE_WINDOWS
+        if (wallpaperModeActive_)
+            setWallpaperModeActive (false);
+       #endif
+
         if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
             restoreMainWindowFromTray();
 
@@ -5134,6 +5426,14 @@ private:
             return;
         if (cachedEditor != nullptr && cachedEditor->isMilkdropExportBusy())
             return;
+
+       #if JUCE_WINDOWS
+        if (wallpaperModeActive_)
+        {
+            setWallpaperModeActive (false, mode);
+            return;
+        }
+       #endif
 
         if (hiddenInTray_ || mainWindow->isMinimised())
             restoreMainWindowFromTray();
@@ -5166,6 +5466,503 @@ private:
     {
         applyBackdropModeFromExternalTrigger (mode);
     }
+
+   #if JUCE_WINDOWS
+    void setWallpaperModeActive (bool enable,
+                                 std::optional<PinkXP::BackdropMode> overrideExitBackdrop = std::nullopt,
+                                 bool fromStartupRestore = false)
+    {
+        if (shuttingDown_ || bootAborted || mainWindow == nullptr || cachedEditor == nullptr)
+            return;
+        if (cachedEditor->isMilkdropExportBusy())
+            return;
+        if (wallpaperTransitionBusy_)
+            return;
+
+        struct BusyGuard
+        {
+            bool& flag;
+            ~BusyGuard() { flag = false; }
+        };
+        wallpaperTransitionBusy_ = true;
+        BusyGuard guard { wallpaperTransitionBusy_ };
+        juce::ignoreUnused (guard);
+
+        if (enable)
+        {
+            if (wallpaperModeActive_)
+            {
+                if (! fromStartupRestore)
+                    openOrRestoreWallpaperConsoleUi (/*forceExpanded=*/true, /*fromStartupRestore=*/false);
+                return;
+            }
+
+            // 先同步关闭任何尚未淡出的 JUCE 弹出菜单窗口（WS_EX_TOPMOST），防止菜单在 SetParent 后 50ms 销毁时把激活焦点回传给 Progman
+            juce::PopupMenu::dismissAllActiveMenus();
+
+            if (hiddenInTray_ || mainWindow->isMinimised())
+                restoreMainWindowFromTray();
+
+            auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+            if (hwnd == nullptr || ! ::IsWindow (hwnd))
+                return;
+
+            // 1) 快照进入壁纸模式前的全部真实状态（用于退出壁纸或关软件落盘时 100% 无损复原）
+            preWallpaperBackdropMode_  = PinkXP::getBackdropMode();
+            preWallpaperChromeVisible_ = cachedEditor->isChromeVisible();
+            preWallpaperAlwaysOnTop_   = autoPinnedForClickThrough_
+                                             ? alwaysOnTopBeforeClickThrough_
+                                             : cachedEditor->isAlwaysOnTopActive();
+            preWallpaperPseudoFs_      = cachedEditor->isPseudoFullScreen();
+            preWallpaperLogicalSize_   = { juce::jmax (64, cachedEditor->getWidth()),
+                                           juce::jmax (32, cachedEditor->getHeight()) };
+
+            const auto curBounds = mainWindow->getBounds();
+            if (curBounds.getWidth() >= 64 && curBounds.getHeight() >= 32)
+            {
+                preWallpaperMainWindowBounds_ = curBounds;
+                preWallpaperBoundsValid_      = true;
+            }
+
+            y2k::standalone::WallpaperRectPx winPx {};
+            y2k::standalone::WallpaperRectPx monTotalPx {};
+            y2k::standalone::WallpaperRectPx monWorkPx {};
+            {
+                RECT wr {};
+                if (::GetWindowRect (hwnd, &wr))
+                    winPx = { (int) wr.left, (int) wr.top, (int) (wr.right - wr.left), (int) (wr.bottom - wr.top) };
+                if (HMONITOR hMon = ::MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST))
+                {
+                    MONITORINFO mi {};
+                    mi.cbSize = sizeof (mi);
+                    if (::GetMonitorInfoW (hMon, &mi))
+                    {
+                        monTotalPx = { (int) mi.rcMonitor.left, (int) mi.rcMonitor.top,
+                                       (int) (mi.rcMonitor.right - mi.rcMonitor.left),
+                                       (int) (mi.rcMonitor.bottom - mi.rcMonitor.top) };
+                        monWorkPx  = { (int) mi.rcWork.left, (int) mi.rcWork.top,
+                                       (int) (mi.rcWork.right - mi.rcWork.left),
+                                       (int) (mi.rcWork.bottom - mi.rcWork.top) };
+                    }
+                }
+            }
+
+            const bool wasStick = cachedEditor->isStickModeActive();
+            preWallpaperWasFullScreen_ = ! wasStick
+                                      && y2k::standalone::isWindowEffectivelyFullScreenOnMonitor (
+                                             winPx, monTotalPx, monWorkPx, preWallpaperPseudoFs_);
+
+            if (wasStick)
+                cachedEditor->setStickSuspendedForWallpaper (true);
+
+            // 2) 若原先在透明穿底/绿幕/透明模式，先退回不透明 Normal 底板（不覆盖 preWallpaperBackdropMode_）
+            if (clickThroughLifecycleActive_)
+            {
+                clickThroughHotkey_.unregisterHotkey();
+                clickThroughDialog_.reset();
+                clickThroughLifecycleActive_ = false;
+                autoPinnedForClickThrough_   = false;
+            }
+            if (PinkXP::getBackdropMode() != PinkXP::BackdropMode::normal)
+                PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            syncBackdropWindowMode (false, /*forceReapply=*/true);
+
+            // 3) 非全屏尺寸：在原窗口尺寸下先开启 Pure-Meter Hide（使仪表仅做 Hide 自身的纵向填满，绝不随全屏放大！）
+            wallpaperModeActive_ = true;
+            cachedEditor->setWallpaperModeVisualState (true, preWallpaperWasFullScreen_, preWallpaperLogicalSize_);
+            if (! preWallpaperWasFullScreen_ && cachedEditor->isChromeVisible())
+                cachedEditor->setChromeVisible (false);
+
+            // 4) 卸载主窗 OpenGL -> 取消 JUCE 置顶位 -> 放宽窗口尺寸上限 -> SetParent 嵌入桌面图标下方 -> 铺满目标显示器 rcMonitor
+            cachedEditor->setMainOpenGlAttachedForParentSwitch (false);
+            mainWindow->setAlwaysOnTop (false);
+            systemBackdropMenuGuard_.uninstall();
+
+            cachedEditor->setResizeLimits (64, 32, 32768, 32768);
+            mainWindow->setResizeLimits (64, 32, 32768, 32768);
+
+            y2k::standalone::WallpaperRectPx attachedMonPx {};
+            if (! wallpaperHost_.attach (hwnd, &attachedMonPx))
+            {
+                y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*mainWindow);
+                wallpaperModeActive_ = false;
+                cachedEditor->setWallpaperModeVisualState (false, false, {});
+                if (preWallpaperChromeVisible_ && ! cachedEditor->isChromeVisible())
+                    cachedEditor->setChromeVisible (true);
+                cachedEditor->setStickSuspendedForWallpaper (false);
+                attachSystemBackdropMenu();
+                cachedEditor->setMainOpenGlAttachedForParentSwitch (true);
+                return;
+            }
+
+            syncEditorLogicalSizeToAttachedWallpaper (hwnd, attachedMonPx);
+            refreshSystemWallpaperCapture (/*forceReload=*/true);
+
+            // 5) 进入前本就是全屏：此时 Editor 已铺满整屏 rcMonitor，再开启 Pure-Meter Hide 100% 满屏展开
+            if (preWallpaperWasFullScreen_ && cachedEditor->isChromeVisible())
+                cachedEditor->setChromeVisible (false);
+
+            cachedEditor->resized();
+            cachedEditor->setMainOpenGlAttachedForParentSwitch (true);
+            cachedEditor->embedFloatingModulesIntoWallpaperHost (wallpaperHost_);
+            wallpaperHost_.enforceVisibilityAndZOrder();
+            cachedEditor->enforceAlwaysFloatingAboveMain();
+            cachedEditor->repaint();
+            cachedEditor->RequestGlFrame();
+
+            // 延时二次压底守卫：覆盖弹出菜单异步收尾与 Stick 桌面图标 +160ms/+440ms 恢复回调，确保 Progman 始终稳居 HWND_BOTTOM
+            {
+                auto alive = aliveFlag_;
+                for (int delayMs : { 80, 260, 520 })
+                {
+                    juce::Timer::callAfterDelay (delayMs, [this, alive]()
+                    {
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_ || ! wallpaperModeActive_)
+                            return;
+                        wallpaperHost_.enforceVisibilityAndZOrder();
+                        if (wallpaperConsole_ != nullptr && wallpaperConsole_->isVisible())
+                            wallpaperConsole_->enforceTopmostZOrder();
+                    });
+                }
+            }
+
+            ensureTrayControllerCreated();
+            syncDesktopWallpaperContextMenu (true);
+            resetPowerThrottleToNormalNow (/*markActiveInput=*/false);
+            handlePowerThrottleTick();
+            refreshTrayTooltip();
+
+            {
+                auto& s = getUserSettings();
+                s.setValue ("ui.wallpaperMode", true);
+                s.saveIfNeeded();
+            }
+            saveMainWindowBounds();
+            openOrRestoreWallpaperConsoleUi (/*forceExpanded=*/false, fromStartupRestore);
+            return;
+        }
+
+        // ---- 退出动态桌面壁纸模式，精确还原原窗口 ----
+        if (wallpaperConsole_ != nullptr)
+            wallpaperConsole_->closeFloatingUi();
+
+        if (! wallpaperModeActive_)
+        {
+            if (overrideExitBackdrop.has_value())
+                applyBackdropModeFromExternalTrigger (*overrideExitBackdrop);
+            return;
+        }
+
+        auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+        cachedEditor->setMainOpenGlAttachedForParentSwitch (false);
+
+        wallpaperModeActive_ = false;
+        wallpaperSysCaptureLoaded_ = false;
+        syncDesktopWallpaperContextMenu (false);
+        cachedEditor->restoreFloatingModulesFromWallpaperHost (wallpaperHost_, /*restoreSavedWindowRect=*/true);
+        wallpaperHost_.detach (/*restoreSavedWindowRect=*/true, /*refreshStaticWallpaper=*/true);
+        y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*mainWindow);
+
+        cachedEditor->setWallpaperModeVisualState (false, false, {});
+
+        if (preWallpaperBoundsValid_ && ! preWallpaperPseudoFs_)
+            mainWindow->setBounds (preWallpaperMainWindowBounds_);
+
+        if (hwnd != nullptr && ::IsWindow (hwnd))
+        {
+            RECT cr {};
+            if (::GetClientRect (hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top)
+            {
+                double scale = 1.0;
+                if (auto* peer = mainWindow->getPeer())
+                    scale = juce::jmax (0.5, peer->getPlatformScaleFactor());
+                const int lw = juce::jmax (64, juce::roundToInt ((double) (cr.right - cr.left) / scale));
+                const int lh = juce::jmax (32, juce::roundToInt ((double) (cr.bottom - cr.top) / scale));
+                if (cachedEditor->getWidth() != lw || cachedEditor->getHeight() != lh)
+                    cachedEditor->setSize (lw, lh);
+            }
+        }
+
+        if (preWallpaperChromeVisible_)
+        {
+            if (! cachedEditor->isChromeVisible())
+                cachedEditor->setChromeVisible (true);
+        }
+        else
+        {
+            // 进入壁纸前本来就在常规 Hide 模式：重新挂载常规 Hide 的悬停唤醒轮询
+            if (cachedEditor->isChromeVisible())
+                cachedEditor->setChromeVisible (false);
+            else
+                cachedEditor->setMainWindowTrayState (false, false);
+        }
+
+        cachedEditor->setStickSuspendedForWallpaper (false);
+        cachedEditor->relaxConstrainerForWindowSize (cachedEditor->getWidth(), cachedEditor->getHeight());
+        cachedEditor->setAlwaysOnTopActive (preWallpaperAlwaysOnTop_);
+        attachSystemBackdropMenu();
+        cachedEditor->setMainOpenGlAttachedForParentSwitch (true);
+
+        const auto targetBackdrop = overrideExitBackdrop.value_or (preWallpaperBackdropMode_);
+        PinkXP::applyBackdropMode (targetBackdrop);
+        handleClickThroughLifecycleTransition();
+        syncBackdropWindowMode (false, /*forceReapply=*/true);
+        systemBackdropMenuGuard_.syncCheckedMode (targetBackdrop, false);
+
+        {
+            auto& s = getUserSettings();
+            s.setValue ("ui.wallpaperMode", false);
+            s.saveIfNeeded();
+        }
+
+        resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
+        bringMainWindowToForeground();
+        cachedEditor->enforceAlwaysFloatingAboveMain();
+        cachedEditor->repaint();
+        cachedEditor->RequestGlFrame();
+        refreshTrayTooltip();
+    }
+
+    void syncEditorLogicalSizeToAttachedWallpaper (HWND hwnd,
+                                                   const y2k::standalone::WallpaperRectPx& monPx)
+    {
+        if (cachedEditor == nullptr || mainWindow == nullptr || monPx.isEmpty())
+            return;
+
+        const double scale = juce::jmax (
+            0.5,
+            y2k::ui::popup_guard::bindWallpaperEmbeddedWindowToMonitor (
+                *mainWindow,
+                reinterpret_cast<void*> (wallpaperHost_.targetMonitorHandle()),
+                { monPx.x, monPx.y, monPx.w, monPx.h }));
+        juce::ignoreUnused (hwnd);
+
+        const int logicalW = juce::jmax (64, juce::roundToInt ((double) monPx.w / scale));
+        const int logicalH = juce::jmax (32, juce::roundToInt ((double) monPx.h / scale));
+        if (cachedEditor->getWidth() != logicalW || cachedEditor->getHeight() != logicalH)
+            cachedEditor->setSize (logicalW, logicalH);
+        wallpaperHost_.enforceVisibilityAndZOrder();
+        cachedEditor->resized();
+    }
+
+    void syncDesktopWallpaperContextMenu (bool active)
+    {
+        const bool allowShell = ! y2k::standalone::detail::isAutostartDryRunMode();
+        if (active)
+        {
+            const auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+            y2k::standalone::registerDesktopWallpaperExitContextMenu (
+                exeFile,
+                y2k::tr ("Exit Y2Kmeter Wallpaper Mode"),
+                allowShell);
+
+            if (allowShell)
+            {
+                auto alive = aliveFlag_;
+                wallpaperModernMenuCompanion_.start (
+                    wallpaperHost_.targetMonitorHandle(),
+                    []() { return y2k::tr ("Exit Y2Kmeter Wallpaper Mode"); },
+                    [this, alive]()
+                    {
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                            return;
+                        setWallpaperModeActive (false);
+                    });
+            }
+        }
+        else
+        {
+            wallpaperModernMenuCompanion_.stop();
+            y2k::standalone::unregisterDesktopWallpaperExitContextMenu (allowShell);
+        }
+    }
+
+    void openOrRestoreWallpaperConsoleUi (bool forceExpanded, bool fromStartupRestore)
+    {
+        if (shuttingDown_ || bootAborted || y2k::standalone::detail::isAutostartDryRunMode())
+            return;
+
+        if (wallpaperConsole_ == nullptr)
+        {
+            auto alive = aliveFlag_;
+            y2k::standalone::WallpaperConsoleWindow::Callbacks cb;
+            cb.onExitWallpaperRequested = [this, alive]()
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                recordDailyUserInteraction();
+                setWallpaperModeActive (false);
+            };
+            cb.onOrbPositionChanged = [this, alive] (juce::Point<int> pt)
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                auto& s = getUserSettings();
+                s.setValue ("ui.wallpaperOrbX", pt.x);
+                s.setValue ("ui.wallpaperOrbY", pt.y);
+                s.saveIfNeeded();
+            };
+            wallpaperConsole_ = std::make_unique<y2k::standalone::WallpaperConsoleWindow> (std::move (cb));
+        }
+
+        auto& s = getUserSettings();
+        const juce::Point<int> savedOrbPos (s.getIntValue ("ui.wallpaperOrbX", 0),
+                                            s.getIntValue ("ui.wallpaperOrbY", 0));
+        if (! savedOrbPos.isOrigin())
+            wallpaperConsole_->setSavedOrbPosition (savedOrbPos);
+
+        void* targetMonH = reinterpret_cast<void*> (wallpaperHost_.targetMonitorHandle());
+        const auto resolvedMon = y2k::ui::popup_guard::resolveSingleMonitor (mainWindow.get(), {}, targetMonH);
+        const juce::Rectangle<int> workArea = resolvedMon.logicalWorkArea;
+
+        if (fromStartupRestore && ! forceExpanded)
+        {
+            wallpaperConsole_->minimizeToFloatingOrb (savedOrbPos, workArea, /*animate=*/false, targetMonH);
+            return;
+        }
+
+        // 每次手动进入壁纸模式默认打开选项弹框；关闭弹框时由弹框缩小引导动画变为悬浮球
+        juce::ignoreUnused (forceExpanded);
+        wallpaperConsole_->showExpandedConsole (workArea, targetMonH);
+    }
+
+    void teardownWallpaperForApplicationExit()
+    {
+        if (wallpaperConsole_ != nullptr)
+            wallpaperConsole_->closeFloatingUi();
+
+        if (! wallpaperModeActive_)
+            return;
+
+        persistWallpaperModeOnExit_ = true;
+
+        if (mainWindow != nullptr)
+        {
+            if (auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+            {
+                if (::IsWindow (hwnd))
+                    ::ShowWindow (hwnd, SW_HIDE);
+            }
+        }
+
+        if (cachedEditor != nullptr)
+            cachedEditor->setMainOpenGlAttachedForParentSwitch (false);
+
+        wallpaperModeActive_ = false;
+        wallpaperSysCaptureLoaded_ = false;
+        syncDesktopWallpaperContextMenu (false);
+        if (cachedEditor != nullptr)
+            cachedEditor->restoreFloatingModulesFromWallpaperHost (wallpaperHost_, /*restoreSavedWindowRect=*/false);
+        wallpaperHost_.detach (/*restoreSavedWindowRect=*/false, /*refreshStaticWallpaper=*/true);
+        if (mainWindow != nullptr)
+            y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*mainWindow);
+
+        if (cachedEditor != nullptr)
+        {
+            cachedEditor->setWallpaperModeVisualState (false, false, {});
+            if (preWallpaperBoundsValid_ && ! preWallpaperPseudoFs_ && mainWindow != nullptr)
+                mainWindow->setBounds (preWallpaperMainWindowBounds_);
+            if (preWallpaperChromeVisible_ && ! cachedEditor->isChromeVisible())
+                cachedEditor->setChromeVisible (true);
+        }
+    }
+
+    void refreshSystemWallpaperCapture (bool forceReload)
+    {
+        if (cachedEditor == nullptr || ! wallpaperHost_.isAttached())
+            return;
+
+        const auto monH  = wallpaperHost_.targetMonitorHandle();
+        const auto monPx = wallpaperHost_.targetMonitorRectPx();
+        if (monPx.isEmpty())
+            return;
+
+        if (! forceReload && wallpaperSysCaptureLoaded_
+            && lastWallpaperCaptureMonitor_ == monH
+            && lastWallpaperCaptureMonPx_   == monPx)
+        {
+            if (lastWallpaperCapturePath_.isNotEmpty())
+            {
+                const juce::File f (lastWallpaperCapturePath_);
+                if (f.existsAsFile() && f.getLastModificationTime().toMilliseconds() == lastWallpaperCaptureMtimeMs_)
+                    return;
+            }
+        }
+
+        const auto cap = y2k::standalone::captureWindowsDesktopWallpaperForMonitor (monH, monPx);
+        lastWallpaperCaptureMonitor_ = monH;
+        lastWallpaperCaptureMonPx_   = monPx;
+        lastWallpaperCapturePath_    = cap.sourcePath;
+        lastWallpaperCaptureMtimeMs_ = cap.fileModTimeMs;
+        wallpaperSysCaptureLoaded_   = true;
+        cachedEditor->setWallpaperSystemCapture (cap, monPx);
+    }
+
+    void pollWallpaperHealthTick()
+    {
+        if (! wallpaperModeActive_ || wallpaperTransitionBusy_ || shuttingDown_ || bootAborted
+            || mainWindow == nullptr || cachedEditor == nullptr)
+            return;
+
+        y2k::standalone::WallpaperRectPx updatedMonPx {};
+        const auto status = wallpaperHost_.checkAndHeal (&updatedMonPx);
+
+        if (status == y2k::standalone::WindowsWallpaperHost::HealStatus::hwndDestroyed)
+        {
+            // Explorer 崩溃退出时连带销毁了子级 HWND：重建顶层 peer 并在新 Progman 就绪后无缝重挂壁纸层
+            if (::FindWindowW (L"Progman", nullptr) == nullptr)
+                return;
+
+            cachedEditor->restoreFloatingModulesFromWallpaperHost (wallpaperHost_, /*restoreSavedWindowRect=*/false);
+            cachedEditor->setMainOpenGlAttachedForParentSwitch (false);
+            y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*mainWindow);
+            mainWindow->removeFromDesktop();
+            mainWindow->addToDesktop (mainWindow->getDesktopWindowStyleFlags());
+            mainWindow->setVisible (true);
+            if (auto* newHwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+            {
+                y2k::standalone::WallpaperRectPx reattachedMonPx {};
+                if (wallpaperHost_.attach (newHwnd, &reattachedMonPx))
+                {
+                    syncEditorLogicalSizeToAttachedWallpaper (newHwnd, reattachedMonPx);
+                    refreshSystemWallpaperCapture (/*forceReload=*/true);
+                }
+            }
+            cachedEditor->setMainOpenGlAttachedForParentSwitch (true);
+            cachedEditor->embedFloatingModulesIntoWallpaperHost (wallpaperHost_);
+            wallpaperHost_.enforceVisibilityAndZOrder();
+            return;
+        }
+
+        if (! updatedMonPx.isEmpty())
+        {
+            if (auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+                syncEditorLogicalSizeToAttachedWallpaper (hwnd, updatedMonPx);
+            refreshSystemWallpaperCapture (/*forceReload=*/true);
+            cachedEditor->embedFloatingModulesIntoWallpaperHost (wallpaperHost_);
+            cachedEditor->repaint();
+            cachedEditor->RequestGlFrame();
+            return;
+        }
+
+        cachedEditor->embedFloatingModulesIntoWallpaperHost (wallpaperHost_);
+        if (PinkXP::isWallpaperOriginalBackdrop() && (++wallpaperCaptureWatchTicks_ >= 3))
+        {
+            wallpaperCaptureWatchTicks_ = 0;
+            const auto probeCap = y2k::standalone::captureWindowsDesktopWallpaperForMonitor (
+                wallpaperHost_.targetMonitorHandle(), wallpaperHost_.targetMonitorRectPx());
+            if (! wallpaperSysCaptureLoaded_
+                || probeCap.sourcePath != lastWallpaperCapturePath_
+                || probeCap.fileModTimeMs != lastWallpaperCaptureMtimeMs_)
+            {
+                lastWallpaperCapturePath_    = probeCap.sourcePath;
+                lastWallpaperCaptureMtimeMs_ = probeCap.fileModTimeMs;
+                wallpaperSysCaptureLoaded_   = true;
+                cachedEditor->setWallpaperSystemCapture (probeCap, wallpaperHost_.targetMonitorRectPx());
+            }
+        }
+    }
+   #endif
 
     void handleCtrlPToggleClickThrough (bool fromGlobalHotkey)
     {
@@ -5401,9 +6198,7 @@ private:
 
         if (! autoPowerSave_)
         {
-            powerThrottleController_.reset();
-            if (cachedEditor != nullptr)
-                cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal);
+            resetPowerThrottleToNormalNow (/*markActiveInput=*/true);
             refreshTrayTooltip();
         }
     }
@@ -5755,6 +6550,9 @@ private:
         // 1) 一次性把所有持久化项写入 settings（带幂等守卫）——
         //    必须在 setVisible(false) 之前；若主窗已在托盘隐藏态，saveMainWindowBounds()
         //    会自动使用 preTrayMainWindowBounds_，保证坐标/全屏/Hide-Chrome 绝不丢失。
+       #if JUCE_WINDOWS
+        teardownWallpaperForApplicationExit();
+       #endif
         persistAllSettings();
 
        #if JUCE_MAC
@@ -5774,6 +6572,9 @@ private:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+       #if JUCE_WINDOWS
+        wallpaperConsole_.reset();
+       #endif
         y2k::ui::PinkXPAlertDialog::closeAll();
         y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
@@ -6080,6 +6881,7 @@ private:
 
     // 背景模式运行时透明 / 透明穿底 peer 同步状态
     int                                             backdropThemeSubToken_ = -1;
+    int                                             wallpaperOptionsSubToken_ = -1;
     bool                                            lastAppliedTransparentBackdrop_ = false;
     bool                                            lastAppliedClickThrough_        = false;
     bool                                            clickThroughLifecycleActive_    = false;
@@ -6158,6 +6960,31 @@ private:
     int                                             reviewCheckTickCounter_  = 0;
     bool                                            preTrayBoundsValid_ = false;
     juce::Rectangle<int>                            preTrayMainWindowBounds_;
+
+    bool                                            wallpaperModeActive_          = false;
+    bool                                            wallpaperTransitionBusy_      = false;
+    bool                                            startupEnterWallpaperMode_    = false;
+    bool                                            persistWallpaperModeOnExit_   = false;
+    bool                                            wallpaperHintShown_           = false;
+    bool                                            preWallpaperBoundsValid_      = false;
+    bool                                            preWallpaperWasFullScreen_    = false;
+    bool                                            preWallpaperChromeVisible_    = true;
+    bool                                            preWallpaperAlwaysOnTop_      = true;
+    bool                                            preWallpaperPseudoFs_         = false;
+    PinkXP::BackdropMode                            preWallpaperBackdropMode_     = PinkXP::BackdropMode::normal;
+    juce::Point<int>                                preWallpaperLogicalSize_      { 960, 640 };
+    juce::Rectangle<int>                            preWallpaperMainWindowBounds_;
+   #if JUCE_WINDOWS
+    y2k::standalone::WindowsWallpaperHost                   wallpaperHost_;
+    y2k::standalone::DesktopWallpaperModernMenuCompanion    wallpaperModernMenuCompanion_;
+    bool                                                    wallpaperSysCaptureLoaded_   = false;
+    uintptr_t                                               lastWallpaperCaptureMonitor_ = 0;
+    y2k::standalone::WallpaperRectPx                        lastWallpaperCaptureMonPx_   {};
+    juce::String                                            lastWallpaperCapturePath_;
+    juce::int64                                             lastWallpaperCaptureMtimeMs_ = 0;
+    int                                                     wallpaperCaptureWatchTicks_  = 0;
+    std::unique_ptr<y2k::standalone::WallpaperConsoleWindow> wallpaperConsole_;
+   #endif
 
     bool                                            audioSuspendedForTray_     = false;
     bool                                            audioSuspendedWasLoopback_ = false;

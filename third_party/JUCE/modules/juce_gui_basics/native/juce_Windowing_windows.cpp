@@ -1609,7 +1609,7 @@ public:
             }
         }
 
-        const auto oldBounds = [this]
+        auto oldBounds = [this]
         {
             ScopedThreadDPIAwarenessSetter setter { hwnd };
             RECT result;
@@ -1617,9 +1617,36 @@ public:
             return D2DUtilities::toRectangle (result);
         }();
 
-        const bool hasMoved = (oldBounds.getPosition() != bounds.getPosition());
-        const bool hasResized = (oldBounds.getWidth() != bounds.getWidth()
-                                  || oldBounds.getHeight() != bounds.getHeight());
+        // [Y2Kmeter patch] 外部桌面容器嵌入子窗（如壁纸模式下 SetParent 进 Progman/WorkerW 的 WS_CHILD）：
+        //   newBounds 与 oldBounds 均为虚拟桌面屏幕物理坐标，而 SetWindowPos 对 WS_CHILD 期望父窗口客户区物理坐标；
+        //   当存在负坐标副屏（主屏上方/左侧）时 Progman 客户区原点 ≠ (0,0)，必须换算到父窗口客户区并在同坐标系比对。
+        bool isExternalChildPeer = false;
+        if (parentToAddTo == nullptr)
+        {
+            if (auto parentHwnd = GetParent (hwnd))
+            {
+                if ((GetWindowLongPtr (hwnd, GWL_STYLE) & WS_CHILD) != 0)
+                {
+                    ScopedThreadDPIAwarenessSetter setter { hwnd };
+                    POINT parentOriginScreen { 0, 0 };
+                    if (ClientToScreen (parentHwnd, &parentOriginScreen) != FALSE)
+                    {
+                        newBounds.translate (-parentOriginScreen.x, -parentOriginScreen.y);
+                        oldBounds.translate (-parentOriginScreen.x, -parentOriginScreen.y);
+                        isExternalChildPeer = true;
+                    }
+                }
+            }
+        }
+
+        const bool hasMoved = isExternalChildPeer
+                                  ? (oldBounds.getPosition() != newBounds.getPosition())
+                                  : (oldBounds.getPosition() != bounds.getPosition());
+        const bool hasResized = isExternalChildPeer
+                                    ? (oldBounds.getWidth() != newBounds.getWidth()
+                                       || oldBounds.getHeight() != newBounds.getHeight())
+                                    : (oldBounds.getWidth() != bounds.getWidth()
+                                       || oldBounds.getHeight() != bounds.getHeight());
 
         DWORD flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
         if (! hasMoved)    flags |= SWP_NOMOVE;
@@ -2205,6 +2232,15 @@ public:
        #if ! JUCE_WIN_PER_MONITOR_DPI_AWARE
         return 1.0;
        #else
+        // [Y2Kmeter patch] 壁纸模式嵌入 Progman/WorkerW 子窗时，父窗口 Progman 固定携带主屏 DPI（甚至可能改变子窗 DPI_AWARENESS_CONTEXT），
+        //   不能代表副屏（如低分 100% 屏或高分 200% 屏）的真实缩放；最优先采用绑定到目标物理屏的 y2kWallpaperMonitorScale。
+        if (component.getProperties().contains ("y2kWallpaperMonitorScale"))
+        {
+            const double wpScale = (double) component.getProperties()["y2kWallpaperMonitorScale"];
+            if (wpScale > 0.1)
+                return wpScale;
+        }
+
         if (! isPerMonitorDPIAwareWindow (hwnd))
             return 1.0;
 
@@ -2215,6 +2251,13 @@ public:
 
             if (getDPIForWindow != nullptr)
                 return getScaleFactorForWindow (parentHWND);
+        }
+
+        if (getDPIForWindow != nullptr)
+        {
+            const auto liveScale = getScaleFactorForWindow (hwnd);
+            if (liveScale > 0.1)
+                const_cast<HWNDComponentPeer*> (this)->scaleFactor = liveScale;
         }
 
         return scaleFactor;
@@ -6063,6 +6106,21 @@ void Desktop::allowedOrientationsChanged() {}
 //==============================================================================
 static const Displays::Display* getCurrentDisplayFromScaleFactor (HWND hwnd)
 {
+    // [Y2Kmeter patch] 若窗口已显式锁定目标物理显示器原点（壁纸嵌入态 / 防跨屏顶层弹窗），
+    //   直接返回该物理显示器，杜绝 Progman 主屏 DPI 污染与混合 DPI 逻辑重叠区误判。
+    if (auto* pinnedPeer = HWNDComponentPeer::getOwnerOfWindow (hwnd))
+    {
+        const auto& props = pinnedPeer->getComponent().getProperties();
+        if (props.contains ("y2kAnchorMonitorPhysX") && props.contains ("y2kAnchorMonitorPhysY"))
+        {
+            const Point<int> anchorPhys ((int) props["y2kAnchorMonitorPhysX"],
+                                         (int) props["y2kAnchorMonitorPhysY"]);
+            for (auto& d : Desktop::getInstance().getDisplays().displays)
+                if (d.topLeftPhysical == anchorPhys)
+                    return &d;
+        }
+    }
+
     Array<const Displays::Display*> candidateDisplays;
 
     const auto scaleToLookFor = [&]

@@ -1,4 +1,5 @@
 #include "source/ui/ExportVideoDialog.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 
 #include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
@@ -2258,27 +2259,17 @@ void ExportVideoDialog::closeButtonPressed()
 
 void ExportVideoDialog::recenterInAnchorDisplay (juce::Rectangle<int> anchor)
 {
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp     = displays.getDisplayForRect (anchor);
-    if (disp == nullptr)
-        disp = displays.getPrimaryDisplay();
-    const juce::Rectangle<int> userArea = (disp != nullptr && ! disp->userArea.isEmpty())
-                                              ? disp->userArea
-                                              : juce::Rectangle<int> { 0, 0, 1280, 720 };
-
-    const int maxW = juce::jmax (640, userArea.getWidth()  - 24);
-    const int maxH = juce::jmax (460, userArea.getHeight() - 24);
-    const int w = juce::jmin (getWidth(),  maxW);
-    const int h = juce::jmin (getHeight(), maxH);
-    if (w != getWidth() || h != getHeight())
-        setSize (w, h);
-
-    int cx = anchor.isEmpty() ? userArea.getCentreX() : anchor.getCentreX();
-    int cy = anchor.isEmpty() ? userArea.getCentreY() : anchor.getCentreY();
-
-    int x = juce::jlimit (userArea.getX() + 12, juce::jmax (userArea.getX() + 12, userArea.getRight() - w - 12), cx - w / 2);
-    int y = juce::jlimit (userArea.getY() + 12, juce::jmax (userArea.getY() + 12, userArea.getBottom() - h - 12), cy - h / 2);
-    setTopLeftPosition (x, y);
+    const int reqW = (content_ != nullptr) ? content_->computeRequiredSize().x : getWidth();
+    const int reqH = (content_ != nullptr) ? content_->computeRequiredSize().y : getHeight();
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this,
+        juce::jmax (320, reqW),
+        juce::jmax (240, reqH),
+        anchor,
+        nullptr,
+        true /*centerAroundAnchor*/,
+        12);
+    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 10);
 }
 
 // ============================================================================

@@ -21,14 +21,14 @@ class GlDirectRenderer;  // 跨宿主共享 GL 直渲染管线，完整定义在
 class ToyDirector;       // Toybox 点击互动主管（完整定义在 source/ui/toys/ToyKit.h）
 class Y2KTooltipWindow;  // 悬停提示窗口（完整定义在 source/ui/HoverHelp.h）
 namespace y2ktoy { class GlToyRenderer; }
-namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
+namespace y2k::ui { class GlOpacityPass; class GlWallpaperBackdropPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
 namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
 namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
 namespace y2k::ui { class SteamResidentHandoffDialog; class ShortCodeInputDialog; }
-namespace y2k::standalone { enum class PowerThrottleMode : int; }
+namespace y2k::standalone { enum class PowerThrottleMode : int; struct WallpaperRectPx; struct SystemWallpaperCaptureResult; class WindowsWallpaperHost; }
 namespace y2k::preset { enum class VerticalFramePresetId : int; struct DecodedShortCode; }
 namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace y2k::sharecard { class ShareCardDialog; }
@@ -253,6 +253,9 @@ public:
     std::function<void(int)> onFloatingWindowsChanged;
     std::function<void(bool)> onVirtuPetTrayStateChanged;
     std::function<void()>    onCtrlPShortcutPressed;
+    std::function<bool()>    isWallpaperModeQuery;
+    std::function<void(bool)> onWallpaperModeRequested;
+    std::function<void(PinkXP::BackdropMode)> onSelectBackdropFromEditorUi;
     std::function<void(bool)> onAutostartPreferenceChanged;
     std::function<void()>    onOnboardingCompletedOrSkipped;
     std::function<void(bool)> onSteamReviewBannerAction;
@@ -432,7 +435,10 @@ public:
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
     y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
     double getLastUiInteractionTimeSec() const noexcept;
+    double getLastActiveUiInputTimeSec() const noexcept;
     void markUiInteractionNow() noexcept;
+    void noteUserInteraction (bool isActiveInput) noexcept;
+    std::function<void()> onUserInteractionExitPowerSave;
     bool isMouseInsideWindow() const noexcept { return mouseInsideEditor || isMouseOver (true); }
     juce::MouseListener& getUiInteractionListenerForTest() noexcept { return uiInteractionListener_; }
 
@@ -455,6 +461,27 @@ public:
     void resumeStickAppBarAfterPeerRebuild();
     // Windows 透明覆层空白画布缝隙跨进程点击穿透复位（切换背景模式或离开透明前调用）
     void resetTransparentGapPassThrough();
+
+    // Windows Standalone 动态壁纸模式（嵌入桌面图标下方 + 自动 Pure-Meter Hide + 非全屏居中 16:9 垫板底纹 / 保留原桌面壁纸叠加）
+    bool isWallpaperModeActive() const noexcept { return wallpaperModeActive_; }
+    bool isWallpaperEffectivelyFullScreen() const noexcept;
+    bool isWallpaperStageCentered() const noexcept { return wallpaperModeActive_ && ! isWallpaperEffectivelyFullScreen(); }
+    juce::Rectangle<int> getWallpaperStageBoundsLogical() const noexcept;
+    void setWallpaperModeVisualState (bool active,
+                                      bool wasFullScreenBeforeWallpaper,
+                                      juce::Point<int> preWallpaperLogicalSize);
+    void setWallpaperSystemCapture (const y2k::standalone::SystemWallpaperCaptureResult& capture,
+                                    const y2k::standalone::WallpaperRectPx& monitorRectPx);
+    float getEffectiveWallpaperMeterAlpha() const noexcept { return wallpaperEffectiveMeterAlpha_.load (std::memory_order_acquire); }
+    float getEffectiveWallpaperBackdropGain() const noexcept { return wallpaperEffectiveBackdropGain_.load (std::memory_order_acquire); }
+    void getWallpaperGlBackdropSnapshot (juce::Image& outImage, uint64_t& outGen) const noexcept;
+    void tickWallpaperSilenceFade (double nowSec);
+    void embedFloatingModulesIntoWallpaperHost (y2k::standalone::WindowsWallpaperHost& host);
+    void restoreFloatingModulesFromWallpaperHost (y2k::standalone::WindowsWallpaperHost& host,
+                                                  bool restoreSavedWindowRect = true);
+    bool isFloatingModuleWallpaperEmbeddedForTest (const ModulePanel* panel) const noexcept;
+    void setMainOpenGlAttachedForParentSwitch (bool attached);
+    void setStickSuspendedForWallpaper (bool suspended);
 
     // 从持久化恢复 FPS 限制值（Standalone 启动时调用）
     void RestoreFpsLimit (int hz);
@@ -496,6 +523,7 @@ public:
     bool isChromeRevealedForTest() const noexcept { return chromeRevealed; }
     bool isChromeHiddenOverlayVisibleForTest() const noexcept;
     bool isUserResizeGateBlockedForTest() const noexcept;
+    bool isFloatingModulePowerFrozenForTest (const ModulePanel* panel) const noexcept;
 
 private:
     // 初始化字体、LookAndFeel、ModuleWorkspace
@@ -704,6 +732,42 @@ private:
     bool desktopCacheIncludeLogo = true;
     bool desktopCacheDirty = true;
 
+    bool                 wallpaperModeActive_            = false;
+    bool                 wallpaperWasFullScreen_         = false;
+    juce::Point<int>     wallpaperPreLogicalSize_        {};
+    bool                 stickSuspendedForWallpaper_     = false;
+    juce::Image          wallpaperMatCacheImage_;
+    juce::Rectangle<int> wallpaperMatCacheEditorBounds_;
+    juce::Rectangle<int> wallpaperMatCacheStageBounds_;
+    uint64_t             wallpaperMatCacheAppearanceGen_ = 0;
+    uint64_t             wallpaperMatCacheSysGen_        = 0;
+    int                  wallpaperMatCacheStyle_         = -1;
+    int                  wallpaperMatCacheFilter_        = -1;
+    int                  wallpaperMatCacheDimPct_        = -1;
+    int                  wallpaperMatCacheSatPct_        = -1;
+    int                  wallpaperMatCacheFltIntPct_     = -1;
+    bool                 wallpaperMatCacheDirty_         = true;
+    juce::Image          wallpaperSysRawImage_;
+    juce::Colour         wallpaperSysBgCol_              { 0xff0b0810 };
+    int                  wallpaperSysFitMode_            = 0;
+    juce::Rectangle<int> wallpaperMonitorPxRect_         {};
+    juce::Rectangle<int> wallpaperVirtualScreenPxRect_   {};
+    uint64_t             wallpaperSysGen_                = 0;
+    juce::Image          wallpaperSysFittedImage_;
+    juce::Point<int>     wallpaperSysFittedSize_         {};
+    uint64_t             wallpaperSysFittedGen_          = 0;
+    mutable juce::SpinLock wallpaperGlImageLock_;
+    juce::Image          wallpaperGlImage_;
+    uint64_t             wallpaperGlImageGen_            = 0;
+    float                wallpaperSilenceAlpha_          = 1.0f;
+    float                wallpaperSilenceHoldSec_        = 0.0f;
+    double               lastWallpaperFadeSec_           = 0.0;
+    std::atomic<float>   wallpaperEffectiveMeterAlpha_   { 1.0f };
+    float                wallpaperAudioPulseGain_        = 1.0f;
+    std::atomic<float>   wallpaperEffectiveBackdropGain_ { 1.0f };
+    void                 rebuildWallpaperMatCacheIfNeeded();
+    void                 handleWallpaperOptionsChanged();
+
     Y2KmeterAudioProcessor& processor;
 
     // pull 期间置位，抑制 SetMilkdropVisualState 内部触发的 push，
@@ -760,6 +824,7 @@ private:
     int chromaRevealSubToken = 0;
     // 透明模式 / 透明穿底模式整体透明度变更订阅 token（轻量仅刷帧，不失效位图缓存）
     int opacitySubToken = 0;
+    int wallpaperOptionsSubToken_ = 0;
     void syncEditorChromeAlpha();
 
     // 界面语言切换（y2k::i18n）：换字体 → 广播主题刷新（各模块失效文字缓存）
@@ -786,27 +851,54 @@ private:
     std::unique_ptr<y2k::ui::SteamResidentHandoffDialog> steamResidentHandoffDialog_;
     y2k::standalone::PowerThrottleMode powerThrottleMode_ = static_cast<y2k::standalone::PowerThrottleMode> (0);
     int powerEcoFps_ = 15;
-    std::atomic<double> lastUiInteractionSec_ { 0.0 };
+    std::atomic<double> lastUiInteractionSec_   { 0.0 };
+    std::atomic<double> lastActiveUiInputSec_   { -100.0 };
+    bool                globalMouseHookActive_  = false;
+    bool                reenteringPowerWake_    = false;
 
-    // P02 Round 2：全子树鼠标监听，任意子模块（ModuleWorkspace / 控件）悬停/点击/拖拽/滚轮
-    // 均立即刷新 lastUiInteractionSec_，确保静音节能不会在用户鼠标下方突然掉帧。
+    // P02 全局进程级用户交互监听：覆盖主窗、所有脱离浮窗（含 Winamp/桌宠）、布局预设下拉框、右键菜单、
+    // 壁纸控制台/悬浮球、创意工坊、导出视频等全部顶层窗口与子控件；用户一旦互动立即 0ms 唤醒退出节能模式。
     class UiInteractionMouseListener final : public juce::MouseListener
     {
     public:
         explicit UiInteractionMouseListener (Y2KmeterAudioProcessorEditor& owner) : owner_ (owner) {}
-        void mouseMove      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
-        void mouseEnter     (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
-        void mouseDown      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
-        void mouseDrag      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
-        void mouseUp        (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (owner_.shouldIgnorePassiveWallpaperMouse (e.eventComponent))
+                return;
+            owner_.noteUserInteraction (false);
+        }
+        void mouseEnter (const juce::MouseEvent& e) override
+        {
+            if (owner_.shouldIgnorePassiveWallpaperMouse (e.eventComponent))
+                return;
+            owner_.noteUserInteraction (false);
+        }
+        void mouseDown      (const juce::MouseEvent&) override { owner_.noteUserInteraction (true); }
+        void mouseDrag      (const juce::MouseEvent&) override { owner_.noteUserInteraction (true); }
+        void mouseUp        (const juce::MouseEvent&) override { owner_.noteUserInteraction (true); }
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override
         {
-            owner_.markUiInteractionNow();
+            owner_.noteUserInteraction (true);
         }
     private:
         Y2KmeterAudioProcessorEditor& owner_;
     };
-    UiInteractionMouseListener uiInteractionListener_ { *this };
+    class UiInteractionKeyListener final : public juce::KeyListener
+    {
+    public:
+        explicit UiInteractionKeyListener (Y2KmeterAudioProcessorEditor& owner) : owner_ (owner) {}
+        bool keyPressed (const juce::KeyPress&, juce::Component*) override
+        {
+            owner_.noteUserInteraction (true);
+            return false;
+        }
+    private:
+        Y2KmeterAudioProcessorEditor& owner_;
+    };
+    bool shouldIgnorePassiveWallpaperMouse (const juce::Component* comp) const noexcept;
+    UiInteractionMouseListener uiInteractionListener_    { *this };
+    UiInteractionKeyListener   uiKeyInteractionListener_ { *this };
 
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，供 paint 判断隐藏按钮）
     bool stickActive = false;
@@ -1121,7 +1213,8 @@ private:
     //   并执行 openGLContextClosing() → glToyRenderer_->releaseResources()，再销毁本对象）
     std::unique_ptr<y2ktoy::GlToyRenderer> glToyRenderer_;
     // 透明 / 透明穿底模式整帧透明度 GPU 后处理（同样须早于 openGLContext 声明）
-    std::unique_ptr<y2k::ui::GlOpacityPass> glOpacityPass_;
+    std::unique_ptr<y2k::ui::GlOpacityPass>           glOpacityPass_;
+    std::unique_ptr<y2k::ui::GlWallpaperBackdropPass> glWallpaperBackdropPass_;
 
     //   · 本成员**必须**在类的末尾（所有子组件之后）声明，保证析构时最先执行
     //     （反向声明顺序），而我们在 ~Editor 起始处已显式 detach 一次兜底。
@@ -1166,6 +1259,7 @@ private:
                              Y2KmeterAudioProcessorEditor* editor);
         ~FloatingModuleWindow() override;
         void paint (juce::Graphics& g) override;
+        void paintOverChildren (juce::Graphics& g) override;
         void closeButtonPressed() override;
         void resized() override;
         void minimisationStateChanged (bool isNowMinimised) override;
@@ -1235,6 +1329,10 @@ private:
         // 取消 resize/move 触发的 pending async update（关闭窗口前调用）
         void cancelAsyncUpdates() { cancelPendingUpdate(); }
         void setExportBusyLocked (bool locked);
+        bool isWallpaperEmbedded() const noexcept { return wallpaperEmbedded_; }
+        void prepareForWallpaperEmbed (bool embed, juce::Rectangle<float> uvRect);
+        void finishWallpaperEmbedTransition (bool embedded);
+        void onWallpaperBackdropOrAlphaUpdated (float effAlpha);
 
     private:
         // 子级 GL 宿主容器（与 Y2KMainWindow → Editor 同构）：
@@ -1321,8 +1419,13 @@ private:
         int                  cloakTimerTicks_ = 0;
 
         // 浮窗专属 GL 直渲染管线与 OpenGLContext（glContext_ 声明在末尾以保证反向析构优先销毁）
-        std::unique_ptr<GlDirectRenderer>       glDirectRenderer_;
-        std::unique_ptr<y2k::ui::GlOpacityPass> glOpacityPass_;
+        std::unique_ptr<GlDirectRenderer>                 glDirectRenderer_;
+        std::unique_ptr<y2k::ui::GlOpacityPass>           glOpacityPass_;
+        std::unique_ptr<y2k::ui::GlWallpaperBackdropPass> glWallpaperBackdropPass_;
+        bool                              wallpaperEmbedded_     = false;
+        juce::Rectangle<float>            wallpaperUvRect_       { 0.0f, 0.0f, 1.0f, 1.0f };
+        juce::Rectangle<int>              preWallpaperLogicalBounds_;
+        juce::Rectangle<int>              preWallpaperScreenPx_;
         bool                              glEnabledForModule_    = false;
         bool                              floatingAlwaysOnTop_   = true;
         bool                              transparentDwmApplied_ = false;
@@ -1352,6 +1455,7 @@ private:
     void handleFloatingModuleDragEnd  (ModulePanel* panel, juce::Point<int> mouseScreenPos);
     void stopFloatingDragContinuation (bool commitEnd);
     FloatingModuleWindow* findFloatingWindowFor (const ModulePanel* panel) const noexcept;
+    bool shouldLockFloatingWindow (const FloatingModuleWindow& wnd) const noexcept;
     std::vector<juce::Rectangle<int>> collectOtherFloatingRectsInWorkspace (const ModulePanel* except) const;
 
     struct FloatingDragContinuationTimer final : public juce::Timer

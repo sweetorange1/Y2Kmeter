@@ -73,6 +73,10 @@ public:
     void closeColourEditor();
     bool isColourEditorOpen() const noexcept { return activeColourRow_ >= 0; }
     juce::TextEditor* getTextEditorForParamForTest (const juce::String& paramId) const noexcept;
+    juce::Rectangle<int> getResetButtonBoundsForTest()  const noexcept;
+    juce::Rectangle<int> getRandomButtonBoundsForTest() const noexcept;
+    void triggerResetForTest();
+    void triggerRandomForTest();
 
     // 确保当前内部控件布局与当前尺寸 / 字体 / 缩放 / 可见性 / 当前标签页完全一致
     // （当 setBounds 因外框尺寸未变而未触发 resized() 时由宿主调用）
@@ -107,6 +111,7 @@ public:
 private:
     class ColourSwatchButton;
     class InlineColourEditor;
+    class FooterActionButton;
 
     struct Row
     {
@@ -247,6 +252,9 @@ private:
     ModulePanel& owner;
     juce::Viewport viewport;
     Inner inner { *this };
+    std::unique_ptr<FooterActionButton> resetBtn_;
+    std::unique_ptr<FooterActionButton> randomBtn_;
+    juce::Rectangle<int>                actionBarBounds_;
     std::vector<std::unique_ptr<Row>> rows;
     std::unique_ptr<InlineColourEditor> colourEditor_;
     int activeColourRow_ = -1;

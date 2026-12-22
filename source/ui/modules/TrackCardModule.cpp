@@ -2349,6 +2349,7 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
     setWantsKeyboardFocus (false);
     setDefaultSize (420, 152);
     setMinSize (260, 70);
+    captureFactoryParamDefaultsIfNeeded();
 
     fromWorkshopApply_ = y2k::ui::ModuleStickyBackup::isWorkshopApplyActive();
     if (! isPluginHost_ && ! y2k::ui::ModuleStickyBackup::isSuppressed())
@@ -2405,6 +2406,8 @@ bool TrackCardModule::hasNonDefaultContentForStickySeed() const noexcept
         || customKey_.isNotEmpty()
         || cachedCoverPngB64_.isNotEmpty()
         || (style_ != Style::studioPlate)
+        || (coverStyle_ != CoverStyle::squareSleeve)
+        || (spinMode_ != SpinMode::autoAudio)
         || (std::abs (fontScalePct_ - kDefaultFontScale) > 0.5f)
         || (! showBpmKey_)
         || (! showTransportBar_)
@@ -2423,6 +2426,8 @@ void TrackCardModule::tryRestoreStickyBackup()
     suppressStickySave_ = true;
 
     style_            = static_cast<Style> (juce::jlimit (0, kStyleCount - 1, data.style));
+    coverStyle_       = static_cast<CoverStyle> (juce::jlimit (0, kCoverStyleCount - 1, data.coverStyle));
+    spinMode_         = static_cast<SpinMode> (juce::jlimit (0, kSpinModeCount - 1, data.vinylSpin));
     fontScalePct_     = juce::jlimit (kMinFontScalePct, kMaxFontScalePct, data.fontScale);
     trackTitle_       = data.trackTitle.substring (0, 80);
     producerCredit_   = data.producerCredit.substring (0, 60);
@@ -2475,6 +2480,8 @@ void TrackCardModule::saveStickyBackupIfPrimary() const
     data.customBpm        = customBpm_;
     data.customKey        = customKey_;
     data.style            = (int) style_;
+    data.coverStyle       = (int) coverStyle_;
+    data.vinylSpin        = (int) spinMode_;
     data.fontScale        = fontScalePct_;
     data.showBpmKey       = showBpmKey_;
     data.showTransportBar = showTransportBar_;
@@ -2506,11 +2513,77 @@ void TrackCardModule::resized()
         commitInlineEdit (true);
 }
 
+bool TrackCardModule::computeDesiredSpinActive() const noexcept
+{
+    if (! showCoverSlot_ || ! isSpinCapableCoverStyle (coverStyle_))
+        return false;
+    if (spinMode_ == SpinMode::paused)
+        return false;
+    if (spinMode_ == SpinMode::alwaysSpin)
+        return true;
+
+    if (isPluginHost_)
+    {
+        const auto ph = playheadOverrideOn_ ? playheadOverride_
+                                            : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+        if (ph.valid && ph.isPlaying)
+            return true;
+    }
+    else if (followSystem_ && latestMediaSnap_.active && latestMediaSnap_.playing)
+    {
+        return true;
+    }
+
+    const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+    if (peakDb > -54.0f)
+        return true;
+
+    const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    return (nowSec - lastAudioActiveSec_) < 0.48;
+}
+
+bool TrackCardModule::advanceSpinPhysics (double dtSec, bool wantSpin) noexcept
+{
+    const float dt = (float) juce::jlimit (0.0, 0.12, dtSec);
+    if (dt <= 1.0e-5f)
+        return false;
+
+    // 33 1/3 RPM = 0.5556 rev/s ≈ 3.49 rad/s (vinyl), slightly brisker 4.2 rad/s for Mini-CD, gentle 2.1 rad/s for cassette hubs
+    const float targetVel = ! wantSpin
+                                ? 0.0f
+                                : (coverStyle_ == CoverStyle::spinningMiniCd
+                                       ? 4.10f
+                                       : (coverStyle_ == CoverStyle::cassetteReel ? 2.15f : 3.49f));
+
+    const float rate = wantSpin ? 6.5f : 4.2f;
+    const float alpha = 1.0f - std::exp (-rate * dt);
+    discAngularVel_ += (targetVel - discAngularVel_) * alpha;
+    if (! wantSpin && std::abs (discAngularVel_) < 0.03f)
+        discAngularVel_ = 0.0f;
+
+    if (std::abs (discAngularVel_) < 1.0e-4f)
+        return false;
+
+    constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+    discAngleRad_ = std::fmod (discAngleRad_ + discAngularVel_ * dt, kTwoPi);
+    if (discAngleRad_ < 0.0f)
+        discAngleRad_ += kTwoPi;
+    return true;
+}
+
+void TrackCardModule::stepSpinForTest (double dtSec, bool forceActive)
+{
+    if (advanceSpinPhysics (dtSec, forceActive))
+        repaintFrameContent();
+}
+
 void TrackCardModule::updateSubscriptions()
 {
-    const bool active = isShowing() && isVisuallyActiveInWorkspace();
+    const bool offline = isSoftwarePaintTarget();
+    const bool active  = (isShowing() && isVisuallyActiveInWorkspace()) || offline;
+    const bool wantSpin = active && showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused;
 
-    const bool wantFrame = active && showBpmKey_;
+    const bool wantFrame = active && (showBpmKey_ || wantSpin);
     if (wantFrame && ! frameListenerAttached_)
     {
         hub_.addFrameListener (this);
@@ -2522,29 +2595,46 @@ void TrackCardModule::updateSubscriptions()
         frameListenerAttached_ = false;
     }
 
-    const bool wantMedia       = active && ! isPluginHost_ && followSystem_;
-    const bool wantPluginTimer = active && isPluginHost_ && (showTransportBar_ || showBpmKey_);
+    const bool wantMedia = active && ! offline && ! isPluginHost_ && followSystem_;
     if (wantMedia)
     {
         if (mediaSub_ == nullptr)
             mediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
         rebuildCachedCoversIfNeeded (latestMediaSnap_);
-        if (! isTimerRunning())
-            startTimerHz (10);
     }
     else
     {
         mediaSub_.reset();
-        if (wantPluginTimer)
-        {
-            if (! isTimerRunning())
-                startTimerHz (15);
-        }
-        else
-        {
+    }
+
+    if (offline)
+    {
+        if (isTimerRunning())
             stopTimer();
-        }
+        activeTimerHz_ = 0;
+        return;
+    }
+
+    const bool spinRunning = wantSpin && (computeDesiredSpinActive() || discAngularVel_ > 0.02f);
+    const bool wantPluginTimer = active && isPluginHost_ && (showTransportBar_ || showBpmKey_);
+    const int desiredHz = spinRunning     ? 30
+                        : wantPluginTimer ? 15
+                        : wantMedia       ? 10
+                        : (wantSpin       ? 8 : 0);
+
+    if (desiredHz <= 0)
+    {
+        if (isTimerRunning())
+            stopTimer();
+        activeTimerHz_   = 0;
+        lastSpinTickSec_ = 0.0;
+    }
+    else if (! isTimerRunning() || activeTimerHz_ != desiredHz)
+    {
+        activeTimerHz_   = desiredHz;
+        lastSpinTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        startTimerHz (desiredHz);
     }
 }
 
@@ -2558,14 +2648,28 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     else if (frame.has (AnalyserHub::Kind::Dynamics))
         nextPeak = juce::jmax (nextPeak, juce::jmax (frame.dynamics.peakL, frame.dynamics.peakR));
 
+    const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    if (nextPeak > -54.0f)
+        lastAudioActiveSec_ = nowSec;
+
     if (std::abs (nextPeak - livePeakDb_) >= 1.2f)
     {
         livePeakDb_ = nextPeak;
         dirty = true;
     }
 
-    const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
-    if (dirty && (nowSec - lastFramePaintSec_) >= 0.065)
+    if (isSoftwarePaintTarget() && showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused)
+    {
+        const bool offlineSpin = (spinMode_ == SpinMode::alwaysSpin) || (nextPeak > -60.0f) || (discAngularVel_ > 0.02f);
+        if (advanceSpinPhysics (1.0 / 60.0, offlineSpin))
+            dirty = true;
+    }
+    else if (activeTimerHz_ > 0 && activeTimerHz_ < 30 && computeDesiredSpinActive())
+    {
+        updateSubscriptions();
+    }
+
+    if (dirty && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
     {
         lastFramePaintSec_ = nowSec;
         repaintFrameContent();
@@ -2614,6 +2718,21 @@ void TrackCardModule::timerCallback()
             dirty = true;
     }
 
+    if (showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused)
+    {
+        const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double dtSec  = (lastSpinTickSec_ > 0.0) ? (nowSec - lastSpinTickSec_) : (1.0 / 30.0);
+        lastSpinTickSec_    = nowSec;
+
+        const bool wantSpin = computeDesiredSpinActive();
+        if (advanceSpinPhysics (dtSec, wantSpin))
+            dirty = true;
+
+        const bool needFast = wantSpin || discAngularVel_ > 0.02f;
+        if ((needFast && activeTimerHz_ != 30) || (! needFast && activeTimerHz_ == 30))
+            updateSubscriptions();
+    }
+
     if (dirty)
         repaintFrameContent();
 }
@@ -2659,6 +2778,31 @@ void TrackCardModule::setStyle (Style s)
     if (style_ == clamped) return;
     style_ = clamped;
     saveStickyBackupIfPrimary();
+    repaint();
+}
+
+void TrackCardModule::setCoverStyle (CoverStyle cs)
+{
+    const auto clamped = static_cast<CoverStyle> (juce::jlimit (0, kCoverStyleCount - 1, (int) cs));
+    if (coverStyle_ == clamped) return;
+    coverStyle_ = clamped;
+    if (! isSpinCapableCoverStyle (coverStyle_))
+        discAngularVel_ = 0.0f;
+    saveStickyBackupIfPrimary();
+    updateSubscriptions();
+    refreshControlPanel();
+    repaint();
+}
+
+void TrackCardModule::setSpinMode (SpinMode sm)
+{
+    const auto clamped = static_cast<SpinMode> (juce::jlimit (0, kSpinModeCount - 1, (int) sm));
+    if (spinMode_ == clamped) return;
+    spinMode_ = clamped;
+    if (spinMode_ == SpinMode::paused)
+        discAngularVel_ = 0.0f;
+    saveStickyBackupIfPrimary();
+    updateSubscriptions();
     repaint();
 }
 
@@ -2940,6 +3084,8 @@ juce::ValueTree TrackCardModule::saveModuleSpecificState() const
 {
     juce::ValueTree t ("state");
     t.setProperty ("style",             (int) style_,       nullptr);
+    t.setProperty ("coverStyle",        (int) coverStyle_,  nullptr);
+    t.setProperty ("vinylSpin",         (int) spinMode_,    nullptr);
     t.setProperty ("fontScale",         (double) fontScalePct_, nullptr);
     t.setProperty ("trackTitle",        trackTitle_,        nullptr);
     t.setProperty ("producerCredit",    producerCredit_,    nullptr);
@@ -2966,6 +3112,10 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
     const int rawStyle = juce::jlimit (0, kStyleCount - 1, (int) state.getProperty ("style", (int) Style::studioPlate));
     style_             = static_cast<Style> (rawStyle);
+    coverStyle_        = static_cast<CoverStyle> (juce::jlimit (0, kCoverStyleCount - 1,
+                                                                (int) state.getProperty ("coverStyle", (int) CoverStyle::squareSleeve)));
+    spinMode_          = static_cast<SpinMode> (juce::jlimit (0, kSpinModeCount - 1,
+                                                              (int) state.getProperty ("vinylSpin", (int) SpinMode::autoAudio)));
     fontScalePct_      = juce::jlimit (kMinFontScalePct, kMaxFontScalePct,
                                        (float) (double) state.getProperty ("fontScale", (double) kDefaultFontScale));
     trackTitle_        = state.getProperty ("trackTitle",       "UNTITLED PROJECT").toString().substring (0, 80);
@@ -3049,6 +3199,16 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::toggle ("showCoverSlot", "Show cover / logo",
                                      "Show the 1:1 cover / producer logo slot (drop any image or audio file onto the card).")
                        .in ("Display"));
+    out.push_back (ParamDef::choice ("coverStyle", "Image style",
+                                     { "Square Sleeve", "Spinning Vinyl", "Y2K CD-ROM", "CRT Monitor", "Instant Photo", "Cassette Window" },
+                                     "Choose how cover art or your producer logo is displayed: classic square sleeve, spinning vinyl record with tonearm, holographic Y2K CD-ROM, CRT scanline monitor, taped instant photo, or twin cassette reels.")
+                       .in ("Display")
+                       .when ([this] { return showCoverSlot_; }));
+    out.push_back (ParamDef::choice ("vinylSpin", "Disc spin",
+                                     { "Auto (Audio)", "Always Spin", "Static" },
+                                     "Control turntable / CD / cassette reel rotation: automatically spin up on audio/playback with inertia coast-down, spin continuously, or freeze as a static frame.")
+                       .in ("Display")
+                       .when ([this] { return showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_); }));
     out.push_back (ParamDef::toggle ("pixelCoverFilter", "Pixel cover filter",
                                      "Quantize dropped or synced cover art into crisp retro pixel art.")
                        .in ("Display")
@@ -3072,6 +3232,8 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
 double TrackCardModule::getParamValue (const juce::String& id) const
 {
     if (id == "style")             return (double) (int) style_;
+    if (id == "coverStyle")        return (double) (int) coverStyle_;
+    if (id == "vinylSpin")         return (double) (int) spinMode_;
     if (id == "fontScale")         return (double) fontScalePct_;
     if (id == "showBpmKey")        return showBpmKey_        ? 1.0 : 0.0;
     if (id == "showTransportBar")  return (isPluginHost_ && showTransportBar_) ? 1.0 : 0.0;
@@ -3088,6 +3250,10 @@ void TrackCardModule::setParamValue (const juce::String& id, double v)
 {
     if (id == "style")
         setStyle (static_cast<Style> (juce::jlimit (0, kStyleCount - 1, juce::roundToInt (v))));
+    else if (id == "coverStyle")
+        setCoverStyle (static_cast<CoverStyle> (juce::jlimit (0, kCoverStyleCount - 1, juce::roundToInt (v))));
+    else if (id == "vinylSpin")
+        setSpinMode (static_cast<SpinMode> (juce::jlimit (0, kSpinModeCount - 1, juce::roundToInt (v))));
     else if (id == "fontScale")
         setFontScalePercent ((float) v);
     else if (id == "showBpmKey")
@@ -3616,6 +3782,46 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     }
 }
 
+const juce::Image* TrackCardModule::resolveScaledCoverForSize (const juce::Image& coverImg,
+                                                               int targetPhysSide) const
+{
+    if (! coverImg.isValid())
+        return nullptr;
+    if (pixelCoverFilter_)
+        return &coverImg;
+
+    const int clampedSide = juce::jlimit (16, kTrackCardCoverMaxSide, targetPhysSide);
+    const juce::Image* imgToDraw = &coverImg;
+    if (coverImg.getWidth() > clampedSide || coverImg.getHeight() > clampedSide)
+    {
+        const bool isCustom = (&coverImg == &customCoverDisplay_);
+        if (isCustom)
+        {
+            if (! customCoverScaledCache_.isValid() || customCoverScaledSide_ != clampedSide)
+            {
+                customCoverScaledCache_ = makeSquareSoftwareCover (coverImg, clampedSide);
+                customCoverScaledSide_  = clampedSide;
+            }
+            if (customCoverScaledCache_.isValid())
+                imgToDraw = &customCoverScaledCache_;
+        }
+        else
+        {
+            if (! mediaCoverScaledCache_.isValid()
+                || mediaCoverScaledSide_ != clampedSide
+                || mediaCoverScaledGen_ != cachedMediaArtGen_)
+            {
+                mediaCoverScaledCache_ = makeSquareSoftwareCover (coverImg, clampedSide);
+                mediaCoverScaledSide_  = clampedSide;
+                mediaCoverScaledGen_   = cachedMediaArtGen_;
+            }
+            if (mediaCoverScaledCache_.isValid())
+                imgToDraw = &mediaCoverScaledCache_;
+        }
+    }
+    return imgToDraw;
+}
+
 void TrackCardModule::drawCoverBox (juce::Graphics& g,
                                     juce::Rectangle<int> box,
                                     const juce::Image& coverImg,
@@ -3630,6 +3836,451 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
 
     const auto  pal   = resolveCardPalette (overlayMode, greenScreenOverlay);
     const auto& tok   = PinkXP::getSkinTokens();
+    const float physScale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const bool  spinningNow = playingIndicator || (discAngularVel_ > 0.08f) || computeDesiredSpinActive();
+
+    auto drawRotatedSquareCoverInCircle = [&] (juce::Point<float> centre, float radius, float angleRad)
+    {
+        if (! coverImg.isValid() || radius < 2.0f)
+            return false;
+
+        const int targetSide = juce::jlimit (16, kTrackCardCoverMaxSide,
+                                             juce::roundToInt ((radius * 2.0f + 2.0f) * physScale));
+        const auto* imgToDraw = resolveScaledCoverForSize (coverImg, targetSide);
+        if (imgToDraw == nullptr || ! imgToDraw->isValid())
+            return false;
+
+        juce::Graphics::ScopedSaveState circleClip (g);
+        juce::Path discClip;
+        discClip.addEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
+        g.reduceClipRegion (discClip);
+        g.setOpacity (1.0f);
+        g.setImageResamplingQuality (pixelCoverFilter_
+                                         ? juce::Graphics::lowResamplingQuality
+                                         : juce::Graphics::mediumResamplingQuality);
+
+        const float srcW  = (float) juce::jmax (1, imgToDraw->getWidth());
+        const float srcH  = (float) juce::jmax (1, imgToDraw->getHeight());
+        const float scale = (radius * 2.0f + 1.2f) / juce::jmin (srcW, srcH);
+        const auto xf = juce::AffineTransform::translation (-srcW * 0.5f, -srcH * 0.5f)
+                            .scaled (scale, scale)
+                            .rotated (angleRad)
+                            .translated (centre.x, centre.y);
+        g.drawImageTransformed (*imgToDraw, xf, false);
+        return true;
+    };
+
+    auto drawFlatCoverInRect = [&] (juce::Rectangle<int> rc)
+    {
+        if (rc.isEmpty())
+            return;
+        if (! coverImg.isValid())
+        {
+            drawDropLogoPlaceholder (g, rc, pal, dropHighlight);
+            return;
+        }
+        const int targetSide = juce::jlimit (16, kTrackCardCoverMaxSide,
+                                             juce::roundToInt ((float) juce::jmax (rc.getWidth(), rc.getHeight()) * physScale));
+        const auto* imgToDraw = resolveScaledCoverForSize (coverImg, targetSide);
+        if (imgToDraw == nullptr || ! imgToDraw->isValid())
+            return;
+
+        g.setOpacity (1.0f);
+        const bool preFilteredExact = (! pixelCoverFilter_)
+                                   && (imgToDraw->getWidth() == targetSide && imgToDraw->getHeight() == targetSide);
+        g.setImageResamplingQuality (pixelCoverFilter_
+                                         ? juce::Graphics::lowResamplingQuality
+                                         : (preFilteredExact && std::abs (physScale - 1.0f) < 1.0e-3f
+                                                ? juce::Graphics::lowResamplingQuality
+                                                : juce::Graphics::mediumResamplingQuality));
+        g.drawImage (*imgToDraw,
+                     rc.getX(), rc.getY(), rc.getWidth(), rc.getHeight(),
+                     0, 0, imgToDraw->getWidth(), imgToDraw->getHeight());
+    };
+
+    // ---- 样式 1：旋转黑胶唱盘（Spinning Vinyl + 复古唱臂 + 同心声槽 + 棱面反光）----
+    if (coverStyle_ == CoverStyle::spinningVinyl)
+    {
+        if (withDropShadow)
+        {
+            g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.80f) : PinkXP::dark.withAlpha (0.42f));
+            g.fillRect (box.translated (2, 2));
+        }
+
+        const auto deckBg = pal.surface.interpolatedWith (juce::Colours::black, pal.isDark ? 0.42f : 0.22f);
+        g.setColour (deckBg);
+        g.fillRect (box);
+        g.setColour (dropHighlight ? pal.accent : PinkXP::dark);
+        g.drawRect (box, 2);
+
+        const auto inner = box.reduced (2);
+        if (inner.getWidth() >= 44)
+        {
+            const auto screwCol = pal.hairline.withAlpha (0.75f);
+            g.setColour (screwCol);
+            g.fillRect (inner.getX() + 2,     inner.getY() + 2,      2, 2);
+            g.fillRect (inner.getX() + 2,     inner.getBottom() - 4, 2, 2);
+            g.fillRect (inner.getRight() - 4, inner.getBottom() - 4, 2, 2);
+        }
+
+        const float side = (float) juce::jmin (inner.getWidth(), inner.getHeight());
+        const juce::Point<float> c ((float) inner.getCentreX() - side * 0.03f, (float) inner.getCentreY());
+        const float rOuter = juce::jmax (6.0f, side * 0.46f);
+        const float rLabel = rOuter * 0.47f;
+        const float rHole  = juce::jmax (2.0f, rOuter * 0.075f);
+
+        // 唱片外盘（深黑胶底 + 硬边亮环）
+        g.setColour (juce::Colour (0xff121217));
+        g.fillEllipse (c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f);
+        g.setColour (juce::Colour (0xff343442));
+        g.drawEllipse (c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f, 1.3f);
+
+        // 旋转棱面高光扇区（纯几何扇片，零高斯模糊）
+        if (rOuter >= 14.0f)
+        {
+            const float sheenBase = discAngleRad_ * 0.35f + 0.58f;
+            for (int w = 0; w < 2; ++w)
+            {
+                const float a0 = sheenBase + (float) w * juce::MathConstants<float>::pi;
+                juce::Path wedge;
+                wedge.addPieSegment (c.x - rOuter + 1.5f, c.y - rOuter + 1.5f,
+                                     (rOuter - 1.5f) * 2.0f, (rOuter - 1.5f) * 2.0f,
+                                     a0 - 0.22f, a0 + 0.22f, 0.48f);
+                g.setColour (juce::Colours::white.withAlpha (0.11f));
+                g.fillPath (wedge);
+            }
+
+            // 同心微纹音槽
+            const int grooveCount = (rOuter >= 42.0f) ? 5 : 3;
+            for (int gi = 0; gi < grooveCount; ++gi)
+            {
+                const float t  = (float) (gi + 1) / (float) (grooveCount + 1);
+                const float rg = rLabel + 2.0f + t * (rOuter - rLabel - 3.5f);
+                if (rg > rLabel + 1.5f && rg < rOuter - 1.5f)
+                {
+                    g.setColour ((gi % 2 == 0) ? juce::Colours::white.withAlpha (0.09f)
+                                               : juce::Colours::black.withAlpha (0.45f));
+                    g.drawEllipse (c.x - rg, c.y - rg, rg * 2.0f, rg * 2.0f, 0.85f);
+                }
+            }
+        }
+
+        // 中心旋转黑胶盘芯贴纸（优先旋转用户封面，空态旋转复古双色 RPM 盘标）
+        if (! drawRotatedSquareCoverInCircle (c, rLabel, discAngleRad_))
+        {
+            juce::Path topHalf, botHalf;
+            topHalf.addPieSegment (c.x - rLabel, c.y - rLabel, rLabel * 2.0f, rLabel * 2.0f,
+                                   discAngleRad_ - juce::MathConstants<float>::halfPi,
+                                   discAngleRad_ + juce::MathConstants<float>::halfPi, 0.0f);
+            botHalf.addPieSegment (c.x - rLabel, c.y - rLabel, rLabel * 2.0f, rLabel * 2.0f,
+                                   discAngleRad_ + juce::MathConstants<float>::halfPi,
+                                   discAngleRad_ + juce::MathConstants<float>::pi * 1.5f, 0.0f);
+            g.setColour (pal.accent);
+            g.fillPath (topHalf);
+            g.setColour (pal.surface);
+            g.fillPath (botHalf);
+        }
+        g.setColour (dropHighlight ? pal.accentHot : pal.accent);
+        g.drawEllipse (c.x - rLabel, c.y - rLabel, rLabel * 2.0f, rLabel * 2.0f, 1.3f);
+
+        // 中心金属轴领与唱针主轴孔
+        g.setColour (juce::Colour (0xff1c1c24));
+        g.fillEllipse (c.x - rHole * 1.85f, c.y - rHole * 1.85f, rHole * 3.7f, rHole * 3.7f);
+        g.setColour (deckBg);
+        g.fillEllipse (c.x - rHole, c.y - rHole, rHole * 2.0f, rHole * 2.0f);
+
+        // 右上角复古金属唱臂（播放/旋转时搭在黑胶声槽上，静止时微抬至外缘）
+        if (side >= 32.0f)
+        {
+            const juce::Point<float> pivot ((float) inner.getRight() - side * 0.14f,
+                                            (float) inner.getY()     + side * 0.15f);
+            const float armAngle = spinningNow ? 0.44f : 0.16f;
+            const juce::Point<float> elbow (pivot.x - std::sin (armAngle) * side * 0.46f,
+                                            pivot.y + std::cos (armAngle) * side * 0.46f);
+            const juce::Point<float> head  (elbow.x - std::sin (armAngle + 0.42f) * side * 0.14f,
+                                            elbow.y + std::cos (armAngle + 0.42f) * side * 0.14f);
+
+            const float baseR = juce::jmax (2.5f, side * 0.065f);
+            g.setColour (PinkXP::dark);
+            g.fillRect (juce::Rectangle<float> (pivot.x - baseR, pivot.y - baseR, baseR * 2.0f, baseR * 2.0f).toNearestInt());
+            g.setColour (pal.titleInk.withAlpha (0.86f));
+            g.drawLine (pivot.x, pivot.y, elbow.x, elbow.y, juce::jmax (1.4f, side * 0.028f));
+            g.setColour (pal.accentHot);
+            g.drawLine (elbow.x, elbow.y, head.x, head.y, juce::jmax (2.0f, side * 0.044f));
+        }
+
+        if (spinningNow && inner.getWidth() >= 28)
+        {
+            const juce::Rectangle<int> ledRc (inner.getRight() - 9, inner.getBottom() - 9, 7, 7);
+            g.setColour (juce::Colours::black.withAlpha (0.78f));
+            g.fillRect (ledRc);
+            PinkXP::Craft::drawStatusLed (g, ledRc.toFloat().reduced (1.0f), PinkXP::ok, true, ! greenScreenOverlay);
+        }
+        return;
+    }
+
+    // ---- 样式 2：千禧旋转光盘（Y2K CD-ROM 全盘彩印 + 全息折射扇面 + 透明内夹环）----
+    if (coverStyle_ == CoverStyle::spinningMiniCd)
+    {
+        if (withDropShadow)
+        {
+            g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.80f) : PinkXP::dark.withAlpha (0.42f));
+            g.fillRect (box.translated (2, 2));
+        }
+
+        const auto trayBg = pal.surface.interpolatedWith (juce::Colours::black, pal.isDark ? 0.30f : 0.10f);
+        g.setColour (trayBg);
+        g.fillRect (box);
+        g.setColour (dropHighlight ? pal.accent : PinkXP::dark);
+        g.drawRect (box, 2);
+
+        const auto inner = box.reduced (2);
+        const float side = (float) juce::jmin (inner.getWidth(), inner.getHeight());
+        const juce::Point<float> c ((float) inner.getCentreX(), (float) inner.getCentreY());
+        const float rOuter = juce::jmax (6.0f, side * 0.465f);
+        const float rArt   = rOuter * 0.93f;
+        const float rHub   = rOuter * 0.31f;
+        const float rHole  = juce::jmax (2.5f, rOuter * 0.145f);
+
+        // 聚碳酸酯银亮外圈
+        g.setColour (juce::Colour (0xffd6dce8));
+        g.fillEllipse (c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f);
+        g.setColour (PinkXP::dark);
+        g.drawEllipse (c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f, 1.2f);
+
+        // 全盘旋转封面（空态为千禧金属银数据光盘 + 旋转轨道弧）
+        if (! drawRotatedSquareCoverInCircle (c, rArt, discAngleRad_))
+        {
+            g.setColour (juce::Colour (0xffc8d0df));
+            g.fillEllipse (c.x - rArt, c.y - rArt, rArt * 2.0f, rArt * 2.0f);
+            for (int ri = 0; ri < 3; ++ri)
+            {
+                const float rr = rHub + (rArt - rHub) * (0.28f + 0.25f * (float) ri);
+                juce::Path arc;
+                arc.addCentredArc (c.x, c.y, rr, rr, 0.0f,
+                                   discAngleRad_ + (float) ri * 0.9f,
+                                   discAngleRad_ + (float) ri * 0.9f + 1.35f, true);
+                g.setColour ((ri % 2 == 0) ? pal.accent.withAlpha (0.55f) : pal.accent2.withAlpha (0.55f));
+                g.strokePath (arc, juce::PathStrokeType (1.2f));
+            }
+        }
+
+        // 千禧全息棱镜折射十字扇光（青 + 品红硬边光学扇区）
+        if (rArt >= 14.0f)
+        {
+            const float prismBase = -0.62f;
+            for (int w = 0; w < 2; ++w)
+            {
+                const float a = prismBase + (float) w * juce::MathConstants<float>::pi;
+                juce::Path cyanWedge, pinkWedge;
+                cyanWedge.addPieSegment (c.x - rArt, c.y - rArt, rArt * 2.0f, rArt * 2.0f,
+                                         a - 0.20f, a - 0.02f, 0.31f);
+                pinkWedge.addPieSegment (c.x - rArt, c.y - rArt, rArt * 2.0f, rArt * 2.0f,
+                                         a - 0.02f, a + 0.16f, 0.31f);
+                g.setColour (juce::Colour (0xff00f0ff).withAlpha (0.18f));
+                g.fillPath (cyanWedge);
+                g.setColour (juce::Colour (0xffff3cb8).withAlpha (0.16f));
+                g.fillPath (pinkWedge);
+            }
+        }
+
+        // CD 内圈透明夹持环 + 镜面反射带 + 中心卡扣孔
+        g.setColour (juce::Colour (0xffe4e9f2).withAlpha (0.86f));
+        g.fillEllipse (c.x - rHub, c.y - rHub, rHub * 2.0f, rHub * 2.0f);
+        g.setColour (PinkXP::dark.withAlpha (0.65f));
+        g.drawEllipse (c.x - rHub, c.y - rHub, rHub * 2.0f, rHub * 2.0f, 1.0f);
+        g.setColour (pal.accent.withAlpha (0.72f));
+        g.drawEllipse (c.x - rHub * 0.72f, c.y - rHub * 0.72f, rHub * 1.44f, rHub * 1.44f, 1.1f);
+
+        g.setColour (trayBg);
+        g.fillEllipse (c.x - rHole, c.y - rHole, rHole * 2.0f, rHole * 2.0f);
+        g.setColour (PinkXP::dark);
+        g.drawEllipse (c.x - rHole, c.y - rHole, rHole * 2.0f, rHole * 2.0f, 1.1f);
+        return;
+    }
+
+    // ---- 样式 3：CRT 监视器框（扫描线 + 荧光色差边 + 取景框角标 + REC 状态标）----
+    if (coverStyle_ == CoverStyle::crtMonitor)
+    {
+        if (withDropShadow)
+        {
+            g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.80f) : PinkXP::dark.withAlpha (0.42f));
+            g.fillRect (box.translated (2, 2));
+        }
+
+        g.setColour (juce::Colour (0xff15171c));
+        g.fillRect (box);
+        g.setColour (dropHighlight ? pal.accentHot : PinkXP::dark);
+        g.drawRect (box, 2);
+
+        const int bezel = (box.getWidth() >= 56) ? 4 : 2;
+        const auto screen = box.reduced (bezel);
+        drawFlatCoverInRect (screen);
+
+        // 1px 硬边水平扫描线 + 左右微色差磷光边
+        g.setColour (juce::Colours::black.withAlpha (0.26f));
+        for (int y = screen.getY() + 1; y < screen.getBottom(); y += 2)
+            g.fillRect (screen.getX(), y, screen.getWidth(), 1);
+
+        if (screen.getWidth() >= 24)
+        {
+            g.setColour (juce::Colour (0xff00f0ff).withAlpha (0.32f));
+            g.fillRect (screen.getX(), screen.getY(), 1, screen.getHeight());
+            g.setColour (juce::Colour (0xffff2e9a).withAlpha (0.32f));
+            g.fillRect (screen.getRight() - 1, screen.getY(), 1, screen.getHeight());
+            PinkXP::drawPixelCorners (g, screen.reduced (2), pal.accentHot, juce::jmin (6, screen.getWidth() / 5), 1);
+        }
+
+        if (screen.getWidth() >= 46 && screen.getHeight() >= 36)
+        {
+            const juce::Rectangle<int> osdRc (screen.getX() + 4, screen.getY() + 4,
+                                              juce::jmin (36, screen.getWidth() - 8), 11);
+            g.setColour (juce::Colours::black.withAlpha (0.76f));
+            g.fillRect (osdRc);
+            g.setColour (playingIndicator ? juce::Colour (0xffff3355) : pal.accent);
+            g.fillRect (osdRc.getX() + 2, osdRc.getCentreY() - 2, 4, 4);
+            g.setColour (juce::Colours::white);
+            g.setFont (PinkXP::getAxisFont (7.5f, juce::Font::bold));
+            g.drawText (playingIndicator ? "REC" : "CRT",
+                        osdRc.withTrimmedLeft (7), juce::Justification::centredLeft, false);
+        }
+        g.setColour (pal.accent.withAlpha (0.70f));
+        g.drawRect (screen, 1);
+        return;
+    }
+
+    // ---- 样式 4：拍立得贴纸框（硬边相纸白框 + 顶部斜贴胶带 + 底栏像素刻标）----
+    if (coverStyle_ == CoverStyle::polaroidSticker)
+    {
+        g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.82f) : PinkXP::dark.withAlpha (0.52f));
+        g.fillRect (box.translated (2, 2));
+
+        const juce::Colour paperCol (0xfff6f2e9);
+        const juce::Colour inkCol   (0xff18151e);
+        g.setColour (paperCol);
+        g.fillRect (box);
+        g.setColour (dropHighlight ? pal.accent : inkCol);
+        g.drawRect (box, 2);
+
+        const int margin = juce::jmax (3, box.getWidth() / 14);
+        const int chinH  = juce::jmax (7, box.getHeight() * 21 / 100);
+        const juce::Rectangle<int> photoRc (box.getX() + margin,
+                                            box.getY() + margin,
+                                            juce::jmax (8, box.getWidth() - margin * 2),
+                                            juce::jmax (8, box.getHeight() - margin - chinH));
+        drawFlatCoverInRect (photoRc);
+        g.setColour (inkCol);
+        g.drawRect (photoRc, 1);
+
+        // 底栏复古胶片刻度与色块签
+        const juce::Rectangle<int> chinRc (photoRc.getX(), photoRc.getBottom() + 1,
+                                           photoRc.getWidth(), juce::jmax (4, box.getBottom() - 2 - (photoRc.getBottom() + 1)));
+        if (chinRc.getHeight() >= 5 && chinRc.getWidth() >= 20)
+        {
+            const int barY = chinRc.getCentreY() - 1;
+            g.setColour (pal.accent);
+            g.fillRect (chinRc.getX(), barY, juce::jmin (10, chinRc.getWidth() / 3), 3);
+            g.setColour (inkCol.withAlpha (0.72f));
+            for (int bx = chinRc.getRight() - 2; bx >= chinRc.getX() + 14; bx -= 3)
+                g.fillRect (bx, barY - (bx % 2), 1, 3 + (bx % 2));
+        }
+
+        // 顶部拼贴和纸胶带条
+        if (box.getWidth() >= 30)
+        {
+            const int tapeW = juce::jmax (14, box.getWidth() * 38 / 100);
+            const int tapeH = juce::jmax (4, juce::jmin (7, margin + 2));
+            const juce::Rectangle<int> tapeRc (box.getCentreX() - tapeW / 2, box.getY() + 1, tapeW, tapeH);
+            g.setColour (pal.accent.withAlpha (0.78f));
+            g.fillRect (tapeRc);
+            g.setColour (inkCol);
+            g.drawRect (tapeRc, 1);
+        }
+        return;
+    }
+
+    // ---- 样式 5：磁带双轮视窗（封面衬底 + 机械透明视窗 + 同步旋转双六齿带轮）----
+    if (coverStyle_ == CoverStyle::cassetteReel)
+    {
+        if (withDropShadow)
+        {
+            g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.80f) : PinkXP::dark.withAlpha (0.42f));
+            g.fillRect (box.translated (2, 2));
+        }
+
+        const auto shellCol = pal.surface.interpolatedWith (juce::Colours::black, pal.isDark ? 0.25f : 0.08f);
+        g.setColour (shellCol);
+        g.fillRect (box);
+        const auto inner = box.reduced (2);
+        drawFlatCoverInRect (inner);
+
+        // 卡带上下压边机械护板 + 中央透明带轮观察窗
+        const int winH = juce::jmax (10, inner.getHeight() * 44 / 100);
+        const juce::Rectangle<int> winRc (inner.getX() + juce::jmax (2, inner.getWidth() / 10),
+                                          inner.getCentreY() - winH / 2,
+                                          juce::jmax (12, inner.getWidth() - 2 * juce::jmax (2, inner.getWidth() / 10)),
+                                          winH);
+        g.setColour (juce::Colour (0xff12131a).withAlpha (0.82f));
+        g.fillRect (winRc);
+        g.setColour (pal.accent);
+        g.drawRect (winRc, 1);
+
+        const float reelR = juce::jmax (3.0f, (float) juce::jmin (winRc.getHeight() * 0.36f, winRc.getWidth() * 0.19f));
+        const juce::Point<float> leftC  ((float) winRc.getX()     + (float) winRc.getWidth() * 0.27f, (float) winRc.getCentreY());
+        const juce::Point<float> rightC ((float) winRc.getRight() - (float) winRc.getWidth() * 0.27f, (float) winRc.getCentreY());
+
+        auto drawReel = [&] (juce::Point<float> rc, float packScale)
+        {
+            const float packR = reelR * packScale;
+            g.setColour (juce::Colour (0xff2a1e1c).withAlpha (0.88f));
+            g.fillEllipse (rc.x - packR, rc.y - packR, packR * 2.0f, packR * 2.0f);
+            g.setColour (juce::Colour (0xfff0eee8));
+            g.fillEllipse (rc.x - reelR, rc.y - reelR, reelR * 2.0f, reelR * 2.0f);
+            g.setColour (juce::Colour (0xff12131a));
+            g.fillEllipse (rc.x - reelR * 0.52f, rc.y - reelR * 0.52f, reelR * 1.04f, reelR * 1.04f);
+
+            // 6 颗同步旋转驱动卡齿
+            g.setColour (juce::Colour (0xfff0eee8));
+            for (int ti = 0; ti < 6; ++ti)
+            {
+                const float a = discAngleRad_ + (float) ti * (juce::MathConstants<float>::twoPi / 6.0f);
+                const float tx = rc.x + std::cos (a) * reelR * 0.56f;
+                const float ty = rc.y + std::sin (a) * reelR * 0.56f;
+                g.fillRect (juce::Rectangle<float> (tx - 1.0f, ty - 1.0f, 2.0f, 2.0f));
+            }
+        };
+
+        drawReel (leftC,  1.28f);
+        drawReel (rightC, 1.12f);
+
+        if (winRc.getWidth() >= 44)
+        {
+            const int midX0 = juce::roundToInt (leftC.x  + reelR + 3.0f);
+            const int midX1 = juce::roundToInt (rightC.x - reelR - 3.0f);
+            if (midX1 > midX0 + 4)
+            {
+                g.setColour (pal.accentHot.withAlpha (0.75f));
+                for (int tx = midX0; tx <= midX1; tx += 3)
+                    g.fillRect (tx, winRc.getCentreY() - 1, 1, 3);
+            }
+        }
+
+        // 底部梯形磁头螺孔座
+        if (inner.getHeight() >= 40)
+        {
+            const int trapW = inner.getWidth() * 58 / 100;
+            const juce::Rectangle<int> trapRc (inner.getCentreX() - trapW / 2, inner.getBottom() - 6, trapW, 6);
+            g.setColour (shellCol.interpolatedWith (juce::Colours::black, 0.35f));
+            g.fillRect (trapRc);
+            g.setColour (PinkXP::dark);
+            g.drawRect (trapRc, 1);
+        }
+
+        g.setColour (dropHighlight ? pal.accentHot : PinkXP::dark);
+        g.drawRect (box, 2);
+        return;
+    }
+
     const auto  bf    = box.toFloat();
     const float rad   = resolvedCardRadius (box, 5.0f);
     const bool  round = (rad > 0.5f);

@@ -539,6 +539,82 @@ namespace
             check (s3d.getStyleMode() == Spectrogram3DModule::StyleMode::floatingSilk
                    && juce::roundToInt (s3d.getParamValue ("renderStyle")) == 1,
                    "Newly constructed Spectrogram3DModule defaults to Floating Silk (renderStyle == 1)");
+            check (juce::roundToInt (s3d.getParamValue ("cameraPreset")) == 5,
+                   "Newly constructed Spectrogram3DModule defaults cameraPreset to Auto Orbit (5)");
+
+            // Auto Orbit + Mouse Drag continuation:
+            //   Dragging the camera while in Auto Orbit must NOT lock/cancel Auto Orbit,
+            //   must have 0-degree snap on mouseDown and mouseUp, and must continue auto-orbiting after release!
+            {
+                Spectrogram3DModule s3dOrbit (hub);
+                s3dOrbit.setBounds (0, 0, 384, 256);
+                check (s3dOrbit.getCameraPreset() == Spectrogram3DModule::CameraPreset::autoOrbit,
+                       "AutoOrbit drag test starts in CameraPreset::autoOrbit");
+
+                // Advance orbit phase to a non-zero offset first so sin(orbitPhase_) & cos(orbitPhase_*0.72) != 0
+                s3dOrbit.stepCameraAnimationForTest (1.1f);
+                const float yawPreDown   = s3dOrbit.getEffectiveYawDeg();
+                const float pitchPreDown = s3dOrbit.getEffectivePitchDeg();
+
+                const auto startPt = s3dOrbit.getToyCanvasBounds().getCentre().toFloat();
+                const auto dragPt  = startPt + juce::Point<float> (50.0f, 20.0f);
+                auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+                const auto downTime = juce::Time::getCurrentTime();
+
+                juce::MouseEvent evDown (ms, startPt,
+                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &s3dOrbit, &s3dOrbit, downTime,
+                                         startPt, downTime, 1, false);
+                s3dOrbit.mouseDown (evDown);
+                check (s3dOrbit.isCameraDragging()
+                       && s3dOrbit.getCameraPreset() == Spectrogram3DModule::CameraPreset::autoOrbit
+                       && std::fabs (s3dOrbit.getEffectiveYawDeg() - yawPreDown) < 1.0e-3f
+                       && std::fabs (s3dOrbit.getEffectivePitchDeg() - pitchPreDown) < 1.0e-3f,
+                       "Spectrogram3D mouseDown in Auto Orbit preserves autoOrbit preset with zero visual angle snap");
+
+                juce::MouseEvent evDrag (ms, dragPt,
+                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &s3dOrbit, &s3dOrbit, downTime,
+                                         startPt, downTime, 1, true);
+                s3dOrbit.mouseDrag (evDrag);
+                const float yawAtDragEnd   = s3dOrbit.getEffectiveYawDeg();
+                const float pitchAtDragEnd = s3dOrbit.getEffectivePitchDeg();
+                check (std::fabs (yawAtDragEnd - yawPreDown) > 10.0f
+                       && std::fabs (pitchAtDragEnd - pitchPreDown) > 3.0f
+                       && s3dOrbit.getCameraPreset() == Spectrogram3DModule::CameraPreset::autoOrbit,
+                       "Spectrogram3D mouseDrag rotates camera smoothly while keeping CameraPreset::autoOrbit");
+
+                juce::MouseEvent evUp (ms, dragPt,
+                                       juce::ModifierKeys (),
+                                       0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                       &s3dOrbit, &s3dOrbit, downTime,
+                                       startPt, downTime, 1, true);
+                s3dOrbit.mouseUp (evUp);
+                check (! s3dOrbit.isCameraDragging()
+                       && s3dOrbit.getCameraPreset() == Spectrogram3DModule::CameraPreset::autoOrbit
+                       && juce::roundToInt (s3dOrbit.getParamValue ("cameraPreset")) == 5
+                       && std::fabs (s3dOrbit.getEffectiveYawDeg() - yawAtDragEnd) < 1.0e-3f
+                       && std::fabs (s3dOrbit.getEffectivePitchDeg() - pitchAtDragEnd) < 1.0e-3f,
+                       "Spectrogram3D mouseUp preserves Auto Orbit (5) with zero release snap");
+
+                // Let throw inertia damp out, then sample across an orbit cycle to verify continuous +/-34 deg auto-orbit!
+                for (int step = 0; step < 30; ++step)
+                    s3dOrbit.stepCameraAnimationForTest (0.05f);
+                float minOrbitYaw =  999.0f;
+                float maxOrbitYaw = -999.0f;
+                for (int step = 0; step < 80; ++step)
+                {
+                    s3dOrbit.stepCameraAnimationForTest (0.10f);
+                    const float y = s3dOrbit.getEffectiveYawDeg();
+                    minOrbitYaw = juce::jmin (minOrbitYaw, y);
+                    maxOrbitYaw = juce::jmax (maxOrbitYaw, y);
+                }
+                check ((maxOrbitYaw - minOrbitYaw) > 40.0f
+                       && s3dOrbit.getCameraPreset() == Spectrogram3DModule::CameraPreset::autoOrbit,
+                       "Spectrogram3D continues automatic camera orbiting after user mouse drag");
+            }
 
             // Legacy ValueTree without "renderStyle" property must also default to Floating Silk (1)
             {

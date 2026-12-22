@@ -286,6 +286,41 @@ inline SteamAutostartMode getDryRunSteamAutostartMode() noexcept
     return static_cast<SteamAutostartMode> (detail::dryRunSteamMode().load (std::memory_order_acquire));
 }
 
+// 只读查询本机安装器是否显式取消了开机自启（HKLM\Software\iisaacbeats.cn\Y2Kmeter\InstallAutostart == 0）。
+//   · v3.7.3 起软件全渠道（Steam / 便携版 / macOS / 安装包默认）首次启动均默认开启开机自启；
+//   · 仅当 Windows 安装向导中用户主动取消勾选了自启任务（写入 InstallAutostart=0）时返回 false；
+//   · 测试/Dry-Run 模式下绝不触碰真实 HKLM，返回 true。
+inline bool isDefaultAutostartAllowedByMachineRegistry() noexcept
+{
+    if (detail::isAutostartDryRunMode())
+        return true;
+
+   #if JUCE_WINDOWS
+    HKEY hKey = nullptr;
+    const LONG res = ::RegOpenKeyExW (
+        HKEY_LOCAL_MACHINE,
+        L"Software\\iisaacbeats.cn\\Y2Kmeter",
+        0,
+        KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+        &hKey);
+    if (res != ERROR_SUCCESS || hKey == nullptr)
+        return true;
+
+    DWORD val = 1;
+    DWORD size = sizeof (val);
+    DWORD type = 0;
+    const bool explicitlyDisabled =
+        (::RegQueryValueExW (hKey, L"InstallAutostart", nullptr, &type,
+                             reinterpret_cast<BYTE*> (&val), &size) == ERROR_SUCCESS)
+        && (type == REG_DWORD)
+        && (val == 0);
+    ::RegCloseKey (hKey);
+    return ! explicitlyDisabled;
+   #else
+    return true;
+   #endif
+}
+
 // 只读查询安装器写入的每机器默认自启意图（HKLM\Software\iisaacbeats.cn\Y2Kmeter\InstallAutostart）。
 //   · 测试/Dry-Run 模式下恒返回 false（绝不触碰或依赖本机真实 HKLM）。
 //   · 仅用于真实用户首次启动一次性同步，受 ui.autostartUserOptOut 严格压制。

@@ -627,8 +627,29 @@ public:
 
             const auto newArea = globalArea.withZeroOrigin() * displayScale;
            #else
+            // [Y2Kmeter patch] 混合 DPI 多屏壁纸嵌入窗 / 防跨屏弹窗：若顶层窗口显式绑定了物理显示器原点，
+            //   按该显示器精确换算 OpenGL 物理视口尺寸，防止主屏 Progman DPI 与副屏 Display::scale 失配导致左下角裁剪与黑边。
+            const Displays::Display* pinnedDisplay = nullptr;
+            if (auto* topComp = component.getTopLevelComponent())
+            {
+                const auto& props = topComp->getProperties();
+                if (props.contains ("y2kAnchorMonitorPhysX") && props.contains ("y2kAnchorMonitorPhysY"))
+                {
+                    const Point<int> anchorPhys ((int) props["y2kAnchorMonitorPhysX"],
+                                                 (int) props["y2kAnchorMonitorPhysY"]);
+                    for (const auto& d : desktop.getDisplays().displays)
+                    {
+                        if (d.topLeftPhysical == anchorPhys)
+                        {
+                            pinnedDisplay = &d;
+                            break;
+                        }
+                    }
+                }
+            }
+
             const auto newArea = desktop.getDisplays()
-                                        .logicalToPhysical (globalArea)
+                                        .logicalToPhysical (globalArea, pinnedDisplay)
                                                        .withZeroOrigin();
            #endif
 

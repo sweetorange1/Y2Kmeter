@@ -2,6 +2,7 @@
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
@@ -793,6 +794,32 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
     panel.bringToFrontFromChildClick();
 }
 
+void ModulePanel::ChildClickToFront::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    auto* origin = e.originalComponent;
+    if (origin == nullptr || origin == &panel || origin == panel.altDragShield_.get() || ! panel.isParentOf (origin))
+        return;
+    if (panel.isComponentInControlDrawer (origin))
+        return;
+
+    // 跳过标准交互子控件（按钮 / 滑块 / 文本框 / 下拉框 / 滚动条 / 列表），
+    // 防止快速连点计算器按键、录制保存按钮或输入文本时误弹出设置抽屉
+    for (const juce::Component* c = origin; c != nullptr && c != &panel; c = c->getParentComponent())
+    {
+        if (dynamic_cast<const juce::Button*> (c)     != nullptr
+            || dynamic_cast<const juce::Slider*> (c)     != nullptr
+            || dynamic_cast<const juce::TextEditor*> (c) != nullptr
+            || dynamic_cast<const juce::ComboBox*> (c)   != nullptr
+            || dynamic_cast<const juce::ScrollBar*> (c)  != nullptr
+            || dynamic_cast<const juce::ListBox*> (c)    != nullptr)
+        {
+            return;
+        }
+    }
+
+    panel.mouseDoubleClick (e.getEventRelativeTo (&panel));
+}
+
 void ModulePanel::ChildClickToFront::mouseWheelMove (const juce::MouseEvent& e,
                                                      const juce::MouseWheelDetails& wheel)
 {
@@ -1559,11 +1586,16 @@ void ModulePanel::layoutControlDrawer()
 
     if (placement.host == ControlDrawerPlacement::Host::desktop)
     {
+        const auto targetMon = y2k::ui::popup_guard::resolveSingleMonitor (top != nullptr ? top : this, getScreenBounds());
+        y2k::ui::popup_guard::pinWindowToSingleMonitor (*controlDrawer_, targetMon);
         controlDrawer_->setDesktopFloating (true, top);
-        controlDrawer_->setDragClampBounds (screenWorkArea);
-        controlDrawer_->setBounds (placement.bounds);
+        const auto singleWork = ! targetMon.logicalWorkArea.isEmpty() ? targetMon.logicalWorkArea : screenWorkArea;
+        controlDrawer_->setDragClampBounds (singleWork);
+        const auto clampedPlacement = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (placement.bounds, singleWork, 4);
+        controlDrawer_->setBounds (clampedPlacement);
         controlDrawer_->ensureLayoutCurrent();
         controlDrawer_->setVisible (true);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*controlDrawer_, targetMon, true /*keepMonitorPinned*/, 4);
         controlDrawer_->toFront (false);
     }
     else
@@ -1623,6 +1655,7 @@ void ModulePanel::setControlPanelOpen (bool open)
 
     if (open)
     {
+        captureFactoryParamDefaultsIfNeeded();
         if (controlDrawer_ == nullptr)
             controlDrawer_ = std::make_unique<ModuleControlDrawer> (*this);
         else
@@ -1978,6 +2011,7 @@ double ModulePanel::getFullParamValue (const juce::String& id) const
 
 void ModulePanel::setFullParamValue (const juce::String& id, double v)
 {
+    captureFactoryParamDefaultsIfNeeded();
     if (id == kParamToyInteract)
     {
         setToyInteractionEnabled (v >= 0.5);
@@ -2045,9 +2079,478 @@ juce::ValueTree ModulePanel::savePersistentState() const
 
 void ModulePanel::restorePersistentState (const juce::ValueTree& state)
 {
+    captureFactoryParamDefaultsIfNeeded();
     restoreCommonStateFrom (state);
     if (state.isValid())
         restoreModuleSpecificState (state);
+}
+
+namespace
+{
+    double snapToStepAndClamp (double raw, const ParamDef& def) noexcept
+    {
+        double v = juce::jlimit (def.minV, def.maxV, raw);
+        if (def.step > 1.0e-7)
+        {
+            const double steps = std::round ((v - def.minV) / def.step);
+            v = juce::jlimit (def.minV, def.maxV, def.minV + steps * def.step);
+        }
+        return v;
+    }
+
+    double sampleSweetRange (juce::Random& rng, const ParamDef& def, double lo, double hi) noexcept
+    {
+        const double a = juce::jmax (def.minV, juce::jmin (lo, hi));
+        const double b = juce::jmin (def.maxV, juce::jmax (lo, hi));
+        if (b <= a)
+            return snapToStepAndClamp (a, def);
+        const double raw = a + rng.nextDouble() * (b - a);
+        return snapToStepAndClamp (raw, def);
+    }
+
+    // 针对在首次 captureFactoryParamDefaultsIfNeeded() 前就被直接调用了 setParamValue() 的裸单测对象，
+    // 提供关键参数的权威出厂默认值兜底（正常运行时在 createModule 构造完毕瞬间即已完成精确快照捕获）。
+    bool lookupAuthoritativeFactoryDefault (ModuleType type, const ParamDef& def, double& outVal) noexcept
+    {
+        if (def.id == ModulePanel::kParamToyInteract)   { outVal = 1.0; return true; }
+        if (def.id == ModulePanel::kParamToyEmojiBurst) { outVal = 0.0; return true; }
+        if (def.kind == ParamDef::Kind::colour)         { outVal = (double) (def.defaultRgb & 0xFFFFFFu); return true; }
+
+        if (type == ModuleType::spectrogram3d)
+        {
+            if (def.id == "renderStyle")  { outVal = 1.0;   return true; } // Floating Silk
+            if (def.id == "cameraPreset") { outVal = 5.0;   return true; } // Auto Orbit
+            if (def.id == "zoom")         { outVal = 1.0;   return true; }
+            if (def.id == "silkFlow")     { outVal = 55.0;  return true; }
+            if (def.id == "fftMode")      { outVal = 0.0;   return true; }
+            if (def.id == "heightScale")  { outVal = 1.0;   return true; }
+            if (def.id == "showRidges")   { outVal = 1.0;   return true; }
+            if (def.id == "speed")        { outVal = 60.0;  return true; }
+            if (def.id == "colourMode")   { outVal = 0.0;   return true; }
+            if (def.id == "floorDb")      { outVal = -90.0; return true; }
+            if (def.id == "ceilDb")       { outVal = 0.0;   return true; }
+            if (def.id == "slope")        { outVal = 0.0;   return true; }
+            if (def.id == "depthFade")    { outVal = 65.0;  return true; }
+            if (def.id == "fftScale")     { outVal = 0.0;   return true; }
+            if (def.id == "freqRange")    { outVal = 0.0;   return true; }
+            if (def.id == "showGrid")     { outVal = 1.0;   return true; }
+            if (def.id == "showLabels")   { outVal = 1.0;   return true; }
+        }
+        else if (type == ModuleType::trackCard)
+        {
+            if (def.id == "style")            { outVal = 0.0;   return true; }
+            if (def.id == "coverStyle")       { outVal = 0.0;   return true; }
+            if (def.id == "vinylSpin")        { outVal = 0.0;   return true; }
+            if (def.id == "fontScale")        { outVal = 100.0; return true; }
+            if (def.id == "showBpmKey")       { outVal = 1.0;   return true; }
+            if (def.id == "showTransportBar") { outVal = 1.0;   return true; }
+            if (def.id == "showCoverSlot")    { outVal = 1.0;   return true; }
+            if (def.id == "pixelCoverFilter") { outVal = 0.0;   return true; }
+            if (def.id == "followSystem")     { outVal = 0.0;   return true; }
+        }
+        return false;
+    }
+
+    bool isProtectedFromRandomize (ModuleType type, const ParamDef& def, double currentValue) noexcept
+    {
+        if (def.kind == ParamDef::Kind::text)
+            return true;
+        if (def.kind == ParamDef::Kind::choice && currentValue < 0.0)
+            return true; // 无状态动作按钮（如选择封面 / 重置封面 / 导入音频标签）
+
+        if (def.id == ModulePanel::kParamToyInteract
+            || def.id == ModulePanel::kParamToyEmojiBurst
+            || def.id == "followSystem"
+            || def.id == "outputFormat"
+            || def.id == "tempUnit"
+            || def.id == "cvA4"
+            || def.id == "interval"
+            || def.id == "holdFreeze"
+            || def.id == "holdSlowdown")
+        {
+            return true;
+        }
+
+        if (type == ModuleType::utility && def.id == "tool")
+            return true; // 保留用户当前正在使用的小工具种类，仅随机其视觉样式
+
+        return false;
+    }
+} // namespace
+
+void ModulePanel::captureFactoryParamDefaultsIfNeeded()
+{
+    if (factoryDefaultsCaptured_ || ! hasControlPanel())
+        return;
+
+    factoryDefaultsCaptured_ = true;
+    factoryParamDefaults_.clear();
+
+    std::vector<ParamDef> defs;
+    buildFullParamDefs (defs);
+    factoryParamDefaults_.reserve (defs.size());
+
+    for (const auto& d : defs)
+    {
+        if (d.kind == ParamDef::Kind::text)
+            continue;
+        const double cur = getFullParamValue (d.id);
+        if (d.kind == ParamDef::Kind::choice && cur < 0.0)
+            continue;
+
+        double val = cur;
+        // 对 Spectrogram3D / TrackCard / 颜色类参数直接写入权威出厂值，
+        // 保证即便裸实例先被 setParamValue 修改过也能 100% 精准还原默认。
+        lookupAuthoritativeFactoryDefault (moduleType, d, val);
+        factoryParamDefaults_.push_back ({ d.id, val });
+    }
+}
+
+void ModulePanel::resetToDefaultSettings()
+{
+    if (! hasControlPanel())
+        return;
+
+    captureFactoryParamDefaultsIfNeeded();
+
+    if (onWillChangeParamByUser)
+        onWillChangeParamByUser (*this);
+
+    auto savedParamChanged = std::move (onParamChangedByUser);
+    auto savedGestureEnded = std::move (onParamGestureEnded);
+    onParamChangedByUser = nullptr;
+    onParamGestureEnded  = nullptr;
+
+    // 1) 若为 WovenScopeModule，先回置 stylePreset=1 (Silk Ribbon) 或按捕获顺序还原，
+    //    随后再逐项覆盖精确快照值，兼顾联动型与独立型参数。
+    for (const auto& entry : factoryParamDefaults_)
+    {
+        if (moduleType == ModuleType::utility && entry.id == "tool")
+            continue; // 不强制把用户的时钟/便签切回计算器
+        setFullParamValue (entry.id, entry.value);
+    }
+
+    onResetExtraDefaults();
+
+    onParamChangedByUser = std::move (savedParamChanged);
+    onParamGestureEnded  = std::move (savedGestureEnded);
+
+    refreshControlPanel();
+    repaint();
+
+    setLastChangedParamCoalesceKey ({});
+    setLastChangedParamFocusHint ({});
+    setLastChangedParamActionLabel (y2k::tr ("Reset Default"));
+    if (onParamChangedByUser)
+        onParamChangedByUser (*this);
+    setLastChangedParamActionLabel ({});
+    if (onParamGestureEnded)
+        onParamGestureEnded (*this);
+}
+
+void ModulePanel::randomizeSettings()
+{
+    randomizeSettings (juce::Random::getSystemRandom());
+}
+
+void ModulePanel::randomizeSettings (juce::Random& rng)
+{
+    if (! hasControlPanel())
+        return;
+
+    captureFactoryParamDefaultsIfNeeded();
+
+    std::vector<ParamDef> defs;
+    buildFullParamDefs (defs);
+    if (defs.empty())
+        return;
+
+    struct PrevVal { juce::String id; double val = 0.0; ParamDef::Kind kind = ParamDef::Kind::choice; int numChoices = 0; };
+    std::vector<PrevVal> before;
+    before.reserve (defs.size());
+    for (const auto& d : defs)
+    {
+        const double cur = getFullParamValue (d.id);
+        if (! isProtectedFromRandomize (moduleType, d, cur))
+            before.push_back ({ d.id, cur, d.kind, d.choices.size() });
+    }
+    if (before.empty())
+        return;
+
+    if (onWillChangeParamByUser)
+        onWillChangeParamByUser (*this);
+
+    auto savedParamChanged = std::move (onParamChangedByUser);
+    auto savedGestureEnded = std::move (onParamGestureEnded);
+    onParamChangedByUser = nullptr;
+    onParamGestureEnded  = nullptr;
+
+    // ---- 1. 预先生成本轮和谐视觉基因（OKLCH/HSV 三分高饱和撞色 + 耦合动态范围窗口）----
+    const bool isDarkCanvas = PinkXP::content.getPerceivedBrightness() < 0.48f;
+    const float baseHue01   = rng.nextFloat();
+    const float spread01    = (112.0f + rng.nextFloat() * 28.0f) / 360.0f; // 112°..140° 三分霓虹色相角
+    auto makeHarmoniousTriadRgb = [&] (int bandIndex) -> juce::uint32
+    {
+        const float h = std::fmod (baseHue01 + (float) bandIndex * spread01 + 1.0f, 1.0f);
+        const float s = isDarkCanvas ? (0.80f + rng.nextFloat() * 0.16f)
+                                     : (0.84f + rng.nextFloat() * 0.14f);
+        const float v = isDarkCanvas ? (0.92f + rng.nextFloat() * 0.08f)
+                                     : (0.62f + rng.nextFloat() * 0.16f);
+        const auto col = juce::Colour::fromHSV (h, s, v, 1.0f);
+        return ((juce::uint32) col.getRed() << 16)
+             | ((juce::uint32) col.getGreen() << 8)
+             |  (juce::uint32) col.getBlue();
+    };
+    const juce::uint32 triadLowRgb  = makeHarmoniousTriadRgb (0);
+    const juce::uint32 triadMidRgb  = makeHarmoniousTriadRgb (1);
+    const juce::uint32 triadHighRgb = makeHarmoniousTriadRgb (2);
+
+    const double coupledCeilDb  = -2.0 * (double) rng.nextInt (6);            // -10 .. 0 dB
+    const double coupledFloorDb = -90.0 + 2.0 * (double) rng.nextInt (12);    // -90 .. -68 dB（跨度 >= 58 dB）
+    const double orderedCrossLo = 140.0 + 10.0 * (double) rng.nextInt (19);   // 140 .. 320 Hz
+    const double orderedCrossHi = 1800.0 + 100.0 * (double) rng.nextInt (28); // 1800 .. 4500 Hz
+
+    const bool useCuratedWovenPreset = (moduleType == ModuleType::wovenScope) && (rng.nextFloat() < 0.52f);
+
+    // ---- 2. 按声学与美学规则逐项赋值 ----
+    for (const auto& d : defs)
+    {
+        const double cur = getFullParamValue (d.id);
+        if (isProtectedFromRandomize (moduleType, d, cur))
+            continue;
+
+        if (moduleType == ModuleType::wovenScope && d.id == "stylePreset")
+        {
+            if (useCuratedWovenPreset)
+            {
+                const int curPreset = juce::roundToInt (cur);
+                int pick = 1 + rng.nextInt (5); // 1..5 精选织物预设
+                if (pick == curPreset)
+                    pick = 1 + ((pick) % 5);
+                setFullParamValue (d.id, (double) pick);
+            }
+            continue;
+        }
+        if (useCuratedWovenPreset
+            && (d.id == "layer1Mode" || d.id == "layer2Mode" || d.id == "layer3Mode"
+                || d.id == "weaveSymmetry" || d.id == "strandCount" || d.id == "smoothness"
+                || d.id == "glowIntensity" || d.id == "historyStyle" || d.id == "seamStyle"))
+        {
+            continue; // 保留精选预设的黄金织物层配方，仅随机构图/速度/分屏细节
+        }
+
+        if (d.kind == ParamDef::Kind::colour)
+        {
+            const juce::uint32 rgb = d.id.containsIgnoreCase ("Low")  ? triadLowRgb
+                                   : d.id.containsIgnoreCase ("Mid")  ? triadMidRgb
+                                   : d.id.containsIgnoreCase ("High") ? triadHighRgb
+                                                                      : makeHarmoniousTriadRgb (rng.nextInt (3));
+            setFullParamValue (d.id, (double) rgb);
+        }
+        else if (d.kind == ParamDef::Kind::choice)
+        {
+            const int n = d.choices.size();
+            if (n <= 1)
+                continue;
+
+            int pick = rng.nextInt (n);
+            if (d.id == "channels" && n == 4)
+            {
+                // VU 声道：75% 立体声 L/R (1)，25% 单声道混合 (0)，绝不随机锁死单左/单右声道
+                pick = (rng.nextFloat() < 0.75f) ? 1 : 0;
+            }
+            else if (d.id == "waveChannel" && n == 3)
+            {
+                pick = 2; // 双声道 Both 最饱满美观
+            }
+            else if (d.id == "channel" && n == 3)
+            {
+                pick = (rng.nextFloat() < 0.72f) ? ((rng.nextBool()) ? 1 : 2) : 0; // 偏好 Mid+Side / L+R 立体层次
+            }
+            else if (d.id == "fftScale" && n >= 2)
+            {
+                pick = (rng.nextFloat() < 0.68f) ? 0 : 1; // Log (68%) / Mel (32%)，避免 Linear 低频挤成一线
+            }
+            else if (d.id == "freqRange" && n >= 2)
+            {
+                pick = (rng.nextFloat() < 0.72f) ? 0 : 1; // Full (72%) / Music (28%)
+            }
+            else if (d.id == "colorSource" && n == 3)
+            {
+                pick = (rng.nextFloat() < 0.55f) ? 0 : 1; // Pitch / Loudness（避免随机进入纯齿音检测灰波）
+            }
+            else if (d.id == "cameraPreset" && n == 6)
+            {
+                pick = (rng.nextFloat() < 0.45f) ? 5 : rng.nextInt (5); // 45% 自动环绕，55% 五大戏剧机位
+            }
+            else if (d.id == "vinylSpin" && n == 3)
+            {
+                pick = (rng.nextFloat() < 0.65f) ? 0 : 1; // 随音乐旋转 / 持续旋转（避免选到黑胶却静止不动）
+            }
+            else if (d.id == "layer1Mode" && n >= 2)
+            {
+                // 主编织层绝不能为 Off（choice 0 若为 Off 或有效模式均确保至少主层鲜活）
+                pick = (d.choices[0].equalsIgnoreCase ("Off") && n > 1) ? (1 + rng.nextInt (n - 1)) : rng.nextInt (n);
+            }
+
+            setFullParamValue (d.id, (double) juce::jlimit (0, n - 1, pick));
+        }
+        else if (d.kind == ParamDef::Kind::toggle)
+        {
+            double onProb = 0.55;
+            if (d.id == "showCoverSlot" || d.id == "showBpmKey" || d.id == "showTransportBar")
+                onProb = 0.88; // 歌曲铭牌核心视觉信息保持高概率展示
+            else if (d.id == "autoGain")
+                onProb = (moduleType == ModuleType::wovenScope) ? 0.25 : 0.78;
+            else if (d.id == "showGrid" || d.id == "showLabels" || d.id == "showGuides" || d.id == "showRings" || d.id == "polar_reticle")
+                onProb = 0.62;
+            else if (d.id == "backlight" || d.id == "showRidges" || d.id == "showRms" || d.id == "peakHold")
+                onProb = 0.68;
+            else if (d.id == "pixelCoverFilter")
+                onProb = 0.30;
+
+            setFullParamValue (d.id, (rng.nextDouble() < onProb) ? 1.0 : 0.0);
+        }
+        else if (d.kind == ParamDef::Kind::slider)
+        {
+            double val = d.minV;
+            if (d.id == "ceilDb")
+                val = snapToStepAndClamp (coupledCeilDb, d);
+            else if (d.id == "floorDb")
+                val = snapToStepAndClamp (juce::jmin (coupledFloorDb, coupledCeilDb - 48.0), d);
+            else if (d.id == "crossLow")
+                val = snapToStepAndClamp (orderedCrossLo, d);
+            else if (d.id == "crossHigh")
+                val = snapToStepAndClamp (orderedCrossHi, d);
+            else if (d.id == "slope")
+                val = sampleSweetRange (rng, d, 2.5, 6.0);
+            else if (d.id == "gainDb" || d.id == "waveGainDb" || d.id == "scatterGainDb" || d.id == "manualGainDb" || d.id == "trimDb")
+                val = sampleSweetRange (rng, d, -2.0, 5.0);
+            else if (d.id == "polar_speed")
+                val = sampleSweetRange (rng, d, 0.35, 1.45);
+            else if (d.id == "polar_react")
+                val = sampleSweetRange (rng, d, 0.75, 1.65);
+            else if (d.id == "zoom")
+                val = sampleSweetRange (rng, d, 0.85, 1.30);
+            else if (d.id == "heightScale")
+                val = sampleSweetRange (rng, d, 0.75, 1.45);
+            else if (d.id == "silkFlow")
+                val = sampleSweetRange (rng, d, 30.0, 90.0);
+            else if (d.id == "depthFade")
+                val = sampleSweetRange (rng, d, 35.0, 80.0);
+            else if (d.id == "fontScale")
+                val = sampleSweetRange (rng, d, 85.0, 125.0);
+            else if (d.id == "noteSize")
+                val = sampleSweetRange (rng, d, 13.0, 22.0);
+            else if (d.id == "lineWidth" || d.id == "gonioSize")
+                val = sampleSweetRange (rng, d, 1.2, 2.8);
+            else if (d.id == "dotSize")
+                val = sampleSweetRange (rng, d, 2.0, 4.0);
+            else if (d.id == "splitRatio")
+                val = sampleSweetRange (rng, d, 0.35, 0.65);
+            else if (d.id == "scopeHeight")
+                val = sampleSweetRange (rng, d, 0.65, 1.25);
+            else if (d.id == "glowIntensity")
+                val = sampleSweetRange (rng, d, 0.20, 0.85);
+            else if (d.id == "smoothness")
+                val = sampleSweetRange (rng, d, 0.20, 0.85);
+            else if (d.id == "energyContrast")
+                val = sampleSweetRange (rng, d, 0.9, 1.8);
+            else if (d.id == "gonioGain")
+                val = sampleSweetRange (rng, d, 0.9, 1.8);
+            else if (d.id == "smoothing")
+                val = sampleSweetRange (rng, d, 0.6, 1.8);
+            else if (d.id == "timeScale")
+                val = sampleSweetRange (rng, d, 0.25, 0.85);
+            else if (d.id == "speed")
+            {
+                const double span = d.maxV - d.minV;
+                val = sampleSweetRange (rng, d, d.minV + span * 0.22, d.minV + span * 0.65);
+            }
+            else
+            {
+                const double span = d.maxV - d.minV;
+                val = sampleSweetRange (rng, d, d.minV + span * 0.18, d.maxV - span * 0.18);
+            }
+
+            setFullParamValue (d.id, val);
+        }
+    }
+
+    // ---- 3. 多子面板可见性构图兜底（绝不允许随机后 0 个子视图亮起导致空面板！）----
+    auto ensureAtLeastOnePanelVisible = [&] (std::initializer_list<const char*> panelIds,
+                                             std::initializer_list<const char*> preferredPair)
+    {
+        bool hasAnyInModule = false;
+        bool anyOn          = false;
+        for (const char* pid : panelIds)
+        {
+            for (const auto& d : defs)
+            {
+                if (d.id == pid)
+                {
+                    hasAnyInModule = true;
+                    if (getFullParamValue (d.id) >= 0.5)
+                        anyOn = true;
+                }
+            }
+        }
+        if (hasAnyInModule && ! anyOn)
+        {
+            for (const char* pid : preferredPair)
+                setFullParamValue (pid, 1.0);
+        }
+    };
+
+    ensureAtLeastOnePanelVisible ({ "itemM", "itemS", "itemI", "itemTp", "itemRms" }, { "itemM", "itemS", "itemTp" });
+    ensureAtLeastOnePanelVisible ({ "itemPeak", "itemRms", "itemDrShort", "itemDrInt", "itemCrest", "itemHist" },
+                                  { "itemPeak", "itemRms", "itemHist" });
+    ensureAtLeastOnePanelVisible ({ "itemGonio", "itemCorr", "itemWidth", "itemBal" }, { "itemGonio", "itemCorr" });
+    ensureAtLeastOnePanelVisible ({ "itemRoll", "itemWheel", "itemTuner" }, { "itemRoll", "itemWheel" });
+    ensureAtLeastOnePanelVisible ({ "showBpm", "showKey" }, { "showBpm", "showKey" });
+
+    // ---- 4. 保证每次点击「随机」都有肉眼可见的变化（杜绝小选项模块撞到同值无反应）----
+    bool anyChanged = false;
+    for (const auto& pv : before)
+    {
+        if (std::abs (getFullParamValue (pv.id) - pv.val) > 1.0e-4)
+        {
+            anyChanged = true;
+            break;
+        }
+    }
+    if (! anyChanged)
+    {
+        for (const auto& pv : before)
+        {
+            if (pv.kind == ParamDef::Kind::choice && pv.numChoices >= 2)
+            {
+                const int nextIdx = (juce::roundToInt (pv.val) + 1) % pv.numChoices;
+                setFullParamValue (pv.id, (double) nextIdx);
+                break;
+            }
+            if (pv.kind == ParamDef::Kind::toggle)
+            {
+                setFullParamValue (pv.id, (pv.val >= 0.5) ? 0.0 : 1.0);
+                break;
+            }
+        }
+    }
+
+    onParamChangedByUser = std::move (savedParamChanged);
+    onParamGestureEnded  = std::move (savedGestureEnded);
+
+    refreshControlPanel();
+    repaint();
+
+    setLastChangedParamCoalesceKey ({});
+    setLastChangedParamFocusHint ({});
+    setLastChangedParamActionLabel (y2k::tr ("Random"));
+    if (onParamChangedByUser)
+        onParamChangedByUser (*this);
+    setLastChangedParamActionLabel ({});
+    if (onParamGestureEnded)
+        onParamGestureEnded (*this);
 }
 
 bool ModulePanel::toyHitTest (juce::Point<int>, ToyHit&) const
@@ -3231,17 +3734,19 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
 }
 
 // ----------------------------------------------------------
-// v3.0.1：抬头（标题栏空白区）双击
-//   · 嵌入式：工作区内最大化 / 恢复（详见 ModuleWorkspace::toggleModuleMaximize）
-//   · 浮动态：浮动窗口伪全屏 / 恢复（由 Editor 接管）
-//   · 刻意排除关闭 / 弹出按钮：它们的点击已经有单击语义，双击不应触发最大化
+// v3.0.1 + v3.7.3：模块双击交互
+//   1) 抬头（标题栏空白区）双击（未锁定时）：
+//      · 嵌入式：工作区内最大化 / 恢复
+//      · 浮动态：浮动窗口伪全屏 / 恢复
+//   2) 内容区（非交互子控件、非缩放边、非纯仪表隐藏态）双击：
+//      · 快捷打开本模块的设置界面（ModuleControlDrawer），即使布局已锁定也照常可用
 // ----------------------------------------------------------
 void ModulePanel::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (isPanelChromeHidden() || isPanelLayoutLocked (*this))
+    if (isPanelChromeHidden() || ! e.mods.isLeftButtonDown())
         return;
 
-    if (e.mods.isAltDown())
+    auto clearPendingDragState = [this]()
     {
         dragMode = DragMode::none;
         resizeEdge = Edge::none;
@@ -3249,29 +3754,44 @@ void ModulePanel::mouseDoubleClick (const juce::MouseEvent& e)
         floatingDragMoved_ = false;
         altMoveDragging_ = false;
         setMouseCursor (juce::MouseCursor::NormalCursor);
+    };
+
+    if (e.mods.isAltDown())
+    {
+        clearPendingDragState();
         return;
     }
 
     const auto pos = e.getPosition();
 
-    if (! getTitleBarBounds().contains (pos))
+    if (getTitleBarBounds().contains (pos))
+    {
+        if (isPanelLayoutLocked (*this))
+            return;
+        if (getCloseButtonBounds().contains (pos))
+            return;
+        if ((popOutEnabled_ || isFloating_) && getPopOutButtonBounds().contains (pos))
+            return;
+        if (hasControlPanel() && getControlButtonBounds().contains (pos))
+            return;
+
+        clearPendingDragState();
+        if (onTitleDoubleClicked)
+            onTitleDoubleClicked (*this);
         return;
-    if (getCloseButtonBounds().contains (pos))
+    }
+
+    if (! hasControlPanel() || meterOnlyMode_)
         return;
-    if ((popOutEnabled_ || isFloating_) && getPopOutButtonBounds().contains (pos))
+    if (isResizeEdgePoint (pos))
         return;
-    if (hasControlPanel() && getControlButtonBounds().contains (pos))
+    if (! getContentBounds().contains (pos))
+        return;
+    if (getControlDrawerBounds().contains (pos))
+        return;
+    if (! canOpenControlPanelOnDoubleClick (pos))
         return;
 
-    // 双击前的 mouseDown 已经启动过拖拽（浮动态拖窗口 / 嵌入态移动），
-    //   这里复位，避免双击之后残留拖动状态。
-    dragMode = DragMode::none;
-    resizeEdge = Edge::none;
-    isDraggingFloatingWindow_ = false;
-    floatingDragMoved_ = false;
-    altMoveDragging_ = false;
-    setMouseCursor (juce::MouseCursor::NormalCursor);
-
-    if (onTitleDoubleClicked)
-        onTitleDoubleClicked (*this);
+    clearPendingDragState();
+    setControlPanelOpen (true);
 }

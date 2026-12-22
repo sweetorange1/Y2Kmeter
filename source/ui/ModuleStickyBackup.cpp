@@ -215,6 +215,8 @@ bool ModuleStickyBackup::loadTrackCard (TrackCardData& out)
     out.customBpm        = tc.getProperty ("customBpm",        "").toString().trim().substring (0, 16);
     out.customKey        = tc.getProperty ("customKey",        "").toString().trim().substring (0, 16);
     out.style            = juce::jlimit (0, 5, (int) tc.getProperty ("style", 0));
+    out.coverStyle       = juce::jlimit (0, 5, (int) tc.getProperty ("coverStyle", 0));
+    out.vinylSpin        = juce::jlimit (0, 2, (int) tc.getProperty ("vinylSpin", 0));
     out.fontScale        = juce::jlimit (70.0f, 180.0f, (float) (double) tc.getProperty ("fontScale", 100.0));
     out.showBpmKey       = (bool) tc.getProperty ("showBpmKey",       true);
     out.showTransportBar = (bool) tc.getProperty ("showTransportBar", true);
@@ -245,6 +247,8 @@ void ModuleStickyBackup::saveTrackCard (const TrackCardData& data)
     tc.setProperty ("customBpm",        data.customBpm.trim().substring (0, 16),  nullptr);
     tc.setProperty ("customKey",        data.customKey.trim().substring (0, 16),  nullptr);
     tc.setProperty ("style",            juce::jlimit (0, 5, data.style),          nullptr);
+    tc.setProperty ("coverStyle",       juce::jlimit (0, 5, data.coverStyle),     nullptr);
+    tc.setProperty ("vinylSpin",        juce::jlimit (0, 2, data.vinylSpin),      nullptr);
     tc.setProperty ("fontScale",        juce::jlimit (70.0f, 180.0f, data.fontScale), nullptr);
     tc.setProperty ("showBpmKey",       data.showBpmKey,                          nullptr);
     tc.setProperty ("showTransportBar", data.showTransportBar,                    nullptr);

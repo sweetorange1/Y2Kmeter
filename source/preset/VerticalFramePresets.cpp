@@ -310,11 +310,19 @@ PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id)
             state.setProperty ("pixelCoverFilter",  false,                                nullptr);
             state.setProperty ("followSystem",      false,                                nullptr);
         }
+        if (t.type == ModuleType::milkdrop)
+        {
+            pkg.milkdrop.hasVisual           = true;
+            pkg.milkdrop.visual.follow_theme = true;
+            juce::ValueTree vis ("visual");
+            vis.setProperty ("followTheme", true, nullptr);
+            state.appendChild (vis, nullptr);
+        }
         if (t.k1 != nullptr) state.setProperty (t.k1, t.v1, nullptr);
         if (t.k2 != nullptr) state.setProperty (t.k2, t.v2, nullptr);
         if (t.k3 != nullptr) state.setProperty (t.k3, t.v3, nullptr);
         if (t.k4 != nullptr) state.setProperty (t.k4, t.v4, nullptr);
-        if (state.getNumProperties() > 0)
+        if (state.getNumProperties() > 0 || state.getNumChildren() > 0)
             mod.appendChild (state, nullptr);
 
         rawLayout.appendChild (mod, nullptr);

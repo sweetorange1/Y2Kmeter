@@ -101,7 +101,7 @@ namespace
             return false;
 
         HWND cur = ::GetWindow (fgHwnd, GW_HWNDPREV);
-        for (int steps = 0; cur != nullptr && steps < 512; ++steps)
+        for (int steps = 0; cur != nullptr && steps < 4096; ++steps)
         {
             if (cur == ownHwnd)
                 return true;
@@ -255,12 +255,6 @@ OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuer
     if (! q.fgSameMonitorAsApp)
         return out;
 
-    if (q.qunsD3dFullscreen)
-    {
-        out.fullscreenOccluded = true;
-        return out;
-    }
-
     if (isExternalFullscreenOccluder (
             q.fgLeft, q.fgTop, q.fgRight, q.fgBottom,
             q.ownMonLeft, q.ownMonTop, q.ownMonRight, q.ownMonBottom,
@@ -271,6 +265,28 @@ OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuer
             q.fgWindowClassUtf8))
     {
         out.fullscreenOccluded = true;
+        return out;
+    }
+
+    // QUNS_RUNNING_D3D_FULL_SCREEN 兼容与 Alt+Tab 防卡死守卫：
+    //   Windows 10/11 在无边框/FSO/D3D 游戏运行期间按 Alt+Tab 切回桌面普通窗口或最大化浏览器/聊天窗口时，
+    //   只要游戏仍在后台存活，SHQueryUserNotificationState 往往持续返回 QUNS_RUNNING_D3D_FULL_SCREEN。
+    //   仅当前台窗口本身确为锚定在显示器左上角、无常规标题栏且非任务栏工作区最大化窗（如低分辨率独占 D3D 切换态）时，
+    //   才采信 qunsD3dFullscreen；一旦前台已切为普通窗口或最大化桌面应用，立即解除冻结恢复渲染！
+    if (q.qunsD3dFullscreen
+        && ! q.fgHasCaptionOrSizeFrame
+        && ! q.fgMatchesWorkAreaNotMonitor)
+    {
+        constexpr int kOriginTolPx = 2;
+        const int fgW = q.fgRight  - q.fgLeft;
+        const int fgH = q.fgBottom - q.fgTop;
+        if (fgW >= 640 && fgH >= 480
+            && q.fgLeft >= q.ownMonLeft - kOriginTolPx && q.fgLeft <= q.ownMonLeft + kOriginTolPx
+            && q.fgTop  >= q.ownMonTop  - kOriginTolPx && q.fgTop  <= q.ownMonTop  + kOriginTolPx)
+        {
+            out.fullscreenOccluded = true;
+            return out;
+        }
     }
 
     return out;
@@ -347,9 +363,23 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle,
             ::GetClassNameW (fg, clsW, 127);
             ::WideCharToMultiByte (CP_UTF8, 0, clsW, -1, clsUtf8, sizeof (clsUtf8) - 1, nullptr, nullptr);
 
-            const LONG_PTR ex = ::GetWindowLongPtrW (fg, GWL_EXSTYLE);
+            const LONG_PTR style        = ::GetWindowLongPtrW (fg, GWL_STYLE);
+            const LONG_PTR ex           = ::GetWindowLongPtrW (fg, GWL_EXSTYLE);
             const bool hasExTransparent = ((ex & WS_EX_TRANSPARENT) != 0);
             const bool hasExLayered     = ((ex & WS_EX_LAYERED)     != 0);
+            const bool hasCaptionOrFrame = ((style & WS_CAPTION) == WS_CAPTION)
+                                        || ((style & WS_THICKFRAME) != 0);
+            const int monW  = targetMi.rcMonitor.right  - targetMi.rcMonitor.left;
+            const int monH  = targetMi.rcMonitor.bottom - targetMi.rcMonitor.top;
+            const int workW = targetMi.rcWork.right     - targetMi.rcWork.left;
+            const int workH = targetMi.rcWork.bottom    - targetMi.rcWork.top;
+            const bool monitorHasReservedWorkInset = (workW < monW - 4) || (workH < monH - 4);
+            const bool fitsInsideWorkArea =
+                monitorHasReservedWorkInset
+                && (wr.left   >= targetMi.rcWork.left   - 4)
+                && (wr.top    >= targetMi.rcWork.top    - 4)
+                && (wr.right  <= targetMi.rcWork.right  + 4)
+                && (wr.bottom <= targetMi.rcWork.bottom + 4);
             bool hasPartialOrComplexRgn = false;
             {
                 RECT rgnBox {};
@@ -362,27 +392,27 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle,
                 {
                     const int rgnW = rgnBox.right  - rgnBox.left;
                     const int rgnH = rgnBox.bottom - rgnBox.top;
-                    const int monW = targetMi.rcMonitor.right  - targetMi.rcMonitor.left;
-                    const int monH = targetMi.rcMonitor.bottom - targetMi.rcMonitor.top;
                     if (rgnW < monW - 4 || rgnH < monH - 4)
                         hasPartialOrComplexRgn = true;
                 }
             }
-            q.fgSameMonitorAsApp       = (ownMon == nullptr) || (fgMon == ownMon);
-            q.ownWindowAboveForeground = isOwnHwndAboveForegroundInZOrder (ownHwnd, fg);
-            q.fgLeft                   = wr.left;
-            q.fgTop                    = wr.top;
-            q.fgRight                  = wr.right;
-            q.fgBottom                 = wr.bottom;
-            q.ownMonLeft               = targetMi.rcMonitor.left;
-            q.ownMonTop                = targetMi.rcMonitor.top;
-            q.ownMonRight              = targetMi.rcMonitor.right;
-            q.ownMonBottom             = targetMi.rcMonitor.bottom;
-            q.fgIsMinimised            = (::IsIconic (fg) != FALSE);
-            q.fgIsVisible              = (::IsWindowVisible (fg) != FALSE);
-            q.fgIsCloaked              = isWindowCloakedByDwm (fg);
-            q.fgIsTransparent          = isDesktopOverlayWindowHint (hasExTransparent, hasExLayered, hasPartialOrComplexRgn);
-            q.fgWindowClassUtf8        = clsUtf8;
+            q.fgSameMonitorAsApp          = (ownMon == nullptr) || (fgMon == ownMon);
+            q.ownWindowAboveForeground    = isOwnHwndAboveForegroundInZOrder (ownHwnd, fg);
+            q.fgLeft                      = wr.left;
+            q.fgTop                       = wr.top;
+            q.fgRight                     = wr.right;
+            q.fgBottom                    = wr.bottom;
+            q.ownMonLeft                  = targetMi.rcMonitor.left;
+            q.ownMonTop                   = targetMi.rcMonitor.top;
+            q.ownMonRight                 = targetMi.rcMonitor.right;
+            q.ownMonBottom                = targetMi.rcMonitor.bottom;
+            q.fgIsMinimised               = (::IsIconic (fg) != FALSE);
+            q.fgIsVisible                 = (::IsWindowVisible (fg) != FALSE);
+            q.fgIsCloaked                 = isWindowCloakedByDwm (fg);
+            q.fgIsTransparent             = isDesktopOverlayWindowHint (hasExTransparent, hasExLayered, hasPartialOrComplexRgn);
+            q.fgHasCaptionOrSizeFrame     = hasCaptionOrFrame;
+            q.fgMatchesWorkAreaNotMonitor = fitsInsideWorkArea;
+            q.fgWindowClassUtf8           = clsUtf8;
         }
         else
         {
@@ -444,7 +474,18 @@ PowerThrottleDecision PowerThrottleController::evaluate (const PowerThrottleInpu
         return makeDecision (PowerThrottleMode::normal);
     }
 
-    if (in.fullscreenOccluded || in.screenLockedOrAsleep)
+    // 用户主动交互保护：只要系统未处于 OS 锁屏/屏保安全桌面，一旦用户主动点击/拖拽/滚轮/按键/激活软件窗口，
+    // 立即强制退出一切节能模式（含 frozen 与 silenceEco），杜绝用户正在操作软件时被误冻结或卡在低帧率。
+    const bool activeUserInteraction = (in.lastActiveInputSeconds >= 0.0)
+                                    && ((in.nowSeconds - in.lastActiveInputSeconds) < kPowerActiveInteractionHoldSeconds);
+    if (! in.screenLockedOrAsleep && activeUserInteraction)
+    {
+        silenceStartSeconds_ = -1.0;
+        return makeDecision (PowerThrottleMode::normal);
+    }
+
+    const bool effectiveFullscreenOccluded = in.fullscreenOccluded && ! in.appProcessIsForeground;
+    if (effectiveFullscreenOccluded || in.screenLockedOrAsleep)
     {
         silenceStartSeconds_ = -1.0;
         return makeDecision (PowerThrottleMode::frozen);

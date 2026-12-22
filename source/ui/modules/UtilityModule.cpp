@@ -563,6 +563,42 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     }
 }
 
+bool UtilityModule::canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const
+{
+    if (hitTestToolTab (panelPos) >= 0)
+        return false;
+    if (view != nullptr && view->isVisible())
+    {
+        const auto viewPos = view->getLocalPoint (this, panelPos);
+        if (! view->allowsCanvasDoubleClickSettings (viewPos))
+            return false;
+    }
+    return true;
+}
+
+void UtilityModule::onResetExtraDefaults()
+{
+    setQuickSwitchBarEnabled (true);
+    if (view != nullptr)
+    {
+        if (auto fresh = y2k::util::createToolView (tool))
+        {
+            std::vector<ParamDef> toolDefs;
+            y2k::util::buildToolParams (tool, toolDefs);
+            for (const auto& td : toolDefs)
+            {
+                double defVal = 0.0;
+                if (fresh->getParam (td.id, defVal))
+                    view->setParam (td.id, defVal);
+            }
+            if (tool == ToolKind::notes)
+                saveStickyNotesIfPrimary();
+        }
+    }
+    layoutContent (getContentBounds());
+    invalidateSurfaceCacheAndRepaint();
+}
+
 void UtilityModule::mouseDown (const juce::MouseEvent& e)
 {
     if (! e.mods.isPopupMenu()

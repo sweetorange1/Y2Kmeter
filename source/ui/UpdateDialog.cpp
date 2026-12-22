@@ -12,6 +12,7 @@
 
 #include "UpdateDialog.h"
 #include "PinkXPStyle.h"
+#include "SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 #include "source/network/UpdateChecker.h"
 #include "source/Y2KLogging.h"
@@ -417,15 +418,13 @@ UpdateDialog* UpdateDialog::ShowInComponent(
   dlg->setAlwaysOnTop(true);
   dlg->toFront(true);
 
-  // 居中于当前显示器屏幕（userArea 排除任务栏等系统区域）
-  const auto& displays = juce::Desktop::getInstance().getDisplays();
-  const auto screenArea = displays.getPrimaryDisplay() != nullptr
-      ? displays.getPrimaryDisplay()->userArea
-      : juce::Rectangle<int>(0, 0, 1280, 720);
-  const int x = screenArea.getCentreX() - kDlgW / 2;
-  const int y = screenArea.getCentreY() - kDlgH / 2 - 20;
-  dlg->setBounds(x, y, kDlgW, kDlgH);
+  // 居中于宿主窗口所在的单一显示器工作区（userArea 排除任务栏等系统区域，杜绝跨屏接缝）
+  const auto anchorBounds = parentComponent != nullptr ? parentComponent->getScreenBounds()
+                                                       : juce::Rectangle<int> {};
+  const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+      *dlg, kDlgW, kDlgH, anchorBounds, parentComponent, false, 12);
   dlg->setVisible(true);
+  y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*dlg, targetMon, false, 8);
 
   return dlg;
 }

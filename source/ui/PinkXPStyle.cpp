@@ -2210,12 +2210,20 @@ namespace PinkXP
         return raw == (int) SkinId::greenScreen;
     }
 
-    bool isChromaKeySkin() noexcept        { return gBackdropMode != BackdropMode::normal; }
+    bool isChromaKeySkin() noexcept
+    {
+        return gBackdropMode != BackdropMode::normal || isWallpaperCleanOverlay();
+    }
     bool isGreenScreenBackdrop() noexcept  { return gBackdropMode == BackdropMode::greenScreen; }
+    bool isOsWindowTransparentBackdrop() noexcept
+    {
+        return (gBackdropMode == BackdropMode::transparent
+             || gBackdropMode == BackdropMode::transparentClickThrough)
+            && ! isWallpaperRuntimeActive();
+    }
     bool isTransparentBackdrop() noexcept
     {
-        return gBackdropMode == BackdropMode::transparent
-            || gBackdropMode == BackdropMode::transparentClickThrough;
+        return isOsWindowTransparentBackdrop() || isWallpaperCleanOverlay();
     }
     bool isClickThroughBackdrop() noexcept { return gBackdropMode == BackdropMode::transparentClickThrough; }
 
@@ -2299,7 +2307,7 @@ namespace PinkXP
 
     juce::Colour chromaKeyFade (juce::Colour c, float t) noexcept
     {
-        if (gBackdropMode == BackdropMode::normal)
+        if (! isChromaKeySkin())
             return c;
 
         constexpr float kGate = 0.06f;
@@ -2652,8 +2660,220 @@ namespace PinkXP
         return (ensureBackdropVisLoaded() & ~kVisLoadedBit) != 0u;
     }
 
+    namespace
+    {
+        std::atomic<bool>     gWallpaperRuntimeActive { false };
+        std::atomic<bool>     gWallpaperOptsLoaded    { false };
+        std::atomic<int>      gWallpaperBackdropStyle { (int) WallpaperBackdropStyle::themeBackdrop };
+        std::atomic<int>      gWallpaperRetroFilter   { (int) WallpaperRetroFilter::none };
+        std::atomic<float>    gWallpaperDimming       { 0.25f };
+        std::atomic<float>    gWallpaperMeterOpacity  { 1.00f };
+        std::atomic<float>    gWallpaperSaturation    { 1.00f };
+        std::atomic<float>    gWallpaperFilterInt     { 0.75f };
+        std::atomic<bool>     gWallpaperAlwaysFs      { false };
+        std::atomic<bool>     gWallpaperShowGuides    { true };
+        std::atomic<bool>     gWallpaperAutoFadeSil   { false };
+        std::atomic<bool>     gWallpaperAudioPulse    { false };
+
+        struct WallpaperOptsSub
+        {
+            int                      token = 0;
+            WallpaperOptionsCallback cb;
+        };
+
+        std::vector<WallpaperOptsSub>& wallpaperOptsSubs()
+        {
+            static std::vector<WallpaperOptsSub> subs;
+            return subs;
+        }
+
+        int gNextWallpaperOptsSubToken = 1;
+
+        WallpaperBackdropStyle clampWallpaperBackdropStyle (int raw) noexcept
+        {
+            if (raw == (int) WallpaperBackdropStyle::originalCleanOverlay)
+                return WallpaperBackdropStyle::originalCleanOverlay;
+            if (raw == (int) WallpaperBackdropStyle::originalWithBackplates)
+                return WallpaperBackdropStyle::originalWithBackplates;
+            return WallpaperBackdropStyle::themeBackdrop;
+        }
+
+        WallpaperRetroFilter clampWallpaperRetroFilter (int raw) noexcept
+        {
+            switch (raw)
+            {
+                case (int) WallpaperRetroFilter::crtScanlines:   return WallpaperRetroFilter::crtScanlines;
+                case (int) WallpaperRetroFilter::y2kPixelMosaic: return WallpaperRetroFilter::y2kPixelMosaic;
+                case (int) WallpaperRetroFilter::vhsTapeBleed:   return WallpaperRetroFilter::vhsTapeBleed;
+                case (int) WallpaperRetroFilter::themeDuotone:   return WallpaperRetroFilter::themeDuotone;
+                case (int) WallpaperRetroFilter::phosphorMono:   return WallpaperRetroFilter::phosphorMono;
+                default:                                         return WallpaperRetroFilter::none;
+            }
+        }
+
+        void ensureWallpaperOptionsLoaded() noexcept
+        {
+            if (gWallpaperOptsLoaded.load (std::memory_order_acquire))
+                return;
+            if (juce::MessageManager::getInstanceWithoutCreating() == nullptr)
+                return;
+
+            const int styleRaw  = y2k::prefs::getString ("wallpaperBackdropStyle", juce::String ((int) WallpaperBackdropStyle::themeBackdrop)).getIntValue();
+            const int filterRaw = y2k::prefs::getString ("wallpaperRetroFilter",   juce::String ((int) WallpaperRetroFilter::none)).getIntValue();
+            const int dimPct    = y2k::prefs::getString ("wallpaperDimmingPct",    "25").getIntValue();
+            const int satPct    = y2k::prefs::getString ("wallpaperSaturationPct", "100").getIntValue();
+            const int fltIntPct = y2k::prefs::getString ("wallpaperFilterIntensityPct", "75").getIntValue();
+            const int opPct     = y2k::prefs::getString ("wallpaperMeterOpacityPct", "100").getIntValue();
+            const bool alwaysFs = y2k::prefs::getBool ("wallpaperAlwaysFullScreen", false);
+            const bool guides   = y2k::prefs::getBool ("wallpaperShowChartGuides",  true);
+            const bool autoFade = y2k::prefs::getBool ("wallpaperAutoFadeSilence",  false);
+            const bool pulse    = y2k::prefs::getBool ("wallpaperAudioPulse",       false);
+
+            gWallpaperBackdropStyle.store ((int) clampWallpaperBackdropStyle (styleRaw), std::memory_order_relaxed);
+            gWallpaperRetroFilter.store   ((int) clampWallpaperRetroFilter (filterRaw),  std::memory_order_relaxed);
+            gWallpaperDimming.store       (juce::jlimit (0.0f, 0.85f, (float) dimPct    * 0.01f), std::memory_order_relaxed);
+            gWallpaperSaturation.store    (juce::jlimit (0.0f, 1.50f, (float) satPct    * 0.01f), std::memory_order_relaxed);
+            gWallpaperFilterInt.store     (juce::jlimit (0.10f, 1.0f, (float) fltIntPct * 0.01f), std::memory_order_relaxed);
+            gWallpaperMeterOpacity.store  (juce::jlimit (0.15f, 1.0f, (float) opPct     * 0.01f), std::memory_order_relaxed);
+            gWallpaperAlwaysFs.store      (alwaysFs, std::memory_order_relaxed);
+            gWallpaperShowGuides.store    (guides,   std::memory_order_relaxed);
+            gWallpaperAutoFadeSil.store   (autoFade, std::memory_order_relaxed);
+            gWallpaperAudioPulse.store    (pulse,    std::memory_order_relaxed);
+            gWallpaperOptsLoaded.store    (true,     std::memory_order_release);
+        }
+
+        void notifyWallpaperOptionsSubscribers (const WallpaperOptions& cur)
+        {
+            const auto copy = wallpaperOptsSubs();
+            for (const auto& s : copy)
+                if (s.cb)
+                    s.cb (cur);
+        }
+    }
+
+    WallpaperOptions getWallpaperOptions() noexcept
+    {
+        ensureWallpaperOptionsLoaded();
+        WallpaperOptions out;
+        out.backdropStyle        = clampWallpaperBackdropStyle (gWallpaperBackdropStyle.load (std::memory_order_relaxed));
+        out.retroFilter          = clampWallpaperRetroFilter   (gWallpaperRetroFilter.load   (std::memory_order_relaxed));
+        out.wallpaperDimming     = juce::jlimit (0.0f, 0.85f,   gWallpaperDimming.load       (std::memory_order_relaxed));
+        out.wallpaperSaturation  = juce::jlimit (0.0f, 1.50f,   gWallpaperSaturation.load    (std::memory_order_relaxed));
+        out.filterIntensity      = juce::jlimit (0.10f, 1.0f,   gWallpaperFilterInt.load     (std::memory_order_relaxed));
+        out.meterOpacity         = juce::jlimit (0.15f, 1.0f,   gWallpaperMeterOpacity.load  (std::memory_order_relaxed));
+        out.alwaysFillFullScreen = gWallpaperAlwaysFs.load    (std::memory_order_relaxed);
+        out.showChartGuides      = gWallpaperShowGuides.load  (std::memory_order_relaxed);
+        out.autoFadeOnSilence    = gWallpaperAutoFadeSil.load (std::memory_order_relaxed);
+        out.audioReactivePulse   = gWallpaperAudioPulse.load  (std::memory_order_relaxed);
+        return out;
+    }
+
+    void setWallpaperOptions (const WallpaperOptions& opts)
+    {
+        ensureWallpaperOptionsLoaded();
+        WallpaperOptions clean = opts;
+        clean.backdropStyle       = clampWallpaperBackdropStyle ((int) opts.backdropStyle);
+        clean.retroFilter         = clampWallpaperRetroFilter   ((int) opts.retroFilter);
+        clean.wallpaperDimming    = juce::jlimit (0.0f, 0.85f, opts.wallpaperDimming);
+        clean.wallpaperSaturation = juce::jlimit (0.0f, 1.50f, opts.wallpaperSaturation);
+        clean.filterIntensity     = juce::jlimit (0.10f, 1.0f, opts.filterIntensity);
+        clean.meterOpacity        = juce::jlimit (0.15f, 1.0f, opts.meterOpacity);
+
+        const WallpaperOptions prev = getWallpaperOptions();
+        gWallpaperBackdropStyle.store ((int) clean.backdropStyle,    std::memory_order_relaxed);
+        gWallpaperRetroFilter.store   ((int) clean.retroFilter,      std::memory_order_relaxed);
+        gWallpaperDimming.store       (clean.wallpaperDimming,       std::memory_order_relaxed);
+        gWallpaperSaturation.store    (clean.wallpaperSaturation,    std::memory_order_relaxed);
+        gWallpaperFilterInt.store     (clean.filterIntensity,        std::memory_order_relaxed);
+        gWallpaperMeterOpacity.store  (clean.meterOpacity,           std::memory_order_relaxed);
+        gWallpaperAlwaysFs.store      (clean.alwaysFillFullScreen,   std::memory_order_relaxed);
+        gWallpaperShowGuides.store    (clean.showChartGuides,        std::memory_order_relaxed);
+        gWallpaperAutoFadeSil.store   (clean.autoFadeOnSilence,      std::memory_order_relaxed);
+        gWallpaperAudioPulse.store    (clean.audioReactivePulse,     std::memory_order_relaxed);
+        gWallpaperOptsLoaded.store    (true, std::memory_order_release);
+
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        {
+            y2k::prefs::setString ("wallpaperBackdropStyle",      juce::String ((int) clean.backdropStyle));
+            y2k::prefs::setString ("wallpaperRetroFilter",        juce::String ((int) clean.retroFilter));
+            y2k::prefs::setString ("wallpaperDimmingPct",         juce::String (juce::roundToInt (clean.wallpaperDimming * 100.0f)));
+            y2k::prefs::setString ("wallpaperSaturationPct",      juce::String (juce::roundToInt (clean.wallpaperSaturation * 100.0f)));
+            y2k::prefs::setString ("wallpaperFilterIntensityPct", juce::String (juce::roundToInt (clean.filterIntensity * 100.0f)));
+            y2k::prefs::setString ("wallpaperMeterOpacityPct",    juce::String (juce::roundToInt (clean.meterOpacity * 100.0f)));
+            y2k::prefs::setBool ("wallpaperAlwaysFullScreen", clean.alwaysFillFullScreen);
+            y2k::prefs::setBool ("wallpaperShowChartGuides",  clean.showChartGuides);
+            y2k::prefs::setBool ("wallpaperAutoFadeSilence",  clean.autoFadeOnSilence);
+            y2k::prefs::setBool ("wallpaperAudioPulse",       clean.audioReactivePulse);
+        }
+
+        if (clean != prev)
+        {
+            const bool structuralRenderChange = (clean.backdropStyle != prev.backdropStyle)
+                                             || (clean.showChartGuides != prev.showChartGuides)
+                                             || (clean.alwaysFillFullScreen != prev.alwaysFillFullScreen);
+            if (gWallpaperRuntimeActive.load (std::memory_order_acquire) && structuralRenderChange)
+                notifyThemeSubscribers();
+            notifyWallpaperOptionsSubscribers (clean);
+        }
+    }
+
+    void resetWallpaperOptions()
+    {
+        setWallpaperOptions (WallpaperOptions {});
+    }
+
+    bool hasNonDefaultWallpaperOptions() noexcept
+    {
+        return getWallpaperOptions() != WallpaperOptions {};
+    }
+
+    void setWallpaperRuntimeActive (bool active) noexcept
+    {
+        const bool prev = gWallpaperRuntimeActive.exchange (active, std::memory_order_acq_rel);
+        if (prev != active && juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        {
+            const auto opts = getWallpaperOptions();
+            if (opts.backdropStyle != WallpaperBackdropStyle::themeBackdrop || ! opts.showChartGuides)
+                notifyThemeSubscribers();
+        }
+    }
+
+    bool isWallpaperRuntimeActive() noexcept
+    {
+        return gWallpaperRuntimeActive.load (std::memory_order_acquire);
+    }
+
+    bool isWallpaperOriginalBackdrop() noexcept
+    {
+        return isWallpaperRuntimeActive()
+            && getWallpaperOptions().backdropStyle != WallpaperBackdropStyle::themeBackdrop;
+    }
+
+    bool isWallpaperCleanOverlay() noexcept
+    {
+        return isWallpaperRuntimeActive()
+            && getWallpaperOptions().backdropStyle == WallpaperBackdropStyle::originalCleanOverlay;
+    }
+
+    int subscribeWallpaperOptionsChanged (WallpaperOptionsCallback cb)
+    {
+        const int tok = gNextWallpaperOptsSubToken++;
+        wallpaperOptsSubs().push_back ({ tok, std::move (cb) });
+        return tok;
+    }
+
+    void unsubscribeWallpaperOptionsChanged (int token)
+    {
+        auto& v = wallpaperOptsSubs();
+        v.erase (std::remove_if (v.begin(), v.end(),
+                                 [token] (const WallpaperOptsSub& s) { return s.token == token; }),
+                 v.end());
+    }
+
     bool shouldHideAppTitleBar (const juce::Component& editor)
     {
+        if (isWallpaperRuntimeActive())
+            return true;
         if (! isChromaKeySkin())
             return false;
         if ((ensureBackdropVisLoaded() & kVisBitAppTitleBar) != 0u)
@@ -2663,6 +2883,8 @@ namespace PinkXP
 
     bool shouldHideBottomToolbar (const juce::Component& workspace)
     {
+        if (isWallpaperRuntimeActive())
+            return true;
         if (! isChromaKeySkin())
             return false;
         if ((ensureBackdropVisLoaded() & kVisBitBottomToolbar) != 0u)
@@ -2672,6 +2894,8 @@ namespace PinkXP
 
     bool shouldHideModuleChrome (const juce::Component& panel)
     {
+        if (isWallpaperRuntimeActive())
+            return true;
         if (! isChromaKeySkin())
             return false;
         if ((ensureBackdropVisLoaded() & kVisBitModuleChrome) != 0u)
@@ -2681,6 +2905,8 @@ namespace PinkXP
 
     bool shouldHideModuleBackplate() noexcept
     {
+        if (isWallpaperRuntimeActive())
+            return getWallpaperOptions().backdropStyle == WallpaperBackdropStyle::originalCleanOverlay;
         if (! isChromaKeySkin())
             return false;
         return (ensureBackdropVisLoaded() & kVisBitModuleBackplate) == 0u;
@@ -2688,6 +2914,8 @@ namespace PinkXP
 
     bool shouldHideModuleGuides() noexcept
     {
+        if (isWallpaperRuntimeActive())
+            return ! getWallpaperOptions().showChartGuides;
         if (! isChromaKeySkin())
             return false;
         return (ensureBackdropVisLoaded() & kVisBitModuleGuides) == 0u;
@@ -2695,6 +2923,8 @@ namespace PinkXP
 
     bool shouldHideCanvasBackdrop() noexcept
     {
+        if (isWallpaperRuntimeActive())
+            return getWallpaperOptions().backdropStyle != WallpaperBackdropStyle::themeBackdrop;
         if (! isChromaKeySkin())
             return false;
         return (ensureBackdropVisLoaded() & kVisBitCanvasBackdrop) == 0u;
@@ -2702,6 +2932,8 @@ namespace PinkXP
 
     bool isChromaRevealed (const juce::Component& c)
     {
+        if (isWallpaperRuntimeActive())
+            return false;
         if (! isChromaKeySkin())
             return true;
 
@@ -3507,7 +3739,7 @@ namespace PinkXP
             g.fillRect (r);
             return;
         }
-        if (isTransparentBackdrop())
+        if (isOsWindowTransparentBackdrop())
             return;
 
         drawNormalDesktop (g, r);
@@ -3705,7 +3937,7 @@ namespace PinkXP
 
     void drawDesktopLivePreview (juce::Graphics& g, juce::Rectangle<int> r)
     {
-        if (r.isEmpty() || isTransparentBackdrop())
+        if (r.isEmpty() || isOsWindowTransparentBackdrop())
             return;
 
         if (isGreenScreenBackdrop())
@@ -4091,9 +4323,9 @@ namespace PinkXP
         Y2K_LOG ("[palette] bake desktop texture: theme=" + juce::String ((int) currentTheme)
                  + " desktopGlobal=" + desktop.toString()
                  + " cacheEntries=" + juce::String ((int) cache.size()));
-        juce::Image img (isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB,
+        juce::Image img (isOsWindowTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB,
                          width, height, true, juce::SoftwareImageType{});
-        if (! isTransparentBackdrop())
+        if (! isOsWindowTransparentBackdrop())
         {
             juce::Graphics gg (img);
             drawDesktop (gg, juce::Rectangle<int> (0, 0, width, height));

@@ -1331,6 +1331,97 @@ void ModuleControlDrawer::Inner::paintOverChildren (juce::Graphics& g)
     }
 }
 
+class ModuleControlDrawer::FooterActionButton final : public juce::TextButton
+{
+public:
+    enum class IconKind { resetDefault = 0, smartRandom = 1 };
+
+    FooterActionButton (const juce::String& label, IconKind kind)
+        : juce::TextButton (label), iconKind_ (kind)
+    {
+        setClickingTogglesState (false);
+    }
+
+    void paintButton (juce::Graphics& g, bool isHovered, bool isDown) override
+    {
+        const auto bounds = getLocalBounds();
+        if (bounds.isEmpty())
+            return;
+
+        const auto state = isDown    ? PinkXP::ControlState::pressed
+                         : isHovered ? PinkXP::ControlState::hover
+                                     : PinkXP::ControlState::normal;
+        const bool isRandom = (iconKind_ == IconKind::smartRandom);
+        const auto baseFill = isDown
+                                  ? PinkXP::sel
+                                  : (isHovered
+                                         ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, isRandom ? 0.34f : 0.22f)
+                                         : (isRandom ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.10f)
+                                                     : PinkXP::btnFace));
+        PinkXP::Craft::drawControlChrome (g, bounds, baseFill, state);
+
+        const auto fg = isDown ? PinkXP::selInk : PinkXP::readableInkOn (baseFill);
+        const auto hi = isDown ? PinkXP::selInk : PinkXP::sel;
+
+        const auto font  = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+        const auto label = y2k::tr (getButtonText());
+        const int iconS  = juce::jmax (9, PinkXP::ui (10));
+        const int gapPx  = PinkXP::ui (5);
+        const int textW  = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font));
+        const int totalW = iconS + gapPx + textW;
+
+        auto inner = bounds.reduced (PinkXP::ui (4), 0);
+        const int startX = juce::jmax (inner.getX(), inner.getCentreX() - totalW / 2);
+        const int iconY  = inner.getCentreY() - iconS / 2;
+
+        auto px = [startX, iconY, iconS] (int x, int y, int w, int h) -> juce::Rectangle<int>
+        {
+            const int x0 = startX + (x * iconS) / 10;
+            const int y0 = iconY  + (y * iconS) / 10;
+            const int x1 = startX + ((x + w) * iconS) / 10;
+            const int y1 = iconY  + ((y + h) * iconS) / 10;
+            return { x0, y0, juce::jmax (1, x1 - x0), juce::jmax (1, y1 - y0) };
+        };
+
+        if (iconKind_ == IconKind::resetDefault)
+        {
+            // Crisp 10x10 integer pixel undo/reset curved arrow (zero font tofu)
+            g.setColour (hi);
+            g.fillRect (px (1, 3, 3, 2));
+            g.fillRect (px (3, 1, 2, 2));
+            g.fillRect (px (3, 5, 2, 2));
+            g.setColour (fg);
+            g.fillRect (px (4, 3, 4, 2));
+            g.fillRect (px (7, 4, 2, 4));
+            g.fillRect (px (2, 8, 6, 1));
+        }
+        else
+        {
+            // Crisp 10x10 integer pixel 5-pip die (zero font tofu)
+            g.setColour (fg);
+            g.fillRect (px (0, 0, 10, 10));
+            g.setColour (isDown ? PinkXP::dark : PinkXP::content);
+            g.fillRect (px (1, 1, 8, 8));
+            g.setColour (hi);
+            g.fillRect (px (2, 2, 2, 2));
+            g.fillRect (px (6, 2, 2, 2));
+            g.fillRect (px (4, 4, 2, 2));
+            g.fillRect (px (2, 6, 2, 2));
+            g.fillRect (px (6, 6, 2, 2));
+        }
+
+        const juce::Rectangle<int> textRc (startX + iconS + gapPx,
+                                           inner.getY(),
+                                           juce::jmax (8, inner.getRight() - (startX + iconS + gapPx)),
+                                           inner.getHeight());
+        g.setColour (fg);
+        PinkXP::SymbolGlyphs::drawText (g, label, textRc, juce::Justification::centredLeft, font);
+    }
+
+private:
+    IconKind iconKind_ = IconKind::resetDefault;
+};
+
 ModuleControlDrawer::ModuleControlDrawer (ModulePanel& ownerPanel)
     : owner (ownerPanel)
 {
@@ -1343,6 +1434,15 @@ ModuleControlDrawer::ModuleControlDrawer (ModulePanel& ownerPanel)
     viewport.setScrollBarThickness (PinkXP::ui (kScrollBarW));
     viewport.setSingleStepSizes (PinkXP::ui (16), PinkXP::ui (kRowH + kRowGap));
     addAndMakeVisible (viewport);
+
+    resetBtn_  = std::make_unique<FooterActionButton> ("Reset Default", FooterActionButton::IconKind::resetDefault);
+    randomBtn_ = std::make_unique<FooterActionButton> ("Random",  FooterActionButton::IconKind::smartRandom);
+    markNoToy (*resetBtn_);
+    markNoToy (*randomBtn_);
+    resetBtn_->onClick = [this] { triggerResetForTest(); };
+    randomBtn_->onClick = [this] { triggerRandomForTest(); };
+    addAndMakeVisible (*resetBtn_);
+    addAndMakeVisible (*randomBtn_);
 
     // 面板本身吃掉鼠标：不穿透到底层模块或画布，并支持 Esc 快捷收起
     setInterceptsMouseClicks (true, true);
@@ -1417,6 +1517,19 @@ void ModuleControlDrawer::refreshThemeColours()
     }
     if (colourEditor_ != nullptr)
         colourEditor_->applyThemeColours();
+
+    if (resetBtn_ != nullptr)
+    {
+        resetBtn_->setTooltip (y2k::help::make ("Restore Default Settings",
+                                                "Reset all visual settings of this module back to their clean factory defaults (single-step Ctrl+Z undo; preserves your custom text and cover art)."));
+        resetBtn_->repaint();
+    }
+    if (randomBtn_ != nullptr)
+    {
+        randomBtn_->setTooltip (y2k::help::make ("Smart Aesthetic Random",
+                                                 "Generate a curated, musically balanced visual combination with harmonious colours and dynamic range (single-step Ctrl+Z undo)."));
+        randomBtn_->repaint();
+    }
 
     viewport.setScrollBarThickness (PinkXP::ui (kScrollBarW));
     viewport.setSingleStepSizes (PinkXP::ui (16), PinkXP::ui (kRowH + kRowGap));
@@ -1674,6 +1787,8 @@ void ModuleControlDrawer::rebuild()
     colourEditor_.reset();
     inner.removeAllChildren();
 
+    owner.captureFactoryParamDefaultsIfNeeded();
+
     std::vector<ParamDef> defs;
     owner.buildFullParamDefs (defs);
 
@@ -1851,7 +1966,47 @@ void ModuleControlDrawer::rebuild()
 
     lastInnerWidth = -1;
     layoutDirty_ = true;
+    if (resetBtn_ != nullptr)
+        resetBtn_->setTooltip (y2k::help::make ("Restore Default Settings",
+                                                "Reset all visual settings of this module back to their clean factory defaults (single-step Ctrl+Z undo; preserves your custom text and cover art)."));
+    if (randomBtn_ != nullptr)
+        randomBtn_->setTooltip (y2k::help::make ("Smart Aesthetic Random",
+                                                 "Generate a curated, musically balanced visual combination with harmonious colours and dynamic range (single-step Ctrl+Z undo)."));
     syncFromModule();
+}
+
+juce::Rectangle<int> ModuleControlDrawer::getResetButtonBoundsForTest() const noexcept
+{
+    return resetBtn_ != nullptr ? resetBtn_->getBounds() : juce::Rectangle<int> {};
+}
+
+juce::Rectangle<int> ModuleControlDrawer::getRandomButtonBoundsForTest() const noexcept
+{
+    return randomBtn_ != nullptr ? randomBtn_->getBounds() : juce::Rectangle<int> {};
+}
+
+void ModuleControlDrawer::triggerResetForTest()
+{
+    commitAndReleaseTextEditors();
+    finishActiveSliderDrag (true);
+    if (activeColourRow_ >= 0)
+        setActiveColourRow (-1);
+    owner.resetToDefaultSettings();
+    syncFromModule();
+    repaint();
+    inner.repaint();
+}
+
+void ModuleControlDrawer::triggerRandomForTest()
+{
+    commitAndReleaseTextEditors();
+    finishActiveSliderDrag (true);
+    if (activeColourRow_ >= 0)
+        setActiveColourRow (-1);
+    owner.randomizeSettings();
+    syncFromModule();
+    repaint();
+    inner.repaint();
 }
 
 void ModuleControlDrawer::setActiveColourRow (int rowIndex)
@@ -2693,8 +2848,13 @@ ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
 
     const int minContentOuterW  = juce::jmax (chromeHeadScroll + globalMaxHeaderW,
                                               chromeCardScroll + globalMinCardInnerW);
+    const auto actionFont = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+    const int resetNeedW  = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("Reset Default"), actionFont)) + PinkXP::ui (32);
+    const int randomNeedW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("Random"),  actionFont)) + PinkXP::ui (32);
+    const int footerMinOuterW = 4 + m.pad * 2 + juce::jmax (resetNeedW, randomNeedW) * 2 + m.gap;
+
     m.minOuterW = juce::jmax (PinkXP::ui (220),
-                              juce::jmax (titleMinW, tabsMinOuterW),
+                              juce::jmax (footerMinOuterW, juce::jmax (titleMinW, tabsMinOuterW)),
                               minContentOuterW);
 
     const int prefContentOuterW = juce::jmax (chromeHeadScroll + globalMaxHeaderW,
@@ -3141,7 +3301,8 @@ int ModuleControlDrawer::getPreferredTotalHeight (int outerWidth)
 {
     const auto m = computeMetrics();
     const auto tabLayout = computeTabStripLayout (outerWidth, m);
-    const int chromeH = 2 + headerBarHeight() + 1 + tabLayout.height + 2;
+    const int actionBarH = m.rowH + PinkXP::ui (9);
+    const int chromeH = 2 + headerBarHeight() + 1 + tabLayout.height + actionBarH + 2;
     return chromeH + computeLayoutForTab (juce::jmax (48, outerWidth - 4), m, activeTabIndex_).contentHeight;
 }
 
@@ -3149,7 +3310,8 @@ int ModuleControlDrawer::getTallestTabTotalHeight (int outerWidth)
 {
     const auto m = computeMetrics();
     const auto tabLayout = computeTabStripLayout (outerWidth, m);
-    const int chromeH = 2 + headerBarHeight() + 1 + tabLayout.height + 2;
+    const int actionBarH = m.rowH + PinkXP::ui (9);
+    const int chromeH = 2 + headerBarHeight() + 1 + tabLayout.height + actionBarH + 2;
     const int contentW = juce::jmax (48, outerWidth - 4);
 
     if (! useTabs_ || groups_.empty())
@@ -3181,8 +3343,39 @@ void ModuleControlDrawer::applyLayout()
     const auto m = computeMetrics();
     tabStripLayout_ = computeTabStripLayout (getWidth(), m);
 
-    const int topOffset = 2 + headerBarHeight() + 1 + tabStripLayout_.height;
-    auto body = getLocalBounds().reduced (2);
+    const int topOffset  = 2 + headerBarHeight() + 1 + tabStripLayout_.height;
+    const int actionBarH = m.rowH + PinkXP::ui (9);
+    auto fullInner       = getLocalBounds().reduced (2);
+    const int maxFooterH = juce::jmax (0, fullInner.getHeight() - (topOffset - 2) - PinkXP::ui (28));
+    if (maxFooterH >= m.rowH + 4)
+        actionBarBounds_ = fullInner.removeFromBottom (juce::jmin (actionBarH, maxFooterH));
+    else
+        actionBarBounds_ = {};
+
+    if (! actionBarBounds_.isEmpty())
+    {
+        auto btnArea = actionBarBounds_.withTrimmedTop (1).reduced (m.pad, 0);
+        const int btnY = btnArea.getY() + (btnArea.getHeight() - m.rowH) / 2;
+        const int btnW = juce::jmax (24, (btnArea.getWidth() - m.gap) / 2);
+        if (resetBtn_ != nullptr)
+        {
+            resetBtn_->setVisible (true);
+            resetBtn_->setBounds (btnArea.getX(), btnY, btnW, m.rowH);
+        }
+        if (randomBtn_ != nullptr)
+        {
+            randomBtn_->setVisible (true);
+            randomBtn_->setBounds (btnArea.getX() + btnW + m.gap, btnY,
+                                   juce::jmax (24, btnArea.getRight() - (btnArea.getX() + btnW + m.gap)), m.rowH);
+        }
+    }
+    else
+    {
+        if (resetBtn_  != nullptr) resetBtn_->setVisible (false);
+        if (randomBtn_ != nullptr) randomBtn_->setVisible (false);
+    }
+
+    auto body = fullInner;
     body.setTop (juce::jmin (body.getBottom(), topOffset));
 
     if (viewport.getScrollBarThickness() != m.scrollW)
@@ -3459,6 +3652,15 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
     }
 
     paintTabStrip (g);
+
+    if (! actionBarBounds_.isEmpty())
+    {
+        const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
+        g.setColour (isDark ? PinkXP::face.darker (0.12f) : PinkXP::face.darker (0.04f));
+        g.fillRect (actionBarBounds_);
+        g.setColour (PinkXP::dark.withAlpha (isDark ? 0.68f : 0.48f));
+        g.fillRect (actionBarBounds_.getX(), actionBarBounds_.getY(), actionBarBounds_.getWidth(), 1);
+    }
 }
 
 void ModuleControlDrawer::mouseMove (const juce::MouseEvent& e)

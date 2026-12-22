@@ -818,8 +818,10 @@ namespace PinkXP
     // 当前是否处于抠像 / 透明背景模式（greenScreen、transparent 与 transparentClickThrough 均返回 true）
     bool         isChromaKeySkin() noexcept;
     bool         isGreenScreenBackdrop() noexcept;
-    // 当前是否处于透明背景渲染管线（transparent 与 transparentClickThrough 均返回 true）
+    // 当前是否处于透明背景渲染管线（transparent、transparentClickThrough 或壁纸模式纯透明曲线叠加均返回 true）
     bool         isTransparentBackdrop() noexcept;
+    // 当前是否处于 OS 顶层窗口级透明覆层模式（仅常规 transparent / transparentClickThrough 且非壁纸模式时返回 true）
+    bool         isOsWindowTransparentBackdrop() noexcept;
     // 当前是否处于透明穿底模式（仅 transparentClickThrough 返回 true）
     bool         isClickThroughBackdrop() noexcept;
 
@@ -839,7 +841,66 @@ namespace PinkXP
     void               resetBackdropVisibility();
     bool               hasAnyBackdropVisibilityOverride() noexcept;
 
-    // 统一语义谓词：在透明 / 绿幕 / 透明穿底模式下结合用户勾选开关与悬停显露判断是否隐藏对应界面元素
+    // Windows 动态桌面壁纸模式专属选项（与常规透明/绿幕模式完全独立持久化）
+    enum class WallpaperBackdropStyle : int
+    {
+        themeBackdrop          = 0, // 软件主题底纹（默认：Y2K 主题桌面 + 16:9 像素网格垫板）
+        originalCleanOverlay   = 1, // 保留原桌面壁纸 · 纯透明曲线叠加（隐藏模块底板）
+        originalWithBackplates = 2  // 保留原桌面壁纸 · 保留模块底板（四周与缝隙透出原桌面壁纸）
+    };
+
+    enum class WallpaperRetroFilter : int
+    {
+        none           = 0, // 无滤镜
+        crtScanlines   = 1, // CRT 扫描线
+        y2kPixelMosaic = 2, // Y2K 像素点阵
+        vhsTapeBleed   = 3, // VHS 磁带色散
+        themeDuotone   = 4, // 主题双色调映射
+        phosphorMono   = 5  // 荧光绿终端单色
+    };
+
+    struct WallpaperOptions
+    {
+        WallpaperBackdropStyle backdropStyle        = WallpaperBackdropStyle::themeBackdrop;
+        WallpaperRetroFilter   retroFilter          = WallpaperRetroFilter::none;
+        float                  wallpaperDimming     = 0.25f; // 0.00 ~ 0.85（原壁纸压暗度，防亮色壁纸淹没波形）
+        float                  wallpaperSaturation  = 1.00f; // 0.00 ~ 1.50（原壁纸饱和度，0% 为纯黑白原壁纸衬托霓虹曲线）
+        float                  filterIntensity      = 0.75f; // 0.10 ~ 1.00（复古滤镜混合强度）
+        float                  meterOpacity         = 1.00f; // 0.15 ~ 1.00（壁纸仪表整体透明度）
+        bool                   alwaysFillFullScreen = false; // false=跟随原窗口大小 1:1 居中；true=始终全屏铺满
+        bool                   showChartGuides      = true;  // 是否保留图表刻度标签与参考网格线
+        bool                   autoFadeOnSilence    = false; // 静音时自动淡出仪表（仅露底景/原壁纸，有声音自动亮起）
+        bool                   audioReactivePulse   = false; // 音频律动底景微亮呼吸
+
+        bool operator== (const WallpaperOptions& o) const noexcept
+        {
+            return backdropStyle == o.backdropStyle
+                && retroFilter == o.retroFilter
+                && std::abs (wallpaperDimming - o.wallpaperDimming) < 1.0e-4f
+                && std::abs (wallpaperSaturation - o.wallpaperSaturation) < 1.0e-4f
+                && std::abs (filterIntensity - o.filterIntensity) < 1.0e-4f
+                && std::abs (meterOpacity - o.meterOpacity) < 1.0e-4f
+                && alwaysFillFullScreen == o.alwaysFillFullScreen
+                && showChartGuides == o.showChartGuides
+                && autoFadeOnSilence == o.autoFadeOnSilence
+                && audioReactivePulse == o.audioReactivePulse;
+        }
+        bool operator!= (const WallpaperOptions& o) const noexcept { return ! (*this == o); }
+    };
+
+    WallpaperOptions getWallpaperOptions() noexcept;
+    void             setWallpaperOptions (const WallpaperOptions& opts);
+    void             resetWallpaperOptions();
+    bool             hasNonDefaultWallpaperOptions() noexcept;
+    void             setWallpaperRuntimeActive (bool active) noexcept;
+    bool             isWallpaperRuntimeActive() noexcept;
+    bool             isWallpaperOriginalBackdrop() noexcept;
+    bool             isWallpaperCleanOverlay() noexcept;
+    using WallpaperOptionsCallback = std::function<void (const WallpaperOptions&)>;
+    int              subscribeWallpaperOptionsChanged (WallpaperOptionsCallback cb);
+    void             unsubscribeWallpaperOptionsChanged (int token);
+
+    // 统一语义谓词：在透明 / 绿幕 / 透明穿底 / 壁纸叠加模式下结合用户勾选开关与悬停显露判断是否隐藏对应界面元素
     bool shouldHideAppTitleBar (const juce::Component& editor);
     bool shouldHideBottomToolbar (const juce::Component& workspace);
     bool shouldHideModuleChrome (const juce::Component& panel);

@@ -122,14 +122,19 @@ bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
             {
                 struct TaskEntry
                 {
-                    PinkXP::BackdropMode mode;
-                    const juce::String*  title;
+                    JumpListTaskLaunchSpec launch;
+                    const juce::String*    title;
                 };
-                const TaskEntry entries[4] = {
-                    { PinkXP::BackdropMode::normal,                  &labels.normalTitle },
-                    { PinkXP::BackdropMode::greenScreen,             &labels.greenTitle },
-                    { PinkXP::BackdropMode::transparent,             &labels.transparentTitle },
-                    { PinkXP::BackdropMode::transparentClickThrough, &labels.clickThroughTitle }
+                const juce::String fallbackWallpaperTitle ("Wallpaper Mode (Desktop Background)");
+                const juce::String* wpTitle = labels.wallpaperTitle.isNotEmpty()
+                                                  ? &labels.wallpaperTitle
+                                                  : &fallbackWallpaperTitle;
+                const TaskEntry entries[5] = {
+                    { buildJumpListTaskLaunchSpec (exeFile, PinkXP::BackdropMode::normal,                  isSteamBuild), &labels.normalTitle },
+                    { buildJumpListTaskLaunchSpec (exeFile, PinkXP::BackdropMode::greenScreen,             isSteamBuild), &labels.greenTitle },
+                    { buildJumpListTaskLaunchSpec (exeFile, PinkXP::BackdropMode::transparent,             isSteamBuild), &labels.transparentTitle },
+                    { buildJumpListTaskLaunchSpec (exeFile, PinkXP::BackdropMode::transparentClickThrough, isSteamBuild), &labels.clickThroughTitle },
+                    { buildJumpListWallpaperTaskLaunchSpec (exeFile,                                       isSteamBuild), wpTitle }
                 };
 
                 int added = 0;
@@ -139,7 +144,7 @@ bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
                     if (SUCCEEDED (::CoCreateInstance (CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                                        IID_PPV_ARGS (&psl))) && psl != nullptr)
                     {
-                        const auto launch = buildJumpListTaskLaunchSpec (exeFile, entry.mode, isSteamBuild);
+                        const auto& launch = entry.launch;
 
                         psl->SetPath (launch.targetPath.toWideCharPointer());
                         psl->SetArguments (launch.arguments.toWideCharPointer());

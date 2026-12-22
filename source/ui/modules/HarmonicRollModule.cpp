@@ -2819,6 +2819,11 @@ void HarmonicRollModule::mouseExit (const juce::MouseEvent& e)
     }
 }
 
+bool HarmonicRollModule::canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const
+{
+    return hitTestPianoKey (panelPos) < kMinMidi;
+}
+
 void HarmonicRollModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);

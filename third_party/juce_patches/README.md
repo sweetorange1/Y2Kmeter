@@ -23,6 +23,7 @@
 | 0011 | `juce_Windowing_windows.cpp` | Windows 下 `DraggingHandCursor` / `CopyingCursor` 直接写入 `SoftwareImageType`（替代 `ImageFileFormat::loadFrom` 隐式构造 `Direct2DImageType`），根治首次建模块 1.6s 与每次建模块/Alt 悬停 193ms 的 Direct2D/D3D11 初始化卡顿及 AMD 卸载风险 | v3.6.0（模块创建与多窗口性能优化） |
 | 0012 | `juce_opengl.cpp`、`juce_OpenGL_windows.h`、`juce_OpenGLContext.h/.cpp`、`juce_Windowing_windows.cpp`、`juce_PopupMenu.cpp`、`juce_javascript*` | Windows 零拷贝 `OpenGL → DirectComposition` 预乘透明交换链（`WGL_NV_DX_interop` + `DXGI_ALPHA_MODE_PREMULTIPLIED`）与 `Y2K_DwmAlpha` 零黑底守护；`WS_EX_LAYERED` 软件窗口增量脏矩形重绘；`PopupMenu` 强制软件后端防 Direct2D 闪退；`CachedImage` 生命周期防死锁；QuickJS 动态栈顶/正则回溯超时/64MB 内存上限防护 | v3.6.2（透明高帧率零黑底与跨平台稳定性加固） |
 | 0013 | `juce_GraphicsContext.cpp`、`juce_Font.cpp` | `Typeface::clearTypefaceCache()` 递增原子代次 `y2kGlyphArrangementCacheGen` 懒清空 4 个 `GlyphArrangementCache` 单例，根治 JUCE 8 动态切换皮肤/语言后未锁定 `<Sans-Serif>` 字体命中旧字体 glyph ID 导致的全局乱码 | v3.6.3（跨皮肤字体缓存一致性） |
+| 0014 | `juce_Windowing_windows.cpp`、`juce_OpenGLContext.cpp` | 混合 DPI 多屏壁纸子窗 `y2kWallpaperMonitorScale` 与 `y2kAnchorMonitorPhysX/Y` 精确绑定 + 外部 `WS_CHILD` 负坐标虚拟桌面客户区换算，消除低分/异构 DPI 副屏进入壁纸模式时 OpenGL 视口仅渲染左下角与跨屏弹窗跳变 | v3.7.3（多屏壁纸与防跨屏加固） |
 
 ## 升级 JUCE 时
 

@@ -89,9 +89,12 @@ public:
         std::function<bool()>                                isVirtuPetClickThrough;
         std::function<bool()>                                hasFloatingWindows;
         std::function<bool()>                                isPureMeterHidden;
+        std::function<bool()>                                isWallpaperModeActive;
 
         std::function<void()>                                        onShowMainWindow;
         std::function<void()>                                        onExitPureMeterMode;
+        std::function<void(bool)>                                    onSetWallpaperMode;
+        std::function<void()>                                        onOpenWallpaperConsole;
         std::function<void()>                                        onToggleVisibility;
         std::function<void()>                                        onBringToFront;
         std::function<void()>                                        onLaunchWinamp;
@@ -196,17 +199,32 @@ public:
             y2k::tr ("Your pet is resting in the system tray (progress saved). Right-click the tray icon and choose 'Show VirtuPet' to bring it back."));
     }
 
-    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 桌宠 / 智能节能态动态更新托盘图标悬停提示
+    // 首次进入动态桌面壁纸模式时展示一次性气泡提示（持久化 ui.wallpaperHintShown）
+    void showFirstWallpaperModeHint()
+    {
+        showInfoBubble (
+            y2k::tr ("Y2Kmeter switched to Wallpaper Mode"),
+            y2k::tr ("Y2Kmeter is now embedded behind your desktop icons. Click the tray icon to restore the window, or right-click for options."));
+    }
+
+    // 根据穿底态 / 壁纸态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 桌宠 / 智能节能态动态更新托盘图标悬停提示
     void updateStatusTooltip (bool clickThroughActive,
                               bool mainWindowHidden,
                               bool winampActive,
                               y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
                               bool windowSizeLocked = false,
                               bool virtuPetVisible = false,
-                              bool virtuPetHiddenInTray = false)
+                              bool virtuPetHiddenInTray = false,
+                              bool wallpaperModeActive = false)
     {
         juce::String tip ("Y2Kmeter");
-        if (clickThroughActive && ! mainWindowHidden)
+        if (wallpaperModeActive && ! mainWindowHidden)
+        {
+            tip = (powerMode == y2k::standalone::PowerThrottleMode::frozen)
+                      ? y2k::tr ("Y2Kmeter (Wallpaper Paused for Fullscreen)")
+                      : y2k::tr ("Y2Kmeter (Wallpaper Mode - Click to restore window)");
+        }
+        else if (clickThroughActive && ! mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)");
         else if (windowSizeLocked && ! mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter (Window Size Locked)");
@@ -248,6 +266,16 @@ public:
         if (e.mods.isLeftButtonDown())
         {
             const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+            const bool wallpaperNow  = callbacks_.isWallpaperModeActive ? callbacks_.isWallpaperModeActive() : false;
+            if (wallpaperNow && callbacks_.onSetWallpaperMode)
+            {
+                lastLeftClickMs_       = nowMs;
+                lastLeftActionWasShow_ = true;
+                auto fn = callbacks_.onSetWallpaperMode;
+                juce::MessageManager::callAsync ([fn]() { fn (false); });
+                return;
+            }
+
             const bool hiddenBefore  = callbacks_.isMainWindowHidden ? callbacks_.isMainWindowHidden() : false;
             lastLeftClickMs_         = nowMs;
             lastLeftActionWasShow_   = hiddenBefore;
@@ -279,6 +307,16 @@ public:
                 else if (callbacks_.onBringToFront)
                     callbacks_.onBringToFront();
             }
+            return;
+        }
+
+        const bool wallpaperNow = callbacks_.isWallpaperModeActive ? callbacks_.isWallpaperModeActive() : false;
+        if (wallpaperNow && callbacks_.onSetWallpaperMode)
+        {
+            lastLeftClickMs_       = nowMs;
+            lastLeftActionWasShow_ = true;
+            auto fn = callbacks_.onSetWallpaperMode;
+            juce::MessageManager::callAsync ([fn]() { fn (false); });
             return;
         }
 
@@ -316,6 +354,9 @@ private:
         kMenuExitPureMeterMode       = 22,
         kMenuShowVirtuPet            = 23,
         kMenuHideVirtuPetToTray      = 24,
+        kMenuExitWallpaperMode       = 25,
+        kMenuEnterWallpaperMode      = 26,
+        kMenuOpenWallpaperConsole    = 27,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -360,9 +401,12 @@ private:
         const bool hasHidePet     = petActive && ! petHiddenTray && (bool) callbacks_.onHideVirtuPetToTray;
         const bool hasRecallPet   = petActive && ! petHiddenTray && (bool) callbacks_.onRecallVirtuPet;
         const bool hasFloating      = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
-        const bool inPureMeterHidden = callbacks_.isPureMeterHidden    ? callbacks_.isPureMeterHidden()       : false;
+        const bool hasWallpaperSupport = (bool) callbacks_.onSetWallpaperMode;
+        const bool inWallpaperMode  = hasWallpaperSupport && callbacks_.isWallpaperModeActive && callbacks_.isWallpaperModeActive();
+        const bool inPureMeterHidden = ! inWallpaperMode
+                                    && (callbacks_.isPureMeterHidden ? callbacks_.isPureMeterHidden() : false);
         const bool hasExitPureMeter = inPureMeterHidden && (bool) callbacks_.onExitPureMeterMode;
-        const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+        const bool inClickThrough = ! inWallpaperMode && (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
         const auto menuState       = y2k::standalone::evaluateTrayMenuState (! isHidden, winampActive, hasFloating);
         const bool closeWinampNow  = (menuState.winampMenuAction == y2k::standalone::TrayWinampMenuAction::close);
         const bool winampItemReady = closeWinampNow ? (bool) callbacks_.onCloseWinamp
@@ -382,6 +426,9 @@ private:
         const bool showReviewPreview = shouldShowReviewBannerTestItem (
             (bool) callbacks_.onPreviewSteamReviewBanner, shiftHeld, kIsDebugOrDiag);
 
+        const juce::String exitWallpaperLabel        = y2k::tr ("Exit Wallpaper Mode (Restore Window)");
+        const juce::String enterWallpaperLabel       = y2k::tr ("Enter Wallpaper Mode");
+        const juce::String openWpConsoleLabel        = y2k::tr ("Open Wallpaper Console");
         const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
         const juce::String exitPureMeterLabel        = y2k::tr ("Exit Hide Mode (Show UI)");
         const juce::String showMainLabel             = y2k::tr ("Show Main Window");
@@ -658,10 +705,10 @@ private:
                 });
                 opacitySub.addItem (std::move (item));
             }
-            menu.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
-
-            // macOS 原生 NSMenu 不支持 PopupMenu::CustomComponent，使用原生勾选子菜单暴露「透明/绿幕可见元素」
+            // macOS 原生 NSMenu 不支持 PopupMenu::CustomComponent，使用原生子菜单整合「透明/绿幕选项」（含透明度档位与保留元素）
             juce::PopupMenu visSub;
+            visSub.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
+            visSub.addSeparator();
             auto addNativeVisToggle = [&] (const char* labelKey, bool PinkXP::BackdropVisibility::* field)
             {
                 juce::PopupMenu::Item item (y2k::tr (labelKey));
@@ -690,9 +737,9 @@ private:
                 resetItem.setAction ([]() { PinkXP::resetBackdropVisibility(); });
                 visSub.addItem (std::move (resetItem));
             }
-            menu.addSubMenu (y2k::tr ("Overlay Visible Elements"), visSub, true,
+            menu.addSubMenu (y2k::tr ("Transparent / Green Screen Options"), visSub, true,
                              std::unique_ptr<juce::Drawable>(),
-                             PinkXP::hasAnyBackdropVisibilityOverride());
+                             y2k::ui::hasNonDefaultBackdropOptions());
         }
         menu.addSeparator();
         {
@@ -840,8 +887,14 @@ private:
         // 收到 nullptr 后返回 nullptr，菜单始终作为独立顶层窗口在鼠标处弹出，
         // 即使主窗口处于隐藏态、透明穿底态或伪全屏态也不会被主窗口吞掉。
         menu.setLookAndFeel (&getPinkXPLookAndFeel());
-        if (hasExitPureMeter || inClickThrough || (hasRecallPet && petClickThru))
+        if (inWallpaperMode || hasExitPureMeter || inClickThrough || (hasRecallPet && petClickThru))
         {
+            if (inWallpaperMode)
+            {
+                if (callbacks_.onOpenWallpaperConsole)
+                    menu.addItem (kMenuOpenWallpaperConsole, openWpConsoleLabel);
+                menu.addItem (kMenuExitWallpaperMode, exitWallpaperLabel);
+            }
             if (hasExitPureMeter)
                 menu.addItem (kMenuExitPureMeterMode, exitPureMeterLabel);
             if (inClickThrough)
@@ -854,6 +907,8 @@ private:
             menu.addItem (kMenuShowMainWindow, showMainLabel);
         else
             menu.addItem (kMenuToggleVisibility, hideTrayLabel);
+        if (! inWallpaperMode && hasWallpaperSupport)
+            menu.addItem (kMenuEnterWallpaperMode, enterWallpaperLabel);
         menu.addItem (closeWinampNow ? kMenuCloseWinamp : kMenuLaunchWinamp,
                       winampMenuLabel, winampItemReady, false);
         if (hasShowPet)
@@ -876,20 +931,19 @@ private:
             menu.addItem (kMenuOpenExportVideo, exportVideoMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
-        // Direct top-level 4-Backdrop section + Opacity slider right beneath (1-click access!)
+        // Direct top-level 4-Backdrop section + Opacity slider right beneath (Wallpaper Mode is decoupled!)
         menu.addSectionHeader (backdropMenuLabel);
         menu.addItem (kMenuBackdropNormal,       backdropNormalLabel, true, curBackdrop == PinkXP::BackdropMode::normal);
         menu.addItem (kMenuBackdropGreenScreen,  backdropGreenLabel,  true, curBackdrop == PinkXP::BackdropMode::greenScreen);
         menu.addItem (kMenuBackdropTransparent,  backdropTransLabel,  true, curBackdrop == PinkXP::BackdropMode::transparent);
         menu.addItem (kMenuBackdropClickThrough, backdropPassLabel,   true, curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-        y2k::ui::addBackdropOpacitySliderItem (menu, kMenuBackdropOpacitySlider,
+        y2k::ui::addBackdropVisibilitySubMenu (menu, 9200,
                                                [safeThis] (float v)
                                                {
                                                    if (auto* self = safeThis.getComponent())
                                                        if (auto fn = self->callbacks_.onOpacityChanged)
                                                            fn (v);
                                                });
-        y2k::ui::addBackdropVisibilitySubMenu (menu, 9200);
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
         if (hasAutostart)
@@ -964,6 +1018,21 @@ private:
 
             switch (result)
             {
+                case kMenuExitWallpaperMode:
+                    if (auto fn = self->callbacks_.onSetWallpaperMode)
+                        juce::MessageManager::callAsync ([fn]() { fn (false); });
+                    break;
+
+                case kMenuEnterWallpaperMode:
+                    if (auto fn = self->callbacks_.onSetWallpaperMode)
+                        juce::MessageManager::callAsync ([fn]() { fn (true); });
+                    break;
+
+                case kMenuOpenWallpaperConsole:
+                    if (auto fn = self->callbacks_.onOpenWallpaperConsole)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
                 case kMenuExitPureMeterMode:
                     if (auto fn = self->callbacks_.onExitPureMeterMode)
                         juce::MessageManager::callAsync (std::move (fn));

@@ -2,6 +2,7 @@
 // source/ui/ShortCodeInputDialog.cpp
 // ============================================================================
 #include "source/ui/ShortCodeInputDialog.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -350,19 +351,8 @@ ShortCodeInputDialog::ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBou
 
     const int w = PinkXP::ui (520);
     const int h = PinkXP::ui (236);
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = displays.getDisplayForRect (anchorScreenBounds);
-    if (disp == nullptr)
-        disp = displays.getPrimaryDisplay();
-    auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                    ? disp->userArea
-                    : juce::Rectangle<int> (0, 0, 1280, 720);
-
-    const int cx = anchorScreenBounds.isEmpty() ? area.getCentreX() : anchorScreenBounds.getCentreX();
-    const int cy = anchorScreenBounds.isEmpty() ? area.getCentreY() : anchorScreenBounds.getCentreY();
-    const int x  = juce::jlimit (area.getX() + 8, juce::jmax (area.getX() + 8, area.getRight() - w - 8), cx - w / 2);
-    const int y  = juce::jlimit (area.getY() + 8, juce::jmax (area.getY() + 8, area.getBottom() - h - 8), cy - h / 2);
-    setBounds (x, y, w, h);
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this, w, h, anchorScreenBounds, nullptr, true /*centerAroundAnchor*/, 10);
 
     addToDesktop (getDesktopWindowStyleFlags());
    #if JUCE_WINDOWS
@@ -371,6 +361,7 @@ ShortCodeInputDialog::ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBou
    #endif
     setAlwaysOnTop (true);
     setVisible (true);
+    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 8);
     toFront (true);
 
     juce::Component::SafePointer<Content> safeContent (content);

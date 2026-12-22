@@ -3,6 +3,7 @@
 //   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
 // ============================================================================
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/preset/DeskShortCode.h"
 #include "source/preset/Y2KWorkshopWeb.h"
 #include "source/audio/SupportedAudioFormats.h"
@@ -3645,16 +3646,8 @@ WorkshopBrowserWindow::WorkshopBrowserWindow (juce::Rectangle<int> anchorScreenB
 
     const int w = 920;
     const int h = 620;
-    auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = ! anchorScreenBounds.isEmpty()
-                           ? displays.getDisplayForRect (anchorScreenBounds)
-                           : displays.getPrimaryDisplay();
-    const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                          ? disp->userArea
-                          : juce::Rectangle<int> (0, 0, 1280, 720);
-    setBounds (area.getCentreX() - w / 2,
-               area.getCentreY() - h / 2,
-               w, h);
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this, w, h, anchorScreenBounds, nullptr, false, 12);
 
     addToDesktop();
    #if JUCE_WINDOWS
@@ -3665,6 +3658,7 @@ WorkshopBrowserWindow::WorkshopBrowserWindow (juce::Rectangle<int> anchorScreenB
             peer->setCurrentRenderingEngine (0);
    #endif
     setVisible (true);
+    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 8);
     toFront (true);
 }
 

@@ -51,6 +51,9 @@ set(Y2K_JUCE_PATCH_MARKERS
   # 0013 Typeface::clearTypefaceCache() 同步懒失效 Graphics::GlyphArrangementCache，杜绝跨皮肤/跨语言切换时未锁定 <Sans-Serif> 字体命中旧字体 glyph ID 乱码
   "modules/juce_graphics/contexts/juce_GraphicsContext.cpp|y2kGlyphArrangementCacheGen"
   "modules/juce_graphics/fonts/juce_Font.cpp|y2kGlyphArrangementCacheGen"
+  # 0014 混合 DPI 多屏壁纸子窗缩放绑定与负坐标父容器客户区换算（v3.7.3）
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|y2kWallpaperMonitorScale"
+  "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|pinnedDisplay"
 )
 
 function(y2k_verify_juce_patches juce_dir)

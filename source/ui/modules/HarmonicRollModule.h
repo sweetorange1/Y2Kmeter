@@ -65,6 +65,7 @@ public:
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
+    bool canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const override;
 
     // ---- Toybox 与可弹奏钢琴键交互 ----
     enum class ToyZone : int

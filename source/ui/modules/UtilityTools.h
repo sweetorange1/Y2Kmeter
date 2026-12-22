@@ -73,6 +73,13 @@ namespace y2k::util
         // DAW 插件宿主机模式（VST3/AU）：避免抢占宿主 Space 播放键等全局热键
         virtual void setPluginHostMode (bool isHost) { juce::ignoreUnused (isHost); }
 
+        // 是否允许双击该位置快捷弹出模块设置面板（子控件按钮外默认允许，自绘点击区如取色器历史格排除）
+        virtual bool allowsCanvasDoubleClickSettings (juce::Point<int> localPos) const
+        {
+            juce::ignoreUnused (localPos);
+            return true;
+        }
+
         std::function<void()> onStateChanged;
 
     protected:

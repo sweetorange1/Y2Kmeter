@@ -12,6 +12,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
 #include <cmath>
@@ -48,17 +49,9 @@ namespace y2k
             const int h = size.y;
             setSize (w, h);
 
-            // 定位到主窗口所在显示器的工作区中央
-            auto& displays = juce::Desktop::getInstance().getDisplays();
-            const auto* disp = ! anchorScreenBounds.isEmpty()
-                                   ? displays.getDisplayForRect (anchorScreenBounds)
-                                   : displays.getPrimaryDisplay();
-            const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                                  ? disp->userArea
-                                  : juce::Rectangle<int> (0, 0, 1280, 720);
-            setBounds (area.getCentreX() - w / 2,
-                       area.getCentreY() - h / 2,
-                       w, h);
+            // 定位到主窗口所在单一显示器的工作区中央（严禁跨在双屏接缝中间）
+            const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+                *this, w, h, anchorScreenBounds, nullptr, false, 12);
 
             addToDesktop();
            #if JUCE_WINDOWS
@@ -67,6 +60,7 @@ namespace y2k
                     peer->setCurrentRenderingEngine (0);
            #endif
             setVisible (true);
+            y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 8);
             toFront (true);
             if (content_ != nullptr)
                 content_->grabKeyboardFocus();

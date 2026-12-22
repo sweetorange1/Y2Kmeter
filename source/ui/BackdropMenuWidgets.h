@@ -36,7 +36,7 @@ namespace y2k::ui
         void paint (juce::Graphics& g) override
         {
             const auto bounds = getLocalBounds();
-            const bool active = PinkXP::isTransparentBackdrop();
+            const bool active = PinkXP::isOsWindowTransparentBackdrop();
             const float opacity = PinkXP::getTransparentOpacity();
             const int pct = juce::jlimit ((int) std::lround (PinkXP::kMinTransparentOpacity * 100.0f),
                                           100,
@@ -356,10 +356,22 @@ namespace y2k::ui
         bool hovered_ = false;
     };
 
-    inline void addBackdropVisibilitySubMenu (juce::PopupMenu& parentMenu, int baseItemId = 200)
+    inline bool hasNonDefaultBackdropOptions() noexcept
     {
-        juce::PopupMenu visSub;
+        return PinkXP::hasAnyBackdropVisibilityOverride()
+            || (PinkXP::getTransparentOpacity() < 0.999f);
+    }
+
+    inline void populateBackdropVisibilityMenu (juce::PopupMenu& visSub,
+                                                int baseItemId = 200,
+                                                std::function<void (float)> onOpacityChanged = {})
+    {
         visSub.setLookAndFeel (&getPinkXPLookAndFeel());
+
+        // 透明度滑条内聚至「透明/绿幕选项」顶部（实时拖动不关菜单）
+        visSub.addCustomItem (baseItemId + 10,
+                              std::make_unique<BackdropOpacitySliderItem> (std::move (onOpacityChanged)));
+        visSub.addSeparator();
 
         auto addToggle = [&] (int offset, const char* labelKey, bool PinkXP::BackdropVisibility::* field)
         {
@@ -388,9 +400,439 @@ namespace y2k::ui
 
         visSub.addSeparator();
         visSub.addCustomItem (baseItemId + 6, std::make_unique<BackdropVisibilityResetItem>());
+    }
 
-        parentMenu.addSubMenu (y2k::tr ("Overlay Visible Elements"), visSub, true,
+    inline void addBackdropVisibilitySubMenu (juce::PopupMenu& parentMenu,
+                                              int baseItemId = 200,
+                                              std::function<void (float)> onOpacityChanged = {})
+    {
+        juce::PopupMenu visSub;
+        populateBackdropVisibilityMenu (visSub, baseItemId, std::move (onOpacityChanged));
+        parentMenu.addSubMenu (y2k::tr ("Transparent / Green Screen Options"), visSub, true,
                                std::unique_ptr<juce::Drawable>(),
-                               PinkXP::hasAnyBackdropVisibilityOverride());
+                               hasNonDefaultBackdropOptions());
+    }
+
+    // ==========================================================
+    // 壁纸模式专属选项子菜单（不关闭菜单实时预览：底景模式 / 压暗度 / 仪表透明度 / 复古滤镜 / 铺满与静音淡出）
+    // ==========================================================
+    class WallpaperMenuRadioItem final : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        WallpaperMenuRadioItem (juce::String labelKey,
+                                std::function<bool()> isSelectedFn,
+                                std::function<void()> onSelectFn)
+            : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/),
+              labelKey_ (std::move (labelKey)),
+              isSelected_ (std::move (isSelectedFn)),
+              onSelect_ (std::move (onSelectFn))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            const auto text = y2k::tr (labelKey_);
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font));
+            idealWidth  = juce::jmax (PinkXP::ui (244), textW + PinkXP::ui (42));
+            idealHeight = juce::jmax (24, PinkXP::ui (25));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto bounds   = getLocalBounds();
+            const bool selected = isSelected_ ? isSelected_() : false;
+
+            if (hovered_)
+            {
+                g.setColour (PinkXP::pink100.withAlpha (0.45f));
+                g.fillRect (bounds.reduced (2, 1));
+            }
+
+            const int boxSz = juce::jmax (12, PinkXP::ui (12));
+            const int boxX  = bounds.getX() + PinkXP::ui (10);
+            const int boxY  = bounds.getCentreY() - boxSz / 2;
+            const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
+
+            PinkXP::drawSunken (g, box, PinkXP::content);
+            if (selected)
+            {
+                g.setColour (PinkXP::sel);
+                g.fillRect (box.reduced (3));
+            }
+
+            const auto text = y2k::tr (labelKey_);
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, selected ? juce::Font::bold : juce::Font::plain);
+            const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
+                                        .withTrimmedRight (PinkXP::ui (8));
+            g.setColour (PinkXP::ink);
+            PinkXP::SymbolGlyphs::drawText (g, text, textArea, juce::Justification::centredLeft, font);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isLeftButtonDown())
+                return;
+            if (onSelect_)
+                onSelect_();
+            if (auto* top = getTopLevelComponent())
+                top->repaint();
+            else if (auto* parent = getParentComponent())
+                parent->repaint();
+            else
+                repaint();
+        }
+
+    private:
+        juce::String labelKey_;
+        std::function<bool()> isSelected_;
+        std::function<void()> onSelect_;
+        bool hovered_ = false;
+    };
+
+    class WallpaperMenuSliderItem final : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        WallpaperMenuSliderItem (juce::String labelKey,
+                                 float minVal,
+                                 float maxVal,
+                                 std::function<float()> getter,
+                                 std::function<void (float)> setter,
+                                 std::function<bool()> activePred = {})
+            : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/),
+              labelKey_ (std::move (labelKey)),
+              minVal_ (minVal),
+              maxVal_ (juce::jmax (minVal + 0.01f, maxVal)),
+              getter_ (std::move (getter)),
+              setter_ (std::move (setter)),
+              activePred_ (std::move (activePred))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            const auto labelStr = y2k::tr (labelKey_);
+            const auto font = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const int labelW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font));
+            idealWidth  = juce::jmax (PinkXP::ui (244), labelW + PinkXP::ui (154));
+            idealHeight = juce::jmax (28, PinkXP::ui (30));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto bounds = getLocalBounds();
+            const bool active = activePred_ ? activePred_() : true;
+            const float val   = juce::jlimit (minVal_, maxVal_, getter_ ? getter_() : minVal_);
+            const int pct     = juce::jlimit (0, 100, (int) std::lround (val * 100.0f));
+
+            if (dragging_ || hovered_)
+            {
+                g.setColour (PinkXP::pink100.withAlpha (0.35f));
+                g.fillRect (bounds.reduced (2, 1));
+            }
+
+            const auto labelStr = y2k::tr (labelKey_);
+            const auto valueStr = juce::String (pct) + "%";
+            const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto valFont  = PinkXP::getFont (10.5f, juce::Font::plain);
+
+            const int padX   = PinkXP::ui (10);
+            const int labelW = juce::jmax (PinkXP::ui (68),
+                                           (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font)) + PinkXP::ui (6));
+            const int valW   = juce::jmax (PinkXP::ui (38),
+                                           (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth ("100%", valFont)) + PinkXP::ui (4));
+
+            auto row = bounds.reduced (padX, 0);
+            const auto labelArea = row.removeFromLeft (labelW);
+            const auto valArea   = row.removeFromRight (valW);
+            const auto trackArea = computeTrackBounds (row);
+
+            const auto textCol = active ? PinkXP::ink : PinkXP::ink.withAlpha (0.55f);
+            g.setColour (textCol);
+            PinkXP::SymbolGlyphs::drawText (g, labelStr, labelArea, juce::Justification::centredLeft, font);
+            PinkXP::SymbolGlyphs::drawText (g, valueStr, valArea,   juce::Justification::centredRight, valFont);
+
+            PinkXP::drawSunken (g, trackArea, PinkXP::content);
+
+            const auto inner = trackArea.reduced (2);
+            const float norm = juce::jlimit (0.0f, 1.0f, (val - minVal_) / (maxVal_ - minVal_));
+            const int fillW  = juce::jlimit (0, inner.getWidth(),
+                                             (int) std::lround ((float) inner.getWidth() * norm));
+            if (fillW > 0 && inner.getHeight() > 0)
+            {
+                g.setColour (active ? PinkXP::sel : PinkXP::shdw);
+                g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+            }
+
+            const int thumbW = juce::jmax (8, PinkXP::ui (9));
+            const int thumbH = juce::jmax (14, trackArea.getHeight() + PinkXP::ui (4));
+            const int travel = juce::jmax (1, inner.getWidth() - thumbW);
+            const int thumbX = inner.getX() + (int) std::lround ((float) travel * norm);
+            const int thumbY = trackArea.getCentreY() - thumbH / 2;
+            const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
+
+            if (dragging_)
+                PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
+            else
+                PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isLeftButtonDown())
+                return;
+            dragging_ = true;
+            applyFromX (e.x);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (! dragging_)
+                return;
+            applyFromX (e.x);
+        }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            if (dragging_)
+            {
+                dragging_ = false;
+                repaint();
+            }
+        }
+
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+        {
+            if (std::abs (wheel.deltaY) < 1.0e-4f || ! getter_ || ! setter_)
+                return;
+            const float step = (wheel.deltaY > 0.0f) ? 0.05f : -0.05f;
+            applyValue (quantisePercent (getter_() + step));
+        }
+
+    private:
+        juce::Rectangle<int> computeTrackBounds (juce::Rectangle<int> midArea) const noexcept
+        {
+            const auto trackHost = midArea.reduced (PinkXP::ui (6), 0);
+            const int trackH = juce::jmax (10, PinkXP::ui (10));
+            return { trackHost.getX(), trackHost.getCentreY() - trackH / 2,
+                     juce::jmax (24, trackHost.getWidth()), trackH };
+        }
+
+        juce::Rectangle<int> getTrackArea() const
+        {
+            const auto bounds   = getLocalBounds();
+            const auto labelStr = y2k::tr (labelKey_);
+            const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto valFont  = PinkXP::getFont (10.5f, juce::Font::plain);
+            const int padX      = PinkXP::ui (10);
+            const int labelW    = juce::jmax (PinkXP::ui (68),
+                                              (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font)) + PinkXP::ui (6));
+            const int valW      = juce::jmax (PinkXP::ui (38),
+                                              (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth ("100%", valFont)) + PinkXP::ui (4));
+            auto row = bounds.reduced (padX, 0);
+            row.removeFromLeft (labelW);
+            row.removeFromRight (valW);
+            return computeTrackBounds (row);
+        }
+
+        float quantisePercent (float raw) const noexcept
+        {
+            const float clamped = juce::jlimit (minVal_, maxVal_, raw);
+            return juce::jlimit (minVal_, maxVal_, std::round (clamped * 100.0f) * 0.01f);
+        }
+
+        void applyFromX (int localX)
+        {
+            const auto inner = getTrackArea().reduced (2);
+            if (inner.getWidth() <= 1)
+                return;
+            const float t = juce::jlimit (0.0f, 1.0f,
+                                          (float) (localX - inner.getX()) / (float) inner.getWidth());
+            applyValue (quantisePercent (minVal_ + t * (maxVal_ - minVal_)));
+        }
+
+        void applyValue (float v)
+        {
+            if (setter_)
+                setter_ (v);
+            repaint();
+        }
+
+        juce::String labelKey_;
+        float minVal_ = 0.0f;
+        float maxVal_ = 1.0f;
+        std::function<float()> getter_;
+        std::function<void (float)> setter_;
+        std::function<bool()> activePred_;
+        bool hovered_  = false;
+        bool dragging_ = false;
+    };
+
+    class WallpaperOptionsResetItem final : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        WallpaperOptionsResetItem()
+            : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            const auto text = y2k::tr ("Reset Wallpaper Options");
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            idealWidth  = juce::jmax (PinkXP::ui (244),
+                                      (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font)) + PinkXP::ui (24));
+            idealHeight = juce::jmax (24, PinkXP::ui (25));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto bounds = getLocalBounds();
+            const bool active = PinkXP::hasNonDefaultWallpaperOptions();
+            if (hovered_ && active)
+            {
+                g.setColour (PinkXP::pink100.withAlpha (0.45f));
+                g.fillRect (bounds.reduced (2, 1));
+            }
+            const auto text = y2k::tr ("Reset Wallpaper Options");
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            g.setColour (active ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f));
+            PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
+                                            juce::Justification::centredLeft, font);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isLeftButtonDown() || ! PinkXP::hasNonDefaultWallpaperOptions())
+                return;
+            PinkXP::resetWallpaperOptions();
+            if (auto* top = getTopLevelComponent())
+                top->repaint();
+            else if (auto* parent = getParentComponent())
+                parent->repaint();
+            else
+                repaint();
+        }
+
+    private:
+        bool hovered_ = false;
+    };
+
+    inline void populateWallpaperModeOptionsMenu (juce::PopupMenu& sub, int baseItemId = 300)
+    {
+        sub.setLookAndFeel (&getPinkXPLookAndFeel());
+
+        auto addStyleRadio = [&] (int offset, const char* labelKey, PinkXP::WallpaperBackdropStyle style)
+        {
+            sub.addCustomItem (baseItemId + offset,
+                std::make_unique<WallpaperMenuRadioItem> (
+                    juce::String (labelKey),
+                    [style]() { return PinkXP::getWallpaperOptions().backdropStyle == style; },
+                    [style]()
+                    {
+                        auto o = PinkXP::getWallpaperOptions();
+                        o.backdropStyle = style;
+                        PinkXP::setWallpaperOptions (o);
+                    }));
+        };
+
+        auto addFilterRadio = [&] (int offset, const char* labelKey, PinkXP::WallpaperRetroFilter filter)
+        {
+            sub.addCustomItem (baseItemId + offset,
+                std::make_unique<WallpaperMenuRadioItem> (
+                    juce::String (labelKey),
+                    [filter]() { return PinkXP::getWallpaperOptions().retroFilter == filter; },
+                    [filter]()
+                    {
+                        auto o = PinkXP::getWallpaperOptions();
+                        o.retroFilter = filter;
+                        PinkXP::setWallpaperOptions (o);
+                    }));
+        };
+
+        auto addBoolToggle = [&] (int offset, const char* labelKey, bool PinkXP::WallpaperOptions::* field)
+        {
+            sub.addCustomItem (baseItemId + offset,
+                std::make_unique<BackdropVisibilityCheckboxItem> (
+                    juce::String (labelKey),
+                    [field]() { return PinkXP::getWallpaperOptions().*field; },
+                    [field] (bool next)
+                    {
+                        auto o = PinkXP::getWallpaperOptions();
+                        o.*field = next;
+                        PinkXP::setWallpaperOptions (o);
+                    }));
+        };
+
+        sub.addSectionHeader (y2k::tr ("Wallpaper Backdrop"));
+        addStyleRadio (0, "Theme Backdrop",
+                       PinkXP::WallpaperBackdropStyle::themeBackdrop);
+        addStyleRadio (1, "Keep Desktop Wallpaper (Clean Overlay)",
+                       PinkXP::WallpaperBackdropStyle::originalCleanOverlay);
+        addStyleRadio (2, "Keep Desktop Wallpaper (With Backplates)",
+                       PinkXP::WallpaperBackdropStyle::originalWithBackplates);
+
+        sub.addCustomItem (baseItemId + 3,
+            std::make_unique<WallpaperMenuSliderItem> (
+                "Wallpaper Dimming",
+                0.00f,
+                0.85f,
+                []() { return PinkXP::getWallpaperOptions().wallpaperDimming; },
+                [] (float v)
+                {
+                    auto o = PinkXP::getWallpaperOptions();
+                    o.wallpaperDimming = v;
+                    PinkXP::setWallpaperOptions (o);
+                },
+                []() { return PinkXP::getWallpaperOptions().backdropStyle != PinkXP::WallpaperBackdropStyle::themeBackdrop; }));
+
+        sub.addCustomItem (baseItemId + 4,
+            std::make_unique<WallpaperMenuSliderItem> (
+                "Meter Opacity",
+                0.15f,
+                1.00f,
+                []() { return PinkXP::getWallpaperOptions().meterOpacity; },
+                [] (float v)
+                {
+                    auto o = PinkXP::getWallpaperOptions();
+                    o.meterOpacity = v;
+                    PinkXP::setWallpaperOptions (o);
+                }));
+
+        sub.addSeparator();
+        sub.addSectionHeader (y2k::tr ("Retro Filter"));
+        addFilterRadio (5, "Filter: None",             PinkXP::WallpaperRetroFilter::none);
+        addFilterRadio (6, "Filter: CRT Scanlines",    PinkXP::WallpaperRetroFilter::crtScanlines);
+        addFilterRadio (7, "Filter: Y2K Pixel Mosaic", PinkXP::WallpaperRetroFilter::y2kPixelMosaic);
+
+        sub.addSeparator();
+        sub.addSectionHeader (y2k::tr ("Wallpaper Layout & Behavior"));
+        addBoolToggle (8,  "Always Fill Full Screen",        &PinkXP::WallpaperOptions::alwaysFillFullScreen);
+        addBoolToggle (9,  "Show Chart Grids & Scale Labels", &PinkXP::WallpaperOptions::showChartGuides);
+        addBoolToggle (10, "Auto-Fade Meters on Silence",    &PinkXP::WallpaperOptions::autoFadeOnSilence);
+
+        sub.addSeparator();
+        sub.addCustomItem (baseItemId + 11, std::make_unique<WallpaperOptionsResetItem>());
+    }
+
+    inline void addWallpaperModeOptionsSubMenu (juce::PopupMenu& parentMenu, int baseItemId = 300)
+    {
+        juce::PopupMenu wpSub;
+        populateWallpaperModeOptionsMenu (wpSub, baseItemId);
+        parentMenu.addSubMenu (y2k::tr ("Wallpaper Mode Options"), wpSub, true,
+                               std::unique_ptr<juce::Drawable>(),
+                               PinkXP::hasNonDefaultWallpaperOptions());
     }
 } // namespace y2k::ui

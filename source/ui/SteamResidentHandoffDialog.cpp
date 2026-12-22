@@ -1,4 +1,5 @@
 #include "source/ui/SteamResidentHandoffDialog.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
 #include <cmath>
@@ -430,6 +431,7 @@ SteamResidentHandoffDialog::SteamResidentHandoffDialog (juce::Rectangle<int> anc
    #endif
 
     setVisible (true);
+    recenterInAnchorDisplay (anchorScreenBounds);
     toFront (true);
     if (content_ != nullptr)
         content_->grabKeyboardFocus();
@@ -445,19 +447,11 @@ void SteamResidentHandoffDialog::recenterInAnchorDisplay (juce::Rectangle<int> a
     if (content_ == nullptr)
         return;
 
-    auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = ! anchorScreenBounds.isEmpty()
-                           ? displays.getDisplayForRect (anchorScreenBounds)
-                           : displays.getPrimaryDisplay();
-    const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                          ? disp->userArea
-                          : juce::Rectangle<int> (0, 0, 1280, 720);
-
     const auto req = content_->computeRequiredSize();
-    const int w = juce::jmin (req.x, juce::jmax (380, area.getWidth()  - 32));
-    const int h = juce::jmin (req.y, juce::jmax (200, area.getHeight() - 32));
-    setSize (w, h);
-    setBounds (area.getCentreX() - w / 2, area.getCentreY() - h / 2, w, h);
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this, req.x, req.y, anchorScreenBounds, nullptr, false, 14);
+    if (isOnDesktop())
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 10);
 }
 
 void SteamResidentHandoffDialog::refreshLanguageAndTheme()
@@ -466,9 +460,11 @@ void SteamResidentHandoffDialog::refreshLanguageAndTheme()
     setBackgroundColour (PinkXP::face);
     if (content_ != nullptr)
     {
-        const auto curCentre = getBounds().getCentre();
+        const auto curBounds = getBounds();
         const auto req       = content_->computeRequiredSize();
-        setBounds (curCentre.x - req.x / 2, curCentre.y - req.y / 2, req.x, req.y);
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, req.x, req.y, curBounds, this, true /*centerAroundAnchor*/, 10);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 8);
         content_->refreshLanguageAndTheme();
     }
     repaint();

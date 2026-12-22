@@ -1,4 +1,5 @@
 #include "source/ui/ObsGuideDialog.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/SkinCraft.h"
@@ -804,20 +805,11 @@ void ObsGuideDialog::closeButtonPressed()
 
 void ObsGuideDialog::recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds)
 {
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = ! anchorScreenBounds.isEmpty()
-                           ? displays.getDisplayForRect (anchorScreenBounds)
-                           : displays.getPrimaryDisplay();
-    if (disp == nullptr)
-        disp = displays.getPrimaryDisplay();
-
-    const auto work = (disp != nullptr && ! disp->userArea.isEmpty())
-                          ? disp->userArea
-                          : juce::Rectangle<int> (0, 0, 1280, 720);
-
-    const int w = juce::jmin (getWidth(),  juce::jmax (380, work.getWidth()  - 24));
-    const int h = juce::jmin (getHeight(), juce::jmax (300, work.getHeight() - 24));
-    setBounds (work.getCentreX() - w / 2, work.getCentreY() - h / 2, w, h);
+    const int reqW = (content_ != nullptr) ? content_->computeRequiredSize().x : getWidth();
+    const int reqH = (content_ != nullptr) ? content_->computeRequiredSize().y : getHeight();
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this, reqW, reqH, anchorScreenBounds, nullptr, false, 12);
+    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 10);
 }
 
 } // namespace y2k::obs

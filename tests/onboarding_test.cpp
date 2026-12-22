@@ -108,7 +108,7 @@ void testStateMachineAndDescriptors()
     check (scenarioFromInt (5) == Scenario::dawRecording,  "scenarioFromInt(5)");
     check (scenarioFromInt (99) == Scenario::none,         "scenarioFromInt(99) clamps to none");
     check (getStepCount (Scenario::none) == 0,             "none has 0 steps");
-    check (! defaultAutostartForScenario (Scenario::dawRecording), "defaultAutostart(dawRecording) is false");
+    check (defaultAutostartForScenario (Scenario::dawRecording), "defaultAutostart(dawRecording) is true by default");
 
     const Scenario all[5] = {
         Scenario::musicDesk, Scenario::pixelPet, Scenario::proAudio, Scenario::streamOverlay, Scenario::dawRecording
@@ -597,11 +597,11 @@ void testAutostartAndSteamWorkshopChooser()
 {
     using namespace y2k::onboarding;
 
-    // 1) 场景默认自启动策略：桌面伴侣类（1/2）默认勾选，专业/直播工具类（3/4）默认不勾选
+    // 1) v3.7.3 场景默认自启动策略：所有有效场景均默认勾选开机自启动（仅 Scenario::none 为 false）
     check (defaultAutostartForScenario (Scenario::musicDesk),     "defaultAutostart(musicDesk) == true");
     check (defaultAutostartForScenario (Scenario::pixelPet),      "defaultAutostart(pixelPet) == true");
-    check (! defaultAutostartForScenario (Scenario::proAudio),    "defaultAutostart(proAudio) == false");
-    check (! defaultAutostartForScenario (Scenario::streamOverlay), "defaultAutostart(streamOverlay) == false");
+    check (defaultAutostartForScenario (Scenario::proAudio),      "defaultAutostart(proAudio) == true");
+    check (defaultAutostartForScenario (Scenario::streamOverlay), "defaultAutostart(streamOverlay) == true");
     check (! defaultAutostartForScenario (Scenario::none),        "defaultAutostart(none) == false");
 
     // 2) 非 Steam 构建：绝对不展示 Steam 创意工坊按钮
@@ -616,34 +616,34 @@ void testAutostartAndSteamWorkshopChooser()
         check (nonSteam.isAutostartChecked(),
                "chooser initially checks autostart for card 0 (musicDesk)");
 
-        // 键盘切到 Card 2 (proAudio) -> 自启动随场景取消勾选；切回 Card 1 (pixelPet) -> 重新勾选
+        // 键盘切到 Card 2 (proAudio) -> 依旧保持默认勾选开机自启动
         nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::downKey)); // 0 -> 2 (proAudio)
-        check (! nonSteam.isAutostartChecked(),
-               "moving focus to proAudio auto-unchecks autostart");
+        check (nonSteam.isAutostartChecked(),
+               "moving focus to proAudio keeps default autostart checked");
         nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::upKey));   // 2 -> 0 (musicDesk)
         nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)); // 0 -> 1 (pixelPet)
         check (nonSteam.isAutostartChecked(),
-               "moving focus to pixelPet auto-checks autostart");
+               "moving focus to pixelPet keeps default autostart checked");
 
-        // 直接按数字键 3 选择 proAudio（未手动覆写）-> 回调拿到 autostart == false
+        // 直接按数字键 3 选择 proAudio（未手动覆写）-> 回调拿到 autostart == true
         Scenario picked = Scenario::none;
-        bool pickedAuto = true;
+        bool pickedAuto = false;
         nonSteam.onScenarioChosenWithAutostart = [&] (Scenario s, bool autoOn)
         {
             picked = s;
             pickedAuto = autoOn;
         };
         nonSteam.keyPressed (juce::KeyPress ('3'));
-        check (picked == Scenario::proAudio && ! pickedAuto,
-               "key '3' passes autostart=false when not manually overridden");
-
-        // 用户手动覆写复选框后，按 '3' 仍保留用户明确勾选态
-        nonSteam.setInitialAutostartState (true, true);
-        picked = Scenario::none;
-        pickedAuto = false;
-        nonSteam.keyPressed (juce::KeyPress ('3'));
         check (picked == Scenario::proAudio && pickedAuto,
-               "manual autostart override is preserved across scenario choice");
+               "key '3' passes autostart=true by default");
+
+        // 用户手动取消覆写复选框后，按 '3' 保留用户明确取消态
+        nonSteam.setInitialAutostartState (false, true);
+        picked = Scenario::none;
+        pickedAuto = true;
+        nonSteam.keyPressed (juce::KeyPress ('3'));
+        check (picked == Scenario::proAudio && ! pickedAuto,
+               "manual autostart opt-out override is preserved across scenario choice");
     }
 
     // 3) Steam 构建：展示创意工坊按钮且不与 Skip 按钮重叠（EN / ZH 双语校验）

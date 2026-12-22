@@ -331,7 +331,7 @@ public:
         const bool dOn = y2k::diag::isEnabled();
         const double dStart = dOn ? juce::Time::getMillisecondCounterHiRes() : 0.0;
         const auto& skinTokens = PinkXP::getSkinTokens();
-        const bool isTransparentBackdrop = PinkXP::isTransparentBackdrop();
+        const bool isTransparentBackdrop = PinkXP::isTransparentBackdrop() || PinkXP::isWallpaperCleanOverlay();
         constexpr GLenum fboFilter = GL_LINEAR;
 
         auto diagCheckGl = [dOn] (const char* where)

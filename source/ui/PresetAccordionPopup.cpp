@@ -1,8 +1,11 @@
 #include "source/ui/PresetAccordionPopup.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
+
+#include <array>
 
 namespace y2k::ui
 {
@@ -228,6 +231,82 @@ namespace
                 fill (7, 3, 4, 2, fg);
                 break;
 
+            case PresetAccordionIcon::backdropMode:
+                // Layered window over pixel checkerboard backdrop
+                fill (4, 4, 9, 9, fg);       // back backdrop frame
+                fill (5, 5, 7, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (6, 6, 2, 2, hi);       // checker 1
+                fill (10, 6, 2, 2, hi);      // checker 2
+                fill (8, 8, 2, 2, hi);       // checker 3
+                fill (6, 10, 2, 2, hi);      // checker 4
+                fill (10, 10, 2, 2, hi);     // checker 5
+                fill (1, 1, 8, 8, fg);       // front window
+                fill (2, 2, 6, 2, hi);       // front window titlebar
+                fill (2, 4, 6, 4, isHot ? PinkXP::dark : PinkXP::content);
+                break;
+
+            case PresetAccordionIcon::backdropNormal:
+                // Solid opaque classic window frame
+                fill (1, 2, 12, 10, fg);
+                fill (2, 3, 10, 2, hi);      // solid title strip
+                fill (2, 6, 10, 5, isHot ? PinkXP::dark : PinkXP::btnFace);
+                fill (4, 7, 6, 3, hi);       // opaque inner panel
+                break;
+
+            case PresetAccordionIcon::backdropGreen:
+                // Chroma-key studio screen with corner registration marks
+                fill (1, 2, 12, 10, fg);
+                fill (2, 3, 10, 8, juce::Colour (0xff00c848));
+                fill (3, 4, 2, 1, juce::Colours::black); fill (3, 4, 1, 2, juce::Colours::black);
+                fill (9, 4, 2, 1, juce::Colours::black); fill (10, 4, 1, 2, juce::Colours::black);
+                fill (3, 9, 2, 1, juce::Colours::black); fill (3, 8, 1, 2, juce::Colours::black);
+                fill (9, 9, 2, 1, juce::Colours::black); fill (10, 8, 1, 2, juce::Colours::black);
+                fill (6, 6, 2, 2, juce::Colours::white);
+                break;
+
+            case PresetAccordionIcon::backdropTransparent:
+                // 3x3 crisp alpha checkerboard glass frame
+                fill (1, 1, 12, 12, fg);
+                fill (2, 2, 10, 10, isHot ? PinkXP::dark : PinkXP::content);
+                fill (2, 2, 3, 3, hi);
+                fill (8, 2, 4, 3, hi);
+                fill (5, 5, 3, 3, hi);
+                fill (2, 8, 3, 4, hi);
+                fill (8, 8, 4, 4, hi);
+                break;
+
+            case PresetAccordionIcon::backdropClickThrough:
+                // Dotted ghost frame + pixel pointer arrow passing through
+                fill (1, 1, 3, 1, fg); fill (6, 1, 3, 1, fg); fill (10, 1, 3, 1, fg);
+                fill (1, 12, 3, 1, fg); fill (1, 4, 1, 3, fg); fill (1, 9, 1, 3, fg);
+                fill (12, 3, 1, 3, fg);
+                fill (5, 4, 2, 8, hi);       // cursor stem
+                fill (7, 6, 2, 2, hi);       // cursor wing
+                fill (9, 8, 2, 2, hi);
+                fill (7, 10, 2, 3, fg);      // cursor tail
+                break;
+
+            case PresetAccordionIcon::backdropWallpaper:
+                // Desktop monitor with shortcut icons + live audio wave wallpaper
+                fill (1, 1, 12, 9, fg);      // monitor bezel
+                fill (2, 2, 10, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (3, 3, 1, 1, fg);       // desktop icon 1
+                fill (3, 5, 1, 1, fg);       // desktop icon 2
+                fill (5, 6, 2, 2, hi);       // audio bar 1
+                fill (7, 4, 2, 4, hi);       // audio bar 2
+                fill (9, 5, 2, 3, hi);       // audio bar 3
+                fill (5, 10, 4, 2, fg);      // stand neck
+                fill (3, 12, 8, 1, fg);      // stand base
+                break;
+
+            case PresetAccordionIcon::backdropOptions:
+                // Dual horizontal pixel slider tracks + contrasting knobs (opacity & retained elements)
+                fill (1, 3, 12, 2, fg);      // upper track
+                fill (7, 2, 3,  4, hi);      // upper slider knob
+                fill (1, 9, 12, 2, fg);      // lower track
+                fill (3, 8, 3,  4, hi);      // lower slider knob
+                break;
+
             case PresetAccordionIcon::none:
                 break;
         }
@@ -318,9 +397,10 @@ public:
     void showForItem (const PresetAccordionItem& item,
                       juce::Rectangle<int> popupScreenRc,
                       juce::Rectangle<int> rowScreenRc,
-                      juce::Rectangle<int> displayArea)
+                      const y2k::ui::popup_guard::ResolvedSingleMonitor& targetMon)
     {
         item_ = item;
+        const auto displayArea = targetMon.logicalWorkArea;
 
         const int cardW = PinkXP::ui (236);
         const int cardH = PinkXP::ui (182);
@@ -329,19 +409,13 @@ public:
         if (! displayArea.isEmpty() && x + cardW > displayArea.getRight() - 4)
             x = popupScreenRc.getX() - cardW - PinkXP::ui (6);
 
-        int y = rowScreenRc.getY() - PinkXP::ui (12);
-        if (! displayArea.isEmpty())
-        {
-            x = juce::jlimit (displayArea.getX() + 4,
-                              juce::jmax (displayArea.getX() + 4, displayArea.getRight() - cardW - 4),
-                              x);
-            y = juce::jlimit (displayArea.getY() + 4,
-                              juce::jmax (displayArea.getY() + 4, displayArea.getBottom() - cardH - 4),
-                              y);
-        }
+        const int y = rowScreenRc.getY() - PinkXP::ui (12);
+        const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+            { x, y, cardW, cardH }, displayArea, 4);
 
+        y2k::ui::popup_guard::pinWindowToSingleMonitor (*this, targetMon);
         setAlwaysOnTop (true);
-        setBounds (x, y, cardW, cardH);
+        setBounds (clamped);
 
         if (! isOnDesktop())
         {
@@ -359,6 +433,7 @@ public:
 
         if (! isVisible())
             setVisible (true);
+        y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &targetMon, 4);
         toFront (false);
         repaint();
     }
@@ -503,6 +578,319 @@ private:
 };
 
 // ==========================================================
+// Hover-Cascade Interactive Side Control Panel for "Transparent / Green Screen Options"
+//   - Expands immediately on hovering over the "Transparent / Green Screen Options" row
+//   - Preserves PresetAccordionPopup open & expanded state while dragging opacity or toggling elements
+//   - Clamped strictly inside the same single monitor as PresetAccordionPopup
+// ==========================================================
+class PresetAccordionPopup::BackdropOptionsFlyoutWindow final : public juce::Component
+{
+public:
+    explicit BackdropOptionsFlyoutWindow (std::function<void()> onAnyOptionMutated = {})
+        : onMutated_ (std::move (onAnyOptionMutated))
+    {
+        setOpaque (true);
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+        setLookAndFeel (&getPinkXPLookAndFeel());
+        getProperties().set ("toy.optOut", true);
+
+        opacityItem_ = std::make_unique<BackdropOpacitySliderItem> ([this] (float)
+        {
+            repaint();
+            if (onMutated_)
+                onMutated_();
+        });
+        opacityItem_->setWantsKeyboardFocus (false);
+        addAndMakeVisible (*opacityItem_);
+
+        struct ToggleSpec
+        {
+            const char* labelKey;
+            bool PinkXP::BackdropVisibility::* field;
+        };
+        static const ToggleSpec kSpecs[6] = {
+            { "Top Title Bar",                &PinkXP::BackdropVisibility::appTitleBar     },
+            { "Bottom Toolbar",               &PinkXP::BackdropVisibility::bottomToolbar   },
+            { "Canvas Background & Stickers", &PinkXP::BackdropVisibility::canvasBackdrop  },
+            { "Module Title Bars & Controls", &PinkXP::BackdropVisibility::moduleChrome    },
+            { "Module Panel Backplates",      &PinkXP::BackdropVisibility::moduleBackplate },
+            { "Chart Grids & Scale Labels",   &PinkXP::BackdropVisibility::moduleGuides    }
+        };
+
+        for (size_t i = 0; i < 6; ++i)
+        {
+            const auto field = kSpecs[i].field;
+            toggleItems_[i] = std::make_unique<BackdropVisibilityCheckboxItem> (
+                juce::String (kSpecs[i].labelKey),
+                [field]() { return PinkXP::getBackdropVisibility().*field; },
+                [this, field] (bool next)
+                {
+                    auto v = PinkXP::getBackdropVisibility();
+                    v.*field = next;
+                    PinkXP::setBackdropVisibility (v);
+                    repaint();
+                    if (onMutated_)
+                        onMutated_();
+                });
+            toggleItems_[i]->setWantsKeyboardFocus (false);
+            addAndMakeVisible (*toggleItems_[i]);
+        }
+
+        resetItem_ = std::make_unique<BackdropVisibilityResetItem>();
+        resetItem_->setWantsKeyboardFocus (false);
+        addAndMakeVisible (*resetItem_);
+    }
+
+    ~BackdropOptionsFlyoutWindow() override
+    {
+        hideFlyout();
+        setLookAndFeel (nullptr);
+    }
+
+    juce::Point<int> computeIdealSize() const
+    {
+        const int padX   = PinkXP::ui (6);
+        const int padY   = PinkXP::ui (6);
+        const int hdrH   = PinkXP::ui (22);
+        const int secH   = PinkXP::ui (18);
+        const int sepH   = PinkXP::ui (7);
+
+        int maxItemW = PinkXP::ui (242);
+        const auto titleStr  = y2k::tr ("Transparent / Green Screen Options");
+        const auto titleFont = PinkXP::getNoteFont (10.8f, juce::Font::bold);
+        maxItemW = juce::jmax (maxItemW,
+                               (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (titleStr, titleFont)) + PinkXP::ui (24));
+
+        int w = 0, h = 0;
+        int totalH = kBorderPx * 2 + padY * 2 + hdrH + PinkXP::ui (3);
+
+        opacityItem_->getIdealSize (w, h);
+        maxItemW = juce::jmax (maxItemW, w);
+        totalH += h + sepH + secH;
+
+        for (size_t i = 0; i < 3; ++i)
+        {
+            toggleItems_[i]->getIdealSize (w, h);
+            maxItemW = juce::jmax (maxItemW, w);
+            totalH += h;
+        }
+
+        totalH += sepH + secH;
+        for (size_t i = 3; i < 6; ++i)
+        {
+            toggleItems_[i]->getIdealSize (w, h);
+            maxItemW = juce::jmax (maxItemW, w);
+            totalH += h;
+        }
+
+        totalH += sepH;
+        resetItem_->getIdealSize (w, h);
+        maxItemW = juce::jmax (maxItemW, w);
+        totalH += h;
+
+        return { maxItemW + (kBorderPx + padX) * 2, totalH };
+    }
+
+    void showBesideRow (juce::Rectangle<int> popupScreenRc,
+                        juce::Rectangle<int> rowScreenRc,
+                        const y2k::ui::popup_guard::ResolvedSingleMonitor& targetMon,
+                        bool attachToDesktopPeer)
+    {
+        const auto sz          = computeIdealSize();
+        const auto displayArea = targetMon.logicalWorkArea;
+
+        int x = popupScreenRc.getRight() + 2;
+        if (! displayArea.isEmpty() && x + sz.x > displayArea.getRight() - 4)
+            x = popupScreenRc.getX() - sz.x - 2;
+
+        const int y = rowScreenRc.getY() - PinkXP::ui (6);
+        const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+            { x, y, sz.x, sz.y }, displayArea, 4);
+
+        y2k::ui::popup_guard::pinWindowToSingleMonitor (*this, targetMon);
+        setAlwaysOnTop (true);
+        setBounds (clamped);
+        resized();
+
+        if (attachToDesktopPeer && ! isOnDesktop())
+        {
+            const int flags = juce::ComponentPeer::windowIsTemporary
+                            | juce::ComponentPeer::windowIgnoresKeyPresses;
+            addToDesktop (flags);
+           #if JUCE_WINDOWS
+            if (auto* peer = getPeer())
+                if (peer->getAvailableRenderingEngines().size() > 1)
+                    peer->setCurrentRenderingEngine (0);
+           #endif
+        }
+
+        if (! isVisible())
+            setVisible (true);
+        if (attachToDesktopPeer)
+        {
+            y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &targetMon, 4);
+            toFront (false);
+        }
+        repaint();
+    }
+
+    void hideFlyout()
+    {
+        if (isVisible())
+            setVisible (false);
+        if (isOnDesktop())
+            removeFromDesktop();
+    }
+
+    bool isPointerOrDragActive() const noexcept
+    {
+        if (! isVisible())
+            return false;
+        if (isMouseOverOrDragging (true))
+            return true;
+        if (isOnDesktop())
+        {
+            const auto mousePos = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+            if (getScreenBounds().expanded (8, 6).contains (mousePos))
+                return true;
+        }
+        return false;
+    }
+
+    void resized() override
+    {
+        const int innerX = kBorderPx + PinkXP::ui (6);
+        const int innerW = juce::jmax (80, getWidth() - innerX * 2);
+        const int hdrH   = PinkXP::ui (22);
+        const int secH   = PinkXP::ui (18);
+        const int sepH   = PinkXP::ui (7);
+
+        int y = kBorderPx + PinkXP::ui (6);
+        headerBounds_ = { innerX, y, innerW, hdrH };
+        y += hdrH + PinkXP::ui (3);
+
+        int iw = 0, ih = 0;
+        opacityItem_->getIdealSize (iw, ih);
+        opacityItem_->setBounds (innerX, y, innerW, ih);
+        y += ih;
+
+        sepY_[0] = y + sepH / 2;
+        y += sepH;
+        secBounds_[0] = { innerX, y, innerW, secH };
+        y += secH;
+
+        for (size_t i = 0; i < 3; ++i)
+        {
+            toggleItems_[i]->getIdealSize (iw, ih);
+            toggleItems_[i]->setBounds (innerX, y, innerW, ih);
+            y += ih;
+        }
+
+        sepY_[1] = y + sepH / 2;
+        y += sepH;
+        secBounds_[1] = { innerX, y, innerW, secH };
+        y += secH;
+
+        for (size_t i = 3; i < 6; ++i)
+        {
+            toggleItems_[i]->getIdealSize (iw, ih);
+            toggleItems_[i]->setBounds (innerX, y, innerW, ih);
+            y += ih;
+        }
+
+        sepY_[2] = y + sepH / 2;
+        y += sepH;
+        resetItem_->getIdealSize (iw, ih);
+        resetItem_->setBounds (innerX, y, innerW, ih);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto b = getLocalBounds();
+        if (b.isEmpty())
+            return;
+
+        PinkXP::drawRaised (g, b, PinkXP::face);
+        g.setColour (PinkXP::dark);
+        g.drawRect (b, kBorderPx);
+
+        // Top accent header bar
+        g.setColour (PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.20f));
+        g.fillRect (headerBounds_);
+        g.setColour (PinkXP::dark.withAlpha (0.75f));
+        g.drawRect (headerBounds_, 1);
+
+        const auto hdrFont = PinkXP::getNoteFont (10.6f, juce::Font::bold);
+        auto hdrTextRc = headerBounds_.reduced (PinkXP::ui (6), 0);
+        const auto hdrIconSlot = hdrTextRc.removeFromLeft (PinkXP::ui (15));
+        hdrTextRc.removeFromLeft (PinkXP::ui (5));
+        drawY2KPixelIcon (g, hdrIconSlot, PresetAccordionIcon::backdropOptions,
+                          PinkXP::readableInkOn (PinkXP::btnFace), PinkXP::sel, false);
+        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Transparent / Green Screen Options"),
+                                        hdrTextRc, juce::Justification::centredLeft, hdrFont);
+
+        const int innerX = kBorderPx + PinkXP::ui (6);
+        const int innerW = juce::jmax (40, getWidth() - innerX * 2);
+        for (int s = 0; s < 3; ++s)
+        {
+            g.setColour (PinkXP::shdw);
+            g.fillRect (innerX, sepY_[s], innerW, 1);
+            g.setColour (PinkXP::hl);
+            g.fillRect (innerX, sepY_[s] + 1, innerW, 1);
+        }
+
+        const auto secFont = PinkXP::getNoteFont (10.0f, juce::Font::bold);
+        g.setColour (PinkXP::ink.withAlpha (0.80f));
+        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Window Chrome"),
+                                        secBounds_[0].reduced (PinkXP::ui (6), 0),
+                                        juce::Justification::centredLeft, secFont);
+        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Module Appearance"),
+                                        secBounds_[1].reduced (PinkXP::ui (6), 0),
+                                        juce::Justification::centredLeft, secFont);
+    }
+
+private:
+    std::function<void()>                                       onMutated_;
+    std::unique_ptr<BackdropOpacitySliderItem>                  opacityItem_;
+    std::array<std::unique_ptr<BackdropVisibilityCheckboxItem>, 6> toggleItems_;
+    std::unique_ptr<BackdropVisibilityResetItem>                resetItem_;
+    juce::Rectangle<int>                                        headerBounds_;
+    juce::Rectangle<int>                                        secBounds_[2];
+    int                                                         sepY_[3] { 0, 0, 0 };
+};
+
+class PresetAccordionPopup::FlyoutHoverGraceTimer final : public juce::Timer
+{
+public:
+    explicit FlyoutHoverGraceTimer (PresetAccordionPopup& owner) noexcept : owner_ (owner) {}
+    void timerCallback() override { owner_.handleBackdropFlyoutGraceTick(); }
+
+    void armGraceCountdown()
+    {
+        leaveTimestampMs_ = juce::Time::getMillisecondCounter();
+        if (! isTimerRunning())
+            startTimer (45);
+    }
+
+    void cancel()
+    {
+        stopTimer();
+        leaveTimestampMs_ = 0;
+    }
+
+    juce::uint32 elapsedSinceLeaveMs() const noexcept
+    {
+        return leaveTimestampMs_ == 0 ? 0 : (juce::Time::getMillisecondCounter() - leaveTimestampMs_);
+    }
+
+private:
+    PresetAccordionPopup& owner_;
+    juce::uint32          leaveTimestampMs_ = 0;
+};
+
+// ==========================================================
 // Scrollable preset group & item list hosted inside listViewport_ below sticky header
 // ==========================================================
 class PresetAccordionPopup::PresetListContent final : public juce::Component
@@ -590,6 +978,11 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
 
 PresetAccordionPopup::~PresetAccordionPopup()
 {
+    if (flyoutGraceTimer_ != nullptr)
+        flyoutGraceTimer_->cancel();
+    hideHoverBackdropOptionsFlyout();
+    backdropFlyout_.reset();
+    flyoutGraceTimer_.reset();
     hideHoverWireframePreview();
     previewWindow_.reset();
     if (globalListenerAdded_)
@@ -618,6 +1011,16 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
     {
         const int w = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (52);
         maxTextW = juce::jmax (maxTextW, w);
+    }
+    if (! state_.backdropItems.empty())
+    {
+        const int bw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.backdropGroupTitle, utilFont)) + PinkXP::ui (110);
+        maxTextW = juce::jmax (maxTextW, bw);
+        for (const auto& bi : state_.backdropItems)
+        {
+            const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (bi.label, subFont)) + PinkXP::ui (88);
+            maxTextW = juce::jmax (maxTextW, iw);
+        }
     }
     for (const auto& g : state_.groups)
     {
@@ -661,8 +1064,17 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
     if (! state_.utilityItems.empty())
         totalH -= utilGap;
 
+    if (! state_.backdropItems.empty())
+    {
+        if (! state_.utilityItems.empty())
+            totalH += utilGap;
+        totalH += utilH;
+        if (state_.backdropExpanded)
+            totalH += (int) state_.backdropItems.size() * (PinkXP::ui (25) + utilGap);
+    }
+
     const bool hasSearch = ! state_.groups.empty();
-    if (! state_.utilityItems.empty() && hasSearch)
+    if ((! state_.utilityItems.empty() || ! state_.backdropItems.empty()) && hasSearch)
         totalH += PinkXP::ui (kSepBandH);
     if (hasSearch)
         totalH += PinkXP::ui (kSearchRowH) + PinkXP::ui (kSearchGapPx);
@@ -670,7 +1082,9 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
     const auto rows = state_.buildVisibleRows();
     for (const auto& r : rows)
     {
-        if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem)
+        if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem
+            || r.kind == PresetAccordionVisibleRow::Kind::backdropHeader
+            || r.kind == PresetAccordionVisibleRow::Kind::backdropItem)
             continue;
         totalH += PinkXP::ui (r.kind == PresetAccordionVisibleRow::Kind::groupHeader ? kGroupRowH : kPresetRowH);
     }
@@ -685,19 +1099,15 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
                                                juce::Component* referenceComponent)
 {
     anchorScreenRc_ = anchorScreenRect;
-
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = displays.getDisplayForRect (anchorScreenRect);
-    if (disp == nullptr && referenceComponent != nullptr)
-        disp = displays.getDisplayForRect (referenceComponent->getScreenBounds());
-    if (disp == nullptr)
-        disp = displays.getPrimaryDisplay();
-
-    displayAreaRc_ = (disp != nullptr) ? disp->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
+    targetMonitor_  = y2k::ui::popup_guard::resolveSingleMonitor (referenceComponent, anchorScreenRect);
+    displayAreaRc_  = ! targetMonitor_.logicalWorkArea.isEmpty()
+                          ? targetMonitor_.logicalWorkArea
+                          : juce::Rectangle<int> (0, 0, 1280, 720);
 
     desktopPopup_ = true;
     dismissed_    = false;
 
+    y2k::ui::popup_guard::pinWindowToSingleMonitor (*this, targetMonitor_);
     setAlwaysOnTop (true);
     updatePopupDesktopBounds();
 
@@ -715,6 +1125,7 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
     juce::Desktop::getInstance().addGlobalMouseListener (&outsideClickListener_);
     globalListenerAdded_ = true;
     setVisible (true);
+    y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &targetMonitor_, 4);
     toFront (true);
     grabKeyboardFocus();
     repaint();
@@ -741,19 +1152,19 @@ void PresetAccordionPopup::updatePopupDesktopBounds()
         {
             y = anchorScreenRc_.getY() - sz.y - 2;
         }
-        x = juce::jlimit (displayAreaRc_.getX() + 4,
-                          juce::jmax (displayAreaRc_.getX() + 4, displayAreaRc_.getRight() - sz.x - 4),
-                          x);
-        y = juce::jlimit (displayAreaRc_.getY() + 4,
-                          juce::jmax (displayAreaRc_.getY() + 4, displayAreaRc_.getBottom() - sz.y - 4),
-                          y);
     }
+
+    const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+        { x, y, sz.x, sz.y }, displayAreaRc_, 4);
 
     // Guard: resizing/moving the temporary desktop peer on group toggle must never be mistaken
     // for a focus loss / outside interaction that dismisses the popup.
     const bool wasUpdating = updatingBounds_;
     updatingBounds_ = true;
-    setBounds (x, y, sz.x, sz.y);
+    y2k::ui::popup_guard::pinWindowToSingleMonitor (*this, targetMonitor_);
+    setBounds (clamped);
+    if (isOnDesktop())
+        y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &targetMonitor_, 4);
     rebuildRowLayouts();
     updatingBounds_ = wasUpdating;
 }
@@ -764,6 +1175,9 @@ void PresetAccordionPopup::dismiss()
         return;
     dismissed_ = true;
 
+    if (flyoutGraceTimer_ != nullptr)
+        flyoutGraceTimer_->cancel();
+    hideHoverBackdropOptionsFlyout();
     hideHoverWireframePreview();
 
     if (globalListenerAdded_)
@@ -804,6 +1218,23 @@ void PresetAccordionPopup::setSearchQueryText (const juce::String& query)
     else
         rebuildRowLayouts();
     updateHoverWireframePreview();
+    updateHoverBackdropOptionsFlyout();
+    repaint();
+    if (listContent_ != nullptr)
+        listContent_->repaint();
+}
+
+void PresetAccordionPopup::toggleBackdropSection()
+{
+    state_.toggleBackdrop();
+    if (! state_.backdropExpanded)
+        hideHoverBackdropOptionsFlyout();
+    if (desktopPopup_)
+        updatePopupDesktopBounds();
+    else
+        rebuildRowLayouts();
+    updateHoverWireframePreview();
+    updateHoverBackdropOptionsFlyout();
     repaint();
     if (listContent_ != nullptr)
         listContent_->repaint();
@@ -819,6 +1250,7 @@ void PresetAccordionPopup::toggleGroupAt (int groupIndex)
     else
         rebuildRowLayouts();
     updateHoverWireframePreview();
+    updateHoverBackdropOptionsFlyout();
     repaint();
     if (listContent_ != nullptr)
         listContent_->repaint();
@@ -860,6 +1292,8 @@ void PresetAccordionPopup::rebuildRowLayouts()
 {
     rowLayouts_.clear();
     utilCells_.clear();
+    backdropHeaderBounds_ = {};
+    backdropItemBounds_.clear();
     separatorY_           = -1;
     stickyHeaderBottomY_  = 0;
     searchBarBounds_      = {};
@@ -913,7 +1347,26 @@ void PresetAccordionPopup::rebuildRowLayouts()
     if (! state_.utilityItems.empty())
         y -= utilGap;
 
-    if (! state_.utilityItems.empty() && hasSearch)
+    if (! state_.backdropItems.empty())
+    {
+        if (! state_.utilityItems.empty())
+            y += utilGap;
+        backdropHeaderBounds_ = { innerX, y, innerW, utilH };
+        y += utilH;
+        if (state_.backdropExpanded)
+        {
+            const int bItemH = PinkXP::ui (25);
+            const int indent = PinkXP::ui (12);
+            for (size_t bi = 0; bi < state_.backdropItems.size(); ++bi)
+            {
+                y += utilGap;
+                backdropItemBounds_.push_back ({ innerX + indent, y, juce::jmax (24, innerW - indent), bItemH });
+                y += bItemH;
+            }
+        }
+    }
+
+    if ((! state_.utilityItems.empty() || ! state_.backdropItems.empty()) && hasSearch)
     {
         separatorY_ = y + PinkXP::ui (kSepBandH) / 2;
         y += PinkXP::ui (kSepBandH);
@@ -954,7 +1407,9 @@ void PresetAccordionPopup::rebuildRowLayouts()
     int listHeight = 0;
     for (const auto& r : rows)
     {
-        if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem)
+        if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem
+            || r.kind == PresetAccordionVisibleRow::Kind::backdropHeader
+            || r.kind == PresetAccordionVisibleRow::Kind::backdropItem)
             continue;
         listHeight += PinkXP::ui (r.kind == PresetAccordionVisibleRow::Kind::groupHeader ? kGroupRowH : kPresetRowH);
     }
@@ -978,6 +1433,17 @@ void PresetAccordionPopup::rebuildRowLayouts()
             if (r.itemIndex >= 0 && r.itemIndex < (int) utilCells_.size())
                 cellRc = utilCells_[(size_t) r.itemIndex].bounds;
             rowLayouts_.push_back ({ r, cellRc, true });
+        }
+        else if (r.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+        {
+            rowLayouts_.push_back ({ r, backdropHeaderBounds_, true });
+        }
+        else if (r.kind == PresetAccordionVisibleRow::Kind::backdropItem)
+        {
+            juce::Rectangle<int> itemRc;
+            if (r.itemIndex >= 0 && r.itemIndex < (int) backdropItemBounds_.size())
+                itemRc = backdropItemBounds_[(size_t) r.itemIndex];
+            rowLayouts_.push_back ({ r, itemRc, true });
         }
         else
         {
@@ -1021,6 +1487,129 @@ void PresetAccordionPopup::hideHoverWireframePreview()
         previewWindow_->hideCard();
 }
 
+bool PresetAccordionPopup::isRowBackdropOptions (int rowIdx) const noexcept
+{
+    if (rowIdx < 0 || rowIdx >= (int) rowLayouts_.size())
+        return false;
+    const auto& r = rowLayouts_[(size_t) rowIdx].row;
+    return r.enabled && r.icon == PresetAccordionIcon::backdropOptions;
+}
+
+void PresetAccordionPopup::hideHoverBackdropOptionsFlyout()
+{
+    if (flyoutGraceTimer_ != nullptr)
+        flyoutGraceTimer_->cancel();
+    if (backdropFlyout_ != nullptr)
+        backdropFlyout_->hideFlyout();
+}
+
+void PresetAccordionPopup::updateHoverBackdropOptionsFlyout (bool forceImmediateShow)
+{
+    if (dismissed_ || (! desktopPopup_ && ! forceImmediateShow))
+    {
+        hideHoverBackdropOptionsFlyout();
+        return;
+    }
+
+    int targetOptionsRow = -1;
+    if (isRowBackdropOptions (hoveredRow_))
+        targetOptionsRow = hoveredRow_;
+    else if (forceImmediateShow && isRowBackdropOptions (state_.focusedRowIndex))
+        targetOptionsRow = state_.focusedRowIndex;
+    else if (forceImmediateShow)
+    {
+        for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+        {
+            if (isRowBackdropOptions (i))
+            {
+                targetOptionsRow = i;
+                break;
+            }
+        }
+    }
+
+    if (targetOptionsRow >= 0)
+    {
+        if (flyoutGraceTimer_ != nullptr)
+            flyoutGraceTimer_->cancel();
+        hideHoverWireframePreview();
+
+        if (backdropFlyout_ == nullptr)
+        {
+            backdropFlyout_ = std::make_unique<BackdropOptionsFlyoutWindow> ([this]()
+            {
+                repaint();
+                if (listContent_ != nullptr)
+                    listContent_->repaint();
+            });
+        }
+
+        const auto localRowRc  = popupLocalRowBounds (targetOptionsRow);
+        const auto popupScreen = desktopPopup_ ? getScreenBounds() : getBounds();
+        const auto rowScreen   = desktopPopup_ ? localAreaToGlobal (localRowRc)
+                                               : localRowRc.translated (popupScreen.getX(), popupScreen.getY());
+        auto mon = targetMonitor_;
+        if (mon.logicalWorkArea.isEmpty())
+            mon.logicalWorkArea = ! displayAreaRc_.isEmpty() ? displayAreaRc_ : juce::Rectangle<int> (0, 0, 1920, 1080);
+
+        backdropFlyout_->showBesideRow (popupScreen, rowScreen, mon, desktopPopup_ && isOnDesktop());
+        repaint();
+        return;
+    }
+
+    if (backdropFlyout_ != nullptr && backdropFlyout_->isVisible())
+    {
+        // 若用户刚悬停到另一个带布局预览卡的预设项，立即收起选项飞出板以避免双侧卡重叠；
+        //   否则启动 150ms 斜向滑入宽限计时器，让鼠标从行左侧斜向划入右侧控制板的过程丝滑不断开。
+        if (previewWindow_ != nullptr && previewWindow_->isVisible())
+        {
+            hideHoverBackdropOptionsFlyout();
+            repaint();
+            return;
+        }
+        if (flyoutGraceTimer_ == nullptr)
+            flyoutGraceTimer_ = std::make_unique<FlyoutHoverGraceTimer> (*this);
+        flyoutGraceTimer_->armGraceCountdown();
+    }
+}
+
+void PresetAccordionPopup::handleBackdropFlyoutGraceTick()
+{
+    if (dismissed_ || backdropFlyout_ == nullptr || ! backdropFlyout_->isVisible())
+    {
+        if (flyoutGraceTimer_ != nullptr)
+            flyoutGraceTimer_->cancel();
+        return;
+    }
+
+    if (isRowBackdropOptions (hoveredRow_) || backdropFlyout_->isPointerOrDragActive())
+    {
+        if (flyoutGraceTimer_ != nullptr)
+            flyoutGraceTimer_->armGraceCountdown();
+        return;
+    }
+
+    if (flyoutGraceTimer_ != nullptr && flyoutGraceTimer_->elapsedSinceLeaveMs() >= 150)
+    {
+        hideHoverBackdropOptionsFlyout();
+        repaint();
+    }
+}
+
+bool PresetAccordionPopup::isEventInsideBackdropFlyout (const juce::MouseEvent& e) const noexcept
+{
+    if (backdropFlyout_ == nullptr || ! backdropFlyout_->isVisible())
+        return false;
+    if (e.eventComponent == backdropFlyout_.get()
+        || (e.eventComponent != nullptr && backdropFlyout_->isParentOf (e.eventComponent)))
+    {
+        return true;
+    }
+    if (backdropFlyout_->isOnDesktop() && backdropFlyout_->getScreenBounds().contains (e.getScreenPosition()))
+        return true;
+    return false;
+}
+
 void PresetAccordionPopup::updateHoverWireframePreview()
 {
     if (! desktopPopup_ || dismissed_ || ! isOnDesktop() || ! isVisible())
@@ -1037,12 +1626,17 @@ void PresetAccordionPopup::updateHoverWireframePreview()
         return;
     }
 
+    hideHoverBackdropOptionsFlyout();
+
     if (previewWindow_ == nullptr)
         previewWindow_ = std::make_unique<WireframePreviewWindow>();
 
     const auto localRowRc = popupLocalRowBounds (targetIdx);
     const auto rowScreenRc = localAreaToGlobal (localRowRc);
-    previewWindow_->showForItem (*item, getScreenBounds(), rowScreenRc, displayAreaRc_);
+    auto mon = targetMonitor_;
+    if (mon.logicalWorkArea.isEmpty())
+        mon.logicalWorkArea = displayAreaRc_;
+    previewWindow_->showForItem (*item, getScreenBounds(), rowScreenRc, mon);
 }
 
 int PresetAccordionPopup::headerUtilIndexAt (juce::Point<int> pt) const noexcept
@@ -1114,12 +1708,49 @@ juce::String PresetAccordionPopup::getSearchEditorTextForTest() const
     return searchEditor_ != nullptr ? searchEditor_->getText() : juce::String {};
 }
 
+juce::Rectangle<int> PresetAccordionPopup::getBackdropOptionsRowBoundsForTest() const noexcept
+{
+    for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+        if (rowLayouts_[(size_t) i].row.icon == PresetAccordionIcon::backdropOptions)
+            return popupLocalRowBounds (i);
+    return {};
+}
+
+bool PresetAccordionPopup::isBackdropOptionsFlyoutVisibleForTest() const noexcept
+{
+    return backdropFlyout_ != nullptr && backdropFlyout_->isVisible();
+}
+
+juce::Component* PresetAccordionPopup::getBackdropOptionsFlyoutComponentForTest() const noexcept
+{
+    return backdropFlyout_.get();
+}
+
+void PresetAccordionPopup::simulateHoverAtPopupPointForTest (juce::Point<int> popupPt)
+{
+    const int utilIdx = headerUtilIndexAt (popupPt);
+    const int idx     = rowIndexAt (popupPt);
+    hoveredRow_           = idx;
+    hoveredHeaderUtilIdx_ = utilIdx;
+    if (idx >= 0 && idx < (int) rowLayouts_.size() && rowLayouts_[(size_t) idx].row.enabled)
+        state_.focusedRowIndex = idx;
+    updateHoverWireframePreview();
+    updateHoverBackdropOptionsFlyout (/*forceImmediateShow=*/isRowBackdropOptions (idx));
+    repaint();
+    if (listContent_ != nullptr)
+        listContent_->repaint();
+}
+
 bool PresetAccordionPopup::isPointerInteractingInside() const noexcept
 {
     if (! desktopPopup_ || ! isOnDesktop())
         return false;
     const auto mousePos = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
-    return getScreenBounds().contains (mousePos);
+    if (getScreenBounds().contains (mousePos))
+        return true;
+    if (backdropFlyout_ != nullptr && backdropFlyout_->isPointerOrDragActive())
+        return true;
+    return false;
 }
 
 void PresetAccordionPopup::resized()
@@ -1204,6 +1835,158 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
         }
         g.setColour (textCol);
         PinkXP::SymbolGlyphs::drawText (g, u.label, textRc, juce::Justification::centredLeft, utilFont);
+    }
+
+    // 2.1) Sticky Backdrop Mode Selector (collapsible strip with custom 14x14 Y2K pixel icons)
+    if (! backdropHeaderBounds_.isEmpty())
+    {
+        int bhRowIdx = -1;
+        for (int ri = 0; ri < (int) rowLayouts_.size(); ++ri)
+        {
+            if (rowLayouts_[(size_t) ri].row.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+            {
+                bhRowIdx = ri;
+                break;
+            }
+        }
+        const bool bhHot = (bhRowIdx >= 0 && (bhRowIdx == hoveredRow_ || bhRowIdx == state_.focusedRowIndex));
+        const bool nonDefaultActive = (bhRowIdx >= 0 && rowLayouts_[(size_t) bhRowIdx].row.hasActiveChild);
+        const auto bhBg = bhHot
+                              ? PinkXP::sel
+                              : ((state_.backdropExpanded || nonDefaultActive)
+                                     ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.18f)
+                                     : PinkXP::btnFace);
+        g.setColour (bhBg);
+        g.fillRect (backdropHeaderBounds_);
+        g.setColour (nonDefaultActive && ! bhHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.80f));
+        g.drawRect (backdropHeaderBounds_, 1);
+
+        const auto bhFg = bhHot ? PinkXP::selInk : PinkXP::readableInkOn (bhBg);
+        auto work = backdropHeaderBounds_.reduced (PinkXP::ui (6), 0);
+
+        // Hard pixel disclosure triangle on right + active backdrop badge
+        const int triSize = juce::jmax (5, PinkXP::ui (6));
+        const auto triSlot = work.removeFromRight (PinkXP::ui (10));
+        {
+            const int tx  = triSlot.getCentreX() - triSize / 2;
+            const int tcy = triSlot.getCentreY();
+            juce::Path tri;
+            if (state_.backdropExpanded)
+            {
+                tri.addTriangle ((float) tx, (float) (tcy - triSize / 2),
+                                 (float) (tx + triSize), (float) (tcy - triSize / 2),
+                                 (float) (tx + triSize / 2), (float) (tcy + triSize / 2));
+            }
+            else
+            {
+                tri.addTriangle ((float) (tx + 1), (float) (tcy - triSize / 2),
+                                 (float) (tx + 1), (float) (tcy + triSize / 2),
+                                 (float) (tx + triSize), (float) tcy);
+            }
+            g.setColour (bhFg);
+            g.fillPath (tri);
+        }
+
+        if (bhRowIdx >= 0 && rowLayouts_[(size_t) bhRowIdx].row.badgeTag.isNotEmpty())
+        {
+            const auto badgeFont = PinkXP::getNoteFont (9.6f, juce::Font::bold);
+            const auto badgeText = rowLayouts_[(size_t) bhRowIdx].row.badgeTag;
+            const int maxBadgeW  = juce::jmax (PinkXP::ui (60), work.getWidth() / 2);
+            const int rawBadgeW  = juce::GlyphArrangement::getStringWidthInt (badgeFont, badgeText) + PinkXP::ui (10);
+            const int badgeW     = juce::jmin (maxBadgeW, rawBadgeW);
+            work.removeFromRight (PinkXP::ui (4));
+            const auto badgeRc   = work.removeFromRight (badgeW).reduced (0, PinkXP::ui (4));
+            const auto badgeBg   = bhHot ? PinkXP::dark : (nonDefaultActive ? PinkXP::sel : PinkXP::content);
+            const auto badgeFg   = bhHot ? juce::Colours::white : (nonDefaultActive ? PinkXP::selInk : PinkXP::ink);
+            g.setColour (badgeBg);
+            g.fillRect (badgeRc);
+            g.setColour (PinkXP::dark);
+            g.drawRect (badgeRc, 1);
+            g.setColour (badgeFg);
+            PinkXP::SymbolGlyphs::drawText (g, badgeText, badgeRc.reduced (PinkXP::ui (3), 0),
+                                            juce::Justification::centred, badgeFont);
+            work.removeFromRight (PinkXP::ui (4));
+        }
+
+        const auto iconSlot = work.removeFromLeft (PinkXP::ui (17));
+        work.removeFromLeft (PinkXP::ui (5));
+        drawY2KPixelIcon (g, iconSlot, PresetAccordionIcon::backdropMode, bhFg, PinkXP::sel, bhHot);
+        g.setColour (bhFg);
+        PinkXP::SymbolGlyphs::drawText (g, state_.backdropGroupTitle, work, juce::Justification::centredLeft, utilFont);
+
+        if (state_.backdropExpanded && ! backdropItemBounds_.empty())
+        {
+            const int railX  = backdropHeaderBounds_.getX() + PinkXP::ui (5);
+            const int railY0 = backdropHeaderBounds_.getBottom() + 1;
+            const int railY1 = backdropItemBounds_.back().getBottom();
+            g.setColour (PinkXP::sel);
+            g.fillRect (railX, railY0, 2, juce::jmax (1, railY1 - railY0));
+
+            const auto itemFont = PinkXP::getNoteFont (11.4f, juce::Font::plain);
+            const auto itemBold = PinkXP::getNoteFont (11.4f, juce::Font::bold);
+            for (int ri = 0; ri < (int) rowLayouts_.size(); ++ri)
+            {
+                const auto& rl = rowLayouts_[(size_t) ri];
+                if (rl.row.kind != PresetAccordionVisibleRow::Kind::backdropItem)
+                    continue;
+                const auto rc    = rl.bounds;
+                const bool flyoutActive = (rl.row.icon == PresetAccordionIcon::backdropOptions
+                                           && isBackdropOptionsFlyoutVisibleForTest());
+                const bool isHot = rl.row.enabled && (ri == hoveredRow_ || ri == state_.focusedRowIndex);
+                const auto bg    = isHot
+                                       ? PinkXP::sel
+                                       : ((rl.row.active || flyoutActive)
+                                              ? PinkXP::content.interpolatedWith (PinkXP::sel, 0.22f)
+                                              : PinkXP::content);
+                g.setColour (bg);
+                g.fillRect (rc);
+                g.setColour ((rl.row.active || flyoutActive) && ! isHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.65f));
+                g.drawRect (rc, 1);
+
+                const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+                auto textRc = rc.reduced (PinkXP::ui (6), 0);
+                if (rl.row.active)
+                {
+                    const juce::String tagStr = y2k::tr ("IN USE");
+                    const auto tagFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+                    const int tagW = juce::GlyphArrangement::getStringWidthInt (tagFont, tagStr) + PinkXP::ui (8);
+                    if (textRc.getWidth() > tagW + PinkXP::ui (70))
+                    {
+                        const auto tagRc = textRc.removeFromRight (tagW).reduced (0, PinkXP::ui (4));
+                        textRc.removeFromRight (PinkXP::ui (4));
+                        g.setColour (isHot ? PinkXP::dark : PinkXP::sel);
+                        g.fillRect (tagRc);
+                        g.setColour (PinkXP::dark);
+                        g.drawRect (tagRc, 1);
+                        g.setColour (isHot ? juce::Colours::white : PinkXP::selInk);
+                        g.setFont (tagFont);
+                        g.drawText (tagStr, tagRc, juce::Justification::centred, false);
+                    }
+                }
+                else if (rl.row.badgeTag == ">")
+                {
+                    // 右侧硬像素展开小三角（标识点击打开「透明/绿幕选项」子面板）
+                    const auto arrowArea = textRc.removeFromRight (PinkXP::ui (12));
+                    const int triSz = juce::jmax (5, PinkXP::ui (6));
+                    const int tx    = arrowArea.getCentreX() - triSz / 3;
+                    const int tcy   = arrowArea.getCentreY();
+                    juce::Path tri;
+                    tri.addTriangle ((float) tx, (float) (tcy - triSz / 2),
+                                     (float) tx, (float) (tcy + triSz / 2),
+                                     (float) (tx + triSz), (float) tcy);
+                    g.setColour (fg);
+                    g.fillPath (tri);
+                }
+
+                const auto biIconSlot = textRc.removeFromLeft (PinkXP::ui (16));
+                textRc.removeFromLeft (PinkXP::ui (5));
+                drawY2KPixelIcon (g, biIconSlot, rl.row.icon, fg, PinkXP::sel, isHot);
+                g.setColour (fg);
+                PinkXP::SymbolGlyphs::drawText (g, rl.row.label, textRc,
+                                                juce::Justification::centredLeft,
+                                                rl.row.active ? itemBold : itemFont);
+            }
+        }
     }
 
     // 2.2) Sticky Separator between utility strip and search / preset list
@@ -1423,6 +2206,7 @@ void PresetAccordionPopup::handlePointerMove (juce::Point<int> popupPt)
         if (idx >= 0 && idx < (int) rowLayouts_.size() && rowLayouts_[(size_t) idx].row.enabled)
             state_.focusedRowIndex = idx;
         updateHoverWireframePreview();
+        updateHoverBackdropOptionsFlyout();
         repaint();
         if (listContent_ != nullptr)
             listContent_->repaint();
@@ -1436,6 +2220,7 @@ void PresetAccordionPopup::handlePointerExit()
         hoveredRow_           = -1;
         hoveredHeaderUtilIdx_ = -1;
         updateHoverWireframePreview();
+        updateHoverBackdropOptionsFlyout();
         repaint();
         if (listContent_ != nullptr)
             listContent_->repaint();
@@ -1465,6 +2250,11 @@ void PresetAccordionPopup::OutsideClickDismissListener::mouseDown (const juce::M
     // Clicks delivered to the popup itself (or its children) are handled ONLY by the popup's own
     // mouseUp -> never dismiss, never toggle twice.
     if (e.eventComponent == &o || (e.eventComponent != nullptr && o.isParentOf (e.eventComponent)))
+        return;
+
+    // Clicks inside the hover-expanded "Transparent / Green Screen Options" flyout belong to this
+    // popup session -> keep PresetAccordionPopup open with its expanded state intact!
+    if (o.isEventInsideBackdropFlyout (e))
         return;
 
     if (o.getScreenBounds().contains (e.getScreenPosition()))
@@ -1507,6 +2297,24 @@ void PresetAccordionPopup::handlePointerUp (juce::Point<int> popupPt)
     if (! row.enabled)
         return;
 
+    if (row.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+    {
+        toggleBackdropSection();
+        for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+        {
+            if (rowLayouts_[(size_t) i].row.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+            {
+                state_.focusedRowIndex = i;
+                hoveredRow_ = i;
+                break;
+            }
+        }
+        repaint();
+        if (listContent_ != nullptr)
+            listContent_->repaint();
+        return;
+    }
+
     if (row.kind == PresetAccordionVisibleRow::Kind::groupHeader)
     {
         const int gIdx = row.groupIndex;
@@ -1522,6 +2330,17 @@ void PresetAccordionPopup::handlePointerUp (juce::Point<int> popupPt)
                 break;
             }
         }
+        repaint();
+        if (listContent_ != nullptr)
+            listContent_->repaint();
+        return;
+    }
+
+    if (row.icon == PresetAccordionIcon::backdropOptions)
+    {
+        state_.focusedRowIndex = idx;
+        hoveredRow_            = idx;
+        updateHoverBackdropOptionsFlyout (/*forceImmediateShow=*/true);
         repaint();
         if (listContent_ != nullptr)
             listContent_->repaint();
@@ -1555,6 +2374,7 @@ void PresetAccordionPopup::mouseWheelMove (const juce::MouseEvent& e, const juce
     {
         listViewport_->setViewPosition (0, next);
         updateHoverWireframePreview();
+        updateHoverBackdropOptionsFlyout();
         repaint();
         listContent_->repaint();
     }
@@ -1579,6 +2399,7 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
         hoveredRow_ = state_.focusedRowIndex;
         ensureRowVisible (hoveredRow_);
         updateHoverWireframePreview();
+        updateHoverBackdropOptionsFlyout();
         repaint();
         if (listContent_ != nullptr)
             listContent_->repaint();
@@ -1590,6 +2411,7 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
         hoveredRow_ = state_.focusedRowIndex;
         ensureRowVisible (hoveredRow_);
         updateHoverWireframePreview();
+        updateHoverBackdropOptionsFlyout();
         repaint();
         if (listContent_ != nullptr)
             listContent_->repaint();
@@ -1600,6 +2422,16 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
     {
         if (state_.focusedRowIndex < 0 && state_.searchQuery.trim().isNotEmpty())
             state_.moveFocus (1);
+
+        if (state_.focusedRowIndex >= 0 && isRowBackdropOptions (state_.focusedRowIndex))
+        {
+            hoveredRow_ = state_.focusedRowIndex;
+            updateHoverBackdropOptionsFlyout (/*forceImmediateShow=*/true);
+            repaint();
+            if (listContent_ != nullptr)
+                listContent_->repaint();
+            return true;
+        }
 
         const int actionId = state_.activateFocusedRow();
         if (actionId > 0)
@@ -1615,6 +2447,7 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
             hoveredRow_ = state_.focusedRowIndex;
             ensureRowVisible (hoveredRow_);
             updateHoverWireframePreview();
+            updateHoverBackdropOptionsFlyout();
             repaint();
             if (listContent_ != nullptr)
                 listContent_->repaint();

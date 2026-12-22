@@ -44,6 +44,7 @@ public:
     void mouseDrag        (const juce::MouseEvent& e) override;
     void mouseUp          (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void onResetExtraDefaults() override;
     void mouseWheelMove   (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
     enum class StyleMode : int
@@ -79,8 +80,11 @@ public:
     FftMode      getFftMode()      const noexcept { return fftMode; }
     float        getCameraYawDeg()   const noexcept { return camYawDeg; }
     float        getCameraPitchDeg() const noexcept { return camPitchDeg; }
+    float        getEffectiveYawDeg()   const noexcept { return effectiveYawDeg(); }
+    float        getEffectivePitchDeg() const noexcept { return effectivePitchDeg(); }
     float        getCameraZoom()     const noexcept { return camZoom; }
     bool         isCameraDragging()  const noexcept { return draggingCamera_; }
+    void         stepCameraAnimationForTest (float dtSec) noexcept;
     AnalyserHub::FftSpec activeFftSpec() const noexcept;
 
     void setCameraAngles (float yawDeg, float pitchDeg, float zoom = -1.0f);
@@ -156,6 +160,8 @@ private:
     CameraFit computeCameraFit (juce::Rectangle<int> plot) const noexcept;
     float     effectiveYawDeg() const noexcept;
     float     effectivePitchDeg() const noexcept;
+    float     clampBasePitchDeg (float rawPitch) const noexcept;
+    void      stepCameraAnimation (float dtSec, bool* outCameraMoved = nullptr, bool* outHudChanged = nullptr) noexcept;
     static void presetAnglesFor (CameraPreset preset, float& outYaw, float& outPitch) noexcept;
 
     void buildSceneVertices (std::vector<float>& outVerts,
@@ -195,14 +201,14 @@ private:
 
     // ---- 三维交互相机状态 ----
     StyleMode    renderStyle  = StyleMode::floatingSilk;
-    CameraPreset cameraPreset = CameraPreset::classicRight;
+    CameraPreset cameraPreset = CameraPreset::autoOrbit;
     float  camYawDeg          = -28.0f;
-    float  camPitchDeg        =  32.0f;
+    float  camPitchDeg        =  30.0f;
     float  camZoom            =   1.0f;
     float  velYawDeg_         =   0.0f;
     float  velPitchDeg_       =   0.0f;
     float  targetYawDeg_      = -28.0f;
-    float  targetPitchDeg_    =  32.0f;
+    float  targetPitchDeg_    =  30.0f;
     float  targetZoom_        =   1.0f;
     bool   glidingToPreset_   = false;
     bool   draggingCamera_    = false;

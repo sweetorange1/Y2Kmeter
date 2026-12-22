@@ -4,6 +4,7 @@
 // ==========================================================
 
 #include "OnboardingFlow.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
 #include <algorithm>
@@ -139,7 +140,7 @@ int getStepCount (Scenario s) noexcept
 
 bool defaultAutostartForScenario (Scenario s) noexcept
 {
-    return (s == Scenario::musicDesk || s == Scenario::pixelPet);
+    return s != Scenario::none;
 }
 
 bool resolveFirstRunCompleted (bool hasFirstRunKey,
@@ -2022,6 +2023,7 @@ OnboardingChooserDialog::OnboardingChooserDialog (juce::Rectangle<int> anchorScr
    #endif
 
     setVisible (true);
+    recenterInAnchorDisplay (anchorScreenBounds_);
     toFront (true);
     if (content_ != nullptr)
     {
@@ -2041,22 +2043,11 @@ void OnboardingChooserDialog::recenterInAnchorDisplay (juce::Rectangle<int> anch
     if (content_ == nullptr)
         return;
 
-    auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* disp = ! anchorScreenBounds.isEmpty()
-                           ? displays.getDisplayForRect (anchorScreenBounds)
-                           : displays.getPrimaryDisplay();
-    const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                          ? disp->userArea
-                          : juce::Rectangle<int> (0, 0, 1280, 720);
-
     const auto req = content_->computeRequiredSize();
-    const int w = juce::jmin (req.x, juce::jmax (520, area.getWidth()  - 32));
-    const int h = juce::jmin (req.y, juce::jmax (380, area.getHeight() - 32));
-
-    setSize (w, h);
-    setBounds (area.getCentreX() - w / 2,
-               area.getCentreY() - h / 2,
-               w, h);
+    const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+        *this, req.x, req.y, anchorScreenBounds, nullptr, false, 14);
+    if (isOnDesktop())
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 10);
 }
 
 void OnboardingChooserDialog::refreshLanguageAndTheme()
@@ -2065,19 +2056,11 @@ void OnboardingChooserDialog::refreshLanguageAndTheme()
     setBackgroundColour (PinkXP::face);
     if (content_ != nullptr)
     {
-        const auto curCentre = getBounds().getCentre();
+        const auto curBounds = getBounds();
         const auto req       = content_->computeRequiredSize();
-        auto& displays       = juce::Desktop::getInstance().getDisplays();
-        const auto* disp     = displays.getDisplayForPoint (curCentre);
-        const auto area      = (disp != nullptr && ! disp->userArea.isEmpty())
-                                   ? disp->userArea
-                                   : juce::Rectangle<int> (0, 0, 1280, 720);
-
-        const int w = juce::jmin (req.x, juce::jmax (520, area.getWidth()  - 32));
-        const int h = juce::jmin (req.y, juce::jmax (380, area.getHeight() - 32));
-        const int x = juce::jlimit (area.getX() + 8, juce::jmax (area.getX() + 8, area.getRight()  - w - 8), curCentre.x - w / 2);
-        const int y = juce::jlimit (area.getY() + 8, juce::jmax (area.getY() + 8, area.getBottom() - h - 8), curCentre.y - h / 2);
-        setBounds (x, y, w, h);
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, req.x, req.y, curBounds, this, true /*centerAroundAnchor*/, 10);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon, false, 8);
         content_->refreshLanguageAndTheme();
     }
     repaint();

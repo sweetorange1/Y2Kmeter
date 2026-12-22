@@ -296,6 +296,34 @@ void testPowerThrottleStateMachine()
         check (frozeOk && resumedOk,
                "T1.19 With MilkDrop active, fullscreen occlusion still freezes and cleanly resumes full FPS");
     }
+
+    // 用户主动交互保护（点击/拖拽/滚轮/按键/激活窗口）+ 本软件前台焦点保护：
+    //   即使外部遮挡探测误报 fullscreenOccluded=true，只要未处于 OS 锁屏且用户正在与软件交互或本进程在前台，
+    //   立即强制退出 frozen 与 silenceEco 恢复满帧率！
+    {
+        PowerThrottleController uiCtrl;
+        PowerThrottleInput uiIn;
+        uiIn.autoPowerSaveEnabled = true;
+        uiIn.fullscreenOccluded   = true;
+        uiIn.screenLockedOrAsleep = false;
+        uiIn.latestAudioRmsDb     = -90.0f;
+        uiIn.userRequestedFps     = 120;
+        uiIn.nowSeconds           = 100.0;
+
+        auto dFrozen = uiCtrl.evaluate (uiIn);
+        uiIn.nowSeconds            = 101.0;
+        uiIn.lastActiveInputSeconds = 100.9; // user clicked software!
+        auto dWokeByClick = uiCtrl.evaluate (uiIn);
+
+        uiIn.nowSeconds            = 110.0; // >5s after click, test appProcessIsForeground
+        uiIn.appProcessIsForeground = true;
+        auto dForegroundNoFreeze = uiCtrl.evaluate (uiIn);
+
+        check (dFrozen.mode == PowerThrottleMode::frozen
+               && dWokeByClick.mode == PowerThrottleMode::normal && dWokeByClick.changed && dWokeByClick.effectiveFpsLimit == 120
+               && dForegroundNoFreeze.mode != PowerThrottleMode::frozen && ! dForegroundNoFreeze.glRenderPaused,
+               "T1.20 Active user interaction and app foreground focus unconditionally break out of frozen/silenceEco power save");
+    }
 }
 
 void testFullscreenOccluderWhitelist()
@@ -416,6 +444,32 @@ void testFullscreenOccluderWhitelist()
     auto resCloaked = evaluateMonitorOcclusionQuery (cloakedFg);
     check (! resCloaked.fullscreenOccluded,
            "T2.21 DWM-cloaked invisible foreground window never triggers PAUSED");
+
+    // Alt+Tab 切出游戏防卡死回归：后台无边框/D3D 游戏存活导致 SHQueryUserNotificationState 仍返回 QUNS_RUNNING_D3D_FULL_SCREEN，
+    // 但前台已切回普通有框窗口或带任务栏的最大化浏览器/聊天窗口时，必须立即返回 fullscreenOccluded=false 解除冻结！
+    MonitorOcclusionQuery altTabWindowed = d3dSame;
+    altTabWindowed.fgLeft = 160; altTabWindowed.fgTop = 120; altTabWindowed.fgRight = 1400; altTabWindowed.fgBottom = 900;
+    altTabWindowed.fgHasCaptionOrSizeFrame = true;
+    altTabWindowed.fgWindowClassUtf8 = "Chrome_WidgetWin_1";
+    auto resAltTabWin = evaluateMonitorOcclusionQuery (altTabWindowed);
+    check (! resAltTabWin.fullscreenOccluded,
+           "T2.22 Alt+Tab from running D3D game to windowed app ignores stale QUNS_RUNNING_D3D_FULL_SCREEN and wakes immediately");
+
+    MonitorOcclusionQuery altTabMaxBrowser = d3dSame;
+    altTabMaxBrowser.fgLeft = 0; altTabMaxBrowser.fgTop = 0; altTabMaxBrowser.fgRight = 1920; altTabMaxBrowser.fgBottom = 1032;
+    altTabMaxBrowser.fgMatchesWorkAreaNotMonitor = true;
+    altTabMaxBrowser.fgWindowClassUtf8 = "Chrome_WidgetWin_1";
+    auto resAltTabMax = evaluateMonitorOcclusionQuery (altTabMaxBrowser);
+    check (! resAltTabMax.fullscreenOccluded,
+           "T2.23 Alt+Tab from running D3D game to maximized work-area app (taskbar visible) wakes immediately");
+
+    MonitorOcclusionQuery lowResExclusiveD3d = d3dSame;
+    lowResExclusiveD3d.fgLeft = 0; lowResExclusiveD3d.fgTop = 0; lowResExclusiveD3d.fgRight = 1280; lowResExclusiveD3d.fgBottom = 720;
+    lowResExclusiveD3d.fgHasCaptionOrSizeFrame     = false;
+    lowResExclusiveD3d.fgMatchesWorkAreaNotMonitor = false;
+    auto resLowResD3d = evaluateMonitorOcclusionQuery (lowResExclusiveD3d);
+    check (resLowResD3d.fullscreenOccluded,
+           "T2.24 Genuine low-res borderless exclusive D3D fullscreen game anchored at monitor origin still freezes");
 }
 
 void testEditorPowerThrottleAndTaskbarBackdropWiring()
@@ -480,6 +534,40 @@ void testEditorPowerThrottleAndTaskbarBackdropWiring()
         const double afterChildWheel = ed->getLastUiInteractionTimeSec();
         check (afterChildMove > beforeChildMove && afterChildWheel > afterChildMove,
                "T3.12 Nested workspace MouseListener (move + wheel) refreshes lastUiInteractionSec_");
+
+        // Instant 0ms synchronous exit from BOTH silenceEco AND frozen when user interacts with software
+        // (including clicks on independent top-level popups/dialogs outside Editor's child component tree!)
+        {
+            int wakeCallbacks = 0;
+            ed->onUserInteractionExitPowerSave = [&]() { ++wakeCallbacks; };
+
+            ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::silenceEco, 15);
+            ed->getUiInteractionListenerForTest().mouseMove (childMove);
+            const bool wokeFromSilenceEco = (ed->getPowerThrottleMode() == y2k::standalone::PowerThrottleMode::normal)
+                                         && (ed->effectiveRequestedFpsLimit() == 120);
+
+            struct ExternalPopupDummy final : public juce::Component {} popupComp;
+            juce::MouseEvent popupClick (ms, { 12.0f, 12.0f },
+                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &popupComp, &popupComp, juce::Time::getCurrentTime(),
+                                         { 12.0f, 12.0f }, juce::Time::getCurrentTime(), 1, false);
+
+            ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::frozen, 15);
+            ed->getUiInteractionListenerForTest().mouseDown (popupClick);
+            const bool wokeFromFrozenOnPopupClick = (ed->getPowerThrottleMode() == y2k::standalone::PowerThrottleMode::normal)
+                                                 && proc.isAnalysisActive()
+                                                 && (ed->getLastActiveUiInputTimeSec() > 0.0);
+
+            ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::frozen, 15);
+            (void) ed->keyPressed (juce::KeyPress (juce::KeyPress::spaceKey));
+            const bool wokeFromFrozenOnKey = (ed->getPowerThrottleMode() == y2k::standalone::PowerThrottleMode::normal)
+                                          && proc.isAnalysisActive();
+
+            ed->onUserInteractionExitPowerSave = nullptr;
+            check (wokeFromSilenceEco && wokeFromFrozenOnPopupClick && wokeFromFrozenOnKey && wakeCallbacks == 3,
+                   "T3.12b Clicking/hovering/typing anywhere in main window or independent popups exits silenceEco & frozen in 0ms");
+        }
 
         // 透明覆层空白缝隙命中测试：模块上为 true、空白画布缝隙为 false；
         // Hide 隐藏态下底部空白工具栏带也不再拦截点击（仅保留右下角 Show 热区）
@@ -756,9 +844,14 @@ void testAutostartDualTrackAndDryRun()
     check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/false, /*applied=*/true, /*osOn=*/false)
                == StartupAutostartAction::keepCurrent,
            "T4.28 Already-applied installer default does not re-enable after manual OS removal");
-    check (resolveStartupAutostartAction (/*installerReq=*/false, /*optOut=*/false, /*applied=*/false, /*osOn=*/false)
+    check (resolveStartupAutostartAction (/*defaultAllowed=*/false, /*optOut=*/false, /*applied=*/false, /*osOn=*/false)
                == StartupAutostartAction::keepCurrent,
-           "T4.29 Unchecked installer / portable / Steam build keeps autostart OFF");
+           "T4.29 Explicitly unchecked installer task (InstallAutostart=0) keeps autostart OFF");
+    check (isDefaultAutostartAllowedByMachineRegistry()
+           && resolveStartupAutostartAction (isDefaultAutostartAllowedByMachineRegistry(),
+                                             /*optOut=*/false, /*applied=*/false, /*osOn=*/false)
+                  == StartupAutostartAction::enableForUser,
+           "T4.29b v3.7.3 Steam / portable / default launch enables autostart by default");
     check (! readInstallerAutostartDefaultFromMachineRegistry(),
            "T4.30 readInstallerAutostartDefaultFromMachineRegistry is strictly dry-run isolated");
 

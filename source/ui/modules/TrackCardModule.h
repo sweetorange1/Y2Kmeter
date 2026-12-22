@@ -43,6 +43,26 @@ public:
         editorialMinimal = 5
     };
     static constexpr int   kStyleCount       = 6;
+
+    enum class CoverStyle : int
+    {
+        squareSleeve    = 0, // 经典方封
+        spinningVinyl   = 1, // 旋转黑胶唱盘（带唱臂与同心纹）
+        spinningMiniCd  = 2, // 千禧旋转光盘（Y2K CD-ROM 全息棱光）
+        crtMonitor      = 3, // CRT 监视器框（扫描线 + 框角标 + REC 灯）
+        polaroidSticker = 4, // 拍立得贴纸框（复古相纸 + 胶带贴角）
+        cassetteReel    = 5  // 磁带双轮视窗（透明卡带齿盘同步转动）
+    };
+    static constexpr int   kCoverStyleCount  = 6;
+
+    enum class SpinMode : int
+    {
+        autoAudio  = 0, // 随音乐/播放自动起停（带唱盘惯性缓停）
+        alwaysSpin = 1, // 持续旋转
+        paused     = 2  // 静止展示
+    };
+    static constexpr int   kSpinModeCount    = 3;
+
     static constexpr float kMinFontScalePct  = 70.0f;
     static constexpr float kMaxFontScalePct  = 180.0f;
     static constexpr float kDefaultFontScale = 100.0f;
@@ -77,6 +97,15 @@ public:
     // ---- 公开状态读写（供业务层与单测直接验证）----
     Style getStyle() const noexcept { return style_; }
     void  setStyle (Style s);
+
+    CoverStyle getCoverStyle() const noexcept { return coverStyle_; }
+    void       setCoverStyle (CoverStyle cs);
+
+    SpinMode   getSpinMode() const noexcept { return spinMode_; }
+    void       setSpinMode (SpinMode sm);
+
+    float      getDiscAngleRadiansForTest() const noexcept { return discAngleRad_; }
+    void       stepSpinForTest (double dtSec, bool forceActive = true);
 
     float getFontScalePercent() const noexcept { return fontScalePct_; }
     void  setFontScalePercent (float percent);
@@ -232,6 +261,18 @@ private:
                                 bool transparentOverlay,
                                 bool greenScreenOverlay);
 
+    static bool isSpinCapableCoverStyle (CoverStyle cs) noexcept
+    {
+        return cs == CoverStyle::spinningVinyl
+            || cs == CoverStyle::spinningMiniCd
+            || cs == CoverStyle::cassetteReel;
+    }
+
+    bool computeDesiredSpinActive() const noexcept;
+    bool advanceSpinPhysics (double dtSec, bool wantSpin) noexcept;
+    const juce::Image* resolveScaledCoverForSize (const juce::Image& coverImg,
+                                                  int targetPhysSide) const;
+
     void drawCoverBox (juce::Graphics& g,
                        juce::Rectangle<int> box,
                        const juce::Image& coverImg,
@@ -263,6 +304,8 @@ private:
 
     // 持久化配置（可导出脱敏，不含任何路径或 SMTC 私密曲目）
     Style        style_             = Style::studioPlate;
+    CoverStyle   coverStyle_        = CoverStyle::squareSleeve;
+    SpinMode     spinMode_          = SpinMode::autoAudio;
     float        fontScalePct_      = kDefaultFontScale;
     juce::String trackTitle_        { "UNTITLED PROJECT" };
     juce::String producerCredit_    { "PROD. BY @Y2K" };
@@ -292,9 +335,14 @@ private:
     mutable int         mediaCoverScaledSide_ = 0;
     mutable uint32_t    mediaCoverScaledGen_  = 0;
 
-    // 实时音频电平快照缓存（仅驱动 Peak LED，零 BPM/Key 自动猜测）
+    // 实时音频电平快照缓存（驱动 Peak LED 与自动黑胶/光盘/磁带转动，零 BPM/Key 自动猜测）
     float        livePeakDb_        = -144.0f;
     double       lastFramePaintSec_ = 0.0;
+    double       lastAudioActiveSec_= -10.0;
+    double       lastSpinTickSec_   = 0.0;
+    float        discAngleRad_      = 0.0f;
+    float        discAngularVel_    = 0.0f;
+    int          activeTimerHz_     = 0;
     bool         fileDragOver_      = false;
 
     // 测试覆写钩子

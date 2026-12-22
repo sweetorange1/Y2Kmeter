@@ -959,16 +959,26 @@ void Spectrogram3DModule::presetAnglesFor (CameraPreset preset, float& outYaw, f
 
 float Spectrogram3DModule::effectiveYawDeg() const noexcept
 {
-    if (cameraPreset == CameraPreset::autoOrbit && ! draggingCamera_)
+    if (cameraPreset == CameraPreset::autoOrbit)
         return wrapDeg180 (camYawDeg + 34.0f * (float) std::sin (orbitPhase_));
     return camYawDeg;
 }
 
 float Spectrogram3DModule::effectivePitchDeg() const noexcept
 {
-    if (cameraPreset == CameraPreset::autoOrbit && ! draggingCamera_)
+    if (cameraPreset == CameraPreset::autoOrbit)
         return juce::jlimit (8.0f, 78.0f, camPitchDeg + 7.5f * (float) std::cos (orbitPhase_ * 0.72));
     return camPitchDeg;
+}
+
+float Spectrogram3DModule::clampBasePitchDeg (float rawPitch) const noexcept
+{
+    if (cameraPreset == CameraPreset::autoOrbit)
+    {
+        const float pitchBias = 7.5f * (float) std::cos (orbitPhase_ * 0.72);
+        return juce::jlimit (8.0f - pitchBias, 78.0f - pitchBias, rawPitch);
+    }
+    return juce::jlimit (8.0f, 78.0f, rawPitch);
 }
 
 void Spectrogram3DModule::setCameraAngles (float yawDeg, float pitchDeg, float zoom)
@@ -1075,8 +1085,10 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
 
     if (state.hasProperty ("cameraPreset"))
         cameraPreset = (CameraPreset) juce::jlimit (0, 5, (int) state.getProperty ("cameraPreset"));
-    else
+    else if (state.hasProperty ("depthDir"))
         cameraPreset = (depthDir == 1) ? CameraPreset::classicLeft : CameraPreset::classicRight;
+    else
+        cameraPreset = CameraPreset::autoOrbit;
 
     if (state.hasProperty ("camYaw") || state.hasProperty ("camPitch"))
     {
@@ -1588,14 +1600,6 @@ void Spectrogram3DModule::mouseDown (const juce::MouseEvent& e)
     if (! canvas.contains (e.getPosition()))
         return;
 
-    if (cameraPreset == CameraPreset::autoOrbit)
-    {
-        camYawDeg   = effectiveYawDeg();
-        camPitchDeg = effectivePitchDeg();
-        cameraPreset = CameraPreset::classicRight;
-        refreshControlPanel();
-    }
-
     draggingCamera_  = true;
     glidingToPreset_ = false;
     velYawDeg_       = 0.0f;
@@ -1629,10 +1633,10 @@ void Spectrogram3DModule::mouseDrag (const juce::MouseEvent& e)
             const float dYaw   = (float) d.x * 0.48f;
             const float dPitch = (float) d.y * 0.34f;
             camYawDeg   = wrapDeg180 (camYawDeg + dYaw);
-            camPitchDeg = juce::jlimit (8.0f, 78.0f, camPitchDeg + dPitch);
+            camPitchDeg = clampBasePitchDeg (camPitchDeg + dPitch);
             velYawDeg_   = juce::jlimit (-180.0f, 180.0f, dYaw * 24.0f);
             velPitchDeg_ = juce::jlimit (-120.0f, 120.0f, dPitch * 24.0f);
-            depthDir     = (camYawDeg > 4.0f) ? 1 : 0;
+            depthDir     = (effectiveYawDeg() > 4.0f) ? 1 : 0;
             cameraHudAlpha_ = 1.0f;
 
             imageCacheDirty = true;
@@ -1658,22 +1662,13 @@ void Spectrogram3DModule::mouseUp (const juce::MouseEvent& e)
 
 void Spectrogram3DModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    draggingCamera_ = false;
     ModulePanel::mouseDoubleClick (e);
-    if (! isToyInteractionEnabled())
-        return;
-    if (getTitleBarBounds().contains (e.getPosition())
-        || isPanelChromePointerActive()
-        || isResizeEdgePoint (e.getPosition())
-        || getControlDrawerBounds().contains (e.getPosition()))
-        return;
+}
 
-    const auto canvas = getCanvasBounds (getContentBounds());
-    if (canvas.reduced (6).contains (e.getPosition()))
-    {
-        draggingCamera_ = false;
-        resetCameraToPreset (cameraPreset, true);
-        refreshControlPanel();
-    }
+void Spectrogram3DModule::onResetExtraDefaults()
+{
+    resetCameraToPreset (CameraPreset::autoOrbit, false);
 }
 
 void Spectrogram3DModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
@@ -1703,6 +1698,68 @@ void Spectrogram3DModule::mouseWheelMove (const juce::MouseEvent& e, const juce:
     }
 
     ModulePanel::mouseWheelMove (e, wheel);
+}
+
+void Spectrogram3DModule::stepCameraAnimation (float dtSec,
+                                               bool* outCameraMoved,
+                                               bool* outHudChanged) noexcept
+{
+    bool cameraMoved = false;
+    bool hudChanged  = false;
+    if (! draggingCamera_)
+    {
+        if (glidingToPreset_)
+        {
+            const float k = 1.0f - std::exp (-dtSec * 11.0f);
+            const float dy = wrapDeg180 (targetYawDeg_ - camYawDeg);
+            const float dp = targetPitchDeg_ - camPitchDeg;
+            const float dz = targetZoom_ - camZoom;
+            camYawDeg   = wrapDeg180 (camYawDeg + dy * k);
+            camPitchDeg = juce::jlimit (8.0f, 78.0f, camPitchDeg + dp * k);
+            camZoom     = juce::jlimit (0.60f, 1.80f, camZoom + dz * k);
+            cameraMoved = true;
+            if (std::fabs (dy) < 0.15f && std::fabs (dp) < 0.15f && std::fabs (dz) < 0.005f)
+            {
+                camYawDeg        = targetYawDeg_;
+                camPitchDeg      = targetPitchDeg_;
+                camZoom          = targetZoom_;
+                glidingToPreset_ = false;
+            }
+        }
+        else if (std::fabs (velYawDeg_) > 0.25f || std::fabs (velPitchDeg_) > 0.25f)
+        {
+            camYawDeg   = wrapDeg180 (camYawDeg + velYawDeg_ * dtSec);
+            camPitchDeg = clampBasePitchDeg (camPitchDeg + velPitchDeg_ * dtSec);
+            const float damp = std::exp (-dtSec * 7.5f);
+            velYawDeg_   *= damp;
+            velPitchDeg_ *= damp;
+            depthDir    = (effectiveYawDeg() > 4.0f) ? 1 : 0;
+            cameraMoved = true;
+        }
+
+        if (cameraPreset == CameraPreset::autoOrbit)
+        {
+            orbitPhase_ += (double) dtSec * 0.42;
+            depthDir     = (effectiveYawDeg() > 4.0f) ? 1 : 0;
+            cameraMoved  = true;
+        }
+
+        if (cameraHudAlpha_ > 0.0f)
+        {
+            cameraHudAlpha_ = juce::jmax (0.0f, cameraHudAlpha_ - dtSec * 0.85f);
+            if (cameraHudAlpha_ <= 0.01f)
+                cameraHudAlpha_ = 0.0f;
+            hudChanged = true;
+        }
+    }
+
+    if (outCameraMoved != nullptr) *outCameraMoved = cameraMoved;
+    if (outHudChanged  != nullptr) *outHudChanged  = hudChanged;
+}
+
+void Spectrogram3DModule::stepCameraAnimationForTest (float dtSec) noexcept
+{
+    stepCameraAnimation (juce::jmax (0.001f, dtSec), nullptr, nullptr);
 }
 
 // ----------------------------------------------------------
@@ -1735,51 +1792,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // 相机惯性滑行 / 双击预设归位 / Auto Orbit / HUD 渐隐
     bool cameraMoved = false;
     bool hudChanged  = false;
-    if (! draggingCamera_)
-    {
-        if (glidingToPreset_)
-        {
-            const float k = 1.0f - std::exp (-dtSec * 11.0f);
-            const float dy = wrapDeg180 (targetYawDeg_ - camYawDeg);
-            const float dp = targetPitchDeg_ - camPitchDeg;
-            const float dz = targetZoom_ - camZoom;
-            camYawDeg   = wrapDeg180 (camYawDeg + dy * k);
-            camPitchDeg = juce::jlimit (8.0f, 78.0f, camPitchDeg + dp * k);
-            camZoom     = juce::jlimit (0.60f, 1.80f, camZoom + dz * k);
-            cameraMoved = true;
-            if (std::fabs (dy) < 0.15f && std::fabs (dp) < 0.15f && std::fabs (dz) < 0.005f)
-            {
-                camYawDeg        = targetYawDeg_;
-                camPitchDeg      = targetPitchDeg_;
-                camZoom          = targetZoom_;
-                glidingToPreset_ = false;
-            }
-        }
-        else if (std::fabs (velYawDeg_) > 0.25f || std::fabs (velPitchDeg_) > 0.25f)
-        {
-            camYawDeg   = wrapDeg180 (camYawDeg + velYawDeg_ * dtSec);
-            camPitchDeg = juce::jlimit (8.0f, 78.0f, camPitchDeg + velPitchDeg_ * dtSec);
-            const float damp = std::exp (-dtSec * 7.5f);
-            velYawDeg_   *= damp;
-            velPitchDeg_ *= damp;
-            depthDir    = (camYawDeg > 4.0f) ? 1 : 0;
-            cameraMoved = true;
-        }
-
-        if (cameraPreset == CameraPreset::autoOrbit)
-        {
-            orbitPhase_ += (double) dtSec * 0.42;
-            cameraMoved = true;
-        }
-
-        if (cameraHudAlpha_ > 0.0f)
-        {
-            cameraHudAlpha_ = juce::jmax (0.0f, cameraHudAlpha_ - dtSec * 0.85f);
-            if (cameraHudAlpha_ <= 0.01f)
-                cameraHudAlpha_ = 0.0f;
-            hudChanged = true;
-        }
-    }
+    stepCameraAnimation (dtSec, &cameraMoved, &hudChanged);
 
     // 每帧连续采样声学频谱 + 快速时间包络抑制单窗相位拍频抖动，并在切片区间内连续积分能量/保峰（满帧率无丢峰）
     const double sr      = hub.getSampleRate();

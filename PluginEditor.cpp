@@ -52,6 +52,7 @@
 #include "source/ui/toys/GlToyRenderer.h"
 #include "source/ui/GlOpacityPass.h"
 #include "source/ui/WindowClickThrough.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/WindowsFullScreenGuard.h"
 #include "source/ui/WinStickDesktopIcons.h"
@@ -72,6 +73,8 @@
 #include "source/ui/SteamReviewBanner.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/PowerThrottleController.h"
+#include "source/standalone/WindowsWallpaperHost.h"
+#include "source/ui/GlWallpaperBackdropPass.h"
 #include "source/network/TelemetryClient.h"
 #include "source/Y2KLogging.h"
 
@@ -452,7 +455,7 @@ namespace {
 
     void y2kReapplyDwmTransparencyIfActive (juce::Component* window) noexcept
     {
-        if (window == nullptr || ! PinkXP::isTransparentBackdrop())
+        if (window == nullptr || ! PinkXP::isOsWindowTransparentBackdrop())
             return;
         if (const HWND hwnd = y2kGetWindowHwnd (window))
         {
@@ -847,6 +850,7 @@ struct PresetTile
 
 void applyPresetTileParams (ModulePanel& panel, const PresetTile& t)
 {
+    panel.captureFactoryParamDefaultsIfNeeded();
     // Built-in layout presets allow sticky restore on creation, but preset default tile params
     // (such as TrackCard style=0) must NEVER overwrite the user's saved sticky preferences!
     y2k::ui::ModuleStickyBackup::ScopedWriteSuppress stickyWriteGuard;
@@ -946,15 +950,16 @@ static const PresetTile kPresetVocalPodcast[] =
     { ModuleType::utility,  0.80f, 0.52f, 1.00f, 1.00f, "tool", 2.0 }         // Stopwatch
 };
 
-// 7) DJ & Beat Analysis（1280×720）：BPM/调性 + 双声道波形 + 双针 VU + 柱状频谱 + 雷达 + 3D 语谱
+// 7) DJ & Beat Analysis（1280×720）：BPM/调性 + 双声道波形 + 双针 VU + 柱状频谱 + 雷达 + 赛博全息网格 3D 语谱（自动环绕）
 static const PresetTile kPresetDjBeatLive[] =
 {
     { ModuleType::tempoKey,      0.00f, 0.00f, 0.28f, 0.48f },
     { ModuleType::waveform,      0.28f, 0.00f, 0.74f, 0.48f, "dual", 1.0, "colorSource", 0.0 },
     { ModuleType::vuMeter,       0.74f, 0.00f, 1.00f, 0.48f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    { ModuleType::spectrum,      0.00f, 0.48f, 0.42f, 1.00f, "fillStyle", 4.0 },
-    { ModuleType::stereoField,   0.42f, 0.48f, 0.70f, 1.00f },
-    { ModuleType::spectrogram3d, 0.70f, 0.48f, 1.00f, 1.00f }
+    { ModuleType::spectrum,      0.00f, 0.48f, 0.40f, 1.00f, "fillStyle", 4.0 },
+    { ModuleType::stereoField,   0.40f, 0.48f, 0.64f, 1.00f },
+    { ModuleType::spectrogram3d, 0.64f, 0.48f, 1.00f, 1.00f,
+      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "slope", 3.5 }
 };
 
 // 8) Stream / OBS Overlay（1200×280）：极简直播挂件条（VU + 频谱 + 波形 + 极坐标声环，适配绿幕 / 透明覆层）
@@ -976,16 +981,17 @@ static const PresetTile kPresetLabShowcase[] =
     { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "polar_mode", 7.0, "polar_folds",  1.0, "polar_color", 0.0 }
 };
 
-// 9) Music Visualizer (MV)（全屏）：顶部 6 模块视觉监测条 + 下方超大 MilkDrop 舞台
+// 9) Music Visualizer (MV)（全屏）：顶部星尘悬浮 3D + 5 模块视觉监测条 + 下方超大跟随主题色 MilkDrop 舞台
 static const PresetTile kPresetMusicVisualizerMv[] =
 {
-    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.15f, 0.18f },
-    { ModuleType::vuMeter,       0.15f, 0.00f, 0.28f, 0.18f, "channels", 1.0 },
-    { ModuleType::spectrum,      0.28f, 0.00f, 0.52f, 0.18f },
-    { ModuleType::stereoField,   0.52f, 0.00f, 0.66f, 0.18f },
-    { ModuleType::waveform,      0.66f, 0.00f, 0.86f, 0.18f },
-    { ModuleType::tempoKey,      0.86f, 0.00f, 1.00f, 0.18f },
-    { ModuleType::milkdrop,      0.00f, 0.18f, 1.00f, 1.00f }
+    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.22f, 0.22f,
+      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 75.0, "showLabels", 0.0 },
+    { ModuleType::vuMeter,       0.22f, 0.00f, 0.34f, 0.22f, "channels", 1.0 },
+    { ModuleType::spectrum,      0.34f, 0.00f, 0.54f, 0.22f },
+    { ModuleType::stereoField,   0.54f, 0.00f, 0.68f, 0.22f },
+    { ModuleType::waveform,      0.68f, 0.00f, 0.86f, 0.22f },
+    { ModuleType::tempoKey,      0.86f, 0.00f, 1.00f, 0.22f },
+    { ModuleType::milkdrop,      0.00f, 0.22f, 1.00f, 1.00f }
 };
 
 // 10) Pure MilkDrop（全屏）：单模块沉浸舞台
@@ -997,10 +1003,11 @@ static const PresetTile kPresetOnlyMilkdrop[] =
 // 11) Full: Deep Analysis（全屏）：12 块工程级频谱/语谱/声像/相位/动态全景分析墙
 static const PresetTile kPresetFullDeepAnalysis[] =
 {
-    // 左侧 64%：频谱 + 2D/3D 语谱 + 声像/单声道兼容双视图
+    // 左侧 64%：频谱 + 2D/3D 语谱（立体山峦自动环绕）+ 声像/单声道兼容双视图
     { ModuleType::spectrum,      0.00f, 0.00f, 0.64f, 0.34f },
-    { ModuleType::spectrogram,   0.00f, 0.34f, 0.36f, 0.68f, "shaper", 1.0 },
-    { ModuleType::spectrogram3d, 0.36f, 0.34f, 0.64f, 0.68f },
+    { ModuleType::spectrogram,   0.00f, 0.34f, 0.32f, 0.68f, "shaper", 1.0 },
+    { ModuleType::spectrogram3d, 0.32f, 0.34f, 0.64f, 0.68f,
+      "renderStyle", 0.0, "cameraPreset", 5.0, "fftMode", 0.0, "heightScale", 1.15, "slope", 3.0 },
     { ModuleType::stereoMap,     0.00f, 0.68f, 0.32f, 1.00f, "mode", 0.0 },
     { ModuleType::stereoMap,     0.32f, 0.68f, 0.64f, 1.00f, "mode", 1.0 },
     // 右侧 36%：双声道波形 + 响度/动态 + 相位/示波 X-Y + VU/调性
@@ -1037,7 +1044,8 @@ static const PresetTile kPresetFullAllInOne[] =
     // 第 3 行（y: 608..952）：更锐 2D 语谱 + 3D 语谱 + 分频染色相位 + 径向渐变李萨如 + 录音机
     { ModuleType::spectrogram,      0.0f / 2560.0f,  608.0f / 1328.0f,  720.0f / 2560.0f,  952.0f / 1328.0f,
       "shaper", 2.0 },
-    { ModuleType::spectrogram3d,  720.0f / 2560.0f,  608.0f / 1328.0f, 1384.0f / 2560.0f,  952.0f / 1328.0f },
+    { ModuleType::spectrogram3d,  720.0f / 2560.0f,  608.0f / 1328.0f, 1384.0f / 2560.0f,  952.0f / 1328.0f,
+      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.0 },
     { ModuleType::phase,         1384.0f / 2560.0f,  608.0f / 1328.0f, 1840.0f / 2560.0f,  952.0f / 1328.0f,
       "bandColour", 1.0 },
     { ModuleType::oscilloscope,  1840.0f / 2560.0f,  608.0f / 1328.0f, 2272.0f / 2560.0f,  952.0f / 1328.0f,
@@ -1057,10 +1065,11 @@ static const PresetTile kPresetFullCenterStage[] =
 {
     // 左翼（0.00..0.26）
     { ModuleType::systemMonitor, 0.00f, 0.00f, 0.26f, 0.24f, "style", 0.0 },
-    { ModuleType::loudness,      0.00f, 0.24f, 0.13f, 0.48f, "style", 0.0 },
-    { ModuleType::dynamics,      0.13f, 0.24f, 0.26f, 0.48f },
-    { ModuleType::spectrogram,   0.00f, 0.48f, 0.26f, 0.74f, "shaper", 2.0 },
-    { ModuleType::spectrogram3d, 0.00f, 0.74f, 0.26f, 1.00f },
+    { ModuleType::loudness,      0.00f, 0.24f, 0.13f, 0.46f, "style", 0.0 },
+    { ModuleType::dynamics,      0.13f, 0.24f, 0.26f, 0.46f },
+    { ModuleType::spectrogram,   0.00f, 0.46f, 0.26f, 0.70f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d, 0.00f, 0.70f, 0.26f, 1.00f,
+      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "slope", 3.5 },
     // 中央主塔（0.26..0.74）
     { ModuleType::milkdrop,      0.26f, 0.00f, 0.74f, 0.48f },
     { ModuleType::spectrum,      0.26f, 0.48f, 0.74f, 0.74f, "fillStyle", 4.0, "channel", 1.0 },
@@ -1090,9 +1099,10 @@ static const PresetTile kPresetFullStudioMasterWall[] =
     { ModuleType::spectrum,      0.00f, 0.24f, 0.54f, 0.54f, "fillStyle", 0.0, "channel", 1.0, "peakHold", 1.0, "curve", 1.0 },
     { ModuleType::waveform,      0.54f, 0.24f, 0.86f, 0.54f, "dual", 1.0, "colorSource", 0.0, "showRms", 1.0 },
     { ModuleType::recorder,      0.86f, 0.24f, 1.00f, 0.54f },
-    // 第 3 行：更锐 Magma 2D 语谱 + 3D 语谱 + 填充波形示波 + 分频 X-Y 示波
+    // 第 3 行：更锐 Magma 2D 语谱 + Magma 8K 立体山峦 3D 语谱（自动环绕）+ 填充波形示波 + 分频 X-Y 示波
     { ModuleType::spectrogram,   0.00f, 0.54f, 0.34f, 0.78f, "shaper", 2.0, "colour", 4.0 },
-    { ModuleType::spectrogram3d, 0.34f, 0.54f, 0.64f, 0.78f },
+    { ModuleType::spectrogram3d, 0.34f, 0.54f, 0.64f, 0.78f,
+      "renderStyle", 0.0, "cameraPreset", 5.0, "colourMode", 4.0, "fftMode", 3.0, "slope", 3.0 },
     { ModuleType::oscilloscope,  0.64f, 0.54f, 0.84f, 0.78f, "displayMode", 0.0, "waveChannel", 2.0, "fillWave", 1.0 },
     { ModuleType::oscilloscope,  0.84f, 0.54f, 1.00f, 0.78f, "displayMode", 1.0, "bandColour", 1.0 },
     // 第 4 行：分频相位 + 分频声场雷达 + 声像分布 + 单声道兼容检查
@@ -1108,10 +1118,11 @@ static const PresetTile kPresetFullCyberCockpit[] =
 {
     // 左半视觉瀑布墙（0.00..0.56）
     { ModuleType::milkdrop,      0.00f, 0.00f, 0.56f, 0.44f },
-    { ModuleType::spectrum,      0.00f, 0.44f, 0.34f, 0.72f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
-    { ModuleType::waveform,      0.34f, 0.44f, 0.56f, 0.72f, "symmetric", 1.0, "colorSource", 1.0 },
-    { ModuleType::spectrogram,   0.00f, 0.72f, 0.28f, 1.00f, "shaper", 2.0, "direction", 2.0 },
-    { ModuleType::spectrogram3d, 0.28f, 0.72f, 0.56f, 1.00f, "heightScale", 1.2 },
+    { ModuleType::spectrum,      0.00f, 0.44f, 0.34f, 0.70f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
+    { ModuleType::waveform,      0.34f, 0.44f, 0.56f, 0.70f, "symmetric", 1.0, "colorSource", 1.0 },
+    { ModuleType::spectrogram,   0.00f, 0.70f, 0.26f, 1.00f, "shaper", 2.0, "direction", 2.0 },
+    { ModuleType::spectrogram3d, 0.26f, 0.70f, 0.56f, 1.00f,
+      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.35, "slope", 4.0 },
     // 右半四行遥测驾驶舱（0.56..1.00）
     { ModuleType::systemMonitor, 0.56f, 0.00f, 0.78f, 0.24f, "style", 0.0 },
     { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.24f, "meterType", 1.0, "barDialStyle", 2.0, "channels", 1.0 },
@@ -1135,9 +1146,10 @@ static const PresetTile kPresetFullProducerDeskWall[] =
     { ModuleType::spectrum,      0.00f, 0.00f, 0.44f, 0.26f, "fillStyle", 3.0, "channel", 2.0, "peakHold", 1.0 },
     { ModuleType::waveform,      0.44f, 0.00f, 0.78f, 0.26f, "colorSource", 0.0, "dual", 1.0, "showRms", 1.0 },
     { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.26f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    // 第 2 行（0.26..0.56）：2D/3D 语谱 + MilkDrop 舞台 + 历史曲线电脑状态
-    { ModuleType::spectrogram,   0.00f, 0.26f, 0.24f, 0.56f, "shaper", 2.0 },
-    { ModuleType::spectrogram3d, 0.24f, 0.26f, 0.46f, 0.56f },
+    // 第 2 行（0.26..0.56）：2D/3D 脉冲波脊语谱（自动环绕）+ MilkDrop 舞台 + 历史曲线电脑状态
+    { ModuleType::spectrogram,   0.00f, 0.26f, 0.22f, 0.56f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d, 0.22f, 0.26f, 0.46f, 0.56f,
+      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "slope", 3.5 },
     { ModuleType::milkdrop,      0.46f, 0.26f, 0.80f, 0.56f },
     { ModuleType::systemMonitor, 0.80f, 0.26f, 1.00f, 0.56f, "style", 2.0 },
     // 第 3 行（0.56..0.78）：响度 + 动态 + 相位 + 立体声场 + 频段声像 + 李萨如示波
@@ -1158,13 +1170,14 @@ static const PresetTile kPresetFullProducerDeskWall[] =
 // 横向任务条 / Stick 吸附条（4 套，全部基于现行存活模块）
 static const PresetTile kStripClassic[] =
 {
-    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.13f, 1.00f },
-    { ModuleType::loudness,      0.13f, 0.00f, 0.23f, 1.00f, "style", 1.0 },
-    { ModuleType::vuMeter,       0.23f, 0.00f, 0.35f, 1.00f, "channels", 1.0 },
-    { ModuleType::stereoField,   0.35f, 0.00f, 0.47f, 1.00f },
-    { ModuleType::spectrum,      0.47f, 0.00f, 0.68f, 1.00f },
-    { ModuleType::oscilloscope,  0.68f, 0.00f, 0.80f, 1.00f, "displayMode", 0.0 },
-    { ModuleType::waveform,      0.80f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.17f, 1.00f,
+      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.10, "showLabels", 0.0 },
+    { ModuleType::loudness,      0.17f, 0.00f, 0.27f, 1.00f, "style", 1.0 },
+    { ModuleType::vuMeter,       0.27f, 0.00f, 0.38f, 1.00f, "channels", 1.0 },
+    { ModuleType::stereoField,   0.38f, 0.00f, 0.49f, 1.00f },
+    { ModuleType::spectrum,      0.49f, 0.00f, 0.69f, 1.00f },
+    { ModuleType::oscilloscope,  0.69f, 0.00f, 0.81f, 1.00f, "displayMode", 0.0 },
+    { ModuleType::waveform,      0.81f, 0.00f, 1.00f, 1.00f }
 };
 
 static const PresetTile kStripMixing[] =
@@ -1357,8 +1370,9 @@ static const PresetTile kPresetCyberRadioCockpit[] =
     { ModuleType::visualStage,   0.767f, 0.000f, 1.000f, 0.357f, "polar_mode", 7.0, "polar_folds", 1.0 },
     { ModuleType::systemMonitor, 0.767f, 0.357f, 1.000f, 0.714f, "style", 0.0 },
     { ModuleType::stereoField,   0.000f, 0.714f, 0.188f, 1.000f, "gradientColour", 1.0 },
-    { ModuleType::spectrum,      0.188f, 0.714f, 0.479f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram3d, 0.479f, 0.714f, 0.767f, 1.000f },
+    { ModuleType::spectrum,      0.188f, 0.714f, 0.460f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram3d, 0.460f, 0.714f, 0.767f, 1.000f,
+      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
     { ModuleType::waveform,      0.767f, 0.714f, 1.000f, 1.000f, "colorSource", 1.0 }
 };
 
@@ -1394,13 +1408,14 @@ static const PresetTile kPresetDawAbletonClassic[] =
 // 26) DAW: FL Studio Strip (1480x240, inspired by WS 3853055271 #2 top-rated)
 static const PresetTile kPresetDawFlStudioStrip[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.131f, 1.000f },
-    { ModuleType::loudness,      0.131f, 0.000f, 0.231f, 1.000f, "style", 1.0 },
-    { ModuleType::vuMeter,       0.231f, 0.000f, 0.350f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::stereoField,   0.350f, 0.000f, 0.469f, 1.000f, "gradientColour", 1.0 },
-    { ModuleType::spectrum,      0.469f, 0.000f, 0.681f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::oscilloscope,  0.681f, 0.000f, 0.800f, 1.000f, "displayMode", 0.0, "waveChannel", 2.0 },
-    { ModuleType::waveform,      0.800f, 0.000f, 1.000f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.165f, 1.000f,
+      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "showLabels", 0.0 },
+    { ModuleType::loudness,      0.165f, 0.000f, 0.260f, 1.000f, "style", 1.0 },
+    { ModuleType::vuMeter,       0.260f, 0.000f, 0.375f, 1.000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::stereoField,   0.375f, 0.000f, 0.485f, 1.000f, "gradientColour", 1.0 },
+    { ModuleType::spectrum,      0.485f, 0.000f, 0.690f, 1.000f, "fillStyle", 0.0 },
+    { ModuleType::oscilloscope,  0.690f, 0.000f, 0.805f, 1.000f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::waveform,      0.805f, 0.000f, 1.000f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
 };
 
 // 27) Liquid Chrome Mastering (1440x820, inspired by WS 3852818084)
@@ -1409,8 +1424,9 @@ static const PresetTile kPresetLiquidChromeMastering[] =
     { ModuleType::loudness,      0.000f, 0.000f, 0.200f, 0.540f, "style", 0.0 },
     { ModuleType::dynamics,      0.000f, 0.540f, 0.200f, 1.000f },
     { ModuleType::spectrum,      0.200f, 0.000f, 0.750f, 0.476f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram3d, 0.200f, 0.476f, 0.475f, 1.000f },
-    { ModuleType::waveform,      0.475f, 0.476f, 0.750f, 1.000f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::spectrogram3d, 0.200f, 0.476f, 0.485f, 1.000f,
+      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 7.0, "silkFlow", 50.0, "slope", 3.0 },
+    { ModuleType::waveform,      0.485f, 0.476f, 0.750f, 1.000f, "colorSource", 1.0, "dual", 0.0 },
     { ModuleType::stereoField,   0.750f, 0.000f, 1.000f, 0.317f },
     { ModuleType::phase,         0.750f, 0.317f, 1.000f, 0.540f },
     { ModuleType::vuMeter,       0.750f, 0.540f, 1.000f, 0.801f, "channels", 1.0 },
@@ -1456,13 +1472,15 @@ static const PresetTile kPresetDawScreenRecStudio[] =
 // 31) Full: Retro OS Command Deck (Full Screen, inspired by WS 3852865680 / 3852870244)
 static const PresetTile kPresetFullRetroOsCommandDeck[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.132f, 0.317f },
-    { ModuleType::vuMeter,       0.132f, 0.000f, 0.238f, 0.317f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    { ModuleType::vuMeter,       0.238f, 0.000f, 0.370f, 0.317f, "meterType", 1.0, "channels", 1.0 },
-    { ModuleType::spectrum,      0.370f, 0.000f, 0.486f, 0.317f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
-    { ModuleType::spectrum,      0.486f, 0.000f, 0.680f, 0.317f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::stereoMap,     0.680f, 0.000f, 0.850f, 0.317f, "mode", 0.0 },
-    { ModuleType::spectrogram3d, 0.850f, 0.000f, 1.000f, 0.317f },
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.160f, 0.317f,
+      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "showLabels", 0.0 },
+    { ModuleType::vuMeter,       0.160f, 0.000f, 0.260f, 0.317f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
+    { ModuleType::vuMeter,       0.260f, 0.000f, 0.380f, 0.317f, "meterType", 1.0, "channels", 1.0 },
+    { ModuleType::spectrum,      0.380f, 0.000f, 0.500f, 0.317f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::spectrum,      0.500f, 0.000f, 0.680f, 0.317f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::stereoMap,     0.680f, 0.000f, 0.840f, 0.317f, "mode", 0.0 },
+    { ModuleType::spectrogram3d, 0.840f, 0.000f, 1.000f, 0.317f,
+      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
     { ModuleType::milkdrop,      0.000f, 0.317f, 0.310f, 1.000f },
     { ModuleType::oscilloscope,  0.310f, 0.317f, 0.442f, 0.659f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
     { ModuleType::phase,         0.442f, 0.317f, 0.561f, 0.659f, "gradientColour", 1.0 },
@@ -1641,13 +1659,14 @@ static const PresetTile kPresetAcousticJazzSuite[] =
 // 67) Film Scoring Console (1480x820)
 static const PresetTile kPresetFilmScoringConsole[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.460f, 0.540f },
-    { ModuleType::harmonicRoll,  0.460f, 0.000f, 0.800f, 0.540f },
-    { ModuleType::loudness,      0.800f, 0.000f, 1.000f, 0.540f, "style", 1.0 },
-    { ModuleType::stereoField,   0.000f, 0.540f, 0.340f, 1.000f },
-    { ModuleType::dynamics,      0.340f, 0.540f, 0.660f, 1.000f },
-    { ModuleType::tempoKey,      0.660f, 0.540f, 0.840f, 1.000f },
-    { ModuleType::utility,       0.840f, 0.540f, 1.000f, 1.000f, "tool", 2.0 }
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.500f, 0.560f,
+      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 6.0, "silkFlow", 70.0, "slope", 3.5 },
+    { ModuleType::harmonicRoll,  0.500f, 0.000f, 0.810f, 0.560f },
+    { ModuleType::loudness,      0.810f, 0.000f, 1.000f, 0.560f, "style", 1.0 },
+    { ModuleType::stereoField,   0.000f, 0.560f, 0.340f, 1.000f },
+    { ModuleType::dynamics,      0.340f, 0.560f, 0.660f, 1.000f },
+    { ModuleType::tempoKey,      0.660f, 0.560f, 0.840f, 1.000f },
+    { ModuleType::utility,       0.840f, 0.560f, 1.000f, 1.000f, "tool", 2.0 }
 };
 
 // 68) Podcast & Voice Chain (1280x660)
@@ -1674,12 +1693,13 @@ static const PresetTile kPresetGuitarBassTunerRig[] =
 // 70) Synth Sound Design Lab (1400x780)
 static const PresetTile kPresetSynthSoundDesign[] =
 {
-    { ModuleType::wovenScope,    0.000f, 0.000f, 0.500f, 0.500f },
-    { ModuleType::spectrogram3d, 0.500f, 0.000f, 1.000f, 0.500f },
-    { ModuleType::oscilloscope,  0.000f, 0.500f, 0.320f, 1.000f, "displayMode", 2.0 },
-    { ModuleType::spectrogram,   0.320f, 0.500f, 0.640f, 1.000f },
-    { ModuleType::spectrum,      0.640f, 0.500f, 0.840f, 1.000f },
-    { ModuleType::phase,         0.840f, 0.500f, 1.000f, 1.000f }
+    { ModuleType::wovenScope,    0.000f, 0.000f, 0.500f, 0.520f },
+    { ModuleType::spectrogram3d, 0.500f, 0.000f, 1.000f, 0.520f,
+      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "fftMode", 1.0, "heightScale", 1.30 },
+    { ModuleType::oscilloscope,  0.000f, 0.520f, 0.320f, 1.000f, "displayMode", 2.0 },
+    { ModuleType::spectrogram,   0.320f, 0.520f, 0.640f, 1.000f },
+    { ModuleType::spectrum,      0.640f, 0.520f, 0.840f, 1.000f },
+    { ModuleType::phase,         0.840f, 0.520f, 1.000f, 1.000f }
 };
 
 // 71) DAW: Logic Pro Bridge (1480x360)
@@ -1736,8 +1756,9 @@ static const PresetTile kPresetVerticalPolarKaleidoscope[] =
 static const PresetTile kPresetVerticalWovenSynthMv[] =
 {
     { ModuleType::trackCard,     0.000f, 0.000f, 1.000f, 0.150f },
-    { ModuleType::wovenScope,    0.000f, 0.150f, 1.000f, 0.540f },
-    { ModuleType::spectrogram3d, 0.000f, 0.540f, 1.000f, 0.840f },
+    { ModuleType::wovenScope,    0.000f, 0.150f, 1.000f, 0.500f },
+    { ModuleType::spectrogram3d, 0.000f, 0.500f, 1.000f, 0.840f,
+      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.12, "showLabels", 0.0 },
     { ModuleType::vuMeter,       0.000f, 0.840f, 0.580f, 1.000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::tempoKey,      0.580f, 0.840f, 1.000f, 1.000f }
 };
@@ -1808,13 +1829,18 @@ static const PresetTile kPresetMilkdropDualDeck[] =
     { ModuleType::vuMeter,      0.700f, 0.740f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
 };
 
-// 84) 3D Spectral Art Gallery (1360x760)
+// 84) 3D Spectral Art Gallery (1360x760: 4 contrasting Auto-Orbit 3D Spectrogram sculptures + Woven Scope)
 static const PresetTile kPresetSpectral3dGallery[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.620f, 0.580f },
-    { ModuleType::visualStage,   0.620f, 0.000f, 1.000f, 0.580f, "polar_mode", 1.0 },
-    { ModuleType::spectrogram,   0.000f, 0.580f, 0.520f, 1.000f },
-    { ModuleType::wovenScope,    0.520f, 0.580f, 1.000f, 1.000f }
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.560f, 0.600f,
+      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 70.0, "zoom", 1.08 },
+    { ModuleType::spectrogram3d, 0.560f, 0.000f, 1.000f, 0.600f,
+      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 0.0, "silkFlow", 80.0, "showLabels", 0.0 },
+    { ModuleType::spectrogram3d, 0.000f, 0.600f, 0.340f, 1.000f,
+      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "showLabels", 0.0 },
+    { ModuleType::spectrogram3d, 0.340f, 0.600f, 0.680f, 1.000f,
+      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.20, "showLabels", 0.0 },
+    { ModuleType::wovenScope,    0.680f, 0.600f, 1.000f, 1.000f }
 };
 
 // 85) Woven Oscilloscope Stage (1280x720)
@@ -1914,12 +1940,13 @@ static const PresetTile kPresetFullBroadcastControl[] =
 // 93) Full: Sound Designer Wall (Full Screen)
 static const PresetTile kPresetFullSoundDesignerWall[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.500f, 0.500f },
-    { ModuleType::wovenScope,    0.500f, 0.000f, 1.000f, 0.500f },
-    { ModuleType::spectrogram,   0.000f, 0.500f, 0.340f, 1.000f },
-    { ModuleType::harmonicRoll,  0.340f, 0.500f, 0.660f, 1.000f },
-    { ModuleType::oscilloscope,  0.660f, 0.500f, 0.840f, 0.760f, "displayMode", 2.0 },
-    { ModuleType::phase,         0.840f, 0.500f, 1.000f, 0.760f },
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.520f, 0.520f,
+      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.5 },
+    { ModuleType::wovenScope,    0.520f, 0.000f, 1.000f, 0.520f },
+    { ModuleType::spectrogram,   0.000f, 0.520f, 0.340f, 1.000f },
+    { ModuleType::harmonicRoll,  0.340f, 0.520f, 0.660f, 1.000f },
+    { ModuleType::oscilloscope,  0.660f, 0.520f, 0.840f, 0.760f, "displayMode", 2.0 },
+    { ModuleType::phase,         0.840f, 0.520f, 1.000f, 0.760f },
     { ModuleType::spectrum,      0.660f, 0.760f, 1.000f, 1.000f }
 };
 
@@ -2473,11 +2500,11 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
                              || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
                              || (module.getModuleType() != ModuleType::milkdrop
                                  && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow()
-                                 && PinkXP::isTransparentBackdrop()))
+                                 && PinkXP::isOsWindowTransparentBackdrop()))
                                 ? juce::Colours::transparentBlack
                                 : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face),
                            #else
-                            ((PinkXP::isTransparentBackdrop()
+                            ((PinkXP::isOsWindowTransparentBackdrop()
                               || module.getModuleType() == ModuleType::virtuPet
                               || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
                                 ? juce::Colours::transparentBlack : PinkXP::face),
@@ -2501,7 +2528,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
                                      && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
     setOpaque (! winLayeredShape);
    #else
-    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+    const bool wantFramelessAlpha = PinkXP::isOsWindowTransparentBackdrop()
         || module_.getModuleType() == ModuleType::virtuPet
         || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     setOpaque (! wantFramelessAlpha);
@@ -2522,6 +2549,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     // 悬停提示：挂到 glHost_ 内，与模块共享浮窗 OpenGL 合成层，不会被子 GL HWND 遮挡
     tooltip_ = std::make_unique<Y2KTooltipWindow> (&glHost_);
     glOpacityPass_ = std::make_unique<y2k::ui::GlOpacityPass>();
+    glWallpaperBackdropPass_ = std::make_unique<y2k::ui::GlWallpaperBackdropPass>();
 
    #if JUCE_WINDOWS
     winEdgeResizer_ = std::make_unique<y2k::winresize::BorderlessEdgeResizer> (*this, 5, 12);
@@ -2741,6 +2769,30 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
     if (mod == nullptr)
         return;
 
+    if (wallpaperEmbedded_ && editor_ != nullptr)
+    {
+        if (glContext_.isAttached())
+            return;
+
+        juce::Image wpImg;
+        uint64_t wpGen = 0;
+        editor_->getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+        juce::ignoreUnused (wpGen);
+        if (wpImg.isValid())
+        {
+            const int sx = juce::roundToInt (wallpaperUvRect_.getX() * (float) wpImg.getWidth());
+            const int sy = juce::roundToInt (wallpaperUvRect_.getY() * (float) wpImg.getHeight());
+            const int sw = juce::jmax (1, juce::roundToInt (wallpaperUvRect_.getWidth() * (float) wpImg.getWidth()));
+            const int sh = juce::jmax (1, juce::roundToInt (wallpaperUvRect_.getHeight() * (float) wpImg.getHeight()));
+            g.drawImage (wpImg, 0, 0, getWidth(), getHeight(), sx, sy, sw, sh);
+        }
+        else
+        {
+            g.fillAll (PinkXP::desktop);
+        }
+        return;
+    }
+
    #if JUCE_WINDOWS
     if (mod->getModuleType() == ModuleType::milkdrop)
     {
@@ -2752,7 +2804,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
     // 透明覆层 / 桌宠 / 自定义无框多子窗（非绿幕）模式下跳过 DocumentWindow 的不透明底色填充，保持逐像素透明；
     //   其余模式下（因 OpenGLContext 挂在子组件 glHost_ 上，WM_PAINT 不会进入 module_）
     //   用卡片底色或绿幕色兜底，避免未覆盖区域透出未初始化黑底。
-    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+    const bool wantFramelessAlpha = PinkXP::isOsWindowTransparentBackdrop()
         || (mod->usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     if (wantFramelessAlpha
         || mod->getModuleType() == ModuleType::virtuPet)
@@ -2765,6 +2817,31 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
     }
 
     juce::DocumentWindow::paint (g);
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paintOverChildren (juce::Graphics& g)
+{
+    if (! wallpaperEmbedded_ || editor_ == nullptr || glContext_.isAttached())
+        return;
+
+    const float effAlpha = editor_->getEffectiveWallpaperMeterAlpha();
+    if (effAlpha >= 0.999f)
+        return;
+
+    juce::Image wpImg;
+    uint64_t wpGen = 0;
+    editor_->getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+    juce::ignoreUnused (wpGen);
+    if (! wpImg.isValid())
+        return;
+
+    const int sx = juce::roundToInt (wallpaperUvRect_.getX() * (float) wpImg.getWidth());
+    const int sy = juce::roundToInt (wallpaperUvRect_.getY() * (float) wpImg.getHeight());
+    const int sw = juce::jmax (1, juce::roundToInt (wallpaperUvRect_.getWidth() * (float) wpImg.getWidth()));
+    const int sh = juce::jmax (1, juce::roundToInt (wallpaperUvRect_.getHeight() * (float) wpImg.getHeight()));
+    juce::Graphics::ScopedSaveState ss (g);
+    g.setOpacity (juce::jlimit (0.0f, 1.0f, 1.0f - effAlpha));
+    g.drawImage (wpImg, 0, 0, getWidth(), getHeight(), sx, sy, sw, sh);
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::newOpenGLContextCreated()
@@ -2812,24 +2889,44 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
     const int   vw       = juce::jmax (1, juce::roundToInt ((float) glHost_.getWidth() * dpiScale));
     const int   vh       = juce::jmax (1, juce::roundToInt ((float) logicalH * dpiScale));
 
-    // 清空目标帧缓冲（透明覆层 / 自定义无框非绿幕清为纯 alpha=0；绿幕清为纯绿；正常态清为卡片底色）
+    // 清空目标帧缓冲（壁纸内嵌浮窗绘制对应屏幕裁剪 UV 壁纸底景；透明覆层清为 alpha=0；正常态清为卡片底色）
     const unsigned int targetFbo = glContext_.getFrameBufferID();
     glBindFramebuffer (GL_FRAMEBUFFER, targetFbo);
     glViewport (0, 0, vw, vh);
     glDisable (GL_SCISSOR_TEST);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
-        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
-    if (wantFramelessAlpha)
+    if (wallpaperEmbedded_ && editor_ != nullptr)
     {
-        glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+        juce::Image wpImg;
+        uint64_t wpGen = 0;
+        editor_->getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+        if (glWallpaperBackdropPass_ != nullptr && wpImg.isValid())
+        {
+            glWallpaperBackdropPass_->drawBackdrop (glContext_, wpImg, wpGen, wallpaperUvRect_, 1.0f,
+                                                    editor_->getEffectiveWallpaperBackdropGain());
+        }
+        else
+        {
+            const auto c = PinkXP::desktop;
+            glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+            glClear (GL_COLOR_BUFFER_BIT);
+        }
     }
     else
     {
-        const auto c = PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face;
-        glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+        const bool wantFramelessAlpha = PinkXP::isOsWindowTransparentBackdrop()
+            || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+        if (wantFramelessAlpha)
+        {
+            glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        else
+        {
+            const auto c = PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face;
+            glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+        }
+        glClear (GL_COLOR_BUFFER_BIT);
     }
-    glClear (GL_COLOR_BUFFER_BIT);
 
     if (moduleAttached_)
     {
@@ -2871,7 +2968,22 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGLPostComponentBuffer()
 {
-    if (PinkXP::isTransparentBackdrop() && glOpacityPass_ != nullptr)
+    if (wallpaperEmbedded_ && editor_ != nullptr)
+    {
+        const float effAlpha = editor_->getEffectiveWallpaperMeterAlpha();
+        if (effAlpha < 0.999f && glWallpaperBackdropPass_ != nullptr)
+        {
+            juce::Image wpImg;
+            uint64_t wpGen = 0;
+            editor_->getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+            if (wpImg.isValid())
+                glWallpaperBackdropPass_->drawBackdrop (glContext_, wpImg, wpGen, wallpaperUvRect_, 1.0f - effAlpha,
+                                                        editor_->getEffectiveWallpaperBackdropGain());
+        }
+        return;
+    }
+
+    if (PinkXP::isOsWindowTransparentBackdrop() && glOpacityPass_ != nullptr)
         glOpacityPass_->apply (glContext_, PinkXP::getTransparentOpacity());
 }
 
@@ -2880,6 +2992,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
     glSwapIntervalZeroForResize_ = false;
     if (glOpacityPass_ != nullptr)
         glOpacityPass_->release();
+    if (glWallpaperBackdropPass_ != nullptr)
+        glWallpaperBackdropPass_->release();
     if (glDirectRenderer_ != nullptr)
         glDirectRenderer_->releaseAll();
 
@@ -2907,7 +3021,19 @@ bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::usesNativeLayeredAlpha(
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparency (bool syncGl)
 {
-    const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+    if (wallpaperEmbedded_)
+    {
+        setColour (juce::ResizableWindow::backgroundColourId, PinkXP::face);
+        if (! isOpaque())
+            setOpaque (true);
+        glContext_.setTransparentCompositionEnabled (false);
+        if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
+            glContext_.triggerRepaint();
+        repaint();
+        return;
+    }
+
+    const bool wantTransparent  = PinkXP::isOsWindowTransparentBackdrop();
     const bool isVirtuPetWindow = (module_.getModuleType() == ModuleType::virtuPet);
     const bool wantFramelessAlpha = wantTransparent
         || isVirtuPetWindow
@@ -3206,7 +3332,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::continueBackdropSyncAft
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncTransparentOpacity()
 {
-    const bool wantTransparent = PinkXP::isTransparentBackdrop();
+    if (wallpaperEmbedded_)
+        return;
+    const bool wantTransparent = PinkXP::isOsWindowTransparentBackdrop();
    #if JUCE_MAC
     if (auto* handle = getWindowHandle())
         y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
@@ -3550,9 +3678,10 @@ bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::keyPressed(
     const juce::KeyPress& key) {
   if (editor_ != nullptr && editor_->isMilkdropExportBusy())
       return true;
-  // 纯仪表隐藏态：浮动窗口聚焦时按 Esc 也可一键解除隐藏模式（不干扰文本编辑与模态窗）
+  // 纯仪表隐藏态：浮动窗口聚焦时按 Esc 也可一键解除隐藏模式（壁纸模式下不解除壁纸纯仪表态，不干扰文本编辑与模态窗）
   if (editor_ != nullptr && key == juce::KeyPress::escapeKey
       && editor_->isPureMeterLocked()
+      && ! editor_->wallpaperModeActive_
       && juce::Component::getCurrentlyModalComponent() == nullptr
       && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
   {
@@ -4320,7 +4449,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragging (ModulePanel* pa
     auto* top = getTopLevelComponent();
     const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
     if (wnd == nullptr || wnd->isPseudoFullScreen() || wnd->isFullScreen()
-        || mainWindowHiddenInTray_ || ! workspace->isShowing()
+        || mainWindowHiddenInTray_ || wallpaperModeActive_ || ! workspace->isShowing()
         || mainMinimised)
     {
         workspace->clearDragPreview();
@@ -4393,6 +4522,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragEnd (ModulePanel* pan
     auto* top = getTopLevelComponent();
     const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
     const bool workspaceReachable = ! mainWindowHiddenInTray_
+                                    && ! wallpaperModeActive_
                                     && workspace->isShowing()
                                     && ! mainMinimised
                                     && ! wnd->isPseudoFullScreen()
@@ -4500,10 +4630,204 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setFloatingAlwaysOnTop 
 {
     const bool effective = module_.requiresAlwaysFloating() ? true : shouldBeOnTop;
     floatingAlwaysOnTop_ = effective;
+    if (wallpaperEmbedded_)
+        return;
     // 先 false 再 true 绕过 JUCE setAlwaysOnTop 早退，确保原生 HWND_TOPMOST / HWND_NOTOPMOST 立即生效
     setAlwaysOnTop (false);
     if (effective)
         setAlwaysOnTop (true);
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::prepareForWallpaperEmbed (bool embed,
+                                                                                   juce::Rectangle<float> uvRect)
+{
+    detachGlContext (/*targetHostHasGl=*/! usesNativeLayeredAlpha(), /*hideNativeWindow=*/false);
+    if (embed)
+    {
+        preWallpaperLogicalBounds_ = getBounds();
+        preWallpaperScreenPx_      = {};
+       #if JUCE_WINDOWS
+        if (auto* preHwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            RECT wr {};
+            if (::GetWindowRect (preHwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top)
+                preWallpaperScreenPx_ = { (int) wr.left, (int) wr.top,
+                                          (int) (wr.right - wr.left), (int) (wr.bottom - wr.top) };
+        }
+       #endif
+
+        wallpaperEmbedded_ = true;
+        wallpaperUvRect_   = uvRect;
+        setInterceptsMouseClicks (false, false);
+        glHost_.setInterceptsMouseClicks (false, false);
+
+       #if JUCE_WINDOWS
+        auto* curPeer = getPeer();
+        const bool peerIsSemi = (curPeer != nullptr)
+                             && ((curPeer->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
+        if (! isOpaque() || peerIsSemi)
+        {
+            const auto savedWinBounds = preWallpaperLogicalBounds_;
+            const bool wasVisible     = isVisible();
+            setColour (juce::ResizableWindow::backgroundColourId, PinkXP::face);
+            setOpaque (true);
+            if (curPeer != nullptr && peerIsSemi)
+            {
+                removeFromDesktop();
+                addToDesktop (getDesktopWindowStyleFlags());
+                if (auto* peer = getPeer())
+                    if (peer->getAvailableRenderingEngines().size() > 1)
+                        peer->setCurrentRenderingEngine (0);
+                setBounds (savedWinBounds);
+                if (! preWallpaperScreenPx_.isEmpty())
+                {
+                    if (auto* newHwnd = reinterpret_cast<HWND> (getWindowHandle()))
+                        ::SetWindowPos (newHwnd, nullptr,
+                                        preWallpaperScreenPx_.getX(), preWallpaperScreenPx_.getY(),
+                                        preWallpaperScreenPx_.getWidth(), preWallpaperScreenPx_.getHeight(),
+                                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+                if (wasVisible)
+                    setVisible (true);
+            }
+        }
+        glContext_.setTransparentCompositionEnabled (false);
+       #endif
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::finishWallpaperEmbedTransition (bool embedded)
+{
+    if (embedded)
+    {
+       #if JUCE_WINDOWS
+        if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            if (::IsWindow (hwnd))
+            {
+                HMONITOR hMon = ::MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST);
+                juce::Rectangle<int> monPhys;
+                if (hMon != nullptr)
+                {
+                    MONITORINFO mi {};
+                    mi.cbSize = sizeof (mi);
+                    if (::GetMonitorInfoW (hMon, &mi))
+                    {
+                        monPhys = {
+                            (int) mi.rcMonitor.left, (int) mi.rcMonitor.top,
+                            (int) (mi.rcMonitor.right - mi.rcMonitor.left),
+                            (int) (mi.rcMonitor.bottom - mi.rcMonitor.top)
+                        };
+                    }
+                }
+                const double monScale = juce::jmax (
+                    0.5,
+                    y2k::ui::popup_guard::bindWallpaperEmbeddedWindowToMonitor (*this, hMon, monPhys));
+                RECT cr {};
+                if (::GetClientRect (hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top)
+                {
+                    const int lw = juce::jmax (32, juce::roundToInt ((double) (cr.right - cr.left) / monScale));
+                    const int lh = juce::jmax (24, juce::roundToInt ((double) (cr.bottom - cr.top) / monScale));
+                    if (glHost_.getWidth() != lw || glHost_.getHeight() != lh)
+                        glHost_.setSize (lw, lh);
+                }
+            }
+        }
+       #endif
+        attachGlContextIfEligible();
+        if (editor_ != nullptr)
+            onWallpaperBackdropOrAlphaUpdated (editor_->getEffectiveWallpaperMeterAlpha());
+        repaint();
+        requestGlFrame();
+        return;
+    }
+
+    y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*this);
+    wallpaperEmbedded_ = false;
+    setInterceptsMouseClicks (true, true);
+    glHost_.setInterceptsMouseClicks (true, true);
+
+   #if JUCE_WINDOWS
+    if (usesNativeLayeredAlpha())
+    {
+        auto* curPeer = getPeer();
+        const bool peerIsSemi = (curPeer != nullptr)
+                             && ((curPeer->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
+        if (isOpaque() || ! peerIsSemi)
+        {
+            const auto savedWinBounds = ! preWallpaperLogicalBounds_.isEmpty() ? preWallpaperLogicalBounds_ : getBounds();
+            const bool wasVisible     = isVisible();
+            setOpaque (false);
+            if (curPeer != nullptr && ! peerIsSemi)
+            {
+                removeFromDesktop();
+                addToDesktop (getDesktopWindowStyleFlags());
+                if (auto* peer = getPeer())
+                    if (peer->getAvailableRenderingEngines().size() > 1)
+                        peer->setCurrentRenderingEngine (0);
+                setBounds (savedWinBounds);
+                if (wasVisible)
+                    setVisible (true);
+            }
+        }
+    }
+    else if (! preWallpaperLogicalBounds_.isEmpty())
+    {
+        setBounds (preWallpaperLogicalBounds_);
+    }
+   #endif
+
+    setAlwaysOnTop (false);
+    if (floatingAlwaysOnTop_)
+        setAlwaysOnTop (true);
+    syncBackdropTransparency (true);
+
+   #if JUCE_WINDOWS
+    if (! preWallpaperScreenPx_.isEmpty())
+    {
+        if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            ::SetWindowPos (hwnd,
+                            floatingAlwaysOnTop_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+                            preWallpaperScreenPx_.getX(),
+                            preWallpaperScreenPx_.getY(),
+                            preWallpaperScreenPx_.getWidth(),
+                            preWallpaperScreenPx_.getHeight(),
+                            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        }
+    }
+   #endif
+
+    attachGlContextIfEligible();
+    repaint();
+    requestGlFrame();
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::onWallpaperBackdropOrAlphaUpdated (float effAlpha)
+{
+    if (! wallpaperEmbedded_)
+        return;
+
+   #if JUCE_WINDOWS
+    if (module_.getModuleType() == ModuleType::milkdrop)
+    {
+        if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            const LONG_PTR ex = ::GetWindowLongPtrW (hwnd, GWL_EXSTYLE);
+            if ((ex & WS_EX_LAYERED) == 0)
+                ::SetWindowLongPtrW (hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            const BYTE alphaByte = (BYTE) juce::jlimit (0, 255, juce::roundToInt (255.0f * effAlpha));
+            ::SetLayeredWindowAttributes (hwnd, 0, alphaByte, LWA_ALPHA);
+        }
+    }
+   #else
+    juce::ignoreUnused (effAlpha);
+   #endif
+
+    if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
+        requestGlFrame();
+    else
+        repaint();
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setLayoutLocked(bool locked)
@@ -4693,7 +5017,7 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     wnd->setBounds (targetScreen);
                     if (wnd->getScreenBounds() != targetScreen)
                         wnd->setBounds (targetScreen);
-                    wnd->setLayoutLocked (layoutLocked || isPureMeterLocked());
+                    wnd->setLayoutLocked (shouldLockFloatingWindow (*wnd));
                     if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
                         hosted->setMeterOnlyMode (isPureMeterLocked());
                     if (wnd->isVisible())
@@ -4801,8 +5125,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.2 debug"
-                                                                               : "v3.7.2"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.3 debug"
+                                                                               : "v3.7.3"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -4849,7 +5173,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.2";
+        const juce::String versionBase = "v3.7.3";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -5356,6 +5680,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     alwaysAboveMainGuard_ = std::make_unique<y2k::winutil::AlwaysAboveMainZOrderGuard>();
     markUiInteractionNow();
     addMouseListener (&uiInteractionListener_, /*wantsEventsForAllNestedChildComponents=*/true);
+    addKeyListener (&uiKeyInteractionListener_);
+    juce::Desktop::getInstance().addGlobalMouseListener (&uiInteractionListener_);
+    globalMouseHookActive_ = true;
     alwaysAboveMainGuard_->setAlwaysAboveProvider ([this]() -> std::vector<void*>
     {
         std::vector<void*> out;
@@ -5601,7 +5928,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // 缩放下限统一成模块自身的最小尺寸（必须在 setBounds 之后、锁定之前）
         window->applyModuleResizeLimits();
         const bool pureLocked = isPureMeterLocked();
-        window->setLayoutLocked (layoutLocked || pureLocked);
+        window->setLayoutLocked (shouldLockFloatingWindow (*window));
         if (! panel->usesCustomFramelessChrome())
             panel->setMeterOnlyMode (pureLocked);
 
@@ -6225,6 +6552,25 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         RequestGlFrame();
     };
 
+    workspace->isWallpaperModeActiveQuery = [this]() -> bool
+    {
+        if (isWallpaperModeQuery)
+            return isWallpaperModeQuery();
+        return wallpaperModeActive_;
+    };
+    workspace->onWallpaperModeRequested = [this] (bool wantWallpaper)
+    {
+        if (onWallpaperModeRequested)
+            onWallpaperModeRequested (wantWallpaper);
+    };
+    workspace->onBackdropModeSelectedFromUi = [this] (PinkXP::BackdropMode mode)
+    {
+        if (onSelectBackdropFromEditorUi)
+            onSelectBackdropFromEditorUi (mode);
+        else
+            PinkXP::applyBackdropMode (mode);
+    };
+
     // 4.1b) 纯仪表隐藏态右键菜单（解除隐藏 / 删除脱离模块 / 导出音乐视频 / 置顶 / 关闭）
     workspace->onPureMeterContextMenuRequested = [this](juce::Point<int> screenPos, ModulePanel* sourcePanel)
     {
@@ -6301,13 +6647,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 绿幕 / 透明背景模式：Editor 自身（标题栏 / 工具栏）是一个悬停显露区域；
     //   透明模式下通过 markChromaChromeOnlyArea 仅在标题栏 + 工具栏区域显露，
     //   模块之间的空白画布缝隙保持 100% 透明与点击穿透。
-    if (PinkXP::isTransparentBackdrop())
+    if (PinkXP::isOsWindowTransparentBackdrop())
         setOpaque (false);
 
     PinkXP::markChromaRegion (*this);
     PinkXP::markChromaChromeOnlyArea (*this, [this] (juce::Point<int> p) -> bool
     {
-        if (! PinkXP::isTransparentBackdrop())
+        if (! PinkXP::isOsWindowTransparentBackdrop())
             return true;
 
         // 1) 顶部标题栏（Hide 未浮现时取顶部 18px 轻量热区；常驻或 Hide 已浮现时覆盖完整标题栏）
@@ -6358,7 +6704,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         Y2K_LOG ("[palette] editor theme callback: invalidate desktop cache");
         if (auto* lnf = dynamic_cast<juce::LookAndFeel_V4*>(&getLookAndFeel()))
             juce::ignoreUnused(lnf);
-        if (PinkXP::isTransparentBackdrop())
+        if (PinkXP::isOsWindowTransparentBackdrop())
         {
             if (! isPluginHost)
             {
@@ -6406,7 +6752,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (workspace != nullptr)
                 workspace->setCornerShowButtonRevealed (false);
         }
-        else if (autoHideMode && ! mainWindowHiddenInTray_ && ! chromeRevealPoller.isTimerRunning())
+        else if (autoHideMode && ! mainWindowHiddenInTray_ && ! wallpaperModeActive_ && ! chromeRevealPoller.isTimerRunning())
         {
             chromeRevealPoller.callback = [this] { updateChromeReveal(); };
             chromeRevealPoller.startTimerHz (30);
@@ -6459,7 +6805,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         auto* self = dynamic_cast<Y2KmeterAudioProcessorEditor*> (safe.getComponent());
         if (self == nullptr || self->editorBeingDestructed)
             return;
-        if (PinkXP::isTransparentBackdrop())
+        if (PinkXP::isOsWindowTransparentBackdrop())
         {
             // 拖动透明度滑条时直接立即触发 GL 出帧（GlOpacityPass GPU 零开销缩放），120+ FPS 丝滑跟手预览
             if (self->openGLContext.isAttached() && ! self->mainWindowHiddenInTray_)
@@ -6475,6 +6821,14 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (wnd != nullptr)
                 wnd->syncTransparentOpacity();
     });
+
+    wallpaperOptionsSubToken_ = PinkXP::subscribeWallpaperOptionsChanged (
+        [safe = juce::Component::SafePointer<juce::Component> (this)] (const PinkXP::WallpaperOptions&)
+        {
+            if (auto* self = dynamic_cast<Y2KmeterAudioProcessorEditor*> (safe.getComponent()))
+                if (! self->editorBeingDestructed)
+                    self->handleWallpaperOptionsChanged();
+        });
 
     // 应用默认主题（会把全局配色重写一次，确保状态一致）
     PinkXP::applyTheme(PinkXP::getCurrentThemeId());
@@ -6526,6 +6880,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     toyDirector = std::make_unique<ToyDirector> (*this, *workspace, processor.getAnalyserHub());
     glToyRenderer_ = std::make_unique<y2ktoy::GlToyRenderer>();
     glOpacityPass_ = std::make_unique<y2k::ui::GlOpacityPass>();
+    glWallpaperBackdropPass_ = std::make_unique<y2k::ui::GlWallpaperBackdropPass>();
     Y2K_LOG ("[boot] ToyDirector created");
 
     // Toybox 档位改为「连续互动自动升级」：启动时恒为 Chill，
@@ -6835,10 +7190,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 诊断：attachTo 是"整个窗口进入 GL 合成"的开关，某些驱动在这一步就会
     //   卡住或抛异常。前后各留一行，卡在这里时日志能立刻看出来。
    #if JUCE_WINDOWS
-    openGLContext.setTransparentCompositionEnabled (! isPluginHost && PinkXP::isTransparentBackdrop());
+    openGLContext.setTransparentCompositionEnabled (! isPluginHost && PinkXP::isOsWindowTransparentBackdrop());
     const bool attachGlNow = true;
    #else
-    const bool attachGlNow = isPluginHost || ! PinkXP::isTransparentBackdrop();
+    const bool attachGlNow = isPluginHost || ! PinkXP::isOsWindowTransparentBackdrop();
    #endif
     if (attachGlNow)
     {
@@ -6970,7 +7325,13 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     // 停止可能正在进行的拖出无缝续拖定时器，避免析构中途访问浮窗
     stopFloatingDragContinuation (false);
 
-    // 尽早解绑全子树鼠标监听与主窗口 Z 序子类化守卫，避免析构清理期间回调到悬垂状态
+    // 尽早解绑全局/全子树交互监听与主窗口 Z 序子类化守卫，避免析构清理期间回调到悬垂状态
+    if (globalMouseHookActive_)
+    {
+        juce::Desktop::getInstance().removeGlobalMouseListener (&uiInteractionListener_);
+        globalMouseHookActive_ = false;
+    }
+    removeKeyListener (&uiKeyInteractionListener_);
     removeMouseListener (&uiInteractionListener_);
     if (alwaysAboveMainGuard_ != nullptr)
         alwaysAboveMainGuard_->detach();
@@ -7102,6 +7463,18 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     {
         PinkXP::unsubscribeTransparentOpacityChanged (opacitySubToken);
         opacitySubToken = 0;
+    }
+
+    if (wallpaperOptionsSubToken_ != 0)
+    {
+        PinkXP::unsubscribeWallpaperOptionsChanged (wallpaperOptionsSubToken_);
+        wallpaperOptionsSubToken_ = 0;
+    }
+
+    if (wallpaperModeActive_)
+    {
+        wallpaperModeActive_ = false;
+        PinkXP::setWallpaperRuntimeActive (false);
     }
 
     if (themeSubToken != 0)
@@ -8445,6 +8818,9 @@ void Y2KmeterAudioProcessorEditor::seedDefaultModules()
 
         applyPresetTileParams (*panel, t);
 
+        if (auto* md = dynamic_cast<MilkdropModule*> (panel.get()))
+            md->setFollowTheme (true, /*recordUndo=*/false);
+
         const int x0 = mapX (t.x0);
         const int y0 = mapY (t.y0);
         const int w  = juce::jmax (panel->getMinWidth(),  mapX (t.x1) - x0);
@@ -8773,6 +9149,9 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
             // Directive 1: Automatically reset Winamp to original built-in default vector skin
             // when applying ANY layout preset containing Winamp (prevents shaped skin clipping, preserves playlist!)
             // Also mark dockedInLayout so restart / Stick round-trip preserves the tile on canvas.
+            if (auto* md = dynamic_cast<MilkdropModule*> (panel.get()))
+                md->setFollowTheme (true, /*recordUndo=*/false);
+
             if (auto* wa = dynamic_cast<WinampModule*> (panel.get()))
             {
                 wa->setDockedInLayout (true);
@@ -9222,6 +9601,9 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
 
         applyPresetTileParams (*panel, t);
 
+        if (auto* md = dynamic_cast<MilkdropModule*> (panel.get()))
+            md->setFollowTheme (true, /*recordUndo=*/false);
+
         const int x0 = mapX (t.x0);
         const int y0 = mapY (t.y0);
         const int x1 = mapX (t.x1);
@@ -9465,6 +9847,8 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
         return panel;
     };
 
+    auto created = [&]() -> std::unique_ptr<ModulePanel>
+    {
     switch (type)
     {
         case ModuleType::loudness:
@@ -9586,6 +9970,10 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return nullptr;
 
     }
+    }();
+    if (created != nullptr)
+        created->captureFactoryParamDefaultsIfNeeded();
+    return created;
 }
 
 // ============================================================
@@ -9811,6 +10199,682 @@ void Y2KmeterAudioProcessorEditor::invalidateDesktopCache() noexcept
     desktopCacheDirty = true;
     desktopCacheImage = {};
     desktopCacheBounds = {};
+
+    wallpaperMatCacheDirty_        = true;
+    wallpaperMatCacheImage_        = {};
+    wallpaperMatCacheEditorBounds_ = {};
+    wallpaperMatCacheStageBounds_  = {};
+}
+
+bool Y2KmeterAudioProcessorEditor::isWallpaperEffectivelyFullScreen() const noexcept
+{
+    return wallpaperWasFullScreen_ || PinkXP::getWallpaperOptions().alwaysFillFullScreen;
+}
+
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getWallpaperStageBoundsLogical() const noexcept
+{
+    return y2k::standalone::computeWallpaperCenteredStageBounds (
+        getWidth(),
+        getHeight(),
+        wallpaperPreLogicalSize_.x,
+        wallpaperPreLogicalSize_.y,
+        isWallpaperEffectivelyFullScreen());
+}
+
+void Y2KmeterAudioProcessorEditor::setWallpaperSystemCapture (
+    const y2k::standalone::SystemWallpaperCaptureResult& capture,
+    const y2k::standalone::WallpaperRectPx& monitorRectPx)
+{
+    wallpaperSysRawImage_          = capture.rawImage;
+    wallpaperSysBgCol_             = capture.backgroundColour;
+    wallpaperSysFitMode_           = static_cast<int> (capture.fitMode);
+    wallpaperMonitorPxRect_        = { monitorRectPx.x, monitorRectPx.y, monitorRectPx.w, monitorRectPx.h };
+    wallpaperVirtualScreenPxRect_  = { capture.virtualScreenPx.x, capture.virtualScreenPx.y,
+                                       capture.virtualScreenPx.w, capture.virtualScreenPx.h };
+    ++wallpaperSysGen_;
+    wallpaperSysFittedImage_       = {};
+    wallpaperSysFittedSize_        = {};
+    wallpaperSysFittedGen_         = 0;
+    wallpaperMatCacheDirty_        = true;
+    rebuildWallpaperMatCacheIfNeeded();
+    repaint();
+    RequestGlFrame();
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr && wnd->isWallpaperEmbedded())
+            wnd->onWallpaperBackdropOrAlphaUpdated (getEffectiveWallpaperMeterAlpha());
+}
+
+void Y2KmeterAudioProcessorEditor::getWallpaperGlBackdropSnapshot (juce::Image& outImage,
+                                                                   uint64_t& outGen) const noexcept
+{
+    const juce::SpinLock::ScopedLockType sl (wallpaperGlImageLock_);
+    outImage = wallpaperGlImage_;
+    outGen   = wallpaperGlImageGen_;
+}
+
+void Y2KmeterAudioProcessorEditor::tickWallpaperSilenceFade (double nowSec)
+{
+    if (! wallpaperModeActive_)
+    {
+        wallpaperSilenceAlpha_   = 1.0f;
+        wallpaperSilenceHoldSec_ = 0.0f;
+        wallpaperAudioPulseGain_ = 1.0f;
+        lastWallpaperFadeSec_    = nowSec;
+        wallpaperEffectiveMeterAlpha_.store (1.0f, std::memory_order_release);
+        wallpaperEffectiveBackdropGain_.store (1.0f, std::memory_order_release);
+        return;
+    }
+
+    const float dtSec = (lastWallpaperFadeSec_ > 0.0 && nowSec > lastWallpaperFadeSec_)
+                            ? static_cast<float> (nowSec - lastWallpaperFadeSec_)
+                            : (1.0f / 60.0f);
+    lastWallpaperFadeSec_ = nowSec;
+
+    const auto opts       = PinkXP::getWallpaperOptions();
+    const float rmsDb     = processor.getAnalyserHub().getLatestInputRmsDb();
+    const bool audioAlive = (rmsDb > -58.0f);
+
+    y2k::standalone::WallpaperSilenceFadeState st { wallpaperSilenceAlpha_, wallpaperSilenceHoldSec_ };
+    st = y2k::standalone::stepWallpaperSilenceFade (st, opts.autoFadeOnSilence, audioAlive, dtSec);
+    wallpaperSilenceAlpha_   = st.alpha;
+    wallpaperSilenceHoldSec_ = st.silenceHoldSec;
+
+    float targetPulseGain = 1.0f;
+    if (opts.audioReactivePulse && rmsDb > -56.0f)
+    {
+        const float level01 = juce::jlimit (0.0f, 1.0f, (rmsDb + 52.0f) / 40.0f);
+        targetPulseGain = 1.0f + 0.18f * level01;
+    }
+    const float pulseRate = (targetPulseGain > wallpaperAudioPulseGain_) ? 18.0f : 6.0f;
+    wallpaperAudioPulseGain_ += (targetPulseGain - wallpaperAudioPulseGain_)
+                                * juce::jlimit (0.0f, 1.0f, dtSec * pulseRate);
+    const float nextGain = opts.audioReactivePulse
+                               ? juce::jlimit (1.0f, 1.22f, wallpaperAudioPulseGain_)
+                               : 1.0f;
+    if (! opts.audioReactivePulse)
+        wallpaperAudioPulseGain_ = 1.0f;
+
+    const float nextEff  = juce::jlimit (0.0f, 1.0f, opts.meterOpacity * st.alpha);
+    const float prevEff  = wallpaperEffectiveMeterAlpha_.exchange (nextEff, std::memory_order_acq_rel);
+    const float prevGain = wallpaperEffectiveBackdropGain_.exchange (nextGain, std::memory_order_acq_rel);
+    if (std::abs (nextEff - prevEff) > 0.0015f || std::abs (nextGain - prevGain) > 0.0025f)
+    {
+        if (openGLContext.isAttached())
+            RequestGlFrame();
+        else
+            repaint();
+        for (auto& wnd : floatingWindows_)
+            if (wnd != nullptr && wnd->isWallpaperEmbedded())
+                wnd->onWallpaperBackdropOrAlphaUpdated (nextEff);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::handleWallpaperOptionsChanged()
+{
+    if (! wallpaperModeActive_)
+    {
+        wallpaperMatCacheDirty_ = true;
+        return;
+    }
+
+    wallpaperMatCacheDirty_ = true;
+    const auto opts = PinkXP::getWallpaperOptions();
+    if (! opts.autoFadeOnSilence)
+    {
+        wallpaperSilenceAlpha_   = 1.0f;
+        wallpaperSilenceHoldSec_ = 0.0f;
+    }
+    if (! opts.audioReactivePulse)
+    {
+        wallpaperAudioPulseGain_ = 1.0f;
+        wallpaperEffectiveBackdropGain_.store (1.0f, std::memory_order_release);
+    }
+    const float nextEff = juce::jlimit (0.0f, 1.0f, opts.meterOpacity * wallpaperSilenceAlpha_);
+    wallpaperEffectiveMeterAlpha_.store (nextEff, std::memory_order_release);
+
+    resized();
+    rebuildWallpaperMatCacheIfNeeded();
+
+    auto rebuildEmbeddedGlSnapshots = [] (auto& self, juce::Component* root) -> void
+    {
+        if (root == nullptr)
+            return;
+        for (int i = 0; i < root->getNumChildComponents(); ++i)
+        {
+            auto* ch = root->getChildComponent (i);
+            if (ch == nullptr)
+                continue;
+            if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (ch))
+            {
+                gmod->forceRebuildGlSnapshot();
+                gmod->repaint();
+            }
+            else if (auto* panel = dynamic_cast<ModulePanel*> (ch))
+            {
+                panel->repaint();
+            }
+            else
+            {
+                self (self, ch);
+            }
+        }
+    };
+    rebuildEmbeddedGlSnapshots (rebuildEmbeddedGlSnapshots, this);
+
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (auto* hosted = wnd->getHostedModule())
+        {
+            if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (hosted))
+                gmod->forceRebuildGlSnapshot();
+            hosted->repaint();
+        }
+        if (wnd->isWallpaperEmbedded())
+            wnd->onWallpaperBackdropOrAlphaUpdated (nextEff);
+        wnd->repaint();
+        wnd->requestGlFrame();
+    }
+
+    repaint();
+    RequestGlFrame();
+}
+
+void Y2KmeterAudioProcessorEditor::embedFloatingModulesIntoWallpaperHost (
+    y2k::standalone::WindowsWallpaperHost& host)
+{
+   #if JUCE_WINDOWS
+    if (! host.isAttached())
+        return;
+
+    const auto monPx = host.targetMonitorRectPx();
+    rebuildWallpaperMatCacheIfNeeded();
+
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr || ! wnd->isVisible() || wnd->isIconicOrMinimised())
+            continue;
+        auto* hosted = wnd->getHostedModule();
+        if (hosted == nullptr || hosted->requiresAlwaysFloating())
+            continue;
+
+        auto* preHwnd = reinterpret_cast<HWND> (wnd->getWindowHandle());
+        if (preHwnd == nullptr || ! ::IsWindow (preHwnd))
+            continue;
+        if (wnd->isWallpaperEmbedded() && host.isAuxiliaryWindowAttached (preHwnd))
+            continue;
+
+        RECT wr {};
+        if (! ::GetWindowRect (preHwnd, &wr) || wr.right <= wr.left || wr.bottom <= wr.top)
+            continue;
+
+        const y2k::standalone::WallpaperRectPx desiredPx {
+            static_cast<int> (wr.left),
+            static_cast<int> (wr.top),
+            static_cast<int> (wr.right - wr.left),
+            static_cast<int> (wr.bottom - wr.top)
+        };
+
+        juce::Rectangle<float> uv { 0.0f, 0.0f, 1.0f, 1.0f };
+        if (monPx.w > 0 && monPx.h > 0)
+        {
+            const float u0 = static_cast<float> (desiredPx.x - monPx.x) / static_cast<float> (monPx.w);
+            const float v0 = static_cast<float> (desiredPx.y - monPx.y) / static_cast<float> (monPx.h);
+            const float rw = static_cast<float> (desiredPx.w) / static_cast<float> (monPx.w);
+            const float rh = static_cast<float> (desiredPx.h) / static_cast<float> (monPx.h);
+            uv = { u0, v0, rw, rh };
+        }
+
+        wnd->prepareForWallpaperEmbed (true, uv);
+        auto* attachHwnd = reinterpret_cast<HWND> (wnd->getWindowHandle());
+        if (attachHwnd != nullptr && host.attachAuxiliaryWindow (attachHwnd, desiredPx))
+        {
+            wnd->finishWallpaperEmbedTransition (true);
+        }
+        else
+        {
+            wnd->finishWallpaperEmbedTransition (false);
+        }
+    }
+   #else
+    juce::ignoreUnused (host);
+   #endif
+}
+
+void Y2KmeterAudioProcessorEditor::restoreFloatingModulesFromWallpaperHost (
+    y2k::standalone::WindowsWallpaperHost& host,
+    bool restoreSavedWindowRect)
+{
+   #if JUCE_WINDOWS
+    std::vector<FloatingModuleWindow*> embeddedList;
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd != nullptr && wnd->isWallpaperEmbedded())
+        {
+            wnd->prepareForWallpaperEmbed (false, {});
+            embeddedList.push_back (wnd.get());
+        }
+    }
+
+    host.detachAllAuxiliaryWindows (restoreSavedWindowRect);
+
+    for (auto* wnd : embeddedList)
+        wnd->finishWallpaperEmbedTransition (false);
+   #else
+    juce::ignoreUnused (host, restoreSavedWindowRect);
+   #endif
+}
+
+bool Y2KmeterAudioProcessorEditor::isFloatingModuleWallpaperEmbeddedForTest (const ModulePanel* panel) const noexcept
+{
+    if (const auto* wnd = findFloatingWindowFor (panel))
+        return wnd->isWallpaperEmbedded();
+    return false;
+}
+
+void Y2KmeterAudioProcessorEditor::rebuildWallpaperMatCacheIfNeeded()
+{
+    const auto editorBounds = getLocalBounds();
+    const auto stageRc      = getWallpaperStageBoundsLogical();
+    if (editorBounds.isEmpty() || stageRc.isEmpty())
+    {
+        wallpaperMatCacheImage_        = {};
+        wallpaperMatCacheEditorBounds_ = {};
+        wallpaperMatCacheStageBounds_  = {};
+        wallpaperMatCacheDirty_        = false;
+        {
+            const juce::SpinLock::ScopedLockType sl (wallpaperGlImageLock_);
+            wallpaperGlImage_ = {};
+            ++wallpaperGlImageGen_;
+        }
+        return;
+    }
+
+    const auto     opts         = PinkXP::getWallpaperOptions();
+    const uint64_t curAppGen    = PinkXP::getAppearanceGeneration();
+    const int      curStyle     = static_cast<int> (opts.backdropStyle);
+    const int      curFilter    = static_cast<int> (opts.retroFilter);
+    const int      curDimPct    = juce::roundToInt (opts.wallpaperDimming    * 1000.0f);
+    const int      curSatPct    = juce::roundToInt (opts.wallpaperSaturation * 1000.0f);
+    const int      curFltIntPct = juce::roundToInt (opts.filterIntensity     * 1000.0f);
+
+    if (! wallpaperMatCacheDirty_
+        && wallpaperMatCacheImage_.isValid()
+        && wallpaperMatCacheEditorBounds_  == editorBounds
+        && wallpaperMatCacheStageBounds_   == stageRc
+        && wallpaperMatCacheAppearanceGen_ == curAppGen
+        && wallpaperMatCacheSysGen_        == wallpaperSysGen_
+        && wallpaperMatCacheStyle_         == curStyle
+        && wallpaperMatCacheFilter_        == curFilter
+        && wallpaperMatCacheDimPct_        == curDimPct
+        && wallpaperMatCacheSatPct_        == curSatPct
+        && wallpaperMatCacheFltIntPct_     == curFltIntPct)
+    {
+        return;
+    }
+
+    wallpaperMatCacheEditorBounds_  = editorBounds;
+    wallpaperMatCacheStageBounds_   = stageRc;
+    wallpaperMatCacheAppearanceGen_ = curAppGen;
+    wallpaperMatCacheSysGen_        = wallpaperSysGen_;
+    wallpaperMatCacheStyle_         = curStyle;
+    wallpaperMatCacheFilter_        = curFilter;
+    wallpaperMatCacheDimPct_        = curDimPct;
+    wallpaperMatCacheSatPct_        = curSatPct;
+    wallpaperMatCacheFltIntPct_     = curFltIntPct;
+    wallpaperMatCacheDirty_         = false;
+
+    if (opts.backdropStyle != PinkXP::WallpaperBackdropStyle::themeBackdrop)
+    {
+        const int bakeW = juce::jlimit (64, 4096,
+                              wallpaperMonitorPxRect_.getWidth() >= 64
+                                  ? wallpaperMonitorPxRect_.getWidth()
+                                  : editorBounds.getWidth());
+        const int bakeH = juce::jlimit (32, 4096,
+                              wallpaperMonitorPxRect_.getHeight() >= 32
+                                  ? wallpaperMonitorPxRect_.getHeight()
+                                  : editorBounds.getHeight());
+
+        const y2k::standalone::WallpaperRectPx monPx {
+            wallpaperMonitorPxRect_.getX(), wallpaperMonitorPxRect_.getY(),
+            wallpaperMonitorPxRect_.getWidth(), wallpaperMonitorPxRect_.getHeight()
+        };
+        const y2k::standalone::WallpaperRectPx virtPx {
+            wallpaperVirtualScreenPxRect_.getX(), wallpaperVirtualScreenPxRect_.getY(),
+            wallpaperVirtualScreenPxRect_.getWidth(), wallpaperVirtualScreenPxRect_.getHeight()
+        };
+
+        // 预烘焙一次原壁纸缩放底图（无压暗、无滤镜），让拖动压暗度滑条与切换滤镜零重复重采样 4K 位图
+        if (! wallpaperSysFittedImage_.isValid()
+            || wallpaperSysFittedSize_ != juce::Point<int> (bakeW, bakeH)
+            || wallpaperSysFittedGen_  != wallpaperSysGen_)
+        {
+            wallpaperSysFittedImage_ = y2k::standalone::renderWallpaperImageWithFitAndFilter (
+                wallpaperSysRawImage_,
+                wallpaperSysBgCol_,
+                bakeW,
+                bakeH,
+                static_cast<y2k::standalone::DesktopWallpaperFitMode> (wallpaperSysFitMode_),
+                0.0f,
+                0,
+                monPx,
+                virtPx);
+            wallpaperSysFittedSize_ = { bakeW, bakeH };
+            wallpaperSysFittedGen_  = wallpaperSysGen_;
+        }
+
+        wallpaperMatCacheImage_ = y2k::standalone::renderWallpaperImageWithFitAndFilter (
+            wallpaperSysFittedImage_,
+            wallpaperSysBgCol_,
+            bakeW,
+            bakeH,
+            y2k::standalone::DesktopWallpaperFitMode::stretch,
+            opts.wallpaperDimming,
+            curFilter,
+            {},
+            {},
+            opts.filterIntensity,
+            opts.wallpaperSaturation,
+            PinkXP::desktop,
+            PinkXP::sel);
+
+        {
+            const juce::SpinLock::ScopedLockType sl (wallpaperGlImageLock_);
+            wallpaperGlImage_ = wallpaperMatCacheImage_;
+            ++wallpaperGlImageGen_;
+        }
+        return;
+    }
+
+    const int outW = editorBounds.getWidth();
+    const int outH = editorBounds.getHeight();
+    juce::Image baseThemeImg (juce::Image::RGB, outW, outH, false, juce::SoftwareImageType {});
+
+    {
+        juce::Graphics bg (baseThemeImg);
+
+        // 1) 与导出视频 16:9 填充（OfflineVideoExporter.cpp）完全同源的硬像素网格展示垫板
+        const bool isLightTheme  = (PinkXP::face.getPerceivedBrightness() >= 0.45f);
+        const double resScale    = static_cast<double> (juce::jmin (outW, outH)) / 1080.0;
+        const int matGridStep    = juce::jmax (16, juce::roundToInt (32.0 * resScale));
+        const juce::Colour matBg = isLightTheme
+                                       ? PinkXP::content.interpolatedWith (juce::Colour (0xfff6f4f8), 0.40f)
+                                       : PinkXP::desktop.interpolatedWith (juce::Colour (0xff0b0810), 0.78f);
+        const juce::Colour matGrid = isLightTheme
+                                         ? PinkXP::dark.withAlpha (0.10f)
+                                         : PinkXP::sel.withAlpha (0.13f);
+
+        const bool hasOuterMargin = (stageRc.getWidth() < outW || stageRc.getHeight() < outH);
+        if (hasOuterMargin)
+        {
+            bg.setColour (matBg);
+            bg.fillRect (0, 0, outW, outH);
+            bg.setColour (matGrid);
+            for (int x = matGridStep; x < outW; x += matGridStep)
+                bg.fillRect (x, 0, 1, outH);
+            for (int y = matGridStep; y < outH; y += matGridStep)
+                bg.fillRect (0, y, outW, 1);
+
+            auto drawHardFrame = [&bg] (juce::Rectangle<int> rc, int stroke, juce::Colour col)
+            {
+                if (stroke <= 0 || rc.isEmpty())
+                    return;
+                bg.setColour (col);
+                bg.fillRect (rc.getX(), rc.getY(), rc.getWidth(), stroke);
+                bg.fillRect (rc.getX(), rc.getBottom() - stroke, rc.getWidth(), stroke);
+                bg.fillRect (rc.getX(), rc.getY() + stroke, stroke, juce::jmax (0, rc.getHeight() - stroke * 2));
+                bg.fillRect (rc.getRight() - stroke, rc.getY() + stroke, stroke, juce::jmax (0, rc.getHeight() - stroke * 2));
+            };
+
+            auto drawCornerTick = [&bg] (int cx, int cy, int arm, juce::Colour col)
+            {
+                bg.setColour (col);
+                bg.fillRect (cx - arm, cy, arm * 2 + 1, 1);
+                bg.fillRect (cx, cy - arm, 1, arm * 2 + 1);
+            };
+
+            const int outerPad    = juce::jmax (10, juce::roundToInt (10.0 * resScale));
+            const int outerStroke = juce::jmax (2,  juce::roundToInt (2.0  * resScale));
+            const int tickOff     = juce::jmax (22, juce::roundToInt (22.0 * resScale));
+            const int tickArm     = juce::jmax (6,  juce::roundToInt (6.0  * resScale));
+            const int shadOff     = juce::jmax (8,  juce::roundToInt (8.0  * resScale));
+            const int strokeW     = juce::jmax (2,  juce::roundToInt (2.0  * resScale));
+            const int bezelPx     = strokeW * 2;
+            const auto bezelRc    = stageRc.expanded (bezelPx);
+
+            drawHardFrame (juce::Rectangle<int> (0, 0, outW, outH).reduced (outerPad),
+                           outerStroke,
+                           isLightTheme ? PinkXP::dark.withAlpha (0.35f) : PinkXP::sel.withAlpha (0.40f));
+
+            const juce::Colour crossCol = isLightTheme ? PinkXP::dark.withAlpha (0.50f) : PinkXP::sel.withAlpha (0.55f);
+            drawCornerTick (tickOff,        tickOff,        tickArm, crossCol);
+            drawCornerTick (outW - tickOff, tickOff,        tickArm, crossCol);
+            drawCornerTick (tickOff,        outH - tickOff, tickArm, crossCol);
+            drawCornerTick (outW - tickOff, outH - tickOff, tickArm, crossCol);
+
+            // 纯硬边像素偏移投影（零模糊）
+            bg.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.85f) : juce::Colour (0xff050308));
+            bg.fillRect (bezelRc.translated (shadOff, shadOff));
+
+            // 舞台双层硬像素边框（严格位于 stageRc 外侧，不遮挡模块 1px）
+            drawHardFrame (bezelRc.reduced (strokeW), strokeW, PinkXP::sel);
+            drawHardFrame (bezelRc,                   strokeW, PinkXP::dark);
+        }
+
+        // 2) 舞台内部底纹：与常规 Pure-Meter Hide 保持 1:1 一致的当前主题/皮肤桌面纹理
+        juce::Image stageTex = PinkXP::getSharedDesktopTexture (stageRc.getWidth(), stageRc.getHeight());
+        if (stageTex.isValid())
+        {
+            bg.drawImageAt (stageTex, stageRc.getX(), stageRc.getY());
+        }
+        else
+        {
+            juce::Graphics::ScopedSaveState save (bg);
+            bg.reduceClipRegion (stageRc);
+            PinkXP::drawNormalDesktop (bg, stageRc);
+        }
+    }
+
+    if (opts.retroFilter != PinkXP::WallpaperRetroFilter::none)
+    {
+        wallpaperMatCacheImage_ = y2k::standalone::renderWallpaperImageWithFitAndFilter (
+            baseThemeImg,
+            PinkXP::desktop,
+            outW,
+            outH,
+            y2k::standalone::DesktopWallpaperFitMode::stretch,
+            0.0f,
+            curFilter,
+            {},
+            {},
+            opts.filterIntensity,
+            1.0f,
+            PinkXP::desktop,
+            PinkXP::sel);
+    }
+    else
+    {
+        wallpaperMatCacheImage_ = baseThemeImg;
+    }
+
+    {
+        const juce::SpinLock::ScopedLockType sl (wallpaperGlImageLock_);
+        wallpaperGlImage_ = wallpaperMatCacheImage_;
+        ++wallpaperGlImageGen_;
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::setWallpaperModeVisualState (bool active,
+                                                                bool wasFullScreenBeforeWallpaper,
+                                                                juce::Point<int> preWallpaperLogicalSize)
+{
+    const bool changed = (wallpaperModeActive_ != active)
+                      || (wallpaperWasFullScreen_ != wasFullScreenBeforeWallpaper)
+                      || (wallpaperPreLogicalSize_ != preWallpaperLogicalSize);
+
+    wallpaperModeActive_     = active;
+    wallpaperWasFullScreen_  = wasFullScreenBeforeWallpaper;
+    wallpaperPreLogicalSize_ = preWallpaperLogicalSize;
+    wallpaperMatCacheDirty_  = true;
+    PinkXP::setWallpaperRuntimeActive (active);
+
+    if (active)
+    {
+        wallpaperSilenceAlpha_   = 1.0f;
+        wallpaperSilenceHoldSec_ = 0.0f;
+        wallpaperAudioPulseGain_ = 1.0f;
+        lastWallpaperFadeSec_    = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        wallpaperEffectiveMeterAlpha_.store (
+            juce::jlimit (0.0f, 1.0f, PinkXP::getWallpaperOptions().meterOpacity),
+            std::memory_order_release);
+        wallpaperEffectiveBackdropGain_.store (1.0f, std::memory_order_release);
+        chromeRevealPoller.stopTimer();
+        resetTransparentGapPassThrough();
+        if (chromeRevealed)
+            setChromeRevealed (false);
+        resetPureMeterHoverHintState (false);
+        if (workspace != nullptr)
+        {
+            workspace->setCornerShowButtonRevealed (false);
+            workspace->setPureMeterHoverHintAlpha (0.0f);
+        }
+        if (chromeHiddenOverlay != nullptr)
+            chromeHiddenOverlay->setVisible (false);
+        rebuildWallpaperMatCacheIfNeeded();
+        enforceAlwaysFloatingAboveMain();
+    }
+    else
+    {
+        wallpaperSilenceAlpha_         = 1.0f;
+        wallpaperSilenceHoldSec_       = 0.0f;
+        wallpaperAudioPulseGain_       = 1.0f;
+        wallpaperEffectiveMeterAlpha_.store (1.0f, std::memory_order_release);
+        wallpaperEffectiveBackdropGain_.store (1.0f, std::memory_order_release);
+        wallpaperMatCacheImage_        = {};
+        wallpaperMatCacheEditorBounds_ = {};
+        wallpaperMatCacheStageBounds_  = {};
+        {
+            const juce::SpinLock::ScopedLockType sl (wallpaperGlImageLock_);
+            wallpaperGlImage_ = {};
+            ++wallpaperGlImageGen_;
+        }
+    }
+
+    if (changed)
+    {
+        for (auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr) continue;
+            wnd->setLayoutLocked (shouldLockFloatingWindow (*wnd));
+            wnd->repaint();
+            wnd->requestGlFrame();
+        }
+        invalidateDesktopCache();
+        resized();
+        repaint();
+        RequestGlFrame();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::setMainOpenGlAttachedForParentSwitch (bool attached)
+{
+    if (editorBeingDestructed)
+        return;
+
+    auto syncEmbeddedGlFlags = [attached] (auto& self, juce::Component* root) -> void
+    {
+        if (root == nullptr)
+            return;
+        for (int i = 0; i < root->getNumChildComponents(); ++i)
+        {
+            auto* ch = root->getChildComponent (i);
+            if (ch == nullptr)
+                continue;
+            if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (ch))
+            {
+                gmod->setGlHostAvailable (attached);
+                if (! attached)
+                {
+                    if (gmod->glDirectActive.exchange (false, std::memory_order_acq_rel))
+                        gmod->forceRepaintImmediate();
+                    gmod->glTexUploadedGen.store (0, std::memory_order_release);
+                }
+                else
+                {
+                    gmod->forceRebuildGlSnapshot();
+                }
+            }
+            else
+            {
+                self (self, ch);
+            }
+        }
+    };
+
+    if (! attached)
+    {
+        if (openGLContext.isAttached())
+        {
+            Y2K_DIAGC ("GL", "openGLContext.detach (Wallpaper parent switch)");
+            openGLContext.detach();
+        }
+        y2k::diag::setGlAttached (false);
+        if (toyDirector != nullptr)
+            toyDirector->setGlToyHostActive (false);
+        syncEmbeddedGlFlags (syncEmbeddedGlFlags, this);
+        return;
+    }
+
+    if (! openGLContext.isAttached())
+    {
+        Y2K_DIAGC ("GL", "openGLContext.attachTo (Wallpaper parent switch)");
+        openGLContext.attachTo (*this);
+    }
+    const bool ok = openGLContext.isAttached();
+    y2k::diag::setGlAttached (ok);
+    if (toyDirector != nullptr)
+        toyDirector->setGlToyHostActive (ok);
+    syncEmbeddedGlFlags (syncEmbeddedGlFlags, this);
+    invalidateDesktopCache();
+    repaint();
+    if (ok)
+        openGLContext.triggerRepaint();
+}
+
+void Y2KmeterAudioProcessorEditor::setStickSuspendedForWallpaper (bool suspended)
+{
+   #if JUCE_WINDOWS
+    if (suspended)
+    {
+        if (! stickStartupJournalChecked_)
+            ensureStickStartupJournalChecked (/*willDockNow=*/false);
+
+        if (stickActive && ! stickSuspendedForWallpaper_ && ! stickSuspendedForTray_)
+        {
+            releaseStickAppBarAndRestoreIconsLive();
+            stickSuspendedForWallpaper_ = true;
+        }
+    }
+    else
+    {
+        if (stickActive && stickSuspendedForWallpaper_)
+        {
+            stickSuspendedForWallpaper_ = false;
+            if (! stickSuspendedForTray_ && ! mainWindowHiddenInTray_)
+            {
+                redockStickAfterGeometryChange();
+                applyStickResizeLocks();
+            }
+        }
+        else
+        {
+            stickSuspendedForWallpaper_ = false;
+        }
+    }
+   #else
+    juce::ignoreUnused (suspended);
+   #endif
 }
 
 void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
@@ -9903,6 +10967,22 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
     juce::ignoreUnused (g);
     return;
 #endif
+    // 0) Windows 动态壁纸模式：确保壁纸底景纹理最新（GPU 模式下由 renderOpenGL 写入 FBO 0 底景，此处留空 alpha=0 免遮挡 GL 直绘；
+    //    纯软件渲染 / 单测无 GL 模式下在此直接绘制整幅底景，并在 paintOverChildren 中叠加透明度与静音淡出融合）
+    if (wallpaperModeActive_ && workspace != nullptr)
+    {
+        rebuildWallpaperMatCacheIfNeeded();
+        if (! openGLContext.isAttached())
+        {
+            if (wallpaperMatCacheImage_.isValid())
+                g.drawImage (wallpaperMatCacheImage_, getLocalBounds().toFloat(),
+                             juce::RectanglePlacement::stretchToFit);
+            else
+                PinkXP::drawNormalDesktop (g, getLocalBounds());
+        }
+        return;
+    }
+
     // 1) 桌面纹理底图：只在 workspace 矩形范围内绘制
     //    透明覆层模式（BackdropMode::transparent）默认跳过不透明背景保持纯 alpha=0；
     //    若用户勾选了「画布底纹与贴画」则恢复绘制底图与 Logo。
@@ -9967,6 +11047,19 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
 
 void Y2KmeterAudioProcessorEditor::paintOverChildren (juce::Graphics& g)
 {
+    if (wallpaperModeActive_ && ! openGLContext.isAttached())
+    {
+        const float effAlpha = getEffectiveWallpaperMeterAlpha();
+        if (effAlpha < 0.999f && wallpaperMatCacheImage_.isValid())
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setOpacity (juce::jlimit (0.0f, 1.0f, 1.0f - effAlpha));
+            g.drawImage (wallpaperMatCacheImage_, getLocalBounds().toFloat(),
+                         juce::RectanglePlacement::stretchToFit);
+        }
+        return;
+    }
+
     // 纯仪表隐藏态已彻底移除悬停浮现顶部抬头；仅保留非纯仪表态防御性判断
     if (chromeDim && chromeRevealed && ! isPureMeterLocked()
         && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideAppTitleBar (*this)))
@@ -9991,7 +11084,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.2";
+        const juce::String versionBase = "v3.7.3";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -10140,7 +11233,8 @@ void Y2KmeterAudioProcessorEditor::checkManualResizeExitFromPseudoFullScreen() n
         || applyingPseudoFullScreenGeometry_
         || peerRebuildInProgress_
         || editorBeingDestructed.load (std::memory_order_acquire)
-        || mainWindowHiddenInTray_)
+        || mainWindowHiddenInTray_
+        || wallpaperModeActive_)
     {
         return;
     }
@@ -10311,7 +11405,22 @@ void Y2KmeterAudioProcessorEditor::resized()
 #endif
     // workspace 始终保持 100% 原始尺寸：Steam 老用户邀评横条采用零裁切悬浮底条，
     // 绝不从 workspace 扣减高度，杜绝压住底排仪表读数或污染用户布局。
-    workspace->setBounds (r);
+    // 动态壁纸且进入前非全屏时：保持进入前逻辑宽高水平竖直居中（绝不放大仪表）；
+    // chrome 尚未隐藏前必须在居中舞台内同源扣除顶部标题栏高度，确保 Stick / 普通窗切换 setChromeVisible(false)
+    // 时 preCanvas 精确等于仪表原始高度，纵向等比填满后底边 0px 留白。
+    if (isWallpaperStageCentered())
+    {
+        auto stageRc = getWallpaperStageBoundsLogical();
+       #ifndef Y2KMETER_MILKDROP_ONLY
+        if (! chromeDim)
+            stageRc.removeFromTop (PinkXP::ui (titleBarHeight));
+       #endif
+        workspace->setBounds (stageRc);
+    }
+    else
+    {
+        workspace->setBounds (r);
+    }
 
     // Steam 老用户温和邀评非模态悬浮底条：内缩 10px，停靠在底部工具栏正上方 6px 处 + 4px 硬偏移阴影
     if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
@@ -10442,9 +11551,10 @@ bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
         || dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
 
-    // 纯仪表隐藏态：Esc 立即解除隐藏模式（模态弹窗打开时让模态窗自己消费 Esc）
+    // 纯仪表隐藏态：Esc 立即解除隐藏模式（壁纸模式下不解除壁纸纯仪表态；模态弹窗打开时让模态窗自己消费 Esc）
     if (key == juce::KeyPress::escapeKey
         && editor_.isPureMeterLocked()
+        && ! editor_.wallpaperModeActive_
         && juce::Component::getCurrentlyModalComponent() == nullptr)
     {
         editor_.setChromeVisible (true);
@@ -11101,7 +12211,8 @@ void Y2KmeterAudioProcessorEditor::moved()
 void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
 {
    #if JUCE_WINDOWS
-    if (isPluginHost || stickActive || ! isShowing() || y2kScreenSimulationActive())
+    if (isPluginHost || stickActive || wallpaperModeActive_ || stickSuspendedForWallpaper_
+        || ! isShowing() || y2kScreenSimulationActive())
         return;
 
     auto* top = getTopLevelComponent();
@@ -11243,9 +12354,9 @@ void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
     alwaysOnTopActive = shouldBeOnTop;
     initialAlwaysOnTopApplied = true;
 
-    // 主窗口藏入托盘期间仅更新状态位，避免对隐藏 HWND 发多余 SetWindowPos/repaint；
-    // 从托盘恢复主窗口时会统一强推一次真实 HWND_TOPMOST。
-    if (mainWindowHiddenInTray_)
+    // 主窗口藏入托盘或处于桌面底层壁纸模式期间仅更新状态位，避免对隐藏/子级 HWND 发多余 SetWindowPos(HWND_TOPMOST)；
+    // 从托盘或壁纸恢复主窗口时会统一强推一次真实 HWND_TOPMOST。
+    if (mainWindowHiddenInTray_ || wallpaperModeActive_)
         return;
 
     if (auto* top = getTopLevelComponent())
@@ -11320,12 +12431,19 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         auto& hub = processor.getAnalyserHub();
         if (mode == y2k::standalone::PowerThrottleMode::frozen)
         {
-            // 全面冻结：停 FrameDispatcher、暂停主分析 FFT、同步挂起主窗与全部脱离态浮窗（Winamp/MilkDrop 等）GL 出帧
+            // 全面冻结：停 FrameDispatcher、同步解除外部 VBlank 合帧门禁、暂停主分析 FFT、挂起主窗与浮窗 GL 出帧
             hub.stopFrameDispatcher();
+            syncExternalFramePacing (false);
             processor.setAnalysisActive (false);
             for (auto& wnd : floatingWindows_)
-                if (wnd != nullptr)
-                    wnd->setPowerFrozen (true);
+            {
+                if (wnd == nullptr) continue;
+                const auto* hosted = wnd->getHostedModule();
+                const bool keepWinampLive = wallpaperModeActive_
+                                         && hosted != nullptr
+                                         && hosted->getModuleType() == ModuleType::winampPlayer;
+                wnd->setPowerFrozen (! keepWinampLive);
+            }
             if (framePacingFallback != nullptr && framePacingFallback->isTimerRunning())
                 framePacingFallback->stopTimer();
             activeFallbackTimerMs_ = 0;
@@ -11337,6 +12455,8 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
                 if (wnd != nullptr)
                     wnd->setPowerFrozen (false);
             processor.setAnalysisActive (true);
+            if (prevMode == y2k::standalone::PowerThrottleMode::frozen && ! hub.isUsingExternalFrameClock())
+                syncExternalFramePacing (false);
             const int effCap   = effectiveRequestedFpsLimit();
             const int targetHz = (effCap <= 0) ? 120 : effCap;
             activeDispatchHz   = targetHz;
@@ -11346,11 +12466,15 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
                 vblankLastWallMs = juce::Time::getMillisecondCounterHiRes();
                 vblankLastSec    = 0.0;
                 vblankPacer_.reset (false);
+                markUiInteractionNow();
             }
             syncToyExpectedFps();
             updateFramePacingFallbackTimer();
             if (prevMode == y2k::standalone::PowerThrottleMode::frozen)
             {
+                hub.dispatchFrameNow (-1.0);
+                if (openGLContext.isAttached())
+                    openGLContext.triggerRepaint();
                 RequestGlFrame();
                 repaint();
             }
@@ -11365,10 +12489,51 @@ double Y2KmeterAudioProcessorEditor::getLastUiInteractionTimeSec() const noexcep
     return lastUiInteractionSec_.load (std::memory_order_relaxed);
 }
 
+double Y2KmeterAudioProcessorEditor::getLastActiveUiInputTimeSec() const noexcept
+{
+    return lastActiveUiInputSec_.load (std::memory_order_relaxed);
+}
+
+bool Y2KmeterAudioProcessorEditor::shouldIgnorePassiveWallpaperMouse (const juce::Component* comp) const noexcept
+{
+    if (! wallpaperModeActive_)
+        return false;
+    if (comp == nullptr || comp == this || isParentOf (comp))
+        return true;
+    for (const auto& wnd : floatingWindows_)
+        if (wnd != nullptr && wnd->isWallpaperEmbedded() && (comp == wnd.get() || wnd->isParentOf (comp)))
+            return true;
+    return false;
+}
+
 void Y2KmeterAudioProcessorEditor::markUiInteractionNow() noexcept
 {
-    lastUiInteractionSec_.store (juce::Time::getMillisecondCounterHiRes() * 0.001,
-                                 std::memory_order_relaxed);
+    noteUserInteraction (false);
+}
+
+void Y2KmeterAudioProcessorEditor::noteUserInteraction (bool isActiveInput) noexcept
+{
+    const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    lastUiInteractionSec_.store (nowSec, std::memory_order_relaxed);
+    if (isActiveInput)
+        lastActiveUiInputSec_.store (nowSec, std::memory_order_relaxed);
+
+    if (editorBeingDestructed || mainWindowHiddenInTray_ || trayFullStandbyActive_ || reenteringPowerWake_)
+        return;
+
+    const auto curMode = powerThrottleMode_;
+    if (curMode == y2k::standalone::PowerThrottleMode::silenceEco
+        || (curMode == y2k::standalone::PowerThrottleMode::frozen && isActiveInput))
+    {
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+            mm != nullptr && mm->isThisTheMessageThread())
+        {
+            const juce::ScopedValueSetter<bool> guard (reenteringPowerWake_, true);
+            setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal, powerEcoFps_);
+            if (onUserInteractionExitPowerSave)
+                onUserInteractionExitPowerSave();
+        }
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::showSteamResidentHandoffDialog()
@@ -11419,8 +12584,11 @@ void Y2KmeterAudioProcessorEditor::enforceAlwaysFloatingAboveMain()
         return;
 
     void* mainHandle = nullptr;
-    if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
-        mainHandle = top->getWindowHandle();
+    if (! wallpaperModeActive_)
+    {
+        if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+            mainHandle = top->getWindowHandle();
+    }
 
     alwaysAboveMainGuard_->enforceNow (mainHandle);
 }
@@ -11488,7 +12656,7 @@ void Y2KmeterAudioProcessorEditor::setOpenGlEnabledForBackdrop (bool enabled)
         return;
     }
 
-    if (PinkXP::isTransparentBackdrop())
+    if (PinkXP::isOsWindowTransparentBackdrop())
         return;
 
     setOpaque (true);
@@ -11559,6 +12727,7 @@ void Y2KmeterAudioProcessorEditor::syncTransparentGapPollerState()
     const bool wantPoll = ! isPluginHost
                        && ! editorBeingDestructed.load (std::memory_order_acquire)
                        && ! mainWindowHiddenInTray_
+                       && ! wallpaperModeActive_
                        && PinkXP::getBackdropMode() == PinkXP::BackdropMode::transparent;
     if (wantPoll)
     {
@@ -11677,7 +12846,8 @@ void Y2KmeterAudioProcessorEditor::updateTransparentGapPassThrough()
 
 void Y2KmeterAudioProcessorEditor::syncStickBackdropAppBarMode()
 {
-    if (! stickActive || stickSuspendedForTray_ || stickSuspendedForPeerRebuild_ || mainWindowHiddenInTray_)
+    if (! stickActive || stickSuspendedForTray_ || stickSuspendedForWallpaper_
+        || stickSuspendedForPeerRebuild_ || mainWindowHiddenInTray_ || wallpaperModeActive_)
         return;
 
     const bool wantReserve = y2k::winfs::shouldReserveStickAppBarWorkArea (PinkXP::isTransparentBackdrop());
@@ -13299,7 +14469,7 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
 
 void Y2KmeterAudioProcessorEditor::updateStickDockGeometry()
 {
-    if (! stickActive || stickSuspendedForTray_)
+    if (! stickActive || stickSuspendedForTray_ || stickSuspendedForWallpaper_ || wallpaperModeActive_)
         return;
 
     auto* top = getTopLevelComponent();
@@ -13380,6 +14550,29 @@ void Y2KmeterAudioProcessorEditor::handleLockClicked()
 bool Y2KmeterAudioProcessorEditor::isPureMeterLocked() const noexcept
 {
     return workspace != nullptr && workspace->isPureMeterMode();
+}
+
+bool Y2KmeterAudioProcessorEditor::shouldLockFloatingWindow (const FloatingModuleWindow& wnd) const noexcept
+{
+    if (layoutLocked)
+        return true;
+    if (! isPureMeterLocked())
+        return false;
+    // 壁纸模式下自动开启的纯仪表隐藏仅针对嵌入桌面底层的壁纸画布，绝不锁定独立悬浮的 Winamp 模块
+    if (wallpaperModeActive_)
+    {
+        if (const auto* hosted = wnd.getHostedModule())
+            if (hosted->getModuleType() == ModuleType::winampPlayer)
+                return false;
+    }
+    return true;
+}
+
+bool Y2KmeterAudioProcessorEditor::isFloatingModulePowerFrozenForTest (const ModulePanel* panel) const noexcept
+{
+    if (const auto* wnd = findFloatingWindowFor (panel))
+        return wnd->isPowerFrozen();
+    return false;
 }
 
 juce::PopupMenu::Options Y2KmeterAudioProcessorEditor::buildContextMenuOptionsAt (
@@ -13585,12 +14778,11 @@ void Y2KmeterAudioProcessorEditor::applyLayoutLocked (bool locked, bool initial)
     draggingWindow = false;
 
     // 同步 workspace（模块 tile / 贴画所在层）和所有浮动窗口（纯仪表隐藏态叠加生效）
-    const bool effectiveFloatingLock = locked || isPureMeterLocked();
     if (workspace != nullptr)
         workspace->setLayoutLocked (locked);
     for (auto& wnd : floatingWindows_)
         if (wnd != nullptr)
-            wnd->setLayoutLocked (effectiveFloatingLock);
+            wnd->setLayoutLocked (shouldLockFloatingWindow (*wnd));
 
     applyUserResizeGate();
 
@@ -13705,11 +14897,10 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
 
     // 同步所有独立浮动窗口的纯仪表展开态与尺寸锁定态，以及主窗口缩放边框闸门
     const bool pureMeter = isPureMeterLocked();
-    const bool effectiveFloatingLock = layoutLocked || pureMeter;
     for (auto& wnd : floatingWindows_)
     {
         if (wnd == nullptr) continue;
-        wnd->setLayoutLocked (effectiveFloatingLock);
+        wnd->setLayoutLocked (shouldLockFloatingWindow (*wnd));
         if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
             hosted->setMeterOnlyMode (pureMeter);
         wnd->repaint();
@@ -13727,18 +14918,25 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
 
     if (shouldHide)
     {
-        // 沿用旧行为：Standalone 进入 Hide 自动置顶；插件宿主绝不篡改 DAW 窗口置顶属性
-        if (! isPluginHost)
-            setAlwaysOnTopActive (true);
-        // 聚焦编辑器使 Esc 快捷键即时生效
-        if (! isPluginHost && isShowing())
-            grabKeyboardFocus();
+        if (! wallpaperModeActive_)
+        {
+            // 沿用旧行为：Standalone 进入常规 Hide 自动置顶；壁纸模式与插件宿主绝不加 TOPMOST
+            if (! isPluginHost)
+                setAlwaysOnTopActive (true);
+            // 聚焦编辑器使 Esc 快捷键即时生效
+            if (! isPluginHost && isShowing())
+                grabKeyboardFocus();
 
-        // 刚点完 Hide 鼠标还在右下角：需先移出该小热区一次再移回才显露单颗 Show 按钮
-        revealArmed        = false;
-        revealLastInsideMs = 0;
-        chromeRevealPoller.callback = [this] { updateChromeReveal(); };
-        chromeRevealPoller.startTimerHz (30);
+            // 刚点完 Hide 鼠标还在右下角：需先移出该小热区一次再移回才显露单颗 Show 按钮
+            revealArmed        = false;
+            revealLastInsideMs = 0;
+            chromeRevealPoller.callback = [this] { updateChromeReveal(); };
+            chromeRevealPoller.startTimerHz (30);
+        }
+        else
+        {
+            chromeRevealPoller.stopTimer();
+        }
     }
     else
     {
@@ -13780,7 +14978,7 @@ void Y2KmeterAudioProcessorEditor::setChromeRevealed (bool shouldReveal)
 
 void Y2KmeterAudioProcessorEditor::updateChromeReveal()
 {
-    if (! autoHideMode || PinkXP::isClickThroughBackdrop())
+    if (! autoHideMode || PinkXP::isClickThroughBackdrop() || wallpaperModeActive_)
     {
         if (chromeRevealed)
             setChromeRevealed (false);
@@ -14291,7 +15489,7 @@ void Y2KmeterAudioProcessorEditor::openWebsiteFromTitleClick()
 
 void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
-    markUiInteractionNow();
+    noteUserInteraction (true);
     // 纯仪表隐藏态：任意落到主窗口外壳/边缘的右键同样弹出解除隐藏菜单
     if (isPureMeterLocked() && e.mods.isPopupMenu())
     {
@@ -14444,7 +15642,7 @@ void Y2KmeterAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e)
 
 void Y2KmeterAudioProcessorEditor::mouseUp(const juce::MouseEvent& e)
 {
-    markUiInteractionNow();
+    noteUserInteraction (true);
     // 插件宿主模式：无 chrome 按钮点击处理
     if (isPluginHost) return;
 
@@ -14621,10 +15819,11 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   if (isMilkdropExportBusy())
       return true;
-  markUiInteractionNow();
-  // 纯仪表隐藏态：按 Esc 一键解除隐藏模式（Standalone + VST3/AU 通用，不抢 TextEditor 或模态框）
+  noteUserInteraction (true);
+  // 纯仪表隐藏态：按 Esc 一键解除隐藏模式（壁纸模式下不解除壁纸纯仪表态；Standalone + VST3/AU 通用，不抢 TextEditor 或模态框）
   if (key == juce::KeyPress::escapeKey
       && isPureMeterLocked()
+      && ! wallpaperModeActive_
       && juce::Component::getCurrentlyModalComponent() == nullptr
       && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
   {
@@ -15119,6 +16318,9 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
     y2k::perflog::dumpIfDue();
    #endif
 
+    if (wallpaperModeActive_)
+        tickWallpaperSilenceFade (juce::Time::getMillisecondCounterHiRes() * 0.001);
+
     // 成就 #3（深潜）：每 ≈300ms 采样一次当前 Milkdrop 预设。
     //   · 采样而不是挂钩 GL 线程的切换点 —— 预设切换发生在 GL 线程，
     //     那里不能碰 Steam；而"当前预设路径"这个 getter 本身是线程安全的。
@@ -15285,11 +16487,12 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
         ensureStickStartupJournalChecked (/*willDockNow=*/false);
 
     // stick 驻留态：窗口高度被改动 / 窗口被挪走时，重新对齐 AppBar 占位。
-    if (stickActive && ! stickSuspendedForTray_ && ! mainWindowHiddenInTray_)
+    if (stickActive && ! stickSuspendedForTray_ && ! stickSuspendedForWallpaper_
+        && ! mainWindowHiddenInTray_ && ! wallpaperModeActive_)
         updateStickDockGeometry();
 
     // 显示器拓扑兜底：窗口跑出所有显示器 / 伪全屏目标工作区变了（拔投影仪、切任务栏自动隐藏等）。
-    if (! mainWindowHiddenInTray_)
+    if (! mainWindowHiddenInTray_ && ! wallpaperModeActive_)
         ensureWindowOnScreen();
 
     // 独立浮窗同样做伪全屏同步与防真全屏 FSO 兜底（主窗收起在托盘期间浮窗仍独立运行）。
@@ -15694,6 +16897,8 @@ void Y2KmeterAudioProcessorEditor::onDisplayVBlank (double timestampSec)
 void Y2KmeterAudioProcessorEditor::performFrameDispatch (bool fromVBlank, double vblankSec, double nowWallMs)
 {
     const double dispatchSec = vblankPacer_.nextMonotonicTimeSec (fromVBlank, vblankSec, nowWallMs);
+    if (wallpaperModeActive_)
+        tickWallpaperSilenceFade (nowWallMs * 0.001);
     processor.getAnalyserHub().dispatchFrameNow (dispatchSec);
 
     // Win/非 macOS（JUCE 补丁 0010）：将本帧分发期间各模块与 ToyBox 产生的 repaint /
@@ -17361,8 +18566,23 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
       toyDirector->setGlToyHostActive (false);
   }
 
-  if (PinkXP::isTransparentBackdrop() && glOpacityPass_ != nullptr)
+  if (wallpaperModeActive_)
+  {
+    const float effAlpha = getEffectiveWallpaperMeterAlpha();
+    if (effAlpha < 0.999f && glWallpaperBackdropPass_ != nullptr)
+    {
+      juce::Image wpImg;
+      uint64_t wpGen = 0;
+      getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+      if (wpImg.isValid())
+        glWallpaperBackdropPass_->drawBackdrop (openGLContext, wpImg, wpGen, { 0.0f, 0.0f, 1.0f, 1.0f }, 1.0f - effAlpha,
+                                                getEffectiveWallpaperBackdropGain());
+    }
+  }
+  else if (PinkXP::isOsWindowTransparentBackdrop() && glOpacityPass_ != nullptr)
+  {
     glOpacityPass_->apply (openGLContext, PinkXP::getTransparentOpacity());
+  }
 
   // One-shot Steam Workshop preview screenshot readback (zero overhead when idle)
   if (workshopCapturePending_.exchange (false, std::memory_order_acq_rel))
@@ -17736,9 +18956,29 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   if (diagOn)
     diagMilkdropMs = juce::Time::getMillisecondCounterHiRes() - diagFrameStartMs;
 
-  // 透明覆层模式：在 projectM 离屏渲染（含 FBO 0 降级路径）完成后、直渲染模块与
-  //   JUCE drawComponentBuffer 合成前，把 FBO 0 整幅清成 (0,0,0,0)，确保空背景真透明。
-  if (PinkXP::isTransparentBackdrop())
+  if (wallpaperModeActive_)
+  {
+    rebuildWallpaperMatCacheIfNeeded();
+    glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
+    glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
+    juce::Image wpImg;
+    uint64_t wpGen = 0;
+    getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+    if (glWallpaperBackdropPass_ != nullptr && wpImg.isValid())
+    {
+      glWallpaperBackdropPass_->drawBackdrop (openGLContext, wpImg, wpGen, { 0.0f, 0.0f, 1.0f, 1.0f }, 1.0f,
+                                              getEffectiveWallpaperBackdropGain());
+    }
+    else
+    {
+      const auto c = PinkXP::desktop;
+      glDisable (GL_SCISSOR_TEST);
+      glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+      glClear (GL_COLOR_BUFFER_BIT);
+    }
+  }
+  else if (PinkXP::isOsWindowTransparentBackdrop())
   {
     glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
     glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
@@ -17848,8 +19088,29 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     if (diagOn)
       diagMilkdropMs = juce::Time::getMillisecondCounterHiRes() - diagFrameStartMs;
 
-    // 透明覆层模式：整幅清空 FBO 0 为 (0,0,0,0)，保证直渲染模块与组件层之下纯透明
-    if (PinkXP::isTransparentBackdrop())
+    if (wallpaperModeActive_)
+    {
+      rebuildWallpaperMatCacheIfNeeded();
+      glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
+      glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
+      juce::Image wpImg;
+      uint64_t wpGen = 0;
+      getWallpaperGlBackdropSnapshot (wpImg, wpGen);
+      if (glWallpaperBackdropPass_ != nullptr && wpImg.isValid())
+      {
+        glWallpaperBackdropPass_->drawBackdrop (openGLContext, wpImg, wpGen, { 0.0f, 0.0f, 1.0f, 1.0f }, 1.0f,
+                                                getEffectiveWallpaperBackdropGain());
+      }
+      else
+      {
+        const auto c = PinkXP::desktop;
+        glDisable (GL_SCISSOR_TEST);
+        glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+        glClear (GL_COLOR_BUFFER_BIT);
+      }
+    }
+    else if (PinkXP::isOsWindowTransparentBackdrop())
     {
       glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
       glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
@@ -18202,6 +19463,8 @@ void Y2KmeterAudioProcessorEditor::openGLContextClosing() {
     glToyRenderer_->releaseResources();
   if (glOpacityPass_ != nullptr)
     glOpacityPass_->release();
+  if (glWallpaperBackdropPass_ != nullptr)
+    glWallpaperBackdropPass_->release();
 
   if (toyDirector != nullptr)
     toyDirector->setGlToyHostActive (false);
@@ -22837,8 +24100,6 @@ bool Y2KmeterAudioProcessorEditor::checkClipboardForDeskShortCode (const juce::S
     if (! isTestOverride)
     {
         if (std::getenv ("Y2KM_TEST_MODE") != nullptr)
-            return false;
-        if (! y2k::prefs::getBool ("autoDetectClipboardShortCode", true))
             return false;
     }
 

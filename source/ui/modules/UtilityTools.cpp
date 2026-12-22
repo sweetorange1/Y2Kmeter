@@ -1049,6 +1049,19 @@ public:
         }
     }
 
+    bool allowsCanvasDoubleClickSettings (juce::Point<int> p) const override
+    {
+        if (pickBtn.getBounds().contains (p) || swatchRect.contains (p))
+            return false;
+        for (int i = 0; i < 3; ++i)
+            if (lineRects[i].contains (p))
+                return false;
+        for (int i = 0; i < historyRects.size(); ++i)
+            if (historyRects[i].contains (p))
+                return false;
+        return true;
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (chromeHidden)

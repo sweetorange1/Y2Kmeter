@@ -5,6 +5,7 @@
 #include "source/ui/PerlerBeadRaster.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/toys/ToyKit.h"
@@ -35,10 +36,8 @@
 // ==========================================================
 namespace
 {
-    // 悬停提示与小工具快捷切换条：右键菜单开关的菜单项 ID（远离模块项 1..N）
+    // 悬停提示开关：右键菜单开关的菜单项 ID（远离模块项 1..N）
     constexpr int kHoverTipsMenuItemId        = 0x7100;
-    constexpr int kUtilityQuickTabsMenuItemId = 0x7101;
-    constexpr int kAutoDetectCodeMenuItemId   = 0x7102;
 
     // 按 ModuleWorkspace 实例管理透明背景模式下的工具栏显隐同步与 ChromaReveal 订阅
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
@@ -1183,6 +1182,16 @@ ModuleWorkspace::ModuleWorkspace()
         });
     };
     addChildComponent (stickToggleBtn);
+
+    wallpaperBtn.setButtonText ("Wallpaper");
+    wallpaperBtn.setTooltip (y2k::help::make ("Wallpaper",
+        "Embed Y2Kmeter as a live audio wallpaper below your desktop icons and open the floating Wallpaper Console."));
+    wallpaperBtn.onClick = [this]()
+    {
+        if (onWallpaperModeRequested)
+            onWallpaperModeRequested (true);
+    };
+    addAndMakeVisible (wallpaperBtn);
 #endif
 
     // 底部工具栏独立背景板子组件：始终位于所有模块与贴画之上、所有工具栏控件之下，
@@ -1237,6 +1246,7 @@ ModuleWorkspace::ModuleWorkspace()
                 &self->fpsLabel, &self->fpsBtn, &self->langBox,
                 &self->gridBtn,
                 &self->layoutPresetBox,
+                &self->wallpaperBtn,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
                 &self->toolbarOverflowBtn, &self->gainBtn, &self->gainSlider,
                 self->toolbarBackdrop.get(), self->toolbarOverflowBackdrop.get(),
@@ -1849,12 +1859,12 @@ void ModuleWorkspace::updatePalettePanelPlacement()
     const int anchorXScreen      = wsScreen.getX() + edgeX;
     const int anchorBottomScreen = wsScreen.getY() + anchorBottom;
 
-    // 屏幕可用区域（userArea 已扣除任务栏等系统区域）
-    juce::Rectangle<int> screenArea = wsScreen;
-    if (auto* display = juce::Desktop::getInstance().getDisplays()
-                            .getDisplayForPoint(juce::Point<int>(anchorXScreen,
-                                                                 anchorBottomScreen)))
-        screenArea = display->userArea;
+    // 屏幕可用区域（锁定宿主所在的单一物理显示器工作区，杜绝混合 DPI 逻辑重叠区跨屏错位）
+    const auto targetMon = y2k::ui::popup_guard::resolveSingleMonitor (
+        mainWindow != nullptr ? mainWindow : this, wsScreen);
+    const juce::Rectangle<int> screenArea = ! targetMon.logicalWorkArea.isEmpty()
+                                                ? targetMon.logicalWorkArea
+                                                : wsScreen;
 
     const int spaceAbove = anchorBottomScreen - screenArea.getY() - 4;
     const int spaceBelow = screenArea.getBottom() - anchorBottomScreen - 4;
@@ -1868,18 +1878,13 @@ void ModuleWorkspace::updatePalettePanelPlacement()
     else if (spaceBelow > spaceAbove) y = belowY;                     // 都不够：选空间大的一侧
     else                            y = anchorBottomScreen - panelH;
 
-    // 夹进屏幕可用区域，保证尽量完整可见
-    int x = anchorXScreen;
-    x = (screenArea.getWidth() >= panelW)
-            ? juce::jlimit(screenArea.getX(), screenArea.getRight() - panelW, x)
-            : screenArea.getX();
+    const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+        { anchorXScreen, y, panelW, panelH }, screenArea, 4);
 
-    y = (screenArea.getHeight() >= panelH)
-            ? juce::jlimit(screenArea.getY(), screenArea.getBottom() - panelH, y)
-            : screenArea.getY();
-
+    y2k::ui::popup_guard::pinWindowToSingleMonitor (*palettePanel, targetMon);
     palettePanel->setFloating(true, mainWindow);
-    palettePanel->setBounds(x, y, panelW, panelH);
+    palettePanel->setBounds(clamped);
+    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*palettePanel, targetMon, true /*keepMonitorPinned*/, 4);
 }
 
 // ----------------------------------------------------------
@@ -2587,6 +2592,7 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == &langBox
                  || child == &gridBtn
                  || child == &layoutPresetBox
+                 || child == &wallpaperBtn
                  || child == &stickBtn
                  || child == &stickExitBtn
                  || child == &stickToggleBtn
@@ -3141,18 +3147,14 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         maxItemW = juce::jmax (maxItemW, iw);
     }
 
-    // 悬停提示总开关 + 恢复原布局 + 3 秒桌搭分享卡 / 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
-    static constexpr int kShareCardMenuItemId        = 9998;
+    // 悬停提示总开关 + 恢复原布局 + 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
     static constexpr int kExportVideoMenuItemId      = 9997;
     static constexpr int kRestorePrePresetMenuItemId = 9995;
-    static constexpr int kCopyShortCodeMenuItemId    = 9994;
-    static constexpr int kPasteShortCodeMenuItemId   = 9993;
     if (enabledOnlyTypes.isEmpty())
     {
         const bool canRestorePrePreset = (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout()
                                           && onRestorePrePresetLayoutClicked != nullptr);
-        if (canRestorePrePreset || onOpenShareCardClicked || onOpenExportVideoClicked
-            || onCopyDeskShortCodeClicked || onPasteDeskShortCodeClicked)
+        if (canRestorePrePreset || onOpenExportVideoClicked)
             m.addSeparator();
 
         if (canRestorePrePreset)
@@ -3164,22 +3166,6 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
             int iw = 180, ih = 22;
             lfRef.getIdealPopupMenuItemSize (restoreText, false, 22, iw, ih);
-            maxItemW = juce::jmax (maxItemW, iw);
-        }
-
-        if (onOpenShareCardClicked)
-        {
-           #if JUCE_MAC
-            const juce::String shareText = y2k::tr ("Desk Share Card (Cmd+Shift+S)");
-           #else
-            const juce::String shareText = y2k::tr ("Desk Share Card (Ctrl+Shift+S)");
-           #endif
-            juce::PopupMenu::Item shareItem (shareText);
-            shareItem.itemID = kShareCardMenuItemId;
-            m.addItem (std::move (shareItem));
-
-            int iw = 180, ih = 22;
-            lfRef.getIdealPopupMenuItemSize (shareText, false, 22, iw, ih);
             maxItemW = juce::jmax (maxItemW, iw);
         }
 
@@ -3195,33 +3181,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             maxItemW = juce::jmax (maxItemW, iw);
         }
 
-        if (onCopyDeskShortCodeClicked)
-        {
-            const juce::String copyCodeText = y2k::tr ("Copy Desk Short Code");
-            juce::PopupMenu::Item item (copyCodeText);
-            item.itemID = kCopyShortCodeMenuItemId;
-            m.addItem (std::move (item));
-
-            int iw = 180, ih = 22;
-            lfRef.getIdealPopupMenuItemSize (copyCodeText, false, 22, iw, ih);
-            maxItemW = juce::jmax (maxItemW, iw);
-        }
-
-        if (onPasteDeskShortCodeClicked)
-        {
-            const juce::String pasteCodeText = y2k::tr ("Import Desk Short Code...");
-            juce::PopupMenu::Item item (pasteCodeText);
-            item.itemID = kPasteShortCodeMenuItemId;
-            m.addItem (std::move (item));
-
-            int iw = 180, ih = 22;
-            lfRef.getIdealPopupMenuItemSize (pasteCodeText, false, 22, iw, ih);
-            maxItemW = juce::jmax (maxItemW, iw);
-        }
-
         const juce::String tipsText ("Show Hover Tips");
-        const juce::String utilBarText ("Show Utility Quick Switch Bar");
-        const juce::String autoCodeText ("Auto-Detect Clipboard Desk Codes");
         m.addSeparator();
         {
             juce::PopupMenu::Item tipsItem (tipsText);
@@ -3231,27 +3191,6 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
             int iw = 180, ih = 22;
             lfRef.getIdealPopupMenuItemSize (tipsText, false, 22, iw, ih);
-            maxItemW = juce::jmax (maxItemW, iw);
-        }
-        {
-            juce::PopupMenu::Item utilItem (utilBarText);
-            utilItem.itemID   = kUtilityQuickTabsMenuItemId;
-            utilItem.isTicked = UtilityModule::isQuickSwitchBarEnabled();
-            m.addItem (std::move (utilItem));
-
-            int iw = 180, ih = 22;
-            lfRef.getIdealPopupMenuItemSize (utilBarText, false, 22, iw, ih);
-            maxItemW = juce::jmax (maxItemW, iw);
-        }
-        if (onPasteDeskShortCodeClicked)
-        {
-            juce::PopupMenu::Item autoCodeItem (autoCodeText);
-            autoCodeItem.itemID   = kAutoDetectCodeMenuItemId;
-            autoCodeItem.isTicked = y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
-            m.addItem (std::move (autoCodeItem));
-
-            int iw = 180, ih = 22;
-            lfRef.getIdealPopupMenuItemSize (autoCodeText, false, 22, iw, ih);
             maxItemW = juce::jmax (maxItemW, iw);
         }
     }
@@ -3344,13 +3283,6 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             return;
         }
 
-        if (result == kShareCardMenuItemId)
-        {
-            if (self->onOpenShareCardClicked)
-                self->onOpenShareCardClicked();
-            return;
-        }
-
         if (result == kExportVideoMenuItemId)
         {
             if (self->onOpenExportVideoClicked)
@@ -3358,41 +3290,9 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             return;
         }
 
-        if (result == kCopyShortCodeMenuItemId)
-        {
-            if (self->onCopyDeskShortCodeClicked)
-                self->onCopyDeskShortCodeClicked();
-            return;
-        }
-
-        if (result == kPasteShortCodeMenuItemId)
-        {
-            if (self->onPasteDeskShortCodeClicked)
-                self->onPasteDeskShortCodeClicked();
-            return;
-        }
-
         if (result == kHoverTipsMenuItemId)
         {
             y2k::help::setEnabled (! y2k::help::isEnabled());
-            return;
-        }
-
-        if (result == kUtilityQuickTabsMenuItemId)
-        {
-            UtilityModule::setQuickSwitchBarEnabled (! UtilityModule::isQuickSwitchBarEnabled());
-            return;
-        }
-
-        if (result == kAutoDetectCodeMenuItemId)
-        {
-            if (self->onPasteDeskShortCodeClicked)
-            {
-                const bool next = ! y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
-                y2k::prefs::setBool ("autoDetectClipboardShortCode", next);
-                if (! next && self->isShortCodeImportBannerVisible())
-                    self->hidePresetRestoreBanner();
-            }
             return;
         }
 
@@ -4097,6 +3997,7 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     langBox.toFront (false);
     gridBtn.toFront (false);
     layoutPresetBox.toFront (false);
+    wallpaperBtn.toFront (false);
     stickBtn.toFront (false);
     stickExitBtn.toFront (false);
     stickToggleBtn.toFront (false);
@@ -4237,7 +4138,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBox,
-        &gridBtn, &layoutPresetBox,
+        &gridBtn, &layoutPresetBox, &wallpaperBtn,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
     };
@@ -4915,6 +4816,13 @@ void ModuleWorkspace::resized()
                 const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
                 return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
             }();
+            toolbarMetricsCache_.wallpaperBtnW = [&]()
+            {
+                const juce::String shown = y2k::tr ("Wallpaper");
+                const float tw = PinkXP::SymbolGlyphs::getTextWidth (
+                    shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold));
+                return juce::jmax (btnW, (int) std::ceil (tw) + PinkXP::ui (12));
+            }();
         }
 
         const int sourceBoxW    = PinkXP::ui (180);
@@ -4931,22 +4839,31 @@ void ModuleWorkspace::resized()
         const int overflowBtnW   = verticalStick ? PinkXP::ui (44)
                                                  : (narrowToolbar ? PinkXP::ui (46) : (btnW + PinkXP::ui (12)));
         const int shareCardBtnW  = toolbarMetricsCache_.shareCardBtnW;
+        const int wallpaperBtnW  = toolbarMetricsCache_.wallpaperBtnW;
         const int minThemeW      = PinkXP::ui (verticalStick ? 28 : (narrowToolbar ? 126 : 220));
 
        #if JUCE_WINDOWS
-        const bool stickAvail = stickUiVisible;
+        const bool stickAvail     = stickUiVisible;
+        const bool wallpaperAvail = stickUiVisible && ! isPluginHostMode();
        #else
-        const bool stickAvail = false;
+        const bool stickAvail     = false;
+        const bool wallpaperAvail = false;
        #endif
 
-        // 统一布局控制区（[吸附] [预设 v]）的内部宽度（区内部不加竖线分隔）
-        auto layoutZoneWidth = [&] (bool uLayout, bool uStick) -> int
+        // 统一布局控制区（从左至右：[吸附]  [壁纸]  [布局预设 v]，区内部不加竖线分隔）
+        auto layoutZoneWidth = [&] (bool uLayout, bool uWallpaper, bool uStick) -> int
         {
             int w = 0;
             int parts = 0;
             if (uLayout && presetBoxAvail)
             {
                 w += layoutBoxW;
+                ++parts;
+            }
+            if (uWallpaper && wallpaperAvail)
+            {
+                if (parts > 0) w += gap;
+                w += wallpaperBtnW;
                 ++parts;
             }
             if (uStick && stickAvail)
@@ -4959,7 +4876,7 @@ void ModuleWorkspace::resized()
         };
 
         auto measureSectionsWidth = [&] (bool sSource, bool sLang,
-                                         bool sLayout, bool sStick,
+                                         bool sLayout, bool sWallpaper, bool sStick,
                                          bool sGrid, bool sFps, bool sGain,
                                          bool hasRightNeighbour, bool includeLeftBoundaryDiv,
                                          bool sShareCard = false) -> int
@@ -4976,7 +4893,7 @@ void ModuleWorkspace::resized()
 
             if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
             if (sLang)                           addSec (langBtnW);
-            addSec (layoutZoneWidth (sLayout, sStick));
+            addSec (layoutZoneWidth (sLayout, sWallpaper, sStick));
             if (sGrid)                           addSec (btnW);
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
             if (sGain)                           addSec (btnW);
@@ -4987,18 +4904,20 @@ void ModuleWorkspace::resized()
             return total;
         };
 
-        bool showGain     = true;
-        bool showFps      = true;
-        bool showGrid     = true;
-        bool showStick    = stickAvail;
-        bool showLayout   = presetBoxAvail;
-        bool showLang     = true;
-        bool showSource   = audioSourceUiVisible;
+        bool showGain      = true;
+        bool showFps       = true;
+        bool showGrid      = true;
+        bool showStick     = stickAvail;
+        bool showWallpaper = wallpaperAvail;
+        bool showLayout    = presetBoxAvail;
+        bool showLang      = true;
+        bool showSource    = audioSourceUiVisible;
 
         auto hasHiddenAny = [&]()
         {
             return ! showGain || ! showFps || ! showGrid
                 || (stickAvail && ! showStick)
+                || (wallpaperAvail && ! showWallpaper)
                 || (presetBoxAvail && ! showLayout)
                 || ! showLang
                 || (audioSourceUiVisible && ! showSource);
@@ -5009,7 +4928,7 @@ void ModuleWorkspace::resized()
         {
             const bool collapsed = hasHiddenAny();
             const int sectionsW  = measureSectionsWidth (showSource, showLang,
-                                                         showLayout, showStick,
+                                                         showLayout, showWallpaper, showStick,
                                                          showGrid, showFps, showGain,
                                                          true /*hideBtn on right*/,
                                                          ! collapsed /*leading divider if no More*/);
@@ -5021,35 +4940,38 @@ void ModuleWorkspace::resized()
         // 窄窗口折叠优先级：
         //   · 常规模式：从左到右折叠，优先把 [语言] 收进 [更多] 以给 ThemeSwatchBar 右侧主题名（如 "Sakura VHS"）
         //     保留 >=196px 展示空间，同时把 [预设 v] 钉在主底栏直至 360px 窄窗；
-        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 预设下拉」保在主工具栏。
+        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 壁纸 + 预设下拉」保在主工具栏。
         if (stickActive)
         {
-            if (! fitsNow() && showGain)     showGain     = false;
-            if (! fitsNow() && showFps)      showFps      = false;
-            if (! fitsNow() && showGrid)     showGrid     = false;
-            if (! fitsNow() && showSource)   showSource   = false;
-            if (! fitsNow() && showLang)     showLang     = false;
-            if (! fitsNow() && showLayout)   showLayout   = false;
-            if (! fitsNow() && showStick)    showStick    = false;
+            if (! fitsNow() && showGain)      showGain      = false;
+            if (! fitsNow() && showFps)       showFps       = false;
+            if (! fitsNow() && showGrid)      showGrid      = false;
+            if (! fitsNow() && showSource)    showSource    = false;
+            if (! fitsNow() && showLang)      showLang      = false;
+            if (! fitsNow() && showWallpaper) showWallpaper = false;
+            if (! fitsNow() && showLayout)    showLayout    = false;
+            if (! fitsNow() && showStick)     showStick     = false;
         }
         else
         {
-            if (! fitsWithTheme (langThemeMinW) && showGain)   showGain   = false;
-            if (! fitsWithTheme (langThemeMinW) && showFps)    showFps    = false;
-            if (! fitsWithTheme (langThemeMinW) && showGrid)   showGrid   = false;
-            if (! fitsWithTheme (langThemeMinW) && showStick)  showStick  = false;
-            if (! fitsWithTheme (langThemeMinW) && showSource) showSource = false;
-            if (! fitsWithTheme (langThemeMinW) && showLang)   showLang   = false;
-            if (! fitsNow() && showLayout)                     showLayout = false;
+            if (! fitsWithTheme (langThemeMinW) && showGain)      showGain      = false;
+            if (! fitsWithTheme (langThemeMinW) && showFps)       showFps       = false;
+            if (! fitsWithTheme (langThemeMinW) && showGrid)      showGrid      = false;
+            if (! fitsWithTheme (langThemeMinW) && showStick)     showStick     = false;
+            if (! fitsWithTheme (langThemeMinW) && showWallpaper) showWallpaper = false;
+            if (! fitsWithTheme (langThemeMinW) && showSource)    showSource    = false;
+            if (! fitsWithTheme (langThemeMinW) && showLang)      showLang      = false;
+            if (! fitsNow() && showLayout)                        showLayout    = false;
         }
 
-        const bool hideGain     = ! showGain;
-        const bool hideFps      = ! showFps;
-        const bool hideGrid     = ! showGrid;
-        const bool hideStick    = stickAvail && ! showStick;
-        const bool hideLayout   = presetBoxAvail && ! showLayout;
-        const bool hideLang     = ! showLang;
-        const bool hideSource   = audioSourceUiVisible && ! showSource;
+        const bool hideGain      = ! showGain;
+        const bool hideFps       = ! showFps;
+        const bool hideGrid      = ! showGrid;
+        const bool hideStick     = stickAvail && ! showStick;
+        const bool hideWallpaper = wallpaperAvail && ! showWallpaper;
+        const bool hideLayout    = presetBoxAvail && ! showLayout;
+        const bool hideLang      = ! showLang;
+        const bool hideSource    = audioSourceUiVisible && ! showSource;
 
         toolbarOverflowCollapsed = hasHiddenAny();
         if (! toolbarOverflowCollapsed)
@@ -5067,7 +4989,7 @@ void ModuleWorkspace::resized()
                                          std::vector<int>& divs,
                                          bool hasRightNeighbour,
                                          bool sSource, bool sLang,
-                                         bool sLayout, bool sStick,
+                                         bool sLayout, bool sWallpaper, bool sStick,
                                          bool sGrid, bool sFps, bool sGain,
                                          bool hideExcluded,
                                          bool sShareCard = false)
@@ -5111,11 +5033,12 @@ void ModuleWorkspace::resized()
                 langBox.setVisible (false);
             }
 
-            // ---- 3. 统一布局控制区（[吸附] [预设 v]，位于语言左侧，区内部无竖线）----
-            const bool doLayout = presetBoxAvail && sLayout;
-            const bool doStick  = stickAvail && sStick;
+            // ---- 3. 统一布局控制区（从左至右：[吸附]  [壁纸]  [布局预设 v]，位于语言左侧，区内部无竖线）----
+            const bool doLayout    = presetBoxAvail && sLayout;
+            const bool doWallpaper = wallpaperAvail && sWallpaper;
+            const bool doStick     = stickAvail && sStick;
 
-            if (doLayout || doStick)
+            if (doLayout || doWallpaper || doStick)
             {
                 beginSection();
                 bool placedInZone = false;
@@ -5133,6 +5056,19 @@ void ModuleWorkspace::resized()
                 }
 
                #if JUCE_WINDOWS
+                if (doWallpaper)
+                {
+                    if (placedInZone) area.removeFromRight (gap);
+                    auto wpArea = area.removeFromRight (wallpaperBtnW);
+                    wallpaperBtn.setBounds (wpArea.withSizeKeepingCentre (wallpaperBtnW, btnH));
+                    wallpaperBtn.setVisible (true);
+                    placedInZone = true;
+                }
+                else if (hideExcluded)
+                {
+                    wallpaperBtn.setVisible (false);
+                }
+
                 if (doStick)
                 {
                     if (placedInZone) area.removeFromRight (gap);
@@ -5172,6 +5108,7 @@ void ModuleWorkspace::resized()
             {
                 layoutPresetBox.setVisible (false);
                #if JUCE_WINDOWS
+                wallpaperBtn.setVisible (false);
                 stickBtn.setVisible (false);
                 stickExitBtn.setVisible (false);
                 stickToggleBtn.setVisible (false);
@@ -5241,7 +5178,7 @@ void ModuleWorkspace::resized()
         // 3) 放置主工具栏右侧可见控制区
         placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
                               showSource, showLang,
-                              showLayout, showStick,
+                              showLayout, showWallpaper, showStick,
                               showGrid, showFps, showGain,
                               true /*hideExcluded*/);
 
@@ -5277,7 +5214,7 @@ void ModuleWorkspace::resized()
                     shareCardBtn.setVisible (false);
 
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
-                                                             hideLayout, hideStick,
+                                                             hideLayout, hideWallpaper, hideStick,
                                                              hideGrid, hideFps, hideGain,
                                                              false /*no right neighbour*/,
                                                              false /*no left boundary div*/,
@@ -5300,7 +5237,7 @@ void ModuleWorkspace::resized()
                     auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
                     placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
                                           hideSource, hideLang,
-                                          hideLayout, hideStick,
+                                          hideLayout, hideWallpaper, hideStick,
                                           hideGrid, hideFps, hideGain,
                                           false /*do not hide main-bar controls*/,
                                           showOverflowShare);
@@ -5310,12 +5247,12 @@ void ModuleWorkspace::resized()
                     // Narrow sidebar wrap: pack hidden sections into stacked rows so nothing clips off-screen
                     struct OverflowRow
                     {
-                        bool src = false, lang = false, layout = false, stick = false;
+                        bool src = false, lang = false, layout = false, wallpaper = false, stick = false;
                         bool grid = false, fps = false, gain = false;
                         bool shareCard = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || stick || grid || fps || gain
+                            return src || lang || layout || wallpaper || stick || grid || fps || gain
                                 || shareCard;
                         }
                     };
@@ -5329,7 +5266,7 @@ void ModuleWorkspace::resized()
                         OverflowRow cand = rows.back();
                         setter (cand, true);
                         const int w = measureSectionsWidth (cand.src, cand.lang,
-                                                            cand.layout, cand.stick,
+                                                            cand.layout, cand.wallpaper, cand.stick,
                                                             cand.grid, cand.fps, cand.gain,
                                                             false, false, cand.shareCard);
                         if (rows.back().any() && w > innerCap)
@@ -5346,6 +5283,7 @@ void ModuleWorkspace::resized()
                     tryAddToRow (hideSource,         [] (OverflowRow& r, bool v) { r.src       = v; });
                     tryAddToRow (hideLang,           [] (OverflowRow& r, bool v) { r.lang      = v; });
                     tryAddToRow (hideLayout,         [] (OverflowRow& r, bool v) { r.layout    = v; });
+                    tryAddToRow (hideWallpaper,      [] (OverflowRow& r, bool v) { r.wallpaper = v; });
                     tryAddToRow (hideStick,          [] (OverflowRow& r, bool v) { r.stick     = v; });
                     tryAddToRow (hideGrid,           [] (OverflowRow& r, bool v) { r.grid      = v; });
                     tryAddToRow (hideFps,            [] (OverflowRow& r, bool v) { r.fps       = v; });
@@ -5368,7 +5306,7 @@ void ModuleWorkspace::resized()
                         auto rowRect = juce::Rectangle<int> (panelX + 6, panelY + 3 + ri * rowH,
                                                              panelW - 12, rowH).reduced (0, 2);
                         placeControlSections (rowRect, dummyDivs, false,
-                                              r.src, r.lang, r.layout, r.stick,
+                                              r.src, r.lang, r.layout, r.wallpaper, r.stick,
                                               r.grid, r.fps, r.gain,
                                               false, r.shareCard);
                     }
@@ -5452,6 +5390,7 @@ void ModuleWorkspace::resized()
         setGainPopupVisible (false);
         gridBtn.setVisible  (false);
         layoutPresetBox.setVisible (false);
+        wallpaperBtn.setVisible    (false);
         stickBtn.setVisible        (false);
         stickExitBtn.setVisible    (false);
         stickToggleBtn.setVisible  (false);
@@ -5508,7 +5447,7 @@ void ModuleWorkspace::resized()
             if (m->getBounds() != canvas)
                 m->setBounds(canvas);
     }
-    else if (! chromeTransitionActive && ! isLayoutLocked()
+    else if (! chromeTransitionActive && (! isLayoutLocked() || PinkXP::isWallpaperRuntimeActive())
              && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_ && ! backdropWindowTransitionPending_)
     {
         adaptModulesToCanvasResize();
@@ -6058,6 +5997,8 @@ juce::Rectangle<int> ModuleWorkspace::getOnboardingSpotlightBounds (OnboardingSp
             juce::Rectangle<int> r;
             if (layoutPresetBox.isVisible() && ! layoutPresetBox.getBounds().isEmpty())
                 r = layoutPresetBox.getBounds();
+            if (wallpaperBtn.isVisible() && ! wallpaperBtn.getBounds().isEmpty())
+                r = r.isEmpty() ? wallpaperBtn.getBounds() : r.getUnion (wallpaperBtn.getBounds());
             if (stickBtn.isVisible() && ! stickBtn.getBounds().isEmpty())
                 r = r.isEmpty() ? stickBtn.getBounds() : r.getUnion (stickBtn.getBounds());
             if (stickToggleBtn.isVisible() && ! stickToggleBtn.getBounds().isEmpty())
@@ -6227,8 +6168,9 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
 
     if (id >= kPresetActionBase)
     {
+        const auto clickScreenPt = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
         juce::Component::SafePointer<ModuleWorkspace> safe (this);
-        juce::MessageManager::callAsync ([safe, id]()
+        juce::MessageManager::callAsync ([safe, id, clickScreenPt]()
         {
             if (safe == nullptr) return;
             safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
@@ -6277,6 +6219,38 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
                     if (safe->onPasteDeskShortCodeClicked)
                         safe->onPasteDeskShortCodeClicked();
                     break;
+                case kPresetActionBackdropNormal:
+                case kPresetActionBackdropGreenScreen:
+                case kPresetActionBackdropTransparent:
+                case kPresetActionBackdropClickThrough:
+                {
+                    const auto mode = (id == kPresetActionBackdropGreenScreen)  ? PinkXP::BackdropMode::greenScreen
+                                    : (id == kPresetActionBackdropTransparent)  ? PinkXP::BackdropMode::transparent
+                                    : (id == kPresetActionBackdropClickThrough) ? PinkXP::BackdropMode::transparentClickThrough
+                                                                                : PinkXP::BackdropMode::normal;
+                    if (safe->onBackdropModeSelectedFromUi)
+                        safe->onBackdropModeSelectedFromUi (mode);
+                    else
+                        PinkXP::applyBackdropMode (mode);
+                    if (auto* top = safe->getTopLevelComponent()) top->repaint();
+                    else                                          safe->repaint();
+                    break;
+                }
+                case kPresetActionBackdropOptions:
+                {
+                    juce::PopupMenu bdOptsMenu;
+                    y2k::ui::populateBackdropVisibilityMenu (bdOptsMenu, 200);
+                    const juce::Rectangle<int> anchor = (! clickScreenPt.isOrigin())
+                                                            ? juce::Rectangle<int> (clickScreenPt.x, clickScreenPt.y, 1, 1)
+                                                            : safe->layoutPresetBox.getScreenBounds();
+                    auto opts = PinkXP::withFullScreenMenuArea (
+                        juce::PopupMenu::Options()
+                            .withTargetComponent (&safe->layoutPresetBox)
+                            .withTargetScreenArea (anchor),
+                        *safe);
+                    bdOptsMenu.showMenuAsync (opts);
+                    break;
+                }
                 default:
                     break;
             }
@@ -6344,11 +6318,48 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         st.utilityItems.push_back ({ kPresetActionWorkshopDownload, y2k::tr ("Download from Workshop"), false, true, Icon::workshopDownload });
     }
 
+    {
+        const bool isHost        = isPluginHostMode();
+        const bool standaloneApp = ! isHost && (juce::JUCEApplicationBase::isStandaloneApp() || popOutEnabled_);
+        const auto curBackdrop   = PinkXP::getBackdropMode();
+
+        st.backdropGroupTitle = y2k::tr ("Backdrop Mode");
+        st.backdropItems.push_back ({ kPresetActionBackdropNormal, y2k::tr ("Normal (Opaque)"),
+                                      curBackdrop == PinkXP::BackdropMode::normal,
+                                      true, Icon::backdropNormal, "normal opaque" });
+        st.backdropItems.push_back ({ kPresetActionBackdropGreenScreen, y2k::tr ("Green Screen"),
+                                      curBackdrop == PinkXP::BackdropMode::greenScreen,
+                                      true, Icon::backdropGreen, "green screen chroma obs" });
+        if (! isHost)
+        {
+            st.backdropItems.push_back ({ kPresetActionBackdropTransparent, y2k::tr ("Transparent Overlay"),
+                                          curBackdrop == PinkXP::BackdropMode::transparent,
+                                          true, Icon::backdropTransparent, "transparent alpha overlay" });
+            if (standaloneApp)
+            {
+                st.backdropItems.push_back ({ kPresetActionBackdropClickThrough, y2k::tr ("Transparent Click-Through"),
+                                              curBackdrop == PinkXP::BackdropMode::transparentClickThrough,
+                                              true, Icon::backdropClickThrough, "transparent click through" });
+            }
+
+            y2k::ui::PresetAccordionItem bdOptsItem;
+            bdOptsItem.id             = kPresetActionBackdropOptions;
+            bdOptsItem.label          = y2k::tr ("Transparent / Green Screen Options");
+            bdOptsItem.active         = false;
+            bdOptsItem.enabled        = true;
+            bdOptsItem.icon           = Icon::backdropOptions;
+            bdOptsItem.searchKeywords = "transparent green screen options opacity elements chrome";
+            bdOptsItem.formFactorTag  = ">";
+            st.backdropItems.push_back (std::move (bdOptsItem));
+        }
+    }
+
     if (! layoutPresetUiVisible)
         return st;
 
     if (stickActive)
     {
+        st.expandedGroupIndex = 0; // Auto-expand Stick layout choices immediately in Stick Mode
         y2k::ui::PresetAccordionGroup stickGrp;
         stickGrp.title = y2k::tr ("Stick Layouts");
         stickGrp.icon  = Icon::grpStick;
@@ -6606,6 +6617,7 @@ void ModuleWorkspace::setStickUiVisible (bool shouldBeVisible)
 
     if (! shouldBeVisible)
     {
+        wallpaperBtn.setVisible   (false);
         stickBtn.setVisible       (false);
         stickExitBtn.setVisible   (false);
         stickToggleBtn.setVisible (false);
@@ -8648,6 +8660,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         auto* ws = findParentComponentOfClass<ModuleWorkspace>();
         const bool isHost        = (ws != nullptr && ws->isPluginHostMode());
         const bool standaloneApp = ! isHost && juce::JUCEApplicationBase::isStandaloneApp();
+
         sub.addItem (100, y2k::tr ("Normal (Opaque)"),           true, currentBackdrop == PinkXP::BackdropMode::normal);
         sub.addItem (101, y2k::tr ("Green Screen"),              true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
         if (! isHost)
@@ -8656,8 +8669,6 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
             if (standaloneApp)
                 sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
                              currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-            sub.addSeparator();
-            y2k::ui::addBackdropOpacitySliderItem (sub, 199);
             sub.addSeparator();
             y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
         }
@@ -8675,9 +8686,10 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                                       .withTargetScreenArea (area),
             *this);
 
-        juce::Component::SafePointer<ThemeSwatchBar> safe (this);
+        juce::Component::SafePointer<ThemeSwatchBar>  safe (this);
+        juce::Component::SafePointer<ModuleWorkspace> safeWs (ws);
         m.showMenuAsync (options,
-                         [safe] (int result)
+                         [safe, safeWs] (int result)
                          {
                              if (result <= 0)
                                  return;
@@ -8687,6 +8699,12 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                                                  : (result == 102) ? PinkXP::BackdropMode::transparent
                                                  : (result == 103) ? PinkXP::BackdropMode::transparentClickThrough
                                                                    : PinkXP::BackdropMode::normal;
+                                 if (auto* w = safeWs.getComponent(); w != nullptr && (bool) w->onBackdropModeSelectedFromUi)
+                                 {
+                                     auto fn = w->onBackdropModeSelectedFromUi;
+                                     juce::MessageManager::callAsync ([fn, mode]() { fn (mode); });
+                                     return;
+                                 }
                                  PinkXP::applyBackdropMode (mode);
                              }
                              else if (result >= 1 && result < 100)

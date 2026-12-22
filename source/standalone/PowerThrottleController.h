@@ -29,11 +29,12 @@ enum class PowerThrottleMode : int
     frozen     = 2
 };
 
-inline constexpr float  kPowerSilenceThresholdDb         = -60.0f;
-inline constexpr double kPowerSilenceHoldSeconds         = 5.0;
-inline constexpr double kPowerInteractionGraceSeconds    = 2.0;
-inline constexpr int    kPowerDefaultEcoFps              = 15;
-inline constexpr double kBroadcasterProbeIntervalSeconds = 5.0;
+inline constexpr float  kPowerSilenceThresholdDb             = -60.0f;
+inline constexpr double kPowerSilenceHoldSeconds             = 5.0;
+inline constexpr double kPowerInteractionGraceSeconds        = 2.0;
+inline constexpr double kPowerActiveInteractionHoldSeconds   = 5.0;
+inline constexpr int    kPowerDefaultEcoFps                  = 15;
+inline constexpr double kBroadcasterProbeIntervalSeconds     = 5.0;
 
 // OBS / 直播采集自动保护策略（纯函数，全路径单测覆盖）：
 //   · 用户锁定窗口尺寸 -> 保护（防误拖变形且采集中不降帧）
@@ -88,11 +89,13 @@ struct PowerThrottleInput
     bool   hasActiveMilkdrop      = false; // 画布或浮窗中存在可见 MilkDrop 时严禁进入 silenceEco 15fps 降帧（锁屏/全屏遮挡 frozen 仍生效）
     bool   fullscreenOccluded     = false;
     bool   screenLockedOrAsleep   = false;
-    float  latestAudioRmsDb       = -144.0f;
-    double nowSeconds             = 0.0;
-    double lastInteractionSeconds = -100.0;
-    int    userRequestedFps       = 60; // 0 = unlimited
-    int    ecoFps                 = kPowerDefaultEcoFps;
+    float  latestAudioRmsDb        = -144.0f;
+    double nowSeconds              = 0.0;
+    double lastInteractionSeconds  = -100.0;
+    double lastActiveInputSeconds  = -100.0; // 显式主动交互（点击/拖拽/滚轮/按键/激活窗口）：在保护期内强制退出 frozen 与 silenceEco
+    bool   appProcessIsForeground  = false;  // 本软件任一窗口处于前台焦点时绝不判定为外部全屏遮挡
+    int    userRequestedFps        = 60;     // 0 = unlimited
+    int    ecoFps                  = kPowerDefaultEcoFps;
 };
 
 struct PowerThrottleDecision
@@ -143,6 +146,8 @@ struct MonitorOcclusionQuery
     bool        fgIsTransparent                 = false;
     const char* fgWindowClassUtf8               = "";
     bool        qunsD3dFullscreen               = false;
+    bool        fgHasCaptionOrSizeFrame         = false; // 前台窗口带常规标题栏/可调边框（Alt+Tab 切回普通窗口后忽略后台残留的 QUNS_D3D）
+    bool        fgMatchesWorkAreaNotMonitor     = false; // 前台窗口仅贴合工作区 rcWork 而未覆盖任务栏（最大化普通桌面窗口）
     bool        screenLockedOrAsleep            = false;
 };
 

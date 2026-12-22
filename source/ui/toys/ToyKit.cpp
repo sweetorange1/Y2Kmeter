@@ -954,7 +954,7 @@ void ToyDirector::collectExclusionRects (std::vector<juce::Rectangle<int>>& out)
 
 bool ToyDirector::gateAllows (const juce::MouseEvent& e) const
 {
-    if (level_ == ToyLevel::Off)
+    if (level_ == ToyLevel::Off || PinkXP::isWallpaperRuntimeActive())
         return false;
     if (! e.mods.isLeftButtonDown())
         return false;

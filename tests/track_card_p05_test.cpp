@@ -25,6 +25,8 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "source/i18n/Localisation.h"
+#include "source/preset/DeskShortCode.h"
+#include "source/preset/VerticalFramePresets.h"
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/ModuleControlDrawer.h"
@@ -32,6 +34,9 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/UiPrefs.h"
+#include "source/ui/modules/MilkdropModule.h"
+#include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/UtilityModule.h"
 
@@ -2443,6 +2448,274 @@ void dumpTrackCardStylesGallery (const juce::File& outDir, const juce::File& sam
     }
 }
 
+void testV373IterationRequirements()
+{
+    loadFreshLanguageAndTypeface ("zh-CN");
+
+    // 0) Version pinned to 3.7.3
+    check (juce::String (JucePlugin_VersionString) == "3.7.3",
+           "V373.0 Product version pinned to 3.7.3",
+           JucePlugin_VersionString);
+
+    // 1) Vertical MilkDrop preset package enables Follow Theme
+    {
+        const auto vPkg = y2k::preset::buildOfficialVerticalPresetPackage (
+            y2k::preset::VerticalFramePresetId::milkdropShortsStage);
+        check (vPkg.milkdrop.hasVisual && vPkg.milkdrop.visual.follow_theme,
+               "V373.1a Official 9:16 MilkDrop Shorts package enables follow_theme");
+    }
+
+    // 2) Editor-level tests: MilkDrop Follow-Theme presets, 3D Spectrogram Auto-Orbit presets,
+    //    PresetAccordion Backdrop Mode icons + Stick auto-expand, Clipboard short-code always ON,
+    //    Double-Click module canvas -> settings drawer + Reset Default & Smart Random
+    {
+        ScopedStandaloneWrapper wt;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
+        auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+        jassert (ed != nullptr);
+        ed->setBounds (0, 0, 1280, 760);
+        ed->resized();
+        auto* ws = ed->getWorkspace();
+        jassert (ws != nullptr);
+
+        // Req 1: MilkDrop layout presets automatically turn ON Follow Theme
+        ed->SetMilkdropVisualState (MilkdropVisualState {}); // start OFF
+        check (! ed->GetMilkdropVisualState().follow_theme, "V373.1b MilkDrop follow_theme starts false when cleared");
+        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::desktopCompanion);
+        check (ed->GetMilkdropVisualState().follow_theme, "V373.1c Applying Desktop Companion enables MilkDrop Follow Theme");
+
+        ed->SetMilkdropVisualState (MilkdropVisualState {});
+        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::minimalMilkdropBar);
+        check (ed->GetMilkdropVisualState().follow_theme, "V373.1d Applying MilkDrop + Track Card enables MilkDrop Follow Theme");
+
+        // Req 2: Newly added 3D Spectrogram defaults to Auto Orbit (5), and all 3D presets select Auto Orbit + varied styles
+        if (auto* fresh3d = ws->addModuleByType (ModuleType::spectrogram3d))
+        {
+            check (juce::roundToInt (fresh3d->getParamValue ("cameraPreset")) == 5,
+                   "V373.2a Newly added Spectrogram3DModule defaults cameraPreset to Auto Orbit (5)");
+        }
+
+        const ModuleWorkspace::LayoutPreset s3dPresets[] = {
+            ModuleWorkspace::LayoutPreset::djBeatLive,
+            ModuleWorkspace::LayoutPreset::spectral3dGallery,
+            ModuleWorkspace::LayoutPreset::filmScoringConsole,
+            ModuleWorkspace::LayoutPreset::synthSoundDesign,
+            ModuleWorkspace::LayoutPreset::dawFlStudioStrip
+        };
+        int distinctStylesMask = 0;
+        bool allOrbit = true;
+        for (auto lp : s3dPresets)
+        {
+            ws->onLayoutPresetChanged (lp);
+            for (int mi = 0; mi < ws->getNumModules(); ++mi)
+            {
+                if (auto* s3d = dynamic_cast<Spectrogram3DModule*> (ws->getModule (mi)))
+                {
+                    if (juce::roundToInt (s3d->getParamValue ("cameraPreset")) != 5)
+                        allOrbit = false;
+                    distinctStylesMask |= (1 << juce::roundToInt (s3d->getParamValue ("renderStyle")));
+                }
+            }
+        }
+        int distinctStyleCount = 0;
+        for (int b = 0; b < 6; ++b)
+            if ((distinctStylesMask & (1 << b)) != 0)
+                ++distinctStyleCount;
+        check (allOrbit && distinctStyleCount >= 4,
+               "V373.2b Redesigned 3D Spectrogram presets all use Auto Orbit (5) and showcase >=4 distinct 3D styles",
+               "stylesMask=" + juce::String (distinctStylesMask));
+
+        // Req 5: PresetAccordionPopup Backdrop Mode section (with icons!) & Stick Mode auto-expand
+        {
+            ws->setStickActive (false, 0);
+            auto normalAcc = ws->buildPresetAccordionState();
+            bool allIconsPresent = ! normalAcc.backdropItems.empty();
+            for (const auto& bi : normalAcc.backdropItems)
+                if (bi.icon == y2k::ui::PresetAccordionIcon::none)
+                    allIconsPresent = false;
+            check (normalAcc.expandedGroupIndex == -1
+                   && normalAcc.backdropItems.size() >= 4
+                   && allIconsPresent,
+                   "V373.5a Preset dropdown includes Backdrop Mode options with dedicated Y2K pixel icons");
+
+            normalAcc.toggleBackdrop();
+            int backdropRows = 0;
+            for (const auto& r : normalAcc.buildVisibleRows())
+                if (r.kind == y2k::ui::PresetAccordionVisibleRow::Kind::backdropItem)
+                    ++backdropRows;
+            check (normalAcc.backdropExpanded && backdropRows == (int) normalAcc.backdropItems.size(),
+                   "V373.5b Expanding Backdrop Mode in preset dropdown reveals all backdrop mode rows");
+
+            ws->setStickActive (true, 0);
+            const auto stickAcc = ws->buildPresetAccordionState();
+            check (stickAcc.expandedGroupIndex == 0 && stickAcc.groups.size() == 1 && stickAcc.groups[0].items.size() >= 8,
+                   "V373.5c Stick Mode automatically expands Stick Layouts (expandedGroupIndex == 0)");
+            ws->setStickActive (false, 0);
+
+            // Clipboard desk short-code auto-detect stays permanently ON even if legacy pref was false
+            const bool prevPref = y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
+            y2k::prefs::setBool ("autoDetectClipboardShortCode", false);
+            const juce::String sampleCode ("Y2K-WKS://S123456");
+            Y2KmeterAudioProcessor procClip;
+            std::unique_ptr<juce::AudioProcessorEditor> baseEdClip (procClip.createEditor());
+            auto* edClip = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEdClip.get());
+            edClip->setBounds (0, 0, 960, 600);
+            edClip->resized();
+            check (edClip->checkClipboardForDeskShortCode (sampleCode)
+                   && edClip->getWorkspace() != nullptr
+                   && edClip->getWorkspace()->isShortCodeImportBannerVisible(),
+                   "V373.5d Auto-detect clipboard desk code remains permanently ON regardless of retired pref");
+            y2k::prefs::setBool ("autoDetectClipboardShortCode", prevPref);
+        }
+
+        // Req 6: Double-clicking module canvas opens settings drawer (even when layout-locked),
+        //        and Reset Default + Smart Aesthetic Random work cleanly with 1-step invariants
+        {
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+            auto* targetMod = ws->getModule (0);
+            jassert (targetMod != nullptr);
+            check (! targetMod->isControlPanelOpen(), "V373.6a Module drawer starts closed");
+
+            ws->setLayoutLocked (true);
+            const auto centerPt = targetMod->getContentBounds().getCentre().toFloat();
+            juce::MouseEvent dblEv (juce::Desktop::getInstance().getMainMouseSource(),
+                                    centerPt,
+                                    juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                    targetMod, targetMod, juce::Time::getCurrentTime(),
+                                    centerPt, juce::Time::getCurrentTime(), 2, false);
+            targetMod->mouseDoubleClick (dblEv);
+            ws->setLayoutLocked (false);
+
+            auto* drawer = targetMod->getControlDrawerForTest();
+            check (targetMod->isControlPanelOpen()
+                   && drawer != nullptr
+                   && ! drawer->getResetButtonBoundsForTest().isEmpty()
+                   && ! drawer->getRandomButtonBoundsForTest().isEmpty()
+                   && ! drawer->getResetButtonBoundsForTest().intersects (drawer->getRandomButtonBoundsForTest()),
+                   "V373.6b Double-clicking module canvas opens settings drawer (even when locked) with non-overlapping Reset & Random buttons");
+
+            if (drawer != nullptr)
+            {
+                drawer->triggerRandomForTest();
+                drawer->triggerResetForTest();
+            }
+            targetMod->setControlPanelOpen (false);
+        }
+    }
+
+    // Req 4 + Req 6 on TrackCardModule: 6 CoverStyles render distinct pixels, spin physics advances angle,
+    // persistence + DeskShortCode round-trip, and Random/Reset preserve custom user text & cover image!
+    {
+        y2k::ui::ModuleStickyBackup::ScopedSuppress stickyGuard;
+        AnalyserHub hub;
+        const auto coverArt = makeProducerCoverArt();
+        TrackCardModule card (hub, false);
+        card.setBounds (0, 0, 440, 176);
+        card.setTrackTitle ("VINYL TEST TRACK");
+        card.setProducerCredit ("PROD. BY @IISAAC");
+        card.setCustomBpm ("126");
+        card.setCustomKey ("Cm");
+        card.setCustomCoverImage (coverArt);
+
+        juce::uint64 styleHashes[TrackCardModule::kCoverStyleCount] {};
+        for (int cs = 0; cs < TrackCardModule::kCoverStyleCount; ++cs)
+        {
+            card.setCoverStyle (static_cast<TrackCardModule::CoverStyle> (cs));
+            juce::Image img (juce::Image::ARGB, 440, 176, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (img);
+                card.paintEntireComponent (g, true);
+            }
+            const auto cov = card.getCoverHitBounds();
+            juce::uint64 h = 14695981039346656037ull;
+            for (int y = cov.getY(); y < cov.getBottom(); ++y)
+                for (int x = cov.getX(); x < cov.getRight(); ++x)
+                {
+                    h ^= (juce::uint64) img.getPixelAt (x, y).getARGB();
+                    h *= 1099511628211ull;
+                }
+            styleHashes[cs] = h;
+        }
+
+        bool allSixDistinct = true;
+        for (int a = 0; a < TrackCardModule::kCoverStyleCount; ++a)
+            for (int b = a + 1; b < TrackCardModule::kCoverStyleCount; ++b)
+                if (styleHashes[a] == styleHashes[b])
+                    allSixDistinct = false;
+        check (allSixDistinct, "V373.4a All 6 TrackCard CoverStyles render distinct visual cover-box artwork");
+
+        card.setCoverStyle (TrackCardModule::CoverStyle::spinningVinyl);
+        card.setSpinMode (TrackCardModule::SpinMode::alwaysSpin);
+        const float angle0 = card.getDiscAngleRadiansForTest();
+        card.stepSpinForTest (0.05, true);
+        card.stepSpinForTest (0.05, true);
+        check (card.getDiscAngleRadiansForTest() > angle0 + 0.05f,
+               "V373.4b Spinning Vinyl platter smoothly advances disc rotation angle");
+
+        // ValueTree roundtrip
+        const auto savedVt = card.saveModuleSpecificState();
+        TrackCardModule restored (hub, false);
+        restored.restoreModuleSpecificState (savedVt);
+        check (restored.getCoverStyle() == TrackCardModule::CoverStyle::spinningVinyl
+               && restored.getSpinMode() == TrackCardModule::SpinMode::alwaysSpin,
+               "V373.4c TrackCard coverStyle and vinylSpin round-trip through ValueTree state");
+
+        // Smart Random & Reset Default preserve user text and custom cover image!
+        juce::Random rng (20261221);
+        card.randomizeSettings (rng);
+        check (card.getTrackTitle() == "VINYL TEST TRACK"
+               && card.getProducerCredit() == "PROD. BY @IISAAC"
+               && card.getCustomBpm() == "126"
+               && card.getCustomKey() == "Cm"
+               && card.hasCustomCoverImage(),
+               "V373.6c TrackCard randomizeSettings preserves custom song title, producer, BPM, Key, and cover image");
+
+        card.resetToDefaultSettings();
+        check (card.getStyle() == TrackCardModule::Style::studioPlate
+               && card.getCoverStyle() == TrackCardModule::CoverStyle::squareSleeve
+               && card.getSpinMode() == TrackCardModule::SpinMode::autoAudio
+               && std::abs (card.getFontScalePercent() - 100.0f) < 0.5f
+               && card.getTrackTitle() == "VINYL TEST TRACK"
+               && card.hasCustomCoverImage(),
+               "V373.6d TrackCard resetToDefaultSettings restores visual defaults while preserving custom song text & cover");
+    }
+
+    // v3.7.3 zh-CN.lang translation coverage check
+    loadFreshLanguageAndTypeface ("zh-CN");
+    const char* const v373Keys[] = {
+        "Image style",
+        "Square Sleeve",
+        "Spinning Vinyl",
+        "Y2K CD-ROM",
+        "CRT Monitor",
+        "Instant Photo",
+        "Cassette Window",
+        "Disc spin",
+        "Auto (Audio)",
+        "Always Spin",
+        "Static",
+        "Reset Default",
+        "Restore Default Settings",
+        "Smart Aesthetic Random"
+    };
+    int missingI18n = 0;
+    juce::String firstMissingKey;
+    for (const char* k : v373Keys)
+    {
+        const juce::String s (k);
+        if (y2k::tr (s) == s)
+        {
+            ++missingI18n;
+            if (firstMissingKey.isEmpty())
+                firstMissingKey = s;
+        }
+    }
+    check (missingI18n == 0, "V373.7 All new v3.7.3 zh-CN.lang translations present",
+           missingI18n > 0 ? ("first missing: " + firstMissingKey) : juce::String());
+}
+
 } // namespace
 
 int main (int argc, char* argv[])
@@ -2474,6 +2747,7 @@ int main (int argc, char* argv[])
     testDirective3SixBugFixesHardening();
     testSixStylesAndFontScale();
     testSixSkinOrthogonalityAndThemeOverlay();
+    testV373IterationRequirements();
 
     if (dumpDir != juce::File())
         dumpP05Screenshots (dumpDir);

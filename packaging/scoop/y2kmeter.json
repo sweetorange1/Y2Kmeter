@@ -1,11 +1,11 @@
 {
-    "version": "3.7.2",
+    "version": "3.7.3",
     "description": "Free open-source Y2K audio visualizer, desktop meter suite, Milkdrop engine, Winamp player, and VST3 plugin.",
     "homepage": "https://github.com/sweetorange1/Y2Kmeter",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.2/Y2Kmeter_Setup_3.7.2_x64.exe",
+            "url": "https://github.com/sweetorange1/Y2Kmeter/releases/download/v3.7.3/Y2Kmeter_Setup_3.7.3_x64.exe",
             "hash": "3bb819f8e4ae221bd623e875e931420b72419a457a9cb7d10b7aa93c86c31a15"
         }
     },

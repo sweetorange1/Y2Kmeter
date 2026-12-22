@@ -400,8 +400,21 @@ public:
     juce::String getFullParamText   (const juce::String& id) const;
     void         setFullParamText   (const juce::String& id, const juce::String& text);
 
-    // 模块级互动开关（默认开启 Toybox 互动、默认关闭点击弹 Emoji；随布局/预设持久化）
-    bool isToyInteractionEnabled() const noexcept { return toyInteractionEnabled_; }
+    // v3.7.3：模块设置面板统一「还原默认」与「美学智能随机」接口 + 双击内容区快捷打开守卫
+    void         captureFactoryParamDefaultsIfNeeded();
+    virtual void resetToDefaultSettings();
+    virtual void randomizeSettings (juce::Random& rng);
+    void         randomizeSettings();
+    virtual bool canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const
+    {
+        juce::ignoreUnused (panelPos);
+        return true;
+    }
+    virtual void onResetExtraDefaults() {}
+    ModuleControlDrawer* getControlDrawerForTest() const noexcept { return controlDrawer_.get(); }
+
+    // 模块级互动开关（默认开启 Toybox 互动、默认关闭点击弹 Emoji；随布局/预设持久化；壁纸模式下全局静默禁用互动）
+    bool isToyInteractionEnabled() const noexcept { return toyInteractionEnabled_ && ! PinkXP::isWallpaperRuntimeActive(); }
     void setToyInteractionEnabled (bool enabled);
     bool isToyEmojiBurstEnabled() const noexcept { return toyEmojiBurstEnabled_; }
     void setToyEmojiBurstEnabled (bool enabled);
@@ -721,6 +734,7 @@ private:
     {
         explicit ChildClickToFront (ModulePanel& p) noexcept : panel (p) {}
         void mouseDown (const juce::MouseEvent& e) override;
+        void mouseDoubleClick (const juce::MouseEvent& e) override;
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
         ModulePanel& panel;
     };
@@ -749,6 +763,14 @@ private:
     juce::String lastChangedParamActionLabel_;
     juce::String lastChangedParamFocusHint_;
     std::unique_ptr<ModuleControlDrawer> controlDrawer_;
+
+    struct FactoryDefaultParam
+    {
+        juce::String id;
+        double       value = 0.0;
+    };
+    std::vector<FactoryDefaultParam> factoryParamDefaults_;
+    bool                             factoryDefaultsCaptured_ = false;
 
     ModuleType   moduleType;
     juce::String moduleId;
@@ -1074,6 +1096,11 @@ public:
     // chrome 可见性变化回调（例如 Editor 订阅 → 顶部 TitleBar 隐藏、窗口收缩与浮窗同步）
     std::function<void(bool visible)> onChromeVisibleChanged;
 
+    // Windows Standalone 动态壁纸模式查询与切换回调（仅 Windows Standalone 订阅；VST3/AU/macOS 保持为空）
+    std::function<bool()>                     isWallpaperModeActiveQuery;
+    std::function<void(bool)>                 onWallpaperModeRequested;
+    std::function<void(PinkXP::BackdropMode)> onBackdropModeSelectedFromUi;
+
     // 纯仪表隐藏态下右键任意位置回调（由 Editor 订阅 → 在鼠标点击处弹出含解除隐藏/删除脱离模块/导出视频菜单）
     std::function<void(juce::Point<int> screenPos, ModulePanel* sourcePanel)> onPureMeterContextMenuRequested;
     // 常规态下右键脱离态浮动模块回调（由 Editor 订阅 → 提供删除此模块/导出视频菜单）
@@ -1113,6 +1140,10 @@ public:
 
     // 测试辅助：只读查询 Hide 按钮与工具栏锁定控件状态
     HideChromeButton& getHideButtonForTest() noexcept { return hideBtn; }
+    juce::TextButton& getStickButtonForTest() noexcept { return stickBtn; }
+    juce::TextButton& getWallpaperButtonForTest() noexcept { return wallpaperBtn; }
+    juce::ComboBox&   getLayoutPresetDropdownForTest() noexcept { return layoutPresetBox; }
+    y2k::ui::PresetAccordionState buildPresetAccordionStateForTest() const { return buildPresetAccordionState(); }
     bool isLayoutPresetControlEnabledForTest() const noexcept { return layoutPresetBox.isEnabled(); }
     bool isGridButtonEnabledForTest() const noexcept { return gridBtn.isEnabled(); }
     bool isToolbarBackdropVisibleForTest() const noexcept { return toolbarBackdrop != nullptr && toolbarBackdrop->isVisible(); }
@@ -2002,6 +2033,11 @@ private:
     static constexpr int kPresetActionRestorePrePreset = 1010;
     static constexpr int kPresetActionCopyShortCode    = 1011;
     static constexpr int kPresetActionPasteShortCode   = 1012;
+    static constexpr int kPresetActionBackdropNormal       = 1020;
+    static constexpr int kPresetActionBackdropGreenScreen  = 1021;
+    static constexpr int kPresetActionBackdropTransparent  = 1022;
+    static constexpr int kPresetActionBackdropClickThrough = 1023;
+    static constexpr int kPresetActionBackdropOptions      = 1024;
 
     int              activeLayoutPresetId_ = -1;
     juce::File       lastPresetDirectory_;
@@ -2023,12 +2059,14 @@ private:
     void launchSavePresetChooser();
     void launchLoadPresetChooser();
 
-    // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留）
+    // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留）与同层级独立壁纸模式按钮（位于 [吸附] 与 [布局预设 v] 之间）
     //   · STICK：进入 stick（未激活时显示）
     //   · X：退出 stick；T/B：顶/底切换（激活时显示，STICK 隐藏）
+    //   · Wallpaper：一键切入动态桌面壁纸模式并呼出独立控制台弹窗 / 小悬浮球
     juce::TextButton stickBtn;
     juce::TextButton stickExitBtn;
     juce::ComboBox   stickToggleBtn;
+    juce::TextButton wallpaperBtn;
     bool             stickActive    = false;
     int              stickEdge      = 0;      // 0=顶(T), 1=底(B), 2=左(L), 3=右(R)
     bool             stickUiVisible = true;   // false = 插件宿主模式，整组不显示也不占位
@@ -2399,6 +2437,7 @@ private:
         int          fpsLabelW        = 0;
         int          fpsBtnW          = 0;
         int          shareCardBtnW    = 0;
+        int          wallpaperBtnW    = 0;
     };
     ToolbarMetricsCache toolbarMetricsCache_;
 

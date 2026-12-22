@@ -38,6 +38,8 @@ public:
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+    bool      canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const override;
+    void      onResetExtraDefaults() override;
 
     // 顶部工具切换栏几何查询与全局显隐设置（供交互、菜单设置与自动化测试使用）
     static bool isQuickSwitchBarEnabled() noexcept;

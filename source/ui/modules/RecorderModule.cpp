@@ -1229,6 +1229,17 @@ void RecorderModule::paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area
 // ==========================================================
 // 交互
 // ==========================================================
+bool RecorderModule::canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const
+{
+    const auto rects = computeRects (getContentBounds());
+    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (panelPos))
+        return false;
+    const auto hit = getDotHitBounds();
+    if (! hit.isEmpty() && hit.contains (panelPos))
+        return false;
+    return true;
+}
+
 void RecorderModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // toFront / 关闭按钮 / 标题栏拖拽 等

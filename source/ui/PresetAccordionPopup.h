@@ -15,6 +15,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "source/ui/SingleMonitorPopupGuard.h"
 
 #include <functional>
 #include <vector>
@@ -41,7 +42,14 @@ enum class PresetAccordionIcon : int
     grpVertical,
     grpVisuals,
     grpFullscreen,
-    grpStick
+    grpStick,
+    backdropMode,
+    backdropNormal,
+    backdropGreen,
+    backdropTransparent,
+    backdropClickThrough,
+    backdropWallpaper,
+    backdropOptions
 };
 
 struct PresetWireframeTile
@@ -82,6 +90,8 @@ struct PresetAccordionVisibleRow
     enum class Kind
     {
         utilityItem = 0,
+        backdropHeader,
+        backdropItem,
         groupHeader,
         presetItem
     };
@@ -106,10 +116,19 @@ struct PresetAccordionVisibleRow
 struct PresetAccordionState
 {
     std::vector<PresetAccordionItem>  utilityItems;
+    juce::String                      backdropGroupTitle;
+    std::vector<PresetAccordionItem>  backdropItems;
+    bool                              backdropExpanded   = false;
     std::vector<PresetAccordionGroup> groups;
     int                               expandedGroupIndex = -1; // -1 == all collapsed (default)
     int                               focusedRowIndex    = -1;
     juce::String                      searchQuery;
+
+    void toggleBackdrop() noexcept
+    {
+        if (! backdropItems.empty())
+            backdropExpanded = ! backdropExpanded;
+    }
 
     void setSearchQuery (const juce::String& q)
     {
@@ -190,6 +209,24 @@ struct PresetAccordionState
             tokens.addTokens (trimmedQuery.toLowerCase(), " \t,+/", "");
             tokens.removeEmptyStrings (true);
 
+            for (int i = 0; i < (int) backdropItems.size(); ++i)
+            {
+                const auto& it = backdropItems[(size_t) i];
+                if (! itemMatchesQueryTokens (it, backdropGroupTitle, tokens))
+                    continue;
+
+                PresetAccordionVisibleRow br;
+                br.kind      = PresetAccordionVisibleRow::Kind::presetItem;
+                br.itemIndex = i;
+                br.actionId  = it.id;
+                br.label     = it.label;
+                br.badgeTag  = backdropGroupTitle;
+                br.active    = it.active;
+                br.enabled   = it.enabled;
+                br.icon      = (it.icon != PresetAccordionIcon::none) ? it.icon : PresetAccordionIcon::backdropMode;
+                rows.push_back (std::move (br));
+            }
+
             for (int g = 0; g < (int) groups.size(); ++g)
             {
                 const auto& grp = groups[(size_t) g];
@@ -239,6 +276,50 @@ struct PresetAccordionState
             r.enabled   = u.enabled;
             r.icon      = u.icon;
             rows.push_back (std::move (r));
+        }
+
+        if (! backdropItems.empty())
+        {
+            juce::String activeBackdropLabel;
+            bool nonDefaultBackdrop = false;
+            for (int i = 0; i < (int) backdropItems.size(); ++i)
+            {
+                if (backdropItems[(size_t) i].active)
+                {
+                    activeBackdropLabel = backdropItems[(size_t) i].label;
+                    nonDefaultBackdrop  = (i > 0);
+                    break;
+                }
+            }
+
+            PresetAccordionVisibleRow bh;
+            bh.kind           = PresetAccordionVisibleRow::Kind::backdropHeader;
+            bh.label          = backdropGroupTitle;
+            bh.badgeTag       = activeBackdropLabel;
+            bh.childCount     = (int) backdropItems.size();
+            bh.expanded       = backdropExpanded;
+            bh.hasActiveChild = nonDefaultBackdrop;
+            bh.enabled        = true;
+            bh.icon           = PresetAccordionIcon::backdropMode;
+            rows.push_back (std::move (bh));
+
+            if (backdropExpanded)
+            {
+                for (int i = 0; i < (int) backdropItems.size(); ++i)
+                {
+                    const auto& it = backdropItems[(size_t) i];
+                    PresetAccordionVisibleRow bi;
+                    bi.kind      = PresetAccordionVisibleRow::Kind::backdropItem;
+                    bi.itemIndex = i;
+                    bi.actionId  = it.id;
+                    bi.label     = it.label;
+                    bi.badgeTag  = it.formFactorTag;
+                    bi.active    = it.active;
+                    bi.enabled   = it.enabled;
+                    bi.icon      = it.icon;
+                    rows.push_back (std::move (bi));
+                }
+            }
         }
 
         for (int g = 0; g < (int) groups.size(); ++g)
@@ -326,6 +407,21 @@ struct PresetAccordionState
         if (! r.enabled)
             return 0;
 
+        if (r.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+        {
+            toggleBackdrop();
+            const auto after = buildVisibleRows();
+            for (int i = 0; i < (int) after.size(); ++i)
+            {
+                if (after[(size_t) i].kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+                {
+                    focusedRowIndex = i;
+                    break;
+                }
+            }
+            return 0;
+        }
+
         if (r.kind == PresetAccordionVisibleRow::Kind::groupHeader)
         {
             const int gIdx = r.groupIndex;
@@ -371,6 +467,7 @@ public:
     PresetAccordionState&       getState() noexcept       { return state_; }
     const PresetAccordionState& getState() const noexcept { return state_; }
     void                        toggleGroupAt (int groupIndex);
+    void                        toggleBackdropSection();
     void                        setSearchQueryText (const juce::String& query);
     juce::Rectangle<int>        getSearchBoxBoundsForTest() const noexcept { return searchBarBounds_; }
     juce::Point<int>            computeIdealSize() const noexcept;
@@ -378,6 +475,11 @@ public:
     // Test seams: local row bounds (scroll-adjusted) + the dedicated outside-click Desktop listener
     juce::Rectangle<int> getGroupHeaderBoundsForTest (int groupIndex) const noexcept;
     juce::Rectangle<int> getPresetItemBoundsForTest (int groupIndex, int itemIndex) const noexcept;
+    juce::Rectangle<int> getBackdropHeaderBoundsForTest() const noexcept { return backdropHeaderBounds_; }
+    juce::Rectangle<int> getBackdropOptionsRowBoundsForTest() const noexcept;
+    bool                 isBackdropOptionsFlyoutVisibleForTest() const noexcept;
+    juce::Component*     getBackdropOptionsFlyoutComponentForTest() const noexcept;
+    void                 simulateHoverAtPopupPointForTest (juce::Point<int> popupPt);
     juce::Image          renderWireframePreviewForTest (const PresetAccordionItem& item) const;
     juce::MouseListener& getOutsideClickListenerForTest() noexcept { return outsideClickListener_; }
     bool                 hasSearchEditorFocusForTest() const noexcept;
@@ -427,6 +529,11 @@ private:
     void updatePopupDesktopBounds();
     void updateHoverWireframePreview();
     void hideHoverWireframePreview();
+    void updateHoverBackdropOptionsFlyout (bool forceImmediateShow = false);
+    void hideHoverBackdropOptionsFlyout();
+    bool isRowBackdropOptions (int rowIdx) const noexcept;
+    bool isEventInsideBackdropFlyout (const juce::MouseEvent& e) const noexcept;
+    void handleBackdropFlyoutGraceTick();
     const PresetAccordionItem* resolvePresetItemForRow (int rowIdx) const noexcept;
     juce::Rectangle<int> popupLocalRowBounds (int rowIdx) const noexcept;
     int  currentScrollY() const noexcept;
@@ -442,17 +549,23 @@ private:
 
     class SearchInputEditor;
     class WireframePreviewWindow;
+    class BackdropOptionsFlyoutWindow;
+    class FlyoutHoverGraceTimer;
     class PresetListContent;
 
-    PresetAccordionState                state_;
-    std::function<void (int)>           onActionSelected_;
-    std::function<void()>               onDismissed_;
-    std::unique_ptr<SearchInputEditor>  searchEditor_;
-    std::unique_ptr<juce::Viewport>     listViewport_;
-    std::unique_ptr<PresetListContent>  listContent_;
-    std::unique_ptr<WireframePreviewWindow> previewWindow_;
+    PresetAccordionState                        state_;
+    std::function<void (int)>                   onActionSelected_;
+    std::function<void()>                       onDismissed_;
+    std::unique_ptr<SearchInputEditor>          searchEditor_;
+    std::unique_ptr<juce::Viewport>             listViewport_;
+    std::unique_ptr<PresetListContent>          listContent_;
+    std::unique_ptr<WireframePreviewWindow>     previewWindow_;
+    std::unique_ptr<BackdropOptionsFlyoutWindow> backdropFlyout_;
+    std::unique_ptr<FlyoutHoverGraceTimer>      flyoutGraceTimer_;
     juce::Rectangle<int>                searchBarBounds_;
     juce::Rectangle<int>                searchClearBtnBounds_;
+    juce::Rectangle<int>                backdropHeaderBounds_;
+    std::vector<juce::Rectangle<int>>   backdropItemBounds_;
     std::vector<HeaderUtilCell>         utilCells_;
     std::vector<RowLayout>              rowLayouts_;
     int                                 separatorY_           = -1;
@@ -464,9 +577,10 @@ private:
     bool                                dismissed_            = false;
     bool                                updatingBounds_       = false;
     bool                                globalListenerAdded_  = false;
-    juce::Rectangle<int>                anchorScreenRc_;
-    juce::Rectangle<int>                displayAreaRc_;
-    OutsideClickDismissListener         outsideClickListener_ { *this };
+    juce::Rectangle<int>                        anchorScreenRc_;
+    juce::Rectangle<int>                        displayAreaRc_;
+    y2k::ui::popup_guard::ResolvedSingleMonitor targetMonitor_;
+    OutsideClickDismissListener                 outsideClickListener_ { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetAccordionPopup)
 };

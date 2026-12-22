@@ -52,9 +52,11 @@
 namespace y2k::standalone
 {
 
-inline constexpr const char* kKeyJumpListSignature = "ui.jumpListSignature";
-inline constexpr const char* kKeyPendingCliBackdrop = "ui.pendingCliBackdrop";
-inline constexpr const char* kClearJumpListFlag    = "--clear-jumplist";
+inline constexpr const char* kKeyJumpListSignature  = "ui.jumpListSignature";
+inline constexpr const char* kKeyPendingCliBackdrop  = "ui.pendingCliBackdrop";
+inline constexpr const char* kKeyPendingCliWallpaper = "ui.pendingCliWallpaper";
+inline constexpr const char* kClearJumpListFlag      = "--clear-jumplist";
+inline constexpr const char* kExitWallpaperCliFlag   = "--exit-wallpaper";
 
 inline juce::String backdropModeToCliValue (PinkXP::BackdropMode mode) noexcept
 {
@@ -101,6 +103,61 @@ inline std::optional<PinkXP::BackdropMode> parseBackdropCliArg (const juce::Stri
     }
 
     return std::nullopt;
+}
+
+inline bool hasWallpaperCliArg (const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+
+    for (int i = 0; i < tokens.size(); ++i)
+    {
+        const auto tok = tokens[i].unquoted().trim().trimCharactersAtEnd ("/");
+        if (tok.equalsIgnoreCase ("--wallpaper") || tok.equalsIgnoreCase ("--desktop-wallpaper"))
+            return true;
+
+        juce::String val;
+        if (tok.startsWithIgnoreCase ("--backdrop="))
+            val = tok.substring (11).unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
+        else if (tok.equalsIgnoreCase ("--backdrop") && i + 1 < tokens.size())
+            val = tokens[i + 1].unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
+        else
+            continue;
+
+        if (val == "wallpaper" || val == "desktop-wallpaper" || val == "live-wallpaper")
+            return true;
+    }
+
+    return false;
+}
+
+inline bool hasExitWallpaperCliArg (const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+
+    for (int i = 0; i < tokens.size(); ++i)
+    {
+        const auto tok = tokens[i].unquoted().trim().trimCharactersAtEnd ("/");
+        if (tok.equalsIgnoreCase (kExitWallpaperCliFlag)
+            || tok.equalsIgnoreCase ("--restore-from-wallpaper"))
+        {
+            return true;
+        }
+
+        juce::String val;
+        if (tok.startsWithIgnoreCase ("--backdrop="))
+            val = tok.substring (11).unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
+        else if (tok.equalsIgnoreCase ("--backdrop") && i + 1 < tokens.size())
+            val = tokens[i + 1].unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
+        else
+            continue;
+
+        if (val == "exit-wallpaper" || val == "restore-wallpaper")
+            return true;
+    }
+
+    return false;
 }
 
 inline bool hasTestReviewBannerCliArg (const juce::String& commandLine)
@@ -195,6 +252,24 @@ inline std::optional<PinkXP::BackdropMode> consumePendingCliBackdrop (juce::Prop
     return parseBackdropCliArg ("--backdrop=" + raw);
 }
 
+inline void persistPendingCliWallpaper (juce::PropertiesFile& settings)
+{
+    settings.setValue (kKeyPendingCliWallpaper, true);
+    settings.saveIfNeeded();
+}
+
+inline bool consumePendingCliWallpaper (juce::PropertiesFile& settings)
+{
+    const bool hadKey = settings.containsKey (kKeyPendingCliWallpaper);
+    const bool val    = settings.getBoolValue (kKeyPendingCliWallpaper, false);
+    if (hadKey)
+    {
+        settings.removeValue (kKeyPendingCliWallpaper);
+        settings.saveIfNeeded();
+    }
+    return val;
+}
+
 // 兼容保留：Steam URI 拼装工具函数
 inline juce::String buildSteamJumpListBackdropUri (PinkXP::BackdropMode mode)
 {
@@ -224,14 +299,25 @@ inline JumpListTaskLaunchSpec buildJumpListTaskLaunchSpec (const juce::File& exe
     return spec;
 }
 
+inline JumpListTaskLaunchSpec buildJumpListWallpaperTaskLaunchSpec (const juce::File& exeFile,
+                                                                    bool isSteamBuild)
+{
+    juce::ignoreUnused (isSteamBuild);
+    JumpListTaskLaunchSpec spec;
+    spec.iconPath   = exeFile.getFullPathName();
+    spec.targetPath = exeFile.getFullPathName();
+    spec.arguments  = "--backdrop=wallpaper";
+    return spec;
+}
+
 // 基于 exe 路径 + 语言代码 + 构建通道计算确定性 FNV-1a 64-bit 摘要；
 // 与持久化 ui.jumpListSignature 一致时完全跳过 Jump List COM 写入。
-// jl_v3: 强制刷新老版本因 AppendCategory / rundll32 失效的缓存 Jump List。
+// jl_v4: 新增第 5 项动态壁纸模式（--backdrop=wallpaper）任务后强制刷新旧缓存。
 inline juce::String computeJumpListSignature (const juce::String& exePath,
                                               const juce::String& languageCode,
                                               bool isSteamBuild)
 {
-    const juce::String payload = "jl_v3|"
+    const juce::String payload = "jl_v4|"
                                + exePath.trim().toLowerCase() + "|"
                                + languageCode.trim().toLowerCase() + "|"
                                + (isSteamBuild ? "steam" : "web");
@@ -260,6 +346,7 @@ struct JumpListLabels
     juce::String greenTitle;
     juce::String transparentTitle;
     juce::String clickThroughTitle;
+    juce::String wallpaperTitle;
 };
 
 // 必须在消息线程快照本地化文案，再交付后台线程执行 COM Shell IPC，杜绝跨线程读 i18n 映射表。
@@ -271,6 +358,7 @@ inline JumpListLabels snapshotJumpListLabelsOnMessageThread()
     labels.greenTitle        = y2k::tr ("Green Screen (#00FF00)");
     labels.transparentTitle  = y2k::tr ("Transparent Backdrop");
     labels.clickThroughTitle = y2k::tr ("Transparent Click-Through");
+    labels.wallpaperTitle    = y2k::tr ("Wallpaper Mode (Desktop Background)");
     return labels;
 }
 
@@ -566,10 +654,12 @@ public:
     ~WindowSystemBackdropMenuGuard() { uninstall(); }
 
     void attach (juce::Component* topLevelWindow,
-                 std::function<void (PinkXP::BackdropMode)> onSelectBackdrop)
+                 std::function<void (PinkXP::BackdropMode)> onSelectBackdrop,
+                 std::function<void()> onToggleWallpaper = {})
     {
         uninstall();
-        onSelect_ = std::move (onSelectBackdrop);
+        onSelect_          = std::move (onSelectBackdrop);
+        onToggleWallpaper_ = std::move (onToggleWallpaper);
 
        #if JUCE_WINDOWS
         if (topLevelWindow == nullptr)
@@ -577,7 +667,7 @@ public:
         auto* peer = topLevelWindow->getPeer();
         if (peer == nullptr)
             return;
-        attachToRawHwnd (peer->getNativeHandle(), std::move (onSelect_));
+        attachToRawHwnd (peer->getNativeHandle(), std::move (onSelect_), std::move (onToggleWallpaper_));
        #else
         juce::ignoreUnused (topLevelWindow);
        #endif
@@ -585,10 +675,12 @@ public:
 
     // 直接对原生 HWND 挂载（供生产与实机 HWND 组合单测复用）
     bool attachToRawHwnd (void* rawHwnd,
-                          std::function<void (PinkXP::BackdropMode)> onSelectBackdrop)
+                          std::function<void (PinkXP::BackdropMode)> onSelectBackdrop,
+                          std::function<void()> onToggleWallpaper = {})
     {
         uninstall();
-        onSelect_ = std::move (onSelectBackdrop);
+        onSelect_          = std::move (onSelectBackdrop);
+        onToggleWallpaper_ = std::move (onToggleWallpaper);
 
        #if JUCE_WINDOWS
         HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
@@ -647,11 +739,14 @@ public:
         sepInserted_       = false;
         addedSysMenuStyle_ = false;
        #endif
-        onSelect_ = nullptr;
+        onSelect_          = nullptr;
+        onToggleWallpaper_ = nullptr;
+        wallpaperChecked_  = false;
     }
 
-    void syncCheckedMode (PinkXP::BackdropMode mode) noexcept
+    void syncCheckedMode (PinkXP::BackdropMode mode, bool wallpaperActive = false) noexcept
     {
+        juce::ignoreUnused (wallpaperActive);
        #if JUCE_WINDOWS
         if (hwnd_ == 0)
             return;
@@ -660,10 +755,10 @@ public:
             return;
         if (HMENU sysMenu = ::GetSystemMenu (hwnd, FALSE))
         {
-            ::CheckMenuItem (sysMenu, kCmdNormal,       MF_BYCOMMAND | (mode == PinkXP::BackdropMode::normal                  ? MF_CHECKED : MF_UNCHECKED));
-            ::CheckMenuItem (sysMenu, kCmdGreenScreen,  MF_BYCOMMAND | (mode == PinkXP::BackdropMode::greenScreen             ? MF_CHECKED : MF_UNCHECKED));
-            ::CheckMenuItem (sysMenu, kCmdTransparent,  MF_BYCOMMAND | (mode == PinkXP::BackdropMode::transparent             ? MF_CHECKED : MF_UNCHECKED));
-            ::CheckMenuItem (sysMenu, kCmdClickThrough, MF_BYCOMMAND | (mode == PinkXP::BackdropMode::transparentClickThrough ? MF_CHECKED : MF_UNCHECKED));
+            ::CheckMenuItem (sysMenu, kCmdNormal,       MF_BYCOMMAND | ((mode == PinkXP::BackdropMode::normal)                  ? MF_CHECKED : MF_UNCHECKED));
+            ::CheckMenuItem (sysMenu, kCmdGreenScreen,  MF_BYCOMMAND | ((mode == PinkXP::BackdropMode::greenScreen)             ? MF_CHECKED : MF_UNCHECKED));
+            ::CheckMenuItem (sysMenu, kCmdTransparent,  MF_BYCOMMAND | ((mode == PinkXP::BackdropMode::transparent)             ? MF_CHECKED : MF_UNCHECKED));
+            ::CheckMenuItem (sysMenu, kCmdClickThrough, MF_BYCOMMAND | ((mode == PinkXP::BackdropMode::transparentClickThrough) ? MF_CHECKED : MF_UNCHECKED));
         }
        #else
         juce::ignoreUnused (mode);
@@ -843,6 +938,8 @@ private:
 
     uintptr_t hwnd_ = 0;
     std::function<void (PinkXP::BackdropMode)> onSelect_;
+    std::function<void()>                      onToggleWallpaper_;
+    bool                                       wallpaperChecked_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WindowSystemBackdropMenuGuard)
 };

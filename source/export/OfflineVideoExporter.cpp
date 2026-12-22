@@ -289,6 +289,7 @@ std::unique_ptr<ModulePanel> createOfflineModuleForExport (Y2KmeterAudioProcesso
         case ModuleType::trackCard:
         {
             auto mod = std::make_unique<TrackCardModule> (hub, isPluginHost);
+            mod->setSoftwarePaintTarget (true);
             return configureSoftwareOffline (std::move (mod));
         }
         default:
