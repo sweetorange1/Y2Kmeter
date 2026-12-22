@@ -536,7 +536,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.7.3\r\n")
+                                  "User-Agent: Y2Kmeter/3.7.4\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -572,6 +572,12 @@ namespace
             const int got = stream->read (buf, (int) sizeof (buf));
             if (got <= 0)
                 break;
+            if (mb.getSize() + (size_t) got > 8u * 1024u * 1024u)
+            {
+                stream->cancel();
+                errorOut = "Response exceeded 8 MB safety limit";
+                return false;
+            }
             mb.append (buf, (size_t) got);
         }
 
@@ -590,13 +596,14 @@ namespace
         return true;
     }
 
-    // Cancellable HTTP GET returning binary bytes
+    // Cancellable HTTP GET returning binary bytes (bounded by maxBytes to block unbounded stream bombs)
     bool httpGetBytes (const juce::String& urlStr,
                        const std::shared_ptr<WinampSkinMuseumClient::ActiveStreamRegistry>& reg,
                        const std::function<bool()>& isCancelled,
                        juce::MemoryBlock& outBytes,
                        juce::String& errorOut,
-                       int timeoutMs = kHttpTimeoutMs)
+                       int timeoutMs = kHttpTimeoutMs,
+                       size_t maxBytes = 32u * 1024u * 1024u)
     {
         if (urlStr.isEmpty())
         {
@@ -612,7 +619,7 @@ namespace
         juce::URL url (encodeUrlSpaces (urlStr));
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.7.3\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.7.4\r\n")
                .withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (6);
 
@@ -633,6 +640,12 @@ namespace
         const int statusCode = stream->getStatusCode();
         outBytes.reset();
         const juce::int64 expectedLen = stream->getTotalLength();
+        if (expectedLen > (juce::int64) maxBytes)
+        {
+            stream->cancel();
+            errorOut = "Remote asset exceeds maximum allowed size";
+            return false;
+        }
         const size_t initialCap = (expectedLen > 0 && expectedLen <= 16 * 1024 * 1024)
                                       ? (size_t) expectedLen
                                       : (size_t) 16384;
@@ -649,6 +662,12 @@ namespace
             const int got = stream->read (buf, (int) sizeof (buf));
             if (got <= 0)
                 break;
+            if (mos.getDataSize() + (size_t) got > maxBytes)
+            {
+                stream->cancel();
+                errorOut = "Remote asset exceeded maximum allowed size";
+                return false;
+            }
             mos.write (buf, (size_t) got);
         }
 
@@ -808,7 +827,7 @@ namespace
         if (urlStr.isEmpty() || (isCancelled && isCancelled()))
             return false;
 
-        juce::String headers = "User-Agent: Y2Kmeter/3.7.3\r\nAccept-Encoding: identity\r\n";
+        juce::String headers = "User-Agent: Y2Kmeter/3.7.4\r\nAccept-Encoding: identity\r\n";
         if (rangeHeader.isNotEmpty())
             headers << "Range: " << rangeHeader << "\r\n";
 
@@ -908,7 +927,9 @@ namespace
             return false;
         if (entry.compressedSize == 0 || entry.compressedSize > maxCompressedBytes)
             return false;
-        if (entry.uncompressedSize > maxUncompressedBytes)
+        const size_t ratioCap = juce::jmax<size_t> (256u * 1024u, (size_t) entry.compressedSize * 1000u);
+        const size_t effectiveMaxUncomp = juce::jmin (maxUncompressedBytes, ratioCap);
+        if (entry.uncompressedSize > effectiveMaxUncomp)
             return false;
 
         const juce::int64 lo = (juce::int64) entry.localHeaderOffset;
@@ -994,7 +1015,7 @@ namespace
             const int got = inflater.read (ibuf, (int) sizeof (ibuf));
             if (got <= 0)
                 break;
-            if (mos.getDataSize() + (size_t) got > maxUncompressedBytes)
+            if (mos.getDataSize() + (size_t) got > effectiveMaxUncomp)
                 return false;
             mos.write (ibuf, (size_t) got);
         }
@@ -1225,7 +1246,7 @@ namespace
                 partFile.deleteFile();
             }
 
-            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.7.3\r\nAccept-Encoding: identity\r\n";
+            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.7.4\r\nAccept-Encoding: identity\r\n";
             if (tryingResume)
                 extraHeaders << "Range: bytes=" << juce::String (bytesWritten) << "-\r\n";
 
@@ -1337,6 +1358,15 @@ namespace
                 return false;
             }
 
+            constexpr juce::int64 kMaxSkinDownloadBytes = 128ll * 1024ll * 1024ll;
+            if (expectedTotalBytes > kMaxSkinDownloadBytes)
+            {
+                stream->cancel();
+                partFile.deleteFile();
+                errorOut = "Skin archive exceeds 128 MB safety limit";
+                return false;
+            }
+
             if (entry != nullptr)
             {
                 entry->totalBytes.store (expectedTotalBytes, std::memory_order_release);
@@ -1347,6 +1377,7 @@ namespace
 
             bool diskWriteError = false;
             bool needSeekReset  = false;
+            bool sizeLimitExceeded = false;
             {
                 if (bytesWritten == 0)
                     partFile.deleteFile();
@@ -1386,6 +1417,14 @@ namespace
                         const int got = stream->read (buf.data(), (int) buf.size());
                         if (got <= 0)
                             break;
+
+                        if (bytesWritten + got > kMaxSkinDownloadBytes)
+                        {
+                            stream->cancel();
+                            sizeLimitExceeded = true;
+                            errorOut = "Skin archive exceeds 128 MB safety limit";
+                            break;
+                        }
 
                         if (! fos.write (buf.data(), (size_t) got))
                         {
@@ -1429,7 +1468,7 @@ namespace
                 errorOut = "Download cancelled";
                 return false;
             }
-            if (diskWriteError)
+            if (diskWriteError || sizeLimitExceeded)
             {
                 partFile.deleteFile();
                 return false;
@@ -1490,14 +1529,37 @@ namespace
             return false;
         }
 
-        // Verify valid ZIP central directory before promoting .part into persistent skin cache
+        // Verify valid ZIP central directory & zip-bomb bounds before promoting .part into persistent skin cache
         {
             juce::ZipFile zipCheck (partFile);
-            if (zipCheck.getNumEntries() <= 0)
+            const int numZipEntries = zipCheck.getNumEntries();
+            if (numZipEntries <= 0 || numZipEntries > 16384)
             {
                 partFile.deleteFile();
                 errorOut = "Downloaded skin archive is invalid or incomplete";
                 return false;
+            }
+            uint64_t declaredUncomp = 0;
+            const uint64_t maxDeclaredUncomp = juce::jmax<uint64_t> (256ull * 1024ull * 1024ull,
+                                                                     (uint64_t) juce::jmax<juce::int64> (1, bytesWritten) * 1000ull);
+            for (int zi = 0; zi < numZipEntries; ++zi)
+            {
+                if (const auto* ze = zipCheck.getEntry (zi))
+                {
+                    if (ze->uncompressedSize < 0)
+                    {
+                        partFile.deleteFile();
+                        errorOut = "Downloaded skin archive contains corrupted ZIP header";
+                        return false;
+                    }
+                    declaredUncomp += (uint64_t) ze->uncompressedSize;
+                    if (declaredUncomp > maxDeclaredUncomp)
+                    {
+                        partFile.deleteFile();
+                        errorOut = "Rejected skin archive exceeding decompression safety limits";
+                        return false;
+                    }
+                }
             }
         }
 
@@ -2414,7 +2476,7 @@ std::vector<RemoteZipEntry> parseZipCentralDirectoryFromBytes (const void* cdByt
 
     const auto* p = static_cast<const uint8_t*> (cdBytes);
     size_t pos = 0;
-    while (pos + 46 <= cdLen)
+    while (pos + 46 <= cdLen && out.size() < 8192)
     {
         if (p[pos] != 0x50 || p[pos + 1] != 0x4B || p[pos + 2] != 0x01 || p[pos + 3] != 0x02)
             break;

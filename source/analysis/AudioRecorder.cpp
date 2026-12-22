@@ -468,6 +468,8 @@ void AudioRecorder::run()
         takeAwaitingFirstBlock = true;
     };
 
+    int idleEmptyPolls = 0;
+
     for (;;)
     {
         // 手动录制开始请求：即使调用方在极短时间内立即调用了 stopTake()（takeActive 已变回 false），
@@ -476,8 +478,10 @@ void AudioRecorder::run()
         if (takeRequested.exchange (false, std::memory_order_acq_rel))
             latchPendingTake();
 
+        bool drainedAnyAudio = false;
         while (fifo.getNumReady() > 0)
         {
+            drainedAnyAudio = true;
             if (takeRequested.exchange (false, std::memory_order_acq_rel))
                 latchPendingTake();
 
@@ -501,8 +505,21 @@ void AudioRecorder::run()
         if (! captureEnabled.load (std::memory_order_acquire) || threadShouldExit())
             break;
 
+        if (drainedAnyAudio)
+        {
+            idleEmptyPolls = 0;
+        }
+
         if (fifo.getNumReady() == 0)
-            wait (2);
+        {
+            // 自适应退避等待：524,288 帧大容量无锁 FIFO（48kHz=10.9s / 384kHz=1.36s）完全容纳 15..100ms 轮询间隔，
+            //   既保持 pushRaw() 在实时音频线程 100% 零系统调用，又将空闲/最小化时的后台高优线程唤醒从 500Hz 降至 10Hz；
+            //   任何 UI 控制操作（startTake / stopTake / stopCapture）均显式 notify() 立即零延迟唤醒。
+            const int waitMs = (idleEmptyPolls < 16) ? 15 : ((idleEmptyPolls < 32) ? 50 : 100);
+            if (idleEmptyPolls < 64)
+                ++idleEmptyPolls;
+            wait (waitMs);
+        }
     }
 
     // 停采前处理可能刚到达的录制请求、把 FIFO 残余写完，并确保手动录制文件被正确关闭

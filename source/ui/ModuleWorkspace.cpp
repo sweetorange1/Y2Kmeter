@@ -2068,6 +2068,27 @@ juce::Rectangle<int> ModuleWorkspace::computeMaximizedBoundsFor (ModulePanel& pa
                                                       : snapped.getIntersection (canvas);
 }
 
+bool ModuleWorkspace::hasOpaqueMaximizedModuleCovering (const ModulePanel& panel) const noexcept
+{
+    const auto* maxP = maximizedPanel.getComponent();
+    if (maxP == nullptr || maxP == &panel || maxP->isFloating() || ! maxP->isVisible() || ! maxP->isOpaque())
+        return false;
+    if (! maxP->coversContentBoundsOpaquely (maxP->getContentBounds()))
+        return false;
+    if (! maxP->getBounds().contains (panel.getBounds()))
+        return false;
+
+    for (int i = getNumChildComponents() - 1; i >= 0; --i)
+    {
+        const auto* c = getChildComponent (i);
+        if (c == &panel)
+            return false; // panel is stacked above maxP
+        if (c == maxP)
+            return true;  // maxP is stacked above panel and covers its bounds opaquely
+    }
+    return false;
+}
+
 void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
 {
     if (panel.isFloating() || panel.usesCustomFramelessChrome())
@@ -2080,6 +2101,9 @@ void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
         maximizedPanel = nullptr;
         panel.setBounds (restore);
         panel.repaint();
+        for (auto* m : modules)
+            if (m != nullptr && m != &panel && m->isVisible())
+                m->repaint();
         captureResizeReference();
         notifyLayoutChanged();
         commitUndoFromBaseline (y2k::trf ("Restore {0}", y2k::tr (panel.getTitleText())), {}, true);
@@ -2097,6 +2121,9 @@ void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
         maximizedPanel = nullptr;
         other->setBounds (restore);
         other->repaint();
+        for (auto* m : modules)
+            if (m != nullptr && m != other && m->isVisible())
+                m->repaint();
     }
 
     auto target = computeMaximizedBoundsFor (panel);
@@ -2558,69 +2585,23 @@ void ModuleWorkspace::clearOtherFocusVisuals (const ModulePanel& except)
 
 bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) const noexcept
 {
-    if (panel.getModuleType() == ModuleType::virtuPet)
+    if (panel.getModuleType() == ModuleType::virtuPet || panel.getParentComponent() != this)
         return false;
 
-    const int n = getNumChildComponents();
-    if (n <= 0)
-        return false;
-
-    std::vector<y2k::ui::WorkspaceChildRole> roles ((size_t) n, y2k::ui::WorkspaceChildRole::other);
-    int targetIdx = -1;
-
-    for (int i = 0; i < n; ++i)
+    for (int i = getNumChildComponents() - 1; i >= 0; --i)
     {
         const auto* child = getChildComponent (i);
         if (child == &panel)
-            targetIdx = i;
+            return true;
 
         if (const auto* mp = dynamic_cast<const ModulePanel*> (child))
         {
-            roles[(size_t) i] = (mp->getModuleType() == ModuleType::virtuPet)
-                                    ? y2k::ui::WorkspaceChildRole::overlayOrTopmost
-                                    : y2k::ui::WorkspaceChildRole::regularModule;
-        }
-        else if ((palettePanel != nullptr && child == palettePanel.get())
-                 || child == toolbarBackdrop.get()
-                 || child == toolbarOverflowBackdrop.get()
-                 || child == gainPopupBackdrop.get()
-                 || child == &themeBar
-                 || child == &audioSourceLabel
-                 || child == &audioSourceBox
-                 || child == &fpsLabel
-                 || child == &fpsBtn
-                 || child == &langBox
-                 || child == &gridBtn
-                 || child == &layoutPresetBox
-                 || child == &wallpaperBtn
-                 || child == &stickBtn
-                 || child == &stickExitBtn
-                 || child == &stickToggleBtn
-                 || child == &toolbarOverflowBtn
-                 || child == &gainBtn
-                 || child == &gainSlider
-                 || child == &hideBtn
-                 || dynamic_cast<const VirtuPetConfirmOverlay*> (child) != nullptr)
-        {
-            roles[(size_t) i] = y2k::ui::WorkspaceChildRole::overlayOrTopmost;
-        }
-        else
-        {
-            for (const auto* pl : perlerLayers)
-            {
-                if (child == pl)
-                {
-                    roles[(size_t) i] = y2k::ui::WorkspaceChildRole::overlayOrTopmost;
-                    break;
-                }
-            }
+            if (mp->getModuleType() != ModuleType::virtuPet)
+                return false;
         }
     }
 
-    if (targetIdx < 0)
-        return false;
-
-    return ! y2k::ui::regularModuleNeedsRaise (roles.data(), n, targetIdx);
+    return false;
 }
 
 void ModuleWorkspace::collectToyExclusionRects (const juce::Component& targetSpace,
@@ -4261,7 +4242,7 @@ void ModuleWorkspace::paint(juce::Graphics& g)
                     Y2K_PERF_FRAME_SCOPE ("ws-rebuild-check");
                     rebuildCanvasBgCacheIfNeeded();
                 }
-                if (canvasBgCache.isValid())
+                if (canvasBgCache.isValid() && g.clipRegionIntersects (canvasOuter))
                 {
                     Y2K_PERF_FRAME_SCOPE ("ws-bg-blit");
                     g.drawImageAt (canvasBgCache, canvasOuter.getX(), canvasOuter.getY());
@@ -4299,47 +4280,61 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         auto fontMain = PinkXP::getFont (11.0f, juce::Font::bold);
         auto fontSub  = PinkXP::getFont (10.0f, juce::Font::plain);
 
-        const juce::String line1 = y2k::tr ("Drag an image here to pixelate it"); // →
-        const juce::String line2 = y2k::tr ("Supported: PNG / JPG / JPEG / BMP / GIF");
-
         const int h1 = (int) std::ceil (fontMain.getHeight());
         const int h2 = (int) std::ceil (fontSub .getHeight());
+
+        const juce::uint32 curFontGen = PinkXP::getFontGeneration();
+        const juce::uint32 curLangGen = y2k::i18n::getGeneration();
+        if (dropHintCachedW_ <= 0 || dropHintFontGen_ != curFontGen || dropHintLangGen_ != curLangGen)
+        {
+            const juce::String line1 = y2k::tr ("Drag an image here to pixelate it");
+            const juce::String line2 = y2k::tr ("Supported: PNG / JPG / JPEG / BMP / GIF");
+            dropHintCachedW_ = juce::jmax ((int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (line1, fontMain)),
+                                           (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (line2, fontSub)));
+            dropHintFontGen_ = curFontGen;
+            dropHintLangGen_ = curLangGen;
+        }
 
         const int totalH = h1 + lineGap + h2;
         const int bottom = canvas.getBottom() - padding;
         const int right  = canvas.getRight()  - padding;
-        const int hintW  = juce::jmax ((int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (line1, fontMain)),
-                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (line2, fontSub)));
+        const int hintW  = dropHintCachedW_;
         const juce::Rectangle<int> hintBounds (right - hintW - 8, bottom - totalH - 6,
                                                hintW + 16, totalH + 12);
 
-        bool overlapsVirtuPet = false;
-        for (auto* m : modules)
+        if (g.clipRegionIntersects (hintBounds))
         {
-            if (m != nullptr && m->isVisible() && m->getModuleType() == ModuleType::virtuPet
-                && m->getBounds().intersects (hintBounds))
+            bool overlapsVirtuPet = false;
+            for (auto* m : modules)
             {
-                overlapsVirtuPet = true;
-                break;
+                if (m != nullptr && m->isVisible() && m->getModuleType() == ModuleType::virtuPet
+                    && m->getBounds().intersects (hintBounds))
+                {
+                    overlapsVirtuPet = true;
+                    break;
+                }
             }
-        }
 
-        if (! overlapsVirtuPet)
-        {
-            juce::Graphics::ScopedSaveState save (g);
-            g.reduceClipRegion (canvas);
+            if (! overlapsVirtuPet)
+            {
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (canvas);
 
-            g.setColour (PinkXP::ink.withAlpha (0.55f));
-            g.setFont   (fontMain);
-            g.drawText  (line1,
-                         juce::Rectangle<int> (right - 600, bottom - totalH, 600, h1),
-                         juce::Justification::centredRight, false);
+                const juce::String line1 = y2k::tr ("Drag an image here to pixelate it");
+                const juce::String line2 = y2k::tr ("Supported: PNG / JPG / JPEG / BMP / GIF");
 
-            g.setColour (PinkXP::ink.withAlpha (0.40f));
-            g.setFont   (fontSub);
-            g.drawText  (line2,
-                         juce::Rectangle<int> (right - 600, bottom - h2, 600, h2),
-                         juce::Justification::centredRight, false);
+                g.setColour (PinkXP::ink.withAlpha (0.55f));
+                g.setFont   (fontMain);
+                g.drawText  (line1,
+                             juce::Rectangle<int> (right - 600, bottom - totalH, 600, h1),
+                             juce::Justification::centredRight, false);
+
+                g.setColour (PinkXP::ink.withAlpha (0.40f));
+                g.setFont   (fontSub);
+                g.drawText  (line2,
+                             juce::Rectangle<int> (right - 600, bottom - h2, 600, h2),
+                             juce::Justification::centredRight, false);
+            }
         }
     }
 
@@ -7717,12 +7712,14 @@ ThemeSwatchBar::ThemeSwatchBar()
 {
     setInterceptsMouseClicks(true, false);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    y2k::ui::setGlSafeImageCache (*this, true);
     rebuildUserSwatchCache();
 
     // 我的主题库变化（增删改）时刷新色票缓存
     libToken_ = PinkXP::ThemeLibrary::instance().subscribe([this]
     {
         rebuildUserSwatchCache();
+        metricsCache_.valid = false;
         updateScrollLimits();
         repaint();
     });
@@ -7735,6 +7732,7 @@ void ThemeSwatchBar::rebuildUserSwatchCache()
     userSwatchCache_.reserve ((size_t) lib.size());
     for (int i = 0; i < lib.size(); ++i)
         userSwatchCache_.push_back (quickSwatchForSpec (lib.themes()[(size_t) i].spec));
+    metricsCache_.valid = false;
 }
 
 ThemeSwatchBar::~ThemeSwatchBar()
@@ -7787,25 +7785,117 @@ juce::Rectangle<int> ThemeSwatchBar::getNewButtonBounds() const
     return { x, y, PinkXP::ui (kSwatchH), PinkXP::ui (kSwatchH) };
 }
 
+const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
+{
+    const int barW = getWidth();
+    const int barH = getHeight();
+    const auto& lib = PinkXP::ThemeLibrary::instance();
+    const int libSz = lib.size();
+    const juce::uint32 appGen  = PinkXP::getAppearanceGeneration();
+    const juce::uint32 fontGen = PinkXP::getFontGeneration();
+    const juce::uint32 langGen = y2k::i18n::getGeneration();
+
+    if (metricsCache_.valid
+        && metricsCache_.barW == barW
+        && metricsCache_.barH == barH
+        && metricsCache_.libSize == libSz
+        && metricsCache_.appGen == appGen
+        && metricsCache_.fontGen == fontGen
+        && metricsCache_.langGen == langGen)
+    {
+        return metricsCache_;
+    }
+
+    auto& m = metricsCache_;
+    m.valid   = true;
+    m.barW    = barW;
+    m.barH    = barH;
+    m.libSize = libSz;
+    m.appGen  = appGen;
+    m.fontGen = fontGen;
+    m.langGen = langGen;
+
+    const int startX = presetStartX();
+    const int swW    = PinkXP::ui (kSwatchW);
+    const int swGap  = PinkXP::ui (kSwatchGap);
+    const int grpGap = PinkXP::ui (kGroupGap);
+    const int step   = swW + swGap;
+
+    // 1) reservedTailWidth
+    {
+        const int plusW = PinkXP::ui (kSwatchH);
+        const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }).getWidth();
+        const int baseTailW = PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
+        int nameReserveW = 0;
+        const int maxKeepOverflowChip = barW - startX - baseTailW - swW;
+        if (barW >= PinkXP::ui (152) && maxKeepOverflowChip >= PinkXP::ui (24))
+        {
+            const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
+            const juce::String label = activeThemeDisplayLabel();
+            const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
+            const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
+            const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + PinkXP::ui (4)));
+            nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
+        }
+        m.reservedTailW = baseTailW + nameReserveW;
+    }
+
+    const int totalPresets = (int) PinkXP::getAllThemes().size();
+
+    // 2) visibleUserCount
+    if (libSz <= 0)
+    {
+        m.visUsers = 0;
+    }
+    else
+    {
+        const int userAvail = barW - startX - m.reservedTailW - grpGap;
+        if (userAvail < swW)
+        {
+            m.visUsers = 0;
+        }
+        else
+        {
+            int cap = (userAvail + swGap) / step;
+            if (totalPresets > 0 && barW >= PinkXP::ui (260))
+            {
+                const int reserveForPresets = juce::jmin (totalPresets, 4) * step + grpGap;
+                cap = juce::jmax (0, (userAvail - reserveForPresets + swGap) / step);
+            }
+            m.visUsers = juce::jlimit (0, libSz, cap);
+        }
+    }
+
+    // 3) presetAvailWidth -> presetOverflowVisible & visiblePresetCount
+    const int usersW      = m.visUsers > 0 ? m.visUsers * step - swGap + grpGap : 0;
+    const int presetAvail = barW - startX - m.reservedTailW - usersW;
+    if (totalPresets <= 0 || presetAvail < swW)
+    {
+        m.overflowVis = false;
+        m.visPresets  = 0;
+    }
+    else
+    {
+        const int fits = juce::jlimit (0, totalPresets, (presetAvail + swGap) / step);
+        if (fits >= totalPresets)
+        {
+            m.overflowVis = false;
+            m.visPresets  = fits;
+        }
+        else
+        {
+            m.overflowVis = true;
+            const int avail2 = presetAvail - step;
+            m.visPresets = (avail2 < swW) ? 0 : juce::jlimit (0, totalPresets - 1, (avail2 + swGap) / step);
+        }
+    }
+
+    return m;
+}
+
 int ThemeSwatchBar::reservedTailWidth() const
 {
-    // "+" 按钮 + SKIN 按钮 + 右侧当前主题名保底留宽 + 右内边距（都从当前宽度里先扣掉，窄窗优先把色票折叠进"…"芯片）
-    const int plusW = PinkXP::ui (kSwatchH);
-    const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }).getWidth();
-    const int baseTailW = PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
-    int nameReserveW = 0;
-    const int barW = getWidth();
-    const int maxKeepOverflowChip = barW - presetStartX() - baseTailW - PinkXP::ui (kSwatchW);
-    if (barW >= PinkXP::ui (152) && maxKeepOverflowChip >= PinkXP::ui (24))
-    {
-        const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
-        const juce::String label = activeThemeDisplayLabel();
-        const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
-        const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
-        const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + PinkXP::ui (4)));
-        nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
-    }
-    return baseTailW + nameReserveW;
+    return ensureMetrics().reservedTailW;
 }
 
 int ThemeSwatchBar::presetStartX() const
@@ -7818,92 +7908,38 @@ int ThemeSwatchBar::presetStartX() const
 // 预设色票可用宽度：扣掉左侧固定部分、尾部固定占用与"我的主题"色票区。
 int ThemeSwatchBar::presetAvailWidth() const
 {
+    const auto& m    = ensureMetrics();
     const int step   = PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap);
-    const int users  = visibleUserCount();
-    const int usersW = users > 0 ? users * step - PinkXP::ui (kSwatchGap) + PinkXP::ui (kGroupGap) : 0;
-    return getWidth() - presetStartX() - reservedTailWidth() - usersW;
+    const int usersW = m.visUsers > 0 ? m.visUsers * step - PinkXP::ui (kSwatchGap) + PinkXP::ui (kGroupGap) : 0;
+    return getWidth() - presetStartX() - m.reservedTailW - usersW;
 }
 
 // 是否要显示"…"：装不下全部预设，且让出一个色票的位置后还放得下按钮。
 bool ThemeSwatchBar::presetOverflowVisible() const
 {
-    const int total = (int) PinkXP::getAllThemes().size();
-    if (total <= 0)
-        return false;
-
-    const int step  = PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap);
-    const int avail = presetAvailWidth();
-    if (avail < PinkXP::ui (kSwatchW))
-        return false;
-
-    const int fits = juce::jlimit (0, total, (avail + PinkXP::ui (kSwatchGap)) / step);
-    if (fits >= total)
-        return false;
-
-    // 只要还放得下按钮本身就要显示 —— 极窄时宁可一个色票都不画，也要留出入口
-    return avail >= PinkXP::ui (kSwatchW);
+    return ensureMetrics().overflowVis;
 }
 
 int ThemeSwatchBar::visiblePresetCount() const
 {
-    const int total = (int) PinkXP::getAllThemes().size();
-    if (total <= 0)
-        return 0;
-
-    const int step  = PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap);
-    const int avail = presetAvailWidth();
-    if (avail < PinkXP::ui (kSwatchW))
-        return 0;
-
-    // 最后一个色票后面不需要再留 gap
-    const int fits = juce::jlimit (0, total, (avail + PinkXP::ui (kSwatchGap)) / step);
-    if (fits >= total || ! presetOverflowVisible())
-        return fits;
-
-    // 装不下全部：给"…"展开按钮留一个位置（它排在最后一个可见色票之后）。
-    //   连"色票 + 按钮"都放不下时返回 0（只显示按钮），保证任何宽度都能选到全部预设。
-    const int avail2 = avail - (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap));
-    if (avail2 < PinkXP::ui (kSwatchW))
-        return 0;
-
-    return juce::jlimit (0, total - 1, (avail2 + PinkXP::ui (kSwatchGap)) / step);
+    return ensureMetrics().visPresets;
 }
 
 juce::Rectangle<int> ThemeSwatchBar::overflowButtonBounds() const
 {
-    if (! presetOverflowVisible())
+    const auto& m = ensureMetrics();
+    if (! m.overflowVis)
         return {};
 
     const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
     const int x = presetStartX() - scrollX_
-                + visiblePresetCount() * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap));
+                + m.visPresets * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap));
     return { x, y, PinkXP::ui (kSwatchW), PinkXP::ui (kSwatchH) };
 }
 
 int ThemeSwatchBar::visibleUserCount() const
 {
-    const auto& lib = PinkXP::ThemeLibrary::instance();
-    const int total = lib.size();
-    if (total <= 0)
-        return 0;
-
-    const int step   = PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap);
-    // 分给"我的主题"的额度：扣掉左侧固定部分 + 尾部固定占用。
-    const int avail = getWidth() - presetStartX() - reservedTailWidth() - PinkXP::ui (kGroupGap);
-    if (avail < PinkXP::ui (kSwatchW))
-        return 0;
-
-    int cap = (avail + PinkXP::ui (kSwatchGap)) / step;
-
-    // 宽度够时给预设色票留至少 4 个位置：用户主题存很多时不至于把预设全挤掉。
-    const int totalPresets = (int) PinkXP::getAllThemes().size();
-    if (totalPresets > 0 && getWidth() >= PinkXP::ui (260))
-    {
-        const int reserveForPresets = juce::jmin (totalPresets, 4) * step + PinkXP::ui (kGroupGap);
-        cap = juce::jmax (0, (avail - reserveForPresets + PinkXP::ui (kSwatchGap)) / step);
-    }
-
-    return juce::jlimit (0, total, cap);
+    return ensureMetrics().visUsers;
 }
 
 int ThemeSwatchBar::totalContentWidth() const
@@ -8501,6 +8537,7 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
 
 void ThemeSwatchBar::resized()
 {
+    metricsCache_.valid = false;
     updateScrollLimits();
 }
 

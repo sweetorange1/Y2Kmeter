@@ -46,6 +46,81 @@ namespace y2k::sys
 {
 namespace
 {
+    inline wchar_t asciiLowerW (wchar_t c) noexcept
+    {
+        return (c >= L'A' && c <= L'Z') ? (wchar_t) (c + (L'a' - L'A')) : c;
+    }
+
+    const wchar_t* findAsciiSubstrIW (const wchar_t* hay, const wchar_t* needle) noexcept
+    {
+        if (hay == nullptr || needle == nullptr)
+            return nullptr;
+        if (*needle == L'\0')
+            return hay;
+
+        const wchar_t n0 = asciiLowerW (*needle);
+        for (const wchar_t* p = hay; *p != L'\0'; ++p)
+        {
+            if (asciiLowerW (*p) != n0)
+                continue;
+
+            const wchar_t* h = p + 1;
+            const wchar_t* n = needle + 1;
+            while (*n != L'\0' && *h != L'\0' && asciiLowerW (*h) == asciiLowerW (*n))
+            {
+                ++h;
+                ++n;
+            }
+            if (*n == L'\0')
+                return p;
+            if (*h == L'\0')
+                return nullptr;
+        }
+        return nullptr;
+    }
+
+    bool startsWithAsciiIW (const wchar_t* str, const wchar_t* prefix, size_t prefixLen) noexcept
+    {
+        if (str == nullptr || prefix == nullptr)
+            return false;
+        for (size_t i = 0; i < prefixLen; ++i)
+        {
+            if (str[i] == L'\0' || asciiLowerW (str[i]) != asciiLowerW (prefix[i]))
+                return false;
+        }
+        return true;
+    }
+
+    bool equalsAsciiIW (const wchar_t* a, const wchar_t* b) noexcept
+    {
+        if (a == b)
+            return true;
+        if (a == nullptr || b == nullptr)
+            return false;
+        while (*a != L'\0' && *b != L'\0')
+        {
+            if (asciiLowerW (*a) != asciiLowerW (*b))
+                return false;
+            ++a;
+            ++b;
+        }
+        return *a == *b;
+    }
+
+    std::uint64_t hashAsciiLowerW (const wchar_t* s) noexcept
+    {
+        std::uint64_t h = 14695981039346656037ull;
+        if (s != nullptr)
+        {
+            for (; *s != L'\0'; ++s)
+            {
+                h ^= (std::uint64_t) (std::uint16_t) asciiLowerW (*s);
+                h *= 1099511628211ull;
+            }
+        }
+        return h;
+    }
+
     std::wstring toLower (std::wstring s)
     {
         std::transform (s.begin(), s.end(), s.begin(),
@@ -55,7 +130,7 @@ namespace
 
     bool containsI (const std::wstring& hay, const wchar_t* needle)
     {
-        return toLower (hay).find (toLower (needle)) != std::wstring::npos;
+        return findAsciiSubstrIW (hay.c_str(), needle) != nullptr;
     }
 
     // HWiNFO 的字符串字段是定长 char 数组（ANSI 或 UTF-8，不保证以 0 结尾）：
@@ -146,13 +221,13 @@ namespace
             return std::isfinite (out);
         }
 
-        bool readArray (PDH_HCOUNTER c, std::vector<PdhItem>& out)
+        // 零堆分配原地遍历通配符 PDH 计数器实例（消除 \GPU Engine(*) 每秒数千次 std::wstring 分配风暴）
+        template <typename Fn>
+        bool forEachItem (PDH_HCOUNTER c, Fn&& fn)
         {
-            out.clear();
             if (c == nullptr)
                 return false;
 
-            // 通配符计数器的实例数会变化（进程启停）：PDH_MORE_DATA 时重试
             for (int attempt = 0; attempt < 3; ++attempt)
             {
                 DWORD size = 0, count = 0;
@@ -161,12 +236,13 @@ namespace
                 if (st != (PDH_STATUS) PDH_MORE_DATA || size == 0)
                     return false;
 
-                scratch.resize ((size_t) size + 256);
+                if (scratch.size() < (size_t) size + 256)
+                    scratch.resize ((size_t) size + 256);
                 size = (DWORD) scratch.size();
-                auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*> (scratch.data());
+                auto* rawItems = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*> (scratch.data());
 
                 st = PdhGetFormattedCounterArrayW (c, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
-                                                   &size, &count, items);
+                                                   &size, &count, rawItems);
                 if (st == (PDH_STATUS) PDH_MORE_DATA)
                     continue;
                 if (st != ERROR_SUCCESS)
@@ -174,12 +250,12 @@ namespace
 
                 for (DWORD i = 0; i < count; ++i)
                 {
-                    const auto& fv = items[i].FmtValue;
+                    const auto& fv = rawItems[i].FmtValue;
                     if (fv.CStatus != PDH_CSTATUS_VALID_DATA && fv.CStatus != PDH_CSTATUS_NEW_DATA)
                         continue;
                     if (! std::isfinite (fv.doubleValue))
                         continue;
-                    out.push_back ({ items[i].szName != nullptr ? items[i].szName : L"", fv.doubleValue });
+                    fn (rawItems[i].szName != nullptr ? rawItems[i].szName : L"", fv.doubleValue);
                 }
                 return true;
             }
@@ -492,41 +568,77 @@ namespace
     class HwinfoReader
     {
     public:
+        ~HwinfoReader()
+        {
+            closeMapping();
+        }
+
         bool read (BridgeTemps& out)
         {
             const juce::int64 now = (juce::int64) juce::Time::getMillisecondCounterHiRes();
-            if (now < retryAfterMs)
+            if (mappedBase == nullptr && now < retryAfterMs)
                 return false;
 
-            HANDLE map = OpenFileMappingW (FILE_MAP_READ, FALSE, L"Global\\HWiNFO_SENS_SM2");
-            if (map == nullptr)
-                map = OpenFileMappingW (FILE_MAP_READ, FALSE, L"HWiNFO_SENS_SM2");
-
-            if (map == nullptr)
+            if (mappedBase == nullptr && ! openMapping())
             {
                 retryAfterMs = now + 5000;
                 return false;
             }
 
-            bool ok = false;
+            if (parse (mappedBase, mappedSize, out))
+                return true;
 
-            if (auto* base = (const juce::uint8*) MapViewOfFile (map, FILE_MAP_READ, 0, 0, 0))
-            {
-                MEMORY_BASIC_INFORMATION mbi {};
-                const size_t mapSize = VirtualQuery (base, &mbi, sizeof (mbi)) != 0 ? (size_t) mbi.RegionSize : 0;
-
-                ok = parse (base, mapSize, out);
-                UnmapViewOfFile (base);
-            }
-
-            CloseHandle (map);
-
-            if (! ok)
-                retryAfterMs = now + 5000;
-            return ok;
+            // 共享内存已失效（例如 HWiNFO 被关闭或重启后结构体尺寸变化），释放句柄并冷却重试
+            closeMapping();
+            retryAfterMs = now + 5000;
+            return false;
         }
 
     private:
+        bool openMapping() noexcept
+        {
+            HANDLE map = OpenFileMappingW (FILE_MAP_READ, FALSE, L"Global\\HWiNFO_SENS_SM2");
+            if (map == nullptr)
+                map = OpenFileMappingW (FILE_MAP_READ, FALSE, L"HWiNFO_SENS_SM2");
+            if (map == nullptr)
+                return false;
+
+            auto* base = (const juce::uint8*) MapViewOfFile (map, FILE_MAP_READ, 0, 0, 0);
+            if (base == nullptr)
+            {
+                CloseHandle (map);
+                return false;
+            }
+
+            MEMORY_BASIC_INFORMATION mbi {};
+            const size_t size = VirtualQuery (base, &mbi, sizeof (mbi)) != 0 ? (size_t) mbi.RegionSize : 0;
+            if (size < sizeof (HwiHeader))
+            {
+                UnmapViewOfFile (base);
+                CloseHandle (map);
+                return false;
+            }
+
+            mapHandle  = map;
+            mappedBase = base;
+            mappedSize = size;
+            return true;
+        }
+
+        void closeMapping() noexcept
+        {
+            if (mappedBase != nullptr)
+            {
+                UnmapViewOfFile (mappedBase);
+                mappedBase = nullptr;
+            }
+            if (mapHandle != nullptr)
+            {
+                CloseHandle (mapHandle);
+                mapHandle = nullptr;
+            }
+            mappedSize = 0;
+        }
         static bool parse (const juce::uint8* base, size_t size, BridgeTemps& out)
         {
             if (size < sizeof (HwiHeader))
@@ -586,7 +698,10 @@ namespace
             return bestCpu > 0 || bestGpu > 0;
         }
 
-        juce::int64 retryAfterMs = 0;
+        HANDLE             mapHandle    = nullptr;
+        const juce::uint8* mappedBase   = nullptr;
+        size_t             mappedSize   = 0;
+        juce::int64        retryAfterMs = 0;
     };
 
     // ======================================================
@@ -784,13 +899,18 @@ namespace
             cDiskWrite = pdh.add (L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
             cNetRecv   = pdh.add (L"\\Network Interface(*)\\Bytes Received/sec");
             cNetSent   = pdh.add (L"\\Network Interface(*)\\Bytes Sent/sec");
-            cGpuEngine = pdh.add (L"\\GPU Engine(*)\\Utilization Percentage");
-            cGpuDedic  = pdh.add (L"\\GPU Adapter Memory(*)\\Dedicated Usage");
-            cGpuShared = pdh.add (L"\\GPU Adapter Memory(*)\\Shared Usage");
             cThermal   = pdh.add (L"\\Thermal Zone Information(*)\\Temperature");
 
+            // GPU 通配符计数器拆入独立 PdhQuery：当用户关闭 GPU / VRAM 监控项时完全跳过内核级枚举
+            cGpuEngine = pdhGpu.add (L"\\GPU Engine(*)\\Utilization Percentage");
+            cGpuDedic  = pdhGpu.add (L"\\GPU Adapter Memory(*)\\Dedicated Usage");
+            cGpuShared = pdhGpu.add (L"\\GPU Adapter Memory(*)\\Shared Usage");
+
             pdh.collect();
-            lastCollectMs = juce::Time::getMillisecondCounterHiRes();
+            pdhGpu.collect();
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            lastCollectMs    = nowMs;
+            lastGpuCollectMs = nowMs;
         }
 
         ~WindowsBackend() override
@@ -805,21 +925,62 @@ namespace
 
         void sample (Snapshot& s) override
         {
-            // 速率类计数器需要两次采集之间有足够间隔，首帧补齐 300 ms
-            const double sinceLast = juce::Time::getMillisecondCounterHiRes() - lastCollectMs;
-            if (sinceLast < 300.0)
-                Sleep ((DWORD) (300.0 - sinceLast));
+            sampleMasked (s, kAllMetricsMask);
+        }
 
-            pdh.collect();
-            lastCollectMs = juce::Time::getMillisecondCounterHiRes();
+        void sampleMasked (Snapshot& s, juce::uint32 wantedMask) override
+        {
+            const bool wantCpu   = (wantedMask & metricBit (Metric::cpu)) != 0u;
+            const bool wantDisk  = (wantedMask & metricBit (Metric::disk)) != 0u;
+            const bool wantNet   = (wantedMask & (metricBit (Metric::netDown) | metricBit (Metric::netUp))) != 0u;
+            const bool wantGpu   = (wantedMask & metricBit (Metric::gpu)) != 0u;
+            const bool wantVram  = (wantedMask & metricBit (Metric::vram)) != 0u;
+            const bool wantTemps = (wantedMask & (metricBit (Metric::cpuTemp) | metricBit (Metric::gpuTemp))) != 0u;
+            const bool wantRam   = (wantedMask & metricBit (Metric::ram)) != 0u;
+            const bool wantPower = (wantedMask & metricBit (Metric::battery)) != 0u;
 
-            sampleCpu (s);
-            sampleMemory (s);
-            sampleDisk (s);
-            sampleNetwork (s);
-            sampleGpu (s);
-            sampleTemps (s);
-            samplePower (s);
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            bool haveBaseRates = false;
+            if (wantCpu || wantDisk || wantNet || wantTemps)
+            {
+                if (nowMs - lastCollectMs >= 50.0)
+                {
+                    pdh.collect();
+                    lastCollectMs = juce::Time::getMillisecondCounterHiRes();
+                    haveBaseRates = true;
+                }
+            }
+
+            if (haveBaseRates)
+            {
+                if (wantCpu)  sampleCpu (s);
+                if (wantDisk) sampleDisk (s);
+                if (wantNet)  sampleNetwork (s);
+            }
+
+            if (wantRam)
+                sampleMemory (s);
+
+            if (gpu.valid)
+                s.gpuName = gpu.name;
+
+            if (wantGpu || wantVram)
+            {
+                const double gpuNow = juce::Time::getMillisecondCounterHiRes();
+                const bool haveGpuRates = (gpuNow - lastGpuCollectMs >= 50.0);
+                if (haveGpuRates || wantVram)
+                {
+                    pdhGpu.collect();
+                    lastGpuCollectMs = juce::Time::getMillisecondCounterHiRes();
+                }
+                sampleGpu (s, wantGpu && haveGpuRates, wantVram);
+            }
+
+            if (wantTemps)
+                sampleTemps (s, haveBaseRates);
+
+            if (wantPower)
+                samplePower (s);
 
             s.uptimeSec = (double) GetTickCount64() / 1000.0;
         }
@@ -844,22 +1005,20 @@ namespace
             if (baseMHz > 0.0f && PdhQuery::readDouble (cCpuPerf, v) && v > 0.0)
                 s.cpuMHz = baseMHz * (float) (v / 100.0);
 
-            if (pdh.readArray (cCores, items))
+            int maxIndex = -1;
+            if (pdh.forEachItem (cCores, [&] (const wchar_t* name, double value)
             {
-                int maxIndex = -1;
-                for (const auto& it : items)
+                if (name[0] < L'0' || name[0] > L'9')
+                    return;   // "_Total"
+
+                const int idx = _wtoi (name);
+                if (idx >= 0 && idx < kMaxCores)
                 {
-                    if (it.name.empty() || ! std::iswdigit (it.name[0]))
-                        continue;   // "_Total"
-
-                    const int idx = _wtoi (it.name.c_str());
-                    if (idx >= 0 && idx < kMaxCores)
-                    {
-                        s.coreLoad[(size_t) idx] = (float) juce::jlimit (0.0, 100.0, it.value);
-                        maxIndex = juce::jmax (maxIndex, idx);
-                    }
+                    s.coreLoad[(size_t) idx] = (float) juce::jlimit (0.0, 100.0, value);
+                    maxIndex = juce::jmax (maxIndex, idx);
                 }
-
+            }))
+            {
                 if (maxIndex >= 0)
                     s.numCores = maxIndex + 1;
             }
@@ -887,84 +1046,124 @@ namespace
                 s.diskWriteBps = juce::jmax (0.0, v);
         }
 
-        static bool isVirtualNic (const std::wstring& name)
+        static bool isVirtualNicW (const wchar_t* name) noexcept
         {
-            return containsI (name, L"loopback") || containsI (name, L"isatap")
-                || containsI (name, L"teredo")   || containsI (name, L"6to4")
-                || containsI (name, L"vethernet");
+            return findAsciiSubstrIW (name, L"loopback")  != nullptr
+                || findAsciiSubstrIW (name, L"isatap")    != nullptr
+                || findAsciiSubstrIW (name, L"teredo")    != nullptr
+                || findAsciiSubstrIW (name, L"6to4")      != nullptr
+                || findAsciiSubstrIW (name, L"vethernet") != nullptr;
         }
 
         void sampleNetwork (Snapshot& s)
         {
             auto sum = [this] (PDH_HCOUNTER c, double& out)
             {
-                if (! pdh.readArray (c, items))
-                    return;
-
                 double total = 0.0;
-                for (const auto& it : items)
-                    if (! isVirtualNic (it.name))
-                        total += juce::jmax (0.0, it.value);
-                out = total;
+                if (pdh.forEachItem (c, [&] (const wchar_t* name, double value)
+                {
+                    if (! isVirtualNicW (name))
+                        total += juce::jmax (0.0, value);
+                }))
+                {
+                    out = total;
+                }
             };
 
             sum (cNetRecv, s.netDownBps);
             sum (cNetSent, s.netUpBps);
         }
 
-        void sampleGpu (Snapshot& s)
+        void sampleGpu (Snapshot& s, bool wantGpuUtil, bool wantVram)
         {
-            if (gpu.valid)
-                s.gpuName = gpu.name;
+            const wchar_t* primaryTag    = gpu.luidTag.empty() ? nullptr : gpu.luidTag.c_str();
+            const size_t   primaryTagLen = gpu.luidTag.size();
 
-            // ---- GPU 占用：按"引擎"聚合所有进程，取主 GPU 上最忙的引擎（同任务管理器）----
-            if (pdh.readArray (cGpuEngine, items))
+            // ---- GPU 占用：按"引擎"聚合所有进程，取主 GPU 上最忙的引擎（同任务管理器，零堆分配）----
+            if (wantGpuUtil)
             {
-                engineSums.clear();
+                for (auto& b : engineBuckets)
+                    b.used = false;
+                bool overflowedToBestAny = false;
+                double fallbackMaxItem   = -1.0;
 
-                for (const auto& it : items)
+                const bool gotEngines = pdhGpu.forEachItem (cGpuEngine, [&] (const wchar_t* name, double value)
                 {
-                    auto key = toLower (it.name);
-                    const auto pos = key.find (L"luid_");
-                    if (pos != std::wstring::npos)
-                        key = key.substr (pos);
-                    engineSums[key] += it.value;
-                }
+                    if (value <= 0.0)
+                        return;
 
-                double bestMatch = -1.0, bestAny = -1.0;
-                for (const auto& kv : engineSums)
+                    const wchar_t* key = findAsciiSubstrIW (name, L"luid_");
+                    if (key == nullptr)
+                        key = name;
+
+                    const std::uint64_t h = hashAsciiLowerW (key);
+                    constexpr size_t kMask = kEngineBucketCap - 1;
+                    size_t slot = (size_t) h & kMask;
+                    for (size_t probe = 0; probe < kEngineBucketCap; ++probe)
+                    {
+                        auto& b = engineBuckets[slot];
+                        if (! b.used)
+                        {
+                            b.used           = true;
+                            b.hash           = h;
+                            b.keyPtr         = key;
+                            b.sum            = value;
+                            b.matchesPrimary = (primaryTag != nullptr && startsWithAsciiIW (key, primaryTag, primaryTagLen));
+                            return;
+                        }
+                        if (b.hash == h && equalsAsciiIW (b.keyPtr, key))
+                        {
+                            b.sum += value;
+                            return;
+                        }
+                        slot = (slot + 1) & kMask;
+                    }
+
+                    overflowedToBestAny = true;
+                    fallbackMaxItem = juce::jmax (fallbackMaxItem, juce::jlimit (0.0, 100.0, value));
+                });
+
+                if (gotEngines)
                 {
-                    const double v = juce::jlimit (0.0, 100.0, kv.second);
-                    bestAny = juce::jmax (bestAny, v);
-                    if (! gpu.luidTag.empty() && kv.first.rfind (gpu.luidTag, 0) == 0)
-                        bestMatch = juce::jmax (bestMatch, v);
-                }
+                    double bestMatch = -1.0, bestAny = overflowedToBestAny ? fallbackMaxItem : -1.0;
+                    for (const auto& b : engineBuckets)
+                    {
+                        if (! b.used)
+                            continue;
+                        const double v = juce::jlimit (0.0, 100.0, b.sum);
+                        bestAny = juce::jmax (bestAny, v);
+                        if (b.matchesPrimary)
+                            bestMatch = juce::jmax (bestMatch, v);
+                    }
 
-                const double load = bestMatch >= 0.0 ? bestMatch : bestAny;
-                if (load >= 0.0)
-                    s.gpuLoad = (float) load;
-                else if (gpu.valid)
-                    s.gpuLoad = 0.0f;   // 计数器存在但没有任何引擎实例 = 空闲
+                    const double load = bestMatch >= 0.0 ? bestMatch : bestAny;
+                    if (load >= 0.0)
+                        s.gpuLoad = (float) load;
+                    else if (gpu.valid)
+                        s.gpuLoad = 0.0f;   // 计数器存在但所有引擎占用均为 0 = 空闲
+                }
             }
 
             // ---- 显存：独显看专用显存；核显（专用 < 512 MB）看专用 + 共享 ----
-            if (gpu.valid)
+            if (wantVram && gpu.valid && primaryTag != nullptr)
             {
                 const bool integrated = gpu.dedicated < 512.0 * 1024.0 * 1024.0;
 
-                auto sumFor = [this] (PDH_HCOUNTER c, double& out) -> bool
+                auto sumFor = [&] (PDH_HCOUNTER c, double& out) -> bool
                 {
-                    if (! pdh.readArray (c, items))
-                        return false;
-
                     double total = 0.0;
                     bool any = false;
-                    for (const auto& it : items)
-                        if (toLower (it.name).find (gpu.luidTag) != std::wstring::npos)
+                    if (! pdhGpu.forEachItem (c, [&] (const wchar_t* name, double value)
+                    {
+                        if (findAsciiSubstrIW (name, primaryTag) != nullptr)
                         {
-                            total += juce::jmax (0.0, it.value);
+                            total += juce::jmax (0.0, value);
                             any = true;
                         }
+                    }))
+                    {
+                        return false;
+                    }
                     if (any) out = total;
                     return any;
                 };
@@ -989,7 +1188,7 @@ namespace
             }
         }
 
-        void sampleTemps (Snapshot& s)
+        void sampleTemps (Snapshot& s, bool allowPdhThermal)
         {
             // ---- GPU：D3DKMT → NVML ----
             if (kmt != nullptr)
@@ -1033,17 +1232,20 @@ namespace
             }
 
             // ---- CPU 最后兜底：ACPI 热区（开尔文；很多主板只给一个固定值，仅作近似）----
-            if (! std::isfinite (s.cpuTempC) && pdh.readArray (cThermal, items))
+            if (! std::isfinite (s.cpuTempC) && allowPdhThermal)
             {
                 double best = -1.0;
-                for (const auto& it : items)
-                    best = juce::jmax (best, it.value);
-
-                const float t = plausibleTemp (best - 273.15);
-                if (std::isfinite (t) && t > 10.0f)
+                if (pdh.forEachItem (cThermal, [&] (const wchar_t*, double value)
                 {
-                    s.cpuTempC = t;
-                    s.cpuTempSource = "ACPI";
+                    best = juce::jmax (best, value);
+                }))
+                {
+                    const float t = plausibleTemp (best - 273.15);
+                    if (std::isfinite (t) && t > 10.0f)
+                    {
+                        s.cpuTempC = t;
+                        s.cpuTempSource = "ACPI";
+                    }
                 }
             }
         }
@@ -1064,9 +1266,21 @@ namespace
             }
         }
 
+        struct EngineBucket
+        {
+            std::uint64_t  hash           = 0;
+            const wchar_t* keyPtr         = nullptr;
+            double         sum            = 0.0;
+            bool           matchesPrimary = false;
+            bool           used           = false;
+        };
+        static constexpr size_t kEngineBucketCap = 256;
+
         bool comInitialised = false;
         PdhQuery pdh;
-        double lastCollectMs = 0.0;
+        PdhQuery pdhGpu;
+        double lastCollectMs    = 0.0;
+        double lastGpuCollectMs = 0.0;
 
         PDH_HCOUNTER cCpuUtil = nullptr, cCpuPerf = nullptr, cCores = nullptr;
         PDH_HCOUNTER cDiskIdle = nullptr, cDiskRead = nullptr, cDiskWrite = nullptr;
@@ -1082,8 +1296,7 @@ namespace
         HwinfoReader hwinfo;
         std::unique_ptr<WmiHardwareMonitor> wmi;
 
-        std::vector<PdhItem> items;
-        std::unordered_map<std::wstring, double> engineSums;
+        std::array<EngineBucket, kEngineBucketCap> engineBuckets {};
     };
 }
 

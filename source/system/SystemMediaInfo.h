@@ -140,6 +140,10 @@ public:
     // 线程安全获取最新快照（O(1) 拷贝，UI 线程零 OS 阻塞）
     SystemMediaSnapshot getSnapshot() const;
 
+    // 无锁版本号轮询快路径：当版本号未变时零互斥锁、零字符串/图像引用计数拷贝
+    uint32_t getSerial() const noexcept;
+    bool     getSnapshotIfChanged (uint32_t& ioLastSerial, SystemMediaSnapshot& outSnapshot) const;
+
     // 异步发送播放控制指令（不阻塞 UI 线程）
     bool playPause();
     bool nextTrack();
@@ -172,6 +176,7 @@ private:
     bool                                   mockEnabled_    = false;
     SystemMediaSnapshot                    mockSnapshot_;
     std::function<void (TransportCommand)> mockTransportHandler_;
+    std::atomic<uint32_t>                  publishedSerial_ { 0 };
 };
 
 } // namespace y2k::media

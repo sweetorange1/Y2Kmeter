@@ -394,14 +394,30 @@ ImagePixelData::ImagePixelData (Image::PixelFormat format, int w, int h)
     jassert (w > 0 && h > 0); // It's illegal to create a zero-sized image!
 }
 
+CriticalSection& ImagePixelData::getListenerLock() noexcept
+{
+    // [Y2Kmeter patch] Y2K.ThreadSafeImageListeners: process-lifetime heap CriticalSection avoids static
+    // destruction-order races when global Image caches or OpenGLContexts tear down at process exit.
+    static CriticalSection* lock = new CriticalSection();
+    return *lock;
+}
+
 ImagePixelData::~ImagePixelData()
 {
-    listeners.call ([this] (Listener& l) { l.imageDataBeingDeleted (this); });
+    if (! listeners.isEmpty())
+    {
+        const ScopedLock sl (getListenerLock());
+        listeners.call ([this] (Listener& l) { l.imageDataBeingDeleted (this); });
+    }
 }
 
 void ImagePixelData::sendDataChangeMessage()
 {
-    listeners.call ([this] (Listener& l) { l.imageDataChanged (this); });
+    if (! listeners.isEmpty())
+    {
+        const ScopedLock sl (getListenerLock());
+        listeners.call ([this] (Listener& l) { l.imageDataChanged (this); });
+    }
 }
 
 int ImagePixelData::getSharedCount() const noexcept

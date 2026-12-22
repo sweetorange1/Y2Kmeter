@@ -563,6 +563,8 @@ private:
     void ensurePlaylistSelectionVisible (int visibleRows);
     int  currentPlaylistVisibleRows() const noexcept;
     void refreshLocalArtworkCacheForCurrentTrack();
+    const y2k::media::SystemMediaSnapshot& getCachedSystemMediaSnapshot() const;
+    void repaintHoverTransition (HitZone oldZone, HitZone newZone);
     void updateCursorForHit (const ClusterHit& hit);
     void updateTimerCadence();
     void syncBackdropMode();
@@ -687,6 +689,9 @@ private:
     float             coverVinylAngleRad_  = 0.0f;
     double            coverLastRepaintSec_ = 0.0;
     uint64_t          lastSysMediaSig_     = 0;
+    mutable uint32_t  cachedSysMediaSerial_ = 0;
+    mutable bool      hasCachedSysMediaSnap_ = false;
+    mutable y2k::media::SystemMediaSnapshot cachedSysMediaSnap_ {};
     juce::String      cachedLocalArtworkPath_;
     juce::Image       cachedLocalArtwork_;
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> systemMediaSub_;

@@ -530,6 +530,7 @@ private:
     mutable std::vector<float> scratchSmoothTmp;
     mutable std::vector<float> ridgeHalfScratch_;
     std::uint64_t silentSamplesRun_ = 0;
+    int  silentPitchTrailRun_ = 0;
     bool hadActiveHistoryCols_ = true;
     bool steadySilentSnapshotPublished_ = false;
 
@@ -541,6 +542,14 @@ private:
     // ---- Shared Render IR ----
     WovenRenderIR renderIR_;
     bool          irDirty_ = true;
+    std::uint64_t renderIRGen_ = 0;
+
+    // Cached full GL vertex snapshot when settled in steady-state digital silence
+    std::vector<float>   glSilentCachedVerts_;
+    std::uint64_t        glSilentCachedIrGen_  = 0;
+    juce::Rectangle<int> glSilentCachedCanvas_;
+    juce::uint32         glSilentCachedAppGen_ = 0;
+    uint8_t              glSilentCachedFlags_  = 0xFFu;
 
     // Static GL background + dotted grid vertex prefix cache (avoids rebuilding 57,600 dot quads/frame at 2560x1440)
     std::vector<float>   glStaticBgVerts_;

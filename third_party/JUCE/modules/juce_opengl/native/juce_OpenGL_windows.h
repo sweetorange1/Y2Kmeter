@@ -93,7 +93,12 @@ public:
             {
                 glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
                 glBindFramebuffer (GL_DRAW_FRAMEBUFFER, glInteropFbo);
-                glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
+                // [Y2Kmeter patch] Y2K.AttachInteropRboOnce: attach glInteropRbo once on first lock per allocation
+                if (! interopRboAttached)
+                {
+                    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
+                    interopRboAttached = true;
+                }
                 glDisable (GL_SCISSOR_TEST);
                #ifdef GL_FRAMEBUFFER_SRGB
                 glDisable (GL_FRAMEBUFFER_SRGB);
@@ -232,6 +237,7 @@ private:
         if (hInteropDev != nullptr && hInteropObj != nullptr && fnWglDXUnregisterObjectNV != nullptr)
             fnWglDXUnregisterObjectNV (hInteropDev, hInteropObj);
         hInteropObj = nullptr;
+        interopRboAttached = false;
 
         if (glInteropFbo != 0)
         {
@@ -346,6 +352,7 @@ private:
         }
 
         constexpr GLenum kWglAccessReadWriteNv = 0x0001;
+        interopRboAttached = false;
         hInteropObj = fnWglDXRegisterObjectNV (hInteropDev, sharedTexture.Get(), glInteropRbo, GL_RENDERBUFFER, kWglAccessReadWriteNv);
         if (hInteropObj == nullptr)
         {
@@ -505,6 +512,7 @@ private:
     HANDLE hInteropObj    = nullptr;
     GLuint glInteropRbo   = 0;
     GLuint glInteropFbo   = 0;
+    bool   interopRboAttached = false;
 
     GLuint glCompFbo             = 0;
     GLuint glCompColorTex        = 0;

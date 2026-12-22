@@ -1174,13 +1174,63 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
 
 void HarmonicRollModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isVisuallyActiveInWorkspace())
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
         return;
 
     updateAnalysis (frame, true);
 
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const auto curCanvas = canvasBounds();
+    const juce::uint64 silentStateKey =
+        ((juce::uint64) (uint32_t) curCanvas.getX() << 48)
+        ^ ((juce::uint64) (uint32_t) curCanvas.getY() << 36)
+        ^ ((juce::uint64) (uint32_t) curCanvas.getWidth() << 24)
+        ^ ((juce::uint64) (uint32_t) curCanvas.getHeight() << 12)
+        ^ ((juce::uint64) curAppGen * 2654435761ull)
+        ^ ((juce::uint64) ((showRoll ? 1u : 0u) | (showWheel ? 2u : 0u) | (showTuner ? 4u : 0u)
+                         | (showChord ? 8u : 0u) | (showGrid ? 16u : 0u)
+                         | (PinkXP::isChromaKeySkin() ? 32u : 0u)
+                         | ((uint32_t) octaveRange << 6) | ((uint32_t) colorMode << 9)));
+
+    bool visualFullySilent = (! holdFreeze.active)
+                          && (! hoverActive)
+                          && (pressedKeyMidi < 0)
+                          && (hoveredKeyMidi < 0)
+                          && (keyBadgeAlpha <= 0.0f)
+                          && (! tunerValid)
+                          && displayedLabel.isEmpty();
+    if (visualFullySilent)
+    {
+        for (int n = 0; n < kNumSemitones; ++n)
+            if (noteSmooth[(size_t) n] > 0.0f || keyPressFlash[(size_t) n] > 0.0f)
+                { visualFullySilent = false; break; }
+    }
+    if (visualFullySilent && showWheel)
+    {
+        for (int pc = 0; pc < 12; ++pc)
+            if (chroma[(size_t) pc] > 0.05f || chromaTrail[(size_t) pc] > 0.05f)
+                { visualFullySilent = false; break; }
+    }
+    if (visualFullySilent && showTuner)
+    {
+        for (int k = 0; k < kTunerHistLen; ++k)
+            if (tunerValidHist[(size_t) k] != 0)
+                { visualFullySilent = false; break; }
+    }
+    if (visualFullySilent && showRoll && ! rollCols.empty())
+    {
+        for (uint8_t v : rollCols)
+            if (v > 14u) // 14 / 255 = 0.0549 <= kVisMin (0.055)
+                { visualFullySilent = false; break; }
+    }
+
+    if (visualFullySilent && settledSilentKey_ == silentStateKey && hasLastOverlaySig_)
+        return;
+
     if (wantsGlSnapshot())
         buildGlSnapshot();
+
+    settledSilentKey_ = visualFullySilent ? silentStateKey : 0;
 
     // Build compact overlay signature so software CachedImage repaints ONLY when
     // visible text/badge/tuner/wheel-label/hover overlay state actually changes,
@@ -1212,8 +1262,9 @@ void HarmonicRollModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     sig.hoverY         = hoverActive ? hoverPos.y : 0;
     sig.flags          = (uint8_t) ((showRoll ? 1 : 0) | (showWheel ? 2 : 0)
                                     | (showTuner ? 4 : 0) | (showChord ? 8 : 0)
-                                    | (((int) octaveRange & 3) << 4)
-                                    | (((int) colorMode & 3) << 6));
+                                    | (showGrid ? 64 : 0)
+                                    | (((int) octaveRange & 3) << 4));
+    sig.colorModeIdx   = (uint8_t) colorMode;
 
     const bool interactiveChanged = (! hasLastOverlaySig_)
                                     || (sig.appearanceGen != lastOverlaySig_.appearanceGen)
@@ -1222,7 +1273,8 @@ void HarmonicRollModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                                     || (sig.hoverActive   != lastOverlaySig_.hoverActive)
                                     || (sig.hoverX        != lastOverlaySig_.hoverX)
                                     || (sig.hoverY        != lastOverlaySig_.hoverY)
-                                    || (sig.flags         != lastOverlaySig_.flags);
+                                    || (sig.flags         != lastOverlaySig_.flags)
+                                    || (sig.colorModeIdx  != lastOverlaySig_.colorModeIdx);
 
     bool needOverlayRepaint = interactiveChanged;
     if (! needOverlayRepaint && sig != lastOverlaySig_)
@@ -1766,133 +1818,156 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
 
     const auto gridCol = PinkXP::ink.withAlpha (dark ? 0.24f : 0.18f);
 
-    // 1) Orthogonal 6-skin concentric reticle & 12 fifths spokes
-    if (! chromaKey && showGrid)
+    // 1) Orthogonal 6-skin concentric reticle & 12 fifths spokes (cached across frames)
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const uint8_t retFlags = (uint8_t) ((showGrid ? 1u : 0u)
+                                      | (chromaKey ? 2u : 0u)
+                                      | (dark ? 4u : 0u)
+                                      | (((uint8_t) skin & 7u) << 3));
+    if (wheelReticlePane_ != pane
+        || wheelReticleAppGen_ != curAppGen
+        || wheelReticleFlags_ != retFlags)
     {
-        switch (skin)
+        wheelReticleCache_.clear();
+        auto& rv = wheelReticleCache_;
+        if (! chromaKey && showGrid)
         {
-            case CraftSkin::pixelXP:
+            switch (skin)
             {
-                for (int i = 0; i < 48; ++i)
+                case CraftSkin::pixelXP:
                 {
-                    const float a = (float) i * (y2k::lab::kTwoPi / 48.0f);
-                    const float s = (i % 4 == 0) ? 2.5f : 1.5f;
-                    y2k::lab::appendClippedQuad (v, { std::floor (cx + std::cos (a) * maxR),
-                                                      std::floor (cy + std::sin (a) * maxR), s, s },
-                                                 clip, (i % 4 == 0) ? accentA.withAlpha (0.50f) : gridCol);
-                }
-                for (int i = 0; i < 36; ++i)
-                {
-                    const float a = (float) i * (y2k::lab::kTwoPi / 36.0f);
-                    y2k::lab::appendClippedQuad (v, { std::floor (cx + std::cos (a) * nodeR),
-                                                      std::floor (cy + std::sin (a) * nodeR), 1.5f, 1.5f },
-                                                 clip, gridCol.withMultipliedAlpha (0.85f));
-                }
-                for (int i = 0; i < 12; ++i)
-                {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    for (int step = 1; step <= 4; ++step)
+                    for (int i = 0; i < 48; ++i)
                     {
-                        const float rr = innerR + (maxR - innerR) * ((float) step / 5.0f);
-                        y2k::lab::appendClippedQuad (v, { std::floor (cx + std::cos (a) * rr),
-                                                          std::floor (cy + std::sin (a) * rr), 1.5f, 1.5f },
-                                                     clip, gridCol.withMultipliedAlpha (0.75f));
+                        const float a = (float) i * (y2k::lab::kTwoPi / 48.0f);
+                        const float s = (i % 4 == 0) ? 2.5f : 1.5f;
+                        y2k::lab::appendClippedQuad (rv, { std::floor (cx + std::cos (a) * maxR),
+                                                           std::floor (cy + std::sin (a) * maxR), s, s },
+                                                     clip, (i % 4 == 0) ? accentA.withAlpha (0.50f) : gridCol);
                     }
+                    for (int i = 0; i < 36; ++i)
+                    {
+                        const float a = (float) i * (y2k::lab::kTwoPi / 36.0f);
+                        y2k::lab::appendClippedQuad (rv, { std::floor (cx + std::cos (a) * nodeR),
+                                                           std::floor (cy + std::sin (a) * nodeR), 1.5f, 1.5f },
+                                                     clip, gridCol.withMultipliedAlpha (0.85f));
+                    }
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        for (int step = 1; step <= 4; ++step)
+                        {
+                            const float rr = innerR + (maxR - innerR) * ((float) step / 5.0f);
+                            y2k::lab::appendClippedQuad (rv, { std::floor (cx + ca * rr),
+                                                               std::floor (cy + sa * rr), 1.5f, 1.5f },
+                                                         clip, gridCol.withMultipliedAlpha (0.75f));
+                        }
+                    }
+                    // Crisp Y2K corner brackets
+                    const float arm = juce::jlimit (5.0f, 9.0f, maxR * 0.11f);
+                    const auto bCol = accentA.withAlpha (0.42f);
+                    const float xL = clip.getX() + 4.0f, xR = clip.getRight() - 4.0f;
+                    const float yT = clip.getY() + 4.0f, yB = clip.getBottom() - 4.0f;
+                    y2k::lab::appendClippedQuad (rv, { xL, yT, arm, 2.0f }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xL, yT, 2.0f, arm }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xR - arm, yT, arm, 2.0f }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xR - 2.0f, yT, 2.0f, arm }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xL, yB - 2.0f, arm, 2.0f }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xL, yB - arm, 2.0f, arm }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xR - arm, yB - 2.0f, arm, 2.0f }, clip, bCol);
+                    y2k::lab::appendClippedQuad (rv, { xR - 2.0f, yB - arm, 2.0f, arm }, clip, bCol);
+                    break;
                 }
-                // Crisp Y2K corner brackets
-                const float arm = juce::jlimit (5.0f, 9.0f, maxR * 0.11f);
-                const auto bCol = accentA.withAlpha (0.42f);
-                const float xL = clip.getX() + 4.0f, xR = clip.getRight() - 4.0f;
-                const float yT = clip.getY() + 4.0f, yB = clip.getBottom() - 4.0f;
-                y2k::lab::appendClippedQuad (v, { xL, yT, arm, 2.0f }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xL, yT, 2.0f, arm }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xR - arm, yT, arm, 2.0f }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xR - 2.0f, yT, 2.0f, arm }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xL, yB - 2.0f, arm, 2.0f }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xL, yB - arm, 2.0f, arm }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xR - arm, yB - 2.0f, arm, 2.0f }, clip, bCol);
-                y2k::lab::appendClippedQuad (v, { xR - 2.0f, yB - arm, 2.0f, arm }, clip, bCol);
-                break;
-            }
-            case CraftSkin::chrome:
-            {
-                const auto rimDark = (dark ? PinkXP::dark : PinkXP::ink).withAlpha (dark ? 0.44f : 0.26f);
-                const auto rimHi   = (dark ? PinkXP::hl : accentA).withAlpha (dark ? 0.50f : 0.34f);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,        2.0f, rimDark, clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR - 1.2f, 0.9f, rimHi,   clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, nodeR,       1.0f, rimHi.withMultipliedAlpha (0.65f), clip, 56);
-                for (int i = 0; i < 12; ++i)
+                case CraftSkin::chrome:
                 {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    y2k::lab::appendClippedLine (v, cx + std::cos (a) * innerR, cy + std::sin (a) * innerR,
-                                                 cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                 0.55f, rimDark.withMultipliedAlpha (0.75f), clip);
-                    y2k::lab::appendClippedLine (v, cx + std::cos (a) * (maxR * 0.90f), cy + std::sin (a) * (maxR * 0.90f),
-                                                 cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                 0.95f, rimHi, clip);
+                    const auto rimDark = (dark ? PinkXP::dark : PinkXP::ink).withAlpha (dark ? 0.44f : 0.26f);
+                    const auto rimHi   = (dark ? PinkXP::hl : accentA).withAlpha (dark ? 0.50f : 0.34f);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,        2.0f, rimDark, clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR - 1.2f, 0.9f, rimHi,   clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, nodeR,       1.0f, rimHi.withMultipliedAlpha (0.65f), clip, 56);
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        y2k::lab::appendClippedLine (rv, cx + ca * innerR, cy + sa * innerR,
+                                                     cx + ca * maxR, cy + sa * maxR,
+                                                     0.55f, rimDark.withMultipliedAlpha (0.75f), clip);
+                        y2k::lab::appendClippedLine (rv, cx + ca * (maxR * 0.90f), cy + sa * (maxR * 0.90f),
+                                                     cx + ca * maxR, cy + sa * maxR,
+                                                     0.95f, rimHi, clip);
+                    }
+                    break;
                 }
-                break;
-            }
-            case CraftSkin::modern:
-            {
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  0.85f, gridCol.withMultipliedAlpha (0.90f), clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, nodeR, 0.75f, gridCol.withMultipliedAlpha (0.65f), clip, 56);
-                for (int i = 0; i < 12; ++i)
+                case CraftSkin::modern:
                 {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    y2k::lab::appendClippedLine (v, cx + std::cos (a) * innerR, cy + std::sin (a) * innerR,
-                                                 cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                 0.42f, gridCol.withMultipliedAlpha (0.48f), clip);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  0.85f, gridCol.withMultipliedAlpha (0.90f), clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, nodeR, 0.75f, gridCol.withMultipliedAlpha (0.65f), clip, 56);
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        y2k::lab::appendClippedLine (rv, cx + ca * innerR, cy + sa * innerR,
+                                                     cx + ca * maxR, cy + sa * maxR,
+                                                     0.42f, gridCol.withMultipliedAlpha (0.48f), clip);
+                    }
+                    break;
                 }
-                break;
-            }
-            case CraftSkin::glass:
-            {
-                const auto frostRim = dark ? juce::Colours::white.withAlpha (0.28f) : PinkXP::ink.withAlpha (0.22f);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  3.2f, accentA.withAlpha (dark ? 0.14f : 0.09f), clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  1.1f, frostRim, clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, nodeR, 0.9f, frostRim.withMultipliedAlpha (0.68f), clip, 56);
-                for (int i = 0; i < 12; ++i)
+                case CraftSkin::glass:
                 {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    y2k::lab::appendClippedLine (v, cx + std::cos (a) * innerR, cy + std::sin (a) * innerR,
-                                                 cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                 0.48f, frostRim.withMultipliedAlpha (0.55f), clip);
+                    const auto frostRim = dark ? juce::Colours::white.withAlpha (0.28f) : PinkXP::ink.withAlpha (0.22f);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  3.2f, accentA.withAlpha (dark ? 0.14f : 0.09f), clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  1.1f, frostRim, clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, nodeR, 0.9f, frostRim.withMultipliedAlpha (0.68f), clip, 56);
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        y2k::lab::appendClippedLine (rv, cx + ca * innerR, cy + sa * innerR,
+                                                     cx + ca * maxR, cy + sa * maxR,
+                                                     0.48f, frostRim.withMultipliedAlpha (0.55f), clip);
+                    }
+                    break;
                 }
-                break;
-            }
-            case CraftSkin::neon:
-            {
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  3.8f, accentA.withAlpha (dark ? 0.16f : 0.10f), clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  1.2f, accentA.withAlpha (dark ? 0.52f : 0.36f), clip, 56);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, nodeR, 1.0f, accentB.withAlpha (dark ? 0.34f : 0.24f), clip, 56);
-                for (int i = 0; i < 12; ++i)
+                case CraftSkin::neon:
                 {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    GlDirectModuleBase::appendGridLine (v, cx + std::cos (a) * innerR, cy + std::sin (a) * innerR,
-                                                        cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                        false, accentA);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  3.8f, accentA.withAlpha (dark ? 0.16f : 0.10f), clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  1.2f, accentA.withAlpha (dark ? 0.52f : 0.36f), clip, 56);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, nodeR, 1.0f, accentB.withAlpha (dark ? 0.34f : 0.24f), clip, 56);
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        GlDirectModuleBase::appendGridLine (rv, cx + ca * innerR, cy + sa * innerR,
+                                                            cx + ca * maxR, cy + sa * maxR,
+                                                            false, accentA);
+                    }
+                    break;
                 }
-                break;
-            }
-            case CraftSkin::crt:
-            {
-                const auto phos = accentA.withAlpha (dark ? 0.38f : 0.28f);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR,  1.2f, phos, clip, 48);
-                y2k::lab::appendClippedCircleOutline (v, cx, cy, nodeR, 0.9f, phos.withMultipliedAlpha (0.72f), clip, 48);
-                for (int i = 0; i < 12; ++i)
+                case CraftSkin::crt:
                 {
-                    const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
-                    y2k::lab::appendClippedLine (v, cx + std::cos (a) * innerR, cy + std::sin (a) * innerR,
-                                                 cx + std::cos (a) * maxR, cy + std::sin (a) * maxR,
-                                                 0.50f, phos.withMultipliedAlpha (0.60f), clip);
+                    const auto phos = accentA.withAlpha (dark ? 0.38f : 0.28f);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, maxR,  1.2f, phos, clip, 48);
+                    y2k::lab::appendClippedCircleOutline (rv, cx, cy, nodeR, 0.9f, phos.withMultipliedAlpha (0.72f), clip, 48);
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        const float a = -y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / 12.0f);
+                        const float ca = std::cos (a), sa = std::sin (a);
+                        y2k::lab::appendClippedLine (rv, cx + ca * innerR, cy + sa * innerR,
+                                                     cx + ca * maxR, cy + sa * maxR,
+                                                     0.50f, phos.withMultipliedAlpha (0.60f), clip);
+                    }
+                    break;
                 }
-                break;
             }
-        }
 
-        drawCornerThemeMotifs (v, clip, accentA.withAlpha (dark ? 0.32f : 0.26f), clip);
+            drawCornerThemeMotifs (rv, clip, accentA.withAlpha (dark ? 0.32f : 0.26f), clip);
+        }
+        wheelReticlePane_   = pane;
+        wheelReticleAppGen_ = curAppGen;
+        wheelReticleFlags_  = retFlags;
     }
+    if (! wheelReticleCache_.empty())
+        v.insert (v.end(), wheelReticleCache_.begin(), wheelReticleCache_.end());
 
     // 2) 12 Fifths sectors, radial energy bars & skin-crafted nodes (stack array, zero heap alloc)
     struct WheelPt { float x, y, e; int pc; juce::Colour col; };

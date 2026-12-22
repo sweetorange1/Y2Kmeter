@@ -62,21 +62,30 @@ public:
     void crossCorrelate (const float* a, const float* b, float* outCorr, int outCount);
 
 private:
-    void transformComplex (int len, float* rPtr, float* iPtr, const int* bitRev,
-                           const float* cosT, const float* sinT) const noexcept;
+    struct SwapPair
+    {
+        int i = 0;
+        int j = 0;
+    };
+
+    static void transformComplex (int len, float* rPtr, float* iPtr,
+                                  const SwapPair* pairs, int numPairs,
+                                  const float* stgCos, const float* stgSin) noexcept;
 
     int n     = 0;
     int order = 0;
 
-    // 完整 N 点表（用于复 FFT / 互相关）
-    std::vector<int>   bitReverse;
-    std::vector<float> cosTable;
-    std::vector<float> sinTable;
+    // 完整 N 点表（用于复 FFT / 互相关）—— 紧凑无分支位反转对 + 按 stage 连续排列旋转因子（L1 顺序命中）
+    std::vector<SwapPair> bitRevPairs;
+    std::vector<float>    cosTable;
+    std::vector<float>    sinTable;
+    std::vector<float>    stageCos;
+    std::vector<float>    stageSin;
 
-    // N/2 点表（用于实数分裂基 magnitude，计算量减半）
-    std::vector<int>   halfBitReverse;
-    std::vector<float> halfCosTable;
-    std::vector<float> halfSinTable;
+    // N/2 点表（用于实数分裂基 magnitude / forwardRealComplex，计算量减半）
+    std::vector<SwapPair> halfBitRevPairs;
+    std::vector<float>    halfStageCos;
+    std::vector<float>    halfStageSin;
 
     std::vector<float> re;
     std::vector<float> im;

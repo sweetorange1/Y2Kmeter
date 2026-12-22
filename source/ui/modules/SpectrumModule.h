@@ -314,6 +314,23 @@ private:
     // GL / CPU 共用的细分折线临时缓冲（每帧复用，避免堆分配）
     mutable std::vector<float> subX_, subY_, subX2_, subY2_, subPx_, subPy_;
     mutable std::vector<juce::Point<float>> polyPtsScratch_;
+    std::vector<float> ribbonNx_, ribbonNy_;
+    std::vector<float> glintYScratch_;
+    std::vector<float> mirrorUpScratch_, mirrorDnScratch_;
+    std::vector<float> gridMajorScratch_, gridMinorScratch_;
+
+    // Static GL well + grid vertex prefix cache (self-keyed, 0 stale risk)
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgCanvas_;
+    juce::uint32         glStaticBgAppGen_    = 0;
+    bool                 glStaticBgGrid_      = false;
+    bool                 glStaticBgChroma_    = false;
+    float                glStaticBgFloorDb_   = 0.0f;
+    float                glStaticBgCeilDb_    = 0.0f;
+    y2k::fscale::Scale   glStaticBgScale_     = y2k::fscale::Scale::log;
+    FreqRange            glStaticBgFreqRange_ = FreqRange::full;
+    juce::uint64         lastSettledSilentKey_ = 0;
+
     mutable juce::Image energyCpuCache_; // 浮动态/软绘能量幕直写位图（SoftwareImageType，避免逐列 ColourGradient 卡顿）
 
     // 新模块默认：Peak 关（不画峰值虚线）+ Semi 曲线（细节与平滑折中）

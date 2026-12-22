@@ -119,6 +119,10 @@ private:
     std::vector<float> envZeroMean;
     std::vector<float> acf;
     std::vector<float> comb;
+    std::vector<double> prefixSqScratch;
+    std::vector<double> phaseAccScratch;
+    std::vector<int>    beatsScratch;
+    std::vector<double> intervalsScratch;
     int       envCapacity  = 0;
     int       envWrite     = 0;
     long long envTotal     = 0;

@@ -1,12 +1,22 @@
 #include "source/analysis/AnalyserHub.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 #include "source/perf/PerformanceCounterSystem.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
 #include "source/analysis/music/RealFft.h"
+
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    #include <emmintrin.h>
+    #define Y2K_HUB_SSE2 1
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    #include <arm_neon.h>
+    #define Y2K_HUB_NEON 1
+#endif
 
 // ==========================================================
 // AnalyserHub::SpectrumBank —— 共享按需多阶 FFT 与单帧解析重分配缓存引擎
@@ -35,7 +45,9 @@ public:
     explicit SpectrumBank (AnalyserHub& ownerRef)
         : owner (ownerRef),
           latchedL ((size_t) kHistoryCap, 0.0f),
-          latchedR ((size_t) kHistoryCap, 0.0f)
+          latchedR ((size_t) kHistoryCap, 0.0f),
+          deltaScratchL ((size_t) kHistoryCap, 0.0f),
+          deltaScratchR ((size_t) kHistoryCap, 0.0f)
     {
         for (int i = 0; i < kNumOrders; ++i)
             slots[(size_t) i] = std::make_unique<OrderSlot> (kMinOrder + i);
@@ -61,12 +73,14 @@ public:
 
     void beginDispatchedFrame (std::array<float, AnalyserHub::spectrumMagSize>& outMag1024,
                                std::array<float, AnalyserHub::spectrumBins>& outSpec160,
-                               int& outPitchFftSize)
+                               int& outPitchFftSize,
+                               bool& outSilent)
     {
         const juce::ScopedLock sl (bankLock);
         inDispatchedUiFrame = false;
         ensureLatchedUnderLock();
         inDispatchedUiFrame = true;
+        outSilent           = latchedSilent;
 
         constexpr int kSummaryFftSize = 2048; // 1024 bins 1:1 覆盖 0..Nyquist，保证 VirtuPet 与 Pitch 口径恒定
         outPitchFftSize = kSummaryFftSize;
@@ -80,6 +94,7 @@ public:
                 specDataIir[i] = (std::isfinite (decayed) && decayed >= 1.0e-5f) ? decayed : 0.0f;
             }
             outSpec160 = specDataIir;
+            specDataUpdatedEpoch = currentEpoch;
             return;
         }
 
@@ -92,31 +107,9 @@ public:
         if (copyN < outMag1024.size())
             std::fill (outMag1024.begin() + (std::ptrdiff_t) copyN, outMag1024.end(), 0.0f);
 
-        const double sr  = getSafeSampleRate();
-        const double nyq = sr * 0.5;
-        for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
-        {
-            const float norm = (float) iBin / (float) juce::jmax (1, AnalyserHub::spectrumBins - 1);
-            const float skew = std::pow (norm, 2.3f);
-            const int   fBin = juce::jlimit (0, availBins - 1,
-                                             (int) std::lround (skew * (float) (availBins - 1)));
-            const float rawMag = slot.magMid[(size_t) fBin];
-            const float mag    = std::isfinite (rawMag) ? rawMag : 0.0f;
-            float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag));
-
-            const double freq = (double) fBin * nyq / (double) juce::jmax (1, availBins - 1);
-            db += 4.5f * (float) std::log2 (juce::jmax (20.0, freq) / 1000.0);
-
-            const float rawMapped = juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f);
-            const float mapped    = std::isfinite (rawMapped) ? juce::jlimit (0.0f, 1.0f, rawMapped) : 0.0f;
-
-            const float rawPrev = specDataIir[(size_t) iBin];
-            const float prev    = std::isfinite (rawPrev) ? rawPrev : 0.0f;
-            const float alpha   = (mapped > prev) ? 0.6f : 0.15f;
-            const float nextVal = prev + alpha * (mapped - prev);
-            specDataIir[(size_t) iBin] = std::isfinite (nextVal) ? nextVal : 0.0f;
-        }
+        updateSummary160UnderLock (slot, getSafeSampleRate());
         outSpec160 = specDataIir;
+        specDataUpdatedEpoch = currentEpoch;
     }
 
     void endDispatchedFrame() noexcept
@@ -134,23 +127,7 @@ public:
         {
             auto& slot = getSlotForSize (2048);
             slot.ensureMagMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
-            const int availBins = slot.halfN;
-            const double nyq    = getSafeSampleRate() * 0.5;
-            for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
-            {
-                const float norm = (float) iBin / (float) juce::jmax (1, AnalyserHub::spectrumBins - 1);
-                const float skew = std::pow (norm, 2.3f);
-                const int   fBin = juce::jlimit (0, availBins - 1,
-                                                 (int) std::lround (skew * (float) (availBins - 1)));
-                const float mag = std::isfinite (slot.magMid[(size_t) fBin]) ? slot.magMid[(size_t) fBin] : 0.0f;
-                float db = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag));
-                const double freq = (double) fBin * nyq / (double) juce::jmax (1, availBins - 1);
-                db += 4.5f * (float) std::log2 (juce::jmax (20.0, freq) / 1000.0);
-                const float mapped = juce::jlimit (0.0f, 1.0f, juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f));
-                const float prev   = std::isfinite (specDataIir[(size_t) iBin]) ? specDataIir[(size_t) iBin] : 0.0f;
-                const float alpha  = (mapped > prev) ? 0.6f : 0.15f;
-                specDataIir[(size_t) iBin] = prev + alpha * (mapped - prev);
-            }
+            updateSummary160UnderLock (slot, getSafeSampleRate());
             specDataUpdatedEpoch = currentEpoch;
         }
         std::memcpy (dest.getRawDataPointer(), specDataIir.data(),
@@ -200,6 +177,61 @@ public:
         slot.ensureRawMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
         outRe.assign (slot.rawMidRe.begin(), slot.rawMidRe.begin() + bins);
         outIm.assign (slot.rawMidIm.begin(), slot.rawMidIm.begin() + bins);
+        return true;
+    }
+
+    bool getSharedRawMidFftView (int fftSize, const float*& outRe, const float*& outIm, bool& outSilent)
+    {
+        int s = 1;
+        while (s < fftSize && s < 32768) s <<= 1;
+        if (s != fftSize || s < 512 || s > 32768)
+            return false;
+
+        const juce::ScopedLock sl (bankLock);
+        ensureLatchedUnderLock();
+        outSilent = latchedSilent;
+        if (latchedSilent)
+        {
+            outRe = nullptr;
+            outIm = nullptr;
+            return true;
+        }
+
+        auto& slot = getSlotForSize (s);
+        slot.ensureRawMid (currentEpoch, latchedL.data(), latchedR.data(), totalFftExecutions);
+        outRe = slot.rawMidRe.data();
+        outIm = slot.rawMidIm.data();
+        return true;
+    }
+
+    bool tryCopyLatchedMono (float* dest, int n, juce::uint64& outTotal) const noexcept
+    {
+        const juce::ScopedLock sl (bankLock);
+        if (! inDispatchedUiFrame)
+            return false;
+
+        outTotal = latchedTotalSamples;
+        if (latchedSilent)
+        {
+            std::memset (dest, 0, (size_t) n * sizeof (float));
+            return true;
+        }
+
+        const int start = kHistoryCap - n;
+        const float* l = latchedL.data() + start;
+        const float* r = latchedR.data() + start;
+        int i = 0;
+#if defined(Y2K_HUB_SSE2)
+        const __m128 halfVec = _mm_set1_ps (0.5f);
+        for (; i + 4 <= n; i += 4)
+            _mm_storeu_ps (dest + i, _mm_mul_ps (_mm_add_ps (_mm_loadu_ps (l + i), _mm_loadu_ps (r + i)), halfVec));
+#elif defined(Y2K_HUB_NEON)
+        const float32x4_t halfVec = vdupq_n_f32 (0.5f);
+        for (; i + 4 <= n; i += 4)
+            vst1q_f32 (dest + i, vmulq_f32 (vaddq_f32 (vld1q_f32 (l + i), vld1q_f32 (r + i)), halfVec));
+#endif
+        for (; i < n; ++i)
+            dest[i] = (l[i] + r[i]) * 0.5f;
         return true;
     }
 
@@ -734,6 +766,7 @@ public:
         const double     fLoGuard     = fLo * 0.985;
         const double     fHiGuard     = fHi * 1.015;
         const double     maxRowD      = (double) (numPoints - 1);
+        const y2k::fscale::AxisMapper axisMap (scale, fLo, fHi);
 
         for (int b = 0; b < numBands; ++b)
         {
@@ -800,7 +833,7 @@ public:
                     wCoh = (float) (0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * u)));
                 }
 
-                const double unit = y2k::fscale::toUnit (scale, juce::jlimit (fLo, fHi, fk), fLo, fHi);
+                const double unit = axisMap.toUnit (juce::jlimit (fLo, fHi, fk));
                 const double yf   = unit * maxRowD;
                 const int    r0   = juce::jlimit (0, numPoints - 1, (int) std::floor (yf));
                 const int    r1   = juce::jmin (r0 + 1, numPoints - 1);
@@ -1246,9 +1279,57 @@ private:
                 dst[k] = std::sqrt (xhRe * xhRe + xhIm * xhIm) * scale;
             }
 
-            // 内部无分支紧凑循环（编译器自动 AVX2/SSE2 向量化）
+            // 内部无分支紧凑 4 路 SIMD 循环（7 抽头 Nuttall 频域加窗 + _mm_sqrt_ps，严格保持原顺序 0-ULP 一致）
             const int interiorEnd = halfN - 3;
-            for (int k = 3; k <= interiorEnd; ++k)
+            int k = 3;
+#if defined(Y2K_HUB_SSE2)
+            const __m128 vW0    = _mm_set1_ps (kW0f);
+            const __m128 vW1    = _mm_set1_ps (kW1f);
+            const __m128 vW2    = _mm_set1_ps (kW2f);
+            const __m128 vW3    = _mm_set1_ps (kW3f);
+            const __m128 vScale = _mm_set1_ps (scale);
+            for (; k + 3 <= interiorEnd; k += 4)
+            {
+                const __m128 r0  = _mm_mul_ps (vW0, _mm_loadu_ps (r + k));
+                const __m128 r1  = _mm_mul_ps (vW1, _mm_add_ps (_mm_loadu_ps (r + k - 1), _mm_loadu_ps (r + k + 1)));
+                const __m128 r2  = _mm_mul_ps (vW2, _mm_add_ps (_mm_loadu_ps (r + k - 2), _mm_loadu_ps (r + k + 2)));
+                const __m128 r3  = _mm_mul_ps (vW3, _mm_add_ps (_mm_loadu_ps (r + k - 3), _mm_loadu_ps (r + k + 3)));
+                const __m128 xRe = _mm_add_ps (_mm_add_ps (_mm_add_ps (r0, r1), r2), r3);
+
+                const __m128 i0  = _mm_mul_ps (vW0, _mm_loadu_ps (im + k));
+                const __m128 i1  = _mm_mul_ps (vW1, _mm_add_ps (_mm_loadu_ps (im + k - 1), _mm_loadu_ps (im + k + 1)));
+                const __m128 i2  = _mm_mul_ps (vW2, _mm_add_ps (_mm_loadu_ps (im + k - 2), _mm_loadu_ps (im + k + 2)));
+                const __m128 i3  = _mm_mul_ps (vW3, _mm_add_ps (_mm_loadu_ps (im + k - 3), _mm_loadu_ps (im + k + 3)));
+                const __m128 xIm = _mm_add_ps (_mm_add_ps (_mm_add_ps (i0, i1), i2), i3);
+
+                const __m128 mag = _mm_mul_ps (_mm_sqrt_ps (_mm_add_ps (_mm_mul_ps (xRe, xRe), _mm_mul_ps (xIm, xIm))), vScale);
+                _mm_storeu_ps (dst + k, mag);
+            }
+#elif defined(Y2K_HUB_NEON)
+            const float32x4_t vW0    = vdupq_n_f32 (kW0f);
+            const float32x4_t vW1    = vdupq_n_f32 (kW1f);
+            const float32x4_t vW2    = vdupq_n_f32 (kW2f);
+            const float32x4_t vW3    = vdupq_n_f32 (kW3f);
+            const float32x4_t vScale = vdupq_n_f32 (scale);
+            for (; k + 3 <= interiorEnd; k += 4)
+            {
+                const float32x4_t r0  = vmulq_f32 (vW0, vld1q_f32 (r + k));
+                const float32x4_t r1  = vmulq_f32 (vW1, vaddq_f32 (vld1q_f32 (r + k - 1), vld1q_f32 (r + k + 1)));
+                const float32x4_t r2  = vmulq_f32 (vW2, vaddq_f32 (vld1q_f32 (r + k - 2), vld1q_f32 (r + k + 2)));
+                const float32x4_t r3  = vmulq_f32 (vW3, vaddq_f32 (vld1q_f32 (r + k - 3), vld1q_f32 (r + k + 3)));
+                const float32x4_t xRe = vaddq_f32 (vaddq_f32 (vaddq_f32 (r0, r1), r2), r3);
+
+                const float32x4_t i0  = vmulq_f32 (vW0, vld1q_f32 (im + k));
+                const float32x4_t i1  = vmulq_f32 (vW1, vaddq_f32 (vld1q_f32 (im + k - 1), vld1q_f32 (im + k + 1)));
+                const float32x4_t i2  = vmulq_f32 (vW2, vaddq_f32 (vld1q_f32 (im + k - 2), vld1q_f32 (im + k + 2)));
+                const float32x4_t i3  = vmulq_f32 (vW3, vaddq_f32 (vld1q_f32 (im + k - 3), vld1q_f32 (im + k + 3)));
+                const float32x4_t xIm = vaddq_f32 (vaddq_f32 (vaddq_f32 (i0, i1), i2), i3);
+
+                const float32x4_t mag = vmulq_f32 (vsqrtq_f32 (vaddq_f32 (vmulq_f32 (xRe, xRe), vmulq_f32 (xIm, xIm))), vScale);
+                vst1q_f32 (dst + k, mag);
+            }
+#endif
+            for (; k <= interiorEnd; ++k)
             {
                 const float xhRe = kW0f * r[k]
                                  + kW1f * (r[k - 1] + r[k + 1])
@@ -1316,7 +1397,81 @@ private:
             }
 
             const int interiorEnd = halfN - 3;
-            for (int k = 3; k <= interiorEnd; ++k)
+            int k = 3;
+#if defined(Y2K_HUB_SSE2)
+            const __m128 vW0    = _mm_set1_ps (kW0f);
+            const __m128 vW1    = _mm_set1_ps (kW1f);
+            const __m128 vW2    = _mm_set1_ps (kW2f);
+            const __m128 vW3    = _mm_set1_ps (kW3f);
+            const __m128 vHalf  = _mm_set1_ps (0.5f);
+            const __m128 vScale = _mm_set1_ps (scale);
+            auto nuttall4 = [&] (const float* arr, int idx) noexcept -> __m128
+            {
+                const __m128 t0 = _mm_mul_ps (vW0, _mm_loadu_ps (arr + idx));
+                const __m128 t1 = _mm_mul_ps (vW1, _mm_add_ps (_mm_loadu_ps (arr + idx - 1), _mm_loadu_ps (arr + idx + 1)));
+                const __m128 t2 = _mm_mul_ps (vW2, _mm_add_ps (_mm_loadu_ps (arr + idx - 2), _mm_loadu_ps (arr + idx + 2)));
+                const __m128 t3 = _mm_mul_ps (vW3, _mm_add_ps (_mm_loadu_ps (arr + idx - 3), _mm_loadu_ps (arr + idx + 3)));
+                return _mm_add_ps (_mm_add_ps (_mm_add_ps (t0, t1), t2), t3);
+            };
+            for (; k + 3 <= interiorEnd; k += 4)
+            {
+                const __m128 lRe = nuttall4 (rL, k);
+                const __m128 lIm = nuttall4 (iL, k);
+                const __m128 rRe = nuttall4 (rR, k);
+                const __m128 rIm = nuttall4 (iR, k);
+
+                _mm_storeu_ps (magL.data() + k, _mm_mul_ps (_mm_sqrt_ps (_mm_add_ps (_mm_mul_ps (lRe, lRe), _mm_mul_ps (lIm, lIm))), vScale));
+                _mm_storeu_ps (magR.data() + k, _mm_mul_ps (_mm_sqrt_ps (_mm_add_ps (_mm_mul_ps (rRe, rRe), _mm_mul_ps (rIm, rIm))), vScale));
+
+                const __m128 dRe = _mm_mul_ps (vHalf, _mm_sub_ps (lRe, rRe));
+                const __m128 dIm = _mm_mul_ps (vHalf, _mm_sub_ps (lIm, rIm));
+                _mm_storeu_ps (magSide.data() + k, _mm_mul_ps (_mm_sqrt_ps (_mm_add_ps (_mm_mul_ps (dRe, dRe), _mm_mul_ps (dIm, dIm))), vScale));
+
+                if (alsoFillMid)
+                {
+                    const __m128 sRe = _mm_mul_ps (vHalf, _mm_add_ps (lRe, rRe));
+                    const __m128 sIm = _mm_mul_ps (vHalf, _mm_add_ps (lIm, rIm));
+                    _mm_storeu_ps (magMid.data() + k, _mm_mul_ps (_mm_sqrt_ps (_mm_add_ps (_mm_mul_ps (sRe, sRe), _mm_mul_ps (sIm, sIm))), vScale));
+                }
+            }
+#elif defined(Y2K_HUB_NEON)
+            const float32x4_t vW0    = vdupq_n_f32 (kW0f);
+            const float32x4_t vW1    = vdupq_n_f32 (kW1f);
+            const float32x4_t vW2    = vdupq_n_f32 (kW2f);
+            const float32x4_t vW3    = vdupq_n_f32 (kW3f);
+            const float32x4_t vHalf  = vdupq_n_f32 (0.5f);
+            const float32x4_t vScale = vdupq_n_f32 (scale);
+            auto nuttall4 = [&] (const float* arr, int idx) noexcept -> float32x4_t
+            {
+                const float32x4_t t0 = vmulq_f32 (vW0, vld1q_f32 (arr + idx));
+                const float32x4_t t1 = vmulq_f32 (vW1, vaddq_f32 (vld1q_f32 (arr + idx - 1), vld1q_f32 (arr + idx + 1)));
+                const float32x4_t t2 = vmulq_f32 (vW2, vaddq_f32 (vld1q_f32 (arr + idx - 2), vld1q_f32 (arr + idx + 2)));
+                const float32x4_t t3 = vmulq_f32 (vW3, vaddq_f32 (vld1q_f32 (arr + idx - 3), vld1q_f32 (arr + idx + 3)));
+                return vaddq_f32 (vaddq_f32 (vaddq_f32 (t0, t1), t2), t3);
+            };
+            for (; k + 3 <= interiorEnd; k += 4)
+            {
+                const float32x4_t lRe = nuttall4 (rL, k);
+                const float32x4_t lIm = nuttall4 (iL, k);
+                const float32x4_t rRe = nuttall4 (rR, k);
+                const float32x4_t rIm = nuttall4 (iR, k);
+
+                vst1q_f32 (magL.data() + k, vmulq_f32 (vsqrtq_f32 (vaddq_f32 (vmulq_f32 (lRe, lRe), vmulq_f32 (lIm, lIm))), vScale));
+                vst1q_f32 (magR.data() + k, vmulq_f32 (vsqrtq_f32 (vaddq_f32 (vmulq_f32 (rRe, rRe), vmulq_f32 (rIm, rIm))), vScale));
+
+                const float32x4_t dRe = vmulq_f32 (vHalf, vsubq_f32 (lRe, rRe));
+                const float32x4_t dIm = vmulq_f32 (vHalf, vsubq_f32 (lIm, rIm));
+                vst1q_f32 (magSide.data() + k, vmulq_f32 (vsqrtq_f32 (vaddq_f32 (vmulq_f32 (dRe, dRe), vmulq_f32 (dIm, dIm))), vScale));
+
+                if (alsoFillMid)
+                {
+                    const float32x4_t sRe = vmulq_f32 (vHalf, vaddq_f32 (lRe, rRe));
+                    const float32x4_t sIm = vmulq_f32 (vHalf, vaddq_f32 (lIm, rIm));
+                    vst1q_f32 (magMid.data() + k, vmulq_f32 (vsqrtq_f32 (vaddq_f32 (vmulq_f32 (sRe, sRe), vmulq_f32 (sIm, sIm))), vScale));
+                }
+            }
+#endif
+            for (; k <= interiorEnd; ++k)
             {
                 const float lRe = kW0f * rL[k] + kW1f * (rL[k - 1] + rL[k + 1]) + kW2f * (rL[k - 2] + rL[k + 2]) + kW3f * (rL[k - 3] + rL[k + 3]);
                 const float lIm = kW0f * iL[k] + kW1f * (iL[k - 1] + iL[k + 1]) + kW2f * (iL[k - 2] + iL[k + 2]) + kW3f * (iL[k - 3] + iL[k + 3]);
@@ -1363,6 +1518,7 @@ private:
             reassM2[(size_t) halfN]   = 0.0f;
             reassFhat[(size_t) halfN] = (float) (0.5 * sr);
 
+            const float reassScale2f = (float) reassScale2;
             for (int k = 1; k < halfN; ++k)
             {
                 float r0f, i0f, rm1f, im1f, rp1f, ip1f, rm2f, im2f, rp2f, ip2f, rm3f, im3f, rp3f, ip3f;
@@ -1372,6 +1528,17 @@ private:
                     rm1f = rArr[k - 1]; im1f = iArr[k - 1]; rp1f = rArr[k + 1]; ip1f = iArr[k + 1];
                     rm2f = rArr[k - 2]; im2f = iArr[k - 2]; rp2f = rArr[k + 2]; ip2f = iArr[k + 2];
                     rm3f = rArr[k - 3]; im3f = iArr[k - 3]; rp3f = rArr[k + 3]; ip3f = iArr[k + 3];
+
+                    // 单精度底噪快筛：低于绝对门限一半的底噪 bin 直接跳过 14 个 double 转换与导数除法（reassValid 保持 0，100% 无损）
+                    const float xReF = kW0f * r0f + kW1f * (rm1f + rp1f) + kW2f * (rm2f + rp2f) + kW3f * (rm3f + rp3f);
+                    const float xImF = kW0f * i0f + kW1f * (im1f + ip1f) + kW2f * (im2f + ip2f) + kW3f * (im3f + ip3f);
+                    const float m2Approx = (xReF * xReF + xImF * xImF) * reassScale2f;
+                    if (m2Approx < 0.5f * kAbsMinM2)
+                    {
+                        reassM2[(size_t) k]   = m2Approx;
+                        reassFhat[(size_t) k] = (float) ((double) k * binHz);
+                        continue;
+                    }
                 }
                 else
                 {
@@ -1478,9 +1645,13 @@ private:
 
     static int octaveBucket (double freqHz) noexcept
     {
-        if (freqHz <= 16.0)
+        if (! (freqHz > 16.0))
             return 0;
-        return juce::jlimit (0, 11, (int) std::floor (std::log2 (freqHz / 16.0)));
+        // IEEE-754 binary64 精确阶码提取：对任意有限 x > 16.0，floor(log2(x / 16.0)) === unbiased_exp(x) - 4 = expBits - 1027
+        std::uint64_t bits = 0;
+        std::memcpy (&bits, &freqHz, sizeof (bits));
+        const int expBits = static_cast<int> ((bits >> 52) & 0x7FFu);
+        return juce::jlimit (0, 11, expBits - 1027);
     }
 
     static float bandRegionPower (const float* magPtr, int halfN, double binHz, double maxFreqHz) noexcept
@@ -1537,6 +1708,53 @@ private:
         return *slots[(size_t) idx];
     }
 
+    void ensureSummary160Lut (double sr, int availBins) noexcept
+    {
+        if (summary160AvailBins == availBins && std::fabs (summary160Sr - sr) < 0.5)
+            return;
+
+        summary160Sr        = sr;
+        summary160AvailBins = availBins;
+        const double nyq    = sr * 0.5;
+        const double binDen = (double) juce::jmax (1, availBins - 1);
+        const float  idxDen = (float) juce::jmax (1, AnalyserHub::spectrumBins - 1);
+
+        for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
+        {
+            const float norm = (float) iBin / idxDen;
+            const float skew = std::pow (norm, 2.3f);
+            const int   fBin = juce::jlimit (0, availBins - 1,
+                                             (int) std::lround (skew * (float) (availBins - 1)));
+            const double freq = (double) fBin * nyq / binDen;
+            summary160FBin[(size_t) iBin]   = fBin;
+            summary160TiltDb[(size_t) iBin] = 4.5f * (float) std::log2 (juce::jmax (20.0, freq) / 1000.0);
+        }
+    }
+
+    void updateSummary160UnderLock (const OrderSlot& slot, double sr) noexcept
+    {
+        const int availBins = slot.halfN;
+        ensureSummary160Lut (sr, availBins);
+
+        for (int iBin = 0; iBin < AnalyserHub::spectrumBins; ++iBin)
+        {
+            const int   fBin   = summary160FBin[(size_t) iBin];
+            const float rawMag = slot.magMid[(size_t) fBin];
+            const float mag    = std::isfinite (rawMag) ? rawMag : 0.0f;
+            const float db     = juce::Decibels::gainToDecibels (juce::jmax (1.0e-6f, mag))
+                               + summary160TiltDb[(size_t) iBin];
+
+            const float rawMapped = juce::jmap (db, -80.0f, 0.0f, 0.0f, 1.0f);
+            const float mapped    = std::isfinite (rawMapped) ? juce::jlimit (0.0f, 1.0f, rawMapped) : 0.0f;
+
+            const float rawPrev = specDataIir[(size_t) iBin];
+            const float prev    = std::isfinite (rawPrev) ? rawPrev : 0.0f;
+            const float alpha   = (mapped > prev) ? 0.6f : 0.15f;
+            const float nextVal = prev + alpha * (mapped - prev);
+            specDataIir[(size_t) iBin] = std::isfinite (nextVal) ? nextVal : 0.0f;
+        }
+    }
+
     void ensureLatchedUnderLock()
     {
         if (inDispatchedUiFrame)
@@ -1547,18 +1765,48 @@ private:
             return;
 
         juce::uint64 totalSnap = 0;
+        int deltaCopied = 0;
         {
             const juce::SpinLock::ScopedLockType sl (owner.stereoHistLock);
-            const int wp         = owner.stereoHistWritePos;
-            const int firstChunk = kHistoryCap - wp;
-            std::memcpy (latchedL.data(),              owner.stereoHistL.data() + wp, (size_t) firstChunk * sizeof (float));
-            std::memcpy (latchedR.data(),              owner.stereoHistR.data() + wp, (size_t) firstChunk * sizeof (float));
-            if (wp > 0)
-            {
-                std::memcpy (latchedL.data() + firstChunk, owner.stereoHistL.data(), (size_t) wp * sizeof (float));
-                std::memcpy (latchedR.data() + firstChunk, owner.stereoHistR.data(), (size_t) wp * sizeof (float));
-            }
             totalSnap = owner.stereoHistTotalSamples.load (std::memory_order_relaxed);
+            const int wp = owner.stereoHistWritePos;
+
+            // 增量锁存快路径：60-120Hz 下每帧仅新增 ~400-800 个样本，在实时音频线程 SpinLock 内仅拷贝增量（缩短锁持有时间 >90%）
+            if (latchedTotalSamples > 0 && totalSnap > latchedTotalSamples
+                && (totalSnap - latchedTotalSamples) < (juce::uint64) kHistoryCap)
+            {
+                deltaCopied = (int) (totalSnap - latchedTotalSamples);
+                const int startPos   = (wp - deltaCopied + kHistoryCap) % kHistoryCap;
+                const int firstChunk = juce::jmin (deltaCopied, kHistoryCap - startPos);
+                std::memcpy (deltaScratchL.data(), owner.stereoHistL.data() + startPos, (size_t) firstChunk * sizeof (float));
+                std::memcpy (deltaScratchR.data(), owner.stereoHistR.data() + startPos, (size_t) firstChunk * sizeof (float));
+                if (firstChunk < deltaCopied)
+                {
+                    const int rem = deltaCopied - firstChunk;
+                    std::memcpy (deltaScratchL.data() + firstChunk, owner.stereoHistL.data(), (size_t) rem * sizeof (float));
+                    std::memcpy (deltaScratchR.data() + firstChunk, owner.stereoHistR.data(), (size_t) rem * sizeof (float));
+                }
+            }
+            else
+            {
+                const int firstChunk = kHistoryCap - wp;
+                std::memcpy (latchedL.data(), owner.stereoHistL.data() + wp, (size_t) firstChunk * sizeof (float));
+                std::memcpy (latchedR.data(), owner.stereoHistR.data() + wp, (size_t) firstChunk * sizeof (float));
+                if (wp > 0)
+                {
+                    std::memcpy (latchedL.data() + firstChunk, owner.stereoHistL.data(), (size_t) wp * sizeof (float));
+                    std::memcpy (latchedR.data() + firstChunk, owner.stereoHistR.data(), (size_t) wp * sizeof (float));
+                }
+            }
+        }
+
+        if (deltaCopied > 0)
+        {
+            const int keep = kHistoryCap - deltaCopied;
+            std::memmove (latchedL.data(), latchedL.data() + deltaCopied, (size_t) keep * sizeof (float));
+            std::memmove (latchedR.data(), latchedR.data() + deltaCopied, (size_t) keep * sizeof (float));
+            std::memcpy  (latchedL.data() + keep, deltaScratchL.data(), (size_t) deltaCopied * sizeof (float));
+            std::memcpy  (latchedR.data() + keep, deltaScratchR.data(), (size_t) deltaCopied * sizeof (float));
         }
 
         latchedTotalSamples = totalSnap;
@@ -1568,15 +1816,12 @@ private:
         if (latchedValidLen > 0)
         {
             const int start = kHistoryCap - latchedValidLen;
-            for (int i = start; i < kHistoryCap; ++i)
-            {
-                const float aL = std::fabs (latchedL[(size_t) i]);
-                const float aR = std::fabs (latchedR[(size_t) i]);
-                if (aL > peakAbs) peakAbs = aL;
-                if (aR > peakAbs) peakAbs = aR;
-            }
+            const auto rangeL = juce::FloatVectorOperations::findMinAndMax (latchedL.data() + start, latchedValidLen);
+            const auto rangeR = juce::FloatVectorOperations::findMinAndMax (latchedR.data() + start, latchedValidLen);
+            peakAbs = juce::jmax (juce::jmax (std::fabs (rangeL.getStart()), std::fabs (rangeL.getEnd())),
+                                  juce::jmax (std::fabs (rangeR.getStart()), std::fabs (rangeR.getEnd())));
         }
-        latchedSilent = (latchedValidLen <= 0 || peakAbs < 1.0e-9f);
+        latchedSilent = (latchedValidLen <= 0 || ! std::isfinite (peakAbs) || peakAbs < 1.0e-9f);
         ++currentEpoch;
     }
 
@@ -1707,17 +1952,24 @@ private:
         }
     }
 
-    AnalyserHub&          owner;
-    juce::CriticalSection bankLock;
+    AnalyserHub&                  owner;
+    mutable juce::CriticalSection bankLock;
 
     std::vector<float> latchedL;
     std::vector<float> latchedR;
+    std::vector<float> deltaScratchL;
+    std::vector<float> deltaScratchR;
     juce::uint64       latchedTotalSamples  = 0;
     int                latchedValidLen      = 0;
     bool               latchedSilent        = true;
     bool               inDispatchedUiFrame  = false;
     juce::uint64       currentEpoch         = 1;
     juce::uint64       specDataUpdatedEpoch = 0;
+
+    double                                        summary160Sr        = 0.0;
+    int                                           summary160AvailBins = 0;
+    std::array<int,   AnalyserHub::spectrumBins>  summary160FBin      {};
+    std::array<float, AnalyserHub::spectrumBins>  summary160TiltDb    {};
 
     std::array<std::unique_ptr<OrderSlot>, kNumOrders> slots {};
     std::array<float, AnalyserHub::spectrumBins>       specDataIir {};
@@ -1813,10 +2065,13 @@ public:
 #if Y2K_ENABLE_PERF_COUNTERS
         y2k::perf::PerformanceCounterSystem::instance().recordMemoryAlloc(sizeof(FrameSnapshot));
 #endif
-        frame->activeMask = mask;
-        frame->tickCount  = ++dispatchTickCounter; // UI 侧模块自行分频
-        frame->timeSec    = nowSec;
-        frame->dtSec      = (float) juce::jlimit (0.001, 0.1, dt);
+        frame->activeMask     = mask;
+        frame->tickCount      = ++dispatchTickCounter; // UI 侧模块自行分频
+        frame->timeSec        = nowSec;
+        frame->dtSec          = (float) juce::jlimit (0.001, 0.1, dt);
+        frame->oscPeakAbs     = 0.0f;
+        frame->oscSilent      = true;
+        frame->spectrumSilent = true;
 
 #if Y2K_ENABLE_PERF_COUNTERS
         y2k::perf::ScopedPerfTimer assembleTimer(y2k::perf::FunctionId::uiFrameAssemble,
@@ -1830,34 +2085,44 @@ public:
 #if Y2K_ENABLE_PERF_COUNTERS
             const auto waitStart = y2k::perf::PerformanceCounterSystem::nowNs();
 #endif
-            const juce::SpinLock::ScopedLockType sl (owner.oscLock);
-#if Y2K_ENABLE_PERF_COUNTERS
-            const auto lockNs = y2k::perf::PerformanceCounterSystem::nowNs();
-            y2k::perf::PerformanceCounterSystem::instance().recordDuration(
-                y2k::perf::FunctionId::lockOsc,
-                y2k::perf::Partition::dataCommunication,
-                y2k::perf::ThreadRole::ui,
-                0,
-                lockNs - waitStart);
-#endif
-            // Phase F 优化：直接对 frame->oscL/oscR 的 std::array 做分段 memcpy，
-            //   省掉"getOscilloscopeSnapshot → juce::Array → std::array"这一层中转。
-            const int bufSize    = oscilloscopeBufferSize;
-            const int firstChunk = bufSize - owner.oscWritePos;
-            std::memcpy (frame->oscL.data(),              owner.oscBufL.data() + owner.oscWritePos,
-                         static_cast<size_t> (firstChunk) * sizeof (float));
-            std::memcpy (frame->oscR.data(),              owner.oscBufR.data() + owner.oscWritePos,
-                         static_cast<size_t> (firstChunk) * sizeof (float));
-            if (owner.oscWritePos > 0)
             {
-                std::memcpy (frame->oscL.data() + firstChunk, owner.oscBufL.data(),
-                             static_cast<size_t> (owner.oscWritePos) * sizeof (float));
-                std::memcpy (frame->oscR.data() + firstChunk, owner.oscBufR.data(),
-                             static_cast<size_t> (owner.oscWritePos) * sizeof (float));
+                const juce::SpinLock::ScopedLockType sl (owner.oscLock);
+#if Y2K_ENABLE_PERF_COUNTERS
+                const auto lockNs = y2k::perf::PerformanceCounterSystem::nowNs();
+                y2k::perf::PerformanceCounterSystem::instance().recordDuration(
+                    y2k::perf::FunctionId::lockOsc,
+                    y2k::perf::Partition::dataCommunication,
+                    y2k::perf::ThreadRole::ui,
+                    0,
+                    lockNs - waitStart);
+#endif
+                // Phase F 优化：直接对 frame->oscL/oscR 的 std::array 做分段 memcpy，
+                //   省掉"getOscilloscopeSnapshot → juce::Array → std::array"这一层中转。
+                const int bufSize    = oscilloscopeBufferSize;
+                const int firstChunk = bufSize - owner.oscWritePos;
+                std::memcpy (frame->oscL.data(),              owner.oscBufL.data() + owner.oscWritePos,
+                             static_cast<size_t> (firstChunk) * sizeof (float));
+                std::memcpy (frame->oscR.data(),              owner.oscBufR.data() + owner.oscWritePos,
+                             static_cast<size_t> (firstChunk) * sizeof (float));
+                if (owner.oscWritePos > 0)
+                {
+                    std::memcpy (frame->oscL.data() + firstChunk, owner.oscBufL.data(),
+                                 static_cast<size_t> (owner.oscWritePos) * sizeof (float));
+                    std::memcpy (frame->oscR.data() + firstChunk, owner.oscBufR.data(),
+                                 static_cast<size_t> (owner.oscWritePos) * sizeof (float));
+                }
+
+                // 累计写入数（读锁内取，保证与上面拷出的样本来自同一写入进度）
+                frame->oscTotalSamples = owner.oscTotalSamples.load (std::memory_order_relaxed);
             }
 
-            // 累计写入数（读锁内取，保证与上面拷出的样本来自同一写入进度）
-            frame->oscTotalSamples = owner.oscTotalSamples.load (std::memory_order_relaxed);
+            // 在锁外对 L1 热态 2048 样本执行单次 SIMD 峰值统计，供 10+ 示波器/波形模块零扫描复用
+            const auto rangeL = juce::FloatVectorOperations::findMinAndMax (frame->oscL.data(), oscilloscopeBufferSize);
+            const auto rangeR = juce::FloatVectorOperations::findMinAndMax (frame->oscR.data(), oscilloscopeBufferSize);
+            const float pk = juce::jmax (juce::jmax (std::fabs (rangeL.getStart()), std::fabs (rangeL.getEnd())),
+                                         juce::jmax (std::fabs (rangeR.getStart()), std::fabs (rangeR.getEnd())));
+            frame->oscPeakAbs = std::isfinite (pk) ? pk : 0.0f;
+            frame->oscSilent  = (frame->oscPeakAbs <= 1.0e-5f);
         }
 
         struct ScopedSpectrumFrameGuard
@@ -1873,7 +2138,9 @@ public:
         if (frame->has (Kind::Spectrum) && owner.spectrumBank != nullptr)
         {
             int fftSize = 2048;
-            owner.spectrumBank->beginDispatchedFrame (frame->spectrumMag, frame->spectrumData, fftSize);
+            bool specSilent = true;
+            owner.spectrumBank->beginDispatchedFrame (frame->spectrumMag, frame->spectrumData, fftSize, specSilent);
+            frame->spectrumSilent   = specSilent;
             spectrumFrameGuard.bank = owner.spectrumBank.get();
 
             const double srNow = owner.cachedSampleRate.load (std::memory_order_relaxed);
@@ -1883,7 +2150,8 @@ public:
             frame->pitch = owner.pitchTracker.pushSpectrum (frame->spectrumMag.data(),
                                                             (int) frame->spectrumMag.size(),
                                                             binHz,
-                                                            frame->dtSec);
+                                                            frame->dtSec,
+                                                            specSilent);
         }
 
         if (frame->has (Kind::Loudness))
@@ -1964,13 +2232,13 @@ public:
         // 用 reserved 水位避免反复扩容；push后不会 shrink 回去。
         activeListeners.reserve (static_cast<size_t> (juce::jmax (owner.frameListenersReserved,
                                                                    static_cast<int> (localCopy.size()))));
-        for (auto* lst : localCopy)
+        for (const auto& entry : localCopy)
         {
-            if (lst == nullptr)
+            if (entry.listener == nullptr)
                 continue;
 
             bool active = true;
-            if (auto* comp = dynamic_cast<juce::Component*>(lst))
+            if (auto* comp = entry.component)
             {
                 if (! comp->isShowing() || comp->getWidth() <= 0 || comp->getHeight() <= 0)
                 {
@@ -1984,7 +2252,7 @@ public:
             }
 
             if (active)
-                activeListeners.push_back(lst);
+                activeListeners.push_back(entry.listener);
         }
 
 #if Y2K_ENABLE_PERF_COUNTERS
@@ -2065,7 +2333,7 @@ private:
     std::array<std::shared_ptr<FrameSnapshot>, 4> snapshotPool {};
     size_t evictCursor = 0;
 
-    std::vector<FrameListener*> listenerScratch;
+    std::vector<ListenerEntry> listenerScratch;
     std::vector<FrameListener*> activeScratch;
 };
 
@@ -2266,10 +2534,11 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
     // 诊断：音频链路心跳（开关开启时一次原子写；关闭时一次原子读）
     y2k::diag::heartbeat (y2k::diag::Channel::Audio);
 
-    // P01 真实音频活跃监测：独立于模块 refCount，纯浮点累加 + 原子发布，零锁零堆分配。
-    //   · 门限：>-60 dBFS（均方 > 1e-6）连续持续 >=3.0 秒才置位 sustainedAudioActivityLatched_。
-    //   · 严格 std::isfinite 守卫，单个 NaN/Inf 样本不会毒化 RMS 或计时器。
+    // P01 真实音频活跃监测 + 单趟有限值/幅值快筛（当整块有限且未溢出时下游环形缓冲走纯 memcpy 快路径，消除最多 7 遍逐样本 std::isfinite 重复扫描）
+    bool allFinite      = true;
+    bool allSpecBounded = true;
     {
+        constexpr float kSpecLinearBound = 1024.0f;
         double sumSq = 0.0;
         int validCount = 0;
         const bool stereoDistinct = (numChannels >= 2 && right != left);
@@ -2278,16 +2547,31 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
             const float l = left[i];
             if (std::isfinite (l))
             {
+                if (l > kSpecLinearBound || l < -kSpecLinearBound)
+                    allSpecBounded = false;
                 sumSq += static_cast<double> (l) * static_cast<double> (l);
                 ++validCount;
             }
+            else
+            {
+                allFinite      = false;
+                allSpecBounded = false;
+            }
+
             if (stereoDistinct)
             {
                 const float r = right[i];
                 if (std::isfinite (r))
                 {
+                    if (r > kSpecLinearBound || r < -kSpecLinearBound)
+                        allSpecBounded = false;
                     sumSq += static_cast<double> (r) * static_cast<double> (r);
                     ++validCount;
+                }
+                else
+                {
+                    allFinite      = false;
+                    allSpecBounded = false;
                 }
             }
         }
@@ -2333,8 +2617,8 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
     const bool wantDynamics = refCounts[static_cast<size_t> (Kind::Dynamics    )].load (std::memory_order_relaxed) > 0;
     const bool wantMusic    = refCounts[static_cast<size_t> (Kind::MusicAnalysis)].load (std::memory_order_relaxed) > 0;
 
-    if (wantOsc)      pushSamplesToOscilloscope(left, right, numSamples);
-    if (wantSpec)     pushSamplesToSpectrum    (left, right, numSamples);
+    if (wantOsc)      pushSamplesToOscilloscope (left, right, numSamples, allFinite);
+    if (wantSpec)     pushSamplesToSpectrum     (left, right, numSamples, allFinite && allSpecBounded);
 
     if (wantLoud)
     {
@@ -2427,7 +2711,7 @@ bool AnalyserHub::isActive(Kind kind) const noexcept
 // ==========================================================
 // 示波器（立体声环形缓冲）
 // ==========================================================
-void AnalyserHub::pushSamplesToOscilloscope(const float* left, const float* right, int numSamples)
+void AnalyserHub::pushSamplesToOscilloscope(const float* left, const float* right, int numSamples, bool knownFinite)
 {
 #if Y2K_ENABLE_PERF_COUNTERS
     y2k::perf::ScopedPerfTimer stageTimer(y2k::perf::FunctionId::analyserOscilloscope,
@@ -2447,29 +2731,45 @@ void AnalyserHub::pushSamplesToOscilloscope(const float* left, const float* righ
         lockNs - waitStart);
 #endif
 
-    int samplesRemaining = numSamples;
-    int srcPos = 0;
-    while (samplesRemaining > 0)
+    // 超大块（如 4096..65536 样本）只保留最新 oscilloscopeBufferSize 个样本写入环形缓冲，不浪费锁内循环覆盖头部
+    const int skipHead = (numSamples > oscilloscopeBufferSize) ? (numSamples - oscilloscopeBufferSize) : 0;
+    int samplesRemaining = numSamples - skipHead;
+    int srcPos = skipHead;
+
+    if (knownFinite)
     {
-        const int spaceTillEnd = oscilloscopeBufferSize - oscWritePos;
-        const int chunk        = juce::jmin (samplesRemaining, spaceTillEnd);
-
-        for (int k = 0; k < chunk; ++k)
+        while (samplesRemaining > 0)
         {
-            const float vl = left[srcPos + k];
-            const float vr = right[srcPos + k];
-            oscBufL[(size_t) (oscWritePos + k)] = std::isfinite (vl) ? vl : 0.0f;
-            oscBufR[(size_t) (oscWritePos + k)] = std::isfinite (vr) ? vr : 0.0f;
+            const int spaceTillEnd = oscilloscopeBufferSize - oscWritePos;
+            const int chunk        = juce::jmin (samplesRemaining, spaceTillEnd);
+            std::memcpy (oscBufL.data() + oscWritePos, left  + srcPos, (size_t) chunk * sizeof (float));
+            std::memcpy (oscBufR.data() + oscWritePos, right + srcPos, (size_t) chunk * sizeof (float));
+            oscWritePos       = (oscWritePos + chunk) % oscilloscopeBufferSize;
+            srcPos           += chunk;
+            samplesRemaining -= chunk;
         }
+    }
+    else
+    {
+        while (samplesRemaining > 0)
+        {
+            const int spaceTillEnd = oscilloscopeBufferSize - oscWritePos;
+            const int chunk        = juce::jmin (samplesRemaining, spaceTillEnd);
 
-        oscWritePos = (oscWritePos + chunk) % oscilloscopeBufferSize;
-        srcPos            += chunk;
-        samplesRemaining  -= chunk;
+            for (int k = 0; k < chunk; ++k)
+            {
+                const float vl = left[srcPos + k];
+                const float vr = right[srcPos + k];
+                oscBufL[(size_t) (oscWritePos + k)] = std::isfinite (vl) ? vl : 0.0f;
+                oscBufR[(size_t) (oscWritePos + k)] = std::isfinite (vr) ? vr : 0.0f;
+            }
+
+            oscWritePos = (oscWritePos + chunk) % oscilloscopeBufferSize;
+            srcPos            += chunk;
+            samplesRemaining  -= chunk;
+        }
     }
 
-    // 单调累计写入样本数：消费方（Waveform）用它精确算出"本帧新增了多少样本"，
-    //   不再用帧时钟估算 —— 估算会周期性重复消费同一段样本，导致同一像素列里
-    //   混入两个相位的波形（画面上表现为线突然变粗）。
     oscTotalSamples.fetch_add ((juce::uint64) numSamples, std::memory_order_relaxed);
 }
 
@@ -2532,6 +2832,14 @@ juce::uint64 AnalyserHub::getMonoHistorySnapshot (float* dest, int numSamples)
     const int cap = stereoHistoryBufferSize;
     const int n   = juce::jlimit (1, cap, numSamples);
 
+    // UI 帧分发期间直接从 SpectrumBank 已锁存的双声道快照做 SIMD 降混，彻底避免再次争抢实时音频线程的 stereoHistLock
+    if (spectrumBank != nullptr)
+    {
+        juce::uint64 latchedTotal = 0;
+        if (spectrumBank->tryCopyLatchedMono (dest, n, latchedTotal))
+            return latchedTotal;
+    }
+
     const juce::SpinLock::ScopedLockType sl (stereoHistLock);
     const int startPos   = (stereoHistWritePos - n + cap) % cap;
     const int firstChunk = juce::jmin (n, cap - startPos);
@@ -2560,6 +2868,13 @@ bool AnalyserHub::getSharedRawMidFft (int fftSize, std::vector<float>& outRe, st
     return spectrumBank->getSharedRawMidFft (fftSize, outRe, outIm);
 }
 
+bool AnalyserHub::getSharedRawMidFftView (int fftSize, const float*& outRe, const float*& outIm, bool& outSilent)
+{
+    if (spectrumBank == nullptr)
+        return false;
+    return spectrumBank->getSharedRawMidFftView (fftSize, outRe, outIm, outSilent);
+}
+
 juce::uint64 AnalyserHub::getSharedFftExecutionCount() const noexcept
 {
     return (spectrumBank != nullptr) ? spectrumBank->getTotalFftExecutions() : 0;
@@ -2578,7 +2893,7 @@ void AnalyserHub::setMainFftSize (int size) noexcept
     mainFftSizeRequest.store (s, std::memory_order_relaxed);
 }
 
-void AnalyserHub::pushSamplesToSpectrum (const float* left, const float* right, int numSamples)
+void AnalyserHub::pushSamplesToSpectrum (const float* left, const float* right, int numSamples, bool knownCleanBounded)
 {
 #if Y2K_ENABLE_PERF_COUNTERS
     y2k::perf::ScopedPerfTimer stageTimer (y2k::perf::FunctionId::analyserSpectrum,
@@ -2607,24 +2922,42 @@ void AnalyserHub::pushSamplesToSpectrum (const float* left, const float* right, 
         lockNs - waitStart);
 #endif
 
-    int remaining = numSamples;
-    int srcPos    = 0;
-    while (remaining > 0)
+    const int skipHead = (numSamples > stereoHistoryBufferSize) ? (numSamples - stereoHistoryBufferSize) : 0;
+    int remaining = numSamples - skipHead;
+    int srcPos    = skipHead;
+
+    if (knownCleanBounded)
     {
-        const int space = stereoHistoryBufferSize - stereoHistWritePos;
-        const int chunk = juce::jmin (remaining, space);
-        float* dstL     = stereoHistL.data() + stereoHistWritePos;
-        float* dstR     = stereoHistR.data() + stereoHistWritePos;
-        for (int k = 0; k < chunk; ++k)
+        while (remaining > 0)
         {
-            const float rawL = left[srcPos + k];
-            const float rawR = right[srcPos + k];
-            dstL[k] = std::isfinite (rawL) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawL) : 0.0f;
-            dstR[k] = std::isfinite (rawR) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawR) : 0.0f;
+            const int space = stereoHistoryBufferSize - stereoHistWritePos;
+            const int chunk = juce::jmin (remaining, space);
+            std::memcpy (stereoHistL.data() + stereoHistWritePos, left  + srcPos, (size_t) chunk * sizeof (float));
+            std::memcpy (stereoHistR.data() + stereoHistWritePos, right + srcPos, (size_t) chunk * sizeof (float));
+            stereoHistWritePos = (stereoHistWritePos + chunk) % stereoHistoryBufferSize;
+            srcPos    += chunk;
+            remaining -= chunk;
         }
-        stereoHistWritePos = (stereoHistWritePos + chunk) % stereoHistoryBufferSize;
-        srcPos    += chunk;
-        remaining -= chunk;
+    }
+    else
+    {
+        while (remaining > 0)
+        {
+            const int space = stereoHistoryBufferSize - stereoHistWritePos;
+            const int chunk = juce::jmin (remaining, space);
+            float* dstL     = stereoHistL.data() + stereoHistWritePos;
+            float* dstR     = stereoHistR.data() + stereoHistWritePos;
+            for (int k = 0; k < chunk; ++k)
+            {
+                const float rawL = left[srcPos + k];
+                const float rawR = right[srcPos + k];
+                dstL[k] = std::isfinite (rawL) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawL) : 0.0f;
+                dstR[k] = std::isfinite (rawR) ? juce::jlimit (-kMaxFftLinearSample, kMaxFftLinearSample, rawR) : 0.0f;
+            }
+            stereoHistWritePos = (stereoHistWritePos + chunk) % stereoHistoryBufferSize;
+            srcPos    += chunk;
+            remaining -= chunk;
+        }
     }
     stereoHistTotalSamples.fetch_add ((juce::uint64) numSamples, std::memory_order_relaxed);
 }
@@ -2823,11 +3156,12 @@ void AnalyserHub::resetPerfCounters() noexcept
 void AnalyserHub::addFrameListener (FrameListener* listener)
 {
     if (listener == nullptr) return;
+    auto* asComp = dynamic_cast<juce::Component*> (listener);
     const juce::ScopedLock sl (frameListenersLock);
     // 去重
-    for (auto* l : frameListeners)
-        if (l == listener) return;
-    frameListeners.push_back (listener);
+    for (const auto& entry : frameListeners)
+        if (entry.listener == listener) return;
+    frameListeners.push_back ({ listener, asComp });
     frameListenersReserved = juce::jmax (frameListenersReserved, static_cast<int> (frameListeners.size()));
 }
 
@@ -2837,7 +3171,7 @@ void AnalyserHub::removeFrameListener (FrameListener* listener)
     const juce::ScopedLock sl (frameListenersLock);
     for (auto it = frameListeners.begin(); it != frameListeners.end(); ++it)
     {
-        if (*it == listener)
+        if (it->listener == listener)
         {
             frameListeners.erase (it);
             // 容量下降到一半以下再缩水位，避免抖动；reserve 仍归 vector 管。

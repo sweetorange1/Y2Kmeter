@@ -2098,6 +2098,12 @@ void OfflineVideoExporter::teardownOfflineWorkspace (bool invokeExportFinishedCa
     offlineProc_.reset();
     staticBackdrop_ = {};
     cachedCanvasBackdrop_ = {};
+    pendingFrameCtx_ = {};
+    {
+        std::lock_guard<std::mutex> lk (queueMutex_);
+        freeCanvasPool_.clear();
+        freePcmPool_.clear();
+    }
     if (invokeExportFinishedCallback)
     {
         spec_.onMilkdropExportStarted = nullptr;
@@ -2356,6 +2362,10 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     encoderWorkerThreadId_ = {};
     producerFinished_      = false;
     pendingQueue_.clear();
+    freeCanvasPool_.clear();
+    freePcmPool_.clear();
+    freeCanvasPool_.reserve (kMaxQueuedFrames + 2);
+    freePcmPool_.reserve (kMaxQueuedFrames + 2);
     workerDecodedAudio_    = {};
     {
         std::lock_guard<std::mutex> lk (errorMutex_);
@@ -2513,7 +2523,18 @@ void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
     const bool hasBackdrop = cachedCanvasBackdrop_.isValid()
                           && cachedCanvasBackdrop_.getWidth()  == dstW
                           && cachedCanvasBackdrop_.getHeight() == dstH;
-    dst = juce::Image (juce::Image::ARGB, dstW, dstH, ! hasBackdrop, juce::SoftwareImageType {});
+    if (! dst.isValid()
+        || dst.getWidth()  != dstW
+        || dst.getHeight() != dstH
+        || dst.getFormat() != juce::Image::ARGB
+        || dst.getReferenceCount() > 1)
+    {
+        dst = juce::Image (juce::Image::ARGB, dstW, dstH, ! hasBackdrop, juce::SoftwareImageType {});
+    }
+    else if (! hasBackdrop)
+    {
+        dst.clear ({ 0, 0, dstW, dstH });
+    }
     if (hasBackdrop)
     {
         const juce::Image::BitmapData srcBd (cachedCanvasBackdrop_, juce::Image::BitmapData::readOnly);
@@ -2563,6 +2584,58 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
             const size_t rowBytes = static_cast<size_t> (cw) * static_cast<size_t> (dstBd.pixelStride);
             for (int y = 0; y < ch; ++y)
                 std::memcpy (dstBd.getPixelPointer (ox, oy + y), srcBd.getLinePointer (y), rowBytes);
+        }
+        else if (srcBd.pixelFormat == juce::Image::ARGB && srcBd.pixelStride == 4
+                 && dstBd.pixelFormat == juce::Image::ARGB && dstBd.pixelStride == 4)
+        {
+            const bool greenKey = isGreenScreenMat_;
+            for (int y = 0; y < ch; ++y)
+            {
+                const auto* srcRow = reinterpret_cast<const juce::PixelARGB*> (srcBd.getLinePointer (y));
+                auto* dstRow = reinterpret_cast<juce::PixelARGB*> (dstBd.getLinePointer (oy + y)) + ox;
+
+                for (int x = 0; x < cw; ++x)
+                {
+                    const juce::PixelARGB sp = srcRow[x];
+                    const uint32_t a = sp.getAlpha();
+                    if (a == 255u)
+                    {
+                        if (greenKey && sp.getGreen() >= 245u && sp.getRed() <= 12u && sp.getBlue() <= 12u)
+                            continue;
+                        dstRow[x] = sp;
+                    }
+                    else if (a == 0u)
+                    {
+                        if (! alphaBlend)
+                            dstRow[x].setARGB (255u, 0u, 0u, 0u);
+                    }
+                    else
+                    {
+                        juce::PixelARGB su (sp);
+                        su.unpremultiply();
+                        const uint32_t sr = su.getRed();
+                        const uint32_t sg = su.getGreen();
+                        const uint32_t sb = su.getBlue();
+                        if (greenKey && sg >= 245u && sr <= 12u && sb <= 12u)
+                            continue;
+                        if (! alphaBlend)
+                        {
+                            dstRow[x].setARGB (255u, (uint8_t) sr, (uint8_t) sg, (uint8_t) sb);
+                        }
+                        else
+                        {
+                            juce::PixelARGB du (dstRow[x]);
+                            if (du.getAlpha() < 255u)
+                                du.unpremultiply();
+                            const uint32_t inv = 255u - a;
+                            const uint8_t r = (uint8_t) ((sr * a + (uint32_t) du.getRed()   * inv + 127u) / 255u);
+                            const uint8_t g = (uint8_t) ((sg * a + (uint32_t) du.getGreen() * inv + 127u) / 255u);
+                            const uint8_t b = (uint8_t) ((sb * a + (uint32_t) du.getBlue()  * inv + 127u) / 255u);
+                            dstRow[x].setARGB (255u, r, g, b);
+                        }
+                    }
+                }
+            }
         }
         else
         {
@@ -2618,6 +2691,15 @@ void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameConte
     ctx.frameIndex       = fIdx;
     ctx.audioStartSample = relStart;
     ctx.frameSamps       = frameSamps;
+    if (ctx.pcm16Stereo.capacity() == 0)
+    {
+        std::lock_guard<std::mutex> lk (queueMutex_);
+        if (! freePcmPool_.empty())
+        {
+            ctx.pcm16Stereo = std::move (freePcmPool_.back());
+            freePcmPool_.pop_back();
+        }
+    }
     ctx.pcm16Stereo.assign ((size_t) frameSamps * 2u, 0);
     ctx.frameL.assign ((size_t) frameSamps, 0.0f);
     ctx.frameR.assign ((size_t) frameSamps, 0.0f);
@@ -2761,6 +2843,14 @@ void OfflineVideoExporter::finishAndEnqueueFrame (PendingFrameContext& ctx, cons
     qf.frameIndex       = ctx.frameIndex;
     qf.audioStartSample = ctx.audioStartSample;
     qf.pcm16Stereo      = std::move (ctx.pcm16Stereo);
+    {
+        std::lock_guard<std::mutex> lk (queueMutex_);
+        if (! freeCanvasPool_.empty())
+        {
+            qf.srcCanvasFrame = std::move (freeCanvasPool_.back());
+            freeCanvasPool_.pop_back();
+        }
+    }
     renderSourceCanvasFrameInto (qf.srcCanvasFrame);
 
     {
@@ -2886,7 +2976,7 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
 
     stepTrimPreRollWarmup (0);
 
-    PendingFrameContext ctx;
+    auto& ctx = pendingFrameCtx_;
     prepareFrameDspAndWinamp (producedFrames_, ctx);
 
     juce::Image mdImg;
@@ -3246,6 +3336,22 @@ void OfflineVideoExporter::encoderWorkerLoop()
             }
 
             encodedFrames_.store ((int) (item.frameIndex + 1), std::memory_order_release);
+
+            {
+                std::lock_guard<std::mutex> lk (queueMutex_);
+                if (item.srcCanvasFrame.isValid()
+                    && item.srcCanvasFrame.getReferenceCount() == 1
+                    && freeCanvasPool_.size() < kMaxQueuedFrames + 2)
+                {
+                    freeCanvasPool_.push_back (std::move (item.srcCanvasFrame));
+                }
+                if (item.pcm16Stereo.capacity() > 0
+                    && freePcmPool_.size() < kMaxQueuedFrames + 2)
+                {
+                    item.pcm16Stereo.clear();
+                    freePcmPool_.push_back (std::move (item.pcm16Stereo));
+                }
+            }
         }
 
         // 无论因何退出循环都唤醒生产者：worker 失败时若不通知，主线程会永久停在
@@ -3318,6 +3424,8 @@ void OfflineVideoExporter::stopAndJoinWorker (bool abortEncoder)
     {
         std::lock_guard<std::mutex> lk (queueMutex_);
         pendingQueue_.clear();
+        freeCanvasPool_.clear();
+        freePcmPool_.clear();
     }
 
     teardownOfflineWorkspace (true);

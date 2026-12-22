@@ -558,7 +558,7 @@ namespace
 
                 const auto startPt = s3dOrbit.getToyCanvasBounds().getCentre().toFloat();
                 const auto dragPt  = startPt + juce::Point<float> (50.0f, 20.0f);
-                auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+                auto ms = juce::Desktop::getInstance().getMainMouseSource();
                 const auto downTime = juce::Time::getCurrentTime();
 
                 juce::MouseEvent evDown (ms, startPt,

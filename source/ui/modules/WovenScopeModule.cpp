@@ -1,4 +1,5 @@
 #include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
 
@@ -1428,7 +1429,7 @@ void WovenScopeModule::pushHistorySample (float l, float r)
 
 void WovenScopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace())
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
         return;
     processFrameSnapshot (frame);
 }
@@ -1544,25 +1545,40 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
             pushHistorySample (l, r);
         }
 
-        if (needSync)
+        const bool settledZeroDsp = (framePeak == 0.0f)
+                                 && (silentSamplesRun_ >= (std::uint64_t) kRawRingSize);
+        if (needSync && ! settledZeroDsp)
             ensureLiveSync().pushStereo (sanitizedL_.data(), sanitizedR_.data(), fresh, true);
 
         if (needBand)
         {
             ensureBandRingBuffers();
-            bandLowL.resize ((size_t) fresh);  bandLowR.resize ((size_t) fresh);
-            bandMidL.resize ((size_t) fresh);  bandMidR.resize ((size_t) fresh);
-            bandHighL.resize ((size_t) fresh); bandHighR.resize ((size_t) fresh);
-            bandSplitter.split (sanitizedL_.data(), sanitizedR_.data(), fresh,
-                                bandLowL.data(), bandLowR.data(),
-                                bandMidL.data(), bandMidR.data(),
-                                bandHighL.data(), bandHighR.data());
-            for (int k = 0; k < fresh; ++k)
+            if (settledZeroDsp)
             {
-                const size_t pos = (size_t) ((writeStart + (std::uint64_t) k) & (std::uint64_t) kRawRingMask);
-                bandLowRing_[pos]  = 0.5f * (bandLowL[(size_t) k]  + bandLowR[(size_t) k]);
-                bandMidRing_[pos]  = 0.5f * (bandMidL[(size_t) k]  + bandMidR[(size_t) k]);
-                bandHighRing_[pos] = 0.5f * (bandHighL[(size_t) k] + bandHighR[(size_t) k]);
+                for (int k = 0; k < fresh; ++k)
+                {
+                    const size_t pos = (size_t) ((writeStart + (std::uint64_t) k) & (std::uint64_t) kRawRingMask);
+                    bandLowRing_[pos]  = 0.0f;
+                    bandMidRing_[pos]  = 0.0f;
+                    bandHighRing_[pos] = 0.0f;
+                }
+            }
+            else
+            {
+                bandLowL.resize ((size_t) fresh);  bandLowR.resize ((size_t) fresh);
+                bandMidL.resize ((size_t) fresh);  bandMidR.resize ((size_t) fresh);
+                bandHighL.resize ((size_t) fresh); bandHighR.resize ((size_t) fresh);
+                bandSplitter.split (sanitizedL_.data(), sanitizedR_.data(), fresh,
+                                    bandLowL.data(), bandLowR.data(),
+                                    bandMidL.data(), bandMidR.data(),
+                                    bandHighL.data(), bandHighR.data());
+                for (int k = 0; k < fresh; ++k)
+                {
+                    const size_t pos = (size_t) ((writeStart + (std::uint64_t) k) & (std::uint64_t) kRawRingMask);
+                    bandLowRing_[pos]  = 0.5f * (bandLowL[(size_t) k]  + bandLowR[(size_t) k]);
+                    bandMidRing_[pos]  = 0.5f * (bandMidL[(size_t) k]  + bandMidR[(size_t) k]);
+                    bandHighRing_[pos] = 0.5f * (bandHighL[(size_t) k] + bandHighR[(size_t) k]);
+                }
             }
             bandWriteTotal_ = rawWriteTotal;
         }
@@ -1592,6 +1608,7 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     {
         silenceTimerSec = 0.0f;
         silentSamplesRun_ = 0;
+        silentPitchTrailRun_ = 0;
         steadySilentSnapshotPublished_ = false;
     }
 
@@ -1599,7 +1616,11 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     const bool anyTrail = (layers[0].mode == LayerMode::trail
                         || layers[1].mode == LayerMode::trail
                         || layers[2].mode == LayerMode::trail);
-    if (syncMode == SyncMode::pitch && anyTrail && liveSync_ != nullptr && liveSync_->totalSamples() >= 128)
+    const bool skipSilentPitchTrail = (framePeak == 0.0f)
+                                   && (silentSamplesRun_ >= (std::uint64_t) kRawRingSize)
+                                   && (silentPitchTrailRun_ >= kPitchTrailCapacity);
+    if (syncMode == SyncMode::pitch && anyTrail && liveSync_ != nullptr && liveSync_->totalSamples() >= 128
+        && ! skipSilentPitchTrail)
     {
         const int baseWin = juce::jlimit (192, 4096,
                                           (int) std::round (cachedSampleRate * (double) (scopeTimeMs * 0.001f)));
@@ -1622,6 +1643,8 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
         pitchTrailWriteIdx = (pitchTrailWriteIdx + 1) % kPitchTrailCapacity;
         if (pitchTrailCount < kPitchTrailCapacity)
             ++pitchTrailCount;
+        if (framePeak == 0.0f && silentSamplesRun_ >= (std::uint64_t) kRawRingSize)
+            ++silentPitchTrailRun_;
     }
 
     // Steady-state silence fast path: once the entire raw ring is zero, no active history columns remain,
@@ -2641,15 +2664,20 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
             //   - Strict integer logical X (1 column = 1 logical px, zero sub-pixel drift)
             //   - Gentle peak-preserving [0.20, 0.60, 0.20] horizontal anti-aliasing kernel
             const int maxCols = juce::jmin (historyValidCols, (int) std::ceil (histSpan) + 2);
-            renderIR_.solidCols.reserve ((size_t) juce::jmax (0, maxCols));
-
-            for (int age = 0; age < maxCols; ++age)
+            int actualCols = 0;
+            for (; actualCols < maxCols; ++actualCols)
             {
-                const float x = ! mirror ? (anchorX - (float) age) : (anchorX + (float) age);
+                const float x = ! mirror ? (anchorX - (float) actualCols) : (anchorX + (float) actualCols);
                 if (! mirror && x < histStart - 1.0f)
                     break;
                 if (mirror && x > histEnd + 1.0f)
                     break;
+            }
+            renderIR_.solidCols.resize ((size_t) actualCols);
+
+            for (int age = 0; age < actualCols; ++age)
+            {
+                const float x = ! mirror ? (anchorX - (float) age) : (anchorX + (float) age);
 
                 const auto& cPrev = fetchColByAge (juce::jmin (historyValidCols - 1, age + 1));
                 const auto& cCur  = fetchColByAge (age);
@@ -2717,12 +2745,10 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                     }
                 }
 
-                renderIR_.solidCols.push_back (sc);
+                // Write directly in left-to-right order (zero std::reverse copy over SolidColIR structs)
+                const size_t dstIdx = (size_t) (! mirror ? (actualCols - 1 - age) : age);
+                renderIR_.solidCols[dstIdx] = sc;
             }
-
-            // Ensure strictly left-to-right order for both GL strip emission and CPU Path building
-            if (! mirror && renderIR_.solidCols.size() > 1)
-                std::reverse (renderIR_.solidCols.begin(), renderIR_.solidCols.end());
         }
     }
 
@@ -2794,6 +2820,7 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                                                           * darkGlowMul));
 
     irDirty_ = false;
+    ++renderIRGen_;
 }
 
 // ==========================================================
@@ -3396,6 +3423,29 @@ void WovenScopeModule::buildGlSnapshot()
     const float effGlow = renderIR_.effectiveGlow;
     auto& verts = snap->vertices;
 
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const uint8_t silentCacheFlags = (uint8_t) ((showGrid ? 1u : 0u)
+                                              | (showRms ? 2u : 0u)
+                                              | (hoveringSeam ? 4u : 0u)
+                                              | (draggingSeam ? 8u : 0u));
+    const bool isSettledSilentIR = (! hadActiveHistoryCols_)
+                                && (silentSamplesRun_ >= (std::uint64_t) kRawRingSize)
+                                && (pendingCount_ == 0)
+                                && (instantEnv < 1.0e-4f);
+    if (isSettledSilentIR
+        && renderIRGen_ != 0
+        && glSilentCachedIrGen_ == renderIRGen_
+        && glSilentCachedCanvas_ == canvas
+        && glSilentCachedAppGen_ == curAppGen
+        && glSilentCachedFlags_ == silentCacheFlags
+        && ! glSilentCachedVerts_.empty())
+    {
+        verts = glSilentCachedVerts_;
+        snap->segments.push_back ({ 0, (int) (verts.size() / 6), Primitive::Triangles, 0 });
+        publishGlSnapshot (std::move (snap));
+        return;
+    }
+
     // Generous pre-reservation avoids reallocations per frame
     const size_t strandPasses = 2u + (effGlow > 0.02f ? 1u : 0u) + (renderIR_.showDarkHalo ? 1u : 0u);
     size_t strandSegsTotal = 0;
@@ -3404,7 +3454,6 @@ void WovenScopeModule::buildGlSnapshot()
             strandSegsTotal += renderIR_.strands[(size_t) si].pts.size() - 1;
     const size_t histReserve = renderIR_.bars.size() * 324u + renderIR_.solidCols.size() * 432u;
 
-    const auto curAppGen = PinkXP::getAppearanceGeneration();
     const uint8_t curBgFlags = (uint8_t) ((showGrid ? 1u : 0u)
                                         | (renderIR_.useDarkCanvas ? 2u : 0u)
                                         | (renderIR_.transparentBg ? 4u : 0u)
@@ -3627,6 +3676,15 @@ void WovenScopeModule::buildGlSnapshot()
         const auto hintCol = renderIR_.hintColour.withAlpha (draggingSeam ? 0.72f : 0.42f);
         appendClampedQuad (verts, geom.splitX - 0.75f, clip.getY() + 2.0f,
                            geom.splitX + 0.75f, clip.getBottom() - 2.0f, hintCol, clip);
+    }
+
+    if (isSettledSilentIR)
+    {
+        glSilentCachedVerts_  = verts;
+        glSilentCachedIrGen_  = renderIRGen_;
+        glSilentCachedCanvas_ = canvas;
+        glSilentCachedAppGen_ = curAppGen;
+        glSilentCachedFlags_  = silentCacheFlags;
     }
 
     if (! verts.empty())

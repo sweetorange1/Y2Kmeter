@@ -67,56 +67,71 @@ void Tracker::rebuildBinLut (int numBins, double binHz) noexcept
     }
 }
 
-Info Tracker::pushSpectrum (const float* mag, int numBins, double binHz, float dtSec) noexcept
+Info Tracker::pushSpectrum (const float* mag, int numBins, double binHz, float dtSec, bool knownSilent) noexcept
 {
     if (mag == nullptr || numBins < 8 || binHz <= 0.0)
         return published;
 
-    if (numBins != lutBins || binHz != lutBinHz)
-        rebuildBinLut (numBins, binHz);
-
     const float dt = (dtSec > 0.0f && dtSec < 0.5f) ? dtSec : (1.0f / 60.0f);
 
-    // ---------- 1) 12 音级折叠（线性插值，避免半音边界跳变）----------
+    // ---------- 1) 12 音级折叠（线性插值，避免半音边界跳变；已知静音帧直接跳过 1024-bin 扫描）----------
     std::array<float, (size_t) kPitchClasses> raw {};
     float peakMag = 0.0f;
+    int   bestBin = -1;
 
-    for (int k = firstBin; k < lastBin; ++k)
+    if (! knownSilent)
     {
-        const float m = mag[(size_t) k];
-        if (! (m > 0.0f) || ! std::isfinite (m))
-            continue;
+        if (numBins != lutBins || binHz != lutBinHz)
+            rebuildBinLut (numBins, binHz);
 
-        peakMag = std::max (peakMag, m);
+        for (int k = firstBin; k < lastBin; ++k)
+        {
+            const float m = mag[(size_t) k];
+            if (! (m > 0.0f) || ! std::isfinite (m))
+                continue;
 
-        const BinInfo& b = binLut[(size_t) k];
-        const float w = m * m * b.tilt;
+            if (m > peakMag)
+            {
+                peakMag = m;
+                bestBin = k;
+            }
 
-        raw[(size_t) b.pc]                          += w * (1.0f - b.frac);
-        raw[(size_t) ((b.pc + 1) % kPitchClasses)]  += w * b.frac;
+            const BinInfo& b = binLut[(size_t) k];
+            const float w = m * m * b.tilt;
+
+            raw[(size_t) b.pc]                          += w * (1.0f - b.frac);
+            raw[(size_t) ((b.pc + 1) % kPitchClasses)]  += w * b.frac;
+        }
+
+        float sum = 0.0f;
+        for (float v : raw)
+            sum += v;
+
+        if (sum > 0.0f)
+        {
+            const float invSum = 1.0f / sum;
+            for (float& v : raw)
+                v *= invSum;
+        }
     }
-
-    float sum = 0.0f;
-    for (float v : raw)
-        sum += v;
-
-    if (sum > 0.0f)
-        for (float& v : raw)
-            v /= sum;
 
     // ---------- 2) 时间平滑（换音时色相滑动而不是硬切）----------
     const float a = 1.0f - std::exp (-dt / kSmoothTau);
-    for (int i = 0; i < kPitchClasses; ++i)
-        chroma[(size_t) i] += a * (raw[(size_t) i] - chroma[(size_t) i]);
-
     float total = 0.0f;
-    for (float v : chroma)
-        total += v;
+    for (int i = 0; i < kPitchClasses; ++i)
+    {
+        chroma[(size_t) i] += a * (raw[(size_t) i] - chroma[(size_t) i]);
+        if (chroma[(size_t) i] < 1.0e-20f)
+            chroma[(size_t) i] = 0.0f;
+        total += chroma[(size_t) i];
+    }
 
     if (total < 1.0e-4f)
     {
         published.valid      = false;
         published.confidence *= 0.85f;   // 静音时置信度衰减，色相保留
+        if (published.confidence < 1.0e-12f)
+            published.confidence = 0.0f;
         return published;
     }
 
@@ -133,16 +148,24 @@ Info Tracker::pushSpectrum (const float* mag, int numBins, double binHz, float d
             peak = i;
     }
 
-    // ---------- 4) 主音级 ±1 桶内的圆周重心 → 连续色相 ----------
+    // ---------- 4) 主音级 ±1 桶内的圆周重心 → 连续色相（预计算 12 音级单位圆常量）----------
+    static constexpr double kCos12[12] = {
+         1.0,  0.8660254037844386,  0.5,  0.0, -0.5, -0.8660254037844386,
+        -1.0, -0.8660254037844386, -0.5, -0.0,  0.5,  0.8660254037844386
+    };
+    static constexpr double kSin12[12] = {
+         0.0,  0.5,  0.8660254037844386,  1.0,  0.8660254037844386,  0.5,
+         0.0, -0.5, -0.8660254037844386, -1.0, -0.8660254037844386, -0.5
+    };
+
     double cx = 0.0, cy = 0.0, localSum = 0.0;
     for (int d = -1; d <= 1; ++d)
     {
         const int    idx = ((peak + d) % kPitchClasses + kPitchClasses) % kPitchClasses;
-        const double ang = kTwoPi * (double) idx / (double) kPitchClasses;
         const double ww  = (double) w[(size_t) idx];
 
-        cx += ww * std::cos (ang);
-        cy += ww * std::sin (ang);
+        cx += ww * kCos12[idx];
+        cy += ww * kSin12[idx];
         localSum += ww;
     }
 
@@ -154,18 +177,8 @@ Info Tracker::pushSpectrum (const float* mag, int numBins, double binHz, float d
             hue += 1.0;
     }
 
-    // ---------- 5) 主峰频率（读数用）：带内最大 bin + 对数抛物线插值 ----------
-    int   bestBin = -1;
-    float bestMag = 0.0f;
-    for (int k = firstBin; k < lastBin; ++k)
-    {
-        const float m = mag[(size_t) k];
-        if (m > bestMag)
-        {
-            bestMag = m;
-            bestBin = k;
-        }
-    }
+    // ---------- 5) 主峰频率（已在第 1 步同趟扫描得出 bestBin / peakMag，无需二次遍历 1024 bin）----------
+    const float bestMag = peakMag;
 
     double hz = 0.0;
     if (bestBin > 0 && bestBin + 1 < numBins && bestMag > 0.0f)

@@ -1225,7 +1225,23 @@ private:
     {
         if (foregroundExeProvider_)
             return foregroundExeProvider_();
-        return getWindowsForegroundProcessExeName();
+        HWND fg = ::GetForegroundWindow();
+        if (fg == nullptr)
+        {
+            cachedFgHwnd_ = 0;
+            cachedFgPid_  = 0;
+            cachedFgExe_.clear();
+            return {};
+        }
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId (fg, &pid);
+        const auto fgKey = reinterpret_cast<uintptr_t> (fg);
+        if (fgKey == cachedFgHwnd_ && pid == cachedFgPid_)
+            return cachedFgExe_;
+        cachedFgHwnd_ = fgKey;
+        cachedFgPid_  = pid;
+        cachedFgExe_  = getWindowsForegroundProcessExeName();
+        return cachedFgExe_;
     }
 
     static LRESULT CALLBACK subclassProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
@@ -1281,6 +1297,9 @@ private:
     uintptr_t   lastSysCommandCloseHwnd_   = 0;
     juce::int64 lastSysCommandCloseTickMs_ = 0;
     juce::int64 lastSteamForegroundTickMs_ = 0;
+    mutable uintptr_t    cachedFgHwnd_     = 0;
+    mutable DWORD        cachedFgPid_      = 0;
+    mutable juce::String cachedFgExe_;
    #endif
 
     juce::Array<uintptr_t>        attachedHwnds_;

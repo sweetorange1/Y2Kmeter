@@ -13,6 +13,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include <array>
 #include <memory>
 #include <vector>
 #include <atomic>
@@ -160,13 +161,20 @@ struct ToyActor
     float ttl = 8.0f;
     bool  alive = true;
 
-    juce::Rectangle<float> prevBounds;
-    bool                   hasPrevBounds = false;
+    juce::Rectangle<float>   prevBounds;
+    juce::RectangleList<int> prevDirtyRects;
+    bool                     hasPrevBounds = false;
 
     virtual ~ToyActor() = default;
     virtual void step (float dt, ToyDirector& dir) = 0;
     virtual void paint (juce::Graphics& g, ToyDirector& dir) = 0;
     virtual juce::Rectangle<float> getBounds() const = 0;
+    virtual void appendDirtyRects (juce::RectangleList<int>& out) const
+    {
+        const auto b = getBounds().getSmallestIntegerContainer();
+        if (! b.isEmpty())
+            out.addWithoutMerging (b);
+    }
     virtual bool isHighDetailForPerformance() const { return false; }
     virtual bool simplifyForPerformance() { return false; }
     virtual bool restoreDetailForPerformance() { return false; }
@@ -487,12 +495,10 @@ private:
     bool  fitDrawSize_   = true;
     float physicalScale_ = 1.0f;
 
-    // GL 单图集增量上传状态（后台/消息线程写入，GL 线程按 dirty 位图去重 drain）
+    // GL 单图集增量上传状态（后台/消息线程标记 dirty，GL 线程按需直接从 SoftwareImageType 转换上传，省去 3.43 MB 常驻重复缓冲）
     juce::CriticalSection glAtlasLock_;
     std::atomic<uint32_t> glAtlasGen_ { 1 };
-    std::vector<uint8_t> glSlotPixels_[(int) EmojiId::Count][(int) Size::Count];
-    int  glSlotW_[(int) EmojiId::Count][(int) Size::Count] {};
-    int  glSlotH_[(int) EmojiId::Count][(int) Size::Count] {};
+    std::atomic<bool>     glAnySlotDirty_ { false };
     bool glSlotHasThemed_[(int) EmojiId::Count][(int) Size::Count] {};
     bool glSlotDirty_[(int) EmojiId::Count][(int) Size::Count] {};
 
@@ -506,9 +512,7 @@ private:
     void bakeThemedOne (EmojiId id, Size size);
     void bakeBaseSlot (EmojiId id, Size size, WinEmojiRenderer* winRenderer, bool allowJuceFallback, bool publishBaseToGl);
     void bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& params);
-    void enqueueGlSlotLocked (int emojiIndex, int sizeIndex, const juce::Image& src, bool isThemed);
-    void publishGlSlotPremul (int emojiIndex, int sizeIndex, int w, int h,
-                              std::vector<uint8_t>&& premulRgba, bool isThemed, uint32_t expectedEpoch);
+    void markGlSlotDirty (int emojiIndex, int sizeIndex, bool isThemed, uint32_t expectedEpoch);
     bool probe  (const juce::Image& white, const juce::Image& black, float coverageThreshold);
 
     static float duotoneStrengthFor (PinkXP::ThemeId themeId) noexcept;
@@ -527,6 +531,7 @@ public:
     ModuleToyState (ModulePanel& owner, ToyDirector& dir);
 
     juce::Rectangle<int> step (float dt);
+    void stepInto (float dt, juce::RectangleList<int>& outDirty);
     void paint (juce::Graphics& g);
     void clear();
 
@@ -626,6 +631,10 @@ private:
     bool   hadGlSpritesLastFrame_ = false;
     uint64_t glSnapshotVersion_   = 0;
     std::vector<juce::Rectangle<int>> exclusionScratch_;
+    juce::RectangleList<int>          moduleDirtyScratch_;
+    std::vector<ToyActor*>            oldestScratch_;
+    std::vector<ToyActor*>            youngestScratch_;
+    std::array<std::shared_ptr<y2ktoy::GlToySnapshot>, 3> glSnapshotPool_;
 
     friend class ToyOverlay;
     friend class ToyDirector;
@@ -680,6 +689,8 @@ public:
     void mouseForceField (juce::Point<float> editorPos, float dtSec);
     bool tryPopEmoji (juce::Point<float> editorPos);
     void stopSpraying() { spraying_ = false; }
+    bool isSpraying() const noexcept { return spraying_; }
+    bool hasPendingConfettiRain() const noexcept { return confettiRainRemaining_ > 0; }
 
     int  comboCountForFx() const noexcept { return comboCount_; }
 

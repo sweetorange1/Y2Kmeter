@@ -167,6 +167,80 @@ bool isKnownBroadcasterProcessName (const juce::String& exeNameOrPath) noexcept
     return false;
 }
 
+#if JUCE_WINDOWS
+namespace
+{
+    bool isKnownBroadcasterProcessNameWide (const wchar_t* rawPath) noexcept
+    {
+        if (rawPath == nullptr || rawPath[0] == L'\0')
+            return false;
+
+        const wchar_t* base = rawPath;
+        for (const wchar_t* p = rawPath; *p != L'\0'; ++p)
+            if (*p == L'/' || *p == L'\\')
+                base = p + 1;
+
+        while (*base == L' ' || *base == L'\t')
+            ++base;
+
+        size_t len = 0;
+        while (base[len] != L'\0')
+            ++len;
+        while (len > 0 && (base[len - 1] == L' ' || base[len - 1] == L'\t'))
+            --len;
+
+        auto toLowerAscii = [] (wchar_t c) noexcept -> wchar_t
+        {
+            return (c >= L'A' && c <= L'Z') ? (wchar_t) (c + (L'a' - L'A')) : c;
+        };
+
+        if (len >= 4
+            && base[len - 4] == L'.'
+            && toLowerAscii (base[len - 3]) == L'e'
+            && toLowerAscii (base[len - 2]) == L'x'
+            && toLowerAscii (base[len - 1]) == L'e')
+        {
+            len -= 4;
+            while (len > 0 && (base[len - 1] == L' ' || base[len - 1] == L'\t'))
+                --len;
+        }
+
+        if (len == 0 || len >= 96)
+            return len >= 96 ? isKnownBroadcasterProcessName (juce::String (rawPath)) : false;
+
+        wchar_t lower[96];
+        for (size_t i = 0; i < len; ++i)
+            lower[i] = toLowerAscii (base[i]);
+        lower[len] = L'\0';
+
+        auto eq = [&] (const wchar_t* lit) noexcept -> bool { return std::wcscmp (lower, lit) == 0; };
+        auto starts = [&] (const wchar_t* pre, size_t n) noexcept -> bool
+        {
+            return len >= n && std::wmemcmp (lower, pre, n) == 0;
+        };
+
+        if (eq (L"obs64") || eq (L"obs32") || eq (L"obs"))
+            return true;
+        if (eq (L"streamlabs obs") || eq (L"streamlabs desktop") || eq (L"streamlabs"))
+            return true;
+        if (eq (L"xsplit") || starts (L"xsplit.", 7) || starts (L"xsplit ", 7))
+            return true;
+        if (eq (L"prismlivestudio") || eq (L"prismlivestudio64") || eq (L"prism live studio"))
+            return true;
+        if (eq (L"twitchstudio") || eq (L"twitchstudioagent") || eq (L"twitch studio"))
+            return true;
+        if (eq (L"livehime") || eq (L"bilibili livehime") || starts (L"livehime", 8))
+            return true;
+        if (eq (L"douyinlivestudio") || eq (L"webcastmate") || eq (L"mediasdk_server") || eq (L"awemelive"))
+            return true;
+        if (std::wcsstr (lower, L"\u76F4\u64AD\u4F34\u4FA3") != nullptr)
+            return true;
+
+        return false;
+    }
+}
+#endif
+
 bool BroadcasterProcessMonitor::isBroadcasterRunning (double nowSeconds) noexcept
 {
     if (testOverrideActive_)
@@ -192,7 +266,7 @@ bool BroadcasterProcessMonitor::isBroadcasterRunning (double nowSeconds) noexcep
         {
             do
             {
-                if (isKnownBroadcasterProcessName (juce::String (pe.szExeFile)))
+                if (isKnownBroadcasterProcessNameWide (pe.szExeFile))
                 {
                     found = true;
                     break;

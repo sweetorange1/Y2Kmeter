@@ -403,6 +403,8 @@ void SystemMediaService::handleBackendSnapshot (SystemMediaSnapshot incoming)
 
     incoming.serial = ++serialCounter_;
     liveSnapshot_   = std::move (incoming);
+    if (! mockEnabled_)
+        publishedSerial_.store (liveSnapshot_.serial, std::memory_order_release);
 }
 
 SystemMediaSnapshot SystemMediaService::getSnapshot() const
@@ -411,6 +413,23 @@ SystemMediaSnapshot SystemMediaService::getSnapshot() const
     if (mockEnabled_)
         return mockSnapshot_;
     return liveSnapshot_;
+}
+
+uint32_t SystemMediaService::getSerial() const noexcept
+{
+    return publishedSerial_.load (std::memory_order_acquire);
+}
+
+bool SystemMediaService::getSnapshotIfChanged (uint32_t& ioLastSerial, SystemMediaSnapshot& outSnapshot) const
+{
+    const uint32_t cur = publishedSerial_.load (std::memory_order_acquire);
+    if (cur == ioLastSerial)
+        return false;
+
+    std::lock_guard<std::mutex> lk (mutex_);
+    outSnapshot  = mockEnabled_ ? mockSnapshot_ : liveSnapshot_;
+    ioLastSerial = publishedSerial_.load (std::memory_order_relaxed);
+    return true;
 }
 
 bool SystemMediaService::playPause()     { return sendCommand (TransportCommand::playPause); }
@@ -457,6 +476,7 @@ void SystemMediaService::setMockSnapshotOverride (bool enabled, const SystemMedi
             if (mockSnapshot_.artworkGen == 0 && mockSnapshot_.artwork.isValid())
                 mockSnapshot_.artworkGen = ++artworkGen_;
             mockSnapshot_.serial = ++serialCounter_;
+            publishedSerial_.store (mockSnapshot_.serial, std::memory_order_release);
             // 启用 Mock 时停止真实 OS 后端，保证单测与离屏截图 100% 确定性隔离
             if (backend_ != nullptr)
                 toStop = std::move (backend_);
@@ -464,6 +484,7 @@ void SystemMediaService::setMockSnapshotOverride (bool enabled, const SystemMedi
         else
         {
             mockSnapshot_ = {};
+            publishedSerial_.store (liveSnapshot_.serial, std::memory_order_release);
             if (consumerCount_ > 0 && ! shuttingDown_ && backend_ == nullptr)
             {
                 backend_ = createPlatformMediaBackend();

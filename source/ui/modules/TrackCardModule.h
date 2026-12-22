@@ -376,6 +376,7 @@ private:
 
     // 绘制期记录的命中与丝印矩形
     juce::Rectangle<int> coverHitRc_;
+    juce::Rectangle<int> peakLedRc_;
     juce::Rectangle<int> titleHitRc_;
     juce::Rectangle<int> producerHitRc_;
     juce::Rectangle<int> bpmHitRc_;
@@ -385,6 +386,8 @@ private:
     juce::Rectangle<int> progressBarRc_;
     juce::String         lastHwBadgeText_;
     bool                 cardHovered_ = false;
+    int                  lastPaintedPeakLit_ = -1;
+    uint32_t             lastPolledMediaSerial_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackCardModule)
 };

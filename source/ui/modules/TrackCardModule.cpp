@@ -1,4 +1,5 @@
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 
 #include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
@@ -8,10 +9,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
-
-#if JUCE_WINDOWS
- #include "source/ui/WinWicImageLoader.h"
-#endif
+#include "source/ui/WinWicImageLoader.h"
 
 #include <cmath>
 #include <cstring>
@@ -267,14 +265,14 @@ namespace
         if (! TrackCardModule::validateCoverImageHeaderBytes (data, sizeBytes, maxSide, 8u * 1024u * 1024u))
             return {};
 
-        // 1) Try JUCE built-in ImageFileFormat first, then Windows WIC (IWICImagingFactory) fallback for .webp / .bmp
+        // 1) Try JUCE built-in ImageFileFormat first, then cross-platform native fallback
+        //    (Windows WIC / macOS ImageIO via decodeMemorySafe) for .webp / .bmp cover art.
         if (auto raw = juce::ImageFileFormat::loadFrom (data, sizeBytes); raw.isValid())
             return makeSquareSoftwareCover (raw, resolveMasterCoverSide (raw));
 
-       #if JUCE_WINDOWS
-        if (auto wicImg = y2k::winwic::decodeMemoryToSoftwareArgb (data, sizeBytes, maxSide); wicImg.isValid())
-            return makeSquareSoftwareCover (wicImg, resolveMasterCoverSide (wicImg));
-       #endif
+        if (auto nativeImg = y2k::winwic::decodeMemorySafe (data, sizeBytes, maxSide); nativeImg.isValid())
+            return makeSquareSoftwareCover (nativeImg, resolveMasterCoverSide (nativeImg));
+
         return {};
     }
 
@@ -2600,7 +2598,8 @@ void TrackCardModule::updateSubscriptions()
     {
         if (mediaSub_ == nullptr)
             mediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
-        latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        latestMediaSnap_       = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        lastPolledMediaSerial_ = latestMediaSnap_.serial;
         rebuildCachedCoversIfNeeded (latestMediaSnap_);
     }
     else
@@ -2640,7 +2639,8 @@ void TrackCardModule::updateSubscriptions()
 
 void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    bool dirty = false;
+    bool ledDirty  = false;
+    bool spinDirty = false;
 
     float nextPeak = hub_.getLatestInputRmsDb();
     if (frame.has (AnalyserHub::Kind::Loudness))
@@ -2652,27 +2652,33 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (nextPeak > -54.0f)
         lastAudioActiveSec_ = nowSec;
 
-    if (std::abs (nextPeak - livePeakDb_) >= 1.2f)
+    livePeakDb_ = nextPeak;
+    const float effectivePeak = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+    const int nextLit = juce::roundToInt (juce::jlimit (0.0f, 1.0f, (effectivePeak + 54.0f) / 54.0f) * 8.0f);
+    if (nextLit != lastPaintedPeakLit_)
     {
-        livePeakDb_ = nextPeak;
-        dirty = true;
+        lastPaintedPeakLit_ = nextLit;
+        ledDirty = true;
     }
 
     if (isSoftwarePaintTarget() && showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused)
     {
         const bool offlineSpin = (spinMode_ == SpinMode::alwaysSpin) || (nextPeak > -60.0f) || (discAngularVel_ > 0.02f);
         if (advanceSpinPhysics (1.0 / 60.0, offlineSpin))
-            dirty = true;
+            spinDirty = true;
     }
     else if (activeTimerHz_ > 0 && activeTimerHz_ < 30 && computeDesiredSpinActive())
     {
         updateSubscriptions();
     }
 
-    if (dirty && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
+    if ((ledDirty || spinDirty) && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
     {
         lastFramePaintSec_ = nowSec;
-        repaintFrameContent();
+        if (! isSoftwarePaintTarget() && ! spinDirty && ledDirty && ! peakLedRc_.isEmpty())
+            repaint (peakLedRc_.expanded (2));
+        else
+            repaintFrameContent();
     }
 }
 
@@ -2699,15 +2705,15 @@ void TrackCardModule::timerCallback()
         return;
     }
 
-    bool dirty = false;
+    bool fullDirty = false;
+    bool spinDirty = false;
     if (! isPluginHost_ && followSystem_)
     {
-        const auto next = y2k::media::SystemMediaService::getInstance().getSnapshot();
-        if (next.serial != latestMediaSnap_.serial)
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        if (y2k::lab::pollMediaSnapshotIfChanged (svc, lastPolledMediaSerial_, latestMediaSnap_))
         {
-            latestMediaSnap_ = next;
             rebuildCachedCoversIfNeeded (latestMediaSnap_);
-            dirty = true;
+            fullDirty = true;
         }
     }
 
@@ -2715,7 +2721,7 @@ void TrackCardModule::timerCallback()
     if (isPluginHost_ && (showTransportBar_ || showBpmKey_))
     {
         if (pollPlayheadChangeForTest())
-            dirty = true;
+            fullDirty = true;
     }
 
     if (showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused)
@@ -2726,15 +2732,22 @@ void TrackCardModule::timerCallback()
 
         const bool wantSpin = computeDesiredSpinActive();
         if (advanceSpinPhysics (dtSec, wantSpin))
-            dirty = true;
+            spinDirty = true;
 
         const bool needFast = wantSpin || discAngularVel_ > 0.02f;
         if ((needFast && activeTimerHz_ != 30) || (! needFast && activeTimerHz_ == 30))
             updateSubscriptions();
     }
 
-    if (dirty)
+    if (fullDirty)
         repaintFrameContent();
+    else if (spinDirty)
+    {
+        if (! coverHitRc_.isEmpty())
+            repaint (coverHitRc_.expanded (4));
+        else
+            repaintFrameContent();
+    }
 }
 
 void TrackCardModule::rebuildCachedCoversIfNeeded (const y2k::media::SystemMediaSnapshot& snap)
@@ -4715,13 +4728,16 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
     // 左侧 1:1 封面 / Logo 槽（阴影、圆角与表框完全跟随当前皮肤）
+    const auto clipRc = g.getClipBounds();
+    peakLedRc_ = {};
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (200))
     {
         const int maxSide = juce::jmin (PinkXP::ui (150), juce::jmin (work.getHeight() - 2, work.getWidth() * 34 / 100));
         const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight() - 2);
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
+        if (clipRc.intersects (artRc.expanded (6)))
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
         work.removeFromLeft (PinkXP::ui (11));
     }
 
@@ -4742,9 +4758,13 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         if (showBpmKey_ && topRow.getWidth() >= PinkXP::ui (140))
         {
             const auto ledRc = topRow.removeFromRight (PinkXP::ui (54));
+            peakLedRc_       = ledRc;
             topRow.removeFromRight (PinkXP::ui (5));
-            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
+            if (clipRc.intersects (ledRc.expanded (2)))
+            {
+                const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+                drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
+            }
         }
 
         auto addTag = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHitRc)
@@ -4798,10 +4818,12 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         pairRc.removeFromTop (gapTp);
     producerHitRc_   = pairRc;
 
-    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+        && clipRc.intersects (titleHitRc_.expanded (4)))
         drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
 
-    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
+        && clipRc.intersects (producerHitRc_.expanded (4)))
     {
         auto pRc = producerHitRc_;
         if (prodText.isNotEmpty() && pRc.getWidth() >= PinkXP::ui (40))
@@ -4815,7 +4837,8 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
+    if (clipRc.intersects (footerRc.expanded (4)))
+        drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
@@ -5004,6 +5027,7 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
     const int  minTextH   = juce::jlimit (PinkXP::ui (36), PinkXP::ui (96),
                                           PinkXP::ui (juce::roundToInt (46.0f * juce::jlimit (0.85f, 1.55f, scale))));
 
+    const auto clipRc = g.getClipBounds();
     if (showCoverSlot_)
     {
         const int availForArt = work.getHeight() - minTextH - tagRowH - PinkXP::ui (8);
@@ -5015,7 +5039,8 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
             const auto artRow = work.removeFromTop (side);
             const auto artRc  = artRow.withSizeKeepingCentre (side, side);
             coverHitRc_       = artRc;
-            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
+            if (clipRc.intersects (artRc.expanded (6)))
+                drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
             work.removeFromTop (PinkXP::ui (8));
         }
     }
@@ -5046,10 +5071,12 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
 
     producerHitRc_ = pairRc;
 
-    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+    if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
+        && clipRc.intersects (titleHitRc_.expanded (4)))
         drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true);
 
-    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
+    if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
+        && clipRc.intersects (producerHitRc_.expanded (4)))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
         drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centred, prodFont,

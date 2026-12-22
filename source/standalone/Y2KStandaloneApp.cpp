@@ -1655,10 +1655,14 @@ public:
             handleClickThroughLifecycleTransition();
         }
 
-        // 6.5) 200ms 心跳（Steam 官方要求 RunCallbacks 至少 1Hz）
-        //      y2k::steam::tick()：驱动 Steam 回调（成就通知 / 云状态）。
-        //      非 Steam 构建里是空实现，定时器本身成本可忽略。
+        // 6.5) 动态频率心跳（Steam 官方要求 RunCallbacks 至少 1Hz）：
+        //      正常态以 1000ms (1Hz) 驱动，消除空闲 5Hz 消息线程唤醒；
+        //      进入 frozen / silenceEco / 桌宠全屏隐身态时自动升至 200ms (5Hz) 保证 <= 200ms 瞬时唤醒。
+       #if JUCE_MAC
         startTimer (200);
+       #else
+        startTimer (1000);
+       #endif
 
         // 6.6) P01 Round 2：统一使用独立非云端 Y2Kmeter.telemetry（与 VST3/AU 共享同一 UUID，
         //      绝不写入受 Steam Auto-Cloud 同步的 Y2Kmeter.settings；首次升级一次性无损迁移旧 UUID）
@@ -2332,15 +2336,28 @@ private:
         y2k::ach::onSteamTick();
         syncSteamExitWindowCloseGuard();
 
-        // 非正常态（frozen / silenceEco / 桌宠因全屏隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
+        // 非正常态（frozen / silenceEco / 桌宠因全屏隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒；
+        // 常规态降回 1Hz（1000ms），满足 Steam RunCallbacks >= 1Hz 要求并省去 80% 空闲定时器唤醒。
         const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal)
                                 || (cachedEditor != nullptr
                                     && cachedEditor->isVirtuPetHiddenByFullscreen()
                                     && ! cachedEditor->isVirtuPetHiddenInTray());
+       #if JUCE_MAC
+        constexpr int kNormalTimerMs = 200;
+       #else
+        constexpr int kNormalTimerMs = 1000;
+       #endif
+        const int curIntervalMs  = getTimerInterval();
+        const int wantIntervalMs = fastPowerPoll ? 200 : kNormalTimerMs;
+        if (curIntervalMs != wantIntervalMs)
+            startTimer (wantIntervalMs);
+
         if (fastPowerPoll)
             handlePowerThrottleTick();
 
-        if (++audioActivityPollSubTick_ >= 5)
+        const int subTickStep = (curIntervalMs >= 900) ? 5 : 1;
+        audioActivityPollSubTick_ += subTickStep;
+        if (audioActivityPollSubTick_ >= 5)
         {
             audioActivityPollSubTick_ = 0;
             if (! fastPowerPoll)
@@ -5949,16 +5966,19 @@ private:
         if (PinkXP::isWallpaperOriginalBackdrop() && (++wallpaperCaptureWatchTicks_ >= 3))
         {
             wallpaperCaptureWatchTicks_ = 0;
-            const auto probeCap = y2k::standalone::captureWindowsDesktopWallpaperForMonitor (
+            // 先走零解码元数据探测（COM IDesktopWallpaper / 文件时间戳），仅当壁纸路径或修改时间真变时才解码 4K 位图！
+            const auto meta = y2k::standalone::probeWindowsDesktopWallpaperMetadataForMonitor (
                 wallpaperHost_.targetMonitorHandle(), wallpaperHost_.targetMonitorRectPx());
             if (! wallpaperSysCaptureLoaded_
-                || probeCap.sourcePath != lastWallpaperCapturePath_
-                || probeCap.fileModTimeMs != lastWallpaperCaptureMtimeMs_)
+                || meta.sourcePath != lastWallpaperCapturePath_
+                || meta.fileModTimeMs != lastWallpaperCaptureMtimeMs_)
             {
-                lastWallpaperCapturePath_    = probeCap.sourcePath;
-                lastWallpaperCaptureMtimeMs_ = probeCap.fileModTimeMs;
+                const auto fullCap = y2k::standalone::captureWindowsDesktopWallpaperForMonitor (
+                    wallpaperHost_.targetMonitorHandle(), wallpaperHost_.targetMonitorRectPx());
+                lastWallpaperCapturePath_    = fullCap.sourcePath;
+                lastWallpaperCaptureMtimeMs_ = fullCap.fileModTimeMs;
                 wallpaperSysCaptureLoaded_   = true;
-                cachedEditor->setWallpaperSystemCapture (probeCap, wallpaperHost_.targetMonitorRectPx());
+                cachedEditor->setWallpaperSystemCapture (fullCap, wallpaperHost_.targetMonitorRectPx());
             }
         }
     }

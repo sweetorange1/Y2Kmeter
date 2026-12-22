@@ -59,6 +59,7 @@ public:
     ~Y2KTooltipWindow() override;
 
     juce::String getTipFor (juce::Component& c) override;
+    void visibilityChanged() override;
 
     // 鼠标在仪表内容区需静止多久才弹出说明（ms）
     static constexpr juce::uint32 kContentStillMs = 700;

@@ -90,16 +90,27 @@ namespace
 
         void sample (Snapshot& s) override
         {
+            sampleMasked (s, kAllMetricsMask);
+        }
+
+        void sampleMasked (Snapshot& s, juce::uint32 wantedMask) override
+        {
             const double now = juce::Time::getMillisecondCounterHiRes();
             const double dt  = lastSampleMs > 0.0 ? (now - lastSampleMs) / 1000.0 : 0.0;
             lastSampleMs = now;
 
-            sampleCpu (s);
-            sampleMemory (s);
-            sampleGpu (s);
-            sampleDisk (s, dt);
-            sampleNetwork (s, dt);
-            samplePower (s);
+            if ((wantedMask & metricBit (Metric::cpu)) != 0u)
+                sampleCpu (s);
+            if ((wantedMask & metricBit (Metric::ram)) != 0u)
+                sampleMemory (s);
+            if ((wantedMask & (metricBit (Metric::gpu) | metricBit (Metric::vram))) != 0u)
+                sampleGpu (s);
+            if ((wantedMask & metricBit (Metric::disk)) != 0u)
+                sampleDisk (s, dt);
+            if ((wantedMask & (metricBit (Metric::netDown) | metricBit (Metric::netUp))) != 0u)
+                sampleNetwork (s, dt);
+            if ((wantedMask & metricBit (Metric::battery)) != 0u)
+                samplePower (s);
             sampleUptime (s);
 
             s.gpuName = gpuName;

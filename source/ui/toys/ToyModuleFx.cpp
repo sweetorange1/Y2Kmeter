@@ -420,6 +420,55 @@ namespace
                     b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
             return b.finish (canvas, 8.0f);
         }
+
+        void appendDirtyRects (juce::RectangleList<int>& out) const override
+        {
+            if (std::exp (-4.2f * age) > 0.02f)
+            {
+                ToyActor::appendDirtyRects (out);
+                return;
+            }
+            auto emit = [&] (const BoundsAccum& acc)
+            {
+                const auto r = acc.finish (canvas, 8.0f).getSmallestIntegerContainer();
+                if (! r.isEmpty())
+                    out.addWithoutMerging (r);
+            };
+            if (age < 0.42f)
+            {
+                BoundsAccum b;
+                b.includePoint (pluckX, pluckCurveY, 26.0f);
+                emit (b);
+            }
+            for (int h = 0; h < harmonicCount; ++h)
+            {
+                const float ha = age - 0.06f * (float) (h + 1);
+                if (ha > 0.0f && ha < 0.85f)
+                {
+                    BoundsAccum b;
+                    const auto& pt = harmonics[(size_t) h];
+                    b.includeRect (pt.x - 18.0f, pt.y - 18.0f, pt.x + 18.0f, inner.getBottom());
+                    emit (b);
+                }
+            }
+            for (const auto& s : surfers)
+            {
+                BoundsAccum b;
+                for (int i = 0; i < s.trailCount; ++i)
+                    b.includePoint (s.trail[(size_t) i].x, s.trail[(size_t) i].y, 4.0f);
+                if (! s.finished)
+                    b.includePoint (s.x, s.y, 4.5f);
+                emit (b);
+            }
+            if (sparkCount > 0)
+            {
+                BoundsAccum b;
+                for (int i = 0; i < sparkCount; ++i)
+                    if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                        b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
+                emit (b);
+            }
+        }
     };
 
     // ------------------------------------------------------
@@ -702,6 +751,46 @@ namespace
                 if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
                     b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
             return b.finish (lane, 8.0f);
+        }
+
+        void appendDirtyRects (juce::RectangleList<int>& out) const override
+        {
+            auto emit = [&] (const BoundsAccum& acc)
+            {
+                const auto r = acc.finish (lane, 8.0f).getSmallestIntegerContainer();
+                if (! r.isEmpty())
+                    out.addWithoutMerging (r);
+            };
+            if (age < 0.35f)
+            {
+                BoundsAccum b;
+                b.includeRect (originX - 24.0f, inner.getY(), originX + 24.0f, inner.getBottom());
+                emit (b);
+            }
+            for (const auto& fr : fronts)
+            {
+                BoundsAccum b;
+                for (int i = 0; i < fr.trailCount; ++i)
+                {
+                    b.includePoint (fr.topTrail[(size_t) i].x, fr.topTrail[(size_t) i].y, 4.0f);
+                    b.includePoint (fr.botTrail[(size_t) i].x, fr.botTrail[(size_t) i].y, 4.0f);
+                }
+                if (! fr.finished)
+                {
+                    b.includePoint (fr.x, fr.yTop, 4.5f);
+                    b.includePoint (fr.x, fr.yBot, 4.5f);
+                }
+                emit (b);
+            }
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                {
+                    BoundsAccum b;
+                    b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
+                    emit (b);
+                }
+            }
         }
     };
 
@@ -2477,6 +2566,40 @@ namespace
                     b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
             return b.finish (plot, 8.0f);
         }
+
+        void appendDirtyRects (juce::RectangleList<int>& out) const override
+        {
+            auto emit = [&] (const BoundsAccum& acc)
+            {
+                const auto r = acc.finish (plot, 8.0f).getSmallestIntegerContainer();
+                if (! r.isEmpty())
+                    out.addWithoutMerging (r);
+            };
+            if (age < 0.34f)
+            {
+                BoundsAccum b;
+                b.includePoint (origin.x, origin.y, 20.0f);
+                emit (b);
+            }
+            for (const auto& rd : riders)
+            {
+                BoundsAccum b;
+                for (int i = 0; i < rd.trailCount; ++i)
+                    b.includePoint (rd.trail[(size_t) i].x, rd.trail[(size_t) i].y, 4.0f);
+                if (! rd.finished)
+                    b.includePoint (rd.x, rd.y, 4.5f);
+                emit (b);
+            }
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                {
+                    BoundsAccum b;
+                    b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
+                    emit (b);
+                }
+            }
+        }
     };
 
     // ------------------------------------------------------
@@ -4120,15 +4243,32 @@ namespace
         juce::Colour         accentColour;
         juce::Rectangle<int> clampRect;
         int                  cachedWidth = 120;
+        mutable juce::String cachedTrText;
+        mutable int          cachedTextW   = 32;
+        mutable juce::uint32 cachedFontGen = 0;
+        mutable juce::uint32 cachedLangGen = 0;
+
+        void ensureTextMetrics() const
+        {
+            const juce::uint32 fg = PinkXP::getFontGeneration();
+            const juce::uint32 lg = y2k::i18n::getGeneration();
+            if (cachedFontGen == fg && cachedLangGen == lg && cachedTrText.isNotEmpty())
+                return;
+            cachedFontGen = fg;
+            cachedLangGen = lg;
+            cachedTrText  = y2k::tr (text);
+            const juce::Font f = PinkXP::getFont (11.0f, juce::Font::bold);
+            cachedTextW   = juce::roundToInt (f.getStringWidthFloat (cachedTrText)) + 8;
+        }
 
         ReadoutBubbleActor (juce::Point<float> p, const juce::String& t, EmojiId ic, juce::Colour c,
                             juce::Rectangle<int> clamp)
             : at (p), text (t), icon (ic), accentColour (c), clampRect (clamp)
         {
             ttl = 1.6f;
+            ensureTextMetrics();
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
-            const juce::Font f = PinkXP::getFont (11.0f, juce::Font::bold);
-            cachedWidth = juce::jmax (40, iconW + juce::roundToInt (f.getStringWidthFloat (y2k::tr (text))) + 12);
+            cachedWidth = juce::jmax (40, iconW + cachedTextW + 4);
         }
 
         bool isReadoutBubble() const noexcept override { return true; }
@@ -4146,10 +4286,9 @@ namespace
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
             const int h = 22;
 
+            ensureTextMetrics();
             const juce::Font f = PinkXP::getFont (11.0f, juce::Font::bold);
-            g.setFont (f);
-            const int textW = juce::roundToInt (f.getStringWidthFloat (y2k::tr (text))) + 8;
-            const int w = iconW + textW;
+            const int w = iconW + cachedTextW;
             auto b = juce::Rectangle<int> ((int) at.x - w / 2, (int) at.y - h - 8, w, h);
 
             if (! clampRect.isEmpty())
@@ -4164,9 +4303,10 @@ namespace
                     g.drawImage (img, b.getX() + 3, b.getY() + (h - 16) / 2, 16, 16, 0, 0,
                                  img.getWidth(), img.getHeight());
             }
-            g.setColour (PinkXP::readableInkOn (PinkXP::face));
-            g.drawText (y2k::tr (text), b.withTrimmedLeft (iconW).reduced (2, 0),
-                        juce::Justification::centredLeft, false);
+            PinkXP::drawCachedText (g, text, b.withTrimmedLeft (iconW).reduced (2, 0),
+                                    juce::Justification::centredLeft,
+                                    11.0f, juce::Font::bold,
+                                    PinkXP::readableInkOn (PinkXP::face).withMultipliedAlpha (a));
             g.setOpacity (1.0f);
         }
 

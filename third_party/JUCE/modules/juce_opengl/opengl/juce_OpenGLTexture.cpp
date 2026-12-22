@@ -109,22 +109,63 @@ void OpenGLTexture::create (const int w, const int h, const void* pixels, GLenum
     JUCE_CHECK_OPENGL_ERROR
 }
 
+// [Y2Kmeter patch] Y2K.FastTextureFlipScratch: reusable capped thread_local flip scratch + scanline memcpy for Image::ARGB
+struct Y2KFlipScratchBuffer
+{
+    static constexpr size_t kMaxRetainedPixels = 9u * 1024u * 1024u; // 36 MB cap (covers 4K @ 100%-150%)
+
+    PixelARGB* acquire (size_t numPixels)
+    {
+        if (numPixels > capacityPixels)
+        {
+            block.malloc (numPixels);
+            capacityPixels = numPixels;
+        }
+        return block.get();
+    }
+
+    void trimIfOversized() noexcept
+    {
+        if (capacityPixels > kMaxRetainedPixels)
+        {
+            block.free();
+            capacityPixels = 0;
+        }
+    }
+
+    HeapBlock<PixelARGB> block;
+    size_t capacityPixels = 0;
+};
+
 template <class PixelType>
 struct Flipper
 {
-    static void flip (HeapBlock<PixelARGB>& dataCopy,
-                      const uint8* srcData,
-                      const int lineStride,
-                      const int pixelStride,
-                      const int w,
-                      const int h)
+    static void flipInto (PixelARGB* dstBase,
+                          const uint8* srcData,
+                          const int lineStride,
+                          const int pixelStride,
+                          const int w,
+                          const int h)
     {
-        dataCopy.malloc (w * h);
+        if constexpr (std::is_same_v<PixelType, PixelARGB>)
+        {
+            if (pixelStride == (int) sizeof (PixelARGB))
+            {
+                const size_t rowBytes = (size_t) w * sizeof (PixelARGB);
+                for (int y = 0; y < h; ++y)
+                {
+                    const auto* srcLine = srcData + (ptrdiff_t) lineStride * y;
+                    auto* dstLine = dstBase + (size_t) w * (size_t) (h - 1 - y);
+                    std::memcpy (dstLine, srcLine, rowBytes);
+                }
+                return;
+            }
+        }
 
         for (int y = 0; y < h; ++y)
         {
-            auto* srcLine = srcData + lineStride * y;
-            auto* dstLine = dataCopy.get() + w * (h - 1 - y);
+            auto* srcLine = srcData + (ptrdiff_t) lineStride * y;
+            auto* dstLine = dstBase + (size_t) w * (size_t) (h - 1 - y);
 
             for (int x = 0; x < w; ++x)
             {
@@ -139,20 +180,27 @@ void OpenGLTexture::loadImage (const Image& image)
 {
     const int imageW = image.getWidth();
     const int imageH = image.getHeight();
+    if (imageW <= 0 || imageH <= 0)
+        return;
 
-    HeapBlock<PixelARGB> dataCopy;
-    Image::BitmapData srcData (image, Image::BitmapData::readOnly);
+    thread_local Y2KFlipScratchBuffer tlScratch;
+    PixelARGB* dst = tlScratch.acquire ((size_t) imageW * (size_t) imageH);
 
-    switch (srcData.pixelFormat)
     {
-        case Image::ARGB:           Flipper<PixelARGB> ::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
-        case Image::RGB:            Flipper<PixelRGB>  ::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
-        case Image::SingleChannel:  Flipper<PixelAlpha>::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
-        case Image::UnknownFormat:
-        default: break;
+        Image::BitmapData srcData (image, Image::BitmapData::readOnly);
+
+        switch (srcData.pixelFormat)
+        {
+            case Image::ARGB:           Flipper<PixelARGB> ::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+            case Image::RGB:            Flipper<PixelRGB>  ::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+            case Image::SingleChannel:  Flipper<PixelAlpha>::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+            case Image::UnknownFormat:
+            default: break;
+        }
     }
 
-    create (imageW, imageH, dataCopy, JUCE_RGBA_FORMAT, true);
+    create (imageW, imageH, dst, JUCE_RGBA_FORMAT, true);
+    tlScratch.trimIfOversized();
 }
 
 void OpenGLTexture::loadARGB (const PixelARGB* pixels, const int w, const int h)
@@ -167,10 +215,15 @@ void OpenGLTexture::loadAlpha (const uint8* pixels, int w, int h)
 
 void OpenGLTexture::loadARGBFlipped (const PixelARGB* pixels, int w, int h)
 {
-    HeapBlock<PixelARGB> flippedCopy;
-    Flipper<PixelARGB>::flip (flippedCopy, (const uint8*) pixels, 4 * w, 4, w, h);
+    if (w <= 0 || h <= 0)
+        return;
 
-    create (w, h, flippedCopy, JUCE_RGBA_FORMAT, true);
+    thread_local Y2KFlipScratchBuffer tlScratch;
+    PixelARGB* dst = tlScratch.acquire ((size_t) w * (size_t) h);
+    Flipper<PixelARGB>::flipInto (dst, reinterpret_cast<const uint8*> (pixels), 4 * w, 4, w, h);
+
+    create (w, h, dst, JUCE_RGBA_FORMAT, true);
+    tlScratch.trimIfOversized();
 }
 
 void OpenGLTexture::release()

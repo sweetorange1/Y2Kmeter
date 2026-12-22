@@ -423,8 +423,10 @@ private:
     // 上一块缓存的 ppq 状态（仅音频线程读写，非原子）。
     //   用于检测宿主"重置播放"（transport 跳回开头 / 循环折返 / 停止后回拖时间线再播放）：
     //   同时记录最近一次处于播放态（isPlaying）的 ppq，防止停止态下宿主提前上报回退后的 ppq 吞掉重置。
-    bool   hostPlayheadLastPublishedValid_ { false };
-    double hostPlayheadPrevPpq_            { 0.0 };
+    bool                 hostPlayheadLastPublishedValid_ { false };
+    bool                 hostPlayheadHasPublished_       { false };
+    HostPlayheadSnapshot hostPlayheadLastPublished_      {};
+    double               hostPlayheadPrevPpq_            { 0.0 };
     bool   hostPlayheadPpqInitialized      { false };
     bool   hostPlayheadLastPlayingPpqInit  { false };
     double hostPlayheadLastPlayingPpq      { 0.0 };

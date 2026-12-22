@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "source/analysis/FreqScale.h"
@@ -245,6 +247,54 @@ public:
         return clampPow2 (baseLow * srMul, 1024, kMaxHistorySamples);
     }
 
+    // 单列一体化便捷接口（支持 Classic / Sharper / 默认 Sharp 融合输出，自动复用内部列缓冲）
+    void computeColumn (const float* monoHistory,
+                        int historyLen,
+                        double sampleRate,
+                        ResolutionMode mode,
+                        y2k::fscale::Scale scale,
+                        float fMinHz,
+                        float fMaxHz,
+                        bool sharperMode,
+                        bool classicOnly,
+                        int numRows,
+                        std::vector<float>& outRows,
+                        int explicitFftSize = 0,
+                        int endOffsetSamples = 0,
+                        const PrecomputedRawFft* sharedMaxFft = nullptr)
+    {
+        if (numRows <= 0)
+        {
+            outRows.clear();
+            return;
+        }
+        outRows.assign ((size_t) numRows, 0.0f);
+        if (numRows < 2)
+            return;
+
+        if (classicOnly)
+        {
+            analyzeColumn (monoHistory, historyLen, endOffsetSamples, sampleRate,
+                           mode, explicitFftSize, numRows, fMinHz, fMaxHz, scale,
+                           true, false, outRows.data(), nullptr, sharedMaxFft);
+        }
+        else if (sharperMode)
+        {
+            analyzeColumn (monoHistory, historyLen, endOffsetSamples, sampleRate,
+                           mode, explicitFftSize, numRows, fMinHz, fMaxHz, scale,
+                           false, true, nullptr, outRows.data(), sharedMaxFft);
+        }
+        else
+        {
+            classicColScratch_.resize ((size_t) numRows);
+            reassColScratch_.resize ((size_t) numRows);
+            analyzeColumn (monoHistory, historyLen, endOffsetSamples, sampleRate,
+                           mode, explicitFftSize, numRows, fMinHz, fMaxHz, scale,
+                           true, true, classicColScratch_.data(), reassColScratch_.data(), sharedMaxFft);
+            blendSharpColumn (reassColScratch_.data(), classicColScratch_.data(), numRows, outRows.data());
+        }
+    }
+
     // 分析单列频谱：
     //   monoHistory[0 .. historyLen - 1] 为时间顺序（oldest -> newest）的单声道波形；
     //   endOffsetSamples >= 0 表示相对最新样本回退的样本数（供每帧多列渲染精确对齐时间）；
@@ -332,10 +382,14 @@ public:
                                           && sharedMaxFft->rawRe != nullptr
                                           && sharedMaxFft->rawIm != nullptr);
 
+            const float* bandRawRe = nullptr;
+            const float* bandRawIm = nullptr;
+
             if (canBorrowShared)
             {
-                rawRe_.assign (sharedMaxFft->rawRe, sharedMaxFft->rawRe + bins);
-                rawIm_.assign (sharedMaxFft->rawIm, sharedMaxFft->rawIm + bins);
+                // 零拷贝直接读取共享缓存中的无窗复频谱，省去每帧 64KB 向量复制
+                bandRawRe = sharedMaxFft->rawRe;
+                bandRawIm = sharedMaxFft->rawIm;
             }
             else
             {
@@ -358,6 +412,8 @@ public:
                 rawRe_.resize ((size_t) bins);
                 rawIm_.resize ((size_t) bins);
                 fft.forwardRealComplex (timeBuf_.data(), rawRe_.data(), rawIm_.data());
+                bandRawRe = rawRe_.data();
+                bandRawIm = rawIm_.data();
             }
 
             const double binHz = sr / (double) N;
@@ -370,7 +426,8 @@ public:
             const int kHi = std::clamp ((int) std::ceil  (guardMaxHz * invBinHz) + 4, kLo, halfN - 1);
 
             processBand (b, numBands, band, N, halfN, binHz, kLo, kHi,
-                         fLo, fHi, numRows, scale,
+                         bandRawRe, bandRawIm,
+                         fLo, fHi, numRows,
                          needClassic && outClassicMag != nullptr,
                          needReassigned && outReassignedMag != nullptr);
         }
@@ -544,6 +601,7 @@ private:
         cachedScale_ = scale;
         cachedFLo_   = fLo;
         cachedFHi_   = fHi;
+        axisMapper_.configure (scale, fLo, fHi);
 
         rowCenterFreq_.resize ((size_t) numRows);
         rowEdgeFreq_.resize ((size_t) (numRows + 1));
@@ -552,25 +610,32 @@ private:
         for (int r = 0; r < numRows; ++r)
         {
             const double u = (double) r / denom;
-            rowCenterFreq_[(size_t) r] = y2k::fscale::fromUnit (scale, u, fLo, fHi);
+            rowCenterFreq_[(size_t) r] = axisMapper_.fromUnit (u);
         }
 
         rowEdgeFreq_[0] = fLo;
         for (int r = 1; r < numRows; ++r)
         {
             const double uMid = ((double) r - 0.5) / denom;
-            rowEdgeFreq_[(size_t) r] = y2k::fscale::fromUnit (scale, uMid, fLo, fHi);
+            rowEdgeFreq_[(size_t) r] = axisMapper_.fromUnit (uMid);
         }
         rowEdgeFreq_[(size_t) numRows] = fHi;
+
+        for (int b = 0; b < kMaxBands; ++b)
+        {
+            auto& wVec = multiBandRowWeights_[(size_t) b];
+            wVec.resize ((size_t) numRows);
+            for (int r = 0; r < numRows; ++r)
+                wVec[(size_t) r] = bandPowerWeight (b, kMaxBands, rowCenterFreq_[(size_t) r]);
+        }
     }
 
     void processBand (int bandIdx, int numBands, const BandPlan& band,
                       int N, int halfN, double binHz, int kLo, int kHi,
-                      double fLo, double fHi, int numRows, y2k::fscale::Scale scale,
+                      const float* rRaw, const float* iRaw,
+                      double fLo, double fHi, int numRows,
                       bool needClassic, bool needReassigned)
     {
-        const float* rRaw = rawRe_.data();
-        const float* iRaw = rawIm_.data();
 
         auto getX = [rRaw, iRaw, halfN] (int idx, double& outRe, double& outIm) noexcept
         {
@@ -621,18 +686,54 @@ private:
         std::array<float, 12> octMaxM2 {};
 
         // ---- Pass 1：频域 7 抽头 Nuttall 加窗 + 单帧解析瞬时频率 ----
+        static constexpr float kW0f = (float) kW0;
+        static constexpr float kW1f = (float) kW1;
+        static constexpr float kW2f = (float) kW2;
+        static constexpr float kW3f = (float) kW3;
+        const float reassScaleSqF   = (float) reassScaleSq;
+
         for (int k = kLo; k <= kHi; ++k)
         {
             const size_t loc = (size_t) (k - kLo);
+            const bool isInterior = (k >= 3 && k <= halfN - 3);
+
+            if (! needClassic && needReassigned && isInterior)
+            {
+                const float xReF = kW0f * rRaw[k]
+                                 + kW1f * (rRaw[k - 1] + rRaw[k + 1])
+                                 + kW2f * (rRaw[k - 2] + rRaw[k + 2])
+                                 + kW3f * (rRaw[k - 3] + rRaw[k + 3]);
+                const float xImF = kW0f * iRaw[k]
+                                 + kW1f * (iRaw[k - 1] + iRaw[k + 1])
+                                 + kW2f * (iRaw[k - 2] + iRaw[k + 2])
+                                 + kW3f * (iRaw[k - 3] + iRaw[k + 3]);
+                const float m2Approx = (xReF * xReF + xImF * xImF) * reassScaleSqF;
+                if (m2Approx < 0.5f * kAbsMinM2)
+                {
+                    bandReassM2_[loc] = m2Approx;
+                    bandFhat_[loc]    = (float) ((double) k * binHz);
+                    continue;
+                }
+            }
 
             double xr0, xi0;
             double xrm1, xim1, xrp1, xip1;
             double xrm2, xim2, xrp2, xip2;
             double xrm3, xim3, xrp3, xip3;
-            getX (k,     xr0,  xi0);
-            getX (k - 1, xrm1, xim1); getX (k + 1, xrp1, xip1);
-            getX (k - 2, xrm2, xim2); getX (k + 2, xrp2, xip2);
-            getX (k - 3, xrm3, xim3); getX (k + 3, xrp3, xip3);
+            if (isInterior)
+            {
+                xr0  = (double) rRaw[k];     xi0  = (double) iRaw[k];
+                xrm1 = (double) rRaw[k - 1]; xim1 = (double) iRaw[k - 1]; xrp1 = (double) rRaw[k + 1]; xip1 = (double) iRaw[k + 1];
+                xrm2 = (double) rRaw[k - 2]; xim2 = (double) iRaw[k - 2]; xrp2 = (double) rRaw[k + 2]; xip2 = (double) iRaw[k + 2];
+                xrm3 = (double) rRaw[k - 3]; xim3 = (double) iRaw[k - 3]; xrp3 = (double) rRaw[k + 3]; xip3 = (double) iRaw[k + 3];
+            }
+            else
+            {
+                getX (k,     xr0,  xi0);
+                getX (k - 1, xrm1, xim1); getX (k + 1, xrp1, xip1);
+                getX (k - 2, xrm2, xim2); getX (k + 2, xrp2, xip2);
+                getX (k - 3, xrm3, xim3); getX (k + 3, xrp3, xip3);
+            }
 
             // X_h[k] = a0*X[k] + sum_{m=1..3} (a_m/2)*(X[k-m] + X[k+m])
             const double xhRe = kW0 * xr0
@@ -700,10 +801,15 @@ private:
         if (needClassic)
         {
             const double invBinHz = 1.0 / binHz;
+            const float* cachedRowWeights = (numBands == kMaxBands && bandIdx >= 0 && bandIdx < kMaxBands)
+                                                ? multiBandRowWeights_[(size_t) bandIdx].data()
+                                                : nullptr;
             for (int r = 0; r < numRows; ++r)
             {
                 const double fCenter = rowCenterFreq_[(size_t) r];
-                const float  wBand   = bandPowerWeight (bandIdx, numBands, fCenter);
+                const float  wBand   = (cachedRowWeights != nullptr)
+                                           ? cachedRowWeights[r]
+                                           : bandPowerWeight (bandIdx, numBands, fCenter);
                 if (wBand <= 1.0e-6f)
                     continue;
 
@@ -804,7 +910,7 @@ private:
                 }
 
                 // 亚像素双行线性插值（能量严格守恒：(1 - frac) + frac == 1）
-                const double unit = y2k::fscale::toUnit (scale, std::clamp (fk, fLo, fHi), fLo, fHi);
+                const double unit = axisMapper_.toUnit (std::clamp (fk, fLo, fHi));
                 const double yf   = unit * maxRowD;
                 const int    r0   = std::clamp ((int) std::floor (yf), 0, numRows - 1);
                 const int    r1   = std::min (r0 + 1, numRows - 1);
@@ -819,33 +925,39 @@ private:
 
     static int octaveBucket (double freqHz) noexcept
     {
-        if (freqHz <= 16.0)
+        if (! (freqHz > 16.0))
             return 0;
-        const int oct = (int) std::floor (std::log2 (freqHz / 16.0));
-        return std::clamp (oct, 0, 11);
+        std::uint64_t bits = 0;
+        std::memcpy (&bits, &freqHz, sizeof (bits));
+        const int expBits = static_cast<int> ((bits >> 52) & 0x7FFu);
+        return std::clamp (expBits - 1027, 0, 11);
     }
 
     // 懒加载 FFT 池（512..32768），仅在用到对应尺寸时初始化一次
     std::array<y2k::music::RealFft, kNumFftOrders> fftPool_ {};
 
     // 复用工作缓冲（热路径零堆分配）
-    std::vector<float>        timeBuf_;
-    std::vector<float>        rawRe_;
-    std::vector<float>        rawIm_;
-    std::vector<float>        bandClassicMag_;
-    std::vector<float>        bandReassM2_;
-    std::vector<float>        bandFhat_;
+    std::vector<float>         timeBuf_;
+    std::vector<float>         rawRe_;
+    std::vector<float>         rawIm_;
+    std::vector<float>         bandClassicMag_;
+    std::vector<float>         bandReassM2_;
+    std::vector<float>         bandFhat_;
     std::vector<unsigned char> bandValid_;
-    std::vector<float>        classicAccumSq_;
-    std::vector<float>        reassAccum_;
+    std::vector<float>         classicAccumSq_;
+    std::vector<float>         reassAccum_;
+    std::vector<float>         classicColScratch_;
+    std::vector<float>         reassColScratch_;
 
-    // 行频率映射缓存
-    int                cachedRows_  = 0;
-    y2k::fscale::Scale cachedScale_ = y2k::fscale::Scale::log;
-    double             cachedFLo_   = 0.0;
-    double             cachedFHi_   = 0.0;
-    std::vector<double> rowCenterFreq_;
-    std::vector<double> rowEdgeFreq_;
+    // 行频率映射与 5 频段分频权重缓存
+    int                                          cachedRows_  = 0;
+    y2k::fscale::Scale                           cachedScale_ = y2k::fscale::Scale::log;
+    double                                       cachedFLo_   = 0.0;
+    double                                       cachedFHi_   = 0.0;
+    y2k::fscale::AxisMapper                      axisMapper_;
+    std::vector<double>                          rowCenterFreq_;
+    std::vector<double>                          rowEdgeFreq_;
+    std::array<std::vector<float>, kMaxBands>    multiBandRowWeights_ {};
 };
 
 } // namespace y2k::spectrogram

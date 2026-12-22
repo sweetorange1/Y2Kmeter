@@ -953,10 +953,31 @@ int WinampModule::findSystemFollowPlaylistIndex() const noexcept
     return -1;
 }
 
+const y2k::media::SystemMediaSnapshot& WinampModule::getCachedSystemMediaSnapshot() const
+{
+    auto& svc = y2k::media::SystemMediaService::getInstance();
+    if (svc.isMockOverrideEnabled())
+    {
+        cachedSysMediaSnap_    = svc.getSnapshot();
+        cachedSysMediaSerial_  = 0;
+        hasCachedSysMediaSnap_ = false;
+        return cachedSysMediaSnap_;
+    }
+    if (! hasCachedSysMediaSnap_)
+    {
+        cachedSysMediaSnap_    = svc.getSnapshot();
+        cachedSysMediaSerial_  = svc.getSerial();
+        hasCachedSysMediaSnap_ = true;
+        return cachedSysMediaSnap_;
+    }
+    svc.getSnapshotIfChanged (cachedSysMediaSerial_, cachedSysMediaSnap_);
+    return cachedSysMediaSnap_;
+}
+
 juce::String WinampModule::buildSystemFollowPlaylistRowText() const
 {
     const juce::String prefix = y2k::tr ("[SYS]") + " ";
-    const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    const auto& sysSnap = getCachedSystemMediaSnapshot();
     if (sysSnap.active && sysSnap.title.isNotEmpty())
     {
         juce::String line = sysSnap.artist.isNotEmpty()
@@ -3721,7 +3742,7 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     bool populatedCoverFromSystem = false;
     if (isActivelyFollowingSystemMedia())
     {
-        const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        const auto& sysSnap = getCachedSystemMediaSnapshot();
         const auto sysLine = buildFollowSystemMarqueeText();
         if (sysLine.isNotEmpty())
         {
@@ -4856,7 +4877,7 @@ void WinampModule::timerCallback()
     bool sysChanged = false;
     if (followSys)
     {
-        const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        const auto& sysSnap = getCachedSystemMediaSnapshot();
         sysPlaying = sysSnap.active && sysSnap.playing;
         const int sysSec = (int) std::floor (y2k::media::computeInterpolatedPositionSec (sysSnap, now));
         const uint64_t sig = ((uint64_t) (sysSnap.active ? 1u : 0u)
@@ -4915,7 +4936,9 @@ void WinampModule::timerCallback()
             for (float v : visPeaks_)
                 if (v > 0.004f) { barsMoving = true; break; }
 
-        if (wmpChanged || playingOrBuffering || barsMoving || toastNeedsRepaint)
+        const bool visActive = wmpRuntime_->hasVisibleContinuousVisualizer()
+                               && (playingOrBuffering || barsMoving);
+        if (wmpChanged || visActive || toastNeedsRepaint)
             repaintFrameContent();
     }
     else
@@ -4999,6 +5022,101 @@ void WinampModule::timerCallback()
 // ============================================================================
 // Mouse & Keyboard Interaction
 // ============================================================================
+void WinampModule::repaintHoverTransition (HitZone oldZone, HitZone newZone)
+{
+    if (oldZone == newZone)
+        return;
+
+    auto zoneHasHoverVisual = [] (HitZone z) noexcept -> bool
+    {
+        switch (z)
+        {
+            case HitZone::none:
+            case HitZone::mainTitleBar:
+            case HitZone::mainVis:
+            case HitZone::mainTime:
+            case HitZone::mainMarquee:
+            case HitZone::eqTitleBar:
+            case HitZone::plTitleBar:
+            case HitZone::plListArea:
+            case HitZone::coverTitleBar:
+                return false;
+            default:
+                return true;
+        }
+    };
+
+    if (! zoneHasHoverVisual (oldZone) && ! zoneHasHoverVisual (newZone))
+        return;
+
+    if (isUsingWmpFreeformSkin() || subDeckProxyActive_)
+    {
+        repaintFrameContent();
+        return;
+    }
+
+    bool dirtyMain  = false;
+    bool dirtyEq    = false;
+    bool dirtyPl    = false;
+    bool dirtyCover = false;
+
+    auto markForZone = [&] (HitZone z) noexcept
+    {
+        if (! zoneHasHoverVisual (z))
+            return;
+
+        if ((int) z >= (int) HitZone::btnPrev && (int) z <= (int) HitZone::btnEject)
+        {
+            if (dockLayout_.isDeckVisible (DeckId::main) && isDeckUsingBuiltInVector (DeckId::main))
+                dirtyMain = true;
+            if (dockLayout_.isDeckVisible (DeckId::playlist)
+                && ! dockLayout_.isDeckShaded (DeckId::playlist)
+                && isDeckUsingBuiltInVector (DeckId::playlist))
+                dirtyPl = true;
+            return;
+        }
+
+        if ((int) z >= (int) HitZone::mainTitleBar && (int) z <= (int) HitZone::clutterV)
+        {
+            if (dockLayout_.isDeckVisible (DeckId::main) && isDeckUsingBuiltInVector (DeckId::main))
+                dirtyMain = true;
+        }
+        else if ((int) z >= (int) HitZone::eqTitleBar && (int) z <= (int) HitZone::eqShadeBal)
+        {
+            if (dockLayout_.isDeckVisible (DeckId::eq) && isDeckUsingBuiltInVector (DeckId::eq))
+                dirtyEq = true;
+        }
+        else if ((int) z >= (int) HitZone::plTitleBar && (int) z <= (int) HitZone::plResizeGrip)
+        {
+            if (dockLayout_.isDeckVisible (DeckId::playlist) && isDeckUsingBuiltInVector (DeckId::playlist))
+                dirtyPl = true;
+        }
+        else if ((int) z >= (int) HitZone::coverTitleBar && (int) z <= (int) HitZone::coverModeToggle)
+        {
+            if (dockLayout_.isDeckVisible (DeckId::cover))
+                dirtyCover = true;
+        }
+    };
+
+    markForZone (oldZone);
+    markForZone (newZone);
+
+    const float sc = getRenderScale();
+    auto repaintDeckIf = [&] (bool flag, DeckId deck)
+    {
+        if (flag)
+        {
+            const auto r = dockLayout_.getDeckBounds (deck);
+            repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (r, sc).expanded (2));
+        }
+    };
+
+    repaintDeckIf (dirtyMain,  DeckId::main);
+    repaintDeckIf (dirtyEq,    DeckId::eq);
+    repaintDeckIf (dirtyPl,    DeckId::playlist);
+    repaintDeckIf (dirtyCover, DeckId::cover);
+}
+
 void WinampModule::updateCursorForHit (const ClusterHit& hit)
 {
     if (hit.zone == HitZone::plResizeGrip && ! isLayoutLockedInHost())
@@ -5060,8 +5178,9 @@ void WinampModule::mouseMove (const juce::MouseEvent& e)
                                                  : juce::MouseCursor::NormalCursor);
         if (hoveredZone_ != HitZone::none)
         {
+            const auto prevHover = hoveredZone_;
             hoveredZone_ = HitZone::none;
-            repaintFrameContent();
+            repaintHoverTransition (prevHover, HitZone::none);
         }
         return;
     }
@@ -5070,8 +5189,9 @@ void WinampModule::mouseMove (const juce::MouseEvent& e)
 
     if (hit.zone != hoveredZone_)
     {
+        const auto prevHover = hoveredZone_;
         hoveredZone_ = hit.zone;
-        repaintFrameContent();
+        repaintHoverTransition (prevHover, hit.zone);
     }
 }
 
@@ -5086,8 +5206,9 @@ void WinampModule::mouseExit (const juce::MouseEvent&)
 
     if (hoveredZone_ != HitZone::none)
     {
+        const auto prevHover = hoveredZone_;
         hoveredZone_ = HitZone::none;
-        repaintFrameContent();
+        repaintHoverTransition (prevHover, HitZone::none);
     }
 }
 
@@ -5267,8 +5388,9 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         pressedZone_ = HitZone::none;
         if (hoveredZone_ != HitZone::none)
         {
+            const auto prevHover = hoveredZone_;
             hoveredZone_ = HitZone::none;
-            repaintFrameContent();
+            repaintHoverTransition (prevHover, HitZone::none);
         }
     }
 
@@ -7661,7 +7783,7 @@ juce::String WinampModule::buildFollowSystemMarqueeText() const
     if (! isActivelyFollowingSystemMedia())
         return {};
 
-    const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    const auto& snap = getCachedSystemMediaSnapshot();
     if (! snap.active || snap.title.isEmpty())
         return {};
 

@@ -2,6 +2,14 @@
 #include <cmath>
 #include <numeric>
 
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    #include <emmintrin.h>
+    #define Y2K_LOUDNESS_SSE2 1
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    #include <arm_neon.h>
+    #define Y2K_LOUDNESS_NEON 1
+#endif
+
 // ==========================================================
 // True Peak 多相插值核（4× 过采样，窗函数 sinc，12 抽头/相位）
 //
@@ -48,9 +56,10 @@ void LoudnessMeter::initTruePeakCoeffs (float (&out)[tpOversample][tpFirLen]) no
 float LoudnessMeter::TruePeakState::interpolate (int phase,
                                                  const float (&coeffs)[tpOversample][tpFirLen]) const noexcept
 {
+    const float* win = windowPtr();
     float sum = 0.0f;
     for (int i = 0; i < tpFirLen; ++i)
-        sum += coeffs[phase][i] * history[(size_t) i];
+        sum += coeffs[phase][i] * win[i];
     return sum;
 }
 
@@ -106,8 +115,21 @@ double LoudnessMeter::applyKWeighting(double sample, ChannelFilter& ch) const no
 // ==========================================================
 LoudnessMeter::LoudnessMeter()
 {
-    // True Peak 多相插值核（与采样率无关，构造时生成一次）
+    // True Peak 多相插值核（与采样率无关，构造时生成一次）+ 转置 4 通道 SIMD 核 + 精确 L1 上界增益
     initTruePeakCoeffs (tpFirCoeffs);
+    float maxL1 = 1.0f;
+    for (int p = 0; p < tpOversample; ++p)
+    {
+        float l1 = 0.0f;
+        for (int t = 0; t < tpFirLen; ++t)
+        {
+            tpFirTransposed[t][p] = tpFirCoeffs[p][t];
+            l1 += std::abs (tpFirCoeffs[p][t]);
+        }
+        if (l1 > maxL1)
+            maxL1 = l1;
+    }
+    tpMaxPhaseL1Gain = maxL1 * 1.0001f;
 
     // 默认按 44100 Hz 预分配全部环形缓冲与门控块容量
     prepare (44100.0, 512);
@@ -203,6 +225,79 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
     const int rmsWin = juce::jmax (1, rmsWindowSize);
     const int momBlk = juce::jmax (1, momentaryBlockSize);
 
+    filterL.ensureHealthy();
+    filterR.ensureHealthy();
+    if (! std::isfinite (tpL.peak) || tpL.peak < 0.0f) tpL.peak = 0.0f;
+    if (! std::isfinite (tpR.peak) || tpR.peak < 0.0f) tpR.peak = 0.0f;
+
+    const float invMaxL1 = 1.0f / tpMaxPhaseL1Gain;
+
+#if defined(Y2K_LOUDNESS_SSE2)
+    const __m128 absMask = _mm_castsi128_ps (_mm_set1_epi32 (0x7fffffff));
+    auto updateTruePeakSimd = [&] (TruePeakState& tp, float sample) noexcept
+    {
+        tp.push (sample);
+        const float* win = tp.windowPtr();
+        const __m128 w0 = _mm_and_ps (_mm_loadu_ps (win),     absMask);
+        const __m128 w1 = _mm_and_ps (_mm_loadu_ps (win + 4), absMask);
+        const __m128 w2 = _mm_and_ps (_mm_loadu_ps (win + 8), absMask);
+        __m128 m = _mm_max_ps (_mm_max_ps (w0, w1), w2);
+        m = _mm_max_ps (m, _mm_shuffle_ps (m, m, _MM_SHUFFLE (2, 3, 0, 1)));
+        m = _mm_max_ps (m, _mm_shuffle_ps (m, m, _MM_SHUFFLE (1, 0, 3, 2)));
+        const float winMaxAbs = _mm_cvtss_f32 (m);
+        // 精确数学上界短路：任意相位的内积绝对值 <= winMaxAbs * maxPhaseL1Gain（100% 0-ULP 无损跳过）
+        if (winMaxAbs <= tp.peak * invMaxL1)
+            return;
+
+        __m128 acc = _mm_mul_ps (_mm_set1_ps (win[0]), _mm_loadu_ps (tpFirTransposed[0]));
+        for (int t = 1; t < tpFirLen; ++t)
+            acc = _mm_add_ps (acc, _mm_mul_ps (_mm_set1_ps (win[t]), _mm_loadu_ps (tpFirTransposed[t])));
+        acc = _mm_and_ps (acc, absMask);
+        acc = _mm_max_ps (acc, _mm_shuffle_ps (acc, acc, _MM_SHUFFLE (2, 3, 0, 1)));
+        acc = _mm_max_ps (acc, _mm_shuffle_ps (acc, acc, _MM_SHUFFLE (1, 0, 3, 2)));
+        const float interpMax = _mm_cvtss_f32 (acc);
+        if (std::isfinite (interpMax) && interpMax > tp.peak)
+            tp.peak = interpMax;
+    };
+#elif defined(Y2K_LOUDNESS_NEON)
+    auto updateTruePeakSimd = [&] (TruePeakState& tp, float sample) noexcept
+    {
+        tp.push (sample);
+        const float* win = tp.windowPtr();
+        const float32x4_t w0 = vabsq_f32 (vld1q_f32 (win));
+        const float32x4_t w1 = vabsq_f32 (vld1q_f32 (win + 4));
+        const float32x4_t w2 = vabsq_f32 (vld1q_f32 (win + 8));
+        const float winMaxAbs = vmaxvq_f32 (vmaxq_f32 (vmaxq_f32 (w0, w1), w2));
+        if (winMaxAbs <= tp.peak * invMaxL1)
+            return;
+
+        float32x4_t acc = vmulq_f32 (vdupq_n_f32 (win[0]), vld1q_f32 (tpFirTransposed[0]));
+        for (int t = 1; t < tpFirLen; ++t)
+            acc = vaddq_f32 (acc, vmulq_f32 (vdupq_n_f32 (win[t]), vld1q_f32 (tpFirTransposed[t])));
+        const float interpMax = vmaxvq_f32 (vabsq_f32 (acc));
+        if (std::isfinite (interpMax) && interpMax > tp.peak)
+            tp.peak = interpMax;
+    };
+#else
+    auto updateTruePeakSimd = [&] (TruePeakState& tp, float sample) noexcept
+    {
+        tp.push (sample);
+        const float* win = tp.windowPtr();
+        float winMaxAbs = 0.0f;
+        for (int t = 0; t < tpFirLen; ++t)
+            winMaxAbs = juce::jmax (winMaxAbs, std::abs (win[t]));
+        if (winMaxAbs <= tp.peak * invMaxL1)
+            return;
+
+        for (int ph = 0; ph < tpOversample; ++ph)
+        {
+            const float interp = std::abs (tp.interpolate (ph, tpFirCoeffs));
+            if (std::isfinite (interp) && interp > tp.peak)
+                tp.peak = interp;
+        }
+    };
+#endif
+
     for (int i = 0; i < numSamples; ++i)
     {
         const float rawL = left[i];
@@ -212,11 +307,9 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         const double l   = (double) fl;
         const double r   = (double) fr;
 
-        // ---- K-weighting ----
-        const double klRaw = applyKWeighting (l, filterL) * w;
-        const double krRaw = applyKWeighting (r, filterR) * w;
-        const double kl    = std::isfinite (klRaw) ? klRaw : 0.0;
-        const double kr    = std::isfinite (krRaw) ? krRaw : 0.0;
+        // ---- K-weighting（输入已钳制在 [-1e6, 1e6] 有限值，无逐样本 isfinite 分支）----
+        const double kl    = applyKWeightingFast (l, filterL) * w;
+        const double kr    = applyKWeightingFast (r, filterR) * w;
         const double kl2   = kl * kl;
         const double kr2   = kr * kr;
 
@@ -296,18 +389,9 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
             if (! std::isfinite (rmsSumR) || rmsSumR < 0.0) rmsSumR = 0.0;
         }
 
-        // ---- True Peak ----
-        {
-            tpL.push (fl);
-            tpR.push (fr);
-            for (int ph = 0; ph < tpOversample; ++ph)
-            {
-                const float interpL = std::abs (tpL.interpolate (ph, tpFirCoeffs));
-                const float interpR = std::abs (tpR.interpolate (ph, tpFirCoeffs));
-                if (std::isfinite (interpL)) tpL.peak = juce::jmax (tpL.peak, interpL);
-                if (std::isfinite (interpR)) tpR.peak = juce::jmax (tpR.peak, interpR);
-            }
-        }
+        // ---- True Peak（双镜像环形缓冲 + 精确 L1 上界短路 + 4 相位并行 SIMD）----
+        updateTruePeakSimd (tpL, fl);
+        updateTruePeakSimd (tpR, fr);
 
         // ---- 100ms 子块结束 ----
         if (momentaryWriteCount >= momBlk)
@@ -364,6 +448,9 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         }
     }
 
+    filterL.sanitizeEndOfBlock();
+    filterR.sanitizeEndOfBlock();
+
     // ---- Integrated 静音自动重置 ----
     {
         const int rmsN = rmsHistCount;
@@ -416,6 +503,7 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         const double msR = momentarySlideSumR / (double) n;
         const double ms  = msL + msR;
         const float lufsM = (std::isfinite (ms) && ms >= absGateThreshold) ? linearToLUFS (ms) : -144.0f;
+
         const juce::SpinLock::ScopedLockType sl (snapshotLock);
         snapshot.lufsM = lufsM;
     }

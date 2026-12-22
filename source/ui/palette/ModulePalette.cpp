@@ -803,16 +803,52 @@ namespace y2k::palette
 
     juce::Colour samplePitchChromatic (float midiNote, bool darkCanvas, float confidence) noexcept
     {
+        struct PitchChromaticTable
+        {
+            uint32_t       gen = 0;
+            juce::Colour   pitchCols[2][12];
+            y2kpal::OkLab  neutralLab[2];
+        };
+        thread_local PitchChromaticTable tbl;
+
+        const uint32_t gen = PinkXP::getAppearanceGeneration();
+        if (tbl.gen != gen)
+        {
+            for (int d = 0; d < 2; ++d)
+            {
+                const bool isDark = (d == 1);
+                for (int pc = 0; pc < 12; ++pc)
+                    tbl.pitchCols[d][pc] = pitchClassColour (pc, isDark);
+
+                const auto nCol = isDark ? PinkXP::sampleChartRamp (0.58f) : PinkXP::sampleChartRamp (0.45f);
+                PinkXP::colourToOkLabCached (nCol, tbl.neutralLab[d].L, tbl.neutralLab[d].a, tbl.neutralLab[d].b);
+            }
+            tbl.gen = gen;
+        }
+
+        const int dIdx = darkCanvas ? 1 : 0;
         const float wrapped = std::fmod (std::fmod (midiNote, 12.0f) + 12.0f, 12.0f);
         const int i0 = ((int) std::floor (wrapped)) % 12;
         const int i1 = (i0 + 1) % 12;
         const float frac = wrapped - std::floor (wrapped);
-        const auto c0 = pitchClassColour (i0, darkCanvas);
-        const auto c1 = pitchClassColour (i1, darkCanvas);
-        const auto vivid = PinkXP::Craft::interpolateVivid (c0, c1, frac);
+        const auto vivid = PinkXP::Craft::interpolateVivid (tbl.pitchCols[dIdx][i0], tbl.pitchCols[dIdx][i1], frac);
         const float w = clamp01 ((confidence - 0.05f) / 0.40f);
-        const auto neutral = darkCanvas ? PinkXP::sampleChartRamp (0.58f) : PinkXP::sampleChartRamp (0.45f);
-        return PinkXP::interpolateOkLab (neutral, vivid, 0.38f + 0.62f * w);
+        const float blend = 0.38f + 0.62f * w;
+        if (blend >= 1.0f)
+            return vivid.withAlpha ((juce::uint8) 0xff);
+
+        // 直接计算瞬态 vivid 的 OkLab，避免连续 24-bit 音高过渡色污染全局 64 槽 okLabOfCached
+        const auto vLab = y2kpal::linearToOkLab (y2kpal::rgbToLinear (
+                              y2kpal::fromRgb8 ({ vivid.getRed(), vivid.getGreen(), vivid.getBlue() })));
+        const auto& nLab = tbl.neutralLab[dIdx];
+        const auto lin = y2kpal::okLabToLinear ({
+            nLab.L + (vLab.L - nLab.L) * blend,
+            nLab.a + (vLab.a - nLab.a) * blend,
+            nLab.b + (vLab.b - nLab.b) * blend
+        });
+        return juce::Colour (PinkXP::linearToSrgb8Fast (lin.r),
+                             PinkXP::linearToSrgb8Fast (lin.g),
+                             PinkXP::linearToSrgb8Fast (lin.b));
     }
 
     void buildRadialScatterLut (PaletteId id,

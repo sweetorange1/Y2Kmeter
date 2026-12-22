@@ -1,4 +1,5 @@
 #include "source/ui/modules/StereoFieldModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -407,11 +408,26 @@ void StereoFieldModule::collectPoints (const juce::Rectangle<int>& plot, std::ve
 // ----------------------------------------------------------
 void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
-    // 批量拷贝立体声样本
     const int n = (int) frame.oscL.size();
+    const float framePeak = (n > 0)
+        ? y2k::lab::findStereoTailPeakAbs (frame.oscL.data(), frame.oscR.data(), n, n)
+        : 0.0f;
+    const float settleSec = 4.5f / juce::jmax (0.2f, fadeSpeed);
+    if (framePeak <= 1.0e-5f && ! trailNeedsClear && ! hoverActive)
+    {
+        if (silentTrailDecaySec_ >= settleSec)
+            return;
+        silentTrailDecaySec_ += frame.dtSec;
+    }
+    else
+    {
+        silentTrailDecaySec_ = 0.0f;
+    }
+
+    // 批量拷贝立体声样本
     snapshotL.resize (n);
     snapshotR.resize (n);
     std::memcpy (snapshotL.getRawDataPointer(), frame.oscL.data(), (size_t) n * sizeof (float));
@@ -713,169 +729,181 @@ void StereoFieldModule::buildGlSnapshot()
     //   注意：透明模式静音时即使本段 count==0 也保留空段占位，确保 snap->segments 非空，
     //   从而 Editor 仍执行 trailFbo 的衰减/清零/合成 pass，让残影平滑淡出到 (0,0,0,0)。
     {
-        appendWellFrame (snap->vertices, canvas, PinkXP::content);
-
-        if (! chromaKey && plot.getWidth() > 8 && plot.getHeight() > 8)
+        const juce::uint32 curAppGen = PinkXP::getAppearanceGeneration();
+        if (glStaticBgCanvas_    != canvas
+            || glStaticBgAppGen_ != curAppGen
+            || glStaticBgRings_  != showRings
+            || glStaticBgChroma_ != chromaKey)
         {
-            const auto geo = computeRadarGeometry (plot);
-            const float cx = (float) geo.cx, baseY = (float) geo.baseY, R = (float) geo.radius;
-            const float r45 = R * 0.70710678f;
+            glStaticBgVerts_.clear();
+            glStaticBgVerts_.reserve (chromaKey ? 64u : 8192u);
+            appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
 
-            const bool isChrome = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
-            const bool isModern = (tokens.dialFinish == PinkXP::DialFinish::studioSmooth);
-            const bool isGlass  = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
-            const bool isNeon   = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
-            const bool isCrt    = (tokens.dialFinish == PinkXP::DialFinish::crtVector);
-            const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
-
-            // 半圆外轮廓弧 + 直径线（全风格平滑反走样圆弧）
-            const auto arcC = isChrome ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.42f).withAlpha (darkBg ? 0.74f : 0.66f)
-                            : isGlass  ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (darkBg ? 0.56f : 0.62f)
-                            : isNeon   ? PinkXP::pink300.withAlpha (0.88f)
-                            : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.86f)
-                            : isModern ? PinkXP::pink300.withAlpha (0.48f)
-                                       : PinkXP::pink300.withAlpha (0.65f);
-            const auto chromeOuterCut  = PinkXP::dark.withAlpha (darkBg ? 0.38f : 0.20f);
-            const auto outerSpecRim    = juce::Colours::white.withAlpha (darkBg ? 0.18f : 0.30f);
-            const auto neonHotCore     = PinkXP::pink200.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.88f);
-            const float arcHalf = isModern ? 0.50f : ((isChrome || isGlass) ? 0.58f : 0.60f);
-            constexpr int arcSegs = 64;
-            for (int s = 0; s < arcSegs; ++s)
+            if (! chromaKey && plot.getWidth() > 8 && plot.getHeight() > 8)
             {
-                const float th0 = -kPi * 0.5f + kPi * (float) s / (float) arcSegs;
-                const float th1 = -kPi * 0.5f + kPi * (float) (s + 1) / (float) arcSegs;
-                const float sn0 = std::sin (th0), cs0 = std::cos (th0);
-                const float sn1 = std::sin (th1), cs1 = std::cos (th1);
-                const float x0 = cx + R * sn0, y0 = baseY - R * cs0;
-                const float x1 = cx + R * sn1, y1 = baseY - R * cs1;
-                if (isChrome)
-                    appendLineSegment (snap->vertices, cx + (R + 1.0f) * sn0, baseY - (R + 1.0f) * cs0,
-                                       cx + (R + 1.0f) * sn1, baseY - (R + 1.0f) * cs1, 0.52f, chromeOuterCut);
-                if (isNeon || (isCrt && tokens.glowIntensity > 0.0f))
-                    appendLineSegment (snap->vertices, x0, y0, x1, y1, isNeon ? 2.0f : 1.55f,
-                                       PinkXP::sel.withAlpha (isNeon ? 0.28f : 0.22f * tokens.glowIntensity));
-                appendLineSegment (snap->vertices, x0, y0, x1, y1, arcHalf, arcC);
-                if (isNeon)
-                    appendLineSegment (snap->vertices, x0, y0, x1, y1, 0.36f, neonHotCore);
-                if (isChrome || isGlass)
-                {
-                    const float rimOff = isGlass ? 1.4f : 1.7f;
-                    appendLineSegment (snap->vertices, cx + (R + rimOff) * sn0, baseY - (R + rimOff) * cs0,
-                                       cx + (R + rimOff) * sn1, baseY - (R + rimOff) * cs1, 0.38f, outerSpecRim);
-                }
-            }
+                const auto geo = computeRadarGeometry (plot);
+                const float cx = (float) geo.cx, baseY = (float) geo.baseY, R = (float) geo.radius;
+                const float r45 = R * 0.70710678f;
 
-            if ((isChrome || isCrt) && R >= 24.0f)
-            {
-                // Millennium Chrome / CRT Terminal：半圆外沿 15° 精密方位刻度（45° 主刻 + 15° 次刻）
-                const auto majC = isCrt
-                                      ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (0.76f)
-                                      : PinkXP::ink.interpolatedWith (PinkXP::hl, darkBg ? 0.35f : 0.18f).withAlpha (0.58f);
-                const auto minC = isCrt
-                                      ? PinkXP::sel.withAlpha (0.40f)
-                                      : PinkXP::ink.withAlpha (darkBg ? 0.28f : 0.24f);
-                for (int deg = -75; deg <= 75; deg += 15)
-                {
-                    const bool major = (deg % 45 == 0);
-                    const float th   = (float) deg * (kPi / 180.0f);
-                    const float sn   = std::sin (th), cs = std::cos (th);
-                    const float len  = major ? 4.5f : 2.2f;
-                    appendLineSegment (snap->vertices,
-                                       cx + (R - len) * sn, baseY - (R - len) * cs,
-                                       cx + R * sn,         baseY - R * cs,
-                                       major ? 0.52f : 0.38f, major ? majC : minC);
-                }
-            }
-            else if (isNeon && R >= 24.0f)
-            {
-                // Neon Cyber：45° 发光外沿角标刻度
-                const auto nGlow = PinkXP::sel.withAlpha (0.30f);
-                const auto nCore = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.50f).withAlpha (0.90f);
-                for (int deg : { -45, 0, 45 })
-                {
-                    const float th = (float) deg * (kPi / 180.0f);
-                    const float sn = std::sin (th), cs = std::cos (th);
-                    appendLineSegment (snap->vertices, cx + (R - 4.5f) * sn, baseY - (R - 4.5f) * cs,
-                                       cx + (R + 1.2f) * sn, baseY - (R + 1.2f) * cs, 1.25f, nGlow);
-                    appendLineSegment (snap->vertices, cx + (R - 4.5f) * sn, baseY - (R - 4.5f) * cs,
-                                       cx + (R + 1.2f) * sn, baseY - (R + 1.2f) * cs, 0.48f, nCore);
-                }
-            }
+                const bool isChrome = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
+                const bool isModern = (tokens.dialFinish == PinkXP::DialFinish::studioSmooth);
+                const bool isGlass  = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
+                const bool isNeon   = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
+                const bool isCrt    = (tokens.dialFinish == PinkXP::DialFinish::crtVector);
+                const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
 
-            if (isNeon || (isCrt && tokens.glowIntensity > 0.0f))
-                appendLineSegment (snap->vertices, cx - R, baseY, cx + R, baseY, 1.3f,
-                                   PinkXP::sel.withAlpha (isNeon ? 0.22f : 0.18f * tokens.glowIntensity));
-            appendLineSegment (snap->vertices, cx - R, baseY, cx + R, baseY, isModern ? 0.45f : 0.50f,
-                               isChrome ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.36f).withAlpha (darkBg ? 0.56f : 0.50f)
-                             : isGlass  ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.22f).withAlpha (darkBg ? 0.46f : 0.52f)
-                             : isNeon   ? PinkXP::pink300.withAlpha (0.76f)
-                             : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.74f)
-                             : isModern ? PinkXP::pink300.withAlpha (0.36f)
-                                        : PinkXP::pink300.withAlpha (0.50f));
-            if (isChrome || isGlass)
-                appendLineSegment (snap->vertices, cx - R, baseY + 1.0f, cx + R, baseY + 1.0f, 0.36f,
-                                   juce::Colours::white.withAlpha (darkBg ? 0.12f : 0.22f));
-
-            // 45° 参考线 ×2 + 顶部中线 + 同心能量环（受 showRings 控制）
-            if (showRings)
-            {
-                if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware)
+                const auto arcC = isChrome ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.42f).withAlpha (darkBg ? 0.74f : 0.66f)
+                                : isGlass  ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (darkBg ? 0.56f : 0.62f)
+                                : isNeon   ? PinkXP::pink300.withAlpha (0.88f)
+                                : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.86f)
+                                : isModern ? PinkXP::pink300.withAlpha (0.48f)
+                                           : PinkXP::pink300.withAlpha (0.65f);
+                const auto chromeOuterCut  = PinkXP::dark.withAlpha (darkBg ? 0.38f : 0.20f);
+                const auto outerSpecRim    = juce::Colours::white.withAlpha (darkBg ? 0.18f : 0.30f);
+                const auto neonHotCore     = PinkXP::pink200.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.88f);
+                const float arcHalf = isModern ? 0.50f : ((isChrome || isGlass) ? 0.58f : 0.60f);
+                constexpr int arcSegs = 64;
+                for (int s = 0; s < arcSegs; ++s)
                 {
-                    // Pixel XP：干净平滑低对比 45° 射线与中线（避免斜线锯齿）
-                    const auto refC = PinkXP::pink200.withAlpha (0.45f);
-                    appendLineSegment (snap->vertices, cx, baseY, cx - r45, baseY - r45, 0.5f, refC);
-                    appendLineSegment (snap->vertices, cx, baseY, cx + r45, baseY - r45, 0.5f, refC);
-                    appendLineSegment (snap->vertices, cx, baseY, cx, baseY - R, 0.5f, refC);
-                }
-                else
-                {
-                    appendGridLine (snap->vertices, cx, baseY, cx - r45, baseY - r45, false, PinkXP::pink300);
-                    appendGridLine (snap->vertices, cx, baseY, cx + r45, baseY - r45, false, PinkXP::pink300);
-                    appendGridLine (snap->vertices, cx, baseY, cx, baseY - R, true, PinkXP::pink300);
-                }
-
-                const float frac[3] = { 0.25f, 0.50f, 0.75f };
-                const bool dashed = (tokens.gridStyle == PinkXP::GridStyle::dashedTech);
-                const auto ringC = isChrome
-                                       ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.38f).withAlpha (darkBg ? 0.30f : 0.25f)
-                                       : isGlass
-                                             ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.20f).withAlpha (darkBg ? 0.24f : 0.28f)
-                                             : isNeon
-                                                   ? PinkXP::pink300.withAlpha (0.42f)
-                                                   : isCrt
-                                                         ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.42f)
-                                                         : isModern
-                                                               ? PinkXP::pink300.withAlpha (juce::jlimit (0.14f, 0.26f, tokens.gridMajorAlpha * 1.10f))
-                                                               : PinkXP::pink200.withAlpha (0.34f);
-                for (int ri = 0; ri < 3; ++ri)
-                {
-                    const float rr = R * frac[ri];
-                    if (rr < 2.0f || rr >= R) continue;
-                    for (int s = 0; s < arcSegs; ++s)
+                    const float th0 = -kPi * 0.5f + kPi * (float) s / (float) arcSegs;
+                    const float th1 = -kPi * 0.5f + kPi * (float) (s + 1) / (float) arcSegs;
+                    const float sn0 = std::sin (th0), cs0 = std::cos (th0);
+                    const float sn1 = std::sin (th1), cs1 = std::cos (th1);
+                    const float x0 = cx + R * sn0, y0 = baseY - R * cs0;
+                    const float x1 = cx + R * sn1, y1 = baseY - R * cs1;
+                    if (isChrome)
+                        appendLineSegment (glStaticBgVerts_, cx + (R + 1.0f) * sn0, baseY - (R + 1.0f) * cs0,
+                                           cx + (R + 1.0f) * sn1, baseY - (R + 1.0f) * cs1, 0.52f, chromeOuterCut);
+                    if (isNeon || (isCrt && tokens.glowIntensity > 0.0f))
+                        appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, isNeon ? 2.0f : 1.55f,
+                                           PinkXP::sel.withAlpha (isNeon ? 0.28f : 0.22f * tokens.glowIntensity));
+                    appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, arcHalf, arcC);
+                    if (isNeon)
+                        appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, 0.36f, neonHotCore);
+                    if (isChrome || isGlass)
                     {
-                        if (dashed && (s & 1) != 0) continue;
-                        const float th0 = -kPi * 0.5f + kPi * (float) s / (float) arcSegs;
-                        const float th1 = -kPi * 0.5f + kPi * (float) (s + 1) / (float) arcSegs;
-                        const float x0 = cx + rr * std::sin (th0), y0 = baseY - rr * std::cos (th0);
-                        const float x1 = cx + rr * std::sin (th1), y1 = baseY - rr * std::cos (th1);
-                        if (isCrt && tokens.glowIntensity > 0.0f)
-                            appendLineSegment (snap->vertices, x0, y0, x1, y1, 1.15f,
-                                               ringC.withMultipliedAlpha (0.28f));
-                        else if (isNeon)
-                            appendLineSegment (snap->vertices, x0, y0, x1, y1, 1.15f,
-                                               PinkXP::sel.withAlpha (0.18f));
-                        appendLineSegment (snap->vertices, x0, y0, x1, y1, isModern ? 0.44f : 0.48f, ringC);
+                        const float rimOff = isGlass ? 1.4f : 1.7f;
+                        appendLineSegment (glStaticBgVerts_, cx + (R + rimOff) * sn0, baseY - (R + rimOff) * cs0,
+                                           cx + (R + rimOff) * sn1, baseY - (R + rimOff) * cs1, 0.38f, outerSpecRim);
+                    }
+                }
+
+                if ((isChrome || isCrt) && R >= 24.0f)
+                {
+                    const auto majC = isCrt
+                                          ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (0.76f)
+                                          : PinkXP::ink.interpolatedWith (PinkXP::hl, darkBg ? 0.35f : 0.18f).withAlpha (0.58f);
+                    const auto minC = isCrt
+                                          ? PinkXP::sel.withAlpha (0.40f)
+                                          : PinkXP::ink.withAlpha (darkBg ? 0.28f : 0.24f);
+                    for (int deg = -75; deg <= 75; deg += 15)
+                    {
+                        const bool major = (deg % 45 == 0);
+                        const float th   = (float) deg * (kPi / 180.0f);
+                        const float sn   = std::sin (th), cs = std::cos (th);
+                        const float len  = major ? 4.5f : 2.2f;
+                        appendLineSegment (glStaticBgVerts_,
+                                           cx + (R - len) * sn, baseY - (R - len) * cs,
+                                           cx + R * sn,         baseY - R * cs,
+                                           major ? 0.52f : 0.38f, major ? majC : minC);
+                    }
+                }
+                else if (isNeon && R >= 24.0f)
+                {
+                    const auto nGlow = PinkXP::sel.withAlpha (0.30f);
+                    const auto nCore = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.50f).withAlpha (0.90f);
+                    for (int deg : { -45, 0, 45 })
+                    {
+                        const float th = (float) deg * (kPi / 180.0f);
+                        const float sn = std::sin (th), cs = std::cos (th);
+                        appendLineSegment (glStaticBgVerts_, cx + (R - 4.5f) * sn, baseY - (R - 4.5f) * cs,
+                                           cx + (R + 1.2f) * sn, baseY - (R + 1.2f) * cs, 1.25f, nGlow);
+                        appendLineSegment (glStaticBgVerts_, cx + (R - 4.5f) * sn, baseY - (R - 4.5f) * cs,
+                                           cx + (R + 1.2f) * sn, baseY - (R + 1.2f) * cs, 0.48f, nCore);
+                    }
+                }
+
+                if (isNeon || (isCrt && tokens.glowIntensity > 0.0f))
+                    appendLineSegment (glStaticBgVerts_, cx - R, baseY, cx + R, baseY, 1.3f,
+                                       PinkXP::sel.withAlpha (isNeon ? 0.22f : 0.18f * tokens.glowIntensity));
+                appendLineSegment (glStaticBgVerts_, cx - R, baseY, cx + R, baseY, isModern ? 0.45f : 0.50f,
+                                   isChrome ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.36f).withAlpha (darkBg ? 0.56f : 0.50f)
+                                 : isGlass  ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.22f).withAlpha (darkBg ? 0.46f : 0.52f)
+                                 : isNeon   ? PinkXP::pink300.withAlpha (0.76f)
+                                 : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.74f)
+                                 : isModern ? PinkXP::pink300.withAlpha (0.36f)
+                                            : PinkXP::pink300.withAlpha (0.50f));
+                if (isChrome || isGlass)
+                    appendLineSegment (glStaticBgVerts_, cx - R, baseY + 1.0f, cx + R, baseY + 1.0f, 0.36f,
+                                       juce::Colours::white.withAlpha (darkBg ? 0.12f : 0.22f));
+
+                if (showRings)
+                {
+                    if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware)
+                    {
+                        const auto refC = PinkXP::pink200.withAlpha (0.45f);
+                        appendLineSegment (glStaticBgVerts_, cx, baseY, cx - r45, baseY - r45, 0.5f, refC);
+                        appendLineSegment (glStaticBgVerts_, cx, baseY, cx + r45, baseY - r45, 0.5f, refC);
+                        appendLineSegment (glStaticBgVerts_, cx, baseY, cx, baseY - R, 0.5f, refC);
+                    }
+                    else
+                    {
+                        appendGridLine (glStaticBgVerts_, cx, baseY, cx - r45, baseY - r45, false, PinkXP::pink300);
+                        appendGridLine (glStaticBgVerts_, cx, baseY, cx + r45, baseY - r45, false, PinkXP::pink300);
+                        appendGridLine (glStaticBgVerts_, cx, baseY, cx, baseY - R, true, PinkXP::pink300);
+                    }
+
+                    const float frac[3] = { 0.25f, 0.50f, 0.75f };
+                    const bool dashed = (tokens.gridStyle == PinkXP::GridStyle::dashedTech);
+                    const auto ringC = isChrome
+                                           ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.38f).withAlpha (darkBg ? 0.30f : 0.25f)
+                                           : isGlass
+                                                 ? PinkXP::pink300.interpolatedWith (juce::Colours::white, 0.20f).withAlpha (darkBg ? 0.24f : 0.28f)
+                                                 : isNeon
+                                                       ? PinkXP::pink300.withAlpha (0.42f)
+                                                       : isCrt
+                                                             ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.42f)
+                                                             : isModern
+                                                                   ? PinkXP::pink300.withAlpha (juce::jlimit (0.14f, 0.26f, tokens.gridMajorAlpha * 1.10f))
+                                                                   : PinkXP::pink200.withAlpha (0.34f);
+                    for (int ri = 0; ri < 3; ++ri)
+                    {
+                        const float rr = R * frac[ri];
+                        if (rr < 2.0f || rr >= R) continue;
+                        for (int s = 0; s < arcSegs; ++s)
+                        {
+                            if (dashed && (s & 1) != 0) continue;
+                            const float th0 = -kPi * 0.5f + kPi * (float) s / (float) arcSegs;
+                            const float th1 = -kPi * 0.5f + kPi * (float) (s + 1) / (float) arcSegs;
+                            const float x0 = cx + rr * std::sin (th0), y0 = baseY - rr * std::cos (th0);
+                            const float x1 = cx + rr * std::sin (th1), y1 = baseY - rr * std::cos (th1);
+                            if (isCrt && tokens.glowIntensity > 0.0f)
+                                appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, 1.15f,
+                                                   ringC.withMultipliedAlpha (0.28f));
+                            else if (isNeon)
+                                appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, 1.15f,
+                                                   PinkXP::sel.withAlpha (0.18f));
+                            appendLineSegment (glStaticBgVerts_, x0, y0, x1, y1, isModern ? 0.44f : 0.48f, ringC);
+                        }
                     }
                 }
             }
+
+            glStaticBgCanvas_ = canvas;
+            glStaticBgAppGen_ = curAppGen;
+            glStaticBgRings_  = showRings;
+            glStaticBgChroma_ = chromaKey;
         }
+
+        snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
     }
     snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
     snap->trailSegStart = (int) snap->segments.size();
 
     // ---- trail 点段（segments[1..]）：当前帧新点（GL / CPU 完全同构）----
     {
-        std::vector<Pt> pts;
+        ptsScratch_.clear();
+        auto& pts = ptsScratch_;
         collectPoints (plot, pts);
         if (! pts.empty())
         {

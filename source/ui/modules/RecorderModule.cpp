@@ -1391,14 +1391,25 @@ void RecorderModule::timerCallback()
     const auto   status   = recorder.getStatusText();
     const bool   taking   = recorder.isTaking();
 
-    if (fileChanged
-        || std::abs (takeSecs - lastTakeSeconds) > 0.05
-        || status != lastStatus
-        || taking != lastTaking)
+    const bool timeChanged = std::abs (takeSecs - lastTakeSeconds) > 0.05;
+    const bool fullChanged = fileChanged || (status != lastStatus) || (taking != lastTaking);
+
+    if (fullChanged || timeChanged)
     {
         lastTakeSeconds = takeSecs;
         lastStatus      = status;
         lastTaking      = taking;
-        repaint();
+        if (fullChanged)
+        {
+            repaint();
+        }
+        else
+        {
+            const auto r = computeRects (getContentBounds());
+            if (! r.time.isEmpty())
+                repaint (r.time.expanded (2));
+            else
+                repaint();
+        }
     }
 }

@@ -159,6 +159,23 @@ private:
     std::vector<juce::Colour> userSwatchCache_;
     void rebuildUserSwatchCache();
 
+    struct MetricsCache
+    {
+        bool         valid         = false;
+        int          barW          = -1;
+        int          barH          = -1;
+        int          libSize       = -1;
+        juce::uint32 appGen        = 0;
+        juce::uint32 fontGen       = 0;
+        juce::uint32 langGen       = 0;
+        int          reservedTailW = 0;
+        int          visPresets    = 0;
+        int          visUsers      = 0;
+        bool         overflowVis   = false;
+    };
+    mutable MetricsCache metricsCache_;
+    const MetricsCache& ensureMetrics() const;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ThemeSwatchBar)
 };
 
@@ -654,6 +671,11 @@ protected:
     //   实现位于 ModulePanel.cpp（本头文件不包含 PinkXPStyle.h）。
     virtual juce::Colour getShellFillColour() const;
 
+    // 非抠像/非透明外壳下，paintContent() 是否用不透明像素 100% 铺满 contentBounds：
+    //   返回 true 时，ModulePanel::paint() 会自动挖除或整段跳过 contentBounds 背后的
+    //   PinkXP::drawRaised 渐变底板（消除 Chrome/Glass/Modern 大面板的双重全区过绘）。
+    virtual bool contentCoversBoundsOpaquely (juce::Rectangle<int> contentBounds) const noexcept;
+
     // repaintFrameContent() 的失效区域：默认整个内容区；GL 直渲染模块接管后
     //   仅为画布（overlay 绘制范围），见 GlDirectModuleBase。
     virtual juce::Rectangle<int> getFrameRepaintBounds();
@@ -665,6 +687,12 @@ protected:
     virtual juce::Rectangle<int> getChromaKeyCanvas() { return {}; }
 
 public:
+    // 供 ModuleWorkspace 遮挡剔除查询的公开只读入口（转发到受保护的虚钩子）。
+    bool coversContentBoundsOpaquely (juce::Rectangle<int> contentBounds) const noexcept
+    {
+        return contentCoversBoundsOpaquely (contentBounds);
+    }
+
     juce::Rectangle<int> getTitleBarBoundsForTest() const      { return getTitleBarBounds(); }
     juce::Rectangle<int> getCloseButtonBoundsForTest() const   { return getCloseButtonBounds(); }
     juce::Rectangle<int> getPopOutButtonBoundsForTest() const  { return getPopOutButtonBounds(); }
@@ -806,6 +834,7 @@ private:
     bool meterOnlyMode_ = false;   // 纯仪表隐藏模式：隐藏模块外框与抬头，仪表内容放大铺满整块面板
     bool softwarePaintTarget_ = false; // 当前绘制目标是软件 Image（快照/预览），禁用 GL 纹理 Image
     bool isFloating_ = false;      // 当前是否处于浮动窗口态
+    ModuleWorkspace* hostWorkspace_ = nullptr; // parentHierarchyChanged 时缓存的父工作区（零 RTTI）
     bool manuallyDetached_ = false; // 是否由用户点击脱离按钮主动脱离
     bool floatingLayoutLocked_ = false; // 浮动窗口态下由 Editor 下发的全局布局锁定状态
     bool popOutEnabled_ = true;    // 弹出按钮是否可用（插件模式下由 workspace 关闭）
@@ -1003,6 +1032,7 @@ public:
     {
         return maximizedPanel.getComponent() == &panel;
     }
+    bool hasOpaqueMaximizedModuleCovering (const ModulePanel& panel) const noexcept;
 
     // 浮动态模块的抬头双击（由 Editor 接管 → 让对应浮动窗口伪全屏）
     std::function<void(ModulePanel&)> onFloatingTitleDoubleClicked;
@@ -1982,6 +2012,9 @@ private:
     juce::Image canvasBgCache;
     bool        canvasBgCacheDirty   = true;
     int         canvasBgCacheKey     = -1;   // themeId*100 + (custom 时的明暗)，见 rebuildCanvasBgCacheIfNeeded
+    mutable juce::uint32 dropHintFontGen_ = 0;
+    mutable juce::uint32 dropHintLangGen_ = 0;
+    mutable int          dropHintCachedW_ = 0;
 
     // 统一预设下拉（位于语言切换按钮左侧，聚合本地预设保存/载入、Steam 创意工坊
     // 分享/下载与内置一键布局列表）

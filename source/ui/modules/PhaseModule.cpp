@@ -1,4 +1,5 @@
 #include "source/ui/modules/PhaseModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -8,34 +9,6 @@
 #include <array>
 #include <cstring>
 #include <limits>
-#include <unordered_map>
-
-namespace
-{
-    struct PhaseOverlayReadoutState
-    {
-        int          corrCentis    = std::numeric_limits<int>::min();
-        bool         corrNeg       = false;
-        int          widthPct      = std::numeric_limits<int>::min();
-        int          balPct        = std::numeric_limits<int>::min();
-        juce::uint32 lastRepaintMs = 0;
-        juce::uint32 lastAppGen    = 0;
-        bool         valid         = false;
-    };
-
-    std::unordered_map<const PhaseModule*, PhaseOverlayReadoutState>& phaseOverlayStates()
-    {
-        static std::unordered_map<const PhaseModule*, PhaseOverlayReadoutState> states;
-        return states;
-    }
-
-    void invalidatePhaseOverlayState (const PhaseModule* mod) noexcept
-    {
-        auto& map = phaseOverlayStates();
-        if (auto it = map.find (mod); it != map.end())
-            it->second.valid = false;
-    }
-}
 
 namespace
 {
@@ -163,7 +136,8 @@ PhaseModule::PhaseModule(AnalyserHub& h)
             requestGlFrameOnly();
             return;
         }
-        invalidatePhaseOverlayState (this);
+        invalidateOverlayState();
+        settledSilentKey_ = 0;
         invalidateStaticLayer();
         buildGlSnapshot();   // GL 快照含底色/几何颜色，主题切换必须重建
         repaint();
@@ -172,8 +146,6 @@ PhaseModule::PhaseModule(AnalyserHub& h)
 
 PhaseModule::~PhaseModule()
 {
-    phaseOverlayStates().erase (this);
-
     if (themeSubToken >= 0)
     {
         PinkXP::unsubscribeThemeChanged(themeSubToken);
@@ -598,12 +570,15 @@ PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> rawContent) c
 // ----------------------------------------------------------
 void PhaseModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
 
+    float gonioPeak = 0.0f;
     // Oscilloscope 点云数据（从聚合帧内的 oscL/oscR 直接 memcpy 入 juce::Array）
     if (items.gonio && frame.has (AnalyserHub::Kind::Oscilloscope))
     {
         const int n = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
+        if (n > 0)
+            gonioPeak = y2k::lab::findStereoTailPeakAbs (frame.oscL.data(), frame.oscR.data(), n, n);
         oscL.resize(n);
         oscR.resize(n);
         if (n > 0)
@@ -611,10 +586,11 @@ void PhaseModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             std::memcpy (oscL.getRawDataPointer(), frame.oscL.data(), (size_t) n * sizeof (float));
             std::memcpy (oscR.getRawDataPointer(), frame.oscR.data(), (size_t) n * sizeof (float));
         }
-        if (gonioBandActive())
-            refreshBandSplit();
     }
 
+    const float prevCorr = smoothedCorr;
+    const float prevWidth = smoothedWidth;
+    const float prevBal = smoothedBalance;
     if (frame.has (AnalyserHub::Kind::Phase))
     {
         const auto& snap = frame.phase;
@@ -629,13 +605,53 @@ void PhaseModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         smoothedBalance = smooth(smoothedBalance, snap.balance);
     }
 
+    const auto appGen = PinkXP::getAppearanceGeneration();
+    const auto contentNow = getContentBounds();
+    const juce::uint64 curSilentKey =
+        ((juce::uint64) (uint32_t) contentNow.getWidth() << 48)
+        ^ ((juce::uint64) (uint32_t) contentNow.getHeight() << 32)
+        ^ ((juce::uint64) appGen * 2654435761ull)
+        ^ ((juce::uint64) ((items.gonio ? 1u : 0u) | (items.corr ? 2u : 0u)
+                         | (items.width ? 4u : 0u) | (items.bal ? 8u : 0u)
+                         | ((uint32_t) gonioStyle << 4) | ((uint32_t) barStyle << 6)
+                         | (showGonioGrid ? 128u : 0u) | (bandColour ? 256u : 0u)
+                         | ((uint32_t) scatterColor << 9)
+                         | (PinkXP::isChromaKeySkin() ? (1u << 16) : 0u)));
+
+    const bool gonioSilent = (! items.gonio) || (gonioPeak <= 1.0e-5f);
+    const bool phaseStationary = (std::abs (smoothedCorr - prevCorr) <= 1.0e-5f)
+                              && (std::abs (smoothedWidth - prevWidth) <= 1.0e-5f)
+                              && (std::abs (smoothedBalance - prevBal) <= 1.0e-5f);
+    if (gonioSilent && phaseStationary)
+    {
+        if (silentSettledRun_ >= 4 && settledSilentKey_ == curSilentKey && overlayState_.valid && overlayState_.lastAppGen == appGen)
+            return;
+        silentSettledRun_ = juce::jmin (16, silentSettledRun_ + 1);
+    }
+    else
+    {
+        silentSettledRun_ = 0;
+        settledSilentKey_ = 0;
+    }
+
+    if (items.gonio && gonioBandActive() && gonioPeak > 1.0e-5f)
+        refreshBandSplit();
+    else if (items.gonio && gonioBandActive())
+    {
+        const int n = juce::jmin (oscL.size(), oscR.size());
+        lowL.assign ((size_t) n, 0.0f);  lowR.assign ((size_t) n, 0.0f);
+        midL.assign ((size_t) n, 0.0f);  midR.assign ((size_t) n, 0.0f);
+        highL.assign ((size_t) n, 0.0f); highR.assign ((size_t) n, 0.0f);
+    }
+
     // v2.9.4：同步生成 GL 直渲染快照（几何保持满帧 60Hz GL 直绘）
     // v3.5.3：仅当 paintGlOverlay() 实际显示的数值读数（CORR/WIDTH/BAL）变化且满足 ≤16Hz 节流，
     //   或非 GL 接管态时才触发软件组件重绘，消除每帧 60Hz CachedImage 整块重绘与拼豆层联动卡顿。
     buildGlSnapshot();
+    if (gonioSilent && phaseStationary && silentSettledRun_ >= 4)
+        settledSilentKey_ = curSilentKey;
 
-    auto& st = phaseOverlayStates()[this];
-    const auto appGen = PinkXP::getAppearanceGeneration();
+    auto& st = overlayState_;
     const auto nowMs  = juce::Time::getMillisecondCounter();
 
     const int  corrCentis = juce::roundToInt (juce::jlimit (-1.0f, 1.0f, smoothedCorr) * 100.0f);
@@ -746,7 +762,8 @@ void PhaseModule::layoutContent(juce::Rectangle<int> content)
     // v2.9.5：尺寸守卫（防 layoutContent 每帧触发导致的交互卡顿）
     if (glCanvasSizeChanged (getGlCanvasBounds (content)))
     {
-        invalidatePhaseOverlayState (this);
+        invalidateOverlayState();
+        settledSilentKey_ = 0;
         buildGlSnapshot();
     }
 }
@@ -986,30 +1003,121 @@ void PhaseModule::buildGlSnapshot()
         snap->vertices.reserve (estFloats);
     }
 
-    // 统一外画布凹槽（与波形历史/示波器/语谱图零白边对齐）
-    appendWellFrame (snap->vertices, content, PinkXP::content);
-
-    // 内部柔和分割线（替代嵌套双凹槽框，保持整块仪器画布通透统一）
-    if (! chromaKey)
+    // 静态外画布凹槽 + 分割线 + Goniometer 菱形网格（缓存复用，避免每帧重复构造背景与菱形线框）
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const uint8_t curBgFlags = (uint8_t) ((showGonioGrid ? 1u : 0u)
+                                        | (chromaKey ? 2u : 0u)
+                                        | (greenScreen ? 4u : 0u)
+                                        | (transparent ? 8u : 0u));
+    if (glStaticBgContent_ != content
+        || glStaticBgGonio_ != areaGonio
+        || glStaticBgDial_ != areaDial
+        || glStaticBgWidth_ != areaWidth
+        || glStaticBgBal_ != areaBalance
+        || glStaticBgAppGen_ != curAppGen
+        || glStaticBgFlags_ != curBgFlags)
     {
-        const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
-        if (! areaGonio.isEmpty() && ! areaDial.isEmpty())
+        glStaticBgVerts_.clear();
+        glStaticBgVerts_.reserve (2048u);
+
+        appendWellFrame (glStaticBgVerts_, content, PinkXP::content);
+
+        if (! chromaKey)
         {
-            const float divX = 0.5f * (float) (areaGonio.getRight() + areaDial.getX());
-            appendGridLine (snap->vertices, divX, (float) areaGonio.getY() + 2.0f,
-                            divX, (float) areaGonio.getBottom() - 2.0f, false, sepCol);
+            const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
+            if (! areaGonio.isEmpty() && ! areaDial.isEmpty())
+            {
+                const float divX = 0.5f * (float) (areaGonio.getRight() + areaDial.getX());
+                appendGridLine (glStaticBgVerts_, divX, (float) areaGonio.getY() + 2.0f,
+                                divX, (float) areaGonio.getBottom() - 2.0f, false, sepCol);
+            }
+            const auto upperZone = (! areaGonio.isEmpty() && ! areaDial.isEmpty())
+                                       ? areaGonio.getUnion (areaDial)
+                                       : (! areaGonio.isEmpty() ? areaGonio : areaDial);
+            const auto lowerZone = ! areaWidth.isEmpty() ? areaWidth : areaBalance;
+            if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
+            {
+                const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
+                appendGridLine (glStaticBgVerts_, (float) content.getX() + 5.0f, divY,
+                                (float) content.getRight() - 5.0f, divY, false, sepCol);
+            }
         }
-        const auto upperZone = (! areaGonio.isEmpty() && ! areaDial.isEmpty())
-                                   ? areaGonio.getUnion (areaDial)
-                                   : (! areaGonio.isEmpty() ? areaGonio : areaDial);
-        const auto lowerZone = ! areaWidth.isEmpty() ? areaWidth : areaBalance;
-        if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
+
+        if (! areaGonio.isEmpty() && ! chromaKey && showGonioGrid)
         {
-            const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
-            appendGridLine (snap->vertices, (float) content.getX() + 5.0f, divY,
-                            (float) content.getRight() - 5.0f, divY, false, sepCol);
+            const auto inner = areaGonio.reduced (6);
+            if (inner.getWidth() > 4 && inner.getHeight() > 4)
+            {
+                const float cx = (float) inner.getCentreX();
+                const float cy = (float) inner.getCentreY();
+                const float R  = (float) juce::jmin (inner.getWidth(), inner.getHeight()) * 0.48f;
+                const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+                const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+                const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
+                const auto diamondC = isChrome
+                                          ? PinkXP::pink400.interpolatedWith (PinkXP::hl, darkBg ? 0.32f : 0.22f)
+                                          : isCrt
+                                                ? PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.45f)
+                                                : PinkXP::pink400;
+                appendGridLine (glStaticBgVerts_, cx, cy - R, cx + R, cy, true, diamondC);
+                appendGridLine (glStaticBgVerts_, cx + R, cy, cx, cy + R, true, diamondC);
+                appendGridLine (glStaticBgVerts_, cx, cy + R, cx - R, cy, true, diamondC);
+                appendGridLine (glStaticBgVerts_, cx - R, cy, cx, cy - R, true, diamondC);
+
+                appendGridLine (glStaticBgVerts_, cx - R, cy, cx + R, cy, true, diamondC);
+                appendGridLine (glStaticBgVerts_, cx, cy - R, cx, cy + R, true, diamondC);
+
+                appendGridLine (glStaticBgVerts_, cx - R, cy - R, cx, cy, false, PinkXP::pink300);
+                appendGridLine (glStaticBgVerts_, cx + R, cy - R, cx, cy, false, PinkXP::pink300);
+
+                if (isChrome)
+                {
+                    const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.30f : 0.45f)
+                                               .withAlpha (darkBg ? 0.34f : 0.28f);
+                    const float halfR = R * 0.5f;
+                    appendLineSegment (glStaticBgVerts_, cx - 2.5f, cy - halfR, cx + 2.5f, cy - halfR, 0.45f, etchTickC);
+                    appendLineSegment (glStaticBgVerts_, cx - 2.5f, cy + halfR, cx + 2.5f, cy + halfR, 0.45f, etchTickC);
+                    appendLineSegment (glStaticBgVerts_, cx - halfR, cy - 2.5f, cx - halfR, cy + 2.5f, 0.45f, etchTickC);
+                    appendLineSegment (glStaticBgVerts_, cx + halfR, cy - 2.5f, cx + halfR, cy + 2.5f, 0.45f, etchTickC);
+                }
+                else if (isCrt)
+                {
+                    const auto crtTickC = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
+                    const float fracs[3] = { 0.25f, 0.50f, 0.75f };
+                    for (int fi = 0; fi < 3; ++fi)
+                    {
+                        const float d = R * fracs[fi];
+                        const float halfLen = (fi == 1) ? 3.5f : 2.0f;
+                        appendLineSegment (glStaticBgVerts_, cx - halfLen, cy - d, cx + halfLen, cy - d, 0.42f, crtTickC);
+                        appendLineSegment (glStaticBgVerts_, cx - halfLen, cy + d, cx + halfLen, cy + d, 0.42f, crtTickC);
+                        appendLineSegment (glStaticBgVerts_, cx - d, cy - halfLen, cx - d, cy + halfLen, 0.42f, crtTickC);
+                        appendLineSegment (glStaticBgVerts_, cx + d, cy - halfLen, cx + d, cy + halfLen, 0.42f, crtTickC);
+                    }
+                }
+                else if (isNeon)
+                {
+                    const auto vGlow = PinkXP::sel.withAlpha (0.34f);
+                    const auto vCore = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.85f);
+                    const juce::Point<float> corners[4] = { { cx, cy - R }, { cx + R, cy }, { cx, cy + R }, { cx - R, cy } };
+                    for (const auto& pt : corners)
+                    {
+                        appendDisc (glStaticBgVerts_, pt.x, pt.y, 2.4f, vGlow, 8);
+                        appendDisc (glStaticBgVerts_, pt.x, pt.y, 1.0f, vCore, 6);
+                    }
+                }
+            }
         }
+
+        glStaticBgContent_ = content;
+        glStaticBgGonio_   = areaGonio;
+        glStaticBgDial_    = areaDial;
+        glStaticBgWidth_   = areaWidth;
+        glStaticBgBal_     = areaBalance;
+        glStaticBgAppGen_  = curAppGen;
+        glStaticBgFlags_   = curBgFlags;
     }
+    snap->vertices.insert (snap->vertices.end(), glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
     // ---- Goniometer ----
     if (! areaGonio.isEmpty())
@@ -1020,68 +1128,6 @@ void PhaseModule::buildGlSnapshot()
             const float cx = (float) inner.getCentreX();
             const float cy = (float) inner.getCentreY();
             const float R  = (float) juce::jmin (inner.getWidth(), inner.getHeight()) * 0.48f;
-
-            if (! chromaKey && showGonioGrid)
-            {
-                const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-                const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-                const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-                const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
-                const auto diamondC = isChrome
-                                          ? PinkXP::pink400.interpolatedWith (PinkXP::hl, darkBg ? 0.32f : 0.22f)
-                                          : isCrt
-                                                ? PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.45f)
-                                                : PinkXP::pink400;
-                appendGridLine (snap->vertices, cx, cy - R, cx + R, cy, true, diamondC);
-                appendGridLine (snap->vertices, cx + R, cy, cx, cy + R, true, diamondC);
-                appendGridLine (snap->vertices, cx, cy + R, cx - R, cy, true, diamondC);
-                appendGridLine (snap->vertices, cx - R, cy, cx, cy - R, true, diamondC);
-
-                appendGridLine (snap->vertices, cx - R, cy, cx + R, cy, true, diamondC);
-                appendGridLine (snap->vertices, cx, cy - R, cx, cy + R, true, diamondC);
-
-                appendGridLine (snap->vertices, cx - R, cy - R, cx, cy, false, PinkXP::pink300);
-                appendGridLine (snap->vertices, cx + R, cy - R, cx, cy, false, PinkXP::pink300);
-
-                if (isChrome)
-                {
-                    // Millennium Chrome：激光蚀刻微准星刻度（M/S 主轴 1/2 处）
-                    const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.30f : 0.45f)
-                                               .withAlpha (darkBg ? 0.34f : 0.28f);
-                    const float halfR = R * 0.5f;
-                    appendLineSegment (snap->vertices, cx - 2.5f, cy - halfR, cx + 2.5f, cy - halfR, 0.45f, etchTickC);
-                    appendLineSegment (snap->vertices, cx - 2.5f, cy + halfR, cx + 2.5f, cy + halfR, 0.45f, etchTickC);
-                    appendLineSegment (snap->vertices, cx - halfR, cy - 2.5f, cx - halfR, cy + 2.5f, 0.45f, etchTickC);
-                    appendLineSegment (snap->vertices, cx + halfR, cy - 2.5f, cx + halfR, cy + 2.5f, 0.45f, etchTickC);
-                }
-                else if (isCrt)
-                {
-                    // CRT Terminal：Tektronix 磷光十字准星微刻度（M/S 主轴 ±0.25/0.50/0.75R）
-                    const auto crtTickC = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
-                    const float fracs[3] = { 0.25f, 0.50f, 0.75f };
-                    for (int fi = 0; fi < 3; ++fi)
-                    {
-                        const float d = R * fracs[fi];
-                        const float halfLen = (fi == 1) ? 3.5f : 2.0f;
-                        appendLineSegment (snap->vertices, cx - halfLen, cy - d, cx + halfLen, cy - d, 0.42f, crtTickC);
-                        appendLineSegment (snap->vertices, cx - halfLen, cy + d, cx + halfLen, cy + d, 0.42f, crtTickC);
-                        appendLineSegment (snap->vertices, cx - d, cy - halfLen, cx - d, cy + halfLen, 0.42f, crtTickC);
-                        appendLineSegment (snap->vertices, cx + d, cy - halfLen, cx + d, cy + halfLen, 0.42f, crtTickC);
-                    }
-                }
-                else if (isNeon)
-                {
-                    // Neon Cyber：菱形四顶点发光微角标
-                    const auto vGlow = PinkXP::sel.withAlpha (0.34f);
-                    const auto vCore = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.85f);
-                    const juce::Point<float> corners[4] = { { cx, cy - R }, { cx + R, cy }, { cx, cy + R }, { cx - R, cy } };
-                    for (const auto& pt : corners)
-                    {
-                        appendDisc (snap->vertices, pt.x, pt.y, 2.4f, vGlow, 8);
-                        appendDisc (snap->vertices, pt.x, pt.y, 1.0f, vCore, 6);
-                    }
-                }
-            }
 
             // 样本点云：L/R → M/S（受 gonioGain 与 gonioSize 控制）
             const int N = juce::jmin (oscL.size(), oscR.size());

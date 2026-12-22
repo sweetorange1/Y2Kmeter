@@ -3011,7 +3011,13 @@ void VirtuPetModule::timerCallback()
 
     if (! offlineDeterministicClock_)
     {
-        const int targetHz = getTargetVisualHzForMode (evaluateAutoMotionMode());
+        const auto* top = getTopLevelComponent();
+        const bool backgroundHidden = hiddenInTray_
+                                   || (top != nullptr && top->isOnDesktop()
+                                       && ! isFloating()
+                                       && stageCallbacks_.moveWindowTopLeft == nullptr
+                                       && ! isVisuallyActiveInWorkspace());
+        const int targetHz = backgroundHidden ? 1 : getTargetVisualHzForMode (evaluateAutoMotionMode());
 
         if (targetHz != currentVisualHz)
         {
@@ -3190,7 +3196,8 @@ void VirtuPetModule::stepSimulationTick()
         lastInteractiveDirtyBounds = nextInteractiveDirty;
     }
 
-    flushVisualRepaintQueue (offlineDeterministicClock_);
+    if (! hiddenInTray_)
+        flushVisualRepaintQueue (offlineDeterministicClock_);
 }
 
 bool VirtuPetModule::loadRandomRoleAnimations()

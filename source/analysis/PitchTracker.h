@@ -49,7 +49,7 @@ public:
     // numBins : bin 个数（= fftSize / 2，上限 kMaxBins）
     // binHz   : 每个 bin 的频率间隔（= sampleRate / fftSize）
     // dtSec   : 距上次调用的时间（平滑用；<=0 或过大时按 1/60 处理）
-    Info pushSpectrum (const float* mag, int numBins, double binHz, float dtSec) noexcept;
+    Info pushSpectrum (const float* mag, int numBins, double binHz, float dtSec, bool knownSilent = false) noexcept;
 
     Info get() const noexcept { return published; }
 

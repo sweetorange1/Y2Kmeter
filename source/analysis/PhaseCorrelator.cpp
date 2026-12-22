@@ -1,6 +1,11 @@
 #include "source/analysis/AnalyserHub.h"
 #include <cmath>
 
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    #include <emmintrin.h>
+    #define Y2K_PHASE_SSE2 1
+#endif
+
 // ==========================================================
 // PhaseCorrelator —— 立体声相位相关 & 宽度
 //
@@ -41,6 +46,36 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
         lLocal = rLocal = lrLocal = mmLocal = ssLocal = 0.0;
     }
 
+#if defined(Y2K_PHASE_SSE2)
+    const __m128d vA         = _mm_set1_pd (a);
+    const __m128d vOneMinusA = _mm_set1_pd (oneMinusA);
+    const __m128d vHalf      = _mm_set1_pd (0.5);
+    __m128d vLR = _mm_setr_pd (lLocal, rLocal);
+    __m128d vMS = _mm_setr_pd (mmLocal, ssLocal);
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float rawL = left[i];
+        const float rawR = right[i];
+        const double L = std::isfinite (rawL) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0;
+        const double R = std::isfinite (rawR) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0;
+
+        const __m128d inLR = _mm_setr_pd (L, R);
+        const __m128d inMS = _mm_mul_pd (_mm_setr_pd (L + R, L - R), vHalf);
+
+        vLR = _mm_add_pd (_mm_mul_pd (vOneMinusA, vLR), _mm_mul_pd (vA, _mm_mul_pd (inLR, inLR)));
+        vMS = _mm_add_pd (_mm_mul_pd (vOneMinusA, vMS), _mm_mul_pd (vA, _mm_mul_pd (inMS, inMS)));
+        lrLocal = oneMinusA * lrLocal + a * L * R;
+    }
+
+    double outLR[2], outMS[2];
+    _mm_storeu_pd (outLR, vLR);
+    _mm_storeu_pd (outMS, vMS);
+    lLocal  = outLR[0];
+    rLocal  = outLR[1];
+    mmLocal = outMS[0];
+    ssLocal = outMS[1];
+#else
     for (int i = 0; i < numSamples; ++i)
     {
         const float rawL = left[i];
@@ -56,11 +91,20 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
         mmLocal = oneMinusA * mmLocal + a * M * M;
         ssLocal = oneMinusA * ssLocal + a * S * S;
     }
+#endif
 
     if (! std::isfinite (lLocal) || ! std::isfinite (rLocal) || ! std::isfinite (lrLocal)
         || ! std::isfinite (mmLocal) || ! std::isfinite (ssLocal))
     {
         lLocal = rLocal = lrLocal = mmLocal = ssLocal = 0.0;
+    }
+    else
+    {
+        if (lLocal  < 1.0e-100) lLocal  = 0.0;
+        if (rLocal  < 1.0e-100) rLocal  = 0.0;
+        if (mmLocal < 1.0e-100) mmLocal = 0.0;
+        if (ssLocal < 1.0e-100) ssLocal = 0.0;
+        if (lrLocal > -1.0e-100 && lrLocal < 1.0e-100) lrLocal = 0.0;
     }
 
     sLL = lLocal; sRR = rLocal; sLR = lrLocal;

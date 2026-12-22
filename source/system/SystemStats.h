@@ -56,6 +56,12 @@ namespace y2k::sys
     constexpr int kMaxCores   = 128;
     constexpr int kHistoryLen = 1200;   // 0.5 s 间隔下 10 分钟
 
+    constexpr juce::uint32 metricBit (Metric m) noexcept
+    {
+        return 1u << static_cast<juce::uint32> (m);
+    }
+    constexpr juce::uint32 kAllMetricsMask = 0xFFFFFFFFu;
+
     struct Snapshot
     {
         juce::uint32 serial = 0;        // 每完成一次采样 +1（0 = 尚未采样）
@@ -118,6 +124,11 @@ namespace y2k::sys
     {
         virtual ~PlatformBackend() = default;
         virtual void sample (Snapshot& s) = 0;
+        virtual void sampleMasked (Snapshot& s, juce::uint32 wantedMetricsMask)
+        {
+            juce::ignoreUnused (wantedMetricsMask);
+            sample (s);
+        }
     };
 
     std::unique_ptr<PlatformBackend> createPlatformBackend();
@@ -134,7 +145,7 @@ namespace y2k::sys
         Sampler();
         ~Sampler() override;
 
-        void subscribe   (const void* who, double intervalSec);
+        void subscribe   (const void* who, double intervalSec, juce::uint32 wantedMetricsMask = kAllMetricsMask);
         void unsubscribe (const void* who);
 
         Snapshot     getLatest() const;
@@ -145,6 +156,12 @@ namespace y2k::sys
         void copyHistory (Metric m, std::vector<float>& out, int maxCount) const;
 
     private:
+        struct SubEntry
+        {
+            double       intervalSec = 1.0;
+            juce::uint32 wantedMask  = kAllMetricsMask;
+        };
+
         void run() override;
         void recomputeInterval();
 
@@ -155,10 +172,11 @@ namespace y2k::sys
         int historyWrite = 0;
         int historyCount = 0;
 
-        std::map<const void*, double> subscribers;     // 仅 UI 线程 + lock
-        std::atomic<double>       currentInterval { 1.0 };
-        std::atomic<int>          numSubscribers  { 0 };
-        std::atomic<juce::uint32> serial          { 0 };
+        std::map<const void*, SubEntry> subscribers;   // 仅 UI 线程 + lock
+        std::atomic<double>       currentInterval   { 1.0 };
+        std::atomic<juce::uint32> currentWantedMask { kAllMetricsMask };
+        std::atomic<int>          numSubscribers    { 0 };
+        std::atomic<juce::uint32> serial            { 0 };
 
         juce::WaitableEvent wakeEvent;
 

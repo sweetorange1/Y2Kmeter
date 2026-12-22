@@ -42,6 +42,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__SSE2__)
+    #include <emmintrin.h>
+#endif
+
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "mmdevapi.lib")   // ActivateAudioInterfaceAsync
@@ -160,13 +164,23 @@ namespace
             isFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
         }
 
-        // 高频快速路径 1：双声道紧凑 float32（Windows 共享混音最常见格式）
+        // 高频快速路径 1：双声道紧凑 float32（Windows 共享混音最常见格式，SSE2 4 帧并行解交织）
         if (isFloat && bps == 32 && channels == 2 && bytesPerFr == 8)
         {
             const auto* fSrc = reinterpret_cast<const float*> (src);
             float* dstL = L.data();
             float* dstR = R.data();
-            for (int f = 0; f < framesAvailable; ++f)
+            int f = 0;
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__SSE2__)
+            for (; f + 4 <= framesAvailable; f += 4)
+            {
+                const __m128 v0 = _mm_loadu_ps (fSrc + f * 2);
+                const __m128 v1 = _mm_loadu_ps (fSrc + f * 2 + 4);
+                _mm_storeu_ps (dstL + f, _mm_shuffle_ps (v0, v1, _MM_SHUFFLE (2, 0, 2, 0)));
+                _mm_storeu_ps (dstR + f, _mm_shuffle_ps (v0, v1, _MM_SHUFFLE (3, 1, 3, 1)));
+            }
+#endif
+            for (; f < framesAvailable; ++f)
             {
                 dstL[f] = fSrc[f * 2];
                 dstR[f] = fSrc[f * 2 + 1];
@@ -621,11 +635,16 @@ namespace
                 {
                     const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
 
-                    sink.bufL.assign ((size_t) frames, 0.0f);
-                    sink.bufR.assign ((size_t) frames, 0.0f);
-
                     if (! silent && data != nullptr)
+                    {
+                        // 非静音包由 decodeToStereoFloat 100% 覆盖全部采样，避免 assign(..., 0.0f) 预先整块清零的双重内存写带宽
                         decodeToStereoFloat (data, (int) frames, format, sink.bufL, sink.bufR);
+                    }
+                    else
+                    {
+                        sink.bufL.assign ((size_t) frames, 0.0f);
+                        sink.bufR.assign ((size_t) frames, 0.0f);
+                    }
 
                     if (sink.emit)
                         sink.emit (sink.bufL.data(), sink.bufR.data(), (int) frames, sampleRate, sourceChannels);

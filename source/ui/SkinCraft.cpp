@@ -1742,9 +1742,21 @@ namespace PinkXP
 
                 juce::SpinLock                     lock;
                 uint32_t                           cachedGen  = 0;
+                std::atomic<uint32_t>              epoch      { 1u };
                 size_t                             totalBytes = 0;
                 uint64_t                           clock      = 0;
                 std::vector<MeterCellSpriteEntry>  entries;
+
+                static uint32_t hashKey (const MeterCellCacheKey& k) noexcept
+                {
+                    uint32_t h = (k.gen * 2654435761u) ^ (k.argb * 2246822519u) ^ (k.darkArgb * 3266489917u)
+                               ^ (((uint32_t) k.wQ << 16) | (uint32_t) k.hQ) * 668265263u
+                               ^ (((uint32_t) k.scaleMilli << 16) | ((uint32_t) k.flags << 8) | (uint32_t) k.pulseBkt) * 374761393u;
+                    h ^= h >> 16;
+                    h *= 0x85ebca6bu;
+                    h ^= h >> 13;
+                    return h;
+                }
 
                 juce::Image getOrCreate (const MeterCellCacheKey& key,
                                          float scale,
@@ -1755,6 +1767,20 @@ namespace PinkXP
                                          bool lit,
                                          float pulse)
                 {
+                    struct L1Slot
+                    {
+                        MeterCellCacheKey key;
+                        uint32_t          epoch = 0;
+                        juce::Image       image;
+                    };
+                    thread_local L1Slot l1[64];
+
+                    const uint32_t h     = hashKey (key);
+                    const uint32_t curEp = epoch.load (std::memory_order_acquire);
+                    auto& slot           = l1[h & 63u];
+                    if (slot.epoch == curEp && slot.key == key && slot.image.isValid())
+                        return slot.image;
+
                     {
                         const juce::SpinLock::ScopedLockType sl (lock);
                         if (cachedGen != key.gen)
@@ -1762,12 +1788,16 @@ namespace PinkXP
                             entries.clear();
                             totalBytes = 0;
                             cachedGen  = key.gen;
+                            epoch.fetch_add (1u, std::memory_order_release);
                         }
                         for (auto& e : entries)
                         {
                             if (e.key == key)
                             {
-                                e.stamp = ++clock;
+                                e.stamp    = ++clock;
+                                slot.key   = key;
+                                slot.epoch = epoch.load (std::memory_order_relaxed);
+                                slot.image = e.image;
                                 return e.image;
                             }
                         }
@@ -1793,7 +1823,9 @@ namespace PinkXP
                         entries.clear();
                         totalBytes = 0;
                         cachedGen  = key.gen;
+                        epoch.fetch_add (1u, std::memory_order_release);
                     }
+                    bool evicted = false;
                     while (! entries.empty() && (entries.size() >= kMaxEntries || totalBytes + entryBytes > kMaxBytes))
                     {
                         size_t oldest = 0;
@@ -1803,9 +1835,15 @@ namespace PinkXP
                         totalBytes -= entries[oldest].bytes;
                         entries[oldest] = std::move (entries.back());
                         entries.pop_back();
+                        evicted = true;
                     }
+                    if (evicted)
+                        epoch.fetch_add (1u, std::memory_order_release);
                     entries.push_back ({ key, img, entryBytes, ++clock });
                     totalBytes += entryBytes;
+                    slot.key   = key;
+                    slot.epoch = epoch.load (std::memory_order_relaxed);
+                    slot.image = img;
                     return img;
                 }
             };
@@ -3273,6 +3311,7 @@ namespace PinkXP
                 Mode                 mode = Mode::full1x;
                 juce::Image          img[4];       // full1x/topStrip1x 用 img[0]；crtHalfVig 用 img[0]=暗角+img[1]=扫描线平铺片；neon4Strips1x 用 top/bot/left/right
                 int                  rimLogical    = 0;
+                int                  sheenLogicalH = 0;
                 float                renderScale   = 1.0f;
                 float                scanTileScale = 1.0f;
                 size_t               bytes = 0;
@@ -3281,8 +3320,9 @@ namespace PinkXP
 
             struct CanvasFinishOverlayCache
             {
-                static constexpr size_t kMaxEntries = 24;
-                static constexpr size_t kMaxBytes   = 24u * 1024u * 1024u;
+                // 64 槽 / 96 MB：容纳 4K/1440p 下 15+ 不同尺寸 CRT 模块的 full1x 纹理共驻，彻底杜绝帧内循环互踢
+                static constexpr size_t kMaxEntries = 64;
+                static constexpr size_t kMaxBytes   = 96u * 1024u * 1024u;
 
                 juce::SpinLock                      lock;
                 uint32_t                            cachedGen  = 0;
@@ -3323,21 +3363,25 @@ namespace PinkXP
                     if (t.frameStyle == FrameStyle::frostedGlass && t.surfaceSheenAlpha > 0.0f
                         && t.scanlineAlpha <= 0.0f && t.vignetteAlpha <= 0.0f)
                     {
-                        // Glass 仅顶部 40% 有反光带，底部 60% 全透明 → 仅缓存顶部 40%，省 60% 内存与像素带宽
+                        // Glass 顶部 40% 反光带与 1px 冰光沿在水平方向 100% 恒定：
+                        //   仅烘焙 64px 宽窄竖条（附 2px 透明底护边杜绝平铺越界），节省 >98% 内存与烘焙开销
+                        constexpr int kStripPhysW = 64;
                         const int sheenLogH  = juce::jmin (h, juce::jmax (5, (int) std::ceil ((float) h * 0.40f) + 1));
-                        const int sheenPhysH = juce::jmax (1, (int) std::ceil ((float) sheenLogH * scale - 0.001f));
-                        const uint64_t bytes = (uint64_t) physW * (uint64_t) sheenPhysH * 4ull;
+                        const int sheenPhysH = juce::jmax (1, (int) std::ceil ((float) sheenLogH * scale - 0.001f)) + 2;
+                        const uint64_t bytes = (uint64_t) kStripPhysW * (uint64_t) sheenPhysH * 4ull;
                         if (bytes > kMaxBytes)
                             return {};
 
-                        out.mode  = CanvasFinishCacheEntry::Mode::topStrip1x;
-                        out.bytes = (size_t) bytes;
-                        out.img[0] = juce::Image (juce::Image::ARGB, physW, sheenPhysH, true, juce::SoftwareImageType());
+                        const int bakeLogW = juce::jmax (4, (int) std::ceil ((float) kStripPhysW / scale) + 2);
+                        out.mode          = CanvasFinishCacheEntry::Mode::topStrip1x;
+                        out.sheenLogicalH = sheenLogH;
+                        out.bytes         = (size_t) bytes;
+                        out.img[0]        = juce::Image (juce::Image::ARGB, kStripPhysW, sheenPhysH, true, juce::SoftwareImageType());
                         {
                             juce::Graphics imG (out.img[0]);
                             if (scale != 1.0f)
                                 imG.addTransform (juce::AffineTransform::scale (scale));
-                            drawCanvasFinishOverlayUncached (imG, { 0, 0, w, h });
+                            drawCanvasFinishOverlayUncached (imG, { 0, 0, bakeLogW, h });
                         }
                     }
                     else if (t.frameStyle == FrameStyle::neonTube
@@ -3571,7 +3615,6 @@ namespace PinkXP
             switch (entry.mode)
             {
                 case CanvasFinishCacheEntry::Mode::full1x:
-                case CanvasFinishCacheEntry::Mode::topStrip1x:
                     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
                     if (scaleIsOne)
                         g.drawImageAt (entry.img[0], r.getX(), r.getY(), false);
@@ -3580,6 +3623,20 @@ namespace PinkXP
                                                 juce::AffineTransform::scale (invScale).translated (rx, ry),
                                                 false);
                     break;
+
+                case CanvasFinishCacheEntry::Mode::topStrip1x:
+                {
+                    const auto sheenClip = clip.getIntersection (r.withHeight (entry.sheenLogicalH > 0 ? entry.sheenLogicalH : r.getHeight()));
+                    if (! sheenClip.isEmpty())
+                    {
+                        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                        g.setFillType (juce::FillType (entry.img[0],
+                                                       juce::AffineTransform::scale (invScale).translated (rx, ry)));
+                        g.setOpacity (1.0f);
+                        g.fillRect (sheenClip);
+                    }
+                    break;
+                }
 
                 case CanvasFinishCacheEntry::Mode::neon4Strips1x:
                     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
@@ -3841,7 +3898,7 @@ namespace PinkXP
                 uint32_t inkHlHash    = 0;
                 juce::Colour result;
             };
-            thread_local Slot cache[32];
+            thread_local Slot cache[64];
 
             const uint32_t gen          = getAppearanceGeneration();
             const uint32_t a2Argb       = accent2.getARGB();
@@ -3849,8 +3906,13 @@ namespace PinkXP
             const uint32_t contrastBits = floatBits (minContrast);
             const uint32_t inkHlHash    = ink.getARGB() ^ (hl.getARGB() * 2654435761u);
 
-            const uint32_t h = ((a2Argb * 2654435761u) ^ (bgRgb * 2246822519u) ^ contrastBits);
-            auto& slot = cache[(h >> 27) & 31u];
+            uint32_t h = ((a2Argb * 2654435761u) ^ (bgRgb * 2246822519u) ^ (contrastBits * 3266489917u) ^ inkHlHash);
+            h ^= h >> 16;
+            h *= 0x85ebca6bu;
+            h ^= h >> 13;
+            h *= 0xc2b2ae35u;
+            h ^= h >> 16;
+            auto& slot = cache[h & 63u];
             if (slot.gen == gen && slot.a2Argb == a2Argb && slot.bgRgb == bgRgb
                 && slot.contrastBits == contrastBits && slot.inkHlHash == inkHlHash)
             {

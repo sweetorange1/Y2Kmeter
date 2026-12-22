@@ -170,5 +170,14 @@ private:
     double splitterRate = 0.0;
     bool   trailNeedsClear = true;   // 切模式 / 改染色 / 改分频后要求清一次 trail
 
+    // Persistent point scratch + static GL radar background cache (0 per-frame heap allocs / 530 trig save)
+    std::vector<Pt>      ptsScratch_;
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgCanvas_;
+    juce::uint32         glStaticBgAppGen_ = 0;
+    bool                 glStaticBgRings_  = false;
+    bool                 glStaticBgChroma_ = false;
+    float                silentTrailDecaySec_ = 0.0f;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StereoFieldModule)
 };

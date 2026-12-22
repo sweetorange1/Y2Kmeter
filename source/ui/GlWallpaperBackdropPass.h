@@ -229,19 +229,57 @@ namespace y2k::ui
                     return false;
             }
 
-            uploadBuf_.resize ((size_t) w * (size_t) h * 4u);
+            // Convert via direct scanline pointers into a transient upload buffer (freed immediately after upload,
+            // saving 33.2 MB of permanent RAM at 4K and eliminating 8.3M virtual/unpremultiply getPixelColour calls).
+            std::vector<uint8_t> uploadBuf ((size_t) w * (size_t) h * 4u);
             {
                 juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
-                for (int y = 0; y < h; ++y)
+                const int stride = bd.pixelStride;
+                if (bd.pixelFormat == juce::Image::RGB)
                 {
-                    uint8_t* dst = uploadBuf_.data() + (size_t) y * (size_t) w * 4u;
-                    for (int x = 0; x < w; ++x)
+                    for (int y = 0; y < h; ++y)
                     {
-                        const juce::Colour c = bd.getPixelColour (x, y);
-                        dst[x * 4 + 0] = c.getRed();
-                        dst[x * 4 + 1] = c.getGreen();
-                        dst[x * 4 + 2] = c.getBlue();
-                        dst[x * 4 + 3] = 255u;
+                        const uint8_t* px = bd.getLinePointer (y);
+                        uint8_t* dst = uploadBuf.data() + (size_t) y * (size_t) w * 4u;
+                        for (int x = 0; x < w; ++x, px += stride)
+                        {
+                            const auto& p = *reinterpret_cast<const juce::PixelRGB*> (px);
+                            dst[x * 4 + 0] = p.getRed();
+                            dst[x * 4 + 1] = p.getGreen();
+                            dst[x * 4 + 2] = p.getBlue();
+                            dst[x * 4 + 3] = 255u;
+                        }
+                    }
+                }
+                else if (bd.pixelFormat == juce::Image::ARGB && stride == (int) sizeof (juce::PixelARGB))
+                {
+                    for (int y = 0; y < h; ++y)
+                    {
+                        const auto* sRow = reinterpret_cast<const juce::PixelARGB*> (bd.getLinePointer (y));
+                        uint8_t* dst = uploadBuf.data() + (size_t) y * (size_t) w * 4u;
+                        for (int x = 0; x < w; ++x)
+                        {
+                            const juce::Colour c (sRow[x]);
+                            dst[x * 4 + 0] = c.getRed();
+                            dst[x * 4 + 1] = c.getGreen();
+                            dst[x * 4 + 2] = c.getBlue();
+                            dst[x * 4 + 3] = 255u;
+                        }
+                    }
+                }
+                else
+                {
+                    for (int y = 0; y < h; ++y)
+                    {
+                        uint8_t* dst = uploadBuf.data() + (size_t) y * (size_t) w * 4u;
+                        for (int x = 0; x < w; ++x)
+                        {
+                            const juce::Colour c = bd.getPixelColour (x, y);
+                            dst[x * 4 + 0] = c.getRed();
+                            dst[x * 4 + 1] = c.getGreen();
+                            dst[x * 4 + 2] = c.getBlue();
+                            dst[x * 4 + 3] = 255u;
+                        }
                     }
                 }
             }
@@ -256,22 +294,22 @@ namespace y2k::ui
 
             if (texW_ != w || texH_ != h)
             {
-                glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf_.data());
+                glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf.data());
                 texW_ = w;
                 texH_ = h;
             }
             else
             {
-                glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf_.data());
+                glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf.data());
             }
 
+            glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
             glBindTexture (GL_TEXTURE_2D, 0);
             uploadedGen_ = gen;
             return true;
         }
 
         std::unique_ptr<juce::OpenGLShaderProgram> shader_;
-        std::vector<uint8_t> uploadBuf_;
         GLuint   vao_         = 0;
         GLuint   vbo_         = 0;
         GLuint   texId_       = 0;

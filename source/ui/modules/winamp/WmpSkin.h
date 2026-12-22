@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -200,6 +201,7 @@ private:
     mutable std::unordered_map<std::string, juce::Image> processedImageCache_;
     mutable std::unordered_map<std::string, juce::Image> mappedOverlayCache_;
     mutable std::unordered_map<std::string, std::shared_ptr<const WmpAnimatedImage>> animatedImageCache_;
+    mutable std::atomic<size_t> totalInflatedBytes_ { 0 };
 };
 
 } // namespace y2k::winamp

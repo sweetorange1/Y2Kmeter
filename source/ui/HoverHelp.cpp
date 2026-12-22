@@ -314,8 +314,7 @@ Y2KTooltipWindow::Y2KTooltipWindow (juce::Component* parentComponent)
     //   挂位图缓存，避免每帧重新排版 + 逐字绘制（mac 上曾占 GL 线程约 10%）
     y2k::ui::setGlSafeImageCache (*this, true);
 
-    // 低频回收"鼠标已离开本 peer"的旧提示（见 StaleTipGuard 注释）
-    staleTipGuard.startTimerHz (8);
+    // 按需在提示真正弹出（visibilityChanged -> visible）时才启动 8Hz 旧提示回收守卫，空闲态 0 唤醒
 }
 
 Y2KTooltipWindow::~Y2KTooltipWindow()
@@ -324,10 +323,21 @@ Y2KTooltipWindow::~Y2KTooltipWindow()
     setLookAndFeel (nullptr);
 }
 
+void Y2KTooltipWindow::visibilityChanged()
+{
+    if (isVisible())
+        staleTipGuard.startTimerHz (8);
+    else
+        staleTipGuard.stopTimer();
+}
+
 void Y2KTooltipWindow::StaleTipGuard::timerCallback()
 {
     if (! owner.isVisible())
+    {
+        stopTimer();
         return;
+    }
 
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
 

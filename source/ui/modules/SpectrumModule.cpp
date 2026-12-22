@@ -1,4 +1,5 @@
 #include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1065,7 +1066,7 @@ void SpectrumModule::layoutContent(juce::Rectangle<int> contentBounds)
 // ----------------------------------------------------------
 void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Spectrum)) return;
 
     // v2.9：取消 "每 2 tick 才 repaint" 的分频与 16ms×DPI 节流（两者叠加后
@@ -1235,6 +1236,60 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         ghostMix = juce::jmax (0.0f, ghostMix - frame.dtSec / ghostFadeSec);
 
     curve_cache_dirty_ = true;
+
+    // Steady-state settled-silence gate: once all traces/peaks/sharpLines/ghostMix
+    // have completely decayed to floorDb (and hover ruler is inactive), publish one
+    // final settled snapshot for the current parameter/appearance/canvas key, then skip.
+    bool allAtFloor = ! smoothedDb.empty() && sharpLines.empty() && ghostMix <= 0.0f && ! hoverActive;
+    const float silentCeil = floorDb + 1.0e-4f;
+    if (allAtFloor)
+    {
+        for (float v : smoothedDb)
+            if (v > silentCeil) { allAtFloor = false; break; }
+    }
+    if (allAtFloor && hasSecondaryCurve())
+    {
+        for (float v : secondaryDb)
+            if (v > silentCeil) { allAtFloor = false; break; }
+    }
+    if (allAtFloor && peakHoldEnabled)
+    {
+        for (float v : peakDb)
+            if (v > silentCeil) { allAtFloor = false; break; }
+        for (float v : barPeakDb)
+            if (v > silentCeil) { allAtFloor = false; break; }
+    }
+
+    if (allAtFloor)
+    {
+        const auto cBounds = getCanvasBounds (getContentBounds());
+        juce::uint64 skey = 14695981039346656037ull;
+        auto mixKey = [&skey] (juce::uint64 v) noexcept
+        {
+            skey ^= v;
+            skey *= 1099511628211ull;
+        };
+        mixKey ((juce::uint64) (juce::uint32) cBounds.getWidth() | ((juce::uint64) (juce::uint32) cBounds.getHeight() << 32));
+        mixKey ((juce::uint64) (juce::uint32) cBounds.getX()     | ((juce::uint64) (juce::uint32) cBounds.getY() << 32));
+        mixKey (PinkXP::getAppearanceGeneration());
+        mixKey ((juce::uint64) fillStyle | ((juce::uint64) colorMap << 8) | ((juce::uint64) curveMode << 16)
+                | ((juce::uint64) channelMode << 24) | ((juce::uint64) fftScale << 32)
+                | ((juce::uint64) freqRange << 40) | ((juce::uint64) barBands << 48)
+                | ((juce::uint64) (showGrid ? 1u : 0u) << 56) | ((juce::uint64) (showLabels ? 2u : 0u) << 56));
+        mixKey ((juce::uint64) juce::roundToInt (floorDb * 100.0f) ^ ((juce::uint64) juce::roundToInt (ceilDb * 100.0f) << 24));
+        if (skey == 0) skey = 1;
+
+        if (lastSettledSilentKey_ == skey)
+            return;
+
+        lastSettledSilentKey_ = skey;
+        buildGlSnapshot();
+        if (! requestGlFrameOnly())
+            repaintFrameContent();
+        return;
+    }
+
+    lastSettledSilentKey_ = 0;
     // v2.9.4：同步生成 GL 直渲染快照
     buildGlSnapshot();
     if (hoverActive || ! requestGlFrameOnly())
@@ -1949,73 +2004,96 @@ void SpectrumModule::buildGlSnapshot()
     snap->canvasLocal     = canvas;
     snap->fxRect          = canvas;
 
-    // ---- 背景（令牌驱动凹槽底板；绿幕下为纯绿）----
-    appendWellFrame (snap->vertices, canvas, PinkXP::content);
-
     auto inner = canvas.reduced (2);
 
-    // ---- 网格（与 drawGrid 逐笔对应，全部经由 appendGridLine 耦合 SkinTokens）----
-    if (! tokens.isChromaKey && showGrid)
+    // ---- 静态背景凹槽 + 网格顶点缓存（仅画布 / 皮肤主题 / 量程 / 频率刻度变化时重建）----
+    const juce::uint32 curAppGen = PinkXP::getAppearanceGeneration();
+    if (glStaticBgCanvas_       != canvas
+        || glStaticBgAppGen_    != curAppGen
+        || glStaticBgGrid_      != showGrid
+        || glStaticBgChroma_    != tokens.isChromaKey
+        || glStaticBgFloorDb_   != floorDb
+        || glStaticBgCeilDb_    != ceilDb
+        || glStaticBgScale_     != fftScale
+        || glStaticBgFreqRange_ != freqRange)
     {
-        const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
-        const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-        const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-        const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-        const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const juce::Colour etchedMetal = PinkXP::skinHairlineOn (PinkXP::content, 0.80f)
-                                             .interpolatedWith (PinkXP::hl, 0.25f);
-        const auto zeroGridCol = isModern ? PinkXP::pink400.withAlpha (0.85f)
-                               : isChrome ? PinkXP::pink400.interpolatedWith (PinkXP::hl, 0.35f).withAlpha (0.90f)
-                               : isGlass  ? PinkXP::pink400.withAlpha (0.82f)
-                               : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.35f).withAlpha (0.95f)
-                               : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::hl, 0.25f)
-                                          : PinkXP::pink500;
-        const auto dbGridCol   = isModern ? PinkXP::skinHairlineOn (PinkXP::content, 0.72f)
-                               : isChrome ? etchedMetal.withAlpha (0.82f)
-                               : isGlass  ? PinkXP::skinHairlineOn (PinkXP::content, 0.70f)
-                               : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.45f)
-                               : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.35f)
-                                          : PinkXP::pink400.withAlpha (0.75f);
-        const auto freqGridCol = isModern ? PinkXP::skinHairlineOn (PinkXP::content, 0.72f)
-                               : isChrome ? etchedMetal.withAlpha (0.85f)
-                               : isGlass  ? PinkXP::skinHairlineOn (PinkXP::content, 0.70f)
-                               : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.45f)
-                               : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.35f)
-                                          : PinkXP::pink400;
+        glStaticBgVerts_.clear();
+        appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
 
-        const int dbStep = ((ceilDb - floorDb) <= 44.0f) ? 10 : 20;
-        const int startDb = ((int) std::ceil (floorDb / (float) dbStep)) * dbStep;
-        for (int db = startDb; db <= (int) std::floor (ceilDb); db += dbStep)
+        if (! tokens.isChromaKey && showGrid)
         {
-            const int y = (int) std::round (dbToY ((float) db, canvas));
-            if (y < inner.getY() || y > inner.getBottom()) continue;
-            appendGridLine (snap->vertices,
-                            (float) inner.getX(), (float) y,
-                            (float) inner.getRight(), (float) y,
-                            true, (db == 0) ? zeroGridCol : dbGridCol);
+            const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
+            const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+            const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+            const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+            const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+            const juce::Colour etchedMetal = PinkXP::skinHairlineOn (PinkXP::content, 0.80f)
+                                                 .interpolatedWith (PinkXP::hl, 0.25f);
+            const auto zeroGridCol = isModern ? PinkXP::pink400.withAlpha (0.85f)
+                                   : isChrome ? PinkXP::pink400.interpolatedWith (PinkXP::hl, 0.35f).withAlpha (0.90f)
+                                   : isGlass  ? PinkXP::pink400.withAlpha (0.82f)
+                                   : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.35f).withAlpha (0.95f)
+                                   : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::hl, 0.25f)
+                                              : PinkXP::pink500;
+            const auto dbGridCol   = isModern ? PinkXP::skinHairlineOn (PinkXP::content, 0.72f)
+                                   : isChrome ? etchedMetal.withAlpha (0.82f)
+                                   : isGlass  ? PinkXP::skinHairlineOn (PinkXP::content, 0.70f)
+                                   : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.45f)
+                                   : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.35f)
+                                              : PinkXP::pink400.withAlpha (0.75f);
+            const auto freqGridCol = isModern ? PinkXP::skinHairlineOn (PinkXP::content, 0.72f)
+                                   : isChrome ? etchedMetal.withAlpha (0.85f)
+                                   : isGlass  ? PinkXP::skinHairlineOn (PinkXP::content, 0.70f)
+                                   : isNeon   ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.45f)
+                                   : isCrt    ? PinkXP::sel.interpolatedWith (PinkXP::skinHairlineOn (PinkXP::content, 0.85f), 0.35f)
+                                              : PinkXP::pink400;
+
+            const int dbStep = ((ceilDb - floorDb) <= 44.0f) ? 10 : 20;
+            const int startDb = ((int) std::ceil (floorDb / (float) dbStep)) * dbStep;
+            for (int db = startDb; db <= (int) std::floor (ceilDb); db += dbStep)
+            {
+                const int y = (int) std::round (dbToY ((float) db, canvas));
+                if (y < inner.getY() || y > inner.getBottom()) continue;
+                appendGridLine (glStaticBgVerts_,
+                                (float) inner.getX(), (float) y,
+                                (float) inner.getRight(), (float) y,
+                                true, (db == 0) ? zeroGridCol : dbGridCol);
+            }
+
+            gridMajorScratch_.clear();
+            gridMinorScratch_.clear();
+            gridFreqs (gridMajorScratch_, gridMinorScratch_);
+            for (float f : gridMinorScratch_)
+            {
+                const int x = (int) std::round (freqToX (f, canvas));
+                if (x > inner.getX() && x < inner.getRight())
+                    appendGridLine (glStaticBgVerts_,
+                                    (float) x, (float) inner.getY(),
+                                    (float) x, (float) inner.getBottom(),
+                                    false, freqGridCol);
+            }
+            for (float f : gridMajorScratch_)
+            {
+                const int x = (int) std::round (freqToX (f, canvas));
+                if (x > inner.getX() && x < inner.getRight())
+                    appendGridLine (glStaticBgVerts_,
+                                    (float) x, (float) inner.getY(),
+                                    (float) x, (float) inner.getBottom(),
+                                    true, freqGridCol);
+            }
         }
 
-        std::vector<float> majorFreqs, minorFreqs;
-        gridFreqs (majorFreqs, minorFreqs);
-        for (float f : minorFreqs)
-        {
-            const int x = (int) std::round (freqToX (f, canvas));
-            if (x > inner.getX() && x < inner.getRight())
-                appendGridLine (snap->vertices,
-                                (float) x, (float) inner.getY(),
-                                (float) x, (float) inner.getBottom(),
-                                false, freqGridCol);
-        }
-        for (float f : majorFreqs)
-        {
-            const int x = (int) std::round (freqToX (f, canvas));
-            if (x > inner.getX() && x < inner.getRight())
-                appendGridLine (snap->vertices,
-                                (float) x, (float) inner.getY(),
-                                (float) x, (float) inner.getBottom(),
-                                true, freqGridCol);
-        }
+        glStaticBgCanvas_    = canvas;
+        glStaticBgAppGen_    = curAppGen;
+        glStaticBgGrid_      = showGrid;
+        glStaticBgChroma_    = tokens.isChromaKey;
+        glStaticBgFloorDb_   = floorDb;
+        glStaticBgCeilDb_    = ceilDb;
+        glStaticBgScale_     = fftScale;
+        glStaticBgFreqRange_ = freqRange;
     }
+
+    snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
     if (N <= 1)
     {
@@ -2084,7 +2162,10 @@ void SpectrumModule::buildGlSnapshot()
 
         const float r = c.getFloatRed(), g = c.getFloatGreen(),
                     b = c.getFloatBlue(), a = c.getFloatAlpha();
-        std::vector<float> nx ((size_t) n), ny ((size_t) n);
+        ribbonNx_.resize ((size_t) n);
+        ribbonNy_.resize ((size_t) n);
+        auto& nx = ribbonNx_;
+        auto& ny = ribbonNy_;
         for (int i = 0; i < n; ++i)
         {
             float ax = 0.0f, ay = 0.0f;
@@ -2178,11 +2259,11 @@ void SpectrumModule::buildGlSnapshot()
         const int n = (int) xs.size();
         if (n < 2)
             return;
-        std::vector<float> glintY ((size_t) n);
+        glintYScratch_.resize ((size_t) n);
         for (int i = 0; i < n; ++i)
-            glintY[(size_t) i] = juce::jmax (yTop, ys[(size_t) i] - 0.55f);
+            glintYScratch_[(size_t) i] = juce::jmax (yTop, ys[(size_t) i] - 0.55f);
         const float glintAlpha = isGlass ? (alpha * 0.72f) : alpha;
-        appendPlainRibbon (xs, glintY, isGlass ? 0.48f : 0.42f,
+        appendPlainRibbon (xs, glintYScratch_, isGlass ? 0.48f : 0.42f,
                            baseCol.interpolatedWith (juce::Colours::white, isGlass ? 0.72f : 0.65f).withAlpha (glintAlpha));
     };
 
@@ -2227,30 +2308,32 @@ void SpectrumModule::buildGlSnapshot()
             if (naCheck <= 0.002f && nbCheck <= 0.002f) continue;
 
             const int subSteps = juce::jlimit (1, 32, (int) std::ceil (segDx / 3.0f));
+            const float invSub = 1.0f / (float) subSteps;
+            float sx0 = xa;
+            float sy0 = ya;
+            float n0  = juce::jlimit (0.0f, 1.0f, (yBot - sy0) / spanH);
+            float e0  = std::pow (n0, energyContrast);
+            auto  cTop0 = ghostTint (sampleEnergyPalette (e0), PinkXP::sel).withAlpha (energyTopA);
+            auto  cBot0 = makeEnergyDepthColour (cTop0, e0, energyBotA, darkCanvas);
             for (int s = 0; s < subSteps; ++s)
             {
-                const float t0 = (float) s / (float) subSteps;
-                const float t1 = (float) (s + 1) / (float) subSteps;
-                const float sx0 = xa + segDx * t0;
-                const float sx1 = xa + segDx * t1;
-                const float sy0 = ya + (yb - ya) * t0;
-                const float sy1 = ya + (yb - ya) * t1;
-
-                const float n0 = juce::jlimit (0.0f, 1.0f, (yBot - sy0) / spanH);
-                const float n1 = juce::jlimit (0.0f, 1.0f, (yBot - sy1) / spanH);
-                const float e0 = std::pow (n0, energyContrast);
-                const float e1 = std::pow (n1, energyContrast);
-
-                const auto cTop0 = ghostTint (sampleEnergyPalette (e0), PinkXP::sel).withAlpha (energyTopA);
-                const auto cTop1 = ghostTint (sampleEnergyPalette (e1), PinkXP::sel).withAlpha (energyTopA);
-                const auto cBot0 = makeEnergyDepthColour (cTop0, e0, energyBotA, darkCanvas);
-                const auto cBot1 = makeEnergyDepthColour (cTop1, e1, energyBotA, darkCanvas);
+                const float t1  = (float) (s + 1) * invSub;
+                const float sx1 = (s + 1 == subSteps) ? (xa + segDx) : (xa + segDx * t1);
+                const float sy1 = (s + 1 == subSteps) ? (ya + (yb - ya)) : (ya + (yb - ya) * t1);
+                const float n1  = juce::jlimit (0.0f, 1.0f, (yBot - sy1) / spanH);
+                const float e1  = std::pow (n1, energyContrast);
+                const auto  cTop1 = ghostTint (sampleEnergyPalette (e1), PinkXP::sel).withAlpha (energyTopA);
+                const auto  cBot1 = makeEnergyDepthColour (cTop1, e1, energyBotA, darkCanvas);
 
                 appendGradientQuad (snap->vertices,
                                     sx0, sy0,  cTop0,
                                     sx1, sy1,  cTop1,
                                     sx0, yBot, cBot0,
                                     sx1, yBot, cBot1);
+                sx0   = sx1;
+                sy0   = sy1;
+                cTop0 = cTop1;
+                cBot0 = cBot1;
             }
         }
     }
@@ -2273,27 +2356,24 @@ void SpectrumModule::buildGlSnapshot()
             if (naCheck <= 0.002f && nbCheck <= 0.002f) continue;
 
             const int subSteps = juce::jlimit (1, 32, (int) std::ceil (segDx / 3.0f));
+            const float invSub = 1.0f / (float) subSteps;
+            float sx0  = xa;
+            float sy0  = ya;
+            float n0   = juce::jlimit (0.0f, 1.0f, (yBot - sy0) / spanH);
+            float e0   = std::pow (n0, energyContrast);
+            float dy0  = n0 * halfSpan;
+            auto  cOut0 = ghostTint (sampleEnergyPalette (e0), PinkXP::sel).withAlpha (energyTopA);
+            auto  cMid0 = makeEnergyDepthColour (cOut0, e0, energyBotA, darkCanvas);
             for (int s = 0; s < subSteps; ++s)
             {
-                const float t0 = (float) s / (float) subSteps;
-                const float t1 = (float) (s + 1) / (float) subSteps;
-                const float sx0 = xa + segDx * t0;
-                const float sx1 = xa + segDx * t1;
-                const float sy0 = ya + (yb - ya) * t0;
-                const float sy1 = ya + (yb - ya) * t1;
-
-                const float n0 = juce::jlimit (0.0f, 1.0f, (yBot - sy0) / spanH);
-                const float n1 = juce::jlimit (0.0f, 1.0f, (yBot - sy1) / spanH);
-                const float e0 = std::pow (n0, energyContrast);
-                const float e1 = std::pow (n1, energyContrast);
-
-                const float dy0 = n0 * halfSpan;
+                const float t1  = (float) (s + 1) * invSub;
+                const float sx1 = (s + 1 == subSteps) ? (xa + segDx) : (xa + segDx * t1);
+                const float sy1 = (s + 1 == subSteps) ? (ya + (yb - ya)) : (ya + (yb - ya) * t1);
+                const float n1  = juce::jlimit (0.0f, 1.0f, (yBot - sy1) / spanH);
+                const float e1  = std::pow (n1, energyContrast);
                 const float dy1 = n1 * halfSpan;
-
-                const auto cOut0 = ghostTint (sampleEnergyPalette (e0), PinkXP::sel).withAlpha (energyTopA);
-                const auto cOut1 = ghostTint (sampleEnergyPalette (e1), PinkXP::sel).withAlpha (energyTopA);
-                const auto cMid0 = makeEnergyDepthColour (cOut0, e0, energyBotA, darkCanvas);
-                const auto cMid1 = makeEnergyDepthColour (cOut1, e1, energyBotA, darkCanvas);
+                const auto  cOut1 = ghostTint (sampleEnergyPalette (e1), PinkXP::sel).withAlpha (energyTopA);
+                const auto  cMid1 = makeEnergyDepthColour (cOut1, e1, energyBotA, darkCanvas);
 
                 // 上半镜像幕
                 appendGradientQuad (snap->vertices,
@@ -2307,6 +2387,11 @@ void SpectrumModule::buildGlSnapshot()
                                     sx1, yMid,       cMid1,
                                     sx0, yMid + dy0, cOut0,
                                     sx1, yMid + dy1, cOut1);
+                sx0   = sx1;
+                sy0   = sy1;
+                dy0   = dy1;
+                cOut0 = cOut1;
+                cMid0 = cMid1;
             }
         }
     }
@@ -2509,16 +2594,17 @@ void SpectrumModule::buildGlSnapshot()
         {
             if (isMirrorMode)
             {
-                std::vector<float> secUp (subY2_.size()), secDn (subY2_.size());
+                mirrorUpScratch_.resize (subY2_.size());
+                mirrorDnScratch_.resize (subY2_.size());
                 for (size_t i = 0; i < subY2_.size(); ++i)
                 {
                     const float dy = juce::jlimit (0.0f, 1.0f, (yBot - subY2_[i]) / spanH) * halfSpan;
-                    secUp[i] = yMid - dy;
-                    secDn[i] = yMid + dy;
+                    mirrorUpScratch_[i] = yMid - dy;
+                    mirrorDnScratch_[i] = yMid + dy;
                 }
                 const auto secC = ghostTint (energySecondaryColour (darkCanvas), PinkXP::sel.withAlpha (0.82f));
-                appendStyledCurve (subX2_, secUp, rawMode ? 1.3f : 1.55f, secC);
-                appendStyledCurve (subX2_, secDn, rawMode ? 1.3f : 1.55f, secC);
+                appendStyledCurve (subX2_, mirrorUpScratch_, rawMode ? 1.3f : 1.55f, secC);
+                appendStyledCurve (subX2_, mirrorDnScratch_, rawMode ? 1.3f : 1.55f, secC);
             }
             else if (isEnergyMode || isBandMode)
             {
@@ -2546,15 +2632,16 @@ void SpectrumModule::buildGlSnapshot()
     }
     else if (isMirrorMode && M > 1)
     {
-        std::vector<float> yUp ((size_t) M), yDn ((size_t) M);
+        mirrorUpScratch_.resize ((size_t) M);
+        mirrorDnScratch_.resize ((size_t) M);
         for (int i = 0; i < M; ++i)
         {
             const float dy = juce::jlimit (0.0f, 1.0f, (yBot - subY_[(size_t) i]) / spanH) * halfSpan;
-            yUp[(size_t) i] = yMid - dy;
-            yDn[(size_t) i] = yMid + dy;
+            mirrorUpScratch_[(size_t) i] = yMid - dy;
+            mirrorDnScratch_[(size_t) i] = yMid + dy;
         }
-        appendEnergyContour (subX_, yUp);
-        appendEnergyContour (subX_, yDn);
+        appendEnergyContour (subX_, mirrorUpScratch_);
+        appendEnergyContour (subX_, mirrorDnScratch_);
     }
     else if (! isBandMode && M > 1)
     {
@@ -2602,15 +2689,16 @@ void SpectrumModule::buildGlSnapshot()
                                         : monoDashC;
             if (isMirrorMode)
             {
-                std::vector<float> pkUp ((size_t) Mp), pkDn ((size_t) Mp);
+                mirrorUpScratch_.resize ((size_t) Mp);
+                mirrorDnScratch_.resize ((size_t) Mp);
                 for (int i = 0; i < Mp; ++i)
                 {
                     const float dy = juce::jlimit (0.0f, 1.0f, (yBot - subPy_[(size_t) i]) / spanH) * halfSpan;
-                    pkUp[(size_t) i] = yMid - dy;
-                    pkDn[(size_t) i] = yMid + dy;
+                    mirrorUpScratch_[(size_t) i] = yMid - dy;
+                    mirrorDnScratch_[(size_t) i] = yMid + dy;
                 }
-                appendDashedPolyline (subPx_, pkUp, dashC);
-                appendDashedPolyline (subPx_, pkDn, dashC);
+                appendDashedPolyline (subPx_, mirrorUpScratch_, dashC);
+                appendDashedPolyline (subPx_, mirrorDnScratch_, dashC);
             }
             else
             {

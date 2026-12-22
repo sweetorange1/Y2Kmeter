@@ -1239,6 +1239,8 @@ private:
     void updateMilkdropExportQuality (double frameMs, int exportFps);
     // Editor 侧 GL 直渲染管线（与 FloatingModuleWindow 共享同一套 GlDirectRenderer 实现）
     std::unique_ptr<GlDirectRenderer> glDirectRenderer_;
+    std::vector<juce::uint64>         liveGlKeysScratch_;
+    bool                              wallpaperSilentZeroFpsSettled_ = false;
 
     // ================================================================
     // 模块浮动窗口（Standalone 模式下的模块弹出/脱离功能，v3.5 全量迁移至 OpenGL）

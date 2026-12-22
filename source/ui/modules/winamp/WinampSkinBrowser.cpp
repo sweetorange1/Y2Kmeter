@@ -130,33 +130,36 @@ namespace
 
         void setThumbnail (const juce::String& md5, const juce::Image& img)
         {
-            const auto key = md5.toStdString();
+            if (md5.isEmpty())
+                return;
             if (img.isValid())
             {
-                thumbs_[key] = img;
-                failedThumbs_.erase (key);
+                ThumbCacheEntry entry;
+                entry.raw = img;
+                thumbs_[md5] = std::move (entry);
+                failedThumbs_.erase (md5);
             }
             else
             {
-                failedThumbs_.insert (key);
+                failedThumbs_.insert (md5);
             }
-            repaint();
+            repaintCardsMatchingMd5 (md5);
         }
 
         void markThumbnailFailed (const juce::String& md5)
         {
             if (md5.isEmpty())
                 return;
-            failedThumbs_.insert (md5.toStdString());
-            repaint();
+            failedThumbs_.insert (md5);
+            repaintCardsMatchingMd5 (md5);
         }
 
         bool hasValidThumbnail (const juce::String& md5) const
         {
             if (md5.isEmpty())
                 return false;
-            const auto it = thumbs_.find (md5.toStdString());
-            return it != thumbs_.end() && it->second.isValid();
+            const auto it = thumbs_.find (md5);
+            return it != thumbs_.end() && it->second.raw.isValid();
         }
 
         void clearFailedThumbnails()
@@ -209,22 +212,22 @@ namespace
         {
             if (md5.isEmpty())
                 return;
-            activeDownloads_[md5.toStdString()] = progress01;
-            repaint();
+            activeDownloads_[md5] = progress01;
+            repaintCardsMatchingMd5 (md5);
         }
 
         void clearDownloadProgress (const juce::String& md5)
         {
             if (md5.isEmpty())
                 return;
-            if (activeDownloads_.erase (md5.toStdString()) > 0)
-                repaint();
+            if (activeDownloads_.erase (md5) > 0)
+                repaintCardsMatchingMd5 (md5);
         }
 
         bool isDownloading (const juce::String& md5) const
         {
             return md5.isNotEmpty()
-                && activeDownloads_.find (md5.toStdString()) != activeDownloads_.end();
+                && activeDownloads_.find (md5) != activeDownloads_.end();
         }
 
         int getActiveDownloadCount() const noexcept
@@ -234,10 +237,14 @@ namespace
 
         void markCached (const juce::String& md5, const juce::File& file)
         {
-            for (auto& it : items_)
-                if (it.md5 == md5)
-                    it.localFile = file;
-            repaint();
+            for (int i = 0; i < (int) items_.size(); ++i)
+            {
+                if (items_[(size_t) i].md5 == md5)
+                {
+                    items_[(size_t) i].localFile = file;
+                    repaintCardIndex (i);
+                }
+            }
         }
 
         void updateGridSize (int viewportWidth)
@@ -266,24 +273,39 @@ namespace
                 return;
             }
 
-            const int cardW = juce::jmax (150, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            const auto clip = g.getClipBounds();
+            if (clip.isEmpty())
+                return;
+
+            const int cardW      = juce::jmax (150, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            const int rowStride  = kCardH + kCardGap;
+            const int totalRows  = ((int) items_.size() + cols_ - 1) / cols_;
+            const int firstRow   = juce::jlimit (0, juce::jmax (0, totalRows - 1),
+                                                 juce::jmax (0, clip.getY() - kCardGap) / rowStride);
+            const int lastRow    = juce::jlimit (0, juce::jmax (0, totalRows - 1),
+                                                 juce::jmax (0, clip.getBottom() - 1 - kCardGap) / rowStride);
+            const int startIdx   = firstRow * cols_;
+            const int endIdx     = juce::jmin ((int) items_.size(), (lastRow + 1) * cols_);
+            const float dpi      = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+            const bool is1xDpi   = (std::abs (dpi - 1.0f) <= 0.001f);
+
             const auto noteFont  = PinkXP::getNoteFont (11.5f);
             const auto badgeFont = PinkXP::getNoteFont (10.0f);
             const auto cardInk   = PinkXP::readableInkOn (PinkXP::btnFace);
 
-            for (int i = 0; i < (int) items_.size(); ++i)
+            for (int i = startIdx; i < endIdx; ++i)
             {
                 const int col = i % cols_;
                 const int row = i / cols_;
                 const juce::Rectangle<int> card (kCardGap + col * (cardW + kCardGap),
-                                                 kCardGap + row * (kCardH + kCardGap),
+                                                 kCardGap + row * rowStride,
                                                  cardW, kCardH);
-                if (! g.getClipBounds().intersects (card))
+                if (! clip.intersects (card))
                     continue;
 
                 const auto& item   = items_[(size_t) i];
                 const bool hovered = (i == hoverIndex_);
-                const auto dlIt    = activeDownloads_.find (item.md5.toStdString());
+                const auto dlIt    = activeDownloads_.find (item.md5);
                 const bool loading = (dlIt != activeDownloads_.end());
                 const float dlProgress = loading ? dlIt->second : -1.0f;
 
@@ -320,10 +342,11 @@ namespace
                 g.setColour (PinkXP::skinHairlineOn (PinkXP::btnFace, 0.35f));
                 g.drawRect (imgBox, 1);
 
-                auto itThumb = thumbs_.find (item.md5.toStdString());
-                if (itThumb != thumbs_.end() && itThumb->second.isValid())
+                auto itThumb = thumbs_.find (item.md5);
+                if (itThumb != thumbs_.end() && itThumb->second.raw.isValid())
                 {
-                    const auto& im = itThumb->second;
+                    auto& entry    = itThumb->second;
+                    const auto& im = entry.raw;
                     const float sx = (float) imgBox.getWidth()  / (float) juce::jmax (1, im.getWidth());
                     const float sy = (float) imgBox.getHeight() / (float) juce::jmax (1, im.getHeight());
                     const float s  = juce::jmin (sx, sy);
@@ -331,10 +354,35 @@ namespace
                     const int dh   = juce::jmax (1, (int) std::round ((float) im.getHeight() * s));
                     const int dx   = imgBox.getX() + (imgBox.getWidth() - dw) / 2;
                     const int dy   = imgBox.getY() + (imgBox.getHeight() - dh) / 2;
-                    g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
-                    g.drawImage (im, dx, dy, dw, dh, 0, 0, im.getWidth(), im.getHeight());
+                    if (is1xDpi)
+                    {
+                        if (im.getWidth() == dw && im.getHeight() == dh)
+                        {
+                            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                            g.drawImageAt (im, dx, dy);
+                        }
+                        else
+                        {
+                            if (! entry.scaled.isValid() || entry.scaledW != dw || entry.scaledH != dh)
+                            {
+                                entry.scaled = juce::Image (juce::Image::ARGB, dw, dh, true, juce::SoftwareImageType());
+                                entry.scaledW = dw;
+                                entry.scaledH = dh;
+                                juce::Graphics sg (entry.scaled);
+                                sg.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+                                sg.drawImage (im, 0, 0, dw, dh, 0, 0, im.getWidth(), im.getHeight());
+                            }
+                            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                            g.drawImageAt (entry.scaled, dx, dy);
+                        }
+                    }
+                    else
+                    {
+                        g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+                        g.drawImage (im, dx, dy, dw, dh, 0, 0, im.getWidth(), im.getHeight());
+                    }
                 }
-                else if (failedThumbs_.find (item.md5.toStdString()) != failedThumbs_.end())
+                else if (failedThumbs_.find (item.md5) != failedThumbs_.end())
                 {
                     // Clean Y2K pixel-retro placeholder when remote preview is unavailable
                     const auto inner = imgBox.reduced (6, 18);
@@ -593,6 +641,8 @@ namespace
             const int delIdx = (showDeleteButton_ && idx >= 0 && hitDeleteOnCard (idx, e.getPosition())) ? idx : -1;
             if (idx != hoverIndex_ || delIdx != hoverDeleteIndex_)
             {
+                const int prevHover = hoverIndex_;
+                const int prevDel   = hoverDeleteIndex_;
                 hoverIndex_       = idx;
                 hoverDeleteIndex_ = delIdx;
                 setMouseCursor (idx >= 0 ? juce::MouseCursor::PointingHandCursor
@@ -622,7 +672,11 @@ namespace
                 {
                     setTooltip ({});
                 }
-                repaint();
+                repaintCardIndex (prevHover);
+                if (idx != prevHover)
+                    repaintCardIndex (idx);
+                else if (delIdx != prevDel)
+                    repaintCardIndex (idx);
             }
         }
 
@@ -630,11 +684,12 @@ namespace
         {
             if (hoverIndex_ != -1 || hoverDeleteIndex_ != -1)
             {
+                const int prevHover = hoverIndex_;
                 hoverIndex_       = -1;
                 hoverDeleteIndex_ = -1;
                 setMouseCursor (juce::MouseCursor::NormalCursor);
                 setTooltip ({});
-                repaint();
+                repaintCardIndex (prevHover);
             }
         }
 
@@ -704,18 +759,56 @@ namespace
 
         int hitCard (juce::Point<int> p) const noexcept
         {
-            if (items_.empty() || cols_ <= 0)
+            if (items_.empty() || cols_ <= 0 || p.x < kCardGap || p.y < kCardGap)
                 return -1;
-            for (int i = 0; i < (int) items_.size(); ++i)
-                if (cardRectAt (i).contains (p))
-                    return i;
-            return -1;
+            const int cardW     = juce::jmax (150, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            const int colStride = cardW + kCardGap;
+            const int rowStride = kCardH + kCardGap;
+            const int col       = (p.x - kCardGap) / colStride;
+            const int row       = (p.y - kCardGap) / rowStride;
+            if (col < 0 || col >= cols_ || row < 0)
+                return -1;
+            const int idx = row * cols_ + col;
+            if (idx < 0 || idx >= (int) items_.size())
+                return -1;
+            return cardRectAt (idx).contains (p) ? idx : -1;
         }
 
+        void repaintCardIndex (int idx)
+        {
+            if (idx >= 0 && idx < (int) items_.size())
+                repaint (cardRectAt (idx).expanded (2));
+        }
+
+        void repaintCardsMatchingMd5 (const juce::String& md5)
+        {
+            if (md5.isEmpty())
+                return;
+            for (int i = 0; i < (int) items_.size(); ++i)
+                if (items_[(size_t) i].md5 == md5)
+                    repaintCardIndex (i);
+        }
+
+        struct JuceStringHash
+        {
+            size_t operator() (const juce::String& s) const noexcept
+            {
+                return (size_t) s.hashCode64();
+            }
+        };
+
+        struct ThumbCacheEntry
+        {
+            juce::Image         raw;
+            mutable juce::Image scaled;
+            mutable int         scaledW = 0;
+            mutable int         scaledH = 0;
+        };
+
         std::vector<MuseumSkinInfo> items_;
-        std::unordered_map<std::string, juce::Image> thumbs_;
-        std::unordered_set<std::string> failedThumbs_;
-        std::unordered_map<std::string, float> activeDownloads_; // md5 -> progress01 (<0 = connecting)
+        std::unordered_map<juce::String, ThumbCacheEntry, JuceStringHash> thumbs_;
+        std::unordered_set<juce::String, JuceStringHash> failedThumbs_;
+        std::unordered_map<juce::String, float, JuceStringHash> activeDownloads_; // md5 -> progress01 (<0 = connecting)
         int  cols_ = 3;
         int  hoverIndex_ = -1;
         int  hoverDeleteIndex_ = -1;

@@ -87,6 +87,30 @@ public:
         //   Editor 以 GL_BGRA 上传避免字节重排；dirty 时全量上传，增量更新走 texRowPatches
         std::vector<juce::uint32> texPixels;
         std::vector<TexRowPatch>  texRowPatches;
+        std::vector<TexRowPatch>  recycledTexRowPatches;
+
+        // 从帧间复用池中取出一块 TexRowPatch（保留其内部 std::vector<uint32> 容量，零堆分配）
+        TexRowPatch& acquireTexRowPatch (int rowStart = 0, int rowCount = 0, size_t pixelCount = 0)
+        {
+            if (! recycledTexRowPatches.empty())
+            {
+                auto reused = std::move (recycledTexRowPatches.back());
+                recycledTexRowPatches.pop_back();
+                reused.rowStart = rowStart;
+                reused.rowCount = rowCount;
+                reused.pixels.resize (pixelCount);
+                texRowPatches.push_back (std::move (reused));
+            }
+            else
+            {
+                TexRowPatch fresh;
+                fresh.rowStart = rowStart;
+                fresh.rowCount = rowCount;
+                fresh.pixels.resize (pixelCount);
+                texRowPatches.push_back (std::move (fresh));
+            }
+            return texRowPatches.back();
+        }
 
         // trail 累积通道
         bool  trailFbo = false;

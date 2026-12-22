@@ -68,27 +68,36 @@ void ModuleToyState::clear()
 
 juce::Rectangle<int> ModuleToyState::step (float dt)
 {
-    juce::Rectangle<int> dirty;
+    juce::RectangleList<int> rl;
+    stepInto (dt, rl);
+    return rl.getBounds();
+}
+
+void ModuleToyState::stepInto (float dt, juce::RectangleList<int>& outDirty)
+{
+    outDirty.clear();
     for (auto it = actors.begin(); it != actors.end();)
     {
         auto& a = *it;
-        a->prevBounds = a->getBounds();
-        a->hasPrevBounds = true;
+        a->prevDirtyRects.clear();
+        a->appendDirtyRects (a->prevDirtyRects);
+        a->hasPrevBounds = ! a->prevDirtyRects.isEmpty();
         a->step (dt, *director);
 
-        const auto cur = a->getBounds().getSmallestIntegerContainer();
+        a->appendDirtyRects (outDirty);
+        for (const auto& prevR : a->prevDirtyRects)
+            if (! prevR.isEmpty())
+                outDirty.addWithoutMerging (prevR);
+
         if (! a->alive)
         {
-            dirty = dirty.getUnion (cur);
             it = actors.erase (it);
             continue;
         }
-        dirty = dirty.getUnion (cur);
-        if (a->hasPrevBounds)
-            dirty = dirty.getUnion (a->prevBounds.getSmallestIntegerContainer());
         ++it;
     }
-    return dirty;
+    if (outDirty.getNumRectangles() > 1)
+        outDirty.consolidate();
 }
 
 void ModuleToyState::paint (juce::Graphics& g)
@@ -169,6 +178,17 @@ namespace
         juce::Rectangle<float> getBounds() const override
         {
             return inner->getBounds().translated (offset.x, offset.y);
+        }
+
+        void appendDirtyRects (juce::RectangleList<int>& out) const override
+        {
+            juce::RectangleList<int> local;
+            inner->appendDirtyRects (local);
+            const int dx = juce::roundToInt (offset.x);
+            const int dy = juce::roundToInt (offset.y);
+            for (const auto& r : local)
+                if (! r.isEmpty())
+                    out.addWithoutMerging (r.translated (dx, dy));
         }
 
         bool onClick (juce::Point<float> p) override
@@ -303,6 +323,14 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
                          : (double) frame.dtSec;
     lastFrameTime_ = frame.timeSec;
 
+    const bool hasActiveSprayOrRain = (director.getLevel() != ToyLevel::Off)
+                                      && (director.isSpraying() || director.hasPendingConfettiRain());
+    if (freeActors.empty() && panels.empty() && ! hadGlSpritesLastFrame_ && ! hasActiveSprayOrRain
+        && ! (director.overlay != nullptr && director.overlay->isVisible()))
+    {
+        return;
+    }
+
     const float dt = frame.dtSec;
     const double t0 = juce::Time::getMillisecondCounterHiRes();
 
@@ -409,23 +437,23 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const int targetFull = degradation_.targetFullEmojiCount();
     if (highDetailFreeActorCount_ > targetFull)
     {
-        std::vector<ToyActor*> oldestFirst;
-        oldestFirst.reserve ((size_t) highDetailFreeActorCount_);
+        oldestScratch_.clear();
+        oldestScratch_.reserve ((size_t) highDetailFreeActorCount_);
         for (auto& actor : freeActors)
             if (actor != nullptr && actor->alive
                 && actor->getBounds().intersects (visibleBounds)
                 && actor->isHighDetailForPerformance())
-                oldestFirst.push_back (actor.get());
+                oldestScratch_.push_back (actor.get());
 
-        std::sort (oldestFirst.begin(), oldestFirst.end(), [] (const ToyActor* a, const ToyActor* b)
+        std::sort (oldestScratch_.begin(), oldestScratch_.end(), [] (const ToyActor* a, const ToyActor* b)
         {
             return a->age > b->age;
         });
 
         const int simplifyCount = juce::jmin (degradation_.degradeBudgetPerFrame(),
             highDetailFreeActorCount_ - targetFull);
-        for (int i = 0; i < simplifyCount && i < (int) oldestFirst.size(); ++i)
-            if (oldestFirst[(size_t) i]->simplifyForPerformance())
+        for (int i = 0; i < simplifyCount && i < (int) oldestScratch_.size(); ++i)
+            if (oldestScratch_[(size_t) i]->simplifyForPerformance())
             {
                 --highDetailFreeActorCount_;
                 ++degradedFreeActorCount_;
@@ -434,23 +462,23 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
     else if (highDetailFreeActorCount_ < targetFull
              && highDetailFreeActorCount_ < visibleFreeActorCount_)
     {
-        std::vector<ToyActor*> youngestFirst;
-        youngestFirst.reserve ((size_t) (visibleFreeActorCount_ - highDetailFreeActorCount_));
+        youngestScratch_.clear();
+        youngestScratch_.reserve ((size_t) (visibleFreeActorCount_ - highDetailFreeActorCount_));
         for (auto& actor : freeActors)
             if (actor != nullptr && actor->alive
                 && actor->getBounds().intersects (visibleBounds)
                 && ! actor->isHighDetailForPerformance())
-                youngestFirst.push_back (actor.get());
+                youngestScratch_.push_back (actor.get());
 
-        std::sort (youngestFirst.begin(), youngestFirst.end(), [] (const ToyActor* a, const ToyActor* b)
+        std::sort (youngestScratch_.begin(), youngestScratch_.end(), [] (const ToyActor* a, const ToyActor* b)
         {
             return a->age < b->age;
         });
 
         const int restoreCount = juce::jmin (degradation_.restoreBudgetPerFrame(),
             targetFull - highDetailFreeActorCount_);
-        for (int i = 0; i < restoreCount && i < (int) youngestFirst.size(); ++i)
-            if (youngestFirst[(size_t) i]->restoreDetailForPerformance())
+        for (int i = 0; i < restoreCount && i < (int) youngestScratch_.size(); ++i)
+            if (youngestScratch_[(size_t) i]->restoreDetailForPerformance())
             {
                 ++highDetailFreeActorCount_;
                 if (degradedFreeActorCount_ > 0)
@@ -461,11 +489,32 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // 3) 分流：GL 批渲染（零 ToyOverlay 重绘） vs CPU ToyOverlay 回退
     if (glActive)
     {
+        std::shared_ptr<y2ktoy::GlToySnapshot> snap;
+        for (auto& slot : glSnapshotPool_)
+        {
+            if (! slot)
+            {
+                slot = std::make_shared<y2ktoy::GlToySnapshot>();
+                snap = slot;
+                break;
+            }
+            if (slot.use_count() == 1)
+            {
+                snap = slot;
+                break;
+            }
+        }
+        if (! snap)
+            snap = std::make_shared<y2ktoy::GlToySnapshot>();
+
+        auto& sprites = snap->sprites;
+        sprites.clear();
+
         bool hasNonGlFreeActor = false;
-        std::vector<y2ktoy::GlToySprite> sprites;
         if (! freeActors.empty())
         {
-            sprites.reserve (freeActors.size());
+            if (sprites.capacity() < freeActors.size())
+                sprites.reserve (freeActors.size());
             y2ktoy::GlToySprite sp;
             for (const auto& actor : freeActors)
             {
@@ -485,12 +534,10 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
         {
             if (! sprites.empty())
             {
-                auto snap = std::make_shared<y2ktoy::GlToySnapshot>();
                 snap->version        = ++glSnapshotVersion_;
                 snap->editorLogicalW = director.editor.getWidth();
                 snap->editorLogicalH = director.editor.getHeight();
                 snap->atlasGen       = director.atlas != nullptr ? director.atlas->glAtlasGeneration() : 0u;
-                snap->sprites        = std::move (sprites);
 
                 director.collectExclusionRects (exclusionScratch_);
                 int exCount = 0;
@@ -585,9 +632,19 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
             continue;
         }
 
-        const auto dirty = p->toyState->step (dt);
-        if (! dirty.isEmpty())
-            p->repaint (dirty);
+        p->toyState->stepInto (dt, moduleDirtyScratch_);
+        if (! moduleDirtyScratch_.isEmpty())
+        {
+            if (moduleDirtyScratch_.getNumRectangles() <= 6)
+            {
+                for (const auto& r : moduleDirtyScratch_)
+                    p->repaint (r);
+            }
+            else
+            {
+                p->repaint (moduleDirtyScratch_.getBounds());
+            }
+        }
         ++it;
     }
 
@@ -731,8 +788,7 @@ ToyDirector::ToyDirector (juce::Component& editorComponent,
         if (atlas && ! PinkXP::isThemeLivePreviewActive())
             atlas->invalidateThemed();
     });
-    // 3 s 无互动降级检查走消息线程 Timer（与鼠标事件同线程，无需加锁）。
-    startTimer (100);
+    // 3 s 无互动降级检查按需在首次点击 / 持续喷时启动，空闲期 0 定时器唤醒。
     Y2K_LOG ("[toy] director: ctor done");
 }
 
@@ -802,7 +858,10 @@ void ToyDirector::timerCallback()
     }
 
     if (lastComboTime_ <= 0.0)
+    {
+        stopTimer();
         return;
+    }
 
     if (now - lastComboTime_ < kInteractionWindowSec)
         return;
@@ -812,6 +871,7 @@ void ToyDirector::timerCallback()
     comboCount_ = 0;
     confettiRainRemaining_ = 0;
     setLevel (ToyLevel::Chill);
+    stopTimer();
 }
 
 void ToyDirector::attachToFloating (ModulePanel& p)
@@ -1185,6 +1245,8 @@ void ToyDirector::routeGlobal (juce::Component*, const juce::MouseEvent& e)
         lastSprayTime_  = sprayStartTime_;
         hasLastMousePos_ = true;
         lastMousePos_ = editorPos;
+        if (! isTimerRunning())
+            startTimer (100);
     }
 }
 
@@ -1378,6 +1440,8 @@ void ToyDirector::registerComboClick (juce::Point<float> editorPos)
 
     lastComboTime_ = now;
     ++comboCount_;
+    if (! isTimerRunning())
+        startTimer (100);
 
     // 每满 5 次连续互动升一档：Chill → Normal → Party（Party 封顶）。
     // 升级放在连击字幕之前，这样第 5/10 击的文字对应升级后的档位效果。

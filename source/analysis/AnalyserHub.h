@@ -95,6 +95,27 @@ private:
                 z1 = z2 = 0.0;
             return y;
         }
+        double processFast (double x, const BiquadCoeffs& c) noexcept
+        {
+            const double y = c.b0 * x + z1;
+            z1 = c.b1 * x - c.a1 * y + z2;
+            z2 = c.b2 * x - c.a2 * y;
+            return y;
+        }
+        bool isFiniteState() const noexcept
+        {
+            return std::isfinite (z1) && std::isfinite (z2);
+        }
+        void sanitizeOrFlushSubnormal() noexcept
+        {
+            if (! std::isfinite (z1) || ! std::isfinite (z2))
+            {
+                z1 = z2 = 0.0;
+                return;
+            }
+            if (z1 > -1.0e-30 && z1 < 1.0e-30) z1 = 0.0;
+            if (z2 > -1.0e-30 && z2 < 1.0e-30) z2 = 0.0;
+        }
         void reset() noexcept { z1 = z2 = 0.0; }
     };
 
@@ -103,6 +124,16 @@ private:
     {
         BiquadState stage1, stage2;
         void reset() { stage1.reset(); stage2.reset(); }
+        void ensureHealthy() noexcept
+        {
+            if (! stage1.isFiniteState() || ! stage2.isFiniteState())
+                reset();
+        }
+        void sanitizeEndOfBlock() noexcept
+        {
+            stage1.sanitizeOrFlushSubnormal();
+            stage2.sanitizeOrFlushSubnormal();
+        }
     };
 
     // 计算 K-weighting 系数（依赖采样率）
@@ -112,29 +143,41 @@ private:
 
     // 对单样本应用 K-weighting，返回加权后的值
     double applyKWeighting(double sample, ChannelFilter& ch) const noexcept;
+    double applyKWeightingFast(double sample, ChannelFilter& ch) const noexcept
+    {
+        const double s1 = ch.stage1.processFast (sample, preFilterCoeffs);
+        return ch.stage2.processFast (s1, rlbFilterCoeffs);
+    }
 
     // ---- True Peak（4× 过采样，FIR 插值）----
     static constexpr int tpOversample = 4;
     static constexpr int tpFirLen     = 12; // 每相位 FIR 长度
 
-    // 4 相位 × 12 抽头的多相插值核（窗函数 sinc）。
-    //   v3.0.1：改为运行时生成 + 每相单独归一化（DC 增益 = 1）。
-    //   旧的手写表 phase2 系数和为 0.3806（-8.4 dB），采样点之间的峰值被严重低估。
+    // 4 相位 × 12 抽头的多相插值核（窗函数 sinc）+ 转置 4 通道 SIMD 核 + 精确 L1 范数上界门限
     static void initTruePeakCoeffs (float (&out)[tpOversample][tpFirLen]) noexcept;
     float tpFirCoeffs[tpOversample][tpFirLen] {};
+    alignas(16) float tpFirTransposed[tpFirLen][tpOversample] {};
+    float tpMaxPhaseL1Gain = 1.75f;
 
     struct TruePeakState
     {
-        std::array<float, tpFirLen> history {};
-        float peak = 0.0f;
-        void reset() { history.fill(0.0f); peak = 0.0f; }
-        void push(float x) noexcept
+        // 双镜像 24 浮点环形缓冲：writePos 递减写入两份，history.data() + writePos 始终为连续 12 个样本（零移位拷贝）
+        std::array<float, tpFirLen * 2> history {};
+        int   writePos = 0;
+        float peak     = 0.0f;
+        void reset() noexcept
         {
-            // 移位
-            for (int i = tpFirLen - 1; i > 0; --i)
-                history[(size_t)i] = history[(size_t)(i - 1)];
-            history[0] = x;
+            history.fill (0.0f);
+            writePos = 0;
+            peak     = 0.0f;
         }
+        void push (float x) noexcept
+        {
+            writePos = (writePos == 0) ? (tpFirLen - 1) : (writePos - 1);
+            history[(size_t) writePos]              = x;
+            history[(size_t) (writePos + tpFirLen)] = x;
+        }
+        const float* windowPtr() const noexcept { return history.data() + writePos; }
         float interpolate (int phase, const float (&coeffs)[tpOversample][tpFirLen]) const noexcept;
     };
 
@@ -525,6 +568,12 @@ public:
         //   hue01 = 音级色相 [0,1)，0 = C；confidence = 0..1。
         y2k::pitch::Info pitch {};
 
+        // 帧级静音/峰值遥测（由 FrameDispatcher 在锁外统一用 SIMD 计算一次，供 10+ 示波器/频谱模块免除重复 2048 样本扫描；
+        //   初值默认 false / -1.0f，确保单元测试直接默认构造的合成 FrameSnapshot 绝不会被误判为静音跳过）。
+        float oscPeakAbs     = -1.0f;
+        bool  oscSilent      = false;
+        bool  spectrumSilent = false;
+
         bool has (Kind kind) const noexcept
         {
             return (activeMask & (juce::uint32) (1u << (int) kind)) != 0;
@@ -588,6 +637,9 @@ public:
     // 从当前帧共享 FFT 缓存获取指定 fftSize（512..32768 2 的幂）最新窗口的去直流无窗 Mid 实数 FFT（长度 fftSize/2 + 1）：
     //   若当前帧其他模块已算过则直接 O(1) 拷贝复用；若尚未计算则计算一次并写回共享缓存供同帧后续模块复用。
     bool getSharedRawMidFft (int fftSize, std::vector<float>& outRe, std::vector<float>& outIm);
+
+    // 零拷贝查询当前 UI 帧共享缓存中的去直流无窗 Mid 实数 FFT 只读指针（供 MultiResSpectrogramEngine 在 onFrame 内直接原地消费，省去 64KB 拷贝）
+    bool getSharedRawMidFftView (int fftSize, const float*& outRe, const float*& outIm, bool& outSilent);
 
     // 累计实际执行的底层 FFT 变换次数（供多模块去重基准测试与性能审计校验）
     juce::uint64 getSharedFftExecutionCount() const noexcept;
@@ -768,7 +820,7 @@ private:
     std::atomic<int>     mainFftSizeRequest { mainFftSizeDefault };
 
     // ---- 示波器（立体声环形缓冲）----
-    void pushSamplesToOscilloscope(const float* left, const float* right, int numSamples);
+    void pushSamplesToOscilloscope(const float* left, const float* right, int numSamples, bool knownFinite = false);
 
     juce::SpinLock oscLock;
     std::array<float, oscilloscopeBufferSize> oscBufL {};
@@ -786,7 +838,7 @@ private:
     std::atomic<juce::uint64> stereoHistTotalSamples { 0 };
 
     // ---- 频谱输入收集（音频线程仅写 stereoHistL/R 环形缓冲；FFT 全部由 UI 侧 SpectrumBank 按需共享缓存执行）----
-    void pushSamplesToSpectrum(const float* left, const float* right, int numSamples);
+    void pushSamplesToSpectrum(const float* left, const float* right, int numSamples, bool knownCleanBounded = false);
 
     class SpectrumBank;
     std::unique_ptr<SpectrumBank> spectrumBank;
@@ -845,8 +897,14 @@ private:
     class FrameDispatcher;
     std::unique_ptr<FrameDispatcher> frameDispatcher;
 
-    // 注册的 listeners —— 列表只在 UI 线程读写（由 dispatcher 保证）
-    std::vector<FrameListener*> frameListeners;
+    struct ListenerEntry
+    {
+        FrameListener*   listener  = nullptr;
+        juce::Component* component = nullptr;
+    };
+
+    // 注册的 listeners —— 列表只在 UI 线程读写（由 dispatcher 保证），注册期一次性缓存 Component* 消除每帧 RTTI dynamic_cast
+    std::vector<ListenerEntry>   frameListeners;
     juce::CriticalSection        frameListenersLock;
     // fanout 时拷贝列表所需的目标容量（滚动水位）。
     //   · 在 add/remove Listener 时更新，避免 fanout 每帧 vector::reserve 重分配。

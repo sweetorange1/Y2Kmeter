@@ -1626,10 +1626,13 @@ namespace
     {
         if (! file.existsAsFile() || file.getSize() <= 16)
             return {};
+        // 优先走纯 CPU WIC 解码（SoftwareImageType，零 Direct2D / DXGI 初始化开销），失败再回退 JUCE ImageFileFormat
+        if (juce::Image wicImg = decodeImageViaWic (file); wicImg.isValid())
+            return wicImg;
         juce::Image img = juce::ImageFileFormat::loadFrom (file);
         if (img.isValid())
             return ensureSoftwareRgbCopy (img);
-        return decodeImageViaWic (file);
+        return {};
     }
 
     juce::Colour readRegistryDesktopBackgroundColour() noexcept
@@ -1698,8 +1701,8 @@ namespace
    #endif
 } // namespace
 
-SystemWallpaperCaptureResult captureWindowsDesktopWallpaperForMonitor (uintptr_t targetMonitorHandle,
-                                                                       const WallpaperRectPx& monitorRectPx)
+SystemWallpaperCaptureResult probeWindowsDesktopWallpaperMetadataForMonitor (uintptr_t targetMonitorHandle,
+                                                                             const WallpaperRectPx& monitorRectPx)
 {
     SystemWallpaperCaptureResult out;
    #if JUCE_WINDOWS
@@ -1832,8 +1835,7 @@ SystemWallpaperCaptureResult captureWindowsDesktopWallpaperForMonitor (uintptr_t
     if (candidatePath.isNotEmpty())
     {
         const juce::File f (candidatePath);
-        out.rawImage = loadAnyWindowsWallpaperFile (f);
-        if (out.rawImage.isValid())
+        if (f.existsAsFile() && f.getSize() > 16)
         {
             out.sourcePath    = candidatePath;
             out.fileModTimeMs = f.getLastModificationTime().toMilliseconds();
@@ -1841,6 +1843,25 @@ SystemWallpaperCaptureResult captureWindowsDesktopWallpaperForMonitor (uintptr_t
     }
    #else
     juce::ignoreUnused (targetMonitorHandle, monitorRectPx);
+   #endif
+    return out;
+}
+
+SystemWallpaperCaptureResult captureWindowsDesktopWallpaperForMonitor (uintptr_t targetMonitorHandle,
+                                                                       const WallpaperRectPx& monitorRectPx)
+{
+    SystemWallpaperCaptureResult out = probeWindowsDesktopWallpaperMetadataForMonitor (targetMonitorHandle, monitorRectPx);
+   #if JUCE_WINDOWS
+    if (out.sourcePath.isNotEmpty())
+    {
+        const juce::File f (out.sourcePath);
+        out.rawImage = loadAnyWindowsWallpaperFile (f);
+        if (! out.rawImage.isValid())
+        {
+            out.sourcePath.clear();
+            out.fileModTimeMs = 0;
+        }
+    }
    #endif
     return out;
 }
@@ -1949,18 +1970,20 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
         return out;
 
     juce::Image::BitmapData bd (out, juce::Image::BitmapData::readWrite);
+    const int stride = bd.pixelStride;
 
-    // 2) 先统一施加饱和度与压暗度（纯整数定点运算，4K 下亦极速完成）
+    // 2) 先统一施加饱和度与压暗度（直接扫描线 PixelRGB 整数定点运算，消除 8.3M 次 getPixelColour/setPixelColour）
     if (brightMul != 256 || satMul != 256)
     {
         for (int y = 0; y < h; ++y)
         {
-            for (int x = 0; x < w; ++x)
+            juce::uint8* line = bd.getLinePointer (y);
+            for (int x = 0; x < w; ++x, line += stride)
             {
-                const juce::Colour c = bd.getPixelColour (x, y);
-                int r = (int) c.getRed();
-                int g = (int) c.getGreen();
-                int b = (int) c.getBlue();
+                auto& px = *reinterpret_cast<juce::PixelRGB*> (line);
+                int r = (int) px.getRed();
+                int g = (int) px.getGreen();
+                int b = (int) px.getBlue();
                 if (satMul != 256)
                 {
                     const int luma = (r * 54 + g * 183 + b * 19) >> 8;
@@ -1971,7 +1994,7 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 r = (juce::jlimit (0, 255, r) * brightMul) >> 8;
                 g = (juce::jlimit (0, 255, g) * brightMul) >> 8;
                 b = (juce::jlimit (0, 255, b) * brightMul) >> 8;
-                bd.setPixelColour (x, y, juce::Colour ((juce::uint8) r, (juce::uint8) g, (juce::uint8) b));
+                px.setARGB (255u, (juce::uint8) r, (juce::uint8) g, (juce::uint8) b);
             }
         }
     }
@@ -1997,11 +2020,12 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
         {
             const int yEnd = juce::jmin (h, by + cell);
             const int cy   = (by + yEnd - 1) / 2;
+            const juce::uint8* cyLine = bd.getLinePointer (cy);
             for (int bx = 0; bx < w; bx += cell)
             {
                 const int xEnd = juce::jmin (w, bx + cell);
                 const int cx   = (bx + xEnd - 1) / 2;
-                const juce::Colour sample = bd.getPixelColour (cx, cy);
+                const auto& sample = *reinterpret_cast<const juce::PixelRGB*> (cyLine + cx * stride);
 
                 const int dither = kBayer2x2[(by / cell) & 1][(bx / cell) & 1];
                 const int rBlk = (juce::jlimit (0, 255, (int) sample.getRed()   + dither) / 16) * 16;
@@ -2014,23 +2038,24 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 for (int py = by; py < yEnd; ++py)
                 {
                     const bool isBottomEdge = (cell >= 4 && py == yEnd - 1);
-                    for (int px = bx; px < xEnd; ++px)
+                    juce::uint8* pyLine = bd.getLinePointer (py) + bx * stride;
+                    for (int px = bx; px < xEnd; ++px, pyLine += stride)
                     {
                         const bool isRightEdge = (cell >= 4 && px == xEnd - 1);
                         const int fr = (isBottomEdge || isRightEdge) ? rGap : rBlk;
                         const int fg = (isBottomEdge || isRightEdge) ? gGap : gBlk;
                         const int fb = (isBottomEdge || isRightEdge) ? bGap : bBlk;
+                        auto& dstPx = *reinterpret_cast<juce::PixelRGB*> (pyLine);
                         if (fxMix >= 255)
                         {
-                            bd.setPixelColour (px, py, juce::Colour ((juce::uint8) fr, (juce::uint8) fg, (juce::uint8) fb));
+                            dstPx.setARGB (255u, (juce::uint8) fr, (juce::uint8) fg, (juce::uint8) fb);
                         }
                         else
                         {
-                            const juce::Colour orig = bd.getPixelColour (px, py);
-                            bd.setPixelColour (px, py, juce::Colour (
-                                lerpByte ((int) orig.getRed(),   fr),
-                                lerpByte ((int) orig.getGreen(), fg),
-                                lerpByte ((int) orig.getBlue(),  fb)));
+                            dstPx.setARGB (255u,
+                                lerpByte ((int) dstPx.getRed(),   fr),
+                                lerpByte ((int) dstPx.getGreen(), fg),
+                                lerpByte ((int) dstPx.getBlue(),  fb));
                         }
                     }
                 }
@@ -2057,28 +2082,33 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
 
     for (int y = 0; y < h; ++y)
     {
-        for (int x = 0; x < w; ++x)
+        juce::uint8* line = bd.getLinePointer (y);
         {
-            const juce::Colour c = bd.getPixelColour (x, y);
-            rowR[(size_t) x] = c.getRed();
-            rowG[(size_t) x] = c.getGreen();
-            rowB[(size_t) x] = c.getBlue();
+            const juce::uint8* src = line;
+            for (int x = 0; x < w; ++x, src += stride)
+            {
+                const auto& p = *reinterpret_cast<const juce::PixelRGB*> (src);
+                rowR[(size_t) x] = p.getRed();
+                rowG[(size_t) x] = p.getGreen();
+                rowB[(size_t) x] = p.getBlue();
+            }
         }
 
         if (filter == 1) // CRT 扫描线
         {
             const int scanMul = ((y & 1) == 1) ? 182 : 256;
-            for (int x = 0; x < w; ++x)
+            juce::uint8* dst = line;
+            for (int x = 0; x < w; ++x, dst += stride)
             {
                 const int rShift = (int) rowR[(size_t) juce::jmax (0, x - 1)];
                 const int bShift = (int) rowB[(size_t) juce::jmin (w - 1, x + 1)];
                 const int fxR = ((((int) rowR[(size_t) x] * 3 + rShift) >> 2) * scanMul) >> 8;
                 const int fxG = ((int) rowG[(size_t) x] * scanMul) >> 8;
                 const int fxB = ((((int) rowB[(size_t) x] * 3 + bShift) >> 2) * scanMul) >> 8;
-                bd.setPixelColour (x, y, juce::Colour (
+                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
                     lerpByte ((int) rowR[(size_t) x], fxR),
                     lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB)));
+                    lerpByte ((int) rowB[(size_t) x], fxB));
             }
         }
         else if (filter == 3) // VHS 磁带色散（横向磁迹色度拖尾 + 模拟跟踪细线 + 暖黑磁带底噪抬升）
@@ -2086,7 +2116,8 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
             const bool trackingLine = ((y % 97) == 0) || ((y % 211) == 1);
             const int  jitterX      = trackingLine ? 2 : 0;
             const int  lineGain     = ((y % 3) == 2) ? 228 : 256;
-            for (int x = 0; x < w; ++x)
+            juce::uint8* dst = line;
+            for (int x = 0; x < w; ++x, dst += stride)
             {
                 const int xr = juce::jlimit (0, w - 1, x - vhsShift + jitterX);
                 const int xg = juce::jlimit (0, w - 1, x + jitterX);
@@ -2098,15 +2129,16 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 fxR = juce::jlimit (0, 255, 10 + ((fxR * 238) >> 8) + (trackingLine ? 18 : 0));
                 fxG = juce::jlimit (0, 255,  7 + ((fxG * 232) >> 8) + (trackingLine ? 14 : 0));
                 fxB = juce::jlimit (0, 255, 14 + ((fxB * 242) >> 8) + (trackingLine ? 20 : 0));
-                bd.setPixelColour (x, y, juce::Colour (
+                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
                     lerpByte ((int) rowR[(size_t) x], fxR),
                     lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB)));
+                    lerpByte ((int) rowB[(size_t) x], fxB));
             }
         }
         else if (filter == 4) // 主题双色调映射（原壁纸明度映射至当前 Y2K 主题暗底 -> 主题强调色 -> 高光）
         {
-            for (int x = 0; x < w; ++x)
+            juce::uint8* dst = line;
+            for (int x = 0; x < w; ++x, dst += stride)
             {
                 const int luma = ((int) rowR[(size_t) x] * 54 + (int) rowG[(size_t) x] * 183 + (int) rowB[(size_t) x] * 19) >> 8;
                 int fxR = 0, fxG = 0, fxB = 0;
@@ -2124,16 +2156,17 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                     fxG = accG + (((hiG - accG) * t) >> 8);
                     fxB = accB + (((hiB - accB) * t) >> 8);
                 }
-                bd.setPixelColour (x, y, juce::Colour (
+                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
                     lerpByte ((int) rowR[(size_t) x], fxR),
                     lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB)));
+                    lerpByte ((int) rowB[(size_t) x], fxB));
             }
         }
         else if (filter == 5) // 荧光绿终端单色（P1/P39 地下终端高对比荧光绿 + 微扫描线）
         {
             const int scanMul = ((y & 1) == 1) ? 204 : 256;
-            for (int x = 0; x < w; ++x)
+            juce::uint8* dst = line;
+            for (int x = 0; x < w; ++x, dst += stride)
             {
                 int luma = ((int) rowR[(size_t) x] * 54 + (int) rowG[(size_t) x] * 183 + (int) rowB[(size_t) x] * 19) >> 8;
                 // S 型高对比荧光曲线
@@ -2142,10 +2175,10 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 const int fxR = (p * 42)  >> 8;
                 const int fxG = juce::jmin (255, 6 + ((p * 248) >> 8));
                 const int fxB = (p * 76)  >> 8;
-                bd.setPixelColour (x, y, juce::Colour (
+                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
                     lerpByte ((int) rowR[(size_t) x], fxR),
                     lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB)));
+                    lerpByte ((int) rowB[(size_t) x], fxB));
             }
         }
     }

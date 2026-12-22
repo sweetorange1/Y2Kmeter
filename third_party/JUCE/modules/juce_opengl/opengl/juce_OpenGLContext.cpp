@@ -84,6 +84,15 @@ private:
  extern JUCE_API double getScaleFactorForWindow (HWND);
 #endif
 
+static void copyTextureImpl (OpenGLContext& ctx,
+                             bool hasAttachment,
+                             const Rectangle<int>& targetClipArea,
+                             const Rectangle<int>& anchorPosAndTextureSize,
+                             int contextWidth, int contextHeight,
+                             bool flippedVertically,
+                             bool blend,
+                             bool preserveBindings);
+
 static bool contextHasTextureNpotFeature()
 {
     if (getOpenGLVersion() >= Version (2))
@@ -753,7 +762,7 @@ public:
         glBindTexture (GL_TEXTURE_2D, cachedImageFrameBuffer.getTextureID());
 
         const Rectangle<int> cacheBounds (cachedImageFrameBuffer.getWidth(), cachedImageFrameBuffer.getHeight());
-        context.copyTexture (cacheBounds, cacheBounds, cacheBounds.getWidth(), cacheBounds.getHeight(), false);
+        copyTextureImpl (context, true, cacheBounds, cacheBounds, cacheBounds.getWidth(), cacheBounds.getHeight(), false, true, false);
         glBindTexture (GL_TEXTURE_2D, 0);
         JUCE_CHECK_OPENGL_ERROR
     }
@@ -1829,11 +1838,130 @@ struct DepthTestDisabler
 };
 
 //==============================================================================
-void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
-                                 const Rectangle<int>& anchorPosAndTextureSize,
-                                 const int contextWidth, const int contextHeight,
-                                 bool flippedVertically,
-                                 bool blend)
+namespace
+{
+    // [Y2Kmeter patch] Y2K.PersistentOverlayQuad: per-context persistent overlay shader + quad VAO/VBO
+    // eliminates per-frame glGetIntegerv, glIsEnabled, glGenBuffers/glDeleteBuffers,
+    // glGenVertexArrays/glDeleteVertexArrays, and glCheckFramebufferStatus stalls in drawComponentBuffer()/copyTexture().
+    struct OverlayShaderProgram final : public ReferenceCountedObject
+    {
+        explicit OverlayShaderProgram (OpenGLContext& ctx)
+            : ownerContext (ctx), program (ctx), params (program)
+        {
+            ownerContext.extensions.glGenBuffers (1, &quadVbo);
+            ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
+            ownerContext.extensions.glBufferData (GL_ARRAY_BUFFER, 8 * sizeof (GLshort), nullptr, GL_STREAM_DRAW);
+
+            if (OpenGLRendering::TraitsVAO::shouldUseCustomVAO())
+            {
+                glGenVertexArrays (1, &quadVao);
+                glBindVertexArray (quadVao);
+                ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
+                const auto index = (GLuint) params.positionAttribute.attributeID;
+                ownerContext.extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
+                ownerContext.extensions.glEnableVertexAttribArray (index);
+                glBindVertexArray (0);
+            }
+
+            ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, 0);
+        }
+
+        ~OverlayShaderProgram() override
+        {
+            if (OpenGLContext::getCurrentContext() == &ownerContext)
+            {
+                if (quadVao != 0) glDeleteVertexArrays (1, &quadVao);
+                if (quadVbo != 0) ownerContext.extensions.glDeleteBuffers (1, &quadVbo);
+            }
+        }
+
+        static OverlayShaderProgram& select (OpenGLContext& context)
+        {
+            static const char programValueID[] = "juceGLComponentOverlayShader";
+            auto* prog = static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID));
+
+            if (prog == nullptr)
+            {
+                prog = new OverlayShaderProgram (context);
+                context.setAssociatedObject (programValueID, prog);
+            }
+
+            prog->program.use();
+            return *prog;
+        }
+
+        struct BuiltProgram final : public OpenGLShaderProgram
+        {
+            explicit BuiltProgram (OpenGLContext& ctx)
+                : OpenGLShaderProgram (ctx)
+            {
+                addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
+                    "attribute " JUCE_HIGHP " vec2 position;"
+                    "uniform " JUCE_HIGHP " vec2 screenSize;"
+                    "uniform " JUCE_HIGHP " float textureBounds[4];"
+                    "uniform " JUCE_HIGHP " vec2 vOffsetAndScale;"
+                    "varying " JUCE_HIGHP " vec2 texturePos;"
+                    "void main()"
+                    "{"
+                      JUCE_HIGHP " vec2 scaled = position / (0.5 * screenSize.xy);"
+                      "gl_Position = vec4 (scaled.x - 1.0, 1.0 - scaled.y, 0, 1.0);"
+                      "texturePos = (position - vec2 (textureBounds[0], textureBounds[1])) / vec2 (textureBounds[2], textureBounds[3]);"
+                      "texturePos = vec2 (texturePos.x, vOffsetAndScale.x + vOffsetAndScale.y * texturePos.y);"
+                    "}"));
+
+                addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
+                    "uniform sampler2D imageTexture;"
+                    "varying " JUCE_HIGHP " vec2 texturePos;"
+                    "void main()"
+                    "{"
+                      "gl_FragColor = texture2D (imageTexture, texturePos);"
+                    "}"));
+
+                link();
+            }
+        };
+
+        struct Params
+        {
+            explicit Params (OpenGLShaderProgram& prog)
+                : positionAttribute (prog, "position"),
+                  screenSize (prog, "screenSize"),
+                  imageTexture (prog, "imageTexture"),
+                  textureBounds (prog, "textureBounds"),
+                  vOffsetAndScale (prog, "vOffsetAndScale")
+            {}
+
+            void set (const float targetWidth, const float targetHeight, const Rectangle<float>& bounds, bool flipVertically) const
+            {
+                const GLfloat m[] = { bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight() };
+                textureBounds.set (m, 4);
+                imageTexture.set (0);
+                screenSize.set (targetWidth, targetHeight);
+
+                vOffsetAndScale.set (flipVertically ? 0.0f : 1.0f,
+                                     flipVertically ? 1.0f : -1.0f);
+            }
+
+            OpenGLShaderProgram::Attribute positionAttribute;
+            OpenGLShaderProgram::Uniform screenSize, imageTexture, textureBounds, vOffsetAndScale;
+        };
+
+        OpenGLContext& ownerContext;
+        BuiltProgram program;
+        Params params;
+        GLuint quadVbo = 0;
+        GLuint quadVao = 0;
+    };
+}
+
+static void copyTextureImpl (OpenGLContext& ctx,
+                             const bool hasAttachment,
+                             const Rectangle<int>& targetClipArea,
+                             const Rectangle<int>& anchorPosAndTextureSize,
+                             const int contextWidth, const int contextHeight,
+                             const bool flippedVertically,
+                             const bool blend,
+                             const bool preserveBindings)
 {
     if (contextWidth <= 0 || contextHeight <= 0)
         return;
@@ -1849,131 +1977,92 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
         glDisable (GL_BLEND);
     }
 
-    DepthTestDisabler depthDisabler;
+    const GLboolean prevDepthTest = preserveBindings ? glIsEnabled (GL_DEPTH_TEST) : GL_FALSE;
+    glDisable (GL_DEPTH_TEST);
 
-    if (areShadersAvailable())
+    if (ctx.areShadersAvailable())
     {
-        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsVAO> vaoBinding;
-
-        struct OverlayShaderProgram final : public ReferenceCountedObject
-        {
-            explicit OverlayShaderProgram (OpenGLContext& context)
-                : program (context), params (program)
-            {}
-
-            static const OverlayShaderProgram& select (OpenGLContext& context)
-            {
-                static const char programValueID[] = "juceGLComponentOverlayShader";
-                OverlayShaderProgram* program = static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID));
-
-                if (program == nullptr)
-                {
-                    program = new OverlayShaderProgram (context);
-                    context.setAssociatedObject (programValueID, program);
-                }
-
-                program->program.use();
-                return *program;
-            }
-
-            struct BuiltProgram final : public OpenGLShaderProgram
-            {
-                explicit BuiltProgram (OpenGLContext& ctx)
-                    : OpenGLShaderProgram (ctx)
-                {
-                    addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
-                        "attribute " JUCE_HIGHP " vec2 position;"
-                        "uniform " JUCE_HIGHP " vec2 screenSize;"
-                        "uniform " JUCE_HIGHP " float textureBounds[4];"
-                        "uniform " JUCE_HIGHP " vec2 vOffsetAndScale;"
-                        "varying " JUCE_HIGHP " vec2 texturePos;"
-                        "void main()"
-                        "{"
-                          JUCE_HIGHP " vec2 scaled = position / (0.5 * screenSize.xy);"
-                          "gl_Position = vec4 (scaled.x - 1.0, 1.0 - scaled.y, 0, 1.0);"
-                          "texturePos = (position - vec2 (textureBounds[0], textureBounds[1])) / vec2 (textureBounds[2], textureBounds[3]);"
-                          "texturePos = vec2 (texturePos.x, vOffsetAndScale.x + vOffsetAndScale.y * texturePos.y);"
-                        "}"));
-
-                    addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
-                        "uniform sampler2D imageTexture;"
-                        "varying " JUCE_HIGHP " vec2 texturePos;"
-                        "void main()"
-                        "{"
-                          "gl_FragColor = texture2D (imageTexture, texturePos);"
-                        "}"));
-
-                    link();
-                }
-            };
-
-            struct Params
-            {
-                explicit Params (OpenGLShaderProgram& prog)
-                    : positionAttribute (prog, "position"),
-                      screenSize (prog, "screenSize"),
-                      imageTexture (prog, "imageTexture"),
-                      textureBounds (prog, "textureBounds"),
-                      vOffsetAndScale (prog, "vOffsetAndScale")
-                {}
-
-                void set (const float targetWidth, const float targetHeight, const Rectangle<float>& bounds, bool flipVertically) const
-                {
-                    const GLfloat m[] = { bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight() };
-                    textureBounds.set (m, 4);
-                    imageTexture.set (0);
-                    screenSize.set (targetWidth, targetHeight);
-
-                    vOffsetAndScale.set (flipVertically ? 0.0f : 1.0f,
-                                         flipVertically ? 1.0f : -1.0f);
-                }
-
-                OpenGLShaderProgram::Attribute positionAttribute;
-                OpenGLShaderProgram::Uniform screenSize, imageTexture, textureBounds, vOffsetAndScale;
-            };
-
-            BuiltProgram program;
-            Params params;
-        };
-
         auto left   = (GLshort) targetClipArea.getX();
         auto top    = (GLshort) targetClipArea.getY();
         auto right  = (GLshort) targetClipArea.getRight();
         auto bottom = (GLshort) targetClipArea.getBottom();
         const GLshort vertices[] = { left, bottom, right, bottom, left, top, right, top };
 
-        GLint oldProgram{};
-        glGetIntegerv (GL_CURRENT_PROGRAM, &oldProgram);
+        const bool customVaoMode = OpenGLRendering::TraitsVAO::shouldUseCustomVAO();
+        GLint prevProgram = 0;
+        GLint prevArrayBuffer = 0;
+        GLint prevVao = 0;
+        if (preserveBindings)
+        {
+            glGetIntegerv (GL_CURRENT_PROGRAM, &prevProgram);
+            glGetIntegerv (GL_ARRAY_BUFFER_BINDING, &prevArrayBuffer);
+            if (customVaoMode)
+                glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVao);
+        }
 
-        const ScopeGuard bindPreviousProgram { [&] { extensions.glUseProgram ((GLuint) oldProgram); } };
+        auto& overlay = OverlayShaderProgram::select (ctx);
+        overlay.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
 
-        auto& program = OverlayShaderProgram::select (*this);
-        program.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
+        const bool useVao = (overlay.quadVao != 0);
+        if (useVao)
+            glBindVertexArray (overlay.quadVao);
 
-        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsArrayBuffer> savedArrayBuffer;
-        extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertices), vertices, GL_STATIC_DRAW);
+        ctx.extensions.glBindBuffer (GL_ARRAY_BUFFER, overlay.quadVbo);
+        ctx.extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertices), nullptr, GL_STREAM_DRAW);
+        ctx.extensions.glBufferSubData (GL_ARRAY_BUFFER, 0, sizeof (vertices), vertices);
 
-        auto index = (GLuint) program.params.positionAttribute.attributeID;
-        extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
-        extensions.glEnableVertexAttribArray (index);
-        JUCE_CHECK_OPENGL_ERROR
+        const auto index = (GLuint) overlay.params.positionAttribute.attributeID;
+        if (! useVao)
+        {
+            ctx.extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
+            ctx.extensions.glEnableVertexAttribArray (index);
+        }
 
-        if (extensions.glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+       #if JUCE_MAC
+        // Protect NSOpenGLView attach / miniaturize / fullscreen resize transitions where FBO 0
+        // may momentarily report GL_FRAMEBUFFER_UNDEFINED during synchronous handleResize().
+        if (ctx.extensions.glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
         {
             glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
-            extensions.glDisableVertexAttribArray (index);
         }
         else
         {
             clearGLError();
         }
+       #else
+        glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+       #endif
+
+        if (! useVao)
+            ctx.extensions.glDisableVertexAttribArray (index);
+        else
+            glBindVertexArray (preserveBindings ? (GLuint) prevVao : 0);
+
+        ctx.extensions.glBindBuffer (GL_ARRAY_BUFFER, preserveBindings ? (GLuint) prevArrayBuffer : 0);
+        ctx.extensions.glUseProgram (preserveBindings ? (GLuint) prevProgram : 0);
     }
     else
     {
-        jassert (attachment == nullptr); // Running on an old graphics card!
+        jassert (! hasAttachment); // Running on an old graphics card!
+        ignoreUnused (hasAttachment);
     }
 
+    if (preserveBindings && prevDepthTest != GL_FALSE)
+        glEnable (GL_DEPTH_TEST);
+
     JUCE_CHECK_OPENGL_ERROR
+}
+
+void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
+                                 const Rectangle<int>& anchorPosAndTextureSize,
+                                 const int contextWidth, const int contextHeight,
+                                 bool flippedVertically,
+                                 bool blend)
+{
+    copyTextureImpl (*this, attachment != nullptr,
+                     targetClipArea, anchorPosAndTextureSize,
+                     contextWidth, contextHeight,
+                     flippedVertically, blend, true);
 }
 
 void OpenGLContext::NativeContextListener::addListener (OpenGLContext& ctx, NativeContextListener& l)

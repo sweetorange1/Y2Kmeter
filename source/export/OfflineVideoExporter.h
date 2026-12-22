@@ -374,6 +374,8 @@ private:
     std::mutex                               queueMutex_;
     std::condition_variable                  queueCv_;
     std::deque<QueuedFrame>                  pendingQueue_;
+    std::vector<juce::Image>                 freeCanvasPool_;
+    std::vector<std::vector<int16_t>>        freePcmPool_;
     bool                                     producerFinished_ = false;
     std::atomic<bool>                        cancelRequested_  { false };
     std::atomic<bool>                        workerFailed_     { false };

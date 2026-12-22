@@ -205,21 +205,42 @@ void DynamicRangeMeter::pushStereo(const float* left, const float* right, int nu
     if (left == nullptr || right == nullptr || numSamples <= 0 || blockSize <= 0)
         return;
 
-    for (int i = 0; i < numSamples; ++i)
+    int pos = 0;
+    while (pos < numSamples)
     {
-        const float rawL = left[i];
-        const float rawR = right[i];
-        const float L = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
-        const float R = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
-        const float absL = std::abs (L);
-        const float absR = std::abs (R);
+        const int rem   = numSamples - pos;
+        const int need  = juce::jmax (1, blockSize - blockCounter);
+        const int chunk = juce::jmin (rem, need);
 
-        blockPeakL = juce::jmax (blockPeakL, absL);
-        blockPeakR = juce::jmax (blockPeakR, absR);
-        blockSumSqL += (double) L * (double) L;
-        blockSumSqR += (double) R * (double) R;
+        float  pkL  = blockPeakL;
+        float  pkR  = blockPeakR;
+        double sumL = blockSumSqL;
+        double sumR = blockSumSqR;
+        const float* pL = left  + pos;
+        const float* pR = right + pos;
 
-        ++blockCounter;
+        for (int k = 0; k < chunk; ++k)
+        {
+            const float rawL = pL[k];
+            const float rawR = pR[k];
+            const float L = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
+            const float R = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
+            const float absL = std::abs (L);
+            const float absR = std::abs (R);
+
+            if (absL > pkL) pkL = absL;
+            if (absR > pkR) pkR = absR;
+            sumL += (double) L * (double) L;
+            sumR += (double) R * (double) R;
+        }
+
+        blockPeakL   = pkL;
+        blockPeakR   = pkR;
+        blockSumSqL  = sumL;
+        blockSumSqR  = sumR;
+        blockCounter += chunk;
+        pos          += chunk;
+
         if (blockCounter >= blockSize)
             finishBlock();
     }

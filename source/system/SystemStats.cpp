@@ -52,12 +52,12 @@ namespace y2k::sys
         stopThread (4000);
     }
 
-    void Sampler::subscribe (const void* who, double intervalSec)
+    void Sampler::subscribe (const void* who, double intervalSec, juce::uint32 wantedMetricsMask)
     {
         {
             const juce::ScopedLock sl (lock);
-            subscribers[who] = juce::jlimit (0.5, 10.0, intervalSec);
-            numSubscribers.store ((int) subscribers.size());
+            subscribers[who] = { juce::jlimit (0.5, 10.0, intervalSec), wantedMetricsMask };
+            numSubscribers.store ((int) subscribers.size(), std::memory_order_relaxed);
         }
 
         recomputeInterval();
@@ -73,7 +73,7 @@ namespace y2k::sys
         {
             const juce::ScopedLock sl (lock);
             subscribers.erase (who);
-            numSubscribers.store ((int) subscribers.size());
+            numSubscribers.store ((int) subscribers.size(), std::memory_order_relaxed);
         }
 
         recomputeInterval();
@@ -83,11 +83,16 @@ namespace y2k::sys
     {
         const juce::ScopedLock sl (lock);
 
-        double best = 10.0;
+        double       best = 10.0;
+        juce::uint32 mask = 0u;
         for (const auto& kv : subscribers)
-            best = juce::jmin (best, kv.second);
+        {
+            best  = juce::jmin (best, kv.second.intervalSec);
+            mask |= kv.second.wantedMask;
+        }
 
-        currentInterval.store (subscribers.empty() ? 1.0 : best);
+        currentInterval.store (subscribers.empty() ? 1.0 : best, std::memory_order_relaxed);
+        currentWantedMask.store (subscribers.empty() ? kAllMetricsMask : mask, std::memory_order_relaxed);
     }
 
     Snapshot Sampler::getLatest() const
@@ -116,6 +121,7 @@ namespace y2k::sys
     void Sampler::run()
     {
         std::unique_ptr<PlatformBackend> backend;
+        bool needRateWarmupFollowup = false;
 
         // 静态信息只取一次（getCpuModel 在 Windows 上读注册表）
         const juce::String cpuName = juce::SystemStats::getCpuModel().trim();
@@ -131,31 +137,44 @@ namespace y2k::sys
 
         while (! threadShouldExit())
         {
-            if (numSubscribers.load() == 0)
+            if (numSubscribers.load (std::memory_order_relaxed) == 0)
             {
                 wakeEvent.wait (1000);
                 continue;
             }
 
+            const juce::uint32 wantedMask = currentWantedMask.load (std::memory_order_relaxed);
+            if (wantedMask == 0u)
+            {
+                wakeEvent.wait (500);
+                continue;
+            }
+
             if (backend == nullptr)
+            {
                 backend = createPlatformBackend();
+                needRateWarmupFollowup = true;
+            }
 
             const double t0 = juce::Time::getMillisecondCounterHiRes();
 
             Snapshot s;
-            s.intervalSec = currentInterval.load();
+            s.intervalSec = currentInterval.load (std::memory_order_relaxed);
             s.cpuName     = cpuName;
             s.osName      = osName;
             s.numCores    = juce::jlimit (0, kMaxCores, juce::SystemStats::getNumCpus());
 
             if (backend != nullptr)
-                backend->sample (s);
+                backend->sampleMasked (s, wantedMask);
 
             if (! Snapshot::isValid (s.ramTotal))
                 s.ramTotal = (double) juce::SystemStats::getMemorySizeInMegabytes() * 1024.0 * 1024.0;
 
-            s.sysDriveTotal = (double) sysVolume.getVolumeTotalSize();
-            s.sysDriveFree  = (double) sysVolume.getBytesFreeOnVolume();
+            if ((wantedMask & metricBit (Metric::disk)) != 0u)
+            {
+                s.sysDriveTotal = (double) sysVolume.getVolumeTotalSize();
+                s.sysDriveFree  = (double) sysVolume.getBytesFreeOnVolume();
+            }
 
             if (threadShouldExit())
                 break;
@@ -175,8 +194,15 @@ namespace y2k::sys
 
             serial.store (count, std::memory_order_release);
 
+            if (needRateWarmupFollowup)
+            {
+                needRateWarmupFollowup = false;
+                wakeEvent.wait (120);
+                continue;
+            }
+
             const double elapsed = juce::Time::getMillisecondCounterHiRes() - t0;
-            const int waitMs = juce::jmax (50, (int) (currentInterval.load() * 1000.0 - elapsed));
+            const int waitMs = juce::jmax (50, (int) (currentInterval.load (std::memory_order_relaxed) * 1000.0 - elapsed));
             wakeEvent.wait (waitMs);
         }
 

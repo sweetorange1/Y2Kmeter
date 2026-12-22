@@ -4,6 +4,7 @@
 #include "source/ui/palette/PalettePanel.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/ModuleWorkspace.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/i18n/Localisation.h"
@@ -261,7 +262,16 @@ void HueRing::paint(juce::Graphics& g)
         ringDirty_ = false;
     }
 
-    g.drawImage(ringImage_, area.toFloat());
+    if (pw == w && ph == h)
+    {
+        g.drawImageAt(ringImage_, area.getX(), area.getY());
+    }
+    else
+    {
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        g.drawImage(ringImage_, area.toFloat());
+    }
 
     // 环中心：当前 accent 色块 + hue 数字
     g.setColour(PinkXP::dark);
@@ -1510,6 +1520,7 @@ PalettePanel::~PalettePanel()
 void PalettePanel::beginLiveDrag()
 {
     liveDragActive_ = true;
+    y2k::ui::setGlSafeImageCache(*this, false);
     PinkXP::setThemeLivePreviewActive(true);
 }
 
@@ -1574,6 +1585,9 @@ void PalettePanel::endLiveDrag(bool commitFinal)
 
     if (commitFinal && ! compareHeld_)
         specChanged();
+
+    if (visible_ && ! floating_)
+        y2k::ui::setGlSafeImageCache(*this, true);
 }
 
 void PalettePanel::timerCallback()
@@ -2117,6 +2131,7 @@ void PalettePanel::show()
 
     visible_ = true;
     setVisible(true);
+    y2k::ui::setGlSafeImageCache(*this, ! floating_);
     toFront(false);
     grabKeyboardFocus();
     startTimer(16);
@@ -2153,6 +2168,7 @@ void PalettePanel::dismiss()
         setFloating (false);
 
     setVisible(false);
+    y2k::ui::setGlSafeImageCache(*this, false);
     pickingRole_ = -1;
     svPicker_.setVisible(false);
     if (onClosed) onClosed();
@@ -2188,6 +2204,7 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
                                                            : juce::Rectangle<int>{});
 
         floating_ = true;
+        y2k::ui::setGlSafeImageCache (*this, false);
 
         // 面板自身绘制覆盖整个矩形（drawSunken + inner 填充），标成不透明可
         //   避免 Windows 走分层窗口（半透明窗口）——那是拖动时明显的性能坑。
@@ -2234,6 +2251,8 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
     removeFromDesktop();
     setAlwaysOnTop (false);
     setOpaque (true);
+    if (visible_ && ! liveDragActive_)
+        y2k::ui::setGlSafeImageCache (*this, true);
 
     if (floatingLookAndFeelPinned_)
     {

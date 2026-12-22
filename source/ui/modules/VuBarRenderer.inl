@@ -1226,12 +1226,13 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
     const float singlePk   = activeSinglePeakDbfs();
     const auto  alertCol   = vuAlertColour();
 
+    const bool needHdrTxt = showReadout_ && drawDynamic;
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
-                                formatDbReadout (singleDb),
-                                formatDbReadout (displayedL),
-                                formatDbReadout (displayedR),
+                                needHdrTxt ? formatDbReadout (singleDb)   : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedL) : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedR) : juce::String(),
                                 drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
@@ -1505,12 +1506,13 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
     const float singlePk   = activeSinglePeakDbfs();
     const auto  alertCol   = vuAlertColour();
 
+    const bool needHdrTxt = showReadout_ && drawDynamic;
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
-                                formatDbReadout (singleDb),
-                                formatDbReadout (displayedL),
-                                formatDbReadout (displayedR),
+                                needHdrTxt ? formatDbReadout (singleDb)   : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedL) : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedR) : juce::String(),
                                 drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
@@ -1975,12 +1977,13 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
     const float singlePk   = activeSinglePeakDbfs();
     const auto  alertCol   = vuAlertColour();
 
+    const bool needHdrTxt = showReadout_ && drawDynamic;
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
-                                formatDbReadout (singleDb),
-                                formatDbReadout (displayedL),
-                                formatDbReadout (displayedR),
+                                needHdrTxt ? formatDbReadout (singleDb)   : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedL) : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedR) : juce::String(),
                                 drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
@@ -2441,12 +2444,13 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
     const float singlePk   = activeSinglePeakDbfs();
     const auto  alertCol   = vuAlertColour();
 
+    const bool needHdrTxt = showReadout_ && drawDynamic;
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
-                                formatDbReadout (singleDb),
-                                formatDbReadout (displayedL),
-                                formatDbReadout (displayedR),
+                                needHdrTxt ? formatDbReadout (singleDb)   : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedL) : juce::String(),
+                                needHdrTxt ? formatDbReadout (displayedR) : juce::String(),
                                 drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;

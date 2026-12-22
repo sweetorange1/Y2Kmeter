@@ -4,7 +4,16 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
+
+#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    #include <emmintrin.h>
+    #define Y2K_OSCSYNC_SSE2 1
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    #include <arm_neon.h>
+    #define Y2K_OSCSYNC_NEON 1
+#endif
 
 // ==========================================================
 // OscilloscopeSync —— MiniMeters 风格示波器 Pitch 同步引擎（纯头文件）
@@ -62,7 +71,7 @@ public:
 
     OscilloscopeSync()
     {
-        initFftTables();
+        (void) sharedTables();
         prepare (48000.0);
     }
 
@@ -79,9 +88,10 @@ public:
         sampleRate = fs;
         prepared   = true;
 
-        // 高采样率（88.2k / 96k / 192k）仅在自相关检测端做 2×/4× 盒式抽取，
+        // 高采样率（88.2k / 96k / 192k / 384k）仅在自相关检测端做 2×/4×/8× 盒式抽取，
         // 保持 30 Hz - 2 kHz 全覆盖且不增加 FFT 尺寸；渲染仍读取全速率原始采样。
-        if (fs > 128000.0)      decim = 4;
+        if (fs > 256000.0)      decim = 8;
+        else if (fs > 128000.0) decim = 4;
         else if (fs > 64000.0)  decim = 2;
         else                    decim = 1;
 
@@ -114,7 +124,7 @@ public:
         rawPeriod          = smoothedPeriod;
         pendingPeriod      = 0.0f;
         pendingPeriodHits  = 0;
-        clarity            = 0.0f;
+        clarity_           = 0.0f;
         pitchLocked        = false;
         hasTrackedPeriod   = false;
         silentHops         = 0;
@@ -179,7 +189,9 @@ public:
     std::uint64_t totalSamples() const noexcept { return writeTotal; }
     double        getSampleRate() const noexcept { return sampleRate; }
     float         getPeriodSamples() const noexcept { return smoothedPeriod; }
-    float         getClarity() const noexcept { return clarity; }
+    float         periodSamples() const noexcept { return smoothedPeriod; }
+    float         getClarity() const noexcept { return clarity_; }
+    float         clarity() const noexcept { return clarity_; }
     bool          isPitchLocked() const noexcept { return pitchLocked; }
 
     // 提取用于绘制的波形数据（含首尾各 kGuardSamples 个保护样本，供三次插值零边界失真）
@@ -195,10 +207,10 @@ public:
     {
         TraceResult res;
         res.periodSamples = smoothedPeriod;
-        res.clarity       = clarity;
+        res.clarity       = clarity_;
         res.pitchLocked   = pitchLocked;
 
-        const double newestEnd = (endPosExact > 0.0)
+        const double newestEnd = (std::isfinite (endPosExact) && endPosExact > 0.0)
                                      ? std::min (endPosExact, (double) writeTotal)
                                      : (double) writeTotal;
         const double newestSamplePos = std::max (0.0, newestEnd - 1.0);
@@ -254,9 +266,9 @@ public:
         //   · 仅当信号具有足够周期性（clarity > 0.45）且周期稳定（非剧烈滑音/起音）时折叠；
         //   · 静音、白噪、军鼓瞬态自动退回 foldMix = 0（零拖影、零鬼影）。
         float foldMix = 0.0f;
-        if (pitchLocked && clarity > 0.45f)
+        if (pitchLocked && clarity_ > 0.45f)
         {
-            const float cFactor = std::clamp ((clarity - 0.45f) / 0.35f, 0.0f, 1.0f);
+            const float cFactor = std::clamp ((clarity_ - 0.45f) / 0.35f, 0.0f, 1.0f);
             const float relDiff = (smoothedPeriod > 1.0f)
                                       ? std::abs (rawPeriod - smoothedPeriod) / smoothedPeriod
                                       : 1.0f;
@@ -269,7 +281,7 @@ public:
         res.exactSpanSamples = span;
         res.startOffset      = (double) kGuardSamples;
         res.periodSamples    = (float) T;
-        res.clarity          = clarity;
+        res.clarity          = clarity_;
         res.pitchLocked      = pitchLocked;
         return res;
     }
@@ -277,7 +289,7 @@ public:
     // 静态辅助：从 rawRing 任意浮点位置做线性插值读取（右端保护样本自动夹紧到最新样本，避免末端跌零）
     float sampleRingLinear (const std::array<float, kRawRingSize>& ring, double absPos) const noexcept
     {
-        if (writeTotal == 0)
+        if (writeTotal == 0 || ! std::isfinite (absPos))
             return 0.0f;
 
         const double oldest = (writeTotal > (std::uint64_t) kRawRingSize)
@@ -308,40 +320,85 @@ private:
         return std::clamp (x, -10.0f, 10.0f);
     }
 
-    void initFftTables()
+    // 进程级只读共享 FFT / 边缘窗表（避免每个实例携带并拷贝 40 KB 只读常量，且按 stage 连续排列命中 L1）
+    struct StaticFftTables
     {
-        for (int i = 0; i < kAcfFftSize; ++i)
+        struct SwapPair
         {
-            int x = i;
-            int r = 0;
-            for (int b = 0; b < kAcfFftOrder; ++b)
+            std::uint16_t i = 0;
+            std::uint16_t j = 0;
+        };
+
+        std::array<SwapPair, kHalfBins>               swapPairs {};
+        int                                           numSwapPairs = 0;
+        alignas(16) std::array<float, 4>              cosLen4 {};
+        alignas(16) std::array<float, 4>              sinLen4 {};
+        alignas(16) std::array<float, kAcfFftSize>    stageCos {};
+        alignas(16) std::array<float, kAcfFftSize>    stageSin {};
+        alignas(16) std::array<float, kAcfWindowSize> edgeTaper {};
+
+        StaticFftTables() noexcept
+        {
+            for (int i = 0; i < kAcfFftSize; ++i)
             {
-                r = (r << 1) | (x & 1);
-                x >>= 1;
+                int x = i;
+                int r = 0;
+                for (int b = 0; b < kAcfFftOrder; ++b)
+                {
+                    r = (r << 1) | (x & 1);
+                    x >>= 1;
+                }
+                if (r > i)
+                    swapPairs[(size_t) numSwapPairs++] = { (std::uint16_t) i, (std::uint16_t) r };
             }
-            bitReverse[(size_t) i] = r;
-        }
 
-        constexpr double kTwoPi = 6.28318530717958647692;
-        for (int k = 0; k < kHalfBins; ++k)
-        {
-            const double ang = -kTwoPi * (double) k / (double) kAcfFftSize;
-            cosTable[(size_t) k] = (float) std::cos (ang);
-            sinTable[(size_t) k] = (float) std::sin (ang);
-        }
+            std::array<float, kHalfBins> baseCos {};
+            std::array<float, kHalfBins> baseSin {};
+            constexpr double kTwoPi = 6.28318530717958647692;
+            for (int k = 0; k < kHalfBins; ++k)
+            {
+                const double ang = -kTwoPi * (double) k / (double) kAcfFftSize;
+                baseCos[(size_t) k] = (float) std::cos (ang);
+                baseSin[(size_t) k] = (float) std::sin (ang);
+            }
 
-        // 32 样本首尾余弦淡入淡出，消除矩形窗边界跳变在零相位低通滤波时的振铃
-        constexpr int kTaper = 32;
-        constexpr double kPi = 3.14159265358979323846;
-        for (int i = 0; i < kAcfWindowSize; ++i)
-        {
-            float w = 1.0f;
-            if (i < kTaper)
-                w = 0.5f * (1.0f - (float) std::cos (kPi * (double) i / (double) kTaper));
-            else if (i >= kAcfWindowSize - kTaper)
-                w = 0.5f * (1.0f - (float) std::cos (kPi * (double) (kAcfWindowSize - 1 - i) / (double) kTaper));
-            edgeTaper[(size_t) i] = w;
+            const int step4 = kAcfFftSize / 4;
+            cosLen4 = { baseCos[0], baseCos[(size_t) step4], baseCos[0], baseCos[(size_t) step4] };
+            sinLen4 = { baseSin[0], baseSin[(size_t) step4], baseSin[0], baseSin[(size_t) step4] };
+
+            size_t offset = 0;
+            for (int len = 8; len <= kAcfFftSize; len <<= 1)
+            {
+                const int half = len >> 1;
+                const int step = kAcfFftSize / len;
+                for (int j = 0; j < half; ++j)
+                {
+                    const size_t tw = (size_t) (j * step);
+                    stageCos[offset + (size_t) j] = baseCos[tw];
+                    stageSin[offset + (size_t) j] = baseSin[tw];
+                }
+                offset += (size_t) half;
+            }
+
+            // 32 样本首尾余弦淡入淡出，消除矩形窗边界跳变在零相位低通滤波时的振铃
+            constexpr int kTaper = 32;
+            constexpr double kPi = 3.14159265358979323846;
+            for (int i = 0; i < kAcfWindowSize; ++i)
+            {
+                float w = 1.0f;
+                if (i < kTaper)
+                    w = 0.5f * (1.0f - (float) std::cos (kPi * (double) i / (double) kTaper));
+                else if (i >= kAcfWindowSize - kTaper)
+                    w = 0.5f * (1.0f - (float) std::cos (kPi * (double) (kAcfWindowSize - 1 - i) / (double) kTaper));
+                edgeTaper[(size_t) i] = w;
+            }
         }
+    };
+
+    static const StaticFftTables& sharedTables() noexcept
+    {
+        static const StaticFftTables kTables;
+        return kTables;
     }
 
     void rebuildWeights()
@@ -362,56 +419,255 @@ private:
 
     void runFft (bool inverse) noexcept
     {
-        for (int i = 0; i < kAcfFftSize; ++i)
+        const auto& tbl = sharedTables();
+        float* rPtr = fftRe.data();
+        float* iPtr = fftIm.data();
+
+        for (int p = 0; p < tbl.numSwapPairs; ++p)
         {
-            const int j = bitReverse[(size_t) i];
-            if (j > i)
-            {
-                std::swap (fftRe[(size_t) i], fftRe[(size_t) j]);
-                std::swap (fftIm[(size_t) i], fftIm[(size_t) j]);
-            }
+            const auto pair = tbl.swapPairs[(size_t) p];
+            std::swap (rPtr[pair.i], rPtr[pair.j]);
+            std::swap (iPtr[pair.i], iPtr[pair.j]);
         }
 
         const float sinSign = inverse ? -1.0f : 1.0f;
 
-        for (int len = 2; len <= kAcfFftSize; len <<= 1)
+#if defined(Y2K_OSCSYNC_SSE2)
+        // Stage len=2: 8 complex elements (4 butterflies) per SSE2 iteration
+        for (int base = 0; base < kAcfFftSize; base += 8)
+        {
+            const __m128 r0 = _mm_loadu_ps (rPtr + base);
+            const __m128 r1 = _mm_loadu_ps (rPtr + base + 4);
+            const __m128 ar = _mm_shuffle_ps (r0, r1, _MM_SHUFFLE (2, 0, 2, 0));
+            const __m128 br = _mm_shuffle_ps (r0, r1, _MM_SHUFFLE (3, 1, 3, 1));
+            const __m128 sr = _mm_add_ps (ar, br);
+            const __m128 dr = _mm_sub_ps (ar, br);
+            _mm_storeu_ps (rPtr + base,     _mm_unpacklo_ps (sr, dr));
+            _mm_storeu_ps (rPtr + base + 4, _mm_unpackhi_ps (sr, dr));
+
+            const __m128 i0 = _mm_loadu_ps (iPtr + base);
+            const __m128 i1 = _mm_loadu_ps (iPtr + base + 4);
+            const __m128 ai = _mm_shuffle_ps (i0, i1, _MM_SHUFFLE (2, 0, 2, 0));
+            const __m128 bi = _mm_shuffle_ps (i0, i1, _MM_SHUFFLE (3, 1, 3, 1));
+            const __m128 si = _mm_add_ps (ai, bi);
+            const __m128 di = _mm_sub_ps (ai, bi);
+            _mm_storeu_ps (iPtr + base,     _mm_unpacklo_ps (si, di));
+            _mm_storeu_ps (iPtr + base + 4, _mm_unpackhi_ps (si, di));
+        }
+
+        // Stage len=4: 2 groups of 4 complex elements per SSE2 iteration (exact table twiddles -> 0-ULP parity)
+        const __m128 signVec = _mm_set1_ps (sinSign);
+        const __m128 wr4     = _mm_loadu_ps (tbl.cosLen4.data());
+        const __m128 wi4     = _mm_mul_ps (_mm_loadu_ps (tbl.sinLen4.data()), signVec);
+        for (int base = 0; base < kAcfFftSize; base += 8)
+        {
+            const __m128 r0 = _mm_loadu_ps (rPtr + base);
+            const __m128 r1 = _mm_loadu_ps (rPtr + base + 4);
+            const __m128 ar = _mm_shuffle_ps (r0, r1, _MM_SHUFFLE (1, 0, 1, 0));
+            const __m128 br = _mm_shuffle_ps (r0, r1, _MM_SHUFFLE (3, 2, 3, 2));
+
+            const __m128 i0 = _mm_loadu_ps (iPtr + base);
+            const __m128 i1 = _mm_loadu_ps (iPtr + base + 4);
+            const __m128 ai = _mm_shuffle_ps (i0, i1, _MM_SHUFFLE (1, 0, 1, 0));
+            const __m128 bi = _mm_shuffle_ps (i0, i1, _MM_SHUFFLE (3, 2, 3, 2));
+
+            const __m128 tr = _mm_sub_ps (_mm_mul_ps (br, wr4), _mm_mul_ps (bi, wi4));
+            const __m128 ti = _mm_add_ps (_mm_mul_ps (br, wi4), _mm_mul_ps (bi, wr4));
+
+            const __m128 outAr = _mm_add_ps (ar, tr);
+            const __m128 outBr = _mm_sub_ps (ar, tr);
+            const __m128 outAi = _mm_add_ps (ai, ti);
+            const __m128 outBi = _mm_sub_ps (ai, ti);
+
+            _mm_storeu_ps (rPtr + base,     _mm_shuffle_ps (outAr, outBr, _MM_SHUFFLE (1, 0, 1, 0)));
+            _mm_storeu_ps (rPtr + base + 4, _mm_shuffle_ps (outAr, outBr, _MM_SHUFFLE (3, 2, 3, 2)));
+            _mm_storeu_ps (iPtr + base,     _mm_shuffle_ps (outAi, outBi, _MM_SHUFFLE (1, 0, 1, 0)));
+            _mm_storeu_ps (iPtr + base + 4, _mm_shuffle_ps (outAi, outBi, _MM_SHUFFLE (3, 2, 3, 2)));
+        }
+
+        // Stages len = 8 .. 4096: contiguous 4-wide SSE2 split-complex butterflies
+        size_t stageOffset = 0;
+        for (int len = 8; len <= kAcfFftSize; len <<= 1)
         {
             const int half = len >> 1;
-            const int step = kAcfFftSize / len;
+            const float* wCos = tbl.stageCos.data() + stageOffset;
+            const float* wSin = tbl.stageSin.data() + stageOffset;
+            stageOffset += (size_t) half;
 
             for (int base = 0; base < kAcfFftSize; base += len)
             {
-                for (int j = 0; j < half; ++j)
+                float* rA = rPtr + base;
+                float* iA = iPtr + base;
+                float* rB = rA + half;
+                float* iB = iA + half;
+
+                for (int j = 0; j < half; j += 4)
                 {
-                    const int   tw = j * step;
-                    const float wr = cosTable[(size_t) tw];
-                    const float wi = sinTable[(size_t) tw] * sinSign;
-
-                    const int a = base + j;
-                    const int b = a + half;
-
-                    const float br = fftRe[(size_t) b];
-                    const float bi = fftIm[(size_t) b];
-                    const float tr = br * wr - bi * wi;
-                    const float ti = br * wi + bi * wr;
-
-                    fftRe[(size_t) b] = fftRe[(size_t) a] - tr;
-                    fftIm[(size_t) b] = fftIm[(size_t) a] - ti;
-                    fftRe[(size_t) a] += tr;
-                    fftIm[(size_t) a] += ti;
+                    const __m128 wr = _mm_loadu_ps (wCos + j);
+                    const __m128 wi = _mm_mul_ps (_mm_loadu_ps (wSin + j), signVec);
+                    const __m128 br = _mm_loadu_ps (rB + j);
+                    const __m128 bi = _mm_loadu_ps (iB + j);
+                    const __m128 tr = _mm_sub_ps (_mm_mul_ps (br, wr), _mm_mul_ps (bi, wi));
+                    const __m128 ti = _mm_add_ps (_mm_mul_ps (br, wi), _mm_mul_ps (bi, wr));
+                    const __m128 ar = _mm_loadu_ps (rA + j);
+                    const __m128 ai = _mm_loadu_ps (iA + j);
+                    _mm_storeu_ps (rB + j, _mm_sub_ps (ar, tr));
+                    _mm_storeu_ps (iB + j, _mm_sub_ps (ai, ti));
+                    _mm_storeu_ps (rA + j, _mm_add_ps (ar, tr));
+                    _mm_storeu_ps (iA + j, _mm_add_ps (ai, ti));
                 }
             }
         }
 
         if (inverse)
         {
+            const __m128 invNVec = _mm_set1_ps (1.0f / (float) kAcfFftSize);
+            for (int i = 0; i < kAcfFftSize; i += 4)
+            {
+                _mm_storeu_ps (rPtr + i, _mm_mul_ps (_mm_loadu_ps (rPtr + i), invNVec));
+                _mm_storeu_ps (iPtr + i, _mm_mul_ps (_mm_loadu_ps (iPtr + i), invNVec));
+            }
+        }
+#elif defined(Y2K_OSCSYNC_NEON)
+        for (int base = 0; base < kAcfFftSize; base += 8)
+        {
+            const float32x4x2_t rp = vld2q_f32 (rPtr + base);
+            float32x4x2_t ro;
+            ro.val[0] = vaddq_f32 (rp.val[0], rp.val[1]);
+            ro.val[1] = vsubq_f32 (rp.val[0], rp.val[1]);
+            vst2q_f32 (rPtr + base, ro);
+
+            const float32x4x2_t ip = vld2q_f32 (iPtr + base);
+            float32x4x2_t io;
+            io.val[0] = vaddq_f32 (ip.val[0], ip.val[1]);
+            io.val[1] = vsubq_f32 (ip.val[0], ip.val[1]);
+            vst2q_f32 (iPtr + base, io);
+        }
+
+        const float c4_0 = tbl.cosLen4[0], c4_1 = tbl.cosLen4[1];
+        const float s4_0 = tbl.sinLen4[0] * sinSign, s4_1 = tbl.sinLen4[1] * sinSign;
+        for (int base = 0; base < kAcfFftSize; base += 4)
+        {
+            {
+                const float br = rPtr[base + 2], bi = iPtr[base + 2];
+                const float tr = br * c4_0 - bi * s4_0;
+                const float ti = br * s4_0 + bi * c4_0;
+                rPtr[base + 2] = rPtr[base] - tr;
+                iPtr[base + 2] = iPtr[base] - ti;
+                rPtr[base]    += tr;
+                iPtr[base]    += ti;
+            }
+            {
+                const float br = rPtr[base + 3], bi = iPtr[base + 3];
+                const float tr = br * c4_1 - bi * s4_1;
+                const float ti = br * s4_1 + bi * c4_1;
+                rPtr[base + 3] = rPtr[base + 1] - tr;
+                iPtr[base + 3] = iPtr[base + 1] - ti;
+                rPtr[base + 1] += tr;
+                iPtr[base + 1] += ti;
+            }
+        }
+
+        const float32x4_t signVec = vdupq_n_f32 (sinSign);
+        size_t stageOffset = 0;
+        for (int len = 8; len <= kAcfFftSize; len <<= 1)
+        {
+            const int half = len >> 1;
+            const float* wCos = tbl.stageCos.data() + stageOffset;
+            const float* wSin = tbl.stageSin.data() + stageOffset;
+            stageOffset += (size_t) half;
+
+            for (int base = 0; base < kAcfFftSize; base += len)
+            {
+                float* rA = rPtr + base;
+                float* iA = iPtr + base;
+                float* rB = rA + half;
+                float* iB = iA + half;
+
+                for (int j = 0; j < half; j += 4)
+                {
+                    const float32x4_t wr = vld1q_f32 (wCos + j);
+                    const float32x4_t wi = vmulq_f32 (vld1q_f32 (wSin + j), signVec);
+                    const float32x4_t br = vld1q_f32 (rB + j);
+                    const float32x4_t bi = vld1q_f32 (iB + j);
+                    const float32x4_t tr = vsubq_f32 (vmulq_f32 (br, wr), vmulq_f32 (bi, wi));
+                    const float32x4_t ti = vaddq_f32 (vmulq_f32 (br, wi), vmulq_f32 (bi, wr));
+                    const float32x4_t ar = vld1q_f32 (rA + j);
+                    const float32x4_t ai = vld1q_f32 (iA + j);
+                    vst1q_f32 (rB + j, vsubq_f32 (ar, tr));
+                    vst1q_f32 (iB + j, vsubq_f32 (ai, ti));
+                    vst1q_f32 (rA + j, vaddq_f32 (ar, tr));
+                    vst1q_f32 (iA + j, vaddq_f32 (ai, ti));
+                }
+            }
+        }
+
+        if (inverse)
+        {
+            const float32x4_t invNVec = vdupq_n_f32 (1.0f / (float) kAcfFftSize);
+            for (int i = 0; i < kAcfFftSize; i += 4)
+            {
+                vst1q_f32 (rPtr + i, vmulq_f32 (vld1q_f32 (rPtr + i), invNVec));
+                vst1q_f32 (iPtr + i, vmulq_f32 (vld1q_f32 (iPtr + i), invNVec));
+            }
+        }
+#else
+        for (int base = 0; base < kAcfFftSize; base += 2)
+        {
+            const float ar = rPtr[base],     ai = iPtr[base];
+            const float br = rPtr[base + 1], bi = iPtr[base + 1];
+            rPtr[base]     = ar + br; iPtr[base]     = ai + bi;
+            rPtr[base + 1] = ar - br; iPtr[base + 1] = ai - bi;
+        }
+        const float c4_0 = tbl.cosLen4[0], c4_1 = tbl.cosLen4[1];
+        const float s4_0 = tbl.sinLen4[0] * sinSign, s4_1 = tbl.sinLen4[1] * sinSign;
+        for (int base = 0; base < kAcfFftSize; base += 4)
+        {
+            for (int j = 0; j < 2; ++j)
+            {
+                const float wr = (j == 0) ? c4_0 : c4_1;
+                const float wi = (j == 0) ? s4_0 : s4_1;
+                const int a = base + j, b = a + 2;
+                const float br = rPtr[b], bi = iPtr[b];
+                const float tr = br * wr - bi * wi;
+                const float ti = br * wi + bi * wr;
+                rPtr[b] = rPtr[a] - tr; iPtr[b] = iPtr[a] - ti;
+                rPtr[a] += tr;          iPtr[a] += ti;
+            }
+        }
+        size_t stageOffset = 0;
+        for (int len = 8; len <= kAcfFftSize; len <<= 1)
+        {
+            const int half = len >> 1;
+            const float* wCos = tbl.stageCos.data() + stageOffset;
+            const float* wSin = tbl.stageSin.data() + stageOffset;
+            stageOffset += (size_t) half;
+
+            for (int base = 0; base < kAcfFftSize; base += len)
+            {
+                for (int j = 0; j < half; ++j)
+                {
+                    const float wr = wCos[j];
+                    const float wi = wSin[j] * sinSign;
+                    const int a = base + j, b = a + half;
+                    const float br = rPtr[b], bi = iPtr[b];
+                    const float tr = br * wr - bi * wi;
+                    const float ti = br * wi + bi * wr;
+                    rPtr[b] = rPtr[a] - tr; iPtr[b] = iPtr[a] - ti;
+                    rPtr[a] += tr;          iPtr[a] += ti;
+                }
+            }
+        }
+        if (inverse)
+        {
             constexpr float invN = 1.0f / (float) kAcfFftSize;
             for (int i = 0; i < kAcfFftSize; ++i)
             {
-                fftRe[(size_t) i] *= invN;
-                fftIm[(size_t) i] *= invN;
+                rPtr[i] *= invN;
+                iPtr[i] *= invN;
             }
         }
+#endif
     }
 
     void syncUpdate()
@@ -490,7 +746,7 @@ private:
             filteredMono.fill (0.0f);
             yEndAbsPos        = endPos;
             hasFilteredMono   = true;
-            clarity           = 0.0f;
+            clarity_          = 0.0f;
             pitchLocked       = false;
             pendingPeriodHits = 0;
             if (++silentHops >= 8)
@@ -502,16 +758,19 @@ private:
         }
         silentHops = 0;
 
+        const auto& taper = sharedTables().edgeTaper;
+#if defined(Y2K_OSCSYNC_SSE2)
+        for (int i = 0; i < kAcfWindowSize; i += 4)
+            _mm_storeu_ps (fftRe.data() + i, _mm_mul_ps (_mm_loadu_ps (fftRe.data() + i), _mm_loadu_ps (taper.data() + i)));
+#elif defined(Y2K_OSCSYNC_NEON)
+        for (int i = 0; i < kAcfWindowSize; i += 4)
+            vst1q_f32 (fftRe.data() + i, vmulq_f32 (vld1q_f32 (fftRe.data() + i), vld1q_f32 (taper.data() + i)));
+#else
         for (int i = 0; i < kAcfWindowSize; ++i)
-        {
-            fftRe[(size_t) i] *= edgeTaper[(size_t) i];
-            fftIm[(size_t) i]  = 0.0f;
-        }
-        for (int i = kAcfWindowSize; i < kAcfFftSize; ++i)
-        {
-            fftRe[(size_t) i] = 0.0f;
-            fftIm[(size_t) i] = 0.0f;
-        }
+            fftRe[(size_t) i] *= taper[(size_t) i];
+#endif
+        std::memset (fftRe.data() + kAcfWindowSize, 0, (size_t) (kAcfFftSize - kAcfWindowSize) * sizeof (float));
+        std::memset (fftIm.data(), 0, (size_t) kAcfFftSize * sizeof (float));
 
         // 2) 正向 4096 点 FFT
         runFft (false);
@@ -553,7 +812,7 @@ private:
             filteredMono.fill (0.0f);
             yEndAbsPos      = endPos;
             hasFilteredMono = true;
-            clarity         = 0.0f;
+            clarity_        = 0.0f;
             pitchLocked     = false;
             return;
         }
@@ -601,7 +860,7 @@ private:
 
         if (m <= 1.0e-12)
         {
-            clarity     = 0.0f;
+            clarity_    = 0.0f;
             pitchLocked = false;
             return;
         }
@@ -654,8 +913,8 @@ private:
 
         if (peakCount == 0)
         {
-            clarity     *= 0.7f;
-            pitchLocked  = (clarity >= 0.25f && hasTrackedPeriod);
+            clarity_    *= 0.7f;
+            pitchLocked  = (clarity_ >= 0.25f && hasTrackedPeriod);
             return;
         }
 
@@ -666,7 +925,7 @@ private:
 
         if (globalMaxVal < 0.25f)
         {
-            clarity           = globalMaxVal;
+            clarity_          = globalMaxVal;
             pitchLocked       = false;
             pendingPeriodHits = 0;
             return;
@@ -722,8 +981,8 @@ private:
 
         const float detectedPeriod = chosen.lag * (float) decim;
         rawPeriod   = detectedPeriod;
-        clarity     = chosen.val;
-        pitchLocked = (clarity >= 0.30f);
+        clarity_    = chosen.val;
+        pitchLocked = (clarity_ >= 0.30f);
 
         // 8) 周期时间平滑与新音符快速锁定
         if (! hasTrackedPeriod)
@@ -1001,15 +1260,11 @@ private:
     int    triggerChannel = 2; // 0=L, 1=R, 2=stereo dominant
     bool   prepared      = false;
 
-    // ---- FFT 预计算表与工作区 ----
-    std::array<int,   kAcfFftSize>    bitReverse {};
-    std::array<float, kHalfBins>      cosTable {};
-    std::array<float, kHalfBins>      sinTable {};
-    std::array<float, kAcfWindowSize> edgeTaper {};
-    std::array<float, kHalfBins + 1>  freqWeight {};
-    std::array<float, kAcfFftSize>    fftRe {};
-    std::array<float, kAcfFftSize>    fftIm {};
-    std::array<float, kAcfWindowSize> nsdf {};
+    // ---- FFT 工作区（只读旋转因子与边缘窗已提升至 StaticFftTables 进程级共享）----
+    alignas(16) std::array<float, kHalfBins + 1>  freqWeight {};
+    alignas(16) std::array<float, kAcfFftSize>    fftRe {};
+    alignas(16) std::array<float, kAcfFftSize>    fftIm {};
+    alignas(16) std::array<float, kAcfWindowSize> nsdf {};
 
     // ---- 零相位低通滤波参考窗（供亚样本过零触发）----
     std::array<float, kAcfWindowSize> filteredMono {};
@@ -1021,7 +1276,7 @@ private:
     float  rawPeriod         = 480.0f;
     float  pendingPeriod     = 0.0f;
     int    pendingPeriodHits = 0;
-    float  clarity           = 0.0f;
+    float  clarity_          = 0.0f;
     bool   pitchLocked       = false;
     bool   hasTrackedPeriod  = false;
     int    silentHops        = 0;

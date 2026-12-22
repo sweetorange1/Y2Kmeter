@@ -1,4 +1,5 @@
 #include "source/ui/modules/SpectrogramModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -781,7 +782,7 @@ void SpectrogramModule::pushColumn (const std::vector<float>& rowsDb)
 // ----------------------------------------------------------
 void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Spectrum)) return;
 
     const bool appearanceChanged = syncAppearanceIfChanged();
@@ -1285,14 +1286,10 @@ void SpectrogramModule::buildGlSnapshot()
             auto pushPatch = [&] (int rowStart, int rowCount)
             {
                 if (rowCount <= 0) return;
-                VertexStream::TexRowPatch patch;
-                patch.rowStart = rowStart;
-                patch.rowCount = rowCount;
                 const size_t offset = (size_t) rowStart * (size_t) rows;
                 const size_t nPix   = (size_t) rowCount * (size_t) rows;
-                patch.pixels.assign (texPixelsCache_.begin() + (ptrdiff_t) offset,
-                                     texPixelsCache_.begin() + (ptrdiff_t) (offset + nPix));
-                snap->texRowPatches.push_back (std::move (patch));
+                y2k::lab::pushRecycledTexRowPatch (*snap, rowStart, rowCount,
+                                                   texPixelsCache_.data() + offset, nPix);
             };
 
             pushPatch (start, firstRun);

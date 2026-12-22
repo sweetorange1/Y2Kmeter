@@ -266,6 +266,10 @@ struct SystemWallpaperCaptureResult
     juce::int64             fileModTimeMs    = 0;
 };
 
+// 仅探测目标显示器当前生效的 Windows 静态桌面壁纸路径、修改时间与铺放元数据（零图像文件解码、零大内存分配，供 1Hz/0.33Hz 轮询变更检测）
+SystemWallpaperCaptureResult probeWindowsDesktopWallpaperMetadataForMonitor (uintptr_t targetMonitorHandle,
+                                                                             const WallpaperRectPx& monitorRectPx);
+
 // 读取目标显示器当前生效的 Windows 静态桌面壁纸（优先 COM IDesktopWallpaper，回退 SPI_GETDESKWALLPAPER / TranscodedWallpaper / 注册表）
 SystemWallpaperCaptureResult captureWindowsDesktopWallpaperForMonitor (uintptr_t targetMonitorHandle,
                                                                        const WallpaperRectPx& monitorRectPx);

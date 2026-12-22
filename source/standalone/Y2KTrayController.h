@@ -143,14 +143,18 @@ public:
         // macOS SystemTrayIconComponent::setIconImage 忽略首参（仅用模板图标），
         // 跳过 3000×3000 logo_png 解码与多级缩图以消除无谓启动开销。
         const juce::Image colourIcon;
-       #else
-        const auto colourIcon   = buildColourTrayIcon();
-       #endif
         const auto templateIcon = buildMacTemplateTrayIcon();
+       #else
+        // Windows/Linux SystemTrayIconComponent::setIconImage 忽略第 2 个模板图标参数，
+        // 跳过构建以彻底杜绝冷启动触发无谓位图分配或 Direct2D 渲染器初始化。
+        const auto colourIcon   = buildColourTrayIcon();
+        const juce::Image templateIcon;
+       #endif
 
         setIconImage (colourIcon, templateIcon);
         // setIconTooltip 必须在 setIconImage 创建原生 pimpl 之后调用
-        setIconTooltip ("Y2Kmeter");
+        lastAppliedTooltip_ = "Y2Kmeter";
+        setIconTooltip (lastAppliedTooltip_);
        #if JUCE_MAC
         // JUCE 8.0.12 在 macOS 上将 setIconTooltip() 留空，补设原生 NSStatusBarButton tooltip
         y2k::maclifecycle::setStatusItemTooltip (getNativeHandle(), "Y2Kmeter");
@@ -240,6 +244,10 @@ public:
             tip = y2k::tr ("Y2Kmeter (Paused for Fullscreen)");
         else if (powerMode == y2k::standalone::PowerThrottleMode::silenceEco)
             tip = y2k::tr ("Y2Kmeter (Eco 15fps)");
+
+        if (tip == lastAppliedTooltip_)
+            return;
+        lastAppliedTooltip_ = tip;
 
         setIconTooltip (tip);
        #if JUCE_MAC
@@ -1428,7 +1436,7 @@ private:
     static juce::Image buildMacTemplateTrayIcon()
     {
         constexpr int kSize = 40;
-        juce::Image img (juce::Image::ARGB, kSize, kSize, true);
+        juce::Image img (juce::Image::ARGB, kSize, kSize, true, juce::SoftwareImageType {});
         juce::Graphics g (img);
         g.setColour (juce::Colours::black);
 
@@ -1441,6 +1449,7 @@ private:
     }
 
     Callbacks    callbacks_;
+    juce::String lastAppliedTooltip_;
     bool         menuOpen_              = false;
     juce::uint32 lastLeftClickMs_       = 0;
     bool         lastLeftActionWasShow_ = false;

@@ -9,6 +9,7 @@
   ==============================================================================
 */
 #include "MilkdropModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "ProjectMApi.h"
 #if JUCE_MAC
@@ -2880,6 +2881,9 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (! frame.has (AnalyserHub::Kind::Oscilloscope) || glView == nullptr)
         return;
 
+    if (! isFloating() && ! isExportBusy() && y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
+        return;
+
     if (! usesLocalFloatingGl() && (editor_ == nullptr || ! editor_->isEditorGlAttached()))
         return;
 
@@ -4624,11 +4628,10 @@ void MilkdropModule::GLView::timerCallback() {
   owner_.checkOverlayAutoHide();
   owner_.checkAutoMode();
 
-  // 嵌入态（Windows Editor GL 合成，!isFloating && !attached）：
-  //   projectM 动画帧由 MilkdropModule::onFrame() → RequestGlFrame() 按显示器刷新率驱动，
-  //   paintContent() 仅在首次就绪、控制栏聚焦态变更/预设文案变更、或 1.2s 切预设提示条可见时
-  //   才需要 CPU 重绘。跳过无变化的 30Hz 盲目 repaint()，消除每 5 秒 ~150 次无效组件标脏。
-  if (! owner_.isFloating() && ! attached_) {
+  // 嵌入态（Windows Editor GL 合成，!isFloating && !attached）以及脱离态原生 GL 浮窗（isFloating && attached）：
+  //   projectM 动画帧由 GL 上下文直接渲染，组件软件层仅在首次就绪、控制栏聚焦态激活/变更、
+  //   预设文案变更或 1.2s 切预设提示条可见时才需要 CPU 重绘；仅软件回退浮窗（isFloating && !attached）每拍重绘。
+  if ((! owner_.isFloating() && ! attached_) || (owner_.isFloating() && attached_)) {
     auto& st = dockedMilkdropRepaintStates()[this];
     const bool curFocused    = owner_.focused_;
     const bool curExportBusy = owner_.isExportBusy();
@@ -4647,6 +4650,7 @@ void MilkdropModule::GLView::timerCallback() {
     const int curTotal = curFocused ? GetTotalPresetCount()   : st.presetTotal;
 
     const bool needRepaint = (! st.ready)
+                          || (owner_.isFloating() && curFocused)
                           || (curFocused != st.focused)
                           || (curExportBusy != st.exportBusy)
                           || (curTransparentHidden != st.transparentHidden)
@@ -4669,13 +4673,14 @@ void MilkdropModule::GLView::timerCallback() {
       st.presetTotal = curTotal;
     }
 
-    if (needRepaint)
+    if (needRepaint) {
       owner_.repaint();
+      if (owner_.isFloating())
+        repaint();
+    }
   } else {
     dockedMilkdropRepaintStates().erase (this);
     owner_.repaint();
-    // 脱离态下控制栏由 GLView::paint 覆盖绘制，必须显式触发 GLView 重绘，
-    // 否则自动隐藏 / hover / auto 展开等状态变化不会刷新到画面。
     repaint();
   }
 #if JUCE_MAC

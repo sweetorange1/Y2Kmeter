@@ -275,23 +275,38 @@ std::shared_ptr<GlDirectModuleBase::VertexStream> GlDirectModuleBase::beginGlSna
     else
     {
         // Reset all scalar fields to exact defaults via VertexStream{}, while preserving
-        // vertices/segments/texPixels vector heap capacities (zero per-frame malloc/free).
-        auto verts  = std::move (snap->vertices);
-        auto segs   = std::move (snap->segments);
-        auto texPx  = std::move (snap->texPixels);
+        // vertices/segments/texPixels/texRowPatches vector heap capacities (zero per-frame malloc/free).
+        auto verts    = std::move (snap->vertices);
+        auto segs     = std::move (snap->segments);
+        auto texPx    = std::move (snap->texPixels);
+        auto patches  = std::move (snap->texRowPatches);
+        auto recycled = std::move (snap->recycledTexRowPatches);
         *snap = VertexStream {};
         verts.clear();
         segs.clear();
         texPx.clear();
+        for (auto& p : patches)
+        {
+            p.pixels.clear();
+            if (p.pixels.capacity() > 256 * 1024)
+                p.pixels.shrink_to_fit();
+            if (recycled.size() < 16)
+                recycled.push_back (std::move (p));
+        }
+        patches.clear();
         if (verts.capacity() > 4 * 1024 * 1024)
             verts.shrink_to_fit();
         if (segs.capacity() > 4096)
             segs.shrink_to_fit();
         if (texPx.capacity() > 4 * 1024 * 1024)
             texPx.shrink_to_fit();
-        snap->vertices  = std::move (verts);
-        snap->segments  = std::move (segs);
-        snap->texPixels = std::move (texPx);
+        if (patches.capacity() > 64)
+            patches.shrink_to_fit();
+        snap->vertices              = std::move (verts);
+        snap->segments              = std::move (segs);
+        snap->texPixels             = std::move (texPx);
+        snap->texRowPatches         = std::move (patches);
+        snap->recycledTexRowPatches = std::move (recycled);
     }
 
     snap->version = ++glSnapshotVersion;

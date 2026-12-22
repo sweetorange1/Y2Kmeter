@@ -169,6 +169,8 @@ private:
     float                staticLayerFloorDb_       = 0.0f;
     float                staticLayerHistMaxDb_     = 0.0f;
     int                  staticLayerColorMode_     = -1;
+    int                  silentCrestRun_           = 0;
+    juce::uint64         settledSilentKey_         = 0;
 
     // Crest 历史：120 点/秒 × 35 s（旧 Dynamics 的 120 格同为 120 点/秒）
     static constexpr int   kHistRate   = 120;

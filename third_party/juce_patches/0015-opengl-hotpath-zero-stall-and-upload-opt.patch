@@ -1,0 +1,1085 @@
+diff --git a/modules/juce_graphics/images/juce_Image.cpp b/modules/juce_graphics/images/juce_Image.cpp
+index b06d5de9..a35f25e1 100644
+--- a/modules/juce_graphics/images/juce_Image.cpp
++++ b/modules/juce_graphics/images/juce_Image.cpp
+@@ -394,14 +394,30 @@ ImagePixelData::ImagePixelData (Image::PixelFormat format, int w, int h)
+     jassert (w > 0 && h > 0); // It's illegal to create a zero-sized image!
+ }
+ 
++CriticalSection& ImagePixelData::getListenerLock() noexcept
++{
++    // [Y2Kmeter patch] Y2K.ThreadSafeImageListeners: process-lifetime heap CriticalSection avoids static
++    // destruction-order races when global Image caches or OpenGLContexts tear down at process exit.
++    static CriticalSection* lock = new CriticalSection();
++    return *lock;
++}
++
+ ImagePixelData::~ImagePixelData()
+ {
+-    listeners.call ([this] (Listener& l) { l.imageDataBeingDeleted (this); });
++    if (! listeners.isEmpty())
++    {
++        const ScopedLock sl (getListenerLock());
++        listeners.call ([this] (Listener& l) { l.imageDataBeingDeleted (this); });
++    }
+ }
+ 
+ void ImagePixelData::sendDataChangeMessage()
+ {
+-    listeners.call ([this] (Listener& l) { l.imageDataChanged (this); });
++    if (! listeners.isEmpty())
++    {
++        const ScopedLock sl (getListenerLock());
++        listeners.call ([this] (Listener& l) { l.imageDataChanged (this); });
++    }
+ }
+ 
+ int ImagePixelData::getSharedCount() const noexcept
+diff --git a/modules/juce_graphics/images/juce_Image.h b/modules/juce_graphics/images/juce_Image.h
+index d9827969..fa42f477 100644
+--- a/modules/juce_graphics/images/juce_Image.h
++++ b/modules/juce_graphics/images/juce_Image.h
+@@ -693,7 +693,10 @@ public:
+         virtual void imageDataBeingDeleted (ImagePixelData*) = 0;
+     };
+ 
+-    ListenerList<Listener> listeners;
++    // [Y2Kmeter patch] Y2K.ThreadSafeImageListeners: thread-safe listener list + shared recursive cache lock
++    // preventing multi-OpenGLContext ListenerList data races and ABBA lock inversion with CachedImageList.
++    ThreadSafeListenerList<Listener> listeners;
++    static CriticalSection& getListenerLock() noexcept;
+ 
+     void sendDataChangeMessage();
+ 
+diff --git a/modules/juce_opengl/native/juce_OpenGL_windows.h b/modules/juce_opengl/native/juce_OpenGL_windows.h
+index 17ae3486..9f287858 100644
+--- a/modules/juce_opengl/native/juce_OpenGL_windows.h
++++ b/modules/juce_opengl/native/juce_OpenGL_windows.h
+@@ -93,7 +93,12 @@ public:
+             {
+                 glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
+                 glBindFramebuffer (GL_DRAW_FRAMEBUFFER, glInteropFbo);
+-                glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
++                // [Y2Kmeter patch] Y2K.AttachInteropRboOnce: attach glInteropRbo once on first lock per allocation
++                if (! interopRboAttached)
++                {
++                    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
++                    interopRboAttached = true;
++                }
+                 glDisable (GL_SCISSOR_TEST);
+                #ifdef GL_FRAMEBUFFER_SRGB
+                 glDisable (GL_FRAMEBUFFER_SRGB);
+@@ -232,6 +237,7 @@ private:
+         if (hInteropDev != nullptr && hInteropObj != nullptr && fnWglDXUnregisterObjectNV != nullptr)
+             fnWglDXUnregisterObjectNV (hInteropDev, hInteropObj);
+         hInteropObj = nullptr;
++        interopRboAttached = false;
+ 
+         if (glInteropFbo != 0)
+         {
+@@ -346,6 +352,7 @@ private:
+         }
+ 
+         constexpr GLenum kWglAccessReadWriteNv = 0x0001;
++        interopRboAttached = false;
+         hInteropObj = fnWglDXRegisterObjectNV (hInteropDev, sharedTexture.Get(), glInteropRbo, GL_RENDERBUFFER, kWglAccessReadWriteNv);
+         if (hInteropObj == nullptr)
+         {
+@@ -505,6 +512,7 @@ private:
+     HANDLE hInteropObj    = nullptr;
+     GLuint glInteropRbo   = 0;
+     GLuint glInteropFbo   = 0;
++    bool   interopRboAttached = false;
+ 
+     GLuint glCompFbo             = 0;
+     GLuint glCompColorTex        = 0;
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+index f1272369..13312e16 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+@@ -84,6 +84,15 @@ private:
+  extern JUCE_API double getScaleFactorForWindow (HWND);
+ #endif
+ 
++static void copyTextureImpl (OpenGLContext& ctx,
++                             bool hasAttachment,
++                             const Rectangle<int>& targetClipArea,
++                             const Rectangle<int>& anchorPosAndTextureSize,
++                             int contextWidth, int contextHeight,
++                             bool flippedVertically,
++                             bool blend,
++                             bool preserveBindings);
++
+ static bool contextHasTextureNpotFeature()
+ {
+     if (getOpenGLVersion() >= Version (2))
+@@ -753,7 +762,7 @@ public:
+         glBindTexture (GL_TEXTURE_2D, cachedImageFrameBuffer.getTextureID());
+ 
+         const Rectangle<int> cacheBounds (cachedImageFrameBuffer.getWidth(), cachedImageFrameBuffer.getHeight());
+-        context.copyTexture (cacheBounds, cacheBounds, cacheBounds.getWidth(), cacheBounds.getHeight(), false);
++        copyTextureImpl (context, true, cacheBounds, cacheBounds, cacheBounds.getWidth(), cacheBounds.getHeight(), false, true, false);
+         glBindTexture (GL_TEXTURE_2D, 0);
+         JUCE_CHECK_OPENGL_ERROR
+     }
+@@ -1829,153 +1838,233 @@ struct DepthTestDisabler
+ };
+ 
+ //==============================================================================
+-void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
+-                                 const Rectangle<int>& anchorPosAndTextureSize,
+-                                 const int contextWidth, const int contextHeight,
+-                                 bool flippedVertically,
+-                                 bool blend)
++namespace
+ {
+-    if (contextWidth <= 0 || contextHeight <= 0)
+-        return;
+-
+-    JUCE_CHECK_OPENGL_ERROR
+-    if (blend)
++    // [Y2Kmeter patch] Y2K.PersistentOverlayQuad: per-context persistent overlay shader + quad VAO/VBO
++    // eliminates per-frame glGetIntegerv, glIsEnabled, glGenBuffers/glDeleteBuffers,
++    // glGenVertexArrays/glDeleteVertexArrays, and glCheckFramebufferStatus stalls in drawComponentBuffer()/copyTexture().
++    struct OverlayShaderProgram final : public ReferenceCountedObject
+     {
+-        glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+-        glEnable (GL_BLEND);
+-    }
+-    else
+-    {
+-        glDisable (GL_BLEND);
+-    }
++        explicit OverlayShaderProgram (OpenGLContext& ctx)
++            : ownerContext (ctx), program (ctx), params (program)
++        {
++            ownerContext.extensions.glGenBuffers (1, &quadVbo);
++            ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
++            ownerContext.extensions.glBufferData (GL_ARRAY_BUFFER, 8 * sizeof (GLshort), nullptr, GL_STREAM_DRAW);
+ 
+-    DepthTestDisabler depthDisabler;
++            if (OpenGLRendering::TraitsVAO::shouldUseCustomVAO())
++            {
++                glGenVertexArrays (1, &quadVao);
++                glBindVertexArray (quadVao);
++                ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
++                const auto index = (GLuint) params.positionAttribute.attributeID;
++                ownerContext.extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
++                ownerContext.extensions.glEnableVertexAttribArray (index);
++                glBindVertexArray (0);
++            }
+ 
+-    if (areShadersAvailable())
+-    {
+-        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsVAO> vaoBinding;
++            ownerContext.extensions.glBindBuffer (GL_ARRAY_BUFFER, 0);
++        }
+ 
+-        struct OverlayShaderProgram final : public ReferenceCountedObject
++        ~OverlayShaderProgram() override
+         {
+-            explicit OverlayShaderProgram (OpenGLContext& context)
+-                : program (context), params (program)
+-            {}
+-
+-            static const OverlayShaderProgram& select (OpenGLContext& context)
++            if (OpenGLContext::getCurrentContext() == &ownerContext)
+             {
+-                static const char programValueID[] = "juceGLComponentOverlayShader";
+-                OverlayShaderProgram* program = static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID));
++                if (quadVao != 0) glDeleteVertexArrays (1, &quadVao);
++                if (quadVbo != 0) ownerContext.extensions.glDeleteBuffers (1, &quadVbo);
++            }
++        }
+ 
+-                if (program == nullptr)
+-                {
+-                    program = new OverlayShaderProgram (context);
+-                    context.setAssociatedObject (programValueID, program);
+-                }
++        static OverlayShaderProgram& select (OpenGLContext& context)
++        {
++            static const char programValueID[] = "juceGLComponentOverlayShader";
++            auto* prog = static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID));
+ 
+-                program->program.use();
+-                return *program;
++            if (prog == nullptr)
++            {
++                prog = new OverlayShaderProgram (context);
++                context.setAssociatedObject (programValueID, prog);
+             }
+ 
+-            struct BuiltProgram final : public OpenGLShaderProgram
+-            {
+-                explicit BuiltProgram (OpenGLContext& ctx)
+-                    : OpenGLShaderProgram (ctx)
+-                {
+-                    addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
+-                        "attribute " JUCE_HIGHP " vec2 position;"
+-                        "uniform " JUCE_HIGHP " vec2 screenSize;"
+-                        "uniform " JUCE_HIGHP " float textureBounds[4];"
+-                        "uniform " JUCE_HIGHP " vec2 vOffsetAndScale;"
+-                        "varying " JUCE_HIGHP " vec2 texturePos;"
+-                        "void main()"
+-                        "{"
+-                          JUCE_HIGHP " vec2 scaled = position / (0.5 * screenSize.xy);"
+-                          "gl_Position = vec4 (scaled.x - 1.0, 1.0 - scaled.y, 0, 1.0);"
+-                          "texturePos = (position - vec2 (textureBounds[0], textureBounds[1])) / vec2 (textureBounds[2], textureBounds[3]);"
+-                          "texturePos = vec2 (texturePos.x, vOffsetAndScale.x + vOffsetAndScale.y * texturePos.y);"
+-                        "}"));
+-
+-                    addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
+-                        "uniform sampler2D imageTexture;"
+-                        "varying " JUCE_HIGHP " vec2 texturePos;"
+-                        "void main()"
+-                        "{"
+-                          "gl_FragColor = texture2D (imageTexture, texturePos);"
+-                        "}"));
+-
+-                    link();
+-                }
+-            };
++            prog->program.use();
++            return *prog;
++        }
+ 
+-            struct Params
++        struct BuiltProgram final : public OpenGLShaderProgram
++        {
++            explicit BuiltProgram (OpenGLContext& ctx)
++                : OpenGLShaderProgram (ctx)
+             {
+-                explicit Params (OpenGLShaderProgram& prog)
+-                    : positionAttribute (prog, "position"),
+-                      screenSize (prog, "screenSize"),
+-                      imageTexture (prog, "imageTexture"),
+-                      textureBounds (prog, "textureBounds"),
+-                      vOffsetAndScale (prog, "vOffsetAndScale")
+-                {}
+-
+-                void set (const float targetWidth, const float targetHeight, const Rectangle<float>& bounds, bool flipVertically) const
+-                {
+-                    const GLfloat m[] = { bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight() };
+-                    textureBounds.set (m, 4);
+-                    imageTexture.set (0);
+-                    screenSize.set (targetWidth, targetHeight);
++                addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
++                    "attribute " JUCE_HIGHP " vec2 position;"
++                    "uniform " JUCE_HIGHP " vec2 screenSize;"
++                    "uniform " JUCE_HIGHP " float textureBounds[4];"
++                    "uniform " JUCE_HIGHP " vec2 vOffsetAndScale;"
++                    "varying " JUCE_HIGHP " vec2 texturePos;"
++                    "void main()"
++                    "{"
++                      JUCE_HIGHP " vec2 scaled = position / (0.5 * screenSize.xy);"
++                      "gl_Position = vec4 (scaled.x - 1.0, 1.0 - scaled.y, 0, 1.0);"
++                      "texturePos = (position - vec2 (textureBounds[0], textureBounds[1])) / vec2 (textureBounds[2], textureBounds[3]);"
++                      "texturePos = vec2 (texturePos.x, vOffsetAndScale.x + vOffsetAndScale.y * texturePos.y);"
++                    "}"));
++
++                addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
++                    "uniform sampler2D imageTexture;"
++                    "varying " JUCE_HIGHP " vec2 texturePos;"
++                    "void main()"
++                    "{"
++                      "gl_FragColor = texture2D (imageTexture, texturePos);"
++                    "}"));
++
++                link();
++            }
++        };
+ 
+-                    vOffsetAndScale.set (flipVertically ? 0.0f : 1.0f,
+-                                         flipVertically ? 1.0f : -1.0f);
+-                }
++        struct Params
++        {
++            explicit Params (OpenGLShaderProgram& prog)
++                : positionAttribute (prog, "position"),
++                  screenSize (prog, "screenSize"),
++                  imageTexture (prog, "imageTexture"),
++                  textureBounds (prog, "textureBounds"),
++                  vOffsetAndScale (prog, "vOffsetAndScale")
++            {}
+ 
+-                OpenGLShaderProgram::Attribute positionAttribute;
+-                OpenGLShaderProgram::Uniform screenSize, imageTexture, textureBounds, vOffsetAndScale;
+-            };
++            void set (const float targetWidth, const float targetHeight, const Rectangle<float>& bounds, bool flipVertically) const
++            {
++                const GLfloat m[] = { bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight() };
++                textureBounds.set (m, 4);
++                imageTexture.set (0);
++                screenSize.set (targetWidth, targetHeight);
++
++                vOffsetAndScale.set (flipVertically ? 0.0f : 1.0f,
++                                     flipVertically ? 1.0f : -1.0f);
++            }
+ 
+-            BuiltProgram program;
+-            Params params;
++            OpenGLShaderProgram::Attribute positionAttribute;
++            OpenGLShaderProgram::Uniform screenSize, imageTexture, textureBounds, vOffsetAndScale;
+         };
+ 
++        OpenGLContext& ownerContext;
++        BuiltProgram program;
++        Params params;
++        GLuint quadVbo = 0;
++        GLuint quadVao = 0;
++    };
++}
++
++static void copyTextureImpl (OpenGLContext& ctx,
++                             const bool hasAttachment,
++                             const Rectangle<int>& targetClipArea,
++                             const Rectangle<int>& anchorPosAndTextureSize,
++                             const int contextWidth, const int contextHeight,
++                             const bool flippedVertically,
++                             const bool blend,
++                             const bool preserveBindings)
++{
++    if (contextWidth <= 0 || contextHeight <= 0)
++        return;
++
++    JUCE_CHECK_OPENGL_ERROR
++    if (blend)
++    {
++        glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++        glEnable (GL_BLEND);
++    }
++    else
++    {
++        glDisable (GL_BLEND);
++    }
++
++    const GLboolean prevDepthTest = preserveBindings ? glIsEnabled (GL_DEPTH_TEST) : GL_FALSE;
++    glDisable (GL_DEPTH_TEST);
++
++    if (ctx.areShadersAvailable())
++    {
+         auto left   = (GLshort) targetClipArea.getX();
+         auto top    = (GLshort) targetClipArea.getY();
+         auto right  = (GLshort) targetClipArea.getRight();
+         auto bottom = (GLshort) targetClipArea.getBottom();
+         const GLshort vertices[] = { left, bottom, right, bottom, left, top, right, top };
+ 
+-        GLint oldProgram{};
+-        glGetIntegerv (GL_CURRENT_PROGRAM, &oldProgram);
++        const bool customVaoMode = OpenGLRendering::TraitsVAO::shouldUseCustomVAO();
++        GLint prevProgram = 0;
++        GLint prevArrayBuffer = 0;
++        GLint prevVao = 0;
++        if (preserveBindings)
++        {
++            glGetIntegerv (GL_CURRENT_PROGRAM, &prevProgram);
++            glGetIntegerv (GL_ARRAY_BUFFER_BINDING, &prevArrayBuffer);
++            if (customVaoMode)
++                glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVao);
++        }
+ 
+-        const ScopeGuard bindPreviousProgram { [&] { extensions.glUseProgram ((GLuint) oldProgram); } };
++        auto& overlay = OverlayShaderProgram::select (ctx);
++        overlay.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
+ 
+-        auto& program = OverlayShaderProgram::select (*this);
+-        program.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
++        const bool useVao = (overlay.quadVao != 0);
++        if (useVao)
++            glBindVertexArray (overlay.quadVao);
+ 
+-        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsArrayBuffer> savedArrayBuffer;
+-        extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertices), vertices, GL_STATIC_DRAW);
++        ctx.extensions.glBindBuffer (GL_ARRAY_BUFFER, overlay.quadVbo);
++        ctx.extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertices), nullptr, GL_STREAM_DRAW);
++        ctx.extensions.glBufferSubData (GL_ARRAY_BUFFER, 0, sizeof (vertices), vertices);
+ 
+-        auto index = (GLuint) program.params.positionAttribute.attributeID;
+-        extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
+-        extensions.glEnableVertexAttribArray (index);
+-        JUCE_CHECK_OPENGL_ERROR
++        const auto index = (GLuint) overlay.params.positionAttribute.attributeID;
++        if (! useVao)
++        {
++            ctx.extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
++            ctx.extensions.glEnableVertexAttribArray (index);
++        }
+ 
+-        if (extensions.glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
++       #if JUCE_MAC
++        // Protect NSOpenGLView attach / miniaturize / fullscreen resize transitions where FBO 0
++        // may momentarily report GL_FRAMEBUFFER_UNDEFINED during synchronous handleResize().
++        if (ctx.extensions.glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+         {
+             glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+-            extensions.glDisableVertexAttribArray (index);
+         }
+         else
+         {
+             clearGLError();
+         }
++       #else
++        glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
++       #endif
++
++        if (! useVao)
++            ctx.extensions.glDisableVertexAttribArray (index);
++        else
++            glBindVertexArray (preserveBindings ? (GLuint) prevVao : 0);
++
++        ctx.extensions.glBindBuffer (GL_ARRAY_BUFFER, preserveBindings ? (GLuint) prevArrayBuffer : 0);
++        ctx.extensions.glUseProgram (preserveBindings ? (GLuint) prevProgram : 0);
+     }
+     else
+     {
+-        jassert (attachment == nullptr); // Running on an old graphics card!
++        jassert (! hasAttachment); // Running on an old graphics card!
++        ignoreUnused (hasAttachment);
+     }
+ 
++    if (preserveBindings && prevDepthTest != GL_FALSE)
++        glEnable (GL_DEPTH_TEST);
++
+     JUCE_CHECK_OPENGL_ERROR
+ }
+ 
++void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
++                                 const Rectangle<int>& anchorPosAndTextureSize,
++                                 const int contextWidth, const int contextHeight,
++                                 bool flippedVertically,
++                                 bool blend)
++{
++    copyTextureImpl (*this, attachment != nullptr,
++                     targetClipArea, anchorPosAndTextureSize,
++                     contextWidth, contextHeight,
++                     flippedVertically, blend, true);
++}
++
+ void OpenGLContext::NativeContextListener::addListener (OpenGLContext& ctx, NativeContextListener& l)
+ {
+     ctx.nativeContext->addListener (l);
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp b/modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp
+index 8cdcb5c6..a80f1e22 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp
+@@ -56,6 +56,14 @@ struct CachedImageList final : public ReferenceCountedObject,
+     CachedImageList (OpenGLContext& c) noexcept
+         : context (c), maxCacheSize (c.getImageCacheSize()) {}
+ 
++    ~CachedImageList() override
++    {
++        const ScopedLock sl (ImagePixelData::getListenerLock());
++        lookupMap.clear();
++        images.clear();
++        totalSize = 0;
++    }
++
+     static CachedImageList* get (OpenGLContext& c)
+     {
+         const char cacheValueID[] = "CachedImages";
+@@ -73,37 +81,62 @@ struct CachedImageList final : public ReferenceCountedObject,
+     TextureInfo getTextureFor (const Image& image)
+     {
+         auto pixelData = image.getPixelData();
+-        auto* c = findCachedImage (pixelData.get());
++        if (pixelData == nullptr)
++            return {};
++
++        CachedImage* c = nullptr;
++        bool needsReload = false;
+ 
+-        if (c == nullptr)
+         {
+-            if (auto fb = OpenGLImageType::getFrameBufferFrom (image))
++            const ScopedLock sl (ImagePixelData::getListenerLock());
++            c = findCachedImage (pixelData.get());
++
++            if (c == nullptr)
+             {
+-                TextureInfo t;
+-                t.textureID = fb->getTextureID();
+-                t.imageWidth = image.getWidth();
+-                t.imageHeight = image.getHeight();
+-                t.fullWidthProportion  = 1.0f;
+-                t.fullHeightProportion = 1.0f;
+-
+-                return t;
+-            }
++                if (auto fb = OpenGLImageType::getFrameBufferFrom (image))
++                {
++                    TextureInfo t;
++                    t.textureID = fb->getTextureID();
++                    t.imageWidth = image.getWidth();
++                    t.imageHeight = image.getHeight();
++                    t.fullWidthProportion  = 1.0f;
++                    t.fullHeightProportion = 1.0f;
++
++                    return t;
++                }
+ 
+-            c = images.add (new CachedImage (*this, pixelData.get()));
+-            totalSize += c->imageSize;
++                c = images.add (new CachedImage (*this, pixelData.get()));
++                lookupMap.set (pixelData.get(), c);
++                totalSize += c->imageSize;
+ 
+-            while (totalSize > maxCacheSize && images.size() > 1 && totalSize > 0)
+-                removeOldestItem();
++                while (totalSize > maxCacheSize && images.size() > 1 && totalSize > 0)
++                    if (! removeOldestItem (c))
++                        break;
++            }
++
++            // [Y2Kmeter patch] Y2K.FastTextureCacheLRU: monotonic tick instead of Time::getCurrentTime() syscall per hit
++            c->lastUsedTick = ++accessCounter;
++            needsReload = c->textureNeedsReloading;
++            c->textureNeedsReloading = false;
+         }
+ 
+-        return c->getTextureInfo();
++        if (needsReload)
++            c->texture.loadImage (Image (*pixelData));
++
++        TextureInfo t;
++        t.textureID = c->texture.getTextureID();
++        t.imageWidth = pixelData->width;
++        t.imageHeight = pixelData->height;
++        t.fullWidthProportion  = (float) t.imageWidth  / (float) c->texture.getWidth();
++        t.fullHeightProportion = (float) t.imageHeight / (float) c->texture.getHeight();
++        return t;
+     }
+ 
+     struct CachedImage
+     {
+         CachedImage (CachedImageList& list, ImagePixelData* im)
+             : owner (list), pixelData (im),
+-              lastUsed (Time::getCurrentTime()),
++              lastUsedTick (++list.accessCounter),
+               imageSize ((size_t) (im->width * im->height))
+         {
+             pixelData->listeners.add (&owner);
+@@ -115,33 +148,10 @@ struct CachedImageList final : public ReferenceCountedObject,
+                 pixelData->listeners.remove (&owner);
+         }
+ 
+-        TextureInfo getTextureInfo()
+-        {
+-            if (pixelData == nullptr)
+-                return {};
+-
+-            TextureInfo t;
+-
+-            if (textureNeedsReloading)
+-            {
+-                textureNeedsReloading = false;
+-                texture.loadImage (Image (*pixelData));
+-            }
+-
+-            t.textureID = texture.getTextureID();
+-            t.imageWidth = pixelData->width;
+-            t.imageHeight = pixelData->height;
+-            t.fullWidthProportion  = (float) t.imageWidth  / (float) texture.getWidth();
+-            t.fullHeightProportion = (float) t.imageHeight / (float) texture.getHeight();
+-
+-            lastUsed = Time::getCurrentTime();
+-            return t;
+-        }
+-
+         CachedImageList& owner;
+         ImagePixelData* pixelData;
+         OpenGLTexture texture;
+-        Time lastUsed;
++        uint64 lastUsedTick = 0;
+         const size_t imageSize;
+         bool textureNeedsReloading = true;
+ 
+@@ -153,6 +163,8 @@ struct CachedImageList final : public ReferenceCountedObject,
+ private:
+     OpenGLContext& context;
+     OwnedArray<CachedImage> images;
++    HashMap<ImagePixelData*, CachedImage*, DefaultHashFunctions, DummyCriticalSection> lookupMap { 256 };
++    uint64 accessCounter = 0;
+     size_t totalSize = 0;
+     const size_t maxCacheSize;
+ 
+@@ -163,27 +175,45 @@ private:
+ 
+     void imageDataChanged (ImagePixelData* im) override
+     {
++        const ScopedLock sl (ImagePixelData::getListenerLock());
+         if (auto* c = findCachedImage (im))
+             c->textureNeedsReloading = true;
+     }
+ 
+     void imageDataBeingDeleted (ImagePixelData* im) override
+     {
++        const ScopedLock sl (ImagePixelData::getListenerLock());
++        auto* found = findCachedImage (im);
++        if (im != nullptr)
++            lookupMap.remove (im);
++
++        if (found != nullptr)
++        {
++            found->pixelData = nullptr;
++            found->lastUsedTick = 0;
++
++            if (canUseContext())
++            {
++                totalSize = (totalSize >= found->imageSize) ? (totalSize - found->imageSize) : 0;
++                images.removeObject (found);
++            }
++            return;
++        }
++
+         for (int i = images.size(); --i >= 0;)
+         {
+             auto& ci = *images.getUnchecked (i);
+ 
+             if (ci.pixelData == im)
+             {
++                ci.pixelData = nullptr;
++                ci.lastUsedTick = 0;
++
+                 if (canUseContext())
+                 {
+-                    totalSize -= ci.imageSize;
++                    totalSize = (totalSize >= ci.imageSize) ? (totalSize - ci.imageSize) : 0;
+                     images.remove (i);
+                 }
+-                else
+-                {
+-                    ci.pixelData = nullptr;
+-                }
+ 
+                 break;
+             }
+@@ -192,26 +222,36 @@ private:
+ 
+     CachedImage* findCachedImage (ImagePixelData* pixelData) const
+     {
+-        for (auto& i : images)
+-            if (i->pixelData == pixelData)
+-                return i;
+-
+-        return {};
++        return pixelData != nullptr ? lookupMap[pixelData] : nullptr;
+     }
+ 
+-    void removeOldestItem()
++    bool removeOldestItem (const CachedImage* exclude)
+     {
+         CachedImage* oldest = nullptr;
+ 
+-        for (auto& i : images)
+-            if (oldest == nullptr || i->lastUsed < oldest->lastUsed)
+-                oldest = i;
+-
+-        if (oldest != nullptr)
++        for (auto* i : images)
+         {
+-            totalSize -= oldest->imageSize;
+-            images.removeObject (oldest);
++            if (i == exclude)
++                continue;
++
++            if (i->pixelData == nullptr)
++            {
++                oldest = i;
++                break;
++            }
++            if (oldest == nullptr || i->lastUsedTick < oldest->lastUsedTick)
++                oldest = i;
+         }
++
++        if (oldest == nullptr)
++            return false;
++
++        if (oldest->pixelData != nullptr)
++            lookupMap.remove (oldest->pixelData);
++
++        totalSize = (totalSize >= oldest->imageSize) ? (totalSize - oldest->imageSize) : 0;
++        images.removeObject (oldest);
++        return true;
+     }
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CachedImageList)
+@@ -866,7 +906,23 @@ struct ShaderPrograms final : public ReferenceCountedObject
+ //==============================================================================
+ struct TraitsVAO
+ {
+-    static bool isCoreProfile()
++    // [Y2Kmeter patch] Cache GL_CONTEXT_PROFILE_MASK per OpenGLContext lifetime so JUCE no longer
++    // stalls the driver 13-15x per frame with clearGLError() + glGetIntegerv() + glGetError().
++    struct Y2KContextProfileCache final : public ReferenceCountedObject
++    {
++        explicit Y2KContextProfileCache (bool core) noexcept : isCore (core) {}
++        ~Y2KContextProfileCache() override { destroyEpoch().fetch_add (1, std::memory_order_acq_rel); }
++
++        static std::atomic<uint64>& destroyEpoch() noexcept
++        {
++            static std::atomic<uint64> epoch { 1 };
++            return epoch;
++        }
++
++        const bool isCore;
++    };
++
++    static bool queryCoreProfileUncached()
+     {
+        #if JUCE_OPENGL_ES
+         return true;
+@@ -884,6 +940,38 @@ struct TraitsVAO
+        #endif
+     }
+ 
++    static bool isCoreProfile()
++    {
++       #if JUCE_OPENGL_ES
++        return true;
++       #else
++        auto* ctx = OpenGLContext::getCurrentContext();
++        if (ctx == nullptr)
++            return queryCoreProfileUncached();
++
++        thread_local const OpenGLContext* tlCtx   = nullptr;
++        thread_local uint64               tlEpoch = 0;
++        thread_local bool                 tlCore  = false;
++
++        const uint64 curEpoch = Y2KContextProfileCache::destroyEpoch().load (std::memory_order_acquire);
++        if (tlCtx == ctx && tlEpoch == curEpoch)
++            return tlCore;
++
++        static const char kProfileKey[] = "y2kGlCoreProfileCache";
++        auto* holder = static_cast<Y2KContextProfileCache*> (ctx->getAssociatedObject (kProfileKey));
++        if (holder == nullptr)
++        {
++            holder = new Y2KContextProfileCache (queryCoreProfileUncached());
++            ctx->setAssociatedObject (kProfileKey, holder);
++        }
++
++        tlCtx   = ctx;
++        tlEpoch = Y2KContextProfileCache::destroyEpoch().load (std::memory_order_acquire);
++        tlCore  = holder->isCore;
++        return tlCore;
++       #endif
++    }
++
+     /*  Returns true if the context requires a non-zero vertex array object (VAO) to be bound.
+ 
+         If the context is a compatibility context, we can just pretend that VAOs don't exist,
+@@ -1413,20 +1501,120 @@ struct StateHelpers
+     };
+ 
+     //==============================================================================
++    // [Y2Kmeter patch] Persistent per-context ShaderQuadQueue static IBO + streamed VBO
++    // eliminates per-frame glGetIntegerv(GL_MAX_ELEMENTS_INDICES), 1536-index rebuild,
++    // glGenBuffers/glDeleteBuffers, and SavedBinding buffer queries.
++    struct Y2KPersistentQuadBuffers final : public ReferenceCountedObject
++    {
++        explicit Y2KPersistentQuadBuffers (OpenGLContext& ctx, size_t vboBytes)
++            : context (ctx)
++        {
++           #if JUCE_ANDROID || JUCE_IOS
++            const int numQuads = 256;
++            cachedMaxVertices = 256 * 4 - 4;
++           #else
++            GLint maxIndices = 0;
++            glGetIntegerv (GL_MAX_ELEMENTS_INDICES, &maxIndices);
++            const int numQuads = jmin (256, jmax (4, (int) maxIndices / 6));
++            cachedMaxVertices = numQuads * 4 - 4;
++           #endif
++
++            GLushort indexData[256 * 6] {};
++            for (int i = 0, v = 0; i < numQuads * 6; i += 6, v += 4)
++            {
++                indexData[i]     = (GLushort) v;
++                indexData[i + 1] = indexData[i + 3] = (GLushort) (v + 1);
++                indexData[i + 2] = indexData[i + 4] = (GLushort) (v + 2);
++                indexData[i + 5] = (GLushort) (v + 3);
++            }
++
++            context.extensions.glGenBuffers (1, &ibo);
++            context.extensions.glGenBuffers (1, &vbo);
++
++            context.extensions.glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, ibo);
++            context.extensions.glBufferData (GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr) sizeof (indexData), indexData, GL_STATIC_DRAW);
++
++            context.extensions.glBindBuffer (GL_ARRAY_BUFFER, vbo);
++            context.extensions.glBufferData (GL_ARRAY_BUFFER, (GLsizeiptr) vboBytes, nullptr, GL_STREAM_DRAW);
++        }
++
++        ~Y2KPersistentQuadBuffers() override
++        {
++            if (OpenGLContext::getCurrentContext() == &context)
++            {
++                if (ibo != 0) context.extensions.glDeleteBuffers (1, &ibo);
++                if (vbo != 0) context.extensions.glDeleteBuffers (1, &vbo);
++            }
++        }
++
++        static Y2KPersistentQuadBuffers* get (OpenGLContext& ctx, size_t vboBytes)
++        {
++            static const char kQuadBufKey[] = "y2kGlPersistentQuadBuffers";
++            auto* b = static_cast<Y2KPersistentQuadBuffers*> (ctx.getAssociatedObject (kQuadBufKey));
++            if (b == nullptr)
++            {
++                b = new Y2KPersistentQuadBuffers (ctx, vboBytes);
++                ctx.setAssociatedObject (kQuadBufKey, b);
++            }
++            return b;
++        }
++
++        OpenGLContext& context;
++        GLuint ibo = 0;
++        GLuint vbo = 0;
++        int cachedMaxVertices = 256 * 4 - 4;
++        bool inUse = false;
++    };
++
+     struct ShaderQuadQueue
+     {
+-        ShaderQuadQueue (const OpenGLContext& c) noexcept  : context (c)
++        ShaderQuadQueue (OpenGLContext& c) noexcept  : context (c)
+         {}
+ 
+         ~ShaderQuadQueue() noexcept
+         {
+             static_assert (sizeof (VertexInfo) == 8, "Sanity check VertexInfo size");
++            if (leasedPersistent != nullptr)
++            {
++                context.extensions.glBindBuffer (GL_ARRAY_BUFFER, 0);
++                if (! TraitsVAO::shouldUseCustomVAO())
++                    context.extensions.glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
++                leasedPersistent->inUse = false;
++            }
++            else
++            {
++                if (tempIbo != 0)
++                {
++                    if (! TraitsVAO::shouldUseCustomVAO())
++                        context.extensions.glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
++                    context.extensions.glDeleteBuffers (1, &tempIbo);
++                }
++                if (tempVbo != 0)
++                {
++                    context.extensions.glBindBuffer (GL_ARRAY_BUFFER, 0);
++                    context.extensions.glDeleteBuffers (1, &tempVbo);
++                }
++            }
+         }
+ 
+         void initialise() noexcept
+         {
+             JUCE_CHECK_OPENGL_ERROR
+ 
++            auto* persistent = Y2KPersistentQuadBuffers::get (context, sizeof (vertexData));
++            if (persistent != nullptr && ! persistent->inUse && persistent->ibo != 0 && persistent->vbo != 0)
++            {
++                persistent->inUse = true;
++                leasedPersistent = persistent;
++               #if ! (JUCE_ANDROID || JUCE_IOS)
++                maxVertices = persistent->cachedMaxVertices;
++               #endif
++                context.extensions.glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, persistent->ibo);
++                context.extensions.glBindBuffer (GL_ARRAY_BUFFER, persistent->vbo);
++                JUCE_CHECK_OPENGL_ERROR
++                return;
++            }
++
+            #if JUCE_ANDROID || JUCE_IOS
+             int numQuads = maxNumQuads;
+            #else
+@@ -1436,6 +1624,7 @@ struct StateHelpers
+             maxVertices = numQuads * 4 - 4;
+            #endif
+ 
++            GLushort indexData[maxNumQuads * 6] {};
+             for (int i = 0, v = 0; i < numQuads * 6; i += 6, v += 4)
+             {
+                 indexData[i] = (GLushort) v;
+@@ -1444,11 +1633,13 @@ struct StateHelpers
+                 indexData[i + 5] = (GLushort) (v + 3);
+             }
+ 
+-            savedElementArrayBuffer.bind();
++            context.extensions.glGenBuffers (1, &tempIbo);
++            context.extensions.glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, tempIbo);
+             context.extensions.glBufferData (GL_ELEMENT_ARRAY_BUFFER, sizeof (indexData), indexData, GL_STATIC_DRAW);
+ 
+-            savedArrayBuffer.bind();
+-            context.extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertexData), vertexData, GL_STREAM_DRAW);
++            context.extensions.glGenBuffers (1, &tempVbo);
++            context.extensions.glBindBuffer (GL_ARRAY_BUFFER, tempVbo);
++            context.extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertexData), nullptr, GL_STREAM_DRAW);
+             JUCE_CHECK_OPENGL_ERROR
+         }
+ 
+@@ -1531,11 +1722,11 @@ struct StateHelpers
+ 
+         enum { maxNumQuads = 256 };
+ 
+-        SavedBinding<TraitsArrayBuffer> savedArrayBuffer;
+-        SavedBinding<TraitsElementArrayBuffer> savedElementArrayBuffer;
++        Y2KPersistentQuadBuffers* leasedPersistent = nullptr;
++        GLuint tempIbo = 0;
++        GLuint tempVbo = 0;
+         VertexInfo vertexData[maxNumQuads * 4];
+-        GLushort indexData[maxNumQuads * 6];
+-        const OpenGLContext& context;
++        OpenGLContext& context;
+         int numVertices = 0;
+ 
+        #if JUCE_ANDROID || JUCE_IOS
+@@ -1546,15 +1737,11 @@ struct StateHelpers
+ 
+         void draw() noexcept
+         {
+-           #if JUCE_MAC
+-            // [Y2Kmeter patch] VBO orphaning：macOS（尤其 Intel 集显）GL 驱动下，
++            // [Y2Kmeter patch] VBO orphaning：Windows WGL 与 macOS GL 驱动下，
+             //   对"上一批 draw 仍在 GPU 队列中引用"的同一 VBO 直接 glBufferSubData
+-            //   会触发隐式 CPU/GPU 同步 —— 每个批次都要等 GPU 把前一批画完。
+-            //   组件树一帧有数百个批次，实测 GPU 时间被串行化放大到 40~50ms/帧。
+-            //   先以 nullptr 重新分配同尺寸存储（orphan），驱动会给出新的后备内存，
+-            //   旧内存待 GPU 用完后自动回收，消除同步等待（实测 ~50ms → ~6ms）。
++            //   会触发隐式 CPU/GPU 同步或驱动暂存拷贝。先以 nullptr 重新分配同尺寸存储（orphan），
++            //   驱动给出新的流式缓冲槽位，彻底消除多批次同步等待。
+             context.extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertexData), nullptr, GL_STREAM_DRAW);
+-           #endif
+             context.extensions.glBufferSubData (GL_ARRAY_BUFFER, 0, (GLsizeiptr) ((size_t) numVertices * sizeof (VertexInfo)), vertexData);
+             // NB: If you get a random crash in here and are running in a Parallels VM, it seems to be a bug in
+             // their driver. Can't find a workaround unfortunately.
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp b/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp
+index f304f937..f95781b5 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp
+@@ -109,22 +109,63 @@ void OpenGLTexture::create (const int w, const int h, const void* pixels, GLenum
+     JUCE_CHECK_OPENGL_ERROR
+ }
+ 
++// [Y2Kmeter patch] Y2K.FastTextureFlipScratch: reusable capped thread_local flip scratch + scanline memcpy for Image::ARGB
++struct Y2KFlipScratchBuffer
++{
++    static constexpr size_t kMaxRetainedPixels = 9u * 1024u * 1024u; // 36 MB cap (covers 4K @ 100%-150%)
++
++    PixelARGB* acquire (size_t numPixels)
++    {
++        if (numPixels > capacityPixels)
++        {
++            block.malloc (numPixels);
++            capacityPixels = numPixels;
++        }
++        return block.get();
++    }
++
++    void trimIfOversized() noexcept
++    {
++        if (capacityPixels > kMaxRetainedPixels)
++        {
++            block.free();
++            capacityPixels = 0;
++        }
++    }
++
++    HeapBlock<PixelARGB> block;
++    size_t capacityPixels = 0;
++};
++
+ template <class PixelType>
+ struct Flipper
+ {
+-    static void flip (HeapBlock<PixelARGB>& dataCopy,
+-                      const uint8* srcData,
+-                      const int lineStride,
+-                      const int pixelStride,
+-                      const int w,
+-                      const int h)
++    static void flipInto (PixelARGB* dstBase,
++                          const uint8* srcData,
++                          const int lineStride,
++                          const int pixelStride,
++                          const int w,
++                          const int h)
+     {
+-        dataCopy.malloc (w * h);
++        if constexpr (std::is_same_v<PixelType, PixelARGB>)
++        {
++            if (pixelStride == (int) sizeof (PixelARGB))
++            {
++                const size_t rowBytes = (size_t) w * sizeof (PixelARGB);
++                for (int y = 0; y < h; ++y)
++                {
++                    const auto* srcLine = srcData + (ptrdiff_t) lineStride * y;
++                    auto* dstLine = dstBase + (size_t) w * (size_t) (h - 1 - y);
++                    std::memcpy (dstLine, srcLine, rowBytes);
++                }
++                return;
++            }
++        }
+ 
+         for (int y = 0; y < h; ++y)
+         {
+-            auto* srcLine = srcData + lineStride * y;
+-            auto* dstLine = dataCopy.get() + w * (h - 1 - y);
++            auto* srcLine = srcData + (ptrdiff_t) lineStride * y;
++            auto* dstLine = dstBase + (size_t) w * (size_t) (h - 1 - y);
+ 
+             for (int x = 0; x < w; ++x)
+             {
+@@ -139,20 +180,27 @@ void OpenGLTexture::loadImage (const Image& image)
+ {
+     const int imageW = image.getWidth();
+     const int imageH = image.getHeight();
++    if (imageW <= 0 || imageH <= 0)
++        return;
+ 
+-    HeapBlock<PixelARGB> dataCopy;
+-    Image::BitmapData srcData (image, Image::BitmapData::readOnly);
++    thread_local Y2KFlipScratchBuffer tlScratch;
++    PixelARGB* dst = tlScratch.acquire ((size_t) imageW * (size_t) imageH);
+ 
+-    switch (srcData.pixelFormat)
+     {
+-        case Image::ARGB:           Flipper<PixelARGB> ::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+-        case Image::RGB:            Flipper<PixelRGB>  ::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+-        case Image::SingleChannel:  Flipper<PixelAlpha>::flip (dataCopy, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
+-        case Image::UnknownFormat:
+-        default: break;
++        Image::BitmapData srcData (image, Image::BitmapData::readOnly);
++
++        switch (srcData.pixelFormat)
++        {
++            case Image::ARGB:           Flipper<PixelARGB> ::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
++            case Image::RGB:            Flipper<PixelRGB>  ::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
++            case Image::SingleChannel:  Flipper<PixelAlpha>::flipInto (dst, srcData.data, srcData.lineStride, srcData.pixelStride, imageW, imageH); break;
++            case Image::UnknownFormat:
++            default: break;
++        }
+     }
+ 
+-    create (imageW, imageH, dataCopy, JUCE_RGBA_FORMAT, true);
++    create (imageW, imageH, dst, JUCE_RGBA_FORMAT, true);
++    tlScratch.trimIfOversized();
+ }
+ 
+ void OpenGLTexture::loadARGB (const PixelARGB* pixels, const int w, const int h)
+@@ -167,10 +215,15 @@ void OpenGLTexture::loadAlpha (const uint8* pixels, int w, int h)
+ 
+ void OpenGLTexture::loadARGBFlipped (const PixelARGB* pixels, int w, int h)
+ {
+-    HeapBlock<PixelARGB> flippedCopy;
+-    Flipper<PixelARGB>::flip (flippedCopy, (const uint8*) pixels, 4 * w, 4, w, h);
++    if (w <= 0 || h <= 0)
++        return;
++
++    thread_local Y2KFlipScratchBuffer tlScratch;
++    PixelARGB* dst = tlScratch.acquire ((size_t) w * (size_t) h);
++    Flipper<PixelARGB>::flipInto (dst, reinterpret_cast<const uint8*> (pixels), 4 * w, 4, w, h);
+ 
+-    create (w, h, flippedCopy, JUCE_RGBA_FORMAT, true);
++    create (w, h, dst, JUCE_RGBA_FORMAT, true);
++    tlScratch.trimIfOversized();
+ }
+ 
+ void OpenGLTexture::release()

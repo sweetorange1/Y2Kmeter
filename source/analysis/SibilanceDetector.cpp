@@ -24,12 +24,13 @@ namespace
 
 void Detector::designFilters() noexcept
 {
-    const double fs = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    const double fs = (std::isfinite (sampleRate) && sampleRate > 100.0) ? sampleRate : 48000.0;
 
     // RBJ cookbook 二阶节；两级同参 Butterworth 级联 = LR4（24 dB/oct）
     auto design = [fs] (float freqHz, bool highPass, Biquad& bq) noexcept
     {
-        const double f0 = (double) std::min (freqHz, (float) (fs * 0.45));
+        const double maxF = std::max (20.0, fs * 0.45);
+        const double f0 = std::clamp ((double) freqHz, 10.0, maxF);
         const double w0 = 2.0 * kPi * f0 / fs;
         const double cw = std::cos (w0);
         const double sw = std::sin (w0);
@@ -58,11 +59,40 @@ void Detector::designFilters() noexcept
     }
 }
 
+void Detector::updateThresholds() noexcept
+{
+    const float safeDb = std::isfinite (thresholdDb) ? std::clamp (thresholdDb, -120.0f, 24.0f)
+                                                     : kDefaultThresholdDb;
+    thresholdDb  = safeDb;
+    openCheckLin = std::pow (10.0f, safeDb * 0.05f) * 0.9999f;
+}
+
+void Detector::setThresholdDb (float db) noexcept
+{
+    if (! std::isfinite (db))
+        return;
+    if (db == thresholdDb)
+        return;
+    thresholdDb = db;
+    updateThresholds();
+}
+
+float Detector::getBandDb() const noexcept
+{
+    if (bandDbDirty)
+    {
+        bandDb      = 20.0f * std::log10 (std::max (lastEnvMax, 1.0e-9f));
+        bandDbDirty = false;
+    }
+    return bandDb;
+}
+
 void Detector::prepare (double newSampleRate) noexcept
 {
-    sampleRate = (newSampleRate > 0.0) ? newSampleRate : 48000.0;
+    sampleRate = (std::isfinite (newSampleRate) && newSampleRate > 100.0) ? newSampleRate : 48000.0;
 
     designFilters();
+    updateThresholds();
 
     attackCoeff  = (float) std::exp (-1.0 / (sampleRate * (double) kAttackSec));
     releaseCoeff = (float) std::exp (-1.0 / (sampleRate * (double) kReleaseSec));
@@ -76,15 +106,54 @@ void Detector::reset() noexcept
     for (auto& c : ch)
         c.reset();
 
-    drive    = 0.0f;
-    bandDb   = -120.0f;
-    gateOpen = false;
+    drive       = 0.0f;
+    bandDb      = -120.0f;
+    lastEnvMax  = 0.0f;
+    bandDbDirty = false;
+    gateOpen    = false;
+}
+
+float Detector::advanceEnvelopeToDrive (float envMax) noexcept
+{
+    lastEnvMax = envMax;
+
+    float target = 0.0f;
+    if (gateOpen || envMax > openCheckLin)
+    {
+        bandDb      = 20.0f * std::log10 (std::max (envMax, 1.0e-9f));
+        bandDbDirty = false;
+
+        // 迟滞门限：开门 / 关门两个阈值
+        if (! gateOpen)
+        {
+            if (bandDb > thresholdDb)
+                gateOpen = true;
+        }
+        else if (bandDb < thresholdDb - kHysteresisDb)
+        {
+            gateOpen = false;
+        }
+
+        if (gateOpen)
+            target = std::clamp ((bandDb - thresholdDb) / kRangeDb, 0.0f, 1.0f);
+    }
+    else
+    {
+        bandDbDirty = true;
+    }
+
+    drive += smoothCoeff * (target - drive);
+
+    if (! std::isfinite (drive) || drive < 1.0e-4f)
+        drive = 0.0f;
+
+    return drive;
 }
 
 float Detector::pushSample (float left, float right) noexcept
 {
-    if (! std::isfinite (left))  left  = 0.0f;
-    if (! std::isfinite (right)) right = 0.0f;
+    left  = std::isfinite (left)  ? std::clamp (left,  -1.0e12f, 1.0e12f) : 0.0f;
+    right = std::isfinite (right) ? std::clamp (right, -1.0e12f, 1.0e12f) : 0.0f;
 
     const float in[2] = { left, right };
     float envMax = 0.0f;
@@ -99,38 +168,52 @@ float Detector::pushSample (float left, float right) noexcept
         x = c.lp1.process (x);
         x = c.lp2.process (x);
 
+        if (! std::isfinite (x))
+        {
+            c.reset();
+            x = 0.0f;
+        }
+
         // 峰值包络（attack / release 两档系数）
         const float rect = std::abs (x);
         c.env = (rect > c.env)
             ? rect + attackCoeff  * (c.env - rect)
             : rect + releaseCoeff * (c.env - rect);
 
+        if (! std::isfinite (c.env) || c.env < 1.0e-20f)
+            c.env = 0.0f;
+
         envMax = std::max (envMax, c.env);
     }
 
-    bandDb = 20.0f * std::log10 (std::max (envMax, 1.0e-9f));
+    return advanceEnvelopeToDrive (envMax);
+}
 
-    // 迟滞门限：开门 / 关门两个阈值
-    if (! gateOpen)
+float Detector::pushSampleMono (float sample) noexcept
+{
+    sample = std::isfinite (sample) ? std::clamp (sample, -1.0e12f, 1.0e12f) : 0.0f;
+
+    Channel& c = ch[0];
+    float x = c.hp1.process (sample);
+    x = c.hp2.process (x);
+    x = c.lp1.process (x);
+    x = c.lp2.process (x);
+
+    if (! std::isfinite (x))
     {
-        if (bandDb > thresholdDb)
-            gateOpen = true;
-    }
-    else if (bandDb < thresholdDb - kHysteresisDb)
-    {
-        gateOpen = false;
+        c.reset();
+        x = 0.0f;
     }
 
-    const float target = gateOpen
-        ? std::clamp ((bandDb - thresholdDb) / kRangeDb, 0.0f, 1.0f)
-        : 0.0f;
+    const float rect = std::abs (x);
+    c.env = (rect > c.env)
+        ? rect + attackCoeff  * (c.env - rect)
+        : rect + releaseCoeff * (c.env - rect);
 
-    drive += smoothCoeff * (target - drive);
+    if (! std::isfinite (c.env) || c.env < 1.0e-20f)
+        c.env = 0.0f;
 
-    if (drive < 1.0e-4f)
-        drive = 0.0f;
-
-    return drive;
+    return advanceEnvelopeToDrive (c.env);
 }
 
 } // namespace y2k::sibilance

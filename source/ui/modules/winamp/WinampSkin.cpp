@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -53,10 +54,11 @@ namespace
              | (uint32_t) p[3];
     }
 
-    constexpr size_t   kMaxWinampZipEntryBytes   = 16u * 1024u * 1024u; // 16 MB per skin entry
-    constexpr size_t   kMaxWinampSkinTotalBytes  = 64u * 1024u * 1024u; // 64 MB total inflated per .wsz
-    constexpr int      kMaxWinampImageDim        = 4096;
-    constexpr uint64_t kMaxWinampImagePixels     = 16ull * 1024ull * 1024ull; // <= 64 MB ARGB
+    constexpr size_t      kMaxWinampZipEntryBytes    = 16u * 1024u * 1024u; // 16 MB per skin entry
+    constexpr size_t      kMaxWinampSkinTotalBytes   = 64u * 1024u * 1024u; // 64 MB total inflated per .wsz
+    constexpr juce::int64 kMaxWinampArchiveFileBytes = 128ll * 1024ll * 1024ll;
+    constexpr int         kMaxWinampImageDim         = 8192;
+    constexpr uint64_t    kMaxWinampImagePixels      = 16ull * 1024ull * 1024ull; // <= 64 MB ARGB
 
     bool readStreamBounded (juce::InputStream& s, juce::MemoryBlock& out, size_t maxBytes)
     {
@@ -113,9 +115,11 @@ namespace
             if (n < 26)
                 return false;
             const uint32_t dibSize = readU32LE (b + 14);
-            if (dibSize == 12)
+            if (dibSize < 12u || (size_t) dibSize > n - 14u)
+                return false;
+            if (dibSize == 12u)
                 return dimsOk ((int64_t) readU16LE (b + 18), (int64_t) readU16LE (b + 20));
-            if (dibSize >= 40)
+            if (dibSize >= 40u)
             {
                 const int64_t rawW = (int64_t) readI32LE (b + 18);
                 const int64_t rawH = (int64_t) readI32LE (b + 22);
@@ -190,7 +194,7 @@ namespace
 
         const uint32_t pixelOffset = readU32LE (bytes + 10);
         const uint32_t dibSize     = readU32LE (bytes + 14);
-        if (dibSize < 12 || 14u + dibSize > size)
+        if (dibSize < 12u || (size_t) dibSize > size - 14u)
             return {};
 
         int32_t  width       = 0;
@@ -230,6 +234,14 @@ namespace
         // BI_RGB=0, BI_RLE8=1, BI_RLE4=2, BI_BITFIELDS=3
         if (compression > 3)
             return {};
+        if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)
+            return {};
+        if (compression == 1 && (bpp != 8 || topDown || isOs2Core))
+            return {};
+        if (compression == 2 && (bpp != 4 || topDown || isOs2Core))
+            return {};
+        if (compression == 3 && (isOs2Core || (bpp != 16 && bpp != 32)))
+            return {};
 
         // Bitfield masks (16-bit / 32-bit BI_BITFIELDS)
         uint32_t rMask = (bpp == 16) ? 0x7C00u : 0x00FF0000u;
@@ -261,7 +273,8 @@ namespace
             }
         }
 
-        if (pixelOffset >= size)
+        const size_t minHeaderEnd = 14u + (size_t) dibSize;
+        if ((size_t) pixelOffset < minHeaderEnd || (size_t) pixelOffset >= size)
             return {};
 
         juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
@@ -279,34 +292,43 @@ namespace
         if (compression == 1 && bpp == 8)
         {
             int x = 0;
-            int y = topDown ? 0 : (h - 1);
-            const int yStep = topDown ? 1 : -1;
-            size_t pos = pixelOffset;
-            while (pos + 1 < size && y >= 0 && y < h)
+            int y = h - 1;
+            size_t pos = (size_t) pixelOffset;
+            const size_t maxOps = (size_t) w * (size_t) h + 4096u;
+            size_t ops = 0;
+            while (pos + 1 < size && y >= 0 && y < h && ops++ < maxOps)
             {
                 const uint8_t count = bytes[pos++];
                 const uint8_t val   = bytes[pos++];
                 if (count > 0)
                 {
                     const auto px = palette[val];
-                    for (int i = 0; i < count && x < w; ++i)
+                    for (int i = 0; i < (int) count && x < w; ++i)
                         setPx (x++, y, px);
                 }
                 else
                 {
-                    if (val == 0) { x = 0; y += yStep; }
+                    if (val == 0) { x = 0; --y; }
                     else if (val == 1) { break; }
                     else if (val == 2)
                     {
                         if (pos + 1 >= size) break;
-                        x += bytes[pos++];
-                        y += (int) bytes[pos++] * yStep;
+                        const int dx = (int) bytes[pos++];
+                        const int dy = (int) bytes[pos++];
+                        x = (x > w - dx) ? w : (x + dx);
+                        y -= dy;
                     }
                     else
                     {
-                        for (int i = 0; i < val && pos < size; ++i)
-                            setPx (x++, y, palette[bytes[pos++]]);
-                        if (val & 1u) ++pos; // word align
+                        if (pos + (size_t) val > size) break;
+                        for (int i = 0; i < (int) val; ++i)
+                        {
+                            const uint8_t idx = bytes[pos++];
+                            if (x < w)
+                                setPx (x++, y, palette[idx]);
+                        }
+                        if ((val & 1u) != 0u && pos < size)
+                            ++pos; // word align
                     }
                 }
             }
@@ -316,10 +338,11 @@ namespace
         if (compression == 2 && bpp == 4)
         {
             int x = 0;
-            int y = topDown ? 0 : (h - 1);
-            const int yStep = topDown ? 1 : -1;
-            size_t pos = pixelOffset;
-            while (pos + 1 < size && y >= 0 && y < h)
+            int y = h - 1;
+            size_t pos = (size_t) pixelOffset;
+            const size_t maxOps = (size_t) w * (size_t) h + 4096u;
+            size_t ops = 0;
+            while (pos + 1 < size && y >= 0 && y < h && ops++ < maxOps)
             {
                 const uint8_t count = bytes[pos++];
                 const uint8_t val   = bytes[pos++];
@@ -327,31 +350,35 @@ namespace
                 {
                     const auto hi = palette[(val >> 4) & 0x0Fu];
                     const auto lo = palette[val & 0x0Fu];
-                    for (int i = 0; i < count && x < w; ++i)
+                    for (int i = 0; i < (int) count && x < w; ++i)
                         setPx (x++, y, (i & 1) ? lo : hi);
                 }
                 else
                 {
-                    if (val == 0) { x = 0; y += yStep; }
+                    if (val == 0) { x = 0; --y; }
                     else if (val == 1) { break; }
                     else if (val == 2)
                     {
                         if (pos + 1 >= size) break;
-                        x += bytes[pos++];
-                        y += (int) bytes[pos++] * yStep;
+                        const int dx = (int) bytes[pos++];
+                        const int dy = (int) bytes[pos++];
+                        x = (x > w - dx) ? w : (x + dx);
+                        y -= dy;
                     }
                     else
                     {
-                        const int numBytes = (val + 1) / 2;
-                        for (int i = 0; i < val; ++i)
+                        const size_t numBytes = ((size_t) val + 1u) / 2u;
+                        if (pos + numBytes > size) break;
+                        for (int i = 0; i < (int) val; ++i)
                         {
                             const size_t bi = pos + (size_t) (i / 2);
-                            if (bi >= size) break;
                             const uint8_t idx = (i & 1) ? (bytes[bi] & 0x0Fu) : ((bytes[bi] >> 4) & 0x0Fu);
-                            setPx (x++, y, palette[idx]);
+                            if (x < w)
+                                setPx (x++, y, palette[idx]);
                         }
-                        pos += (size_t) numBytes;
-                        if (numBytes & 1) ++pos;
+                        pos += numBytes;
+                        if ((numBytes & 1u) != 0u && pos < size)
+                            ++pos;
                     }
                 }
             }
@@ -681,6 +708,8 @@ juce::Image decodeSkinImageData (const void* data, size_t sizeBytes)
         auto bmp = decodeBmpToSoftwareImage (bytes, sizeBytes);
         if (bmp.isValid())
             return bmp;
+        if (sizeBytes < 34 || readU32LE (bytes + 14) < 40u || readU32LE (bytes + 30) <= 3u)
+            return {};
     }
 
     // Decode via WinWicImageLoader (pure-CPU WIC on Windows -> SoftwareImageType fallback)
@@ -1880,6 +1909,9 @@ juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
 {
     if (! wszFile.existsAsFile())
         return {};
+    const juce::int64 fileSz = wszFile.getSize();
+    if (fileSz < 22 || fileSz > kMaxWinampArchiveFileBytes)
+        return {};
     juce::MemoryBlock mb;
     if (! wszFile.loadFileAsData (mb) || mb.getSize() < 22)
         return {};
@@ -1917,10 +1949,19 @@ juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
             const int idx = findByBase (cand);
             if (idx >= 0)
             {
+                const auto* entry = zip.getEntry (idx);
+                if (entry == nullptr || entry->uncompressedSize < 0
+                    || entry->uncompressedSize > (juce::int64) kMaxWinampZipEntryBytes)
+                    continue;
+                const size_t safeScaledSz = (sz > (std::numeric_limits<size_t>::max() / 1000u))
+                                                ? std::numeric_limits<size_t>::max()
+                                                : (sz * 1000u);
+                const size_t entryCap = juce::jmin (kMaxWinampZipEntryBytes,
+                                                    juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledSz));
                 if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (idx)))
                 {
                     juce::MemoryBlock imgMb;
-                    if (readStreamBounded (*s, imgMb, kMaxWinampZipEntryBytes) && imgMb.getSize() > 8)
+                    if (readStreamBounded (*s, imgMb, entryCap) && imgMb.getSize() > 8)
                     {
                         auto img = decodeSkinImageData (imgMb.getData(), imgMb.getSize());
                         if (img.isValid())
@@ -1972,10 +2013,32 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
 
     juce::MemoryInputStream memStream (zipBytes, sizeBytes, false);
     juce::ZipFile zip (&memStream, false);
-    if (zip.getNumEntries() <= 0)
+    const int numEntries = zip.getNumEntries();
+    if (numEntries <= 0 || numEntries > 8192)
     {
         if (errorOut != nullptr) *errorOut = "Failed to open .wsz archive (not a valid ZIP).";
         return nullptr;
+    }
+
+    uint64_t declaredTotalUncomp = 0;
+    for (int i = 0; i < numEntries; ++i)
+    {
+        if (const auto* e = zip.getEntry (i))
+        {
+            if (e->uncompressedSize < 0)
+            {
+                if (errorOut != nullptr) *errorOut = "Corrupted ZIP entry size in .wsz archive.";
+                return nullptr;
+            }
+            declaredTotalUncomp += (uint64_t) e->uncompressedSize;
+            if (declaredTotalUncomp > 256ull * 1024ull * 1024ull
+                || (declaredTotalUncomp > kMaxWinampSkinTotalBytes
+                    && declaredTotalUncomp > (uint64_t) sizeBytes * 1000ull))
+            {
+                if (errorOut != nullptr) *errorOut = "Rejected .wsz archive exceeding decompression safety limits.";
+                return nullptr;
+            }
+        }
     }
 
     // Start from built-in default so any missing optional sheets degrade gracefully
@@ -2016,14 +2079,20 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         if (it == entryMap.end())
             return {};
         const auto* entry = zip.getEntry (it->second.first);
-        if (entry != nullptr && entry->uncompressedSize > (juce::int64) kMaxWinampZipEntryBytes)
+        if (entry == nullptr
+            || entry->uncompressedSize < 0
+            || entry->uncompressedSize > (juce::int64) kMaxWinampZipEntryBytes)
             return {};
         std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (it->second.first));
         if (s == nullptr)
             return {};
         if (totalInflatedBytes >= kMaxWinampSkinTotalBytes)
             return {};
-        const size_t remainingBudget = juce::jmin (kMaxWinampZipEntryBytes,
+        const size_t safeScaledArchive = (sizeBytes > (std::numeric_limits<size_t>::max() / 1000u))
+                                             ? std::numeric_limits<size_t>::max()
+                                             : (sizeBytes * 1000u);
+        const size_t ratioCap = juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledArchive);
+        const size_t remainingBudget = juce::jmin (juce::jmin (kMaxWinampZipEntryBytes, ratioCap),
                                                    kMaxWinampSkinTotalBytes - totalInflatedBytes);
         juce::MemoryBlock mb;
         if (! readStreamBounded (*s, mb, remainingBudget))
@@ -2153,6 +2222,12 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromFile (const juce::File& wszFile,
     if (! wszFile.existsAsFile())
     {
         if (errorOut != nullptr) *errorOut = "Skin file does not exist.";
+        return nullptr;
+    }
+    const juce::int64 fileSz = wszFile.getSize();
+    if (fileSz < 22 || fileSz > kMaxWinampArchiveFileBytes)
+    {
+        if (errorOut != nullptr) *errorOut = "Skin file size is invalid or exceeds 128 MB limit.";
         return nullptr;
     }
 

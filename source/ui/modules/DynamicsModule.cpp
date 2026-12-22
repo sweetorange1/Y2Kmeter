@@ -1,4 +1,5 @@
 #include "source/ui/modules/DynamicsModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include <cmath>
 
 #include "source/ui/modules/MeterWidgets.h"
@@ -292,7 +293,7 @@ float DynamicsModule::drRowValue (int row) const noexcept
 // ----------------------------------------------------------
 void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Dynamics)) return;
 
     // v2.9：使用分发器提供的高精度帧间隔
@@ -339,12 +340,36 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             crestHist[(size_t) crestHistWrite] = crestVal;
             crestHistWrite = (crestHistWrite + 1) % crestHistLen;
             ++crestHistTotal;
+            silentCrestRun_ = (crestVal <= 0.01f) ? juce::jmin (crestHistLen + 8, silentCrestRun_ + 1) : 0;
         }
     }
 
     // v2.9.2：读数类模块 30Hz 重绘（数据每帧更新，仅重绘分频）
     if ((frame.tickCount & 1ull) != 0)
         return;
+
+    const bool barsSilent = (! items.peak || (bPeakL.smoothed <= -143.5f && bPeakR.smoothed <= -143.5f
+                                           && bPeakL.peakHold <= -143.5f && bPeakR.peakHold <= -143.5f))
+                         && (! items.rms  || (bRmsL.smoothed  <= -143.5f && bRmsR.smoothed  <= -143.5f
+                                           && bRmsL.peakHold  <= -143.5f && bRmsR.peakHold  <= -143.5f));
+    const bool drSilent = (smoothedShortDR < 0.04f && smoothedIntegDR < 0.04f && smoothedCrest < 0.04f)
+                       && (flash[0] <= 0.0f && flash[1] <= 0.0f && flash[2] <= 0.0f);
+    const bool histSilent = (! items.hist) || (silentCrestRun_ >= crestHistLen);
+    if (barsSilent && drSilent && histSilent && ! hoverActive)
+    {
+        const juce::uint64 curKey =
+            ((juce::uint64) (uint32_t) getWidth() << 48)
+            ^ ((juce::uint64) (uint32_t) getHeight() << 32)
+            ^ ((juce::uint64) PinkXP::getAppearanceGeneration() * 2654435761ull)
+            ^ ((juce::uint64) ((uint32_t) itemsBitmask() | ((uint32_t) readoutStyle << 10) | ((uint32_t) colorMode << 12)));
+        if (settledSilentKey_ == curKey)
+            return;
+        settledSilentKey_ = curKey;
+        repaintFrameContent();
+        return;
+    }
+
+    settledSilentKey_ = 0;
     repaintFrameContent();
 }
 

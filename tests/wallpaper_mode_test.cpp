@@ -694,7 +694,7 @@ int main (int argc, char* argv[])
             {
                 if (auto* topWin = winamp->getTopLevelComponent(); topWin != nullptr && topWin != winamp)
                 {
-                    auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+                    auto ms = juce::Desktop::getInstance().getMainMouseSource();
                     const auto realMouse = ms.getScreenPosition().roundToInt();
                     const float sc = winamp->getRenderScale();
                     const auto mainRc = winamp->getDockLayout().getDeckBounds (y2k::winamp::DeckId::main);
@@ -732,38 +732,83 @@ int main (int argc, char* argv[])
                 check (topWin != nullptr && topWin != winamp, "T8.4 Winamp is hosted in top-level FloatingModuleWindow");
                 if (topWin != nullptr)
                 {
-                    auto& ms = juce::Desktop::getInstance().getMainMouseSource();
-                    const auto realMouse = ms.getScreenPosition().roundToInt();
+                    auto ms = juce::Desktop::getInstance().getMainMouseSource();
                     const float sc = winamp->getRenderScale();
                     const auto mainRc = winamp->getDockLayout().getDeckBounds (y2k::winamp::DeckId::main);
                     const juce::Point<float> titlePt (((float) mainRc.getX() + 90.0f) * sc,
                                                       ((float) mainRc.getY() + 7.0f) * sc);
-                    // ComponentDragger translates top-level desktop peers toward MouseInputSource::getScreenPosition(),
-                    // so anchor startOrigin (-137, -63) away from realMouse - titlePt without moving the user's cursor!
-                    const juce::Point<int> startOrigin (realMouse.x - juce::roundToInt (titlePt.x) - 137,
-                                                        realMouse.y - juce::roundToInt (titlePt.y) - 63);
-                    topWin->setTopLeftPosition (startOrigin);
-                    const auto beforeBounds = topWin->getBounds();
                     const juce::Point<float> dragPt = titlePt + juce::Point<float> (137.0f, 63.0f);
                     const auto tNow = juce::Time::getCurrentTime();
 
-                    winamp->mouseDown (juce::MouseEvent (ms, titlePt,
-                                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                         winamp, winamp, tNow, titlePt, tNow, 1, false));
-                    winamp->mouseDrag (juce::MouseEvent (ms, dragPt,
-                                                         juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                         winamp, winamp, tNow, titlePt, tNow, 1, true));
-                    winamp->mouseUp   (juce::MouseEvent (ms, dragPt,
-                                                         juce::ModifierKeys (),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                         winamp, winamp, tNow, titlePt, tNow, 1, true));
+                    const auto realMouse = ms.getScreenPosition().roundToInt();
+                    const bool cursorLockedOrUnbounded = (std::abs (realMouse.x) > 16000 || std::abs (realMouse.y) > 16000);
+                    juce::Rectangle<int> beforeBounds;
+                    int expectedDx = 137;
+                    int expectedDy = 63;
 
-                    const auto afterMouse  = ms.getScreenPosition().roundToInt();
+                    if (cursorLockedOrUnbounded && topWin->getPeer() != nullptr)
+                    {
+                        // Locked Windows desktop (GetCursorPos == FALSE): register a touch MouseInputSource positioned at
+                        // dragInPeer (touch sources return lastPointerState.position without calling Win32 GetCursorPos),
+                        // then dispatch MouseEvent with leftButtonModifier through winamp->mouseDown/mouseDrag/mouseUp!
+                        topWin->setTopLeftPosition (240, 240);
+                        beforeBounds = topWin->getBounds();
+                        auto* peer = topWin->getPeer();
+                        const auto downInPeer = topWin->getLocalPoint (winamp, titlePt);
+                        const auto dragInPeer = downInPeer + juce::Point<float> (137.0f, 63.0f);
+                        const auto tMs = juce::Time::currentTimeMillis();
+                        peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::touch, dragInPeer,
+                                                juce::ModifierKeys(), 0.0f, 0.0f, tMs, {}, 0);
+
+                        const juce::MouseInputSource* touchSrc = nullptr;
+                        auto& desk = juce::Desktop::getInstance();
+                        for (int si = 0; si < desk.getNumMouseSources(); ++si)
+                        {
+                            if (auto* s = desk.getMouseSource (si))
+                                if (s->isTouch()) { touchSrc = s; break; }
+                        }
+                        juce::MouseInputSource activeSrc = (touchSrc != nullptr) ? *touchSrc : ms;
+                        winamp->mouseDown (juce::MouseEvent (activeSrc, titlePt,
+                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, false));
+                        winamp->mouseDrag (juce::MouseEvent (activeSrc, dragPt,
+                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
+                        winamp->mouseUp   (juce::MouseEvent (activeSrc, dragPt,
+                                                             juce::ModifierKeys (),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
+                    }
+                    else
+                    {
+                        // ComponentDragger translates top-level desktop peers toward MouseInputSource::getScreenPosition(),
+                        // so anchor startOrigin (-137, -63) away from realMouse - titlePt without moving the user's cursor!
+                        const juce::Point<int> startOrigin (realMouse.x - juce::roundToInt (titlePt.x) - 137,
+                                                            realMouse.y - juce::roundToInt (titlePt.y) - 63);
+                        topWin->setTopLeftPosition (startOrigin);
+                        beforeBounds = topWin->getBounds();
+
+                        winamp->mouseDown (juce::MouseEvent (ms, titlePt,
+                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, false));
+                        winamp->mouseDrag (juce::MouseEvent (ms, dragPt,
+                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
+                        winamp->mouseUp   (juce::MouseEvent (ms, dragPt,
+                                                             juce::ModifierKeys (),
+                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
+
+                        const auto afterMouse = ms.getScreenPosition().roundToInt();
+                        expectedDx = 137 + (afterMouse.x - realMouse.x);
+                        expectedDy = 63  + (afterMouse.y - realMouse.y);
+                    }
+
                     const auto afterBounds = topWin->getBounds();
-                    const int expectedDx = 137 + (afterMouse.x - realMouse.x);
-                    const int expectedDy = 63  + (afterMouse.y - realMouse.y);
                     check (std::abs ((afterBounds.getX() - beforeBounds.getX()) - expectedDx) <= 3
                            && std::abs ((afterBounds.getY() - beforeBounds.getY()) - expectedDy) <= 3,
                            "T8.5 Dragging Winamp titlebar in Wallpaper Mode moves window freely (+137,+63) with zero wallpaper grid-snap",
@@ -1335,7 +1380,7 @@ int main (int argc, char* argv[])
 
             auto clickAt = [&] (juce::Point<int> pt)
             {
-                auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+                auto ms = juce::Desktop::getInstance().getMainMouseSource();
                 const auto tNow = juce::Time::getCurrentTime();
                 const auto p    = pt.toFloat();
                 consoleWin.mouseDown (juce::MouseEvent (ms, p, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
@@ -1387,7 +1432,7 @@ int main (int argc, char* argv[])
                 if (dumpDir != juce::File {})
                     savePng (orbSnap, dumpDir.getChildFile ("06_wallpaper_floating_orb.png"));
 
-                auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+                auto ms = juce::Desktop::getInstance().getMainMouseSource();
                 const auto tNow = juce::Time::getCurrentTime();
                 const juce::Point<float> cpt (10.0f, 10.0f);
                 consoleWin.mouseEnter (juce::MouseEvent (ms, cpt, juce::ModifierKeys (),
@@ -1622,7 +1667,7 @@ int main (int argc, char* argv[])
                 const bool flyoutShownOnHover = popup.isBackdropOptionsFlyoutVisibleForTest();
 
                 // Clicking the "Transparent / Green Screen Options" row itself MUST NOT dismiss popup or lose expanded state
-                auto& ms   = juce::Desktop::getInstance().getMainMouseSource();
+                auto ms    = juce::Desktop::getInstance().getMainMouseSource();
                 const auto tNow = juce::Time::getCurrentTime();
                 const auto rowPt = bdOptsRc.getCentre().toFloat();
                 popup.mouseUp (juce::MouseEvent (ms, rowPt, juce::ModifierKeys (),

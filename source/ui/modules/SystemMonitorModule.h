@@ -90,6 +90,7 @@ private:
                                         const std::vector<View>& views);
     void invalidateCaches() noexcept;
     juce::uint32 enabledBitmask() const noexcept;
+    juce::uint32 wantedMetricsMask() const noexcept;
     juce::uint32 subBitmask (const std::vector<View>& views) const noexcept;
 
     struct CachedTextBox
@@ -229,7 +230,9 @@ private:
     bool itemShown (Item i) const noexcept;
 
     juce::SharedResourcePointer<y2k::sys::Sampler> sampler;
-    bool subscribed = false;
+    bool         subscribed          = false;
+    juce::uint32 subscribedMask_     = 0;
+    double       subscribedInterval_ = 0.0;
 
     y2k::sys::Snapshot snap;
     juce::uint32       lastSerial = 0;

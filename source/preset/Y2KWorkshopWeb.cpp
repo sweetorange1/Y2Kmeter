@@ -64,6 +64,7 @@ namespace
         std::unordered_set<uint64_t>                       downloadingIds;
         std::unordered_set<uint64_t>                       cancelledUnsubscribeIds;
         std::atomic<bool>                                  shuttingDown  { false };
+        std::atomic<uint64_t>                              generation    { 1 };
         std::atomic<int>                                   lifecycleRefs { 0 };
         std::atomic<bool>                                  uploadActive  { false };
         std::atomic<int>                                   uploadStage   { 0 };
@@ -627,14 +628,24 @@ namespace
         return {};
     }
 
-    void launchWorker (std::function<void()> fn)
+    void postAsyncCallback (std::function<void()> fn)
+    {
+        if (! fn)
+            return;
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+            juce::MessageManager::callAsync (std::move (fn));
+        else
+            fn();
+    }
+
+    bool launchWorker (std::function<void()> fn)
     {
         std::vector<WorkerEntry> finishedToJoin;
         {
             auto& st = state();
             std::lock_guard<std::mutex> lk (st.mutex);
             if (st.shuttingDown.load (std::memory_order_acquire))
-                return;
+                return false;
 
             // Safely reap completed worker threads outside the mutex
             std::vector<WorkerEntry> stillRunning;
@@ -660,7 +671,21 @@ namespace
         for (auto& w : finishedToJoin)
             if (w.thread.joinable())
                 w.thread.join();
+        return true;
     }
+
+    struct CancelPollListener final : public juce::WebInputStream::Listener
+    {
+        uint64_t expectedGen = 0;
+
+        explicit CancelPollListener (uint64_t gen) noexcept : expectedGen (gen) {}
+
+        bool postDataSendProgress (juce::WebInputStream&, int, int) override
+        {
+            return ! state().shuttingDown.load (std::memory_order_acquire)
+                && state().generation.load (std::memory_order_acquire) == expectedGen;
+        }
+    };
 
     bool httpGetBytes (const juce::String& fullUrl,
                        juce::MemoryBlock& outBytes,
@@ -676,13 +701,15 @@ namespace
             outError = "Blocked invalid or disallowed Workshop URL.";
             return false;
         }
+        const uint64_t startGen = state().generation.load (std::memory_order_acquire);
+        CancelPollListener cancelListener (startGen);
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (fullUrl), false);
         stream->withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (4)
                .withExtraHeaders ("User-Agent: Y2Kmeter-Workshop/1.0\r\nAccept: application/json, */*\r\n");
 
         ScopedActiveStream active (stream);
-        if (! active.registered || ! stream->connect (nullptr))
+        if (! active.registered || ! stream->connect (&cancelListener))
         {
             outStatus = stream->getStatusCode();
             outError  = state().shuttingDown.load (std::memory_order_acquire)
@@ -727,6 +754,8 @@ namespace
             outError = "Blocked invalid or disallowed Workshop URL.";
             return false;
         }
+        const uint64_t startGen = state().generation.load (std::memory_order_acquire);
+        CancelPollListener cancelListener (startGen);
         juce::URL url = juce::URL (fullUrl).withPOSTData (jsonBody);
         auto stream = std::make_shared<juce::WebInputStream> (url, true);
         stream->withConnectionTimeout (timeoutMs)
@@ -734,7 +763,7 @@ namespace
                .withExtraHeaders ("User-Agent: Y2Kmeter-Workshop/1.0\r\nContent-Type: application/json\r\nAccept: application/json\r\n");
 
         ScopedActiveStream active (stream);
-        if (! active.registered || ! stream->connect (nullptr))
+        if (! active.registered || ! stream->connect (&cancelListener))
         {
             outStatus = stream->getStatusCode();
             outError  = state().shuttingDown.load (std::memory_order_acquire)
@@ -1015,7 +1044,8 @@ namespace
                 meta.codeId = juce::String (codeStd);
         }
 
-        launchWorker ([id, meta, baseUrl]() mutable
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([id, meta, baseUrl, reqGen]() mutable
         {
             juce::String err;
             if (meta.packageUrl.isEmpty() && meta.shortCode.isEmpty())
@@ -1064,10 +1094,13 @@ namespace
 
             // Notify UI immediately once package bytes are verified and unpacked so
             // "Sub & Apply" does not stall waiting for the fire-and-forget /apply telemetry POST.
-            juce::MessageManager::callAsync ([id]()
+            juce::MessageManager::callAsync ([id, reqGen]()
             {
-                if (! state().shuttingDown.load (std::memory_order_acquire))
+                if (! state().shuttingDown.load (std::memory_order_acquire)
+                    && state().generation.load (std::memory_order_acquire) == reqGen)
+                {
                     y2k::steam::workshop::detail::notifyItemsChanged (id);
+                }
             });
 
             if (ok && ! shouldRemoveUnpacked && ! state().shuttingDown.load (std::memory_order_acquire))
@@ -1079,7 +1112,13 @@ namespace
                 httpPostJson (resolveUrl (baseUrl, "/api/workshop/items/" + meta.codeId + "/apply"),
                               "{}", dummy, st, postErr, 4000);
             }
-        });
+        }))
+        {
+            std::lock_guard<std::mutex> lk (state().mutex);
+            state().downloadingIds.erase (id);
+            state().lastDownloadErrors[id] = "Workshop backend is shut down.";
+            return false;
+        }
         return true;
     }
 
@@ -1092,7 +1131,9 @@ namespace
             baseUrl = state().baseUrl;
         }
 
-        launchWorker ([req, cb = std::move (cb), baseUrl]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::QueryResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([req, cbPtr, baseUrl, reqGen]()
         {
             juce::String sortSlug = "popular";
             switch (req.sort)
@@ -1148,15 +1189,33 @@ namespace
                                                     : ("HTTP error " + std::to_string (status));
             }
 
-            if (cb)
+            if (*cbPtr)
             {
-                juce::MessageManager::callAsync ([cb = std::move (cb), res = std::move (res)]() mutable
+                juce::MessageManager::callAsync ([cbPtr, res = std::move (res), reqGen]() mutable
                 {
-                    if (! state().shuttingDown.load (std::memory_order_acquire))
-                        cb (std::move (res));
+                    if (! state().shuttingDown.load (std::memory_order_acquire)
+                        && state().generation.load (std::memory_order_acquire) == reqGen
+                        && *cbPtr)
+                    {
+                        (*cbPtr) (std::move (res));
+                    }
                 });
             }
-        });
+        }))
+        {
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::QueryResult res;
+                res.ok           = false;
+                res.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, res = std::move (res)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (res));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1169,7 +1228,9 @@ namespace
             baseUrl = state().baseUrl;
         }
 
-        launchWorker ([ids, cb = std::move (cb), baseUrl]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::QueryResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([ids, cbPtr, baseUrl, reqGen]()
         {
             y2k::steam::workshop::QueryResult res;
             res.ok = true;
@@ -1190,15 +1251,33 @@ namespace
                 }
             }
             res.totalMatching = (uint32_t) res.items.size();
-            if (cb)
+            if (*cbPtr)
             {
-                juce::MessageManager::callAsync ([cb = std::move (cb), res = std::move (res)]() mutable
+                juce::MessageManager::callAsync ([cbPtr, res = std::move (res), reqGen]() mutable
                 {
-                    if (! state().shuttingDown.load (std::memory_order_acquire))
-                        cb (std::move (res));
+                    if (! state().shuttingDown.load (std::memory_order_acquire)
+                        && state().generation.load (std::memory_order_acquire) == reqGen
+                        && *cbPtr)
+                    {
+                        (*cbPtr) (std::move (res));
+                    }
                 });
             }
-        });
+        }))
+        {
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::QueryResult res;
+                res.ok           = false;
+                res.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, res = std::move (res)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (res));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1222,7 +1301,9 @@ namespace
                 }
         }
 
-        launchWorker ([subs, cb = std::move (cb), baseUrl, submissionsRoot]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::QueryResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([subs, cbPtr, baseUrl, submissionsRoot, reqGen]()
         {
             auto buildLocalSubmissionCard = [&submissionsRoot] (const juce::DynamicObject& localObj,
                                                                 const juce::DynamicObject* serverObj,
@@ -1351,15 +1432,33 @@ namespace
                 }
             }
             res.totalMatching = (uint32_t) res.items.size();
-            if (cb)
+            if (*cbPtr)
             {
-                juce::MessageManager::callAsync ([cb = std::move (cb), res = std::move (res)]() mutable
+                juce::MessageManager::callAsync ([cbPtr, res = std::move (res), reqGen]() mutable
                 {
-                    if (! state().shuttingDown.load (std::memory_order_acquire))
-                        cb (std::move (res));
+                    if (! state().shuttingDown.load (std::memory_order_acquire)
+                        && state().generation.load (std::memory_order_acquire) == reqGen
+                        && *cbPtr)
+                    {
+                        (*cbPtr) (std::move (res));
+                    }
                 });
             }
-        });
+        }))
+        {
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::QueryResult res;
+                res.ok           = false;
+                res.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, res = std::move (res)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (res));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1433,7 +1532,9 @@ namespace
             voterId = getOrCreateVoterIdLocked();
         }
 
-        launchWorker ([id, code, baseUrl, voterId, cb = std::move (cb)]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::ActionResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([id, code, baseUrl, voterId, cbPtr, reqGen]()
         {
             auto body = std::make_unique<juce::DynamicObject>();
             body->setProperty ("voter_id", voterId);
@@ -1481,15 +1582,34 @@ namespace
                     r.errorMessage = err.isNotEmpty() ? err.toStdString()
                                                       : ("Vote failed (HTTP " + std::to_string (status) + ")");
             }
-            if (cb)
+            if (*cbPtr)
             {
-                juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable
+                juce::MessageManager::callAsync ([cbPtr, r = std::move (r), reqGen]() mutable
                 {
-                    if (! state().shuttingDown.load (std::memory_order_acquire))
-                        cb (std::move (r));
+                    if (! state().shuttingDown.load (std::memory_order_acquire)
+                        && state().generation.load (std::memory_order_acquire) == reqGen
+                        && *cbPtr)
+                    {
+                        (*cbPtr) (std::move (r));
+                    }
                 });
             }
-        });
+        }))
+        {
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::ActionResult r;
+                r.ok           = false;
+                r.itemId       = id;
+                r.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, r = std::move (r)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (r));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1529,7 +1649,9 @@ namespace
             return false;
         }
 
-        launchWorker ([id, baseUrl, subCode, editToken, cb = std::move (cb)]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::ActionResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([id, baseUrl, subCode, editToken, cbPtr, reqGen]()
         {
             auto body = std::make_unique<juce::DynamicObject>();
             if (editToken.isNotEmpty())
@@ -1563,17 +1685,33 @@ namespace
                                                           : ("Withdraw failed (HTTP " + std::to_string (status) + ")");
             }
 
-            juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable
+            juce::MessageManager::callAsync ([cbPtr, r = std::move (r), reqGen]() mutable
             {
-                if (! state().shuttingDown.load (std::memory_order_acquire))
+                if (! state().shuttingDown.load (std::memory_order_acquire)
+                    && state().generation.load (std::memory_order_acquire) == reqGen)
                 {
                     if (r.ok)
                         y2k::steam::workshop::detail::notifyItemsChanged (r.itemId);
-                    if (cb)
-                        cb (std::move (r));
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (r));
                 }
             });
-        });
+        }))
+        {
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::ActionResult r;
+                r.ok           = false;
+                r.itemId       = id;
+                r.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, r = std::move (r)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (r));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1609,7 +1747,9 @@ namespace
 
         state().uploadStage.store ((int) y2k::steam::workshop::UploadStage::preparingContent, std::memory_order_release);
 
-        launchWorker ([req, baseUrl, authorName, revisingCode, existingEditToken, cb = std::move (cb)]()
+        auto cbPtr = std::make_shared<std::function<void (y2k::steam::workshop::PublishResult)>> (std::move (cb));
+        const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+        if (! launchWorker ([req, baseUrl, authorName, revisingCode, existingEditToken, cbPtr, reqGen]()
         {
             y2k::steam::workshop::PublishResult res;
             const juce::File contentDir (juce::String::fromUTF8 (req.contentFolder.c_str()));
@@ -1761,15 +1901,35 @@ namespace
             state().uploadActive.store (false, std::memory_order_release);
             state().uploadStage.store (0, std::memory_order_release);
 
-            if (cb)
+            if (*cbPtr)
             {
-                juce::MessageManager::callAsync ([cb = std::move (cb), res = std::move (res)]() mutable
+                juce::MessageManager::callAsync ([cbPtr, res = std::move (res), reqGen]() mutable
                 {
-                    if (! state().shuttingDown.load (std::memory_order_acquire))
-                        cb (std::move (res));
+                    if (! state().shuttingDown.load (std::memory_order_acquire)
+                        && state().generation.load (std::memory_order_acquire) == reqGen
+                        && *cbPtr)
+                    {
+                        (*cbPtr) (std::move (res));
+                    }
                 });
             }
-        });
+        }))
+        {
+            state().uploadActive.store (false, std::memory_order_release);
+            state().uploadStage.store (0, std::memory_order_release);
+            if (*cbPtr)
+            {
+                y2k::steam::workshop::PublishResult res;
+                res.ok           = false;
+                res.errorMessage = "Workshop backend is shut down.";
+                postAsyncCallback ([cbPtr, res = std::move (res)]() mutable
+                {
+                    if (*cbPtr)
+                        (*cbPtr) (std::move (res));
+                });
+            }
+            return false;
+        }
         return true;
     }
 
@@ -1811,8 +1971,9 @@ void ensureRegistered()
 void retainClientLifecycle()
 {
     const int prev = state().lifecycleRefs.fetch_add (1, std::memory_order_acq_rel);
-    if (prev == 0)
-        state().shuttingDown.store (false, std::memory_order_release);
+    if (prev < 0)
+        state().lifecycleRefs.store (1, std::memory_order_release);
+    state().shuttingDown.store (false, std::memory_order_release);
 }
 
 void releaseClientLifecycle()
@@ -1822,6 +1983,7 @@ void releaseClientLifecycle()
     {
         if (prev < 1)
             state().lifecycleRefs.store (0, std::memory_order_release);
+        state().generation.fetch_add (1, std::memory_order_acq_rel);
         state().shuttingDown.store (true, std::memory_order_release);
         state().cancelAllActiveStreams();
         state().joinAllWorkers();
@@ -1831,6 +1993,7 @@ void releaseClientLifecycle()
 void shutdown()
 {
     state().lifecycleRefs.store (0, std::memory_order_release);
+    state().generation.fetch_add (1, std::memory_order_acq_rel);
     state().shuttingDown.store (true, std::memory_order_release);
     y2k::steam::workshop::detail::installCommunityBackend (nullptr);
     state().cancelAllActiveStreams();
@@ -1868,7 +2031,10 @@ void setBaseUrl (const juce::String& url)
     while (trimmed.endsWithChar ('/'))
         trimmed = trimmed.dropLastCharacters (1);
     if (trimmed.isNotEmpty())
+    {
         state().baseUrl = trimmed;
+        state().shuttingDown.store (false, std::memory_order_release);
+    }
 }
 
 juce::String getBaseUrl()
@@ -1881,6 +2047,8 @@ void setCacheRootOverride (const juce::File& dir)
 {
     std::lock_guard<std::mutex> lk (state().mutex);
     state().cacheRootOverride = dir;
+    if (dir != juce::File {})
+        state().shuttingDown.store (false, std::memory_order_release);
 }
 
 juce::File getWebWorkshopCacheRoot()
@@ -1912,7 +2080,9 @@ void fetchAndLoadPackageByCode (const juce::String& rawCodeId,
         baseUrl = state().baseUrl;
     }
 
-    launchWorker ([codeId, baseUrl, onComplete = std::move (onComplete)]()
+    auto cbPtr = std::make_shared<std::function<void (FetchPackageResult)>> (std::move (onComplete));
+    const uint64_t reqGen = state().generation.load (std::memory_order_acquire);
+    if (! launchWorker ([codeId, baseUrl, cbPtr, reqGen]()
     {
         FetchPackageResult res;
         res.codeId = codeId;
@@ -1973,15 +2143,33 @@ void fetchAndLoadPackageByCode (const juce::String& rawCodeId,
             }
         }
 
-        if (onComplete)
+        if (*cbPtr)
         {
-            juce::MessageManager::callAsync ([onComplete = std::move (onComplete), res = std::move (res)]() mutable
+            juce::MessageManager::callAsync ([cbPtr, res = std::move (res), reqGen]() mutable
             {
-                if (! state().shuttingDown.load (std::memory_order_acquire))
-                    onComplete (std::move (res));
+                if (! state().shuttingDown.load (std::memory_order_acquire)
+                    && state().generation.load (std::memory_order_acquire) == reqGen
+                    && *cbPtr)
+                {
+                    (*cbPtr) (std::move (res));
+                }
             });
         }
-    });
+    }))
+    {
+        if (*cbPtr)
+        {
+            FetchPackageResult res;
+            res.ok           = false;
+            res.codeId       = codeId;
+            res.errorMessage = "Workshop backend is shut down.";
+            postAsyncCallback ([cbPtr, res = std::move (res)]() mutable
+            {
+                if (*cbPtr)
+                    (*cbPtr) (std::move (res));
+            });
+        }
+    }
 }
 
 } // namespace y2k::workshop_web

@@ -54,6 +54,15 @@ set(Y2K_JUCE_PATCH_MARKERS
   # 0014 混合 DPI 多屏壁纸子窗缩放绑定与负坐标父容器客户区换算（v3.7.3）
   "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|y2kWallpaperMonitorScale"
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|pinnedDisplay"
+  # 0015 OpenGL 热路径零同步停顿、常驻几何缓冲、线程安全 O(1) 纹理缓存与零分配 Y-flip 上传优化（v3.7.3+）
+  "modules/juce_graphics/images/juce_Image.h|Y2K.ThreadSafeImageListeners"
+  "modules/juce_graphics/images/juce_Image.cpp|Y2K.ThreadSafeImageListeners"
+  "modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp|Y2K.FastTextureCacheLRU"
+  "modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp|Y2KContextProfileCache"
+  "modules/juce_opengl/opengl/juce_OpenGLGraphicsContext.cpp|Y2KPersistentQuadBuffers"
+  "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|Y2K.PersistentOverlayQuad"
+  "modules/juce_opengl/opengl/juce_OpenGLTexture.cpp|Y2K.FastTextureFlipScratch"
+  "modules/juce_opengl/native/juce_OpenGL_windows.h|Y2K.AttachInteropRboOnce"
 )
 
 function(y2k_verify_juce_patches juce_dir)

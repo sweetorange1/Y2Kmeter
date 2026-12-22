@@ -1072,6 +1072,8 @@ void sampleEqGraphCurve (float preampDb,
         return;
     }
 
+    const float safePreampDb = std::isfinite (preampDb) ? preampDb : 0.0f;
+
     // Smooth Catmull-Rom interpolation across the 10 EQ bands + preamp offset
     for (int i = 0; i < numPoints; ++i)
     {
@@ -1081,9 +1083,10 @@ void sampleEqGraphCurve (float preampDb,
         const int idx = juce::jlimit (0, kEqBandCount - 2, (int) std::floor (u));
         const float t = juce::jlimit (0.0f, 1.0f, u - (float) idx);
 
-        auto getVal = [&bandsDb] (int k) -> float
+        auto getVal = [&bandsDb] (int k) noexcept -> float
         {
-            return bandsDb[(size_t) juce::jlimit (0, kEqBandCount - 1, k)];
+            const float v = bandsDb[(size_t) juce::jlimit (0, kEqBandCount - 1, k)];
+            return std::isfinite (v) ? v : 0.0f;
         };
 
         const float p0 = getVal (idx - 1);
@@ -1097,9 +1100,10 @@ void sampleEqGraphCurve (float preampDb,
                                  + (-p0 + p2) * t
                                  + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
                                  + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3)
-                         + preampDb * 0.5f;
+                         + safePreampDb * 0.5f;
 
-        outCurve[i] = juce::jlimit (-1.0f, 1.0f, db / 12.0f);
+        const float norm = db / 12.0f;
+        outCurve[i] = std::isfinite (norm) ? juce::jlimit (-1.0f, 1.0f, norm) : 0.0f;
     }
 }
 

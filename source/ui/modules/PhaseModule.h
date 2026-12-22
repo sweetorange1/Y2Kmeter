@@ -142,5 +142,31 @@ private:
     juce::uint32 staticLayerFontGen       = 0;
     int themeSubToken = -1;
 
+    struct OverlayReadoutState
+    {
+        int          corrCentis    = -999999;
+        bool         corrNeg       = false;
+        int          widthPct      = -999999;
+        int          balPct        = -999999;
+        juce::uint32 lastRepaintMs = 0;
+        juce::uint32 lastAppGen    = 0;
+        bool         valid         = false;
+    };
+    OverlayReadoutState overlayState_;
+    void invalidateOverlayState() noexcept { overlayState_.valid = false; }
+
+    // 静态 GL 外凹槽 + 分割线 + Goniometer 菱形网格顶点前缀缓存
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgContent_;
+    juce::Rectangle<int> glStaticBgGonio_;
+    juce::Rectangle<int> glStaticBgDial_;
+    juce::Rectangle<int> glStaticBgWidth_;
+    juce::Rectangle<int> glStaticBgBal_;
+    juce::uint32         glStaticBgAppGen_ = 0;
+    uint8_t              glStaticBgFlags_  = 0xFFu;
+
+    int          silentSettledRun_ = 0;
+    juce::uint64 settledSilentKey_ = 0;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhaseModule)
 };

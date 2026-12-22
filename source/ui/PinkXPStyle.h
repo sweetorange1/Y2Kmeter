@@ -199,6 +199,35 @@ namespace PinkXP
     void drawDashedBorder(juce::Graphics& g, juce::Rectangle<int> area,
                           juce::Colour colour = pink400, int dash = 3);
 
+    // 1px 整数矩形边框快速路径：整数物理缩放档（1x/2x/3x/4x）下直接发射 4 条无重叠
+    //   fillRect quad（零 EdgeTable、零拐角二次混色），分数缩放档退回 drawRect 保持亚像素拐角完全一致。
+    inline void fillRectOutline1Px (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour col)
+    {
+        const int w = r.getWidth(), h = r.getHeight();
+        if (w <= 0 || h <= 0 || col.isTransparent())
+            return;
+
+        g.setColour (col);
+        const float sc = g.getInternalContext().getPhysicalPixelScaleFactor();
+        if (sc <= 0.0f || std::floor (sc) != sc)
+        {
+            g.drawRect (r, 1);
+            return;
+        }
+        if (w == 1 || h == 1)
+        {
+            g.fillRect (r);
+            return;
+        }
+        g.fillRect (r.getX(), r.getY(), w, 1);
+        g.fillRect (r.getX(), r.getBottom() - 1, w, 1);
+        if (h > 2)
+        {
+            g.fillRect (r.getX(), r.getY() + 1, 1, h - 2);
+            g.fillRect (r.getRight() - 1, r.getY() + 1, 1, h - 2);
+        }
+    }
+
     // Y2K 竖向量化渐变（把渐变分成 N 个色带，模拟 8bit 显示）
     void drawY2KGradient(juce::Graphics& g, juce::Rectangle<int> area,
                          juce::Colour top, juce::Colour bottom, int bands = 6);
@@ -508,6 +537,46 @@ namespace PinkXP
                                StaticTextFont fontKind = StaticTextFont::ui,
                                juce::Colour shadowColour = juce::Colours::transparentBlack,
                                bool translate = true);
+
+    // 高频变化数值读数的调用点私有单槽缓存：位图仅保存在调用方实例内，
+    //   绝不写入全局 1024 槽 staticTextCache（杜绝冲刷静态标签纹理），数值未变时零锁 O(1) 贴图。
+    struct DynamicTextSlot
+    {
+        StaticText   baked;
+        juce::String lastText;
+        float        lastFontHeight = 0.0f;
+        int          lastStyleFlags = 0;
+        juce::uint32 lastRgb        = 0;
+        float        lastUiScale    = 0.0f;
+        float        lastScale      = 0.0f;
+        juce::uint32 lastFontGen    = 0;
+        juce::uint32 lastLangGen    = 0;
+        bool         lastAxisFont   = false;
+        bool         lastTranslate  = false;
+
+        void draw (juce::Graphics& g,
+                   const juce::String& text,
+                   juce::Rectangle<float> area,
+                   juce::Justification justification,
+                   float fontHeight,
+                   int styleFlags,
+                   juce::Colour colour,
+                   bool axisFont = false,
+                   bool translate = false);
+
+        void draw (juce::Graphics& g,
+                   const juce::String& text,
+                   juce::Rectangle<int> area,
+                   juce::Justification justification,
+                   float fontHeight,
+                   int styleFlags,
+                   juce::Colour colour,
+                   bool axisFont = false,
+                   bool translate = false)
+        {
+            draw (g, text, area.toFloat(), justification, fontHeight, styleFlags, colour, axisFont, translate);
+        }
+    };
 
     // ==========================================================
     // UI 密度缩放（低分辨率适配）

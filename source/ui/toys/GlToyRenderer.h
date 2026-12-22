@@ -141,76 +141,6 @@ namespace y2ktoy
                 return true;
             }
 
-            // Save ALL GL state we mutate (restored via RAII guard on return)
-            struct GlStateGuard
-            {
-                GLint prevDrawFbo = 0, prevReadFbo = 0;
-                GLint prevProg = 0, prevVao = 0, prevVbo = 0;
-                GLint prevActiveTex = GL_TEXTURE0, prevTex2D = 0;
-                GLint prevBlendSrcRgb = GL_ONE, prevBlendDstRgb = GL_ZERO;
-                GLint prevBlendSrcA = GL_ONE, prevBlendDstA = GL_ZERO;
-                GLint prevBlendEqRgb = GL_FUNC_ADD, prevBlendEqA = GL_FUNC_ADD;
-                GLint prevUnpackAlign = 4, prevUnpackRowLen = 0;
-                GLboolean prevBlend = GL_FALSE, prevScissor = GL_FALSE;
-                GLboolean prevDepth = GL_FALSE, prevCull = GL_FALSE;
-                GLboolean prevSrgb = GL_FALSE;
-                GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
-
-                GlStateGuard() noexcept
-                {
-                    glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
-                    glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
-                    glGetIntegerv (GL_CURRENT_PROGRAM, &prevProg);
-                    glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVao);
-                    glGetIntegerv (GL_ARRAY_BUFFER_BINDING, &prevVbo);
-                    glGetIntegerv (GL_ACTIVE_TEXTURE, &prevActiveTex);
-                    glActiveTexture (GL_TEXTURE0);
-                    glGetIntegerv (GL_TEXTURE_BINDING_2D, &prevTex2D);
-                    glGetIntegerv (GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
-                    glGetIntegerv (GL_BLEND_DST_RGB, &prevBlendDstRgb);
-                    glGetIntegerv (GL_BLEND_SRC_ALPHA, &prevBlendSrcA);
-                    glGetIntegerv (GL_BLEND_DST_ALPHA, &prevBlendDstA);
-                    glGetIntegerv (GL_BLEND_EQUATION_RGB, &prevBlendEqRgb);
-                    glGetIntegerv (GL_BLEND_EQUATION_ALPHA, &prevBlendEqA);
-                    glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
-                   #if ! JUCE_OPENGL_ES
-                    glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevUnpackRowLen);
-                   #endif
-                    prevBlend   = glIsEnabled (GL_BLEND);
-                    prevScissor = glIsEnabled (GL_SCISSOR_TEST);
-                    prevDepth   = glIsEnabled (GL_DEPTH_TEST);
-                    prevCull    = glIsEnabled (GL_CULL_FACE);
-                    prevSrgb    = glIsEnabled (GL_FRAMEBUFFER_SRGB);
-                    glGetBooleanv (GL_COLOR_WRITEMASK, prevColorMask);
-                }
-
-                ~GlStateGuard() noexcept
-                {
-                    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, (GLuint) prevDrawFbo);
-                    glBindFramebuffer (GL_READ_FRAMEBUFFER, (GLuint) prevReadFbo);
-                    glActiveTexture (GL_TEXTURE0);
-                    glBindTexture (GL_TEXTURE_2D, (GLuint) prevTex2D);
-                    glActiveTexture ((GLenum) prevActiveTex);
-                    // EBO binding is VAO-owned state; restoring prevVao restores its EBO safely in GL 3.2 Core Profile.
-                    glBindVertexArray ((GLuint) prevVao);
-                    glBindBuffer (GL_ARRAY_BUFFER, (GLuint) prevVbo);
-                    glUseProgram ((GLuint) prevProg);
-                    glPixelStorei (GL_UNPACK_ALIGNMENT, prevUnpackAlign);
-                   #if ! JUCE_OPENGL_ES
-                    glPixelStorei (GL_UNPACK_ROW_LENGTH, prevUnpackRowLen);
-                   #endif
-                    if (prevBlend)   glEnable (GL_BLEND);            else glDisable (GL_BLEND);
-                    if (prevScissor) glEnable (GL_SCISSOR_TEST);     else glDisable (GL_SCISSOR_TEST);
-                    if (prevDepth)   glEnable (GL_DEPTH_TEST);       else glDisable (GL_DEPTH_TEST);
-                    if (prevCull)    glEnable (GL_CULL_FACE);        else glDisable (GL_CULL_FACE);
-                    if (prevSrgb)    glEnable (GL_FRAMEBUFFER_SRGB); else glDisable (GL_FRAMEBUFFER_SRGB);
-                    glBlendFuncSeparate ((GLenum) prevBlendSrcRgb, (GLenum) prevBlendDstRgb,
-                                         (GLenum) prevBlendSrcA,   (GLenum) prevBlendDstA);
-                    glBlendEquationSeparate ((GLenum) prevBlendEqRgb, (GLenum) prevBlendEqA);
-                    glColorMask (prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
-                }
-            } stateGuard;
-
             // 1) Sync dirty emoji slots into our single 1024x1024 premultiplied RGBA8 atlas
             if (dir.atlas != nullptr)
                 syncAtlasTextures (*dir.atlas);
@@ -224,12 +154,23 @@ namespace y2ktoy
                 return true;
             }
 
+            // Deterministic post-component GL state guard (zero synchronous glGet*/glIsEnabled stalls).
+            // Runs immediately after JUCE drawComponentBuffer(), where the target draw FBO is already bound.
+            struct GlPostComponentStateReset
+            {
+                ~GlPostComponentStateReset() noexcept
+                {
+                    glBindVertexArray (0);
+                    glBindBuffer (GL_ARRAY_BUFFER, 0);
+                    glUseProgram (0);
+                    glActiveTexture (GL_TEXTURE0);
+                    glBindTexture (GL_TEXTURE_2D, 0);
+                    glBlendEquationSeparate (GL_FUNC_ADD, GL_FUNC_ADD);
+                    glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                }
+            } stateReset;
+
             // 3) Configure state & premultiplied Porter-Duff Source-Over blending
-            //    Preserve active offscreen capture FBO (e.g. customFbo / GlOpacityPass / macOS layer FBO)
-            const GLuint targetFbo = (stateGuard.prevDrawFbo != 0)
-                                         ? (GLuint) stateGuard.prevDrawFbo
-                                         : ctx.getFrameBufferID();
-            glBindFramebuffer (GL_FRAMEBUFFER, targetFbo);
             glDisable (GL_FRAMEBUFFER_SRGB);
             glDisable (GL_SCISSOR_TEST);
             glDisable (GL_DEPTH_TEST);
@@ -270,13 +211,19 @@ namespace y2ktoy
             const GLsizeiptr vBytes = (GLsizeiptr) (vertsScratch_.size() * sizeof (GlToyVertex));
             const GLsizeiptr iBytes = (GLsizeiptr) (indicesScratch_.size() * sizeof (uint16_t));
 
+            auto roundUp4K = [] (GLsizeiptr n, GLsizeiptr minBytes) noexcept -> GLsizeiptr
+            {
+                const GLsizeiptr clamped = (std::max) (n, minBytes);
+                return (clamped + 4095) & ~GLsizeiptr (4095);
+            };
+
             glBindBuffer (GL_ARRAY_BUFFER, vbo_);
-            vboCapacityBytes_ = std::max (vboCapacityBytes_, vBytes);
+            vboCapacityBytes_ = (std::max) (vboCapacityBytes_, roundUp4K (vBytes, 16384));
             glBufferData (GL_ARRAY_BUFFER, vboCapacityBytes_, nullptr, GL_STREAM_DRAW);
             glBufferSubData (GL_ARRAY_BUFFER, 0, vBytes, vertsScratch_.data());
 
             glBindBuffer (GL_ELEMENT_ARRAY_BUFFER, ebo_);
-            eboCapacityBytes_ = std::max (eboCapacityBytes_, iBytes);
+            eboCapacityBytes_ = (std::max) (eboCapacityBytes_, roundUp4K (iBytes, 4096));
             glBufferData (GL_ELEMENT_ARRAY_BUFFER, eboCapacityBytes_, nullptr, GL_STREAM_DRAW);
             glBufferSubData (GL_ELEMENT_ARRAY_BUFFER, 0, iBytes, indicesScratch_.data());
 
@@ -393,16 +340,37 @@ namespace y2ktoy
             glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-            // Allocate cleared transparent 1024x1024 RGBA8 backing texture once so 1px gutters are zeroed.
-            std::vector<uint8_t> zeros ((size_t) EmojiAtlasLayout::kAtlasWidth
-                                        * (size_t) EmojiAtlasLayout::kAtlasHeight * 4u, 0u);
-            glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-           #if ! JUCE_OPENGL_ES
-            glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
-           #endif
+            // Allocate cleared transparent 1024x1024 RGBA8 backing texture once on GPU
+            // (zero 4 MB CPU vector allocation / PCIe zero-upload).
             glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8,
                           EmojiAtlasLayout::kAtlasWidth, EmojiAtlasLayout::kAtlasHeight,
-                          0, GL_RGBA, GL_UNSIGNED_BYTE, zeros.data());
+                          0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            {
+                GLint prevDrawFbo = 0;
+                GLfloat prevClear[4] { 0.0f, 0.0f, 0.0f, 0.0f };
+                GLboolean prevColorMask[4] { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+                const GLboolean prevScissor = glIsEnabled (GL_SCISSOR_TEST);
+                glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+                glGetFloatv (GL_COLOR_CLEAR_VALUE, prevClear);
+                glGetBooleanv (GL_COLOR_WRITEMASK, prevColorMask);
+
+                GLuint clearFbo = 0;
+                glGenFramebuffers (1, &clearFbo);
+                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, clearFbo);
+                glFramebufferTexture2D (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, atlasTex_, 0);
+                if (prevScissor)
+                    glDisable (GL_SCISSOR_TEST);
+                glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+                glClear (GL_COLOR_BUFFER_BIT);
+
+                glClearColor (prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+                glColorMask (prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+                if (prevScissor)
+                    glEnable (GL_SCISSOR_TEST);
+                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, (GLuint) prevDrawFbo);
+                glDeleteFramebuffers (1, &clearFbo);
+            }
 
             glPixelStorei (GL_UNPACK_ALIGNMENT, prevUnpackAlign);
            #if ! JUCE_OPENGL_ES
@@ -454,6 +422,9 @@ namespace y2ktoy
                 glTexSubImage2D (GL_TEXTURE_2D, 0, slot.x, slot.y, slot.w, slot.h,
                                  GL_RGBA, GL_UNSIGNED_BYTE, up.premulRgba.data());
             }
+
+            glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+            glBindTexture (GL_TEXTURE_2D, 0);
         }
 
         std::unique_ptr<juce::OpenGLShaderProgram> shader_;

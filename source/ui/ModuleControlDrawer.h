@@ -280,6 +280,16 @@ private:
     bool dragHadValueChange_ = false;
     bool layoutDirty_ = true;
     bool refreshingLayout_ = false;
+    bool themeDirtyWhileClosed_ = false;
+    juce::uint32 groupsRevision_ = 1;
+    DrawerMetrics cachedMetrics_;
+    bool          metricsCacheValid_ = false;
+    float         metricsUiScale_    = 0.0f;
+    juce::uint32  metricsFontGen_    = 0;
+    juce::uint32  metricsLangGen_    = 0;
+    juce::uint32  metricsGroupsRev_  = 0;
+    bool          metricsUseTabs_    = false;
+    juce::String  metricsTitle_;
     int  lastInnerWidth = -1;
     int  lastInnerHeight = 0;
     int  lastOuterW_ = -1;

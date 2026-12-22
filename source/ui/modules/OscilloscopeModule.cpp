@@ -1,4 +1,5 @@
 #include "source/ui/modules/OscilloscopeModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1011,7 +1012,7 @@ void OscilloscopeModule::setHoldActiveForTest (bool active)
 // ----------------------------------------------------------
 void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     processFrameSnapshot (frame);
 }
 
@@ -1023,6 +1024,62 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
     if (n <= 0)
         return;
     const double fs = hub.getSampleRate();
+
+    const float framePeak = y2k::lab::findStereoTailPeakAbs (frame.oscL.data(), frame.oscR.data(), n, n);
+    const auto curCanvas = getCanvasBounds (getContentBounds());
+    const auto curAppGen = PinkXP::getAppearanceGeneration();
+    const juce::uint64 curSilentKey =
+        ((juce::uint64) (uint32_t) curCanvas.getWidth() << 48)
+        ^ ((juce::uint64) (uint32_t) curCanvas.getHeight() << 32)
+        ^ ((juce::uint64) curAppGen * 2654435761ull)
+        ^ ((juce::uint64) ((uint32_t) displayMode
+                         | ((uint32_t) waveSyncMode << 3)
+                         | ((uint32_t) pitchCycle << 5)
+                         | ((uint32_t) (waveChannel & 7) << 7)
+                         | ((uint32_t) waveColor << 10)
+                         | ((uint32_t) scatterColor << 15)
+                         | (showGrid ? (1u << 20) : 0u)
+                         | (showRings ? (1u << 21) : 0u)
+                         | (fillWave ? (1u << 22) : 0u)
+                         | (bandColour ? (1u << 23) : 0u)
+                         | (PinkXP::isChromaKeySkin() ? (1u << 24) : 0u)));
+
+    if (! hold.active && ! holdPendingStart)
+    {
+        if (framePeak == 0.0f)
+        {
+            const std::uint64_t totalNow = (std::uint64_t) frame.oscTotalSamples;
+            const std::uint64_t deltaNow = (hasIngestedOsc && totalNow >= lastIngestedOscTotal)
+                                               ? std::min<std::uint64_t> (totalNow - lastIngestedOscTotal, (std::uint64_t) n)
+                                               : (std::uint64_t) n;
+            silentSamplesRun_ = std::min<std::uint64_t> ((std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize * 2u,
+                                                         silentSamplesRun_ + deltaNow);
+            silentTrailDecaySec_ = juce::jmin (30.0f, silentTrailDecaySec_ + frame.dtSec);
+
+            const bool waveSettled = (displayMode == DisplayMode::waveform)
+                                  && (silentSamplesRun_ >= (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
+            const float scatterSettleSec = 4.5f / juce::jmax (0.2f, fadeSpeed);
+            const bool scatterSettled = (displayMode != DisplayMode::waveform)
+                                     && (! trailNeedsClear)
+                                     && (silentTrailDecaySec_ >= scatterSettleSec);
+            if ((waveSettled || scatterSettled) && settledSilentKey_ == curSilentKey)
+            {
+                lastIngestedOscTotal = totalNow;
+                hasIngestedOsc       = true;
+                return;
+            }
+        }
+        else
+        {
+            silentSamplesRun_    = 0;
+            silentTrailDecaySec_ = 0.0f;
+            settledSilentKey_    = 0;
+        }
+    }
+    else
+    {
+        settledSilentKey_ = 0;
+    }
 
     // 始终把新增的连续立体声样本无缺口压入 liveSync（采样率变化或重置自动处理）
     liveSync.prepare (fs);
@@ -1134,15 +1191,18 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
     //   · 与上周期的 gain 差 <10% 则不缩放，避免频繁抖动
     if (scatter && autoGain && n > 0 && ! frozenHoldSteady)
     {
-        float frameMax = 0.0f;
+        float frameMaxSq = 0.0f;
         const int nr = juce::jmin (snapshotL.size(), snapshotR.size());
+        const float* const pL = snapshotL.getRawDataPointer();
+        const float* const pR = snapshotR.getRawDataPointer();
         for (int i = 0; i < nr; ++i)
         {
-            const float l = snapshotL.getUnchecked(i);
-            const float r = snapshotR.getUnchecked(i);
-            const float dist = std::sqrt (l * l + r * r);
-            if (dist > frameMax) frameMax = dist;
+            const float l = pL[i];
+            const float r = pR[i];
+            const float distSq = l * l + r * r;
+            if (distSq > frameMaxSq) frameMaxSq = distSq;
         }
+        const float frameMax = (frameMaxSq > 0.0f) ? std::sqrt (frameMaxSq) : 0.0f;
         if (frameMax > periodicMaxAccum)
             periodicMaxAccum = frameMax;
 
@@ -1191,6 +1251,18 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
 
     // v2.9.3：同步生成 GL 直渲染快照（waveform / XY / Lissajous 三种模式）
     buildGlSnapshot();
+
+    if (! hold.active && ! holdPendingStart && framePeak == 0.0f)
+    {
+        const bool waveSettled = (displayMode == DisplayMode::waveform)
+                              && (silentSamplesRun_ >= (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
+        const float scatterSettleSec = 4.5f / juce::jmax (0.2f, fadeSpeed);
+        const bool scatterSettled = (displayMode != DisplayMode::waveform)
+                                 && (! trailNeedsClear)
+                                 && (silentTrailDecaySec_ >= scatterSettleSec);
+        if (waveSettled || scatterSettled)
+            settledSilentKey_ = curSilentKey;
+    }
 
     // GL 已接管且覆层文字（自动缩放倍率/环标签）未变化时，仅唤醒宿主 GL 线程出帧，
     //   避免 4~6 路示波器每帧触发 60Hz JUCE 软件 CachedImage 重绘与纹理上传。
@@ -1865,66 +1937,92 @@ void OscilloscopeModule::buildGlSnapshot()
         const float baseRadius = (float) juce::jmin (innerXY.getWidth(), innerXY.getHeight()) * 0.45f;
         const float gain = autoGainFactor;
 
-        // 标尺环（绿幕不画；全风格平滑反走样圆环，Chrome 激光蚀刻 / Glass 轻反光 / Neon 虚线辉光 / CRT 磷光 / Modern 细实线）
-        if (showRings && ! chromaKey && tokens.gridStyle != PinkXP::GridStyle::none)
+        // 标尺环（绿幕不画；全风格平滑反走样圆环，静态几何缓存消除每帧 1,024 次 sin/cos）
+        if (glStaticRingsCanvas_ != canvas
+            || glStaticRingsAppGen_ != curAppGen
+            || std::abs (glStaticRingsGain_ - gain) > 1.0e-5f
+            || glStaticRingsShow_ != showRings
+            || glStaticRingsChroma_ != chromaKey)
         {
-            const float ringFrac[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
-            const auto ringClip = canvas.toFloat().reduced (1.0f);
-            constexpr int ringSegs = 64;
-            const bool dashed   = (tokens.gridStyle == PinkXP::GridStyle::dashedTech);
-            const bool phosphor = (tokens.gridStyle == PinkXP::GridStyle::phosphorCrosshair);
-            const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
-            const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-            const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-            const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-            const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
-            const auto ringCol  = isChrome
-                                      ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.38f)
-                                            .withAlpha (darkBg ? 0.30f : 0.26f)
-                                      : isNeon
-                                            ? PinkXP::pink300.withAlpha (0.36f)
-                                            : phosphor
-                                                  ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.38f)
-                                                  : PinkXP::pink300.withAlpha (
-                                                        isModern ? juce::jlimit (0.12f, 0.24f, tokens.gridMajorAlpha * 1.05f)
-                                                                 : juce::jlimit (0.16f, 0.38f, tokens.gridMajorAlpha * 1.10f));
-            const auto outerSpecRim = juce::Colours::white.withAlpha (darkBg ? 0.14f : 0.24f);
-
-            for (int ri = 0; ri < 4; ++ri)
+            glStaticRingsVerts_.clear();
+            if (showRings && ! chromaKey && tokens.gridStyle != PinkXP::GridStyle::none)
             {
-                const float rr = baseRadius * gain * ringFrac[ri];
-                if (rr < 2.0f) continue;
+                const float ringFrac[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
+                const auto ringClip = canvas.toFloat().reduced (1.0f);
+                static constexpr int ringSegs = 64;
+                const bool dashed   = (tokens.gridStyle == PinkXP::GridStyle::dashedTech);
+                const bool phosphor = (tokens.gridStyle == PinkXP::GridStyle::phosphorCrosshair);
+                const bool isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
+                const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+                const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+                const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                const bool darkBg   = PinkXP::content.getPerceivedBrightness() < 0.5f;
+                const auto ringCol  = isChrome
+                                          ? PinkXP::pink300.interpolatedWith (PinkXP::hl, 0.38f)
+                                                .withAlpha (darkBg ? 0.30f : 0.26f)
+                                          : isNeon
+                                                ? PinkXP::pink300.withAlpha (0.36f)
+                                                : phosphor
+                                                      ? PinkXP::sel.interpolatedWith (PinkXP::pink300, 0.45f).withAlpha (0.38f)
+                                                      : PinkXP::pink300.withAlpha (
+                                                            isModern ? juce::jlimit (0.12f, 0.24f, tokens.gridMajorAlpha * 1.05f)
+                                                                     : juce::jlimit (0.16f, 0.38f, tokens.gridMajorAlpha * 1.10f));
+                const auto outerSpecRim = juce::Colours::white.withAlpha (darkBg ? 0.14f : 0.24f);
 
-                for (int s = 0; s < ringSegs; ++s)
+                static const auto unitCircle = []()
                 {
-                    if (dashed && (s & 1) != 0)
-                        continue;
-
-                    const float a0 = juce::MathConstants<float>::twoPi * (float) s       / (float) ringSegs;
-                    const float a1 = juce::MathConstants<float>::twoPi * (float) (s + 1) / (float) ringSegs;
-                    float x0 = cxx + rr * std::cos (a0), y0 = cyy + rr * std::sin (a0);
-                    float x1 = cxx + rr * std::cos (a1), y1 = cyy + rr * std::sin (a1);
-
-                    if (! clipSegmentToRect (x0, y0, x1, y1, ringClip))
-                        continue;
-
-                    if (phosphor && tokens.glowIntensity > 0.0f)
-                        appendLineSegment (snap->vertices, x0, y0, x1, y1, 1.25f,
-                                           ringCol.withMultipliedAlpha (0.28f));
-                    else if (isNeon)
-                        appendLineSegment (snap->vertices, x0, y0, x1, y1, 1.25f,
-                                           PinkXP::sel.withAlpha (0.18f));
-                    appendLineSegment (snap->vertices, x0, y0, x1, y1, isModern ? 0.45f : (isChrome ? 0.48f : 0.50f), ringCol);
-                    if ((isChrome || isGlass) && ri == 3)
+                    std::array<std::pair<float, float>, ringSegs + 1> lut {};
+                    for (int s = 0; s <= ringSegs; ++s)
                     {
-                        float rx0 = cxx + (rr + 0.85f) * std::cos (a0), ry0 = cyy + (rr + 0.85f) * std::sin (a0);
-                        float rx1 = cxx + (rr + 0.85f) * std::cos (a1), ry1 = cyy + (rr + 0.85f) * std::sin (a1);
-                        if (clipSegmentToRect (rx0, ry0, rx1, ry1, ringClip))
-                            appendLineSegment (snap->vertices, rx0, ry0, rx1, ry1, 0.36f, outerSpecRim);
+                        const float a = juce::MathConstants<float>::twoPi * (float) s / (float) ringSegs;
+                        lut[(size_t) s] = { std::cos (a), std::sin (a) };
+                    }
+                    return lut;
+                }();
+
+                for (int ri = 0; ri < 4; ++ri)
+                {
+                    const float rr = baseRadius * gain * ringFrac[ri];
+                    if (rr < 2.0f) continue;
+
+                    for (int s = 0; s < ringSegs; ++s)
+                    {
+                        if (dashed && (s & 1) != 0)
+                            continue;
+
+                        const float c0 = unitCircle[(size_t) s].first,       s0 = unitCircle[(size_t) s].second;
+                        const float c1 = unitCircle[(size_t) (s + 1)].first, s1 = unitCircle[(size_t) (s + 1)].second;
+                        float x0 = cxx + rr * c0, y0 = cyy + rr * s0;
+                        float x1 = cxx + rr * c1, y1 = cyy + rr * s1;
+
+                        if (! clipSegmentToRect (x0, y0, x1, y1, ringClip))
+                            continue;
+
+                        if (phosphor && tokens.glowIntensity > 0.0f)
+                            appendLineSegment (glStaticRingsVerts_, x0, y0, x1, y1, 1.25f,
+                                               ringCol.withMultipliedAlpha (0.28f));
+                        else if (isNeon)
+                            appendLineSegment (glStaticRingsVerts_, x0, y0, x1, y1, 1.25f,
+                                               PinkXP::sel.withAlpha (0.18f));
+                        appendLineSegment (glStaticRingsVerts_, x0, y0, x1, y1, isModern ? 0.45f : (isChrome ? 0.48f : 0.50f), ringCol);
+                        if ((isChrome || isGlass) && ri == 3)
+                        {
+                            float rx0 = cxx + (rr + 0.85f) * c0, ry0 = cyy + (rr + 0.85f) * s0;
+                            float rx1 = cxx + (rr + 0.85f) * c1, ry1 = cyy + (rr + 0.85f) * s1;
+                            if (clipSegmentToRect (rx0, ry0, rx1, ry1, ringClip))
+                                appendLineSegment (glStaticRingsVerts_, rx0, ry0, rx1, ry1, 0.36f, outerSpecRim);
+                        }
                     }
                 }
             }
+            glStaticRingsCanvas_ = canvas;
+            glStaticRingsAppGen_ = curAppGen;
+            glStaticRingsGain_   = gain;
+            glStaticRingsShow_   = showRings;
+            glStaticRingsChroma_ = chromaKey;
         }
+        if (! glStaticRingsVerts_.empty())
+            snap->vertices.insert (snap->vertices.end(), glStaticRingsVerts_.begin(), glStaticRingsVerts_.end());
 
         // 背景段（凹陷 / 网格 / 标尺环）直接画后缓冲；之后的点云按层进残影 FBO
         snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
@@ -2502,7 +2600,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
 
                 if (tokens.gridStyle == PinkXP::GridStyle::dashedTech)
                 {
-                    constexpr int ringSegs = 64;
+                    static constexpr int ringSegs = 64;
                     for (int s = 0; s < ringSegs; s += 2)
                     {
                         const float a0 = juce::MathConstants<float>::twoPi * (float) s / (float) ringSegs;

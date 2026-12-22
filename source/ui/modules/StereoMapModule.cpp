@@ -1,4 +1,5 @@
 #include "source/ui/modules/StereoMapModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -263,6 +264,8 @@ StereoMapModule::StereoMapModule (AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        settledSilent_   = false;
+        glStaticBgDirty_ = true;
         buildGlSnapshot();
         repaint();
     });
@@ -286,6 +289,8 @@ void StereoMapModule::setMode (Mode m)
         return;
 
     mode = m;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
 
     // 切入 MONO 时丢掉旧缓存，第一帧直接对齐目标值：
     //   否则曲线会从上一轮（可能是几分钟前）的遗留值慢慢爬过来。
@@ -301,7 +306,8 @@ void StereoMapModule::setFftMode (FftMode m)
     if (fftMode == m)
         return;
 
-    fftMode = m;
+    fftMode        = m;
+    settledSilent_ = false;
     panByBand.clear();
     strengthByBand.clear();
     levelDbByBand.clear();
@@ -330,7 +336,9 @@ void StereoMapModule::setFftScale (y2k::fscale::Scale s)
     if (fftScale == s)
         return;
 
-    fftScale = s;
+    fftScale         = s;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
 
     // 每个频段对应的频率变了：平滑缓存全部作废，第一帧直接对齐目标
     panByBand.clear();
@@ -372,6 +380,7 @@ void StereoMapModule::setVisualStyle (VisualStyle s)
 {
     if (visualStyle == s) return;
     visualStyle = s;
+    settledSilent_ = false;
     buildGlSnapshot();
     repaint();
 }
@@ -380,6 +389,8 @@ void StereoMapModule::setFreqRange (FreqRange r)
 {
     if (freqRange == r) return;
     freqRange = r;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
     panByBand.clear();
     strengthByBand.clear();
     levelDbByBand.clear();
@@ -399,6 +410,7 @@ void StereoMapModule::setPeakHold (bool on)
 {
     if (peakHoldEnabled == on) return;
     peakHoldEnabled = on;
+    settledSilent_  = false;
     if (! peakHoldEnabled)
     {
         peakPanByBand.clear();
@@ -411,6 +423,7 @@ void StereoMapModule::setPeakHold (bool on)
 void StereoMapModule::setCancelScalePct (float pct)
 {
     cancelFullScale = juce::jlimit (0.20f, 1.00f, pct * 0.01f);
+    settledSilent_  = false;
     buildGlSnapshot();
     repaint();
 }
@@ -418,7 +431,9 @@ void StereoMapModule::setCancelScalePct (float pct)
 void StereoMapModule::setShowGrid (bool on)
 {
     if (showGrid == on) return;
-    showGrid = on;
+    showGrid         = on;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
     buildGlSnapshot();
     repaint();
 }
@@ -426,7 +441,9 @@ void StereoMapModule::setShowGrid (bool on)
 void StereoMapModule::setShowLabels (bool on)
 {
     if (showLabels == on) return;
-    showLabels = on;
+    showLabels       = on;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
     buildGlSnapshot();
     repaint();
 }
@@ -434,7 +451,9 @@ void StereoMapModule::setShowLabels (bool on)
 void StereoMapModule::setColorMode (y2k::palette::PaletteId m)
 {
     if (colorMode == m) return;
-    colorMode = m;
+    colorMode        = m;
+    settledSilent_   = false;
+    glStaticBgDirty_ = true;
     buildGlSnapshot();
     repaint();
 }
@@ -567,15 +586,55 @@ void StereoMapModule::layoutContent (juce::Rectangle<int> contentBounds)
 {
     // 尺寸守卫：只在画布尺寸变化时重建快照（避免 layout 每帧触发重建）
     if (glCanvasSizeChanged (getGlCanvasBounds (contentBounds)))
+    {
+        settledSilent_   = false;
+        glStaticBgDirty_ = true;
         buildGlSnapshot();
+    }
 }
 
 void StereoMapModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Spectrum)) return;
 
     computeStereoMap (frame.dtSec);
+
+    bool anyVisibleSignal = false;
+    for (float s : strengthByBand)
+    {
+        if (s >= 0.015f)
+        {
+            anyVisibleSignal = true;
+            break;
+        }
+    }
+    if (! anyVisibleSignal && peakHoldEnabled)
+    {
+        if (mode == Mode::pan)
+        {
+            for (float p : peakPanByBand)
+                if (std::abs (p) >= 1.0e-3f) { anyVisibleSignal = true; break; }
+        }
+        else
+        {
+            for (float c : peakCancelByBand)
+                if (c >= 1.0e-3f) { anyVisibleSignal = true; break; }
+        }
+    }
+
+    if (! anyVisibleSignal && ! hoverActive)
+    {
+        if (settledSilent_)
+            return;
+        settledSilent_ = true;
+        buildGlSnapshot();
+        if (! requestGlFrameOnly())
+            repaintFrameContent();
+        return;
+    }
+
+    settledSilent_ = false;
     buildGlSnapshot();
     if (hoverActive || ! requestGlFrameOnly())
         repaintFrameContent();
@@ -599,10 +658,44 @@ void StereoMapModule::computeStereoMap (float dtSec)
             return;
     }
 
-    std::vector<float> targetPan ((size_t) bandCount, 0.0f);
-    std::vector<float> targetStrength ((size_t) bandCount, 0.0f);
-    std::vector<float> targetLevelDb ((size_t) bandCount, -100.0f);
-    std::vector<float> targetCancel ((size_t) bandCount, 0.0f);
+    if (bandCoeffsCount_ != bandCount
+        || bandCoeffsFLo_ != fLo
+        || bandCoeffsFHi_ != fHi
+        || bandCoeffsScale_ != fftScale)
+    {
+        bandCoeffs_.resize ((size_t) bandCount);
+        for (int i = 0; i < bandCount; ++i)
+        {
+            const float t    = (bandCount > 1) ? (float) i / (float) (bandCount - 1) : 0.0f;
+            const float sqT  = std::sqrt (t);
+            const float freq = freqAt (t);
+            const float gate = juce::jmap (sqT, 0.006f, 0.002f);
+            auto& bc         = bandCoeffs_[(size_t) i];
+            bc.visDb          = visibilityDb (freq);
+            bc.floorDb        = blackFloorDb (t);
+            bc.expStrength    = juce::jmap (sqT, 1.0f, 0.78f);
+            bc.expLevelAct    = juce::jmap (sqT, 1.05f, 0.70f);
+            bc.gate           = gate;
+            bc.invOneMinusGate = 1.0f / juce::jmax (1.0e-4f, 1.0f - gate);
+            bc.expRelAct      = juce::jmap (sqT, 0.85f, 0.45f);
+            bc.actFloorMul    = juce::jmap (sqT, 0.42f, 0.18f);
+            bc.panBoost       = juce::jmap (sqT, 1.02f, 1.25f);
+            bc.strengthFloor  = juce::jmap (sqT, 0.32f, 0.74f);
+        }
+        bandCoeffsCount_ = bandCount;
+        bandCoeffsFLo_   = fLo;
+        bandCoeffsFHi_   = fHi;
+        bandCoeffsScale_ = fftScale;
+    }
+
+    targetPanScratch_.assign ((size_t) bandCount, 0.0f);
+    targetStrengthScratch_.assign ((size_t) bandCount, 0.0f);
+    targetLevelDbScratch_.assign ((size_t) bandCount, -100.0f);
+    targetCancelScratch_.assign ((size_t) bandCount, 0.0f);
+    auto& targetPan      = targetPanScratch_;
+    auto& targetStrength = targetStrengthScratch_;
+    auto& targetLevelDb  = targetLevelDbScratch_;
+    auto& targetCancel   = targetCancelScratch_;
 
     // 相对门限基于原始幅度，不吃 slope，避免低频被视觉补偿反向压制。
     float framePeakRaw = 0.0f;
@@ -617,8 +710,7 @@ void StereoMapModule::computeStereoMap (float dtSec)
 
     for (int i = 0; i < bandCount; ++i)
     {
-        const float t = (bandCount > 1) ? (float) i / (float) (bandCount - 1) : 0.0f;
-        const float freq = freqAt (t);
+        const auto& bc   = bandCoeffs_[(size_t) i];
         const float lRaw = juce::jmax (0.0f, magsL.getUnchecked (i));
         const float rRaw = juce::jmax (0.0f, magsR.getUnchecked (i));
         const float signalRaw = juce::jmax (lRaw, rRaw);
@@ -627,60 +719,40 @@ void StereoMapModule::computeStereoMap (float dtSec)
         const float lrDb = 20.0f * std::log10 ((lRaw + 1.0e-8f) / (rRaw + 1.0e-8f));
         const float rawPan = juce::jlimit (-1.0f, 1.0f, lrDb / kPanFullScaleDb);
 
-        // 可见度 = Spectrum 的 4.5dB/oct slope + 只作用于亮度的高频提升。
-        //   直接在 dB 域相加，省掉一次 pow/log 往返。声像位置不受影响。
-        const float dbVis = 20.0f * std::log10 (juce::jmax (1.0e-8f, signalRaw))
-                          + visibilityDb (freq);
-        // 黑场随频率抬高（低频 -90dB → 高频 -66dB），抵掉高频增益，
-        // 避免把 FFT 噪声底点亮成雾状曲线。
-        const float floorDb = blackFloorDb (t);
+        // 一次计算原始 dBFS，同时供可见度与非线性阻尼复用
+        const float dbRaw = 20.0f * std::log10 (juce::jmax (1.0e-8f, signalRaw));
+        const float dbVis = dbRaw + bc.visDb;
+        const float floorDb = bc.floorDb;
         float strength = juce::jlimit (0.0f, 1.0f, (dbVis - floorDb) / (0.0f - floorDb));
-        // 高频侧再做一次轻微提亮：中低电平更接近满值，曲线不至于断成虚点。
-        strength = std::pow (strength, juce::jmap (std::sqrt (t), 1.0f, 0.78f));
+        strength = std::pow (strength, bc.expStrength);
 
         // 非线性阻尼：频带达到 -25 dB 后直接取消阻尼。
-        const float dbRaw = 20.0f * std::log10 (juce::jmax (1.0e-8f, signalRaw));
         float levelActivity = 1.0f;
         if (dbRaw < -25.0f)
         {
             const float x = juce::jlimit (0.0f, 1.0f, (dbRaw + 80.0f) / 55.0f); // -80..-25 -> 0..1
-            const float exp = juce::jmap (std::sqrt (t), 1.05f, 0.70f);
-            levelActivity = std::pow (x, exp);
+            levelActivity = std::pow (x, bc.expLevelAct);
         }
 
         // 相对主峰门（弱带降噪），不在强带上制造额外阻尼。
         float rel = (framePeakRaw > 1.0e-8f) ? (signalRaw / framePeakRaw) : 0.0f;
-        const float gate = juce::jmap (std::sqrt (t), 0.006f, 0.002f);
-        rel = juce::jlimit (0.0f, 1.0f, (rel - gate) / juce::jmax (1.0e-4f, 1.0f - gate));
-        const float relActivity = std::pow (rel, juce::jmap (std::sqrt (t), 0.85f, 0.45f));
+        rel = juce::jlimit (0.0f, 1.0f, (rel - bc.gate) * bc.invOneMinusGate);
+        const float relActivity = std::pow (rel, bc.expRelAct);
 
-        // 方向可信度下限：仅在真实可听信号（> -70 dBFS，于 -52 dBFS 满置信）存在时生效，
-        //   彻底杜绝 8K/Multi-Res 窄主瓣乐音之间的 -90 dBFS 旁瓣空谷制造伪随机 L/R 方波梳齿尖刺！
+        // 方向可信度下限：仅在真实可听信号（> -70 dBFS，于 -52 dBFS 满置信）存在时生效
         const float presenceGate = juce::jlimit (0.0f, 1.0f, (dbRaw + 70.0f) / 18.0f);
         const float panConfidence = juce::jlimit (0.0f, 1.0f, std::abs (lrDb) / kPanFullScaleDb)
                                   * (presenceGate * presenceGate);
-        const float activityFloor = juce::jmap (std::sqrt (t), 0.42f, 0.18f) * panConfidence;
+        const float activityFloor = bc.actFloorMul * panConfidence;
 
         float activityFinal = juce::jmax (levelActivity * relActivity, activityFloor);
         if (dbRaw >= -25.0f)
             activityFinal = 1.0f;
 
-        // 高频略放大偏移响应，便于直接读出"哪些频段偏左/偏右"。
-        const float panBoost = juce::jmap (std::sqrt (t), 1.02f, 1.25f);
-        // 强度下限：相对主峰门限对音乐素材天然惩罚高频（HF 常比低频低 20~30dB），
-        //   高频侧把下限从 0.32 抬到 0.74，让可听的 HF 不被压成暗线。
-        const float strengthFloor = juce::jmap (std::sqrt (t), 0.32f, 0.74f);
-
-        targetPan[(size_t) i] = juce::jlimit (-1.0f, 1.0f, rawPan * activityFinal * panBoost);
-        targetStrength[(size_t) i] = strength * juce::jmax (strengthFloor * presenceGate, activityFinal);
+        targetPan[(size_t) i] = juce::jlimit (-1.0f, 1.0f, rawPan * activityFinal * bc.panBoost);
+        targetStrength[(size_t) i] = strength * juce::jmax (bc.strengthFloor * presenceGate, activityFinal);
         targetLevelDb[(size_t) i] = juce::jlimit (-100.0f, 0.0f, dbRaw);
 
-        // ---- MONO 抵消量 ----
-        //   mid 路是 (L+R)/2，所以 |L+R| = 2*|mid|；
-        //   参考值是"两声道不相干时"的功率和 sqrt(L²+R²)。
-        //     coh = |L+R| / sqrt(L²+R²)  →  完全同相 1.41 / 不相干 1 / 反相 0
-        //   抵消量 = clamp(1 - coh)：0 = mono 完全兼容，1 = 完全抵消。
-        //   乘以 presenceGate² 门控，防止 20Hz 无信号裙边或窄谷底噪产生虚假抵消凹陷。
         if (wantCancel)
         {
             const float midMag = juce::jmax (0.0f, magsM.getUnchecked (i)) * 2.0f;
@@ -694,27 +766,28 @@ void StereoMapModule::computeStereoMap (float dtSec)
     // 能量加权 3 抽头空间去毛刺：强信号频段保持 100% 锐利定位，仅平滑弱谷边缘的单列孤立噪点
     if (bandCount >= 5)
     {
-        std::vector<float> smoothPan = targetPan;
-        std::vector<float> smoothCancel = targetCancel;
+        smoothPanScratch_.assign (targetPan.begin(), targetPan.end());
+        if (wantCancel)
+            smoothCancelScratch_.assign (targetCancel.begin(), targetCancel.end());
         for (int i = 1; i < bandCount - 1; ++i)
         {
             const float w0 = 0.05f + targetStrength[(size_t) (i - 1)];
             const float w1 = (0.05f + targetStrength[(size_t) i]) * 2.6f;
             const float w2 = 0.05f + targetStrength[(size_t) (i + 1)];
             const float wSum = w0 + w1 + w2;
-            smoothPan[(size_t) i] = (w0 * targetPan[(size_t) (i - 1)]
-                                   + w1 * targetPan[(size_t) i]
-                                   + w2 * targetPan[(size_t) (i + 1)]) / wSum;
+            smoothPanScratch_[(size_t) i] = (w0 * targetPan[(size_t) (i - 1)]
+                                           + w1 * targetPan[(size_t) i]
+                                           + w2 * targetPan[(size_t) (i + 1)]) / wSum;
             if (wantCancel)
             {
-                smoothCancel[(size_t) i] = (w0 * targetCancel[(size_t) (i - 1)]
-                                          + w1 * targetCancel[(size_t) i]
-                                          + w2 * targetCancel[(size_t) (i + 1)]) / wSum;
+                smoothCancelScratch_[(size_t) i] = (w0 * targetCancel[(size_t) (i - 1)]
+                                                  + w1 * targetCancel[(size_t) i]
+                                                  + w2 * targetCancel[(size_t) (i + 1)]) / wSum;
             }
         }
-        targetPan.swap (smoothPan);
+        targetPan.swap (smoothPanScratch_);
         if (wantCancel)
-            targetCancel.swap (smoothCancel);
+            targetCancel.swap (smoothCancelScratch_);
     }
 
     const bool sizeMismatch   = ((int) panByBand.size() != bandCount)
@@ -839,62 +912,88 @@ void StereoMapModule::buildGlSnapshot()
     snap->fxRect       = canvas;
     snap->snapToPixels = false;
 
-    appendWellFrame (snap->vertices, canvas, PinkXP::content);
-
     const auto plot = getPlotBounds (canvas);
     cachedBandCount = juce::jmax (64, plot.getWidth());
     if (plot.getWidth() > 4 && plot.getHeight() > 4)
     {
-        const int bgStart = 0;
-        const float x0 = (float) plot.getX();
-        const float x1 = (float) plot.getRight();
-        const float yTop = (float) plot.getY();
-        const float yMid = (float) plot.getCentreY();
-        const float yBot = (float) plot.getBottom();
-
-        if (showGrid && ! chromaKey)
+        const juce::uint32 curAppGen = PinkXP::getAppearanceGeneration();
+        if (glStaticBgDirty_
+            || glStaticBgCanvas_    != canvas
+            || glStaticBgAppGen_    != curAppGen
+            || glStaticBgGrid_      != showGrid
+            || glStaticBgLabels_    != showLabels
+            || glStaticBgChroma_    != chromaKey
+            || glStaticBgMode_      != mode
+            || glStaticBgColor_     != colorMode
+            || glStaticBgScale_     != fftScale
+            || glStaticBgFreqRange_ != freqRange)
         {
-            if (mode == Mode::pan)
-            {
-                const SideRamp edgeL = makeSideRamp (leftSideAnchor (colorMode));
-                const SideRamp edgeR = makeSideRamp (rightSideAnchor (colorMode));
+            glStaticBgVerts_.clear();
+            appendWellFrame (glStaticBgVerts_, canvas, PinkXP::content);
 
-                appendGridLine (snap->vertices, x0, yTop, x1, yTop, true, sampleRamp (edgeL, 0.62f));
-                appendGridLine (snap->vertices, x0, yMid, x1, yMid, true, PinkXP::ink);
-                appendGridLine (snap->vertices, x0, yBot, x1, yBot, true, sampleRamp (edgeR, 0.62f));
-            }
-            else
-            {
-                const SideRamp sev = makeSeverityRamp();
+            const float x0 = (float) plot.getX();
+            const float x1 = (float) plot.getRight();
+            const float yTop = (float) plot.getY();
+            const float yMid = (float) plot.getCentreY();
+            const float yBot = (float) plot.getBottom();
 
-                appendGridLine (snap->vertices, x0, yTop, x1, yTop, true, sampleRamp (sev, 0.10f));
-                appendGridLine (snap->vertices, x0, yMid, x1, yMid, true, PinkXP::ink);
-                appendGridLine (snap->vertices, x0, yBot, x1, yBot, true, sampleRamp (sev, 0.98f));
-            }
-
-            std::vector<float> gridLines, gridLabels;
-            gridFreqs (gridLines, gridLabels);
-            const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.5f;
-            const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.25f : 0.40f)
-                                       .withAlpha (darkBg ? 0.36f : 0.28f);
-            const auto crtTickC  = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
-            for (const float f : gridLines)
+            if (showGrid && ! chromaKey)
             {
-                const float x = xForNorm (normFromFreq (f), plot);
-                appendGridLine (snap->vertices, x, yTop, x, yBot, false, PinkXP::pink300);
-                if (isChrome || isCrt)
+                if (mode == Mode::pan)
                 {
-                    const float halfH = isCrt ? 3.0f : 2.5f;
-                    const float ty = (mode == Mode::pan) ? (yMid - halfH) : yTop;
-                    appendQuad (snap->vertices, { std::floor (x), ty, 1.0f, halfH * 2.0f },
-                                isCrt ? crtTickC : etchTickC);
+                    const SideRamp edgeL = makeSideRamp (leftSideAnchor (colorMode));
+                    const SideRamp edgeR = makeSideRamp (rightSideAnchor (colorMode));
+
+                    appendGridLine (glStaticBgVerts_, x0, yTop, x1, yTop, true, sampleRamp (edgeL, 0.62f));
+                    appendGridLine (glStaticBgVerts_, x0, yMid, x1, yMid, true, PinkXP::ink);
+                    appendGridLine (glStaticBgVerts_, x0, yBot, x1, yBot, true, sampleRamp (edgeR, 0.62f));
+                }
+                else
+                {
+                    const SideRamp sev = makeSeverityRamp();
+
+                    appendGridLine (glStaticBgVerts_, x0, yTop, x1, yTop, true, sampleRamp (sev, 0.10f));
+                    appendGridLine (glStaticBgVerts_, x0, yMid, x1, yMid, true, PinkXP::ink);
+                    appendGridLine (glStaticBgVerts_, x0, yBot, x1, yBot, true, sampleRamp (sev, 0.98f));
+                }
+
+                gridLinesScratch_.clear();
+                gridLabelsScratch_.clear();
+                gridFreqs (gridLinesScratch_, gridLabelsScratch_);
+                const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.5f;
+                const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.25f : 0.40f)
+                                           .withAlpha (darkBg ? 0.36f : 0.28f);
+                const auto crtTickC  = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
+                for (const float f : gridLinesScratch_)
+                {
+                    const float x = xForNorm (normFromFreq (f), plot);
+                    appendGridLine (glStaticBgVerts_, x, yTop, x, yBot, false, PinkXP::pink300);
+                    if (isChrome || isCrt)
+                    {
+                        const float halfH = isCrt ? 3.0f : 2.5f;
+                        const float ty = (mode == Mode::pan) ? (yMid - halfH) : yTop;
+                        appendQuad (glStaticBgVerts_, { std::floor (x), ty, 1.0f, halfH * 2.0f },
+                                    isCrt ? crtTickC : etchTickC);
+                    }
                 }
             }
+
+            glStaticBgCanvas_    = canvas;
+            glStaticBgAppGen_    = curAppGen;
+            glStaticBgGrid_      = showGrid;
+            glStaticBgLabels_    = showLabels;
+            glStaticBgChroma_    = chromaKey;
+            glStaticBgMode_      = mode;
+            glStaticBgColor_     = colorMode;
+            glStaticBgScale_     = fftScale;
+            glStaticBgFreqRange_ = freqRange;
+            glStaticBgDirty_     = false;
         }
 
-        const int bgCount = (int) snap->vertices.size() / 6 - bgStart;
+        snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
+        const int bgCount = (int) snap->vertices.size() / 6;
         if (bgCount > 0)
-            snap->segments.push_back ({ bgStart, bgCount, Primitive::Triangles });
+            snap->segments.push_back ({ 0, bgCount, Primitive::Triangles });
 
         auto emitCurveNode = [&] (float xPos, float yPos, juce::Colour nodeCol)
         {
@@ -1044,15 +1143,14 @@ void StereoMapModule::buildGlSnapshot()
 
                 if (peakHoldEnabled && (int) peakPanByBand.size() == n)
                 {
-                    std::vector<juce::Point<float>> pkPts;
-                    pkPts.reserve ((size_t) n);
+                    pkPtsScratch_.resize ((size_t) n);
                     for (int i = 0; i < n; ++i)
                     {
                         const float px = juce::jmap ((float) i / (float) (n - 1), (float) plot.getX(), (float) plot.getRight());
                         const float py = cy - juce::jlimit (-1.0f, 1.0f, peakPanByBand[(size_t) i]) * halfH;
-                        pkPts.push_back ({ px, py });
+                        pkPtsScratch_[(size_t) i] = { px, py };
                     }
-                    appendStyledPolyline (snap->vertices, pkPts.data(), (int) pkPts.size(),
+                    appendStyledPolyline (snap->vertices, pkPtsScratch_.data(), (int) pkPtsScratch_.size(),
                                           PinkXP::ink.withAlpha (0.55f), 1.1f);
                 }
 
@@ -1142,15 +1240,14 @@ void StereoMapModule::buildGlSnapshot()
 
                 if (peakHoldEnabled && (int) peakCancelByBand.size() == n)
                 {
-                    std::vector<juce::Point<float>> pkPts;
-                    pkPts.reserve ((size_t) n);
+                    pkPtsScratch_.resize ((size_t) n);
                     for (int i = 0; i < n; ++i)
                     {
                         const float px = juce::jmap ((float) i / (float) (n - 1), (float) plot.getX(), (float) plot.getRight());
                         const float py = baseY + cancelToDisplay (peakCancelByBand[(size_t) i]) * spanH;
-                        pkPts.push_back ({ px, py });
+                        pkPtsScratch_[(size_t) i] = { px, py };
                     }
-                    appendStyledPolyline (snap->vertices, pkPts.data(), (int) pkPts.size(),
+                    appendStyledPolyline (snap->vertices, pkPtsScratch_.data(), (int) pkPtsScratch_.size(),
                                           PinkXP::ink.withAlpha (0.62f), 1.1f);
                 }
 

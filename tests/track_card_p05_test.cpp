@@ -2452,9 +2452,9 @@ void testV373IterationRequirements()
 {
     loadFreshLanguageAndTypeface ("zh-CN");
 
-    // 0) Version pinned to 3.7.3
-    check (juce::String (JucePlugin_VersionString) == "3.7.3",
-           "V373.0 Product version pinned to 3.7.3",
+    // 0) Version pinned to 3.7.4
+    check (juce::String (JucePlugin_VersionString) == "3.7.4",
+           "V373.0 Product version pinned to 3.7.4",
            JucePlugin_VersionString);
 
     // 1) Vertical MilkDrop preset package enables Follow Theme

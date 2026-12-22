@@ -89,11 +89,12 @@ struct AnalysisOutput
     std::vector<DetectedNote>    activeNotes;
 
     // Dominant / tuner pitch
-    bool  pitchValid      = false;
-    int   dominantMidi    = 60;
-    float dominantFreqHz  = 261.63f;
-    float dominantCents   = 0.0f;
-    float pitchConfidence = 0.0f;
+    bool  pitchValid         = false;
+    int   dominantMidi       = 60;
+    float dominantFreqHz     = 261.63f;
+    float dominantCents      = 0.0f;
+    float pitchConfidence    = 0.0f;
+    float dominantConfidence = 0.0f; // alias kept identical to pitchConfidence
 
     // Musical chord (only set when >= 2 distinct pitch classes are active)
     std::string chordName;
@@ -391,7 +392,7 @@ public:
                 const float aEst = std::exp (l0 - 0.25f * (lm - lp) * delta);
 
                 if (fEst >= fLoAccept && fEst < fHiAccept)
-                    dstPeaks.push_back ({ fEst, aEst, aEst, prominenceRatio });
+                    dstPeaks.push_back ({ fEst, aEst, aEst, std::pow (aEst, 0.67f), prominenceRatio });
             }
         };
 
@@ -445,8 +446,9 @@ public:
                     const float agEnv = sampleEnvAt (fftMagAgile_.data(), agileBins, agileBinHz, pk.freqHz, 6);
                     if (agEnv < pk.amp * 0.36f)
                     {
-                        pk.amp      = agEnv;
-                        pk.residual = agEnv;
+                        pk.amp          = agEnv;
+                        pk.residual     = agEnv;
+                        pk.compResidual = (agEnv > 0.0f) ? std::pow (agEnv, 0.67f) : 0.0f;
                         if (pk.amp < peakGate)
                             continue;
                     }
@@ -523,19 +525,26 @@ public:
         float firstSalience = 0.0f;
         std::array<bool, kNumNotes> pickedMidi {};
 
-        // Build candidate frequency list (reusable scratch vector, zero heap alloc)
+        // Build candidate frequency list with precomputed MIDI bin (reusable scratch vector, zero heap alloc)
         auto& candidates = candidatesScratch;
         candidates.clear();
+        auto addCand = [&] (float f0) noexcept
+        {
+            const int m = (int) std::lround (freqToMidi (f0));
+            if (m >= loMidi && m <= hiMidi)
+                candidates.push_back ({ f0, m });
+        };
+
         if (yinClarity > 0.80f && yinFreqHz >= 26.5f && yinFreqHz <= 1200.0f)
-            candidates.push_back (yinFreqHz);
+            addCand (yinFreqHz);
 
         for (const auto& p : peaks)
         {
             if (p.freqHz >= 26.5f && p.freqHz <= 2150.0f)
-                candidates.push_back (p.freqHz);
+                addCand (p.freqHz);
             // Missing-fundamental candidate (e.g. phone speaker bass where 2f0/3f0 exist without f0)
             if (p.freqHz >= 55.0f && p.freqHz <= 420.0f && p.amp >= maxPeakAmp * 0.25f)
-                candidates.push_back (p.freqHz * 0.5f);
+                addCand (p.freqHz * 0.5f);
         }
 
         // Precomputed Klapuri harmonic weights & inharmonicity stretch factors (zero pow/sqrt in inner loop)
@@ -561,12 +570,10 @@ public:
             int   bestMidi     = -1;
             int   bestHarmCnt  = 0;
 
-            for (float candF0 : candidates)
+            for (const auto& cand : candidates)
             {
-                const float mf = freqToMidi (candF0);
-                const int   m  = (int) std::lround (mf);
-                if (m < loMidi || m > hiMidi)
-                    continue;
+                const float candF0 = cand.f0;
+                const int   m      = cand.midi;
                 if (pickedMidi[(size_t) (m - kMinMidi)])
                     continue;
 
@@ -604,6 +611,7 @@ public:
                                                 [] (const SpectralPeak& pk, float f) noexcept { return pk.freqHz < f; });
 
                     float matchedRes  = 0.0f;
+                    float matchedComp = 0.0f;
                     float matchedF    = targetF;
                     float matchedProm = 0.0f;
                     for (; it != peaks.end() && it->freqHz <= hiF; ++it)
@@ -611,6 +619,7 @@ public:
                         if (it->residual > matchedRes)
                         {
                             matchedRes  = it->residual;
+                            matchedComp = it->compResidual;
                             matchedF    = it->freqHz;
                             matchedProm = it->prominence;
                         }
@@ -618,8 +627,8 @@ public:
 
                     if (matchedRes > minMatchRes)
                     {
-                        // Sub-linear perceptual compression (Klapuri gamma = 0.67)
-                        const float comp = std::pow (matchedRes, 0.67f);
+                        // Sub-linear perceptual compression (Klapuri gamma = 0.67, cached per peak -> 0 inner-loop std::pow)
+                        const float comp = matchedComp;
                         const float hw   = kHarmWeight[h];
                         sumWeight += comp * hw;
                         ++harmCount;
@@ -729,12 +738,20 @@ public:
             // HARMONIC SERIES SUBTRACTION (h = 1..10)
             // Explains and removes the detected note's own overtones from residual peaks
             // while preserving louder independent polyphonic notes (e.g. intentional octave C4+C5).
-            const float inharmB = (bestF0 < 180.0f) ? 0.00018f : 0.00012f;
-            const bool  isLowBass = (bestF0 < 110.0f);
+            static constexpr float kSubInharmLow[11] = {
+                0.0f, 1.0000900f, 2.0007199f, 3.0024290f, 4.0057559f, 5.0112374f,
+                6.0194085f, 7.0308018f, 8.0459479f, 9.0653632f, 10.0895986f
+            };
+            static constexpr float kSubInharmHigh[11] = {
+                0.0f, 1.0000600f, 2.0004799f, 3.0016196f, 4.0038382f, 5.0074944f,
+                6.0129460f, 7.0205497f, 8.0306612f, 9.0436055f, 10.0598211f
+            };
+            const float* subInharm = (bestF0 < 180.0f) ? kSubInharmLow : kSubInharmHigh;
+            const bool   isLowBass = (bestF0 < 110.0f);
 
             for (int h = 1; h <= 10; ++h)
             {
-                const float targetF = bestF0 * (float) h * std::sqrt (1.0f + inharmB * (float) (h * h));
+                const float targetF = bestF0 * subInharm[h];
                 if (targetF > 6200.0f)
                     break;
 
@@ -742,11 +759,6 @@ public:
                 const float relTol = (targetF < 90.0f) ? 0.036f : (0.028f + 0.002f * (float) h);
                 const float tolHz  = std::max (binHz * 1.1f, targetF * relTol);
 
-                // Maximum natural harmonic amplitude relative to fundamental:
-                //   h=1: 100% removed
-                //   h=2: up to 0.85 * fundAmp (covers piano -5.9 dB = 0.51x while letting a louder played octave survive)
-                //   h=3: up to 0.88 * fundAmp for saturated 808 bass, 0.65 * fundAmp for instruments
-                //   h>=4: smooth decay envelope
                 float capRatio = 1.0f;
                 if (h == 1)      capRatio = 1.20f;
                 else if (h == 2) capRatio = 0.85f;
@@ -756,16 +768,24 @@ public:
                 else             capRatio = 0.36f;
 
                 const float maxSub = bestFundAmp * capRatio;
+                const float loF    = targetF - tolHz;
+                const float hiF    = targetF + tolHz;
+                auto it = std::lower_bound (peaks.begin(), peaks.end(), loF,
+                                            [] (const SpectralPeak& pk, float f) noexcept { return pk.freqHz < f; });
 
-                for (auto& p : peaks)
+                for (; it != peaks.end() && it->freqHz <= hiF; ++it)
                 {
-                    if (p.residual <= 0.0f) continue;
-                    if (std::abs (p.freqHz - targetF) <= tolHz)
+                    if (it->residual <= 0.0f)
+                        continue;
+                    if (h == 1 || it->residual <= maxSub)
                     {
-                        if (h == 1 || p.residual <= maxSub)
-                            p.residual = 0.0f;
-                        else
-                            p.residual = std::max (0.0f, p.residual - maxSub * 0.85f);
+                        it->residual     = 0.0f;
+                        it->compResidual = 0.0f;
+                    }
+                    else
+                    {
+                        it->residual     = std::max (0.0f, it->residual - maxSub * 0.85f);
+                        it->compResidual = (it->residual > 0.0f) ? std::pow (it->residual, 0.67f) : 0.0f;
                     }
                 }
             }
@@ -779,7 +799,8 @@ public:
             out.dominantMidi    = top.midi;
             out.dominantFreqHz  = top.freqHz;
             out.dominantCents   = top.cents;
-            out.pitchConfidence = std::clamp (top.velocity01, 0.0f, 1.0f);
+            out.pitchConfidence    = std::clamp (top.velocity01, 0.0f, 1.0f);
+            out.dominantConfidence = out.pitchConfidence;
 
             int distinctPcs = 0;
             std::array<bool, 12> pcPresent {};
@@ -820,10 +841,17 @@ public:
 private:
     struct SpectralPeak
     {
-        float freqHz     = 0.0f;
-        float amp        = 0.0f;
-        float residual   = 0.0f;
-        float prominence = 0.0f;
+        float freqHz       = 0.0f;
+        float amp          = 0.0f;
+        float residual     = 0.0f;
+        float compResidual = 0.0f;
+        float prominence   = 0.0f;
+    };
+
+    struct CandidateF0
+    {
+        float f0   = 0.0f;
+        int   midi = 0;
     };
 
     // Fast time-domain YIN CMNDF pitch detector on most recent kYinWindow samples
@@ -913,14 +941,43 @@ private:
                 return;
         }
 
-        // Full-sample (stride=1) refinement around bestTau ± 2 for exact sub-sample interpolation
+        // Full-sample (stride=1) refinement around bestTau ± 2 with lag deduplication cache (cuts 8 scans -> 5)
+        int    cachedLags[9] {};
+        double cachedDiffs[9] {};
+        int    cachedCount = 0;
+
         auto exactDiffAt = [&] (int tau) noexcept -> double
         {
+            for (int c = 0; c < cachedCount; ++c)
+                if (cachedLags[c] == tau)
+                    return cachedDiffs[c];
+
+            const float* a = yinBuf.data();
+            const float* b = yinBuf.data() + tau;
             double d = 0.0;
-            for (int j = 0; j < halfW; ++j)
+            int j = 0;
+            for (; j + 3 < halfW; j += 4)
             {
-                const float diff = yinBuf[(size_t) j] - yinBuf[(size_t) (j + tau)];
+                const float d0 = a[j]     - b[j];
+                const float d1 = a[j + 1] - b[j + 1];
+                const float d2 = a[j + 2] - b[j + 2];
+                const float d3 = a[j + 3] - b[j + 3];
+                d += (double) d0 * (double) d0;
+                d += (double) d1 * (double) d1;
+                d += (double) d2 * (double) d2;
+                d += (double) d3 * (double) d3;
+            }
+            for (; j < halfW; ++j)
+            {
+                const float diff = a[j] - b[j];
                 d += (double) diff * (double) diff;
+            }
+
+            if (cachedCount < 9)
+            {
+                cachedLags[cachedCount]  = tau;
+                cachedDiffs[cachedCount] = d;
+                ++cachedCount;
             }
             return d;
         };
@@ -993,7 +1050,8 @@ private:
             out.dominantMidi    = bestMidi;
             out.dominantFreqHz  = bestFreq;
             out.dominantCents   = std::clamp ((mf - (float) bestMidi) * 100.0f, -50.0f, 50.0f);
-            out.pitchConfidence = std::clamp (out.noteEnergy[(size_t) (bestMidi - kMinMidi)], 0.0f, 1.0f);
+            out.pitchConfidence    = std::clamp (out.noteEnergy[(size_t) (bestMidi - kMinMidi)], 0.0f, 1.0f);
+            out.dominantConfidence = out.pitchConfidence;
             out.chordName       = midiToName (bestMidi);
             out.chordRootPc     = ((bestMidi % 12) + 12) % 12;
             out.isSingleNote    = true;
@@ -1289,7 +1347,7 @@ private:
     std::vector<float>  yinDiff;
     std::vector<SpectralPeak> peaks;
     std::vector<SpectralPeak> agilePeaks_;
-    std::vector<float>  candidatesScratch;
+    std::vector<CandidateF0>  candidatesScratch;
 };
 
 } // namespace y2k::harmonic

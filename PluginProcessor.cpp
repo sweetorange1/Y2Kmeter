@@ -88,6 +88,8 @@ void Y2KmeterAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     hostPlayheadPpqInitialized     = false;
     hostPlayheadLastPlayingPpqInit = false;
     hostPlayheadLastPlayingPpq     = 0.0;
+    hostPlayheadHasPublished_      = false;
+    hostPlayheadLastPublished_     = {};
 
     analyserHub->prepare(sampleRate, samplesPerBlock);
 
@@ -190,9 +192,26 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
+        auto playheadEquals = [] (const HostPlayheadSnapshot& a, const HostPlayheadSnapshot& b) noexcept
+        {
+            return a.valid == b.valid
+                && a.isPlaying == b.isPlaying
+                && a.timeSigNumerator == b.timeSigNumerator
+                && a.timeSigDenominator == b.timeSigDenominator
+                && a.barCount == b.barCount
+                && a.bpm == b.bpm
+                && a.ppqPosition == b.ppqPosition
+                && a.ppqPositionOfLastBarStart == b.ppqPositionOfLastBarStart;
+        };
+
         if (nextPh.valid || hostPlayheadLastPublishedValid_)
         {
-            publishHostPlayheadSnapshot (nextPh);
+            if (! hostPlayheadHasPublished_ || ! playheadEquals (nextPh, hostPlayheadLastPublished_))
+            {
+                publishHostPlayheadSnapshot (nextPh);
+                hostPlayheadLastPublished_ = nextPh;
+                hostPlayheadHasPublished_  = true;
+            }
             hostPlayheadLastPublishedValid_ = nextPh.valid;
         }
     }
@@ -200,8 +219,13 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // 前置增益变化后，在音频线程安全重置 loudness（含 LUFS-I 积分）
     consumePendingLoudnessReset();
 
-    const int totalIn  = getTotalNumInputChannels();
-    const int totalOut = getTotalNumOutputChannels();
+    const int numSamples = buffer.getNumSamples();
+    const int bufChans   = buffer.getNumChannels();
+    const int totalIn    = juce::jmin (getTotalNumInputChannels(),  bufChans);
+    const int totalOut   = juce::jmin (getTotalNumOutputChannels(), bufChans);
+
+    if (numSamples <= 0)
+        return;
 
     // ------------------------------------------------------------------
     // macOS Standalone 调试采样：当 Y2KM_AUDIO_DUMP 系列环境变量开启时，
@@ -234,7 +258,6 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // ------------------------------------------------------------------
     {
         auto& recorder = analyserHub->getRecorder();
-        const int numSamples = buffer.getNumSamples();
 
         if (totalIn >= 2)
             recorder.pushRaw (buffer.getReadPointer (0),
@@ -260,57 +283,52 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 // 真正的立体声
                 analyserHub->pushStereo(buffer.getReadPointer(0),
                                         buffer.getReadPointer(1),
-                                        buffer.getNumSamples());
+                                        numSamples);
             }
             else
             {
-                const int n = buffer.getNumSamples();
-                // P2-2：用预分配缓冲，避免音频线程构造 juce::AudioBuffer
-                //   触发的堆分配。容量在 prepareToPlay 里按 samplesPerBlock 开足，
-                //   极少见的 n 超容量场景下实时 setSize 只众之一次，不影响稳态。
-                if (analysisGainBufferStereo.getNumSamples() < n)
-                    analysisGainBufferStereo.setSize (2, n, false, false, false);
+                // 单趟 SIMD 乘法（FloatVectorOperations::multiply）+ 定长预分配缓冲分块处理：
+                //   即使遇到 65536 超大突发块也 100% 零音频线程堆分配，且省去 copyFrom+applyGain 双重读写带宽。
+                const int cap = juce::jmax (1, analysisGainBufferStereo.getNumSamples());
+                const float* srcL = buffer.getReadPointer (0);
+                const float* srcR = buffer.getReadPointer (1);
+                float* dstL = analysisGainBufferStereo.getWritePointer (0);
+                float* dstR = analysisGainBufferStereo.getWritePointer (1);
 
-                analysisGainBufferStereo.copyFrom (0, 0, buffer, 0, 0, n);
-                analysisGainBufferStereo.copyFrom (1, 0, buffer, 1, 0, n);
-                analysisGainBufferStereo.applyGain (0, 0, n, gainLin);
-                analysisGainBufferStereo.applyGain (1, 0, n, gainLin);
-
-                analyserHub->pushStereo (analysisGainBufferStereo.getReadPointer (0),
-                                         analysisGainBufferStereo.getReadPointer (1),
-                                         n);
+                for (int offset = 0; offset < numSamples; offset += cap)
+                {
+                    const int chunk = juce::jmin (cap, numSamples - offset);
+                    juce::FloatVectorOperations::multiply (dstL, srcL + offset, gainLin, chunk);
+                    juce::FloatVectorOperations::multiply (dstR, srcR + offset, gainLin, chunk);
+                    analyserHub->pushStereo (dstL, dstR, chunk);
+                }
             }
         }
         else if (totalIn == 1)
         {
             const float gainLin = analysisInputGainLin.load (std::memory_order_relaxed);
-            const int n = buffer.getNumSamples();
 
             if (std::abs (gainLin - 1.0f) < 0.0001f)
             {
-                // Mono 降级：L/R 使用同一指针。
-                //   v3.0.1：必须显式声明"只有 1 个通道"，否则响度计会把同一路信号
-                //   当成 L+R 两路独立信号累加 → LUFS 高 3.01 dB（外网实测 -23.4 vs -26.5）。
+                // Mono 降级：L/R 使用同一指针，显式传 numChannels = 1 防止 LUFS +3.01 dB
                 analyserHub->pushStereo(buffer.getReadPointer(0),
                                         buffer.getReadPointer(0),
-                                        n, /*numChannels=*/1);
+                                        numSamples, /*numChannels=*/1);
             }
             else
             {
-                // P2-2：用预分配的 mono 缓冲，避免 HeapBlock::malloc 在音频线程的堆分配。
-                if (analysisGainBufferMonoCapacity < n)
-                {
-                    analysisGainBufferMono.allocate ((size_t) n, false);
-                    analysisGainBufferMonoCapacity = n;
-                }
-
+                const int cap = juce::jmax (1, analysisGainBufferMonoCapacity);
                 const auto* src = buffer.getReadPointer (0);
                 auto* dst = analysisGainBufferMono.get();
-                for (int i = 0; i < n; ++i)
-                    dst[i] = src[i] * gainLin;
-
-                // 同上：mono 降级必须按 1 通道计权（否则 LUFS 高 3.01 dB）
-                analyserHub->pushStereo (dst, dst, n, /*numChannels=*/1);
+                if (dst != nullptr)
+                {
+                    for (int offset = 0; offset < numSamples; offset += cap)
+                    {
+                        const int chunk = juce::jmin (cap, numSamples - offset);
+                        juce::FloatVectorOperations::multiply (dst, src + offset, gainLin, chunk);
+                        analyserHub->pushStereo (dst, dst, chunk, /*numChannels=*/1);
+                    }
+                }
             }
         }
     }
@@ -367,6 +385,9 @@ void Y2KmeterAudioProcessor::publishHostPlayheadSnapshot (const HostPlayheadSnap
 void Y2KmeterAudioProcessor::updateHostPlayheadSnapshotForTest (const HostPlayheadSnapshot& snap) noexcept
 {
     publishHostPlayheadSnapshot (snap);
+    hostPlayheadLastPublished_      = snap;
+    hostPlayheadHasPublished_       = true;
+    hostPlayheadLastPublishedValid_ = snap.valid;
 }
 
 HostPlayheadSnapshot Y2KmeterAudioProcessor::getHostPlayheadSnapshot() const noexcept

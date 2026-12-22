@@ -1,4 +1,5 @@
 #include "source/ui/modules/WaveformModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -667,7 +668,7 @@ void WaveformModule::mouseUp (const juce::MouseEvent& e)
 // ----------------------------------------------------------
 void WaveformModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
     // 采样率变了（宿主换设备 / 换工程）：重算滤波器系数、每列样本数与时间读数。
@@ -783,8 +784,8 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
             const float lc = std::isfinite (l) ? juce::jlimit (-1.0f, 1.0f, l) : 0.0f;
             const float rc = std::isfinite (r) ? juce::jlimit (-1.0f, 1.0f, r) : 0.0f;
 
-            const float sibL = sibDetectorL.pushSample (lc, 0.0f);
-            const float sibR = sibDetectorR.pushSample (0.0f, rc);
+            const float sibL = y2k::lab::pushMonoSampleToSibilance (sibDetectorL, lc, false);
+            const float sibR = y2k::lab::pushMonoSampleToSibilance (sibDetectorR, rc, true);
             if (sibL > accSibMax)  accSibMax  = sibL;
             if (sibR > accSibMax2) accSibMax2 = sibR;
 
@@ -1953,14 +1954,10 @@ void WaveformModule::buildGlSnapshot()
         auto pushPatch = [&] (int rowStart, int rowCount)
         {
             if (rowCount <= 0) return;
-            VertexStream::TexRowPatch patch;
-            patch.rowStart = rowStart;
-            patch.rowCount = rowCount;
             const size_t offset = (size_t) rowStart * (size_t) ringH_;
             const size_t nPix   = (size_t) rowCount * (size_t) ringH_;
-            patch.pixels.assign (ringColMajor_.begin() + (ptrdiff_t) offset,
-                                 ringColMajor_.begin() + (ptrdiff_t) (offset + nPix));
-            snap->texRowPatches.push_back (std::move (patch));
+            y2k::lab::pushRecycledTexRowPatch (*snap, rowStart, rowCount,
+                                               ringColMajor_.data() + offset, nPix);
         };
 
         pushPatch (start, firstRun);

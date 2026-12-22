@@ -1,4 +1,5 @@
 #include "source/ui/modules/FineSplitModules.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -134,6 +135,7 @@ VuMeterModule::~VuMeterModule()
 
 void VuMeterModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
     const int bufLen = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
@@ -176,6 +178,8 @@ void VuMeterModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
 void VuMeterModule::timerCallback()
 {
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
+        return;
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
     if (nowMs - lastOnFrameMs < 100.0)
     {

@@ -469,15 +469,30 @@ void KeyEstimator::refreshTuning()
     if (! std::isfinite (total) || total < 1.0e-6)
         return;   // 还没有足够数据，保留上次估计
 
+    struct OctTrigTable
+    {
+        double cos10[10] {};
+        double sin10[10] {};
+        OctTrigTable() noexcept
+        {
+            for (int r = 0; r < 10; ++r)
+            {
+                const double ang = 2.0 * kPi * ((double) r * 10.0 / 100.0);
+                cos10[r] = std::cos (ang);
+                sin10[r] = std::sin (ang);
+            }
+        }
+    };
+    static const OctTrigTable kOctTrig;
+
     double sumCos = 0.0;
     double sumSin = 0.0;
 
     for (int s = 0; s < kOctaveSlots; ++s)
     {
-        const double ang = 2.0 * kPi * ((double) s * 10.0 / 100.0);
-
-        sumCos += (double) octAcc[(size_t) s] * std::cos (ang);
-        sumSin += (double) octAcc[(size_t) s] * std::sin (ang);
+        const int r = s % 10;
+        sumCos += (double) octAcc[(size_t) s] * kOctTrig.cos10[r];
+        sumSin += (double) octAcc[(size_t) s] * kOctTrig.sin10[r];
     }
 
     double cents = std::atan2 (sumSin, sumCos) * 100.0 / (2.0 * kPi);
@@ -526,12 +541,23 @@ void KeyEstimator::computeChromaHarmonic (const float* white, int numBins, doubl
     // 工作副本：残差抵消会改写它，不能污染 magWhite
     std::copy (white, white + numBins, residual.begin());
 
+    struct BaseNoteHzTable
+    {
+        double hz[kNoteHi - kNoteLo + 1] {};
+        BaseNoteHzTable() noexcept
+        {
+            for (int note = kNoteLo; note <= kNoteHi; ++note)
+                hz[note - kNoteLo] = 440.0 * std::pow (2.0, ((double) note - 69.0) / 12.0);
+        }
+    };
+    static const BaseNoteHzTable kBaseNoteHz;
+    const double tuningMul = std::pow (2.0, (double) tuningCentsValue / 1200.0);
+
     const double fMax = std::min ((double) kChromaFMaxHz, sampleRate * 0.45);
 
     for (int note = kNoteLo; note <= kNoteHi; ++note)
     {
-        const double f0 = 440.0 * std::pow (2.0,
-            ((double) note - 69.0 + (double) tuningCentsValue / 100.0) / 12.0);
+        const double f0 = kBaseNoteHz.hz[note - kNoteLo] * tuningMul;
 
         if (f0 > fMax)
             break;
@@ -647,6 +673,10 @@ void KeyEstimator::processFrame()
 
         for (int i = 0; i < 12; ++i)
             f.c[i] = (float) ((double) chroma[i] / chromaSum);
+
+        float chordFit = 0.0f;
+        const int bestRoot = bestChordRoot (f.c, chordFit);
+        f.chordRoot = (chordFit >= kChordFitGate && bestRoot >= 0 && bestRoot < 12) ? bestRoot : -1;
 
         if (frameCount >= frameCapacity)
         {
@@ -829,12 +859,8 @@ void KeyEstimator::updateKey()
         for (int i = 0; i < frameCount; ++i)
         {
             const ChromaFrame& f = frames[(size_t) ((frameHead + i) % frameCapacity)];
-
-            float     fit  = 0.0f;
-            const int r    = bestChordRoot (f.c, fit);
-
-            if (fit >= kChordFitGate)
-                rootVotes[r] += 1.0;
+            if (f.chordRoot >= 0 && f.chordRoot < 12)
+                rootVotes[f.chordRoot] += 1.0;
         }
 
         int    tonicRoot = -1;

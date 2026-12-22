@@ -693,7 +693,10 @@ public:
         virtual void imageDataBeingDeleted (ImagePixelData*) = 0;
     };
 
-    ListenerList<Listener> listeners;
+    // [Y2Kmeter patch] Y2K.ThreadSafeImageListeners: thread-safe listener list + shared recursive cache lock
+    // preventing multi-OpenGLContext ListenerList data races and ABBA lock inversion with CachedImageList.
+    ThreadSafeListenerList<Listener> listeners;
+    static CriticalSection& getListenerLock() noexcept;
 
     void sendDataChangeMessage();
 

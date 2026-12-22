@@ -82,9 +82,10 @@ public:
 private:
     struct ChromaFrame
     {
-        float  c[12] = {};
-        double t     = 0.0;
-        float  weight = 1.0f;
+        float  c[12]     = {};
+        double t         = 0.0;
+        float  weight    = 1.0f;
+        int    chordRoot = -1; // 插入时一次性计算最佳和弦根音，省去 updateKey() 每 1.5s 对 ~430 帧重复 432 次匹配
     };
 
     void processFrame();

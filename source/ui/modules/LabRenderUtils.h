@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "source/ui/GlDirectModule.h"
@@ -408,6 +410,50 @@ namespace y2k::lab
         }
     }
 
+    // Single-segment ring sector using precomputed (cos(a0), sin(a0), cos(a1), sin(a1)) --
+    // 100% IEEE-754 bit-exact with appendClippedRingArc(..., segments = 1, ...).
+    inline void appendClippedRingSectorPrecomp (std::vector<float>& v,
+                                                float cx, float cy,
+                                                float rInner, float rOuter,
+                                                float c0, float s0,
+                                                float c1, float s1,
+                                                juce::Colour colInner,
+                                                juce::Colour colOuter,
+                                                juce::Rectangle<float> clip)
+    {
+        if (rOuter <= rInner + 0.05f)
+            return;
+        if (cx + rOuter < clip.getX() || cx - rOuter > clip.getRight()
+            || cy + rOuter < clip.getY() || cy - rOuter > clip.getBottom())
+            return;
+        const bool fullyInside = (cx - rOuter >= clip.getX() && cx + rOuter <= clip.getRight()
+                                  && cy - rOuter >= clip.getY() && cy + rOuter <= clip.getBottom());
+        const float ix0 = cx + c0 * rInner, iy0 = cy + s0 * rInner;
+        const float ox0 = cx + c0 * rOuter, oy0 = cy + s0 * rOuter;
+        const float ox1 = cx + c1 * rOuter, oy1 = cy + s1 * rOuter;
+        const float ix1 = cx + c1 * rInner, iy1 = cy + s1 * rInner;
+        if (fullyInside)
+        {
+            const float ir = colInner.getFloatRed(), ig = colInner.getFloatGreen(), ib = colInner.getFloatBlue(), ia = colInner.getFloatAlpha();
+            const float or_ = colOuter.getFloatRed(), og = colOuter.getFloatGreen(), ob = colOuter.getFloatBlue(), oa = colOuter.getFloatAlpha();
+            pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
+            pushVertexRgba (v, ox0, oy0, or_, og, ob, oa);
+            pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
+            pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
+            pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
+            pushVertexRgba (v, ix1, iy1, ir, ig, ib, ia);
+        }
+        else
+        {
+            const auto in0  = makeColorVert (ix0, iy0, colInner);
+            const auto out0 = makeColorVert (ox0, oy0, colOuter);
+            const auto out1 = makeColorVert (ox1, oy1, colOuter);
+            const auto in1  = makeColorVert (ix1, iy1, colInner);
+            appendClippedTri (v, in0, out0, out1, clip);
+            appendClippedTri (v, in0, out1, in1, clip);
+        }
+    }
+
     inline void appendClippedCircleOutline (std::vector<float>& v,
                                             float cx, float cy, float radius,
                                             float thickness,
@@ -771,5 +817,118 @@ namespace y2k::lab
             for (const auto& seg : stream.segments)
                 drawRange (seg.offset, seg.count, seg.primitive);
         }
+    }
+
+    // ==========================================================
+    // Cross-boundary Wave 2 zero-overhead helpers & SFINAE traits
+    // ==========================================================
+    template <typename PanelT>
+    inline bool shouldSkipLiveFrameWhenHidden (const PanelT& panel) noexcept
+    {
+        if (panel.getWidth() <= 0 || panel.getHeight() <= 0 || ! panel.isVisible())
+            return true;
+        for (const juce::Component* p = panel.getParentComponent(); p != nullptr; p = p->getParentComponent())
+            if (! p->isVisible() || p->getWidth() <= 0 || p->getHeight() <= 0)
+                return true;
+        // Offscreen headless harnesses (perf_audit_bench, extreme_adversarial_torture_test,
+        // OfflineVideoExporter) run without a desktop ComponentPeer:
+        const auto* top = panel.getTopLevelComponent();
+        if (top == nullptr || ! top->isOnDesktop())
+            return false;
+        return ! panel.isVisuallyActiveInWorkspace();
+    }
+
+    namespace detail
+    {
+        template <typename T, typename = void>
+        struct HasAcquireTexRowPatch : std::false_type {};
+
+        template <typename T>
+        struct HasAcquireTexRowPatch<T, std::void_t<decltype (
+            std::declval<T&>().acquireTexRowPatch (0, 0, (size_t) 0))>> : std::true_type {};
+
+        template <typename T, typename = void>
+        struct HasMediaSnapshotIfChanged : std::false_type {};
+
+        template <typename T>
+        struct HasMediaSnapshotIfChanged<T, std::void_t<
+            decltype (std::declval<const T&>().getSerial())>> : std::true_type {};
+
+        template <typename T, typename = void>
+        struct HasPushSampleMono : std::false_type {};
+
+        template <typename T>
+        struct HasPushSampleMono<T, std::void_t<
+            decltype (std::declval<T&>().pushSampleMono (0.0f))>> : std::true_type {};
+    } // namespace detail
+
+    template <typename DetT>
+    inline float pushMonoSampleToSibilance (DetT& det, float sample, bool isRightChannel) noexcept
+    {
+        if constexpr (detail::HasPushSampleMono<DetT>::value)
+            return det.pushSampleMono (sample);
+        else
+            return isRightChannel ? det.pushSample (0.0f, sample) : det.pushSample (sample, 0.0f);
+    }
+
+    template <typename StreamT>
+    inline void pushRecycledTexRowPatch (StreamT& stream,
+                                         int rowStart,
+                                         int rowCount,
+                                         const juce::uint32* srcPixels,
+                                         size_t nPix)
+    {
+        if (rowCount <= 0 || srcPixels == nullptr || nPix == 0)
+            return;
+
+        if constexpr (detail::HasAcquireTexRowPatch<StreamT>::value)
+        {
+            auto& patch = stream.acquireTexRowPatch (rowStart, rowCount, nPix);
+            patch.rowStart = rowStart;
+            patch.rowCount = rowCount;
+            patch.pixels.resize (nPix);
+            std::memcpy (patch.pixels.data(), srcPixels, nPix * sizeof (juce::uint32));
+        }
+        else
+        {
+            typename StreamT::TexRowPatch patch;
+            patch.rowStart = rowStart;
+            patch.rowCount = rowCount;
+            patch.pixels.assign (srcPixels, srcPixels + nPix);
+            stream.texRowPatches.push_back (std::move (patch));
+        }
+    }
+
+    template <typename ServiceT, typename SnapshotT>
+    inline bool pollMediaSnapshotIfChanged (ServiceT& svc,
+                                            std::uint32_t& ioLastSerial,
+                                            SnapshotT& ioSnap)
+    {
+        if constexpr (detail::HasMediaSnapshotIfChanged<ServiceT>::value)
+        {
+            const auto curSerial = static_cast<std::uint32_t> (svc.getSerial());
+            if (curSerial == ioLastSerial)
+                return false;
+        }
+        auto next = svc.getSnapshot();
+        if (next.serial == ioLastSerial)
+            return false;
+        ioLastSerial = next.serial;
+        ioSnap       = std::move (next);
+        return true;
+    }
+
+    inline float findStereoTailPeakAbs (const float* L, const float* R,
+                                        int bufLen, int numTailSamples) noexcept
+    {
+        if (L == nullptr || R == nullptr || bufLen <= 0 || numTailSamples <= 0)
+            return 0.0f;
+        const int n = juce::jmin (bufLen, numTailSamples);
+        const int start = bufLen - n;
+        const auto rangeL = juce::FloatVectorOperations::findMinAndMax (L + start, n);
+        const auto rangeR = juce::FloatVectorOperations::findMinAndMax (R + start, n);
+        const float pkL = juce::jmax (std::abs (rangeL.getStart()), std::abs (rangeL.getEnd()));
+        const float pkR = juce::jmax (std::abs (rangeR.getStart()), std::abs (rangeR.getEnd()));
+        return juce::jmax (pkL, pkR);
     }
 } // namespace y2k::lab

@@ -1,4 +1,5 @@
 #include "source/ui/modules/Spectrogram3DModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1767,7 +1768,7 @@ void Spectrogram3DModule::stepCameraAnimationForTest (float dtSec) noexcept
 // ----------------------------------------------------------
 void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing()) return;
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
     if (! frame.has (AnalyserHub::Kind::Spectrum)) return;
 
     const auto canvas = getCanvasBounds (getContentBounds());
@@ -1850,14 +1851,22 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
         const float invCnt = 1.0f / (float) juce::jmax (1, pendingSampleCount_);
         commitScratchRow_.resize ((size_t) numBins);
+        float commitPeak = 0.0f;
         for (int i = 0; i < numBins; ++i)
         {
             const float rms = std::sqrt (juce::jmax (0.0f, pendingEnergySum_[(size_t) i] * invCnt));
-            commitScratchRow_[(size_t) i] = 0.65f * rms + 0.35f * pendingPeakMag_[(size_t) i];
+            const float val = 0.65f * rms + 0.35f * pendingPeakMag_[(size_t) i];
+            commitScratchRow_[(size_t) i] = val;
+            if (val > commitPeak) commitPeak = val;
         }
 
         for (int k = 0; k < nCommits; ++k)
             pushCommittedRow (commitScratchRow_);
+
+        if (commitPeak <= 1.0e-6f)
+            silentCommitRun_ = juce::jmin (historyLen + 16, silentCommitRun_ + nCommits);
+        else
+            silentCommitRun_ = 0;
 
         // 以最新平滑谱无缝播种下一周期，保证 slicePhase 1.0 -> 0.0 跨界处 C0 位置与高度 100% 连续
         for (int i = 0; i < numBins; ++i)
@@ -1872,12 +1881,53 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float phaseFrac = juce::jlimit (0.0f, 0.9999f, columnAccumulator);
     const float invCnt    = 1.0f / (float) juce::jmax (1, pendingSampleCount_);
     liveFrontRow_.resize ((size_t) numBins);
+    float frontPeak = 0.0f;
     for (int i = 0; i < numBins; ++i)
     {
         const float rms     = std::sqrt (juce::jmax (0.0f, pendingEnergySum_[(size_t) i] * invCnt));
         const float pending = 0.65f * rms + 0.35f * pendingPeakMag_[(size_t) i];
         const float curSm   = liveSmoothMag_[(size_t) i];
-        liveFrontRow_[(size_t) i] = curSm + (pending - curSm) * phaseFrac;
+        const float fv      = curSm + (pending - curSm) * phaseFrac;
+        liveFrontRow_[(size_t) i] = fv;
+        if (fv > frontPeak) frontPeak = fv;
+    }
+    if (frontPeak > 1.0e-6f)
+        silentCommitRun_ = 0;
+
+    const bool hasIdleBreeze = (silkFlowPct > 0.01f)
+                            && (renderStyle == StyleMode::floatingSilk
+                             || renderStyle == StyleMode::cyberGrid
+                             || renderStyle == StyleMode::joyRidges)
+                            && ! PinkXP::isChromaKeySkin();
+    const bool flatAndStationary = ! hasIdleBreeze
+                                && historyLen > 0
+                                && silentCommitRun_ >= (historyLen + 2)
+                                && frontPeak <= 1.0e-6f
+                                && ! cameraMoved
+                                && ! hudChanged
+                                && cameraPreset != CameraPreset::autoOrbit
+                                && ! draggingCamera_
+                                && ! glidingToPreset_
+                                && ! hoverActive;
+    if (flatAndStationary)
+    {
+        juce::uint64 skey = 14695981039346656037ull;
+        auto mixK = [&skey] (juce::uint64 v) noexcept { skey ^= v; skey *= 1099511628211ull; };
+        mixK ((juce::uint64) (juce::uint32) canvas.getWidth() | ((juce::uint64) (juce::uint32) canvas.getHeight() << 32));
+        mixK (PinkXP::getAppearanceGeneration());
+        mixK ((juce::uint64) renderStyle | ((juce::uint64) colourMode << 8) | ((juce::uint64) (showGrid ? 1u : 0u) << 16)
+              | ((juce::uint64) (showLabels ? 2u : 0u) << 16) | ((juce::uint64) (showRidges ? 4u : 0u) << 16));
+        mixK ((juce::uint64) juce::roundToInt (effectiveYawDeg() * 100.0f)
+              ^ ((juce::uint64) juce::roundToInt (effectivePitchDeg() * 100.0f) << 20)
+              ^ ((juce::uint64) juce::roundToInt (camZoom * 1000.0f) << 40));
+        if (skey == 0) skey = 1;
+        if (settledSilentKey_ == skey)
+            return;
+        settledSilentKey_ = skey;
+    }
+    else
+    {
+        settledSilentKey_ = 0;
     }
 
     imageCacheDirty = true;
@@ -2372,10 +2422,42 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     const bool  darkScene           = (! useThemeColours()) || (PinkXP::content.getPerceivedBrightness() <= 0.55f);
     const auto  craft               = resolveSkinCraftProfile (tokens, darkScene, colourMode);
 
-    if (includeWellBackplate)
-        appendWellFrame (outVerts, canvas, PinkXP::content);
+    const bool camChanged = (! stageFloorCamValid_)
+        || stageFloorCam_.cosYaw   != cam.cosYaw
+        || stageFloorCam_.sinYaw   != cam.sinYaw
+        || stageFloorCam_.cosPitch != cam.cosPitch
+        || stageFloorCam_.sinPitch != cam.sinPitch
+        || stageFloorCam_.fitScale != cam.fitScale
+        || stageFloorCam_.centerX  != cam.centerX
+        || stageFloorCam_.centerY  != cam.centerY
+        || stageFloorCam_.camDist  != cam.camDist
+        || stageFloorCam_.pivotY   != cam.pivotY;
 
-    drawStageFloorGrid (outVerts, cam, plot.toFloat(), darkScene, pxUnit);
+    if (stageFloorCanvas_       != canvas
+        || stageFloorPlot_      != plot
+        || stageFloorAppGen_    != curAppGen
+        || stageFloorColMode_   != colourMode
+        || stageFloorShowGrid_  != showGrid
+        || stageFloorBackplate_ != includeWellBackplate
+        || stageFloorPxUnit_    != pxUnit
+        || camChanged)
+    {
+        stageFloorVertsCache_.clear();
+        if (includeWellBackplate)
+            appendWellFrame (stageFloorVertsCache_, canvas, PinkXP::content);
+        drawStageFloorGrid (stageFloorVertsCache_, cam, plot.toFloat(), darkScene, pxUnit);
+
+        stageFloorCanvas_    = canvas;
+        stageFloorPlot_      = plot;
+        stageFloorAppGen_    = curAppGen;
+        stageFloorColMode_   = colourMode;
+        stageFloorShowGrid_  = showGrid;
+        stageFloorBackplate_ = includeWellBackplate;
+        stageFloorPxUnit_    = pxUnit;
+        stageFloorCam_       = cam;
+        stageFloorCamValid_  = true;
+    }
+    outVerts.assign (stageFloorVertsCache_.begin(), stageFloorVertsCache_.end());
 
     const int  targetRows = targetRowsForStyle();
     const bool allowIdleMesh = (renderStyle == StyleMode::floatingSilk

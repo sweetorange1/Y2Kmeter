@@ -252,7 +252,8 @@ public:
     FrameGuard beginFrame (int vw, int vh, unsigned int targetFbo = 0)
     {
         using namespace juce::gl;
-        targetFbo_ = targetFbo;
+        targetFbo_    = targetFbo;
+        inFrameBatch_ = true;
         FrameGuard g;
         g.prevSrgb = (glIsEnabled (GL_FRAMEBUFFER_SRGB) != GL_FALSE);
         g.active   = true;
@@ -265,9 +266,15 @@ public:
         glDisable (GL_SCISSOR_TEST);
         glDisable (GL_STENCIL_TEST);
         glDisable (GL_DEPTH_TEST);
+        glDisable (GL_RASTERIZER_DISCARD);
         glDisable (GL_FRAMEBUFFER_SRGB);
+        glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask (GL_FALSE);
+        glBlendEquation (GL_FUNC_ADD);
         glEnable (GL_BLEND);
         glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glActiveTexture (GL_TEXTURE0);
+        glBindBuffer (GL_PIXEL_UNPACK_BUFFER, 0);
 
         if (isReady())
         {
@@ -281,6 +288,7 @@ public:
     void endFrame (const FrameGuard& g)
     {
         using namespace juce::gl;
+        inFrameBatch_ = false;
         if (! g.active)
             return;
 
@@ -367,22 +375,25 @@ public:
             return;
         }
 
-        // 状态重置：避免 projectM 或其它组件绘制残留破坏 2D 直绘
+        // 状态重置：beginFrame 批处理内只需复位模块间可变绑定，独立调用时完整重置 2D 基线
         glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
         glViewport (0, 0, vw, vh);
-        glDisable (GL_CULL_FACE);
         glDisable (GL_SCISSOR_TEST);
-        glDisable (GL_STENCIL_TEST);
-        glDisable (GL_DEPTH_TEST);
-        glDisable (GL_RASTERIZER_DISCARD);
-        glDisable (GL_FRAMEBUFFER_SRGB);
-        glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glDepthMask (GL_FALSE);
-        glBlendEquation (GL_FUNC_ADD);
-        glEnable (GL_BLEND);
-        glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        glActiveTexture (GL_TEXTURE0);
-        glBindBuffer (GL_PIXEL_UNPACK_BUFFER, 0);
+        if (! inFrameBatch_)
+        {
+            glDisable (GL_CULL_FACE);
+            glDisable (GL_STENCIL_TEST);
+            glDisable (GL_DEPTH_TEST);
+            glDisable (GL_RASTERIZER_DISCARD);
+            glDisable (GL_FRAMEBUFFER_SRGB);
+            glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthMask (GL_FALSE);
+            glBlendEquation (GL_FUNC_ADD);
+            glEnable (GL_BLEND);
+            glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glActiveTexture (GL_TEXTURE0);
+            glBindBuffer (GL_PIXEL_UNPACK_BUFFER, 0);
+        }
         glBindVertexArray (vao_);
 
         // 先清底色，防止 FBO/blit 异常或跨上下文首帧未清底产生上一帧拖影（透明模式跳过）
@@ -483,12 +494,11 @@ public:
                 };
                 std::memcpy (quad, q, sizeof (quad));
             }
-            glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-            glVertexAttribPointer ((GLuint) texPosAttrib_, 2, GL_FLOAT, GL_FALSE, 16, nullptr);
+            const size_t qOff = streamQuadBytes (quad, sizeof (quad));
+            glVertexAttribPointer ((GLuint) texPosAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) qOff);
             glEnableVertexAttribArray ((GLuint) texPosAttrib_);
-            glVertexAttribPointer ((GLuint) texUvAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (void*) 8);
+            glVertexAttribPointer ((GLuint) texUvAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) (qOff + 8u));
             glEnableVertexAttribArray ((GLuint) texUvAttrib_);
-            glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
             glDrawArrays (GL_TRIANGLES, 0, 6);
             glDisableVertexAttribArray ((GLuint) texPosAttrib_);
             glDisableVertexAttribArray ((GLuint) texUvAttrib_);
@@ -537,12 +547,11 @@ public:
                 x0, y0, 0.0f, 0.0f,  x1, y0, 1.0f, 0.0f,  x0, y1, 0.0f, 1.0f,
                 x1, y0, 1.0f, 0.0f,  x1, y1, 1.0f, 1.0f,  x0, y1, 0.0f, 1.0f,
             };
-            glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-            glVertexAttribPointer ((GLuint) fxPosAttrib_, 2, GL_FLOAT, GL_FALSE, 16, nullptr);
+            const size_t qOff = streamQuadBytes (quad, sizeof (quad));
+            glVertexAttribPointer ((GLuint) fxPosAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) qOff);
             glEnableVertexAttribArray ((GLuint) fxPosAttrib_);
-            glVertexAttribPointer ((GLuint) fxUvAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (void*) 8);
+            glVertexAttribPointer ((GLuint) fxUvAttrib_, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) (qOff + 8u));
             glEnableVertexAttribArray ((GLuint) fxUvAttrib_);
-            glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
             glDrawArrays (GL_TRIANGLES, 0, 6);
             glDisableVertexAttribArray ((GLuint) fxPosAttrib_);
             glDisableVertexAttribArray ((GLuint) fxUvAttrib_);
@@ -635,10 +644,6 @@ public:
                 glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                 glViewport (0, 0, vw, vh);
                 applyHostScissor();
-                glActiveTexture (GL_TEXTURE0);
-                glBindTexture (GL_TEXTURE_2D, gpu.glFboTex);
-                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) fboFilter);
-                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) fboFilter);
                 glEnable (GL_BLEND);
                 glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 drawTexQuad (gpu.glFboTex, snap->canvasLocal, 0.0f, 1.0f);
@@ -689,10 +694,6 @@ public:
                     glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                     glViewport (0, 0, vw, vh);
                     applyHostScissor();
-                    glActiveTexture (GL_TEXTURE0);
-                    glBindTexture (GL_TEXTURE_2D, gpu.glFboTex);
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) fboFilter);
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) fboFilter);
                     glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                     drawTexQuad (gpu.glFboTex, snap->canvasLocal, 0.0f, 1.0f);
                     glDisable (GL_SCISSOR_TEST);
@@ -786,12 +787,11 @@ public:
                             0.0f, 0.0f, 1, 1, 1, a,   w, 0.0f, 1, 1, 1, a,   0.0f, h, 1, 1, 1, a,
                             w, 0.0f, 1, 1, 1, a,      w, h, 1, 1, 1, a,      0.0f, h, 1, 1, 1, a,
                         };
-                        glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-                        glVertexAttribPointer ((GLuint) posAttrib_, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+                        const size_t qOff = streamQuadBytes (quad, sizeof (quad));
+                        glVertexAttribPointer ((GLuint) posAttrib_, 2, GL_FLOAT, GL_FALSE, 24, (const void*) (uintptr_t) qOff);
                         glEnableVertexAttribArray ((GLuint) posAttrib_);
-                        glVertexAttribPointer ((GLuint) colAttrib_, 4, GL_FLOAT, GL_FALSE, 24, (void*) 8);
+                        glVertexAttribPointer ((GLuint) colAttrib_, 4, GL_FLOAT, GL_FALSE, 24, (const void*) (uintptr_t) (qOff + 8u));
                         glEnableVertexAttribArray ((GLuint) colAttrib_);
-                        glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
                         glDrawArrays (GL_TRIANGLES, 0, 6);
                     }
 
@@ -809,8 +809,9 @@ public:
                         };
                         glBlendEquation (GL_FUNC_REVERSE_SUBTRACT);
                         glBlendFunc (GL_ONE, GL_ONE);
-                        glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-                        glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
+                        const size_t qOff = streamQuadBytes (quad, sizeof (quad));
+                        glVertexAttribPointer ((GLuint) posAttrib_, 2, GL_FLOAT, GL_FALSE, 24, (const void*) (uintptr_t) qOff);
+                        glVertexAttribPointer ((GLuint) colAttrib_, 4, GL_FLOAT, GL_FALSE, 24, (const void*) (uintptr_t) (qOff + 8u));
                         glDrawArrays (GL_TRIANGLES, 0, 6);
                         glBlendEquation (GL_FUNC_ADD);
                     }
@@ -861,13 +862,7 @@ public:
 
             glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             for (int li = 0; li < layerCount; ++li)
-            {
-                glActiveTexture (GL_TEXTURE0);
-                glBindTexture (GL_TEXTURE_2D, gpu.glTrailTex[li]);
-                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) fboFilter);
-                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) fboFilter);
                 drawTexQuad (gpu.glTrailTex[li], snap->texTargetRect, 0.0f, 1.0f);
-            }
             glDisable (GL_SCISSOR_TEST);
             glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             diagCheckGl ("trail-compose");
@@ -954,11 +949,18 @@ public:
                                           GL_BGRA, GL_UNSIGNED_BYTE, snap->texPixels.data());
                             gpu.glTexW = snap->texW;
                             gpu.glTexH = snap->texH;
+                            gpu.glTexFilter = 0;
+                            gpu.glTexWrapT  = 0;
                         }
-                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, texFilter);
-                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, texFilter);
-                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                        if (gpu.glTexFilter != texFilter || gpu.glTexWrapT != wrapT)
+                        {
+                            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, texFilter);
+                            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, texFilter);
+                            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                            gpu.glTexFilter = texFilter;
+                            gpu.glTexWrapT  = wrapT;
+                        }
                         glBindTexture (GL_TEXTURE_2D, 0);
                         mod.glTexUploadedGen.store (snap->texDataGen, std::memory_order_release);
                     }
@@ -981,10 +983,15 @@ public:
                                              GL_BGRA, GL_UNSIGNED_BYTE, patch.pixels.data());
                         }
                     }
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, texFilter);
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, texFilter);
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                    if (gpu.glTexFilter != texFilter || gpu.glTexWrapT != wrapT)
+                    {
+                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, texFilter);
+                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, texFilter);
+                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                        gpu.glTexFilter = texFilter;
+                        gpu.glTexWrapT  = wrapT;
+                    }
                     glBindTexture (GL_TEXTURE_2D, 0);
                     mod.glTexUploadedGen.store (snap->texDataGen, std::memory_order_release);
                 }
@@ -1092,6 +1099,9 @@ public:
 
         if (vao_ != 0)     { glDeleteVertexArrays (1, &vao_);     vao_ = 0; }
         if (quadVbo_ != 0) { glDeleteBuffers (1, &quadVbo_);      quadVbo_ = 0; }
+        quadVboCapBytes_ = 0;
+        quadVboOffset_   = 0;
+        inFrameBatch_    = false;
 
         for (auto& kv : moduleStates_)
             deleteModuleGpuState (kv.second);
@@ -1130,6 +1140,7 @@ private:
         int          glFboW = 0, glFboH = 0;
         unsigned     glTex = 0;
         int          glTexW = 0, glTexH = 0;
+        int          glTexFilter = 0, glTexWrapT = 0;
         unsigned     glTrailFbo[3] { 0, 0, 0 };
         unsigned     glTrailTex[3] { 0, 0, 0 };
         int          glTrailW = 0, glTrailH = 0;
@@ -1212,7 +1223,28 @@ private:
         if (st.glTex != 0) { glDeleteTextures (1, &st.glTex); st.glTex = 0; }
         st.glTexW = 0;
         st.glTexH = 0;
+        st.glTexFilter = 0;
+        st.glTexWrapT  = 0;
         st.lastUploadedVersion = 0;
+    }
+
+    // 4KB 流式环形 quad VBO：避免同帧多次 glBufferData 覆盖在途 quadVbo_ 引发隐式 GPU 同步等待
+    size_t streamQuadBytes (const void* data, size_t bytes)
+    {
+        using namespace juce::gl;
+        static constexpr size_t kQuadRingBytes = 4096u;
+        const size_t aligned = (bytes + 31u) & ~size_t (31u);
+        glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
+        if (quadVboCapBytes_ < kQuadRingBytes || quadVboOffset_ + aligned > quadVboCapBytes_)
+        {
+            quadVboCapBytes_ = juce::jmax (kQuadRingBytes, aligned);
+            glBufferData (GL_ARRAY_BUFFER, (GLsizeiptr) quadVboCapBytes_, nullptr, GL_STREAM_DRAW);
+            quadVboOffset_ = 0;
+        }
+        const size_t off = quadVboOffset_;
+        glBufferSubData (GL_ARRAY_BUFFER, (GLintptr) off, (GLsizeiptr) bytes, data);
+        quadVboOffset_ += aligned;
+        return off;
     }
 
     void resetSkinFxShader()
@@ -1250,7 +1282,10 @@ private:
 
     unsigned int vao_       = 0;
     unsigned int quadVbo_   = 0;
+    size_t       quadVboCapBytes_ = 0;
+    size_t       quadVboOffset_   = 0;
     unsigned int targetFbo_ = 0;
+    bool         inFrameBatch_ = false;
     int posAttrib_ = 0, colAttrib_ = 1;
     int texPosAttrib_ = 0, texUvAttrib_ = 1;
     int fxPosAttrib_ = -1, fxUvAttrib_ = -1;

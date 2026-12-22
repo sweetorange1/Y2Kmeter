@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <limits>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -209,8 +210,10 @@ namespace
              | ((uint32_t) p[2] << 8)  | (uint32_t) p[3];
     }
 
-    constexpr size_t   kMaxWmpEntryInflateBytes    = 32u * 1024u * 1024u;  // 32 MB max single entry stream
-    constexpr size_t   kMaxWmsXmlInflateBytes      = 8u * 1024u * 1024u;   // 8 MB max .wms XML stream
+    constexpr size_t      kMaxWmpEntryInflateBytes    = 32u * 1024u * 1024u;  // 32 MB max single entry stream
+    constexpr size_t      kMaxWmpTotalInflateBytes    = 256u * 1024u * 1024u; // 256 MB max cumulative inflation per .wmz
+    constexpr juce::int64 kMaxWmpArchiveFileBytes     = 128ll * 1024ll * 1024ll;
+    constexpr size_t      kMaxWmsXmlInflateBytes      = 8u * 1024u * 1024u;   // 8 MB max .wms XML stream
     constexpr int      kMaxWmpSingleImageDim       = 8192;
     constexpr uint64_t kMaxWmpSingleImagePixels    = 16ull * 1024ull * 1024ull; // <= 64 MB ARGB per decoded bitmap
     constexpr uint64_t kMaxAnimatedGifTotalBytes   = 32ull * 1024ull * 1024ull; // <= 32 MB total across all GIF frames
@@ -275,13 +278,19 @@ namespace
         if (n >= 26 && b[0] == 'B' && b[1] == 'M')
         {
             const uint32_t dibSize = readU32LE (b + 14);
+            if (dibSize < 12u || (dibSize != 12u && dibSize < 40u) || dibSize > 512u)
+            {
+                if (outRejected != nullptr)
+                    *outRejected = true;
+                return false;
+            }
             int64_t w = 0, h = 0;
-            if (dibSize == 12)
+            if (dibSize == 12u)
             {
                 w = (int64_t) readU16LE (b + 18);
                 h = (int64_t) readU16LE (b + 20);
             }
-            else if (dibSize >= 40)
+            else
             {
                 w = (int64_t) (int32_t) readU32LE (b + 18);
                 const int64_t rawH = (int64_t) (int32_t) readU32LE (b + 22);
@@ -422,6 +431,7 @@ namespace
         if (maxAllowedFrames < 2)
             return {};
 
+        int zeroPadBytes = 0;
         while (pos < n && (int) anim->frames.size() < maxAllowedFrames)
         {
             const uint8_t intro = b[pos++];
@@ -471,8 +481,15 @@ namespace
                 continue;
             }
 
-            if (intro != 0x2C)
+            if (intro == 0x00)
+            {
+                if (++zeroPadBytes > 64)
+                    break;
                 continue;
+            }
+
+            if (intro != 0x2C)
+                break;
 
             // Image Descriptor
             if (pos + 9 > n)
@@ -1376,10 +1393,13 @@ bool WmpSkin::isWmpSkinArchive (const juce::File& file)
 {
     if (! file.existsAsFile())
         return false;
+    const juce::int64 fileSz = file.getSize();
+    if (fileSz < 22 || fileSz > kMaxWmpArchiveFileBytes)
+        return false;
     if (file.hasFileExtension (".wmz"))
         return true;
     juce::ZipFile zip (file);
-    const int n = zip.getNumEntries();
+    const int n = juce::jmin (zip.getNumEntries(), 4096);
     for (int i = 0; i < n; ++i)
     {
         if (const auto* e = zip.getEntry (i))
@@ -1395,6 +1415,12 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromFile (const juce::File& wmzFile, juce:
     if (! wmzFile.existsAsFile())
     {
         if (errorOut != nullptr) *errorOut = "WMP skin file does not exist";
+        return {};
+    }
+    const juce::int64 fileSz = wmzFile.getSize();
+    if (fileSz < 22 || fileSz > kMaxWmpArchiveFileBytes)
+    {
+        if (errorOut != nullptr) *errorOut = "WMP skin file size is invalid or exceeds 128 MB limit";
         return {};
     }
 
@@ -1458,12 +1484,28 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromMemoryBlock (juce::MemoryBlock&& archi
     }
 
     const int cappedEntries = juce::jmin (numEntries, 4096);
+    const size_t archiveSize = skin->zipArchiveBytes_.getSize();
+    uint64_t declaredTotalUncomp = 0;
     int primaryWmsIndex = -1;
     skin->zipEntryIndices_.reserve ((size_t) cappedEntries);
     for (int i = 0; i < cappedEntries; ++i)
     {
         const auto* entry = skin->zipFile_->getEntry (i);
-        if (entry == nullptr || entry->filename.endsWithChar ('/') || entry->filename.endsWithChar ('\\'))
+        if (entry == nullptr)
+            continue;
+        if (entry->uncompressedSize < 0)
+        {
+            if (errorOut != nullptr) *errorOut = "Corrupted negative entry size in .wmz archive";
+            return {};
+        }
+        declaredTotalUncomp += (uint64_t) entry->uncompressedSize;
+        if (declaredTotalUncomp > kMaxWmpTotalInflateBytes
+            && declaredTotalUncomp > juce::jmax<uint64_t> (64ull * 1024ull * 1024ull, (uint64_t) archiveSize * 1000ull))
+        {
+            if (errorOut != nullptr) *errorOut = "Rejected .wmz archive exceeding decompression safety limits";
+            return {};
+        }
+        if (entry->filename.endsWithChar ('/') || entry->filename.endsWithChar ('\\'))
             continue;
         if (entry->filename.containsIgnoreCase ("__MACOSX/"))
             continue;
@@ -1489,8 +1531,11 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromMemoryBlock (juce::MemoryBlock&& archi
     }
 
     juce::MemoryBlock wmsBytes;
+    const size_t wmsCap = juce::jmin (kMaxWmsXmlInflateBytes,
+                                      juce::jmax<size_t> (1024u * 1024u, archiveSize * 1000u));
     if (auto stream = std::unique_ptr<juce::InputStream> (skin->zipFile_->createStreamForEntry (primaryWmsIndex)))
-        readWmpStreamBounded (*stream, wmsBytes, kMaxWmsXmlInflateBytes);
+        readWmpStreamBounded (*stream, wmsBytes, wmsCap);
+    skin->totalInflatedBytes_.store (wmsBytes.getSize(), std::memory_order_relaxed);
 
     if (wmsBytes.getSize() == 0)
     {
@@ -1538,13 +1583,31 @@ bool WmpSkin::readEntryBytes (const juce::String& name, juce::MemoryBlock& out) 
 
     std::lock_guard<std::mutex> lk (zipMutex_);
     const auto* entry = zipFile_->getEntry (it->second);
-    if (entry != nullptr && entry->uncompressedSize > (juce::int64) kMaxWmpEntryInflateBytes)
+    if (entry == nullptr
+        || entry->uncompressedSize < 0
+        || entry->uncompressedSize > (juce::int64) kMaxWmpEntryInflateBytes)
         return false;
+
+    const size_t archiveSz = zipArchiveBytes_.getSize();
+    const size_t safeScaledArchive = (archiveSz > (std::numeric_limits<size_t>::max() / 1000u))
+                                         ? std::numeric_limits<size_t>::max()
+                                         : (archiveSz * 1000u);
+    const size_t maxTotal  = juce::jmin (kMaxWmpTotalInflateBytes,
+                                         juce::jmax<size_t> (16u * 1024u * 1024u, safeScaledArchive));
+    const size_t curTotal  = totalInflatedBytes_.load (std::memory_order_relaxed);
+    if (curTotal >= maxTotal)
+        return false;
+
+    const size_t ratioCap = juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledArchive);
+    const size_t entryBudget = juce::jmin (juce::jmin (kMaxWmpEntryInflateBytes, ratioCap),
+                                           maxTotal - curTotal);
+
     auto stream = std::unique_ptr<juce::InputStream> (zipFile_->createStreamForEntry (it->second));
     if (stream == nullptr)
         return false;
-    if (! readWmpStreamBounded (*stream, out, kMaxWmpEntryInflateBytes))
+    if (! readWmpStreamBounded (*stream, out, entryBudget))
         return false;
+    totalInflatedBytes_.fetch_add (out.getSize(), std::memory_order_relaxed);
     return out.getSize() > 0;
 }
 

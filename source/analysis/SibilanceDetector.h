@@ -43,14 +43,15 @@ public:
 
     // 识别阈值（dBFS，带内包络超过它开门；关门 = 阈值 - 4 dB 迟滞）。
     //   可在运行时随时改，不重置滤波器 / 包络状态。
-    void  setThresholdDb (float db) noexcept { thresholdDb = db; }
+    void  setThresholdDb (float db) noexcept;
     float getThresholdDb() const noexcept    { return thresholdDb; }
 
-    // 逐样本推进（立体声），返回该样本的齿音强度 0..1
+    // 逐样本推进（立体声 / 单声道快路径），返回该样本的齿音强度 0..1
     float pushSample (float left, float right) noexcept;
+    float pushSampleMono (float sample) noexcept;
 
     float getDrive() const noexcept   { return drive; }
-    float getBandDb() const noexcept  { return bandDb; }   // 带内电平（dBFS），调试/读数用
+    float getBandDb() const noexcept;  // 带内电平（dBFS），调试/读数用
     bool  isGateOpen() const noexcept { return gateOpen; }
 
 private:
@@ -66,6 +67,8 @@ private:
             const float y = b0 * x + z1;
             z1 = b1 * x - a1 * y + z2;
             z2 = b2 * x - a2 * y;
+            if (z1 > -1.0e-20f && z1 < 1.0e-20f) z1 = 0.0f;
+            if (z2 > -1.0e-20f && z2 < 1.0e-20f) z2 = 0.0f;
             return y;
         }
     };
@@ -85,9 +88,12 @@ private:
     };
 
     void designFilters() noexcept;
+    void updateThresholds() noexcept;
+    float advanceEnvelopeToDrive (float envMax) noexcept;
 
     double sampleRate = 48000.0;
     float  thresholdDb = kDefaultThresholdDb;
+    float  openCheckLin = 0.017780f; // 0.9999f * 10^(-35 / 20)
 
     Channel ch[2];
 
@@ -96,9 +102,11 @@ private:
     float releaseCoeff = 0.0f;
     float smoothCoeff  = 0.0f;
 
-    float drive    = 0.0f;
-    float bandDb   = -120.0f;
-    bool  gateOpen = false;
+    float        drive       = 0.0f;
+    mutable float bandDb     = -120.0f;
+    float        lastEnvMax  = 0.0f;
+    mutable bool bandDbDirty = false;
+    bool         gateOpen    = false;
 };
 
 } // namespace y2k::sibilance

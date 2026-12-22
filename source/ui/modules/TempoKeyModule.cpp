@@ -1,4 +1,5 @@
 #include "source/ui/modules/TempoKeyModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -368,7 +369,7 @@ void TempoKeyModule::setParamValue (const juce::String& id, double v)
 // ----------------------------------------------------------
 void TempoKeyModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isShowing() || ! isVisuallyActiveInWorkspace())
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
         return;
 
     if (! frame.has (AnalyserHub::Kind::MusicAnalysis))
@@ -378,13 +379,45 @@ void TempoKeyModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     refreshButtons();
 
-    // 结果每 200ms 才可能变化，UI 5Hz 刷新足够，避免无谓重绘。
+    // 结果每 200ms 才可能变化，UI 5Hz 刷新足够，且渲染状态签名未变化时跳过无谓重绘。
     const double nowMs = juce::Time::currentTimeMillis();
 
     if (lastRepaintMs > 0.0 && (nowMs - lastRepaintMs) < 200.0)
         return;
 
+    const int bpmDeci   = (latest.bpm > 0.0f) ? juce::roundToInt (latest.bpm * 10.0f) : -1;
+    const int bpmConfQ  = juce::roundToInt (latest.bpmConfidence * 200.0f);
+    const int keyConfQ  = juce::roundToInt (latest.keyConfidence * 200.0f);
+    const int sigLvlQ   = juce::roundToInt (juce::jlimit (0.0f, 1.0f, (latest.levelDb + 60.0f) / 60.0f) * 200.0f);
+    const int bpmAgeSec = (latest.bpmUpdatedMs > 0.0) ? (int) ((nowMs - latest.bpmUpdatedMs) * 0.001) : -1;
+    const int keyAgeSec = (latest.keyUpdatedMs > 0.0) ? (int) ((nowMs - latest.keyUpdatedMs) * 0.001) : -1;
+    juce::uint64 curSig = 14695981039346656037ull;
+    auto mixSig = [&curSig] (juce::uint64 v) noexcept { curSig ^= v; curSig *= 1099511628211ull; };
+    mixSig ((juce::uint64) PinkXP::getAppearanceGeneration());
+    mixSig ((juce::uint64) (uint32_t) getWidth() << 16 | (uint32_t) getHeight());
+    mixSig ((juce::uint64) (uint32_t) bpmDeci);
+    mixSig ((juce::uint64) (uint32_t) (latest.bpmValid ? 1u : 0u));
+    mixSig ((juce::uint64) (uint32_t) bpmConfQ);
+    mixSig ((juce::uint64) (uint32_t) (latest.keyRoot + 2));
+    mixSig ((juce::uint64) (uint32_t) (latest.keyValid ? 1u : 0u));
+    mixSig ((juce::uint64) (uint32_t) latest.keyMode);
+    mixSig ((juce::uint64) (uint32_t) keyConfQ);
+    mixSig ((juce::uint64) (uint32_t) latest.status);
+    mixSig ((juce::uint64) (uint32_t) sigLvlQ);
+    mixSig ((juce::uint64) (uint32_t) bpmAgeSec);
+    mixSig ((juce::uint64) (uint32_t) keyAgeSec);
+    mixSig ((juce::uint64) (uint32_t) ((showBpm ? 1u : 0u) | (showKey ? 2u : 0u)
+                                     | ((uint32_t) keyNotation << 2)
+                                     | (showRelative ? 16u : 0u)
+                                     | ((uint32_t) bpmPrecision << 5)
+                                     | (showConfidence ? 64u : 0u)
+                                     | (showStatus ? 128u : 0u)
+                                     | (hub.getMusicAnalysisEngine().isEnabled() ? 256u : 0u)));
+
     lastRepaintMs = nowMs;
+    if (curSig == lastPaintedSig_)
+        return;
+    lastPaintedSig_ = curSig;
     repaintFrameContent();
 }
 

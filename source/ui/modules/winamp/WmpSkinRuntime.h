@@ -70,6 +70,7 @@ public:
     // Mouse interaction (return true if consumed by a control; false means caller may drag the window)
     bool handleMouseMove (juce::Point<int> localPx, float renderScale);
     bool hasActiveAnimations() const noexcept;
+    bool hasVisibleContinuousVisualizer() const noexcept;
     void handleMouseExit();
     bool handleMouseDown (juce::Point<int> localPx, float renderScale);
     bool handleMouseDrag (juce::Point<int> localPx, float renderScale);
@@ -105,7 +106,7 @@ private:
     void captureDesignGeometry (ViewInstance& v);
     void applyAlignmentLayout (ViewInstance& v);
     void setupViewJsEngine (ViewInstance& v);
-    void evaluateBindingsForView (ViewInstance& v, bool playerOnly);
+    bool evaluateBindingsForView (ViewInstance& v, bool playerOnly);
     void layoutOpenViews();
 
     // Native JS bridge dispatchers (called via QuickJS native __wmp object)
@@ -159,7 +160,7 @@ private:
     // Audio engine state tracking for firing WMP player events
     int  currentWmpPlayState() const noexcept;
     int  currentWmpOpenState() const noexcept;
-    void syncAudioEventsToViews();
+    bool syncAudioEventsToViews();
 
     std::shared_ptr<WmpSkin> skin_;
     WinampAudioEngine&       engine_;
@@ -173,6 +174,7 @@ private:
     int                                           jsCallDepth_          = 0;
     int                                           openViewDepth_        = 0;
     int                                           bridgeCallsThisExec_  = 0;
+    int                                           openViewCallsThisExec_ = 0;
 
     // Extended WMP runtime properties (effects cycling, EQ extras, video settings)
     int          effectStyleIdx_     = 0;
@@ -222,9 +224,18 @@ private:
     bool         reentrantLayout_ = false;
     bool         closing_         = false;
 
-    // Persistent software scratch buffers (eliminates 30Hz multi-MB Image allocs in paintElementTree)
-    mutable juce::Image       clipBufScratch_;
-    mutable std::vector<int>  maskMxScratch_;
+    // Persistent software scratch buffers (eliminates 30Hz multi-MB Image allocs in paintElementTree & paintEffectsCanvas)
+    struct ClipBufScratchSlot
+    {
+        juce::Image img;
+        uint32_t    lastUseSeq = 0;
+        bool        inUse      = false;
+    };
+    mutable std::array<ClipBufScratchSlot, 8> clipBufPool_ {};
+    mutable uint32_t                          clipBufUseSeq_ = 0;
+    mutable juce::Image                       effectsOuterBufScratch_;
+    mutable juce::Image                       effectsInnerBufScratch_;
+    mutable std::vector<int>                  maskMxScratch_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WmpSkinRuntime)
 };

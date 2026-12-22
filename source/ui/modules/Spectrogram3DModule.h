@@ -308,6 +308,20 @@ private:
     };
     std::vector<float>     gridSX_;
     std::vector<float>     gridSY_;
+
+    // Stationary-camera well + 3D perspective stage floor vertex prefix cache
+    std::vector<float>   stageFloorVertsCache_;
+    juce::Rectangle<int> stageFloorCanvas_;
+    juce::Rectangle<int> stageFloorPlot_;
+    juce::uint32         stageFloorAppGen_    = 0;
+    int                  stageFloorColMode_   = -1;
+    bool                 stageFloorShowGrid_  = false;
+    bool                 stageFloorBackplate_ = false;
+    float                stageFloorPxUnit_    = 0.0f;
+    CameraFit            stageFloorCam_       {};
+    bool                 stageFloorCamValid_  = false;
+    int                  silentCommitRun_     = 0;
+    juce::uint64         settledSilentKey_    = 0;
     std::vector<float>     gridFX_;
     std::vector<float>     gridFY_;
     std::vector<float>     gridW_;

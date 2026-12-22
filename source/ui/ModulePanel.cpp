@@ -280,10 +280,99 @@ namespace
             return false;
 
        #if JUCE_WINDOWS
-        return (GetAsyncKeyState (VK_MENU) & 0x8000) != 0;
+        // 2ms 线程内记忆化：500~1000Hz 鼠标移动跨多层子组件 hitTest 遍历时共享单次 win32u 调用
+        thread_local ULONGLONG sLastTickMs = 0;
+        thread_local bool      sLastAlt    = false;
+        const ULONGLONG nowMs = ::GetTickCount64();
+        if (nowMs - sLastTickMs >= 2ull)
+        {
+            sLastTickMs = nowMs;
+            sLastAlt    = (GetAsyncKeyState (VK_MENU) & 0x8000) != 0;
+        }
+        return sLastAlt;
        #else
         return juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown();
        #endif
+    }
+
+    const char* moduleTypeToCStr (ModuleType t) noexcept
+    {
+        switch (t)
+        {
+            case ModuleType::loudness:         return "loudness";
+            case ModuleType::oscilloscope:     return "oscilloscope";
+            case ModuleType::spectrum:         return "spectrum";
+            case ModuleType::phase:            return "phase";
+            case ModuleType::dynamics:         return "dynamics";
+            case ModuleType::lufsRealtime:     return "lufs_realtime";
+            case ModuleType::truePeak:         return "true_peak";
+            case ModuleType::oscilloscopeWave: return "oscilloscope_wave";
+            case ModuleType::phaseCorrelation: return "phase_correlation";
+            case ModuleType::phaseBalance:     return "phase_balance";
+            case ModuleType::dynamicsMeters:   return "dynamics_meters";
+            case ModuleType::dynamicsDr:       return "dynamics_dr";
+            case ModuleType::dynamicsCrest:    return "dynamics_crest";
+            case ModuleType::waveform:         return "waveform";
+            case ModuleType::vuMeter:          return "vu_meter";
+            case ModuleType::spectrogram:      return "spectrogram";
+            case ModuleType::spectrogram3d:    return "spectrogram_3d";
+            case ModuleType::stereoField:      return "stereo_field";
+            case ModuleType::stereoMap:        return "stereo_map";
+            case ModuleType::virtuPet:         return "virtupet";
+            case ModuleType::milkdrop:         return "milkdrop";
+            case ModuleType::tempoKey:         return "tempo_key";
+            case ModuleType::recorder:         return "recorder";
+            case ModuleType::systemMonitor:    return "system_monitor";
+            case ModuleType::utility:          return "utility";
+            case ModuleType::wovenScope:       return "woven_scope";
+            case ModuleType::harmonicRoll:     return "harmonic_roll";
+            case ModuleType::visualStage:      return "visual_stage";
+            case ModuleType::winampPlayer:     return "winamp_player";
+            case ModuleType::trackCard:        return "track_card";
+            default:                           return "module";
+        }
+    }
+
+    bool isRootComponentShowingCached (const juce::Component& comp) noexcept
+    {
+        if (! comp.isVisible())
+            return false;
+
+        // 沿父链找顶层组件并对其 isShowing()（含 Win32 ::IsIconic 系统调用）按 8ms 帧时间片记忆化，
+        // 让 15+ 模块在 120Hz onFrame() 顶部调用 isVisuallyActiveInWorkspace() 时零内核调用。
+        const juce::Component* root = &comp;
+        while (const auto* p = root->getParentComponent())
+        {
+            if (! p->isVisible())
+                return false;
+            root = p;
+        }
+
+        struct PeerShowSlot
+        {
+            const juce::Component* root    = nullptr;
+            juce::ComponentPeer*   peer    = nullptr;
+            juce::uint32           bucket  = 0;
+            bool                   showing = false;
+        };
+        thread_local PeerShowSlot sSlots[8];
+
+        auto* peer = root->getPeer();
+        if (peer == nullptr)
+            return false;
+
+        const juce::uint32 bucket = (juce::Time::getMillisecondCounter() >> 3) | 1u;
+        const size_t idx = ((uintptr_t) root >> 6) & 7u;
+        auto& slot = sSlots[idx];
+        if (slot.root == root && slot.peer == peer && slot.bucket == bucket)
+            return slot.showing;
+
+        const bool showing = ! peer->isMinimised() && root->isShowing();
+        slot.root    = root;
+        slot.peer    = peer;
+        slot.bucket  = bucket;
+        slot.showing = showing;
+        return showing;
     }
 
     std::atomic<int>& ctrlWheelTestOverrideState() noexcept
@@ -556,17 +645,17 @@ public:
 
     bool hitTest (int x, int y) override
     {
+        if (panel_.isAltMoveDragging())
+            return getLocalBounds().contains (x, y) && ! panel_.isPanelChromeHidden() && ! panel_.isLayoutLockedInHost();
+        if (! isAltKeyDownNow())
+            return false;
         if (! getLocalBounds().contains (x, y))
             return false;
         if (panel_.isPanelChromeHidden())
             return false;
         if (panel_.isLayoutLockedInHost())
             return false;
-        if (panel_.isAltMoveDragging())
-            return true;
         if (juce::Component::getCurrentlyModalComponent() != nullptr)
-            return false;
-        if (! isAltKeyDownNow())
             return false;
 
         const auto drawerBounds = panel_.getControlDrawerBounds();
@@ -883,7 +972,7 @@ bool ModulePanel::handleCtrlWheelResize (const juce::MouseEvent& e, const juce::
     if (bareMode_ || usesCustomFramelessChrome())
         return false;
 
-    if (meterOnlyMode_ || isPanelLayoutLocked (*this))
+    if (meterOnlyMode_ || isLayoutLockedInHost())
         return true; // 纯仪表隐藏态/布局锁定时吞掉 Ctrl+滚轮，禁止缩放且不误触底层滚轮
 
     const float deltaY = wheel.deltaY;
@@ -1028,7 +1117,9 @@ bool ModulePanel::handleCtrlWheelResize (const juce::MouseEvent& e, const juce::
         return false;
 
     juce::Rectangle<int> canvas = parent->getLocalBounds();
-    if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
+    if (hostWorkspace_ != nullptr && hostWorkspace_ == parent)
+        canvas = hostWorkspace_->getCanvasArea();
+    else if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
         canvas = ws->getCanvasArea();
     if (canvas.isEmpty())
         return true;
@@ -1077,15 +1168,12 @@ void ModulePanel::bringToFrontFromChildClick()
     if (! isVisible())
         return;
 
-    if (! isFloating_)
+    if (! isFloating_ && hostWorkspace_ != nullptr)
     {
-        if (auto* ws = dynamic_cast<ModuleWorkspace*> (getParentComponent()))
+        if (hostWorkspace_->isModuleTopmostAmongModules (*this))
         {
-            if (ws->isModuleTopmostAmongModules (*this))
-            {
-                ws->clearOtherFocusVisuals (*this);
-                return;
-            }
+            hostWorkspace_->clearOtherFocusVisuals (*this);
+            return;
         }
     }
 
@@ -1098,18 +1186,21 @@ void ModulePanel::bringToFrontFromChildClick()
 
 bool ModulePanel::isVisuallyActiveInWorkspace() const noexcept
 {
-    if (! isShowing() || getWidth() <= 0 || getHeight() <= 0)
+    if (! isVisible() || getWidth() <= 0 || getHeight() <= 0)
         return false;
 
     if (const auto* p = getParentComponent())
     {
+        if (! p->isVisible())
+            return false;
         const auto parentArea = p->getLocalBounds();
-        const auto myAreaInParent = getBounds();
-        if (myAreaInParent.getIntersection(parentArea).isEmpty())
+        if (! getBounds().intersects (parentArea))
+            return false;
+        if (! isFloating_ && hostWorkspace_ == p && hostWorkspace_->hasOpaqueMaximizedModuleCovering (*this))
             return false;
     }
 
-    return true;
+    return isRootComponentShowingCached (*this);
 }
 
 void ModulePanel::setTitleText(const juce::String& s)
@@ -2577,11 +2668,15 @@ juce::Rectangle<int> ModulePanel::getCpuLabelBounds() const
 void ModulePanel::setCpuLoad (float load01) noexcept
 {
     const float pct = juce::jlimit (0.0f, 100.0f, load01 * 100.0f);
-    // 大于 0.1% 的变化才 repaint，避免每帧脉冲引发微量重绘
     if (std::abs (pct - cpuPercent) < 0.1f)
         return;
     cpuPercent = pct;
-    repaint (getCpuLabelBounds());
+
+    // paintOverChildren 中右下角 "CPU: x.x%" 小字处于禁用态（L2875 早退），
+    // 此处不再以 10Hz 标脏 74×12 区域，避免无意义冲刷所有模块的 GlSafeComponentImageCache 与全纹理上传。
+    static constexpr bool kDrawModuleCpuOverlay = false;
+    if (kDrawModuleCpuOverlay)
+        repaint (getCpuLabelBounds());
 }
 
 // ----------------------------------------------------------
@@ -2590,6 +2685,18 @@ void ModulePanel::setCpuLoad (float load01) noexcept
 juce::Colour ModulePanel::getShellFillColour() const
 {
     return PinkXP::face;
+}
+
+bool ModulePanel::contentCoversBoundsOpaquely (juce::Rectangle<int> contentBounds) const noexcept
+{
+    if (PinkXP::isChromaKeySkin() || contentBounds.isEmpty())
+        return false;
+
+    return moduleType == ModuleType::systemMonitor
+        || moduleType == ModuleType::loudness
+        || moduleType == ModuleType::dynamics
+        || (moduleType == ModuleType::vuMeter
+            && contentBounds.getWidth() >= 40 && contentBounds.getHeight() >= 40);
 }
 
 void ModulePanel::paint(juce::Graphics& g)
@@ -2608,8 +2715,7 @@ void ModulePanel::paint(juce::Graphics& g)
     const auto paintStartNs = y2k::perf::PerformanceCounterSystem::nowNs();
 #endif
 #if Y2K_ENABLE_FRAME_PERF_LOG
-    const juce::String y2kPerfCat = moduleTypeToString (moduleType);
-    Y2K_PERF_FRAME_SCOPE (y2kPerfCat.toRawUTF8());
+    Y2K_PERF_FRAME_SCOPE (moduleTypeToCStr (moduleType));
 #endif
 
     const auto bounds = getLocalBounds();
@@ -2642,13 +2748,7 @@ void ModulePanel::paint(juce::Graphics& g)
             // 100% 覆写整个 contentBounds；跳过/挖除 contentBounds 可避免 Chrome/Modern/Glass
             // 整面积渐变重绘（如 2000×1000 SystemMonitor 省 11~22ms/帧），像素输出 100% 一致。
             const auto contentBounds = getContentBounds();
-            const bool opaqueContentCovers = ! PinkXP::isChromaKeySkin()
-                && ! contentBounds.isEmpty()
-                && (moduleType == ModuleType::systemMonitor
-                    || moduleType == ModuleType::loudness
-                    || moduleType == ModuleType::dynamics
-                    || (moduleType == ModuleType::vuMeter
-                        && contentBounds.getWidth() >= 40 && contentBounds.getHeight() >= 40));
+            const bool opaqueContentCovers = contentCoversBoundsOpaquely (contentBounds);
 
             if (opaqueContentCovers)
             {
@@ -3014,9 +3114,29 @@ void ModulePanel::repaint(juce::Rectangle<int> area)
         return;
     }
 
-    if (pendingAreaRepaint)
+    if (pendingAreaRepaint && stampNow - pendingRepaintStampMs < 120)
     {
-        pendingRepaintArea = pendingRepaintArea.getUnion(area);
+        if (pendingRepaintArea.contains (area))
+        {
+            ++diagCoalesced;
+#if Y2K_ENABLE_PERF_COUNTERS
+            y2k::perf::PerformanceCounterSystem::instance().recordUiRepaintCoalesced((int) moduleType);
+#endif
+            return;
+        }
+        // Only merge into pendingRepaintArea when the union introduces zero unsubmitted gap pixels
+        // (i.e. area is a superset, or shares an exact axis span and touches/overlaps).
+        // Disjoint sub-rects (e.g. left/right ToyFX surfers) replace pendingRepaintArea so a subsequent
+        // middle sub-rect in the same frame is never falsely skipped by contains().
+        const bool exactColinearMerge =
+            area.contains (pendingRepaintArea)
+            || (pendingRepaintArea.getX() == area.getX()
+                && pendingRepaintArea.getRight() == area.getRight()
+                && pendingRepaintArea.expanded (0, 1).intersects (area))
+            || (pendingRepaintArea.getY() == area.getY()
+                && pendingRepaintArea.getBottom() == area.getBottom()
+                && pendingRepaintArea.expanded (1, 0).intersects (area));
+        pendingRepaintArea = exactColinearMerge ? pendingRepaintArea.getUnion (area) : area;
         ++diagIssued;
 #if Y2K_ENABLE_PERF_COUNTERS
         y2k::perf::PerformanceCounterSystem::instance().recordUiRepaintCoalesced((int) moduleType);
@@ -3141,6 +3261,7 @@ void ModulePanel::moved()
 
 void ModulePanel::parentHierarchyChanged()
 {
+    hostWorkspace_ = dynamic_cast<ModuleWorkspace*> (getParentComponent());
     // 面板在 workspace ↔ FloatingModuleWindow 间重新挂载时，旧父容器上记录的
     //   pendingFullRepaint 永远不会被旧父容器的 paintOverChildren 消费；
     //   若不清零，接下来 120ms（~7 帧）内所有 repaint 都会被合并守卫静默吞掉。
@@ -3255,7 +3376,7 @@ void ModulePanel::beginAltMoveDrag (const juce::MouseEvent& panelEvent)
 {
     bringModuleToFront();
 
-    if (isPanelLayoutLocked (*this))
+    if (isLayoutLockedInHost())
         return;
 
     clearTitleButtonHoverStates();
@@ -3322,7 +3443,7 @@ void ModulePanel::mouseExit(const juce::MouseEvent&)
 void ModulePanel::mouseMove(const juce::MouseEvent& e)
 {
     // 锁定态或纯仪表隐藏态：不展示 resize 光标，也不展示标题栏按钮 hover。
-    const bool locked = isPanelLayoutLocked (*this) || meterOnlyMode_;
+    const bool locked = isLayoutLockedInHost() || meterOnlyMode_;
 
     if (isPanelChromeHidden())
     {
@@ -3387,12 +3508,14 @@ void ModulePanel::mouseMove(const juce::MouseEvent& e)
 
 bool ModulePanel::isLayoutLockedInHost() const noexcept
 {
-    return isPanelLayoutLocked (*this);
+    if (floatingLayoutLocked_)
+        return true;
+    return hostWorkspace_ != nullptr && hostWorkspace_->isLayoutLocked();
 }
 
 bool ModulePanel::isResizeEdgePoint (juce::Point<int> localPos) const noexcept
 {
-    if (isPanelChromeHidden() || isFloating_ || isPanelLayoutLocked (*this))
+    if (isPanelChromeHidden() || isFloating_ || isLayoutLockedInHost())
         return false;
     if (hasControlPanel() && getControlButtonBounds().contains (localPos))
         return false;
@@ -3480,7 +3603,7 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
     }
 
     // 布局锁定态：关闭 / resize / move 均不启动（锁定不允许删除子组件）。
-    if (isPanelLayoutLocked (*this))
+    if (isLayoutLockedInHost())
         return;
 
     // 1) 点击关闭按钮

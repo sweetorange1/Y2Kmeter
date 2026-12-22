@@ -178,6 +178,51 @@ private:
 
     int cachedBandCount = 0;
     int themeSubToken   = -1;
+    bool settledSilent_ = false;
+
+    // Persistent per-frame scratch buffers (0 heap allocations in computeStereoMap / buildGlSnapshot)
+    std::vector<float> targetPanScratch_;
+    std::vector<float> targetStrengthScratch_;
+    std::vector<float> targetLevelDbScratch_;
+    std::vector<float> targetCancelScratch_;
+    std::vector<float> smoothPanScratch_;
+    std::vector<float> smoothCancelScratch_;
+    mutable std::vector<float> gridLinesScratch_;
+    mutable std::vector<float> gridLabelsScratch_;
+    std::vector<juce::Point<float>> pkPtsScratch_;
+
+    // Precomputed static per-band frequency/visibility/gate coefficients
+    struct BandStaticCoeff
+    {
+        float visDb          = 0.0f;
+        float floorDb        = -90.0f;
+        float expStrength    = 1.0f;
+        float expLevelAct    = 1.05f;
+        float gate           = 0.006f;
+        float invOneMinusGate = 1.0f;
+        float expRelAct      = 0.85f;
+        float actFloorMul    = 0.42f;
+        float panBoost       = 1.02f;
+        float strengthFloor  = 0.32f;
+    };
+    std::vector<BandStaticCoeff> bandCoeffs_;
+    int                bandCoeffsCount_ = 0;
+    float              bandCoeffsFLo_   = 0.0f;
+    float              bandCoeffsFHi_   = 0.0f;
+    y2k::fscale::Scale bandCoeffsScale_ = y2k::fscale::Scale::log;
+
+    // Static GL background + grid vertex prefix cache
+    std::vector<float>   glStaticBgVerts_;
+    juce::Rectangle<int> glStaticBgCanvas_;
+    juce::uint32         glStaticBgAppGen_    = 0;
+    bool                 glStaticBgGrid_      = false;
+    bool                 glStaticBgLabels_    = false;
+    bool                 glStaticBgChroma_    = false;
+    Mode                 glStaticBgMode_      = Mode::pan;
+    y2k::palette::PaletteId glStaticBgColor_  = y2k::palette::PaletteId::theme;
+    y2k::fscale::Scale   glStaticBgScale_     = y2k::fscale::Scale::log;
+    FreqRange            glStaticBgFreqRange_ = FreqRange::full;
+    bool                 glStaticBgDirty_     = true;
 
     // MONO 模式的满幅标定：真实抵消量达到这个比例时曲线就顶到天花板。
     //   0.5 = "抵消一半就满"。调小 → 更敏感（更容易顶满），调大 → 更迟钝。

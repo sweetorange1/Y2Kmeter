@@ -177,6 +177,7 @@ private:
     int   staticLayerTargetPreset         = -1;
     int   staticLayerColorMode            = -1;
     int themeSubToken = -1;
+    juce::uint64 settledSilentKey_ = 0;
 
     static constexpr int cellSize  = 6;
     static constexpr int cellGap   = 1;

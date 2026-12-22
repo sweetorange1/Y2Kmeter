@@ -674,7 +674,7 @@ juce::Colour VisualStageModule::sampleColor (float t, float alpha) const noexcep
 // ==========================================================
 void VisualStageModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
-    if (! isVisuallyActiveInWorkspace())
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
         return;
     processFrameSnapshot (frame);
 }
@@ -1337,6 +1337,8 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
         }
 
         const float a = -y2k::lab::kPi * 0.5f + ((float) s + 0.5f) * slotStep + (mirrorMode == 1 ? wrappedPhase (phaseAngle, 1.0) : 0.0f);
+        const float cosA = std::cos (a);
+        const float sinA = std::sin (a);
         const auto cIn  = sampleColor (colorU, 0.58f + 0.42f * val);
         const auto cOut = dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (colorU, 0.96f), 0.35f * val)
                                : sampleColor (colorU, 0.96f);
@@ -1345,13 +1347,22 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
         {
             constexpr int kCells = 7;
             const int litCells = juce::roundToInt (val * (float) kCells);
-            const float cellLen = barMaxLen / (float) kCells;
-            for (int k = 0; k < litCells; ++k)
+            if (litCells > 0)
             {
-                const float r0 = baseR + 2.0f + (float) k * cellLen;
-                const float r1 = r0 + cellLen - 2.0f;
-                const auto cc = sampleColor (juce::jlimit (0.0f, 1.0f, colorU * 0.7f + (float) k / (float) kCells * 0.35f), 0.94f);
-                y2k::lab::appendClippedRingArc (v, cx, cy, r0, r1, a - halfArc * 0.90f, a + halfArc * 0.90f, 1, cc, cc, clip);
+                const float a0 = a - halfArc * 0.90f;
+                const float da = (a + halfArc * 0.90f) - a0;
+                const float c0 = std::cos (a0), s0 = std::sin (a0);
+                const float dC = std::cos (da), dS = std::sin (da);
+                const float c1 = c0 * dC - s0 * dS;
+                const float s1 = s0 * dC + c0 * dS;
+                const float cellLen = barMaxLen / (float) kCells;
+                for (int k = 0; k < litCells; ++k)
+                {
+                    const float r0 = baseR + 2.0f + (float) k * cellLen;
+                    const float r1 = r0 + cellLen - 2.0f;
+                    const auto cc = sampleColor (juce::jlimit (0.0f, 1.0f, colorU * 0.7f + (float) k / (float) kCells * 0.35f), 0.94f);
+                    y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, r0, r1, c0, s0, c1, s1, cc, cc, clip);
+                }
             }
         }
         else if (skin == CraftSkin::chrome)
@@ -1381,15 +1392,15 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
                                                 cOut.withMultipliedAlpha (dark ? 0.26f : 0.18f), clip);
             y2k::lab::appendClippedRingArc (v, cx, cy, baseR + 1.5f, rEnd, a - halfArc * 0.72f, a + halfArc * 0.72f, 1, cIn, cOut, clip);
             if (dark && val > 0.25f)
-                y2k::lab::appendClippedLine (v, cx + std::cos (a) * (baseR + 2.0f), cy + std::sin (a) * (baseR + 2.0f),
-                                             cx + std::cos (a) * rEnd, cy + std::sin (a) * rEnd,
+                y2k::lab::appendClippedLine (v, cx + cosA * (baseR + 2.0f), cy + sinA * (baseR + 2.0f),
+                                             cx + cosA * rEnd, cy + sinA * rEnd,
                                              0.52f, PinkXP::Craft::adaptiveNeonCore (cOut, 0.78f), clip);
         }
         else if (skin == CraftSkin::crt)
         {
             const float rEnd = baseR + 2.0f + val * barMaxLen;
-            appendCraftStroke (v, cx + std::cos (a) * (baseR + 1.5f), cy + std::sin (a) * (baseR + 1.5f),
-                               cx + std::cos (a) * rEnd, cy + std::sin (a) * rEnd, 0.85f, cOut, clip, skin, chromaKey);
+            appendCraftStroke (v, cx + cosA * (baseR + 1.5f), cy + sinA * (baseR + 1.5f),
+                               cx + cosA * rEnd, cy + sinA * rEnd, 0.85f, cOut, clip, skin, chromaKey);
         }
         else // modern
         {
@@ -1406,7 +1417,7 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
         {
             const float rPk = baseR + 3.6f + pk * barMaxLen;
             if (skin == CraftSkin::pixelXP || skin == CraftSkin::crt)
-                appendCraftNode (v, cx + std::cos (a) * rPk, cy + std::sin (a) * rPk, 1.4f, cOut, clip, skin, chromaKey);
+                appendCraftNode (v, cx + cosA * rPk, cy + sinA * rPk, 1.4f, cOut, clip, skin, chromaKey);
             else
                 y2k::lab::appendClippedRingArc (v, cx, cy, rPk, rPk + 2.2f, a - halfArc * 0.9f, a + halfArc * 0.9f, 1, cOut, cOut, clip);
         }
@@ -1438,11 +1449,36 @@ void VisualStageModule::buildSonicSonarVerts (std::vector<float>& v, juce::Recta
 
     for (int s = 0; s < kSonarSlots; s += slotStride)
     {
-        const float a = -y2k::lab::kPi * 0.5f + (float) s * slotStep;
-        const float arcSpan = slotStep * (float) slotStride * (skin == CraftSkin::pixelXP ? 0.76f : 0.92f);
+        const size_t slotBase = (size_t) (s * kSonarRings);
+        bool anySlotActive = false;
         for (int r = 0; r < kSonarRings; ++r)
         {
-            const float val = sonarGrid[(size_t) (s * kSonarRings + r)];
+            if (sonarGrid[slotBase + (size_t) r] >= 0.05f)
+            {
+                anySlotActive = true;
+                break;
+            }
+        }
+        if (! anySlotActive)
+            continue;
+
+        const float a = -y2k::lab::kPi * 0.5f + (float) s * slotStep;
+        const float arcSpan = slotStep * (float) slotStride * (skin == CraftSkin::pixelXP ? 0.76f : 0.92f);
+        const float c0 = std::cos (a);
+        const float s0 = std::sin (a);
+        float c1 = 0.0f, s1 = 0.0f;
+        if (skin != CraftSkin::pixelXP)
+        {
+            const float da   = (a + arcSpan) - a;
+            const float dCos = std::cos (da);
+            const float dSin = std::sin (da);
+            c1 = c0 * dCos - s0 * dSin;
+            s1 = s0 * dCos + c0 * dSin;
+        }
+
+        for (int r = 0; r < kSonarRings; ++r)
+        {
+            const float val = sonarGrid[slotBase + (size_t) r];
             if (val < 0.05f) continue;
             const float r0 = innerR + (float) r * ringStep + 1.0f;
             const float rt = (float) r / (float) (kSonarRings - 1);
@@ -1451,27 +1487,27 @@ void VisualStageModule::buildSonicSonarVerts (std::vector<float>& v, juce::Recta
             if (skin == CraftSkin::pixelXP)
             {
                 const float rm = r0 + ringStep * 0.5f;
-                const float px = std::floor (cx + std::cos (a) * rm);
-                const float py = std::floor (cy + std::sin (a) * rm);
+                const float px = std::floor (cx + c0 * rm);
+                const float py = std::floor (cy + s0 * rm);
                 const float bs = juce::jlimit (2.0f, 5.0f, ringStep * (0.42f + 0.32f * val));
                 y2k::lab::appendClippedQuad (v, { px - bs * 0.5f, py - bs * 0.5f, bs, bs }, clip, col);
             }
             else if (skin == CraftSkin::chrome)
             {
-                y2k::lab::appendClippedRingArc (v, cx, cy, r0, r0 + ringStep - 1.8f, a, a + arcSpan, 1,
-                                                PinkXP::dark.interpolatedWith (col, 0.65f),
-                                                col.interpolatedWith (PinkXP::hl, 0.35f * val), clip);
+                y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, r0, r0 + ringStep - 1.8f, c0, s0, c1, s1,
+                                                          PinkXP::dark.interpolatedWith (col, 0.65f),
+                                                          col.interpolatedWith (PinkXP::hl, 0.35f * val), clip);
             }
             else if (skin == CraftSkin::glass)
             {
                 const auto gCol = dark ? col.interpolatedWith (juce::Colours::white, 0.28f)
                                        : col.darker (0.14f);
-                y2k::lab::appendClippedRingArc (v, cx, cy, r0, r0 + ringStep - 1.2f, a, a + arcSpan, 1,
-                                                col.withMultipliedAlpha (0.55f), gCol.withMultipliedAlpha (0.86f), clip);
+                y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, r0, r0 + ringStep - 1.2f, c0, s0, c1, s1,
+                                                          col.withMultipliedAlpha (0.55f), gCol.withMultipliedAlpha (0.86f), clip);
             }
             else
             {
-                y2k::lab::appendClippedRingArc (v, cx, cy, r0, r0 + ringStep - 1.5f, a, a + arcSpan, 1, col, col, clip);
+                y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, r0, r0 + ringStep - 1.5f, c0, s0, c1, s1, col, col, clip);
             }
         }
     }
@@ -1527,9 +1563,16 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
             y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR * (0.35f + sw.radius01 * 0.58f), 1.3f,
                                                   sampleColor (0.85f, sw.alpha * 0.44f), clip, 36);
 
-    std::vector<Vec3> verts3;
-    std::vector<std::pair<int, int>> edges;
-    std::vector<std::array<int, 3>> faces;
+    static constexpr int kMaxVerts3 = 162; // max = Torus 18 * 9
+    static constexpr int kMaxEdges3 = 324; // max = Torus 18 * 9 * 2
+    static constexpr int kMaxFaces3 = 20;  // max = Ico 20
+    std::array<Vec3, kMaxVerts3>               verts3;
+    std::array<std::pair<int, int>, kMaxEdges3> edges;
+    std::array<std::array<int, 3>, kMaxFaces3>  faces;
+    int numVerts3 = 0;
+    int numEdges3 = 0;
+    int numFaces3 = 0;
+
     const int nBars = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
     auto bandAt = [&] (int idx) noexcept -> float
     {
@@ -1545,7 +1588,7 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
         for (int i = 0; i < 12; ++i)
         {
             const float sp = 0.88f + bandAt (i * 4) * 0.34f;
-            verts3.push_back ({ raw[i].x * inv * sp, raw[i].y * inv * sp, raw[i].z * inv * sp });
+            verts3[(size_t) numVerts3++] = { raw[i].x * inv * sp, raw[i].y * inv * sp, raw[i].z * inv * sp };
         }
         static constexpr int kFaces[20][3] = {
             {0,11,5},{0,5,1},{0,1,7},{0,7,10},{0,10,11},{1,5,9},{5,11,4},{11,10,2},{10,7,6},{7,1,8},
@@ -1553,8 +1596,15 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
         };
         for (const auto& f : kFaces)
         {
-            faces.push_back ({ f[0], f[1], f[2] });
-            auto addE = [&] (int a, int b) { if (a > b) std::swap (a, b); for (const auto& e : edges) if (e.first == a && e.second == b) return; edges.push_back ({ a, b }); };
+            faces[(size_t) numFaces3++] = { f[0], f[1], f[2] };
+            auto addE = [&] (int a, int b)
+            {
+                if (a > b) std::swap (a, b);
+                for (int ei = 0; ei < numEdges3; ++ei)
+                    if (edges[(size_t) ei].first == a && edges[(size_t) ei].second == b)
+                        return;
+                edges[(size_t) numEdges3++] = { a, b };
+            };
             addE (f[0], f[1]); addE (f[1], f[2]); addE (f[2], f[0]);
         }
     }
@@ -1570,80 +1620,88 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
             float nx = p.x * cw - p.w * sw, nw = p.x * sw + p.w * cw; p.x = nx; p.w = nw;
             float ny = p.y * cw2 - p.w * sw2, nw2 = p.y * sw2 + p.w * cw2; p.y = ny; p.w = nw2;
             const float proj4 = (1.35f / juce::jmax (0.8f, 2.85f - p.w * 0.65f)) * (0.85f + bandAt (i * 3) * 0.24f);
-            verts3.push_back ({ p.x * proj4 * 0.78f, p.y * proj4 * 0.78f, p.z * proj4 * 0.78f });
+            verts3[(size_t) numVerts3++] = { p.x * proj4 * 0.78f, p.y * proj4 * 0.78f, p.z * proj4 * 0.78f };
         }
         for (int i = 0; i < 16; ++i)
             for (int bit = 0; bit < 4; ++bit)
-                if ((i & (1 << bit)) == 0) edges.push_back ({ i, i | (1 << bit) });
+                if ((i & (1 << bit)) == 0) edges[(size_t) numEdges3++] = { i, i | (1 << bit) };
     }
     else if (wireShape == 2) // Cyber Torus
     {
         const int kU = (barCountIdx == 0) ? 10 : (barCountIdx == 3 ? 18 : 14);
         const int kV = (barCountIdx == 0) ? 7  : 9;
+        float cosV[9], sinV[9];
+        for (int iv = 0; iv < kV; ++iv)
+        {
+            const float tv = (float) iv * (y2k::lab::kTwoPi / (float) kV);
+            cosV[iv] = std::cos (tv);
+            sinV[iv] = std::sin (tv);
+        }
         for (int iu = 0; iu < kU; ++iu)
         {
-            const float u = (float) iu * (y2k::lab::kTwoPi / (float) kU);
-            const float rM = 0.22f + bandAt (iu * 4) * 0.20f;
+            const float u    = (float) iu * (y2k::lab::kTwoPi / (float) kU);
+            const float cosU = std::cos (u);
+            const float sinU = std::sin (u);
+            const float rM   = 0.22f + bandAt (iu * 4) * 0.20f;
             for (int iv = 0; iv < kV; ++iv)
             {
-                const float tv = (float) iv * (y2k::lab::kTwoPi / (float) kV);
-                const float rr = 0.68f + rM * std::cos (tv);
-                verts3.push_back ({ rr * std::cos (u), rr * std::sin (u), rM * std::sin (tv) });
+                const float rr = 0.68f + rM * cosV[iv];
+                verts3[(size_t) numVerts3++] = { rr * cosU, rr * sinU, rM * sinV[iv] };
             }
         }
         for (int iu = 0; iu < kU; ++iu)
             for (int iv = 0; iv < kV; ++iv)
             {
-                edges.push_back ({ iu * kV + iv, ((iu + 1) % kU) * kV + iv });
-                edges.push_back ({ iu * kV + iv, iu * kV + ((iv + 1) % kV) });
+                edges[(size_t) numEdges3++] = { iu * kV + iv, ((iu + 1) % kU) * kV + iv };
+                edges[(size_t) numEdges3++] = { iu * kV + iv, iu * kV + ((iv + 1) % kV) };
             }
     }
     else // Octa-Core
     {
         const Vec3 baseOct[6] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
-        for (int i = 0; i < 6; ++i) { const float s = 0.90f + bandAt (i * 8) * 0.30f; verts3.push_back ({ baseOct[i].x * s, baseOct[i].y * s, baseOct[i].z * s }); }
-        for (int i = 0; i < 6; ++i) { const auto in = rotate3D (baseOct[i], wrappedPhase (rotX, -2.0), wrappedPhase (rotY, -2.0), wrappedPhase (rotZ, 1.5)); const float s = 0.45f + highEnergy * 0.24f; verts3.push_back ({ in.x * s, in.y * s, in.z * s }); }
+        for (int i = 0; i < 6; ++i) { const float s = 0.90f + bandAt (i * 8) * 0.30f; verts3[(size_t) numVerts3++] = { baseOct[i].x * s, baseOct[i].y * s, baseOct[i].z * s }; }
+        for (int i = 0; i < 6; ++i) { const auto in = rotate3D (baseOct[i], wrappedPhase (rotX, -2.0), wrappedPhase (rotY, -2.0), wrappedPhase (rotZ, 1.5)); const float s = 0.45f + highEnergy * 0.24f; verts3[(size_t) numVerts3++] = { in.x * s, in.y * s, in.z * s }; }
         static constexpr int kOE[12][2] = { {0,2},{0,3},{0,4},{0,5},{1,2},{1,3},{1,4},{1,5},{2,4},{4,3},{3,5},{5,2} };
-        for (const auto& e : kOE) { edges.push_back ({ e[0], e[1] }); edges.push_back ({ e[0] + 6, e[1] + 6 }); }
+        for (const auto& e : kOE) { edges[(size_t) numEdges3++] = { e[0], e[1] }; edges[(size_t) numEdges3++] = { e[0] + 6, e[1] + 6 }; }
         static constexpr int kOF[8][3] = { {0,2,4},{0,4,3},{0,3,5},{0,5,2},{1,4,2},{1,3,4},{1,5,3},{1,2,5} };
-        for (const auto& f : kOF) faces.push_back ({ f[0], f[1], f[2] });
+        for (const auto& f : kOF) faces[(size_t) numFaces3++] = { f[0], f[1], f[2] };
     }
 
     struct ProjV { float x, y, z, d01; Vec3 rot; };
-    std::vector<ProjV> proj;
-    proj.reserve (verts3.size());
+    std::array<ProjV, kMaxVerts3> proj;
     const auto rotMat = RotMat3::make (wrappedPhase (rotX, 1.0),
                                        wrappedPhase (rotY, 1.0),
                                        wrappedPhase (rotZ, 1.0));
-    for (const auto& p : verts3)
+    for (int vi = 0; vi < numVerts3; ++vi)
     {
-        const auto r = rotMat.apply (p);
+        const auto r = rotMat.apply (verts3[(size_t) vi]);
         const float persp = 3.8f / juce::jmax (1.4f, 3.8f - r.z);
-        proj.push_back ({ cx + r.x * scale * persp, cy + r.y * scale * persp, r.z,
-                          juce::jlimit (0.0f, 1.0f, (r.z + 1.3f) / 2.6f), r });
+        proj[(size_t) vi] = { cx + r.x * scale * persp, cy + r.y * scale * persp, r.z,
+                              juce::jlimit (0.0f, 1.0f, (r.z + 1.3f) / 2.6f), r };
     }
 
-    if (! faces.empty() && skin != CraftSkin::crt)
+    if (numFaces3 > 0 && skin != CraftSkin::crt)
     {
-        std::vector<std::pair<float, int>> order;
-        order.reserve (faces.size());
-        for (int i = 0; i < (int) faces.size(); ++i)
+        std::array<std::pair<float, int>, kMaxFaces3> order;
+        for (int i = 0; i < numFaces3; ++i)
         {
             const float zSum = proj[(size_t) faces[(size_t) i][0]].z
                              + proj[(size_t) faces[(size_t) i][1]].z
                              + proj[(size_t) faces[(size_t) i][2]].z;
             const float avgZ = std::isfinite (zSum) ? (zSum / 3.0f) : 0.0f;
-            order.push_back ({ avgZ, i });
+            order[(size_t) i] = { avgZ, i };
         }
-        std::sort (order.begin(), order.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+        std::sort (order.begin(), order.begin() + numFaces3,
+                   [] (const auto& a, const auto& b) { return a.first < b.first; });
 
-        for (const auto& it : order)
+        for (int oi = 0; oi < numFaces3; ++oi)
         {
-            const auto& f = faces[(size_t) it.second];
+            const auto& ord = order[(size_t) oi];
+            const auto& f  = faces[(size_t) ord.second];
             const auto& v0 = proj[(size_t) f[0]];
             const auto& v1 = proj[(size_t) f[1]];
             const auto& v2 = proj[(size_t) f[2]];
-            const float d01 = juce::jlimit (0.0f, 1.0f, (it.first + 1.2f) / 2.4f);
+            const float d01 = juce::jlimit (0.0f, 1.0f, (ord.first + 1.2f) / 2.4f);
 
             const Vec3 e1 { v1.rot.x - v0.rot.x, v1.rot.y - v0.rot.y, v1.rot.z - v0.rot.z };
             const Vec3 e2 { v2.rot.x - v0.rot.x, v2.rot.y - v0.rot.y, v2.rot.z - v0.rot.z };
@@ -1685,26 +1743,31 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     if (std::abs (gs) > 0.8f)
     {
         const auto gA = y2k::lab::primaryAccent().withAlpha (0.45f), gB = y2k::lab::secondaryAccent().withAlpha (0.45f);
-        for (const auto& e : edges)
+        for (int ei = 0; ei < numEdges3; ++ei)
         {
+            const auto& e = edges[(size_t) ei];
             y2k::lab::appendClippedLine (v, proj[(size_t) e.first].x + gs, proj[(size_t) e.first].y, proj[(size_t) e.second].x + gs, proj[(size_t) e.second].y, 0.85f, gA, clip);
             y2k::lab::appendClippedLine (v, proj[(size_t) e.first].x - gs, proj[(size_t) e.first].y, proj[(size_t) e.second].x - gs, proj[(size_t) e.second].y, 0.85f, gB, clip);
         }
     }
 
-    for (const auto& e : edges)
+    for (int ei = 0; ei < numEdges3; ++ei)
     {
+        const auto& e = edges[(size_t) ei];
         const auto& a = proj[(size_t) e.first];
         const auto& b = proj[(size_t) e.second];
         const float d = 0.5f * (a.d01 + b.d01);
         appendCraftStroke (v, a.x, a.y, b.x, b.y, 0.65f + d * 0.95f, sampleColor (d, 0.42f + d * 0.58f), clip, skin, chromaKey);
     }
 
-    for (const auto& p : proj)
+    for (int vi = 0; vi < numVerts3; ++vi)
+    {
+        const auto& p = proj[(size_t) vi];
         if (p.d01 > 0.22f)
             appendCraftNode (v, p.x, p.y, 1.4f + p.d01 * 2.1f,
                              dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (p.d01, 0.96f), 0.45f)
                                   : sampleColor (p.d01, 0.96f), clip, skin, chromaKey);
+    }
 }
 
 // ==========================================================

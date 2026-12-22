@@ -1498,6 +1498,15 @@ void ModuleControlDrawer::prepareForOwnerDestruction()
 
 void ModuleControlDrawer::refreshThemeColours()
 {
+    if (! owner.isControlPanelOpen() || ! isVisible())
+    {
+        themeDirtyWhileClosed_ = true;
+        layoutDirty_           = true;
+        metricsCacheValid_     = false;
+        return;
+    }
+    themeDirtyWhileClosed_ = false;
+
     const auto textInk = PinkXP::readableInkOn (getCardFillColour());
     for (auto& r : rows)
     {
@@ -1518,6 +1527,16 @@ void ModuleControlDrawer::refreshThemeColours()
     if (colourEditor_ != nullptr)
         colourEditor_->applyThemeColours();
 
+    // 色相环/滑块实时拖动预览期：字体、皮肤、UI 缩放与几何均不变化，仅刷新颜色与位图，跳过 HarfBuzz 全表重排
+    if (PinkXP::isThemeLivePreviewActive())
+    {
+        if (resetBtn_ != nullptr)  resetBtn_->repaint();
+        if (randomBtn_ != nullptr) randomBtn_->repaint();
+        repaint();
+        inner.repaint();
+        return;
+    }
+
     if (resetBtn_ != nullptr)
     {
         resetBtn_->setTooltip (y2k::help::make ("Restore Default Settings",
@@ -1533,7 +1552,8 @@ void ModuleControlDrawer::refreshThemeColours()
 
     viewport.setScrollBarThickness (PinkXP::ui (kScrollBarW));
     viewport.setSingleStepSizes (PinkXP::ui (16), PinkXP::ui (kRowH + kRowGap));
-    layoutDirty_ = true;
+    layoutDirty_       = true;
+    metricsCacheValid_ = false;
 
     sendLookAndFeelChange();
 
@@ -1747,7 +1767,12 @@ void ModuleControlDrawer::finishActiveSliderDrag (bool commitIfChanged)
 
 void ModuleControlDrawer::visibilityChanged()
 {
-    if (! isVisible())
+    if (isVisible())
+    {
+        if (themeDirtyWhileClosed_)
+            refreshThemeColours();
+    }
+    else
     {
         commitAndReleaseTextEditors();
         if (hasKeyboardFocus (true))
@@ -1786,6 +1811,8 @@ void ModuleControlDrawer::rebuild()
     pairDividers_.clear();
     colourEditor_.reset();
     inner.removeAllChildren();
+    ++groupsRevision_;
+    metricsCacheValid_ = false;
 
     owner.captureFactoryParamDefaultsIfNeeded();
 
@@ -2382,15 +2409,25 @@ bool ModuleControlDrawer::syncFromModuleInternal()
         }
     }
 
-    const bool groupsChanged = rebuildGroups();
+    bool groupsChanged = false;
+    if (visibilityChanged || groups_.empty())
+    {
+        groupsChanged = rebuildGroups();
+        if (groupsChanged)
+        {
+            ++groupsRevision_;
+            metricsCacheValid_ = false;
+        }
+    }
 
     if (visibilityChanged || groupsChanged)
     {
+        metricsCacheValid_ = false;
         layoutDirty_ = true;
         if (getWidth() > 0 && getHeight() > 0)
             applyLayout();
+        inner.repaint();
     }
-    inner.repaint();
     return visibilityChanged || groupsChanged;
 }
 
@@ -2645,6 +2682,22 @@ ModuleControlDrawer::TabStripLayout ModuleControlDrawer::computeTabStripLayout (
 
 ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
 {
+    const float        curUiSc  = PinkXP::uiScale();
+    const juce::uint32 fontGen  = PinkXP::getFontGeneration();
+    const juce::uint32 langGen  = y2k::i18n::getGeneration();
+    const juce::String curTitle = owner.getTitleText();
+
+    if (metricsCacheValid_
+        && metricsUiScale_ == curUiSc
+        && metricsFontGen_ == fontGen
+        && metricsLangGen_ == langGen
+        && metricsGroupsRev_ == groupsRevision_
+        && metricsUseTabs_ == useTabs_
+        && metricsTitle_ == curTitle)
+    {
+        return cachedMetrics_;
+    }
+
     DrawerMetrics m;
     m.rowH             = PinkXP::ui (kRowH);
     m.choiceLabelH     = PinkXP::ui (kChoiceLabelH);
@@ -2872,6 +2925,14 @@ ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
                                 juce::jmax (m.prefOuterW, PinkXP::ui (kHardOuterMaxW)),
                                 rawMaxOuterW);
 
+    cachedMetrics_     = m;
+    metricsUiScale_    = curUiSc;
+    metricsFontGen_    = fontGen;
+    metricsLangGen_    = langGen;
+    metricsGroupsRev_  = groupsRevision_;
+    metricsUseTabs_    = useTabs_;
+    metricsTitle_      = curTitle;
+    metricsCacheValid_ = true;
     return m;
 }
 

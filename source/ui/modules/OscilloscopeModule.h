@@ -272,5 +272,18 @@ private:
     bool                 glStaticBgShowGrid_  = false;
     bool                 glStaticBgChroma_    = false;
 
+    // XY / Lissajous 静态 4x64 段标尺圆环顶点缓存（消除每帧 1,024 次 sin/cos 与线段裁剪）
+    std::vector<float>   glStaticRingsVerts_;
+    juce::Rectangle<int> glStaticRingsCanvas_;
+    juce::uint32         glStaticRingsAppGen_ = 0;
+    float                glStaticRingsGain_   = -1.0f;
+    bool                 glStaticRingsShow_   = false;
+    bool                 glStaticRingsChroma_ = false;
+
+    // 稳态数字静音门控状态
+    std::uint64_t        silentSamplesRun_    = 0;
+    float                silentTrailDecaySec_ = 0.0f;
+    juce::uint64         settledSilentKey_    = 0;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OscilloscopeModule)
 };

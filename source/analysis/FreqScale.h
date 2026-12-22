@@ -25,6 +25,8 @@ namespace y2k::fscale
     // 频率 → [0,1]（fLo → 0，fHi → 1），区间外夹到端点
     inline double toUnit (Scale s, double f, double fLo, double fHi) noexcept
     {
+        if (! std::isfinite (f) || ! std::isfinite (fLo) || ! std::isfinite (fHi) || ! (fHi > fLo))
+            return 0.0;
         f = std::clamp (f, fLo, fHi);
         switch (s)
         {
@@ -48,6 +50,10 @@ namespace y2k::fscale
     // [0,1] → 频率
     inline double fromUnit (Scale s, double t, double fLo, double fHi) noexcept
     {
+        if (! std::isfinite (fLo) || ! std::isfinite (fHi))
+            return 0.0;
+        if (! std::isfinite (t))
+            t = 0.0;
         switch (s)
         {
             case Scale::mel:
@@ -66,6 +72,91 @@ namespace y2k::fscale
             }
         }
     }
+
+    // 预计算刻度映射器：避免逐 bin / 逐像素循环中重复计算 log10(fLo)/log10(fHi) 或 toMel(fLo)/toMel(fHi)。
+    // 内部保留除以 span = (b - a) 的精确 IEEE-754 顺序，与 toUnit / fromUnit 逐位（0-ULP）一致。
+    struct AxisMapper
+    {
+        Scale  scale = Scale::log;
+        double fLo   = 20.0;
+        double fHi   = 20000.0;
+        double a     = 0.0;
+        double b     = 1.0;
+        double span  = 1.0;
+        bool   valid = false;
+
+        AxisMapper() noexcept { configure (Scale::log, 20.0, 20000.0); }
+
+        AxisMapper (Scale s, double lo, double hi) noexcept
+        {
+            configure (s, lo, hi);
+        }
+
+        void configure (Scale s, double lo, double hi) noexcept
+        {
+            scale = s;
+            if (! std::isfinite (lo) || ! std::isfinite (hi) || ! (hi > lo))
+            {
+                fLo   = 0.0;
+                fHi   = 0.0;
+                a     = 0.0;
+                b     = 0.0;
+                span  = 0.0;
+                valid = false;
+                return;
+            }
+
+            fLo = lo;
+            fHi = hi;
+            switch (scale)
+            {
+                case Scale::mel:
+                    a = toMel (fLo);
+                    b = toMel (fHi);
+                    break;
+                case Scale::linear:
+                    a = fLo;
+                    b = fHi;
+                    break;
+                case Scale::log:
+                default:
+                    a = std::log10 (std::max (fLo, 1.0e-9));
+                    b = std::log10 (std::max (fHi, 1.0e-9));
+                    break;
+            }
+            span  = b - a;
+            valid = (std::isfinite (span) && span > 0.0);
+        }
+
+        double toUnit (double f) const noexcept
+        {
+            if (! valid || ! std::isfinite (f))
+                return 0.0;
+            f = std::clamp (f, fLo, fHi);
+            switch (scale)
+            {
+                case Scale::mel:    return (toMel (f) - a) / span;
+                case Scale::linear: return (f - fLo) / span;
+                case Scale::log:
+                default:            return (std::log10 (std::max (f, 1.0e-9)) - a) / span;
+            }
+        }
+
+        double fromUnit (double t) const noexcept
+        {
+            if (! valid)
+                return fLo;
+            if (! std::isfinite (t))
+                t = 0.0;
+            switch (scale)
+            {
+                case Scale::mel:    return fromMel (a + t * span);
+                case Scale::linear: return fLo + t * span;
+                case Scale::log:
+                default:            return std::pow (10.0, a + t * span);
+            }
+        }
+    };
 
     inline Scale fromIndex (int i) noexcept
     {

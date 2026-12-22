@@ -181,6 +181,7 @@ private:
         int          hoverX          = 0;
         int          hoverY          = 0;
         uint8_t      flags           = 0;
+        uint8_t      colorModeIdx    = 0;
 
         bool operator== (const OverlayStateSig& o) const noexcept
         {
@@ -199,6 +200,7 @@ private:
                 && hoverX == o.hoverX
                 && hoverY == o.hoverY
                 && flags == o.flags
+                && colorModeIdx == o.colorModeIdx
                 && label == o.label
                 && subLabel == o.subLabel;
         }
@@ -276,6 +278,13 @@ private:
     float            keyBadgeAlpha     = 0.0f;
     std::array<float, kNumSemitones> keyPressFlash {};
     double           lastToyPokeTime_  = 0.0;
+
+    // Cached static Chroma Wheel reticle & fifths spokes geometry
+    mutable std::vector<float>   wheelReticleCache_;
+    mutable juce::Rectangle<int> wheelReticlePane_;
+    mutable juce::uint32         wheelReticleAppGen_ = 0;
+    mutable uint8_t              wheelReticleFlags_  = 0xFFu;
+    juce::uint64                 settledSilentKey_   = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HarmonicRollModule)
 };

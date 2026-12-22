@@ -91,6 +91,7 @@ private:
 
     y2k::music::Result latest;
     double lastRepaintMs = 0.0;
+    juce::uint64 lastPaintedSig_ = 0;
 
     // 控制面板参数（默认与旧版完全一致）
     bool showBpm        = true;

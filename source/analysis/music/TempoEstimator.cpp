@@ -476,35 +476,52 @@ void TempoEstimator::estimateTempo()
     //     点击轨判不出结果。
     //   织体：谱通量的 ACF 峰值很低（没有瞬态）→ 改用含 chroma 的混合包络。
     {
-        double peak = 0.0;
+        prefixSqScratch.resize ((size_t) (n + 1));
+        prefixSqScratch[0] = 0.0;
+        const float* fz = envFluxZero.data();
+        for (int i = 0; i < n; ++i)
+        {
+            const double v = (double) fz[i];
+            prefixSqScratch[(size_t) (i + 1)] = prefixSqScratch[(size_t) i] + v * v;
+        }
+        const double totalSq = prefixSqScratch[(size_t) n];
 
+        double peak = 0.0;
         for (int lag = lagMin; lag <= lagMax; ++lag)
         {
+            const double e0 = totalSq - prefixSqScratch[(size_t) lag];
+            const double e1 = prefixSqScratch[(size_t) (n - lag)];
+            const float* aPtr = fz + lag;
+            const float* bPtr = fz;
+            const int len = n - lag;
             double num = 0.0;
-            double e0  = 0.0;
-            double e1  = 0.0;
-
-            for (int i = lag; i < n; ++i)
+            int i = 0;
+            for (; i + 3 < len; i += 4)
             {
-                const double a = (double) envFluxZero[(size_t) i];
-                const double b = (double) envFluxZero[(size_t) (i - lag)];
-
-                num += a * b;
-                e0  += a * a;
-                e1  += b * b;
+                num += (double) aPtr[i]     * (double) bPtr[i];
+                num += (double) aPtr[i + 1] * (double) bPtr[i + 1];
+                num += (double) aPtr[i + 2] * (double) bPtr[i + 2];
+                num += (double) aPtr[i + 3] * (double) bPtr[i + 3];
             }
+            for (; i < len; ++i)
+                num += (double) aPtr[i] * (double) bPtr[i];
 
-            peak = std::max (peak, num / (std::sqrt (e0 * e1) + 1.0e-12));
+            peak = std::max (peak, num / (std::sqrt (std::max (0.0, e0 * e1)) + 1.0e-12));
         }
 
         if (peak >= kFluxPeriodicityGate)
             envZeroMean = envFluxZero;
     }
 
-    double energy = 0.0;
-
+    prefixSqScratch.resize ((size_t) (n + 1));
+    prefixSqScratch[0] = 0.0;
+    const float* ez = envZeroMean.data();
     for (int i = 0; i < n; ++i)
-        energy += (double) envZeroMean[(size_t) i] * (double) envZeroMean[(size_t) i];
+    {
+        const double v = (double) ez[i];
+        prefixSqScratch[(size_t) (i + 1)] = prefixSqScratch[(size_t) i] + v * v;
+    }
+    const double energy = prefixSqScratch[(size_t) n];
 
     if (energy < 1.0e-12)
         return;
@@ -513,21 +530,24 @@ void TempoEstimator::estimateTempo()
 
     for (int lag = 1; lag <= acfMax; ++lag)
     {
+        const double e0 = energy - prefixSqScratch[(size_t) lag];
+        const double e1 = prefixSqScratch[(size_t) (n - lag)];
+        const float* aPtr = ez + lag;
+        const float* bPtr = ez;
+        const int len = n - lag;
         double num = 0.0;
-        double e0  = 0.0;
-        double e1  = 0.0;
-
-        for (int i = lag; i < n; ++i)
+        int i = 0;
+        for (; i + 3 < len; i += 4)
         {
-            const double a = (double) envZeroMean[(size_t) i];
-            const double b = (double) envZeroMean[(size_t) (i - lag)];
-
-            num += a * b;
-            e0  += a * a;
-            e1  += b * b;
+            num += (double) aPtr[i]     * (double) bPtr[i];
+            num += (double) aPtr[i + 1] * (double) bPtr[i + 1];
+            num += (double) aPtr[i + 2] * (double) bPtr[i + 2];
+            num += (double) aPtr[i + 3] * (double) bPtr[i + 3];
         }
+        for (; i < len; ++i)
+            num += (double) aPtr[i] * (double) bPtr[i];
 
-        acf[(size_t) lag] = (float) (num / (std::sqrt (e0 * e1) + 1.0e-12));
+        acf[(size_t) lag] = (float) (num / (std::sqrt (std::max (0.0, e0 * e1)) + 1.0e-12));
     }
 
     const double weights[4] = { 1.0, 0.5, 0.33, 0.25 };
@@ -780,7 +800,8 @@ void TempoEstimator::estimateTempo()
         const int P     = std::max (2, (int) std::lround (refinedLag));
         const int guard = std::max (1, P / 4);
 
-        std::vector<double> phaseAcc ((size_t) P, 0.0);
+        auto& phaseAcc = phaseAccScratch;
+        phaseAcc.assign ((size_t) P, 0.0);
 
         for (int i = 0; i < n; ++i)
             phaseAcc[(size_t) (i % P)] += (double) envLinear[(size_t) i];
@@ -791,7 +812,8 @@ void TempoEstimator::estimateTempo()
             if (phaseAcc[(size_t) i] > phaseAcc[(size_t) phasePeak])
                 phasePeak = i;
 
-        std::vector<int> beats;
+        auto& beats = beatsScratch;
+        beats.clear();
         beats.reserve ((size_t) (n / P + 2));
 
         for (int grid = phasePeak; grid < n; grid += P)
@@ -811,7 +833,8 @@ void TempoEstimator::estimateTempo()
 
         if (beats.size() >= 5)
         {
-            std::vector<double> intervals;
+            auto& intervals = intervalsScratch;
+            intervals.clear();
             intervals.reserve (beats.size());
 
             for (size_t k = 1; k < beats.size(); ++k)

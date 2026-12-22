@@ -1,4 +1,5 @@
 #include "source/ui/modules/LoudnessModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MeterWidgets.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -255,6 +256,8 @@ void LoudnessModule::rebuildBarSlots()
 // ==========================================================
 void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
+    if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
+        return;
     if (! frame.has (AnalyserHub::Kind::Loudness))
         return; // 本帧 Loudness 路没有活跃
 
@@ -331,6 +334,33 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // v2.9.2：读数类模块 30Hz 重绘（数据每帧更新，仅重绘分频）
     if ((frame.tickCount & 1ull) != 0)
         return;
+
+    if (style == Style::ledBars)
+    {
+        bool allSettledFloor = true;
+        for (const auto& s : slots)
+        {
+            if (s.bar->smoothed > -143.5f || s.bar->peakValue > -143.5f)
+            {
+                allSettledFloor = false;
+                break;
+            }
+        }
+        const juce::uint64 curKey =
+            ((juce::uint64) (uint32_t) getWidth() << 48)
+            ^ ((juce::uint64) (uint32_t) getHeight() << 32)
+            ^ ((juce::uint64) PinkXP::getAppearanceGeneration() * 2654435761ull)
+            ^ ((juce::uint64) ((uint32_t) slots.size() | ((uint32_t) targetPreset << 8) | ((uint32_t) colorMode << 12)));
+        if (allSettledFloor)
+        {
+            if (settledSilentKey_ == curKey)
+                return;
+            settledSilentKey_ = curKey;
+            repaintFrameContent();
+            return;
+        }
+    }
+    settledSilentKey_ = 0;
     repaintFrameContent();
 }
 

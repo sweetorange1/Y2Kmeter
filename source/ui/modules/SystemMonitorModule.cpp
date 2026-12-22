@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <unordered_map>
 
 using y2k::sys::Metric;
@@ -20,6 +21,25 @@ using y2k::sys::Snapshot;
 
 namespace
 {
+    namespace detail_sysmon
+    {
+        template <typename T, typename = void>
+        struct HasMaskedSubscribe : std::false_type {};
+
+        template <typename T>
+        struct HasMaskedSubscribe<T, std::void_t<decltype (
+            std::declval<T&>().subscribe ((const void*) nullptr, 1.0, (juce::uint32) 0))>> : std::true_type {};
+
+        template <typename SamplerT>
+        inline void subscribeSampler (SamplerT& s, const void* who, double intervalSec, juce::uint32 mask)
+        {
+            if constexpr (HasMaskedSubscribe<SamplerT>::value)
+                s.subscribe (who, intervalSec, mask);
+            else
+                s.subscribe (who, intervalSec);
+        }
+    }
+
     struct ItemMeta
     {
         const char* id;          // 参数 id = 存档键
@@ -607,19 +627,40 @@ juce::uint32 SystemMonitorModule::subBitmask (const std::vector<View>& views) co
     return mask;
 }
 
+juce::uint32 SystemMonitorModule::wantedMetricsMask() const noexcept
+{
+    juce::uint32 mask = 0;
+    for (int i = 0; i < numItems; ++i)
+    {
+        if (! enabled[(size_t) i])
+            continue;
+        mask |= (1u << static_cast<juce::uint32> (kItems[i].metric));
+        if (i == itemNet)
+            mask |= (1u << static_cast<juce::uint32> (Metric::netUp));
+    }
+    return mask != 0 ? mask : 0xFFFFFFFFu;
+}
+
 void SystemMonitorModule::updateSubscription()
 {
-    const bool want = isShowing();
+    const bool want = isVisuallyActiveInWorkspace();
+    const juce::uint32 wantMask = wantedMetricsMask();
 
-    if (want && ! subscribed)
+    if (want)
     {
-        sampler->subscribe (this, intervalSec);
-        subscribed = true;
+        if (! subscribed || subscribedMask_ != wantMask || std::abs (subscribedInterval_ - intervalSec) > 1.0e-4)
+        {
+            detail_sysmon::subscribeSampler (*sampler, this, intervalSec, wantMask);
+            subscribed          = true;
+            subscribedMask_     = wantMask;
+            subscribedInterval_ = intervalSec;
+        }
     }
-    else if (! want && subscribed)
+    else if (subscribed)
     {
         sampler->unsubscribe (this);
-        subscribed = false;
+        subscribed      = false;
+        subscribedMask_ = 0;
     }
 }
 
@@ -2762,6 +2803,8 @@ void SystemMonitorModule::setParamValue (const juce::String& id, double v)
             }
 
             enabled[(size_t) i] = on;
+            if (subscribed)
+                updateSubscription();
             for (const auto& view : buildViews())
             {
                 targetFrac[(size_t) view.item] = view.frac;
@@ -2782,7 +2825,7 @@ void SystemMonitorModule::setParamValue (const juce::String& id, double v)
     {
         intervalSec = juce::jlimit (0.5, 5.0, v);
         if (subscribed)
-            sampler->subscribe (this, intervalSec);   // 同一订阅者：更新间隔
+            updateSubscription();   // 同一订阅者：更新间隔与指标掩码
     }
     else if (id == "histSpan")     historySec = juce::jlimit (15.0, 600.0, v);
     else return;
@@ -2828,7 +2871,7 @@ void SystemMonitorModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("histSpan"))     historySec   = juce::jlimit (15.0, 600.0, (double) state.getProperty ("histSpan"));
 
     if (subscribed)
-        sampler->subscribe (this, intervalSec);
+        updateSubscription();
 
     for (const auto& view : buildViews())
     {
