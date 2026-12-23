@@ -2380,6 +2380,20 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
 void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
 {
   const int prevIdx = resolveLivePresetIndex();
+  pendingPresetTarget_ = -1;
+  uint32_t restoredMask = state.hasProperty ("filterTagMask")
+      ? (static_cast<uint32_t> (static_cast<int> (state.getProperty ("filterTagMask"))) & y2k::milkdrop::kAllPresetTagsMask)
+      : 0u;
+  const bool restoredMatchAll = state.hasProperty ("filterMatchAll")
+      ? static_cast<bool> (state.getProperty ("filterMatchAll"))
+      : true;
+  // Layout files cannot opt the user out. Only a live session may
+  // restore a deliberate opt-out. Publish before queueing any GL load.
+  if (! restoringLiveSnapshot_ || ! state.hasProperty ("filterTagMask"))
+    restoredMask |= y2k::milkdrop::kDefaultExclusions;
+  filterTagMask_.store (restoredMask, std::memory_order_release);
+  filterMatchAll_.store (restoredMatchAll, std::memory_order_release);
+  syncFilterToBackends();
 
   // 1) 恢复视觉状态（color / effects / tweak）
   if (auto vt = state.getChildWithName("visual"); vt.isValid())
@@ -2463,8 +2477,8 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
       restored_preset_index_ = idx;
       if (idx != prevIdx || waveChanged)
       {
-        pendingPresetTarget_ = idx;
-        if (isFloating() && glView != nullptr)
+        // The renderer may remap the requested index after the async scan.
+        if ((isFloating() || editor_ == nullptr) && glView != nullptr)
           glView->RequestPresetJump(idx);
         else if (editor_ != nullptr)
           editor_->RequestMilkdropPresetJump(idx);
@@ -2528,31 +2542,21 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
   else if (state.hasProperty("keyboardDisabled"))
     keyboardControlEnabled_ = ! static_cast<bool>(state.getProperty("keyboardDisabled"));
 
+  if (! jumpedPreset && restoredMask != 0u && glView != nullptr && glView->GetTotalPresetCount() > 0)
   {
-    const uint32_t restoredMask = state.hasProperty ("filterTagMask")
-        ? (static_cast<uint32_t> (static_cast<int> (state.getProperty ("filterTagMask"))) & y2k::milkdrop::kAllPresetTagsMask)
-        : 0u;
-    const bool restoredMatchAll = state.hasProperty ("filterMatchAll")
-        ? static_cast<bool> (state.getProperty ("filterMatchAll"))
-        : true;
-    filterTagMask_.store (restoredMask, std::memory_order_release);
-    filterMatchAll_.store (restoredMatchAll, std::memory_order_release);
-    syncFilterToBackends();
-    if (! jumpedPreset && restoredMask != 0u && glView != nullptr && glView->GetTotalPresetCount() > 0)
+    const uint32_t curTags = getCurrentPresetTagMask();
+    if (! y2k::milkdrop::presetMatchesTagFilter (curTags, restoredMask, restoredMatchAll))
     {
-      const uint32_t curTags = getCurrentPresetTagMask();
-      if (! y2k::milkdrop::presetMatchesTagFilter (curTags, restoredMask, restoredMatchAll))
+      const int firstMatch = glView->ResolveFilteredSlotToRawIndex (0);
+      if (firstMatch >= 0)
       {
-        const int firstMatch = glView->ResolveFilteredSlotToRawIndex (0);
-        if (firstMatch >= 0)
-        {
-          pendingPresetTarget_   = firstMatch;
-          restored_preset_index_ = firstMatch;
-          glView->RequestPresetJump (firstMatch);
-        }
+        pendingPresetTarget_   = firstMatch;
+        restored_preset_index_ = firstMatch;
+        glView->RequestPresetJump (firstMatch);
       }
     }
   }
+
   // Standalone（无宿主 playhead）下 BPM 同步模式不可用，回退时间模式。
   //   覆盖旧存档（无 autoBeatMode/autoTriggerMode 字段，默认 beat）在 Standalone 下恢复后
   //   auto 开启却无法切换的边界情况。
@@ -3067,7 +3071,7 @@ void MilkdropModule::jumpToPresetIndex(int index)
     if (glView == nullptr || isExportBusy()) return;
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
-        index = juce::jlimit (0, total - 1, index);
+        index = glView->StepFilteredPresetIndex (juce::jlimit (0, total - 1, index), 0);
     if (index < 0)
         return;
     notifyBeforeUserEdit();
@@ -3300,7 +3304,8 @@ void MilkdropModule::GLView::EnsureStandaloneCatalogScanned() const
   const_cast<GLView*> (this)->ScanPresetFiles();
   std::lock_guard<std::mutex> lock (preset_paths_mutex_);
   if (local_current_preset_.load() < 0 && ! local_preset_paths_.isEmpty())
-    const_cast<GLView*> (this)->local_current_preset_.store (0);
+    const_cast<GLView*> (this)->local_current_preset_.store (y2k::milkdrop::stepFilteredPresetIndex (
+        local_preset_tags_, 0, 0, owner_.getPresetFilterMask(), owner_.isPresetFilterMatchAll()));
 }
 
 void MilkdropModule::GLView::SetTestCatalog (const juce::StringArray& paths, int initialIndex)
@@ -3316,7 +3321,8 @@ void MilkdropModule::GLView::SetTestCatalog (const juce::StringArray& paths, int
   test_catalog_override_      = true;
   standalone_catalog_scanned_ = true;
   const int clamped = paths.isEmpty() ? -1 : juce::jlimit (0, paths.size() - 1, initialIndex);
-  local_current_preset_.store (clamped);
+  local_current_preset_.store (y2k::milkdrop::stepFilteredPresetIndex (
+      local_preset_tags_, clamped, 0, owner_.getPresetFilterMask(), owner_.isPresetFilterMatchAll()));
   requested_preset_jump_.store (-1);
   requested_preset_delta_.store (0);
   requested_preset_random_.store (false);
@@ -3325,8 +3331,14 @@ void MilkdropModule::GLView::SetTestCatalog (const juce::StringArray& paths, int
 void MilkdropModule::GLView::LoadCurrentPreset() {
   if (local_pm_handle_ == nullptr || local_preset_paths_.isEmpty())
     return;
-  if (local_current_preset_ < 0 || local_current_preset_ >= local_preset_paths_.size())
+  // All local entry points (including restore by file, docking and rescans)
+  // converge here before projectM gets the preset.
+  const int selected = y2k::milkdrop::stepFilteredPresetIndex (
+      local_preset_tags_, local_current_preset_.load(), 0, owner_.getPresetFilterMask(), owner_.isPresetFilterMatchAll());
+  local_current_preset_ = selected;
+  if (selected < 0 || selected >= local_preset_paths_.size())
     return;
+  localLoadedRisks_ = local_preset_tags_[(size_t) selected] & y2k::milkdrop::kDefaultExclusions;
 
   // Debug 死循环修复：projectM 在 loadPreset 内部会做 HLSL→GLSL 转译、
   // glCompileShader / glLinkProgram，这些调用在 macOS OpenGL over Metal
@@ -3336,7 +3348,7 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
   for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
   auto& api = projectm_api::Api::instance();
-  auto path = local_preset_paths_[local_current_preset_];
+  auto path = local_preset_paths_[selected];
   if (api.hasLoadPresetData()) {
     juce::File file(path);
     if (file.existsAsFile()) {
@@ -3348,6 +3360,8 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
       data = ApplyWaveParamsToPresetText(data, wave);
       api.loadPresetData(local_pm_handle_, FixMilkdropShaderTypes(data), true);
     }
+    else
+      local_current_preset_.store (-1);
   } else {
     api.loadPresetFile(local_pm_handle_, projectm_api::toProjectMFilesystemPath(path.toRawUTF8()), true);
   }
@@ -3833,7 +3847,8 @@ void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surfac
   if (slot == nullptr || slot->state.load (std::memory_order_acquire) != 1)
     return;
 
-  if (! local_render_ready_ || local_pm_handle_ == nullptr)
+  if (! local_render_ready_ || local_pm_handle_ == nullptr || local_current_preset_.load() < 0
+      || (localLoadedRisks_ & owner_.getPresetFilterMask()) != 0u)
   {
     slot->state.store (3 /*failed*/, std::memory_order_release);
     return;
@@ -4299,6 +4314,8 @@ void MilkdropModule::GLView::renderOpenGL() {
   // while export is active, blit the latest valid export FBO onto the live window so floating MilkDrop
   // stays visibly animated throughout export instead of freezing!
   ProcessPendingExportOnGl (surface_w, surface_h);
+  if (local_current_preset_.load() < 0 || (localLoadedRisks_ & owner_.getPresetFilterMask()) != 0u)
+    return; // Already cleared. Do not keep playing an excluded preset on an empty result.
   if (export_active_.load (std::memory_order_acquire))
   {
     const GLuint srcFbo = (export_last_blit_fbo_ != 0 && export_w_ > 0 && export_h_ > 0)
@@ -4566,7 +4583,8 @@ void MilkdropModule::GLView::RequestPresetJump(int index) {
     if (! attached_) {
       std::lock_guard<std::mutex> lock (preset_paths_mutex_);
       if (index >= 0 && index < local_preset_paths_.size())
-        local_current_preset_.store (index);
+        local_current_preset_.store (y2k::milkdrop::stepFilteredPresetIndex (
+            local_preset_tags_, index, 0, owner_.getPresetFilterMask(), owner_.isPresetFilterMatchAll()));
     } else {
       requested_preset_jump_.store(index);
     }
@@ -5860,7 +5878,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
             bool hitClickable = lay.matchAllBtn.contains (e.getPosition())
                              || lay.matchAnyBtn.contains (e.getPosition())
                              || (lay.randomBtn.contains (e.getPosition()) && getFilteredPresetCount() > 0)
-                             || (lay.clearBtn.contains (e.getPosition()) && filterTagMask_ != 0u)
+                             || (lay.clearBtn.contains (e.getPosition()) && (getPresetFilterMask() & ~y2k::milkdrop::kDefaultExclusions) != 0u)
                              || (lay.needsScroll && (lay.scrollUpBtn.contains (e.getPosition())
                                                      || lay.scrollDownBtn.contains (e.getPosition())
                                                      || lay.scrollbarTrack.expanded (3, 0).contains (e.getPosition())));
@@ -6275,7 +6293,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                               "Immediately pick a random preset from the currently matched subset."));
         if (lay.clearBtn.contains (pos))
             return tip (make ("Clear tag filter",
-                              "Deselect all tags and return to browsing the full preset library."));
+                              "Clear style tags. Keep the two flash filters unchanged."));
         if (lay.needsScroll && lay.scrollUpBtn.contains (pos))
             return tip (make ("Scroll tags up", "Scroll the tag list upwards."));
         if (lay.needsScroll && lay.scrollDownBtn.contains (pos))
@@ -6290,7 +6308,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                 {
                     const auto& def = y2k::milkdrop::kPresetTagDefs[(size_t) ti];
                     const bool selected = (filterTagMask_ & y2k::milkdrop::tagBit (def.id)) != 0u;
-                    const bool onCurrent = (curTags & y2k::milkdrop::tagBit (def.id)) != 0u;
+                    const bool onCurrent = (curTags & y2k::milkdrop::tagBit (def.id) & ~y2k::milkdrop::kDefaultExclusions) != 0u;
                     juce::String body = y2k::tr (def.helpSummary);
                     if (onCurrent)
                         body += "\n" + y2k::tr ("Matched on the currently playing preset.");
@@ -10562,10 +10580,11 @@ void MilkdropModule::setPresetFilter (uint32_t tagMask, bool matchAll, bool reco
   filterMatchAll_.store (matchAll, std::memory_order_release);
   syncFilterToBackends();
 
-  if (autoJumpIfDisjoint && cleanMask != 0u && glView != nullptr && glView->GetTotalPresetCount() > 0)
+  if (autoJumpIfDisjoint && glView != nullptr && glView->GetTotalPresetCount() > 0)
   {
     const uint32_t curTags = glView->GetCurrentPresetTags();
-    if (! y2k::milkdrop::presetMatchesTagFilter (curTags, cleanMask, matchAll))
+    if (glView->GetCurrentPresetIndex() < 0
+        || ! y2k::milkdrop::presetMatchesTagFilter (curTags, cleanMask, matchAll))
     {
       const int curIdx = resolveLivePresetIndex();
       const int nextMatch = glView->StepFilteredPresetIndex (curIdx, 0);
@@ -10608,9 +10627,9 @@ void MilkdropModule::setPresetFilterMatchMode (bool matchAll, bool recordUndo)
 
 void MilkdropModule::clearPresetFilter (bool recordUndo)
 {
-  if (filterTagMask_ == 0u)
-    return;
-  setPresetFilter (0u, filterMatchAll_, recordUndo, false);
+  // Clearing a style search must never silently disable either exclusion.
+  setPresetFilter (getPresetFilterMask() & y2k::milkdrop::kDefaultExclusions,
+                   isPresetFilterMatchAll(), recordUndo, true);
 }
 
 void MilkdropModule::setPresetCatalogForTest (const juce::StringArray& presetPaths, int initialIndex)
@@ -10908,7 +10927,8 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
   drawHdrBtn (lay.matchAllBtn, y2k::tr ("ALL"),   filterMatchAll_,   false, false);
   drawHdrBtn (lay.matchAnyBtn, y2k::tr ("ANY"),   ! filterMatchAll_, false, false);
   drawHdrBtn (lay.randomBtn,   y2k::tr ("Rand"),  false,             matchedCount <= 0, false);
-  drawHdrBtn (lay.clearBtn,    y2k::tr ("Clear"), false,             filterTagMask_ == 0u, filterTagMask_ != 0u);
+  const bool hasStyle = (getPresetFilterMask() & ~y2k::milkdrop::kDefaultExclusions) != 0u;
+  drawHdrBtn (lay.clearBtn,    y2k::tr ("Clear"), false, ! hasStyle, hasStyle);
 
   if (lay.needsScroll)
   {
@@ -10962,7 +10982,7 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
       const auto& def       = y2k::milkdrop::kPresetTagDefs[(size_t) ti];
       const uint32_t bit    = y2k::milkdrop::tagBit (def.id);
       const bool selected   = (filterTagMask_ & bit) != 0u;
-      const bool onCurrent  = (currentPresetTags & bit) != 0u;
+      const bool onCurrent  = (currentPresetTags & bit & ~y2k::milkdrop::kDefaultExclusions) != 0u;
       const bool hovered    = vis.contains (mousePos);
 
       const auto fg = drawMilkdropOverlayButton (g, chip, selected, hovered, false);

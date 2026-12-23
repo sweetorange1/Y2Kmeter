@@ -529,6 +529,12 @@ juce_add_binary_data(Y2Kmeter_BinaryData
   SOURCES
     "${CMAKE_CURRENT_BINARY_DIR}/resources/SilkscreenRegular.ttf"
     "${CMAKE_CURRENT_BINARY_DIR}/resources/logo.png"
+    "assets/workspace_logos/workspace_pixel.png"
+    "assets/workspace_logos/workspace_chrome.png"
+    "assets/workspace_logos/workspace_modern.png"
+    "assets/workspace_logos/workspace_glass.png"
+    "assets/workspace_logos/workspace_neon.png"
+    "assets/workspace_logos/workspace_crt.png"
 )
 
 # ==========================================================

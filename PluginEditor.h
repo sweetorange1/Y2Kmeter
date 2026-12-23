@@ -6,6 +6,7 @@
 #include "BinaryData.h"
 #include "projectM-4/types.h"  // projectm_handle
 #include "source/ui/VBlankPacer.h"
+#include "source/ui/MilkdropPresetIndex.h"
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/system/SystemMediaInfo.h"
 #include <memory>
@@ -550,8 +551,8 @@ private:
     //     以避免在此头文件里 include 完整的 ModuleWorkspace.h）
     void applyLayoutPreset (int presetId);
 
-    // 全屏磁贴预设：窗口铺满屏幕，按归一化矩形将现行模块无缝密排到 canvas。
-    void applyFullScreenTilePreset (int presetId);
+    // 全屏预设仅窗口尺寸不同，模块创建、停靠和参数与普通预设共用一条路径。
+    void resizeToFullScreenForPreset();
 
     // bug4：目标预设不是全屏磁贴预设、而窗口正处于 mac 原生全屏时，先退出全屏再应用。
     //   macOS 的退出全屏动画是异步的（窗口几何在动画结束时才由系统恢复），
@@ -734,8 +735,8 @@ private:
     // 与插件 DLL 生命周期错配导致宿主卸载插件时崩溃）
     juce::Typeface::Ptr customTypeface;
 
-    // Logo 图片（从 BinaryData::logo_png 解码并缓存到实例成员；
-    // 不使用 ImageCache 以避免跨 DLL 卸载时的悬垂引用）
+    // Workspace artwork follows the visual skin independently of the colour palette.
+    int workspaceLogoSkin_ = -1;
     juce::Image logoImage;
 
     juce::Image desktopCacheImage;
@@ -1623,7 +1624,9 @@ private:
     mutable std::mutex     milkdrop_state_mutex_;
     juce::StringArray      milkdrop_preset_paths_;
     std::vector<uint32_t>  milkdrop_preset_tags_;
-    std::atomic<uint32_t>  milkdrop_filter_mask_{ 0u };
+    std::atomic<uint32_t>  milkdrop_filter_mask_{ y2k::milkdrop::kDefaultExclusions };
+    uint32_t milkdrop_loaded_risks_ = 0u; // GL thread only
+    std::atomic<bool> milkdrop_recheck_filter_ { false };
     std::atomic<bool>      milkdrop_filter_match_all_{ true };
     bool                   milkdrop_scanned_use_like_ = false;
     juce::String           milkdrop_loaded_preset_path_;

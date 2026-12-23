@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,14 @@
 // ==========================================================
 namespace y2k::milkdrop
 {
+
+// The low 18 bits retain their original meaning in old layouts. High bits
+// mark risks in the catalogue, and opt OUT of those risks in a filter.
+inline constexpr std::uint32_t kExcludeFlashes = 1u << 18;
+inline constexpr std::uint32_t kExcludeFastColours = 1u << 19;
+inline constexpr std::uint32_t kDefaultExclusions = kExcludeFlashes | kExcludeFastColours;
+inline constexpr int kFilterChipCount = 20;
+inline constexpr int kFilterGroupCount = 6;
 
 inline char asciiToLower (char c) noexcept
 {

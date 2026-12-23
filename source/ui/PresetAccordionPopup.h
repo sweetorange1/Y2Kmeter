@@ -544,7 +544,8 @@ private:
     void handlePointerExit();
     void handlePointerUp   (juce::Point<int> popupPt);
     void paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea);
-    void triggerActionAndDismiss (int actionId);
+    void triggerAction (int actionId);
+    void revealGroup (int groupIndex);
     bool isPointerInteractingInside() const noexcept;
 
     class SearchInputEditor;
@@ -578,6 +579,7 @@ private:
     bool                                updatingBounds_       = false;
     bool                                globalListenerAdded_  = false;
     juce::Rectangle<int>                        anchorScreenRc_;
+    juce::Rectangle<int>                        popupSlot_; // fixed origin and height limit for this opening
     juce::Rectangle<int>                        displayAreaRc_;
     y2k::ui::popup_guard::ResolvedSingleMonitor targetMonitor_;
     OutsideClickDismissListener                 outsideClickListener_ { *this };

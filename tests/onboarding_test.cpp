@@ -1014,7 +1014,7 @@ void testSteamReviewBannerLogicAndUi()
         "Start Y2K Meter at login (can disable anytime in System Tray)",
         "Or browse Workshop presets ->",
         "Open Export Video",
-        "Hide Mode",
+        "Focus Mode",
         "Enjoying Y2K Meter? It's 100% free & open-source - an honest review on Steam really helps an indie dev!",
         "Leave a Review on Steam",
         "Don't Ask Again"

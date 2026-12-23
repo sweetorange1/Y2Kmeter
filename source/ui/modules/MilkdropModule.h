@@ -8,6 +8,7 @@
 #include <vector>
 #include "projectM-4/types.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/MilkdropPresetIndex.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/modules/MilkdropVisualState.h"
@@ -321,6 +322,14 @@ public:
     bool isAutoRowExpanded() const noexcept { return isAutoRowExpanded_; }
 
     // === 18-Tag Content Filter API & Test Hooks ===
+    // Only same-session undo/redo and renderer hand-offs can retain opt-outs.
+    // External layouts always go through the normal protected restore path.
+    void restoreLiveSnapshot (const juce::ValueTree& state, bool includeCommonState)
+    {
+        const juce::ScopedValueSetter<bool> restoring (restoringLiveSnapshot_, true);
+        if (includeCommonState) restorePersistentState (state);
+        else                   restoreModuleSpecificState (state);
+    }
     void     toggleFilterPanel();
     uint32_t getPresetFilterMask() const noexcept { return filterTagMask_.load (std::memory_order_acquire); }
     bool     isPresetFilterMatchAll() const noexcept { return filterMatchAll_.load (std::memory_order_acquire); }
@@ -545,6 +554,7 @@ private:
         mutable std::vector<uint32_t> local_preset_tags_;
         mutable bool                  standalone_catalog_scanned_ = false;
         mutable bool                  test_catalog_override_      = false;
+        uint32_t localLoadedRisks_ = 0; // GL thread only
         std::atomic<int> local_current_preset_{-1};
         // 保护 local_preset_paths_ 的跨线程读写：
         // GL 线程（ScanPresetFiles）写，UI 线程（Get* 显示）读。
@@ -909,10 +919,10 @@ private:
         juce::Rectangle<int>                  bodyViewport;
         juce::Rectangle<int>                  scrollbarTrack;
         juce::Rectangle<int>                  scrollbarThumb;
-        std::array<juce::Rectangle<int>, 5>   groupLabelRects {};
-        std::array<juce::Rectangle<int>, 18>  chipRects {};
-        std::array<int, 18>                   chipVirtualTopY {};
-        std::array<int, 18>                   chipVirtualBottomY {};
+        std::array<juce::Rectangle<int>, y2k::milkdrop::kFilterGroupCount> groupLabelRects {};
+        std::array<juce::Rectangle<int>, y2k::milkdrop::kFilterChipCount> chipRects {};
+        std::array<int, y2k::milkdrop::kFilterChipCount> chipVirtualTopY {};
+        std::array<int, y2k::milkdrop::kFilterChipCount> chipVirtualBottomY {};
         int                                   virtualBodyHeight = 0;
         int                                   maxScrollPx       = 0;
         int                                   effectiveScrollPx = 0;
@@ -990,8 +1000,9 @@ private:
     bool isEffectsPanelOpen_ { false };        ///< 效果控制器是否展开
     bool isWavePanelOpen_ { false };           ///< 波形样式控制器是否展开
     bool isTweakPanelOpen_ { false };          ///< 全局变换偏移控制器是否展开
+    bool restoringLiveSnapshot_ = false;
     bool isFilterPanelOpen_ { false };         ///< 18 标签预设筛选面板是否展开
-    std::atomic<uint32_t> filterTagMask_ { 0u }; ///< 激活标签位掩码（0 = 全部预设）
+    std::atomic<uint32_t> filterTagMask_ { y2k::milkdrop::kDefaultExclusions }; ///< 激活标签位掩码（0 = 全部预设）
     std::atomic<bool> filterMatchAll_ { true };  ///< true = 同时满足(ALL/交集)，false = 满足任一(ANY/并集)
     mutable int filterScrollOffsetPx_ { 0 };   ///< 窄/矮面板下的纵向滚动偏移（px）
     int  draggingTintRow_ { -1 };              ///< 正在拖动的滑块行（0=R,1=G,2=B,3=Bright；-1=无）

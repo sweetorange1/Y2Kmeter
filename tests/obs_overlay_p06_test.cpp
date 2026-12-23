@@ -674,6 +674,7 @@ void testPresetAccordionRealDesktopPeerClicks()
         check (peerOk, "T5.2 PresetAccordionPopup shows as real temporary desktop peer with Desktop global listener active");
 
         const int group0Items = (popup.getState().groups.size() > 0) ? (int) popup.getState().groups[0].items.size() : 0;
+        const auto origin = popup.getScreenBounds().getPosition();
         const bool c0 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (0).getCentre());
         pumpWin32MessagesForTest();
         check (c0 && popup.getState().expandedGroupIndex == 0 && ! popup.isDismissed() && ! dismissed
@@ -708,25 +709,32 @@ void testPresetAccordionRealDesktopPeerClicks()
         int expectedId = 0;
         if (popup.getState().groups.size() > 1 && ! popup.getState().groups[1].items.empty())
             expectedId = popup.getState().groups[1].items[0].id;
-        if (auto item1Before = popup.getPresetItemBoundsForTest (1, 0);
-            item1Before.getY() < 0 || item1Before.getBottom() > popup.getHeight() - 8)
-        {
-            for (int ci = 0; ci < popup.getNumChildComponents(); ++ci)
+        bool atTop = false;
+        for (int i = 0; i < popup.getNumChildComponents(); ++i)
+            if (auto* vp = dynamic_cast<juce::Viewport*> (popup.getChildComponent (i)))
             {
-                if (auto* vp = dynamic_cast<juce::Viewport*> (popup.getChildComponent (ci)))
-                {
-                    vp->setViewPosition (0, 0);
-                    pumpWin32MessagesForTest();
-                    break;
-                }
+                const auto header = popup.getGroupHeaderBoundsForTest (1);
+                const auto third = popup.getPresetItemBoundsForTest (1, 2);
+                atTop = (header.getY() == vp->getY()
+                         || vp->getViewArea().getBottom() == vp->getViewedComponent()->getHeight())
+                        && vp->getBounds().contains (third);
             }
-        }
+        check (atTop && popup.getScreenBounds().getPosition() == origin,
+               "T5.4b Group scrolls to header or list end, exposing multiple presets without moving the peer");
         juce::Thread::sleep (420);
         const bool c2 = sendRealDesktopPeerClick (popup, popup.getPresetItemBoundsForTest (1, 0).getCentre());
         pumpWin32MessagesForTest();
-        check (c2 && expectedId > 0 && selectedId == expectedId && popup.isDismissed() && dismissed,
-               "T5.5 Real desktop-peer click on a preset child fires onActionSelected(presetId) and dismisses",
-               "selected=" + juce::String (selectedId) + " expected=" + juce::String (expectedId));
+        check (c2 && expectedId > 0 && selectedId == expectedId && popup.isDismissed()
+               && dismissed && ! popup.isOnDesktop(), "T5.5 Mouse selection dismisses the desktop menu");
+
+        selectedId = 0;
+        y2k::ui::PresetAccordionPopup search (ed->getWorkspace()->buildPresetAccordionState(),
+            [&] (int id) { selectedId = id; });
+        search.showAtScreenAnchor (anchor, ed.get());
+        search.setSearchQueryText (popup.getState().groups[1].items[0].label);
+        search.keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        check (selectedId == expectedId && search.isDismissed() && ! search.isOnDesktop(),
+               "T5.5b Enter on a search result applies once and closes the menu");
     }
 
     {
@@ -761,11 +769,105 @@ void testPresetAccordionRealDesktopPeerClicks()
                + " onDesktop=" + juce::String (popup.isOnDesktop() ? 1 : 0));
         outside.removeFromDesktop();
     }
+
+    // Near the lower work-area edge the old algorithm flipped the menu as
+    // soon as the group grew taller. Exercise a real upward-opening peer.
+    {
+        auto* ws = ed->getWorkspace();
+        y2k::ui::PresetAccordionPopup menu (ws->buildPresetAccordionState(),
+            [ws] (int id) { ws->handlePresetAccordionAction (id); });
+        menu.showAtScreenAnchor (anchor.withY (userArea.getBottom() - 60), ed.get());
+        pumpWin32MessagesForTest();
+        const auto original = menu.getScreenBounds();
+        menu.toggleGroupAt (1);
+        const auto before = menu.getScreenBounds();
+        const auto dir = juce::SystemStats::getEnvironmentVariable ("Y2KM_FILTER_SCREENSHOTS", {});
+        if (dir.isNotEmpty())
+            savePng (menu.createComponentSnapshot (menu.getLocalBounds()),
+                     juce::File (dir).getChildFile ("preset-browse.png"));
+        const auto originalId = ws->getActiveLayoutPresetId();
+        const auto originalCount = ws->getNumModules();
+        const auto& choices = menu.getState().groups[1].items;
+        const bool clicked = sendRealDesktopPeerClick (menu, menu.getPresetItemBoundsForTest (1, 0).getCentre());
+        pumpWin32MessagesForTest (8);
+        check (clicked && menu.isDismissed() && ! menu.isOnDesktop()
+               && ws->getActiveLayoutPresetId() == choices[0].id && ws->isPresetRestoreBannerVisible()
+               && before.getPosition() == original.getPosition() && userArea.contains (before),
+               "T5.7 Upward menu stays anchored until selection, then closes before layout change");
+
+        auto* banner = ws->findChildWithID ("layout-restore-banner");
+        auto* prev = dynamic_cast<juce::Button*> (banner ? banner->findChildWithID ("layout-previous") : nullptr);
+        auto* next = dynamic_cast<juce::Button*> (banner ? banner->findChildWithID ("layout-next") : nullptr);
+        auto step = [&] (juce::Button* btn, int id)
+        {
+            if (! btn || ! btn->isVisible() || btn->getBounds().isEmpty()) return false;
+            btn->triggerClick();
+            pumpWin32MessagesForTest (12);
+            return ws->isPresetRestoreBannerVisible() && ws->getActiveLayoutPresetId() == id;
+        };
+        const bool forward = step (next, choices[1].id);
+        const bool back = step (prev, choices[0].id);
+        check (forward && back && ! next->getBounds().intersects (prev->getBounds()),
+               "T5.8 Restore banner buttons advance and reverse in visible menu order");
+        if (dir.isNotEmpty())
+        {
+            pushSyntheticMusicalAudio (proc);
+            savePng (ed->createComponentSnapshot (ed->getLocalBounds()),
+                     juce::File (dir).getChildFile ("mix-console.png"));
+        }
+        ed->setSize (320, 640);
+        check (banner && prev && next && banner->getWidth() <= ws->getWidth()
+               && banner->getLocalBounds().contains (next->getBounds())
+               && banner->getLocalBounds().contains (prev->getBounds()) && prev->getWidth() >= 20,
+               "T5.9 Both arrows stay reachable with the bottom toolbar collapsed");
+        if (dir.isNotEmpty() && banner)
+            savePng (banner->createComponentSnapshot (banner->getLocalBounds()),
+                     juce::File (dir).getChildFile ("narrow-banner.png"));
+        ws->onRestorePrePresetLayoutClicked();
+        check (ws->getActiveLayoutPresetId() == originalId && ws->getNumModules() == originalCount,
+               "T5.10 One restore returns to the layout before the entire browsing sequence",
+               "before=" + juce::String (originalId) + "/" + juce::String (originalCount)
+               + " restored=" + juce::String (ws->getActiveLayoutPresetId()) + "/" + juce::String (ws->getNumModules()));
+        const auto all = ws->buildPresetAccordionState();
+        const auto first = all.groups.front().items.front().id;
+        const auto last  = all.groups.back().items.back().id;
+        ws->onLayoutPresetChanged ((ModuleWorkspace::LayoutPreset) first);
+        check (step (prev, last) && step (next, first),
+               "T5.10b Arrows wrap between the first and last built-in without invoking utilities");
+        ws->onRestorePrePresetLayoutClicked();
+        ws->showShortCodeImportBanner ("Preview", "demo");
+        check (prev && next && ! prev->isVisible() && ! next->isVisible(),
+               "T5.11 Desk code confirmation never shows layout browsing buttons");
+        ws->hidePresetRestoreBanner();
+        menu.dismiss();
+    }
    #else
     check (true, "T5.2 Non-Windows real desktop-peer click regression skipped cleanly");
    #endif
 
     ed.reset();
+    {
+        ScopedVst3Wrapper host;
+        Y2KmeterAudioProcessor daw;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> plugin (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (daw.createEditor()));
+        auto* workspace = plugin ? plugin->getWorkspace() : nullptr;
+        int players = 0, utilities = 0, scopes = 0;
+        if (workspace != nullptr)
+        {
+            workspace->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::fullModuleTestBench);
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+                if (auto* m = workspace->getModule (i))
+                {
+                    const auto type = m->getModuleType();
+                    players   += type == ModuleType::winampPlayer ? 1 : 0;
+                    utilities += type == ModuleType::utility ? 1 : 0;
+                    scopes    += type == ModuleType::oscilloscope ? 1 : 0;
+                }
+        }
+        check (workspace && workspace->getNumModules() == 23 && players == 0 && utilities == 2 && scopes == 3,
+               "T5.12 Plugin test bench replaces the standalone player with a clock");
+    }
 }
 
 // ==========================================================

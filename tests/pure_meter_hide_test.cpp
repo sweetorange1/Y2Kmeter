@@ -479,7 +479,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     check (! ws->isToolbarOverlayRevealed()
                && ! ws->isToolbarBackdropVisibleForTest()
                && ! ed->isChromeRevealedForTest(),
-           "T1.12b Hover-reveal of full bottom toolbar & top titlebar is disabled in Pure-Meter Mode");
+           "T1.12b Hover-reveal of full bottom toolbar & top titlebar is disabled in Focus Mode");
 
     // Round 2: Verify bottom-right corner single Show button works WITHOUT any toolbar backdrop or top titlebar
     const auto cornerBtnBounds = ws->getCornerShowButtonBounds();
@@ -590,7 +590,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
             check (ed->getFloatingWindowCount() == 1
                        && detachedCandidate->isFloating()
                        && detachedCandidate->isMeterOnlyMode(),
-                   "T1.12i1 Detached floating module enters Pure-Meter Mode cleanly");
+                   "T1.12i1 Detached floating module enters Focus Mode cleanly");
 
             int floatMenuHits = 0;
             ModulePanel* floatPanelHit = nullptr;
@@ -675,19 +675,19 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     }
 
     // Round 2: Esc key instantly exits Pure-Meter Mode and clears any active entry toast
-    ws->showStatusToast (y2k::tr ("Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit"), 2600u);
+    ws->showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit"), 2600u);
     const bool escHandled = ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (escHandled
                && ed->isChromeVisible()
                && ! ws->isPureMeterMode()
                && ! ws->isLayoutLocked()
                && ws->getLastToastText().isEmpty(),
-           "T1.12g Pressing Esc immediately exits Pure-Meter Mode and dismisses entry toast");
+           "T1.12g Pressing Esc immediately exits Focus Mode and dismisses entry toast");
 
     // Re-enter Hide programmatically (must NOT show entry toast — clean startup / OBS capture)
     ed->setChromeVisible (false);
     check (! ed->isChromeVisible() && ws->isPureMeterMode() && ws->getLastToastText().isEmpty(),
-           "T1.12h Programmatic setChromeVisible(false) enters Pure-Meter Mode silently without entry toast");
+           "T1.12h Programmatic setChromeVisible(false) enters Focus Mode silently without entry toast");
 
     // Reveal corner Show button and click it to restore normal mode!
     const auto windowBoundsBeforeShow = topWin->getBounds();
@@ -705,7 +705,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                && topWin->getWidth()  == windowBoundsBeforeHide.getWidth()
                && topWin->getHeight() == windowBoundsBeforeHide.getHeight()
                && ed->getBounds() == editorBoundsBeforeHide
-               && ws->getHideButtonForTest().getButtonText() == "Hide"
+               && ws->getHideButtonForTest().getButtonText() == "Focus"
                && ! ws->getHideButtonForTest().isPureMeterActive()
                && ws->isLayoutPresetControlEnabledForTest()
                && ws->isGridButtonEnabledForTest(),
@@ -878,7 +878,7 @@ void testVst3PluginHostPureMeterHide()
     // VST3: Hover toolbar stays blocked; right-click triggers context menu; Esc exits immediately
     ws->setToolbarOverlayRevealed (true);
     check (! ws->isToolbarOverlayRevealed() && ! ws->isToolbarBackdropVisibleForTest(),
-           "T2.3b VST3 Pure-Meter Mode disables hover toolbar reveal");
+           "T2.3b VST3 Focus Mode disables hover toolbar reveal");
     {
         int vstMenuCount = 0;
         auto origCb = ws->onPureMeterContextMenuRequested;
@@ -899,7 +899,7 @@ void testVst3PluginHostPureMeterHide()
 
     const bool vstEsc = ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (vstEsc && ed->isChromeVisible() && ! ws->isLayoutLocked() && ! mod->isMeterOnlyMode(),
-           "T2.3d VST3 Esc immediately exits Pure-Meter Mode");
+           "T2.3d VST3 Esc immediately exits Focus Mode");
 
     // Re-enter and exit via bottom-right corner Show button
     clickHideButton (*ws);
@@ -942,13 +942,14 @@ void testI18nTranslations()
 {
     const char* langs[] = { "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
     const juce::StringArray requiredKeys {
-        "Hide: hide all non-meter UI (window bar, toolbar, module headers & borders), "
+        "Focus", "Focus / Show", "Focus Mode",
+        "Focus: hide all non-meter UI (window bar, toolbar, module headers & borders), "
         "expand every meter to cover its header, and lock all module sizes. "
         "Right-click anywhere, press Esc, or hover the bottom-right corner to exit.",
         "Show: restore headers, controls and unlock module resizing.",
-        "Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit",
-        "Exit Hide Mode (Show UI)   [Esc]",
-        "Exit Hide Mode (Show UI)",
+        "Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit",
+        "Exit Focus Mode   [Esc]",
+        "Exit Focus Mode",
         "Remove This Module",
         "Export Video (MP4)...",
         "Upload to Workshop...",
@@ -956,8 +957,8 @@ void testI18nTranslations()
         "Edit & Resubmit",
         "Resubmit for Review",
         "Withdraw",
-        "Great! Pure-Meter Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore.",
-        "Try clicking the highlighted Hide button yourself to enter Pure-Meter Mode for clean OBS capture (right-click anywhere, press Esc, or hover bottom-right to exit)."
+        "Great! Focus Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore.",
+        "Try clicking the highlighted Focus button yourself to enter Focus Mode for clean OBS capture (right-click anywhere, press Esc, or hover bottom-right to exit)."
     };
 
     bool allTranslated = true;

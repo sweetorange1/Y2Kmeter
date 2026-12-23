@@ -1,6 +1,7 @@
 ﻿#include "PluginEditor.h"
 #include <JuceHeader.h>
 #include <array>
+#include <map>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -849,6 +850,56 @@ struct PresetTile
     const char* p5 = nullptr; double v5 = 0.0;
 };
 
+// One coordinate per shared edge. Expanding undersized modules separately
+// can make a short row span a neighbouring full-height column.
+struct PresetAxis
+{
+    struct Span { float start, end; int minimum; };
+    std::vector<Span> spans;
+    std::map<float, int> edges;
+    static constexpr int grid = 8;
+
+    void add (float start, float end, int minPixels)
+    {
+        spans.push_back ({ start, end, (minPixels + grid - 1) / grid });
+        edges[start] = edges[end] = 0;
+    }
+
+    void fit (int origin, int limit)
+    {
+        const int offset = (origin + grid - 1) / grid;
+        const int cells = juce::jmax (1, limit / grid - offset);
+        // Work backwards to reserve space for the minimum widths/heights of
+        // all following tiles, including spans that cross other row boundaries.
+        int latest = cells;
+        for (auto it = edges.rbegin(); it != edges.rend(); ++it)
+        {
+            for (const auto& span : spans)
+                if (span.start == it->first)
+                    latest = juce::jmin (latest, edges.at (span.end) - span.minimum);
+            it->second = latest;
+        }
+
+        // Then stay as close as possible to the design within those limits.
+        // When even the minima cannot fit, preserve the tiling rather than
+        // drawing one panel on top of another.
+        const bool fits = latest >= 0;
+        int earliest = 0;
+        for (auto& edge : edges)
+        {
+            const int target = juce::roundToInt ((double) edge.first * cells);
+            if (fits)
+                for (const auto& span : spans)
+                    if (span.end == edge.first)
+                        earliest = juce::jmax (earliest, edges.at (span.start) + span.minimum);
+            edge.second = fits ? juce::jlimit (earliest, edge.second, target) : target;
+            earliest = edge.second;
+        }
+        for (auto& edge : edges)
+            edge.second = (edge.second + offset) * grid;
+    }
+};
+
 void applyPresetTileParams (ModulePanel& panel, const PresetTile& t)
 {
     panel.captureFactoryParamDefaultsIfNeeded();
@@ -881,467 +932,442 @@ struct PresetLayoutSpec
     int               targetH = 0;
 };
 
-// 1) Default Workspace（1120×680）：清晰双行平铺，零重叠，独立版 & DAW 通用
+// 1) Default Workspace（1120×680）：上排频谱与语谱，中间波形，右侧响度通栏
 static const PresetTile kPresetDefaultWorkspace[] =
 {
-    { ModuleType::spectrum,     0.00f, 0.00f, 0.46f, 0.52f },
-    { ModuleType::waveform,     0.46f, 0.00f, 0.78f, 0.52f },
-    { ModuleType::vuMeter,      0.78f, 0.00f, 1.00f, 0.52f, "channels", 1.0 },
-    { ModuleType::loudness,     0.00f, 0.52f, 0.25f, 1.00f },
-    { ModuleType::stereoField,  0.25f, 0.52f, 0.48f, 1.00f },
-    { ModuleType::oscilloscope, 0.48f, 0.52f, 0.73f, 1.00f, "displayMode", 0.0 },
-    { ModuleType::spectrogram,  0.73f, 0.52f, 1.00f, 1.00f, "shaper", 1.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.4602f, 0.5200f },
+    { ModuleType::spectrogram,    0.4602f, 0.0000f, 0.7800f, 0.5200f, "shaper", 1.0 },
+    { ModuleType::waveform,       0.0000f, 0.5200f, 0.7800f, 0.7000f },
+    { ModuleType::vuMeter,        0.0000f, 0.7000f, 0.2808f, 1.0000f, "channels", 1.0 },
+    { ModuleType::oscilloscope,   0.2808f, 0.7000f, 0.5616f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::stereoField,    0.5616f, 0.7000f, 0.7800f, 1.0000f },
+    { ModuleType::loudness,       0.7800f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 // 2) Compact Mini Bar（960×248）：精简悬浮条，不占满屏宽
 static const PresetTile kPresetCompactMiniBar[] =
 {
-    { ModuleType::vuMeter,  0.00f, 0.00f, 0.22f, 1.00f, "channels", 1.0 },
-    { ModuleType::spectrum, 0.22f, 0.00f, 0.56f, 1.00f },
-    { ModuleType::loudness, 0.56f, 0.00f, 0.74f, 1.00f, "style", 1.0 },
-    { ModuleType::waveform, 0.74f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.2000f, 1.0000f, "channels", 1.0 },
+    { ModuleType::spectrum,       0.2000f, 0.0000f, 0.5700f, 1.0000f },
+    { ModuleType::waveform,       0.5700f, 0.0000f, 0.8500f, 1.0000f },
+    { ModuleType::loudness,       0.8500f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 3) Desktop Companion（1360×720）：桌面日常伴侣（电脑状态 + 时钟 + 便签 + 音频 + MilkDrop）
 static const PresetTile kPresetDesktopCompanion[] =
 {
-    { ModuleType::systemMonitor, 0.00f, 0.00f, 0.30f, 0.65f },
-    { ModuleType::utility,       0.00f, 0.65f, 0.30f, 1.00f, "tool", 5.0 },  // Clock
-    { ModuleType::spectrum,      0.30f, 0.00f, 0.74f, 0.46f },
-    { ModuleType::milkdrop,      0.30f, 0.46f, 0.74f, 1.00f },
-    { ModuleType::vuMeter,       0.74f, 0.00f, 1.00f, 0.34f, "channels", 1.0 },
-    { ModuleType::waveform,      0.74f, 0.34f, 1.00f, 0.66f },
-    { ModuleType::utility,       0.74f, 0.66f, 1.00f, 1.00f, "tool", 6.0 }   // Notes
+    { ModuleType::utility,        0.0000f, 0.0000f, 0.2300f, 0.4000f, "tool", 5.0 },
+    { ModuleType::systemMonitor,  0.0000f, 0.4000f, 0.2300f, 1.0000f },
+    { ModuleType::milkdrop,       0.2300f, 0.0000f, 0.7500f, 0.6800f },
+    { ModuleType::spectrum,       0.2300f, 0.6800f, 0.5264f, 1.0000f },
+    { ModuleType::waveform,       0.5264f, 0.6800f, 0.7500f, 1.0000f },
+    { ModuleType::utility,        0.7500f, 0.0000f, 1.0000f, 0.5700f, "tool", 6.0 },
+    { ModuleType::vuMeter,        0.7500f, 0.5700f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
-// 4) Mixing Console（1440×800）：专业双行混音工作台
+// 4) Mixing Console（1440×800）：频谱与语谱下方铺设长波形，右侧响度通栏
 static const PresetTile kPresetMixingConsole[] =
 {
-    { ModuleType::spectrum,    0.00f, 0.00f, 0.44f, 0.52f },
-    { ModuleType::spectrogram, 0.44f, 0.00f, 0.74f, 0.52f, "shaper", 1.0 },
-    { ModuleType::waveform,    0.74f, 0.00f, 1.00f, 0.52f },
-    { ModuleType::loudness,    0.00f, 0.52f, 0.21f, 1.00f },
-    { ModuleType::vuMeter,     0.21f, 0.52f, 0.40f, 1.00f, "channels", 1.0 },
-    { ModuleType::phase,       0.40f, 0.52f, 0.60f, 1.00f },
-    { ModuleType::stereoMap,   0.60f, 0.52f, 0.80f, 1.00f, "mode", 0.0 },
-    { ModuleType::dynamics,    0.80f, 0.52f, 1.00f, 1.00f }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.4941f, 0.5000f },
+    { ModuleType::spectrogram,    0.4941f, 0.0000f, 0.8100f, 0.5000f, "shaper", 1.0 },
+    { ModuleType::waveform,       0.0000f, 0.5000f, 0.8100f, 0.6800f },
+    { ModuleType::vuMeter,        0.0000f, 0.6800f, 0.1944f, 1.0000f, "channels", 1.0 },
+    { ModuleType::phase,          0.1944f, 0.6800f, 0.3888f, 1.0000f },
+    { ModuleType::stereoMap,      0.3888f, 0.6800f, 0.5994f, 1.0000f, "mode", 0.0 },
+    { ModuleType::dynamics,       0.5994f, 0.6800f, 0.8100f, 1.0000f },
+    { ModuleType::loudness,       0.8100f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 // 5) Mastering & Broadcast（1440×780）：母带与广播响度合规
 static const PresetTile kPresetMasteringBroadcast[] =
 {
-    { ModuleType::loudness,  0.00f, 0.00f, 0.34f, 0.48f, "style", 1.0 },
-    { ModuleType::dynamics,  0.34f, 0.00f, 0.68f, 0.48f },
-    { ModuleType::vuMeter,   0.68f, 0.00f, 1.00f, 0.48f, "meterType", 1.0, "channels", 1.0 },
-    { ModuleType::spectrum,  0.00f, 0.48f, 0.38f, 1.00f },
-    { ModuleType::phase,     0.38f, 0.48f, 0.60f, 1.00f },
-    { ModuleType::stereoMap, 0.60f, 0.48f, 0.82f, 1.00f, "mode", 1.0 },  // Mono check
-    { ModuleType::waveform,  0.82f, 0.48f, 1.00f, 1.00f, "colorSource", 1.0 }
+    { ModuleType::loudness,       0.0000f, 0.0000f, 0.2100f, 1.0000f, "style", 1.0 },
+    { ModuleType::spectrum,       0.2100f, 0.0000f, 0.7900f, 0.4800f },
+    { ModuleType::waveform,       0.2100f, 0.4800f, 0.7900f, 0.6900f, "colorSource", 1.0 },
+    { ModuleType::phase,          0.2100f, 0.6900f, 0.4536f, 1.0000f },
+    { ModuleType::stereoMap,      0.4536f, 0.6900f, 0.7900f, 1.0000f, "mode", 1.0 },
+    { ModuleType::dynamics,       0.7900f, 0.0000f, 1.0000f, 0.5100f },
+    { ModuleType::vuMeter,        0.7900f, 0.5100f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0 }
 };
 
 // 6) Vocal & Podcast（1280×680）：响度着色波形 + 频谱 + 32-bit 录音 + 响度/复古表 + 调性 + 秒表（禁用齿音模式）
 static const PresetTile kPresetVocalPodcast[] =
 {
-    { ModuleType::waveform, 0.00f, 0.00f, 0.48f, 0.52f, "colorSource", 1.0 }, // Loudness colour (no sibilance)
-    { ModuleType::spectrum, 0.48f, 0.00f, 0.82f, 0.52f },
-    { ModuleType::recorder, 0.82f, 0.00f, 1.00f, 0.52f },
-    { ModuleType::loudness, 0.00f, 0.52f, 0.30f, 1.00f },
-    { ModuleType::vuMeter,  0.30f, 0.52f, 0.56f, 1.00f, "meterType", 0.0, "needleDialStyle", 3.0 },
-    { ModuleType::tempoKey, 0.56f, 0.52f, 0.80f, 1.00f },
-    { ModuleType::utility,  0.80f, 0.52f, 1.00f, 1.00f, "tool", 2.0 }         // Stopwatch
+    { ModuleType::waveform,       0.0000f, 0.0000f, 0.6200f, 0.3300f, "colorSource", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.3300f, 0.6200f, 0.7300f },
+    { ModuleType::vuMeter,        0.0000f, 0.7300f, 0.3224f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0 },
+    { ModuleType::tempoKey,       0.3224f, 0.7300f, 0.6200f, 1.0000f },
+    { ModuleType::loudness,       0.6200f, 0.0000f, 0.7800f, 1.0000f },
+    { ModuleType::recorder,       0.7800f, 0.0000f, 1.0000f, 0.6500f },
+    { ModuleType::utility,        0.7800f, 0.6500f, 1.0000f, 1.0000f, "tool", 2.0 }
 };
 
 // 7) DJ & Beat Analysis（1280×720）：BPM/调性 + 双声道波形 + 双针 VU + 柱状频谱 + 雷达 + 赛博全息网格 3D 语谱（自动环绕）
 static const PresetTile kPresetDjBeatLive[] =
 {
-    { ModuleType::tempoKey,      0.00f, 0.00f, 0.28f, 0.48f },
-    { ModuleType::waveform,      0.28f, 0.00f, 0.74f, 0.48f, "dual", 1.0, "colorSource", 0.0 },
-    { ModuleType::vuMeter,       0.74f, 0.00f, 1.00f, 0.48f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    { ModuleType::spectrum,      0.00f, 0.48f, 0.40f, 1.00f, "fillStyle", 4.0 },
-    { ModuleType::stereoField,   0.40f, 0.48f, 0.64f, 1.00f },
-    { ModuleType::spectrogram3d, 0.64f, 0.48f, 1.00f, 1.00f,
-      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "slope", 3.5 }
+    { ModuleType::tempoKey,       0.0000f, 0.0000f, 0.2100f, 0.3400f },
+    { ModuleType::waveform,       0.2100f, 0.0000f, 0.7900f, 0.3400f, "dual", 1.0, "colorSource", 0.0 },
+    { ModuleType::vuMeter,        0.7900f, 0.0000f, 1.0000f, 0.3400f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::spectrogram3d,  0.0000f, 0.3400f, 0.4200f, 1.0000f, "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "slope", 3.5 },
+    { ModuleType::spectrum,       0.4200f, 0.3400f, 0.8000f, 1.0000f, "fillStyle", 4.0 },
+    { ModuleType::stereoField,    0.8000f, 0.3400f, 1.0000f, 1.0000f }
 };
 
 // 8) Stream / OBS Overlay（1200×280）：极简直播挂件条（VU + 频谱 + 波形 + 极坐标声环，适配绿幕 / 透明覆层）
 static const PresetTile kPresetStreamOverlay[] =
 {
-    { ModuleType::vuMeter,     0.00f, 0.00f, 0.22f, 1.00f, "channels", 1.0 },
-    { ModuleType::spectrum,    0.22f, 0.00f, 0.56f, 1.00f },
-    { ModuleType::waveform,    0.56f, 0.00f, 0.80f, 1.00f },
-    { ModuleType::visualStage, 0.80f, 0.00f, 1.00f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2100f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.2100f, 0.0000f, 0.5700f, 1.0000f },
+    { ModuleType::waveform,       0.5700f, 0.0000f, 0.8300f, 1.0000f },
+    { ModuleType::vuMeter,        0.8300f, 0.0000f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 // Polar Stage & Transcriber: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
 static const PresetTile kPresetLabShowcase[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.50f, 0.52f },
-    { ModuleType::visualStage,  0.50f, 0.00f, 0.76f, 0.52f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
-    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.52f, "polar_mode", 5.0, "polar_folds",  1.0, "polar_color", 1.0 },
-    { ModuleType::visualStage,  0.00f, 0.52f, 0.46f, 1.00f, "polar_mode", 6.0, "polar_bars",   2.0, "polar_color", 1.0 },
-    { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "polar_mode", 7.0, "polar_folds",  1.0, "polar_color", 0.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.5800f, 1.0000f },
+    { ModuleType::visualStage,    0.5800f, 0.0000f, 0.7900f, 0.5000f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,    0.7900f, 0.0000f, 1.0000f, 0.5000f, "polar_mode", 5.0, "polar_folds", 1.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,    0.5800f, 0.5000f, 0.7900f, 1.0000f, "polar_mode", 6.0, "polar_bars", 2.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,    0.7900f, 0.5000f, 1.0000f, 1.0000f, "polar_mode", 7.0, "polar_folds", 1.0, "polar_color", 0.0 }
 };
 
-// 9) Music Visualizer (MV)（全屏）：顶部星尘悬浮 3D + 5 模块视觉监测条 + 下方超大跟随主题色 MilkDrop 舞台
+// 9) Music Visualizer (MV)（全屏）：中央 MilkDrop 舞台，双侧分组显示频率、声像与律动
 static const PresetTile kPresetMusicVisualizerMv[] =
 {
-    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.22f, 0.22f,
-      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 75.0, "showLabels", 0.0 },
-    { ModuleType::vuMeter,       0.22f, 0.00f, 0.34f, 0.22f, "channels", 1.0 },
-    { ModuleType::spectrum,      0.34f, 0.00f, 0.54f, 0.22f },
-    { ModuleType::stereoField,   0.54f, 0.00f, 0.68f, 0.22f },
-    { ModuleType::waveform,      0.68f, 0.00f, 0.86f, 0.22f },
-    { ModuleType::tempoKey,      0.86f, 0.00f, 1.00f, 0.22f },
-    { ModuleType::milkdrop,      0.00f, 0.22f, 1.00f, 1.00f }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.2000f, 0.4300f, "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 75.0, "showLabels", 0.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.4300f, 0.2000f, 0.7300f, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.0000f, 0.7300f, 0.2000f, 1.0000f },
+    { ModuleType::milkdrop,       0.2000f, 0.0000f, 0.8000f, 1.0000f },
+    { ModuleType::spectrum,       0.8000f, 0.0000f, 1.0000f, 0.4400f },
+    { ModuleType::stereoField,    0.8000f, 0.4400f, 1.0000f, 0.7800f },
+    { ModuleType::waveform,       0.8000f, 0.7800f, 1.0000f, 1.0000f }
 };
 
 // 10) Pure MilkDrop（全屏）：单模块沉浸舞台
 static const PresetTile kPresetOnlyMilkdrop[] =
 {
-    { ModuleType::milkdrop, 0.00f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 // 11) Full: Deep Analysis（全屏）：12 块工程级频谱/语谱/声像/相位/动态全景分析墙
 static const PresetTile kPresetFullDeepAnalysis[] =
 {
-    // 左侧 64%：频谱 + 2D/3D 语谱（立体山峦自动环绕）+ 声像/单声道兼容双视图
-    { ModuleType::spectrum,      0.00f, 0.00f, 0.64f, 0.34f },
-    { ModuleType::spectrogram,   0.00f, 0.34f, 0.32f, 0.68f, "shaper", 1.0 },
-    { ModuleType::spectrogram3d, 0.32f, 0.34f, 0.64f, 0.68f,
-      "renderStyle", 0.0, "cameraPreset", 5.0, "fftMode", 0.0, "heightScale", 1.15, "slope", 3.0 },
-    { ModuleType::stereoMap,     0.00f, 0.68f, 0.32f, 1.00f, "mode", 0.0 },
-    { ModuleType::stereoMap,     0.32f, 0.68f, 0.64f, 1.00f, "mode", 1.0 },
-    // 右侧 36%：双声道波形 + 响度/动态 + 相位/示波 X-Y + VU/调性
-    { ModuleType::waveform,      0.64f, 0.00f, 1.00f, 0.26f, "dual", 1.0 },
-    { ModuleType::loudness,      0.64f, 0.26f, 0.82f, 0.56f },
-    { ModuleType::dynamics,      0.82f, 0.26f, 1.00f, 0.56f },
-    { ModuleType::phase,         0.64f, 0.56f, 0.82f, 0.78f },
-    { ModuleType::oscilloscope,  0.82f, 0.56f, 1.00f, 0.78f, "displayMode", 1.0 },
-    { ModuleType::vuMeter,       0.64f, 0.78f, 0.82f, 1.00f, "channels", 1.0 },
-    { ModuleType::tempoKey,      0.82f, 0.78f, 1.00f, 1.00f }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.3528f, 0.4200f },
+    { ModuleType::spectrogram,    0.3528f, 0.0000f, 0.6048f, 0.4200f, "shaper", 1.0 },
+    { ModuleType::spectrogram3d,  0.6048f, 0.0000f, 0.8400f, 0.4200f, "renderStyle", 0.0, "cameraPreset", 5.0, "fftMode", 0.0, "heightScale", 1.15, "slope", 3.0 },
+    { ModuleType::waveform,       0.0000f, 0.4200f, 0.8400f, 0.6100f, "dual", 1.0 },
+    { ModuleType::stereoMap,      0.0000f, 0.6100f, 0.1596f, 1.0000f, "mode", 0.0 },
+    { ModuleType::stereoMap,      0.1596f, 0.6100f, 0.3192f, 1.0000f, "mode", 1.0 },
+    { ModuleType::phase,          0.3192f, 0.6100f, 0.4368f, 1.0000f },
+    { ModuleType::oscilloscope,   0.4368f, 0.6100f, 0.5628f, 1.0000f, "displayMode", 1.0 },
+    { ModuleType::vuMeter,        0.5628f, 0.6100f, 0.6972f, 1.0000f, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.6972f, 0.6100f, 0.8400f, 1.0000f },
+    { ModuleType::loudness,       0.8400f, 0.0000f, 1.0000f, 0.6000f },
+    { ModuleType::dynamics,       0.8400f, 0.6000f, 1.0000f, 1.0000f }
 };
 
-// 12) Full: All-in-One（全屏）：1:1 复刻「全模块工作台」17 块布局与全部模块显示设置（覆盖全部 16 类功能模块）
-//     参考画布 2560×1328（精确归一化边界，在 2560×1328 逐像素还原，其余分辨率自动 8px 网格无缝密排）
+// 12) Full: All-in-One（全屏）：17 块工作台，中央视觉与双示波器分区（覆盖全部 16 类功能模块）
 static const PresetTile kPresetFullAllInOne[] =
 {
-    // 第 1 行（y: 0..320）：电脑状态 + 双弧立体声 VU + 响度 + 动态 + 调性 + 模拟指针时钟
-    { ModuleType::systemMonitor,    0.0f / 2560.0f,    0.0f / 1328.0f,  560.0f / 2560.0f,  320.0f / 1328.0f },
-    { ModuleType::vuMeter,        560.0f / 2560.0f,    0.0f / 1328.0f,  944.0f / 2560.0f,  320.0f / 1328.0f,
-      "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0, "needleShape", 1.0, "scaleRange", 1.0 },
-    { ModuleType::loudness,       944.0f / 2560.0f,    0.0f / 1328.0f, 1384.0f / 2560.0f,  320.0f / 1328.0f,
-      "style", 0.0, "itemTp", 0.0 },
-    { ModuleType::dynamics,      1384.0f / 2560.0f,    0.0f / 1328.0f, 1840.0f / 2560.0f,  320.0f / 1328.0f },
-    { ModuleType::tempoKey,      1840.0f / 2560.0f,    0.0f / 1328.0f, 2224.0f / 2560.0f,  320.0f / 1328.0f },
-    { ModuleType::utility,       2224.0f / 2560.0f,    0.0f / 1328.0f, 2560.0f / 2560.0f,  320.0f / 1328.0f,
-      "tool", 5.0, "clkStyle", 1.0, "clk24h", 1.0, "clkSeconds", 1.0, "clkDate", 1.0 },
-    // 第 2 行（y: 320..608）：对称镜像中侧频谱 + 响度着色波形历史 + 双声道示波器波形
-    { ModuleType::spectrum,         0.0f / 2560.0f,  320.0f / 1328.0f, 1072.0f / 2560.0f,  608.0f / 1328.0f,
-      "fillStyle", 6.0, "channel", 1.0, "curve", 1.0, "peakHold", 0.0 },
-    { ModuleType::waveform,      1072.0f / 2560.0f,  320.0f / 1328.0f, 1840.0f / 2560.0f,  608.0f / 1328.0f,
-      "colorSource", 1.0, "dual", 0.0 },
-    { ModuleType::oscilloscope,  1840.0f / 2560.0f,  320.0f / 1328.0f, 2560.0f / 2560.0f,  608.0f / 1328.0f,
-      "displayMode", 0.0, "waveSyncMode", 0.0, "waveChannel", 2.0 },
-    // 第 3 行（y: 608..952）：更锐 2D 语谱 + 3D 语谱 + 分频染色相位 + 径向渐变李萨如 + 录音机
-    { ModuleType::spectrogram,      0.0f / 2560.0f,  608.0f / 1328.0f,  720.0f / 2560.0f,  952.0f / 1328.0f,
-      "shaper", 2.0 },
-    { ModuleType::spectrogram3d,  720.0f / 2560.0f,  608.0f / 1328.0f, 1384.0f / 2560.0f,  952.0f / 1328.0f,
-      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.0 },
-    { ModuleType::phase,         1384.0f / 2560.0f,  608.0f / 1328.0f, 1840.0f / 2560.0f,  952.0f / 1328.0f,
-      "bandColour", 1.0 },
-    { ModuleType::oscilloscope,  1840.0f / 2560.0f,  608.0f / 1328.0f, 2272.0f / 2560.0f,  952.0f / 1328.0f,
-      "displayMode", 2.0, "gradientColour", 1.0 },
-    { ModuleType::recorder,      2272.0f / 2560.0f,  608.0f / 1328.0f, 2560.0f / 2560.0f,  952.0f / 1328.0f },
-    // 第 4 行（y: 952..1328）：分频染色立体声场 + 频段声像 + 宽幅 MilkDrop
-    { ModuleType::stereoField,      0.0f / 2560.0f,  952.0f / 1328.0f,  616.0f / 2560.0f, 1328.0f / 1328.0f,
-      "bandColour", 1.0 },
-    { ModuleType::stereoMap,      616.0f / 2560.0f,  952.0f / 1328.0f, 1280.0f / 2560.0f, 1328.0f / 1328.0f,
-      "mode", 0.0 },
-    { ModuleType::milkdrop,      1280.0f / 2560.0f,  952.0f / 1328.0f, 2560.0f / 2560.0f, 1328.0f / 1328.0f }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.1800f, 0.2200f },
+    { ModuleType::spectrum,       0.1800f, 0.0000f, 0.4600f, 0.2200f, "fillStyle", 6.0, "channel", 1.0, "curve", 1.0, "peakHold", 0.0 },
+    { ModuleType::waveform,       0.4600f, 0.0000f, 0.7000f, 0.2200f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::tempoKey,       0.7000f, 0.0000f, 0.8500f, 0.2200f },
+    { ModuleType::utility,        0.8500f, 0.0000f, 1.0000f, 0.2200f, "tool", 5.0, "clkStyle", 1.0, "clk24h", 1.0, "clkSeconds", 1.0, "clkDate", 1.0 },
+    { ModuleType::spectrogram,    0.0000f, 0.2200f, 0.2300f, 0.4600f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d,  0.0000f, 0.4600f, 0.2300f, 0.7000f, "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.0 },
+    { ModuleType::milkdrop,       0.2300f, 0.2200f, 0.7300f, 0.7000f },
+    { ModuleType::oscilloscope,   0.7300f, 0.2200f, 0.8650f, 0.4600f, "displayMode", 0.0, "waveSyncMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::oscilloscope,   0.8650f, 0.2200f, 1.0000f, 0.4600f, "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::phase,          0.7300f, 0.4600f, 0.8650f, 0.7000f, "bandColour", 1.0 },
+    { ModuleType::stereoField,    0.8650f, 0.4600f, 1.0000f, 0.7000f, "bandColour", 1.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.7000f, 0.1900f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0, "needleShape", 1.0, "scaleRange", 1.0 },
+    { ModuleType::loudness,       0.1900f, 0.7000f, 0.3400f, 1.0000f, "style", 0.0, "itemTp", 0.0 },
+    { ModuleType::dynamics,       0.3400f, 0.7000f, 0.5000f, 1.0000f },
+    { ModuleType::stereoMap,      0.5000f, 0.7000f, 0.7900f, 1.0000f, "mode", 0.0 },
+    { ModuleType::recorder,       0.7900f, 0.7000f, 1.0000f, 1.0000f }
 };
 
 // 13) Full: Center Stage（全屏）：中央舞台三栏对称全模块（16 块覆盖全部 16 类功能模块）
-//     居中超大 MilkDrop + 能量幕频谱 + 波形/示波；左翼硬件/响度/动态/2D+3D 语谱；右翼双弧 VU/时钟/调性/录音/声场
 static const PresetTile kPresetFullCenterStage[] =
 {
-    // 左翼（0.00..0.26）
-    { ModuleType::systemMonitor, 0.00f, 0.00f, 0.26f, 0.24f, "style", 0.0 },
-    { ModuleType::loudness,      0.00f, 0.24f, 0.13f, 0.46f, "style", 0.0 },
-    { ModuleType::dynamics,      0.13f, 0.24f, 0.26f, 0.46f },
-    { ModuleType::spectrogram,   0.00f, 0.46f, 0.26f, 0.70f, "shaper", 2.0 },
-    { ModuleType::spectrogram3d, 0.00f, 0.70f, 0.26f, 1.00f,
-      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "slope", 3.5 },
-    // 中央主塔（0.26..0.74）
-    { ModuleType::milkdrop,      0.26f, 0.00f, 0.74f, 0.48f },
-    { ModuleType::spectrum,      0.26f, 0.48f, 0.74f, 0.74f, "fillStyle", 4.0, "channel", 1.0 },
-    { ModuleType::waveform,      0.26f, 0.74f, 0.55f, 1.00f, "colorSource", 1.0, "dual", 1.0 },
-    { ModuleType::oscilloscope,  0.55f, 0.74f, 0.74f, 1.00f, "displayMode", 0.0, "waveChannel", 2.0 },
-    // 右翼（0.74..1.00）
-    { ModuleType::vuMeter,       0.74f, 0.00f, 0.87f, 0.24f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    { ModuleType::utility,       0.87f, 0.00f, 1.00f, 0.24f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::tempoKey,      0.74f, 0.24f, 0.88f, 0.48f, "keyNotation", 2.0 },
-    { ModuleType::recorder,      0.88f, 0.24f, 1.00f, 0.48f },
-    { ModuleType::phase,         0.74f, 0.48f, 0.87f, 0.74f, "bandColour", 1.0 },
-    { ModuleType::stereoField,   0.87f, 0.48f, 1.00f, 0.74f, "gradientColour", 1.0, "dotShape", 1.0 },
-    { ModuleType::stereoMap,     0.74f, 0.74f, 1.00f, 1.00f, "mode", 0.0, "style", 1.0 }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.2300f, 0.2200f, "style", 0.0 },
+    { ModuleType::spectrogram,    0.0000f, 0.2200f, 0.2300f, 0.4900f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d,  0.0000f, 0.4900f, 0.2300f, 0.7600f, "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "slope", 3.5 },
+    { ModuleType::vuMeter,        0.0000f, 0.7600f, 0.2300f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.2300f, 0.0000f, 0.7700f, 0.2100f, "fillStyle", 4.0, "channel", 1.0 },
+    { ModuleType::milkdrop,       0.2300f, 0.2100f, 0.7700f, 0.7700f },
+    { ModuleType::waveform,       0.2300f, 0.7700f, 0.4406f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
+    { ModuleType::oscilloscope,   0.4406f, 0.7700f, 0.6242f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::tempoKey,       0.6242f, 0.7700f, 0.7700f, 1.0000f, "keyNotation", 2.0 },
+    { ModuleType::loudness,       0.7700f, 0.0000f, 0.8850f, 0.2700f, "style", 0.0 },
+    { ModuleType::dynamics,       0.8850f, 0.0000f, 1.0000f, 0.2700f },
+    { ModuleType::stereoMap,      0.7700f, 0.2700f, 1.0000f, 0.5000f, "mode", 0.0, "style", 1.0 },
+    { ModuleType::phase,          0.7700f, 0.5000f, 0.8850f, 0.7000f, "bandColour", 1.0 },
+    { ModuleType::stereoField,    0.8850f, 0.5000f, 1.0000f, 0.7000f, "gradientColour", 1.0, "dotShape", 1.0 },
+    { ModuleType::utility,        0.7700f, 0.7000f, 0.8689f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::recorder,       0.8689f, 0.7000f, 1.0000f, 1.0000f }
 };
 
 // 14) Full: Studio Master Wall（全屏）：母带全景监听墙（17 块覆盖全部 15 类分析与工具模块，双声像 + 双示波）
 static const PresetTile kPresetFullStudioMasterWall[] =
 {
-    // 第 1 行：条形 VU + 大字响度(-14) + 条形动态 + 调性 + 条形电脑状态 + 音频换算
-    { ModuleType::vuMeter,       0.00f, 0.00f, 0.20f, 0.24f, "meterType", 1.0, "barDialStyle", 0.0, "channels", 1.0 },
-    { ModuleType::loudness,      0.20f, 0.00f, 0.38f, 0.24f, "style", 1.0, "targetLufs", 3.0 },
-    { ModuleType::dynamics,      0.38f, 0.00f, 0.56f, 0.24f, "style", 1.0 },
-    { ModuleType::tempoKey,      0.56f, 0.00f, 0.71f, 0.24f },
-    { ModuleType::systemMonitor, 0.71f, 0.00f, 0.88f, 0.24f, "style", 1.0 },
-    { ModuleType::utility,       0.88f, 0.00f, 1.00f, 0.24f, "tool", 4.0 },
-    // 第 2 行：宽幅中侧峰值频谱 + 双声道 RMS 波形 + 录音机
-    { ModuleType::spectrum,      0.00f, 0.24f, 0.54f, 0.54f, "fillStyle", 0.0, "channel", 1.0, "peakHold", 1.0, "curve", 1.0 },
-    { ModuleType::waveform,      0.54f, 0.24f, 0.86f, 0.54f, "dual", 1.0, "colorSource", 0.0, "showRms", 1.0 },
-    { ModuleType::recorder,      0.86f, 0.24f, 1.00f, 0.54f },
-    // 第 3 行：更锐 Magma 2D 语谱 + Magma 8K 立体山峦 3D 语谱（自动环绕）+ 填充波形示波 + 分频 X-Y 示波
-    { ModuleType::spectrogram,   0.00f, 0.54f, 0.34f, 0.78f, "shaper", 2.0, "colour", 4.0 },
-    { ModuleType::spectrogram3d, 0.34f, 0.54f, 0.64f, 0.78f,
-      "renderStyle", 0.0, "cameraPreset", 5.0, "colourMode", 4.0, "fftMode", 3.0, "slope", 3.0 },
-    { ModuleType::oscilloscope,  0.64f, 0.54f, 0.84f, 0.78f, "displayMode", 0.0, "waveChannel", 2.0, "fillWave", 1.0 },
-    { ModuleType::oscilloscope,  0.84f, 0.54f, 1.00f, 0.78f, "displayMode", 1.0, "bandColour", 1.0 },
-    // 第 4 行：分频相位 + 分频声场雷达 + 声像分布 + 单声道兼容检查
-    { ModuleType::phase,         0.00f, 0.78f, 0.22f, 1.00f, "bandColour", 1.0 },
-    { ModuleType::stereoField,   0.22f, 0.78f, 0.44f, 1.00f, "bandColour", 1.0 },
-    { ModuleType::stereoMap,     0.44f, 0.78f, 0.72f, 1.00f, "mode", 0.0, "style", 1.0, "peakHold", 1.0 },
-    { ModuleType::stereoMap,     0.72f, 0.78f, 1.00f, 1.00f, "mode", 1.0, "style", 1.0, "peakHold", 1.0 }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.2300f, 0.2200f, "meterType", 1.0, "barDialStyle", 0.0, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.2300f, 0.0000f, 0.4200f, 0.2200f },
+    { ModuleType::dynamics,       0.4200f, 0.0000f, 0.6200f, 0.2200f, "style", 1.0 },
+    { ModuleType::systemMonitor,  0.6200f, 0.0000f, 0.8200f, 0.2200f, "style", 1.0 },
+    { ModuleType::utility,        0.8200f, 0.0000f, 1.0000f, 0.2200f, "tool", 4.0 },
+    { ModuleType::spectrum,       0.0000f, 0.2200f, 0.3900f, 0.5416f, "fillStyle", 0.0, "channel", 1.0, "peakHold", 1.0, "curve", 1.0 },
+    { ModuleType::waveform,       0.0000f, 0.5416f, 0.3900f, 0.7000f, "dual", 1.0, "colorSource", 0.0, "showRms", 1.0 },
+    { ModuleType::spectrogram,    0.3900f, 0.2200f, 0.7100f, 0.4600f, "shaper", 2.0, "colour", 4.0 },
+    { ModuleType::spectrogram3d,  0.3900f, 0.4600f, 0.7100f, 0.7000f, "renderStyle", 0.0, "cameraPreset", 5.0, "colourMode", 4.0, "fftMode", 3.0, "slope", 3.0 },
+    { ModuleType::oscilloscope,   0.7100f, 0.2200f, 0.8550f, 0.7000f, "displayMode", 0.0, "waveChannel", 2.0, "fillWave", 1.0 },
+    { ModuleType::oscilloscope,   0.8550f, 0.2200f, 1.0000f, 0.7000f, "displayMode", 1.0, "bandColour", 1.0 },
+    { ModuleType::stereoMap,      0.0000f, 0.7000f, 0.2100f, 1.0000f, "mode", 0.0, "style", 1.0, "peakHold", 1.0 },
+    { ModuleType::stereoMap,      0.2100f, 0.7000f, 0.4200f, 1.0000f, "mode", 1.0, "style", 1.0, "peakHold", 1.0 },
+    { ModuleType::phase,          0.4200f, 0.7000f, 0.5500f, 1.0000f, "bandColour", 1.0 },
+    { ModuleType::stereoField,    0.5500f, 0.7000f, 0.6800f, 1.0000f, "bandColour", 1.0 },
+    { ModuleType::loudness,       0.6800f, 0.7000f, 0.8300f, 1.0000f, "style", 1.0, "targetLufs", 3.0 },
+    { ModuleType::recorder,       0.8300f, 0.7000f, 1.0000f, 1.0000f }
 };
 
 // 15) Full: Cyber Cockpit（全屏）：赛博驾驶舱全模块（17 块覆盖全部 16 类功能模块）
-//     左半视觉瀑布墙（大 MilkDrop + LED 砖柱频谱 + 对称波形 + 向上 2D 语谱 + 3D 语谱）；右半四行遥测驾驶舱
 static const PresetTile kPresetFullCyberCockpit[] =
 {
-    // 左半视觉瀑布墙（0.00..0.56）
-    { ModuleType::milkdrop,      0.00f, 0.00f, 0.56f, 0.44f },
-    { ModuleType::spectrum,      0.00f, 0.44f, 0.34f, 0.70f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
-    { ModuleType::waveform,      0.34f, 0.44f, 0.56f, 0.70f, "symmetric", 1.0, "colorSource", 1.0 },
-    { ModuleType::spectrogram,   0.00f, 0.70f, 0.26f, 1.00f, "shaper", 2.0, "direction", 2.0 },
-    { ModuleType::spectrogram3d, 0.26f, 0.70f, 0.56f, 1.00f,
-      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.35, "slope", 4.0 },
-    // 右半四行遥测驾驶舱（0.56..1.00）
-    { ModuleType::systemMonitor, 0.56f, 0.00f, 0.78f, 0.24f, "style", 0.0 },
-    { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.24f, "meterType", 1.0, "barDialStyle", 2.0, "channels", 1.0 },
-    { ModuleType::loudness,      0.56f, 0.24f, 0.70f, 0.48f, "style", 0.0 },
-    { ModuleType::dynamics,      0.70f, 0.24f, 0.85f, 0.48f },
-    { ModuleType::tempoKey,      0.85f, 0.24f, 1.00f, 0.48f, "keyNotation", 2.0 },
-    { ModuleType::oscilloscope,  0.56f, 0.48f, 0.71f, 0.74f, "displayMode", 0.0, "waveSyncMode", 0.0, "pitchCycle", 1.0, "lineWidth", 2.0 },
-    { ModuleType::oscilloscope,  0.71f, 0.48f, 0.86f, 0.74f, "displayMode", 2.0, "gradientColour", 1.0 },
-    { ModuleType::recorder,      0.86f, 0.48f, 1.00f, 0.74f },
-    { ModuleType::phase,         0.56f, 0.74f, 0.67f, 1.00f, "gradientColour", 1.0 },
-    { ModuleType::stereoField,   0.67f, 0.74f, 0.78f, 1.00f, "gradientColour", 1.0, "dotShape", 1.0 },
-    { ModuleType::stereoMap,     0.78f, 0.74f, 0.90f, 1.00f, "mode", 0.0, "style", 2.0 },
-    { ModuleType::utility,       0.90f, 0.74f, 1.00f, 1.00f, "tool", 5.0, "clkStyle", 0.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 0.4700f, 0.5800f },
+    { ModuleType::spectrogram,    0.0000f, 0.5800f, 0.2350f, 1.0000f, "shaper", 2.0, "direction", 2.0 },
+    { ModuleType::spectrogram3d,  0.2350f, 0.5800f, 0.4700f, 1.0000f, "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.35, "slope", 4.0 },
+    { ModuleType::spectrum,       0.4700f, 0.0000f, 0.6979f, 0.2300f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
+    { ModuleType::systemMonitor,  0.6979f, 0.0000f, 0.8516f, 0.2300f, "style", 0.0 },
+    { ModuleType::utility,        0.8516f, 0.0000f, 1.0000f, 0.2300f, "tool", 5.0, "clkStyle", 0.0 },
+    { ModuleType::waveform,       0.4700f, 0.2300f, 0.6290f, 0.4700f, "symmetric", 1.0, "colorSource", 1.0 },
+    { ModuleType::oscilloscope,   0.6290f, 0.2300f, 0.7562f, 0.4700f, "displayMode", 0.0, "waveSyncMode", 0.0, "pitchCycle", 1.0, "lineWidth", 2.0 },
+    { ModuleType::oscilloscope,   0.7562f, 0.2300f, 0.8781f, 0.4700f, "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::vuMeter,        0.8781f, 0.2300f, 1.0000f, 0.4700f, "meterType", 1.0, "barDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::phase,          0.4700f, 0.4700f, 0.6131f, 0.7000f, "gradientColour", 1.0 },
+    { ModuleType::stereoField,    0.6131f, 0.4700f, 0.7562f, 0.7000f, "gradientColour", 1.0, "dotShape", 1.0 },
+    { ModuleType::stereoMap,      0.7562f, 0.4700f, 1.0000f, 0.7000f, "mode", 0.0, "style", 2.0 },
+    { ModuleType::loudness,       0.4700f, 0.7000f, 0.5919f, 1.0000f, "style", 0.0 },
+    { ModuleType::dynamics,       0.5919f, 0.7000f, 0.7138f, 1.0000f },
+    { ModuleType::tempoKey,       0.7138f, 0.7000f, 0.8516f, 1.0000f, "keyNotation", 2.0 },
+    { ModuleType::recorder,       0.8516f, 0.7000f, 1.0000f, 1.0000f }
 };
 
 // 16) Full: Producer Desk Wall（全屏）：制作人桌面全能墙（18 块覆盖全部 16 类功能模块 + 时钟/便签双工具）
-//     顶部宽频谱+双声道波形+复古 VU；中部 2D/3D 语谱+MilkDrop+曲线硬件监控；下两行全套声场/双示波/录音/时钟/便签
 static const PresetTile kPresetFullProducerDeskWall[] =
 {
-    // 第 1 行（0.00..0.26）：辉光左右频谱 + 双声道 RMS 波形 + 复古立体声 VU
-    { ModuleType::spectrum,      0.00f, 0.00f, 0.44f, 0.26f, "fillStyle", 3.0, "channel", 2.0, "peakHold", 1.0 },
-    { ModuleType::waveform,      0.44f, 0.00f, 0.78f, 0.26f, "colorSource", 0.0, "dual", 1.0, "showRms", 1.0 },
-    { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.26f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    // 第 2 行（0.26..0.56）：2D/3D 脉冲波脊语谱（自动环绕）+ MilkDrop 舞台 + 历史曲线电脑状态
-    { ModuleType::spectrogram,   0.00f, 0.26f, 0.22f, 0.56f, "shaper", 2.0 },
-    { ModuleType::spectrogram3d, 0.22f, 0.26f, 0.46f, 0.56f,
-      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "slope", 3.5 },
-    { ModuleType::milkdrop,      0.46f, 0.26f, 0.80f, 0.56f },
-    { ModuleType::systemMonitor, 0.80f, 0.26f, 1.00f, 0.56f, "style", 2.0 },
-    // 第 3 行（0.56..0.78）：响度 + 动态 + 相位 + 立体声场 + 频段声像 + 李萨如示波
-    { ModuleType::loudness,      0.00f, 0.56f, 0.15f, 0.78f, "style", 0.0 },
-    { ModuleType::dynamics,      0.15f, 0.56f, 0.31f, 0.78f },
-    { ModuleType::phase,         0.31f, 0.56f, 0.47f, 0.78f, "bandColour", 1.0 },
-    { ModuleType::stereoField,   0.47f, 0.56f, 0.62f, 0.78f, "bandColour", 1.0 },
-    { ModuleType::stereoMap,     0.62f, 0.56f, 0.80f, 0.78f, "mode", 0.0, "style", 0.0 },
-    { ModuleType::oscilloscope,  0.80f, 0.56f, 1.00f, 0.78f, "displayMode", 2.0, "gradientColour", 1.0 },
-    // 第 4 行（0.78..1.00）：波形示波 + BPM/调性 + 录音机 + 数字时钟 + 便签
-    { ModuleType::oscilloscope,  0.00f, 0.78f, 0.24f, 1.00f, "displayMode", 0.0, "waveChannel", 2.0 },
-    { ModuleType::tempoKey,      0.24f, 0.78f, 0.42f, 1.00f, "keyNotation", 2.0 },
-    { ModuleType::recorder,      0.42f, 0.78f, 0.56f, 1.00f },
-    { ModuleType::utility,       0.56f, 0.78f, 0.76f, 1.00f, "tool", 5.0, "clkStyle", 0.0 },
-    { ModuleType::utility,       0.76f, 0.78f, 1.00f, 1.00f, "tool", 6.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.3900f, 0.2000f, "fillStyle", 3.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::waveform,       0.3900f, 0.0000f, 0.8000f, 0.2000f, "colorSource", 0.0, "dual", 1.0, "showRms", 1.0 },
+    { ModuleType::vuMeter,        0.8000f, 0.0000f, 1.0000f, 0.2000f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
+    { ModuleType::spectrogram,    0.0000f, 0.2000f, 0.2100f, 0.4450f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d,  0.0000f, 0.4450f, 0.2100f, 0.6900f, "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "slope", 3.5 },
+    { ModuleType::milkdrop,       0.2100f, 0.2000f, 0.6300f, 0.6900f },
+    { ModuleType::oscilloscope,   0.6300f, 0.2000f, 0.8150f, 0.4352f, "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::oscilloscope,   0.8150f, 0.2000f, 1.0000f, 0.4352f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::phase,          0.6300f, 0.4352f, 0.7484f, 0.6900f, "bandColour", 1.0 },
+    { ModuleType::stereoField,    0.7484f, 0.4352f, 0.8668f, 0.6900f, "bandColour", 1.0 },
+    { ModuleType::stereoMap,      0.8668f, 0.4352f, 1.0000f, 0.6900f, "mode", 0.0, "style", 0.0 },
+    { ModuleType::systemMonitor,  0.0000f, 0.6900f, 0.1700f, 1.0000f, "style", 2.0 },
+    { ModuleType::loudness,       0.1700f, 0.6900f, 0.2900f, 1.0000f, "style", 0.0 },
+    { ModuleType::dynamics,       0.2900f, 0.6900f, 0.4100f, 1.0000f },
+    { ModuleType::tempoKey,       0.4100f, 0.6900f, 0.5600f, 1.0000f, "keyNotation", 2.0 },
+    { ModuleType::recorder,       0.5600f, 0.6900f, 0.7100f, 1.0000f },
+    { ModuleType::utility,        0.7100f, 0.6900f, 0.8400f, 1.0000f, "tool", 5.0, "clkStyle", 0.0 },
+    { ModuleType::utility,        0.8400f, 0.6900f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
 
-// 横向任务条 / Stick 吸附条（4 套，全部基于现行存活模块）
+// 横向任务条 / Stick 吸附条
 static const PresetTile kStripClassic[] =
 {
-    { ModuleType::spectrogram3d, 0.00f, 0.00f, 0.17f, 1.00f,
-      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.10, "showLabels", 0.0 },
-    { ModuleType::loudness,      0.17f, 0.00f, 0.27f, 1.00f, "style", 1.0 },
-    { ModuleType::vuMeter,       0.27f, 0.00f, 0.38f, 1.00f, "channels", 1.0 },
-    { ModuleType::stereoField,   0.38f, 0.00f, 0.49f, 1.00f },
-    { ModuleType::spectrum,      0.49f, 0.00f, 0.69f, 1.00f },
-    { ModuleType::oscilloscope,  0.69f, 0.00f, 0.81f, 1.00f, "displayMode", 0.0 },
-    { ModuleType::waveform,      0.81f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.1700f, 1.0000f, "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.10, "showLabels", 0.0 },
+    { ModuleType::stereoField,    0.1700f, 0.0000f, 0.2800f, 1.0000f },
+    { ModuleType::vuMeter,        0.2800f, 0.0000f, 0.4000f, 1.0000f, "channels", 1.0 },
+    { ModuleType::spectrum,       0.4000f, 0.0000f, 0.6400f, 1.0000f },
+    { ModuleType::oscilloscope,   0.6400f, 0.0000f, 0.7500f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::waveform,       0.7500f, 0.0000f, 0.9000f, 1.0000f },
+    { ModuleType::loudness,       0.9000f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
+};
+
+static const PresetTile kStripBottom[] =
+{
+    { ModuleType::loudness,       0.0000f, 0.0000f, 0.1000f, 1.0000f, "style", 1.0 },
+    { ModuleType::vuMeter,        0.1000f, 0.0000f, 0.2400f, 1.0000f, "channels", 1.0 },
+    { ModuleType::spectrum,       0.2400f, 0.0000f, 0.4700f, 1.0000f },
+    { ModuleType::spectrogram3d,  0.4700f, 0.0000f, 0.6200f, 1.0000f, "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.10, "showLabels", 0.0 },
+    { ModuleType::stereoField,    0.6200f, 0.0000f, 0.7300f, 1.0000f },
+    { ModuleType::oscilloscope,   0.7300f, 0.0000f, 0.8500f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::waveform,       0.8500f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 static const PresetTile kStripMixing[] =
 {
-    { ModuleType::spectrogram, 0.00f, 0.00f, 0.14f, 1.00f, "shaper", 1.0 },
-    { ModuleType::loudness,    0.14f, 0.00f, 0.24f, 1.00f },
-    { ModuleType::vuMeter,     0.24f, 0.00f, 0.36f, 1.00f, "channels", 1.0 },
-    { ModuleType::phase,       0.36f, 0.00f, 0.48f, 1.00f },
-    { ModuleType::spectrum,    0.48f, 0.00f, 0.68f, 1.00f },
-    { ModuleType::stereoMap,   0.68f, 0.00f, 0.82f, 1.00f, "mode", 0.0 },
-    { ModuleType::waveform,    0.82f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::spectrogram,    0.0000f, 0.0000f, 0.1700f, 1.0000f, "shaper", 1.0 },
+    { ModuleType::spectrum,       0.1700f, 0.0000f, 0.4100f, 1.0000f },
+    { ModuleType::waveform,       0.4100f, 0.0000f, 0.5700f, 1.0000f },
+    { ModuleType::stereoMap,      0.5700f, 0.0000f, 0.7000f, 1.0000f, "mode", 0.0 },
+    { ModuleType::phase,          0.7000f, 0.0000f, 0.8000f, 1.0000f },
+    { ModuleType::vuMeter,        0.8000f, 0.0000f, 0.9100f, 1.0000f, "channels", 1.0 },
+    { ModuleType::loudness,       0.9100f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 static const PresetTile kStripVisuals[] =
 {
-    { ModuleType::spectrogram, 0.00f, 0.00f, 0.13f, 1.00f, "shaper", 1.0 },
-    { ModuleType::vuMeter,     0.13f, 0.00f, 0.24f, 1.00f, "channels", 1.0 },
-    { ModuleType::milkdrop,    0.24f, 0.00f, 0.54f, 1.00f },
-    { ModuleType::spectrum,    0.54f, 0.00f, 0.72f, 1.00f },
-    { ModuleType::tempoKey,    0.72f, 0.00f, 0.84f, 1.00f },
-    { ModuleType::waveform,    0.84f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::spectrogram,    0.0000f, 0.0000f, 0.1300f, 1.0000f, "shaper", 1.0 },
+    { ModuleType::vuMeter,        0.1300f, 0.0000f, 0.2500f, 1.0000f, "channels", 1.0 },
+    { ModuleType::milkdrop,       0.2500f, 0.0000f, 0.5700f, 1.0000f },
+    { ModuleType::spectrum,       0.5700f, 0.0000f, 0.7300f, 1.0000f },
+    { ModuleType::waveform,       0.7300f, 0.0000f, 0.8600f, 1.0000f },
+    { ModuleType::tempoKey,       0.8600f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 static const PresetTile kStripDeskCompanion[] =
 {
-    { ModuleType::systemMonitor, 0.00f, 0.00f, 0.20f, 1.00f },
-    { ModuleType::utility,       0.20f, 0.00f, 0.32f, 1.00f, "tool", 5.0 },
-    { ModuleType::vuMeter,       0.32f, 0.00f, 0.44f, 1.00f, "channels", 1.0 },
-    { ModuleType::spectrum,      0.44f, 0.00f, 0.68f, 1.00f },
-    { ModuleType::tempoKey,      0.68f, 0.00f, 0.81f, 1.00f },
-    { ModuleType::waveform,      0.81f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.2000f, 1.0000f },
+    { ModuleType::utility,        0.2000f, 0.0000f, 0.3300f, 1.0000f, "tool", 5.0 },
+    { ModuleType::spectrum,       0.3300f, 0.0000f, 0.5600f, 1.0000f },
+    { ModuleType::waveform,       0.5600f, 0.0000f, 0.7300f, 1.0000f },
+    { ModuleType::vuMeter,        0.7300f, 0.0000f, 0.8600f, 1.0000f, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.8600f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 static const PresetTile kStripTranscriber[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.38f, 1.00f },
-    { ModuleType::visualStage,  0.38f, 0.00f, 0.52f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::spectrum,     0.52f, 0.00f, 0.72f, 1.00f },
-    { ModuleType::tempoKey,     0.72f, 0.00f, 0.84f, 1.00f },
-    { ModuleType::vuMeter,      0.84f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.3700f, 1.0000f },
+    { ModuleType::visualStage,    0.3700f, 0.0000f, 0.5400f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.5400f, 0.0000f, 0.7400f, 1.0000f },
+    { ModuleType::vuMeter,        0.7400f, 0.0000f, 0.8600f, 1.0000f, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.8600f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 static const PresetTile kStripPolar[] =
 {
-    { ModuleType::visualStage,  0.00f, 0.00f, 0.15f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::visualStage,  0.15f, 0.00f, 0.30f, 1.00f, "polar_mode", 2.0, "polar_color", 1.0 },
-    { ModuleType::spectrum,     0.30f, 0.00f, 0.54f, 1.00f },
-    { ModuleType::harmonicRoll, 0.54f, 0.00f, 0.76f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-    { ModuleType::wovenScope,   0.76f, 0.00f, 0.90f, 1.00f },
-    { ModuleType::vuMeter,      0.90f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.1600f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.1600f, 0.0000f, 0.3400f, 1.0000f },
+    { ModuleType::harmonicRoll,   0.3400f, 0.0000f, 0.5400f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::wovenScope,     0.5400f, 0.0000f, 0.7200f, 1.0000f },
+    { ModuleType::visualStage,    0.7200f, 0.0000f, 0.8800f, 1.0000f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::vuMeter,        0.8800f, 0.0000f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
-// 竖向侧栏 / 左・右 Stick 吸附专用预设（5 套，面向 360px × 屏幕高竖排比例）
+// 竖向侧栏 / 左・右 Stick 吸附专用预设（面向 360px × 屏幕高竖排比例）
 static const PresetTile kSideClassic[] =
 {
-    { ModuleType::vuMeter,     0.00f, 0.00f, 1.00f, 0.16f, "channels", 1.0 },
-    { ModuleType::spectrum,    0.00f, 0.16f, 1.00f, 0.36f },
-    { ModuleType::loudness,    0.00f, 0.36f, 1.00f, 0.52f, "style", 1.0 },
-    { ModuleType::stereoField, 0.00f, 0.52f, 1.00f, 0.70f },
-    { ModuleType::waveform,    0.00f, 0.70f, 1.00f, 0.86f },
-    { ModuleType::tempoKey,    0.00f, 0.86f, 1.00f, 1.00f }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 1.0000f, 0.2300f },
+    { ModuleType::vuMeter,        0.0000f, 0.2300f, 0.5200f, 0.4500f, "channels", 1.0 },
+    { ModuleType::stereoField,    0.5200f, 0.2300f, 1.0000f, 0.4500f },
+    { ModuleType::waveform,       0.0000f, 0.4500f, 1.0000f, 0.6100f },
+    { ModuleType::loudness,       0.0000f, 0.6100f, 0.4800f, 1.0000f, "style", 1.0 },
+    { ModuleType::tempoKey,       0.4800f, 0.6100f, 1.0000f, 1.0000f }
+};
+
+static const PresetTile kSideRight[] =
+{
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 1.0000f, 0.2300f, "channels", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.2300f, 1.0000f, 0.4800f },
+    { ModuleType::waveform,       0.0000f, 0.4800f, 0.5600f, 0.7000f },
+    { ModuleType::stereoField,    0.5600f, 0.4800f, 1.0000f, 0.7000f },
+    { ModuleType::tempoKey,       0.0000f, 0.7000f, 0.5200f, 1.0000f },
+    { ModuleType::loudness,       0.5200f, 0.7000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 static const PresetTile kSideTranscriber[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 1.00f, 0.44f },
-    { ModuleType::visualStage,  0.00f, 0.44f, 1.00f, 0.68f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::spectrum,     0.00f, 0.68f, 1.00f, 0.84f },
-    { ModuleType::vuMeter,      0.00f, 0.84f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 1.0000f, 0.4400f },
+    { ModuleType::visualStage,    0.0000f, 0.4400f, 1.0000f, 0.7600f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.0000f, 0.7600f, 0.5600f, 1.0000f },
+    { ModuleType::vuMeter,        0.5600f, 0.7600f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 static const PresetTile kSidePolar[] =
 {
-    { ModuleType::visualStage, 0.00f, 0.00f, 1.00f, 0.30f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::visualStage, 0.00f, 0.30f, 1.00f, 0.58f, "polar_mode", 2.0, "polar_color", 1.0 },
-    { ModuleType::spectrum,    0.00f, 0.58f, 1.00f, 0.76f },
-    { ModuleType::wovenScope,  0.00f, 0.76f, 1.00f, 0.90f },
-    { ModuleType::vuMeter,     0.00f, 0.90f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.5000f, 0.3200f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,    0.5000f, 0.0000f, 1.0000f, 0.3200f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.3200f, 1.0000f, 0.5800f },
+    { ModuleType::wovenScope,     0.0000f, 0.5800f, 1.0000f, 0.7800f },
+    { ModuleType::vuMeter,        0.0000f, 0.7800f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 static const PresetTile kSideMixing[] =
 {
-    { ModuleType::spectrum,  0.00f, 0.00f, 1.00f, 0.20f },
-    { ModuleType::loudness,  0.00f, 0.20f, 1.00f, 0.36f },
-    { ModuleType::dynamics,  0.00f, 0.36f, 1.00f, 0.52f },
-    { ModuleType::phase,     0.00f, 0.52f, 1.00f, 0.68f },
-    { ModuleType::stereoMap, 0.00f, 0.68f, 1.00f, 0.84f, "mode", 0.0 },
-    { ModuleType::vuMeter,   0.00f, 0.84f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 1.0000f, 0.3100f },
+    { ModuleType::loudness,       0.0000f, 0.3100f, 0.5000f, 0.5500f },
+    { ModuleType::dynamics,       0.5000f, 0.3100f, 1.0000f, 0.5500f },
+    { ModuleType::phase,          0.0000f, 0.5500f, 0.4500f, 0.7800f },
+    { ModuleType::stereoMap,      0.4500f, 0.5500f, 1.0000f, 0.7800f, "mode", 0.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.7800f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 static const PresetTile kSideDeskCompanion[] =
 {
-    { ModuleType::systemMonitor, 0.00f, 0.00f, 1.00f, 0.28f },
-    { ModuleType::utility,       0.00f, 0.28f, 1.00f, 0.44f, "tool", 5.0 },
-    { ModuleType::visualStage,   0.00f, 0.44f, 1.00f, 0.66f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::spectrum,      0.00f, 0.66f, 1.00f, 0.82f },
-    { ModuleType::utility,       0.00f, 0.82f, 1.00f, 1.00f, "tool", 6.0 }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 1.0000f, 0.2600f },
+    { ModuleType::utility,        0.0000f, 0.2600f, 0.4800f, 0.5200f, "tool", 5.0 },
+    { ModuleType::visualStage,    0.4800f, 0.2600f, 1.0000f, 0.5200f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.0000f, 0.5200f, 1.0000f, 0.7000f },
+    { ModuleType::utility,        0.0000f, 0.7000f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
 
 // 17) Transcriber Studio（1440×800）：扒谱编曲工作室
 static const PresetTile kPresetTranscriberStudio[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.66f, 0.60f },
-    { ModuleType::tempoKey,     0.66f, 0.00f, 1.00f, 0.30f },
-    { ModuleType::recorder,     0.66f, 0.30f, 1.00f, 0.60f },
-    { ModuleType::spectrum,     0.00f, 0.60f, 0.40f, 1.00f },
-    { ModuleType::wovenScope,   0.40f, 0.60f, 0.72f, 1.00f },
-    { ModuleType::vuMeter,      0.72f, 0.60f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.6800f, 0.6000f },
+    { ModuleType::spectrum,       0.0000f, 0.6000f, 0.3468f, 1.0000f },
+    { ModuleType::wovenScope,     0.3468f, 0.6000f, 0.6800f, 1.0000f },
+    { ModuleType::tempoKey,       0.6800f, 0.0000f, 1.0000f, 0.2800f },
+    { ModuleType::recorder,       0.6800f, 0.2800f, 1.0000f, 0.6800f },
+    { ModuleType::vuMeter,        0.6800f, 0.6800f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 // 18) Beat & Pitch Lab（1400×780）：扒谱 + 极光雷达律动实验室
 static const PresetTile kPresetBeatPitchLab[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.56f, 0.58f },
-    { ModuleType::visualStage,  0.56f, 0.00f, 1.00f, 0.58f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::spectrum,     0.00f, 0.58f, 0.56f, 1.00f, "fillStyle", 4.0 },
-    { ModuleType::tempoKey,     0.56f, 0.58f, 0.78f, 1.00f },
-    { ModuleType::vuMeter,      0.78f, 0.58f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.5600f, 0.6900f },
+    { ModuleType::spectrum,       0.0000f, 0.6900f, 0.5600f, 1.0000f, "fillStyle", 4.0 },
+    { ModuleType::visualStage,    0.5600f, 0.0000f, 1.0000f, 0.6500f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::tempoKey,       0.5600f, 0.6500f, 0.7800f, 1.0000f },
+    { ModuleType::vuMeter,        0.7800f, 0.6500f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 // 19) Stream: Polar & Pitch（1280×300）：直播挂件条（极光雷达 + 扒谱 + 频谱 + VU）
 static const PresetTile kPresetStreamPolarPitch[] =
 {
-    { ModuleType::visualStage,  0.00f, 0.00f, 0.22f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::harmonicRoll, 0.22f, 0.00f, 0.62f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-    { ModuleType::spectrum,     0.62f, 0.00f, 0.84f, 1.00f },
-    { ModuleType::vuMeter,      0.84f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2200f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::harmonicRoll,   0.2200f, 0.0000f, 0.6100f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::spectrum,       0.6100f, 0.0000f, 0.8500f, 1.0000f },
+    { ModuleType::vuMeter,        0.8500f, 0.0000f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 // 20) Polar Radar Stage（全屏）：极光雷达沉浸舞台（中央主舞台 + 四侧分模式雷达 + 底部扒谱仪表条）
 static const PresetTile kPresetPolarRadarStage[] =
 {
-    { ModuleType::visualStage,  0.00f, 0.00f, 0.24f, 0.36f, "polar_mode", 1.0, "polar_color", 0.0 },
-    { ModuleType::visualStage,  0.00f, 0.36f, 0.24f, 0.72f, "polar_mode", 2.0, "polar_color", 1.0 },
-    { ModuleType::visualStage,  0.24f, 0.00f, 0.76f, 0.72f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
-    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.36f, "polar_mode", 5.0, "polar_folds", 1.0, "polar_color", 1.0 },
-    { ModuleType::visualStage,  0.76f, 0.36f, 1.00f, 0.72f, "polar_mode", 6.0, "polar_bars",  2.0, "polar_color", 1.0 },
-    { ModuleType::vuMeter,      0.00f, 0.72f, 0.16f, 1.00f, "channels", 1.0 },
-    { ModuleType::spectrum,     0.16f, 0.72f, 0.44f, 1.00f },
-    { ModuleType::harmonicRoll, 0.44f, 0.72f, 0.78f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-    { ModuleType::waveform,     0.78f, 0.72f, 1.00f, 1.00f }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2100f, 0.3800f, "polar_mode", 1.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,    0.0000f, 0.3800f, 0.2100f, 0.7600f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,    0.2100f, 0.0000f, 0.7900f, 0.7600f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,    0.7900f, 0.0000f, 1.0000f, 0.3800f, "polar_mode", 5.0, "polar_folds", 1.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,    0.7900f, 0.3800f, 1.0000f, 0.7600f, "polar_mode", 6.0, "polar_bars", 2.0, "polar_color", 1.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.7600f, 0.1700f, 1.0000f, "channels", 1.0 },
+    { ModuleType::harmonicRoll,   0.1700f, 0.7600f, 0.5100f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::spectrum,       0.5100f, 0.7600f, 0.7700f, 1.0000f },
+    { ModuleType::waveform,       0.7700f, 0.7600f, 1.0000f, 1.0000f }
 };
 
 // 21) Full: Transcriber & Polar（全屏）：扒谱 + 双极光雷达 + 编织示波 + 全套分析 + MilkDrop
 static const PresetTile kPresetFullTranscriberPolar[] =
 {
-    // 第 1 行（0.00..0.44）：大扒谱 + 极光环 + 3D 线框 + 调性
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.46f, 0.44f },
-    { ModuleType::visualStage,  0.46f, 0.00f, 0.68f, 0.44f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::visualStage,  0.68f, 0.00f, 0.86f, 0.44f, "polar_mode", 2.0, "polar_color", 1.0 },
-    { ModuleType::tempoKey,     0.86f, 0.00f, 1.00f, 0.44f },
-    // 第 2 行（0.44..0.74）：宽频谱 + 编织示波器 + 2D 语谱 + 录音机
-    { ModuleType::spectrum,     0.00f, 0.44f, 0.36f, 0.74f, "fillStyle", 3.0, "peakHold", 1.0 },
-    { ModuleType::wovenScope,   0.36f, 0.44f, 0.66f, 0.74f },
-    { ModuleType::spectrogram,  0.66f, 0.44f, 0.85f, 0.74f, "shaper", 2.0 },
-    { ModuleType::recorder,     0.85f, 0.44f, 1.00f, 0.74f },
-    // 第 3 行（0.74..1.00）：VU + 响度 + 动态 + 相位 + 立体声场 + MilkDrop
-    { ModuleType::vuMeter,      0.00f, 0.74f, 0.16f, 1.00f, "channels", 1.0 },
-    { ModuleType::loudness,     0.16f, 0.74f, 0.30f, 1.00f },
-    { ModuleType::dynamics,     0.30f, 0.74f, 0.44f, 1.00f },
-    { ModuleType::phase,        0.44f, 0.74f, 0.58f, 1.00f, "bandColour", 1.0 },
-    { ModuleType::stereoField,  0.58f, 0.74f, 0.72f, 1.00f, "bandColour", 1.0 },
-    { ModuleType::milkdrop,     0.72f, 0.74f, 1.00f, 1.00f }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.4200f, 0.4800f },
+    { ModuleType::visualStage,    0.4200f, 0.0000f, 0.5800f, 0.4800f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,    0.5800f, 0.0000f, 0.7400f, 0.4800f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::milkdrop,       0.7400f, 0.0000f, 1.0000f, 0.4800f },
+    { ModuleType::spectrum,       0.0000f, 0.4800f, 0.3500f, 0.6900f, "fillStyle", 3.0, "peakHold", 1.0 },
+    { ModuleType::wovenScope,     0.3500f, 0.4800f, 0.6900f, 0.6900f },
+    { ModuleType::spectrogram,    0.6900f, 0.4800f, 1.0000f, 0.6900f, "shaper", 2.0 },
+    { ModuleType::tempoKey,       0.0000f, 0.6900f, 0.1600f, 1.0000f },
+    { ModuleType::recorder,       0.1600f, 0.6900f, 0.3200f, 1.0000f },
+    { ModuleType::vuMeter,        0.3200f, 0.6900f, 0.4800f, 1.0000f, "channels", 1.0 },
+    { ModuleType::loudness,       0.4800f, 0.6900f, 0.6100f, 1.0000f },
+    { ModuleType::dynamics,       0.6100f, 0.6900f, 0.7400f, 1.0000f },
+    { ModuleType::phase,          0.7400f, 0.6900f, 0.8700f, 1.0000f, "bandColour", 1.0 },
+    { ModuleType::stereoField,    0.8700f, 0.6900f, 1.0000f, 1.0000f, "bandColour", 1.0 }
 };
 
 // ============================================================================
@@ -1349,159 +1375,154 @@ static const PresetTile kPresetFullTranscriberPolar[] =
 //   Every tile normalized cleanly to [0..1] x [0..1] (zero VirtuPet, zero Sibilance)
 // ============================================================================
 
-// 22) Organic Music Desk (1440x820, inspired by WS 3852838872; widened Loudness 13.5% for crisp titlebar & dB ticks)
+// 22) Organic Music Desk (1440x820, inspired by WS 3852838872; widened Loudness 14% for crisp titlebar & dB ticks)
 static const PresetTile kPresetOrganicMusicDesk[] =
 {
-    { ModuleType::harmonicRoll, 0.000f, 0.000f, 0.545f, 0.591f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
-    { ModuleType::visualStage,  0.545f, 0.000f, 0.865f, 0.591f, "polar_mode", 4.0, "polar_mirror", 2.0, "polar_folds", 1.0, "polar_bars", 2.0 },
-    { ModuleType::loudness,     0.865f, 0.000f, 1.000f, 1.000f, "style", 0.0 },
-    { ModuleType::spectrum,     0.000f, 0.591f, 0.305f, 1.000f, "fillStyle", 4.0, "peakHold", 0.0 },
-    { ModuleType::oscilloscope, 0.305f, 0.591f, 0.545f, 1.000f, "displayMode", 1.0, "gradientColour", 1.0 },
-    { ModuleType::stereoField,  0.545f, 0.591f, 0.705f, 0.803f, "gradientColour", 1.0 },
-    { ModuleType::stereoMap,    0.705f, 0.591f, 0.865f, 0.803f, "mode", 0.0 },
-    { ModuleType::waveform,     0.545f, 0.803f, 0.865f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.5200f, 0.5400f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.5400f, 0.5200f, 0.8300f, "fillStyle", 4.0, "peakHold", 0.0 },
+    { ModuleType::waveform,       0.0000f, 0.8300f, 0.5200f, 1.0000f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::visualStage,    0.5200f, 0.0000f, 0.8600f, 0.5800f, "polar_mode", 4.0, "polar_mirror", 2.0, "polar_folds", 1.0, "polar_bars", 2.0 },
+    { ModuleType::oscilloscope,   0.5200f, 0.5800f, 0.6356f, 1.0000f, "displayMode", 1.0, "gradientColour", 1.0 },
+    { ModuleType::stereoField,    0.6356f, 0.5800f, 0.7478f, 1.0000f, "gradientColour", 1.0 },
+    { ModuleType::stereoMap,      0.7478f, 0.5800f, 0.8600f, 1.0000f, "mode", 0.0 },
+    { ModuleType::loudness,       0.8600f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 23) Cyber Radio Cockpit (1440x820, inspired by WS 3852817930)
 static const PresetTile kPresetCyberRadioCockpit[] =
 {
-    { ModuleType::visualStage,   0.000f, 0.000f, 0.233f, 0.357f, "polar_mode", 5.0, "polar_folds", 1.0 },
-    { ModuleType::visualStage,   0.000f, 0.357f, 0.233f, 0.714f, "polar_mode", 2.0, "polar_folds", 2.0 },
-    { ModuleType::visualStage,   0.233f, 0.000f, 0.767f, 0.714f, "polar_mode", 6.0, "polar_bars", 3.0 },
-    { ModuleType::visualStage,   0.767f, 0.000f, 1.000f, 0.357f, "polar_mode", 7.0, "polar_folds", 1.0 },
-    { ModuleType::systemMonitor, 0.767f, 0.357f, 1.000f, 0.714f, "style", 0.0 },
-    { ModuleType::stereoField,   0.000f, 0.714f, 0.188f, 1.000f, "gradientColour", 1.0 },
-    { ModuleType::spectrum,      0.188f, 0.714f, 0.460f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram3d, 0.460f, 0.714f, 0.767f, 1.000f,
-      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
-    { ModuleType::waveform,      0.767f, 0.714f, 1.000f, 1.000f, "colorSource", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2400f, 0.3650f, "polar_mode", 5.0, "polar_folds", 1.0 },
+    { ModuleType::visualStage,    0.0000f, 0.3650f, 0.2400f, 0.7300f, "polar_mode", 2.0, "polar_folds", 2.0 },
+    { ModuleType::visualStage,    0.2400f, 0.0000f, 0.7600f, 0.7300f, "polar_mode", 6.0, "polar_bars", 3.0 },
+    { ModuleType::visualStage,    0.7600f, 0.0000f, 1.0000f, 0.3650f, "polar_mode", 7.0, "polar_folds", 1.0 },
+    { ModuleType::stereoField,    0.7600f, 0.3650f, 1.0000f, 0.7300f, "gradientColour", 1.0 },
+    { ModuleType::systemMonitor,  0.0000f, 0.7300f, 0.1900f, 1.0000f, "style", 0.0 },
+    { ModuleType::spectrum,       0.1900f, 0.7300f, 0.5200f, 1.0000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram3d,  0.5200f, 0.7300f, 0.7400f, 1.0000f, "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
+    { ModuleType::waveform,       0.7400f, 0.7300f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
 
 // 24) Winamp Retro Deck (1360x760; substitutes TempoKey for Winamp in VST3/AU plugin host)
 static const PresetTile kPresetWinampRetroDeck[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.460f, 0.360f, "style", 0.0 },
-    { ModuleType::spectrum,     0.460f, 0.000f, 1.000f, 0.360f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::visualStage,  0.000f, 0.360f, 0.340f, 1.000f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::oscilloscope, 0.340f, 0.360f, 0.680f, 0.680f, "displayMode", 0.0 },
-    { ModuleType::vuMeter,      0.340f, 0.680f, 0.680f, 1.000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    { ModuleType::winampPlayer, 0.680f, 0.360f, 1.000f, 1.000f }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2800f, 0.3000f, "style", 0.0 },
+    { ModuleType::winampPlayer,   0.0000f, 0.3000f, 0.2800f, 1.0000f },
+    { ModuleType::spectrum,       0.2800f, 0.0000f, 1.0000f, 0.4300f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::visualStage,    0.2800f, 0.4300f, 0.6616f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::oscilloscope,   0.6616f, 0.4300f, 1.0000f, 0.7150f, "displayMode", 0.0 },
+    { ModuleType::vuMeter,        0.6616f, 0.7150f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
 };
 
 // 25) DAW: Ableton Classic (1480x440, inspired by WS 3852876131 #1 top-rated)
 static const PresetTile kPresetDawAbletonClassic[] =
 {
-    { ModuleType::spectrum,     0.000f, 0.000f, 0.116f, 0.500f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
-    { ModuleType::harmonicRoll, 0.116f, 0.000f, 0.248f, 0.619f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
-    { ModuleType::oscilloscope, 0.248f, 0.000f, 0.379f, 0.500f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
-    { ModuleType::phase,        0.379f, 0.000f, 0.499f, 0.500f },
-    { ModuleType::spectrogram,  0.499f, 0.000f, 0.643f, 0.500f },
-    { ModuleType::loudness,     0.643f, 0.000f, 0.743f, 0.500f, "style", 1.0 },
-    { ModuleType::wovenScope,   0.743f, 0.000f, 0.906f, 0.500f },
-    { ModuleType::visualStage,  0.906f, 0.000f, 1.000f, 0.500f, "polar_mode", 2.0, "polar_color", 1.0 },
-    { ModuleType::stereoMap,    0.000f, 0.500f, 0.116f, 1.000f, "mode", 0.0 },
-    { ModuleType::vuMeter,      0.116f, 0.619f, 0.248f, 1.000f, "meterType", 1.0, "channels", 1.0 },
-    { ModuleType::dynamics,     0.248f, 0.500f, 0.455f, 1.000f, "style", 0.0 },
-    { ModuleType::stereoField,  0.455f, 0.500f, 0.549f, 1.000f },
-    { ModuleType::spectrum,     0.549f, 0.500f, 1.000f, 1.000f, "fillStyle", 5.0, "peakHold", 1.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.2400f, 0.5300f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::harmonicRoll,   0.2400f, 0.0000f, 0.4600f, 0.5300f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::oscilloscope,   0.4600f, 0.0000f, 0.6100f, 0.5300f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
+    { ModuleType::spectrogram,    0.6100f, 0.0000f, 0.7700f, 0.5300f },
+    { ModuleType::phase,          0.7700f, 0.0000f, 0.8900f, 0.5300f },
+    { ModuleType::loudness,       0.8900f, 0.0000f, 1.0000f, 0.5300f, "style", 1.0 },
+    { ModuleType::wovenScope,     0.0000f, 0.5300f, 0.2200f, 1.0000f },
+    { ModuleType::visualStage,    0.2200f, 0.5300f, 0.3600f, 1.0000f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::stereoMap,      0.3600f, 0.5300f, 0.5100f, 1.0000f, "mode", 0.0 },
+    { ModuleType::vuMeter,        0.5100f, 0.5300f, 0.6400f, 1.0000f, "meterType", 1.0, "channels", 1.0 },
+    { ModuleType::dynamics,       0.6400f, 0.5300f, 0.7500f, 1.0000f, "style", 0.0 },
+    { ModuleType::stereoField,    0.7500f, 0.5300f, 0.8600f, 1.0000f },
+    { ModuleType::spectrum,       0.8600f, 0.5300f, 1.0000f, 1.0000f, "fillStyle", 5.0, "peakHold", 1.0 }
 };
 
 // 26) DAW: FL Studio Strip (1480x240, inspired by WS 3853055271 #2 top-rated)
 static const PresetTile kPresetDawFlStudioStrip[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.165f, 1.000f,
-      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "showLabels", 0.0 },
-    { ModuleType::loudness,      0.165f, 0.000f, 0.260f, 1.000f, "style", 1.0 },
-    { ModuleType::vuMeter,       0.260f, 0.000f, 0.375f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::stereoField,   0.375f, 0.000f, 0.485f, 1.000f, "gradientColour", 1.0 },
-    { ModuleType::spectrum,      0.485f, 0.000f, 0.690f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::oscilloscope,  0.690f, 0.000f, 0.805f, 1.000f, "displayMode", 0.0, "waveChannel", 2.0 },
-    { ModuleType::waveform,      0.805f, 0.000f, 1.000f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.1500f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.1500f, 0.0000f, 0.3800f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::spectrogram3d,  0.3800f, 0.0000f, 0.5400f, 1.0000f, "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "showLabels", 0.0 },
+    { ModuleType::oscilloscope,   0.5400f, 0.0000f, 0.6800f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::waveform,       0.6800f, 0.0000f, 0.8100f, 1.0000f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::stereoField,    0.8100f, 0.0000f, 0.9100f, 1.0000f, "gradientColour", 1.0 },
+    { ModuleType::loudness,       0.9100f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 27) Liquid Chrome Mastering (1440x820, inspired by WS 3852818084)
 static const PresetTile kPresetLiquidChromeMastering[] =
 {
-    { ModuleType::loudness,      0.000f, 0.000f, 0.200f, 0.540f, "style", 0.0 },
-    { ModuleType::dynamics,      0.000f, 0.540f, 0.200f, 1.000f },
-    { ModuleType::spectrum,      0.200f, 0.000f, 0.750f, 0.476f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram3d, 0.200f, 0.476f, 0.485f, 1.000f,
-      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 7.0, "silkFlow", 50.0, "slope", 3.0 },
-    { ModuleType::waveform,      0.485f, 0.476f, 0.750f, 1.000f, "colorSource", 1.0, "dual", 0.0 },
-    { ModuleType::stereoField,   0.750f, 0.000f, 1.000f, 0.317f },
-    { ModuleType::phase,         0.750f, 0.317f, 1.000f, 0.540f },
-    { ModuleType::vuMeter,       0.750f, 0.540f, 1.000f, 0.801f, "channels", 1.0 },
-    { ModuleType::tempoKey,      0.750f, 0.801f, 1.000f, 1.000f }
+    { ModuleType::loudness,       0.0000f, 0.0000f, 0.1700f, 1.0000f, "style", 0.0 },
+    { ModuleType::spectrum,       0.1700f, 0.0000f, 0.5296f, 0.4800f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram3d,  0.5296f, 0.0000f, 0.7900f, 0.4800f, "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 7.0, "silkFlow", 50.0, "slope", 3.0 },
+    { ModuleType::waveform,       0.1700f, 0.4800f, 0.7900f, 0.6800f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::stereoField,    0.1700f, 0.6800f, 0.3622f, 1.0000f },
+    { ModuleType::phase,          0.3622f, 0.6800f, 0.5544f, 1.0000f },
+    { ModuleType::vuMeter,        0.5544f, 0.6800f, 0.7900f, 1.0000f, "channels", 1.0 },
+    { ModuleType::dynamics,       0.7900f, 0.0000f, 1.0000f, 0.5800f },
+    { ModuleType::tempoKey,       0.7900f, 0.5800f, 1.0000f, 1.0000f }
 };
 
 // 28) Cybergoth Visual Wall (1440x820, inspired by WS 3852818157)
 static const PresetTile kPresetCybergothVisualWall[] =
 {
-    { ModuleType::visualStage, 0.000f, 0.000f, 0.233f, 0.349f, "polar_mode", 2.0, "polar_color", 3.0 },
-    { ModuleType::visualStage, 0.000f, 0.349f, 0.233f, 0.699f, "polar_mode", 3.0, "polar_color", 4.0 },
-    { ModuleType::milkdrop,    0.233f, 0.000f, 0.767f, 0.699f },
-    { ModuleType::visualStage, 0.767f, 0.000f, 1.000f, 0.349f, "polar_mode", 5.0, "polar_color", 5.0 },
-    { ModuleType::visualStage, 0.767f, 0.349f, 1.000f, 0.699f, "polar_mode", 7.0, "polar_folds", 2.0 },
-    { ModuleType::spectrum,    0.000f, 0.699f, 0.354f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::wovenScope,  0.354f, 0.699f, 0.771f, 1.000f },
-    { ModuleType::stereoField, 0.771f, 0.699f, 1.000f, 1.000f, "gradientColour", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2100f, 0.3600f, "polar_mode", 2.0, "polar_color", 3.0 },
+    { ModuleType::visualStage,    0.0000f, 0.3600f, 0.2100f, 0.7200f, "polar_mode", 3.0, "polar_color", 4.0 },
+    { ModuleType::milkdrop,       0.2100f, 0.0000f, 0.7900f, 0.7200f },
+    { ModuleType::visualStage,    0.7900f, 0.0000f, 1.0000f, 0.3600f, "polar_mode", 5.0, "polar_color", 5.0 },
+    { ModuleType::visualStage,    0.7900f, 0.3600f, 1.0000f, 0.7200f, "polar_mode", 7.0, "polar_folds", 2.0 },
+    { ModuleType::spectrum,       0.0000f, 0.7200f, 0.3900f, 1.0000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::stereoField,    0.3900f, 0.7200f, 0.5800f, 1.0000f, "gradientColour", 1.0 },
+    { ModuleType::wovenScope,     0.5800f, 0.7200f, 1.0000f, 1.0000f }
 };
 
 // 29) CRT Phosphor Terminal (1440x820, inspired by WS 3852817990)
 static const PresetTile kPresetCrtPhosphorTerminal[] =
 {
-    { ModuleType::visualStage,   0.000f, 0.000f, 0.317f, 0.556f, "polar_mode", 1.0 },
-    { ModuleType::wovenScope,    0.317f, 0.000f, 0.733f, 0.556f },
-    { ModuleType::systemMonitor, 0.733f, 0.000f, 1.000f, 0.341f, "style", 0.0 },
-    { ModuleType::utility,       0.733f, 0.341f, 1.000f, 0.556f, "tool", 5.0 },
-    { ModuleType::spectrum,      0.000f, 0.556f, 0.317f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram,   0.317f, 0.556f, 0.567f, 1.000f },
-    { ModuleType::stereoField,   0.567f, 0.556f, 0.767f, 1.000f },
-    { ModuleType::oscilloscope,  0.767f, 0.556f, 1.000f, 1.000f }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.2700f, 0.3700f, "style", 0.0 },
+    { ModuleType::utility,        0.0000f, 0.3700f, 0.2700f, 0.6300f, "tool", 5.0 },
+    { ModuleType::stereoField,    0.0000f, 0.6300f, 0.2700f, 1.0000f },
+    { ModuleType::visualStage,    0.2700f, 0.0000f, 0.7500f, 0.5100f, "polar_mode", 1.0 },
+    { ModuleType::wovenScope,     0.2700f, 0.5100f, 0.7500f, 0.7600f },
+    { ModuleType::oscilloscope,   0.2700f, 0.7600f, 0.7500f, 1.0000f },
+    { ModuleType::spectrum,       0.7500f, 0.0000f, 1.0000f, 0.5000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram,    0.7500f, 0.5000f, 1.0000f, 1.0000f }
 };
 
 // 30) DAW Screen-Rec Studio (1280x720: TrackCard + Spectrum over Oscilloscope + VisualStage + Loudness)
 static const PresetTile kPresetDawScreenRecStudio[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.460f, 0.360f, "style", 0.0 },
-    { ModuleType::spectrum,     0.460f, 0.000f, 1.000f, 0.360f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::oscilloscope, 0.000f, 0.360f, 0.380f, 1.000f, "displayMode", 0.0 },
-    { ModuleType::visualStage,  0.380f, 0.360f, 0.720f, 1.000f, "polar_mode", 0.0, "polar_color", 0.0 },
-    { ModuleType::loudness,     0.720f, 0.360f, 1.000f, 1.000f, "style", 0.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.3400f, 0.3500f, "style", 0.0 },
+    { ModuleType::visualStage,    0.0000f, 0.3500f, 0.3400f, 1.0000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,       0.3400f, 0.0000f, 0.8500f, 0.5600f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::oscilloscope,   0.3400f, 0.5600f, 0.8500f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::loudness,       0.8500f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 31) Full: Retro OS Command Deck (Full Screen, inspired by WS 3852865680 / 3852870244)
 static const PresetTile kPresetFullRetroOsCommandDeck[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.160f, 0.317f,
-      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "showLabels", 0.0 },
-    { ModuleType::vuMeter,       0.160f, 0.000f, 0.260f, 0.317f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    { ModuleType::vuMeter,       0.260f, 0.000f, 0.380f, 0.317f, "meterType", 1.0, "channels", 1.0 },
-    { ModuleType::spectrum,      0.380f, 0.000f, 0.500f, 0.317f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
-    { ModuleType::spectrum,      0.500f, 0.000f, 0.680f, 0.317f, "fillStyle", 4.0, "peakHold", 1.0 },
-    { ModuleType::stereoMap,     0.680f, 0.000f, 0.840f, 0.317f, "mode", 0.0 },
-    { ModuleType::spectrogram3d, 0.840f, 0.000f, 1.000f, 0.317f,
-      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
-    { ModuleType::milkdrop,      0.000f, 0.317f, 0.310f, 1.000f },
-    { ModuleType::oscilloscope,  0.310f, 0.317f, 0.442f, 0.659f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
-    { ModuleType::phase,         0.442f, 0.317f, 0.561f, 0.659f, "gradientColour", 1.0 },
-    { ModuleType::oscilloscope,  0.561f, 0.317f, 0.652f, 0.659f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
-    { ModuleType::stereoField,   0.652f, 0.317f, 0.774f, 0.659f, "gradientColour", 1.0 },
-    { ModuleType::spectrogram,   0.774f, 0.317f, 0.872f, 0.659f },
-    { ModuleType::utility,       0.872f, 0.317f, 1.000f, 0.659f, "tool", 4.0 },
-    { ModuleType::dynamics,      0.310f, 0.659f, 0.517f, 1.000f, "style", 0.0 },
-    { ModuleType::systemMonitor, 0.517f, 0.659f, 0.668f, 1.000f, "style", 0.0 },
-    { ModuleType::loudness,      0.668f, 0.659f, 0.787f, 1.000f, "style", 1.0 },
-    { ModuleType::tempoKey,      0.787f, 0.659f, 0.915f, 1.000f },
-    { ModuleType::utility,       0.915f, 0.659f, 1.000f, 0.817f, "tool", 5.0 },
-    { ModuleType::utility,       0.915f, 0.817f, 1.000f, 1.000f, "tool", 3.0 }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.1800f, 0.2300f, "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.20, "showLabels", 0.0 },
+    { ModuleType::vuMeter,        0.1800f, 0.0000f, 0.3100f, 0.2300f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.3100f, 0.0000f, 0.5000f, 0.2300f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::spectrum,       0.5000f, 0.0000f, 0.6900f, 0.2300f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::vuMeter,        0.6900f, 0.0000f, 0.8200f, 0.2300f, "meterType", 1.0, "channels", 1.0 },
+    { ModuleType::spectrogram3d,  0.8200f, 0.0000f, 1.0000f, 0.2300f, "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.25, "showLabels", 0.0 },
+    { ModuleType::milkdrop,       0.0000f, 0.2300f, 0.3100f, 0.6900f },
+    { ModuleType::oscilloscope,   0.3100f, 0.2300f, 0.4756f, 0.4600f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
+    { ModuleType::phase,          0.4756f, 0.2300f, 0.6412f, 0.4600f, "gradientColour", 1.0 },
+    { ModuleType::oscilloscope,   0.6412f, 0.2300f, 0.8068f, 0.4600f, "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::stereoField,    0.8068f, 0.2300f, 1.0000f, 0.4600f, "gradientColour", 1.0 },
+    { ModuleType::stereoMap,      0.3100f, 0.4600f, 0.5101f, 0.6900f, "mode", 0.0 },
+    { ModuleType::spectrogram,    0.5101f, 0.4600f, 0.7033f, 0.6900f },
+    { ModuleType::dynamics,       0.7033f, 0.4600f, 0.8551f, 0.6900f, "style", 0.0 },
+    { ModuleType::loudness,       0.8551f, 0.4600f, 1.0000f, 0.6900f, "style", 1.0 },
+    { ModuleType::systemMonitor,  0.0000f, 0.6900f, 0.2600f, 1.0000f, "style", 0.0 },
+    { ModuleType::utility,        0.2600f, 0.6900f, 0.4300f, 1.0000f, "tool", 4.0 },
+    { ModuleType::tempoKey,       0.4300f, 0.6900f, 0.6200f, 1.0000f },
+    { ModuleType::utility,        0.6200f, 0.6900f, 0.8100f, 1.0000f, "tool", 5.0 },
+    { ModuleType::utility,        0.8100f, 0.6900f, 1.0000f, 1.0000f, "tool", 3.0 }
 };
 
 // 32) Side: Focused Transcriber (Side Stick 360xH, inspired by WS 3852334990)
 static const PresetTile kSideFocusedTranscriber[] =
 {
-    { ModuleType::tempoKey,     0.000f, 0.000f, 1.000f, 0.160f },
-    { ModuleType::harmonicRoll, 0.000f, 0.160f, 1.000f, 1.000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 0.0 }
+    { ModuleType::tempoKey,       0.0000f, 0.0000f, 1.0000f, 0.2300f },
+    { ModuleType::harmonicRoll,   0.0000f, 0.2300f, 1.0000f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 0.0 }
 };
 
 // ==========================================================
@@ -1511,522 +1532,546 @@ static const PresetTile kSideFocusedTranscriber[] =
 // 52) Lo-Fi Study Desk (1280x720)
 static const PresetTile kPresetLofiStudyDesk[] =
 {
-    { ModuleType::utility,      0.000f, 0.000f, 0.280f, 0.480f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::utility,      0.000f, 0.480f, 0.280f, 1.000f, "tool", 3.0 },
-    { ModuleType::winampPlayer, 0.280f, 0.000f, 0.660f, 0.560f },
-    { ModuleType::utility,      0.660f, 0.000f, 1.000f, 0.560f, "tool", 6.0 },
-    { ModuleType::vuMeter,      0.280f, 0.560f, 0.540f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::spectrum,     0.540f, 0.560f, 1.000f, 1.000f, "fillStyle", 0.0 }
+    { ModuleType::utility,        0.0000f, 0.0000f, 0.3500f, 0.5700f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::utility,        0.0000f, 0.5700f, 0.3500f, 1.0000f, "tool", 3.0 },
+    { ModuleType::winampPlayer,   0.3500f, 0.0000f, 0.6500f, 0.7400f },
+    { ModuleType::spectrum,       0.3500f, 0.7400f, 0.6500f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::utility,        0.6500f, 0.0000f, 1.0000f, 0.6000f, "tool", 6.0 },
+    { ModuleType::vuMeter,        0.6500f, 0.6000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 53) Minimal Analog Clock (920x460)
 static const PresetTile kPresetMinimalAnalogClock[] =
 {
-    { ModuleType::utility,  0.000f, 0.000f, 0.420f, 1.000f, "tool", 5.0, "clkStyle", 1.0, "clkSeconds", 1.0 },
-    { ModuleType::vuMeter,  0.420f, 0.000f, 1.000f, 0.520f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::spectrum, 0.420f, 0.520f, 1.000f, 1.000f, "fillStyle", 3.0 }
+    { ModuleType::utility,        0.0000f, 0.0000f, 0.5500f, 1.0000f, "tool", 5.0, "clkStyle", 1.0, "clkSeconds", 1.0 },
+    { ModuleType::vuMeter,        0.5500f, 0.0000f, 1.0000f, 0.5800f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.5500f, 0.5800f, 1.0000f, 1.0000f, "fillStyle", 3.0 }
 };
 
 // 54) Hi-Fi Stereo Rack (1040x760)
 static const PresetTile kPresetHiFiRackStack[] =
 {
-    { ModuleType::vuMeter,      0.000f, 0.000f, 0.580f, 0.340f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::tempoKey,     0.580f, 0.000f, 1.000f, 0.340f },
-    { ModuleType::spectrum,     0.000f, 0.340f, 1.000f, 0.680f, "fillStyle", 3.0, "peakHold", 1.0 },
-    { ModuleType::waveform,     0.000f, 0.680f, 0.620f, 1.000f, "colorSource", 1.0, "dual", 1.0 },
-    { ModuleType::winampPlayer, 0.620f, 0.680f, 1.000f, 1.000f }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.6700f, 0.4200f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.6700f, 0.0000f, 1.0000f, 0.4200f },
+    { ModuleType::winampPlayer,   0.0000f, 0.4200f, 0.3000f, 1.0000f },
+    { ModuleType::spectrum,       0.3000f, 0.4200f, 1.0000f, 0.7622f, "fillStyle", 3.0, "peakHold", 1.0 },
+    { ModuleType::waveform,       0.3000f, 0.7622f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }
 };
 
 // 55) Coffee Shop Radio (1180x640)
 static const PresetTile kPresetCoffeeShopRadio[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.440f, 0.460f },
-    { ModuleType::winampPlayer, 0.440f, 0.000f, 0.760f, 0.520f },
-    { ModuleType::utility,      0.760f, 0.000f, 1.000f, 0.520f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::waveform,     0.000f, 0.460f, 0.440f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::vuMeter,      0.440f, 0.520f, 0.720f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::utility,      0.720f, 0.520f, 1.000f, 1.000f, "tool", 6.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2700f, 0.3100f },
+    { ModuleType::winampPlayer,   0.0000f, 0.3100f, 0.2700f, 1.0000f },
+    { ModuleType::waveform,       0.2700f, 0.0000f, 1.0000f, 0.3900f, "colorSource", 1.0 },
+    { ModuleType::utility,        0.2700f, 0.3900f, 0.6277f, 0.7011f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::vuMeter,        0.2700f, 0.7011f, 0.6277f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::utility,        0.6277f, 0.3900f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
 
 // 56) Midnight Coder Desk (1320x700)
 static const PresetTile kPresetMidnightCoderDesk[] =
 {
-    { ModuleType::systemMonitor, 0.000f, 0.000f, 0.360f, 0.560f, "style", 0.0 },
-    { ModuleType::utility,       0.360f, 0.000f, 0.680f, 0.560f, "tool", 6.0 },
-    { ModuleType::utility,       0.680f, 0.000f, 1.000f, 0.280f, "tool", 5.0 },
-    { ModuleType::utility,       0.680f, 0.280f, 1.000f, 0.560f, "tool", 3.0 },
-    { ModuleType::spectrum,      0.000f, 0.560f, 0.620f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::oscilloscope,  0.620f, 0.560f, 1.000f, 1.000f, "displayMode", 0.0 }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.3200f, 1.0000f, "style", 0.0 },
+    { ModuleType::utility,        0.3200f, 0.0000f, 0.7400f, 0.6600f, "tool", 6.0 },
+    { ModuleType::spectrum,       0.3200f, 0.6600f, 0.7400f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::utility,        0.7400f, 0.0000f, 1.0000f, 0.4200f, "tool", 5.0 },
+    { ModuleType::utility,        0.7400f, 0.4200f, 1.0000f, 0.6900f, "tool", 3.0 },
+    { ModuleType::oscilloscope,   0.7400f, 0.6900f, 1.0000f, 1.0000f, "displayMode", 0.0 }
 };
 
 // 57) Dual Analog VU Showcase (980x420)
 static const PresetTile kPresetDualVuShowcase[] =
 {
-    { ModuleType::vuMeter,  0.000f, 0.000f, 0.640f, 0.620f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::loudness, 0.640f, 0.000f, 1.000f, 0.620f, "style", 1.0 },
-    { ModuleType::spectrum, 0.000f, 0.620f, 1.000f, 1.000f, "fillStyle", 1.0 }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.6200f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.6200f, 0.0000f, 0.8600f, 1.0000f, "fillStyle", 1.0 },
+    { ModuleType::loudness,       0.8600f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 58) Cassette Tape Deck (1080x560)
 static const PresetTile kPresetCassetteTapePlayer[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.540f, 0.480f },
-    { ModuleType::winampPlayer, 0.540f, 0.000f, 1.000f, 0.560f },
-    { ModuleType::waveform,     0.000f, 0.480f, 0.540f, 1.000f, "colorSource", 1.0, "dual", 1.0 },
-    { ModuleType::vuMeter,      0.540f, 0.560f, 0.800f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::phase,        0.800f, 0.560f, 1.000f, 1.000f }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2600f, 0.2900f },
+    { ModuleType::winampPlayer,   0.0000f, 0.2900f, 0.2600f, 1.0000f },
+    { ModuleType::waveform,       0.2600f, 0.0000f, 1.0000f, 0.3600f, "colorSource", 1.0, "dual", 1.0 },
+    { ModuleType::vuMeter,        0.2600f, 0.3600f, 0.7410f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::phase,          0.7410f, 0.3600f, 1.0000f, 1.0000f }
 };
 
 // 59) Ultra-Slim Mini Meter (880x190)
 static const PresetTile kPresetUltraSlimMiniMeter[] =
 {
-    { ModuleType::spectrum,     0.000f, 0.000f, 0.400f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::vuMeter,      0.400f, 0.000f, 0.640f, 1.000f, "meterType", 1.0 },
-    { ModuleType::loudness,     0.640f, 0.000f, 0.820f, 1.000f, "style", 0.0 },
-    { ModuleType::oscilloscope, 0.820f, 0.000f, 1.000f, 1.000f, "displayMode", 0.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.3800f, 1.0000f, "fillStyle", 3.0 },
+    { ModuleType::oscilloscope,   0.3800f, 0.0000f, 0.6300f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::vuMeter,        0.6300f, 0.0000f, 0.8400f, 1.0000f, "meterType", 1.0 },
+    { ModuleType::loudness,       0.8400f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 60) System Telemetry HUD (1120x620)
 static const PresetTile kPresetSystemTelemetryHud[] =
 {
-    { ModuleType::systemMonitor, 0.000f, 0.000f, 0.540f, 0.620f, "style", 0.0 },
-    { ModuleType::systemMonitor, 0.540f, 0.000f, 1.000f, 0.620f, "style", 2.0 },
-    { ModuleType::utility,       0.000f, 0.620f, 0.300f, 1.000f, "tool", 5.0 },
-    { ModuleType::utility,       0.300f, 0.620f, 0.580f, 1.000f, "tool", 2.0 },
-    { ModuleType::spectrum,      0.580f, 0.620f, 1.000f, 1.000f }
+    { ModuleType::systemMonitor,  0.0000f, 0.0000f, 0.5600f, 0.6200f, "style", 0.0 },
+    { ModuleType::systemMonitor,  0.5600f, 0.0000f, 1.0000f, 0.6200f, "style", 2.0 },
+    { ModuleType::utility,        0.0000f, 0.6200f, 0.2200f, 1.0000f, "tool", 5.0 },
+    { ModuleType::spectrum,       0.2200f, 0.6200f, 0.7800f, 1.0000f },
+    { ModuleType::utility,        0.7800f, 0.6200f, 1.0000f, 1.0000f, "tool", 2.0 }
 };
 
 // 61) Square Desktop Widget (640x640)
 static const PresetTile kPresetSquareDesktopWidget[] =
 {
-    { ModuleType::visualStage, 0.000f, 0.000f, 0.550f, 0.550f, "polar_mode", 0.0 },
-    { ModuleType::utility,     0.550f, 0.000f, 1.000f, 0.550f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::spectrum,    0.000f, 0.550f, 0.550f, 1.000f },
-    { ModuleType::vuMeter,     0.550f, 0.550f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.5600f, 0.6400f, "polar_mode", 0.0 },
+    { ModuleType::utility,        0.5600f, 0.0000f, 1.0000f, 0.6400f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.6400f, 0.5600f, 1.0000f },
+    { ModuleType::vuMeter,        0.5600f, 0.6400f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 62) Sub-Bass & Low-End Lab (1360x740)
 static const PresetTile kPresetSubBassInspector[] =
 {
-    { ModuleType::spectrum,     0.000f, 0.000f, 0.640f, 0.540f, "fillStyle", 0.0, "peakHold", 1.0 },
-    { ModuleType::oscilloscope, 0.640f, 0.000f, 1.000f, 0.540f, "displayMode", 0.0, "waveSyncMode", 1.0 },
-    { ModuleType::stereoMap,    0.000f, 0.540f, 0.440f, 1.000f, "mode", 1.0 },
-    { ModuleType::phase,        0.440f, 0.540f, 0.720f, 1.000f },
-    { ModuleType::loudness,     0.720f, 0.540f, 1.000f, 1.000f, "style", 1.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.5124f, 0.5900f, "fillStyle", 0.0, "peakHold", 1.0 },
+    { ModuleType::oscilloscope,   0.5124f, 0.0000f, 0.8400f, 0.5900f, "displayMode", 0.0, "waveSyncMode", 1.0 },
+    { ModuleType::stereoMap,      0.0000f, 0.5900f, 0.5208f, 1.0000f, "mode", 1.0 },
+    { ModuleType::phase,          0.5208f, 0.5900f, 0.8400f, 1.0000f },
+    { ModuleType::loudness,       0.8400f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 63) Stereo Width & Phase Clinic (1360x740)
 static const PresetTile kPresetStereoWidthClinic[] =
 {
-    { ModuleType::stereoField,  0.000f, 0.000f, 0.420f, 0.560f, "bandColour", 1.0 },
-    { ModuleType::phase,        0.420f, 0.000f, 0.720f, 0.560f, "bandColour", 1.0 },
-    { ModuleType::oscilloscope, 0.720f, 0.000f, 1.000f, 0.560f, "displayMode", 1.0 },
-    { ModuleType::stereoMap,    0.000f, 0.560f, 0.680f, 1.000f, "mode", 0.0, "peakHold", 1.0 },
-    { ModuleType::loudness,     0.680f, 0.560f, 1.000f, 1.000f, "style", 0.0 }
+    { ModuleType::stereoField,    0.0000f, 0.0000f, 0.4100f, 1.0000f, "bandColour", 1.0 },
+    { ModuleType::oscilloscope,   0.4100f, 0.0000f, 0.6465f, 0.5700f, "displayMode", 1.0 },
+    { ModuleType::phase,          0.6465f, 0.0000f, 0.8400f, 0.5700f, "bandColour", 1.0 },
+    { ModuleType::stereoMap,      0.4100f, 0.5700f, 0.8400f, 1.0000f, "mode", 0.0, "peakHold", 1.0 },
+    { ModuleType::loudness,       0.8400f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 64) Transient & Punch Lab (1360x740)
 static const PresetTile kPresetTransientPunchLab[] =
 {
-    { ModuleType::waveform,     0.000f, 0.000f, 0.660f, 0.520f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
-    { ModuleType::dynamics,     0.660f, 0.000f, 1.000f, 0.520f, "style", 0.0 },
-    { ModuleType::oscilloscope, 0.000f, 0.520f, 0.440f, 1.000f, "displayMode", 0.0 },
-    { ModuleType::vuMeter,      0.440f, 0.520f, 0.720f, 1.000f, "meterType", 1.0 },
-    { ModuleType::loudness,     0.720f, 0.520f, 1.000f, 1.000f, "style", 1.0 }
+    { ModuleType::waveform,       0.0000f, 0.0000f, 0.8200f, 0.5800f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
+    { ModuleType::oscilloscope,   0.0000f, 0.5800f, 0.3526f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::dynamics,       0.3526f, 0.5800f, 0.5740f, 1.0000f, "style", 0.0 },
+    { ModuleType::vuMeter,        0.5740f, 0.5800f, 0.8200f, 1.0000f, "meterType", 1.0 },
+    { ModuleType::loudness,       0.8200f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 65) EDM & Club Mastering (1440x800)
 static const PresetTile kPresetEdmClubMaster[] =
 {
-    { ModuleType::spectrum,     0.000f, 0.000f, 0.520f, 0.500f, "fillStyle", 0.0, "peakHold", 1.0 },
-    { ModuleType::loudness,     0.520f, 0.000f, 0.760f, 0.500f, "style", 1.0 },
-    { ModuleType::dynamics,     0.760f, 0.000f, 1.000f, 0.500f, "style", 0.0 },
-    { ModuleType::stereoMap,    0.000f, 0.500f, 0.340f, 1.000f, "mode", 1.0 },
-    { ModuleType::oscilloscope, 0.340f, 0.500f, 0.620f, 1.000f, "displayMode", 0.0, "waveSyncMode", 1.0 },
-    { ModuleType::phase,        0.620f, 0.500f, 0.820f, 1.000f },
-    { ModuleType::tempoKey,     0.820f, 0.500f, 1.000f, 1.000f }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.6500f, 0.4700f, "fillStyle", 0.0, "peakHold", 1.0 },
+    { ModuleType::oscilloscope,   0.0000f, 0.4700f, 0.3510f, 1.0000f, "displayMode", 0.0, "waveSyncMode", 1.0 },
+    { ModuleType::stereoMap,      0.3510f, 0.4700f, 0.6500f, 1.0000f, "mode", 1.0 },
+    { ModuleType::loudness,       0.6500f, 0.0000f, 0.8285f, 0.5700f, "style", 1.0 },
+    { ModuleType::dynamics,       0.8285f, 0.0000f, 1.0000f, 0.5700f, "style", 0.0 },
+    { ModuleType::phase,          0.6500f, 0.5700f, 0.8180f, 1.0000f },
+    { ModuleType::tempoKey,       0.8180f, 0.5700f, 1.0000f, 1.0000f }
 };
 
 // 66) Acoustic & Jazz Suite (1360x740)
 static const PresetTile kPresetAcousticJazzSuite[] =
 {
-    { ModuleType::vuMeter,      0.000f, 0.000f, 0.440f, 0.480f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::dynamics,     0.440f, 0.000f, 0.740f, 0.480f, "style", 1.0 },
-    { ModuleType::phase,        0.740f, 0.000f, 1.000f, 0.480f },
-    { ModuleType::spectrum,     0.000f, 0.480f, 0.520f, 1.000f, "fillStyle", 1.0 },
-    { ModuleType::harmonicRoll, 0.520f, 0.480f, 1.000f, 1.000f }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.5100f, 0.5300f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::harmonicRoll,   0.5100f, 0.0000f, 1.0000f, 0.5300f },
+    { ModuleType::spectrum,       0.0000f, 0.5300f, 0.5300f, 1.0000f, "fillStyle", 1.0 },
+    { ModuleType::phase,          0.5300f, 0.5300f, 0.7700f, 1.0000f },
+    { ModuleType::dynamics,       0.7700f, 0.5300f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 67) Film Scoring Console (1480x820)
 static const PresetTile kPresetFilmScoringConsole[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.500f, 0.560f,
-      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 6.0, "silkFlow", 70.0, "slope", 3.5 },
-    { ModuleType::harmonicRoll,  0.500f, 0.000f, 0.810f, 0.560f },
-    { ModuleType::loudness,      0.810f, 0.000f, 1.000f, 0.560f, "style", 1.0 },
-    { ModuleType::stereoField,   0.000f, 0.560f, 0.340f, 1.000f },
-    { ModuleType::dynamics,      0.340f, 0.560f, 0.660f, 1.000f },
-    { ModuleType::tempoKey,      0.660f, 0.560f, 0.840f, 1.000f },
-    { ModuleType::utility,       0.840f, 0.560f, 1.000f, 1.000f, "tool", 2.0 }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.6400f, 0.5600f, "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 6.0, "silkFlow", 70.0, "slope", 3.5 },
+    { ModuleType::harmonicRoll,   0.0000f, 0.5600f, 0.6400f, 1.0000f },
+    { ModuleType::stereoField,    0.6400f, 0.0000f, 0.8344f, 0.3900f },
+    { ModuleType::dynamics,       0.8344f, 0.0000f, 1.0000f, 0.3900f },
+    { ModuleType::loudness,       0.6400f, 0.3900f, 0.7552f, 1.0000f, "style", 1.0 },
+    { ModuleType::tempoKey,       0.7552f, 0.3900f, 0.8848f, 1.0000f },
+    { ModuleType::utility,        0.8848f, 0.3900f, 1.0000f, 1.0000f, "tool", 2.0 }
 };
 
 // 68) Podcast & Voice Chain (1280x660)
 static const PresetTile kPresetPodcastVoiceChain[] =
 {
-    { ModuleType::recorder, 0.000f, 0.000f, 0.280f, 0.580f },
-    { ModuleType::loudness, 0.280f, 0.000f, 0.620f, 0.580f, "style", 1.0 },
-    { ModuleType::dynamics, 0.620f, 0.000f, 1.000f, 0.580f, "style", 0.0 },
-    { ModuleType::spectrum, 0.000f, 0.580f, 0.460f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::waveform, 0.460f, 0.580f, 0.780f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::utility,  0.780f, 0.580f, 1.000f, 1.000f, "tool", 2.0 }
+    { ModuleType::recorder,       0.0000f, 0.0000f, 0.2400f, 0.6400f },
+    { ModuleType::utility,        0.0000f, 0.6400f, 0.2400f, 1.0000f, "tool", 2.0 },
+    { ModuleType::waveform,       0.2400f, 0.0000f, 0.8200f, 0.2800f, "colorSource", 1.0 },
+    { ModuleType::spectrum,       0.2400f, 0.2800f, 0.8200f, 0.7100f, "fillStyle", 0.0 },
+    { ModuleType::dynamics,       0.2400f, 0.7100f, 0.8200f, 1.0000f, "style", 0.0 },
+    { ModuleType::loudness,       0.8200f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 69) Guitar & Bass Tuner Rig (1240x680)
 static const PresetTile kPresetGuitarBassTunerRig[] =
 {
-    { ModuleType::harmonicRoll, 0.000f, 0.000f, 0.640f, 0.620f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
-    { ModuleType::tempoKey,     0.640f, 0.000f, 1.000f, 0.320f },
-    { ModuleType::recorder,     0.640f, 0.320f, 1.000f, 0.620f },
-    { ModuleType::oscilloscope, 0.000f, 0.620f, 0.520f, 1.000f, "displayMode", 0.0, "waveSyncMode", 1.0 },
-    { ModuleType::spectrum,     0.520f, 0.620f, 1.000f, 1.000f }
+    { ModuleType::harmonicRoll,   0.0000f, 0.0000f, 0.7200f, 0.6100f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::tempoKey,       0.7200f, 0.0000f, 1.0000f, 0.6100f },
+    { ModuleType::oscilloscope,   0.0000f, 0.6100f, 0.3400f, 1.0000f, "displayMode", 0.0, "waveSyncMode", 1.0 },
+    { ModuleType::spectrum,       0.3400f, 0.6100f, 0.7600f, 1.0000f },
+    { ModuleType::recorder,       0.7600f, 0.6100f, 1.0000f, 1.0000f }
 };
 
 // 70) Synth Sound Design Lab (1400x780)
 static const PresetTile kPresetSynthSoundDesign[] =
 {
-    { ModuleType::wovenScope,    0.000f, 0.000f, 0.500f, 0.520f },
-    { ModuleType::spectrogram3d, 0.500f, 0.000f, 1.000f, 0.520f,
-      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "fftMode", 1.0, "heightScale", 1.30 },
-    { ModuleType::oscilloscope,  0.000f, 0.520f, 0.320f, 1.000f, "displayMode", 2.0 },
-    { ModuleType::spectrogram,   0.320f, 0.520f, 0.640f, 1.000f },
-    { ModuleType::spectrum,      0.640f, 0.520f, 0.840f, 1.000f },
-    { ModuleType::phase,         0.840f, 0.520f, 1.000f, 1.000f }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.6100f, 0.5900f, "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 1.0, "fftMode", 1.0, "heightScale", 1.30 },
+    { ModuleType::oscilloscope,   0.6100f, 0.0000f, 1.0000f, 0.5900f, "displayMode", 2.0 },
+    { ModuleType::wovenScope,     0.0000f, 0.5900f, 0.3300f, 1.0000f },
+    { ModuleType::spectrogram,    0.3300f, 0.5900f, 0.5500f, 1.0000f },
+    { ModuleType::spectrum,       0.5500f, 0.5900f, 0.8100f, 1.0000f },
+    { ModuleType::phase,          0.8100f, 0.5900f, 1.0000f, 1.0000f }
 };
 
 // 71) DAW: Logic Pro Bridge (1480x360)
 static const PresetTile kPresetDawLogicProStrip[] =
 {
-    { ModuleType::spectrum,  0.000f, 0.000f, 0.300f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::loudness,  0.300f, 0.000f, 0.480f, 1.000f, "style", 0.0 },
-    { ModuleType::vuMeter,   0.480f, 0.000f, 0.640f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::phase,     0.640f, 0.000f, 0.780f, 1.000f },
-    { ModuleType::dynamics,  0.780f, 0.000f, 0.900f, 1.000f },
-    { ModuleType::tempoKey,  0.900f, 0.000f, 1.000f, 1.000f }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.3100f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::vuMeter,        0.3100f, 0.0000f, 0.4700f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::phase,          0.4700f, 0.0000f, 0.5900f, 1.0000f },
+    { ModuleType::dynamics,       0.5900f, 0.0000f, 0.7300f, 1.0000f },
+    { ModuleType::tempoKey,       0.7300f, 0.0000f, 0.8800f, 1.0000f },
+    { ModuleType::loudness,       0.8800f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 72) 9:16 Lo-Fi Vinyl Frame (540x960, open center cutout 0.30..0.64)
 static const PresetTile kPresetVerticalLofiVinyl[] =
 {
-    { ModuleType::trackCard, 0.000f, 0.000f, 1.000f, 0.160f },
-    { ModuleType::vuMeter,   0.000f, 0.160f, 1.000f, 0.300f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::spectrum,  0.000f, 0.640f, 1.000f, 0.820f, "fillStyle", 3.0 },
-    { ModuleType::waveform,  0.000f, 0.820f, 1.000f, 1.000f, "colorSource", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1700f },
+    { ModuleType::vuMeter,        0.0000f, 0.1700f, 1.0000f, 0.6200f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.0000f, 0.6200f, 1.0000f, 0.8700f, "fillStyle", 3.0 },
+    { ModuleType::waveform,       0.0000f, 0.8700f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
 
 // 73) 9:16 DJ Booth Frame (540x960, open center cutout 0.28..0.64)
 static const PresetTile kPresetVerticalDjBooth[] =
 {
-    { ModuleType::tempoKey,    0.000f, 0.000f, 0.480f, 0.160f },
-    { ModuleType::stereoField, 0.480f, 0.000f, 1.000f, 0.280f },
-    { ModuleType::vuMeter,     0.000f, 0.160f, 0.480f, 0.280f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::spectrum,    0.000f, 0.640f, 1.000f, 0.820f, "fillStyle", 3.0 },
-    { ModuleType::waveform,    0.000f, 0.820f, 0.600f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::loudness,    0.600f, 0.820f, 1.000f, 1.000f, "style", 0.0 }
+    { ModuleType::tempoKey,       0.0000f, 0.0000f, 0.5000f, 0.1800f },
+    { ModuleType::vuMeter,        0.5000f, 0.0000f, 1.0000f, 0.1800f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::stereoField,    0.0000f, 0.1800f, 1.0000f, 0.5400f },
+    { ModuleType::spectrum,       0.0000f, 0.5400f, 1.0000f, 0.8000f, "fillStyle", 3.0 },
+    { ModuleType::waveform,       0.0000f, 0.8000f, 0.6200f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::loudness,       0.6200f, 0.8000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 74) 9:16 Producer Breakdown (540x960, open center cutout 0.34..0.66)
 static const PresetTile kPresetVerticalProducerBreakdown[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 1.000f, 0.150f },
-    { ModuleType::harmonicRoll, 0.000f, 0.150f, 1.000f, 0.340f },
-    { ModuleType::spectrum,     0.000f, 0.660f, 1.000f, 0.830f },
-    { ModuleType::oscilloscope, 0.000f, 0.830f, 0.560f, 1.000f },
-    { ModuleType::loudness,     0.560f, 0.830f, 1.000f, 1.000f, "style", 0.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1700f },
+    { ModuleType::harmonicRoll,   0.0000f, 0.1700f, 1.0000f, 0.5700f },
+    { ModuleType::spectrum,       0.0000f, 0.5700f, 1.0000f, 0.7800f },
+    { ModuleType::oscilloscope,   0.0000f, 0.7800f, 0.6200f, 1.0000f },
+    { ModuleType::loudness,       0.6200f, 0.7800f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 75) 9:16 Polar Kaleidoscope MV (540x960, full-bleed MV)
 static const PresetTile kPresetVerticalPolarKaleidoscope[] =
 {
-    { ModuleType::trackCard,   0.000f, 0.000f, 1.000f, 0.160f },
-    { ModuleType::visualStage, 0.000f, 0.160f, 1.000f, 0.680f, "polar_mode", 2.0 },
-    { ModuleType::spectrum,    0.000f, 0.680f, 1.000f, 0.840f, "fillStyle", 0.0 },
-    { ModuleType::waveform,    0.000f, 0.840f, 1.000f, 1.000f, "colorSource", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1500f },
+    { ModuleType::visualStage,    0.0000f, 0.1500f, 1.0000f, 0.6700f, "polar_mode", 2.0 },
+    { ModuleType::spectrum,       0.0000f, 0.6700f, 1.0000f, 0.8700f, "fillStyle", 0.0 },
+    { ModuleType::waveform,       0.0000f, 0.8700f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
 
 // 76) 9:16 Woven Synth MV (540x960, full-bleed MV)
 static const PresetTile kPresetVerticalWovenSynthMv[] =
 {
-    { ModuleType::trackCard,     0.000f, 0.000f, 1.000f, 0.150f },
-    { ModuleType::wovenScope,    0.000f, 0.150f, 1.000f, 0.500f },
-    { ModuleType::spectrogram3d, 0.000f, 0.500f, 1.000f, 0.840f,
-      "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.12, "showLabels", 0.0 },
-    { ModuleType::vuMeter,       0.000f, 0.840f, 0.580f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::tempoKey,      0.580f, 0.840f, 1.000f, 1.000f }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1600f },
+    { ModuleType::wovenScope,     0.0000f, 0.1600f, 1.0000f, 0.4100f },
+    { ModuleType::spectrogram3d,  0.0000f, 0.4100f, 1.0000f, 0.7600f, "renderStyle", 3.0, "cameraPreset", 5.0, "colourMode", 1.0, "zoom", 1.12, "showLabels", 0.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.7600f, 0.5200f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.5200f, 0.7600f, 1.0000f, 1.0000f }
 };
 
 // 77) 9:16 Winamp Retro Shorts (540x960, full-bleed MV)
 static const PresetTile kPresetVerticalWinampShorts[] =
 {
-    { ModuleType::winampPlayer, 0.000f, 0.000f, 1.000f, 0.280f },
-    { ModuleType::milkdrop,     0.000f, 0.280f, 1.000f, 0.720f },
-    { ModuleType::spectrum,     0.000f, 0.720f, 1.000f, 0.860f, "fillStyle", 3.0 },
-    { ModuleType::trackCard,    0.000f, 0.860f, 1.000f, 1.000f, "style", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1600f, "style", 1.0 },
+    { ModuleType::milkdrop,       0.0000f, 0.1600f, 1.0000f, 0.6600f },
+    { ModuleType::winampPlayer,   0.0000f, 0.6600f, 0.4700f, 1.0000f },
+    { ModuleType::spectrum,       0.4700f, 0.6600f, 1.0000f, 1.0000f, "fillStyle", 3.0 }
 };
 
 // 78) YouTube 16:9 Type Beat MV (1280x720)
 static const PresetTile kPresetYoutubeTypeBeatMv[] =
 {
-    { ModuleType::trackCard, 0.000f, 0.000f, 0.340f, 0.500f },
-    { ModuleType::vuMeter,   0.000f, 0.500f, 0.340f, 0.740f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::milkdrop,  0.340f, 0.000f, 1.000f, 0.740f },
-    { ModuleType::spectrum,  0.000f, 0.740f, 0.580f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::waveform,  0.580f, 0.740f, 1.000f, 1.000f, "colorSource", 1.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 0.6900f, 0.8000f },
+    { ModuleType::waveform,       0.0000f, 0.8000f, 0.6900f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::trackCard,      0.6900f, 0.0000f, 1.0000f, 0.3200f },
+    { ModuleType::vuMeter,        0.6900f, 0.3200f, 1.0000f, 0.6700f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.6900f, 0.6700f, 1.0000f, 1.0000f, "fillStyle", 3.0 }
 };
 
 // 79) SoundCloud Banner Stage (1280x420)
 static const PresetTile kPresetSoundcloudBannerStage[] =
 {
-    { ModuleType::trackCard,   0.000f, 0.000f, 0.280f, 1.000f },
-    { ModuleType::wovenScope,  0.280f, 0.000f, 0.580f, 1.000f },
-    { ModuleType::spectrum,    0.580f, 0.000f, 0.800f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::visualStage, 0.800f, 0.000f, 1.000f, 1.000f, "polar_mode", 0.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.3100f, 1.0000f },
+    { ModuleType::wovenScope,     0.3100f, 0.0000f, 0.6100f, 1.0000f },
+    { ModuleType::spectrum,       0.6100f, 0.0000f, 0.8300f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::visualStage,    0.8300f, 0.0000f, 1.0000f, 1.0000f, "polar_mode", 0.0 }
 };
 
 // 80) 1:1 Square Album Cover MV (800x800)
 static const PresetTile kPresetSquareAlbumCoverMv[] =
 {
-    { ModuleType::trackCard, 0.000f, 0.000f, 1.000f, 0.200f },
-    { ModuleType::milkdrop,  0.000f, 0.200f, 1.000f, 0.760f },
-    { ModuleType::spectrum,  0.000f, 0.760f, 0.620f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::vuMeter,   0.620f, 0.760f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1700f },
+    { ModuleType::milkdrop,       0.0000f, 0.1700f, 1.0000f, 0.7800f },
+    { ModuleType::spectrum,       0.0000f, 0.7800f, 0.6500f, 1.0000f, "fillStyle", 3.0 },
+    { ModuleType::vuMeter,        0.6500f, 0.7800f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 81) VTuber Corner HUD (720x320)
 static const PresetTile kPresetVtuberCornerHud[] =
 {
-    { ModuleType::visualStage, 0.000f, 0.000f, 0.360f, 1.000f, "polar_mode", 0.0 },
-    { ModuleType::spectrum,    0.360f, 0.000f, 1.000f, 0.540f, "fillStyle", 0.0 },
-    { ModuleType::vuMeter,     0.360f, 0.540f, 0.700f, 1.000f, "meterType", 1.0 },
-    { ModuleType::tempoKey,    0.700f, 0.540f, 1.000f, 1.000f }
+    { ModuleType::visualStage,    0.0000f, 0.0000f, 0.2700f, 1.0000f, "polar_mode", 0.0 },
+    { ModuleType::spectrum,       0.2700f, 0.0000f, 0.5700f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::vuMeter,        0.5700f, 0.0000f, 0.7600f, 1.0000f, "meterType", 1.0 },
+    { ModuleType::tempoKey,       0.7600f, 0.0000f, 1.0000f, 1.0000f }
 };
 
 // 82) Twitch Bottom Ribbon (1440x220)
 static const PresetTile kPresetTwitchBottomRibbon[] =
 {
-    { ModuleType::trackCard,   0.000f, 0.000f, 0.240f, 1.000f, "style", 1.0 },
-    { ModuleType::spectrum,    0.240f, 0.000f, 0.520f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::waveform,    0.520f, 0.000f, 0.740f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::visualStage, 0.740f, 0.000f, 0.880f, 1.000f, "polar_mode", 0.0 },
-    { ModuleType::vuMeter,     0.880f, 0.000f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2500f, 1.0000f, "style", 1.0 },
+    { ModuleType::visualStage,    0.2500f, 0.0000f, 0.3900f, 1.0000f, "polar_mode", 0.0 },
+    { ModuleType::spectrum,       0.3900f, 0.0000f, 0.6300f, 1.0000f, "fillStyle", 3.0 },
+    { ModuleType::waveform,       0.6300f, 0.0000f, 0.8500f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::vuMeter,        0.8500f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0 }
 };
 
 // 83) MilkDrop & Winamp Theater (1360x760)
 static const PresetTile kPresetMilkdropDualDeck[] =
 {
-    { ModuleType::milkdrop,     0.000f, 0.000f, 0.700f, 0.740f },
-    { ModuleType::winampPlayer, 0.700f, 0.000f, 1.000f, 0.460f },
-    { ModuleType::trackCard,    0.700f, 0.460f, 1.000f, 0.740f },
-    { ModuleType::spectrum,     0.000f, 0.740f, 0.700f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::vuMeter,      0.700f, 0.740f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 0.7400f, 0.7700f },
+    { ModuleType::spectrum,       0.0000f, 0.7700f, 0.7400f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::trackCard,      0.7400f, 0.0000f, 1.0000f, 0.1900f },
+    { ModuleType::winampPlayer,   0.7400f, 0.1900f, 1.0000f, 0.8000f },
+    { ModuleType::vuMeter,        0.7400f, 0.8000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 84) 3D Spectral Art Gallery (1360x760: 4 contrasting Auto-Orbit 3D Spectrogram sculptures + Woven Scope)
 static const PresetTile kPresetSpectral3dGallery[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.560f, 0.600f,
-      "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 70.0, "zoom", 1.08 },
-    { ModuleType::spectrogram3d, 0.560f, 0.000f, 1.000f, 0.600f,
-      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 0.0, "silkFlow", 80.0, "showLabels", 0.0 },
-    { ModuleType::spectrogram3d, 0.000f, 0.600f, 0.340f, 1.000f,
-      "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "showLabels", 0.0 },
-    { ModuleType::spectrogram3d, 0.340f, 0.600f, 0.680f, 1.000f,
-      "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.20, "showLabels", 0.0 },
-    { ModuleType::wovenScope,    0.680f, 0.600f, 1.000f, 1.000f }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.5500f, 0.7600f, "renderStyle", 1.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 70.0, "zoom", 1.08 },
+    { ModuleType::spectrogram3d,  0.5500f, 0.0000f, 1.0000f, 0.4104f, "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 0.0, "silkFlow", 80.0, "showLabels", 0.0 },
+    { ModuleType::spectrogram3d,  0.5500f, 0.4104f, 0.7750f, 0.7600f, "renderStyle", 2.0, "cameraPreset", 5.0, "colourMode", 0.0, "heightScale", 1.25, "showLabels", 0.0 },
+    { ModuleType::spectrogram3d,  0.7750f, 0.4104f, 1.0000f, 0.7600f, "renderStyle", 5.0, "cameraPreset", 5.0, "colourMode", 1.0, "heightScale", 1.20, "showLabels", 0.0 },
+    { ModuleType::wovenScope,     0.0000f, 0.7600f, 1.0000f, 1.0000f }
 };
 
 // 85) Woven Oscilloscope Stage (1280x720)
 static const PresetTile kPresetWovenNeonStage[] =
 {
-    { ModuleType::wovenScope,   0.000f, 0.000f, 0.660f, 0.640f },
-    { ModuleType::oscilloscope, 0.660f, 0.000f, 1.000f, 0.640f, "displayMode", 2.0 },
-    { ModuleType::spectrum,     0.000f, 0.640f, 0.660f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::stereoField,  0.660f, 0.640f, 1.000f, 1.000f }
+    { ModuleType::wovenScope,     0.0000f, 0.0000f, 0.6800f, 0.6500f },
+    { ModuleType::spectrum,       0.0000f, 0.6500f, 0.6800f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::oscilloscope,   0.6800f, 0.0000f, 1.0000f, 0.5400f, "displayMode", 2.0 },
+    { ModuleType::stereoField,    0.6800f, 0.5400f, 1.0000f, 1.0000f }
 };
 
 // 86) Beatmaker Live Stream (1360x760)
 static const PresetTile kPresetBeatmakerLiveStream[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.340f, 0.380f },
-    { ModuleType::recorder,     0.000f, 0.380f, 0.340f, 0.720f },
-    { ModuleType::harmonicRoll, 0.340f, 0.000f, 0.720f, 0.540f },
-    { ModuleType::visualStage,  0.720f, 0.000f, 1.000f, 0.540f, "polar_mode", 0.0 },
-    { ModuleType::spectrum,     0.340f, 0.540f, 0.720f, 1.000f },
-    { ModuleType::loudness,     0.720f, 0.540f, 1.000f, 1.000f, "style", 0.0 },
-    { ModuleType::tempoKey,     0.000f, 0.720f, 0.340f, 1.000f }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.3000f, 0.2600f },
+    { ModuleType::recorder,       0.0000f, 0.2600f, 0.3000f, 0.6900f },
+    { ModuleType::tempoKey,       0.0000f, 0.6900f, 0.3000f, 1.0000f },
+    { ModuleType::harmonicRoll,   0.3000f, 0.0000f, 0.8500f, 0.6100f },
+    { ModuleType::visualStage,    0.3000f, 0.6100f, 0.5530f, 1.0000f, "polar_mode", 0.0 },
+    { ModuleType::spectrum,       0.5530f, 0.6100f, 0.8500f, 1.0000f },
+    { ModuleType::loudness,       0.8500f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 // 87) MilkDrop + Track Card (1280x720)
 static const PresetTile kPresetMinimalMilkdropBar[] =
 {
-    { ModuleType::milkdrop,  0.000f, 0.000f, 1.000f, 0.780f },
-    { ModuleType::trackCard, 0.000f, 0.780f, 0.660f, 1.000f, "style", 1.0 },
-    { ModuleType::vuMeter,   0.660f, 0.780f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 1.0000f, 0.7900f },
+    { ModuleType::trackCard,      0.0000f, 0.7900f, 0.7000f, 1.0000f, "style", 1.0 },
+    { ModuleType::vuMeter,        0.7000f, 0.7900f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 88) Full: MilkDrop Cinema (Full Screen)
 static const PresetTile kPresetFullMilkdropCinema[] =
 {
-    { ModuleType::milkdrop,  0.000f, 0.000f, 1.000f, 0.800f },
-    { ModuleType::trackCard, 0.000f, 0.800f, 0.320f, 1.000f, "style", 1.0 },
-    { ModuleType::spectrum,  0.320f, 0.800f, 0.680f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::vuMeter,   0.680f, 0.800f, 0.860f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::tempoKey,  0.860f, 0.800f, 1.000f, 1.000f }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 1.0000f, 0.8000f },
+    { ModuleType::trackCard,      0.0000f, 0.8000f, 0.2900f, 1.0000f, "style", 1.0 },
+    { ModuleType::spectrum,       0.2900f, 0.8000f, 0.6700f, 1.0000f, "fillStyle", 3.0 },
+    { ModuleType::vuMeter,        0.6700f, 0.8000f, 0.8500f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::tempoKey,       0.8500f, 0.8000f, 1.0000f, 1.0000f }
 };
 
 // 89) Full: Mastering Reference Lab (Full Screen)
 static const PresetTile kPresetFullMasteringLab[] =
 {
-    { ModuleType::spectrum,     0.000f, 0.000f, 0.440f, 0.480f, "fillStyle", 0.0, "peakHold", 1.0 },
-    { ModuleType::spectrogram,  0.440f, 0.000f, 0.740f, 0.480f },
-    { ModuleType::loudness,     0.740f, 0.000f, 1.000f, 0.480f, "style", 1.0 },
-    { ModuleType::waveform,     0.000f, 0.480f, 0.340f, 0.760f, "colorSource", 1.0, "dual", 1.0 },
-    { ModuleType::oscilloscope, 0.000f, 0.760f, 0.340f, 1.000f, "displayMode", 0.0 },
-    { ModuleType::stereoMap,    0.340f, 0.480f, 0.580f, 1.000f, "mode", 1.0 },
-    { ModuleType::phase,        0.580f, 0.480f, 0.780f, 0.760f },
-    { ModuleType::stereoField,  0.580f, 0.760f, 0.780f, 1.000f },
-    { ModuleType::dynamics,     0.780f, 0.480f, 1.000f, 0.760f },
-    { ModuleType::vuMeter,      0.780f, 0.760f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::spectrum,       0.0000f, 0.0000f, 0.4674f, 0.4400f, "fillStyle", 0.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram,    0.4674f, 0.0000f, 0.8200f, 0.4400f },
+    { ModuleType::waveform,       0.0000f, 0.4400f, 0.8200f, 0.6300f, "colorSource", 1.0, "dual", 1.0 },
+    { ModuleType::oscilloscope,   0.0000f, 0.6300f, 0.1968f, 1.0000f, "displayMode", 0.0 },
+    { ModuleType::stereoMap,      0.1968f, 0.6300f, 0.4018f, 1.0000f, "mode", 1.0 },
+    { ModuleType::phase,          0.4018f, 0.6300f, 0.5330f, 1.0000f },
+    { ModuleType::stereoField,    0.5330f, 0.6300f, 0.6642f, 1.0000f },
+    { ModuleType::vuMeter,        0.6642f, 0.6300f, 0.8200f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::loudness,       0.8200f, 0.0000f, 1.0000f, 0.6000f, "style", 1.0 },
+    { ModuleType::dynamics,       0.8200f, 0.6000f, 1.0000f, 1.0000f }
 };
 
 // 90) Full: Beatmaker Command Wall (Full Screen)
 static const PresetTile kPresetFullBeatmakerWall[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 0.280f, 0.300f },
-    { ModuleType::recorder,     0.000f, 0.300f, 0.280f, 0.660f },
-    { ModuleType::utility,      0.000f, 0.660f, 0.280f, 1.000f, "tool", 6.0 },
-    { ModuleType::milkdrop,     0.280f, 0.000f, 0.720f, 0.520f },
-    { ModuleType::harmonicRoll, 0.720f, 0.000f, 1.000f, 0.520f },
-    { ModuleType::wovenScope,   0.280f, 0.520f, 0.580f, 0.780f },
-    { ModuleType::spectrum,     0.280f, 0.780f, 0.720f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::tempoKey,     0.580f, 0.520f, 0.720f, 0.780f },
-    { ModuleType::loudness,     0.720f, 0.520f, 1.000f, 1.000f, "style", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2400f, 0.2800f },
+    { ModuleType::recorder,       0.0000f, 0.2800f, 0.2400f, 0.6300f },
+    { ModuleType::utility,        0.0000f, 0.6300f, 0.2400f, 1.0000f, "tool", 6.0 },
+    { ModuleType::milkdrop,       0.2400f, 0.0000f, 0.8000f, 0.4500f },
+    { ModuleType::harmonicRoll,   0.2400f, 0.4500f, 0.8000f, 0.7800f },
+    { ModuleType::wovenScope,     0.2400f, 0.7800f, 0.8000f, 1.0000f },
+    { ModuleType::spectrum,       0.8000f, 0.0000f, 1.0000f, 0.4100f, "fillStyle", 3.0 },
+    { ModuleType::tempoKey,       0.8000f, 0.4100f, 1.0000f, 0.6600f },
+    { ModuleType::loudness,       0.8000f, 0.6600f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 91) Full: Dual Visual Stage (Full Screen)
 static const PresetTile kPresetFullDualVisualStage[] =
 {
-    { ModuleType::milkdrop,    0.000f, 0.000f, 0.560f, 0.740f },
-    { ModuleType::visualStage, 0.560f, 0.000f, 1.000f, 0.740f, "polar_mode", 0.0 },
-    { ModuleType::trackCard,   0.000f, 0.740f, 0.260f, 1.000f, "style", 1.0 },
-    { ModuleType::spectrum,    0.260f, 0.740f, 0.560f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::waveform,    0.560f, 0.740f, 0.820f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::vuMeter,     0.820f, 0.740f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 0.5700f, 0.7600f },
+    { ModuleType::visualStage,    0.5700f, 0.0000f, 1.0000f, 0.7600f, "polar_mode", 0.0 },
+    { ModuleType::trackCard,      0.0000f, 0.7600f, 0.2500f, 1.0000f, "style", 1.0 },
+    { ModuleType::spectrum,       0.2500f, 0.7600f, 0.5900f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::waveform,       0.5900f, 0.7600f, 0.8400f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::vuMeter,        0.8400f, 0.7600f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 // 92) Full: Broadcast Control Room (Full Screen)
 static const PresetTile kPresetFullBroadcastControl[] =
 {
-    { ModuleType::loudness,      0.000f, 0.000f, 0.300f, 0.540f, "style", 1.0 },
-    { ModuleType::vuMeter,       0.300f, 0.000f, 0.620f, 0.340f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::spectrum,      0.300f, 0.340f, 0.620f, 0.680f },
-    { ModuleType::utility,       0.620f, 0.000f, 0.820f, 0.340f, "tool", 5.0 },
-    { ModuleType::utility,       0.820f, 0.000f, 1.000f, 0.340f, "tool", 2.0 },
-    { ModuleType::systemMonitor, 0.620f, 0.340f, 1.000f, 0.680f, "style", 0.0 },
-    { ModuleType::dynamics,      0.000f, 0.540f, 0.300f, 1.000f },
-    { ModuleType::phase,         0.300f, 0.680f, 0.520f, 1.000f },
-    { ModuleType::stereoMap,     0.520f, 0.680f, 0.780f, 1.000f, "mode", 1.0 },
-    { ModuleType::utility,       0.780f, 0.680f, 1.000f, 1.000f, "tool", 3.0 }
+    { ModuleType::loudness,       0.0000f, 0.0000f, 0.2000f, 0.5900f, "style", 1.0 },
+    { ModuleType::vuMeter,        0.0000f, 0.5900f, 0.2000f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::spectrum,       0.2000f, 0.0000f, 0.7800f, 0.4500f },
+    { ModuleType::dynamics,       0.2000f, 0.4500f, 0.4900f, 0.7300f },
+    { ModuleType::phase,          0.4900f, 0.4500f, 0.7800f, 0.7300f },
+    { ModuleType::utility,        0.2000f, 0.7300f, 0.4204f, 1.0000f, "tool", 5.0 },
+    { ModuleType::systemMonitor,  0.4204f, 0.7300f, 0.7800f, 1.0000f, "style", 0.0 },
+    { ModuleType::utility,        0.7800f, 0.0000f, 1.0000f, 0.3300f, "tool", 2.0 },
+    { ModuleType::stereoMap,      0.7800f, 0.3300f, 1.0000f, 0.7000f, "mode", 1.0 },
+    { ModuleType::utility,        0.7800f, 0.7000f, 1.0000f, 1.0000f, "tool", 3.0 }
 };
 
 // 93) Full: Sound Designer Wall (Full Screen)
 static const PresetTile kPresetFullSoundDesignerWall[] =
 {
-    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.520f, 0.520f,
-      "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.5 },
-    { ModuleType::wovenScope,    0.520f, 0.000f, 1.000f, 0.520f },
-    { ModuleType::spectrogram,   0.000f, 0.520f, 0.340f, 1.000f },
-    { ModuleType::harmonicRoll,  0.340f, 0.520f, 0.660f, 1.000f },
-    { ModuleType::oscilloscope,  0.660f, 0.520f, 0.840f, 0.760f, "displayMode", 2.0 },
-    { ModuleType::phase,         0.840f, 0.520f, 1.000f, 0.760f },
-    { ModuleType::spectrum,      0.660f, 0.760f, 1.000f, 1.000f }
+    { ModuleType::spectrogram3d,  0.0000f, 0.0000f, 0.4400f, 0.5200f, "renderStyle", 4.0, "cameraPreset", 5.0, "colourMode", 1.0, "silkFlow", 65.0, "slope", 3.5 },
+    { ModuleType::wovenScope,     0.4400f, 0.0000f, 0.7600f, 0.5200f },
+    { ModuleType::spectrogram,    0.7600f, 0.0000f, 1.0000f, 0.5200f },
+    { ModuleType::harmonicRoll,   0.0000f, 0.5200f, 0.3400f, 1.0000f },
+    { ModuleType::oscilloscope,   0.3400f, 0.5200f, 0.5800f, 1.0000f, "displayMode", 2.0 },
+    { ModuleType::phase,          0.5800f, 0.5200f, 0.7400f, 1.0000f },
+    { ModuleType::spectrum,       0.7400f, 0.5200f, 1.0000f, 1.0000f }
 };
 
 // 94) Full: Lo-Fi Radio Lounge (Full Screen)
 static const PresetTile kPresetFullLofiRadioLounge[] =
 {
-    { ModuleType::milkdrop,    0.000f, 0.000f, 0.640f, 0.660f },
-    { ModuleType::visualStage, 0.640f, 0.000f, 1.000f, 0.360f, "polar_mode", 0.0 },
-    { ModuleType::utility,     0.640f, 0.360f, 0.820f, 0.660f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::utility,     0.820f, 0.360f, 1.000f, 0.660f, "tool", 6.0 },
-    { ModuleType::trackCard,   0.000f, 0.660f, 0.300f, 1.000f },
-    { ModuleType::spectrum,    0.300f, 0.660f, 0.600f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::waveform,    0.600f, 0.660f, 0.820f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::vuMeter,     0.820f, 0.660f, 1.000f, 1.000f, "meterType", 0.0, "channels", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2400f, 0.2800f },
+    { ModuleType::visualStage,    0.0000f, 0.2800f, 0.2400f, 0.7100f, "polar_mode", 0.0 },
+    { ModuleType::utility,        0.0000f, 0.7100f, 0.2400f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::milkdrop,       0.2400f, 0.0000f, 0.7600f, 0.7800f },
+    { ModuleType::waveform,       0.2400f, 0.7800f, 0.7600f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::utility,        0.7600f, 0.0000f, 1.0000f, 0.3800f, "tool", 6.0 },
+    { ModuleType::spectrum,       0.7600f, 0.3800f, 1.0000f, 0.7000f, "fillStyle", 0.0 },
+    { ModuleType::vuMeter,        0.7600f, 0.7000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
+};
+
+// 101) Four signal paths for side-by-side testing. The eight retired subtypes
+// are parameters now. A user's existing pet is preserved separately as usual.
+static const PresetTile kPresetFullModuleTestBench[] =
+{
+    { ModuleType::spectrum,     0.000f, 0.00f, 0.260f, 0.24f },
+    { ModuleType::spectrogram,  0.260f, 0.00f, 0.450f, 0.24f, "shaper", 1.0 },
+    { ModuleType::spectrogram3d,0.450f, 0.00f, 0.650f, 0.24f },
+    { ModuleType::waveform,     0.650f, 0.00f, 0.860f, 0.24f },
+    { ModuleType::loudness,     0.860f, 0.00f, 1.000f, 0.24f },
+
+    { ModuleType::oscilloscope, 0.000f, 0.24f, 0.160f, 0.46f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::oscilloscope, 0.160f, 0.24f, 0.320f, 0.46f, "displayMode", 1.0 },
+    { ModuleType::oscilloscope, 0.320f, 0.24f, 0.480f, 0.46f, "displayMode", 2.0 },
+    { ModuleType::wovenScope,   0.480f, 0.24f, 0.680f, 0.46f },
+    { ModuleType::stereoMap,    0.680f, 0.24f, 0.860f, 0.46f },
+    { ModuleType::stereoField,  0.860f, 0.24f, 1.000f, 0.46f },
+
+    { ModuleType::milkdrop,     0.000f, 0.46f, 0.245f, 0.71f },
+    { ModuleType::visualStage,  0.245f, 0.46f, 0.405f, 0.71f },
+    { ModuleType::harmonicRoll, 0.405f, 0.46f, 0.620f, 0.71f },
+    { ModuleType::phase,        0.620f, 0.46f, 0.740f, 0.71f },
+    { ModuleType::dynamics,     0.740f, 0.46f, 0.860f, 0.71f },
+    { ModuleType::vuMeter,      0.860f, 0.46f, 1.000f, 0.71f, "channels", 1.0 },
+
+    { ModuleType::winampPlayer, 0.000f, 0.71f, 0.116f, 1.00f },
+    { ModuleType::trackCard,    0.116f, 0.71f, 0.405f, 1.00f, "style", 0.0 },
+    { ModuleType::utility,      0.405f, 0.71f, 0.545f, 1.00f },
+    { ModuleType::systemMonitor,0.545f, 0.71f, 0.720f, 1.00f },
+    { ModuleType::tempoKey,     0.720f, 0.71f, 0.860f, 1.00f },
+    { ModuleType::recorder,     0.860f, 0.71f, 1.000f, 1.00f }
 };
 
 // 95) Bar: Beatmaker (0x250)
 static const PresetTile kStripBeatmaker[] =
 {
-    { ModuleType::trackCard,  0.000f, 0.000f, 0.200f, 1.000f, "style", 1.0 },
-    { ModuleType::spectrum,   0.200f, 0.000f, 0.440f, 1.000f, "fillStyle", 3.0 },
-    { ModuleType::wovenScope, 0.440f, 0.000f, 0.660f, 1.000f },
-    { ModuleType::tempoKey,   0.660f, 0.000f, 0.780f, 1.000f },
-    { ModuleType::recorder,   0.780f, 0.000f, 0.890f, 1.000f },
-    { ModuleType::vuMeter,    0.890f, 0.000f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2400f, 1.0000f, "style", 1.0 },
+    { ModuleType::spectrum,       0.2400f, 0.0000f, 0.4400f, 1.0000f, "fillStyle", 3.0 },
+    { ModuleType::wovenScope,     0.4400f, 0.0000f, 0.6100f, 1.0000f },
+    { ModuleType::tempoKey,       0.6100f, 0.0000f, 0.7500f, 1.0000f },
+    { ModuleType::recorder,       0.7500f, 0.0000f, 0.8900f, 1.0000f },
+    { ModuleType::vuMeter,        0.8900f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0 }
 };
 
 // 96) Bar: Mastering (0x250)
 static const PresetTile kStripMastering[] =
 {
-    { ModuleType::loudness,  0.000f, 0.000f, 0.180f, 1.000f, "style", 1.0 },
-    { ModuleType::dynamics,  0.180f, 0.000f, 0.340f, 1.000f },
-    { ModuleType::spectrum,  0.340f, 0.000f, 0.620f, 1.000f, "fillStyle", 0.0, "peakHold", 1.0 },
-    { ModuleType::phase,     0.620f, 0.000f, 0.760f, 1.000f },
-    { ModuleType::stereoMap, 0.760f, 0.000f, 0.900f, 1.000f, "mode", 1.0 },
-    { ModuleType::vuMeter,   0.900f, 0.000f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::vuMeter,        0.0000f, 0.0000f, 0.1700f, 1.0000f, "meterType", 1.0 },
+    { ModuleType::spectrum,       0.1700f, 0.0000f, 0.4600f, 1.0000f, "fillStyle", 0.0, "peakHold", 1.0 },
+    { ModuleType::phase,          0.4600f, 0.0000f, 0.5800f, 1.0000f },
+    { ModuleType::stereoMap,      0.5800f, 0.0000f, 0.7400f, 1.0000f, "mode", 1.0 },
+    { ModuleType::dynamics,       0.7400f, 0.0000f, 0.8700f, 1.0000f },
+    { ModuleType::loudness,       0.8700f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 97) Bar: Lo-Fi Radio (0x250)
 static const PresetTile kStripRadio[] =
 {
-    { ModuleType::trackCard, 0.000f, 0.000f, 0.220f, 1.000f, "style", 1.0 },
-    { ModuleType::utility,   0.220f, 0.000f, 0.340f, 1.000f, "tool", 5.0, "clkStyle", 1.0 },
-    { ModuleType::spectrum,  0.340f, 0.000f, 0.600f, 1.000f, "fillStyle", 0.0 },
-    { ModuleType::waveform,  0.600f, 0.000f, 0.780f, 1.000f, "colorSource", 1.0 },
-    { ModuleType::vuMeter,   0.780f, 0.000f, 0.900f, 1.000f, "meterType", 0.0, "channels", 1.0 },
-    { ModuleType::utility,   0.900f, 0.000f, 1.000f, 1.000f, "tool", 6.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 0.2300f, 1.0000f, "style", 1.0 },
+    { ModuleType::utility,        0.2300f, 0.0000f, 0.3700f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::spectrum,       0.3700f, 0.0000f, 0.5800f, 1.0000f, "fillStyle", 0.0 },
+    { ModuleType::waveform,       0.5800f, 0.0000f, 0.7400f, 1.0000f, "colorSource", 1.0 },
+    { ModuleType::vuMeter,        0.7400f, 0.0000f, 0.8700f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::utility,        0.8700f, 0.0000f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
 
 // 98) Side: Beatmaker (360x0)
 static const PresetTile kSideBeatmaker[] =
 {
-    { ModuleType::trackCard,    0.000f, 0.000f, 1.000f, 0.170f },
-    { ModuleType::tempoKey,     0.000f, 0.170f, 1.000f, 0.310f },
-    { ModuleType::recorder,     0.000f, 0.310f, 1.000f, 0.540f },
-    { ModuleType::spectrum,     0.000f, 0.540f, 1.000f, 0.740f },
-    { ModuleType::oscilloscope, 0.000f, 0.740f, 1.000f, 0.880f },
-    { ModuleType::vuMeter,      0.000f, 0.880f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1500f },
+    { ModuleType::tempoKey,       0.0000f, 0.1500f, 0.5000f, 0.4000f },
+    { ModuleType::vuMeter,        0.5000f, 0.1500f, 1.0000f, 0.4000f, "meterType", 1.0 },
+    { ModuleType::recorder,       0.0000f, 0.4000f, 1.0000f, 0.7000f },
+    { ModuleType::spectrum,       0.0000f, 0.7000f, 0.5200f, 1.0000f },
+    { ModuleType::oscilloscope,   0.5200f, 0.7000f, 1.0000f, 1.0000f }
 };
 
 // 99) Side: Mastering (360x0)
 static const PresetTile kSideMastering[] =
 {
-    { ModuleType::loudness,  0.000f, 0.000f, 1.000f, 0.200f, "style", 1.0 },
-    { ModuleType::dynamics,  0.000f, 0.200f, 1.000f, 0.380f },
-    { ModuleType::spectrum,  0.000f, 0.380f, 1.000f, 0.580f, "fillStyle", 0.0, "peakHold", 1.0 },
-    { ModuleType::phase,     0.000f, 0.580f, 1.000f, 0.740f },
-    { ModuleType::stereoMap, 0.000f, 0.740f, 1.000f, 0.880f, "mode", 1.0 },
-    { ModuleType::vuMeter,   0.000f, 0.880f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::loudness,       0.0000f, 0.0000f, 0.5000f, 0.2400f, "style", 1.0 },
+    { ModuleType::dynamics,       0.5000f, 0.0000f, 1.0000f, 0.2400f },
+    { ModuleType::spectrum,       0.0000f, 0.2400f, 1.0000f, 0.5600f, "fillStyle", 0.0, "peakHold", 1.0 },
+    { ModuleType::stereoMap,      0.0000f, 0.5600f, 1.0000f, 0.7700f, "mode", 1.0 },
+    { ModuleType::phase,          0.0000f, 0.7700f, 0.5000f, 1.0000f },
+    { ModuleType::vuMeter,        0.5000f, 0.7700f, 1.0000f, 1.0000f, "meterType", 1.0 }
 };
 
 // 100) Side: Visuals (360x0)
 static const PresetTile kSideVisuals[] =
 {
-    { ModuleType::milkdrop,    0.000f, 0.000f, 1.000f, 0.340f },
-    { ModuleType::visualStage, 0.000f, 0.340f, 1.000f, 0.580f, "polar_mode", 0.0 },
-    { ModuleType::wovenScope,  0.000f, 0.580f, 1.000f, 0.780f },
-    { ModuleType::spectrum,    0.000f, 0.780f, 1.000f, 0.900f },
-    { ModuleType::vuMeter,     0.000f, 0.900f, 1.000f, 1.000f, "meterType", 1.0 }
+    { ModuleType::milkdrop,       0.0000f, 0.0000f, 1.0000f, 0.4000f },
+    { ModuleType::visualStage,    0.0000f, 0.4000f, 0.5200f, 0.6200f, "polar_mode", 0.0 },
+    { ModuleType::vuMeter,        0.5200f, 0.4000f, 1.0000f, 0.6200f, "meterType", 1.0 },
+    { ModuleType::wovenScope,     0.0000f, 0.6200f, 1.0000f, 0.8200f },
+    { ModuleType::spectrum,       0.0000f, 0.8200f, 1.0000f, 1.0000f }
 };
 
 bool isFullScreenTilePreset (int presetId)
@@ -2048,7 +2093,8 @@ bool isFullScreenTilePreset (int presetId)
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullDualVisualStage
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullBroadcastControl
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullSoundDesignerWall
-        || presetId == (int) ModuleWorkspace::LayoutPreset::fullLofiRadioLounge;
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullLofiRadioLounge
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullModuleTestBench;
 }
 
 PresetLayoutSpec resolvePresetSpec (int presetId)
@@ -2110,8 +2156,9 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kStripVisuals, (int) std::size (kStripVisuals), 0, 250 };
         case LP::stickBarDesk:
             return { kStripDeskCompanion, (int) std::size (kStripDeskCompanion), 0, 250 };
-        case LP::verticalLeft:
         case LP::verticalRight:
+            return { kSideRight, (int) std::size (kSideRight), 360, 0 };
+        case LP::verticalLeft:
             return { kSideClassic, (int) std::size (kSideClassic), 360, 0 };
         case LP::stickSideTranscriber:
             return { kSideTranscriber, (int) std::size (kSideTranscriber), 360, 0 };
@@ -2227,6 +2274,8 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetFullBroadcastControl, (int) std::size (kPresetFullBroadcastControl), 0, 0 };
         case LP::fullSoundDesignerWall:
             return { kPresetFullSoundDesignerWall, (int) std::size (kPresetFullSoundDesignerWall), 0, 0 };
+        case LP::fullModuleTestBench:
+            return { kPresetFullModuleTestBench, (int) std::size (kPresetFullModuleTestBench), 0, 0 };
         case LP::fullLofiRadioLounge:
             return { kPresetFullLofiRadioLounge, (int) std::size (kPresetFullLofiRadioLounge), 0, 0 };
         case LP::stickBarBeatmaker:
@@ -2241,8 +2290,9 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kSideMastering, (int) std::size (kSideMastering), 360, 0 };
         case LP::stickSideVisuals:
             return { kSideVisuals, (int) std::size (kSideVisuals), 360, 0 };
-        case LP::horizontalFull:
         case LP::horizontalBottom:
+            return { kStripBottom, (int) std::size (kStripBottom), 0, 250 };
+        case LP::horizontalFull:
         default:
             return { kStripClassic, (int) std::size (kStripClassic), 0, 250 };
     }
@@ -4178,7 +4228,8 @@ void Y2KmeterAudioProcessorEditor::dockFloatingModule (ModulePanel* panel,
                 {
                     if (state.hasProperty ("presetIndex"))
                         savedMilkdropPresetIdx = (int) state.getProperty ("presetIndex", -1);
-                    panel->restoreModuleSpecificState (state);
+                    if (auto* milk = dynamic_cast<MilkdropModule*> (panel))
+                        milk->restoreLiveSnapshot (state, false);
                 }
                 floating_milkdrop_count_ = juce::jmax (0, floating_milkdrop_count_ - 1);
                 milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
@@ -5389,59 +5440,6 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         self->repaint();
     });
 
-    // Logo 进程级静态软件位图缓存（SoftwareImageType，预缩至最大水印边长 1280px）：
-    //   · 原始 logo.png 为 3000×3000 RGBA（解码需 ~36MB），而 PinkXP::drawLogo()
-    //     按工作区短边 80% 绘制（4K@150% DPI 最大约 1093px）；预缩至 1280px
-    //     画质 100% 等价且峰值内存降 5.8×，多开/重开编辑器零重复 PNG 解码；
-    //   · 显式使用 SoftwareImageType 避免静态对象持有任何 Direct2D/COM 资源
-    //     （VST3 DLL 卸载安全）。
-    {
-      static const juce::Image sCachedLogo = []() -> juce::Image {
-        try {
-         #if JUCE_WINDOWS
-          juce::Image decoded = y2k::winwic::decodeMemorySafe (
-              BinaryData::logo_png, (size_t) BinaryData::logo_pngSize, 4096);
-          if (decoded.isNull())
-         #else
-          juce::Image decoded;
-         #endif
-            decoded = juce::ImageFileFormat::loadFrom (
-                BinaryData::logo_png, (size_t) BinaryData::logo_pngSize);
-          if (decoded.isNull())
-            return {};
-
-          constexpr int kMaxLogoSide = 1280;
-          const int srcW = decoded.getWidth();
-          const int srcH = decoded.getHeight();
-          int dstW = srcW;
-          int dstH = srcH;
-          if (srcW > kMaxLogoSide || srcH > kMaxLogoSide)
-          {
-            const float scale = (float) kMaxLogoSide / (float) juce::jmax (srcW, srcH);
-            dstW = juce::jmax (1, juce::roundToInt ((float) srcW * scale));
-            dstH = juce::jmax (1, juce::roundToInt ((float) srcH * scale));
-          }
-
-          juce::Image soft (juce::Image::ARGB, dstW, dstH, true, juce::SoftwareImageType{});
-          juce::Graphics gg (soft);
-          gg.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-          gg.drawImage (decoded, 0, 0, dstW, dstH, 0, 0, srcW, srcH);
-          return soft;
-        } catch (const std::exception& e) {
-          DBG ("!! Logo load failed (exception): " << e.what());
-          return {};
-        } catch (...) {
-          DBG ("!! Logo load failed (unknown exception)");
-          return {};
-        }
-      }();
-      logoImage = sCachedLogo;
-    }
-    if (logoImage.isNull()) {
-      DBG("!! Logo image is null after load: size="
-          << BinaryData::logo_pngSize << " bytes");
-    }
-
     // 从 Processor 读回上次保存的 Milkdrop 整体视觉状态（染色 + 效果），
     // 实现关闭→重开复原。
     milkdrop_visual_state_ = processor.getSavedMilkdropVisualState();
@@ -5720,8 +5718,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (panel->getModuleType() == ModuleType::milkdrop)
         {
             auto currentModuleState = panel->saveModuleSpecificState();
-            if (currentModuleState.isValid())
-                panel->restoreModuleSpecificState (currentModuleState);
+            if (auto* milk = dynamic_cast<MilkdropModule*> (panel); milk && currentModuleState.isValid())
+                milk->restoreLiveSnapshot (currentModuleState, false);
         }
 
         // 模块离开 Editor 上下文前，把 Editor 侧为其创建的 GPU 资源排入延迟回收队列
@@ -8826,7 +8824,7 @@ void Y2KmeterAudioProcessorEditor::seedDefaultModules()
 //   · presetId = 2 (horizontalFull) → 拉伸顶层窗口到当前屏幕宽，默认模块横向
 //                                      等分 canvas，高度撑满 canvas
 //   · presetId = 14/15/16           → 全屏磁贴预设（存档布局 + 模块默认设置），
-//                                      详见 applyFullScreenTilePreset()
+//                                      详见 resizeToFullScreenForPreset()
 // ----------------------------------------------------------
 static juce::String layoutPresetDisplayName (int presetId)
 {
@@ -8927,6 +8925,7 @@ static juce::String layoutPresetDisplayName (int presetId)
         case LP::fullBroadcastControl:        return "Full: Broadcast Control Room";
         case LP::fullSoundDesignerWall:       return "Full: Sound Designer Wall";
         case LP::fullLofiRadioLounge:         return "Full: Lo-Fi Radio Lounge";
+        case LP::fullModuleTestBench:        return "Full: Module Test Bench";
         case LP::stickBarBeatmaker:           return "Bar: Beatmaker";
         case LP::stickBarMastering:           return "Bar: Mastering";
         case LP::stickBarRadio:               return "Bar: Lo-Fi Radio";
@@ -9006,7 +9005,6 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     activeLayoutPresetId_     = presetId;
     activePresetDisplayName_  = layoutPresetDisplayName (presetId);
     activeVerticalPresetSlug_ = verticalSlugForLayoutPresetId (presetId);
-    workspace->setActiveLayoutPresetId (presetId);
     y2k::ach::reportLayoutPresetApplied (presetId);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
@@ -9071,30 +9069,13 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     workspace->clearAllModules();
 
     // 统一归一化 8px 网格磁贴铺排器（相邻模块共享同一网格边，零缝隙、零重叠）
-    auto placeNormalizedTiles = [this] (juce::Rectangle<int> canvas, const PresetTile* tiles, int tileCount)
+    auto placeNormalizedTiles = [this, presetId] (juce::Rectangle<int> canvas, const PresetTile* tiles, int tileCount)
     {
         if (workspace == nullptr || tiles == nullptr || tileCount <= 0)
             return;
 
-        constexpr int kGrid = 8;
-        const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
-        const int xR = (canvas.getRight()  / kGrid) * kGrid;
-        const int yT = ((canvas.getY() + kGrid - 1) / kGrid) * kGrid;
-        const int yB = (canvas.getBottom() / kGrid) * kGrid;
-        const int usableW = juce::jmax (kGrid, xR - xL);
-        const int usableH = juce::jmax (kGrid, yB - yT);
-
-        auto mapX = [&] (float u)
-        {
-            const int cells = juce::roundToInt ((double) u * (double) usableW / (double) kGrid);
-            return juce::jlimit (xL, xR, xL + cells * kGrid);
-        };
-        auto mapY = [&] (float v)
-        {
-            const int cells = juce::roundToInt ((double) v * (double) usableH / (double) kGrid);
-            return juce::jlimit (yT, yB, yT + cells * kGrid);
-        };
-
+        PresetAxis xs, ys;
+        std::vector<std::unique_ptr<ModulePanel>> panels ((size_t) tileCount);
         for (int i = 0; i < tileCount; ++i)
         {
             const auto& t = tiles[i];
@@ -9121,19 +9102,36 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
                 resolvedType = ModuleType::tempoKey;
             }
 
-            auto panel = createModule (resolvedType);
+            // The bench already has a tempo display. Give its standalone-only
+            // player slot to the clock when no player can be embedded.
+            const bool useClock = presetId == (int) ModuleWorkspace::LayoutPreset::fullModuleTestBench
+                               && t.type == ModuleType::winampPlayer && resolvedType != t.type;
+            auto panel = createModule (useClock ? ModuleType::utility : resolvedType);
             if (panel == nullptr) continue;
 
-            applyPresetTileParams (*panel, t);
+            if (useClock)
+                applyPresetTileParams (*panel, { ModuleType::utility, t.x0, t.y0, t.x1, t.y1, "tool", 5.0 });
+            else
+                applyPresetTileParams (*panel, t);
 
-            const int x0 = mapX (t.x0);
-            const int y0 = mapY (t.y0);
-            const int x1 = mapX (t.x1);
-            const int y1 = mapY (t.y1);
-            const int maxW = juce::jmax (kGrid, canvas.getRight()  - x0);
-            const int maxH = juce::jmax (kGrid, canvas.getBottom() - y0);
-            const int w  = juce::jmin (maxW, juce::jmax (panel->getMinWidth(),  x1 - x0));
-            const int h  = juce::jmin (maxH, juce::jmax (panel->getMinHeight(), y1 - y0));
+            // The docked Winamp deck has three stacked sections at 50% minimum scale.
+            const bool player = panel->getModuleType() == ModuleType::winampPlayer;
+            xs.add (t.x0, t.x1, player ? 138 : panel->getMinWidth());
+            ys.add (t.y0, t.y1, player ? 174 : panel->getMinHeight());
+            panels[(size_t) i] = std::move (panel);
+        }
+
+        xs.fit (canvas.getX(), canvas.getRight());
+        ys.fit (canvas.getY(), canvas.getBottom());
+        for (int i = 0; i < tileCount; ++i)
+        {
+            auto& panel = panels[(size_t) i];
+            if (panel == nullptr) continue;
+            const auto& t = tiles[i];
+            const int x0 = xs.edges.at (t.x0);
+            const int y0 = ys.edges.at (t.y0);
+            const int w = xs.edges.at (t.x1) - x0;
+            const int h = ys.edges.at (t.y1) - y0;
 
             // Directive 1: Automatically reset Winamp to original built-in default vector skin
             // when applying ANY layout preset containing Winamp (prevents shaped skin clipping, preserves playlist!)
@@ -9381,7 +9379,14 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     }
     else if (isFullScreenTilePreset (presetId))
     {
-        applyFullScreenTilePreset (presetId);
+        const auto spec = resolvePresetSpec (presetId);
+        resizeToFullScreenForPreset();
+        placeNormalizedTiles (workspace->getCanvasArea(), spec.tiles, spec.count);
+       #if JUCE_MAC
+        if (juce::JUCEApplicationBase::isStandaloneApp() && ! PinkXP::isTransparentBackdrop())
+            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent()))
+                rw->setFullScreen (true);
+       #endif
     }
     else
     {
@@ -9432,6 +9437,10 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         workspace->addModule (std::move (virtuPet), false);
     }
 
+    // Initial startup has no outer undo transaction. Publish the selection after
+    // inserting all panels so structural edits cannot clear the current ID.
+    workspace->setActiveLayoutPresetId (presetId);
+
     // 手动回写布局到 Processor（clearAllModules + 批量 addModule 会触发多次
     // onLayoutChanged，我们在这里统一再写一次确保最终态被持久化）
     //   · v2.8.5：写入当前活动槽（stick 期间 = 对应的 T/B 槽）
@@ -9471,25 +9480,10 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 }
 
 // ----------------------------------------------------------
-// 全屏磁贴预设（14/15/16）
-//   · 窗口几何与 Preset 10 (Only Milkdrop) 一致：Windows 铺满 userArea
-//     （物理口径 rcWork，兼容混合 DPI），macOS 铺满 totalArea 后进入原生
-//     全屏；resizeLimits 锁死到全屏尺寸。
-//   · 模块按静态表的参考画布（2560×1328）归一化映射到实际 canvas，边界
-//     统一吸附到 8px 网格 → 相邻模块共享同一条边界，密排无缝隙。
-//   · 只调用 createModule()：每个模块保持自己独立的默认设置，不套用存档
-//     里的颜色 / 缩放 / Milkdrop 预设等任何内部状态。
-//     唯一例外：静态表里 tile.mode >= 0 的磁贴会显式套用显示模式
-//     （波形 / X-Y / 李萨如、左 / 右 / 双声道、PAN / MONO、Classic / Sharp），
-//     因为同一预设里同类模块原本就用了不同模式，丢掉就会几块画面重复。
+// Windows 按物理工作区铺满，macOS 保留透明背景下的桌面可见性。
 // ----------------------------------------------------------
-void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
+void Y2KmeterAudioProcessorEditor::resizeToFullScreenForPreset()
 {
-    if (workspace == nullptr) return;
-
-    const auto spec = resolvePresetSpec (presetId);
-    if (spec.tiles == nullptr || spec.count <= 0) return;
-
     auto* top = getTopLevelComponent();
     if (top == nullptr) top = this;
 
@@ -9559,56 +9553,6 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
             y2kMoveWindowToRectPx (top, safeWorkPx);
         y2kReapplyDwmTransparencyIfActive (top);
     }
-   #endif
-
-    const auto canvas = workspace->getCanvasArea();
-    constexpr int kGrid = 8;
-
-    const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
-    const int xR = (canvas.getRight()  / kGrid) * kGrid;
-    const int yT = ((canvas.getY() + kGrid - 1) / kGrid) * kGrid;
-    const int yB = (canvas.getBottom() / kGrid) * kGrid;
-    const int usableW = juce::jmax (kGrid, xR - xL);
-    const int usableH = juce::jmax (kGrid, yB - yT);
-
-    auto mapX = [&] (float u)
-    {
-        const int cells = juce::roundToInt ((double) u * (double) usableW / (double) kGrid);
-        return juce::jlimit (xL, xR, xL + cells * kGrid);
-    };
-    auto mapY = [&] (float v)
-    {
-        const int cells = juce::roundToInt ((double) v * (double) usableH / (double) kGrid);
-        return juce::jlimit (yT, yB, yT + cells * kGrid);
-    };
-
-    for (int i = 0; i < spec.count; ++i)
-    {
-        const auto& t = spec.tiles[i];
-        auto panel = createModule (t.type);
-        if (panel == nullptr) continue;
-
-        applyPresetTileParams (*panel, t);
-
-        if (auto* md = dynamic_cast<MilkdropModule*> (panel.get()))
-            md->setFollowTheme (true, /*recordUndo=*/false);
-
-        const int x0 = mapX (t.x0);
-        const int y0 = mapY (t.y0);
-        const int x1 = mapX (t.x1);
-        const int y1 = mapY (t.y1);
-        const int maxW = juce::jmax (kGrid, canvas.getRight()  - x0);
-        const int maxH = juce::jmax (kGrid, canvas.getBottom() - y0);
-        const int w  = juce::jmin (maxW, juce::jmax (panel->getMinWidth(),  x1 - x0));
-        const int h  = juce::jmin (maxH, juce::jmax (panel->getMinHeight(), y1 - y0));
-        panel->setBounds (x0, y0, w, h);
-        workspace->addModule (std::move (panel), false);
-    }
-
-   #if JUCE_MAC
-    if (juce::JUCEApplicationBase::isStandaloneApp() && ! macBackdropSafe)
-        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
-            rw->setFullScreen (true);
    #endif
 }
 
@@ -10874,6 +10818,36 @@ void Y2KmeterAudioProcessorEditor::setStickSuspendedForWallpaper (bool suspended
    #endif
 }
 
+// Decode each skin once on first use. Keep only software images across editor
+// instances so no device resources survive a plugin window being closed.
+static juce::Image workspaceLogoForSkin (PinkXP::SkinId skin)
+{
+    struct Logo { const char* bytes; int size; };
+    static const Logo artwork[] = {
+        { BinaryData::workspace_pixel_png,  BinaryData::workspace_pixel_pngSize },
+        { BinaryData::workspace_chrome_png, BinaryData::workspace_chrome_pngSize },
+        { BinaryData::workspace_modern_png, BinaryData::workspace_modern_pngSize },
+        { BinaryData::workspace_glass_png,  BinaryData::workspace_glass_pngSize },
+        { BinaryData::workspace_neon_png,   BinaryData::workspace_neon_pngSize },
+        { BinaryData::workspace_crt_png,    BinaryData::workspace_crt_pngSize }
+    };
+    static_assert (std::size (artwork) == (size_t) PinkXP::SkinId::crt + 1);
+    static std::array<juce::Image, std::size (artwork)> images;
+    const auto index = (size_t) PinkXP::skinFromInt ((int) skin);
+    auto& image = images[index];
+    if (image.isNull())
+    {
+        const auto& asset = artwork[index];
+       #if JUCE_WINDOWS
+        image = y2k::winwic::decodeMemorySafe (asset.bytes, (size_t) asset.size, 1280);
+       #endif
+        if (image.isNull())
+            image = juce::SoftwareImageType().convert (
+                juce::ImageFileFormat::loadFrom (asset.bytes, (size_t) asset.size));
+    }
+    return image;
+}
+
 void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
 {
     // P6 · 跨实例共享桌面纹理：
@@ -10991,6 +10965,15 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
             juce::Graphics::ScopedSaveState save (g);
             g.reduceClipRegion (wsBounds);
 
+            // Invalidate the composite before both cached and live-resize draws.
+            const auto skin = PinkXP::getCurrentSkin();
+            if (workspaceLogoSkin_ != (int) skin)
+            {
+                logoImage = workspaceLogoForSkin (skin);
+                workspaceLogoSkin_ = (int) skin;
+                desktopCacheDirty = true;
+            }
+
             if (PinkXP::isThemeLivePreviewActive() || PinkXP::isInteractiveWindowResizeActive())
             {
                 // 拖动实时调色 / 窗口边界实时拖拽缩放期：直接用 GPU 轻量渐变/纯色 + 缓存 Logo 绘制，
@@ -11011,7 +10994,7 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
                 else
                 {
                     PinkXP::drawDesktop (g, getLocalBounds());
-                    if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop())
+                    if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop() && ! PinkXP::isChromaKeySkin())
                         PinkXP::drawLogo (g, wsBounds, logoImage);
                 }
             }
@@ -14610,7 +14593,7 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildPureMeterContextMenu (ModuleP
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
-    menu.addItem (1, y2k::tr ("Exit Hide Mode (Show UI)   [Esc]"));
+    menu.addItem (1, y2k::tr ("Exit Focus Mode   [Esc]"));
 
     const bool canRemoveFloating = (sourcePanel != nullptr
                                     && sourcePanel->isFloating()
@@ -17547,6 +17530,13 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
   const auto presetsDir = useLike
                               ? FindMilkdropLikeDir()
                               : FindMilkdropAssetsDir ("milkdrop_presets");
+  const auto mask = GetMilkdropPresetFilterMask();
+  const bool all = IsMilkdropPresetFilterMatchAll();
+  auto permitted = [mask, all] (const juce::File& f)
+  {
+    return y2k::milkdrop::presetMatchesTagFilter (
+        y2k::milkdrop::resolvePresetTagsForPath (f.getFullPathName().toStdString()), mask, all);
+  };
   if (! presetsDir.isDirectory())
     return {};
 
@@ -17561,7 +17551,7 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
     if (y2k::preset::isSafeMilkdropPresetFileName (targetFn))
     {
       const auto exact = presetsDir.getChildFile (targetFn);
-      if (exact.existsAsFile())
+      if (exact.existsAsFile() && permitted (exact))
         return exact.getFullPathName();
     }
   }
@@ -17572,13 +17562,18 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
     const auto pattern = juce::String::formatted ("%04d_*.milk", preferredIndex + 1);
     for (const auto& entry : juce::RangedDirectoryIterator (
              presetsDir, false, pattern, juce::File::findFiles))
-      return entry.getFile().getFullPathName();
+      if (permitted (entry.getFile())) return entry.getFile().getFullPathName();
   }
 
   // 2) 兜底：单步目录迭代取首个 .milk 文件 (<0.5ms)，不扫描剩余 9,920 个文件
+  // Bound GL-thread work. Rare/empty combinations wait for the async catalogue.
+  int remaining = 32;
   for (const auto& entry : juce::RangedDirectoryIterator (
            presetsDir, false, "*.milk", juce::File::findFiles))
-    return entry.getFile().getFullPathName();
+  {
+    if (permitted (entry.getFile())) return entry.getFile().getFullPathName();
+    if (--remaining == 0) break;
+  }
 
   return {};
 }
@@ -17709,9 +17704,8 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     const int preferred = milkdrop_requested_preset_jump_.exchange (-1);
     milkdrop_startup_jump_fallback_ = preferred;
     const juce::String fastPath = findFastInitialMilkdropPresetPath (useLike, preferred);
-    if (fastPath.isNotEmpty())
+    if (fastPath.isNotEmpty() && loadMilkdropPresetPathInternal (fastPath, preferred >= 0 ? preferred : 0, 1))
     {
-      loadMilkdropPresetPathInternal (fastPath, preferred >= 0 ? preferred : 0, 1);
       milkdrop_current_preset_ = (preferred >= 0) ? preferred : 0;
       milkdrop_current_preset_ui_.store (milkdrop_current_preset_);
     }
@@ -18502,6 +18496,12 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
       }
     }
 
+    if (activeFilter != 0u && rec.index >= 0)
+    {
+      const int matched = StepMilkdropFilteredPresetIndex (rec.index, 0);
+      rec.shouldReload = rec.shouldReload || matched != rec.index;
+      rec.index = matched;
+    }
     milkdrop_current_preset_ = rec.index;
     milkdrop_current_preset_ui_.store (rec.index);
 
@@ -18564,6 +18564,15 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
     }
   }
 
+  // A newly added module can reuse an already-running editor renderer.
+  // Revalidate even when no jump was queued or the new selection is empty.
+  if (milkdrop_recheck_filter_.exchange (false) && ! switched
+      && (milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u))
+  {
+    milkdrop_current_preset_ = StepMilkdropFilteredPresetIndex (milkdrop_current_preset_, 0);
+    milkdrop_current_preset_ui_.store (milkdrop_current_preset_);
+    switched = milkdrop_current_preset_ >= 0;
+  }
   if (switched) {
     milkdrop_requested_wave_reload_.store (false, std::memory_order_release);
     LoadMilkdropPresetInternal();
@@ -18625,7 +18634,8 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPreLock()
 
   const bool presetSwitched = processPendingMilkdropPresetRequests();
 
-  if (milkdrop_pre_w_ > 0 && milkdrop_pre_h_ > 0)
+  if (milkdrop_current_preset_ >= 0 && (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) == 0u
+      && milkdrop_pre_w_ > 0 && milkdrop_pre_h_ > 0)
   {
     milkdrop_pre_blit_fbo_ = renderMilkdropFrameCore (milkdrop_pre_w_, milkdrop_pre_h_, presetSwitched);
     milkdrop_pre_done_ = true;
@@ -18921,6 +18931,11 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   const bool latePresetSwitch = processPendingMilkdropPresetRequests();
   if (latePresetSwitch)
     milkdrop_pre_done_ = false;
+  if (milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u)
+  {
+    milkdrop_pre_done_ = false;
+    return;
+  }
 
   // 收集最大模块尺寸 → projectM 窗口和 offscreen FBO 大小
   int max_w = 256, max_h = 256;
@@ -19557,6 +19572,7 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_loaded_preset_path_.clear();
   }
+  milkdrop_loaded_risks_ = 0u;
   milkdrop_current_preset_ = 0;
   milkdrop_current_preset_ui_.store(-1);
   milkdrop_startup_jump_fallback_ = -1;
@@ -19788,6 +19804,10 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
     return false;
   }
 
+  const auto risks = y2k::milkdrop::resolvePresetTagsForPath (path.toStdString())
+                     & y2k::milkdrop::kDefaultExclusions;
+  if ((risks & GetMilkdropPresetFilterMask()) != 0u)
+    return false;
   auto& api = projectm_api::Api::instance();
   if (api.hasLoadPresetData()) {
     juce::File f(path);
@@ -19807,6 +19827,7 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
       {
         const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
         milkdrop_loaded_preset_path_ = path;
+        milkdrop_loaded_risks_ = risks;
       }
       return true;
     } else if (dOn) {
@@ -19826,6 +19847,7 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_loaded_preset_path_ = path;
+    milkdrop_loaded_risks_ = risks;
   }
   return true;
 }
@@ -19849,8 +19871,13 @@ void Y2KmeterAudioProcessorEditor::LoadMilkdropPresetInternal() {
     return;
   }
 
+  milkdrop_current_preset_ = StepMilkdropFilteredPresetIndex (milkdrop_current_preset_, 0);
+  milkdrop_current_preset_ui_.store (milkdrop_current_preset_);
+  if (milkdrop_current_preset_ < 0)
+    return;
   const juce::String path = MilkdropPresetPathAt (milkdrop_current_preset_);
-  loadMilkdropPresetPathInternal (path, milkdrop_current_preset_, total);
+  if (! loadMilkdropPresetPathInternal (path, milkdrop_current_preset_, total))
+    milkdrop_current_preset_ = -1;
 }
 
 // ---- Bridge APIs（供 MilkdropModule 调用）----
@@ -19951,6 +19978,7 @@ void Y2KmeterAudioProcessorEditor::SetMilkdropPresetFilter (uint32_t tagMask, bo
 {
   milkdrop_filter_mask_.store (tagMask & y2k::milkdrop::kAllPresetTagsMask, std::memory_order_release);
   milkdrop_filter_match_all_.store (matchAll, std::memory_order_release);
+  milkdrop_recheck_filter_.store (true, std::memory_order_release);
 }
 
 int Y2KmeterAudioProcessorEditor::GetMilkdropFilteredPresetCount() const
@@ -23405,7 +23433,8 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
     if (slot == nullptr || slot->state.load (std::memory_order_acquire) != 1)
         return;
 
-    if (editorBeingDestructed.load (std::memory_order_acquire) || milkdrop_pm_handle_ == nullptr)
+    if (editorBeingDestructed.load (std::memory_order_acquire) || milkdrop_pm_handle_ == nullptr
+        || milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u)
     {
         slot->state.store (3 /*failed*/, std::memory_order_release);
         return;

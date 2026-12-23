@@ -1099,6 +1099,7 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
                                                juce::Component* referenceComponent)
 {
     anchorScreenRc_ = anchorScreenRect;
+    popupSlot_ = {};
     targetMonitor_  = y2k::ui::popup_guard::resolveSingleMonitor (referenceComponent, anchorScreenRect);
     displayAreaRc_  = ! targetMonitor_.logicalWorkArea.isEmpty()
                           ? targetMonitor_.logicalWorkArea
@@ -1141,21 +1142,32 @@ void PresetAccordionPopup::updatePopupDesktopBounds()
         return;
     }
 
-    int x = anchorScreenRc_.getX();
-    int y = anchorScreenRc_.getBottom() + 2;
-
-    if (! displayAreaRc_.isEmpty())
+    // Pick a side just once. The top left (and thus every sticky control)
+    // stays fixed through expansion, collapse, search and preset changes.
+    if (popupSlot_.isEmpty())
     {
-        // Flip above anchor button if opening downward would clip the taskbar / bottom edge
-        if (y + sz.y > displayAreaRc_.getBottom() - 4
-            && anchorScreenRc_.getY() - sz.y - 2 >= displayAreaRc_.getY() + 4)
-        {
-            y = anchorScreenRc_.getY() - sz.y - 2;
-        }
+        const auto work = displayAreaRc_.reduced (4);
+        const int below = anchorScreenRc_.getBottom() + 2;
+        const int above = anchorScreenRc_.getY() - 2;
+        // Backdrop controls live above the viewport. Reserve space for them
+        // and a usable list even if this is a one-group Stick menu.
+        const int extra = state_.backdropExpanded ? 0
+            : (int) state_.backdropItems.size() * (PinkXP::ui (25) + PinkXP::ui (2));
+        const int listSpace = (int) state_.groups.size() * PinkXP::ui (kGroupRowH);
+        const int reserve = juce::jmax (0, extra + (state_.groups.empty() ? 0 : PinkXP::ui (kGroupRowH + kPresetRowH)) - listSpace);
+        const int needed = juce::jmin (work.getHeight(), sz.y + reserve);
+        const bool down = below + needed <= work.getBottom()
+                       || (above - needed < work.getY() && work.getBottom() - below >= above - work.getY());
+        const int y = down ? below : above - needed;
+        popupSlot_ = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+            { anchorScreenRc_.getX(), y, sz.x, needed }, displayAreaRc_, 4);
+        const int limit = down ? work.getBottom() : juce::jmin (work.getBottom(), above);
+        popupSlot_.setHeight (juce::jmax (popupSlot_.getHeight(), limit - popupSlot_.getY()));
     }
-
-    const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
-        { x, y, sz.x, sz.y }, displayAreaRc_, 4);
+    // Keep an upward menu flush with its trigger even with few search hits.
+    const bool opensUp = popupSlot_.getBottom() == anchorScreenRc_.getY() - 2;
+    const auto clamped = opensUp ? popupSlot_
+                                : popupSlot_.withHeight (juce::jmin (sz.y, popupSlot_.getHeight()));
 
     // Guard: resizing/moving the temporary desktop peer on group toggle must never be mistaken
     // for a focus loss / outside interaction that dismisses the popup.
@@ -1243,17 +1255,34 @@ void PresetAccordionPopup::toggleBackdropSection()
 void PresetAccordionPopup::toggleGroupAt (int groupIndex)
 {
     state_.toggleGroup (groupIndex);
-    if (listViewport_ != nullptr)
-        listViewport_->setViewPosition (0, 0);
     if (desktopPopup_)
         updatePopupDesktopBounds();
     else
         rebuildRowLayouts();
+    revealGroup (groupIndex);
     updateHoverWireframePreview();
     updateHoverBackdropOptionsFlyout();
     repaint();
     if (listContent_ != nullptr)
         listContent_->repaint();
+}
+
+void PresetAccordionPopup::revealGroup (int groupIndex)
+{
+    using Kind = PresetAccordionVisibleRow::Kind;
+    for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+    {
+        const auto& row = rowLayouts_[(size_t) i].row;
+        if (row.kind != Kind::groupHeader || row.groupIndex != groupIndex)
+            continue;
+        // Put the expanded header at the top and expose as many choices as
+        // possible. Viewport clamps the offset for short groups at the end.
+        if (row.expanded && listViewport_ != nullptr)
+            listViewport_->setViewPosition (0, rowLayouts_[(size_t) i].bounds.getY());
+        else
+            ensureRowVisible (i);
+        return;
+    }
 }
 
 int PresetAccordionPopup::currentScrollY() const noexcept
@@ -2285,7 +2314,7 @@ void PresetAccordionPopup::handlePointerUp (juce::Point<int> popupPt)
     {
         const auto& u = utilCells_[(size_t) hdrUtilIdx].item;
         if (u.enabled && u.id > 0)
-            triggerActionAndDismiss (u.id);
+            triggerAction (u.id);
         return;
     }
 
@@ -2348,7 +2377,10 @@ void PresetAccordionPopup::handlePointerUp (juce::Point<int> popupPt)
     }
 
     if (row.actionId > 0)
-        triggerActionAndDismiss (row.actionId);
+    {
+        state_.focusedRowIndex = idx;
+        triggerAction (row.actionId);
+    }
 }
 
 void PresetAccordionPopup::mouseUp (const juce::MouseEvent& e)
@@ -2436,7 +2468,7 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
         const int actionId = state_.activateFocusedRow();
         if (actionId > 0)
         {
-            triggerActionAndDismiss (actionId);
+            triggerAction (actionId);
         }
         else
         {
@@ -2446,6 +2478,9 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
                 rebuildRowLayouts();
             hoveredRow_ = state_.focusedRowIndex;
             ensureRowVisible (hoveredRow_);
+            if (hoveredRow_ >= 0 && hoveredRow_ < (int) rowLayouts_.size()
+                && rowLayouts_[(size_t) hoveredRow_].row.kind == PresetAccordionVisibleRow::Kind::groupHeader)
+                revealGroup (state_.expandedGroupIndex);
             updateHoverWireframePreview();
             updateHoverBackdropOptionsFlyout();
             repaint();
@@ -2519,8 +2554,10 @@ void PresetAccordionPopup::focusLost (FocusChangeType)
     });
 }
 
-void PresetAccordionPopup::triggerActionAndDismiss (int actionId)
+void PresetAccordionPopup::triggerAction (int actionId)
 {
+    if (dismissed_) return;
+    // Close the desktop peer before the selection can resize or move its owner.
     auto cb = std::move (onActionSelected_);
     onActionSelected_ = nullptr;
     dismiss();

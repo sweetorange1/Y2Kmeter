@@ -11,7 +11,7 @@
 //       textColourId and rendered pixels).
 //   T3: Preset Accordion Scrollbar PinkXPLookAndFeel & Theme-Color Parity
 //       (dark vs light rendered pixel diff across all 6 skins) + Exhaustive
-//       Audit of ALL 100 Built-In Layout Presets (84 standard + 16 Stick),
+//       Audit of ALL 101 Built-In Layout Presets (85 standard + 16 Stick),
 //       search filtering, Layout-ONLY invariant & pre-preset restore banner.
 //   T4: Transparent / Green Screen / Transparent Click-Through 6-Checkbox
 //       Overlay Visibility Matrix (predicates + real offscreen pixel parity).
@@ -28,6 +28,8 @@
 #include <JuceHeader.h>
 
 #include "PluginEditor.h"
+#include "BinaryData.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "PluginProcessor.h"
 #include "source/i18n/Localisation.h"
 #include "source/preset/DeskShortCode.h"
@@ -470,7 +472,7 @@ void runAllTests (const juce::File& dumpDir)
     }
 
     // ========================================================================
-    // T3: Preset Accordion Scrollbar Theme/Skin Parity + ALL 100 Layout Presets Audit
+    // T3: Preset Accordion Scrollbar Theme/Skin Parity + ALL 101 Layout Presets Audit
     // ========================================================================
     {
         applyStyle ("zh-CN", PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP);
@@ -515,9 +517,111 @@ void runAllTests (const juce::File& dumpDir)
                "lnf=" + juce::String (lnfOk ? 1 : 0) + " sbDiffPx=" + juce::String (sbDiffPx)
                + " darkBr=" + juce::String (darkSbBr, 2) + " lightBr=" + juce::String (lightSbBr, 2));
 
+        const auto shotPath = juce::SystemStats::getEnvironmentVariable ("Y2KM_LAYOUT_SCREENSHOTS", {});
+        auto dumpImage = [&] (const juce::Image& img, const juce::String& name)
+        {
+            if (shotPath.isNotEmpty())
+                savePng (img, juce::File (shotPath).getChildFile (name + ".png"));
+        };
+
+        // Compare the editor background, excluding children, to an independent
+        // composition with the expected asset. Switch back to the first skin too.
+        // Earlier tests resize the editor twice in one event turn. Finish that
+        // gesture before comparing the settled, textured desktop to its cache.
+        ed->beginInteractiveWindowResize();
+        ed->endInteractiveWindowResize();
+        check (! PinkXP::isInteractiveWindowResizeActive() && ! PinkXP::isThemeLivePreviewActive(),
+               "T3.1a Desktop is in the settled rendering path");
+        const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt" };
+        bool logosOk = true;
+        juce::String logoDiff;
+        for (int idx : { 0, 1, 2, 3, 4, 5, 0 })
+        {
+            PinkXP::applySkin (PinkXP::skinFromInt (idx));
+            const auto key = juce::String ("workspace_") + artNames[idx] + "_png";
+            int size = 0;
+            const auto* data = BinaryData::getNamedResource (key.toRawUTF8(), size);
+            auto art = data ? y2k::winwic::decodeMemorySafe (data, (size_t) size) : juce::Image {};
+            const auto rc = ws->getBounds();
+            auto base = PinkXP::getSharedDesktopTexture (rc.getWidth(), rc.getHeight());
+            if (! art.isValid() || ! base.isValid()) { logosOk = false; continue; }
+            juce::Image actual (juce::Image::RGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+            { juce::Graphics g (actual); ed->paint (g); }
+            actual = actual.getClippedImage (rc);
+            auto expected = base.createCopy();
+            dumpImage (base, "base-" + juce::String (idx));
+            { juce::Graphics g (expected); PinkXP::drawLogo (g, expected.getBounds(), art); }
+            dumpImage (expected, "expected-" + juce::String (idx));
+            int changed = 0, missed = 0;
+            for (int y = 0; y < rc.getHeight(); y += 4)
+                for (int x = 0; x < rc.getWidth(); x += 4)
+                {
+                    const auto target = expected.getPixelAt (x, y);
+                    if (target == base.getPixelAt (x, y)) continue;
+                    ++changed;
+                    const auto drawn = actual.getPixelAt (x, y);
+                    if (std::abs (drawn.getRed() - target.getRed()) > 4
+                     || std::abs (drawn.getGreen() - target.getGreen()) > 4
+                     || std::abs (drawn.getBlue() - target.getBlue()) > 4) ++missed;
+                }
+            logoDiff << artNames[idx] << " " << missed << "/" << changed << " ";
+            logosOk &= changed > 200 && missed * 20 < changed;
+            dumpImage (actual, "logo-" + juce::String (idx) + "-" + artNames[idx]);
+        }
+        check (logosOk, "T3.1b All six skin logos match their source after live skin changes and return to Pixel XP", logoDiff);
+
         // Exhaustive audit of ALL standard built-in presets in buildPresetAccordionState()
         applyStyle ("zh-CN", PinkXP::ThemeId::starlight, PinkXP::SkinId::crt);
         const auto accState = ws->buildPresetAccordionState();
+        bool visited[102] {};
+        int tested = 0;
+        bool benchOk = false;
+        juce::String geometryErrors;
+        auto audit = [&] (const y2k::ui::PresetAccordionItem& item)
+        {
+            if (item.id <= 0 || item.id > 101 || visited[item.id]) return;
+            visited[item.id] = true;
+            ++tested;
+            const auto canvas = ws->getCanvasArea();
+            bool types[31] {};
+            int scopes = 0, scopeModes = 0;
+            for (int mi = 0; mi < ws->getNumModules(); ++mi)
+            {
+                auto* m = ws->getModule (mi);
+                if (m == nullptr) continue;
+                const auto kind = m->getModuleType();
+                if (kind == ModuleType::virtuPet) continue;
+                if ((int) kind > 0 && (int) kind <= 30) types[(int) kind] = true;
+                if (kind == ModuleType::oscilloscope)
+                {
+                    const int mode = juce::roundToInt (m->getParamValue ("displayMode"));
+                    if (mode >= 0 && mode < 3) scopeModes |= 1 << mode;
+                    ++scopes;
+                }
+                const auto b = m->getBounds();
+                if (b.isEmpty() || ! canvas.contains (b))
+                    geometryErrors << item.id << "/" << mi << " outside " << b.toString() << " ";
+                for (int j = 0; j < mi; ++j)
+                    if (auto* peer = ws->getModule (j); peer && peer->getModuleType() != ModuleType::virtuPet
+                        && b.intersects (peer->getBounds()))
+                        geometryErrors << item.id << "/" << j << "+" << mi << " "
+                                       << peer->getBounds().toString() << " vs " << b.toString() << "  ";
+            }
+            if (item.id == (int) ModuleWorkspace::LayoutPreset::fullModuleTestBench)
+            {
+                benchOk = scopes == 3 && scopeModes == 7 && ws->getNumModules() == 23
+                       && item.formFactorTag == "FULL" && item.wireframeTiles.size() == 23;
+                for (int i = 1; i <= 30; ++i)
+                    if (! isRetiredModuleType ((ModuleType) i) && (ModuleType) i != ModuleType::virtuPet)
+                        benchOk &= types[i];
+            }
+            if (shotPath.isNotEmpty())
+            {
+                ws->setHideRestoreBannerForCapture (true);
+                dumpImage (ed->createComponentSnapshot (ed->getLocalBounds()), "layout-" + juce::String (item.id));
+                ws->setHideRestoreBannerForCapture (false);
+            }
+        };
         int totalStandardPresets = 0;
         int failedPresets = 0;
         juce::String firstFailDetail;
@@ -528,6 +632,7 @@ void runAllTests (const juce::File& dumpDir)
             {
                 ++totalStandardPresets;
                 ws->onLayoutPresetChanged ((ModuleWorkspace::LayoutPreset) item.id);
+                audit (item);
                 const bool hasModules = (ws->getNumModules() > 0);
                 bool hasPet = false;
                 for (int mi = 0; mi < ws->getNumModules(); ++mi)
@@ -548,6 +653,25 @@ void runAllTests (const juce::File& dumpDir)
             }
         }
 
+        // Include the context-specific bar and sidebar menus as well.
+        for (int edge : { 0, 2 })
+        {
+            ws->setStickActive (true, edge);
+            const auto stick = ws->buildPresetAccordionState();
+            for (const auto& group : stick.groups)
+                for (const auto& item : group.items)
+                    if (item.id > 0 && item.id <= 101 && ! visited[item.id])
+                    {
+                        ws->onLayoutPresetChanged ((ModuleWorkspace::LayoutPreset) item.id);
+                        audit (item);
+                    }
+        }
+        ws->setStickActive (false);
+        check (tested == 101 && geometryErrors.isEmpty(),
+               "T3.2a All 101 built-in presets fit without overlapping or off-canvas modules",
+               "tested=" + juce::String (tested) + " " + geometryErrors.substring (0, 1200));
+        check (benchOk, "T3.2b Module Test Bench includes 21 current module types and three different oscilloscopes");
+
         // Verify search finds new doubled presets
         auto countSearchMatches = [&] (const char* q)
         {
@@ -561,10 +685,10 @@ void runAllTests (const juce::File& dumpDir)
         const bool searchLofiOk   = (countSearchMatches ("Lo-Fi") >= 2);
         const bool searchVtuberOk = (countSearchMatches ("VTuber") >= 1);
 
-        check (totalStandardPresets >= 80 && failedPresets == 0 && searchLofiOk && searchVtuberOk
+        check (totalStandardPresets == 85 && failedPresets == 0 && searchLofiOk && searchVtuberOk
                && (int) ModuleWorkspace::LayoutPreset::stickSideVisuals == 100
                && ws->isPresetRestoreBannerVisible(),
-               "T3.2 Exhaustive audit of ALL built-in layout presets (84 standard + 16 Stick = 100 IDs, Layout-ONLY, 0 Pet, search & restore)",
+               "T3.2 Exhaustive audit of ALL built-in layout presets (85 standard + 16 Stick = 101 IDs, Layout-ONLY, 0 Pet, search & restore)",
                "standardCount=" + juce::String (totalStandardPresets) + " failed=" + juce::String (failedPresets)
                + (firstFailDetail.isNotEmpty() ? (" " + firstFailDetail) : juce::String()));
     }

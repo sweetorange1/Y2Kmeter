@@ -501,8 +501,8 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
     using namespace y2k::milkdrop;
 
     // 1. Precomputed 9,921-entry constexpr table invariants
-    check (kPresetTagCount == 18 && kPresetTagGroupCount == 5 && kShippedPresetTagCount == 9921,
-           "T2.1a Taxonomy defines 18 tags across 5 groups and 9,921 shipped table entries");
+    check (kPresetTagCount == 20 && kPresetTagGroupCount == 6 && kShippedPresetTagCount == 9921,
+           "T2.1a Taxonomy defines 18 styles and two exclusions across 6 groups and 9,921 shipped table entries");
 
     bool strictlySorted = true;
     bool allNonZeroValid = true;
@@ -529,7 +529,7 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
             histSummary += juce::String (kPresetTagDefs[(size_t) b].slug) + "=" + juce::String (tagHist[(size_t) b]) + " ";
     }
     check (strictlySorted && allNonZeroValid && allTagsPopulated,
-           "T2.1b All 9,921 constexpr entries have 0 FNV-1a collisions, 100% non-zero 18-bit masks, and balanced 18-tag selectivity",
+           "T2.1b All 9,921 constexpr entries have 0 FNV-1a collisions, 100% non-zero 20-bit masks, and nontrivial coverage for each filter",
            histSummary.trim());
 
     // Verify 100% lookup hit rate against real shipped assets/milkdrop_presets/*.milk on disk
@@ -607,6 +607,41 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                "mask=0x" + juce::String::toHexString ((int) mParticles));
     }
 
+    // Flash / colour exclusions must stay independent of the positive ANY/ALL mode.
+    {
+        const auto white = classifyPresetContent ("test-a.milk", "per_frame_1=invert=above(bass,1.2);\n");
+        const auto rgb = classifyPresetContent ("test-b.milk", "per_frame_1=wave_r=sin(30*time);wave_g=rand(10);\n");
+        const auto slow = classifyPresetContent ("test-c.milk", "per_frame_1=wave_b=sin(time*0.2); // flash=1\n");
+        const auto indirect = classifyPresetContent ("test-d.milk",
+            "per_frame_1=q7=sin(time*32);\ncomp_1=ret=float3(q7,1-q7,q7);\n");
+        const auto fixed = classifyPresetContent ("test-e.milk", "bInvert=1\ncomp_1=ret*=(1-ret)*4;\n");
+        check ((indirect & kDefaultExclusions) == kDefaultExclusions && !(fixed & kDefaultExclusions),
+               "T2.2h Detect fast q-register modulation but keep static inversion and tone mapping");
+        check ((white & kDefaultExclusions) == kExcludeFlashes
+               && (rgb & kDefaultExclusions) == kExcludeFastColours && !(slow & kDefaultExclusions),
+               "T2.2f Detect beat-driven inversion and fast RGB, allow slow colour drift and ignore comments");
+        const auto style = tagBit (PresetTagId::kFractal);
+        const std::vector<uint32_t> mixed { white | style, rgb | style, slow | style, slow };
+        const uint32_t mask = style | kDefaultExclusions;
+        bool bounded = true;
+        for (bool all : { false, true })
+        {
+            bounded &= countFilteredPresets (mixed, kDefaultExclusions, all) == 2
+                    && countFilteredPresets (mixed, kExcludeFlashes, all) == 3
+                    && countFilteredPresets (mixed, kExcludeFastColours, all) == 3
+                    && countFilteredPresets (mixed, mask, all) == 1
+                    && filteredPositionToRawIndex (mixed, 0, mask, all) == 2
+                    && rawIndexToFilteredPosition (mixed, 0, mask, all) == -1
+                    && stepFilteredPresetIndex (mixed, 0, 0, mask, all) == 2
+                    && stepFilteredPresetIndex (mixed, 2, -1, mask, all) == 2
+                    && stepFilteredPresetIndex ({ white, rgb }, 0, 1, kDefaultExclusions, all) == -1
+                    && pickRandomFilteredPresetIndex ({ white, rgb }, 0, kDefaultExclusions, all, 0) == -1;
+            for (int seed = 0; seed < 128; ++seed)
+                bounded &= pickRandomFilteredPresetIndex (mixed, seed % 4, mask, all, seed) == 2;
+        }
+        check (bounded, "T2.2g Exclusion vetoes survive ANY/ALL, random, numbering, restore and empty libraries");
+    }
+
     // 3. MilkdropModule Filter UI, ALL vs ANY, 0-Match Safety, Filtered Navigation & Persistence
     {
         const juce::File catDir = tempDir.getChildFile ("milk_filter_catalog");
@@ -661,9 +696,9 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
 
         check (mod.getTotalLibraryPresetCount() == 5
                && mod.getFilteredPresetCountForTest() == 5
-               && mod.getPresetFilterMask() == 0u
+               && mod.getPresetFilterMask() == kDefaultExclusions
                && mod.isPresetFilterMatchAll(),
-               "T2.3a Default MilkdropModule filter state is mask=0, matchAll=true (ALL), showing 5/5 presets");
+               "T2.3a Both exclusions are on by default, matchAll=true (ALL), showing 5/5 presets");
 
         // Open Color panel first, then click [filter] -> verifies mutual exclusion!
         clickAt (mod, mod.getColorButtonBoundsForTest().getCentre());
@@ -689,7 +724,7 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         paintMod (860, 520);
 
         const int curAfterAll = mod.getCurrentPresetIndexForTest();
-        check (mod.getPresetFilterMask() == maskCentroFractal
+        check (mod.getPresetFilterMask() == (maskCentroFractal | kDefaultExclusions)
                && mod.getFilteredPresetCountForTest() == expAllCount
                && expAllCount >= 1 && expAllCount < expAnyCount
                && curAfterAll >= 0 && curAfterAll < 5
@@ -740,21 +775,51 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && mod.getCurrentPresetIndexForTest() == prevValidIdx,
                "T2.3f 0-match intersection renders '0/5' safely without crashing or unloading active preset");
 
-        // Click [Clear] -> restores 0 mask & 5/5 count
+        // Click [Clear] -> removes style filters & 5/5 count
         clickAt (mod, mod.getFilterClearBtnBoundsForTest().getCentre());
         paintMod (860, 520);
-        check (mod.getPresetFilterMask() == 0u && mod.getFilteredPresetCountForTest() == 5,
-               "T2.3g Clicking [Clear] resets filter mask to 0 and restores full 5/5 preset catalog");
+        check (mod.getPresetFilterMask() == kDefaultExclusions && mod.getFilteredPresetCountForTest() == 5,
+               "T2.3g Clicking [Clear] keeps default exclusions and restores full 5/5 preset catalog");
 
         // ValueTree save/restore round-trip + zh-CN & compact 340x240 scrolled layout + hover help
         mod.setPresetFilter (maskCentroFractal, false, false, false);
         const auto savedVt = mod.saveModuleSpecificState();
         MilkdropModule restoredMod (nullptr, nullptr);
         restoredMod.restoreModuleSpecificState (savedVt);
-        check (restoredMod.getPresetFilterMask() == maskCentroFractal
+        check (restoredMod.getPresetFilterMask() == (maskCentroFractal | kDefaultExclusions)
                && ! restoredMod.isPresetFilterMatchAll(),
-               "T2.3h saveModuleSpecificState / restoreModuleSpecificState round-trips filterTagMask & filterMatchAll");
+               "T2.3h Layout restores styling and ANY but cannot opt out of either exclusion");
 
+        juce::ValueTree legacy ("state");
+        legacy.setProperty ("presetIndex", 0, nullptr);
+        const auto danger = catDir.getChildFile ("custom_flash.milk");
+        const auto rapid = catDir.getChildFile ("custom_rgb.milk");
+        danger.replaceWithText ("[preset00]\nper_frame_1=invert=1-invert;\n");
+        rapid.replaceWithText ("[preset00]\nper_frame_1=wave_g=sin(time*28);\n");
+        mod.setPresetFilter (0u, true);
+        mod.setPresetCatalogForTest ({ danger.getFullPathName(), rapid.getFullPathName(), paths[0] }, 0);
+        mod.restoreModuleSpecificState (legacy);
+        check (mod.getPresetFilterMask() == kDefaultExclusions && mod.getFilteredPresetCount() == 1
+               && mod.getCurrentPresetIndexForTest() == 2,
+               "T2.3j A pre-filter layout cannot force a flashing preset on restore");
+        mod.jumpToPresetIndex (0);
+        mod.randomPreset();
+        mod.prevPreset();
+        mod.nextPreset();
+        check (mod.getCurrentPresetIndexForTest() == 2,
+               "T2.3k Jump and navigation stay on the only matching preset");
+        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFlashes).getCentre());
+        const bool whiteOff = mod.getPresetFilterMask() == kExcludeFastColours && mod.getFilteredPresetCount() == 2;
+        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours).getCentre());
+        check (whiteOff && mod.getPresetFilterMask() == 0 && mod.getFilteredPresetCount() == 3,
+               "T2.3l Both flash exclusions are independently clickable");
+        const auto optOut = mod.savePersistentState();
+        mod.restorePersistentState (optOut);
+        const bool protectedLayout = mod.getPresetFilterMask() == kDefaultExclusions;
+        mod.restoreLiveSnapshot (optOut, true);
+        check (protectedLayout && mod.getPresetFilterMask() == 0u,
+               "T2.3m Layout import resets opt-outs while same-session undo restores them");
+        mod.restoreModuleSpecificState (legacy);
         y2k::i18n::setLanguage ("zh-CN");
         PinkXP::applySkin (PinkXP::SkinId::neon);
         paintMod (860, 520);
@@ -985,6 +1050,63 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
             check (mdPanel != nullptr, "T3.1c0 MilkdropModule added to workspace");
             if (mdPanel != nullptr && mdPanel->onPopOutClicked)
             {
+                using namespace y2k::milkdrop;
+                auto* dockedMilk = dynamic_cast<MilkdropModule*> (mdPanel);
+                if (dockedMilk != nullptr)
+                {
+                    dockedMilk->setBounds (10, 10, 820, 460);
+                    for (int i = 0; i < 80 && (ed->GetMilkdropTotalPresets() == 0
+                             || ed->GetMilkdropCurrentPresetIndex() < 0); ++i)
+                        pumpAudioAndGl (25);
+                    const bool protectedByDefault = ed->GetMilkdropPresetFilterMask() == kDefaultExclusions
+                        && dockedMilk->getPresetFilterMask() == kDefaultExclusions;
+                    check (protectedByDefault, "T3.1c1 New module publishes both exclusions to the editor");
+                    if (ed->GetMilkdropTotalPresets() == (int) kShippedPresetTagCount)
+                    {
+                        // A named workshop preset and an explicit raw jump both bypass the UI.
+                        const bool queued = ed->RequestMilkdropPresetByFileName (
+                            "0023_Pinbi7 & Fvese - Definitly Not For The Epileptic 3.milk");
+                        pumpAudioAndGl (240);
+                        auto allowed = [&] {
+                            const auto bits = ed->GetMilkdropCurrentPresetTags();
+                            return ed->GetMilkdropCurrentPresetIndex() >= 0 && bits != 0u
+                                && (bits & kDefaultExclusions) == 0u;
+                        };
+                        const bool named = queued && allowed();
+                        ed->RequestMilkdropPresetJump (22);
+                        pumpAudioAndGl (200);
+                        check (named && allowed() && ed->GetMilkdropCurrentPresetIndex() != 22,
+                               "T3.1c2 Embedded GL rejects a flagged name and raw index",
+                               "queued=" + juce::String ((int) queued) + " current="
+                                   + juce::String (ed->GetMilkdropCurrentPresetIndex()));
+                    }
+                    std::cout << "[FILTER] matched=" << dockedMilk->getFilteredPresetCount()
+                              << " total=" << dockedMilk->getTotalLibraryPresetCount() << std::endl;
+                    const auto screenshots = juce::SystemStats::getEnvironmentVariable ("Y2KM_FILTER_SCREENSHOTS", {});
+                    if (screenshots.isNotEmpty())
+                    {
+                        const auto language = y2k::i18n::getCurrentLanguageCode();
+                        y2k::i18n::setLanguage ("zh-CN");
+                        dockedMilk->setFocusVisual (true);
+                        if (! dockedMilk->isFilterPanelOpen()) dockedMilk->toggleFilterPanel();
+                        const juce::File folder (screenshots);
+                        folder.createDirectory();
+                        for (int w : { 820, 340 })
+                        {
+                            dockedMilk->setSize (w, w == 820 ? 460 : 240);
+                            const auto area = dockedMilk->getFilterPanelBoundsForTest()
+                                .getUnion (dockedMilk->getFilterButtonBoundsForTest()).expanded (0, 3);
+                            const auto shot = dockedMilk->createComponentSnapshot (area);
+                            juce::FileOutputStream stream (folder.getChildFile ("milkdrop-" + juce::String (w) + ".png"));
+                            stream.setPosition (0);
+                            stream.truncate();
+                            juce::PNGImageFormat().writeImageToStream (shot, stream);
+                        }
+                        dockedMilk->toggleFilterPanel();
+                        y2k::i18n::setLanguage (language);
+                    }
+                    dockedMilk->setPresetFilter (kExcludeFlashes, true);
+                }
                 mdPanel->onPopOutClicked (*mdPanel);
                 cloakAllTopLevelPeers();
                 pumpAudioAndGl (180);
@@ -1002,8 +1124,19 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                        "T3.1c Popped-out MilkdropModule under Steam Overlay attaches local hardware GLView OpenGLContext with SwapChain-Free IDCompositionSurface",
                        "localGl=" + juce::String ((int) mdLocalGl) + " scFree=" + juce::String ((int) mdScFree));
 
+                check (fltMd != nullptr && fltMd->getPresetFilterMask() == kExcludeFlashes,
+                       "T3.1c3 Floating a module preserves explicit session filter choices");
                 if (fltMd != nullptr && fltMd->onPopOutClicked)
+                {
+                    fltMd->setPresetFilter (kDefaultExclusions, true);
+                    fltMd->jumpToPresetIndex (22);
+                    pumpAudioAndGl (150);
+                    const auto tagsNow = fltMd->getCurrentPresetTagMask();
+                    check (fltMd->getTotalLibraryPresetCount() == 0
+                           || (tagsNow != 0 && !(tagsNow & kDefaultExclusions)),
+                           "T3.1c4 Floating navigation honours the exclusions");
                     fltMd->onPopOutClicked (*fltMd);
+                }
                 pumpAudioAndGl (80);
             }
         }

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -24,11 +25,11 @@
 //
 //   Zero JUCE dependencies (safe in any C++17 / Objective-C++ TU & unit test).
 //   Provides:
-//     1) 18-tag (`uint32_t` bitmask) taxonomy organized into 5 visual groups
+//     1) 18 style tags + two independent exclusions in 6 visual groups
 //     2) O(log N) zero-I/O lookup for all 9,921 shipped `.milk` presets via
 //        `kShippedPresetTagTable` (64-bit FNV-1a normalized filename hash)
 //     3) Fast zero-regex pure-C++17 `.milk` content parser (`classifyPresetContent`)
-//        matching the offline table generator 1:1, with thread-safe runtime
+//        also used for the precomputed flash flags, with thread-safe runtime
 //        caching for custom/user `.milk` files
 //     4) `ALL` (intersection) & `ANY` (union) multi-tag filter evaluation and
 //        wrap-around / deduplicated-random filtered navigation helpers
@@ -66,11 +67,13 @@ enum class PresetTagId : std::uint8_t
     kMonoMinimal     = 16,
     kClassicMD1      = 17,
 
-    kCount           = 18
+    kFlashes         = 18,
+    kFastColours     = 19,
+    kCount           = 20
 };
 
 inline constexpr int           kPresetTagCount      = static_cast<int> (PresetTagId::kCount);
-inline constexpr int           kPresetGroupCount    = 5;
+inline constexpr int           kPresetGroupCount    = kFilterGroupCount;
 inline constexpr int           kPresetTagGroupCount = kPresetGroupCount;
 inline constexpr std::uint32_t kAllPresetTagsMask   = (1u << kPresetTagCount) - 1u;
 
@@ -79,10 +82,14 @@ constexpr std::uint32_t tagBit (PresetTagId id) noexcept
     return 1u << static_cast<std::uint8_t> (id);
 }
 
+static_assert (kPresetTagCount == kFilterChipCount
+               && tagBit (PresetTagId::kFlashes) == kExcludeFlashes
+               && tagBit (PresetTagId::kFastColours) == kExcludeFastColours);
+
 struct PresetTagMeta
 {
     PresetTagId id;
-    int         groupIndex;   // 0..4
+    int         groupIndex;   // Stable ID, independent of display order
     const char* slug;         // Stable serialization / test identifier
     const char* displayName;  // English source UI label (passed to y2k::tr)
     const char* helpSummary;  // English source tooltip body (passed to y2k::tr)
@@ -97,6 +104,7 @@ struct PresetTagGroupMeta
 };
 
 inline constexpr std::array<PresetTagGroupMeta, kPresetGroupCount> kPresetTagGroups {{
+    { 5, "Reduce flashes",   18, 2 },
     { 0, "Symmetry & Fractal", 0,  4 },
     { 1, "Space & Geometry",   4,  4 },
     { 2, "Visual Motif",       8,  4 },
@@ -150,6 +158,11 @@ inline constexpr std::array<PresetTagMeta, kPresetTagCount> kPresetTagDefs {{
       "Monochrome, noir shadow contrast and minimal dark palettes." },
     { PresetTagId::kClassicMD1,      4, "classic_md1",     "Classic MD1",
       "Classic equation-only MilkDrop 1 era presets without HLSL pixel shaders." },
+
+    { PresetTagId::kFlashes, 5, "exclude_flashes", "Skip bright flashes",
+      "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." },
+    { PresetTagId::kFastColours, 5, "exclude_fast_colour", "Skip rapid colors",
+      "Skip likely rapid color changes, even in ANY mode. Detection is approximate." },
 }};
 
 inline int countActiveTagBits (std::uint32_t mask) noexcept
@@ -168,7 +181,10 @@ inline bool presetMatchesTagFilter (std::uint32_t presetTags,
                                     std::uint32_t activeFilterMask,
                                     bool          matchAll) noexcept
 {
-    const std::uint32_t active = activeFilterMask & kAllPresetTagsMask;
+    // An exclusion is always a veto, even for ANY with no positive tags.
+    if ((presetTags & activeFilterMask & kDefaultExclusions) != 0u)
+        return false;
+    const std::uint32_t active = activeFilterMask & kAllPresetTagsMask & ~kDefaultExclusions;
     if (active == 0u)
         return true;
 
@@ -468,9 +484,112 @@ inline bool readTextFileBounded (std::string_view fullPathUtf8, std::string& out
     return got > 0u;
 }
 
+// Static estimates, not a guarantee about a shader's output. Inspect the
+// comment-free equations, not just the name or the presence of bright colours.
+// Rates are radians/second for sin/cos; frame counters and random switches
+// are handled independently. Keep this path allocation-free per statement.
+inline std::uint32_t estimateFlashRisks (std::string_view stem, std::string_view code,
+                                         bool highContrast)
+{
+    using View = std::string_view;
+    auto any = [] (View s, std::initializer_list<View> tokens)
+    {
+        for (auto t : tokens)
+            if (s.find (t) != View::npos) return true;
+        return false;
+    };
+    auto fastTime = [] (View expr)
+    {
+        for (std::size_t pos = 0; (pos = expr.find ("time", pos)) != View::npos; pos += 4)
+        {
+            auto number = [] (char c) { return (c >= '0' && c <= '9') || c == '.'; };
+            double factor = 0.0;
+            if (pos > 1 && expr[pos - 1] == '*')
+            {
+                auto a = pos - 1;
+                while (a && number (expr[a - 1])) --a;
+                if (tryParseStrictFloat (expr.substr (a, pos - 1 - a), factor) && factor >= 12.0)
+                    return true;
+            }
+            if (pos + 5 < expr.size() && (expr[pos + 4] == '*' || expr[pos + 4] == '/'))
+            {
+                auto b = pos + 5;
+                while (b < expr.size() && number (expr[b])) ++b;
+                if (tryParseStrictFloat (expr.substr (pos + 5, b - pos - 5), factor)
+                    && (expr[pos + 4] == '*' ? factor >= 12.0 : factor > 0 && factor <= 0.0834))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const bool warning = any (stem, { "epilep", "seizure", "strob", "flicker", "blink" });
+    // Fixed invert/solarize and ret *= (1-ret)*4 (a common tone curve)
+    // alone do not indicate temporal changes. Look for modulation as well.
+    bool flash = warning || any (stem, { "flash", "lightning", "scintillat" })
+                 || any (code, { "strob", "flash", "flicker", "blink", "ret=1-ret", "ret=1.0-ret" })
+                 || (highContrast && any (code, { "above(bass", "above(treb", "beat=", "rand_frame" }));
+    bool colours = warning || any (stem, { "color cycl", "colour cycl", "color flash", "rgb flash",
+                                            "color strob", "disco", "color switch", "colour switch" });
+    // MilkDrop frequently passes modulation to the shader in q1..q32.
+    // Track fast assignments, avoiding false positives from random position
+    // jitter, unused variables or per-frame initialisation constants.
+    std::array<bool, 33> rapidQ {};
+    auto qRegister = [] (View name) -> unsigned
+    {
+        if (name.size() < 2 || name.size() > 3 || name.front() != 'q') return 0;
+        unsigned index = 0;
+        for (char c : name.substr (1))
+        {
+            if (c < '0' || c > '9') return 0;
+            index = index * 10 + (unsigned) (c - '0');
+        }
+        return index <= 32 ? index : 0;
+    };
+    while (! code.empty() && ! (flash && colours))
+    {
+        const auto end = code.find_first_of (";\n");
+        const View line = code.substr (0, end);
+        code.remove_prefix (end == View::npos ? code.size() : end + 1);
+        const auto eq = line.rfind ('=');
+        if (eq == View::npos) continue;
+        const View lhs = line.substr (0, eq), rhs = line.substr (eq + 1);
+        const bool output = any (lhs, { "ret", "col", "rgb", "hue", "wave_r", "wave_g", "wave_b",
+                                        "ob_r", "ob_g", "ob_b", "ib_r", "ib_g", "ib_b", "mv_r", "mv_g", "mv_b" })
+                         || hasWord (lhs, "r") || hasWord (lhs, "g") || hasWord (lhs, "b");
+        const bool level = any (lhs, { "invert", "solarize", "brighten", "darken", "gamma", "decay",
+                                       "brightness", "exposure", "wave_a", "ob_a", "ib_a", "alpha" });
+        const auto target = qRegister (lhs.substr (lhs.rfind ('=') + 1));
+        if (! output && ! level && target == 0) continue;
+        bool rapid = any (rhs, { "rand(", "rand_frame", "frame_rand", "frame%", "frame*",
+                                "mod(frame", "sin(frame", "cos(frame", "strob", "flash", "flicker" })
+                     || fastTime (rhs);
+        for (std::size_t i = 0; ! rapid && i < rhs.size();)
+        {
+            if (! isTagWordChar (rhs[i])) { ++i; continue; }
+            const auto start = i;
+            while (i < rhs.size() && isTagWordChar (rhs[i])) ++i;
+            rapid = rapidQ[qRegister (rhs.substr (start, i - start))];
+        }
+        if (target != 0 && rapid && lhs.find ("init") == View::npos)
+            rapidQ[target] = true;
+        const bool audio = any (rhs, { "beat", "bass", "mid", "treb", "vol", "kick", "onset" });
+        const bool step = any (rhs, { "if(", "above(", "below(", "step(", "sign(", "floor(", "int(", "?" });
+        double constant = 0;
+        if (level && ! tryParseStrictFloat (rhs, constant)
+            && (rapid || audio || step || any (lhs, { "invert", "solarize", "brighten", "darken", "gamma" })))
+            flash = true;
+        if (output && (rapid || (audio && (step || hasWord (rhs, "beat")))))
+            colours = true;
+        if (lhs.find ("ret") != View::npos && (rapid || (audio && step) || hasWord (rhs, "beat")))
+            flash = true;
+    }
+    return (flash ? kExcludeFlashes : 0u) | (colours ? kExcludeFastColours : 0u);
+}
+
 } // namespace detail
 
-// Pure-C++17 content-based `.milk` classifier (matches `generate_milkdrop_tag_table.py` 1:1)
+// Pure-C++17 content-based `.milk` classifier
 inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
                                             std::string_view rawText)
 {
@@ -972,7 +1091,7 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
             mask |= tagBit (PresetTagId::kAmbientCalm);
     }
 
-    return mask;
+    return mask | estimateFlashRisks (stem, compact, sc.bInvert != 0 || sc.bSolarize != 0);
 }
 
 // Thread-safe runtime cache for user/custom `.milk` presets not in `kShippedPresetTagTable`
@@ -998,7 +1117,8 @@ inline std::uint32_t resolvePresetTagsForPath (std::string_view fullPathUtf8)
     }
 
     std::string fileText;
-    (void) detail::readTextFileBounded (fullPathUtf8, fileText);
+    if (! detail::readTextFileBounded (fullPathUtf8, fileText))
+        return kDefaultExclusions; // No usable data. Do not cache transient failures.
     const std::uint32_t computed = classifyPresetContent (fullPathUtf8, fileText);
 
     {

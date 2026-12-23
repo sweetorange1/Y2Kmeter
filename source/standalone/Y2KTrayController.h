@@ -438,7 +438,7 @@ private:
         const juce::String enterWallpaperLabel       = y2k::tr ("Enter Wallpaper Mode");
         const juce::String openWpConsoleLabel        = y2k::tr ("Open Wallpaper Console");
         const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
-        const juce::String exitPureMeterLabel        = y2k::tr ("Exit Hide Mode (Show UI)");
+        const juce::String exitPureMeterLabel        = y2k::tr ("Exit Focus Mode");
         const juce::String showMainLabel             = y2k::tr ("Show Main Window");
         const juce::String hideTrayLabel             = y2k::tr ("Hide to Tray");
         const juce::String launchWinampLabel         = y2k::tr ("Launch Winamp");

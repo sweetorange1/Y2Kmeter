@@ -577,9 +577,47 @@ public:
         importShortCode
     };
 
+    class StepButton final : public juce::Button
+    {
+    public:
+        StepButton (PresetRestoreBanner& banner, int direction)
+            : juce::Button (direction < 0 ? "Previous preset" : "Next preset"),
+              banner_ (banner), direction_ (direction)
+        {
+            setComponentID (direction < 0 ? "layout-previous" : "layout-next");
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            onClick = [this] { banner_.owner_.stepLayoutPreset (direction_); };
+        }
+
+        void paintButton (juce::Graphics& g, bool hovered, bool down) override
+        {
+            if (! banner_.shouldDraw()) return;
+            const auto fill = hovered || down ? PinkXP::sel : PinkXP::btnFace;
+            if (down) PinkXP::drawPressed (g, getLocalBounds(), fill);
+            else      PinkXP::drawRaised  (g, getLocalBounds(), fill);
+
+            const auto centre = getLocalBounds().toFloat().getCentre();
+            const float x = centre.x + (down ? 1.0f : 0.0f);
+            const float y = centre.y + (down ? 1.0f : 0.0f);
+            const float dy = getHeight() * 0.23f;
+            const float dx = (float) direction_ * dy * 0.8f;
+            juce::Path arrow;
+            arrow.addTriangle (x + dx, y, x - dx, y - dy, x - dx, y + dy);
+            g.setColour (hovered || down ? PinkXP::selInk : PinkXP::readableInkOn (fill));
+            g.fillPath (arrow);
+        }
+
+    private:
+        PresetRestoreBanner& banner_;
+        const int direction_;
+    };
+
     explicit PresetRestoreBanner (ModuleWorkspace& owner)
         : owner_ (owner)
     {
+        setComponentID ("layout-restore-banner");
+        addChildComponent (previous_);
+        addChildComponent (next_);
         setOpaque (false);
         setWantsKeyboardFocus (false);
         getProperties().set ("toy.optOut", true);
@@ -606,8 +644,24 @@ public:
     Mode getMode() const noexcept { return mode_; }
     const juce::String& getShortCodeToken() const noexcept { return shortCodeToken_; }
 
+    bool canStep() const noexcept
+    {
+        return mode_ == Mode::restorePrePreset && owner_.activeLayoutPresetId_ > 0
+               && owner_.layoutPresetUiVisible && ! owner_.pureMeterMode_;
+    }
+
+    bool shouldDraw() const
+    {
+        return ! owner_.hideRestoreBannerForCapture_
+            && (! PinkXP::isChromaKeySkin() || PinkXP::isChromaRevealed (owner_));
+    }
+
     int computeIdealWidth (int maxWidth) const
     {
+        // The two targets stay in place when the translated title changes length.
+        if (canStep())
+            return juce::jmin (maxWidth, PinkXP::ui (444));
+
         const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
         const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
         const juce::String msg = buildMessageText();
@@ -616,7 +670,7 @@ public:
         const int btnW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (btn, btnFont)) + PinkXP::ui (18);
         const int closeW = PinkXP::ui (20);
         const int desired = PinkXP::ui (14) + msgW + PinkXP::ui (12) + btnW + PinkXP::ui (6) + closeW + PinkXP::ui (8);
-        return juce::jlimit (PinkXP::ui (220), juce::jmax (PinkXP::ui (220), maxWidth), desired);
+        return juce::jmin (maxWidth, juce::jmax (PinkXP::ui (220), desired));
     }
 
     void resized() override
@@ -626,9 +680,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (owner_.hideRestoreBannerForCapture_)
-            return;
-        if (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (owner_))
+        if (! shouldDraw())
             return;
 
         const auto b = getLocalBounds();
@@ -769,7 +821,8 @@ private:
     {
         return (mode_ == Mode::importShortCode)
                    ? y2k::tr ("Apply Now")
-                   : y2k::tr ("Restore Previous Layout");
+                   : y2k::tr (canStep() && getWidth() < PinkXP::ui (355)
+                                  ? "Revert" : "Restore Previous Layout");
     }
 
     juce::String buildMessageText() const
@@ -782,6 +835,8 @@ private:
         }
         if (presetName_.isEmpty())
             return y2k::tr ("Preset applied");
+        if (canStep() && getWidth() < PinkXP::ui (355))
+            return y2k::tr (presetName_);
         return y2k::trf ("Switched to {0}", y2k::tr (presetName_));
     }
 
@@ -794,15 +849,28 @@ private:
         inner.removeFromRight (PinkXP::ui (5));
 
         const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
-        const int btnW = juce::jmin (juce::jmax (PinkXP::ui (84), inner.getWidth() / 2),
-                                     (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (buildButtonText(), btnFont))
-                                         + PinkXP::ui (16));
-        restoreBtnRc_ = inner.removeFromRight (btnW);
-        inner.removeFromRight (PinkXP::ui (8));
+        const bool browse = canStep();
+        const int limit = browse ? inner.getWidth() / 2 - PinkXP::ui (16)
+                                 : juce::jmax (PinkXP::ui (84), inner.getWidth() / 2);
+        const int btnW = juce::jmin (limit, (int) std::ceil (
+            PinkXP::SymbolGlyphs::getTextWidth (buildButtonText(), btnFont)) + PinkXP::ui (16));
+        restoreBtnRc_ = inner.removeFromRight (juce::jmax (0, btnW));
+        inner.removeFromRight (PinkXP::ui (6));
+        for (auto* step : { &next_, &previous_ })
+        {
+            step->setVisible (browse);
+            if (! browse) continue;
+            const auto label = y2k::tr (step->getName());
+            step->setTitle (label);
+            step->setTooltip (label);
+            step->setBounds (inner.removeFromRight (PinkXP::ui (26)));
+            inner.removeFromRight (PinkXP::ui (4));
+        }
         textRc_ = inner;
     }
 
     ModuleWorkspace&     owner_;
+    StepButton           previous_ { *this, -1 }, next_ { *this, 1 };
     Mode                 mode_ = Mode::restorePrePreset;
     juce::String         presetName_;
     juce::String         shortCodeToken_;
@@ -913,11 +981,11 @@ ModuleWorkspace::ModuleWorkspace()
     audioSourceBox.addMouseListener (&audioSourceProbe, true);
 
     // 右下角 Hide 按钮：默认"显示态"不透明；按下进入纯仪表隐藏态（隐藏所有非仪表部分、放大模块内部仪表并锁定大小）
-    hideBtn.setButtonText("Hide");
+    hideBtn.setButtonText("Focus");
     hideBtn.setDimWhenIdle(false);
     hideBtn.setPureMeterActive(false);
-    hideBtn.setTooltip (y2k::help::make ("Hide / Show",
-        "Hide: hide all non-meter UI (window bar, toolbar, module headers & borders), "
+    hideBtn.setTooltip (y2k::help::make ("Focus / Show",
+        "Focus: hide all non-meter UI (window bar, toolbar, module headers & borders), "
         "expand every meter to cover its header, and lock all module sizes. "
         "Right-click anywhere, press Esc, or hover the bottom-right corner to exit.\n"
         "Show: restore headers, controls and unlock module resizing."));
@@ -927,7 +995,7 @@ ModuleWorkspace::ModuleWorkspace()
         const bool enteringHide = chromeVisible;
         setChromeVisible (! chromeVisible);
         if (enteringHide && pureMeterMode_)
-            showStatusToast (y2k::tr ("Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit"),
+            showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit"),
                              2600u);
     };
     addAndMakeVisible(hideBtn);
@@ -4005,7 +4073,7 @@ void ModuleWorkspace::showPureMeterContextMenu (juce::Point<int> screenPos, Modu
     // 兜底（无 Editor 宿主的独立工作区）：直接弹单条目菜单退出纯仪表隐藏模式
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
-    menu.addItem (1, y2k::tr ("Exit Hide Mode (Show UI)   [Esc]"));
+    menu.addItem (1, y2k::tr ("Exit Focus Mode   [Esc]"));
 
     auto opts = juce::PopupMenu::Options()
                     .withTargetComponent (*this)
@@ -5730,7 +5798,7 @@ void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeter
     }
 
     // 按钮文案与高亮：纯仪表隐藏态下（浮层工具栏）高亮显示 "Show"，并禁用会改写模块布局/大小的编辑控件
-    hideBtn.setButtonText (chromeVisible ? "Hide" : "Show");
+    hideBtn.setButtonText (chromeVisible ? "Focus" : "Show");
     hideBtn.setDimWhenIdle (false);
     hideBtn.setPureMeterActive (! chromeVisible);
     layoutPresetBox.setEnabled (! pureMeterMode_);
@@ -6260,8 +6328,34 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
         if (safe == nullptr) return;
         if (safe->onLayoutPresetChanged)
             safe->onLayoutPresetChanged (preset);
+        if (safe == nullptr) return;
         safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
     });
+}
+
+void ModuleWorkspace::stepLayoutPreset (int delta)
+{
+    if (delta == 0 || presetRestoreBanner_ == nullptr || ! isPresetRestoreBannerVisible()
+        || ! presetRestoreBanner_->canStep() || ! presetRestoreBanner_->shouldDraw())
+        return;
+
+    // Only browse enabled built-ins in the current menu order. In Stick mode
+    // the menu already contains just the compatible horizontal or side layouts.
+    const auto state = buildPresetAccordionState();
+    std::vector<int> ids;
+    int current = -1;
+    for (const auto& group : state.groups)
+        for (const auto& item : group.items)
+            if (item.enabled)
+            {
+                if (item.id == activeLayoutPresetId_)
+                    current = (int) ids.size();
+                ids.push_back (item.id);
+            }
+
+    const int count = (int) ids.size();
+    if (current < 0 || count < 2) return;
+    handlePresetAccordionAction (ids[(size_t) ((current + count + (delta < 0 ? -1 : 1)) % count)]);
 }
 
 y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
@@ -6518,7 +6612,8 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             { (int) LayoutPreset::fullDualVisualStage,    y2k::tr ("Full: Dual Visual Stage"),      false, true },
             { (int) LayoutPreset::fullBroadcastControl,   y2k::tr ("Full: Broadcast Control Room"), false, true },
             { (int) LayoutPreset::fullSoundDesignerWall,  y2k::tr ("Full: Sound Designer Wall"),    false, true },
-            { (int) LayoutPreset::fullLofiRadioLounge,    y2k::tr ("Full: Lo-Fi Radio Lounge"),     false, true }
+            { (int) LayoutPreset::fullLofiRadioLounge,    y2k::tr ("Full: Lo-Fi Radio Lounge"),     false, true },
+            { (int) LayoutPreset::fullModuleTestBench,    y2k::tr ("Full: Module Test Bench"),        false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -6565,7 +6660,8 @@ void ModuleWorkspace::openPresetAccordionPopup()
             juce::MessageManager::callAsync ([safe]
             {
                 if (auto* self = safe.getComponent())
-                    self->presetAccordionPopup_.reset();
+                    if (self->presetAccordionPopup_ != nullptr && self->presetAccordionPopup_->isDismissed())
+                        self->presetAccordionPopup_.reset();
             });
         });
 
@@ -8958,13 +9054,12 @@ void HideChromeButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
                                                   (float) r.getHeight());
     g.setFont (btnFont);
     g.setColour (PinkXP::readableInkOn (fill));
-    // 水平 padding 只留 1px —— "Show" 四个像素字母 + 字符间距比 "Hide" 宽，
-    //   之前 reduced(4, 2) 会在 btnW=52 / font≈12pt 下把 "w" 切掉半像素。
+    // Fit localized labels even in the narrow vertical Stick toolbar.
     auto textArea = r.reduced (1, 2);
     if (isButtonDown) textArea.translate (1, 1);
-    g.drawText (y2k::tr (getButtonText()),
-                textArea.toFloat().translated (0.0f, PinkXP::opticalNudge (btnFont)),
-                juce::Justification::centred, false);
+    g.drawFittedText (y2k::tr (getButtonText()),
+                      textArea.translated (0, juce::roundToInt (PinkXP::opticalNudge (btnFont))),
+                      juce::Justification::centred, 1, 0.65f);
 }
 
 // ==========================================================
@@ -10958,7 +11053,12 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
         if (needRestore)
         {
             if (stateChild.isValid())
-                panel->restorePersistentState (stateChild);
+            {
+                if (auto* milk = dynamic_cast<MilkdropModule*> (panel))
+                    milk->restoreLiveSnapshot (stateChild, true);
+                else
+                    panel->restorePersistentState (stateChild);
+            }
             else
                 panel->restoreCommonStateFrom ({});
         }
@@ -11246,7 +11346,7 @@ void ModuleWorkspace::drawPureMeterHoverHint (juce::Graphics& g)
     if (canvas.getWidth() < 80 || canvas.getHeight() < 36)
         return;
 
-    const juce::String hintText = y2k::tr ("Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit");
+    const juce::String hintText = y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit");
     const auto font  = PinkXP::getFont (11.0f, juce::Font::bold);
     const int textW  = juce::GlyphArrangement::getStringWidthInt (font, hintText);
     const int padX   = PinkXP::ui (12);
@@ -11392,6 +11492,12 @@ void ModuleWorkspace::showShortCodeImportBanner (const juce::String& previewSumm
     repaint (presetRestoreBanner_->getBounds().expanded (4));
 }
 
+bool ModuleWorkspace::isPresetBannerHovered() const noexcept
+{
+    return isPresetRestoreBannerVisible() && presetRestoreBanner_->canStep()
+        && presetRestoreBanner_->isMouseOverOrDragging (true);
+}
+
 void ModuleWorkspace::hidePresetRestoreBanner()
 {
     presetRestoreBannerTimer_.stopTimer();
@@ -11432,7 +11538,7 @@ void ModuleWorkspace::layoutPresetRestoreBanner()
         return;
     }
 
-    const int h = PinkXP::ui (26);
+    const int h = PinkXP::ui (presetRestoreBanner_->canStep() ? 32 : 26);
     const int w = presetRestoreBanner_->computeIdealWidth (canvas.getWidth() - PinkXP::ui (16));
     const int x = canvas.getCentreX() - w / 2;
 

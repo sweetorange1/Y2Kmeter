@@ -1226,7 +1226,7 @@ void testFiveIssueRegressionsAndVisuals (const juce::File& tempRoot,
             "Downloading preset from Workshop...",
             "Upvoted in Workshop!",
             "Open Export Video",
-            "Hide Mode"
+            "Focus Mode"
         };
 
         bool allLangsClean = true;

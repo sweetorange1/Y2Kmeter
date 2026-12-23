@@ -1153,7 +1153,7 @@ public:
     {
         autoHideActive = active;
         const bool showExit = (! chromeVisible || autoHideActive);
-        hideBtn.setButtonText (showExit ? "Show" : "Hide");
+        hideBtn.setButtonText (showExit ? "Show" : "Focus");
         hideBtn.setPureMeterActive (showExit);
     }
     bool isAutoHideActive() const noexcept { return autoHideActive; }
@@ -1336,7 +1336,7 @@ public:
     enum class LayoutPreset
     {
         // ---- 日常与桌面 ----
-        defaultGrid        = 1,  // 默认工作区（干净无重叠双行平铺，独立版 & DAW 通用）
+        defaultGrid        = 1,  // 默认工作区（频谱与语谱并排，响度通栏，独立版 & DAW 通用）
         horizontalFull     = 2,  // 顶部任务条（铺满屏幕宽 × 250px，贴顶）
         horizontalBottom   = 3,  // 底部任务条（铺满屏幕宽 × 250px，贴底）
         compactMiniBar     = 4,  // 紧凑迷你条（960×248 精简浮动条）
@@ -1468,7 +1468,9 @@ public:
         stickBarRadio               = 97,
         stickSideBeatmaker          = 98,
         stickSideMastering          = 99,
-        stickSideVisuals            = 100
+        stickSideVisuals            = 100,
+
+        fullModuleTestBench         = 101
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
     void setActiveLayoutPresetId (int presetId) noexcept { activeLayoutPresetId_ = presetId; }
@@ -1536,6 +1538,7 @@ public:
     void                          openPresetAccordionPopup();
     void                          closePresetAccordionPopup();
     void                          handlePresetAccordionAction (int id);
+    void                          stepLayoutPreset (int delta);
     juce::Rectangle<int>          getPresetTriggerBounds() const noexcept { return layoutPresetBox.getBounds(); }
 
     // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
@@ -2347,6 +2350,11 @@ private:
         explicit PresetRestoreBannerTimer (ModuleWorkspace& o) noexcept : owner (o) {}
         void timerCallback() override
         {
+            if (owner.isPresetBannerHovered())
+            {
+                startTimer (2000);
+                return;
+            }
             stopTimer();
             owner.hidePresetRestoreBanner();
         }
@@ -2355,6 +2363,7 @@ private:
     PresetRestoreBannerTimer presetRestoreBannerTimer_ { *this };
     bool hideRestoreBannerForCapture_ = false;
     bool committingTransaction_       = false;
+    bool isPresetBannerHovered() const noexcept;
     void layoutPresetRestoreBanner();
     // Editor 在 chrome 隐藏态下指定的 hit-test 挖洞矩形（workspace 坐标系）
     //   · 落在这些矩形内的鼠标事件会被忽略（本组件 hitTest 返回 false），
