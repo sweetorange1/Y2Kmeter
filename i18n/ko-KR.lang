@@ -2690,6 +2690,7 @@
 "Applied (kept window size). Designed for {0}x{1}." = "적용 완료 (창 크기 유지). 원본 권장 크기: {0}x{1}."
 "Auto-fit Window" = "창 자동 맞춤"
 "Auto-fit Window Size" = "창 크기 자동 맞춤"
+"Layout needs a {0}x{1} canvas. Enlarge the window or enable Auto-fit Window Size." = "이 레이아웃은 {0}x{1} 캔버스가 필요합니다. 창을 키우거나 창 크기 자동 맞춤을 켜세요."
 "Automatically adjust the main window size and form factor (fullscreen, horizontal/vertical strip, floating window, or Stick bar) to match each Workshop preset. Uncheck to keep your current window bounds." = "각 창작마당 프리셋에 맞춰 메인 창 크기와 형태(전체 화면, 가로/세로 바, 독립 창 또는 Stick 바)를 자동으로 조정합니다. 해제하면 현재 창 크기와 위치를 유지합니다."
 "H-Strip" = "가로 바"
 "V-Strip" = "세로 바"

@@ -24,6 +24,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
+#include "source/ui/UiPrefs.h"
 #include "source/ui/ShareCardDialog.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/ui/modules/RecorderModule.h"
@@ -418,7 +419,33 @@ namespace
 
         // 3) Apply short code -> layout updates & banner turns into Restore banner; duplicate clipboard check ignored
         juce::String applyErr;
+        editor->setActiveWorkshopItemId ("S3456789012");
+        const auto beforeImport = ws->saveLayoutTree().createCopy();
+        const bool autoFit = y2k::prefs::getBool ("workshopAutoFitWindow", true);
+        y2k::prefs::setBool ("workshopAutoFitWindow", false);
+        auto tooTall = externalPkg;
+        tooTall.refCanvasH = 800;
+        tooTall.layoutTree = juce::ValueTree ("PBEQ_Layout");
+        for (int i = 0; i < 8; ++i)
+        {
+            juce::ValueTree panel ("Module");
+            panel.setProperty ("id", juce::String (i + 1), nullptr);
+            panel.setProperty ("type", "utility", nullptr);
+            panel.setProperty ("x", 0, nullptr);
+            panel.setProperty ("y", 100 * i, nullptr);
+            panel.setProperty ("w", 320, nullptr);
+            panel.setProperty ("h", 100, nullptr);
+            tooTall.layoutTree.appendChild (panel, nullptr);
+        }
+        const auto tooTallCode = y2k::preset::encodeDeskShortCode (tooTall);
+        expect (tooTallCode.ok && ! editor->applyDeskShortCodeText (tooTallCode.code, &applyErr)
+                && applyErr.contains ("768") && editor->getActiveWorkshopItemId() == "S3456789012"
+                && beforeImport.isEquivalentTo (ws->saveLayoutTree()),
+                "An impossible layout returns its required size without replacing the current setup");
+        y2k::prefs::setBool ("workshopAutoFitWindow", autoFit);
+        applyErr.clear();
         expect (editor->applyDeskShortCodeText (enc.code, &applyErr), "applyDeskShortCodeText succeeded: " + applyErr);
+        expect (editor->getActiveWorkshopItemId().isEmpty(), "Offline setup removes a previous online identity");
         expect (ws->isPresetRestoreBannerVisible() && ! ws->isShortCodeImportBannerVisible(),
                 "banner transitioned to Restore Pre-Preset mode");
         expect (! editor->checkClipboardForDeskShortCode (enc.code),
@@ -428,6 +455,7 @@ namespace
         if (ws->onRestorePrePresetLayoutClicked)
         {
             ws->onRestorePrePresetLayoutClicked();
+            expect (editor->getActiveWorkshopItemId() == "S3456789012", "Restore also restores the prior workshop ID");
             expect (! ws->isPresetRestoreBannerVisible(),
                     "1-click Undo restore clears pre-preset restore banner cleanly");
         }

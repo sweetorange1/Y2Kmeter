@@ -2690,6 +2690,7 @@
 "Applied (kept window size). Designed for {0}x{1}." = "Aplicado (tamaño de ventana conservado). Diseñado para {0}x{1}."
 "Auto-fit Window" = "Autoajustar ventana"
 "Auto-fit Window Size" = "Autoajustar tamaño de ventana"
+"Layout needs a {0}x{1} canvas. Enlarge the window or enable Auto-fit Window Size." = "El diseño necesita un lienzo de {0}x{1}. Amplía la ventana o activa el ajuste automático."
 "Automatically adjust the main window size and form factor (fullscreen, horizontal/vertical strip, floating window, or Stick bar) to match each Workshop preset. Uncheck to keep your current window bounds." = "Ajusta automáticamente el tamaño y formato de la ventana principal (pantalla completa, barra horizontal/vertical, ventana flotante o barra Stick) para coincidir con cada preset de Workshop. Desmarca para mantener las dimensiones actuales."
 "H-Strip" = "Barra H"
 "V-Strip" = "Barra V"

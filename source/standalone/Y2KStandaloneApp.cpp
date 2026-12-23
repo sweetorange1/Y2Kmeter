@@ -825,9 +825,9 @@ public:
                 }
                 else if (action == y2k::standalone::StartupAutostartAction::disableForUser)
                 {
-                    y2k::standalone::setLaunchAtLoginEnabled (false, effectiveSteamMode);
-                    autostartEnabled_ = false;
-                    s.setValue ("ui.autostartEnabled", false);
+                    const bool removed = y2k::standalone::setLaunchAtLoginEnabled (false, effectiveSteamMode);
+                    autostartEnabled_ = ! removed && y2k::standalone::isLaunchAtLoginEnabled();
+                    s.setValue ("ui.autostartEnabled", autostartEnabled_);
                     s.saveIfNeeded();
                 }
                 else
@@ -1044,10 +1044,9 @@ public:
                     cachedEditor->beginStartupWindowRestore();
                     populateAudioSources (*y2kEditor);
 
-                    y2kEditor->onAudioSourceChanged = [this](const juce::String& sourceId,
-                                                             bool isLoopback)
+                    y2kEditor->onAudioSourceChanged = [this](const juce::String& sourceId, bool)
                     {
-                        handleAudioSourceChanged (sourceId, isLoopback);
+                        handleAudioSourceChanged (sourceId);
                     };
 
                     // Source 下拉即将弹出 → 重新枚举"可定向采集的程序"并刷新条目
@@ -1357,13 +1356,11 @@ public:
                    #endif
                     const auto savedSource = getUserSettings()
                         .getValue ("audio.sourceId", "loopback:default");
-                    const bool savedLoopback = savedSource.startsWith ("loopback")
-                                            || savedSource.startsWith (kAppSourcePrefix);
                     rememberedAppExe         = appExeFromSourceId (savedSource);
                     rememberedAppDisplayName = rememberedAppExe.isNotEmpty()
                                                    ? getUserSettings().getValue ("audio.appDisplayName", {})
                                                    : juce::String();
-                    handleAudioSourceChanged (savedSource, savedLoopback);
+                    handleAudioSourceChanged (savedSource);
                     syncDropdownToCurrentDevice (*y2kEditor);
 
                     // 4.2) 【已移到下面 mainWindow->setVisible(true) 之后】
@@ -3205,15 +3202,10 @@ private:
                    : juce::String();
     }
 
-    // 回环采集器当前的定向目标 exe（空 = 整机输出 / 没在回环）。只在消息线程调用。
+    // The requested source survives device loss, an unavailable application and tray standby.
     juce::String currentAppExe() const
     {
-        if (audioSuspendedForTray_)
-            return audioSuspendedLoopbackExe_;
-
-        return (loopback != nullptr && loopbackActive.load (std::memory_order_acquire))
-                   ? loopback->getTargetProcess()
-                   : juce::String();
+        return appExeFromSourceId (selectedAudioSourceId_);
     }
 
     const appaudio::AppAudioTarget* findAppTarget (const juce::String& exeName) const
@@ -3244,27 +3236,7 @@ private:
                                         : name;
     }
 
-    // 拼装"当前正在使用的音频源"的 sourceId（三种语义化值之一）
-    juce::String getCurrentSourceId() const
-    {
-        // 托盘待机暂停采集期间保持原音频源记忆，避免从托盘直接退出时把 audio.sourceId 误写为 input:default
-        if (audioSuspendedForTray_ && audioSuspendedSourceId_.isNotEmpty())
-            return audioSuspendedSourceId_;
-
-        // loopbackActive = Windows WASAPI loopback 或 macOS ScreenCaptureKit 采集进行中
-        // virtualLoopbackInputActive = Linux 等平台通过虚拟回环输入设备实现 Output
-        // 其中 virtualLoopbackInputActive 默认恒为 false，Windows 路径行为与原版一致。
-        if (loopbackActive.load (std::memory_order_acquire)
-            || virtualLoopbackInputActive.load (std::memory_order_acquire))
-        {
-            // 回环采集器当前的目标是某个程序而不是整机输出
-            const juce::String appExe = currentAppExe();
-            return appExe.isNotEmpty() ? makeAppSourceId (appExe)
-                                       : juce::String ("loopback:default");
-        }
-
-        return "input:default";
-    }
+    juce::String getCurrentSourceId() const { return selectedAudioSourceId_; }
 
     // ----------------------------------------------------
     // 用户在下拉里选择了一个音频源：
@@ -3273,16 +3245,12 @@ private:
     //   · "input:default"    → 停掉 Loopback（若在跑），打开系统默认输入设备
     //                         （让 AudioDeviceManager 自己挑当前 deviceType 下的默认）
     //   · "app:<exe>"        → （仅 Windows）同一个采集器改成进程级回环，只采该程序；
-    //                         失败时回退到 "loopback:default"
+    //                         连接失败后保留用户选择，绝不扩大采集范围。
     // ----------------------------------------------------
-    void handleAudioSourceChanged (const juce::String& sourceId, bool isLoopback)
+    void handleAudioSourceChanged (const juce::String& sourceId)
     {
         DBG (juce::String ("[Y2K] Audio source changed -> ") + sourceId);
-
-        audioSuspendedForTray_       = false;
-        audioSuspendedWasLoopback_   = false;
-        audioSuspendedSourceId_.clear();
-        audioSuspendedLoopbackExe_.clear();
+        audioSuspendedForTray_ = false;
 
 #if Y2K_ENABLE_PERF_COUNTERS
         y2k::perf::PerformanceCounterSystem::instance().recordEvent(
@@ -3293,6 +3261,14 @@ private:
 #endif
 
         if (pluginHolder == nullptr) return;
+
+        // Only an explicit input selection may start the microphone.
+        const bool isLoopback = sourceId != "input:default";
+        selectedAudioSourceId_ = isLoopback ? "loopback:default" : "input:default";
+       #if JUCE_WINDOWS
+        if (const auto exe = appExeFromSourceId (sourceId); exe.isNotEmpty())
+            selectedAudioSourceId_ = makeAppSourceId (exe);
+       #endif
 
         // 节拍 / 调性：输入源切换（麦克风 ↔ 系统 Loopback）后，
         //   旧的 onset / chroma 窗口和 BPM 候选都来自另一个信号源，
@@ -3327,7 +3303,7 @@ private:
             const auto mode = appExe.isEmpty()
                                   ? WasapiLoopbackCapture::CaptureMode::systemLoopback
                                   : WasapiLoopbackCapture::CaptureMode::processLoopback;
-            if (startWindowsAudioCapture (mode, appExe, /*allowFallbackToInput=*/true, /*silentErrors=*/false))
+            if (startWindowsAudioCapture (mode, appExe, /*silentErrors=*/false))
             {
                 DBG ("[Y2K] WASAPI Loopback capture scheduled asynchronously.");
                 return;
@@ -3337,7 +3313,6 @@ private:
                                               appExe,
                                               WasapiLoopbackCapture::ErrorCode::unsupportedOs,
                                               loopback != nullptr ? loopback->getLastError() : y2k::tr ("(unknown)"),
-                                              /*allowFallbackToInput=*/true,
                                               /*silentErrors=*/false);
             return;
            #elif JUCE_MAC
@@ -3414,13 +3389,14 @@ private:
                     // result == 3 (Close) 由 showSystemFontAlertAsync 内部关闭弹窗
                 });
 
-            enableDefaultInput();
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
            #else
             // Linux / 其他：通过"虚拟回环输入设备"（BlackHole/Loopback/...）实现 Output
             stopLoopbackCapture();
+            detachHolderCallback();
+            virtualLoopbackInputActive.store (false, std::memory_order_release);
             if (enablePreferredVirtualLoopbackInput())
             {
                 DBG ("[Y2K] Virtual loopback input enabled.");
@@ -3430,12 +3406,9 @@ private:
             y2k::ui::PinkXPAlertDialog::showAsync (
                 y2k::ui::PinkAlertIcon::warning,
                 y2k::tr ("System Loopback unavailable"),
-                y2k::tr ("No virtual loopback input device available.\n\n"
-                         "Please install and configure a loopback tool, then try again.\n\n"
-                         "Falling back to Microphone."),
+                y2k::tr ("No virtual loopback input device available."),
                 { y2k::tr ("OK") });
 
-            enableDefaultInput();
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
@@ -3448,14 +3421,12 @@ private:
         virtualLoopbackInputActive.store (false, std::memory_order_release);
         if (! startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::defaultInput,
                                         {},
-                                        /*allowFallbackToInput=*/false,
                                         /*silentErrors=*/false))
         {
             handleWindowsCaptureStartFailure (WasapiLoopbackCapture::CaptureMode::defaultInput,
                                               {},
                                               WasapiLoopbackCapture::ErrorCode::openFailed,
                                               loopback != nullptr ? loopback->getLastError() : y2k::tr ("(unknown)"),
-                                              /*allowFallbackToInput=*/false,
                                               /*silentErrors=*/false);
         }
        #else
@@ -3628,7 +3599,6 @@ private:
                                            const juce::String&                appExe,
                                            WasapiLoopbackCapture::ErrorCode   code,
                                            const juce::String&                errMsg,
-                                           bool                               allowFallbackToInput,
                                            bool                               silentErrors)
     {
         const juce::String errorDetail = errMsg.isNotEmpty() ? errMsg : y2k::tr ("(unknown)");
@@ -3641,17 +3611,10 @@ private:
                     y2k::ui::PinkAlertIcon::warning,
                     y2k::tr ("Application audio capture error"),
                     y2k::tr ("Failed to capture audio from this app:") + "\n"
-                        + appExe + "\n" + errorDetail
-                        + "\n\n" + y2k::tr ("Falling back to Output."),
+                        + appExe + "\n" + errorDetail,
                     { y2k::tr ("OK") });
             }
-
-            rememberedAppExe.clear();
-            rememberedAppDisplayName.clear();
-            startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::systemLoopback,
-                                      {},
-                                      allowFallbackToInput,
-                                      silentErrors);
+            if (cachedEditor != nullptr)
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
@@ -3665,24 +3628,9 @@ private:
                     y2k::ui::PinkAlertIcon::warning,
                     y2k::tr ("System Loopback error"),
                     y2k::tr ("Failed to start system output loopback:") + "\n"
-                        + errorDetail
-                        + "\n\n" + y2k::tr ("Falling back to Microphone."),
+                        + errorDetail,
                     { y2k::tr ("OK") });
             }
-
-            if (allowFallbackToInput)
-            {
-                startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::defaultInput,
-                                          {},
-                                          /*allowFallbackToInput=*/false,
-                                          silentErrors);
-            }
-            else
-            {
-                y2k::diag::setChannelActive (y2k::diag::Channel::Audio, false);
-                loopbackActive.store (false, std::memory_order_release);
-            }
-
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
@@ -3718,7 +3666,6 @@ private:
 
     bool startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode mode,
                                    const juce::String&                targetExe,
-                                   bool                               allowFallbackToInput,
                                    bool                               silentErrors)
     {
         if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
@@ -3809,11 +3756,11 @@ private:
         };
 
         auto alive = aliveFlag_;
-        loopback->onError = [this, alive, switchGen, mode, targetExe, allowFallbackToInput, silentErrors]
+        loopback->onError = [this, alive, switchGen, mode, targetExe, silentErrors]
                             (WasapiLoopbackCapture::ErrorCode code, const juce::String& errMsg)
         {
             juce::MessageManager::callAsync (
-                [this, alive, switchGen, mode, targetExe, allowFallbackToInput, silentErrors, code, errMsg]()
+                [this, alive, switchGen, mode, targetExe, silentErrors, code, errMsg]()
                 {
                     if (! alive->load (std::memory_order_acquire)
                         || shuttingDown_
@@ -3822,7 +3769,7 @@ private:
                         return;
 
                     handleWindowsCaptureStartFailure (mode, targetExe, code, errMsg,
-                                                      allowFallbackToInput, silentErrors);
+                                                      silentErrors);
                 });
         };
 
@@ -3852,7 +3799,7 @@ private:
         const auto mode = targetExe.isEmpty()
                               ? WasapiLoopbackCapture::CaptureMode::systemLoopback
                               : WasapiLoopbackCapture::CaptureMode::processLoopback;
-        return startWindowsAudioCapture (mode, targetExe, /*allowFallbackToInput=*/true, /*silentErrors=*/false);
+        return startWindowsAudioCapture (mode, targetExe, /*silentErrors=*/false);
        #else
         juce::ignoreUnused (targetExe);
         return false;
@@ -3872,11 +3819,6 @@ private:
         y2k::diag::setChannelActive (y2k::diag::Channel::Audio, false);
         loopbackActive.store (false, std::memory_order_release);
         loopbackLastSampleRate.store (0.0, std::memory_order_release);
-
-       #if ! JUCE_WINDOWS
-        if (! shuttingDown_)
-            attachHolderCallback();
-       #endif
     }
 
     // ======================================================
@@ -3952,8 +3894,6 @@ private:
         if (pluginHolder == nullptr) return false;
         auto& adm = pluginHolder->deviceManager;
 
-        attachHolderCallback();
-
         const juce::String picked = findPreferredVirtualLoopbackInputName();
         if (picked.isEmpty())
             return false;
@@ -3981,9 +3921,11 @@ private:
         if (err.isNotEmpty())
         {
             DBG (juce::String ("[Y2K] Failed to enable virtual loopback input: ") + err);
+            adm.closeAudioDevice();
             return false;
         }
 
+        holderCallbackDetached = false;
         pluginHolder->shouldMuteInput.setValue (false);
         pluginHolder->muteInput.store (false);
 
@@ -4074,10 +4016,7 @@ private:
         };
 
         if (! macDesktopCapture->start())
-        {
-            attachHolderCallback();
             return false;
-        }
 
         loopbackActive.store (true, std::memory_order_release);
         virtualLoopbackInputActive.store (false, std::memory_order_release);
@@ -4094,8 +4033,6 @@ private:
         }
         loopbackActive.store (false, std::memory_order_release);
         loopbackLastSampleRate.store (0.0, std::memory_order_release);
-        if (! shuttingDown_)
-            attachHolderCallback();
     }
    #else
     // Windows / Linux：macOS 桌面采集不可用，提供空实现以便调用处无需到处加 #if
@@ -4559,11 +4496,6 @@ private:
         if (audioSuspendedForTray_ || pluginHolder == nullptr)
             return;
 
-        // 必须在停止采集前记录真实 sourceId 与定向程序 exe，确保从托盘直接 Quit 时持久化原音频源
-        audioSuspendedSourceId_     = getCurrentSourceId();
-        audioSuspendedWasLoopback_  = loopbackActive.load (std::memory_order_acquire)
-                                      || virtualLoopbackInputActive.load (std::memory_order_acquire);
-        audioSuspendedLoopbackExe_  = currentAppExe();
         audioSuspendedForTray_      = true;
 
         if (auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
@@ -4600,14 +4532,8 @@ private:
         if (! audioSuspendedForTray_)
             return;
 
-        const juce::String srcId       = audioSuspendedSourceId_;
-        const bool         wasLoopback = audioSuspendedWasLoopback_;
-        const juce::String appExe      = audioSuspendedLoopbackExe_;
-
-        audioSuspendedForTray_     = false;
-        audioSuspendedWasLoopback_ = false;
-        audioSuspendedSourceId_.clear();
-        audioSuspendedLoopbackExe_.clear();
+        const bool wasLoopback = selectedAudioSourceId_ != "input:default";
+        audioSuspendedForTray_ = false;
 
         if (pluginHolder == nullptr)
             return;
@@ -4618,16 +4544,16 @@ private:
        #if JUCE_WINDOWS
         if (wasLoopback)
         {
+            const auto appExe = currentAppExe();
             const auto mode = appExe.isEmpty()
                                   ? WasapiLoopbackCapture::CaptureMode::systemLoopback
                                   : WasapiLoopbackCapture::CaptureMode::processLoopback;
-            if (! startWindowsAudioCapture (mode, appExe, /*allowFallbackToInput=*/true, /*silentErrors=*/true))
+            if (! startWindowsAudioCapture (mode, appExe, /*silentErrors=*/true))
             {
                 handleWindowsCaptureStartFailure (mode,
                                                   appExe,
                                                   WasapiLoopbackCapture::ErrorCode::openFailed,
                                                   loopback != nullptr ? loopback->getLastError() : juce::String(),
-                                                  /*allowFallbackToInput=*/true,
                                                   /*silentErrors=*/true);
             }
         }
@@ -4635,25 +4561,24 @@ private:
         {
             startWindowsAudioCapture (WasapiLoopbackCapture::CaptureMode::defaultInput,
                                       {},
-                                      /*allowFallbackToInput=*/false,
                                       /*silentErrors=*/true);
         }
         return;
        #elif JUCE_MAC
         if (wasLoopback)
         {
-            if (! startMacDesktopAudioCapture())
-            {
-                attachHolderCallback();
-                enableDefaultInput();
-                if (cachedEditor != nullptr)
-                    syncDropdownToCurrentDevice (*cachedEditor);
-            }
+            if (! startMacDesktopAudioCapture() && cachedEditor != nullptr)
+                syncDropdownToCurrentDevice (*cachedEditor);
+            return;
+        }
+       #else
+        if (wasLoopback)
+        {
+            enablePreferredVirtualLoopbackInput();
             return;
         }
        #endif
 
-        juce::ignoreUnused (srcId, appExe);
         attachHolderCallback();
         pluginHolder->shouldMuteInput.setValue (false);
         pluginHolder->muteInput.store (false);
@@ -6165,7 +6090,7 @@ private:
             autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
 
         // 显式记录用户意愿：手动关闭后持久化 ui.autostartUserOptOut=true，升级重装永不静默复开
-        autostartUserOptOut_       = ! autostartEnabled_;
+        autostartUserOptOut_       = ! enabled;
         autostartInstallerApplied_ = true;
 
         auto& s = getUserSettings();
@@ -6843,6 +6768,7 @@ private:
     //   · 用于 ChangeListener 回调里刷新下拉框；不拥有生命周期
     Y2KmeterAudioProcessorEditor*                   cachedEditor = nullptr;
 
+    juce::String                                    selectedAudioSourceId_ { "loopback:default" };
     // WASAPI 采集器 —— Windows 下统一承载 Output（整机回环）、定向程序回环与 Microphone（默认录音端点）
     std::unique_ptr<WasapiLoopbackCapture>          loopback;
     std::atomic<bool>                               loopbackActive { false };
@@ -6879,7 +6805,6 @@ private:
    #endif
 
     // 非 Windows 的 "Output" 语义通过虚拟回环输入设备实现。
-    //   · Windows 构建下该原子始终保持 false，getCurrentSourceId 的判断等价于原版。
     std::atomic<bool>                               virtualLoopbackInputActive { false };
     juce::String                                    lastVirtualLoopbackInputName;
 
@@ -7006,9 +6931,6 @@ private:
    #endif
 
     bool                                            audioSuspendedForTray_     = false;
-    bool                                            audioSuspendedWasLoopback_ = false;
-    juce::String                                    audioSuspendedSourceId_;
-    juce::String                                    audioSuspendedLoopbackExe_;
 
     // 生命周期守卫：供异步 callAsync / Timer 回调安全判定 Y2KStandaloneApp 是否仍存活
     std::shared_ptr<std::atomic<bool>>              aliveFlag_ = std::make_shared<std::atomic<bool>> (true);

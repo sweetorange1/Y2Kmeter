@@ -4125,7 +4125,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
 #if JUCE_WINDOWS
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::ensureWindowOnScreenWin()
 {
-    if (! isShowing() || isMinimised() || y2kScreenSimulationActive())
+    if (wallpaperEmbedded_ || ! isShowing() || isMinimised() || y2kScreenSimulationActive())
         return;
 
     // 防御：系统快捷键或外部发 SC_MAXIMIZE 让浮窗进入 SW_SHOWMAXIMIZED 真全屏时，
@@ -4145,6 +4145,32 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::ensureWindowOnScreenWin
     Y2KMonitorPx mon;
     if (! y2kGetMonitorPxForWindow (this, mon) || mon.work.isEmpty())
         return;
+
+    // Recover a detached panel after monitor removal. Use physical pixels throughout,
+    // leave partially visible panels alone, and never fight a drag or wallpaper host.
+    if (! y2kIsRectOnAnyMonitorPx (winPx))
+    {
+        if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())
+            return;
+
+        const auto work = y2kComputeSafePseudoFullScreenRectPx (mon);
+        if (work.isEmpty())
+            return;
+        const auto target = pseudoFullScreen_ ? work : winPx.constrainedWithin (work);
+        if (pseudoFullScreen_)
+        {
+            pseudoFullScreenRectPx_ = work;
+            pseudoFullScreenWorkPx_ = mon.work;
+        }
+        const bool wasLocked = floatingLockLimitsValid_;
+        if (wasLocked)
+            applyModuleResizeLimits();
+        y2kMoveWindowToRectPx (this, target);
+        y2kReapplyDwmTransparencyIfActive (this);
+        if (wasLocked)
+            setLayoutLocked (true);
+        return;
+    }
 
     checkManualResizeExitFromPseudoFullScreen();
 
@@ -5665,10 +5691,15 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     }
     workspace->onCaptureHostWindowState = [this]()
     {
-        return captureHostWindowState (/*includeFloatingAndModes=*/true);
+        auto state = captureHostWindowState (/*includeFloatingAndModes=*/true);
+        state.setProperty ("workshopItemCode", getActiveWorkshopItemId(), nullptr);
+        return state;
     };
     workspace->onRestoreHostWindowState = [this](const juce::ValueTree& state)
     {
+        ++workshopApplyGeneration_;
+        if (state.hasProperty ("workshopItemCode"))
+            setActiveWorkshopItemId (state["workshopItemCode"].toString());
         restoreHostWindowState (state);
     };
 
@@ -6421,6 +6452,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
     workspace->onUserEditedLayout = [this]()
     {
+        ++workshopApplyGeneration_;
         inPresetBrowseChain_  = false;
         activeLayoutPresetId_ = -1;
     };
@@ -6449,6 +6481,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
     workspace->onLoadPresetRequested = [this](juce::File src)
     {
+        ++workshopApplyGeneration_;
         if (onLoadSettingsRequested)
         {
             onLoadSettingsRequested (src);
@@ -9015,6 +9048,7 @@ static juce::String detectVerticalPresetSlugFromText (const juce::String& raw)
 
 void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 {
+    ++workshopApplyGeneration_;
     if (workspace == nullptr || isMilkdropExportBusy()) return;
     activeLayoutPresetId_     = presetId;
     activePresetDisplayName_  = layoutPresetDisplayName (presetId);
@@ -21531,6 +21565,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
                                                                juce::String& outError,
                                                                y2k::preset::ApplyOptions opts)
 {
+    ++workshopApplyGeneration_;
     if (workspace == nullptr)
     {
         outError = "Workspace is not ready.";
@@ -21550,6 +21585,23 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     {
         outError = "Failed to load layout modules from Workshop preset.";
         return false;
+    }
+
+    // Reject an impossible fit before changing the theme, undo stack, floating panels or window.
+    if (pkg.kind != y2k::preset::PresetKind::paletteOnly && pkg.layoutTree.isValid())
+    {
+        const auto plan = y2k::preset::planAdaptiveWindowGeometry (
+            pkg, getWorkshopLogicalWorkArea(), getChromeHeightPx(), isPluginHost, opts.allowWindowResize);
+        const auto& required = plan.effectiveCanvas;
+        const int width = plan.shouldResizeWindow ? plan.expectedCanvasW : getWidth();
+        const int height = plan.shouldResizeWindow ? plan.expectedCanvasH
+                                                   : getHeight() - (pkg.chromeHidden ? 0 : getChromeHeightPx());
+        if (width < required.reqMinW || height < required.reqMinH)
+        {
+            outError = y2k::trf ("Layout needs a {0}x{1} canvas. Enlarge the window or enable Auto-fit Window Size.",
+                                 required.reqMinW, required.reqMinH);
+            return false;
+        }
     }
 
    #if JUCE_MAC
@@ -21584,7 +21636,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
                             onWindowGeometryChangeRequested();
                         capturePreApplySnapshotIfEmpty();
 
-                        const uint64_t gen = ++workshopFsExitApplyGen_;
+                        const uint64_t gen = workshopApplyGeneration_;
                         if (rw->isFullScreen())
                             rw->setFullScreen (false);
 
@@ -21759,6 +21811,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             ResumeMilkdropEditorRendererAfterFloating();
         }
 
+        setActiveWorkshopItemId (opts.workshopItemCode);
         notifyFloatingWindowsChanged();
         undoTx.reset();
 
@@ -21810,6 +21863,8 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         }
     }
 
+    if (! hasLayoutOrFloating && opts.workshopItemCode.isNotEmpty())
+        setActiveWorkshopItemId (opts.workshopItemCode);
     workspace->showStatusToast (toastMsg);
     if (hasLayoutOrFloating && pkg.kind != y2k::preset::PresetKind::paletteOnly)
         workspace->showPresetRestoreBanner (activePresetDisplayName_);
@@ -21826,7 +21881,7 @@ void Y2KmeterAudioProcessorEditor::continueWorkshopPresetApplyAfterFullScreenExi
     int triesLeft)
 {
     auto* ed = self.getComponent();
-    if (ed == nullptr || ed->editorBeingDestructed || ed->workshopFsExitApplyGen_ != gen)
+    if (ed == nullptr || ed->editorBeingDestructed || ed->workshopApplyGeneration_ != gen)
         return;
 
     if (auto* rw = dynamic_cast<juce::ResizableWindow*> (ed->getTopLevelComponent()))
@@ -21857,6 +21912,7 @@ void Y2KmeterAudioProcessorEditor::continueWorkshopPresetApplyAfterFullScreenExi
 
 bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 {
+    ++workshopApplyGeneration_;
     if (! workshopPreApplySnapshot_.valid || workspace == nullptr || isMilkdropExportBusy())
         return false;
 
@@ -22017,6 +22073,7 @@ void Y2KmeterAudioProcessorEditor::capturePrePresetSnapshotBeforeSwitch()
 
 bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
 {
+    ++workshopApplyGeneration_;
     if (! prePresetUserSnapshot_.valid || workspace == nullptr || editorBeingDestructed || isMilkdropExportBusy())
         return false;
 
@@ -24145,6 +24202,14 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
         safe->requestWorkshopWorkspacePreview (std::move (onCap));
     };
 
+    cbs.beginPresetSelection = [safe]() -> std::function<bool()>
+    {
+        if (safe == nullptr)
+            return [] { return false; };
+        const auto generation = ++safe->workshopApplyGeneration_;
+        return [safe, generation] { return safe != nullptr && safe->workshopApplyGeneration_ == generation; };
+    };
+
     cbs.applyPresetPackage = [safe] (const y2k::preset::PresetPackage& pkg,
                                      y2k::preset::ApplyOptions opts,
                                      juce::String& outErr) -> bool
@@ -24322,6 +24387,7 @@ bool Y2KmeterAudioProcessorEditor::applyDeskShortCodeText (const juce::String& r
     const auto decoded = y2k::preset::decodeDeskShortCode (rawText);
     if (! decoded.isValid())
     {
+        ++workshopApplyGeneration_;
         if (outError != nullptr)
             *outError = decoded.errorMessage;
         if (workspace != nullptr)
@@ -24376,11 +24442,14 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
     if (isPluginHost || itemId == 0)
         return false;
 
+    const auto generation = ++workshopApplyGeneration_;
+    const auto codeId = juce::String (isSteamSource ? "S" : "W") + juce::String ((juce::uint64) itemId);
+
     // 1) Fast local path: if Steam UGC already has this Steam item installed locally, apply instantly
     if (isSteamSource && y2k::steam::workshop::available())
     {
         const auto local = y2k::steam::workshop::getLocalItemState (itemId);
-        if (local.installed && ! local.installFolder.empty())
+        if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
             y2k::preset::PresetPackage pkg;
             juce::String loadErr;
@@ -24389,6 +24458,7 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
             {
                 y2k::preset::ApplyOptions opts;
                 opts.allowWindowResize = y2k::prefs::getBool ("workshopAutoFitWindow", true);
+                opts.workshopItemCode = codeId;
                 juce::String applyErr;
                 if (applyWorkshopPresetPackage (pkg, applyErr, opts))
                     return true;
@@ -24399,15 +24469,15 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
     }
 
     // 2) Cross-platform Community Web Workshop path (fetches synced Steam S<id> or Web W<id> package)
-    const auto codeId = juce::String (isSteamSource ? "S" : "W") + juce::String ((juce::uint64) itemId);
     if (workspace != nullptr)
         workspace->showStatusToast (y2k::trf ("Downloading Workshop preset Y2K-WKS://{0}...", codeId));
 
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safe (this);
-    y2k::workshop_web::fetchAndLoadPackageByCode (codeId, [safe] (y2k::workshop_web::FetchPackageResult res)
+    y2k::workshop_web::fetchAndLoadPackageByCode (codeId, [safe, generation, codeId] (y2k::workshop_web::FetchPackageResult res)
     {
         auto* self = safe.getComponent();
-        if (self == nullptr || self->editorBeingDestructed)
+        if (self == nullptr || self->editorBeingDestructed
+            || self->workshopApplyGeneration_ != generation)
             return;
 
         if (! res.ok)
@@ -24422,6 +24492,7 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
         juce::String applyErr;
         y2k::preset::ApplyOptions opts;
         opts.allowWindowResize = y2k::prefs::getBool ("workshopAutoFitWindow", true);
+        opts.workshopItemCode = codeId;
         if (! self->applyWorkshopPresetPackage (res.package, applyErr, opts))
         {
             if (self->workspace != nullptr)

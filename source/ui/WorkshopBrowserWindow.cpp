@@ -2242,6 +2242,7 @@ private:
         }
 
         // Check if an item queued for "Sub & Apply" or My Published one-click Apply finished installing
+        discardSupersededApply();
         if (pendingAutoApplyId_ != 0)
         {
             const auto id = pendingAutoApplyId_;
@@ -2276,6 +2277,7 @@ private:
     void onWorkshopItemEvent (y2k::steam::workshop::ItemId id)
     {
         updateSubscribedTabLabel();
+        discardSupersededApply();
         if (id != 0 && id == pendingAutoApplyId_)
         {
             const auto st = y2k::steam::workshop::getLocalItemState (id);
@@ -2732,12 +2734,30 @@ private:
         });
     }
 
+    void discardSupersededApply()
+    {
+        if (pendingAutoApplyId_ != 0 && selectionStillCurrent_ && ! selectionStillCurrent_())
+        {
+            pendingAutoApplyId_ = 0;
+            grid_.setPendingApplyId (0);
+        }
+    }
+
+    void beginPresetSelection()
+    {
+        pendingAutoApplyId_ = 0;
+        grid_.setPendingApplyId (0);
+        if (callbacks_.beginPresetSelection)
+            selectionStillCurrent_ = callbacks_.beginPresetSelection();
+    }
+
     // ---- Card action handlers ----
     void handleApplyPublishedCardAction (const y2k::steam::workshop::ItemInfo& item)
     {
         // Pending / rejected community submission: load directly from local draft folder (never download id=0)
         if (item.submissionStatus != y2k::steam::workshop::SubmissionStatus::published)
         {
+            beginPresetSelection();
             const auto local = y2k::steam::workshop::getLocalItemState (item.id);
             if (local.installed && ! local.installFolder.empty())
             {
@@ -2754,8 +2774,13 @@ private:
         }
 
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
-        if (local.downloading || (pendingAutoApplyId_ != 0 && pendingAutoApplyId_ == item.id && ! local.installed))
+        beginPresetSelection();
+        if (local.downloading)
+        {
+            pendingAutoApplyId_ = item.id;
+            grid_.setPendingApplyId (item.id);
             return;
+        }
 
         if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
@@ -2805,8 +2830,13 @@ private:
         }
 
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
-        if (local.downloading || (pendingAutoApplyId_ != 0 && pendingAutoApplyId_ == item.id && ! local.installed))
+        beginPresetSelection();
+        if (local.downloading)
+        {
+            pendingAutoApplyId_ = item.id;
+            grid_.setPendingApplyId (item.id);
             return;
+        }
 
         if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
@@ -2981,15 +3011,14 @@ private:
 
         y2k::preset::ApplyOptions applyOpts;
         applyOpts.allowWindowResize = autoFitWindowToggle_.getToggleState();
+        if (id != 0)
+            applyOpts.workshopItemCode = juce::String (y2k::steam::workshop::formatWorkshopCodeId (id));
 
         if (! callbacks_.applyPresetPackage (pkg, applyOpts, err))
         {
             setStatus (y2k::tr ("Failed to apply preset: ") + err);
             return;
         }
-
-        if (callbacks_.onActiveWorkshopItemChanged != nullptr && id != 0)
-            callbacks_.onActiveWorkshopItemChanged (id);
 
         resized(); // Reveals the Revert button in the title bar
         const auto idDisplay = y2k::steam::workshop::isCommunityItemId (id)
@@ -3002,6 +3031,7 @@ private:
 
     void performRevert()
     {
+        beginPresetSelection();
         if (callbacks_.revertPreApply != nullptr && callbacks_.revertPreApply())
         {
             resized();
@@ -3563,6 +3593,7 @@ private:
     juce::Point<int>        dragStartScreen_;
     juce::Point<int>        dragStartWinPos_;
 
+    std::function<bool()>                selectionStillCurrent_;
     y2k::steam::workshop::ItemId         pendingAutoApplyId_ = 0;
     y2k::steam::workshop::UploadProgress uploadProgress_;
     std::vector<y2k::steam::workshop::ItemInfo> myPublishedItems_;

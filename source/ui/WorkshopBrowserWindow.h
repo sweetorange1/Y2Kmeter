@@ -45,6 +45,9 @@ public:
         // Request an asynchronous live workspace screenshot (GL readback + software fallback).
         std::function<void (std::function<void (juce::Image)> onCaptured)> captureWorkspacePreview;
 
+        // Begin a user selection and return a predicate for delayed installs.
+        std::function<std::function<bool()>()> beginPresetSelection;
+
         // Hot-apply a loaded & validated PresetPackage onto the live app (zero restart!).
         // Returns true on success; sets outError on failure.
         std::function<bool (const y2k::preset::PresetPackage& pkg,

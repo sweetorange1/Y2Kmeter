@@ -2690,6 +2690,7 @@
 "Applied (kept window size). Designed for {0}x{1}." = "適用しました（ウィンドウサイズ維持）。推奨キャンバス: {0}x{1}。"
 "Auto-fit Window" = "ウィンドウ自動調整"
 "Auto-fit Window Size" = "ウィンドウサイズを自動調整"
+"Layout needs a {0}x{1} canvas. Enlarge the window or enable Auto-fit Window Size." = "この配置には {0}x{1} の領域が必要です。ウィンドウを広げるか、自動調整を有効にしてください。"
 "Automatically adjust the main window size and form factor (fullscreen, horizontal/vertical strip, floating window, or Stick bar) to match each Workshop preset. Uncheck to keep your current window bounds." = "ワークショッププリセット適用時に、プリセットの形態（フルスクリーン、横/縦長バー、独立ウィンドウ、または Stick ドック）に合わせてメインウィンドウのサイズと配置を自動調整します。オフにすると現在のウィンドウサイズを維持します。"
 "H-Strip" = "横バー"
 "V-Strip" = "縦バー"

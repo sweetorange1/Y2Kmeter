@@ -67,6 +67,7 @@ WindowAnchor windowAnchorFromSlug (const juce::String& slug);
 struct ApplyOptions
 {
     bool allowWindowResize = true;
+    juce::String workshopItemCode; // Runtime only. Commit with the layout, including deferred macOS applies.
 };
 
 // Security / resource limits (aligned with Valve Workshop security best practices)

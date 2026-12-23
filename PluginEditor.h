@@ -1786,6 +1786,7 @@ private:
 
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
+    uint64_t workshopApplyGeneration_ = 0; // Last user selection wins across downloads, edits and undo.
     std::unique_ptr<y2k::ui::ShortCodeInputDialog>           shortCodeInputDialog_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
     std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
@@ -1866,7 +1867,6 @@ private:
                         uint64_t gen,
                         int triesLeft);
     // macOS 原生全屏（独立 Space）下应用"非全屏"工坊预设：先退出全屏，动画结束后再继续应用。
-    uint64_t        workshopFsExitApplyGen_ = 0;
     static void     continueWorkshopPresetApplyAfterFullScreenExit (
                         juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self,
                         y2k::preset::PresetPackage pkg,
