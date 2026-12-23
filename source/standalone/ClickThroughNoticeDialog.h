@@ -14,6 +14,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
@@ -196,7 +197,29 @@ namespace y2k
                     paintDesktop (g, b, tb, title);
                     return;
                 }
-                if (glass)
+                if (PinkXP::Paper::enabled())
+                {
+                    using namespace PinkXP;
+                    using PinkXP::ui;
+                    g.fillAll (Paper::paper());
+                    g.setColour (Paper::ruleColour());
+                    g.drawRect (b);
+                    g.fillRect (0, tb.getBottom(), b.getWidth(), 1);
+                    const auto mark = tb.withSizeKeepingCentre (ui (12), ui (12)).withX (ui (12));
+                    g.setColour (Paper::accent());
+                    g.fillRect (mark);
+                    const auto shortcut = tb.withRight (closeBtn_.getX() - ui (10))
+                        .removeFromRight (ui (72)).reduced (0, ui (5));
+                    g.setColour (Paper::ruleColour());
+                    g.drawRect (shortcut);
+                    g.setColour (Paper::textColour());
+                    g.setFont (getNoteFont (10.f, juce::Font::bold));
+                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    SymbolGlyphs::drawText (g, title, tb.withTrimmedLeft (ui (32))
+                        .withRight (shortcut.getX() - ui (7)), juce::Justification::centredLeft,
+                        SymbolGlyphs::getFont (title, 11.f, juce::Font::bold));
+                }
+                else if (glass)
                 {
                     // The notice is an independent opaque window. Its surface must
                     // remain readable even when the desktop has no backplates.
@@ -227,7 +250,14 @@ namespace y2k
                 const auto card = b.withTrimmedTop (tb.getBottom() + 1 + pad)
                                    .withTrimmedBottom (footArea)
                                    .reduced (pad, 0);
-                if (glass)
+                if (PinkXP::Paper::enabled())
+                {
+                    g.setColour (PinkXP::content);
+                    g.fillRect (card);
+                    g.setColour (PinkXP::Paper::ruleColour());
+                    g.drawRect (card);
+                }
+                else if (glass)
                     PinkXP::Liquid::drawSurface (g, card.toFloat(), PinkXP::Liquid::Surface::well,
                                                  PinkXP::content, PinkXP::chartAnchor, (float) PinkXP::ui (12));
                 else
@@ -284,6 +314,7 @@ namespace y2k
             static int titleHeight()
             {
                 if (PinkXP::Desktop::enabled()) return PinkXP::ui (30);
+                if (PinkXP::Paper::enabled()) return PinkXP::ui (32);
                 return PinkXP::Liquid::enabled() ? PinkXP::ui (34) : PinkXP::ui (26) + 2;
             }
 
@@ -301,12 +332,13 @@ namespace y2k
                 const auto tip2Str = y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode.");
                #endif
 
-                const bool glass = PinkXP::Liquid::enabled();
+                const bool spacious = PinkXP::Liquid::enabled() || PinkXP::Paper::enabled();
                 const auto bodyInk = part != Section::full ? PinkXP::Desktop::bodyInk()
-                                   : glass ? PinkXP::readableInkOn (PinkXP::content) : PinkXP::ink;
-                const auto headInk = glass ? bodyInk.interpolatedWith (PinkXP::sel, .33f) : PinkXP::sel;
-                const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, glass ? 10.5f : 8.8f, juce::Font::plain);
-                const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, glass ? 11.f : 9.0f, juce::Font::bold);
+                                   : spacious ? PinkXP::readableInkOn (PinkXP::content) : PinkXP::ink;
+                const auto headInk = PinkXP::Paper::enabled() ? bodyInk
+                                   : spacious ? bodyInk.interpolatedWith (PinkXP::sel, .33f) : PinkXP::sel;
+                const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, spacious ? 10.5f : 8.8f, juce::Font::plain);
+                const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, spacious ? 11.f : 9.0f, juce::Font::bold);
 
                 juce::AttributedString as;
                 as.setLineSpacing ((float) PinkXP::ui (part == Section::instructions ? 7 : 3));

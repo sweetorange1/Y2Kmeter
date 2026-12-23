@@ -66,17 +66,7 @@ namespace
 
     juce::Colour toJuce(y2kpal::Rgb8 c) { return juce::Colour(c.r, c.g, c.b); }
 
-    struct GlobalPaletteUndoEntry
-    {
-        bool              wasCustom    = false;
-        int               themeId      = 0;
-        y2kpal::ThemeSpec spec;
-        juce::String      customName;
-        bool              decorActive  = false;
-        int               decorThemeId = 0;
-        y2kpal::Pattern   decorPattern = y2kpal::Pattern::Checker;
-        int               decorIcon    = -1;
-    };
+    using GlobalPaletteUndoEntry = PalettePanel::SavedPalette;
 
     constexpr size_t kMaxGlobalPaletteUndo = 24;
     std::vector<GlobalPaletteUndoEntry> gPaletteUndoStack;
@@ -111,6 +101,11 @@ namespace
     }
 }
 
+PalettePanel::SavedPalette PalettePanel::currentPalette()
+{
+    return captureCurrentGlobalPaletteEntry();
+}
+
 void PalettePanel::capturePreviousPaletteSnapshot()
 {
     if (gApplyingPaletteUndo)
@@ -140,7 +135,15 @@ bool PalettePanel::undoPreviousPalette()
 
     const GlobalPaletteUndoEntry prev = gPaletteUndoStack.back();
     gPaletteUndoStack.pop_back();
+    restorePalette (prev, false);
+    return true;
+}
 
+void PalettePanel::restorePalette (const SavedPalette& prev, bool clearMatchingUndo)
+{
+    if (clearMatchingUndo && ! gPaletteUndoStack.empty()
+        && sameGlobalPaletteEntry (gPaletteUndoStack.back(), prev))
+        gPaletteUndoStack.pop_back();
     const juce::ScopedValueSetter<bool> guard (gApplyingPaletteUndo, true);
     if (prev.wasCustom)
     {
@@ -158,7 +161,6 @@ bool PalettePanel::undoPreviousPalette()
         PinkXP::setPresetDecor (d);
         PinkXP::applyTheme ((PinkXP::ThemeId) prev.themeId);
     }
-    return true;
 }
 
 // ==========================================================
@@ -1156,7 +1158,7 @@ PalettePanel::PalettePanel()
     {
         PinkXP::setFollowsThemeIcon (followThemeIcon_.getToggleState());
     };
-    addChildComponent (followThemeIcon_);
+    addAndMakeVisible (followThemeIcon_);
     for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
     {
         iconBtns_[i].setButtonText(juce::String::fromUTF8(kTitleIcons[i]));
@@ -1166,7 +1168,6 @@ PalettePanel::PalettePanel()
         {
             if (iconBtns_[i].getToggleState())
             {
-                // A manual choice on a skin without module artwork counts too.
                 PinkXP::setFollowsThemeIcon (false);
                 spec_.titleIcon           = (uint8_t) i;
                 hueAnchorSpec_.titleIcon  = spec_.titleIcon;
@@ -2370,19 +2371,13 @@ void PalettePanel::detachDismissListener()
 // ==================================================
 void PalettePanel::refreshIconMode()
 {
-    const auto skin = PinkXP::getCurrentSkin();
-    const bool supported = skin == PinkXP::SkinId::pinkXP || skin == PinkXP::SkinId::chrome
-                        || skin == PinkXP::SkinId::glass;
-    const bool follow = supported && PinkXP::followsThemeIcon();
-    const bool needsLayout = followThemeIcon_.isVisible() != supported;
-    followThemeIcon_.setVisible (supported);
+    const bool follow = PinkXP::followsThemeIcon();
     followThemeIcon_.setToggleState (follow, juce::dontSendNotification);
     for (auto& icon : iconBtns_)
     {
         icon.setEnabled (! follow);
         icon.setAlpha (follow ? .48f : 1.f);
     }
-    if (needsLayout && ! getLocalBounds().isEmpty()) resized();
 }
 
 void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
@@ -2576,19 +2571,10 @@ void PalettePanel::resized()
         patternTintLabel_.setBounds(mid.getX() + 2, mid.getY() + 158, 54, 16);
         patternTintCombo_.setBounds(mid.getX() + 58, mid.getY() + 156, 160, 20);
 
-        if (followThemeIcon_.isVisible())
-        {
-            iconLabel_.setBounds (mid.getX() + 2, mid.getY() + 178, 72, 16);
-            followThemeIcon_.setBounds (mid.getX() + 78, mid.getY() + 177, 140, 18);
-            for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
-                iconBtns_[i].setBounds (mid.getX() + 2 + (i % 6) * 36, mid.getY() + 196 + (i / 6) * 21, 34, 19);
-        }
-        else
-        {
-            iconLabel_.setBounds (mid.getX() + 2, mid.getY() + 188, 40, 16);
-            for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
-                iconBtns_[i].setBounds (mid.getX() + 44 + (i % 6) * 26, mid.getY() + 186 + (i / 6) * 24, 24, 20);
-        }
+        iconLabel_.setBounds (mid.getX() + 2, mid.getY() + 178, 72, 16);
+        followThemeIcon_.setBounds (mid.getX() + 78, mid.getY() + 177, 140, 18);
+        for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
+            iconBtns_[i].setBounds (mid.getX() + 2 + (i % 6) * 36, mid.getY() + 196 + (i / 6) * 21, 34, 19);
     }
 
     // 右列：预览卡 + 徽章

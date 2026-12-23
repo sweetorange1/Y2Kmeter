@@ -17,6 +17,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/Paper.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -407,6 +408,30 @@ namespace y2ktoy
     {
         if (alpha <= 0.01f || halfSpan < 2.0f)
             return;
+        if (PinkXP::Paper::enabled())
+        {
+            // Short dashed baseline and a stationary registration mark. Draw
+            // both orientations in screen space so small ticks stay one pixel.
+            const auto tick = [&] (float offset, float size)
+            {
+                if (horizontal) g.drawLine (cx + offset, cy - size, cx + offset, cy + size, 1.f);
+                else            g.drawLine (cx - size, cy + offset, cx + size, cy + offset, 1.f);
+            };
+            const auto axis = horizontal ? juce::Line<float> (cx - halfSpan, cy, cx + halfSpan, cy)
+                                         : juce::Line<float> (cx, cy - halfSpan, cx, cy + halfSpan);
+            const float dash[] { 3.f, 3.f };
+            g.setColour (col.withAlpha (.63f * alpha));
+            g.drawDashedLine (axis, dash, 2, 1.f);
+            const auto n = juce::jlimit (2, juce::jmax (2, (int) (halfSpan * .5f)), subTicks);
+            for (int i = 1; i < n; ++i)
+                tick ((2.f * i / n - 1.f) * halfSpan, 1.75f);
+            g.setColour (col.withAlpha (.92f * alpha));
+            tick (-halfSpan, 5.f);
+            tick (halfSpan, 5.f);
+            g.setColour (PinkXP::Paper::accent().withAlpha (alpha));
+            g.fillRect (cx - 1.75f, cy - 1.75f, 3.5f, 3.5f);
+            return;
+        }
         const float jaw = 5.5f;
         g.setColour (col.withAlpha (0.92f * alpha));
         if (horizontal)
@@ -472,6 +497,18 @@ namespace y2ktoy
     {
         if (alpha <= 0.01f || radius <= 1.5f)
             return;
+        if (PinkXP::Paper::enabled())
+        {
+            const float gap = juce::jmax (radius, 3.f);
+            g.setColour (col.withAlpha (.8f * alpha));
+            g.drawLine (cx - gap - 3.f, cy, cx - gap, cy);
+            g.drawLine (cx + gap, cy, cx + gap + 3.f, cy);
+            g.drawLine (cx, cy - gap - 3.f, cx, cy - gap);
+            g.drawLine (cx, cy + gap, cx, cy + gap + 3.f);
+            g.setColour (PinkXP::Paper::accent().withAlpha (alpha));
+            g.fillEllipse (cx - 1.75f, cy - 1.75f, 3.5f, 3.5f);
+            return;
+        }
         g.setColour (col.withAlpha (0.85f * alpha));
         g.drawEllipse (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, 1.1f);
         const float g0 = radius + 2.0f;
@@ -917,6 +954,11 @@ namespace y2ktoy
                                         radius * 0.36f, colA, alpha);
                 break;
             case ToySkin::modern:
+                if (PinkXP::Paper::enabled())
+                {
+                    drawModernVernierCaliper (g, cx, cy, radius, true, colA, alpha, 8);
+                    break;
+                }
                 drawModernDampedArc (g, cx, cy, radius, angleRad, angleRad + 2.35f, colA, alpha, 1.25f);
                 drawModernDampedArc (g, cx, cy, radius, angleRad + 3.14159f, angleRad + 5.49f, colB, alpha * 0.85f, 1.10f);
                 break;
@@ -925,8 +967,9 @@ namespace y2ktoy
                 break;
             case ToySkin::neon:
                 drawNeonTubeRing (g, cx, cy, radius, radius, angleRad, colA, colB, alpha, 0.88f);
-                drawNeonHoloBrackets (g, { cx - radius * 0.82f, cy - radius * 0.82f, radius * 1.64f, radius * 1.64f },
-                                      juce::jmax (4.0f, radius * 0.34f), colA, colB, alpha * 0.72f);
+                if (radius > 6.f)
+                    drawNeonTubeRing (g, cx, cy, radius * .67f, radius * .67f, angleRad + 1.2f,
+                                      colB, colA, alpha * .51f, .68f);
                 break;
             case ToySkin::crt:
                 g.setColour (colA.withAlpha (0.72f * alpha));

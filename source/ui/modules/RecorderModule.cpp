@@ -1,4 +1,5 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Paper.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -8,17 +9,12 @@
 
 #include <cmath>
 
+#include "RecorderDisplay.inl"
+
 namespace
 {
-constexpr int kTimerHz = 10;
-    constexpr double kReleaseMs = 185.0;
-
-const juce::Colour kRecRed { 0xffe8403c };
-
-constexpr int kDotCells = 11;        // 红点圆盘网格
-constexpr float kDotRadius = 5.2f;   // 外圈描边半径（格）
-constexpr float kDotRim = 4.05f;     // 内部填充半径（格）
-constexpr int kDotSpan = 14;         // 含光晕的总直径（格）：11 + 左右各 1.5 格光晕
+constexpr int kTimerHz = 30;
+constexpr double kReleaseMs = 185.0;
 
 juce::CriticalSection& getExportMvHandlerLock()
 {
@@ -100,8 +96,7 @@ RecorderModule::RecorderModule (AnalyserHub& hub)
     setControlPanelEnabled (true);
 
     // ---- 拖动条：1–60 s ----
-    //   不用 Slider 自带的数值框：它的字体/配色由 LNF 固定（不随模块缩放、也不跟主题），
-    //   这里改成 NoTextBox + 自己在右侧画「N s」，字号随行高缩放。
+    //   秒数随保存按钮一起显示，回溯波形同步高亮实际可保存的部分。
     durationSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     durationSlider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
     durationSlider.setRange (1.0, AudioRecorder::maxHistorySeconds, 1.0);
@@ -113,7 +108,7 @@ RecorderModule::RecorderModule (AnalyserHub& hub)
     {
         selectedSeconds = durationSlider.getValue();
         updateButtonText();
-        repaint();          // 右侧「N s」由 paintContent 画，需要主动重绘
+        repaint();          // Update the highlighted audio range too.
     };
 
     durationSlider.setTooltip (y2k::help::make ("Clip length",
@@ -152,13 +147,15 @@ RecorderModule::RecorderModule (AnalyserHub& hub)
         lastSavedAudioFile_ = lastObservedRecorderFile_;
     syncFooterActionButtons();
 
+    recorder.tryReadMonitor (monitor);
+    meterLive = monitor.frames > 0 && juce::Time::getMillisecondCounter() - monitor.updatedMs < 350u;
     startTimerHz (kTimerHz);
     syncChildChromeVisibility();
     y2k::ui::setGlSafeImageCache (*this, true);
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
-        syncChildChromeVisibility();
+        layoutContent (getContentBounds());
         if (auto* cache = getCachedComponentImage())
             cache->invalidateAll();
         repaint();
@@ -332,16 +329,21 @@ void RecorderModule::showFormatPopupMenu (juce::Rectangle<int> anchorLocal)
 juce::ValueTree RecorderModule::saveModuleSpecificState() const
 {
     const auto fmt = recorder.getOutputFormat();
-    if (fmt == AudioRecorder::OutputFormat::wav32Float)
-        return {};
-
+    // In-place undo skips modules with no state node. Keep the default face
+    // explicit so undoing the first face change also restores the waveform.
     juce::ValueTree s ("state");
-    s.setProperty ("outputFormat", (int) fmt, nullptr);
+    s.setProperty ("recorderDisplay", (int) display, nullptr);
+    if (fmt != AudioRecorder::OutputFormat::wav32Float)
+        s.setProperty ("outputFormat", (int) fmt, nullptr);
     return s;
 }
 
 void RecorderModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
+    // Legacy layouts and Workshop packages predate the face selector.
+    draggingLookback = lookbackHovered = false;
+    const int face = (int) state.getProperty ("recorderDisplay", 0);
+    display = face >= 0 && face <= (int) Display::needles ? (Display) face : Display::history;
     if (state.isValid() && state.hasProperty ("outputFormat"))
     {
         const int raw = (int) state.getProperty ("outputFormat",
@@ -354,6 +356,10 @@ void RecorderModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
 void RecorderModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
+    out.push_back (ParamDef::choice ("recorderDisplay", "Recorder Display",
+        { "History Waveform", "Digital Levels", "Cassette Deck", "Twin VU Meters" },
+        "Choose the display for this recorder. Changing the display keeps the current take and buffer.")
+        .in ("Recording"));
     out.push_back (ParamDef::choice ("outputFormat", "Recording Format",
         { "16-bit WAV", "24-bit FLAC", "32-bit Float WAV" },
         "Choose the audio file format for both manual REC takes and SAVE LAST clips.")
@@ -362,6 +368,7 @@ void RecorderModule::buildParamDefs (std::vector<ParamDef>& out) const
 
 double RecorderModule::getParamValue (const juce::String& id) const
 {
+    if (id == "recorderDisplay") return (int) display;
     if (id == "outputFormat")
         return (double) (int) recorder.getOutputFormat();
     return 0.0;
@@ -369,10 +376,21 @@ double RecorderModule::getParamValue (const juce::String& id) const
 
 void RecorderModule::setParamValue (const juce::String& id, double v)
 {
+    if (id == "recorderDisplay")
+    {
+        const auto next = (Display) juce::jlimit (0, (int) Display::needles, juce::roundToInt (v));
+        if (next == display) return;
+        draggingLookback = lookbackHovered = false;
+        display = next;
+        refreshControlPanel();
+        if (onParamChangedByUser) onParamChangedByUser (*this);
+        repaint();
+        return;
+    }
     if (id == "outputFormat")
     {
         const int idx = juce::jlimit (0, 2, juce::roundToInt (v));
-        setOutputFormat ((AudioRecorder::OutputFormat) idx);
+        setOutputFormat ((AudioRecorder::OutputFormat)idx);
     }
 }
 
@@ -381,921 +399,456 @@ void RecorderModule::setParamValue (const juce::String& id, double v)
 // ==========================================================
 RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> contentBounds) const
 {
+    using namespace juce;
     Rects r;
-
-    auto area = contentBounds.reduced (PinkXP::ui (8));
-    if (area.getWidth() <= 0 || area.getHeight() <= 0)
-        return r;
-
-    r.header = area.removeFromTop (PinkXP::ui (14));
-
-    const bool pureMeter = isMeterOnlyMode();
-    // Keep the glass key centred when the first successful save reveals file actions.
-    const bool reserveFooter = ! pureMeter && (hasSavedAudioActions() || PinkXP::Liquid::enabled());
-    if (reserveFooter)
+    const bool pure = isMeterOnlyMode ();
+    const int w = contentBounds.getWidth (), h = contentBounds.getHeight ();
+    if (w < 4 || h < 4) return r;
+    // Reserve the file action row up front. Saving the first take must never
+    // move the key under a held mouse or resize the history display.
+    const float density = jmin (PinkXP::uiScale (), w / 205.f, h / (pure ? 80.f : 174.f));
+    const auto u = [density] (int n) { return jmax (1, roundToInt (n * density)); };
+    auto area = contentBounds.reduced (u (8), u (6));
+    if (area.isEmpty ()) return r;
+    if (!pure)
     {
-        const int actionH = PinkXP::ui (area.getHeight() >= PinkXP::ui (168) ? 20 : 18);
-        r.footer = area.removeFromBottom (actionH);
+        r.footer = area.removeFromBottom (u (20));
+        auto buttons = r.footer;
         if (exportMvEnabled_)
         {
-            const int btnGap = PinkXP::ui (4);
-            const int leftW  = juce::jmax (0, (r.footer.getWidth() - btnGap) / 2);
-            r.openFolderBtn  = r.footer.withWidth (leftW);
-            r.exportMvBtn    = r.footer.withTrimmedLeft (leftW + btnGap);
+            r.openFolderBtn = buttons.removeFromLeft (jmax (0, (buttons.getWidth () - u (5)) / 2));
+            buttons.removeFromLeft (u (5));
+            r.exportMvBtn = buttons;
         }
         else
+            r.openFolderBtn = buttons;
+        if (area.getHeight () >= u (200))
         {
-            r.openFolderBtn  = r.footer;
-            r.exportMvBtn    = {};
+            r.savedCaption = area.removeFromBottom (u (15));
         }
-        area.removeFromBottom (PinkXP::ui (3));
-
-        if (area.getHeight() >= PinkXP::ui (154))
-        {
-            r.savedCaption = area.removeFromBottom (PinkXP::ui (11));
-            area.removeFromBottom (PinkXP::ui (2));
-        }
+        area.removeFromBottom (u (4));
+        auto controls = area.removeFromBottom (u (25));
+        const int ww = controls.getWidth ();
+        const int saveW = jmin (jmax (u (124), ww * 36 / 100), ww * 61 / 100);
+        r.button = controls.removeFromRight (saveW);
+        controls.removeFromRight (u (5));
+        if (controls.getWidth () >= u (113)) r.lengthLabel = controls.removeFromLeft (u (42));
+        r.slider = controls;
+        area.removeFromBottom (u (4));
     }
-    else if (! pureMeter)
-    {
-        r.footer = area.removeFromBottom (PinkXP::ui (12));
-    }
-
-    if (! pureMeter && r.header.getWidth() >= PinkXP::ui (132))
-    {
-        const float headerFont = juce::jlimit (5.5f, 9.0f, (float) r.header.getHeight() * 0.64f);
-        const int chipH = juce::jmax (10, r.header.getHeight());
-        const auto chipFont = PinkXP::fitFontToHeight (
-            PinkXP::getFont (juce::jmax (5.5f, headerFont * 0.88f), juce::Font::bold),
-            (float) juce::jmax (5, chipH - 2));
-        const int badgeTextW = (int) std::ceil (
-            PinkXP::SymbolGlyphs::getTextWidth (formatBadgeText (recorder.getOutputFormat()), chipFont));
-        const int chipW = juce::jmax (PinkXP::ui (58), badgeTextW + PinkXP::ui (10));
-
-        const auto recTitleFont = PinkXP::fitFontToHeight (PinkXP::getFont (headerFont, juce::Font::bold),
-                                                           (float) juce::jmax (6, r.header.getHeight()));
-        const int recTitleW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("RECORDER"), recTitleFont));
-        const int chipX = r.header.getX() + juce::jmax (PinkXP::ui (48), recTitleW + PinkXP::ui (6));
-        if (chipX + chipW + PinkXP::ui (42) <= r.header.getRight())
-            r.formatChip = { chipX, r.header.getY(), chipW, chipH };
-    }
-
-    int buttonH = pureMeter ? 0 : PinkXP::ui (26);
-    int gapH    = pureMeter ? 0 : PinkXP::ui (6);
-    int sliderH = pureMeter ? 0 : PinkXP::ui (20);
-    int timeH   = PinkXP::ui (18);
-
-    // 红点必须始终可见且有最小尺寸：空间不够时按比例压缩其它行，优先保红点区
-    const int others  = buttonH + gapH + sliderH + timeH;
-    const int minDotH = juce::jmin (area.getHeight(), juce::jmax (1, PinkXP::ui (48)));
-
-    if (others > 0 && area.getHeight() < others + minDotH)
-    {
-        const float k = (float) juce::jmax (0, area.getHeight() - minDotH) / (float) others;
-        buttonH = (int) (buttonH * k);
-        gapH    = (int) (gapH * k);
-        sliderH = (int) (sliderH * k);
-        timeH   = (int) (timeH * k);
-    }
-
-    r.button = area.removeFromBottom (buttonH);
-    area.removeFromBottom (gapH);
-    r.slider = area.removeFromBottom (sliderH);
-    r.time   = area.removeFromBottom (timeH);
-
-    // 拖动条右侧留出「N s」显示区（自己画，字号随行高缩放）
-    const int valueW = juce::jlimit (PinkXP::ui (22), PinkXP::ui (54),
-                                     juce::jmax (0, r.slider.getWidth() / 4));
-    r.value = r.slider.removeFromRight (valueW);
-    r.slider.removeFromRight (PinkXP::ui (2));
-
-    // 剩余空间给红点区，收紧到「红点 + 光晕」的实际高度并在可用区垂直居中：
-    //   无论模块拉多高多大，红点按钮始终稳居中央而非沉底贴着计时器。
-    r.dot = area;
-
-    const int cell = computeDotCell (r.dot);
-    if (cell > 0)
-    {
-        const int need = cell * kDotSpan + cell;
-        if (r.dot.getHeight() > need)
-            r.dot = r.dot.withSizeKeepingCentre (r.dot.getWidth(), need);
-    }
-
+    r.transport = area.removeFromBottom (u (48));
+    area.removeFromBottom (u (4));
+    r.instrument = area;
+    auto strip = r.transport;
+    if (strip.isEmpty ()) return r;
+    const int size = jmin (u (44), strip.getHeight (), jmax (1, strip.getWidth () / 4));
+    r.dot = strip.removeFromRight (size).withSizeKeepingCentre (size, size);
+    strip.removeFromRight (u (7));
+    auto digits = strip.removeFromLeft (jmin (u (110), strip.getWidth () * 56 / 100));
+    r.time = digits.withSizeKeepingCentre (digits.getWidth (), jmin (digits.getHeight (), u (24)));
+    strip.removeFromLeft (jmin (u (10), strip.getWidth () / 9));
+    auto info = strip.withWidth (jmin (strip.getWidth (), u (90)));
+    r.status = info.withHeight (u (20)).withCentre ({info.getCentreX (), strip.getCentreY () - u (10)});
+    if (!pure)
+        r.formatChip = info.withY (strip.getCentreY () + u (1)).withHeight (u (18));
+    else
+        r.status = r.status.withCentre (info.getCentre ());
     return r;
 }
 
-int RecorderModule::computeDotCell (juce::Rectangle<int> area) const
+RecorderModule::FaceLayout RecorderModule::faceLayout (juce::Rectangle<int> instrument) const
 {
-    if (area.getWidth() <= 0 || area.getHeight() <= 0)
-        return 0;
+    using namespace juce;
+    FaceLayout f;
+    const float w = float (instrument.getWidth ()), h = float (instrument.getHeight ());
+    if (w < 16 || h < 10) return f;
 
-    // 以「红点 + 光晕」的总直径（14 格）去适配可用短边，红点随模块缩放；
-    // 单元上限 ui(16)（红点 176 px / 光晕 224 px），避免超大模块里出现巨型圆饼；
-    // 单元下限 2 格（红点 22 px），模块被压到很小时红点也不会缩成一个点。
-    const int avail = juce::jmin (area.getWidth(), area.getHeight());
-    const int cap   = juce::jmax (1, PinkXP::ui (16));
-    const int floor = juce::jmin (2, cap);
-
-    return juce::jlimit (floor, cap, avail / kDotSpan);
+    // Keep the drawing and the pointer in the same design space, including
+    // the margins on wide, tall or scaled instruments.
+    if (display == Display::cassette || display == Display::needles)
+    {
+        f.scale = jmin (w / 266.f, h / 82.f);
+        f.design = {roundToInt (jmin (315.f, w / f.scale)), roundToInt (jmin (100.f, h / f.scale))};
+    }
+    else
+    {
+        f.scale = jmin (PinkXP::uiScale (), w / 170.f, h / 55.f);
+        if (display == Display::digital)
+            f.scale = jmax (f.scale, jmin (w / 280.f, h / 84.f));
+        f.design = {roundToInt (w / f.scale), roundToInt (h / f.scale)};
+    }
+    f.origin = instrument.toFloat ().getCentre () - f.design.toFloat ().getCentre () * f.scale;
+    const auto d = f.design;
+    switch (display)
+    {
+        case Display::history:
+            f.control = d.reduced (9, 7).withTrimmedBottom (12);
+            break;
+        case Display::digital:
+            f.control = recface::DigitalLayout (d).track;
+            break;
+        case Display::cassette:
+            f.control = recface::TapeLayout (d).window;
+            break;
+        case Display::needles:
+            f.control = {d.getCentreX () - 32, d.getBottom () - 20, 64, 19};
+            break;
+    }
+    return f;
 }
 
-juce::Rectangle<int> RecorderModule::computeDotSquare (juce::Rectangle<int> area) const
+RecorderModule::LookbackHit RecorderModule::lookbackHit (juce::Point<int> point, const FaceLayout& face) const
 {
-    const int cell = computeDotCell (area);
-    if (cell <= 0)
-        return {};
+    using namespace juce;
+    if (face.control.isEmpty () || getControlDrawerBounds ().contains (point) || isResizeEdgePoint (point))
+        return LookbackHit::none;
 
-    return juce::Rectangle<int> (cell * kDotCells, cell * kDotCells).withCentre (area.getCentre());
+    const auto p = (point.toFloat () - face.origin) / face.scale;
+    if (!face.design.toFloat ().contains (p)) return LookbackHit::none;
+    const auto box = face.control.toFloat ();
+    const float pad = jmax (6.f, PinkXP::ui (6) / face.scale);
+    if (display == Display::history || display == Display::digital)
+    {
+        const bool wave = display == Display::history;
+        const auto region = wave ? box.expanded (pad, 4.f) : box.expanded (pad, 3.f);
+        if (region.contains (p) && std::abs (p.x - recface::markerX (face.control, selectedSeconds)) <= pad)
+            return LookbackHit::handle;
+        // Leave the body of the waveform and the live meters to Toybox.
+        if (wave)
+        {
+            if (p.x >= box.getX () - 4 && p.x <= box.getRight () + 4 &&
+                (p.y < box.getY () + 8 || p.y >= box.getBottom () - 4))
+                return LookbackHit::ruler;
+        }
+        else
+        {
+            if (region.contains (p)) return LookbackHit::ruler;
+            if (p.x > box.getRight () && std::abs (p.y - box.getCentreY ()) <= 8)
+                return LookbackHit::wind;
+        }
+    }
+    else if (display == Display::cassette)
+    {
+        const auto counter = recface::TapeLayout (face.design).counter.toFloat ();
+        if (box.contains (p) || counter.expanded (3, 5).contains (p))
+            return LookbackHit::wind;
+    }
+    else if (box.expanded (3, 4).contains (p))
+        return LookbackHit::wind;
+    return LookbackHit::none;
 }
 
-juce::Rectangle<int> RecorderModule::getDotHitBounds() const
+void RecorderModule::setLookbackHover (bool over)
 {
-    const auto r  = computeRects (getContentBounds());
-    const auto sq = computeDotSquare (r.dot);
-    if (sq.isEmpty())
-        return {};
+    if (lookbackHovered == over) return;
+    lookbackHovered = over;
+    repaint (computeRects (getContentBounds ()).instrument);
+}
 
-    const int cell = computeDotCell (r.dot);
-    return sq.expanded (cell * 2);
+void RecorderModule::dragLookback (float x)
+{
+    const double value = dragStartSeconds + (dragStartX - x) * secondsPerPixel;
+    // The existing slider owns snapping, the save label and export duration.
+    durationSlider.setValue (value, juce::sendNotificationSync);
+}
+
+juce::Rectangle<int> RecorderModule::getDotHitBounds () const
+{
+    return computeRects (getContentBounds ()).dot;
 }
 
 void RecorderModule::layoutContent (juce::Rectangle<int> contentBounds)
 {
     const auto r = computeRects (contentBounds);
-    const bool pureMeter = isMeterOnlyMode();
-
-    durationSlider.setVisible (! pureMeter && ! r.slider.isEmpty());
-    saveButton.setVisible (! pureMeter && ! r.button.isEmpty());
+    durationSlider.setVisible (!r.slider.isEmpty ());
+    saveButton.setVisible (!r.button.isEmpty ());
     durationSlider.setBounds (r.slider);
     saveButton.setBounds (r.button);
     openFolderButton.setBounds (r.openFolderBtn);
     exportMvButton.setBounds (r.exportMvBtn);
-    syncChildChromeVisibility();
+    syncChildChromeVisibility ();
 }
 
-juce::Rectangle<int> RecorderModule::getChromaKeyCanvas()
+juce::Rectangle<int> RecorderModule::getChromaKeyCanvas ()
 {
-    const auto content = getContentBounds();
-    const auto r = computeRects (content);
-    if (r.header.isEmpty() || (r.time.isEmpty() && r.dot.isEmpty()))
-        return {};
-    const int bottomY = (r.time.getHeight() >= 12) ? r.time.getBottom() : r.dot.getBottom();
-    return content.withTop (r.header.getY()).withBottom (bottomY);
+    const auto r = computeRects (getContentBounds ());
+    return r.instrument.getUnion (r.transport);
 }
 
-// ==========================================================
-// 绘制
-// ==========================================================
+void RecorderModule::ActionButton::paintButton (juce::Graphics& g, bool hover, bool down)
+{
+    const auto text = y2k::tr (getButtonText ());
+    const auto area = getLocalBounds ().reduced (juce::jmin (getWidth () / 10, PinkXP::ui (6)), 1);
+    if (area.isEmpty ()) return;
+    const auto font = PinkXP::SymbolGlyphs::buttonFont (text, 12.0f, juce::Font::bold);
+    if (PinkXP::SymbolGlyphs::getTextWidth (text, font) <= area.getWidth () &&
+        font.getHeight () <= area.getHeight ())
+    {
+        juce::TextButton::paintButton (g, hover, down);
+        return;
+    }
+    // Keep both the numeric duration and its unit in compact translated buttons.
+    getLookAndFeel ().drawButtonBackground (g, *this, PinkXP::btnFace, hover, down);
+    const auto fitted = PinkXP::fitFontToHeight (font, (float)area.getHeight ());
+    const auto scale = juce::jmin (
+        1.f, area.getWidth () / juce::jmax (1.f, (float)PinkXP::SymbolGlyphs::getTextWidth (text, fitted)));
+    g.setFont (fitted.withHorizontalScale (scale));
+    g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+    g.drawText (text, area, juce::Justification::centred, false);
+}
+
+void RecorderModule::CtrlWheelPassThroughSlider::paint (juce::Graphics& g)
+{
+    using namespace recface;
+    const auto b = getLocalBounds ();
+    if (b.isEmpty ()) return;
+    const float size = juce::jlimit (1.f, 6.f * PinkXP::uiScale (), b.getHeight () * .225f);
+    const int start = juce::roundToInt (getPositionOfValue (getMinimum ()));
+    const int end = juce::roundToInt (getPositionOfValue (getMaximum ()));
+    if (end <= start) return;
+    const int y = b.getCentreY (),
+              x = juce::jlimit (start, end, juce::roundToInt (getPositionOfValue (getValue ())));
+    const auto bg = PinkXP::content;
+    const auto base = PinkXP::readableInkOn (bg);
+    const auto hi = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.5f);
+    const int t = juce::jmax (1, juce::roundToInt (size * .35f));
+    roundBox (g, {start, y - t, end - start, t * 2}, float (t), base.withAlpha (.22f));
+    if (x > start) roundBox (g, {start, y - t, x - start, t * 2}, float (t), hi);
+    for (int i = 0; i <= 4; ++i)
+        rect (g, {start + (end - start) * i / 4, y + 2 * t + 1, 1, i % 4 == 0 ? 2 * t : t}, base.withAlpha (.46f));
+    circle (g, float (x), float (y), size, hi);
+    circle (g, float (x), float (y), size * (isMouseButtonDown () ? .28f : .42f), bg);
+    if (isMouseOver () || hasKeyboardFocus (false)) rim (g, float (x), float (y), size + 1.f, hi.withAlpha (.65f));
+}
+
 void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens      = PinkXP::getSkinTokens();
-    const bool chromaKey    = tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate();
-    const bool hideControls = isMeterOnlyMode() || PinkXP::shouldHideModuleChrome (*this);
-
-    if (PinkXP::isGreenScreenBackdrop())
+    using namespace recface;
+    const bool keying = PinkXP::getSkinTokens ().isChromaKey && !PinkXP::Liquid::keepsBackplate ();
+    const bool hidden = isMeterOnlyMode () || PinkXP::shouldHideModuleChrome (*this);
+    const auto paper = PinkXP::content;
+    if (PinkXP::isGreenScreenBackdrop ())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
+        g.setColour (PinkXP::chromaKeyGreen ());
         g.fillRect (contentBounds);
     }
-    else if (! PinkXP::isTransparentBackdrop() || PinkXP::Liquid::keepsBackplate())
+    else if (!PinkXP::isTransparentBackdrop () || PinkXP::Liquid::keepsBackplate ())
     {
-        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+        PinkXP::Craft::drawPanelWell (g, contentBounds, paper, PinkXP::WellKind::canvas);
     }
-
     const auto r = computeRects (contentBounds);
-    if (r.header.getWidth() <= 0 || r.header.getHeight() <= 0)
-        return;
-
-    const bool taking  = recorder.isTaking();
-    const auto status  = recorder.getStatusText();
-
-    // 字号全部跟随各自行高：模块被压缩时文字一起变小，而不只是被裁掉
-    const float headerFont = juce::jlimit (5.5f, 9.0f,  (float) r.header.getHeight() * 0.64f);
-    const float timeFont   = juce::jlimit (6.0f, 11.0f, (float) r.time.getHeight()   * 0.58f);
-    const float footerFont = juce::jlimit (5.0f, 8.0f,  (float) r.footer.getHeight() * 0.66f);
-    const float valueFont  = juce::jlimit (6.0f, 11.0f, (float) r.value.getHeight()  * 0.62f);
-
-    // ---- 顶部状态行 ----
-    auto header = r.header;
-
-    g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (headerFont, juce::Font::bold),
-                                        (float) juce::jmax (6, header.getHeight())));
-    g.setColour (PinkXP::ink.withAlpha (0.75f));
-    g.drawText (y2k::tr ("RECORDER"), header, juce::Justification::centredLeft, false);
-
-    if (! hideControls && ! r.formatChip.isEmpty())
+    if (r.transport.isEmpty ()) return;
+    const bool taking = recorder.isTaking ();
+    const double seconds = recorder.getTakeSeconds ();
+    const float density = PinkXP::uiScale ();
+    const bool light = paper.getPerceivedBrightness () > .54f;
+    const bool crt = PinkXP::getCurrentSkin () == PinkXP::SkinId::crt;
+    const Ink main =
+        crt ? PinkXP::Craft::readableAccentOn (PinkXP::sel, paper, 4.5f) : PinkXP::readableInkOn (paper);
+    const Ink muted = mix (main, paper, .26f);
+    const Ink red = light ? hex (0xbc1230) : hex (0xff6071);
+    if (r.instrument.getWidth () >= 16 && r.instrument.getHeight () >= 10 && g.clipRegionIntersects (r.instrument))
     {
-        const auto chipState = formatChipHovered_ ? PinkXP::ControlState::hover : PinkXP::ControlState::normal;
-        const auto chipFill  = formatChipHovered_ ? PinkXP::pink200 : PinkXP::btnFace;
-        PinkXP::Craft::drawControlChrome (g, r.formatChip, chipFill, chipState);
-        const auto chipFont = PinkXP::fitFontToHeight (
-            PinkXP::getFont (juce::jmax (5.5f, headerFont * 0.88f), juce::Font::bold),
-            (float) juce::jmax (5, r.formatChip.getHeight() - 2));
-        g.setColour (PinkXP::readableInkOn (chipFill));
-        PinkXP::SymbolGlyphs::drawText (g, formatBadgeText (recorder.getOutputFormat()),
-                                        r.formatChip.reduced (2, 0), juce::Justification::centred, chipFont);
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (r.instrument);
+        const auto layout = faceLayout (r.instrument);
+        const auto design = layout.design;
+        const bool hot = lookbackHovered || draggingLookback;
+        g.addTransform (AffineTransform::scale (layout.scale).translated (layout.origin.x, layout.origin.y));
+        switch (display)
+        {
+            case Display::history:
+                history (g, design, layout.control, monitor, selectedSeconds, keying, hot);
+                break;
+            case Display::digital:
+                digital (g, design, monitor, meterLive, selectedSeconds, hot);
+                break;
+            case Display::cassette:
+                cassette (g, design, seconds, selectedSeconds, hot);
+                break;
+            case Display::needles:
+            {
+                auto rightMeter = design;
+                auto leftMeter = rightMeter.removeFromLeft ((design.getWidth () - 5) / 2);
+                rightMeter.removeFromLeft (5);
+                needle (g, leftMeter, true, meterLive ? monitor.channels[0].power : 0.f);
+                needle (g, rightMeter, false, meterLive ? monitor.channels[1].power : 0.f);
+                thumbwheel (g, layout.control, selectedSeconds, hot);
+                break;
+            }
+        }
     }
-
-    // 状态灯：录制中 → 亮红 + 500 ms 闪烁；未录制 → 暗灰
-    juce::String stateLabel  = "IDLE";
-    juce::Colour stateColour = PinkXP::ink.withAlpha (0.4f);
-    bool         ledLit      = false;
-
-    if (taking)
+    if (g.clipRegionIntersects (r.transport))
     {
-        const bool blinkOn = ((juce::Time::getMillisecondCounter() / 500) % 2) == 0;
-        stateLabel  = "REC";
-        stateColour = blinkOn ? kRecRed : kRecRed.withAlpha (0.3f);
-        ledLit      = blinkOn;
+        const float t =
+            dotReleasedMs < 0.0
+                ? 1.f
+                : jlimit (0.f, 1.f, float ((Time::getMillisecondCounterHiRes () - dotReleasedMs) / kReleaseMs));
+        const float pressure = dotPressed ? 1.f
+                               : t >= 1.f ? 0.f
+                                          : (1.f - t) * std::exp (-3.3f * t) * std::cos (6.1f * t);
+        if (!r.dot.isEmpty ()) recface::key (g, r.dot, taking, pressure, dotHovered);
+        timecode (g, r.time, formatElapsed (taking ? seconds : 0.), main);
+        const auto status = recorder.getStatusText ();
+        const bool error = status.startsWithIgnoreCase ("ERROR");
+        const bool empty = status == "NO AUDIO CAPTURED";
+        const bool saving = status.startsWith ("SAVING");
+        const bool limited = !taking && recorder.didHitTakeLimit ();
+        const char* message = error               ? "ERROR"
+                              : empty             ? "EMPTY"
+                              : taking            ? "REC"
+                              : saving            ? "SAVING"
+                              : limited           ? "SAVED 1H"
+                              : status == "SAVED" ? "SAVED"
+                                                  : "IDLE";
+        const auto colour = error || empty || taking ? red
+                            : (limited || status == "SAVED")
+                                ? PinkXP::Craft::readableAccentOn (PinkXP::ok, paper, 4.5f)
+                                : muted;
+        auto state = hidden ? r.status.withCentre ({r.status.getCentreX (), r.transport.getCentreY ()}) : r.status;
+        const int space = jmin (state.getWidth () / 5, PinkXP::ui (12));
+        if (space > 3)
+        {
+            auto led = state.removeFromLeft (space);
+            circle (g, float (led.getCentreX ()), float (led.getCentreY ()), space * .24f,
+                    taking || error || empty ? red : colour.withAlpha (.50f));
+        }
+        inspectorText (g, state, y2k::tr (message), colour, 14.5f * density, left);
+        if (!hidden && !r.formatChip.isEmpty ())
+        {
+            auto chip = r.formatChip;
+            const float radius = 2.f * density;
+            roundBox (g, chip, radius, main.withAlpha (formatChipHovered_ ? .17f : .075f));
+            g.setColour (formatChipHovered_ ? main : main.withAlpha (.34f));
+            g.drawRoundedRectangle (chip.toFloat ().reduced (.5f), radius, .9f);
+            const int pad = jmin (chip.getWidth () / 5, PinkXP::ui (13));
+            auto arrow = chip.removeFromRight (pad);
+            micro (g, chip.reduced (1, 0), formatBadgeText (recorder.getOutputFormat ()),
+                   jmin (13.5f * density, float (chip.getHeight ()) * .85f), main);
+            const float ax = float (arrow.getCentreX ()), ay = float (arrow.getCentreY ()), radiusX = .28f * pad;
+            Path p;
+            p.addTriangle (ax - radiusX, ay - radiusX * .5f, ax + radiusX, ay - radiusX * .5f, ax,
+                           ay + radiusX * .7f);
+            g.setColour (muted);
+            g.fillPath (p);
+        }
+        if (taking)
+        {
+            const auto y = r.transport.getBottom () - 1;
+            auto progress = r.transport.withY (y).withHeight (1);
+            rect (g, progress, main.withAlpha (.14f));
+            rect (g,
+                  progress.withWidth (
+                      roundToInt (progress.getWidth () * jlimit (0., 1., seconds / AudioRecorder::maxTakeSeconds))),
+                  red);
+        }
     }
-
-    if (status.startsWithIgnoreCase ("ERROR"))
+    if (hidden) return;
+    inspectorText (g, r.lengthLabel, y2k::tr ("Lookback"), muted, 14.f * density, left);
+    if (openFolderButton.isVisible ())
     {
-        stateLabel  = "ERROR";
-        stateColour = PinkXP::danger;
-        ledLit      = true;
-    }
-    else if (status == "NO AUDIO CAPTURED")
-    {
-        stateLabel  = "EMPTY";
-        stateColour = PinkXP::danger;
-        ledLit      = true;
-    }
-    else if (! taking && recorder.didHitTakeLimit())
-    {
-        // 到达 1 小时上限：采集线程已自动收尾保存，状态灯给出明确反馈
-        stateLabel  = "SAVED 1H";
-        stateColour = PinkXP::ok;
-        ledLit      = true;
-    }
-
-    const int stateWanted = juce::jmax (PinkXP::ui (30),
-                                        (int) (headerFont * 1.3f * (float) stateLabel.length()));
-    auto stateArea = header.removeFromRight (juce::jmin (header.getWidth() * 2 / 3,
-                                                         juce::jmax (PinkXP::ui (24), stateWanted)));
-    g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (headerFont, juce::Font::bold),
-                                        (float) juce::jmax (6, stateArea.getHeight())));
-    g.setColour (stateColour);
-    g.drawText (y2k::tr (stateLabel), stateArea, juce::Justification::centredRight, true);
-
-    // 状态灯：Pixel XP 保留标志性 2×2 像素方块；其余风格走 Craft::drawStatusLed
-    if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-    {
-        const int px = juce::jmax (2, PinkXP::ui (2));
-        const int cx = stateArea.getX() - PinkXP::ui (7);
-        const int cy = stateArea.getCentreY() - px / 2;
-        g.setColour (stateColour);
-        g.fillRect (cx, cy, px, px);
+        if (!r.savedCaption.isEmpty ())
+            inspectorText (g, r.savedCaption, y2k::trf ("SAVED: {0}", lastSavedAudioFile_.getFileName ()), muted,
+                           12.f * density, left);
     }
     else
     {
-        const int sz = juce::jlimit (5, 7, r.header.getHeight() - 4);
-        const int cx = stateArea.getX() - PinkXP::ui (8);
-        const int cy = stateArea.getCentreY();
-        const juce::Rectangle<int> ledRect (cx - sz / 2, cy - sz / 2, sz, sz);
-        PinkXP::Craft::drawStatusLed (g, ledRect, ledLit ? stateColour : PinkXP::ink.withAlpha (0.5f),
-                                      ledLit, true);
+        const auto buffered = monitor.availableSeconds ();
+        const auto duration = buffered > 0 && buffered < 1 ? String ("<1") : String ((int)std::floor (buffered));
+        auto footer = r.footer;
+        if (footer.getWidth () >= PinkXP::ui (206))
+        {
+            const auto rate = monitor.rate / 1000;
+            const auto info =
+                taking     ? String ("MAX ") + formatElapsed (AudioRecorder::maxTakeSeconds)
+                : rate > 0 ? String (rate, std::abs (rate - std::round (rate)) > .005 ? 1 : 0) + " kHz    STEREO"
+                           : String ();
+            micro (g, footer.removeFromRight (PinkXP::ui (108)), info, 12.5f * density, muted, right);
+        }
+        inspectorText (g, footer, y2k::trf ("Buffered: {0} s", duration), muted, 13.f * density, left);
     }
-
-    // 顶部状态行分割线（Chrome 金属沟槽 / Glass 柔透丝 / Neon 霓虹激光 / CRT 磷光线）
-    if (! chromaKey && contentBounds.getHeight() >= 120)
-    {
-        const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
-        const int ruleY = r.header.getBottom() + 1;
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            g.setColour (PinkXP::dark.withAlpha (isDark ? 0.50f : 0.30f));
-            g.fillRect (r.header.getX(), ruleY, r.header.getWidth(), 1);
-            g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
-                                   .withAlpha (isDark ? 0.22f : 0.62f));
-            g.fillRect (r.header.getX(), ruleY + 1, r.header.getWidth(), 1);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            g.setColour (isDark ? juce::Colours::white.withAlpha (0.14f)
-                                : juce::Colours::black.withAlpha (0.09f));
-            g.fillRect (r.header.getX(), ruleY, r.header.getWidth(), 1);
-            g.setColour (juce::Colours::white.withAlpha (isDark ? 0.05f : 0.45f));
-            g.fillRect (r.header.getX(), ruleY + 1, r.header.getWidth(), 1);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-        {
-            if (! PinkXP::isGreenScreenBackdrop())
-            {
-                g.setColour (PinkXP::sel.withAlpha (0.18f));
-                g.fillRect (r.header.getX(), ruleY - 1, r.header.getWidth(), 3);
-            }
-            g.setColour (PinkXP::sel.withAlpha (0.58f));
-            g.fillRect (r.header.getX(), ruleY, r.header.getWidth(), 1);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            g.setColour (PinkXP::sel.withAlpha (0.45f));
-            g.fillRect (r.header.getX(), ruleY, r.header.getWidth(), 1);
-        }
-    }
-
-    // ---- 录音圆点（Pixel XP 11×11 像素盘 / Chrome CNC / Glass 宝石 / Neon 霓虹环 / CRT 磷光靶盘 / Modern）----
-    paintPixelDot (g, r.dot, dotPressed, taking);
-
-    // ---- 本次录制时长 + 进度凹槽 ----
-    if (r.time.getHeight() >= 12)
-    {
-        PinkXP::Craft::drawPanelWell (g, r.time, PinkXP::content.darker (0.04f), PinkXP::WellKind::trough);
-
-        auto timeInner = r.time.reduced (4, 1);
-        if (taking && timeInner.getHeight() >= 10)
-        {
-            const float prog = juce::jlimit (0.0f, 1.0f,
-                (float) (recorder.getTakeSeconds() / AudioRecorder::maxTakeSeconds));
-            auto progBar = timeInner.removeFromBottom (2);
-            if (prog > 0.001f)
-                PinkXP::Craft::drawContinuousBar (g, progBar.toFloat(),
-                                                  progBar.toFloat().withWidth ((float) progBar.getWidth() * prog),
-                                                  kRecRed, false, false);
-        }
-
-        g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (timeFont, juce::Font::bold),
-                                            (float) juce::jmax (6, timeInner.getHeight())));
-        g.setColour (taking ? kRecRed : PinkXP::ink.withAlpha (0.4f));
-        g.drawText (y2k::tr (formatElapsed (taking ? recorder.getTakeSeconds() : 0.0)),
-                    timeInner, juce::Justification::centred, false);
-
-        // 录制中在计时右侧提示单段上限（到点自动保存并停止）
-        if (taking)
-        {
-            g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (juce::jlimit (5.0f, 8.0f,
-                                                                               (float) timeInner.getHeight() * 0.45f)),
-                                                (float) juce::jmax (5, timeInner.getHeight())));
-            g.setColour (PinkXP::ink.withAlpha (0.35f));
-            g.drawText (y2k::tr ("MAX " + formatElapsed (AudioRecorder::maxTakeSeconds)),
-                        timeInner, juce::Justification::centredRight, false);
-        }
-    }
-
-    // ---- 拖动条数值 + 底部状态（透明未悬停态自动隐藏，与绿幕裁切口径一致）----
-    if (! hideControls)
-    {
-        g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (valueFont, juce::Font::bold),
-                                            (float) juce::jmax (6, r.value.getHeight())));
-        g.setColour (PinkXP::ink.withAlpha (0.8f));
-        g.drawText (y2k::tr (juce::String ((int) selectedSeconds) + " s"),
-                    r.value, juce::Justification::centredRight, false);
-
-        if (hasSavedAudioActions())
-        {
-            if (! r.savedCaption.isEmpty())
-            {
-                const juce::String caption = y2k::trf ("SAVED: {0}", lastSavedAudioFile_.getFileName());
-                const float capFont = juce::jlimit (5.0f, 8.0f, (float) r.savedCaption.getHeight() * 0.68f);
-                g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (capFont),
-                                                    (float) juce::jmax (5, r.savedCaption.getHeight())));
-                g.setColour (PinkXP::ink.withAlpha (0.55f));
-                g.drawText (caption, r.savedCaption, juce::Justification::centred, true);
-            }
-        }
-        else
-        {
-            juce::String fileLabel;
-            if (const auto saved = recorder.getLastSavedFile(); saved != juce::File())
-                fileLabel = y2k::trf ("SAVED: {0}", saved.getFileName());
-            else
-                fileLabel = "AUTO-CAPTURE: INPUT SIGNAL";
-
-            g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (footerFont),
-                                                (float) juce::jmax (5, r.footer.getHeight())));
-            g.setColour (PinkXP::ink.withAlpha (0.5f));
-            g.drawText (y2k::tr (fileLabel), r.footer, juce::Justification::centred, true);
-        }
-    }
-
-    // ---- 像素角标（仅 Pixel XP 等开启 pixelCornerAccents 的风格）----
-    if (tokens.pixelCornerAccents && ! chromaKey
-        && contentBounds.getWidth() > PinkXP::ui (60)
-        && contentBounds.getHeight() > PinkXP::ui (60))
-    {
-        PinkXP::drawPixelCorners (g, contentBounds.reduced (2), PinkXP::pink300, PinkXP::ui (5), 1);
-    }
-
-    PinkXP::Craft::drawCanvasFinishOverlay (g, contentBounds.reduced (2));
 }
 
-void RecorderModule::paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area,
-                                    bool pressed, bool taking) const
-{
-    const int cell = computeDotCell (area);
-    if (cell <= 0)
-        return;
-
-    if (PinkXP::Liquid::enabled())
-    {
-        const auto t = dotReleasedMs < 0.0 ? 1.f : juce::jlimit (0.f, 1.f, (float)
-            ((juce::Time::getMillisecondCounterHiRes() - dotReleasedMs) / kReleaseMs));
-        const float pressure = pressed ? 1.f : t >= 1.f ? 0.f
-            : (1.f - t) * std::exp (-3.3f * t) * std::cos (6.1f * t);
-        PinkXP::Liquid::drawRecordKey (g, computeDotSquare (area), taking, pressure);
-        return;
-    }
-
-    const auto& tokens = PinkXP::getSkinTokens();
-    const juce::Rectangle<int> square (cell * kDotCells, cell * kDotCells);
-    const auto origin = square.withCentre (area.getCentre()).getPosition();
-
-    // ---- 三种状态（按压优先于录制）----
-    //   未录制   ：发光 + 正常亮度 + 不下沉
-    //   按钮按下 ：不发光 + 变暗 + 下沉一格
-    //   录制中   ：轻微发光 + 轻微变暗 + 下沉半格
-    const int   sink = pressed ? cell : (taking ? juce::jmax (1, cell / 2) : 0);
-    const float glow = pressed ? 0.0f : (taking ? 0.45f : 1.0f);
-
-    juce::Colour body = kRecRed;
-    if (pressed)     body = body.darker (0.45f);
-    else if (taking) body = body.darker (0.18f);
-
-    const bool greenScreen = PinkXP::isGreenScreenBackdrop();
-
-    // CRT Terminal：Tektronix 磷光双环靶盘 REC 指示灯（平滑矢量磷光圆 + 十字准星刻度 + 微扫描线圆盘）
-    if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-    {
-        const float dia = (float) (cell * kDotCells) * 0.84f;
-        const juce::Rectangle<float> baseCirc ((float) area.getCentreX() - dia * 0.5f,
-                                               (float) area.getCentreY() - dia * 0.5f,
-                                               dia, dia);
-        const float ringGap   = juce::jlimit (2.5f, 5.0f, dia * 0.11f);
-        const auto outerRing  = baseCirc.expanded (ringGap + 2.2f);
-        const auto innerRing  = baseCirc.expanded (ringGap * 0.45f);
-        const float cx        = baseCirc.getCentreX();
-        const float cy        = baseCirc.getCentreY();
-
-        if (! greenScreen)
-        {
-            g.setColour (PinkXP::sel.withAlpha (0.20f));
-            g.drawEllipse (outerRing, 2.8f);
-            if (glow > 0.01f)
-            {
-                g.setColour (kRecRed.withAlpha ((taking ? 0.24f : 0.14f) * glow));
-                g.fillEllipse (baseCirc.expanded (dia * 0.14f));
-            }
-        }
-
-        // 双线磷光目标环
-        g.setColour (PinkXP::sel.withAlpha (0.85f));
-        g.drawEllipse (outerRing, 1.15f);
-        g.setColour (PinkXP::sel.withAlpha (0.48f));
-        g.drawEllipse (innerRing, 0.85f);
-
-        // 四方向十字准星刻度 + 四角瞄准框
-        const float tickLen = juce::jlimit (3.0f, 6.0f, dia * 0.12f);
-        const float rOut    = outerRing.getWidth() * 0.5f;
-        g.setColour (PinkXP::sel.withAlpha (0.78f));
-        g.drawLine (cx, cy - rOut - tickLen, cx, cy - rOut + 1.0f, 1.0f);
-        g.drawLine (cx, cy + rOut - 1.0f,    cx, cy + rOut + tickLen, 1.0f);
-        g.drawLine (cx - rOut - tickLen, cy, cx - rOut + 1.0f, cy, 1.0f);
-        g.drawLine (cx + rOut - 1.0f,    cy, cx + rOut + tickLen, cy, 1.0f);
-
-        if (! greenScreen)
-        {
-            const auto br = outerRing.expanded (2.0f).toNearestInt();
-            PinkXP::drawPixelCorners (g, br, PinkXP::sel.withAlpha (0.65f), juce::jlimit (4, 7, (int) (dia * 0.14f)), 1);
-        }
-
-        // 磷光发光 REC 核心圆盘 + 细微扫描线纹理
-        const auto discCirc = baseCirc.translated (0.0f, (float) sink * 0.55f);
-        {
-            juce::ColourGradient phGrad (body.interpolatedWith (juce::Colours::white, pressed ? 0.18f : 0.42f),
-                                         discCirc.getCentreX(), discCirc.getCentreY(),
-                                         body.darker (0.28f),
-                                         discCirc.getRight(), discCirc.getBottom(), true);
-            g.setGradientFill (phGrad);
-            g.fillEllipse (discCirc);
-        }
-        {
-            juce::Graphics::ScopedSaveState ss (g);
-            juce::Path clip;
-            clip.addEllipse (discCirc);
-            g.reduceClipRegion (clip);
-            g.setColour (juce::Colours::black.withAlpha (0.16f));
-            for (int py = (int) discCirc.getY() + 1; py < (int) discCirc.getBottom(); py += 2)
-                g.fillRect ((int) discCirc.getX(), py, (int) discCirc.getWidth() + 1, 1);
-        }
-        g.setColour (body.interpolatedWith (juce::Colours::white, 0.48f));
-        g.drawEllipse (discCirc.reduced (0.5f), 1.0f);
-        return;
-    }
-
-    // 非像素风格（Chrome / Glass / Neon / Modern）：绿幕与透明模式均完整继承
-    if (! tokens.pixelSnapped)
-    {
-        if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            // Keep the recording colour independent of the selected theme.
-            const float dia    = (float) (cell * kDotCells) * 0.86f;
-            const float bezelW = juce::jlimit (2.6f, 5.5f, dia * 0.115f);
-            const juce::Rectangle<float> baseCirc ((float) area.getCentreX() - dia * 0.5f,
-                                                   (float) area.getCentreY() - dia * 0.5f,
-                                                   dia, dia);
-            const auto bezelOuter = baseCirc.expanded (bezelW);
-            const bool isDark     = PinkXP::content.getPerceivedBrightness() < 0.45f;
-
-            if (! greenScreen)
-            {
-                g.setColour (juce::Colours::black.withAlpha (isDark ? 0.30f : 0.15f));
-                g.fillEllipse (bezelOuter.translated (0.0f, 1.8f));
-
-                if (glow > 0.01f)
-                {
-                    g.setColour (kRecRed.withAlpha ((taking ? 0.18f : 0.10f) * glow));
-                    g.fillEllipse (bezelOuter.expanded (dia * 0.14f));
-                }
-
-                // 磨砂玻璃表环（上下渐变折射 + 顶沿纯白镜面高光）
-                juce::ColourGradient ringGrad (juce::Colours::white.withAlpha (isDark ? 0.26f : 0.72f),
-                                               bezelOuter.getCentreX(), bezelOuter.getY(),
-                                               PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.10f : 0.25f)
-                                                           .withAlpha (isDark ? 0.35f : 0.55f),
-                                               bezelOuter.getCentreX(), bezelOuter.getBottom(), false);
-                g.setGradientFill (ringGrad);
-                g.fillEllipse (bezelOuter);
-                g.setColour (PinkXP::dark.withAlpha (0.30f));
-                g.drawEllipse (bezelOuter.reduced (0.5f), 1.0f);
-                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.42f : 0.85f));
-                g.drawEllipse (bezelOuter.reduced (1.4f), 0.9f);
-            }
-            else
-            {
-                g.setColour (PinkXP::hl.interpolatedWith (PinkXP::face, 0.40f));
-                g.drawEllipse (bezelOuter.reduced (bezelW * 0.5f), bezelW * 0.85f);
-            }
-
-            // 凸面通透宝石红晶珠主体 + 底部折光反弹光（Aero Caustic Bounce）
-            const auto discCirc = baseCirc.translated (0.0f, (float) sink * 0.65f);
-            {
-                juce::ColourGradient jewelGrad (body.darker (0.28f),
-                                                discCirc.getCentreX(), discCirc.getY(),
-                                                body.interpolatedWith (juce::Colours::white, pressed ? 0.14f : 0.42f),
-                                                discCirc.getCentreX(), discCirc.getBottom(), false);
-                jewelGrad.addColour (0.48, body);
-                jewelGrad.addColour (0.82, body.brighter (0.22f));
-                g.setGradientFill (jewelGrad);
-                g.fillEllipse (discCirc);
-            }
-
-            // 顶部 42% 晶莹穹顶玻璃高光 + 清晰镜面月牙弧
-            if (! pressed && dia >= 14.0f)
-            {
-                const float shineH = juce::jmax (3.5f, dia * 0.40f);
-                const auto shine = discCirc.reduced (dia * 0.14f, dia * 0.08f).withHeight (shineH);
-                juce::ColourGradient domeSpec (juce::Colours::white.withAlpha (0.64f),
-                                               shine.getCentreX(), shine.getY(),
-                                               juce::Colours::white.withAlpha (0.04f),
-                                               shine.getCentreX(), shine.getBottom(), false);
-                g.setGradientFill (domeSpec);
-                g.fillEllipse (shine);
-
-                juce::Path specArc;
-                const float arcR = dia * 0.37f;
-                specArc.addCentredArc (discCirc.getCentreX(), discCirc.getCentreY(),
-                                       arcR, arcR, 0.0f, -0.68f, 0.68f, true);
-                g.setColour (juce::Colours::white.withAlpha (0.58f));
-                g.strokePath (specArc, juce::PathStrokeType (juce::jmax (1.1f, dia * 0.042f),
-                                                             juce::PathStrokeType::curved,
-                                                             juce::PathStrokeType::rounded));
-            }
-
-            g.setColour (juce::Colours::white.withAlpha (0.34f));
-            g.drawEllipse (discCirc.reduced (1.1f), 0.85f);
-            g.setColour (body.darker (0.45f).withAlpha (0.65f));
-            g.drawEllipse (discCirc.reduced (0.4f), 0.95f);
-            return;
-        }
-
-        if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-        {
-            // Cyber Neon 霓虹双环 REC 按键：四角 HUD 瞄准支架 + 暗烟熏基座 + 双层发光霓虹外环 + 高亮白芯红核
-            const float dia    = (float) (cell * kDotCells) * 0.84f;
-            const float bezelW = juce::jlimit (2.6f, 5.2f, dia * 0.115f);
-            const juce::Rectangle<float> baseCirc ((float) area.getCentreX() - dia * 0.5f,
-                                                   (float) area.getCentreY() - dia * 0.5f,
-                                                   dia, dia);
-            const auto bezelOuter = baseCirc.expanded (bezelW);
-
-            if (! greenScreen)
-            {
-                // 四角赛博 HUD 支架
-                const auto hudBox = bezelOuter.expanded (3.0f).toNearestInt();
-                PinkXP::drawPixelCorners (g, hudBox, PinkXP::sel.withAlpha (0.72f),
-                                          juce::jlimit (4, 8, (int) (dia * 0.16f)), 1);
-
-                // 外层彩色霓虹辉光
-                g.setColour (PinkXP::sel.withAlpha (0.18f));
-                g.drawEllipse (bezelOuter, 3.8f);
-                g.setColour (kRecRed.withAlpha ((taking ? 0.34f : 0.22f) * juce::jmax (0.35f, glow)));
-                g.drawEllipse (bezelOuter.reduced (0.5f), 4.6f);
-            }
-
-            // 暗色烟熏圆形基座
-            g.setColour (PinkXP::dark.darker (0.55f));
-            g.fillEllipse (bezelOuter);
-
-            // 双层发光霓虹外环（主灯管 + 白芯）
-            g.setColour (body);
-            g.drawEllipse (bezelOuter.reduced (0.8f), 1.65f);
-            g.setColour (body.interpolatedWith (juce::Colours::white, 0.58f));
-            g.drawEllipse (bezelOuter.reduced (0.8f), 0.8f);
-
-            // 中心高亮霓虹红核
-            const auto coreCirc = baseCirc.reduced (dia * 0.13f).translated (0.0f, (float) sink * 0.55f);
-            if (! greenScreen && glow > 0.01f)
-            {
-                g.setColour (kRecRed.withAlpha (0.28f * glow));
-                g.fillEllipse (coreCirc.expanded (dia * 0.10f));
-            }
-            {
-                juce::ColourGradient coreGrad (body.interpolatedWith (juce::Colours::white, pressed ? 0.22f : 0.65f),
-                                               coreCirc.getCentreX(), coreCirc.getCentreY(),
-                                               body.darker (0.32f),
-                                               coreCirc.getRight(), coreCirc.getBottom(), true);
-                coreGrad.addColour (0.48, body);
-                g.setGradientFill (coreGrad);
-                g.fillEllipse (coreCirc);
-            }
-            g.setColour (body.interpolatedWith (juce::Colours::white, 0.55f));
-            g.drawEllipse (coreCirc.reduced (0.5f), 0.95f);
-            return;
-        }
-
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            // CNC 机械拉丝金属 REC 实体按键：固定拉丝铝外圈 + 凹槽内壁 + 可下沉凸面宝石红按键帽
-            const float dia    = (float) (cell * kDotCells) * 0.86f;
-            const float bezelW = juce::jlimit (2.5f, 5.5f, dia * 0.115f);
-            const juce::Rectangle<float> baseCirc ((float) area.getCentreX() - dia * 0.5f,
-                                                   (float) area.getCentreY() - dia * 0.5f,
-                                                   dia, dia);
-            const auto bezelOuter = baseCirc.expanded (bezelW);
-            const bool isDark     = PinkXP::content.getPerceivedBrightness() < 0.45f;
-
-            // 1. 外部投影与录制微光（绿幕跳过半透明外晕避免绿边）
-            if (! greenScreen)
-            {
-                g.setColour (juce::Colours::black.withAlpha (isDark ? 0.36f : 0.22f));
-                g.fillEllipse (bezelOuter.translated (0.0f, 1.5f));
-
-                if (glow > 0.01f && taking)
-                {
-                    g.setColour (kRecRed.withAlpha (0.14f * glow));
-                    g.fillEllipse (bezelOuter.expanded (dia * 0.10f));
-                }
-            }
-
-            // 2. 固定拉丝铝 CNC 环形表圈（对角四段金属拉丝渐变 + 2px 镜面倒角）
-            {
-                const auto hiChrome  = PinkXP::hl.interpolatedWith (juce::Colours::white, isDark ? 0.55f : 0.82f);
-                const auto midChrome = PinkXP::face.interpolatedWith (PinkXP::shdw, isDark ? 0.18f : 0.26f);
-                const auto loChrome  = PinkXP::shdw.interpolatedWith (PinkXP::dark, isDark ? 0.52f : 0.38f);
-                juce::ColourGradient bezelGrad (hiChrome, bezelOuter.getX(), bezelOuter.getY(),
-                                                loChrome, bezelOuter.getRight(), bezelOuter.getBottom(), false);
-                bezelGrad.addColour (0.38, midChrome.interpolatedWith (juce::Colours::white, isDark ? 0.16f : 0.34f));
-                bezelGrad.addColour (0.62, midChrome.interpolatedWith (juce::Colours::black, isDark ? 0.14f : 0.08f));
-                bezelGrad.addColour (0.92, PinkXP::hl.interpolatedWith (juce::Colours::white, 0.28f));
-                g.setGradientFill (bezelGrad);
-                g.fillEllipse (bezelOuter);
-
-                // 外沿 1px 暗切边 + 内 1px 镜面倒角高光环
-                g.setColour (PinkXP::dark.withAlpha (0.80f));
-                g.drawEllipse (bezelOuter.reduced (0.5f), 1.05f);
-
-                juce::ColourGradient bevelRim (juce::Colours::white.withAlpha (isDark ? 0.52f : 0.85f),
-                                               bezelOuter.getX(), bezelOuter.getY(),
-                                               PinkXP::dark.withAlpha (isDark ? 0.58f : 0.36f),
-                                               bezelOuter.getRight(), bezelOuter.getBottom(), false);
-                g.setGradientFill (bevelRim);
-                g.drawEllipse (bezelOuter.reduced (1.5f), 1.0f);
-            }
-
-            // 3. 铣削内陷灯座（位于不透明表圈内部，绿幕同样零绿边）
-            const auto socket = baseCirc.expanded (1.2f);
-            g.setColour (PinkXP::dark.darker (0.40f));
-            g.fillEllipse (socket);
-            g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.28f));
-            g.drawEllipse (socket.reduced (0.4f), 0.75f);
-
-            // 4. 凸面宝石红 REC 按钮主体（按压/录制时在固定表圈内下沉）
-            const float pressShift = (float) sink * 0.60f;
-            const auto discCirc = baseCirc.translated (0.0f, pressShift);
-            {
-                juce::ColourGradient rubyGrad (body.interpolatedWith (juce::Colours::white, pressed ? 0.12f : 0.34f),
-                                               discCirc.getX() + dia * 0.36f, discCirc.getY() + dia * 0.28f,
-                                               body.darker (0.44f),
-                                               discCirc.getRight(), discCirc.getBottom(), true);
-                rubyGrad.addColour (0.52, body);
-                g.setGradientFill (rubyGrad);
-                g.fillEllipse (discCirc);
-            }
-
-            // 5. 按钮内部精致车削细沟槽（双环暗槽 + 微亮沿）
-            if (dia >= 18.0f)
-            {
-                const auto grooveR = discCirc.reduced (dia * 0.15f);
-                g.setColour (juce::Colours::black.withAlpha (0.26f));
-                g.drawEllipse (grooveR, 0.85f);
-                g.setColour (juce::Colours::white.withAlpha (0.18f));
-                g.drawEllipse (grooveR.reduced (0.8f), 0.7f);
-            }
-
-            // 6. 上沿镜面月牙高光弧 + 柔和表镜穹顶反光
-            if (! pressed && dia >= 14.0f)
-            {
-                const float shineH = juce::jmax (3.0f, dia * 0.32f);
-                const auto shine = discCirc.reduced (dia * 0.18f, dia * 0.10f).withHeight (shineH);
-                juce::ColourGradient domeSpec (juce::Colours::white.withAlpha (0.26f),
-                                               shine.getCentreX(), shine.getY(),
-                                               juce::Colours::white.withAlpha (0.0f),
-                                               shine.getCentreX(), shine.getBottom(), false);
-                g.setGradientFill (domeSpec);
-                g.fillEllipse (shine);
-
-                juce::Path specArc;
-                const float arcR = dia * 0.36f;
-                specArc.addCentredArc (discCirc.getCentreX(), discCirc.getCentreY(),
-                                       arcR, arcR, 0.0f, -0.72f, 0.72f, true);
-                g.setColour (juce::Colours::white.withAlpha (0.52f));
-                g.strokePath (specArc, juce::PathStrokeType (juce::jmax (1.1f, dia * 0.042f),
-                                                             juce::PathStrokeType::curved,
-                                                             juce::PathStrokeType::rounded));
-            }
-
-            g.setColour (body.darker (0.58f));
-            g.drawEllipse (discCirc.reduced (0.4f), 1.0f);
-            return;
-        }
-
-        const float dia = (float) (cell * kDotCells) * 0.90f;
-        const juce::Rectangle<float> circ ((float) area.getCentreX() - dia * 0.5f,
-                                           (float) area.getCentreY() - dia * 0.5f + (float) sink,
-                                           dia, dia);
-
-        // 外圈演播室刻度环（绿幕跳过避免绿边；正常与透明模式完整呈现）
-        if (! greenScreen)
-        {
-            const float ringPad = juce::jmax (3.0f, dia * 0.08f);
-            const auto outerRing = circ.expanded (ringPad);
-            if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-            {
-                g.setColour (taking ? kRecRed.withAlpha (0.42f) : PinkXP::skinHairlineOn (PinkXP::content, 0.24f));
-                g.drawEllipse (outerRing, 1.25f);
-            }
-            else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-            {
-                g.setColour (PinkXP::dark.withAlpha (0.55f));
-                g.drawEllipse (outerRing, 1.4f);
-                g.setColour (PinkXP::hl.withAlpha (0.55f));
-                g.drawEllipse (outerRing.reduced (1.2f), 1.0f);
-            }
-
-            if (glow > 0.01f)
-            {
-                g.setColour (kRecRed.withAlpha ((taking ? 0.14f : 0.08f) * glow));
-                g.fillEllipse (circ.expanded (dia * 0.14f));
-                if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                    || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                {
-                    g.setColour (kRecRed.withAlpha (0.07f * glow));
-                    g.fillEllipse (circ.expanded (dia * 0.26f));
-                }
-            }
-
-            // 微阴影（未按下时悬浮微抬升）
-            if (! pressed && tokens.frameStyle != PinkXP::FrameStyle::neonTube)
-            {
-                g.setColour (juce::Colours::black.withAlpha (0.18f));
-                g.fillEllipse (circ.translated (0.0f, 1.5f));
-            }
-        }
-
-        // 按钮主体（精致纵渐变 + 顶沿细高光 + 清晰描边）
-        {
-            juce::ColourGradient discGrad (body.brighter (pressed ? 0.02f : 0.14f),
-                                           circ.getCentreX(), circ.getY(),
-                                           body.darker (0.12f),
-                                           circ.getCentreX(), circ.getBottom(), false);
-            g.setGradientFill (discGrad);
-            g.fillEllipse (circ);
-        }
-
-        if (! pressed && dia >= 14.0f)
-        {
-            const float shineH = juce::jmax (3.0f, dia * 0.34f);
-            const auto shine = circ.reduced (dia * 0.18f, dia * 0.10f).withHeight (shineH);
-            juce::ColourGradient spec (juce::Colours::white.withAlpha (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass ? 0.42f : 0.24f),
-                                       shine.getCentreX(), shine.getY(),
-                                       juce::Colours::white.withAlpha (0.0f),
-                                       shine.getCentreX(), shine.getBottom(), false);
-            g.setGradientFill (spec);
-            g.fillEllipse (shine);
-        }
-
-        g.setColour (PinkXP::dark.withAlpha (tokens.frameStyle == PinkXP::FrameStyle::modernStudio ? 0.24f : 0.48f));
-        g.drawEllipse (circ.reduced (0.5f), 1.1f);
-        return;
-    }
-
-    // Pixel XP（及 CRT）：保留标志性 11×11 像素圆盘网格（绿幕/透明模式均完整继承）
-    const juce::Colour edge = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor) ? PinkXP::sel : PinkXP::dark;
-    const int centreCell = kDotCells / 2;
-
-    // 以圆心为原点、按格填充一个圆盘（硬边，无抗锯齿）
-    auto drawDisc = [&] (float radiusCells, juce::Colour colour)
-    {
-        g.setColour (colour);
-
-        const int r = (int) std::ceil (radiusCells);
-
-        for (int gy = -r; gy <= r; ++gy)
-        {
-            for (int gx = -r; gx <= r; ++gx)
-            {
-                if ((float) (gx * gx + gy * gy) > radiusCells * radiusCells)
-                    continue;
-
-                g.fillRect (origin.x + (centreCell + gx) * cell,
-                            origin.y + (centreCell + gy) * cell + sink,
-                            cell, cell);
-            }
-        }
-    };
-
-    // 像素阶梯光晕：绿幕下跳过避免半透明红绿混合边，正常与透明模式下正常呈现
-    if (glow > 0.01f && ! greenScreen)
-    {
-        drawDisc (6.3f,  kRecRed.withAlpha (0.02f * glow));
-        drawDisc (5.85f, kRecRed.withAlpha (0.035f * glow));
-        drawDisc (5.55f, kRecRed.withAlpha (0.06f * glow));
-    }
-
-    // 主体：外圈深色描边 + 内部纯色填充
-    drawDisc (kDotRadius, edge);
-    drawDisc (kDotRim, body);
-}
-
-// ==========================================================
-// 交互
-// ==========================================================
 bool RecorderModule::canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const
 {
-    const auto rects = computeRects (getContentBounds());
-    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (panelPos))
+    const auto rects = computeRects (getContentBounds ());
+    if (!isMeterOnlyMode () && !PinkXP::shouldHideModuleChrome (*this) && !rects.formatChip.isEmpty () &&
+        rects.formatChip.contains (panelPos))
         return false;
-    const auto hit = getDotHitBounds();
-    if (! hit.isEmpty() && hit.contains (panelPos))
-        return false;
+    if (lookbackHit (panelPos, faceLayout (rects.instrument)) != LookbackHit::none) return false;
+    const auto hit = getDotHitBounds ();
+    if (!hit.isEmpty () && hit.contains (panelPos)) return false;
     return true;
 }
 
 void RecorderModule::mouseDown (const juce::MouseEvent& e)
 {
-    ModulePanel::mouseDown (e);   // toFront / 关闭按钮 / 标题栏拖拽 等
+    ModulePanel::mouseDown (e); // toFront / 关闭按钮 / 标题栏拖拽 等
 
-    if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
+    if (isPanelChromePointerActive () || isResizeEdgePoint (e.getPosition ())) return;
+
+    if (e.mods.isPopupMenu () || !e.mods.isLeftButtonDown () || e.mods.isAltDown ()) return;
+
+    const auto rects = computeRects (getContentBounds ());
+    const auto face = faceLayout (rects.instrument);
+    const auto zone = lookbackHit (e.getPosition (), face);
+    if (zone != LookbackHit::none)
+    {
+        draggingLookback = true;
+        setLookbackHover (true);
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        dragStartSeconds = selectedSeconds;
+        dragStartX = e.position.x;
+        // Grab the hairline without snapping the value to the edge of the
+        // enlarged hit region. A click elsewhere on the scale seeks directly.
+        if (zone == LookbackHit::wind)
+            secondsPerPixel = 1.0 / juce::jmax (2.f, 3.f * PinkXP::uiScale ());
+        else
+        {
+            secondsPerPixel = AudioRecorder::maxHistorySeconds / (face.scale * face.control.getWidth ());
+            if (zone == LookbackHit::ruler)
+            {
+                dragStartX = face.origin.x + face.control.getRight () * face.scale;
+                dragStartSeconds = 0.;
+                dragLookback (e.position.x);
+            }
+        }
         return;
-
-    if (e.mods.isPopupMenu())
-        return;
-
-    const auto rects = computeRects (getContentBounds());
-    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition()))
+    }
+    if (!isMeterOnlyMode () && !PinkXP::shouldHideModuleChrome (*this) && !rects.formatChip.isEmpty () &&
+        rects.formatChip.contains (e.getPosition ()))
     {
         showFormatPopupMenu (rects.formatChip);
         return;
     }
 
-    const auto hit = getDotHitBounds();
-    if (! hit.isEmpty() && hit.contains (e.getPosition()))
+    const auto hit = getDotHitBounds ();
+    if (!hit.isEmpty () && hit.contains (e.getPosition ()))
     {
         dotPressed = true;
-        toggleTake();   // 按下即开始 / 结束录制（松手只负责恢复视觉状态）
+        toggleTake (); // 按下即开始 / 结束录制（松手只负责恢复视觉状态）
         repaint (hit.expanded (PinkXP::ui (4)));
     }
 }
 
 bool RecorderModule::toyAccepts (juce::Point<int> panelPos) const
 {
-    if (! ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds().contains (panelPos))
+    if (!ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds ().contains (panelPos)) return false;
+
+    const auto rects = computeRects (getContentBounds ());
+    if (!isMeterOnlyMode () && !PinkXP::shouldHideModuleChrome (*this) && !rects.formatChip.isEmpty () &&
+        rects.formatChip.expanded (2).contains (panelPos))
         return false;
 
-    const auto rects = computeRects (getContentBounds());
-    if (! rects.formatChip.isEmpty() && rects.formatChip.expanded (2).contains (panelPos))
+    if (draggingLookback || lookbackHit (panelPos, faceLayout (rects.instrument)) != LookbackHit::none)
         return false;
+    const auto dotHit = getDotHitBounds ();
+    if (!dotHit.isEmpty () && dotHit.contains (panelPos)) return false;
 
-    const auto dotHit = getDotHitBounds();
-    if (! dotHit.isEmpty() && dotHit.contains (panelPos))
-        return false;
-
-    if ((durationSlider.isVisible() && durationSlider.getBounds().expanded (2).contains (panelPos))
-        || (saveButton.isVisible() && saveButton.getBounds().expanded (2).contains (panelPos))
-        || (openFolderButton.isVisible() && openFolderButton.getBounds().expanded (2).contains (panelPos))
-        || (exportMvButton.isVisible() && exportMvButton.getBounds().expanded (2).contains (panelPos)))
+    if ((durationSlider.isVisible () && durationSlider.getBounds ().expanded (2).contains (panelPos)) ||
+        (saveButton.isVisible () && saveButton.getBounds ().expanded (2).contains (panelPos)) ||
+        (openFolderButton.isVisible () && openFolderButton.getBounds ().expanded (2).contains (panelPos)) ||
+        (exportMvButton.isVisible () && exportMvButton.getBounds ().expanded (2).contains (panelPos)))
         return false;
 
     return true;
@@ -1303,12 +856,11 @@ bool RecorderModule::toyAccepts (juce::Point<int> panelPos) const
 
 bool RecorderModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
-    if (! toyAccepts (panelPos))
-        return false;
+    if (!toyAccepts (panelPos)) return false;
 
-    const auto content = getContentBounds();
+    const auto content = getContentBounds ();
     const auto rects   = computeRects (content);
-    out.kind = (! rects.header.isEmpty() && panelPos.y <= rects.header.getBottom() + 4) ? 0 : 1;
+    out.kind = (rects.instrument.contains (panelPos)) ? 0 : 1;
     out.rect = content.toFloat();
     out.pos  = panelPos.toFloat();
     return true;
@@ -1325,8 +877,26 @@ void RecorderModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         6);
 }
 
+void RecorderModule::mouseDrag (const juce::MouseEvent& e)
+{
+    if (!draggingLookback)
+    {
+        ModulePanel::mouseDrag (e);
+        return;
+    }
+    dragLookback (e.position.x);
+}
+
 void RecorderModule::mouseUp (const juce::MouseEvent& e)
 {
+    if (draggingLookback)
+    {
+        dragLookback (e.position.x);
+        draggingLookback = false;
+        ModulePanel::mouseUp (e);
+        mouseMove (e);
+        return;
+    }
     ModulePanel::mouseUp (e);
 
     if (! dotPressed)
@@ -1334,11 +904,8 @@ void RecorderModule::mouseUp (const juce::MouseEvent& e)
 
     // 录制状态已在 mouseDown 切换；松手只回到「录制中 / 未录制」的常态外观
     dotPressed = false;
-    if (PinkXP::Liquid::enabled())
-    {
-        dotReleasedMs = juce::Time::getMillisecondCounterHiRes();
-        startTimerHz (60);
-    }
+    dotReleasedMs = juce::Time::getMillisecondCounterHiRes();
+    startTimerHz (60);
 
     const auto hit = getDotHitBounds();
     if (! hit.isEmpty())
@@ -1353,8 +920,10 @@ void RecorderModule::mouseMove (const juce::MouseEvent& e)
         || isResizeEdgePoint (e.getPosition())
         || (e.mods.isAltDown() && ! isLayoutLockedInHost()))
     {
-        if (formatChipHovered_)
+        setLookbackHover (false);
+        if (formatChipHovered_ || dotHovered)
         {
+            dotHovered = false;
             formatChipHovered_ = false;
             repaint();
         }
@@ -1362,7 +931,10 @@ void RecorderModule::mouseMove (const juce::MouseEvent& e)
     }
 
     const auto rects = computeRects (getContentBounds());
-    const bool hoverChip = ! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition());
+    setLookbackHover (lookbackHit (e.getPosition (), faceLayout (rects.instrument)) != LookbackHit::none);
+    if (lookbackHovered)
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+    const bool hoverChip = ! PinkXP::shouldHideModuleChrome (*this) && ! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition());
     if (hoverChip != formatChipHovered_)
     {
         formatChipHovered_ = hoverChip;
@@ -1370,14 +942,21 @@ void RecorderModule::mouseMove (const juce::MouseEvent& e)
     }
 
     const auto hit = getDotHitBounds();
-    if (hoverChip || (! hit.isEmpty() && hit.contains (e.getPosition())))
+    if (const bool over = hit.contains (e.getPosition()); over != dotHovered)
+    {
+        dotHovered = over;
+        repaint (hit.expanded (2));
+    }
+    if (hoverChip || dotHovered)
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
 void RecorderModule::mouseExit (const juce::MouseEvent& e)
 {
-    if (formatChipHovered_)
+    if (!draggingLookback) setLookbackHover (false);
+    if (formatChipHovered_ || dotHovered)
     {
+        dotHovered = false;
         formatChipHovered_ = false;
         repaint();
     }
@@ -1387,7 +966,7 @@ void RecorderModule::mouseExit (const juce::MouseEvent& e)
 ModulePanel::HoverHelp RecorderModule::getHoverHelp (juce::Point<int> localPos) const
 {
     const auto rects = computeRects (getContentBounds());
-    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (localPos))
+    if (! isMeterOnlyMode() && ! PinkXP::shouldHideModuleChrome (*this) && ! rects.formatChip.isEmpty() && rects.formatChip.contains (localPos))
     {
         HoverHelp h;
         h.text = y2k::help::make ("Recording Format",
@@ -1401,14 +980,31 @@ ModulePanel::HoverHelp RecorderModule::getHoverHelp (juce::Point<int> localPos) 
         HoverHelp h;
         h.text = recorder.isTaking()
             ? y2k::help::make ("Stop recording",
-                               "Click to stop and save this take as a WAV file. "
+                               "Click to stop and save this take. "
                                "The folder opens automatically.")
             : y2k::help::make ("Record",
-                               "Click to start recording the raw input (before gain) to a "
-                               "32-bit float WAV. Click again to stop and save. Up to 1 hour per take.");
+                               "Record the raw input before gain. Click again to stop and save. Up to 1 hour per take.");
         return h;
     }
 
+    if (rects.instrument.contains (localPos))
+    {
+        HoverHelp help;
+        if (lookbackHit (localPos, faceLayout (rects.instrument)) != LookbackHit::none)
+        {
+            help.text = y2k::help::make ("Lookback", "Drag left for more time, right for less. Only buffered audio will be saved.");
+            return help;
+        }
+        if (display == Display::history)
+            help.text = y2k::help::make ("History Waveform", "The highlighted range is the audio SAVE LAST will write. Red ticks mark peaks at or above 0 dBFS.");
+        else if (display == Display::needles)
+            help.text = y2k::help::make ("Twin VU Meters", "0 VU = -18 dBFS RMS");
+        else if (display == Display::digital)
+            help.text = y2k::help::make ("Digital Levels", "L / R   dBFS");
+        else
+            help.text = y2k::help::make ("Cassette Deck", "REC");
+        return help;
+    }
     return ModulePanel::getHoverHelp (localPos);
 }
 
@@ -1429,64 +1025,65 @@ void RecorderModule::saveNow()
     repaint();
 }
 
-void RecorderModule::toggleTake()
+void RecorderModule::toggleTake ()
 {
-    if (recorder.isTaking())
-        recorder.stopTake();
+    if (recorder.isTaking ())
+        recorder.stopTake ();
     else
-        recorder.startTake();
+        recorder.startTake ();
 
     lastTakeSeconds = -1.0;
-    lastStatus.clear();
-    repaint();
+    lastStatus.clear ();
+    repaint ();
 }
 
 // ==========================================================
 // 定时刷新
 // ==========================================================
-void RecorderModule::timerCallback()
+void RecorderModule::timerCallback ()
 {
-    if (dotReleasedMs >= 0.0)
+    const auto now = juce::Time::getMillisecondCounter ();
+    if (dotReleasedMs >= 0.)
     {
-        const bool moving = ! dotPressed && PinkXP::Liquid::enabled()
-            && juce::Time::getMillisecondCounterHiRes() - dotReleasedMs < kReleaseMs;
-        const auto hit = getDotHitBounds();
-        if (! hit.isEmpty())
-            repaint (hit);
-        if (moving)
-            return; // Keep the faster refresh local to the release, without polling the disk.
-        dotReleasedMs = -1.0;
-        startTimerHz (kTimerHz);
-    }
-
-    const bool fileChanged = syncSavedFileFromRecorder();
-
-    if (! isVisuallyActiveInWorkspace())
-        return;
-
-    const double takeSecs = recorder.getTakeSeconds();
-    const auto   status   = recorder.getStatusText();
-    const bool   taking   = recorder.isTaking();
-
-    const bool timeChanged = std::abs (takeSecs - lastTakeSeconds) > 0.05;
-    const bool fullChanged = fileChanged || (status != lastStatus) || (taking != lastTaking);
-
-    if (fullChanged || timeChanged)
-    {
-        lastTakeSeconds = takeSecs;
-        lastStatus      = status;
-        lastTaking      = taking;
-        if (fullChanged)
+        const bool moving = !dotPressed && juce::Time::getMillisecondCounterHiRes () - dotReleasedMs < kReleaseMs;
+        repaint (getDotHitBounds ().expanded (2));
+        if (!moving)
         {
-            repaint();
-        }
-        else
-        {
-            const auto r = computeRects (getContentBounds());
-            if (! r.time.isEmpty())
-                repaint (r.time.expanded (2));
-            else
-                repaint();
+            dotReleasedMs = -1.;
+            startTimerHz (kTimerHz);
         }
     }
+    // Don't do filesystem work per animation frame.
+    if (now - lastFilePollMs >= 150)
+    {
+        lastFilePollMs = now;
+        if (syncSavedFileFromRecorder ()) repaint ();
+    }
+    if (!isVisuallyActiveInWorkspace ()) return;
+
+    const bool changed = recorder.tryReadMonitor (monitor);
+    const bool live = monitor.frames > 0 && juce::Time::getMillisecondCounter() - monitor.updatedMs < 350u;
+    const double seconds = recorder.getTakeSeconds ();
+    const auto status = recorder.getStatusText ();
+    const bool taking = recorder.isTaking ();
+    const bool modeChanged = status != lastStatus || taking != lastTaking;
+    const bool frameChanged = changed || live != meterLive;
+    const bool timeChanged = seconds != lastTakeSeconds;
+    const auto buffered = monitor.availableSeconds ();
+    const int shownSeconds = buffered > 0 && buffered < 1 ? -2 : int (buffered);
+    const auto r = computeRects (getContentBounds ());
+    if (modeChanged)
+        repaint ();
+    else
+    {
+        if ((display == Display::cassette ? timeChanged : frameChanged) && !r.instrument.isEmpty ())
+            repaint (r.instrument);
+        if (timeChanged) repaint (r.transport);
+        if (shownSeconds != lastBuffered) repaint (r.footer);
+    }
+    meterLive = live;
+    lastTakeSeconds = seconds;
+    lastTaking = taking;
+    lastStatus = status;
+    lastBuffered = shownSeconds;
 }

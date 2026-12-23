@@ -1080,6 +1080,47 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                                "queued=" + juce::String ((int) queued) + " current="
                                    + juce::String (ed->GetMilkdropCurrentPresetIndex()));
                     }
+                   #if JUCE_WINDOWS
+                    // Wallpaper entry/exit (including failed parent switches) detach
+                    // and recreate the editor context without replacing the module.
+                    if (ed->GetMilkdropTotalPresets() > 2)
+                    {
+                        const int first = ed->StepMilkdropFilteredPresetIndex (0, 0);
+                        const int target = ed->StepMilkdropFilteredPresetIndex (first, 2);
+                        auto waitForPreset = [&] (int expected)
+                        {
+                            for (int poll = 0; poll < 100; ++poll)
+                            {
+                                pumpAudioAndGl (25);
+                                if (ed->IsMilkdropRenderReady() && ed->GetMilkdropCurrentPresetIndex() == expected
+                                    && ed->GetMilkdropCurrentPresetFilePath().isNotEmpty())
+                                    return true;
+                            }
+                            return false;
+                        };
+                        ed->RequestMilkdropPresetJump (target);
+                        bool kept = target >= 0 && first != target && waitForPreset (target);
+                        const auto file = ed->GetMilkdropCurrentPresetFilePath();
+                        for (int pass = 0; pass < 2; ++pass)
+                        {
+                            ed->setMainOpenGlAttachedForParentSwitch (false);
+                            kept &= ! ed->IsMilkdropRenderReady() && ed->GetMilkdropCurrentPresetIndex() == target
+                                    && ed->GetMilkdropCurrentPresetFilePath() == file;
+                            ed->setMainOpenGlAttachedForParentSwitch (true);
+                            kept &= waitForPreset (target) && ed->GetMilkdropCurrentPresetFilePath() == file;
+                        }
+                        check (kept, "T3.1c5 Wallpaper entry and exit preserve the active, filtered MilkDrop preset",
+                               "target=" + juce::String (target) + " current=" + juce::String (ed->GetMilkdropCurrentPresetIndex()));
+
+                        const int next = ed->StepMilkdropFilteredPresetIndex (target, 1);
+                        ed->setMainOpenGlAttachedForParentSwitch (false);
+                        ed->RequestMilkdropPresetJump (next);
+                        ed->setMainOpenGlAttachedForParentSwitch (true);
+                        check (next >= 0 && next != target && waitForPreset (next)
+                                   && ed->GetMilkdropCurrentPresetFilePath() != file,
+                               "T3.1c6 A new preset choice takes priority over wallpaper recovery");
+                    }
+                   #endif
                     std::cout << "[FILTER] matched=" << dockedMilk->getFilteredPresetCount()
                               << " total=" << dockedMilk->getTotalLibraryPresetCount() << std::endl;
                     const auto screenshots = juce::SystemStats::getEnvironmentVariable ("Y2KM_FILTER_SCREENSHOTS", {});

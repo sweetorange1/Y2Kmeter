@@ -1,6 +1,7 @@
 #pragma once
 
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/palette/PaletteGenerator.h"
 #include <optional>
 
 namespace PinkXP
@@ -34,6 +35,9 @@ namespace PinkXP
             { SkinId::chrome, 1, "Liquid Mercury", y2kpal::Brightness::Dark,
               1.25f, .76f, .46f, y2kpal::Harmony::Triad, y2kpal::Pattern::ScanGrid,
               0xbfc6ff, 0xc4fa42, 0x090b15, 0x101421, 0x242939, 0x91b2ee },
+            { SkinId::modern, 0, "Paper White", y2kpal::Brightness::Light,
+              1.40f, .10f, .04f, y2kpal::Harmony::Mono, y2kpal::Pattern::ScanGrid,
+              0x151a1b, 0xf24718, 0xe9e9e4, 0xfbfaf6, 0xfafaf8, 0x343434 },
             { SkinId::glass, 0, "Liquid Glass", y2kpal::Brightness::Dark,
               1.42f, 1.18f, .38f, y2kpal::Harmony::Split, y2kpal::Pattern::Bubbles,
               0xf798db, 0x60f3dc, 0x131534, 0x111629, 0x262b48, 0xad9bff }
@@ -44,6 +48,14 @@ namespace PinkXP
             for (const auto& recipe : recipes)
                 if (recipe.skin == skin && recipe.variant == variant)
                     return &recipe;
+            return nullptr;
+        }
+
+        inline const y2kpal::BuiltinPresetDef* builtin (SkinId skin, int variant)
+        {
+            if (variant != 0) return nullptr;
+            if (skin == SkinId::neon) return y2kpal::findBuiltinPresetSpec ((int) ThemeId::cyberLilac);
+            if (skin == SkinId::crt)  return y2kpal::findBuiltinPresetSpec ((int) ThemeId::jungle);
             return nullptr;
         }
 
@@ -65,15 +77,26 @@ namespace PinkXP
         return false;
     }
 
+    inline bool usesPaperPair() noexcept
+    {
+        const auto* paper = skinPaletteDetail::find (SkinId::modern, 0);
+        return paper != nullptr && face == juce::Colour (0xff000000u | paper->control)
+            && chartAnchor == juce::Colour (0xff000000u | paper->chart)
+            && sel == juce::Colour (0xff000000u | paper->accent);
+    }
+
     inline std::optional<y2kpal::ThemeSpec> skinPaletteSpec (SkinId skin, int variant)
     {
+        if (const auto* p = skinPaletteDetail::builtin (skin, variant))
+            return p->spec;
         const auto* r = skinPaletteDetail::find (skin, variant);
         if (r == nullptr)
             return std::nullopt;
 
         using y2kpal::Role;
         y2kpal::ThemeSpec spec;
-        spec.hue = y2kpal::rgbToOkLch (skinPaletteDetail::rgb (r->chart)).H;
+        spec.hue = skin == SkinId::modern ? 216.0f
+                                         : y2kpal::rgbToOkLch (skinPaletteDetail::rgb (r->chart)).H;
         spec.brightness = r->brightness;
         spec.vibe = r->vibe;
         spec.bgTint = r->tint;
@@ -90,6 +113,8 @@ namespace PinkXP
         set (Role::Surface, r->surface);
         set (Role::Control, r->control);
         set (Role::Chart, r->chart);
+        if (skin == SkinId::modern)
+            set (Role::Text, 0x151a1b);
         if (skin == SkinId::pinkXP)
         {
             set (Role::Text, 0x000000);
@@ -108,6 +133,8 @@ namespace PinkXP
 
     inline juce::String skinPaletteName (SkinId skin, int variant)
     {
+        if (const auto* p = skinPaletteDetail::builtin (skin, variant))
+            return juce::String::fromUTF8 (p->displayName);
         if (const auto* r = skinPaletteDetail::find (skin, variant))
             return r->name;
         return {};

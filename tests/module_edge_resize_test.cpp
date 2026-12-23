@@ -503,6 +503,192 @@ void testBulletTimeAndHoldModules (AnalyserHub& hub)
     }
 }
 
+void testRecorderFaces (AnalyserHub& hub)
+{
+    RecorderMonitor meter;
+    meter.reset (44100.0);
+    std::array<float, 4410> l {}, r {};
+    l[0] = 0.875f;
+    r[1] = -0.25f;
+    meter.push (l.data(), r.data(), 37);
+    check (meter.extent (0).low == -0.25f && meter.extent (0).high == 0.875f,
+           "Recorder history includes both channels in the latest partial bin");
+    meter.push (l.data() + 37, r.data() + 37, (int) l.size() - 37);
+    check (meter.extent (3).high == 0.875f && meter.channels[0].held == 0.875f
+           && meter.channels[1].held == 0.25f && meter.channels[0].power > meter.channels[1].power,
+           "Recorder preserves transients and independent levels across split 44.1 kHz blocks");
+    l.fill (0);
+    r.fill (0);
+    for (int i = 1; i < 600; ++i)
+        meter.push (l.data(), r.data(), (int) l.size());
+    check (meter.availableSeconds() == 60.0 && meter.extent (RecorderMonitor::capacity - 1).high == 0.875f,
+           "Recorder history reaches exactly 60 seconds without bin drift");
+    meter.push (l.data(), r.data(), (int) l.size());
+    check (meter.extent (RecorderMonitor::capacity - 1).high == 0 && meter.availableSeconds() == 60.0,
+           "Recorder drops the oldest peak after the buffer wraps");
+    meter.reset (48000.0);
+    check (meter.availableSeconds() == 0 && meter.extent (0).high == 0 && meter.channels[0].power == 0,
+           "Sample-rate change clears the waveform and needle levels");
+
+    // A completed waveform column must keep the same peak pair while the
+    // open column fills. Exercise 44.1 kHz, non-divisible widths and wrap.
+    bool steady = true, clippedPeak = false;
+    RecorderMonitor rolling;
+    rolling.reset (44100);
+    std::array<float, 1103> transient {};
+    for (int i = 0; i < RecorderMonitor::capacity + 45; ++i)
+    {
+        transient[0] = i % 19 == 3 ? 1.1f : (i % 53) / 54.f;
+        transient[1] = -(i % 43) / 45.f;
+        const auto previous = rolling.timeline (257);
+        const auto stable = previous.column (rolling, 4);
+        const auto next = (juce::uint64) std::llround ((i + 1) * 44100. / RecorderMonitor::binsPerSecond);
+        rolling.push (transient.data (), transient.data (), int (next - 1 - rolling.frames));
+        auto now = rolling.timeline (257);
+        const int shift = (now.newestColumn - previous.newestColumn + 257) % 257;
+        const auto moved = now.column (rolling, 4 + shift);
+        steady &= shift <= 1 && moved.high == stable.high && moved.low == stable.low;
+        auto live = now.column (rolling, 0);
+        if (i % 19 == 3) clippedPeak |= live.high > 1.f;
+        rolling.push (transient.data () + 3, transient.data () + 3, 1);
+        auto closed = rolling.timeline (257);
+        steady &= now.newestColumn == closed.newestColumn && closed.column (rolling, 0).high == live.high;
+    }
+    check (steady, "Completed waveform columns only translate, including partial bins and the 60 s wrap");
+    check (clippedPeak && rolling.timeline (4800).columns == RecorderMonitor::capacity,
+           "The open column shows transients immediately and wide layouts respect capture resolution");
+
+    using Skin = PinkXP::SkinId;
+    const auto oldSkin = PinkXP::getCurrentSkin();
+    const auto pixel = PinkXP::getSkinVariant (Skin::pinkXP);
+    const auto metal = PinkXP::getSkinVariant (Skin::chrome);
+    RecorderModule first (hub), second (hub);
+    const auto format = first.getOutputFormat();
+    const char* id = "recorderDisplay";
+    check (first.getParamValue (id) == 0, "The default recorder face is History Waveform");
+    const auto baseline = first.savePersistentState();
+    first.setFullParamValue (id, 2);
+    first.restorePersistentState (baseline);
+    check (baseline.isValid() && first.getFullParamValue (id) == 0,
+           "Restoring the first undo snapshot returns a live recorder to History Waveform");
+    bool independent = true, stationary = true, roundTrip = true;
+    for (auto skin : { Skin::pinkXP, Skin::chrome, Skin::modern, Skin::glass, Skin::neon, Skin::crt })
+    {
+        const int count = skin == Skin::pinkXP || skin == Skin::chrome ? 2 : 1;
+        for (int variant = 0; variant < count; ++variant)
+        {
+            for (int face = 0; face < 4; ++face)
+            {
+                first.setParamValue (id, face);
+                PinkXP::applySkinVariant (skin, variant);
+                independent &= first.getParamValue (id) == face && second.getParamValue (id) == 0
+                               && first.getOutputFormat() == format;
+                second.restorePersistentState (first.savePersistentState());
+                roundTrip &= second.getParamValue (id) == face;
+                second.restoreModuleSpecificState ({});
+                for (const auto size : { juce::Point<int> (160,170), {300,228}, {420,620}, {640,640} })
+                {
+                    first.setSize (size.x, size.y);
+                    first.setLastSavedAudioFileForTest ({});
+                    auto before = first.getDotHitBoundsForTest();
+                    first.setLastSavedAudioFileForTest (juce::File::getCurrentWorkingDirectory().getChildFile ("test.wav"));
+                    stationary &= ! before.isEmpty() && before == first.getDotHitBoundsForTest()
+                                  && first.getContentBounds().contains (before)
+                                  && before.getWidth() <= PinkXP::ui (44) && ! first.toyAccepts (before.getCentre());
+                }
+            }
+        }
+    }
+    check (independent && roundTrip, "Four faces survive all eight theme finishes, independently per recorder and on restore");
+    check (stationary, "The bounded record key stays fixed after saving across all faces and themes");
+    // Drive the actual panel, not the slider. Leave ordinary screen taps
+    // available for Toybox and preserve the current recorder transport.
+    juce::Component host;
+    host.setSize (920, 720);
+    host.addAndMakeVisible (first);
+    juce::Slider* lookback = nullptr;
+    for (auto* child : first.getChildren())
+        if (auto* slider = dynamic_cast<juce::Slider*> (child))
+            lookback = slider;
+    check (lookback != nullptr, "Existing recorder lookback slider is available");
+    if (lookback != nullptr)
+    {
+        bool handles = true, limits = true, noMisfires = true;
+        const auto taking = first.isTakingForTest();
+        for (float scale : {1.f, 1.25f, 1.5f})
+        {
+            PinkXP::setUiScale (scale);
+            for (auto size : {juce::Point<int> (160, 170), {300, 228}, {550, 260}})
+            {
+                first.setSize (size.x, size.y);
+                for (int face = 0; face < 4; ++face)
+                {
+                    first.setParamValue (id, face);
+                    lookback->setValue (30, juce::sendNotificationSync);
+                    const auto c = first.getContentBounds();
+                    const int bottom = first.getDotBandBoundsForTest().getY() - PinkXP::ui (4);
+                    juce::Point<int> start (c.getCentreX(), (c.getY() + bottom) / 2);
+                    if (face == 1 || face == 3)
+                    {
+                        // Locate the physical bottom scale / thumbwheel after scaling.
+                        start.y = bottom;
+                        while (start.y > c.getY() && first.canOpenControlPanelOnDoubleClick (start))
+                            --start.y;
+                        start.y -= 3;
+                    }
+                    const auto saved = first.getBounds();
+                    // The LCD scale reserves more space for the right
+                    // readout. Clicking its centre seeks before dragging.
+                    runBorderDrag (host, first, start, {});
+                    const auto grabbed = lookback->getValue();
+                    const auto feedback = runBorderDrag (host, first, start, {-16, 0});
+                    const bool responds = feedback.cursorBeforePress == juce::MouseCursor::LeftRightResizeCursor
+                                          && !feedback.chromeActiveDuringDrag
+                                          && lookback->getValue() > grabbed;
+                    if (!responds)
+                        std::cerr << "Lookback face=" << face << " scale=" << scale
+                                  << " width=" << size.x << " start=" << grabbed << " result=" << lookback->getValue() << "\n";
+                    handles &= responds && (face == 1 || grabbed == 30);
+                    lookback->setValue (30, juce::sendNotificationSync);
+                    noMisfires &= !first.toyAccepts (start) && !first.canOpenControlPanelOnDoubleClick (start);
+                    runBorderDrag (host, first, start, {1000, 2});
+                    limits &= lookback->getValue() == 1;
+                    lookback->setValue (30, juce::sendNotificationSync);
+                    runBorderDrag (host, first, start, {-1000, 0});
+                    limits &= lookback->getValue() == 60;
+                    noMisfires &= first.getBounds() == saved && first.isTakingForTest() == taking;
+                }
+            }
+        }
+        PinkXP::setUiScale (1.f);
+        check (handles, "All four upper controls drag left for more time at three sizes and scales");
+        check (limits, "Dragging outside the face clamps to 1 or 60 seconds");
+        check (noMisfires, "Lookback dragging avoids recording, resize, settings and Toybox actions");
+        first.setSize (300, 228);
+        first.setParamValue (id, 0);
+        const auto c = first.getContentBounds();
+        auto mark = juce::Point<int> (c.getCentreX(), first.getDotBandBoundsForTest().getY() - 16);
+        runBorderDrag (host, first, mark, {});
+        check (lookback->getValue() == 30, "Clicking the centre of the time ruler selects 30 s even without audio");
+        auto grip = juce::Point<int> (c.getCentreX() + 4, c.getY() + 32);
+        runBorderDrag (host, first, grip, {});
+        check (lookback->getValue() == 30, "Grabbing near the waveform handle does not jump");
+        runBorderDrag (host, first, grip, {43, 0});
+        check (std::abs (lookback->getValue() - 20.) <= 1., "Moving the hairline changes the save length at the waveform scale");
+    }
+
+    juce::ValueTree old ("state");
+    old.setProperty ("outputFormat", (int) AudioRecorder::OutputFormat::flac24Bit, nullptr);
+    first.restoreModuleSpecificState (old);
+    check (first.getParamValue (id) == 0 && first.getOutputFormat() == AudioRecorder::OutputFormat::flac24Bit,
+           "Legacy recorder layouts keep their format and default to History Waveform");
+    old.setProperty (id, 99, nullptr);
+    first.restoreModuleSpecificState (old);
+    check (first.getParamValue (id) == 0, "Unrecognised recorder faces fall back to History Waveform");
+    hub.getRecorder().setOutputFormat (format, false);
+    PinkXP::restoreSkin (oldSkin, pixel, metal);
+}
+
 void testUtilityRecorderMilkdropAndStates (AnalyserHub& hub)
 {
     PinkXP::setUiScale (1.0f);
@@ -662,6 +848,7 @@ int main()
     testHarmonicRoll (hub);
     testBulletTimeAndHoldModules (hub);
     testUtilityRecorderMilkdropAndStates (hub);
+    testRecorderFaces (hub);
 
     PinkXP::setUiScale (1.0f);
     ModulePanel::setAltDragTestOverride (0);

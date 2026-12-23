@@ -5,6 +5,9 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
+#include "source/ui/ModuleWorkspace.h"
 #include "source/ui/AcidMetal.h"
 
 #include <algorithm>
@@ -122,13 +125,14 @@ namespace
     //   so 60Hz Palette Studio drags, Dark/Light presets, and all 6 SkinIds
     //   compose cleanly with zero cached stale colors.
     // ========================================================================
-    enum class DeckFinish { standard, classic, luna, silver, mercury };
+    enum class DeckFinish { standard, classic, luna, silver, mercury, paper, signal };
 
     struct DeckPalette
     {
         DeckFinish finish = DeckFinish::standard;
         bool desktop() const noexcept { return finish == DeckFinish::classic || finish == DeckFinish::luna; }
         bool metal() const noexcept { return finish == DeckFinish::silver || finish == DeckFinish::mercury; }
+        bool paper() const noexcept { return finish == DeckFinish::paper; }
         PinkXP::SkinTokens tokens {};
         PinkXP::FrameStyle style  = PinkXP::FrameStyle::pixelBevel;
         bool isDark         = true;
@@ -284,6 +288,41 @@ namespace
         if (state.coverUseWszTint)
             return p;
 
+        if (PinkXP::SignalChrome::enabled())
+        {
+            p.finish = DeckFinish::signal;
+            p.titleInk = PinkXP::SignalChrome::titleInk();
+            return p;
+        }
+
+        if (PinkXP::Paper::enabled())
+        {
+            // Printed controls and a matte display share the active palette. Keep
+            // this after the .wsz early-out, including partially skinned decks.
+            p.finish = DeckFinish::paper;
+            p.tokens.useTextShadow = p.tokens.statusDotCircular = false;
+            p.btnBg = p.titleBg = PinkXP::Paper::paper();
+            p.body = p.btnBg.interpolatedWith (PinkXP::desktop, .28f);
+            p.isDark = p.body.getPerceivedBrightness() < .48f;
+            p.bevelLo = PinkXP::Paper::ruleColour();
+            p.bodyDark = p.body.interpolatedWith (p.bevelLo, .5f);
+            p.bodyInk = PinkXP::readableInkOn (p.body);
+            p.iconInk = p.btnInk = p.titleInk = PinkXP::Paper::textColour();
+            p.accent = p.accent2 = PinkXP::Paper::accent();
+            p.btnHover = p.btnBg.interpolatedWith (p.btnInk, .11f);
+            p.btnDown = p.btnInk;
+            p.iconActive = PinkXP::readableInkOn (p.btnDown);
+            p.lcdBg = PinkXP::content;
+            p.lcdPrimary = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, p.lcdBg, 5.5f);
+            p.lcdHot = PinkXP::Craft::readableAccentOn (p.accent, p.lcdBg, 4.5f);
+            p.lcdText = PinkXP::readableInkOn (p.lcdBg);
+            p.lcdGrid = p.lcdBg.interpolatedWith (p.lcdPrimary, .12f);
+            p.listCurInk = p.lcdHot;
+            p.listSelBg = p.btnDown;
+            p.listSelInk = p.iconActive;
+            return p;
+        }
+
         if (PinkXP::Desktop::enabled())
         {
             p.finish = PinkXP::Desktop::luna() ? DeckFinish::luna : DeckFinish::classic;
@@ -358,7 +397,7 @@ namespace
         // User-provided source badges may need the existing localised fallback.
         const float maxH = (float) juce::jmax (6, area.getHeight());
         const float height = juce::jmax (7.5f, basePt * sc);
-        const bool skinCaption = (p.desktop() || p.metal() || isLiquidDeck (p))
+        const bool skinCaption = (p.desktop() || p.metal() || p.paper() || isLiquidDeck (p))
                               && text.getNumBytesAsUTF8() == (size_t) text.length();
         auto f = PinkXP::fitFontToHeight (skinCaption ? PinkXP::captionFont (text, 10.f).withHeight (height)
                                                      : PinkXP::getAxisFont (height, juce::Font::bold),
@@ -430,6 +469,15 @@ namespace
         if (isLiquidDeck (p))
         {
             PinkXP::Liquid::drawDeckShell (g, r, titleBarH, p.body, p.activeFocus ? p.accent : p.body);
+            return;
+        }
+        if (p.paper())
+        {
+            g.setColour (PinkXP::desktop);
+            g.fillRect (r);
+            g.setColour (p.body);
+            g.fillRect (r.reduced (1));
+            fillRectFrame1Px (g, r.reduced (1), p.bevelLo);
             return;
         }
         if (p.desktop())
@@ -684,6 +732,31 @@ namespace
         const auto black = juce::Colours::black;
         const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
 
+        if (p.paper())
+        {
+            g.setColour (p.titleBg);
+            g.fillRect (tbRect);
+            g.setColour (p.bevelLo);
+            g.fillRect (tbRect.withTrimmedTop (tbRect.getHeight() - 1));
+            if (drawStripes)
+            {
+                // Paired speaker perforations leave the heading and the mini buttons clear.
+                const auto pitch = juce::jmax (3, (int) std::round (3.5f * sc));
+                const int size = juce::jmax (1, pitch / 3);
+                for (auto band : { leftStripeBand, rightStripeBand })
+                {
+                    if (band.getWidth() < 3 * pitch || band.isEmpty()) continue;
+                    int count = juce::jmin (15, band.getWidth() / pitch - 2);
+                    int x = band.getCentreX() - (count - 1) * pitch / 2;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        g.setColour (i == 0 && p.activeFocus ? p.accent : p.bodyInk.withAlpha (.32f));
+                        g.fillRect (x + i * pitch, band.getCentreY() - size / 2, size, size);
+                    }
+                }
+            }
+            return;
+        }
         if (isLiquidDeck (p))
         {
             if (drawStripes)
@@ -703,7 +776,7 @@ namespace
 
         if (p.desktop())
         {
-            PinkXP::Desktop::drawBar (g, tbRect);
+            PinkXP::Desktop::drawDeckCaption (g, tbRect);
             if (! p.activeFocus)
             {
                 g.setColour (p.titleBg.darker (.35f).withAlpha (.48f));
@@ -713,7 +786,7 @@ namespace
         }
         if (p.metal())
         {
-            PinkXP::Metal::drawPlate (g, tbRect);
+            PinkXP::Metal::drawDeckCaption (g, tbRect);
             if (! p.activeFocus)
             {
                 g.setColour (p.titleBg.withAlpha (.26f));
@@ -782,6 +855,11 @@ namespace
             case PinkXP::FrameStyle::neonTube:
             {
                 // Neon lightbox titlebar (exact PinkXP::drawPinkTitleBar neon recipe)
+                if (p.finish == DeckFinish::signal)
+                {
+                    PinkXP::SignalChrome::drawBand (g, tbRect);
+                    break;
+                }
                 const auto upper = p.titleBg;
                 const auto lower = PinkXP::interpolateOkLab (p.titleBg, p.accent2, 0.40f);
                 juce::ColourGradient grad (upper.interpolatedWith (white, 0.12f), 0.0f, y0,
@@ -813,6 +891,11 @@ namespace
             case PinkXP::FrameStyle::crtPhosphor:
             {
                 // Phosphor bar + 2px scanlines + bright top phosphor edge
+                if (p.finish == DeckFinish::signal)
+                {
+                    PinkXP::SignalChrome::drawBand (g, tbRect);
+                    break;
+                }
                 g.setColour (p.titleBg);
                 g.fillRect (tbRect);
                 if (! p.isGreenScreen)
@@ -939,6 +1022,14 @@ namespace
         const auto white = juce::Colours::white;
         const auto black = juce::Colours::black;
         const bool darkFill = (fill.getPerceivedBrightness() < 0.45f);
+
+        if (p.paper())
+        {
+            g.setColour (fill);
+            g.fillRect (r);
+            fillRectFrame1Px (g, r, p.bevelLo);
+            return;
+        }
 
         if (isLiquidDeck (p))
         {
@@ -1161,6 +1252,13 @@ namespace
             return;
         }
 
+        if (p.paper())
+        {
+            g.setColour (pressed || active ? p.btnDown : hovered ? p.btnHover : p.btnBg);
+            g.fillRect (r);
+            fillRectFrame1Px (g, r, pressed || active ? p.btnDown : hovered ? p.btnInk : p.bevelLo);
+            return;
+        }
         if (p.desktop())
         {
             const auto fill = active || pressed ? p.btnDown : p.btnBg;
@@ -1474,11 +1572,12 @@ namespace
         }
         drawDeckButton (g, r, p, sc, activeToggle, down, hovered, true);
 
-        const auto fg = down && ! p.metal() && ! p.desktop() ? p.titleInk : p.btnInk;
+        const auto fg = p.paper() ? (down || activeToggle ? p.iconActive : p.btnInk)
+                                  : down && ! p.metal() && ! p.desktop() ? p.titleInk : p.btnInk;
         g.setColour (fg);
 
         auto inner = r.reduced (juce::jmax (2, r.getWidth() / 4));
-        if (down)
+        if (down && ! p.paper())
             inner.translate (1, 1);
 
         const float stroke = juce::jmax (1.2f, (float) r.getWidth() * 0.13f);
@@ -1548,7 +1647,7 @@ namespace
     {
         drawDeckButton (g, r, p, sc, on, down, hovered, false);
 
-        const int shift = down ? 1 : 0;
+        const int shift = down && ! p.paper() ? 1 : 0;
         const bool thickBevel = (p.style == PinkXP::FrameStyle::pixelBevel && r.getWidth() >= 18 && r.getHeight() >= 14);
         const int pad   = juce::jmax (thickBevel ? 3 : 2, (int) std::round ((thickBevel ? 2.8f : 2.2f) * sc));
         const int ledW  = juce::jmax (2, (int) std::round (2.6f * sc));
@@ -1590,7 +1689,7 @@ namespace
             juce::jmax (1, r.getWidth() - pad * 2 - ledSpace),
             r.getHeight());
 
-        g.setColour (on ? p.btnInk : p.btnInk.withAlpha (0.68f));
+        g.setColour (p.paper() && (on || down) ? p.iconActive : on ? p.btnInk : p.btnInk.withAlpha (0.68f));
         g.setFont (makeCompactFont (fontPt, sc, true));
         g.drawText (label, tx, juce::Justification::centred, false);
     }
@@ -1612,6 +1711,18 @@ namespace
                           const DeckPalette& p,
                           float sc)
     {
+        if (p.paper())
+        {
+            g.setColour (down || hovered ? p.accent : p.btnInk);
+            g.fillRect (thumb);
+            const int w = juce::jmax (1, (int) std::round (sc));
+            g.setColour (PinkXP::readableInkOn (down || hovered ? p.accent : p.btnInk));
+            if (verticalGroove)
+                g.fillRect (thumb.getCentreX() - w / 2, thumb.getY() + 1, w, juce::jmax (1, thumb.getHeight() - 2));
+            else
+                g.fillRect (thumb.getX() + 1, thumb.getCentreY() - w / 2, juce::jmax (1, thumb.getWidth() - 2), w);
+            return;
+        }
         if (isLiquidDeck (p))
         {
             const auto cap = thumb.toFloat().reduced (down ? .78f : .05f);
@@ -2396,6 +2507,9 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                 drawDeckTitleBar (cg, lTbRect, p, sc, true,
                                   { ls.getX(), stripeY, ls.getWidth(), stripeH },
                                   { rs.getX(), stripeY, rs.getWidth(), stripeH });
+                if (p.finish == DeckFinish::signal && lTbRect.getHeight() >= 10)
+                    PinkXP::SignalChrome::drawMark (cg, lrm.rect (98.f, 1.f, 13.f, 12.f)
+                        .getIntersection (lTbRect.reduced (0, 1)), ModuleType::winampPlayer);
                 drawTitleHeadingText (cg, "Y2K AMP",
                                       { hd.getX(), lTbRect.getY() + 1, hd.getWidth(), juce::jmax (6, lTbRect.getHeight() - 2) },
                                       p, 8.4f, sc);
@@ -2543,9 +2657,9 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                 const bool down = (state.pressedZone == HitZone::btnSkinStore);
                 const bool hov  = (state.hoveredZone == HitZone::btnSkinStore);
                 drawDeckButton (cg, sr, p, sc, false, down, hov, true);
-                const auto boltCol = down ? (p.metal() || p.desktop() ? p.btnInk : p.titleInk)
+                const auto boltCol = down ? (p.paper() ? p.iconActive : p.metal() || p.desktop() ? p.btnInk : p.titleInk)
                                           : PinkXP::Craft::readableAccentOn (p.accent, hov ? p.btnHover : p.btnBg, 3.8f);
-                drawVectorLightning (cg, down ? sr.translated (1, 1) : sr, boltCol);
+                drawVectorLightning (cg, down && ! p.paper() ? sr.translated (1, 1) : sr, boltCol);
             }
         }
         slot.key   = staticKey;
@@ -3148,7 +3262,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                     if (isLiquidDeck (p))
                         PinkXP::Liquid::drawSurface (g, rowRect.toFloat(), PinkXP::Liquid::Surface::key,
                                                      p.listSelBg, p.accent2, rowRect.getHeight() * .38f);
-                    else if (p.style == PinkXP::FrameStyle::modernStudio || p.style == PinkXP::FrameStyle::frostedGlass)
+                    else if (! p.paper() && (p.style == PinkXP::FrameStyle::modernStudio || p.style == PinkXP::FrameStyle::frostedGlass))
                         g.fillRoundedRectangle (rowRect.toFloat().reduced (1.0f, 0.5f), 2.5f);
                     else
                         g.fillRect (rowRect);

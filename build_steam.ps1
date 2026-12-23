@@ -232,6 +232,16 @@ try
                       -InnerName 'winamp_demo' `
                       -DestRoot $assetsRoot
 
+    # The Windows depot filters *.txt. Keep the original OFL contents intact.
+    $licenseSource = Join-Path $script:RepoRoot 'ttf/skin/licenses'
+    $licenseDest = Join-Path $script:Content 'licenses'
+    $licenses = @(Get-ChildItem -LiteralPath $licenseSource -File -Filter '*-OFL.txt' -ErrorAction Stop)
+    if ($licenses.Count -eq 0) { Fail 'No font license files found' }
+    New-Item -ItemType Directory -Path $licenseDest -Force | Out-Null
+    foreach ($license in $licenses) {
+        Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $licenseDest ($license.BaseName + '.md')) -ErrorAction Stop
+    }
+
     # --------------------------------------------------
     # 5. Self-checks (fail the build, never ship a broken depot)
     # --------------------------------------------------

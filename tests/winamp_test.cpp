@@ -16,6 +16,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/SpectrumModule.h"
 #include "source/ui/modules/WinampModule.h"
@@ -1980,7 +1981,7 @@ namespace
 
 // ----------------------------------------------------------------------------
 // 11. Pixel-exact top-edge titlebar alignment between ModulePanel & WinampModule
-//     across all 6 skins (Dark + Light) and both Normal & Shaded modes.
+//     across all 8 finishes and both Normal & Shaded modes.
 // ----------------------------------------------------------------------------
 void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
 {
@@ -1993,6 +1994,7 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
         PinkXP::ThemeId theme;
         double          scaleMode; // 0=1x, 1=1.25x, 2=1.5x, 3=2x
         bool            shaded;
+        int             variant = 0;
     };
 
     const AlignmentCase cases[] = {
@@ -2006,6 +2008,14 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
         { "glass_dark_125x",        PinkXP::SkinId::glass,  PinkXP::ThemeId::blackPink,   1.0, false },
         { "neon_dark_125x",         PinkXP::SkinId::neon,   PinkXP::ThemeId::blackPink,   1.0, false },
         { "crt_dark_125x",          PinkXP::SkinId::crt,    PinkXP::ThemeId::blackPink,   1.0, false },
+        { "luna_dark_125x",         PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink,   1.0, false, 1 },
+        { "mercury_dark_125x",      PinkXP::SkinId::chrome, PinkXP::ThemeId::blackPink,   1.0, false, 1 },
+        { "neon_lilac_100x",        PinkXP::SkinId::neon,   PinkXP::ThemeId::cyberLilac,  0.0, false },
+        { "neon_lilac_150x",        PinkXP::SkinId::neon,   PinkXP::ThemeId::cyberLilac,  2.0, false },
+        { "neon_lilac_200x",        PinkXP::SkinId::neon,   PinkXP::ThemeId::cyberLilac,  3.0, false },
+        { "crt_jungle_100x",        PinkXP::SkinId::crt,    PinkXP::ThemeId::jungle,      0.0, false },
+        { "crt_jungle_150x",        PinkXP::SkinId::crt,    PinkXP::ThemeId::jungle,      2.0, false },
+        { "crt_jungle_200x",        PinkXP::SkinId::crt,    PinkXP::ThemeId::jungle,      3.0, false },
     };
 
     if (dumpDir != juce::File())
@@ -2020,7 +2030,7 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
 
     for (const auto& c : cases)
     {
-        PinkXP::applySkin (c.skin);
+        PinkXP::applySkinVariant (c.skin, c.variant);
         PinkXP::applyTheme (c.theme);
 
         ModulePanel refPanel (ModuleType::oscilloscope);
@@ -2054,15 +2064,24 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
             winamp.paintEntireComponent (g, false);
         }
 
-        // Sample clean titlebar interior column (away from icons/buttons/stripes):
-        //   ModulePanel: x = 140 (middle right of text, left of gear/popout/close buttons)
-        //   WinampModule: x = 22 * sc (or mid-bar away from buttons/stripes for y=0,1,2)
+        // At x=100 the player icon must stay below the first three rows at every zoom.
         const int refSampleX = 140;
         const int waSampleX  = juce::jlimit (24, waImg.getWidth() - 40, (int) std::lround (100.0f * winamp.getRenderScale()));
 
+        // Luna's vertical gradient is relative to caption height. The compact
+        // player is 14 units high. Compare its gradient to a desktop bar at
+        // that height, while still checking the outer rim against the module.
+        juce::Image reference = refImg;
+        if (c.skin == PinkXP::SkinId::pinkXP && c.variant == 1)
+        {
+            const int h = (int) std::lround (14.0f * winamp.getRenderScale());
+            reference = juce::Image (juce::Image::ARGB, refImg.getWidth(), h, true, juce::SoftwareImageType());
+            juce::Graphics g (reference);
+            PinkXP::Desktop::drawBar (g, reference.getBounds());
+        }
         const auto refY0 = refImg.getPixelAt (refSampleX, 0);
-        const auto refY1 = refImg.getPixelAt (refSampleX, 1);
-        const auto refY2 = refImg.getPixelAt (refSampleX, 2);
+        const auto refY1 = reference.getPixelAt (refSampleX, 1);
+        const auto refY2 = reference.getPixelAt (refSampleX, 2);
         const auto waY0  = waImg.getPixelAt (waSampleX, 0);
         const auto waY1  = waImg.getPixelAt (waSampleX, 1);
         const auto waY2  = waImg.getPixelAt (waSampleX, 2);
@@ -2083,10 +2102,14 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
                (std::string ("TopEdge[") + c.name + "]: titlebar top horizontal line (y=2) aligns with ModulePanel"
                + " (d2=" + std::to_string (d2) + ")").c_str());
 
-        // Ensure y=0 is visually distinct from titlebar interior y=2 on pinkXP/chrome/modern/glass
+        // Preserve the real frame contrast. The pale Bubblegum bevel has a
+        // 20-level edge, so a fixed floor of 24 would reject an exact match.
         if (c.skin == PinkXP::SkinId::pinkXP || c.skin == PinkXP::SkinId::chrome)
         {
-            check (colourDiff (waY0, waY2) >= 24,
+            const int referenceContrast = colourDiff (refY0, refY2);
+            const int playerContrast = colourDiff (waY0, waY2);
+            check (referenceContrast >= 24 ? playerContrast >= 24
+                                          : referenceContrast > 0 && playerContrast == referenceContrast,
                    (std::string ("TopEdge[") + c.name + "]: outer frame y=0 is NOT overwritten by titlebar y=2").c_str());
         }
 
@@ -2104,7 +2127,7 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
         winamp.setLookAndFeel (nullptr);
     }
 
-    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::restoreSkin (PinkXP::SkinId::pinkXP, 0, 0);
     PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
     juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
 }

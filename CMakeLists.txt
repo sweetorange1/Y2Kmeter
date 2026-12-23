@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.7.4 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.7.6 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.7.4
+        VERSION 3.7.6
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.7.4
+        VERSION 3.7.6
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -496,6 +496,19 @@ Y2Kmeter_milkdrop
 )
 
 juce_generate_juce_header(Y2Kmeter_milkdrop)
+
+# JUCE 的 rcfile 命令读取 Info.txt，却只声明了图标依赖。
+# 增量构建也要在版本变化后更新 Windows 的文件版本和产品版本。
+if (WIN32)
+  foreach (plugin IN ITEMS Y2Kmeter Y2Kmeter_milkdrop)
+    if (TARGET ${plugin}_rc_lib)
+      get_target_property(rc_dir ${plugin} JUCE_GENERATED_SOURCES_DIRECTORY)
+      get_target_property(rc_info ${plugin} JUCE_INFO_FILE)
+      add_custom_command(OUTPUT "${rc_dir}/${plugin}_resources.rc" APPEND
+                         DEPENDS "${rc_info}")
+    endif()
+  endforeach()
+endif()
 
 # 构建 Y2Kmeter_All（JUCE 为完整版生成的聚合 target，见 JUCEUtils.cmake 的
 # add_custom_target(${target}_All)）时，顺带把 milkdrop 变体也一并编译，
@@ -690,6 +703,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/analysis/SibilanceDetector.cpp
   # v2.9.9 补充：录音机后端（pre-gain 原始输入 → 32-bit float WAV）
   source/analysis/AudioRecorder.h
+  source/analysis/RecorderMonitor.h
   source/analysis/AudioRecorder.cpp
   # 扒谱模块钢琴键纯正弦波发声核心（零 JUCE 依赖，无锁音频线程安全）
   source/analysis/PianoSineSynth.h
@@ -732,6 +746,10 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/MetalGlint.h
   source/ui/PixelDesktop.h
   source/ui/PixelDesktop.cpp
+  source/ui/Paper.h
+  source/ui/Paper.cpp
+  source/ui/SignalChrome.h
+  source/ui/SignalChrome.cpp
   source/ui/SkinVariantMenu.h
   source/ui/ModulePanel.h
   source/ui/ModulePanel.cpp
@@ -895,6 +913,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/TempoKeyModule.cpp
   # v2.9.9 补充：录音机模块（红点按钮 + 录制计时）
   source/ui/modules/RecorderModule.h
+  source/ui/modules/RecorderDisplay.inl
   source/ui/modules/RecorderModule.cpp
   # v3.3：电脑状态模块 + 系统状态采集层（Windows：PDH / DXGI / D3DKMT / NVML /
   #   HWiNFO 共享内存 / LHM WMI；macOS：mach / IOKit；所需系统库由源文件内

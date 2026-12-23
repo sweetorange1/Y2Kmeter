@@ -6,38 +6,10 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/ModuleWorkspace.h"
 
-// ==========================================================
-// RecorderModule —— 滚动录音机模块（Pink XP 像素风）
-//
-//   ┌─────────────────────────────────┐
-//   │ RECORDER                  ● REC │   ← 顶部状态行：录制中亮红闪烁，空闲暗灰
-//   │                                 │
-//   │            ▪▪▪▪▪                │   ← 纯像素红点（无底座，随模块缩放）
-//   │          ▪▪     ▪▪              │      未录制 = 发光；按下 = 变暗下沉一格；
-//   │            ▪▪▪▪▪                │      录制中 = 轻微发光 + 轻微变暗 + 下沉半格
-//   │                                 │      按下即切换：开始录制 / 结束并保存
-//   │           00:00:12              │   ← 本次录制时长（HH:MM:SS，空闲为 00:00:00）
-//   │                                 │
-//   │  [=====|=======]       10 s     │   ← 拖动条 1–60 s
-//   │  ┌───────────────────────────┐  │
-//   │  │      SAVE LAST 10 s       │  │   ← 导出按下按钮前 N 秒
-//   │  └───────────────────────────┘  │
-//   │  SAVED: Y2Kmeter_clip_10_...wav │
-//   └─────────────────────────────────┘
-//
-//   两条互相独立的保存路径：
-//     1) 红点手动录制：点一下开始（亮红 + 计时），再点一下停止并保存为
-//        Y2Kmeter_recording_<yyyy-MM-dd_HH-mm-ss>.wav（采集线程流式写盘；
-//        单段最长 1 小时，到点自动停止写入并保存，状态灯显示 SAVED 1H）；
-//     2) SAVE LAST N：从常驻的 60 s 滚动缓冲里抓最近 N 秒，保存为
-//        Y2Kmeter_clip_<N秒>_<yyyy-MM-dd_HH-mm-ss>.wav。
-//
-//   共同点：都取 pre-gain 原始输入（忽略用户 gain）、32-bit float WAV、保存后自动
-//   打开保存目录（已打开则不重复开窗）。
-//
-//   滚动采集与模块无关：软件一打开（插件实例一创建）后端就开始滚动存储声音，
-//   模块只负责展示状态与触发保存；模块被移除 / 界面关闭都不影响采集。
-// ==========================================================
+#include "source/analysis/RecorderMonitor.h"
+
+// The instrument face is per module. Recording, format and rolling history
+// belong to the capture engine shared by all recorder modules.
 class RecorderModule : public ModulePanel,
                        private juce::Timer
 {
@@ -56,11 +28,7 @@ public:
     juce::Rectangle<int> getDotHitBoundsForTest() const { return getDotHitBounds(); }
     juce::Rectangle<int> getDotBandBoundsForTest() const
     {
-        const auto r = computeRects (getContentBounds());
-        if (r.header.isEmpty() || r.time.isEmpty())
-            return {};
-        return juce::Rectangle<int>::leftTopRightBottom (r.header.getX(), r.header.getBottom(),
-                                                         r.header.getRight(), r.time.getY());
+        return computeRects (getContentBounds()).transport;
     }
 
     AudioRecorder::OutputFormat getOutputFormat() const noexcept { return recorder.getOutputFormat(); }
@@ -76,11 +44,12 @@ public:
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
 
     void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
 
-    // 悬停提示：像素红点（自绘按钮）按录制状态给出说明，其余回落基类
+    // Format and record are painted directly, other controls are child components.
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
     bool      canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const override;
     bool      toyAccepts (juce::Point<int> panelPos) const override;
@@ -93,15 +62,34 @@ protected:
     void onMeterOnlyModeChanged (bool enabled) override;
 
 private:
+    enum class Display { history = 0, digital, cassette, needles };
+    Display display = Display::history;
+    RecorderMonitor monitor;
+    bool meterLive = false;
+
     // 所有行切片的唯一来源（paint / layout / 命中测试共用，避免位置漂移）
     struct Rects
     {
-        juce::Rectangle<int> header, formatChip, footer, savedCaption, openFolderBtn, exportMvBtn, button, slider, dot, time, value;
+        juce::Rectangle<int> instrument, transport, dot, time, status, formatChip;
+        juce::Rectangle<int> footer, savedCaption, openFolderBtn, exportMvBtn, button, slider, lengthLabel;
     };
 
+    struct FaceLayout
+    {
+        juce::Rectangle<int> design, control;
+        juce::Point<float> origin;
+        float scale = 1.f;
+    };
+    enum class LookbackHit { none, handle, ruler, wind };
+    FaceLayout faceLayout (juce::Rectangle<int> instrument) const;
+    LookbackHit lookbackHit (juce::Point<int>, const FaceLayout&) const;
+    void setLookbackHover (bool);
+    void dragLookback (float x);
+    bool lookbackHovered = false, draggingLookback = false;
+    double dragStartSeconds = 0., secondsPerPixel = 0.;
+    float dragStartX = 0.f;
+
     Rects computeRects (juce::Rectangle<int> contentBounds) const;
-    int  computeDotCell (juce::Rectangle<int> area) const;
-    juce::Rectangle<int> computeDotSquare (juce::Rectangle<int> area) const;
     juce::Rectangle<int> getDotHitBounds() const;
 
     void timerCallback() override;
@@ -117,14 +105,11 @@ private:
     void triggerExportMv();
     void showFormatPopupMenu (juce::Rectangle<int> anchorLocal);
 
-    // 液态玻璃在固定圆心收缩并显示停止方块，像素主题保留下沉反馈。
-    void paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area,
-                        bool pressed, bool taking) const;
-
     AudioRecorder& recorder;
 
     struct CtrlWheelPassThroughSlider final : public juce::Slider
     {
+        void paint (juce::Graphics& g) override;
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
             if (ModulePanel::isCtrlWheelModifierDown (e.mods))
@@ -137,9 +122,11 @@ private:
     };
 
     CtrlWheelPassThroughSlider durationSlider;
-    juce::TextButton saveButton;
-    juce::TextButton openFolderButton;
-    juce::TextButton exportMvButton;
+    struct ActionButton final : juce::TextButton
+    {
+        void paintButton (juce::Graphics&, bool hover, bool down) override;
+    };
+    ActionButton saveButton, openFolderButton, exportMvButton;
 
     juce::File   lastSavedAudioFile_;
     juce::File   lastObservedRecorderFile_;
@@ -149,9 +136,12 @@ private:
 
     double       selectedSeconds = 10.0;
     double       lastTakeSeconds = -1.0;
+    juce::uint32 lastFilePollMs = 0;
+    int lastBuffered = -1;
     juce::String lastStatus;
     bool         lastTaking      = false;
 
+    bool dotHovered        = false;
     bool dotPressed        = false;
     double dotReleasedMs   = -1.0;
     int  themeSubToken     = -1;

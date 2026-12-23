@@ -1,4 +1,6 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/MetalGlint.h"
 #include "source/ui/PixelDesktop.h"
@@ -2769,7 +2771,9 @@ void ModulePanel::paint(juce::Graphics& g)
     const bool framed = ! transparentHidden && ! isPanelChromeHidden();
     const bool liquid = framed && PinkXP::Liquid::enabled();
     const bool metal = framed && PinkXP::Metal::enabled();
-    if (liquid || metal || (framed && PinkXP::Desktop::enabled()))
+    const bool paper = framed && PinkXP::Paper::enabled();
+    const bool signal = framed && PinkXP::SignalChrome::enabled();
+    if (liquid || metal || paper || signal || (framed && PinkXP::Desktop::enabled()))
     {
         const auto plot = getContentBounds();
         const auto shell = getShellFillColour();
@@ -2802,6 +2806,22 @@ void ModulePanel::paint(juce::Graphics& g)
                 PinkXP::Metal::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging,
                                           state.glint ? state.glint->pointerX() : -1.f,
                                           state.glint ? state.glint->phase() : 0.f);
+            else if (signal)
+                PinkXP::SignalChrome::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
+            else if (paper)
+            {
+                // Sequence numbers belong to the active workspace, never to saved module IDs.
+                int position = 0;
+                if (hostWorkspace_ != nullptr && ! isFloating_ && bar.getWidth() >= PinkXP::ui (150))
+                    for (int i = 0; i < hostWorkspace_->getNumModules(); ++i)
+                        if (hostWorkspace_->getModule (i) == this)
+                        {
+                            position = i + 1;
+                            break;
+                        }
+                PinkXP::Paper::drawPanel (g, bounds, bar, plot, moduleType, position, titleText,
+                                           settings, dock, close, dragging);
+            }
             else
                 PinkXP::Desktop::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
         }

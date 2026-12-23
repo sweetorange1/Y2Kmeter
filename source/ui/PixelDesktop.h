@@ -24,6 +24,7 @@ namespace PinkXP::Desktop
     juce::Colour dialogPaper();
 
     void drawBar (juce::Graphics&, Rect);
+    void drawDeckCaption (juce::Graphics&, Rect inset);
     void drawMark (juce::Graphics&, Rect);
     void drawAction (juce::Graphics&, Button);
     void drawSample (juce::Graphics&, Rect, int variant);

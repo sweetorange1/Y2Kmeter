@@ -1540,6 +1540,7 @@ public:
     void                          closePresetAccordionPopup();
     void                          handlePresetAccordionAction (int id);
     void                          stepLayoutPreset (int delta);
+    bool                          selectVisualStyle (int menuItemId);
     juce::Rectangle<int>          getPresetTriggerBounds() const noexcept { return layoutPresetBox.getBounds(); }
 
     // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
@@ -2366,6 +2367,8 @@ private:
     bool committingTransaction_       = false;
     bool isPresetBannerHovered() const noexcept;
     void layoutPresetRestoreBanner();
+    PresetRestoreBanner& ensureRestoreBanner();
+    void presentRestoreBanner (int timeoutMs);
     // Editor 在 chrome 隐藏态下指定的 hit-test 挖洞矩形（workspace 坐标系）
     //   · 落在这些矩形内的鼠标事件会被忽略（本组件 hitTest 返回 false），
     //     从而冒泡到父组件（Editor）去处理"浮动关闭按钮/标题文字点击"等顶部交互。
@@ -2478,6 +2481,7 @@ private:
         int          btnH             = 0;
         juce::String langCode;
         juce::String sourceLabelText;
+        int          gridW = 0, gainW = 0, stickW = 0, focusW = 0, moreW = 0;
         int          sourceLabelW     = 0;
         int          fpsLabelW        = 0;
         int          fpsBtnW          = 0;

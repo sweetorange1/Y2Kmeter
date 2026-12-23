@@ -1,4 +1,5 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Paper.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
 #include "source/i18n/Localisation.h"
@@ -72,7 +73,12 @@ namespace
             ttl = 1.6f;
             ensureTextMetrics();
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
-            cachedWidth = juce::jmax (42, iconW + cachedTextW + (skin == y2ktoy::ToySkin::glass ? 14 : 4));
+            cachedWidth = juce::jmax (42, iconW + cachedTextW + 2 * sidePad() + 4);
+        }
+
+        int sidePad() const noexcept
+        {
+            return skin == y2ktoy::ToySkin::glass || skin == y2ktoy::ToySkin::modern ? 5 : 0;
         }
 
         bool isReadoutBubble() const noexcept override { return true; }
@@ -102,8 +108,8 @@ namespace
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
             const int h = 22;
             ensureTextMetrics();
-            const int pad = skin == y2ktoy::ToySkin::glass ? 5 : 0;
-        const int w = iconW + cachedTextW + 2 * pad;
+            const int pad = sidePad();
+            const int w = iconW + cachedTextW + 2 * pad;
             auto b = juce::Rectangle<int> ((int) std::round (at.x) - w / 2, (int) std::round (at.y) - h - 8, w, h);
             if (! clampRect.isEmpty())
                 b = b.constrainedWithin (clampRect);
@@ -127,11 +133,13 @@ namespace
                     y2ktoy::drawChromeBevelShutter (g, b.toFloat(), 3.5f, accentColour, a);
                     break;
                 case y2ktoy::ToySkin::modern:
-                    g.setColour (PinkXP::face.withAlpha (0.94f));
+                    g.setColour (PinkXP::Paper::paper().withAlpha (a));
                     g.fillRect (b);
-                    g.setColour (accentColour.withAlpha (0.90f));
+                    g.setColour (PinkXP::Paper::ruleColour().withAlpha (a));
                     g.drawRect (b, 1);
-                    g.fillRect (b.getX(), b.getY(), 2, b.getHeight());
+                    g.setColour (PinkXP::Paper::accent().withAlpha (a));
+                    g.fillRect (b.getX(), b.getY(), 3, b.getHeight());
+                    textCol = PinkXP::Paper::textColour();
                     break;
                 case y2ktoy::ToySkin::glass:
                     bgFill = PinkXP::face.interpolatedWith (accentColour, .09f);

@@ -2,6 +2,8 @@
 #include "PluginEditor.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
 #include "source/ui/MetalGlint.h"
 #include <JuceHeader.h>
 #include <array>
@@ -5178,8 +5180,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.4 debug"
-                                                                               : "v3.7.4"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.7.6 debug"
+                                                                               : "v3.7.6"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -5226,7 +5228,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.4";
+        const juce::String versionBase = "v3.7.6";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -11065,8 +11067,12 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         const bool glass = PinkXP::Liquid::enabled();
         const bool metal = PinkXP::Metal::enabled();
         const bool desktop = PinkXP::Desktop::enabled();
-        const auto titleInk = glass ? PinkXP::Liquid::textColour() : metal ? PinkXP::Metal::textColour()
-                               : desktop ? PinkXP::Desktop::textColour() : PinkXP::selInk;
+        const bool paper = PinkXP::Paper::enabled();
+        const bool signal = PinkXP::SignalChrome::enabled();
+        const auto titleInk = signal ? PinkXP::SignalChrome::titleInk()
+                               : glass ? PinkXP::Liquid::textColour() : metal ? PinkXP::Metal::textColour()
+                               : desktop ? PinkXP::Desktop::textColour()
+                               : paper ? PinkXP::readableInkOn (PinkXP::desktop) : PinkXP::selInk;
 
         // 左侧 Logo 图标：drawPinkTitleBar 已保留最左侧 24px 给 icon 区域，
         //   我们继续在 icon 右侧顺延绘制标题文字，所以 textArea 的 x 从 28 开始。
@@ -11077,15 +11083,17 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.7.4";
+        const juce::String versionBase = "v3.7.6";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
 
-        const auto nameFont = PinkXP::captionFont (nameText, metal || glass ? 14.2f : 12.f);
-        const auto versionFont = metal ? PinkXP::captionFont (versionText, 10.f)
+        const auto nameFont = PinkXP::captionFont (nameText, metal || glass || paper ? 14.2f : 12.f);
+        const auto versionFont = signal && PinkXP::getCurrentSkin() == PinkXP::SkinId::crt
+                                     ? PinkXP::captionFont (versionText, 9.4f)
+                                     : paper || signal ? PinkXP::Paper::numberFont (15.f) : metal ? PinkXP::captionFont (versionText, 10.f)
                                        : PinkXP::getFont (glass ? 11.f : 10.f, glass ? juce::Font::plain : juce::Font::italic);
-        const auto urlFont = metal ? PinkXP::captionFont (urlText, 10.f)
+        const auto urlFont = paper || signal ? versionFont : metal ? PinkXP::captionFont (urlText, 10.f)
                                    : PinkXP::getFont (glass ? 11.f : 10.f, juce::Font::plain);
 
         const int nameW        = nameFont.getStringWidth (y2k::tr (nameText));
@@ -11117,7 +11125,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         g.saveState();
         g.reduceClipRegion (textArea);
         // 文字阴影（1,1）
-        if (! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
+        if (! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
         {
             g.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
             g.setFont (nameFont);
@@ -11131,6 +11139,13 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         g.setColour (titleInk);
         g.setFont (nameFont);
         g.drawText (y2k::tr (nameText), x0, y + nameDy, nameW, h, juce::Justification::centredLeft, false);
+        if (paper)
+        {
+            // The embedded Inter face has a very light default weight. Thicken
+            // the wordmark without changing the measured width or hit targets.
+            g.drawText (y2k::tr (nameText), x0 + 1, y + nameDy, nameW, h, juce::Justification::centredLeft, false);
+            g.setColour (titleInk.withAlpha (.76f));
+        }
         g.setFont (versionFont);
         g.drawText (y2k::tr (versionBase), x0 + nameW + gap1, y + versionDy, versionBaseW, h, juce::Justification::centredLeft, false);
         if (versionTagW > 0)
@@ -11195,6 +11210,19 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             }
             else if (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen)
                 drawStatusBadge (y2k::tr ("PAUSED"), PinkXP::face, PinkXP::ink);
+
+            // The speaker grille occupies spare title space only, after status badges.
+            const int step = PinkXP::ui (4);
+            const int start = badgeLimitX - step * 20;
+            if (paper && start >= badgeX)
+            {
+                g.setColour (titleInk.withAlpha (.4f));
+                const float d = 1.7f * PinkXP::uiScale();
+                for (int col = 0; col < 17; ++col)
+                    for (int row = -1; row <= 1; ++row)
+                        g.fillEllipse ((float) (start + step * col),
+                                       (float) (tb.getCentreY() + step * row) - d * .5f, d, d);
+            }
         }
 
         // 标题栏下沿 1px 分割线（与 ModulePanel 视觉一致；霓虹风格下换成灯管亮色）
@@ -11205,10 +11233,11 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //    · 插件宿主模式（VST3 等）：完全不画按钮 —— 宿主自带系统级
         //      最小化/关闭按钮，我们只保留"软件名 + 版本号 + 官网"文字抬头。
         //    样式完全参考 XP：drawRaised + hover 粉色 + pressed 凹陷
-        if ((metal || desktop) && ! isPluginHost)
+        if ((metal || desktop || paper || signal) && ! isPluginHost)
         {
             using PinkXP::Liquid::Glyph;
-            const auto draw = metal ? PinkXP::Metal::drawAction : PinkXP::Desktop::drawAction;
+            const auto draw = signal ? PinkXP::SignalChrome::drawAction
+                            : paper ? PinkXP::Paper::drawAction : metal ? PinkXP::Metal::drawAction : PinkXP::Desktop::drawAction;
             if (! stickActive)
             {
                 draw (g, { getMinimiseButtonBounds(), Glyph::minimise, minButtonHovered, minButtonPressed });
@@ -12053,8 +12082,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleBarBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
 {
     auto tb = getTitleBarBounds();
-    const int x = tb.getX() + (PinkXP::Metal::enabled() ? PinkXP::ui (32)
-                             : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : 28);
+    const int x = tb.getX() + (PinkXP::Metal::enabled() || PinkXP::Paper::enabled() ? PinkXP::ui (32)
+                             : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : PinkXP::SignalChrome::enabled() ? PinkXP::ui (29) : 28);
     const int rightButtonsLeftX = (stickActive ? getCloseButtonBounds().getX()
                                                : getMinimiseButtonBounds().getX());
     const int right = isPluginHost ? (tb.getRight() - 8)
@@ -17708,19 +17737,33 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
   //   · 否则单步 <0.5ms 命中首个/目标预设立刻渲染首帧，后台扫描完成后在
   //     renderOpenGLPreLock() 中无锁对账真实索引并消费在途切换请求。
   const bool useLike = milkdrop_use_like_library_.load (std::memory_order_acquire);
+  // A retained selection is a fallback, never a new user command. Resolve
+  // by path when possible (e.g. favourites reordered during the switch).
   bool fullListReadyForLib = false;
   int totalCount = 0;
-  if (milkdrop_presets_ready_.load (std::memory_order_acquire))
+  int resumeIndex = -1;
+  juce::String resumePath;
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
-    fullListReadyForLib = (milkdrop_scanned_use_like_ == useLike);
+    fullListReadyForLib = milkdrop_presets_ready_.load (std::memory_order_acquire)
+                          && milkdrop_scanned_use_like_ == useLike;
     totalCount = milkdrop_preset_paths_.size();
+    if (milkdrop_loaded_like_ == useLike)
+    {
+      resumeIndex = milkdrop_startup_jump_fallback_ >= 0 ? milkdrop_startup_jump_fallback_
+                                                        : milkdrop_current_preset_ui_.load();
+      resumePath = milkdrop_loaded_preset_path_;
+      if (fullListReadyForLib && milkdrop_startup_jump_fallback_ < 0 && resumePath.isNotEmpty()
+          && (resumeIndex < 0 || resumeIndex >= totalCount || milkdrop_preset_paths_[resumeIndex] != resumePath))
+        resumeIndex = milkdrop_preset_paths_.indexOf (resumePath);
+    }
   }
 
   if (fullListReadyForLib)
   {
     milkdrop_startup_jump_fallback_ = -1;
     int pending = milkdrop_requested_preset_jump_.exchange (-1);
+    if (pending < 0) pending = resumeIndex;
     if (! useLike && milkdrop_has_requested_filename_.exchange (false, std::memory_order_acq_rel))
     {
       const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
@@ -17753,9 +17796,12 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     startMilkdropPresetScanAsync (useLike);
     // 立即消费启动阶段队列中的保存预设序号（避免后续对账时用旧 startup jump 吞掉用户期间的 Next/Prev/Random），
     // 仅在扫描期间无用户切换操作时用 milkdrop_startup_jump_fallback_ 兜底恢复精确索引。
-    const int preferred = milkdrop_requested_preset_jump_.exchange (-1);
-    milkdrop_startup_jump_fallback_ = preferred;
-    const juce::String fastPath = findFastInitialMilkdropPresetPath (useLike, preferred);
+    const int requested = milkdrop_requested_preset_jump_.exchange (-1);
+    const bool resume = requested < 0 && ! milkdrop_has_requested_filename_.load (std::memory_order_acquire)
+                        && resumePath.isNotEmpty() && juce::File (resumePath).existsAsFile();
+    const int preferred = requested >= 0 ? requested : resumeIndex;
+    if (! resume) milkdrop_startup_jump_fallback_ = preferred;
+    const auto fastPath = resume ? resumePath : findFastInitialMilkdropPresetPath (useLike, preferred);
     if (fastPath.isNotEmpty() && loadMilkdropPresetPathInternal (fastPath, preferred >= 0 ? preferred : 0, 1))
     {
       milkdrop_current_preset_ = (preferred >= 0) ? preferred : 0;
@@ -19564,7 +19610,7 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
   glDirectRenderer_->endFrame (frameGuard);
 }
 
-void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
+void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources (bool preserveSelection) {
   // 只销毁 Editor 侧 Milkdrop 渲染资源。**不要**在这里动 GlDirectModule 直渲染
   // 模块的 VBO/FBO/shader——Milkdrop 脱离时 Editor GL 上下文仍然 attach、直渲染
   // 模块仍在渲染，误删会导致它们 glDirectActive 外壳透明但 GL 内容空白（残影）。
@@ -19628,14 +19674,18 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
     juce::gl::glDeleteTextures(1, &milkdrop_render_tex_);
     milkdrop_render_tex_ = 0;
   }
+  // A wallpaper parent switch destroys the GL context, not the module.
+  // Leave the selection readable during detach (including shutdown saves).
+  // A real renderer handoff to a floating view still clears the old state.
+  if (! preserveSelection)
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_loaded_preset_path_.clear();
+    milkdrop_current_preset_ui_.store (-1);
+    milkdrop_startup_jump_fallback_ = -1;
   }
   milkdrop_loaded_risks_ = 0u;
-  milkdrop_current_preset_ = 0;
-  milkdrop_current_preset_ui_.store(-1);
-  milkdrop_startup_jump_fallback_ = -1;
+  milkdrop_current_preset_ = -1;
   milkdrop_last_fbo_w_ = 0;
   milkdrop_last_fbo_h_ = 0;
   milkdrop_pre_done_ = false;
@@ -19686,7 +19736,8 @@ void Y2KmeterAudioProcessorEditor::openGLContextClosing() {
     resetUploadedGen (resetUploadedGen, this);
   }
 
-  destroyMilkdropEditorResources();
+  destroyMilkdropEditorResources (milkdrop_has_module_in_editor_.load (std::memory_order_acquire)
+                                  && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire));
 }
 
 void Y2KmeterAudioProcessorEditor::SuspendMilkdropEditorRendererForFloating() {
@@ -19887,6 +19938,7 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
       {
         const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
         milkdrop_loaded_preset_path_ = path;
+        milkdrop_loaded_like_ = milkdrop_use_like_library_.load (std::memory_order_acquire);
         milkdrop_loaded_risks_ = risks;
       }
       return true;
@@ -19907,6 +19959,7 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_loaded_preset_path_ = path;
+    milkdrop_loaded_like_ = milkdrop_use_like_library_.load (std::memory_order_acquire);
     milkdrop_loaded_risks_ = risks;
   }
   return true;

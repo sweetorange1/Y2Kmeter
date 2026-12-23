@@ -37,6 +37,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/AcidMetal.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
@@ -45,6 +46,7 @@
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/SkinVariantMenu.h"
+#include "source/ui/Paper.h"
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/palette/PalettePanel.h"
@@ -1898,11 +1900,11 @@ void testTitleVariants()
     };
 
     bool iconsOk = true, tintOk = true, boundsOk = true;
-    for (auto skin : { SkinId::pinkXP, SkinId::chrome, SkinId::glass })
+    for (auto skin : { SkinId::pinkXP, SkinId::chrome, SkinId::glass, SkinId::modern, SkinId::neon, SkinId::crt })
     {
         applyStyle ("zh-CN", ThemeId::starlight, skin);
         initCustomTypeface (loadActiveTypeface());
-        for (int v = 0; v < (skin == SkinId::glass ? 1 : 2); ++v)
+        for (int v = 0; v < (skin == SkinId::pinkXP || skin == SkinId::chrome ? 2 : 1); ++v)
         {
             applySkinVariant (skin, v);
             setFollowsThemeIcon (false);
@@ -1952,7 +1954,7 @@ void testTitleVariants()
         }
     }
     setFollowsThemeIcon (wasFollowing);
-    check (iconsOk, "T14.1 Five finishes respect manual icons, opt into module marks and restore the chosen icon");
+    check (iconsOk, "T14.1 Eight finishes respect manual icons, opt into module marks and restore the chosen icon");
     check (boundsOk, "T14.2 Metal module headers stay slimmer than the app caption and contain all button targets");
     check (tintOk, "T14.3 Both metal finishes respond to same-brightness palette changes across all three bars");
 }
@@ -2188,7 +2190,7 @@ void testStyleMigrationAndMatching()
     applyThemeFromSpec (manual, "My palette");
     menu::setMatchColours (true);
     bool matched = true;
-    for (int choice : { menu::classic, menu::luna, menu::silver, menu::mercury, 4 })
+    for (int choice : { menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6 })
     {
         const auto previous = getCurrentThemeSpec();
         matched &= menu::applyChoice (choice);
@@ -2197,11 +2199,31 @@ void testStyleMigrationAndMatching()
         if (! spec) { matched = false; continue; }
         spec->titleIcon = 7;
         matched &= getCurrentThemeSpec().canonicalEquals (*spec) && ! followsThemeIcon();
+        if (choice == 5 || choice == 6)
+            matched &= getCurrentThemeId() == (choice == 5 ? ThemeId::cyberLilac : ThemeId::jungle);
+        if (choice == 3)
+        {
+            const auto graphite = juce::Colour (0xffacafae);
+            bool ramp = usesPaperPair() && chartRamp[1] == graphite;
+            applySkin (SkinId::neon);
+            ramp &= chartRamp[1] != graphite;
+            applySkin (SkinId::modern);
+            check (ramp && chartRamp[1] == graphite, "T16.2a Paper middle tones apply only to the paired modern skin");
+        }
         const auto generation = getAppearanceGeneration();
         matched &= menu::applyChoice (choice) && generation == getAppearanceGeneration();
         matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
     }
-    check (matched, "T16.2 All five matching palettes preserve manual icons and support colour undo");
+    check (matched, "T16.2 All eight matching palettes preserve manual icons and support colour undo");
+    if (auto modern = skinPaletteSpec (SkinId::modern, 0))
+    {
+        applySkin (SkinId::modern);
+        applyThemeFromSpec (y2kpal::switchSpecBrightness (*modern, y2kpal::Brightness::Dark), "Dark paper");
+        const auto marker = Paper::accent();
+        check (marker.getRed() > marker.getGreen() + 40 && marker.getRed() > marker.getBlue() + 40
+               && Paper::paper().getPerceivedBrightness() < .5f,
+               "T16.2c Dark paper keeps a distinct red-orange marker over a dark surface");
+    }
 
     VirtuPetModule::ScopedDeferInitialRoleLoad deferPetPng;
     ScopedStandaloneWrapper standalone;
@@ -2232,6 +2254,15 @@ void testStyleMigrationAndMatching()
            && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
            && getSkinVariant (SkinId::chrome) == 1 && getCurrentThemeId() == ThemeId::starlight,
            "T16.3 Old Workshop palette uses first variant without substituting paired colours");
+    for (const auto skin : { SkinId::neon, SkinId::crt })
+    {
+        theme.skinId = static_cast<int> (skin);
+        check (ed->applyWorkshopPresetPackage (legacy, err, options) && followsThemeIcon()
+               && getCurrentSkin() == skin && getCurrentThemeId() == ThemeId::starlight,
+               skin == SkinId::neon ? "T16.3a Old Neon Workshop palette stays intact"
+                                    : "T16.3b Old CRT Workshop palette stays intact");
+    }
+    theme.skinId = (int) SkinId::pinkXP;
     theme.includeSkin = false;
     theme.decorActive = true;
     theme.presetIcon = 0;
@@ -2268,6 +2299,48 @@ void testStyleMigrationAndMatching()
            "T16.7 New local archives preserve icon intent, both variants and edited colours");
 }
 
+void testToolbarReadoutMargins()
+{
+    using namespace PinkXP;
+    const auto oldScale = uiScale();
+    bool labelsFit = true;
+    int samples = 0;
+    for (const auto* language : {"zh-CN", "zh-TW", "en", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU"})
+    {
+        applyStyle (language, ThemeId::starlight, SkinId::chrome);
+        labelsFit &= y2k::i18n::getCurrentLanguageCode() == language;
+        for (int finish : {0, 1})
+        {
+            applySkinVariant (SkinId::chrome, finish);
+            ModuleWorkspace ws;
+            ws.setLookAndFeel (&getPinkXPLookAndFeel());
+            ws.setAudioSourceUiVisible (true);
+            for (float density : {0.85f, 1.f, 1.5f})
+            {
+                setUiScale (density);
+                ws.setBounds (0, 0, ui (2200), ui (420));
+                ws.resized();
+                for (auto* child : ws.getChildren())
+                    if (auto* label = dynamic_cast<juce::Label*> (child))
+                        if (label->isVisible() && (bool) label->getProperties().getWithDefault ("y2k.toolbarReadout", false))
+                        {
+                            const int h = label->getHeight();
+                            const auto text = y2k::tr (label->getText());
+                            const int pad = Metal::readoutInset (h);
+                            const float width = SymbolGlyphs::getTextWidth (text, SymbolGlyphs::rebase (
+                                Metal::readoutFont (text, h), text));
+                            labelsFit &= pad >= h / 3 && label->getWidth() >= (int) std::ceil (width) + pad * 2;
+                            ++samples;
+                        }
+            }
+            ws.setLookAndFeel (nullptr);
+        }
+    }
+    setUiScale (oldScale);
+    check (labelsFit && samples == 96, "T17.1 Source and FPS clear the round caps of both metal finishes",
+           "labels=" + juce::String (samples));
+}
+
 } // namespace
 
 int main (int /*argc*/, char** /*argv*/)
@@ -2295,6 +2368,7 @@ int main (int /*argc*/, char** /*argv*/)
         testTitleVariants();
         testPaletteLinkedChrome();
         testStyleMigrationAndMatching();
+        testToolbarReadoutMargins();
     }
 
     if (gFailures > 0)

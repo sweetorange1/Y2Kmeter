@@ -256,6 +256,19 @@ public:
     bool isShowing() const noexcept { return visible_; }
 
     // ---- 全局调色历史快照（供 ThemeSwatchBar / My Themes / Random 一键恢复上一次配色，#16）----
+    struct SavedPalette
+    {
+        bool              wasCustom    = false;
+        int               themeId      = 0;
+        y2kpal::ThemeSpec spec;
+        juce::String      customName;
+        bool              decorActive  = false;
+        int               decorThemeId = 0;
+        y2kpal::Pattern   decorPattern = y2kpal::Pattern::Checker;
+        int               decorIcon    = -1;
+    };
+    static SavedPalette currentPalette();
+    static void restorePalette (const SavedPalette&, bool clearMatchingUndo);
     static void capturePreviousPaletteSnapshot();
     static bool canUndoPreviousPalette() noexcept;
     static bool undoPreviousPalette();

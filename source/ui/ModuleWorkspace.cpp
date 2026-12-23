@@ -2,6 +2,8 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
 #include "source/ui/ResponsiveLayoutSolver.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleZOrder.h"
@@ -191,6 +193,15 @@ namespace
         }
     }
 
+    // The bevel and rounded ends have to be accounted for both in the
+    // main strip and in the overflow row. Reserve the same width for
+    // both metal finishes so switching between them never moves buttons.
+    int toolbarInset (int height)
+    {
+        return PinkXP::Metal::enabled() || PinkXP::Liquid::enabled()
+            ? PinkXP::Metal::readoutInset (height) : 0;
+    }
+
     class FpsMiniLookAndFeel : public PinkXPLookAndFeel
 
     {
@@ -221,7 +232,7 @@ namespace
             // 各档文案宽度差别很大（"30FPS" / "120FPS" / "no limit"），按钮宽度固定：
             //   放不下时按比例收紧字号，避免被裁剪（中文"不限制"很短，不受影响）。
             float textHeight = kTextHeight;
-            const float availW   = (float) area.getWidth() - 4.0f;
+            const float availW   = float (area.getWidth() - 2 * juce::jmax (2, toolbarInset (area.getHeight())));
             const float naturalW = PinkXP::SymbolGlyphs::getTextWidth (
                 shown, PinkXP::SymbolGlyphs::buttonFont (shown, kTextHeight, juce::Font::bold));
 
@@ -571,97 +582,136 @@ private:
 };
 
 // ==========================================================
-// #10: Non-blocking actionable PinkXP banner after switching layout presets
-// ==========================================================
+// Layout, style and clipboard prompts occupy the same slot over the meters.
+// Browsing is transient: only a deliberate menu/arrow selection starts it.
 class ModuleWorkspace::PresetRestoreBanner final : public juce::Component
 {
-public:
-    enum class Mode
+    using Rect = juce::Rectangle<int>;
+    using Text = PinkXP::SymbolGlyphs;
+    enum class Action { previous, next, restore, close };
+
+    struct StyleVisit
     {
-        restorePrePreset,
-        importShortCode
+        PinkXP::SkinId skin = PinkXP::getCurrentSkin();
+        int pixel = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+        int metal = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+        PalettePanel::SavedPalette palette = PalettePanel::currentPalette();
+        bool paletteSaved = false;
+
+        void restore() const
+        {
+            PinkXP::restoreSkin (skin, pixel, metal);
+            if (paletteSaved)
+                PalettePanel::restorePalette (palette, true);
+        }
     };
 
-    class StepButton final : public juce::Button
+    class Control final : public juce::Button
     {
     public:
-        StepButton (PresetRestoreBanner& banner, int direction)
-            : juce::Button (direction < 0 ? "Previous preset" : "Next preset"),
-              banner_ (banner), direction_ (direction)
+        Control (PresetRestoreBanner& banner, Action action)
+            : juce::Button (""), banner_ (banner), action_ (action)
         {
-            setComponentID (direction < 0 ? "layout-previous" : "layout-next");
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
-            onClick = [this] { banner_.owner_.stepLayoutPreset (direction_); };
+            setWantsKeyboardFocus (false);
+            onClick = [this] { banner_.activate (action_); };
         }
 
-        void paintButton (juce::Graphics& g, bool hovered, bool down) override
+        void describe (const juce::String& id, const juce::String& title)
         {
-            if (! banner_.shouldDraw()) return;
-            if (PinkXP::Liquid::enabled() || PinkXP::Desktop::enabled() || PinkXP::Metal::enabled())
-            {
-                using PinkXP::Liquid::Glyph;
-                const auto draw = PinkXP::Desktop::enabled() ? PinkXP::Desktop::drawAction
-                                : PinkXP::Metal::enabled() ? PinkXP::Metal::drawAction : PinkXP::Liquid::drawAction;
-                draw (g, { getLocalBounds(), direction_ < 0 ? Glyph::previous : Glyph::next, hovered, down });
-                return;
-            }
-            const auto fill = hovered || down ? PinkXP::sel : PinkXP::btnFace;
-            if (down) PinkXP::drawPressed (g, getLocalBounds(), fill);
-            else      PinkXP::drawRaised  (g, getLocalBounds(), fill);
+            setComponentID (id);
+            setName (title);
+            setTitle (title);
+            setTooltip (title);
+        }
 
-            const auto centre = getLocalBounds().toFloat().getCentre();
-            const float x = centre.x + (down ? 1.0f : 0.0f);
-            const float y = centre.y + (down ? 1.0f : 0.0f);
-            const float dy = getHeight() * 0.23f;
-            const float dx = (float) direction_ * dy * 0.8f;
-            juce::Path arrow;
-            arrow.addTriangle (x + dx, y, x - dx, y - dy, x - dx, y + dy);
-            g.setColour (hovered || down ? PinkXP::selInk : PinkXP::readableInkOn (fill));
-            g.fillPath (arrow);
+        void paintButton (juce::Graphics& g, bool hover, bool down) override
+        {
+            if (banner_.shouldDraw())
+                banner_.paintControl (g, getLocalBounds(), action_, hover, down);
         }
 
     private:
         PresetRestoreBanner& banner_;
-        const int direction_;
+        const Action action_;
     };
 
-    explicit PresetRestoreBanner (ModuleWorkspace& owner)
-        : owner_ (owner)
+public:
+    enum class Mode { restorePrePreset, restoreStyle, importShortCode };
+
+    explicit PresetRestoreBanner (ModuleWorkspace& owner) : owner_ (owner)
     {
-        setComponentID ("layout-restore-banner");
-        addChildComponent (previous_);
-        addChildComponent (next_);
-        setOpaque (false);
+        for (auto* c : { &previous_, &next_, &restore_, &close_ })
+            addAndMakeVisible (*c);
         setWantsKeyboardFocus (false);
         getProperties().set ("toy.optOut", true);
     }
 
-    void setPresetName (const juce::String& name)
+    bool chooseStyle (int choice, bool continuing)
     {
-        mode_ = Mode::restorePrePreset;
+        namespace menu = y2k::ui::skinMenu;
+        if (choice == menu::matchColoursItem || choice == menu::currentChoice())
+            return menu::applyChoice (choice);
+
+        // The snapshot is separate from the layout/Workshop undo slot. The
+        // entire arrow sequence also contributes at most one Palette Studio undo.
+        auto visit = continuing && visit_ ? *visit_ : StyleVisit {};
+        const juce::ScopedValueSetter<bool> applying (applyingStyle_, true);
+        if (! menu::applyChoice (choice, &visit.paletteSaved)) return false;
+        visit_ = std::move (visit);
+        displayedChoice_ = choice;
+        displayedTheme_ = PinkXP::getCurrentThemeId();
+        displayedSpec_ = PinkXP::getCurrentThemeSpec();
+        setContent (Mode::restoreStyle, {}, {});
+        owner_.presentRestoreBanner (8500);
+        return true;
+    }
+
+    void appearanceChanged()
+    {
+        // A later colour edit or a different document must not be overwritten
+        // by an old style restore action. Font refreshes keep the controls alive.
+        if (! applyingStyle_ && isVisible() && visit_
+            && (displayedChoice_ != y2k::ui::skinMenu::currentChoice()
+                || displayedTheme_ != PinkXP::getCurrentThemeId()
+                || ! displayedSpec_.canonicalEquals (PinkXP::getCurrentThemeSpec())))
+            owner_.hidePresetRestoreBanner();
+    }
+
+    void setContent (Mode mode, const juce::String& name, const juce::String& token)
+    {
+        ++serial_;
+        mode_ = mode;
+        if (! isStyle()) visit_.reset();
         presetName_ = name.trim();
-        shortCodeToken_.clear();
-        updateLayoutRects();
+        shortCodeToken_ = token.trim();
+        const juce::String prefix = isStyle() ? "style-" : "layout-";
+        setComponentID (prefix + "restore-banner");
+        previous_.describe (prefix + "previous", y2k::tr (isStyle() ? "Previous style" : "Previous preset"));
+        next_.describe (prefix + "next", y2k::tr (isStyle() ? "Next style" : "Next preset"));
+        restore_.describe (prefix + "restore", y2k::tr (restoreLabel()));
+        close_.describe (prefix + "close", y2k::tr ("Close"));
+        resized();
         repaint();
     }
 
-    void setShortCodePrompt (const juce::String& summary, const juce::String& canonicalToken)
+    void clearVisit()
     {
-        mode_ = Mode::importShortCode;
-        presetName_ = summary.trim();
-        shortCodeToken_ = canonicalToken.trim();
-        updateLayoutRects();
-        repaint();
+        ++serial_;
+        visit_.reset();
     }
 
     Mode getMode() const noexcept { return mode_; }
-    const juce::String& getShortCodeToken() const noexcept { return shortCodeToken_; }
+    bool isStyle() const noexcept { return mode_ == Mode::restoreStyle; }
+    bool isPrompt() const noexcept { return mode_ == Mode::importShortCode; }
 
-    bool canStep() const noexcept
+    bool canStepLayout() const noexcept
     {
         return mode_ == Mode::restorePrePreset && owner_.activeLayoutPresetId_ > 0
                && owner_.layoutPresetUiVisible && ! owner_.pureMeterMode_;
     }
+
+    bool canStep() const noexcept { return isStyle() || canStepLayout(); }
 
     bool shouldDraw() const
     {
@@ -669,264 +719,318 @@ public:
             && (! PinkXP::isChromaKeySkin() || PinkXP::isChromaRevealed (owner_));
     }
 
-    int computeIdealWidth (int maxWidth) const
+    bool hitTest (int x, int y) override
     {
-        // The two targets stay in place when the translated title changes length.
-        if (canStep())
-            return juce::jmin (maxWidth, PinkXP::ui (444));
+        return shouldDraw() && plate().contains (x, y);
+    }
 
-        const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
-        const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
-        const juce::String msg = buildMessageText();
-        const juce::String btn = buildButtonText();
-        const int msgW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (msg, msgFont));
-        const int btnW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (btn, btnFont)) + PinkXP::ui (18);
-        const int closeW = PinkXP::ui (20);
-        const int desired = PinkXP::ui (14) + msgW + PinkXP::ui (12) + btnW + PinkXP::ui (6) + closeW + PinkXP::ui (8);
-        return juce::jmin (maxWidth, juce::jmax (PinkXP::ui (220), desired));
+    Rect plate() const
+    {
+        const int pad = PinkXP::ui (getHeight() < PinkXP::ui (60) ? 3 : 10);
+        return getLocalBounds().reduced (pad);
     }
 
     void resized() override
     {
-        updateLayoutRects();
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        if (! shouldDraw())
-            return;
-
-        const auto b = getLocalBounds();
-        if (b.isEmpty())
-            return;
-
-        const bool glass = PinkXP::Liquid::enabled();
-        const bool desktop = PinkXP::Desktop::enabled();
-        const bool metal = PinkXP::Metal::enabled();
-        auto messageInk = PinkXP::readableInkOn (PinkXP::face);
-        if (glass)
-        {
-            PinkXP::Liquid::drawFloatingPlate (g, b);
-            messageInk = PinkXP::Liquid::textColour();
-        }
-        else if (desktop)
-        {
-            PinkXP::Desktop::drawBar (g, b);
-            messageInk = PinkXP::Desktop::textColour();
-        }
-        else if (metal)
-        {
-            PinkXP::Metal::drawPlate (g, b);
-            messageInk = PinkXP::Metal::textColour();
-        }
-        else
-        {
-            PinkXP::drawRaised (g, b, PinkXP::face);
-            g.setColour (PinkXP::dark);
-            g.drawRect (b, 2);
-            // Left accent bar
-            g.setColour (PinkXP::sel);
-            g.fillRect (b.getX() + 3, b.getY() + 3, PinkXP::ui (4), juce::jmax (2, b.getHeight() - 6));
-        }
-
-        // Text message (cleanly truncated with ellipsis on narrow 9:16 windows so it never collides with button)
-        {
-            const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
-            juce::String msg = buildMessageText();
-            if (textRc_.getWidth() > 8
-                && PinkXP::SymbolGlyphs::getTextWidth (msg, msgFont) > (float) textRc_.getWidth())
-            {
-                while (msg.length() > 1
-                       && PinkXP::SymbolGlyphs::getTextWidth (msg + "...", msgFont) > (float) textRc_.getWidth())
-                {
-                    msg = msg.dropLastCharacters (1);
-                }
-                msg = msg.trimEnd() + "...";
-            }
-            g.setColour (messageInk);
-            PinkXP::SymbolGlyphs::drawText (g, msg, textRc_,
-                                            juce::Justification::centredLeft,
-                                            msgFont);
-        }
-
-        // [Restore Previous Layout] button
-        {
-            const auto fill = restorePressed_ ? PinkXP::sel.darker (0.12f)
-                            : restoreHovered_ ? PinkXP::sel
-                            : glass ? PinkXP::Liquid::textColour() : PinkXP::btnFace;
-            if (desktop)
-                PinkXP::Desktop::drawControl (g, restoreBtnRc_, PinkXP::Desktop::dialogPaper(), restorePressed_, restoreHovered_);
-            else if (metal)
-                PinkXP::Metal::drawControl (g, restoreBtnRc_, PinkXP::btnFace, restorePressed_, restoreHovered_);
-            else if (glass)
-            {
-                g.setColour (fill);
-                g.fillRoundedRectangle (restoreBtnRc_.toFloat(), (float) restoreBtnRc_.getHeight() * .5f);
-            }
-            else if (restorePressed_)
-                PinkXP::drawPressed (g, restoreBtnRc_, fill);
-            else
-                PinkXP::drawRaised (g, restoreBtnRc_, fill);
-
-            const auto fg = desktop ? PinkXP::Desktop::bodyInk()
-                          : metal ? PinkXP::readableInkOn (PinkXP::btnFace)
-                          : ! glass && (restoreHovered_ || restorePressed_)
-                                ? PinkXP::selInk
-                                : PinkXP::readableInkOn (fill);
-            g.setColour (fg);
-            auto trc = restoreBtnRc_;
-            if (restorePressed_ && ! glass && ! metal)
-                trc.translate (1, 1);
-            PinkXP::SymbolGlyphs::drawText (g, buildButtonText(), trc,
-                                            juce::Justification::centred,
-                                            PinkXP::getNoteFont (11.2f, juce::Font::bold));
-        }
-
-        // [x] dismiss button (unified theme/skin close button)
-        PinkXP::drawTitleBarCloseButton (g, closeBtnRc_, closeHovered_, closePressed_);
-    }
-
-    void mouseMove (const juce::MouseEvent& e) override
-    {
-        const bool rh = restoreBtnRc_.contains (e.getPosition());
-        const bool ch = closeBtnRc_.contains (e.getPosition());
-        if (rh != restoreHovered_ || ch != closeHovered_)
-        {
-            restoreHovered_ = rh;
-            closeHovered_   = ch;
-            setMouseCursor ((rh || ch) ? juce::MouseCursor::PointingHandCursor
-                                       : juce::MouseCursor::NormalCursor);
-            repaint();
-        }
-    }
-
-    void mouseExit (const juce::MouseEvent&) override
-    {
-        if (restoreHovered_ || closeHovered_)
-        {
-            restoreHovered_ = false;
-            closeHovered_   = false;
-            setMouseCursor (juce::MouseCursor::NormalCursor);
-            repaint();
-        }
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        if (! e.mods.isLeftButtonDown())
-            return;
-        restorePressed_ = restoreBtnRc_.contains (e.getPosition());
-        closePressed_   = closeBtnRc_.contains (e.getPosition());
-        if (restorePressed_ || closePressed_)
-            repaint();
-    }
-
-    void mouseUp (const juce::MouseEvent& e) override
-    {
-        const bool triggerRestore = restorePressed_ && restoreBtnRc_.contains (e.getPosition());
-        const bool triggerClose   = closePressed_   && closeBtnRc_.contains (e.getPosition());
-        restorePressed_ = false;
-        closePressed_   = false;
-        repaint();
-
-        if (triggerRestore)
-        {
-            const auto currentMode = mode_;
-            const auto tokenCopy   = shortCodeToken_;
-            juce::Component::SafePointer<ModuleWorkspace> safe (&owner_);
-            juce::MessageManager::callAsync ([safe, currentMode, tokenCopy]()
-            {
-                if (auto* ws = safe.getComponent())
-                {
-                    ws->hidePresetRestoreBanner();
-                    if (currentMode == Mode::importShortCode)
-                    {
-                        if (ws->onApplyShortCodeBannerClicked)
-                            ws->onApplyShortCodeBannerClicked (tokenCopy);
-                    }
-                    else
-                    {
-                        if (ws->onRestorePrePresetLayoutClicked)
-                            ws->onRestorePrePresetLayoutClicked();
-                    }
-                }
-            });
-        }
-        else if (triggerClose)
-        {
-            const auto currentMode = mode_;
-            const auto tokenCopy   = shortCodeToken_;
-            owner_.hidePresetRestoreBanner();
-            if (currentMode == Mode::importShortCode && owner_.onDismissShortCodeBannerClicked)
-                owner_.onDismissShortCodeBannerClicked (tokenCopy);
-        }
-    }
-
-private:
-    juce::String buildButtonText() const
-    {
-        return (mode_ == Mode::importShortCode)
-                   ? y2k::tr ("Apply Now")
-                   : y2k::tr (canStep() && getWidth() < PinkXP::ui (355)
-                                  ? "Revert" : "Restore Previous Layout");
-    }
-
-    juce::String buildMessageText() const
-    {
-        if (mode_ == Mode::importShortCode)
-        {
-            if (presetName_.isEmpty())
-                return y2k::tr ("Desk code detected in clipboard");
-            return y2k::trf ("Desk code: {0}", presetName_);
-        }
-        if (presetName_.isEmpty())
-            return y2k::tr ("Preset applied");
-        if (canStep() && getWidth() < PinkXP::ui (355))
-            return y2k::tr (presetName_);
-        return y2k::trf ("Switched to {0}", y2k::tr (presetName_));
-    }
-
-    void updateLayoutRects()
-    {
-        auto inner = getLocalBounds().reduced (PinkXP::ui (6), PinkXP::ui (4));
-        inner.removeFromLeft (PinkXP::ui (6));
-        const int closeW = juce::jmin (inner.getHeight(), PinkXP::ui (18));
-        closeBtnRc_ = inner.removeFromRight (closeW).withSizeKeepingCentre (closeW, closeW);
-        inner.removeFromRight (PinkXP::ui (5));
-
-        const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
+        if (getLocalBounds().isEmpty()) return;
+        const auto unit = [] (int n) { return PinkXP::ui (n); };
+        auto inner = plate().reduced (unit (9), unit (5));
         const bool browse = canStep();
-        const int limit = browse ? inner.getWidth() / 2 - PinkXP::ui (16)
-                                 : juce::jmax (PinkXP::ui (84), inner.getWidth() / 2);
-        const int btnW = juce::jmin (limit, (int) std::ceil (
-            PinkXP::SymbolGlyphs::getTextWidth (buildButtonText(), btnFont)) + PinkXP::ui (16));
-        restoreBtnRc_ = inner.removeFromRight (juce::jmax (0, btnW));
-        inner.removeFromRight (PinkXP::ui (6));
+        const bool split = getWidth() < unit (300) && inner.getHeight() >= unit (52);
+        const int gap = unit (5);
+        auto controls = split ? inner.removeFromBottom (unit (27)) : inner;
+        if (split) inner.removeFromBottom (unit (3));
+        const int closeSize = juce::jmin (unit (21), inner.getHeight());
+        close_.setBounds (inner.removeFromRight (closeSize).withSizeKeepingCentre (closeSize, closeSize));
+        inner.removeFromRight (gap);
+        if (! split) controls = inner;
+        const int h = juce::jmin (unit (30), controls.getHeight());
+        const int arrow = juce::jmin (h, unit (getWidth() < unit (345) ? 25 : 32));
+        const int navW = browse ? 2 * (arrow + gap) : 0;
+        const int natural = unit (getWidth() < unit (390) ? 72 : 124);
+        const int reserve = split ? 0 : juce::jmin (unit (88), controls.getWidth() / 3);
+        const int w = juce::jlimit (0, juce::jmax (0, controls.getWidth() - navW),
+                                    split ? controls.getWidth() - navW
+                                          : juce::jmin (natural, controls.getWidth() - navW - reserve));
+        restore_.setBounds (controls.removeFromRight (w).withSizeKeepingCentre (w, h));
+        controls.removeFromRight (gap);
         for (auto* step : { &next_, &previous_ })
         {
             step->setVisible (browse);
             if (! browse) continue;
-            const auto label = y2k::tr (step->getName());
-            step->setTitle (label);
-            step->setTooltip (label);
-            step->setBounds (inner.removeFromRight (PinkXP::ui (26)));
-            inner.removeFromRight (PinkXP::ui (4));
+            auto slot = controls.removeFromRight (arrow);
+            step->setBounds (slot.withSizeKeepingCentre (slot.getWidth(), h));
+            controls.removeFromRight (gap);
         }
-        textRc_ = inner;
+        textRc_ = split ? inner : controls;
     }
 
-    ModuleWorkspace&     owner_;
-    StepButton           previous_ { *this, -1 }, next_ { *this, 1 };
-    Mode                 mode_ = Mode::restorePrePreset;
-    juce::String         presetName_;
-    juce::String         shortCodeToken_;
-    juce::Rectangle<int> textRc_;
-    juce::Rectangle<int> restoreBtnRc_;
-    juce::Rectangle<int> closeBtnRc_;
-    bool                 restoreHovered_ = false;
-    bool                 closeHovered_   = false;
-    bool                 restorePressed_ = false;
-    bool                 closePressed_   = false;
+    void paint (juce::Graphics& g) override
+    {
+        if (! shouldDraw() || getLocalBounds().isEmpty()) return;
+        const auto b = plate();
+        const auto ink = paintPlate (g, b);
+        auto text = textRc_.withTrimmedLeft (PinkXP::ui (3));
+        if (text.isEmpty()) return;
+        if (! isPrompt() && text.getHeight() >= PinkXP::ui (33))
+        {
+            auto line = text.removeFromTop (PinkXP::ui (15));
+            auto heading = y2k::tr (isStyle() ? "Visual Style" : "Layout Preset");
+            if (isStyle())
+            {
+                const auto& ids = y2k::ui::skinMenu::browseOrder();
+                const auto it = std::find (ids.begin(), ids.end(), displayedChoice_);
+                if (it != ids.end())
+                    heading << "   " << juce::String ((int) (it - ids.begin()) + 1)
+                            << " / " << juce::String ((int) ids.size());
+            }
+            fitText (g, line, heading, PinkXP::getNoteFont (12.3f * PinkXP::uiScale(), juce::Font::plain),
+                     ink.withMultipliedAlpha (.82f), false);
+        }
+        auto name = isStyle() ? y2k::ui::skinMenu::currentName()
+                  : isPrompt() ? (presetName_.isEmpty() ? y2k::tr ("Desk code detected in clipboard")
+                                                       : y2k::trf ("Desk code: {0}", presetName_))
+                  : presetName_.isEmpty() ? y2k::tr ("Preset applied") : y2k::tr (presetName_);
+        fitText (g, text, name, PinkXP::getNoteFont ((isPrompt() ? 13.5f : 16.3f) * PinkXP::uiScale(), juce::Font::bold),
+                 ink, false);
+    }
+
+private:
+    const char* restoreLabel() const
+    {
+        return isPrompt() ? "Apply Now" : isStyle() ? "Restore style and colors" : "Restore Previous Layout";
+    }
+    static void fitText (juce::Graphics& g, Rect rc, juce::String s, juce::Font font,
+                         juce::Colour ink, bool centre)
+    {
+        if (rc.isEmpty()) return;
+        const float w = Text::getTextWidth (s, font);
+        if (w > rc.getWidth())
+        {
+            if (w * .82f <= rc.getWidth())
+                font.setHorizontalScale (font.getHorizontalScale() * (float) rc.getWidth() / w);
+            else
+            {
+                while (s.isNotEmpty() && Text::getTextWidth (s + "...", font) > rc.getWidth())
+                    s = s.dropLastCharacters (1);
+                s = s.trimEnd() + "...";
+            }
+        }
+        juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (rc);
+        g.setColour (ink);
+        Text::drawText (g, s, rc, centre ? juce::Justification::centred : juce::Justification::centredLeft, font);
+    }
+
+    juce::Colour paintPlate (juce::Graphics& g, Rect b) const
+    {
+        using namespace PinkXP;
+        const bool glass = Liquid::enabled(), metal = Metal::enabled();
+        const bool retro = PinkXP::Desktop::enabled(), modern = Paper::enabled();
+        const bool terminal = getCurrentSkin() == SkinId::crt;
+        const bool neon = getCurrentSkin() == SkinId::neon;
+        const float rad = glass ? b.getHeight() * .48f : metal ? (float) ui (10) : neon ? (float) ui (4) : 0.f;
+        const auto key = modern ? Paper::accent() : metal ? accent2 : glass || neon ? sel : chartAnchor;
+        const auto shape = [&] (Rect box, juce::Colour colour, float radius)
+        {
+            g.setColour (colour);
+            if (radius > 0.f) g.fillRoundedRectangle (box.toFloat(), radius);
+            else g.fillRect (box);
+        };
+
+        // Fixed layers rather than a blur filter or a continuously pulsing overlay.
+        const int reach = b.getY();
+        if (retro || modern)
+        {
+            shape (b.translated (ui (3), ui (4)), juce::Colours::black.withAlpha (retro ? .59f : .32f), 0);
+            shape (b.expanded (1), juce::Colours::black.withAlpha (.87f), 0);
+        }
+        else
+        {
+            for (int i = reach; i > 0; i -= 2)
+            {
+                const float t = 1.f - (float) i / (float) reach;
+                const float radius = rad > 0 ? rad + i : 0;
+                shape (b.expanded (i).translated (0, 2), juce::Colours::black.withAlpha (.04f + t * .13f), radius);
+                shape (b.expanded (i), key.withAlpha (.025f + t * (neon || terminal ? .22f : .15f)), radius);
+            }
+            shape (b.expanded (1), juce::Colours::black.withAlpha (.80f), rad > 0 ? rad + 1 : 0);
+        }
+
+        if (glass)
+        {
+            Liquid::drawFloatingPlate (g, b);
+            g.setColour (sel.interpolatedWith (juce::Colours::white, .58f).withAlpha (.92f));
+            g.drawRoundedRectangle (b.toFloat().reduced (.7f), rad, 1.35f);
+            return Liquid::textColour();
+        }
+        if (retro)
+        {
+            PinkXP::Desktop::drawBar (g, b);
+            g.setColour (PinkXP::Desktop::dialogPaper());
+            g.drawRect (b, juce::jmax (1, ui (2)));
+            g.setColour (juce::Colours::white.withAlpha (.84f));
+            g.fillRect (b.withHeight (1));
+            return PinkXP::Desktop::textColour();
+        }
+        if (metal)
+        {
+            Metal::drawPlate (g, b);
+            g.setColour (juce::Colours::white.withAlpha (.88f));
+            g.drawRoundedRectangle (b.toFloat().reduced (.6f), rad, 1.15f);
+            g.setColour (accent2);
+            g.fillRoundedRectangle (b.withSizeKeepingCentre (ui (3), b.getHeight() / 2)
+                                      .withX (b.getX() + ui (5)).toFloat(), 1.5f);
+            return Metal::textColour();
+        }
+        if (modern)
+        {
+            shape (b, Paper::paper(), 0);
+            g.setColour (Paper::ruleColour());
+            g.drawRect (b);
+            shape (b.withWidth (ui (5)), Paper::accent(), 0);
+            return Paper::textColour();
+        }
+        const auto body = face.interpolatedWith (content, .42f);
+        shape (b, body, rad);
+        g.setColour (key);
+        if (neon)
+        {
+            g.drawRoundedRectangle (b.toFloat().reduced (1), rad, 1.7f);
+            g.setColour (accent2);
+            g.fillRect (b.withHeight (ui (2)).withWidth (b.getWidth() / 3).translated (ui (6), 0));
+        }
+        else
+        {
+            g.drawRect (b, ui (2));
+            if (terminal) g.drawRect (b.reduced (ui (4)));
+        }
+        return readableInkOn (body);
+    }
+
+    void paintControl (juce::Graphics& g, Rect rc, Action action, bool hover, bool down)
+    {
+        using namespace PinkXP;
+        if (action == Action::close)
+        {
+            drawTitleBarCloseButton (g, rc, hover, down);
+            return;
+        }
+        if (action == Action::restore)
+        {
+            const auto font = getNoteFont (14.3f * uiScale(), juce::Font::bold);
+            auto title = y2k::tr (restoreLabel());
+            if (! isPrompt() && Text::getTextWidth (title, font) > rc.getWidth() - ui (8))
+                title = y2k::tr ("Revert");
+            auto fill = hover || down ? sel : btnFace;
+            if (Liquid::enabled())
+            {
+                if (! hover && ! down) fill = Liquid::textColour();
+                g.setColour (down ? fill.darker (.16f) : fill);
+                g.fillRoundedRectangle (rc.toFloat(), rc.getHeight() * .5f);
+            }
+            else if (PinkXP::Desktop::enabled())
+            {
+                fill = PinkXP::Desktop::dialogPaper();
+                PinkXP::Desktop::drawControl (g, rc, fill, down, hover);
+            }
+            else if (Metal::enabled())
+            {
+                fill = btnFace;
+                Metal::drawControl (g, rc, fill, down, hover);
+            }
+            else if (Paper::enabled())
+            {
+                fill = sel;
+                Paper::drawControl (g, rc, fill, down, hover, true);
+            }
+            else if (down) drawPressed (g, rc, fill);
+            else           drawRaised (g, rc, fill);
+            fitText (g, rc.reduced (ui (3), 0), title, font,
+                     PinkXP::Desktop::enabled() ? PinkXP::Desktop::bodyInk() : readableInkOn (fill), true);
+            return;
+        }
+
+        const int direction = action == Action::previous ? -1 : 1;
+        using Glyph = Liquid::Glyph;
+        if (Liquid::enabled() || PinkXP::Desktop::enabled() || Metal::enabled() || Paper::enabled() || SignalChrome::enabled())
+        {
+            const auto draw = PinkXP::Desktop::enabled() ? PinkXP::Desktop::drawAction : Metal::enabled() ? Metal::drawAction
+                            : Paper::enabled() ? Paper::drawAction : SignalChrome::enabled() ? SignalChrome::drawAction : Liquid::drawAction;
+            draw (g, { rc, direction < 0 ? Glyph::previous : Glyph::next, hover, down });
+            return;
+        }
+        const auto fill = hover || down ? sel : btnFace;
+        if (down) drawPressed (g, rc, fill);
+        else      drawRaised (g, rc, fill);
+        const auto centre = rc.toFloat().getCentre();
+        const float dy = rc.getHeight() * .21f, dx = direction * dy * .8f;
+        juce::Path arrow;
+        arrow.addTriangle (centre.x + dx, centre.y, centre.x - dx, centre.y - dy, centre.x - dx, centre.y + dy);
+        g.setColour (hover || down ? selInk : readableInkOn (fill));
+        g.fillPath (arrow);
+    }
+
+    void activate (Action action)
+    {
+        if (! isVisible() || ! shouldDraw()) return;
+        if (action == Action::previous || action == Action::next)
+        {
+            if (! canStep()) return;
+            const int offset = action == Action::previous ? -1 : 1;
+            if (canStepLayout()) return owner_.stepLayoutPreset (offset);
+            const auto& ids = y2k::ui::skinMenu::browseOrder();
+            const auto it = std::find (ids.begin(), ids.end(), displayedChoice_);
+            if (it == ids.end()) return;
+            const int count = (int) ids.size();
+            chooseStyle (ids[(size_t) (((int) (it - ids.begin()) + count + offset) % count)], true);
+            return;
+        }
+        if (action == Action::close)
+        {
+            const bool prompt = isPrompt();
+            const auto token = shortCodeToken_;
+            owner_.hidePresetRestoreBanner();
+            if (prompt && owner_.onDismissShortCodeBannerClicked)
+                owner_.onDismissShortCodeBannerClicked (token);
+            return;
+        }
+        // Restore can replace all modules. Ignore a delayed click if the banner
+        // has meanwhile been replaced by a clipboard prompt or another preview.
+        juce::Component::SafePointer<PresetRestoreBanner> safe (this);
+        juce::MessageManager::callAsync ([safe, serial = serial_]
+        {
+            if (safe == nullptr || ! safe->isVisible() || safe->serial_ != serial) return;
+            auto& owner = safe->owner_;
+            const auto visit = safe->visit_;
+            const auto mode = safe->mode_;
+            const auto token = safe->shortCodeToken_;
+            owner.hidePresetRestoreBanner();
+            if (mode == Mode::restoreStyle)
+            {
+                if (visit) visit->restore();
+            }
+            else if (mode == Mode::importShortCode)
+            {
+                if (owner.onApplyShortCodeBannerClicked) owner.onApplyShortCodeBannerClicked (token);
+            }
+            else if (owner.onRestorePrePresetLayoutClicked)
+                owner.onRestorePrePresetLayoutClicked();
+        });
+    }
+
+    ModuleWorkspace& owner_;
+    Control previous_ { *this, Action::previous }, next_ { *this, Action::next };
+    Control restore_ { *this, Action::restore }, close_ { *this, Action::close };
+    Mode mode_ = Mode::restorePrePreset;
+    std::optional<StyleVisit> visit_;
+    int displayedChoice_ = -1;
+    PinkXP::ThemeId displayedTheme_ = PinkXP::ThemeId::blackPink;
+    y2kpal::ThemeSpec displayedSpec_;
+    bool applyingStyle_ = false;
+    unsigned serial_ = 0;
+    juce::String presetName_, shortCodeToken_;
+    Rect textRc_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetRestoreBanner)
 };
@@ -1412,6 +1516,8 @@ ModuleWorkspace::ModuleWorkspace()
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        if (presetRestoreBanner_ != nullptr)
+            presetRestoreBanner_->appearanceChanged();
         if (PinkXP::isSkinVariantChange())
         {
             hoverPreviewCache.clear();
@@ -3982,6 +4088,11 @@ void ModuleWorkspace::paintToolbarBackground (juce::Graphics& g, juce::Rectangle
 {
     if (tb.isEmpty())
         return;
+    if (PinkXP::Paper::enabled())
+    {
+        PinkXP::Paper::drawBar (g, tb, true);
+        return;
+    }
     if (PinkXP::Metal::enabled())
     {
         PinkXP::Metal::drawBar (g, tb, true);
@@ -4881,8 +4992,12 @@ void ModuleWorkspace::resized()
         auto measureLabelW = [&] (const juce::String& rawText, int minW, int extraPad = 6) -> int
         {
             const juce::String shown = y2k::tr (rawText);
-            const auto font = PinkXP::fitFontToHeight (PinkXP::getFont (11.0f, juce::Font::bold),
-                                                       (float) btnH + 1.0f);
+            const bool framed = PinkXP::Metal::enabled();
+            const auto font = framed ? PinkXP::Metal::readoutFont (shown, btnH)
+                                     : PinkXP::fitFontToHeight (PinkXP::getFont (11.0f, juce::Font::bold),
+                                                                 (float) btnH + 1.0f);
+            if (framed)
+                extraPad = 2 * PinkXP::Metal::readoutInset (btnH);
             const auto rebased = PinkXP::SymbolGlyphs::rebase (font, shown);
             const float w = PinkXP::SymbolGlyphs::getTextWidth (shown, rebased);
             return juce::jmax (minW, (int) std::ceil (w) + extraPad);
@@ -4890,14 +5005,8 @@ void ModuleWorkspace::resized()
 
         // 1) 最右侧常驻：Hide / Show 按钮
         const bool verticalStick = stickActive && (stickEdge == 2 || stickEdge == 3);
-        const int hideBtnW     = verticalStick ? PinkXP::ui (42)
-                                               : (narrowToolbar ? PinkXP::ui (44) : btnW);
         const int stickExitW   = verticalStick ? PinkXP::ui (24) : btnW;
         const int stickToggleW = verticalStick ? PinkXP::ui (62) : PinkXP::ui (72);
-
-        auto hideArea = tb.removeFromRight (hideBtnW);
-        hideBtn.setBounds (hideArea.withSizeKeepingCentre (hideBtnW, btnH));
-        hideBtn.setVisible (true);
 
         // 2) 各区精确动态测量宽度（按外观代次 / 字体代次 / 语言 / 按钮尺寸 / 标签文本缓存，
         //    窗口边界拖拽缩放期间 0 次 HarfBuzz / GlyphArrangement 重复塑形）
@@ -4921,12 +5030,27 @@ void ModuleWorkspace::resized()
             toolbarMetricsCache_.langCode        = curLangCode;
             toolbarMetricsCache_.sourceLabelText = curSourceText;
 
+            const int pad = 2 * toolbarInset (btnH);
+            auto buttonWidth = [pad, btnH] (const char* text)
+            {
+                if (pad == 0) return 0;
+                auto label = y2k::tr (text);
+                auto font = PinkXP::fitFontToHeight (PinkXP::SymbolGlyphs::buttonFont (
+                    label, 12.f, juce::Font::bold), float (btnH));
+                return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font)) + pad;
+            };
+            toolbarMetricsCache_.gridW  = juce::jmax (btnW, buttonWidth ("Grid"));
+            toolbarMetricsCache_.gainW  = juce::jmax (btnW, buttonWidth ("gain"));
+            toolbarMetricsCache_.stickW = juce::jmax (btnW, buttonWidth ("Stick"));
+            toolbarMetricsCache_.moreW  = juce::jmax (buttonWidth ("More"), buttonWidth ("Less"));
+            toolbarMetricsCache_.focusW = juce::jmax (buttonWidth ("Focus"), buttonWidth ("Show"));
             toolbarMetricsCache_.sourceLabelW = measureLabelW (curSourceText, PinkXP::ui (24), 5);
             toolbarMetricsCache_.fpsLabelW = [&]
             {
                 int w = PinkXP::ui (44);
-                for (const char* s : { "120.0 fps", "240.0 fps", "-- fps" })
+                for (const char* s : { "120.0 fps", "240.0 fps", "-- fps", "ECO 15fps", "PAUSED" })
                     w = juce::jmax (w, measureLabelW (s, PinkXP::ui (44), 5));
+                w = juce::jmax (w, measureLabelW (y2k::tr ("ECO") + " 60fps", PinkXP::ui (44), 5));
                 return w;
             }();
             toolbarMetricsCache_.fpsBtnW = [&]
@@ -4939,7 +5063,7 @@ void ModuleWorkspace::resized()
                         shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold)));
                 }
                 return juce::jmax (btnW + PinkXP::ui (10),
-                                   (int) std::ceil (textW) + PinkXP::ui (10));
+                                   (int) std::ceil (textW) + juce::jmax (pad, PinkXP::ui (10)));
             }();
             toolbarMetricsCache_.shareCardBtnW = [&]()
             {
@@ -4952,9 +5076,18 @@ void ModuleWorkspace::resized()
                 const juce::String shown = y2k::tr ("Wallpaper");
                 const float tw = PinkXP::SymbolGlyphs::getTextWidth (
                     shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold));
-                return juce::jmax (btnW, (int) std::ceil (tw) + PinkXP::ui (12));
+                return juce::jmax (btnW, (int) std::ceil (tw) + juce::jmax (pad, PinkXP::ui (12)));
             }();
         }
+
+        const int gridW = toolbarMetricsCache_.gridW;
+        const int gainW = toolbarMetricsCache_.gainW;
+        const int stickW = toolbarMetricsCache_.stickW;
+        const int hideBtnW = verticalStick ? PinkXP::ui (42)
+            : juce::jmax (narrowToolbar ? PinkXP::ui (44) : btnW, toolbarMetricsCache_.focusW);
+        auto hideArea = tb.removeFromRight (hideBtnW);
+        hideBtn.setBounds (hideArea.withSizeKeepingCentre (hideBtnW, btnH));
+        hideBtn.setVisible (true);
 
         const int sourceBoxW    = PinkXP::ui (180);
         const int sourceLabelW  = toolbarMetricsCache_.sourceLabelW;
@@ -4968,7 +5101,7 @@ void ModuleWorkspace::resized()
                                                                             : (narrowToolbar ? (layoutPresetUiVisible ? 74 : 68)
                                                                                              : (layoutPresetUiVisible ? 150 : 96))));
         const int overflowBtnW   = verticalStick ? PinkXP::ui (44)
-                                                 : (narrowToolbar ? PinkXP::ui (46) : (btnW + PinkXP::ui (12)));
+            : juce::jmax (narrowToolbar ? PinkXP::ui (46) : btnW + PinkXP::ui (12), toolbarMetricsCache_.moreW);
         const int shareCardBtnW  = toolbarMetricsCache_.shareCardBtnW;
         const int wallpaperBtnW  = toolbarMetricsCache_.wallpaperBtnW;
         const int minThemeW      = PinkXP::ui (verticalStick ? 28 : (narrowToolbar ? 126 : 220));
@@ -5000,7 +5133,7 @@ void ModuleWorkspace::resized()
             if (uStick && stickAvail)
             {
                 if (parts > 0) w += gap;
-                w += stickActive ? (stickToggleW + gap + stickExitW) : btnW;
+                w += stickActive ? (stickToggleW + gap + stickExitW) : stickW;
                 ++parts;
             }
             return w;
@@ -5025,9 +5158,9 @@ void ModuleWorkspace::resized()
             if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
             if (sLang)                           addSec (langBtnW);
             addSec (layoutZoneWidth (sLayout, sWallpaper, sStick));
-            if (sGrid)                           addSec (btnW);
+            if (sGrid)                           addSec (gridW);
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
-            if (sGain)                           addSec (btnW);
+            if (sGain)                           addSec (gainW);
             if (sShareCard)                      addSec (shareCardBtnW);
 
             if (includeLeftBoundaryDiv && hasPrevOnRight)
@@ -5218,8 +5351,8 @@ void ModuleWorkspace::resized()
                     }
                     else
                     {
-                        auto stickArea = area.removeFromRight (btnW);
-                        stickBtn.setBounds (stickArea.withSizeKeepingCentre (btnW, btnH));
+                        auto stickArea = area.removeFromRight (stickW);
+                        stickBtn.setBounds (stickArea.withSizeKeepingCentre (stickW, btnH));
                         stickBtn.setVisible (true);
 
                         stickExitBtn.setVisible (false);
@@ -5250,8 +5383,8 @@ void ModuleWorkspace::resized()
             if (sGrid)
             {
                 beginSection();
-                auto gridArea = area.removeFromRight (btnW);
-                gridBtn.setBounds (gridArea.withSizeKeepingCentre (btnW, btnH));
+                auto gridArea = area.removeFromRight (gridW);
+                gridBtn.setBounds (gridArea.withSizeKeepingCentre (gridW, btnH));
                 gridBtn.setVisible (true);
             }
             else if (hideExcluded)
@@ -5281,8 +5414,8 @@ void ModuleWorkspace::resized()
             if (sGain)
             {
                 beginSection();
-                auto gainArea = area.removeFromRight (btnW);
-                gainBtn.setBounds (gainArea.withSizeKeepingCentre (btnW, btnH));
+                auto gainArea = area.removeFromRight (gainW);
+                gainBtn.setBounds (gainArea.withSizeKeepingCentre (gainW, btnH));
                 gainBtn.setVisible (true);
             }
             else if (hideExcluded)
@@ -6404,7 +6537,7 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
 void ModuleWorkspace::stepLayoutPreset (int delta)
 {
     if (delta == 0 || presetRestoreBanner_ == nullptr || ! isPresetRestoreBannerVisible()
-        || ! presetRestoreBanner_->canStep() || ! presetRestoreBanner_->shouldDraw())
+        || ! presetRestoreBanner_->canStepLayout() || ! presetRestoreBanner_->shouldDraw())
         return;
 
     // Only browse enabled built-ins in the current menu order. In Stick mode
@@ -7847,7 +7980,7 @@ namespace
         const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (skinButtonText(),
                                                                                skinButtonFont()));
         return { newButton.getRight() + PinkXP::ui (6), newButton.getY(),
-                 textW + PinkXP::ui (12), newButton.getHeight() };
+                 textW + juce::jmax (PinkXP::ui (12), 2 * toolbarInset (newButton.getHeight())), newButton.getHeight() };
     }
 
     juce::String activeThemeDisplayLabel()
@@ -8003,7 +8136,8 @@ const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
             const juce::String label = activeThemeDisplayLabel();
             const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
             const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
-            const int padding = PinkXP::ui (PinkXP::Metal::enabled() ? 16 : PinkXP::Liquid::enabled() ? 10 : 4);
+            const int padding = PinkXP::Metal::enabled() ? 2 * PinkXP::Metal::readoutInset (plusW)
+                                                        : PinkXP::ui (PinkXP::Liquid::enabled() ? 10 : 4);
             const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + padding));
             nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
         }
@@ -8169,7 +8303,9 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
             const auto colA = th.swatch;
             const auto colB = th.hl;
 
-            if (PinkXP::Metal::enabled())
+            if (PinkXP::Paper::enabled())
+                PinkXP::Paper::drawSwatch (g, prev, colA, true, hoverHit_.kind == 1, false);
+            else if (PinkXP::Metal::enabled())
                 PinkXP::Metal::drawSwatch (g, prev, colA, true, hoverHit_.kind == 1, false);
             else if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {
@@ -8368,6 +8504,11 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
 
         const auto cornerInk = PinkXP::readableInkOn (fillColour);
 
+        if (PinkXP::Paper::enabled())
+        {
+            PinkXP::Paper::drawSwatch (g, r, fillColour, isCurrent, isHover, withCornerMark);
+            return;
+        }
         if (PinkXP::Metal::enabled())
         {
             PinkXP::Metal::drawSwatch (g, r, fillColour, isCurrent, isHover, withCornerMark);
@@ -8697,9 +8838,12 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         const auto fill    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && hovered) ? PinkXP::sel
                            : (hovered && ! smoothChip && ! keepCraftHover) ? PinkXP::pink200
                                                                            : PinkXP::btnFace;
-        PinkXP::Craft::drawControlChrome (g, skinBtn, fill,
-                                          hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
-        g.setColour (PinkXP::readableInkOn (fill));
+        if (PinkXP::Paper::enabled())
+            PinkXP::Paper::drawControl (g, skinBtn, PinkXP::sel, false, hovered, true);
+        else
+            PinkXP::Craft::drawControlChrome (g, skinBtn, fill,
+                                              hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
+        g.setColour (PinkXP::readableInkOn (PinkXP::Paper::enabled() ? PinkXP::sel : fill));
         PinkXP::SymbolGlyphs::drawText (g, skinButtonText(), skinBtn,
                                         juce::Justification::centred, skinButtonFont());
     }
@@ -8712,7 +8856,9 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         const bool metal = PinkXP::Metal::enabled();
         const auto nameSlot = juce::Rectangle<int> (tx, skinBtn.getY(), juce::jmax (0, getWidth() - tx - rightPad),
                                                      skinBtn.getHeight());
-        const int tw = nameSlot.getWidth() - (metal ? PinkXP::ui (8) : 0);
+        const auto nameText = metal ? nameSlot.reduced (PinkXP::Metal::readoutInset (nameSlot.getHeight()), 0)
+                                    : nameSlot;
+        const int tw = nameText.getWidth();
         if (tw > 10 && tx < getWidth())
         {
             auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
@@ -8728,9 +8874,11 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
                     shown = shown.dropLastCharacters (1);
                 }
                 shown = shown.trimEnd() + "...";
+                if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
+                    return; // Too narrow even for the first glyph and ellipsis.
             }
             g.setColour (metal ? PinkXP::Metal::drawReadout (g, nameSlot) : PinkXP::readableInkOn (PinkXP::btnFace));
-            PinkXP::SymbolGlyphs::drawText (g, shown, nameSlot,
+            PinkXP::SymbolGlyphs::drawText (g, shown, nameText,
                                             metal ? juce::Justification::centred : juce::Justification::centredLeft, nameFont);
         }
     }
@@ -8941,7 +9089,8 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                                  }
                                  PinkXP::applyBackdropMode (mode);
                              }
-                             else if (! y2k::ui::skinMenu::applyChoice (result))
+                             else if (! (safeWs != nullptr ? safeWs->selectVisualStyle (result)
+                                                         : y2k::ui::skinMenu::applyChoice (result)))
                                  return;
                              if (safe == nullptr)
                                  return;
@@ -9154,7 +9303,7 @@ void HideChromeButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
     g.setFont (btnFont);
     g.setColour (PinkXP::readableInkOn (fill));
     // Fit localized labels even in the narrow vertical Stick toolbar.
-    auto textArea = r.reduced (1, 2);
+    auto textArea = r.reduced (juce::jmax (1, toolbarInset (r.getHeight())), 2);
     if (isButtonDown) textArea.translate (1, 1);
     g.drawFittedText (y2k::tr (getButtonText()),
                       textArea.translated (0, juce::roundToInt (PinkXP::opticalNudge (btnFont))),
@@ -11538,28 +11687,42 @@ void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
     g.drawFittedText (toastText_, textRect, juce::Justification::centred, 1, 0.85f);
 }
 
-void ModuleWorkspace::showPresetRestoreBanner (const juce::String& switchedToName)
+ModuleWorkspace::PresetRestoreBanner& ModuleWorkspace::ensureRestoreBanner()
 {
-    if (minimalMode_ || ! onRestorePrePresetLayoutClicked
-        || ! onCanRestorePrePresetLayout || ! onCanRestorePrePresetLayout())
-        return;
-
     if (presetRestoreBanner_ == nullptr)
     {
         presetRestoreBanner_ = std::make_unique<PresetRestoreBanner> (*this);
         addChildComponent (*presetRestoreBanner_);
     }
+    return *presetRestoreBanner_;
+}
 
-    presetRestoreBanner_->setPresetName (switchedToName);
+void ModuleWorkspace::presentRestoreBanner (int timeoutMs)
+{
     presetRestoreBanner_->setVisible (true);
     layoutPresetRestoreBanner();
     if (isToolbarShown())
         raiseToolbarOverlay();
     else
         presetRestoreBanner_->toFront (false);
-
-    presetRestoreBannerTimer_.startTimer (8500);
+    presetRestoreBannerTimer_.startTimer (timeoutMs);
     repaint (presetRestoreBanner_->getBounds().expanded (4));
+}
+
+bool ModuleWorkspace::selectVisualStyle (int menuItemId)
+{
+    if (minimalMode_ || menuItemId == y2k::ui::skinMenu::matchColoursItem)
+        return y2k::ui::skinMenu::applyChoice (menuItemId);
+    return ensureRestoreBanner().chooseStyle (menuItemId, false);
+}
+
+void ModuleWorkspace::showPresetRestoreBanner (const juce::String& switchedToName)
+{
+    if (minimalMode_ || ! onRestorePrePresetLayoutClicked
+        || ! onCanRestorePrePresetLayout || ! onCanRestorePrePresetLayout())
+        return;
+    ensureRestoreBanner().setContent (PresetRestoreBanner::Mode::restorePrePreset, switchedToName, {});
+    presentRestoreBanner (8500);
 }
 
 void ModuleWorkspace::showShortCodeImportBanner (const juce::String& previewSummary,
@@ -11568,27 +11731,11 @@ void ModuleWorkspace::showShortCodeImportBanner (const juce::String& previewSumm
     if (minimalMode_ || canonicalToken.trim().isEmpty())
         return;
 
-    // Clear any transient top toast so banner and toast never visually touch
     toastTimer_.stopTimer();
     toastText_.clear();
     toastStartMs_ = 0;
-
-    if (presetRestoreBanner_ == nullptr)
-    {
-        presetRestoreBanner_ = std::make_unique<PresetRestoreBanner> (*this);
-        addChildComponent (*presetRestoreBanner_);
-    }
-
-    presetRestoreBanner_->setShortCodePrompt (previewSummary, canonicalToken);
-    presetRestoreBanner_->setVisible (true);
-    layoutPresetRestoreBanner();
-    if (isToolbarShown())
-        raiseToolbarOverlay();
-    else
-        presetRestoreBanner_->toFront (false);
-
-    presetRestoreBannerTimer_.startTimer (12000);
-    repaint (presetRestoreBanner_->getBounds().expanded (4));
+    ensureRestoreBanner().setContent (PresetRestoreBanner::Mode::importShortCode, previewSummary, canonicalToken);
+    presentRestoreBanner (12000);
 }
 
 bool ModuleWorkspace::isPresetBannerHovered() const noexcept
@@ -11603,6 +11750,7 @@ void ModuleWorkspace::hidePresetRestoreBanner()
     if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
     {
         const auto dirty = presetRestoreBanner_->getBounds();
+        presetRestoreBanner_->clearVisit();
         presetRestoreBanner_->setVisible (false);
         repaint (dirty.expanded (4));
     }
@@ -11616,7 +11764,7 @@ bool ModuleWorkspace::isPresetRestoreBannerVisible() const noexcept
 juce::Rectangle<int> ModuleWorkspace::visiblePresetBannerBounds() const
 {
     if (isPresetRestoreBannerVisible() && presetRestoreBanner_->shouldDraw())
-        return presetRestoreBanner_->getBounds();
+        return presetRestoreBanner_->plate().translated (presetRestoreBanner_->getX(), presetRestoreBanner_->getY());
     return {};
 }
 
@@ -11638,20 +11786,20 @@ void ModuleWorkspace::layoutPresetRestoreBanner()
         return;
 
     const auto canvas = getCanvasArea();
-    if (canvas.getWidth() < PinkXP::ui (180) || canvas.getHeight() < PinkXP::ui (64))
+    if (canvas.getWidth() < PinkXP::ui (160) || canvas.getHeight() < PinkXP::ui (44))
     {
         presetRestoreBanner_->setBounds ({});
         return;
     }
 
-    const bool glass = PinkXP::Liquid::enabled();
-    const int h = PinkXP::ui (presetRestoreBanner_->canStep() ? (glass ? 38 : 32) : (glass ? 34 : 26));
-    const int w = presetRestoreBanner_->computeIdealWidth (canvas.getWidth() - PinkXP::ui (16));
+    const int w = juce::jmin (PinkXP::ui (472), canvas.getWidth() - PinkXP::ui (6));
+    const int h = juce::jmin (canvas.getHeight() - PinkXP::ui (6),
+                              PinkXP::ui (w < PinkXP::ui (300) ? 90 : 70));
     const int x = canvas.getCentreX() - w / 2;
 
     // Prefer any unobstructed empty horizontal band across canvas (e.g. 9:16 open center cutout)
     // so zero module frames/controls are overlapped; otherwise fall back to top-center below titlebar.
-    int y = canvas.getY() + PinkXP::ui (glass ? 34 : 24);
+    int y = canvas.getY() + PinkXP::ui (24);
     const int minBandH = h + PinkXP::ui (8);
     std::vector<std::pair<int, int>> intervals;
     intervals.reserve ((size_t) modules.size());

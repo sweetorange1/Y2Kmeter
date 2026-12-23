@@ -5,6 +5,9 @@
 #include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 
@@ -38,7 +41,9 @@ namespace
         const bool glass = PinkXP::Liquid::enabled();
         const bool metal = PinkXP::Metal::enabled();
         const bool desktop = PinkXP::Desktop::enabled();
-        const bool themed = glass || metal || desktop;
+        const bool modern = PinkXP::Paper::enabled();
+        const bool signal = PinkXP::SignalChrome::enabled();
+        const bool themed = glass || metal || desktop || modern || signal;
         const Colour paper = desktop ? PinkXP::Desktop::dialogPaper() : PinkXP::face;
         const Colour field = desktop ? PinkXP::Desktop::menuPaper() : PinkXP::content;
         const Colour ink = desktop ? PinkXP::Desktop::bodyInk() : PinkXP::readableInkOn (paper);
@@ -49,6 +54,8 @@ namespace
         {
             if (desktop)
                 PinkXP::Desktop::dialogFrame (g, bounds);
+            else if (modern)
+                PinkXP::Paper::drawControl (g, bounds, paper, false, false);
             else if (glass)
             {
                 g.fillAll (paper);
@@ -62,6 +69,12 @@ namespace
                 g.fillRect (bounds.reduced (3));
                 g.setColour (ink.withAlpha (.46f));
                 g.drawRect (bounds.reduced (2));
+            }
+            else if (signal)
+            {
+                g.fillAll (field);
+                g.setColour (PinkXP::Craft::readableAccentOn (accent, field, 3.0f));
+                g.drawRect (bounds, kBorderPx);
             }
             else
             {
@@ -101,6 +114,27 @@ namespace
         Colour header (juce::Graphics& g, Rect bounds, bool hot, bool open) const
         {
             const auto r = bounds.reduced (0, 1);
+            if (signal)
+            {
+                if (hot || open)
+                {
+                    PinkXP::SignalChrome::drawBand (g, r);
+                    if (hot)
+                    {
+                        g.setColour (PinkXP::SignalChrome::titleInk().withAlpha (.64f));
+                        g.drawRect (r.reduced (1));
+                    }
+                    return PinkXP::SignalChrome::titleInk();
+                }
+                PinkXP::Craft::drawControlChrome (g, r, paper);
+                return ink;
+            }
+            if (modern)
+            {
+                const auto base = open ? accent : paper;
+                PinkXP::Paper::drawControl (g, r, base, false, hot, open);
+                return PinkXP::readableInkOn (base);
+            }
             if (desktop)
             {
                 if (open || hot)
@@ -140,6 +174,19 @@ namespace
 
         Colour key (juce::Graphics& g, Rect r, bool hot, bool primary) const
         {
+            if (signal)
+            {
+                const auto base = primary ? accent : paper;
+                PinkXP::Craft::drawControlChrome (g, r, base, hot ? PinkXP::ControlState::hover
+                    : primary ? PinkXP::ControlState::active : PinkXP::ControlState::normal);
+                return PinkXP::readableInkOn (base);
+            }
+            if (modern)
+            {
+                const auto base = primary ? accent : paper;
+                PinkXP::Paper::drawControl (g, r, base, false, hot, primary);
+                return PinkXP::readableInkOn (base);
+            }
             if (desktop)
             {
                 PinkXP::Desktop::drawControl (g, r, paper, false, hot, primary);
@@ -155,6 +202,28 @@ namespace
 
         Colour option (juce::Graphics& g, Rect r, bool hot, bool active) const
         {
+            if (signal)
+            {
+                if (hot && PinkXP::getCurrentSkin() == PinkXP::SkinId::crt)
+                {
+                    PinkXP::SignalChrome::drawBand (g, r);
+                    return PinkXP::SignalChrome::titleInk();
+                }
+                const auto fill = active ? field.interpolatedWith (PinkXP::accent2, .14f)
+                                          : hot ? field.interpolatedWith (accent, .13f) : field;
+                g.setColour (fill);
+                g.fillRect (r);
+                if (hot)
+                {
+                    g.setColour (PinkXP::Craft::readableAccentOn (accent, fill, 3.f));
+                    g.drawRect (r.reduced (1));
+                }
+                if (! active) return PinkXP::readableInkOn (fill);
+                const auto colour = PinkXP::Craft::readableAccentOn (PinkXP::accent2, fill, 4.5f);
+                g.setColour (colour);
+                g.fillRect (r.withWidth (PinkXP::ui (2)));
+                return colour;
+            }
             const auto base = hot ? accent : active ? field.interpolatedWith (accent, .23f) : field;
             if (glass && (hot || active))
                 PinkXP::Liquid::drawSurface (g, r.toFloat(), Glass::key, base, accent, (float) PinkXP::ui (7));
@@ -2388,7 +2457,14 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                 textRc.removeFromLeft (PinkXP::ui (4));
                 const int gSz = juce::jmax (8, PinkXP::ui (9));
                 const juce::Rectangle<int> gridRc (dotRc.getCentreX() - gSz / 2, dotRc.getCentreY() - gSz / 2, gSz, gSz);
-                if (rl.row.active)
+                if (rl.row.active && skin.signal)
+                {
+                    const auto box = gridRc.toFloat();
+                    g.setColour (fg);
+                    g.drawLine (box.getX(), box.getCentreY(), box.getCentreX() - 1, box.getBottom() - 1, 1.5f);
+                    g.drawLine (box.getCentreX() - 1, box.getBottom() - 1, box.getRight(), box.getY(), 1.5f);
+                }
+                else if (rl.row.active)
                 {
                     g.setColour (isHot ? fg : skin.accent);
                     g.fillRect (gridRc);

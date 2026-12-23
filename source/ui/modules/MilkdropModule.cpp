@@ -12,6 +12,8 @@
 #include "MilkdropModule.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "ProjectMApi.h"
@@ -2609,7 +2611,8 @@ void MilkdropModule::onMeterOnlyModeChanged (bool enabled)
 }
 
 void MilkdropModule::paint(juce::Graphics& g) {
-  if ((PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() || PinkXP::Desktop::enabled())
+  if ((PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() || PinkXP::Desktop::enabled()
+       || PinkXP::Paper::enabled() || PinkXP::SignalChrome::enabled())
       && ! isPanelChromeHidden())
   {
     ModulePanel::paint(g);
@@ -6860,11 +6863,18 @@ namespace
              + 0.0722f * milkdropSrgbToLinear (c.getBlue());
     }
 
+    // A graphite strip remains legible over bright presets. Its hue comes
+    // from the current paper stock and the keys retain their own polarity.
+    juce::Colour paperConsole()
+    {
+        return juce::Colour (0xff111415).interpolatedWith (PinkXP::Paper::paper(), .105f);
+    }
+
     // 亮色主题（如 Paper Grey，PinkXP::sel = #2B2B30）下，MilkDrop 暗色 HUD 叠加层的激活按钮与面板标题
     //   若直接使用低亮度 sel 会呈现黑底黑块；相对亮度 < 0.35f 时自动提亮为高对比清亮强调色 (#01.1)。
     juce::Colour milkdropHudAccent() noexcept
     {
-        const auto base = PinkXP::sel;
+        const auto base = PinkXP::Paper::enabled() ? PinkXP::Paper::accent() : PinkXP::sel;
         if (milkdropRelativeLuminance (base) >= 0.35f)
             return base;
 
@@ -6882,6 +6892,8 @@ namespace
 
     juce::Colour milkdropHudTitleAccent() noexcept
     {
+        if (PinkXP::Paper::enabled())
+            return milkdropHudAccent();
         if (milkdropRelativeLuminance (PinkXP::sel) < 0.35f
             || milkdropRelativeLuminance (PinkXP::pink300) < 0.38f)
         {
@@ -6900,6 +6912,16 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel   = milkdropHudAccent();
         const auto hudTitle = milkdropHudTitleAccent();
+        if (PinkXP::Paper::enabled())
+        {
+            g.setColour (paperConsole().withAlpha (.96f));
+            g.fillRect (r);
+            g.setColour (juce::Colours::white.withAlpha (.22f));
+            g.drawRect (r);
+            g.setColour (PinkXP::Paper::accent());
+            g.fillRect (r.withHeight (2).withWidth (juce::jmin (r.getWidth(), isTopBar ? 42 : 24)));
+            return;
+        }
         if (PinkXP::Liquid::enabled())
         {
             // A tinted absorber under the controls keeps white labels legible even
@@ -7052,6 +7074,23 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel     = milkdropHudAccent();
         const bool lowLumSel  = (milkdropRelativeLuminance (PinkXP::sel) < 0.35f);
+        if (PinkXP::Paper::enabled())
+        {
+            const auto accent = accentAlert ? juce::Colour (0xffe64939) : PinkXP::Paper::accent();
+            const auto normal = PinkXP::Paper::paper();
+            const auto ink = PinkXP::Paper::textColour();
+            const auto face = pressed ? accent : active ? ink : hovered ? normal.interpolatedWith (ink, .13f) : normal;
+            g.setColour (face);
+            g.fillRect (r);
+            g.setColour (hovered || accentAlert ? accent : juce::Colours::white.withAlpha (.18f));
+            g.drawRect (r);
+            if (active && r.getHeight() >= 12)
+            {
+                g.setColour (accent);
+                g.fillRect (r.withTrimmedTop (r.getHeight() - 2));
+            }
+            return PinkXP::readableInkOn (face).withAlpha (muted ? .68f : 1.f);
+        }
         if (PinkXP::Liquid::enabled())
         {
             using PinkXP::Liquid::Surface;
@@ -7326,6 +7365,27 @@ namespace
     {
         if (sliderBounds.isEmpty())
             return;
+
+        if (PinkXP::Paper::enabled())
+        {
+            const int x0 = sliderBounds.getX(), y = sliderBounds.getCentreY();
+            const int span = sliderBounds.getWidth();
+            const auto at = [=] (float pos) { return x0 + juce::roundToInt (juce::jlimit (0.f, 1.f, pos) * (span - 1)); };
+            const int x = at (proportion), origin = at (neutralProportion);
+            g.setColour (juce::Colours::white.withAlpha (.24f));
+            g.fillRect (x0, y - 1, span, 2);
+            g.setColour (fillCol);
+            g.fillRect (juce::jmin (x, origin), y - 1, std::abs (x - origin), 2);
+            if (neutralProportion >= 0.f)
+            {
+                g.setColour (juce::Colours::white.withAlpha (.58f));
+                g.fillRect (origin, y - 3, 1, 6);
+            }
+            const int h = juce::jmin (sliderBounds.getHeight(), dragging ? 13 : 10);
+            g.setColour (dragging ? milkdropHudAccent() : juce::Colours::white);
+            g.fillRect (juce::Rectangle<int> (x - 2, y - h / 2, 5, h).constrainedWithin (sliderBounds));
+            return;
+        }
 
         if (PinkXP::Liquid::enabled())
         {
@@ -7670,7 +7730,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     {
         if (r.isEmpty())
             return;
-        if (shiftDown)
+        if (shiftDown && ! PinkXP::Paper::enabled() && ! PinkXP::SignalChrome::enabled())
             r.translate (1, 1);
         g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
         if (r.getWidth() < idealTextBtnW)
@@ -7688,9 +7748,9 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         const auto fg = drawMilkdropOverlayButton (g, r, false, hovered, pressed);
         g.setColour (fg);
         auto tr = r;
-        if (pressed)
+        if (pressed && ! PinkXP::Paper::enabled() && ! PinkXP::SignalChrome::enabled())
             tr.translate (1, 1);
-        if (PinkXP::Liquid::enabled() && btn != OverlayButton::kRandom && ! r.isEmpty())
+        if ((PinkXP::Liquid::enabled() || PinkXP::Paper::enabled()) && btn != OverlayButton::kRandom && ! r.isEmpty())
         {
             const auto c = tr.toFloat().getCentre();
             const float x = (btn == OverlayButton::kPrev ? -1.f : 1.f) * juce::jmin (2.15f, r.getWidth() * .15f);
@@ -7794,7 +7854,17 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     // name area 交互视觉：hover 时底部淡粉线，pressed 时亮粉底色（遵循 SkinTokens 圆角）
     bool nameHovered = (hoveredOverlayBtn_ == OverlayButton::kPresetName);
     bool namePressed = (pressedOverlayBtn_ == OverlayButton::kPresetName);
-    if (PinkXP::Liquid::enabled())
+    if (PinkXP::Paper::enabled())
+    {
+        g.setColour (paperConsole().interpolatedWith (hudTitle, namePressed ? .19f : nameHovered ? .10f : .0f));
+        g.fillRect (nameArea);
+        if (nameHovered || namePressed)
+        {
+            g.setColour (hudTitle);
+            g.fillRect (nameArea.withTop (nameArea.getBottom() - 1));
+        }
+    }
+    else if (PinkXP::Liquid::enabled())
     {
         const auto base = juce::Colour (0xff090a19).interpolatedWith (hudTitle, namePressed ? .25f : nameHovered ? .13f : .03f);
         PinkXP::Liquid::drawSurface (g, nameArea.toFloat(), PinkXP::Liquid::Surface::well,
@@ -7814,7 +7884,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         g.fillRect(nameArea.getX(), nameArea.getBottom() - 1, nameArea.getWidth(), 1);
     }
 
-    const auto labelArea = PinkXP::Liquid::enabled() && nameArea.getWidth() > 30
+    const auto labelArea = (PinkXP::Liquid::enabled() || PinkXP::Paper::enabled()) && nameArea.getWidth() > 30
                              ? nameArea.reduced (5, 0) : nameArea;
     auto nameRect = labelArea;
     if (idxPart.isNotEmpty())
@@ -7947,7 +8017,7 @@ void MilkdropModule::paintLibraryButtons(juce::Graphics& g, juce::Rectangle<int>
                                                    false, false, /*translucentActive*/ true);
         g.setColour (fg);
         auto iconRect = r.toFloat().reduced (5.0f);
-        if (pressed)
+        if (pressed && ! PinkXP::Paper::enabled() && ! PinkXP::SignalChrome::enabled())
             iconRect.translate (1.0f, 1.0f);
         icon (g, iconRect);
     };
@@ -10160,7 +10230,7 @@ void MilkdropModule::paintEffectsPanel(juce::Graphics& g, juce::Rectangle<int> t
 
     g.setColour (drawMilkdropOverlayButton (g, toggle, enabled, hovered, false));
     auto tr = toggle;
-    if (enabled && ! PinkXP::Liquid::enabled())
+    if (enabled && ! PinkXP::Liquid::enabled() && ! PinkXP::Paper::enabled())
       tr.translate (1, 1);
     g.setFont(toggleFont);
     g.drawFittedText(y2k::tr (def.display_name), tr.reduced(2, 0),
@@ -10391,7 +10461,7 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
 
     g.setColour (drawMilkdropOverlayButton (g, sw, enabled, hovered, false));
     auto tr = sw;
-    if (enabled && ! PinkXP::Liquid::enabled())
+    if (enabled && ! PinkXP::Liquid::enabled() && ! PinkXP::Paper::enabled())
       tr.translate (1, 1);
     g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
     g.drawText(y2k::tr (kSwitchNames[idx]), tr, juce::Justification::centred, false);
@@ -11139,7 +11209,7 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
       g.setFont (chipFont);
 
       auto textRc = chip.reduced (onCurrent ? 5 : 3, 0);
-      if (selected && ! PinkXP::Liquid::enabled())
+      if (selected && ! PinkXP::Liquid::enabled() && ! PinkXP::Paper::enabled())
         textRc.translate (1, 1);
       g.drawFittedText (y2k::tr (def.displayName), textRc, juce::Justification::centred, 1, 0.68f);
 

@@ -1,4 +1,5 @@
 #include "source/analysis/AudioRecorder.h"
+#include "source/analysis/RecorderMonitor.h"
 #include "source/steam/Y2KAchievements.h"
 
 #include <algorithm>
@@ -221,7 +222,7 @@ bool shouldOpenOnlyOnce (const juce::File& folder)
 // 构造 / 析构
 // ==========================================================
 AudioRecorder::AudioRecorder()
-    : juce::Thread ("Y2Kmeter-AudioRecorder")
+    : juce::Thread ("Y2Kmeter-AudioRecorder"), monitor (std::make_unique<RecorderMonitor>())
 {
     fifoData.resize ((size_t) fifoCapacityPerChannel * 2u);
     std::fill (fifoData.begin(), fifoData.end(), 0.0f);
@@ -561,6 +562,7 @@ void AudioRecorder::ensureHistory (double sampleRate)
     historyWritePos = 0;
     historyValid    = 0;
     historySampleRate = sampleRate;
+    monitor->reset (sampleRate);
 
     historyRateSnapshot.store (sampleRate, std::memory_order_relaxed);
     historyReady.store (0, std::memory_order_relaxed);
@@ -632,7 +634,18 @@ void AudioRecorder::appendHistory (const float* left, const float* right, int nu
         remaining -= chunk;
     }
 
+    monitor->push (left, right, numSamples);
     historyReady.store (historyValid, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::tryReadMonitor (RecorderMonitor& destination) const noexcept
+{
+    const juce::ScopedTryLock lock (historyLock);
+    if (! lock.isLocked() || (destination.frames == monitor->frames
+        && destination.rate == monitor->rate && destination.updatedMs == monitor->updatedMs))
+        return false;
+    destination = *monitor;
+    return true;
 }
 
 // ==========================================================

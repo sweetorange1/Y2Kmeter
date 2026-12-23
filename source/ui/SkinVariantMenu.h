@@ -4,6 +4,7 @@
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/UiPrefs.h"
 #include "source/ui/palette/PalettePanel.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/i18n/Localisation.h"
 
 #include <cmath>
@@ -118,6 +119,53 @@ namespace y2k::ui::skinMenu
         const int labelWidth, detailWidth, submenuWidth;
     };
 
+    inline int choiceId (PinkXP::SkinId skin, int variant)
+    {
+        if (skin == PinkXP::SkinId::pinkXP) return classic + variant;
+        if (skin == PinkXP::SkinId::chrome) return silver + variant;
+        return 1 + (int) skin;
+    }
+
+    inline int currentChoice()
+    {
+        const auto skin = PinkXP::getCurrentSkin();
+        return choiceId (skin, PinkXP::getSkinVariant (skin));
+    }
+
+    inline const char* variantName (PinkXP::SkinId skin, int variant)
+    {
+        return skin == PinkXP::SkinId::pinkXP ? (variant == 0 ? "Classic Desktop" : "Luna Desktop")
+                                             : (variant == 0 ? "Mirror Silver" : "Liquid Mercury");
+    }
+
+    // Follow the menu order, expanding both submenus. Utility items and backdrop
+    // modes are deliberately outside the list of visual styles.
+    inline const std::vector<int>& browseOrder()
+    {
+        static const auto ids = []
+        {
+            std::vector<int> list;
+            for (const auto& skin : PinkXP::getAllSkins())
+            {
+                list.push_back (choiceId (skin.id, 0));
+                if (skin.id == PinkXP::SkinId::pinkXP || skin.id == PinkXP::SkinId::chrome)
+                    list.push_back (choiceId (skin.id, 1));
+            }
+            return list;
+        }();
+        return ids;
+    }
+
+    inline juce::String currentName()
+    {
+        const auto id = PinkXP::getCurrentSkin();
+        if (id == PinkXP::SkinId::pinkXP || id == PinkXP::SkinId::chrome)
+            return y2k::tr (variantName (id, PinkXP::getSkinVariant (id)));
+        for (const auto& skin : PinkXP::getAllSkins())
+            if (skin.id == id) return y2k::tr (skin.displayName);
+        return {};
+    }
+
     inline void addChoices (juce::PopupMenu& menu)
     {
         const auto active = PinkXP::getCurrentSkin();
@@ -126,13 +174,12 @@ namespace y2k::ui::skinMenu
             const bool pixel = s.id == PinkXP::SkinId::pinkXP;
             if (! pixel && s.id != PinkXP::SkinId::chrome)
             {
-                menu.addItem (1 + (int) s.id, y2k::tr (s.displayName), true, s.id == active);
+                menu.addItem (choiceId (s.id, 0), y2k::tr (s.displayName), true, s.id == active);
                 continue;
             }
 
             const juce::String labels[] = {
-                pixel ? y2k::tr ("Classic Desktop") : y2k::tr ("Mirror Silver"),
-                pixel ? y2k::tr ("Luna Desktop")    : y2k::tr ("Liquid Mercury")
+                y2k::tr (variantName (s.id, 0)), y2k::tr (variantName (s.id, 1))
             };
             const auto name = y2k::tr (s.displayName);
             const int saved = PinkXP::getSkinVariant (s.id);
@@ -146,7 +193,7 @@ namespace y2k::ui::skinMenu
             {
                 if (i != 0) parent.subMenu->addSeparator();
                 juce::PopupMenu::Item choice (labels[i]);
-                choice.itemID = (pixel ? classic : silver) + i;
+                choice.itemID = choiceId (s.id, i);
                 choice.isTicked = parent.isTicked && i == saved;
                 auto* row = new ChoiceRow (s.id, i, labels[i]);
                 choice.customComponent = row;
@@ -162,7 +209,7 @@ namespace y2k::ui::skinMenu
 
     // Only an explicit menu choice may replace the current palette. Loading
     // projects, workshop items and undo snapshots still uses restoreSkin directly.
-    inline bool applyChoice (int result)
+    inline bool applyChoice (int result, bool* paletteSaved = nullptr)
     {
         if (result == matchColoursItem)
         {
@@ -181,9 +228,13 @@ namespace y2k::ui::skinMenu
         if (skin == PinkXP::getCurrentSkin() && (variant < 0 || variant == PinkXP::getSkinVariant (skin)))
             return true;
 
-        const bool match = (pixel || metal || skin == PinkXP::SkinId::glass) && matchColours();
-        if (match)
+        const bool match = matchColours();
+        // Repeated arrow clicks represent one visit to the style browser.
+        if (match && (paletteSaved == nullptr || ! *paletteSaved))
+        {
             PalettePanel::capturePreviousPaletteSnapshot();
+            if (paletteSaved != nullptr) *paletteSaved = true;
+        }
         if (variant >= 0)
             PinkXP::applySkinVariant (skin, variant);
         else

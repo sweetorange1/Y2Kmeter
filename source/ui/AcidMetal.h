@@ -23,11 +23,16 @@ namespace PinkXP::Metal
                     bool dragging, float pointerX, float phase);
     void drawSample (juce::Graphics&, Rect, int variant);
     void drawPlate (juce::Graphics&, Rect); // plain caption for compact auxiliary windows
+    void drawDeckCaption (juce::Graphics&, Rect inset);
 
     void drawBar (juce::Graphics&, Rect, bool toolbar, float pointerX = -1.f,
                   float phase = 0.f, int textWidth = 0);
     juce::Colour textColour();
     void drawMark (juce::Graphics&, Rect);
+    // Shared by toolbar measurement and painting. The rounded ends are
+    // part of the frame, not part of the text's usable width.
+    int readoutInset (int height) noexcept;
+    juce::Font readoutFont (const juce::String& shown, int height);
     juce::Colour drawReadout (juce::Graphics&, Rect);
     void drawSwatch (juce::Graphics&, Rect, juce::Colour, bool selected, bool hover, bool custom);
     void drawAction (juce::Graphics&, Button);

@@ -168,11 +168,12 @@ namespace PinkXP::Desktop
         {
             if (b.bounds.isEmpty() || ! g.clipRegionIntersects (b.bounds)) return;
             const bool red = b.glyph == Glyph::close;
-            const int side = jmin (b.bounds.getWidth(), b.bounds.getHeight(), ui (xp ? 20 : 16));
+            const bool browse = b.glyph == Glyph::previous || b.glyph == Glyph::next;
+            const int side = jmin (b.bounds.getWidth(), b.bounds.getHeight(), ui (browse ? 27 : xp ? 20 : 16));
             if (side < 6) return;
 
             const auto r = b.bounds.withSizeKeepingCentre (side, xp ? side : side - 1);
-            const int sz = jmin (side - 4, ui (8));
+            const int sz = jmin (side - 4, ui (browse ? 16 : 8));
             const auto symbol = r.withSizeKeepingCentre (sz, sz).translated (b.down ? 1 : 0, b.down ? 1 : 0);
             if (! xp)
             {
@@ -318,6 +319,16 @@ namespace PinkXP::Desktop
     juce::Colour menuHighlight() { return sel; }
 
     void drawBar (Graphics& g, Rect r) { bar (g, r, colours(), luna()); }
+
+    // The player chassis already owns its outer bevel. Match the module caption
+    // inset here without drawing a second pair of raised edges inside the first.
+    void drawDeckCaption (Graphics& g, Rect inset)
+    {
+        const bool xp = luna();
+        const auto strip = xp ? inset.expanded (2).withBottom (inset.getBottom()) : inset.reduced (1);
+        if (! xp) fill (g, inset, face);
+        caption (g, strip, colours(), xp);
+    }
     void drawAction (Graphics& g, Button b) { action (g, b, colours(), luna()); }
 
     void drawMark (Graphics& g, Rect r)

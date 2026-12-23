@@ -31,6 +31,7 @@
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/WinampModule.h"
 
@@ -840,6 +841,83 @@ void testPresetAccordionRealDesktopPeerClicks()
                "T5.11 Desk code confirmation never shows layout browsing buttons");
         ws->hidePresetRestoreBanner();
         menu.dismiss();
+
+        namespace style = y2k::ui::skinMenu;
+        using PinkXP::SkinId;
+        const bool oldMatch = style::matchColours(), oldFollow = PinkXP::followsThemeIcon();
+        const auto previousSkin = PinkXP::getCurrentSkin();
+        const int pixel = PinkXP::getSkinVariant (SkinId::pinkXP), metal = PinkXP::getSkinVariant (SkinId::chrome);
+        const auto oldPalette = PalettePanel::currentPalette();
+        const auto layoutId = ws->getActiveLayoutPresetId();
+        const auto moduleCount = ws->getNumModules();
+        const auto backdrop = PinkXP::getBackdropMode();
+        const auto click = [&] (const char* name)
+        {
+            auto* bar = ws->findChildWithID ("style-restore-banner");
+            auto* b = dynamic_cast<juce::Button*> (bar ? bar->findChildWithID (name) : nullptr);
+            if (! bar || ! bar->isVisible() || ! b || ! b->isVisible() || b->getBounds().isEmpty()) return false;
+            b->triggerClick();
+            pumpWin32MessagesForTest (5);
+            return true;
+        };
+        auto custom = PinkXP::getCurrentThemeSpec();
+        custom.hue = 137.f;
+        custom.titleIcon = 7;
+        custom.pattern = y2kpal::Pattern::PixelFlower;
+        PinkXP::applyThemeFromSpec (custom, "Hand tuned");
+        PinkXP::restoreSkin (SkinId::glass, 1, 1);
+        PinkXP::restoreThemeIconMode (0);
+        PalettePanel::clearPreviousPaletteSnapshotForTest();
+        style::setMatchColours (false);
+        check (ws->selectVisualStyle (style::matchColoursItem) && style::matchColours()
+               && ws->selectVisualStyle (4) && ! ws->isPresetRestoreBannerVisible(),
+               "T5.11a Matching toggles and a repeat selection never start a style preview");
+        bool ordered = ws->selectVisualStyle (style::classic);
+        const auto firstStyleBounds = ws->visiblePresetBannerBounds();
+        ordered &= ! firstStyleBounds.isEmpty();
+        for (int id : { style::luna, style::silver, style::mercury, 3, 4, 5, 6, style::classic })
+        {
+            ordered &= click ("style-next") && style::currentChoice() == id;
+            ordered &= PinkXP::getCurrentThemeSpec().titleIcon == 7 && ! PinkXP::followsThemeIcon();
+        }
+        ordered &= click ("style-previous") && style::currentChoice() == 6;
+        ws->setHideRestoreBannerForCapture (true);
+        ordered &= ws->visiblePresetBannerBounds().isEmpty();
+        ws->setHideRestoreBannerForCapture (false);
+        check (ordered && ! ws->visiblePresetBannerBounds().isEmpty(),
+               "T5.11b Both directions wrap through eight finishes in menu order, respecting icon and capture mode");
+        check (click ("style-restore") && ! ws->isPresetRestoreBannerVisible()
+               && PinkXP::getCurrentSkin() == SkinId::glass && PinkXP::getSkinVariant (SkinId::pinkXP) == 1
+               && PinkXP::getSkinVariant (SkinId::chrome) == 1 && PinkXP::getCurrentThemeSpec().canonicalEquals (custom)
+               && PinkXP::getCustomThemeName() == "Hand tuned" && ! PalettePanel::canUndoPreviousPalette()
+               && ws->getActiveLayoutPresetId() == layoutId && ws->getNumModules() == moduleCount
+               && PinkXP::getBackdropMode() == backdrop,
+               "T5.11c One click restores the original custom palette and both remembered variants without touching layout");
+        style::setMatchColours (false);
+        check (ws->selectVisualStyle (style::silver) && click ("style-next")
+               && click ("style-close") && PinkXP::getCurrentThemeSpec().canonicalEquals (custom)
+               && style::currentChoice() == style::mercury && ! ws->isPresetRestoreBannerVisible(),
+               "T5.11d Disabling colour matching preserves edits and closing keeps the selected style");
+        style::setMatchColours (true);
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        PinkXP::applyPresetDecor (y2kpal::Pattern::Hearts, 0);
+        const auto decorated = PinkXP::getCurrentThemeSpec();
+        check (ws->selectVisualStyle (3) && click ("style-restore")
+               && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight
+               && PinkXP::getPresetDecor().titleIconIndex == 0 && PinkXP::getCurrentThemeSpec().canonicalEquals (decorated),
+               "T5.11e Style restore preserves built-in identity and the first manual icon");
+        ws->selectVisualStyle (4);
+        ws->showShortCodeImportBanner ("Replacement", "example");
+        check (ws->isShortCodeImportBannerVisible() && ! click ("style-next") && ! click ("style-restore"),
+               "T5.11f Replacing a preview with a desk code drops the previous controls");
+        ws->hidePresetRestoreBanner();
+        ws->selectVisualStyle (3);
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        check (! ws->isPresetRestoreBannerVisible(), "T5.11g An explicit colour change cancels stale style restore");
+        PinkXP::restoreSkin (previousSkin, pixel, metal);
+        PinkXP::restoreThemeIconMode (oldFollow ? 1 : 0);
+        PalettePanel::restorePalette (oldPalette, false);
+        style::setMatchColours (oldMatch);
     }
    #else
     check (true, "T5.2 Non-Windows real desktop-peer click regression skipped cleanly");

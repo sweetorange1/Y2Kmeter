@@ -80,7 +80,7 @@ public:
     // 不触碰 GlDirectModule 直渲染模块的 VBO/FBO/shader。供 Milkdrop 脱离
     // （SuspendMilkdropEditorRendererForFloating）时挂起 Editor renderer 使用。
     // 必须在 GL 线程上调用。
-    void destroyMilkdropEditorResources();
+    void destroyMilkdropEditorResources (bool preserveSelection = false);
 
     // ---- projectM 桥接 API（供 MilkdropModule 调用）----
     // PCM 推送（UI 线程安全，内部加锁）
@@ -1632,6 +1632,7 @@ private:
     std::atomic<bool>      milkdrop_filter_match_all_{ true };
     bool                   milkdrop_scanned_use_like_ = false;
     juce::String           milkdrop_loaded_preset_path_;
+    bool                   milkdrop_loaded_like_ = false; // GL thread, library of the loaded path
     int                    milkdrop_current_preset_ = -1;
     std::atomic<int>       milkdrop_current_preset_ui_{ -1 };
 

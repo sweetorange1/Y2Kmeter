@@ -6,6 +6,8 @@
 #include <memory>
 #include <vector>
 
+struct RecorderMonitor;
+
 // ==========================================================
 // AudioRecorder —— 录音机后端（RecorderModule 的音频/磁盘部分）
 //
@@ -77,6 +79,7 @@ public:
     // ---- 查询（消息线程）----
     // 当前滚动缓冲里可导出的时长（0 .. maxHistorySeconds）
     double getBufferedSeconds() const noexcept;
+    bool tryReadMonitor (RecorderMonitor& destination) const noexcept;
     juce::File getLastSavedFile() const;
     juce::String getStatusText() const;
 
@@ -136,7 +139,8 @@ private:
     std::atomic<double> historyRateSnapshot { 44100.0 };
 
     // 滚动历史（采集线程独占写；导出时 UI 线程加锁快照）
-    juce::CriticalSection historyLock;
+    mutable juce::CriticalSection historyLock;
+    std::unique_ptr<RecorderMonitor> monitor;
     std::vector<float> historyL, historyR;
     int historyCapacity = 0;
     int historyWritePos = 0;

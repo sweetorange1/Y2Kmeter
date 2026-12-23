@@ -419,6 +419,22 @@ namespace PinkXP::Metal
 
     Colour textColour() { return readableInkOn (alloy()); }
 
+    void drawDeckCaption (Graphics& g, Rect inset)
+    {
+        if (inset.isEmpty()) return;
+        Graphics::ScopedSaveState state (g);
+        const auto band = inset.expanded (1).withBottom (inset.getBottom());
+        g.setColour (shade());
+        g.fillRect (inset.expanded (2).withHeight (1));
+        drawPlate (g, band);
+        // Keep the machined lip at the same pitch as neighbouring module headers.
+        // The rest of the reflection scales with the independent player zoom.
+        if (! g.reduceClipRegion (band.withHeight (2))) return;
+        deck (g, band.withHeight (ui (20) + 1), mercury(), true);
+        g.setColour (white.withAlpha (bright() ? .76f : .29f));
+        g.fillRect (band.withHeight (1));
+    }
+
     void drawMark (Graphics& g, Rect r)
     {
         if (r.isEmpty()) return;
@@ -506,6 +522,11 @@ namespace PinkXP::Metal
         const auto rimWidth = jmin (key.hovered ? 1.55f : 2.3f, box.getHeight() * .125f);
         g.strokePath (p, PathStrokeType (rimWidth));
         Liquid::drawGlyph (g, key, readableInkOn (cap));
+    }
+
+    int readoutInset (int height) noexcept
+    {
+        return jmax (ui (6), int (std::ceil (.36f * height)));
     }
 
     Colour drawReadout (Graphics& g, Rect r)

@@ -210,6 +210,11 @@
 "Switch the shape and texture of the whole interface." = "切换整个界面的形状与质感。"
 "Turn off 'Match colors to style' to keep your palette." = "取消勾选「配套改变颜色」即可保留当前配色。"
 "Match colors to style" = "配套改变颜色"
+"Paper White" = "纸白朱红"
+"Layout Preset" = "布局预设"
+"Previous style" = "上一个风格"
+"Next style" = "下一个风格"
+"Restore style and colors" = "还原风格和配色"
 "Each style also brings its own font." = "每种风格还会换上与之相配的字体。"
 "Green Screen: everything except the meter data turns pure green for keying." = "绿幕：除仪表数据外全部变成纯绿，方便录屏后抠像。"
 "Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style." = "背景模式：在默认背景模式、绿幕（抠像）、透明与透明穿底模式之间切换，同时保留当前视觉风格。"
@@ -3634,6 +3639,7 @@
 "EXPORT LOCK" = "导出占用锁定"
 "MilkDrop busy exporting video" = "MilkDrop 导出视频占用中"
 "Preset locked & auto-cycle paused until export finishes" = "已暂停自动轮播并锁定当前预设，导出完成后自动恢复"
+"Cannot switch presets while video export is running." = "视频导出期间无法切换预设。"
 "Preset switching and auto-cycle are locked while video export is running. Controls resume automatically when export finishes." = "视频导出期间已锁定当前预设并暂停自动轮播，导出完成后所有控制将自动恢复。"
 
 # === UX Optimizations (#03, #06, #09, #10, #11, #16, #18) ===
@@ -4685,3 +4691,18 @@
 "Skip rapid colors" = "减少快速变色"
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "跳过可能闪白或明暗突变的预设。根据预设内容估算，仍可能出现闪烁。"
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "跳过可能快速变色的预设。选择“满足任一”时也生效，仍可能有漏判。"
+
+
+# ---- Recorder displays ----
+"Recorder Display" = "录音机样式"
+"History Waveform" = "回溯波形"
+"Digital Levels" = "数字电平"
+"Cassette Deck" = "磁带卡座"
+"Twin VU Meters" = "双针表"
+"Lookback" = "回溯"
+"Buffered: {0} s" = "已缓存 {0} 秒"
+"Choose the display for this recorder. Changing the display keeps the current take and buffer." = "只更改这台录音机的显示样式。切换时录音继续，回溯缓存保留。"
+"Drag left for more time, right for less. Only buffered audio will be saved." = "向左拖动增加回溯秒数，向右拖动减少。只保存已经缓存的声音。"
+"The highlighted range is the audio SAVE LAST will write. Red ticks mark peaks at or above 0 dBFS." = "高亮区间是“保存最近”实际会保存的声音。红线标出达到或超过 0 dBFS 的峰值。"
+"Click to stop and save this take. The folder opens automatically." = "点击停止并保存本次录音，自动打开所在文件夹。"
+"Record the raw input before gain. Click again to stop and save. Up to 1 hour per take." = "录制增益前的原始输入。再次点击停止并保存，每段最长 1 小时。"

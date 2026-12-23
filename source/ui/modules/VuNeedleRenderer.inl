@@ -330,6 +330,18 @@ namespace VuNeedleDetail
         return p;
     }
 
+    // A single highlight follows the coloured rail and ends at the warning sector.
+    inline void drawNeonScaleCore (juce::Graphics& g, float cx, float cy, float radius,
+                                   float start, float safeEnd, float railWidth, bool darkFace)
+    {
+        if (railWidth < 2.0f || safeEnd <= start + 0.001f)
+            return;
+        g.setColour (juce::Colours::white.withAlpha (darkFace ? 0.55f : 0.37f));
+        g.strokePath (makeArcPath (cx, cy, radius, start, safeEnd),
+                      juce::PathStrokeType (juce::jmin (1.3f, railWidth * 0.40f),
+                                            juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+    }
+
     // Smooth graduated arc stroked in fine overlapping segments so OKLab/colormap
     // transitions are silky and seamlessly ignite into alert colour past warnDb.
     template <typename ColourFn>
@@ -1768,8 +1780,10 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
             [&] (float t)
             {
                 auto c = vuPaletteColour (t, juce::jmap (t, minDb, maxDb), faceDark);
-                return isNeon ? c.interpolatedWith (juce::Colours::white, 0.24f) : c;
+                return isNeon ? c.darker (0.12f) : c;
             });
+        if (isNeon)
+            VuNeedleDetail::drawNeonScaleCore (g, cx, cy, rRail, aStart, safeEnd, railW, faceDark);
 
         // Glowing overload arc past warnDbfs
         if (aEnd > aWarn + 0.005f)
@@ -2348,8 +2362,10 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
                 auto c = (colorMap_ == ColorMap::theme)
                              ? inkCol.interpolatedWith (vuPaletteColour (t, db, faceDark), 0.65f)
                              : vuPaletteColour (t, db, faceDark);
-                return isNeon ? c.interpolatedWith (juce::Colours::white, 0.22f) : c;
+                return isNeon ? c.darker (0.12f) : c;
             });
+        if (isNeon)
+            VuNeedleDetail::drawNeonScaleCore (g, cx, cy, rRail, -halfA, safeEnd, railW, faceDark);
 
         // Bold solid red overload arc past warnDbfs
         if (halfA > aWarn + 0.005f)
@@ -3964,9 +3980,16 @@ void VuMeterModule::drawNeedlePointer (juce::Graphics& g,
 
             // Sculpted lancet body (luminous hot core on Neon/CRT)
             g.setColour ((isNeonNeedle || isCrtNeedle)
-                             ? col.interpolatedWith (juce::Colours::white, isNeonNeedle ? 0.36f : 0.22f)
+                             ? col.interpolatedWith (juce::Colours::white, isNeonNeedle ? 0.10f : 0.22f)
                              : col);
             g.fillPath (spear);
+
+            if (isNeonNeedle)
+            {
+                g.setColour (PinkXP::Craft::adaptiveNeonCore (col, 0.74f));
+                g.drawLine (pivot.x, pivot.y, tip.x, tip.y, juce::jlimit (0.76f, 1.15f, baseHalfW * 0.56f));
+                break;
+            }
 
             // Subtle machined highlight ridge along one facet of the blade
             const juce::Point<float> ridgeEnd {

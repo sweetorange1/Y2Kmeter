@@ -1,6 +1,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/AcidMetal.h"
+#include "source/ui/Paper.h"
 #include "source/i18n/Localisation.h"
 
 #include <algorithm>
@@ -137,11 +138,11 @@ namespace PinkXP
             t.useFlatControls       = true;
             t.useTextShadow         = false;
 
-            t.controlRadius         = 4.5f;
-            t.cardRadius            = 5.0f;
-            t.badgeRadius           = 4.0f;
+            t.controlRadius         = 0.0f;
+            t.cardRadius            = 0.0f;
+            t.badgeRadius           = 0.0f;
             t.barCellRadius         = 1.75f;
-            t.tabRadius             = 4.5f;
+            t.tabRadius             = 0.0f;
             t.sliderTrackRadius     = 2.0f;
             t.sliderThumbRadius     = 6.0f;
 
@@ -440,6 +441,11 @@ namespace PinkXP
                                        bool hoverLook,
                                        bool sunkenLook)
         {
+            if (Paper::enabled())
+            {
+                Paper::drawControl (g, r, fill, pressedLook, hoverLook, activeLook);
+                return;
+            }
             if (r.getWidth() < 2 || r.getHeight() < 2)
                 return;
 
@@ -1319,6 +1325,13 @@ namespace PinkXP
                 case FrameStyle::chromaNone:
                 {
                     const auto pillR = r.reduced (1, 1);
+                    if (Paper::enabled())
+                    {
+                        const auto base = active ? Paper::paper() : face;
+                        Paper::drawControl (g, pillR, base, false, hover, active);
+                        textCol = readableInkOn (base);
+                        break;
+                    }
                     const auto rf    = pillR.toFloat();
                     const float rad  = juce::jmin (t.tabRadius, rf.getHeight() * 0.45f);
                     const bool isDark = face.getPerceivedBrightness() < 0.45f;
@@ -1659,15 +1672,16 @@ namespace PinkXP
 
                     case CellFinish::neonLit:
                     {
-                        const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.42f);
+                        const float bore = juce::jmin (r.getWidth(), r.getHeight());
+                        const float rad = juce::jmin (2.5f, bore * 0.47f);
                         if (! lit)
                         {
-                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha * 0.48f));
                             if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
                             else             g.fillRect (r);
                             if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
                             {
-                                g.setColour (col.withMultipliedAlpha (0.22f));
+                                g.setColour (col.withMultipliedAlpha (0.17f));
                                 if (rad > 0.35f) g.drawRoundedRectangle (r.reduced (0.4f), rad, 0.75f);
                                 else             g.drawRect (r, 0.75f);
                             }
@@ -1676,26 +1690,22 @@ namespace PinkXP
                         // 外辉光（仅在纯绿幕下跳过避免绿边；Normal 与 Transparent 均保留真实辉光）
                         if (! isGreenScreenBackdrop())
                         {
-                            g.setColour (litCol.withMultipliedAlpha (0.24f + 0.10f * p));
+                            g.setColour (litCol.withMultipliedAlpha (0.17f + 0.08f * p));
                             if (rad > 0.35f) g.fillRoundedRectangle (r.expanded (1.0f), rad + 0.75f);
                             else             g.fillRect (r.expanded (1.0f));
                         }
-                        g.setColour (litCol);
+                        g.setColour (litCol.darker (0.14f));
                         if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
                         else             g.fillRect (r);
-                        // 炽热白芯灯丝（沿长轴居中贯穿）
-                        if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
+                        // Keep the filament narrow even when a cell grows taller or wider.
+                        if (bore >= 3.0f)
                         {
                             const bool horizontal = (r.getWidth() >= r.getHeight());
-                            juce::Rectangle<float> core;
-                            if (horizontal)
-                                core = r.reduced (juce::jmin (1.5f, r.getWidth() * 0.14f), r.getHeight() * 0.28f);
-                            else
-                                core = r.reduced (r.getWidth() * 0.28f, juce::jmin (1.5f, r.getHeight() * 0.14f));
-                            // 炽热白芯灯丝（沿长轴居中贯穿；高荧光色自适应收敛混白比防洗白）
-                            g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
-                            if (rad > 0.35f) g.fillRoundedRectangle (core, juce::jmax (0.5f, rad * 0.5f));
-                            else             g.fillRect (core);
+                            const float inset = juce::jmin (rad, juce::jmax (r.getWidth(), r.getHeight()) * 0.16f);
+                            const float rim = (bore - juce::jlimit (1.0f, 1.65f, bore * 0.23f)) * 0.5f;
+                            const auto core = horizontal ? r.reduced (inset, rim) : r.reduced (rim, inset);
+                            g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha + 0.14f));
+                            g.fillRoundedRectangle (core, juce::jmin (core.getWidth(), core.getHeight()) * 0.5f);
                         }
                         return;
                     }
@@ -2216,6 +2226,14 @@ namespace PinkXP
 
                 case FrameStyle::modernStudio:
                 {
+                    if (Paper::enabled())
+                    {
+                        g.setColour (fill);
+                        g.fillRect (r);
+                        g.setColour (hasBorder ? borderCol : Paper::ruleColour());
+                        g.drawRect (r);
+                        return;
+                    }
                     const auto rf   = r.toFloat();
                     const float rad = juce::jmin (t.badgeRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.5f);
                     const bool darkFill = fill.getPerceivedBrightness() < 0.45f;
