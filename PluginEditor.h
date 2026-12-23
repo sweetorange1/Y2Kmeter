@@ -127,6 +127,17 @@ public:
     int  GetMilkdropTotalPresets() const noexcept;
     juce::String GetMilkdropCurrentPresetName() const;
     int64_t GetMilkdropLastPresetSwitchTimeMs() const noexcept;
+
+    // ---- Milkdrop 18-Tag Content Filter Bridge ----
+    void     SetMilkdropPresetFilter (uint32_t tagMask, bool matchAll);
+    uint32_t GetMilkdropPresetFilterMask() const noexcept { return milkdrop_filter_mask_.load (std::memory_order_acquire); }
+    bool     IsMilkdropPresetFilterMatchAll() const noexcept { return milkdrop_filter_match_all_.load (std::memory_order_acquire); }
+    int      GetMilkdropFilteredPresetCount() const;
+    int      GetMilkdropCurrentFilteredPosition() const;
+    int      ResolveMilkdropFilteredSlotToRawIndex (int filteredSlot) const;
+    uint32_t GetMilkdropCurrentPresetTags() const;
+    int      StepMilkdropFilteredPresetIndex (int fromRawIndex, int delta) const;
+    int      PickRandomMilkdropFilteredPresetIndex (int fromRawIndex) const;
     // 浮动窗口共享帧：renderOpenGL 抓取离线 FBO → 浮动 MilkdropModule 读取绘制
     const juce::Image& GetMilkdropSharedFrame() const noexcept { return milkdrop_shared_frame_; }
     juce::Image copyMilkdropSharedFrame()
@@ -1303,6 +1314,8 @@ private:
         void setGlHostVisible (bool visible) { glHost_.setVisible (visible); }
         bool usesNativeLayeredAlpha() const noexcept;
         bool isGlAttached() const noexcept { return glContext_.isAttached(); }
+        bool isSwapChainFreeCompositionEnabled() const noexcept { return glContext_.isSwapChainFreeCompositionEnabled(); }
+        bool isTransparentCompositionEnabled() const noexcept { return glContext_.isTransparentCompositionEnabled(); }
         juce::int64 getGlFrameCount() const noexcept { return glFrameCounter_.load (std::memory_order_relaxed); }
 
         // v3.0.1：抬头双击 → 伪全屏 / 恢复
@@ -1609,6 +1622,9 @@ private:
     //     milkdrop_current_preset_ui_（原子）。
     mutable std::mutex     milkdrop_state_mutex_;
     juce::StringArray      milkdrop_preset_paths_;
+    std::vector<uint32_t>  milkdrop_preset_tags_;
+    std::atomic<uint32_t>  milkdrop_filter_mask_{ 0u };
+    std::atomic<bool>      milkdrop_filter_match_all_{ true };
     bool                   milkdrop_scanned_use_like_ = false;
     juce::String           milkdrop_loaded_preset_path_;
     int                    milkdrop_current_preset_ = -1;
@@ -1657,6 +1673,10 @@ private:
 public:
     bool         isMilkdropExportBusy() const noexcept { return milkdrop_export_active_.load (std::memory_order_acquire); }
     static bool  computeMilkdropExportRenderSizeForTest (bool hasFboApi, int reqW, int reqH, int physW, int physH, int& outW, int& outH) noexcept;
+    bool         isFloatingModuleGlAttachedForTest (const ModulePanel* panel) const noexcept;
+    bool         isFloatingModuleSwapChainFreeForTest (const ModulePanel* panel) const noexcept;
+    juce::int64  getFloatingModuleGlFrameCountForTest (const ModulePanel* panel) const noexcept;
+    juce::DocumentWindow* getFloatingWindowForModuleForTest (const ModulePanel* panel) const noexcept;
 private:
     std::shared_ptr<MilkdropAsyncExportSlot> milkdrop_export_slot_ { std::make_shared<MilkdropAsyncExportSlot>() };
     std::atomic<bool>      milkdrop_export_active_{ false };

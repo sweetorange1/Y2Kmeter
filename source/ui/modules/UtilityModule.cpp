@@ -6,6 +6,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/UiPrefs.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <atomic>
 
@@ -53,9 +54,6 @@ UtilityModule::UtilityModule (bool isPluginHost)
     setMinSize (120, 96);
     setDefaultSize (304, 288);
     setControlPanelEnabled (true);
-
-    // 交互型模块：点击按钮 / 输入框时不要触发 Toybox 的点击彩蛋
-    getProperties().set ("toy.optOut", true);
 
     themeToken = PinkXP::subscribeThemeChanged ([this]
     {
@@ -710,6 +708,50 @@ ModulePanel::HoverHelp UtilityModule::getHoverHelp (juce::Point<int> localPos) c
         return h;
     }
     return ModulePanel::getHoverHelp (localPos);
+}
+
+bool UtilityModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds().contains (panelPos))
+        return false;
+
+    const auto bar = computeTabBarBounds (getContentBounds());
+    if (! bar.isEmpty() && bar.expanded (1).contains (panelPos))
+        return false;
+
+    if (view != nullptr && view->isVisible())
+    {
+        const auto viewPos = panelPos - view->getPosition();
+        if (! view->allowsCanvasDoubleClickSettings (viewPos))
+            return false;
+    }
+
+    return true;
+}
+
+bool UtilityModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+
+    const auto area = (view != nullptr && ! view->getBounds().isEmpty())
+                          ? view->getBounds()
+                          : getContentBounds();
+    out.kind = static_cast<int> (tool);
+    out.rect = area.toFloat();
+    out.pos  = panelPos.toFloat();
+    return true;
+}
+
+void UtilityModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto vr = hit.rect.toNearestInt();
+    if (vr.getWidth() < 12 || vr.getHeight() < 12)
+        return;
+
+    ctx.addModuleActorCapped (
+        makeUtilityToyActor (hit.pos, vr, hit.kind, PinkXP::sel),
+        6);
 }
 
 juce::Rectangle<int> UtilityModule::getChromaKeyCanvas()

@@ -1,4 +1,5 @@
 #include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/ToySkinRig.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/Y2KLogging.h"
@@ -638,11 +639,11 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
             if (moduleDirtyScratch_.getNumRectangles() <= 6)
             {
                 for (const auto& r : moduleDirtyScratch_)
-                    p->repaint (r);
+                    p->invalidateToyDirtyRect (r);
             }
             else
             {
-                p->repaint (moduleDirtyScratch_.getBounds());
+                p->invalidateToyDirtyRect (moduleDirtyScratch_.getBounds());
             }
         }
         ++it;
@@ -1020,9 +1021,23 @@ bool ToyDirector::gateAllows (const juce::MouseEvent& e) const
         return false;
     if (juce::Component::getCurrentlyModalComponent() != nullptr)
         return false;
-    if (auto* peer = editor.getPeer())
-        if (! peer->isFocused())
+
+    // Allow clicks on BOTH the main Editor window AND popped-out FloatingModuleWindows
+    // (whose own top-level ComponentPeer holds focus while editor.getPeer() is unfocused or hidden).
+    auto* targetTop = (e.originalComponent != nullptr)
+                          ? e.originalComponent->getTopLevelComponent()
+                          : &editor;
+    auto* targetPeer = (targetTop != nullptr) ? targetTop->getPeer() : nullptr;
+    auto* editorPeer = editor.getPeer();
+    if (targetPeer != nullptr)
+    {
+        if (! targetPeer->isFocused() && ! (editorPeer != nullptr && editorPeer->isFocused()))
             return false;
+    }
+    else if (editorPeer != nullptr && ! editorPeer->isFocused())
+    {
+        return false;
+    }
     return true;
 }
 
@@ -1499,14 +1514,26 @@ void ToyDirector::notifyPetReaction (int animId)
 SparkBurstActor::SparkBurstActor (juce::Point<float> c, int count, float spread)
     : center (c)
 {
-    ttl = 0.9f;
-    juce::Random rng;
-    for (int i = 0; i < count; ++i)
+    ttl = 0.92f;
+    const auto skin = y2ktoy::resolveToySkin();
+    uint32_t rng = y2ktoy::seedRng (c.x, c.y, 0x517CC1B7u ^ (uint32_t) skin);
+    const int n = juce::jlimit (3, 12, count);
+    sparks.reserve ((size_t) n);
+    for (int i = 0; i < n; ++i)
     {
-        const float ang = rng.nextFloat() * juce::MathConstants<float>::twoPi;
-        const float spd = (60.0f + rng.nextFloat() * 120.0f) * spread;
-        sparks.push_back ({ c, { std::cos (ang) * spd, -std::abs (std::sin (ang)) * spd * 0.9f },
-                           0.0f, 0.5f + rng.nextFloat() * 0.4f });
+        float ang = ((float) i / (float) n) * juce::MathConstants<float>::twoPi
+                  + y2ktoy::nextRngSigned (rng) * 0.25f;
+        if (skin == y2ktoy::ToySkin::pinkXP)
+            ang = std::round (ang / (juce::MathConstants<float>::pi * 0.25f)) * (juce::MathConstants<float>::pi * 0.25f);
+
+        const float spd = (70.0f + y2ktoy::nextRngFloat01 (rng) * 115.0f) * spread;
+        juce::Point<float> vel { std::cos (ang) * spd, std::sin (ang) * spd };
+        if (skin == y2ktoy::ToySkin::glass)
+            vel.y = -std::abs (vel.y) * 0.85f - 28.0f;
+        else if (skin == y2ktoy::ToySkin::pinkXP)
+            vel.y -= 55.0f;
+
+        sparks.push_back ({ c, vel, 0.0f, 0.52f + y2ktoy::nextRngFloat01 (rng) * 0.36f });
     }
 }
 
@@ -1514,38 +1541,67 @@ void SparkBurstActor::step (float dt, ToyDirector& dir)
 {
     age += dt;
     if (age >= ttl) { alive = false; return; }
-    for (auto& s : sparks)
+    const auto skin = y2ktoy::resolveToySkin();
+    const float sc = dir.uiScale();
+    for (size_t i = 0; i < sparks.size(); ++i)
     {
+        auto& s = sparks[i];
         s.life += dt;
-        s.v.y += 600.0f * dir.uiScale() * dt;
-        s.p += s.v * dt;
+        if (skin == y2ktoy::ToySkin::glass)
+        {
+            y2ktoy::stepBuoyantBubble (s.p.x, s.p.y, s.v.x, s.v.y, (float) i * 1.3f, age, dt, -135.0f * sc, 24.0f * sc);
+        }
+        else if (skin == y2ktoy::ToySkin::modern || skin == y2ktoy::ToySkin::crt)
+        {
+            s.v *= (1.0f - 3.6f * dt);
+            s.p += s.v * dt;
+        }
+        else if (skin == y2ktoy::ToySkin::neon)
+        {
+            s.v *= (1.0f - 2.2f * dt);
+            s.p += s.v * (dt * 1.25f);
+        }
+        else
+        {
+            s.v.y += (skin == y2ktoy::ToySkin::pinkXP ? 520.0f : 380.0f) * sc * dt;
+            s.p += s.v * dt;
+        }
     }
 }
 
-void SparkBurstActor::paint (juce::Graphics& g, ToyDirector& dir)
+void SparkBurstActor::paint (juce::Graphics& g, ToyDirector&)
 {
-    // 扩散环（主题色）
-    const float t = age / ttl;
-    g.setColour (ToyPalette::accent().withAlpha (0.5f * (1.0f - t)));
-    g.drawEllipse (center.x - 30.0f * t, center.y - 30.0f * t, 60.0f * t, 60.0f * t, 1.5f);
+    const auto skin = y2ktoy::resolveToySkin();
+    const float t = juce::jlimit (0.0f, 1.0f, age / juce::jmax (0.01f, ttl));
+    const float fade = 1.0f - t;
+    const auto colA = ToyPalette::accent();
+    const auto colB = ToyPalette::accent2();
 
-    // 小号 Burst 角色 emoji（E.4.4）
-    const auto& img = dir.atlas->themedImage (toyRoleEmoji (ToyRole::Burst), EmojiAtlas::Size::S);
-    for (auto& s : sparks)
+    y2ktoy::drawSkinShockRing (g, skin, center.x, center.y,
+                               6.0f + 36.0f * t, colA, colB, 0.78f * fade, age * 3.4f);
+
+    for (size_t i = 0; i < sparks.size(); ++i)
     {
-        const float f = 1.0f - s.life / s.maxLife;
-        if (img.isValid())
-            drawEmoji (g, img, s.p, 14.0f * dir.uiScale(), 0.0f, f);
-        else
-        {
-            g.setColour (ToyPalette::accent().withAlpha (f));
-            const float r = 2.0f + 2.0f * f;
-            g.fillEllipse (s.p.x - r, s.p.y - r, r * 2.0f, r * 2.0f);
-        }
+        const auto& s = sparks[i];
+        const float f = juce::jlimit (0.0f, 1.0f, 1.0f - s.life / juce::jmax (0.05f, s.maxLife));
+        if (f <= 0.02f)
+            continue;
+        const auto c = ((i & 1u) != 0u) ? colB : colA;
+        if (skin == y2ktoy::ToySkin::neon)
+            y2ktoy::drawNeonGlassTube (g, center, s.p, c, colA, f * 0.78f, 0.80f);
+        else if (skin == y2ktoy::ToySkin::chrome)
+            y2ktoy::drawChromeBlade (g, center, s.p, 1.8f, c, f * 0.65f);
+        y2ktoy::drawSkinNode (g, skin, s.p.x, s.p.y, 2.2f + 1.8f * f, c, f, age * 4.0f + (float) i);
     }
 }
 
 juce::Rectangle<float> SparkBurstActor::getBounds() const
 {
-    return juce::Rectangle<float> (center.x - 60, center.y - 60, 120, 120);
+    y2ktoy::SkinBoundsAccum acc;
+    acc.includePoint (center.x, center.y, 48.0f);
+    for (const auto& s : sparks)
+        acc.includePoint (s.p.x, s.p.y, 12.0f);
+    return juce::Rectangle<float> (acc.minX, acc.minY,
+                                   juce::jmax (1.0f, acc.maxX - acc.minX),
+                                   juce::jmax (1.0f, acc.maxY - acc.minY));
 }

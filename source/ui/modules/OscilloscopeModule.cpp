@@ -886,8 +886,7 @@ void OscilloscopeModule::setPitchCycle (PitchCycle c)
 // ----------------------------------------------------------
 void OscilloscopeModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && (hold.active || holdPendingStart))
-        endHold();
+    juce::ignoreUnused (enabled);
 }
 
 void OscilloscopeModule::mouseDown (const juce::MouseEvent& e)
@@ -897,10 +896,9 @@ void OscilloscopeModule::mouseDown (const juce::MouseEvent& e)
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
 
-    // 只在"左键按在画布内部（避开边缘缩放热区）"且模块互动未关闭时进入慢放；抽屉是子组件，
+    // 只在"左键按在画布内部（避开边缘缩放热区）"时进入慢放（按住看数据与 Toybox 点击特效开关解耦）；抽屉是子组件，
     //   点击它不会走到这里。
-    if (isToyInteractionEnabled()
-        && e.mods.isLeftButtonDown()
+    if (e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {

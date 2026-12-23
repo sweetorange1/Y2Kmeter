@@ -46,6 +46,7 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/MilkdropParamIds.h"
 #include "source/ui/MilkdropPresetIndex.h"
+#include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlDirectRenderer.h"
 #include "source/ui/toys/ToyKit.h"
@@ -2497,10 +2498,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     : juce::DocumentWindow(name,
                            #if JUCE_WINDOWS
                             (module.getModuleType() == ModuleType::virtuPet
-                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
-                             || (module.getModuleType() != ModuleType::milkdrop
-                                 && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow()
-                                 && PinkXP::isOsWindowTransparentBackdrop()))
+                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
                                 ? juce::Colours::transparentBlack
                                 : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face),
                            #else
@@ -2518,14 +2516,11 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     , editor_(editor)
 {
    #if JUCE_WINDOWS
-    // Windows：Winamp/WMP/VirtuPet 无框异形窗口（纯 CPU 绘制）与 Steam Overlay 单 GL 模式下的常规浮窗
-    //   走原生 WS_EX_LAYERED + UpdateLayeredWindow，彻底杜绝多 HWND 并发 SwapBuffers/Present 冲突；
-    //   非 Steam Overlay 场景下常规浮窗保持 setOpaque(true) + 硬件 OpenGL（60-240 FPS），透明 / 穿底通过
-    //   DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) 实现满帧率真透明（Milkdrop 走 LWA_ALPHA）。
+    // Windows：Winamp/WMP/VirtuPet 无框异形窗口（纯 CPU 绘制）走原生 WS_EX_LAYERED + UpdateLayeredWindow；
+    //   其余所有脱离浮窗始终保持 setOpaque(true) + 硬件 OpenGL（60-240 FPS，与嵌入态 100% 同管线），
+    //   Steam Overlay 注入时自动切换无交换链 IDCompositionSurface 呈现（零 SwapBuffers / 零 IDXGISwapChain 钩子冲突）。
     const bool winLayeredShape = (module_.getModuleType() == ModuleType::virtuPet)
-                                 || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
-                                 || (module_.getModuleType() != ModuleType::milkdrop
-                                     && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
+                                 || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     setOpaque (! winLayeredShape);
    #else
     const bool wantFramelessAlpha = PinkXP::isOsWindowTransparentBackdrop()
@@ -3008,9 +3003,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::usesNativeLayeredAlpha() const noexcept
 {
    #if JUCE_WINDOWS
-    return module_.usesCustomFramelessChrome()
-        || (module_.getModuleType() != ModuleType::milkdrop
-            && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
+    return module_.usesCustomFramelessChrome();
    #else
     return false;
    #endif
@@ -3129,6 +3122,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         setOpaque (true);
 
     glContext_.setTransparentCompositionEnabled (wantFramelessAlpha);
+    glContext_.setSwapChainFreeCompositionEnabled (y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
 
     if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
     {
@@ -3454,9 +3448,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachGlContextIfEligib
         externalFramePacingActive_.store (extPaced, std::memory_order_release);
         glContext_.setExternalFramePacing (extPaced);
        #endif
+        glContext_.setSwapChainFreeCompositionEnabled (
+            y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
         // 挂载到子容器 glHost_（而非顶层 FloatingModuleWindow），保证 WM_PAINT
         //   经 glHost_::paintWithinParentContext 命中 CachedImage，绝不退回软件 GDI 绘模块！
         glContext_.attachTo (glHost_);
+    }
+    else
+    {
+        glContext_.setSwapChainFreeCompositionEnabled (
+            y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
     }
 
     const bool attached = glContext_.isAttached();
@@ -5731,9 +5732,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         const bool willUseFloatingGl = (panel->getModuleType() != ModuleType::milkdrop)
                                        && ! panel->usesCustomFramelessChrome()
                                        && ! GlDirectRenderer::isGloballyDisabled()
-                                      #if JUCE_WINDOWS
-                                       && ! y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow()
-                                      #else
+                                      #if ! JUCE_WINDOWS
                                        && ! PinkXP::isTransparentBackdrop()
                                       #endif
                                        ;
@@ -5891,16 +5890,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         floatingWindows_.push_back(std::unique_ptr<FloatingModuleWindow>(window));
 
-        // 浮动 Milkdrop 窗口计数：Steam Overlay 单 GL 模式下由主窗 Editor GL 渲染并共享帧给脱离浮窗
+        // 浮动 Milkdrop 窗口计数（脱离态自身 GLView 挂载独立无交换链/原生 GPU OpenGLContext）
         if (panel->getModuleType() == ModuleType::milkdrop)
         {
             ++floating_milkdrop_count_;
-            if (y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow())
-            {
-                milkdrop_has_module_in_editor_.store (true, std::memory_order_release);
-                if (! milkdrop_presets_ready_.load (std::memory_order_acquire))
-                    startMilkdropPresetScanAsync (milkdrop_use_like_library_.load (std::memory_order_acquire));
-            }
         }
 
         window->setUsingNativeTitleBar(false);
@@ -17382,11 +17375,51 @@ bool Y2KmeterAudioProcessorEditor::hasEmbeddedMilkdropModule() const
         if (m->getModuleType() == ModuleType::milkdrop)
           return true;
   }
-  // Windows Steam Overlay 单 GL 模式：脱离态 MilkDrop 复用主窗 Editor 的 projectM FBO 渲染，
-  // 不创建第二套 OpenGLContext，因此存在脱离 MilkDrop 时也须保持主窗 Editor projectM 活跃。
-  if (floating_milkdrop_count_ > 0 && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow())
-    return true;
   return false;
+}
+
+bool Y2KmeterAudioProcessorEditor::isFloatingModuleGlAttachedForTest (const ModulePanel* panel) const noexcept
+{
+  if (panel == nullptr)
+    return false;
+  if (const auto* milk = dynamic_cast<const MilkdropModule*> (panel))
+    return milk->isLocalFloatingGlAttachedForTest();
+  for (const auto& wnd : floatingWindows_)
+    if (wnd != nullptr && wnd->getHostedModule() == panel)
+      return wnd->isGlAttached();
+  return false;
+}
+
+bool Y2KmeterAudioProcessorEditor::isFloatingModuleSwapChainFreeForTest (const ModulePanel* panel) const noexcept
+{
+  if (panel == nullptr)
+    return false;
+  if (const auto* milk = dynamic_cast<const MilkdropModule*> (panel))
+    return milk->isLocalFloatingSwapChainFreeForTest();
+  for (const auto& wnd : floatingWindows_)
+    if (wnd != nullptr && wnd->getHostedModule() == panel)
+      return wnd->isSwapChainFreeCompositionEnabled();
+  return false;
+}
+
+juce::int64 Y2KmeterAudioProcessorEditor::getFloatingModuleGlFrameCountForTest (const ModulePanel* panel) const noexcept
+{
+  if (panel == nullptr)
+    return 0;
+  for (const auto& wnd : floatingWindows_)
+    if (wnd != nullptr && wnd->getHostedModule() == panel)
+      return wnd->getGlFrameCount();
+  return 0;
+}
+
+juce::DocumentWindow* Y2KmeterAudioProcessorEditor::getFloatingWindowForModuleForTest (const ModulePanel* panel) const noexcept
+{
+  if (panel == nullptr)
+    return nullptr;
+  for (const auto& wnd : floatingWindows_)
+    if (wnd != nullptr && wnd->getHostedModule() == panel)
+      return wnd.get();
+  return nullptr;
 }
 
 void Y2KmeterAudioProcessorEditor::stopMilkdropPresetScanThread()
@@ -17464,6 +17497,20 @@ void Y2KmeterAudioProcessorEditor::startMilkdropPresetScanAsync (bool useLike, b
         newPaths.sort (false);
     }
 
+    std::vector<uint32_t> newTags;
+    if (! milkdrop_scan_cancel_.load (std::memory_order_acquire)
+        && milkdrop_scan_generation_.load (std::memory_order_acquire) == gen)
+    {
+      newTags.reserve (static_cast<size_t> (newPaths.size()));
+      for (int i = 0; i < newPaths.size(); ++i)
+      {
+        if (milkdrop_scan_cancel_.load (std::memory_order_acquire)
+            || milkdrop_scan_generation_.load (std::memory_order_acquire) != gen)
+          break;
+        newTags.push_back (y2k::milkdrop::resolvePresetTagsForPath (newPaths[i].toStdString()));
+      }
+    }
+
     const bool cancelled = milkdrop_scan_cancel_.load (std::memory_order_acquire)
                            || milkdrop_scan_generation_.load (std::memory_order_acquire) != gen;
     if (! cancelled)
@@ -17472,6 +17519,7 @@ void Y2KmeterAudioProcessorEditor::startMilkdropPresetScanAsync (bool useLike, b
       {
         const std::lock_guard<std::mutex> stateLock (milkdrop_state_mutex_);
         milkdrop_preset_paths_.swapWith (newPaths);
+        milkdrop_preset_tags_.swap (newTags);
         milkdrop_scanned_use_like_ = useLike;
         count = milkdrop_preset_paths_.size();
       }
@@ -18313,6 +18361,12 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
                           : milkdrop_builtin_preset_index_;
     if (target < 0 || target >= MilkdropPresetCount())
       target = 0;
+    if (MilkdropPresetCount() > 0 && milkdrop_filter_mask_.load (std::memory_order_acquire) != 0u)
+    {
+      const int snapped = StepMilkdropFilteredPresetIndex (target, 0);
+      if (snapped >= 0)
+        target = snapped;
+    }
     milkdrop_current_preset_ = (MilkdropPresetCount() == 0) ? -1 : target;
 
     if (milkdrop_current_preset_ >= 0) {
@@ -18362,6 +18416,11 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
       milkdrop_current_preset_ = (MilkdropPresetCount() == 0) ? -1 : target;
     } else if (milkdrop_current_preset_ >= MilkdropPresetCount()) {
       milkdrop_current_preset_ = 0;
+    }
+    if (MilkdropPresetCount() > 0 && milkdrop_filter_mask_.load (std::memory_order_acquire) != 0u) {
+      const int snapped = StepMilkdropFilteredPresetIndex (milkdrop_current_preset_, 0);
+      if (snapped >= 0)
+        milkdrop_current_preset_ = snapped;
     }
 
     if (milkdrop_current_preset_ >= 0) {
@@ -18418,12 +18477,30 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
       loadedUtf8 = milkdrop_loaded_preset_path_.toStdString();
     }
 
+    const uint32_t activeFilter = milkdrop_filter_mask_.load (std::memory_order_acquire);
     const std::size_t seed = sortedUtf8.empty()
                                  ? 0u
                                  : (std::size_t) juce::Random::getSystemRandom().nextInt (
                                        juce::jmax (1, (int) sortedUtf8.size()));
-    const auto rec = y2k::milkdrop::reconcileLoadedPresetIndex (
-        sortedUtf8, loadedUtf8, effectiveJump, delta, random, seed);
+    auto rec = y2k::milkdrop::reconcileLoadedPresetIndex (
+        sortedUtf8,
+        loadedUtf8,
+        effectiveJump,
+        (activeFilter != 0u) ? 0 : delta,
+        (activeFilter != 0u) ? false : random,
+        seed);
+
+    if (activeFilter != 0u && effectiveJump < 0 && rec.index >= 0 && (random || delta != 0))
+    {
+      const int filteredTarget = random
+          ? PickRandomMilkdropFilteredPresetIndex (rec.index)
+          : StepMilkdropFilteredPresetIndex (rec.index, delta);
+      if (filteredTarget >= 0 && filteredTarget != rec.index)
+      {
+        rec.index = filteredTarget;
+        rec.shouldReload = true;
+      }
+    }
 
     milkdrop_current_preset_ = rec.index;
     milkdrop_current_preset_ui_.store (rec.index);
@@ -18474,28 +18551,17 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
     milkdrop_current_preset_ = jump_idx;
     switched = true;
   } else if (random) {
-    const int n = MilkdropPresetCount();
-    if (n <= 1) {
-      if (milkdrop_current_preset_ < 0 || milkdrop_current_preset_ >= n)
-        milkdrop_current_preset_ = 0;
-      switched = true;
-    } else {
-      const int cur = (milkdrop_current_preset_ >= 0 && milkdrop_current_preset_ < n)
-                          ? milkdrop_current_preset_ : -1;
-      if (cur < 0) {
-        milkdrop_current_preset_ = juce::Random::getSystemRandom().nextInt(n);
-      } else {
-        int next = juce::Random::getSystemRandom().nextInt(n - 1);
-        if (next >= cur)
-          ++next;
-        milkdrop_current_preset_ = next;
-      }
+    const int next = PickRandomMilkdropFilteredPresetIndex (milkdrop_current_preset_);
+    if (next >= 0) {
+      milkdrop_current_preset_ = next;
       switched = true;
     }
   } else if (delta != 0 && MilkdropPresetCount() > 0) {
-    milkdrop_current_preset_ = y2k::milkdrop::wrapPresetIndex (
-        milkdrop_current_preset_, delta, MilkdropPresetCount());
-    switched = true;
+    const int next = StepMilkdropFilteredPresetIndex (milkdrop_current_preset_, delta);
+    if (next >= 0) {
+      milkdrop_current_preset_ = next;
+      switched = true;
+    }
   }
 
   if (switched) {
@@ -18885,12 +18951,13 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     scanContainer (workspace.get());
     scanContainer (this);
 
-    // 同时扫描浮动窗口，记录其 content 尺寸供共享帧捕获
+    // 同时扫描未使用本地 GL 的浮动窗口，记录其 content 尺寸供共享帧捕获
     for (auto& wnd : floatingWindows_)
     {
         if (wnd != nullptr)
         {
-            if (auto* content = dynamic_cast<MilkdropModule*>(wnd->getHostedModule()))
+            if (auto* content = dynamic_cast<MilkdropModule*>(wnd->getHostedModule());
+                content != nullptr && ! content->usesLocalFloatingGl())
             {
                 auto cl = content->GetContentLocalBounds();
                 if (cl.getWidth() > 0 && cl.getHeight() > 0)
@@ -19636,10 +19703,16 @@ void Y2KmeterAudioProcessorEditor::RescanMilkdropPresetPaths() {
     newPaths.sort(false);
   }
 
+  std::vector<uint32_t> newTags;
+  newTags.reserve (static_cast<size_t> (newPaths.size()));
+  for (int i = 0; i < newPaths.size(); ++i)
+    newTags.push_back (y2k::milkdrop::resolvePresetTagsForPath (newPaths[i].toStdString()));
+
   int count = 0;
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_preset_paths_.swapWith (newPaths);
+    milkdrop_preset_tags_.swap (newTags);
     milkdrop_scanned_use_like_ = useLike;
     count = milkdrop_preset_paths_.size();
   }
@@ -19872,6 +19945,95 @@ int Y2KmeterAudioProcessorEditor::GetMilkdropCurrentPresetIndex()
 
 int Y2KmeterAudioProcessorEditor::GetMilkdropTotalPresets() const noexcept {
   return MilkdropPresetCount();
+}
+
+void Y2KmeterAudioProcessorEditor::SetMilkdropPresetFilter (uint32_t tagMask, bool matchAll)
+{
+  milkdrop_filter_mask_.store (tagMask & y2k::milkdrop::kAllPresetTagsMask, std::memory_order_release);
+  milkdrop_filter_match_all_.store (matchAll, std::memory_order_release);
+}
+
+int Y2KmeterAudioProcessorEditor::GetMilkdropFilteredPresetCount() const
+{
+  const uint32_t mask     = milkdrop_filter_mask_.load (std::memory_order_acquire);
+  const bool     matchAll = milkdrop_filter_match_all_.load (std::memory_order_acquire);
+  const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+  if (mask == 0u)
+    return milkdrop_preset_paths_.size();
+  return y2k::milkdrop::countFilteredPresets (milkdrop_preset_tags_, mask, matchAll);
+}
+
+int Y2KmeterAudioProcessorEditor::GetMilkdropCurrentFilteredPosition() const
+{
+  const int      cur      = GetMilkdropCurrentPresetIndex();
+  const uint32_t mask     = milkdrop_filter_mask_.load (std::memory_order_acquire);
+  const bool     matchAll = milkdrop_filter_match_all_.load (std::memory_order_acquire);
+  const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+  if (mask == 0u)
+    return (cur >= 0 && cur < milkdrop_preset_paths_.size()) ? cur : -1;
+  return y2k::milkdrop::rawIndexToFilteredPosition (milkdrop_preset_tags_, cur, mask, matchAll);
+}
+
+int Y2KmeterAudioProcessorEditor::ResolveMilkdropFilteredSlotToRawIndex (int filteredSlot) const
+{
+  const uint32_t mask     = milkdrop_filter_mask_.load (std::memory_order_acquire);
+  const bool     matchAll = milkdrop_filter_match_all_.load (std::memory_order_acquire);
+  const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+  if (mask == 0u)
+  {
+    const int n = milkdrop_preset_paths_.size();
+    return (n <= 0) ? -1 : juce::jlimit (0, n - 1, filteredSlot);
+  }
+  return y2k::milkdrop::filteredPositionToRawIndex (milkdrop_preset_tags_, filteredSlot, mask, matchAll);
+}
+
+uint32_t Y2KmeterAudioProcessorEditor::GetMilkdropCurrentPresetTags() const
+{
+  const int cur = GetMilkdropCurrentPresetIndex();
+  juce::String fallbackPath;
+  {
+    const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+    if (cur >= 0 && static_cast<size_t> (cur) < milkdrop_preset_tags_.size())
+      return milkdrop_preset_tags_[static_cast<size_t> (cur)];
+    if (cur >= 0 && cur < milkdrop_preset_paths_.size())
+      fallbackPath = milkdrop_preset_paths_[cur];
+    else
+      fallbackPath = milkdrop_loaded_preset_path_;
+  }
+  return fallbackPath.isNotEmpty()
+             ? y2k::milkdrop::resolvePresetTagsForPath (fallbackPath.toStdString())
+             : 0u;
+}
+
+int Y2KmeterAudioProcessorEditor::StepMilkdropFilteredPresetIndex (int fromRawIndex, int delta) const
+{
+  const uint32_t mask     = milkdrop_filter_mask_.load (std::memory_order_acquire);
+  const bool     matchAll = milkdrop_filter_match_all_.load (std::memory_order_acquire);
+  const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+  if (mask == 0u)
+    return y2k::milkdrop::wrapPresetIndex (fromRawIndex, delta, milkdrop_preset_paths_.size());
+  return y2k::milkdrop::stepFilteredPresetIndex (milkdrop_preset_tags_, fromRawIndex, delta, mask, matchAll);
+}
+
+int Y2KmeterAudioProcessorEditor::PickRandomMilkdropFilteredPresetIndex (int fromRawIndex) const
+{
+  const uint32_t mask     = milkdrop_filter_mask_.load (std::memory_order_acquire);
+  const bool     matchAll = milkdrop_filter_match_all_.load (std::memory_order_acquire);
+  const std::size_t seed  = static_cast<std::size_t> (juce::Random::getSystemRandom().nextInt (0x7fffffff));
+  const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+  if (mask == 0u)
+  {
+    const int n = milkdrop_preset_paths_.size();
+    if (n <= 0) return -1;
+    if (n == 1) return 0;
+    const bool validCur = (fromRawIndex >= 0 && fromRawIndex < n);
+    const int span = validCur ? (n - 1) : n;
+    int next = static_cast<int> (seed % static_cast<std::size_t> (span));
+    if (validCur && next >= fromRawIndex)
+      ++next;
+    return next;
+  }
+  return y2k::milkdrop::pickRandomFilteredPresetIndex (milkdrop_preset_tags_, fromRawIndex, mask, matchAll, seed);
 }
 
 juce::String Y2KmeterAudioProcessorEditor::GetMilkdropCurrentPresetName()

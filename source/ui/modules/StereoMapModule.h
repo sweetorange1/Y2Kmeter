@@ -190,6 +190,7 @@ private:
     mutable std::vector<float> gridLinesScratch_;
     mutable std::vector<float> gridLabelsScratch_;
     std::vector<juce::Point<float>> pkPtsScratch_;
+    std::vector<float>              toyCurveScratch_;
 
     // Precomputed static per-band frequency/visibility/gate coefficients
     struct BandStaticCoeff

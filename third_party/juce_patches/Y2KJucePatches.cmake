@@ -63,6 +63,8 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|Y2K.PersistentOverlayQuad"
   "modules/juce_opengl/opengl/juce_OpenGLTexture.cpp|Y2K.FastTextureFlipScratch"
   "modules/juce_opengl/native/juce_OpenGL_windows.h|Y2K.AttachInteropRboOnce"
+  "modules/juce_opengl/native/juce_OpenGL_windows.h|Y2K.SwapChainFreeDCompSurface"
+  "modules/juce_opengl/opengl/juce_OpenGLContext.h|setSwapChainFreeCompositionEnabled"
 )
 
 function(y2k_verify_juce_patches juce_dir)

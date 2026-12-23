@@ -2302,7 +2302,9 @@ bool OfflineVideoExporter::hasPendingOsUserInput() noexcept
     if (ov >= 0)
         return (ov != 0);
    #if JUCE_WINDOWS
-    return (HIWORD (::GetQueueStatus (QS_MOUSEBUTTON | QS_KEY)) != 0);
+    const DWORD qs = ::GetQueueStatus (QS_MOUSEBUTTON | QS_KEY | QS_SENDMESSAGE);
+    return (HIWORD (qs) & (QS_MOUSEBUTTON | QS_KEY)) != 0
+        || (LOWORD (qs) & QS_SENDMESSAGE) != 0;
    #else
     return false;
    #endif
@@ -3026,7 +3028,7 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     finishAndEnqueueFrame (ctx, mdImg);
 }
 
-bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
+bool OfflineVideoExporter::pumpInteractiveSlice (double maxWallMs)
 {
     if (! running_.load (std::memory_order_acquire))
         return false;
@@ -3064,7 +3066,19 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
     if (warmFramesDone_ < warmTotalFrames_)
     {
         const double t0 = juce::Time::getMillisecondCounterHiRes();
-        stepTrimPreRollWarmup (8);
+        const double sliceBudgetMs = juce::jmax (4.0, maxWallMs);
+        int steps = 0;
+        while (warmFramesDone_ < warmTotalFrames_ && steps < 8)
+        {
+            stepTrimPreRollWarmup (1);
+            ++steps;
+            if ((juce::Time::getMillisecondCounterHiRes() - t0) >= sliceBudgetMs)
+                break;
+            if (steps >= 1
+                && (cancelRequested_.load (std::memory_order_acquire)
+                    || ((juce::Time::getMillisecondCounterHiRes() - t0) >= 4.0 && hasPendingOsUserInput())))
+                break;
+        }
         lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
         return true;
     }

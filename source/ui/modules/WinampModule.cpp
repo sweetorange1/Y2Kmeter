@@ -6,6 +6,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1355,9 +1356,6 @@ WinampModule::WinampModule()
     // Resolution-aware default scale: 1.25x on 2K/4K/HiDPI displays, 1x on low-resolution displays (e.g. 1080p/720p)
     renderScale_      = scaleForPresetIndex (computeDefaultScalePresetIndexForCurrentDisplay());
     wheelTargetScale_ = renderScale_;
-
-    // Interactive music player: opt out of Toybox click confetti
-    getProperties().set ("toy.optOut", true);
 
     previewOnly_ = (gWinampPreviewModeDepth > 0);
 
@@ -6961,6 +6959,73 @@ private:
     float dragStartScale_ = 1.0f;
 };
 
+bool WinampModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos))
+        return false;
+    if (isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (panelPos))
+        return false;
+
+    if (isUsingWmpFreeformSkin())
+    {
+        const float sc = getRenderScale();
+        return wmpRuntime_ != nullptr
+            && wmpRuntime_->hitTestPixel (panelPos, sc)
+            && ! wmpRuntime_->isInteractiveControlAt (panelPos, sc);
+    }
+
+    const auto ch = hitTestCluster (panelPos);
+    if (ch.deck == DeckId::none)
+        return false;
+
+    return ch.zone == HitZone::mainVis
+        || ch.zone == HitZone::mainTime
+        || ch.zone == HitZone::mainMarquee
+        || ch.zone == HitZone::coverArtArea
+        || ch.zone == HitZone::none;
+}
+
+bool WinampModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+
+    if (isUsingWmpFreeformSkin())
+    {
+        out.kind = 0;
+        out.rect = getLocalBounds().toFloat();
+        out.pos  = panelPos.toFloat();
+        return true;
+    }
+
+    const auto ch = hitTestCluster (panelPos);
+    const auto deckRc = y2k::winamp::WinampDockLayout::toScaledPixelRect (
+        dockLayout_.getDeckBounds (ch.deck), getRenderScale());
+    if (ch.zone == HitZone::mainVis)
+        out.kind = 0;
+    else if (ch.zone == HitZone::mainMarquee || ch.zone == HitZone::mainTime)
+        out.kind = 1;
+    else if (ch.deck == DeckId::cover || ch.zone == HitZone::coverArtArea)
+        out.kind = 3;
+    else
+        out.kind = 2;
+    out.rect = (deckRc.isEmpty() ? getLocalBounds() : deckRc).toFloat();
+    out.pos  = panelPos.toFloat();
+    return true;
+}
+
+void WinampModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto zr = hit.rect.toNearestInt();
+    if (zr.getWidth() < 12 || zr.getHeight() < 10)
+        return;
+
+    const bool playing = (engine_.getPlayState() == y2k::winamp::PlayState::playing);
+    ctx.addModuleActorCapped (
+        makeWinampDeckToyActor (hit.pos, zr, hit.kind, playing),
+        6);
+}
+
 void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp, bool locked) const
 {
     // Free Window Scale slider (50% - 300%, live drag, double-click for 100%, wheel supported)
@@ -6990,6 +7055,9 @@ void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp
     // playlist [SYS] entry is the single automatic source of truth (item 17 re-adds it whenever absent).
     if (! hasSystemFollowPlaylistEntry())
         menu.addItem (17, y2k::tr ("Add \"Follow System Playing\" to Playlist"));
+
+    menu.addSeparator();
+    menu.addItem (25, y2k::tr ("Toybox interaction"), true, isToyInteractionEnabled());
 
     menu.addSeparator();
 
@@ -7072,6 +7140,10 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                     self->setCoverArtMode (self->coverArtMode_ == y2k::winamp::CoverArtMode::pixelCover
                                                                ? y2k::winamp::CoverArtMode::spinningVinyl
                                                                : y2k::winamp::CoverArtMode::pixelCover);
+                                    self->notifyUserStateChanged();
+                                    break;
+                                case 25:
+                                    self->setToyInteractionEnabled (! self->isToyInteractionEnabled());
                                     self->notifyUserStateChanged();
                                     break;
                                 case 23: self->toggleAllDecksShadeWithUndo(); break;

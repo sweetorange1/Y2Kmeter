@@ -236,6 +236,17 @@ public:
     void setTransparentCompositionEnabled (bool shouldEnable) noexcept;
     bool isTransparentCompositionEnabled() const noexcept;
 
+    /** (Y2Kmeter patch, Windows) Routes OpenGL output through an offscreen RGBA8 FBO
+        and a swapchain-free DirectComposition IDCompositionSurface (WGL_NV_DX_interop ->
+        IDCompositionSurface::BeginDraw + CopySubresourceRegion + EndDraw + Commit, with
+        non-WGL GDI fallback if DirectComposition is unavailable).
+        Bypasses both WGL SwapBuffers() and IDXGIFactory::CreateSwapChain* /
+        IDXGISwapChain::Present* so injected overlay hooks (e.g. Steam GameOverlayRenderer64.dll)
+        never attach to secondary OpenGL floating windows while preserving full hardware OpenGL.
+    */
+    void setSwapChainFreeCompositionEnabled (bool shouldEnable) noexcept;
+    bool isSwapChainFreeCompositionEnabled() const noexcept;
+
     /** (Y2Kmeter patch) Per-phase timing of the render thread, accumulated since the last
         call to takeRenderStats(). All times are in milliseconds, summed over `frames`.
     */
@@ -430,6 +441,7 @@ private:
     class CachedImage;
     class Attachment;
     NativeContext* nativeContext = nullptr;
+    std::atomic<CachedImage*> currentCachedImage { nullptr };
     OpenGLRenderer* renderer = nullptr;
     double currentRenderScale = 1.0;
     std::unique_ptr<Attachment> attachment;
@@ -442,6 +454,7 @@ private:
     std::atomic<bool> componentRepaintsPacedToDisplay { false };
     std::atomic<bool> externalFramePacing { false };
     std::atomic<bool> transparentCompositionEnabled { false };
+    std::atomic<bool> swapChainFreeCompositionEnabled { false };
     bool useDedicatedRenderThread = false;
 
     // Y2Kmeter patch: render thread phase timing (microseconds, written by the GL thread)

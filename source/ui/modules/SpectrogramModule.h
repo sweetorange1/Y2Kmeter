@@ -111,6 +111,12 @@ public:
     // ---- Toybox ----
     juce::Rectangle<int> getToyCanvasBounds() const { return getCanvasBounds (getContentBounds()); }
     float getToyScrollPxPerSec() const { return pixelsPerSecond; }
+    juce::Point<float> getLiveWaterfallDisplacementPx() const noexcept
+    {
+        return { static_cast<float> (waterfallDispPx_.x),
+                 static_cast<float> (waterfallDispPx_.y) };
+    }
+    double getWaterfallColsScrolled() const noexcept { return waterfallColsScrolled_; }
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
     void onToyInteractionEnabledChanged (bool enabled) override;
@@ -223,7 +229,9 @@ private:
     bool         lastUploadedLinear_ = true;  // 最近一次触发上传时的 smoothPixels 状态
 
     // 滚动速度（由 VBlank 同步的 frame.dtSec + ScrollPacer 锁帧推进）
-    float  pixelsPerSecond = 60.0f;
+    float               pixelsPerSecond        = 60.0f;
+    double              waterfallColsScrolled_ = 0.0;
+    juce::Point<double> waterfallDispPx_       { 0.0, 0.0 };
 
     // ---- 用户可调参数 ----
     Direction          direction      = Direction::Left;

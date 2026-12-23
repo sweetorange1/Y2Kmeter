@@ -618,8 +618,16 @@ void SpectrogramModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     {
         return safe != nullptr && safe->hold.active;
     };
+    auto liveDisp = [safe]() -> juce::Point<float>
+    {
+        return (safe != nullptr) ? safe->getLiveWaterfallDisplacementPx()
+                                 : juce::Point<float> {};
+    };
 
-    ctx.addModuleActorCapped (makeSpectrogramBuoyActor (hit.pos, canvas, driftVel, std::move (isFrozen)), 6);
+    ctx.addModuleActorCapped (
+        makeSpectrogramBuoyActor (hit.pos, canvas, driftVel,
+                                  std::move (isFrozen), std::move (liveDisp)),
+        6);
 }
 
 void SpectrogramModule::layoutContent (juce::Rectangle<int>)
@@ -775,6 +783,18 @@ void SpectrogramModule::pushColumn (const std::vector<float>& rowsDb)
     writeCol = (writeCol + 1) % cols;
     if (++ringSeq_ == 0)
         ringSeq_ = 1;
+
+    waterfallColsScrolled_ += 1.0;
+    const auto plot = getCanvasBounds (getContentBounds()).reduced (2);
+    const int spanColsPx = juce::jmax (1, isVertical() ? plot.getHeight() : plot.getWidth());
+    const double stepPx = (double) spanColsPx / (double) juce::jmax (1, cols);
+    switch (direction)
+    {
+        case Direction::Left:  waterfallDispPx_.x -= stepPx; break;
+        case Direction::Right: waterfallDispPx_.x += stepPx; break;
+        case Direction::Up:    waterfallDispPx_.y -= stepPx; break;
+        case Direction::Down:  waterfallDispPx_.y += stepPx; break;
+    }
 }
 
 // ----------------------------------------------------------
@@ -972,9 +992,9 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     // 本帧无新列且外观/滤镜/画布均已同步时直接跳过快照与重绘（GL 与软件浮窗统一零无效唤醒）
-    if (glActive)
+    if (wantsGlSnapshot())
     {
-        if (! appearanceChanged && nCols == 0
+        if (glActive && ! appearanceChanged && nCols == 0
             && texCacheValid_ && lastBuiltWriteCol_ == writeCol
             && ringSeq_ != 0
             && glTexUploadedGen.load (std::memory_order_acquire) == ringSeq_
@@ -982,7 +1002,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             return;
 
         buildGlSnapshot();
-        if (hoverActive || ! requestGlFrameOnly())
+        if (! requestGlFrameOnly())
             repaintFrameContent();
     }
     else
@@ -1437,11 +1457,7 @@ void SpectrogramModule::mouseDrag (const juce::MouseEvent& e)
 
 void SpectrogramModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && hold.active)
-    {
-        hold.release();
-        repaint();
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void SpectrogramModule::mouseDown (const juce::MouseEvent& e)
@@ -1451,8 +1467,7 @@ void SpectrogramModule::mouseDown (const juce::MouseEvent& e)
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
 
-    if (isToyInteractionEnabled()
-        && e.mods.isLeftButtonDown()
+    if (e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {

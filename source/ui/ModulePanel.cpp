@@ -2060,6 +2060,7 @@ void ModulePanel::setToyInteractionEnabled (bool enabled)
     if (! toyInteractionEnabled_ && toyState != nullptr)
         toyState->clear();
     onToyInteractionEnabledChanged (toyInteractionEnabled_);
+    invalidateToyDirtyRect (getLocalBounds());
     repaint();
 }
 
@@ -2074,20 +2075,10 @@ void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 {
     buildParamDefs (out);
 
-    if (moduleType == ModuleType::spectrogram3d)
-    {
-        out.push_back (ParamDef::toggle (kParamToyInteract, "View drag",
-            "ON: drag inside the 3D canvas to orbit view angle, scroll wheel to zoom, double-click to reset. "
-            "OFF: lock the 3D camera so mouse clicks pass through cleanly.")
-            .in ("Interact"));
-    }
-    else
-    {
-        out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
-            "ON: clicking inside this module triggers interactive Toybox effects. "
-            "OFF: disables all click interaction effects inside this module.")
-            .in ("Interact"));
-    }
+    out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
+        "ON: clicking inside this module triggers interactive Toybox effects. "
+        "OFF: disables all click interaction effects inside this module.")
+        .in ("Interact"));
     out.push_back (ParamDef::toggle (kParamToyEmojiBurst, "Emoji burst on click",
         "ON: clicking inside this module also pops floating emojis like clicking empty background space.")
         .in ("Interact"));
@@ -2209,6 +2200,7 @@ namespace
 
         if (type == ModuleType::spectrogram3d)
         {
+            if (def.id == "viewDrag")     { outVal = 1.0;   return true; }
             if (def.id == "renderStyle")  { outVal = 1.0;   return true; } // Floating Silk
             if (def.id == "cameraPreset") { outVal = 5.0;   return true; } // Auto Orbit
             if (def.id == "zoom")         { outVal = 1.0;   return true; }
@@ -2251,6 +2243,7 @@ namespace
 
         if (def.id == ModulePanel::kParamToyInteract
             || def.id == ModulePanel::kParamToyEmojiBurst
+            || def.id == "viewDrag"
             || def.id == "followSystem"
             || def.id == "outputFormat"
             || def.id == "tempUnit"
@@ -2928,7 +2921,7 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     //   设置抽屉是子组件，而 paintOverChildren 画在所有子组件之上 —— 不排除抽屉
     //   区域的话，点模块产生的 emoji / 粒子会盖住设置界面。抽屉打开时把这块裁掉，
     //   actor 进入抽屉范围就"钻到面板后面"。
-    if (toyState != nullptr)
+    if (toyState != nullptr && ! paintsToyOverlayInChildView())
     {
         const auto drawer = getControlDrawerBounds();
         if (drawer.isEmpty())

@@ -39,6 +39,9 @@ public:
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
     bool      canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const override;
+    bool      toyAccepts (juce::Point<int> panelPos) const override;
+    bool      toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void      toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
     void      onResetExtraDefaults() override;
 
     // 顶部工具切换栏几何查询与全局显隐设置（供交互、菜单设置与自动化测试使用）

@@ -10,6 +10,7 @@
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/WinWicImageLoader.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <cmath>
 #include <cstring>
@@ -3358,6 +3359,45 @@ void TrackCardModule::mouseDown (const juce::MouseEvent& e)
         commitInlineEdit (true);
     }
     ModulePanel::mouseDown (e);
+}
+
+bool TrackCardModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds().contains (panelPos))
+        return false;
+    if (isInlineEditingActive())
+        return false;
+    return true;
+}
+
+bool TrackCardModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+
+    if (showCoverSlot_ && ! coverHitRc_.isEmpty() && coverHitRc_.contains (panelPos))
+    {
+        out.kind = 0;
+        out.rect = coverHitRc_.toFloat();
+    }
+    else
+    {
+        out.kind = 1;
+        out.rect = getContentBounds().toFloat();
+    }
+    out.pos = panelPos.toFloat();
+    return true;
+}
+
+void TrackCardModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto zr = hit.rect.toNearestInt();
+    if (zr.getWidth() < 8 || zr.getHeight() < 8)
+        return;
+
+    ctx.addModuleActorCapped (
+        makeTrackCardToyActor (hit.pos, zr, hit.kind, static_cast<int> (coverStyle_), PinkXP::sel),
+        6);
 }
 
 // ==========================================================

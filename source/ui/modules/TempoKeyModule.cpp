@@ -558,6 +558,9 @@ bool TempoKeyModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
     if (! content.contains (panelPos))
         return false;
+    if ((btnStartStop.isVisible() && btnStartStop.getBounds().contains (panelPos))
+        || (btnReset.isVisible() && btnReset.getBounds().contains (panelPos)))
+        return false;
 
     const auto layout = computeLayout (content);
 

@@ -621,11 +621,7 @@ void WaveformModule::rebuildColumnBuffer (int newCanvasWidth)
 
 void WaveformModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && hold.active)
-    {
-        hold.release();
-        repaint();
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void WaveformModule::mouseDown (const juce::MouseEvent& e)
@@ -635,9 +631,8 @@ void WaveformModule::mouseDown (const juce::MouseEvent& e)
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
 
-    // 只在"左键按在画布内部（避开边缘缩放热区）"且模块互动未关闭时冻结；抽屉是子组件，点击不会走到这里。
-    if (isToyInteractionEnabled()
-        && e.mods.isLeftButtonDown()
+    // 只在"左键按在画布内部（避开边缘缩放热区）"时冻结（按住看数据与 Toybox 点击特效开关解耦）；抽屉是子组件，点击不会走到这里。
+    if (e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
@@ -749,8 +744,8 @@ void WaveformModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (wantsGlSnapshot())
         buildGlSnapshot();
 
-    // GL 已接管且未悬停标尺时直接唤醒宿主 GL 线程（停靠与独立 GL 浮窗均免软件 CachedImage 重绘）
-    if (hoverActive || ! requestGlFrameOnly())
+    // GL 已接管时直接唤醒宿主 GL 线程（悬停标尺由 mouseMove/mouseDrag/mouseExit 驱动局部重绘，静止悬停免软件 CachedImage 重绘）
+    if (! requestGlFrameOnly())
         repaintFrameContent();
 }
 

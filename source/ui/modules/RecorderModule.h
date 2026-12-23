@@ -83,6 +83,9 @@ public:
     // 悬停提示：像素红点（自绘按钮）按录制状态给出说明，其余回落基类
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
     bool      canOpenControlPanelOnDoubleClick (juce::Point<int> panelPos) const override;
+    bool      toyAccepts (juce::Point<int> panelPos) const override;
+    bool      toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void      toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
 protected:
     void layoutContent (juce::Rectangle<int> contentBounds) override;

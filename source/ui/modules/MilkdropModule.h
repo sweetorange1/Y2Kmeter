@@ -222,6 +222,11 @@ public:
     void layoutContent(juce::Rectangle<int> contentBounds) override;
     // 绿幕：projectM 画面整块都是"数据"，保留整个内容区（外壳未悬停时纯绿）
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds(); }
+    bool paintsToyOverlayInChildView() const noexcept override;
+    void invalidateToyDirtyRect (juce::Rectangle<int> area) override;
+    bool toyAccepts (juce::Point<int> panelPos) const override;
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
 protected:
     void onMeterOnlyModeChanged (bool enabled) override;
@@ -312,7 +317,44 @@ public:
     bool isEffectsPanelOpen() const noexcept { return isEffectsPanelOpen_; }
     bool isWavePanelOpen() const noexcept { return isWavePanelOpen_; }
     bool isTweakPanelOpen() const noexcept { return isTweakPanelOpen_; }
+    bool isFilterPanelOpen() const noexcept { return isFilterPanelOpen_; }
     bool isAutoRowExpanded() const noexcept { return isAutoRowExpanded_; }
+
+    // === 18-Tag Content Filter API & Test Hooks ===
+    void     toggleFilterPanel();
+    uint32_t getPresetFilterMask() const noexcept { return filterTagMask_.load (std::memory_order_acquire); }
+    bool     isPresetFilterMatchAll() const noexcept { return filterMatchAll_.load (std::memory_order_acquire); }
+    void     setPresetFilter (uint32_t tagMask, bool matchAll, bool recordUndo = false, bool autoJumpIfDisjoint = true);
+    void     togglePresetFilterTag (int tagIndex, bool recordUndo = true);
+    void     setPresetFilterMatchMode (bool matchAll, bool recordUndo = true);
+    void     clearPresetFilter (bool recordUndo = true);
+    int      getFilteredPresetCount() const;
+    int      getTotalLibraryPresetCount() const;
+    int      getCurrentFilteredPosition() const;
+    uint32_t getCurrentPresetTagMask() const;
+
+    juce::Rectangle<int> getFilterButtonBoundsForTest() const
+    {
+        return getOverlayButtonRect (getOverlayBounds (getContentBounds()), OverlayButton::kFilter);
+    }
+    juce::Rectangle<int> getFilterPanelBoundsForTest() const
+    {
+        return getFilterPanelBounds (getOverlayBounds (getContentBounds()));
+    }
+    juce::Rectangle<int> getFilterMatchAllBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterMatchAnyBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterRandomBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterClearBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterTagChipBoundsForTest (int tagIndex) const;
+    juce::Rectangle<int> getTweakToyboxBoundsForTest() const
+    {
+        return getTweakToyboxBounds (getTweakPanelBounds (getOverlayBounds (getContentBounds())));
+    }
+    void     ensureFilterTagChipVisibleForTest (int tagIndex);
+    void     setPresetFilterForTest (uint32_t mask, bool matchAll) { setPresetFilter (mask, matchAll, false, true); }
+    int      getFilteredPresetCountForTest() const { return getFilteredPresetCount(); }
+    int      getCurrentPresetIndexForTest() const { return resolveLivePresetIndex(); }
+    void     setPresetCatalogForTest (const juce::StringArray& presetPaths, int initialIndex = 0);
     void revealUndoTarget (const juce::String& focusHint) override;
     void touchOverlayIdleTimer() { lastInteractionTime_ = juce::Time::getMillisecondCounter(); }
     void checkOverlayAutoHide();  ///< 由 GLView::timerCallback 在 UI 线程轮询调用
@@ -387,14 +429,17 @@ public:
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
     // 悬停提示：顶部控制栏 / 右下角收藏按钮 / auto 行 / color / effects / wave / tweak
     //   面板里的自绘控件逐个给出说明；未命中回落到基类（标题栏 / 模块说明）。
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
 
-    // 浮动态是否使用独立本地 GLView 上下文（Windows 检测到 Steam Overlay 注入时复用主窗 Editor FBO，
-    // 避免多 HWND/多上下文并发 SwapBuffers 导致 Steam 内嵌闪烁与误触截图）。
+    // 浮动态均使用独立本地 GLView 硬件上下文（Windows 检测到 Steam Overlay 注入时自动启用无交换链
+    // IDCompositionSurface 呈现，彻底消除多 HWND SwapBuffers/IDXGISwapChain 钩子冲突与 CPU 读回开销）。
     bool usesLocalFloatingGl() const noexcept;
+    bool isLocalFloatingGlAttachedForTest() const noexcept;
+    bool isLocalFloatingSwapChainFreeForTest() const noexcept;
 
 #if JUCE_MAC
     // macOS：控制栏由独立顶层窗口覆盖整个内容区，Editor 的提示窗口会被原生
@@ -436,6 +481,7 @@ private:
         void mouseMove(const juce::MouseEvent& e) override;
         void mouseExit(const juce::MouseEvent& e) override;
         void mouseDrag(const juce::MouseEvent& e) override;
+        void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
         // 推送 PCM 到 Editor 与浮动态本地 renderer（UI 线程安全）
         void PushPcm(const float* interleaved_lr, unsigned int frame_count);
@@ -456,12 +502,20 @@ private:
         int  GetCurrentPresetIndex() const;
         void SyncOwnerPresetIndexFromRenderer() const;
         int  GetTotalPresetCount() const;
+        int  GetFilteredPresetCount() const;
+        int  GetCurrentFilteredPosition() const;
+        int  ResolveFilteredSlotToRawIndex (int filteredSlot) const;
+        uint32_t GetCurrentPresetTags() const;
+        int  StepFilteredPresetIndex (int fromRawIndex, int delta) const;
+        int  PickRandomFilteredPresetIndex (int fromRawIndex) const;
+        void SetTestCatalog (const juce::StringArray& paths, int initialIndex);
         juce::String GetCurrentPresetName() const;
         juce::String GetCurrentPresetFilePath() const;  // 当前预设完整路径（供收藏拷贝）
         int64_t GetLastPresetSwitchTimeMs() const;
 
         // 诊断：是否挂着本地 GL 上下文（只有浮动态才应为 true）
         bool IsGLAttached() const noexcept { return attached_; }
+        bool IsSwapChainFreeCompositionEnabled() const noexcept { return open_gl_context_.isSwapChainFreeCompositionEnabled(); }
         juce::uint32 diagTimerTicks = 0;   // timerCallback 执行次数（诊断，读取后清零）
 
         // 最后一帧快照（UI 线程读取，GL 线程写入，互斥锁保护）
@@ -472,6 +526,7 @@ private:
         // 在 GL 线程 newOpenGLContextCreated 中调用，保证读取
         // restored_preset_index_ 前预设列表是最新且完整的。
         void ScanPresetFiles();
+        void EnsureStandaloneCatalogScanned() const;
 
     private:
         void UpdateOpenGLAttachment();
@@ -486,7 +541,10 @@ private:
         projectm_handle local_pm_handle_ = nullptr;
         bool local_render_ready_ = false;
         juce::String local_error_;
-        juce::StringArray local_preset_paths_;
+        mutable juce::StringArray     local_preset_paths_;
+        mutable std::vector<uint32_t> local_preset_tags_;
+        mutable bool                  standalone_catalog_scanned_ = false;
+        mutable bool                  test_catalog_override_      = false;
         std::atomic<int> local_current_preset_{-1};
         // 保护 local_preset_paths_ 的跨线程读写：
         // GL 线程（ScanPresetFiles）写，UI 线程（Get* 显示）读。
@@ -715,13 +773,14 @@ private:
     bool focused_ { false };
 
     // 叠加层按钮类型
-    enum class OverlayButton { kNone, kPrev, kNext, kRandom, kPresetName, kAuto, kTheme, kRenderScale, kColor, kEffects, kWave, kTweak, kResetAll, kKeyLock, kLike, kLibraryToggle };
+    enum class OverlayButton { kNone, kPrev, kNext, kRandom, kPresetName, kFilter, kAuto, kTheme, kRenderScale, kColor, kEffects, kWave, kTweak, kResetAll, kKeyLock, kLike, kLibraryToggle };
     OverlayButton hoveredOverlayBtn_ { OverlayButton::kNone };
     OverlayButton pressedOverlayBtn_ { OverlayButton::kNone };
 
     struct OverlayBarLayout
     {
         juce::Rectangle<int> prevBtn;
+        juce::Rectangle<int> filterBtn;
         juce::Rectangle<int> keyLockBtn;
         juce::Rectangle<int> resetAllBtn;
         juce::Rectangle<int> tweakBtn;
@@ -835,6 +894,36 @@ private:
     void paintExportBusyOverlay(juce::Graphics& g, juce::Rectangle<int> content) const;
     void dismissInteractivePanelsForExport();
 
+    // ---- 18-Tag 预设内容筛选面板（5 大分组 × 18 标签，支持 ALL 交集 / ANY 并集）----
+    struct FilterPanelLayout
+    {
+        juce::Rectangle<int>                  panel;
+        juce::Rectangle<int>                  headerRect;
+        juce::Rectangle<int>                  titleCountRect;
+        juce::Rectangle<int>                  matchAllBtn;
+        juce::Rectangle<int>                  matchAnyBtn;
+        juce::Rectangle<int>                  randomBtn;
+        juce::Rectangle<int>                  clearBtn;
+        juce::Rectangle<int>                  scrollUpBtn;
+        juce::Rectangle<int>                  scrollDownBtn;
+        juce::Rectangle<int>                  bodyViewport;
+        juce::Rectangle<int>                  scrollbarTrack;
+        juce::Rectangle<int>                  scrollbarThumb;
+        std::array<juce::Rectangle<int>, 5>   groupLabelRects {};
+        std::array<juce::Rectangle<int>, 18>  chipRects {};
+        std::array<int, 18>                   chipVirtualTopY {};
+        std::array<int, 18>                   chipVirtualBottomY {};
+        int                                   virtualBodyHeight = 0;
+        int                                   maxScrollPx       = 0;
+        int                                   effectiveScrollPx = 0;
+        bool                                  needsScroll       = false;
+    };
+
+    void paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> topBar);
+    juce::Rectangle<int> getFilterPanelBounds (juce::Rectangle<int> topBar) const;
+    FilterPanelLayout computeFilterPanelLayout (juce::Rectangle<int> topBar) const;
+    void syncFilterToBackends();
+
     // ---- 全局变换偏移控制（tweak 按钮 + 双向偏移滑块，后处理 uv 实时生效）----
     void toggleTweakPanel();                                            ///< 展开/收起全局变换偏移控制器
     void paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> topBar);
@@ -842,6 +931,7 @@ private:
     juce::Rectangle<int> getTweakSliderBounds(juce::Rectangle<int> panel, int row) const;
     juce::Rectangle<int> getTweakIntSliderBounds(juce::Rectangle<int> panel, int row) const;
     juce::Rectangle<int> getTweakResetBounds(juce::Rectangle<int> panel) const;
+    juce::Rectangle<int> getTweakToyboxBounds(juce::Rectangle<int> panel) const;
     void updateTweakFromSlider(int row, float proportion);              ///< 0~6 对应 zoom/rot/warp/dx/dy/sx/sy
     void updateTweakIntFromSlider(int row, float proportion);           ///< 0~2 对应 kaleido/fold_x/fold_y
 
@@ -900,6 +990,10 @@ private:
     bool isEffectsPanelOpen_ { false };        ///< 效果控制器是否展开
     bool isWavePanelOpen_ { false };           ///< 波形样式控制器是否展开
     bool isTweakPanelOpen_ { false };          ///< 全局变换偏移控制器是否展开
+    bool isFilterPanelOpen_ { false };         ///< 18 标签预设筛选面板是否展开
+    std::atomic<uint32_t> filterTagMask_ { 0u }; ///< 激活标签位掩码（0 = 全部预设）
+    std::atomic<bool> filterMatchAll_ { true };  ///< true = 同时满足(ALL/交集)，false = 满足任一(ANY/并集)
+    mutable int filterScrollOffsetPx_ { 0 };   ///< 窄/矮面板下的纵向滚动偏移（px）
     int  draggingTintRow_ { -1 };              ///< 正在拖动的滑块行（0=R,1=G,2=B,3=Bright；-1=无）
     int  draggingWaveRow_ { -1 };              ///< 正在拖动的 wave 滑块行（0~6；-1=无）
     int  draggingTweakRow_ { -1 };             ///< 正在拖动的 tweak 浮点滑块行（0~6；-1=无）

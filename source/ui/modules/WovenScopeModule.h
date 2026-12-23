@@ -135,6 +135,9 @@ public:
     void mouseUp          (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void onToyInteractionEnabledChanged (bool enabled) override;
+    bool toyAccepts (juce::Point<int> panelPos) const override;
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
     // Persistence & control drawer
     juce::ValueTree saveModuleSpecificState() const override;

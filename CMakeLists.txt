@@ -731,6 +731,8 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleZOrder.h
   source/ui/VBlankPacer.h
   source/ui/MilkdropPresetIndex.h
+  source/ui/MilkdropPresetTagTable.h
+  source/ui/MilkdropPresetTags.h
   # 悬停提示（HoverHelp）：按钮 / 仪表模块详细说明 + Pink XP 风格提示窗口
   source/ui/HoverHelp.h
   source/ui/HoverHelp.cpp
@@ -759,6 +761,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/GlDirectModule.h
   source/ui/GlDirectModule.cpp
   # === Toybox 点击解压互动（v3.0.0）===
+  source/ui/toys/ToySkinRig.h
   source/ui/toys/ToyPhysics.h
   source/ui/toys/ToyGlTypes.h
   source/ui/toys/GlToyRenderer.h
@@ -769,6 +772,12 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/toys/ToyModuleFx.cpp
   source/ui/toys/ToyTheme.cpp
   source/ui/toys/fx/ToyFx_Oscilloscope.cpp
+  source/ui/toys/fx/ToyFx_WaveOsc.cpp
+  source/ui/toys/fx/ToyFx_SpectrumFamily.cpp
+  source/ui/toys/fx/ToyFx_StageMedia.cpp
+  source/ui/toys/fx/ToyFx_StereoPhase.cpp
+  source/ui/toys/fx/ToyFx_MetersAudio.cpp
+  source/ui/toys/fx/ToyFx_MusicSysUtil.cpp
   # === 调色板重构（Palette Redesign）：OKLCH 生成器 + 新面板 + 主题库 ===
   source/ui/palette/OkLchUtils.h
   source/ui/palette/ThemeSpec.h
@@ -2252,6 +2261,40 @@ if (MSVC)
   target_compile_options(Y2Kmeter_live_gl_winamp_watchdog_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_live_gl_winamp_watchdog_test COMMAND Y2Kmeter_live_gl_winamp_watchdog_test)
+
+# Stage 2 全量验收套件：视频导出 PostMessage 饱和下 30Hz 同步刷新防卡死 / MilkDrop 9,921 预设 18 标签内容分类与多标签筛选 / Steam Overlay 无交换链 IDCompositionSurface 脱离与非脱离全模块 GL 一致性与 4K 帧率门禁
+add_executable(Y2Kmeter_stage2_regression_test tests/stage2_export_milkdrop_steam_gl_test.cpp)
+target_compile_features(Y2Kmeter_stage2_regression_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_stage2_regression_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${Y2KM_PROJECTM_INCLUDE}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_stage2_regression_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_stage2_regression_test PRIVATE mfplat mfreadwrite mfuuid mf winhttp ws2_32 dwmapi psapi opengl32)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_stage2_regression_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_stage2_regression_test COMMAND Y2Kmeter_stage2_regression_test)
+
+# 全 22 存活模块 × 6 套视觉皮肤（132 种正交点击动态物理特效）像素差异性、按住读数零耦合、全模块独立开关持久化与浮窗 Z 序回归测试
+add_executable(Y2Kmeter_toybox_orthogonal_matrix_test tests/toybox_orthogonal_matrix_test.cpp)
+target_compile_features(Y2Kmeter_toybox_orthogonal_matrix_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_toybox_orthogonal_matrix_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${Y2KM_PROJECTM_INCLUDE}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_toybox_orthogonal_matrix_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_toybox_orthogonal_matrix_test PRIVATE mfplat mfreadwrite mfuuid mf winhttp ws2_32 dwmapi psapi opengl32)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_toybox_orthogonal_matrix_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_toybox_orthogonal_matrix_test COMMAND Y2Kmeter_toybox_orthogonal_matrix_test)
 set_tests_properties(
   R2BeforeAfterShotsTest
   Y2Kmeter_winamp_test
@@ -2270,11 +2313,14 @@ set_tests_properties(
   PROPERTIES RESOURCE_LOCK y2k_appdata_state
 )
 set_tests_properties(
+  Y2Kmeter_video_export_p08_test
   Y2Kmeter_obs_overlay_p06_test
   Y2Kmeter_comprehensive_qa_test
   Y2Kmeter_wallpaper_mode_test
   Y2Kmeter_extreme_torture_test
   Y2Kmeter_live_gl_winamp_watchdog_test
+  Y2Kmeter_stage2_regression_test
+  Y2Kmeter_toybox_orthogonal_matrix_test
   PROPERTIES RUN_SERIAL TRUE
 )
 

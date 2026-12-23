@@ -155,6 +155,23 @@ public:
     void setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder = true);
     void setVisualCompletedOverrideForTest (const juce::String& fileName, int totalFrames);
 
+    // Stage 2 Req 1: Synchronous peer paint flush & painted progress telemetry for CTests
+    uint64_t getPaintCountForTest() const noexcept                { return paintCount_; }
+    uint64_t getSynchronousPeerFlushCountForTest() const noexcept { return synchronousPeerFlushCount_; }
+    double   getLastPaintWallMsForTest() const noexcept           { return lastPaintWallMs_; }
+    double   getLastPaintedProgressForTest() const noexcept       { return lastPaintedProgressFraction_; }
+    int      getLastPaintedPercentForTest() const noexcept        { return lastPaintedPercent_; }
+    int      getLastPaintedCurrentFrameForTest() const noexcept   { return lastPaintedCurrentFrame_; }
+    void     resetPaintTelemetryForTest() noexcept
+    {
+        paintCount_                  = 0;
+        synchronousPeerFlushCount_   = 0;
+        lastPaintWallMs_             = 0.0;
+        lastPaintedProgressFraction_ = 0.0;
+        lastPaintedPercent_          = -1;
+        lastPaintedCurrentFrame_     = -1;
+    }
+
 private:
     enum class DragHandle { none, start, end, span };
 
@@ -189,6 +206,7 @@ private:
     struct ClipBtn   { double sec;                juce::Rectangle<int> bounds; };
 
     void timerCallback() override;
+    void flushPendingPeerRepaintIfDue (bool forceNow = false);
     void rebuildLayout();
     void rebuildAbortOverlayLayout();
     void rebuildPreviewScaleCache();
@@ -302,6 +320,18 @@ private:
     double                spanDragInitLen_    = 0.0;
     bool                  draggingTitleBar_   = false;
 
+    // Deterministic 30 Hz synchronous peer repaint state & test telemetry
+    double                lastPaintWallMs_             = 0.0;
+    double                lastPaintedProgressFraction_ = 0.0;
+    int                   lastPaintedPercent_          = -1;
+    int                   lastPaintedCurrentFrame_     = -1;
+    int                   lastPaintedStatusKind_       = -1;
+    bool                  lastPaintedFinalizing_       = false;
+    bool                  lastPaintedCompleted_        = false;
+    bool                  inSynchronousPeerFlush_      = false;
+    uint64_t              paintCount_                  = 0;
+    uint64_t              synchronousPeerFlushCount_   = 0;
+
     std::unique_ptr<juce::FileChooser> fileChooser_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ExportVideoContent)
@@ -317,6 +347,28 @@ public:
     ExportVideoContent* getExportVideoContent() const noexcept { return content_; }
     void refreshLanguageAndTheme();
     void updateLiveMilkdropSnapshot (juce::Image snapshot);
+
+    // Convenience forwarding test telemetry hooks on top-level DocumentWindow
+    uint64_t getPaintCountForTest() const noexcept
+    {
+        return content_ != nullptr ? content_->getPaintCountForTest() : 0;
+    }
+    uint64_t getSynchronousPeerFlushCountForTest() const noexcept
+    {
+        return content_ != nullptr ? content_->getSynchronousPeerFlushCountForTest() : 0;
+    }
+    double getLastPaintedProgressForTest() const noexcept
+    {
+        return content_ != nullptr ? content_->getLastPaintedProgressForTest() : 0.0;
+    }
+    int getLastPaintedPercentForTest() const noexcept
+    {
+        return content_ != nullptr ? content_->getLastPaintedPercentForTest() : -1;
+    }
+    int getLastPaintedCurrentFrameForTest() const noexcept
+    {
+        return content_ != nullptr ? content_->getLastPaintedCurrentFrameForTest() : -1;
+    }
 
     void closeButtonPressed() override;
     juce::BorderSize<int> getBorderThickness() const override { return {}; }

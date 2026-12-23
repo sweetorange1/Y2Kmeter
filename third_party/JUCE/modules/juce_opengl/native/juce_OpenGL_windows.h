@@ -49,18 +49,23 @@ public:
     WinDCompGlPresenter() = default;
     ~WinDCompGlPresenter() { jassert (glCompFbo == 0 && hInteropDev == nullptr); }
 
-    GLuint beginFrame (HWND targetHwnd, int width, int height, bool needDepthStencil)
+    // [Y2Kmeter patch] Y2K.SwapChainFreeDCompSurface: optional swapchain-free IDCompositionSurface
+    //   presentation mode for secondary floating OpenGL windows when Steam GameOverlayRenderer64.dll
+    //   is active (zero SwapBuffers, zero CreateSwapChain*, zero IDXGISwapChain::Present*).
+    GLuint beginFrame (HWND targetHwnd, int width, int height, bool needDepthStencil,
+                       bool swapChainFree = false, bool wantPremulAlpha = true)
     {
         if (targetHwnd == nullptr || width <= 0 || height <= 0)
             return 0;
 
-        if (! ensureD3DAndDComp (targetHwnd, width, height))
+        if (! ensureD3DAndDComp (targetHwnd, width, height, swapChainFree, wantPremulAlpha))
             return 0;
 
         if (! ensureGlCompFbo (width, height, needDepthStencil))
             return 0;
 
-        if (! visualAttached && dcompTarget != nullptr && dcompVisual != nullptr && dcompDevice != nullptr)
+        if (! curSwapChainFree
+            && ! visualAttached && dcompTarget != nullptr && dcompVisual != nullptr && dcompDevice != nullptr)
         {
             dcompVisual->SetContent (swapChain.Get());
             dcompTarget->SetRoot (dcompVisual.Get());
@@ -71,9 +76,132 @@ public:
         return glCompFbo;
     }
 
+    GLuint ensureFallbackGlCompFbo (int width, int height, bool needDepthStencil)
+    {
+        if (width <= 0 || height <= 0)
+            return 0;
+        detachVisual();
+        return ensureGlCompFbo (width, height, needDepthStencil) ? glCompFbo : 0;
+    }
+
+    bool presentGdiFallback (HWND gdiTargetHwnd, int dstX, int dstY)
+    {
+        if (gdiTargetHwnd == nullptr || ! IsWindow (gdiTargetHwnd)
+            || glCompFbo == 0 || compFboW <= 0 || compFboH <= 0)
+            return false;
+
+        const size_t rowBytes   = (size_t) compFboW * 4u;
+        const size_t totalBytes = rowBytes * (size_t) compFboH;
+        cpuReadScratch.resize (totalBytes);
+
+        glBindBuffer (GL_PIXEL_PACK_BUFFER, 0);
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        constexpr GLenum kGlBgra = 0x80E1; // GL_BGRA
+        glReadPixels (0, 0, compFboW, compFboH, kGlBgra, GL_UNSIGNED_BYTE, cpuReadScratch.data());
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+
+        BITMAPINFO bmi {};
+        bmi.bmiHeader.biSize        = sizeof (BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = compFboW;
+        bmi.bmiHeader.biHeight      = compFboH; // positive = bottom-up DIB, matching glReadPixels
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        HDC hdc = GetDCEx (gdiTargetHwnd, nullptr, DCX_CACHE);
+        if (hdc == nullptr)
+            return false;
+
+        const int lines = SetDIBitsToDevice (hdc,
+                                             dstX, dstY,
+                                             (DWORD) compFboW, (DWORD) compFboH,
+                                             0, 0,
+                                             0, (UINT) compFboH,
+                                             cpuReadScratch.data(),
+                                             &bmi,
+                                             DIB_RGB_COLORS);
+        ReleaseDC (gdiTargetHwnd, hdc);
+        return lines > 0;
+    }
+
     bool presentFrame (UINT syncInterval)
     {
-        if (glCompFbo == 0 || swapChain == nullptr || d3dContext == nullptr || curW <= 0 || curH <= 0)
+        if (glCompFbo == 0 || d3dContext == nullptr || curW <= 0 || curH <= 0)
+            return false;
+
+        if (curSwapChainFree)
+        {
+            if (dcompSurface == nullptr || dcompDevice == nullptr)
+                return false;
+
+            const bool interopBlitted = blitGlCompToInteropTexture();
+            const size_t rowBytes = (size_t) curW * 4u;
+            if (! interopBlitted)
+                readAndFlipGlCompToCpu (rowBytes);
+
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> surfTex;
+            POINT updateOffset {};
+            const HRESULT hrBegin = dcompSurface->BeginDraw (nullptr,
+                                                             __uuidof (ID3D11Texture2D),
+                                                             reinterpret_cast<void**> (surfTex.GetAddressOf()),
+                                                             &updateOffset);
+            if (FAILED (hrBegin) || surfTex == nullptr)
+            {
+                if (hrBegin == DXGI_ERROR_DEVICE_REMOVED || hrBegin == DXGI_ERROR_DEVICE_RESET)
+                    releaseOnGlThread();
+                return false;
+            }
+
+            if (interopBlitted)
+            {
+                const D3D11_BOX srcBox { 0u, 0u, 0u, (UINT) curW, (UINT) curH, 1u };
+                d3dContext->CopySubresourceRegion (surfTex.Get(), 0u,
+                                                   (UINT) updateOffset.x, (UINT) updateOffset.y, 0u,
+                                                   sharedTexture.Get(), 0u, &srcBox);
+            }
+            else
+            {
+                const D3D11_BOX dstBox {
+                    (UINT) updateOffset.x,
+                    (UINT) updateOffset.y,
+                    0u,
+                    (UINT) updateOffset.x + (UINT) curW,
+                    (UINT) updateOffset.y + (UINT) curH,
+                    1u
+                };
+                d3dContext->UpdateSubresource (surfTex.Get(), 0u, &dstBox,
+                                               cpuFlipScratch.data(), (UINT) rowBytes, 0u);
+            }
+
+            const HRESULT hrEnd = dcompSurface->EndDraw();
+            if (FAILED (hrEnd))
+            {
+                releaseOnGlThread();
+                return false;
+            }
+
+            if (! visualAttached && dcompTarget != nullptr && dcompVisual != nullptr)
+            {
+                dcompVisual->SetContent (dcompSurface.Get());
+                dcompTarget->SetRoot (dcompVisual.Get());
+            }
+
+            const HRESULT hrCommit = dcompDevice->Commit();
+            d3dContext->Flush();
+            if (FAILED (hrCommit))
+            {
+                releaseOnGlThread();
+                return false;
+            }
+
+            visualAttached = true;
+            if (syncInterval > 0u)
+                dcompDevice->WaitForCommitCompletion();
+            return true;
+        }
+
+        if (swapChain == nullptr)
             return false;
 
         Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuf;
@@ -86,54 +214,16 @@ public:
         }
 
         bool copied = false;
-        if (hInteropDev != nullptr && hInteropObj != nullptr && glInteropFbo != 0
-            && fnWglDXLockObjectsNV != nullptr && fnWglDXUnlockObjectsNV != nullptr)
+        if (blitGlCompToInteropTexture())
         {
-            if (fnWglDXLockObjectsNV (hInteropDev, 1, &hInteropObj))
-            {
-                glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
-                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, glInteropFbo);
-                // [Y2Kmeter patch] Y2K.AttachInteropRboOnce: attach glInteropRbo once on first lock per allocation
-                if (! interopRboAttached)
-                {
-                    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
-                    interopRboAttached = true;
-                }
-                glDisable (GL_SCISSOR_TEST);
-               #ifdef GL_FRAMEBUFFER_SRGB
-                glDisable (GL_FRAMEBUFFER_SRGB);
-               #endif
-                // GPU Y-flip: OpenGL bottom-up [0..curH] -> D3D11 top-down [curH..0]
-                glBlitFramebuffer (0, 0, curW, curH,
-                                   0, curH, curW, 0,
-                                   GL_COLOR_BUFFER_BIT, GL_NEAREST);
-                glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
-                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
-                fnWglDXUnlockObjectsNV (hInteropDev, 1, &hInteropObj);
-
-                d3dContext->CopyResource (backBuf.Get(), sharedTexture.Get());
-                copied = true;
-            }
+            d3dContext->CopyResource (backBuf.Get(), sharedTexture.Get());
+            copied = true;
         }
 
         if (! copied)
         {
             const size_t rowBytes = (size_t) curW * 4u;
-            const size_t totalBytes = rowBytes * (size_t) curH;
-            cpuReadScratch.resize (totalBytes);
-            cpuFlipScratch.resize (totalBytes);
-
-            glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
-            glPixelStorei (GL_PACK_ALIGNMENT, 1);
-            constexpr GLenum kGlBgra = 0x80E1; // GL_BGRA
-            glReadPixels (0, 0, curW, curH, kGlBgra, GL_UNSIGNED_BYTE, cpuReadScratch.data());
-            glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
-
-            for (int y = 0; y < curH; ++y)
-                std::memcpy (cpuFlipScratch.data() + (size_t) y * rowBytes,
-                             cpuReadScratch.data() + (size_t) (curH - 1 - y) * rowBytes,
-                             rowBytes);
-
+            readAndFlipGlCompToCpu (rowBytes);
             d3dContext->UpdateSubresource (backBuf.Get(), 0, nullptr, cpuFlipScratch.data(), (UINT) rowBytes, 0);
         }
 
@@ -164,6 +254,7 @@ public:
 
         dcompVisual.Reset();
         dcompTarget.Reset();
+        dcompSurface.Reset();
         dcompDevice.Reset();
         swapChain.Reset();
 
@@ -176,6 +267,9 @@ public:
         boundHwnd = nullptr;
         curW = 0;
         curH = 0;
+        dcompDeviceBoundToDxgi = false;
+        curSwapChainFree = false;
+        curAlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
         cpuReadScratch.clear();
         cpuReadScratch.shrink_to_fit();
         cpuFlipScratch.clear();
@@ -363,7 +457,58 @@ private:
         return true;
     }
 
-    bool ensureD3DAndDComp (HWND targetHwnd, int width, int height)
+    bool blitGlCompToInteropTexture() noexcept
+    {
+        if (hInteropDev == nullptr || hInteropObj == nullptr || glInteropFbo == 0 || sharedTexture == nullptr
+            || fnWglDXLockObjectsNV == nullptr || fnWglDXUnlockObjectsNV == nullptr)
+            return false;
+
+        if (! fnWglDXLockObjectsNV (hInteropDev, 1, &hInteropObj))
+            return false;
+
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
+        glBindFramebuffer (GL_DRAW_FRAMEBUFFER, glInteropFbo);
+        // [Y2Kmeter patch] Y2K.AttachInteropRboOnce: attach glInteropRbo once on first lock per allocation
+        if (! interopRboAttached)
+        {
+            glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
+            interopRboAttached = true;
+        }
+        glDisable (GL_SCISSOR_TEST);
+       #ifdef GL_FRAMEBUFFER_SRGB
+        glDisable (GL_FRAMEBUFFER_SRGB);
+       #endif
+        // GPU Y-flip: OpenGL bottom-up [0..curH] -> D3D11 top-down [curH..0]
+        glBlitFramebuffer (0, 0, curW, curH,
+                           0, curH, curW, 0,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+        glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+        fnWglDXUnlockObjectsNV (hInteropDev, 1, &hInteropObj);
+        return true;
+    }
+
+    void readAndFlipGlCompToCpu (size_t rowBytes)
+    {
+        const size_t totalBytes = rowBytes * (size_t) curH;
+        cpuReadScratch.resize (totalBytes);
+        cpuFlipScratch.resize (totalBytes);
+
+        glBindBuffer (GL_PIXEL_PACK_BUFFER, 0);
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        constexpr GLenum kGlBgra = 0x80E1; // GL_BGRA
+        glReadPixels (0, 0, curW, curH, kGlBgra, GL_UNSIGNED_BYTE, cpuReadScratch.data());
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+
+        for (int y = 0; y < curH; ++y)
+            std::memcpy (cpuFlipScratch.data() + (size_t) y * rowBytes,
+                         cpuReadScratch.data() + (size_t) (curH - 1 - y) * rowBytes,
+                         rowBytes);
+    }
+
+    bool ensureD3DAndDComp (HWND targetHwnd, int width, int height,
+                            bool swapChainFree, bool wantPremulAlpha)
     {
         const auto& sys = getSysFns();
         if (sys.d3d11CreateDevice == nullptr || sys.createDxgiFactory1 == nullptr || sys.dcompCreateDevice == nullptr)
@@ -431,53 +576,124 @@ private:
             }
         }
 
-        if (dcompDevice == nullptr)
+        if (swapChainFree)
         {
-            // Pass nullptr so DirectComposition handles cross-adapter Optimus presentation natively
-            if (FAILED (sys.dcompCreateDevice (nullptr, __uuidof (IDCompositionDevice),
-                                               reinterpret_cast<void**> (dcompDevice.GetAddressOf())))
-                || dcompDevice == nullptr)
-                return false;
-        }
-
-        if (swapChain == nullptr)
-        {
-            DXGI_SWAP_CHAIN_DESC1 scd {};
-            scd.Width            = (UINT) width;
-            scd.Height           = (UINT) height;
-            scd.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
-            scd.SampleDesc.Count = 1;
-            scd.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            scd.BufferCount      = 2;
-            scd.Scaling          = DXGI_SCALING_STRETCH;
-            scd.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-            scd.AlphaMode        = DXGI_ALPHA_MODE_PREMULTIPLIED;
-
-            if (FAILED (dxgiFactory->CreateSwapChainForComposition (d3dDevice.Get(), &scd, nullptr, swapChain.GetAddressOf()))
-                || swapChain == nullptr)
-                return false;
-
-            curW = width;
-            curH = height;
-            allocateInteropTexture (width, height);
-        }
-        else if (curW != width || curH != height)
-        {
-            releaseInteropTexture();
-            if (d3dContext != nullptr)
+            if (dcompDevice != nullptr && ! dcompDeviceBoundToDxgi)
             {
-                d3dContext->ClearState();
-                d3dContext->Flush();
+                detachVisual();
+                dcompVisual.Reset();
+                dcompTarget.Reset();
+                dcompSurface.Reset();
+                swapChain.Reset();
+                dcompDevice.Reset();
             }
-            const HRESULT hr = swapChain->ResizeBuffers (2, (UINT) width, (UINT) height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-            if (FAILED (hr))
+
+            if (dcompDevice == nullptr)
             {
-                releaseOnGlThread();
-                return false;
+                // IDCompositionDevice::CreateSurface requires a non-null IDXGIDevice*
+                Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+                if (FAILED (d3dDevice.As (&dxgiDevice)) || dxgiDevice == nullptr)
+                    return false;
+
+                if (FAILED (sys.dcompCreateDevice (dxgiDevice.Get(), __uuidof (IDCompositionDevice),
+                                                   reinterpret_cast<void**> (dcompDevice.GetAddressOf())))
+                    || dcompDevice == nullptr)
+                    return false;
+                dcompDeviceBoundToDxgi = true;
             }
-            curW = width;
-            curH = height;
-            allocateInteropTexture (width, height);
+
+            if (swapChain != nullptr)
+            {
+                detachVisual();
+                swapChain.Reset();
+                visualAttached = false;
+            }
+
+            const DXGI_ALPHA_MODE desiredAlpha = wantPremulAlpha
+                ? DXGI_ALPHA_MODE_PREMULTIPLIED
+                : DXGI_ALPHA_MODE_IGNORE;
+
+            if (dcompSurface == nullptr || ! curSwapChainFree
+                || curW != width || curH != height || curAlphaMode != desiredAlpha)
+            {
+                dcompSurface.Reset();
+                if (FAILED (dcompDevice->CreateSurface ((UINT) width, (UINT) height,
+                                                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                        desiredAlpha,
+                                                        dcompSurface.GetAddressOf()))
+                    || dcompSurface == nullptr)
+                    return false;
+
+                if (sharedTexture == nullptr || curW != width || curH != height)
+                    allocateInteropTexture (width, height);
+
+                curW = width;
+                curH = height;
+                curAlphaMode = desiredAlpha;
+                curSwapChainFree = true;
+                visualAttached = false;
+            }
+        }
+        else
+        {
+            if (dcompSurface != nullptr || curSwapChainFree)
+            {
+                detachVisual();
+                dcompSurface.Reset();
+                curSwapChainFree = false;
+                visualAttached = false;
+            }
+
+            if (dcompDevice == nullptr)
+            {
+                // Pass nullptr so DirectComposition handles cross-adapter Optimus presentation natively
+                if (FAILED (sys.dcompCreateDevice (nullptr, __uuidof (IDCompositionDevice),
+                                                   reinterpret_cast<void**> (dcompDevice.GetAddressOf())))
+                    || dcompDevice == nullptr)
+                    return false;
+                dcompDeviceBoundToDxgi = false;
+            }
+
+            if (swapChain == nullptr)
+            {
+                DXGI_SWAP_CHAIN_DESC1 scd {};
+                scd.Width            = (UINT) width;
+                scd.Height           = (UINT) height;
+                scd.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+                scd.SampleDesc.Count = 1;
+                scd.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                scd.BufferCount      = 2;
+                scd.Scaling          = DXGI_SCALING_STRETCH;
+                scd.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+                scd.AlphaMode        = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+                if (FAILED (dxgiFactory->CreateSwapChainForComposition (d3dDevice.Get(), &scd, nullptr, swapChain.GetAddressOf()))
+                    || swapChain == nullptr)
+                    return false;
+
+                curW = width;
+                curH = height;
+                curAlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+                allocateInteropTexture (width, height);
+            }
+            else if (curW != width || curH != height)
+            {
+                releaseInteropTexture();
+                if (d3dContext != nullptr)
+                {
+                    d3dContext->ClearState();
+                    d3dContext->Flush();
+                }
+                const HRESULT hr = swapChain->ResizeBuffers (2, (UINT) width, (UINT) height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+                if (FAILED (hr))
+                {
+                    releaseOnGlThread();
+                    return false;
+                }
+                curW = width;
+                curH = height;
+                allocateInteropTexture (width, height);
+            }
         }
 
         if (dcompTarget == nullptr)
@@ -503,9 +719,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
     Microsoft::WRL::ComPtr<IDXGISwapChain1>     swapChain;
     Microsoft::WRL::ComPtr<ID3D11Texture2D>     sharedTexture;
-    Microsoft::WRL::ComPtr<IDCompositionDevice> dcompDevice;
-    Microsoft::WRL::ComPtr<IDCompositionTarget> dcompTarget;
-    Microsoft::WRL::ComPtr<IDCompositionVisual> dcompVisual;
+    Microsoft::WRL::ComPtr<IDCompositionDevice>  dcompDevice;
+    Microsoft::WRL::ComPtr<IDCompositionTarget>  dcompTarget;
+    Microsoft::WRL::ComPtr<IDCompositionVisual>  dcompVisual;
+    Microsoft::WRL::ComPtr<IDCompositionSurface> dcompSurface;
 
     HWND   boundHwnd      = nullptr;
     HANDLE hInteropDev    = nullptr;
@@ -521,9 +738,12 @@ private:
     int    compFboH              = 0;
     bool   compHasDepthStencil   = false;
 
-    int    curW           = 0;
-    int    curH           = 0;
-    bool   visualAttached = false;
+    int    curW                   = 0;
+    int    curH                   = 0;
+    bool   visualAttached         = false;
+    bool   dcompDeviceBoundToDxgi = false;
+    bool   curSwapChainFree       = false;
+    DXGI_ALPHA_MODE curAlphaMode  = DXGI_ALPHA_MODE_UNSPECIFIED;
 
     bool                      wglInteropResolved        = false;
     FnWglDXOpenDeviceNV       fnWglDXOpenDeviceNV       = nullptr;
@@ -637,6 +857,7 @@ public:
             dcompPresenter.releaseOnGlThread();
         activeFrameBufferId.store (0, std::memory_order_relaxed);
         usingDCompNow.store (false, std::memory_order_release);
+        usingGdiFallbackNow.store (false, std::memory_order_release);
         deactivateCurrentContext();
         context = nullptr;
         threadAwarenessSetter = nullptr;
@@ -646,24 +867,48 @@ public:
     bool makeActive() const noexcept        { return isActive() || wglMakeCurrent (dc.get(), renderContext.get()) != FALSE; }
     bool isActive() const noexcept          { return wglGetCurrentContext() == renderContext.get(); }
 
-    void prepareFrameTarget (int width, int height, bool wantTransparentComp) noexcept
+    void prepareFrameTarget (int width, int height, bool wantTransparentComp, bool wantSwapChainFree = false) noexcept
     {
-        if (wantTransparentComp && dcompHwnd != nullptr && width > 0 && height > 0)
+        wantTransparentCompNow.store (wantTransparentComp, std::memory_order_release);
+        wantSwapChainFreeNow.store (wantSwapChainFree, std::memory_order_release);
+
+        if ((wantTransparentComp || wantSwapChainFree) && dcompHwnd != nullptr && width > 0 && height > 0)
         {
-            const GLuint fbo = dcompPresenter.beginFrame (dcompHwnd, width, height, needDepthStencilBuffer);
+            const GLuint fbo = dcompPresenter.beginFrame (dcompHwnd, width, height, needDepthStencilBuffer,
+                                                          wantSwapChainFree, wantTransparentComp);
             if (fbo != 0)
             {
+                usingGdiFallbackNow.store (false, std::memory_order_release);
                 activeFrameBufferId.store (fbo, std::memory_order_relaxed);
                 glBindFramebuffer (GL_FRAMEBUFFER, fbo);
                 glViewport (0, 0, width, height);
                 glDisable (GL_SCISSOR_TEST);
                 glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+                glClearColor (0.0f, 0.0f, 0.0f, wantTransparentComp ? 0.0f : 1.0f);
                 glClear (GL_COLOR_BUFFER_BIT | (needDepthStencilBuffer ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
                 return;
             }
         }
 
+        if (wantSwapChainFree && width > 0 && height > 0)
+        {
+            // Never fall back to WGL FBO 0 / SwapBuffers when swapChainFree mode is requested
+            const GLuint fbo = dcompPresenter.ensureFallbackGlCompFbo (width, height, needDepthStencilBuffer);
+            if (fbo != 0)
+            {
+                usingGdiFallbackNow.store (true, std::memory_order_release);
+                activeFrameBufferId.store (fbo, std::memory_order_relaxed);
+                glBindFramebuffer (GL_FRAMEBUFFER, fbo);
+                glViewport (0, 0, width, height);
+                glDisable (GL_SCISSOR_TEST);
+                glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glClearColor (0.0f, 0.0f, 0.0f, wantTransparentComp ? 0.0f : 1.0f);
+                glClear (GL_COLOR_BUFFER_BIT | (needDepthStencilBuffer ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
+                return;
+            }
+        }
+
+        usingGdiFallbackNow.store (false, std::memory_order_release);
         if (usingDCompNow.load (std::memory_order_acquire))
             dcompPresenter.detachVisual();
 
@@ -673,21 +918,49 @@ public:
 
     void swapBuffers (bool isPacedNonContinuous = false) noexcept
     {
+        const bool forceNoSwapChain = wantSwapChainFreeNow.load (std::memory_order_acquire);
+
         if (activeFrameBufferId.load (std::memory_order_relaxed) != 0)
         {
-            const UINT syncInterval = isPacedNonContinuous ? 0u : (UINT) jlimit (0, 1, cachedSwapInterval);
-            if (dcompPresenter.presentFrame (syncInterval))
+            if (! usingGdiFallbackNow.load (std::memory_order_acquire))
             {
+                const UINT syncInterval = isPacedNonContinuous ? 0u : (UINT) jlimit (0, 1, cachedSwapInterval);
+                if (dcompPresenter.presentFrame (syncInterval))
+                {
+                    const bool firstSwap = ! std::exchange (haveBuffersBeenSwapped, true);
+                    const bool switchedToDComp = ! usingDCompNow.exchange (true, std::memory_order_acq_rel);
+                    const bool wantTrans = wantTransparentCompNow.load (std::memory_order_acquire);
+                    const bool transChanged = (lastAsyncTransparentState.exchange (wantTrans, std::memory_order_acq_rel) != wantTrans);
+                    if (firstSwap || switchedToDComp || transChanged)
+                        triggerAsyncUpdate();
+                    return;
+                }
+            }
+
+            if (forceNoSwapChain)
+            {
+                usingGdiFallbackNow.store (true, std::memory_order_release);
+                const HWND gdiHwnd = gdiFallbackHwnd.load (std::memory_order_acquire);
+                if (gdiHwnd != nullptr)
+                    dcompPresenter.presentGdiFallback (gdiHwnd, 0, 0);
+                else if (parentTopHwnd != nullptr)
+                    dcompPresenter.presentGdiFallback (parentTopHwnd,
+                                                       lastBoundsX.load (std::memory_order_relaxed),
+                                                       lastBoundsY.load (std::memory_order_relaxed));
+
                 const bool firstSwap = ! std::exchange (haveBuffersBeenSwapped, true);
-                const bool switchedToDComp = ! usingDCompNow.exchange (true, std::memory_order_acq_rel);
-                if (firstSwap || switchedToDComp)
+                const bool switchedFromDComp = usingDCompNow.exchange (false, std::memory_order_acq_rel);
+                if (firstSwap || switchedFromDComp || gdiHwnd == nullptr)
                     triggerAsyncUpdate();
                 return;
             }
 
-            // Fallback to WGL if DComp present failed due to device loss
+            // Fallback to WGL if non-swapChainFree DComp present failed due to device loss
             activeFrameBufferId.store (0, std::memory_order_relaxed);
         }
+
+        if (forceNoSwapChain)
+            return;
 
         SwapBuffers (dc.get());
 
@@ -717,12 +990,22 @@ public:
             if (! approximatelyEqual (nativeScaleFactor, 1.0))
                 bounds = (bounds.toDouble() * nativeScaleFactor).toNearestInt();
 
+            lastBoundsX.store (bounds.getX(), std::memory_order_relaxed);
+            lastBoundsY.store (bounds.getY(), std::memory_order_relaxed);
+            lastBoundsW.store (jmax (1, bounds.getWidth()), std::memory_order_relaxed);
+            lastBoundsH.store (jmax (1, bounds.getHeight()), std::memory_order_relaxed);
+
             SetWindowPos ((HWND) nativeWindow->getNativeHandle(), nullptr,
                           bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
                           SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
 
             if (dcompHwnd != nullptr)
                 SetWindowPos (dcompHwnd, HWND_TOP,
+                              bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
+                              SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+
+            if (const HWND gdiHwnd = gdiFallbackHwnd.load (std::memory_order_acquire))
+                SetWindowPos (gdiHwnd, HWND_TOP,
                               bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
                               SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
@@ -759,25 +1042,68 @@ private:
     //==============================================================================
     void handleAsyncUpdate() override
     {
-        const bool useDComp = usingDCompNow.load (std::memory_order_acquire);
+        const bool useDComp  = usingDCompNow.load (std::memory_order_acquire);
+        const bool useGdi    = usingGdiFallbackNow.load (std::memory_order_acquire);
+        const bool wantTrans = wantTransparentCompNow.load (std::memory_order_acquire);
+
         if (useDComp && dcompHwnd != nullptr)
         {
             if (! IsWindowVisible (dcompHwnd))
                 ShowWindow (dcompHwnd, SW_SHOWNA);
             if (nativeWindow != nullptr)
                 nativeWindow->setVisible (false);
-            if (parentTopHwnd != nullptr && IsWindow (parentTopHwnd))
+            if (const HWND gdiHwnd = gdiFallbackHwnd.load (std::memory_order_acquire))
+                if (IsWindowVisible (gdiHwnd))
+                    ShowWindow (gdiHwnd, SW_HIDE);
+
+            if (wantTrans)
             {
-                RECT rc {};
-                if (GetClientRect (parentTopHwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top)
+                if (parentTopHwnd != nullptr && IsWindow (parentTopHwnd))
                 {
-                    if (HDC topDc = GetDCEx (parentTopHwnd, nullptr, DCX_CACHE))
+                    RECT rc {};
+                    if (GetClientRect (parentTopHwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top)
                     {
-                        PatBlt (topDc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, BLACKNESS);
-                        ReleaseDC (parentTopHwnd, topDc);
+                        if (HDC topDc = GetDCEx (parentTopHwnd, nullptr, DCX_CACHE))
+                        {
+                            PatBlt (topDc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, BLACKNESS);
+                            ReleaseDC (parentTopHwnd, topDc);
+                            patBltClearedTopHwnd = true;
+                        }
                     }
                 }
             }
+            else if (patBltClearedTopHwnd)
+            {
+                patBltClearedTopHwnd = false;
+                if (parentTopHwnd != nullptr && IsWindow (parentTopHwnd))
+                    RedrawWindow (parentTopHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
+        }
+        else if (useGdi)
+        {
+            HWND gdiHwnd = gdiFallbackHwnd.load (std::memory_order_acquire);
+            if (gdiHwnd == nullptr && parentTopHwnd != nullptr && IsWindow (parentTopHwnd) && getDCompChildWindowClass() != 0)
+            {
+                gdiHwnd = CreateWindowExW (WS_EX_TRANSPARENT,
+                                           L"Y2K_JuceGlDCompChild",
+                                           L"",
+                                           WS_CHILD,
+                                           lastBoundsX.load (std::memory_order_relaxed),
+                                           lastBoundsY.load (std::memory_order_relaxed),
+                                           lastBoundsW.load (std::memory_order_relaxed),
+                                           lastBoundsH.load (std::memory_order_relaxed),
+                                           parentTopHwnd,
+                                           nullptr,
+                                           GetModuleHandleW (nullptr),
+                                           nullptr);
+                gdiFallbackHwnd.store (gdiHwnd, std::memory_order_release);
+            }
+            if (gdiHwnd != nullptr && ! IsWindowVisible (gdiHwnd))
+                ShowWindow (gdiHwnd, SW_SHOWNA);
+            if (nativeWindow != nullptr)
+                nativeWindow->setVisible (false);
+            if (dcompHwnd != nullptr && IsWindowVisible (dcompHwnd))
+                ShowWindow (dcompHwnd, SW_HIDE);
         }
         else
         {
@@ -785,6 +1111,9 @@ private:
                 nativeWindow->setVisible (true);
             if (dcompHwnd != nullptr && IsWindowVisible (dcompHwnd))
                 ShowWindow (dcompHwnd, SW_HIDE);
+            if (const HWND gdiHwnd = gdiFallbackHwnd.load (std::memory_order_acquire))
+                if (IsWindowVisible (gdiHwnd))
+                    ShowWindow (gdiHwnd, SW_HIDE);
         }
     }
 
@@ -934,6 +1263,11 @@ private:
 
     void destroyDCompWindow() noexcept
     {
+        if (const HWND gdiHwnd = gdiFallbackHwnd.exchange (nullptr, std::memory_order_acq_rel))
+        {
+            if (IsWindow (gdiHwnd))
+                DestroyWindow (gdiHwnd);
+        }
         if (dcompHwnd != nullptr)
         {
             if (IsWindow (dcompHwnd))
@@ -1093,8 +1427,18 @@ private:
     int cachedSwapInterval = 1;
     HWND parentTopHwnd = nullptr;
     HWND dcompHwnd = nullptr;
+    std::atomic<HWND> gdiFallbackHwnd { nullptr };
+    std::atomic<int> lastBoundsX { 0 };
+    std::atomic<int> lastBoundsY { 0 };
+    std::atomic<int> lastBoundsW { 1 };
+    std::atomic<int> lastBoundsH { 1 };
     std::atomic<unsigned int> activeFrameBufferId { 0 };
     std::atomic<bool> usingDCompNow { false };
+    std::atomic<bool> usingGdiFallbackNow { false };
+    std::atomic<bool> wantTransparentCompNow { false };
+    std::atomic<bool> wantSwapChainFreeNow { false };
+    std::atomic<bool> lastAsyncTransparentState { false };
+    bool patBltClearedTopHwnd = false;
     WinDCompGlPresenter dcompPresenter;
 
     //==============================================================================

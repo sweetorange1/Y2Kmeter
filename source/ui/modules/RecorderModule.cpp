@@ -3,6 +3,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <cmath>
 
@@ -1264,6 +1265,52 @@ void RecorderModule::mouseDown (const juce::MouseEvent& e)
         toggleTake();   // 按下即开始 / 结束录制（松手只负责恢复视觉状态）
         repaint (hit.expanded (PinkXP::ui (4)));
     }
+}
+
+bool RecorderModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds().contains (panelPos))
+        return false;
+
+    const auto rects = computeRects (getContentBounds());
+    if (! rects.formatChip.isEmpty() && rects.formatChip.expanded (2).contains (panelPos))
+        return false;
+
+    const auto dotHit = getDotHitBounds();
+    if (! dotHit.isEmpty() && dotHit.contains (panelPos))
+        return false;
+
+    if ((durationSlider.isVisible() && durationSlider.getBounds().expanded (2).contains (panelPos))
+        || (saveButton.isVisible() && saveButton.getBounds().expanded (2).contains (panelPos))
+        || (openFolderButton.isVisible() && openFolderButton.getBounds().expanded (2).contains (panelPos))
+        || (exportMvButton.isVisible() && exportMvButton.getBounds().expanded (2).contains (panelPos)))
+        return false;
+
+    return true;
+}
+
+bool RecorderModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+
+    const auto content = getContentBounds();
+    const auto rects   = computeRects (content);
+    out.kind = (! rects.header.isEmpty() && panelPos.y <= rects.header.getBottom() + 4) ? 0 : 1;
+    out.rect = content.toFloat();
+    out.pos  = panelPos.toFloat();
+    return true;
+}
+
+void RecorderModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto deck = hit.rect.toNearestInt();
+    if (deck.getWidth() < 12 || deck.getHeight() < 12)
+        return;
+
+    ctx.addModuleActorCapped (
+        makeRecorderToyActor (hit.pos, deck, hit.kind, recorder.isTaking()),
+        6);
 }
 
 void RecorderModule::mouseUp (const juce::MouseEvent& e)

@@ -636,7 +636,7 @@ void StereoMapModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     settledSilent_ = false;
     buildGlSnapshot();
-    if (hoverActive || ! requestGlFrameOnly())
+    if (! requestGlFrameOnly())
         repaintFrameContent();
 }
 
@@ -1387,11 +1387,7 @@ void StereoMapModule::mouseDrag (const juce::MouseEvent& e)
 
 void StereoMapModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && bulletTimeActive)
-    {
-        bulletTimeActive = false;
-        repaint();
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void StereoMapModule::mouseDown (const juce::MouseEvent& e)
@@ -1401,9 +1397,8 @@ void StereoMapModule::mouseDown (const juce::MouseEvent& e)
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
 
-    // 只在"左键按在画布内部（避开边缘缩放热区与抽屉）"且模块互动未关闭时进入子弹时间
-    if (isToyInteractionEnabled()
-        && e.mods.isLeftButtonDown()
+    // 只在"左键按在画布内部（避开边缘缩放热区与抽屉）"时进入子弹时间（与 Toybox 点击特效开关解耦）
+    if (e.mods.isLeftButtonDown()
         && canvasBounds().contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
@@ -1532,6 +1527,94 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     if (plot.getWidth() < 8 || plot.getHeight() < 8)
         return;
 
+    constexpr int kToyBins = 96;
+    toyCurveScratch_.resize ((size_t) kToyBins);
+
+    const float yMin = (float) plot.getY() + 1.0f;
+    const float yMax = (float) plot.getBottom() - 1.0f;
+    const bool  isMono = (mode == Mode::cancel);
+    const float freq   = freqAt (normForX (hit.pos.x, plot));
+    const int   idx    = bandIndexForX (hit.pos.x, plot);
+    const bool  hasSignalAtClick = (idx >= 0
+                                    && idx < (int) strengthByBand.size()
+                                    && strengthByBand[(size_t) idx] > 0.02f);
+
+    juce::Colour leftOrPrimaryCol;
+    juce::Colour rightOrDangerCol;
+    juce::String freqPanTag = PinkXP::formatFreqHz (freq);
+
+    if (! isMono)
+    {
+        const float cy    = (float) plot.getCentreY();
+        const float halfH = (float) juce::jmax (1, plot.getHeight() / 2);
+        const int   n     = (int) panByBand.size();
+        for (int k = 0; k < kToyBins; ++k)
+        {
+            float pan = 0.0f;
+            if (n > 1)
+            {
+                const float f  = ((float) k / (float) (kToyBins - 1)) * (float) (n - 1);
+                const int   i0 = juce::jlimit (0, n - 1, (int) f);
+                const int   i1 = juce::jmin (n - 1, i0 + 1);
+                const float p0 = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i0]);
+                const float p1 = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i1]);
+                pan = p0 + (p1 - p0) * (f - (float) i0);
+            }
+            else if (n == 1)
+            {
+                pan = juce::jlimit (-1.0f, 1.0f, panByBand[0]);
+            }
+            toyCurveScratch_[(size_t) k] = juce::jlimit (yMin, yMax, cy - pan * halfH);
+        }
+
+        leftOrPrimaryCol = leftSideAnchor (colorMode);
+        rightOrDangerCol = rightSideAnchor (colorMode);
+
+        const float panVal = (hasSignalAtClick && idx < (int) panByBand.size())
+                                 ? juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) idx])
+                                 : panForY (hit.pos.y, plot);
+        const int panPct = juce::roundToInt (std::abs (panVal) * 100.0f);
+        if (panPct < 2)
+            freqPanTag << "  C";
+        else if (panVal > 0.0f)
+            freqPanTag << "  L" << panPct << "%";
+        else
+            freqPanTag << "  R" << panPct << "%";
+    }
+    else
+    {
+        const float baseY = (float) plot.getY() + 1.0f;
+        const float spanH = (float) juce::jmax (1, plot.getHeight() - 1);
+        const int   n     = (int) cancelByBand.size();
+        for (int k = 0; k < kToyBins; ++k)
+        {
+            float cancelVal = 0.0f;
+            if (n > 1)
+            {
+                const float f  = ((float) k / (float) (kToyBins - 1)) * (float) (n - 1);
+                const int   i0 = juce::jlimit (0, n - 1, (int) f);
+                const int   i1 = juce::jmin (n - 1, i0 + 1);
+                const float c0 = juce::jlimit (0.0f, 1.0f, cancelByBand[(size_t) i0]);
+                const float c1 = juce::jlimit (0.0f, 1.0f, cancelByBand[(size_t) i1]);
+                cancelVal = c0 + (c1 - c0) * (f - (float) i0);
+            }
+            else if (n == 1)
+            {
+                cancelVal = juce::jlimit (0.0f, 1.0f, cancelByBand[0]);
+            }
+            toyCurveScratch_[(size_t) k] = juce::jlimit (yMin, yMax, baseY + cancelToDisplay (cancelVal) * spanH);
+        }
+
+        const SideRamp sev = makeSeverityRamp();
+        leftOrPrimaryCol = sampleRamp (sev, 0.08f);
+        rightOrDangerCol = sampleRamp (sev, 0.92f);
+
+        const float keep = (hasSignalAtClick && idx < (int) cancelByBand.size())
+                               ? (1.0f - juce::jlimit (0.0f, 1.0f, cancelByBand[(size_t) idx]))
+                               : juce::jlimit (0.0f, 1.0f, compatForY (hit.pos.y, plot));
+        freqPanTag << "  " << formatPercent (keep) << " MONO";
+    }
+
     juce::Component::SafePointer<StereoMapModule> safe (this);
     auto isSlowMo = [safe]() -> bool
     {
@@ -1539,7 +1622,9 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     };
 
     ctx.addModuleActorCapped (
-        makeStereoMapBeamActor (hit.pos, plot, mode == Mode::cancel, std::move (isSlowMo)),
+        makeStereoMapToyActor (hit.pos, plot, isMono, toyCurveScratch_,
+                               leftOrPrimaryCol, rightOrDangerCol, freqPanTag,
+                               std::move (isSlowMo)),
         6);
 }
 

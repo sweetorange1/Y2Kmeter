@@ -176,9 +176,14 @@ public:
                                                 c.useMultisampling, c.versionRequired));
 
         if (nativeContext->createdOk())
+        {
             context.nativeContext = nativeContext.get();
+            context.currentCachedImage.store (this, std::memory_order_release);
+        }
         else
+        {
             nativeContext.reset();
+        }
 
         refreshDisplayLinkConnection();
     }
@@ -186,6 +191,8 @@ public:
     ~CachedImage() override
     {
         stop();
+        CachedImage* expected = this;
+        context.currentCachedImage.compare_exchange_strong (expected, nullptr, std::memory_order_acq_rel);
     }
 
     //==============================================================================
@@ -540,7 +547,8 @@ public:
            #if JUCE_WINDOWS
             nativeContext->prepareFrameTarget (viewportArea.getWidth(),
                                                viewportArea.getHeight(),
-                                               context.isTransparentCompositionEnabled());
+                                               context.isTransparentCompositionEnabled(),
+                                               context.isSwapChainFreeCompositionEnabled());
            #endif
 
             if (context.renderer != nullptr)
@@ -1341,10 +1349,13 @@ public:
 
     void detach()
     {
-        auto& comp = *getComponent();
-        stop();
-        detail::ComponentHelpers::releaseAllCachedImageResources (comp);
-        comp.setCachedComponentImage (nullptr);
+        if (auto* comp = getComponent())
+        {
+            stop();
+            detail::ComponentHelpers::releaseAllCachedImageResources (*comp);
+            comp->setCachedComponentImage (nullptr);
+        }
+        context.currentCachedImage.store (nullptr, std::memory_order_release);
         context.nativeContext = nullptr;
     }
 
@@ -1638,6 +1649,7 @@ void OpenGLContext::detach()
         attachment.reset();
     }
 
+    currentCachedImage.store (nullptr, std::memory_order_release);
     nativeContext = nullptr;
 }
 
@@ -1702,6 +1714,17 @@ bool OpenGLContext::isTransparentCompositionEnabled() const noexcept
     return transparentCompositionEnabled.load (std::memory_order_acquire);
 }
 
+void OpenGLContext::setSwapChainFreeCompositionEnabled (bool shouldEnable) noexcept
+{
+    if (swapChainFreeCompositionEnabled.exchange (shouldEnable, std::memory_order_acq_rel) != shouldEnable)
+        triggerRepaint();
+}
+
+bool OpenGLContext::isSwapChainFreeCompositionEnabled() const noexcept
+{
+    return swapChainFreeCompositionEnabled.load (std::memory_order_acquire);
+}
+
 void OpenGLContext::triggerRepaint()
 {
     if (auto* cachedImage = getCachedImage())
@@ -1742,6 +1765,9 @@ bool OpenGLContext::isCoreProfile() const
 
 OpenGLContext::CachedImage* OpenGLContext::getCachedImage() const noexcept
 {
+    if (auto* ci = currentCachedImage.load (std::memory_order_acquire))
+        return ci;
+
     if (auto* comp = getTargetComponent())
         return CachedImage::get (*comp);
 
@@ -1769,6 +1795,9 @@ ReferenceCountedObject* OpenGLContext::getAssociatedObject (const char* name) co
     // This method must only be called from an openGL rendering callback.
     jassert (c != nullptr && nativeContext != nullptr);
     jassert (getCurrentContext() != nullptr);
+
+    if (c == nullptr || name == nullptr)
+        return nullptr;
 
     auto index = c->associatedObjectNames.indexOf (name);
     return index >= 0 ? c->associatedObjects.getUnchecked (index).get() : nullptr;
@@ -1875,19 +1904,20 @@ namespace
             }
         }
 
-        static OverlayShaderProgram& select (OpenGLContext& context)
+        static ReferenceCountedObjectPtr<OverlayShaderProgram> select (OpenGLContext& context)
         {
             static const char programValueID[] = "juceGLComponentOverlayShader";
-            auto* prog = static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID));
+            ReferenceCountedObjectPtr<OverlayShaderProgram> prog (
+                static_cast<OverlayShaderProgram*> (context.getAssociatedObject (programValueID)));
 
             if (prog == nullptr)
             {
                 prog = new OverlayShaderProgram (context);
-                context.setAssociatedObject (programValueID, prog);
+                context.setAssociatedObject (programValueID, prog.get());
             }
 
             prog->program.use();
-            return *prog;
+            return prog;
         }
 
         struct BuiltProgram final : public OpenGLShaderProgram
@@ -2000,7 +2030,8 @@ static void copyTextureImpl (OpenGLContext& ctx,
                 glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVao);
         }
 
-        auto& overlay = OverlayShaderProgram::select (ctx);
+        auto overlayPtr = OverlayShaderProgram::select (ctx);
+        auto& overlay = *overlayPtr;
         overlay.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
 
         const bool useVao = (overlay.quadVao != 0);

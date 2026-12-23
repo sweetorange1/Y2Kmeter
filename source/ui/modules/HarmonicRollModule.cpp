@@ -2789,19 +2789,7 @@ void HarmonicRollModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 
 void HarmonicRollModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled)
-    {
-        releasePianoKey();
-        holdFreeze.release();
-        if (hoveredKeyMidi >= 0)
-        {
-            hoveredKeyMidi = -1;
-            setMouseCursor (juce::MouseCursor::NormalCursor);
-        }
-        if (wantsGlSnapshot())
-            buildGlSnapshot();
-        repaintFrameContent();
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void HarmonicRollModule::mouseMove (const juce::MouseEvent& e)
@@ -2813,7 +2801,7 @@ void HarmonicRollModule::mouseMove (const juce::MouseEvent& e)
                               || (e.mods.isAltDown() && ! isLayoutLockedInHost());
     const auto panes = computePaneRects (canvasBounds());
     const bool inside = ! blockedByChrome && showRoll && panes.roll.contains (hoverPos);
-    const int nextHoveredKey = (! blockedByChrome && isToyInteractionEnabled()) ? hitTestPianoKey (hoverPos) : -1;
+    const int nextHoveredKey = (! blockedByChrome) ? hitTestPianoKey (hoverPos) : -1;
     const bool keyChanged = (nextHoveredKey != hoveredKeyMidi);
     hoveredKeyMidi = nextHoveredKey;
 
@@ -2846,7 +2834,7 @@ void HarmonicRollModule::mouseDrag (const juce::MouseEvent& e)
     const auto panes = computePaneRects (canvasBounds());
     hoverActive = showRoll && panes.roll.contains (hoverPos);
 
-    if (isToyInteractionEnabled() && pressedKeyMidi >= kMinMidi && showRoll && ! panes.roll.isEmpty())
+    if (pressedKeyMidi >= kMinMidi && showRoll && ! panes.roll.isEmpty())
     {
         // 在琴键区按住上下拖动时支持顺滑滑音（glissando），水平轻微偏移仍锁定在琴键条内
         const int keyW = keyStripWidthFor (panes.roll);
@@ -2858,8 +2846,8 @@ void HarmonicRollModule::mouseDrag (const juce::MouseEvent& e)
             hoveredKeyMidi = nextMidi;
             pressPianoKey (nextMidi);
 
-            // 若 Toybox 已在本面板活跃，滑音经过的每个新键同步发射正弦波脉冲
-            if (toyState != nullptr)
+            // 若 Toybox 互动开启且已在本面板活跃，滑音经过的每个新键同步发射正弦波脉冲
+            if (isToyInteractionEnabled() && toyState != nullptr)
             {
                 const float hz = y2k::harmonic::midiToFreq ((float) nextMidi);
                 const auto col = noteColour (nextMidi, 1.0f);
@@ -2904,7 +2892,7 @@ void HarmonicRollModule::mouseDown (const juce::MouseEvent& e)
     ModulePanel::mouseDown (e);
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
-    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown() || getControlDrawerBounds().contains (e.getPosition()))
+    if (! e.mods.isLeftButtonDown() || getControlDrawerBounds().contains (e.getPosition()))
         return;
 
     const int keyMidi = hitTestPianoKey (e.getPosition());

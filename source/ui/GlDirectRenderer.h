@@ -105,6 +105,10 @@ public:
             glBindBuffer (GL_ARRAY_BUFFER, 0);
             glGenBuffers (1, &quadVbo_);
 
+            GLint queriedMaxTex = 4096;
+            glGetIntegerv (GL_MAX_TEXTURE_SIZE, &queriedMaxTex);
+            maxTexSize_ = juce::jlimit (2048, 8192, (int) queriedMaxTex);
+
             glReady_ = (posAttrib_ >= 0 && colAttrib_ >= 0);
         }
 
@@ -561,13 +565,21 @@ public:
         {
             shader_->use();
 
-            // Large canvases (> 750x500 = 375k logical px) are already crisp at 1x FBO;
-            // capping 2x SSAA here avoids 59 MB (5120x2880) FBO allocations & blits at 2560x1440.
-            const bool needSsaa = ((juce::int64) snap->logicalW * (juce::int64) snap->logicalH
-                                   <= 750 * 500);
-            const int kSsaa = needSsaa ? 2 : 1;
-            const int fboW  = snap->logicalW * kSsaa;
-            const int fboH  = snap->logicalH * kSsaa;
+            // Large canvases (> 750x500 = 375k logical px) skip 2x SSAA, but on 125%/150%/200%
+            // HiDPI displays we still scale the offscreen FBO to at least native physical DPI
+            // (clamped to <= 4096 / GL_MAX_TEXTURE_SIZE) so 4K fullscreen stays 1:1 razor-sharp
+            // while 100% DPI (dpiScale == 1.0f) remains bit-for-bit identical.
+            const bool  needSsaa    = ((juce::int64) snap->logicalW * (juce::int64) snap->logicalH
+                                       <= 750 * 500);
+            const float safeDpi     = (dpiScale > 0.0f && std::isfinite (dpiScale)) ? dpiScale : 1.0f;
+            const float targetScale = needSsaa ? juce::jmax (2.0f, safeDpi) : juce::jmax (1.0f, safeDpi);
+            const int   maxFboDim   = juce::jmin (4096, maxTexSize_);
+            const int   fboW        = juce::jlimit (1, maxFboDim,
+                                                    juce::roundToInt ((float) snap->logicalW * targetScale));
+            const int   fboH        = juce::jlimit (1, maxFboDim,
+                                                    juce::roundToInt ((float) snap->logicalH * targetScale));
+            const float fboScaleX   = (float) fboW / (float) snap->logicalW;
+            const float fboScaleY   = (float) fboH / (float) snap->logicalH;
 
             if (gpu.glFbo == 0 || gpu.glFboW != fboW || gpu.glFboH != fboH)
             {
@@ -614,9 +626,9 @@ public:
             }
             glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             ndcUniform_->set (2.0f / (float) fboW, 2.0f / (float) fboH, -1.0f, -1.0f);
-            transformUniform_->set ((float) kSsaa, (float) -kSsaa,
-                                    -(float) snap->canvasLocal.getX() * (float) kSsaa,
-                                    (float) (fboH + snap->canvasLocal.getY() * kSsaa));
+            transformUniform_->set (fboScaleX, -fboScaleY,
+                                    -(float) snap->canvasLocal.getX() * fboScaleX,
+                                    (float) fboH + (float) snap->canvasLocal.getY() * fboScaleY);
             snapUniform_->set (0.0f);
 
             if (needUpload && ! snap->vertices.empty())
@@ -1289,6 +1301,7 @@ private:
     int posAttrib_ = 0, colAttrib_ = 1;
     int texPosAttrib_ = 0, texUvAttrib_ = 1;
     int fxPosAttrib_ = -1, fxUvAttrib_ = -1;
+    int maxTexSize_  = 4096;
 
     bool initChecked_ = false;
     bool glReady_     = false;

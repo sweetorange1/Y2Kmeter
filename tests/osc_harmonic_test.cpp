@@ -559,13 +559,17 @@ void testUniversalInteractTabAndPersistence()
     osc.setHold (true);
     check (osc.isHoldActive(), "osc hold active before disabling interaction");
     osc.setToyInteractionEnabled (false);
-    check (! osc.isHoldActive(), "disabling interaction cancels active oscilloscope hold");
+    check (osc.isHoldActive() && ! osc.toyAccepts ({ 190, 130 }),
+           "disabling Toybox interaction preserves active oscilloscope hold slow-mo while blocking toyAccepts");
+    osc.setHold (false);
 
     harm.setBounds (0, 0, 620, 320);
     harm.pressPianoKey (69);
     check (harm.getPressedKeyMidi() == 69, "piano key pressed before disabling interaction");
     harm.setToyInteractionEnabled (false);
-    check (harm.getPressedKeyMidi() == -1, "disabling interaction releases pressed piano key");
+    check (harm.getPressedKeyMidi() == 69 && ! harm.toyAccepts ({ 310, 120 }),
+           "disabling Toybox interaction preserves pressed piano key audition while blocking toyAccepts");
+    harm.releasePianoKey();
 
     // 持久化完整往返（含从旧存档无字段时正确还原回默认值）
     const auto savedSpec = spec.savePersistentState();

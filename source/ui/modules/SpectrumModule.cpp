@@ -1290,9 +1290,9 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     lastSettledSilentKey_ = 0;
-    // v2.9.4：同步生成 GL 直渲染快照
+    // v2.9.4：同步生成 GL 直渲染快照（悬停标尺仅依赖鼠标坐标，由 mouseMove/mouseExit 局部标脏，静止悬停免每帧重绘组件层）
     buildGlSnapshot();
-    if (hoverActive || ! requestGlFrameOnly())
+    if (! requestGlFrameOnly())
         repaintFrameContent();
 }
 
@@ -2804,12 +2804,7 @@ void SpectrumModule::mouseDrag (const juce::MouseEvent& e)
 // ----------------------------------------------------------
 void SpectrumModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && bulletTimeActive)
-    {
-        bulletTimeActive = false;
-        buildGlSnapshot();
-        repaintFrameContent();
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void SpectrumModule::mouseDown (const juce::MouseEvent& e)
@@ -2819,11 +2814,10 @@ void SpectrumModule::mouseDown (const juce::MouseEvent& e)
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
 
-    // 只在"左键按在频谱画布内（避开边缘缩放热区与抽屉）"且模块互动未关闭时进入子弹时间：
+    // 只在"左键按在频谱画布内（避开边缘缩放热区与抽屉）"时进入子弹时间（按住慢放与 Toybox 点击特效开关解耦）：
     //   工具栏按钮 / 标题栏 / 边缘的按下交给基类逻辑（拖动、resize），
     //   不触发减速（JUCE 的按钮点击先于本组件的 mouseDown，互不干扰）。
-    if (isToyInteractionEnabled()
-        && e.mods.isLeftButtonDown()
+    if (e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {

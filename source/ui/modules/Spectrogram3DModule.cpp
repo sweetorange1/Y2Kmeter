@@ -1061,6 +1061,8 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
     s.setProperty ("fftMode",      (int) fftMode, nullptr);
     s.setProperty ("freqRange",    freqRange, nullptr);
     s.setProperty ("showLabels",   showLabels, nullptr);
+    if (! viewDragEnabled_)
+        s.setProperty ("viewDrag", false, nullptr);
     return s;
 }
 
@@ -1129,6 +1131,12 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("fftMode"))     fftMode       = (FftMode) juce::jlimit (0, 3, (int) state.getProperty ("fftMode"));
     if (state.hasProperty ("freqRange"))   freqRange     = juce::jlimit (0, 3, (int) state.getProperty ("freqRange"));
     if (state.hasProperty ("showLabels"))  showLabels    = (bool) state.getProperty ("showLabels");
+    viewDragEnabled_ = (bool) state.getProperty ("viewDrag", true);
+    if (! viewDragEnabled_ && draggingCamera_)
+    {
+        draggingCamera_ = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
 
     buildMagLut();
     rebuildBinTiltGain();
@@ -1216,6 +1224,12 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::toggle ("showLabels", "Labels",
         "Show 3D perspective frequency ticks and camera hints. Turn OFF for a clean borderless sculpture.")
         .in ("Axis"));
+
+    // ---- Interact（三维视角拖拽独立开关，与 Toybox 点击特效解耦）----
+    out.push_back (ParamDef::toggle ("viewDrag", "View drag",
+        "ON: drag inside the 3D canvas to orbit view angle, scroll wheel to zoom, double-click to reset. "
+        "OFF: lock the 3D camera so mouse clicks pass through cleanly.")
+        .in ("Interact"));
 }
 
 double Spectrogram3DModule::getParamValue (const juce::String& id) const
@@ -1239,6 +1253,7 @@ double Spectrogram3DModule::getParamValue (const juce::String& id) const
     if (id == "fftScale")     return (double) (int) fftScale;
     if (id == "freqRange")    return (double) freqRange;
     if (id == "showLabels")   return showLabels ? 1.0 : 0.0;
+    if (id == "viewDrag")     return viewDragEnabled_ ? 1.0 : 0.0;
     return 0.0;
 }
 
@@ -1293,6 +1308,7 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     else if (id == "fftScale")    { fftScale = y2k::fscale::fromIndex (juce::roundToInt (v)); rebuildBinTiltGain(); }
     else if (id == "freqRange")   { freqRange = juce::jlimit (0, 3, juce::roundToInt (v)); rebuildBinTiltGain(); }
     else if (id == "showLabels")  { showLabels = (v >= 0.5); }
+    else if (id == "viewDrag")    { setViewDragEnabled (v >= 0.5); return; }
     else return;
 
     imageCacheDirty = true;
@@ -1569,9 +1585,12 @@ juce::Colour Spectrogram3DModule::themeValueToColour (float t) noexcept
 // ----------------------------------------------------------
 // 交互事件：画布左键拖拽 360° 轨道旋转 + 滚轮缩放 + 双击复位（受 View drag 开关控制）
 // ----------------------------------------------------------
-void Spectrogram3DModule::onToyInteractionEnabledChanged (bool enabled)
+void Spectrogram3DModule::setViewDragEnabled (bool enabled)
 {
-    if (! enabled)
+    if (viewDragEnabled_ == enabled)
+        return;
+    viewDragEnabled_ = enabled;
+    if (! viewDragEnabled_)
     {
         velYawDeg_       = 0.0f;
         velPitchDeg_     = 0.0f;
@@ -1582,13 +1601,19 @@ void Spectrogram3DModule::onToyInteractionEnabledChanged (bool enabled)
             setMouseCursor (juce::MouseCursor::NormalCursor);
         }
     }
+    refreshControlPanel();
+}
+
+void Spectrogram3DModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    juce::ignoreUnused (enabled);
 }
 
 void Spectrogram3DModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
 
-    if (! isToyInteractionEnabled())
+    if (! viewDragEnabled_)
         return;
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
@@ -1612,7 +1637,7 @@ void Spectrogram3DModule::mouseDown (const juce::MouseEvent& e)
 
 void Spectrogram3DModule::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! isToyInteractionEnabled() || isPanelChromePointerActive())
+    if (! viewDragEnabled_ || isPanelChromePointerActive())
     {
         if (draggingCamera_)
         {
@@ -1674,7 +1699,7 @@ void Spectrogram3DModule::onResetExtraDefaults()
 
 void Spectrogram3DModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (! isToyInteractionEnabled()
+    if (! viewDragEnabled_
         || e.mods.isCtrlDown() || e.mods.isCommandDown()
         || getControlDrawerBounds().contains (e.getPosition()))
     {
@@ -4411,8 +4436,13 @@ void Spectrogram3DModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle
         const bool upscaling = (cached3DImage.getWidth() != canvas.getWidth())
                             || (cached3DImage.getHeight() != canvas.getHeight());
         const int64_t canvasPixels = (int64_t) canvas.getWidth() * (int64_t) canvas.getHeight();
-        if (upscaling && (canvasPixels > 360000 || ! isSoftwarePaintTarget()))
-            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        if (upscaling)
+        {
+            if (canvasPixels <= 360000 && ! isSoftwarePaintTarget())
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            else
+                g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+        }
 
         g.setOpacity (1.0f);
         g.drawImage (cached3DImage,
@@ -4606,12 +4636,17 @@ void Spectrogram3DModule::renderToImage (juce::Rectangle<int> canvas)
     const auto& tokens  = PinkXP::getSkinTokens();
     const bool  isGlass = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool  hasFx   = tokens.hasCanvasFx();
-    const float diagRef = (areaF > 800000.0f) ? (isGlass ? 430.0f : 480.0f)
-                                              : ((areaF > 500000.0f) ? 580.0f : 680.0f);
+    const bool  offline = isSoftwarePaintTarget();
+    const float diagRef = offline
+                              ? 1800.0f
+                              : ((areaF > 800000.0f) ? (isGlass ? 980.0f : 1120.0f)
+                                                     : ((areaF > 500000.0f) ? 840.0f : 680.0f));
     float scale         = juce::jmin (1.0f, diagRef / juce::jmax (diagRef, diag));
-    const float maxRasterPixels = (areaF > 800000.0f)
-                                      ? (isGlass ? 90000.0f : (hasFx ? 115000.0f : 135000.0f))
-                                      : 220000.0f;
+    const float maxRasterPixels = offline
+                                      ? 1350000.0f
+                                      : ((areaF > 800000.0f)
+                                             ? (isGlass ? 420000.0f : (hasFx ? 480000.0f : 560000.0f))
+                                             : ((areaF > 500000.0f) ? 340000.0f : 220000.0f));
     if (areaF * scale * scale > maxRasterPixels)
         scale = std::sqrt (maxRasterPixels / areaF);
     scale = juce::jlimit (0.08f, 1.0f, scale);

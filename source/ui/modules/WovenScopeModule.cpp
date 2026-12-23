@@ -2,6 +2,7 @@
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1214,11 +1215,110 @@ void WovenScopeModule::mouseExit (const juce::MouseEvent& e)
 
 void WovenScopeModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled && hold.active)
+    juce::ignoreUnused (enabled);
+}
+
+bool WovenScopeModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos) || getControlDrawerBounds().contains (panelPos))
+        return false;
+    if (isOverSeam (panelPos))
+        return false;
+    return getCanvasBounds (getContentBounds()).contains (panelPos);
+}
+
+bool WovenScopeModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+    const auto geom = computeLayout (getCanvasBounds (getContentBounds()));
+    if (! geom.valid)
+        return false;
+
+    const auto pf = panelPos.toFloat();
+    if (! geom.historyRect.isEmpty() && geom.historyRect.contains (pf))
     {
-        hold.release();
-        markVisualDirtyAndRequestFrame();
+        out.kind = 0;
+        out.rect = geom.historyRect;
+        out.pos  = pf;
+        return true;
     }
+    if (! geom.scopeRect.isEmpty() && geom.scopeRect.contains (pf))
+    {
+        out.kind = 1;
+        out.rect = geom.scopeRect;
+        out.pos  = pf;
+        return true;
+    }
+    return false;
+}
+
+void WovenScopeModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto zr = hit.rect.toNearestInt();
+    const int w = zr.getWidth();
+    if (w < 8 || zr.getHeight() < 8)
+        return;
+
+    std::vector<float> topOrStrandY ((size_t) w, zr.getCentreY() * 1.0f);
+    std::vector<float> botY;
+
+    if (hit.kind == 0)
+    {
+        botY.assign ((size_t) w, (float) zr.getCentreY());
+        if (! renderIR_.solidCols.empty())
+        {
+            for (const auto& sc : renderIR_.solidCols)
+            {
+                if (! sc.active)
+                    continue;
+                const int ix = juce::roundToInt (sc.x) - zr.getX();
+                if (ix >= 0 && ix < w)
+                {
+                    topOrStrandY[(size_t) ix] = sc.topY;
+                    botY[(size_t) ix]         = sc.botY;
+                }
+            }
+        }
+        else if (! renderIR_.bars.empty())
+        {
+            for (const auto& b : renderIR_.bars)
+            {
+                const int i0 = juce::jmax (0, (int) std::floor (b.x) - zr.getX());
+                const int i1 = juce::jmin (w - 1, (int) std::ceil (b.x + b.w) - zr.getX());
+                for (int ix = i0; ix <= i1; ++ix)
+                {
+                    topOrStrandY[(size_t) ix] = b.topY;
+                    botY[(size_t) ix]         = b.botY;
+                }
+            }
+        }
+    }
+    else
+    {
+        if (renderIR_.activeStrands > 0 && ! renderIR_.strands[0].pts.empty())
+        {
+            const auto& pts = renderIR_.strands[0].pts;
+            const size_t np = pts.size();
+            for (int ix = 0; ix < w; ++ix)
+            {
+                const float u = (w > 1) ? ((float) ix / (float) (w - 1)) : 0.0f;
+                const float fi = u * (float) (np - 1);
+                const size_t i0 = (size_t) juce::jlimit (0, (int) np - 1, (int) std::floor (fi));
+                const size_t i1 = juce::jmin (np - 1, i0 + 1);
+                const float f = fi - (float) i0;
+                topOrStrandY[(size_t) ix] = pts[i0].y + (pts[i1].y - pts[i0].y) * f;
+            }
+        }
+    }
+
+    juce::Component::SafePointer<WovenScopeModule> safe (this);
+    auto isSlowMo = [safe]() -> bool
+    {
+        return safe != nullptr && safe->hold.active;
+    };
+    ctx.addModuleActorCapped (
+        makeWovenScopeToyActor (hit.pos, zr, hit.kind, topOrStrandY, botY, std::move (isSlowMo)), 6);
 }
 
 void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
@@ -1242,13 +1342,10 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (isToyInteractionEnabled())
-    {
-        hold.press();
-        clearPendingColumns();
-        resetAccumulator();
-        markVisualDirtyAndRequestFrame();
-    }
+    hold.press();
+    clearPendingColumns();
+    resetAccumulator();
+    markVisualDirtyAndRequestFrame();
 }
 
 void WovenScopeModule::mouseDrag (const juce::MouseEvent& e)
@@ -3803,6 +3900,8 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     }
 
     const juce::int64 swCanvasArea = (juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight();
+    const bool offlineTarget   = isSoftwarePaintTarget();
+    const bool enlargedHiFiCpu = offlineTarget || (swCanvasArea > 360000);
 
     auto drawStrandCpu = [&] (const StrandIR& st, StrandPass pass)
     {
@@ -3838,10 +3937,10 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         if (baseAlpha <= 0.004f)
             return;
 
-        const int kChunk = (swCanvasArea > 900000) ? 18 : (swCanvasArea > 360000 ? 12 : 6);
-        const auto joinStyle = (swCanvasArea > 360000) ? juce::PathStrokeType::beveled : juce::PathStrokeType::curved;
-        const auto capStyle  = (swCanvasArea > 360000 && strokeW <= 2.4f) ? juce::PathStrokeType::butt : juce::PathStrokeType::rounded;
-        const juce::PathStrokeType strandStroke (strokeW, joinStyle, capStyle);
+        const int kChunk = enlargedHiFiCpu ? 4 : 6;
+        const juce::PathStrokeType strandStroke (strokeW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        juce::Path path;
+        path.preallocateSpace ((kChunk + 2) * 3);
         for (int i = 0; i < n - 1; i += kChunk)
         {
             const int end = juce::jmin (n - 1, i + kChunk);
@@ -3857,7 +3956,7 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
             if (avgA <= 0.005f)
                 continue;
 
-            juce::Path path;
+            path.clear();
             path.startNewSubPath (st.pts[(size_t) i].x, st.pts[(size_t) i].y);
             for (int k = i + 1; k <= end; ++k)
                 path.lineTo (st.pts[(size_t) k].x, st.pts[(size_t) k].y);
@@ -3886,30 +3985,50 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     {
         const auto& cols = renderIR_.solidCols;
         const int n = (int) cols.size();
-        const int kChunk = (swCanvasArea > 900000) ? 16 : (swCanvasArea > 360000 ? 10 : 3);
+        const int kChunk = enlargedHiFiCpu
+                               ? ((offlineTarget || swCanvasArea <= 2200000) ? 1 : 2)
+                               : 3;
+        juce::Path scratchPoly, topRidge, botRidge;
+        scratchPoly.preallocateSpace ((kChunk * 2 + 4) * 3);
+        topRidge.preallocateSpace ((kChunk + 2) * 3);
+        botRidge.preallocateSpace ((kChunk + 2) * 3);
+        const juce::PathStrokeType ridgeStroke (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
 
         auto drawSolidChunk = [&] (int i0, int i1, float expandY, juce::Colour colOverride,
                                    bool useOverride, float alphaMul, bool rmsOnly, bool useVGrad)
         {
-            juce::Path p;
+            scratchPoly.clear();
             float minY = geom.midY, maxY = geom.midY;
-            p.startNewSubPath (cols[(size_t) i0].x,
-                               (rmsOnly ? cols[(size_t) i0].rmsTopY : cols[(size_t) i0].topY) - expandY);
+            scratchPoly.startNewSubPath (cols[(size_t) i0].x,
+                                         (rmsOnly ? cols[(size_t) i0].rmsTopY : cols[(size_t) i0].topY) - expandY);
             for (int k = i0; k <= i1; ++k)
             {
                 const float ty = (rmsOnly ? cols[(size_t) k].rmsTopY : cols[(size_t) k].topY) - expandY;
                 const float by = (rmsOnly ? cols[(size_t) k].rmsBotY : cols[(size_t) k].botY) + expandY;
                 if (k > i0)
-                    p.lineTo (cols[(size_t) k].x, ty);
+                    scratchPoly.lineTo (cols[(size_t) k].x, ty);
                 if (ty < minY) minY = ty;
                 if (by > maxY) maxY = by;
             }
             for (int k = i1; k >= i0; --k)
-                p.lineTo (cols[(size_t) k].x,
-                          (rmsOnly ? cols[(size_t) k].rmsBotY : cols[(size_t) k].botY) + expandY);
-            p.closeSubPath();
+                scratchPoly.lineTo (cols[(size_t) k].x,
+                                    (rmsOnly ? cols[(size_t) k].rmsBotY : cols[(size_t) k].botY) + expandY);
+            scratchPoly.closeSubPath();
 
             const int mid = (i0 + i1) / 2;
+            const bool pairBlend = enlargedHiFiCpu && (i1 == i0 + 1)
+                                && (rmsOnly ? (cols[(size_t) i0].hasRms && cols[(size_t) i1].hasRms)
+                                            : (cols[(size_t) i0].active && cols[(size_t) i1].active));
+            const juce::Colour peakCol = pairBlend
+                                             ? cols[(size_t) i0].peakColour.interpolatedWith (cols[(size_t) i1].peakColour, 0.5f)
+                                             : cols[(size_t) mid].peakColour;
+            const juce::Colour baseCol = pairBlend
+                                             ? cols[(size_t) i0].baseColour.interpolatedWith (cols[(size_t) i1].baseColour, 0.5f)
+                                             : cols[(size_t) mid].baseColour;
+            const juce::Colour coreCol = pairBlend
+                                             ? cols[(size_t) i0].coreColour.interpolatedWith (cols[(size_t) i1].coreColour, 0.5f)
+                                             : cols[(size_t) mid].coreColour;
+
             float sumA = 0.0f;
             int   cntA = 0;
             for (int k = i0; k <= i1; ++k)
@@ -3926,29 +4045,27 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
 
             if (rmsOnly && (maxY - minY) > 2.0f)
             {
-                const auto& mc = cols[(size_t) mid];
                 const float midFrac = clamp01 ((geom.midY - minY) / (maxY - minY));
-                juce::ColourGradient grad (mc.coreColour.withAlpha (0.0f), 0.0f, minY,
-                                           mc.coreColour.withAlpha (0.0f), 0.0f, maxY, false);
-                grad.addColour (midFrac, mc.coreColour.withAlpha (clamp01 (avgA)));
+                juce::ColourGradient grad (coreCol.withAlpha (0.0f), 0.0f, minY,
+                                           coreCol.withAlpha (0.0f), 0.0f, maxY, false);
+                grad.addColour (midFrac, coreCol.withAlpha (clamp01 (avgA)));
                 g.setGradientFill (grad);
             }
             else if (useVGrad && (maxY - minY) > 2.0f)
             {
-                const auto& mc = cols[(size_t) mid];
                 const float midFrac = clamp01 ((geom.midY - minY) / (maxY - minY));
-                juce::ColourGradient grad (mc.peakColour.withAlpha (clamp01 (avgA)), 0.0f, minY,
-                                           mc.peakColour.withAlpha (clamp01 (avgA)), 0.0f, maxY, false);
-                grad.addColour (midFrac, mc.baseColour.withAlpha (clamp01 (avgA * 0.90f)));
+                juce::ColourGradient grad (peakCol.withAlpha (clamp01 (avgA)), 0.0f, minY,
+                                           peakCol.withAlpha (clamp01 (avgA)), 0.0f, maxY, false);
+                grad.addColour (midFrac, baseCol.withAlpha (clamp01 (avgA * 0.90f)));
                 g.setGradientFill (grad);
             }
             else
             {
                 const auto base = useOverride ? colOverride
-                                              : (rmsOnly ? cols[(size_t) mid].coreColour : cols[(size_t) mid].peakColour);
+                                              : (rmsOnly ? coreCol : peakCol);
                 g.setColour (base.withAlpha (clamp01 (avgA)));
             }
-            g.fillPath (p);
+            g.fillPath (scratchPoly);
         };
 
         for (int i = 0; i < n - 1; i += kChunk)
@@ -3975,10 +4092,18 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
             // Crisp luminous ridge contour along top & bottom envelope
             const int mid = (i + end) / 2;
             const auto& mc = cols[(size_t) mid];
-            const float ridgeA = clamp01 (mc.alpha * (0.44f + 0.54f * mc.energy));
+            const bool pairBlend = enlargedHiFiCpu && (end == i + 1)
+                                && cols[(size_t) i].active && cols[(size_t) end].active;
+            const float effAlpha  = pairBlend ? 0.5f * (cols[(size_t) i].alpha  + cols[(size_t) end].alpha)  : mc.alpha;
+            const float effEnergy = pairBlend ? 0.5f * (cols[(size_t) i].energy + cols[(size_t) end].energy) : mc.energy;
+            const juce::Colour contourCol = pairBlend
+                                                ? cols[(size_t) i].contourColour.interpolatedWith (cols[(size_t) end].contourColour, 0.5f)
+                                                : mc.contourColour;
+            const float ridgeA = clamp01 (effAlpha * (0.44f + 0.54f * effEnergy));
             if (ridgeA > 0.01f)
             {
-                juce::Path topRidge, botRidge;
+                topRidge.clear();
+                botRidge.clear();
                 topRidge.startNewSubPath (cols[(size_t) i].x, cols[(size_t) i].topY);
                 botRidge.startNewSubPath (cols[(size_t) i].x, cols[(size_t) i].botY);
                 for (int k = i + 1; k <= end; ++k)
@@ -3986,12 +4111,9 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
                     topRidge.lineTo (cols[(size_t) k].x, cols[(size_t) k].topY);
                     botRidge.lineTo (cols[(size_t) k].x, cols[(size_t) k].botY);
                 }
-                g.setColour (mc.contourColour.withAlpha (ridgeA));
-                const juce::PathStrokeType stroke (1.15f,
-                                                   swCanvasArea > 360000 ? juce::PathStrokeType::beveled : juce::PathStrokeType::curved,
-                                                   swCanvasArea > 360000 ? juce::PathStrokeType::butt    : juce::PathStrokeType::rounded);
-                g.strokePath (topRidge, stroke);
-                g.strokePath (botRidge, stroke);
+                g.setColour (contourCol.withAlpha (ridgeA));
+                g.strokePath (topRidge, ridgeStroke);
+                g.strokePath (botRidge, ridgeStroke);
             }
         }
     }

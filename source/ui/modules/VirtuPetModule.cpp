@@ -6,6 +6,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/WinWicImageLoader.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -831,9 +832,6 @@ VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
     const auto initStageSz = computeStageSizeForScale (desktopScale_);
     setDefaultSize (initStageSz.x, initStageSz.y);
     setMinSize (minW, minH);
-
-    // Toybox：整块排除（点击语义已被占用，§6.1）
-    getProperties().set ("toy.optOut", true);
 
     // ---- 拖影 / focus 残留 修复（最终版）----
     //
@@ -2349,6 +2347,76 @@ bool VirtuPetModule::keyPressed (const juce::KeyPress& key)
         return true;
     }
     return false;
+}
+
+void VirtuPetModule::invalidateToyDirtyRect (juce::Rectangle<int> area)
+{
+    repaintSelfAndParent (area);
+}
+
+bool VirtuPetModule::toyAccepts (juce::Point<int> panelPos) const
+{
+    if (! ModulePanel::toyAccepts (panelPos))
+        return false;
+    if (! const_cast<VirtuPetModule*> (this)->hitTest (panelPos.x, panelPos.y))
+        return false;
+    if (snackBaitActive_)
+        return false;
+    if (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (panelPos))
+        return false;
+    if (! activePoops_.empty())
+    {
+        const int ps = juce::jmax (1, getPetSpriteScale());
+        const int pr = 8 * ps + 6;
+        for (const auto& pp : activePoops_)
+        {
+            const juce::Rectangle<int> rc ((int) std::round (pp.x) - pr,
+                                           (int) std::round (pp.y) - pr * 2,
+                                           pr * 2, pr * 2 + 4);
+            if (rc.contains (panelPos))
+                return false;
+        }
+    }
+    if (focused)
+    {
+        if (getFeedButtonBounds().contains (panelPos)
+            || getTrickButtonBounds().contains (panelPos)
+            || getScaleButtonBounds().contains (panelPos)
+            || getTrayHideButtonBounds().contains (panelPos)
+            || getMenuButtonBounds().contains (panelPos)
+            || getIntimacyBadgeBounds().contains (panelPos))
+            return false;
+    }
+    return true;
+}
+
+bool VirtuPetModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    if (! toyAccepts (panelPos))
+        return false;
+    out.kind = 0;
+    out.rect = getLocalBounds().toFloat();
+    out.pos  = panelPos.toFloat();
+    return true;
+}
+
+void VirtuPetModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto bounds = getLocalBounds();
+    if (bounds.getWidth() < 16 || bounds.getHeight() < 16)
+        return;
+
+    const int ps = juce::jmax (1, getPetSpriteScale());
+    const juce::Point<float> petCenter (
+        juce::jlimit (8.0f, (float) bounds.getWidth() - 8.0f, petPos.x),
+        juce::jlimit (8.0f, (float) bounds.getHeight() - 8.0f, petPos.y - (float) (14 * ps)));
+    const int moodKind = isInEggPhase()
+                             ? 2
+                             : (isStudioAlertWaitingSoothe() ? 3 : (audioTelemetry_.rmsLevel01 > 0.12f ? 1 : 0));
+
+    ctx.addModuleActorCapped (
+        makeVirtuPetToyActor (hit.pos, petCenter, bounds, moodKind),
+        6);
 }
 
 void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
@@ -6481,6 +6549,7 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         settingsMenu.addSubMenu (y2k::tr ("Audio Dance Mode"), audioMenu);
 
         settingsMenu.addSeparator();
+        settingsMenu.addItem (36, y2k::tr ("Toybox interaction"),         true, isToyInteractionEnabled());
         settingsMenu.addItem (33, y2k::tr ("Stay Here (Pause Wandering)"), true, stayPutMode_);
         settingsMenu.addItem (34, y2k::tr ("Auto-Hide on Fullscreen"),     true, autoHideOnFullscreen_);
         if (! isRunningInsideDawPluginHost() && isFloating())
@@ -6591,6 +6660,12 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
             safeThis->setAutoHideOnFullscreenEnabled (! safeThis->isAutoHideOnFullscreenEnabled());
         else if (result == 35)
             safeThis->requestHideToTray();
+        else if (result == 36)
+        {
+            safeThis->setToyInteractionEnabled (! safeThis->isToyInteractionEnabled());
+            if (safeThis->stageCallbacks_.onPersistentStateChanged)
+                safeThis->stageCallbacks_.onPersistentStateChanged();
+        }
        #if defined(_DEBUG) || (defined(JUCE_DEBUG) && JUCE_DEBUG) || (defined(Y2K_ENABLE_LOGGING) && Y2K_ENABLE_LOGGING)
         else if (result >= 901 && result <= 909)
         {

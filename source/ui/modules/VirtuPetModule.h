@@ -77,6 +77,10 @@ public:
 
     // 悬停提示：无框悬浮微胶囊 HUD + 音频联动桌宠说明
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+    void invalidateToyDirtyRect (juce::Rectangle<int> area) override;
+    bool toyAccepts (juce::Point<int> panelPos) const override;
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
     // ---- 音频仪表深度联动（AnalyserHub 60Hz 快照注入，零音频线程分配）----
     enum class AudioReactionMode : int

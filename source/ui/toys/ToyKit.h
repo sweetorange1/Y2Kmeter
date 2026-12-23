@@ -244,11 +244,12 @@ std::unique_ptr<ToyActor> makeWaveformShockActor (juce::Point<float> clickPos,
                                                   const std::vector<float>& envBotY,
                                                   std::function<bool()> isSlowMo = {});
 
-// Spectrogram：四方向真实跟随瀑布流的十字声呐浮标（按住冻结时完全静止 0x 并柔淡退让）
+// Spectrogram：四方向真实跟随瀑布流的十字声呐浮标（闭环瀑布里程锁定 0.00px 漂移；按住冻结时完全静止 0x 并柔淡退让）
 std::unique_ptr<ToyActor> makeSpectrogramBuoyActor (juce::Point<float> clickPos,
                                                     juce::Rectangle<int> canvas,
                                                     juce::Point<float> driftVelPxPerSec,
-                                                    std::function<bool()> isFrozen = {});
+                                                    std::function<bool()> isFrozen = {},
+                                                    std::function<juce::Point<float>()> liveDisplacementPxQuery = {});
 
 // Spectrogram3D：随投影斜向（Back-right / Back-left）对齐的透视激光雷达脉冲 + 沿深度轴漂移的磷光微粒
 std::unique_ptr<ToyActor> makeSpec3DPulseActor (juce::Point<float> clickPos,
@@ -261,11 +262,20 @@ std::unique_ptr<ToyActor> makeStereoRadarSweepActor (juce::Point<float> clickPos
                                                      juce::Point<float> origin,
                                                      float radarRadius);
 
-// StereoMap：PAN 模式弹性中线拨弦 + 对称双光珠 / MONO 模式相干干涉波纹（按住子弹时间自动退让）
+// StereoMap：PAN 模式 L/C/R 声像中线天平探针 + 真实曲线双侧冲浪 / MONO 模式相干保留量探针（按住子弹时间自动退让）
 std::unique_ptr<ToyActor> makeStereoMapBeamActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> plot,
                                                   bool isMonoMode,
                                                   std::function<bool()> isSlowMo = {});
+
+std::unique_ptr<ToyActor> makeStereoMapToyActor (juce::Point<float> clickPos,
+                                                 juce::Rectangle<int> plot,
+                                                 bool isMonoMode,
+                                                 const std::vector<float>& curveY,
+                                                 juce::Colour leftOrPrimaryCol,
+                                                 juce::Colour rightOrDangerCol,
+                                                 const juce::String& freqPanTag,
+                                                 std::function<bool()> isSlowMo = {});
 
 // Phase Gonio：限制在 M/S 菱形内的荧光引力电子（四壁菱形反射 + 微火花）
 std::unique_ptr<ToyActor> makePhaseGonioOrbiterActor (juce::Point<float> clickPos,
@@ -357,6 +367,44 @@ std::unique_ptr<ToyActor> makeHarmonicTunerForkActor (juce::Rectangle<int> tuner
                                                       juce::Point<float> clickPos,
                                                       juce::Colour accentColour,
                                                       std::function<bool()> isSlowMo = {});
+
+// ---- v3.7.4 All-Module × 6-Skin Orthogonal Click Actor Factories ----
+std::unique_ptr<ToyActor> makeWovenScopeToyActor (juce::Point<float> clickPos,
+                                                  juce::Rectangle<int> zoneRect,
+                                                  int zoneKind,
+                                                  const std::vector<float>& topOrStrandY,
+                                                  const std::vector<float>& botY,
+                                                  std::function<bool()> isSlowMo = {});
+
+std::unique_ptr<ToyActor> makeTrackCardToyActor (juce::Point<float> clickPos,
+                                                 juce::Rectangle<int> zoneRect,
+                                                 int zoneKind,
+                                                 int coverStyle,
+                                                 juce::Colour accentColour);
+
+std::unique_ptr<ToyActor> makeRecorderToyActor (juce::Point<float> clickPos,
+                                                juce::Rectangle<int> deckRect,
+                                                int zoneKind,
+                                                bool isRecording);
+
+std::unique_ptr<ToyActor> makeUtilityToyActor (juce::Point<float> clickPos,
+                                               juce::Rectangle<int> viewRect,
+                                               int toolKind,
+                                               juce::Colour accentColour);
+
+std::unique_ptr<ToyActor> makeMilkdropStageToyActor (juce::Point<float> clickPos,
+                                                     juce::Rectangle<int> stageRect,
+                                                     float audioEnergy);
+
+std::unique_ptr<ToyActor> makeVirtuPetToyActor (juce::Point<float> clickPos,
+                                                juce::Point<float> petCenter,
+                                                juce::Rectangle<int> playArea,
+                                                int petMoodKind);
+
+std::unique_ptr<ToyActor> makeWinampDeckToyActor (juce::Point<float> clickPos,
+                                                  juce::Rectangle<int> zoneRect,
+                                                  int zoneKind,
+                                                  bool isPlaying);
 
 // ==========================================================
 // EmojiAtlas —— 系统 emoji 字体烘焙成软件图集（§5 / E.3.2）

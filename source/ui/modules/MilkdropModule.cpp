@@ -19,6 +19,8 @@
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/MilkdropPresetTags.h"
+#include "source/ui/toys/ToyKit.h"
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/palette/OkLchUtils.h"
 #include "source/diag/Y2KDiagLog.h"
@@ -2061,9 +2063,6 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
     // 和边框后）过小甚至为 0，GL FBO/纹理分配失败，模块进入纯黑不可用状态。
     setMinSize(160, 70);
 
-    // Toybox：整块排除（点击语义已被占用，§6.1）
-    getProperties().set ("toy.optOut", true);
-
     // 尝试激活 Hub 的 Oscilloscope 路径 —— 有 hub 才有 PCM 输入。
     if (hub != nullptr)
     {
@@ -2081,6 +2080,10 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
     // 仅在 focused_ && isShowing() 时才创建 native peer。
     overlayView_ = std::make_unique<OverlayView>(*this);
 #endif
+
+    if (editor_ != nullptr)
+        editor_->SetMilkdropPresetFilter (filterTagMask_.load (std::memory_order_acquire),
+                                          filterMatchAll_.load (std::memory_order_acquire));
 
     // 初始化并订阅主题变更：开启「跟随主题颜色」时，切主题或实时拖动调色色环都能无锁同步至 GL 渲染线程
     MilkdropTintPass::refreshActiveThemeGradeFromUi();
@@ -2209,9 +2212,15 @@ void MilkdropModule::revealUndoTarget(const juce::String& focusHint)
     isEffectsPanelOpen_ = false;
     isWavePanelOpen_    = false;
     isTweakPanelOpen_   = false;
+    isFilterPanelOpen_  = false;
   };
 
-  if (focusHint == "color")
+  if (focusHint == "filter")
+  {
+    closeAllSubPanels();
+    isFilterPanelOpen_ = true;
+  }
+  else if (focusHint == "color")
   {
     closeAllSubPanels();
     isColorPanelOpen_ = true;
@@ -2242,11 +2251,12 @@ void MilkdropModule::revealUndoTarget(const juce::String& focusHint)
   }
   else if (focusHint == "auto")
   {
-    // 仅收起与 auto 互斥的四个子面板；isAutoRowExpanded_ 已由 restoreModuleSpecificState 与 isAutoMode_ 同步
+    // 仅收起与 auto 互斥的子面板；isAutoRowExpanded_ 已由 restoreModuleSpecificState 与 isAutoMode_ 同步
     isColorPanelOpen_   = false;
     isEffectsPanelOpen_ = false;
     isWavePanelOpen_    = false;
     isTweakPanelOpen_   = false;
+    isFilterPanelOpen_  = false;
   }
   else if (focusHint == "reset_all")
   {
@@ -2320,6 +2330,8 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
   s.setProperty("autoSequential", autoSequential_, nullptr);
   s.setProperty("autoPauseOnSilence", autoPauseOnSilence_, nullptr);
   s.setProperty("keyboardEnabled", keyboardControlEnabled_, nullptr);
+  s.setProperty("filterTagMask", static_cast<int> (filterTagMask_.load (std::memory_order_acquire) & y2k::milkdrop::kAllPresetTagsMask), nullptr);
+  s.setProperty("filterMatchAll", filterMatchAll_.load (std::memory_order_acquire), nullptr);
 
   // 序列化全局视觉状态（color / effects / tweak），用于 Ctrl+Z 撤回重做与完整布局还原
   const MilkdropVisualState vis = (editor_ != nullptr) ? editor_->GetMilkdropVisualState() : visualState_;
@@ -2515,6 +2527,32 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
     keyboardControlEnabled_ = static_cast<bool>(state.getProperty("keyboardEnabled"));
   else if (state.hasProperty("keyboardDisabled"))
     keyboardControlEnabled_ = ! static_cast<bool>(state.getProperty("keyboardDisabled"));
+
+  {
+    const uint32_t restoredMask = state.hasProperty ("filterTagMask")
+        ? (static_cast<uint32_t> (static_cast<int> (state.getProperty ("filterTagMask"))) & y2k::milkdrop::kAllPresetTagsMask)
+        : 0u;
+    const bool restoredMatchAll = state.hasProperty ("filterMatchAll")
+        ? static_cast<bool> (state.getProperty ("filterMatchAll"))
+        : true;
+    filterTagMask_.store (restoredMask, std::memory_order_release);
+    filterMatchAll_.store (restoredMatchAll, std::memory_order_release);
+    syncFilterToBackends();
+    if (! jumpedPreset && restoredMask != 0u && glView != nullptr && glView->GetTotalPresetCount() > 0)
+    {
+      const uint32_t curTags = getCurrentPresetTagMask();
+      if (! y2k::milkdrop::presetMatchesTagFilter (curTags, restoredMask, restoredMatchAll))
+      {
+        const int firstMatch = glView->ResolveFilteredSlotToRawIndex (0);
+        if (firstMatch >= 0)
+        {
+          pendingPresetTarget_   = firstMatch;
+          restored_preset_index_ = firstMatch;
+          glView->RequestPresetJump (firstMatch);
+        }
+      }
+    }
+  }
   // Standalone（无宿主 playhead）下 BPM 同步模式不可用，回退时间模式。
   //   覆盖旧存档（无 autoBeatMode/autoTriggerMode 字段，默认 beat）在 Standalone 下恢复后
   //   auto 开启却无法切换的边界情况。
@@ -2552,6 +2590,7 @@ void MilkdropModule::onMeterOnlyModeChanged (bool enabled)
     isEffectsPanelOpen_ = false;
     isWavePanelOpen_    = false;
     isTweakPanelOpen_   = false;
+    isFilterPanelOpen_  = false;
     isDraggingSlider_    = false;
     draggingTintRow_     = -1;
     draggingWaveRow_     = -1;
@@ -2704,7 +2743,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     const bool anySubPanelOpen = focused_
                                  && (isAutoRowExpanded_ || isColorPanelOpen_
                                      || isEffectsPanelOpen_ || isWavePanelOpen_
-                                     || isTweakPanelOpen_);
+                                     || isTweakPanelOpen_ || isFilterPanelOpen_);
     if (! anySubPanelOpen)
     {
       g.setColour (juce::Colours::grey);
@@ -2725,6 +2764,8 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       panelBottom = juce::jmax (panelBottom, getWavePanelBounds (topBar).getBottom());
     if (isTweakPanelOpen_)
       panelBottom = juce::jmax (panelBottom, getTweakPanelBounds (topBar).getBottom());
+    if (isFilterPanelOpen_)
+      panelBottom = juce::jmax (panelBottom, getFilterPanelBounds (topBar).getBottom());
 
     const juce::Rectangle<int> centerTextBand (content.getX(), content.getCentreY() - 14,
                                                content.getWidth(), 28);
@@ -2851,6 +2892,8 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       paintWavePanel(g, topBar);
     if (isTweakPanelOpen_)
       paintTweakPanel(g, topBar);
+    if (isFilterPanelOpen_)
+      paintFilterPanel(g, topBar);
   }
 }
 
@@ -2872,8 +2915,17 @@ void MilkdropModule::layoutContent (juce::Rectangle<int> content)
 
 bool MilkdropModule::usesLocalFloatingGl() const noexcept
 {
-    return isFloating()
-        && ! (editor_ != nullptr && y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
+    return isFloating();
+}
+
+bool MilkdropModule::isLocalFloatingGlAttachedForTest() const noexcept
+{
+    return glView != nullptr && glView->IsGLAttached();
+}
+
+bool MilkdropModule::isLocalFloatingSwapChainFreeForTest() const noexcept
+{
+    return glView != nullptr && glView->IsSwapChainFreeCompositionEnabled();
 }
 
 void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
@@ -2949,8 +3001,10 @@ void MilkdropModule::nextPreset()
     if (total > 0)
     {
         int cur = resolveLivePresetIndex();
-        if (cur < 0 || cur >= total) cur = 0;
-        const int next = (cur + 1) % total;
+        if (cur < 0 || cur >= total) cur = -1;
+        const int next = glView->StepFilteredPresetIndex (cur, +1);
+        if (next < 0)
+            return;
         notifyBeforeUserEdit();
         pendingPresetTarget_   = next;
         restored_preset_index_ = next;
@@ -2970,8 +3024,10 @@ void MilkdropModule::prevPreset()
     if (total > 0)
     {
         int cur = resolveLivePresetIndex();
-        if (cur < 0 || cur >= total) cur = 0;
-        const int prev = (cur - 1 + total) % total;
+        if (cur < 0 || cur >= total) cur = total;
+        const int prev = glView->StepFilteredPresetIndex (cur, -1);
+        if (prev < 0)
+            return;
         notifyBeforeUserEdit();
         pendingPresetTarget_   = prev;
         restored_preset_index_ = prev;
@@ -2990,20 +3046,10 @@ void MilkdropModule::randomPreset()
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
     {
-        const int cur = resolveLivePresetIndex();
-        int next = 0;
-        if (total > 1)
-        {
-            if (cur >= 0 && cur < total)
-            {
-                next = juce::Random::getSystemRandom().nextInt (total - 1);
-                if (next >= cur) ++next;
-            }
-            else
-            {
-                next = juce::Random::getSystemRandom().nextInt (total);
-            }
-        }
+        const int cur  = resolveLivePresetIndex();
+        const int next = glView->PickRandomFilteredPresetIndex (cur);
+        if (next < 0)
+            return;
         notifyBeforeUserEdit();
         pendingPresetTarget_   = next;
         restored_preset_index_ = next;
@@ -3040,15 +3086,19 @@ namespace
 {
 struct DockedMilkdropRepaintState
 {
-  bool    ready              = false;
-  bool    focused            = false;
-  bool    exportBusy         = false;
-  bool    loadingActive      = false;
-  bool    transparentHidden  = false;
-  bool    inLikeLib          = false;
-  int64_t lastSwitchMs       = 0;
-  int     presetIndex        = -1;
-  int     presetTotal        = -1;
+  bool     ready              = false;
+  bool     focused            = false;
+  bool     exportBusy         = false;
+  bool     loadingActive      = false;
+  bool     transparentHidden  = false;
+  bool     inLikeLib          = false;
+  bool     filterPanelOpen    = false;
+  bool     filterMatchAll     = true;
+  uint32_t filterMask         = 0u;
+  int64_t  lastSwitchMs       = 0;
+  int      presetIndex        = -1;
+  int      presetTotal        = -1;
+  int      filteredCount      = -1;
 };
 
 std::unordered_map<const void*, DockedMilkdropRepaintState>&
@@ -3079,6 +3129,8 @@ MilkdropModule::GLView::GLView(MilkdropModule& owner)
   open_gl_context_.setComponentPaintingEnabled(true);
   open_gl_context_.setContinuousRepainting(true);
   open_gl_context_.setUseDedicatedRenderThread(true);
+  open_gl_context_.setSwapChainFreeCompositionEnabled(
+      y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
   startTimerHz(30);
 }
 
@@ -3102,19 +3154,14 @@ void MilkdropModule::GLView::resized() {
 }
 
 void MilkdropModule::GLView::paint(juce::Graphics& g) {
-#if ! JUCE_MAC
-  // Windows 脱离态：控制栏与导出占用覆层必须绘制在 GLView 自己的 paint 层上。
-  // 由于 GLView 开启了 setComponentPaintingEnabled(true)，该 paint 会被
-  // 合成到 projectM GL 帧之上。
-  // 当复用主窗 Editor 共享帧（usesLocalFloatingGl() == false）时，由 MilkdropModule::paintContent
-  // 统一绘制共享帧与控制栏，此处直接返回避免双绘。
   if (!owner_.usesLocalFloatingGl())
     return;
 
+  auto content = owner_.getContentBounds();
+  const auto offset = getPosition();
+
   if (owner_.isExportBusy())
   {
-    auto content = owner_.getContentBounds();
-    const auto offset = getPosition();
     g.saveState();
     g.addTransform(juce::AffineTransform::translation(
         -static_cast<float>(offset.getX()),
@@ -3124,13 +3171,21 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
     return;
   }
 
+  if (owner_.toyState != nullptr && ! owner_.toyState->actors.empty())
+  {
+    juce::Graphics::ScopedSaveState toySave (g);
+    g.addTransform (juce::AffineTransform::translation (
+        -static_cast<float> (offset.getX()),
+        -static_cast<float> (offset.getY())));
+    owner_.toyState->paint (g);
+  }
+
+#if ! JUCE_MAC
   if (!owner_.focused_ || owner_.isMeterOnlyMode())
     return;
   if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner_))
     return;
 
-  auto content = owner_.getContentBounds();
-  const auto offset = getPosition();
   g.saveState();
   g.addTransform(juce::AffineTransform::translation(
       -static_cast<float>(offset.getX()),
@@ -3148,9 +3203,9 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
     owner_.paintWavePanel(g, topBar);
   if (owner_.isTweakPanelOpen_)
     owner_.paintTweakPanel(g, topBar);
+  if (owner_.isFilterPanelOpen_)
+    owner_.paintFilterPanel(g, topBar);
   g.restoreState();
-#else
-  juce::ignoreUnused(g);
 #endif
 }
 
@@ -3166,6 +3221,8 @@ void MilkdropModule::GLView::UpdateOpenGLAttachment() {
   if (should_attach) {
     if (owner_.isFloating() && owner_.editor_ != nullptr)
       owner_.editor_->SuspendMilkdropEditorRendererForFloating();
+    open_gl_context_.setSwapChainFreeCompositionEnabled(
+        y2k::winutil::shouldAvoidSecondaryGlForSteamOverlayNow());
     open_gl_context_.attachTo(*this);
     attached_ = true;
   } else {
@@ -3213,15 +3270,56 @@ void MilkdropModule::GLView::ScanPresetFiles() {
   if (!presets_dir.exists()) {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     local_preset_paths_.clear();
+    local_preset_tags_.clear();
+    standalone_catalog_scanned_ = true;
     return;
   }
 
   auto files = presets_dir.findChildFiles(juce::File::findFiles, false, "*.milk");
-  std::lock_guard<std::mutex> lock(preset_paths_mutex_);
-  local_preset_paths_.clear();
+  juce::StringArray sortedPaths;
+  sortedPaths.ensureStorageAllocated ((int) files.size());
   for (auto& file : files)
-    local_preset_paths_.add(file.getFullPathName());
-  local_preset_paths_.sort(false);
+    sortedPaths.add (file.getFullPathName());
+  sortedPaths.sort (false);
+
+  std::vector<uint32_t> resolvedTags;
+  resolvedTags.reserve ((size_t) sortedPaths.size());
+  for (int i = 0; i < sortedPaths.size(); ++i)
+    resolvedTags.push_back (y2k::milkdrop::resolvePresetTagsForPath (sortedPaths[i].toStdString()));
+
+  std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+  local_preset_paths_.swapWith (sortedPaths);
+  local_preset_tags_.swap (resolvedTags);
+  standalone_catalog_scanned_ = true;
+}
+
+void MilkdropModule::GLView::EnsureStandaloneCatalogScanned() const
+{
+  if (test_catalog_override_ || standalone_catalog_scanned_ || owner_.editor_ != nullptr)
+    return;
+  const_cast<GLView*> (this)->ScanPresetFiles();
+  std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+  if (local_current_preset_.load() < 0 && ! local_preset_paths_.isEmpty())
+    const_cast<GLView*> (this)->local_current_preset_.store (0);
+}
+
+void MilkdropModule::GLView::SetTestCatalog (const juce::StringArray& paths, int initialIndex)
+{
+  std::vector<uint32_t> tags;
+  tags.reserve ((size_t) paths.size());
+  for (int i = 0; i < paths.size(); ++i)
+    tags.push_back (y2k::milkdrop::resolvePresetTagsForPath (paths[i].toStdString()));
+
+  std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+  local_preset_paths_ = paths;
+  local_preset_tags_  = std::move (tags);
+  test_catalog_override_      = true;
+  standalone_catalog_scanned_ = true;
+  const int clamped = paths.isEmpty() ? -1 : juce::jlimit (0, paths.size() - 1, initialIndex);
+  local_current_preset_.store (clamped);
+  requested_preset_jump_.store (-1);
+  requested_preset_delta_.store (0);
+  requested_preset_random_.store (false);
 }
 
 void MilkdropModule::GLView::LoadCurrentPreset() {
@@ -3495,6 +3593,11 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
                           : local_builtin_preset_index_;
     if (target < 0 || target >= local_preset_paths_.size())
       target = 0;
+    if (! local_preset_paths_.isEmpty() && owner_.filterTagMask_.load (std::memory_order_acquire) != 0u) {
+      const int snapped = StepFilteredPresetIndex (target, 0);
+      if (snapped >= 0)
+        target = snapped;
+    }
     local_current_preset_ = local_preset_paths_.isEmpty() ? -1 : target;
 
     if (local_current_preset_ >= 0) {
@@ -3521,6 +3624,11 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
       local_current_preset_ = local_preset_paths_.isEmpty() ? -1 : target;
     } else if (local_current_preset_ >= local_preset_paths_.size()) {
       local_current_preset_ = 0;
+    }
+    if (! local_preset_paths_.isEmpty() && owner_.filterTagMask_.load (std::memory_order_acquire) != 0u) {
+      const int snapped = StepFilteredPresetIndex (local_current_preset_.load(), 0);
+      if (snapped >= 0)
+        local_current_preset_ = snapped;
     }
 
     if (local_current_preset_ >= 0) {
@@ -3569,32 +3677,17 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
     local_current_preset_ = jump;
     switched = true;
   } else if (random && !local_preset_paths_.isEmpty()) {
-    const int n = local_preset_paths_.size();
-    if (n <= 1) {
-      // 特殊处理：目录里只有一个预设，无法排除当前，重新加载当前预设
-      // （软切换刷新），给用户一次"有反馈"的随机点击。
-      if (local_current_preset_ < 0 || local_current_preset_ >= n)
-        local_current_preset_ = 0;
-      switched = true;
-    } else {
-      // 排除当前预设：从 n-1 个候选中均匀随机，选中 >= 当前索引则 +1 跳过。
-      const int cur_val = local_current_preset_.load();
-      const int cur = (cur_val >= 0 && cur_val < n) ? cur_val : -1;
-      if (cur < 0) {
-        local_current_preset_ = juce::Random::getSystemRandom().nextInt(n);
-      } else {
-        int next = juce::Random::getSystemRandom().nextInt(n - 1);
-        if (next >= cur)
-          ++next;
-        local_current_preset_ = next;
-      }
+    const int next = PickRandomFilteredPresetIndex (local_current_preset_.load());
+    if (next >= 0) {
+      local_current_preset_ = next;
       switched = true;
     }
   } else if (delta != 0 && !local_preset_paths_.isEmpty()) {
-    local_current_preset_ = (local_current_preset_.load() + delta) % local_preset_paths_.size();
-    if (local_current_preset_.load() < 0)
-      local_current_preset_.fetch_add(local_preset_paths_.size(), std::memory_order_relaxed);
-    switched = true;
+    const int next = StepFilteredPresetIndex (local_current_preset_.load(), delta);
+    if (next >= 0) {
+      local_current_preset_ = next;
+      switched = true;
+    }
   }
 
   if (switched) {
@@ -4048,6 +4141,7 @@ void MilkdropModule::dismissInteractivePanelsForExport()
   isEffectsPanelOpen_      = false;
   isWavePanelOpen_         = false;
   isTweakPanelOpen_        = false;
+  isFilterPanelOpen_       = false;
   setFocusVisual (false);
 }
 
@@ -4214,7 +4308,7 @@ void MilkdropModule::GLView::renderOpenGL() {
     {
       const int srcW = (srcFbo == export_last_blit_fbo_) ? export_w_ : scale_fbo_w_;
       const int srcH = (srcFbo == export_last_blit_fbo_) ? export_h_ : scale_fbo_h_;
-      const GLuint defaultFbo = 0;
+      const GLuint defaultFbo = open_gl_context_.getFrameBufferID();
       GLint prevFbo = 0;
       juce::gl::glGetIntegerv (juce::gl::GL_FRAMEBUFFER_BINDING, &prevFbo);
       juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, srcFbo);
@@ -4238,6 +4332,7 @@ void MilkdropModule::GLView::renderOpenGL() {
   int render_h = juce::jmax(1, surface_h / local_render_scale_);
 
   // 需要离屏渲染的情况：染色后处理，或降分辨率（local_render_scale_ > 1）。
+  const GLuint target_fbo = open_gl_context_.getFrameBufferID();
   const bool need_offscreen = tint_active || (local_render_scale_ > 1);
 
   // 诊断日志节流：前 30 帧每帧输出，之后每 300 帧输出一次，避免刷屏。
@@ -4308,7 +4403,7 @@ void MilkdropModule::GLView::renderOpenGL() {
                                      0, 0,          // 源左下角（后缓冲内）
                                      render_w, render_h);
       juce::gl::glBindTexture (juce::gl::GL_TEXTURE_2D, 0);
-      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
     }
 
     // projectM 渲染完成后的 GL error 检查并清空错误队列（避免残留错误污染后续 tint_pass_->apply() 判定）
@@ -4338,9 +4433,9 @@ void MilkdropModule::GLView::renderOpenGL() {
       if (!tint_pass_->isReady())
         tint_pass_->init();
 
-      // 统一 pass：采样 scale_fbo_ 纹理，应用完整视觉状态，渲染到 framebuffer 0。
+      // 统一 pass：采样 scale_fbo_ 纹理，应用完整视觉状态，渲染到 target_fbo（WGL 0 或 DComp glCompFbo）。
       // shadows 等效果均在单帧内完成，无需上一帧累积（与 MilkDrop3 注入语义一致）。
-      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
       juce::gl::glViewport (0, 0, surface_w, surface_h);
 
       // apply() 内部已经"画完查错"：返回 false 表示这一帧没画成（program 失效 /
@@ -4352,40 +4447,65 @@ void MilkdropModule::GLView::renderOpenGL() {
       {
         for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
         juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, scale_fbo_);
-        juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, 0);
+        juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, target_fbo);
         juce::gl::glBlitFramebuffer (
             0, 0, render_w, render_h,
             0, 0, surface_w, surface_h,
             juce::gl::GL_COLOR_BUFFER_BIT,
             juce::gl::GL_NEAREST);
-        juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+        juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
 
         if (logFrame)
           Y2K_LOG("[MilkdropGLView] tint pass 未画成 → 回退为无染色输出");
       }
     } else {
-      // ---- 降分辨率无染色：blit 拉伸到默认 framebuffer ----
+      // ---- 降分辨率无染色：blit 拉伸到目标 framebuffer ----
       // 注意：macOS OpenGL Core Profile 对拉伸 blit 有严格限制（须 GL_NEAREST）。
       for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, scale_fbo_);
-      juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, target_fbo);
       juce::gl::glBlitFramebuffer (
           0, 0, render_w, render_h,
           0, 0, surface_w, surface_h,
           juce::gl::GL_COLOR_BUFFER_BIT,
           juce::gl::GL_NEAREST);
-      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
     }
   } else {
-    // ---- 1:1 无染色：直接渲染到默认 framebuffer，无需离屏 FBO ----
+    // ---- 1:1 无染色：直接渲染到目标 framebuffer（WGL/NSGL 0 或 DComp glCompFbo）----
     DestroyScaleFbo();
     api.setWindowSize (local_pm_handle_,
                        static_cast<std::size_t>(surface_w),
                        static_cast<std::size_t>(surface_h));
-    juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
-    juce::gl::glViewport (0, 0, surface_w, surface_h);
-    Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrame (1:1)");
-    api.openglRenderFrame (local_pm_handle_);
+    if (target_fbo != 0 && api.hasOpenglRenderFrameFbo()) {
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
+      juce::gl::glViewport (0, 0, surface_w, surface_h);
+      juce::gl::glScissor (0, 0, surface_w, surface_h);
+      juce::gl::glEnable (juce::gl::GL_SCISSOR_TEST);
+      juce::gl::glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+      juce::gl::glClear (juce::gl::GL_COLOR_BUFFER_BIT);
+      Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrameFbo (1:1 target)");
+      api.openglRenderFrameFbo (local_pm_handle_, target_fbo);
+      juce::gl::glDisable (juce::gl::GL_SCISSOR_TEST);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
+    } else if (target_fbo != 0) {
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+      juce::gl::glViewport (0, 0, surface_w, surface_h);
+      Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrame (1:1 FBO0->target)");
+      api.openglRenderFrame (local_pm_handle_);
+      juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, 0);
+      juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, target_fbo);
+      juce::gl::glBlitFramebuffer (0, 0, surface_w, surface_h,
+                                   0, 0, surface_w, surface_h,
+                                   juce::gl::GL_COLOR_BUFFER_BIT,
+                                   juce::gl::GL_NEAREST);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, target_fbo);
+    } else {
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
+      juce::gl::glViewport (0, 0, surface_w, surface_h);
+      Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrame (1:1)");
+      api.openglRenderFrame (local_pm_handle_);
+    }
   }
 }
 
@@ -4406,8 +4526,16 @@ void MilkdropModule::GLView::PushPcm(const float* interleaved_lr,
 }
 
 void MilkdropModule::GLView::RequestPresetDelta(int delta) {
-  if (owner_.usesLocalFloatingGl()) {
-    requested_preset_delta_.fetch_add(delta);
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    if (! attached_) {
+      const int next = StepFilteredPresetIndex (GetCurrentPresetIndex(), delta);
+      if (next >= 0)
+        local_current_preset_.store (next);
+    } else {
+      requested_preset_delta_.fetch_add(delta);
+    }
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
     owner_.editor_->RequestMilkdropPresetDelta(delta);
@@ -4415,9 +4543,16 @@ void MilkdropModule::GLView::RequestPresetDelta(int delta) {
 }
 
 void MilkdropModule::GLView::RequestPresetRandom() {
-  if (owner_.usesLocalFloatingGl()) {
-    if (!local_preset_paths_.isEmpty())
-      requested_preset_jump_.store(juce::Random::getSystemRandom().nextInt(local_preset_paths_.size()));
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    if (! attached_) {
+      const int next = PickRandomFilteredPresetIndex (GetCurrentPresetIndex());
+      if (next >= 0)
+        local_current_preset_.store (next);
+    } else {
+      requested_preset_random_.store (true);
+    }
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
     owner_.editor_->RequestMilkdropPresetRandom();
@@ -4425,8 +4560,16 @@ void MilkdropModule::GLView::RequestPresetRandom() {
 }
 
 void MilkdropModule::GLView::RequestPresetJump(int index) {
-  if (owner_.usesLocalFloatingGl()) {
-    requested_preset_jump_.store(index);
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    if (! attached_) {
+      std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+      if (index >= 0 && index < local_preset_paths_.size())
+        local_current_preset_.store (index);
+    } else {
+      requested_preset_jump_.store(index);
+    }
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
     owner_.editor_->RequestMilkdropPresetJump(index);
@@ -4522,8 +4665,9 @@ juce::String MilkdropModule::GLView::GetError() const {
 }
 
 int MilkdropModule::GLView::GetCurrentPresetIndex() const {
-  const bool use_local = owner_.usesLocalFloatingGl() || attached_;
+  const bool use_local = owner_.usesLocalFloatingGl() || attached_ || owner_.editor_ == nullptr || test_catalog_override_;
   if (use_local) {
+    EnsureStandaloneCatalogScanned();
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     const int total = local_preset_paths_.size();
     if (total <= 0)
@@ -4538,6 +4682,13 @@ int MilkdropModule::GLView::GetCurrentPresetIndex() const {
       int current = local_current_preset_;
       if (current < 0 || current >= total)
         current = 0;
+      const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
+      if (mask != 0u) {
+        const bool matchAll = owner_.filterMatchAll_.load (std::memory_order_acquire);
+        const int stepped = y2k::milkdrop::stepFilteredPresetIndex (
+            local_preset_tags_, current, delta, mask, matchAll);
+        return (stepped >= 0) ? stepped : current;
+      }
       current = (current + delta) % total;
       if (current < 0)
         current += total;
@@ -4558,7 +4709,9 @@ void MilkdropModule::GLView::SyncOwnerPresetIndexFromRenderer() const {
 }
 
 int MilkdropModule::GLView::GetTotalPresetCount() const {
-  if (owner_.usesLocalFloatingGl()) {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     return local_preset_paths_.size();
   }
@@ -4567,11 +4720,110 @@ int MilkdropModule::GLView::GetTotalPresetCount() const {
   return 0;
 }
 
-juce::String MilkdropModule::GLView::GetCurrentPresetName() const {
-  const bool use_local = owner_.usesLocalFloatingGl();
+int MilkdropModule::GLView::GetFilteredPresetCount() const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
   if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
+    if (mask == 0u)
+      return local_preset_paths_.size();
+    return y2k::milkdrop::countFilteredPresets (
+        local_preset_tags_, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->GetMilkdropFilteredPresetCount();
+  return 0;
+}
+
+int MilkdropModule::GLView::GetCurrentFilteredPosition() const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    const int cur = GetCurrentPresetIndex();
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
+    if (mask == 0u)
+      return (cur >= 0 && cur < local_preset_paths_.size()) ? cur : -1;
+    return y2k::milkdrop::rawIndexToFilteredPosition (
+        local_preset_tags_, cur, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->GetMilkdropCurrentFilteredPosition();
+  return -1;
+}
+
+int MilkdropModule::GLView::ResolveFilteredSlotToRawIndex (int filteredSlot) const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
+    if (mask == 0u) {
+      const int n = local_preset_paths_.size();
+      return (n <= 0) ? -1 : juce::jlimit (0, n - 1, filteredSlot);
+    }
+    return y2k::milkdrop::filteredPositionToRawIndex (
+        local_preset_tags_, filteredSlot, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->ResolveMilkdropFilteredSlotToRawIndex (filteredSlot);
+  return -1;
+}
+
+uint32_t MilkdropModule::GLView::GetCurrentPresetTags() const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    const int cur = GetCurrentPresetIndex();
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    if (cur >= 0 && static_cast<size_t> (cur) < local_preset_tags_.size())
+      return local_preset_tags_[static_cast<size_t> (cur)];
+    return 0u;
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->GetMilkdropCurrentPresetTags();
+  return 0u;
+}
+
+int MilkdropModule::GLView::StepFilteredPresetIndex (int fromRawIndex, int delta) const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
+    if (mask == 0u)
+      return y2k::milkdrop::wrapPresetIndex (fromRawIndex, delta, local_preset_paths_.size());
+    return y2k::milkdrop::stepFilteredPresetIndex (
+        local_preset_tags_, fromRawIndex, delta, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->StepMilkdropFilteredPresetIndex (fromRawIndex, delta);
+  return -1;
+}
+
+int MilkdropModule::GLView::PickRandomFilteredPresetIndex (int fromRawIndex) const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    const std::size_t seed = static_cast<std::size_t> (juce::Random::getSystemRandom().nextInt (0x7fffffff));
+    std::lock_guard<std::mutex> lock (preset_paths_mutex_);
+    const uint32_t mask     = owner_.filterTagMask_.load (std::memory_order_acquire);
+    const bool     matchAll = owner_.filterMatchAll_.load (std::memory_order_acquire);
+    return y2k::milkdrop::pickRandomFilteredPresetIndex (
+        local_preset_tags_, fromRawIndex, mask, matchAll, seed);
+  }
+  if (owner_.editor_ != nullptr)
+    return owner_.editor_->PickRandomMilkdropFilteredPresetIndex (fromRawIndex);
+  return -1;
+}
+
+juce::String MilkdropModule::GLView::GetCurrentPresetName() const {
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    const int current = GetCurrentPresetIndex();
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
-    const int current = local_current_preset_.load();
     if (current >= 0 && current < local_preset_paths_.size()) {
       return local_preset_paths_[current]
           .fromLastOccurrenceOf("/", false, false)
@@ -4586,10 +4838,11 @@ juce::String MilkdropModule::GLView::GetCurrentPresetName() const {
 }
 
 juce::String MilkdropModule::GLView::GetCurrentPresetFilePath() const {
-  const bool use_local = owner_.usesLocalFloatingGl();
+  const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
   if (use_local) {
+    EnsureStandaloneCatalogScanned();
+    const int current = GetCurrentPresetIndex();
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
-    const int current = local_current_preset_.load();
     if (current >= 0 && current < local_preset_paths_.size())
       return local_preset_paths_[current];
     return {};
@@ -4646,8 +4899,9 @@ void MilkdropModule::GLView::timerCallback() {
           std::chrono::steady_clock::now().time_since_epoch()).count();
       curLoading = (nowMs - curLastSwitch) <= 1200;
     }
-    const int curIdx   = curFocused ? GetCurrentPresetIndex() : st.presetIndex;
-    const int curTotal = curFocused ? GetTotalPresetCount()   : st.presetTotal;
+    const int curIdx      = curFocused ? GetCurrentPresetIndex()   : st.presetIndex;
+    const int curTotal    = curFocused ? GetTotalPresetCount()     : st.presetTotal;
+    const int curFiltered = curFocused ? GetFilteredPresetCount()  : st.filteredCount;
 
     const bool needRepaint = (! st.ready)
                           || (owner_.isFloating() && curFocused)
@@ -4655,11 +4909,15 @@ void MilkdropModule::GLView::timerCallback() {
                           || (curExportBusy != st.exportBusy)
                           || (curTransparentHidden != st.transparentHidden)
                           || (curInLikeLib != st.inLikeLib)
+                          || (owner_.isFilterPanelOpen_ != st.filterPanelOpen)
+                          || (owner_.filterTagMask_.load (std::memory_order_acquire) != st.filterMask)
+                          || (owner_.filterMatchAll_.load (std::memory_order_acquire) != st.filterMatchAll)
                           || (curLastSwitch != st.lastSwitchMs)
                           || curLoading
                           || (curLoading != st.loadingActive)
                           || (curFocused && (curIdx != st.presetIndex
-                                             || curTotal != st.presetTotal));
+                                             || curTotal != st.presetTotal
+                                             || curFiltered != st.filteredCount));
 
     st.ready             = true;
     st.focused           = curFocused;
@@ -4667,10 +4925,14 @@ void MilkdropModule::GLView::timerCallback() {
     st.loadingActive     = curLoading;
     st.transparentHidden = curTransparentHidden;
     st.inLikeLib         = curInLikeLib;
+    st.filterPanelOpen   = owner_.isFilterPanelOpen_;
+    st.filterMask        = owner_.filterTagMask_.load (std::memory_order_acquire);
+    st.filterMatchAll    = owner_.filterMatchAll_.load (std::memory_order_acquire);
     st.lastSwitchMs      = curLastSwitch;
     if (curFocused) {
-      st.presetIndex = curIdx;
-      st.presetTotal = curTotal;
+      st.presetIndex   = curIdx;
+      st.presetTotal   = curTotal;
+      st.filteredCount = curFiltered;
     }
 
     if (needRepaint) {
@@ -4725,6 +4987,12 @@ void MilkdropModule::GLView::mouseDrag(const juce::MouseEvent& e) {
     parent->mouseDrag(e.getEventRelativeTo(parent));
 }
 
+void MilkdropModule::GLView::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+  if (owner_.isExportBusy()) return;
+  if (auto* parent = getParentComponent())
+    parent->mouseWheelMove(e.getEventRelativeTo(parent), wheel);
+}
+
 
 // ==========================================================
 // MilkdropModule —— 焦点与叠加层交互
@@ -4769,9 +5037,9 @@ void MilkdropModule::checkOverlayAutoHide()
   if (!focused_)
     return;
 
-  // color / effects / wave / tweak 面板展开期间不自动隐藏，避免用户调整或撤回查看参数时控制台中途消失。
+  // color / effects / wave / tweak / filter 面板展开期间不自动隐藏，避免用户调整或筛选标签时控制台中途消失。
   // auto 模式下允许自动隐藏：进入"纯粹可视化"状态，hover 时重新显示控制栏。
-  if (isColorPanelOpen_ || isEffectsPanelOpen_ || isWavePanelOpen_ || isTweakPanelOpen_)
+  if (isColorPanelOpen_ || isEffectsPanelOpen_ || isWavePanelOpen_ || isTweakPanelOpen_ || isFilterPanelOpen_)
     return;
 
   // overlay 无交互超过 4 秒 → 自动隐藏
@@ -5088,6 +5356,25 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
 
+        // Toybox 互动开关点击（默认开启，可关可开）
+        if (getTweakToyboxBounds(panel).contains(e.getPosition()))
+        {
+            notifyBeforeUserEdit();
+            if (!focused_)
+                setFocusVisual(true);
+            touchOverlayIdleTimer();
+            setToyInteractionEnabled (! isToyInteractionEnabled());
+            notifyAfterUserEdit (y2k::tr ("Toybox interaction"), "tweak");
+            repaint(topBar);
+            repaint(panel);
+            glView->repaint();
+           #if JUCE_MAC
+            if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                overlayView_->repaint();
+           #endif
+            return;
+        }
+
         // Reset 按钮点击（恢复默认，所有偏移归零，实时生效）
         if (getTweakResetBounds(panel).contains(e.getPosition()))
         {
@@ -5144,6 +5431,92 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
                 glView->repaint();
                 return;
             }
+        }
+    }
+
+    // ---- filter panel 交互检测（ALL/ANY 模式 + Rand + Clear + 滚动 + 18 标签胶囊） ----
+    if (isFilterPanelOpen_ && glView != nullptr)
+    {
+        const auto content = getContentBounds();
+        const auto topBar  = getOverlayBounds (content);
+        const auto lay     = computeFilterPanelLayout (topBar);
+        if (lay.panel.contains (e.getPosition()))
+        {
+            if (! focused_)
+                setFocusVisual (true);
+            touchOverlayIdleTimer();
+
+            if (lay.matchAllBtn.contains (e.getPosition()))
+            {
+                setPresetFilterMatchMode (true, true);
+                return;
+            }
+            if (lay.matchAnyBtn.contains (e.getPosition()))
+            {
+                setPresetFilterMatchMode (false, true);
+                return;
+            }
+            if (lay.randomBtn.contains (e.getPosition()))
+            {
+                if (getFilteredPresetCount() > 0)
+                    randomPreset();
+                return;
+            }
+            if (lay.clearBtn.contains (e.getPosition()))
+            {
+                clearPresetFilter (true);
+                return;
+            }
+            if (lay.needsScroll && ! lay.scrollUpBtn.isEmpty() && lay.scrollUpBtn.contains (e.getPosition()))
+            {
+                filterScrollOffsetPx_ = juce::jlimit (0, lay.maxScrollPx, lay.effectiveScrollPx - 38);
+                repaint (lay.panel);
+                glView->repaint();
+               #if JUCE_MAC
+                if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                    overlayView_->repaint();
+               #endif
+                return;
+            }
+            if (lay.needsScroll && ! lay.scrollDownBtn.isEmpty() && lay.scrollDownBtn.contains (e.getPosition()))
+            {
+                filterScrollOffsetPx_ = juce::jlimit (0, lay.maxScrollPx, lay.effectiveScrollPx + 38);
+                repaint (lay.panel);
+                glView->repaint();
+               #if JUCE_MAC
+                if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                    overlayView_->repaint();
+               #endif
+                return;
+            }
+            if (lay.needsScroll && ! lay.scrollbarTrack.isEmpty() && lay.scrollbarTrack.expanded (3, 0).contains (e.getPosition()))
+            {
+                const float prop = static_cast<float> (e.getPosition().y - lay.scrollbarTrack.getY())
+                                 / static_cast<float> (juce::jmax (1, lay.scrollbarTrack.getHeight()));
+                filterScrollOffsetPx_ = juce::jlimit (0, lay.maxScrollPx,
+                                                      juce::roundToInt (juce::jlimit (0.0f, 1.0f, prop) * static_cast<float> (lay.maxScrollPx)));
+                repaint (lay.panel);
+                glView->repaint();
+               #if JUCE_MAC
+                if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                    overlayView_->repaint();
+               #endif
+                return;
+            }
+            if (lay.bodyViewport.contains (e.getPosition()))
+            {
+                for (int ti = 0; ti < y2k::milkdrop::kPresetTagCount; ++ti)
+                {
+                    const auto chipVis = lay.chipRects[(size_t) ti].getIntersection (lay.bodyViewport);
+                    if (! chipVis.isEmpty() && chipVis.contains (e.getPosition()))
+                    {
+                        togglePresetFilterTag (ti, true);
+                        return;
+                    }
+                }
+            }
+            // Swallow clicks inside the open filter surface so ModulePanel doesn't start dragging
+            return;
         }
     }
 
@@ -5481,6 +5854,43 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
                 ModulePanel::mouseMove (e);
             }
         }
+        else if (isFilterPanelOpen_)
+        {
+            const auto lay = computeFilterPanelLayout (overlay);
+            bool hitClickable = lay.matchAllBtn.contains (e.getPosition())
+                             || lay.matchAnyBtn.contains (e.getPosition())
+                             || (lay.randomBtn.contains (e.getPosition()) && getFilteredPresetCount() > 0)
+                             || (lay.clearBtn.contains (e.getPosition()) && filterTagMask_ != 0u)
+                             || (lay.needsScroll && (lay.scrollUpBtn.contains (e.getPosition())
+                                                     || lay.scrollDownBtn.contains (e.getPosition())
+                                                     || lay.scrollbarTrack.expanded (3, 0).contains (e.getPosition())));
+            if (! hitClickable && lay.bodyViewport.contains (e.getPosition()))
+            {
+                for (int ti = 0; ti < y2k::milkdrop::kPresetTagCount; ++ti)
+                {
+                    const auto chipVis = lay.chipRects[(size_t) ti].getIntersection (lay.bodyViewport);
+                    if (! chipVis.isEmpty() && chipVis.contains (e.getPosition()))
+                    {
+                        hitClickable = true;
+                        break;
+                    }
+                }
+            }
+            if (hitClickable)
+            {
+                touchOverlayIdleTimer();
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            }
+            else if (lay.panel.contains (e.getPosition()) || overlay.contains (e.getPosition()))
+            {
+                touchOverlayIdleTimer();
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+            }
+            else
+            {
+                ModulePanel::mouseMove (e);
+            }
+        }
         else if (isColorPanelOpen_ &&
                  (getTintFollowThemeBounds (getColorPanelBounds (overlay)).contains (e.getPosition())
                   || getTintResetBounds (getColorPanelBounds (overlay)).contains (e.getPosition())))
@@ -5496,11 +5906,11 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
         else
             ModulePanel::mouseMove(e); // 基类处理边缘光标
 
-        // 5 个子面板（Auto / Color / Effects / Wave / Tweak）的按钮/标签 hover 高亮
+        // 子面板（Auto / Color / Effects / Wave / Tweak / Filter）的按钮/标签 hover 高亮
         // 在 paint* 中按 getMouseXYRelative() 实时判定；嵌入态跳过 30Hz 盲目 repaint 后，
         // 仅在子面板展开且鼠标移动时按需重绘，既保证 60Hz+ 顺滑 hover 反馈又零空闲开销。
         if (isAutoRowExpanded_ || isColorPanelOpen_ || isEffectsPanelOpen_
-            || isWavePanelOpen_ || isTweakPanelOpen_)
+            || isWavePanelOpen_ || isTweakPanelOpen_ || isFilterPanelOpen_)
         {
             repaint();
         }
@@ -5633,6 +6043,14 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                                                    "Shortcut: Space."));
             case OverlayButton::kPresetName:
                 return tip (make ("Preset name", "Click to jump straight to a preset number."));
+            case OverlayButton::kFilter:
+                return tip (filterTagMask_ != 0u
+                    ? make ("Tag filter: ACTIVE",
+                            "Filter MilkDrop presets by visual symmetry, geometry, motif, energy and era. "
+                            "Prev / Next / Random / Auto stay inside the active filter.")
+                    : make ("Tag filter",
+                            "Filter all 9,921 MilkDrop presets by content tags (centrosymmetric, axial mirror, "
+                            "kaleidoscope, fractal, tunnel, 3D, waveform, particles...)."));
             case OverlayButton::kAuto:
                 return tip (make (isAutoMode_ ? "Auto: ON" : "Auto: OFF",
                                   "Switch presets automatically - every N seconds, or every N beats "
@@ -5825,6 +6243,10 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
     if (isTweakPanelOpen_)
     {
         const auto panel = getTweakPanelBounds (topBar);
+        if (getTweakToyboxBounds (panel).contains (pos))
+            return tip (make ("Toybox interaction",
+                              "ON: clicking inside this module triggers interactive Toybox effects. "
+                              "OFF: disables all click interaction effects inside this module."));
         if (getTweakResetBounds (panel).contains (pos))
             return tip (make ("Reset tweak", "Remove all zoom / rotate / warp / shift / stretch / fold changes."));
 
@@ -5836,6 +6258,50 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             if (getTweakSliderBounds (panel, row).expanded (6).contains (pos))
                 return tip (make (GetVisualOffsetParams()[row].display_name,
                                   milkdropTweakHelp (row) + "\nCentre = no change. Applies live."));
+    }
+
+    // ---- filter 面板 ----
+    if (isFilterPanelOpen_)
+    {
+        const auto lay = computeFilterPanelLayout (topBar);
+        if (lay.matchAllBtn.contains (pos))
+            return tip (make ("Match ALL tags",
+                              "Intersection mode: presets must contain every selected tag at the same time."));
+        if (lay.matchAnyBtn.contains (pos))
+            return tip (make ("Match ANY tag",
+                              "Union mode: presets matching at least one selected tag are included."));
+        if (lay.randomBtn.contains (pos))
+            return tip (make ("Random filtered preset",
+                              "Immediately pick a random preset from the currently matched subset."));
+        if (lay.clearBtn.contains (pos))
+            return tip (make ("Clear tag filter",
+                              "Deselect all tags and return to browsing the full preset library."));
+        if (lay.needsScroll && lay.scrollUpBtn.contains (pos))
+            return tip (make ("Scroll tags up", "Scroll the tag list upwards."));
+        if (lay.needsScroll && lay.scrollDownBtn.contains (pos))
+            return tip (make ("Scroll tags down", "Scroll the tag list downwards."));
+        if (lay.bodyViewport.contains (pos))
+        {
+            const uint32_t curTags = getCurrentPresetTagMask();
+            for (int ti = 0; ti < y2k::milkdrop::kPresetTagCount; ++ti)
+            {
+                const auto chipVis = lay.chipRects[(size_t) ti].getIntersection (lay.bodyViewport);
+                if (! chipVis.isEmpty() && chipVis.contains (pos))
+                {
+                    const auto& def = y2k::milkdrop::kPresetTagDefs[(size_t) ti];
+                    const bool selected = (filterTagMask_ & y2k::milkdrop::tagBit (def.id)) != 0u;
+                    const bool onCurrent = (curTags & y2k::milkdrop::tagBit (def.id)) != 0u;
+                    juce::String body = y2k::tr (def.helpSummary);
+                    if (onCurrent)
+                        body += "\n" + y2k::tr ("Matched on the currently playing preset.");
+                    return tip (make (y2k::tr (def.displayName) + " "
+                                          + y2k::tr (selected ? "(selected)" : "(click to filter)"),
+                                      body));
+                }
+            }
+        }
+        if (lay.panel.contains (pos))
+            return {};
     }
 
     return ModulePanel::getHoverHelp (pos);
@@ -5952,7 +6418,7 @@ void MilkdropModule::mouseExit(const juce::MouseEvent& e)
         needRepaint = true;
     }
     if (focused_ && (isAutoRowExpanded_ || isColorPanelOpen_ || isEffectsPanelOpen_
-                     || isWavePanelOpen_ || isTweakPanelOpen_))
+                     || isWavePanelOpen_ || isTweakPanelOpen_ || isFilterPanelOpen_))
     {
         needRepaint = true;
     }
@@ -5963,6 +6429,38 @@ void MilkdropModule::mouseExit(const juce::MouseEvent& e)
             glView->repaint();
     }
     ModulePanel::mouseExit(e);
+}
+
+void MilkdropModule::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (focused_ && isFilterPanelOpen_ && ! isExportBusy() && ! isMeterOnlyMode())
+    {
+        const auto topBar = getOverlayBounds (getContentBounds());
+        const auto lay    = computeFilterPanelLayout (topBar);
+        if (lay.panel.contains (e.getPosition()))
+        {
+            touchOverlayIdleTimer();
+            if (lay.needsScroll && std::fabs (wheel.deltaY) > 1.0e-5f)
+            {
+                const int stepPx = juce::roundToInt (-wheel.deltaY * 110.0f);
+                const int nextScroll = juce::jlimit (0, lay.maxScrollPx,
+                                                     lay.effectiveScrollPx + (stepPx != 0 ? stepPx : (wheel.deltaY < 0.0f ? 22 : -22)));
+                if (nextScroll != filterScrollOffsetPx_)
+                {
+                    filterScrollOffsetPx_ = nextScroll;
+                    repaint (lay.panel);
+                    if (glView != nullptr)
+                        glView->repaint();
+                   #if JUCE_MAC
+                    if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+                        overlayView_->repaint();
+                   #endif
+                }
+            }
+            return;
+        }
+    }
+    ModulePanel::mouseWheelMove (e, wheel);
 }
 
 // ---- 叠加层布局辅助 ----
@@ -5993,9 +6491,9 @@ namespace
 int MilkdropModule::overlayTextBtnWidth()
 {
    #ifdef Y2KMETER_MILKDROP_ONLY
-    static const char* const kLabels[] = { "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
+    static const char* const kLabels[] = { "filter", "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
    #else
-    static const char* const kLabels[] = { "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
+    static const char* const kLabels[] = { "filter", "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
    #endif
     const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
 
@@ -6024,10 +6522,10 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
 {
     constexpr int kBtnSize           = 22;
    #ifdef Y2KMETER_MILKDROP_ONLY
-    constexpr int kNumTextBtns       = 7;   // keys / reset / tweak / wave / effects / color / auto
+    constexpr int kNumTextBtns       = 8;   // filter / keys / reset / tweak / wave / effects / color / auto
     constexpr int kTwoRowMinWidth    = 480;
    #else
-    constexpr int kNumTextBtns       = 8;   // keys / reset / tweak / wave / effects / color / theme / auto
+    constexpr int kNumTextBtns       = 9;   // filter / keys / reset / tweak / wave / effects / color / theme / auto
     constexpr int kTwoRowMinWidth    = 520;
    #endif
     constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
@@ -6055,11 +6553,11 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
         const int rem   = availRow2 % kNumTextBtns;
         juce::Rectangle<int>* row2Btns[kNumTextBtns] = {
            #ifdef Y2KMETER_MILKDROP_ONLY
-            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
-            &l.effectsBtn, &l.colorBtn, &l.autoBtn
+            &l.filterBtn, &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
+            &l.waveBtn, &l.effectsBtn, &l.colorBtn, &l.autoBtn
            #else
-            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
-            &l.effectsBtn, &l.colorBtn, &l.themeBtn, &l.autoBtn
+            &l.filterBtn, &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
+            &l.waveBtn, &l.effectsBtn, &l.colorBtn, &l.themeBtn, &l.autoBtn
            #endif
         };
         int curX = overlay.getX() + kEdgePad;
@@ -6087,7 +6585,7 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
         const int availWithName = overlay.getWidth() - fixedWithName - kPreferredMinNameW;
         const int availNoName   = overlay.getWidth() - (2 * edgePad + 3 * kBtnSize + 2 + (kNumTextBtns + 1) * gap);
 
-        if (availWithName >= kNumTextBtns * 28)
+        if (availWithName >= kNumTextBtns * 26)
             textBtnW = juce::jmin (idealTextBtnW, availWithName / kNumTextBtns);
         else
             textBtnW = juce::jlimit (0, idealTextBtnW, availNoName / kNumTextBtns);
@@ -6112,8 +6610,9 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     l.tweakBtn    = { l.waveBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.resetAllBtn = { l.tweakBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.keyLockBtn  = { l.resetAllBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+    l.filterBtn   = { l.keyLockBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
 
-    const int nameW = juce::jmax(0, l.keyLockBtn.getX() - l.prevBtn.getRight() - 4);
+    const int nameW = juce::jmax(0, l.filterBtn.getX() - l.prevBtn.getRight() - 4);
     l.nameArea = { l.prevBtn.getRight() + 2, overlay.getY(), nameW, overlay.getHeight() };
     return l;
 }
@@ -6127,6 +6626,7 @@ MilkdropModule::OverlayButton MilkdropModule::hitTestOverlayButton(
     const auto l = computeOverlayBarLayout(overlay);
 
     if (l.prevBtn.contains(pos))     return OverlayButton::kPrev;
+    if (l.filterBtn.contains(pos))   return OverlayButton::kFilter;
     if (l.keyLockBtn.contains(pos))  return OverlayButton::kKeyLock;
     if (l.resetAllBtn.contains(pos)) return OverlayButton::kResetAll;
     if (l.tweakBtn.contains(pos))    return OverlayButton::kTweak;
@@ -6163,6 +6663,7 @@ juce::Rectangle<int> MilkdropModule::getOverlayButtonRect(
     case OverlayButton::kTweak:      return l.tweakBtn;
     case OverlayButton::kResetAll:   return l.resetAllBtn;
     case OverlayButton::kKeyLock:    return l.keyLockBtn;
+    case OverlayButton::kFilter:     return l.filterBtn;
     case OverlayButton::kPresetName: return l.nameArea;
     default:
         return {};
@@ -6177,6 +6678,7 @@ void MilkdropModule::executeOverlayAction(OverlayButton btn)
     case OverlayButton::kNext:       nextPreset();                    break;
     case OverlayButton::kRandom:     randomPreset();                  break;
     case OverlayButton::kPresetName: showPresetJumpDialog();          break;
+    case OverlayButton::kFilter:     toggleFilterPanel();             break;
     case OverlayButton::kAuto:       toggleAutoMode();                break;
     case OverlayButton::kTheme:      toggleFollowTheme();             break;
     case OverlayButton::kColor:      toggleColorPanel();              break;
@@ -7038,9 +7540,10 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         g.fillRect (bar.getX() + 4, bar.getY() + 25, juce::jmax (1, bar.getWidth() - 8), 1);
     }
 
-    // 按钮位置: [<] nameArea [keys] [reset] [tweak] [wave] [effects] [color] [theme] [auto] [>] [?]
+    // 按钮位置: [<] nameArea [filter] [keys] [reset] [tweak] [wave] [effects] [color] [theme] [auto] [>] [?]
     const auto layout = computeOverlayBarLayout(bar);
     const auto& prevBtn     = layout.prevBtn;
+    const auto& filterBtn   = layout.filterBtn;
     const auto& keyLockBtn  = layout.keyLockBtn;
     const auto& resetAllBtn = layout.resetAllBtn;
     const auto& tweakBtn    = layout.tweakBtn;
@@ -7115,6 +7618,25 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     }
 
     drawToggleBtn (keyLockBtn, "keys", OverlayButton::kKeyLock, keyboardControlEnabled_);
+    if (! filterBtn.isEmpty())
+    {
+        const bool hovered       = (hoveredOverlayBtn_ == OverlayButton::kFilter);
+        const bool pressed       = (pressedOverlayBtn_ == OverlayButton::kFilter);
+        const int  activeTagBits = y2k::milkdrop::countActiveTagBits (filterTagMask_);
+        const bool hasFilter     = (activeTagBits > 0);
+        const auto fg = drawMilkdropOverlayButton (g, filterBtn, isFilterPanelOpen_, hovered, pressed,
+                                                   false, hasFilter && ! isFilterPanelOpen_);
+        g.setColour (fg);
+        const juce::String filterLabel = hasFilter
+            ? (y2k::tr ("filter") + ":" + juce::String (activeTagBits))
+            : y2k::tr ("filter");
+        drawTextBtnLabel (filterLabel, filterBtn, pressed || isFilterPanelOpen_);
+        if (hasFilter && filterBtn.getWidth() >= 14 && filterBtn.getHeight() >= 10)
+        {
+            g.setColour (isFilterPanelOpen_ ? fg : PinkXP::accent2);
+            g.fillRect (filterBtn.getRight() - 5, filterBtn.getY() + 2, 3, 3);
+        }
+    }
     drawToggleBtn (autoBtn,    "auto", OverlayButton::kAuto,    isAutoMode_);
 
     // 缓存 nameArea 供 hitTestOverlayButton 使用
@@ -7122,14 +7644,27 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     if (nameArea.getWidth() <= 0)
         return;
 
-    // 预设名：格式 "3/100  presetName"；尚未载入预设时仅显示 "(no preset)"，不拼接无效 "0/0" 前缀
-    const int idx   = glView->GetCurrentPresetIndex();
-    const int total = glView->GetTotalPresetCount();
-    const bool hasValidIdx = (total > 0 && idx >= 0);
+    // 预设名：常规态 "3/100  presetName"；激活标签筛选时显示筛选子集序号 "3/142  presetName"（0 命中时 "0/0  presetName"）
+    const int totalLib = glView->GetTotalPresetCount();
+    const bool filterOn = (filterTagMask_ != 0u);
+    const int idx   = filterOn ? glView->GetCurrentFilteredPosition() : glView->GetCurrentPresetIndex();
+    const int total = filterOn ? glView->GetFilteredPresetCount()     : totalLib;
+    const bool hasValidIdx = filterOn ? (totalLib > 0) : (total > 0 && idx >= 0);
 
-    const juce::String idxPart = hasValidIdx
-        ? (juce::String(idx + 1) + "/" + juce::String(total) + "  ")
-        : juce::String();
+    juce::String idxPart;
+    if (filterOn && totalLib > 0)
+    {
+        if (total <= 0)
+            idxPart = "0/0  ";
+        else if (idx >= 0)
+            idxPart = juce::String (idx + 1) + "/" + juce::String (total) + "  ";
+        else
+            idxPart = "-/" + juce::String (total) + "  ";
+    }
+    else if (hasValidIdx)
+    {
+        idxPart = juce::String (idx + 1) + "/" + juce::String (total) + "  ";
+    }
     juce::String namePart = glView->GetCurrentPresetName();
     if (namePart.isEmpty() && ! hasValidIdx)
         namePart = y2k::tr ("(no preset)");
@@ -7844,21 +8379,30 @@ void MilkdropModule::showPresetJumpDialog()
     if (glView == nullptr)
         return;
 
-    int total = glView->GetTotalPresetCount();
+    const bool filterOn = (filterTagMask_ != 0u);
+    const int total = filterOn ? glView->GetFilteredPresetCount() : glView->GetTotalPresetCount();
     if (total <= 0)
         return;
 
     closeActiveModalDialogNow();
 
-    int current = glView->GetCurrentPresetIndex();
-    if (current < 0) current = 0;
+    int current = filterOn ? glView->GetCurrentFilteredPosition() : glView->GetCurrentPresetIndex();
+    if (current < 0 || current >= total) current = 0;
 
     juce::Component::SafePointer<MilkdropModule> safeThis(this);
     auto* dlg = new PresetJumpDialog(*this, total, current,
         [safeThis](int result) {
             if (auto* m = safeThis.getComponent())
+            {
                 if (result >= 0)
-                    m->jumpToPresetIndex(result);
+                {
+                    const int rawIdx = (m->filterTagMask_ != 0u && m->glView != nullptr)
+                                           ? m->glView->ResolveFilteredSlotToRawIndex (result)
+                                           : result;
+                    if (rawIdx >= 0)
+                        m->jumpToPresetIndex (rawIdx);
+                }
+            }
         });
     activeModalDialog_ = dlg;
     dlg->setBounds(getLocalBounds());
@@ -7960,6 +8504,8 @@ void MilkdropModule::OverlayView::paint(juce::Graphics& g)
         owner_.paintWavePanel(g, moduleTopBar);
     if (owner_.isTweakPanelOpen_)
         owner_.paintTweakPanel(g, moduleTopBar);
+    if (owner_.isFilterPanelOpen_)
+        owner_.paintFilterPanel(g, moduleTopBar);
 }
 
 juce::String MilkdropModule::OverlayView::getTooltip()
@@ -8091,6 +8637,8 @@ void MilkdropModule::UpdateOverlayViewPlacement()
         barH += getWavePanelBounds(moduleTopBar).getHeight();
     if (isTweakPanelOpen_)
         barH += getTweakPanelBounds(moduleTopBar).getHeight();
+    if (isFilterPanelOpen_)
+        barH += getFilterPanelBounds(moduleTopBar).getHeight();
 
     barH = juce::jmin(barH, contentLocal.getHeight());
 
@@ -8204,6 +8752,7 @@ void MilkdropModule::toggleAutoMode()
     if (isEffectsPanelOpen_)  isEffectsPanelOpen_ = false;
     if (isWavePanelOpen_)     isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)    isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)   isFilterPanelOpen_ = false;
     lastAutoSwitchTime_ = juce::Time::getMillisecondCounter();
     lastAutoTickMs_     = lastAutoSwitchTime_;
     beatBucketInitialized_ = false;  // 开启 auto 时重置拍桶基准，从当前拍位重新对齐
@@ -8218,6 +8767,7 @@ void MilkdropModule::toggleAutoMode()
     if (isEffectsPanelOpen_)  isEffectsPanelOpen_ = false;
     if (isWavePanelOpen_)     isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)    isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)   isFilterPanelOpen_ = false;
   }
   else
   {
@@ -8264,6 +8814,7 @@ void MilkdropModule::setAutoModeEnabled(bool enabled)
     if (isEffectsPanelOpen_)  isEffectsPanelOpen_ = false;
     if (isWavePanelOpen_)     isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)    isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)   isFilterPanelOpen_ = false;
   }
   else
   {
@@ -8943,6 +9494,8 @@ void MilkdropModule::toggleColorPanel()
       isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)
       isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)
+      isFilterPanelOpen_ = false;
     // 打开时从 Editor 读回当前全局视觉状态，保证 UI 显示与渲染一致。
     syncVisualFromEditor();
   }
@@ -8957,7 +9510,7 @@ void MilkdropModule::toggleEffectsPanel()
   isEffectsPanelOpen_ = !isEffectsPanelOpen_;
   if (isEffectsPanelOpen_)
   {
-    // 与 auto 时间控制条 / 染色 / 波形 / 偏移面板互斥，避免控制器重叠遮挡。
+    // 与 auto 时间控制条 / 染色 / 波形 / 偏移 / 筛选面板互斥，避免控制器重叠遮挡。
     // 只收起 auto 控制条，不关闭 auto 轮播开关。
     if (isAutoRowExpanded_)
       isAutoRowExpanded_ = false;
@@ -8967,6 +9520,8 @@ void MilkdropModule::toggleEffectsPanel()
       isWavePanelOpen_ = false;
     if (isTweakPanelOpen_)
       isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)
+      isFilterPanelOpen_ = false;
     syncVisualFromEditor();
   }
 
@@ -8980,7 +9535,7 @@ void MilkdropModule::toggleWavePanel()
   isWavePanelOpen_ = !isWavePanelOpen_;
   if (isWavePanelOpen_)
   {
-    // 与 auto 时间控制条 / 染色 / 效果 / 偏移面板互斥，避免控制器重叠遮挡。
+    // 与 auto 时间控制条 / 染色 / 效果 / 偏移 / 筛选面板互斥，避免控制器重叠遮挡。
     // 只收起 auto 控制条，不关闭 auto 轮播开关。
     if (isAutoRowExpanded_)
       isAutoRowExpanded_ = false;
@@ -8990,6 +9545,8 @@ void MilkdropModule::toggleWavePanel()
       isEffectsPanelOpen_ = false;
     if (isTweakPanelOpen_)
       isTweakPanelOpen_ = false;
+    if (isFilterPanelOpen_)
+      isFilterPanelOpen_ = false;
     // 打开时从 Editor 读回当前全局 wave 状态，保证 UI 显示与渲染一致。
     syncWaveFromEditor();
   }
@@ -9004,7 +9561,7 @@ void MilkdropModule::toggleTweakPanel()
   isTweakPanelOpen_ = !isTweakPanelOpen_;
   if (isTweakPanelOpen_)
   {
-    // 与 auto 时间控制条 / 染色 / 效果 / 波形面板互斥，避免控制器重叠遮挡。
+    // 与 auto 时间控制条 / 染色 / 效果 / 波形 / 筛选面板互斥，避免控制器重叠遮挡。
     // 只收起 auto 控制条，不关闭 auto 轮播开关。
     if (isAutoRowExpanded_)
       isAutoRowExpanded_ = false;
@@ -9014,6 +9571,8 @@ void MilkdropModule::toggleTweakPanel()
       isEffectsPanelOpen_ = false;
     if (isWavePanelOpen_)
       isWavePanelOpen_ = false;
+    if (isFilterPanelOpen_)
+      isFilterPanelOpen_ = false;
     // 打开时从 Editor 读回当前全局视觉状态（含 tweak offset），保证 UI 与渲染一致。
     syncVisualFromEditor();
   }
@@ -9731,6 +10290,71 @@ juce::Rectangle<int> MilkdropModule::getTweakResetBounds(juce::Rectangle<int> pa
   return juce::Rectangle<int>(panel.getRight() - kPad - 44, panel.getY() + 2, 44, 18);
 }
 
+juce::Rectangle<int> MilkdropModule::getTweakToyboxBounds(juce::Rectangle<int> panel) const
+{
+  const auto resetRc = getTweakResetBounds (panel);
+  const int maxW = juce::jmax (52, juce::jmin (104, resetRc.getX() - panel.getX() - 56));
+  return juce::Rectangle<int> (resetRc.getX() - 4 - maxW, panel.getY() + 2, maxW, 18);
+}
+
+bool MilkdropModule::paintsToyOverlayInChildView() const noexcept
+{
+  return usesLocalFloatingGl() && glView != nullptr && glView->isVisible() && glView->IsGLAttached();
+}
+
+void MilkdropModule::invalidateToyDirtyRect (juce::Rectangle<int> area)
+{
+  repaint (area);
+  if (usesLocalFloatingGl() && glView != nullptr && glView->isVisible())
+    glView->repaint (area.translated (-glView->getX(), -glView->getY()));
+}
+
+bool MilkdropModule::toyAccepts (juce::Point<int> panelPos) const
+{
+  if (! ModulePanel::toyAccepts (panelPos) || isExportBusy() || activeModalDialog_ != nullptr)
+    return false;
+
+  const auto content = getContentBounds();
+  if (! content.contains (panelPos))
+    return false;
+
+  if (focused_ && ! isMeterOnlyMode())
+  {
+    const auto topBar = getOverlayBounds (content);
+    if (topBar.expanded (1).contains (panelPos))
+      return false;
+    if (hitTestLibraryButton (panelPos, content) != OverlayButton::kNone)
+      return false;
+    if (isAutoRowExpanded_  && getAutoRowBounds (topBar).expanded (1).contains (panelPos))    return false;
+    if (isColorPanelOpen_   && getColorPanelBounds (topBar).expanded (1).contains (panelPos)) return false;
+    if (isEffectsPanelOpen_ && getEffectsPanelBounds (topBar).expanded (1).contains (panelPos)) return false;
+    if (isWavePanelOpen_    && getWavePanelBounds (topBar).expanded (1).contains (panelPos))  return false;
+    if (isTweakPanelOpen_   && getTweakPanelBounds (topBar).expanded (1).contains (panelPos)) return false;
+    if (isFilterPanelOpen_  && getFilterPanelBounds (topBar).expanded (1).contains (panelPos)) return false;
+  }
+  return true;
+}
+
+bool MilkdropModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+  if (! toyAccepts (panelPos))
+    return false;
+  out.kind = 0;
+  out.rect = getContentBounds().toFloat();
+  out.pos  = panelPos.toFloat();
+  return true;
+}
+
+void MilkdropModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+  const auto stage = hit.rect.toNearestInt();
+  if (stage.getWidth() < 12 || stage.getHeight() < 12)
+    return;
+  ctx.addModuleActorCapped (
+      makeMilkdropStageToyActor (hit.pos, stage, ctx.audioEnergy()),
+      6);
+}
+
 void MilkdropModule::updateTweakFromSlider(int row, float proportion)
 {
   proportion = juce::jlimit(0.0f, 1.0f, proportion);
@@ -9768,8 +10392,9 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
   // 风格化半透明子面板容器
   drawMilkdropOverlaySurface (g, panel, false);
 
-  // Reset 按钮（先算位置，标题宽度自适应至按钮左侧）
-  auto resetRect = getTweakResetBounds(panel);
+  // Reset 按钮与 Toybox 互动开关（先算位置，标题宽度自适应至按钮左侧）
+  auto resetRect  = getTweakResetBounds(panel);
+  auto toyboxRect = getTweakToyboxBounds(panel);
   cachedTweakResetRect_ = resetRect;
 
   const auto hudTitle = milkdropHudTitleAccent();
@@ -9780,10 +10405,20 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("TWEAK"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
-                                        juce::jmax(60, panel.getWidth() - resetRect.getWidth() - 16), 22),
+                                        juce::jmax(40, toyboxRect.getX() - panel.getX() - 10), 22),
                    juce::Justification::centredLeft, 1, 0.78f);
 
-  const bool resetHovered = resetRect.contains(getMouseXYRelative());
+  const auto mouseRel   = getMouseXYRelative();
+  const bool toyEnabled = isToyInteractionEnabled();
+  const bool toyHovered = toyboxRect.contains (mouseRel);
+  g.setColour (drawMilkdropOverlayButton (g, toyboxRect, toyEnabled, toyHovered, false));
+  g.setFont (PinkXP::getFont (7.5f, juce::Font::bold));
+  auto toyTextRc = toyboxRect.reduced (3, 0);
+  if (toyEnabled)
+    toyTextRc.translate (1, 1);
+  g.drawFittedText (y2k::tr ("Toybox interaction"), toyTextRc, juce::Justification::centred, 1, 0.68f);
+
+  const bool resetHovered = resetRect.contains (mouseRel);
   g.setColour (drawMilkdropOverlayButton (g, resetRect, false, resetHovered, false));
   g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("Reset"), resetRect.reduced(2, 0), juce::Justification::centred, 1, 0.72f);
@@ -9849,5 +10484,512 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
     g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(8.0f, juce::Font::plain));
     g.drawText(y2k::tr (juce::String(value)), valueRect, juce::Justification::centredLeft, false);
+  }
+}
+
+// ==========================================================
+// 18-Tag 预设内容分类与多标签筛选面板（5 大分组 × 18 标签，支持 ALL 交集 / ANY 并集）
+// ==========================================================
+
+void MilkdropModule::syncFilterToBackends()
+{
+  const uint32_t cleanMask = filterTagMask_.load (std::memory_order_acquire) & y2k::milkdrop::kAllPresetTagsMask;
+  filterTagMask_.store (cleanMask, std::memory_order_release);
+  if (editor_ != nullptr)
+    editor_->SetMilkdropPresetFilter (cleanMask, filterMatchAll_.load (std::memory_order_acquire));
+}
+
+void MilkdropModule::toggleFilterPanel()
+{
+  if (isExportBusy())
+    return;
+
+  isFilterPanelOpen_ = ! isFilterPanelOpen_;
+  if (isFilterPanelOpen_)
+  {
+    if (isAutoRowExpanded_)  isAutoRowExpanded_  = false;
+    if (isColorPanelOpen_)   isColorPanelOpen_   = false;
+    if (isEffectsPanelOpen_) isEffectsPanelOpen_ = false;
+    if (isWavePanelOpen_)    isWavePanelOpen_    = false;
+    if (isTweakPanelOpen_)   isTweakPanelOpen_   = false;
+  }
+
+  layoutContent (getContentBounds());
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  UpdateOverlayViewPlacement();
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+}
+
+int MilkdropModule::getFilteredPresetCount() const
+{
+  return (glView != nullptr) ? glView->GetFilteredPresetCount() : 0;
+}
+
+int MilkdropModule::getTotalLibraryPresetCount() const
+{
+  return (glView != nullptr) ? glView->GetTotalPresetCount() : 0;
+}
+
+int MilkdropModule::getCurrentFilteredPosition() const
+{
+  return (glView != nullptr) ? glView->GetCurrentFilteredPosition() : -1;
+}
+
+uint32_t MilkdropModule::getCurrentPresetTagMask() const
+{
+  return (glView != nullptr) ? glView->GetCurrentPresetTags() : 0u;
+}
+
+void MilkdropModule::setPresetFilter (uint32_t tagMask, bool matchAll, bool recordUndo, bool autoJumpIfDisjoint)
+{
+  if (isExportBusy())
+    return;
+
+  const uint32_t cleanMask = tagMask & y2k::milkdrop::kAllPresetTagsMask;
+  if (cleanMask == filterTagMask_.load (std::memory_order_acquire)
+      && matchAll == filterMatchAll_.load (std::memory_order_acquire))
+    return;
+
+  if (recordUndo)
+    notifyBeforeUserEdit();
+
+  filterTagMask_.store (cleanMask, std::memory_order_release);
+  filterMatchAll_.store (matchAll, std::memory_order_release);
+  syncFilterToBackends();
+
+  if (autoJumpIfDisjoint && cleanMask != 0u && glView != nullptr && glView->GetTotalPresetCount() > 0)
+  {
+    const uint32_t curTags = glView->GetCurrentPresetTags();
+    if (! y2k::milkdrop::presetMatchesTagFilter (curTags, cleanMask, matchAll))
+    {
+      const int curIdx = resolveLivePresetIndex();
+      const int nextMatch = glView->StepFilteredPresetIndex (curIdx, 0);
+      if (nextMatch >= 0)
+      {
+        pendingPresetTarget_   = nextMatch;
+        restored_preset_index_ = nextMatch;
+        glView->RequestPresetJump (nextMatch);
+        pendingPresetTarget_   = nextMatch;
+        restored_preset_index_ = nextMatch;
+      }
+    }
+  }
+
+  if (recordUndo)
+    notifyAfterUserEdit (y2k::tr ("MilkDrop tag filter"), isFilterPanelOpen_ ? "filter" : "");
+
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  UpdateOverlayViewPlacement();
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+}
+
+void MilkdropModule::togglePresetFilterTag (int tagIndex, bool recordUndo)
+{
+  if (tagIndex < 0 || tagIndex >= y2k::milkdrop::kPresetTagCount)
+    return;
+  const uint32_t bit = 1u << static_cast<uint32_t> (tagIndex);
+  setPresetFilter (filterTagMask_ ^ bit, filterMatchAll_, recordUndo, true);
+}
+
+void MilkdropModule::setPresetFilterMatchMode (bool matchAll, bool recordUndo)
+{
+  setPresetFilter (filterTagMask_, matchAll, recordUndo, true);
+}
+
+void MilkdropModule::clearPresetFilter (bool recordUndo)
+{
+  if (filterTagMask_ == 0u)
+    return;
+  setPresetFilter (0u, filterMatchAll_, recordUndo, false);
+}
+
+void MilkdropModule::setPresetCatalogForTest (const juce::StringArray& presetPaths, int initialIndex)
+{
+  if (glView == nullptr)
+    return;
+  pendingPresetTarget_   = -1;
+  restored_preset_index_ = -1;
+  glView->SetTestCatalog (presetPaths, initialIndex);
+  repaint();
+  glView->repaint();
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterPanelBounds (juce::Rectangle<int> topBar) const
+{
+  return computeFilterPanelLayout (topBar).panel;
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterMatchAllBtnBoundsForTest() const
+{
+  return computeFilterPanelLayout (getOverlayBounds (getContentBounds())).matchAllBtn;
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterMatchAnyBtnBoundsForTest() const
+{
+  return computeFilterPanelLayout (getOverlayBounds (getContentBounds())).matchAnyBtn;
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterRandomBtnBoundsForTest() const
+{
+  return computeFilterPanelLayout (getOverlayBounds (getContentBounds())).randomBtn;
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterClearBtnBoundsForTest() const
+{
+  return computeFilterPanelLayout (getOverlayBounds (getContentBounds())).clearBtn;
+}
+
+juce::Rectangle<int> MilkdropModule::getFilterTagChipBoundsForTest (int tagIndex) const
+{
+  if (tagIndex < 0 || tagIndex >= y2k::milkdrop::kPresetTagCount)
+    return {};
+  const auto lay = computeFilterPanelLayout (getOverlayBounds (getContentBounds()));
+  return lay.chipRects[(size_t) tagIndex].getIntersection (lay.bodyViewport);
+}
+
+void MilkdropModule::ensureFilterTagChipVisibleForTest (int tagIndex)
+{
+  if (tagIndex < 0 || tagIndex >= y2k::milkdrop::kPresetTagCount)
+    return;
+  const auto topBar = getOverlayBounds (getContentBounds());
+  const auto lay    = computeFilterPanelLayout (topBar);
+  if (! lay.needsScroll)
+    return;
+  const int vTop = lay.chipVirtualTopY[(size_t) tagIndex];
+  const int vBot = lay.chipVirtualBottomY[(size_t) tagIndex];
+  const int viewH = juce::jmax (1, lay.bodyViewport.getHeight());
+  if (vTop < lay.effectiveScrollPx)
+    filterScrollOffsetPx_ = juce::jlimit (0, lay.maxScrollPx, vTop);
+  else if (vBot > lay.effectiveScrollPx + viewH)
+    filterScrollOffsetPx_ = juce::jlimit (0, lay.maxScrollPx, vBot - viewH);
+  repaint();
+}
+
+MilkdropModule::FilterPanelLayout MilkdropModule::computeFilterPanelLayout (juce::Rectangle<int> topBar) const
+{
+  FilterPanelLayout lay;
+  if (topBar.isEmpty())
+    return lay;
+
+  const auto content = getContentBounds();
+  constexpr int kPadX   = 6;
+  constexpr int kHdrH   = 24;
+  constexpr int kBotPad = 4;
+
+  const int maxAvailH = juce::jmax (44, content.getBottom() - topBar.getBottom() - 2);
+  const int innerWFull = juce::jmax (48, topBar.getWidth() - kPadX * 2);
+
+  // Measure virtual body height first so we know whether vertical scroll is needed
+  auto computeVirtualGrid = [&] (int bodyAvailW, int scrollPx, int bodyOriginX, int bodyOriginY) -> int
+  {
+    const bool wideRowMode = (bodyAvailW >= 410);
+    if (wideRowMode)
+    {
+      constexpr int kRowH    = 21;
+      constexpr int kChipH   = 18;
+      constexpr int kChipGap = 3;
+      const int catW   = juce::jlimit (66, 102, bodyAvailW / 6);
+      const int chipsX = bodyOriginX + catW + 6;
+      const int chipsW = juce::jmax (48, bodyAvailW - catW - 6);
+
+      for (int gi = 0; gi < y2k::milkdrop::kPresetGroupCount; ++gi)
+      {
+        const auto& grp = y2k::milkdrop::kPresetTagGroups[(size_t) gi];
+        const int vRowY = gi * kRowH;
+        const int drawY = bodyOriginY + vRowY - scrollPx;
+        lay.groupLabelRects[(size_t) gi] = { bodyOriginX, drawY, catW, kRowH };
+
+        const int cols = juce::jmax (1, grp.tagCount);
+        const int totalGap = (cols - 1) * kChipGap;
+        const int baseW = juce::jmax (16, (chipsW - totalGap) / cols);
+        const int rem   = juce::jmax (0, (chipsW - totalGap) - baseW * cols);
+
+        int cx = chipsX;
+        for (int ci = 0; ci < grp.tagCount; ++ci)
+        {
+          const int ti = grp.firstTagIndex + ci;
+          const int w  = baseW + (ci == grp.tagCount - 1 ? rem : 0);
+          const int vChipY = vRowY + (kRowH - kChipH) / 2;
+          lay.chipVirtualTopY[(size_t) ti]    = vChipY;
+          lay.chipVirtualBottomY[(size_t) ti] = vChipY + kChipH;
+          lay.chipRects[(size_t) ti]          = { cx, bodyOriginY + vChipY - scrollPx, w, kChipH };
+          cx += w + kChipGap;
+        }
+      }
+      return y2k::milkdrop::kPresetGroupCount * kRowH;
+    }
+
+    // Compact wrapped mode (1 or 2 columns per group)
+    const int cols = (bodyAvailW >= 180) ? 2 : 1;
+    constexpr int kGrpHdrH = 14;
+    constexpr int kRowH    = 19;
+    constexpr int kChipH   = 17;
+    constexpr int kChipGap = 3;
+    int curVy = 0;
+
+    for (int gi = 0; gi < y2k::milkdrop::kPresetGroupCount; ++gi)
+    {
+      const auto& grp = y2k::milkdrop::kPresetTagGroups[(size_t) gi];
+      lay.groupLabelRects[(size_t) gi] = { bodyOriginX, bodyOriginY + curVy - scrollPx, bodyAvailW, kGrpHdrH };
+      curVy += kGrpHdrH;
+
+      const int rowsInGrp = (grp.tagCount + cols - 1) / cols;
+      const int totalGap  = (cols - 1) * kChipGap;
+      const int baseW     = juce::jmax (16, (bodyAvailW - totalGap) / cols);
+      const int rem       = juce::jmax (0, (bodyAvailW - totalGap) - baseW * cols);
+
+      for (int ci = 0; ci < grp.tagCount; ++ci)
+      {
+        const int ti  = grp.firstTagIndex + ci;
+        const int r   = ci / cols;
+        const int col = ci % cols;
+        const int x   = bodyOriginX + col * (baseW + kChipGap);
+        const int w   = (col == cols - 1) ? (baseW + rem) : baseW;
+        const int vChipY = curVy + r * kRowH + (kRowH - kChipH) / 2;
+        lay.chipVirtualTopY[(size_t) ti]    = vChipY;
+        lay.chipVirtualBottomY[(size_t) ti] = vChipY + kChipH;
+        lay.chipRects[(size_t) ti]          = { x, bodyOriginY + vChipY - scrollPx, w, kChipH };
+      }
+      curVy += rowsInGrp * kRowH + 2;
+    }
+    return curVy;
+  };
+
+  const int dryVirtualH = computeVirtualGrid (innerWFull, 0, topBar.getX() + kPadX, topBar.getBottom() + kHdrH);
+  const bool needsScroll = (kHdrH + dryVirtualH + kBotPad > maxAvailH);
+  const int bodyW = needsScroll ? juce::jmax (40, innerWFull - 7) : innerWFull;
+  const int virtualH = needsScroll
+                           ? computeVirtualGrid (bodyW, 0, topBar.getX() + kPadX, topBar.getBottom() + kHdrH)
+                           : dryVirtualH;
+
+  const int panelH = juce::jmin (maxAvailH, kHdrH + virtualH + kBotPad);
+  lay.panel        = { topBar.getX(), topBar.getBottom(), topBar.getWidth(), panelH };
+  lay.headerRect   = { lay.panel.getX(), lay.panel.getY(), lay.panel.getWidth(), juce::jmin (kHdrH, panelH) };
+
+  const int bodyH        = juce::jmax (12, panelH - kHdrH - kBotPad);
+  lay.bodyViewport       = { topBar.getX() + kPadX, topBar.getBottom() + kHdrH, bodyW, bodyH };
+  lay.virtualBodyHeight  = virtualH;
+  lay.needsScroll        = (virtualH > bodyH);
+  lay.maxScrollPx        = juce::jmax (0, virtualH - bodyH);
+  lay.effectiveScrollPx  = juce::jlimit (0, lay.maxScrollPx, filterScrollOffsetPx_);
+  filterScrollOffsetPx_  = lay.effectiveScrollPx;
+
+  (void) computeVirtualGrid (bodyW, lay.effectiveScrollPx, lay.bodyViewport.getX(), lay.bodyViewport.getY());
+
+  if (lay.needsScroll)
+  {
+    const int sbX = lay.panel.getRight() - kPadX - 4;
+    lay.scrollbarTrack = { sbX, lay.bodyViewport.getY(), 4, bodyH };
+    const int thumbH = juce::jlimit (10, bodyH, juce::roundToInt (static_cast<float> (bodyH * bodyH) / static_cast<float> (juce::jmax (1, virtualH))));
+    const int thumbTravel = juce::jmax (0, bodyH - thumbH);
+    const int thumbY = lay.scrollbarTrack.getY()
+                     + (lay.maxScrollPx > 0 ? juce::roundToInt (static_cast<float> (lay.effectiveScrollPx) / static_cast<float> (lay.maxScrollPx) * static_cast<float> (thumbTravel)) : 0);
+    lay.scrollbarThumb = { sbX, thumbY, 4, thumbH };
+  }
+
+  // Header controls: [FILTER  M/N] ... [ALL][ANY] [Rand] [Clear] ([▲][▼] if scrolling)
+  const auto btnFont = PinkXP::getFont (8.0f, juce::Font::bold);
+  auto measureBtn = [&] (const juce::String& label, int minW, int maxW) -> int
+  {
+    return juce::jlimit (minW, maxW, juce::GlyphArrangement::getStringWidthInt (btnFont, label) + 10);
+  };
+
+  int wAll   = measureBtn (y2k::tr ("ALL"),   26, 62);
+  int wAny   = measureBtn (y2k::tr ("ANY"),   26, 62);
+  int wRand  = measureBtn (y2k::tr ("Rand"),  28, 56);
+  int wClear = measureBtn (y2k::tr ("Clear"), 30, 58);
+  int wUp    = lay.needsScroll ? 18 : 0;
+  int wDn    = lay.needsScroll ? 18 : 0;
+
+  constexpr int kBtnH  = 18;
+  const int btnY       = lay.panel.getY() + 3;
+  const int minTitleW  = (innerWFull >= 340) ? 92 : 52;
+  int gap              = 3;
+  const int numBtns    = lay.needsScroll ? 6 : 4;
+  int sumBtnsW         = wAll + wAny + wRand + wClear + wUp + wDn;
+  int totalNeeded      = minTitleW + 6 + sumBtnsW + (numBtns - 1) * gap;
+
+  if (totalNeeded > innerWFull)
+  {
+    gap = 2;
+    const int availBtns = juce::jmax (numBtns * 14, innerWFull - minTitleW - 4 - (numBtns - 1) * gap);
+    const float sc = static_cast<float> (availBtns) / static_cast<float> (juce::jmax (1, sumBtnsW));
+    wAll   = juce::jmax (16, juce::roundToInt (static_cast<float> (wAll)   * sc));
+    wAny   = juce::jmax (16, juce::roundToInt (static_cast<float> (wAny)   * sc));
+    wRand  = juce::jmax (16, juce::roundToInt (static_cast<float> (wRand)  * sc));
+    wClear = juce::jmax (16, juce::roundToInt (static_cast<float> (wClear) * sc));
+    if (lay.needsScroll)
+    {
+      wUp = juce::jmax (14, juce::roundToInt (static_cast<float> (wUp) * sc));
+      wDn = juce::jmax (14, juce::roundToInt (static_cast<float> (wDn) * sc));
+    }
+  }
+
+  int rx = lay.panel.getRight() - kPadX;
+  if (lay.needsScroll)
+  {
+    rx -= wDn;
+    lay.scrollDownBtn = { rx, btnY, wDn, kBtnH };
+    rx -= (gap + wUp);
+    lay.scrollUpBtn   = { rx, btnY, wUp, kBtnH };
+    rx -= gap;
+  }
+  rx -= wClear;
+  lay.clearBtn = { rx, btnY, wClear, kBtnH };
+  rx -= (gap + wRand);
+  lay.randomBtn = { rx, btnY, wRand, kBtnH };
+  rx -= (gap + wAny);
+  lay.matchAnyBtn = { rx, btnY, wAny, kBtnH };
+  rx -= (gap + wAll);
+  lay.matchAllBtn = { rx, btnY, wAll, kBtnH };
+
+  const int titleW = juce::jmax (24, lay.matchAllBtn.getX() - 4 - (lay.panel.getX() + kPadX));
+  lay.titleCountRect = { lay.panel.getX() + kPadX, btnY, titleW, kBtnH };
+
+  return lay;
+}
+
+void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> topBar)
+{
+  const auto lay = computeFilterPanelLayout (topBar);
+  if (lay.panel.isEmpty())
+    return;
+
+  drawMilkdropOverlaySurface (g, lay.panel, false);
+
+  const auto mousePos    = getMouseXYRelative();
+  const auto hudTitle    = milkdropHudTitleAccent();
+  const bool isCrt       = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::crtPhosphor);
+  const auto hdrBtnFont  = PinkXP::getFont (8.0f, juce::Font::bold);
+  const auto chipFont    = PinkXP::getFont (isCrt ? 7.2f : 8.0f, juce::Font::bold);
+
+  const int totalLib     = getTotalLibraryPresetCount();
+  const int matchedCount = getFilteredPresetCount();
+  const bool zeroMatch   = (filterTagMask_ != 0u && totalLib > 0 && matchedCount == 0);
+
+  // Header left: "FILTER  M / N"
+  {
+    const juce::String countStr = juce::String (matchedCount) + "/" + juce::String (totalLib);
+    const juce::String fullHdr  = y2k::tr ("FILTER") + "  " + countStr;
+    g.setColour (zeroMatch ? PinkXP::warn : hudTitle.withAlpha (0.96f));
+    g.setFont (PinkXP::getFont (8.5f, juce::Font::bold));
+    g.drawFittedText (fullHdr, lay.titleCountRect, juce::Justification::centredLeft, 1, 0.72f);
+  }
+
+  // Header right buttons: [ALL] [ANY] [Rand] [Clear] ([▲][▼])
+  auto drawHdrBtn = [&] (const juce::Rectangle<int>& r,
+                         const juce::String& label,
+                         bool active,
+                         bool muted,
+                         bool alert)
+  {
+    if (r.isEmpty())
+      return;
+    const bool hovered = (! muted) && r.contains (mousePos);
+    const auto fg = drawMilkdropOverlayButton (g, r, active, hovered, false, muted, alert);
+    g.setColour (fg);
+    g.setFont (hdrBtnFont);
+    auto tr = r.reduced (2, 0);
+    if (active)
+      tr.translate (1, 1);
+    g.drawFittedText (label, tr, juce::Justification::centred, 1, 0.70f);
+  };
+
+  drawHdrBtn (lay.matchAllBtn, y2k::tr ("ALL"),   filterMatchAll_,   false, false);
+  drawHdrBtn (lay.matchAnyBtn, y2k::tr ("ANY"),   ! filterMatchAll_, false, false);
+  drawHdrBtn (lay.randomBtn,   y2k::tr ("Rand"),  false,             matchedCount <= 0, false);
+  drawHdrBtn (lay.clearBtn,    y2k::tr ("Clear"), false,             filterTagMask_ == 0u, filterTagMask_ != 0u);
+
+  if (lay.needsScroll)
+  {
+    const bool canUp = (lay.effectiveScrollPx > 0);
+    const bool canDn = (lay.effectiveScrollPx < lay.maxScrollPx);
+    if (! lay.scrollUpBtn.isEmpty())
+    {
+      const auto fg = drawMilkdropOverlayButton (g, lay.scrollUpBtn, false,
+                                                 canUp && lay.scrollUpBtn.contains (mousePos), false, ! canUp);
+      PinkXP::SymbolGlyphs::drawIconGlyph (g, "^", lay.scrollUpBtn, 8.5f, fg, 0, 0);
+    }
+    if (! lay.scrollDownBtn.isEmpty())
+    {
+      const auto fg = drawMilkdropOverlayButton (g, lay.scrollDownBtn, false,
+                                                 canDn && lay.scrollDownBtn.contains (mousePos), false, ! canDn);
+      PinkXP::SymbolGlyphs::drawIconGlyph (g, "v", lay.scrollDownBtn, 8.5f, fg, 0, 0);
+    }
+  }
+
+  // Subtle 1px divider below header
+  g.setColour (hudTitle.withAlpha (0.22f));
+  g.fillRect (lay.panel.getX() + 6, lay.headerRect.getBottom() - 1, juce::jmax (1, lay.panel.getWidth() - 12), 1);
+
+  // Body viewport: 5 groups + 18 chips (self-clipped to bodyViewport)
+  {
+    juce::Graphics::ScopedSaveState clipGuard (g);
+    g.reduceClipRegion (lay.bodyViewport);
+
+    const uint32_t currentPresetTags = getCurrentPresetTagMask();
+
+    for (int gi = 0; gi < y2k::milkdrop::kPresetGroupCount; ++gi)
+    {
+      const auto& grpRect = lay.groupLabelRects[(size_t) gi];
+      if (! grpRect.getIntersection (lay.bodyViewport).isEmpty())
+      {
+        g.setColour (hudTitle.withAlpha (0.82f));
+        g.setFont (PinkXP::getFont (7.6f, juce::Font::bold));
+        g.drawFittedText (y2k::tr (y2k::milkdrop::kPresetTagGroups[(size_t) gi].displayName),
+                          grpRect.withTrimmedRight (2),
+                          juce::Justification::centredLeft, 1, 0.68f);
+      }
+    }
+
+    for (int ti = 0; ti < y2k::milkdrop::kPresetTagCount; ++ti)
+    {
+      const auto& chip = lay.chipRects[(size_t) ti];
+      const auto vis   = chip.getIntersection (lay.bodyViewport);
+      if (vis.isEmpty())
+        continue;
+
+      const auto& def       = y2k::milkdrop::kPresetTagDefs[(size_t) ti];
+      const uint32_t bit    = y2k::milkdrop::tagBit (def.id);
+      const bool selected   = (filterTagMask_ & bit) != 0u;
+      const bool onCurrent  = (currentPresetTags & bit) != 0u;
+      const bool hovered    = vis.contains (mousePos);
+
+      const auto fg = drawMilkdropOverlayButton (g, chip, selected, hovered, false);
+      g.setColour (fg);
+      g.setFont (chipFont);
+
+      auto textRc = chip.reduced (onCurrent ? 5 : 3, 0);
+      if (selected)
+        textRc.translate (1, 1);
+      g.drawFittedText (y2k::tr (def.displayName), textRc, juce::Justification::centred, 1, 0.68f);
+
+      // Subtle 3x3 pixel LED marker on chips matching the currently playing preset
+      if (onCurrent && chip.getWidth() >= 14 && chip.getHeight() >= 10)
+      {
+        const auto dotCol = selected ? fg.withAlpha (0.92f) : PinkXP::accent2.withAlpha (0.95f);
+        g.setColour (dotCol);
+        g.fillRect (chip.getRight() - 5, chip.getY() + 2, 3, 3);
+      }
+    }
+  }
+
+  // Right-edge 4px pixel scrollbar indicator when viewport is clamped
+  if (lay.needsScroll && ! lay.scrollbarTrack.isEmpty())
+  {
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.fillRect (lay.scrollbarTrack);
+    g.setColour (hudTitle.withAlpha (0.80f));
+    g.fillRect (lay.scrollbarThumb);
   }
 }

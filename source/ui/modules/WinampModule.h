@@ -50,8 +50,11 @@ public:
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState (const juce::ValueTree& state) override;
 
-    // Hover help tooltips
+    // Hover help tooltips & Toybox click effects
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+    bool toyAccepts (juce::Point<int> panelPos) const override;
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
     // Drag & drop audio files, folders, playlists (.m3u/.pls), or .wsz skins
     bool isInterestedInFileDrag (const juce::StringArray& files) override;

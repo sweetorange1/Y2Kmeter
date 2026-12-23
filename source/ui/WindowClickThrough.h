@@ -17,6 +17,7 @@
 
 #include <JuceHeader.h>
 #include "source/standalone/MacAppLifecycle.h"
+#include <atomic>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -213,16 +214,15 @@ namespace y2k::winutil
 #endif
 
     // ==========================================================
-    // Windows Steam 内嵌（gameoverlayrenderer64.dll）单 GL 上下文守卫：
+    // Windows Steam 内嵌（gameoverlayrenderer64.dll）多窗 SwapChain-Free GPU 合成守卫：
     //   · 当用户通过 Steam 启动且未关闭「在游戏中启用 Steam 界面」时，Steam 会向进程注入
-    //     gameoverlayrenderer64.dll 并全局 Hook wglSwapBuffers / SwapBuffers / DXGI Present。
-    //   · Steam Overlay 默认按单主窗设计：若脱离态 FloatingModuleWindow / 浮动 MilkDrop 再创建
-    //     第二套独立 OpenGLContext / SwapBuffers / DXGI 交换链并发出帧，gameoverlayrenderer64.dll
-    //     会在主窗与浮窗之间高频切换目标 HWND，导致右下角启动提示与右上角 FPS 疯狂闪烁，并使鼠标在
-    //     主窗口移动时误触 Steam 截图 Hook。
-    //   · 策略：仅在 Windows 且检测到 gameoverlayrenderer[64].dll 已注入本进程时，保持主窗口满速 GPU GL，
-    //     令所有脱离态浮窗走无二次 SwapBuffers/Present 的单 GL 上下文路径（常规/直渲染浮窗走原生
-    //     UpdateLayeredWindow / CPU 回退，浮动 MilkDrop 复用主窗 Editor 的共享 FBO 帧）。
+    //     gameoverlayrenderer64.dll 并全局 Hook wglSwapBuffers / SwapBuffers / DXGI CreateSwapChain* / Present*。
+    //   · 若脱离态 FloatingModuleWindow / 浮动 MilkDrop 直接调用 SwapBuffers 或创建 DXGI SwapChain，
+    //     gameoverlayrenderer64.dll 会在主窗与浮窗之间高频切换目标 HWND，导致右下角提示与右上角 FPS 闪烁及误触 F12 截图。
+    //   · 策略：检测到 gameoverlayrenderer[64].dll 已注入（或测试覆盖开启）时，所有脱离态浮窗继续保持
+    //     100% 硬件 OpenGL（OpenGLContext + GlDirectRenderer / projectM），并将呈现后端切换为无交换链
+    //     IDCompositionSurface（WGL_NV_DX_interop -> BeginDraw + CopySubresourceRegion + EndDraw + Commit，
+    //     零 SwapBuffers / 零 IDXGISwapChain），实现嵌入态与脱离态 100% 像素级一致及 4K 60+ FPS 满速渲染。
     //   · 免 Steam 直启 / --autostart / --no-steam / 关闭 Steam 内嵌 / VST3 / macOS 均返回 false，零影响。
     // ==========================================================
     constexpr bool shouldAvoidSecondaryGlForSteamOverlay (bool steamOverlayDllLoaded,
@@ -246,9 +246,31 @@ namespace y2k::winutil
        #endif
     }
 
+    inline std::atomic<int>& steamOverlaySimulationForTestState() noexcept
+    {
+        static std::atomic<int> state { -1 }; // -1 = auto/env, 0 = force off, 1 = force simulated active
+        return state;
+    }
+
+    inline void setSteamOverlaySimulationForTest (int overrideMode) noexcept
+    {
+        steamOverlaySimulationForTestState().store (overrideMode, std::memory_order_release);
+    }
+
+    inline int getSteamOverlaySimulationForTest() noexcept
+    {
+        return steamOverlaySimulationForTestState().load (std::memory_order_acquire);
+    }
+
     inline bool shouldAvoidSecondaryGlForSteamOverlayNow() noexcept
     {
        #if JUCE_WINDOWS
+        const int testOverride = getSteamOverlaySimulationForTest();
+        if (testOverride == 1)
+            return true;
+        if (testOverride == 0)
+            return false;
+
         static const int envOverride = []() noexcept -> int
         {
             wchar_t buf[16] {};

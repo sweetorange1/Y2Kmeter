@@ -530,18 +530,25 @@ void ExportVideoContent::startAsyncWaveformScan (const juce::File& file, double 
     waveformScanThread_ = std::thread ([this, safe, file, maxDurationSec, myGen]()
     {
         std::vector<float> peaks;
+        int lastPostedPct = -1;
         const bool ok = scanAudioWaveformPeaks (file, maxDurationSec, peaks, waveformScanCancel_,
-            [safe, myGen] (float p01)
+            [safe, myGen, &lastPostedPct] (float p01)
             {
                 const int pct = juce::jlimit (0, 99, juce::roundToInt (p01 * 100.0f));
+                if (pct <= lastPostedPct)
+                    return;
+                lastPostedPct = pct;
                 juce::MessageManager::callAsync ([safe, myGen, pct]()
                 {
                     if (auto* self = safe.getComponent())
                     {
                         if (self->waveformScanGen_ == myGen && self->waveformScanRunning_)
                         {
-                            self->waveformScanPercent_ = juce::jmax (self->waveformScanPercent_, pct);
+                            const int nextPct = juce::jmax (self->waveformScanPercent_, pct);
+                            const bool pctAdvanced = (nextPct != self->waveformScanPercent_);
+                            self->waveformScanPercent_ = nextPct;
                             self->repaint (self->waveformRc_);
+                            self->flushPendingPeerRepaintIfDue (pctAdvanced);
                         }
                     }
                 });
@@ -565,6 +572,7 @@ void ExportVideoContent::startAsyncWaveformScan (const juce::File& file, double 
                         self->waveformScanRunning_ = false;
                         self->waveformScanPercent_ = 100;
                         self->repaint (self->waveformRc_);
+                        self->flushPendingPeerRepaintIfDue (true);
                     }
                 }
             });
@@ -580,6 +588,7 @@ void ExportVideoContent::startAsyncWaveformScan (const juce::File& file, double 
                     {
                         self->waveformScanRunning_ = false;
                         self->repaint (self->waveformRc_);
+                        self->flushPendingPeerRepaintIfDue (true);
                     }
                 }
             });
@@ -812,8 +821,15 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     const auto startProg = exporter_.getProgress();
     statusKind_ = startProg.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw;
 
-    startTimer (14);
+    lastPaintedProgressFraction_ = 0.0;
+    lastPaintedPercent_          = -1;
+    lastPaintedCurrentFrame_     = -1;
+    lastPaintedFinalizing_       = false;
+    lastPaintedCompleted_        = false;
+
     repaint();
+    flushPendingPeerRepaintIfDue (true);
+    startTimer (8);
 }
 
 void ExportVideoContent::cancelExport()
@@ -830,6 +846,7 @@ void ExportVideoContent::cancelExport()
         statusDetail_.clear();
         previewCompletedState_ = false;
         repaint();
+        flushPendingPeerRepaintIfDue (true);
     }
     else if (visualProgressOverride_)
     {
@@ -838,6 +855,7 @@ void ExportVideoContent::cancelExport()
         statusIsError_          = false;
         statusKind_             = StatusKind::exportCancelled;
         repaint();
+        flushPendingPeerRepaintIfDue (true);
     }
 }
 
@@ -850,6 +868,7 @@ void ExportVideoContent::requestAbortExportConfirmation (bool closeDialogAfterAb
     closeDialogAfterAbort_ = closeDialogAfterAbort_ || closeDialogAfterAbort;
     rebuildAbortOverlayLayout();
     repaint();
+    flushPendingPeerRepaintIfDue (true);
 }
 
 void ExportVideoContent::confirmAbortExportForTest()
@@ -859,6 +878,7 @@ void ExportVideoContent::confirmAbortExportForTest()
     closeDialogAfterAbort_ = false;
     cancelExport();
     repaint();
+    flushPendingPeerRepaintIfDue (true);
     if (closeAfter)
     {
         if (auto cb = callbacks_.onCloseRequested)
@@ -873,20 +893,51 @@ void ExportVideoContent::dismissAbortConfirmForTest()
     abortConfirmVisible_   = false;
     closeDialogAfterAbort_ = false;
     repaint();
+    flushPendingPeerRepaintIfDue (true);
+}
+
+void ExportVideoContent::flushPendingPeerRepaintIfDue (bool forceNow)
+{
+    if (inSynchronousPeerFlush_ || ! isShowing())
+        return;
+
+    auto* peer = getPeer();
+    if (peer == nullptr)
+        return;
+
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    if (! forceNow && lastPaintWallMs_ > 0.0 && (nowMs - lastPaintWallMs_) < 33.0)
+        return;
+
+   #if JUCE_WINDOWS
+    // Ensure SoftwareRenderer (engine 0) is active on Win32 so performAnyPendingRepaintsNow()
+    // synchronously dispatches InvalidateRect + WM_PAINT even under heavy QS_POSTMESSAGE traffic
+    // (Direct2DRenderer::performAnyPendingRepaintsNow is an empty stub in JUCE 8).
+    if (peer->getCurrentRenderingEngine() != 0 && peer->getAvailableRenderingEngines().size() > 1)
+        peer->setCurrentRenderingEngine (0);
+   #endif
+
+    const juce::ScopedValueSetter<bool> guard (inSynchronousPeerFlush_, true);
+    ++synchronousPeerFlushCount_;
+    peer->performAnyPendingRepaintsNow();
 }
 
 void ExportVideoContent::timerCallback()
 {
+    // Disarm timer BEFORE running the slice so JUCE's background TimerThread can NEVER
+    // queue overlapping QS_POSTMESSAGE timer callbacks while pumpInteractiveSlice() executes.
+    stopTimer();
+
     if (! exporter_.isRunning())
     {
         abortConfirmVisible_   = false;
         closeDialogAfterAbort_ = false;
-        stopTimer();
         repaint();
+        flushPendingPeerRepaintIfDue (true);
         return;
     }
 
-    const bool stillRunning = exporter_.pumpInteractiveSlice (14.0);
+    const bool stillRunning = exporter_.pumpInteractiveSlice (11.0);
 
     {
         juce::Image freshPreview;
@@ -911,6 +962,7 @@ void ExportVideoContent::timerCallback()
     }
 
     const auto prog = exporter_.getProgress();
+    int breathingGapMs = 0;
     if (stillRunning)
     {
         statusIsSuccess_ = false;
@@ -919,17 +971,15 @@ void ExportVideoContent::timerCallback()
                                ? StatusKind::exportFinalizing
                                : (prog.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw);
 
-        const double nowSec   = juce::Time::getMillisecondCounterHiRes() * 0.001;
-        const double paintMs  = exporter_.getLastInteractivePaintMs();
-        const bool recentUi   = (nowSec - lastDialogInteractionSec_) < 0.40;
-        const int nextDelayMs = juce::jlimit (recentUi ? 22 : 12, 34, juce::roundToInt (paintMs * 0.65) + 10);
-        startTimer (nextDelayMs);
+        const double nowSec  = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double paintMs = exporter_.getLastInteractivePaintMs();
+        const bool recentUi  = (nowSec - lastDialogInteractionSec_) < 0.40;
+        breathingGapMs       = juce::jlimit (recentUi ? 18 : 8, 28, juce::roundToInt (paintMs * 0.45) + 8);
     }
     else
     {
         abortConfirmVisible_   = false;
         closeDialogAfterAbort_ = false;
-        stopTimer();
         if (prog.completed)
         {
             lastExportedFile_      = prog.outputFile;
@@ -961,7 +1011,21 @@ void ExportVideoContent::timerCallback()
             previewCompletedState_ = false;
         }
     }
+
+    const int curPct = prog.completed
+                           ? 100
+                           : (prog.finalizing ? 99 : juce::jlimit (0, 99, juce::roundToInt (prog.fraction * 100.0)));
+    const bool forceImmediateFlush = (! stillRunning)
+                                  || (static_cast<int> (statusKind_) != lastPaintedStatusKind_)
+                                  || (prog.finalizing != lastPaintedFinalizing_)
+                                  || (prog.completed != lastPaintedCompleted_)
+                                  || (curPct != lastPaintedPercent_);
+
     repaint();
+    flushPendingPeerRepaintIfDue (forceImmediateFlush);
+
+    if (stillRunning && exporter_.isRunning())
+        startTimer (juce::jmax (6, breathingGapMs));
 }
 
 void ExportVideoContent::setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder)
@@ -1227,6 +1291,9 @@ int ExportVideoContent::secondsToX (double sec) const noexcept
 
 void ExportVideoContent::paint (juce::Graphics& g)
 {
+    lastPaintWallMs_ = juce::Time::getMillisecondCounterHiRes();
+    ++paintCount_;
+
     // Adopt any finished background waveform peaks if message loop hasn't pumped callAsync yet
     if (waveformScanRunning_ && waveformScanThreadDone_.load (std::memory_order_acquire))
     {
@@ -1491,6 +1558,15 @@ void ExportVideoContent::paint (juce::Graphics& g)
             prog.totalFrames         = overrideTotalFrames_;
             prog.fraction            = 1.0;
         }
+
+        lastPaintedProgressFraction_ = prog.fraction;
+        lastPaintedCurrentFrame_     = prog.currentFrame;
+        lastPaintedPercent_          = prog.completed
+                                           ? 100
+                                           : (prog.finalizing ? 99 : juce::jlimit (0, 99, juce::roundToInt (prog.fraction * 100.0)));
+        lastPaintedStatusKind_       = static_cast<int> (statusKind_);
+        lastPaintedFinalizing_       = prog.finalizing;
+        lastPaintedCompleted_        = prog.completed;
 
         PinkXP::drawSunken (g, progressBarRc_, PinkXP::face);
         const auto pInner = progressBarRc_.reduced (2);

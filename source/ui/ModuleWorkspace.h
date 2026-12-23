@@ -447,6 +447,8 @@ public:
     virtual bool toyAccepts (juce::Point<int> panelPos) const;
     virtual bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const;
     virtual void toyPoke    (const ToyHit& hit, ToyContext& ctx);
+    virtual bool paintsToyOverlayInChildView() const noexcept { return false; }
+    virtual void invalidateToyDirtyRect (juce::Rectangle<int> area) { repaint (area); }
 
     // 模块内互动状态（懒创建 unique_ptr；仅被点击过的面板才分配，§7）
     std::unique_ptr<ModuleToyState> toyState;

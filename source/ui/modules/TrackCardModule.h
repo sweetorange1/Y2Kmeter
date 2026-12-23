@@ -93,6 +93,9 @@ public:
     void         setParamText   (const juce::String& id, const juce::String& text) override;
 
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+    bool toyAccepts (juce::Point<int> panelPos) const override;
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
     // ---- 公开状态读写（供业务层与单测直接验证）----
     Style getStyle() const noexcept { return style_; }

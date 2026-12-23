@@ -1,112 +1,86 @@
 #include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/ToySkinRig.h"
 #include <array>
 #include <cmath>
 
 // ==========================================================
-// ToyFx_Oscilloscope —— 示波器专属双态荧光电子玩具（纯 L1 叠加，不碰 GL）
+// ToyFx_Oscilloscope.cpp —— Oscilloscope × 6-Skin Click FX
 //
-//   设计目标：取代原先遮挡画面的拍立得打印纸，做一套真正贴合示波器
-//   CRT 电子束气质、同时 **绝不干扰用户按住慢放观察** 的轻量物理玩具：
+//   1) Waveform Mode (makeOscWaveSurferActor):
+//      - pinkXP : Full-60/240fps smooth 1px arcade wave carts + Bresenham octagon
+//      - chrome : Liquid-mercury ball bearings + zero-line razor shear blades
+//      - modern : Damped Vernier peak-to-peak envelope calipers + locus curve
+//      - glass  : Prismatic RGB wave ribbon + rising buoyant crystal bubbles
+//      - neon   : Tron lightcycle wave ribbons + bent neon tube + holo chevrons
+//      - crt    : Tektronix triggered sweep beam + 2px scanline P31 persistence
 //
-//   1) Waveform 模式 —— 电子冲浪珠（OscWaveSurferActor）
-//      · 点击瞬间在落点激起极细 1px 双环电磁脉冲（零白闪、零遮挡块）；
-//      · 同步放出左 / 右两颗荧光光珠，沿着当前真实波形轮廓 y(x) 向画布两侧疾驰冲浪；
-//      · 经过陡峭波峰时顺势腾空起跳划出轻盈抛物线，再回落贴波继续冲；
-//      · 撞到画布左右边沿时反弹并溅出微小 2px 磷光火花。
-//
-//   2) X-Y / Lissajous 模式 —— 轨道荧光电子（OscOrbitElectronActor）
-//      · 点击瞬间释放一颗带电荧光电子，切入画布中心引力势阱，绕散点中心
-//        划出优雅的椭圆 / 玫瑰线轨道与 22 节渐变余辉细带；
-//      · 轨道亮度与轻度离心扰动实时呼应音频能量（dir.audioEnergy()）；
-//      · 触碰画布边界弹性折射并溅出微小磷光火花。
-//
-//   3) 按住慢放零干扰联动（isSlowMo 回调）：
-//      · 用户按住鼠标观察 50x 慢放期间，玩具在 ~120ms 内平滑切入 0.10x
-//        子弹时间，同时透明度柔化至 0.22x，不抢视线、不盖波形；
-//      · 轻点或松手瞬间恢复 1.0x 全速与全亮，把余下的轨道/冲浪优雅飞完。
+//   2) X-Y / Lissajous Mode (makeOscOrbitElectronActor):
+//      - pinkXP : Smooth 60/240fps 1px arcade vector orbiter + Bresenham octagon
+//      - chrome : Counter-rotating CNC gyroscope bevels + chrome sphere glints
+//      - modern : Damped 2:3 harmonic Lissajous compass + axis Vernier callouts
+//      - glass  : Tilted refractive caustic vortex + spiraling buoyant bubbles
+//      - neon   : Dual-arc bent neon glass ring + 3 Tron lightcycle orbit ribbons
+//      - crt    : Military PPI vector-scope radar beam + Tektronix XY graticule
 // ==========================================================
 
 namespace
 {
-    struct MiniSpark
+    using y2ktoy::ToySkin;
+    using y2ktoy::SkinBoundsAccum;
+
+    struct OscSpark
     {
         float x = 0.0f, y = 0.0f;
         float vx = 0.0f, vy = 0.0f;
-        float life = 0.0f;
-        float maxLife = 0.35f;
-        bool  useAccent2 = false;
-    };
-
-    struct OscBoundsAccum
-    {
-        float minX = 1.0e9f, minY = 1.0e9f;
-        float maxX = -1.0e9f, maxY = -1.0e9f;
-        bool  hasAny = false;
-
-        void includePoint (float x, float y, float pad = 0.0f) noexcept
-        {
-            if (! std::isfinite (x) || ! std::isfinite (y))
-                return;
-            minX = juce::jmin (minX, x - pad);
-            minY = juce::jmin (minY, y - pad);
-            maxX = juce::jmax (maxX, x + pad);
-            maxY = juce::jmax (maxY, y + pad);
-            hasAny = true;
-        }
-
-        juce::Rectangle<float> finish (const juce::Rectangle<int>& clipRect, float extraPad = 8.0f) const noexcept
-        {
-            if (! hasAny)
-                return {};
-            const juce::Rectangle<float> raw (minX - extraPad, minY - extraPad,
-                                              (maxX - minX) + extraPad * 2.0f,
-                                              (maxY - minY) + extraPad * 2.0f);
-            return raw.getIntersection (clipRect.toFloat());
-        }
+        float life = 0.0f, maxLife = 0.35f;
+        bool  alt = false;
     };
 
     // ------------------------------------------------------
-    // 1) Waveform 模式：电子冲浪珠
+    // 1) Oscilloscope Waveform Mode × 6 Skins
     // ------------------------------------------------------
-    struct OscWaveSurferActor : public ToyActor
+    struct OscWaveSurferActor final : public ToyActor
     {
-        static constexpr int kProfileBins = 128;
-        static constexpr int kTrailLen    = 14;
-        static constexpr int kMaxSparks   = 12;
+        static constexpr int kBins      = 128;
+        static constexpr int kTrailLen  = 16;
+        static constexpr int kMaxSparks = 14;
 
         struct Rider
         {
             float x = 0.0f, y = 0.0f;
             float vx = 0.0f, vy = 0.0f;
-            float dir = 1.0f;            // -1 向左 / +1 向右
+            float dir = 1.0f;
             bool  airborne = false;
             bool  finished = false;
-            bool  useAccent2 = false;
+            bool  alt = false;
             std::array<juce::Point<float>, kTrailLen> trail {};
             int   trailCount = 0;
         };
 
-        juce::Point<float>    origin;
-        juce::Rectangle<int>  canvas;
+        ToySkin                skin = ToySkin::pinkXP;
+        uint32_t               rng  = 0x12345678u;
+        juce::Point<float>     origin;
+        juce::Rectangle<int>   canvas;
         juce::Rectangle<float> inner;
-        std::array<float, kProfileBins> waveY {};   // 预先采样好的波形屏幕 Y（画布局部坐标）
-        std::array<Rider, 2>  riders {};
-        std::array<MiniSpark, kMaxSparks> sparks {};
-        int                   sparkCount = 0;
-
-        std::function<bool()> isSlowMo;
-        float                 slowFade = 1.0f;      // 1.0=全亮，按住慢放时平滑退让至 0.22
+        std::array<float, kBins> waveY {};
+        std::array<Rider, 2>   riders {};
+        std::array<OscSpark, kMaxSparks> sparks {};
+        int                    sparkCount = 0;
+        std::function<bool()>  isSlowMo;
+        float                  slowFade = 1.0f;
 
         OscWaveSurferActor (juce::Point<float> clickPos,
                             juce::Rectangle<int> canvasBounds,
                             const juce::Array<float>& samples,
                             std::function<bool()> slowMoQuery)
-            : origin (clickPos),
+            : skin (y2ktoy::resolveToySkin()),
+              rng (y2ktoy::seedRng (clickPos.x, clickPos.y, 0x05C11100u ^ (uint32_t) skin)),
+              origin (clickPos),
               canvas (canvasBounds),
               inner (canvasBounds.reduced (4).toFloat()),
               isSlowMo (std::move (slowMoQuery))
         {
-            ttl = 1.65f;
+            ttl = (skin == ToySkin::crt) ? 1.80f : 1.55f;
             if (inner.getWidth() < 8.0f || inner.getHeight() < 8.0f)
             {
                 alive = false;
@@ -117,42 +91,59 @@ namespace
             const float halfH = inner.getHeight() * 0.45f;
             const int   N     = samples.size();
 
-            // 把波形映射到 kProfileBins 个屏幕 Y 点（与 OscilloscopeModule::buildGlSnapshot 完全同口径）
-            for (int i = 0; i < kProfileBins; ++i)
+            for (int i = 0; i < kBins; ++i)
             {
                 float s = 0.0f;
                 if (N > 1)
                 {
-                    const float fIdx = (float) i / (float) (kProfileBins - 1) * (float) (N - 1);
-                    const int   idx0 = juce::jlimit (0, N - 1, (int) fIdx);
-                    const int   idx1 = juce::jmin (N - 1, idx0 + 1);
-                    const float frac = fIdx - (float) idx0;
-                    const float a = std::isfinite (samples.getUnchecked (idx0))
-                                        ? juce::jlimit (-1.0f, 1.0f, samples.getUnchecked (idx0)) : 0.0f;
-                    const float b = std::isfinite (samples.getUnchecked (idx1))
-                                        ? juce::jlimit (-1.0f, 1.0f, samples.getUnchecked (idx1)) : 0.0f;
+                    const float fIdx = (float) i / (float) (kBins - 1) * (float) (N - 1);
+                    const int   i0   = juce::jlimit (0, N - 1, (int) fIdx);
+                    const int   i1   = juce::jmin (N - 1, i0 + 1);
+                    const float frac = fIdx - (float) i0;
+                    const float a = std::isfinite (samples.getUnchecked (i0))
+                                        ? juce::jlimit (-1.0f, 1.0f, samples.getUnchecked (i0)) : 0.0f;
+                    const float b = std::isfinite (samples.getUnchecked (i1))
+                                        ? juce::jlimit (-1.0f, 1.0f, samples.getUnchecked (i1)) : 0.0f;
                     s = a + (b - a) * frac;
                 }
                 waveY[(size_t) i] = cy - s * halfH;
             }
 
-            const float startX = juce::jlimit (inner.getX() + 2.0f, inner.getRight() - 2.0f, origin.x);
+            const float startX = y2ktoy::clampFinite (origin.x, inner.getX() + 2.0f, inner.getRight() - 2.0f, inner.getCentreX());
             const float startY = sampleWaveY (startX);
             origin = { startX, startY };
 
-            const float baseSpeed = juce::jlimit (150.0f, 420.0f, inner.getWidth() * 0.78f);
+            const float speedMul = (skin == ToySkin::neon) ? 1.16f
+                                 : (skin == ToySkin::glass) ? 0.72f
+                                 : (skin == ToySkin::chrome) ? 1.05f : 0.90f;
+            const float baseSpeed = juce::jlimit (135.0f, 460.0f, inner.getWidth() * speedMul);
 
             for (int r = 0; r < 2; ++r)
             {
                 auto& rd = riders[(size_t) r];
-                rd.dir        = (r == 0) ? -1.0f : 1.0f;
-                rd.x          = startX;
-                rd.y          = startY;
-                rd.vx         = rd.dir * baseSpeed;
-                rd.vy         = -28.0f;   // 起步微微一弹
-                rd.useAccent2 = (r == 1);
+                rd.dir   = (r == 0) ? -1.0f : 1.0f;
+                rd.x     = startX;
+                rd.y     = startY;
+                rd.vx    = rd.dir * baseSpeed;
+                rd.vy    = -32.0f;
+                rd.alt   = (r == 1);
                 rd.trail.fill ({ startX, startY });
                 rd.trailCount = 1;
+            }
+
+            if (skin == ToySkin::glass)
+            {
+                for (int k = 0; k < 6 && sparkCount < kMaxSparks; ++k)
+                {
+                    auto& sp = sparks[(size_t) sparkCount++];
+                    sp.x = startX + y2ktoy::nextRngSigned (rng) * 14.0f;
+                    sp.y = startY;
+                    sp.vx = y2ktoy::nextRngSigned (rng) * 38.0f;
+                    sp.vy = -42.0f - y2ktoy::nextRngFloat01 (rng) * 58.0f;
+                    sp.life = 0.0f;
+                    sp.maxLife = 0.85f + y2ktoy::nextRngFloat01 (rng) * 0.45f;
+                    sp.alt = ((k & 1) != 0);
+                }
             }
         }
 
@@ -160,443 +151,569 @@ namespace
         {
             if (inner.getWidth() <= 1.0f)
                 return inner.getCentreY();
-            const float u = juce::jlimit (0.0f, 1.0f, (px - inner.getX()) / inner.getWidth());
-            const float f = u * (float) (kProfileBins - 1);
-            const int   i0 = juce::jlimit (0, kProfileBins - 1, (int) f);
-            const int   i1 = juce::jmin (kProfileBins - 1, i0 + 1);
+            const float u  = juce::jlimit (0.0f, 1.0f, (px - inner.getX()) / inner.getWidth());
+            const float f  = u * (float) (kBins - 1);
+            const int   i0 = juce::jlimit (0, kBins - 1, (int) f);
+            const int   i1 = juce::jmin (kBins - 1, i0 + 1);
             return waveY[(size_t) i0] + (waveY[(size_t) i1] - waveY[(size_t) i0]) * (f - (float) i0);
         }
 
-        void spawnEdgeSparks (float ex, float ey, float normalX, bool accent2)
+        void spawnSparks (float ex, float ey, float nx, bool alt)
         {
-            auto& rng = juce::Random::getSystemRandom();
-            for (int k = 0; k < 4 && sparkCount < kMaxSparks; ++k)
+            const int burst = (skin == ToySkin::chrome) ? 5 : 4;
+            for (int k = 0; k < burst && sparkCount < kMaxSparks; ++k)
             {
                 auto& sp = sparks[(size_t) sparkCount++];
                 sp.x = ex;
                 sp.y = ey;
-                const float spd = 45.0f + rng.nextFloat() * 85.0f;
-                const float ang = (rng.nextFloat() - 0.5f) * 2.0f;
-                sp.vx = normalX * (0.45f + 0.55f * std::abs (std::cos (ang))) * spd;
-                sp.vy = std::sin (ang) * spd - 35.0f;
+                const float spd = 48.0f + y2ktoy::nextRngFloat01 (rng) * 85.0f;
+                const float ang = y2ktoy::nextRngSigned (rng) * 1.15f;
+                sp.vx = nx * (0.45f + 0.55f * std::cos (ang)) * spd;
+                sp.vy = (skin == ToySkin::glass) ? (-45.0f - y2ktoy::nextRngFloat01 (rng) * 55.0f)
+                                                 : (std::sin (ang) * spd - 34.0f);
                 sp.life = 0.0f;
-                sp.maxLife = 0.28f + rng.nextFloat() * 0.20f;
-                sp.useAccent2 = accent2;
+                sp.maxLife = 0.32f + y2ktoy::nextRngFloat01 (rng) * 0.25f;
+                sp.alt = alt;
+            }
+        }
+
+        void advancePhysics (float stepDt, float energyBoost)
+        {
+            const float gravity = (skin == ToySkin::pinkXP) ? 840.0f : 720.0f;
+            for (auto& rd : riders)
+            {
+                if (rd.finished)
+                    continue;
+                const float prevY = rd.y;
+                rd.x += rd.vx * energyBoost * stepDt;
+
+                if (rd.x <= inner.getX() + 1.5f || rd.x >= inner.getRight() - 1.5f)
+                {
+                    const float nx = (rd.x <= inner.getX() + 1.5f) ? 1.0f : -1.0f;
+                    rd.x = juce::jlimit (inner.getX() + 1.5f, inner.getRight() - 1.5f, rd.x);
+                    if (skin == ToySkin::chrome && std::abs (rd.vx) > 95.0f)
+                    {
+                        rd.vx  = -rd.vx * 0.62f;
+                        rd.dir = -rd.dir;
+                        spawnSparks (rd.x, rd.y, nx, rd.alt);
+                    }
+                    else
+                    {
+                        rd.finished = true;
+                        spawnSparks (rd.x, rd.y, nx, rd.alt);
+                    }
+                }
+
+                const float targetY = sampleWaveY (rd.x);
+                if (rd.airborne)
+                {
+                    rd.vy += gravity * stepDt;
+                    rd.y  += rd.vy * stepDt;
+                    if (rd.y >= targetY)
+                    {
+                        rd.y = targetY;
+                        rd.vy = 0.0f;
+                        rd.airborne = false;
+                    }
+                }
+                else
+                {
+                    const float slopeVy = (targetY - prevY) / juce::jmax (0.001f, stepDt);
+                    rd.y = targetY;
+                    if (skin != ToySkin::modern && skin != ToySkin::crt && slopeVy < -240.0f)
+                    {
+                        rd.airborne = true;
+                        rd.vy = juce::jmax (-240.0f, slopeVy * 0.45f);
+                    }
+                    else if (skin == ToySkin::glass && sparkCount < kMaxSparks && y2ktoy::nextRngFloat01 (rng) < 0.22f)
+                    {
+                        auto& sp = sparks[(size_t) sparkCount++];
+                        sp.x = rd.x;
+                        sp.y = rd.y;
+                        sp.vx = y2ktoy::nextRngSigned (rng) * 20.0f;
+                        sp.vy = -52.0f - y2ktoy::nextRngFloat01 (rng) * 35.0f;
+                        sp.life = 0.0f;
+                        sp.maxLife = 0.65f;
+                        sp.alt = rd.alt;
+                    }
+                }
+
+                for (int t = kTrailLen - 1; t > 0; --t)
+                    rd.trail[(size_t) t] = rd.trail[(size_t) (t - 1)];
+                rd.trail[0] = { rd.x, rd.y };
+                rd.trailCount = juce::jmin (kTrailLen, rd.trailCount + 1);
+            }
+
+            for (int i = 0; i < sparkCount;)
+            {
+                auto& sp = sparks[(size_t) i];
+                sp.life += stepDt;
+                if (sp.life >= sp.maxLife)
+                {
+                    sparks[(size_t) i] = sparks[(size_t) (--sparkCount)];
+                    continue;
+                }
+                if (skin == ToySkin::glass)
+                {
+                    y2ktoy::stepBuoyantBubble (sp.x, sp.y, sp.vx, sp.vy, (float) i * 1.7f, age, stepDt, -110.0f, 22.0f);
+                }
+                else
+                {
+                    sp.vy += 460.0f * stepDt;
+                    sp.x  += sp.vx * stepDt;
+                    sp.y  += sp.vy * stepDt;
+                }
+                ++i;
             }
         }
 
         void step (float dt, ToyDirector& dir) override
         {
             const bool holding = (isSlowMo != nullptr) && isSlowMo();
-            const float targetFade = holding ? 0.22f : 1.0f;
-            slowFade += (targetFade - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
-
-            // 按住慢放时玩具同步进入 0.10x 子弹时间，不乱窜分心；松手立即恢复 1.0x
+            slowFade += ((holding ? 0.22f : 1.0f) - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
             const float effDt = dt * (holding ? 0.10f : 1.0f);
             age += effDt;
-
-            const float energyBoost = 1.0f + 0.35f * juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
-            const float gravity     = 760.0f;
-            bool anyActive = (age < 0.35f);
-
-            for (auto& rd : riders)
+            if (age >= ttl)
             {
-                if (! rd.finished)
-                {
-                    anyActive = true;
-                    const float prevY = rd.y;
-                    rd.x += rd.vx * energyBoost * effDt;
-
-                    if (rd.x <= inner.getX() + 1.0f)
-                    {
-                        rd.x = inner.getX() + 1.0f;
-                        rd.finished = true;
-                        spawnEdgeSparks (rd.x, rd.y, +1.0f, rd.useAccent2);
-                    }
-                    else if (rd.x >= inner.getRight() - 1.0f)
-                    {
-                        rd.x = inner.getRight() - 1.0f;
-                        rd.finished = true;
-                        spawnEdgeSparks (rd.x, rd.y, -1.0f, rd.useAccent2);
-                    }
-                    else
-                    {
-                        const float surfY = sampleWaveY (rd.x);
-                        if (rd.airborne)
-                        {
-                            rd.vy += gravity * effDt;
-                            rd.y  += rd.vy * effDt;
-                            if (rd.y >= surfY)
-                            {
-                                rd.y = surfY;
-                                rd.airborne = false;
-                                rd.vy = 0.0f;
-                            }
-                        }
-                        else
-                        {
-                            const float slopeVy = (effDt > 1.0e-5f) ? (surfY - prevY) / effDt : 0.0f;
-                            // 冲过陡峭向上波峰后若前方曲线骤降，顺势腾空起跳
-                            if (slopeVy > 190.0f && rd.vy < -80.0f)
-                            {
-                                rd.airborne = true;
-                                rd.y = prevY + rd.vy * effDt;
-                            }
-                            else
-                            {
-                                rd.y = surfY;
-                                rd.vy = slopeVy;
-                            }
-                        }
-                        rd.y = juce::jlimit (inner.getY() + 2.0f, inner.getBottom() - 2.0f, rd.y);
-                    }
-
-                    for (int i = kTrailLen - 1; i > 0; --i)
-                        rd.trail[(size_t) i] = rd.trail[(size_t) i - 1];
-                    rd.trail[0] = { rd.x, rd.y };
-                    rd.trailCount = juce::jmin (kTrailLen, rd.trailCount + 1);
-                }
-                else if (rd.trailCount > 1)
-                {
-                    // 到边后尾迹自然收短消失
-                    anyActive = true;
-                    --rd.trailCount;
-                }
-            }
-
-            for (int i = 0; i < sparkCount; ++i)
-            {
-                auto& sp = sparks[(size_t) i];
-                if (sp.life >= sp.maxLife) continue;
-                anyActive = true;
-                sp.life += effDt;
-                sp.vy += 420.0f * effDt;
-                sp.x  += sp.vx * effDt;
-                sp.y  += sp.vy * effDt;
-            }
-
-            if (age >= ttl || ! anyActive)
                 alive = false;
+                return;
+            }
+
+            const float energyBoost = 1.0f + 0.32f * juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
+            advancePhysics (effDt, energyBoost);
         }
 
         void paint (juce::Graphics& g, ToyDirector&) override
         {
-            const float endFade = 1.0f - juce::jlimit (0.0f, 1.0f, (age - (ttl - 0.30f)) / 0.30f);
-            const float masterA = endFade * slowFade;
-            if (masterA <= 0.01f)
+            const float lifeAlpha = juce::jlimit (0.0f, 1.0f, 1.0f - age / ttl) * slowFade;
+            if (lifeAlpha <= 0.01f)
                 return;
 
-            juce::Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (canvas);
+            const auto colA = ToyPalette::accent();
+            const auto colB = ToyPalette::accent2();
+            const float cy  = inner.getCentreY();
 
-            // 1) 落点极细双环电磁涟漪（0.35s，1px 细线，无填充）
-            if (age < 0.36f)
+            switch (skin)
             {
-                const float t = age / 0.36f;
-                const float r1 = 3.0f + t * 22.0f;
-                const float a1 = (1.0f - t) * 0.65f * masterA;
-                g.setColour (PinkXP::sel.withAlpha (a1));
-                g.drawEllipse (origin.x - r1, origin.y - r1, r1 * 2.0f, r1 * 2.0f, 1.1f);
-
-                const float r2 = 2.0f + t * 13.0f;
-                g.setColour (PinkXP::accent2.withAlpha (a1 * 0.7f));
-                g.drawEllipse (origin.x - r2, origin.y - r2, r2 * 2.0f, r2 * 2.0f, 1.0f);
-            }
-
-            // 2) 左右两颗波形冲浪光珠 + 渐变荧光尾迹
-            for (const auto& rd : riders)
-            {
-                const juce::Colour col = rd.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
-
-                for (int i = 1; i < rd.trailCount; ++i)
+                case ToySkin::pinkXP:
                 {
-                    const float frac = 1.0f - (float) i / (float) kTrailLen;
-                    const auto& p0 = rd.trail[(size_t) (i - 1)];
-                    const auto& p1 = rd.trail[(size_t) i];
-                    g.setColour (col.withAlpha (0.72f * frac * frac * masterA));
-                    g.drawLine (p0.x, p0.y, p1.x, p1.y, 0.7f + 1.3f * frac);
+                    if (age < 0.42f)
+                        y2ktoy::drawPixelBresenhamOctagon (g, origin.x, origin.y, 4.0f + age * 68.0f,
+                                                           colA, (1.0f - age / 0.42f) * 0.82f * slowFade, 2);
+                    for (const auto& rd : riders)
+                    {
+                        const auto c = rd.alt ? colB : colA;
+                        for (int t = 0; t + 1 < rd.trailCount; ++t)
+                            y2ktoy::drawPixelSpark (g, rd.trail[(size_t) t].x, rd.trail[(size_t) t].y,
+                                                    c, (1.0f - (float) t / (float) rd.trailCount) * 0.72f * lifeAlpha, 2, false);
+                        if (! rd.finished)
+                            y2ktoy::drawPixelHudPip (g, rd.x, rd.y, c, PinkXP::ink, lifeAlpha, 3);
+                    }
+                    for (int i = 0; i < sparkCount; ++i)
+                    {
+                        const auto& sp = sparks[(size_t) i];
+                        y2ktoy::drawPixelSpark (g, sp.x, sp.y, sp.alt ? colB : colA,
+                                                (1.0f - sp.life / sp.maxLife) * lifeAlpha, 2, true);
+                    }
+                    break;
                 }
 
-                if (! rd.finished)
+                case ToySkin::chrome:
                 {
-                    // 极细外光环 + 3px 亮核
-                    g.setColour (col.withAlpha (0.38f * masterA));
-                    g.fillEllipse (rd.x - 4.0f, rd.y - 4.0f, 8.0f, 8.0f);
-                    g.setColour (PinkXP::hl.withAlpha (0.95f * masterA));
-                    g.fillEllipse (rd.x - 1.6f, rd.y - 1.6f, 3.2f, 3.2f);
+                    if (age < 0.36f)
+                        y2ktoy::drawChromeBevelShutter (g, { origin.x - age * 70.0f, origin.y - 14.0f, age * 140.0f, 28.0f },
+                                                        5.0f, colA, (1.0f - age / 0.36f) * 0.75f * slowFade);
+                    for (const auto& rd : riders)
+                    {
+                        const auto c = rd.alt ? colB : colA;
+                        for (int t = 0; t + 2 < rd.trailCount; t += 2)
+                        {
+                            const float ta = (1.0f - (float) t / (float) rd.trailCount) * 0.68f * lifeAlpha;
+                            y2ktoy::drawChromeBlade (g, rd.trail[(size_t) t], { rd.trail[(size_t) t].x, cy }, 1.6f, c, ta * 0.55f);
+                            y2ktoy::drawChromeBlade (g, rd.trail[(size_t) t], rd.trail[(size_t) (t + 2)], 2.1f, c, ta);
+                        }
+                        if (! rd.finished)
+                        {
+                            y2ktoy::drawChromeBallBearing (g, rd.x, rd.y, 4.2f, c, lifeAlpha);
+                            y2ktoy::drawChromeStarGlint (g, rd.x - 1.5f, rd.y - 1.5f, 6.5f, age * 7.0f, c, lifeAlpha * 0.9f);
+                        }
+                    }
+                    for (int i = 0; i < sparkCount; ++i)
+                    {
+                        const auto& sp = sparks[(size_t) i];
+                        y2ktoy::drawChromeBallBearing (g, sp.x, sp.y, 2.0f, sp.alt ? colB : colA,
+                                                       (1.0f - sp.life / sp.maxLife) * lifeAlpha);
+                    }
+                    break;
                 }
-            }
 
-            // 3) 撞边溅出的微小 2px 磷光火花
-            for (int i = 0; i < sparkCount; ++i)
-            {
-                const auto& sp = sparks[(size_t) i];
-                if (sp.life >= sp.maxLife) continue;
-                const float f = 1.0f - sp.life / sp.maxLife;
-                const juce::Colour col = sp.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
-                g.setColour (col.withAlpha (0.85f * f * masterA));
-                g.fillRect (sp.x - 1.0f, sp.y - 1.0f, 2.0f, 2.0f);
+                case ToySkin::modern:
+                {
+                    const float xL = juce::jmin (riders[0].x, origin.x);
+                    const float xR = juce::jmax (riders[1].x, origin.x);
+                    float yMin = origin.y, yMax = origin.y;
+                    for (int s = 0; s <= 16; ++s)
+                    {
+                        const float sx = xL + (xR - xL) * ((float) s / 16.0f);
+                        const float sy = sampleWaveY (sx);
+                        yMin = juce::jmin (yMin, sy);
+                        yMax = juce::jmax (yMax, sy);
+                    }
+                    const float spring = 1.0f - 0.35f * y2ktoy::dampedSpringDisplacement (age, 20.0f, 0.58f);
+                    const float halfSpanX = juce::jmax (6.0f, (xR - xL) * 0.5f * spring);
+                    const float midX = (xL + xR) * 0.5f;
+                    y2ktoy::drawModernVernierCaliper (g, midX, origin.y, halfSpanX, true, colA, lifeAlpha * 0.85f, 6);
+                    y2ktoy::drawModernVernierCaliper (g, origin.x, (yMin + yMax) * 0.5f,
+                                                      juce::jmax (5.0f, (yMax - yMin) * 0.5f + 4.0f), false, colB, lifeAlpha * 0.82f, 4);
+                    y2ktoy::drawModernReticle (g, origin.x, origin.y, 5.5f, colA, lifeAlpha);
+                    for (const auto& rd : riders)
+                        if (! rd.finished)
+                            y2ktoy::drawModernReticle (g, rd.x, rd.y, 3.8f, rd.alt ? colB : colA, lifeAlpha);
+                    break;
+                }
+
+                case ToySkin::glass:
+                {
+                    y2ktoy::drawGlassCausticRing (g, origin.x, origin.y,
+                                                  8.0f + age * 72.0f, 4.0f + age * 30.0f,
+                                                  0.18f, colA, lifeAlpha * 0.82f);
+                    for (const auto& rd : riders)
+                    {
+                        for (int t = 0; t + 1 < rd.trailCount; ++t)
+                        {
+                            const float ta = (1.0f - (float) t / (float) rd.trailCount) * 0.78f * lifeAlpha;
+                            y2ktoy::drawGlassPrismEdge (g, rd.trail[(size_t) (t + 1)], rd.trail[(size_t) t],
+                                                        colA, colB, ta, 1.45f);
+                        }
+                        if (! rd.finished)
+                            y2ktoy::drawGlassBuoyantBubble (g, rd.x, rd.y, 4.6f, rd.alt ? colB : colA, lifeAlpha);
+                    }
+                    for (int i = 0; i < sparkCount; ++i)
+                    {
+                        const auto& sp = sparks[(size_t) i];
+                        const float f = 1.0f - sp.life / sp.maxLife;
+                        y2ktoy::drawGlassBuoyantBubble (g, sp.x, sp.y, 2.2f + 2.4f * (1.0f - f),
+                                                        sp.alt ? colB : colA, f * lifeAlpha);
+                    }
+                    break;
+                }
+
+                case ToySkin::neon:
+                {
+                    // Synthwave bent neon glass wave sign tube + Tron lightcycle ribbons + « » laser chevrons
+                    const float xL = juce::jmin (riders[0].x, origin.x);
+                    const float xR = juce::jmax (riders[1].x, origin.x);
+                    if (xR - xL > 4.0f && age < 0.90f)
+                    {
+                        juce::Path neonWave;
+                        constexpr int kSegs = 22;
+                        for (int s = 0; s <= kSegs; ++s)
+                        {
+                            const float sx = xL + (xR - xL) * ((float) s / (float) kSegs);
+                            const float sy = sampleWaveY (sx);
+                            if (s == 0) neonWave.startNewSubPath (sx, sy);
+                            else        neonWave.lineTo (sx, sy);
+                        }
+                        y2ktoy::drawNeonTubePath (g, neonWave, colA, colB,
+                                                  (1.0f - age / 0.90f) * 0.76f * lifeAlpha, 0.85f);
+                    }
+
+                    if (age < 0.55f)
+                        y2ktoy::drawNeonChevronPair (g, origin.x, origin.y, 8.0f + age * 64.0f,
+                                                     0.0f, colA, colB, (1.0f - age / 0.55f) * 0.85f * lifeAlpha);
+
+                    for (const auto& rd : riders)
+                    {
+                        const auto cA = rd.alt ? colB : colA;
+                        const auto cB = rd.alt ? colA : colB;
+                        y2ktoy::drawNeonLightRibbon (g, rd.trail.data(), rd.trailCount, cA, cB, lifeAlpha, 4.0f);
+                    }
+                    break;
+                }
+
+                case ToySkin::crt:
+                {
+                    y2ktoy::drawCrtGraticule (g, origin.x, origin.y, 14.0f, colA, lifeAlpha * 0.88f, 4);
+                    const int numCols = 24;
+                    for (int c = 0; c < numCols; ++c)
+                    {
+                        const float cx = inner.getX() + inner.getWidth() * (((float) c + 0.5f) / (float) numCols);
+                        const float dist = std::abs (cx - origin.x);
+                        const float arrival = dist / juce::jmax (140.0f, inner.getWidth() * 0.92f);
+                        if (age < arrival)
+                            continue;
+                        const float pDecay = y2ktoy::crtPhosphorDecay (age - arrival, 0.34f) * lifeAlpha;
+                        if (pDecay <= 0.03f)
+                            continue;
+                        const float wy = sampleWaveY (cx);
+                        const float y0 = juce::jmin (cy, wy) - 2.0f;
+                        const float y1 = juce::jmax (cy, wy) + 2.0f;
+                        const float colW = juce::jmax (2.0f, inner.getWidth() / (float) numCols - 2.0f);
+                        y2ktoy::drawCrtScanlineBar (g, { cx - colW * 0.5f, y0, colW, juce::jmax (3.0f, y1 - y0) },
+                                                    colA, pDecay * 0.78f, 2);
+                    }
+                    for (const auto& rd : riders)
+                        if (! rd.finished)
+                            y2ktoy::drawCrtGraticule (g, rd.x, rd.y, 6.5f, colA, lifeAlpha, 2);
+                    break;
+                }
             }
         }
 
         juce::Rectangle<float> getBounds() const override
         {
-            OscBoundsAccum b;
-            if (age < 0.36f)
-                b.includePoint (origin.x, origin.y, 26.0f);
+            if (skin == ToySkin::crt || skin == ToySkin::modern || skin == ToySkin::neon)
+                return canvas.toFloat();
+            SkinBoundsAccum acc;
+            acc.includePoint (origin.x, origin.y, 84.0f);
+            acc.includePoint (origin.x, inner.getCentreY(), 24.0f);
             for (const auto& rd : riders)
             {
-                for (int i = 0; i < rd.trailCount; ++i)
-                    b.includePoint (rd.trail[(size_t) i].x, rd.trail[(size_t) i].y, 4.5f);
-                if (! rd.finished)
-                    b.includePoint (rd.x, rd.y, 4.5f);
+                acc.includePoint (rd.x, rd.y, 14.0f);
+                for (int t = 0; t < rd.trailCount; ++t)
+                    acc.includePoint (rd.trail[(size_t) t].x, rd.trail[(size_t) t].y, 10.0f);
             }
             for (int i = 0; i < sparkCount; ++i)
-                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
-                    b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
-            return b.finish (canvas, 8.0f);
+                acc.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 10.0f);
+            return acc.finish (canvas, 10.0f);
         }
     };
 
     // ------------------------------------------------------
-    // 2) X-Y / Lissajous 模式：轨道荧光电子
+    // 2) Oscilloscope X-Y / Lissajous Mode × 6 Skins
     // ------------------------------------------------------
-    struct OscOrbitElectronActor : public ToyActor
+    struct OscOrbitElectronActor final : public ToyActor
     {
-        static constexpr int kTrailLen  = 22;
-        static constexpr int kMaxSparks = 8;
+        static constexpr int kTrail = 22;
 
-        juce::Point<float>     origin;
+        ToySkin                skin = ToySkin::pinkXP;
+        uint32_t               rng  = 0x87654321u;
         juce::Rectangle<int>   canvas;
         juce::Rectangle<float> inner;
         juce::Point<float>     center;
-        float                  x = 0.0f, y = 0.0f;
-        float                  vx = 0.0f, vy = 0.0f;
-        float                  baseR = 60.0f;
-        bool                   useAccent2 = false;
-
-        std::array<juce::Point<float>, kTrailLen> trail {};
+        juce::Point<float>     clickStart;
+        juce::Point<float>     pos;
+        juce::Point<float>     vel;
+        float                  startAngle = 0.0f;
+        float                  startRadius = 24.0f;
+        std::array<juce::Point<float>, kTrail> trail {};
         int                    trailCount = 0;
-        std::array<MiniSpark, kMaxSparks> sparks {};
-        int                    sparkCount = 0;
-
         std::function<bool()>  isSlowMo;
         float                  slowFade = 1.0f;
-        float                  pulseGlow = 0.0f;
 
         OscOrbitElectronActor (juce::Point<float> clickPos,
                                juce::Rectangle<int> canvasBounds,
                                std::function<bool()> slowMoQuery)
-            : origin (clickPos),
+            : skin (y2ktoy::resolveToySkin()),
+              rng (y2ktoy::seedRng (clickPos.x, clickPos.y, 0x05C22200u ^ (uint32_t) skin)),
               canvas (canvasBounds),
-              inner (canvasBounds.reduced (6).toFloat()),
+              inner (canvasBounds.reduced (4).toFloat()),
               center (inner.getCentre()),
               isSlowMo (std::move (slowMoQuery))
         {
-            ttl = 2.0f;
-            if (inner.getWidth() < 8.0f || inner.getHeight() < 8.0f)
+            ttl = 1.85f;
+            if (inner.getWidth() < 10.0f || inner.getHeight() < 10.0f)
             {
                 alive = false;
                 return;
             }
-            baseR = juce::jmax (18.0f, juce::jmin (inner.getWidth(), inner.getHeight()) * 0.44f);
+            clickStart.x = y2ktoy::clampFinite (clickPos.x, inner.getX() + 3.0f, inner.getRight() - 3.0f, center.x + 18.0f);
+            clickStart.y = y2ktoy::clampFinite (clickPos.y, inner.getY() + 3.0f, inner.getBottom() - 3.0f, center.y);
+            pos = clickStart;
 
-            x = juce::jlimit (inner.getX() + 3.0f, inner.getRight() - 3.0f, origin.x);
-            y = juce::jlimit (inner.getY() + 3.0f, inner.getBottom() - 3.0f, origin.y);
-            origin = { x, y };
-
-            auto& rng = juce::Random::getSystemRandom();
-            useAccent2 = rng.nextBool();
-
-            // 切线方向初速度（顺/逆时针随机），形成优雅的中心势阱玫瑰/椭圆轨道
-            float dx = x - center.x;
-            float dy = y - center.y;
-            float dist = std::sqrt (dx * dx + dy * dy);
+            juce::Point<float> rel = pos - center;
+            float dist = rel.getDistanceFromOrigin();
             if (dist < 6.0f)
             {
-                const float a = rng.nextFloat() * 6.283185f;
-                dx = std::cos (a) * 14.0f;
-                dy = std::sin (a) * 14.0f;
-                dist = 14.0f;
+                rel = { juce::jmin (26.0f, inner.getWidth() * 0.24f), 0.0f };
+                pos = center + rel;
+                dist = rel.getDistanceFromOrigin();
             }
-            const float spin = rng.nextBool() ? 1.0f : -1.0f;
-            const float tx = -dy / dist * spin;
-            const float ty =  dx / dist * spin;
-            const float orbitalSpeed = juce::jlimit (120.0f, 340.0f, baseR * (2.2f + rng.nextFloat() * 0.8f));
+            startAngle  = std::atan2 (rel.y, rel.x);
+            startRadius = juce::jlimit (10.0f, juce::jmin (inner.getWidth(), inner.getHeight()) * 0.44f, dist);
 
-            // 叠一点径向分量，让轨道呈现椭圆/玫瑰进动而不是呆板正圆
-            const float rx = dx / dist;
-            const float ry = dy / dist;
-            const float radialKick = (rng.nextFloat() - 0.5f) * orbitalSpeed * 0.35f;
-            vx = tx * orbitalSpeed + rx * radialKick;
-            vy = ty * orbitalSpeed + ry * radialKick;
-
-            trail.fill ({ x, y });
+            const juce::Point<float> tang (-rel.y / dist, rel.x / dist);
+            const float orbitSpeed = juce::jlimit (90.0f, 320.0f, 52.0f + dist * 2.5f);
+            vel = tang * orbitSpeed - (rel / dist) * (orbitSpeed * 0.14f);
+            trail.fill (pos);
             trailCount = 1;
         }
 
-        void spawnBounceSparks (float bx, float by, float nx, float ny)
+        void stepOrbit (float stepDt, float energy)
         {
-            auto& rng = juce::Random::getSystemRandom();
-            for (int k = 0; k < 3 && sparkCount < kMaxSparks; ++k)
+            if (skin == ToySkin::modern)
             {
-                auto& sp = sparks[(size_t) sparkCount++];
-                sp.x = bx;
-                sp.y = by;
-                const float spd = 35.0f + rng.nextFloat() * 65.0f;
-                const float jitter = (rng.nextFloat() - 0.5f) * 1.4f;
-                const float cs = std::cos (jitter), sn = std::sin (jitter);
-                sp.vx = (nx * cs - ny * sn) * spd;
-                sp.vy = (nx * sn + ny * cs) * spd;
-                sp.life = 0.0f;
-                sp.maxLife = 0.25f + rng.nextFloat() * 0.18f;
-                sp.useAccent2 = ! useAccent2;
+                const float decay = std::exp (-0.75f * age);
+                const float rx = juce::jmin (inner.getWidth() * 0.42f, startRadius * 1.15f) * decay;
+                const float ry = juce::jmin (inner.getHeight() * 0.42f, startRadius * 1.05f) * decay;
+                pos.x = center.x + std::cos (startAngle + age * 6.4f) * rx;
+                pos.y = center.y + std::sin (startAngle * 1.5f + age * 9.6f) * ry;
             }
+            else if (skin == ToySkin::glass)
+            {
+                const float ang = startAngle + age * 4.6f;
+                const float rad = startRadius * (1.0f - 0.35f * (age / ttl));
+                pos.x = center.x + std::cos (ang) * rad;
+                pos.y = juce::jmax (inner.getY() + 3.0f,
+                                    center.y + std::sin (ang) * rad * 0.65f - age * 26.0f);
+            }
+            else
+            {
+                const juce::Point<float> r = pos - center;
+                const float distSq = r.x * r.x + r.y * r.y + 180.0f;
+                const float dist   = std::sqrt (distSq);
+                const float kG     = (21000.0f + 13000.0f * energy);
+                vel.x += (-r.x / dist) * (kG / distSq) * dist * 0.09f * stepDt - r.x * 8.2f * stepDt;
+                vel.y += (-r.y / dist) * (kG / distSq) * dist * 0.09f * stepDt - r.y * 8.2f * stepDt;
+                vel *= (1.0f - 0.36f * stepDt);
+                pos += vel * stepDt;
+
+                if (pos.x < inner.getX() + 2.0f)      { pos.x = inner.getX() + 2.0f;      vel.x =  std::abs (vel.x) * 0.86f; }
+                if (pos.x > inner.getRight() - 2.0f)  { pos.x = inner.getRight() - 2.0f;  vel.x = -std::abs (vel.x) * 0.86f; }
+                if (pos.y < inner.getY() + 2.0f)      { pos.y = inner.getY() + 2.0f;      vel.y =  std::abs (vel.y) * 0.86f; }
+                if (pos.y > inner.getBottom() - 2.0f) { pos.y = inner.getBottom() - 2.0f; vel.y = -std::abs (vel.y) * 0.86f; }
+            }
+
+            for (int t = kTrail - 1; t > 0; --t)
+                trail[(size_t) t] = trail[(size_t) (t - 1)];
+            trail[0] = pos;
+            trailCount = juce::jmin (kTrail, trailCount + 1);
         }
 
         void step (float dt, ToyDirector& dir) override
         {
             const bool holding = (isSlowMo != nullptr) && isSlowMo();
-            const float targetFade = holding ? 0.22f : 1.0f;
-            slowFade += (targetFade - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
-
+            slowFade += ((holding ? 0.22f : 1.0f) - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
             const float effDt = dt * (holding ? 0.10f : 1.0f);
             age += effDt;
-
-            const float energy = juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
-            pulseGlow += (energy - pulseGlow) * juce::jlimit (0.0f, 1.0f, dt * 12.0f);
-
-            // 柔化弹簧引力（略带非线性进动，轨道像电子云/李萨如玫瑰线）
-            const float dx = center.x - x;
-            const float dy = center.y - y;
-            const float distSq = dx * dx + dy * dy + 160.0f;
-            const float dist   = std::sqrt (distSq);
-            const float kSpring = 14.5f;
-            const float kCore   = baseR * baseR * 8.0f;
-            const float accel   = kSpring * dist + kCore / distSq;
-
-            // 音频能量大时给一点极轻柔的向外呼吸推力
-            const float breath = energy * 160.0f;
-            vx += ((dx / dist) * (accel - breath)) * effDt;
-            vy += ((dy / dist) * (accel - breath)) * effDt;
-
-            // 轻微阻尼防发散；生命末段 0.35s 略微松开引力优雅向外旋出
-            const float damp = std::exp (-0.28f * effDt);
-            vx *= damp;
-            vy *= damp;
-
-            x += vx * effDt;
-            y += vy * effDt;
-
-            // 边界弹性折射
-            if (x < inner.getX() + 2.0f)
-            {
-                x = inner.getX() + 2.0f;
-                vx = std::abs (vx) * 0.85f;
-                spawnBounceSparks (x, y, +1.0f, 0.0f);
-            }
-            else if (x > inner.getRight() - 2.0f)
-            {
-                x = inner.getRight() - 2.0f;
-                vx = -std::abs (vx) * 0.85f;
-                spawnBounceSparks (x, y, -1.0f, 0.0f);
-            }
-            if (y < inner.getY() + 2.0f)
-            {
-                y = inner.getY() + 2.0f;
-                vy = std::abs (vy) * 0.85f;
-                spawnBounceSparks (x, y, 0.0f, +1.0f);
-            }
-            else if (y > inner.getBottom() - 2.0f)
-            {
-                y = inner.getBottom() - 2.0f;
-                vy = -std::abs (vy) * 0.85f;
-                spawnBounceSparks (x, y, 0.0f, -1.0f);
-            }
-
-            for (int i = kTrailLen - 1; i > 0; --i)
-                trail[(size_t) i] = trail[(size_t) i - 1];
-            trail[0] = { x, y };
-            trailCount = juce::jmin (kTrailLen, trailCount + 1);
-
-            for (int i = 0; i < sparkCount; ++i)
-            {
-                auto& sp = sparks[(size_t) i];
-                if (sp.life >= sp.maxLife) continue;
-                sp.life += effDt;
-                sp.x += sp.vx * effDt;
-                sp.y += sp.vy * effDt;
-            }
-
             if (age >= ttl)
+            {
                 alive = false;
+                return;
+            }
+            const float energy = juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
+            stepOrbit (effDt, energy);
         }
 
         void paint (juce::Graphics& g, ToyDirector&) override
         {
-            const float endFade = 1.0f - juce::jlimit (0.0f, 1.0f, (age - (ttl - 0.45f)) / 0.45f);
-            const float masterA = endFade * slowFade;
-            if (masterA <= 0.01f)
+            const float lifeAlpha = juce::jlimit (0.0f, 1.0f, 1.0f - age / ttl) * slowFade;
+            if (lifeAlpha <= 0.01f)
                 return;
 
-            juce::Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (canvas);
+            const auto colA = ToyPalette::accent();
+            const auto colB = ToyPalette::accent2();
 
-            const juce::Colour col = useAccent2 ? PinkXP::accent2 : PinkXP::sel;
-
-            // 1) 落点极细单环激发涟漪（0.32s）
-            if (age < 0.32f)
+            switch (skin)
             {
-                const float t = age / 0.32f;
-                const float r = 3.0f + t * 18.0f;
-                g.setColour (col.withAlpha ((1.0f - t) * 0.60f * masterA));
-                g.drawEllipse (origin.x - r, origin.y - r, r * 2.0f, r * 2.0f, 1.1f);
-            }
+                case ToySkin::pinkXP:
+                {
+                    y2ktoy::drawPixelBresenhamOctagon (g, center.x, center.y, startRadius, colA, lifeAlpha * 0.42f, 2);
+                    for (int t = 0; t < trailCount; ++t)
+                        y2ktoy::drawPixelSpark (g, trail[(size_t) t].x, trail[(size_t) t].y,
+                                                (t & 1) ? colB : colA,
+                                                (1.0f - (float) t / (float) trailCount) * 0.78f * lifeAlpha, 2, false);
+                    y2ktoy::drawPixelHudPip (g, pos.x, pos.y, colA, PinkXP::ink, lifeAlpha, 3);
+                    break;
+                }
 
-            // 2) 22 节渐变余辉轨迹
-            for (int i = 1; i < trailCount; ++i)
-            {
-                const float frac = 1.0f - (float) i / (float) kTrailLen;
-                const auto& p0 = trail[(size_t) (i - 1)];
-                const auto& p1 = trail[(size_t) i];
-                g.setColour (col.withAlpha (0.72f * frac * frac * masterA));
-                g.drawLine (p0.x, p0.y, p1.x, p1.y, 0.6f + 1.4f * frac);
-            }
+                case ToySkin::chrome:
+                {
+                    y2ktoy::drawChromeBevelShutter (g, { center.x - startRadius, center.y - startRadius * 0.68f,
+                                                         startRadius * 2.0f, startRadius * 1.36f },
+                                                    startRadius * 0.28f, colA, lifeAlpha * 0.62f);
+                    for (int t = 0; t + 2 < trailCount; t += 2)
+                        y2ktoy::drawChromeBlade (g, trail[(size_t) t], trail[(size_t) (t + 2)], 2.0f, colA,
+                                                 (1.0f - (float) t / (float) trailCount) * 0.70f * lifeAlpha);
+                    y2ktoy::drawChromeBallBearing (g, pos.x, pos.y, 4.5f, colA, lifeAlpha);
+                    y2ktoy::drawChromeStarGlint (g, pos.x - 1.5f, pos.y - 1.5f, 7.0f, age * 8.0f, colB, lifeAlpha);
+                    break;
+                }
 
-            // 3) 电子主体（外晕随音频能量微弱呼吸 + 亮核）
-            const float haloR = 3.6f + 2.2f * pulseGlow;
-            g.setColour (col.withAlpha ((0.32f + 0.25f * pulseGlow) * masterA));
-            g.fillEllipse (x - haloR, y - haloR, haloR * 2.0f, haloR * 2.0f);
-            g.setColour (PinkXP::hl.withAlpha (0.95f * masterA));
-            g.fillEllipse (x - 1.6f, y - 1.6f, 3.2f, 3.2f);
+                case ToySkin::modern:
+                {
+                    for (int t = 0; t + 1 < trailCount; ++t)
+                    {
+                        g.setColour (colA.withAlpha ((1.0f - (float) t / (float) trailCount) * 0.75f * lifeAlpha));
+                        g.drawLine (trail[(size_t) (t + 1)].x, trail[(size_t) (t + 1)].y,
+                                    trail[(size_t) t].x, trail[(size_t) t].y, 1.2f);
+                    }
+                    g.setColour (colB.withAlpha (0.42f * lifeAlpha));
+                    g.drawLine (pos.x, center.y, pos.x, pos.y, 0.85f);
+                    g.drawLine (center.x, pos.y, pos.x, pos.y, 0.85f);
+                    y2ktoy::drawModernVernierCaliper (g, (center.x + pos.x) * 0.5f, center.y,
+                                                      juce::jmax (4.0f, std::abs (pos.x - center.x) * 0.5f),
+                                                      true, colA, lifeAlpha * 0.72f, 4);
+                    y2ktoy::drawModernReticle (g, pos.x, pos.y, 4.5f, colA, lifeAlpha);
+                    break;
+                }
 
-            // 4) 撞边微小火花
-            for (int i = 0; i < sparkCount; ++i)
-            {
-                const auto& sp = sparks[(size_t) i];
-                if (sp.life >= sp.maxLife) continue;
-                const float f = 1.0f - sp.life / sp.maxLife;
-                const juce::Colour sc = sp.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
-                g.setColour (sc.withAlpha (0.80f * f * masterA));
-                g.fillRect (sp.x - 1.0f, sp.y - 1.0f, 2.0f, 2.0f);
+                case ToySkin::glass:
+                {
+                    y2ktoy::drawGlassCausticRing (g, center.x, center.y,
+                                                  startRadius * 1.05f, startRadius * 0.72f,
+                                                  age * 1.8f, colA, lifeAlpha * 0.72f);
+                    for (int b = 0; b < 4; ++b)
+                    {
+                        const int idx = juce::jmin (trailCount - 1, b * 4);
+                        if (idx >= 0)
+                            y2ktoy::drawGlassBuoyantBubble (g, trail[(size_t) idx].x,
+                                                            trail[(size_t) idx].y - (float) b * 5.0f,
+                                                            4.4f - (float) b * 0.65f,
+                                                            (b & 1) ? colB : colA,
+                                                            lifeAlpha * (1.0f - (float) b * 0.18f));
+                    }
+                    y2ktoy::drawGlassPrismEdge (g, center, pos, colA, colB, lifeAlpha * 0.65f, 1.4f);
+                    break;
+                }
+
+                case ToySkin::neon:
+                {
+                    // Dual-arc bent neon glass ring + 3 aerodynamic Tron lightcycle orbit ribbons + holo brackets
+                    const float r = startRadius * (1.0f - 0.22f * (age / ttl));
+                    y2ktoy::drawNeonTubeRing (g, center.x, center.y, r, r * 0.78f, age * 2.2f, colA, colB, lifeAlpha * 0.76f, 0.85f);
+                    y2ktoy::drawNeonHoloBrackets (g, { center.x - r * 1.05f, center.y - r * 0.85f, r * 2.10f, r * 1.70f },
+                                                  8.0f, colA, colB, lifeAlpha * 0.68f);
+
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        std::array<juce::Point<float>, 10> ribbon {};
+                        for (int s = 0; s < 10; ++s)
+                        {
+                            const float tBack = age - (float) s * 0.022f;
+                            const float a = startAngle + tBack * 5.4f + (float) k * (juce::MathConstants<float>::twoPi / 3.0f);
+                            const float rs = startRadius * (1.0f - 0.22f * juce::jmax (0.0f, tBack / ttl));
+                            ribbon[(size_t) s] = { center.x + std::cos (a) * rs, center.y + std::sin (a) * rs * 0.86f };
+                        }
+                        const auto cA = (k & 1) ? colB : colA;
+                        const auto cB = (k & 1) ? colA : colB;
+                        y2ktoy::drawNeonLightRibbon (g, ribbon.data(), 10, cA, cB, lifeAlpha, 3.6f);
+                    }
+                    break;
+                }
+
+                case ToySkin::crt:
+                {
+                    const float maxR = juce::jmin (inner.getWidth(), inner.getHeight()) * 0.44f;
+                    y2ktoy::drawCrtGraticule (g, center.x, center.y, maxR, colA, lifeAlpha * 0.58f, 4);
+                    const float beamAng  = startAngle + age * 6.8f;
+                    const float trailAng = beamAng - 0.48f;
+                    const juce::Point<float> tip (center.x + std::cos (beamAng) * maxR,
+                                                  center.y + std::sin (beamAng) * maxR);
+                    const juce::Point<float> lag (center.x + std::cos (trailAng) * maxR,
+                                                  center.y + std::sin (trailAng) * maxR);
+                    y2ktoy::drawCrtPhosphorSweep (g, center, tip, lag, colA, lifeAlpha);
+                    break;
+                }
             }
         }
 
         juce::Rectangle<float> getBounds() const override
         {
-            OscBoundsAccum b;
-            if (age < 0.32f)
-                b.includePoint (origin.x, origin.y, 22.0f);
-            for (int i = 0; i < trailCount; ++i)
-                b.includePoint (trail[(size_t) i].x, trail[(size_t) i].y, 4.0f);
-            b.includePoint (x, y, 6.5f);
-            for (int i = 0; i < sparkCount; ++i)
-                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
-                    b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.0f);
-            return b.finish (canvas, 8.0f);
+            return canvas.toFloat();
         }
     };
-}
+} // namespace
 
 std::unique_ptr<ToyActor> makeOscWaveSurferActor (juce::Point<float> clickPos,
                                                   juce::Rectangle<int> canvas,

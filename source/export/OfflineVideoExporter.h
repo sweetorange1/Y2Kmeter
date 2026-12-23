@@ -232,7 +232,7 @@ public:
     bool pumpInteractiveSlice (double maxWallMs = 14.0);
     void cancel();
 
-    // Returns true if the OS currently has unread mouse-button/keyboard input queued (HIWORD(GetQueueStatus)).
+    // Returns true if the OS currently has unread mouse-button/keyboard input or a pending inter-thread SendMessage queued.
     static bool hasPendingOsUserInput() noexcept;
 
     // Hermetic test override for input-yield starvation testing (-1 = real OS, 0 = false, 1 = forced pending).

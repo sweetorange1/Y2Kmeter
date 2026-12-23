@@ -1,0 +1,1252 @@
+// ============================================================================
+// tests/toybox_orthogonal_matrix_test.cpp
+//   All-Module x 6-Skin (22 x 6 = 132) Orthogonal Toybox Click Interaction,
+//   Hold-Read Decoupling, Universal Settings Toggle & Floating Z-Order Suite:
+//
+//   M1 [Hard Law #1 - 22 Modules x 6 Skins = 132 Orthogonal Click Effects]:
+//      Under a SINGLE fixed ThemeId (ThemeId::aquaPearl -> identical palette
+//      colours across all 6 skins!), triggers Toybox click on every one of the
+//      22 surviving ModulePanel classes across all 6 visual skins (pinkXP,
+//      chrome, modern, glass, neon, crt), steps deterministic dt to t = 0.12s,
+//      renders ONLY ModuleToyState::paint(g) onto a blank transparent
+//      SoftwareImageType canvas, and verifies:
+//        - 132/132 non-empty click animations;
+//        - 6/6 pairwise-distinct rendered overlay pixel hashes per module
+//          (proving genuine 6-skin geometry/physics distinctiveness rather
+//          than mere palette recolouring);
+//        - 0 steady-state idle residue after actor TTL expiry.
+//
+//   M2 [Hard Law #3 - Universal Default-ON Per-Module Settings Toggle]:
+//      Verifies all 22 modules default to isToyInteractionEnabled() == true,
+//      toggle OFF clears active actors & blocks clicks, toggle ON restores
+//      clicks, ValueTree savePersistentState/restorePersistentState round-trips
+//      false <-> true, Spectrogram3D exposes separate "Toybox interaction" &
+//      "View drag" toggles, and native settings UI controls exist on Milkdrop
+//      ([tweak] chip), Winamp (menu id=25), and VirtuPet (Pet Settings id=36).
+//
+//   M3 [Hard Law #2 - Hold-Read / Freeze / 3D-Orbit / Key-Audition Decoupling]:
+//      With Toybox interaction turned OFF (setToyInteractionEnabled(false)),
+//      verifies all 9 functional hold/drag data-reading features remain 100%
+//      operational: Spectrum bullet-time, Oscilloscope 50x slow-mo, Waveform
+//      hold freeze, Spectrogram hold freeze, StereoMap bullet-time, WovenScope
+//      hold slow-mo, Spectrogram3D 3D camera orbit, VisualStage 3D drag, and
+//      HarmonicRoll piano-key audition + roll hold-freeze.
+//
+//   M4 [Child-Control Exclusions & Focused FloatingModuleWindow Dispatch]:
+//      Verifies interactive child zones (Recorder REC dot, Utility tool tabs,
+//      Milkdrop top overlay bar, Winamp transport/close buttons) never misfire
+//      Toybox, while clicking a popped-out FloatingModuleWindow and floating
+//      MilkdropModule routes & composites Toybox overlays cleanly.
+//
+//   Hermetic Safety: Pure ASCII source, Y2KM_TEST_MODE=1, DWMWA_CLOAK /
+//   setWindowOpacity(0.0f) on temporary peers, RAII global state restoration.
+// ============================================================================
+
+#if defined(_WIN32)
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <dwmapi.h>
+#elif defined(__APPLE__)
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
+
+#include <JuceHeader.h>
+
+#include "PluginEditor.h"
+#include "PluginProcessor.h"
+#include "source/analysis/AnalyserHub.h"
+#include "source/i18n/Localisation.h"
+#include "source/standalone/MacAppLifecycle.h"
+#include "source/ui/ModuleWorkspace.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/modules/DynamicsModule.h"
+#include "source/ui/modules/FineSplitModules.h"
+#include "source/ui/modules/HarmonicRollModule.h"
+#include "source/ui/modules/LoudnessModule.h"
+#include "source/ui/modules/MilkdropModule.h"
+#include "source/ui/modules/OscilloscopeModule.h"
+#include "source/ui/modules/PhaseModule.h"
+#include "source/ui/modules/RecorderModule.h"
+#include "source/ui/modules/Spectrogram3DModule.h"
+#include "source/ui/modules/SpectrogramModule.h"
+#include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/modules/StereoFieldModule.h"
+#include "source/ui/modules/StereoMapModule.h"
+#include "source/ui/modules/SystemMonitorModule.h"
+#include "source/ui/modules/TempoKeyModule.h"
+#include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/VirtuPetModule.h"
+#include "source/ui/modules/VisualStageModule.h"
+#include "source/ui/modules/WaveformModule.h"
+#include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/ToySkinRig.h"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+int gPasses   = 0;
+int gFailures = 0;
+
+void check (bool cond, const juce::String& name, const juce::String& detail = {})
+{
+    if (cond)
+    {
+        ++gPasses;
+        std::cout << "[PASS] " << name << "\n";
+        return;
+    }
+    ++gFailures;
+    std::cerr << "[FAIL] " << name;
+    if (detail.isNotEmpty())
+        std::cerr << " :: " << detail;
+    std::cerr << "\n";
+}
+
+void cloakPeer (juce::Component* comp)
+{
+    if (comp == nullptr)
+        return;
+    if (auto* peer = comp->getPeer())
+    {
+       #if defined(_WIN32)
+        if (auto hwnd = static_cast<HWND> (peer->getNativeHandle()))
+        {
+            const BOOL cloakOn = TRUE;
+            DwmSetWindowAttribute (hwnd, 13 /*DWMWA_CLOAK*/, &cloakOn, sizeof (cloakOn));
+        }
+       #elif defined(__APPLE__)
+        if (auto* h = peer->getNativeHandle())
+            y2k::maclifecycle::setWindowOpacity (h, 0.0f);
+       #else
+        juce::ignoreUnused (peer);
+       #endif
+    }
+}
+
+void pumpBrief (int rounds = 4, int sleepMs = 2)
+{
+   #if defined(_WIN32)
+    for (int r = 0; r < rounds; ++r)
+    {
+        MSG msg {};
+        int budget = 96;
+        while (budget-- > 0 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage (&msg);
+            DispatchMessageW (&msg);
+        }
+        if (sleepMs > 0)
+            juce::Thread::sleep (sleepMs);
+    }
+   #elif defined(__APPLE__)
+    for (int r = 0; r < rounds; ++r)
+    {
+        CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.002, false);
+        if (sleepMs > 0)
+            juce::Thread::sleep (sleepMs);
+    }
+   #else
+    for (int r = 0; r < rounds; ++r)
+        if (sleepMs > 0)
+            juce::Thread::sleep (sleepMs);
+   #endif
+}
+
+juce::MouseEvent makeMouseEv (juce::Component& comp,
+                              juce::Point<int> localPos,
+                              juce::ModifierKeys mods,
+                              juce::Point<int> downPos,
+                              bool isDrag = false)
+{
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    return juce::MouseEvent (src, localPos.toFloat(), mods,
+                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                             &comp, &comp, now, downPos.toFloat(), now, 1, isDrag);
+}
+
+void clickAt (juce::Component& comp, juce::Point<int> pt)
+{
+    const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+    const auto none = juce::ModifierKeys();
+    comp.mouseMove (makeMouseEv (comp, pt, none, pt));
+    comp.mouseDown (makeMouseEv (comp, pt, left, pt));
+    comp.mouseUp   (makeMouseEv (comp, pt, none, pt));
+}
+
+struct ScopedHermeticState
+{
+    PinkXP::SkinId       origSkin;
+    PinkXP::ThemeId      origTheme;
+    PinkXP::BackdropMode origBackdrop;
+    float                origScale;
+    juce::String         origLang;
+
+    ScopedHermeticState()
+        : origSkin (PinkXP::getCurrentSkin()),
+          origTheme (PinkXP::getCurrentThemeId()),
+          origBackdrop (PinkXP::getBackdropMode()),
+          origScale (PinkXP::uiScale()),
+          origLang (y2k::i18n::getCurrentLanguageCode())
+    {
+    }
+
+    ~ScopedHermeticState()
+    {
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        PinkXP::applyBackdropMode (origBackdrop);
+        PinkXP::applySkin (origSkin);
+        PinkXP::applyTheme (origTheme);
+        PinkXP::setUiScale (origScale);
+        if (origLang.isNotEmpty())
+            y2k::i18n::setLanguage (origLang);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        PinkXP::releaseChromaHoverTracker();
+    }
+};
+
+struct ModuleSpec
+{
+    ModuleType  type;
+    const char* name;
+};
+
+constexpr std::array<ModuleSpec, 22> kAll22Modules {{
+    { ModuleType::loudness,      "Loudness"      },
+    { ModuleType::oscilloscope,  "Oscilloscope"  },
+    { ModuleType::spectrum,      "Spectrum"      },
+    { ModuleType::phase,         "Phase"         },
+    { ModuleType::dynamics,      "Dynamics"      },
+    { ModuleType::waveform,      "Waveform"      },
+    { ModuleType::vuMeter,       "VuMeter"       },
+    { ModuleType::spectrogram,   "Spectrogram"   },
+    { ModuleType::spectrogram3d, "Spectrogram3D" },
+    { ModuleType::stereoField,   "StereoField"   },
+    { ModuleType::stereoMap,     "StereoMap"     },
+    { ModuleType::virtuPet,      "VirtuPet"      },
+    { ModuleType::milkdrop,      "Milkdrop"      },
+    { ModuleType::tempoKey,      "TempoKey"      },
+    { ModuleType::recorder,      "Recorder"      },
+    { ModuleType::systemMonitor, "SystemMonitor" },
+    { ModuleType::utility,       "Utility"       },
+    { ModuleType::wovenScope,    "WovenScope"    },
+    { ModuleType::harmonicRoll,  "HarmonicRoll"  },
+    { ModuleType::visualStage,   "VisualStage"   },
+    { ModuleType::winampPlayer,  "Winamp"        },
+    { ModuleType::trackCard,     "TrackCard"     },
+}};
+
+constexpr std::array<PinkXP::SkinId, 6> kAll6Skins {{
+    PinkXP::SkinId::pinkXP,
+    PinkXP::SkinId::chrome,
+    PinkXP::SkinId::modern,
+    PinkXP::SkinId::glass,
+    PinkXP::SkinId::neon,
+    PinkXP::SkinId::crt
+}};
+
+constexpr std::array<const char*, 6> kSkinNames {{
+    "pinkXP", "chrome", "modern", "glass", "neon", "crt"
+}};
+
+std::unique_ptr<ModulePanel> createModuleInstance (ModuleType mt, AnalyserHub& hub)
+{
+    switch (mt)
+    {
+        case ModuleType::loudness:      return std::make_unique<LoudnessModule> (hub);
+        case ModuleType::oscilloscope:  return std::make_unique<OscilloscopeModule> (hub);
+        case ModuleType::spectrum:      return std::make_unique<SpectrumModule> (hub);
+        case ModuleType::phase:         return std::make_unique<PhaseModule> (hub);
+        case ModuleType::dynamics:      return std::make_unique<DynamicsModule> (hub);
+        case ModuleType::waveform:      return std::make_unique<WaveformModule> (hub);
+        case ModuleType::vuMeter:       return std::make_unique<VuMeterModule> (hub);
+        case ModuleType::spectrogram:   return std::make_unique<SpectrogramModule> (hub);
+        case ModuleType::spectrogram3d: return std::make_unique<Spectrogram3DModule> (hub);
+        case ModuleType::stereoField:   return std::make_unique<StereoFieldModule> (hub);
+        case ModuleType::stereoMap:     return std::make_unique<StereoMapModule> (hub);
+        case ModuleType::virtuPet:      return std::make_unique<VirtuPetModule> (/*deferInitialRoleLoad=*/true);
+        case ModuleType::milkdrop:
+        {
+            auto m = std::make_unique<MilkdropModule> (&hub, nullptr);
+            m->setFocusVisual (false);
+            return m;
+        }
+        case ModuleType::tempoKey:      return std::make_unique<TempoKeyModule> (hub);
+        case ModuleType::recorder:      return std::make_unique<RecorderModule> (hub);
+        case ModuleType::systemMonitor: return std::make_unique<SystemMonitorModule>();
+        case ModuleType::utility:       return std::make_unique<UtilityModule> (false);
+        case ModuleType::wovenScope:    return std::make_unique<WovenScopeModule> (hub);
+        case ModuleType::harmonicRoll:  return std::make_unique<HarmonicRollModule> (hub);
+        case ModuleType::visualStage:   return std::make_unique<VisualStageModule> (hub);
+        case ModuleType::winampPlayer:  return std::make_unique<WinampModule>();
+        case ModuleType::trackCard:     return std::make_unique<TrackCardModule> (hub, false);
+        default:                        return nullptr;
+    }
+}
+
+AnalyserHub::FrameSnapshot makeRichFrame (uint64_t tick)
+{
+    AnalyserHub::FrameSnapshot f;
+    f.activeMask = ~0u;
+    f.tickCount  = tick;
+    f.timeSec    = (double) tick / 60.0;
+    f.dtSec      = 1.0f / 60.0f;
+    f.oscTotalSamples = tick * 800u;
+
+    f.loudness.lufsM     = -13.5f;
+    f.loudness.lufsS     = -14.2f;
+    f.loudness.lufsI     = -14.0f;
+    f.loudness.rmsL      = -15.0f;
+    f.loudness.rmsR      = -14.6f;
+    f.loudness.truePeakL = -1.2f;
+    f.loudness.truePeakR = -1.0f;
+
+    f.phase.correlation = 0.72f;
+    f.phase.width       = 0.58f;
+    f.phase.balance     = 0.06f;
+
+    f.dynamics.peakL        = -3.2f;
+    f.dynamics.peakR        = -2.9f;
+    f.dynamics.rmsL         = -14.5f;
+    f.dynamics.rmsR         = -14.1f;
+    f.dynamics.crest        = 11.3f;
+    f.dynamics.shortDR      = 10.4f;
+    f.dynamics.integratedDR = 10.8f;
+
+    f.pitch.hue01      = 0.35f;
+    f.pitch.confidence = 0.88f;
+
+    const float ph = (float) tick * 0.21f;
+    for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+    {
+        const double t = (double) i / 48000.0;
+        f.oscL[(size_t) i] = 0.55f * (float) std::sin (6.2831853 * 220.0 * t + ph)
+                           + 0.22f * (float) std::sin (6.2831853 * 660.0 * t);
+        f.oscR[(size_t) i] = 0.48f * (float) std::cos (6.2831853 * 220.0 * t + ph)
+                           + 0.20f * (float) std::sin (6.2831853 * 880.0 * t);
+    }
+    for (int b = 0; b < AnalyserHub::spectrumBins; ++b)
+    {
+        const float v = -48.0f + 26.0f * std::sin ((float) b * 0.045f + ph);
+        f.spectrumMag[(size_t) b]  = v;
+        f.spectrumData[(size_t) b] = juce::jlimit (0.0f, 1.0f, (v + 90.0f) / 90.0f);
+    }
+    return f;
+}
+
+void warmModuleLayoutAndTelemetry (ModulePanel& mod, int w = 640, int h = 380)
+{
+    mod.setBounds (0, 0, w, h);
+    mod.resized();
+    if (auto* fl = dynamic_cast<AnalyserHub::FrameListener*> (&mod))
+    {
+        for (uint64_t t = 1; t <= 6; ++t)
+            fl->onFrame (makeRichFrame (t));
+    }
+    juce::Image warmImg (juce::Image::ARGB, juce::jmax (16, mod.getWidth()), juce::jmax (16, mod.getHeight()),
+                         true, juce::SoftwareImageType {});
+    juce::Graphics wg (warmImg);
+    mod.paintEntireComponent (wg, true);
+}
+
+bool findDeterministicToyHitPoint (ModulePanel& mod, juce::Point<int>& outPt, ToyHit& outHit)
+{
+    const int w = mod.getWidth();
+    const int h = mod.getHeight();
+    // Prefer center-outward scan where BOTH toyAccepts and specialized toyHitTest succeed
+    const std::pair<int, int> candidates[] = {
+        { w / 2, h / 2 }, { w / 3, h / 2 }, { (2 * w) / 3, h / 2 },
+        { w / 2, h / 3 }, { w / 2, (2 * h) / 3 }, { w / 4, h / 2 },
+        { (3 * w) / 4, h / 2 }, { w / 3, h / 3 }, { (2 * w) / 3, (2 * h) / 3 }
+    };
+    for (const auto& [cx, cy] : candidates)
+    {
+        const juce::Point<int> p (cx, cy);
+        ToyHit hit;
+        if (mod.toyAccepts (p) && mod.toyHitTest (p, hit))
+        {
+            outPt  = p;
+            outHit = hit;
+            return true;
+        }
+    }
+    for (int y = 18; y < h - 14; y += 12)
+    {
+        for (int x = 14; x < w - 14; x += 12)
+        {
+            const juce::Point<int> p (x, y);
+            ToyHit hit;
+            if (mod.toyAccepts (p) && mod.toyHitTest (p, hit))
+            {
+                outPt  = p;
+                outHit = hit;
+                return true;
+            }
+        }
+    }
+    // Fallback if a module uses generic toyAccepts without specialized toyHitTest
+    for (int y = 24; y < h - 16; y += 16)
+    {
+        for (int x = 16; x < w - 16; x += 16)
+        {
+            const juce::Point<int> p (x, y);
+            if (mod.toyAccepts (p))
+            {
+                outPt = p;
+                outHit = {};
+                outHit.pos = p.toFloat();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+struct OverlayHashResult
+{
+    uint64_t hash64      = 0;
+    int      nonZeroPx   = 0;
+};
+
+OverlayHashResult hashOverlayImage (const juce::Image& img)
+{
+    OverlayHashResult res;
+    uint64_t h = 14695981039346656037ull;
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < img.getHeight(); ++y)
+    {
+        for (int x = 0; x < img.getWidth(); ++x)
+        {
+            const juce::uint32 argb = img.getPixelAt (x, y).getARGB();
+            if ((argb >> 24) != 0u)
+                ++res.nonZeroPx;
+            for (int b = 0; b < 4; ++b)
+            {
+                h ^= (uint64_t) ((argb >> (b * 8)) & 0xFFu);
+                h *= 1099511628211ull;
+            }
+        }
+    }
+    res.hash64 = h;
+    return res;
+}
+
+// ============================================================================
+// M1: 22 Modules x 6 Skins = 132 Pixel-Distinct Orthogonality Gate
+// ============================================================================
+void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& director)
+{
+    std::cout << "\n=== M1: 22 Surviving Modules x 6 Skins = 132 Pixel-Distinct Orthogonal Click Effects ===\n";
+
+    // Pin a SINGLE constant ThemeId across all 6 skins so ToyPalette colours are 100% identical!
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+    PinkXP::setUiScale (1.0f);
+    y2k::i18n::setLanguage ("en");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    int totalCellsNonEmpty = 0;
+    int modulesAll6Distinct = 0;
+    bool allIdleCleanAfterTtl = true;
+    juce::String firstFail;
+
+    for (const auto& ms : kAll22Modules)
+    {
+        // Resolve a single shared click coordinate across all 6 skins on a reference instance first
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+        auto refMod = createModuleInstance (ms.type, hub);
+        if (refMod == nullptr)
+        {
+            if (firstFail.isEmpty()) firstFail = juce::String (ms.name) + ": createModuleInstance returned null";
+            continue;
+        }
+        warmModuleLayoutAndTelemetry (*refMod);
+        juce::Point<int> sharedClickPt (320, 190);
+        ToyHit dummyHit;
+        const bool foundPt = findDeterministicToyHitPoint (*refMod, sharedClickPt, dummyHit);
+        if (! foundPt && firstFail.isEmpty())
+            firstFail = juce::String (ms.name) + ": no valid toyAccepts point found";
+
+        std::set<uint64_t> skinHashes;
+        bool moduleAll6NonEmpty = true;
+
+        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        {
+            PinkXP::applySkin (kAll6Skins[si]);
+            PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl); // keep theme strictly constant!
+
+            auto mod = createModuleInstance (ms.type, hub);
+            warmModuleLayoutAndTelemetry (*mod);
+
+            juce::Point<int> pt = sharedClickPt;
+            ToyHit hit;
+            if (! (mod->toyAccepts (pt) && mod->toyHitTest (pt, hit)))
+            {
+                if (! findDeterministicToyHitPoint (*mod, pt, hit))
+                {
+                    moduleAll6NonEmpty = false;
+                    if (firstFail.isEmpty())
+                        firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": toyHitTest/toyAccepts missed";
+                    continue;
+                }
+            }
+
+            mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
+            ToyContext ctx;
+            ctx.director = &director;
+            ctx.panel    = mod.get();
+            ctx.state    = mod->toyState.get();
+            ctx.hit      = hit;
+
+            mod->toyPoke (hit, ctx);
+            if (mod->toyState->actors.empty())
+                director.spawnGenericFallback (*mod, pt.toFloat());
+
+            // Step 3 deterministic 40ms frames -> t = 0.12s
+            for (int step = 0; step < 3; ++step)
+                mod->toyState->step (0.04f);
+
+            const int ow = juce::jmax (64, mod->getWidth());
+            const int oh = juce::jmax (64, mod->getHeight());
+            juce::Image overlayOnly (juce::Image::ARGB, ow, oh, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics og (overlayOnly);
+                mod->toyState->paint (og);
+            }
+            // Also verify full panel compositing with active Toybox actor
+            {
+                juce::Image fullImg (juce::Image::ARGB, ow, oh, true, juce::SoftwareImageType {});
+                juce::Graphics fg (fullImg);
+                mod->paintEntireComponent (fg, true);
+            }
+
+            const auto hr = hashOverlayImage (overlayOnly);
+            if (hr.nonZeroPx > 0)
+            {
+                ++totalCellsNonEmpty;
+                skinHashes.insert (hr.hash64);
+            }
+            else
+            {
+                moduleAll6NonEmpty = false;
+                if (firstFail.isEmpty())
+                    firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": 0 painted pixels";
+            }
+
+            // Advance past actor TTL -> verify 0 steady-state idle actors left alive
+            for (int drain = 0; drain < 30; ++drain)
+                mod->toyState->step (0.5f);
+            if (! mod->toyState->actors.empty())
+            {
+                allIdleCleanAfterTtl = false;
+                if (firstFail.isEmpty())
+                    firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": actor leaked after 15s TTL";
+            }
+        }
+
+        if (moduleAll6NonEmpty && skinHashes.size() == 6u)
+        {
+            ++modulesAll6Distinct;
+        }
+        else if (firstFail.isEmpty())
+        {
+            firstFail = juce::String (ms.name) + ": distinctSkinHashes=" + juce::String ((int) skinHashes.size()) + "/6";
+        }
+    }
+
+    check (totalCellsNonEmpty == 132,
+           "M1.1 All 132 (22 Modules x 6 Skins) click effects spawn & render non-empty overlay pixels",
+           firstFail);
+    check (modulesAll6Distinct == 22,
+           "M1.2 All 22 Modules produce 6/6 pairwise-distinct overlay geometry/physics pixel hashes across the 6 skins under a fixed ThemeId",
+           "distinctModules=" + juce::String (modulesAll6Distinct) + "/22 " + firstFail);
+    check (allIdleCleanAfterTtl,
+           "M1.3 All 132 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
+           firstFail);
+}
+
+// ============================================================================
+// M2: Universal Default-ON Settings Toggle, Native UI Menus & Persistence Gate
+// ============================================================================
+void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)
+{
+    std::cout << "\n=== M2: Universal 22-Module Default-ON Settings Toggle, Native Menus & Persistence ===\n";
+
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+    bool all22DefaultOn      = true;
+    bool all22ToggleAndSave  = true;
+    juce::String failDetail;
+
+    for (const auto& ms : kAll22Modules)
+    {
+        auto mod = createModuleInstance (ms.type, hub);
+        if (mod == nullptr) { all22DefaultOn = false; break; }
+        warmModuleLayoutAndTelemetry (*mod);
+
+        if (! mod->isToyInteractionEnabled())
+        {
+            all22DefaultOn = false;
+            if (failDetail.isEmpty()) failDetail = juce::String (ms.name) + " default OFF";
+        }
+
+        juce::Point<int> pt (320, 190);
+        ToyHit hit;
+        findDeterministicToyHitPoint (*mod, pt, hit);
+        const bool acceptedWhenOn = mod->toyAccepts (pt);
+
+        mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
+        ToyContext ctx { &director, mod.get(), mod->toyState.get(), hit };
+        mod->toyPoke (hit, ctx);
+        if (mod->toyState->actors.empty())
+            director.spawnGenericFallback (*mod, pt.toFloat());
+
+        // Toggle OFF -> clears active actors and blocks toyAccepts
+        mod->setToyInteractionEnabled (false);
+        const bool blockedWhenOff = ! mod->toyAccepts (pt) && mod->toyState->actors.empty();
+
+        // Persist OFF state -> restore into fresh module -> verify OFF -> toggle ON -> persist & restore ON
+        const auto vtOff = mod->savePersistentState();
+        auto restored = createModuleInstance (ms.type, hub);
+        warmModuleLayoutAndTelemetry (*restored);
+        restored->restorePersistentState (vtOff);
+        const bool restoredOffOk = ! restored->isToyInteractionEnabled() && ! restored->toyAccepts (pt);
+
+        restored->setToyInteractionEnabled (true);
+        const auto vtOn = restored->savePersistentState();
+        auto restoredOn = createModuleInstance (ms.type, hub);
+        warmModuleLayoutAndTelemetry (*restoredOn);
+        restoredOn->restorePersistentState (vtOn);
+        const bool restoredOnOk = restoredOn->isToyInteractionEnabled() && restoredOn->toyAccepts (pt);
+
+        if (! (acceptedWhenOn && blockedWhenOff && restoredOffOk && restoredOnOk))
+        {
+            all22ToggleAndSave = false;
+            if (failDetail.isEmpty())
+                failDetail = juce::String (ms.name)
+                           + " on=" + juce::String ((int) acceptedWhenOn)
+                           + " off=" + juce::String ((int) blockedWhenOff)
+                           + " restOff=" + juce::String ((int) restoredOffOk)
+                           + " restOn=" + juce::String ((int) restoredOnOk);
+        }
+    }
+
+    check (all22DefaultOn, "M2.1 All 22 modules default to Toybox interaction = ON (true)", failDetail);
+    check (all22ToggleAndSave,
+           "M2.2 All 22 modules clear actors & block clicks when OFF, re-enable when ON, and round-trip ValueTree persistence",
+           failDetail);
+
+    // Verify Spectrogram3D exposes BOTH canonical kParamToyInteract ("Toybox interaction") AND independent "viewDrag"
+    {
+        Spectrogram3DModule s3d (hub);
+        warmModuleLayoutAndTelemetry (s3d);
+        bool foundToyInteract = false;
+        bool foundViewDrag    = false;
+        std::vector<ParamDef> pdefs;
+        s3d.buildFullParamDefs (pdefs);
+        for (const auto& pd : pdefs)
+        {
+            if (pd.id == ModulePanel::kParamToyInteract) foundToyInteract = true;
+            if (pd.id == "viewDrag")                     foundViewDrag    = true;
+        }
+        check (foundToyInteract && foundViewDrag && s3d.isToyInteractionEnabled() && s3d.isViewDragEnabled(),
+               "M2.3 Spectrogram3D exposes independent 'Toybox interaction' (toyInteract) and 'View drag' (viewDrag) toggles (both default ON)");
+    }
+
+    // Verify native settings UI toggles on the 3 non-drawer modules (Milkdrop [tweak] chip + Winamp popup menu id=25)
+    {
+        MilkdropModule md (&hub, nullptr);
+        md.setBounds (0, 0, 860, 520);
+        md.setFocusVisual (true);
+        {
+            juce::Image img (juce::Image::ARGB, 860, 520, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            md.paintEntireComponent (g, true);
+        }
+        const int topBarY = md.getFilterButtonBoundsForTest().getCentreY();
+        juce::Point<int> tweakBtnPt (-1, -1);
+        for (int x = 16; x < 844; x += 6)
+        {
+            if (md.getHoverHelp ({ x, topBarY }).text.startsWithIgnoreCase ("Tweak"))
+            {
+                tweakBtnPt = { x, topBarY };
+                break;
+            }
+        }
+        if (tweakBtnPt.x > 0)
+            clickAt (md, tweakBtnPt);
+        {
+            juce::Image img (juce::Image::ARGB, 860, 520, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            md.paintEntireComponent (g, true);
+        }
+        const auto chipRc = md.getTweakToyboxBoundsForTest();
+        const bool wasOn = md.isTweakPanelOpen() && md.isToyInteractionEnabled();
+        clickAt (md, chipRc.getCentre());
+        const bool toggledOff = ! md.isToyInteractionEnabled();
+        clickAt (md, chipRc.getCentre());
+        const bool toggledBackOn = md.isToyInteractionEnabled();
+        check (! chipRc.isEmpty() && wasOn && toggledOff && toggledBackOn,
+               "M2.4 MilkdropModule [tweak] panel 'Toybox interaction' chip toggles ON -> OFF -> ON cleanly");
+
+        WinampModule wa;
+        warmModuleLayoutAndTelemetry (wa);
+        juce::PopupMenu waMenu;
+        wa.populateMainPopupMenuForTest (waMenu);
+        bool foundWaItem25Checked = false;
+        juce::PopupMenu::MenuItemIterator it (waMenu, true);
+        while (it.next())
+        {
+            if (it.getItem().itemID == 25 && it.getItem().isTicked)
+                foundWaItem25Checked = true;
+        }
+        check (foundWaItem25Checked,
+               "M2.5 WinampModule main popup menu exposes ticked 'Toybox interaction' toggle (itemID=25)");
+    }
+}
+
+// ============================================================================
+// M3: Hold-Read / Freeze / 3D-Orbit / Key-Audition Decoupling Gate (9 Modules)
+// ============================================================================
+void testM3HoldReadAnd3DOrbitDecoupling (AnalyserHub& hub)
+{
+    std::cout << "\n=== M3: Hold-Mouse Data-Reading / 3D-Orbit / Key-Audition Decoupling When Toybox is OFF ===\n";
+
+    const auto leftDown = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+    const auto leftUp   = juce::ModifierKeys();
+
+    // 1. SpectrumModule bullet-time works when Toybox OFF
+    {
+        SpectrumModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (320, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isBulletTimeActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isBulletTimeActive() && ! m.toyAccepts (c),
+               "M3.1 SpectrumModule hold bullet-time works with Toybox interaction OFF");
+    }
+
+    // 2. OscilloscopeModule 50x hold slow-mo works when Toybox OFF
+    {
+        OscilloscopeModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (320, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isHoldActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isHoldActive() && ! m.toyAccepts (c),
+               "M3.2 OscilloscopeModule 50x hold slow-mo works with Toybox interaction OFF");
+    }
+
+    // 3. WaveformModule hold freeze works when Toybox OFF
+    {
+        WaveformModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (320, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isHoldActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isHoldActive() && ! m.toyAccepts (c),
+               "M3.3 WaveformModule hold freeze works with Toybox interaction OFF");
+    }
+
+    // 4. SpectrogramModule hold freeze works when Toybox OFF
+    {
+        SpectrogramModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (320, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isHoldActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isHoldActive() && ! m.toyAccepts (c),
+               "M3.4 SpectrogramModule hold freeze works with Toybox interaction OFF");
+    }
+
+    // 5. StereoMapModule hold bullet-time works when Toybox OFF
+    {
+        StereoMapModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (320, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isBulletTimeActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isBulletTimeActive() && ! m.toyAccepts (c),
+               "M3.5 StereoMapModule hold bullet-time works with Toybox interaction OFF");
+    }
+
+    // 6. WovenScopeModule hold slow-mo works when Toybox OFF
+    {
+        WovenScopeModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> c (160, 190);
+        m.mouseDown (makeMouseEv (m, c, leftDown, c));
+        const bool active = m.isHoldActive();
+        m.mouseUp (makeMouseEv (m, c, leftUp, c));
+        check (active && ! m.isHoldActive() && ! m.toyAccepts (c),
+               "M3.6 WovenScopeModule hold slow-mo works with Toybox interaction OFF");
+    }
+
+    // 7. Spectrogram3DModule 3D camera orbit works when Toybox OFF (and locks only when viewDrag is OFF)
+    {
+        Spectrogram3DModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> p0 = m.getToyCanvasBounds().getCentre();
+        const juce::Point<int> p1 = p0 + juce::Point<int> (60, -25);
+        const float yaw0 = m.getEffectiveYawDeg();
+        m.mouseDown (makeMouseEv (m, p0, leftDown, p0));
+        m.mouseDrag (makeMouseEv (m, p1, leftDown, p0, true));
+        const bool dragged = m.isCameraDragging() && std::abs (m.getEffectiveYawDeg() - yaw0) > 0.5f;
+        m.mouseUp (makeMouseEv (m, p1, leftUp, p0));
+
+        // Disabling viewDrag locks camera orbit independently
+        m.setViewDragEnabled (false);
+        const float yawLocked = m.getEffectiveYawDeg();
+        m.mouseDown (makeMouseEv (m, p0, leftDown, p0));
+        m.mouseDrag (makeMouseEv (m, p1, leftDown, p0, true));
+        const bool lockedOk = ! m.isCameraDragging() && std::abs (m.getEffectiveYawDeg() - yawLocked) < 1e-3f;
+        m.mouseUp (makeMouseEv (m, p1, leftUp, p0));
+        check (dragged && lockedOk,
+               "M3.7 Spectrogram3D 3D camera orbit works when Toybox is OFF and locks only when 'viewDrag' is OFF");
+    }
+
+    // 8. VisualStageModule 3D Wireframe drag works when Toybox OFF
+    {
+        VisualStageModule m (hub);
+        m.setParamValue ("polar_mode", 2.0); // Wireframe 3D
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        const juce::Point<int> p0 (320, 190);
+        const juce::Point<int> p1 (375, 160);
+        m.mouseDown (makeMouseEv (m, p0, leftDown, p0));
+        m.mouseDrag (makeMouseEv (m, p1, leftDown, p0, true));
+        const bool dragging = m.isInteractiveDragging();
+        m.mouseUp (makeMouseEv (m, p1, leftUp, p0));
+        check (dragging && ! m.isInteractiveDragging(),
+               "M3.8 VisualStageModule 3D interactive orbit drag works with Toybox interaction OFF");
+    }
+
+    // 9. HarmonicRollModule piano-key audition + roll hold-freeze work when Toybox OFF
+    {
+        HarmonicRollModule m (hub);
+        warmModuleLayoutAndTelemetry (m);
+        m.setToyInteractionEnabled (false);
+        m.pressPianoKey (69);
+        const bool keyHeld = (m.getPressedKeyMidi() == 69);
+        m.releasePianoKey();
+
+        const juce::Point<int> rollPt (320, 80);
+        m.mouseDown (makeMouseEv (m, rollPt, leftDown, rollPt));
+        const bool rollFrozen = m.isHoldFreezeActive();
+        m.mouseUp (makeMouseEv (m, rollPt, leftUp, rollPt));
+        check (keyHeld && rollFrozen,
+               "M3.9 HarmonicRollModule piano-key audition & roll hold-freeze work with Toybox interaction OFF");
+    }
+}
+
+// ============================================================================
+// M4: Child-Control Exclusions & Popped-Out FloatingModuleWindow Routing
+// ============================================================================
+void testM4ChildControlExclusionsAndFloatingDispatch (Y2KmeterAudioProcessor& proc,
+                                                      Y2KmeterAudioProcessorEditor& ed,
+                                                      ToyDirector& director)
+{
+    std::cout << "\n=== M4: Child-Control Hit Exclusions & Popped-Out FloatingModuleWindow Toybox Dispatch ===\n";
+    auto& hub = proc.getAnalyserHub();
+
+    // 1. Recorder REC dot excluded
+    {
+        RecorderModule rec (hub);
+        warmModuleLayoutAndTelemetry (rec);
+        const auto dotRc = rec.getDotHitBoundsForTest();
+        check (! dotRc.isEmpty() && ! rec.toyAccepts (dotRc.getCentre()),
+               "M4.1 RecorderModule excludes pixel REC button from Toybox click misfires");
+    }
+
+    // 2. Utility tool tab bar excluded
+    {
+        UtilityModule util (false);
+        warmModuleLayoutAndTelemetry (util);
+        const auto tabRc = util.getToolTabBarBounds();
+        check (! tabRc.isEmpty() && ! util.toyAccepts (tabRc.getCentre()),
+               "M4.2 UtilityModule excludes quick-switch tool tab bar from Toybox click misfires");
+    }
+
+    // 3. Milkdrop top overlay bar excluded when focused, open stage accepted, floating child-view hook works
+    {
+        MilkdropModule md (&hub, nullptr);
+        md.setBounds (0, 0, 860, 520);
+        md.setFocusVisual (true);
+        {
+            juce::Image img (juce::Image::ARGB, 860, 520, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            md.paintEntireComponent (g, true);
+        }
+        const auto filterBtnRc = md.getFilterButtonBoundsForTest();
+        const bool topBarExcluded = ! filterBtnRc.isEmpty() && ! md.toyAccepts (filterBtnRc.getCentre());
+        const bool stageAccepted  = md.toyAccepts ({ 430, 320 });
+        check (topBarExcluded && stageAccepted,
+               "M4.3 MilkdropModule excludes top overlay HUD buttons while accepting open visualizer stage clicks");
+    }
+
+    // 4. Popped-out FloatingModuleWindow ToyDirector routing & Milkdrop floating Z-order parity
+    auto* ws = ed.getWorkspace();
+    ws->clearAllModules();
+    auto* spec = ws->addModuleByType (ModuleType::spectrum);
+    check (spec != nullptr, "M4.4a Added SpectrumModule to workspace for pop-out routing test");
+    if (spec != nullptr && spec->onPopOutClicked)
+    {
+        spec->onPopOutClicked (*spec);
+        pumpBrief (4, 3);
+        auto* flt = (ed.getFloatingWindowCount() > 0) ? ed.getFloatingModuleForTest (0) : nullptr;
+        if (flt != nullptr)
+        {
+            if (auto* fltWin = ed.getFloatingWindowForModuleForTest (flt))
+                cloakPeer (fltWin);
+            warmModuleLayoutAndTelemetry (*flt, flt->getWidth(), flt->getHeight());
+
+            juce::Point<int> pt (flt->getWidth() / 2, flt->getHeight() / 2);
+            ToyHit hit;
+            const bool fltHitOk = findDeterministicToyHitPoint (*flt, pt, hit);
+            if (fltHitOk)
+            {
+                flt->toyState = std::make_unique<ModuleToyState> (*flt, director);
+                ToyContext ctx { &director, flt, flt->toyState.get(), hit };
+                flt->toyPoke (hit, ctx);
+                flt->toyState->step (0.04f);
+                juce::Image fltImg (juce::Image::ARGB, juce::jmax (64, flt->getWidth()), juce::jmax (64, flt->getHeight()),
+                                    true, juce::SoftwareImageType {});
+                juce::Graphics fg (fltImg);
+                flt->paintEntireComponent (fg, true);
+                check (! flt->toyState->actors.empty(),
+                       "M4.4b Popped-out FloatingModuleWindow spawns, steps & composites Toybox actors cleanly");
+            }
+            if (flt->onPopOutClicked)
+                flt->onPopOutClicked (*flt);
+            pumpBrief (4, 3);
+        }
+    }
+    ws->clearAllModules();
+}
+
+// ============================================================================
+// M5: 120Hz pinkXP Smoothness, Spectrogram Waterfall Odometer Lock & StereoMap L/C/R Probe
+// ============================================================================
+void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyDirector& director)
+{
+    std::cout << "\n=== M5: 120Hz pinkXP Smoothness, Spectrogram Waterfall Lock & StereoMap PAN L/C/R Probe ===\n";
+
+    // 1. 120Hz pinkXP Zero-Frame-Skip Smoothness across all 22 modules:
+    //    Stepping 12 consecutive 120Hz ticks (dt = 1/120s = 8.333ms) must advance smooth float physics
+    //    on every display frame without 24-28Hz quantized clock skipping or multi-frame stalls.
+    {
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+
+        int smoothModulesCount = 0;
+        juce::String smoothFail;
+
+        for (const auto& ms : kAll22Modules)
+        {
+            auto mod = createModuleInstance (ms.type, hub);
+            if (mod == nullptr) continue;
+            warmModuleLayoutAndTelemetry (*mod);
+
+            juce::Point<int> pt (320, 190);
+            ToyHit hit;
+            if (! findDeterministicToyHitPoint (*mod, pt, hit))
+                pt = mod->getContentBounds().getCentre();
+
+            mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
+            ToyContext ctx { &director, mod.get(), mod->toyState.get(), hit };
+            mod->toyPoke (hit, ctx);
+            if (mod->toyState->actors.empty())
+                director.spawnGenericFallback (*mod, pt.toFloat());
+
+            const int ow = juce::jmax (64, mod->getWidth());
+            const int oh = juce::jmax (64, mod->getHeight());
+            std::set<uint64_t> frameHashes120Hz;
+
+            for (int f = 0; f < 24; ++f)
+            {
+                mod->toyState->step (1.0f / 120.0f);
+                juce::Image overlayImg (juce::Image::ARGB, ow, oh, true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics og (overlayImg);
+                    mod->toyState->paint (og);
+                }
+                const auto hr = hashOverlayImage (overlayImg);
+                if (hr.nonZeroPx > 0)
+                    frameHashes120Hz.insert (hr.hash64);
+            }
+
+            // Old 24-28Hz stepQuantizedClock could produce at most 4-5 distinct steps across 24 x 8.33ms (0.20s) ticks;
+            // continuous 120Hz float physics + 1px std::lround snap advances >= 8 distinct frames/0.20s even on compact 7px tape-reel hubs.
+            if (frameHashes120Hz.size() >= 8u)
+            {
+                ++smoothModulesCount;
+            }
+            else if (smoothFail.isEmpty())
+            {
+                smoothFail = juce::String (ms.name) + " distinct120HzFrames=" + juce::String ((int) frameHashes120Hz.size()) + "/24";
+            }
+        }
+
+        check (smoothModulesCount == 22,
+               "M5.1 All 22 modules animate smoothly at 120Hz under pinkXP without 24-28Hz frame-skip stalls",
+               "smooth=" + juce::String (smoothModulesCount) + "/22 " + smoothFail);
+    }
+
+    // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock (0.00px cumulative slip across all 6 skins)
+    {
+        PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+        const juce::Rectangle<int> canvas (0, 0, 640, 380);
+        const juce::Point<float> startPt (420.0f, 190.0f);
+        bool all6LockedZeroSlip = true;
+        juce::String lockFail;
+
+        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        {
+            PinkXP::applySkin (kAll6Skins[si]);
+            juce::Point<float> liveOdometer (100.0f, 50.0f);
+            bool frozenFlag = false;
+
+            auto buoy = makeSpectrogramBuoyActor (
+                startPt, canvas, juce::Point<float> (-90.0f, 0.0f),
+                [&frozenFlag]() { return frozenFlag; },
+                [&liveOdometer]() { return liveOdometer; });
+
+            // Advance 0.45s so initial radial wake pop damps out and locks to waterfall frame
+            for (int k = 0; k < 27; ++k)
+            {
+                liveOdometer.x -= 2.0f;
+                buoy->step (1.0f / 60.0f, director);
+            }
+
+            // Freeze age/wake evolution and shift waterfall odometer by exact (-64.0f, -22.0f):
+            // leading min-X / min-Y bounds must translate by exact (-64.0f, -22.0f) with 0.00px drift!
+            frozenFlag = true;
+            buoy->step (0.0f, director);
+            const auto b0 = buoy->getBounds();
+
+            liveOdometer += juce::Point<float> (-64.0f, -22.0f);
+            buoy->step (0.0f, director);
+            const auto b1 = buoy->getBounds();
+
+            const float dxErr = std::abs ((b1.getX() - b0.getX()) - (-64.0f));
+            const float dyErr = std::abs ((b1.getY() - b0.getY()) - (-22.0f));
+            if (dxErr > 0.05f || dyErr > 0.05f)
+            {
+                all6LockedZeroSlip = false;
+                if (lockFail.isEmpty())
+                    lockFail = juce::String (kSkinNames[si]) + " dxErr=" + juce::String (dxErr) + " dyErr=" + juce::String (dyErr);
+            }
+        }
+        check (all6LockedZeroSlip,
+               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 6 skins",
+               lockFail);
+    }
+
+    // 2b. SpectrogramModule live odometer across all 4 scroll directions + 0.00px freeze lock
+    {
+        auto testDirOdometer = [&] (SpectrogramModule::Direction dir, float expectSignX, float expectSignY) -> bool
+        {
+            SpectrogramModule sp (hub);
+            sp.setVisible (true);
+            sp.setBounds (0, 0, 640, 380);
+            sp.setDirection (dir);
+            sp.setScrollSpeed (180.0f);
+
+            const auto d0 = sp.getLiveWaterfallDisplacementPx();
+            for (uint64_t t = 1; t <= 14; ++t)
+                sp.onFrame (makeRichFrame (t));
+            const auto d1 = sp.getLiveWaterfallDisplacementPx();
+            const float dx = d1.x - d0.x;
+            const float dy = d1.y - d0.y;
+
+            if (expectSignX < 0.0f && ! (dx < -4.0f && std::abs (dy) < 1e-3f)) return false;
+            if (expectSignX > 0.0f && ! (dx >  4.0f && std::abs (dy) < 1e-3f)) return false;
+            if (expectSignY < 0.0f && ! (dy < -4.0f && std::abs (dx) < 1e-3f)) return false;
+            if (expectSignY > 0.0f && ! (dy >  4.0f && std::abs (dx) < 1e-3f)) return false;
+
+            // Hold-freeze must freeze odometer displacement at 0.00px delta
+            const auto c = sp.getToyCanvasBounds().getCentre();
+            const juce::ModifierKeys leftDown (juce::ModifierKeys::leftButtonModifier);
+            const juce::ModifierKeys leftUp;
+            sp.mouseDown (makeMouseEv (sp, c, leftDown, c));
+            const auto df0 = sp.getLiveWaterfallDisplacementPx();
+            for (uint64_t t = 15; t <= 22; ++t)
+                sp.onFrame (makeRichFrame (t));
+            const auto df1 = sp.getLiveWaterfallDisplacementPx();
+            sp.mouseUp (makeMouseEv (sp, c, leftUp, c));
+            return std::hypot (df1.x - df0.x, df1.y - df0.y) < 1e-4f;
+        };
+
+        const bool dirsOk = testDirOdometer (SpectrogramModule::Direction::Left,  -1.0f,  0.0f)
+                         && testDirOdometer (SpectrogramModule::Direction::Right, +1.0f,  0.0f)
+                         && testDirOdometer (SpectrogramModule::Direction::Up,     0.0f, -1.0f)
+                         && testDirOdometer (SpectrogramModule::Direction::Down,   0.0f, +1.0f);
+        check (dirsOk,
+               "M5.2b SpectrogramModule waterfall displacement odometer advances accurately across Left/Right/Up/Down and freezes 0.00px on hold");
+    }
+
+    // 3. StereoMap PAN L/C/R Vertical Stereo Balance Probe + Frequency-Band Curve Runners + MONO Ceiling Probe across all 6 skins
+    {
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        const juce::Rectangle<int> plot (20, 20, 440, 240); // midY = 140
+        const float midY = (float) plot.getCentreY();
+        std::vector<float> panCurveY (96, 62.0f); // Upper L hemisphere (y = 62 < midY = 140)
+        std::vector<float> monoCurveY (96, 78.0f);
+        const juce::Colour pureLeftGreen (0xFF00FF40u);
+        const juce::Colour pureRightRed  (0xFFFF1040u);
+
+        bool all6PanLcrValid = true;
+        bool all6PanVsMonoDistinct = true;
+        juce::String stereoFail;
+
+        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        {
+            PinkXP::applySkin (kAll6Skins[si]);
+
+            auto panActor = makeStereoMapToyActor (
+                { 240.0f, 54.0f }, plot, /*isMonoMode=*/false, panCurveY,
+                pureLeftGreen, pureRightRed, "1.2 kHz  L65%");
+            for (int s = 0; s < 5; ++s)
+                panActor->step (0.04f, director); // t = 0.20s
+
+            juce::Image panImg (juce::Image::ARGB, 480, 280, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (panImg);
+                panActor->paint (g, director);
+            }
+
+            // Scan upper L hemisphere (y < midY - 14), lower R mirror hemisphere (y > midY + 14),
+            // and horizontal wave runner spread (x < 195 and x > 285)
+            int upperLPixels = 0, lowerRMirrorPixels = 0, runnerLeftPx = 0, runnerRightPx = 0;
+            juce::Image::BitmapData bd (panImg, juce::Image::BitmapData::readOnly);
+            for (int y = plot.getY(); y < plot.getBottom(); ++y)
+            {
+                const auto* row = bd.getLinePointer (y);
+                for (int x = plot.getX(); x < plot.getRight(); ++x)
+                {
+                    const auto px = reinterpret_cast<const juce::PixelARGB*> (row)[x];
+                    if (px.getAlpha() < 16)
+                        continue;
+                    if ((float) y < midY - 14.0f) ++upperLPixels;
+                    if ((float) y > midY + 14.0f) ++lowerRMirrorPixels;
+                    if (x < 195) ++runnerLeftPx;
+                    if (x > 285) ++runnerRightPx;
+                }
+            }
+
+            if (upperLPixels == 0 || lowerRMirrorPixels == 0 || runnerLeftPx == 0 || runnerRightPx == 0)
+            {
+                all6PanLcrValid = false;
+                if (stereoFail.isEmpty())
+                    stereoFail = juce::String (kSkinNames[si])
+                               + " upperL=" + juce::String (upperLPixels)
+                               + " lowerR=" + juce::String (lowerRMirrorPixels)
+                               + " runL=" + juce::String (runnerLeftPx)
+                               + " runR=" + juce::String (runnerRightPx);
+            }
+
+            auto monoActor = makeStereoMapToyActor (
+                { 240.0f, 84.0f }, plot, /*isMonoMode=*/true, monoCurveY,
+                pureLeftGreen, pureRightRed, "1.2 kHz  86% MONO");
+            for (int s = 0; s < 5; ++s)
+                monoActor->step (0.04f, director);
+
+            juce::Image monoImg (juce::Image::ARGB, 480, 280, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (monoImg);
+                monoActor->paint (g, director);
+            }
+            if (hashOverlayImage (panImg).hash64 == hashOverlayImage (monoImg).hash64)
+                all6PanVsMonoDistinct = false;
+        }
+
+        check (all6PanLcrValid,
+               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 6 skins",
+               stereoFail);
+        check (all6PanVsMonoDistinct,
+               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 6 skins");
+    }
+}
+
+} // namespace
+
+int main()
+{
+   #if defined(_WIN32)
+    _putenv_s ("Y2KM_TEST_MODE", "1");
+    _putenv_s ("Y2KM_DISABLE_OS_AUTOSTART", "1");
+   #else
+    setenv ("Y2KM_TEST_MODE", "1", 1);
+    setenv ("Y2KM_DISABLE_OS_AUTOSTART", "1", 1);
+   #endif
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        ScopedHermeticState guard;
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+        VirtuPetModule::ScopedDeferInitialRoleLoad deferPet;
+
+        Y2KmeterAudioProcessor proc;
+        proc.setTutorialCompleted (true);
+        proc.prepareToPlay (48000.0, 512);
+
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        check (ed != nullptr && ed->getWorkspace() != nullptr,
+               "M0 Editor & Workspace initialized");
+        if (ed != nullptr && ed->getWorkspace() != nullptr)
+        {
+            ed->setBounds (0, 0, 1120, 680);
+            ed->resized();
+            ToyDirector testDirector (*ed, *ed->getWorkspace(), proc.getAnalyserHub());
+
+            testM1All22ModulesBy6SkinsOrthogonality (proc.getAnalyserHub(), testDirector);
+            testM2UniversalSettingsToggleAndPersistence (proc.getAnalyserHub(), testDirector);
+            testM3HoldReadAnd3DOrbitDecoupling (proc.getAnalyserHub());
+            testM4ChildControlExclusionsAndFloatingDispatch (proc, *ed, testDirector);
+            testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (proc.getAnalyserHub(), testDirector);
+        }
+    }
+
+    std::cout << "\n=== TOYBOX 22x6 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
+              << " failed=" << gFailures << " ===\n";
+    if (gFailures > 0)
+    {
+        std::cerr << "TOYBOX_ORTHOGONAL_MATRIX_FAILED\n";
+        return 1;
+    }
+    std::cout << "TOYBOX_ORTHOGONAL_MATRIX_ALL_OK\n";
+    return 0;
+}

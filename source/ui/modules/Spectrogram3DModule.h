@@ -84,6 +84,8 @@ public:
     float        getEffectivePitchDeg() const noexcept { return effectivePitchDeg(); }
     float        getCameraZoom()     const noexcept { return camZoom; }
     bool         isCameraDragging()  const noexcept { return draggingCamera_; }
+    bool         isViewDragEnabled() const noexcept { return viewDragEnabled_; }
+    void         setViewDragEnabled (bool enabled);
     void         stepCameraAnimationForTest (float dtSec) noexcept;
     AnalyserHub::FftSpec activeFftSpec() const noexcept;
 
@@ -212,6 +214,7 @@ private:
     float  targetZoom_        =   1.0f;
     bool   glidingToPreset_   = false;
     bool   draggingCamera_    = false;
+    bool   viewDragEnabled_   = true;
     juce::Point<int> lastDragPos_ {};
     double orbitPhase_        =   0.0;
     float  cameraHudAlpha_    =   0.0f;

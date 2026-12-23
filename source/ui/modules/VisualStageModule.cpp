@@ -2407,11 +2407,7 @@ void VisualStageModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
 // ==========================================================
 void VisualStageModule::onToyInteractionEnabledChanged (bool enabled)
 {
-    if (! enabled)
-    {
-        draggingInteractive = false;
-        attractorStrength   = 0.0f;
-    }
+    juce::ignoreUnused (enabled);
 }
 
 void VisualStageModule::mouseDown (const juce::MouseEvent& e)
@@ -2419,7 +2415,7 @@ void VisualStageModule::mouseDown (const juce::MouseEvent& e)
     ModulePanel::mouseDown (e);
     if (isPanelChromePointerActive() || isResizeEdgePoint (e.getPosition()))
         return;
-    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown()
+    if (! e.mods.isLeftButtonDown()
         || getControlDrawerBounds().contains (e.getPosition()))
         return;
     const auto canvas = canvasBounds();
