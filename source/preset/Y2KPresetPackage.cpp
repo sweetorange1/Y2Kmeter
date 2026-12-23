@@ -12,6 +12,8 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1073,7 +1075,97 @@ std::pair<int, int> getMinModuleSizeForType (const juce::String& typeStr) noexce
         || typeStr == "vu_meter")                                       return { 96,  80  };
     if (typeStr == "system_monitor")                                    return { 96,  64  };
     if (typeStr == "track_card")                                        return { 260, 70  };
+    if (typeStr == "utility")                                           return { 120, 96  };
+    if (typeStr == "tempo_key")                                         return { 160, 96  };
+    if (typeStr == "woven_scope")                                       return { 160, 64  };
     return { 64, 64 };
+}
+
+namespace
+{
+    // All panels that shared an edge in the source must still share one after scaling.
+    // Reserve room for each following panel before snapping the current edge.
+    struct LayoutAxis
+    {
+        struct Edge
+        {
+            std::vector<std::pair<int, int>> following;
+            int remaining = 0, position = 0;
+        };
+        std::map<int, Edge> edges;
+        std::map<int, int> canonical;
+
+        int sharedEdge (int coord)
+        {
+            // Legacy packages round the two sides of a join separately (up to 2 px).
+            // Collapse those seams before an 8 px snap can amplify them.
+            auto it = edges.lower_bound (coord - 2);
+            const int key = it != edges.end() && it->first <= coord + 2 ? it->first : coord;
+            edges.try_emplace (key);
+            canonical[coord] = key;
+            return key;
+        }
+
+        LayoutAxis (const juce::ValueTree& layout, bool horizontal)
+        {
+            for (const auto& node : layout)
+            {
+                if (! node.hasType ("Module"))
+                    continue;
+                const int start = (int) node.getProperty (horizontal ? "x" : "y", 0);
+                const int size = (int) node.getProperty (horizontal ? "w" : "h", horizontal ? 320 : 220);
+                if (size <= 0 || size > kMaxCoordAbs || start < 0 || start > kMaxCoordAbs)
+                    continue;
+                const auto minimum = getMinModuleSizeForType (node.getProperty ("type").toString().trim());
+                const int left = sharedEdge (start);
+                const int right = sharedEdge (start + size);
+                if (right > left)
+                    edges.at (left).following.emplace_back (right, horizontal ? minimum.first : minimum.second);
+            }
+
+            int need = 0;
+            for (auto it = edges.rbegin(); it != edges.rend(); ++it)
+            {
+                for (const auto& [end, minimum] : it->second.following)
+                    need = juce::jmax (need, edges.at (end).remaining + minimum);
+                it->second.remaining = need;
+            }
+        }
+
+        int required() const { return edges.empty() ? 0 : edges.begin()->second.remaining; }
+
+        void fit (int source, int target)
+        {
+            if (required() > target)
+            {
+                edges.clear(); // Fixed canvas too small. Fall back to individually bounded panels.
+                return;
+            }
+            int previous = 0;
+            for (auto& [coord, edge] : edges)
+            {
+                const auto desired = snap (coord, source, target);
+                previous = edge.position = juce::jlimit (juce::jmax (previous, edge.position),
+                                                        target - edge.remaining, desired);
+                for (const auto& [end, minimum] : edge.following)
+                    edges.at (end).position = juce::jmax (edges.at (end).position, previous + minimum);
+            }
+        }
+
+        static int snap (int coord, int source, int target)
+        {
+            if (coord <= 2) return 0;
+            if (coord >= source - 2) return target;
+            return juce::jlimit (0, target, snapToGrid (juce::roundToInt ((double) coord * target / source), 0));
+        }
+
+        int map (int coord, int source, int target) const
+        {
+            const auto key = canonical.find (coord);
+            const auto it = key != canonical.end() ? edges.find (key->second) : edges.end();
+            return it != edges.end() ? it->second.position : snap (coord, source, target);
+        }
+    };
 }
 
 EffectiveCanvasInfo computeEffectiveReferenceCanvas (const juce::ValueTree& layoutTree,
@@ -1178,22 +1270,8 @@ EffectiveCanvasInfo computeEffectiveReferenceCanvas (const juce::ValueTree& layo
     info.effW = juce::jmax (240, effW);
     info.effH = juce::jmax (120, effH);
 
-    // Estimate minimum canvas size so no module is crushed below its real ModulePanel minW/minH
-    int reqW = 240;
-    int reqH = 120;
-    for (int i = 0; i < layoutTree.getNumChildren(); ++i)
-    {
-        const auto node = layoutTree.getChild (i);
-        if (! node.hasType ("Module"))
-            continue;
-        const int w = juce::jmax (kMinModuleW, (int) node.getProperty ("w", 320));
-        const int h = juce::jmax (kMinModuleH, (int) node.getProperty ("h", 220));
-        const auto [minW, minH] = getMinModuleSizeForType (node.getProperty ("type").toString().trim());
-        reqW = juce::jmax (reqW, (int) std::ceil ((double) minW * (double) info.effW / (double) w));
-        reqH = juce::jmax (reqH, (int) std::ceil ((double) minH * (double) info.effH / (double) h));
-    }
-    info.reqMinW = reqW;
-    info.reqMinH = reqH;
+    info.reqMinW = juce::jmax (240, LayoutAxis (layoutTree, true).required());
+    info.reqMinH = juce::jmax (120, LayoutAxis (layoutTree, false).required());
     return info;
 }
 
@@ -1330,7 +1408,8 @@ AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
         const int maxThick = vertical ? juce::jmax (240, juce::jmin (960, (int) std::floor ((double) workW * 0.60)))
                                       : juce::jmax (120, juce::jmin (900, (int) std::floor ((double) workH * 0.65)));
         const int minThick = vertical ? 240 : 120;
-        thick = juce::jlimit (minThick, maxThick, thick);
+        const auto minimum = vertical ? plan.effectiveCanvas.reqMinW : plan.effectiveCanvas.reqMinH + chromeH;
+        thick = juce::jlimit (minThick, maxThick, juce::jmax (minimum, thick));
 
         plan.shouldResizeWindow = true;
         plan.wantStick          = true;
@@ -1455,6 +1534,8 @@ AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
         ch = juce::jlimit (120, maxCH, snapToGrid ((int) std::round (rawH * fit), 120));
     }
 
+    cw = juce::jmin (maxCW, juce::jmax (cw, plan.effectiveCanvas.reqMinW));
+    ch = juce::jmin (maxCH, juce::jmax (ch, plan.effectiveCanvas.reqMinH));
     const int winW = juce::jmin (workW, cw);
     const int winH = juce::jmin (workH, ch + chromeH);
 
@@ -1498,17 +1579,12 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
     const double sy = (double) targetH / (double) effH;
     const bool   needsScale = (std::abs (targetW - effW) > 2 || std::abs (targetH - effH) > 2);
 
-    // 2) Edge-coordinate snapping: adjacent modules sharing an edge (A.right == B.left or
-    //    A.bottom == B.top) pass the exact same coordinate to mapEdge(), guaranteeing 0px seams,
-    //    0px rounding overlaps, and flush right/bottom alignment against the target canvas.
-    auto mapEdge = [] (int coord, int effSpan, int targetSpan, double scale) noexcept -> int
+    LayoutAxis columns (out, true), rows (out, false);
+    if (needsScale)
     {
-        if (coord <= 2)
-            return 0;
-        if (std::abs (coord - effSpan) <= 2)
-            return targetSpan;
-        return juce::jlimit (0, targetSpan, snapToGrid ((int) std::round ((double) coord * scale), 0));
-    };
+        columns.fit (effW, targetW);
+        rows.fit (effH, targetH);
+    }
 
     auto mapRect = [&] (const juce::String& typeStr,
                         int x, int y, int w, int h,
@@ -1520,10 +1596,10 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
 
         if (needsScale)
         {
-            const int x0 = mapEdge (x,     effW, targetW, sx);
-            const int x1 = mapEdge (x + w, effW, targetW, sx);
-            const int y0 = mapEdge (y,     effH, targetH, sy);
-            const int y1 = mapEdge (y + h, effH, targetH, sy);
+            const int x0 = columns.map (x,     effW, targetW);
+            const int x1 = columns.map (x + w, effW, targetW);
+            const int y0 = rows.map (y,        effH, targetH);
+            const int y1 = rows.map (y + h,    effH, targetH);
 
             ow = juce::jlimit (safeMinW, juce::jmax (safeMinW, targetW), x1 - x0);
             oh = juce::jlimit (safeMinH, juce::jmax (safeMinH, targetH), y1 - y0);

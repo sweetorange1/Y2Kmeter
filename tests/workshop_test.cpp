@@ -1022,6 +1022,15 @@ namespace
             }
         }
 
+        {
+            auto legacy = abletonLayout.createCopy();
+            legacy.getChild (10).setProperty ("x", 2310, nullptr);
+            legacy.getChild (10).setProperty ("w", 240, nullptr);
+            const auto scaled = y2k::preset::scaleLayoutTreeToCanvas (legacy, 2550, 543, 1920, 304);
+            expect ((int) scaled.getChild (6)["x"] + (int) scaled.getChild (6)["w"] == (int) scaled.getChild (10)["x"],
+                    "A 2px legacy overlap is treated as one shared edge before grid snapping");
+        }
+
         // 2) WIN98Meter 3-row tight grid (2560x659, bbox=2552x656) scaled to 2560x1330 -> zero 8px row overlap
         juce::ValueTree win98Layout ("PBEQ_Layout");
         win98Layout.appendChild (makeMod ("spectrogram3d", 1,    0,   0, 1280, 208), nullptr);
@@ -1047,6 +1056,23 @@ namespace
                     "WIN98 bottom modules end flush at targetH=1330");
             expect ((int) uBot.getProperty ("x") + (int) uBot.getProperty ("w") == 2560,
                     "WIN98 rightmost modules end flush at targetW=2560");
+        }
+
+        for (const auto size : { juce::Point<int> { 1920, 496 }, juce::Point<int> { 1366, 404 } })
+        {
+            const auto result = y2k::preset::scaleLayoutTreeToCanvas (win98Layout, 2560, 659, size.x, size.y);
+            const auto upper = result.getChild (5), lower = result.getChild (6);
+            const auto middle = result.getChild (3), left = result.getChild (4);
+            expect ((int) upper["w"] >= 120 && (int) upper["h"] >= 96
+                    && (int) lower["w"] >= 120 && (int) lower["h"] >= 96,
+                    "Utility sizes honor actual panel limits before workspace import");
+            expect ((int) upper["y"] + (int) upper["h"] == (int) lower["y"]
+                    && (int) lower["y"] + (int) lower["h"] == size.y
+                    && (int) upper["x"] + (int) upper["w"] == size.x,
+                    "Stacked utility panels meet and stay inside the canvas");
+            expect ((int) middle["y"] + (int) middle["h"] == (int) upper["y"]
+                    && (int) left["x"] + (int) left["w"] == (int) upper["x"],
+                    "Neighboring panels move together when utility minimums bind");
         }
 
         // 3) Safety: intentional whitespace / centered / partial-quadrant / sticker-in-tail must NOT be trimmed

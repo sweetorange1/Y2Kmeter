@@ -1436,16 +1436,7 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
 
         if (! everStarted)
         {
-            if (! isInputCapture)
-            {
-                // 整机回环首次即失败（如无任何播放设备）：终止当前代次以触发上层自动回退到麦克风
-                failGeneration (gen, errCode == ErrorCode::none ? ErrorCode::openFailed : errCode, err);
-                return;
-            }
-
-            // 麦克风模式首次打开失败（未插麦或隐私开关关闭）：
-            //   首次立刻通过 onError 弹窗提示用户；同时保持后台 0% CPU 低频监听设备接入，
-            //   用户按提示插上麦克风或打开系统麦克风权限后无需重选下拉框即可在 350ms 内自动接通！
+            // Keep retrying the selected endpoint. A missing output must never open a microphone.
             if (! reportedInitialErr)
             {
                 reportedInitialErr = true;
@@ -1524,12 +1515,9 @@ void WasapiLoopbackCapture::runProcessCapture (std::uint64_t       gen,
             }
             else if (! everConnectedOrWaited)
             {
-                // 首次尝试就接不上且目标进程仍存活 → 视为启动失败并通知上层弹窗回退到整机输出
+                // Retry this application only, even when the initial connection fails.
                 if (! shouldAbort() && appaudio::isProcessRunning ((std::uint32_t) pid, targetExe))
-                {
-                    failGeneration (gen, ErrorCode::openFailed, error);
-                    return;
-                }
+                    notifyErrorOnce (gen, ErrorCode::openFailed, error);
             }
         }
 

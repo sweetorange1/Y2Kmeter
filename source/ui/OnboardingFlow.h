@@ -238,6 +238,8 @@ public:
 
 private:
     void recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds);
+    void finish (std::function<void()> destination);
+    bool initialAutostart_ = false;
 
     OnboardingChooserContent*      content_ = nullptr;
     std::unique_ptr<Y2KTooltipWindow> tooltipWindow_;

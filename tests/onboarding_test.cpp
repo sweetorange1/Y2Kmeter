@@ -798,8 +798,34 @@ void testAutostartAndSteamWorkshopChooser()
    #endif
     check (y2k::standalone::setLaunchAtLoginEnabled (true), "Autostart dry-run enable returns true");
     check (y2k::standalone::isLaunchAtLoginEnabled(),       "Autostart dry-run reports enabled");
+    for (bool steam : { false, true })
+        for (int path = 0; path < 4; ++path)
+        {
+            int writes = 0, routes = 0;
+            bool enabled = true;
+            OnboardingChooserDialog dialog ({ 0, 0, 900, 700 }, steam,
+                [&] (Scenario) { ++routes; }, [&] { ++routes; }, [&] { ++routes; },
+                [&] (bool value) { ++writes; enabled = value; });
+            auto* ui = dynamic_cast<OnboardingChooserContent*> (dialog.getContentComponent());
+            check (ui != nullptr && ui->isAutostartChecked(), "Dialog reflects current startup state");
+            if (ui == nullptr) continue;
+            ui->setInitialAutostartState (false, true);
+            if (path == 0) ui->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+            if (path == 1) ui->onSkipChosen();
+            if (path == 2) ui->onWorkshopChosen();
+            dialog.closeButtonPressed();
+            dialog.closeButtonPressed();
+            check (routes == 1 && writes == 1 && ! enabled, "All exits apply opt-out exactly once");
+        }
     check (y2k::standalone::setLaunchAtLoginEnabled (false), "Autostart dry-run disable returns true");
     check (! y2k::standalone::isLaunchAtLoginEnabled(),      "Autostart dry-run reports disabled");
+    int writes = 0;
+    OnboardingChooserDialog disabled ({ 0, 0, 900, 700 }, false, {}, {}, {},
+                                       [&] (bool) { ++writes; });
+    auto* ui = dynamic_cast<OnboardingChooserContent*> (disabled.getContentComponent());
+    check (ui != nullptr && ! ui->isAutostartChecked(), "Preserve existing startup opt-out");
+    if (ui != nullptr) ui->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+    check (writes == 0, "Untouched choice never overwrites OS settings");
 }
 
 void testSteamReviewBannerLogicAndUi()

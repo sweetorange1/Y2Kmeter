@@ -2679,6 +2679,7 @@
 "Applied (kept window size). Designed for {0}x{1}." = "Применено (размер окна сохранён). Макет создан для {0}x{1}."
 "Auto-fit Window" = "Авторазмер окна"
 "Auto-fit Window Size" = "Автоподбор размера окна"
+"Layout needs a {0}x{1} canvas. Enlarge the window or enable Auto-fit Window Size." = "Для этой раскладки нужен холст {0}x{1}. Увеличьте окно или включите автоподбор размера окна."
 "Automatically adjust the main window size and form factor (fullscreen, horizontal/vertical strip, floating window, or Stick bar) to match each Workshop preset. Uncheck to keep your current window bounds." = "Автоматически подстраивать размер и формат главного окна (полный экран, гориз./верт. полоса, плавающее окно или панель Stick) под каждый пресет мастерской. Снимите флажок, чтобы сохранить текущие границы окна."
 "H-Strip" = "Г-полоса"
 "V-Strip" = "В-полоса"

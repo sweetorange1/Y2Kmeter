@@ -6,6 +6,7 @@
 #include "OnboardingFlow.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
+#include "source/standalone/AutostartHelper.h"
 
 #include <algorithm>
 #include <array>
@@ -1969,44 +1970,18 @@ OnboardingChooserDialog::OnboardingChooserDialog (juce::Rectangle<int> anchorScr
     {
         dragger_.dragComponent (this, e.getEventRelativeTo (this), nullptr);
     };
-    content_->onScenarioChosenWithAutostart = [this] (Scenario s, bool autostartEnabled)
+    if (showAutostartOption && onAutostartApply_)
     {
-        if (finished_)
-            return;
-        finished_ = true;
-        auto cb      = std::move (onScenarioChosen_);
-        auto autoCb  = std::move (onAutostartApply_);
-        onSkipChosen_     = nullptr;
-        onWorkshopChosen_ = nullptr;
-        if (autoCb)
-            autoCb (autostartEnabled);
-        if (cb)
-            cb (s);
-    };
-    content_->onWorkshopChosen = [this]()
+        // Respect installer and previous user choices even when hovering another scenario.
+        initialAutostart_ = y2k::standalone::isLaunchAtLoginEnabled();
+        content_->setInitialAutostartState (initialAutostart_, true);
+    }
+    content_->onScenarioChosenWithAutostart = [this] (Scenario s, bool)
     {
-        if (finished_)
-            return;
-        finished_ = true;
-        auto cb = std::move (onWorkshopChosen_);
-        onScenarioChosen_ = nullptr;
-        onSkipChosen_     = nullptr;
-        onAutostartApply_ = nullptr;
-        if (cb)
-            cb();
+        finish ([cb = std::move (onScenarioChosen_), s] { if (cb) cb (s); });
     };
-    content_->onSkipChosen = [this]()
-    {
-        if (finished_)
-            return;
-        finished_ = true;
-        auto cb = std::move (onSkipChosen_);
-        onScenarioChosen_ = nullptr;
-        onWorkshopChosen_ = nullptr;
-        onAutostartApply_ = nullptr;
-        if (cb)
-            cb();
-    };
+    content_->onWorkshopChosen = [this] { finish (std::move (onWorkshopChosen_)); };
+    content_->onSkipChosen = [this] { closeButtonPressed(); };
     content_->onLanguageCycled = [this]()
     {
         refreshLanguageAndTheme();
@@ -2068,15 +2043,25 @@ void OnboardingChooserDialog::refreshLanguageAndTheme()
 
 void OnboardingChooserDialog::closeButtonPressed()
 {
+    finish (std::move (onSkipChosen_));
+}
+
+void OnboardingChooserDialog::finish (std::function<void()> destination)
+{
     if (finished_)
         return;
     finished_ = true;
-    auto cb = std::move (onSkipChosen_);
+    const bool checked = content_->isAutostartChecked();
+    const bool changed = content_->isAutostartOptionVisible() && checked != initialAutostart_;
+    auto apply = std::move (onAutostartApply_);
     onScenarioChosen_ = nullptr;
     onWorkshopChosen_ = nullptr;
-    onAutostartApply_ = nullptr;
-    if (cb)
-        cb();
+    onSkipChosen_ = nullptr;
+    // Callbacks may destroy the dialog, so keep everything we need on the stack.
+    if (changed && apply)
+        apply (checked);
+    if (destination)
+        destination();
 }
 
 // ==========================================================
