@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/toys/ToyKit.h"
 
 // ==========================================================
@@ -126,6 +127,17 @@ struct EmojiParticle : public ToyActor
 
     explicit EmojiParticle (EmojiId i) : id (i) { ttl = 8.0f; }
 
+    // Same area and time base for software drawing and batched GL sprites.
+    float dropletScale() const noexcept
+    {
+        const float base = 1.f - squash * .35f;
+        if (! PinkXP::Liquid::enabled()) return base;
+        const float settle = std::sin (age * 19.f) * .11f * std::exp (-5.f * age);
+        const float stretch = juce::jmin (.10f, std::abs (vel.y) * .00018f);
+        return juce::jlimit (.62f, 1.18f, base + (settle + stretch) * (1.f - squash));
+    }
+
+
     bool isPoppable() const override { return true; }
     bool isHighDetailForPerformance() const override { return ! performanceSimplified; }
     bool simplifyForPerformance() override
@@ -149,7 +161,7 @@ struct EmojiParticle : public ToyActor
         out.cy       = pos.y;
         out.drawSize = (float) drawSize;
         out.angleRad = spin;
-        out.scaleY   = 1.0f - squash * 0.35f;
+        out.scaleY   = dropletScale();
         out.alpha    = alpha;
 
         if (! rainClipBounds.isEmpty())
@@ -210,7 +222,8 @@ struct EmojiParticle : public ToyActor
 
         const float prevY = pos.y;
 
-        const float g = fall ? gravity : -gravity;
+        const bool liquid = PinkXP::Liquid::enabled();
+        const float g = (fall ? gravity : -gravity) * (liquid ? .84f : 1.f);
         float vx = vel.x, vy = vel.y;
         y2ktoy::integrate (pos.x, pos.y, vx, vy, dt, g, damping, 0.05f);
 
@@ -219,6 +232,12 @@ struct EmojiParticle : public ToyActor
         {
             swayPhase += swayFreq * dt;
             pos.x += swayX * std::sin (swayPhase) * dt;
+        }
+        if (liquid)
+        {
+            const float phase = (float) (int) id * 1.71f + age * 6.4f;
+            pos.x += (float) drawSize * .65f * std::sin (phase) * dt;
+            vx *= std::exp (-.65f * dt);
         }
         vel.x = vx;
         vel.y = vy;
@@ -258,7 +277,7 @@ struct EmojiParticle : public ToyActor
                 if (y2ktoy::platformHitX (pos.x, pf.x0, pf.x1, prevY, pos.y, pf.y, vel.y))
                 {
                     pos.y = pf.y;
-                    vel.y = -vel.y * 0.45f;   // 弹性 0.45
+                    vel.y = -vel.y * (liquid ? .54f : .45f);   // 弹性 0.45
                     squash = 1.0f;            // C-7：落地挤压回弹
                     ++bounces;
                     break;
@@ -289,7 +308,12 @@ struct EmojiParticle : public ToyActor
             alive = false;
 
         // 透明闪烁（Twinkle）
-        if (alphaFlicker > 0.0f)
+        if (liquid)
+        {
+            const auto fade = juce::jlimit (0.f, 1.f, (ttl - age) * 4.f);
+            alpha = fade * fade * (3.f - 2.f * fade);
+        }
+        else if (alphaFlicker > 0.0f)
             alpha = 0.55f + 0.45f * std::sin (age * 6.0f);
     }
 
@@ -345,11 +369,11 @@ struct EmojiParticle : public ToyActor
             }
         }
 
-        const float scaleY = 1.0f - squash * 0.35f;
+        const float scaleY = dropletScale();
 
         // 性能优化 P1：旋转且无挤压 → 查预烘焙角度分桶图（paint 内零烘焙、零风险），
         //   命中则按物理像素 1:1 整数坐标 blit；未命中走慢路径（step 阶段已预热，最多首帧 miss 一次）
-        if (scaleY > 0.99f && (std::abs (spin) > 0.02f || dir.atlas->fitsDrawSize()))
+        if (std::abs (scaleY - 1.f) < .01f && (std::abs (spin) > 0.02f || dir.atlas->fitsDrawSize()))
         {
             const juce::Image rimg = dir.atlas->rotatedCached (id, (EmojiAtlas::Size) sizeTier, spin);
             if (rimg.isValid())
@@ -389,7 +413,7 @@ struct EmojiParticle : public ToyActor
         if (dir.atlas->isBaked (id, (EmojiAtlas::Size) sizeTier))
         {
             const auto& image = dir.atlas->themedImage (id, (EmojiAtlas::Size) sizeTier);
-            if (std::abs (spin) <= 0.02f && scaleY > 0.99f
+            if (std::abs (spin) <= 0.02f && std::abs (scaleY - 1.f) < .01f
                 && juce::roundToInt (s) == image.getWidth()
                 && image.getWidth() == image.getHeight())
             {

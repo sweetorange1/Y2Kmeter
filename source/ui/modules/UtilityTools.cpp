@@ -1,4 +1,5 @@
 #include "source/ui/modules/UtilityTools.h"
+#include "source/ui/LiquidGlass.h"
 
 #include "source/ui/modules/ScreenColourSampler.h"
 #include "source/i18n/Localisation.h"
@@ -972,6 +973,12 @@ public:
                     g.setColour (PinkXP::sel.withAlpha (0.58f));
                     g.drawRect (line, 1);
                 }
+                else if (PinkXP::Liquid::enabled())
+                {
+                    PinkXP::Liquid::drawSurface (g, line.toFloat(), PinkXP::Liquid::Surface::key,
+                                                PinkXP::content.interpolatedWith (PinkXP::sel, .22f),
+                                                PinkXP::accent2, 4.f);
+                }
                 else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                 {
                     const float rad = juce::jmin (4.0f, (float) line.getHeight() * 0.35f);
@@ -1697,16 +1704,11 @@ public:
         }
         else if (isGlass)
         {
-            const bool isDark = bg.getPerceivedBrightness() < 0.45f;
             const auto bf     = bar.toFloat();
             const float rad   = juce::jmin (3.5f, bf.getHeight() * 0.5f);
             if (! tokens.isChromaKey)
             {
-                g.setColour (isDark ? juce::Colours::white.withAlpha (0.10f)
-                                    : juce::Colours::black.withAlpha (0.09f));
-                g.fillRoundedRectangle (bf, rad);
-                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.18f : 0.55f));
-                g.drawRoundedRectangle (bf.reduced (0.5f), juce::jmax (0.5f, rad - 0.5f), 0.8f);
+                PinkXP::Liquid::drawSurface (g, bf, PinkXP::Liquid::Surface::well, bg, barCol, rad);
             }
             const float fillW = bf.getWidth() * frac;
             if (fillW > 0.25f)
@@ -2487,21 +2489,7 @@ private:
                     g.setGradientFill (faceGrad);
                     g.fillEllipse (faceRect);
 
-                    // 上 40% 弯曲玻璃穹顶镜面高光
-                    {
-                        juce::Graphics::ScopedSaveState ss (g);
-                        juce::Path clipCircle;
-                        clipCircle.addEllipse (faceRect);
-                        g.reduceClipRegion (clipCircle);
-                        const auto domeBox = faceRect.withHeight (faceRect.getHeight() * 0.44f)
-                                                     .expanded (faceRect.getWidth() * 0.12f, 0.0f);
-                        juce::ColourGradient dome (juce::Colours::white.withAlpha (isDarkDial ? 0.22f : 0.42f),
-                                                   c.x, faceRect.getY(),
-                                                   juce::Colours::white.withAlpha (0.0f),
-                                                   c.x, faceRect.getY() + faceRect.getHeight() * 0.44f, false);
-                        g.setGradientFill (dome);
-                        g.fillEllipse (domeBox);
-                    }
+                    PinkXP::Liquid::drawDialLight (g, faceRect.getCentre(), faceRect.getHeight() * .5f - 1.5f);
                 }
                 else
                 {

@@ -1,4 +1,5 @@
 #include "source/ui/modules/TempoKeyModule.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/LabRenderUtils.h"
 
 #include "source/i18n/Localisation.h"
@@ -90,18 +91,11 @@ namespace
 
         if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
         {
-            const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
             const auto bf     = bar.toFloat();
             const float rad   = juce::jmin (3.0f, bf.getHeight() * 0.5f);
-            if (! tokens.isChromaKey)
+            if (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate())
             {
-                g.setColour (isDark ? juce::Colours::white.withAlpha (0.10f)
-                                    : juce::Colours::black.withAlpha (0.09f));
-                if (rad > 0.5f) g.fillRoundedRectangle (bf, rad);
-                else            g.fillRect (bar);
-                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.16f : 0.52f));
-                if (rad > 0.5f) g.drawRoundedRectangle (bf.reduced (0.5f), juce::jmax (0.5f, rad - 0.5f), 0.8f);
-                else            g.drawRect (bar, 1);
+                PinkXP::Liquid::drawSurface (g, bf, PinkXP::Liquid::Surface::well, PinkXP::content, col, rad);
             }
             const float fillW = bf.getWidth() * norm;
             if (fillW > 0.25f)
@@ -780,7 +774,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                                    .withAlpha (isDarkCard ? 0.24f : 0.68f));
             g.fillRect (divX + 1, divY, 1, divH);
         }
-        else if (isGlass && ! tokens.isChromaKey)
+        else if (isGlass && (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate()))
         {
             const int divX = keyCol.getX() - 3;
             const int divY = keyCol.getY() + 4;

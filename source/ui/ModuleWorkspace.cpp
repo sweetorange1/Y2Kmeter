@@ -1,4 +1,7 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/ResponsiveLayoutSolver.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleZOrder.h"
@@ -7,6 +10,8 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/BackdropMenuWidgets.h"
+#include "source/ui/SkinVariantMenu.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/modules/VirtuPetModule.h"
@@ -592,6 +597,14 @@ public:
         void paintButton (juce::Graphics& g, bool hovered, bool down) override
         {
             if (! banner_.shouldDraw()) return;
+            if (PinkXP::Liquid::enabled() || PinkXP::Desktop::enabled() || PinkXP::Metal::enabled())
+            {
+                using PinkXP::Liquid::Glyph;
+                const auto draw = PinkXP::Desktop::enabled() ? PinkXP::Desktop::drawAction
+                                : PinkXP::Metal::enabled() ? PinkXP::Metal::drawAction : PinkXP::Liquid::drawAction;
+                draw (g, { getLocalBounds(), direction_ < 0 ? Glyph::previous : Glyph::next, hovered, down });
+                return;
+            }
             const auto fill = hovered || down ? PinkXP::sel : PinkXP::btnFace;
             if (down) PinkXP::drawPressed (g, getLocalBounds(), fill);
             else      PinkXP::drawRaised  (g, getLocalBounds(), fill);
@@ -687,13 +700,34 @@ public:
         if (b.isEmpty())
             return;
 
-        PinkXP::drawRaised (g, b, PinkXP::face);
-        g.setColour (PinkXP::dark);
-        g.drawRect (b, 2);
-
-        // Left accent bar
-        g.setColour (PinkXP::sel);
-        g.fillRect (b.getX() + 3, b.getY() + 3, PinkXP::ui (4), juce::jmax (2, b.getHeight() - 6));
+        const bool glass = PinkXP::Liquid::enabled();
+        const bool desktop = PinkXP::Desktop::enabled();
+        const bool metal = PinkXP::Metal::enabled();
+        auto messageInk = PinkXP::readableInkOn (PinkXP::face);
+        if (glass)
+        {
+            PinkXP::Liquid::drawFloatingPlate (g, b);
+            messageInk = PinkXP::Liquid::textColour();
+        }
+        else if (desktop)
+        {
+            PinkXP::Desktop::drawBar (g, b);
+            messageInk = PinkXP::Desktop::textColour();
+        }
+        else if (metal)
+        {
+            PinkXP::Metal::drawPlate (g, b);
+            messageInk = PinkXP::Metal::textColour();
+        }
+        else
+        {
+            PinkXP::drawRaised (g, b, PinkXP::face);
+            g.setColour (PinkXP::dark);
+            g.drawRect (b, 2);
+            // Left accent bar
+            g.setColour (PinkXP::sel);
+            g.fillRect (b.getX() + 3, b.getY() + 3, PinkXP::ui (4), juce::jmax (2, b.getHeight() - 6));
+        }
 
         // Text message (cleanly truncated with ellipsis on narrow 9:16 windows so it never collides with button)
         {
@@ -709,7 +743,7 @@ public:
                 }
                 msg = msg.trimEnd() + "...";
             }
-            g.setColour (PinkXP::readableInkOn (PinkXP::face));
+            g.setColour (messageInk);
             PinkXP::SymbolGlyphs::drawText (g, msg, textRc_,
                                             juce::Justification::centredLeft,
                                             msgFont);
@@ -718,18 +752,30 @@ public:
         // [Restore Previous Layout] button
         {
             const auto fill = restorePressed_ ? PinkXP::sel.darker (0.12f)
-                            : (restoreHovered_ ? PinkXP::sel : PinkXP::btnFace);
-            if (restorePressed_)
+                            : restoreHovered_ ? PinkXP::sel
+                            : glass ? PinkXP::Liquid::textColour() : PinkXP::btnFace;
+            if (desktop)
+                PinkXP::Desktop::drawControl (g, restoreBtnRc_, PinkXP::Desktop::dialogPaper(), restorePressed_, restoreHovered_);
+            else if (metal)
+                PinkXP::Metal::drawControl (g, restoreBtnRc_, PinkXP::btnFace, restorePressed_, restoreHovered_);
+            else if (glass)
+            {
+                g.setColour (fill);
+                g.fillRoundedRectangle (restoreBtnRc_.toFloat(), (float) restoreBtnRc_.getHeight() * .5f);
+            }
+            else if (restorePressed_)
                 PinkXP::drawPressed (g, restoreBtnRc_, fill);
             else
                 PinkXP::drawRaised (g, restoreBtnRc_, fill);
 
-            const auto fg = restoreHovered_ || restorePressed_
+            const auto fg = desktop ? PinkXP::Desktop::bodyInk()
+                          : metal ? PinkXP::readableInkOn (PinkXP::btnFace)
+                          : ! glass && (restoreHovered_ || restorePressed_)
                                 ? PinkXP::selInk
                                 : PinkXP::readableInkOn (fill);
             g.setColour (fg);
             auto trc = restoreBtnRc_;
-            if (restorePressed_)
+            if (restorePressed_ && ! glass && ! metal)
                 trc.translate (1, 1);
             PinkXP::SymbolGlyphs::drawText (g, buildButtonText(), trc,
                                             juce::Justification::centred,
@@ -919,6 +965,7 @@ ModuleWorkspace::ModuleWorkspace()
     // 底部工具栏中部：音频信号源下拉（默认只放一个占位项 "System Output (Loopback)"，
     // 由 Standalone App 在启动时通过 setAudioSourceItems() 替换为真实设备列表）
     audioSourceLabel.setText ("Source", juce::dontSendNotification);
+    audioSourceLabel.getProperties().set ("y2k.toolbarReadout", true);
     audioSourceLabel.setJustificationType (juce::Justification::centredRight);
     audioSourceLabel.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     audioSourceLabel.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
@@ -1150,6 +1197,7 @@ ModuleWorkspace::ModuleWorkspace()
     addChildComponent (gainSlider);
 
     fpsLabel.setText ("-- fps", juce::dontSendNotification);
+    fpsLabel.getProperties().set ("y2k.toolbarReadout", true);
     fpsLabel.setTooltip (y2k::help::make ("Real frame rate",
         "Frames actually drawn per second. If it stays well below the cap, try a lower "
         "cap, a smaller window or fewer heavy modules (3D / Milkdrop)."));
@@ -1364,6 +1412,14 @@ ModuleWorkspace::ModuleWorkspace()
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        if (PinkXP::isSkinVariantChange())
+        {
+            hoverPreviewCache.clear();
+            if (toolbarBackdrop != nullptr) toolbarBackdrop->repaint();
+            if (toolbarOverflowBackdrop != nullptr) toolbarOverflowBackdrop->repaint();
+            repaint();
+            return;
+        }
         const bool livePreview = PinkXP::isThemeLivePreviewActive();
 
         fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
@@ -1419,6 +1475,8 @@ ModuleWorkspace::ModuleWorkspace()
 
         if (layoutNeedsRefresh && getWidth() > 0 && getHeight() > 0 && isToolbarShown())
             relayoutToolbarOnly();
+        if (layoutNeedsRefresh)
+            layoutPresetRestoreBanner();
         if (backdropChanged)
             runWorkspaceTransparentSync (this);
         if (toolbarBackdrop != nullptr && toolbarBackdrop->isVisible())
@@ -3924,6 +3982,16 @@ void ModuleWorkspace::paintToolbarBackground (juce::Graphics& g, juce::Rectangle
 {
     if (tb.isEmpty())
         return;
+    if (PinkXP::Metal::enabled())
+    {
+        PinkXP::Metal::drawBar (g, tb, true);
+        return;
+    }
+    if (PinkXP::Liquid::enabled())
+    {
+        PinkXP::Liquid::drawBar (g, tb, true);
+        return;
+    }
 
     PinkXP::drawRaised (g, tb, PinkXP::btnFace);
 
@@ -7788,7 +7856,12 @@ namespace
         {
             const juce::String customName = PinkXP::getCustomThemeName().trim();
             if (customName.isNotEmpty() && ! customName.equalsIgnoreCase ("Custom"))
+            {
+                // A paired palette can outlive its original skin when matching is off.
+                if (PinkXP::isSkinPaletteName (customName))
+                    return y2k::tr (customName);
                 return customName;
+            }
         }
         return y2k::tr (PinkXP::getCurrentTheme().displayName);
     }
@@ -7930,7 +8003,8 @@ const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
             const juce::String label = activeThemeDisplayLabel();
             const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
             const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
-            const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + PinkXP::ui (4)));
+            const int padding = PinkXP::ui (PinkXP::Metal::enabled() ? 16 : PinkXP::Liquid::enabled() ? 10 : 4);
+            const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + padding));
             nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
         }
         m.reservedTailW = baseTailW + nameReserveW;
@@ -8095,7 +8169,9 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
             const auto colA = th.swatch;
             const auto colB = th.hl;
 
-            if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+            if (PinkXP::Metal::enabled())
+                PinkXP::Metal::drawSwatch (g, prev, colA, true, hoverHit_.kind == 1, false);
+            else if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {
                 PinkXP::drawSunken (g, prev, juce::Colours::white);
                 auto inner = prev.reduced (3);
@@ -8291,6 +8367,31 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
             return;
 
         const auto cornerInk = PinkXP::readableInkOn (fillColour);
+
+        if (PinkXP::Metal::enabled())
+        {
+            PinkXP::Metal::drawSwatch (g, r, fillColour, isCurrent, isHover, withCornerMark);
+            return;
+        }
+        if (PinkXP::Liquid::enabled())
+        {
+            const auto dot = r.toFloat().reduced (1.8f);
+            g.setColour (fillColour);
+            g.fillEllipse (dot);
+            g.setColour (juce::Colours::white.withAlpha (isHover ? 1.f : .56f));
+            g.drawEllipse (dot, 1.f);
+            if (withCornerMark)
+            {
+                g.setColour (cornerInk);
+                g.fillEllipse (dot.getRight() - 5.f, dot.getY() + 2.f, 3.f, 3.f);
+            }
+            if (isCurrent || isHover)
+            {
+                g.setColour (PinkXP::Liquid::textColour().withAlpha (isCurrent ? .92f : .55f));
+                g.drawEllipse (dot.expanded (2.f), 1.25f);
+            }
+            return;
+        }
 
         if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
         {
@@ -8608,11 +8709,17 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         const int nameGap = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 6 : kGroupGap);
         const int rightPad = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 4 : kBarRightPad);
         const int tx = skinBtn.getRight() + nameGap;
-        const int tw = juce::jmax (0, getWidth() - tx - rightPad);
+        const bool metal = PinkXP::Metal::enabled();
+        const auto nameSlot = juce::Rectangle<int> (tx, skinBtn.getY(), juce::jmax (0, getWidth() - tx - rightPad),
+                                                     skinBtn.getHeight());
+        const int tw = nameSlot.getWidth() - (metal ? PinkXP::ui (8) : 0);
         if (tw > 10 && tx < getWidth())
         {
-            const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
+            auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
             juce::String shown = activeThemeDisplayLabel();
+            const auto width = PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont);
+            if (width > (float) tw && width * 0.84f < (float) tw)
+                nameFont.setHorizontalScale (nameFont.getHorizontalScale() * ((float) tw - 0.5f) / width);
             if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
             {
                 while (shown.length() > 1
@@ -8622,11 +8729,9 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
                 }
                 shown = shown.trimEnd() + "...";
             }
-            g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
-            PinkXP::SymbolGlyphs::drawText (g, shown,
-                                            { tx, 0, tw, getHeight() },
-                                            juce::Justification::centredLeft,
-                                            nameFont);
+            g.setColour (metal ? PinkXP::Metal::drawReadout (g, nameSlot) : PinkXP::readableInkOn (PinkXP::btnFace));
+            PinkXP::SymbolGlyphs::drawText (g, shown, nameSlot,
+                                            metal ? juce::Justification::centred : juce::Justification::centredLeft, nameFont);
         }
     }
 }
@@ -8673,11 +8778,11 @@ void ThemeSwatchBar::mouseMove(const juce::MouseEvent& e)
                 setTooltip(y2k::help::make ("Visual Style",
                                             isHost
                                                 ? "Switch the shape and texture of the whole interface.\n"
-                                                  "Colours still follow the current theme.\n"
+                                                  "Turn off 'Match colors to style' to keep your palette.\n"
                                                   "Each style also brings its own font.\n"
                                                   "Backdrop Mode: switch between Normal and Green Screen (chroma key) while keeping your chosen visual style."
                                                 : "Switch the shape and texture of the whole interface.\n"
-                                                  "Colours still follow the current theme.\n"
+                                                  "Turn off 'Match colors to style' to keep your palette.\n"
                                                   "Each style also brings its own font.\n"
                                                   "Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style."));
                 break;
@@ -8776,17 +8881,11 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
 
     if (h.kind == 5)
     {
-        // 视觉风格与背景模式菜单（两者完全正交）：
-        //   · 顶层 6 项纯视觉风格（id = 1 + (int) s.id，仅切 SkinId，保留 BackdropMode）
-        //   · 二级子菜单 Backdrop Mode（id 100/101/102，仅切 BackdropMode，保留 SkinId）
+        // Pixel and Chrome have two selectable finishes each. Backdrop remains independent.
         juce::PopupMenu m;
         m.setLookAndFeel (&getPinkXPLookAndFeel());
-        const auto currentSkin     = PinkXP::getCurrentSkin();
         const auto currentBackdrop = PinkXP::getBackdropMode();
-
-        for (const auto& s : PinkXP::getAllSkins())
-            m.addItem (1 + (int) s.id, s.displayName, true, s.id == currentSkin);
-
+        y2k::ui::skinMenu::addChoices (m);
         m.addSeparator();
 
         juce::PopupMenu sub;
@@ -8816,6 +8915,8 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         //   "菜单跑到按钮上方很远"。与右侧布局预设 / 音频源下拉同一套修正。
         auto options = PinkXP::withFullScreenMenuArea (
             juce::PopupMenu::Options().withTargetComponent (this)
+                                      .withStandardItemHeight (y2k::ui::skinMenu::rowHeight())
+                                      .withDeletionCheck (*this)
                                       .withTargetScreenArea (area),
             *this);
 
@@ -8824,7 +8925,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         m.showMenuAsync (options,
                          [safe, safeWs] (int result)
                          {
-                             if (result <= 0)
+                             if (result <= 0 || safe == nullptr)
                                  return;
                              if (result >= 100 && result <= 103)
                              {
@@ -8840,10 +8941,8 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                                  }
                                  PinkXP::applyBackdropMode (mode);
                              }
-                             else if (result >= 1 && result < 100)
-                             {
-                                 PinkXP::applySkin (PinkXP::skinFromInt (result - 1));
-                             }
+                             else if (! y2k::ui::skinMenu::applyChoice (result))
+                                 return;
                              if (safe == nullptr)
                                  return;
                              if (auto* top = safe->getTopLevelComponent()) top->repaint();
@@ -11514,6 +11613,13 @@ bool ModuleWorkspace::isPresetRestoreBannerVisible() const noexcept
     return presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible();
 }
 
+juce::Rectangle<int> ModuleWorkspace::visiblePresetBannerBounds() const
+{
+    if (isPresetRestoreBannerVisible() && presetRestoreBanner_->shouldDraw())
+        return presetRestoreBanner_->getBounds();
+    return {};
+}
+
 bool ModuleWorkspace::isShortCodeImportBannerVisible() const noexcept
 {
     return presetRestoreBanner_ != nullptr
@@ -11538,13 +11644,14 @@ void ModuleWorkspace::layoutPresetRestoreBanner()
         return;
     }
 
-    const int h = PinkXP::ui (presetRestoreBanner_->canStep() ? 32 : 26);
+    const bool glass = PinkXP::Liquid::enabled();
+    const int h = PinkXP::ui (presetRestoreBanner_->canStep() ? (glass ? 38 : 32) : (glass ? 34 : 26));
     const int w = presetRestoreBanner_->computeIdealWidth (canvas.getWidth() - PinkXP::ui (16));
     const int x = canvas.getCentreX() - w / 2;
 
     // Prefer any unobstructed empty horizontal band across canvas (e.g. 9:16 open center cutout)
     // so zero module frames/controls are overlapped; otherwise fall back to top-center below titlebar.
-    int y = canvas.getY() + PinkXP::ui (24);
+    int y = canvas.getY() + PinkXP::ui (glass ? 34 : 24);
     const int minBandH = h + PinkXP::ui (8);
     std::vector<std::pair<int, int>> intervals;
     intervals.reserve ((size_t) modules.size());

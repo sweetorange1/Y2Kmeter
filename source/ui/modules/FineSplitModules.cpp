@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
@@ -1127,11 +1128,19 @@ void VuMeterModule::drawLed (juce::Graphics& g, juce::Rectangle<int> ledArea) co
     PinkXP::Craft::drawStatusLed (g, square, coreCol, hasSignal, allowGlow);
 }
 
+// The dial face and its calibrated scale share one static layer. Only restore
+// the complete layer when both elements have been requested on an alpha window.
+static bool useKeyedVuMeter() noexcept
+{
+    return PinkXP::isChromaKeySkin()
+        && (! PinkXP::Liquid::keepsBackplate() || PinkXP::shouldHideModuleGuides());
+}
+
 void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
                                                juce::Rectangle<int> area,
                                                float scale)
 {
-    if (content.isEmpty() || area.getWidth() < 40 || area.getHeight() < 40 || PinkXP::isChromaKeySkin())
+    if (content.isEmpty() || area.getWidth() < 40 || area.getHeight() < 40 || useKeyedVuMeter())
     {
         staticDialPlate_ = {};
         return;
@@ -1252,8 +1261,7 @@ void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
 // ==========================================================
 void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content)
 {
-    const auto& tokens    = PinkXP::getSkinTokens();
-    const bool  chromaKey = tokens.isChromaKey;
+    const bool  chromaKey = useKeyedVuMeter();
     const bool  linear    = isLinearStyle();
 
     auto area = content;

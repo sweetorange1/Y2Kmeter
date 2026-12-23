@@ -317,6 +317,7 @@ juce::String ExportVideoContent::computeStyleLanguageKey() const
     return y2k::i18n::getCurrentLanguageCode()
          + "|" + juce::String ((int) PinkXP::getCurrentThemeId())
          + "|" + juce::String ((int) PinkXP::getCurrentSkin())
+         + "|" + juce::String (PinkXP::getSkinVariant (PinkXP::getCurrentSkin()))
          + "|" + juce::String ((int) bdMode)
          + "|" + juce::String (PinkXP::uiScale(), 2);
 }

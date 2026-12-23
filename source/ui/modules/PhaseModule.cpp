@@ -1437,10 +1437,10 @@ void PhaseModule::buildGlSnapshot()
                     }
                     else if (isGlass)
                     {
-                        // Frosted Glass：表盘上沿柔和玻璃穹顶反光带 + 磨砂半透明弧轨 + 顶/底折光高光边
+                        // Match the software renderer: confine the reflection to the edge.
                         const auto domeBox = areaDial.reduced (2).toFloat();
-                        const float domeH1 = domeBox.getHeight() * 0.20f;
-                        const float domeH2 = domeBox.getHeight() * 0.16f;
+                        const float domeH1 = juce::jmin (6.f, domeBox.getHeight() * .075f) * .5f;
+                        const float domeH2 = domeH1;
                         const float domeA  = darkBg ? 0.075f : 0.16f;
                         appendQuad (snap->vertices, { domeBox.getX(), domeBox.getY(), domeBox.getWidth(), domeH1 },
                                     juce::Colours::white.withAlpha (domeA));
@@ -2630,7 +2630,7 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
             else if (isGlass)
             {
                 const auto domeBox = staticAreaDial.reduced(2).toFloat();
-                const float domeH  = domeBox.getHeight() * 0.36f;
+                const float domeH  = juce::jmin (6.f, domeBox.getHeight() * .075f);
                 const float domeA  = darkBg ? 0.085f : 0.17f;
                 juce::ColourGradient domeGrad(juce::Colours::white.withAlpha(domeA), domeBox.getX(), domeBox.getY(),
                                               juce::Colours::white.withAlpha(0.0f),  domeBox.getX(), domeBox.getY() + domeH,

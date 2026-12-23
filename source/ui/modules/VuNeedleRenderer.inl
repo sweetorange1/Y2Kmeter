@@ -43,7 +43,7 @@ namespace VuNeedleDetail
 
     inline bool isChromaKey() noexcept
     {
-        return PinkXP::getSkinTokens().isChromaKey;
+        return useKeyedVuMeter();
     }
 
     inline bool isGreenScreen() noexcept
@@ -174,32 +174,22 @@ namespace VuNeedleDetail
         }
     }
 
-    // Frutiger Aero convex glass dome reflection wash across upper ~38% of a clipped dial bay.
+    // Keep the specular lip above the printed scale.
     inline void drawGlassDomeReflection (juce::Graphics& g, juce::Rectangle<float> bounds, bool darkFace)
     {
         if (bounds.getWidth() < 12.0f || bounds.getHeight() < 12.0f)
             return;
 
-        const float domeH = bounds.getHeight() * 0.40f;
-        juce::Path dome;
-        dome.startNewSubPath (bounds.getX(), bounds.getY());
-        dome.lineTo (bounds.getRight(), bounds.getY());
-        dome.lineTo (bounds.getRight(), bounds.getY() + domeH * 0.72f);
-        dome.quadraticTo (bounds.getCentreX(), bounds.getY() + domeH * 1.24f,
-                          bounds.getX(), bounds.getY() + domeH * 0.72f);
-        dome.closeSubPath();
-
-        juce::ColourGradient gloss (juce::Colours::white.withAlpha (darkFace ? 0.16f : 0.46f),
-                                    bounds.getCentreX(), bounds.getY(),
-                                    juce::Colours::white.withAlpha (darkFace ? 0.02f : 0.07f),
-                                    bounds.getCentreX(), bounds.getY() + domeH * 1.15f, false);
+        const float lip = juce::jmin (6.f, bounds.getHeight() * .075f);
+        juce::ColourGradient gloss (juce::Colours::white.withAlpha (darkFace ? .26f : .65f),
+                                    bounds.getX(), bounds.getY(), juce::Colours::white.withAlpha (0.f),
+                                    bounds.getX(), bounds.getY() + lip, false);
         g.setGradientFill (gloss);
-        g.fillPath (dome);
-
-        // Crisp 1px bright white inner top specular refraction edge
-        g.setColour (juce::Colours::white.withAlpha (darkFace ? 0.34f : 0.82f));
-        g.fillRect (juce::Rectangle<float> (bounds.getX() + 4.0f, bounds.getY() + 0.5f,
-                                            juce::jmax (4.0f, bounds.getWidth() - 8.0f), 1.0f));
+        g.fillRect (bounds.withHeight (lip));
+        juce::ColourGradient edge (juce::Colours::white.withAlpha (.8f), bounds.getX(), 0.f,
+                                   PinkXP::accent2.withAlpha (.48f), bounds.getRight(), 0.f, false);
+        g.setGradientFill (edge);
+        g.fillRect (bounds.reduced (4.f, 0.f).withHeight (1.f));
     }
 
     inline juce::Colour neonSurfaceBg (bool darkCanvas) noexcept
@@ -486,7 +476,7 @@ namespace VuNeedleDetail
                                   bool darkFace)
     {
         const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.isChromaKey)
+        if (useKeyedVuMeter())
             return;
 
         const float sz = juce::jlimit (13.0f, 17.0f, juce::jmin (pane.getWidth(), pane.getHeight()) * 0.13f);
@@ -533,7 +523,7 @@ namespace VuNeedleDetail
     inline void drawTwinDivider (juce::Graphics& g, float x, float y0, float y1, bool darkCanvas)
     {
         const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.isChromaKey)
+        if (useKeyedVuMeter())
             return;
 
         if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware)
@@ -876,7 +866,7 @@ namespace VuNeedleDetail
                                       bool isRetroWarm)
     {
         const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.isChromaKey)
+        if (tokens.isChromaKey && ! PinkXP::Liquid::enabled())
         {
             // Minimal solid needle anchor pin only (zero opaque bezel pollution; inherits square vs circular skin craft)
             g.setColour (PinkXP::ink);
@@ -1273,7 +1263,7 @@ namespace VuNeedleDetail
         const float w      = juce::jlimit (juce::jmin (44.0f, maxWidth), maxWidth, estW);
         const juce::Rectangle<float> pill (centreX - w * 0.5f, topY, w, pillH);
 
-        if (tokens.isChromaKey)
+        if (useKeyedVuMeter())
         {
             juce::Rectangle<float> textArea = pill.reduced (2.0f, 0.0f);
             if (hasDot)
@@ -3790,7 +3780,7 @@ void VuMeterModule::drawNeedlePointer (juce::Graphics& g,
 
     const auto& tokens      = PinkXP::getSkinTokens();
     const bool  greenScreen = PinkXP::isGreenScreenBackdrop();
-    const bool  drawShadow  = tokens.needleShadow && ! tokens.isChromaKey;
+    const bool  drawShadow  = tokens.needleShadow && ! useKeyedVuMeter();
 
     const float sinA = std::sin (angleRad);
     const float cosA = std::cos (angleRad);
@@ -4021,7 +4011,7 @@ void VuMeterModule::drawNeedleOverlay (juce::Graphics& g, juce::Rectangle<int> d
     // ---- 1. Ghost peak-hold needle(s) (STRICTLY when peakHold == true!) ----
     const auto& tokens     = PinkXP::getSkinTokens();
     const bool isPixel     = (tokens.dialFinish == PinkXP::DialFinish::pixelHardware);
-    const bool chromaKey   = tokens.isChromaKey;
+    const bool chromaKey   = useKeyedVuMeter();
     const bool greenScreen = PinkXP::isGreenScreenBackdrop();
 
     if (peakHold)

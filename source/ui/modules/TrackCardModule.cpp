@@ -1,4 +1,5 @@
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/LabRenderUtils.h"
 
 #include "source/audio/SupportedAudioFormats.h"
@@ -1353,6 +1354,12 @@ namespace
 
             case PinkXP::FrameStyle::frostedGlass:
             {
+                if (PinkXP::Liquid::enabled())
+                {
+                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::panel,
+                                                pal.surface, pal.accent, round ? rad : 0.f);
+                    break;
+                }
                 juce::ColourGradient grad (pal.surface.interpolatedWith (juce::Colours::white, 0.14f).withAlpha (fa),
                                            0.0f, rf.getY(),
                                            pal.surface.interpolatedWith (juce::Colours::black, 0.08f).withAlpha (fa),
@@ -1457,41 +1464,20 @@ namespace
             }
             else
             {
-                if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            // paintContent 尾部会统一调用 drawCanvasFinishOverlay 绘制整卡顶部 40% 玻璃穹顶反光；
-            // 此处绘制通透磨砂内卡边框 + 微弱折射边，避免双层 40% 白色穹顶叠加把封面与标题洗白。
-            const auto rf  = bounds.toFloat();
-            const float rad = resolvedCardRadius (bounds);
-            const auto body = pal.isDark
-                                  ? pal.cardFill.interpolatedWith (juce::Colours::white, 0.04f)
-                                  : pal.cardFill.interpolatedWith (juce::Colours::white, 0.16f);
-            g.setColour (body);
-            if (rad > 0.5f) g.fillRoundedRectangle (rf, rad);
-            else            g.fillRect (bounds);
-
-            const auto outer = pal.isDark ? juce::Colours::black.withAlpha (0.44f)
-                                          : PinkXP::dark.withAlpha (0.28f);
-            g.setColour (outer);
-            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-            else            g.drawRect (bounds, 1);
-
-            const auto iceRim = juce::Colours::white.withAlpha (pal.isDark ? 0.20f : 0.65f);
-            g.setColour (iceRim);
-            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (1.35f), juce::jmax (0.5f, rad - 0.85f), 0.85f);
-            else            g.drawRect (bounds.reduced (1), 1);
+                PinkXP::Craft::drawPanelWell (g, bounds, pal.cardFill, PinkXP::WellKind::card);
+            }
             return;
         }
 
-        PinkXP::Craft::drawPanelWell (g, bounds, pal.cardFill, PinkXP::WellKind::card);
-            }
+        if (PinkXP::Liquid::enabled())
+        {
+            PinkXP::Liquid::drawSurface (g, bounds.toFloat(), PinkXP::Liquid::Surface::panel,
+                                         pal.cardFill, pal.accent, resolvedCardRadius (bounds));
             return;
         }
 
         if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
         {
-            // paintContent 尾部会统一调用 drawCanvasFinishOverlay 绘制整卡顶部 40% 玻璃穹顶反光；
-            // 此处绘制通透磨砂内卡边框 + 微弱折射边，避免双层 40% 白色穹顶叠加把封面与标题洗白。
             const auto rf  = bounds.toFloat();
             const float rad = resolvedCardRadius (bounds);
             const auto body = pal.isDark
@@ -1561,7 +1547,7 @@ namespace
                 if (! pal.greenScreen && spineRc.getHeight() >= 8)
                 {
                     g.setColour (juce::Colours::white.withAlpha (0.42f));
-                    g.fillRoundedRectangle (rf.withHeight (rf.getHeight() * 0.38f), r);
+                    g.fillRoundedRectangle (rf.withHeight (juce::jmin (5.f, rf.getHeight() * .38f)), r);
                 }
                 break;
             }
@@ -1878,6 +1864,12 @@ namespace
 
             case PinkXP::FrameStyle::frostedGlass:
             {
+                if (PinkXP::Liquid::enabled())
+                {
+                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::band,
+                                                baseFill, pal.accent2, round ? rad : 0.f);
+                    break;
+                }
                 juce::ColourGradient grad (baseFill.interpolatedWith (juce::Colours::white, 0.28f), 0.0f, rf.getY(),
                                            baseFill.darker (0.08f), 0.0f, rf.getBottom(), false);
                 grad.addColour (0.48, baseFill);
@@ -4469,7 +4461,7 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
             if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass && ! greenScreenOverlay && inner.getHeight() >= 24)
             {
                 auto sheen = inner.toFloat();
-                sheen.setHeight (sheen.getHeight() * 0.20f);
+                sheen.setHeight (juce::jmin (4.f, sheen.getHeight() * .14f));
                 juce::ColourGradient gloss (juce::Colours::white.withAlpha (0.08f), 0.0f, sheen.getY(),
                                             juce::Colours::white.withAlpha (0.0f),  0.0f, sheen.getBottom(), false);
                 g.setGradientFill (gloss);

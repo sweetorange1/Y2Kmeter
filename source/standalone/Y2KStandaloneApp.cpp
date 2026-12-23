@@ -931,15 +931,7 @@ public:
                 {
                     auto& s = getUserSettings();
                     const int pat = s.getIntValue ("ui.presetPattern", -1);
-                    PinkXP::PresetDecor decor;
-                    if (pat >= 0 && pat <= (int) y2kpal::Pattern::PixelFlower)
-                    {
-                        decor.active         = true;
-                        decor.id             = targetId;
-                        decor.pattern        = (y2kpal::Pattern) pat;
-                        decor.titleIconIndex = s.getIntValue ("ui.presetIcon", -1);
-                    }
-                    PinkXP::setPresetDecor (decor);
+                    PinkXP::restorePresetDecor (targetId, pat, s.getIntValue ("ui.presetIcon", -1));
                 }
 
                 PinkXP::applyTheme (targetId);
@@ -950,8 +942,9 @@ public:
             {
                 auto& s = getUserSettings();
                 const int  rawSkin     = s.getIntValue ("ui.skinId", (int) PinkXP::SkinId::pinkXP);
-                PinkXP::applySkin (PinkXP::isLegacyGreenScreenSkinInt (rawSkin) ? PinkXP::SkinId::pinkXP
-                                                                                 : PinkXP::skinFromInt (rawSkin));
+                PinkXP::restoreThemeIconMode (s.getIntValue ("ui.followThemeIcon", -1), true);
+                PinkXP::restoreSavedSkin (rawSkin, s.getIntValue ("ui.pixelVariant", 0),
+                                          s.getIntValue ("ui.metalVariant", 0));
                 // 背景模式不落盘：每次启动一律回到基础默认模式（非绿幕 Normal），
                 //   旧存档残留的 ui.backdropMode 直接忽略，并在下次 persistAllSettings() 时被清除。
                 PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
@@ -2839,6 +2832,9 @@ private:
             "ui.toyLevel",
             "ui.themeId",
             "ui.skinId",
+            "ui.followThemeIcon",
+            "ui.pixelVariant",
+            "ui.metalVariant",
             "ui.backdropMode",
             "ui.transparentOpacity",
             "ui.clickThroughHintMuted",
@@ -3050,6 +3046,9 @@ private:
         //     这里只是在退出前快照一次 gCurrentThemeId。
         s.setValue ("ui.themeId",            (int) PinkXP::getCurrentThemeId());
         s.setValue ("ui.skinId",             (int) PinkXP::getCurrentSkin());
+        s.setValue ("ui.followThemeIcon", PinkXP::followsThemeIcon() ? 1 : 0);
+        s.setValue ("ui.pixelVariant", PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP));
+        s.setValue ("ui.metalVariant", PinkXP::getSkinVariant (PinkXP::SkinId::chrome));
         // 背景模式不落盘（ui.backdropMode 已在 managedKeys 中清除），重启一律回到基础默认模式
         s.setValue ("ui.transparentOpacity", (double) PinkXP::getTransparentOpacity());
 

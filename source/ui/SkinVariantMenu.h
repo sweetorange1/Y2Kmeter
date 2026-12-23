@@ -1,0 +1,195 @@
+#pragma once
+
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
+#include "source/ui/UiPrefs.h"
+#include "source/ui/palette/PalettePanel.h"
+#include "source/i18n/Localisation.h"
+
+#include <cmath>
+
+namespace y2k::ui::skinMenu
+{
+    // Popup IDs are separate from saved skin IDs and backdrop actions (100+).
+    constexpr int classic = 10, luna = 11, silver = 12, mercury = 13;
+    constexpr int matchColoursItem = 20;
+    inline constexpr char matchColoursPref[] = "matchSkinColours";
+
+    inline bool matchColours() { return y2k::prefs::getBool (matchColoursPref, true); }
+    inline void setMatchColours (bool enabled) { y2k::prefs::setBool (matchColoursPref, enabled); }
+
+    inline int rowHeight()
+    {
+        return juce::jmax (PinkXP::ui (32), juce::roundToInt (PinkXP::getFont (12.f).getHeight()) + 6);
+    }
+
+    // The real JUCE menu item handles selection, accessibility and keyboard
+    // navigation. Its custom component just paints the label and a live sample.
+    class ChoiceRow final : public juce::PopupMenu::CustomComponent
+    {
+        using Text = PinkXP::SymbolGlyphs;
+
+    public:
+        ChoiceRow (PinkXP::SkinId id, int index, juce::String caption, juce::String note = {},
+                   int maxChildWidth = 0)
+            : CustomComponent (true), skin (id), variant (index), label (std::move (caption)),
+              detail (std::move (note)), font (Text::getFont (label, 12.f, juce::Font::bold)),
+              noteFont (Text::getFont (detail, 10.f)), labelWidth (widthOf (label, font)),
+              detailWidth (widthOf (detail, noteFont)), submenuWidth (maxChildWidth)
+        {
+            setInterceptsMouseClicks (false, false);
+        }
+
+        void getIdealSize (int& w, int& h) override
+        {
+            h = rowHeight();
+            if (isParent())
+            {
+                // Both choices contribute to the width, even if the shorter one is selected.
+                w = juce::jmax (PinkXP::ui (220), submenuWidth + PinkXP::ui (48),
+                                52 + (stacked() ? juce::jmax (labelWidth, detailWidth)
+                                                : labelWidth + detailWidth + PinkXP::ui (16)));
+                if (stacked()) h = juce::jmax (h, PinkXP::ui (48));
+                return;
+            }
+            w = choiceWidth();
+        }
+
+        int choiceWidth() const
+        {
+            // Keep the preview column aligned even when the two translations differ in length.
+            // The look-and-feel reserves a fixed 22px for the tick and 8px on the right.
+            return juce::jmax (PinkXP::ui (150), 32 + labelWidth + sampleWidth() + PinkXP::ui (8));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const bool parent = isParent(), hot = isItemHighlighted();
+            getLookAndFeel().drawPopupMenuItem (g, getLocalBounds(), false, true, hot,
+                                                getItem() != nullptr && getItem()->isTicked, parent,
+                                                {}, {}, nullptr, nullptr);
+
+            const auto ink = PinkXP::Desktop::enabled()
+                ? PinkXP::readableInkOn (hot ? PinkXP::Desktop::menuHighlight() : PinkXP::Desktop::menuPaper())
+                : (hot ? PinkXP::selInk : PinkXP::ink);
+            auto content = getLocalBounds().withTrimmedLeft (22).withTrimmedRight (parent ? 22 : 8);
+            if (! parent)
+            {
+                const int gap = PinkXP::ui (8);
+                const int width = juce::jmin (sampleWidth(), content.getWidth() - labelWidth - gap);
+                if (width >= PinkXP::ui (42))
+                {
+                    auto sample = content.removeFromRight (width).withSizeKeepingCentre (width, PinkXP::ui (18));
+                    juce::Graphics::ScopedSaveState guard (g);
+                    g.reduceClipRegion (sample);
+                    if (skin == PinkXP::SkinId::pinkXP) PinkXP::Desktop::drawSample (g, sample, variant);
+                    else                                PinkXP::Metal::drawSample (g, sample, variant);
+                    content.removeFromRight (gap);
+                }
+                g.setColour (ink);
+                Text::drawText (g, label, content, juce::Justification::centredLeft, font);
+                return;
+            }
+
+            const bool split = stacked();
+            auto noteArea = split ? content.removeFromBottom (content.getHeight() / 2)
+                                  : content.removeFromRight (detailWidth);
+            g.setColour (ink);
+            Text::drawText (g, label, content, split ? juce::Justification::bottomLeft
+                                                     : juce::Justification::centredLeft, font);
+            g.setColour (ink.withAlpha (hot ? .90f : .76f));
+            Text::drawText (g, detail, noteArea, split ? juce::Justification::topLeft
+                                                      : juce::Justification::centredRight, noteFont);
+        }
+
+    private:
+        static int sampleWidth() { return PinkXP::ui (54); }
+        bool isParent() const { return submenuWidth > 0; }
+        bool stacked() const { return labelWidth + detailWidth > PinkXP::ui (275); }
+        static int widthOf (const juce::String& text, const juce::Font& f)
+        {
+            return (int) std::ceil (Text::getTextWidth (text, f));
+        }
+
+        const PinkXP::SkinId skin;
+        const int variant;
+        const juce::String label, detail;
+        const juce::Font font, noteFont;
+        const int labelWidth, detailWidth, submenuWidth;
+    };
+
+    inline void addChoices (juce::PopupMenu& menu)
+    {
+        const auto active = PinkXP::getCurrentSkin();
+        for (const auto& s : PinkXP::getAllSkins())
+        {
+            const bool pixel = s.id == PinkXP::SkinId::pinkXP;
+            if (! pixel && s.id != PinkXP::SkinId::chrome)
+            {
+                menu.addItem (1 + (int) s.id, y2k::tr (s.displayName), true, s.id == active);
+                continue;
+            }
+
+            const juce::String labels[] = {
+                pixel ? y2k::tr ("Classic Desktop") : y2k::tr ("Mirror Silver"),
+                pixel ? y2k::tr ("Luna Desktop")    : y2k::tr ("Liquid Mercury")
+            };
+            const auto name = y2k::tr (s.displayName);
+            const int saved = PinkXP::getSkinVariant (s.id);
+            juce::PopupMenu::Item parent;
+            parent.text = name + "  /  " + labels[saved];
+            parent.isTicked = s.id == active;
+            parent.subMenu = std::make_unique<juce::PopupMenu>();
+
+            int widest = 0;
+            for (int i = 0; i < 2; ++i)
+            {
+                if (i != 0) parent.subMenu->addSeparator();
+                juce::PopupMenu::Item choice (labels[i]);
+                choice.itemID = (pixel ? classic : silver) + i;
+                choice.isTicked = parent.isTicked && i == saved;
+                auto* row = new ChoiceRow (s.id, i, labels[i]);
+                choice.customComponent = row;
+                widest = juce::jmax (widest, row->choiceWidth());
+                parent.subMenu->addItem (std::move (choice));
+            }
+            parent.customComponent = new ChoiceRow (s.id, saved, name, labels[saved], widest);
+            menu.addItem (std::move (parent));
+        }
+        menu.addSeparator();
+        menu.addItem (matchColoursItem, y2k::tr ("Match colors to style"), true, matchColours());
+    }
+
+    // Only an explicit menu choice may replace the current palette. Loading
+    // projects, workshop items and undo snapshots still uses restoreSkin directly.
+    inline bool applyChoice (int result)
+    {
+        if (result == matchColoursItem)
+        {
+            setMatchColours (! matchColours());
+            return true;
+        }
+
+        const bool pixel = result == classic || result == luna;
+        const bool metal = result == silver || result == mercury;
+        if (! pixel && ! metal && (result < 3 || result > 6))
+            return false;
+
+        const auto skin = pixel ? PinkXP::SkinId::pinkXP : metal ? PinkXP::SkinId::chrome
+                                                                 : PinkXP::skinFromInt (result - 1);
+        const int variant = pixel ? result - classic : metal ? result - silver : -1;
+        if (skin == PinkXP::getCurrentSkin() && (variant < 0 || variant == PinkXP::getSkinVariant (skin)))
+            return true;
+
+        const bool match = (pixel || metal || skin == PinkXP::SkinId::glass) && matchColours();
+        if (match)
+            PalettePanel::capturePreviousPaletteSnapshot();
+        if (variant >= 0)
+            PinkXP::applySkinVariant (skin, variant);
+        else
+            PinkXP::applySkin (skin);
+        if (match)
+            PinkXP::applyMatchingSkinPalette();
+        return true;
+    }
+}

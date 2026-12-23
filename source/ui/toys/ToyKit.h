@@ -502,6 +502,8 @@ private:
 
     struct ThemeBakeParams
     {
+        bool            liquid = false;
+        juce::Colour    caustic;
         PinkXP::ThemeId themeId = PinkXP::ThemeId::blackPink;
         float           duotoneStrength = 0.55f;
         juce::Colour    darkC;

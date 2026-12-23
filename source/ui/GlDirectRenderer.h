@@ -10,6 +10,8 @@
 
 #include "source/diag/Y2KDiagLog.h"
 #include "source/ui/GlDirectModule.h"
+#include "source/ui/GlLiquidLens.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/Y2KLogging.h"
@@ -165,7 +167,7 @@ public:
             texShader_.reset();
         }
 
-        // 轻量画布视觉风格后处理着色器（CRT 扫描线+暗角 / Glass 顶部穹顶高光 / Neon 柔光内沿）
+        // 轻量画布视觉风格后处理着色器（CRT 扫描线+暗角 / Neon 柔光内沿）
         const char* fxVs =
             "attribute vec2 position;\n"
             "attribute vec2 texCoord;\n"
@@ -1039,6 +1041,24 @@ public:
             }
         }
 
+        if (! isTransparentBackdrop && PinkXP::Liquid::enabled() && ! mod.isPanelChromeHidden()
+            && PinkXP::Liquid::spacious (mod.getLocalBounds()))
+        {
+            const auto pos = hostComponent.getLocalPoint (&mod, juce::Point<int>());
+            const auto title = PinkXP::Liquid::titleBounds (mod.getLocalBounds());
+            auto sample = ! snap->canvasLocal.isEmpty() ? snap->canvasLocal : snap->texTargetRect;
+            if (sample.isEmpty()) sample = mod.getContentBounds();
+            sample = sample.getIntersection (mod.getContentBounds());
+            if (sample.getHeight() > 0)
+            {
+                sample.setHeight (juce::jmin (sample.getHeight(), title.getHeight() * 2));
+                const auto src = GlLiquidLens::toPixels (sample + pos, dpiScale, hostPhysH);
+                const auto dst = GlLiquidLens::toPixels (title + pos, dpiScale, hostPhysH);
+                if (! hasHostClip || (hostClipPx.contains (src) && hostClipPx.contains (dst)))
+                    drawLens (src, dst, vw, vh, false);
+            }
+        }
+
         if (needUpload)
             gpu.lastUploadedVersion = snap->version;
 
@@ -1105,9 +1125,16 @@ public:
     }
 
     // GL 线程（openGLContextClosing）：释放本上下文拥有的全部 GL 对象
+    void drawPresetLens (juce::Rectangle<int> area, float scale, int vw, int vh)
+    {
+        const auto px = GlLiquidLens::toPixels (area, scale, vh);
+        drawLens (px, px, vw, vh, true);
+    }
+
     void releaseAll()
     {
         using namespace juce::gl;
+        lens_.release();
 
         if (vao_ != 0)     { glDeleteVertexArrays (1, &vao_);     vao_ = 0; }
         if (quadVbo_ != 0) { glDeleteBuffers (1, &quadVbo_);      quadVbo_ = 0; }
@@ -1143,6 +1170,38 @@ public:
     }
 
 private:
+    GlLiquidLens lens_;
+
+    void drawLens (juce::Rectangle<int> src, juce::Rectangle<int> dest, int vw, int vh, bool banner)
+    {
+        using namespace juce::gl;
+        const juce::Rectangle<int> viewport (vw, vh);
+        if (! isReady() || src.isEmpty() || dest.isEmpty() || ! viewport.contains (src) || ! viewport.contains (dest))
+            return;
+
+        glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
+        if (! lens_.prepare (src, dest, banner)) return;
+        glViewport (0, 0, vw, vh);
+        glDisable (GL_SCISSOR_TEST);
+        glBindVertexArray (vao_);
+        const float l = 2.f * (float) dest.getX() / (float) vw - 1.f;
+        const float r = 2.f * (float) dest.getRight() / (float) vw - 1.f;
+        const float b = 2.f * (float) dest.getY() / (float) vh - 1.f;
+        const float t = 2.f * (float) dest.getBottom() / (float) vh - 1.f;
+        const float strip[] = { l, b, 0, 0, r, b, 1, 0, l, t, 0, 1, r, t, 1, 1 };
+        const auto offset = streamQuadBytes (strip, sizeof (strip));
+        glVertexAttribPointer (0, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) offset);
+        glVertexAttribPointer (1, 2, GL_FLOAT, GL_FALSE, 16, (const void*) (uintptr_t) (offset + 8u));
+        glEnableVertexAttribArray (0);
+        glEnableVertexAttribArray (1);
+        glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray (0);
+        glDisableVertexAttribArray (1);
+        glBindTexture (GL_TEXTURE_2D, 0);
+        shader_->use();
+
+    }
+
     struct ModuleGpuState
     {
         unsigned     glVbo = 0;

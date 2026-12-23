@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -10,6 +11,7 @@
 namespace
 {
 constexpr int kTimerHz = 10;
+    constexpr double kReleaseMs = 185.0;
 
 const juce::Colour kRecRed { 0xffe8403c };
 
@@ -388,8 +390,9 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
     r.header = area.removeFromTop (PinkXP::ui (14));
 
     const bool pureMeter = isMeterOnlyMode();
-    const bool showActions = ! pureMeter && hasSavedAudioActions();
-    if (showActions)
+    // Keep the glass key centred when the first successful save reveals file actions.
+    const bool reserveFooter = ! pureMeter && (hasSavedAudioActions() || PinkXP::Liquid::enabled());
+    if (reserveFooter)
     {
         const int actionH = PinkXP::ui (area.getHeight() >= PinkXP::ui (168) ? 20 : 18);
         r.footer = area.removeFromBottom (actionH);
@@ -546,16 +549,15 @@ juce::Rectangle<int> RecorderModule::getChromaKeyCanvas()
 void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     const auto& tokens      = PinkXP::getSkinTokens();
-    const bool chromaKey    = tokens.isChromaKey;
-    const bool hideControls = isMeterOnlyMode()
-                              || (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this));
+    const bool chromaKey    = tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate();
+    const bool hideControls = isMeterOnlyMode() || PinkXP::shouldHideModuleChrome (*this);
 
     if (PinkXP::isGreenScreenBackdrop())
     {
         g.setColour (PinkXP::chromaKeyGreen());
         g.fillRect (contentBounds);
     }
-    else if (! PinkXP::isTransparentBackdrop())
+    else if (! PinkXP::isTransparentBackdrop() || PinkXP::Liquid::keepsBackplate())
     {
         PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
@@ -785,6 +787,16 @@ void RecorderModule::paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area
     if (cell <= 0)
         return;
 
+    if (PinkXP::Liquid::enabled())
+    {
+        const auto t = dotReleasedMs < 0.0 ? 1.f : juce::jlimit (0.f, 1.f, (float)
+            ((juce::Time::getMillisecondCounterHiRes() - dotReleasedMs) / kReleaseMs));
+        const float pressure = pressed ? 1.f : t >= 1.f ? 0.f
+            : (1.f - t) * std::exp (-3.3f * t) * std::cos (6.1f * t);
+        PinkXP::Liquid::drawRecordKey (g, computeDotSquare (area), taking, pressure);
+        return;
+    }
+
     const auto& tokens = PinkXP::getSkinTokens();
     const juce::Rectangle<int> square (cell * kDotCells, cell * kDotCells);
     const auto origin = square.withCentre (area.getCentre()).getPosition();
@@ -876,7 +888,7 @@ void RecorderModule::paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area
     {
         if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
         {
-            // Frutiger Aero 宝石红玻璃 REC 实体晶珠按键：磨砂晶环 + 凸面红宝石球 + 穹顶高光 + 底部折光反弹
+            // Keep the recording colour independent of the selected theme.
             const float dia    = (float) (cell * kDotCells) * 0.86f;
             const float bezelW = juce::jlimit (2.6f, 5.5f, dia * 0.115f);
             const juce::Rectangle<float> baseCirc ((float) area.getCentreX() - dia * 0.5f,
@@ -1322,6 +1334,11 @@ void RecorderModule::mouseUp (const juce::MouseEvent& e)
 
     // 录制状态已在 mouseDown 切换；松手只回到「录制中 / 未录制」的常态外观
     dotPressed = false;
+    if (PinkXP::Liquid::enabled())
+    {
+        dotReleasedMs = juce::Time::getMillisecondCounterHiRes();
+        startTimerHz (60);
+    }
 
     const auto hit = getDotHitBounds();
     if (! hit.isEmpty())
@@ -1429,6 +1446,19 @@ void RecorderModule::toggleTake()
 // ==========================================================
 void RecorderModule::timerCallback()
 {
+    if (dotReleasedMs >= 0.0)
+    {
+        const bool moving = ! dotPressed && PinkXP::Liquid::enabled()
+            && juce::Time::getMillisecondCounterHiRes() - dotReleasedMs < kReleaseMs;
+        const auto hit = getDotHitBounds();
+        if (! hit.isEmpty())
+            repaint (hit);
+        if (moving)
+            return; // Keep the faster refresh local to the release, without polling the disk.
+        dotReleasedMs = -1.0;
+        startTimerHz (kTimerHz);
+    }
+
     const bool fileChanged = syncSavedFileFromRecorder();
 
     if (! isVisuallyActiveInWorkspace())

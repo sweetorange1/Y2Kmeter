@@ -1,7 +1,10 @@
 #include "source/ui/PresetAccordionPopup.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/ui/AcidMetal.h"
 #include "source/ui/BackdropMenuWidgets.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 
@@ -23,6 +26,184 @@ namespace
     constexpr int kMinPopupW       = 310;
     constexpr int kMaxPopupW       = 430;
     constexpr int kMaxPopupH       = 680;
+
+    // The list is a separate opaque component. Resolve the same palette for each
+    // paint pass so the viewport, sticky controls and floating panes stay in sync.
+    struct PresetSurface
+    {
+        using Rect = juce::Rectangle<int>;
+        using Colour = juce::Colour;
+        using Glass = PinkXP::Liquid::Surface;
+
+        const bool glass = PinkXP::Liquid::enabled();
+        const bool metal = PinkXP::Metal::enabled();
+        const bool desktop = PinkXP::Desktop::enabled();
+        const bool themed = glass || metal || desktop;
+        const Colour paper = desktop ? PinkXP::Desktop::dialogPaper() : PinkXP::face;
+        const Colour field = desktop ? PinkXP::Desktop::menuPaper() : PinkXP::content;
+        const Colour ink = desktop ? PinkXP::Desktop::bodyInk() : PinkXP::readableInkOn (paper);
+        const Colour accent = desktop ? PinkXP::Desktop::menuHighlight() : PinkXP::sel;
+        const Colour fieldInk = PinkXP::readableInkOn (field);
+
+        void frame (juce::Graphics& g, Rect bounds) const
+        {
+            if (desktop)
+                PinkXP::Desktop::dialogFrame (g, bounds);
+            else if (glass)
+            {
+                g.fillAll (paper);
+                PinkXP::Liquid::drawSurface (g, bounds.toFloat(), Glass::panel, paper, accent,
+                                             (float) PinkXP::ui (9));
+            }
+            else if (metal)
+            {
+                PinkXP::Metal::drawBar (g, bounds, true);
+                g.setColour (paper);
+                g.fillRect (bounds.reduced (3));
+                g.setColour (ink.withAlpha (.46f));
+                g.drawRect (bounds.reduced (2));
+            }
+            else
+            {
+                PinkXP::drawRaised (g, bounds, PinkXP::face);
+                g.setColour (PinkXP::dark);
+                g.drawRect (bounds, kBorderPx);
+            }
+        }
+
+        void well (juce::Graphics& g, Rect bounds, bool focused = false) const
+        {
+            if (glass)
+                PinkXP::Liquid::drawSurface (g, bounds.toFloat(), Glass::well, field, accent,
+                                             (float) PinkXP::ui (8));
+            else if (desktop && PinkXP::Desktop::luna())
+            {
+                g.setColour (field);
+                g.fillRect (bounds);
+                g.setColour (accent.withAlpha (.68f));
+                g.drawRect (bounds);
+            }
+            else
+                PinkXP::drawSunken (g, bounds, field);
+
+            if (focused)
+            {
+                g.setColour (accent);
+                if (glass)
+                    g.drawRoundedRectangle (bounds.toFloat().reduced (.6f), (float) PinkXP::ui (8), 1.2f);
+                else
+                    g.drawRect (bounds);
+            }
+        }
+
+        // Reserve the most reflective surfaces for the group headers. The action
+        // keys use the body palette and the longer lists use a quieter selection.
+        Colour header (juce::Graphics& g, Rect bounds, bool hot, bool open) const
+        {
+            const auto r = bounds.reduced (0, 1);
+            if (desktop)
+            {
+                if (open || hot)
+                {
+                    PinkXP::Desktop::drawBar (g, r);
+                    if (hot)
+                    {
+                        g.setColour (juce::Colours::white.withAlpha (.7f));
+                        g.drawRect (r.reduced (2));
+                    }
+                    return PinkXP::Desktop::textColour();
+                }
+                PinkXP::Desktop::drawControl (g, r, paper, false, false);
+                return ink;
+            }
+            if (metal)
+            {
+                PinkXP::Metal::drawPlate (g, r);
+                if (hot || open)
+                {
+                    g.setColour (accent.withAlpha (hot ? .29f : .17f));
+                    g.fillRect (r.reduced (1));
+                    g.setColour (accent);
+                    g.fillRect (r.withWidth (PinkXP::ui (3)));
+                }
+                return PinkXP::Metal::textColour();
+            }
+            const auto base = paper.interpolatedWith (accent, hot ? .26f : open ? .14f : .0f);
+            PinkXP::Liquid::drawSurface (g, r.toFloat(), Glass::band, base, accent, (float) PinkXP::ui (8));
+            if (hot || open)
+            {
+                g.setColour (accent.withAlpha (hot ? .95f : .66f));
+                g.drawRoundedRectangle (r.toFloat().reduced (.6f), (float) PinkXP::ui (8), 1.2f);
+            }
+            return PinkXP::readableInkOn (base);
+        }
+
+        Colour key (juce::Graphics& g, Rect r, bool hot, bool primary) const
+        {
+            if (desktop)
+            {
+                PinkXP::Desktop::drawControl (g, r, paper, false, hot, primary);
+                return ink;
+            }
+            const auto base = PinkXP::btnFace.interpolatedWith (accent, hot ? .22f : primary ? .14f : 0.f);
+            if (glass)
+                PinkXP::Liquid::drawControl (g, r, base, false, hot, primary);
+            else
+                PinkXP::Metal::drawControl (g, r, base, false, hot, primary);
+            return PinkXP::readableInkOn (base);
+        }
+
+        Colour option (juce::Graphics& g, Rect r, bool hot, bool active) const
+        {
+            const auto base = hot ? accent : active ? field.interpolatedWith (accent, .23f) : field;
+            if (glass && (hot || active))
+                PinkXP::Liquid::drawSurface (g, r.toFloat(), Glass::key, base, accent, (float) PinkXP::ui (7));
+            else
+            {
+                g.setColour (base);
+                if (glass)
+                    g.fillRoundedRectangle (r.toFloat().reduced (.5f), (float) PinkXP::ui (6));
+                else
+                    g.fillRect (r);
+                if (metal)
+                {
+                    g.setColour (PinkXP::readableInkOn (base).withAlpha (.15f));
+                    g.fillRect (r.withTop (r.getBottom() - 1));
+                }
+            }
+            if (active && ! hot)
+            {
+                g.setColour (accent);
+                if (glass)
+                    g.drawRoundedRectangle (r.toFloat().reduced (.5f), (float) PinkXP::ui (7), 1.f);
+                else
+                    g.drawRect (r);
+            }
+            return hot || active ? PinkXP::readableInkOn (base) : fieldInk;
+        }
+
+        void badge (juce::Graphics& g, Rect r, bool hot, bool active, Colour normal, Colour normalInk) const
+        {
+            const auto base = themed ? (hot ? paper : active ? accent : field.interpolatedWith (ink, .10f))
+                                     : (hot ? PinkXP::dark : active ? PinkXP::sel : normal);
+            g.setColour (base);
+            if (glass || metal)
+            {
+                const float radius = (float) r.getHeight() * .5f;
+                g.fillRoundedRectangle (r.toFloat(), radius);
+                g.setColour (PinkXP::readableInkOn (base).withAlpha (.20f));
+                g.drawRoundedRectangle (r.toFloat().reduced (.5f), radius, 1.f);
+            }
+            else
+            {
+                g.fillRect (r);
+                g.setColour (desktop ? ink.withAlpha (.43f) : PinkXP::dark);
+                g.drawRect (r);
+            }
+            g.setColour (themed ? PinkXP::readableInkOn (base)
+                                : hot ? juce::Colours::white : active ? PinkXP::selInk : normalInk);
+        }
+    };
 
     // Crisp 14x14 pixel-snapped hard-edge Y2K icon drawer (pure integer geometry, 0px corners, zero gradients/tofu)
     void drawY2KPixelIcon (juce::Graphics& g,
@@ -466,30 +647,28 @@ public:
         if (b.isEmpty())
             return;
 
-        PinkXP::drawRaised (g, b, PinkXP::face);
-        g.setColour (PinkXP::dark);
-        g.drawRect (b, 2);
+        const PresetSurface skin;
+        skin.frame (g, b);
 
         auto area = b.reduced (PinkXP::ui (8), PinkXP::ui (6));
 
         // 1) Top header: preset title + form-factor tag
         auto hdr = area.removeFromTop (PinkXP::ui (18));
+        const auto titleInk = skin.themed ? skin.header (g, hdr.expanded (2, 2), false, true) : skin.ink;
+        if (skin.themed)
+            hdr.reduce (PinkXP::ui (4), 0);
         if (item_.formFactorTag.isNotEmpty())
         {
             const auto tagFont = PinkXP::getNoteFont (9.5f, juce::Font::bold);
             const int tagW = juce::GlyphArrangement::getStringWidthInt (tagFont, item_.formFactorTag) + PinkXP::ui (10);
             auto tagRc = hdr.removeFromRight (tagW).reduced (0, 1);
-            g.setColour (PinkXP::sel);
-            g.fillRect (tagRc);
-            g.setColour (PinkXP::dark);
-            g.drawRect (tagRc, 1);
-            g.setColour (PinkXP::selInk);
+            skin.badge (g, tagRc, false, true, PinkXP::sel, PinkXP::selInk);
             g.setFont (tagFont);
             g.drawText (item_.formFactorTag, tagRc, juce::Justification::centred, false);
             hdr.removeFromRight (PinkXP::ui (4));
         }
 
-        g.setColour (PinkXP::readableInkOn (PinkXP::face));
+        g.setColour (titleInk);
         PinkXP::SymbolGlyphs::drawText (g, item_.label, hdr,
                                         juce::Justification::centredLeft,
                                         PinkXP::getNoteFont (11.5f, juce::Font::bold));
@@ -501,7 +680,7 @@ public:
         area.removeFromBottom (PinkXP::ui (4));
 
         // 3) Wireframe stage well (proportional aspect fit inside sunken well)
-        PinkXP::drawSunken (g, area, PinkXP::content);
+        skin.well (g, area);
         const auto stageOuter = area.reduced (PinkXP::ui (6));
         if (! stageOuter.isEmpty())
         {
@@ -520,9 +699,10 @@ public:
                                               stageOuter.getCentreY() - stageH / 2,
                                               stageW, stageH);
 
-            g.setColour (PinkXP::face);
+            g.setColour (skin.paper);
             g.fillRect (stage);
-            g.setColour (PinkXP::dark);
+            const auto edge = skin.themed ? skin.ink.withAlpha (.55f) : PinkXP::dark;
+            g.setColour (edge);
             g.drawRect (stage, 1);
 
             const auto innerStage = stage.reduced (1);
@@ -540,7 +720,8 @@ public:
                 if (tr.isEmpty())
                     continue;
 
-                const auto tileBg = t.isPrimary
+                const auto tileBg = skin.themed ? skin.field.interpolatedWith (skin.accent, t.isPrimary ? .30f : .08f)
+                                    : t.isPrimary
                                         ? PinkXP::sel.withAlpha (0.28f).overlaidWith (PinkXP::btnFace.withAlpha (0.72f))
                                         : PinkXP::btnFace;
                 g.setColour (tileBg);
@@ -549,11 +730,11 @@ public:
                 // Top 2px mini module title strip
                 if (tr.getHeight() >= 8)
                 {
-                    g.setColour (t.isPrimary ? PinkXP::sel : PinkXP::sel.withAlpha (0.62f));
+                    g.setColour (t.isPrimary ? skin.accent : skin.accent.withAlpha (0.62f));
                     g.fillRect (tr.getX(), tr.getY(), tr.getWidth(), 2);
                 }
 
-                g.setColour (PinkXP::dark);
+                g.setColour (edge);
                 g.drawRect (tr, 1);
 
                 if (t.shortTag.isNotEmpty() && tr.getWidth() >= 22 && tr.getHeight() >= 12)
@@ -567,7 +748,7 @@ public:
         // 4) Module summary text
         if (item_.moduleSummary.isNotEmpty())
         {
-            g.setColour (PinkXP::readableInkOn (PinkXP::face).withAlpha (0.86f));
+            g.setColour (skin.ink.withAlpha (0.86f));
             g.setFont (PinkXP::getNoteFont (9.8f, juce::Font::plain));
             g.drawFittedText (item_.moduleSummary, summaryRc, juce::Justification::topLeft, 2, 0.90f);
         }
@@ -811,23 +992,28 @@ public:
         if (b.isEmpty())
             return;
 
-        PinkXP::drawRaised (g, b, PinkXP::face);
-        g.setColour (PinkXP::dark);
-        g.drawRect (b, kBorderPx);
+        const PresetSurface skin;
+        skin.frame (g, b);
 
         // Top accent header bar
-        g.setColour (PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.20f));
-        g.fillRect (headerBounds_);
-        g.setColour (PinkXP::dark.withAlpha (0.75f));
-        g.drawRect (headerBounds_, 1);
+        auto titleInk = PinkXP::readableInkOn (PinkXP::btnFace);
+        if (skin.themed)
+            titleInk = skin.header (g, headerBounds_, false, true);
+        else
+        {
+            g.setColour (PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.20f));
+            g.fillRect (headerBounds_);
+            g.setColour (PinkXP::dark.withAlpha (0.75f));
+            g.drawRect (headerBounds_, 1);
+        }
 
         const auto hdrFont = PinkXP::getNoteFont (10.6f, juce::Font::bold);
         auto hdrTextRc = headerBounds_.reduced (PinkXP::ui (6), 0);
         const auto hdrIconSlot = hdrTextRc.removeFromLeft (PinkXP::ui (15));
         hdrTextRc.removeFromLeft (PinkXP::ui (5));
         drawY2KPixelIcon (g, hdrIconSlot, PresetAccordionIcon::backdropOptions,
-                          PinkXP::readableInkOn (PinkXP::btnFace), PinkXP::sel, false);
-        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+                          titleInk, skin.accent, skin.themed);
+        g.setColour (titleInk);
         PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Transparent / Green Screen Options"),
                                         hdrTextRc, juce::Justification::centredLeft, hdrFont);
 
@@ -835,14 +1021,14 @@ public:
         const int innerW = juce::jmax (40, getWidth() - innerX * 2);
         for (int s = 0; s < 3; ++s)
         {
-            g.setColour (PinkXP::shdw);
+            g.setColour (skin.themed ? skin.ink.withAlpha (.24f) : PinkXP::shdw);
             g.fillRect (innerX, sepY_[s], innerW, 1);
-            g.setColour (PinkXP::hl);
+            g.setColour (skin.themed ? juce::Colours::white.withAlpha (.44f) : PinkXP::hl);
             g.fillRect (innerX, sepY_[s] + 1, innerW, 1);
         }
 
         const auto secFont = PinkXP::getNoteFont (10.0f, juce::Font::bold);
-        g.setColour (PinkXP::ink.withAlpha (0.80f));
+        g.setColour ((skin.themed ? skin.ink : PinkXP::ink).withAlpha (0.80f));
         PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Window Chrome"),
                                         secBounds_[0].reduced (PinkXP::ui (6), 0),
                                         juce::Justification::centredLeft, secFont);
@@ -906,7 +1092,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (PinkXP::face);
+        g.fillAll (PresetSurface().paper);
         owner_.paintListRows (g, g.getClipBounds());
     }
 
@@ -939,6 +1125,7 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
     setOpaque (true);
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (true);
+    setRepaintsOnMouseActivity (true);
     setLookAndFeel (&getPinkXPLookAndFeel());
     getProperties().set ("toy.optOut", true);
 
@@ -956,15 +1143,17 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
     if (! state_.groups.empty())
     {
         searchEditor_ = std::make_unique<SearchInputEditor> (*this);
+        const PresetSurface skin;
+        const auto text = skin.themed ? skin.fieldInk : PinkXP::ink;
         PinkXP::styleSafeTextEditor (*searchEditor_,
                                      PinkXP::getNoteFont (11.5f, juce::Font::plain),
-                                     PinkXP::ink,
+                                     text,
                                      juce::Colours::transparentBlack,
-                                     PinkXP::sel,
-                                     PinkXP::selInk);
+                                     skin.accent,
+                                     skin.themed ? PinkXP::readableInkOn (skin.accent) : PinkXP::selInk);
         searchEditor_->setBorder (juce::BorderSize<int> (1, 2, 1, 2));
         searchEditor_->setTextToShowWhenEmpty (y2k::tr ("Search presets or modules..."),
-                                               PinkXP::ink.withAlpha (0.45f));
+                                               text.withAlpha (skin.themed ? .62f : .45f));
         searchEditor_->onTextChange = [this]()
         {
             if (searchEditor_ != nullptr)
@@ -1223,6 +1412,7 @@ void PresetAccordionPopup::setSearchQueryText (const juce::String& query)
 
     if (listViewport_ != nullptr)
         listViewport_->setViewPosition (0, 0);
+    searchClearHovered_   = false;
     hoveredRow_           = state_.focusedRowIndex;
     hoveredHeaderUtilIdx_ = -1;
     if (desktopPopup_)
@@ -1793,19 +1983,23 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
     if (bounds.isEmpty())
         return;
 
-    // 1) Crisp Charter-compliant hard chassis (2px border, 0px corners, zero gradients)
-    g.setColour (PinkXP::face);
-    g.fillRect (bounds);
-    g.setColour (PinkXP::dark);
-    g.drawRect (bounds, kBorderPx);
-
+    const PresetSurface skin;
     const auto inner = bounds.reduced (kBorderPx);
-    g.setColour (PinkXP::hl);
-    g.fillRect (inner.getX(), inner.getY(), inner.getWidth(), 1);
-    g.fillRect (inner.getX(), inner.getY(), 1, inner.getHeight());
-    g.setColour (PinkXP::shdw);
-    g.fillRect (inner.getX(), inner.getBottom() - 1, inner.getWidth(), 1);
-    g.fillRect (inner.getRight() - 1, inner.getY(), 1, inner.getHeight());
+    if (skin.themed)
+        skin.frame (g, bounds);
+    else
+    {
+        g.setColour (PinkXP::face);
+        g.fillRect (bounds);
+        g.setColour (PinkXP::dark);
+        g.drawRect (bounds, kBorderPx);
+        g.setColour (PinkXP::hl);
+        g.fillRect (inner.getX(), inner.getY(), inner.getWidth(), 1);
+        g.fillRect (inner.getX(), inner.getY(), 1, inner.getHeight());
+        g.setColour (PinkXP::shdw);
+        g.fillRect (inner.getX(), inner.getBottom() - 1, inner.getWidth(), 1);
+        g.fillRect (inner.getRight() - 1, inner.getY(), 1, inner.getHeight());
+    }
 
     juce::Graphics::ScopedSaveState clip (g);
     g.reduceClipRegion (inner.reduced (1));
@@ -1832,16 +2026,20 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
         const bool isHot = u.enabled && (ui == hoveredHeaderUtilIdx_
                                          || (matchingRowIdx >= 0 && (matchingRowIdx == hoveredRow_
                                                                      || matchingRowIdx == state_.focusedRowIndex)));
-        if (isHot)
+        const bool primary = u.icon == PresetAccordionIcon::restorePrevious;
+        auto textCol = isHot ? PinkXP::selInk : PinkXP::readableInkOn (cell.paired || primary ? PinkXP::btnFace : PinkXP::face);
+        if (skin.themed)
+            textCol = skin.key (g, rc, isHot, primary);
+        else if (isHot)
         {
             g.setColour (PinkXP::sel);
             g.fillRect (rc);
             g.setColour (PinkXP::dark);
             g.drawRect (rc, 1);
         }
-        else if (cell.paired || u.icon == PresetAccordionIcon::restorePrevious)
+        else if (cell.paired || primary)
         {
-            const auto cellBg = (u.icon == PresetAccordionIcon::restorePrevious)
+            const auto cellBg = primary
                                     ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f)
                                     : PinkXP::btnFace;
             g.setColour (cellBg);
@@ -1850,17 +2048,15 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             g.drawRect (rc, 1);
         }
 
-        const auto baseBg = isHot ? PinkXP::sel
-                                  : ((cell.paired || u.icon == PresetAccordionIcon::restorePrevious) ? PinkXP::btnFace : PinkXP::face);
-        const auto textCol = ! u.enabled ? PinkXP::ink.withAlpha (0.42f)
-                                         : (isHot ? PinkXP::selInk : PinkXP::readableInkOn (baseBg));
+        if (! u.enabled)
+            textCol = (skin.themed ? textCol : PinkXP::ink).withAlpha (.42f);
         auto textRc = rc.reduced (PinkXP::ui (6), 0);
         if (u.icon != PresetAccordionIcon::none)
         {
             const auto iconSlot = textRc.removeFromLeft (PinkXP::ui (17));
             textRc.removeFromLeft (PinkXP::ui (5));
             drawY2KPixelIcon (g, iconSlot, u.icon, textCol,
-                              u.enabled ? PinkXP::sel : PinkXP::ink.withAlpha (0.35f), isHot);
+                              u.enabled ? skin.accent : textCol.withAlpha (0.35f), isHot);
         }
         g.setColour (textCol);
         PinkXP::SymbolGlyphs::drawText (g, u.label, textRc, juce::Justification::centredLeft, utilFont);
@@ -1885,12 +2081,16 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
                               : ((state_.backdropExpanded || nonDefaultActive)
                                      ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.18f)
                                      : PinkXP::btnFace);
-        g.setColour (bhBg);
-        g.fillRect (backdropHeaderBounds_);
-        g.setColour (nonDefaultActive && ! bhHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.80f));
-        g.drawRect (backdropHeaderBounds_, 1);
-
-        const auto bhFg = bhHot ? PinkXP::selInk : PinkXP::readableInkOn (bhBg);
+        auto bhFg = bhHot ? PinkXP::selInk : PinkXP::readableInkOn (bhBg);
+        if (skin.themed)
+            bhFg = skin.header (g, backdropHeaderBounds_, bhHot, state_.backdropExpanded);
+        else
+        {
+            g.setColour (bhBg);
+            g.fillRect (backdropHeaderBounds_);
+            g.setColour (nonDefaultActive && ! bhHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.80f));
+            g.drawRect (backdropHeaderBounds_, 1);
+        }
         auto work = backdropHeaderBounds_.reduced (PinkXP::ui (6), 0);
 
         // Hard pixel disclosure triangle on right + active backdrop badge
@@ -1925,13 +2125,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             const int badgeW     = juce::jmin (maxBadgeW, rawBadgeW);
             work.removeFromRight (PinkXP::ui (4));
             const auto badgeRc   = work.removeFromRight (badgeW).reduced (0, PinkXP::ui (4));
-            const auto badgeBg   = bhHot ? PinkXP::dark : (nonDefaultActive ? PinkXP::sel : PinkXP::content);
-            const auto badgeFg   = bhHot ? juce::Colours::white : (nonDefaultActive ? PinkXP::selInk : PinkXP::ink);
-            g.setColour (badgeBg);
-            g.fillRect (badgeRc);
-            g.setColour (PinkXP::dark);
-            g.drawRect (badgeRc, 1);
-            g.setColour (badgeFg);
+            skin.badge (g, badgeRc, bhHot, nonDefaultActive, PinkXP::content, PinkXP::ink);
             PinkXP::SymbolGlyphs::drawText (g, badgeText, badgeRc.reduced (PinkXP::ui (3), 0),
                                             juce::Justification::centred, badgeFont);
             work.removeFromRight (PinkXP::ui (4));
@@ -1939,7 +2133,8 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
 
         const auto iconSlot = work.removeFromLeft (PinkXP::ui (17));
         work.removeFromLeft (PinkXP::ui (5));
-        drawY2KPixelIcon (g, iconSlot, PresetAccordionIcon::backdropMode, bhFg, PinkXP::sel, bhHot);
+        drawY2KPixelIcon (g, iconSlot, PresetAccordionIcon::backdropMode, bhFg, skin.accent,
+                          bhHot || (skin.desktop && state_.backdropExpanded));
         g.setColour (bhFg);
         PinkXP::SymbolGlyphs::drawText (g, state_.backdropGroupTitle, work, juce::Justification::centredLeft, utilFont);
 
@@ -1948,7 +2143,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             const int railX  = backdropHeaderBounds_.getX() + PinkXP::ui (5);
             const int railY0 = backdropHeaderBounds_.getBottom() + 1;
             const int railY1 = backdropItemBounds_.back().getBottom();
-            g.setColour (PinkXP::sel);
+            g.setColour (skin.accent);
             g.fillRect (railX, railY0, 2, juce::jmax (1, railY1 - railY0));
 
             const auto itemFont = PinkXP::getNoteFont (11.4f, juce::Font::plain);
@@ -1967,12 +2162,16 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
                                        : ((rl.row.active || flyoutActive)
                                               ? PinkXP::content.interpolatedWith (PinkXP::sel, 0.22f)
                                               : PinkXP::content);
-                g.setColour (bg);
-                g.fillRect (rc);
-                g.setColour ((rl.row.active || flyoutActive) && ! isHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.65f));
-                g.drawRect (rc, 1);
-
-                const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+                auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+                if (skin.themed)
+                    fg = skin.option (g, rc, isHot, rl.row.active || flyoutActive);
+                else
+                {
+                    g.setColour (bg);
+                    g.fillRect (rc);
+                    g.setColour ((rl.row.active || flyoutActive) && ! isHot ? PinkXP::sel : PinkXP::dark.withAlpha (0.65f));
+                    g.drawRect (rc, 1);
+                }
                 auto textRc = rc.reduced (PinkXP::ui (6), 0);
                 if (rl.row.active)
                 {
@@ -1983,11 +2182,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
                     {
                         const auto tagRc = textRc.removeFromRight (tagW).reduced (0, PinkXP::ui (4));
                         textRc.removeFromRight (PinkXP::ui (4));
-                        g.setColour (isHot ? PinkXP::dark : PinkXP::sel);
-                        g.fillRect (tagRc);
-                        g.setColour (PinkXP::dark);
-                        g.drawRect (tagRc, 1);
-                        g.setColour (isHot ? juce::Colours::white : PinkXP::selInk);
+                        skin.badge (g, tagRc, isHot, true, PinkXP::sel, PinkXP::selInk);
                         g.setFont (tagFont);
                         g.drawText (tagStr, tagRc, juce::Justification::centred, false);
                     }
@@ -2009,7 +2204,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
 
                 const auto biIconSlot = textRc.removeFromLeft (PinkXP::ui (16));
                 textRc.removeFromLeft (PinkXP::ui (5));
-                drawY2KPixelIcon (g, biIconSlot, rl.row.icon, fg, PinkXP::sel, isHot);
+                drawY2KPixelIcon (g, biIconSlot, rl.row.icon, fg, skin.accent, isHot);
                 g.setColour (fg);
                 PinkXP::SymbolGlyphs::drawText (g, rl.row.label, textRc,
                                                 juce::Justification::centredLeft,
@@ -2021,23 +2216,21 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
     // 2.2) Sticky Separator between utility strip and search / preset list
     if (separatorY_ >= 0)
     {
-        g.setColour (PinkXP::dark);
-        g.fillRect (inner.getX() + kPadPx, separatorY_ - 1, inner.getWidth() - kPadPx * 2, 2);
+        g.setColour (skin.themed ? skin.ink.withAlpha (.28f) : PinkXP::dark);
+        g.fillRect (inner.getX() + kPadPx, separatorY_ - 1, inner.getWidth() - kPadPx * 2, skin.themed ? 1 : 2);
     }
 
     // 2.5) Sticky Search input bar frame + pixel lens icon + [x] clear button
     if (! searchBarBounds_.isEmpty())
     {
-        PinkXP::drawSunken (g, searchBarBounds_, PinkXP::content);
-        if (searchEditor_ != nullptr && searchEditor_->hasKeyboardFocus (true))
-        {
-            g.setColour (PinkXP::sel);
-            g.drawRect (searchBarBounds_, 1);
-        }
+        skin.well (g, searchBarBounds_, searchEditor_ != nullptr && searchEditor_->hasKeyboardFocus (true));
         const auto lensSlot = searchBarBounds_.withWidth (PinkXP::ui (22));
-        drawSearchLensIcon (g, lensSlot, PinkXP::ink.withAlpha (0.72f));
+        drawSearchLensIcon (g, lensSlot, (skin.themed ? skin.fieldInk : PinkXP::ink).withAlpha (0.72f));
 
-        if (! searchClearBtnBounds_.isEmpty())
+        if (skin.themed && ! searchClearBtnBounds_.isEmpty())
+            PinkXP::drawTitleBarCloseButton (g, searchClearBtnBounds_, searchClearHovered_,
+                                              searchClearHovered_ && isMouseButtonDown());
+        else if (! searchClearBtnBounds_.isEmpty())
         {
             g.setColour (PinkXP::btnFace);
             g.fillRect (searchClearBtnBounds_);
@@ -2052,6 +2245,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
 
 void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea)
 {
+    const PresetSurface skin;
     const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
     const auto countFont  = PinkXP::getNoteFont (10.5f, juce::Font::bold);
     const auto presetFont = PinkXP::getNoteFont (12.0f, juce::Font::plain);
@@ -2075,12 +2269,16 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                                 ? PinkXP::sel
                                 : (rl.row.expanded ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.22f)
                                                    : PinkXP::btnFace);
-            g.setColour (bg);
-            g.fillRect (rc);
-            g.setColour (PinkXP::dark);
-            g.drawRect (rc, 1);
-
-            const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+            auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+            if (skin.themed)
+                fg = skin.header (g, rc, isHot, rl.row.expanded);
+            else
+            {
+                g.setColour (bg);
+                g.fillRect (rc);
+                g.setColour (PinkXP::dark);
+                g.drawRect (rc, 1);
+            }
 
             // Hard pixel disclosure triangle (▸ collapsed / ▾ expanded) — zero glyph tofu!
             const int triSize = juce::jmax (6, PinkXP::ui (7));
@@ -2108,11 +2306,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             const int countW = juce::jmax (PinkXP::ui (30),
                                            (int) std::ceil (juce::GlyphArrangement::getStringWidth (countFont, countStr)) + PinkXP::ui (10));
             const auto badgeRc = work.removeFromRight (countW).reduced (0, PinkXP::ui (5));
-            g.setColour (isHot ? PinkXP::dark : (rl.row.hasActiveChild ? PinkXP::sel : PinkXP::content));
-            g.fillRect (badgeRc);
-            g.setColour (PinkXP::dark);
-            g.drawRect (badgeRc, 1);
-            g.setColour (isHot ? juce::Colours::white : (rl.row.hasActiveChild ? PinkXP::selInk : PinkXP::ink));
+            skin.badge (g, badgeRc, isHot, rl.row.hasActiveChild, PinkXP::content, PinkXP::ink);
             g.setFont (countFont);
             g.drawText (countStr, badgeRc, juce::Justification::centred, false);
 
@@ -2121,7 +2315,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             {
                 const auto iconSlot = work.removeFromLeft (PinkXP::ui (18));
                 work.removeFromLeft (PinkXP::ui (5));
-                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, PinkXP::sel, isHot);
+                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, skin.accent, isHot || (skin.desktop && rl.row.expanded));
             }
             g.setColour (fg);
             PinkXP::SymbolGlyphs::drawText (g, rl.row.label, work, juce::Justification::centredLeft, groupFont);
@@ -2130,7 +2324,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
         {
             if (! rl.row.enabled && rl.row.actionId == 0)
             {
-                g.setColour (PinkXP::ink.withAlpha (0.55f));
+                g.setColour ((skin.themed ? skin.ink : PinkXP::ink).withAlpha (0.55f));
                 PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("No matching presets found"),
                                                 rc.reduced (PinkXP::ui (8), 0),
                                                 juce::Justification::centred, presetFont);
@@ -2142,24 +2336,28 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                                 ? PinkXP::sel
                                 : (rl.row.active ? PinkXP::content.interpolatedWith (PinkXP::sel, 0.20f)
                                                  : PinkXP::content);
-            g.setColour (bg);
-            g.fillRect (itemRc);
+            auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
+            if (skin.themed)
+                fg = skin.option (g, itemRc, isHot, rl.row.active);
+            else
+            {
+                g.setColour (bg);
+                g.fillRect (itemRc);
+                if (isHot || rl.row.active || searching)
+                {
+                    g.setColour (rl.row.active && ! isHot ? PinkXP::sel : PinkXP::dark);
+                    g.drawRect (itemRc, 1);
+                }
+            }
 
             if (! searching)
             {
                 // Left hard vertical tree guide rail
-                g.setColour (PinkXP::sel);
+                g.setColour (skin.accent);
                 g.fillRect (rc.getX() + PinkXP::ui (6), rc.getY(), 2, rc.getHeight());
             }
 
-            if (isHot || rl.row.active || searching)
-            {
-                g.setColour (rl.row.active && ! isHot ? PinkXP::sel : PinkXP::dark);
-                g.drawRect (itemRc, 1);
-            }
-
             auto textRc = itemRc.reduced (PinkXP::ui (7), 0);
-            const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
 
             // Right compact form-factor / active badge
             if (rl.row.active || rl.row.badgeTag.isNotEmpty())
@@ -2171,17 +2369,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                 {
                     const auto tagRc = textRc.removeFromRight (tagW).reduced (0, PinkXP::ui (5));
                     textRc.removeFromRight (PinkXP::ui (4));
-                    const auto tagBg = rl.row.active
-                                           ? (isHot ? PinkXP::dark : PinkXP::sel)
-                                           : (isHot ? PinkXP::dark : PinkXP::btnFace);
-                    const auto tagFg = rl.row.active
-                                           ? (isHot ? juce::Colours::white : PinkXP::selInk)
-                                           : (isHot ? juce::Colours::white : PinkXP::ink.withAlpha (0.82f));
-                    g.setColour (tagBg);
-                    g.fillRect (tagRc);
-                    g.setColour (PinkXP::dark);
-                    g.drawRect (tagRc, 1);
-                    g.setColour (tagFg);
+                    skin.badge (g, tagRc, isHot, rl.row.active, PinkXP::btnFace, PinkXP::ink.withAlpha (.82f));
                     g.setFont (tagFont);
                     g.drawText (tagStr, tagRc, juce::Justification::centred, false);
                 }
@@ -2191,7 +2379,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             {
                 const auto iconSlot = textRc.removeFromLeft (PinkXP::ui (16));
                 textRc.removeFromLeft (PinkXP::ui (5));
-                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, PinkXP::sel, isHot);
+                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, skin.accent, isHot);
             }
             else
             {
@@ -2202,9 +2390,9 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                 const juce::Rectangle<int> gridRc (dotRc.getCentreX() - gSz / 2, dotRc.getCentreY() - gSz / 2, gSz, gSz);
                 if (rl.row.active)
                 {
-                    g.setColour (isHot ? PinkXP::selInk : PinkXP::sel);
+                    g.setColour (isHot ? fg : skin.accent);
                     g.fillRect (gridRc);
-                    g.setColour (PinkXP::dark);
+                    g.setColour (skin.themed ? fg.withAlpha (.5f) : PinkXP::dark);
                     g.drawRect (gridRc, 1);
                 }
                 else
@@ -2226,6 +2414,12 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
 
 void PresetAccordionPopup::handlePointerMove (juce::Point<int> popupPt)
 {
+    const bool onClear = searchClearBtnBounds_.contains (popupPt);
+    if (searchClearHovered_ != onClear)
+    {
+        searchClearHovered_ = onClear;
+        repaint (searchClearBtnBounds_);
+    }
     const int utilIdx = headerUtilIndexAt (popupPt);
     const int idx     = rowIndexAt (popupPt);
     if (idx != hoveredRow_ || utilIdx != hoveredHeaderUtilIdx_)
@@ -2244,6 +2438,11 @@ void PresetAccordionPopup::handlePointerMove (juce::Point<int> popupPt)
 
 void PresetAccordionPopup::handlePointerExit()
 {
+    if (searchClearHovered_)
+    {
+        searchClearHovered_ = false;
+        repaint (searchClearBtnBounds_);
+    }
     if (hoveredRow_ != -1 || hoveredHeaderUtilIdx_ != -1)
     {
         hoveredRow_           = -1;

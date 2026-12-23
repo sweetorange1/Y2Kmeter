@@ -570,6 +570,20 @@ void testUtilityRecorderMilkdropAndStates (AnalyserHub& hub)
         check (r.boundsAfterDrag.getWidth() == 190 && ! taking && ! mod.isTakingForTest(),
                "RecorderModule compact right edge resizes without starting recording",
                "got " + r.boundsAfterDrag.toString());
+
+        const auto oldSkin = PinkXP::getCurrentSkin();
+        PinkXP::applySkin (PinkXP::SkinId::glass);
+        bool stable = true;
+        for (const int h : { 170, 245, 370 })
+        {
+            mod.setSize (250, h);
+            mod.setLastSavedAudioFileForTest ({});
+            const auto idleHit = mod.getDotHitBoundsForTest();
+            mod.setLastSavedAudioFileForTest (juce::File::getCurrentWorkingDirectory().getChildFile ("fixture.wav"));
+            stable &= ! idleHit.isEmpty() && idleHit == mod.getDotHitBoundsForTest();
+        }
+        check (stable, "Glass recorder stays centred when the first saved-file actions appear");
+        PinkXP::applySkin (oldSkin);
     }
 
     // 3) MilkdropModule: focused overlay visible, left/right/bottom edge must still show resize cursor and resize

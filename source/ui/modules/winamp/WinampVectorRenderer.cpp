@@ -1,8 +1,11 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/winamp/WinampVectorRenderer.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/PixelDesktop.h"
+#include "source/ui/AcidMetal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -119,8 +122,13 @@ namespace
     //   so 60Hz Palette Studio drags, Dark/Light presets, and all 6 SkinIds
     //   compose cleanly with zero cached stale colors.
     // ========================================================================
+    enum class DeckFinish { standard, classic, luna, silver, mercury };
+
     struct DeckPalette
     {
+        DeckFinish finish = DeckFinish::standard;
+        bool desktop() const noexcept { return finish == DeckFinish::classic || finish == DeckFinish::luna; }
+        bool metal() const noexcept { return finish == DeckFinish::silver || finish == DeckFinish::mercury; }
         PinkXP::SkinTokens tokens {};
         PinkXP::FrameStyle style  = PinkXP::FrameStyle::pixelBevel;
         bool isDark         = true;
@@ -158,8 +166,14 @@ namespace
         juce::Colour listSelInk;
     };
 
-    DeckPalette makeDeckPalette (bool activeFocus) noexcept
+    bool isLiquidDeck (const DeckPalette& p) noexcept
     {
+        return p.style == PinkXP::FrameStyle::frostedGlass && PinkXP::Liquid::enabled();
+    }
+
+    DeckPalette makeDeckPalette (const RenderState& state) noexcept
+    {
+        const bool activeFocus = state.activeFocus;
         DeckPalette p;
         p.tokens        = PinkXP::getSkinTokens();
         p.style         = (p.tokens.frameStyle == PinkXP::FrameStyle::chromaNone)
@@ -246,6 +260,73 @@ namespace
         p.listCurInk = PinkXP::Craft::readableAccentOn (PinkXP::sel, p.listBg, 4.5f);
         p.listSelBg  = PinkXP::sel;
         p.listSelInk = PinkXP::selInk;
+        if (isLiquidDeck (p))
+        {
+            // Use a quiet body and a bright readout. Saturated accent is reserved for state.
+            p.body = PinkXP::face.interpolatedWith (PinkXP::chartAnchor, p.isDark ? .08f : .055f);
+            p.bodyDark = p.body.interpolatedWith (PinkXP::content, .67f);
+            p.titleBg = p.body.interpolatedWith (PinkXP::content, activeFocus ? .22f : .55f);
+            p.bodyInk = p.titleInk = p.btnInk = PinkXP::Liquid::textColour();
+            p.btnBg = p.body.interpolatedWith (juce::Colours::white, p.isDark ? .055f : .36f);
+            p.iconInk = p.btnInk;
+            p.iconActive = p.btnInk;
+            p.accent2 = PinkXP::accent2;
+            p.lcdBg = juce::Colour (0xff0c0b1c).interpolatedWith (PinkXP::chartAnchor, .076f);
+            p.lcdPrimary = PinkXP::Craft::readableAccentOn (p.accent2, p.lcdBg, 5.2f);
+            p.lcdHot = PinkXP::Craft::readableAccentOn (p.accent, p.lcdBg, 4.5f);
+            p.lcdGrid = p.lcdBg.interpolatedWith (p.lcdPrimary, .16f);
+            p.lcdText = p.lcdPrimary.interpolatedWith (juce::Colours::white, .49f);
+            p.listSelBg = p.listBg.interpolatedWith (PinkXP::chartAnchor, p.isDark ? .32f : .21f);
+            p.listSelInk = PinkXP::readableInkOn (p.listSelBg);
+        }
+        // A partial .wsz may still request a vector EQ, playlist or cover. Keep its
+        // original fallback and let makeCoverDeckPalette apply the archive's colours.
+        if (state.coverUseWszTint)
+            return p;
+
+        if (PinkXP::Desktop::enabled())
+        {
+            p.finish = PinkXP::Desktop::luna() ? DeckFinish::luna : DeckFinish::classic;
+            p.titleBg = PinkXP::Desktop::menuHighlight();
+            p.titleInk = PinkXP::Desktop::textColour();
+            p.tokens.useTextShadow = p.finish == DeckFinish::luna;
+
+            // Both desktops use the palette's Control face, keys and four bevel tones.
+            // Recess the panel slightly towards Surface, keeping raised keys on btnFace.
+            p.body = PinkXP::face.interpolatedWith (PinkXP::content, .16f);
+        }
+        else if (PinkXP::Metal::enabled())
+        {
+            // The finish changes the reflections. Both alloys share the same palette.
+            p.finish = PinkXP::getSkinVariant (PinkXP::SkinId::chrome) == 1
+                           ? DeckFinish::mercury : DeckFinish::silver;
+            const auto pigment = PinkXP::chartAnchor.interpolatedWith (p.accent, .18f);
+            p.body = PinkXP::face.interpolatedWith (pigment, .13f);
+            p.btnBg = PinkXP::btnFace.interpolatedWith (pigment, .08f);
+            p.titleBg = p.body.interpolatedWith (pigment, .20f);
+            p.titleInk = PinkXP::Metal::textColour();
+            p.tokens.useTextShadow = false;
+        }
+        else
+        {
+            return p;
+        }
+
+        p.isDark = p.body.getPerceivedBrightness() < .48f;
+        p.bodyDark = p.body.interpolatedWith (p.bevelShdw, .56f);
+        p.bodyInk = PinkXP::readableInkOn (p.body);
+        p.btnHover = p.btnBg.interpolatedWith (p.accent, .12f);
+        p.btnDown = p.btnBg.interpolatedWith (p.accent, .18f);
+        p.iconInk = p.btnInk = PinkXP::readableInkOn (p.btnBg);
+        p.iconActive = PinkXP::Craft::readableAccentOn (p.accent, p.btnDown, 4.5f);
+
+        // Keep the hardware display dark without replacing the user's meter hue.
+        const auto tint = PinkXP::content.interpolatedWith (PinkXP::chartAnchor, .22f);
+        p.lcdBg = tint.withBrightness (juce::jlimit (.05f, .16f, tint.getBrightness() * .42f));
+        p.lcdPrimary = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, p.lcdBg, 5.5f);
+        p.lcdHot = PinkXP::Craft::readableAccentOn (p.dualAccent ? PinkXP::accent2 : p.accent, p.lcdBg, 4.5f);
+        p.lcdGrid = p.lcdBg.interpolatedWith (p.lcdPrimary, .16f);
+        p.lcdText = p.lcdPrimary.interpolatedWith (juce::Colours::white, .34f);
         return p;
     }
 
@@ -273,12 +354,15 @@ namespace
         if (area.isEmpty() || text.isEmpty())
             return;
 
-        // Use active visual skin's typeface (Silkscreen / Exo 2 / Inter / Nunito / Orbitron / VT323)
-        // clamped safely so tall-linebox fonts (VT323) never clip, and falling back to compact
-        // note font if a wide display font (Orbitron) would overflow narrow headers.
+        // Latin deck names keep the skin's caption face even in a CJK host UI.
+        // User-provided source badges may need the existing localised fallback.
         const float maxH = (float) juce::jmax (6, area.getHeight());
-        auto f = PinkXP::fitFontToHeight (PinkXP::getAxisFont (juce::jmax (7.5f, basePt * sc), juce::Font::bold),
-                                          maxH * 0.94f);
+        const float height = juce::jmax (7.5f, basePt * sc);
+        const bool skinCaption = (p.desktop() || p.metal() || isLiquidDeck (p))
+                              && text.getNumBytesAsUTF8() == (size_t) text.length();
+        auto f = PinkXP::fitFontToHeight (skinCaption ? PinkXP::captionFont (text, 10.f).withHeight (height)
+                                                     : PinkXP::getAxisFont (height, juce::Font::bold),
+                                           maxH * 0.94f);
         const float textW = juce::GlyphArrangement::getStringWidth (f, text);
         if (textW > (float) area.getWidth() - 2.0f)
         {
@@ -342,6 +426,38 @@ namespace
         const auto rf = r.toFloat();
         const auto white = juce::Colours::white;
         const auto black = juce::Colours::black;
+
+        if (isLiquidDeck (p))
+        {
+            PinkXP::Liquid::drawDeckShell (g, r, titleBarH, p.body, p.activeFocus ? p.accent : p.body);
+            return;
+        }
+        if (p.desktop())
+        {
+            PinkXP::Desktop::dialogFrame (g, r);
+            g.setColour (p.body);
+            g.fillRect (r.reduced (p.finish == DeckFinish::luna ? 3 : 2));
+            return;
+        }
+        if (p.metal())
+        {
+            const bool mercury = p.finish == DeckFinish::mercury;
+            // A satin panel behind the controls. Keep the mirror confined to the
+            // thin machined perimeter, including where two decks dock together.
+            const auto light = p.body.interpolatedWith (p.bevelHi, mercury ? .90f : .60f);
+            auto satin = juce::ColourGradient::vertical (light, rf.getY(), p.bodyDark, rf.getBottom());
+            satin.addColour (mercury ? .26 : .48, p.body);
+            if (mercury)
+            {
+                satin.addColour (.68, p.bodyDark);
+                satin.addColour (.94, light);
+            }
+            g.setGradientFill (satin);
+            g.fillRect (r);
+            fillRectFrame1Px (g, r, p.bevelLo);
+            fillRectFrame1Px (g, r.reduced (1), p.bevelHi);
+            return;
+        }
 
         switch (p.style)
         {
@@ -568,6 +684,51 @@ namespace
         const auto black = juce::Colours::black;
         const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
 
+        if (isLiquidDeck (p))
+        {
+            if (drawStripes)
+                for (auto band : { leftStripeBand, rightStripeBand })
+                {
+                    if (band.getWidth() < 6 || band.isEmpty()) continue;
+                    const float cy = band.toFloat().getCentreY();
+                    const auto c = p.titleInk.interpolatedWith (p.accent2, .44f);
+                    const auto x0 = (float) band.getX(), x1 = (float) band.getRight();
+                    juce::ColourGradient line (c.withAlpha (.10f), x0, cy, c.withAlpha (.10f), x1, cy, false);
+                    line.addColour (.46, c.withAlpha (.78f));
+                    g.setGradientFill (line);
+                    g.drawLine (x0, cy, x1, cy, juce::jmax (1.f, .9f * sc));
+                }
+            return;
+        }
+
+        if (p.desktop())
+        {
+            PinkXP::Desktop::drawBar (g, tbRect);
+            if (! p.activeFocus)
+            {
+                g.setColour (p.titleBg.darker (.35f).withAlpha (.48f));
+                g.fillRect (tbRect);
+            }
+            return;
+        }
+        if (p.metal())
+        {
+            PinkXP::Metal::drawPlate (g, tbRect);
+            if (! p.activeFocus)
+            {
+                g.setColour (p.titleBg.withAlpha (.26f));
+                g.fillRect (tbRect);
+            }
+            if (drawStripes)
+                for (const auto band : { leftStripeBand, rightStripeBand })
+                {
+                    if (band.getWidth() < 4 || band.isEmpty()) continue;
+                    g.setColour (p.titleInk.withAlpha (.24f));
+                    g.fillRect (band.getX(), band.getCentreY(), band.getWidth(), 1);
+                }
+            return;
+        }
+
         switch (p.style)
         {
             case PinkXP::FrameStyle::machinedChrome:
@@ -779,6 +940,14 @@ namespace
         const auto black = juce::Colours::black;
         const bool darkFill = (fill.getPerceivedBrightness() < 0.45f);
 
+        if (isLiquidDeck (p))
+        {
+            const auto radius = juce::jmin (4.5f * sc, rf.getHeight() * .3f);
+            PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::well,
+                                         fill, isLcd ? p.lcdPrimary : p.accent, radius);
+            return;
+        }
+
         switch (p.style)
         {
             case PinkXP::FrameStyle::pixelBevel:
@@ -977,7 +1146,39 @@ namespace
 
         juce::Graphics::ScopedSaveState ss (g);
 
-        const bool useFullCraft = (r.getWidth() >= 18 && r.getHeight() >= 14);
+        if (isLiquidDeck (p))
+        {
+            const auto tone = p.btnBg.interpolatedWith (p.accent, pressed ? .39f : active ? .28f : hovered ? .14f : .015f);
+            const auto cap = r.toFloat().reduced (pressed ? .82f : .12f);
+            PinkXP::Liquid::drawSurface (g, cap, pressed ? PinkXP::Liquid::Surface::well : PinkXP::Liquid::Surface::key,
+                                         tone, p.accent2, cap.getHeight() * .5f);
+            if (active || hovered)
+            {
+                g.setColour ((active ? p.accent2 : p.btnInk).withAlpha (active ? .92f : .42f));
+                g.drawRoundedRectangle (cap.reduced (.65f), juce::jmin (cap.getWidth(), cap.getHeight()) * .45f,
+                                        active ? 1.25f : .9f);
+            }
+            return;
+        }
+
+        if (p.desktop())
+        {
+            const auto fill = active || pressed ? p.btnDown : p.btnBg;
+            if (r.getHeight() >= 10 && r.getWidth() >= 9)
+                PinkXP::Desktop::drawControl (g, r, fill, pressed, hovered, active && p.finish == DeckFinish::luna);
+            else
+                drawHardBevel (g, r, hovered ? fill.brighter (.12f) : fill, p.bevelHi, p.bevelLo, 1, pressed);
+            return;
+        }
+        if (p.metal())
+        {
+            PinkXP::Metal::drawControl (g, r, p.btnBg, pressed, hovered, active);
+            return;
+        }
+
+        // When a .wsz needs a vector fallback, keep its controls on the local
+        // palette. Craft would otherwise pick up the app's active metal variant.
+        const bool useFullCraft = r.getWidth() >= 18 && r.getHeight() >= 14 && ! PinkXP::Metal::enabled();
         if (useFullCraft)
         {
             const auto state = pressed ? PinkXP::ControlState::pressed
@@ -1261,9 +1462,19 @@ namespace
                               const DeckPalette& p,
                               float sc)
     {
+        const auto side = juce::jmin (r.getWidth(), r.getHeight());
+        if ((sym == 'X' || sym == '_' || (sym == '=' && ! activeToggle && side >= 12))
+             && ((p.desktop() && side >= 8) || (p.metal() && side >= 12)))
+        {
+            using PinkXP::Liquid::Glyph;
+            const auto glyph = sym == 'X' ? Glyph::close : sym == '=' ? Glyph::dock : Glyph::minimise;
+            if (p.metal()) PinkXP::Metal::drawAction (g, { r, glyph, hovered, down });
+            else           PinkXP::Desktop::drawAction (g, { r, glyph, hovered, down });
+            return;
+        }
         drawDeckButton (g, r, p, sc, activeToggle, down, hovered, true);
 
-        const auto fg = down ? p.titleInk : p.btnInk;
+        const auto fg = down && ! p.metal() && ! p.desktop() ? p.titleInk : p.btnInk;
         g.setColour (fg);
 
         auto inner = r.reduced (juce::jmax (2, r.getWidth() / 4));
@@ -1365,7 +1576,8 @@ namespace
                 g.setColour (p.accent.withAlpha (0.28f));
                 g.fillRect (ledRect.expanded (1));
             }
-            g.setColour (on ? p.accent : p.bodyInk.withAlpha (0.24f));
+            const auto lit = p.desktop() ? p.iconActive : p.accent;
+            g.setColour (on ? lit : p.bodyInk.withAlpha (0.24f));
             g.fillRect (ledRect);
         }
 
@@ -1400,10 +1612,23 @@ namespace
                           const DeckPalette& p,
                           float sc)
     {
+        if (isLiquidDeck (p))
+        {
+            const auto cap = thumb.toFloat().reduced (down ? .78f : .05f);
+            const auto ice = p.accent2.interpolatedWith (juce::Colours::white, down ? .29f : hovered ? .78f : .52f);
+            PinkXP::Liquid::drawSurface (g, cap, PinkXP::Liquid::Surface::bead, ice, p.accent2, cap.getHeight() * .5f);
+            g.setColour (juce::Colour (0xff0c0b1c).withAlpha (.62f));
+            const auto c = cap.getCentre();
+            if (verticalGroove)
+                g.drawLine (c.x, c.y - cap.getHeight() * .23f, c.x, c.y + cap.getHeight() * .23f, 1.f);
+            else
+                g.drawLine (c.x - cap.getWidth() * .21f, c.y, c.x + cap.getWidth() * .21f, c.y, 1.f);
+            return;
+        }
         drawDeckButton (g, thumb, p, sc, false, down, hovered, true);
 
         const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
-        g.setColour (down ? p.titleInk : p.iconInk);
+        g.setColour (down && ! p.metal() && ! p.desktop() ? p.titleInk : p.iconInk);
         if (verticalGroove)
         {
             g.fillRect (thumb.getCentreX(), thumb.getY() + 2,
@@ -1550,7 +1775,7 @@ namespace
             const float slotW = (float) vr.getWidth() / 19.0f;
             const int barGap  = juce::jmax (1, (int) std::round (0.9f * sc));
             const int segStep = juce::jmax (2, (int) std::round (1.5f * sc));
-            const float cellRad = (p.style == PinkXP::FrameStyle::frostedGlass) ? juce::jmin (2.0f, sc)
+            const float cellRad = isLiquidDeck (p) ? 0.f : (p.style == PinkXP::FrameStyle::frostedGlass) ? juce::jmin (2.0f, sc)
                                 : (p.style == PinkXP::FrameStyle::modernStudio) ? juce::jmin (1.25f, sc * 0.7f)
                                                                                 : 0.0f;
 
@@ -1941,15 +2166,16 @@ namespace
         return (uint64_t) b;
     }
 
-    inline uint64_t hashCommonDeckKey (float sc, float dpi, bool activeFocus, bool shaded) noexcept
+    inline uint64_t hashCommonDeckKey (float sc, float dpi, const DeckPalette& p, bool shaded) noexcept
     {
         uint64_t h = 0xcbf29ce484222325ull;
         h = hashMix64 (h, (uint64_t) PinkXP::getAppearanceGeneration());
         h = hashMix64 (h, (uint64_t) PinkXP::getFontGeneration());
-        h = hashMix64 (h, (uint64_t) PinkXP::getSkinTokens().frameStyle);
+        h = hashMix64 (h, (uint64_t) p.style);
+        h = hashMix64 (h, (uint64_t) p.finish);
         h = hashMix64 (h, (uint64_t) (PinkXP::isGreenScreenBackdrop() ? 1u : 0u)
                         | ((uint64_t) (PinkXP::isTransparentBackdrop() ? 1u : 0u) << 1)
-                        | ((uint64_t) (activeFocus ? 1u : 0u) << 2)
+                        | ((uint64_t) (p.activeFocus ? 1u : 0u) << 2)
                         | ((uint64_t) (shaded ? 1u : 0u) << 3));
         h = hashMix64 (h, hashFloatBits (sc));
         h = hashMix64 (h, hashFloatBits (dpi));
@@ -2096,7 +2322,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
 {
     const float sc = juce::jmax (0.25f, state.scale);
     const RectMapper rm { ox, oy, sc };
-    const auto p = makeDeckPalette (state.activeFocus);
+    const auto p = makeDeckPalette (state);
 
     if (shaded)
     {
@@ -2116,7 +2342,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                           ? (int) std::lround ((double) curTrack->sampleRateHz / 1000.0) : 0;
     const int numCh = (curTrack != nullptr) ? curTrack->numChannels : 0;
 
-    uint64_t staticKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    uint64_t staticKey = hashCommonDeckKey (sc, dpi, p, false);
     staticKey = hashMix64 (staticKey, (uint64_t) deckRect.getWidth() | ((uint64_t) deckRect.getHeight() << 16));
     staticKey = hashMix64 (staticKey, (uint64_t) state.playState
                                     | ((uint64_t) (state.showEq    ? 1u : 0u) << 4)
@@ -2317,7 +2543,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                 const bool down = (state.pressedZone == HitZone::btnSkinStore);
                 const bool hov  = (state.hoveredZone == HitZone::btnSkinStore);
                 drawDeckButton (cg, sr, p, sc, false, down, hov, true);
-                const auto boltCol = down ? p.titleInk
+                const auto boltCol = down ? (p.metal() || p.desktop() ? p.btnInk : p.titleInk)
                                           : PinkXP::Craft::readableAccentOn (p.accent, hov ? p.btnHover : p.btnBg, 3.8f);
                 drawVectorLightning (cg, down ? sr.translated (1, 1) : sr, boltCol);
             }
@@ -2438,7 +2664,7 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
 {
     const float sc = juce::jmax (0.25f, state.scale);
     const RectMapper outerRm { outerOx, outerOy, sc };
-    const auto p = makeDeckPalette (state.activeFocus);
+    const auto p = makeDeckPalette (state);
 
     if (shaded)
     {
@@ -2451,7 +2677,7 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
     const int physW = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getWidth()  * dpi));
     const int physH = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getHeight() * dpi));
 
-    uint64_t eqKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    uint64_t eqKey = hashCommonDeckKey (sc, dpi, p, false);
     eqKey = hashMix64 (eqKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));
     eqKey = hashMix64 (eqKey, (uint64_t) (state.eqEnabled ? 1u : 0u)
                                   | ((uint64_t) (state.eqAuto ? 1u : 0u) << 1)
@@ -2631,7 +2857,15 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
     auto drawVecEqSlider = [&] (float destX, float db, HitZone zone)
     {
         const auto tr = rm.rect (destX, 38.0f, 14.0f, 63.0f);
-        drawDeckWell (g, tr, p.lcdBg, p, sc, true, 1);
+        const bool glass = isLiquidDeck (p);
+            if (glass)
+            {
+                const auto track = tr.toFloat().reduced (tr.getWidth() * .27f, 1.f);
+                PinkXP::Liquid::drawSurface (g, track, PinkXP::Liquid::Surface::well, p.lcdBg,
+                                             p.lcdPrimary, track.getWidth() * .5f);
+            }
+            else
+                drawDeckWell (g, tr, p.lcdBg, p, sc, true, 1);
 
         const float norm = juce::jlimit (0.0f, 1.0f, (db + 12.0f) / 24.0f);
         const auto fillArea = tr.reduced (juce::jmax (3, (int) std::round (3.5f * sc)),
@@ -2643,7 +2877,11 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
                                 ? PinkXP::Craft::interpolateVivid (p.lcdPrimary, p.lcdHot, intensity)
                                 : p.lcdPrimary.interpolatedWith (p.lcdHot, intensity);
         g.setColour (eqEffectiveOn ? barCol.withAlpha (0.86f) : p.lcdGrid.brighter (state.eqUnavailableForSystemAudio ? 0.14f : 0.28f));
-        g.fillRect (fillArea.getX(), fillArea.getBottom() - fillH, fillArea.getWidth(), fillH);
+        if (glass)
+                g.fillRoundedRectangle (fillArea.toFloat().withTop ((float) (fillArea.getBottom() - fillH))
+                                                .reduced (fillArea.getWidth() * .26f, 0.f), 1.5f * sc);
+            else
+                g.fillRect (fillArea.getX(), fillArea.getBottom() - fillH, fillArea.getWidth(), fillH);
 
         // 0 dB center detent tick
         g.setColour (p.bodyInk.withAlpha (0.26f));
@@ -2685,7 +2923,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
     const int W = juce::jmax (kPlWidth, logicalW);
     const int H = juce::jmax (kPlMinHeight, logicalH);
     const RectMapper outerRm { outerOx, outerOy, sc };
-    const auto p = makeDeckPalette (state.activeFocus);
+    const auto p = makeDeckPalette (state);
 
     if (shaded)
     {
@@ -2715,7 +2953,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
 
     bool miniNegPre = false;
     const auto miniTimeStrPre = formatDisplayTime (state, miniNegPre);
-    uint64_t plKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    uint64_t plKey = hashCommonDeckKey (sc, dpi, p, false);
     plKey = hashMix64 (plKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));
     plKey = hashMix64 (plKey, (uint64_t) W | ((uint64_t) H << 16));
     plKey = hashMix64 (plKey, (uint64_t) state.playState
@@ -2907,7 +3145,10 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                 if (isSel)
                 {
                     g.setColour (p.listSelBg);
-                    if (p.style == PinkXP::FrameStyle::modernStudio || p.style == PinkXP::FrameStyle::frostedGlass)
+                    if (isLiquidDeck (p))
+                        PinkXP::Liquid::drawSurface (g, rowRect.toFloat(), PinkXP::Liquid::Surface::key,
+                                                     p.listSelBg, p.accent2, rowRect.getHeight() * .38f);
+                    else if (p.style == PinkXP::FrameStyle::modernStudio || p.style == PinkXP::FrameStyle::frostedGlass)
                         g.fillRoundedRectangle (rowRect.toFloat().reduced (1.0f, 0.5f), 2.5f);
                     else
                         g.fillRect (rowRect);
@@ -3191,7 +3432,7 @@ namespace
 
     DeckPalette makeCoverDeckPalette (const RenderState& state) noexcept
     {
-        auto p = makeDeckPalette (state.activeFocus);
+        auto p = makeDeckPalette (state);
         if (! state.coverUseWszTint)
             return p;
 
@@ -3533,7 +3774,7 @@ void WinampVectorRenderer::paintCoverDeck (juce::Graphics& g,
     if (caption.isEmpty())
         caption = y2k::tr ("No Track");
 
-    uint64_t coverKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    uint64_t coverKey = hashCommonDeckKey (sc, dpi, p, false);
     coverKey = hashMix64 (coverKey, hashFloatBits (ox));
     coverKey = hashMix64 (coverKey, hashFloatBits (oy));
     coverKey = hashMix64 (coverKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));

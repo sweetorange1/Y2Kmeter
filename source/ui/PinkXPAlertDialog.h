@@ -17,6 +17,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
@@ -410,6 +411,7 @@ namespace y2k::ui
                 for (int i = 0; i < n; ++i)
                 {
                     auto btn = std::make_unique<juce::TextButton> (buttons[i]);
+                    btn->getProperties().set ("y2k.dialogButton", true);
                     btn->setWantsKeyboardFocus (false);
                     btn->onClick = [this, i, n]() { owner_.handleButtonClicked (i, n); };
                     addAndMakeVisible (*btn);
@@ -485,7 +487,10 @@ namespace y2k::ui
             void paint (juce::Graphics& g) override
             {
                 const auto b = getLocalBounds();
-                PinkXP::drawRaised (g, b, PinkXP::face);
+                if (PinkXP::Desktop::enabled())
+                    PinkXP::Desktop::dialogFrame (g, b);
+                else
+                    PinkXP::drawRaised (g, b, PinkXP::face);
 
                 const auto tb = PinkXP::drawPinkTitleBar (
                     g, b.withHeight (PinkXP::ui (26) + 2),

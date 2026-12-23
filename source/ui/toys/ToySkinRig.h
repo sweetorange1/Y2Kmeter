@@ -490,69 +490,95 @@ namespace y2ktoy
                                    float phase, float age, float dt,
                                    float riseAccel = -140.0f, float swayAmp = 26.0f) noexcept
     {
-        vy += riseAccel * dt;
-        vx *= (1.0f - 2.4f * dt);
-        vy *= (1.0f - 1.2f * dt);
-        x  += (vx + std::sin (phase + age * 6.5f) * swayAmp) * dt;
-        y  += vy * dt;
+        // Surface tension absorbs the initial impulse. Smaller beads then drift
+        // to their terminal rise speed, without discontinuities at low frame rates.
+        const float drift = std::sin (phase + age * 5.2f)
+                          + .28f * std::sin (phase * 2.f - age * 8.3f);
+        const float impulse = juce::jlimit (0.f, 1.f, age * 5.f);
+        vy += riseAccel * (.68f + .32f * impulse) * dt;
+        vx *= std::exp (-2.8f * dt);
+        vy *= std::exp (-1.45f * dt);
+        x += (vx + drift * swayAmp * (.46f + .54f * impulse)) * dt;
+        y += vy * dt;
     }
 
     inline void drawGlassCausticRing (juce::Graphics& g, float cx, float cy,
                                       float rx, float ry, float angleRad,
                                       juce::Colour col, float alpha)
     {
-        if (alpha <= 0.01f || rx <= 1.0f || ry <= 1.0f)
-            return;
-        juce::Path ring;
-        ring.addEllipse (-rx, -ry, rx * 2.0f, ry * 2.0f);
-        ring.applyTransform (juce::AffineTransform::rotation (angleRad).translated (cx, cy));
-
-        g.setColour (col.withAlpha (0.38f * alpha));
-        g.strokePath (ring, juce::PathStrokeType (2.2f));
-        g.setColour (juce::Colours::white.withAlpha (0.76f * alpha));
-        g.strokePath (ring, juce::PathStrokeType (0.9f));
+        if (alpha <= .01f || rx <= 1.f || ry <= 1.f) return;
+        const float a = juce::jmin (alpha, 1.f);
+        juce::Graphics::ScopedSaveState state (g);
+        g.addTransform (juce::AffineTransform::rotation (angleRad).translated (cx, cy));
+        const auto ice = col.interpolatedWith (juce::Colours::white, .74f);
+        const auto blue = PinkXP::accent2.interpolatedWith (col, .32f);
+        juce::ColourGradient rim (ice.withAlpha (a), -.78f * rx, -.72f * ry,
+                                  blue.withAlpha (a * .88f), .78f * rx, .72f * ry, false);
+        rim.addColour (.23, col.withAlpha (a * .68f));
+        rim.addColour (.5, blue.withAlpha (a * .19f));
+        rim.addColour (.81, juce::Colours::white.withAlpha (a * .93f));
+        g.setGradientFill (rim);
+        g.drawEllipse (-rx, -ry, rx * 2.f, ry * 2.f, 1.45f);
+        if (juce::jmin (rx, ry) < 6.f) return;
+        juce::Path arcs;
+        arcs.addCentredArc (0.f, 0.f, rx - 2.45f, ry - 2.45f, 0.f, -1.66f, -.19f, true);
+        arcs.addCentredArc (0.f, 0.f, rx - 1.75f, ry - 1.75f, 0.f, 1.8f, 3.25f, true);
+        g.strokePath (arcs, juce::PathStrokeType (.84f, juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded));
     }
 
     inline void drawGlassBuoyantBubble (juce::Graphics& g, float cx, float cy, float radius,
                                         juce::Colour tintCol, float alpha)
     {
-        if (alpha <= 0.01f || radius <= 1.0f)
-            return;
+        if (alpha <= .01f || radius <= 1.f) return;
+        const float a = juce::jmin (alpha, 1.f);
         const float r = juce::jmax (1.8f, radius);
-        g.setColour (tintCol.withAlpha (0.18f * alpha));
-        g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
-
-        g.setColour (tintCol.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.72f * alpha));
-        g.drawEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f, 1.0f);
-
+        const auto orb = juce::Rectangle<float> (2.f * r, 2.f * r).withCentre ({ cx, cy });
+        const auto ice = juce::Colours::white.interpolatedWith (tintCol, .19f);
+        if (r < 3.f)
+        {
+            g.setColour (tintCol.withAlpha (.67f * a));
+            g.fillEllipse (orb);
+            g.setColour (ice.withAlpha (a));
+            g.fillEllipse (cx - .64f * r, cy - .69f * r, 1.6f, 1.6f);
+            return;
+        }
+        juce::ColourGradient body (ice.withAlpha (.07f * a), cx - r * .12f, cy - r * .12f,
+                                   tintCol.withAlpha (.64f * a), cx + r, cy, true);
+        body.addColour (.54, tintCol.withAlpha (.14f * a));
+        body.addColour (.78, PinkXP::accent2.withAlpha (.46f * a));
+        g.setGradientFill (body);
+        g.fillEllipse (orb);
+        g.setColour (ice.withAlpha (.59f * a));
+        g.drawEllipse (orb.reduced (.32f), .85f);
         juce::Path crescent;
-        crescent.addCentredArc (cx, cy, r * 0.72f, r * 0.72f, 0.0f, -1.35f, -0.25f, true);
-        g.setColour (juce::Colours::white.withAlpha (0.92f * alpha));
-        g.strokePath (crescent, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-        g.setColour (tintCol.interpolatedWith (juce::Colours::white, 0.65f).withAlpha (0.68f * alpha));
-        g.fillEllipse (cx + r * 0.28f, cy + r * 0.28f, juce::jmax (1.3f, r * 0.26f), juce::jmax (1.3f, r * 0.26f));
+        crescent.addCentredArc (cx, cy, r * .72f, r * .72f, 0.f, -1.43f, -.21f, true);
+        if (r > 4.f)
+            crescent.addCentredArc (cx, cy, r * .74f, r * .74f, 0.f, 2.13f, 3.16f, true);
+        g.setColour (juce::Colours::white.withAlpha (.93f * a));
+        g.strokePath (crescent, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::rounded));
     }
 
     inline void drawGlassPrismEdge (juce::Graphics& g, juce::Point<float> p0, juce::Point<float> p1,
                                     juce::Colour colA, juce::Colour colB, float alpha, float dispersionPx = 1.35f)
     {
-        if (alpha <= 0.01f)
-            return;
-        const float dx = p1.x - p0.x;
-        const float dy = p1.y - p0.y;
-        const float len = std::hypot (dx, dy);
-        if (len < 0.5f)
-            return;
-        const float nx = -dy / len * dispersionPx;
-        const float ny =  dx / len * dispersionPx;
-
-        g.setColour (colA.withAlpha (0.56f * alpha));
-        g.drawLine (p0.x - nx, p0.y - ny, p1.x - nx, p1.y - ny, 1.05f);
-        g.setColour (colB.withAlpha (0.56f * alpha));
-        g.drawLine (p0.x + nx, p0.y + ny, p1.x + nx, p1.y + ny, 1.05f);
-        g.setColour (juce::Colours::white.withAlpha (0.86f * alpha));
-        g.drawLine (p0.x, p0.y, p1.x, p1.y, 0.95f);
+        const auto delta = p1 - p0;
+        const float len = delta.getDistanceFromOrigin();
+        if (alpha <= .01f || len < .5f) return;
+        const float a = juce::jmin (1.f, alpha);
+        const auto offset = juce::Point<float> (-delta.y, delta.x) * (dispersionPx / len);
+        if (len > 4.f)
+        {
+            g.setColour (colB.withAlpha (.32f * a));
+            g.drawLine ({ p0 + offset, p1 + offset * .28f }, 1.2f);
+        }
+        juce::ColourGradient caustic (colA.withAlpha (.66f * a), p0.x, p0.y,
+                                      colB.withAlpha (.45f * a), p1.x, p1.y, false);
+        caustic.addColour (.33, juce::Colours::white.withAlpha (.97f * a));
+        caustic.addColour (.76, colB.interpolatedWith (juce::Colours::white, .48f).withAlpha (.75f * a));
+        g.setGradientFill (caustic);
+        g.drawLine ({ p0 - offset * .36f, p1 }, 1.48f);
     }
 
     // ==========================================================

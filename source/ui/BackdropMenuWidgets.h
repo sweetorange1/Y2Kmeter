@@ -3,12 +3,15 @@
 // ==========================================================
 // BackdropMenuWidgets.h
 //   背景模式子菜单内嵌的透明度控制条（PopupMenu::CustomComponent）。
-//   · 严格复用 PinkXP 硬派 2px 边框 / 无渐变 / 像素风格；
+//   · 与布局预设侧窗共用样式，随当前主题和调色盘绘制；
 //   · 拖动滑条不关闭菜单（isTriggeredAutomatically = false），实时生效；
 //   · 同时供底部工具栏 [SKIN] -> Backdrop Mode 子菜单与 Windows 系统托盘菜单复用。
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "source/ui/AcidMetal.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/i18n/Localisation.h"
 
@@ -17,6 +20,32 @@
 
 namespace y2k::ui
 {
+    inline juce::Colour backdropOptionInk (juce::Graphics& g, juce::Rectangle<int> r, bool hot, float alpha = .45f)
+    {
+        const auto ink = PinkXP::Desktop::enabled() ? PinkXP::Desktop::bodyInk() : PinkXP::ink;
+        if (! hot)
+            return ink;
+        r.reduce (2, 1);
+        if (PinkXP::Desktop::enabled())
+        {
+            const auto highlight = PinkXP::Desktop::menuHighlight();
+            g.setColour (highlight);
+            g.fillRect (r);
+            return PinkXP::readableInkOn (highlight);
+        }
+        if (PinkXP::Liquid::enabled() || PinkXP::Metal::enabled())
+        {
+            g.setColour (PinkXP::sel.withAlpha (.16f));
+            g.fillRoundedRectangle (r.toFloat(), (float) PinkXP::ui (5));
+        }
+        else
+        {
+            g.setColour (PinkXP::pink100.withAlpha (alpha));
+            g.fillRect (r);
+        }
+        return ink;
+    }
+
     class BackdropOpacitySliderItem final : public juce::PopupMenu::CustomComponent
     {
     public:
@@ -43,11 +72,7 @@ namespace y2k::ui
                                           (int) std::lround (opacity * 100.0f));
 
             // 轻微底纹区分（悬停/拖动时给出反馈）
-            if (dragging_ || hovered_)
-            {
-                g.setColour (PinkXP::pink100.withAlpha (0.35f));
-                g.fillRect (bounds.reduced (2, 1));
-            }
+            const auto ink = backdropOptionInk (g, bounds, dragging_ || hovered_, .35f);
 
             const auto labelStr = y2k::tr ("Opacity");
             const auto valueStr = juce::String (pct) + "%";
@@ -65,7 +90,7 @@ namespace y2k::ui
             const auto valArea   = row.removeFromRight (valW);
             const auto trackArea = computeTrackBounds (row);
 
-            const auto textCol = active ? PinkXP::ink : PinkXP::ink.withAlpha (0.60f);
+            const auto textCol = active ? ink : ink.withAlpha (0.60f);
 
             g.setColour (textCol);
             PinkXP::SymbolGlyphs::drawText (g, labelStr, labelArea, juce::Justification::centredLeft, font);
@@ -73,20 +98,32 @@ namespace y2k::ui
             g.setColour (textCol);
             PinkXP::SymbolGlyphs::drawText (g, valueStr, valArea, juce::Justification::centredRight, valFont);
 
-            // 硬边凹槽滑轨（2px 边框，无渐变）
-            PinkXP::drawSunken (g, trackArea, PinkXP::content);
-
-            const auto inner = trackArea.reduced (2);
             const float norm = juce::jlimit (0.0f, 1.0f,
                                              (opacity - PinkXP::kMinTransparentOpacity)
                                              / (1.0f - PinkXP::kMinTransparentOpacity));
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawSlider (g, trackArea, norm, active ? PinkXP::sel : PinkXP::shdw, dragging_);
+                return;
+            }
+            const bool desktop = PinkXP::Desktop::enabled();
+            const bool metal = PinkXP::Metal::enabled();
+            const auto accent = desktop ? PinkXP::Desktop::menuHighlight() : PinkXP::sel;
+            if (metal)
+                PinkXP::Metal::drawReadout (g, trackArea);
+            else
+                PinkXP::drawSunken (g, trackArea, desktop ? PinkXP::Desktop::menuPaper() : PinkXP::content);
+            const auto inner = trackArea.reduced (2);
 
             const int fillW = juce::jlimit (0, inner.getWidth(),
                                             (int) std::lround ((float) inner.getWidth() * norm));
             if (fillW > 0 && inner.getHeight() > 0)
             {
-                g.setColour (active ? PinkXP::sel : PinkXP::shdw);
-                g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+                g.setColour (active ? accent : PinkXP::shdw);
+                if (metal)
+                    g.fillRoundedRectangle (inner.withWidth (fillW).toFloat(), inner.getHeight() * .5f);
+                else
+                    g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
             }
 
             // 硬边像素滑块把手
@@ -97,7 +134,11 @@ namespace y2k::ui
             const int thumbY = trackArea.getCentreY() - thumbH / 2;
             const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
 
-            if (dragging_)
+            if (metal)
+                PinkXP::Metal::drawControl (g, thumb.expanded (2, 0), PinkXP::btnFace, dragging_, hovered_);
+            else if (desktop)
+                PinkXP::Desktop::drawControl (g, thumb, PinkXP::Desktop::dialogPaper(), dragging_, hovered_);
+            else if (dragging_)
                 PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
             else
                 PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
@@ -232,6 +273,7 @@ namespace y2k::ui
               setter_ (std::move (setter))
         {
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setRepaintsOnMouseActivity (true);
         }
 
         void getIdealSize (int& idealWidth, int& idealHeight) override
@@ -248,19 +290,25 @@ namespace y2k::ui
             const auto bounds = getLocalBounds();
             const bool checked = getter_ ? getter_() : false;
 
-            if (hovered_)
-            {
-                g.setColour (PinkXP::pink100.withAlpha (0.45f));
-                g.fillRect (bounds.reduced (2, 1));
-            }
+            const auto ink = backdropOptionInk (g, bounds, hovered_);
 
             const int boxSz = juce::jmax (12, PinkXP::ui (13));
             const int boxX  = bounds.getX() + PinkXP::ui (10);
             const int boxY  = bounds.getCentreY() - boxSz / 2;
             const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
 
-            PinkXP::drawSunken (g, box, checked ? PinkXP::sel : PinkXP::content);
-            if (checked)
+            const auto fill = checked ? PinkXP::sel : PinkXP::content;
+            if (PinkXP::Desktop::enabled())
+                PinkXP::Desktop::drawCheck (g, box, checked, isMouseButtonDown(), hovered_);
+            else if (PinkXP::Liquid::enabled())
+                PinkXP::Liquid::drawSurface (g, box.toFloat(), checked ? PinkXP::Liquid::Surface::key
+                                                                       : PinkXP::Liquid::Surface::well,
+                                              fill, PinkXP::chartAnchor, boxSz * .34f);
+            else if (PinkXP::Metal::enabled())
+                PinkXP::Metal::drawControl (g, box, fill, isMouseButtonDown(), hovered_, checked);
+            else
+                PinkXP::drawSunken (g, box, fill);
+            if (checked && ! PinkXP::Desktop::enabled())
             {
                 const auto checkCol = PinkXP::readableInkOn (PinkXP::sel);
                 g.setColour (checkCol);
@@ -278,7 +326,7 @@ namespace y2k::ui
             const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
             const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
                                         .withTrimmedRight (PinkXP::ui (8));
-            g.setColour (PinkXP::ink);
+            g.setColour (ink);
             PinkXP::SymbolGlyphs::drawText (g, text, textArea, juce::Justification::centredLeft, font);
         }
 
@@ -311,6 +359,7 @@ namespace y2k::ui
             : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/)
         {
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setRepaintsOnMouseActivity (true);
         }
 
         void getIdealSize (int& idealWidth, int& idealHeight) override
@@ -326,14 +375,24 @@ namespace y2k::ui
         {
             const auto bounds = getLocalBounds();
             const bool active = PinkXP::hasAnyBackdropVisibilityOverride();
-            if (hovered_ && active)
+            const bool hot = hovered_ && active;
+            const bool down = hot && isMouseButtonDown();
+            const auto r = bounds.reduced (2, 1);
+            auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
+            if (PinkXP::Desktop::enabled())
             {
-                g.setColour (PinkXP::pink100.withAlpha (0.45f));
-                g.fillRect (bounds.reduced (2, 1));
+                PinkXP::Desktop::drawControl (g, r, PinkXP::Desktop::dialogPaper(), down, hot);
+                ink = PinkXP::Desktop::bodyInk();
             }
+            else if (PinkXP::Liquid::enabled())
+                PinkXP::Liquid::drawControl (g, r, PinkXP::btnFace, down, hot);
+            else if (PinkXP::Metal::enabled())
+                PinkXP::Metal::drawControl (g, r, PinkXP::btnFace, down, hot);
+            else
+                ink = backdropOptionInk (g, bounds, hot);
             const auto text = y2k::tr ("Reset to Clean Overlay");
             const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
-            g.setColour (active ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f));
+            g.setColour (active ? ink : ink.withAlpha (0.45f));
             PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
                                             juce::Justification::centredLeft, font);
         }

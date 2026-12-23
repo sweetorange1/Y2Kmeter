@@ -7,11 +7,13 @@
 //     即使主窗口与脱离浮窗已进入鼠标穿透态，本弹窗依然可正常点击、拖拽与按 Enter/Esc 关闭；
 //   · 构造时按当前语言字体与文本精确量算 TextLayout 高度，自动适配中英文及 6 套皮肤字号，
 //     杜绝中文/高行框字体文本溢出显示区域。
-//   · 严格遵循 Y2K / PinkXP 美学：硬 2px 边框、无渐变、禁圆角柔化。
+//   · 跟随主窗口当前的视觉风格，像素复古的两种外观保持相同的按钮位置与交互。
 // ==========================================================
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
@@ -139,8 +141,11 @@ namespace y2k
 
             juce::Point<int> computeRequiredSize() const
             {
+                if (PinkXP::Desktop::enabled())
+                    return desktopLayout (juce::jmax (440, PinkXP::ui (530))).size;
+
                 const int pad      = PinkXP::ui (12);
-                const int tbH      = PinkXP::ui (26) + 2;
+                const int tbH      = titleHeight();
                 const int btnH     = juce::jmax (26, PinkXP::ui (28));
                 const int footArea = btnH + pad * 2;
                 const int cardPadX = PinkXP::ui (12);
@@ -166,9 +171,11 @@ namespace y2k
 
             void resized() override
             {
-                const int pad = PinkXP::ui (12);
-                const auto tb = getLocalBounds().withHeight (PinkXP::ui (26) + 2);
-                closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (tb));
+                const bool pixel = PinkXP::Desktop::enabled();
+                const int pad = PinkXP::ui (pixel ? 19 : 12);
+                const auto tb = getLocalBounds().withHeight (titleHeight());
+                closeBtn_.setBounds (pixel ? PinkXP::computeTitleBarCloseButtonBounds (tb, 21, 6)
+                                           : PinkXP::computeTitleBarCloseButtonBounds (tb));
 
                 const int btnH = juce::jmax (26, PinkXP::ui (28));
                 const int btnW = juce::jmax (92, PinkXP::ui (100));
@@ -181,14 +188,37 @@ namespace y2k
             void paint (juce::Graphics& g) override
             {
                 const auto b = getLocalBounds();
-                PinkXP::drawRaised (g, b, PinkXP::face);
-
-                // 顶部 PinkXP 标题栏
-                const auto tb = PinkXP::drawPinkTitleBar (
-                    g, b.withHeight (PinkXP::ui (26) + 2),
-                    y2k::tr ("Transparent Click-Through"), 11.0f);
-                g.setColour (PinkXP::titleBarDividerColour());
-                g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+                const bool glass = PinkXP::Liquid::enabled();
+                const auto title = y2k::tr ("Transparent Click-Through");
+                auto tb = b.withHeight (titleHeight());
+                if (PinkXP::Desktop::enabled())
+                {
+                    paintDesktop (g, b, tb, title);
+                    return;
+                }
+                if (glass)
+                {
+                    // The notice is an independent opaque window. Its surface must
+                    // remain readable even when the desktop has no backplates.
+                    PinkXP::Liquid::drawDeckShell (g, b, tb.getHeight(), PinkXP::face, PinkXP::accent2);
+                    PinkXP::Liquid::drawMark (g, tb.withTrimmedLeft (PinkXP::ui (10)).withWidth (PinkXP::ui (16)));
+                    const auto shortcut = tb.withRight (closeBtn_.getX() - PinkXP::ui (9))
+                        .removeFromRight (PinkXP::ui (72)).reduced (0, PinkXP::ui (5));
+                    PinkXP::Liquid::drawControl (g, shortcut, PinkXP::btnFace, false, false);
+                    g.setColour (PinkXP::Liquid::textColour());
+                    g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
+                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
+                    PinkXP::SymbolGlyphs::drawText (g, title, tb.withTrimmedLeft (PinkXP::ui (31))
+                        .withRight (shortcut.getX() - PinkXP::ui (8)), juce::Justification::centredLeft,
+                        PinkXP::SymbolGlyphs::getFont (title, 11.f, juce::Font::bold));
+                }
+                else
+                {
+                    PinkXP::drawRaised (g, b, PinkXP::face);
+                    tb = PinkXP::drawPinkTitleBar (g, tb, title, 11.0f);
+                    g.setColour (PinkXP::titleBarDividerColour());
+                    g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+                }
 
                 // 中间说明凹槽卡片（高度由 computeRequiredHeight 精确预留，中英文零溢出）
                 const int pad      = PinkXP::ui (12);
@@ -197,7 +227,11 @@ namespace y2k
                 const auto card = b.withTrimmedTop (tb.getBottom() + 1 + pad)
                                    .withTrimmedBottom (footArea)
                                    .reduced (pad, 0);
-                PinkXP::drawSunken (g, card, PinkXP::content);
+                if (glass)
+                    PinkXP::Liquid::drawSurface (g, card.toFloat(), PinkXP::Liquid::Surface::well,
+                                                 PinkXP::content, PinkXP::chartAnchor, (float) PinkXP::ui (12));
+                else
+                    PinkXP::drawSunken (g, card, PinkXP::content);
 
                 const auto textArea = card.reduced (PinkXP::ui (12), PinkXP::ui (10));
                 const auto tl = buildNoticeLayout (textArea.getWidth());
@@ -210,7 +244,7 @@ namespace y2k
 
             void mouseDown (const juce::MouseEvent& e) override
             {
-                if (e.y <= PinkXP::ui (28) && e.mods.isLeftButtonDown())
+                if (e.y <= titleHeight() && e.mods.isLeftButtonDown())
                 {
                     dragging_ = true;
                     dragger_.startDraggingComponent (&owner_, e.getEventRelativeTo (&owner_));
@@ -247,7 +281,15 @@ namespace y2k
             }
 
         private:
-            static juce::TextLayout buildNoticeLayout (int maxWidth)
+            static int titleHeight()
+            {
+                if (PinkXP::Desktop::enabled()) return PinkXP::ui (30);
+                return PinkXP::Liquid::enabled() ? PinkXP::ui (34) : PinkXP::ui (26) + 2;
+            }
+
+            enum class Section { full, lead, instructions };
+
+            static juce::TextLayout buildNoticeLayout (int maxWidth, Section part = Section::full)
             {
                 const auto leadStr = y2k::tr ("Click-Through Mode is active. Mouse clicks now pass straight through Y2Kmeter to windows underneath.");
                 const auto headStr = y2k::tr ("How to switch back:");
@@ -259,11 +301,15 @@ namespace y2k
                 const auto tip2Str = y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode.");
                #endif
 
-                const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
-                const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, 9.0f, juce::Font::bold);
+                const bool glass = PinkXP::Liquid::enabled();
+                const auto bodyInk = part != Section::full ? PinkXP::Desktop::bodyInk()
+                                   : glass ? PinkXP::readableInkOn (PinkXP::content) : PinkXP::ink;
+                const auto headInk = glass ? bodyInk.interpolatedWith (PinkXP::sel, .33f) : PinkXP::sel;
+                const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, glass ? 10.5f : 8.8f, juce::Font::plain);
+                const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, glass ? 11.f : 9.0f, juce::Font::bold);
 
                 juce::AttributedString as;
-                as.setLineSpacing ((float) PinkXP::ui (3));
+                as.setLineSpacing ((float) PinkXP::ui (part == Section::instructions ? 7 : 3));
                 as.setJustification (juce::Justification::topLeft);
                 as.setWordWrap (juce::AttributedString::byWord);
 
@@ -272,23 +318,126 @@ namespace y2k
                     PinkXP::SymbolGlyphs::appendRuns (as, line, f, col);
                 };
 
-                appendLine (leadStr + "\n\n", bodyFont, PinkXP::ink);
-                appendLine (headStr + "\n",   boldFont, PinkXP::sel);
-               #if JUCE_MAC
-                appendLine (tip1Str,          bodyFont, PinkXP::ink);
-               #else
-                appendLine (tip1Str + "\n",   bodyFont, PinkXP::ink);
-                appendLine (tip2Str,          bodyFont, PinkXP::ink);
-               #endif
+                if (part == Section::lead)
+                    appendLine (leadStr, bodyFont, bodyInk);
+                else
+                {
+                    if (part == Section::full)
+                    {
+                        appendLine (leadStr + "\n\n", bodyFont, bodyInk);
+                        appendLine (headStr + "\n", boldFont, headInk);
+                    }
+                   #if JUCE_MAC
+                    appendLine (tip1Str, bodyFont, bodyInk);
+                   #else
+                    appendLine (tip1Str + "\n", bodyFont, bodyInk);
+                    appendLine (tip2Str, bodyFont, bodyInk);
+                   #endif
+                }
 
                 juce::TextLayout tl;
                 tl.createLayout (as, (float) juce::jmax (100, maxWidth));
                 return tl;
             }
 
+            struct DesktopLayout
+            {
+                juce::Point<int> size;
+                juce::Rectangle<int> leadArea, groupBox, instructionsArea;
+                juce::TextLayout lead, instructions;
+            };
+
+            static DesktopLayout desktopLayout (int width)
+            {
+                using PinkXP::ui;
+                const int pad = ui (19), iconSpace = ui (70), groupInset = ui (16);
+                const int leadWidth = juce::jmax (100, width - iconSpace - pad);
+                const int textWidth = juce::jmax (100, width - 2 * (pad + groupInset));
+                DesktopLayout layout;
+                layout.lead = buildNoticeLayout (leadWidth, Section::lead);
+                layout.instructions = buildNoticeLayout (textWidth, Section::instructions);
+                const int leadHeight = juce::jmax (ui (35), (int) std::ceil (layout.lead.getHeight()) + ui (4));
+                const int textHeight = (int) std::ceil (layout.instructions.getHeight()) + ui (4);
+                layout.leadArea = { iconSpace, titleHeight() + ui (14), leadWidth, leadHeight };
+                layout.groupBox = { pad, layout.leadArea.getBottom() + ui (20), width - 2 * pad,
+                                    juce::jmax (ui (80), ui (34) + textHeight) };
+                layout.instructionsArea = layout.groupBox.reduced (groupInset, 0).withTrimmedTop (ui (20));
+                layout.size = { width, layout.groupBox.getBottom() + pad * 2 + juce::jmax (26, ui (28)) };
+                return layout;
+            }
+
+            void paintDesktop (juce::Graphics& g, juce::Rectangle<int> b, juce::Rectangle<int> tb,
+                               const juce::String& title) const
+            {
+                using PinkXP::ui;
+                using PinkXP::SymbolGlyphs;
+                namespace Desk = PinkXP::Desktop;
+                Desk::dialogFrame (g, b);
+                Desk::drawBar (g, tb);
+                Desk::drawMark (g, tb.withTrimmedLeft (ui (8)).withWidth (ui (16)));
+                const auto label = tb.withTrimmedLeft (ui (30)).withRight (closeBtn_.getX() - ui (4));
+                PinkXP::drawCachedSymbolText (g, title, label, juce::Justification::centredLeft,
+                    10.f, juce::Font::bold, Desk::textColour(), PinkXP::StaticTextFont::symbolAuto,
+                    Desk::menuHighlight(), false);
+
+                const auto layout = desktopLayout (b.getWidth());
+                const auto icon = layout.leadArea.withSizeKeepingCentre (ui (35), ui (35)).withX (ui (22));
+                Desk::drawNoticeSymbol (g, icon);
+                const int leadH = (int) std::ceil (layout.lead.getHeight());
+                layout.lead.draw (g, layout.leadArea.withSizeKeepingCentre (layout.leadArea.getWidth(), leadH).toFloat());
+                const auto box = layout.groupBox;
+                if (! Desk::luna())
+                {
+                    g.setColour (juce::Colours::white);
+                    g.drawRect (box.translated (1, 1));
+                }
+                g.setColour (juce::Colour (Desk::luna() ? 0xffb7b5a9 : 0xff84827e));
+                g.drawRect (box);
+                const auto heading = y2k::tr ("How to switch back:");
+                const auto font = SymbolGlyphs::getFont (heading, 8.8f);
+                const int captionW = juce::jmin (box.getWidth() - ui (22),
+                    (int) std::ceil (SymbolGlyphs::getTextWidth (heading, font)) + ui (10));
+                const auto strip = box.withSizeKeepingCentre (captionW, ui (20))
+                                      .withX (box.getX() + ui (11)).withY (box.getY() - ui (10));
+                g.setColour (Desk::dialogPaper());
+                g.fillRect (strip);
+                g.setColour (Desk::luna() ? Desk::menuHighlight() : Desk::bodyInk());
+                SymbolGlyphs::drawText (g, heading, strip.reduced (ui (5), 0), juce::Justification::centredLeft, font);
+                layout.instructions.draw (g, layout.instructionsArea.toFloat());
+            }
+
+            struct NoticeCheck final : juce::ToggleButton
+            {
+                void paintButton (juce::Graphics& g, bool hover, bool down) override
+                {
+                    if (! PinkXP::Desktop::enabled())
+                        return juce::ToggleButton::paintButton (g, hover, down);
+                    const int side = PinkXP::ui (14);
+                    PinkXP::Desktop::drawCheck (g, getLocalBounds().withSizeKeepingCentre (side, side).withX (0),
+                                                getToggleState(), down, hover);
+                    g.setColour (PinkXP::Desktop::bodyInk());
+                    PinkXP::SymbolGlyphs::drawText (g, getButtonText(), getLocalBounds().withTrimmedLeft (PinkXP::ui (21)),
+                        juce::Justification::centredLeft, PinkXP::SymbolGlyphs::getFont (getButtonText(), 8.8f));
+                }
+            };
+
+            struct NoticeOK final : juce::TextButton
+            {
+                void paintButton (juce::Graphics& g, bool hover, bool down) override
+                {
+                    if (! PinkXP::Desktop::enabled())
+                        return juce::TextButton::paintButton (g, hover, down);
+                    PinkXP::Desktop::drawControl (g, getLocalBounds(), PinkXP::Desktop::dialogPaper(), down, hover, true);
+                    g.setColour (PinkXP::Desktop::bodyInk());
+                    const int shift = down ? 1 : 0;
+                    PinkXP::SymbolGlyphs::drawText (g, getButtonText(), getLocalBounds().translated (shift, shift),
+                        juce::Justification::centred, PinkXP::SymbolGlyphs::getFont (getButtonText(), 8.8f));
+                }
+            };
+
             ClickThroughNoticeDialog& owner_;
-            juce::ToggleButton        dontShowBtn_;
-            juce::TextButton          okBtn_;
+            NoticeCheck               dontShowBtn_;
+            NoticeOK                  okBtn_;
             PinkXP::TitleBarCloseButton closeBtn_;
             juce::ComponentDragger    dragger_;
             bool                      dragging_ = false;

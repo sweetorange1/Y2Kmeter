@@ -169,6 +169,14 @@ namespace PinkXP
                            juce::Colour shadowColour,
                            float fontHeight = 12.0f);
 
+    // Manual clicks update the local preference. Loading a session or a shared
+    // setup only changes the active mode, leaving the local preference intact.
+    bool followsThemeIcon();
+    void setFollowsThemeIcon (bool follow);
+    // 0 = palette icon, 1 = per-module artwork, -1 = infer from the restored legacy colours.
+    void restoreThemeIconMode (int savedMode, bool localStartup = false);
+    void drawSelectedTitleIcon (juce::Graphics&, juce::Rectangle<int>, juce::Colour colour = selInk);
+
     // ==========================================================
     // Y2K / 像素装饰工具（供各模块图谱内部使用）
     // ==========================================================
@@ -268,6 +276,9 @@ namespace PinkXP
     // 取自定义字体（按激活字体）
     // 注意：为整体可读性，此函数会对高度做 1.5x 放大（坐标轴刻度请用 getAxisFont）
     juce::Font getFont(float height, int styleFlags = juce::Font::plain);
+    // Window and module headings. A localised caption falls back as a whole
+    // when the display face lacks a glyph. Numeric scales retain getAxisFont.
+    juce::Font captionFont (const juce::String& shown, float height);
 
     // 坐标轴刻度专用字体：不做放大，保持原始 height
     juce::Font getAxisFont(float height, int styleFlags = juce::Font::plain);
@@ -792,6 +803,7 @@ namespace PinkXP
     PresetDecor getPresetDecor();
     // 只写状态不提交（启动 / 读工程时在 applyTheme 之前调用；active=false 即清除）
     void setPresetDecor(const PresetDecor& decor);
+    void restorePresetDecor (ThemeId id, int pattern, int icon);
     // 对当前主题立即生效并提交：修改纹理 / 标题图标
     void applyPresetDecor(y2kpal::Pattern pattern, int titleIconIndex);
     // 图标文本在调色工作室 12 个候选中的索引；不在候选中返回 -1
@@ -850,6 +862,17 @@ namespace PinkXP
     SkinId skinFromInt (int raw) noexcept;
     // 切换视觉风格（保持当前 BackdropMode 不变）；传入遗留 SkinId::greenScreen 时转为切换绿幕背景模式
     void applySkin (SkinId id);
+
+    // Two independent chrome preferences. Keep legacy skin IDs, logo and FX selection unchanged.
+    // pinkXP: 0 Classic, 1 Luna. chrome: 0 Ice, 1 Mercury. -1 leaves an unrelated family alone.
+    int getSkinVariant (SkinId id) noexcept;
+    bool isSkinVariantChange() noexcept; // true only during a synchronous, same-skin chrome refresh
+    void applySkinVariant (SkinId id, int variant);
+    void restoreSkin (SkinId id, int pixelVariant, int metalVariant);
+    // Old files with a concrete dual-style skin but no variant always open in its first finish.
+    void restoreSavedSkin (int rawSkin, int pixelVariant, int metalVariant);
+    // Only the style selector calls this. Opening a session never replaces its saved colours.
+    void applyMatchingSkinPalette();
 
     // 风格辅助：在 fill 上取一条可见的细描边色（不透明；亮底压暗、暗底提亮）。
     //   现代简约风格的 CPU 描边与 GL 画布凹槽共用，保证两条绘制路径一致。

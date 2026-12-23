@@ -28,6 +28,8 @@ namespace
     constexpr uint8_t  kMaxStatePropsPerMod = 12;
     constexpr uint8_t  kMaxStateKeyBytes    = 24;
     constexpr uint8_t  kMaxStateValBytes    = 64;
+    constexpr uint8_t  kSkinVariantTag      = 'V';
+    constexpr uint8_t  kFollowThemeIconTag  = 'I';
 
     // Stable 1-byte module type table (append-only; 0xFF = literal string fallback)
     constexpr const char* const kModuleTypeTable[] = {
@@ -522,7 +524,7 @@ namespace
             const bool hasSpecBin      = (tFlags & 0x80u) != 0;
 
             pkg.theme.themeId = juce::jlimit (0, 64, (int) r.u8());
-            pkg.theme.skinId  = static_cast<int> (PinkXP::skinFromInt ((int) r.u8()));
+            pkg.theme.skinId  = (int) r.u8(); // Resolve the original ID after the optional suffix.
 
             if (pkg.theme.decorActive)
             {
@@ -798,6 +800,22 @@ namespace
                 outError = "Truncated MilkDrop block inside desk short code.";
                 return false;
             }
+        }
+
+        // Optional tag/value pairs follow every variable-length block. v1 readers
+        // stop before the suffix, or after the first V pair. Ignore unknown pairs.
+        if (hasTheme)
+        {
+            while (r.remaining() >= 2)
+            {
+                const auto tag = r.u8();
+                const int value = (int) r.u8();
+                if (tag == kSkinVariantTag)
+                    pkg.theme.skinVariant = value;
+                else if (tag == kFollowThemeIconTag && value <= 1)
+                    pkg.theme.followThemeIcon = value;
+            }
+            pkg.theme.resolveImportedSkin();
         }
 
         if (pkg.kind == PresetKind::paletteOnly && ! pkg.theme.present)
@@ -1132,6 +1150,19 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
             w.u8 ((uint8_t) juce::jlimit (0, 255, (int) std::round (pkg.milkdrop.wave.b * 255.0f)));
             w.u8 ((uint8_t) juce::jlimit (0, 255, (int) std::round (pkg.milkdrop.wave.a * (255.0f / 4.0f))));
         }
+    }
+
+    // V must come first for existing variant-aware readers. I is independent
+    // of the skin so a palette can retain its icon preference without a skin.
+    if (hasTheme && pkg.theme.usesSkinVariant() && (pkg.theme.skinVariant == 0 || pkg.theme.skinVariant == 1))
+    {
+        w.u8 (kSkinVariantTag);
+        w.u8 ((uint8_t) pkg.theme.skinVariant);
+    }
+    if (hasTheme && (pkg.theme.followThemeIcon == 0 || pkg.theme.followThemeIcon == 1))
+    {
+        w.u8 (kFollowThemeIconTag);
+        w.u8 ((uint8_t) pkg.theme.followThemeIcon);
     }
 
     const auto& rawBody = w.data();

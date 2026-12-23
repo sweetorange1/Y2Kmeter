@@ -16,6 +16,7 @@
 // 以规避 MSVC 多文件编译时 include guard 串扰的问题）
 class ModuleWorkspace;
 class ModulePanel;
+namespace PinkXP::Metal { class Glint; }
 enum class ModuleType;
 class MilkdropTintPass;  // 整体染色后处理着色器，完整定义在 MilkdropModule.h
 class GlDirectRenderer;  // 跨宿主共享 GL 直渲染管线，完整定义在 source/ui/GlDirectRenderer.h
@@ -849,6 +850,7 @@ private:
     static constexpr int closeButtonSize    = 18;   // 按钮尺寸（嵌入标题栏右侧）
     static constexpr int closeButtonMargin  = 4;    // 最右按钮距标题栏右边缘
     static constexpr int titleButtonGap     = 3;    // 三个按钮之间的水平间距
+    std::unique_ptr<PinkXP::Metal::Glint> titleGlint_;
     bool closeButtonHovered   = false;
     bool closeButtonPressed   = false;
     bool pinButtonHovered     = false;

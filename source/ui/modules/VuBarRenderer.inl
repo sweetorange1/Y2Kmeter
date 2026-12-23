@@ -43,7 +43,7 @@ namespace vuBarDetail
 
     inline bool isChromaKey() noexcept
     {
-        return PinkXP::getSkinTokens().isChromaKey;
+        return useKeyedVuMeter();
     }
 
     inline bool isGreenScreen() noexcept
@@ -111,7 +111,7 @@ namespace vuBarDetail
                                     bool darkCanvas)
     {
         const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.isChromaKey)
+        if (useKeyedVuMeter())
             return;
 
         const auto bg = troughBackground (darkCanvas);
@@ -590,13 +590,13 @@ namespace vuBarDetail
 
             if (isGlassBar)
             {
-                // Luminous Frutiger Aero glass-dome sheen: bright upper 44% dome + soft luminous belly bounce
-                const float domeH = juce::jmax (1.2f, innerRect.getHeight() * 0.44f);
+                // A narrow edge leaves the signal colour and the peak marker unobscured.
+                const float domeH = juce::jlimit (1.2f, 3.5f, innerRect.getHeight() * .18f);
                 const float domeY = sheenFromBottom ? (innerRect.getBottom() - domeH) : innerRect.getY();
                 juce::ColourGradient domeG (
-                    juce::Colours::white.withAlpha (sheenFromBottom ? 0.10f : (darkCanvas ? 0.42f : 0.52f)),
+                    juce::Colours::white.withAlpha (sheenFromBottom ? 0.f : (darkCanvas ? .32f : .41f)),
                     0.0f, domeY,
-                    juce::Colours::white.withAlpha (sheenFromBottom ? (darkCanvas ? 0.42f : 0.52f) : 0.10f),
+                    juce::Colours::white.withAlpha (sheenFromBottom ? (darkCanvas ? .32f : .41f) : 0.f),
                     0.0f, domeY + domeH, false);
                 g.setGradientFill (domeG);
                 g.fillRect (juce::Rectangle<float> (litRect.getX(), domeY, litW, domeH));
@@ -796,7 +796,7 @@ namespace vuBarDetail
             g.setColour (coreCol);
             g.fillRoundedRectangle (cap, 1.4f);
             g.setColour (juce::Colours::white.withAlpha (0.85f));
-            g.fillRoundedRectangle (cap.withHeight (juce::jmax (1.5f, h * 0.42f)), 1.0f);
+            g.fillRoundedRectangle (cap.withHeight (juce::jlimit (1.5f, 3.f, h * .20f)), 1.0f);
             return;
         }
 
@@ -1009,7 +1009,7 @@ namespace vuBarDetail
                                bool drawReadoutPill = true)
     {
         const auto& tokens    = PinkXP::getSkinTokens();
-        const bool  chromaKey = tokens.isChromaKey;
+        const bool  chromaKey = useKeyedVuMeter();
         const bool  isGlass   = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
         const bool  isNeon    = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
         const bool  isCrt     = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);

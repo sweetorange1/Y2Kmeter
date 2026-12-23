@@ -283,6 +283,45 @@ namespace
                 "virtuPet strictly excluded from shared floating tree while winamp_player survives");
     }
 
+    void testThemeImportCompatibility()
+    {
+        using namespace y2k::preset;
+        PresetPackage pkg, imported;
+        pkg.kind = PresetKind::paletteOnly;
+        pkg.theme.present = true;
+        pkg.theme.shareCode = juce::String (y2kpal::ThemeSpec{}.shareCode());
+        juce::String err;
+        for (auto skin : { PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome })
+        {
+            pkg.theme.skinId = (int) skin;
+            pkg.theme.includeSkin = true;
+            pkg.theme.skinVariant = pkg.theme.followThemeIcon = -1;
+            const auto legacy = buildPayloadXml (pkg);
+            expect (! legacy.contains ("skinVariant=") && ! legacy.contains ("followThemeIcon=")
+                    && parsePayloadXml (legacy, imported, err) && imported.theme.includeSkin
+                    && imported.theme.skinVariant == 0 && imported.theme.followThemeIcon == -1,
+                    "included legacy desktop and metal skins import the first variant with no icon override");
+
+            pkg.theme.skinVariant = 1;
+            pkg.theme.followThemeIcon = 0;
+            const auto modern = buildPayloadXml (pkg);
+            expect (parsePayloadXml (modern, imported, err) && imported.theme.skinVariant == 1
+                    && imported.theme.followThemeIcon == 0, "manual icon survives a new substyle");
+
+            const auto invalid = modern.replace ("skinVariant=\"1\"", "skinVariant=\"1oops\"")
+                                       .replace ("followThemeIcon=\"0\"", "followThemeIcon=\"invalid\"");
+            expect (parsePayloadXml (invalid, imported, err) && imported.theme.skinVariant == 0
+                    && imported.theme.followThemeIcon == -1, "invalid XML choices do not override the icon or select variant 1");
+
+            pkg.theme.includeSkin = false;
+            pkg.theme.followThemeIcon = 1;
+            const auto excluded = buildPayloadXml (pkg);
+            expect (! excluded.contains ("skinVariant=") && parsePayloadXml (excluded, imported, err)
+                    && ! imported.theme.includeSkin && imported.theme.skinVariant == -1
+                    && imported.theme.followThemeIcon == 1, "palette may carry its icon mode without changing skins");
+        }
+    }
+
     void testPackageRoundTripAndSecurity()
     {
         const auto tempRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -365,6 +404,21 @@ namespace
                 "stick mode, edge, thickness, and chromeHidden round-tripped");
         expect (loaded.theme.present && loaded.theme.shareCode == srcPkg.theme.shareCode, "theme shareCode round-tripped");
         expect (loaded.theme.skinId == 4, "skinId round-tripped");
+        expect (loaded.theme.skinVariant == -1 && loaded.theme.followThemeIcon == -1,
+                "a legacy Neon package has no substyle or icon override");
+        {
+            auto styled = srcPkg;
+            styled.theme.skinId = (int) PinkXP::SkinId::chrome;
+            styled.theme.skinVariant = 1;
+            styled.theme.followThemeIcon = 1;
+            const auto styledDir = tempRoot.getChildFile ("mercury");
+            y2k::preset::PresetPackage restored;
+            expect (y2k::preset::writePackageToDirectory (styled, styledDir, err)
+                    && y2k::preset::loadPackageFromDirectory (styledDir, restored, err)
+                    && restored.theme.skinId == styled.theme.skinId && restored.theme.skinVariant == 1
+                    && restored.theme.followThemeIcon == 1,
+                    "workshop package preserves the chosen metal variant and theme icon mode");
+        }
         expect (loaded.milkdrop.hasVisual && loaded.milkdrop.visual.crt, "milkdrop visual round-tripped");
         expect (loaded.milkdrop.hasWave && loaded.milkdrop.wave.mode == 3, "milkdrop wave round-tripped");
 
@@ -2245,6 +2299,7 @@ int main()
 
     testSafeStickerPaths();
     testPrivacySanitization();
+    testThemeImportCompatibility();
     testPackageRoundTripAndSecurity();
     testWorkshopFacadeIsolationAndMock();
     testMilkdropBuiltInAndFullEffectsRoundTrip();

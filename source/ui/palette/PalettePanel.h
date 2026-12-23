@@ -239,6 +239,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void lookAndFeelChanged() override;
     void timerCallback() override;
     void buttonStateChanged(juce::Button*) override;
     void buttonClicked(juce::Button*) override {}   // Button::Listener 纯虚，空实现
@@ -301,6 +302,8 @@ private:
     juce::TextButton harmonyBtns_[5];
     juce::ComboBox patternCombo_, patternTintCombo_;
     juce::TextButton iconBtns_[y2kpal::kTitleIconCount];
+    juce::ToggleButton followThemeIcon_;
+    void refreshIconMode();
     juce::TextButton randomBtn_, compareBtn_, revertBtn_, saveBtn_, undoPaletteBtn_;
     MiniPreviewCard previewCard_;
     juce::TextButton advancedToggle_, myThemesToggle_;
@@ -398,6 +401,7 @@ private:
     void refreshRoleRows();
     void refreshBadge();
     void refreshUndoButtonState();
+    void layoutUndoButton();
     void syncFromGlobalThemeIfExternal();
     void updatePanelHeight();
     void randomize();

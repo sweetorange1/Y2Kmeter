@@ -40,11 +40,15 @@
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/palette/PalettePanel.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/palette/ThemeLibrary.h"
 
 #include <cmath>
@@ -77,6 +81,9 @@ struct ScopedStateGuard
 {
     PinkXP::ThemeId            theme;
     PinkXP::SkinId             skin;
+    int                        pixelVariant = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    int                        metalVariant = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+    PinkXP::PresetDecor        decor = PinkXP::getPresetDecor();
     PinkXP::BackdropMode       backdrop;
     PinkXP::BackdropVisibility vis;
     float                      uiScale;
@@ -114,7 +121,8 @@ struct ScopedStateGuard
         tempThemeLibDir.deleteRecursively();
         PinkXP::setBackdropVisibility (vis);
         PinkXP::applyBackdropMode (backdrop);
-        PinkXP::applySkin (skin);
+        PinkXP::restoreSkin (skin, pixelVariant, metalVariant);
+        PinkXP::setPresetDecor (decor);
         PinkXP::applyTheme (theme);
         PinkXP::setUiScale (uiScale);
         UtilityModule::setQuickSwitchBarEnabled (quickTabs);
@@ -569,6 +577,159 @@ void runAllTests (const juce::File& dumpDir)
             dumpImage (actual, "logo-" + juce::String (idx) + "-" + artNames[idx]);
         }
         check (logosOk, "T3.1b All six skin logos match their source after live skin changes and return to Pixel XP", logoDiff);
+
+        {
+            ModulePanel panel (ModuleType::spectrum);
+            panel.setPopOutEnabled (true);
+            panel.setSize (384, 240);
+            const auto standard = panel.getContentBounds();
+            PinkXP::applySkin (PinkXP::SkinId::glass);
+            const auto title = panel.getTitleBarBoundsForTest();
+            const auto close = panel.getCloseButtonBoundsForTest();
+            const auto pop = panel.getPopOutButtonBoundsForTest();
+            const auto gear = panel.getControlButtonBoundsForTest();
+            const auto plot = panel.getContentBounds();
+            check (title.contains (close) && title.contains (gear) && title.contains (pop)
+                   && gear.getRight() < pop.getX() && pop.getRight() < close.getX()
+                   && plot.getY() == title.getBottom() && plot.getWidth() < standard.getWidth()
+                   && panel.getLocalBounds().contains (plot),
+                   "T3.1c Glass controls fit the raised title with the plot below it");
+            panel.setMeterOnlyMode (true);
+            check (panel.getTitleBarBoundsForTest().isEmpty() && panel.getCloseButtonBoundsForTest().isEmpty()
+                   && panel.getContentBounds() == panel.getLocalBounds(), "T3.1d Glass focus mode fills the panel");
+            panel.setMeterOnlyMode (false);
+            panel.setSize (180, 108);
+            const auto compact = panel.getContentBounds();
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            check (compact == panel.getContentBounds(), "T3.1e Compact glass preserves meter space");
+            panel.setSize (384, 240);
+            check (panel.getContentBounds() == standard, "T3.1f Switching away restores original content bounds");
+            PinkXP::applySkin (PinkXP::SkinId::glass);
+            ws->showPresetRestoreBanner ("Glass");
+            const auto visible = ws->visiblePresetBannerBounds();
+            ws->setHideRestoreBannerForCapture (true);
+            check (! visible.isEmpty() && ws->visiblePresetBannerBounds().isEmpty(),
+                   "T3.1g Capture hides the restore banner and its lens together");
+            ws->setHideRestoreBannerForCapture (false);
+            ws->hidePresetRestoreBanner();
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        }
+
+        // Pin state is persistent. Hover and mouse-down must not impersonate a latch.
+        {
+            const juce::Rectangle<int> bounds (0, 0, 20, 18);
+            const auto pin = [bounds] (bool on, bool over, bool down)
+            {
+                juce::Image img (juce::Image::RGB, bounds.getWidth(), bounds.getHeight(), true, juce::SoftwareImageType {});
+                juce::Graphics g (img);
+                g.fillAll (PinkXP::face);
+                if (PinkXP::Liquid::enabled())
+                    PinkXP::Liquid::drawAction (g, { bounds, PinkXP::Liquid::Glyph::pin, over, down, on });
+                else
+                    PinkXP::drawTitleBarIconButton (g, bounds, "*", over, down, on, 14.f, -1, -2);
+                return img;
+            };
+            const auto distinct = [bounds] (const juce::Image& a, const juce::Image& b)
+            {
+                return countDifferentPixels (a, b, bounds) > 16;
+            };
+            bool hoverOk = true, pressOk = true;
+            for (auto theme : { PinkXP::ThemeId::blackPink, PinkXP::ThemeId::paperGrey })
+            {
+                for (int idx = 0; idx < 6; ++idx)
+                {
+                    applyStyle ("zh-CN", theme, PinkXP::skinFromInt (idx));
+                    const auto offHover = pin (false, true, false);
+                    const auto onHover = pin (true, true, false);
+                    hoverOk &= distinct (offHover, onHover) && distinct (offHover, pin (true, false, false));
+                    if (PinkXP::Liquid::enabled())
+                    {
+                        const auto offDown = pin (false, true, true);
+                        const auto onDown = pin (true, true, true);
+                        pressOk &= distinct (offDown, onDown) && distinct (offHover, offDown)
+                                && distinct (onHover, onDown) && distinct (onHover, pin (true, false, false))
+                                && distinct (offHover, pin (false, false, false));
+                    }
+                }
+            }
+            check (hoverOk, "T3.1h Pin hover preserves the latch on six skins, dark and light");
+            check (pressOk, "T3.1i Liquid Glass pin has separate idle, hover and press feedback");
+            check (PinkXP::skinFromInt (3) == PinkXP::SkinId::glass
+                   && y2k::tr (PinkXP::getAllSkins()[3].displayName) == juce::String::fromUTF8 ("液态玻璃"),
+                   "T3.1j Liquid Glass retains saved skin ID 3 and has the new Chinese name");
+        }
+
+        {
+            using namespace PinkXP;
+            applyStyle ("zh-CN", ThemeId::cyberLilac, SkinId::glass);
+            const auto savedVis = getBackdropVisibility();
+            ModulePanel panel (ModuleType::spectrum);
+            VuMeterModule meter (proc.getAnalyserHub());
+            const auto normalMeter = paintOffscreen (meter, 384, 240, juce::Colours::transparentBlack);
+            panel.setSize (384, 240);
+            const auto title = panel.getTitleBarBoundsForTest();
+            const auto contentArea = panel.getContentBounds();
+            bool optics = true, mask = true, key = true;
+            for (auto mode : { BackdropMode::normal, BackdropMode::transparent, BackdropMode::transparentClickThrough })
+            {
+                applyBackdropMode (mode);
+                optics &= Liquid::enabled() && panel.getContentBounds() == contentArea
+                    && panel.getTitleBarBoundsForTest() == title && ! getSkinTokens().hasCanvasFx();
+                if (mode != BackdropMode::normal)
+                {
+                    BackdropVisibility vis {};
+                    setBackdropVisibility (vis);
+                    const auto hidden = paintOffscreen (panel, 384, 240, juce::Colours::transparentBlack);
+                    vis.moduleChrome = true;
+                    setBackdropVisibility (vis);
+                    const auto shown = paintOffscreen (panel, 384, 240, juce::Colours::transparentBlack);
+                    mask &= getSkinTokens().isChromaKey && shouldHideModuleBackplate()
+                        && shown.getPixelAt (192, 120).isTransparent();
+                    if (mode == BackdropMode::transparentClickThrough)
+                        mask &= hidden.getPixelAt (192, title.getCentreY()).isTransparent()
+                            && countDifferentPixels (hidden, shown, title) > 1000;
+                    vis.moduleBackplate = vis.moduleGuides = true;
+                    setBackdropVisibility (vis);
+                    const auto retained = paintOffscreen (meter, 384, 240, juce::Colours::transparentBlack);
+                    optics &= Liquid::keepsBackplate()
+                        && countDifferentPixels (normalMeter, retained, contentArea) < contentArea.getWidth() * 6;
+                }
+                for (int d : { 22, 77, 176 })
+                {
+                    const juce::Rectangle<int> square (2, 2, d, d);
+                    const auto paintKey = [square, d] (bool taking, float pressure)
+                    {
+                        juce::Image img (juce::Image::ARGB, d + 4, d + 4, true, juce::SoftwareImageType {});
+                        juce::Graphics g (img);
+                        Liquid::drawRecordKey (g, square, taking, pressure);
+                        return img;
+                    };
+                    const auto idle = paintKey (false, 0.f);
+                    const auto active = paintKey (true, 0.f);
+                    key &= countDifferentPixels (idle, active, square) > d * d / 5;
+                    for (bool taking : { false, true })
+                    {
+                        const auto& rest = taking ? active : idle;
+                        const auto down = paintKey (taking, 1.f);
+                        key &= countDifferentPixels (down, rest, square) > d * d / 6;
+                        for (auto* img : { &down, &rest })
+                        {
+                            juce::RectangleList<int> maskArea;
+                            img->createSolidAreaMask (maskArea, 0.5f);
+                            const auto box = maskArea.getBounds();
+                            key &= box.getCentre() == square.getCentre() && square.contains (box);
+                        }
+                    }
+                }
+            }
+            applyBackdropMode (BackdropMode::greenScreen);
+            check (optics && ! Liquid::enabled() && getSkinTokens().isChromaKey,
+                   "T3.1k Glass keeps its geometry and material in both alpha modes, leaving green-screen keyed");
+            check (mask, "T3.1l Click-through glass respects independent chrome and backdrop visibility");
+            check (key, "T3.1m Glass record, press and stop have distinct pixels at fixed centres and three sizes");
+            applyBackdropMode (BackdropMode::normal);
+            setBackdropVisibility (savedVis);
+        }
 
         // Exhaustive audit of ALL standard built-in presets in buildPresetAccordionState()
         applyStyle ("zh-CN", PinkXP::ThemeId::starlight, PinkXP::SkinId::crt);
@@ -1722,6 +1883,391 @@ void runAllTests (const juce::File& dumpDir)
     }
 }
 
+void testTitleVariants()
+{
+    using namespace PinkXP;
+    const bool wasFollowing = followsThemeIcon();
+    setUiScale (1.f);
+    applyBackdropMode (BackdropMode::normal);
+    ModulePanel spectrum (ModuleType::spectrum), scope (ModuleType::oscilloscope);
+    spectrum.setPopOutEnabled (true);
+    scope.setPopOutEnabled (true);
+    auto frame = [] (ModulePanel& panel)
+    {
+        return paintOffscreen (panel, 384, 240, juce::Colours::transparentBlack);
+    };
+
+    bool iconsOk = true, tintOk = true, boundsOk = true;
+    for (auto skin : { SkinId::pinkXP, SkinId::chrome, SkinId::glass })
+    {
+        applyStyle ("zh-CN", ThemeId::starlight, skin);
+        initCustomTypeface (loadActiveTypeface());
+        for (int v = 0; v < (skin == SkinId::glass ? 1 : 2); ++v)
+        {
+            applySkinVariant (skin, v);
+            setFollowsThemeIcon (false);
+            applyPresetDecor (y2kpal::Pattern::Hearts, 0);
+            const auto preferred = frame (spectrum);
+            const auto bar = spectrum.getTitleBarBoundsForTest();
+            const auto iconArea = bar.withWidth (ui (skin == SkinId::glass ? 24 : 21));
+            iconsOk &= countDifferentPixels (preferred, frame (scope), iconArea) == 0;
+            applyPresetDecor (y2kpal::Pattern::Hearts, 1);
+            const auto star = frame (spectrum);
+            iconsOk &= countDifferentPixels (preferred, star, iconArea) > 3;
+            setFollowsThemeIcon (true);
+            const auto adaptive = frame (spectrum);
+            iconsOk &= countDifferentPixels (adaptive, frame (scope), iconArea) > 3;
+            setFollowsThemeIcon (false);
+            iconsOk &= countDifferentPixels (star, frame (spectrum), iconArea) == 0
+                    && getPresetDecor().titleIconIndex == 1;
+            if (skin != SkinId::chrome) continue;
+
+            for (float scale : { .85f, 1.f, 1.25f, 1.5f, 2.f })
+            {
+                setUiScale (scale);
+                const auto title = spectrum.getTitleBarBoundsForTest();
+                const auto plot = spectrum.getContentBounds();
+                boundsOk &= plot.getY() < ui (26) && title.getBottom() < plot.getY()
+                          && title.contains (spectrum.getCloseButtonBoundsForTest())
+                          && title.contains (spectrum.getPopOutButtonBoundsForTest())
+                          && title.contains (spectrum.getControlButtonBoundsForTest());
+            }
+            setUiScale (1.f);
+            // Compare plates of two dark palettes, well away from text and controls.
+            auto rails = []()
+            {
+                juce::Image image (juce::Image::RGB, 420, 52, true, juce::SoftwareImageType {});
+                juce::Graphics g (image);
+                Metal::drawBar (g, { 0, 0, 420, 26 }, false);
+                Metal::drawBar (g, { 0, 26, 420, 26 }, true);
+                return image;
+            };
+            const auto blue = rails();
+            applyTheme (ThemeId::crimsonNoir);
+            const auto red = rails();
+            tintOk &= countDifferentPixels (blue, red, { 36, 0, 360, 26 }) > 6000
+                   && countDifferentPixels (blue, red, { 36, 26, 360, 26 }) > 6000
+                   && countDifferentPixels (star, frame (spectrum), { 130, 4, 100, 14 }) > 970;
+            applyTheme (ThemeId::starlight);
+        }
+    }
+    setFollowsThemeIcon (wasFollowing);
+    check (iconsOk, "T14.1 Five finishes respect manual icons, opt into module marks and restore the chosen icon");
+    check (boundsOk, "T14.2 Metal module headers stay slimmer than the app caption and contain all button targets");
+    check (tintOk, "T14.3 Both metal finishes respond to same-brightness palette changes across all three bars");
+}
+
+void testPaletteLinkedChrome()
+{
+    using namespace PinkXP;
+    setUiScale (1.f);
+    applyBackdropMode (BackdropMode::normal);
+    applyStyle ("zh-CN", ThemeId::starlight, SkinId::chrome);
+    initCustomTypeface (loadActiveTypeface());
+    auto draw = [] (bool metal)
+    {
+        juce::Image image (juce::Image::RGB, 492, 82, true, juce::SoftwareImageType {});
+        juce::Graphics g (image);
+        if (metal)
+        {
+            Metal::drawBar (g, {0, 0, 492, 26}, false, -1.f, 0.f, 120);
+            Metal::drawPlate (g, {0, 26, 492, 24});
+            Metal::drawBar (g, {0, 50, 492, 32}, true);
+        }
+        else
+        {
+            getPinkXPLookAndFeel().drawPopupMenuBackground (g, 492, 82);
+            PinkXP::Desktop::drawControl (g, {0, 50, 492, 32}, btnFace, false, false);
+        }
+        return image;
+    };
+    auto mean = [] (const juce::Image& img, int y)
+    {
+        float sum = 0;
+        for (int j = y - 2; j <= y + 2; ++j)
+            for (int i = 52; i < 125; ++i)
+                sum += img.getPixelAt (i,j).getPerceivedBrightness();
+        return sum / (73.f * 5.f);
+    };
+    bool responds = true, different = true, type = true;
+    for (auto skin : { SkinId::pinkXP, SkinId::chrome })
+    {
+        const bool metal = skin == SkinId::chrome;
+        juce::Image first;
+        juce::String firstFace;
+        for (int variant : {0,1})
+        {
+            applySkinVariant (skin, variant);
+            const auto family = captionFont ("Y2Kmeter", 12.f).getTypefacePtr()->getName();
+            if (metal)
+                type &= family.containsIgnoreCase ("Audiowide")
+                     && SymbolGlyphs::buttonFont ("Grid", 12.f, juce::Font::bold).getTypefacePtr()->getName() == family;
+            else if (variant == 0) firstFace = family;
+            else type &= family != firstFace;
+            y2kpal::ThemeSpec spec;
+            spec.hue = 252.f;
+            spec.brightness = y2kpal::Brightness::Dark;
+            applyThemeFromSpec (spec, "Dark");
+            const auto darkBlue = draw (metal);
+            if (variant == 0) first = darkBlue;
+            else different &= countDifferentPixels (first, darkBlue, first.getBounds()) > 320;
+            spec.brightness = y2kpal::Brightness::Light;
+            applyThemeFromSpec (spec, "Light");
+            const auto lightBlue = draw (metal);
+            for (int y : {13, 37, 66})
+                responds &= mean (lightBlue,y) > mean (darkBlue,y) + .24f;
+            spec.hue = 345.f;
+            applyThemeFromSpec (spec, "Pink");
+            const auto lightPink = draw (metal);
+            responds &= countDifferentPixels (lightBlue, lightPink, {52, 8, 70, 10}) > 350;
+        }
+    }
+    applySkin (SkinId::glass);
+    type &= captionFont (juce::String::fromUTF8 ("频谱"), 12.f).getTypefacePtr()->getName().contains ("Y2KMeterRound");
+    check (responds, "T15.1 Both metal finishes and desktop menus follow hue and light mode independently");
+    check (different, "T15.2 Both finishes remain visually distinct within a fixed palette");
+    check (type, "T15.3 Chinese UI uses the selected display fonts including Audiowide in both metal variants");
+}
+
+void testSkinVariantMenuAndState()
+{
+    using namespace PinkXP;
+    namespace menu = y2k::ui::skinMenu;
+
+    applyStyle ("zh-CN", ThemeId::starlight, SkinId::pinkXP);
+    restoreSkin (SkinId::pinkXP, 0, 0);
+    applyBackdropMode (BackdropMode::transparent);
+
+    // Inspect the same menu model used by ThemeSwatchBar, without opening any OS window.
+    const auto menuMatches = []()
+    {
+        juce::PopupMenu popup;
+        menu::addChoices (popup);
+        const auto& skins = getAllSkins();
+        if (skins.size() != 6 || popup.getNumItems() != 7) return false;
+        juce::PopupMenu::MenuItemIterator rows (popup);
+        const int ids[] = { menu::classic, menu::luna, menu::silver, menu::mercury };
+        const char* names[] = { "经典桌面", "月神桌面", "镜面冰银", "液态水银" };
+        for (int i = 0; i < 6; ++i)
+        {
+            if (! rows.next()) return false;
+            const auto& row = rows.getItem();
+            const auto& skin = skins[(size_t) i];
+            if ((int) skin.id != i || row.isTicked != (getCurrentSkin() == skin.id)
+                || ! row.text.contains (y2k::tr (skin.displayName))) return false;
+            if (i >= 2)
+            {
+                if (row.subMenu != nullptr || row.itemID != i + 1) return false;
+                continue;
+            }
+            if (row.itemID != 0 || row.subMenu == nullptr || row.subMenu->getNumItems() != 2) return false;
+            juce::PopupMenu::MenuItemIterator children (*row.subMenu);
+            for (int v = 0; v < 2; ++v)
+            {
+                if (v == 1 && (! children.next() || ! children.getItem().isSeparator
+                               || children.getItem().itemID != 0)) return false;
+                if (! children.next()) return false;
+                const auto& child = children.getItem();
+                if (child.itemID != ids[i * 2 + v] || child.customComponent == nullptr
+                    || child.text != juce::String::fromUTF8 (names[i * 2 + v])
+                    || child.isTicked != (getCurrentSkin() == skin.id && v == getSkinVariant (skin.id))
+                    || (child.isTicked && ! row.text.contains (child.text))) return false;
+            }
+        }
+        if (! rows.next() || ! rows.getItem().isSeparator || ! rows.next()) return false;
+        const auto& option = rows.getItem();
+        return option.itemID == menu::matchColoursItem && option.isTicked == menu::matchColours() && ! rows.next();
+    };
+
+    const auto initial = getAppearanceGeneration();
+    check (menuMatches() && ! menu::applyChoice (0) && ! menu::applyChoice (100)
+           && getAppearanceGeneration() == initial,
+           "T13.1 Six ordered skin rows, four translated samples, opening or cancelling never applies");
+
+    const auto matches = [] (SkinId current, int pixel, int metal)
+    {
+        return getCurrentSkin() == current && getSkinVariant (SkinId::pinkXP) == pixel
+            && getSkinVariant (SkinId::chrome) == metal;
+    };
+    const bool wasMatching = menu::matchColours();
+    check (wasMatching && menu::applyChoice (menu::matchColoursItem) && ! menu::matchColours()
+           && getAppearanceGeneration() == initial && menuMatches(),
+           "T13.1b Matching defaults on and toggling it leaves current colours intact");
+    bool refresh = true;
+    for (int id : { menu::luna, menu::silver, menu::mercury, menu::classic })
+    {
+        const auto before = getAppearanceGeneration();
+        refresh &= menu::applyChoice (id) && getAppearanceGeneration() != before && menuMatches();
+        const auto after = getAppearanceGeneration();
+        refresh &= menu::applyChoice (id) && getAppearanceGeneration() == after;
+    }
+    check (refresh && matches (SkinId::pinkXP, 0, 1) && getCurrentThemeId() == ThemeId::starlight
+           && getBackdropMode() == BackdropMode::transparent,
+           "T13.2 Variant choice refreshes immediately, repeat is inert and palette/backdrop stay intact");
+
+    applyTheme (ThemeId::paperGrey);
+    bool retained = true;
+    for (int id : { 3, 4, 5, 6 })
+        retained &= menu::applyChoice (id) && matches (skinFromInt (id - 1), 0, 1) && menuMatches();
+    check (retained && menu::applyChoice (menu::mercury) && matches (SkinId::chrome, 0, 1)
+           && getCurrentThemeId() == ThemeId::paperGrey && getBackdropMode() == BackdropMode::transparent,
+           "T13.3 Both choices survive a palette change and all four single-style skins");
+
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+    auto processor = std::make_unique<Y2KmeterAudioProcessor>();
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+
+    juce::MemoryBlock data;
+    processor->getStateInformation (data);
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
+    const bool stored = xml != nullptr && xml->getIntAttribute ("skinId", -1) == 1
+        && xml->getIntAttribute ("pixelVariant", -1) == 0 && xml->getIntAttribute ("metalVariant", -1) == 1
+        && xml->getIntAttribute ("followThemeIcon", -1) == (followsThemeIcon() ? 1 : 0)
+        && ! xml->hasAttribute ("backdropMode");
+    restoreSkin (SkinId::pinkXP, 1, 0);
+    processor->setStateInformation (data.getData(), (int) data.getSize());
+    check (stored && matches (SkinId::chrome, 0, 1) && getBackdropMode() == BackdropMode::normal,
+           "T13.4 VST3 state restores both preferences and the active skin, never the overlay");
+
+    restoreSkin (SkinId::chrome, 1, 1);
+    bool compatible = true;
+    for (int oldId : { 6, 7 })
+    {
+        juce::XmlElement legacy ("PBEQ_State");
+        legacy.setAttribute ("skinId", oldId);
+        juce::AudioProcessor::copyXmlToBinary (legacy, data);
+        processor->setStateInformation (data.getData(), (int) data.getSize());
+        compatible &= matches (oldId == 6 ? SkinId::modern : SkinId::pinkXP, 1, 1)
+                   && getBackdropMode() == BackdropMode::normal;
+    }
+    check (compatible, "T13.5 Legacy skin IDs 6 and 7 migrate without overwriting the remembered variants");
+    for (int id : { 0, 1 })
+    {
+        restoreSkin (SkinId::glass, 1, 1);
+        juce::XmlElement legacy ("PBEQ_State");
+        legacy.setAttribute ("skinId", id);
+        legacy.setAttribute ("themeId", (int) ThemeId::starlight);
+        legacy.setAttribute ("presetIcon", id == 0 ? 0 : -1);
+        juce::AudioProcessor::copyXmlToBinary (legacy, data);
+        processor->setStateInformation (data.getData(), (int) data.getSize());
+        compatible &= matches (skinFromInt (id), id, 1 - id) && followsThemeIcon() == (id == 1);
+    }
+    check (compatible, "T13.6 Legacy plugin states reset only the loaded family and respect a manual icon at index zero");
+    menu::setMatchColours (wasMatching);
+}
+
+void testStyleMigrationAndMatching()
+{
+    using namespace PinkXP;
+    namespace menu = y2k::ui::skinMenu;
+    using y2k::preset::PresetKind;
+
+    applyStyle ("zh-CN", ThemeId::starlight, SkinId::modern);
+    restorePresetDecor (ThemeId::starlight, -1, -1);
+    applyTheme (ThemeId::starlight);
+    const auto original = getCurrentThemeSpec();
+    setFollowsThemeIcon (false);
+    restoreThemeIconMode (-1, true);
+    const bool local = ! followsThemeIcon();
+    restoreThemeIconMode (-1);
+    bool migration = local && followsThemeIcon() && ! y2k::prefs::getBool ("followThemeIcon", true);
+    applyThemeFromSpec (original, "Unedited");
+    restoreThemeIconMode (-1);
+    migration &= followsThemeIcon();
+    auto manual = original;
+    manual.titleIcon = original.titleIcon == 0 ? 7 : 0;
+    applyThemeFromSpec (manual, "Icon only");
+    restoreThemeIconMode (-1);
+    migration &= ! followsThemeIcon();
+    restoreThemeIconMode (1);
+    migration &= followsThemeIcon() && getCurrentThemeSpec().titleIcon == manual.titleIcon;
+    check (migration, "T16.1 Old default, edited and explicitly opted-in icons are independent of local preferences");
+
+    manual.titleIcon = 7;
+    setFollowsThemeIcon (false);
+    applyThemeFromSpec (manual, "My palette");
+    menu::setMatchColours (true);
+    bool matched = true;
+    for (int choice : { menu::classic, menu::luna, menu::silver, menu::mercury, 4 })
+    {
+        const auto previous = getCurrentThemeSpec();
+        matched &= menu::applyChoice (choice);
+        const auto skin = getCurrentSkin();
+        auto spec = skinPaletteSpec (skin, getSkinVariant (skin));
+        if (! spec) { matched = false; continue; }
+        spec->titleIcon = 7;
+        matched &= getCurrentThemeSpec().canonicalEquals (*spec) && ! followsThemeIcon();
+        const auto generation = getAppearanceGeneration();
+        matched &= menu::applyChoice (choice) && generation == getAppearanceGeneration();
+        matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
+    }
+    check (matched, "T16.2 All five matching palettes preserve manual icons and support colour undo");
+
+    VirtuPetModule::ScopedDeferInitialRoleLoad deferPetPng;
+    ScopedStandaloneWrapper standalone;
+    Y2KmeterAudioProcessor proc;
+    proc.setTutorialCompleted (true);
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (! ed) { check (false, "T16 Editor creation"); return; }
+    juce::String err;
+    y2k::preset::ApplyOptions options;
+    options.allowWindowResize = false;
+    applyThemeFromSpec (manual, "My palette");
+    restoreSkin (SkinId::chrome, 1, 1);
+    setFollowsThemeIcon (false);
+    const auto captured = ed->captureCurrentWorkshopPreset (PresetKind::fullSetup, "Test", false);
+    auto legacy = ed->captureCurrentWorkshopPreset (PresetKind::paletteOnly, "Test", false);
+    check (captured.theme.includeSkin && ! legacy.theme.includeSkin,
+           "T16.2b Only full desktop captures include the active skin by default");
+    auto& theme = legacy.theme;
+    theme.isCustom = false;
+    theme.themeId = (int) ThemeId::starlight;
+    theme.skinId = (int) SkinId::pinkXP;
+    theme.includeSkin = true;
+    theme.skinVariant = -1;
+    theme.followThemeIcon = -1;
+    theme.decorActive = false;
+    check (ed->applyWorkshopPresetPackage (legacy, err, options) && followsThemeIcon()
+           && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
+           && getSkinVariant (SkinId::chrome) == 1 && getCurrentThemeId() == ThemeId::starlight,
+           "T16.3 Old Workshop palette uses first variant without substituting paired colours");
+    theme.includeSkin = false;
+    theme.decorActive = true;
+    theme.presetIcon = 0;
+    restoreSkin (SkinId::chrome, 1, 1);
+    check (ed->applyWorkshopPresetPackage (legacy, err, options) && ! followsThemeIcon()
+           && getCurrentThemeSpec().titleIcon == 0 && getCurrentSkin() == SkinId::chrome
+           && getSkinVariant (SkinId::chrome) == 1 && getSkinVariant (SkinId::pinkXP) == 1,
+           "T16.4 A colour-only import protects manual icons and both local style preferences");
+    restoreThemeIconMode (1);
+    restoreSkin (SkinId::glass, 0, 0);
+    check (captured.theme.followThemeIcon == 0 && captured.theme.skinVariant == 1
+           && ed->applyWorkshopPresetPackage (captured, err, options) && ! followsThemeIcon()
+           && getCurrentThemeSpec().canonicalEquals (manual) && getCurrentSkin() == SkinId::chrome
+           && getSkinVariant (SkinId::chrome) == 1,
+           "T16.5 Current Workshop capture restores exact colours, icon mode and variant");
+    const juce::TemporaryFile archive (".settings");
+    const auto& file = archive.getFile();
+    const auto xml = "<PROPERTIES><VALUE name=\"ui.themeId\" val=\"" + juce::String ((int) ThemeId::starlight)
+                   + "\"/><VALUE name=\"ui.skinId\" val=\"1\"/></PROPERTIES>";
+    check (file.replaceWithText (xml) && ed->hotLoadLocalArchiveFile (file, err)
+           && getCurrentSkin() == SkinId::chrome && getSkinVariant (SkinId::chrome) == 0
+           && getCurrentThemeId() == ThemeId::starlight && followsThemeIcon(),
+           "T16.6 Old local archives choose first metal, default icon mode and original palette");
+    applyThemeFromSpec (manual, "Local");
+    restoreSkin (SkinId::pinkXP, 1, 1);
+    setFollowsThemeIcon (false);
+    const bool exported = ed->exportLocalSettingsFileFromEditor (file, err);
+    applyTheme (ThemeId::paperGrey);
+    restoreSkin (SkinId::glass, 0, 0);
+    restoreThemeIconMode (1);
+    check (exported && ed->hotLoadLocalArchiveFile (file, err) && getCurrentSkin() == SkinId::pinkXP
+           && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
+           && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
+           "T16.7 New local archives preserve icon intent, both variants and edited colours");
+}
+
 } // namespace
 
 int main (int /*argc*/, char** /*argv*/)
@@ -1745,6 +2291,10 @@ int main (int /*argc*/, char** /*argv*/)
     {
         ScopedStateGuard guard;
         runAllTests (dumpDir);
+        testSkinVariantMenuAndState();
+        testTitleVariants();
+        testPaletteLinkedChrome();
+        testStyleMigrationAndMatching();
     }
 
     if (gFailures > 0)

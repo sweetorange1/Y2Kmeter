@@ -1,4 +1,6 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/AcidMetal.h"
 #include "source/i18n/Localisation.h"
 
 #include <algorithm>
@@ -188,29 +190,29 @@ namespace PinkXP
             t.pixelSnapped          = false;
             t.preferLinearGl        = true;
             t.useFlatControls       = true;
-            t.useTextShadow         = true;
+            t.useTextShadow         = false;
 
             t.controlRadius         = 6.0f;
             t.cardRadius            = 6.0f;
-            t.badgeRadius           = 6.0f;
-            t.barCellRadius         = 3.0f;
+            t.badgeRadius           = 2.5f;
+            t.barCellRadius         = 0.0f;
             t.tabRadius             = 5.5f;
             t.sliderTrackRadius     = 4.0f;
             t.sliderThumbRadius     = 6.5f;
 
             t.borderStrength        = 0.34f;
-            t.surfaceSheenAlpha     = 0.12f;
+            t.surfaceSheenAlpha     = 0.0f;
             t.innerShadowAlpha      = 0.16f;
             t.scanlineAlpha         = 0.0f;
             t.scanlinePitch         = 0;
             t.vignetteAlpha         = 0.0f;
             t.glowIntensity         = 0.20f;
 
-            t.cellFinish            = CellFinish::glossyCapsule;
+            t.cellFinish            = CellFinish::flatPixel;
             t.defaultCellGapPx      = 2;
-            t.unlitCellAlpha        = 0.14f;
-            t.cellHighlightAlpha    = 0.40f;
-            t.peakCapGlow           = true;
+            t.unlitCellAlpha        = 0.078f;
+            t.cellHighlightAlpha    = 0.13f;
+            t.peakCapGlow           = false;
             t.hardPixelSteps        = false;
 
             t.strokeWidthScale      = 1.10f;
@@ -221,11 +223,11 @@ namespace PinkXP
             t.antiAliasStrokes      = true;
 
             t.gridStyle             = GridStyle::solidHairline;
-            t.gridMajorAlpha        = 0.20f;
-            t.gridMinorAlpha        = 0.10f;
+            t.gridMajorAlpha        = 0.15f;
+            t.gridMinorAlpha        = 0.06f;
 
             t.dialFinish            = DialFinish::glassDome;
-            t.dialGlossAlpha        = 0.26f;
+            t.dialGlossAlpha        = 0.04f;
             t.needleShadow          = true;
             t.needleHardPixelShadow = false;
             t.needleGlow            = false;
@@ -380,7 +382,7 @@ namespace PinkXP
         static_assert (! kNormalTable[0].hasCanvasFx(), "pinkXP must not trigger canvas post-FX");
         static_assert (! kNormalTable[1].hasCanvasFx(), "chrome must not trigger canvas post-FX");
         static_assert (! kNormalTable[2].hasCanvasFx(), "modern must not trigger canvas post-FX");
-        static_assert (  kNormalTable[3].hasCanvasFx(), "glass requires dome sheen post-FX");
+        static_assert (! kNormalTable[3].hasCanvasFx(), "glass keeps its optics off the meter canvas");
         static_assert (  kNormalTable[4].hasCanvasFx(), "neon requires inner rim post-FX");
         static_assert (  kNormalTable[5].hasCanvasFx(), "crt requires scanline+vignette post-FX");
         static_assert (kKeyedTable[0].isChromaKey && ! kKeyedTable[0].hasCanvasFx() && kKeyedTable[0].frameStyle == FrameStyle::pixelBevel, "keyed pinkXP inherits pixelBevel");
@@ -644,6 +646,18 @@ namespace PinkXP
         {
             if (r.getWidth() < 3 || r.getHeight() < 3)
                 return;
+
+            if (Liquid::enabled())
+            {
+                if (sunkenLook)
+                {
+                    g.setColour (fill);
+                    g.fillRect (r);
+                }
+                else
+                    Liquid::drawControl (g, r, fill, pressedLook, hoverLook, activeLook);
+                return;
+            }
 
             const auto rf     = r.toFloat();
             const float rad   = (radius > 0.5f)
@@ -948,6 +962,17 @@ namespace PinkXP
 
             juce::Graphics::ScopedSaveState savedState (g);
 
+            if (Liquid::enabled() && kind != WellKind::canvas && r.getWidth() >= 4 && r.getHeight() >= 4)
+            {
+                const bool card = kind == WellKind::card;
+                const bool badge = kind == WellKind::badge;
+                const auto finish = card ? Liquid::Surface::panel : badge ? Liquid::Surface::key : Liquid::Surface::well;
+                // Square-ended meter cells and mini history graphs must fit in their tracks.
+                const float radius = badge ? (float) r.getHeight() * .5f
+                                            : kind == WellKind::trough ? 3.f : t.cardRadius;
+                Liquid::drawSurface (g, r.toFloat(), finish, fill, accent2, radius);
+                return;
+            }
             if (kind == WellKind::canvas || kind == WellKind::recessed)
             {
                 drawSunken (g, r, fill);
@@ -1146,6 +1171,11 @@ namespace PinkXP
 
                 case FrameStyle::machinedChrome:
                 {
+                    if (Metal::enabled())
+                    {
+                        Metal::drawControl (g, r, baseFill, isPressed, isHover && ! isDisabled, isActive);
+                        return;
+                    }
                     drawChromeSurface (g, r, baseFill, isPressed || isActive, isHover && ! isDisabled, false);
                     if (isActive && r.getWidth() >= 10 && r.getHeight() >= 8)
                     {
@@ -1865,7 +1895,7 @@ namespace PinkXP
                 return;
 
             const auto& t = getSkinTokens();
-            if (! lit && t.isChromaKey)
+            if (! lit && t.isChromaKey && ! Liquid::keepsBackplate())
                 return;
 
             if (! g.getClipBounds().toFloat().expanded (2.0f).intersects (r))
@@ -1969,7 +1999,7 @@ namespace PinkXP
             juce::Graphics::ScopedSaveState savedState (g);
 
             const auto& t = getSkinTokens();
-            if (drawTrough && ! t.isChromaKey)
+            if (drawTrough && (! t.isChromaKey || Liquid::keepsBackplate()))
                 drawPanelWell (g, r.toNearestInt(), content.darker (0.04f), WellKind::trough);
 
             const auto clamped = fillRect.getIntersection (r);
@@ -2129,10 +2159,18 @@ namespace PinkXP
                 return;
 
             const auto& t = getSkinTokens();
-            if (t.isChromaKey)
+            if (t.isChromaKey && ! Liquid::keepsBackplate())
                 return;
 
             juce::Graphics::ScopedSaveState savedState (g);
+
+            if (Liquid::enabled())
+            {
+                const auto tint = borderCol.isTransparent() ? accent2 : borderCol;
+                Liquid::drawSurface (g, r.toFloat(), Liquid::Surface::key, fill, tint,
+                                     (float) r.getHeight() * .44f);
+                return;
+            }
 
             const bool hasBorder = ! borderCol.isTransparent();
 
@@ -2262,7 +2300,7 @@ namespace PinkXP
             juce::Graphics::ScopedSaveState savedState (g);
 
             const auto& t = getSkinTokens();
-            if (t.isChromaKey)
+            if (t.isChromaKey && (! lit || ! Liquid::enabled()))
             {
                 if (! lit)
                     return;
@@ -2470,46 +2508,20 @@ namespace PinkXP
 
             if (t.frameStyle == FrameStyle::frostedGlass)
             {
-                // 水晶玻璃珠 LED：柔和折射晕 + 底部亮肚折射 + 顶部弧形玻璃穹顶高光
                 if (lit && useGlow && t.statusDotGlow)
                 {
-                    g.setColour (col.withAlpha (0.24f));
-                    g.fillEllipse (circ.expanded (dia * 0.32f));
+                    g.setColour (col.withAlpha (.17f));
+                    g.fillEllipse (circ.expanded (dia * .22f));
                 }
-
-                if (lit)
+                const auto body = lit ? col : content.interpolatedWith (col, .10f);
+                if (dia < 5.f)
                 {
-                    juce::ColourGradient bead (col.darker (0.16f), 0.0f, circ.getY(),
-                                               col.interpolatedWith (juce::Colours::white, 0.46f), 0.0f, circ.getBottom(), false);
-                    bead.addColour (0.50, col);
-                    g.setGradientFill (bead);
+                    g.setColour (body);
                     g.fillEllipse (circ);
-
-                    if (dia >= 5.0f)
-                    {
-                        const auto dome = juce::Rectangle<float> (circ.getX() + dia * 0.17f,
-                                                                  circ.getY() + dia * 0.10f,
-                                                                  dia * 0.66f, dia * 0.38f);
-                        juce::ColourGradient dg (juce::Colours::white.withAlpha (0.86f), 0.0f, dome.getY(),
-                                                 juce::Colours::white.withAlpha (0.08f), 0.0f, dome.getBottom(), false);
-                        g.setGradientFill (dg);
-                        g.fillEllipse (dome);
-                    }
-                    g.setColour (col.darker (0.34f).withAlpha (0.65f));
-                    g.drawEllipse (circ.reduced (0.4f), 0.85f);
                 }
                 else
-                {
-                    g.setColour (dark.interpolatedWith (col, 0.14f).withAlpha (0.44f));
-                    g.fillEllipse (circ);
-                    if (dia >= 5.0f)
-                    {
-                        g.setColour (juce::Colours::white.withAlpha (0.24f));
-                        g.fillEllipse (circ.getX() + dia * 0.22f, circ.getY() + dia * 0.14f, dia * 0.52f, dia * 0.28f);
-                    }
-                    g.setColour (juce::Colours::white.withAlpha (0.32f));
-                    g.drawEllipse (circ.reduced (0.4f), 0.8f);
-                }
+                    Liquid::drawSurface (g, circ, lit ? Liquid::Surface::bead : Liquid::Surface::well,
+                                         body, col, dia * .5f, lit ? 1.f : .68f);
                 return;
             }
 
@@ -4198,17 +4210,6 @@ namespace PinkXP
                                            0.0f, (float) bounds.getBottom(), false);
                 grad.addColour (0.38, surf.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
                 grad.addColour (0.52, surf.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-                g.setGradientFill (grad);
-                g.fillRect (bounds);
-                return;
-            }
-
-            if (t.frameStyle == FrameStyle::frostedGlass)
-            {
-                juce::ColourGradient grad (surf.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                           0.0f, (float) bounds.getY(),
-                                           surf.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                           0.0f, (float) bounds.getBottom(), false);
                 g.setGradientFill (grad);
                 g.fillRect (bounds);
                 return;

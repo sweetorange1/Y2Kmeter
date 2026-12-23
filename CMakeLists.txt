@@ -564,8 +564,8 @@ juce_add_binary_data(Y2KI18nData
 )
 
 # ==========================================================
-# 视觉风格（Skin）字体：每种风格各配一套英文字体，非像素风格的中文界面
-#   统一改用 Noto Sans SC（思源黑体）。全部为 SIL Open Font License 1.1，
+# 风格字体、标题字与中文标题子集。中文正文保留原有字库。
+#   全部为 SIL Open Font License 1.1，
 #   许可证原文见 ttf/skin/licenses/。
 #   独立 binary data target（Noto Sans SC ~8 MB），改动其它资源不会触发它重新生成。
 #   C++ 侧引用：Y2KSkinFontData::Inter_ttf 等（见 PinkXPStyle.cpp skinFontSpec）。
@@ -578,6 +578,10 @@ set(Y2KM_SKIN_FONT_FILES
   "${Y2KM_SKIN_FONT_DIR}/Exo2.ttf"
   "${Y2KM_SKIN_FONT_DIR}/VT323.ttf"
   "${Y2KM_SKIN_FONT_DIR}/NotoSansSC.otf"
+  "${Y2KM_SKIN_FONT_DIR}/Audiowide.ttf"
+  "${Y2KM_SKIN_FONT_DIR}/BarlowSemiCondensed.ttf"
+  "${Y2KM_SKIN_FONT_DIR}/Y2KMeterRound.ttf"
+  "${Y2KM_SKIN_FONT_DIR}/Y2KMeterCondensed.ttf"
 )
 foreach(_y2k_font IN LISTS Y2KM_SKIN_FONT_FILES)
   if (NOT EXISTS "${_y2k_font}")
@@ -721,6 +725,14 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/PinkXPStyle.cpp
   source/ui/SkinCraft.h
   source/ui/SkinCraft.cpp
+  source/ui/LiquidGlass.h
+  source/ui/LiquidGlass.cpp
+  source/ui/AcidMetal.h
+  source/ui/AcidMetal.cpp
+  source/ui/MetalGlint.h
+  source/ui/PixelDesktop.h
+  source/ui/PixelDesktop.cpp
+  source/ui/SkinVariantMenu.h
   source/ui/ModulePanel.h
   source/ui/ModulePanel.cpp
   # 模块控制面板（v3.1 参数系统）：齿轮按钮展开的覆盖式参数抽屉
@@ -789,6 +801,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/palette/ThemeSpec.h
   source/ui/palette/ThemeSpec.cpp
   source/ui/palette/PaletteGenerator.h
+  source/ui/palette/SkinPalettes.h
   source/ui/palette/PaletteGenerator.cpp
   source/ui/palette/ModulePalette.h
   source/ui/palette/ModulePalette.cpp

@@ -1149,6 +1149,14 @@ PalettePanel::PalettePanel()
     addAndMakeVisible(patternTintCombo_);
 
     // ---- 标题图标（12 个候选，覆盖全部官方预设图标）----
+    followThemeIcon_.setButtonText ("Follow Theme");
+    followThemeIcon_.setTooltip (y2k::help::make ("Follow Theme",
+        "Use a different icon for each module. Turn off to restore the selected palette icon."));
+    followThemeIcon_.onClick = [this]
+    {
+        PinkXP::setFollowsThemeIcon (followThemeIcon_.getToggleState());
+    };
+    addChildComponent (followThemeIcon_);
     for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
     {
         iconBtns_[i].setButtonText(juce::String::fromUTF8(kTitleIcons[i]));
@@ -1158,6 +1166,8 @@ PalettePanel::PalettePanel()
         {
             if (iconBtns_[i].getToggleState())
             {
+                // A manual choice on a skin without module artwork counts too.
+                PinkXP::setFollowsThemeIcon (false);
                 spec_.titleIcon           = (uint8_t) i;
                 hueAnchorSpec_.titleIcon  = spec_.titleIcon;
                 toneAnchorSpec_.titleIcon = spec_.titleIcon;
@@ -1166,6 +1176,7 @@ PalettePanel::PalettePanel()
         };
         addAndMakeVisible(iconBtns_[i]);
     }
+    refreshIconMode();
 
     // ---- 底部动作按钮 ----
     // 不带 emoji：🎲 在 Silkscreen 像素字体下无字形且超出按钮高度
@@ -1479,6 +1490,13 @@ PalettePanel::PalettePanel()
         refreshUndoButtonState();
         if (! visible_ || suppressThemeSubRefresh_)
             return;
+        layoutUndoButton();
+        if (PinkXP::isSkinVariantChange())
+        {
+            refreshIconMode();
+            repaint();
+            return;
+        }
         syncFromGlobalThemeIfExternal();
         refreshRoleRows();
         refreshBadge();
@@ -1720,6 +1738,10 @@ void PalettePanel::refreshRoleRows()
 
 void PalettePanel::refreshBadge()
 {
+    const auto iconInk = PinkXP::readableInkOn (PinkXP::content);
+    followThemeIcon_.setColour (juce::ToggleButton::textColourId, iconInk);
+    followThemeIcon_.setColour (juce::ToggleButton::tickColourId, iconInk);
+    followThemeIcon_.setColour (juce::ToggleButton::tickDisabledColourId, iconInk.withAlpha (.68f));
     const bool clean = lastGen_.notes.empty();
     const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.48f;
     // ✓ / ⚠ 用转义字节 + fromUTF8（项目已验证的像素字体渲染路径）
@@ -2128,6 +2150,7 @@ void PalettePanel::show()
     regenerateAndRefresh();
     refreshUndoButtonState();
     updatePanelHeight();
+    layoutUndoButton();
 
     visible_ = true;
     setVisible(true);
@@ -2345,6 +2368,23 @@ void PalettePanel::detachDismissListener()
 // ==================================================
 // UI 回写（undo/redo/随机/载入主题后同步控件状态）
 // ==================================================
+void PalettePanel::refreshIconMode()
+{
+    const auto skin = PinkXP::getCurrentSkin();
+    const bool supported = skin == PinkXP::SkinId::pinkXP || skin == PinkXP::SkinId::chrome
+                        || skin == PinkXP::SkinId::glass;
+    const bool follow = supported && PinkXP::followsThemeIcon();
+    const bool needsLayout = followThemeIcon_.isVisible() != supported;
+    followThemeIcon_.setVisible (supported);
+    followThemeIcon_.setToggleState (follow, juce::dontSendNotification);
+    for (auto& icon : iconBtns_)
+    {
+        icon.setEnabled (! follow);
+        icon.setAlpha (follow ? .48f : 1.f);
+    }
+    if (needsLayout && ! getLocalBounds().isEmpty()) resized();
+}
+
 void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
 {
     spec_           = s;
@@ -2370,6 +2410,7 @@ void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
     for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
         iconBtns_[i].setToggleState(s.titleIcon == (uint8_t) i, juce::dontSendNotification);
 
+    refreshIconMode();
     refreshRoleRows();
 }
 
@@ -2467,22 +2508,38 @@ void PalettePanel::mouseExit (const juce::MouseEvent&)
     }
 }
 
+void PalettePanel::lookAndFeelChanged()
+{
+    layoutUndoButton();
+}
+
+void PalettePanel::layoutUndoButton()
+{
+    // 与 PinkXPLookAndFeel::drawButtonText 共用译文、按钮字体和行高限制。
+    // 切换语言或异步加载字体时，面板本身的宽高可能都没有变化。
+    // 以关闭按钮的中线为准，上下各多留一像素，容纳紧凑模式下按下时的字脚。
+    const auto row = getCloseButtonBounds().expanded (0, 1);
+    const auto shown = y2k::tr (undoPaletteBtn_.getButtonText());
+    constexpr float nominal = 12.0f;
+    const auto probe = PinkXP::SymbolGlyphs::buttonFont (shown, nominal, juce::Font::bold);
+    const float h = (float) row.getHeight();
+    const auto font = probe.getHeight() > h
+        ? PinkXP::SymbolGlyphs::buttonFont (shown, nominal * h / probe.getHeight(), juce::Font::bold)
+        : probe;
+    const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shown, font));
+    // 为两侧斜边、圆角和按下时的 1px 位移留白。左半栏留给工作室标题。
+    const int right = row.getX() - PinkXP::ui (6);
+    const int desired = juce::jmax (PinkXP::ui (78), textW + juce::jmax (16, PinkXP::ui (20)));
+    const int width = juce::jmin (desired, juce::jmax (0, right - getWidth() / 2));
+    undoPaletteBtn_.setBounds (right - width, row.getY(), width, row.getHeight());
+}
+
 void PalettePanel::resized()
 {
     auto area = getLocalBounds().reduced(4, 4);
 
-    // 标题栏（高度与 ModulePanel 一致；× 按钮为自绘，右侧紧邻 1-click [Undo Palette] 按钮）
-    {
-        const auto hdrBar  = getLocalBounds().reduced(3).removeFromTop(PinkXP::ui(22));
-        const auto closeRc = getCloseButtonBounds();
-        const auto uFont   = PinkXP::getNoteFont(10.0f, juce::Font::bold);
-        const int  uW      = juce::jlimit(PinkXP::ui(78), PinkXP::ui(156),
-                                          juce::GlyphArrangement::getStringWidthInt(uFont, y2k::tr("Undo Palette")) + PinkXP::ui(16));
-        const int  uH      = PinkXP::ui(16);
-        const int  uY      = hdrBar.getY() + (hdrBar.getHeight() - uH) / 2;
-        undoPaletteBtn_.setBounds(closeRc.getX() - PinkXP::ui(6) - uW, uY, uW, uH);
-        undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
-    }
+    layoutUndoButton();
+    refreshUndoButtonState();
     area.removeFromTop(PinkXP::ui(22));
 
     // ---- 主体区 ----
@@ -2519,11 +2576,19 @@ void PalettePanel::resized()
         patternTintLabel_.setBounds(mid.getX() + 2, mid.getY() + 158, 54, 16);
         patternTintCombo_.setBounds(mid.getX() + 58, mid.getY() + 156, 160, 20);
 
-        iconLabel_.setBounds(mid.getX() + 2, mid.getY() + 188, 40, 16);
-        for (int i = 0; i < 6; ++i)
-            iconBtns_[i].setBounds(mid.getX() + 44 + i * 26, mid.getY() + 186, 24, 20);
-        for (int i = 0; i < 6; ++i)
-            iconBtns_[6 + i].setBounds(mid.getX() + 44 + i * 26, mid.getY() + 210, 24, 20);
+        if (followThemeIcon_.isVisible())
+        {
+            iconLabel_.setBounds (mid.getX() + 2, mid.getY() + 178, 72, 16);
+            followThemeIcon_.setBounds (mid.getX() + 78, mid.getY() + 177, 140, 18);
+            for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
+                iconBtns_[i].setBounds (mid.getX() + 2 + (i % 6) * 36, mid.getY() + 196 + (i / 6) * 21, 34, 19);
+        }
+        else
+        {
+            iconLabel_.setBounds (mid.getX() + 2, mid.getY() + 188, 40, 16);
+            for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
+                iconBtns_[i].setBounds (mid.getX() + 44 + (i % 6) * 26, mid.getY() + 186 + (i / 6) * 24, 24, 20);
+        }
     }
 
     // 右列：预览卡 + 徽章

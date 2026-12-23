@@ -385,6 +385,14 @@
 | [UiPrefs.h/.cpp](/I:/Y2KMeter/source/ui/UiPrefs.h) | 应用级 UI 偏好（`Y2Kmeter.uiPrefs.xml`：界面语言 / 悬停提示开关），独立于布局与预设 |
 | [../i18n/Localisation.h/.cpp](/I:/Y2KMeter/source/i18n/Localisation.h) | 界面国际化 `y2k::i18n` / `y2k::tr` / `y2k::trf`：语言包（`i18n/*.lang`）注册与合并、查表翻译（精确 / 数字模板 / 逐行）、按语言字体、运行时切换广播（详见 [docs/ui-features.md](docs/ui-features.md)） |
 
+#### 风格菜单和旧预设兼容
+
+- `SkinVariantMenu.h` 只给当前风格及其生效子款打勾。“配套改变颜色”默认开启，仅在菜单里主动切换到有配色方案的款式时执行。五套可编辑配色在 `palette/SkinPalettes.h`。读档、工坊、短口令和撤销都保留原配色。
+- `PinkXP::restoreSavedSkin` 在旧数据明确指定像素复古或千禧金属、缺少有效子款时选首款。未携带风格的导入保留用户当前风格和子款。
+- 独立版存档的 `ui.followThemeIcon`、插件状态和工坊 `ThemeSnippet` 的 `followThemeIcon` 记录图标模式。1 跟随风格，0 手选，缺失或 -1 走旧版推断。短口令扩展字段保持可选。图标编号和跟随模式分别保留。
+- 旧内置配色有 `presetIcon` 覆盖时保留手选，编号 0 也有效。旧自定义配色只存结果，无法区分主动选中同一个图标与沿用默认值，按内置配色、纹理和图标推断。仅本机启动迁移读取旧版显式偏好。
+- 后续新增字段要同时检查旧 `.settings`、宿主工程、工坊包和短口令。回归用例见 `tests/full_v37_p11_regression_test.cpp` 的 T13、T16 及 `workshop_test.cpp`、`shortcode_workshop_test.cpp`，覆盖缺字段、显式选择、部分导入与新格式往返。
+
 ### 3.4 `source/ui/modules`（分析模块 UI）
 每个模块都是 `ModulePanel + AnalyserHub::FrameListener` 双继承。
 

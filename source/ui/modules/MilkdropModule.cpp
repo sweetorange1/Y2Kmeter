@@ -1,4 +1,5 @@
-﻿/*
+﻿#include "source/ui/LiquidGlass.h"
+/*
   ==============================================================================
 
   MilkdropModule.cpp
@@ -9,6 +10,8 @@
   ==============================================================================
 */
 #include "MilkdropModule.h"
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "ProjectMApi.h"
@@ -2091,6 +2094,7 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
         juce::Component::SafePointer<MilkdropModule> safe (this);
         themeSubToken_ = PinkXP::subscribeThemeChanged ([safe]()
         {
+            if (PinkXP::isSkinVariantChange()) return;
             MilkdropTintPass::refreshActiveThemeGradeFromUi();
             if (auto* self = safe.getComponent())
             {
@@ -2605,6 +2609,13 @@ void MilkdropModule::onMeterOnlyModeChanged (bool enabled)
 }
 
 void MilkdropModule::paint(juce::Graphics& g) {
+  if ((PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() || PinkXP::Desktop::enabled())
+      && ! isPanelChromeHidden())
+  {
+    ModulePanel::paint(g);
+    return;
+  }
+
   // Editor::renderOpenGL 已经将 projectM 帧渲染到 Editor CachedImage FBO 中
   // 本模块内容区屏幕坐标对应的区域。这里绘制卡片外壳（边框、标题栏、关闭按钮），
   // 内容区保持透明以保留 GPU 渲染的 projectM 帧。
@@ -5067,6 +5078,49 @@ void MilkdropModule::checkOverlayAutoHide()
   }
 }
 
+namespace
+{
+    // Only wrap sliders when the normal list would extend below the visible plot.
+    // Two columns leave at least 40 logical pixels of travel per slider.
+    constexpr int minGridWidth = 264;
+    constexpr int waveGridTop = 40, waveGridFooter = 20;
+    constexpr int tweakGridTop = 22, tweakGridFooter = 5;
+    constexpr int tweakCount = MilkdropVisualOffsetState::kParamCount + MilkdropVisualOffsetState::kIntParamCount;
+
+    constexpr int waveGridMax = waveGridTop + 4 * 20 + waveGridFooter;
+    constexpr int tweakGridMax = tweakGridTop + ((tweakCount + 1) / 2) * 20 + tweakGridFooter;
+
+    juce::Rectangle<int> sliderHitBox (juce::Rectangle<int> panel, juce::Rectangle<int> slider)
+    {
+        const bool paired = PinkXP::Liquid::enabled() && panel.getHeight() <= juce::jmax (waveGridMax, tweakGridMax);
+        return slider.expanded (6, paired ? 2 : 6);
+    }
+
+    int fittedSliderPanelHeight (int width, int available, int preferred, int fixed, int count)
+    {
+        if (! PinkXP::Liquid::enabled() || width < minGridWidth || available >= preferred)
+            return preferred;
+        const int rows = (count + 1) / 2;
+        return juce::jlimit (fixed + rows * 13, fixed + rows * 20, available);
+    }
+
+    juce::Rectangle<int> pairedSlider (juce::Rectangle<int> panel, int top, int footer, int index,
+                                       int count, int labelWidth)
+    {
+        const int row = index / 2;
+        const int rows = (count + 1) / 2;
+        const int span = panel.getHeight() - top - footer;
+        const int centre = panel.getY() + top + (2 * row + 1) * span / (2 * rows);
+        if (2 * row + 1 < count)
+        {
+            const auto left = panel.removeFromLeft (panel.getWidth() / 2);
+            if (index % 2 == 0) panel = left;
+        }
+        return panel.withTrimmedLeft (labelWidth + 10).withTrimmedRight (50)
+                    .withY (centre - 4).withHeight (8);
+    }
+}
+
 void MilkdropModule::mouseDown(const juce::MouseEvent& e)
 {
     // 纯仪表隐藏态下右键 MilkDrop 同样弹出「解除隐藏模式」菜单，其余点击拦截以免唤出控制栏
@@ -5260,7 +5314,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         for (int row = 0; row < effect_count; ++row)
         {
             auto toggle = getEffectsToggleBounds(panel, row);
-            if (toggle.expanded(4).contains(e.getPosition()))
+            if (toggle.expanded (PinkXP::Liquid::enabled() ? 1 : 4).contains(e.getPosition()))
             {
                 if (!focused_)
                     setFocusVisual(true);
@@ -5323,7 +5377,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         for (int idx = 0; idx < 4; ++idx)
         {
             auto sw = getWaveSwitchBounds(panel, idx);
-            if (sw.expanded(4).contains(e.getPosition()))
+            if (sw.expanded (PinkXP::Liquid::enabled() ? 1 : 4).contains(e.getPosition()))
             {
                 notifyBeforeUserEdit();
                 if (!focused_)
@@ -5349,7 +5403,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         for (int row = 0; row < 7; ++row)
         {
             auto sb = getWaveSliderBounds(panel, row);
-            if (sb.expanded(6).contains(e.getPosition()))
+            if (sliderHitBox (panel, sb).contains (e.getPosition()))
             {
                 notifyBeforeUserEdit();
                 draggingWaveRow_ = row;
@@ -5413,7 +5467,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         for (int row = 0; row < MilkdropVisualOffsetState::kIntParamCount; ++row)
         {
             auto sb = getTweakIntSliderBounds(panel, row);
-            if (sb.expanded(6).contains(e.getPosition()))
+            if (sliderHitBox (panel, sb).contains (e.getPosition()))
             {
                 notifyBeforeUserEdit();
                 draggingTweakIntRow_ = row;
@@ -5434,7 +5488,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         for (int row = 0; row < MilkdropVisualOffsetState::kParamCount; ++row)
         {
             auto sb = getTweakSliderBounds(panel, row);
-            if (sb.expanded(6).contains(e.getPosition()))
+            if (sliderHitBox (panel, sb).contains (e.getPosition()))
             {
                 notifyBeforeUserEdit();
                 draggingTweakRow_ = row;
@@ -6212,7 +6266,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
         const int count = CountImplementedMilkdropEffects();
         for (int row = 0; row < count; ++row)
         {
-            if (! getEffectsToggleBounds (panel, row).expanded (4).contains (pos))
+            if (! getEffectsToggleBounds (panel, row).expanded (PinkXP::Liquid::enabled() ? 1 : 4).contains (pos))
                 continue;
 
             if (const auto* def = GetImplementedMilkdropEffect (row))
@@ -6240,7 +6294,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             { "Bright", "Boost the waveform brightness." },
         };
         for (int idx = 0; idx < 4; ++idx)
-            if (getWaveSwitchBounds (panel, idx).expanded (4).contains (pos))
+            if (getWaveSwitchBounds (panel, idx).expanded (PinkXP::Liquid::enabled() ? 1 : 4).contains (pos))
                 return tip (make (kSwitchHelp[idx][0], kSwitchHelp[idx][1]));
 
         static const char* const kSliderHelp[][2] = {
@@ -6253,7 +6307,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             { "Mystery",    "Shape-specific extra parameter - its effect depends on the wave shape." },
         };
         for (int row = 0; row < 7; ++row)
-            if (getWaveSliderBounds (panel, row).expanded (6).contains (pos))
+            if (sliderHitBox (panel, getWaveSliderBounds (panel, row)).contains (pos))
                 return tip (make (kSliderHelp[row][0], kSliderHelp[row][1]));
     }
 
@@ -6269,11 +6323,11 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             return tip (make ("Reset tweak", "Remove all zoom / rotate / warp / shift / stretch / fold changes."));
 
         for (int row = 0; row < MilkdropVisualOffsetState::kIntParamCount; ++row)
-            if (getTweakIntSliderBounds (panel, row).expanded (6).contains (pos))
+            if (sliderHitBox (panel, getTweakIntSliderBounds (panel, row)).contains (pos))
                 return tip (make (GetVisualOffsetIntParams()[row].display_name, milkdropTweakIntHelp (row)));
 
         for (int row = 0; row < MilkdropVisualOffsetState::kParamCount; ++row)
-            if (getTweakSliderBounds (panel, row).expanded (6).contains (pos))
+            if (sliderHitBox (panel, getTweakSliderBounds (panel, row)).contains (pos))
                 return tip (make (GetVisualOffsetParams()[row].display_name,
                                   milkdropTweakHelp (row) + "\nCentre = no change. Applies live."));
     }
@@ -6846,6 +6900,17 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel   = milkdropHudAccent();
         const auto hudTitle = milkdropHudTitleAccent();
+        if (PinkXP::Liquid::enabled())
+        {
+            // A tinted absorber under the controls keeps white labels legible even
+            // when the active preset is near white. The centre of the plot stays clear.
+            using PinkXP::Liquid::Surface;
+            const auto floor = juce::Colour (0xff0a0c1a).interpolatedWith (PinkXP::chartAnchor,
+                                                                          isTopBar ? .12f : .065f);
+            PinkXP::Liquid::drawSurface (g, r.toFloat().reduced (.45f), Surface::panel,
+                                         floor, hudSel, isTopBar ? 11.f : 9.f, isTopBar ? .85f : .91f);
+            return;
+        }
         switch (t.frameStyle)
         {
             case PinkXP::FrameStyle::pixelBevel:
@@ -6987,6 +7052,26 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel     = milkdropHudAccent();
         const bool lowLumSel  = (milkdropRelativeLuminance (PinkXP::sel) < 0.35f);
+        if (PinkXP::Liquid::enabled())
+        {
+            using PinkXP::Liquid::Surface;
+            const auto signal = accentAlert ? juce::Colour (0xffffa988) : hudSel;
+            const bool latched = active || pressed;
+            const auto base = latched ? signal.interpolatedWith (juce::Colours::white, pressed ? .10f : .28f)
+                                      : juce::Colour (0xff191d30).interpolatedWith (signal, hovered ? .21f : .073f);
+            const auto cap = r.toFloat().reduced (pressed ? 1.1f : .38f);
+            const float radius = juce::jmin (cap.getHeight(), cap.getWidth()) * .5f;
+            PinkXP::Liquid::drawSurface (g, cap, pressed ? Surface::well : Surface::key, base, signal, radius,
+                                         active && translucentActive ? .93f : muted ? .62f : latched ? 1.f : .82f);
+            if (hovered || accentAlert)
+            {
+                g.setColour ((hovered ? juce::Colours::white : signal).withAlpha (.78f));
+                g.drawRoundedRectangle (cap.reduced (.55f), radius, 1.05f);
+            }
+            if (latched)
+                return PinkXP::readableInkOn (base);
+            return (accentAlert ? signal : juce::Colours::white).withAlpha (muted ? .59f : .97f);
+        }
         switch (t.frameStyle)
         {
             case PinkXP::FrameStyle::pixelBevel:
@@ -7241,6 +7326,12 @@ namespace
     {
         if (sliderBounds.isEmpty())
             return;
+
+        if (PinkXP::Liquid::enabled())
+        {
+            PinkXP::Liquid::drawSlider (g, sliderBounds, proportion, fillCol, dragging, neutralProportion);
+            return;
+        }
 
         const auto& t = PinkXP::getSkinTokens();
         const float p = juce::jlimit (0.0f, 1.0f, proportion);
@@ -7599,6 +7690,19 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         auto tr = r;
         if (pressed)
             tr.translate (1, 1);
+        if (PinkXP::Liquid::enabled() && btn != OverlayButton::kRandom && ! r.isEmpty())
+        {
+            const auto c = tr.toFloat().getCentre();
+            const float x = (btn == OverlayButton::kPrev ? -1.f : 1.f) * juce::jmin (2.15f, r.getWidth() * .15f);
+            const float y = juce::jmin (3.5f, r.getHeight() * .22f);
+            juce::Path arrow;
+            arrow.startNewSubPath (c.x - x, c.y - y);
+            arrow.lineTo (c.x + x, c.y);
+            arrow.lineTo (c.x - x, c.y + y);
+            g.strokePath (arrow, juce::PathStrokeType (1.55f, juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+            return;
+        }
         // 图标字符（< / > / ?）：走 drawIconGlyph 按字形真实墨迹光学居中，在现代简约等矢量字体下亦清晰居中
         PinkXP::SymbolGlyphs::drawIconGlyph (g, text, tr, 9.5f, fg, 0, 0);
     };
@@ -7614,7 +7718,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         const bool pressed = (pressedOverlayBtn_ == btn);
         const auto fg = drawMilkdropOverlayButton (g, r, active, hovered, pressed);
         g.setColour (fg);
-        drawTextBtnLabel (y2k::tr (key), r, pressed || active);
+        drawTextBtnLabel (y2k::tr (key), r, pressed || (active && ! PinkXP::Liquid::enabled()));
     };
 
     drawToggleBtn (colorBtn,   "color",   OverlayButton::kColor,   isColorPanelOpen_);
@@ -7648,7 +7752,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         const juce::String filterLabel = hasFilter
             ? (y2k::tr ("filter") + ":" + juce::String (activeTagBits))
             : y2k::tr ("filter");
-        drawTextBtnLabel (filterLabel, filterBtn, pressed || isFilterPanelOpen_);
+        drawTextBtnLabel (filterLabel, filterBtn, pressed || (isFilterPanelOpen_ && ! PinkXP::Liquid::enabled()));
         if (hasFilter && filterBtn.getWidth() >= 14 && filterBtn.getHeight() >= 10)
         {
             g.setColour (isFilterPanelOpen_ ? fg : PinkXP::accent2);
@@ -7690,7 +7794,13 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     // name area 交互视觉：hover 时底部淡粉线，pressed 时亮粉底色（遵循 SkinTokens 圆角）
     bool nameHovered = (hoveredOverlayBtn_ == OverlayButton::kPresetName);
     bool namePressed = (pressedOverlayBtn_ == OverlayButton::kPresetName);
-    if (namePressed)
+    if (PinkXP::Liquid::enabled())
+    {
+        const auto base = juce::Colour (0xff090a19).interpolatedWith (hudTitle, namePressed ? .25f : nameHovered ? .13f : .03f);
+        PinkXP::Liquid::drawSurface (g, nameArea.toFloat(), PinkXP::Liquid::Surface::well,
+                                     base, hudTitle, 6.f, .91f);
+    }
+    else if (namePressed)
     {
         g.setColour(hudTitle.withAlpha(0.18f));
         if (! tokens.pixelSnapped && tokens.controlRadius > 0.5f)
@@ -7704,12 +7814,14 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         g.fillRect(nameArea.getX(), nameArea.getBottom() - 1, nameArea.getWidth(), 1);
     }
 
-    auto nameRect = nameArea;
+    const auto labelArea = PinkXP::Liquid::enabled() && nameArea.getWidth() > 30
+                             ? nameArea.reduced (5, 0) : nameArea;
+    auto nameRect = labelArea;
     if (idxPart.isNotEmpty())
     {
         const float idxW = PinkXP::getFont(9.0f, juce::Font::bold).getStringWidthFloat(idxPart) + 2.0f;
-        const auto idxRect = nameArea.withWidth(juce::jmin((int)idxW, nameArea.getWidth()));
-        nameRect = nameArea.withTrimmedLeft(idxRect.getWidth());
+        const auto idxRect = labelArea.withWidth(juce::jmin((int)idxW, labelArea.getWidth()));
+        nameRect = labelArea.withTrimmedLeft(idxRect.getWidth());
 
         g.setColour(hudTitle.withAlpha(namePressed ? 1.0f : 0.95f));
         g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
@@ -7939,7 +8051,10 @@ void MilkdropModule::PaintLoadingIndicator(juce::Graphics& g, juce::Rectangle<in
                       : 0.0f;
 
   g.setColour(juce::Colour(0x00, 0x00, 0x00).withAlpha(alpha * 0.78f));
-  if (rad > 0.5f)
+  if (PinkXP::Liquid::enabled())
+    PinkXP::Liquid::drawSurface (g, bar.toFloat(), PinkXP::Liquid::Surface::key,
+                                     juce::Colour (0xff0e0d21), milkdropHudAccent(), 9.f, alpha);
+  else if (rad > 0.5f)
   {
     g.fillRoundedRectangle(bar.toFloat(), rad);
     g.setColour(PinkXP::pink300.withAlpha(alpha * 0.55f));
@@ -8056,7 +8171,10 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
                                                          : PinkXP::face.interpolatedWith(PinkXP::content, 0.36f));
         const auto bodyPlate  = juce::Rectangle<int>(dlg.getX() + 8, titleBar.getBottom() + 4,
                                                      dlg.getWidth() - 16, dlg.getHeight() - 68);
-        if (! dlgTokens.isChromaKey)
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawSurface (g, bodyPlate.toFloat(), PinkXP::Liquid::Surface::well,
+                                         plateFill, PinkXP::accent2, 7.f);
+        else if (! dlgTokens.isChromaKey)
         {
             PinkXP::Craft::drawPanelWell(g, bodyPlate, plateFill, PinkXP::WellKind::card);
         }
@@ -8274,7 +8392,10 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
                                                          : PinkXP::face.interpolatedWith(PinkXP::content, 0.36f));
         const auto bodyPlate  = juce::Rectangle<int>(dlg.getX() + 8, titleBar.getBottom() + 4,
                                                      dlg.getWidth() - 16, dlg.getHeight() - 68);
-        if (! dlgTokens.isChromaKey)
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawSurface (g, bodyPlate.toFloat(), PinkXP::Liquid::Surface::well,
+                                         plateFill, PinkXP::accent2, 7.f);
+        else if (! dlgTokens.isChromaKey)
         {
             PinkXP::Craft::drawPanelWell(g, bodyPlate, plateFill, PinkXP::WellKind::card);
         }
@@ -9921,10 +10042,23 @@ int MilkdropModule::getEffectsColumns(juce::Rectangle<int> panel) const
     return 1;
 
   // 每行至少 1 个，最多 effect_count 个；按最小按钮宽度 + 间距推算能容纳的列数。
-  const int max_cols = juce::jmin(effect_count,
-      juce::jmax(1, static_cast<int>((avail_w + kEffectsToggleGap)
-                                     / (kEffectsToggleMinW + kEffectsToggleGap))));
-  return max_cols;
+  const auto columns = [=] (float minWidth)
+  {
+    return juce::jlimit (1, effect_count, (int) ((avail_w + kEffectsToggleGap) / (minWidth + kEffectsToggleGap)));
+  };
+  const int normal = columns (kEffectsToggleMinW);
+  if (PinkXP::Liquid::enabled())
+  {
+    const int rows = (effect_count + normal - 1) / normal;
+    const int available = getContentBounds().getBottom() - panel.getY();
+    if (available < kEffectsHeaderH + rows * kEffectsRowH + kEffectsPadBottom)
+    {
+      const int maxRows = juce::jmax (1, (available - (int) (kEffectsHeaderH + kEffectsPadBottom)) / 14);
+      const int required = (effect_count + maxRows - 1) / maxRows;
+      return juce::jlimit (columns (44.f), columns (38.f), required);
+    }
+  }
+  return normal;
 }
 
 int MilkdropModule::getEffectsRowCount(juce::Rectangle<int> panel) const
@@ -9941,9 +10075,11 @@ juce::Rectangle<int> MilkdropModule::getEffectsPanelBounds(juce::Rectangle<int> 
   const int rows = getEffectsRowCount(
       juce::Rectangle<int>(topBar.getX(), topBar.getBottom(),
                            topBar.getWidth(), 10));
-  const float height = kEffectsHeaderH
-                     + static_cast<float>(rows) * kEffectsRowH
-                     + kEffectsPadBottom;
+  const int fixed = (int) (kEffectsHeaderH + kEffectsPadBottom);
+  const int space = getContentBounds().getBottom() - topBar.getBottom() - fixed;
+  const int pitch = PinkXP::Liquid::enabled() && rows > 0 ? juce::jlimit (14, (int) kEffectsRowH, space / rows)
+                                                          : (int) kEffectsRowH;
+  const int height = fixed + rows * pitch;
   return juce::Rectangle<int>(topBar.getX(), topBar.getBottom(),
                               topBar.getWidth(),
                               static_cast<int>(height));
@@ -9953,8 +10089,9 @@ juce::Rectangle<int> MilkdropModule::getEffectsToggleBounds(juce::Rectangle<int>
 {
   constexpr int kPad     = 6;
   const int kHeaderH     = static_cast<int>(kEffectsHeaderH);
-  const int kRowH        = static_cast<int>(kEffectsRowH);
-  const int kToggleH     = 16;
+  const int kRowH        = (panel.getHeight() - kHeaderH - (int) kEffectsPadBottom)
+                         / juce::jmax (1, getEffectsRowCount (panel));
+  const int kToggleH     = juce::jlimit (12, 16, kRowH - 2);
   const int kGap         = static_cast<int>(kEffectsToggleGap);
 
   const int cols = getEffectsColumns(panel);
@@ -9973,7 +10110,7 @@ juce::Rectangle<int> MilkdropModule::getEffectsToggleBounds(juce::Rectangle<int>
   const int w = (col == cols - 1) ? (cell_w + remainder) : cell_w;
   const int y = panel.getY() + kHeaderH + r * kRowH + (kRowH - kToggleH) / 2;
 
-  return juce::Rectangle<int>(x, y, juce::jmax(20, w), juce::jmax(16, kToggleH));
+  return juce::Rectangle<int>(x, y, juce::jmax(20, w), kToggleH);
 }
 
 juce::Rectangle<int> MilkdropModule::getEffectsResetBounds(juce::Rectangle<int> panel) const
@@ -10023,7 +10160,7 @@ void MilkdropModule::paintEffectsPanel(juce::Graphics& g, juce::Rectangle<int> t
 
     g.setColour (drawMilkdropOverlayButton (g, toggle, enabled, hovered, false));
     auto tr = toggle;
-    if (enabled)
+    if (enabled && ! PinkXP::Liquid::enabled())
       tr.translate (1, 1);
     g.setFont(toggleFont);
     g.drawFittedText(y2k::tr (def.display_name), tr.reduced(2, 0),
@@ -10039,15 +10176,17 @@ juce::Rectangle<int> MilkdropModule::getWavePanelBounds(juce::Rectangle<int> top
 {
   const float height = kWaveHeaderH + kWaveModeRowH + 7.0f * kWaveSliderRowH
                      + kWaveSwitchRowH + kWavePadBottom;
-  return juce::Rectangle<int>(topBar.getX(), topBar.getBottom(),
-                              topBar.getWidth(), static_cast<int>(height));
+  const int available = getContentBounds().getBottom() - topBar.getBottom();
+  return { topBar.getX(), topBar.getBottom(), topBar.getWidth(),
+           fittedSliderPanelHeight (topBar.getWidth(), available, (int) height, waveGridTop + waveGridFooter, 7) };
 }
 
 juce::Rectangle<int> MilkdropModule::getWaveModeStepperBounds(juce::Rectangle<int> panel) const
 {
   constexpr int kPad = 6;
   const int y = panel.getY() + static_cast<int>(kWaveHeaderH);
-  const int h = static_cast<int>(kWaveModeRowH);
+  const int h = panel.getHeight() <= waveGridMax
+              ? waveGridTop - (int) kWaveHeaderH : (int) kWaveModeRowH;
   return juce::Rectangle<int>(panel.getX() + kPad, y, panel.getWidth() - kPad * 2, h);
 }
 
@@ -10057,6 +10196,9 @@ juce::Rectangle<int> MilkdropModule::getWaveSliderBounds(juce::Rectangle<int> pa
   constexpr int kLabelW = 26;
   constexpr int kValueW = 44;
   constexpr int kSliderH = 8;
+
+  if (panel.getHeight() <= waveGridMax)
+    return pairedSlider (panel, waveGridTop, waveGridFooter, row, 7, kLabelW);
 
   const int sliderX = panel.getX() + kPad + kLabelW + 4;
   const int sliderW = panel.getWidth() - kPad - kLabelW - 4 - kValueW - kPad;
@@ -10071,8 +10213,8 @@ juce::Rectangle<int> MilkdropModule::getWaveSwitchBounds(juce::Rectangle<int> pa
 {
   constexpr int kPad  = 6;
   constexpr int kGap  = 4;
-  const int y = panel.getY() + static_cast<int>(kWaveHeaderH + kWaveModeRowH)
-              + 7 * static_cast<int>(kWaveSliderRowH) + 2;
+  const int y = panel.getBottom() - (panel.getHeight() <= waveGridMax
+                                      ? waveGridFooter - 2 : (int) (kWaveSwitchRowH + kWavePadBottom) - 2);
   const int h = static_cast<int>(kWaveSwitchRowH) - 6;
   const int totalW = panel.getWidth() - kPad * 2 - kGap * 3;
   const int cellW  = juce::jmax(20, totalW / 4);
@@ -10218,7 +10360,7 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
 
     auto sliderBounds = getWaveSliderBounds(panel, row);
     int labelY = sliderBounds.getY() - 6;
-    auto labelRect = juce::Rectangle<int>(panel.getX() + 6, labelY, 26, 20);
+    auto labelRect = juce::Rectangle<int>(sliderBounds.getX() - 30, labelY, 26, 20);
 
     g.setColour(kRowColours[row]);
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
@@ -10249,7 +10391,7 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
 
     g.setColour (drawMilkdropOverlayButton (g, sw, enabled, hovered, false));
     auto tr = sw;
-    if (enabled)
+    if (enabled && ! PinkXP::Liquid::enabled())
       tr.translate (1, 1);
     g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
     g.drawText(y2k::tr (kSwitchNames[idx]), tr, juce::Justification::centred, false);
@@ -10265,8 +10407,9 @@ juce::Rectangle<int> MilkdropModule::getTweakPanelBounds(juce::Rectangle<int> to
                      + MilkdropVisualOffsetState::kParamCount * kTweakSliderRowH
                      + MilkdropVisualOffsetState::kIntParamCount * kTweakIntRowH
                      + kTweakPadBottom;
-  return juce::Rectangle<int>(topBar.getX(), topBar.getBottom(),
-                              topBar.getWidth(), static_cast<int>(height));
+  const int available = getContentBounds().getBottom() - topBar.getBottom();
+  return { topBar.getX(), topBar.getBottom(), topBar.getWidth(),
+           fittedSliderPanelHeight (topBar.getWidth(), available, (int) height, tweakGridTop + tweakGridFooter, tweakCount) };
 }
 
 juce::Rectangle<int> MilkdropModule::getTweakSliderBounds(juce::Rectangle<int> panel, int row) const
@@ -10275,6 +10418,9 @@ juce::Rectangle<int> MilkdropModule::getTweakSliderBounds(juce::Rectangle<int> p
   constexpr int kLabelW = 30;
   constexpr int kValueW = 44;
   constexpr int kSliderH = 8;
+
+  if (panel.getHeight() <= tweakGridMax)
+    return pairedSlider (panel, tweakGridTop, tweakGridFooter, row, tweakCount, kLabelW);
 
   const int sliderX = panel.getX() + kPad + kLabelW + 4;
   const int sliderW = panel.getWidth() - kPad - kLabelW - 4 - kValueW - kPad;
@@ -10291,6 +10437,9 @@ juce::Rectangle<int> MilkdropModule::getTweakIntSliderBounds(juce::Rectangle<int
   constexpr int kLabelW = 30;
   constexpr int kValueW = 44;
   constexpr int kSliderH = 8;
+
+  if (panel.getHeight() <= tweakGridMax)
+    return pairedSlider (panel, tweakGridTop, tweakGridFooter, MilkdropVisualOffsetState::kParamCount + row, tweakCount, kLabelW);
 
   const int sliderX = panel.getX() + kPad + kLabelW + 4;
   const int sliderW = panel.getWidth() - kPad - kLabelW - 4 - kValueW - kPad;
@@ -10457,7 +10606,7 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
 
     auto sliderBounds = getTweakSliderBounds(panel, row);
     int labelY = sliderBounds.getY() - 6;
-    auto labelRect = juce::Rectangle<int>(panel.getX() + 6, labelY, 30, 20);
+    auto labelRect = juce::Rectangle<int>(sliderBounds.getX() - 34, labelY, 30, 20);
 
     g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
@@ -10483,7 +10632,7 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
 
     auto sliderBounds = getTweakIntSliderBounds(panel, row);
     const int labelY = sliderBounds.getY() - 6;
-    auto labelRect = juce::Rectangle<int>(panel.getX() + 6, labelY, 30, 20);
+    auto labelRect = juce::Rectangle<int>(sliderBounds.getX() - 34, labelY, 30, 20);
 
     // 名称 label
     g.setColour(hudTitle.withAlpha(0.95f));
@@ -10990,7 +11139,7 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
       g.setFont (chipFont);
 
       auto textRc = chip.reduced (onCurrent ? 5 : 3, 0);
-      if (selected)
+      if (selected && ! PinkXP::Liquid::enabled())
         textRc.translate (1, 1);
       g.drawFittedText (y2k::tr (def.displayName), textRc, juce::Justification::centred, 1, 0.68f);
 
@@ -11010,6 +11159,9 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
     g.setColour (juce::Colours::white.withAlpha (0.12f));
     g.fillRect (lay.scrollbarTrack);
     g.setColour (hudTitle.withAlpha (0.80f));
-    g.fillRect (lay.scrollbarThumb);
+    if (PinkXP::Liquid::enabled())
+        g.fillRoundedRectangle (lay.scrollbarThumb.toFloat(), 2.f);
+    else
+        g.fillRect (lay.scrollbarThumb);
   }
 }

@@ -1577,8 +1577,20 @@ void SparkBurstActor::paint (juce::Graphics& g, ToyDirector&)
     const auto colA = ToyPalette::accent();
     const auto colB = ToyPalette::accent2();
 
-    y2ktoy::drawSkinShockRing (g, skin, center.x, center.y,
-                               6.0f + 36.0f * t, colA, colB, 0.78f * fade, age * 3.4f);
+    if (skin == y2ktoy::ToySkin::glass)
+    {
+        // First contact runs ahead of the smaller returning wave.
+        const float front = 5.f + 37.f * (1.f - fade * fade);
+        const float back = 30.f * juce::jmax (0.f, (t - .13f) / .87f);
+        y2ktoy::drawGlassCausticRing (g, center.x, center.y, front, front * (.78f + .15f * t),
+                                      .17f * std::sin (t * 5.f), colA, fade * .93f);
+        y2ktoy::drawGlassCausticRing (g, center.x, center.y, back, back * .88f, -.19f, colB, fade * .66f);
+    }
+    else
+    {
+        y2ktoy::drawSkinShockRing (g, skin, center.x, center.y,
+                                   6.0f + 36.0f * t, colA, colB, 0.78f * fade, age * 3.4f);
+    }
 
     for (size_t i = 0; i < sparks.size(); ++i)
     {

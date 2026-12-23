@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
 #include "source/i18n/Localisation.h"
@@ -71,7 +72,7 @@ namespace
             ttl = 1.6f;
             ensureTextMetrics();
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
-            cachedWidth = juce::jmax (42, iconW + cachedTextW + 4);
+            cachedWidth = juce::jmax (42, iconW + cachedTextW + (skin == y2ktoy::ToySkin::glass ? 14 : 4));
         }
 
         bool isReadoutBubble() const noexcept override { return true; }
@@ -101,7 +102,8 @@ namespace
             const int iconW = (icon != EmojiId::Count) ? 22 : 0;
             const int h = 22;
             ensureTextMetrics();
-            const int w = iconW + cachedTextW;
+            const int pad = skin == y2ktoy::ToySkin::glass ? 5 : 0;
+        const int w = iconW + cachedTextW + 2 * pad;
             auto b = juce::Rectangle<int> ((int) std::round (at.x) - w / 2, (int) std::round (at.y) - h - 8, w, h);
             if (! clampRect.isEmpty())
                 b = b.constrainedWithin (clampRect);
@@ -132,13 +134,10 @@ namespace
                     g.fillRect (b.getX(), b.getY(), 2, b.getHeight());
                     break;
                 case y2ktoy::ToySkin::glass:
-                    bgFill = PinkXP::face.interpolatedWith (juce::Colours::white, 0.22f);
+                    bgFill = PinkXP::face.interpolatedWith (accentColour, .09f);
                     textCol = PinkXP::readableInkOn (bgFill);
-                    g.setColour (bgFill.withAlpha (0.86f));
-                    g.fillRect (b);
-                    g.setColour (juce::Colours::white.withAlpha (0.80f));
-                    g.drawRect (b, 1);
-                    g.drawHorizontalLine (b.getY() + 1, (float) b.getX() + 1.0f, (float) b.getRight() - 1.0f);
+                    PinkXP::Liquid::drawSurface (g, b.toFloat(), PinkXP::Liquid::Surface::band,
+                                                 bgFill, accentColour, 11.f, .94f * a);
                     break;
                 case y2ktoy::ToySkin::neon:
                     bgFill = juce::Colour (0xff100b1c);
@@ -161,7 +160,9 @@ namespace
                     break;
             }
 
-            if (icon != EmojiId::Count && dir.atlas != nullptr)
+            b.reduce (pad, 0);
+        if (pad > 0) g.setOpacity (a);
+        if (icon != EmojiId::Count && dir.atlas != nullptr)
             {
                 const auto& img = dir.atlas->themedImage (icon, EmojiAtlas::Size::S);
                 if (img.isValid())

@@ -821,6 +821,9 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     //   但读取端会跳过 Standalone（见 setStateInformation），避免两套互相覆盖。
     root.setProperty ("themeId",            (int) PinkXP::getCurrentThemeId(), nullptr);
     root.setProperty ("skinId",             (int) PinkXP::getCurrentSkin(),    nullptr);
+    root.setProperty ("followThemeIcon", PinkXP::followsThemeIcon() ? 1 : 0, nullptr);
+    root.setProperty ("pixelVariant", PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP), nullptr);
+    root.setProperty ("metalVariant", PinkXP::getSkinVariant (PinkXP::SkinId::chrome), nullptr);
     root.setProperty ("transparentOpacity", (double) PinkXP::getTransparentOpacity(), nullptr);
     root.setProperty ("themeName",    PinkXP::getCustomThemeName(),        nullptr);
     root.setProperty ("themeSpec",
@@ -923,18 +926,13 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
                 if ((int) t.id == themeId) { target = t.id; break; }
 
             // 预设装饰覆盖：工程里没有（旧工程 / -1）即预设原样
-            PinkXP::PresetDecor decor;
-            const int pat = (int) root.getProperty ("presetPattern", -1);
-            if (pat >= 0 && pat <= (int) y2kpal::Pattern::PixelFlower)
-            {
-                decor.active         = true;
-                decor.id             = target;
-                decor.pattern        = (y2kpal::Pattern) pat;
-                decor.titleIconIndex = (int) root.getProperty ("presetIcon", -1);
-            }
-            PinkXP::setPresetDecor (decor);
+            PinkXP::restorePresetDecor (target, (int) root.getProperty ("presetPattern", -1),
+                                        (int) root.getProperty ("presetIcon", -1));
             PinkXP::applyTheme(target);
         }
+
+        if (root.hasProperty ("themeId") || root.hasProperty ("followThemeIcon"))
+            PinkXP::restoreThemeIconMode ((int) root.getProperty ("followThemeIcon", -1));
 
         // 视觉风格：缺键不覆盖（旧工程 skinId=7 遗留绿幕值回落为 PinkXP 皮肤）。
         //   背景模式不落盘也不恢复：始终保持基础默认模式（非绿幕 Normal），旧工程残留的 backdropMode 键直接忽略。
@@ -942,8 +940,8 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
         if (root.hasProperty ("skinId"))
         {
             const int rawSkin = (int) root.getProperty ("skinId", 0);
-            PinkXP::applySkin (PinkXP::isLegacyGreenScreenSkinInt (rawSkin) ? PinkXP::SkinId::pinkXP
-                                                                             : PinkXP::skinFromInt (rawSkin));
+            PinkXP::restoreSavedSkin (rawSkin, (int) root.getProperty ("pixelVariant", -1),
+                                      (int) root.getProperty ("metalVariant", -1));
         }
         if (root.hasProperty ("transparentOpacity"))
             PinkXP::setTransparentOpacity ((float) (double) root.getProperty ("transparentOpacity", 1.0));

@@ -1,4 +1,7 @@
-﻿#include "source/ui/PinkXPStyle.h"
+﻿#include "source/ui/LiquidGlass.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/UiPrefs.h"
 #include "source/steam/Y2KAchievements.h"
@@ -7,6 +10,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/perf/PerformanceCounterSystem.h"
 #include "source/ui/palette/PaletteGenerator.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/Y2KLogging.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/ui/WindowsFullScreenGuard.h"
@@ -50,6 +54,8 @@ namespace PinkXP
 
     // 当前视觉风格与背景模式（字体选择依赖 gCurrentSkin，与 gBackdropMode 100% 正交）
     static SkinId             gCurrentSkin        = SkinId::pinkXP;
+    static int gPixelVariant = 0, gMetalVariant = 0;
+    static bool gVariantChange = false;
     static BackdropMode       gBackdropMode       = BackdropMode::normal;
     static std::atomic<float> gTransparentOpacity { 1.0f };
 
@@ -205,8 +211,83 @@ namespace PinkXP
         gFontMetricsLoaded = true;
     }
 
+    namespace
+    {
+        constexpr const char* kFollowThemeIcon = "followThemeIcon";
+
+        std::atomic<bool>& followThemeIconPreference()
+        {
+            static std::atomic<bool> follow { y2k::prefs::getBool (kFollowThemeIcon, true) };
+            return follow;
+        }
+
+        void displayThemeIcons (bool follow)
+        {
+            if (followThemeIconPreference().exchange (follow, std::memory_order_relaxed) == follow)
+                return;
+            // Redraw title artwork without restarting GL trails or MilkDrop.
+            const juce::ScopedValueSetter<bool> changingVariant (gVariantChange, true);
+            notifyThemeSubscribers();
+        }
+
+        bool legacyThemeUsesDefaultIcon()
+        {
+            if (! isCustomThemeActive())
+            {
+                const auto decor = getPresetDecor();
+                return ! decor.active || decor.id != getCurrentThemeId() || decor.titleIconIndex < 0;
+            }
+
+            // Old colour codes always contained an icon, even if the user only
+            // moved the hue slider. Detect an icon-only edit (including icon 0)
+            // before looking for the original desktop decoration.
+            const auto spec = getCurrentThemeSpec();
+            auto withoutIcon = spec;
+            bool inherited = false;
+            for (const auto& preset : y2kpal::getBuiltinPresetSpecs())
+            {
+                const auto& base = preset.spec;
+                withoutIcon.titleIcon = base.titleIcon;
+                if (withoutIcon.canonicalEquals (base))
+                    return spec.titleIcon == base.titleIcon;
+                inherited |= spec.pattern == base.pattern && spec.patternTint == base.patternTint
+                          && spec.titleIcon == base.titleIcon;
+            }
+            return inherited || spec.titleIcon == y2kpal::ThemeSpec{}.titleIcon;
+        }
+    }
+
+    bool followsThemeIcon()
+    {
+        return followThemeIconPreference().load (std::memory_order_relaxed);
+    }
+
+    void setFollowsThemeIcon (bool follow)
+    {
+        y2k::prefs::setBool (kFollowThemeIcon, follow);
+        displayThemeIcons (follow);
+    }
+
+    void restoreThemeIconMode (int savedMode, bool localStartup)
+    {
+        if (savedMode == 0 || savedMode == 1)
+            return displayThemeIcons (savedMode == 1);
+
+        // Builds preceding the per-preset field wrote a preference only after
+        // a manual click. Imports must not read or alter that machine preference.
+        if (localStartup)
+        {
+            const auto old = y2k::prefs::getString (kFollowThemeIcon, {});
+            if (old.isNotEmpty())
+                return displayThemeIcons (old == "1" || old.equalsIgnoreCase ("true"));
+        }
+        displayThemeIcons (legacyThemeUsesDefaultIcon());
+    }
+
     void initCustomTypeface(juce::Typeface::Ptr ptr)
     {
+        // Read the file on UI setup, before any GL paint callback needs the preference.
+        (void) followsThemeIcon();
         {
             const juce::SpinLock::ScopedLockType sl (activeTypefaceLock());
             gTypeface = ptr;
@@ -1077,6 +1158,75 @@ namespace PinkXP
         return makeSymbolFont (base.getHeight());
     }
 
+    juce::Font captionFont (const juce::String& text, float height)
+    {
+        const auto fallback = [&] { return SymbolGlyphs::getFont (text, height, juce::Font::bold); };
+        if (text.isEmpty() || SymbolGlyphs::needsSymbolFont (text))
+            return fallback();
+
+        // Choose by the actual caption. The Latin logotype must survive a switch
+        // to Chinese, while a user-named module may need the full language font.
+        using namespace Y2KSkinFontData;
+        const bool latin = ! requiresLanguageFont (text);
+        const bool chinese = ! latin && currentLanguageIsChinese();
+        SkinFontSpec spec {};
+        enum DisplayFace { pixel = 2, luna, mirror, glass, roundCN, condensedCN, desktopCN } key;
+        if (Metal::enabled() && latin)
+        {
+            key = mirror;
+            spec = { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 1.24f, false };
+        }
+        else if (Metal::enabled() && chinese)
+        {
+            key = condensedCN;
+            spec = { "display:Condensed", Y2KMeterCondensed_ttf, Y2KMeterCondensed_ttfSize, 1.23f, false };
+        }
+        else if (Desktop::enabled() && Desktop::luna() && latin)
+        {
+            key = luna;
+            spec = { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.61f, false };
+        }
+        else if (Desktop::enabled() && Desktop::luna() && chinese)
+        {
+            key = desktopCN;
+            spec = { kCjkSkinFontId, NotoSansSC_otf, NotoSansSC_otfSize, 1.72f, false };
+        }
+        else if (Desktop::enabled() && latin)
+        {
+            key = pixel;
+            spec = skinFontSpec (SkinId::pinkXP);
+            spec.scale = 1.48f;
+        }
+        else if (Liquid::enabled() && latin)
+        {
+            key = glass;
+            spec = skinFontSpec (SkinId::glass);
+            spec.scale = 1.55f;
+        }
+        else if (Liquid::enabled() && chinese)
+        {
+            key = roundCN;
+            spec = { "display:Round", Y2KMeterRound_ttf, Y2KMeterRound_ttfSize, 1.62f, false };
+        }
+        else return fallback();
+
+        const auto font = cachedFont (key, height, 0, [&]
+        {
+            const auto tf = typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
+            const auto h = height * uiScale() * spec.scale;
+            return juce::Font ((tf != nullptr ? juce::FontOptions (tf) : juce::FontOptions())
+                                 .withFallbacks (uiFallbackFamilies()).withHeight (h));
+        });
+        if (key == condensedCN || key == roundCN)
+        {
+            const auto tf = font.getTypefacePtr();
+            for (auto it = text.getCharPointer(); ! it.isEmpty();)
+                if (! tf->getNominalGlyphForCodepoint (it.getAndAdvance()).has_value())
+                    return fallback();
+        }
+        return font;
+    }
+
     juce::Font SymbolGlyphs::rebase (const juce::Font& base, const juce::String& text)
     {
         if (! needsSymbolFont (text))
@@ -1086,6 +1236,11 @@ namespace PinkXP
 
     juce::Font SymbolGlyphs::buttonFont (const juce::String& text, float height, int styleFlags)
     {
+        // English labels such as SKIN, Grid and FPS also occur inside a CJK
+        // interface. Measure and paint them in the same face as the title.
+        if (Metal::enabled() && ! requiresLanguageFont (text) && ! isSymbolsOnly (text))
+            return captionFont (text, height * .92f);
+
         // CJK 方块字撑满字面框，按钮里视觉比英文大 —— 在语言包 @fontScale
         //   的全局校正之外，按钮文字再收紧 10%（英文界面 0.9 系数不生效）。
         return getFont (text, cjkFontActive() ? height * 0.9f : height, styleFlags);
@@ -2230,6 +2385,12 @@ namespace PinkXP
 
             case FrameStyle::frostedGlass:
             {
+                if (Liquid::enabled())
+                {
+                    Liquid::drawSurface (g, box.toFloat(), Liquid::Surface::key, boxFill, accent2,
+                                         juce::jmin (8.f, (float) box.getHeight() * .38f));
+                    break;
+                }
                 const auto bf = box.toFloat();
                 const float rad = juce::jmin (tokens.badgeRadius, bf.getHeight() * 0.45f);
                 g.setColour (juce::Colours::black.withAlpha (0.22f));
@@ -2305,7 +2466,7 @@ namespace PinkXP
             { SkinId::pinkXP, "Pixel XP" },
             { SkinId::chrome, "Millennium Chrome" },
             { SkinId::modern, "Modern Minimal" },
-            { SkinId::glass,  "Frosted Glass" },
+            { SkinId::glass,  "Liquid Glass" },
             { SkinId::neon,   "Neon Cyber" },
             { SkinId::crt,    "CRT Terminal" },
         };
@@ -2329,7 +2490,45 @@ namespace PinkXP
         }
     }
 
+    bool isSkinVariantChange() noexcept { return gVariantChange; }
+
+    int getSkinVariant (SkinId id) noexcept
+    {
+        return id == SkinId::pinkXP ? gPixelVariant : id == SkinId::chrome ? gMetalVariant : 0;
+    }
+
     void applySkin (SkinId id)
+    {
+        restoreSkin (id, -1, -1);
+    }
+
+    void applySkinVariant (SkinId id, int variant)
+    {
+        restoreSkin (id, id == SkinId::pinkXP ? variant : -1, id == SkinId::chrome ? variant : -1);
+    }
+
+    void restoreSavedSkin (int rawSkin, int pixelVariant, int metalVariant)
+    {
+        // Do not inherit the previous document's variant when this file names
+        // the family explicitly. A partial import leaves unrelated choices alone.
+        if (rawSkin == (int) SkinId::pinkXP) pixelVariant = pixelVariant == 1 ? 1 : 0;
+        if (rawSkin == (int) SkinId::chrome) metalVariant = metalVariant == 1 ? 1 : 0;
+        restoreSkin (skinFromInt (rawSkin), pixelVariant, metalVariant);
+    }
+
+    void applyMatchingSkinPalette()
+    {
+        const auto skin = getCurrentSkin();
+        const auto variant = getSkinVariant (skin);
+        if (auto spec = skinPaletteSpec (skin, variant))
+        {
+            // Keep the saved symbol even while module artwork is displayed.
+            spec->titleIcon = getCurrentThemeSpec().titleIcon;
+            applyThemeFromSpec (*spec, skinPaletteName (skin, variant));
+        }
+    }
+
+    void restoreSkin (SkinId id, int pixelVariant, int metalVariant)
     {
         // 遗留兼容：applySkin(SkinId::greenScreen) 仅切背景模式，不改变当前视觉风格
         if (id == SkinId::greenScreen)
@@ -2339,9 +2538,23 @@ namespace PinkXP
         }
         if (id == SkinId::fluent)
             id = SkinId::modern;
+        const int before = getSkinVariant (gCurrentSkin);
+        if (pixelVariant == 0 || pixelVariant == 1) gPixelVariant = pixelVariant;
+        if (metalVariant == 0 || metalVariant == 1) gMetalVariant = metalVariant;
         if (id == gCurrentSkin)
+        {
+            // A second selection in the same family changes only the window chrome.
+            // Refresh subscribers once without re-awarding a skin or changing the backdrop.
+            if (before != getSkinVariant (id))
+            {
+                const juce::ScopedValueSetter<bool> changingVariant (gVariantChange, true);
+                syncPinkXPColours (getPinkXPLookAndFeel());
+                notifyThemeSubscribers();
+            }
             return;
+        }
         gCurrentSkin = id;
+        syncPinkXPColours (getPinkXPLookAndFeel());
 
         // 视觉风格与背景模式 100% 正交：切风格不重置 gBackdropMode 也不销毁 ChromaHoverTracker
         invalidateDesktopTextureCache();
@@ -3365,6 +3578,12 @@ namespace PinkXP
             if (r.isEmpty() || fill.isTransparent())
                 return;
 
+            if (Liquid::enabled())
+            {
+                Liquid::drawControl (g, r, fill, pressedLook, false);
+                return;
+            }
+
             const float a      = fill.getFloatAlpha();
             const auto  white  = juce::Colours::white;
             const auto  black  = juce::Colours::black;
@@ -3424,6 +3643,14 @@ namespace PinkXP
         {
             if (r.getWidth() < 4 || r.getHeight() < 4)
                 return;
+
+            if (Liquid::enabled())
+            {
+                g.setColour (readableInkOn (face).withAlpha (sunkenLook ? .24f : .12f));
+                auto b = r.toFloat().reduced (.5f);
+                g.drawRoundedRectangle (b, modernRounded (r) ? juce::jmin (b.getWidth(), b.getHeight()) * .5f : 0.f, 1.f);
+                return;
+            }
 
             const auto  rf     = r.toFloat();
             const bool  round  = modernRounded (r);
@@ -4100,7 +4327,10 @@ namespace PinkXP
         g.fillRect(r);
 
         // 2) 纹理色（反馈 #3：按背景明度保证对比）+ 高光点缀色 → 3) 按主题纹理绘制
-        overlayPattern (texBase, texHiBase);
+        if (getCurrentSkin() == SkinId::pinkXP && usesDesktopPair())
+            overlayPattern (texBase.withAlpha (0.15f), texHiBase.withAlpha (0.09f));
+        else
+            overlayPattern (texBase, texHiBase);
     }
 
     void drawDesktopLivePreview (juce::Graphics& g, juce::Rectangle<int> r)
@@ -4615,6 +4845,19 @@ namespace PinkXP
                               false);
     }
 
+    void drawSelectedTitleIcon (juce::Graphics& g, juce::Rectangle<int> area, juce::Colour colour)
+    {
+        const auto* icon = getCurrentTheme().titleIconText;
+        if (icon == nullptr || *icon == '\0' || area.isEmpty()) return;
+        const float side = (float) juce::jmin (area.getWidth(), area.getHeight());
+        const float height = juce::jmin (12.6f, side * .76f / juce::jmax (.5f, uiScale()));
+        juce::Graphics::ScopedSaveState state (g);
+        if (! g.reduceClipRegion (area)) return;
+        drawCachedSymbolText (g, juce::String::fromUTF8 (icon), area.expanded (3), juce::Justification::centred,
+                              height, juce::Font::bold, colour, StaticTextFont::symbolAuto,
+                              juce::Colours::transparentBlack, false);
+    }
+
     // 霓虹抬头下半部的灯色：Accent → Accent2 的 OKLab 混色（调色工作室两种强调色共同决定）
     static juce::Colour neonTitleLowerColour()
     {
@@ -4632,7 +4875,40 @@ namespace PinkXP
                                           const juce::String& title,
                                           float fontHeight)
     {
-        // 主题底色
+        if (Desktop::enabled() || Metal::enabled())
+        {
+            const bool desktop = Desktop::enabled();
+            const auto text = y2k::tr (title);
+            const auto font = captionFont (text, fontHeight);
+            if (desktop)
+            {
+                Desktop::drawBar (g, bounds);
+                Desktop::drawMark (g, bounds.withTrimmedLeft (ui (7)).withWidth (ui (16)));
+            }
+            else
+                Metal::drawBar (g, bounds, false);
+            if (text.isNotEmpty())
+            {
+                g.setColour (desktop ? Desktop::textColour() : Metal::textColour());
+                SymbolGlyphs::drawText (g, text, bounds.withTrimmedLeft (ui (desktop ? 27 : 32)).withTrimmedRight (ui (6)),
+                                        juce::Justification::centredLeft, font);
+            }
+            return bounds;
+        }
+        if (Liquid::enabled())
+        {
+            Liquid::drawBar (g, bounds, false);
+            if (title.isNotEmpty())
+            {
+                const auto text = y2k::tr (title);
+                g.setColour (Liquid::textColour());
+                SymbolGlyphs::drawText (g, text, bounds.withTrimmedLeft (ui (28)).withTrimmedRight (ui (6)),
+                                        juce::Justification::centredLeft,
+                                        captionFont (text, fontHeight));
+            }
+            return bounds;
+        }
+
         if (gCurrentSkin == SkinId::chrome)
         {
             // 千禧金属：4-Stop 铬质折痕标题栏（38% 锐利折痕 + 1px 镜面顶光 + 1px 铣削底边）
@@ -4792,6 +5068,7 @@ namespace PinkXP
 
     juce::Colour titleBarDividerColour() noexcept
     {
+        if (Liquid::enabled()) return face.interpolatedWith (content, .6f);
         // 霓虹：用灯管亮色代替深色硬线 —— 深色线会把标题栏底部的辉光切断，
         //   整条抬头立刻"发闷"；换成亮芯后光会顺着缝隙漏进内容区。
         if (gCurrentSkin == SkinId::neon)
@@ -4891,6 +5168,13 @@ namespace PinkXP
     {
         if (bounds.isEmpty())
             return;
+
+        if (Liquid::enabled() || Desktop::enabled() || Metal::enabled())
+        {
+            const auto draw = Desktop::enabled() ? Desktop::drawAction : Metal::enabled() ? Metal::drawAction : Liquid::drawAction;
+            draw (g, { bounds, Liquid::Glyph::close, hovered, pressed });
+            return;
+        }
 
         const float scale    = juce::jmax (0.5f, uiScale());
         const float logicalH = (float) bounds.getHeight() / scale;
@@ -5486,6 +5770,24 @@ namespace PinkXP
         rebuildDecoratedPreset();
     }
 
+    void restorePresetDecor (ThemeId id, int pattern, int icon)
+    {
+        const bool hasPattern = juce::isPositiveAndBelow (pattern, y2kpal::kPatternCount);
+        const bool hasIcon = juce::isPositiveAndBelow (icon, y2kpal::kTitleIconCount);
+        PresetDecor decor;
+        if (hasPattern || hasIcon)
+        {
+            decor.active = true;
+            decor.id = id;
+            if (hasPattern)
+                decor.pattern = static_cast<y2kpal::Pattern> (pattern);
+            else if (const auto* preset = y2kpal::findBuiltinPresetSpec ((int) id))
+                decor.pattern = preset->spec.pattern;
+            decor.titleIconIndex = hasIcon ? icon : -1;
+        }
+        setPresetDecor (decor);
+    }
+
     void applyPresetDecor(y2kpal::Pattern pattern, int titleIconIndex)
     {
         if (titleIconIndex < -1 || titleIconIndex >= y2kpal::kTitleIconCount)
@@ -5663,10 +5965,11 @@ namespace
         lf.setColour (juce::TextButton::textColourOffId,       PinkXP::ink);
         lf.setColour (juce::TextButton::textColourOnId,        PinkXP::ink);
 
-        lf.setColour (juce::PopupMenu::backgroundColourId,            PinkXP::btnFace);
-        lf.setColour (juce::PopupMenu::textColourId,                  PinkXP::ink);
-        lf.setColour (juce::PopupMenu::highlightedBackgroundColourId, PinkXP::sel);
-        lf.setColour (juce::PopupMenu::highlightedTextColourId,       PinkXP::selInk);
+        const bool desktop = PinkXP::Desktop::enabled();
+        lf.setColour (juce::PopupMenu::backgroundColourId,            desktop ? PinkXP::Desktop::menuPaper() : PinkXP::btnFace);
+        lf.setColour (juce::PopupMenu::textColourId,                  desktop ? PinkXP::readableInkOn (PinkXP::Desktop::menuPaper()) : PinkXP::ink);
+        lf.setColour (juce::PopupMenu::highlightedBackgroundColourId, desktop ? PinkXP::Desktop::menuHighlight() : PinkXP::sel);
+        lf.setColour (juce::PopupMenu::highlightedTextColourId,       desktop ? PinkXP::readableInkOn (PinkXP::Desktop::menuHighlight()) : PinkXP::selInk);
 
         // ComboBox —— 跟随 Pink XP 主题（消除默认的 LookAndFeel_V4 浅蓝配色）
         lf.setColour (juce::ComboBox::backgroundColourId,     PinkXP::btnFace);
@@ -5690,6 +5993,13 @@ void PinkXPLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     auto bounds = button.getLocalBounds();
     const bool toggled = button.getToggleState();
     const bool pressed = shouldDrawButtonAsDown || toggled;
+
+    if (PinkXP::Desktop::enabled() && (bool) button.getProperties().getWithDefault ("y2k.dialogButton", false))
+    {
+        PinkXP::Desktop::drawControl (g, bounds, PinkXP::Desktop::dialogPaper(), shouldDrawButtonAsDown,
+                                      shouldDrawButtonAsHighlighted, toggled);
+        return;
+    }
 
     // Pixel XP 保持 100% 原汁原味 Win95/XP 硬斜角 + 4x4 像素抖动点阵
     if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
@@ -5727,7 +6037,8 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     const bool toggled = shouldDrawButtonAsDown || button.getToggleState();
     const juce::Colour tc = button.findColour(toggled ? juce::TextButton::textColourOnId
                                                       : juce::TextButton::textColourOffId);
-    const juce::Colour textColour = tc.isOpaque() ? tc : PinkXP::ink;
+    const juce::Colour textColour = PinkXP::Desktop::enabled() && (bool) button.getProperties().getWithDefault ("y2k.dialogButton", false)
+        ? PinkXP::Desktop::bodyInk() : tc.isOpaque() ? tc : PinkXP::ink;
 
     const juce::String shown = y2k::tr (button.getButtonText());
 
@@ -5784,11 +6095,28 @@ void PinkXPLookAndFeel::drawToggleButton (juce::Graphics& g,
     const float tickX     = 3.0f;
     const float tickY     = (h - tickSize) * 0.5f;
 
-    drawTickBox (g, button, tickX, tickY, tickSize, tickSize,
-                 button.getToggleState(),
-                 button.isEnabled(),
-                 shouldDrawButtonAsHighlighted,
-                 shouldDrawButtonAsDown);
+    if (PinkXP::Liquid::enabled())
+    {
+        const bool on = button.getToggleState();
+        const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize);
+        const auto base = (on ? PinkXP::sel : PinkXP::btnFace)
+            .interpolatedWith (PinkXP::accent2, shouldDrawButtonAsHighlighted ? .18f : 0.f);
+        PinkXP::Liquid::drawSurface (g, shouldDrawButtonAsDown ? box.reduced (1.f) : box,
+                                     on ? PinkXP::Liquid::Surface::key : PinkXP::Liquid::Surface::well,
+                                     base, PinkXP::chartAnchor, tickSize * .34f, button.isEnabled() ? 1.f : .5f);
+        if (on)
+        {
+            g.setColour (PinkXP::readableInkOn (base).withMultipliedAlpha (button.isEnabled() ? 1.f : .5f));
+            auto tick = getTickShape (tickSize);
+            g.fillPath (tick, tick.getTransformToScaleToFit (box.reduced (3.f), true));
+        }
+    }
+    else
+        drawTickBox (g, button, tickX, tickY, tickSize, tickSize,
+                     button.getToggleState(),
+                     button.isEnabled(),
+                     shouldDrawButtonAsHighlighted,
+                     shouldDrawButtonAsDown);
 
     const auto textArea = button.getLocalBounds()
                               .withTrimmedLeft (juce::roundToInt (tickX + tickSize) + 6)
@@ -6279,6 +6607,14 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
                                         : ((float) y + (float) h * 0.5f);
             const juce::Rectangle<float> circ (cx - dia * 0.5f, cy - dia * 0.5f, dia, dia);
 
+            if (PinkXP::Liquid::enabled())
+            {
+                const auto colour = down ? PinkXP::sel.darker (.12f)
+                                         : PinkXP::sel.interpolatedWith (juce::Colours::white, over ? .60f : .34f);
+                PinkXP::Liquid::drawSurface (g, circ, PinkXP::Liquid::Surface::bead, colour,
+                                            PinkXP::accent2, dia * .5f, slider.isEnabled() ? 1.f : .56f);
+                return;
+            }
             if ((over || down) && ! PinkXP::isGreenScreenBackdrop())
             {
                 g.setColour (PinkXP::sel.withAlpha (0.26f));
@@ -6540,14 +6876,21 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
         const float alpha = label.isEnabled() ? 1.0f : 0.5f;
         const juce::String shown = y2k::tr (label.getText());
 
-        g.setColour (label.findColour (juce::Label::textColourId).withMultipliedAlpha (alpha));
+        const bool readout = PinkXP::Metal::enabled() && (bool) label.getProperties().getWithDefault ("y2k.toolbarReadout", false);
+        const auto justification = readout ? juce::Justification (juce::Justification::centred) : label.getJustificationType();
+        const auto ink = readout ? PinkXP::Metal::drawReadout (g, label.getLocalBounds())
+                                 : label.findColour (juce::Label::textColourId);
+        g.setColour (ink.withMultipliedAlpha (alpha));
 
         const auto textArea = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
 
         // 字号上限：行高明显超过标签可用高度时收回来（高行框字体在窄条里会溢出）。
         //   +1 容差：像素复古 11pt→16.5px 落在 16px 标签里保持旧观感，不触发收缩。
-        const juce::Font baseFont = PinkXP::fitFontToHeight (getLabelFont (label),
-                                                             (float) textArea.getHeight() + 1.0f);
+        const bool metalLabel = readout || (PinkXP::Metal::enabled() && dynamic_cast<juce::ComboBox*> (label.getParentComponent()) != nullptr);
+        const auto baseFont = PinkXP::fitFontToHeight (metalLabel && ! PinkXP::requiresLanguageFont (shown)
+                                                           ? PinkXP::captionFont (shown, 10.5f)
+                                                           : getLabelFont (label),
+                                                       (float) textArea.getHeight() + 1.0f);
 
         // 只有"含装饰符号"的文本才走 run 化绘制（CJK + 符号混排时符号换英文
         //   字体，CJK 留中文字体）；其余文本保持 drawFittedText 的原有缩放 /
@@ -6557,8 +6900,7 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
 
         if (needsRunLayout && ! shown.containsChar ('\n'))
         {
-            PinkXP::SymbolGlyphs::drawText (g, shown, textArea,
-                                            label.getJustificationType(), baseFont);
+            PinkXP::SymbolGlyphs::drawText (g, shown, textArea, justification, baseFont);
         }
         else
         {
@@ -6573,7 +6915,7 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
                         & juce::Justification::verticallyCentred) != 0)
                 drawArea.translate (0.0f, PinkXP::opticalNudge (font));
 
-            g.drawFittedText (shown, drawArea.toNearestInt(), label.getJustificationType(),
+            g.drawFittedText (shown, drawArea.toNearestInt(), justification,
                               juce::jmax (1, (int) ((float) textArea.getHeight() / font.getHeight())),
                               label.getMinimumHorizontalScale());
         }
@@ -6644,7 +6986,27 @@ void PinkXPLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, in
         s_lastMenuPaintMs = nowMs;
     }
 
-    PinkXP::drawRaised(g, { 0, 0, width, height }, PinkXP::btnFace);
+    const juce::Rectangle<int> bounds (0, 0, width, height);
+    if (PinkXP::Desktop::enabled())
+    {
+        const bool luna = PinkXP::Desktop::luna();
+        const auto paper = PinkXP::Desktop::menuPaper();
+        const auto outline = paper.interpolatedWith (luna ? PinkXP::chartAnchor : PinkXP::dark, .78f);
+        g.fillAll (paper);
+        g.setColour (outline);
+        g.drawRect (bounds);
+        g.setColour (luna ? outline.interpolatedWith (PinkXP::hl, .44f) : PinkXP::hl);
+        g.drawRect (bounds.withTrimmedBottom (1).withTrimmedRight (1));
+        g.setColour (PinkXP::shdw);
+        g.drawRect (bounds.reduced (1));
+        if (luna)
+        {
+            g.setColour (paper.interpolatedWith (PinkXP::btnFace, .68f));
+            g.fillRect (bounds.reduced (3).withWidth (20));
+        }
+        return;
+    }
+    PinkXP::drawRaised (g, bounds, PinkXP::btnFace);
 }
 
 void PinkXPLookAndFeel::drawScrollbar(juce::Graphics& g, juce::ScrollBar& bar,
@@ -6737,6 +7099,11 @@ void PinkXPLookAndFeel::drawScrollbar(juce::Graphics& g, juce::ScrollBar& bar,
         {
             const auto tf = thumb.toFloat().reduced (0.5f);
             const float rad = juce::jmin (tf.getWidth(), tf.getHeight()) * 0.5f;
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawSurface (g, tf, PinkXP::Liquid::Surface::bead, base, PinkXP::accent2, rad);
+                return;
+            }
             juce::ColourGradient body = isScrollbarVertical
                 ? juce::ColourGradient (base.interpolatedWith (juce::Colours::white, 0.20f).withAlpha (0.92f), tf.getX(), 0.0f,
                                         base.interpolatedWith (juce::Colours::white, 0.24f).withAlpha (0.92f), tf.getRight(), 0.0f, false)
@@ -7004,7 +7371,18 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
         return;
     }
 
-    if (isHighlighted && isActive)
+    if (PinkXP::Desktop::enabled())
+    {
+        if (isHighlighted && isActive)
+        {
+            g.setColour (PinkXP::Desktop::menuHighlight());
+            g.fillRect (area);
+            g.setColour (PinkXP::readableInkOn (PinkXP::Desktop::menuHighlight()));
+        }
+        else
+            g.setColour (PinkXP::readableInkOn (PinkXP::Desktop::menuPaper()).withAlpha (isActive ? 1.f : .45f));
+    }
+    else if (isHighlighted && isActive)
     {
         switch (tokens.frameStyle)
         {
@@ -7018,6 +7396,13 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
             case PinkXP::FrameStyle::frostedGlass:
             {
                 const auto rf = area.reduced (3, 1).toFloat();
+                if (PinkXP::Liquid::enabled())
+                {
+                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key,
+                                                PinkXP::sel, PinkXP::accent2, rf.getHeight() * .44f);
+                    g.setColour (PinkXP::selInk);
+                    break;
+                }
                 g.setColour (PinkXP::sel);
                 g.fillRoundedRectangle (rf, 4.5f);
                 const auto dome = rf.withHeight (rf.getHeight() * 0.44f);
@@ -7200,8 +7585,10 @@ void PinkXPLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height,
     const auto& tokens = PinkXP::getSkinTokens();
     const bool active  = isButtonDown || box.isPopupActive();
 
-    // 1) 外壳（Pixel XP 保持完全一致；其余风格走 Craft::drawControlChrome）
-    if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+    // 1) Use the same cap as other controls, including the two desktop variants.
+    if (PinkXP::Desktop::enabled())
+        PinkXP::Desktop::drawControl (g, bounds, PinkXP::btnFace, active, box.isMouseOver());
+    else if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
     {
         if (active)
             PinkXP::drawPressed(g, bounds, PinkXP::pink100);
@@ -7647,6 +8034,12 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
 
             case PinkXP::FrameStyle::frostedGlass:
             {
+                if (PinkXP::Liquid::enabled())
+                {
+                    PinkXP::Liquid::drawSurface (g, strip.toFloat(), PinkXP::Liquid::Surface::band,
+                                                PinkXP::sel, PinkXP::accent2, 3.f);
+                    break;
+                }
                 juce::ColourGradient grad (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.32f),
                                            0.0f, (float) strip.getY(),
                                            PinkXP::sel.darker (0.06f), 0.0f, (float) strip.getBottom(), false);

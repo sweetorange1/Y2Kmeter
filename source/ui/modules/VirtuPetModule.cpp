@@ -1,4 +1,5 @@
 #include "source/ui/modules/VirtuPetModule.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -81,6 +82,11 @@ void drawKeyedPetCard (juce::Graphics& g,
             // Frosted Glass：6px 圆角晶透亚克力 + 顶部 40% 玻璃穹顶反光 + 1px 亮白顶沿
             const auto rf = rect.toFloat();
             const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f);
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::panel, fill, PinkXP::accent2, rad);
+                break;
+            }
             g.setColour (fill);
             g.fillRoundedRectangle (rf, rad);
             if (rf.getHeight() >= 10.0f)
@@ -218,6 +224,11 @@ void drawKeyedPetBadge (juce::Graphics& g,
         {
             const auto rf = rect.toFloat();
             const float rad = juce::jmin (tokens.badgeRadius, rf.getHeight() * 0.5f);
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, fill, PinkXP::accent2, rad);
+                break;
+            }
             g.setColour (fill);
             g.fillRoundedRectangle (rf, rad);
             if (rf.getHeight() >= 8.0f)
@@ -1854,26 +1865,31 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     g.fillRoundedRectangle (rf.translated (0.0f, 1.5f).expanded (0.5f), rad + 0.5f);
                 }
 
-                g.setColour (bubbleFill);
-                g.fillRoundedRectangle (rf, rad);
-
-                if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && rf.getHeight() >= 10.0f)
+                if (PinkXP::Liquid::enabled())
+                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, bubbleFill, PinkXP::accent2, rad);
+                else
                 {
-                    auto sheen = rf.reduced (1.5f);
-                    sheen.setHeight (sheen.getHeight() * 0.42f);
-                    juce::ColourGradient dome (juce::Colours::white.withAlpha (0.34f), 0.0f, sheen.getY(),
-                                               juce::Colours::white.withAlpha (0.04f), 0.0f, sheen.getBottom(), false);
-                    g.setGradientFill (dome);
-                    g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.5f));
-                    if (bubble.getWidth() >= 10)
-                    {
-                        g.setColour (juce::Colours::white.withAlpha (0.72f));
-                        g.fillRect (bubble.getX() + 3, bubble.getY() + 1, bubble.getWidth() - 6, 1);
-                    }
-                }
+                    g.setColour (bubbleFill);
+                    g.fillRoundedRectangle (rf, rad);
 
-                g.setColour (borderCol);
-                g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && rf.getHeight() >= 10.0f)
+                    {
+                        auto sheen = rf.reduced (1.5f);
+                        sheen.setHeight (sheen.getHeight() * 0.42f);
+                        juce::ColourGradient dome (juce::Colours::white.withAlpha (0.34f), 0.0f, sheen.getY(),
+                                                   juce::Colours::white.withAlpha (0.04f), 0.0f, sheen.getBottom(), false);
+                        g.setGradientFill (dome);
+                        g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.5f));
+                        if (bubble.getWidth() >= 10)
+                        {
+                            g.setColour (juce::Colours::white.withAlpha (0.72f));
+                            g.fillRect (bubble.getX() + 3, bubble.getY() + 1, bubble.getWidth() - 6, 1);
+                        }
+                    }
+
+                    g.setColour (borderCol);
+                    g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                }
 
                 if (drawTail)
                 {

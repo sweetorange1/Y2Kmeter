@@ -1484,6 +1484,7 @@ public:
     void showShortCodeImportBanner (const juce::String& previewSummary, const juce::String& canonicalToken);
     void hidePresetRestoreBanner();
     bool isPresetRestoreBannerVisible() const noexcept;
+    juce::Rectangle<int> visiblePresetBannerBounds() const;
     bool isShortCodeImportBannerVisible() const noexcept;
     void setHideRestoreBannerForCapture (bool hide) noexcept;
 

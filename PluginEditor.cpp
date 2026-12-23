@@ -1,4 +1,8 @@
-﻿#include "PluginEditor.h"
+﻿#include "source/ui/LiquidGlass.h"
+#include "PluginEditor.h"
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
+#include "source/ui/MetalGlint.h"
 #include <JuceHeader.h>
 #include <array>
 #include <map>
@@ -6667,6 +6671,14 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     MilkdropTintPass::refreshActiveThemeGradeFromUi();
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
+        if (PinkXP::isSkinVariantChange())
+        {
+            titleGlint_.reset();
+            repaint();
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr) wnd->repaint();
+            return;
+        }
         // 同步刷新 MilkDrop 主题调色缓存；开启「跟随主题颜色」时推进版本并请求重绘，
         // 确保切换主题或拖动调色色环实时预览期间画面都能即时跟手换色。
         MilkdropTintPass::refreshActiveThemeGradeFromUi();
@@ -11050,10 +11062,11 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
 {
     {
         auto tb = getTitleBarBounds();
-
-        // 标题栏背景（Pink XP 风格 —— 粉色渐变 + 像素高光/阴影）
-        //   文字留给我们自己画，这样"软件名 + 版本号 + 官网"可以拥有不同字号 / 下划线
-        PinkXP::drawPinkTitleBar (g, tb, juce::String(), 12.0f);
+        const bool glass = PinkXP::Liquid::enabled();
+        const bool metal = PinkXP::Metal::enabled();
+        const bool desktop = PinkXP::Desktop::enabled();
+        const auto titleInk = glass ? PinkXP::Liquid::textColour() : metal ? PinkXP::Metal::textColour()
+                               : desktop ? PinkXP::Desktop::textColour() : PinkXP::selInk;
 
         // 左侧 Logo 图标：drawPinkTitleBar 已保留最左侧 24px 给 icon 区域，
         //   我们继续在 icon 右侧顺延绘制标题文字，所以 textArea 的 x 从 28 开始。
@@ -11069,9 +11082,11 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
 
-        const juce::Font nameFont    = PinkXP::getFont (12.0f, juce::Font::bold);
-        const juce::Font versionFont = PinkXP::getFont (10.0f, juce::Font::italic);
-        const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
+        const auto nameFont = PinkXP::captionFont (nameText, metal || glass ? 14.2f : 12.f);
+        const auto versionFont = metal ? PinkXP::captionFont (versionText, 10.f)
+                                       : PinkXP::getFont (glass ? 11.f : 10.f, glass ? juce::Font::plain : juce::Font::italic);
+        const auto urlFont = metal ? PinkXP::captionFont (urlText, 10.f)
+                                   : PinkXP::getFont (glass ? 11.f : 10.f, juce::Font::plain);
 
         const int nameW        = nameFont.getStringWidth (y2k::tr (nameText));
         const int versionBaseW = versionFont.getStringWidth (y2k::tr (versionBase));
@@ -11081,6 +11096,13 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
 
         constexpr int gap1 = 6;   // name ↔ version 之间
         constexpr int gap2 = 10;  // version ↔ url 之间
+
+        if (metal)
+            PinkXP::Metal::drawBar (g, tb, false, titleGlint_ ? titleGlint_->pointerX() : -1.f,
+                                    titleGlint_ ? titleGlint_->phase() : 0.f,
+                                    nameW + gap1 + versionW + gap2 + urlW);
+        else
+            PinkXP::drawPinkTitleBar (g, tb, {}, 12.f);
 
         const int y  = textArea.getY();
         const int h  = textArea.getHeight();
@@ -11092,17 +11114,21 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         const int versionDy = juce::roundToInt (PinkXP::opticalNudge (versionFont));
         const int urlDy     = juce::roundToInt (PinkXP::opticalNudge (urlFont));
 
+        g.saveState();
+        g.reduceClipRegion (textArea);
         // 文字阴影（1,1）
-        g.setColour (PinkXP::sel.darker(0.55f));
-        g.setFont (nameFont);
-        g.drawText (y2k::tr (nameText), x0 + 1, y + nameDy + 1, nameW, h, juce::Justification::centredLeft, false);
-        g.setFont (versionFont);
-        g.drawText (y2k::tr (versionText), x0 + nameW + gap1 + 1, y + versionDy + 1, versionW, h, juce::Justification::centredLeft, false);
-        g.setFont (urlFont);
-        g.drawText (y2k::tr (urlText), x0 + nameW + gap1 + versionW + gap2 + 1, y + urlDy + 1, urlW, h, juce::Justification::centredLeft, false);
+        if (! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
+        {
+            g.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
+            g.setFont (nameFont);
+            g.drawText (y2k::tr (nameText), x0 + 1, y + nameDy + 1, nameW, h, juce::Justification::centredLeft, false);
+            g.setFont (versionFont);
+            g.drawText (y2k::tr (versionText), x0 + nameW + gap1 + 1, y + versionDy + 1, versionW, h, juce::Justification::centredLeft, false);
+            g.setFont (urlFont);
+            g.drawText (y2k::tr (urlText), x0 + nameW + gap1 + versionW + gap2 + 1, y + urlDy + 1, urlW, h, juce::Justification::centredLeft, false);
+        }
 
-        // 主文字（白色）
-        g.setColour (PinkXP::selInk);
+        g.setColour (titleInk);
         g.setFont (nameFont);
         g.drawText (y2k::tr (nameText), x0, y + nameDy, nameW, h, juce::Justification::centredLeft, false);
         g.setFont (versionFont);
@@ -11113,7 +11139,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             g.setColour (PinkXP::warn);
             g.drawText (y2k::tr (versionTag), x0 + nameW + gap1 + versionBaseW, y + versionDy, versionTagW, h,
                         juce::Justification::centredLeft, false);
-            g.setColour (PinkXP::selInk);   // 恢复后续 url 文字颜色
+            g.setColour (titleInk);   // 恢复后续 url 文字颜色
         }
         g.setFont (urlFont);
         g.drawText (y2k::tr (urlText), x0 + nameW + gap1 + versionW + gap2, y + urlDy, urlW, h, juce::Justification::centredLeft, false);
@@ -11123,11 +11149,12 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         {
             const int lineY = y + h - 3;
             const int totalW = nameW + gap1 + versionW + gap2 + urlW;
-            g.setColour (PinkXP::selInk);
+            g.setColour (titleInk);
             g.fillRect (x0, lineY, totalW, 1);
         }
 
         // 缓存实际绘制宽度，供 mouseMove / mouseDown 精确命中（参考 titleTextHovered）
+        g.restoreState();
         cachedTitleTextW = nameW + gap1 + versionW + gap2 + urlW;
 
         // P02 状态徽章：桌面底层贴墙 [WALL/贴墙] 与智能节能 [ECO/节能] / [PAUSED/已暂停]
@@ -11178,7 +11205,26 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //    · 插件宿主模式（VST3 等）：完全不画按钮 —— 宿主自带系统级
         //      最小化/关闭按钮，我们只保留"软件名 + 版本号 + 官网"文字抬头。
         //    样式完全参考 XP：drawRaised + hover 粉色 + pressed 凹陷
-        if (! isPluginHost)
+        if ((metal || desktop) && ! isPluginHost)
+        {
+            using PinkXP::Liquid::Glyph;
+            const auto draw = metal ? PinkXP::Metal::drawAction : PinkXP::Desktop::drawAction;
+            if (! stickActive)
+            {
+                draw (g, { getMinimiseButtonBounds(), Glyph::minimise, minButtonHovered, minButtonPressed });
+                draw (g, { getPinButtonBounds(), Glyph::pin, pinButtonHovered, pinButtonPressed, alwaysOnTopActive });
+            }
+            draw (g, { getCloseButtonBounds(), Glyph::close, closeButtonHovered, closeButtonPressed });
+        }
+        else if (glass && ! isPluginHost)
+        {
+            using PinkXP::Liquid::Glyph;
+            PinkXP::Liquid::drawActions (g,
+                { getMinimiseButtonBounds(), Glyph::minimise, minButtonHovered, minButtonPressed },
+                { getPinButtonBounds(), Glyph::pin, pinButtonHovered, pinButtonPressed, alwaysOnTopActive },
+                { getCloseButtonBounds(), Glyph::close, closeButtonHovered, closeButtonPressed });
+        }
+        else if (! isPluginHost)
         {
             // #16: 冗余锁定布局按钮（L）已删除；仅绘制最小化 / 置顶 / 关闭按钮
             // 3a) 最小化按钮 + 3b) 固定（置顶）按钮
@@ -12007,7 +12053,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleBarBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
 {
     auto tb = getTitleBarBounds();
-    const int x = tb.getX() + 28;
+    const int x = tb.getX() + (PinkXP::Metal::enabled() ? PinkXP::ui (32)
+                             : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : 28);
     const int rightButtonsLeftX = (stickActive ? getCloseButtonBounds().getX()
                                                : getMinimiseButtonBounds().getX());
     const int right = isPluginHost ? (tb.getRight() - 8)
@@ -12018,7 +12065,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getCloseButtonBounds() const
 {
     auto tb = getTitleBarBounds();
-    const int s = PinkXP::ui(closeButtonSize);
+    const int s = PinkXP::ui (PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() ? 20 : closeButtonSize);
     const int y = tb.getY() + (tb.getHeight() - s) / 2;
     return { tb.getRight() - closeButtonMargin - s, y, s, s };
 }
@@ -12030,8 +12077,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getPinButtonBounds() const
 
     // 关闭按钮左侧（中间那一个）：固定（置顶）按钮
     auto cb = getCloseButtonBounds();
-    const int s = PinkXP::ui(closeButtonSize);
-    const int gap = PinkXP::ui(titleButtonGap);
+    const int s = cb.getWidth();
+    const int gap = PinkXP::ui (PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() ? 4 : titleButtonGap);
     return { cb.getX() - gap - s, cb.getY(), s, s };
 }
 
@@ -12042,8 +12089,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getMinimiseButtonBounds() con
 
     // 固定（置顶）按钮左侧：最小化按钮
     auto pb = getPinButtonBounds();
-    const int s = PinkXP::ui(closeButtonSize);
-    const int gap = PinkXP::ui(titleButtonGap);
+    const int s = pb.getWidth();
+    const int gap = PinkXP::ui (PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() ? 4 : titleButtonGap);
     return { pb.getX() - gap - s, pb.getY(), s, s };
 }
 
@@ -15307,6 +15354,8 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
 
 void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
 {
+    if (! chromeDim && PinkXP::Metal::enabled())
+        PinkXP::Metal::Glint::track (titleGlint_, *this, getTitleBarBounds(), e.getPosition());
     markUiInteractionNow();
     // 插件宿主模式：不处理按钮 hover 与 chromeDim 分支；但仍要处理"标题文字 hover"，
     //   让鼠标悬停到 "Y2Kmeter v1.1 iisaacbeats.cn" 上时出现手型光标和下划线，
@@ -15414,6 +15463,7 @@ void Y2KmeterAudioProcessorEditor::mouseEnter(const juce::MouseEvent&)
 
 void Y2KmeterAudioProcessorEditor::mouseExit(const juce::MouseEvent& e)
 {
+    if (titleGlint_) titleGlint_->leave();
     // 插件宿主模式：没有按钮 hover 要清理，但标题文字 hover 状态仍要复位
     //   （否则鼠标移出顶部抬头后，下划线和手型光标不会消失）。
     if (isPluginHost)
@@ -15470,6 +15520,8 @@ void Y2KmeterAudioProcessorEditor::openWebsiteFromTitleClick()
 void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
     noteUserInteraction (true);
+    if (! chromeDim && PinkXP::Metal::enabled() && e.mods.isLeftButtonDown())
+        PinkXP::Metal::Glint::track (titleGlint_, *this, getTitleBarBounds(), e.getPosition(), true);
     // 纯仪表隐藏态：任意落到主窗口外壳/边缘的右键同样弹出解除隐藏菜单
     if (isPureMeterLocked() && e.mods.isPopupMenu())
     {
@@ -19500,6 +19552,14 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
   };
   walk (walk, this);
 
+  if (s3dOk && workspace != nullptr && PinkXP::Liquid::enabled()
+      && ! isTransparentBackdrop && ! PinkXP::isWallpaperCleanOverlay())
+  {
+    const auto banner = workspace->visiblePresetBannerBounds();
+    if (! banner.isEmpty())
+      glDirectRenderer_->drawPresetLens (getLocalArea (workspace.get(), banner), dpiScale, vw, vh);
+  }
+
   glDirectRenderer_->retainOnlyKeys (liveGlKeys.data(), liveGlKeys.size());
   glDirectRenderer_->endFrame (frameGuard);
 }
@@ -20634,6 +20694,9 @@ y2k::preset::ThemeSnippet Y2KmeterAudioProcessorEditor::captureCurrentThemeSnipp
                                         : PinkXP::getCurrentTheme().displayName;
     ts.shareCode          = juce::String (PinkXP::getCurrentThemeSpec().shareCode());
     ts.skinId             = (int) PinkXP::getCurrentSkin();
+    ts.followThemeIcon    = PinkXP::followsThemeIcon() ? 1 : 0;
+    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP || PinkXP::getCurrentSkin() == PinkXP::SkinId::chrome)
+        ts.skinVariant = PinkXP::getSkinVariant (PinkXP::getCurrentSkin());
     ts.includeSkin        = true;
     ts.transparentOpacity = PinkXP::getTransparentOpacity();
 
@@ -20686,15 +20749,8 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
 
         if (foundBuiltIn)
         {
-            PinkXP::PresetDecor decor;
-            if (theme.decorActive && theme.presetPattern >= 0 && theme.presetPattern < y2kpal::kPatternCount)
-            {
-                decor.active         = true;
-                decor.id             = target;
-                decor.pattern        = static_cast<y2kpal::Pattern> (theme.presetPattern);
-                decor.titleIconIndex = theme.presetIcon;
-            }
-            PinkXP::setPresetDecor (decor);
+            PinkXP::restorePresetDecor (target, theme.decorActive ? theme.presetPattern : -1,
+                                        theme.decorActive ? theme.presetIcon : -1);
             PinkXP::applyTheme (target);
         }
         else if (hasValidSpec)
@@ -20708,8 +20764,11 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
         PinkXP::applyThemeFromSpec (spec, theme.themeName.isNotEmpty() ? theme.themeName : "Workshop Theme");
     }
 
+    PinkXP::restoreThemeIconMode (theme.followThemeIcon);
     if (theme.includeSkin)
-        PinkXP::applySkin (PinkXP::skinFromInt (theme.skinId));
+        PinkXP::restoreSavedSkin (theme.skinId,
+                                  theme.skinId == (int) PinkXP::SkinId::pinkXP ? theme.skinVariant : -1,
+                                  theme.skinId == (int) PinkXP::SkinId::chrome ? theme.skinVariant : -1);
 
     PinkXP::setTransparentOpacity (juce::jlimit (PinkXP::kMinTransparentOpacity, 1.0f, theme.transparentOpacity));
 
@@ -22051,6 +22110,9 @@ bool Y2KmeterAudioProcessorEditor::exportLocalSettingsFileFromEditor (const juce
     addVal ("settings.schemaVersion", "1");
     addVal ("ui.themeId", juce::String ((int) PinkXP::getCurrentThemeId()));
     addVal ("ui.skinId",  juce::String ((int) PinkXP::getCurrentSkin()));
+    addVal ("ui.followThemeIcon", PinkXP::followsThemeIcon() ? "1" : "0");
+    addVal ("ui.pixelVariant", juce::String (PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP)));
+    addVal ("ui.metalVariant", juce::String (PinkXP::getSkinVariant (PinkXP::SkinId::chrome)));
     addVal ("ui.transparentOpacity", juce::String (PinkXP::getTransparentOpacity(), 3));
     addVal ("ui.chromeVisible", isChromeVisible() ? "1" : "0");
     addVal ("ui.alwaysOnTop",   isAlwaysOnTopActive() ? "1" : "0");
@@ -22318,33 +22380,20 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                 }
             }
 
-            PinkXP::PresetDecor decor;
             const int pat = getInt ("ui.presetPattern", -1);
-            if (pat >= 0 && pat < y2kpal::kPatternCount)
-            {
-                decor.active         = true;
-                decor.id             = targetId;
-                decor.pattern        = static_cast<y2kpal::Pattern> (pat);
-                decor.titleIconIndex = getInt ("ui.presetIcon", -1);
-            }
-            PinkXP::setPresetDecor (decor);
+            PinkXP::restorePresetDecor (targetId, pat, getInt ("ui.presetIcon", -1));
             PinkXP::applyTheme (targetId);
         }
     }
+    if (hasKey ("ui.themeId") || hasKey ("ui.followThemeIcon"))
+        PinkXP::restoreThemeIconMode (getInt ("ui.followThemeIcon", -1));
 
     if (hasKey ("ui.skinId"))
     {
         const int rawSkin = getInt ("ui.skinId", (int) PinkXP::SkinId::pinkXP);
-        if (PinkXP::isLegacyGreenScreenSkinInt (rawSkin))
-        {
-            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-            if (! isPluginHost)
-                PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
-        }
-        else
-        {
-            PinkXP::applySkin (PinkXP::skinFromInt (rawSkin));
-        }
+        PinkXP::restoreSavedSkin (rawSkin, getInt ("ui.pixelVariant", -1), getInt ("ui.metalVariant", -1));
+        if (PinkXP::isLegacyGreenScreenSkinInt (rawSkin) && ! isPluginHost)
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
     }
 
     if (hasKey ("ui.transparentOpacity"))

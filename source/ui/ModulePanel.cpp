@@ -1,3 +1,7 @@
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/GlDirectModule.h"
+#include "source/ui/MetalGlint.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/ModulePanel.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/i18n/Localisation.h"
@@ -181,8 +185,19 @@ namespace
     // 按 ModulePanel 实例管理背景模式（Normal / Green Screen / Transparent）与悬停显露订阅：
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
     //   · 透明模式未悬停时切换 setOpaque(false) 并跳过外壳/标题栏/按钮绘制，保持纯 alpha=0。
+    enum class PanelLayout { standard, glass, metal };
+    PanelLayout currentPanelLayout() noexcept
+    {
+        if (PinkXP::Liquid::enabled()) return PanelLayout::glass;
+        if (PinkXP::Metal::enabled()) return PanelLayout::metal;
+        return PanelLayout::standard;
+    }
+
     struct PanelChromaState
     {
+        PinkXP::Liquid::Panel glass;
+        std::unique_ptr<PinkXP::Metal::Glint> glint;
+        PanelLayout layout = currentPanelLayout();
         int  themeSubToken         = -1;
         int  revealSubToken        = -1;
         bool forcedNonOpaque       = false;
@@ -776,12 +791,31 @@ ModulePanel::ModulePanel(ModuleType type)
         {
             if (auto* self = safe.getComponent())
             {
+                if (PinkXP::isSkinVariantChange())
+                {
+                    self->repaint();
+                    return;
+                }
                 // 色环实时拖动期仅改色相、绝不切换背景模式；跳过强制清光每块面板的软件位图缓存，
                 // 避免 60Hz 全模块 SoftwareImage 重绘与 GL 纹理上传风暴（松手终帧会完整刷新）。
                 if (PinkXP::isThemeLivePreviewActive())
                 {
                     self->repaint();
                     return;
+                }
+                auto& state = panelChromaStates().at (self);
+                const auto layout = currentPanelLayout();
+                if (! PinkXP::Metal::enabled()) state.glint.reset();
+                if (! PinkXP::Liquid::enabled()) state.glass = {};
+                if (state.layout != layout)
+                {
+                    state.layout = layout;
+                    if (! self->isPanelChromeHidden())
+                    {
+                        self->resized();
+                        if (auto* direct = dynamic_cast<GlDirectModuleBase*> (self))
+                            direct->forceRebuildGlSnapshot();
+                    }
                 }
                 syncPanelBackdropState (*self, true);
             }
@@ -1216,6 +1250,10 @@ juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
     if (isPanelChromeHidden())
         return {};
     // 标题栏在外框 2px 内（高度随 UI 密度缩放，低分辨率下更紧凑）
+    if (PinkXP::Metal::enabled())
+        return PinkXP::Metal::titleBounds (getLocalBounds());
+    if (PinkXP::Liquid::enabled())
+        return PinkXP::Liquid::titleBounds (getLocalBounds());
     return juce::Rectangle<int>(2, 2, getWidth() - 4, PinkXP::ui(titleBarHeight));
 }
 
@@ -1224,6 +1262,9 @@ juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
     auto tb = getTitleBarBounds();
     if (tb.isEmpty())
         return {};
+    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
+        return tb.withSizeKeepingCentre (PinkXP::ui (20), PinkXP::ui (18))
+                 .withRightX (tb.getRight() - PinkXP::ui (8));
     const int s = PinkXP::ui(closeButtonSize);
     const int y = tb.getY() + (tb.getHeight() - s) / 2;
     return juce::Rectangle<int>(tb.getRight() - 4 - s, y, s, s);
@@ -1236,6 +1277,8 @@ juce::Rectangle<int> ModulePanel::getPopOutButtonBounds() const
         return {};
     constexpr int gap = 2;
     const int s = PinkXP::ui(popOutButtonSize);
+    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
+        return cb.translated (-cb.getWidth() - PinkXP::ui (gap), 0);
     return juce::Rectangle<int>(cb.getX() - gap - s,
                                  cb.getY(), s, s);
 }
@@ -1249,6 +1292,8 @@ juce::Rectangle<int> ModulePanel::getControlButtonBounds() const
         return {};
     constexpr int gap = 2;
     const int s = PinkXP::ui(popOutButtonSize);
+    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
+        return anchor.translated (-anchor.getWidth() - PinkXP::ui (gap), 0);
     return juce::Rectangle<int>(anchor.getX() - gap - s, anchor.getY(), s, s);
 }
 
@@ -2023,6 +2068,11 @@ juce::Rectangle<int> ModulePanel::getContentBounds() const
         return getLocalBounds();
 
     // 去掉外边框 2px + 标题栏高度 + 1px 分割线（标题栏高度随 UI 密度缩放）
+    if (PinkXP::Metal::enabled())
+        return PinkXP::Metal::plotBounds (getLocalBounds());
+    if (PinkXP::Liquid::enabled())
+        return PinkXP::Liquid::plotBounds (getLocalBounds());
+
     const int th = PinkXP::ui(titleBarHeight);
     return juce::Rectangle<int>(
         2,
@@ -2716,7 +2766,47 @@ void ModulePanel::paint(juce::Graphics& g)
                                    && ! isBareMode()
                                    && PinkXP::shouldHideModuleChrome (*this);
 
-    if (! transparentHidden && ! isPanelChromeHidden())
+    const bool framed = ! transparentHidden && ! isPanelChromeHidden();
+    const bool liquid = framed && PinkXP::Liquid::enabled();
+    const bool metal = framed && PinkXP::Metal::enabled();
+    if (liquid || metal || (framed && PinkXP::Desktop::enabled()))
+    {
+        const auto plot = getContentBounds();
+        const auto shell = getShellFillColour();
+        const bool milk = moduleType == ModuleType::milkdrop;
+        if (! PinkXP::shouldHideModuleBackplate() && ! shell.isTransparent()
+            && (! milk || isFloating() || isSoftwarePaintTarget())
+            && ! contentCoversBoundsOpaquely (plot))
+        {
+            g.setColour (PinkXP::Craft::panelSurfaceColour());
+            g.fillRect (plot);
+        }
+        if (! plot.contains (g.getClipBounds()))
+        {
+            using PinkXP::Liquid::Glyph;
+            const bool showDock = popOutEnabled_ || isFloating_;
+            using PinkXP::Liquid::Button;
+            const Button settings { hasControlPanel() ? getControlButtonBounds() : juce::Rectangle<int>(),
+                                    Glyph::settings, controlButtonHovered_, controlButtonPressed_, controlPanelOpen_ };
+            const Button dock { showDock ? getPopOutButtonBounds() : juce::Rectangle<int>(),
+                                isFloating_ ? Glyph::dock : Glyph::popOut, popOutButtonHovered_, popOutButtonPressed_ };
+            const Button close { getCloseButtonBounds(), Glyph::close, closeButtonHovered, closeButtonPressed };
+            const bool dragging = dragMode != DragMode::none || isDraggingFloatingWindow_;
+            const auto bar = getTitleBarBounds();
+            auto& state = panelChromaStates().at (this);
+            if (liquid)
+                state.glass.draw (g, bounds, bar, plot, getPosition(), moduleType, titleText, settings, dock, close,
+                                  ! PinkXP::isTransparentBackdrop() && shell.isTransparent() && ! milk
+                                      && PinkXP::Liquid::spacious (bounds), dragging);
+            else if (metal)
+                PinkXP::Metal::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging,
+                                          state.glint ? state.glint->pointerX() : -1.f,
+                                          state.glint ? state.glint->phase() : 0.f);
+            else
+                PinkXP::Desktop::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
+        }
+    }
+    else if (framed)
     {
         // 1. 像素凸起窗口外壳
         //   v2.9.3：填充色走 getShellFillColour() 钩子 —— GL 直渲染模块返回
@@ -2861,6 +2951,8 @@ void ModulePanel::paint(juce::Graphics& g)
         && g.clipRegionIntersects (content))
     {
         paintContent(g, content);
+        if (liquid)
+            panelChromaStates().at (this).glass.drawCorners (g, bounds, content);
     }
 
     // 注意：CPU 小字放到 paintOverChildren() 里绘制，确保处在所有子组件之上
@@ -3422,6 +3514,13 @@ void ModulePanel::mouseEnter(const juce::MouseEvent& e)
 
 void ModulePanel::mouseExit(const juce::MouseEvent&)
 {
+    if (PinkXP::Metal::enabled())
+        if (auto& glint = panelChromaStates().at (this).glint) glint->leave();
+    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden())
+    {
+        panelChromaStates().at (this).glass.pointerX = -1;
+        repaint (getTitleBarBounds());
+    }
     closeButtonHovered = false;
     popOutButtonHovered_ = false;
     controlButtonHovered_ = false;
@@ -3435,6 +3534,19 @@ void ModulePanel::mouseExit(const juce::MouseEvent&)
 
 void ModulePanel::mouseMove(const juce::MouseEvent& e)
 {
+    if (PinkXP::Metal::enabled())
+        PinkXP::Metal::Glint::track (panelChromaStates().at (this).glint, *this, getTitleBarBounds(), e.getPosition());
+    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden())
+    {
+        auto& x = panelChromaStates().at (this).glass.pointerX;
+        const auto tb = getTitleBarBounds();
+        const int next = tb.contains (e.getPosition()) ? e.x : -1;
+        if (next != x)
+        {
+            x = next;
+            repaintHover (tb);
+        }
+    }
     // 锁定态或纯仪表隐藏态：不展示 resize 光标，也不展示标题栏按钮 hover。
     const bool locked = isLayoutLockedInHost() || meterOnlyMode_;
 
@@ -3556,6 +3668,8 @@ void ModulePanel::bringModuleToFront()
 
 void ModulePanel::mouseDown(const juce::MouseEvent& e)
 {
+    if (PinkXP::Metal::enabled() && e.mods.isLeftButtonDown())
+        PinkXP::Metal::Glint::track (panelChromaStates().at (this).glint, *this, getTitleBarBounds(), e.getPosition(), true);
     // 右键：
     //   · 无论嵌入态还是独立浮窗、正常态还是纯仪表隐藏态，一律透传 onRightClick：
     //       - 隐藏态 → 解除隐藏 / 删除脱离模块 / 导出视频菜单
@@ -3641,6 +3755,11 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
 
 void ModulePanel::mouseDrag(const juce::MouseEvent& e)
 {
+    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
+    {
+        panelChromaStates().at (this).glass.pointerX = e.x;
+        repaintHover (getTitleBarBounds());
+    }
     if (isPanelLayoutLocked(*this))
         return;
 
@@ -3755,6 +3874,13 @@ void ModulePanel::mouseDrag(const juce::MouseEvent& e)
 
 void ModulePanel::mouseUp(const juce::MouseEvent& e)
 {
+    if (PinkXP::Metal::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
+        repaint (getTitleBarBounds());
+    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
+    {
+        panelChromaStates().at (this).glass.pointerX = -1;
+        repaint();
+    }
     // 控制按钮点击判定（锁定态下同样有效，所以放在锁定早退之前）
     if (controlButtonPressed_)
     {

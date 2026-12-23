@@ -2,8 +2,8 @@
 
 // ==========================================================
 // source/ui/PresetAccordionPopup.h
-//   Y2K Charter-Compliant Single-Expand Accordion Preset Popup
-//   - Hard 2px borders, 0px sharp corners, zero gradients, PinkXP::getNoteFont()
+//   Single-Expand Accordion Preset Popup
+//   - Shared geometry across glass, metal, desktop and the original flat skins
 //   - Top utility strip (Quick Setup Wizard, OBS Capture Help, Local Save/Load,
 //     Steam Workshop Share/Download)
 //   - Below separator: ALL preset groups collapsed (▸) by default
@@ -565,6 +565,7 @@ private:
     std::unique_ptr<FlyoutHoverGraceTimer>      flyoutGraceTimer_;
     juce::Rectangle<int>                searchBarBounds_;
     juce::Rectangle<int>                searchClearBtnBounds_;
+    bool                                searchClearHovered_ = false;
     juce::Rectangle<int>                backdropHeaderBounds_;
     std::vector<juce::Rectangle<int>>   backdropItemBounds_;
     std::vector<HeaderUtilCell>         utilCells_;

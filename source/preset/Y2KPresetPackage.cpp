@@ -366,6 +366,21 @@ namespace
     }
 } // namespace
 
+bool ThemeSnippet::usesSkinVariant() const noexcept
+{
+    return includeSkin && (skinId == (int) PinkXP::SkinId::pinkXP || skinId == (int) PinkXP::SkinId::chrome);
+}
+
+void ThemeSnippet::resolveImportedSkin() noexcept
+{
+    // Check the original ID first. skinFromInt maps missing/unknown IDs and
+    // legacy green screen to pinkXP, which must not reset a local desktop choice.
+    if (skinId < 0 || skinId > (int) PinkXP::SkinId::fluent)
+        includeSkin = false;
+    skinVariant = usesSkinVariant() ? (skinVariant == 1 ? 1 : 0) : -1;
+    skinId = (int) PinkXP::skinFromInt (skinId);
+}
+
 juce::String presetKindToSlug (PresetKind kind)
 {
     switch (kind)
@@ -2049,6 +2064,10 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
         t->setAttribute ("themeName",          pkg.theme.themeName.substring (0, 64));
         t->setAttribute ("shareCode",          pkg.theme.shareCode);
         t->setAttribute ("skinId",             pkg.theme.skinId);
+        if (pkg.theme.usesSkinVariant() && (pkg.theme.skinVariant == 0 || pkg.theme.skinVariant == 1))
+            t->setAttribute ("skinVariant", pkg.theme.skinVariant);
+        if (pkg.theme.followThemeIcon == 0 || pkg.theme.followThemeIcon == 1)
+            t->setAttribute ("followThemeIcon", pkg.theme.followThemeIcon);
         t->setAttribute ("includeSkin",        pkg.theme.includeSkin ? 1 : 0);
         t->setAttribute ("transparentOpacity", (double) pkg.theme.transparentOpacity);
         t->setAttribute ("decorActive",        pkg.theme.decorActive ? 1 : 0);
@@ -2226,8 +2245,19 @@ bool parsePayloadXml (const juce::String& xmlText,
         pkg.theme.themeId            = juce::jlimit (0, 64, themeEl->getIntAttribute ("themeId", 0));
         pkg.theme.themeName          = themeEl->getStringAttribute ("themeName", "Workshop Theme").substring (0, 64);
         pkg.theme.shareCode          = codeValid ? code : juce::String (y2kpal::ThemeSpec{}.shareCode());
-        pkg.theme.skinId             = static_cast<int> (PinkXP::skinFromInt (themeEl->getIntAttribute ("skinId", 0)));
+        // JUCE getIntAttribute accepts a numeric prefix and reads malformed text as 0.
+        // Require a complete value so a malformed icon flag cannot select manual mode.
+        const auto readChoice = [themeEl] (juce::StringRef key)
+        {
+            const auto value = themeEl->getStringAttribute (key).trim();
+            return value == "0" ? 0 : value == "1" ? 1 : -1;
+        };
+        const auto skin = themeEl->getStringAttribute ("skinId").trim();
+        pkg.theme.skinId             = skin.length() == 1 && skin.containsOnly ("0123456789") ? skin.getIntValue() : -1;
+        pkg.theme.skinVariant        = readChoice ("skinVariant");
+        pkg.theme.followThemeIcon    = readChoice ("followThemeIcon");
         pkg.theme.includeSkin        = themeEl->getBoolAttribute ("includeSkin", pkg.kind == PresetKind::fullSetup);
+        pkg.theme.resolveImportedSkin();
         pkg.theme.transparentOpacity = juce::jlimit (0.15f, 1.0f,
                                                      (float) themeEl->getDoubleAttribute ("transparentOpacity", 1.0));
         pkg.theme.decorActive        = themeEl->getBoolAttribute ("decorActive", false);

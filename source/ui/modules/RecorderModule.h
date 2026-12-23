@@ -117,10 +117,7 @@ private:
     void triggerExportMv();
     void showFormatPopupMenu (juce::Rectangle<int> anchorLocal);
 
-    // 纯像素圆点（没有底座），三种状态全靠圆点自身表达：
-    //   · 未录制     ：发光（像素阶梯光晕）、正常亮度、不下沉
-    //   · 按钮按下   ：不发光、变暗、下沉一格（无论按下是开始还是结束录制）
-    //   · 录制中     ：轻微发光、轻微变暗、下沉半格（松手后的保持态）
+    // 液态玻璃在固定圆心收缩并显示停止方块，像素主题保留下沉反馈。
     void paintPixelDot (juce::Graphics& g, juce::Rectangle<int> area,
                         bool pressed, bool taking) const;
 
@@ -156,6 +153,7 @@ private:
     bool         lastTaking      = false;
 
     bool dotPressed        = false;
+    double dotReleasedMs   = -1.0;
     int  themeSubToken     = -1;
     int  chromaRevealToken = -1;
 

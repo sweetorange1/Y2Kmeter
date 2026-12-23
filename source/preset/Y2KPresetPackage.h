@@ -113,16 +113,21 @@ struct ThemeSnippet
     juce::String themeName;
     juce::String shareCode;         // Y2KT4-...
     int          skinId             = 0;
+    int          skinVariant        = -1;  // Omit on export. Included pixel/metal skins import missing or invalid variants as 0.
     bool         includeSkin        = true;
     float        transparentOpacity = 1.0f;
     bool         decorActive        = false;
     int          presetPattern      = -1;
     int          presetIcon         = -1;
+    int          followThemeIcon    = -1;  // -1 = legacy/unspecified, 0 = manual icon, 1 = follow theme
     // 可选背景模式提示（空/keep = 保持用户当前背景，完全向后兼容旧版工坊包；
     // "normal" = 常规实体背景；"transparent" = 透明覆层；"green_screen" = 绿幕）
     juce::String backdropHint;
     // 可选透明/绿幕模式 6 项界面元素保留掩码（-1 = 保持用户当前开关；0..63 对应 BackdropVisibility 6 个布尔项）
     int          backdropVisMask    = -1;
+
+    bool usesSkinVariant() const noexcept;
+    void resolveImportedSkin() noexcept;  // Call after reading raw skin ID, variant and includeSkin.
 };
 
 struct MilkdropSnippet

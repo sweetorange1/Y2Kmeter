@@ -1,4 +1,5 @@
 #include "source/ui/modules/SystemMonitorModule.h"
+#include "source/ui/LiquidGlass.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -166,7 +167,7 @@ namespace
                                 float thickness, int segments)
     {
         const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.isChromaKey)
+        if (tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate())
             return;
 
         const float start      = -juce::MathConstants<float>::pi * 0.75f;
@@ -424,7 +425,7 @@ namespace
              || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
              || tokens.frameStyle == PinkXP::FrameStyle::neonTube
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-            && ! tokens.isChromaKey && r.getHeight() >= 7 && r.getWidth() >= 10)
+            && (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && r.getHeight() >= 7 && r.getWidth() >= 10)
         {
             out.hasTrough = true;
             r = r.reduced (2);
@@ -476,7 +477,7 @@ namespace
             PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
 
         const float filled    = juce::jlimit (0.0f, 1.0f, frac) * (float) lay.count;
-        const bool  skipUnlit = skipStaticBase || PinkXP::isChromaKeySkin();
+        const bool  skipUnlit = skipStaticBase || (PinkXP::isChromaKeySkin() && ! PinkXP::Liquid::keepsBackplate());
 
         int x = lay.inner.getX();
         for (int i = 0; i < lay.count; ++i)
@@ -1371,7 +1372,7 @@ void SystemMonitorModule::drawCachedRing (juce::Graphics& g, CachedRingImg& slot
 void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> contentBounds, float scale,
                                                          const std::vector<View>& views)
 {
-    if (contentBounds.isEmpty() || PinkXP::isChromaKeySkin())
+    if (contentBounds.isEmpty() || (PinkXP::isChromaKeySkin() && ! PinkXP::Liquid::keepsBackplate()))
     {
         staticBackdropImage_ = {};
         return;
@@ -1573,18 +1574,7 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                                 }
                                 else if (isGlassTile)
                                 {
-                                    const float rDome = inner2 - 1.0f;
-                                    const juce::Rectangle<float> domeCirc (c.x - rDome, c.y - rDome, rDome * 2.0f, rDome * 2.0f);
-                                    juce::Graphics::ScopedSaveState ss (sg);
-                                    juce::Path clip;
-                                    clip.addEllipse (domeCirc);
-                                    sg.reduceClipRegion (clip);
-                                    juce::ColourGradient dome (juce::Colours::white.withAlpha (isDarkContent ? 0.12f : 0.24f),
-                                                               c.x, domeCirc.getY(),
-                                                               juce::Colours::white.withAlpha (0.0f),
-                                                               c.x, c.y + rDome * 0.10f, false);
-                                    sg.setGradientFill (dome);
-                                    sg.fillRect (domeCirc.withHeight (rDome * 1.1f));
+                                    PinkXP::Liquid::drawDialLight (sg, c, inner2 - 1.5f);
                                 }
                             }
                         }
@@ -1691,7 +1681,7 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
 void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     const auto& tokens    = PinkXP::getSkinTokens();
-    const bool  chromaKey = tokens.isChromaKey;
+    const bool  chromaKey = tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate();
     const auto  views     = buildViews();
     const float scale     = quantiseDeviceScale (g);
 
@@ -1793,7 +1783,7 @@ void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> 
                                .withAlpha (isDark ? 0.22f : 0.62f));
         g.fillRect (area.getX(), y + 1, area.getWidth(), 1);
     }
-    else if (! infoTokens.isChromaKey && infoTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+    else if ((! infoTokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && infoTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
     {
         const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
         const int y = area.getBottom() + 1;
@@ -1860,7 +1850,7 @@ void SystemMonitorModule::paintCoreStrip (juce::Graphics& g, juce::Rectangle<int
                  || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
                  || tokens.frameStyle == PinkXP::FrameStyle::neonTube
                  || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-                && ! tokens.isChromaKey && localArea.getHeight() >= 10 && localArea.getWidth() >= 16)
+                && (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && localArea.getHeight() >= 10 && localArea.getWidth() >= 16)
             {
                 PinkXP::Craft::drawPanelWell (cg, localArea, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
                 localArea = localArea.reduced (2);
@@ -1940,7 +1930,7 @@ void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> 
             const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
 
             if ((isChrome || isGlass || isNeon || isCrt)
-                && ! tokens.isChromaKey && localArea.getWidth() >= 18 && localArea.getHeight() >= 12)
+                && (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && localArea.getWidth() >= 18 && localArea.getHeight() >= 12)
             {
                 const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
                 const auto bayFill = isNeon   ? PinkXP::content.interpolatedWith (juce::Colours::black, isDark ? 0.22f : 0.10f)
@@ -2206,7 +2196,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             g.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
             drawFitted (g, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
                         (float) labelH, 6.0f, juce::Font::bold);
-            if (! tileTokens.isChromaKey && inner.getHeight() >= 54)
+            if ((! tileTokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && inner.getHeight() >= 54)
             {
                 const int ruleY = labelRow.getBottom();
                 if (isChromeTile)
@@ -2262,7 +2252,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             }
 
             const float inner2 = radius - thickness * 0.5f;
-            if (! hasStaticBackdrop && ! tileTokens.isChromaKey && d >= 34.0f && inner2 > 6.0f
+            if (! hasStaticBackdrop && (! tileTokens.isChromaKey || (isGlassTile && PinkXP::Liquid::enabled())) && d >= 34.0f && inner2 > 6.0f
                 && clip.intersects (ringBox.expanded (1)))
             {
                 if (isChromeTile && d >= 38.0f)
@@ -2275,18 +2265,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
                 }
                 else if (isGlassTile && ! PinkXP::isGreenScreenBackdrop())
                 {
-                    const float rDome = inner2 - 1.0f;
-                    const juce::Rectangle<float> domeCirc (c.x - rDome, c.y - rDome, rDome * 2.0f, rDome * 2.0f);
-                    juce::Graphics::ScopedSaveState ss (g);
-                    juce::Path clipEllipse;
-                    clipEllipse.addEllipse (domeCirc);
-                    g.reduceClipRegion (clipEllipse);
-                    juce::ColourGradient dome (juce::Colours::white.withAlpha (isDarkContent ? 0.12f : 0.24f),
-                                               c.x, domeCirc.getY(),
-                                               juce::Colours::white.withAlpha (0.0f),
-                                               c.x, c.y + rDome * 0.10f, false);
-                    g.setGradientFill (dome);
-                    g.fillRect (domeCirc.withHeight (rDome * 1.1f));
+                    PinkXP::Liquid::drawDialLight (g, c, inner2 - 1.5f);
                 }
             }
             const juce::Rectangle<int> valueRect ((int) (c.x - inner2 * 0.82f), (int) (c.y - inner2 * 0.42f),
@@ -2621,7 +2600,7 @@ void SystemMonitorModule::paintCompact (juce::Graphics& g, juce::Rectangle<int> 
                 g.drawText (v.value, cell.withTrimmedLeft (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
 
                 const auto bar = juce::Rectangle<int> (cell.getX(), cell.getY() + (int) fh + 1, cell.getWidth(), barH);
-                if (! barTokens.isChromaKey)
+                if (! barTokens.isChromaKey || PinkXP::Liquid::keepsBackplate())
                 {
                     if (barTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
                     {

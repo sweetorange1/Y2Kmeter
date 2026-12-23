@@ -1,4 +1,5 @@
 #include "source/ui/GlDirectModule.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/diag/Y2KDiagLog.h"
 
 #include <array>
@@ -102,6 +103,13 @@ GlDirectModuleBase::GlDirectModuleBase (ModuleType type)
     lastGlFontGen_       = PinkXP::getFontGeneration();
     glThemeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
     {
+        if (PinkXP::isSkinVariantChange())
+        {
+            // A caption-only refresh must not erase a scope trail or swallow a pending palette change.
+            if (lastGlAppearanceGen_ + 1u == PinkXP::getAppearanceGeneration())
+                ++lastGlAppearanceGen_;
+            return;
+        }
         glForceTrailClear.store (true, std::memory_order_release);
         if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
             glRefreshAsync_.triggerAsyncUpdate();
@@ -585,45 +593,9 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
         }
 
         case PinkXP::FrameStyle::frostedGlass:
-        {
-            // Frosted Glass（与 CPU Craft::drawPanelWell 1:1 对齐）：
-            //   半透明深色外框 + 1px 顶/左晶亮白边 + 柔和顶部 32% 玻璃穹顶反光带 + 底部微弱折射高光
-            const bool  darkFill = fill.getPerceivedBrightness() < 0.5f;
-            const auto  outerRim = fill.interpolatedWith (darkFill ? juce::Colours::black : PinkXP::dark,
-                                                          darkFill ? 0.38f : 0.34f);
-            const auto  topRim   = fill.interpolatedWith (juce::Colours::white, darkFill ? 0.28f : 0.62f);
-            const auto  leftRim  = fill.interpolatedWith (juce::Colours::white, darkFill ? 0.16f : 0.40f);
-            const auto  botRefl  = fill.interpolatedWith (juce::Colours::white, darkFill ? 0.14f : 0.34f);
-
+            // The optical rim belongs to the housing, not to the signal.
             appendQuad (v, cr, fill);
-
-            // 柔和顶部穹顶反光渐隐带（避免冲淡深色图表，又保持水晶质感）
-            if (cr.getWidth() > 4.0f && cr.getHeight() > 10.0f)
-            {
-                const float domeH = juce::jmin (cr.getHeight() * 0.32f, 44.0f);
-                const float bandH = domeH / 3.0f;
-                const float alphas[3] = { darkFill ? 0.055f : 0.14f,
-                                          darkFill ? 0.032f : 0.08f,
-                                          darkFill ? 0.014f : 0.035f };
-                for (int bi = 0; bi < 3; ++bi)
-                {
-                    appendQuad (v,
-                                { cr.getX() + 1.0f, cr.getY() + 1.0f + bandH * (float) bi,
-                                  cr.getWidth() - 2.0f, bandH },
-                                juce::Colours::white.withAlpha (alphas[bi]));
-                }
-            }
-
-            appendBorder1px (cr, outerRim, 0.0f);
-            if (cr.getWidth() > 2.0f && cr.getHeight() > 3.0f)
-            {
-                appendQuad (v, { cr.getX() + 1.0f, cr.getY() + 1.0f, cr.getWidth() - 2.0f, 1.0f }, topRim);
-                if (cr.getHeight() > 4.0f)
-                    appendQuad (v, { cr.getX() + 1.0f, cr.getY() + 2.0f, 1.0f, cr.getHeight() - 4.0f }, leftRim);
-                appendQuad (v, { cr.getX() + 1.0f, cr.getBottom() - 2.0f, cr.getWidth() - 2.0f, 1.0f }, botRefl);
-            }
             return;
-        }
 
         case PinkXP::FrameStyle::neonTube:
         {
@@ -872,7 +844,7 @@ void GlDirectModuleBase::appendStyledBarCell (std::vector<float>& v,
 
     if (! lit)
     {
-        if (tokens.isChromaKey)
+        if (tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate())
             return;
 
         const auto dim = col.withMultipliedAlpha (tokens.unlitCellAlpha);
@@ -1467,7 +1439,7 @@ void GlDirectModuleBase::paintContent (juce::Graphics& g, juce::Rectangle<int> c
     if (glDirectActive.load() && canvas.getWidth() > 8 && canvas.getHeight() > 8)
     {
         const bool hideChrome = PinkXP::shouldHideModuleChrome (*this);
-        if (! (PinkXP::isTransparentBackdrop() && hideChrome))
+        if (! (PinkXP::isTransparentBackdrop() && (hideChrome || (PinkXP::Liquid::enabled() && PinkXP::shouldHideModuleBackplate()))))
         {
             const juce::Colour collarCol = (PinkXP::isGreenScreenBackdrop() && hideChrome)
                                                ? PinkXP::chromaKeyGreen()

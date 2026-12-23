@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
@@ -150,6 +151,17 @@ namespace
                 const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.5f);
                 g.setColour (cardFill);
                 g.fillRoundedRectangle (rf, rad);
+                if (PinkXP::Liquid::enabled())
+                {
+                    juce::ColourGradient rim (juce::Colours::white.withAlpha (isDark ? .48f : .79f),
+                                               rf.getX(), rf.getY(), PinkXP::accent2.withAlpha (.44f),
+                                               rf.getRight(), rf.getBottom(), false);
+                    rim.addColour (.38, PinkXP::sel.withAlpha (.26f));
+                    rim.addColour (.71, PinkXP::dark.withAlpha (.19f));
+                    g.setGradientFill (rim);
+                    g.drawRoundedRectangle (rf.reduced (.5f), rad, 1.f);
+                    break;
+                }
                 if (rf.getHeight() >= 10.0f)
                 {
                     auto sheen = rf.reduced (1.5f);
@@ -1261,7 +1273,7 @@ void ModuleControlDrawer::Inner::paintOverChildren (juce::Graphics& g)
                     g.setColour (accent.withAlpha (0.14f * a));
                     g.fillRoundedRectangle (hr, rad);
 
-                    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && hr.getHeight() >= 8.0f)
+                    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && ! PinkXP::Liquid::enabled() && hr.getHeight() >= 8.0f)
                     {
                         auto dome = hr.reduced (1.5f);
                         dome.setHeight (dome.getHeight() * 0.40f);

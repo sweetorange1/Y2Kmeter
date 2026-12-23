@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/i18n/Localisation.h"
 #include "source/Y2KLogging.h"
@@ -709,12 +710,21 @@ EmojiAtlas::~EmojiAtlas()
 EmojiAtlas::ThemeBakeParams EmojiAtlas::captureCurrentThemeParams (uint32_t epoch) const
 {
     ThemeBakeParams p;
+    p.liquid          = PinkXP::Liquid::enabled();
+    p.caustic         = PinkXP::accent2;
     p.themeId         = PinkXP::getCurrentTheme().id;
     p.duotoneStrength = duotoneStrengthFor (p.themeId);
     p.darkC           = PinkXP::pink700;
     p.midC            = PinkXP::sel;
     p.lightC          = PinkXP::pink100;
     p.stroke          = PinkXP::ink;
+    if (p.liquid)
+    {
+        p.darkC = PinkXP::content.interpolatedWith (juce::Colours::black, .32f);
+        p.midC = PinkXP::chartAnchor;
+        p.lightC = p.caustic.interpolatedWith (juce::Colours::white, .65f);
+        p.duotoneStrength *= .64f;
+    }
     p.strokeRadius    = juce::jmax (1, juce::roundToInt (PinkXP::uiScale()));
     p.epoch           = epoch;
     return p;
@@ -1632,6 +1642,54 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
     }
 
     // 贴纸描边：可分离 1D 水平 + 垂直滑动窗口 Chebyshev (alpha > 128) 膨胀（与 2D 邻域 100% 比特级等价，快 ~15x）
+    // Bake into the existing slot on the atlas worker. CPU rotation and the GL
+    // sprite batch share the same lens, aspect ratio and hit area. No UI state here.
+    if (params.liquid)
+    {
+        juce::Image lens (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (lens);
+            const float d = (float) juce::jmin (w, h);
+            const float r = d * .46f;
+            const float cx = .5f * (float) w, cy = .5f * (float) h;
+            const auto orb = juce::Rectangle<float> (r * 2.f, r * 2.f).withCentre ({ cx, cy });
+            const auto ice = params.caustic.interpolatedWith (juce::Colours::white, .66f);
+            const auto deep = params.midC.interpolatedWith (juce::Colours::black, .59f);
+            juce::ColourGradient water (ice.withAlpha (.18f), cx - r * .27f, cy - r * .24f,
+                                        deep.withAlpha (.70f), cx + r, cy, true);
+            water.addColour (.53, params.midC.withAlpha (.22f));
+            water.addColour (.78, params.caustic.withAlpha (.54f));
+            g.setGradientFill (water);
+            g.fillEllipse (orb);
+            g.drawImage (out, orb.reduced (d * .091f), juce::RectanglePlacement::centred);
+            juce::ColourGradient rim (juce::Colours::white, cx - r * .7f, cy - r * .7f,
+                                      ice, cx + r * .7f, cy + r * .7f, false);
+            rim.addColour (.27, ice.withAlpha (.55f));
+            rim.addColour (.51, deep.withAlpha (.85f));
+            rim.addColour (.81, params.midC.withAlpha (.87f));
+            g.setGradientFill (rim);
+            g.drawEllipse (orb, juce::jmax (1.f, d * .047f));
+            juce::Path glints;
+            glints.addCentredArc (cx, cy, r * .82f, r * .82f, 0.f, -1.23f, -.18f, true);
+            glints.addCentredArc (cx, cy, r * .86f, r * .86f, 0.f, 2.14f, 3.05f, true);
+            g.setColour (juce::Colours::white.withAlpha (.86f));
+            g.strokePath (glints, juce::PathStrokeType (juce::jmax (.85f, d * .055f),
+                          juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        {
+            const juce::ScopedLock sl (bakeLock_);
+            if (themeEpoch_.load (std::memory_order_acquire) != params.epoch) return;
+            auto& t = themed_[i][s];
+            t.epoch = params.epoch;
+            t.baked = true;
+            t.ok = true;
+            t.img = std::move (lens);
+            themedReadyEpoch_[i][s].store (params.epoch, std::memory_order_release);
+        }
+        markGlSlotDirty (i, s, true, params.epoch);
+        return;
+    }
+
     const int rad = juce::jmax (1, params.strokeRadius);
     const juce::Colour strokeCol = params.stroke.withAlpha ((juce::uint8) 220);
     const juce::PixelARGB strokePx = strokeCol.getPixelARGB();

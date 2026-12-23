@@ -182,6 +182,60 @@ namespace
         expect (dec.package.theme.backdropHint == "transparent", "backdropHint roundtripped");
         expect (dec.package.theme.backdropVisMask == pkg.theme.backdropVisMask, "6-bit overlay visibility mask roundtripped");
         expect (dec.package.milkdrop.presetFileName == "0010_demo.milk", "built-in MilkDrop preset roundtripped");
+        expect (dec.package.theme.skinVariant == -1 && dec.package.theme.followThemeIcon == -1,
+                "a legacy Modern setup has neither a substyle nor an icon preference");
+
+        // Fixed v1 palette codes, independent of the current encoder. All have
+        // theme 7, an 800x600 reference canvas and no optional theme fields.
+        const auto legacy = y2k::preset::decodeDeskShortCode ("Y2K-SET://1-DFCKAAAAIANYAgIHAA");
+        expect (legacy.isValid() && legacy.package.theme.skinId == (int) PinkXP::SkinId::pinkXP
+                    && legacy.package.theme.skinVariant == 0 && legacy.package.theme.followThemeIcon == -1,
+                "original pixel short code selects Classic and has no icon override");
+        const auto variantOnly = y2k::preset::decodeDeskShortCode ("Y2K-SET://1-DK4tAAAAIANYAgIHAVYB");
+        expect (variantOnly.isValid() && variantOnly.package.theme.skinId == (int) PinkXP::SkinId::chrome
+                    && variantOnly.package.theme.skinVariant == 1 && variantOnly.package.theme.followThemeIcon == -1,
+                "V-only metal code still selects Mercury");
+        auto tagged = variantOnly.package;
+        tagged.theme.followThemeIcon = 0;
+        expect (y2k::preset::encodeDeskShortCode (tagged).code == "Y2K-SET://1-DMqTAAAAIANYAgIHAVYBSQA",
+                "write V before I so a variant-only reader still sees Mercury");
+        tagged.theme.skinVariant = -1;
+        tagged.theme.followThemeIcon = -1;
+        expect (y2k::preset::encodeDeskShortCode (tagged).code == "Y2K-SET://1-DHGaAAAAIANYAgIHAQ",
+                "an unspecified variant and icon omit both tags on export");
+        const auto invalid = y2k::preset::decodeDeskShortCode ("Y2K-SET://1-DGrUAAAAIANYAgIHAVYCSf8");
+        expect (invalid.isValid() && invalid.package.theme.skinVariant == 0 && invalid.package.theme.followThemeIcon == -1,
+                "invalid V=2 and I=255 default to the first metal and no icon override");
+        const auto extended = y2k::preset::decodeDeskShortCode ("Y2K-SET://1-DH46AAAAIANYAgIHAFYBUQlJAA");
+        expect (extended.isValid() && extended.package.theme.skinVariant == 1 && extended.package.theme.followThemeIcon == 0,
+                "unknown tag between V and I does not disturb either choice");
+
+        for (auto skin : { PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome })
+        {
+            auto styled = pkg;
+            styled.theme.skinId = (int) skin;
+            const auto withoutVariant = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (styled).code);
+            expect (withoutVariant.isValid() && withoutVariant.package.theme.skinVariant == 0
+                        && withoutVariant.package.theme.followThemeIcon == -1,
+                    "included pixel and metal skins default to their first variant");
+            for (int variant : { 0, 1 })
+            {
+                styled.theme.skinVariant = variant;
+                styled.theme.followThemeIcon = 1 - variant;
+                const auto roundtrip = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (styled).code);
+                expect (roundtrip.isValid() && roundtrip.package.theme.skinId == (int) skin
+                            && roundtrip.package.theme.skinVariant == variant
+                            && roundtrip.package.theme.followThemeIcon == styled.theme.followThemeIcon
+                            && roundtrip.package.milkdrop.presetFileName == pkg.milkdrop.presetFileName,
+                        "skin and icon flags round-trip independently after the MilkDrop block");
+            }
+            styled.theme.includeSkin = false;
+            styled.theme.followThemeIcon = 1;
+            const auto excluded = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (styled).code);
+            expect (excluded.isValid() && ! excluded.package.theme.includeSkin && excluded.package.theme.skinVariant == -1
+                        && excluded.package.theme.followThemeIcon == 1,
+                    "an icon-only suffix preserves the local skin and variant");
+        }
 
         // Tamper detection (flip 1 character in payload -> CRC16 must reject)
         auto tampered = enc.code;
