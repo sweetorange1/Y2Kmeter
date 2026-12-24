@@ -321,6 +321,7 @@ void WelcomePanel::show()
             peer->setCurrentRenderingEngine (0);
        #endif
         tips = std::make_unique<juce::TooltipWindow> (this, 450);
+        tips->setInterceptsMouseClicks (false, false);
     }
     followAnchor (true);
     setVisible (true);

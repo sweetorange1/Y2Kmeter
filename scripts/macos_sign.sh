@@ -1,0 +1,90 @@
+#!/bin/bash
+# Called after the last resource copy, by CMake (build) and the PKG staging step.
+# The signing key stays in the build Mac's keychain. Never generate a new one on upgrade.
+set -euo pipefail
+mode="$1"
+identity="$2"
+app="$3"
+shift 3
+here="$(cd "$(dirname "$0")" && pwd)"
+local_name='Y2Kmeter Local Code Signing'
+bundle_id='cn.iisaacbeats.Y2Kmeter'
+die() { echo "[Y2Kmeter] $*" >&2; exit 1; }
+
+if [[ -z "$identity" ]]; then
+  # find-identity can list the same certificate twice. Use the exact name
+  # and select by fingerprint so a partial match cannot sign an update.
+  identity="$(security find-identity -p codesigning | awk -F '"' -v name="$local_name" '
+    $2 == name { split($1, part, /[)] +/); sub(/ +$/, "", part[2]); print part[2] }' | sort -u)"
+  if [[ -z "$identity" ]]; then
+    if [[ "$mode" == build ]]; then
+      identity="-"
+    else
+      die "Create '$local_name' once in Keychain Access (Self Signed Root, Code Signing, login), or specify --identity. For a disposable test only, use --identity -."
+    fi
+  elif [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+    die "Ambiguous local signing identity. Select the original certificate with --identity."
+  fi
+fi
+
+timestamp=--timestamp=none
+if [[ "$identity" == "Developer ID Application:"* ]]; then
+  timestamp=--timestamp
+fi
+if [[ "$identity" == "-" ]]; then
+  echo "[WARN] Temporary ad-hoc signature. macOS may require fresh consent after each build." >&2
+fi
+
+plist="$app/Contents/Info.plist"
+[[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "$bundle_id" ]] ||
+  die "Unexpected Standalone bundle identifier."
+for key in NSMicrophoneUsageDescription NSScreenCaptureUsageDescription; do
+  usage="$(plutil -extract "$key" raw -o - "$plist")" || die "Missing $key. Rebuild Standalone."
+  [[ -n "$usage" ]] || die "Empty $key. Rebuild Standalone."
+done
+
+sign_bundle() {
+  local bundle="$1"
+  local lib="$bundle/Contents/Frameworks/libprojectM-4.dylib"
+  # Sign inside out. Microphone entitlements belong to the app, not its dylib.
+  codesign --force --sign "$identity" "$timestamp" "$lib"
+  if [[ "$bundle" == "$app" ]]; then
+    codesign --force --sign "$identity" "$timestamp" --entitlements "$here/macos_entitlements.plist" "$bundle"
+  else
+    codesign --force --sign "$identity" "$timestamp" "$bundle"
+  fi
+  codesign --verify --deep --strict --all-architectures "$bundle"
+}
+
+sign_bundle "$app"
+if [[ "$mode" == package && "$identity" != "-" ]]; then
+  requirement() { codesign --display -r- "$1" 2>&1 | sed -n 's/^[#[:space:]]*designated => //p'; }
+  current="$(requirement "$app")"
+  [[ "$current" == *"identifier \"$bundle_id\""* && "$current" != *cdhash* ]] ||
+    die "Standalone has no stable designated requirement."
+  [[ "$current" == *anchor* || "$current" == *certificate* ]] ||
+    die "Standalone identity is not tied to a signer."
+
+  previous="${Y2KM_PREVIOUS_APP:-/Applications/Y2Kmeter.app}"
+  if [[ -d "$previous" ]]; then
+    if codesign --display --verbose=2 "$previous" 2>&1 | grep -q '^Signature=adhoc'; then
+      echo "[WARN] First migration from ad-hoc signing may require one new consent." >&2
+    else
+      before="$(requirement "$previous")"
+      [[ -n "$before" ]] || die "Could not read the installed app's signing requirement."
+      # Identity continuity is mutual. Check both directions, not just the display name.
+      codesign --verify --all-architectures -R="$before" "$app" &&
+        codesign --verify --all-architectures -R="$current" "$previous" ||
+        die "Signing identity changed. Check the original signing certificate and the previous app."
+      echo "[Y2Kmeter] Standalone matches the previous signing identity."
+    fi
+  elif [[ -n "${Y2KM_PREVIOUS_APP:-}" ]]; then
+    die "Y2KM_PREVIOUS_APP does not point to an app."
+  else
+    echo "[Y2Kmeter] No previous /Applications/Y2Kmeter.app to compare."
+  fi
+fi
+
+for plugin in "$@"; do
+  sign_bundle "$plugin"
+done

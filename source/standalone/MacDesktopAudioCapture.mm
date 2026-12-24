@@ -1,10 +1,4 @@
 #include "MacDesktopAudioCapture.h"
-// i18n 入口只用轻量头 I18nTranslate.h（仅 juce_core）：
-//   Localisation.h 会拉进整个 JuceHeader.h，其末尾那句全局
-//   `using namespace juce;` 会与随后 import 的 Foundation → CoreServices →
-//   CarbonCore → MacTypes.h 里的 C 类型 Point / Component 撞名，
-//   报 "reference to 'Point' is ambiguous"。详见 I18nTranslate.h 头部说明。
-#include "../i18n/I18nTranslate.h"
 
 #if JUCE_MAC
 
@@ -272,8 +266,9 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
             }
             else
             {
-                // 重建失败（如权限被撤销）：把错误留给 UI 查询
+                // Publish failure only after the sample queue has drained.
                 self->owner->lastError = err;
+                self->owner->running.store (false, std::memory_order_release);
             }
         });
     }
@@ -1358,50 +1353,9 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
         }
     }
 
-    static juce::String buildPermissionHelpText()
+    static bool isAccessDenied (NSError* error)
     {
-        juce::String appName = "This app";
-        juce::String bundleId = "(unknown bundle id)";
-
-        if (NSBundle* bundle = [NSBundle mainBundle])
-        {
-            id name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
-            if (name != nil)
-                appName = juce::String::fromUTF8 ([[name description] UTF8String]);
-
-            NSString* bid = [bundle bundleIdentifier];
-            if (bid != nil)
-                bundleId = juce::String::fromUTF8 (bid.UTF8String);
-        }
-
-        // 说明：新装/升级后的 ad-hoc 签名 app 常出现 "TCC 记录存在但 csreq
-        //   与新签名不匹配"的半残状态。此时用户仅切换"允许"开关是无效的，
-        //   必须先把 app 从"屏幕与系统音频录制"列表移除（-号），退出 app，
-        //   再重新打开 app 让它触发一次授权请求。以下文本把这一步骤明确
-        //   写清楚，避免用户误以为只需切开关。
-        //
-        //   界面语言：正文是一个模板翻译键（{0} = App 名），按当前语言输出单语版本
-        //   （中文译文见 i18n/zh-CN.lang）；App / Bundle ID 诊断行不翻译。
-        return y2k::trf ("macOS denied Screen Recording / System Audio capture permission (TCC).\n\n"
-                         "Steps to fix (required for ad-hoc signed apps):\n"
-                         "  1) Open System Settings -> Privacy & Security -> Screen & System Audio Recording\n"
-                         "  2) Select \"{0}\" in the list, click the \"-\" button to REMOVE it\n"
-                         "  3) Fully quit \"{0}\" (Cmd+Q)\n"
-                         "  4) Relaunch \"{0}\", trigger System Output again, and click Allow\n\n"
-                         "Do NOT just toggle the switch: the stale TCC record must be deleted first.",
-                         appName)
-             + "\n\nApp: " + appName + "\n"
-             + "Bundle ID: " + bundleId;
-    }
-
-    static bool hasScreenCapturePermission()
-    {
-        return CGPreflightScreenCaptureAccess();
-    }
-
-    static bool requestScreenCapturePermission()
-    {
-        return CGRequestScreenCaptureAccess();
+        return [error.domain isEqualToString:SCStreamErrorDomain] && error.code == SCStreamErrorUserDeclined;
     }
 
     // 流启动结果的跨队列传递：completion 在 SCK 回调队列写入，startCapture
@@ -1409,6 +1363,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
     struct StreamStartResult
     {
         std::atomic<bool> started { false };
+        bool               denied = false;
         juce::String       errorText;   // 仅在 startBox signal 之后读取
     };
 
@@ -1502,8 +1457,11 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
         [newStream startCaptureWithCompletionHandler:^ (NSError* startError)
         {
             if (startError != nil)
+            {
+                resultCopy->denied = isAccessDenied (startError);
                 resultCopy->errorText = juce::String ("Failed to start ScreenCaptureKit stream: ")
                                       + juce::String::fromUTF8 (startError.localizedDescription.UTF8String);
+            }
             else
                 resultCopy->started.store (true, std::memory_order_relaxed);
             dispatch_semaphore_signal (startBoxCopy->sem);
@@ -1538,23 +1496,17 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
             if (streamWanted.load (std::memory_order_relaxed))
                 return true;
 
-            registerSleepWakeObservers();
-
-            if (! hasScreenCapturePermission())
+            // Never present permission UI on the lifecycle queue (including
+            // watchdog recovery). Access may change between UI and start.
+            owner->accessDenied.store (false, std::memory_order_release);
+            if (MacDesktopAudioCapture::accessStatus() != MacCaptureAccess::Status::granted)
             {
-                (void) requestScreenCapturePermission();
-
-                if (! hasScreenCapturePermission())
-                {
-                    err = buildPermissionHelpText();
-                    return false;
-                }
+                owner->accessDenied.store (true, std::memory_order_release);
+                err = "Screen recording access is required for system audio.";
+                return false;
             }
 
-            // 本次启动的世代号：任何 stop/新的 start 都会使其失效。
-            // 迟到的异步 completion 在写入成员前校验世代号，不匹配即放弃，
-            // 防止「超时后流被复活」与「对象已销毁仍被回调」。
-            const uint64_t gen = startGeneration.fetch_add (1, std::memory_order_relaxed) + 1;
+            registerSleepWakeObservers();
 
             // ---- 快路径：已缓存 SCShareableContent（第二次及以后的 start、
             //      watchdog 自愈等）同步建流，不再等待系统异步回调。 ----
@@ -1583,13 +1535,15 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
                 {
                     // 在 lifecycleQueue 上等待启动结果（SCK 回调队列此刻空闲，
                     // 不会死锁；completion 通常在 <100ms 内回调）。
-                    dispatch_semaphore_wait (startBox->sem, dispatch_time (DISPATCH_TIME_NOW, (int64_t) (5.0 * NSEC_PER_SEC)));
+                    const bool completed = dispatch_semaphore_wait (startBox->sem, dispatch_time (
+                        DISPATCH_TIME_NOW, (int64_t) (5.0 * NSEC_PER_SEC))) == 0;
 
-                    if (startResult->started.load (std::memory_order_relaxed))
+                    if (completed && startResult->started.load (std::memory_order_relaxed))
                         return finishStart();
 
                     // 启动失败/超时：回收半成品流，清缓存，落到慢路径重试
-                    err = startResult->errorText.isNotEmpty() ? startResult->errorText
+                    const bool denied = completed && startResult->denied;
+                    err = completed && startResult->errorText.isNotEmpty() ? startResult->errorText
                                                               : juce::String ("Timed out while starting ScreenCaptureKit stream.");
                     stopCapture();
                     {
@@ -1600,9 +1554,17 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
                             cachedContent = nil;
                         }
                     }
+                    if (denied || MacDesktopAudioCapture::accessStatus() != MacCaptureAccess::Status::granted)
+                    {
+                        owner->accessDenied.store (true, std::memory_order_release);
+                        return false;
+                    }
+                    registerSleepWakeObservers();
                 }
             }
 
+            // stopCapture() invalidated the failed cached stream's generation.
+            const uint64_t gen = startGeneration.fetch_add (1, std::memory_order_relaxed) + 1;
             // ---- 慢路径：首次获取 SCShareableContent（异步，5 秒超时兜底）----
             __block bool committedSlow = false;
             __block bool aborted = false;
@@ -1627,11 +1589,8 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
                 juce::String contentError;
                 if (error != nil)
                 {
-                    juce::String detail = juce::String::fromUTF8 (error.localizedDescription.UTF8String);
-                    const juce::String detailLower = detail.toLowerCase();
-                    contentError = (detailLower.contains ("tcc") || detailLower.contains ("denied") || detailLower.contains ("拒绝"))
-                                 ? buildPermissionHelpText()
-                                 : juce::String ("SCShareableContent failed: ") + detail;
+                    contentError = juce::String ("SCShareableContent failed: ")
+                                 + juce::String::fromUTF8 (error.localizedDescription.UTF8String);
                 }
                 else if (content == nil || content.displays.count == 0)
                 {
@@ -1651,6 +1610,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
 
                     if (contentError.isNotEmpty())
                     {
+                        startResult->denied = isAccessDenied (error);
                         localError = contentError;
                         dispatch_semaphore_signal (outerBox->sem);
                         return;
@@ -1683,6 +1643,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
 
             if (! committedSlow)
             {
+                owner->accessDenied.store (startResult->denied, std::memory_order_release);
                 err = localError.isNotEmpty() ? localError : juce::String ("Unknown error while starting desktop audio capture.");
                 stopCapture();
                 return false;
@@ -1699,6 +1660,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
 
             if (! startResult->started.load (std::memory_order_relaxed))
             {
+                owner->accessDenied.store (startResult->denied, std::memory_order_release);
                 err = startResult->errorText.isNotEmpty() ? startResult->errorText
                                                           : juce::String ("Unknown error while starting desktop audio capture.");
                 stopCapture();
@@ -1834,17 +1796,26 @@ MacDesktopAudioCapture::~MacDesktopAudioCapture()
     stop();
 }
 
+MacCaptureAccess::Status MacDesktopAudioCapture::accessStatus() noexcept
+{
+    if (@available(macOS 13.0, *))
+        return CGPreflightScreenCaptureAccess() ? MacCaptureAccess::Status::granted : MacCaptureAccess::Status::missing;
+    return MacCaptureAccess::Status::unsupported;
+}
+
+void MacDesktopAudioCapture::requestAccess()
+{
+    // Standalone calls this on the main thread, never from watchdog or audio callbacks.
+    if (@available(macOS 13.0, *))
+        (void) CGRequestScreenCaptureAccess();
+}
+
 bool MacDesktopAudioCapture::start()
 {
     if (running.load (std::memory_order_acquire))
         return true;
 
     lastError = {};
-
-    if (impl == nullptr)
-        impl = std::make_shared<Impl>();
-
-    impl->owner = this;
 
     // 外网 #1：start/stop 与 watchdog 自愈统一在 lifecycleQueue 上串行化，
     // 避免 UI 线程与自愈重建并发操作 SCStream。
@@ -1902,6 +1873,8 @@ void MacDesktopAudioCapture::stop()
 
 namespace y2k
 {
+MacCaptureAccess::Status MacDesktopAudioCapture::accessStatus() noexcept { return MacCaptureAccess::Status::unsupported; }
+void MacDesktopAudioCapture::requestAccess() {}
 MacDesktopAudioCapture::MacDesktopAudioCapture() = default;
 MacDesktopAudioCapture::~MacDesktopAudioCapture() = default;
 bool MacDesktopAudioCapture::start()

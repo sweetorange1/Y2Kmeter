@@ -27,7 +27,7 @@ void uninstallDockReopenHandler();
 void setStatusItemTooltip (void* statusItemHandle, const char* utf8Tooltip);
 void installFullScreenTransitionTracker();
 bool isWindowInFullScreenTransition (void* nativeViewHandle);
-void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore);
+void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore, bool includeChildren = true);
 void setWindowOpacity (void* nativeViewHandle, float opacity);
 void elevateWindowAboveFloating (void* nativeViewHandle);
 bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered);
@@ -44,7 +44,7 @@ inline void uninstallDockReopenHandler() {}
 inline void setStatusItemTooltip (void*, const char*) {}
 inline void installFullScreenTransitionTracker() {}
 inline bool isWindowInFullScreenTransition (void*) { return false; }
-inline void setWindowIgnoresMouseEvents (void*, bool) {}
+inline void setWindowIgnoresMouseEvents (void*, bool, bool = true) {}
 inline void setWindowOpacity (void*, float) {}
 inline void elevateWindowAboveFloating (void*) {}
 inline bool registerGlobalClickThroughHotkey (std::function<void()>) { return false; }

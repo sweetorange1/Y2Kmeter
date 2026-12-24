@@ -957,7 +957,7 @@
 "Diagnostics exported" = "診断ログをエクスポートしました"
 "Log folder:" = "ログフォルダ："
 "Snapshot:" = "スナップショット："
-"macOS denied Screen Recording / System Audio capture permission (TCC).\n\nSteps to fix (required for ad-hoc signed apps):\n  1) Open System Settings -> Privacy & Security -> Screen & System Audio Recording\n  2) Select \"{0}\" in the list, click the \"-\" button to REMOVE it\n  3) Fully quit \"{0}\" (Cmd+Q)\n  4) Relaunch \"{0}\", trigger System Output again, and click Allow\n\nDo NOT just toggle the switch: the stale TCC record must be deleted first." = "macOS が「画面収録とシステムオーディオ録音」の権限（TCC）を拒否しました。\\n\\n対処手順（アドホック署名アプリに必要）：\\n  1) システム設定 -> プライバシーとセキュリティ -> 画面収録とシステムオーディオ録音 を開く\\n  2) リストから「{0}」を選択し、「-」ボタンをクリックして削除する\\n  3) 「{0}」を完全に終了する（Cmd+Q）\\n  4) 「{0}」を再起動し、再度システム出力を選択して「許可」をクリックする\\n\\nスイッチをオン／オフするだけでは不十分です。古い TCC レコードを先に削除してください。"
+"Output (permission needed)" = "出力（許可が必要）"
 "Desktop audio capture requires macOS 13.0 or newer." = "デスクトップ音声キャプチャには macOS 13.0 以降が必要です。"
 "Mac desktop audio capture is only supported on macOS." = "Mac デスクトップ音声キャプチャは macOS でのみサポートされています。"
 "Timed out while starting ScreenCaptureKit stream." = "ScreenCaptureKit ストリームの開始がタイムアウトしました。"

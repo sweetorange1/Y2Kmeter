@@ -312,12 +312,17 @@ bool isWindowInFullScreenTransition (void* nativeViewHandle)
     }
 }
 
-void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore)
+void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore, bool includeChildren)
 {
     @autoreleasepool
     {
         if (NSWindow* window = resolveNSWindow (nativeViewHandle))
-            applyIgnoresMouseRecursive (window, ignore ? YES : NO);
+        {
+            if (includeChildren)
+                applyIgnoresMouseRecursive (window, ignore ? YES : NO);
+            else
+                [window setIgnoresMouseEvents:(ignore ? YES : NO)];
+        }
     }
 }
 

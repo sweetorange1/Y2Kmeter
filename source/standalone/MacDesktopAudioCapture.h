@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MacCaptureAccess.h"
+
 #include <juce_core/juce_core.h>
 #include <functional>
 #include <atomic>
@@ -22,6 +24,10 @@ public:
                                               double      sampleRate)>;
     AudioCallback onAudio;
 
+    static MacCaptureAccess::Status accessStatus() noexcept;
+    static void requestAccess();
+    bool wasAccessDenied() const noexcept { return accessDenied.load (std::memory_order_acquire); }
+
     bool start();
     void stop();
 
@@ -34,6 +40,7 @@ private:
     std::shared_ptr<Impl> impl;
 
     std::atomic<bool> running { false };
+    std::atomic<bool> accessDenied { false };
     juce::String      lastError;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MacDesktopAudioCapture)

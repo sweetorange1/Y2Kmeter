@@ -1446,6 +1446,10 @@ private:
         bool                              floatingAlwaysOnTop_   = true;
         bool                              transparentDwmApplied_ = false;
         bool                              clickThroughApplied_   = false;
+       #if JUCE_MAC
+        LambdaTimer petMousePoller_;
+        void updatePetMousePassThrough();
+       #endif
         bool                              syncingBackdropPeer_   = false;
         std::atomic<bool>                 glClosing_ { false };
         std::atomic<bool>                 glPreserveActiveOnClose_ { false };

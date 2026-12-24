@@ -64,6 +64,7 @@ public:
     bool requiresAlwaysFloating() const noexcept override    { return true; }
 
     bool hitTest (int x, int y) override;
+    bool hitTestDesktopPixel (juce::Point<int>) const;
     void paint (juce::Graphics& g) override;
     void resized() override;
 
@@ -511,6 +512,9 @@ private:
     juce::Rectangle<int> getFloatingHudPillBounds() const;
     juce::Rectangle<int> getHoverHudBridgeBounds() const;
     juce::Rectangle<int> getPetBodyHitBounds() const;
+    bool hitTestPet (juce::Point<int>, bool pixelAccurate) const;
+    juce::Image paintedSprite_;
+    juce::AffineTransform localToSprite_;
     juce::Rectangle<int> getFocusBounds() const;
     void showContextPopupMenu (juce::Point<int> localPos);
     void triggerEggHatchHintBubble();

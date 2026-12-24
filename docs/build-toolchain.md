@@ -72,3 +72,21 @@
 - **AU 目标对齐优化**：`Y2Kmeter_AU` 已纳入统一 LTO/PGO 目标循环（与 `Y2Kmeter_VST3` / `Y2Kmeter_Standalone` 保持一致）。
 - **`POST_BUILD` 注入 ATS 须经 `/bin/sh -c`**：`add_custom_command(... VERBATIM)` 会把 `2>/dev/null || true` 转义为字面参数导致 `PlistBuddy` 失败。需将脚本交给 `/bin/sh -c`，并把 `$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist` 作为 `$1` 传入，以兼容含空格/中文构建路径并确保增量构建幂等。
 - **Objective-C++ 独立编译单元**：macOS 目标额外编译 `source/standalone/MacAppLifecycle_mac.mm`（挂接 Dock 重开唤醒与原生菜单栏 tooltip，不引入 `JuceHeader.h` 以规避 Carbon `Point`/`Component` 命名冲突，同时兼容 MRC/ARC）。
+
+## 9. macOS 独立版签名与录屏授权
+
+在打包 Mac 上只配置一次。没有 Developer ID 时，打开「钥匙串访问 → 证书助理 → 创建证书」，名称填 `Y2Kmeter Local Code Signing`，身份类型选「自签名根」，证书类型选「代码签名」，放在登录钥匙串。先检查是否已有这张证书和对应私钥。保留原件，换机时沿用原身份。同名重建会改变签名。终端用户无需安装证书。参见 [Apple 钥匙串访问指南](https://support.apple.com/guide/keychain-access/kyca8916/mac)。
+
+从仓库根目录执行下面的命令。先配置签名再重新构建，插件和独立版一起打包。
+
+```sh
+cmake -S . -B cmake-build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3 '-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64' -DY2K_STEAM_BUILD=OFF &&
+cmake --build cmake-build-release --config Release --target Y2Kmeter_All -j 6 &&
+bash ./build_macos_installer.sh --build-dir cmake-build-release
+```
+
+- 构建与打包都会查找上述身份。需要指定其他身份时，在首次配置和打包时统一设置 `Y2KM_MAC_SIGN_IDENTITY`。已配置过的构建目录也要同步更新同名 CMake 缓存项。
+- 普通开发构建缺少证书时可用临时签名。默认打包找不到唯一的证书会停止。一次性测试可以显式传 `--identity -`。验证升级时不要用临时签名或 `--no-sign`。
+- 打包会验证独立版的签名要求，并和 `/Applications/Y2Kmeter.app` 双向对照。如果上版应用保存在其他位置，设置 `Y2KM_PREVIOUS_APP` 指向那份应用。发现身份变化应检查原证书、私钥和应用副本。只修改包名或重建同名证书无法保留原身份。
+- 系统输出需要 macOS 13 或更高版本。从临时签名迁移可能需要重新同意一次。请用同一证书打出两个代码有变化的版本，先安装并授权第一版，再覆盖安装第二版。从 `/Applications/Y2Kmeter.app` 启动，确认系统输出有信号且无需删除旧记录。用 `codesign -dvv /Applications/Y2Kmeter.app` 查看 CDHash 应有变化，`codesign -d -r- /Applications/Y2Kmeter.app` 显示的签名要求应保持一致。
+- 自签名用于稳定应用身份，无法提供 Apple 公证或保证 macOS 永远不提示。授权决定由系统管理。应用不会清空隐私设置。详见 [Apple 代码签名说明](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)。

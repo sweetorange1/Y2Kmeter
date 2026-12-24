@@ -2703,10 +2703,22 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachHostedModule()
     glHost_.addAndMakeVisible (*mod);
     moduleAttached_ = true;
     mod->setBounds (glHost_.getLocalBounds());
+   #if JUCE_MAC
+    if (mod->getModuleType() == ModuleType::virtuPet)
+    {
+        // An ignored NSWindow gets no mouseEntered/mouseMoved. Read the live
+        // pointer independently of events and the pet's sleeping animation.
+        petMousePoller_.callback = [this] { updatePetMousePassThrough(); };
+        petMousePoller_.startTimerHz (60);
+    }
+   #endif
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::detachHostedModule()
 {
+   #if JUCE_MAC
+    petMousePoller_.stopTimer();
+   #endif
     if (toyListenerAttached_)
     {
         toyListenerAttached_ = false;
@@ -3304,6 +3316,10 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         y2k::winutil::applyNativeClickThrough (handle, wantClickThrough, wantFramelessAlpha);
         y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
         clickThroughApplied_ = wantClickThrough;
+       #if JUCE_MAC
+        if (isVirtuPetWindow)
+            updatePetMousePassThrough();
+       #endif
     }
 
    #if JUCE_MAC
@@ -3331,6 +3347,29 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
 }
 
 #if JUCE_MAC
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::updatePetMousePassThrough()
+{
+    if (! moduleAttached_ || ! isShowing() || exportBusyLocked_ || ! isOnDesktop())
+        return;
+
+    auto* pet = dynamic_cast<VirtuPetModule*> (moduleSafe_.getComponent());
+    auto* handle = getWindowHandle();
+    if (pet == nullptr || handle == nullptr || ! pet->isShowing())
+        return;
+
+    // JUCE hitTest only routes within this peer. AppKit must release the
+    // floating window itself to reach buttons in a different NSWindow.
+    const bool alwaysPass = (editor_ == nullptr || ! editor_->isPluginHost)
+                         && (PinkXP::isClickThroughBackdrop() || pet->isTaskbarClickThroughEnabled());
+    const bool pass = alwaysPass || (! isMouseButtonDown (true)
+                                     && ! pet->hitTestDesktopPixel (pet->getMouseXYRelative()));
+    if (pass != clickThroughApplied_)
+    {
+        y2k::maclifecycle::setWindowIgnoresMouseEvents (handle, pass, false);
+        clickThroughApplied_ = pass;
+    }
+}
+
 // 等待浮窗退出 macOS 原生全屏（异步 Space 动画）后继续背景模式同步：
 //   triesLeft × 50ms ≈ 最长 3s；超时仍处于全屏时不强拆 NSWindow，避免孤立黑屏 Space。
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::continueBackdropSyncAfterFullScreenExit (bool syncGl,

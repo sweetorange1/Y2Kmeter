@@ -26,7 +26,7 @@
 #
 # 使用：
 #   chmod +x build_macos_installer.sh
-#   ./build_macos_installer.sh                        # 完整打包（ad-hoc 签名）
+#   ./build_macos_installer.sh                        # 完整打包（沿用固定的钥匙串代码签名证书）
 #   ./build_macos_installer.sh --no-sign              # 跳过签名
 #   ./build_macos_installer.sh --version 2.8.6        # 覆盖版本号
 #   ./build_macos_installer.sh --skip-plugins         # 只打 Standalone + milkdrop
@@ -69,10 +69,6 @@ STAGED_AU="${STAGE_DIR}/plugins/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME
 STAGED_MILKDROP_VST3="${STAGE_DIR}/milkdrop/Library/Audio/Plug-Ins/VST3/${MILKDROP_NAME}.vst3"
 STAGED_MILKDROP_AU="${STAGE_DIR}/milkdrop/Library/Audio/Plug-Ins/Components/${MILKDROP_NAME}.component"
 
-# 签名用的 entitlements：给 ad-hoc 签名补一个可读的 entitlements blob，
-# 消除启动时 Security/CoreAudio 反复打印的 SecTaskLoadEntitlements 报错。
-ENTITLEMENTS_FILE="${PROJECT_ROOT}/scripts/macos_entitlements.plist"
-
 HAVE_VST3=0
 HAVE_AU=0
 HAVE_MILKDROP_VST3=0
@@ -82,7 +78,7 @@ DO_SIGN=1
 DO_PLUGINS=1
 DO_MILKDROP=1
 KEEP_WORK=0
-SIGN_IDENTITY="-"     # 默认 ad-hoc 签名；用 --identity 指定 Developer ID
+SIGN_IDENTITY="${Y2KM_MAC_SIGN_IDENTITY:-}"
 VERSION=""
 
 log() { echo "[build_macos_installer] $*"; }
@@ -119,8 +115,9 @@ Options:
                     (default: ./cmake-build-release, the CLion Release dir).
                     e.g. --build-dir build  (CLI cmake build)
                          --build-dir cmake-build-relwithdebinfo
-  --no-sign         Skip codesign before packaging.
-  --identity NAME   Codesign identity (default: "-" ad-hoc).
+  --no-sign         Preserve existing signatures. Skip resource compaction.
+  --identity NAME   Default: "Y2Kmeter Local Code Signing" in the login keychain.
+                    Use "-" only for temporary builds without permission continuity.
                     e.g. --identity "Developer ID Application: Your Name (TEAMID)"
   --skip-plugins    Package the standalone app only (no Y2Kmeter VST3 / AU).
   --skip-milkdrop   Skip the Y2Kmeter_milkdrop plug-in component.
@@ -128,7 +125,8 @@ Options:
   -h, --help        Show this help.
 
 Examples:
-  # 本地自测：ad-hoc 签名，打完整包（Standalone + 完整版插件 + milkdrop 插件）
+  # 首次在打包机的“钥匙串访问”创建一次自签名根证书，类型选“代码签名”。
+  # 名称为 Y2Kmeter Local Code Signing。以后始终沿用同一张证书。
   #   默认从 CLion 的 cmake-build-release 取产物
   ./build_macos_installer.sh
 
@@ -201,7 +199,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-for cmd in ditto pkgbuild productbuild hdiutil codesign; do
+for cmd in ditto pkgbuild productbuild hdiutil codesign security plutil; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "[ERROR] Missing required command: ${cmd}" >&2
     exit 1
@@ -378,46 +376,24 @@ compact_presets() {
   fi
 }
 
-compact_presets "${STAGED_APP}"
-if [[ "${HAVE_MILKDROP_VST3}" -eq 1 ]]; then compact_presets "${STAGED_MILKDROP_VST3}"; fi
-if [[ "${HAVE_MILKDROP_AU}"   -eq 1 ]]; then compact_presets "${STAGED_MILKDROP_AU}"; fi
+bundles=("${STAGED_APP}")
+if [[ "${HAVE_VST3}" -eq 1 ]]; then bundles+=("${STAGED_VST3}"); fi
+if [[ "${HAVE_AU}" -eq 1 ]]; then bundles+=("${STAGED_AU}"); fi
+if [[ "${HAVE_MILKDROP_VST3}" -eq 1 ]]; then bundles+=("${STAGED_MILKDROP_VST3}"); fi
+if [[ "${HAVE_MILKDROP_AU}" -eq 1 ]]; then bundles+=("${STAGED_MILKDROP_AU}"); fi
 
-# ----------------------------------------------------------------------------
-# Step 4/7  签名（只签暂存区副本）
-#
-#   重要：**不要**加 `--options runtime`（hardened runtime）。
-#   hardened runtime 会强制校验：主进程与它 dlopen 的所有 dylib 必须拥有一致的
-#   Team ID。而 ad-hoc 签名的 libprojectM-4.dylib 会得到一个基于内容哈希的
-#   "隐式 Team ID"，与主 binary 不同，dyld 会拒绝加载，导致 Milkdrop 模块
-#   dlopen 失败、界面纯黑。只有走 Apple Developer ID + notarization 的正式
-#   签名才应配合 `--options runtime` 使用。
-# ----------------------------------------------------------------------------
 if [[ "${DO_SIGN}" -eq 1 ]]; then
-  log "Step 4/7 Codesign staged bundles (identity: ${SIGN_IDENTITY})"
-
-  sign_bundle() {
-    local bundle="$1"
-    local ts_args=()
-    if [[ "${SIGN_IDENTITY}" == "-" ]]; then
-      ts_args=(--timestamp=none)
-    else
-      ts_args=(--timestamp)
-    fi
-
-    codesign --force --deep --sign "${SIGN_IDENTITY}" \
-             "${ts_args[@]}" \
-             --entitlements "${ENTITLEMENTS_FILE}" \
-             "${bundle}"
-    codesign --verify --deep --strict --verbose=2 "${bundle}" >/dev/null || true
-  }
-
-  sign_bundle "${STAGED_APP}"
-  if [[ "${HAVE_VST3}" -eq 1 ]]; then sign_bundle "${STAGED_VST3}"; fi
-  if [[ "${HAVE_AU}"   -eq 1 ]]; then sign_bundle "${STAGED_AU}";   fi
-  if [[ "${HAVE_MILKDROP_VST3}" -eq 1 ]]; then sign_bundle "${STAGED_MILKDROP_VST3}"; fi
-  if [[ "${HAVE_MILKDROP_AU}"   -eq 1 ]]; then sign_bundle "${STAGED_MILKDROP_AU}";   fi
+  for bundle in "${bundles[@]}"; do
+    compact_presets "$bundle"
+  done
+  log "Step 4/7 Sign and verify staged bundles"
+  /bin/bash "${PROJECT_ROOT}/scripts/macos_sign.sh" package "${SIGN_IDENTITY}" "${bundles[@]}"
 else
-  log "Step 4/7 Skip signing (--no-sign)"
+  # Replacing a sealed resource with a zip invalidates the existing signature.
+  log "Step 4/7 Preserve existing bundles (--no-sign). Signing identity continuity is unchecked."
+  for bundle in "${bundles[@]}"; do
+    codesign --verify --deep --strict --all-architectures "$bundle"
+  done
 fi
 
 # ----------------------------------------------------------------------------
@@ -474,6 +450,7 @@ EOF
 
 pkgbuild \
   --root "${STAGE_DIR}/standalone" \
+  --component-plist "${PROJECT_ROOT}/scripts/macos_standalone_component.plist" \
   --identifier "${STANDALONE_PKG_ID}" \
   --version "${VERSION}" \
   --install-location "/Applications" \
@@ -651,9 +628,8 @@ mkdir -p "${DMG_STAGE_DIR}"
   echo
   echo "After installation, reopen your DAW and rescan plug-ins if needed."
   echo
-  echo "Note: this build uses an ad-hoc signature (not notarized)."
-  echo "If Gatekeeper blocks the app on first launch, right-click it in Finder"
-  echo "and choose Open."
+  echo "Allow Screen & System Audio Recording for Y2Kmeter to analyze system output."
+  echo "If macOS asks you to reopen the app, launch /Applications/Y2Kmeter.app again."
 } > "${DMG_STAGE_DIR}/README.txt"
 
 rm -f "${DMG_PATH}"
@@ -665,10 +641,9 @@ hdiutil create \
   -imagekey zlib-level=9 \
   "${DMG_PATH}" >/dev/null
 
-# 如果启用了签名，顺手给 DMG 也加个 ad-hoc 签名（pkg 本身不单独签名，
-# ad-hoc 分发下无需 productsign，保持与 SpectrumTag 一致）。
+# The disk image is a transport container. The Standalone signature identifies the app to macOS.
 if [[ "${DO_SIGN}" -eq 1 ]]; then
-  codesign --force --sign - "${DMG_PATH}" || true
+  codesign --force --sign - "${DMG_PATH}"
 fi
 
 if [[ "${KEEP_WORK}" -eq 1 ]]; then

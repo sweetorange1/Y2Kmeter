@@ -446,17 +446,8 @@ Y2Kmeter
         # LoadLibrary 动态加载，见 source/ui/modules/ProjectMApi.cpp。
         VST3_AUTO_MANIFEST FALSE
         COPY_PLUGIN_AFTER_BUILD TRUE
-        # macOS：必须显式声明 Info.plist 里的 NSMicrophoneUsageDescription。
-        #   · 没有这个描述项时，macOS 15 上会出现一种"半残"授权状态：
-        #     TCC.db 里能看到 Y2Kmeter 条目，但 csreq 不会随 ad-hoc 签名
-        #     变化而更新，导致装新版本后即使用户点"是"授权，运行时校验依然
-        #     失败——只有用系统设置里的 "-" 手动删除条目再重新授权才行。
-        #   · 加上 MICROPHONE_PERMISSION_ENABLED + TEXT 后，JUCE 的
-        #     juceaide 会自动往 Info.plist 写入 NSMicrophoneUsageDescription
-        #     键，macOS 会走完整、稳定的授权/校验路径，配合
-        #     tccutil reset 就能实现"装完新版本 → 弹一次授权 → 立即可用"。
-        #   · 屏幕录制权限（NSSystemAdmin/ScreenCapture）不需要 Info.plist
-        #     描述项，仅在运行时由 JUCE 的截屏 API 触发即可。
+        # Used only for user-selected input. System audio uses ScreenCaptureKit
+        # and its own usage description on the Standalone target below.
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "Y2Kmeter 需要访问麦克风或音频输入设备，才能对输入信号进行电平/频谱/相位等实时分析。"
 )
@@ -1435,6 +1426,9 @@ if (APPLE AND TARGET Y2Kmeter_Standalone)
   set(_y2km_ats_script
     "PLIST=\"$1\"; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSExceptionAllowsInsecureHTTPLoads bool true' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSIncludesSubdomains bool true' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSTemporaryExceptionAllowsInsecureHTTPLoads bool true' \"$PLIST\" 2>/dev/null || true")
   add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+    COMMAND /usr/bin/plutil -replace NSScreenCaptureUsageDescription -string
+      "Y2Kmeter analyzes the audio playing on your Mac. It does not save screen images."
+      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist"
     COMMAND /bin/sh -c "${_y2km_ats_script}" _
       "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist"
     COMMENT "Y2Kmeter[Standalone]: inject ATS exception for iisaacbeats.cn"
@@ -1585,15 +1579,24 @@ if (APPLE)
       VERBATIM
     )
 
-    # 5) 资源拷贝会破坏 JUCE 在构建产物 bundle 上做的 ad-hoc 签名（签名先于本函数
-    #    的 dylib / 预设 / 纹理 POST_BUILD 命令执行，签名后新增文件导致 sealed
-    #    resource 校验失败），因此这里先重新签名构建产物 bundle。
-    add_custom_command(TARGET ${tgt} POST_BUILD
-      COMMAND /usr/bin/codesign --force --deep --sign - --timestamp=none
-              "$<TARGET_BUNDLE_DIR:${tgt}>"
-      COMMENT "Y2Kmeter[${tgt}]: re-sign full bundle after asset copy"
-      VERBATIM
-    )
+    # 5) Sign after resources are sealed. Developer builds of Standalone use
+    # the same local identity as PKG builds when it exists in the keychain.
+    if (tgt STREQUAL "Y2Kmeter_Standalone")
+      set_property(TARGET ${tgt} APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_sign.sh"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_entitlements.plist")
+      add_custom_command(TARGET ${tgt} POST_BUILD
+        COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/macos_sign.sh"
+                build "${Y2KM_MAC_SIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:${tgt}>"
+        VERBATIM
+      )
+    else()
+      add_custom_command(TARGET ${tgt} POST_BUILD
+        COMMAND /usr/bin/codesign --force --deep --sign - --timestamp=none
+                "$<TARGET_BUNDLE_DIR:${tgt}>"
+        VERBATIM
+      )
+    endif()
 
     # 6) 重新同步完整 bundle 到系统插件目录（宿主实际加载的是系统目录里的插件）。
     #    COPY_PLUGIN_AFTER_BUILD 在 juce_add_plugin 内部注册的拷贝命令先于本函数的
@@ -1619,6 +1622,8 @@ if (APPLE)
   endfunction()
 
   if (TARGET Y2Kmeter_Standalone)
+    set(Y2KM_MAC_SIGN_IDENTITY "$ENV{Y2KM_MAC_SIGN_IDENTITY}" CACHE STRING
+        "Standalone macOS signing identity (empty auto-detects Y2Kmeter Local Code Signing)")
     y2km_deploy_projectm_into_bundle(Y2Kmeter_Standalone)
   endif()
   if (TARGET Y2Kmeter_VST3)

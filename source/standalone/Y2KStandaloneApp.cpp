@@ -117,130 +117,10 @@
 #if JUCE_MAC
  #include "MacDesktopAudioCapture.h"
  #include "AudioDumpRecorder.h"
- #include <cstdlib> // std::system —— 用于安装/升级后重置 TCC 权限
 #endif
 
 namespace y2k
 {
-
-// ----------------------------------------------------------
-// showSystemFontAlertAsync
-//   包含中文/日文等非 ASCII 字符的告警弹窗必须使用「系统默认字体」
-//   来渲染，否则会被主界面的 PinkXPLookAndFeel 位图字体（仅覆盖 ASCII）
-//   渲染成豆腐块 / 乱码。这里手工构造 AlertWindow，并挂一个进程级
-//   单例 LookAndFeel_V4（默认使用宿主系统的 UI 字体：macOS = .AppleSystemUIFont，
-//   Windows = Segoe UI，Linux = 系统 sans-serif），从而正确显示 CJK。
-//
-//   · buttonTexts 里第一个是「主按钮」（回车键触发），后续按钮返回值依次
-//     递减（JUCE 约定：主按钮 result=1，次按钮 result=2，以此类推）；
-//     与 MessageBoxOptions().withButton() 保持一致。
-//   · onResult 允许为空。
-// ----------------------------------------------------------
-static void showSystemFontAlertAsync (juce::AlertWindow::AlertIconType iconType,
-                                      const juce::String& title,
-                                      const juce::String& message,
-                                      const juce::StringArray& buttonTexts,
-                                      std::function<void (int)> onResult)
-{
-    const auto pinkIcon = (iconType == juce::AlertWindow::WarningIcon)
-                              ? y2k::ui::PinkAlertIcon::warning
-                              : (iconType == juce::AlertWindow::QuestionIcon
-                                     ? y2k::ui::PinkAlertIcon::question
-                                     : y2k::ui::PinkAlertIcon::info);
-    y2k::ui::PinkXPAlertDialog::showAsync (
-        pinkIcon,
-        title,
-        message,
-        buttonTexts,
-        std::move (onResult),
-        /*keepOpenForNonLastButtons=*/ buttonTexts.size() > 1);
-}
-
-#if JUCE_MAC
-// ----------------------------------------------------------
-// macOS：安装/升级后自动重置本 App 的麦克风 + 系统录音权限
-//
-//   背景：Y2Kmeter 目前用 ad-hoc 签名（`codesign --sign -`）分发，
-//     每次打包 dylib/可执行文件的签名指纹都会变。macOS 的 TCC
-//     数据库以 (bundleID, csreq/签名指纹) 为键存权限，因此新版本
-//     被视为"另一个同名 app"，之前授过的 Microphone / ScreenCapture
-//     权限对新版本失效。用户表现：装完新版本必须先在系统设置里
-//     把旧的 Y2Kmeter 移除、再重新添加并授权，才能捕捉音频。
-//   解决：安装新版本后首次运行时，主动调用 `tccutil reset` 清除
-//     旧记录，让 macOS 忘掉旧签名下的授权状态；下次用户点"允许"
-//     即可，无需先手动移除。
-//   ★ 关键前置条件：Info.plist 里必须有 NSMicrophoneUsageDescription。
-//     若没有该键，即便 tccutil reset 成功，macOS 15 也会走一条"半残
-//     授权"通路——TCC 记录会保留但 csreq 不与当前进程签名对齐，导致
-//     用户重新点"允许"后运行时校验依然失败。已通过在 CMakeLists.txt
-//     的 juce_add_plugin(...) 中加入 MICROPHONE_PERMISSION_ENABLED /
-//     MICROPHONE_PERMISSION_TEXT 让 JUCE 自动写入该键。
-//   触发时机：只在检测到"当前 bundle 版本 != 上次记录的版本"时
-//     执行一次（首次运行也算，因为上次版本记录为空）。此时 JUCE
-//     的 AudioDeviceManager 还未创建，尚未触发 CoreAudio 的
-//     TCC 权限查询，因此 reset 能生效。
-//   安全性：tccutil 是 Apple 官方命令，仅重置指定 bundleID 的权限，
-//     无需 sudo，不会污染其他 app。macOS 15+ 上 tccutil reset
-//     不会弹任何对话框，静默完成；旧版本上偶尔会弹一次授权对话
-//     框（这是用户本来就需要做的一步）。
-//
-//   仅 Standalone 需要（VST3/AU 由宿主进程负责权限，不走此路径）。
-static void resetTccIfVersionChanged (juce::ApplicationProperties& appProps)
-{
-    auto* settings = appProps.getUserSettings();
-    if (settings == nullptr)
-        return;
-
-    const juce::String currentVersion (JucePlugin_VersionString);
-    const juce::String lastVersion = settings->getValue ("macos.lastTccResetVersion", "");
-
-    if (lastVersion == currentVersion)
-        return; // 版本未变，不重复重置
-
-    // Bundle ID 与 Info.plist / codesign 中保持一致
-    // （由 CMake 通过 MACOSX_BUNDLE_GUI_IDENTIFIER 写入，见 CMakeLists.txt）
-    const char* bundleId = "cn.iisaacbeats.Y2Kmeter";
-
-    // 使用 std::system 调用 tccutil。命令执行是同步阻塞的，但对
-    // 单个 bundleID 的 reset 通常在 100ms 内完成，对启动耗时影响可忽略。
-    // 加 `>/dev/null 2>&1` 抑制 tccutil 在旧系统上偶发的 stderr 提示。
-    //
-    // ★ macOS 15 上 ScreenCapture 特别顽固：`tccutil reset ScreenCapture <bundleID>`
-    //   只按 (service, bundleID, csreq) 三元组精确删除；但 ad-hoc 签名下
-    //   旧记录的 csreq 已过期，新旧 csreq 不同，reset 命中不到旧行，导致
-    //   数据库里残留一条 "allowed=1 但 csreq 与当前进程不符" 的僵尸记录，
-    //   之后用户即便再点"允许"，系统也会用僵尸记录去校验 → 校验失败 → 拿不到系统音频。
-    //   我们做两层加固：
-    //     1) 先 reset 一次带 bundleID 的（清干净"能匹配上的"记录）；
-    //     2) 再 reset 一次不带 bundleID 的（此调用要求 Full Disk Access，
-    //        大多数用户没给，会静默失败，但不会有副作用，属于尽力而为）；
-    //     3) 100ms 落盘等待；
-    //     4) 最后再 reset 一次带 bundleID 的，让 tccd 内存缓存二次刷新。
-    //   即便如此仍无法保证 100% 清除僵尸记录 —— 这是 macOS 15 TCC 设计使然。
-    //   最终兜底：SCK 启动失败弹窗里引导用户"从系统设置里删除本 app 再重加"。
-    auto runShell = [] (const juce::String& cmd)
-    {
-        std::system ((cmd + " >/dev/null 2>&1").toRawUTF8());
-    };
-
-    runShell (juce::String ("/usr/bin/tccutil reset Microphone ")   + bundleId);
-    runShell (juce::String ("/usr/bin/tccutil reset ScreenCapture ") + bundleId);
-    // 全量 reset（无 bundleID）通常需要 Full Disk Access，用户没给时静默失败，无副作用
-    runShell ("/usr/bin/tccutil reset ScreenCapture");
-
-    // 给 tccd 一点时间把 reset 落盘、刷新内存缓存。实测在 macOS 15 上，
-    // 如果 reset 后立刻创建 AudioDeviceManager，tccd 有时还没来得及丢弃
-    // 旧 csreq，导致后续用户点"允许"时校验仍走旧记录。100ms 足够 tccd
-    // 完成一次 sqlite 写入 + WAL flush。
-    juce::Thread::sleep (100);
-
-    // 二次刷新（针对 ScreenCapture 的僵尸记录做最后一次尝试）
-    runShell (juce::String ("/usr/bin/tccutil reset ScreenCapture ") + bundleId);
-
-    settings->setValue ("macos.lastTccResetVersion", currentVersion);
-    settings->saveIfNeeded();
-}
-#endif // JUCE_MAC
 
 // ----------------------------------------------------------
 // Y2KMainWindow
@@ -660,14 +540,6 @@ public:
                                + (y2k::steam::backendLinked() ? "1" : "0")
                                + " ready=" + (steamReady ? "1" : "0"));
 
-       #if JUCE_MAC
-        // 0) macOS：若检测到 App 版本已升级（或首次启动），主动重置
-        //    本 bundleID 的 Microphone / ScreenCapture 权限记录，
-        //    避免 ad-hoc 签名变化导致 TCC 保留旧签名下的过期授权、
-        //    让用户必须手动移除再添加。详见 helper 函数上方注释。
-        resetTccIfVersionChanged (appProperties);
-       #endif
-
        #ifdef Y2K_ENABLE_LOGGING
         // 0.5) 挂载运行时日志文件：Windows GUI 程序无控制台，stderr 不可见，
         //      把所有 Y2K_LOG 输出落盘到 exe 目录下的固定 txt，
@@ -688,7 +560,10 @@ public:
 
         // 1) 创建音频 + 插件宿主
         Y2K_LOG ("[boot] creating pluginHolder...");
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
+        // The Mac Standalone also starts with zero channels. Opening a saved
+        // input device here would request microphone access before we even
+        // know whether the user wants system audio.
         // Windows Standalone 三路音频源（系统输出回环 / 定向程序回环 / 默认麦克风输入）均由
         //   WasapiLoopbackCapture 后台常驻 Pro-Audio 线程统一承载，无需在 UI 主线程由 JUCE
         //   AudioDeviceManager 同步执行 1400+ 次 WASAPI IsFormatSupported 探测与输出流开闭。
@@ -1046,6 +921,24 @@ public:
 
                     y2kEditor->onAudioSourceChanged = [this](const juce::String& sourceId, bool)
                     {
+                       #if JUCE_MAC
+                        if (sourceId == "mac:settings" || sourceId == "mac:retry")
+                        {
+                            if (sourceId == "mac:settings")
+                            {
+                                macAccess.watch();
+                                juce::URL ("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                                    .launchInDefaultBrowser();
+                            }
+                            else
+                            {
+                                handleAudioSourceChanged ("loopback:default");
+                            }
+                            if (cachedEditor != nullptr)
+                                syncDropdownToCurrentDevice (*cachedEditor);
+                            return;
+                        }
+                       #endif
                         handleAudioSourceChanged (sourceId);
                     };
 
@@ -1987,7 +1880,7 @@ public:
 
         // 4) 停止音频 + 销毁 processor
         pluginHolder = nullptr;
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         if (preservedCloudAudioSetupXml_ != nullptr)
             getUserSettings().setValue ("audioSetup", preservedCloudAudioSetupXml_.get());
        #endif
@@ -2350,6 +2243,11 @@ private:
         if (audioActivityPollSubTick_ >= 5)
         {
             audioActivityPollSubTick_ = 0;
+           #if JUCE_MAC
+            if (! shuttingDown_ && ! bootAborted && ! audioSuspendedForTray_
+                && selectedAudioSourceId_ == "loopback:default")
+                pollMacOutput();
+           #endif
             if (! fastPowerPoll)
                 handlePowerThrottleTick();
 
@@ -3122,9 +3020,20 @@ private:
                      false });
 
         // 选项 2：系统输出回环（扬声器/耳机里正在播放的一切）
-        items.add ({ "Output",
-                     "loopback:default",
-                     true });
+       #if JUCE_MAC
+        const bool needsAccess = macAccess.isWaiting()
+                              || (macStreamFailed && macDesktopCapture != nullptr && macDesktopCapture->wasAccessDenied());
+        items.add ({ needsAccess ? y2k::tr ("Output (permission needed)") : y2k::tr ("Output"),
+                     "loopback:default", true });
+        if (selectedAudioSourceId_ == "loopback:default" && (needsAccess || macStreamFailed))
+        {
+            if (needsAccess)
+                items.add ({ y2k::tr ("Open System Settings"), "mac:settings", true, {}, true });
+            items.add ({ y2k::tr ("Retry"), "mac:retry", true });
+        }
+       #else
+        items.add ({ "Output", "loopback:default", true });
+       #endif
 
         // 选项 3..N：定向程序 —— 收进 "App Audio Capture" 子菜单：
         //   · 正在出声的程序直接列在子菜单里；
@@ -3316,79 +3225,12 @@ private:
                                               /*silentErrors=*/false);
             return;
            #elif JUCE_MAC
-            // macOS：优先使用 ScreenCaptureKit 直接采集系统输出音频（无需 BlackHole）
+            // Keep the selected source while the system prompt is pending.
             stopLoopbackCapture();
-            if (startMacDesktopAudioCapture())
-            {
-                DBG ("[Y2K] macOS desktop audio capture started.");
-                return;
-            }
-
-            // ------------------------------------------------------------------
-            // ScreenCaptureKit 启动失败 —— 大概率是 TCC 屏幕录制权限问题。
-            //
-            // 背景：Y2Kmeter 走 ad-hoc 签名，每次打包签名指纹会变。macOS 的
-            //   TCC 数据库对"屏幕与系统录音"权限的校验极为严格：即便调用
-            //   tccutil reset ScreenCapture 也无法彻底清除旧记录里残留的
-            //   csreq（签名指纹），导致用户在"系统设置 → 屏幕与系统录音"
-            //   里把开关重新点为"允许"后，运行时依然拿不到权限。
-            //   唯一 100% 可靠的解法：让用户手动在"屏幕与系统录音"面板里
-            //   点击本 app 条目 → 按 [ - ] 按钮删除 → 重新打开本 app →
-            //   系统再次弹出授权对话框 → 点"允许"。
-            //
-            // 因此这里的弹窗必须做到：
-            //   1) 明确写清"手动删除 + 重新添加"的操作步骤（用户光看
-            //      "启动失败"是想不到这条路径的）；
-            //   2) 提供"打开系统设置"按钮，一键跳转到目标面板；
-            //   3) 提供"打开应用文件夹"按钮，方便用户拖动重启动 app；
-            //   4) 保留"取消"回落到麦克风输入的选项。
-            // ------------------------------------------------------------------
-            const juce::String errDetail = (macDesktopCapture != nullptr
-                                                ? macDesktopCapture->getLastError()
-                                                : juce::String ("(unknown)"));
-
-            // 正文仅保留"整行中文"（用户实测能正常渲染）
-            // 与"整行英文"两段，避免中英文混排在同一行触发
-            // AlertWindow 字体解析乱码。
-            //
-            // ★ 副标题行绝不能出现 "macOS xxx" 这种中英混排——
-            //   即便是整行看起来一致，混排会让 TextEditor 首行
-            //   的字体解析走英文分支，中文段落变方块。
-            const juce::String guidedMsg =
-                juce::String ()
-            +   errDetail;
-
-            juce::StringArray perm_buttons;
-            perm_buttons.add ("Open System Settings");
-            perm_buttons.add ("Reveal App in Finder");
-            perm_buttons.add ("Close");
-
-            showSystemFontAlertAsync (
-                juce::AlertWindow::WarningIcon,
-                juce::String(),   // title 传空 —— 避免正文首行出现任何"非中文/非纯英文段"的字体解析歧义
-                guidedMsg,
-                perm_buttons,
-                [] (int result)
-                {
-                    if (result == 1)
-                    {
-                        // 直接跳转到 "屏幕与系统录音" 面板 —— 弹窗保持打开
-                        // 该 URL scheme 在 macOS 13+ 有效；旧系统会降级到隐私总览页
-                        juce::URL ("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-                            .launchInDefaultBrowser();
-                    }
-                    else if (result == 2)
-                    {
-                        // 在 Finder 中定位到 /Applications/Y2Kmeter.app —— 弹窗保持打开
-                        juce::File appBundle ("/Applications/Y2Kmeter.app");
-                        if (appBundle.exists())
-                            appBundle.revealToUser();
-                        else
-                            juce::File ("/Applications").revealToUser();
-                    }
-                    // result == 3 (Close) 由 showSystemFontAlertAsync 内部关闭弹窗
-                });
-
+            detachHolderCallback();
+            macAccess.watch();
+            updateMacOutput (mainWindow != nullptr && mainWindow->isShowing()
+                             && juce::Process::isForegroundProcess());
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
@@ -3584,7 +3426,19 @@ private:
     void attachHolderCallback()
     {
         if (pluginHolder == nullptr || ! holderCallbackDetached) return;
-        pluginHolder->deviceManager.restartLastAudioDevice();
+       #if JUCE_MAC
+        if (! pluginHolder->channelConfiguration.isEmpty())
+        {
+            // First microphone selection. Restore JUCE's normal processor
+            // channel counts and saved device setup only at this point.
+            pluginHolder->channelConfiguration.clear();
+            pluginHolder->reloadAudioDeviceState (true, {}, nullptr);
+            preservedCloudAudioSetupXml_.reset();
+            reconcileAudioSetupAfterRestore();
+        }
+        else
+       #endif
+            pluginHolder->deviceManager.restartLastAudioDevice();
         holderCallbackDetached = false;
     }
 
@@ -3943,6 +3797,67 @@ private:
     //   · 不依赖 BlackHole 等第三方；需要用户授予"屏幕录制"权限。
     //   · 数据到达后直接喂给 processor 的 AnalyserHub，并计入 loopback 渲染耗时。
     // ----------------------------------------------------
+    void pollMacOutput()
+    {
+        // A sleep/wake rebuild may have failed or permission was revoked.
+        if (loopbackActive.load (std::memory_order_acquire) && macDesktopCapture != nullptr
+            && ! macDesktopCapture->isRunning())
+        {
+            loopbackActive.store (false, std::memory_order_release);
+            handleMacStreamFailure();
+            if (cachedEditor != nullptr)
+                syncDropdownToCurrentDevice (*cachedEditor);
+        }
+
+        const bool front = mainWindow != nullptr && mainWindow->isShowing() && juce::Process::isForegroundProcess();
+        if (macAccess.shouldCheck (front))
+        {
+            updateMacOutput (true);
+            if (! macAccess.isWaiting() && cachedEditor != nullptr)
+                syncDropdownToCurrentDevice (*cachedEditor);
+        }
+    }
+
+    void handleMacStreamFailure()
+    {
+        macStreamFailed = true;
+        if (macDesktopCapture == nullptr)
+            return;
+        const auto detail = macDesktopCapture->getLastError();
+        Y2K_DIAGC ("AUDIO", "Mac system output failed: " + detail);
+        // A declined system prompt must never trigger a second app dialog.
+        if (macDesktopCapture->wasAccessDenied())
+        {
+            if (MacDesktopAudioCapture::accessStatus() == MacCaptureAccess::Status::missing)
+                macAccess.watch();
+            return;
+        }
+        if (cachedEditor != nullptr && cachedEditor->getWorkspace() != nullptr)
+            cachedEditor->getWorkspace()->showStatusToast (detail);
+    }
+
+    void updateMacOutput (bool allowPrompt)
+    {
+        using Action = MacCaptureAccess::Action;
+        macStreamFailed = false;
+        switch (macAccess.check (MacDesktopAudioCapture::accessStatus(), allowPrompt))
+        {
+            case Action::request:
+                MacDesktopAudioCapture::requestAccess();
+                return; // Check again on the app timer, even if the API returned false.
+            case Action::wait:
+                return;
+            case Action::unavailable:
+                if (cachedEditor != nullptr && cachedEditor->getWorkspace() != nullptr)
+                    cachedEditor->getWorkspace()->showStatusToast (y2k::tr ("Desktop audio capture requires macOS 13.0 or newer."));
+                return;
+            case Action::start:
+                if (! startMacDesktopAudioCapture())
+                    handleMacStreamFailure();
+                return;
+        }
+    }
+
     bool startMacDesktopAudioCapture()
     {
         if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
@@ -4025,6 +3940,8 @@ private:
 
     void stopMacDesktopAudioCapture()
     {
+        macAccess.cancel();
+        macStreamFailed = false;
         if (macDesktopCapture != nullptr)
         {
             // 必须先 stop()（同步排空 sampleHandlerQueue）再清空 onAudio，杜绝并发数据竞争
@@ -4567,7 +4484,9 @@ private:
        #elif JUCE_MAC
         if (wasLoopback)
         {
-            if (! startMacDesktopAudioCapture() && cachedEditor != nullptr)
+            macAccess.watch();
+            updateMacOutput (false);
+            if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
         }
@@ -6777,6 +6696,8 @@ private:
     std::atomic<double>                             loopbackLastSampleRate { 0.0 };
    #if JUCE_WINDOWS
     std::uint64_t                                   audioSwitchGeneration_ = 0;
+   #endif
+   #if JUCE_WINDOWS || JUCE_MAC
     std::unique_ptr<juce::XmlElement>               preservedCloudAudioSetupXml_;
    #endif
 
@@ -6799,6 +6720,8 @@ private:
    #if JUCE_MAC
     // macOS：基于 ScreenCaptureKit 的桌面音频采集（替代 WASAPI loopback）
     std::unique_ptr<MacDesktopAudioCapture>         macDesktopCapture;
+    MacCaptureAccess                               macAccess;
+    bool                                           macStreamFailed = false;
 
     // SCK 采集线程应用前置增益用的临时缓冲。
     //   只在 gain != 1.0 时使用；预分配后在采样率/块长变化时才扩容，

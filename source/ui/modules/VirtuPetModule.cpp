@@ -1322,6 +1322,20 @@ void VirtuPetModule::snapToTaskbarNow()
 
 bool VirtuPetModule::hitTest (int x, int y)
 {
+   #if JUCE_MAC
+    if (isFloating())
+        return hitTestDesktopPixel ({ x, y });
+   #endif
+    return hitTestPet ({ x, y }, false);
+}
+
+bool VirtuPetModule::hitTestDesktopPixel (juce::Point<int> pt) const
+{
+    return getLocalBounds().contains (pt) && hitTestPet (pt, true);
+}
+
+bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
+{
     if (taskbarClickThrough_ && ! isRunningInsideDawPluginHost()
         && (isFloating() || stageCallbacks_.onClickThroughChanged != nullptr))
         return false;
@@ -1329,8 +1343,16 @@ bool VirtuPetModule::hitTest (int x, int y)
     if (confirmOverlay != nullptr || snackBaitActive_ || toyDragging_)
         return true;
 
-    const juce::Point<int> pt (x, y);
-    if (getPetBodyHitBounds().contains (pt))
+    if (pixelAccurate && paintedSprite_.isValid())
+    {
+        // Test the displayed frame, not the animation's next tick. Ignore the
+        // ground shadow, decorative particles and the invisible hover bridge.
+        const auto p = (pt.toFloat() + juce::Point<float> (0.5f, 0.5f)).transformedBy (localToSprite_);
+        const int sx = (int) std::floor (p.x), sy = (int) std::floor (p.y);
+        if (paintedSprite_.getBounds().contains (sx, sy) && paintedSprite_.getPixelAt (sx, sy).getAlpha() != 0)
+            return true;
+    }
+    else if (! pixelAccurate && getPetBodyHitBounds().contains (pt))
         return true;
 
     // #4 空中节拍抛接音符热区
@@ -1363,11 +1385,11 @@ bool VirtuPetModule::hitTest (int x, int y)
     if (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pt))
         return true;
 
-    if (focused)
+    if (focused && (! pixelAccurate || (motionMode != MotionMode::carried && ! desktopFalling_)))
     {
-        if (getFloatingHudPillBounds().expanded (4).contains (pt))
+        if (getFloatingHudPillBounds().expanded (pixelAccurate ? 0 : 4).contains (pt))
             return true;
-        if (getHoverHudBridgeBounds().contains (pt))
+        if (! pixelAccurate && getHoverHudBridgeBounds().contains (pt))
             return true;
     }
 
@@ -1400,6 +1422,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
 
     if (frame.isNull())
     {
+        paintedSprite_ = {};
         g.setColour (PinkXP::ink.withAlpha (0.7f));
         g.setFont (PinkXP::getFont (10.0f, juce::Font::bold));
         g.drawText (y2k::tr ("VirtuPet"), bounds.removeFromTop (18), juce::Justification::centred, false);
@@ -1472,6 +1495,14 @@ void VirtuPetModule::paint (juce::Graphics& g)
             juce::Graphics::ScopedSaveState spriteSs (g);
             g.setOpacity (1.0f);
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            // Retain only a shared reference and the inverse of the actual
+            // paint transform (DPI snapping, mirroring, bounce and squash).
+            const auto drawSprite = [&] (const juce::AffineTransform& transform)
+            {
+                paintedSprite_ = frame;
+                localToSprite_ = transform.inverted();
+                g.drawImageTransformed (frame, transform, false);
+            };
 
             if (! isSquashing)
             {
@@ -1505,19 +1536,14 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                          .translated (alignedX + snappedW, alignedY)
                                    : juce::AffineTransform::scale (snappedLogicalScale, snappedLogicalScale)
                                          .translated (alignedX, alignedY);
-                g.drawImageTransformed (frame, t, false);
-            }
-            else if (mirrorNow)
-            {
-                const float scaleX = -(float) drawW / (float) juce::jmax (1, frame.getWidth());
-                const float scaleY =  (float) drawH / (float) juce::jmax (1, frame.getHeight());
-                const auto t = juce::AffineTransform::scale (scaleX, scaleY)
-                                   .translated ((float) (drawX + drawW), (float) drawY);
-                g.drawImageTransformed (frame, t, false);
+                drawSprite (t);
             }
             else
             {
-                g.drawImage (frame, drawX, drawY, drawW, drawH, 0, 0, frame.getWidth(), frame.getHeight());
+                const float scaleX = (float) (mirrorNow ? -drawW : drawW) / (float) frame.getWidth();
+                const float scaleY =  (float) drawH / (float) juce::jmax (1, frame.getHeight());
+                drawSprite (juce::AffineTransform::scale (scaleX, scaleY)
+                                .translated ((float) (mirrorNow ? drawX + drawW : drawX), (float) drawY));
             }
         }
 

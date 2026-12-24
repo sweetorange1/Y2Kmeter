@@ -8141,7 +8141,17 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
     const bool modernTip = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                             || tokens.frameStyle == PinkXP::FrameStyle::chromaNone);
 
-    if (modernTip)
+    if (PinkXP::Liquid::enabled())
+    {
+        // TooltipWindow is opaque. Cover its full rectangle even on a partial
+        // repaint, then put the curved glass rim on that backing. A short
+        // style name should not inherit a button's half-height pill radius.
+        const auto paper = PinkXP::content.withAlpha (1.0f);
+        g.fillAll (paper);
+        PinkXP::Liquid::drawSurface (g, bounds.toFloat(), PinkXP::Liquid::Surface::panel,
+                                     paper, PinkXP::accent2, (float) L.border + 3.f);
+    }
+    else if (modernTip)
     {
         const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
         g.setColour (PinkXP::content);

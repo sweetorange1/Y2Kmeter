@@ -957,7 +957,7 @@
 "Diagnostics exported" = "診斷日志已匯出"
 "Log folder:" = "日志目錄："
 "Snapshot:" = "快照："
-"macOS denied Screen Recording / System Audio capture permission (TCC).\n\nSteps to fix (required for ad-hoc signed apps):\n  1) Open System Settings -> Privacy & Security -> Screen & System Audio Recording\n  2) Select \"{0}\" in the list, click the \"-\" button to REMOVE it\n  3) Fully quit \"{0}\" (Cmd+Q)\n  4) Relaunch \"{0}\", trigger System Output again, and click Allow\n\nDo NOT just toggle the switch: the stale TCC record must be deleted first." = "無法采集系統輸出音訊：\nmacOS 拒絕了本 App 的“螢幕與系統音訊錄制”權限 (TCC)。\n\n請按以下步驟操作（這是 macOS 對 ad-hoc 簽名 App 的限制）：\n  1) 打開 系統設定 -> 隱私與安全性 -> 螢幕與系統音訊錄制\n  2) 在列表里找到“{0}”，點右下角的“-”把它移除\n  3) 完全退出“{0}”（Cmd+Q）\n  4) 重新打開“{0}”，再次選擇系統輸出，彈出授權時點“允許”\n\n請勿只切換開關 —— 升級后舊的授權記錄已失效，必須先移除、再重新添加，權限才會真正生效。"
+"Output (permission needed)" = "輸出（需授權）"
 "Desktop audio capture requires macOS 13.0 or newer." = "桌面音訊采集需要 macOS 13.0 或更高版本。"
 "Mac desktop audio capture is only supported on macOS." = "Mac 桌面音訊采集僅支援 macOS。"
 "Timed out while starting ScreenCaptureKit stream." = "啟動 ScreenCaptureKit 流超時。"

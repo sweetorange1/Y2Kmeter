@@ -16,6 +16,8 @@
 #include "PluginEditor.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/AutostartHelper.h"
+#include "source/standalone/MacCaptureAccess.h"
+#include "source/ui/modules/VirtuPetModule.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
@@ -101,6 +103,97 @@ void savePngIfRequested (const juce::File& dumpDir, const juce::String& name, co
 }
 
 void feedSyntheticAudio (Y2KmeterAudioProcessor& proc);
+
+void testMacCaptureAccess()
+{
+    using Gate = y2k::MacCaptureAccess;
+    using S = Gate::Status;
+    using A = Gate::Action;
+    Gate gate;
+    check (gate.check (S::unsupported, true) == A::unavailable, "old macOS never prompts");
+    gate.watch();
+    check (gate.check (S::missing, false) == A::wait && ! gate.shouldCheck (false),
+           "background launch does not request capture");
+    check (gate.shouldCheck (true) && gate.check (S::missing, true) == A::request,
+           "first foreground request");
+    gate.watch();
+    for (int i = 0; i < 60; ++i)
+        check (gate.shouldCheck (true) && gate.check (S::missing, true) == A::wait,
+               "no second prompt while waiting or denied");
+    check (! gate.shouldCheck (true) && ! gate.shouldCheck (false) && gate.shouldCheck (true),
+           "bounded checks, resume on return from settings");
+    check (gate.check (S::granted, true) == A::start && ! gate.shouldCheck (true),
+           "delayed grant starts capture once");
+    Gate upgraded;
+    check (upgraded.check (S::granted, true) == A::start, "existing grant skips request");
+    upgraded.watch();
+    check (upgraded.check (S::missing, true) == A::wait, "revocation does not trigger reauthorization");
+    upgraded.cancel();
+    check (! upgraded.isWaiting() && ! upgraded.shouldCheck (true), "microphone cancels pending capture");
+}
+
+void testPetDesktopPixels (const juce::File& dumpDir)
+{
+    VirtuPetModule pet (true);
+    pet.restorePersistentState ("Kuchipatchi", 85.f, 92.f);
+    pet.setOfflineDeterministicClock (true);
+    for (int scale : { 1, 2, 3, 4 })
+    {
+        pet.setDesktopScale (scale);
+        pet.setFocusVisual (false);
+        const auto size = VirtuPetModule::computeStageSizeForScale (scale);
+        if (scale == 1)
+        {
+            pet.setSize (size.x, size.y);
+            check (! pet.hitTestDesktopPixel (pet.getLocalBounds().getCentre()),
+                   "unpainted pet does not intercept clicks");
+        }
+        const auto image = renderComponentSoftware (pet, size.x, size.y);
+        const auto body = pet.getPetOpaqueVisualBoundsForTest();
+        int solid = 0, holes = 0, blocked = 0, missed = 0;
+        for (int y = 0; y < size.y; ++y)
+            for (int x = 0; x < size.x; ++x)
+            {
+                const bool hit = pet.hitTestDesktopPixel ({ x, y });
+                const auto alpha = image.getPixelAt (x, y).getAlpha();
+                if (alpha == 0 && hit) ++blocked;
+                if (body.contains (x, y) && alpha == 0 && ! hit) ++holes;
+                if (alpha == 255 && hit) ++solid;
+                if (body.contains (x, y) && alpha == 255 && ! hit) ++missed;
+            }
+        check (solid > 30 && holes > 0 && blocked == 0 && missed == 0,
+               "real sprite holes pass clicks, solid body remains interactive");
+        pet.setFocusVisual (true);
+        check (pet.hitTestDesktopPixel (pet.getScaleButtonBoundsForTest().getCentre()),
+               "desktop pet HUD still responds");
+        if (scale == 3) savePngIfRequested (dumpDir, "pet-3x.png", image);
+    }
+}
+
+void testGlassTooltip (const juce::File& dumpDir, const juce::String& lang)
+{
+    auto& look = getPinkXPLookAndFeel();
+    const auto name = y2k::tr ("Liquid Glass");
+    for (const auto& text : { name, name + "\nClick to apply this preset theme." })
+    {
+        const auto bounds = look.getTooltipBounds (text, { 60, 60 }, { 0, 0, 800, 600 });
+        for (int scale : { 1, 2 })
+        {
+            juce::Image img (juce::Image::ARGB, bounds.getWidth() * scale, bounds.getHeight() * scale,
+                             true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            g.addTransform (juce::AffineTransform::scale ((float) scale));
+            look.drawTooltip (g, text, bounds.getWidth(), bounds.getHeight());
+            int holes = 0;
+            for (int y = 0; y < img.getHeight(); ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                    if (img.getPixelAt (x, y).getAlpha() != 255) ++holes;
+            check (holes == 0, "opaque glass tooltip cannot expose old pixels at rounded corners");
+            if (scale == 2)
+                savePngIfRequested (dumpDir, "glass-" + lang + (text == name ? "-name.png" : "-hint.png"), img);
+        }
+    }
+}
 
 void testWelcomeSignal()
 {
@@ -627,6 +720,8 @@ void testChooserAndOverlayInteractions (const juce::File& dumpDir)
             PinkXP::applySkin (skin);
             PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
 
+            if (skin == PinkXP::SkinId::glass)
+                testGlassTooltip (dumpDir, lang);
             OnboardingChooserContent chooser (true);
             const auto req = chooser.computeRequiredSize();
             check (req.x >= 680 && req.x <= 960, "chooser required width reasonable");
@@ -1766,6 +1861,8 @@ int main (int argc, char** argv)
         }
     }
 
+    testMacCaptureAccess();
+    testPetDesktopPixels (dumpDir);
     testWelcomeSignal();
     testStateMachineAndDescriptors();
     testBubblePlacementGeometry();
