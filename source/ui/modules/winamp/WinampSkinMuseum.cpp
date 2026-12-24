@@ -927,7 +927,7 @@ namespace
             return false;
         if (entry.compressedSize == 0 || entry.compressedSize > maxCompressedBytes)
             return false;
-        const size_t ratioCap = juce::jmax<size_t> (256u * 1024u, (size_t) entry.compressedSize * 1000u);
+        const size_t ratioCap = std::max<size_t> (256u * 1024u, (size_t) entry.compressedSize * 1000u);
         const size_t effectiveMaxUncomp = juce::jmin (maxUncompressedBytes, ratioCap);
         if (entry.uncompressedSize > effectiveMaxUncomp)
             return false;

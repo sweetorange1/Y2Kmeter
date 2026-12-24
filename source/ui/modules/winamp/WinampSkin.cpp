@@ -1957,7 +1957,7 @@ juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
                                                 ? std::numeric_limits<size_t>::max()
                                                 : (sz * 1000u);
                 const size_t entryCap = juce::jmin (kMaxWinampZipEntryBytes,
-                                                    juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledSz));
+                                                    std::max<size_t> (2u * 1024u * 1024u, safeScaledSz));
                 if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (idx)))
                 {
                     juce::MemoryBlock imgMb;
@@ -2091,7 +2091,7 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         const size_t safeScaledArchive = (sizeBytes > (std::numeric_limits<size_t>::max() / 1000u))
                                              ? std::numeric_limits<size_t>::max()
                                              : (sizeBytes * 1000u);
-        const size_t ratioCap = juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledArchive);
+        const size_t ratioCap = std::max<size_t> (2u * 1024u * 1024u, safeScaledArchive);
         const size_t remainingBudget = juce::jmin (juce::jmin (kMaxWinampZipEntryBytes, ratioCap),
                                                    kMaxWinampSkinTotalBytes - totalInflatedBytes);
         juce::MemoryBlock mb;

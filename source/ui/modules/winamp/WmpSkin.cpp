@@ -1532,7 +1532,7 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromMemoryBlock (juce::MemoryBlock&& archi
 
     juce::MemoryBlock wmsBytes;
     const size_t wmsCap = juce::jmin (kMaxWmsXmlInflateBytes,
-                                      juce::jmax<size_t> (1024u * 1024u, archiveSize * 1000u));
+                                      std::max<size_t> (1024u * 1024u, archiveSize * 1000u));
     if (auto stream = std::unique_ptr<juce::InputStream> (skin->zipFile_->createStreamForEntry (primaryWmsIndex)))
         readWmpStreamBounded (*stream, wmsBytes, wmsCap);
     skin->totalInflatedBytes_.store (wmsBytes.getSize(), std::memory_order_relaxed);
@@ -1593,12 +1593,12 @@ bool WmpSkin::readEntryBytes (const juce::String& name, juce::MemoryBlock& out) 
                                          ? std::numeric_limits<size_t>::max()
                                          : (archiveSz * 1000u);
     const size_t maxTotal  = juce::jmin (kMaxWmpTotalInflateBytes,
-                                         juce::jmax<size_t> (16u * 1024u * 1024u, safeScaledArchive));
+                                         std::max<size_t> (16u * 1024u * 1024u, safeScaledArchive));
     const size_t curTotal  = totalInflatedBytes_.load (std::memory_order_relaxed);
     if (curTotal >= maxTotal)
         return false;
 
-    const size_t ratioCap = juce::jmax<size_t> (2u * 1024u * 1024u, safeScaledArchive);
+    const size_t ratioCap = std::max<size_t> (2u * 1024u * 1024u, safeScaledArchive);
     const size_t entryBudget = juce::jmin (juce::jmin (kMaxWmpEntryInflateBytes, ratioCap),
                                            maxTotal - curTotal);
 
