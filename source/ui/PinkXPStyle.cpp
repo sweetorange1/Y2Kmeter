@@ -55,7 +55,7 @@ namespace PinkXP
     }
 
     // 当前视觉风格与背景模式（字体选择依赖 gCurrentSkin，与 gBackdropMode 100% 正交）
-    static SkinId             gCurrentSkin        = SkinId::pinkXP;
+    static SkinId             gCurrentSkin        = SkinId::pixelClassic;
     static int gPixelVariant = 0, gMetalVariant = 0;
     static bool gVariantChange = false;
     static BackdropMode       gBackdropMode       = BackdropMode::normal;
@@ -126,6 +126,7 @@ namespace PinkXP
                 return (gCurrentSkin != SkinId::greenScreen)
                            ? skinFontSpec (gCurrentSkin)
                            : SkinFontSpec { "skin:Inter", Inter_ttf, Inter_ttfSize, 1.00f, false };
+            case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
                 return { "builtin:Silkscreen", BinaryData::SilkscreenRegular_ttf,
@@ -152,7 +153,7 @@ namespace PinkXP
     };
 
     static ActiveFontKind gActiveFontKind = ActiveFontKind::languagePack;
-    static SkinId         gLoadedFontSkin = SkinId::pinkXP;
+    static SkinId         gLoadedFontSkin = SkinId::pixelClassic;
     static juce::String   gLoadedFontId;
 
     static bool currentLanguageIsChinese()
@@ -1312,7 +1313,7 @@ namespace PinkXP
         g.setColour (colour);
 
         // 像素复古：保持旧版逐像素外观（行框居中 + 调用方手调偏移）
-        if (gCurrentSkin == SkinId::pinkXP)
+        if (usesPixelBevel (gCurrentSkin))
         {
             g.setFont (font);
             g.drawText (shown, area.translated (pixelSkinDx, pixelSkinDy),
@@ -2501,7 +2502,8 @@ namespace PinkXP
     const std::vector<SkinInfo>& getAllSkins()
     {
         static const std::vector<SkinInfo> skins {
-            { SkinId::pinkXP, "Pixel XP" },
+            { SkinId::pixelClassic, "Pixel Classic" },
+            { SkinId::pinkXP, "Windows Classic" },
             { SkinId::chrome, "Millennium Chrome" },
             { SkinId::modern, "Modern Minimal" },
             { SkinId::glass,  "Liquid Glass" },
@@ -2517,6 +2519,8 @@ namespace PinkXP
     {
         switch (raw)
         {
+            case (int) SkinId::pixelClassic: return SkinId::pixelClassic;
+            case (int) SkinId::pinkXP:      return SkinId::pinkXP;
             case (int) SkinId::chrome:      return SkinId::chrome;
             case (int) SkinId::modern:      return SkinId::modern;
             case (int) SkinId::glass:       return SkinId::glass;
@@ -3904,6 +3908,7 @@ namespace PinkXP
                 crtFrame (g, r, false, false);
                 return;
 
+            case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
                 break;
@@ -3936,6 +3941,7 @@ namespace PinkXP
             case SkinId::crt:
                 crtFrame (g, r, false, false);
                 return;
+            case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
                 break;
@@ -4471,6 +4477,7 @@ namespace PinkXP
                 return;
             }
 
+            case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
             {
@@ -4792,7 +4799,7 @@ namespace PinkXP
                 tileW = 32;
                 tileH = 32;
             }
-            else if (gCurrentSkin == SkinId::pinkXP)
+            else if (usesPixelBevel (gCurrentSkin))
             {
                 const DesktopPattern pat = getCurrentTheme().desktopPattern;
                 if (pat == DesktopPattern::checker)       { tileW = 16; tileH = 16; }
@@ -4934,7 +4941,8 @@ namespace PinkXP
     juce::Rectangle<int> drawPinkTitleBar(juce::Graphics& g,
                                           juce::Rectangle<int> bounds,
                                           const juce::String& title,
-                                          float fontHeight)
+                                          float fontHeight,
+                                          const ModuleType* module)
     {
         if (SignalChrome::enabled())
         {
@@ -5104,7 +5112,10 @@ namespace PinkXP
         auto iconRect = juce::Rectangle<int>(bounds.getX() + 5,
                                              bounds.getY() + (bounds.getHeight() - 14) / 2,
                                              16, 14);
-        drawTitleIconText(g, iconRect, juce::String::fromUTF8(th.titleIconText), selInk, sel.darker(0.50f), fontHeight + 0.6f);
+        if (module != nullptr && gCurrentSkin == SkinId::pixelClassic && followsThemeIcon())
+            Desktop::drawModuleMark (g, iconRect.withSizeKeepingCentre (16, 16), *module);
+        else
+            drawTitleIconText(g, iconRect, juce::String::fromUTF8(th.titleIconText), selInk, sel.darker(0.50f), fontHeight + 0.6f);
 
         // 标题文字（跟随主题 selInk）—— 静态文本位图缓存（v2.9.6 性能：
         //   组件每帧全量重绘时标题不再逐帧塑形/逐 glyph 上传，单次 quad 绘制）
@@ -6086,7 +6097,7 @@ void PinkXPLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     }
 
     // Pixel XP 保持 100% 原汁原味 Win95/XP 硬斜角 + 4x4 像素抖动点阵
-    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+    if (PinkXP::usesPixelBevel (PinkXP::getCurrentSkin()))
     {
         if (pressed)
         {

@@ -503,6 +503,7 @@ private:
     struct ThemeBakeParams
     {
         bool            liquid = false;
+        bool            windowsDesktop = false;
         juce::Colour    caustic;
         juce::Colour    midC;
         juce::Colour    stroke;
@@ -613,6 +614,10 @@ struct ToyContext
     // 统一读数气泡：面板局部坐标，自动避让模块边缘，1.6 秒上浮淡出
     void bubble (juce::Point<float> at, const juce::String& text, ToyRole r);
 };
+
+// Observe accepted Toybox gestures only. The module still owns all mouse input.
+void beginDesktopToyGesture (ToyContext&, const ToyHit&);
+void updateDesktopToyGesture (ModulePanel&, juce::Point<float> pos, bool release);
 
 // 读数气泡工厂（E.5）：Win95 凸起框，主题色；钳制在 clampRect（模块内容区）内。
 std::unique_ptr<ToyActor> makeReadoutBubble (juce::Point<float> at,
@@ -728,6 +733,7 @@ public:
 
     // C-2/C-3/C-4：按住持续喷、鼠标力场、点爆（由 ToyClock::onFrame 驱动）
     void sprayTick  (double timeSec);
+    void stepDesktopSelection (float dt);
     void tickConfettiRain (double timeSec);
     void mouseForceField (juce::Point<float> editorPos, float dtSec);
     bool tryPopEmoji (juce::Point<float> editorPos);
@@ -777,6 +783,22 @@ public:
 
 private:
     ToyLevel level_ = ToyLevel::Chill;
+
+    // A single small non-interactive component keeps variable-width outlines
+    // out of the GL sprite list without forcing the entire list onto the CPU.
+    struct DesktopSelection final : juce::Component
+    {
+        DesktopSelection();
+        void paint (juce::Graphics&) override;
+        juce::Point<int> origin;
+        juce::Rectangle<int> box, hint;
+        juce::String label;
+        std::vector<juce::Rectangle<int>> exclusions;
+        float age = 0.f, released = 0.f, opacity = 1.f;
+    };
+    std::unique_ptr<DesktopSelection> desktopSelection_;
+    juce::Component::SafePointer<ModulePanel> desktopGesturePanel_;
+    int desktopItemIndex_ = 0;
 
     int    comboCount_   = 0;
     double lastComboTime_ = 0.0;

@@ -39,6 +39,14 @@ namespace
 
     const RoleSet& currentRoleSet()
     {
+        // The two Windows desktops share system objects even with a custom
+        // palette. Pixel Classic keeps the original per-colour role table.
+        if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+        {
+            static constexpr RoleSet desktop { EmojiId::Floppy, EmojiId::Paperclip, EmojiId::Hourglass,
+                                               EmojiId::Mouse, EmojiId::Desktop, EmojiId::Folder };
+            return desktop;
+        }
         static RoleSet cached;
         static int cachedKey = -1;
         const int key = (int) PinkXP::getCurrentTheme().id;

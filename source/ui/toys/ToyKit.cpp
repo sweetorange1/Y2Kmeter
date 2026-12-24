@@ -324,6 +324,8 @@ void ToyClock::onFrame (const AnalyserHub::FrameSnapshot& frame)
                          : (double) frame.dtSec;
     lastFrameTime_ = frame.timeSec;
 
+    director.stepDesktopSelection (frame.dtSec);
+
     const bool hasActiveSprayOrRain = (director.getLevel() != ToyLevel::Off)
                                       && (director.isSpraying() || director.hasPendingConfettiRain());
     if (freeActors.empty() && panels.empty() && ! hadGlSpritesLastFrame_ && ! hasActiveSprayOrRain
@@ -784,6 +786,13 @@ ToyDirector::ToyDirector (juce::Component& editorComponent,
     // 主题切换：清空图集主题版本（duotone/描边），由预烘焙 Timer 重新生成（E.3.2）
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        if (! y2ktoy::isWindowsDesktopToy())
+        {
+            if (desktopSelection_)
+                stopSpraying();
+            desktopSelection_.reset();
+            desktopGesturePanel_ = nullptr;
+        }
         // 调色工作室拖动预览期暂不反复清空 Emoji 主题图集（避免高频清表 + 唤醒后台烘焙线程争锁），
         // 松手终帧提交时（isThemeLivePreviewActive == false）统一刷新一次。
         if (atlas && ! PinkXP::isThemeLivePreviewActive())
@@ -1055,6 +1064,7 @@ bool ToyDirector::isOptOut (juce::Component* c) const
 
 void ToyDirector::mouseDown (const juce::MouseEvent& e)
 {
+    desktopGesturePanel_ = nullptr;
     if (! gateAllows (e))
         return;
 
@@ -1169,6 +1179,11 @@ void ToyDirector::mouseDown (const juce::MouseEvent& e)
 // 爆裂火花（点爆 / 击落共用，Editor 坐标）
 void ToyDirector::spawnBurst (juce::Point<float> at)
 {
+    if (y2ktoy::isWindowsDesktopToy())
+    {
+        spawnSmallBurst (at, 1.2f);
+        return;
+    }
     const int n = 4 + juce::Random::getSystemRandom().nextInt (3);
     for (int i = 0; i < n; ++i)
     {
@@ -1216,6 +1231,12 @@ void ToyDirector::routeModule (ModulePanel& panel, const juce::MouseEvent& e)
         spawnGenericFallback (panel, p.toFloat());
     }
 
+    if (y2ktoy::isWindowsDesktopToy())
+    {
+        desktopGesturePanel_ = &panel;
+        beginDesktopToyGesture (ctx, ctx.hit);
+    }
+
     const auto editorPos = e.getEventRelativeTo (&editor).getPosition().toFloat();
     bool spawnedFountain = false;
     if (panel.isToyEmojiBurstEnabled())
@@ -1256,6 +1277,13 @@ void ToyDirector::routeGlobal (juce::Component*, const juce::MouseEvent& e)
 
         spraying_ = true;
         sprayPos_ = editorPos;
+        if (y2ktoy::isWindowsDesktopToy())
+        {
+            desktopSelection_ = std::make_unique<DesktopSelection>();
+            desktopSelection_->origin = editorPos.roundToInt();
+            editor.addAndMakeVisible (*desktopSelection_);
+            stepDesktopSelection (0.f);
+        }
         sprayStartTime_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
         lastSprayTime_  = sprayStartTime_;
         hasLastMousePos_ = true;
@@ -1267,6 +1295,9 @@ void ToyDirector::routeGlobal (juce::Component*, const juce::MouseEvent& e)
 
 void ToyDirector::mouseDrag (const juce::MouseEvent& e)
 {
+    if (auto* panel = desktopGesturePanel_.getComponent())
+        updateDesktopToyGesture (*panel, e.getEventRelativeTo (panel).position, false);
+
     const auto editorPos = e.getEventRelativeTo (&editor).getPosition().toFloat();
 
     // C-2：喷口跟随鼠标（花洒）
@@ -1280,8 +1311,14 @@ void ToyDirector::mouseDrag (const juce::MouseEvent& e)
     lastMousePos_ = editorPos;
 }
 
-void ToyDirector::mouseUp (const juce::MouseEvent&)
+void ToyDirector::mouseUp (const juce::MouseEvent& e)
 {
+    if (auto* panel = desktopGesturePanel_.getComponent())
+        updateDesktopToyGesture (*panel, e.getEventRelativeTo (panel).position, true);
+    desktopGesturePanel_ = nullptr;
+    if (spraying_ && desktopSelection_)
+        sprayPos_ = e.getEventRelativeTo (&editor).position;
+
     // C-2：松开即停
     spraying_ = false;
 }
@@ -1296,7 +1333,7 @@ void ToyDirector::sprayTick (double timeSec)
     if (held < 0.35)   // 首次爆发已由 mouseDown 完成
         return;
 
-    if (timeSec - lastSprayTime_ >= 0.07)
+    if (timeSec - lastSprayTime_ >= (y2ktoy::isWindowsDesktopToy() ? 0.20 : 0.07))
     {
         lastSprayTime_ = timeSec;
         // 按住越久初速越大（×1.0 → ×1.5）
@@ -1394,22 +1431,7 @@ bool ToyDirector::tryPopEmoji (juce::Point<float> editorPos)
         // 再生成爆裂火花。注意：必须在 erase 之后再 push_back ——
         //   若先 push 触发 vector 扩容，it 会悬空，erase 时崩溃
         //   （连续点击时点爆命中即触发，堆栈 std::exchange 即此 bug）。
-        const int n = 4 + juce::Random::getSystemRandom().nextInt (3);
-        for (int i = 0; i < n; ++i)
-        {
-            const float ang = (float) i / (float) n * 6.28318f
-                            + juce::Random::getSystemRandom().nextFloat() * 0.5f;
-            const float spd = (140.0f + 80.0f * juce::Random::getSystemRandom().nextFloat()) * uiScale();
-            clock->freeActors.push_back (
-                makeEmojiParticle (toyRoleEmoji (ToyRole::Burst), centre,
-                                   { std::cos (ang) * spd, std::sin (ang) * spd },
-                                   0, *this, 0.9f, 500.0f * uiScale()));
-        }
-
-        if (isGlToyActive())
-            requestGlToyFrame();
-        else
-            ensureOverlay();
+        spawnBurst (centre);
         return true;
     }
     return false;
@@ -1485,7 +1507,8 @@ void ToyDirector::onComboMilestone (int count, juce::Point<float> pos)
     {
         notifyPetReaction (8);    // angry
         // 分批从可见画布顶部喷出，避免同帧创建大量粒子和被底部 toolbar 截断。
-        confettiRainRemaining_ = (level_ == ToyLevel::Party) ? 48 : 36;
+        confettiRainRemaining_ = y2ktoy::isWindowsDesktopToy() ? 12
+                               : (level_ == ToyLevel::Party) ? 48 : 36;
         nextConfettiRainTime_ = 0.0;
         // 后续喷发走彩虹着色（通过 spawnCanvasFountain 的 Party 判断实现）
     }

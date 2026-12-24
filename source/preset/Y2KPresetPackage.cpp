@@ -377,7 +377,7 @@ void ThemeSnippet::resolveImportedSkin() noexcept
 {
     // Check the original ID first. skinFromInt maps missing/unknown IDs and
     // legacy green screen to pinkXP, which must not reset a local desktop choice.
-    if (skinId < 0 || skinId > (int) PinkXP::SkinId::fluent)
+    if (skinId < 0 || (skinId > (int) PinkXP::SkinId::fluent && skinId != (int) PinkXP::SkinId::pixelClassic))
         includeSkin = false;
     skinVariant = usesSkinVariant() ? (skinVariant == 1 ? 1 : 0) : -1;
     skinId = (int) PinkXP::skinFromInt (skinId);

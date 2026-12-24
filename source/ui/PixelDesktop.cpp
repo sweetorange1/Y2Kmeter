@@ -164,6 +164,114 @@ namespace PinkXP::Desktop
                 }
         }
 
+        // Luna's white keyline and window glyphs use whole device pixels. Only
+        // the curved corners, gear and diagonals need fractional coverage.
+        void lunaGlyph (Graphics& g, Rect r, Button b, Colour ink)
+        {
+            const int side = r.getWidth();
+            const auto px = [side] (float n) { return jmax (1, juce::roundToInt (n * side / 16.f)); };
+            const float unit = (float) side / 16.f;
+            g.setColour (ink);
+            if (b.glyph == Glyph::settings)
+            {
+                static const auto gear = []
+                {
+                    juce::Path path;
+                    path.setUsingNonZeroWinding (false);
+                    for (int tooth = 0; tooth < 8; ++tooth)
+                    {
+                        const float angle = tooth * juce::MathConstants<float>::pi / 4.f;
+                        const auto at = [angle] (float x, float y)
+                        {
+                            return juce::Point<float> (x, y).transformedBy (juce::AffineTransform::rotation (angle));
+                        };
+                        if (tooth == 0) path.startNewSubPath (at (-1.1f, -3.8f));
+                        else            path.lineTo (at (-1.1f, -3.8f));
+                        path.lineTo (at (-.88f, -5.3f));
+                        path.lineTo (at ( .88f, -5.3f));
+                        path.lineTo (at (1.1f, -3.8f));
+                    }
+                    path.closeSubPath();
+                    path.addEllipse (-1.9f, -1.9f, 3.8f, 3.8f);
+                    return path;
+                }();
+                const auto centre = r.toFloat().getCentre();
+                g.fillPath (gear, juce::AffineTransform::scale (unit).translated (centre));
+            }
+            else if (b.glyph == Glyph::close)
+            {
+                const auto box = r.toFloat().reduced (3.65f * unit);
+                const float weight = 2.05f * unit;
+                g.drawLine ({ box.getTopLeft(), box.getBottomRight() }, weight);
+                g.drawLine ({ box.getBottomLeft(), box.getTopRight() }, weight);
+            }
+            else if (b.glyph == Glyph::popOut || b.glyph == Glyph::dock)
+            {
+                const auto window = [&] (Rect frame)
+                {
+                    g.drawRect (frame, px (1));
+                    g.fillRect (frame.withHeight (px (2)));
+                };
+                if (b.glyph == Glyph::popOut)
+                    window (r.withSizeKeepingCentre (px (10), px (8)));
+                else
+                {
+                    auto pair = r.withSizeKeepingCentre (px (10), px (10));
+                    auto front = pair.withTrimmedTop (px (3)).withTrimmedRight (px (3));
+                    window (front);
+                    g.excludeClipRegion (front);
+                    window (pair.withTrimmedLeft (px (3)).withTrimmedBottom (px (3)));
+                }
+            }
+            else if (b.glyph == Glyph::minimise)
+                g.fillRect (r.withSizeKeepingCentre (px (8), px (2)).translated (0, px (3)));
+            else
+                Liquid::drawGlyph (g, { r, b.glyph, b.hovered, false, b.active }, ink);
+        }
+
+        void lunaAction (Graphics& g, Rect bounds, Button b, const Swatches& p)
+        {
+            Graphics::ScopedSaveState state (g);
+            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+            if (scale <= 0.f) return;
+            const int side = juce::roundToInt (bounds.getWidth() * scale);
+            if (side < 5) return;
+            const Rect r (juce::roundToInt (bounds.getX() * scale), juce::roundToInt (bounds.getY() * scale),
+                          side, side);
+            g.addTransform (juce::AffineTransform::scale (1.f / scale));
+
+            const bool red = b.glyph == Glyph::close;
+            const bool inset = b.down || b.active;
+            const auto light = red ? Colour (0xffffa788) : p.crest.interpolatedWith (white, .21f);
+            const auto base = red ? Colour (0xffed411a) : p.centre;
+            const auto shade = red ? Colour (0xffb52406) : p.edge;
+            const auto faceColour = b.down ? base.interpolatedWith (shade, .8f)
+                                  : b.active ? base.interpolatedWith (shade, b.hovered ? .14f : .55f)
+                                  : b.hovered ? base.interpolatedWith (light, .47f) : base;
+            const auto rim = jmax (1, juce::roundToInt (scale * .88f));
+            const auto radius = .205f * side;
+            g.setColour (b.active ? lemon : white);
+            g.fillRoundedRectangle (r.toFloat(), radius);
+
+            const auto bevelBox = r.reduced (rim);
+            auto border = vertical (bevelBox, inset ? shade : light, inset ? light : shade);
+            border.addColour (.48, inset ? shade : faceColour);
+            g.setGradientFill (border);
+            g.fillRoundedRectangle (bevelBox.toFloat(), jmax (0.f, radius - rim));
+
+            const auto inner = bevelBox.reduced (rim);
+            if (! inner.isEmpty())
+            {
+                const auto f = inner.toFloat();
+                ColourGradient sheen (inset ? shade : light.interpolatedWith (white, b.hovered ? .6f : .28f),
+                                      f.getX(), f.getY(), inset ? base : faceColour, f.getRight(), f.getBottom(), true);
+                sheen.addColour (.69, faceColour);
+                g.setGradientFill (sheen);
+                g.fillRoundedRectangle (f, jmax (0.f, radius - 2 * rim));
+            }
+            lunaGlyph (g, r, b, b.active ? lemon : white);
+        }
+
         void action (Graphics& g, Button b, const Swatches& p, bool xp)
         {
             if (b.bounds.isEmpty() || ! g.clipRegionIntersects (b.bounds)) return;
@@ -173,45 +281,22 @@ namespace PinkXP::Desktop
             if (side < 6) return;
 
             const auto r = b.bounds.withSizeKeepingCentre (side, xp ? side : side - 1);
-            const int sz = jmin (side - 4, ui (browse ? 16 : 8));
-            const auto symbol = r.withSizeKeepingCentre (sz, sz).translated (b.down ? 1 : 0, b.down ? 1 : 0);
-            if (! xp)
+            if (xp)
             {
-                const auto lit = b.active ? sel : btnFace;
-                const auto base = b.hovered ? lit.interpolatedWith (red ? Colour (0xffff9075) : white, .21f) : lit;
-                key (g, r, base, b.active || b.down);
-                if (b.active)
-                    for (int y = 2; y < r.getHeight() - 2; ++y)
-                        for (int x = 2 + (y & 1); x < side - 2; x += 2)
-                            fill (g, { r.getX() + x, r.getY() + y, 1, 1 }, p.left.withAlpha (.22f));
-                stamp (g, symbol, b.glyph, readableInkOn (base));
+                lunaAction (g, r, b, p);
                 return;
             }
 
-            const Colour edge = red ? Colour (0xff80230d) : p.edge;
-            const Colour body = red ? Colour (0xffde330e) : p.base;
-            const Colour top = red ? Colour (0xffffccb3) : p.crest.interpolatedWith (white, .37f);
-            const Colour hot = red ? Colour (0xfff7754c) : p.top.interpolatedWith (white, .15f);
-            const Colour foot = red ? Colour (0xfff8591e) : p.rim;
-            step (g, r, edge, 3);
-            step (g, r.reduced (1, 0).withTrimmedBottom (1),
-                  b.active ? lemon : b.hovered ? Colour (0xfffff0af) : white, 3);
-            step (g, r.reduced (2, 1).withTrimmedBottom (1), body);
-            const auto inner = r.reduced (3, 2).withTrimmedBottom (1);
-            if (! inner.isEmpty())
-            {
-                auto grad = vertical (inner, b.down || b.active ? edge : top,
-                                      b.down ? body : foot);
-                if (! b.down && ! b.active)
-                {
-                    grad.addColour (.38, b.hovered ? hot.interpolatedWith (white, .31f) : hot);
-                    grad.addColour (.6, body);
-                }
-                ramp (g, inner, grad);
-                if (! b.down && ! b.active) fill (g, inner.withHeight (1), white.withAlpha (.55f));
-            }
-            stamp (g, symbol.translated (1, 1), b.glyph, edge);
-            stamp (g, symbol, b.glyph, b.active ? lemon : white);
+            const int sz = jmin (side - 4, ui (browse ? 16 : 8));
+            const auto symbol = r.withSizeKeepingCentre (sz, sz).translated (b.down ? 1 : 0, b.down ? 1 : 0);
+            const auto lit = b.active ? sel : btnFace;
+            const auto base = b.hovered ? lit.interpolatedWith (red ? Colour (0xffff9075) : white, .21f) : lit;
+            key (g, r, base, b.active || b.down);
+            if (b.active)
+                for (int y = 2; y < r.getHeight() - 2; ++y)
+                    for (int x = 2 + (y & 1); x < side - 2; x += 2)
+                        fill (g, { r.getX() + x, r.getY() + y, 1, 1 }, p.left.withAlpha (.22f));
+            stamp (g, symbol, b.glyph, readableInkOn (base));
         }
 
         void icon (Graphics& g, Rect r, ModuleType type)
@@ -331,6 +416,8 @@ namespace PinkXP::Desktop
     }
     void drawAction (Graphics& g, Button b) { action (g, b, colours(), luna()); }
 
+    void drawModuleMark (Graphics& g, Rect r, ModuleType type) { icon (g, r, type); }
+
     void drawMark (Graphics& g, Rect r)
     {
         if (! followsThemeIcon())
@@ -367,7 +454,7 @@ namespace PinkXP::Desktop
         const int iconSize = jmin (side, ui (16));
         icon (g, r.withSizeKeepingCentre (iconSize, iconSize).withX (r.getX() + 4), ModuleType::spectrum);
         auto keyRect = r.withSizeKeepingCentre (side, side).withRightX (r.getRight() - 3);
-        for (auto symbol : { Glyph::close, Glyph::minimise, Glyph::settings })
+        for (auto symbol : { Glyph::close, xp ? Glyph::popOut : Glyph::minimise, Glyph::settings })
         {
             action (g, { keyRect, symbol, false, false }, p, xp);
             keyRect.translate (-side - 1, 0);

@@ -777,8 +777,8 @@ namespace
             if (label.isNotEmpty() && halfSp >= 8.0f)
             {
                 const juce::Rectangle<int> lblRc (juce::roundToInt (midX) - 36, juce::roundToInt (lineY) - 18, 72, 13);
-                PinkXP::drawCachedText (g, label, lblRc, juce::Justification::centred, 9.0f, juce::Font::bold,
-                                        PinkXP::ink.withAlpha (0.90f * fade));
+                y2ktoy::drawInstrumentTag (g, skin, label, lblRc, juce::Justification::centred,
+                                           PinkXP::ink.withAlpha (0.90f * fade), fade);
             }
         }
 

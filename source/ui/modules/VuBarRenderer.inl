@@ -539,7 +539,7 @@ namespace vuBarDetail
         const bool isNeonBar  = isNeonRings();
         const bool isCrtBar   = isCrtVector();
         const bool isSharpBar = isCrtBar || isPixelHardware()
-                             || (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP);
+                             || (PinkXP::usesPixelBevel (PinkXP::getCurrentSkin()));
         const bool barDark    = darkCanvas;
 
         // 1) Optional outer neon/phosphor bloom halo (skip ONLY on greenScreen to avoid green fringing)
@@ -755,7 +755,7 @@ namespace vuBarDetail
                            ? baseCol.interpolatedWith (juce::Colours::white, inAlert ? 0.35f : 0.52f)
                            : baseCol.darker (0.12f);
 
-        if (isPixelHardware() || PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+        if (isPixelHardware() || PinkXP::usesPixelBevel (PinkXP::getCurrentSkin()))
         {
             // Hard 2px integer pixel peak marker (zero rounded halo blur!)
             const int ipx   = juce::roundToInt (peakX);

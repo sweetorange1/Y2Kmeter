@@ -26,6 +26,7 @@ namespace PinkXP::Desktop
     void drawBar (juce::Graphics&, Rect);
     void drawDeckCaption (juce::Graphics&, Rect inset);
     void drawMark (juce::Graphics&, Rect);
+    void drawModuleMark (juce::Graphics&, Rect, ModuleType);
     void drawAction (juce::Graphics&, Button);
     void drawSample (juce::Graphics&, Rect, int variant);
     void drawPanel (juce::Graphics&, Rect bounds, Rect title, Rect plot, ModuleType,

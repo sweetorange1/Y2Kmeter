@@ -207,7 +207,7 @@ namespace VuNeedleDetail
             return;
 
         const auto curSkin = PinkXP::getCurrentSkin();
-        const float rad = (curSkin == PinkXP::SkinId::pinkXP || curSkin == PinkXP::SkinId::crt) ? 0.0f : 2.0f;
+        const float rad = (PinkXP::usesPixelBevel (curSkin) || curSkin == PinkXP::SkinId::crt) ? 0.0f : 2.0f;
         g.setColour (interiorBg);
         if (rad > 0.0f)
             g.fillRoundedRectangle (rect, rad);
@@ -3681,7 +3681,7 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
                     PinkXP::drawCachedText (g, channelTag, tagI, juce::Justification::centred,
                                             isCrt ? 7.8f : 8.5f, juce::Font::bold, PinkXP::readableInkOn (tagBg), true);
                 }
-                else if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+                else if (PinkXP::usesPixelBevel (PinkXP::getCurrentSkin()))
                 {
                     const auto tagI = tagBox.toNearestInt();
                     g.setColour (face.scaleInk.withAlpha (0.14f));

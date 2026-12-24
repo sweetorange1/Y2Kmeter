@@ -827,6 +827,16 @@ private:
         using namespace PinkXP;
         const bool glass = Liquid::enabled(), metal = Metal::enabled();
         const bool retro = PinkXP::Desktop::enabled(), modern = Paper::enabled();
+        if (getCurrentSkin() == SkinId::pixelClassic)
+        {
+            drawHardShadow (g, b, ui (3));
+            drawRaised (g, b, face);
+            g.setColour (dark);
+            g.drawRect (b, 2);
+            g.setColour (sel);
+            g.fillRect (b.reduced (ui (3)).withWidth (ui (4)));
+            return readableInkOn (face);
+        }
         const bool terminal = getCurrentSkin() == SkinId::crt;
         const bool neon = getCurrentSkin() == SkinId::neon;
         const float rad = glass ? b.getHeight() * .48f : metal ? (float) ui (10) : neon ? (float) ui (4) : 0.f;

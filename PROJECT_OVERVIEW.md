@@ -375,7 +375,7 @@
 | [GlDirectModule.h/.cpp](/I:/Y2KMeter/source/ui/GlDirectModule.h) + [GlDirectRenderer.h](/I:/Y2KMeter/source/ui/GlDirectRenderer.h) | **v2.9.4 / v3.5 统一嵌入+浮动 GL 管线**：`GlDirectModuleBase` 供模块产出 GL 快照与增量纹理补丁；`GlDirectRenderer` 按 GL 上下文实例化，由 `Editor` 与 `FloatingModuleWindow` 共用，实现脱离/嵌入外观与帧率 100% 统一 |
 | [VBlankPacer.h](/I:/Y2KMeter/source/ui/VBlankPacer.h) + [ModuleZOrder.h](/I:/Y2KMeter/source/ui/ModuleZOrder.h) + [MilkdropPresetIndex.h](/I:/Y2KMeter/source/ui/MilkdropPresetIndex.h) | **v3.5.0 性能与框架纯 C++17 辅助头**（零 JUCE 依赖，供单测直接覆盖）：1ms 抖动容差 60Hz VBlank 相位累加节拍器、多模块/浮窗 Z-order 协调、Milkdrop 后台异步扫描预设索引对账 |
 | [toys/GlToyRenderer.h](/I:/Y2KMeter/source/ui/toys/GlToyRenderer.h) + [toys/ToyGlTypes.h](/I:/Y2KMeter/source/ui/toys/ToyGlTypes.h) | **v3.5.0 ToyBox GPU 批渲染**：在 JUCE 补丁 0010 `renderOpenGLPostComponentBuffer()`（组件层合成后、锁外、swap 前）以单次 draw call 批绘全部自由 emoji/光晕，与 `ToyKit.*` 通过无锁 POD 解耦 |
-| [SkinCraft.h/.cpp](/I:/Y2KMeter/source/ui/SkinCraft.h) | **v3.5** 跨模块视觉风格工艺引擎：`SkinTokens`（纯数据工艺令牌表，CPU + GL 共用）与 `Craft::*` 原语，将 6 套视觉皮肤与全部 16 类模块的表盘/灯块/网格/凹槽质感深度耦合 |
+| [SkinCraft.h/.cpp](/I:/Y2KMeter/source/ui/SkinCraft.h) | **v3.5** 跨模块视觉风格工艺引擎：`SkinTokens`（纯数据工艺令牌表，CPU + GL 共用）与 `Craft::*` 原语，七种风格复用六种表盘、灯块、网格和凹槽绘制工艺 |
 | [HoldSlowMo.h](/I:/Y2KMeter/source/ui/HoldSlowMo.h) | **v3.1** 按住交互共享状态机（示波器 = 慢放 50 倍 / 波形历史、语谱图 = 完全冻结，松手回实时；频谱保留自己的实现） |
 | [ModulePanel.h](/I:/Y2KMeter/source/ui/ModulePanel.h) | **只是一个兼容 shim**，内部只 `#include "source/ui/ModuleWorkspace.h"` |
 | [PinkXPStyle.h/.cpp](/I:/Y2KMeter/source/ui/PinkXPStyle.h) | 主题系统（12 预设 + 生成器 custom）+ 6 皮肤（`SkinId`）+ 正交背景模式（`BackdropMode`）+ 19 色槽位 + 扩展槽（`accent2`/`chartRamp[8]`/`danger`/`warn`/`ok`）+ OKLab 渐变采样 + 桌面纹理 + `FontOptics` + `PinkXPLookAndFeel` |
@@ -387,9 +387,11 @@
 
 #### 风格菜单和旧预设兼容
 
-- `SkinVariantMenu.h` 只给当前风格及其生效子款打勾。菜单和弹框左右键都按同一顺序选择风格，两个子菜单各占两项。“配套改变颜色”默认开启，仅在用户主动切到有配色方案的款式时执行。含现代简约的六套可编辑配色在 `palette/SkinPalettes.h`。读档、工坊、短口令和撤销都保留原配色。
+- 新装默认像素经典（`pixelClassic=8`），使用原来的黑粉配色、硬斜面、选定的图标和像素互动。原版两个桌面仍使用 `pinkXP=0` 和 `pixelVariant=0/1`，菜单上合称 Windows 经典。两类共用像素 Logo、仪表工艺和字体资源。菜单顺序与存储编号分离，禁止直接用风格编号索引 Logo 数组。
+- 两个 Windows 子款共用 Toybox 的选框、淡黄提示条和收回反馈。模块读数取自点击时的仪表数据。空白处的选框不截获点击，图标共用桌面图集。独立的像素经典保留原有粒子、轨迹和动画。
+- `SkinVariantMenu.h` 只给当前风格及其生效子款打勾。菜单和弹框左右键都按同一顺序选择风格，两个子菜单各占两项。“配套改变颜色”默认开启，仅在用户主动切到有配色方案的款式时执行。配套色和内置配色的映射在 `palette/SkinPalettes.h`。读档、工坊、短口令和撤销都保留原配色。
 - `ModuleWorkspace::PresetRestoreBanner` 共用一个位置显示布局、风格或短口令操作。连续用箭头浏览风格时，只保存进入前的一份风格和调色快照，独立于布局历史。还原会恢复当时的配色、内置装饰和两个子款记忆。手动改色、加载新预设、关闭或超时会结束浏览。相关测试见 `tests/obs_overlay_p06_test.cpp` 的 T5.8 至 T5.11g。
-- `PinkXP::restoreSavedSkin` 在旧数据明确指定像素复古或千禧金属、缺少有效子款时选首款。未携带风格的导入保留用户当前风格和子款。
+- `PinkXP::restoreSavedSkin` 在旧数据明确指定 Windows 经典（旧名像素复古）或千禧金属、缺少有效子款时选首款。未携带风格的导入保留用户当前风格和子款。
 - 独立版存档的 `ui.followThemeIcon`、插件状态和工坊 `ThemeSnippet` 的 `followThemeIcon` 记录图标模式。1 跟随风格，0 手选，缺失或 -1 走旧版推断。短口令扩展字段保持可选。图标编号和跟随模式分别保留。
 - 旧内置配色有 `presetIcon` 覆盖时保留手选，编号 0 也有效。旧自定义配色只存结果，无法区分主动选中同一个图标与沿用默认值，按内置配色、纹理和图标推断。仅本机启动迁移读取旧版显式偏好。
 - 后续新增字段要同时检查旧 `.settings`、宿主工程、工坊包和短口令。回归用例见 `tests/full_v37_p11_regression_test.cpp` 的 T13、T16 及 `workshop_test.cpp`、`shortcode_workshop_test.cpp`，覆盖缺字段、显式选择、部分导入与新格式往返。
@@ -522,7 +524,7 @@
 - **UI 密度缩放（v2.7.5 新增）**：`uiScale() / ui(px) / setUiScale() / uiScaleForDisplay(userArea)` —— 按屏幕逻辑分辨率自动分级（0.75~1.0），统一缩放标题栏 / 工具栏 / 模块 chrome 尺寸与正文字号，解决低分辨率屏幕上"非仪表部分过大、仪表区被压缩"的问题；支持多屏跨屏自动校准。
 - **悬停标尺公共辅助（v2.7.0 新增）**：`formatFreqHz(hz)` 格式化频率读数（`<1kHz → "xxx Hz"`，`≥1kHz → "x.x kHz"`）；`noteNameForHz(hz)` 频率 → 音名（十二平均律 A4 = 440 Hz，如 `"A4"`，越界返回空串）；`drawHoverRuler(g, canvas, pos, readout)` 在仪表区绘制十字线 + 鼠标右上方读数框（自动越界回退），供频谱类/时序类模块复用。
 - **默认主题（v2.7.0 变更）**：全局默认主题由 `winXP` 改为 `blackPink`（首次无存档启动时的缺省配色）。
-- **视觉风格（Skin）与正交背景模式（BackdropMode，v3.5.0 重构）**：`SkinId`（`pinkXP=0 / chrome=1 / modern=2 / glass=3 / neon=4 / crt=5`；历史值 `fluent=6` 兼容映射至 `modern`，`greenScreen=7` 兼容迁移至 `BackdropMode::greenScreen`，按整数持久化且**只追加不重排**）+ `BackdropMode`（`normal=0 / greenScreen=1 / transparent=2`）。`SkinCraft.h/.cpp` 提供纯数据 `SkinTokens` 令牌表与 `Craft::*` 工艺原语，将 6 套风格深度耦合到外壳及全部 16 类模块的 CPU / GL 双路径（外框总厚仍保持 2px 直角）。`applySkin` / `applyBackdropMode` 会失效桌面纹理、递增 `getAppearanceGeneration()` 并走 `notifyThemeSubscribers()`。持久化：Standalone `ui.skinId`、插件态 `skinId`（缺键不覆盖）；背景模式**不落盘**，每次启动一律回到 `normal`（旧存档残留的 `ui.backdropMode` / `backdropMode` 读取时忽略，Standalone 下次保存时清除；旧 `skinId=7` 仅迁移为 `pinkXP` 皮肤）。
+- **视觉风格（Skin）与正交背景模式（BackdropMode，v3.5.0 重构）**：`SkinId`（`pinkXP=0 / chrome=1 / modern=2 / glass=3 / neon=4 / crt=5 / pixelClassic=8`；历史值 `fluent=6` 兼容映射至 `modern`，`greenScreen=7` 兼容迁移至 `BackdropMode::greenScreen`，按整数持久化且**只追加不重排**）+ `BackdropMode`（`normal=0 / greenScreen=1 / transparent=2`）。`SkinCraft.h/.cpp` 提供纯数据 `SkinTokens` 令牌表与 `Craft::*` 工艺原语，让七个风格分类复用六种绘制工艺，覆盖模块外壳与 CPU / GL 两条绘制路径（外框总厚仍保持 2px 直角）。`applySkin` / `applyBackdropMode` 会失效桌面纹理、递增 `getAppearanceGeneration()` 并走 `notifyThemeSubscribers()`。持久化：Standalone `ui.skinId`、插件态 `skinId`（缺键不覆盖）；背景模式**不落盘**，每次启动一律回到 `normal`（旧存档残留的 `ui.backdropMode` / `backdropMode` 读取时忽略，Standalone 下次保存时清除；旧 `skinId=7` 仅迁移为 `pinkXP` 皮肤）。
 
 ---
 

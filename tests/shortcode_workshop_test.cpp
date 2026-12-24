@@ -218,7 +218,7 @@ namespace
             const auto withoutVariant = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (styled).code);
             expect (withoutVariant.isValid() && withoutVariant.package.theme.skinVariant == 0
                         && withoutVariant.package.theme.followThemeIcon == -1,
-                    "included pixel and metal skins default to their first variant");
+                    "included Windows and metal skins default to their first variant");
             for (int variant : { 0, 1 })
             {
                 styled.theme.skinVariant = variant;
@@ -236,6 +236,27 @@ namespace
             expect (excluded.isValid() && ! excluded.package.theme.includeSkin && excluded.package.theme.skinVariant == -1
                         && excluded.package.theme.followThemeIcon == 1,
                     "an icon-only suffix preserves the local skin and variant");
+        }
+
+        auto pixel = pkg;
+        pixel.theme.skinId = (int) PinkXP::SkinId::pixelClassic;
+        pixel.theme.skinVariant = 1;
+        pixel.theme.followThemeIcon = 0;
+        const auto pixelCode = y2k::preset::encodeDeskShortCode (pixel).code;
+        pixel.theme.skinVariant = -1;
+        const auto pixelRoundTrip = y2k::preset::decodeDeskShortCode (pixelCode);
+        expect (y2k::preset::encodeDeskShortCode (pixel).code == pixelCode
+                    && pixelRoundTrip.isValid() && pixelRoundTrip.package.theme.includeSkin
+                    && pixelRoundTrip.package.theme.skinId == 8 && pixelRoundTrip.package.theme.skinVariant == -1
+                    && pixelRoundTrip.package.theme.followThemeIcon == 0,
+                "Pixel Classic uses ID 8 and keeps the icon preference without a variant suffix");
+        for (const auto id : { 7, 9 })
+        {
+            pixel.theme.skinId = id;
+            const auto ignored = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (pixel).code);
+            expect (ignored.isValid() && ! ignored.package.theme.includeSkin && ignored.package.theme.skinVariant == -1
+                        && ignored.package.theme.followThemeIcon == 0,
+                    "green-screen and unknown short-code IDs leave the active skin alone");
         }
 
         // Tamper detection (flip 1 character in payload -> CRC16 must reject)

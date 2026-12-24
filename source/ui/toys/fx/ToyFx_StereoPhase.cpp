@@ -692,7 +692,7 @@ namespace
                                                              : juce::Justification::centredLeft;
                 const auto textCol = probeCol.interpolatedWith (PinkXP::readableInkOn (PinkXP::content), 0.32f)
                                          .withAlpha (0.94f * fade);
-                PinkXP::drawCachedText (g, freqPanTag, tagRc, just, 9.0f, juce::Font::bold, textCol);
+                y2ktoy::drawInstrumentTag (g, skin, freqPanTag, tagRc, just, textCol, fade);
             }
 
             for (int i = 0; i < sparkCount; ++i)

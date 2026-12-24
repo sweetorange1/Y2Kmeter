@@ -872,10 +872,11 @@ void testPresetAccordionRealDesktopPeerClicks()
         check (ws->selectVisualStyle (style::matchColoursItem) && style::matchColours()
                && ws->selectVisualStyle (4) && ! ws->isPresetRestoreBannerVisible(),
                "T5.11a Matching toggles and a repeat selection never start a style preview");
-        bool ordered = ws->selectVisualStyle (style::classic);
+        const auto pixelClassic = style::choiceId (SkinId::pixelClassic, 0);
+        bool ordered = ws->selectVisualStyle (pixelClassic) && PinkXP::getCurrentSkin() == SkinId::pixelClassic;
         const auto firstStyleBounds = ws->visiblePresetBannerBounds();
         ordered &= ! firstStyleBounds.isEmpty();
-        for (int id : { style::luna, style::silver, style::mercury, 3, 4, 5, 6, style::classic })
+        for (int id : { style::classic, style::luna, style::silver, style::mercury, 3, 4, 5, 6, pixelClassic })
         {
             ordered &= click ("style-next") && style::currentChoice() == id;
             ordered &= PinkXP::getCurrentThemeSpec().titleIcon == 7 && ! PinkXP::followsThemeIcon();
@@ -885,7 +886,7 @@ void testPresetAccordionRealDesktopPeerClicks()
         ordered &= ws->visiblePresetBannerBounds().isEmpty();
         ws->setHideRestoreBannerForCapture (false);
         check (ordered && ! ws->visiblePresetBannerBounds().isEmpty(),
-               "T5.11b Both directions wrap through eight finishes in menu order, respecting icon and capture mode");
+               "T5.11b Both directions wrap through nine finishes in menu order, respecting icon and capture mode");
         check (click ("style-restore") && ! ws->isPresetRestoreBannerVisible()
                && PinkXP::getCurrentSkin() == SkinId::glass && PinkXP::getSkinVariant (SkinId::pinkXP) == 1
                && PinkXP::getSkinVariant (SkinId::chrome) == 1 && PinkXP::getCurrentThemeSpec().canonicalEquals (custom)

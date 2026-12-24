@@ -78,7 +78,7 @@ namespace recface
     void panel (Graphics& g, Box r, Ink bg, Ink top, Ink edgeCol)
     {
         const auto skin = PinkXP::getCurrentSkin ();
-        if (skin == PinkXP::SkinId::crt || skin == PinkXP::SkinId::pinkXP)
+        if (skin == PinkXP::SkinId::crt || PinkXP::usesPixelBevel (skin))
         {
             rect (g, r, skin == PinkXP::SkinId::crt ? PinkXP::sel : mix (edgeCol, black, .63f));
             rect (g, r.reduced (1), black);
@@ -205,7 +205,7 @@ namespace recface
         auto drum = mix (content, black, .87f);
         auto ink = hot ? Craft::readableAccentOn (chartAnchor, drum, 5.f) : mix (white, chartAnchor, .23f);
         if (getCurrentSkin () == SkinId::crt) ink = sel;
-        const float radius = getCurrentSkin () == SkinId::pinkXP || getCurrentSkin () == SkinId::crt ? 0.f : 3.f;
+        const float radius = usesPixelBevel (getCurrentSkin ()) || getCurrentSkin () == SkinId::crt ? 0.f : 3.f;
         gradBox (g, seat, radius, hot ? ink : mix (content, white, .25f), edge);
         auto inner = seat.reduced (1);
         gradBox (g, inner, radius, black, mix (drum, white, .13f));
@@ -321,7 +321,7 @@ namespace recface
         rect (g, {x + 2, cy - h / 4 + 2, w - 4, h / 2}, dark);
         int bandH = jmax (3, h / 13);
         std::array<Ink, 4> stripes{hex (0xffaf32), hex (0xfa5b23), hex (0xd7303f), hex (0x6d3b61)};
-        if (crt || skin == SkinId::pinkXP)
+        if (crt || usesPixelBevel (skin))
             stripes = {mix (sel, white, .25f), sel, mix (sel, black, .32f), mix (sel, black, .58f)};
         else if (neon || skin == SkinId::glass)
             stripes = {sel, mix (sel, chartAnchor, .62f), chartAnchor, accent2};

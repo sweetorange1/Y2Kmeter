@@ -601,8 +601,8 @@ namespace
                 const int lx = juce::jlimit (roll.getX() + 4, roll.getRight() - 84,
                                              juce::roundToInt (origin.x + (fromKey ? 8.0f : -40.0f)));
                 const int ly = juce::jlimit (roll.getY() + 2, roll.getBottom() - 16, juce::roundToInt (cy) - 16);
-                PinkXP::drawCachedText (g, noteTag, juce::Rectangle<int> (lx, ly, 80, 14), juce::Justification::centredLeft,
-                                        9.0f, juce::Font::bold, noteCol.interpolatedWith (PinkXP::hl, 0.35f).withAlpha (0.92f * fade));
+                y2ktoy::drawInstrumentTag (g, skin, noteTag, { lx, ly, 80, 14 }, juce::Justification::centredLeft,
+                                           noteCol.interpolatedWith (PinkXP::hl, 0.35f).withAlpha (0.92f * fade), fade);
             }
         }
 

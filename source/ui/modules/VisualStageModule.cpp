@@ -2622,7 +2622,7 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                                      { "Orbital Ring", "Sonic Sonar", "Wireframe 3D", "Polar Wave",
                                        "Lissajous Rose", "Vortex Tunnel", "Gravity Nebula", "Prism Kaleido" },
                                      y2k::help::make ("Visual mode",
-                                                      "Choose from 8 polar audio visualizers -- each transforms orthogonally with your active Skin (6 styles) & Theme."))
+                                                      "Choose from 8 polar visualizers. Each adapts to your style and color palette."))
                        .in ("Visual"));
 
     out.push_back (ParamDef::choice ("polar_wireShape", "3D geometry",

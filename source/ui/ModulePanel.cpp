@@ -2875,7 +2875,7 @@ void ModulePanel::paint(juce::Graphics& g)
         auto tb = getTitleBarBounds();
         if (g.clipRegionIntersects (tb.withHeight (tb.getHeight() + 1)))
         {
-            PinkXP::drawPinkTitleBar(g, tb, titleText, 12.0f);
+            PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType);
 
             // 标题栏下沿分割线（凸出边框外 1px；霓虹风格下是灯管亮色，让光漏进内容区）
             g.setColour(PinkXP::titleBarDividerColour());

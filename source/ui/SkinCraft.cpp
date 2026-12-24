@@ -403,6 +403,7 @@ namespace PinkXP
                 case SkinId::glass:  return 3;
                 case SkinId::neon:   return 4;
                 case SkinId::crt:    return 5;
+                case SkinId::pixelClassic:
                 case SkinId::pinkXP:
                 default:             return 0;
             }

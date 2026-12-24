@@ -1,11 +1,12 @@
 #pragma once
 
 // ==========================================================
-// ToySkinRig.h —— 6-Skin Orthogonal Physics & Rendering Primitives
+// ToySkinRig.h —— Toybox physics & rendering primitives
 //
 //   Zero-allocation, deterministic, full-framerate (60–240 FPS) header-only
-//   physics & skin-distinct rendering primitives for all 22 modules × 6 skins:
-//     0. pinkXP : Full-framerate smooth float physics + 1px-snapped crisp pixel craft
+//   Six motion models, seven visual families. Keep the old pinkXP seed and
+//   trajectories for Pixel Classic and both Windows desktops.
+//     0. pinkXP : 1px pixel craft or classic desktop controls
 //     1. chrome : Y2K CNC machined liquid-mercury spheres & specular bevel blades
 //     2. modern : Precision mastering-studio damped springs & Vernier calipers
 //     3. glass  : Buoyant refractive crystal bubbles, caustics & prism dispersion
@@ -17,6 +18,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/i18n/Localisation.h"
 #include "source/ui/Paper.h"
 #include <algorithm>
 #include <array>
@@ -39,6 +41,7 @@ namespace y2ktoy
     {
         switch (PinkXP::getCurrentSkin())
         {
+            case PinkXP::SkinId::pixelClassic:
             case PinkXP::SkinId::pinkXP: return ToySkin::pinkXP;
             case PinkXP::SkinId::chrome: return ToySkin::chrome;
             case PinkXP::SkinId::modern:
@@ -49,6 +52,40 @@ namespace y2ktoy
             case PinkXP::SkinId::greenScreen:
             default:                     return ToySkin::pinkXP;
         }
+    }
+
+    // Actors keep their motion model. Resolve the desktop finish at paint
+    // time so an in-flight pixel actor also follows a live skin change.
+    inline bool isWindowsDesktopToy() noexcept
+    {
+        return PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP;
+    }
+
+    // Both desktop finishes use a UI font that keeps the case of Hz and dB.
+    inline juce::Font desktopReadoutFont()
+    {
+        return PinkXP::getNoteFont (juce::jlimit (12.f, 16.f, 14.f * PinkXP::uiScale()));
+    }
+
+    // Preserve each instrument's own text and movement. Compact tags fit
+    // inside the existing actor damage margins, even near the canvas edge.
+    inline void drawInstrumentTag (juce::Graphics& g, ToySkin skin, const juce::String& label,
+                                   juce::Rectangle<int> area, juce::Justification alignment,
+                                   juce::Colour ink, float fade)
+    {
+        if (skin == ToySkin::pinkXP && isWindowsDesktopToy())
+        {
+            const auto paper = area.expanded (3, 1);
+            ink = juce::Colour (0xff201f18).withAlpha (fade);
+            g.setColour (juce::Colour (0xffffffdf).withAlpha (fade));
+            g.fillRect (paper);
+            g.setColour (ink);
+            g.drawRect (paper, 1);
+            g.setFont (PinkXP::getNoteFont (juce::jmin (13.f, (float) area.getHeight())));
+            g.drawFittedText (y2k::tr (label), area, alignment, 1, .8f);
+            return;
+        }
+        PinkXP::drawCachedText (g, label, area, alignment, 9.f, juce::Font::bold, ink);
     }
 
     // ---- Deterministic Zero-Alloc Micro-RNG (xorshift32) ----
@@ -134,7 +171,7 @@ namespace y2ktoy
     };
 
     // ==========================================================
-    // 0) SkinId::pinkXP —— Smooth 60–240 FPS 1px Arcade Pixel Craft
+    // 0) Shared pixel motion, separate Pixel Classic and Windows finishes
     //    (Paint-time 1px integer lattice ONLY — NEVER quantize physics state
     //     and NEVER skip display frames!)
     // ==========================================================
@@ -148,6 +185,50 @@ namespace y2ktoy
         return { std::round (p.x), std::round (p.y) };
     }
 
+    // 1px dotted marquee. Draw a light keyline under the dashes so it
+    // stays visible over both a dark trace and a bright canvas.
+    inline void drawDesktopSelection (juce::Graphics& g, juce::Rectangle<int> r,
+                                      juce::Colour colour, float alpha, float tint = .10f)
+    {
+        if (r.isEmpty() || alpha <= .01f) return;
+        const int l = r.getX(), t = r.getY(), w = r.getWidth(), h = r.getHeight();
+        if (tint > 0.f)
+        {
+            g.setColour (colour.withAlpha (alpha * tint));
+            g.fillRect (r);
+        }
+        g.setColour (juce::Colours::white.withAlpha (.72f * alpha));
+        g.drawRect (r, 1);
+        g.setColour (colour.interpolatedWith (juce::Colours::black, .27f).withAlpha (alpha));
+        const int pitch = juce::jmax (4, (juce::jmax (w, h) + 71) / 72);
+        for (int x = 0; x < w; x += pitch)
+        {
+            const int n = juce::jmin (pitch / 2, w - x);
+            g.fillRect (l + x, t, n, 1);
+            g.fillRect (l + x, t + h - 1, n, 1);
+        }
+        for (int y = 1; y < h - 1; y += pitch)
+        {
+            const int n = juce::jmin (pitch / 2, h - 1 - y);
+            g.fillRect (l, t + y, 1, n);
+            g.fillRect (l + w - 1, t + y, 1, n);
+        }
+    }
+
+    inline void drawDesktopHandle (juce::Graphics& g, juce::Rectangle<int> r,
+                                   juce::Colour colour, float a)
+    {
+        const int x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
+        g.setColour (colour.interpolatedWith (juce::Colours::black, .48f).withAlpha (a));
+        g.fillRect (r);
+        if (w < 3 || h < 3) return;
+        g.setColour (juce::Colours::white.withAlpha (a));
+        g.fillRect (x, y, w - 1, 1);
+        g.fillRect (x, y, 1, h - 1);
+        g.setColour (colour.interpolatedWith (PinkXP::btnFace, .35f).withAlpha (a));
+        g.fillRect (r.reduced (1));
+    }
+
     inline void drawPixelSpark (juce::Graphics& g, float x, float y,
                                 juce::Colour col, float alpha, int pxSize = 2, bool hardShadow = true)
     {
@@ -156,6 +237,14 @@ namespace y2ktoy
         const int sz = juce::jmax (1, pxSize);
         const int ix = static_cast<int> (std::lround (x)) - sz / 2;
         const int iy = static_cast<int> (std::lround (y)) - sz / 2;
+        if (isWindowsDesktopToy())
+        {
+            g.setColour (col.withAlpha (alpha));
+            g.fillRect (ix, iy, sz + 1, 1);
+            if (hardShadow)
+                g.fillRect (ix, iy + 1, 1, sz);
+            return;
+        }
         if (hardShadow)
         {
             g.setColour (PinkXP::dark.withAlpha (0.82f * alpha));
@@ -170,7 +259,8 @@ namespace y2ktoy
     {
         if (alpha <= 0.01f)
             return;
-        const int sz = juce::jlimit (1, 3, pxThickness);
+        const bool desktop = isWindowsDesktopToy();
+        const int sz = desktop ? 1 : juce::jlimit (1, 3, pxThickness);
         int x0 = static_cast<int> (std::lround (a.x));
         int y0 = static_cast<int> (std::lround (a.y));
         const int x1 = static_cast<int> (std::lround (b.x));
@@ -186,7 +276,7 @@ namespace y2ktoy
         g.setColour (col.withAlpha (alpha));
         for (int step = 0; step <= maxSteps * stride; ++step)
         {
-            if ((step % stride) == 0)
+            if ((step % stride) == 0 && (! desktop || ((step / stride) & 3) < 2))
                 g.fillRect (x0 - sz / 2, y0 - sz / 2, sz, sz);
             if (x0 == x1 && y0 == y1)
                 break;
@@ -206,6 +296,14 @@ namespace y2ktoy
         const int y  = static_cast<int> (std::lround (r.getY()));
         const int w  = juce::jmax (sz * 2, static_cast<int> (std::lround (r.getWidth())));
         const int h  = juce::jmax (sz * 2, static_cast<int> (std::lround (r.getHeight())));
+        if (isWindowsDesktopToy())
+        {
+            if (juce::jmin (w, h) < 9)
+                drawDesktopHandle (g, { x, y, w, h }, col, alpha);
+            else
+                drawDesktopSelection (g, { x, y, w, h }, col, alpha);
+            return;
+        }
 
         if (hardShadow)
         {
@@ -229,6 +327,13 @@ namespace y2ktoy
         const int icx = static_cast<int> (std::lround (cx));
         const int icy = static_cast<int> (std::lround (cy));
         const int rad = juce::jmax (2, static_cast<int> (std::lround (radius)));
+        if (isWindowsDesktopToy())
+        {
+            const int halfHeight = juce::jmax (2, rad * 2 / 3);
+            drawDesktopSelection (g, { icx - rad, icy - halfHeight, 2 * rad + 1, 2 * halfHeight + 1 },
+                                  col, alpha, .04f);
+            return;
+        }
         const int cut = juce::jmax (1, rad * 3 / 10);
         const int spn = rad - cut;
 
@@ -264,6 +369,19 @@ namespace y2ktoy
         const int x1 = juce::jmax (x0 + sz, static_cast<int> (std::lround (r.getRight())));
         const int y1 = juce::jmax (y0 + sz, static_cast<int> (std::lround (r.getBottom())));
 
+        if (isWindowsDesktopToy())
+        {
+            // Short separated blocks, filled from the meter's base.
+            const int pitch = juce::jmax (5, (y1 - y0 + 95) / 96);
+            g.setColour (col.interpolatedWith (PinkXP::sel, .45f).withAlpha (alpha));
+            for (int y = y1; y > y0; y -= pitch)
+            {
+                const int height = juce::jmin (pitch - 1, y - y0);
+                g.fillRect (x0, y - height, x1 - x0, height);
+            }
+            return;
+        }
+
         g.setColour (col.withAlpha (alpha));
         int rowIdx = 0;
         for (int y = y0; y < y1 && rowIdx < 96; y += sz, ++rowIdx)
@@ -282,6 +400,11 @@ namespace y2ktoy
         const int ix = static_cast<int> (std::lround (cx));
         const int iy = static_cast<int> (std::lround (cy));
         const int hs = juce::jmax (2, halfSize);
+        if (isWindowsDesktopToy())
+        {
+            drawDesktopHandle (g, { ix - hs, iy - hs, hs * 2 + 1, hs * 2 + 1 }, fillCol, alpha);
+            return;
+        }
         g.setColour (PinkXP::dark.withAlpha (0.85f * alpha));
         g.fillRect (ix - hs + 1, iy - hs + 1, hs * 2 + 1, hs * 2 + 1);
         g.setColour (borderCol.withAlpha (alpha));

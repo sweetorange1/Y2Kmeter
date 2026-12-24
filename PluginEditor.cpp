@@ -10881,7 +10881,11 @@ static juce::Image workspaceLogoForSkin (PinkXP::SkinId skin)
     };
     static_assert (std::size (artwork) == (size_t) PinkXP::SkinId::crt + 1);
     static std::array<juce::Image, std::size (artwork)> images;
-    const auto index = (size_t) PinkXP::skinFromInt ((int) skin);
+    // Pixel Classic and Windows Classic share the original pixel artwork.
+    // Persisted skin IDs also contain retired slots and aren't artwork indices.
+    const auto resolved = PinkXP::skinFromInt ((int) skin);
+    const auto index = PinkXP::usesPixelBevel (resolved) ? size_t (0) : (size_t) resolved;
+    if (index >= images.size()) return {};
     auto& image = images[index];
     if (image.isNull())
     {

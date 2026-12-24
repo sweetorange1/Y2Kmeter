@@ -1998,6 +1998,8 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
     };
 
     const AlignmentCase cases[] = {
+        { "pixel_classic_dark_125x",  PinkXP::SkinId::pixelClassic, PinkXP::ThemeId::blackPink, 1.0, false },
+        { "pixel_classic_light_150x", PinkXP::SkinId::pixelClassic, PinkXP::ThemeId::bubblegum, 2.0, false },
         { "pinkXP_dark_125x",       PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink,   1.0, false },
         { "pinkXP_light_125x",      PinkXP::SkinId::pinkXP, PinkXP::ThemeId::bubblegum,   1.0, false },
         { "pinkXP_dark_100x",       PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink,   0.0, false },
@@ -2092,8 +2094,8 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
 
         // In pinkXP (pixelBevel) and chrome, y=0, y=1, y=2 match tightly; across all 6 skins,
         // outer top frame y=0..1 must NOT be overwritten by titlebar color and y=2 must match titlebar top edge!
-        const int maxOuterTol = (c.skin == PinkXP::SkinId::pinkXP) ? 2 : 32;
-        const int maxTitleTol = (c.skin == PinkXP::SkinId::pinkXP) ? 2 : 24;
+        const int maxOuterTol = PinkXP::usesPixelBevel (c.skin) ? 2 : 32;
+        const int maxTitleTol = PinkXP::usesPixelBevel (c.skin) ? 2 : 24;
 
         check (d0 <= maxOuterTol && d1 <= maxOuterTol,
                (std::string ("TopEdge[") + c.name + "]: outer 2px top frame (y=0..1) aligns with ModulePanel"
@@ -2104,7 +2106,7 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
 
         // Preserve the real frame contrast. The pale Bubblegum bevel has a
         // 20-level edge, so a fixed floor of 24 would reject an exact match.
-        if (c.skin == PinkXP::SkinId::pinkXP || c.skin == PinkXP::SkinId::chrome)
+        if (PinkXP::usesPixelBevel (c.skin) || c.skin == PinkXP::SkinId::chrome)
         {
             const int referenceContrast = colourDiff (refY0, refY2);
             const int playerContrast = colourDiff (waY0, waY2);

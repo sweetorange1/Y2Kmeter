@@ -54,6 +54,7 @@ namespace PinkXP
         inline const y2kpal::BuiltinPresetDef* builtin (SkinId skin, int variant)
         {
             if (variant != 0) return nullptr;
+            if (skin == SkinId::pixelClassic) return y2kpal::findBuiltinPresetSpec ((int) ThemeId::blackPink);
             if (skin == SkinId::neon) return y2kpal::findBuiltinPresetSpec ((int) ThemeId::cyberLilac);
             if (skin == SkinId::crt)  return y2kpal::findBuiltinPresetSpec ((int) ThemeId::jungle);
             return nullptr;

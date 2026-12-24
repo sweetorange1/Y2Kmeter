@@ -4,13 +4,13 @@
 //   added across v3.7.0, P10, v3.7.x real-hardware fixes (#1-#5), and P11:
 //
 //   T1: Palette Studio HueRing REAL mouseDown -> 10x mouseDrag -> mouseUp
-//       while painting a FULL multi-module Workspace across ALL 6 Skins
+//       while painting a FULL multi-module Workspace across all skins
 //       (direct regression against drawMeterCellUncached stack-overflow crash!).
 //   T2: Real-Time Theme Color Sync on ALL 4 Language Dropdowns + Toolbar
 //       ComboBoxes (dark <-> light & during live HueRing drag, checking both
 //       textColourId and rendered pixels).
 //   T3: Preset Accordion Scrollbar PinkXPLookAndFeel & Theme-Color Parity
-//       (dark vs light rendered pixel diff across all 6 skins) + Exhaustive
+//       (dark vs light rendered pixel diff across all skins) + Exhaustive
 //       Audit of ALL 101 Built-In Layout Presets (85 standard + 16 Stick),
 //       search filtering, Layout-ONLY invariant & pre-preset restore banner.
 //   T4: Transparent / Green Screen / Transparent Click-Through 6-Checkbox
@@ -41,6 +41,7 @@
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/PresetAccordionPopup.h"
@@ -56,6 +57,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -344,7 +346,7 @@ void runAllTests (const juce::File& dumpDir)
 
     // ========================================================================
     // T1: Palette Studio HueRing REAL mouseDown -> 10x mouseDrag -> mouseUp
-    //     + Full-Workspace Paint across ALL 6 Skins (Zero Stack Overflow Crash!)
+    //     + Full-Workspace Paint across all skins (Zero Stack Overflow Crash!)
     // ========================================================================
     {
         applyStyle ("zh-CN", PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP);
@@ -365,24 +367,16 @@ void runAllTests (const juce::File& dumpDir)
         bool livePreviewEntered   = false;
         bool livePreviewExited    = false;
         bool hueActuallyShifted   = false;
-        bool allSixSkinsPaintedOk = true;
+        bool allSkinsPaintedOk = true;
 
         if (ring != nullptr)
         {
             const auto centre = ring->getLocalBounds().getCentre();
             const float radius = (float) juce::jmin (ring->getWidth(), ring->getHeight()) * 0.36f;
 
-            const PinkXP::SkinId allSkins[] = {
-                PinkXP::SkinId::pinkXP,
-                PinkXP::SkinId::chrome,
-                PinkXP::SkinId::modern,
-                PinkXP::SkinId::glass,
-                PinkXP::SkinId::neon,
-                PinkXP::SkinId::crt
-            };
-
-            for (auto skin : allSkins)
+            for (const auto& info : PinkXP::getAllSkins())
             {
+                const auto skin = info.id;
                 PinkXP::applySkin (skin);
                 const auto selBefore = PinkXP::sel;
 
@@ -410,7 +404,7 @@ void runAllTests (const juce::File& dumpDir)
                         pal.paintEntireComponent (g, true);
                     }
                     if (! frame.isValid())
-                        allSixSkinsPaintedOk = false;
+                        allSkinsPaintedOk = false;
 
                     if (doDump && skin == PinkXP::SkinId::modern && step == 3)
                         savePng (frame, dumpDir.getChildFile ("01_palette_huering_live_drag_modern.png"));
@@ -427,9 +421,9 @@ void runAllTests (const juce::File& dumpDir)
         }
         pal.dismiss();
 
-        check (livePreviewEntered && livePreviewExited && hueActuallyShifted && allSixSkinsPaintedOk
+        check (livePreviewEntered && livePreviewExited && hueActuallyShifted && allSkinsPaintedOk
                && ! PinkXP::isThemeLivePreviewActive(),
-               "T1.2 HueRing real mouseDown/mouseDrag/mouseUp + full-workspace paint across all 6 skins (0 crash)",
+               "T1.2 HueRing real mouseDown/mouseDrag/mouseUp + full-workspace paint across all skins (0 crash)",
                "enter=" + juce::String (livePreviewEntered ? 1 : 0)
                + " exit=" + juce::String (livePreviewExited ? 1 : 0)
                + " shift=" + juce::String (hueActuallyShifted ? 1 : 0));
@@ -545,10 +539,11 @@ void runAllTests (const juce::File& dumpDir)
         const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt" };
         bool logosOk = true;
         juce::String logoDiff;
-        for (int idx : { 0, 1, 2, 3, 4, 5, 0 })
+        for (int idx : { 8, 0, 1, 2, 3, 4, 5, 8 })
         {
             PinkXP::applySkin (PinkXP::skinFromInt (idx));
-            const auto key = juce::String ("workspace_") + artNames[idx] + "_png";
+            const auto* name = artNames[idx == 8 ? 0 : idx];
+            const auto key = juce::String ("workspace_") + name + "_png";
             int size = 0;
             const auto* data = BinaryData::getNamedResource (key.toRawUTF8(), size);
             auto art = data ? y2k::winwic::decodeMemorySafe (data, (size_t) size) : juce::Image {};
@@ -574,11 +569,11 @@ void runAllTests (const juce::File& dumpDir)
                      || std::abs (drawn.getGreen() - target.getGreen()) > 4
                      || std::abs (drawn.getBlue() - target.getBlue()) > 4) ++missed;
                 }
-            logoDiff << artNames[idx] << " " << missed << "/" << changed << " ";
+            logoDiff << name << " " << missed << "/" << changed << " ";
             logosOk &= changed > 200 && missed * 20 < changed;
-            dumpImage (actual, "logo-" + juce::String (idx) + "-" + artNames[idx]);
+            dumpImage (actual, "logo-" + juce::String (idx) + "-" + name);
         }
-        check (logosOk, "T3.1b All six skin logos match their source after live skin changes and return to Pixel XP", logoDiff);
+        check (logosOk, "T3.1b Seven skins select six logos and both classics share the pixel artwork", logoDiff);
 
         {
             ModulePanel panel (ModuleType::spectrum);
@@ -638,9 +633,9 @@ void runAllTests (const juce::File& dumpDir)
             bool hoverOk = true, pressOk = true;
             for (auto theme : { PinkXP::ThemeId::blackPink, PinkXP::ThemeId::paperGrey })
             {
-                for (int idx = 0; idx < 6; ++idx)
+                for (const auto& info : PinkXP::getAllSkins())
                 {
-                    applyStyle ("zh-CN", theme, PinkXP::skinFromInt (idx));
+                    applyStyle ("zh-CN", theme, info.id);
                     const auto offHover = pin (false, true, false);
                     const auto onHover = pin (true, true, false);
                     hoverOk &= distinct (offHover, onHover) && distinct (offHover, pin (true, false, false));
@@ -654,10 +649,11 @@ void runAllTests (const juce::File& dumpDir)
                     }
                 }
             }
-            check (hoverOk, "T3.1h Pin hover preserves the latch on six skins, dark and light");
+            check (hoverOk, "T3.1h Pin hover preserves the latch on all skins, dark and light");
             check (pressOk, "T3.1i Liquid Glass pin has separate idle, hover and press feedback");
-            check (PinkXP::skinFromInt (3) == PinkXP::SkinId::glass
-                   && y2k::tr (PinkXP::getAllSkins()[3].displayName) == juce::String::fromUTF8 ("液态玻璃"),
+            PinkXP::applySkin (PinkXP::skinFromInt (3));
+            check (PinkXP::getCurrentSkin() == PinkXP::SkinId::glass
+                   && y2k::ui::skinMenu::currentName() == juce::String::fromUTF8 ("液态玻璃"),
                    "T3.1j Liquid Glass retains saved skin ID 3 and has the new Chinese name");
         }
 
@@ -1900,8 +1896,9 @@ void testTitleVariants()
     };
 
     bool iconsOk = true, tintOk = true, boundsOk = true;
-    for (auto skin : { SkinId::pinkXP, SkinId::chrome, SkinId::glass, SkinId::modern, SkinId::neon, SkinId::crt })
+    for (const auto& info : getAllSkins())
     {
+        const auto skin = info.id;
         applyStyle ("zh-CN", ThemeId::starlight, skin);
         initCustomTypeface (loadActiveTypeface());
         for (int v = 0; v < (skin == SkinId::pinkXP || skin == SkinId::chrome ? 2 : 1); ++v)
@@ -1954,7 +1951,7 @@ void testTitleVariants()
         }
     }
     setFollowsThemeIcon (wasFollowing);
-    check (iconsOk, "T14.1 Eight finishes respect manual icons, opt into module marks and restore the chosen icon");
+    check (iconsOk, "T14.1 Nine finishes respect manual icons, opt into module marks and restore the chosen icon");
     check (boundsOk, "T14.2 Metal module headers stay slimmer than the app caption and contain all button targets");
     check (tintOk, "T14.3 Both metal finishes respond to same-brightness palette changes across all three bars");
 }
@@ -2046,20 +2043,23 @@ void testSkinVariantMenuAndState()
         juce::PopupMenu popup;
         menu::addChoices (popup);
         const auto& skins = getAllSkins();
-        if (skins.size() != 6 || popup.getNumItems() != 7) return false;
+        constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5 };
+        if (skins.size() != std::size (storedIds) || popup.getNumItems() != 8) return false;
         juce::PopupMenu::MenuItemIterator rows (popup);
         const int ids[] = { menu::classic, menu::luna, menu::silver, menu::mercury };
         const char* names[] = { "经典桌面", "月神桌面", "镜面冰银", "液态水银" };
-        for (int i = 0; i < 6; ++i)
+        for (size_t i = 0; i < skins.size(); ++i)
         {
             if (! rows.next()) return false;
             const auto& row = rows.getItem();
-            const auto& skin = skins[(size_t) i];
-            if ((int) skin.id != i || row.isTicked != (getCurrentSkin() == skin.id)
+            const auto& skin = skins[i];
+            if ((int) skin.id != storedIds[i] || row.isTicked != (getCurrentSkin() == skin.id)
                 || ! row.text.contains (y2k::tr (skin.displayName))) return false;
-            if (i >= 2)
+            if (i == 0 && row.text != juce::String::fromUTF8 ("像素经典")) return false;
+            if (i == 1 && ! row.text.startsWith (juce::String::fromUTF8 ("Windows 经典"))) return false;
+            if (skin.id != SkinId::pinkXP && skin.id != SkinId::chrome)
             {
-                if (row.subMenu != nullptr || row.itemID != i + 1) return false;
+                if (row.subMenu != nullptr || row.itemID != storedIds[i] + 1) return false;
                 continue;
             }
             if (row.itemID != 0 || row.subMenu == nullptr || row.subMenu->getNumItems() != 2) return false;
@@ -2070,8 +2070,9 @@ void testSkinVariantMenuAndState()
                                || children.getItem().itemID != 0)) return false;
                 if (! children.next()) return false;
                 const auto& child = children.getItem();
-                if (child.itemID != ids[i * 2 + v] || child.customComponent == nullptr
-                    || child.text != juce::String::fromUTF8 (names[i * 2 + v])
+                const int index = (skin.id == SkinId::pinkXP ? 0 : 2) + v;
+                if (child.itemID != ids[index] || child.customComponent == nullptr
+                    || child.text != juce::String::fromUTF8 (names[index])
                     || child.isTicked != (getCurrentSkin() == skin.id && v == getSkinVariant (skin.id))
                     || (child.isTicked && ! row.text.contains (child.text))) return false;
             }
@@ -2082,9 +2083,11 @@ void testSkinVariantMenuAndState()
     };
 
     const auto initial = getAppearanceGeneration();
-    check (menuMatches() && ! menu::applyChoice (0) && ! menu::applyChoice (100)
+    const std::vector<int> order { 9, menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6 };
+    check (menuMatches() && menu::browseOrder() == order
+           && ! menu::applyChoice (0) && ! menu::applyChoice (7) && ! menu::applyChoice (8) && ! menu::applyChoice (100)
            && getAppearanceGeneration() == initial,
-           "T13.1 Six ordered skin rows, four translated samples, opening or cancelling never applies");
+           "T13.1 Seven ordered rows and nine choices skip retired IDs, cancellation and backdrop actions");
 
     const auto matches = [] (SkinId current, int pixel, int metal)
     {
@@ -2096,10 +2099,13 @@ void testSkinVariantMenuAndState()
            && getAppearanceGeneration() == initial && menuMatches(),
            "T13.1b Matching defaults on and toggling it leaves current colours intact");
     bool refresh = true;
-    for (int id : { menu::luna, menu::silver, menu::mercury, menu::classic })
+    for (int id : { menu::luna, 9, menu::silver, menu::mercury, menu::classic })
     {
         const auto before = getAppearanceGeneration();
         refresh &= menu::applyChoice (id) && getAppearanceGeneration() != before && menuMatches();
+        if (id == 9)
+            refresh &= matches (SkinId::pixelClassic, 1, 0) && ! PinkXP::Desktop::enabled()
+                       && menu::currentChoice() == 9 && menu::currentName() == juce::String::fromUTF8 ("像素经典");
         const auto after = getAppearanceGeneration();
         refresh &= menu::applyChoice (id) && getAppearanceGeneration() == after;
     }
@@ -2109,11 +2115,11 @@ void testSkinVariantMenuAndState()
 
     applyTheme (ThemeId::paperGrey);
     bool retained = true;
-    for (int id : { 3, 4, 5, 6 })
+    for (int id : { 9, 3, 4, 5, 6 })
         retained &= menu::applyChoice (id) && matches (skinFromInt (id - 1), 0, 1) && menuMatches();
     check (retained && menu::applyChoice (menu::mercury) && matches (SkinId::chrome, 0, 1)
            && getCurrentThemeId() == ThemeId::paperGrey && getBackdropMode() == BackdropMode::transparent,
-           "T13.3 Both choices survive a palette change and all four single-style skins");
+           "T13.3 Both choices survive a palette change and all five single-style skins");
 
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
     auto processor = std::make_unique<Y2KmeterAudioProcessor>();
@@ -2155,6 +2161,12 @@ void testSkinVariantMenuAndState()
         compatible &= matches (skinFromInt (id), id, 1 - id) && followsThemeIcon() == (id == 1);
     }
     check (compatible, "T13.6 Legacy plugin states reset only the loaded family and respect a manual icon at index zero");
+    restoreSkin (SkinId::pixelClassic, 1, 1);
+    processor->getStateInformation (data);
+    restoreSkin (SkinId::pinkXP, 0, 0);
+    processor->setStateInformation (data.getData(), (int) data.getSize());
+    check (matches (SkinId::pixelClassic, 1, 1) && getSkinVariant (SkinId::pixelClassic) == 0,
+           "T13.7 VST3 keeps Pixel Classic separate from the remembered Luna and Mercury finishes");
     menu::setMatchColours (wasMatching);
 }
 
@@ -2190,7 +2202,7 @@ void testStyleMigrationAndMatching()
     applyThemeFromSpec (manual, "My palette");
     menu::setMatchColours (true);
     bool matched = true;
-    for (int choice : { menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6 })
+    for (int choice : menu::browseOrder())
     {
         const auto previous = getCurrentThemeSpec();
         matched &= menu::applyChoice (choice);
@@ -2199,6 +2211,8 @@ void testStyleMigrationAndMatching()
         if (! spec) { matched = false; continue; }
         spec->titleIcon = 7;
         matched &= getCurrentThemeSpec().canonicalEquals (*spec) && ! followsThemeIcon();
+        if (skin == SkinId::pixelClassic)
+            matched &= getCurrentThemeId() == ThemeId::blackPink;
         if (choice == 5 || choice == 6)
             matched &= getCurrentThemeId() == (choice == 5 ? ThemeId::cyberLilac : ThemeId::jungle);
         if (choice == 3)
@@ -2214,7 +2228,7 @@ void testStyleMigrationAndMatching()
         matched &= menu::applyChoice (choice) && generation == getAppearanceGeneration();
         matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
     }
-    check (matched, "T16.2 All eight matching palettes preserve manual icons and support colour undo");
+    check (matched, "T16.2 All nine matching palettes preserve manual icons and support colour undo");
     if (auto modern = skinPaletteSpec (SkinId::modern, 0))
     {
         applySkin (SkinId::modern);
@@ -2263,6 +2277,17 @@ void testStyleMigrationAndMatching()
                                     : "T16.3b Old CRT Workshop palette stays intact");
     }
     theme.skinId = (int) SkinId::pinkXP;
+    theme.skinVariant = 1;
+    check (ed->applyWorkshopPresetPackage (legacy, err, options) && getCurrentSkin() == SkinId::pinkXP
+           && getSkinVariant (SkinId::pinkXP) == 1 && getCurrentThemeId() == ThemeId::starlight,
+           "T16.3c Old Workshop skin 0 and variant 1 still open Luna Desktop");
+    theme.skinId = (int) SkinId::pixelClassic;
+    theme.skinVariant = -1;
+    check (ed->applyWorkshopPresetPackage (legacy, err, options) && getCurrentSkin() == SkinId::pixelClassic
+           && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
+           && getCurrentThemeId() == ThemeId::starlight && followsThemeIcon(),
+           "T16.3d Pixel Classic imports keep the Workshop palette and both local variant choices");
+    theme.skinId = (int) SkinId::pinkXP;
     theme.includeSkin = false;
     theme.decorActive = true;
     theme.presetIcon = 0;
@@ -2297,6 +2322,15 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
            "T16.7 New local archives preserve icon intent, both variants and edited colours");
+    applySkin (SkinId::pixelClassic);
+    const bool savedPixel = ed->exportLocalSettingsFileFromEditor (file, err);
+    restoreSkin (SkinId::pinkXP, 0, 0);
+    applyTheme (ThemeId::paperGrey);
+    restoreThemeIconMode (1);
+    check (savedPixel && ed->hotLoadLocalArchiveFile (file, err) && getCurrentSkin() == SkinId::pixelClassic
+           && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
+           && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
+           "T16.8 Pixel Classic archives keep edited colours and the manual icon even with matching enabled");
 }
 
 void testToolbarReadoutMargins()
@@ -2341,6 +2375,64 @@ void testToolbarReadoutMargins()
            "labels=" + juce::String (samples));
 }
 
+void testLunaCaptionButtons()
+{
+    using namespace PinkXP;
+    using Glyph = PinkXP::Desktop::Glyph;
+    const auto oldScale = uiScale();
+    applyStyle ("zh-CN", ThemeId::winXP, SkinId::pinkXP);
+    applySkinVariant (SkinId::pinkXP, 1);
+    setUiScale (1.f);
+    bool edgesOk = true, statesOk = true;
+    for (float dpi : { 1.f, 1.25f, 1.5f, 1.75f, 2.f })
+    {
+        // Odd origins leave the straight edges between pixels at fractional DPI.
+        const juce::Rectangle<int> bounds (3, 5, 16, 16);
+        const auto render = [&] (Glyph glyph, bool hover = false, bool down = false, bool active = false)
+        {
+            juce::Image image (juce::Image::ARGB, 48, 48, true, juce::SoftwareImageType {});
+            juce::Graphics g (image);
+            g.addTransform (juce::AffineTransform::scale (dpi));
+            PinkXP::Desktop::drawAction (g, { bounds, glyph, hover, down, active });
+            return image;
+        };
+        const int x = juce::roundToInt (bounds.getX() * dpi);
+        const int y = juce::roundToInt (bounds.getY() * dpi);
+        const int n = juce::roundToInt (bounds.getWidth() * dpi);
+        const juce::Rectangle<int> key (x, y, n, n);
+        const auto distinct = [&] (const juce::Image& a, const juce::Image& b)
+        {
+            return countDifferentPixels (a, b, key) > 16;
+        };
+        for (auto glyph : { Glyph::settings, Glyph::popOut, Glyph::dock, Glyph::close })
+        {
+            const auto normal = render (glyph);
+            const auto hover = render (glyph, true);
+            statesOk &= distinct (normal, hover) && distinct (hover, render (glyph, true, true));
+            for (int i = n / 3; i < n * 2 / 3; ++i)
+            {
+                edgesOk &= normal.getPixelAt (x + i, y) == juce::Colours::white
+                        && normal.getPixelAt (x + i, y + n - 1) == juce::Colours::white
+                        && normal.getPixelAt (x, y + i) == juce::Colours::white
+                        && normal.getPixelAt (x + n - 1, y + i) == juce::Colours::white
+                        && normal.getPixelAt (x + i, y - 1).isTransparent()
+                        && normal.getPixelAt (x - 1, y + i).isTransparent();
+            }
+        }
+        statesOk &= distinct (render (Glyph::popOut), render (Glyph::dock));
+        for (auto glyph : { Glyph::settings, Glyph::pin })
+        {
+            const auto onHover = render (glyph, true, false, true);
+            statesOk &= distinct (onHover, render (glyph, true))
+                     && distinct (onHover, render (glyph, false, false, true))
+                     && distinct (onHover, render (glyph, true, true, true));
+        }
+    }
+    setUiScale (oldScale);
+    check (edgesOk, "T18.1 Luna caption keylines stay solid and aligned at 100-200% DPI");
+    check (statesOk, "T18.2 Luna separates pop-out, dock and latched controls from hover and press");
+}
+
 } // namespace
 
 int main (int /*argc*/, char** /*argv*/)
@@ -2369,6 +2461,7 @@ int main (int /*argc*/, char** /*argv*/)
         testPaletteLinkedChrome();
         testStyleMigrationAndMatching();
         testToolbarReadoutMargins();
+        testLunaCaptionButtons();
     }
 
     if (gFailures > 0)

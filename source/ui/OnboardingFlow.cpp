@@ -246,7 +246,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight       = SpotlightKind::themeAndSkin;
                 d.action          = ActionKind::openPalette;
                 d.titleKey        = "DESK SETUP (2/4)";
-                d.bodyKey         = "Pick any swatch or click SKIN to switch 6 visual styles & Transparent backdrop. Press Ctrl+P anytime for click-through!";
+                d.bodyKey         = "Choose a color swatch or click SKIN to change the style or background. Press Ctrl+P for click-through.";
                 d.actionButtonKey = "Open Palette";
             }
             else if (d.stepIndex == 2)

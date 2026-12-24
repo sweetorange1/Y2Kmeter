@@ -7,6 +7,7 @@
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/i18n/Localisation.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace y2k::ui::skinMenu
@@ -217,11 +218,14 @@ namespace y2k::ui::skinMenu
             return true;
         }
 
-        const bool pixel = result == classic || result == luna;
-        const bool metal = result == silver || result == mercury;
-        if (! pixel && ! metal && (result < 3 || result > 6))
+        // Menu order is independent of the saved IDs. Ignore legacy IDs and
+        // unrelated actions instead of resolving them to a fallback skin.
+        const auto& ids = browseOrder();
+        if (std::find (ids.begin(), ids.end(), result) == ids.end())
             return false;
 
+        const bool pixel = result == classic || result == luna;
+        const bool metal = result == silver || result == mercury;
         const auto skin = pixel ? PinkXP::SkinId::pinkXP : metal ? PinkXP::SkinId::chrome
                                                                  : PinkXP::skinFromInt (result - 1);
         const int variant = pixel ? result - classic : metal ? result - silver : -1;

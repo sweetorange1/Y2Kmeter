@@ -5,6 +5,7 @@
 #include "source/ui/palette/ThemeSpec.h"
 
 namespace y2kpal { struct GeneratedTheme; }
+enum class ModuleType;
 
 // ==========================================================
 // Pink XP · 像素复古风（Win95/98 + 粉色主题）
@@ -116,7 +117,8 @@ namespace PinkXP
     juce::Rectangle<int> drawPinkTitleBar(juce::Graphics& g,
                                           juce::Rectangle<int> bounds,
                                           const juce::String& title,
-                                          float fontHeight = 11.0f);
+                                          float fontHeight = 11.0f,
+                                          const ModuleType* module = nullptr);
 
     // 标题栏下沿分割线的颜色（调用方在 drawPinkTitleBar 之后自己画 1~2px）。
     //   · 默认 = pinkXP 的深色硬线（dark）；
@@ -839,15 +841,21 @@ namespace PinkXP
     // ======================================================
     enum class SkinId
     {
-        pinkXP = 0,   // 像素复古（Win95/XP 2px 硬斜角，默认，纯正 1998-2002 像素工艺）
+        pinkXP = 0,   // Windows 经典（保留旧 ID 和经典桌面 / 月神桌面两种子款）
         chrome = 1,   // 千禧金属（拉丝金属渐变 + 镜面高光 + 铬质标题栏）
         modern = 2,   // 现代简约（演播室极简：1px 细描边 + 微抬升边 + 4-5px 圆角 + 轻 Mica 桌面）
         glass  = 3,   // 玻璃（窗口内模拟毛玻璃：纵向通透渐变 + 上沿镜面高光 + 半透明细边；全部不透明绘制）
         neon   = 4,   // 霓虹赛博（深色桌面 + 透视网格 + 发光灯管描边 + 彩色辉光阴影）
         crt    = 5,   // CRT 终端（磷光单色描边 + 扫描线 + 暗角；等宽终端字体）
         fluent = 6,   // [已合并至 modern] 保留枚举整数兼容旧存档；skinFromInt(6) / applySkin(6) 均映射至 modern
-        greenScreen = 7 // [已迁移至 BackdropMode::greenScreen] 保留枚举整数兼容旧存档；applySkin(7) 切背景模式不改视觉风格
+        greenScreen = 7, // [已迁移至 BackdropMode::greenScreen] 保留枚举整数兼容旧存档；applySkin(7) 切背景模式不改视觉风格
+        pixelClassic = 8 // 像素经典（独立风格，无子款）
     };
+
+    inline constexpr bool usesPixelBevel (SkinId id) noexcept
+    {
+        return id == SkinId::pinkXP || id == SkinId::pixelClassic;
+    }
 
     struct SkinInfo
     {
@@ -855,7 +863,7 @@ namespace PinkXP
         const char* displayName;   // 英文源文案（翻译键）
     };
 
-    // 返回全部 6 套纯视觉风格（背景模式 BackdropMode 与视觉风格完全正交）
+    // 按菜单顺序返回全部 7 套纯视觉风格，与持久化 ID 顺序无关。
     const std::vector<SkinInfo>& getAllSkins();
     SkinId getCurrentSkin() noexcept;
     // 越界 / 未知值 / 遗留 greenScreen(7) 回退 pinkXP(0)；遗留 fluent(6) 映射至 modern(2)
@@ -883,7 +891,7 @@ namespace PinkXP
     bool skinUsesFlatControls (SkinId id) noexcept;
 
     // ======================================================
-    // 背景模式（BackdropMode）—— 与 6 套视觉风格及所有配色主题 100% 正交
+    // 背景模式（BackdropMode）—— 与视觉风格及所有配色主题 100% 正交
     //   · normal                  : 非绿幕模式（正常不透明桌面与外壳）
     //   · greenScreen             : 绿幕模式（#00FF00 纯绿抠像，完整继承当前视觉风格的仪表工艺与字体）
     //   · transparent             : 透明模式（真透明覆层 + 悬停显露交互，完整继承当前视觉风格）

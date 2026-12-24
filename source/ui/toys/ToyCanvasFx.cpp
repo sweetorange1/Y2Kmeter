@@ -1,5 +1,6 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/ToySkinRig.h"
 
 // ==========================================================
 // ToyCanvasFx —— 画布"表情喷泉"（§8.1）
@@ -92,6 +93,105 @@ namespace
     }
 }
 
+// Canvas feedback is deliberately separate from module readouts. It only
+// observes a press that already passed isEmptyCanvasPoint and the Toybox gate.
+ToyDirector::DesktopSelection::DesktopSelection()
+{
+    setInterceptsMouseClicks (false, false);
+    setWantsKeyboardFocus (false);
+    setAccessible (false);
+}
+
+void ToyDirector::stepDesktopSelection (float dt)
+{
+    if (! desktopSelection_) return;
+    auto& s = *desktopSelection_;
+    const auto canvas = editor.getLocalArea (&workspace, workspace.getCanvasArea());
+    s.age += dt;
+    if (! spraying_)
+        s.released += dt;
+    if (canvas.isEmpty() || s.released >= .30f || ! y2ktoy::isWindowsDesktopToy())
+    {
+        desktopSelection_.reset();
+        return;
+    }
+
+    const auto p = canvas.getConstrainedPoint (sprayPos_.roundToInt());
+    const auto delta = p - s.origin;
+    const bool dragged = delta.getDistanceFromOrigin() >= PinkXP::ui (4);
+    const float t = juce::jlimit (0.f, 1.f, (s.released - .07f) / .23f);
+    const float close = t * t * (3.f - 2.f * t);
+    const float grow = juce::jmin (1.f, .28f + 7.f * s.age);
+    const auto size = [=] (int dist, int initial, int limit)
+    {
+        const int span = dragged ? juce::jlimit (PinkXP::ui (6), PinkXP::ui (limit), std::abs (dist))
+                                 : juce::roundToInt (grow * PinkXP::ui (initial));
+        return juce::jmax (2, juce::roundToInt ((1.f - close) * span));
+    };
+    const int w = size (delta.x, 38, 112), h = size (delta.y, 23, 68);
+    const int x = dragged ? (delta.x >= 0 ? p.x - w : p.x) : p.x - w / 2;
+    const int y = dragged ? (delta.y >= 0 ? p.y - h : p.y) : p.y - h / 2;
+    const auto box = canvas.getIntersection ({ x, y, w, h });
+    juce::Rectangle<int> hint;
+    const int hw = PinkXP::ui (92), hh = PinkXP::ui (19), gap = PinkXP::ui (8);
+    if ((dragged || s.age - s.released > .28f) && canvas.getWidth() >= hw + 4 && canvas.getHeight() >= hh + gap * 2)
+    {
+        const int top = box.getY() - gap - hh;
+        const int hy = top >= canvas.getY() ? top : box.getBottom() + gap;
+        hint = juce::Rectangle<int> (p.x + gap, hy, hw, hh).constrainedWithin (canvas.reduced (2));
+        if (hint.intersects (box) || hint.expanded (gap / 2).contains (p))
+            hint = {};
+    }
+    const float opacity = 1.f - close;
+    if (s.box == box && s.hint == hint && s.opacity == opacity && s.isShowing())
+        return;
+    s.box = box;
+    s.hint = hint;
+    s.opacity = opacity;
+    if (! hint.isEmpty())
+        s.label = dragged ? juce::String (std::abs (delta.x)) + " x " + juce::String (std::abs (delta.y))
+                          : juce::String (p.x - canvas.getX()) + ", " + juce::String (p.y - canvas.getY());
+    collectExclusionRects (s.exclusions);
+    s.setBounds (box.getUnion (hint).expanded (2).getIntersection (canvas));
+    s.repaint();
+}
+
+void ToyDirector::DesktopSelection::paint (juce::Graphics& g)
+{
+    // Work in editor coordinates so the dotted edge and its shadow always
+    // land on whole pixels, even when we flip the hint below the selection.
+    g.setOrigin (-getX(), -getY());
+    for (const auto& r : exclusions)
+        g.excludeClipRegion (r);
+    const auto blue = PinkXP::sel.interpolatedWith (juce::Colour (0xff1258da), .37f);
+    y2ktoy::drawDesktopSelection (g, box, blue, opacity, .14f);
+    if (released > .07f && box.getHeight() > 4)
+    {
+        g.setColour (blue.withAlpha (opacity));
+        g.fillRect (box.withHeight (juce::jmin (PinkXP::ui (4), box.getHeight())));
+    }
+    if (hint.isEmpty()) return;
+
+    g.setColour (juce::Colours::black.withAlpha (.26f * opacity));
+    g.fillRect (hint.translated (2, 2));
+    g.setColour (juce::Colour (0xffffffdf).withAlpha (opacity));
+    g.fillRect (hint);
+    g.setColour (juce::Colour (0xff22211b).withAlpha (opacity));
+    g.drawRect (hint);
+    auto text = hint.reduced (PinkXP::ui (4), 1);
+    const int side = PinkXP::ui (11);
+    const auto info = text.removeFromLeft (side).withSizeKeepingCentre (side, side);
+    g.setColour (juce::Colour (0xff082292).withAlpha (opacity));
+    g.fillRect (info);
+    g.setColour (juce::Colours::white.withAlpha (opacity));
+    const int stem = juce::jmax (1, side / 7);
+    g.fillRect (info.getCentreX(), info.getY() + side / 5, stem, stem);
+    g.fillRect (info.getCentreX(), info.getCentreY(), stem, side / 3);
+    g.setColour (juce::Colour (0xff181810).withAlpha (opacity));
+    g.setFont (y2ktoy::desktopReadoutFont());
+    g.drawFittedText (label, text, juce::Justification::centred, 1, .8f);
+}
+
 // ==========================================================
 // EmojiParticle —— 自由 emoji 粒子（§7.2 自由 actor）
 // ==========================================================
@@ -116,6 +216,7 @@ struct EmojiParticle : public ToyActor
     int   maxBounces = 2;
     int   bounces = 0;
     bool  rainbow = false;
+    bool  desktopItem = false;
     bool  performanceSimplified = false;
 
     EmojiId id = EmojiId::Sparkles;
@@ -219,6 +320,7 @@ struct EmojiParticle : public ToyActor
     {
         age += dt;
         if (age >= ttl) { alive = false; return; }
+        if (desktopItem && ! y2ktoy::isWindowsDesktopToy()) { alive = false; return; }
 
         const float prevY = pos.y;
 
@@ -308,9 +410,9 @@ struct EmojiParticle : public ToyActor
             alive = false;
 
         // 透明闪烁（Twinkle）
-        if (liquid)
+        if (liquid || desktopItem)
         {
-            const auto fade = juce::jlimit (0.f, 1.f, (ttl - age) * 4.f);
+            const auto fade = juce::jlimit (0.f, 1.f, (ttl - age) * (desktopItem ? 6.f : 4.f));
             alpha = fade * fade * (3.f - 2.f * fade);
         }
         else if (alphaFlicker > 0.0f)
@@ -438,6 +540,45 @@ struct EmojiParticle : public ToyActor
 // ==========================================================
 // 喷发实现（挂到 ToyDirector）
 // ==========================================================
+namespace
+{
+    constexpr std::array<EmojiId, 5> desktopObjects {
+        EmojiId::Paperclip, EmojiId::Floppy, EmojiId::Folder, EmojiId::Hourglass, EmojiId::Desktop
+    };
+
+    // A short, ordered fan of upright shell icons. Use exactly the same
+    // physics for both Windows styles, irrespective of the desktop pattern.
+    void emitDesktopItems (ToyDirector& dir, juce::Point<float> at, int& cursor,
+                           bool held, float boost)
+    {
+        const auto scale = dir.uiScale();
+        const int count = held ? 1 : (int) dir.getLevel() + 1;
+        const auto canvas = dir.editor.getLocalArea (&dir.workspace, dir.workspace.getCanvasArea());
+        const bool nearTop = canvas.contains (at.roundToInt()) && at.y - canvas.getY() < 40.f * scale;
+        const auto kick = (nearTop ? 45.f : 190.f + 48.f * dir.audioEnergy())
+                        * scale * juce::jlimit (.8f, 1.25f, boost);
+        for (int i = 0; i < count; ++i)
+        {
+            if (dir.clock->freeActors.size() >= 20) break;
+            const float u = held ? ((cursor % 2 == 0) ? -.45f : .45f)
+                                 : (2.f * (float) i / (float) (count - 1) - 1.f);
+            auto p = std::make_unique<EmojiParticle> (desktopObjects[(size_t) cursor]);
+            cursor = (cursor + 1) % (int) desktopObjects.size();
+            p->desktopItem = true;
+            p->pos = at;
+            p->vel = { u * scale * (82.f + 14.f * (float) count), -kick * (1.f - .14f * u * u) };
+            p->gravity = (nearTop ? 350.f : 615.f) * scale;
+            p->maxBounces = 1;
+            p->ttl = held ? .74f : .91f;
+            p->sizeTier = ! held && i == 0 ? 1 : 0;
+            p->drawSize = dir.atlas->drawSize ((EmojiAtlas::Size) p->sizeTier);
+            if (canvas.contains (at.roundToInt()))
+                p->rainClipBounds = canvas;
+            dir.clock->freeActors.push_back (std::move (p));
+        }
+    }
+}
+
 static void spawnFountain (ToyDirector& dir, juce::Point<float> at, float charge, bool rainbow)
 {
     using DP = PinkXP::DesktopPattern;
@@ -511,6 +652,13 @@ static void spawnFountain (ToyDirector& dir, juce::Point<float> at, float charge
 // 小爆发（C-2 持续喷，1~2 个），向上小角度
 void ToyDirector::spawnSmallBurst (juce::Point<float> at, float speedBoost)
 {
+    if (y2ktoy::isWindowsDesktopToy())
+    {
+        emitDesktopItems (*this, at, desktopItemIndex_, true, speedBoost);
+        if (isGlToyActive()) requestGlToyFrame();
+        else ensureOverlay();
+        return;
+    }
     const PinkXP::Theme& theme = PinkXP::getCurrentTheme();
     const juce::Array<EmojiId> pool = poolFor (theme.id);
     if (pool.isEmpty()) return;
@@ -544,7 +692,10 @@ void ToyDirector::spawnSmallBurst (juce::Point<float> at, float speedBoost)
 void ToyDirector::spawnCanvasFountain (juce::Point<float> editorPos, float charge)
 {
     const bool rainbow = (level_ == ToyLevel::Party);
-    spawnFountain (*this, editorPos, charge, rainbow);
+    if (y2ktoy::isWindowsDesktopToy())
+        emitDesktopItems (*this, editorPos, desktopItemIndex_, false, 1.f + charge);
+    else
+        spawnFountain (*this, editorPos, charge, rainbow);
     ++totalPokes_;
 
     // 性能日志（节流：粒子堆积时每秒最多一条，供持续点击场景比对）
@@ -606,16 +757,20 @@ std::unique_ptr<ToyActor> makeConfettiRainParticle (juce::Point<float> at,
                                                     ToyDirector& dir, bool rainbow,
                                                     juce::Rectangle<int> clipBounds)
 {
-    auto p = std::make_unique<EmojiParticle> (EmojiId::PartyPopper);
+    const bool desktop = y2ktoy::isWindowsDesktopToy();
+    auto p = std::make_unique<EmojiParticle> (desktop
+        ? desktopObjects[(size_t) juce::Random::getSystemRandom().nextInt ((int) desktopObjects.size())]
+        : EmojiId::PartyPopper);
+    p->desktopItem = desktop;
     p->pos = at;
     p->vel = velocity;
     p->ttl = 4.0f;
     p->gravity = 1500.0f * dir.uiScale();
     p->damping = 0.05f;
     p->platformEnabled = false;
-    p->rainbow = rainbow;
+    p->rainbow = rainbow && ! desktop;
     p->rainClipBounds = clipBounds;
-    p->sizeTier = juce::Random::getSystemRandom().nextInt (2);
+    p->sizeTier = desktop ? 0 : juce::Random::getSystemRandom().nextInt (2);
     p->drawSize = dir.atlas->drawSize ((EmojiAtlas::Size) p->sizeTier);
     return p;
 }

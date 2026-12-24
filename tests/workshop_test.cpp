@@ -320,6 +320,24 @@ namespace
                     && ! imported.theme.includeSkin && imported.theme.skinVariant == -1
                     && imported.theme.followThemeIcon == 1, "palette may carry its icon mode without changing skins");
         }
+
+        pkg.theme.includeSkin = true;
+        pkg.theme.skinId = (int) PinkXP::SkinId::pixelClassic;
+        pkg.theme.skinVariant = 1; // a remembered Luna setting must not leak into Pixel Classic
+        pkg.theme.followThemeIcon = 0;
+        const auto pixel = buildPayloadXml (pkg);
+        expect (! pixel.contains ("skinVariant=") && parsePayloadXml (pixel, imported, err)
+                && imported.theme.includeSkin && imported.theme.skinId == 8
+                && imported.theme.skinVariant == -1 && imported.theme.followThemeIcon == 0,
+                "Pixel Classic survives Workshop XML without a Windows variant or icon override");
+        for (const auto id : { 7, 9, 80 })
+        {
+            pkg.theme.skinId = id;
+            expect (parsePayloadXml (buildPayloadXml (pkg), imported, err)
+                    && ! imported.theme.includeSkin && imported.theme.skinVariant == -1
+                    && imported.theme.followThemeIcon == 0,
+                    "legacy green screen and unknown IDs cannot replace the local skin");
+        }
     }
 
     void testPackageRoundTripAndSecurity()

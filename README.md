@@ -16,7 +16,7 @@
 
 ## 概述
 
-**Y2Kmeter** 是一款面向音乐制作人、主播与音频爱好者的开源专业音频分析仪，默认呈现经典的 **Windows 95-XP 像素复古粉色（Pink XP）** 视觉风格，并提供 **6 套深度耦合模块工艺的视觉皮肤**（像素复古 / 千禧金属 / 现代简约 / 玻璃 / 霓虹赛博 / CRT 终端）与**正交背景模式**（正常 / 绿幕抠像 / 真透明）。支持 **VST3、AU 和独立应用（Standalone）** 三种形态，全模块嵌入态与脱离浮动窗口均走统一 OpenGL 渲染管线；Standalone Windows 版原生支持**定向程序音频采集（Application Audio Capture）**。
+**Y2Kmeter** 是一款面向音乐制作人、主播与音频爱好者的开源专业音频分析仪，新安装默认使用**像素经典**。七种风格可与正常、绿幕抠像和真透明三种背景模式自由组合。支持 **VST3、AU 和独立应用（Standalone）** 三种形态，全模块嵌入态与脱离浮动窗口均走统一 OpenGL 渲染管线；Standalone Windows 版原生支持**定向程序音频采集（Application Audio Capture）**。
 
 > 分类：Analyzer / Fx | BundleID：`cn.iisaacbeats.Y2Kmeter` | 开源协议：GPL-3.0
 
@@ -45,7 +45,7 @@
 
 ## 视觉风格、背景模式与布局预设
 
-- **6 套全模块耦合视觉皮肤**：像素复古（Pixel Retro）、千禧金属（Millennium Chrome）、现代简约（Modern Studio）、玻璃（Frosted Glass）、霓虹赛博（Neon Cyber）、CRT 终端（CRT Terminal），配合 12 套预设配色与 OKLCH 调色工作室（Palette Studio）。
+- **七种风格，九套外观**。像素经典保留硬边按钮与像素粒子。Windows 经典下的经典桌面和月神桌面共用选框与读数条。千禧金属有镜面冰银和液态水银两种材质，另有现代简约、液态玻璃、霓虹赛博和 CRT 终端。切换风格时可选择保留当前配色。
 - **正交背景模式（SKIN 二级菜单）**：正常（Normal）/ 绿幕抠像（Green Screen）/ 真透明（Transparent，Windows 采用 DWM 硬件透明合成），切入绿幕或透明时自动继承当前皮肤的全部仪表质感。
 - **场景化布局预设**：涵盖「日常与桌面」「混音与音频分析」「视觉与直播」「全屏指挥台」共 14 套预设 + 4 套 Stick 驻留吸附条；任意模块均可脱离为独立浮动窗口，并与主工作区共享统一 OpenGL 渲染与外观。
 - **Standalone 音频源与系统托盘**：支持麦克风输入、整机系统输出回环（Windows WASAPI Loopback / macOS ScreenCaptureKit），以及 **Windows 10 2004+ 定向程序音频采集**（仅采集指定应用及其子进程声音）；原生支持系统托盘常驻与单实例唤醒（关闭默认最小化到托盘，已脱离的浮动模块不受影响，无浮窗时智能待机暂停音频采集）。

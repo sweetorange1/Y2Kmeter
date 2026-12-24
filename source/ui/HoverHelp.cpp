@@ -257,7 +257,7 @@ namespace y2k::help
                 return make (name,
                     "8-mode polar audio visualizer with orthogonal Skin & Theme craft (spawns with a random curated mode).\n"
                     "Modes: Orbital Ring, Sonic Sonar, Wireframe 3D/4D, Polar Wave, Lissajous Rose, Vortex Tunnel, Gravity Nebula, and Prism Kaleido.\n"
-                    "Switch Skins (Pixel XP / Chrome / Modern / Glass / Neon / CRT) and Themes to transform geometry, lighting, and bezel motifs. Interactive: drag 3D wireframes or rose curves, or hold to attract gravity particles.");
+                    "Change the style and colors to update the geometry, lighting and frame. Drag 3D wireframes or rose curves, or hold to attract particles.");
 
             case ModuleType::winampPlayer:
                 return make (name,

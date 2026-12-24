@@ -14,7 +14,7 @@
 //
 //   设计铁律：
 //     1. 模块外框厚度维持 2px 直角（与既有内缩布局 & GL 挖洞几何严格一致）；
-//     2. Pixel XP（SkinId::pinkXP）坚持 1998-2002 硬件像素工艺：
+//     2. 像素经典与 Windows 经典（pixelClassic / pinkXP）坚持 1998-2002 硬件像素工艺：
 //        0px 圆角、2px 硬斜角、整数 Bresenham 线/圆弧/圆盘、锐利像素 LED、
 //        像素点阵网格、硬阴影 —— 零柔焦高斯雾与现代圆胶囊；
 //     3. Green Screen（SkinId::greenScreen）零绿幕污染：无凹槽框、无未点亮底格、

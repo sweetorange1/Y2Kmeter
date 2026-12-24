@@ -1,20 +1,14 @@
 // ============================================================================
 // tests/toybox_orthogonal_matrix_test.cpp
-//   All-Module x 6-Skin (22 x 6 = 132) Orthogonal Toybox Click Interaction,
+//   All-Module x 9-Style (22 x 9 = 198) Orthogonal Toybox Click Interaction,
 //   Hold-Read Decoupling, Universal Settings Toggle & Floating Z-Order Suite:
 //
-//   M1 [Hard Law #1 - 22 Modules x 6 Skins = 132 Orthogonal Click Effects]:
-//      Under a SINGLE fixed ThemeId (ThemeId::aquaPearl -> identical palette
-//      colours across all 6 skins!), triggers Toybox click on every one of the
-//      22 surviving ModulePanel classes across all 6 visual skins (pinkXP,
-//      chrome, modern, glass, neon, crt), steps deterministic dt to t = 0.12s,
-//      renders ONLY ModuleToyState::paint(g) onto a blank transparent
-//      SoftwareImageType canvas, and verifies:
-//        - 132/132 non-empty click animations;
-//        - 6/6 pairwise-distinct rendered overlay pixel hashes per module
-//          (proving genuine 6-skin geometry/physics distinctiveness rather
-//          than mere palette recolouring);
-//        - 0 steady-state idle residue after actor TTL expiry.
+//   M1: All 22 ModulePanel classes x 9 appearances, with the same palette.
+//      Step the actual module actors to t = 0.12s, then hash the isolated
+//      overlay. The 7 families must stay distinct even without the extra
+//      Windows drag marquee. Classic and Luna share a motion model, as
+//      do the two chrome variants. All actors must expire after their TTL.
+//      Y2KM_TOY_SCREENSHOTS optionally exports actual panel renders.
 //
 //   M2 [Hard Law #3 - Universal Default-ON Per-Module Settings Toggle]:
 //      Verifies all 22 modules default to isToyInteractionEnabled() == true,
@@ -196,6 +190,8 @@ struct ScopedHermeticState
 {
     PinkXP::SkinId       origSkin;
     PinkXP::ThemeId      origTheme;
+    int                  origDesktop = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    int                  origMetal   = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
     PinkXP::BackdropMode origBackdrop;
     float                origScale;
     juce::String         origLang;
@@ -213,7 +209,7 @@ struct ScopedHermeticState
     {
         juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
         PinkXP::applyBackdropMode (origBackdrop);
-        PinkXP::applySkin (origSkin);
+        PinkXP::restoreSkin (origSkin, origDesktop, origMetal);
         PinkXP::applyTheme (origTheme);
         PinkXP::setUiScale (origScale);
         if (origLang.isNotEmpty())
@@ -254,17 +250,24 @@ constexpr std::array<ModuleSpec, 22> kAll22Modules {{
     { ModuleType::trackCard,     "TrackCard"     },
 }};
 
-constexpr std::array<PinkXP::SkinId, 6> kAll6Skins {{
-    PinkXP::SkinId::pinkXP,
-    PinkXP::SkinId::chrome,
-    PinkXP::SkinId::modern,
-    PinkXP::SkinId::glass,
-    PinkXP::SkinId::neon,
-    PinkXP::SkinId::crt
-}};
+struct ToyStyle
+{
+    PinkXP::SkinId skin;
+    int variant;
+    const char* name;
+    void apply() const { PinkXP::applySkinVariant (skin, variant); }
+};
 
-constexpr std::array<const char*, 6> kSkinNames {{
-    "pinkXP", "chrome", "modern", "glass", "neon", "crt"
+constexpr std::array<ToyStyle, 9> kStyles {{
+    { PinkXP::SkinId::pixelClassic, 0, "pixelClassic" },
+    { PinkXP::SkinId::pinkXP, 0, "classic" },
+    { PinkXP::SkinId::pinkXP, 1, "luna" },
+    { PinkXP::SkinId::chrome, 0, "mirror" },
+    { PinkXP::SkinId::chrome, 1, "mercury" },
+    { PinkXP::SkinId::modern, 0, "modern" },
+    { PinkXP::SkinId::glass, 0, "glass" },
+    { PinkXP::SkinId::neon, 0, "neon" },
+    { PinkXP::SkinId::crt, 0, "crt" }
 }};
 
 std::unique_ptr<ModulePanel> createModuleInstance (ModuleType mt, AnalyserHub& hub)
@@ -450,13 +453,13 @@ OverlayHashResult hashOverlayImage (const juce::Image& img)
 }
 
 // ============================================================================
-// M1: 22 Modules x 6 Skins = 132 Pixel-Distinct Orthogonality Gate
+// M1: 22 Modules x 9 Styles = 198 Pixel-Distinct Orthogonality Gate
 // ============================================================================
-void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& director)
+void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
 {
-    std::cout << "\n=== M1: 22 Surviving Modules x 6 Skins = 132 Pixel-Distinct Orthogonal Click Effects ===\n";
+    std::cout << "\n=== M1: 22 Modules x 9 Styles = 198 Pixel-Distinct Orthogonal Click Effects ===\n";
 
-    // Pin a SINGLE constant ThemeId across all 6 skins so ToyPalette colours are 100% identical!
+    // Pin a SINGLE constant ThemeId across all 9 styles so ToyPalette colours are 100% identical!
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
     PinkXP::setUiScale (1.0f);
@@ -464,13 +467,13 @@ void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& dir
     PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
 
     int totalCellsNonEmpty = 0;
-    int modulesAll6Distinct = 0;
+    int modulesDistinct = 0;
     bool allIdleCleanAfterTtl = true;
     juce::String firstFail;
 
     for (const auto& ms : kAll22Modules)
     {
-        // Resolve a single shared click coordinate across all 6 skins on a reference instance first
+        // Resolve a single shared click coordinate across all 9 styles on a reference instance first
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
         PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
         auto refMod = createModuleInstance (ms.type, hub);
@@ -487,11 +490,11 @@ void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& dir
             firstFail = juce::String (ms.name) + ": no valid toyAccepts point found";
 
         std::set<uint64_t> skinHashes;
-        bool moduleAll6NonEmpty = true;
+        bool moduleNonEmpty = true;
 
-        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        for (size_t si = 0; si < kStyles.size(); ++si)
         {
-            PinkXP::applySkin (kAll6Skins[si]);
+            kStyles[si].apply();
             PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl); // keep theme strictly constant!
 
             auto mod = createModuleInstance (ms.type, hub);
@@ -503,9 +506,9 @@ void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& dir
             {
                 if (! findDeterministicToyHitPoint (*mod, pt, hit))
                 {
-                    moduleAll6NonEmpty = false;
+                    moduleNonEmpty = false;
                     if (firstFail.isEmpty())
-                        firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": toyHitTest/toyAccepts missed";
+                        firstFail = juce::String (ms.name) + "/" + kStyles[si].name + ": toyHitTest/toyAccepts missed";
                     continue;
                 }
             }
@@ -543,13 +546,13 @@ void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& dir
             if (hr.nonZeroPx > 0)
             {
                 ++totalCellsNonEmpty;
-                skinHashes.insert (hr.hash64);
+                if (kStyles[si].variant == 0) skinHashes.insert (hr.hash64);
             }
             else
             {
-                moduleAll6NonEmpty = false;
+                moduleNonEmpty = false;
                 if (firstFail.isEmpty())
-                    firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": 0 painted pixels";
+                    firstFail = juce::String (ms.name) + "/" + kStyles[si].name + ": 0 painted pixels";
             }
 
             // Advance past actor TTL -> verify 0 steady-state idle actors left alive
@@ -559,29 +562,161 @@ void testM1All22ModulesBy6SkinsOrthogonality (AnalyserHub& hub, ToyDirector& dir
             {
                 allIdleCleanAfterTtl = false;
                 if (firstFail.isEmpty())
-                    firstFail = juce::String (ms.name) + "/" + kSkinNames[si] + ": actor leaked after 15s TTL";
+                    firstFail = juce::String (ms.name) + "/" + kStyles[si].name + ": actor leaked after 15s TTL";
             }
         }
 
-        if (moduleAll6NonEmpty && skinHashes.size() == 6u)
+        if (moduleNonEmpty && skinHashes.size() == 7u)
         {
-            ++modulesAll6Distinct;
+            ++modulesDistinct;
         }
         else if (firstFail.isEmpty())
         {
-            firstFail = juce::String (ms.name) + ": distinctSkinHashes=" + juce::String ((int) skinHashes.size()) + "/6";
+            firstFail = juce::String (ms.name) + ": distinctSkinHashes=" + juce::String ((int) skinHashes.size()) + "/7";
         }
     }
 
-    check (totalCellsNonEmpty == 132,
-           "M1.1 All 132 (22 Modules x 6 Skins) click effects spawn & render non-empty overlay pixels",
+    check (totalCellsNonEmpty == (int) (kAll22Modules.size() * kStyles.size()),
+           "M1.1 All 198 (22 Modules x 9 Styles) click effects spawn & render non-empty overlay pixels",
            firstFail);
-    check (modulesAll6Distinct == 22,
-           "M1.2 All 22 Modules produce 6/6 pairwise-distinct overlay geometry/physics pixel hashes across the 6 skins under a fixed ThemeId",
-           "distinctModules=" + juce::String (modulesAll6Distinct) + "/22 " + firstFail);
+    check (modulesDistinct == 22,
+           "M1.2 All 22 Modules produce 7/7 pairwise-distinct overlay hashes across the 7 families under a fixed ThemeId",
+           "distinctModules=" + juce::String (modulesDistinct) + "/22 " + firstFail);
     check (allIdleCleanAfterTtl,
-           "M1.3 All 132 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
+           "M1.3 All 198 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
            firstFail);
+}
+
+// ============================================================================
+// M1b: desktop gesture lifetime, invalidation, variant parity and real renders
+// ============================================================================
+void testDesktopToyGestures (AnalyserHub& hub, ToyDirector& director)
+{
+    uint64_t desktopDrag = 0;
+    for (const auto& style : kStyles)
+    {
+        if (! PinkXP::usesPixelBevel (style.skin)) continue;
+        style.apply();
+        PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+        SpectrumModule mod (hub);
+        warmModuleLayoutAndTelemetry (mod);
+        mod.toyState = std::make_unique<ModuleToyState> (mod, director);
+        ToyHit hit;
+        const juce::Point<int> start { 220, 145 }, end { 321, 199 };
+        const juce::String prefix = "M1b " + juce::String (style.name) + " ";
+        if (! mod.toyHitTest (start, hit))
+        {
+            check (false, prefix + "spectrum hit");
+            continue;
+        }
+        ToyContext ctx { &director, &mod, mod.toyState.get(), hit };
+        beginDesktopToyGesture (ctx, hit);
+        auto& state = *mod.toyState;
+        if (style.skin == PinkXP::SkinId::pixelClassic)
+        {
+            check (state.actors.empty(), prefix + "keeps its original actors only");
+            continue;
+        }
+        if (state.actors.size() != 1)
+        {
+            check (false, prefix + "creates one desktop gesture");
+            continue;
+        }
+        state.step (.04f);
+        const auto before = state.actors.front()->getBounds().getSmallestIntegerContainer();
+        updateDesktopToyGesture (mod, end.toFloat(), false);
+        const auto dirty = state.step (.05f);
+        const auto after = state.actors.front()->getBounds().getSmallestIntegerContainer();
+        check (before != after && dirty.contains (before) && dirty.contains (after),
+               prefix + "repaints both old and new selection bounds");
+        juce::Image image (juce::Image::ARGB, mod.getWidth(), mod.getHeight(), true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (image);
+            state.paint (g);
+        }
+        const auto overlay = hashOverlayImage (image);
+        if (desktopDrag == 0) desktopDrag = overlay.hash64;
+        check (overlay.nonZeroPx > 0 && desktopDrag == overlay.hash64, prefix + "shared desktop drag artwork");
+        updateDesktopToyGesture (mod, end.toFloat(), true);
+        for (int i = 0; i < 8; ++i) state.step (.04f);
+        check (state.actors.empty(), prefix + "drag contracts and expires on release");
+        beginDesktopToyGesture (ctx, hit);
+        beginDesktopToyGesture (ctx, hit);
+        check (state.actors.size() == 1, prefix + "repeated clicks replace the previous marquee");
+        PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+        state.step (.016f);
+        check (state.actors.empty(), prefix + "no stale marquee after changing family");
+    }
+}
+
+void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable ("Y2KM_TOY_SCREENSHOTS", {});
+    if (path.isEmpty()) return;
+    const juce::File dir (path);
+    if (! dir.createDirectory().wasOk())
+    {
+        check (false, "Create Toybox screenshot directory", path);
+        return;
+    }
+    for (const auto& style : kStyles)
+    {
+        if (! PinkXP::usesPixelBevel (style.skin)) continue;
+        style.apply();
+        PinkXP::applyMatchingSkinPalette();
+        for (auto type : { ModuleType::spectrum, ModuleType::loudness })
+        {
+            auto mod = createModuleInstance (type, hub);
+            mod->setVisible (true);
+            if (auto* spectrum = dynamic_cast<SpectrumModule*> (mod.get()))
+            {
+                spectrum->setFillStyle (SpectrumModule::FillStyle::led);
+                // SpectrumModule reads its FFT from the hub, not the frame's
+                // legacy spectrumMag. Feed the existing test signal to that path.
+                for (int i = 0; i < 8; ++i)
+                {
+                    const auto input = makeRichFrame ((uint64_t) i + 1);
+                    for (int j = 0; j + 512 <= AnalyserHub::oscilloscopeBufferSize; j += 512)
+                        hub.pushStereo (input.oscL.data() + j, input.oscR.data() + j, 512, 2);
+                }
+            }
+            warmModuleLayoutAndTelemetry (*mod, 500, 280);
+            juce::Point<int> pt;
+            ToyHit hit;
+            if (! findDeterministicToyHitPoint (*mod, pt, hit))
+            {
+                check (false, "Preview panel hit", style.name);
+                continue;
+            }
+            mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
+            ToyContext ctx { &director, mod.get(), mod->toyState.get(), hit };
+            mod->toyPoke (hit, ctx);
+            beginDesktopToyGesture (ctx, hit);
+            const auto capture = [&] (const char* phase)
+            {
+                juce::Image panel (juce::Image::ARGB, mod->getWidth(), mod->getHeight(), true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics g (panel);
+                    mod->paintEntireComponent (g, true);
+                }
+                juce::MemoryOutputStream png;
+                const auto name = juce::String (style.name) + "-" + moduleTypeToString (type) + "-" + phase + ".png";
+                check (juce::PNGImageFormat().writeImageToStream (panel, png)
+                       && dir.getChildFile (name).replaceWithData (png.getData(), png.getDataSize()),
+                       "Toybox render " + name);
+            };
+            for (int i = 0; i < 3; ++i) mod->toyState->step (.04f);
+            capture ("click");
+            if (style.skin != PinkXP::SkinId::pinkXP) continue;
+            const auto end = pt.toFloat().translated (95.f, 51.f);
+            updateDesktopToyGesture (*mod, end, false);
+            mod->toyState->step (.04f);
+            capture ("drag");
+            updateDesktopToyGesture (*mod, end, true);
+            for (int i = 0; i < 4; ++i) mod->toyState->step (.04f);
+            capture ("release");
+        }
+    }
 }
 
 // ============================================================================
@@ -966,8 +1101,10 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
     // 1. 120Hz pinkXP Zero-Frame-Skip Smoothness across all 22 modules:
     //    Stepping 12 consecutive 120Hz ticks (dt = 1/120s = 8.333ms) must advance smooth float physics
     //    on every display frame without 24-28Hz quantized clock skipping or multi-frame stalls.
+    for (const auto& style : kStyles)
     {
-        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        if (! PinkXP::usesPixelBevel (style.skin)) continue;
+        style.apply();
         PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
 
         int smoothModulesCount = 0;
@@ -1020,21 +1157,21 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
         }
 
         check (smoothModulesCount == 22,
-               "M5.1 All 22 modules animate smoothly at 120Hz under pinkXP without 24-28Hz frame-skip stalls",
+               "M5.1 All 22 modules animate smoothly at 120Hz under " + juce::String (style.name),
                "smooth=" + juce::String (smoothModulesCount) + "/22 " + smoothFail);
     }
 
-    // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock (0.00px cumulative slip across all 6 skins)
+    // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock (0.00px cumulative slip across all 9 styles)
     {
         PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
         const juce::Rectangle<int> canvas (0, 0, 640, 380);
         const juce::Point<float> startPt (420.0f, 190.0f);
-        bool all6LockedZeroSlip = true;
+        bool allLockedZeroSlip = true;
         juce::String lockFail;
 
-        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        for (size_t si = 0; si < kStyles.size(); ++si)
         {
-            PinkXP::applySkin (kAll6Skins[si]);
+            kStyles[si].apply();
             juce::Point<float> liveOdometer (100.0f, 50.0f);
             bool frozenFlag = false;
 
@@ -1064,13 +1201,13 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
             const float dyErr = std::abs ((b1.getY() - b0.getY()) - (-22.0f));
             if (dxErr > 0.05f || dyErr > 0.05f)
             {
-                all6LockedZeroSlip = false;
+                allLockedZeroSlip = false;
                 if (lockFail.isEmpty())
-                    lockFail = juce::String (kSkinNames[si]) + " dxErr=" + juce::String (dxErr) + " dyErr=" + juce::String (dyErr);
+                    lockFail = juce::String (kStyles[si].name) + " dxErr=" + juce::String (dxErr) + " dyErr=" + juce::String (dyErr);
             }
         }
-        check (all6LockedZeroSlip,
-               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 6 skins",
+        check (allLockedZeroSlip,
+               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 9 styles",
                lockFail);
     }
 
@@ -1117,7 +1254,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
                "M5.2b SpectrogramModule waterfall displacement odometer advances accurately across Left/Right/Up/Down and freezes 0.00px on hold");
     }
 
-    // 3. StereoMap PAN L/C/R Vertical Stereo Balance Probe + Frequency-Band Curve Runners + MONO Ceiling Probe across all 6 skins
+    // 3. StereoMap PAN L/C/R Vertical Stereo Balance Probe + Frequency-Band Curve Runners + MONO Ceiling Probe across all 9 styles
     {
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         const juce::Rectangle<int> plot (20, 20, 440, 240); // midY = 140
@@ -1127,13 +1264,13 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
         const juce::Colour pureLeftGreen (0xFF00FF40u);
         const juce::Colour pureRightRed  (0xFFFF1040u);
 
-        bool all6PanLcrValid = true;
-        bool all6PanVsMonoDistinct = true;
+        bool allPanLcrValid = true;
+        bool allPanVsMonoDistinct = true;
         juce::String stereoFail;
 
-        for (size_t si = 0; si < kAll6Skins.size(); ++si)
+        for (size_t si = 0; si < kStyles.size(); ++si)
         {
-            PinkXP::applySkin (kAll6Skins[si]);
+            kStyles[si].apply();
 
             auto panActor = makeStereoMapToyActor (
                 { 240.0f, 54.0f }, plot, /*isMonoMode=*/false, panCurveY,
@@ -1168,9 +1305,9 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
 
             if (upperLPixels == 0 || lowerRMirrorPixels == 0 || runnerLeftPx == 0 || runnerRightPx == 0)
             {
-                all6PanLcrValid = false;
+                allPanLcrValid = false;
                 if (stereoFail.isEmpty())
-                    stereoFail = juce::String (kSkinNames[si])
+                    stereoFail = juce::String (kStyles[si].name)
                                + " upperL=" + juce::String (upperLPixels)
                                + " lowerR=" + juce::String (lowerRMirrorPixels)
                                + " runL=" + juce::String (runnerLeftPx)
@@ -1189,14 +1326,14 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
                 monoActor->paint (g, director);
             }
             if (hashOverlayImage (panImg).hash64 == hashOverlayImage (monoImg).hash64)
-                all6PanVsMonoDistinct = false;
+                allPanVsMonoDistinct = false;
         }
 
-        check (all6PanLcrValid,
-               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 6 skins",
+        check (allPanLcrValid,
+               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 9 styles",
                stereoFail);
-        check (all6PanVsMonoDistinct,
-               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 6 skins");
+        check (allPanVsMonoDistinct,
+               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 9 styles");
     }
 }
 
@@ -1232,15 +1369,17 @@ int main()
             ed->resized();
             ToyDirector testDirector (*ed, *ed->getWorkspace(), proc.getAnalyserHub());
 
-            testM1All22ModulesBy6SkinsOrthogonality (proc.getAnalyserHub(), testDirector);
+            testM1AllModulesByStyle (proc.getAnalyserHub(), testDirector);
+            testDesktopToyGestures (proc.getAnalyserHub(), testDirector);
             testM2UniversalSettingsToggleAndPersistence (proc.getAnalyserHub(), testDirector);
             testM3HoldReadAnd3DOrbitDecoupling (proc.getAnalyserHub());
             testM4ChildControlExclusionsAndFloatingDispatch (proc, *ed, testDirector);
             testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (proc.getAnalyserHub(), testDirector);
+            exportToyPanelsIfRequested (proc.getAnalyserHub(), testDirector);
         }
     }
 
-    std::cout << "\n=== TOYBOX 22x6 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
+    std::cout << "\n=== TOYBOX 22x9 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
               << " failed=" << gFailures << " ===\n";
     if (gFailures > 0)
     {

@@ -941,7 +941,7 @@ public:
             // 视觉风格 + 背景模式（100% 正交；兼容旧存档 ui.skinId=7 遗留绿幕值）
             {
                 auto& s = getUserSettings();
-                const int  rawSkin     = s.getIntValue ("ui.skinId", (int) PinkXP::SkinId::pinkXP);
+                const int  rawSkin     = s.getIntValue ("ui.skinId", (int) PinkXP::SkinId::pixelClassic);
                 PinkXP::restoreThemeIconMode (s.getIntValue ("ui.followThemeIcon", -1), true);
                 PinkXP::restoreSavedSkin (rawSkin, s.getIntValue ("ui.pixelVariant", 0),
                                           s.getIntValue ("ui.metalVariant", 0));

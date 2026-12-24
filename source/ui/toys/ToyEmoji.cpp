@@ -192,6 +192,8 @@ namespace
                 ids.push_back (e);
         };
 
+        if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+            push ({ EmojiId::Paperclip, EmojiId::Floppy, EmojiId::Folder, EmojiId::Hourglass, EmojiId::Desktop });
         switch (id)
         {
             case T::blackPink:
@@ -712,6 +714,7 @@ EmojiAtlas::ThemeBakeParams EmojiAtlas::captureCurrentThemeParams (uint32_t epoc
 {
     ThemeBakeParams p;
     p.liquid          = PinkXP::Liquid::enabled();
+    p.windowsDesktop  = PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP;
     p.caustic         = PinkXP::accent2;
     p.midC            = p.liquid ? PinkXP::chartAnchor : PinkXP::sel;
     p.stroke          = PinkXP::ink;
@@ -1541,6 +1544,86 @@ void EmojiAtlas::bakeThemedOne (EmojiId id, Size size)
     bakeThemedSlot (id, size, captureCurrentThemeParams (ep));
 }
 
+namespace
+{
+    // Integer-grid miniature icons, baked once on the atlas worker. The real
+    // 1px stepped silhouettes and highlights survive the 18px tier on CPU/GL.
+    juce::Image desktopObjectImage (EmojiId id, int side, juce::Colour accent)
+    {
+        if (id != EmojiId::Paperclip && id != EmojiId::Floppy && id != EmojiId::Folder
+            && id != EmojiId::Hourglass && id != EmojiId::Desktop)
+            return {};
+        juce::Image img (juce::Image::ARGB, side, side, true, juce::SoftwareImageType());
+        juce::Graphics g (img);
+        const auto px = [side] (int v) { return (side * v + 8) / 16; };
+        const auto rect = [&] (int x, int y, int w, int h, juce::Colour c)
+        {
+            g.setColour (c);
+            g.fillRect (px (x), px (y), px (x + w) - px (x), px (y + h) - px (y));
+        };
+        const juce::Colour ink (0xff151a29), silver (0xffc3ccda), grey (0xff657181);
+        const juce::Colour gold (0xffefac28), yellow (0xffffe887), white (0xffffffff);
+        const auto blue = juce::Colour (0xff2251bc).interpolatedWith (accent, kEmojiPaletteTint);
+        if (id == EmojiId::Paperclip)
+        {
+            // Folded corner, text and a bent metal clip.
+            rect (2, 1, 9, 14, ink); rect (11, 4, 3, 11, ink);
+            rect (3, 2, 7, 12, white); rect (10, 5, 3, 9, white);
+            rect (11, 2, 1, 2, ink); rect (12, 3, 1, 1, ink);
+            rect (10, 2, 1, 2, silver); rect (11, 3, 1, 1, silver);
+            rect (10, 5, 3, 1, silver); rect (12, 6, 1, 8, silver);
+            rect (4, 8, 7, 1, blue); rect (4, 10, 7, 1, grey); rect (4, 12, 4, 1, grey);
+            rect (4, 1, 1, 5, grey); rect (5, 5, 2, 1, grey);
+            rect (6, 3, 1, 2, grey); rect (5, 1, 1, 4, silver);
+        }
+        else if (id == EmojiId::Floppy)
+        {
+            rect (1, 1, 12, 14, ink); rect (13, 2, 1, 13, ink); rect (14, 3, 1, 12, ink);
+            rect (2, 2, 11, 12, blue); rect (13, 3, 1, 11, blue);
+            rect (2, 2, 1, 11, juce::Colour (0xff729aff));
+            rect (4, 2, 8, 5, ink); rect (5, 2, 7, 4, silver); rect (9, 2, 2, 3, ink);
+            rect (4, 8, 8, 6, white); rect (4, 8, 8, 1, juce::Colour (0xffdc4157));
+            rect (5, 10, 6, 1, silver); rect (5, 12, 4, 1, silver); rect (13, 12, 1, 1, ink);
+        }
+        else if (id == EmojiId::Folder)
+        {
+            rect (1, 2, 6, 2, ink); rect (1, 4, 13, 10, ink);
+            rect (2, 3, 4, 2, yellow); rect (2, 5, 11, 8, gold);
+            rect (3, 5, 9, 3, white); rect (2, 7, 13, 6, ink);
+            rect (3, 8, 11, 5, yellow); rect (3, 8, 11, 1, white);
+            rect (3, 12, 11, 1, gold); rect (13, 9, 1, 3, gold);
+            rect (4, 10, 4, 1, juce::Colour (0xfffff8c5));
+        }
+        else if (id == EmojiId::Hourglass)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                rect (2, i == 0 ? 1 : 13, 12, 2, ink);
+                rect (3, i == 0 ? 2 : 13, 10, 1, grey);
+            }
+            for (int y = 3; y <= 12; ++y)
+            {
+                const int inset = juce::jlimit (0, 3, juce::jmin (y - 4, 11 - y));
+                rect (3 + inset, y, 10 - 2 * inset, 1, ink);
+                rect (4 + inset, y, 8 - 2 * inset, 1, white);
+            }
+            rect (5, 5, 6, 1, gold); rect (6, 6, 4, 1, gold);
+            rect (7, 7, 1, 4, gold); rect (6, 11, 4, 1, gold); rect (5, 12, 6, 1, gold);
+        }
+        else
+        {
+            rect (1, 1, 14, 11, ink); rect (2, 2, 12, 9, silver);
+            rect (2, 2, 12, 1, white); rect (2, 3, 1, 8, white);
+            rect (3, 3, 10, 7, ink); rect (4, 4, 8, 5, blue);
+            rect (4, 4, 8, 1, juce::Colour (0xff73d2f5));
+            rect (5, 5, 1, 1, white); rect (11, 10, 2, 1, juce::Colour (0xff018947));
+            rect (5, 12, 6, 2, ink); rect (3, 13, 10, 2, ink);
+            rect (6, 12, 4, 1, grey); rect (4, 13, 8, 1, silver);
+        }
+        return img;
+    }
+}
+
 void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& params)
 {
     const int i = (int) id;
@@ -1552,6 +1635,22 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
         return;
     if (baseState_[i][s].load (std::memory_order_acquire) != 2)
         return;
+
+    if (params.windowsDesktop)
+    {
+        auto item = desktopObjectImage (id, logicalSize (size) * 2 + 2, params.midC);
+        if (item.isValid())
+        {
+            {
+                const juce::ScopedLock sl (bakeLock_);
+                if (themeEpoch_.load (std::memory_order_acquire) != params.epoch) return;
+                themed_[i][s] = { std::move (item), params.epoch, true, true };
+                themedReadyEpoch_[i][s].store (params.epoch, std::memory_order_release);
+            }
+            markGlSlotDirty (i, s, true, params.epoch);
+            return;
+        }
+    }
 
     juce::Image src;
     {
