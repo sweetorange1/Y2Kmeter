@@ -14,6 +14,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <mutex>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -29,8 +30,8 @@
 //     2) O(log N) zero-I/O lookup for all 9,921 shipped `.milk` presets via
 //        `kShippedPresetTagTable` (64-bit FNV-1a normalized filename hash)
 //     3) Fast zero-regex pure-C++17 `.milk` content parser (`classifyPresetContent`)
-//        also used for the precomputed flash flags, with thread-safe runtime
-//        caching for custom/user `.milk` files
+//        reuses offline projectM measurements for identical content, with a
+//        cached source-based fallback for unmeasured `.milk` files
 //     4) `ALL` (intersection) & `ANY` (union) multi-tag filter evaluation and
 //        wrap-around / deduplicated-random filtered navigation helpers
 // ============================================================================
@@ -248,6 +249,42 @@ inline std::uint32_t lookupShippedPresetTags (std::string_view pathOrName) noexc
 
 namespace detail
 {
+
+// The name index remains the zero-I/O path. For imported or renamed files
+// match content instead, ignoring UTF-8 BOM and Windows/Unix line endings.
+inline std::uint64_t hashPresetContent (std::string_view text) noexcept
+{
+    if (text.substr (0, 3) == "\xef\xbb\xbf")
+        text.remove_prefix (3);
+    std::uint64_t hash = 0xCBF29CE484222325ull;
+    for (unsigned char c : text)
+        if (c != '\r')
+            hash = (hash ^ c) * 0x100000001B3ull;
+    return hash;
+}
+
+inline const ShippedPresetTagEntry* findShippedContent (std::string_view text)
+{
+    // Build this small secondary index only on the first custom preset.
+    static_assert (kShippedPresetTagCount <= 65536);
+    static const auto order = []
+    {
+        std::array<std::uint16_t, kShippedPresetTagCount> rows {};
+        std::iota (rows.begin(), rows.end(), 0);
+        std::sort (rows.begin(), rows.end(), [] (auto a, auto b)
+        {
+            return kShippedPresetTagTable[a].contentHash < kShippedPresetTagTable[b].contentHash;
+        });
+        return rows;
+    }();
+    const auto hash = hashPresetContent (text);
+    const auto it = std::lower_bound (order.begin(), order.end(), hash, [] (auto row, auto target)
+    {
+        return kShippedPresetTagTable[row].contentHash < target;
+    });
+    return it != order.end() && kShippedPresetTagTable[*it].contentHash == hash
+        ? &kShippedPresetTagTable[*it] : nullptr;
+}
 
 inline bool isTagWordChar (char c) noexcept
 {
@@ -558,10 +595,10 @@ struct FlashRiskInputs
     std::array<double, 4> shapeRadius {};
 };
 
-// Look for fast temporal modulation reaching a visible output. File names,
+// Fallback only for content without a rendered classification. File names,
 // static tone mapping and rapidly changing texture coordinates alone do not
 // describe a flash or a change in colour.
-inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskInputs& input)
+inline std::uint32_t estimateUnmeasuredRisks (std::string_view code, const FlashRiskInputs& input)
 {
     using View = std::string_view;
     const auto oneOf = [] (View value, std::initializer_list<View> choices)
@@ -657,14 +694,22 @@ inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskI
 
     std::array<bool, 33> rapidQ {};
     std::array<std::vector<std::string>, 3> rapidNames;
-    const auto isRapid = [&] (View expr, const std::vector<std::string>& aliases, bool screenOutput = false)
+    const auto isRapid = [&] (View expr, const std::vector<std::string>& aliases,
+                              bool screenOutput = false, bool followAliases = true)
     {
         bool audio = false;
         bool step = expr.find_first_of ("?<>%") != View::npos;
         bool frame = false;
+        int depth = 0;
         for (std::size_t i = 0; i < expr.size();)
         {
-            if (! isTagWordChar (expr[i])) { ++i; continue; }
+            if (! isTagWordChar (expr[i]))
+            {
+                if (expr[i] == '(') ++depth;
+                if (expr[i] == ')' && depth > 0) --depth;
+                ++i;
+                continue;
+            }
             const auto start = i;
             while (i < expr.size() && isTagWordChar (expr[i])) ++i;
             const View word = expr.substr (start, i - start);
@@ -675,18 +720,21 @@ inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskI
                 i = skipCall (expr, i);
                 continue;
             }
-            if (rapidQ[qRegister (word)] || std::find (aliases.begin(), aliases.end(), word) != aliases.end()
+            if ((followAliases && (rapidQ[qRegister (word)] || std::find (aliases.begin(), aliases.end(), word) != aliases.end()))
                 || word == "rand_frame" || word == "frame_rand"
                 || (word == "rand" && i < expr.size() && expr[i] == '(')
                 || (word == "time" && fastClock (expr, start, i)))
                 return true;
             const bool audioBand = oneOf (word, { "bass", "bass_att", "mid", "mid_att", "treb", "treb_att" });
-            if (screenOutput && audioBand && i + 1 < expr.size() && expr[i] == '*')
+            // Band-driven gamma/exponent adjustments can be almost colourless.
+            // Only count large, direct gain terms here, not nested parameters.
+            if (screenOutput && depth == 0 && audioBand && (start == 0 || expr[start - 1] == '+' || expr[start - 1] == '-')
+                && i + 1 < expr.size() && expr[i] == '*')
             {
                 auto stop = i + 1;
                 while (stop < expr.size() && ((expr[stop] >= '0' && expr[stop] <= '9') || expr[stop] == '.')) ++stop;
                 double gain = 0.0;
-                if (tryParseStrictFloat (expr.substr (i + 1, stop - i - 1), gain) && gain >= 0.25)
+                if (tryParseStrictFloat (expr.substr (i + 1, stop - i - 1), gain) && gain >= 0.5)
                     return true;
             }
             audio |= audioBand || word == "beat" || word == "onset";
@@ -705,6 +753,11 @@ inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskI
             if (parts[1] == target || parts[2] == target)
                 return isRapid (parts[0], aliases);
         }
+        // Decaying envelopes and local distance masks can follow a fast
+        // signal for a long time without switching the whole output.
+        if ((hasWord (value, target) && value.find ('*') != View::npos)
+            || (hasWord (value, "length") && hasWordPrefix (value, "uv")))
+            return false;
         return isRapid (value, aliases);
     };
 
@@ -873,7 +926,9 @@ inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskI
                     }
                 }
             }
-            if (! gated && ! isRapid (value, stageNames, shaderOutput))
+            // A gated intermediate affecting a line or particle says little
+            // about area. Require direct modulation for these local outputs.
+            if (! gated && ! isRapid (value, stageNames, shaderOutput, ! (frameRgb || localRgb)))
                 continue;
             const bool shaderRgb = shaderOutput && (lhs != "ret" || hasChromaticVector (value)
                                   || hasWord (value, "hue_shader") || hasWord (value, "hsv2rgb"));
@@ -885,14 +940,10 @@ inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskI
     return (flash ? kExcludeFlashes : 0u) | (colours ? kExcludeFastColours : 0u);
 }
 
-} // namespace detail
-
-// Pure-C++17 content-based `.milk` classifier
-inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
-                                            std::string_view rawText)
+inline std::uint32_t analysePreset (std::string_view fileNameOrPath,
+                                    std::string_view rawText,
+                                    const ShippedPresetTagEntry* indexed)
 {
-    using namespace detail;
-
     std::string stem;
     {
         std::string_view base = extractPresetFileNameView (fileNameOrPath);
@@ -1397,6 +1448,9 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
             mask |= tagBit (PresetTagId::kAmbientCalm);
     }
 
+    if (indexed != nullptr)
+        return mask | (indexed->tagMask & kDefaultExclusions);
+
     flashInput.motionEnabled = sc.bMotionVectorsOn != 0;
     flashInput.motionAlpha = sc.mvA;
     for (std::size_t i = 0; i < flashInput.shapeEnabled.size(); ++i)
@@ -1405,7 +1459,15 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
         flashInput.shapeRadius[i] = sc.shapeRad[i];
         flashInput.waveEnabled[i] = sc.waveEnabled[i] != 0;
     }
-    return mask | estimateFlashRisks (compact, flashInput);
+    return mask | estimateUnmeasuredRisks (compact, flashInput);
+}
+
+} // namespace detail
+
+inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
+                                            std::string_view rawText)
+{
+    return detail::analysePreset (fileNameOrPath, rawText, detail::findShippedContent (rawText));
 }
 
 // Thread-safe runtime cache for user/custom `.milk` presets not in `kShippedPresetTagTable`
