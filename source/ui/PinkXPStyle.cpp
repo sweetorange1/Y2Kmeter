@@ -7,7 +7,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/UiPrefs.h"
 #include "source/steam/Y2KAchievements.h"
-#include "BinaryData.h"
+#include <Y2KmeterAssets.h>
 #include "Y2KSkinFontData.h"
 #include "source/i18n/Localisation.h"
 #include "source/perf/PerformanceCounterSystem.h"
@@ -130,8 +130,8 @@ namespace PinkXP
             case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
-                return { "builtin:Silkscreen", BinaryData::SilkscreenRegular_ttf,
-                         BinaryData::SilkscreenRegular_ttfSize, 1.0f, true };
+                return { "builtin:Silkscreen", Y2KmeterAssets::SilkscreenRegular_ttf,
+                         Y2KmeterAssets::SilkscreenRegular_ttfSize, 1.0f, true };
         }
     }
 
@@ -1076,8 +1076,8 @@ namespace PinkXP
             {
                 using namespace Y2KSkinFontData;
                 auto tf = typefaceFromCache ("builtin:Silkscreen",
-                                             BinaryData::SilkscreenRegular_ttf,
-                                             (size_t) BinaryData::SilkscreenRegular_ttfSize);
+                                             Y2KmeterAssets::SilkscreenRegular_ttf,
+                                             (size_t) Y2KmeterAssets::SilkscreenRegular_ttfSize);
                 if (tf == nullptr)
                     return 0.0f;
 

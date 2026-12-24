@@ -538,16 +538,24 @@ configure_file("${Y2KM_FONT_EN_SRC}" "${Y2KM_RES_DIR}/SilkscreenRegular.ttf" COP
 # Logo 图片
 configure_file("${Y2KM_LOGO_SRC}" "${Y2KM_RES_DIR}/logo.png" COPYONLY)
 
+# Keep the library name stable for the standalone, both plug-ins and test probes.
+# A generic BinaryData.h from an older build may precede JUCE's generated path.
+set(Y2KM_WORKSPACE_LOGOS)
+foreach(_style IN ITEMS pixel chrome modern glass neon crt)
+  set(_logo "${CMAKE_CURRENT_SOURCE_DIR}/assets/workspace_logos/workspace_${_style}.png")
+  if(NOT EXISTS "${_logo}")
+    message(FATAL_ERROR "Missing workspace logo: ${_logo}")
+  endif()
+  list(APPEND Y2KM_WORKSPACE_LOGOS "${_logo}")
+endforeach()
+
 juce_add_binary_data(Y2Kmeter_BinaryData
+  HEADER_NAME Y2KmeterAssets.h
+  NAMESPACE   Y2KmeterAssets
   SOURCES
-    "${CMAKE_CURRENT_BINARY_DIR}/resources/SilkscreenRegular.ttf"
-    "${CMAKE_CURRENT_BINARY_DIR}/resources/logo.png"
-    "assets/workspace_logos/workspace_pixel.png"
-    "assets/workspace_logos/workspace_chrome.png"
-    "assets/workspace_logos/workspace_modern.png"
-    "assets/workspace_logos/workspace_glass.png"
-    "assets/workspace_logos/workspace_neon.png"
-    "assets/workspace_logos/workspace_crt.png"
+    "${Y2KM_RES_DIR}/SilkscreenRegular.ttf"
+    "${Y2KM_RES_DIR}/logo.png"
+    ${Y2KM_WORKSPACE_LOGOS}
 )
 
 # ==========================================================

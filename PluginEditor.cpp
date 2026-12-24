@@ -13,7 +13,7 @@
 #include <functional>
 #include <mutex>
 #include <unordered_map>
-#include "BinaryData.h"
+#include <Y2KmeterAssets.h>
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/UpdateDialog.h"
@@ -11063,12 +11063,12 @@ static juce::Image workspaceLogoForSkin (PinkXP::SkinId skin)
 {
     struct Logo { const char* bytes; int size; };
     static const Logo artwork[] = {
-        { BinaryData::workspace_pixel_png,  BinaryData::workspace_pixel_pngSize },
-        { BinaryData::workspace_chrome_png, BinaryData::workspace_chrome_pngSize },
-        { BinaryData::workspace_modern_png, BinaryData::workspace_modern_pngSize },
-        { BinaryData::workspace_glass_png,  BinaryData::workspace_glass_pngSize },
-        { BinaryData::workspace_neon_png,   BinaryData::workspace_neon_pngSize },
-        { BinaryData::workspace_crt_png,    BinaryData::workspace_crt_pngSize }
+        { Y2KmeterAssets::workspace_pixel_png,  Y2KmeterAssets::workspace_pixel_pngSize },
+        { Y2KmeterAssets::workspace_chrome_png, Y2KmeterAssets::workspace_chrome_pngSize },
+        { Y2KmeterAssets::workspace_modern_png, Y2KmeterAssets::workspace_modern_pngSize },
+        { Y2KmeterAssets::workspace_glass_png,  Y2KmeterAssets::workspace_glass_pngSize },
+        { Y2KmeterAssets::workspace_neon_png,   Y2KmeterAssets::workspace_neon_pngSize },
+        { Y2KmeterAssets::workspace_crt_png,    Y2KmeterAssets::workspace_crt_pngSize }
     };
     static_assert (std::size (artwork) == (size_t) PinkXP::SkinId::crt + 1);
     static std::array<juce::Image, std::size (artwork)> images;

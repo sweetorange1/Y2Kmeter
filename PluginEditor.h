@@ -3,7 +3,6 @@
 #include <JuceHeader.h>
 #include <juce_opengl/juce_opengl.h>
 #include "PluginProcessor.h"
-#include "BinaryData.h"
 #include "projectM-4/types.h"  // projectm_handle
 #include "source/ui/VBlankPacer.h"
 #include "source/ui/MilkdropPresetIndex.h"

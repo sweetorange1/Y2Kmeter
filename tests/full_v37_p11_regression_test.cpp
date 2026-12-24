@@ -28,7 +28,7 @@
 #include <JuceHeader.h>
 
 #include "PluginEditor.h"
-#include "BinaryData.h"
+#include <Y2KmeterAssets.h>
 #include "source/ui/WinWicImageLoader.h"
 #include "PluginProcessor.h"
 #include "source/i18n/Localisation.h"
@@ -577,7 +577,7 @@ void runAllTests (const juce::File& dumpDir)
             const auto* name = artNames[idx == 8 ? 0 : idx];
             const auto key = juce::String ("workspace_") + name + "_png";
             int size = 0;
-            const auto* data = BinaryData::getNamedResource (key.toRawUTF8(), size);
+            const auto* data = Y2KmeterAssets::getNamedResource (key.toRawUTF8(), size);
             auto art = data ? y2k::winwic::decodeMemorySafe (data, (size_t) size) : juce::Image {};
             const auto rc = ws->getBounds();
             auto base = PinkXP::getSharedDesktopTexture (rc.getWidth(), rc.getHeight());

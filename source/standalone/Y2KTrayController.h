@@ -5,7 +5,7 @@
 //   职责：
 //     1) 封装 juce::SystemTrayIconComponent，提供跨平台（Win/macOS/Linux）
 //        常驻托盘图标（Windows 优先从 EXE 资源 ID 1 加载多分辨率 icon.ico
-//        精确匹配系统托盘 DPI 尺寸，失败回退 BinaryData::logo_png 渐进缩图；
+//        精确匹配系统托盘 DPI 尺寸，失败回退 Y2KmeterAssets::logo_png 渐进缩图；
 //        macOS 同步提供 2x Retina 菜单栏单色模板图标）。
 //     2) 左键单击 / 双击：切换主窗口「隐藏到托盘 / 从托盘恢复」
 //        （对 Windows 双击触发的 LBUTTONDOWN→LBUTTONDBLCLK 做了防抖，
@@ -34,7 +34,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 
-#include "BinaryData.h"
+#include <Y2KmeterAssets.h>
 #include "AutostartHelper.h"
 #include "MacAppLifecycle.h"
 #include "PowerThrottleController.h"
@@ -1410,7 +1410,7 @@ private:
        #endif
 
         // 回退路径（Linux / 无图标资源的测试可执行文件）：从内置 logo_png 渐进缩图（Windows 走纯 CPU WIC，零 Direct2D）
-        auto decoded = y2k::winwic::decodeMemorySafe (BinaryData::logo_png, (size_t) BinaryData::logo_pngSize, 1024);
+        auto decoded = y2k::winwic::decodeMemorySafe (Y2KmeterAssets::logo_png, (size_t) Y2KmeterAssets::logo_pngSize, 1024);
         if (decoded.isValid())
             return downscaleProgressively (std::move (decoded), targetPx);
 
