@@ -6592,6 +6592,12 @@ juce::Rectangle<int> MilkdropModule::getOverlayBounds(juce::Rectangle<int> conte
     return content.withHeight(juce::jmin(barH, content.getHeight()));
 }
 
+static juce::String overlayFilterLabel (int count)
+{
+    const auto label = y2k::tr ("filter");
+    return count > 0 ? label + ":" + juce::String (count) : label;
+}
+
 MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     juce::Rectangle<int> overlay) const
 {
@@ -6604,6 +6610,11 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     constexpr int kTwoRowMinWidth    = 520;
    #endif
     constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
+    constexpr int kOtherTextBtns = kNumTextBtns - 1;
+    const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
+    // Reserve room for the count without shifting buttons when tags are toggled.
+    const int filterLabelW = juce::GlyphArrangement::getStringWidthInt (
+        font, overlayFilterLabel (y2k::milkdrop::kFilterChipCount)) + 8;
 
     // 窄宽模式：自动换行为清晰 2 行布局 (#20.1)
     if (overlay.getWidth() < kTwoRowMinWidth && overlay.getHeight() >= 50)
@@ -6622,23 +6633,28 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
         const int nameW = juce::jmax (0, l.nextBtn.getX() - l.prevBtn.getRight() - 6);
         l.nameArea = { l.prevBtn.getRight() + 3, overlay.getY(), nameW, 25 };
 
-        const int availRow2 = juce::jmax (kNumTextBtns * 10,
+        constexpr int kMinBtnW = 10;
+        const int availRow2 = juce::jmax (kNumTextBtns * kMinBtnW,
                                           overlay.getWidth() - 2 * kEdgePad - (kNumTextBtns - 1) * kRow2Gap);
-        const int baseW = availRow2 / kNumTextBtns;
-        const int rem   = availRow2 % kNumTextBtns;
-        juce::Rectangle<int>* row2Btns[kNumTextBtns] = {
+        const int filterW = juce::jlimit (availRow2 / kNumTextBtns,
+                                         availRow2 - kOtherTextBtns * kMinBtnW,
+                                         filterLabelW);
+        l.filterBtn = { overlay.getX() + kEdgePad, row2Y, filterW, kBtnSize };
+        const int baseW = (availRow2 - filterW) / kOtherTextBtns;
+        const int rem   = (availRow2 - filterW) % kOtherTextBtns;
+        juce::Rectangle<int>* row2Btns[kOtherTextBtns] = {
            #ifdef Y2KMETER_MILKDROP_ONLY
-            &l.filterBtn, &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
+            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
             &l.waveBtn, &l.effectsBtn, &l.colorBtn, &l.autoBtn
            #else
-            &l.filterBtn, &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
+            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn,
             &l.waveBtn, &l.effectsBtn, &l.colorBtn, &l.themeBtn, &l.autoBtn
            #endif
         };
-        int curX = overlay.getX() + kEdgePad;
-        for (int i = 0; i < kNumTextBtns; ++i)
+        int curX = l.filterBtn.getRight() + kRow2Gap;
+        for (int i = 0; i < kOtherTextBtns; ++i)
         {
-            const int bw = baseW + (i >= (kNumTextBtns - rem) ? 1 : 0);
+            const int bw = baseW + (i >= (kOtherTextBtns - rem) ? 1 : 0);
             *row2Btns[i] = { curX, row2Y, bw, kBtnSize };
             curX += bw + kRow2Gap;
         }
@@ -6685,7 +6701,11 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
     l.tweakBtn    = { l.waveBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.resetAllBtn = { l.tweakBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
     l.keyLockBtn  = { l.resetAllBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
-    l.filterBtn   = { l.keyLockBtn.getX() - gap - textBtnW, btnY, textBtnW, kBtnSize };
+    const int filterRight = l.keyLockBtn.getX() - gap;
+    const int spareNameW = juce::jmax (0, filterRight - textBtnW - l.prevBtn.getRight()
+                                          - 4 - kPreferredMinNameW);
+    const int filterW = juce::jlimit (textBtnW, textBtnW + spareNameW, filterLabelW);
+    l.filterBtn = { filterRight - filterW, btnY, filterW, kBtnSize };
 
     const int nameW = juce::jmax(0, l.filterBtn.getX() - l.prevBtn.getRight() - 4);
     l.nameArea = { l.prevBtn.getRight() + 2, overlay.getY(), nameW, overlay.getHeight() };
@@ -7809,10 +7829,29 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         const auto fg = drawMilkdropOverlayButton (g, filterBtn, isFilterPanelOpen_, hovered, pressed,
                                                    false, hasFilter && ! isFilterPanelOpen_);
         g.setColour (fg);
-        const juce::String filterLabel = hasFilter
-            ? (y2k::tr ("filter") + ":" + juce::String (activeTagBits))
-            : y2k::tr ("filter");
-        drawTextBtnLabel (filterLabel, filterBtn, pressed || (isFilterPanelOpen_ && ! PinkXP::Liquid::enabled()));
+        auto textArea = filterBtn.reduced (juce::jmin (2, filterBtn.getWidth() / 4), 0);
+        const bool shiftDown = pressed || (isFilterPanelOpen_ && ! PinkXP::Liquid::enabled());
+        if (shiftDown && ! PinkXP::Paper::enabled() && ! PinkXP::SignalChrome::enabled())
+            textArea.translate (1, 1);
+
+        // Keep the localized label whole when the count cannot fit in a compact bar.
+        const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
+        const auto availableW = static_cast<float> (textArea.getWidth());
+        juce::GlyphArrangement label;
+        label.addLineOfText (font, overlayFilterLabel (activeTagBits), 0.0f, 0.0f);
+        float labelWidth = label.getBoundingBox (0, -1, true).getWidth();
+        if (hasFilter && labelWidth > availableW)
+        {
+            label.clear();
+            label.addLineOfText (font, overlayFilterLabel (0), 0.0f, 0.0f);
+            labelWidth = label.getBoundingBox (0, -1, true).getWidth();
+        }
+        if (labelWidth > availableW)
+            label.stretchRangeOfGlyphs (0, -1, availableW / labelWidth);
+        const auto textBounds = textArea.toFloat();
+        label.justifyGlyphs (0, label.getNumGlyphs(), textBounds.getX(), textBounds.getY(),
+                             textBounds.getWidth(), textBounds.getHeight(), juce::Justification::centred);
+        label.draw (g);
         if (hasFilter && filterBtn.getWidth() >= 14 && filterBtn.getHeight() >= 10)
         {
             g.setColour (isFilterPanelOpen_ ? fg : PinkXP::accent2);

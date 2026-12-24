@@ -541,12 +541,25 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         juce::Array<juce::File> milkFiles;
         shippedDir.findChildFiles (milkFiles, juce::File::findFiles, false, "*.milk");
         int hits = 0;
+        juce::File glowsticks;
         for (const auto& f : milkFiles)
+        {
             if (lookupShippedPresetTags (f.getFileName().toStdString()) != 0u)
                 ++hits;
+            if (f.getFileName().startsWith ("0006_EoS - glowsticks"))
+                glowsticks = f;
+        }
         check (milkFiles.size() == 9921 && hits == milkFiles.size(),
                "T2.1c lookupShippedPresetTags resolves 100% (9,921/9,921) of shipped .milk files on disk in O(log N)",
                "found=" + juce::String (milkFiles.size()) + " hits=" + juce::String (hits));
+
+        const auto indexed = lookupShippedPresetTags (glowsticks.getFileName().toStdString());
+        const auto renamed = classifyPresetContent ("renamed.milk", glowsticks.loadFileAsString().toStdString());
+        check ((indexed & kExcludeFlashes) != 0u && (renamed & kExcludeFlashes) != 0u
+               && ! presetMatchesTagFilter (indexed, kExcludeFlashes, true)
+               && ! presetMatchesTagFilter (indexed, kDefaultExclusions, false)
+               && presetMatchesTagFilter (indexed, 0u, true),
+               "T2.1d Exclude shipped preset 0006 and detect its feedback flash after renaming");
     }
 
     // 2. Pure-C++17 runtime content classifier on synthetic mathematical/shader presets
@@ -615,6 +628,16 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         const auto indirect = classifyPresetContent ("test-d.milk",
             "per_frame_1=q7=sin(time*32);\ncomp_1=ret=float3(q7,1-q7,q7);\n");
         const auto fixed = classifyPresetContent ("test-e.milk", "bInvert=1\ncomp_1=ret*=(1-ret)*4;\n");
+        const std::string invertedWarp = "warp_1=`shader_body { ret = cross(nearby, 1.0-ret) * 1.2; }\n";
+        const std::string brightBlend = "comp_1=`shader_body { ret = lerp(ret, 2.0, GetPixel(uv).z); }\n";
+        const auto flashRisks = [] (const std::string& equations)
+        {
+            return classifyPresetContent ("feedback.milk", equations) & kDefaultExclusions;
+        };
+        check (flashRisks (invertedWarp + brightBlend) == kExcludeFlashes
+               && flashRisks (invertedWarp) == 0u && flashRisks (brightBlend) == 0u
+               && flashRisks (invertedWarp + "comp_1=`// ret = lerp(ret, 2, GetPixel(uv).z);\n") == 0u,
+               "T2.2i Detect amplified inverted feedback with an overbright output, allow the inputs alone");
         check ((indirect & kDefaultExclusions) == kDefaultExclusions && !(fixed & kDefaultExclusions),
                "T2.2h Detect fast q-register modulation but keep static inversion and tone mapping");
         check ((white & kDefaultExclusions) == kExcludeFlashes
@@ -832,6 +855,27 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         check (tipFilterBtn.text.isNotEmpty() && tipChip0.text.isNotEmpty()
                && ! mod.getFilterPanelBoundsForTest().isEmpty(),
                "T2.3i Filter Panel renders cleanly across wide (860x520) & compact scrolled (340x240) layouts in zh-CN & EN with localized tooltips");
+
+        mod.setPresetFilter (kAllPresetTagsMask, true, false, false);
+        bool filterLabelFits = true;
+        for (const auto* language : { "en", "zh-CN", "ru-RU" })
+        {
+            y2k::i18n::setLanguage (language);
+            const auto label = y2k::tr ("filter") + ":" + juce::String (kFilterChipCount);
+            const int labelWidth = juce::GlyphArrangement::getStringWidthInt (
+                PinkXP::getFont (8.0f, juce::Font::bold), label);
+            for (int width : { 860, 340 })
+            {
+                paintMod (width, 240);
+                const auto button = mod.getFilterButtonBoundsForTest();
+                filterLabelFits &= button.getWidth() >= labelWidth + 8
+                                   && mod.getLocalBounds().contains (button)
+                                   && mod.getHoverHelp (button.getCentre()).text.isNotEmpty();
+            }
+        }
+        y2k::i18n::setLanguage ("en");
+        check (filterLabelFits,
+               "T2.3n The localized filter button fits the two-digit count and remains interactive in both control bar layouts");
     }
 }
 
@@ -1051,6 +1095,8 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
             if (mdPanel != nullptr && mdPanel->onPopOutClicked)
             {
                 using namespace y2k::milkdrop;
+                constexpr int glowsticksIndex = 5;
+                constexpr auto glowsticksName = "0006_EoS - glowsticks v2 03 music shifter edit b (Stahl's Reactive RMX V2i2 - feat flexi + p.milk";
                 auto* dockedMilk = dynamic_cast<MilkdropModule*> (mdPanel);
                 if (dockedMilk != nullptr)
                 {
@@ -1063,20 +1109,26 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                     check (protectedByDefault, "T3.1c1 New module publishes both exclusions to the editor");
                     if (ed->GetMilkdropTotalPresets() == (int) kShippedPresetTagCount)
                     {
-                        // A named workshop preset and an explicit raw jump both bypass the UI.
-                        const bool queued = ed->RequestMilkdropPresetByFileName (
-                            "0023_Pinbi7 & Fvese - Definitly Not For The Epileptic 3.milk");
+                        const bool rejectedByFilter = ed->StepMilkdropFilteredPresetIndex (glowsticksIndex, 0) != glowsticksIndex;
+                        dockedMilk->setPresetFilter (kExcludeFastColours, true);
+                        const bool eligibleWithBrightFilterOff = ed->StepMilkdropFilteredPresetIndex (glowsticksIndex, 0) == glowsticksIndex;
+                        dockedMilk->setPresetFilter (kDefaultExclusions, true);
+                        check (rejectedByFilter && eligibleWithBrightFilterOff,
+                               "T3.1c7 Preset 0006 is excluded by Skip bright flashes and eligible when it is off");
+
+                        const bool queued = ed->RequestMilkdropPresetByFileName (glowsticksName);
                         pumpAudioAndGl (240);
                         auto allowed = [&] {
                             const auto bits = ed->GetMilkdropCurrentPresetTags();
                             return ed->GetMilkdropCurrentPresetIndex() >= 0 && bits != 0u
-                                && (bits & kDefaultExclusions) == 0u;
+                                && (bits & kDefaultExclusions) == 0u
+                                && ! ed->GetMilkdropCurrentPresetFilePath().endsWith (glowsticksName);
                         };
                         const bool named = queued && allowed();
-                        ed->RequestMilkdropPresetJump (22);
+                        ed->RequestMilkdropPresetJump (glowsticksIndex);
                         pumpAudioAndGl (200);
-                        check (named && allowed() && ed->GetMilkdropCurrentPresetIndex() != 22,
-                               "T3.1c2 Embedded GL rejects a flagged name and raw index",
+                        check (named && allowed() && ed->GetMilkdropCurrentPresetIndex() != glowsticksIndex,
+                               "T3.1c2 Embedded GL skips preset 0006 by name and raw index",
                                "queued=" + juce::String ((int) queued) + " current="
                                    + juce::String (ed->GetMilkdropCurrentPresetIndex()));
                     }
@@ -1170,12 +1222,14 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                 if (fltMd != nullptr && fltMd->onPopOutClicked)
                 {
                     fltMd->setPresetFilter (kDefaultExclusions, true);
-                    fltMd->jumpToPresetIndex (22);
+                    fltMd->jumpToPresetIndex (glowsticksIndex);
                     pumpAudioAndGl (150);
                     const auto tagsNow = fltMd->getCurrentPresetTagMask();
                     check (fltMd->getTotalLibraryPresetCount() == 0
-                           || (tagsNow != 0 && !(tagsNow & kDefaultExclusions)),
-                           "T3.1c4 Floating navigation honours the exclusions");
+                           || (tagsNow != 0 && !(tagsNow & kDefaultExclusions)
+                               && (fltMd->getTotalLibraryPresetCount() != (int) kShippedPresetTagCount
+                                   || fltMd->getCurrentPresetIndexForTest() != glowsticksIndex)),
+                           "T3.1c4 Floating navigation honours the exclusions and skips preset 0006");
                     fltMd->onPopOutClicked (*fltMd);
                 }
                 pumpAudioAndGl (80);

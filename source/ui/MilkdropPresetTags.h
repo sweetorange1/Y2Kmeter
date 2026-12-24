@@ -484,6 +484,54 @@ inline bool readTextFileBounded (std::string_view fullPathUtf8, std::string& out
     return got > 0u;
 }
 
+// A warp shader can change rapidly from frame to frame without an explicit
+// time or beat expression. Flag amplified inverted colour feedback when the
+// composite shader also uses the feedback to blend towards overbright white.
+inline bool hasInvertedFeedbackFlash (std::string_view code) noexcept
+{
+    using View = std::string_view;
+    const auto hasShaderAssignment = [code] (View shader, View assignment, auto matches)
+    {
+        for (auto pos = code.find (assignment); pos != View::npos; pos = code.find (assignment, pos + 1))
+        {
+            if (pos != 0 && isTagWordChar (code[pos - 1]))
+                continue;
+            const auto previousLine = code.rfind ('\n', pos);
+            const auto lineStart = previousLine == View::npos ? 0 : previousLine + 1;
+            if (code.substr (lineStart, shader.size()) != shader)
+                continue;
+            const auto start = pos + assignment.size();
+            const auto end = code.find_first_of (";\n}", start);
+            if (matches (code.substr (start, end == View::npos ? end : end - start)))
+                return true;
+        }
+        return false;
+    };
+
+    const bool invertedWarp = hasShaderAssignment ("warp_", "ret=cross(", [] (View rhs)
+    {
+        constexpr View invertedRet = "-ret)*";
+        const auto inversion = rhs.find (invertedRet);
+        if (inversion == View::npos)
+            return false;
+        const auto comma = rhs.rfind (',', inversion);
+        double white = 0.0, gain = 0.0;
+        return comma != View::npos
+            && tryParseStrictFloat (rhs.substr (comma + 1, inversion - comma - 1), white) && white == 1.0
+            && tryParseStrictFloat (rhs.substr (inversion + invertedRet.size()), gain) && gain > 1.0;
+    });
+    return invertedWarp && hasShaderAssignment ("comp_", "ret=lerp(ret,", [] (View rhs)
+    {
+        const auto comma = rhs.find (',');
+        double white = 0.0;
+        if (comma == View::npos || ! tryParseStrictFloat (rhs.substr (0, comma), white) || white < 1.5)
+            return false;
+        const auto weight = rhs.substr (comma + 1);
+        return weight.rfind ("getpixel(", 0) == 0 || weight.rfind ("tex2d(sampler_main,", 0) == 0
+            || weight.rfind ("tex2d(sampler_pc_main,", 0) == 0;
+    });
+}
+
 // Static estimates, not a guarantee about a shader's output. Inspect the
 // comment-free equations, not just the name or the presence of bright colours.
 // Rates are radians/second for sin/cos; frame counters and random switches
@@ -528,7 +576,8 @@ inline std::uint32_t estimateFlashRisks (std::string_view stem, std::string_view
     // alone do not indicate temporal changes. Look for modulation as well.
     bool flash = warning || any (stem, { "flash", "lightning", "scintillat" })
                  || any (code, { "strob", "flash", "flicker", "blink", "ret=1-ret", "ret=1.0-ret" })
-                 || (highContrast && any (code, { "above(bass", "above(treb", "beat=", "rand_frame" }));
+                 || (highContrast && any (code, { "above(bass", "above(treb", "beat=", "rand_frame" }))
+                 || hasInvertedFeedbackFlash (code);
     bool colours = warning || any (stem, { "color cycl", "colour cycl", "color flash", "rgb flash",
                                             "color strob", "disco", "color switch", "colour switch" });
     // MilkDrop frequently passes modulation to the shader in q1..q32.
