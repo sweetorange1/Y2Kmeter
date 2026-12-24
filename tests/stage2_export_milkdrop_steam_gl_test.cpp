@@ -68,6 +68,7 @@
 #include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/GlDirectModule.h"
+#include "scripts/milkdrop_motion.h"
 #include "source/ui/MilkdropPresetTagTable.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -540,18 +541,29 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
     {
         juce::Array<juce::File> milkFiles;
         shippedDir.findChildFiles (milkFiles, juce::File::findFiles, false, "*.milk");
-        int hits = 0;
+        int hits = 0, contentHits = 0;
         juce::File glowsticks;
+        std::string source;
         for (const auto& f : milkFiles)
         {
-            if (lookupShippedPresetTags (f.getFileName().toStdString()) != 0u)
-                ++hits;
+            const auto byName = lookupShippedPresetTags (f.getFileName().toStdString());
+            if (byName != 0u) ++hits;
+            if (y2k::milkdrop::detail::readTextFileBounded (f.getFullPathName().toStdString(), source))
+            {
+                const auto* entry = y2k::milkdrop::detail::findShippedContent (source);
+                if (entry && (entry->tagMask & kDefaultExclusions) == (byName & kDefaultExclusions))
+                    ++contentHits;
+            }
             if (f.getFileName().startsWith ("0006_EoS - glowsticks"))
                 glowsticks = f;
         }
         check (milkFiles.size() == 9921 && hits == milkFiles.size(),
                "T2.1c lookupShippedPresetTags resolves 100% (9,921/9,921) of shipped .milk files on disk in O(log N)",
                "found=" + juce::String (milkFiles.size()) + " hits=" + juce::String (hits));
+
+        check (contentHits == milkFiles.size() && contentHits > 0,
+               "T2.1i Content and filename lookups agree on both motion flags for the entire catalogue",
+               "matches=" + juce::String (contentHits));
 
         const auto indexed = lookupShippedPresetTags (glowsticks.getFileName().toStdString());
         const auto renamed = classifyPresetContent ("renamed.milk", glowsticks.loadFileAsString().toStdString());
@@ -561,7 +573,8 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && presetMatchesTagFilter (indexed, 0u, true),
                "T2.1d Exclude shipped preset 0006 and detect its feedback flash after renaming");
 
-        const std::array<std::pair<const char*, uint32_t>, 7> riskControls {{
+        const std::array<std::pair<const char*, uint32_t>, 12> riskControls {{
+            { "0008_", 0u }, { "0017_", 0u }, { "0037_", kDefaultExclusions }, { "0049_", 0u }, { "0128_", 0u },
             { "0023_", 0u }, { "0034_", 0u }, { "0052_", 0u }, { "0053_", 0u },
             { "1187_", kDefaultExclusions }, { "2225_", kExcludeFlashes }, { "6224_", kExcludeFastColours }
         }};
@@ -577,12 +590,50 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                 continue;
             }
             const auto resolved = lookupShippedPresetTags (file->getFileName().toStdString());
-            const auto reclassified = classifyPresetContent ("renamed.milk", file->loadFileAsString().toStdString());
+            const auto content = file->loadFileAsString().replace ("\r\n", "\n").toStdString();
+            const auto reclassified = classifyPresetContent ("renamed.milk", "\xef\xbb\xbf" + content);
             controlsMatch &= (resolved & kDefaultExclusions) == expected
                 && (reclassified & kDefaultExclusions) == expected
                 && presetMatchesTagFilter (resolved, kDefaultExclusions, true) == (expected == 0u);
         }
         check (controlsMatch, "T2.1e Reported false positives are clear; real timed and audio-driven controls stay flagged");
+    }
+
+    // Exercise the offline classifier independently of the generated index.
+    {
+        using motion::Tile;
+        constexpr Tile black { 0, 0, 0, 0 }, white { 255, 255, 255, 255 };
+        constexpr Tile red { 255, 0, 0, 0 }, blue { 0, 0, 255, 0 };
+        const auto sample = [] (auto pixel, int fps = 24)
+        {
+            std::vector<motion::Frame> frames (size_t (fps) * 3);
+            for (int t = 0; t < (int) frames.size(); ++t)
+                for (size_t i = 0; i < frames[t].size(); ++i)
+                    frames[t][i] = pixel (t, i);
+            return motion::classify (frames, fps);
+        };
+        bool signals = true;
+        for (int fps : { 15, 24, 60 })
+        {
+            signals &= sample ([&] (int t, size_t) { return t % 2 ? black : white; }, fps) == kExcludeFlashes;
+            signals &= sample ([&] (int t, size_t) { return t % 2 ? red : blue; }, fps) == kExcludeFastColours;
+            signals &= sample ([&] (int t, size_t) { return t % 3 == 0 ? white : (t % 3 == 1 ? red : blue); }, fps)
+                       == kDefaultExclusions;
+        }
+        check (signals, "T2.1f Repeated white, hue and mixed frame changes are independent across frame rates");
+        check (sample ([&] (int t, size_t) { return t == 17 ? black : white; }) == 0
+               && sample ([&] (int t, size_t) { return t < 36 ? red : blue; }) == 0
+               && sample ([&] (int t, size_t i) { return i < 12 && t % 2 ? white : black; }) == 0
+               && sample ([&] (int t, size_t i) { return i < 12 && t % 2 ? red : blue; }) == 0,
+               "T2.1g A single cut, a sustained bright picture and small flashing accents stay eligible");
+        check (sample ([&] (int t, size_t) { return t % 2 ? red : Tile { 65, 0, 0, 0 }; }) == 0
+               && sample ([&] (int t, size_t i) { return (i + t) % 2 ? red : blue; }) == 0
+               && sample ([] (int t, size_t)
+               {
+                   const auto level = (std::uint8_t) (t * 3);
+                   return Tile { level, level, level, (std::uint8_t) (level > 178 ? 255 : 0) };
+               }) == 0,
+               "T2.1h Gain, moving colours with unchanged overall palette and gentle fades do not trigger flags");
     }
 
     // 2. Pure-C++17 runtime content classifier on synthetic mathematical/shader presets
@@ -679,6 +730,14 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && flashRisks ("per_frame_1=t=sin(time*.5);q7=if(above(t,.9999),rand(10),q7);\n"
                               "comp_1=ret=float3(q7,0,1);\n") == 0u,
                "T2.2k Names, disabled effects, weak decay, coordinate jitter and slow random gates are ignored");
+        check (flashRisks ("per_frame_1=hit=above(bass,1);peak=hit*bass+(1-hit)*peak*.98;q1=peak;\n"
+                           "comp_1=ret+=.25*q1*ret;\n") == 0u
+               && flashRisks ("comp_1=ret=pow(ret,float3(1.7-(bass*.5),1.7-(mid*.5),1.7-(treb*.5)));\n") == 0u
+               && flashRisks ("comp_1=ret=pow(ret,1.7-bass*.6);\n") == 0u
+               && flashRisks ("comp_1=ret+=bass*.6;\n") == kExcludeFlashes
+               && flashRisks ("comp_1=float spark=rand_frame.x*.001/length(uv);ret+=spark;\n") == 0u
+               && flashRisks ("per_frame_1=q1=if(above(bass,1),1,0);wave_r=sin(q1+time*.5);\n") == 0u,
+               "T2.2m Unmeasured envelopes, gamma, local spots and indirect line changes stay eligible");
         const auto style = tagBit (PresetTagId::kFractal);
         const std::vector<uint32_t> mixed { white | style, rgb | style, slow | style, slow };
         const uint32_t mask = style | kDefaultExclusions;
@@ -1240,7 +1299,7 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         pumpAudioAndGl (180);
                         check (reviewed && allowed(), "T3.1c8 Embedded GL can inspect preset 0006 and resumes the normal filter");
 
-                        constexpr std::array<int, 4> correctedIndices { 22, 33, 51, 52 };
+                        constexpr std::array<int, 8> correctedIndices { 7, 16, 22, 33, 48, 51, 52, 127 };
                         const auto isEligible = [ed = ed.get()] (int rawIndex)
                         {
                             return ed->StepMilkdropFilteredPresetIndex (rawIndex, 0) == rawIndex;
@@ -1248,9 +1307,18 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         const bool normalAccepts = std::all_of (correctedIndices.begin(), correctedIndices.end(), isEligible);
                         dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
                         const bool reviewSkips = std::none_of (correctedIndices.begin(), correctedIndices.end(), isEligible);
-                        dockedMilk->setPresetFilter (kDefaultExclusions, true);
                         check (normalAccepts && reviewSkips,
-                               "T3.1c10 Presets 0023, 0034, 0052 and 0053 are eligible normally and absent from flash review");
+                               "T3.1c10 Eight reported false positives are eligible normally and absent from review");
+                        bool matchesBoth = true;
+                        for (auto rule : { kExcludeFlashes, kExcludeFastColours, kDefaultExclusions })
+                        {
+                            dockedMilk->setPresetFilter (rule, false, false, false);
+                            matchesBoth &= ! isEligible (36);
+                            dockedMilk->setPresetFilter (rule | kReviewExcluded, false, false, false);
+                            matchesBoth &= isEligible (36);
+                        }
+                        dockedMilk->setPresetFilter (kDefaultExclusions, true);
+                        check (matchesBoth, "T3.1c11 Preset 0037 is excluded and reviewable by each rule independently");
                     }
                    #if JUCE_WINDOWS
                     // Wallpaper entry/exit (including failed parent switches) detach
@@ -1333,9 +1401,13 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         };
                         selectForScreenshot (22);
                         saveShots ("milkdrop-");
+                        selectForScreenshot (7);
+                        saveShots ("milkdrop-0008-");
                         dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
                         selectForScreenshot (glowsticksIndex);
                         saveShots ("milkdrop-review-");
+                        selectForScreenshot (36);
+                        saveShots ("milkdrop-0037-review-");
                         dockedMilk->setPresetFilter (kDefaultExclusions, true, false, false);
                         dockedMilk->toggleFilterPanel();
                         y2k::i18n::setLanguage (language);
