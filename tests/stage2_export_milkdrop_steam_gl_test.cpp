@@ -952,18 +952,19 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                "T2.3m Layout import resets opt-outs while same-session undo restores them");
         mod.restoreModuleSpecificState (legacy);
         paintMod (340, 240);
-        const auto reviewButton = mod.getFilterReviewBtnBoundsForTest();
-        clickAt (mod, reviewButton.getCentre());
-        const bool startedReview = ! reviewButton.isEmpty() && mod.isReviewingExcludedPresets()
-            && mod.getFilteredPresetCount() == 2 && mod.getCurrentPresetIndexForTest() < 2;
-        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFlashes).getCentre());
-        const bool rapidOnly = mod.getFilteredPresetCount() == 1 && mod.getCurrentPresetIndexForTest() == 1;
-        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours).getCentre());
-        const bool noFlags = mod.getFilteredPresetCount() == 0;
-        clickAt (mod, reviewButton.getCentre());
-        check (startedReview && rapidOnly && noFlags && ! mod.isReviewingExcludedPresets()
-               && mod.getFilteredPresetCount() == 3,
-               "T2.3o Review works in the compact panel and restores the normal filter when toggled off");
+        const auto compactFast = mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours);
+        // The compact group heading used to contain a review button at its right edge.
+        const juce::Point<int> heading (compactFast.getRight() - 12, compactFast.getY() - 7);
+        clickAt (mod, heading);
+        const bool compactOk = ! compactFast.isEmpty() && mod.getFilterPanelBoundsForTest().contains (heading)
+            && mod.getHoverHelp (heading).text.isEmpty() && mod.getPresetFilterMask() == kDefaultExclusions;
+        paintMod (860, 520);
+        const auto wideFast = mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours);
+        const auto wideFractal = mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFractal);
+        clickAt (mod, { wideFractal.getRight() - 12, wideFast.getCentreY() });
+        check (compactOk && ! wideFast.isEmpty() && wideFast.getRight() == wideFractal.getRight()
+               && mod.getPresetFilterMask() == kExcludeFlashes && mod.getFilteredPresetCount() == 2,
+               "T2.3o No review button in the compact heading or at the end of the wide filter row");
 
         mod.setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
         const auto savedWhileReviewing = mod.saveModuleSpecificState();
@@ -1012,28 +1013,32 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         mod.jumpToPresetIndex (0);
         paintMod (340, 240);
         const auto summary = mod.getFilterPresetSummaryBoundsForTest();
+        const auto styleOnly = [] (const juce::String& text)
+        {
+            return text.contains ("Style: ") && ! text.contains ("White flashes")
+                && ! text.contains ("Rapid colors") && ! text.contains ("detector");
+        };
         const auto flashStatus = mod.getHoverHelp (summary.getCentre()).text;
+        const auto flashTip = mod.getHoverHelp (mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFlashes).getCentre()).text;
         mod.jumpToPresetIndex (1);
         const auto rapidStatus = mod.getHoverHelp (summary.getCentre()).text;
-        mod.setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
+        const auto rapidTip = mod.getHoverHelp (mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours).getCentre()).text;
         mod.ensureFilterTagChipVisibleForTest (17);
         paintMod (340, 240);
         const bool summaryPinned = mod.getFilterPresetSummaryBoundsForTest() == summary
             && mod.getHoverHelp (summary.getCentre()).text == rapidStatus;
-        check (! summary.isEmpty() && summaryPinned
-               && flashStatus.contains ("White flashes: Flagged") && flashStatus.contains ("Rapid colors: Not flagged")
-               && rapidStatus.contains ("White flashes: Not flagged") && rapidStatus.contains ("Rapid colors: Flagged"),
-               "T2.3q Current preset statuses stay readable and independent of filter settings and scrolling");
+        check (! summary.isEmpty() && summaryPinned && styleOnly (flashStatus) && styleOnly (rapidStatus)
+               && flashTip.isNotEmpty() && rapidTip.isNotEmpty()
+               && ! flashTip.contains ("Matched on") && ! rapidTip.contains ("Matched on"),
+               "T2.3q Flagged presets show only style in the pinned summary and no detector hints on the switches");
 
         mod.setPresetFilter (kDefaultExclusions, true);
         const auto styleStatus = mod.getHoverHelp (summary.getCentre()).text;
         mod.setPresetCatalogForTest ({}, 0);
         const auto emptyStatus = mod.getHoverHelp (summary.getCentre()).text;
-        check (styleStatus.contains ("Centro / Radial") && styleStatus.contains ("Fractal")
-               && styleStatus.contains ("White flashes: Not flagged") && styleStatus.contains ("Rapid colors: Not flagged")
-               && emptyStatus.contains ("White flashes: Pending")
-               && emptyStatus.contains ("Rapid colors: Pending"),
-               "T2.3r Current preset style tags are listed and unknown risk status stays distinct from an unflagged preset");
+        check (styleOnly (styleStatus) && styleStatus.contains ("Centro / Radial") && styleStatus.contains ("Fractal")
+               && styleOnly (emptyStatus) && emptyStatus.contains ("Style: Pending"),
+               "T2.3r The current preset keeps its style tags without diagnostic labels even when pending");
     }
 }
 
@@ -1403,11 +1408,11 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         saveShots ("milkdrop-");
                         selectForScreenshot (7);
                         saveShots ("milkdrop-0008-");
-                        dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
+                        dockedMilk->setPresetFilter (0u, true, false, false);
                         selectForScreenshot (glowsticksIndex);
-                        saveShots ("milkdrop-review-");
+                        saveShots ("milkdrop-0006-");
                         selectForScreenshot (36);
-                        saveShots ("milkdrop-0037-review-");
+                        saveShots ("milkdrop-0037-");
                         dockedMilk->setPresetFilter (kDefaultExclusions, true, false, false);
                         dockedMilk->toggleFilterPanel();
                         y2k::i18n::setLanguage (language);
