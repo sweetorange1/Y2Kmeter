@@ -67,7 +67,17 @@ if [[ "$mode" == package && "$identity" != "-" ]]; then
 
   previous="${Y2KM_PREVIOUS_APP:-/Applications/Y2Kmeter.app}"
   if [[ -d "$previous" ]]; then
-    if codesign --display --verbose=2 "$previous" 2>&1 | grep -q '^Signature=adhoc'; then
+    # codesign keeps writing after Signature. With pipefail, grep -q can
+    # close the pipe early and make a valid ad-hoc match look like a failure.
+    previous_info="$(LC_ALL=C codesign --display --verbose=2 "$previous" 2>&1)" ||
+      die "Could not inspect the installed app's signature at $previous."
+    grep -Fx "Identifier=$bundle_id" <<< "$previous_info" >/dev/null ||
+      die "Unexpected signing identifier for the installed app at $previous."
+
+    # Ad-hoc requirements contain the old binary's CDHashes. They cannot
+    # identify a rebuild, even if the bundle identifier stays the same.
+    if grep -E '^(Signature=adhoc[[:space:]]*$|CodeDirectory[[:space:]].*flags=0x[[:xdigit:]]+\(([^,)]+,)*adhoc[,)])' \
+         <<< "$previous_info" >/dev/null; then
       echo "[WARN] First migration from ad-hoc signing may require one new consent." >&2
     else
       before="$(requirement "$previous")"
