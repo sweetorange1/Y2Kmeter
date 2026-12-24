@@ -384,6 +384,17 @@ public:
     // Main-window / external audio file drop import (returns number of valid tracks added)
     int importDroppedAudioFiles (const juce::StringArray& files, bool isFreshFirstLoad);
 
+    // Scope only the synchronous creation of a deck requested by the welcome
+    // screen. Existing profiles load normally, without scheduling transport.
+    struct ScopedWelcomeLaunch
+    {
+        ScopedWelcomeLaunch() noexcept;
+        ~ScopedWelcomeLaunch() noexcept;
+        JUCE_DECLARE_NON_COPYABLE (ScopedWelcomeLaunch)
+    };
+    static juce::String getWelcomeAudioWildcard() { return y2k::winamp::WinampAudioEngine::getAudioFileWildcard(); }
+    bool playWelcomeFile (const juce::File& file);
+
     // RAII guard for hover-preview construction: skips disk profile I/O, starter playlist,
     // autoplay timers, and destructor profile writes so menu hover never touches disk or WASAPI.
     struct ScopedPreviewMode
@@ -403,6 +414,7 @@ public:
 
     // Auto-play on load & dialog test hooks
     static void setAutoPlayOnLoadOverrideForTest (bool enabled) noexcept;
+    void setStartupPlaybackHookForTest (std::function<void (int, bool)> hook) { startupPlaybackHook_ = std::move (hook); }
     static void clearAutoPlayOnLoadOverrideForTest() noexcept;
     static bool isAutoPlayOnLoadEffective() noexcept;
     static void setSuppressDialogsForTest (bool suppress) noexcept;
@@ -668,6 +680,7 @@ private:
     int          blockedUrlToastCount_   = 0;
 
     bool              externalSeedReceived_       = false;
+    bool              uncommittedWelcomeLaunch_   = false;
     juce::StringArray lastUnsupportedAudioFiles_;
     int               unsupportedAudioAlertCount_ = 0;
 
@@ -680,6 +693,15 @@ private:
     bool              dockedInLayout_                = false;
     bool              followSystemPlaying_                 = false;
     bool              userRemovedSystemFollowEntry_        = false;
+    // The slot is empty for the ordinary edition and for preview renderers.
+    juce::File        steamDemoPath_;
+    // Unset for legacy queues and ordinary profiles with no Steam history.
+    std::optional<bool> userRemovedSteamDemo_;
+    bool              steamDemoInQueue_ = false;
+    int               observedQueueSize_ = -1;
+    void              observeSteamDemoQueue (bool userEdit);
+    void              playStartupTrack (int index);
+    std::function<void (int, bool)> startupPlaybackHook_;
     bool              skipInitialAutoPlayForExternalAudio_ = false;
     bool              offlineExportStepping_         = false;
     double            offlineExportElapsedSec_       = 0.0;

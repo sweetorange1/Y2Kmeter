@@ -63,6 +63,7 @@ namespace PinkXP
 
     // 外观代次（主题 / 皮肤 / 配色任一变化 +1）：整组件位图缓存据此整体失效。
     static std::atomic<juce::uint32> gAppearanceGeneration { 1 };
+    static std::atomic<juce::uint32> gStyleEditGeneration { 1 };
 
     // 调色工作室实时拖动预览态（见头文件 setThemeLivePreviewActive 说明）
     static std::atomic<bool> gThemeLivePreviewActive { false };
@@ -228,6 +229,7 @@ namespace PinkXP
         {
             if (followThemeIconPreference().exchange (follow, std::memory_order_relaxed) == follow)
                 return;
+            ++gStyleEditGeneration;
             // Redraw title artwork without restarting GL trails or MilkDrop.
             const juce::ScopedValueSetter<bool> changingVariant (gVariantChange, true);
             notifyThemeSubscribers();
@@ -438,6 +440,11 @@ namespace PinkXP
     juce::uint32 getAppearanceGeneration() noexcept
     {
         return gAppearanceGeneration.load();
+    }
+
+    juce::uint32 getStyleEditGeneration() noexcept
+    {
+        return gStyleEditGeneration.load();
     }
 
     juce::uint32 getFontGeneration() noexcept
@@ -2551,6 +2558,8 @@ namespace PinkXP
 
     void restoreSavedSkin (int rawSkin, int pixelVariant, int metalVariant)
     {
+        // A new document can have exactly the same visible style.
+        ++gStyleEditGeneration;
         // Do not inherit the previous document's variant when this file names
         // the family explicitly. A partial import leaves unrelated choices alone.
         if (rawSkin == (int) SkinId::pinkXP) pixelVariant = pixelVariant == 1 ? 1 : 0;
@@ -2611,8 +2620,11 @@ namespace PinkXP
         if (id == SkinId::fluent)
             id = SkinId::modern;
         const int before = getSkinVariant (gCurrentSkin);
+        const int previousPixel = gPixelVariant, previousMetal = gMetalVariant;
         if (pixelVariant == 0 || pixelVariant == 1) gPixelVariant = pixelVariant;
         if (metalVariant == 0 || metalVariant == 1) gMetalVariant = metalVariant;
+        if (id != gCurrentSkin || previousPixel != gPixelVariant || previousMetal != gMetalVariant)
+            ++gStyleEditGeneration;
         if (id == gCurrentSkin)
         {
             // A second selection in the same family changes only the window chrome.
@@ -5598,6 +5610,7 @@ namespace PinkXP
     //   （applyTheme / applyThemeFromSpec 共用，保证写入 + 通知流程一致）
     void commitTheme(const Theme& t)
     {
+        ++gStyleEditGeneration;
         pink50 = t.pink50;   pink100 = t.pink100; pink200 = t.pink200; pink300 = t.pink300;
         pink400 = t.pink400; pink500 = t.pink500; pink600 = t.pink600; pink700 = t.pink700;
 

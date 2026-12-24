@@ -12,6 +12,7 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/StandaloneClosePolicy.h"
+#include "source/steam/Y2KSteam.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -1679,7 +1680,270 @@ namespace
         makeHorizCase ("Main|PL|EQ", { 0, 0, 275, 116 },   { 550, 0, 275, 116 }, { 275, 0, 275, 116 });
     }
 
-    void testStickyProfileAndResetAll()
+    juce::ValueTree oldRadioQueue (bool withSystemRow)
+    {
+        using namespace y2k::winamp;
+        juce::ValueTree state ("state"), tracks ("tracks");
+        if (withSystemRow)
+        {
+            juce::ValueTree sys ("t");
+            sys.setProperty ("url", kSystemFollowPlaylistUri, nullptr);
+            tracks.appendChild (sys, nullptr);
+        }
+        juce::ValueTree radio ("t");
+        radio.setProperty ("url", WinampAudioEngine::makeDefaultRadioEntry().streamUrl, nullptr);
+        radio.setProperty ("title", "My station", nullptr);
+        tracks.appendChild (radio, nullptr);
+        state.setProperty ("currentIndex", withSystemRow ? 1 : 0, nullptr);
+        state.appendChild (tracks, nullptr);
+        return state;
+    }
+
+    void testSteamStarterQueue (const juce::File& demo)
+    {
+        using namespace y2k::winamp;
+        const juce::TemporaryFile temporary (".settings");
+        const auto file = temporary.getFile();
+        WinampModule::setStickyProfileFileOverride (file);
+        WinampModule::setStickyProfileEnabled (true);
+        WinampModule::setExternalAudioActiveOverrideForTest (false);
+        WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+        const juce::ScopeGuard reset { []
+        {
+            WinampModule::setStickyProfileEnabled (false);
+            WinampModule::setStickyProfileFileOverride ({});
+            WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+            WinampModule::clearAutoPlayOnLoadOverrideForTest();
+        } };
+        // Observe the real delayed dispatch immediately before it would open a device.
+        auto verifyStartup = [] (WinampModule& player, int expected, bool once)
+        {
+           #if JUCE_WINDOWS
+            int count = 0;
+            player.setStartupPlaybackHookForTest ([&] (int index, bool localOnce)
+            {
+                ++count;
+                check (index == expected && localOnce == once, "startup selects the intended playback mode and row");
+            });
+            WinampModule::setAutoPlayOnLoadOverrideForTest (true);
+            auto start = juce::Time::getMillisecondCounter();
+            while (juce::Time::getMillisecondCounter() - start < 180)
+            {
+                MSG msg {};
+                while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+                juce::Thread::sleep (5);
+            }
+            WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+            player.setStartupPlaybackHookForTest ({});
+            check (count == (expected < 0 ? 0 : 1), "startup dispatch count");
+           #else
+            juce::ignoreUnused (player, expected, once);
+           #endif
+        };
+        auto write = [&] (juce::ValueTree state)
+        {
+            check (file.replaceWithText (state.createXml()->toString()), "write isolated profile");
+        };
+        auto hasDemo = [&] (WinampAudioEngine& deck, int index)
+        {
+            return deck.getTrack (index) && deck.getTrack (index)->file == demo;
+        };
+        {
+            WinampModule fresh;
+            auto& deck = fresh.getAudioEngineForTest();
+            check (deck.getTrackCount() == 2 && deck.getTrack (0)->isSystemFollow() && hasDemo (deck, 1),
+                   "fresh Steam module contains only system follow and the demo");
+            verifyStartup (fresh, 1, true);
+            check (fresh.removePlaylistTrackAt (1), "remove the only playable track");
+        }
+        {
+            WinampModule systemOnly;
+            auto& deck = systemOnly.getAudioEngineForTest();
+            check (deck.getTrackCount() == 1 && deck.getTrack (0)->isSystemFollow(),
+                   "a fresh user can keep just system follow after reopening");
+            verifyStartup (systemOnly, -1, false);
+        }
+        write (oldRadioQueue (true));
+        juce::ValueTree beforeRemoval;
+        {
+            WinampModule upgraded;
+            auto& deck = upgraded.getAudioEngineForTest();
+            check (deck.getTrackCount() == 3 && hasDemo (deck, 1) && deck.getTrack (2)->displayTitle == "My station"
+                   && deck.getCurrentIndex() == 1, "keep existing station and select demo");
+            verifyStartup (upgraded, 1, true);
+            beforeRemoval = upgraded.saveModuleSpecificState();
+        }
+        {
+            WinampModule reopened;
+            auto& deck = reopened.getAudioEngineForTest();
+            check (deck.getTrackCount() == 3 && hasDemo (deck, 1), "migration does not duplicate on reopening");
+            check (reopened.removePlaylistTrackAt (1), "main playlist can remove demo");
+            verifyStartup (reopened, -1, false);
+        }
+        {
+            // The installer and Steam share this file on Windows.
+            const auto* offline = y2k::steam::detail::backend();
+            y2k::steam::detail::installBackend (nullptr);
+            const juce::ScopeGuard restore { [offline] { y2k::steam::detail::installBackend (offline); } };
+            WinampModule ordinary;
+            check (ordinary.getAudioEngineForTest().getTrackCount() == 2
+                   && (bool) ordinary.saveModuleSpecificState().getProperty ("userRemovedSteamDemo", false),
+                   "ordinary edition round-trips the Steam opt-out without touching the station");
+        }
+        {
+            WinampModule afterRemoval;
+            auto& deck = afterRemoval.getAudioEngineForTest();
+            check (deck.getTrackCount() == 2 && deck.getTrack (1)->displayTitle == "My station",
+                   "removal survives the real sticky profile XML roundtrip");
+            afterRemoval.restoreModuleSpecificState (beforeRemoval);
+            check (deck.getTrackCount() == 2 && deck.getTrack (1)->displayTitle == "My station",
+                   "a stale layout cannot override an explicit removal");
+            afterRemoval.restoreModuleSpecificState (oldRadioQueue (false));
+            check (deck.getTrackCount() == 2 && deck.getTrack (1)->isStream(),
+                   "neither a stale layout nor a legacy station-only profile reintroduces a removed demo");
+        }
+        write (oldRadioQueue (false));
+        {
+            WinampModule legacy;
+            auto& deck = legacy.getAudioEngineForTest();
+            check (deck.getTrackCount() == 3 && hasDemo (deck, 1) && deck.getCurrentIndex() == 1,
+                   "pre-system-follow legacy radio migrates with correct index");
+            const auto migrated = legacy.saveModuleSpecificState();
+            auto laterChoice = migrated.createCopy();
+            laterChoice.setProperty ("currentIndex", 2, nullptr);
+            laterChoice.getChildWithName ("tracks").getChild (1).setProperty ("path",
+                file.getSiblingFile ("different-steam-library.mp3").getFullPathName(), nullptr);
+            legacy.restoreModuleSpecificState (laterChoice);
+            check (deck.getCurrentIndex() == 2 && hasDemo (deck, 1),
+                   "portable demo follows a moved install, keeping the later radio choice");
+            auto mixed = oldRadioQueue (true);
+            juce::ValueTree missing ("t");
+            missing.setProperty ("path", file.getSiblingFile ("unavailable.flac").getFullPathName(), nullptr);
+            mixed.getChildWithName ("tracks").appendChild (missing, nullptr);
+            legacy.restoreModuleSpecificState (mixed);
+            check (deck.getTrackCount() == 2 && deck.getTrack (1)->isStream(), "missing local file still protects custom list");
+            auto two = oldRadioQueue (true);
+            two.getChildWithName ("tracks").appendChild (two.getChildWithName ("tracks").getChild (1).createCopy(), nullptr);
+            legacy.restoreModuleSpecificState (two);
+            check (deck.getTrackCount() == 3 && deck.getTrack (1)->isStream(), "multiple stations stay unchanged");
+            auto single = oldRadioQueue (false);
+            single.setProperty ("userRemovedSystemFollowEntry", true, nullptr);
+            legacy.restoreModuleSpecificState (single);
+            check (deck.getTrackCount() == 2 && hasDemo (deck, 0), "manual system-follow removal is honoured");
+            legacy.addSystemFollowEntryToPlaylist();
+            check (legacy.removePlaylistTrackAt (1) && (bool) legacy.saveModuleSpecificState().getProperty ("userRemovedSteamDemo", false),
+                   "adding system follow then removing the demo is still an opt-out");
+            legacy.resetAllSettingsAndPlaylist();
+            check (deck.getTrackCount() == 2 && hasDemo (deck, 1)
+                   && ! (bool) legacy.saveModuleSpecificState().getProperty ("userRemovedSteamDemo", true),
+                   "explicit factory reset restores Steam defaults");
+            deck.clearPlaylist();
+            check ((bool) legacy.saveModuleSpecificState().getProperty ("userRemovedSteamDemo", false),
+                   "clearing from the playlist hub also records removal");
+        }
+        write (oldRadioQueue (true));
+        WinampModule::setExternalAudioActiveOverrideForTest (true);
+        {
+            WinampModule busy;
+            verifyStartup (busy, -1, false);
+            auto& deck = busy.getAudioEngineForTest();
+            check (hasDemo (deck, 1) && deck.getCurrentIndex() == 0, "external playback wins over demo");
+        }
+        std::printf ("STEAM_QUEUE_CASES_DONE\n");
+    }
+
+    // Run this executable next to a staged assets/winamp_demo folder. Neither case
+    // starts Steam, opens an audio device, nor changes the installed assets.
+    void testDemoEdition (bool hasSteamDemo)
+    {
+        using namespace y2k::winamp;
+        const auto dir = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+            .getParentDirectory().getChildFile ("assets/winamp_demo");
+        const auto steam = dir.getChildFile ("Millennium CRT Showroom.mp3");
+        const auto legacy = dir.getChildFile ("Toshiki Kadomatsu - Weekend Fly To The Sun.mp3");
+        const auto expected = hasSteamDemo ? steam : juce::File {};
+        check (steam.existsAsFile() == hasSteamDemo, "Steam fixture has the expected file");
+        check (WinampAudioEngine::findBundledDemoMp3 (true) == (legacy.existsAsFile() ? legacy : juce::File {}),
+               "normal edition ignores the Steam track");
+        {
+            WinampAudioEngine regular;
+            regular.populateDefaultStarterPlaylist();
+            const auto regularSong = WinampAudioEngine::findBundledDemoMp3();
+            check (regular.getTrackCount() == (regularSong.existsAsFile() ? 2 : 1)
+                   && (! regularSong.existsAsFile() || regular.getTracks().front().file == regularSong)
+                   && regular.getTracks().back().streamUrl
+                   == WinampAudioEngine::makeDefaultRadioEntry().streamUrl, "normal edition keeps its default station");
+            WinampModule::ScopedWelcomeLaunch local;
+            WinampModule regularModule;
+            regularModule.restoreModuleSpecificState (oldRadioQueue (true));
+            check (regularModule.getAudioEngineForTest().getTrackCount() == 2
+                   && ! regularModule.saveModuleSpecificState().hasProperty ("userRemovedSteamDemo"),
+                   "normal edition keeps existing station-only profiles unchanged");
+        }
+        const auto* prior = y2k::steam::detail::backend();
+        const y2k::steam::Backend offline {};
+        y2k::steam::detail::installBackend (&offline);
+        const juce::ScopeGuard reset { [prior] { y2k::steam::detail::installBackend (prior); } };
+        check (y2k::steam::backendLinked() && ! y2k::steam::available(), "offline Steam registration");
+        check (WinampAudioEngine::findBundledDemoMp3 (true) == expected &&
+               WinampAudioEngine::findBundledDemoMp3() == expected, "guide and player use the same Steam asset");
+        WinampAudioEngine engine;
+        engine.populateDefaultStarterPlaylist();
+        const auto* first = engine.getTrack (0);
+        if (! hasSteamDemo)
+        {
+            check (first == nullptr && engine.getTrackCount() == 0, "no legacy file or radio fallback");
+            WinampModule::ScopedWelcomeLaunch local;
+            WinampModule missing;
+            missing.restoreModuleSpecificState (oldRadioQueue (true));
+            check (missing.getAudioEngineForTest().getTrackCount() == 2
+                   && ! missing.saveModuleSpecificState().hasProperty ("userRemovedSteamDemo"),
+                   "missing Steam asset preserves legacy station and retries after repair");
+            return;
+        }
+        check (first && first->file == steam && first->displayTitle.contains ("Millennium CRT Showroom")
+               && engine.getTrackCount() == 1, "new Steam starter list contains only the demo");
+        testSteamStarterQueue (steam);
+        const auto reader = engine.createAudioReader (steam);
+        check (reader && reader->numChannels == 2 && reader->sampleRate == 48000.
+               && std::abs (reader->lengthInSamples / reader->sampleRate - 69.8) < .15,
+               "Steam demo opens in the production decoder with the expected duration and channels");
+        if (first)
+            std::printf ("Steam list: %s / %.3fs / %dHz\n", first->displayTitle.toRawUTF8(),
+                         first->durationSec, first->sampleRateHz);
+        WinampModule::ScopedWelcomeLaunch local;
+        WinampModule player;
+        auto state = player.saveModuleSpecificState();
+        state.setProperty ("userRemovedSystemFollowEntry", true, nullptr);
+        auto tracks = state.getOrCreateChildWithName ("tracks", nullptr);
+        tracks.removeAllChildren (nullptr);
+        juce::ValueTree track ("t");
+        track.setProperty ("path", legacy.getFullPathName(), nullptr);
+        track.setProperty ("title", "Legacy demo", nullptr);
+        track.setProperty ("dur", 240., nullptr);
+        tracks.appendChild (track, nullptr);
+        player.restoreModuleSpecificState (state);
+        auto& deck = player.getAudioEngineForTest();
+        const auto* restored = deck.getTrack (0);
+        check (deck.getTrackCount() == 1 && restored && restored->file == steam
+               && restored->displayTitle.contains ("Millennium CRT Showroom")
+               && restored->durationSec > 69. && restored->durationSec < 71.
+               && deck.getPlayState() == PlayState::stopped, "old installed demo migrates with fresh metadata");
+        tracks.removeAllChildren (nullptr);
+        player.restoreModuleSpecificState (state);
+        check (deck.getTrackCount() == 0, "removed demo stays removed");
+        TrackEntry personal;
+        personal.file = dir.getParentDirectory().getChildFile ("My Music").getChildFile (legacy.getFileName());
+        const auto ownPath = personal.file;
+        engine.resolveSavedLocalTrack (personal);
+        check (personal.file == ownPath, "user-owned file with identical filename is never substituted");
+    }
+
+    void testStickyProfileAndResetAll (bool welcomeOnly = false)
     {
         // Verify default filenames use .settings so Steam Auto-Cloud (*.settings) syncs them automatically
         WinampModule::setStickyProfileFileOverride ({});
@@ -1714,6 +1978,31 @@ namespace
         WinampModule::setStickyProfileFileOverride (profileFile);
         WinampModule::setStickyProfileEnabled (true);
 
+        // The welcome path must not parse lists, probe radio or open an output
+        // device on rejection. Use only the isolated fixture directory here.
+        const auto badAudio = tmpDir.getChildFile ("broken.wav");
+        const auto list = tmpDir.getChildFile ("list.m3u");
+        badAudio.replaceWithText ("not an audio file");
+        list.replaceWithText ("#EXTM3U\n" + wavFile.getFullPathName() + "\n");
+        const auto filter = WinampModule::getWelcomeAudioWildcard();
+        check (filter.contains ("*.wav") && filter.contains ("*.flac")
+               && ! filter.contains ("*.m3u") && ! filter.contains ("*.pls")
+               && y2k::winamp::WinampAudioEngine::getAudioWildcardPattern().contains ("*.m3u"),
+               "Welcome chooser filters single files while the regular deck still imports playlists");
+        {
+            WinampModule::ScopedWelcomeLaunch guard;
+            { WinampModule::ScopedWelcomeLaunch nested; }
+            WinampModule welcome;
+            auto& engine = welcome.getAudioEngineForTest();
+            check (engine.getTrackCount() == 0 && engine.getPlayState() == y2k::winamp::PlayState::stopped,
+                   "A fresh welcome deck has no starter track, station or automatic playback");
+            check (! welcome.playWelcomeFile ({}) && ! welcome.playWelcomeFile (tmpDir)
+                   && ! welcome.playWelcomeFile (list) && ! welcome.playWelcomeFile (badAudio)
+                   && engine.getTrackCount() == 0 && engine.getCurrentIndex() == -1,
+                   "An empty, directory, playlist or corrupt welcome selection leaves the queue empty");
+        }
+        check (! profileFile.existsAsFile(), "A rejected welcome selection creates no empty sticky profile");
+
         // 1. Configure WinampModule with custom scale, EQ, local track, radio stream, and horizontal layout, then destroy it
         {
             WinampModule mod;
@@ -1741,6 +2030,32 @@ namespace
         }
 
         check (profileFile.existsAsFile(), "Sticky profile XML written on module destruction");
+
+        const auto originalProfile = profileFile.loadFileAsString();
+        {
+            WinampModule::ScopedWelcomeLaunch guard;
+            WinampModule restored;
+            auto& engine = restored.getAudioEngineForTest();
+            const int savedIndex = engine.getCurrentIndex();
+            const auto* first = engine.getTrack (0);
+            const auto* second = engine.getTrack (1);
+            check (engine.getTrackCount() == 2 && first && first->file == wavFile && second && second->isStream(),
+                   "Welcome launch restores the existing queue in place without appending defaults");
+            check (! restored.playWelcomeFile (list) && ! restored.playWelcomeFile (badAudio)
+                   && engine.getTrackCount() == 2 && engine.getCurrentIndex() == savedIndex
+                   && engine.getPlayState() == y2k::winamp::PlayState::stopped,
+                   "Rejected welcome input never starts, advances or replaces a restored queue");
+        }
+        check (profileFile.loadFileAsString() == originalProfile,
+               "An untouched welcome deck leaves an existing sticky profile intact");
+
+        if (welcomeOnly)
+        {
+            WinampModule::setStickyProfileEnabled (false);
+            WinampModule::setStickyProfileFileOverride ({});
+            tmpDir.deleteRecursively();
+            return;
+        }
 
         // 2. Re-insert fresh WinampModule -> must restore playlist (local + radio) & settings automatically!
         {
@@ -7516,6 +7831,18 @@ int main (int argc, char** argv)
     y2k::winamp::WinampPlaylistLibrary::setLibraryFileOverride (isolatedLib);
 
     const bool qaVisualMode = (argc >= 4 && std::string (argv[1]) == "--qa-visual-suite");
+    if (argc == 2 && (std::string (argv[1]) == "--steam-demo" || std::string (argv[1]) == "--steam-demo-missing"))
+    {
+        testDemoEdition (std::string (argv[1]) == "--steam-demo");
+        if (gFailures == 0) std::printf ("WINAMP_DEMO_EDITION_OK\n");
+        return gFailures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--welcome-only")
+    {
+        testStickyProfileAndResetAll (true);
+        if (gFailures == 0) std::printf ("WINAMP_WELCOME_OK\n");
+        return gFailures == 0 ? 0 : 1;
+    }
     if (argc >= 3 && std::string (argv[1]) == "--test-live-radio")
     {
         using namespace y2k::winamp;

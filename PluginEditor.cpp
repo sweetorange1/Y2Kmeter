@@ -1,4 +1,4 @@
-﻿#include "source/ui/LiquidGlass.h"
+#include "source/ui/LiquidGlass.h"
 #include "PluginEditor.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
@@ -78,6 +78,7 @@
 #include "source/preset/Y2KWorkshopWeb.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/OnboardingFlow.h"
+#include "source/ui/WelcomePanel.h"
 #include "source/ui/SteamReviewBanner.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/PowerThrottleController.h"
@@ -6501,6 +6502,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         }
     };
 
+    // Daily style previews also work inside the plugin, without audio setup or scene selection.
+    workspace->onStyleStripRequested = [this]()
+    {
+        if (! editorBeingDestructed)
+            showWelcome (false, false);
+    };
+
     // 4.05b2) 应用级桌面/分享/创作功能入口（仅 Standalone 暴露，VST3/AU 插件宿主完全屏蔽）：
     //   · 创意工坊（下载/发布/调色板）、首启 5 秒向导、OBS 采集帮助
     //   · 3 秒桌搭分享卡、离线导出音乐视频 MP4、一键复制/导入桌搭短口令
@@ -6801,6 +6809,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (wnd != nullptr)
                 wnd->refreshThemeColours();
 
+        if (welcome_ != nullptr) welcome_->refresh();
         if (onboardingChooser_ != nullptr)
             onboardingChooser_->refreshLanguageAndTheme();
         if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
@@ -7316,6 +7325,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     stopMilkdropPresetScanThread();
 
     // 悬停提示窗口、场景引导窗口、老用户邀评条与 Steam Workshop 浮窗最先拆：避免析构中途回调到悬垂 Editor。
+    welcome_.reset();
     onboardingChooser_.reset();
     dismissTutorialOverlay();
     hideSteamReviewBanner();
@@ -7654,7 +7664,8 @@ void Y2KmeterAudioProcessorEditor::loadInitialModules()
 
 bool Y2KmeterAudioProcessorEditor::isOnboardingActive() const noexcept
 {
-    return (onboardingChooser_ != nullptr)
+    return (welcome_ != nullptr && welcome_->inSetup())
+        || (onboardingChooser_ != nullptr)
         || (tutorialOverlay != nullptr && tutorialOverlay->isStepActive());
 }
 
@@ -7665,7 +7676,112 @@ void Y2KmeterAudioProcessorEditor::startFirstRunOnboardingIfNeeded()
     openOnboardingWizard();
 }
 
+void Y2KmeterAudioProcessorEditor::changeWelcomeSource (const juce::String& id)
+{
+    if (isPluginHost || editorBeingDestructed || ! onAudioSourceChanged || workspace == nullptr)
+        return;
+    if (id != "loopback:default" && id != "input:default") return;
+    onAudioSourceChanged (id, id == "loopback:default");
+    if (auto update = onAudioSourceListRequested) update();
+}
+
+bool Y2KmeterAudioProcessorEditor::playWelcomeAudio (const juce::File& selected)
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr || ! selected.existsAsFile())
+        return false;
+
+    const bool create = ! hasActiveWinampModule();
+    if (create)
+    {
+        WinampModule::ScopedWelcomeLaunch localOnly;
+        launchWinampFromTray (true);
+    }
+    const auto [player, window] = findActiveWinamp();
+    if (player == nullptr || ! player->playWelcomeFile (selected))
+    {
+        if (create && player != nullptr) closeWinampFromTray();
+        return false;
+    }
+    retainWelcomePlayer_ = true;
+    if (window != nullptr)
+    {
+        window->setMinimised (false);
+        window->setVisible (true);
+        window->toFront (false);
+    }
+    if (workspace->getSelectedAudioSourceId() != "loopback:default")
+        changeWelcomeSource ("loopback:default");
+    return true;
+}
+
 void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr) return;
+    if (onboardingChooser_ != nullptr)
+    {
+        onboardingChooser_->toFront (true);
+        return;
+    }
+    if (welcome_ != nullptr && welcome_->inSetup())
+    {
+        welcome_->toFront (true);
+        return;
+    }
+    retainWelcomePlayer_ = false;
+    showWelcome (true, true);
+}
+
+void Y2KmeterAudioProcessorEditor::showWelcome (bool asSetup, bool startWithSound)
+{
+    using Panel = y2k::onboarding::WelcomePanel;
+    if (editorBeingDestructed || workspace == nullptr || (isPluginHost && asSetup)) return;
+    if (onboardingChooser_ != nullptr)
+    {
+        onboardingChooser_->toFront (true);
+        return;
+    }
+    if (welcome_ != nullptr && (! asSetup || welcome_->inSetup()))
+    {
+        welcome_->toFront (true);
+        return;
+    }
+    if (asSetup) dismissTutorialOverlay();
+    workspace->closePaletteForOnboarding();
+    ModulePanel::closeOpenControlDrawers (nullptr, {});
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self (this);
+    auto token = std::make_shared<juce::Component::SafePointer<Panel>>();
+    auto done = [self, token, asSetup] (bool scenes)
+    {
+        juce::MessageManager::callAsync ([self, token, asSetup, scenes]()
+        {
+            if (self == nullptr || token->getComponent() == nullptr
+                || self->welcome_.get() != token->getComponent()) return;
+            self->welcome_.reset();
+            if (asSetup)
+            {
+                if (scenes) self->showWelcomeScenes();
+                else self->skipTutorial();
+            }
+        });
+    };
+    Panel::Actions actions;
+    actions.close = [done] { done (false); };
+    actions.chooseScene = [done] { done (true); };
+    if (asSetup)
+    {
+        if (onAudioSourceChanged)
+            actions.selectInput = [self] (const juce::String& id) { if (self != nullptr) self->changeWelcomeSource (id); };
+        actions.playFile = [self] (const juce::File& f) { return self != nullptr && self->playWelcomeAudio (f); };
+        actions.bundledTrack = y2k::winamp::WinampAudioEngine::findBundledDemoMp3 (true);
+    }
+    welcome_ = std::make_unique<Panel> (*workspace, processor.getAnalyserHub(), asSetup,
+                                      startWithSound ? Panel::Page::input : Panel::Page::styles,
+                                      std::move (actions));
+    *token = welcome_.get();
+    welcome_->show();
+}
+
+void Y2KmeterAudioProcessorEditor::showWelcomeScenes()
 {
     if (isPluginHost || editorBeingDestructed || workspace == nullptr)
         return;
@@ -7700,8 +7816,8 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
-                        ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() == nullptr || ed->onboardingChooser_.get() != dlgToken->getComponent()) return;
+                    ed->dismissOnboardingChooser();
                     ed->applyOnboardingScenarioAndStartGuide (picked);
                 }
             });
@@ -7712,8 +7828,8 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
-                        ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() == nullptr || ed->onboardingChooser_.get() != dlgToken->getComponent()) return;
+                    ed->dismissOnboardingChooser();
                     ed->skipTutorial();
                 }
             });
@@ -7724,8 +7840,8 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
-                        ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() == nullptr || ed->onboardingChooser_.get() != dlgToken->getComponent()) return;
+                    ed->dismissOnboardingChooser();
                     ed->completeTutorial();
                     if (y2k::steam::workshop::anyWorkshopBackendLinked())
                         ed->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
@@ -7740,6 +7856,17 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
         },
         showAutostart);
     *dlgToken = onboardingChooser_.get();
+    if (auto* scenePanel = dynamic_cast<y2k::onboarding::OnboardingChooserContent*> (onboardingChooser_->getContentComponent()))
+        scenePanel->enableReturnToStyles ([safeEd, dlgToken]
+        {
+            juce::MessageManager::callAsync ([safeEd, dlgToken]
+            {
+                if (safeEd == nullptr || dlgToken->getComponent() == nullptr
+                    || safeEd->onboardingChooser_.get() != dlgToken->getComponent()) return;
+                safeEd->dismissOnboardingChooser();
+                safeEd->showWelcome (true, false);
+            });
+        });
 }
 
 void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario scenario)
@@ -7809,28 +7936,28 @@ void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::on
             break;
 
         case y2k::onboarding::Scenario::pixelPet:
-            if (hasActiveWinampModule())
+            if (! retainWelcomePlayer_ && hasActiveWinampModule())
                 closeWinampFromTray();
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
             applyPixelPetCompanionLayout();
             break;
 
         case y2k::onboarding::Scenario::proAudio:
-            if (hasActiveWinampModule())
+            if (! retainWelcomePlayer_ && hasActiveWinampModule())
                 closeWinampFromTray();
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
             applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::mixingConsole);
             break;
 
         case y2k::onboarding::Scenario::streamOverlay:
-            if (hasActiveWinampModule())
+            if (! retainWelcomePlayer_ && hasActiveWinampModule())
                 closeWinampFromTray();
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
             applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::streamOverlay);
             break;
 
         case y2k::onboarding::Scenario::dawRecording:
-            if (hasActiveWinampModule())
+            if (! retainWelcomePlayer_ && hasActiveWinampModule())
                 closeWinampFromTray();
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
             applyDawRecordingLayout();
@@ -8066,7 +8193,7 @@ void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
             juce::MessageManager::callAsync ([safeEd]()
             {
                 if (auto* ed = safeEd.getComponent())
-                    ed->openOnboardingWizard();
+                    ed->showWelcomeScenes();
             });
         };
 
@@ -8585,6 +8712,7 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
 
 void Y2KmeterAudioProcessorEditor::completeTutorial()
 {
+    retainWelcomePlayer_ = false;
     onboardingStepIndex_   = -1;
     onboardingPetMenuOpen_ = false;
     dismissOnboardingChooser();
@@ -8599,6 +8727,7 @@ void Y2KmeterAudioProcessorEditor::completeTutorial()
 
 void Y2KmeterAudioProcessorEditor::skipTutorial()
 {
+    retainWelcomePlayer_ = false;
     onboardingStepIndex_   = -1;
     onboardingPetMenuOpen_ = false;
     dismissOnboardingChooser();
@@ -8606,6 +8735,8 @@ void Y2KmeterAudioProcessorEditor::skipTutorial()
     if (workspace != nullptr)
         workspace->closePaletteForOnboarding();
 
+    // Leaving through Skip keeps the selected palette and offers the normal short undo window.
+    if (workspace != nullptr) workspace->finishVisualPreview();
     // 持久化跳过状态：用户主动跳过引导后，下次启动不再触发；随时可从「预设 / 托盘」重开
     processor.setTutorialCompleted (true);
     if (auto cb = onOnboardingCompletedOrSkipped)
@@ -8704,6 +8835,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getSteamReviewBannerBounds() 
 
 void Y2KmeterAudioProcessorEditor::dismissOnboardingChooser()
 {
+    welcome_.reset();
     onboardingChooser_.reset();
 }
 
@@ -12269,6 +12401,7 @@ void Y2KmeterAudioProcessorEditor::updateUiScaleForCurrentDisplay()
         return;
 
     PinkXP::setUiScale (target);
+    if (welcome_ != nullptr) welcome_->refresh();
     if (onboardingChooser_ != nullptr)
         onboardingChooser_->refreshLanguageAndTheme();
     if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
@@ -13052,6 +13185,28 @@ bool Y2KmeterAudioProcessorEditor::hasFloatingWinampWindow() const noexcept
     return false;
 }
 
+std::pair<WinampModule*, Y2KmeterAudioProcessorEditor::FloatingModuleWindow*>
+Y2KmeterAudioProcessorEditor::findActiveWinamp() const
+{
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (auto* wm = dynamic_cast<WinampModule*> (wnd->getHostedModule()))
+            return { wm, wnd.get() };
+    }
+    if (workspace != nullptr)
+    {
+        const int count = workspace->getNumModules();
+        for (int i = 0; i < count; ++i)
+        {
+            if (auto* wm = dynamic_cast<WinampModule*> (workspace->getModule (i)))
+                return { wm, nullptr };
+        }
+    }
+    return { nullptr, nullptr };
+}
+
 bool Y2KmeterAudioProcessorEditor::hasActiveWinampModule() const noexcept
 {
     if (hasFloatingWinampWindow())
@@ -13488,27 +13643,6 @@ void Y2KmeterAudioProcessorEditor::handleAudioFilesDroppedOnMainWindow (const ju
 
     if (! anyWinampPlayable)
         return;
-
-    auto findActiveWinamp = [this]() -> std::pair<WinampModule*, FloatingModuleWindow*>
-    {
-        for (const auto& wnd : floatingWindows_)
-        {
-            if (wnd == nullptr)
-                continue;
-            if (auto* wm = dynamic_cast<WinampModule*> (wnd->getHostedModule()))
-                return { wm, wnd.get() };
-        }
-        if (workspace != nullptr)
-        {
-            const int count = workspace->getNumModules();
-            for (int i = 0; i < count; ++i)
-            {
-                if (auto* wm = dynamic_cast<WinampModule*> (workspace->getModule (i)))
-                    return { wm, nullptr };
-            }
-        }
-        return { nullptr, nullptr };
-    };
 
     auto [existingWinamp, existingWnd] = findActiveWinamp();
     if (existingWinamp != nullptr)
@@ -15338,6 +15472,7 @@ void Y2KmeterAudioProcessorEditor::applyLanguageChange()
         workshopWindow_->repaint();
     }
 
+    if (welcome_ != nullptr) welcome_->refresh();
     if (onboardingChooser_ != nullptr)
         onboardingChooser_->refreshLanguageAndTheme();
     if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())

@@ -2038,13 +2038,15 @@ void testSkinVariantMenuAndState()
     applyBackdropMode (BackdropMode::transparent);
 
     // Inspect the same menu model used by ThemeSwatchBar, without opening any OS window.
-    const auto menuMatches = []()
+    const auto menuMatches = [] (bool canRestore = false)
     {
         juce::PopupMenu popup;
-        menu::addChoices (popup);
+        menu::addChoices (popup, canRestore);
+        const bool windows = getCurrentSkin() == SkinId::pinkXP;
         const auto& skins = getAllSkins();
         constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5 };
-        if (skins.size() != std::size (storedIds) || popup.getNumItems() != 8) return false;
+        if (skins.size() != std::size (storedIds) || popup.getNumItems() != 8 + (int) windows + (int) canRestore)
+            return false;
         juce::PopupMenu::MenuItemIterator rows (popup);
         const int ids[] = { menu::classic, menu::luna, menu::silver, menu::mercury };
         const char* names[] = { "经典桌面", "月神桌面", "镜面冰银", "液态水银" };
@@ -2078,13 +2080,15 @@ void testSkinVariantMenuAndState()
             }
         }
         if (! rows.next() || ! rows.getItem().isSeparator || ! rows.next()) return false;
+        if (canRestore && (rows.getItem().itemID != menu::restoreStyleItem || ! rows.next())) return false;
+        if (windows && (rows.getItem().itemID != menu::legacyPixelItem || ! rows.next())) return false;
         const auto& option = rows.getItem();
         return option.itemID == menu::matchColoursItem && option.isTicked == menu::matchColours() && ! rows.next();
     };
 
     const auto initial = getAppearanceGeneration();
     const std::vector<int> order { 9, menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6 };
-    check (menuMatches() && menu::browseOrder() == order
+    check (menuMatches() && menuMatches (true) && menu::browseOrder() == order
            && ! menu::applyChoice (0) && ! menu::applyChoice (7) && ! menu::applyChoice (8) && ! menu::applyChoice (100)
            && getAppearanceGeneration() == initial,
            "T13.1 Seven ordered rows and nine choices skip retired IDs, cancellation and backdrop actions");
@@ -2102,7 +2106,7 @@ void testSkinVariantMenuAndState()
     for (int id : { menu::luna, 9, menu::silver, menu::mercury, menu::classic })
     {
         const auto before = getAppearanceGeneration();
-        refresh &= menu::applyChoice (id) && getAppearanceGeneration() != before && menuMatches();
+        refresh &= menu::applyChoice (id) && getAppearanceGeneration() != before && menuMatches() && menuMatches (true);
         if (id == 9)
             refresh &= matches (SkinId::pixelClassic, 1, 0) && ! PinkXP::Desktop::enabled()
                        && menu::currentChoice() == 9 && menu::currentName() == juce::String::fromUTF8 ("像素经典");
@@ -2268,6 +2272,13 @@ void testStyleMigrationAndMatching()
            && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
            && getSkinVariant (SkinId::chrome) == 1 && getCurrentThemeId() == ThemeId::starlight,
            "T16.3 Old Workshop palette uses first variant without substituting paired colours");
+    const auto workshopColours = getCurrentThemeSpec();
+    check (menu::matchColours() && menu::applyChoice (menu::legacyPixelItem)
+           && getCurrentSkin() == SkinId::pixelClassic && getCurrentThemeId() == ThemeId::starlight
+           && getCurrentThemeSpec().canonicalEquals (workshopColours) && followsThemeIcon()
+           && menu::matchColours() && theme.skinId == 0 && theme.skinVariant == -1
+           && ! menu::applyChoice (menu::legacyPixelItem),
+           "T16.3e The legacy pixel action keeps the imported palette, preferences and source package intact");
     for (const auto skin : { SkinId::neon, SkinId::crt })
     {
         theme.skinId = static_cast<int> (skin);
@@ -2322,7 +2333,11 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
            "T16.7 New local archives preserve icon intent, both variants and edited colours");
-    applySkin (SkinId::pixelClassic);
+    const auto beforeSwitch = file.loadFileAsString();
+    check (menu::applyChoice (menu::legacyPixelItem) && getCurrentSkin() == SkinId::pixelClassic
+           && menu::matchColours() && getCurrentThemeSpec().canonicalEquals (manual)
+           && getSkinVariant (SkinId::pinkXP) == 1 && ! followsThemeIcon() && beforeSwitch == file.loadFileAsString(),
+           "T16.7a The Luna shortcut preserves the hand-tuned palette, icon mode and original file");
     const bool savedPixel = ed->exportLocalSettingsFileFromEditor (file, err);
     restoreSkin (SkinId::pinkXP, 0, 0);
     applyTheme (ThemeId::paperGrey);
@@ -2331,13 +2346,59 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
            "T16.8 Pixel Classic archives keep edited colours and the manual icon even with matching enabled");
+
+    const auto oldPink = "<PROPERTIES><VALUE name=\"ui.themeId\" val=\"" + juce::String ((int) ThemeId::blackPink)
+                       + "\"/><VALUE name=\"ui.skinId\" val=\"0\"/></PROPERTIES>";
+    check (file.replaceWithText (oldPink) && ed->hotLoadLocalArchiveFile (file, err)
+           && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
+           && getCurrentThemeId() == ThemeId::blackPink, "T16.9 Old local black/pink has an unambiguous colour and a default variant");
+
+    // Opt-in local fixtures from the 3.6.1 collection. Validate the package through the real
+    // loader and apply its appearance in isolation, without launching the bundled player.
+    const auto oldCollection = juce::SystemStats::getEnvironmentVariable ("Y2KM_LEGACY_COLLECTION", "");
+    if (oldCollection.isNotEmpty())
+    {
+        for (const auto* folder : { "03_kawaii_pixel_pet_desk", "04_win98_nostalgia_desk" })
+        {
+            const auto dir = juce::File (oldCollection).getChildFile (folder);
+            const auto payload = dir.getChildFile ("payload.xml");
+            const auto originalXml = payload.loadFileAsString();
+            y2k::preset::PresetPackage imported;
+            const int id = folder[1] == '3' ? 0 : 7;
+            auto* workspace = ed->getWorkspace();
+            bool ok = y2k::preset::loadPackageFromDirectory (dir, imported, err) && workspace != nullptr
+                   && imported.kind == PresetKind::fullSetup && imported.theme.includeSkin
+                   && imported.theme.skinId == 0 && imported.theme.themeId == id
+                   && ! originalXml.contains ("skinVariant=");
+            imported.kind = PresetKind::paletteOnly;
+            restoreSkin (SkinId::pinkXP, 1, 1);
+            ok = ok && ed->applyWorkshopPresetPackage (imported, err, options)
+                && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
+                && (int) getCurrentThemeId() == id;
+            auto before = getCurrentThemeSpec();
+            ok = ok && workspace->previewVisualStyle (menu::legacyPixelItem)
+                 && getCurrentSkin() == SkinId::pixelClassic && getCurrentThemeSpec().canonicalEquals (before)
+                 && workspace->previewVisualStyle (menu::mercury)
+                 && workspace->selectVisualStyle (menu::restoreStyleItem)
+                 && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
+                 && getCurrentThemeSpec().canonicalEquals (before)
+                 && ed->exportLocalSettingsFileFromEditor (file, err);
+            applyTheme (ThemeId::paperGrey);
+            ok = ok && ed->hotLoadLocalArchiveFile (file, err) && getCurrentThemeSpec().canonicalEquals (before)
+                 && getCurrentSkin() == SkinId::pinkXP && getSkinVariant (SkinId::pinkXP) == 0
+                 && originalXml == payload.loadFileAsString();
+            if (! ok) std::fprintf (stderr, "Legacy appearance %s: %s\n", folder, err.toRawUTF8());
+            check (ok, id == 0 ? "T16.10 Kawaii 3.6.1 theme import, try, restore and reload"
+                               : "T16.11 Win98 3.6.1 theme import, try, restore and reload");
+        }
+    }
 }
 
 void testToolbarReadoutMargins()
 {
     using namespace PinkXP;
     const auto oldScale = uiScale();
-    bool labelsFit = true;
+    bool labelsFit = true, stripAccess = true;
     int samples = 0;
     for (const auto* language : {"zh-CN", "zh-TW", "en", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU"})
     {
@@ -2349,11 +2410,31 @@ void testToolbarReadoutMargins()
             ModuleWorkspace ws;
             ws.setLookAndFeel (&getPinkXPLookAndFeel());
             ws.setAudioSourceUiVisible (true);
+            int opens = 0;
+            ws.onStyleStripRequested = [&opens] { ++opens; };
             for (float density : {0.85f, 1.f, 1.5f})
             {
                 setUiScale (density);
                 ws.setBounds (0, 0, ui (2200), ui (420));
                 ws.resized();
+                for (auto* child : ws.getChildren())
+                    if (auto* bar = dynamic_cast<ThemeSwatchBar*> (child))
+                    {
+                        const auto original = bar->getBounds();
+                        bar->setBounds (0, 0, ui (126), ui (32));
+                        bar->mouseMove (makeSynthMouse (*bar, { ui (10), ui (16) }, false));
+                        stripAccess &= bar->getTooltip().contains (
+                            y2k::trf ("Palette: {0}", y2k::tr (getCurrentTheme().displayName)));
+                        for (int x = ui (32); x < bar->getWidth(); ++x)
+                        {
+                            const juce::Point<int> pt { x, bar->getHeight() / 2 };
+                            bar->mouseMove (makeSynthMouse (*bar, pt, false));
+                            if (! bar->getTooltip().startsWith ("Visual Style")) continue;
+                            bar->mouseDown (makeSynthMouse (*bar, pt));
+                            break;
+                        }
+                        bar->setBounds (original);
+                    }
                 for (auto* child : ws.getChildren())
                     if (auto* label = dynamic_cast<juce::Label*> (child))
                         if (label->isVisible() && (bool) label->getProperties().getWithDefault ("y2k.toolbarReadout", false))
@@ -2367,12 +2448,15 @@ void testToolbarReadoutMargins()
                             ++samples;
                         }
             }
+            stripAccess &= opens == 3;
+            ws.onStyleStripRequested = {};
             ws.setLookAndFeel (nullptr);
         }
     }
     setUiScale (oldScale);
     check (labelsFit && samples == 96, "T17.1 Source and FPS clear the round caps of both metal finishes",
            "labels=" + juce::String (samples));
+    check (stripAccess, "T17.2 Narrow toolbars identify the palette and open Style in all eight languages");
 }
 
 void testLunaCaptionButtons()

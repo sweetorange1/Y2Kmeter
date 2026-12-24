@@ -775,6 +775,10 @@ set(Y2KM_PLUGIN_SOURCES
   # 5 秒首启场景 4 选 1 向导 + 四赛道定制新手引导
   source/ui/OnboardingFlow.h
   source/ui/OnboardingFlow.cpp
+  source/ui/WelcomeInput.h
+  source/ui/WelcomePanel.h
+  source/ui/WelcomePanel.cpp
+  source/ui/StyleThumbnail.h
   # Steam 老用户温和邀评非模态底条（运行期经 y2k::steam 隔离，非 Steam / VST3 零符号）
   source/ui/SteamReviewBanner.h
   source/ui/SteamReviewBanner.cpp
@@ -1706,15 +1710,24 @@ if (WIN32)
       "Standalone"
       SKIP_TEXTURES)
 
-    set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo")
+    # Keep the two distributions separate, including incremental rebuilds.
+    if (Y2K_STEAM_BUILD)
+      set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo_steam/Millennium CRT Showroom.mp3")
+    else()
+      set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo/Toshiki Kadomatsu - Weekend Fly To The Sun.mp3")
+    endif()
+    if (NOT EXISTS "${Y2KM_WINAMP_DEMO_FILE}")
+      message(FATAL_ERROR "Missing Winamp demo: ${Y2KM_WINAMP_DEMO_FILE}")
+    endif()
+    set_property(TARGET Y2Kmeter_Standalone APPEND PROPERTY LINK_DEPENDS "${Y2KM_WINAMP_DEMO_FILE}")
     add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E rm -rf
               "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/winamp_demo"
       COMMAND ${CMAKE_COMMAND} -E make_directory
-              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets"
-      COMMAND ${CMAKE_COMMAND} -E copy_directory
-              "${Y2KM_WINAMP_DEMO_SRC}"
               "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/winamp_demo"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${Y2KM_WINAMP_DEMO_FILE}"
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/winamp_demo/"
       COMMENT "Y2Kmeter[Standalone]: sync Winamp demo audio into assets/winamp_demo"
       VERBATIM
     )

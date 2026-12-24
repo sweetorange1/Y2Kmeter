@@ -109,7 +109,11 @@ public:
     std::unique_ptr<juce::AudioFormatReader> createAudioReader (const juce::File& file) const;
 
     // Default starter demo MP3 & radio helpers (Wave 6 Item 4)
-    static juce::File findBundledDemoMp3();
+    // In Quick Setup, never auto-select a cache override or a file from the working directory.
+    static juce::File findBundledDemoMp3 (bool installedOnly = false);
+    static juce::File steamDemoPath();
+    bool readSteamDemo (TrackEntry& entry) const;
+    bool resolveSavedLocalTrack (TrackEntry& entry) const;
     static TrackEntry makeDefaultRadioEntry();
     static TrackEntry makeSystemFollowEntry();
     void populateDefaultStarterPlaylist (const juce::Array<juce::File>& prependAudioFiles = {},
@@ -147,6 +151,8 @@ public:
     bool savePlaylistM3u (const juce::File& file) const;
 
     // ---- Transport ----
+    // Explicit one-file audition, without changing repeat/shuffle preferences.
+    bool playLocalFileOnce (const juce::File& file);
     bool selectAndPlay (int index);
     bool play();
     void pause();
@@ -239,7 +245,8 @@ private:
     class MuxInputSource;
 
     bool ensureAudioDeviceOpen();
-    bool loadTrackAtIndex (int index);
+    bool loadTrackAtIndex (int index, std::unique_ptr<juce::AudioFormatReader> prepared = {});
+    void startLoadedTrack (int index, bool stopAfterCurrent);
     void handleRadioMetadataChanged();
     void rebuildShuffleOrder (int anchorIndex);
     void timerCallback() override;
@@ -269,6 +276,7 @@ private:
     int                                     shuffleCursor_ = -1;
     int                                     currentIndex_  = -1;
     PlayState                               playState_     = PlayState::stopped;
+    bool                                    stopAfterCurrent_ = false;
     bool                                    shuffle_       = false;
     bool                                    repeat_        = true;
     bool                                    eqEnabled_     = true;

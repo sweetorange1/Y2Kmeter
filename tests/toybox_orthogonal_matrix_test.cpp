@@ -9,6 +9,8 @@
 //      Windows drag marquee. Classic and Luna share a motion model, as
 //      do the two chrome variants. All actors must expire after their TTL.
 //      Y2KM_TOY_SCREENSHOTS optionally exports actual panel renders.
+//      Y2KM_SECOND_SCREEN_DUMP=<directory> runs only the separate software
+//      contact-sheet and timing pass. No editor, device or native window.
 //
 //   M2 [Hard Law #3 - Universal Default-ON Per-Module Settings Toggle]:
 //      Verifies all 22 modules default to isToyInteractionEnabled() == true,
@@ -83,6 +85,7 @@
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -92,6 +95,8 @@
 #include <set>
 #include <string>
 #include <vector>
+
+juce::String getDesktopToyReadoutForTest (const ModulePanel&);
 
 namespace
 {
@@ -355,6 +360,142 @@ AnalyserHub::FrameSnapshot makeRichFrame (uint64_t tick)
     return f;
 }
 
+// Render actual panels at their final sizes. There is deliberately no
+// processor, device manager, desktop peer, GL context or message pump here.
+int dumpSecondScreen (const juce::File& directory)
+{
+    if (auto result = directory.createDirectory(); result.failed())
+    {
+        std::cerr << "Cannot create second-screen directory: " << result.getErrorMessage() << "\n";
+        return 1;
+    }
+
+    struct Layout { const char* name; int w, h, columns, rows; bool transparent; };
+    constexpr Layout layouts[] {
+        { "strip",       1920, 144, 6, 1, false },
+        { "window",      1120, 620, 3, 2, false },
+        { "small",        480, 164, 3, 1, false },
+        { "transparent", 1920, 144, 6, 1, true  }
+    };
+    constexpr ModuleType types[] { ModuleType::spectrum, ModuleType::oscilloscope, ModuleType::vuMeter,
+                                   ModuleType::waveform, ModuleType::phase, ModuleType::loudness };
+    constexpr int warmup = 52, warmPaints = 6, samples = 41;
+    std::vector<AnalyserHub::FrameSnapshot> input;
+    input.reserve (warmup + samples);
+    for (int i = 1; i <= warmup + samples; ++i)
+        input.push_back (makeRichFrame ((uint64_t) i));
+
+    PinkXP::setUiScale (1.f);
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    juce::String csv ("style,layout,width,height,panels,title_area_pct,clear_area_pct,samples,paint_p50_ms,paint_p95_ms\n");
+    std::cout << "[SECOND_SCREEN] JUCE SoftwareImageType, full panel paint only, "
+              << "language=" << y2k::i18n::getCurrentLanguageCode() << " history=" << warmup << " warmup=" << warmPaints
+              << " timed=" << samples << "\n";
+
+    for (const auto& style : kStyles)
+    {
+        style.apply();
+        PinkXP::applyMatchingSkinPalette();
+        for (const auto& layout : layouts)
+        {
+            PinkXP::applyBackdropMode (layout.transparent ? PinkXP::BackdropMode::transparentClickThrough
+                                                        : PinkXP::BackdropMode::normal);
+            const auto stem = juce::String (style.name) + "-" + layout.name;
+            auto hub = std::make_unique<AnalyserHub>();
+            hub->prepare (48000.0, 512);
+            hub->setExternalFrameClock (true);
+            hub->startFrameDispatcher (60);
+            juce::Component stage;
+            stage.setSize (layout.w, layout.h);
+            stage.setVisible (true);
+            std::vector<std::unique_ptr<ModulePanel>> panels;
+            std::vector<AnalyserHub::FrameListener*> listeners;
+            int titleArea = 0;
+            const int count = layout.columns * layout.rows;
+            for (int i = 0; i < count; ++i)
+            {
+                auto panel = createModuleInstance (types[i], *hub);
+                auto* listener = dynamic_cast<AnalyserHub::FrameListener*> (panel.get());
+                if (! listener) { check (false, stem + " missing panel listener"); return 1; }
+                if (auto* direct = dynamic_cast<GlDirectModuleBase*> (panel.get()))
+                    direct->setGlHostAvailable (false);
+                if (auto* wave = dynamic_cast<WaveformModule*> (panel.get()))
+                    wave->setPixelsPerSecond (480.f);
+                const int col = i % layout.columns, row = i / layout.columns;
+                const auto cell = juce::Rectangle<int>::leftTopRightBottom (
+                    col * layout.w / layout.columns, row * layout.h / layout.rows,
+                    (col + 1) * layout.w / layout.columns, (row + 1) * layout.h / layout.rows);
+                stage.addAndMakeVisible (*panel);
+                panel->setBounds (cell.reduced (1));
+                if (! PinkXP::shouldHideModuleChrome (*panel) && ! panel->isPanelChromeHidden())
+                {
+                    const auto bar = panel->getTitleBarBoundsForTest().getIntersection (panel->getLocalBounds());
+                    titleArea += bar.getWidth() * bar.getHeight();
+                }
+                listeners.push_back (listener);
+                panels.push_back (std::move (panel));
+            }
+
+            juce::Image image (juce::Image::ARGB, layout.w, layout.h, true, juce::SoftwareImageType {});
+            std::array<double, samples> paintMs {};
+            bool hasSignal = false;
+            for (int i = 0; i < warmup + samples; ++i)
+            {
+                // 800 existing fixture samples per tick at 48 kHz / 60 Hz.
+                // The hub updates the FFT and history buffers in memory.
+                const auto& src = input[(size_t) i];
+                constexpr int first = AnalyserHub::oscilloscopeBufferSize - 800;
+                hub->pushStereo (src.oscL.data() + first, src.oscR.data() + first, 512, 2);
+                hub->pushStereo (src.oscL.data() + first + 512, src.oscR.data() + first + 512, 288, 2);
+                hub->dispatchFrameNow (src.timeSec);
+                const auto frame = hub->getLatestFrame();
+                if (! frame) { check (false, stem + " missing analysis frame"); return 1; }
+                // FrameDispatcher skips components without a showing peer.
+                for (auto* listener : listeners) listener->onFrame (*frame);
+                if (i >= warmup && ! frame->oscSilent && ! frame->spectrumSilent) hasSignal = true;
+                if (i < warmup - warmPaints) continue;
+
+                const auto start = juce::Time::getMillisecondCounterHiRes();
+                image.clear (image.getBounds(), layout.transparent ? juce::Colours::transparentBlack : PinkXP::desktop);
+                {
+                    juce::Graphics g (image);
+                    stage.paintEntireComponent (g, true);
+                }
+                if (i >= warmup)
+                    paintMs[(size_t) (i - warmup)] = juce::Time::getMillisecondCounterHiRes() - start;
+            }
+            hub->stopFrameDispatcher();
+            std::sort (paintMs.begin(), paintMs.end());
+            const double p50 = paintMs[samples / 2], p95 = paintMs[(samples * 95 + 99) / 100 - 1];
+            int clear = 0;
+            {
+                juce::Image::BitmapData data (image, juce::Image::BitmapData::readOnly);
+                for (int y = 0; y < layout.h; ++y)
+                {
+                    const auto* row = reinterpret_cast<const juce::PixelARGB*> (data.getLinePointer (y));
+                    for (int x = 0; x < layout.w; ++x) clear += row[x].getAlpha() == 0;
+                }
+            }
+            const int area = layout.w * layout.h;
+            const auto titlePct = juce::String (100.0 * titleArea / area, 2);
+            const auto clearPct = juce::String (100.0 * clear / area, 2);
+            csv << style.name << "," << layout.name << "," << layout.w << "," << layout.h << "," << count
+                << "," << titlePct << "," << clearPct << "," << samples << ","
+                << juce::String (p50, 3) << "," << juce::String (p95, 3) << "\n";
+            juce::MemoryOutputStream png;
+            const bool saved = juce::PNGImageFormat().writeImageToStream (image, png)
+                            && directory.getChildFile (stem + ".png").replaceWithData (png.getData(), png.getDataSize());
+            check (saved && hasSignal && clear < area && stage.getPeer() == nullptr,
+                   stem + " title=" + titlePct + "% clear=" + clearPct + "% p50=" + juce::String (p50, 3)
+                       + "ms p95=" + juce::String (p95, 3) + "ms",
+                   "saved=" + juce::String ((int) saved) + " signal=" + juce::String ((int) hasSignal));
+        }
+    }
+    check (directory.getChildFile ("paint-times.csv").replaceWithText (csv), "second-screen CSV");
+    return gFailures > 0 ? 1 : 0;
+}
+
 void warmModuleLayoutAndTelemetry (ModulePanel& mod, int w = 640, int h = 380)
 {
     mod.setBounds (0, 0, w, h);
@@ -468,6 +609,7 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
 
     int totalCellsNonEmpty = 0;
     int modulesDistinct = 0;
+    int uncalibratedDrags = 0;
     bool allIdleCleanAfterTtl = true;
     juce::String firstFail;
 
@@ -555,6 +697,20 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
                     firstFail = juce::String (ms.name) + "/" + kStyles[si].name + ": 0 painted pixels";
             }
 
+            // Exercise the extra gesture only after measuring each instrument's
+            // own artwork. A marquee must not invent a ruler for other panels.
+            if (kStyles[si].skin == PinkXP::SkinId::pinkXP && ms.type != ModuleType::spectrum
+                && ms.type != ModuleType::waveform)
+            {
+                const auto area = mod->getContentBounds();
+                const int dx = hit.pos.x < (float) area.getCentreX() ? 84 : -84;
+                beginDesktopToyGesture (ctx, hit);
+                updateDesktopToyGesture (*mod, hit.pos.translated ((float) dx, 12.f), true);
+                mod->toyState->step (.016f);
+                if (getDesktopToyReadoutForTest (*mod).isEmpty()) ++uncalibratedDrags;
+                else if (firstFail.isEmpty()) firstFail = juce::String (ms.name) + " unexpected drag units";
+            }
+
             // Advance past actor TTL -> verify 0 steady-state idle actors left alive
             for (int drain = 0; drain < 30; ++drain)
                 mod->toyState->step (0.5f);
@@ -585,6 +741,7 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
     check (allIdleCleanAfterTtl,
            "M1.3 All 198 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
            firstFail);
+    check (uncalibratedDrags == 40, "M1.4 Other 20 modules on both desktops omit uncalibrated drag units", firstFail);
 }
 
 // ============================================================================
@@ -649,6 +806,112 @@ void testDesktopToyGestures (AnalyserHub& hub, ToyDirector& director)
     }
 }
 
+void testDesktopSelectionUnits (AnalyserHub& hub, ToyDirector& director)
+{
+    const float savedScale = PinkXP::uiScale();
+    for (const auto& style : kStyles)
+    {
+        if (style.skin != PinkXP::SkinId::pinkXP) continue;
+        style.apply();
+        for (const float scale : { .8f, 1.25f })
+        {
+            PinkXP::setUiScale (scale);
+            const auto prefix = "M1c " + juce::String (style.name) + " " + juce::String (scale, 2) + " ";
+            auto begin = [&] (ModulePanel& mod, juce::Point<int> start)
+            {
+                mod.toyState = std::make_unique<ModuleToyState> (mod, director);
+                ToyHit hit;
+                if (! mod.toyHitTest (start, hit)) return false;
+                ToyContext ctx { &director, &mod, mod.toyState.get(), hit };
+                beginDesktopToyGesture (ctx, hit);
+                return mod.toyState->actors.size() == 1;
+            };
+            auto expect = [&] (ModulePanel& mod, juce::Point<int> end, bool release,
+                               const juce::String& expected, const juce::String& name)
+            {
+                updateDesktopToyGesture (mod, end.toFloat(), release);
+                mod.toyState->step (.016f);
+                const auto text = getDesktopToyReadoutForTest (mod);
+                check (! mod.toyState->actors.empty() && text == expected, prefix + name,
+                       "expected [" + expected + "] got [" + text + "]");
+            };
+
+            SpectrumModule spectrum (hub);
+            warmModuleLayoutAndTelemetry (spectrum);
+            spectrum.setFreqRange (SpectrumModule::FreqRange::vocal);
+            const auto plot = spectrum.getToyCanvasBounds();
+            const auto left = plot.getCentre().withX (plot.getX());
+            const auto mid = plot.getCentre();
+            const auto right = plot.getCentre().withX (plot.getRight() + 100);
+            for (auto axis : { y2k::fscale::Scale::log, y2k::fscale::Scale::mel, y2k::fscale::Scale::linear })
+            {
+                spectrum.setFftScale (axis);
+                const auto axisName = "frequency scale " + juce::String ((int) axis);
+                if (! begin (spectrum, mid))
+                {
+                    check (false, prefix + axisName + " gesture");
+                    continue;
+                }
+                const auto hz = juce::String (juce::roundToInt (spectrum.toyXToFreq ((float) mid.x)));
+                expect (spectrum, left, false, "80 - " + hz + " Hz", axisName + " reverse drag");
+                // Release within the text update throttle, well beyond the
+                // visual marquee limit, and outside the module's right edge.
+                expect (spectrum, right, true, hz + " - 8000 Hz", axisName + " clamped release");
+                for (int i = 0; i < 8; ++i) spectrum.toyState->step (.04f);
+                check (spectrum.toyState->actors.empty(), prefix + axisName + " release cleanup");
+            }
+            if (begin (spectrum, mid))
+                expect (spectrum, mid.translated (0, 50), false, {}, "vertical drag has no frequency span");
+            else
+                check (false, prefix + "vertical drag hit");
+
+            WaveformModule wave (hub);
+            warmModuleLayoutAndTelemetry (wave);
+            const auto wavePlot = wave.getToyCanvasBounds().reduced (4);
+            const auto start = wavePlot.getCentre().withX (wavePlot.getX() + 40);
+            for (int direction : { 0, 1 })
+            {
+                wave.setScrollDirection (direction);
+                wave.setPixelsPerSecond (120.f);
+                if (! begin (wave, start))
+                {
+                    check (false, prefix + "waveform gesture");
+                    continue;
+                }
+                expect (wave, start.translated (90, 25), false, "750 ms", "waveform subsecond span");
+                expect (wave, start.translated (360, 10), true, "3.00 s", "waveform full span");
+            }
+            wave.setPixelsPerSecond (240.f);
+            if (begin (wave, start.translated (80, 0)))
+                expect (wave, start.translated (-90, 0), true, "500 ms", "waveform clipped to inner ruler");
+            else
+                check (false, prefix + "waveform speed hit");
+            if (begin (wave, start))
+            {
+                const auto end = start.translated (120, 0);
+                expect (wave, end, false, "500 ms", "waveform speed while held");
+                wave.setPixelsPerSecond (120.f);
+                expect (wave, end, true, "1.00 s", "release reads current ruler at same endpoint");
+                wave.setSize (wave.getWidth() - 24, wave.getHeight());
+                if (wave.toyState) wave.toyState->step (.016f);
+                check (getDesktopToyReadoutForTest (wave).isEmpty(), prefix + "no stale label after resizing");
+            }
+
+            SpectrogramModule waterfall (hub);
+            warmModuleLayoutAndTelemetry (waterfall);
+            const auto point = waterfall.getToyCanvasBounds().getCentre();
+            if (begin (waterfall, point))
+            {
+                check (getDesktopToyReadoutForTest (waterfall).isEmpty(), prefix + "no scroll speed on click");
+                expect (waterfall, point.translated (95, 51), false, {}, "marquee without an invented unit");
+            }
+            else
+                check (false, prefix + "spectrogram hit");
+        }
+    }
+    PinkXP::setUiScale (savedScale);
+}
+
 void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
 {
     const auto path = juce::SystemStats::getEnvironmentVariable ("Y2KM_TOY_SCREENSHOTS", {});
@@ -664,7 +927,7 @@ void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
         if (! PinkXP::usesPixelBevel (style.skin)) continue;
         style.apply();
         PinkXP::applyMatchingSkinPalette();
-        for (auto type : { ModuleType::spectrum, ModuleType::loudness })
+        for (auto type : { ModuleType::spectrum, ModuleType::waveform, ModuleType::loudness })
         {
             auto mod = createModuleInstance (type, hub);
             mod->setVisible (true);
@@ -1350,6 +1613,9 @@ int main()
    #endif
 
     juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto secondScreen = juce::SystemStats::getEnvironmentVariable ("Y2KM_SECOND_SCREEN_DUMP", {});
+    if (secondScreen.isNotEmpty())
+        return dumpSecondScreen (juce::File::getCurrentWorkingDirectory().getChildFile (secondScreen));
     {
         ScopedHermeticState guard;
         juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
@@ -1371,6 +1637,7 @@ int main()
 
             testM1AllModulesByStyle (proc.getAnalyserHub(), testDirector);
             testDesktopToyGestures (proc.getAnalyserHub(), testDirector);
+            testDesktopSelectionUnits (proc.getAnalyserHub(), testDirector);
             testM2UniversalSettingsToggleAndPersistence (proc.getAnalyserHub(), testDirector);
             testM3HoldReadAnd3DOrbitDecoupling (proc.getAnalyserHub());
             testM4ChildControlExclusionsAndFloatingDispatch (proc, *ed, testDirector);

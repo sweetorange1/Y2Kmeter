@@ -909,12 +909,102 @@ void testPresetAccordionRealDesktopPeerClicks()
                "T5.11e Style restore preserves built-in identity and the first manual icon");
         ws->selectVisualStyle (4);
         ws->showShortCodeImportBanner ("Replacement", "example");
-        check (ws->isShortCodeImportBannerVisible() && ! click ("style-next") && ! click ("style-restore"),
+        check (ws->isShortCodeImportBannerVisible() && ! click ("style-next") && ! click ("style-restore")
+               && ! ws->canRestoreVisualStyle() && ! ws->selectVisualStyle (style::restoreStyleItem),
                "T5.11f Replacing a preview with a desk code drops the previous controls");
         ws->hidePresetRestoreBanner();
         ws->selectVisualStyle (3);
         PinkXP::applyTheme (PinkXP::ThemeId::starlight);
-        check (! ws->isPresetRestoreBannerVisible(), "T5.11g An explicit colour change cancels stale style restore");
+        check (! ws->isPresetRestoreBannerVisible() && ! ws->canRestoreVisualStyle(),
+               "T5.11g An explicit colour change cancels stale style restore");
+
+        PinkXP::restoreSkin (SkinId::glass, 1, 1);
+        PinkXP::applyThemeFromSpec (custom, "Before preview");
+        PalettePanel::clearPreviousPaletteSnapshotForTest();
+        const bool tried = ws->selectVisualStyle (style::classic) && ws->selectVisualStyle (style::silver)
+                        && click ("style-next") && style::currentChoice() == style::mercury;
+        ws->hidePresetRestoreBanner(); // the same path as the 8.5 second timeout
+        PinkXP::notifyThemeSubscribers(); // a font refresh does not edit the theme
+        check (tried && ! ws->isPresetRestoreBannerVisible() && ws->canRestoreVisualStyle()
+               && ws->selectVisualStyle (style::restoreStyleItem) && ! ws->canRestoreVisualStyle()
+               && ! ws->selectVisualStyle (style::restoreStyleItem)
+               && PinkXP::getCurrentSkin() == SkinId::glass && PinkXP::getSkinVariant (SkinId::pinkXP) == 1
+               && PinkXP::getSkinVariant (SkinId::chrome) == 1 && PinkXP::getCustomThemeName() == "Before preview"
+               && PinkXP::getCurrentThemeSpec().canonicalEquals (custom) && ! PinkXP::followsThemeIcon()
+               && ! PalettePanel::canUndoPreviousPalette(),
+               "T5.11h Menu restore survives timeout and reverts the whole menu and arrow visit exactly once");
+
+        PinkXP::restoreSavedSkin (0, -1, 1);
+        const bool legacy = ws->selectVisualStyle (style::legacyPixelItem) && style::currentChoice() == pixelClassic
+                         && PinkXP::getCurrentThemeSpec().canonicalEquals (custom) && style::matchColours()
+                         && ! PalettePanel::canUndoPreviousPalette();
+        ws->hidePresetRestoreBanner();
+        check (legacy && ws->selectVisualStyle (style::restoreStyleItem) && style::currentChoice() == style::classic
+               && PinkXP::getCurrentThemeSpec().canonicalEquals (custom) && ! PinkXP::followsThemeIcon(),
+               "T5.11i Ambiguous saved ID 0 has a reversible legacy pixel shortcut independent of colour matching");
+
+        ws->selectVisualStyle (4);
+        ws->hidePresetRestoreBanner();
+        const auto secondVisit = PinkXP::getCurrentThemeSpec();
+        ws->selectVisualStyle (5);
+        ws->hidePresetRestoreBanner();
+        check (ws->selectVisualStyle (style::restoreStyleItem) && style::currentChoice() == 4
+               && PinkXP::getCurrentThemeSpec().canonicalEquals (secondVisit),
+               "T5.11j A new visit after timeout restores its own starting point");
+
+        const auto unavailable = [&]()
+        {
+            return ! ws->canRestoreVisualStyle() && ! ws->selectVisualStyle (style::restoreStyleItem);
+        };
+        ws->selectVisualStyle (3);
+        ws->hidePresetRestoreBanner();
+        PinkXP::applyThemeFromSpec (PinkXP::getCurrentThemeSpec(), "Independently renamed");
+        bool invalidated = unavailable() && PinkXP::getCustomThemeName() == "Independently renamed";
+        ws->selectVisualStyle (4);
+        ws->hidePresetRestoreBanner();
+        PinkXP::restoreThemeIconMode (1);
+        invalidated &= unavailable() && PinkXP::followsThemeIcon();
+        ws->selectVisualStyle (3);
+        ws->hidePresetRestoreBanner();
+        PinkXP::restoreSavedSkin ((int) SkinId::modern, -1, -1); // same appearance in another document
+        invalidated &= unavailable();
+        ws->selectVisualStyle (4);
+        ws->hidePresetRestoreBanner();
+        ws->setActiveLayoutPresetId (layoutId);
+        invalidated &= unavailable();
+        check (invalidated, "T5.11k Hidden restore is invalid after palette, icon, document or layout edits");
+
+        PinkXP::restoreSkin (SkinId::glass, 1, 1);
+        PinkXP::restoreThemeIconMode (0);
+        PinkXP::applyThemeFromSpec (custom, "Before strip");
+        PalettePanel::clearPreviousPaletteSnapshotForTest();
+        bool strip = ! ws->previewVisualPalette (PinkXP::ThemeId::custom)
+                  && ! ws->previewVisualStyle (0) && ! ws->canRestoreVisualStyle()
+                  && ws->previewVisualPalette (PinkXP::ThemeId::jungle)
+                  && ws->previewVisualStyle (style::classic) && ! ws->isPresetRestoreBannerVisible()
+                  && ws->previewVisualStyle (style::silver)
+                  && ws->previewVisualPalette (PinkXP::ThemeId::starlight)
+                  && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight
+                  && PinkXP::getCurrentThemeSpec().titleIcon == 7 && ! PinkXP::followsThemeIcon()
+                  && ! ws->isPresetRestoreBannerVisible() && ws->canRestoreVisualStyle();
+        ws->finishVisualPreview();
+        strip &= ws->isPresetRestoreBannerVisible();
+        ws->hidePresetRestoreBanner();
+        check (strip && ws->selectVisualStyle (style::restoreStyleItem)
+               && PinkXP::getCurrentSkin() == SkinId::glass && PinkXP::getSkinVariant (SkinId::pinkXP) == 1
+               && PinkXP::getSkinVariant (SkinId::chrome) == 1 && PinkXP::getCustomThemeName() == "Before strip"
+               && PinkXP::getCurrentThemeSpec().canonicalEquals (custom) && ! PalettePanel::canUndoPreviousPalette(),
+               "T5.11l Strip preview groups palettes and styles, shows the banner only on finish and restores once");
+        style::setMatchColours (false);
+        const bool quiet = ws->previewVisualStyle (style::luna) && ws->previewVisualStyle (style::legacyPixelItem)
+                        && style::currentChoice() == pixelClassic && ! PalettePanel::canUndoPreviousPalette()
+                        && ws->previewVisualPalette (PinkXP::ThemeId::cyberLilac)
+                        && ! ws->isPresetRestoreBannerVisible() && ws->previewVisualStyle (style::restoreStyleItem);
+        ws->finishVisualPreview();
+        check (quiet && ! ws->isPresetRestoreBannerVisible() && ! ws->canRestoreVisualStyle()
+               && ! PalettePanel::canUndoPreviousPalette() && PinkXP::getCurrentSkin() == SkinId::glass
+               && PinkXP::getCurrentThemeSpec().canonicalEquals (custom) && ! style::matchColours(),
+               "T5.11m The strip can restore before closing and explicit swatches work with matching off");
         PinkXP::restoreSkin (previousSkin, pixel, metal);
         PinkXP::restoreThemeIconMode (oldFollow ? 1 : 0);
         PalettePanel::restorePalette (oldPalette, false);
@@ -1693,6 +1783,8 @@ void dumpRound3Screenshots (const juce::File& outDir)
 
 int main (int argc, char** argv)
 {
+    // Keep the last completed check in redirected Windows CI logs, even on a crash.
+    std::cout << std::unitbuf;
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     juce::File exportDir;

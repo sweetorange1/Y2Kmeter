@@ -647,42 +647,93 @@ public:
         getProperties().set ("toy.optOut", true);
     }
 
-    bool chooseStyle (int choice, bool continuing)
+    StyleVisit beginVisit (bool preview) const
+    {
+        // Arrows, menu choices and strip swatches all share the original snapshot.
+        // A fresh choice after the timed banner ends starts a separate visit.
+        if ((isVisible() || (preview && stripPreview_)) && canRestoreStyle()) return *visit_;
+        return {};
+    }
+
+    void showVisit (StyleVisit visit, bool preview)
+    {
+        visit_ = std::move (visit);
+        stripPreview_ = preview;
+        displayedChoice_ = y2k::ui::skinMenu::currentChoice();
+        displayedEdit_ = PinkXP::getStyleEditGeneration();
+        if (preview) owner_.hidePresetRestoreBanner();
+        setContent (Mode::restoreStyle, {}, {});
+        if (! preview) owner_.presentRestoreBanner (8500);
+    }
+
+    bool chooseStyle (int choice, bool preview = false)
     {
         namespace menu = y2k::ui::skinMenu;
         if (choice == menu::matchColoursItem || choice == menu::currentChoice())
             return menu::applyChoice (choice);
 
-        // The snapshot is separate from the layout/Workshop undo slot. The
-        // entire arrow sequence also contributes at most one Palette Studio undo.
-        auto visit = continuing && visit_ ? *visit_ : StyleVisit {};
-        const juce::ScopedValueSetter<bool> applying (applyingStyle_, true);
-        if (! menu::applyChoice (choice, &visit.paletteSaved)) return false;
-        visit_ = std::move (visit);
-        displayedChoice_ = choice;
-        displayedTheme_ = PinkXP::getCurrentThemeId();
-        displayedSpec_ = PinkXP::getCurrentThemeSpec();
-        setContent (Mode::restoreStyle, {}, {});
-        owner_.presentRestoreBanner (8500);
+        auto visit = beginVisit (preview);
+        {
+            const juce::ScopedValueSetter<bool> applying (applyingStyle_, true);
+            if (! menu::applyChoice (choice, &visit.paletteSaved)) return false;
+        }
+        showVisit (std::move (visit), preview);
+        return true;
+    }
+
+    bool previewPalette (PinkXP::ThemeId id)
+    {
+        if (id == PinkXP::ThemeId::custom || y2kpal::findBuiltinPresetSpec ((int) id) == nullptr)
+            return false;
+        if (id == PinkXP::getCurrentThemeId()) return true;
+        auto visit = beginVisit (true);
+        if (! visit.paletteSaved)
+        {
+            PalettePanel::capturePreviousPaletteSnapshot();
+            visit.paletteSaved = true;
+        }
+        {
+            const juce::ScopedValueSetter<bool> applying (applyingStyle_, true);
+            PinkXP::restorePresetDecor (id, -1, PinkXP::getCurrentThemeSpec().titleIcon);
+            PinkXP::applyTheme (id);
+        }
+        showVisit (std::move (visit), true);
+        return true;
+    }
+
+    void finishPreview()
+    {
+        if (! stripPreview_) return;
+        stripPreview_ = false;
+        if (canRestoreStyle() && ! owner_.minimalMode_)
+            owner_.presentRestoreBanner (8500);
+    }
+
+    bool canRestoreStyle() const noexcept
+    {
+        return ! applyingStyle_ && visit_.has_value() && displayedEdit_ == PinkXP::getStyleEditGeneration();
+    }
+
+    bool restoreStyle()
+    {
+        if (! canRestoreStyle()) return false;
+        const auto visit = *visit_;
+        owner_.discardStyleVisit();
+        visit.restore();
         return true;
     }
 
     void appearanceChanged()
     {
-        // A later colour edit or a different document must not be overwritten
-        // by an old style restore action. Font refreshes keep the controls alive.
-        if (! applyingStyle_ && isVisible() && visit_
-            && (displayedChoice_ != y2k::ui::skinMenu::currentChoice()
-                || displayedTheme_ != PinkXP::getCurrentThemeId()
-                || ! displayedSpec_.canonicalEquals (PinkXP::getCurrentThemeSpec())))
-            owner_.hidePresetRestoreBanner();
+        if (! applyingStyle_ && visit_ && ! canRestoreStyle())
+            owner_.discardStyleVisit();
     }
 
     void setContent (Mode mode, const juce::String& name, const juce::String& token)
     {
         ++serial_;
         mode_ = mode;
-        if (! isStyle()) visit_.reset();
+        if (! isStyle()) clearVisit();
         presetName_ = name.trim();
         shortCodeToken_ = token.trim();
         const juce::String prefix = isStyle() ? "style-" : "layout-";
@@ -699,6 +750,7 @@ public:
     {
         ++serial_;
         visit_.reset();
+        stripPreview_ = false;
     }
 
     Mode getMode() const noexcept { return mode_; }
@@ -711,7 +763,7 @@ public:
                && owner_.layoutPresetUiVisible && ! owner_.pureMeterMode_;
     }
 
-    bool canStep() const noexcept { return isStyle() || canStepLayout(); }
+    bool canStep() const noexcept { return canRestoreStyle() || canStepLayout(); }
 
     bool shouldDraw() const
     {
@@ -993,7 +1045,7 @@ private:
             const auto it = std::find (ids.begin(), ids.end(), displayedChoice_);
             if (it == ids.end()) return;
             const int count = (int) ids.size();
-            chooseStyle (ids[(size_t) (((int) (it - ids.begin()) + count + offset) % count)], true);
+            chooseStyle (ids[(size_t) (((int) (it - ids.begin()) + count + offset) % count)]);
             return;
         }
         if (action == Action::close)
@@ -1012,15 +1064,15 @@ private:
         {
             if (safe == nullptr || ! safe->isVisible() || safe->serial_ != serial) return;
             auto& owner = safe->owner_;
-            const auto visit = safe->visit_;
+            if (safe->isStyle())
+            {
+                safe->restoreStyle();
+                return;
+            }
             const auto mode = safe->mode_;
             const auto token = safe->shortCodeToken_;
             owner.hidePresetRestoreBanner();
-            if (mode == Mode::restoreStyle)
-            {
-                if (visit) visit->restore();
-            }
-            else if (mode == Mode::importShortCode)
+            if (mode == Mode::importShortCode)
             {
                 if (owner.onApplyShortCodeBannerClicked) owner.onApplyShortCodeBannerClicked (token);
             }
@@ -1035,9 +1087,9 @@ private:
     Mode mode_ = Mode::restorePrePreset;
     std::optional<StyleVisit> visit_;
     int displayedChoice_ = -1;
-    PinkXP::ThemeId displayedTheme_ = PinkXP::ThemeId::blackPink;
-    y2kpal::ThemeSpec displayedSpec_;
+    juce::uint32 displayedEdit_ = 0;
     bool applyingStyle_ = false;
+    bool stripPreview_ = false;
     unsigned serial_ = 0;
     juce::String presetName_, shortCodeToken_;
     Rect textRc_;
@@ -7439,6 +7491,7 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree,
         return false;
     }
 
+    discardStyleVisit();
     // 批量操作期间静默 onLayoutChanged，避免反复回写 Processor
     const juce::ScopedValueSetter<bool> guard(suspendNotifications, true);
 
@@ -7973,41 +8026,30 @@ namespace
 
 namespace
 {
-    // 视觉风格入口："+" 右侧的小按钮（[+] [SKIN] [主题名]），点击弹出风格菜单。
+    // 视觉风格和当前配色分别显示，避免把色票名称误认成风格名称。
     //   宽度按当前语言译文测量；几何只由 "+" 按钮位置推导，不新增成员状态。
-    juce::String skinButtonText()
+    juce::String skinButtonText (int barWidth)
     {
-        return y2k::tr ("SKIN");
+        if (barWidth >= PinkXP::ui (580))
+            return y2k::trf ("Style: {0}", y2k::ui::skinMenu::currentName());
+        return y2k::i18n::getCurrentLanguageCode().startsWith ("zh") ? y2k::tr ("SKIN") : y2k::tr ("Style");
     }
 
-    juce::Font skinButtonFont()
+    juce::Font skinButtonFont (const juce::String& text)
     {
-        return PinkXP::SymbolGlyphs::buttonFont (skinButtonText(), 10.0f, juce::Font::bold);
+        return PinkXP::SymbolGlyphs::buttonFont (text, 10.0f, juce::Font::bold);
     }
 
-    juce::Rectangle<int> skinButtonBoundsAfter (juce::Rectangle<int> newButton)
+    juce::Rectangle<int> skinButtonBoundsAfter (juce::Rectangle<int> newButton, int barWidth)
     {
-        const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (skinButtonText(),
-                                                                               skinButtonFont()));
+        const auto text = skinButtonText (barWidth);
+        const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, skinButtonFont (text)));
         return { newButton.getRight() + PinkXP::ui (6), newButton.getY(),
                  textW + juce::jmax (PinkXP::ui (12), 2 * toolbarInset (newButton.getHeight())), newButton.getHeight() };
     }
 
-    juce::String activeThemeDisplayLabel()
-    {
-        if (PinkXP::isCustomThemeActive())
-        {
-            const juce::String customName = PinkXP::getCustomThemeName().trim();
-            if (customName.isNotEmpty() && ! customName.equalsIgnoreCase ("Custom"))
-            {
-                // A paired palette can outlive its original skin when matching is off.
-                if (PinkXP::isSkinPaletteName (customName))
-                    return y2k::tr (customName);
-                return customName;
-            }
-        }
-        return y2k::tr (PinkXP::getCurrentTheme().displayName);
-    }
+    using y2k::ui::skinMenu::activePaletteName;
+    using y2k::ui::skinMenu::activePaletteLabel;
 }
 
 namespace
@@ -8094,7 +8136,12 @@ juce::Rectangle<int> ThemeSwatchBar::getNewButtonBounds() const
         ? getUserSwatchBounds(users - 1).getRight() + PinkXP::ui (6)
         : getUserSwatchBounds(0).getX();
     const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
-    return { x, y, PinkXP::ui (kSwatchH), PinkXP::ui (kSwatchH) };
+    const juce::Rectangle<int> plus { x, y, PinkXP::ui (kSwatchH), PinkXP::ui (kSwatchH) };
+    // The preview opens the same panel. Give the localized Style button
+    // priority over its duplicate shortcut in very narrow toolbars.
+    if (skinButtonBoundsAfter (plus, getWidth()).getRight() > getWidth())
+        return { x - PinkXP::ui (6), y, 0, plus.getHeight() };
+    return plus;
 }
 
 const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
@@ -8136,20 +8183,24 @@ const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
     // 1) reservedTailWidth
     {
         const int plusW = PinkXP::ui (kSwatchH);
-        const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }).getWidth();
+        const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }, barW).getWidth();
         const int baseTailW = PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
         int nameReserveW = 0;
         const int maxKeepOverflowChip = barW - startX - baseTailW - swW;
         if (barW >= PinkXP::ui (152) && maxKeepOverflowChip >= PinkXP::ui (24))
         {
             const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
-            const juce::String label = activeThemeDisplayLabel();
+            const juce::String label = activePaletteLabel();
             const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
             const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
             const int padding = PinkXP::Metal::enabled() ? 2 * PinkXP::Metal::readoutInset (plusW)
                                                         : PinkXP::ui (PinkXP::Liquid::enabled() ? 10 : 4);
-            const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + padding));
-            nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
+            const int cap = PinkXP::ui (barW < PinkXP::ui (260) ? 90 : 138);
+            const int minimum = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (
+                y2k::trf ("Palette: {0}", activePaletteName().substring (0, 1) + "..."), nameFont));
+            const int available = juce::jmin (maxKeepOverflowChip - nameGap, cap);
+            if (available >= juce::jmin (measuredW, minimum) + padding)
+                nameReserveW = nameGap + juce::jmin (available, measuredW + padding);
         }
         m.reservedTailW = baseTailW + nameReserveW;
     }
@@ -8260,7 +8311,7 @@ int ThemeSwatchBar::totalContentWidth() const
 {
     // 内容已按宽度自适应（预设让位），横向滚动只剩极小概率的极端组合，
     //   这里返回真实右边界，滚动极限自然为 0。
-    return skinButtonBoundsAfter (getNewButtonBounds()).getRight() + PinkXP::ui (kBarRightPad);
+    return skinButtonBoundsAfter (getNewButtonBounds(), getWidth()).getRight() + PinkXP::ui (kBarRightPad);
 }
 
 void ThemeSwatchBar::updateScrollLimits()
@@ -8292,7 +8343,7 @@ ThemeSwatchBar::Hit ThemeSwatchBar::hitTest(juce::Point<int> p) const
     if (getNewButtonBounds().contains(p))
         return { 4, 0 };
 
-    if (skinButtonBoundsAfter (getNewButtonBounds()).contains (p))
+    if (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()).contains (p))
         return { 5, 0 };
 
     return {};
@@ -8828,7 +8879,7 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
     // ---- "+" 新建/编辑入口（R1，经由 Craft::drawControlChrome 与当前风格统一）----
     {
         const auto r = getNewButtonBounds();
-        if (r.getX() < getWidth() && r.getRight() > 0)
+        if (! r.isEmpty() && r.getX() < getWidth() && r.getRight() > 0)
         {
             const bool hovered = (hoverHit_.kind == 4);
             const auto fill    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && hovered) ? PinkXP::sel
@@ -8841,7 +8892,7 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
     }
 
     // ---- 视觉风格入口（SKIN）：经由 Craft::drawControlChrome 绘制，所见即所选 ----
-    const auto skinBtn = skinButtonBoundsAfter (getNewButtonBounds());
+    const auto skinBtn = skinButtonBoundsAfter (getNewButtonBounds(), getWidth());
     if (skinBtn.getX() < getWidth() && skinBtn.getRight() > 0)
     {
         const bool hovered = (hoverHit_.kind == 5);
@@ -8854,8 +8905,8 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
             PinkXP::Craft::drawControlChrome (g, skinBtn, fill,
                                               hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
         g.setColour (PinkXP::readableInkOn (PinkXP::Paper::enabled() ? PinkXP::sel : fill));
-        PinkXP::SymbolGlyphs::drawText (g, skinButtonText(), skinBtn,
-                                        juce::Justification::centred, skinButtonFont());
+        const auto text = skinButtonText (getWidth());
+        PinkXP::SymbolGlyphs::drawText (g, text, skinBtn, juce::Justification::centred, skinButtonFont (text));
     }
 
     // ---- 右侧当前主题名（自定义主题显示真实命名如 "Sakura VHS"，超长平滑省略号截断）----
@@ -8872,18 +8923,23 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         if (tw > 10 && tx < getWidth())
         {
             auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
-            juce::String shown = activeThemeDisplayLabel();
+            juce::String shown = activePaletteLabel();
             const auto width = PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont);
             if (width > (float) tw && width * 0.84f < (float) tw)
                 nameFont.setHorizontalScale (nameFont.getHorizontalScale() * ((float) tw - 0.5f) / width);
             if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
             {
-                while (shown.length() > 1
-                       && PinkXP::SymbolGlyphs::getTextWidth (shown + "...", nameFont) > (float) tw)
+                // Never leave a bare prefix or an unlabelled palette name.
+                const auto name = activePaletteName();
+                int lo = 1, hi = name.length();
+                while (lo < hi)
                 {
-                    shown = shown.dropLastCharacters (1);
+                    const int mid = (lo + hi + 1) / 2;
+                    const auto trial = y2k::trf ("Palette: {0}", name.substring (0, mid).trimEnd() + "...");
+                    if (PinkXP::SymbolGlyphs::getTextWidth (trial, nameFont) <= (float) tw) lo = mid;
+                    else hi = mid - 1;
                 }
-                shown = shown.trimEnd() + "...";
+                shown = y2k::trf ("Palette: {0}", name.substring (0, lo).trimEnd() + "...");
                 if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
                     return; // Too narrow even for the first glyph and ellipsis.
             }
@@ -8910,7 +8966,7 @@ void ThemeSwatchBar::mouseMove(const juce::MouseEvent& e)
         {
             case 1:
                 setTooltip(y2k::help::make ("Palette Studio",
-                    "Open the theme designer: hue wheel, mood, harmony, readability guard, "
+                    activePaletteLabel() + "\nOpen the theme designer: hue wheel, mood, harmony, readability guard, "
                     "My Themes, share codes and desktop textures."));
                 break;
             case 2:
@@ -8960,6 +9016,20 @@ void ThemeSwatchBar::mouseExit(const juce::MouseEvent&)
 
 void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
 {
+    const Hit h = hitTest (e.getPosition());
+    if (h.kind == 5 && (e.mods.isPopupMenu() || e.mods.isLeftButtonDown()))
+    {
+        auto* ws = findParentComponentOfClass<ModuleWorkspace>();
+        if (! e.mods.isPopupMenu() && ws != nullptr && ws->onStyleStripRequested)
+        {
+            const auto open = ws->onStyleStripRequested;
+            open();
+        }
+        else
+            showStyleOptions ({}, false);
+        return;
+    }
+
     if (e.mods.isPopupMenu())
     {
         juce::PopupMenu menu;
@@ -9000,8 +9070,6 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
     if (! e.mods.isLeftButtonDown())
         return;
 
-    const Hit h = hitTest(e.getPosition());
-
     if (h.kind == 1 || h.kind == 4)
     {
         // 预览块 / "+" → 展开调色面板
@@ -9036,78 +9104,91 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         showPresetOverflowMenu();
         return;
     }
+}
 
-    if (h.kind == 5)
+void ThemeSwatchBar::showStyleOptions (juce::Rectangle<int> screenAnchor, bool preview)
+{
+    // Windows and Chrome have two selectable finishes each. Backdrop remains independent.
+    juce::PopupMenu m;
+    m.setLookAndFeel (&getPinkXPLookAndFeel());
+    const auto currentBackdrop = PinkXP::getBackdropMode();
+    auto* ws = findParentComponentOfClass<ModuleWorkspace>();
+    // The strip already displays the choices. Its Backdrop button leads directly to the modes.
+    juce::PopupMenu backdrop;
+    auto& sub = preview ? m : backdrop;
+    const bool isHost        = (ws != nullptr && ws->isPluginHostMode());
+    const bool standaloneApp = ! isHost && juce::JUCEApplicationBase::isStandaloneApp();
+
+    sub.addItem (100, y2k::tr ("Normal (Opaque)"),           true, currentBackdrop == PinkXP::BackdropMode::normal);
+    sub.addItem (101, y2k::tr ("Green Screen"),              true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
+    if (! isHost)
     {
-        // Pixel and Chrome have two selectable finishes each. Backdrop remains independent.
-        juce::PopupMenu m;
-        m.setLookAndFeel (&getPinkXPLookAndFeel());
-        const auto currentBackdrop = PinkXP::getBackdropMode();
-        y2k::ui::skinMenu::addChoices (m);
-        m.addSeparator();
-
-        juce::PopupMenu sub;
-        auto* ws = findParentComponentOfClass<ModuleWorkspace>();
-        const bool isHost        = (ws != nullptr && ws->isPluginHostMode());
-        const bool standaloneApp = ! isHost && juce::JUCEApplicationBase::isStandaloneApp();
-
-        sub.addItem (100, y2k::tr ("Normal (Opaque)"),           true, currentBackdrop == PinkXP::BackdropMode::normal);
-        sub.addItem (101, y2k::tr ("Green Screen"),              true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
-        if (! isHost)
-        {
-            sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
-            if (standaloneApp)
-                sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
-                             currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-            sub.addSeparator();
-            y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
-        }
-        m.addSubMenu (y2k::tr ("Backdrop Mode"), sub, true,
-                      std::unique_ptr<juce::Drawable>(),
-                      currentBackdrop != PinkXP::BackdropMode::normal);
-
-        const auto area = localAreaToGlobal (skinButtonBoundsAfter (getNewButtonBounds()));
-
-        // bug2：macOS 原生全屏下 display->userArea 仍扣除了菜单栏/Dock，而底部工具栏
-        //   正好落在这段被扣除的区域内 —— JUCE 会把菜单 clamp 到 userArea，表现为
-        //   "菜单跑到按钮上方很远"。与右侧布局预设 / 音频源下拉同一套修正。
-        auto options = PinkXP::withFullScreenMenuArea (
-            juce::PopupMenu::Options().withTargetComponent (this)
-                                      .withStandardItemHeight (y2k::ui::skinMenu::rowHeight())
-                                      .withDeletionCheck (*this)
-                                      .withTargetScreenArea (area),
-            *this);
-
-        juce::Component::SafePointer<ThemeSwatchBar>  safe (this);
-        juce::Component::SafePointer<ModuleWorkspace> safeWs (ws);
-        m.showMenuAsync (options,
-                         [safe, safeWs] (int result)
-                         {
-                             if (result <= 0 || safe == nullptr)
-                                 return;
-                             if (result >= 100 && result <= 103)
-                             {
-                                 const auto mode = (result == 101) ? PinkXP::BackdropMode::greenScreen
-                                                 : (result == 102) ? PinkXP::BackdropMode::transparent
-                                                 : (result == 103) ? PinkXP::BackdropMode::transparentClickThrough
-                                                                   : PinkXP::BackdropMode::normal;
-                                 if (auto* w = safeWs.getComponent(); w != nullptr && (bool) w->onBackdropModeSelectedFromUi)
-                                 {
-                                     auto fn = w->onBackdropModeSelectedFromUi;
-                                     juce::MessageManager::callAsync ([fn, mode]() { fn (mode); });
-                                     return;
-                                 }
-                                 PinkXP::applyBackdropMode (mode);
-                             }
-                             else if (! (safeWs != nullptr ? safeWs->selectVisualStyle (result)
-                                                         : y2k::ui::skinMenu::applyChoice (result)))
-                                 return;
-                             if (safe == nullptr)
-                                 return;
-                             if (auto* top = safe->getTopLevelComponent()) top->repaint();
-                             else                                          safe->repaint();
-                         });
+        sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
+        if (standaloneApp)
+            sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
+                         currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+        sub.addSeparator();
+        y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
     }
+    if (! preview)
+    {
+        y2k::ui::skinMenu::addChoices (m, ws != nullptr && ws->canRestoreVisualStyle());
+        m.addSeparator();
+        m.addSubMenu (y2k::tr ("Backdrop Mode"), backdrop, true,
+                      std::unique_ptr<juce::Drawable>(), currentBackdrop != PinkXP::BackdropMode::normal);
+    }
+    else if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+    {
+        m.addSeparator();
+        m.addItem (y2k::ui::skinMenu::legacyPixelItem, y2k::tr ("Use legacy pixel look (keep colors)"));
+    }
+
+    const auto area = screenAnchor.isEmpty() ? localAreaToGlobal (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()))
+                                             : screenAnchor;
+
+    // bug2：macOS 原生全屏下 display->userArea 仍扣除了菜单栏/Dock，而底部工具栏
+    //   正好落在这段被扣除的区域内 —— JUCE 会把菜单 clamp 到 userArea，表现为
+    //   "菜单跑到按钮上方很远"。与右侧布局预设 / 音频源下拉同一套修正。
+    auto options = PinkXP::withFullScreenMenuArea (
+        juce::PopupMenu::Options().withTargetComponent (this)
+                                  .withStandardItemHeight (y2k::ui::skinMenu::rowHeight())
+                                  .withDeletionCheck (*this)
+                                  .withTargetScreenArea (area),
+        *this);
+
+    juce::Component::SafePointer<ThemeSwatchBar>  safe (this);
+    juce::Component::SafePointer<ModuleWorkspace> safeWs (ws);
+    m.showMenuAsync (options,
+                     [safe, safeWs, preview] (int result)
+                     {
+                         if (result <= 0 || safe == nullptr)
+                             return;
+                         if (result >= 100 && result <= 103)
+                         {
+                             const auto mode = (result == 101) ? PinkXP::BackdropMode::greenScreen
+                                             : (result == 102) ? PinkXP::BackdropMode::transparent
+                                             : (result == 103) ? PinkXP::BackdropMode::transparentClickThrough
+                                                               : PinkXP::BackdropMode::normal;
+                             if (auto* w = safeWs.getComponent(); w != nullptr && (bool) w->onBackdropModeSelectedFromUi)
+                             {
+                                 auto fn = w->onBackdropModeSelectedFromUi;
+                                 juce::MessageManager::callAsync ([fn, mode]() { fn (mode); });
+                                 return;
+                             }
+                             PinkXP::applyBackdropMode (mode);
+                         }
+                         else if (safeWs != nullptr)
+                         {
+                             if (! (preview ? safeWs->previewVisualStyle (result)
+                                            : safeWs->selectVisualStyle (result))) return;
+                         }
+                         else if (! y2k::ui::skinMenu::applyChoice (result))
+                             return;
+                         if (safe == nullptr)
+                             return;
+                         if (auto* top = safe->getTopLevelComponent()) top->repaint();
+                         else                                          safe->repaint();
+                     });
 }
 
 // bug3：宽度装不下的官方预设与用户主题收进"…"菜单 —— 任何窗口宽度下都能选到全部配色与一键撤回。
@@ -11105,7 +11186,7 @@ void ModuleWorkspace::recordUndoStep (const juce::ValueTree& before,
 
     if (! committingTransaction_ && structural)
     {
-        activeLayoutPresetId_ = -1;
+        setActiveLayoutPresetId (-1);
         hidePresetRestoreBanner();
         if (onUserEditedLayout)
             onUserEditedLayout();
@@ -11721,9 +11802,55 @@ void ModuleWorkspace::presentRestoreBanner (int timeoutMs)
 
 bool ModuleWorkspace::selectVisualStyle (int menuItemId)
 {
+    if (menuItemId == y2k::ui::skinMenu::restoreStyleItem)
+        return presetRestoreBanner_ != nullptr && presetRestoreBanner_->restoreStyle();
     if (minimalMode_ || menuItemId == y2k::ui::skinMenu::matchColoursItem)
         return y2k::ui::skinMenu::applyChoice (menuItemId);
-    return ensureRestoreBanner().chooseStyle (menuItemId, false);
+    return ensureRestoreBanner().chooseStyle (menuItemId);
+}
+
+void ModuleWorkspace::showStyleOptions (juce::Rectangle<int> screenAnchor)
+{
+    themeBar.showStyleOptions (screenAnchor, true);
+}
+
+bool ModuleWorkspace::previewVisualStyle (int menuItemId)
+{
+    if (menuItemId == y2k::ui::skinMenu::restoreStyleItem)
+        return selectVisualStyle (menuItemId);
+    return ensureRestoreBanner().chooseStyle (menuItemId, true);
+}
+
+bool ModuleWorkspace::previewVisualPalette (PinkXP::ThemeId id)
+{
+    return ensureRestoreBanner().previewPalette (id);
+}
+
+void ModuleWorkspace::finishVisualPreview()
+{
+    if (presetRestoreBanner_ != nullptr)
+        presetRestoreBanner_->finishPreview();
+}
+
+bool ModuleWorkspace::canRestoreVisualStyle() const noexcept
+{
+    return presetRestoreBanner_ != nullptr && presetRestoreBanner_->canRestoreStyle();
+}
+
+void ModuleWorkspace::discardStyleVisit() noexcept
+{
+    if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isStyle())
+    {
+        presetRestoreBanner_->clearVisit();
+        hidePresetRestoreBanner();
+    }
+}
+
+void ModuleWorkspace::setActiveLayoutPresetId (int presetId) noexcept
+{
+    // Loading another layout or Workshop item may reuse the same ID and colours.
+    discardStyleVisit();
+    activeLayoutPresetId_ = presetId;
 }
 
 void ModuleWorkspace::showPresetRestoreBanner (const juce::String& switchedToName)
@@ -11760,7 +11887,7 @@ void ModuleWorkspace::hidePresetRestoreBanner()
     if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
     {
         const auto dirty = presetRestoreBanner_->getBounds();
-        presetRestoreBanner_->clearVisit();
+        // Dismissal and timeout leave the last visit available in the Style menu.
         presetRestoreBanner_->setVisible (false);
         repaint (dirty.expanded (4));
     }

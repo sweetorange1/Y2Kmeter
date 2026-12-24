@@ -179,6 +179,20 @@ try
         Fail 'steam_api64.dll was not copied next to the exe (check the Steam POST_BUILD step)'
     }
 
+    # Verify the developer build before replacing an existing depot, including -SkipBuild.
+    $demoName = 'Millennium CRT Showroom.mp3'
+    $sourceDemo = Join-Path $script:RepoRoot ('assets\winamp_demo_steam\' + $demoName)
+    $builtDemoDir = Join-Path $script:ExeDir 'assets\winamp_demo'
+    $builtDemo = Join-Path $builtDemoDir $demoName
+    if (-not (Test-Path -LiteralPath $sourceDemo -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $builtDemo -PathType Leaf) -or
+        @(Get-ChildItem -LiteralPath $builtDemoDir -Force).Count -ne 1 -or
+        (Get-Item -LiteralPath $sourceDemo).Length -le 0 -or
+        (Get-Sha256 $builtDemo) -ne (Get-Sha256 $sourceDemo))
+    {
+        Fail 'Winamp demo is missing, stale or mixed with a different edition. Rebuild the Steam executable.'
+    }
+
     # --------------------------------------------------
     # 3. Rebuild dist-steam\content
     # --------------------------------------------------
@@ -227,10 +241,15 @@ try
                       -InnerName 'milkdrop_textures' `
                       -DestRoot $assetsRoot
 
-    Install-AssetTree -SourceDir (Join-Path $assetSrc 'winamp_demo') `
-                      -ZipPath  (Join-Path $assetSrc 'winamp_demo.zip') `
-                      -InnerName 'winamp_demo' `
-                      -DestRoot $assetsRoot
+    $demoDest = Join-Path $assetsRoot 'winamp_demo'
+    New-Item -ItemType Directory -Path $demoDest -Force | Out-Null
+    $packagedDemo = Join-Path $demoDest $demoName
+    Copy-Item -LiteralPath $builtDemo -Destination $packagedDemo -ErrorAction Stop
+    if (@(Get-ChildItem -LiteralPath $demoDest -Force).Count -ne 1 -or
+        (Get-Sha256 $packagedDemo) -ne (Get-Sha256 $sourceDemo))
+    {
+        Fail 'Unexpected demo track in Steam content.'
+    }
 
     # The Windows depot filters *.txt. Keep the original OFL contents intact.
     $licenseSource = Join-Path $script:RepoRoot 'ttf/skin/licenses'
@@ -284,6 +303,11 @@ try
     $manifest = [ordered]@{
         product_version = Get-ProductVersion
         steam_enabled   = $true
+        winamp_demo     = [ordered]@{
+            name   = $demoName
+            bytes  = (Get-Item -LiteralPath $packagedDemo).Length
+            sha256 = Get-Sha256 $packagedDemo
+        }
         built_at        = $builtAt
         config          = $Config
         cmake_preset    = $Preset

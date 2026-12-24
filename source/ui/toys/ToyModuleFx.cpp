@@ -4,7 +4,6 @@
 #include "source/ui/toys/ToySkinRig.h"
 #include "source/ui/modules/SpectrumModule.h"
 #include "source/ui/modules/WaveformModule.h"
-#include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/i18n/Localisation.h"
 #include <cmath>
@@ -68,8 +67,8 @@ namespace
                           juce::Justification::centredLeft, 1, .8f);
     }
 
-    // Sample once on mouse-down. Never synthesize meter values from pointer
-    // coordinates. Non-meter panels show the rectangle's dimensions on drag.
+    // Sample once on mouse-down. A selection replaces this single-point
+    // readout only when the panel supplies a calibrated horizontal axis.
     juce::String desktopReading (const ToyContext& ctx, const ToyHit& hit)
     {
         const auto type = ctx.panel->getModuleType();
@@ -88,8 +87,6 @@ namespace
             const float peak = w->toyReadColumnPeak (hit.pos.x);
             if (peak > 0.f) return juce::String (juce::Decibels::gainToDecibels (peak, -144.f), 1) + " dB";
         }
-        if (const auto* sg = dynamic_cast<const SpectrogramModule*> (ctx.panel))
-            return juce::String (sg->getToyScrollPxPerSec(), 1) + " px/s";
         if (ctx.director == nullptr) return {};
         const auto f = ctx.director->hub.getLatestFrame();
         if (! f) return {};
@@ -113,20 +110,69 @@ namespace
         return {};
     }
 
+    juce::String desktopSelectionReading (const ModulePanel& panel, int startX, int endX)
+    {
+        if (startX == endX) return {};
+        if (const auto* spectrum = dynamic_cast<const SpectrumModule*> (&panel))
+        {
+            // The same conversion as the frequency ruler, including its
+            // current frequency range and linear, log or Mel scale.
+            const auto canvas = spectrum->getToyCanvasBounds();
+            if (canvas.isEmpty()) return {};
+            const float lo = spectrum->toyXToFreq ((float) juce::jmin (startX, endX));
+            const float hi = spectrum->toyXToFreq ((float) juce::jmax (startX, endX));
+            if (! std::isfinite (lo) || ! std::isfinite (hi) || lo <= 0.f || hi <= lo) return {};
+            const auto hz = [fine = hi - lo < 1.f] (float f)
+            {
+                return fine ? juce::String (f, 2) : juce::String (juce::roundToInt (f));
+            };
+            const auto low = hz (lo), high = hz (hi);
+            if (low != high) return low + " - " + high + " Hz";
+        }
+        if (const auto* wave = dynamic_cast<const WaveformModule*> (&panel))
+        {
+            // WaveformModule's hover ruler uses the inner canvas and the
+            // displayed history duration. Direction cancels in a difference.
+            const auto inner = wave->getToyCanvasBounds().reduced (4);
+            const double duration = wave->getDisplaySeconds();
+            const double speed = wave->getPixelsPerSecond();
+            if (inner.isEmpty() || ! std::isfinite (duration) || duration <= 0.0
+                || ! std::isfinite (speed) || speed <= 0.0
+                || std::abs (duration * speed - inner.getWidth()) > .5)
+                return {}; // history buffer still pending layout or resize
+            const int x0 = juce::jlimit (inner.getX(), inner.getRight(), startX);
+            const int x1 = juce::jlimit (inner.getX(), inner.getRight(), endX);
+            if (x0 == x1) return {};
+            const double seconds = duration * std::abs (x1 - x0) / inner.getWidth();
+            const int ms = juce::roundToInt (seconds * 1000.0);
+            if (ms > 0) return ms < 1000 ? juce::String (ms) + " ms" : juce::String (seconds, 2) + " s";
+        }
+        return {};
+    }
+
     struct DesktopGesture final : public ToyActor
     {
+        juce::Component::SafePointer<ModulePanel> owner;
         juce::Rectangle<int> clip, frame, tip;
-        juce::Point<int> origin, target, measured;
+        juce::Point<int> origin, target;
+        int measuredX = -1;
         juce::String reading;
         float lastMove = 0.f, closingAt = -1.f, opacity = 1.f, lastMeasure = -1.f;
         bool dragged = false, released = false;
 
         DesktopGesture (const ToyContext& ctx, const ToyHit& hit)
-            : clip (ctx.contentBounds()), origin (clip.getConstrainedPoint (hit.pos.roundToInt())),
+            : owner (ctx.panel), clip (ctx.contentBounds()), origin (clip.getConstrainedPoint (hit.pos.roundToInt())),
               target (origin), reading (desktopReading (ctx, hit))
         {
             layoutTip (origin);
             layoutFrame (1.f);
+        }
+
+        void placeTip (juce::Point<int> at, int width)
+        {
+            const int top = at.y - 32 < clip.getY() ? at.y + 10 : at.y - 32;
+            const int left = at.x + 11 + width > clip.getRight() - 2 ? at.x - 11 - width : at.x + 11;
+            tip = juce::Rectangle<int> (left, top, width, 21).constrainedWithin (clip.reduced (2));
         }
 
         void layoutTip (juce::Point<int> at)
@@ -136,30 +182,32 @@ namespace
             const auto font = y2ktoy::desktopReadoutFont();
             const int width = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, reading)) + 28;
             if (width + 4 > clip.getWidth()) return;
-            const int top = at.y - 32 < clip.getY() ? at.y + 10 : at.y - 32;
-            tip = juce::Rectangle<int> (at.x + 11, top, width, 21).constrainedWithin (clip.reduced (2));
+            placeTip (at, width);
         }
 
         void move (juce::Point<float> p, bool up)
         {
             if (released) return;
             target = clip.getConstrainedPoint (p.roundToInt());
-            dragged = dragged || target.getDistanceFrom (origin) >= 4;
+            dragged = dragged || target.getDistanceFrom (origin) >= PinkXP::ui (4);
             lastMove = age;
             released = up;
+            if (up) measuredX = -1; // the range or speed may have changed while held
         }
 
         // Commit geometry only in step(): the dirty-region tracker needs
         // to collect the old bounds before a drag/release moves the frame.
         void layoutFrame (float scale)
         {
-            const auto corner = [scale] (int delta, int limit)
+            const auto corner = [scale] (int delta)
             {
-                return juce::roundToInt (scale * (float) juce::jlimit (-limit, limit, delta));
+                return juce::roundToInt (scale * (float) delta);
             };
             const auto d = origin - target;
-            const auto delta = dragged ? juce::Point<int> (corner (d.x, 112), corner (d.y, 68))
-                                       : juce::Point<int> (corner (22, 22), corner (14, 14));
+            const int maxW = PinkXP::ui (112), maxH = PinkXP::ui (68);
+            const auto delta = dragged ? juce::Point<int> (corner (juce::jlimit (-maxW, maxW, d.x)),
+                                                           corner (juce::jlimit (-maxH, maxH, d.y)))
+                                       : juce::Point<int> (corner (PinkXP::ui (22)), corner (PinkXP::ui (14)));
             const auto end = dragged ? target : origin + delta;
             const auto start = dragged ? target + delta : origin - delta;
             frame = juce::Rectangle<int> (start, end).withSizeKeepingCentre (
@@ -170,22 +218,30 @@ namespace
         void step (float dt, ToyDirector&) override
         {
             age += dt;
-            if (! y2ktoy::isWindowsDesktopToy()) { alive = false; return; }
+            auto* panel = owner.getComponent();
+            if (! y2ktoy::isWindowsDesktopToy() || panel == nullptr || panel->getContentBounds() != clip)
+            {
+                alive = false;
+                return;
+            }
             if (closingAt < 0.f && (released || age - lastMove > 2.5f))
                 closingAt = dragged ? age : juce::jmax (age, .48f);
             const float t = closingAt < 0.f ? 0.f : juce::jlimit (0.f, 1.f, (age - closingAt) / .20f);
             opacity = 1.f - t * t;
             layoutFrame (1.f - t * t * (3.f - 2.f * t));
-            // As soon as we drag away from the sample, report the selected
-            // distance instead of mislabelling it with the original reading.
-            if (dragged && target != measured && (age - lastMeasure >= .08f || released))
+            // The marquee is capped for readability. Measure the actual
+            // pointer endpoints, never the clipped or shrinking animation.
+            // Throttle string shaping, but always sample the release endpoint.
+            if (dragged && target.x != measuredX
+                && (age - lastMeasure >= .08f || released || target.x == origin.x))
             {
-                measured = target;
+                measuredX = target.x;
                 lastMeasure = age;
-                const auto d = target - origin;
-                reading = juce::String (std::abs (d.x)) + " x " + juce::String (std::abs (d.y)) + " px";
+                reading = desktopSelectionReading (*panel, origin.x, target.x);
                 layoutTip (target);
             }
+            else if (dragged && ! tip.isEmpty())
+                placeTip (target, tip.getWidth());
             // Leave sustained native hold-to-read overlays unobstructed.
             if (! dragged && age > .72f) tip = {};
             if (t >= 1.f) alive = false;
@@ -398,6 +454,17 @@ void updateDesktopToyGesture (ModulePanel& panel, juce::Point<float> pos, bool r
             gesture->move (pos, release);
             return;
         }
+}
+
+// Matrix tests inspect the committed, visible label after stepping the
+// real gesture, including the release frame and compact-panel suppression.
+juce::String getDesktopToyReadoutForTest (const ModulePanel& panel)
+{
+    if (panel.toyState)
+        for (const auto& actor : panel.toyState->actors)
+            if (const auto* gesture = dynamic_cast<const DesktopGesture*> (actor.get()))
+                return gesture->tip.isEmpty() ? juce::String{} : gesture->reading;
+    return {};
 }
 
 juce::String toyFreqToNoteName (float freq)

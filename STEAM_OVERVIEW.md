@@ -177,11 +177,20 @@ dist-steam\
     └── assets\
         ├── VirtuPet\            （2652 个 png）
         ├── milkdrop_presets\    （9921 个 .milk + 1 个 .ini）
-        └── milkdrop_textures\   （66 个 jpg）
+        ├── milkdrop_textures\   （66 个 jpg）
+        └── winamp_demo\Millennium CRT Showroom.mp3
 ```
 
 `manifest.json` 字段：`product_version` / `steam_enabled` / `built_at`（带 `+0800`）/ `config` /
-`cmake_preset` / `exe{name,bytes,sha256}` / `steam_api_dll{…}` / `file_count` / `total_bytes` / `notes`。
+`cmake_preset` / `exe{name,bytes,sha256}` / `steam_api_dll{…}` / `winamp_demo{…}` / `file_count` / `total_bytes` / `notes`。
+
+Steam 版新手引导和 Winamp 默认列表使用 `assets/winamp_demo_steam/Millennium CRT Showroom.mp3`。打包时只复制这首曲目，并核对项目原件、构建产物与最终文件的 SHA-256。离线启动沿用 Steam 版曲目。普通安装版与 macOS 继续使用各自原有的 `assets/winamp_demo`。
+
+全新 Steam 播放列表保留系统跟随入口，默认媒体只有本地演示曲。旧存档仅有一条网络电台时，首次升级在原电台前插入演示曲并选中它。系统跟随行不计入电台数量，失效的本地路径仍按原存档中的自定义条目处理。外部播放器已在播放时优先跟随系统。自动播放演示曲结束后停止，手动下一首仍可进入电台。
+
+已处理的列表在模块存档与 `winamp_profile.settings` 中保存 `userRemovedSteamDemo`。删歌或清空后，重新添加模块和加载旧布局都尊重这一选择。明确点击新手引导中的演示曲或重置整个 Winamp 可再次加入。内置曲目行的 `steamDemo` 标记用于跨安装目录重定位，用户自己的同名本地文件保持原路径。
+
+同一 Windows 账户下两个版本共用 Winamp 存档。普通版读到已有的 Steam 删除记录时会保留它，不对列表执行 Steam 迁移。纯普通版存档不写入这一字段。
 
 **打包脚本的自检（任一失败即非 0 退出）**：
 

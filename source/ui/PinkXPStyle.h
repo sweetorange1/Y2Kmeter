@@ -274,6 +274,9 @@ namespace PinkXP
     //   必须比对它 —— 否则主题变化时只有自己主动重绘的区域会更新，
     //   例如模块抬头只被"内容区刷新"带着重画时颜色会停在上一个主题。
     juce::uint32 getAppearanceGeneration() noexcept;
+    // Tracks edits to saved style, palette and icon choices across editors.
+    // Font refreshes and backdrop changes do not invalidate a style preview.
+    juce::uint32 getStyleEditGeneration() noexcept;
 
     // 取自定义字体（按激活字体）
     // 注意：为整体可读性，此函数会对高度做 1.5x 放大（坐标轴刻度请用 getAxisFont）

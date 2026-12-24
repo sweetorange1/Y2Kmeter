@@ -15,6 +15,7 @@ namespace y2k::ui::skinMenu
     // Popup IDs are separate from saved skin IDs and backdrop actions (100+).
     constexpr int classic = 10, luna = 11, silver = 12, mercury = 13;
     constexpr int matchColoursItem = 20;
+    constexpr int legacyPixelItem = 21, restoreStyleItem = 22;
     inline constexpr char matchColoursPref[] = "matchSkinColours";
 
     inline bool matchColours() { return y2k::prefs::getBool (matchColoursPref, true); }
@@ -167,7 +168,20 @@ namespace y2k::ui::skinMenu
         return {};
     }
 
-    inline void addChoices (juce::PopupMenu& menu)
+    inline juce::String activePaletteName()
+    {
+        if (! PinkXP::isCustomThemeActive()) return y2k::tr (PinkXP::getCurrentTheme().displayName);
+        const auto name = PinkXP::getCustomThemeName().trim();
+        if (name.isEmpty() || name.equalsIgnoreCase ("Custom")) return y2k::tr ("Custom palette");
+        return PinkXP::isSkinPaletteName (name) ? y2k::tr (name) : name;
+    }
+
+    inline juce::String activePaletteLabel()
+    {
+        return y2k::trf ("Palette: {0}", activePaletteName());
+    }
+
+    inline void addChoices (juce::PopupMenu& menu, bool canRestore = false)
     {
         const auto active = PinkXP::getCurrentSkin();
         for (const auto& s : PinkXP::getAllSkins())
@@ -205,6 +219,10 @@ namespace y2k::ui::skinMenu
             menu.addItem (std::move (parent));
         }
         menu.addSeparator();
+        if (canRestore)
+            menu.addItem (restoreStyleItem, y2k::tr ("Restore style and colors"));
+        if (active == PinkXP::SkinId::pinkXP)
+            menu.addItem (legacyPixelItem, y2k::tr ("Use legacy pixel look (keep colors)"));
         menu.addItem (matchColoursItem, y2k::tr ("Match colors to style"), true, matchColours());
     }
 
@@ -215,6 +233,15 @@ namespace y2k::ui::skinMenu
         if (result == matchColoursItem)
         {
             setMatchColours (! matchColours());
+            return true;
+        }
+
+        // Old ID 0 could mean the original pixel look or a Windows finish.
+        // Let the user decide, without altering colors, icon intent or preferences.
+        if (result == legacyPixelItem)
+        {
+            if (PinkXP::getCurrentSkin() != PinkXP::SkinId::pinkXP) return false;
+            PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
             return true;
         }
 

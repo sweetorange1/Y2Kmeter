@@ -1,0 +1,652 @@
+#include "source/ui/WelcomePanel.h"
+#include "source/ui/SkinVariantMenu.h"
+#include "source/ui/StyleThumbnail.h"
+#include "source/ui/modules/WinampModule.h"
+#include "source/i18n/Localisation.h"
+
+namespace y2k::onboarding
+{
+namespace menu = y2k::ui::skinMenu;
+
+namespace
+{
+    constexpr auto systemId = "loopback:default";
+    constexpr auto micId = "input:default";
+    int columnsFor (int width) { return width >= 840 ? 9 : width >= 675 ? 5 : 3; }
+    void label (juce::Graphics& g, juce::String text, juce::Rectangle<int> bounds,
+                float size, juce::Colour ink, int align = juce::Justification::centredLeft, int lines = 1)
+    {
+        if (bounds.isEmpty()) return;
+        g.setColour (ink);
+        g.setFont (PinkXP::SymbolGlyphs::buttonFont (text, size, juce::Font::bold));
+        g.drawFittedText (text, bounds, align, lines, .65f);
+    }
+}
+
+void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, bool down)
+{
+    auto r = getLocalBounds();
+    const auto id = getComponentID();
+    const bool primary = id == "welcome-next";
+    const bool checkBox = id == "welcome-match";
+    const bool active = primary || (! checkBox && getToggleState());
+    if (checkBox)
+    {
+        auto box = r.removeFromLeft (juce::jmin (PinkXP::ui (20), r.getHeight())).reduced (2, 0);
+        box = box.withSizeKeepingCentre (box.getWidth(), box.getWidth());
+        g.setColour (PinkXP::ink);
+        g.drawRect (box);
+        if (getToggleState())
+        {
+            const auto c = box.toFloat().getCentre();
+            g.drawLine (c.x - 4, c.y, c.x - 1, c.y + 3, 1.8f);
+            g.drawLine (c.x - 1, c.y + 3, c.x + 5, c.y - 4, 1.8f);
+        }
+    }
+    else if (active)
+    {
+        auto field = PinkXP::sel.interpolatedWith (PinkXP::selInk, down ? .2f : hover ? .09f : .0f);
+        g.setColour (field);
+        auto skin = PinkXP::getCurrentSkin();
+        if (skin == PinkXP::SkinId::glass || (skin == PinkXP::SkinId::chrome && PinkXP::getSkinVariant (skin) == 1))
+            g.fillRoundedRectangle (r.toFloat(), r.getHeight() * .45f);
+        else
+            g.fillRect (r);
+        if (! primary)
+        {
+            auto mark = r.removeFromLeft (juce::jmin (28, r.getWidth() / 7)).toFloat().getCentre();
+            g.setColour (PinkXP::selInk);
+            g.drawLine (mark.x - 3, mark.y, mark.x, mark.y + 3, 1.8f);
+            g.drawLine (mark.x, mark.y + 3, mark.x + 5, mark.y - 4, 1.8f);
+        }
+    }
+    else
+        getLookAndFeel().drawButtonBackground (g, *this, PinkXP::btnFace, hover, down);
+    const auto ink = active ? PinkXP::selInk : PinkXP::ink;
+    if (hasKeyboardFocus (true) || (checkBox && hover))
+    {
+        g.setColour (ink);
+        g.drawRect (getLocalBounds().reduced (2));
+    }
+    auto text = getButtonText();
+    auto area = r.reduced (juce::jmin (r.getWidth() / 10, PinkXP::ui (7)), 1);
+    auto font = PinkXP::SymbolGlyphs::buttonFont (text, checkBox ? 9.f : 10.f, juce::Font::bold);
+    const float width = juce::GlyphArrangement::getStringWidth (font, text);
+    const auto fit = (float) area.getWidth() / juce::jmax (1.f, width);
+    const bool wrap = fit < .72f && text.containsChar (' ');
+    if (wrap && font.getHeight() * 2 > area.getHeight())
+        font.setHeight (area.getHeight() * .48f);
+    g.setFont (font);
+    g.setColour (ink.withMultipliedAlpha (isEnabled() ? 1.0f : .56f));
+    g.drawFittedText (text, area, checkBox ? juce::Justification::centredLeft : juce::Justification::centred,
+                      wrap ? 2 : 1, .45f);
+}
+
+class WelcomePanel::Tile final : public juce::Button
+{
+public:
+    Tile (PinkXP::SkinId id, int sub, const char* name)
+        : juce::Button (name), skin (id), variant (sub), title (name)
+    {
+        setComponentID ("style-" + juce::String (menu::choiceId (skin, variant)));
+    }
+
+    explicit Tile (const PinkXP::Theme& colour)
+        : juce::Button (colour.displayName), palette (&colour), title (colour.displayName)
+    {
+        setComponentID ("colour-" + juce::String ((int) colour.id));
+    }
+
+    void translate()
+    {
+        setName (y2k::tr (title));
+        setTitle (getName());
+        setTooltip (getName());
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setWantsKeyboardFocus (true);
+    }
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const auto bounds = getLocalBounds();
+        const bool selected = palette != nullptr
+            ? ! PinkXP::isCustomThemeActive() && palette->id == PinkXP::getCurrentThemeId()
+            : skin == PinkXP::getCurrentSkin() && variant == PinkXP::getSkinVariant (skin);
+        const auto accent = PinkXP::sel.contrasting (PinkXP::face, .42f);
+        const auto rim = selected ? accent : hover || hasKeyboardFocus (true)
+                                            ? PinkXP::ink : PinkXP::ink.withAlpha (.36f);
+        g.setColour (rim);
+        g.drawRect (bounds, selected ? 2 : 1);
+        auto r = bounds.reduced (3);
+        if (palette != nullptr)
+        {
+            g.setColour (palette->swatch);
+            g.fillRect (r);
+            if (selected)
+            {
+                auto dot = r.withSizeKeepingCentre (6, 6);
+                g.setColour (palette->swatch.contrasting());
+                g.fillRect (dot);
+            }
+            return;
+        }
+        auto caption = r.removeFromBottom (juce::jmin (PinkXP::ui (23), r.getHeight() / 3));
+        g.setOpacity (1.f);
+        y2k::ui::drawStyleThumbnail (g, r, skin, variant);
+        g.setColour (selected ? PinkXP::sel : PinkXP::ink.withAlpha (down ? .22f : hover ? .15f : .055f));
+        g.fillRect (caption);
+        const auto ink = selected ? PinkXP::selInk : PinkXP::ink;
+        if (selected)
+        {
+            const auto mark = caption.removeFromRight (juce::jmin (16, caption.getWidth() / 6)).toFloat();
+            const auto c = mark.getCentre();
+            g.setColour (ink);
+            g.drawLine (c.x - 4, c.y, c.x - 1, c.y + 3, 1.8f);
+            g.drawLine (c.x - 1, c.y + 3, c.x + 4, c.y - 4, 1.8f);
+        }
+        const auto text = getName();
+        caption = caption.reduced (3, 0);
+        auto font = PinkXP::SymbolGlyphs::buttonFont (text, 9.5f, juce::Font::bold);
+        const auto width = juce::GlyphArrangement::getStringWidth (font, text);
+        const bool wrap = width * .68f > (float) caption.getWidth() && text.containsChar (' ');
+        if (wrap && font.getHeight() * 2 > caption.getHeight()) font.setHeight (caption.getHeight() * .48f);
+        g.setFont (font);
+        g.setColour (ink);
+        g.drawFittedText (text, caption, juce::Justification::centred, wrap ? 2 : 1, .48f);
+    }
+private:
+    PinkXP::SkinId skin = PinkXP::SkinId::pixelClassic;
+    int variant = 0;
+    const PinkXP::Theme* palette = nullptr;
+    juce::String title;
+};
+
+WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onboarding, Page initial, Actions callbacks)
+    : workspace (&ws), hub (analyser), setup (onboarding), page (initial), actions (std::move (callbacks))
+{
+    setOpaque (true);
+    setWantsKeyboardFocus (true);
+    setLookAndFeel (&getPinkXPLookAndFeel());
+    setComponentID ("welcome-panel");
+    getProperties().set ("toy.optOut", true);
+    auto button = [this] (juce::Button& control, const char* id, std::function<void()> callback)
+    {
+        addChildComponent (control);
+        control.setComponentID (id);
+        control.onClick = std::move (callback);
+    };
+    button (file, "welcome-winamp", [this] { openFile(); });
+    button (source, "welcome-mic", [this] { selectInput (micId); });
+    button (output, "welcome-system", [this] { selectInput (systemId); });
+    button (back, "welcome-back", [this] { setPage (Page::input); });
+    button (next, "welcome-next", [this] { advance(); });
+    button (skip, "welcome-skip", [this] { finish (false); });
+    button (closeButton, "welcome-close", [this] { finish (false); });
+    button (resetButton, "welcome-restore", [this]
+    {
+        if (workspace != nullptr) workspace->selectVisualStyle (menu::restoreStyleItem);
+        syncButtons();
+    });
+    match.setClickingTogglesState (true);
+    button (match, "welcome-match", [this]
+    {
+        menu::setMatchColours (match.getToggleState());
+        syncButtons();
+    });
+    button (more, "welcome-more", [this]
+    {
+        if (workspace != nullptr) workspace->showStyleOptions (more.getScreenBounds());
+    });
+    for (const auto& family : PinkXP::getAllSkins())
+    {
+        const bool variants = family.id == PinkXP::SkinId::pinkXP || family.id == PinkXP::SkinId::chrome;
+        for (int v = 0; v < (variants ? 2 : 1); ++v)
+        {
+            auto* style = styles.add (new Tile (family.id, v, variants ? menu::variantName (family.id, v) : family.displayName));
+            addChildComponent (style);
+            style->onClick = [this, id = menu::choiceId (family.id, v)]
+            {
+                if (workspace != nullptr) workspace->previewVisualStyle (id);
+                syncButtons();
+            };
+        }
+    }
+    for (const auto& theme : PinkXP::getAllThemes())
+    {
+        auto* colour = colours.add (new Tile (theme));
+        addChildComponent (colour);
+        colour->onClick = [this, id = theme.id]
+        {
+            if (workspace != nullptr) workspace->previewVisualPalette (id);
+            syncButtons();
+        };
+    }
+    addAndMakeVisible (language);
+    language.onLanguageSelected = [this] (const juce::String&) { refresh(); };
+    setPage (page);
+}
+
+WelcomePanel::~WelcomePanel()
+{
+    stopTimer();
+    chooser.reset();
+    restoreOwnerPin();
+    tips.reset();
+    probe.reset();
+    setLookAndFeel (nullptr);
+    if (isOnDesktop()) removeFromDesktop();
+}
+
+void WelcomePanel::show()
+{
+    if (! isOnDesktop())
+    {
+        followAnchor (true);
+        setAlwaysOnTop (true);
+        addToDesktop (0);
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer(); peer != nullptr && peer->getAvailableRenderingEngines().size() > 1)
+            peer->setCurrentRenderingEngine (0);
+       #endif
+        tips = std::make_unique<juce::TooltipWindow> (this, 450);
+    }
+    setVisible (true);
+    followAnchor (true);
+    toFront (true);
+    grabKeyboardFocus();
+}
+
+void WelcomePanel::setPage (Page target)
+{
+    page = setup ? target : Page::styles;
+    const bool audio = page == Page::input;
+    if (audio)
+        probe = std::make_unique<WelcomeInput> (hub);
+    else
+        probe.reset();
+    resetProbe();
+    for (auto* tile : styles) tile->setVisible (! audio);
+    for (auto* tile : colours) tile->setVisible (! audio);
+    match.setVisible (! audio);
+    more.setVisible (! audio);
+    resetButton.setVisible (! audio);
+    back.setVisible (setup && ! audio);
+    file.setVisible (audio && (bool) actions.playFile);
+    source.setVisible (audio && (bool) actions.selectInput);
+    output.setVisible (audio && (bool) actions.selectInput);
+    next.setVisible (true);
+    closeButton.setVisible (true);
+    skip.setVisible (audio);
+    refresh();
+    startTimerHz (audio ? 24 : 8);
+}
+
+void WelcomePanel::refresh()
+{
+    language.syncFromCurrentLanguage();
+    closeButton.setButtonText (juce::String::charToString (0xd7));
+    closeButton.setTooltip (y2k::tr ("Close"));
+    closeButton.setTitle (y2k::tr ("Close"));
+    const bool demo = ! trackRejected && actions.bundledTrack.existsAsFile();
+    file.setButtonText (demo ? y2k::tr ("Play the demo track in Winamp")
+                             : y2k::tr ("Choose a local file and play it in Winamp"));
+    file.setTooltip (demo ? actions.bundledTrack.getFileNameWithoutExtension() : file.getButtonText());
+    source.setButtonText (y2k::tr ("Use microphone"));
+    output.setButtonText (y2k::tr ("Use system output"));
+    match.setButtonText (y2k::tr ("Match colors to style"));
+    more.setButtonText (y2k::tr ("Backdrop Mode"));
+    resetButton.setButtonText (y2k::tr ("Restore style and colors"));
+    skip.setButtonText (y2k::tr ("Skip setup"));
+    back.setButtonText (y2k::tr ("Back"));
+    next.setButtonText (page == Page::input ? y2k::tr ("Try styles") :
+                        setup ? y2k::tr ("Choose a scene") : y2k::tr ("Finish setup"));
+    for (auto* tile : styles) tile->translate();
+    for (auto* tile : colours) tile->translate();
+    followAnchor (true);
+    resized();
+    syncButtons();
+}
+
+void WelcomePanel::syncButtons()
+{
+    match.setToggleState (menu::matchColours(), juce::dontSendNotification);
+    resetButton.setEnabled (workspace != nullptr && workspace->canRestoreVisualStyle());
+    const auto id = workspace != nullptr ? workspace->getSelectedAudioSourceId() : juce::String{};
+    source.setToggleState (id == micId, juce::dontSendNotification);
+    output.setToggleState (id == systemId, juce::dontSendNotification);
+    repaint();
+}
+
+WelcomePanel::Rect WelcomePanel::desiredBounds (Rect anchor, Rect area) const
+{
+    area = area.reduced (6);
+    const bool audio = page == Page::input;
+    const int width = juce::jmin (area.getWidth(), audio ? unit (590) :
+        juce::jlimit (unit (550), unit (1152), anchor.getWidth() - unit (12)));
+    const int logical = juce::roundToInt ((float) width / zoom);
+    const int columns = columnsFor (logical);
+    const int rows = (styles.size() + columns - 1) / columns;
+    const bool split = logical < 1080;
+    const int height = juce::jmin (area.getHeight(), unit (audio ? 418 : 48 + 90 * rows + (split ? 86 : 46)));
+    Rect result (0, 0, width, height);
+    result.setCentre (anchor.getCentre());
+    if (! audio)
+    {
+        const int bottom = anchor.getBottom() - unit (36);
+        result.setY (bottom - height);
+        // A docked meter strip must stay visible even if shorter than this picker.
+        if (anchor.getHeight() < height + unit (135))
+        {
+            const bool below = area.getBottom() - anchor.getBottom() >= height
+                            || area.getBottom() - anchor.getBottom() > anchor.getY() - area.getY();
+            result.setY (below ? anchor.getBottom() + 2 : anchor.getY() - height - 2);
+        }
+    }
+    return result.constrainedWithin (area);
+}
+
+void WelcomePanel::followAnchor (bool force)
+{
+    if (workspace == nullptr) return;
+    const auto anchor = workspace->getScreenBounds();
+    auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (anchor);
+    if (display == nullptr || anchor.isEmpty()) return;
+    const auto area = display->userArea;
+    if (! force && anchor == previousAnchor && area == previousArea) return;
+    previousAnchor = anchor;
+    previousArea = area;
+    zoom = juce::jmin (PinkXP::ui (100) / 100.0f, (area.getHeight() - 16) / 425.0f,
+                       (area.getWidth() - 16) / 550.0f);
+    zoom = juce::jmax (0.6f, zoom);
+    setBounds (desiredBounds (anchor, area));
+}
+
+void WelcomePanel::resized()
+{
+    auto b = getLocalBounds().reduced (2);
+    auto header = b.removeFromTop (unit (30));
+    closeButton.setBounds (header.removeFromRight (unit (29)).reduced (unit (3)));
+    language.setBounds (header.removeFromRight (unit (116)).reduced (unit (5), unit (3)));
+    const bool audio = page == Page::input;
+    b = b.reduced (unit (audio ? 21 : 11), unit (audio ? 13 : 6));
+    const int gap = unit (6);
+    if (audio)
+    {
+        progress = b.removeFromTop (unit (28));
+        b.removeFromTop (unit (8));
+        heading = b.removeFromTop (unit (70));
+        meter = b.removeFromTop (unit (83));
+        tip = b.removeFromTop (unit (29));
+        file.setBounds (b.removeFromTop (unit (33)));
+        b.removeFromTop (gap);
+        auto devices = b.removeFromTop (unit (33));
+        const auto half = devices.getWidth() / 2;
+        output.setBounds (devices.removeFromLeft (half - gap / 2));
+        source.setBounds (devices.withTrimmedLeft (gap / 2));
+        auto nav = b.removeFromBottom (unit (33));
+        skip.setBounds (nav.removeFromLeft (nav.getWidth() / 3));
+        next.setBounds (nav.removeFromRight (nav.getWidth() / 2));
+        return;
+    }
+    const auto logical = juce::roundToInt ((float) getWidth() / zoom);
+    const int cols = columnsFor (logical);
+    const int rows = (styles.size() + cols - 1) / cols;
+    const bool split = logical < 1080;
+    auto nav = b.removeFromBottom (unit (34));
+    auto swatches = split ? b.removeFromBottom (unit (40)) : nav.removeFromLeft (nav.getWidth() * 48 / 100);
+    swatches = swatches.reduced (0, unit (4));
+    const int swatchW = juce::jmax (unit (14), juce::jmin (unit (26), (swatches.getWidth() - unit (186)) / colours.size()));
+    for (auto* c : colours) c->setBounds (swatches.removeFromLeft (swatchW).reduced (0, 1));
+    match.setBounds (swatches.withTrimmedLeft (gap));
+    const int navWidth = nav.getWidth();
+    next.setBounds (nav.removeFromRight (navWidth * (setup ? 25 : 23) / 100));
+    nav.removeFromRight (gap);
+    resetButton.setBounds (nav.removeFromRight (navWidth * (setup ? 32 : 39) / 100));
+    nav.removeFromRight (gap);
+    if (setup)
+    {
+        back.setBounds (nav.removeFromLeft (navWidth * 13 / 100));
+        nav.removeFromLeft (gap);
+    }
+    more.setBounds (nav);
+    b.removeFromBottom (gap);
+    for (int i = 0; i < styles.size(); ++i)
+    {
+        const int row = i / cols;
+        const int col = i % cols;
+        const int total = juce::jmin (cols, styles.size() - row * cols);
+        const int x = b.getX() + (b.getWidth() + gap) * col / total;
+        const int y = b.getY() + (b.getHeight() + gap) * row / rows;
+        styles[i]->setBounds (x, y, (b.getWidth() + gap) / total - gap,
+                             (b.getHeight() + gap) / rows - gap);
+    }
+}
+
+void WelcomePanel::paint (juce::Graphics& g)
+{
+    g.fillAll (PinkXP::face);
+    g.setColour (PinkXP::ink.withAlpha (.7f));
+    g.drawRect (getLocalBounds(), 2);
+    auto bar = getLocalBounds().reduced (2).removeFromTop (unit (30));
+    auto title = y2k::tr ("Y2K METER // QUICK SETUP");
+    if (page == Page::styles)
+    {
+        const auto names = y2k::trf ("Style: {0}", menu::currentName()) + "    /    " + menu::activePaletteLabel();
+        const juce::String prefix = setup ? "02 / 03    " : "";
+        title = prefix + names;
+        const int available = language.getX() - unit (52);
+        if (juce::GlyphArrangement::getStringWidth (PinkXP::captionFont (title, 10.5f), title) > available)
+            title = prefix + y2k::tr ("Style and palette");
+    }
+    PinkXP::drawPinkTitleBar (g, bar, title, 10.5f);
+    if (page != Page::input) return;
+    int index = 0;
+    for (const auto& text : { y2k::tr ("Sound"), y2k::tr ("Style and palette"), y2k::tr ("Scene") })
+    {
+        auto slot = progress.withWidth (progress.getWidth() / 3 - unit (6))
+            .translated (progress.getWidth() * index / 3, 0);
+        g.setColour (index == 0 ? PinkXP::sel : PinkXP::ink.withAlpha (.25f));
+        g.fillRect (slot.removeFromBottom (unit (3)));
+        label (g, "0" + juce::String (index + 1) + "   " + text, slot, 10.f, PinkXP::ink);
+        ++index;
+    }
+    auto body = heading;
+    const bool microphone = lastSource == micId;
+    label (g, microphone ? y2k::tr ("Microphone") : y2k::tr ("Play something first"),
+           body.removeFromTop (unit (32)), 18.f, PinkXP::ink);
+    label (g, microphone ? y2k::tr ("Speak into your microphone to test the input.")
+                          : y2k::tr ("Play a song or video in your usual player. Watch the meters below."),
+           body, 10.f, PinkXP::ink, juce::Justification::centredLeft, 2);
+    drawMeter (g);
+    if (failed || (! levels.audible && juce::Time::getMillisecondCounterHiRes() - waitingSince > 4000.0))
+        label (g, failed ? y2k::tr ("Unable to play this file. Try another one.")
+                         : y2k::tr ("No sound yet? Try another source or continue."),
+               tip, 9.5f, PinkXP::ink);
+}
+
+void WelcomePanel::drawMeter (juce::Graphics& g)
+{
+    g.setColour (juce::Colour (0xff101014));
+    g.fillRect (meter);
+    auto r = meter.reduced (unit (13), unit (8));
+    auto status = r.removeFromTop (unit (24));
+    auto device = status.removeFromRight (status.getWidth() * 42 / 100);
+    auto name = lastSource == micId ? y2k::tr ("Microphone")
+        : lastSource.startsWith ("app:") ? lastSource.substring (4) :
+          lastSource == systemId ? y2k::tr ("System output") : y2k::tr ("Audio input");
+    label (g, name, device, 10.f, juce::Colour (0xffd2d0db), juce::Justification::centredRight);
+    label (g, levels.audible ? y2k::tr ("Sound detected") : y2k::tr ("Waiting for sound"), status, 11.f,
+           levels.audible ? juce::Colour (0xff80f0c1) : juce::Colours::white);
+    const int h = r.getHeight() / 2;
+    for (int row = 0; row < 2; ++row)
+    {
+        auto line = r.removeFromTop (h);
+        label (g, row == 0 ? "L" : "R", line.removeFromLeft (unit (19)), 10.f, juce::Colours::white);
+        const float value = row == 0 ? levels.left : levels.right;
+        const int n = 44;
+        for (int i = 0; i < n; ++i)
+        {
+            g.setColour (i < juce::roundToInt (n * value)
+                ? (i >= n - 2 ? juce::Colour (0xffff8459) : juce::Colour (0xffff84b7))
+                : juce::Colour (0xff38303b));
+            g.fillRect (line.getX() + line.getWidth() * i / n, line.getY() + unit (3),
+                        juce::jmax (1, line.getWidth() / n - unit (2)), h - unit (6));
+        }
+    }
+}
+
+void WelcomePanel::resetProbe()
+{
+    lastSource = workspace != nullptr ? workspace->getSelectedAudioSourceId() : juce::String{};
+    levels = {};
+    failed = false;
+    waitingSince = juce::Time::getMillisecondCounterHiRes();
+    if (probe != nullptr) probe->reset();
+}
+
+void WelcomePanel::timerCallback()
+{
+    if (workspace == nullptr || closing) return;
+    if (isOnDesktop() && chooser == nullptr && workspace->getPeer() != nullptr)
+    {
+        const bool showing = workspace->isShowing() && ! workspace->getPeer()->isMinimised();
+        if (showing != isVisible()) setVisible (showing);
+        if (! showing) return;
+    }
+    followAnchor (false);
+    if (probe != nullptr)
+    {
+        if (lastSource != workspace->getSelectedAudioSourceId())
+        {
+            resetProbe();
+            syncButtons();
+        }
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        levels = probe->poll (now);
+        if (levels.audible) waitingSince = now;
+        repaint (meter.getUnion (tip));
+    }
+    else if (match.getToggleState() != menu::matchColours()
+             || resetButton.isEnabled() != workspace->canRestoreVisualStyle())
+        syncButtons();
+}
+
+void WelcomePanel::selectInput (const juce::String& id)
+{
+    if (closing || ! actions.selectInput) return;
+    juce::Component::SafePointer<WelcomePanel> self (this);
+    juce::MessageManager::callAsync ([self, id]
+    {
+        if (self == nullptr || self->closing || self->page != Page::input) return;
+        auto select = self->actions.selectInput;
+        select (id);
+        if (self == nullptr) return;
+        self->resetProbe();
+        self->syncButtons();
+    });
+}
+
+void WelcomePanel::restoreOwnerPin()
+{
+    if (loweredOwner != nullptr) loweredOwner->setAlwaysOnTop (true);
+    loweredOwner = nullptr;
+}
+
+void WelcomePanel::playSelection (const juce::File& selected)
+{
+    juce::Component::SafePointer<WelcomePanel> self (this);
+    auto play = actions.playFile;
+    const bool ok = play (selected);
+    if (self == nullptr) return;
+    resetProbe();
+    failed = ! ok;
+    if (! ok && selected == actions.bundledTrack)
+    {
+        trackRejected = true;
+        refresh();
+    }
+    if (isOnDesktop()) toFront (true);
+    syncButtons();
+}
+
+void WelcomePanel::openFile()
+{
+    if (chooser != nullptr || ! actions.playFile || closing) return;
+    if (! trackRejected && actions.bundledTrack.existsAsFile())
+    {
+        playSelection (actions.bundledTrack);
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser> (y2k::tr ("Choose a local file and play it in Winamp"),
+                                                   juce::File(), WinampModule::getWelcomeAudioWildcard());
+    setAlwaysOnTop (false);
+    if (workspace != nullptr)
+        if (auto* owner = workspace->getTopLevelComponent(); owner != nullptr && owner->isAlwaysOnTop())
+        {
+            loweredOwner = owner;
+            owner->setAlwaysOnTop (false);
+        }
+    setEnabled (false);
+    juce::Component::SafePointer<WelcomePanel> self (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [self] (const juce::FileChooser& result)
+        {
+            const auto chosen = result.getResult();
+            juce::MessageManager::callAsync ([self, chosen]
+            {
+                if (self == nullptr || self->closing) return;
+                self->chooser.reset();
+                self->restoreOwnerPin();
+                self->setEnabled (true);
+                self->setAlwaysOnTop (true);
+                if (chosen != juce::File() && self->page == Page::input)
+                {
+                    self->playSelection (chosen);
+                    return;
+                }
+                self->toFront (true);
+                self->syncButtons();
+            });
+        });
+}
+
+void WelcomePanel::advance()
+{
+    if (page == Page::input) setPage (Page::styles);
+    else finish (setup);
+}
+
+void WelcomePanel::finish (bool goToScene)
+{
+    if (closing || chooser != nullptr) return;
+    closing = true;
+    stopTimer();
+    probe.reset();
+    setVisible (false);
+    if (! setup && workspace != nullptr) workspace->finishVisualPreview();
+    // The owner destroys this window in its deferred completion handler.
+    if (auto cb = goToScene ? actions.chooseScene : actions.close) cb();
+}
+
+void WelcomePanel::userTriedToCloseWindow() { finish (false); }
+
+bool WelcomePanel::keyPressed (const juce::KeyPress& key)
+{
+    if (closing || chooser != nullptr) return false;
+    if (key == juce::KeyPress::escapeKey) { finish (false); return true; }
+    if (key == juce::KeyPress::returnKey) { advance(); return true; }
+    if (page != Page::styles) return false;
+    if (setup && key == juce::KeyPress::backspaceKey) { setPage (Page::input); return true; }
+    int i = key.getKeyCode() - '1';
+    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
+    {
+        const auto& order = menu::browseOrder();
+        const auto current = std::find (order.begin(), order.end(), menu::currentChoice());
+        const int n = styles.size();
+        i = ((int) (current - order.begin()) + n + (key == juce::KeyPress::leftKey ? -1 : 1)) % n;
+    }
+    if (i < 0 || i >= styles.size()) return false;
+    if (auto cb = styles[i]->onClick) cb();
+    return true;
+}
+}

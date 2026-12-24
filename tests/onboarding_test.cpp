@@ -19,6 +19,9 @@
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
+#include "source/ui/WelcomePanel.h"
+#include "source/ui/GlDirectModule.h"
+#include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/SteamReviewBanner.h"
@@ -95,6 +98,267 @@ void savePngIfRequested (const juce::File& dumpDir, const juce::String& name, co
         png.writeImageToStream (img, *stream);
     }
 }
+
+void feedSyntheticAudio (Y2KmeterAudioProcessor& proc);
+
+void testWelcomeSignal()
+{
+    using namespace y2k::onboarding;
+    auto analyser = std::make_unique<AnalyserHub>();
+    analyser->prepare (48000, 512);
+    std::array<float, 512> left {}, right {};
+    left[0] = 0.5f;
+    analyser->pushStereo (left.data(), right.data(), 512, 2);
+    WelcomeInput input (*analyser);
+    check (! input.poll (0.).audible, "old audio must not light the welcome page");
+    analyser->pushStereo (left.data(), right.data(), 512, 2);
+    auto levels = input.poll (60.);
+    check (levels.audible && levels.left > .8f && levels.right == 0.f,
+           "input meter shows real stereo signal");
+    check (! input.poll (501.).audible, "input stops when capture goes stale");
+    input.reset();
+    std::swap (left, right);
+    analyser->pushStereo (left.data(), right.data(), 512, 2);
+    levels = input.poll (530.);
+    check (levels.audible && levels.right > .8f && levels.left == 0.f, "source reset discards old channel");
+    input.reset();
+    right.fill (0.f);
+    analyser->pushStereo (left.data(), right.data(), 512, 2);
+    check (! input.poll (540.).audible, "stream with all zero samples is silent");
+}
+
+void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
+{
+    using namespace y2k::onboarding;
+    auto* ws = ed.getWorkspace();
+    check (ws != nullptr, "welcome test needs workspace");
+    if (ws == nullptr) return;
+    const auto prevLanguage = y2k::i18n::getCurrentLanguageCode();
+    const auto root = juce::SystemStats::getEnvironmentVariable ("Y2KM_WELCOME_DUMP", "");
+    const auto dir = root.isNotEmpty() ? juce::File (root) : juce::File{};
+    int closeCalls = 0, sceneCalls = 0, inputCalls = 0, playCalls = 0;
+    juce::String input;
+    WelcomePanel::Actions actions;
+    actions.close = [&] { ++closeCalls; };
+    actions.chooseScene = [&] { ++sceneCalls; };
+    actions.selectInput = [&] (const juce::String& id) { input = id; ++inputCalls; };
+    actions.bundledTrack = y2k::winamp::WinampAudioEngine::findBundledDemoMp3();
+    actions.playFile = [&] (const juce::File& track)
+    {
+        check (track == actions.bundledTrack, "only the bundled demo is sent to Winamp");
+        ++playCalls;
+        return false; // mock player, no output device opened
+    };
+    PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    WelcomePanel panel (*ws, hub, true, WelcomePanel::Page::input, actions);
+    auto click = [&] (juce::String id)
+    {
+        auto* b = dynamic_cast<juce::Button*> (panel.findChildWithID (id));
+        check (b != nullptr && b->isVisible() && b->isEnabled(), ("enabled " + id).toRawUTF8());
+        if (b != nullptr && b->isEnabled() && b->onClick) b->onClick();
+    };
+    auto snap = [&] (int width, const juce::String& file)
+    {
+        const juce::Rectangle<int> host (0, 0, width, 680);
+        auto bounds = panel.desiredBounds (host, { 0, 0, 1920, 1080 });
+        const auto image = renderComponentSoftware (panel, bounds.getWidth(), bounds.getHeight());
+        int styleCount = 0, colourCount = 0;
+        for (int i = 0; i < panel.getNumChildComponents(); ++i)
+        {
+            auto* b = panel.getChildComponent (i);
+            if (! b->isVisible()) continue;
+            if (b->getComponentID().startsWith ("style-")) ++styleCount;
+            if (b->getComponentID().startsWith ("colour-")) ++colourCount;
+            check (! b->getBounds().isEmpty() && panel.getLocalBounds().contains (b->getBounds()), "all welcome controls fit");
+            for (int j = 0; j < i; ++j)
+            {
+                auto* other = panel.getChildComponent (j);
+                if (other->isVisible()) check (! b->getBounds().intersects (other->getBounds()), "welcome controls do not overlap");
+            }
+        }
+        if (panel.currentPage() == WelcomePanel::Page::styles)
+            check (styleCount == 9 && colourCount == (int) PinkXP::getAllThemes().size(), "all styles and colours visible");
+        savePngIfRequested (dir, file + ".png", image);
+    };
+    check (inputCalls == 0 && playCalls == 0, "first page never enables mic or playback on its own");
+    click ("welcome-mic");
+    pumpPendingMessages (10);
+    check (input == "input:default", "microphone only after click");
+    click ("welcome-system");
+    pumpPendingMessages (10);
+    check (input == "loopback:default", "can return to system output");
+    for (const auto* lang : { "zh-CN", "en", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU", "zh-TW" })
+    {
+        y2k::i18n::setLanguage (lang);
+        panel.refresh();
+        snap (1120, juce::String ("input-") + lang);
+        click ("welcome-next");
+        for (auto width : { 1280, 900, 720, 440 })
+            snap (width, "strip-" + juce::String (lang) + "-" + juce::String (width));
+        click ("welcome-back");
+        check (panel.currentPage() == WelcomePanel::Page::input, "return to input");
+    }
+    y2k::i18n::setLanguage ("zh-CN");
+    if (dir.isDirectory())
+    {
+        panel.refresh();
+        std::array<float, 512> left {}, right {};
+        left[0] = .5f;
+        right[0] = .14f;
+        hub.pushStereo (left.data(), right.data(), (int) left.size(), 2);
+        pumpPendingMessages (55);
+        snap (1280, "detected-zh-CN");
+    }
+    if (actions.bundledTrack.existsAsFile())
+    {
+        click ("welcome-winamp");
+        check (playCalls == 1 && inputCalls == 2, "demo requested exactly once by click, no extra source change");
+        auto* file = dynamic_cast<juce::Button*> (panel.findChildWithID ("welcome-winamp"));
+        check (file && file->getButtonText() == y2k::tr ("Choose a local file and play it in Winamp"),
+               "unreadable bundled file offers a local choice");
+    }
+    const auto beforeNext = playCalls;
+    click ("welcome-next");
+    for (int k = 1; k <= 9; ++k)
+    {
+        panel.keyPressed (juce::KeyPress ('0' + k));
+        snap (1200, "choice-" + juce::String (k));
+    }
+    click ("colour-0");
+    check (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::bubblegum, "swatch previews palette");
+    click ("welcome-restore");
+    check (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic
+           && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::blackPink, "entire welcome visit restores once");
+    click ("welcome-next");
+    check (sceneCalls == 1 && closeCalls == 0 && inputCalls == 2 && playCalls == beforeNext, "scene advance has no extra input work");
+    WelcomePanel daily (*ws, hub, false, WelcomePanel::Page::input, actions);
+    check (daily.currentPage() == WelcomePanel::Page::styles && ! daily.inSetup(), "daily style strip skips audio");
+    daily.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    check (closeCalls == 1 && sceneCalls == 1, "daily escape does not trigger setup");
+    y2k::i18n::setLanguage (prevLanguage);
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+}
+
+#if JUCE_WINDOWS
+template<class T>
+T* visibleWindow()
+{
+    auto& desktop = juce::Desktop::getInstance();
+    for (int i = 0; i < desktop.getNumComponents(); ++i)
+        if (auto* c = dynamic_cast<T*> (desktop.getComponent (i)); c != nullptr && c->isVisible())
+            return c;
+    return nullptr;
+}
+
+void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcessor& proc)
+{
+    using namespace y2k::onboarding;
+    auto* ws = ed.getWorkspace();
+    if (ws == nullptr) return;
+    auto click = [] (juce::Component* parent, const juce::String& id)
+    {
+        auto* b = parent == nullptr ? nullptr : dynamic_cast<juce::Button*> (parent->findChildWithID (id));
+        check (b && b->isVisible() && b->isEnabled() && b->onClick, ("window control " + id).toRawUTF8());
+        if (b != nullptr && b->isEnabled())
+            if (auto cb = b->onClick) cb();
+        pumpPendingMessages (40);
+    };
+    const auto root = juce::SystemStats::getEnvironmentVariable ("Y2KM_WELCOME_DUMP", "");
+    auto scene = []() -> juce::Component*
+    {
+        if (auto* w = visibleWindow<OnboardingChooserDialog>()) return w->getContentComponent();
+        return nullptr;
+    };
+    auto panel = []() { return visibleWindow<WelcomePanel>(); };
+    const auto completed = proc.isTutorialCompleted();
+    const auto oldSize = ed.getLocalBounds();
+    const auto oldSkin = PinkXP::getCurrentSkin();
+    PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+    ed.setSize (1280, 720);
+    const auto previousSourceHandler = ed.onAudioSourceChanged;
+    ed.onAudioSourceChanged = [] (const juce::String&, bool) { check (false, "unexpected source change"); };
+    proc.setTutorialCompleted (false);
+    ed.openOnboardingWizard();
+    pumpPendingMessages (30);
+    check (panel() != nullptr && panel()->currentPage() == WelcomePanel::Page::input
+           && ed.isOnboardingActive() && ! ed.hasActiveWinampModule(), "first page uses existing input");
+    if (panel() && root.isNotEmpty())
+    {
+        feedSyntheticAudio (proc);
+        pumpPendingMessages (65);
+        savePngIfRequested (juce::File (root), "test-install-zh-CN.png",
+                            panel()->createComponentSnapshot (panel()->getLocalBounds()));
+    }
+    click (panel(), "welcome-next");
+    check (panel() != nullptr && panel()->currentPage() == WelcomePanel::Page::styles, "actual editor opens the strip");
+    if (auto* strip = panel())
+    {
+        strip->keyPressed (juce::KeyPress ('7'));
+        pumpPendingMessages (50);
+        check (PinkXP::getCurrentSkin() == PinkXP::SkinId::glass, "strip immediately restyles editor");
+        if (root.isNotEmpty())
+        {
+            // Render the two native components at their real relative positions. No screen capture.
+            auto& hub = proc.getAnalyserHub();
+            const bool visible = ed.isVisible();
+            ed.setVisible (true);
+            std::vector<GlDirectModuleBase*> gl;
+            for (int i = 0; i < ws->getNumModules(); ++i)
+                if (auto* direct = dynamic_cast<GlDirectModuleBase*> (ws->getModule (i)); direct && direct->isGlHostAvailable())
+                {
+                    gl.push_back (direct);
+                    direct->setGlHostAvailable (false);
+                }
+            for (int f = 0; f < 24; ++f)
+            {
+                hub.dispatchFrameNow (juce::Time::getMillisecondCounterHiRes() * .001 + f / 60.);
+                if (const auto frame = hub.getLatestFrame())
+                    for (int i = 0; i < ws->getNumModules(); ++i)
+                        if (auto* listener = dynamic_cast<AnalyserHub::FrameListener*> (ws->getModule (i)))
+                            listener->onFrame (*frame);
+            }
+            juce::Image image (juce::Image::ARGB, ed.getWidth(), ed.getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (image);
+            ed.paintEntireComponent (g, true);
+            const auto offset = strip->getScreenPosition() - ed.getScreenPosition();
+            g.setOrigin (offset.x, offset.y);
+            g.reduceClipRegion (strip->getLocalBounds());
+            strip->paintEntireComponent (g, true);
+            savePngIfRequested (juce::File (root), "desktop-zh-CN.png", image);
+            for (auto* direct : gl) direct->setGlHostAvailable (true);
+            ed.setVisible (visible);
+        }
+        click (strip, "welcome-restore");
+        check (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic, "restore in the real setup strip");
+    }
+    click (panel(), "welcome-next");
+    check (panel() == nullptr && scene() != nullptr, "scene replaces strip");
+    if (scene() != nullptr && root.isNotEmpty())
+        savePngIfRequested (juce::File (root), "scene-zh-CN.png", scene()->createComponentSnapshot (scene()->getLocalBounds()));
+    if (ws->onStyleStripRequested) ws->onStyleStripRequested();
+    check (scene() != nullptr && panel() == nullptr, "cannot stack the daily strip on a setup scene");
+    click (scene(), "scene-back-to-styles");
+    check (panel() && panel()->currentPage() == WelcomePanel::Page::styles && scene() == nullptr,
+           "scene back opens the existing setup at style selection");
+    click (panel(), "welcome-next");
+    if (auto* ui = scene()) ui->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    pumpPendingMessages (60);
+    check (proc.isTutorialCompleted() && ! ed.isOnboardingActive(), "escape saves skip, hides all setup windows");
+    ed.startFirstRunOnboardingIfNeeded();
+    check (! ed.isOnboardingActive(), "saved completion prevents another launch");
+    if (ws->onStyleStripRequested) ws->onStyleStripRequested();
+    pumpPendingMessages (30);
+    check (panel() && ! panel()->inSetup() && ! ed.isOnboardingActive(), "daily strip has its own lifecycle");
+    if (auto* daily = panel()) daily->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    pumpPendingMessages (50);
+    check (scene() == nullptr && panel() == nullptr && ! ed.hasActiveWinampModule(), "no orphan windows or playback");
+    ed.setSize (oldSize.getWidth(), oldSize.getHeight());
+    ed.onAudioSourceChanged = previousSourceHandler;
+    PinkXP::applySkin (oldSkin);
+    proc.setTutorialCompleted (completed);
+}
+#endif
 
 void testStateMachineAndDescriptors()
 {
@@ -412,6 +676,13 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
         {
             vstEd->applyOnboardingScenarioAndStartGuide (Scenario::pixelPet);
             check (! vstEd->isOnboardingActive(), "VST3 host strictly ignores onboarding");
+           #if JUCE_WINDOWS
+            if (auto* ws = vstEd->getWorkspace(); ws && ws->onStyleStripRequested) ws->onStyleStripRequested();
+            auto* strip = visibleWindow<WelcomePanel>();
+            check (strip && ! strip->inSetup() && ! vstEd->isOnboardingActive(), "VST3 can use daily styles without onboarding");
+            if (strip) strip->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+            pumpPendingMessages (40);
+           #endif
             vstEd->showSteamReviewBanner();
             check (! vstEd->isSteamReviewBannerVisible(), "VST3 host strictly ignores SteamReviewBanner");
         }
@@ -434,6 +705,7 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
 
     // 构造期不应在未上屏时自动弹顶层窗口或占住 overlay
     check (! ed->isOnboardingActive(), "headless editor ctor does not eagerly launch onboarding");
+    testWelcomeStrip (*ed, proc.getAnalyserHub());
 
     // 赛道 2（电子宠物）中文离屏快照
     const auto prevLang = y2k::i18n::getCurrentLanguageCode();
@@ -446,6 +718,9 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
 
     y2k::i18n::setLanguage ("zh-CN");
     PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+   #if JUCE_WINDOWS
+    testWelcomeWindows (*ed, proc);
+   #endif
 
     auto findOverlay = [&]() -> y2k::onboarding::OnboardingCoachOverlay*
     {
@@ -1413,6 +1688,7 @@ int main (int argc, char** argv)
         }
     }
 
+    testWelcomeSignal();
     testStateMachineAndDescriptors();
     testBubblePlacementGeometry();
     testChooserAndOverlayInteractions (dumpDir);

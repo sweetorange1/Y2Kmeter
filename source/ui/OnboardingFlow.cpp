@@ -195,7 +195,7 @@ std::array<const char*, 3> scenarioTagKeys (Scenario s, bool isSteamBuild) noexc
     switch (s)
     {
         case Scenario::musicDesk:
-            return { "Winamp", "105K Skins", isSteamBuild ? "Workshop" : "MilkDrop" };
+            return { "Winamp", "Player skins", isSteamBuild ? "Workshop" : "MilkDrop" };
         case Scenario::pixelPet:
             return { "VirtuPet", "Hatch Egg", "Ctrl+P" };
         case Scenario::proAudio:
@@ -238,7 +238,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action                = ActionKind::openRetroPlayer;
                 d.preferSideOfSpotlight = true;
                 d.titleKey              = "DESK SETUP (1/4)";
-                d.bodyKey               = "Your retro desk is ready! Click below to launch the retro Winamp player, browse 105,000+ classic skins & tune into global radio.";
+                d.bodyKey               = "Open Winamp for local music or radio. Player skins change only the Winamp window.";
                 d.actionButtonKey       = "Open Retro Player & Radio";
             }
             else if (d.stepIndex == 1)
@@ -246,7 +246,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight       = SpotlightKind::themeAndSkin;
                 d.action          = ActionKind::openPalette;
                 d.titleKey        = "DESK SETUP (2/4)";
-                d.bodyKey         = "Choose a color swatch or click SKIN to change the style or background. Press Ctrl+P for click-through.";
+                d.bodyKey         = "Open Palette to adjust meter colors. Use Style to change window frames or the background.";
                 d.actionButtonKey = "Open Palette";
             }
             else if (d.stepIndex == 2)
@@ -298,8 +298,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "PIXEL PET (3/4)";
                 d.bodyKey         = isTransparent
-                    ? "Awesome - Transparent backdrop is ON! Press Ctrl+P anytime for click-through. To return to Normal anytime, click Normal in SKIN or right-click the Tray / Taskbar icon!"
-                    : "Want your pet floating right over your desktop? Click the highlighted SKIN button yourself and pick Transparent! Anytime you want to revert, pick Normal in SKIN or right-click the Tray / Taskbar icon.";
+                    ? "Transparent Overlay is on. Press Ctrl+P for click-through. To restore the background, choose Normal under Style > Backdrop Mode."
+                    : "To float your pet over the desktop, choose Style > Backdrop Mode > Transparent Overlay.";
                 d.actionButtonKey = "";
             }
             else
@@ -372,8 +372,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (1/4)";
                 d.bodyKey         = isKeyed
-                    ? "Nice! Your OBS backdrop is active! Switch back to Normal anytime via SKIN or by right-clicking the Tray / Taskbar icon."
-                    : "Your stream bar is ready! Click the highlighted SKIN button yourself to try Green Screen (#00FF00) or Transparent for OBS. To revert anytime, pick Normal in SKIN or right-click the Tray / Taskbar icon.";
+                    ? "Your OBS background is active. Choose Normal under Style > Backdrop Mode to switch back."
+                    : "For OBS, open Style > Backdrop Mode and select Green Screen (#00FF00) or Transparent Overlay.";
                 d.actionButtonKey = "";
             }
             else if (d.stepIndex == 1)
@@ -382,8 +382,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (2/4)";
                 d.bodyKey         = isKeyed
-                    ? "Want to practice switching back? Click SKIN -> Normal, or right-click the Tray / Taskbar icon to jump between all 4 backdrop modes in 1 click!"
-                    : "You are on Normal backdrop! Remember: SKIN and right-clicking the Tray or Taskbar icon always give you 1-click access to Normal, Green Screen, Transparent & Click-Through.";
+                    ? "To switch back, choose Normal under Style > Backdrop Mode or right-click the tray or taskbar icon."
+                    : "Normal is on. Choose another backdrop under Style > Backdrop Mode or right-click the tray or taskbar icon.";
                 d.actionButtonKey = "";
             }
             else if (d.stepIndex == 2)
@@ -439,7 +439,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.titleKey        = "DAW RECORDING (4/4)";
                 d.bodyKey         = (chromeHidden || isTransparent)
                     ? "Awesome! Focus Mode is active for clean DAW screen recording! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore controls."
-                    : "Recording live over your DAW? Click the highlighted Focus button for borderless Focus Mode (or pick Transparent in SKIN). Right-click, press Esc, or hover bottom-right anytime to restore.";
+                    : "Click Focus to hide borders while recording your DAW. Press Esc to restore them. For transparency, open Style > Backdrop Mode.";
                 d.actionButtonKey = "";
             }
             break;
@@ -1275,8 +1275,7 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 void OnboardingChooserContent::refreshLanguageAndTheme()
 {
     langCombo_.syncFromCurrentLanguage();
-    langCombo_.setBounds (getLangButtonBounds());
-    repaint();
+    resized();
 }
 
 int OnboardingChooserContent::countVisibleTagsOnCardForTest (int index) const
@@ -1408,9 +1407,23 @@ juce::Rectangle<int> OnboardingChooserContent::getSkipButtonBounds() const
     return { footer.getRight() - btnW, footer.getCentreY() - btnH / 2, btnW, btnH };
 }
 
+void OnboardingChooserContent::enableReturnToStyles (std::function<void()> callback)
+{
+    styleBack_.setComponentID ("scene-back-to-styles");
+    styleBack_.onClick = std::move (callback);
+    addAndMakeVisible (styleBack_);
+    resized();
+}
+
 void OnboardingChooserContent::resized()
 {
     langCombo_.setBounds (getLangButtonBounds());
+    if (styleBack_.isVisible())
+    {
+        styleBack_.setButtonText (y2k::tr ("Back to styles"));
+        auto row = getHeaderBounds().withHeight (PinkXP::ui (23));
+        styleBack_.setBounds (row.removeFromRight (juce::jmin (row.getWidth() / 3, PinkXP::ui (186))));
+    }
     repaint();
 }
 
@@ -1437,8 +1450,9 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
 
         g.setColour (PinkXP::ink);
         PinkXP::SymbolGlyphs::drawText (
-            g, y2k::tr ("Pick your desk in 5 seconds"),
-            headlineRow, juce::Justification::centredLeft,
+            g, styleBack_.isVisible() ? "03 / 03    " + y2k::tr ("Choose your layout") : y2k::tr ("Pick your desk in 5 seconds"),
+            styleBack_.isVisible() ? headlineRow.withRight (styleBack_.getX() - 6) : headlineRow,
+            juce::Justification::centredLeft,
             PinkXP::getFont (12.0f, juce::Font::bold));
 
         g.setColour (PinkXP::ink.withAlpha (0.80f));

@@ -232,7 +232,11 @@ namespace
     }
 
     thread_local int gWinampPreviewModeDepth = 0;
+    thread_local int gWinampWelcomeDepth = 0;
 } // namespace
+
+WinampModule::ScopedWelcomeLaunch::ScopedWelcomeLaunch() noexcept { ++gWinampWelcomeDepth; }
+WinampModule::ScopedWelcomeLaunch::~ScopedWelcomeLaunch() noexcept { --gWinampWelcomeDepth; }
 
 WinampModule::ScopedPreviewMode::ScopedPreviewMode() noexcept
 {
@@ -1003,6 +1007,7 @@ bool WinampModule::addSystemFollowEntryToPlaylist()
         return false;
     }
     const int inserted = engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+    observeSteamDemoQueue (false);
     selectedTrackIdx_ = inserted;
     syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/true, /*showStatusMarquee=*/true);
     notifyUserStateChanged();
@@ -1194,6 +1199,7 @@ void WinampModule::scheduleStickyProfileSave()
 {
     if (restoringState_)
         return;
+    uncommittedWelcomeLaunch_ = false;
     stickySaveTimer_.startTimer (350);
 }
 
@@ -1265,6 +1271,36 @@ bool WinampModule::loadStickyProfileIfPresent()
     return false;
 }
 
+void WinampModule::observeSteamDemoQueue (bool userEdit)
+{
+    if (steamDemoPath_ == juce::File {}) return;
+    const auto& queue = engine_.getTracks();
+    const bool present = std::any_of (queue.begin(), queue.end(), [this] (const auto& track)
+    {
+        return ! track.isStream() && track.file == steamDemoPath_;
+    });
+    observedQueueSize_ = engine_.getTrackCount();
+    if (userEdit && present != steamDemoInQueue_)
+    {
+        userRemovedSteamDemo_ = ! present;
+        // A removal before the initial timer fires must not accidentally start the radio.
+        if (! present) externalSeedReceived_ = true;
+    }
+    steamDemoInQueue_ = present;
+}
+
+void WinampModule::playStartupTrack (int index)
+{
+    const auto* track = engine_.getTrack (index);
+    if (track == nullptr || track->isSystemFollow()) return;
+    const bool localOnce = steamDemoPath_ != juce::File {} && track->file == steamDemoPath_;
+    if (startupPlaybackHook_) { startupPlaybackHook_ (index, localOnce); return; }
+    if (localOnce)
+        engine_.playLocalFileOnce (steamDemoPath_); // Don't roll into a saved Internet station.
+    else
+        engine_.selectAndPlay (index);
+}
+
 void WinampModule::scheduleAutoPlayOnLoad()
 {
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -1311,8 +1347,7 @@ void WinampModule::scheduleAutoPlayOnLoad()
             }
         }
         self->selectedTrackIdx_ = startIdx;
-        if (const auto* chosen = self->engine_.getTrack (startIdx); chosen != nullptr && ! chosen->isSystemFollow())
-            self->engine_.selectAndPlay (startIdx);
+        self->playStartupTrack (startIdx);
     });
 }
 
@@ -1363,7 +1398,7 @@ WinampModule::WinampModule()
     lastTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert.
-    // On first-ever load (no saved sticky profile), seed the starter playlist ([Demo MP3, Laut.fm Vaporwave])
+    // First load seeds the edition's playlist (local demo only on Steam).
     // with EQ enabled by default. Preview-only snapshots skip all disk I/O & audio init.
     if (! previewOnly_)
     {
@@ -1374,8 +1409,12 @@ WinampModule::WinampModule()
             repaintFrameContent();
         };
 
+        steamDemoPath_ = y2k::winamp::WinampAudioEngine::steamDemoPath();
+        if (steamDemoPath_ != juce::File {})
+            userRemovedSteamDemo_ = false;
         const bool loadedSticky = loadStickyProfileIfPresent();
-        if (! loadedSticky)
+        uncommittedWelcomeLaunch_ = (gWinampWelcomeDepth > 0);
+        if (! loadedSticky && ! uncommittedWelcomeLaunch_)
         {
             engine_.populateDefaultStarterPlaylist();
             engine_.setEqEnabled (true);
@@ -1411,8 +1450,11 @@ WinampModule::WinampModule()
 
     if (! previewOnly_)
     {
+        observeSteamDemoQueue (false);
         engine_.onStateChanged = [this]
         {
+            if (! restoringState_ && steamDemoPath_ != juce::File {} && observedQueueSize_ != engine_.getTrackCount())
+                observeSteamDemoQueue (true);
             if (engine_.getCurrentIndex() >= 0)
                 selectedTrackIdx_ = engine_.getCurrentIndex();
             if (! restoringState_)
@@ -1457,7 +1499,8 @@ WinampModule::WinampModule()
     if (! previewOnly_)
     {
         updateTimerCadence();
-        scheduleAutoPlayOnLoad();
+        if (! uncommittedWelcomeLaunch_)
+            scheduleAutoPlayOnLoad();
     }
 }
 
@@ -1469,7 +1512,7 @@ WinampModule::~WinampModule()
     wheelScaleGestureActive_ = false;
     uncloakHostAndDismissOverlay();
     stopTimer();
-    if (! previewOnly_)
+    if (! previewOnly_ && ! uncommittedWelcomeLaunch_)
         saveStickyProfile();
     engine_.onStateChanged          = nullptr;
     engine_.onUnsupportedFile       = nullptr;
@@ -2929,9 +2972,13 @@ void WinampModule::resetAllSettingsAndPlaylist()
     engine_.setEqAuto (false);
     engine_.resetEqFlat();
     engine_.populateDefaultStarterPlaylist();
+    // The explicit factory reset is allowed to restore the edition's starter song.
+    if (steamDemoPath_ != juce::File {})
+        userRemovedSteamDemo_ = false;
     engine_.setEqEnabled (true);
     userRemovedSystemFollowEntry_ = false;
     engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+    observeSteamDemoQueue (false);
 
     selectedTrackIdx_  = (engine_.getTrackCount() > 1) ? 1 : 0;
     plScrollRow_       = 0;
@@ -2969,7 +3016,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
     syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
 
     // Directive 3: If external audio is currently playing on Reset All, DO NOT play bundled demo track!
-    // Select [SYS] (row 0) and follow system playing while preserving both bundled starter tracks (rows 1 & 2).
+    // Select [SYS] (row 0) while preserving the current edition's starter playlist.
     // When Winamp itself was playing right before Reset All, skip loopback RMS (which still holds Winamp's
     // own decay tail) and rely on SMTC (while honoring test overrides).
     bool extAudioActive = false;
@@ -3008,7 +3055,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
         const int firstPlayable = engine_.findFirstPlayableTrackIndex();
         selectedTrackIdx_ = (firstPlayable >= 0) ? firstPlayable : ((engine_.getTrackCount() > 0) ? 0 : -1);
         if (isAutoPlayOnLoadEffective() && firstPlayable >= 0)
-            engine_.selectAndPlay (firstPlayable);
+            playStartupTrack (firstPlayable);
         setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
     }
     repaint();
@@ -3188,6 +3235,10 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("radioBufferSec", (double) engine_.getRadioBufferSeconds(), nullptr);
     state.setProperty ("followSystem",  followSystemPlaying_, nullptr);
     state.setProperty ("userRemovedSystemFollowEntry", userRemovedSystemFollowEntry_, nullptr);
+    // Absence means a pre-upgrade queue. A saved false also marks a new,
+    // deliberately radio-only list as already handled.
+    if (userRemovedSteamDemo_.has_value())
+        state.setProperty ("userRemovedSteamDemo", *userRemovedSteamDemo_, nullptr);
 
     state.appendChild (dockLayout_.saveToValueTree(), nullptr);
     state.appendChild (engine_.saveStateToValueTree(), nullptr);
@@ -3215,6 +3266,8 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
         else
         {
             tn.setProperty ("path", t.file.getFullPathName(), nullptr);
+            if (steamDemoPath_ != juce::File {} && t.file == steamDemoPath_)
+                tn.setProperty ("steamDemo", true, nullptr); // Portable across Steam library locations.
             if (t.displayTitle.isNotEmpty())
                 tn.setProperty ("title", t.displayTitle, nullptr);
             if (t.durationSec > 0.0)
@@ -3358,6 +3411,16 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     auto tracksNode = state.getChildWithName ("tracks");
     if (tracksNode.isValid())
     {
+        const bool steam = steamDemoPath_ != juce::File {};
+        // Both editions write winamp_profile.settings. Pass a Steam preference
+        // through the ordinary edition without changing its playlist behaviour.
+        const bool hasPreference = state.hasProperty ("userRemovedSteamDemo");
+        const bool optedOut = userRemovedSteamDemo_.value_or (false)
+                           || (bool) state.getProperty ("userRemovedSteamDemo", false);
+        if (steam || hasPreference)
+            userRemovedSteamDemo_ = optedOut; // Older layouts cannot undo removal.
+        bool legacyRadioOnly = steam && ! optedOut && ! hasPreference;
+        int radioIndex = -1;
         // Batch restore playlist cleanly in ONE pass (avoids O(N) UI-thread file reader probes + O(N^2) shuffle rebuilds!)
         selectedTrackIdx_ = -1;
         plScrollRow_ = 0;
@@ -3377,6 +3440,8 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
             }
             if (y2k::winamp::isHttpStreamUrl (url))
             {
+                if (radioIndex >= 0) legacyRadioOnly = false;
+                radioIndex = (int) restored.size();
                 y2k::winamp::TrackEntry e;
                 e.streamUrl    = url;
                 e.displayTitle = tn.getProperty ("title").toString().trim();
@@ -3387,27 +3452,46 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                 restored.push_back (std::move (e));
                 continue;
             }
-            juce::File f (tn.getProperty ("path").toString());
-            if (f.existsAsFile())
+            // Count saved rows before resolving paths. A missing user file still
+            // makes this a custom playlist, even when only the station can open.
+            legacyRadioOnly = false;
+            y2k::winamp::TrackEntry e;
+            if (steam && (bool) tn.getProperty ("steamDemo", false))
             {
-                y2k::winamp::TrackEntry e;
-                e.file         = f;
-                e.displayTitle = tn.getProperty ("title").toString().trim();
-                if (e.displayTitle.isEmpty())
-                    e.displayTitle = f.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
-                e.durationSec  = (double) tn.getProperty ("dur", 0.0);
-                e.sampleRateHz = (int) tn.getProperty ("sr", 44100);
-                e.bitrateKbps  = (int) tn.getProperty ("kbps", 0);
-                e.numChannels  = (int) tn.getProperty ("ch", 2);
-                restored.push_back (std::move (e));
+                if (! optedOut && engine_.readSteamDemo (e))
+                    restored.push_back (std::move (e));
+                continue;
             }
+            e.file         = juce::File (tn.getProperty ("path").toString());
+            e.displayTitle = tn.getProperty ("title").toString().trim();
+            if (e.displayTitle.isEmpty())
+                e.displayTitle = e.file.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+            e.durationSec  = (double) tn.getProperty ("dur", 0.0);
+            e.sampleRateHz = (int) tn.getProperty ("sr", 44100);
+            e.bitrateKbps  = (int) tn.getProperty ("kbps", 0);
+            e.numChannels  = (int) tn.getProperty ("ch", 2);
+            if (engine_.resolveSavedLocalTrack (e)
+                && ! (steam && optedOut && e.file == steamDemoPath_))
+                restored.push_back (std::move (e));
         }
-        const int savedCur = (int) state.getProperty ("currentIndex", 0);
+        int savedCur = (int) state.getProperty ("currentIndex", 0);
+        if (legacyRadioOnly && radioIndex >= 0)
+        {
+            y2k::winamp::TrackEntry demo;
+            if (engine_.readSteamDemo (demo))
+            {
+                restored.insert (restored.begin() + radioIndex, std::move (demo));
+                savedCur = radioIndex;
+            }
+            else
+                userRemovedSteamDemo_.reset(); // Retry this legacy migration after a repair.
+        }
         engine_.restoreSavedPlaylistBatch (restored, savedCur);
         // Round 2 Challenge 2: Auto-migrate existing users upgrading from pre-Issue-6 profiles
         // (legacy winamp_profile.settings has NO "userRemovedSystemFollowEntry" attribute)
         if (! hasSysRemovedFlag && ! userRemovedSystemFollowEntry_ && ! hasSystemFollowPlaylistEntry())
             engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+        observeSteamDemoQueue (false);
         if (engine_.getTrackCount() > 0)
         {
             const int restoredIdx = engine_.getCurrentIndex();
@@ -6230,6 +6314,29 @@ void WinampModule::fileDragExit (const juce::StringArray&)
     repaint();
 }
 
+bool WinampModule::playWelcomeFile (const juce::File& file)
+{
+    if (previewOnly_)
+        return false;
+    // A pre-existing deck may still have its delayed startup callback pending.
+    externalSeedReceived_ = true;
+    const bool addSystemRow = uncommittedWelcomeLaunch_ && steamDemoPath_ != juce::File {}
+                           && ! userRemovedSystemFollowEntry_ && engine_.getTrackCount() == 0;
+    if (! engine_.playLocalFileOnce (file))
+        return false;
+    if (file == steamDemoPath_) userRemovedSteamDemo_ = false;
+    if (addSystemRow)
+    {
+        engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+        syncFollowSystemWithPlaylistEntry (false, false);
+        observeSteamDemoQueue (false);
+    }
+    selectedTrackIdx_ = engine_.getCurrentIndex();
+    ensurePlaylistSelectionVisible (currentPlaylistVisibleRows());
+    notifyUserStateChanged();
+    return true;
+}
+
 int WinampModule::importDroppedAudioFiles (const juce::StringArray& files, bool isFreshFirstLoad)
 {
     externalSeedReceived_ = true;
@@ -6360,6 +6467,7 @@ void WinampModule::openPlaylistHub (int initialTab)
     {
         if (auto* self = safe.getComponent())
         {
+            self->observeSteamDemoQueue (true); // Includes same-size queue replacement.
             if (self->followSystemPlaying_ && ! self->hasSystemFollowPlaylistEntry())
             {
                 self->userRemovedSystemFollowEntry_ = true;
@@ -7368,6 +7476,7 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                                     if (! entries.empty())
                                     {
                                         self->engine_.replacePlaylist (entries);
+                                        self->observeSteamDemoQueue (true);
                                         self->engine_.selectAndPlay (0);
                                         self->setMarqueeStatus ("PLAYLIST: " + pl.name.toUpperCase(), 2.2);
                                         self->notifyUserStateChanged();

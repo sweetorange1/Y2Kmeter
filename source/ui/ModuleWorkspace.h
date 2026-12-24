@@ -123,6 +123,7 @@ public:
 
     // 用户点击预览方块或"+"时触发，由父组件挂载以展开调色面板（R1/R2）
     std::function<void()> onPreviewClicked;
+    void showStyleOptions (juce::Rectangle<int> screenAnchor, bool preview);
 
 private:
     juce::Rectangle<int> getPreviewBounds() const;
@@ -1473,7 +1474,7 @@ public:
         fullModuleTestBench         = 101
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
-    void setActiveLayoutPresetId (int presetId) noexcept { activeLayoutPresetId_ = presetId; }
+    void setActiveLayoutPresetId (int presetId) noexcept;
     int  getActiveLayoutPresetId() const noexcept        { return activeLayoutPresetId_; }
 
     // #10: Pre-preset layout restore callbacks & actionable floating restore banner
@@ -1540,7 +1541,13 @@ public:
     void                          closePresetAccordionPopup();
     void                          handlePresetAccordionAction (int id);
     void                          stepLayoutPreset (int delta);
+    std::function<void()>         onStyleStripRequested;
+    void                          showStyleOptions (juce::Rectangle<int> screenAnchor);
+    bool                          previewVisualStyle (int menuItemId);
+    bool                          previewVisualPalette (PinkXP::ThemeId id);
+    void                          finishVisualPreview();
     bool                          selectVisualStyle (int menuItemId);
+    bool                          canRestoreVisualStyle() const noexcept;
     juce::Rectangle<int>          getPresetTriggerBounds() const noexcept { return layoutPresetBox.getBounds(); }
 
     // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
@@ -2368,6 +2375,7 @@ private:
     bool isPresetBannerHovered() const noexcept;
     void layoutPresetRestoreBanner();
     PresetRestoreBanner& ensureRestoreBanner();
+    void discardStyleVisit() noexcept;
     void presentRestoreBanner (int timeoutMs);
     // Editor 在 chrome 隐藏态下指定的 hit-test 挖洞矩形（workspace 坐标系）
     //   · 落在这些矩形内的鼠标事件会被忽略（本组件 hitTest 返回 false），

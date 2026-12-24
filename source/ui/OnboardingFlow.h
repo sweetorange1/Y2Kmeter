@@ -183,8 +183,10 @@ public:
     juce::Rectangle<int> getLangButtonBounds() const;
     juce::Rectangle<int> getCloseButtonBounds() const;
     juce::ComboBox&      getLanguageComboForTest() noexcept { return langCombo_; }
+    void enableReturnToStyles (std::function<void()> callback);
 
 private:
+    juce::TextButton styleBack_;
     y2k::ui::LanguageDropdownBox langCombo_;
     bool isSteamBuild_             = false;
     bool showAutostartOption_      = true;

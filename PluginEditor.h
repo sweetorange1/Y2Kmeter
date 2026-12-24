@@ -26,7 +26,8 @@ namespace y2ktoy { class GlToyRenderer; }
 namespace y2k::ui { class GlOpacityPass; class GlWallpaperBackdropPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
 namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
-namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
+class WinampModule;
+namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; class WelcomePanel; }
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
 namespace y2k::ui { class SteamResidentHandoffDialog; class ShortCodeInputDialog; }
@@ -1520,6 +1521,13 @@ private:
     bool                      applyingOnboardingSetup_ = false;
 
     std::unique_ptr<y2k::onboarding::OnboardingChooserDialog> onboardingChooser_;
+    std::unique_ptr<y2k::onboarding::WelcomePanel> welcome_;
+    bool retainWelcomePlayer_ = false;
+    void showWelcome (bool asSetup, bool startWithSound);
+    void showWelcomeScenes();
+    bool playWelcomeAudio (const juce::File&);
+    void changeWelcomeSource (const juce::String&);
+    std::pair<WinampModule*, FloatingModuleWindow*> findActiveWinamp() const;
     std::unique_ptr<y2k::onboarding::OnboardingCoachOverlay>  tutorialOverlay;
     std::unique_ptr<y2k::review::SteamReviewBanner>           steamReviewBanner_;
     bool                                                      steamReviewBannerPreviewMode_ = false;

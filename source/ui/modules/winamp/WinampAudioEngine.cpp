@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
+#include "source/steam/Y2KSteam.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,13 @@ namespace
     constexpr int   kVisRingSize = 2048;
     constexpr int   kVisRingMask = kVisRingSize - 1;
     constexpr const char* kBundledDemoMp3FileName = "Toshiki Kadomatsu - Weekend Fly To The Sun.mp3";
+    constexpr const char* kSteamDemoMp3FileName = "Millennium CRT Showroom.mp3";
+
+    juce::File installedDemo (const char* name)
+    {
+        return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+            .getParentDirectory().getChildFile ("assets/winamp_demo").getChildFile (name);
+    }
 
     float clampEqDb (float db) noexcept
     {
@@ -1553,12 +1561,12 @@ bool WinampAudioEngine::isLikelyAudioOrPlaylistFile (const juce::File& file)
 
 juce::String WinampAudioEngine::getAudioWildcardPattern()
 {
-    return "*.mp3;*.wav;*.flac;*.ogg;*.oga;*.aif;*.aiff;*.m4a;*.aac;*.mp4;*.wma;*.alac;*.opus;*.webm;*.mka;*.3gp;*.amr;*.ac3;*.caf;*.asf;*.m3u;*.m3u8;*.pls";
+    return getAudioFileWildcard() + ";*.m3u;*.m3u8;*.pls";
 }
 
 juce::String WinampAudioEngine::getAudioFileWildcard()
 {
-    return getAudioWildcardPattern();
+    return "*.mp3;*.wav;*.flac;*.ogg;*.oga;*.aif;*.aiff;*.m4a;*.aac;*.mp4;*.wma;*.alac;*.opus;*.webm;*.mka;*.3gp;*.amr;*.ac3;*.caf;*.asf;*.m4b;*.m4r";
 }
 
 bool WinampAudioEngine::canDecodeAudioFile (const juce::File& file) const
@@ -1577,8 +1585,27 @@ std::unique_ptr<juce::AudioFormatReader> WinampAudioEngine::createAudioReader (c
     return reader;
 }
 
-juce::File WinampAudioEngine::findBundledDemoMp3()
+juce::File WinampAudioEngine::steamDemoPath()
 {
+    return y2k::steam::backendLinked() ? installedDemo (kSteamDemoMp3FileName) : juce::File {};
+}
+
+bool WinampAudioEngine::readSteamDemo (TrackEntry& entry) const
+{
+    const auto file = steamDemoPath();
+    return file != juce::File {} && tryProbeAudioFile (file, entry);
+}
+
+juce::File WinampAudioEngine::findBundledDemoMp3 (bool installedOnly)
+{
+    // Standalone registers its backend before main, including offline and --no-steam launches.
+    // SharedCode is also linked by non-Steam targets, so a compile-time Y2K_STEAM check fails here.
+    if (y2k::steam::backendLinked())
+    {
+        const auto track = installedDemo (kSteamDemoMp3FileName);
+        return track.existsAsFile() ? track : juce::File {};
+    }
+
     auto tryDir = [] (const juce::File& root) -> juce::File
     {
         if (root == juce::File())
@@ -1596,9 +1623,15 @@ juce::File WinampAudioEngine::findBundledDemoMp3()
     if (auto f = tryDir (exeDir); f.existsAsFile())
         return f;
 
+   #if ! JUCE_MAC
+    if (installedOnly) return {};
+   #endif
     // 2. macOS app bundle: <App>.app/Contents/Resources/assets/winamp_demo/<demo>.mp3
     if (auto f = tryDir (exeDir.getParentDirectory().getChildFile ("Resources")); f.existsAsFile())
         return f;
+   #if JUCE_MAC
+    if (installedOnly) return {};
+   #endif
 
     // 3. User AppData override / cache: <appData>/Y2Kmeter/winamp_demo/<demo>.mp3
     {
@@ -1642,6 +1675,16 @@ juce::File WinampAudioEngine::findBundledDemoMp3()
     }
 
     return {};
+}
+
+bool WinampAudioEngine::resolveSavedLocalTrack (TrackEntry& entry) const
+{
+    // Only the old file in this Steam installation belongs to us. Never substitute
+    // a user's own file with the same name or insert a demo they previously removed.
+    if (entry.file.getFileName().equalsIgnoreCase (kBundledDemoMp3FileName)
+        && y2k::steam::backendLinked() && entry.file == installedDemo (kBundledDemoMp3FileName))
+        return readSteamDemo (entry);
+    return entry.file.existsAsFile();
 }
 
 TrackEntry WinampAudioEngine::makeDefaultRadioEntry()
@@ -1712,18 +1755,18 @@ void WinampAudioEngine::populateDefaultStarterPlaylist (const juce::Array<juce::
         }
     }
 
-    const auto defaultRadio = makeDefaultRadioEntry();
-    bool radioPresent = false;
-    for (const auto& existing : playlist_)
+    // Steam ships a single local starter. Never connect to a station implicitly
+    // when the file is missing. An existing user's station is restored separately.
+    if (! y2k::steam::backendLinked())
     {
-        if (existing.isStream() && existing.streamUrl.equalsIgnoreCase (defaultRadio.streamUrl))
+        const auto defaultRadio = makeDefaultRadioEntry();
+        const bool radioPresent = std::any_of (playlist_.begin(), playlist_.end(), [&] (const auto& existing)
         {
-            radioPresent = true;
-            break;
-        }
+            return existing.isStream() && existing.streamUrl.equalsIgnoreCase (defaultRadio.streamUrl);
+        });
+        if (! radioPresent)
+            playlist_.push_back (defaultRadio);
     }
-    if (! radioPresent)
-        playlist_.push_back (defaultRadio);
 
     if (! playlist_.empty())
         currentIndex_ = 0;
@@ -2670,7 +2713,7 @@ bool WinampAudioEngine::savePlaylistM3u (const juce::File& file) const
     return file.replaceWithText (formatM3uPlaylistText (playlist_));
 }
 
-bool WinampAudioEngine::loadTrackAtIndex (int index)
+bool WinampAudioEngine::loadTrackAtIndex (int index, std::unique_ptr<juce::AudioFormatReader> prepared)
 {
     if (index < 0 || index >= (int) playlist_.size())
         return false;
@@ -2698,7 +2741,7 @@ bool WinampAudioEngine::loadTrackAtIndex (int index)
     if (muxSource_ != nullptr)
         muxSource_->setUseRadio (false);
 
-    auto* reader = formatManager_.createReaderFor (entry.file);
+    auto* reader = prepared ? prepared.release() : formatManager_.createReaderFor (entry.file);
     if (reader == nullptr)
     {
         lastError_ = "Unsupported or unreadable audio file: " + entry.file.getFileName();
@@ -2759,6 +2802,52 @@ void WinampAudioEngine::handleRadioMetadataChanged()
     notifyChanged();
 }
 
+bool WinampAudioEngine::playLocalFileOnce (const juce::File& file)
+{
+    const auto path = file.getFullPathName();
+    if (path.startsWith ("\\\\") || path.startsWith ("//") || path.contains ("://")
+        || ! isSupportedAudioFile (file))
+        return false;
+
+    const auto matches = [&file] (const TrackEntry& t)
+    {
+        return t.streamUrl.isEmpty() && t.file == file;
+    };
+    if (const auto* current = getCurrentTrack(); current && matches (*current)
+        && playState_ == PlayState::playing)
+    {
+        stopAfterCurrent_ = true;
+        return true;
+    }
+
+    // Open and validate before stopping the current transport or altering the
+    // queue. Never feed the user's selection through the M3U/PLS importer.
+    auto reader = createAudioReader (file);
+    if (! reader || ! ensureAudioDeviceOpen())
+        return false;
+
+    const auto it = std::find_if (playlist_.begin(), playlist_.end(), matches);
+    const int index = (int) std::distance (playlist_.begin(), it);
+    const bool append = it == playlist_.end();
+    if (append)
+    {
+        TrackEntry entry;
+        entry.file = file;
+        entry.displayTitle = file.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+        playlist_.push_back (std::move (entry));
+    }
+    if (! loadTrackAtIndex (index, std::move (reader)))
+    {
+        if (append)
+            playlist_.pop_back();
+        return false;
+    }
+    if (append)
+        rebuildShuffleOrder (index);
+    startLoadedTrack (index, true);
+    return true;
+}
+
 bool WinampAudioEngine::selectAndPlay (int index)
 {
     if (index < 0 || index >= (int) playlist_.size())
@@ -2810,6 +2899,13 @@ bool WinampAudioEngine::selectAndPlay (int index)
         }
     }
 
+    startLoadedTrack (index, false);
+    return true;
+}
+
+void WinampAudioEngine::startLoadedTrack (int index, bool stopAfterCurrent)
+{
+    stopAfterCurrent_ = stopAfterCurrent;
     // Apply per-track EQ AUTO preset memory when switching tracks
     applyAutoEqForCurrentTrack();
 
@@ -2830,7 +2926,6 @@ bool WinampAudioEngine::selectAndPlay (int index)
     }
     playState_ = PlayState::playing;
     notifyChanged();
-    return true;
 }
 
 bool WinampAudioEngine::play()
@@ -2866,6 +2961,7 @@ bool WinampAudioEngine::play()
     if (playState_ == PlayState::playing && readerSource_ != nullptr)
     {
         // Classic Winamp behavior: pressing Play while already playing restarts current track
+        stopAfterCurrent_ = false;
         transportSource_.setPosition (0.0);
         notifyChanged();
         return true;
@@ -2931,6 +3027,7 @@ void WinampAudioEngine::togglePlayPause()
 
 void WinampAudioEngine::stop()
 {
+    stopAfterCurrent_ = false;
     transportSource_.stop();
     transportSource_.setPosition (0.0);
     radioSource_.stopStream();
@@ -2985,6 +3082,8 @@ void WinampAudioEngine::rebuildShuffleOrder (int anchorIndex)
 
 int WinampAudioEngine::chooseNextIndex (bool manualAdvance, bool wrapIfRepeat)
 {
+    if (! manualAdvance && stopAfterCurrent_)
+        return -1;
     const int n = (int) playlist_.size();
     if (n <= 0)
         return -1;
