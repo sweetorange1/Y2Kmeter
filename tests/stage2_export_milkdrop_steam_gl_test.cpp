@@ -70,6 +70,7 @@
 #include "source/ui/GlDirectModule.h"
 #include "scripts/milkdrop_motion.h"
 #include "source/ui/MilkdropPresetTagTable.h"
+#include "source/ui/MilkdropMacPresets.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -496,6 +497,56 @@ void testReq1VideoExportUnclickedProgressUnderPostMessageFlood (const juce::File
 // ============================================================================
 // T2 [Req 2]: Milkdrop 9,921-Preset 18-Tag Content Classifier & Filter UI
 // ============================================================================
+void testMacFirstPluginLoad (const juce::File& tempDir)
+{
+    using y2k::milkdrop::findInstalledMacPresets;
+    const auto apps = tempDir.getChildFile ("Test Applications");
+    const auto assets = apps.getChildFile ("Y2Kmeter.app/Contents/Resources/assets");
+    const auto user = tempDir.getChildFile ("Test Library/Application Support/Y2Kmeter/milkdrop_presets");
+    const auto archive = assets.getChildFile ("milkdrop_presets.zip");
+    const auto source = tempDir.getChildFile ("sample.milk");
+    source.replaceWithText ("sample");
+    const auto pack = [&] (const juce::String& prefix)
+    {
+        juce::ZipFile::Builder zip;
+        zip.addFile (source, 6, prefix + "one.milk");
+        zip.addFile (source, 6, prefix + "two.milk");
+        juce::MemoryOutputStream data;
+        return zip.writeToStream (data, nullptr)
+            && archive.replaceWithData (data.getData(), data.getDataSize());
+    };
+    check (findInstalledMacPresets (apps, user) == juce::File{} && ! user.exists(),
+           "T2.M1 Missing app leaves the user library alone");
+    assets.createDirectory();
+    archive.replaceWithText ("not a zip");
+    check (findInstalledMacPresets (apps, user) == juce::File{} && ! user.exists(),
+           "T2.M2 Invalid installer archive cannot create a partial library");
+    check (pack ("") && findInstalledMacPresets (apps, user) == user
+           && user.getNumberOfChildFiles (juce::File::findFiles, "*.milk") == 2,
+           "T2.M3 Full AU or VST3 can open the installed presets before the app runs");
+    user.getChildFile ("one.milk").replaceWithText ("custom");
+    user.getChildFile ("two.milk").deleteFile();
+    check (findInstalledMacPresets (apps, user) == user
+           && user.getChildFile ("one.milk").loadFileAsString() == "custom"
+           && ! user.getChildFile ("two.milk").exists(),
+           "T2.M4 Existing user presets and intentional removals stay unchanged");
+    const auto other = tempDir.getChildFile ("Older profile/milkdrop_presets");
+    other.createDirectory();
+    const auto metadata = other.getChildFile ("keep.txt");
+    metadata.replaceWithText ("untouched");
+    const auto seeded = other.getChildFile ("milkdrop_presets");
+    check (pack ("milkdrop_presets/") && findInstalledMacPresets (apps, other) == seeded
+           && findInstalledMacPresets (apps, other) == seeded
+           && seeded.getChildFile ("two.milk").existsAsFile()
+           && metadata.loadFileAsString() == "untouched",
+           "T2.M5 Wrapped installer archives coexist with older profile metadata");
+    const auto loose = assets.getChildFile ("milkdrop_presets");
+    loose.createDirectory();
+    source.copyFileTo (loose.getChildFile ("loose.milk"));
+    check (findInstalledMacPresets (apps, tempDir.getChildFile ("New profile")) == loose,
+           "T2.M6 Unpacked Mac build resolves without an installer archive");
+}
+
 void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
 {
     std::cout << "\n=== T2 [Req 2]: Milkdrop 9,921-Preset 18-Tag Classifier & Multi-Tag Filter UI ===\n";
@@ -534,9 +585,12 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
            histSummary.trim());
 
     // Verify 100% lookup hit rate against real shipped assets/milkdrop_presets/*.milk on disk
-    const juce::File shippedDir = juce::File::getCurrentWorkingDirectory().getChildFile ("assets/milkdrop_presets").isDirectory()
-                                      ? juce::File::getCurrentWorkingDirectory().getChildFile ("assets/milkdrop_presets")
-                                      : juce::File ("I:/Y2KMeter/assets/milkdrop_presets");
+    const auto cwd = juce::File::getCurrentWorkingDirectory();
+    const auto sourceRoot = cwd.getChildFile (juce::String::fromUTF8 (__FILE__)).getParentDirectory().getParentDirectory();
+    auto shippedDir = sourceRoot.getChildFile ("assets/milkdrop_presets");
+    if (! shippedDir.isDirectory())
+        shippedDir = cwd.getChildFile ("assets/milkdrop_presets");
+    check (shippedDir.isDirectory(), "T2.1 Source preset library available on this host");
     if (shippedDir.isDirectory())
     {
         juce::Array<juce::File> milkFiles;
@@ -581,8 +635,8 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         bool controlsMatch = true;
         for (const auto& [prefix, expected] : riskControls)
         {
-            const auto file = std::find_if (milkFiles.begin(), milkFiles.end(), [prefix] (const auto& f) {
-                return f.getFileName().startsWith (prefix);
+            const auto file = std::find_if (milkFiles.begin(), milkFiles.end(), [namePrefix = prefix] (const auto& f) {
+                return f.getFileName().startsWith (namePrefix);
             });
             if (file == milkFiles.end())
             {
@@ -1571,6 +1625,7 @@ int main()
         ScopedStage2Guard        stage2Guard;
 
         testReq1VideoExportUnclickedProgressUnderPostMessageFlood (stage2Guard.tempDir);
+        testMacFirstPluginLoad (stage2Guard.tempDir);
         testReq2Milkdrop18TagClassifierAndFilterUi (stage2Guard.tempDir);
         testReq3SteamOverlayPopOutGlParityAnd4KGate();
     }

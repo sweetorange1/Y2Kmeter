@@ -767,6 +767,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleZOrder.h
   source/ui/VBlankPacer.h
   source/ui/MilkdropPresetIndex.h
+  source/ui/MilkdropMacPresets.h
   source/ui/MilkdropPresetTagTable.h
   source/ui/MilkdropPresetTags.h
   # 悬停提示（HoverHelp）：按钮 / 仪表模块详细说明 + Pink XP 风格提示窗口
@@ -1515,9 +1516,8 @@ if (APPLE)
   # 参数：
   #   tgt          —— 目标 bundle target 名
   #   SKIP_PRESETS —— 可选开关：若指定，则不拷贝 milkdrop_presets/ 目录
-  #                    （用于 VST3 / AU：预设从 Standalone.app 首次运行时
-  #                     seed 到 ~/Library/Application Support/Y2Kmeter/ ，
-  #                     VST3 / AU 直接读 AppData 共享目录，DMG 可瘦身约 500 MB）
+  #                    （完整版 VST3 / AU 共享用户预设。首次从 DAW 启动时，
+  #                     也可直接从安装包必装的 Y2Kmeter.app 初始化预设库。）
   function(y2km_deploy_projectm_into_bundle tgt)
     if (NOT TARGET ${tgt})
       return()

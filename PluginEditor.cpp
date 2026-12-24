@@ -53,6 +53,7 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/MilkdropParamIds.h"
 #include "source/ui/MilkdropPresetIndex.h"
+#include "source/ui/MilkdropMacPresets.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlDirectRenderer.h"
@@ -17568,6 +17569,13 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
         }
       }
     }
+  }
+  if (subdir == "milkdrop_presets")
+  {
+    const auto installed = y2k::milkdrop::findInstalledMacPresets (
+        juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory), appDataDir);
+    if (installed != juce::File{})
+      return installed;
   }
 #endif
 

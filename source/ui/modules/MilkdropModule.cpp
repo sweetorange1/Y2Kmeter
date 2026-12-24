@@ -25,6 +25,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/MilkdropPresetTags.h"
+#include "source/ui/MilkdropMacPresets.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/palette/OkLchUtils.h"
@@ -649,8 +650,8 @@ namespace
 
      #if defined (__APPLE__)
       // macOS Seed 机制（v2.4+）：
-      //   VST3/AU bundle 中不再内置 milkdrop_presets（DMG 瘦身约 500 MB），
-      //   而是由 Standalone 首次启动时把 bundle 内的 presets 复制到 AppData，
+      //   完整版 VST3/AU 不内置 milkdrop_presets。首次从 DAW 进入时也可
+      //   从已安装的独立版资源初始化预设，无需先启动独立版。
       //   三端（Standalone / VST3 / AU）通过 AppData 共享同一份预设，
       //   用户手动增删预设立即对三端生效。
       //   此 lambda：若 bundle 内 srcDir 有效且 AppData 目标目录为空/不存在，
@@ -733,6 +734,13 @@ namespace
             .getChildFile(subdir);
         if (isValidAssetsDir(legacyDir))
           return legacyDir;
+      }
+      if (subdir == "milkdrop_presets")
+      {
+        const auto installed = y2k::milkdrop::findInstalledMacPresets (
+            juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory), appDataDir);
+        if (installed != juce::File{})
+          return installed;
       }
      #endif
 
