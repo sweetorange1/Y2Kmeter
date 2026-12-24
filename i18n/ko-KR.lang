@@ -4296,6 +4296,8 @@
 "Reduce flashes" = "섬광 줄이기"
 "Skip bright flashes" = "강한 섬광 제외"
 "Skip rapid colors" = "빠른 색 변화 제외"
+"Review excluded" = "제외 항목 보기"
+"Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering." = "활성화된 섬광 필터에서 제외된 프리셋만 표시합니다. 스타일 태그는 무시되며 화면이 깜박일 수 있습니다. 다시 클릭하면 일반 필터링으로 돌아갑니다."
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "하얗게 번쩍이거나 밝기가 급변할 수 있는 프리셋을 건너뜁니다. 일부 깜박임은 남을 수 있습니다."
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "색이 빠르게 변할 수 있는 프리셋을 제외합니다. 하나만 일치해도 적용되며 일부는 감지하지 못할 수 있습니다."
 

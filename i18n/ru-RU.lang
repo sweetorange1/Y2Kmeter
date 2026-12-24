@@ -4296,6 +4296,8 @@
 "Reduce flashes" = "Меньше вспышек"
 "Skip bright flashes" = "Без ярких вспышек"
 "Skip rapid colors" = "Реже менять цвета"
+"Review excluded" = "Исключённые"
+"Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering." = "Показывает только пресеты, исключённые включёнными фильтрами вспышек. Теги стиля игнорируются. Пресеты могут мерцать. Нажмите ещё раз, чтобы вернуться к обычной фильтрации."
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "Пропускать пресеты с вероятными белыми вспышками и резкими перепадами яркости. Возможны пропуски."
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "Пропускать пресеты с быстрой сменой цветов даже при совпадении любого тега. Оценка приблизительная."
 

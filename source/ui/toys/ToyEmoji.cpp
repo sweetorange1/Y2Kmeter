@@ -25,6 +25,8 @@
 
 namespace
 {
+    constexpr float kEmojiPaletteTint = 0.05f;
+
     struct EmojiSpec
     {
         const char16_t* utf16;   // UTF-16 码元（u"..." 字面量，编码固定，无歧义）
@@ -156,12 +158,11 @@ namespace
                 uint8_t* dst = out.data() + (size_t) y * (size_t) w * 4u;
                 for (int x = 0; x < w; ++x)
                 {
-                    const juce::Colour c (sRow[x]);
-                    const uint32_t a = (uint32_t) c.getAlpha();
-                    dst[x * 4 + 0] = (uint8_t) (((uint32_t) c.getRed()   * a + 127u) / 255u);
-                    dst[x * 4 + 1] = (uint8_t) (((uint32_t) c.getGreen() * a + 127u) / 255u);
-                    dst[x * 4 + 2] = (uint8_t) (((uint32_t) c.getBlue()  * a + 127u) / 255u);
-                    dst[x * 4 + 3] = (uint8_t) a;
+                    const auto& pixel = sRow[x];
+                    dst[x * 4 + 0] = pixel.getRed();
+                    dst[x * 4 + 1] = pixel.getGreen();
+                    dst[x * 4 + 2] = pixel.getBlue();
+                    dst[x * 4 + 3] = pixel.getAlpha();
                 }
             }
             return;
@@ -712,19 +713,8 @@ EmojiAtlas::ThemeBakeParams EmojiAtlas::captureCurrentThemeParams (uint32_t epoc
     ThemeBakeParams p;
     p.liquid          = PinkXP::Liquid::enabled();
     p.caustic         = PinkXP::accent2;
-    p.themeId         = PinkXP::getCurrentTheme().id;
-    p.duotoneStrength = duotoneStrengthFor (p.themeId);
-    p.darkC           = PinkXP::pink700;
-    p.midC            = PinkXP::sel;
-    p.lightC          = PinkXP::pink100;
+    p.midC            = p.liquid ? PinkXP::chartAnchor : PinkXP::sel;
     p.stroke          = PinkXP::ink;
-    if (p.liquid)
-    {
-        p.darkC = PinkXP::content.interpolatedWith (juce::Colours::black, .32f);
-        p.midC = PinkXP::chartAnchor;
-        p.lightC = p.caustic.interpolatedWith (juce::Colours::white, .65f);
-        p.duotoneStrength *= .64f;
-    }
     p.strokeRadius    = juce::jmax (1, juce::roundToInt (PinkXP::uiScale()));
     p.epoch           = epoch;
     return p;
@@ -1409,13 +1399,15 @@ bool EmojiAtlas::ensureRotated (EmojiId id, Size size, float angleRad)
         {
             for (int y = 0; y < w; ++y)
             {
+                auto* row = reinterpret_cast<juce::PixelARGB*> (dbd.getLinePointer (y));
                 for (int x = 0; x < w; ++x)
                 {
                     const float dx = (float) x - h;
                     const float dy = (float) y - h;
                     const int sx = juce::jlimit (0, w - 1, juce::roundToInt (dx * cs + dy * sn + h));
                     const int sy = juce::jlimit (0, w - 1, juce::roundToInt (-dx * sn + dy * cs + h));
-                    dbd.setPixelColour (x, y, sbd.getPixelColour (sx, sy));
+                    const auto* srcRow = reinterpret_cast<const juce::PixelARGB*> (sbd.getLinePointer (sy));
+                    row[x] = srcRow[sx];
                 }
             }
         }
@@ -1427,6 +1419,7 @@ bool EmojiAtlas::ensureRotated (EmojiId id, Size size, float angleRad)
             const float oh = (float) outW * 0.5f;
             for (int y = 0; y < outW; ++y)
             {
+                auto* row = reinterpret_cast<juce::PixelARGB*> (dbd.getLinePointer (y));
                 for (int x = 0; x < outW; ++x)
                 {
                     int sa = 0, sr = 0, sg = 0, sb = 0;
@@ -1438,13 +1431,13 @@ bool EmojiAtlas::ensureRotated (EmojiId id, Size size, float angleRad)
                             const float dy = ((float) y + ((float) sj + 0.5f) * 0.5f - oh) * k;
                             const int sx = juce::jlimit (0, w - 1, (int) std::floor (dx * cs + dy * sn + h));
                             const int sy = juce::jlimit (0, w - 1, (int) std::floor (-dx * sn + dy * cs + h));
-                            const juce::PixelARGB p = sbd.getPixelColour (sx, sy).getPixelARGB();
+                                const auto* srcRow = reinterpret_cast<const juce::PixelARGB*> (sbd.getLinePointer (sy));
+                                const auto& p = srcRow[sx];
                             sa += p.getAlpha(); sr += p.getRed(); sg += p.getGreen(); sb += p.getBlue();
                         }
                     }
-                    const juce::PixelARGB avg ((juce::uint8) (sa / 4), (juce::uint8) (sr / 4),
-                                               (juce::uint8) (sg / 4), (juce::uint8) (sb / 4));
-                    dbd.setPixelColour (x, y, juce::Colour (avg));
+                    row[x] = juce::PixelARGB ((juce::uint8) (sa / 4), (juce::uint8) (sr / 4),
+                                             (juce::uint8) (sg / 4), (juce::uint8) (sb / 4));
                 }
             }
         }
@@ -1457,23 +1450,6 @@ bool EmojiAtlas::ensureRotated (EmojiId id, Size size, float angleRad)
     rotCache_.emplace (key, std::move (rotated));
     return true;
 }
-float EmojiAtlas::duotoneStrengthFor (PinkXP::ThemeId themeId) noexcept
-{
-    using T = PinkXP::ThemeId;
-    switch (themeId)
-    {
-        case T::winXP:                  return 0.35f;
-        case T::voidGrey:
-        case T::paperGrey:              return 1.0f;
-        default:                        return 0.55f;
-    }
-}
-
-float EmojiAtlas::duotoneStrength()
-{
-    return duotoneStrengthFor (PinkXP::getCurrentTheme().id);
-}
-
 void EmojiAtlas::timerCallback()
 {
 #if JUCE_WINDOWS
@@ -1558,7 +1534,7 @@ void EmojiAtlas::timerCallback()
 #endif
 }
 
-// 主题版本：duotone（亮度 → 主题三色渐变，按强度混合）+ 1 逻辑像素描边（E.3.2）
+// The same lightly tinted glyph and existing ornament feed the CPU and GL atlas paths.
 void EmojiAtlas::bakeThemedOne (EmojiId id, Size size)
 {
     const uint32_t ep = themeEpoch_.load (std::memory_order_acquire);
@@ -1585,15 +1561,13 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
         src = entries_[i][s].img;
     }
 
-    const float strength = params.duotoneStrength;
-    const juce::Colour darkC  = params.darkC;
-    const juce::Colour midC   = params.midC;
-    const juce::Colour lightC = params.lightC;
-
-    auto grad = [&] (float L)
+    const auto tint = [accent = params.midC] (juce::PixelARGB pixel)
     {
-        if (L < 0.5f) return darkC.interpolatedWith (midC, L * 2.0f);
-        return midC.interpolatedWith (lightC, (L - 0.5f) * 2.0f);
+        // The atlas pixels are premultiplied. Give both colours the same alpha
+        // so translucent glyph edges keep their original coverage and colour.
+        constexpr auto weight = static_cast<juce::uint32> (256.0f * kEmojiPaletteTint + 0.5f);
+        pixel.tween (accent.withAlpha (pixel.getAlpha()).getPixelARGB(), weight);
+        return pixel;
     };
 
     const int w = src.getWidth(), h = src.getHeight();
@@ -1615,11 +1589,7 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
                 {
                     if (sRow[x].getAlpha() == 0)
                         continue;
-                    const juce::Colour c (sRow[x]);
-                    const float L = (0.299f * (float) c.getRed() + 0.587f * (float) c.getGreen()
-                                     + 0.114f * (float) c.getBlue()) / 255.0f;
-                    const juce::Colour nc = c.interpolatedWith (grad (L), strength).withAlpha (c.getAlpha());
-                    dRow[x] = nc.getPixelARGB();
+                    dRow[x] = tint (sRow[x]);
                 }
             }
         }
@@ -1632,10 +1602,9 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
                     const juce::Colour c = sd.getPixelColour (x, y);
                     if (c.getAlpha() == 0)
                         continue;
-                    const float L = (0.299f * (float) c.getRed() + 0.587f * (float) c.getGreen()
-                                     + 0.114f * (float) c.getBlue()) / 255.0f;
-                    juce::Colour nc = c.interpolatedWith (grad (L), strength).withAlpha (c.getAlpha());
-                    od.setPixelColour (x, y, nc);
+                    auto pixel = tint (c.getPixelARGB());
+                    pixel.unpremultiply();
+                    od.setPixelColour (x, y, juce::Colour (pixel));
                 }
             }
         }
@@ -1738,7 +1707,7 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
             for (int x = 0; x < w; ++x)
             {
                 if (sRow[x].getAlpha() > 128)
-                    dRow[x] = juce::Colour (sRow[x]).getPixelARGB();
+                    dRow[x] = sRow[x];
                 else if (colCnt[(size_t) x] > 0)
                     dRow[x] = strokePx;
             }

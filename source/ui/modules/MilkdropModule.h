@@ -332,6 +332,7 @@ public:
     }
     void     toggleFilterPanel();
     uint32_t getPresetFilterMask() const noexcept { return filterTagMask_.load (std::memory_order_acquire); }
+    bool     isReviewingExcludedPresets() const noexcept { return (getPresetFilterMask() & y2k::milkdrop::kReviewExcluded) != 0u; }
     bool     isPresetFilterMatchAll() const noexcept { return filterMatchAll_.load (std::memory_order_acquire); }
     void     setPresetFilter (uint32_t tagMask, bool matchAll, bool recordUndo = false, bool autoJumpIfDisjoint = true);
     void     togglePresetFilterTag (int tagIndex, bool recordUndo = true);
@@ -354,6 +355,7 @@ public:
     juce::Rectangle<int> getFilterMatchAnyBtnBoundsForTest() const;
     juce::Rectangle<int> getFilterRandomBtnBoundsForTest() const;
     juce::Rectangle<int> getFilterClearBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterReviewBtnBoundsForTest() const;
     juce::Rectangle<int> getFilterTagChipBoundsForTest (int tagIndex) const;
     juce::Rectangle<int> getTweakToyboxBoundsForTest() const
     {
@@ -914,6 +916,7 @@ private:
         juce::Rectangle<int>                  matchAnyBtn;
         juce::Rectangle<int>                  randomBtn;
         juce::Rectangle<int>                  clearBtn;
+        juce::Rectangle<int>                  reviewBtn;
         juce::Rectangle<int>                  scrollUpBtn;
         juce::Rectangle<int>                  scrollDownBtn;
         juce::Rectangle<int>                  bodyViewport;
@@ -933,6 +936,7 @@ private:
     juce::Rectangle<int> getFilterPanelBounds (juce::Rectangle<int> topBar) const;
     FilterPanelLayout computeFilterPanelLayout (juce::Rectangle<int> topBar) const;
     void syncFilterToBackends();
+    void toggleReviewExcludedPresets();
 
     // ---- 全局变换偏移控制（tweak 按钮 + 双向偏移滑块，后处理 uv 实时生效）----
     void toggleTweakPanel();                                            ///< 展开/收起全局变换偏移控制器

@@ -4296,6 +4296,8 @@
 "Reduce flashes" = "Reduzir flashes"
 "Skip bright flashes" = "Evitar clarões"
 "Skip rapid colors" = "Evitar trocas rápidas de cor"
+"Review excluded" = "Ver excluídos"
+"Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering." = "Mostra só os presets excluídos pelos filtros de flashes ativos. As tags de estilo são ignoradas. Os presets podem piscar. Clique de novo para voltar ao filtro normal."
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "Pula predefinições com possíveis clarões ou pulsos fortes. Alguns podem passar pelo filtro."
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "Evita mudanças rápidas de cor mesmo ao combinar qualquer etiqueta. A detecção é aproximada."
 

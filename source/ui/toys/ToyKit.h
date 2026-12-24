@@ -409,7 +409,7 @@ std::unique_ptr<ToyActor> makeWinampDeckToyActor (juce::Point<float> clickPos,
 // ==========================================================
 // EmojiAtlas —— 系统 emoji 字体烘焙成软件图集（§5 / E.3.2）
 //   预烘焙在消息线程分帧完成；paint 只读，未就绪返回空图。
-//   主题版本（duotone + 描边）单独缓存，主题切换后按需重生成。
+//   主题版本（轻微染色 + 描边）单独缓存，主题切换后按需重生成。
 // ==========================================================
 class EmojiAtlas : private juce::Timer
 {
@@ -427,7 +427,7 @@ public:
     double prebakeMs() const noexcept { return prebakeMs_.load (std::memory_order_acquire); }
 
     // 旋转分桶（性能优化 P1）：angleRad 量化到 kRotBuckets 个角度，
-    //   首次按需烘焙（主题 duotone 版），之后返回缓存图。
+    //   首次按需烘焙主题版本，之后返回缓存图。
     //   paint 时用该图做整数坐标 drawImage，替代逐像素旋转插值。
     //   线程模型（卡死修复）：烘焙只在 step 阶段（ensureRotated），
     //   paint 只做无锁快查（rotatedCached，值传递），miss 走慢路径。
@@ -504,11 +504,7 @@ private:
     {
         bool            liquid = false;
         juce::Colour    caustic;
-        PinkXP::ThemeId themeId = PinkXP::ThemeId::blackPink;
-        float           duotoneStrength = 0.55f;
-        juce::Colour    darkC;
         juce::Colour    midC;
-        juce::Colour    lightC;
         juce::Colour    stroke;
         int             strokeRadius = 1;
         uint32_t        epoch = 1;
@@ -564,9 +560,6 @@ private:
     void bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& params);
     void markGlSlotDirty (int emojiIndex, int sizeIndex, bool isThemed, uint32_t expectedEpoch);
     bool probe  (const juce::Image& white, const juce::Image& black, float coverageThreshold);
-
-    static float duotoneStrengthFor (PinkXP::ThemeId themeId) noexcept;
-    static float duotoneStrength();     // E.3.2 强度表
 
     friend class PrebakeWorker;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EmojiAtlas)
@@ -796,7 +789,7 @@ private:
 
     double lastStartledTime_ = 0.0;   // 宠物 startled 冷却（8 秒）
 
-    int themeSubToken = -1;           // 主题订阅（图集 duotone 失效）
+    int themeSubToken = -1;           // 主题订阅（主题图集失效）
 
     juce::Point<float> lastDragPos_;
     bool   draggingOnCanvas_ = false;
