@@ -24,7 +24,7 @@
 
 ## 关键事实速查（版本 / 目录）
 
-- 当前版本：`3.7.6`（CMakeLists `project(Y2Kmeter VERSION 3.7.6)`）。
+- 当前版本：`3.8.0`（CMakeLists `project(Y2Kmeter VERSION 3.8.0)`）。
 - 构建目录：Release = `cmake-build-release-visual-studio`；诊断包 RelWithDebInfo = `cmake-build-relwithdebinfo-visual-studio-ninja`。
 - vendored JUCE：`third_party/JUCE`（补丁 0001~0015 已打入源码，diff 在 `third_party/juce_patches/`）。
 - 全量 16 类存活模块（含 `Stereo Map`）已全面接入场景化布局预设与全风格耦合工艺；Standalone 独享 `WinampModule`（经典 Winamp 2.x `.wsz` + WMP Freeform `.wmz` 双引擎 + 5-Tab 皮肤商店）。
