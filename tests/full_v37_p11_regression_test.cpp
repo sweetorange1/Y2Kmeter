@@ -62,6 +62,38 @@
 #include <string>
 #include <vector>
 
+struct PalettePanelScrollTest
+{
+    static bool run()
+    {
+        // Exercise the actual toggle and picker callbacks in a short viewport
+        // without attaching a native window or applying a new global palette.
+        PalettePanel panel;
+        panel.floatingViewport_ = std::make_unique<juce::Viewport>();
+        auto& host = *panel.floatingViewport_;
+        host.setSize (700, 280);
+        host.setViewedComponent (&panel, false);
+        panel.myThemesToggle_.onClick();
+        const bool themes = host.getViewArea().contains (panel.myThemesViewport_->getBounds());
+        panel.advancedToggle_.onClick();
+        auto& accent = *panel.roleRows_[(int) y2kpal::Role::Accent];
+        auto& meter = *panel.roleRows_[(int) y2kpal::Role::Chart];
+        const bool firstRows = host.getViewArea().contains (accent.getBounds())
+                            && host.getViewArea().contains (meter.getBounds());
+        const auto start = host.getViewPosition();
+        for (int i = 0; i < meter.getNumChildComponents(); ++i)
+            if (auto* button = dynamic_cast<juce::Button*> (meter.getChildComponent (i)))
+                if (button->getButtonText() == juce::String::fromUTF8 ("\xe2\x96\xb6") && button->onClick)
+                    button->onClick();
+        const bool picker = panel.svPicker_.isVisible() && host.getViewPositionY() == 0;
+        panel.compareHeld_ = true;
+        panel.svPicker_.onAccepted (juce::Colours::white);
+        const bool restored = ! panel.svPicker_.isVisible() && host.getViewPosition() == start;
+        host.setViewedComponent (nullptr, false);
+        return themes && firstRows && picker && restored;
+    }
+};
+
 namespace
 {
 
@@ -2517,6 +2549,160 @@ void testLunaCaptionButtons()
     check (statesOk, "T18.2 Luna separates pop-out, dock and latched controls from hover and press");
 }
 
+void testPresetPopupScreens()
+{
+    using namespace y2k::ui;
+    using Rect = juce::Rectangle<int>;
+    // Upper-right 1280x720 screen at 150%, with a taskbar. The physical
+    // desktop and JUCE origins are deliberately not a scaled pair.
+    popup_guard::ResolvedSingleMonitor monitor;
+    monitor.scale = 1.5;
+    monitor.topLeftPhysical = { 2560, -720 };
+    monitor.logicalTotalArea = { 2048, -480, 853, 480 };
+    const auto work = preset_popup::toLogical ({ 2560, -720, 1280, 672 }, monitor);
+    const auto anchor = preset_popup::toLogical ({ 2800, -120, 180, 36 }, monitor);
+    const auto up = preset_popup::chooseSlot (anchor, work, 360, 620);
+    check (work == Rect (2048, -480, 853, 448) && anchor == Rect (2208, -80, 120, 24)
+           && up.opensUp && up.bounds == Rect (2208, -476, 360, 394)
+           && up.forHeight (180) == up.forHeight (900) && work.contains (up.bounds),
+           "T19.1 Upper-right 150% popup stays two logical pixels above its button on expand and search");
+
+    bool anchored = true;
+    for (double dpi : { 1.0, 1.25, 1.5, 1.75, 2.0 })
+    {
+        monitor.scale = dpi;
+        monitor.topLeftPhysical = { -1920, 0 };
+        const int width = juce::roundToInt (1920.0 / dpi);
+        monitor.logicalTotalArea = { -width, 0, width, juce::roundToInt (1080.0 / dpi) };
+        const auto left = preset_popup::toLogical ({ -1920, 0, 1920, 1040 }, monitor);
+        const auto nearEdge = preset_popup::toLogical ({ -160, 80, 140, 36 }, monitor);
+        const auto down = preset_popup::chooseSlot (nearEdge, left, 360, 360);
+        const auto expanded = down.forHeight (1000);
+        anchored &= ! down.opensUp && left.contains (expanded) && expanded.getRight() == -4
+                    && expanded.getY() == nearEdge.getBottom() + 2
+                    && expanded.getPosition() == down.forHeight (120).getPosition();
+    }
+    const auto centre = preset_popup::chooseSlot ({ 96, 190, 120, 28 }, { 0, 0, 800, 480 }, 360, 620);
+    check (anchored && ! centre.opensUp && centre.bounds == Rect (96, 220, 360, 256),
+           "T19.2 Primary and left displays use only the available side and keep the opening direction");
+
+    // The two right-hand monitors meet at physical Y=498 with a 9px X offset.
+    // A button near this seam must use the upper display's origin and DPI.
+    bool seam = true;
+    for (const auto screen : { Rect (0, 0, 3840, 2160), Rect (3840, -942, 2560, 1440),
+                               Rect (3849, 498, 3840, 2160) })
+    {
+        for (double dpi : { 1.0, 1.25, 1.5, 2.0 })
+        {
+            monitor.topLeftPhysical = screen.getPosition();
+            monitor.scale = dpi;
+            monitor.logicalTotalArea = { screen.getX() / 2, screen.getY() / 2,
+                                         juce::roundToInt (screen.getWidth() / dpi),
+                                         juce::roundToInt (screen.getHeight() / dpi) };
+            const auto area = preset_popup::toLogical (screen.withTrimmedBottom (48), monitor);
+            const auto button = preset_popup::toLogical ({ screen.getX() + 120, screen.getBottom() - 96, 150, 36 }, monitor);
+            const auto slot = preset_popup::chooseSlot (button, area, 360, 620);
+            const int physicalBottom = screen.getY() + juce::roundToInt (
+                (slot.forHeight (920).getBottom() - monitor.logicalTotalArea.getY()) * dpi);
+            seam &= slot.opensUp && slot.bounds.getHeight() == 620 && area.contains (slot.bounds)
+                    && std::abs (physicalBottom - (screen.getBottom() - 96 - 2 * dpi)) <= 1.0;
+        }
+    }
+    check (seam, "T19.2a Stacked monitors with mismatched physical and logical origins retain the physical button gap");
+
+    // Force the original failure: the utility strip is taller than the popup.
+    PresetAccordionState state;
+    for (int i = 0; i < 10; ++i)
+        state.utilityItems.push_back ({ 100 + i, "Utility " + juce::String (i), false, true });
+    state.backdropGroupTitle = "Backdrop";
+    for (int i = 0; i < 6; ++i)
+        state.backdropItems.push_back ({ 200 + i, "Mode " + juce::String (i), false, true });
+    state.backdropItems.front().icon = PresetAccordionIcon::backdropOptions;
+    for (int g = 0; g < 6; ++g)
+    {
+        PresetAccordionGroup group;
+        group.title = "Group " + juce::String (g);
+        for (int i = 0; i < 10; ++i)
+            group.items.push_back ({ 300 + 10 * g + i, "Preset " + juce::String (10 * g + i), false, true });
+        state.groups.push_back (std::move (group));
+    }
+
+    int action = 0;
+    PresetAccordionPopup menu (state, [&] (int id) { action = id; });
+    menu.setSize (PinkXP::ui (330), PinkXP::ui (176) + 16);
+    auto* vp = findViewportRecursive (menu);
+    if (vp == nullptr || vp->getViewedComponent() == nullptr)
+    {
+        check (false, "T19.3 Short popup has a usable viewport");
+        return;
+    }
+    auto* content = vp->getViewedComponent();
+    auto click = [&] (Rect target)
+    {
+        if (target.isEmpty() || ! vp->getBounds().contains (target))
+            return false;
+        const auto pt = content->getLocalPoint (&menu, target.getCentre());
+        content->mouseUp (makeSynthMouse (*content, pt, false));
+        return true;
+    };
+    const auto search = menu.getSearchBoxBoundsForTest();
+    const bool initial = vp->getViewPositionY() > 0 && vp->getVerticalScrollBar().isVisible()
+                         && vp->getBounds().contains (menu.getGroupHeaderBoundsForTest (0));
+    const bool backdrop = click (menu.getBackdropHeaderBoundsForTest()) && menu.getState().backdropExpanded
+                          && menu.getBackdropHeaderBoundsForTest().getY() == vp->getY();
+    menu.simulateHoverAtPopupPointForTest (menu.getBackdropOptionsRowBoundsForTest().getCentre());
+    const bool flyout = menu.isBackdropOptionsFlyoutVisibleForTest();
+    vp->setViewPosition (0, content->getHeight());
+    check (flyout && ! vp->getBounds().intersects (menu.getBackdropOptionsRowBoundsForTest())
+           && ! menu.isBackdropOptionsFlyoutVisibleForTest(),
+           "T19.3a Scrolling the backdrop options out of view closes the flyout without a mouse move");
+    const bool category = click (menu.getGroupHeaderBoundsForTest (5)) && menu.getState().isGroupExpanded (5)
+                          && menu.getGroupHeaderBoundsForTest (5).getY() == vp->getY()
+                          && vp->getBounds().contains (menu.getPresetItemBoundsForTest (5, 2));
+    check (initial && backdrop && category && menu.getSearchBoxBoundsForTest() == search,
+           "T19.3 Short popup exposes categories upfront and scrolls backdrop and group rows into view");
+
+    menu.setSearchQueryText ("Preset 59");
+    const bool filtered = vp->getBounds().contains (menu.getPresetItemBoundsForTest (5, 9));
+    menu.setSearchQueryText ({});
+    menu.getState().focusedRowIndex = -1;
+    menu.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+    const bool top = vp->getViewPositionY() == 0;
+    menu.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+    const bool last = click (menu.getPresetItemBoundsForTest (5, 9));
+    check (filtered && top && last && action == 359 && menu.isDismissed(),
+           "T19.4 Filtering, keyboard wrap to the top tool and clicking the last scrolled preset work");
+
+    PalettePanel palette;
+    const auto below = palette.floatingBoundsFor ({ 2100, -465, 1, 32 }, work);
+    const auto above = palette.floatingBoundsFor (anchor, work);
+    check (below.getY() == -431 && above.getBottom() == anchor.getY() - 6
+           && below.getHeight() == palette.getHeight() && above.getHeight() == palette.getHeight()
+           && work.contains (above) && work.contains (below),
+           "T19.5 Palette uses the real toolbar edges on both sides of a negative-Y display");
+    palette.setSize (660, 698); // Advanced and My Themes open together.
+    const auto shortBounds = palette.floatingBoundsFor (anchor, work);
+    juce::Viewport host;
+    host.setScrollBarThickness (PinkXP::ui (12));
+    host.setBounds (shortBounds);
+    host.setViewedComponent (&palette, false);
+    host.setViewPosition (0, palette.getHeight());
+    check (work.contains (shortBounds) && shortBounds.getBottom() == anchor.getY() - 6
+           && host.getVerticalScrollBar().isVisible() && ! host.getHorizontalScrollBar().isVisible()
+           && host.getViewArea().getBottom() == palette.getHeight(),
+           "T19.6 Expanded palette reaches its bottom actions without shrinking the content");
+    host.setViewedComponent (nullptr, false);
+
+    check (PalettePanelScrollTest::run(),
+           "T19.6a Advanced opens at its first roles above My Themes, picker returns to its original scroll position");
+
+    const auto drawer = ModulePanel::computeControlDrawerPlacement (
+        true, {}, {}, {}, anchor, work.reduced (6), {}, 320, 220, 410, 6, 80, [] (int) { return 375; });
+    check (drawer.host == ModulePanel::ControlDrawerPlacement::Host::desktop
+           && work.contains (drawer.bounds) && ! drawer.bounds.intersects (anchor),
+           "T19.7 A floating module uses its own display for its external drawer");
+}
+
 } // namespace
 
 int main (int /*argc*/, char** /*argv*/)
@@ -2546,6 +2732,7 @@ int main (int /*argc*/, char** /*argv*/)
         testStyleMigrationAndMatching();
         testToolbarReadoutMargins();
         testLunaCaptionButtons();
+        testPresetPopupScreens();
     }
 
     if (gFailures > 0)

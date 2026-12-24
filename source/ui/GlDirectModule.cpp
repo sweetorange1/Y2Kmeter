@@ -1052,24 +1052,42 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
                                                const juce::Point<float>* pts,
                                                int count,
                                                juce::Colour col,
-                                               float width)
+                                               float width,
+                                               float edgeWidth,
+                                               const juce::Colour* pointColours)
 {
-    if (pts == nullptr || count < 2 || col.getFloatAlpha() <= 0.001f)
+    if (pts == nullptr || count < 2 || (pointColours == nullptr && col.getFloatAlpha() <= 0.001f))
         return;
 
     const auto& tokens = PinkXP::getSkinTokens();
     const float effWidth = juce::jmax (0.5f, width * tokens.strokeWidthScale);
     const bool hasGlow = tokens.strokeGlowPass && ! PinkXP::isGreenScreenBackdrop() && tokens.strokeGlowAlpha > 0.0f;
-    const bool hasCore = tokens.strokeGlowPass && effWidth >= 1.4f;
+    const bool hasCore = tokens.strokeGlowPass && effWidth >= 1.4f
+                      && (pointColours == nullptr || (hasGlow && PinkXP::content.getPerceivedBrightness() < 0.5f));
     const size_t totalPasses = 1u + (hasGlow ? 1u : 0u) + (hasCore ? 1u : 0u);
-    v.reserve (v.size() + totalPasses * (size_t) (count - 1) * 54u);
-
-    auto emitRibbon = [&] (float halfW, juce::Colour c)
+    const bool smoothEdges = edgeWidth > 0.0f;
+    const size_t floatsPerSegment = totalPasses * (smoothEdges ? 162u : 54u);
+    size_t segmentCount = (size_t) (count - 1);
+    if (pointColours != nullptr && v.capacity() - v.size() < floatsPerSegment * segmentCount)
     {
-        if (halfW <= 0.0f || c.getFloatAlpha() <= 0.001f)
+        segmentCount = 0;
+        for (int i = 1; i < count; ++i)
+            if (! pointColours[i - 1].isTransparent() || ! pointColours[i].isTransparent())
+                ++segmentCount;
+        if (segmentCount == 0)
+            return;
+    }
+    v.reserve (v.size() + floatsPerSegment * segmentCount);
+
+    auto emitRibbon = [&] (float halfW, juce::Colour c, float pointAlpha = 1.0f, bool core = false)
+    {
+        if (halfW <= 0.0f || (pointColours == nullptr && c.getFloatAlpha() <= 0.001f))
             return;
 
-        // 保持平滑浮点坐标（禁止像素阶梯吸附），确保斜线/波形/圆弧在所有风格下柔滑无锯齿
+        // Centre the coverage ramp on the original edge. Sharing the existing
+        // join normals keeps the ramp continuous across steep turns and caps.
+        const float inset = smoothEdges ? juce::jmin (1.0f, edgeWidth / (2.0f * halfW)) : 0.0f;
+        const float inner = 1.0f - inset, outer = 1.0f + inset;
         auto p0 = pts[0];
         int i1 = 1;
         juce::Point<float> p1;
@@ -1086,8 +1104,18 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
         if (i1 >= count)
             return;
 
-        const float rr = c.getFloatRed(), gg = c.getFloatGreen(),
-                    bb = c.getFloatBlue(), aa = c.getFloatAlpha();
+        struct RGBA { float r, g, b, a; };
+        const RGBA solid { c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), c.getFloatAlpha() };
+        auto colourAt = [&] (int index) -> RGBA
+        {
+            if (pointColours == nullptr)
+                return solid;
+            auto tint = pointColours[index];
+            if (core)
+                tint = PinkXP::Craft::adaptiveNeonCore (tint, 0.28f);
+            return { tint.getFloatRed(), tint.getFloatGreen(), tint.getFloatBlue(), tint.getFloatAlpha() * pointAlpha };
+        };
+        auto c0 = colourAt (0);
 
         float prevNx = -(p1.y - p0.y) / segLen;
         float prevNy =  (p1.x - p0.x) / segLen;
@@ -1217,32 +1245,53 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
                 }
             }
 
-            const float x0a = p0.x + startOx, y0a = p0.y + startOy;
-            const float x0b = p0.x - startOx, y0b = p0.y - startOy;
-            const float x1a = p1.x + endOx,   y1a = p1.y + endOy;
-            const float x1b = p1.x - endOx,   y1b = p1.y - endOy;
-
-            const size_t base = v.size();
-            v.resize (base + 36u + (size_t) capSteps * 18u);
-            float* out = v.data() + base;
-
-            writeVertex6 (out, x0a, y0a, rr, gg, bb, aa);
-            writeVertex6 (out, x1a, y1a, rr, gg, bb, aa);
-            writeVertex6 (out, x0b, y0b, rr, gg, bb, aa);
-            writeVertex6 (out, x1a, y1a, rr, gg, bb, aa);
-            writeVertex6 (out, x1b, y1b, rr, gg, bb, aa);
-            writeVertex6 (out, x0b, y0b, rr, gg, bb, aa);
-
-            for (int s = 0; s < capSteps; ++s)
+            // Skip only fully invisible spans. The next span still needs both
+            // join normals and its transparent endpoint for the fade-in.
+            const auto c1 = colourAt (i1);
+            if (c0.a > 0.0f || c1.a > 0.0f)
             {
-                writeVertex6 (out, p1.x, p1.y, rr, gg, bb, aa);
-                writeVertex6 (out, p1.x + capDirX[s]     * halfW, p1.y + capDirY[s]     * halfW, rr, gg, bb, aa);
-                writeVertex6 (out, p1.x + capDirX[s + 1] * halfW, p1.y + capDirY[s + 1] * halfW, rr, gg, bb, aa);
+                const size_t base = v.size();
+                const size_t solidFloats = 36u + (size_t) capSteps * 18u;
+                v.resize (base + solidFloats * (smoothEdges ? 3u : 1u));
+                float* out = v.data() + base;
+
+                using Point = juce::Point<float>;
+                auto vertex = [&] (Point p, RGBA tint, float coverage = 1.0f)
+                {
+                    writeVertex6 (out, p.x, p.y, tint.r, tint.g, tint.b, tint.a * coverage);
+                };
+                auto strip = [&] (Point a, Point b, Point farA, Point farB, RGBA ca, RGBA cb, float coverage)
+                {
+                    vertex (a, ca); vertex (b, cb); vertex (farA, ca, coverage);
+                    vertex (b, cb); vertex (farB, cb, coverage); vertex (farA, ca, coverage);
+                };
+
+                const Point start (startOx, startOy), end (endOx, endOy);
+                const auto si = start * inner, ei = end * inner;
+                strip (p0 + si, p1 + ei, p0 - si, p1 - ei, c0, c1, 1.0f);
+                if (smoothEdges)
+                {
+                    strip (p1 + ei, p0 + si, p1 + end * outer, p0 + start * outer, c1, c0, 0.0f);
+                    strip (p0 - si, p1 - ei, p0 - start * outer, p1 - end * outer, c0, c1, 0.0f);
+                }
+
+                for (int s = 0; s < capSteps; ++s)
+                {
+                    const Point a (capDirX[s] * halfW, capDirY[s] * halfW);
+                    const Point b (capDirX[s + 1] * halfW, capDirY[s + 1] * halfW);
+                    vertex (p1, c1);
+                    vertex (p1 + a * inner, c1);
+                    vertex (p1 + b * inner, c1);
+                    if (smoothEdges)
+                        strip (p1 + b * inner, p1 + a * inner, p1 + b * outer, p1 + a * outer, c1, c1, 0.0f);
+                }
+                jassert (out == v.data() + v.size());
             }
 
             if (i2 >= count)
                 break;
 
+            c0 = c1;
             p0 = p1;
             i1 = i2;
             p1 = p2;
@@ -1256,14 +1305,14 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
     if (hasGlow)
     {
         const float glowMul = juce::jmax (1.25f, tokens.strokeGlowWidthMul);
-        emitRibbon (effWidth * 0.5f * glowMul, col.withMultipliedAlpha (tokens.strokeGlowAlpha));
+        emitRibbon (effWidth * 0.5f * glowMul, col.withMultipliedAlpha (tokens.strokeGlowAlpha), tokens.strokeGlowAlpha);
     }
 
     emitRibbon (effWidth * 0.5f, col);
 
     // Neon / CRT 电子束核心微亮灯丝：保持柔滑曲线无锯齿，仅在主线够宽时叠加克制的中心高光
     if (hasCore)
-        emitRibbon (effWidth * 0.22f, col.interpolatedWith (juce::Colours::white, 0.28f).withMultipliedAlpha (0.42f));
+        emitRibbon (effWidth * 0.22f, col.interpolatedWith (juce::Colours::white, 0.28f).withMultipliedAlpha (0.42f), 0.42f, true);
 }
 
 void GlDirectModuleBase::appendGridLine (std::vector<float>& v,

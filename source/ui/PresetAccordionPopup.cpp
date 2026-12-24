@@ -16,6 +16,31 @@
 namespace y2k::ui
 {
 
+preset_popup::Slot preset_popup::chooseSlot (juce::Rectangle<int> anchor,
+                                             juce::Rectangle<int> workArea,
+                                             int width, int desiredHeight) noexcept
+{
+    const auto work = popup_guard::clampRectToSingleMonitorWorkArea (workArea, workArea, 4);
+    if (work.isEmpty())
+        return {};
+
+    const int below = juce::jlimit (work.getY(), work.getBottom(), anchor.getBottom() + 2);
+    const int above = juce::jlimit (work.getY(), work.getBottom(), anchor.getY() - 2);
+    const int roomDown = work.getBottom() - below;
+    const int roomUp = above - work.getY();
+    const int w = juce::jmin (width, work.getWidth());
+    const int x = juce::jlimit (work.getX(), work.getRight() - w, anchor.getX());
+
+    // Only clamp horizontally. Pushing a full-screen-height popup back onto
+    // the screen can cover the button and break the anchor on the next resize.
+    if (roomUp == 0 && roomDown == 0)
+        return { { x, work.getY(), w, work.getHeight() }, false };
+    if (roomDown >= desiredHeight || roomDown >= roomUp)
+        return { { x, below, w, roomDown }, false };
+    const int h = juce::jmin (roomUp, desiredHeight);
+    return { { x, above - h, w, h }, true };
+}
+
 namespace
 {
     constexpr int kBorderPx        = 2;
@@ -678,6 +703,8 @@ public:
             if (auto* peer = getPeer())
                 if (peer->getAvailableRenderingEngines().size() > 1)
                     peer->setCurrentRenderingEngine (0);
+            if (getBounds() != clamped)
+                setBounds (clamped);
            #endif
         }
 
@@ -972,6 +999,8 @@ public:
             if (auto* peer = getPeer())
                 if (peer->getAvailableRenderingEngines().size() > 1)
                     peer->setCurrentRenderingEngine (0);
+            if (getBounds() != clamped)
+                setBounds (clamped);
            #endif
         }
 
@@ -1148,6 +1177,26 @@ private:
 // ==========================================================
 // Scrollable preset group & item list hosted inside listViewport_ below sticky header
 // ==========================================================
+class PresetAccordionPopup::PresetListViewport final : public juce::Viewport
+{
+public:
+    PresetListViewport() : juce::Viewport ("presetAccordionViewport") {}
+    PresetAccordionPopup* owner = nullptr;
+
+    void visibleAreaChanged (const juce::Rectangle<int>& area) override
+    {
+        // Includes dragging the scrollbar thumb and native wheel scrolling.
+        if (area.getY() == lastY)
+            return;
+        lastY = area.getY();
+        if (owner != nullptr)
+            owner->listScrolled();
+    }
+
+private:
+    int lastY = 0;
+};
+
 class PresetAccordionPopup::PresetListContent final : public juce::Component
 {
 public:
@@ -1199,7 +1248,7 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
     getProperties().set ("toy.optOut", true);
 
     listContent_  = std::make_unique<PresetListContent> (*this);
-    listViewport_ = std::make_unique<juce::Viewport> ("presetAccordionViewport");
+    listViewport_ = std::make_unique<PresetListViewport>();
     listViewport_->setLookAndFeel (&getPinkXPLookAndFeel());
     listViewport_->getVerticalScrollBar().setLookAndFeel (&getPinkXPLookAndFeel());
     listViewport_->setViewedComponent (listContent_.get(), false);
@@ -1232,10 +1281,12 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
     }
 
     rebuildRowLayouts();
+    listViewport_->owner = this;
 }
 
 PresetAccordionPopup::~PresetAccordionPopup()
 {
+    listViewport_->owner = nullptr;
     if (flyoutGraceTimer_ != nullptr)
         flyoutGraceTimer_->cancel();
     hideHoverBackdropOptionsFlyout();
@@ -1347,10 +1398,7 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
         totalH += PinkXP::ui (r.kind == PresetAccordionVisibleRow::Kind::groupHeader ? kGroupRowH : kPresetRowH);
     }
 
-    const int maxH = ! displayAreaRc_.isEmpty()
-                         ? juce::jmin (PinkXP::ui (kMaxPopupH), juce::jmax (PinkXP::ui (220), displayAreaRc_.getHeight() - 32))
-                         : PinkXP::ui (kMaxPopupH);
-    return { w, juce::jmin (totalH, maxH) };
+    return { w, juce::jmin (totalH, PinkXP::ui (kMaxPopupH)) };
 }
 
 void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreenRect,
@@ -1358,7 +1406,7 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
 {
     anchorScreenRc_ = anchorScreenRect;
     popupSlot_ = {};
-    targetMonitor_  = y2k::ui::popup_guard::resolveSingleMonitor (referenceComponent, anchorScreenRect);
+    targetMonitor_ = popup_guard::resolveAnchor (referenceComponent, anchorScreenRc_);
     displayAreaRc_  = ! targetMonitor_.logicalWorkArea.isEmpty()
                           ? targetMonitor_.logicalWorkArea
                           : juce::Rectangle<int> (0, 0, 1280, 720);
@@ -1370,6 +1418,9 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
     setAlwaysOnTop (true);
     updatePopupDesktopBounds();
 
+   #if JUCE_WINDOWS
+    const auto requestedBounds = getBounds();
+   #endif
     const int flags = juce::ComponentPeer::windowIsTemporary
                     | juce::ComponentPeer::windowHasDropShadow;
     addToDesktop (flags);
@@ -1379,6 +1430,12 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
     if (auto* peer = getPeer())
         if (peer->getAvailableRenderingEngines().size() > 1)
             peer->setCurrentRenderingEngine (0);
+
+    // Creating an HWND on a lower-DPI display can synchronously replace its
+    // bounds with WM_DPICHANGED's suggested (smaller) rectangle. Once the peer
+    // has the right DPI, restore the anchored logical bounds before first paint.
+    if (getBounds() != requestedBounds)
+        setBounds (requestedBounds);
    #endif
 
     juce::Desktop::getInstance().addGlobalMouseListener (&outsideClickListener_);
@@ -1402,30 +1459,17 @@ void PresetAccordionPopup::updatePopupDesktopBounds()
 
     // Pick a side just once. The top left (and thus every sticky control)
     // stays fixed through expansion, collapse, search and preset changes.
-    if (popupSlot_.isEmpty())
+    if (popupSlot_.bounds.isEmpty())
     {
-        const auto work = displayAreaRc_.reduced (4);
-        const int below = anchorScreenRc_.getBottom() + 2;
-        const int above = anchorScreenRc_.getY() - 2;
         // Backdrop controls live above the viewport. Reserve space for them
         // and a usable list even if this is a one-group Stick menu.
         const int extra = state_.backdropExpanded ? 0
             : (int) state_.backdropItems.size() * (PinkXP::ui (25) + PinkXP::ui (2));
         const int listSpace = (int) state_.groups.size() * PinkXP::ui (kGroupRowH);
         const int reserve = juce::jmax (0, extra + (state_.groups.empty() ? 0 : PinkXP::ui (kGroupRowH + kPresetRowH)) - listSpace);
-        const int needed = juce::jmin (work.getHeight(), sz.y + reserve);
-        const bool down = below + needed <= work.getBottom()
-                       || (above - needed < work.getY() && work.getBottom() - below >= above - work.getY());
-        const int y = down ? below : above - needed;
-        popupSlot_ = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
-            { anchorScreenRc_.getX(), y, sz.x, needed }, displayAreaRc_, 4);
-        const int limit = down ? work.getBottom() : juce::jmin (work.getBottom(), above);
-        popupSlot_.setHeight (juce::jmax (popupSlot_.getHeight(), limit - popupSlot_.getY()));
+        popupSlot_ = preset_popup::chooseSlot (anchorScreenRc_, displayAreaRc_, sz.x, sz.y + reserve);
     }
-    // Keep an upward menu flush with its trigger even with few search hits.
-    const bool opensUp = popupSlot_.getBottom() == anchorScreenRc_.getY() - 2;
-    const auto clamped = opensUp ? popupSlot_
-                                : popupSlot_.withHeight (juce::jmin (sz.y, popupSlot_.getHeight()));
+    const auto clamped = popupSlot_.forHeight (sz.y);
 
     // Guard: resizing/moving the temporary desktop peer on group toggle must never be mistaken
     // for a focus loss / outside interaction that dismisses the popup.
@@ -1488,6 +1532,8 @@ void PresetAccordionPopup::setSearchQueryText (const juce::String& query)
         updatePopupDesktopBounds();
     else
         rebuildRowLayouts();
+    if (scrollTools_ && state_.searchQuery.isEmpty())
+        revealGroup (juce::jmax (0, state_.expandedGroupIndex));
     updateHoverWireframePreview();
     updateHoverBackdropOptionsFlyout();
     repaint();
@@ -1504,11 +1550,30 @@ void PresetAccordionPopup::toggleBackdropSection()
         updatePopupDesktopBounds();
     else
         rebuildRowLayouts();
+    revealBackdrop();
     updateHoverWireframePreview();
     updateHoverBackdropOptionsFlyout();
     repaint();
     if (listContent_ != nullptr)
         listContent_->repaint();
+}
+
+void PresetAccordionPopup::revealBackdrop()
+{
+    if (! scrollTools_)
+        return;
+
+    for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+    {
+        const auto& layout = rowLayouts_[(size_t) i];
+        if (layout.row.kind != PresetAccordionVisibleRow::Kind::backdropHeader)
+            continue;
+        if (layout.row.expanded)
+            listViewport_->setViewPosition (0, layout.bounds.getY());
+        else
+            ensureRowVisible (i);
+        return;
+    }
 }
 
 void PresetAccordionPopup::toggleGroupAt (int groupIndex)
@@ -1576,21 +1641,13 @@ void PresetAccordionPopup::ensureRowVisible (int rowIdx)
         listViewport_->setViewPosition (0, juce::jmax (0, r.getBottom() - visH));
 }
 
-void PresetAccordionPopup::rebuildRowLayouts()
+int PresetAccordionPopup::layoutTools (int innerX, int y, int innerW)
 {
-    rowLayouts_.clear();
     utilCells_.clear();
     backdropHeaderBounds_ = {};
     backdropItemBounds_.clear();
     separatorY_           = -1;
-    stickyHeaderBottomY_  = 0;
-    searchBarBounds_      = {};
-    searchClearBtnBounds_ = {};
-    contentHeight_        = 0;
 
-    const auto rows      = state_.buildVisibleRows();
-    const int innerX     = kBorderPx + kPadPx;
-    const int innerW     = juce::jmax (40, getWidth() - (kBorderPx + kPadPx) * 2);
     const bool hasSearch = ! state_.groups.empty();
     const auto utilFont  = PinkXP::getNoteFont (11.8f, juce::Font::bold);
     const int colGap     = PinkXP::ui (4);
@@ -1603,9 +1660,6 @@ void PresetAccordionPopup::rebuildRowLayouts()
         return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (34);
     };
 
-    int y = kBorderPx + kPadPx;
-
-    // 1) Fixed non-scrolling sticky top header: utility action buttons + separator + searchEditor_
     for (int ui = 0; ui < (int) state_.utilityItems.size();)
     {
         const auto& u0 = state_.utilityItems[(size_t) ui];
@@ -1660,16 +1714,42 @@ void PresetAccordionPopup::rebuildRowLayouts()
         y += PinkXP::ui (kSepBandH);
     }
 
+    return y;
+}
+
+void PresetAccordionPopup::rebuildRowLayouts()
+{
+    const juce::ScopedValueSetter<bool> guard (updatingBounds_, true);
+    using Kind = PresetAccordionVisibleRow::Kind;
+    rowLayouts_.clear();
+    searchBarBounds_ = {};
+    searchClearBtnBounds_ = {};
+    const auto rows = state_.buildVisibleRows();
+    const int innerX = kBorderPx + kPadPx;
+    const int innerW = juce::jmax (40, getWidth() - innerX * 2);
+    const bool hasSearch = ! state_.groups.empty();
+    const int searchH = hasSearch ? PinkXP::ui (kSearchRowH) + PinkXP::ui (kSearchGapPx) : 0;
+    const int toolsBottom = layoutTools (innerX, innerX, innerW);
+    int listHeight = 0;
+    for (const auto& r : rows)
+        if (r.kind == Kind::groupHeader || r.kind == Kind::presetItem)
+            listHeight += PinkXP::ui (r.kind == Kind::groupHeader ? kGroupRowH : kPresetRowH);
+
+    // Roomy displays keep the tools pinned. If that leaves too little room
+    // for a category and its choices, put the tools in the same viewport.
+    // Keep the search editor in the popup so it never loses focus on a resize.
+    const bool wasScrollingTools = scrollTools_ && listViewport_->getHeight() > 0;
+    const int prevScrollY = currentScrollY();
+    const int remaining = getHeight() - innerX - toolsBottom - searchH;
+    const bool overflow = listHeight > remaining;
+    const int usefulRows = PinkXP::ui (kGroupRowH) + 3 * PinkXP::ui (kPresetRowH);
+    scrollTools_ = (toolsBottom > innerX && overflow && remaining < usefulRows)
+                   || (wasScrollingTools && state_.searchQuery.isNotEmpty());
+    const int searchY = scrollTools_ ? innerX : toolsBottom;
     if (hasSearch)
-    {
-        const int sh = PinkXP::ui (kSearchRowH);
-        searchBarBounds_ = { innerX, y, innerW, sh };
-        y += sh + PinkXP::ui (kSearchGapPx);
-    }
+        searchBarBounds_ = { innerX, searchY, innerW, PinkXP::ui (kSearchRowH) };
+    stickyHeaderBottomY_ = searchY + searchH;
 
-    stickyHeaderBottomY_ = y;
-
-    // Pin searchEditor_ inside the non-scrolling sticky header (NEVER hides when scrolling!)
     if (searchEditor_ != nullptr)
     {
         if (! searchBarBounds_.isEmpty())
@@ -1691,28 +1771,30 @@ void PresetAccordionPopup::rebuildRowLayouts()
         }
     }
 
-    // 2) Scrollable preset list Viewport below stickyHeaderBottomY_
-    int listHeight = 0;
-    for (const auto& r : rows)
-    {
-        if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem
-            || r.kind == PresetAccordionVisibleRow::Kind::backdropHeader
-            || r.kind == PresetAccordionVisibleRow::Kind::backdropItem)
-            continue;
-        listHeight += PinkXP::ui (r.kind == PresetAccordionVisibleRow::Kind::groupHeader ? kGroupRowH : kPresetRowH);
-    }
-
     const int vpTop = stickyHeaderBottomY_;
     const int vpH   = juce::jmax (0, getHeight() - kBorderPx - kPadPx - vpTop);
-    const int prevScrollY = currentScrollY();
-
-    const bool needsScrollBar = (vpH > 0 && listHeight > vpH);
+    const bool filtered = scrollTools_ && state_.searchQuery.isNotEmpty();
+    const bool needsScrollBar = filtered ? listHeight > vpH : overflow;
     const int sbW = (needsScrollBar && listViewport_ != nullptr)
                         ? (listViewport_->getScrollBarThickness() + 2)
                         : 0;
     const int rowW = juce::jmax (32, innerW - sbW);
 
     int listY = 0;
+    if (scrollTools_)
+    {
+        if (filtered)
+        {
+            // Search rows contain only results, with no tool or backdrop rows.
+            utilCells_.clear();
+            backdropHeaderBounds_ = {};
+            backdropItemBounds_.clear();
+            separatorY_ = -1;
+        }
+        else
+            listY = layoutTools (0, 0, rowW);
+    }
+    const int firstGroupY = listY;
     for (const auto& r : rows)
     {
         if (r.kind == PresetAccordionVisibleRow::Kind::utilityItem)
@@ -1720,18 +1802,18 @@ void PresetAccordionPopup::rebuildRowLayouts()
             juce::Rectangle<int> cellRc;
             if (r.itemIndex >= 0 && r.itemIndex < (int) utilCells_.size())
                 cellRc = utilCells_[(size_t) r.itemIndex].bounds;
-            rowLayouts_.push_back ({ r, cellRc, true });
+            rowLayouts_.push_back ({ r, cellRc, ! scrollTools_ });
         }
         else if (r.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
         {
-            rowLayouts_.push_back ({ r, backdropHeaderBounds_, true });
+            rowLayouts_.push_back ({ r, backdropHeaderBounds_, ! scrollTools_ });
         }
         else if (r.kind == PresetAccordionVisibleRow::Kind::backdropItem)
         {
             juce::Rectangle<int> itemRc;
             if (r.itemIndex >= 0 && r.itemIndex < (int) backdropItemBounds_.size())
                 itemRc = backdropItemBounds_[(size_t) r.itemIndex];
-            rowLayouts_.push_back ({ r, itemRc, true });
+            rowLayouts_.push_back ({ r, itemRc, ! scrollTools_ });
         }
         else
         {
@@ -1741,15 +1823,20 @@ void PresetAccordionPopup::rebuildRowLayouts()
         }
     }
 
-    contentHeight_ = stickyHeaderBottomY_ + listY + kPadPx + kBorderPx;
-
     if (listViewport_ != nullptr && listContent_ != nullptr)
     {
         listViewport_->setBounds (innerX, vpTop, innerW, vpH);
-        listViewport_->setVisible (vpH > 0 && hasSearch);
+        listViewport_->setVisible (vpH > 0 && (hasSearch || scrollTools_));
         listContent_->setSize (rowW, juce::jmax (1, listY));
         const int maxScroll = juce::jmax (0, listY - vpH);
-        listViewport_->setViewPosition (0, juce::jlimit (0, maxScroll, prevScrollY));
+        int scroll = wasScrollingTools == scrollTools_ ? prevScrollY : 0;
+        if (scrollTools_ && ! wasScrollingTools && hasSearch && ! filtered)
+        {
+            // Leave the first categories in sight even when the utility strip
+            // alone is taller than the viewport. Scrolling up exposes all tools.
+            scroll = firstGroupY + juce::jmin (vpH, 2 * PinkXP::ui (kGroupRowH)) - vpH;
+        }
+        listViewport_->setViewPosition (0, juce::jlimit (0, maxScroll, scroll));
         listContent_->repaint();
     }
 }
@@ -1773,6 +1860,35 @@ void PresetAccordionPopup::hideHoverWireframePreview()
 {
     if (previewWindow_ != nullptr)
         previewWindow_->hideCard();
+}
+
+bool PresetAccordionPopup::rowInView (int rowIndex) const noexcept
+{
+    if (! juce::isPositiveAndBelow (rowIndex, (int) rowLayouts_.size()))
+        return false;
+    const auto& row = rowLayouts_[(size_t) rowIndex];
+    return row.inStickyHeader || listViewport_->getViewArea().intersects (row.bounds);
+}
+
+void PresetAccordionPopup::listScrolled()
+{
+    if (dismissed_ || updatingBounds_)
+        return;
+
+    const int target = hoveredRow_ >= 0 ? hoveredRow_ : state_.focusedRowIndex;
+    if (! rowInView (target))
+    {
+        hoveredRow_ = hoveredHeaderUtilIdx_ = -1;
+        hideHoverBackdropOptionsFlyout();
+        hideHoverWireframePreview();
+        return;
+    }
+    if (! desktopPopup_ || rowLayouts_[(size_t) target].inStickyHeader)
+        return;
+    if (backdropFlyout_ != nullptr && backdropFlyout_->isVisible())
+        updateHoverBackdropOptionsFlyout();
+    if (previewWindow_ != nullptr && previewWindow_->isVisible())
+        updateHoverWireframePreview();
 }
 
 bool PresetAccordionPopup::isRowBackdropOptions (int rowIdx) const noexcept
@@ -1818,6 +1934,11 @@ void PresetAccordionPopup::updateHoverBackdropOptionsFlyout (bool forceImmediate
 
     if (targetOptionsRow >= 0)
     {
+        if (! rowInView (targetOptionsRow))
+        {
+            hideHoverBackdropOptionsFlyout();
+            return;
+        }
         if (flyoutGraceTimer_ != nullptr)
             flyoutGraceTimer_->cancel();
         hideHoverWireframePreview();
@@ -1908,7 +2029,7 @@ void PresetAccordionPopup::updateHoverWireframePreview()
 
     const int targetIdx = (hoveredRow_ >= 0) ? hoveredRow_ : state_.focusedRowIndex;
     const auto* item = resolvePresetItemForRow (targetIdx);
-    if (item == nullptr || item->wireframeTiles.empty())
+    if (item == nullptr || item->wireframeTiles.empty() || ! rowInView (targetIdx))
     {
         hideHoverWireframePreview();
         return;
@@ -1929,7 +2050,15 @@ void PresetAccordionPopup::updateHoverWireframePreview()
 
 int PresetAccordionPopup::headerUtilIndexAt (juce::Point<int> pt) const noexcept
 {
-    if (! getLocalBounds().reduced (kBorderPx).contains (pt) || pt.y >= stickyHeaderBottomY_)
+    if (! getLocalBounds().reduced (kBorderPx).contains (pt))
+        return -1;
+    if (scrollTools_)
+    {
+        if (! listViewport_->getBounds().contains (pt))
+            return -1;
+        pt = listContent_->getLocalPoint (this, pt);
+    }
+    else if (pt.y >= stickyHeaderBottomY_)
         return -1;
     for (int i = 0; i < (int) utilCells_.size(); ++i)
         if (utilCells_[(size_t) i].bounds.contains (pt))
@@ -1994,6 +2123,12 @@ bool PresetAccordionPopup::hasSearchEditorFocusForTest() const noexcept
 juce::String PresetAccordionPopup::getSearchEditorTextForTest() const
 {
     return searchEditor_ != nullptr ? searchEditor_->getText() : juce::String {};
+}
+
+juce::Rectangle<int> PresetAccordionPopup::getBackdropHeaderBoundsForTest() const noexcept
+{
+    return scrollTools_ && ! backdropHeaderBounds_.isEmpty()
+        ? getLocalArea (listContent_.get(), backdropHeaderBounds_) : backdropHeaderBounds_;
 }
 
 juce::Rectangle<int> PresetAccordionPopup::getBackdropOptionsRowBoundsForTest() const noexcept
@@ -2073,9 +2208,36 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState clip (g);
     g.reduceClipRegion (inner.reduced (1));
 
+    if (! scrollTools_)
+        paintTools (g);
+
+    if (! searchBarBounds_.isEmpty())
+    {
+        skin.well (g, searchBarBounds_, searchEditor_ != nullptr && searchEditor_->hasKeyboardFocus (true));
+        const auto lensSlot = searchBarBounds_.withWidth (PinkXP::ui (22));
+        drawSearchLensIcon (g, lensSlot, (skin.themed ? skin.fieldInk : PinkXP::ink).withAlpha (0.72f));
+
+        if (skin.themed && ! searchClearBtnBounds_.isEmpty())
+            PinkXP::drawTitleBarCloseButton (g, searchClearBtnBounds_, searchClearHovered_,
+                                              searchClearHovered_ && isMouseButtonDown());
+        else if (! searchClearBtnBounds_.isEmpty())
+        {
+            g.setColour (PinkXP::btnFace);
+            g.fillRect (searchClearBtnBounds_);
+            g.setColour (PinkXP::dark);
+            g.drawRect (searchClearBtnBounds_, 1);
+            g.setColour (PinkXP::ink);
+            g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
+            g.drawText ("x", searchClearBtnBounds_, juce::Justification::centred, false);
+        }
+    }
+}
+
+void PresetAccordionPopup::paintTools (juce::Graphics& g)
+{
+    const PresetSurface skin;
     const auto utilFont = PinkXP::getNoteFont (11.8f, juce::Font::bold);
 
-    // 2) Sticky Top Header: Utility action buttons (never scroll out of view)
     for (int ui = 0; ui < (int) utilCells_.size(); ++ui)
     {
         const auto& cell = utilCells_[(size_t) ui];
@@ -2085,7 +2247,8 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
         int matchingRowIdx = -1;
         for (int ri = 0; ri < (int) rowLayouts_.size(); ++ri)
         {
-            if (rowLayouts_[(size_t) ri].inStickyHeader && rowLayouts_[(size_t) ri].row.itemIndex == cell.utilIndex)
+            if (rowLayouts_[(size_t) ri].row.kind == PresetAccordionVisibleRow::Kind::utilityItem
+                && rowLayouts_[(size_t) ri].row.itemIndex == cell.utilIndex)
             {
                 matchingRowIdx = ri;
                 break;
@@ -2131,7 +2294,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
         PinkXP::SymbolGlyphs::drawText (g, u.label, textRc, juce::Justification::centredLeft, utilFont);
     }
 
-    // 2.1) Sticky Backdrop Mode Selector (collapsible strip with custom 14x14 Y2K pixel icons)
+    // Backdrop Mode Selector (collapsible strip with custom 14x14 Y2K pixel icons)
     if (! backdropHeaderBounds_.isEmpty())
     {
         int bhRowIdx = -1;
@@ -2282,38 +2445,20 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
         }
     }
 
-    // 2.2) Sticky Separator between utility strip and search / preset list
     if (separatorY_ >= 0)
     {
         g.setColour (skin.themed ? skin.ink.withAlpha (.28f) : PinkXP::dark);
-        g.fillRect (inner.getX() + kPadPx, separatorY_ - 1, inner.getWidth() - kPadPx * 2, skin.themed ? 1 : 2);
-    }
-
-    // 2.5) Sticky Search input bar frame + pixel lens icon + [x] clear button
-    if (! searchBarBounds_.isEmpty())
-    {
-        skin.well (g, searchBarBounds_, searchEditor_ != nullptr && searchEditor_->hasKeyboardFocus (true));
-        const auto lensSlot = searchBarBounds_.withWidth (PinkXP::ui (22));
-        drawSearchLensIcon (g, lensSlot, (skin.themed ? skin.fieldInk : PinkXP::ink).withAlpha (0.72f));
-
-        if (skin.themed && ! searchClearBtnBounds_.isEmpty())
-            PinkXP::drawTitleBarCloseButton (g, searchClearBtnBounds_, searchClearHovered_,
-                                              searchClearHovered_ && isMouseButtonDown());
-        else if (! searchClearBtnBounds_.isEmpty())
-        {
-            g.setColour (PinkXP::btnFace);
-            g.fillRect (searchClearBtnBounds_);
-            g.setColour (PinkXP::dark);
-            g.drawRect (searchClearBtnBounds_, 1);
-            g.setColour (PinkXP::ink);
-            g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
-            g.drawText ("x", searchClearBtnBounds_, juce::Justification::centred, false);
-        }
+        const int x = scrollTools_ ? 0 : kBorderPx + kPadPx;
+        const int w = scrollTools_ ? listContent_->getWidth() : getWidth() - 2 * x;
+        g.fillRect (x, separatorY_ - 1, w, skin.themed ? 1 : 2);
     }
 }
 
 void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea)
 {
+    if (scrollTools_ && (separatorY_ < 0 || clipArea.getY() <= separatorY_ + 1))
+        paintTools (g);
+
     const PresetSurface skin;
     const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
     const auto countFont  = PinkXP::getNoteFont (10.5f, juce::Font::bold);
@@ -2323,7 +2468,8 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
     for (int i = 0; i < (int) rowLayouts_.size(); ++i)
     {
         const auto& rl = rowLayouts_[(size_t) i];
-        if (rl.inStickyHeader)
+        if (rl.row.kind != PresetAccordionVisibleRow::Kind::groupHeader
+            && rl.row.kind != PresetAccordionVisibleRow::Kind::presetItem)
             continue;
 
         const auto rc = rl.bounds;
@@ -2756,6 +2902,9 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
             if (hoveredRow_ >= 0 && hoveredRow_ < (int) rowLayouts_.size()
                 && rowLayouts_[(size_t) hoveredRow_].row.kind == PresetAccordionVisibleRow::Kind::groupHeader)
                 revealGroup (state_.expandedGroupIndex);
+            else if (hoveredRow_ >= 0 && hoveredRow_ < (int) rowLayouts_.size()
+                     && rowLayouts_[(size_t) hoveredRow_].row.kind == PresetAccordionVisibleRow::Kind::backdropHeader)
+                revealBackdrop();
             updateHoverWireframePreview();
             updateHoverBackdropOptionsFlyout();
             repaint();

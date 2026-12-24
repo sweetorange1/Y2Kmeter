@@ -1516,6 +1516,7 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
 
 int main (int argc, char** argv)
 {
+    std::cout << std::unitbuf;
     juce::File dumpDir;
     juce::File coverSampleFile;
     for (int i = 1; i + 1 < argc; ++i)

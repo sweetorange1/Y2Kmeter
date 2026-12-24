@@ -178,7 +178,7 @@ public:
     void requestHideToTray();
     bool hasTrayHideButton() const noexcept;
     void snapToTaskbarNow();
-    void openPetProfileDialog();
+    void openPetProfileDialog (juce::Rectangle<int> anchorScreenRect = {});
 
     // 查询宠物是否处于蛋/孵化阶段（供新手引导使用）
     bool isInEggPhase() const noexcept;
@@ -286,7 +286,7 @@ public:
     void triggerEdgeSitForTest();
 
     // ---- #10 20 种精灵像素图鉴（纯收藏展示）----
-    void openPixelDexDialog();
+    void openPixelDexDialog (const juce::Component* source = nullptr, juce::Rectangle<int> anchorScreenRect = {});
     bool swapToSpeciesFromDex (const juce::String& targetRoleName);
     void adoptNewFloatingEggFromDex (const juce::String& preferredRoleName = {});
     void syncCurrentPetToDex();

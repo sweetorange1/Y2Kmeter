@@ -14,6 +14,9 @@ set(Y2K_JUCE_PATCH_MARKERS
   # 0002 混合 DPI 多屏显示器表 / 物理几何（v2.9.9）
   "modules/juce_gui_basics/desktop/juce_Displays.cpp|Y2K patch"
   "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|Y2K patch"
+  # 0002b 还原 00320ecc 中随仓库发布的按原生窗口选屏逻辑，供 0012/0014/0016 使用
+  "modules/juce_gui_basics/desktop/juce_Displays.h|getDisplayForComponent"
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|Displays::getDisplayForComponent"
   # 0003 Font 比较快速路径（v3.0.2 mac 性能）
   "modules/juce_graphics/fonts/juce_Font.cpp|[Y2Kmeter patch]"
   "modules/juce_graphics/fonts/juce_FontOptions.cpp|[Y2Kmeter patch]"
@@ -65,6 +68,15 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_opengl/native/juce_OpenGL_windows.h|Y2K.AttachInteropRboOnce"
   "modules/juce_opengl/native/juce_OpenGL_windows.h|Y2K.SwapChainFreeDCompSurface"
   "modules/juce_opengl/opengl/juce_OpenGLContext.h|setSwapChainFreeCompositionEnabled"
+  # 0016 Win32 跨 DPI 的客户区输入、拖窗与跨屏菜单锚点
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|getDisplayForScreenAnchor"
+  "modules/juce_gui_basics/desktop/juce_Displays.h|getDisplayForScreenAnchor"
+  "modules/juce_gui_basics/menus/juce_PopupMenu.h|withDisplayAnchor"
+  "modules/juce_gui_basics/menus/juce_PopupMenu.cpp|options.getDisplayAnchor()"
+  "modules/juce_gui_basics/mouse/juce_ComponentDragger.cpp|moveToCursor (next)"
+  "modules/juce_gui_basics/components/juce_Component.cpp|getClientMousePosition (*c)"
+  "modules/juce_gui_basics/components/juce_Component.cpp|ScreenToClient (hwnd, &p)"
+  "modules/juce_gui_basics/windows/juce_TooltipWindow.cpp|parent->getMouseXYRelative()"
 )
 
 function(y2k_verify_juce_patches juce_dir)

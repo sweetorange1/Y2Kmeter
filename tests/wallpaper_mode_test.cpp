@@ -117,6 +117,8 @@ bool isHwndStrictlyBelowSibling (HWND candidateBelow, HWND expectedAbove) noexce
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    WinampModule::setStickyProfileEnabled (false);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
 
     juce::File dumpDir;
     for (int i = 1; i + 1 < argc; ++i)
@@ -687,36 +689,60 @@ int main (int argc, char* argv[])
             check (winamp != nullptr && ed->hasFloatingWinampWindow() && ! winamp->isFloatingLayoutLocked(),
                    "T8.1 Winamp launches as unlocked floating window in normal mode");
 
-            // First verify normal Hide Mode locks Winamp (existing Hide contract), THEN enter Wallpaper Mode -> unlocks Winamp!
-            ed->setChromeVisible (false);
-            bool lockedInManualHide = (winamp != nullptr && winamp->isFloatingLayoutLocked());
-            if (winamp != nullptr)
+            // Test desktop peer movement with the real JUCE dragger, without moving the user's pointer.
+            const auto checkDrag = [&] (bool alt, const juce::String& name)
             {
-                if (auto* topWin = winamp->getTopLevelComponent(); topWin != nullptr && topWin != winamp)
+                auto* host = winamp != nullptr ? winamp->getTopLevelComponent() : nullptr;
+                if (host == nullptr || host == winamp) { check (false, name); return; }
+                const auto main = winamp->getDockLayout().getDeckBounds (y2k::winamp::DeckId::main);
+                const float scale = winamp->getRenderScale();
+                const juce::Point<float> down ((main.getX() + 90.0f) * scale, (main.getY() + (alt ? 44.f : 7.f)) * scale);
+                const juce::Point<int> delta (137, 63);
+                const auto drag = down + delta.toFloat();
+                auto& desktop = juce::Desktop::getInstance();
+                auto input = desktop.getMainMouseSource();
+                const auto cursor = input.getScreenPosition().roundToInt();
+                if (cursor.x < -16000 || cursor.x > 16000 || cursor.y < -16000 || cursor.y > 16000)
                 {
-                    auto ms = juce::Desktop::getInstance().getMainMouseSource();
-                    const auto realMouse = ms.getScreenPosition().roundToInt();
-                    const float sc = winamp->getRenderScale();
-                    const auto mainRc = winamp->getDockLayout().getDeckBounds (y2k::winamp::DeckId::main);
-                    const juce::Point<float> titlePt (((float) mainRc.getX() + 90.0f) * sc,
-                                                      ((float) mainRc.getY() + 7.0f) * sc);
-                    const juce::Point<int> lockedOrigin (realMouse.x - juce::roundToInt (titlePt.x) - 120,
-                                                         realMouse.y - juce::roundToInt (titlePt.y) - 70);
-                    topWin->setTopLeftPosition (lockedOrigin);
-                    const auto beforeLocked = topWin->getBounds();
-                    const auto tNow = juce::Time::getCurrentTime();
-                    const auto dragPt = titlePt + juce::Point<float> (120.0f, 70.0f);
-                    winamp->mouseDown (juce::MouseEvent (ms, titlePt, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, winamp, winamp, tNow, titlePt, tNow, 1, false));
-                    winamp->mouseDrag (juce::MouseEvent (ms, dragPt,  juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, winamp, winamp, tNow, titlePt, tNow, 1, true));
-                    winamp->mouseUp   (juce::MouseEvent (ms, dragPt,  juce::ModifierKeys (),
-                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, winamp, winamp, tNow, titlePt, tNow, 1, true));
-                    lockedInManualHide = lockedInManualHide && (topWin->getBounds() == beforeLocked);
+                    // Remote / locked desktops can have no mouse. Use a local touch event in that case.
+                    host->setTopLeftPosition (240, 240);
+                    if (auto* peer = host->getPeer())
+                        peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::touch,
+                                                host->getLocalPoint (winamp, drag), juce::ModifierKeys(),
+                                                0.f, 0.f, juce::Time::currentTimeMillis(), {}, 0);
+                    for (int i = 0; i < desktop.getNumMouseSources(); ++i)
+                        if (auto* touch = desktop.getMouseSource (i); touch && touch->isTouch())
+                        { input = *touch; break; }
                 }
-            }
-            check (lockedInManualHide,
-                   "T8.2 Manual Hide Mode locks Winamp movement before Wallpaper Mode");
+                else
+                    host->setTopLeftPosition (cursor - down.roundToInt() - delta);
+                const auto before = host->getBounds();
+                const auto time = juce::Time::getCurrentTime();
+                auto event = [&] (juce::Point<float> p, bool released)
+                {
+                    const int mods = juce::ModifierKeys::leftButtonModifier | (alt ? juce::ModifierKeys::altModifier : 0);
+                    return juce::MouseEvent (input, p, juce::ModifierKeys (released ? 0 : mods),
+                                             0.f, 0.f, 0.f, 0.f, 0.f, winamp, winamp, time, down, time, 1, p != down);
+                };
+                winamp->mouseDown (event (down, false));
+                winamp->mouseDrag (event (drag, false));
+                winamp->mouseUp (event (drag, true));
+                const auto expected = input.isTouch() ? delta : delta + input.getScreenPosition().roundToInt() - cursor;
+                const auto after = host->getBounds();
+                const auto error = after.getPosition() - before.getPosition() - expected;
+                check (std::abs (error.x) <= 3 && std::abs (error.y) <= 3 && after.getWidth() == before.getWidth() && after.getHeight() == before.getHeight()
+                       && winamp->isFloating() && winamp->getRenderScale() == scale, name,
+                       "before=" + before.toString() + " after=" + after.toString());
+            };
+            ed->setChromeVisible (false);
+            check (winamp && winamp->isFloatingLayoutLocked() && ws->isLayoutLocked(),
+                   "T8.2 Focus keeps the workspace and player sizing locked");
+            checkDrag (false, "T8.2a Focus permits titlebar dragging of the independent player");
+            checkDrag (true, "T8.2b Focus permits Alt-drag without triggering the control underneath");
+            ed->setChromeVisible (true);
+            check (winamp && ! winamp->isFloatingLayoutLocked() && ! ws->isPureMeterMode(),
+                   "T8.2c Leaving Focus restores normal player layout controls");
+            ed->setChromeVisible (false);
 
             ed->setWallpaperModeVisualState (true, false, { 960, 600 });
             check (ed->isWallpaperModeActive()
@@ -737,82 +763,8 @@ int main (int argc, char* argv[])
                     const auto mainRc = winamp->getDockLayout().getDeckBounds (y2k::winamp::DeckId::main);
                     const juce::Point<float> titlePt (((float) mainRc.getX() + 90.0f) * sc,
                                                       ((float) mainRc.getY() + 7.0f) * sc);
-                    const juce::Point<float> dragPt = titlePt + juce::Point<float> (137.0f, 63.0f);
                     const auto tNow = juce::Time::getCurrentTime();
-
-                    const auto realMouse = ms.getScreenPosition().roundToInt();
-                    const bool cursorLockedOrUnbounded = (std::abs (realMouse.x) > 16000 || std::abs (realMouse.y) > 16000);
-                    juce::Rectangle<int> beforeBounds;
-                    int expectedDx = 137;
-                    int expectedDy = 63;
-
-                    if (cursorLockedOrUnbounded && topWin->getPeer() != nullptr)
-                    {
-                        // Locked Windows desktop (GetCursorPos == FALSE): register a touch MouseInputSource positioned at
-                        // dragInPeer (touch sources return lastPointerState.position without calling Win32 GetCursorPos),
-                        // then dispatch MouseEvent with leftButtonModifier through winamp->mouseDown/mouseDrag/mouseUp!
-                        topWin->setTopLeftPosition (240, 240);
-                        beforeBounds = topWin->getBounds();
-                        auto* peer = topWin->getPeer();
-                        const auto downInPeer = topWin->getLocalPoint (winamp, titlePt);
-                        const auto dragInPeer = downInPeer + juce::Point<float> (137.0f, 63.0f);
-                        const auto tMs = juce::Time::currentTimeMillis();
-                        peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::touch, dragInPeer,
-                                                juce::ModifierKeys(), 0.0f, 0.0f, tMs, {}, 0);
-
-                        const juce::MouseInputSource* touchSrc = nullptr;
-                        auto& desk = juce::Desktop::getInstance();
-                        for (int si = 0; si < desk.getNumMouseSources(); ++si)
-                        {
-                            if (auto* s = desk.getMouseSource (si))
-                                if (s->isTouch()) { touchSrc = s; break; }
-                        }
-                        juce::MouseInputSource activeSrc = (touchSrc != nullptr) ? *touchSrc : ms;
-                        winamp->mouseDown (juce::MouseEvent (activeSrc, titlePt,
-                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, false));
-                        winamp->mouseDrag (juce::MouseEvent (activeSrc, dragPt,
-                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
-                        winamp->mouseUp   (juce::MouseEvent (activeSrc, dragPt,
-                                                             juce::ModifierKeys (),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
-                    }
-                    else
-                    {
-                        // ComponentDragger translates top-level desktop peers toward MouseInputSource::getScreenPosition(),
-                        // so anchor startOrigin (-137, -63) away from realMouse - titlePt without moving the user's cursor!
-                        const juce::Point<int> startOrigin (realMouse.x - juce::roundToInt (titlePt.x) - 137,
-                                                            realMouse.y - juce::roundToInt (titlePt.y) - 63);
-                        topWin->setTopLeftPosition (startOrigin);
-                        beforeBounds = topWin->getBounds();
-
-                        winamp->mouseDown (juce::MouseEvent (ms, titlePt,
-                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, false));
-                        winamp->mouseDrag (juce::MouseEvent (ms, dragPt,
-                                                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
-                        winamp->mouseUp   (juce::MouseEvent (ms, dragPt,
-                                                             juce::ModifierKeys (),
-                                                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                                             winamp, winamp, tNow, titlePt, tNow, 1, true));
-
-                        const auto afterMouse = ms.getScreenPosition().roundToInt();
-                        expectedDx = 137 + (afterMouse.x - realMouse.x);
-                        expectedDy = 63  + (afterMouse.y - realMouse.y);
-                    }
-
-                    const auto afterBounds = topWin->getBounds();
-                    check (std::abs ((afterBounds.getX() - beforeBounds.getX()) - expectedDx) <= 3
-                           && std::abs ((afterBounds.getY() - beforeBounds.getY()) - expectedDy) <= 3,
-                           "T8.5 Dragging Winamp titlebar in Wallpaper Mode moves window freely (+137,+63) with zero wallpaper grid-snap",
-                           "before=" + beforeBounds.toString() + " after=" + afterBounds.toString());
+                    checkDrag (false, "T8.5 Dragging Winamp titlebar in Wallpaper Mode moves the window freely");
 
                     // Ctrl+Wheel scaling also works freely on Winamp in Wallpaper Mode
                     const float scale0 = winamp->getRenderScale();

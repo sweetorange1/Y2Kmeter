@@ -637,7 +637,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
             if (auto* wm = dynamic_cast<WinampModule*> (ed->getFloatingModuleForTest (i)))
                 winamp = wm;
         check (winamp != nullptr && ed->hasFloatingWinampWindow() && winamp->isFloatingLayoutLocked(),
-               "T1.12j1 Permanently detached Winamp launches as floating locked window while Hide Mode is active");
+               "T1.12j1 Independent Winamp opens with its size locked in Focus");
 
         if (winamp != nullptr)
         {
@@ -988,6 +988,8 @@ void testI18nTranslations()
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    WinampModule::setStickyProfileEnabled (false);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
 
     juce::File shotDir;
     for (int i = 1; i + 1 < argc; ++i)

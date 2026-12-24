@@ -232,7 +232,37 @@ namespace
         return r;
     }
 
-    // 填充梯形（底边基线 → 两个顶点），顶点格式与 VertexStream 一致（x,y,r,g,b,a）
+    constexpr float kLiveTraceWidth = 2.0f;
+    constexpr float kReadingGate = 0.02f;
+
+    float readingEnergy (float strength, bool pan) noexcept
+    {
+        return std::pow (strength, pan ? 0.92f : 0.88f);
+    }
+
+    // Decorative nodes belong behind the continuous reading. Keep their spacing in
+    // screen units so a dense FFT does not turn the line into overlapping beads.
+    template <typename Fill, typename Node>
+    void drawTraceDetails (const std::vector<juce::Point<float>>& points,
+                           const std::vector<juce::Colour>& colours,
+                           const std::vector<juce::Colour>& fill,
+                           Fill drawFill, Node drawNode)
+    {
+        if (! fill.empty())
+        {
+            for (size_t i = 0; i < fill.size(); ++i)
+                if (! fill[i].isTransparent())
+                    drawFill (points[i], points[i + 1], fill[i]);
+            return;
+        }
+
+        const auto spacing = (points.back().x - points.front().x) / (float) (points.size() - 1);
+        const auto step = (size_t) juce::jmax (3, juce::roundToInt (16.0f / spacing));
+        for (size_t i = 0; i < points.size(); i += step)
+            if (! colours[i].isTransparent())
+                drawNode (points[i].x, points[i].y, colours[i]);
+    }
+
     void appendFilledBand (std::vector<float>& v,
                            float xA, float yA, float xB, float yB, float baseY,
                            juce::Colour c)
@@ -600,15 +630,17 @@ void StereoMapModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     computeStereoMap (frame.dtSec);
 
-    bool anyVisibleSignal = false;
+    // Use the same nonlinear gate as the live trace, fill and bars. Settling
+    // before the last faint band disappears leaves that frame on the GPU.
+    float strongest = 0.0f;
     for (float s : strengthByBand)
     {
-        if (s >= 0.015f)
-        {
-            anyVisibleSignal = true;
+        strongest = juce::jmax (strongest, s);
+        if (strongest >= kReadingGate)
             break;
-        }
     }
+    bool anyVisibleSignal = strongest >= kReadingGate
+                         || (strongest > 0.0f && readingEnergy (strongest, mode == Mode::pan) >= kReadingGate);
     if (! anyVisibleSignal && peakHoldEnabled)
     {
         if (mode == Mode::pan)
@@ -880,6 +912,52 @@ juce::Rectangle<int> StereoMapModule::getPlotBounds (juce::Rectangle<int> canvas
     return canvas.reduced (26, 12).withTrimmedBottom (14);
 }
 
+bool StereoMapModule::prepareLiveTrace (juce::Rectangle<int> plot) const
+{
+    const bool pan = mode == Mode::pan;
+    const auto& values = pan ? panByBand : cancelByBand;
+    const auto n = values.size();
+    if (n < 2 || n != strengthByBand.size() || plot.isEmpty())
+        return false;
+
+    const auto& tokens = PinkXP::getSkinTokens();
+    const auto left = pan ? makeSideRamp (leftSideAnchor (colorMode)) : makeSeverityRamp();
+    const auto right = pan ? makeSideRamp (rightSideAnchor (colorMode)) : left;
+    const float base = pan ? (float) plot.getCentreY() : (float) plot.getY() + 1.0f;
+    const float scale = pan ? -(float) juce::jmax (1, plot.getHeight() / 2)
+                            :  (float) juce::jmax (1, plot.getHeight() - 1);
+    const float fillOpacity = (pan ? 0.42f : 0.56f) * tokens.areaFillAlphaScale;
+    auto display = [&] (float v) { return pan ? juce::jlimit (-1.0f, 1.0f, v) : cancelToDisplay (v); };
+
+    livePoints_.resize (n);
+    liveColours_.resize (n);
+    liveFill_.resize (visualStyle == VisualStyle::fill ? n - 1 : 0);
+    bool anyVisible = false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const float x = juce::jmap ((float) i / (float) (n - 1), (float) plot.getX(), (float) plot.getRight());
+        const float value = display (values[i]);
+        livePoints_[i] = { x, base + value * scale };
+        const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[i]);
+        const float a = readingEnergy (s, pan);
+
+        // Retain the energy encoding of the area and the existing noise gate.
+        // Only the live contour gets a readable colour and a faster fade-in.
+        if (i < liveFill_.size())
+        {
+            const float mid = 0.5f * (value + display (values[i + 1]));
+            const auto tint = pan ? stereoMapColour (left, right, mid, s) : sampleRamp (left, mid);
+            liveFill_[i] = tint.withAlpha (a < kReadingGate ? 0.0f : a * fillOpacity);
+        }
+        const float fade = juce::jlimit (0.0f, 1.0f, (a - kReadingGate) * 10.0f);
+        const auto tint = pan ? stereoMapColour (left, right, value, juce::jmax (0.35f, s)) : sampleRamp (left, value);
+        liveColours_[i] = PinkXP::Craft::readableAccentOn (tint, PinkXP::content, 4.5f)
+                            .withAlpha (fade * (0.84f + 0.16f * a));
+        anyVisible |= ! liveColours_[i].isTransparent();
+    }
+    return anyVisible;
+}
+
 void StereoMapModule::buildGlSnapshot()
 {
     if (! wantsGlSnapshot())
@@ -897,17 +975,18 @@ void StereoMapModule::buildGlSnapshot()
     const bool isGlass     = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool isNeon      = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrt       = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool coreSheen   = (isChrome || isGlass || isNeon || isCrt) && ! greenScreen;
-    const float sheenWhMix = isNeon ? 0.62f : (isGlass ? 0.46f : (isCrt ? 0.50f : 0.54f));
-    const float sheenAlpha = isNeon ? 0.72f : (isCrt ? 0.64f : (isGlass ? 0.42f : 0.52f));
-    const bool strokeGlow  = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
     const bool crtGlowNode = isCrt && ! greenScreen && tokens.glowIntensity > 0.0f;
     const bool neonGlowNode = isNeon && ! greenScreen && tokens.glowIntensity > 0.0f;
-    const float strokeHalf = 0.9f * tokens.strokeWidthScale;
-    const float glowHalf   = strokeHalf * juce::jmax (1.25f, tokens.strokeGlowWidthMul);
-    const float sheenHalf  = juce::jmax (0.30f, strokeHalf * 0.36f);
+    const auto* peer = getPeer();
+    const float scale = peer != nullptr ? (float) peer->getPlatformScaleFactor() : 1.0f;
+    const float edgeWidth = 1.0f / juce::jmax (0.5f, scale);
 
     auto snap = beginGlSnapshot();
+    auto drawPeakEnvelope = [&] (float alpha)
+    {
+        appendStyledPolyline (snap->vertices, pkPtsScratch_.data(), (int) pkPtsScratch_.size(),
+                              PinkXP::ink.withAlpha (alpha), 1.1f, edgeWidth);
+    };
     snap->canvasLocal  = canvas;
     snap->fxRect       = canvas;
     snap->snapToPixels = false;
@@ -1056,6 +1135,21 @@ void StereoMapModule::buildGlSnapshot()
             }
         };
 
+        auto drawLiveTrace = [&] (float baseline)
+        {
+            if (! prepareLiveTrace (plot))
+                return;
+
+            drawTraceDetails (livePoints_, liveColours_, liveFill_,
+                [&] (juce::Point<float> a, juce::Point<float> b, juce::Colour tint)
+                {
+                    appendFilledBand (snap->vertices, a.x, a.y, b.x, b.y, baseline, tint);
+                }, emitCurveNode);
+
+            appendStyledPolyline (snap->vertices, livePoints_.data(), (int) livePoints_.size(),
+                                  juce::Colours::white, kLiveTraceWidth, edgeWidth, liveColours_.data());
+        };
+
         if (mode == Mode::pan)
         {
             const int n = (int) panByBand.size();
@@ -1078,8 +1172,8 @@ void StereoMapModule::buildGlSnapshot()
                         const float x   = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
                         const float pan = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i]);
                         const float s   = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                        const float a   = std::pow (s, 0.92f);
-                        if (a < 0.02f) continue;
+                        const float a   = readingEnergy (s, true);
+                        if (a < kReadingGate) continue;
                         const float y = cy - pan * halfH;
                         float bx = x - barW * 0.5f;
                         float bt = juce::jmin (cy, y);
@@ -1098,48 +1192,7 @@ void StereoMapModule::buildGlSnapshot()
                     }
                 }
                 else
-                {
-                    for (int i = 0; i < n - 1; ++i)
-                    {
-                        const float t0 = (float) i / (float) (n - 1);
-                        const float t1 = (float) (i + 1) / (float) (n - 1);
-
-                        const float xA = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
-                        const float xB = juce::jmap (t1, (float) plot.getX(), (float) plot.getRight());
-
-                        const float panA = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i]);
-                        const float panB = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) (i + 1)]);
-                        const float yA = cy - panA * halfH;
-                        const float yB = cy - panB * halfH;
-
-                        const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                        const float a = std::pow (s, 0.92f);
-                        if (a < 0.02f)
-                            continue;
-
-                        const float panSeg = 0.5f * (panA + panB);
-                        const auto segCol = stereoMapColour (leftRamp, rightRamp, panSeg, s);
-                        if (visualStyle == VisualStyle::fill)
-                            appendFilledBand (snap->vertices, xA, yA, xB, yB, cy,
-                                              segCol.withAlpha (a * 0.42f * tokens.areaFillAlphaScale));
-
-                        if (strokeGlow)
-                            appendLineSegment (snap->vertices, xA, yA, xB, yB, glowHalf,
-                                               segCol.withAlpha (a * tokens.strokeGlowAlpha));
-
-                        appendLineSegment (snap->vertices, xA, yA, xB, yB, strokeHalf, segCol.withAlpha (a));
-                        if (coreSheen)
-                            appendLineSegment (snap->vertices, xA, yA, xB, yB, sheenHalf,
-                                               PinkXP::Craft::adaptiveNeonCore (segCol, sheenWhMix).withAlpha (a * sheenAlpha));
-
-                        if (visualStyle == VisualStyle::curve && (i % 3) == 0)
-                        {
-                            const auto nodeCol = stereoMapColour (leftRamp, rightRamp, panSeg,
-                                                                  juce::jmin (1.0f, s + 0.20f)).withAlpha (chromaKey ? 1.0f : a);
-                            emitCurveNode (xA, yA, nodeCol);
-                        }
-                    }
-                }
+                    drawLiveTrace (cy);
 
                 if (peakHoldEnabled && (int) peakPanByBand.size() == n)
                 {
@@ -1150,8 +1203,7 @@ void StereoMapModule::buildGlSnapshot()
                         const float py = cy - juce::jlimit (-1.0f, 1.0f, peakPanByBand[(size_t) i]) * halfH;
                         pkPtsScratch_[(size_t) i] = { px, py };
                     }
-                    appendStyledPolyline (snap->vertices, pkPtsScratch_.data(), (int) pkPtsScratch_.size(),
-                                          PinkXP::ink.withAlpha (0.55f), 1.1f);
+                    drawPeakEnvelope (0.55f);
                 }
 
                 const int count = (int) snap->vertices.size() / 6 - start;
@@ -1179,8 +1231,8 @@ void StereoMapModule::buildGlSnapshot()
                         const float x  = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
                         const float cA = cancelToDisplay (cancelByBand[(size_t) i]);
                         const float s  = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                        const float a  = std::pow (s, 0.88f);
-                        if (a < 0.02f) continue;
+                        const float a  = readingEnergy (s, false);
+                        if (a < kReadingGate) continue;
                         float bx = x - barW * 0.5f;
                         float by = baseY;
                         float bw = barW;
@@ -1198,45 +1250,7 @@ void StereoMapModule::buildGlSnapshot()
                     }
                 }
                 else
-                {
-                    const bool drawFill = (visualStyle == VisualStyle::fill);
-                    const float fillAlpha = 0.56f * tokens.areaFillAlphaScale;
-                    for (int i = 0; i < n - 1; ++i)
-                    {
-                        const float t0 = (float) i / (float) (n - 1);
-                        const float t1 = (float) (i + 1) / (float) (n - 1);
-                        const float xA = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
-                        const float xB = juce::jmap (t1, (float) plot.getX(), (float) plot.getRight());
-
-                        const float cA = cancelToDisplay (cancelByBand[(size_t) i]);
-                        const float cB = cancelToDisplay (cancelByBand[(size_t) (i + 1)]);
-                        const float yA = baseY + cA * spanH;
-                        const float yB = baseY + cB * spanH;
-
-                        const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                        const float a = std::pow (s, 0.88f);
-                        if (a < 0.02f)
-                            continue;
-
-                        const juce::Colour col = sampleRamp (sev, 0.5f * (cA + cB));
-                        if (drawFill)
-                            appendFilledBand (snap->vertices, xA, yA, xB, yB, baseY,
-                                              col.withAlpha (a * fillAlpha));
-
-                        const float lineA = juce::jmin (1.0f, a * 1.25f);
-                        if (strokeGlow)
-                            appendLineSegment (snap->vertices, xA, yA, xB, yB, glowHalf,
-                                               col.withAlpha (lineA * tokens.strokeGlowAlpha));
-                        appendLineSegment (snap->vertices, xA, yA, xB, yB, strokeHalf,
-                                           col.withAlpha (lineA));
-                        if (coreSheen)
-                            appendLineSegment (snap->vertices, xA, yA, xB, yB, sheenHalf,
-                                               PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (lineA * sheenAlpha));
-
-                        if (visualStyle == VisualStyle::curve && (i % 3) == 0)
-                            emitCurveNode (xA, yA, col.withAlpha (chromaKey ? 1.0f : lineA));
-                    }
-                }
+                    drawLiveTrace (baseY);
 
                 if (peakHoldEnabled && (int) peakCancelByBand.size() == n)
                 {
@@ -1247,8 +1261,7 @@ void StereoMapModule::buildGlSnapshot()
                         const float py = baseY + cancelToDisplay (peakCancelByBand[(size_t) i]) * spanH;
                         pkPtsScratch_[(size_t) i] = { px, py };
                     }
-                    appendStyledPolyline (snap->vertices, pkPtsScratch_.data(), (int) pkPtsScratch_.size(),
-                                          PinkXP::ink.withAlpha (0.62f), 1.1f);
+                    drawPeakEnvelope (0.62f);
                 }
 
                 const int count = (int) snap->vertices.size() / 6 - start;
@@ -1705,15 +1718,8 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
     const bool isGlass     = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool isNeon      = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrt       = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool coreSheen   = (isChrome || isGlass || isNeon || isCrt) && ! greenScreen;
-    const float sheenWhMix = isNeon ? 0.62f : (isGlass ? 0.46f : (isCrt ? 0.50f : 0.54f));
-    const float sheenAlpha = isNeon ? 0.72f : (isCrt ? 0.64f : (isGlass ? 0.42f : 0.52f));
-    const bool strokeGlow  = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
     const bool crtGlowNode = isCrt && ! greenScreen && tokens.glowIntensity > 0.0f;
     const bool neonGlowNode = isNeon && ! greenScreen && tokens.glowIntensity > 0.0f;
-    const float lineW  = 1.25f * tokens.strokeWidthScale;
-    const float glowW  = lineW * juce::jmax (1.25f, tokens.strokeGlowWidthMul);
-    const float sheenW = juce::jmax (0.55f, lineW * 0.36f);
 
     auto drawCurveNode = [&] (float x, float y, juce::Colour nodeCol)
     {
@@ -1789,6 +1795,74 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
         }
     };
 
+    auto drawLiveTrace = [&] (float baseline)
+    {
+        if (! prepareLiveTrace (plot))
+            return;
+
+        drawTraceDetails (livePoints_, liveColours_, liveFill_,
+            [&] (juce::Point<float> a, juce::Point<float> b, juce::Colour tint)
+            {
+                juce::Path area;
+                area.startNewSubPath (a.x, baseline);
+                area.lineTo (b.x, baseline);
+                area.lineTo (b);
+                area.lineTo (a);
+                area.closeSubPath();
+                g.setColour (tint);
+                g.fillPath (area);
+            }, drawCurveNode);
+
+        // Stroke once per pass. Independent one-band lines leave gaps at bends
+        // and blend both ends against the background at fractional scales.
+        const auto n = livePoints_.size();
+        juce::Path path;
+        path.preallocateSpace ((int) n * 3);
+        path.startNewSubPath (livePoints_.front());
+        // JUCE scans all earlier stops on addColour. Their positions depend
+        // only on the band count, so update colours in place on steady frames.
+        auto& gradient = liveGradient_;
+        if (gradient.getNumColours() != (int) n)
+        {
+            gradient = juce::ColourGradient::horizontal (liveColours_.front(), livePoints_.front().x,
+                                                         liveColours_.back(), livePoints_.back().x);
+            for (size_t i = 1; i + 1 < n; ++i)
+                gradient.addColour ((double) i / (double) (n - 1), liveColours_[i]);
+        }
+        gradient.point1.x = livePoints_.front().x;
+        gradient.point2.x = livePoints_.back().x;
+        gradient.setColour (0, liveColours_.front());
+        for (size_t i = 1; i < n; ++i)
+        {
+            path.lineTo (livePoints_[i]);
+            gradient.setColour ((int) i, liveColours_[i]);
+        }
+
+        const float width = kLiveTraceWidth * tokens.strokeWidthScale;
+        auto stroke = [&] (float w)
+        {
+            g.setGradientFill (gradient);
+            g.strokePath (path, juce::PathStrokeType (w, juce::PathStrokeType::curved));
+        };
+        const bool glow = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
+        if (glow)
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            g.setGradientFill (gradient);
+            g.setOpacity (tokens.strokeGlowAlpha);
+            g.strokePath (path, juce::PathStrokeType (width * juce::jmax (1.25f, tokens.strokeGlowWidthMul),
+                                                       juce::PathStrokeType::curved));
+        }
+        stroke (width);
+        if (glow && PinkXP::content.getPerceivedBrightness() < 0.5f)
+        {
+            for (int i = 0; i < gradient.getNumColours(); ++i)
+                gradient.setColour (i, PinkXP::Craft::adaptiveNeonCore (gradient.getColour (i), 0.28f)
+                                            .withMultipliedAlpha (0.42f));
+            stroke (width * 0.44f);
+        }
+    };
+
     if (mode == Mode::cancel)
     {
         const int n = (int) cancelByBand.size();
@@ -1808,8 +1882,8 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
                 const float x  = juce::jmap ((float) i / (float) (n - 1), (float) plot.getX(), (float) plot.getRight());
                 const float cA = cancelToDisplay (cancelByBand[(size_t) i]);
                 const float s  = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                const float a  = std::pow (s, 0.88f);
-                if (a < 0.02f) continue;
+                const float a  = readingEnergy (s, false);
+                if (a < kReadingGate) continue;
                 float bx = x - barW * 0.5f;
                 float by = baseY;
                 float bw = barW;
@@ -1827,73 +1901,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
             }
         }
         else
-        {
-            const bool drawFill = (visualStyle == VisualStyle::fill);
-            const float fillAlpha = 0.56f * tokens.areaFillAlphaScale;
-            for (int i = 0; i < n - 1; ++i)
-            {
-                const float t0 = (float) i / (float) (n - 1);
-                const float t1 = (float) (i + 1) / (float) (n - 1);
-                const float xA = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
-                const float xB = juce::jmap (t1, (float) plot.getX(), (float) plot.getRight());
-
-                const float cA = cancelToDisplay (cancelByBand[(size_t) i]);
-                const float cB = cancelToDisplay (cancelByBand[(size_t) (i + 1)]);
-                const float yA = baseY + cA * spanH;
-                const float yB = baseY + cB * spanH;
-
-                const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                const float a = std::pow (s, 0.88f);
-                if (a < 0.02f)
-                    continue;
-
-                const juce::Colour col = sampleRamp (sev, 0.5f * (cA + cB));
-
-                if (drawFill)
-                {
-                    juce::Path p;
-                    p.startNewSubPath (xA, baseY);
-                    p.lineTo (xB, baseY);
-                    p.lineTo (xB, yB);
-                    p.lineTo (xA, yA);
-                    p.closeSubPath();
-
-                    g.setColour (col.withAlpha (a * fillAlpha));
-                    g.fillPath (p);
-                }
-
-                const float lineA = juce::jmin (1.0f, a * 1.25f);
-                if (strokeGlow)
-                {
-                    g.setColour (col.withAlpha (lineA * tokens.strokeGlowAlpha));
-                    g.drawLine (xA, yA, xB, yB, glowW);
-                }
-                g.setColour (col.withAlpha (lineA));
-                g.drawLine (xA, yA, xB, yB, lineW);
-                if (coreSheen)
-                {
-                    g.setColour (PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (lineA * sheenAlpha));
-                    g.drawLine (xA, yA, xB, yB, sheenW);
-                }
-            }
-
-            if (visualStyle == VisualStyle::curve)
-            {
-                for (int i = 0; i < n; i += 3)
-                {
-                    const float t = (float) i / (float) (n - 1);
-                    const float x = juce::jmap (t, (float) plot.getX(), (float) plot.getRight());
-                    const float cA = cancelToDisplay (cancelByBand[(size_t) i]);
-                    const float y = baseY + cA * spanH;
-                    const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                    const float a = std::pow (s, 0.88f);
-                    if (a < 0.03f)
-                        continue;
-                    const float lineA = juce::jmin (1.0f, a * 1.25f);
-                    drawCurveNode (x, y, sampleRamp (sev, cA).withAlpha (chromaKey ? 1.0f : lineA));
-                }
-            }
-        }
+            drawLiveTrace (baseY);
 
         if (peakHoldEnabled && (int) peakCancelByBand.size() == n)
         {
@@ -1929,8 +1937,8 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
             const float x   = juce::jmap ((float) i / (float) (n - 1), (float) plot.getX(), (float) plot.getRight());
             const float pan = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i]);
             const float s   = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-            const float a   = std::pow (s, 0.92f);
-            if (a < 0.02f) continue;
+            const float a   = readingEnergy (s, true);
+            if (a < kReadingGate) continue;
             const float y = cy - pan * halfH;
             float bx = x - barW * 0.5f;
             float bt = juce::jmin (cy, y);
@@ -1949,67 +1957,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
         }
     }
     else
-    {
-        for (int i = 0; i < n - 1; ++i)
-        {
-            const float t0 = (float) i / (float) (n - 1);
-            const float t1 = (float) (i + 1) / (float) (n - 1);
-            const float xA = juce::jmap (t0, (float) plot.getX(), (float) plot.getRight());
-            const float xB = juce::jmap (t1, (float) plot.getX(), (float) plot.getRight());
-            const float panA = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i]);
-            const float panB = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) (i + 1)]);
-            const float yA = cy - panA * halfH;
-            const float yB = cy - panB * halfH;
-
-            const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-            const float a = std::pow (s, 0.92f);
-            if (a < 0.02f)
-                continue;
-
-            const auto col = stereoMapColour (leftRamp, rightRamp, 0.5f * (panA + panB), s);
-            if (visualStyle == VisualStyle::fill)
-            {
-                juce::Path p;
-                p.startNewSubPath (xA, cy);
-                p.lineTo (xB, cy);
-                p.lineTo (xB, yB);
-                p.lineTo (xA, yA);
-                p.closeSubPath();
-                g.setColour (col.withAlpha (a * 0.42f * tokens.areaFillAlphaScale));
-                g.fillPath (p);
-            }
-            if (strokeGlow)
-            {
-                g.setColour (col.withAlpha (a * tokens.strokeGlowAlpha));
-                g.drawLine (xA, yA, xB, yB, glowW);
-            }
-            g.setColour (col.withAlpha (a));
-            g.drawLine (xA, yA, xB, yB, lineW);
-            if (coreSheen)
-            {
-                g.setColour (PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (a * sheenAlpha));
-                g.drawLine (xA, yA, xB, yB, sheenW);
-            }
-        }
-
-        if (visualStyle == VisualStyle::curve)
-        {
-            for (int i = 0; i < n; i += 3)
-            {
-                const float t = (float) i / (float) (n - 1);
-                const float x = juce::jmap (t, (float) plot.getX(), (float) plot.getRight());
-                const float pan = juce::jlimit (-1.0f, 1.0f, panByBand[(size_t) i]);
-                const float y = cy - pan * halfH;
-                const float s = juce::jlimit (0.0f, 1.0f, strengthByBand[(size_t) i]);
-                const float a = std::pow (s, 0.92f);
-                if (a < 0.03f)
-                    continue;
-                const auto nodeCol = stereoMapColour (leftRamp, rightRamp, pan,
-                                                      juce::jmin (1.0f, s + 0.20f)).withAlpha (chromaKey ? 1.0f : a);
-                drawCurveNode (x, y, nodeCol);
-            }
-        }
-    }
+        drawLiveTrace (cy);
 
     if (peakHoldEnabled && (int) peakPanByBand.size() == n)
     {

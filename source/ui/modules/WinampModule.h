@@ -42,6 +42,7 @@ public:
     bool requiresAlwaysFloating() const noexcept override    { return ! dockedInLayout_; }
     void setDockedInLayout (bool docked) noexcept override   { dockedInLayout_ = docked; }
     bool isDockedInLayout() const noexcept                   { return dockedInLayout_; }
+    void setFloatingFocusMode (bool active) noexcept          { floatingFocusMode_ = active; }
     bool hitTest (int x, int y) override;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
@@ -123,23 +124,24 @@ public:
     static constexpr ClassicDragTarget decideClassicMouseDownTarget (y2k::winamp::DeckId deck,
                                                                      y2k::winamp::HitZone zone,
                                                                      bool altDown,
-                                                                     bool layoutLocked) noexcept
+                                                                     bool layoutLocked,
+                                                                     bool moveAsUnit = false) noexcept
     {
         if (deck == y2k::winamp::DeckId::none)
             return ClassicDragTarget::none;
 
         // Alt + Left-Drag on ANY Winamp deck (Main, EQ, or Playlist) always moves the
         // entire Winamp assembly together as a rigid cluster (bypassing controls & sub-deck detach).
-        if (altDown)
-            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
-
-        if (zone == y2k::winamp::HitZone::mainTitleBar)
-            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
+        if (altDown || zone == y2k::winamp::HitZone::mainTitleBar)
+            return layoutLocked && ! moveAsUnit ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
 
         if (zone == y2k::winamp::HitZone::eqTitleBar
             || zone == y2k::winamp::HitZone::plTitleBar
             || zone == y2k::winamp::HitZone::coverTitleBar)
+        {
+            if (moveAsUnit) return ClassicDragTarget::moveEntireCluster;
             return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::redockSubDeck;
+        }
 
         if (zone == y2k::winamp::HitZone::plResizeGrip)
             return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::resizePlaylist;
@@ -557,12 +559,13 @@ private:
     void showPlSelMenu (juce::Rectangle<int> anchorScreenRect);
     void showPlMiscMenu (juce::Rectangle<int> anchorScreenRect);
     void showPlListMenu (juce::Rectangle<int> anchorScreenRect);
-    void launchAddAudioFilesDialog();
-    void launchAddFolderDialog();
+    void launchAddAudioFilesDialog (juce::Rectangle<int> anchorScreenRect);
+    void launchAddFolderDialog (juce::Rectangle<int> anchorScreenRect);
     void launchLoadPlaylistDialog();
     void launchSavePlaylistDialog();
-    void launchOpenRadioUrlDialog();
-    void showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles);
+    void launchOpenRadioUrlDialog (juce::Rectangle<int> anchorScreenRect = {});
+    void showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles,
+                                    juce::Rectangle<int> anchorScreenRect = {});
     int  playlistTrackIndexAtLocalPos (juce::Point<int> localPos, const ClusterHit& hit) const noexcept;
 
     void setMarqueeStatus (const juce::String& text, double holdSec = 2.0);
@@ -691,6 +694,8 @@ private:
     bool              hadActiveToast_      = false;
     bool              previewOnly_                   = false;
     bool              dockedInLayout_                = false;
+    bool              floatingFocusMode_             = false;
+    bool moveAsUnitInFocus() const noexcept { return floatingFocusMode_ && isFloating(); }
     bool              followSystemPlaying_                 = false;
     bool              userRemovedSystemFollowEntry_        = false;
     // The slot is empty for the ordinary edition and for preview renderers.

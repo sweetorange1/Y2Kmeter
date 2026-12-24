@@ -56,6 +56,60 @@ void ComponentDragger::dragComponent (Component* const componentToDrag, const Mo
 
     if (componentToDrag != nullptr)
     {
+       #if JUCE_WINDOWS
+        // [Y2Kmeter patch] A dragged desktop window can straddle overlapping
+        // logical displays. Keep the grab point in the HWND's client space.
+        if (componentToDrag->isOnDesktop() && constrainer == nullptr && e.source.isMouse())
+        {
+            const auto hwnd = static_cast<HWND> (componentToDrag->getWindowHandle());
+            if (hwnd != nullptr && isPerMonitorDPIAwareWindow (hwnd)
+                && (GetWindowLongPtrW (hwnd, GWL_STYLE) & WS_CHILD) == 0)
+            {
+                const auto scale = (float) (componentToDrag->getPeer()->getPlatformScaleFactor()
+                                            * Desktop::getInstance().getGlobalScaleFactor());
+                POINT cursor {};
+                if (! GetCursorPos (&cursor))
+                {
+                    const auto pos = (e.getEventRelativeTo (componentToDrag).position * scale).roundToInt();
+                    cursor = { pos.x, pos.y };
+                    if (! ClientToScreen (hwnd, &cursor))
+                        return;
+                }
+                // SetWindowPos may synchronously generate another drag and
+                // WM_DPICHANGED. Never nest moves for the same peer.
+                static thread_local HWND movingWindow = nullptr;
+                if (movingWindow == hwnd)
+                    return;
+                const ScopedValueSetter<HWND> moving (movingWindow, hwnd);
+                const Component::SafePointer<Component> safe (componentToDrag);
+                const auto grip = mouseDownWithinTarget.toFloat();
+                const auto moveToCursor = [&] (float clientScale)
+                {
+                    RECT boundsPx {};
+                    POINT client {};
+                    if (! GetWindowRect (hwnd, &boundsPx) || ! ClientToScreen (hwnd, &client))
+                        return;
+                    const auto grab = (grip * clientScale).roundToInt();
+                    const auto dx = cursor.x - client.x - grab.x, dy = cursor.y - client.y - grab.y;
+                    if (dx != 0 || dy != 0)
+                        SetWindowPos (hwnd, nullptr, boundsPx.left + dx, boundsPx.top + dy, 0, 0,
+                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+                };
+                moveToCursor (scale);
+                // Correct the grab point once if the window changed DPI.
+                // Re-check lifetime first because the move can run callbacks.
+                if (safe != nullptr && safe->isOnDesktop() && safe->getWindowHandle() == hwnd)
+                    if (auto* peer = safe->getPeer())
+                    {
+                        const auto next = (float) (peer->getPlatformScaleFactor()
+                                                   * Desktop::getInstance().getGlobalScaleFactor());
+                        if (! approximatelyEqual (next, scale))
+                            moveToCursor (next);
+                    }
+                return;
+            }
+        }
+       #endif
         auto bounds = componentToDrag->getBounds();
 
         // If the component is a window, multiple mouse events can get queued while it's in the same position,

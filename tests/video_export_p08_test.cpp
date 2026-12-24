@@ -2984,12 +2984,27 @@ void testGm7ApprovedUxOptimizations (const juce::File& tempDir, const juce::File
                        "UX7-#11a PresetAccordionState exposes Restore entry, active preset badge, and wireframe tiles");
 
                 y2k::ui::PresetAccordionPopup popup (accState, nullptr, nullptr);
-                popup.setSearchQueryText (juce::String::fromUTF8 ("扒谱"));
+                const auto transcriber = juce::String::fromUTF8 ("扒谱");
+                popup.setSearchQueryText (transcriber);
                 const auto zhRows = popup.getState().buildVisibleRows();
-                bool foundTranscriber = false;
-                for (const auto& r : zhRows)
-                    if (r.actionId > 0) foundTranscriber = true;
-                check (foundTranscriber && zhRows.size() >= 5 && zhRows.size() <= 16,
+                // Verify every result and its order against the current catalogue.
+                // New layouts containing Harmonic Roll are valid matches too.
+                std::vector<int> expectedIds, actualIds;
+                for (const auto& group : accState.groups)
+                    for (const auto& item : group.items)
+                        if (group.title.contains (transcriber) || item.label.contains (transcriber)
+                            || item.searchKeywords.contains (transcriber) || item.moduleSummary.contains (transcriber)
+                            || item.formFactorTag.contains (transcriber))
+                            expectedIds.push_back (item.id);
+                for (const auto& row : zhRows)
+                    actualIds.push_back (row.actionId);
+                const auto found = [&] (ModuleWorkspace::LayoutPreset preset)
+                {
+                    return std::find (actualIds.begin(), actualIds.end(), (int) preset) != actualIds.end();
+                };
+                check (actualIds == expectedIds && found (ModuleWorkspace::LayoutPreset::transcriberStudio)
+                       && found (ModuleWorkspace::LayoutPreset::fullTranscriberPolar)
+                       && ! found (ModuleWorkspace::LayoutPreset::mixingConsole),
                        "UX7-#11b Instant Chinese keyword search ('扒谱') finds matching transcriber presets across all groups",
                        "matches=" + juce::String ((int) zhRows.size()));
 

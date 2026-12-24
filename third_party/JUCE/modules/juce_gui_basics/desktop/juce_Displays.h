@@ -206,6 +206,14 @@ public:
     */
     const Display* getDisplayForComponent (const Component* comp) const noexcept;
 
+   #if JUCE_WINDOWS
+    /** [Y2Kmeter patch] Map an owner-relative screen rectangle onto the desktop
+        display containing the control. The optional anchor selects the display
+        when the requested popup position is offset from the original control. */
+    const Display* getDisplayForScreenAnchor (const Component* owner, Rectangle<int>& screenArea,
+                                              Rectangle<int> displayAnchor = {}) const noexcept;
+   #endif
+
     /** Returns the Display object representing the display acting as the user's main screen, or nullptr
         if there are no connected displays.
     */

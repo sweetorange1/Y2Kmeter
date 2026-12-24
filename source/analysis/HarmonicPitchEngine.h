@@ -391,7 +391,8 @@ public:
                 const float fEst = ((float) k + delta) * bHz;
                 const float aEst = std::exp (l0 - 0.25f * (lm - lp) * delta);
 
-                if (fEst >= fLoAccept && fEst < fHiAccept)
+                if (fEst >= fLoAccept && fEst < fHiAccept
+                    && std::isfinite (aEst) && std::isfinite (prominenceRatio))
                     dstPeaks.push_back ({ fEst, aEst, aEst, std::pow (aEst, 0.67f), prominenceRatio });
             }
         };
@@ -407,6 +408,8 @@ public:
 
             auto sampleEnvAt = [] (const float* magArr, int totalB, float bHz, float fHz, int halfSpanBins) noexcept -> float
             {
+                if (! std::isfinite (fHz) || ! std::isfinite (bHz) || bHz <= 0.0f)
+                    return 0.0f;
                 const int c = std::clamp ((int) std::lround (fHz / bHz), 1, totalB - 2);
                 const int lo = std::max (1, c - halfSpanBins);
                 const int hi = std::min (totalB - 2, c + halfSpanBins);

@@ -316,10 +316,12 @@ public:
     //   Green Screen 自动跳过未点亮格）
     static void appendStyledBarCell (std::vector<float>& v, juce::Rectangle<float> rect,
                                      juce::Colour col, bool lit, float pulse = 0.0f);
-    // 风格化折线（tokens.strokeGlowPass 为 true 时先叠宽柔光底带，再画平滑抗锯齿主线条；
-    //   不做像素阶梯吸附，确保斜线/曲线/圆弧在所有风格下柔滑无锯齿）
+    // 风格化折线。edgeWidth 是边缘透明度过渡的逻辑宽度，传入一个物理像素可为细线抗锯齿。
+    // 默认沿用实色带，避免其他波形和网格增加顶点开销。
+    // 传入 count 个独立的 pointColours 可让同一条连续线逐点变色（替代 col）。
     static void appendStyledPolyline (std::vector<float>& v, const juce::Point<float>* pts,
-                                      int count, juce::Colour col, float width);
+                                      int count, juce::Colour col, float width, float edgeWidth = 0.0f,
+                                      const juce::Colour* pointColours = nullptr);
     // 风格化坐标网格线（Pixel XP 像素点阵 / Modern 细实线 / Neon 科技虚线 /
     //   CRT 磷光标尺 / Green Screen 自动跳过）
     static void appendGridLine (std::vector<float>& v, float x0, float y0,

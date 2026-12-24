@@ -1449,6 +1449,8 @@ struct DesktopWallpaperModernMenuCompanion::Impl
             bar_->setSize (juce::jmax (160, juce::roundToInt (targetPx.w / dpiScale)), 34);
             bar_->addToDesktop (juce::ComponentPeer::windowIsTemporary
                                 | juce::ComponentPeer::windowIgnoresKeyPresses);
+            if (auto* peer = bar_->getPeer())
+                peer->setCurrentRenderingEngine (0);
         }
 
         if (labelProvider_)

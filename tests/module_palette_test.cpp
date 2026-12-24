@@ -11,6 +11,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -45,6 +46,58 @@ namespace
         {
             std::fprintf (stderr, "FAIL: %s\n", msg);
             ++gFailures;
+        }
+    }
+
+    void testPeakEnvelopeCoverage()
+    {
+        using Point = juce::Point<float>;
+        const Point steep[] { { 0.25f, 5.5f }, { 9.0f, 164.0f } };
+        const Point corners[] { steep[0], steep[1], steep[1], { 10.0f, 1.0f }, { 68.5f, 27.0f } };
+
+        // Integrate linearly interpolated alpha over each triangle. A feather
+        // should smooth the edge without thickening or dimming the envelope.
+        auto coverage = [] (const std::vector<float>& v)
+        {
+            double result = 0.0;
+            for (size_t i = 0; i + 17 < v.size(); i += 18)
+            {
+                const auto* t = v.data() + i;
+                const float area2 = std::abs ((t[6] - t[0]) * (t[13] - t[1])
+                                             - (t[7] - t[1]) * (t[12] - t[0]));
+                result += area2 * (t[5] + t[11] + t[17]) / 6.0;
+            }
+            return result;
+        };
+
+        for (const float alpha : { 0.55f, 0.62f })
+        {
+            const auto ink = PinkXP::ink.withAlpha (alpha);
+            std::vector<float> solid;
+            GlDirectModuleBase::appendStyledPolyline (solid, steep, 2, ink, 1.1f);
+            const auto ref = coverage (solid);
+            for (const float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
+            {
+                std::vector<float> v;
+                GlDirectModuleBase::appendStyledPolyline (v, steep, 2, ink, 1.1f, 1.0f / scale);
+                check (ref > 0.0 && std::abs (coverage (v) - ref) < ref * 0.001,
+                       "StereoMap steep peak preserves integrated opacity at all DPI settings");
+                const auto delta = steep[1] - steep[0];
+                const Point normal = Point (-delta.y, delta.x) / delta.getDistanceFromOrigin();
+                bool left = false, right = false;
+                for (size_t i = 0; i + 5 < v.size(); i += 6)
+                {
+                    const auto d = Point (v[i], v[i + 1]) - steep[0];
+                    const float side = d.x * normal.x + d.y * normal.y;
+                    left  |= (v[i + 5] == 0.0f && side < 0.0f);
+                    right |= (v[i + 5] == 0.0f && side > 0.0f);
+                }
+                check (left && right, "StereoMap steep peak fades to transparent along both normals");
+                v.clear();
+                GlDirectModuleBase::appendStyledPolyline (v, corners, 5, ink, 1.1f, 1.0f / scale);
+                check (! v.empty() && v.size() % 18 == 0 && std::isfinite (coverage (v)),
+                       "StereoMap sharp turns and repeated points emit complete finite triangles");
+            }
         }
     }
 
@@ -282,6 +335,16 @@ namespace
             const auto saved3 = sg3.saveModuleSpecificState();
             Spectrogram3DModule sg3b (hub);
             sg3b.restoreModuleSpecificState (saved3);
+            auto badCamera = saved3.createCopy();
+            badCamera.setProperty ("camYaw", 1.0e30, nullptr);
+            badCamera.setProperty ("camPitch", std::numeric_limits<double>::quiet_NaN(), nullptr);
+            badCamera.setProperty ("camZoom", std::numeric_limits<double>::infinity(), nullptr);
+            sg3b.restoreModuleSpecificState (badCamera);
+            check (std::abs (sg3b.getCameraYawDeg()) <= 180.0f && sg3b.getCameraPitchDeg() == 32.0f
+                   && sg3b.getCameraZoom() == 1.0f, "Spectrogram3D restores extreme legacy camera data safely");
+            sg3b.setCameraAngles (-540.0f, 45.0f, 1.2f);
+            check (sg3b.getCameraYawDeg() == -180.0f && sg3b.getCameraPitchDeg() == 45.0f
+                   && sg3b.getCameraZoom() == 1.2f, "Spectrogram3D preserves signed half-turns and valid camera controls");
             check (juce::roundToInt (sg3b.getParamValue ("colourMode")) == 1, "Spectrogram3D roundtrip Dual Accent");
         }
 
@@ -905,6 +968,246 @@ namespace
     }
 }
 
+// Feed deterministic display bands directly: no FFT smoothing, audio device
+// or real GL context is needed to verify the contour independently of peaks.
+struct StereoMapRenderTest
+{
+    using Mode = StereoMapModule::Mode;
+    using Style = StereoMapModule::VisualStyle;
+
+    static void checkGradientEdges()
+    {
+        PinkXP::applySkin (PinkXP::SkinId::modern);
+        using Point = juce::Point<float>;
+        const Point pts[] { { 7.2f, 110.5f }, { 8.7f, 9.4f } };
+        const juce::Colour colours[] { juce::Colour (0xdb31efb2), juce::Colour (0xffea9152) };
+        for (float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
+        {
+            std::vector<float> v;
+            GlDirectModuleBase::appendStyledPolyline (v, pts, 2, juce::Colours::transparentBlack,
+                                                       2.0f, 1.0f / scale, colours);
+            const auto delta = pts[1] - pts[0];
+            const auto normal = Point (-delta.y, delta.x) / delta.getDistanceFromOrigin();
+            for (int end = 0; end < 2; ++end)
+            {
+                bool full = false, left = false, right = false;
+                for (size_t i = 0; i + 5 < v.size(); i += 6)
+                {
+                    auto d = Point (v[i], v[i + 1]) - pts[end];
+                    if (d.getDistanceFromOrigin() > 2.0f) continue;
+                    const auto c = colours[end];
+                    check (v[i + 2] == c.getFloatRed() && v[i + 3] == c.getFloatGreen() && v[i + 4] == c.getFloatBlue(),
+                           "StereoMap GL normal and fringe retain each endpoint colour");
+                    const float side = d.x * normal.x + d.y * normal.y;
+                    const float offset = (std::abs (side) - 1.0f) * scale;
+                    if (v[i + 5] == 0.0f && std::abs (offset - 0.5f) < 0.001f)
+                    {
+                        left |= side < 0.0f;
+                        right |= side > 0.0f;
+                    }
+                    full |= v[i + 5] == c.getFloatAlpha() && std::abs (offset + 0.5f) < 0.001f;
+                }
+                check (full && left && right, "StereoMap steep live line has one physical pixel of AA per side");
+            }
+        }
+    }
+
+    static void checkSparseTrace()
+    {
+        // A single active bin needs only the spans touching that bin, even
+        // when it is the first or last point of a 512-band plot.
+        std::vector<juce::Point<float>> points (512);
+        std::vector<juce::Colour> colours (512, juce::Colours::transparentBlack);
+        for (size_t i = 0; i < points.size(); ++i)
+            points[i] = { (float) i, 20.0f };
+        std::vector<float> v;
+        for (int active : { 0, 255, 511 })
+        {
+            colours[(size_t) active] = juce::Colours::cyan;
+            v.clear();
+            GlDirectModuleBase::appendStyledPolyline (v, points.data(), 512, juce::Colours::white,
+                                                       2.0f, 1.0f, colours.data());
+            const int first = juce::jmax (0, active - 1), last = juce::jmin (511, active + 1);
+            std::vector<float> edges;
+            GlDirectModuleBase::appendStyledPolyline (edges, points.data() + first, last - first + 1,
+                                                       juce::Colours::white, 2.0f, 1.0f, colours.data() + first);
+            check (! edges.empty() && v == edges,
+                   "StereoMap sparse GL keeps both adjacent fades without emitting silent spans");
+            colours[(size_t) active] = juce::Colours::transparentBlack;
+        }
+        v.clear();
+        GlDirectModuleBase::appendStyledPolyline (v, points.data(), 512, juce::Colours::white,
+                                                   2.0f, 1.0f, colours.data());
+        check (v.empty(), "StereoMap silent GL polyline emits no triangles");
+    }
+
+    static void checkSilenceTransition (StereoMapModule& map, Mode mode)
+    {
+        map.setVisible (true);
+        map.setMode (mode);
+        map.setVisualStyle (Style::curve);
+        map.setPeakHold (false);
+        map.buildGlSnapshot();
+        AnalyserHub::FrameSnapshot frame;
+        frame.activeMask = 1u << (int) AnalyserHub::Kind::Spectrum;
+        frame.dtSec = 0.001f;
+        map.onFrame (frame);
+        const auto quiet = map.getGlSnapshot();
+        if (map.strengthByBand.empty() || quiet == nullptr)
+        {
+            check (false, "StereoMap silence test requires initialised spectrum bands and GL snapshot");
+            return;
+        }
+
+        // The empty analyser decays this to 0.014784, still visible in both
+        // modes but below the old 0.015 early-out. A settled map must wake.
+        map.strengthByBand.assign (map.strengthByBand.size(), 0.0154f);
+        map.onFrame (frame);
+        const auto faint = map.getGlSnapshot();
+        check (! map.settledSilent_ && faint != nullptr && faint->vertices.size() > quiet->vertices.size(),
+               "StereoMap wakes from silence for the last visible weak readings");
+
+        frame.dtSec = 0.1f;
+        map.onFrame (frame);
+        const auto clear = map.getGlSnapshot();
+        check (map.settledSilent_ && clear != nullptr && clear->vertices == quiet->vertices && clear != faint,
+               "StereoMap publishes a clean background before it stops refreshing");
+        map.onFrame (frame);
+        check (map.getGlSnapshot() == clear, "StereoMap reuses the settled silent frame");
+    }
+
+    static void checkGradientReuse (StereoMapModule& map)
+    {
+        map.mode = Mode::pan;
+        map.visualStyle = Style::curve;
+        juce::Image image (juce::Image::ARGB, 240, 80, true);
+        juce::Graphics g (image);
+        for (int width : { 96, 192, 144 })
+        {
+            const int n = width == 144 ? 29 : 17;
+            map.panByBand.assign ((size_t) n, 0.25f);
+            map.strengthByBand.assign ((size_t) n, width == 192 ? 0.18f : 1.0f);
+            map.drawCurve (g, { 8, 8, width, 64 });
+            const auto& ramp = map.liveGradient_;
+            check (ramp.getNumColours() == n && ramp.point1.x == 8.0f && ramp.point2.x == (float) width + 8.0f
+                   && ramp.getColour (n / 2) == map.liveColours_[(size_t) n / 2],
+                   "StereoMap cached CPU gradient refreshes colours, geometry and band count");
+        }
+    }
+
+    static void checkLiveTrace (StereoMapModule& map, Mode mode, Style style)
+    {
+        map.mode = mode;
+        map.visualStyle = style;
+        map.peakHoldEnabled = false;
+        map.strengthByBand.assign (13, 0.18f);
+        map.panByBand.assign (13, 0.25f);
+        map.cancelByBand.assign (13, 0.125f);
+        map.panByBand[1] = -0.9f;
+        map.cancelByBand[1] = 0.49f;
+        map.strengthByBand[1] = 1.0f;
+        map.strengthByBand[11] = 0.0f;
+        const juce::Rectangle<int> plot (8, 8, 96, 64);
+        juce::Image image (juce::Image::ARGB, 112, 80, true);
+        {
+            juce::Graphics g (image);
+            g.fillAll (PinkXP::content);
+            map.drawCurve (g, plot);
+        }
+        if (map.livePoints_.size() != 13 || map.liveColours_.size() != 13)
+        {
+            check (false, "StereoMap CPU must draw every live sample even with peak hold off");
+            return;
+        }
+        const auto& p = map.livePoints_;
+        const float crest = mode == Mode::pan ? 40.0f + 0.9f * 32.0f : 9.0f + 0.98f * 63.0f;
+        check (p[1].x == 16.0f && std::abs (p[1].y - crest) < 0.001f
+               && p.front().x == 8.0f && p.back().x == 104.0f,
+               "StereoMap live trace retains original data positions at sharp turns and endpoints");
+        check (map.liveColours_[11].isTransparent() && map.liveColours_[1].isOpaque()
+               && map.liveColours_[4].getFloatAlpha() >= 0.8f && ! map.liveColours_[4].isOpaque(),
+               "StereoMap weak readings remain visible, stronger readings brighter and silent bands transparent");
+        check (wcagContrast (map.liveColours_[4], PinkXP::content) >= 4.4f,
+               "StereoMap live stroke colour must contrast with the canvas");
+        const int y = (int) std::floor (p[4].y);
+        check (wcagContrast (image.getPixelAt (44, y), PinkXP::content) >= 2.8f,
+               "StereoMap CPU weak live line is readable between nodes in curve and fill modes");
+
+        map.buildGlSnapshot();
+        const auto live = map.getGlSnapshot();
+        if (live == nullptr || live->segments.size() < 2)
+        {
+            check (false, "StereoMap live GL trace missing without peak hold");
+            return;
+        }
+        const auto& verts = live->vertices;
+        bool fadeEdge = false, liveColour = false;
+        const auto tint = map.liveColours_[4];
+        for (size_t i = (size_t) live->segments.back().offset * 6; i + 5 < verts.size(); i += 6)
+        {
+            if (std::abs (verts[i] - map.livePoints_[4].x) < 0.01f
+                && verts[i + 2] == tint.getFloatRed() && verts[i + 3] == tint.getFloatGreen()
+                && verts[i + 4] == tint.getFloatBlue())
+            {
+                fadeEdge |= verts[i + 5] == 0.0f;
+                liveColour |= verts[i + 5] == tint.getFloatAlpha();
+            }
+        }
+        check (fadeEdge && liveColour, "StereoMap GL fades the live colour to transparent at the edges");
+
+        map.peakPanByBand.assign (13, 0.75f);
+        map.peakCancelByBand.assign (13, 0.40f);
+        map.peakHoldEnabled = true;
+        map.buildGlSnapshot();
+        const auto withPeak = map.getGlSnapshot();
+        check (withPeak != nullptr && withPeak->vertices.size() > verts.size()
+               && std::equal (verts.begin(), verts.end(), withPeak->vertices.begin()),
+               "StereoMap peak draws above the complete unmodified live trace");
+        map.peakHoldEnabled = false;
+        map.strengthByBand.assign (13, 0.0f);
+        check (! map.prepareLiveTrace (plot), "StereoMap silence must not light the live baseline");
+    }
+
+    static void run()
+    {
+        using PinkXP::SkinId;
+        const auto skin = PinkXP::getCurrentSkin();
+        const auto theme = PinkXP::getCurrentThemeId();
+        const int pixel = PinkXP::getSkinVariant (SkinId::pinkXP);
+        const int metal = PinkXP::getSkinVariant (SkinId::chrome);
+        checkGradientEdges();
+        checkSparseTrace();
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+        StereoMapModule map (hub);
+        map.setSize (320, 168);
+        map.setGlHostAvailable (true);
+        checkSilenceTransition (map, Mode::pan);
+        checkSilenceTransition (map, Mode::cancel);
+        checkGradientReuse (map);
+        int styles = 0;
+        for (const auto& family : PinkXP::getAllSkins())
+        {
+            const bool dual = family.id == SkinId::pinkXP || family.id == SkinId::chrome;
+            for (int variant = 0; variant <= (dual ? 1 : 0); ++variant)
+            {
+                PinkXP::applySkinVariant (family.id, variant);
+                ++styles;
+                for (auto id : { PinkXP::ThemeId::blackPink, PinkXP::ThemeId::paperGrey })
+                {
+                    PinkXP::applyTheme (id);
+                    for (auto mode : { Mode::pan, Mode::cancel })
+                        for (auto style : { Style::curve, Style::fill })
+                            checkLiveTrace (map, mode, style);
+                }
+            }
+        }
+        check (styles == 9, "StereoMap checks all nine visual styles");
+        PinkXP::restoreSkin (skin, pixel, metal);
+        PinkXP::applyTheme (theme);
+    }
+};
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -912,6 +1215,8 @@ int main()
     testSerialization();
     testThemeAnchorsAndDualAccent();
     testDarkAndLightPolarityMonotonicity();
+    testPeakEnvelopeCoverage();
+    StereoMapRenderTest::run();
     testAllModulesParamsAndPersistence();
     testPerModuleFftRulesAndSharedDeduplication();
 

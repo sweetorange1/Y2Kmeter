@@ -117,7 +117,7 @@ private:
     void stopCapture();
 
     void ensureHistory (double sampleRate);
-    void appendFromFifo (double currentSampleRate);
+    void appendFromFifo();
     void appendHistory (const float* left, const float* right, int numSamples);
 
     // 手动录制（全部在采集线程执行，UI 线程只发请求 / 读状态）
@@ -130,6 +130,9 @@ private:
     // 无锁环形缓冲：先 L 后 R（fifoData[0 .. N) = L，[N .. 2N) = R）
     juce::AbstractFifo fifo { fifoCapacityPerChannel };
     std::vector<float> fifoData;
+    // Published and released by the same SPSC indices as the samples. A worker
+    // wake-up can span multiple device rates, even within one read region.
+    std::vector<double> fifoSampleRates;
 
     // 音频线程 → 采集/UI 线程
     std::atomic<bool>   captureEnabled      { false };

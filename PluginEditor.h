@@ -1094,8 +1094,6 @@ private:
     //   混合 DPI 多屏下 JUCE 的逻辑坐标在中缝两侧不连续，拖窗与吸附一律改走
     //   GetCursorPos / GetWindowRect / MonitorFromPoint 的物理像素。
     bool                 winDragPxActive = false;
-    juce::Rectangle<int> winDragStartRectPx;    // 按下时窗口物理矩形
-    juce::Point<int>     winDragStartCursorPx;  // 按下时光标物理位置
 
     // —— FPS 统计（通过内部 FrameListener 辅助类订阅 AnalyserHub）——
     //   为绕开 MSVC include guard 串扰问题，把 AnalyserHub 完整头封装在 .cpp

@@ -2904,6 +2904,25 @@ void Component::sendEnablementChangeMessage()
 }
 
 //==============================================================================
+#if JUCE_WINDOWS
+// [Y2Kmeter patch] Poll in the same client space as WM_MOUSEMOVE. A
+// straddling window has one DPI even when its buttons are on another screen.
+static std::optional<Point<float>> getClientMousePosition (const Component& target)
+{
+    if (auto* peer = target.getPeer())
+    {
+        const auto hwnd = static_cast<HWND> (peer->getNativeHandle());
+        POINT p {};
+        if (isPerMonitorDPIAwareWindow (hwnd) && GetCursorPos (&p) && ScreenToClient (hwnd, &p))
+        {
+            const auto scale = (float) (peer->getPlatformScaleFactor() * Desktop::getInstance().getGlobalScaleFactor());
+            return target.getLocalPoint (&peer->getComponent(), Point<float> ((float) p.x, (float) p.y) / scale);
+        }
+    }
+    return {};
+}
+#endif
+
 bool Component::isMouseOver (bool includeChildren) const
 {
     if (! MessageManager::getInstance()->isThisTheMessageThread())
@@ -2913,10 +2932,23 @@ bool Component::isMouseOver (bool includeChildren) const
     {
         auto* c = ms.getComponentUnderMouse();
 
-        if (c != nullptr && (c == this || (includeChildren && isParentOf (c))))
-            if (ms.isDragging() || ! (ms.isTouch() || ms.isPen()))
-                if (c->reallyContains (c->getLocalPoint (nullptr, ms.getScreenPosition()), false))
-                    return true;
+        if (c != nullptr && (c == this || (includeChildren && isParentOf (c)))
+            && (ms.isDragging() || ! (ms.isTouch() || ms.isPen())))
+        {
+            // Keep hover and button-up hit tests in the same client space
+            // as the down event on a window spanning different DPI scales.
+           #if JUCE_WINDOWS
+            if (ms.isMouse())
+                if (const auto position = getClientMousePosition (*c))
+                {
+                    if (c->reallyContains (*position, false))
+                        return true;
+                    continue;
+                }
+           #endif
+            if (c->reallyContains (c->getLocalPoint (nullptr, ms.getScreenPosition()), false))
+                return true;
+        }
     }
 
     return false;
@@ -2957,6 +2989,10 @@ bool JUCE_CALLTYPE Component::isMouseButtonDownAnywhere() noexcept
 
 Point<int> Component::getMouseXYRelative() const
 {
+   #if JUCE_WINDOWS
+    if (const auto position = getClientMousePosition (*this))
+        return position->roundToInt();
+   #endif
     return getLocalPoint (nullptr, Desktop::getMousePositionFloat()).roundToInt();
 }
 

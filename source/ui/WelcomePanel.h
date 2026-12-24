@@ -40,6 +40,7 @@ private:
     y2k::ui::LanguageDropdownBox language;
     struct ActionButton final : juce::TextButton
     {
+        bool advancesSetup = false;
         void paintButton (juce::Graphics&, bool, bool) override;
     };
     ActionButton file, source, back, next, resetButton, more, skip, output, match;

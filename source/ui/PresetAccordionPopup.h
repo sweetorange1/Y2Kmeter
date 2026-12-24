@@ -23,6 +23,26 @@
 namespace y2k::ui
 {
 
+namespace preset_popup
+{
+    using popup_guard::toLogical;
+
+    struct Slot
+    {
+        juce::Rectangle<int> bounds;
+        bool opensUp = false;
+
+        juce::Rectangle<int> forHeight (int height) const noexcept
+        {
+            // Keep the upper edge stationary while the user clicks through groups.
+            return opensUp ? bounds : bounds.withHeight (juce::jmin (height, bounds.getHeight()));
+        }
+    };
+
+    Slot chooseSlot (juce::Rectangle<int> anchor, juce::Rectangle<int> workArea,
+                     int width, int desiredHeight) noexcept;
+}
+
 enum class PresetAccordionIcon : int
 {
     none = 0,
@@ -475,7 +495,7 @@ public:
     // Test seams: local row bounds (scroll-adjusted) + the dedicated outside-click Desktop listener
     juce::Rectangle<int> getGroupHeaderBoundsForTest (int groupIndex) const noexcept;
     juce::Rectangle<int> getPresetItemBoundsForTest (int groupIndex, int itemIndex) const noexcept;
-    juce::Rectangle<int> getBackdropHeaderBoundsForTest() const noexcept { return backdropHeaderBounds_; }
+    juce::Rectangle<int> getBackdropHeaderBoundsForTest() const noexcept;
     juce::Rectangle<int> getBackdropOptionsRowBoundsForTest() const noexcept;
     bool                 isBackdropOptionsFlyoutVisibleForTest() const noexcept;
     juce::Component*     getBackdropOptionsFlyoutComponentForTest() const noexcept;
@@ -525,8 +545,12 @@ private:
         PresetAccordionPopup& owner_;
     };
 
+    int  layoutTools (int innerX, int y, int innerW);
+    void paintTools (juce::Graphics&);
     void rebuildRowLayouts();
     void updatePopupDesktopBounds();
+    bool rowInView (int rowIndex) const noexcept;
+    void listScrolled();
     void updateHoverWireframePreview();
     void hideHoverWireframePreview();
     void updateHoverBackdropOptionsFlyout (bool forceImmediateShow = false);
@@ -546,6 +570,7 @@ private:
     void paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea);
     void triggerAction (int actionId);
     void revealGroup (int groupIndex);
+    void revealBackdrop();
     bool isPointerInteractingInside() const noexcept;
 
     class SearchInputEditor;
@@ -553,12 +578,13 @@ private:
     class BackdropOptionsFlyoutWindow;
     class FlyoutHoverGraceTimer;
     class PresetListContent;
+    class PresetListViewport;
 
     PresetAccordionState                        state_;
     std::function<void (int)>                   onActionSelected_;
     std::function<void()>                       onDismissed_;
     std::unique_ptr<SearchInputEditor>          searchEditor_;
-    std::unique_ptr<juce::Viewport>             listViewport_;
+    std::unique_ptr<PresetListViewport>         listViewport_;
     std::unique_ptr<PresetListContent>          listContent_;
     std::unique_ptr<WireframePreviewWindow>     previewWindow_;
     std::unique_ptr<BackdropOptionsFlyoutWindow> backdropFlyout_;
@@ -572,7 +598,7 @@ private:
     std::vector<RowLayout>              rowLayouts_;
     int                                 separatorY_           = -1;
     int                                 stickyHeaderBottomY_  = 0;
-    int                                 contentHeight_        = 0;
+    bool                                scrollTools_          = false;
     int                                 hoveredRow_           = -1;
     int                                 hoveredHeaderUtilIdx_ = -1;
     bool                                desktopPopup_         = false;
@@ -580,7 +606,7 @@ private:
     bool                                updatingBounds_       = false;
     bool                                globalListenerAdded_  = false;
     juce::Rectangle<int>                        anchorScreenRc_;
-    juce::Rectangle<int>                        popupSlot_; // fixed origin and height limit for this opening
+    preset_popup::Slot                          popupSlot_;
     juce::Rectangle<int>                        displayAreaRc_;
     y2k::ui::popup_guard::ResolvedSingleMonitor targetMonitor_;
     OutsideClickDismissListener                 outsideClickListener_ { *this };

@@ -49,6 +49,7 @@ struct ResolvedSingleMonitor
     juce::Point<int>               topLeftPhysical { 0, 0 };
     double                         scale           = 1.0;
     bool                           hasPhysicalInfo = false;
+    juce::Rectangle<int>           requestedPopupBounds;
 };
 
 // 纯几何单屏钳制（同时适用于逻辑 DIP 与物理像素，100% 单测可验证）：
@@ -348,6 +349,37 @@ inline ResolvedSingleMonitor resolveSingleMonitor (const juce::Component* anchor
     return out;
 }
 
+inline juce::Rectangle<int> toLogical (juce::Rectangle<int> physical, const ResolvedSingleMonitor& mon) noexcept
+{
+    const auto scale = mon.scale > 0.1 ? mon.scale : 1.0;
+    return ((physical - mon.topLeftPhysical).toDouble() / scale).toNearestInt() + mon.logicalTotalArea.getPosition();
+}
+
+// The screen coordinates of a child are relative to its top-level HWND's DPI.
+// Convert once, before choosing a side or clamping a popup to its display.
+inline ResolvedSingleMonitor resolveAnchor (const juce::Component* source, juce::Rectangle<int>& screenRect)
+{
+   #if JUCE_WINDOWS
+    if (source != nullptr && source->getWindowHandle() != nullptr)
+    {
+        if (screenRect.isEmpty())
+            screenRect = source->getScreenBounds();
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        if (! screenRect.isEmpty())
+            if (const auto* d = displays.getDisplayForScreenAnchor (source, screenRect))
+            {
+                const POINT point { d->topLeftPhysical.x, d->topLeftPhysical.y };
+                auto* monitor = ::MonitorFromPoint (point, MONITOR_DEFAULTTONULL);
+                auto mon = resolveSingleMonitor (source, screenRect, monitor);
+                if (monitor != nullptr && mon.hasPhysicalInfo && mon.physicalTotalArea.getPosition() == mon.topLeftPhysical)
+                    mon.logicalWorkArea = toLogical (mon.physicalWorkArea, mon);
+                return mon;
+            }
+    }
+   #endif
+    return resolveSingleMonitor (source, screenRect);
+}
+
 inline void pinWindowToSingleMonitor (juce::Component& topWindow, const ResolvedSingleMonitor& mon)
 {
     topWindow.getProperties().set ("y2kAnchorMonitorPhysX", mon.topLeftPhysical.x);
@@ -472,7 +504,8 @@ inline ResolvedSingleMonitor placeTopLevelWindowOnSingleMonitor (juce::Component
                                                                  int marginLogicalPx = 10,
                                                                  void* explicitWin32HMonitor = nullptr)
 {
-    const auto mon = resolveSingleMonitor (anchorComponent, anchorLogicalBounds, explicitWin32HMonitor);
+    auto mon = explicitWin32HMonitor != nullptr ? resolveSingleMonitor (anchorComponent, anchorLogicalBounds, explicitWin32HMonitor)
+                                               : resolveAnchor (anchorComponent, anchorLogicalBounds);
     pinWindowToSingleMonitor (topWindow, mon);
 
     const auto targetBounds = centerRectInSingleMonitorWorkArea (
@@ -498,6 +531,7 @@ inline ResolvedSingleMonitor placeTopLevelWindowOnSingleMonitor (juce::Component
         }
     }
 
+    mon.requestedPopupBounds = targetBounds;
     topWindow.setBounds (targetBounds);
     if (topWindow.isOnDesktop())
         enforceWin32PhysicalSingleMonitorWorkArea (topWindow, &mon, juce::jmax (4, marginLogicalPx));
@@ -512,7 +546,8 @@ inline ResolvedSingleMonitor placeTopLevelWindowRectOnSingleMonitor (juce::Compo
                                                                      int marginLogicalPx = 8,
                                                                      void* explicitWin32HMonitor = nullptr)
 {
-    const auto mon = resolveSingleMonitor (anchorComponent, anchorLogicalBounds, explicitWin32HMonitor);
+    auto mon = explicitWin32HMonitor != nullptr ? resolveSingleMonitor (anchorComponent, anchorLogicalBounds, explicitWin32HMonitor)
+                                               : resolveAnchor (anchorComponent, anchorLogicalBounds);
     pinWindowToSingleMonitor (topWindow, mon);
 
     const auto targetBounds = clampRectToSingleMonitorWorkArea (desiredLogicalRect, mon.logicalWorkArea, marginLogicalPx);
@@ -533,6 +568,7 @@ inline ResolvedSingleMonitor placeTopLevelWindowRectOnSingleMonitor (juce::Compo
         }
     }
 
+    mon.requestedPopupBounds = targetBounds;
     topWindow.setBounds (targetBounds);
     if (topWindow.isOnDesktop())
         enforceWin32PhysicalSingleMonitorWorkArea (topWindow, &mon, juce::jmax (4, marginLogicalPx));
@@ -549,6 +585,13 @@ inline void finalizeTopLevelPopupPlacement (juce::Component& topWindow,
                                             bool keepMonitorPinned = false,
                                             int marginPhysPx = 8) noexcept
 {
+   #if JUCE_WINDOWS
+    // Windows may shrink an already positioned window when its first peer
+    // negotiates a different DPI. A work-area clamp alone won't recover it.
+    if (topWindow.isOnDesktop() && ! mon.requestedPopupBounds.isEmpty()
+        && topWindow.getBounds() != mon.requestedPopupBounds)
+        topWindow.setBounds (mon.requestedPopupBounds);
+   #endif
     enforceWin32PhysicalSingleMonitorWorkArea (topWindow, &mon, marginPhysPx);
     if (! keepMonitorPinned)
         unpinWindowSingleMonitorForInteractiveDrag (topWindow);

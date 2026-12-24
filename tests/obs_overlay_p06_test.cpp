@@ -610,6 +610,245 @@ void testPowerThrottleCaptureProtection()
 //   根因：旧版把 popup 自身注册为 Desktop 全局鼠标监听器 -> JUCE internalMouseUp 先调 this->mouseUp，
 //         再对全局监听器以同一事件调用第二次 mouseUp -> toggleGroupAt 连执行 2 次（展开 -> 立刻折叠）。
 // ==========================================================
+#if JUCE_WINDOWS
+// Exercise a real title bar on the smaller-DPI side of a seam while the
+// majority of the window belongs to its neighbour. Never move the OS cursor.
+void testStraddlingEditor (Y2KmeterAudioProcessorEditor& editor)
+{
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_POPUP_DISPLAYS", {}) != "1")
+        return;
+
+    const auto displays = juce::Desktop::getInstance().getDisplays().displays;
+    const auto pixels = [] (const juce::Displays::Display& d)
+    {
+        return (d.totalArea.withZeroOrigin().toDouble() * d.scale).toNearestInt() + d.topLeftPhysical;
+    };
+    for (const auto& upper : displays)
+    for (const auto& lower : displays)
+    {
+        const auto a = pixels (upper), b = pixels (lower);
+        const int left = juce::jmax (a.getX(), b.getX());
+        if (upper.scale >= lower.scale || std::abs (a.getBottom() - b.getY()) > 1
+            || juce::jmin (a.getRight(), b.getRight()) - left < 1300 || b.getHeight() < 720)
+            continue;
+
+        juce::Component host;
+        host.setOpaque (true);
+        host.setBounds (lower.userArea.withSize (800, 540));
+        host.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+        host.setVisible (true);
+        const auto hwnd = static_cast<HWND> (host.getWindowHandle());
+        const auto position = [&] (int y)
+        {
+            ::SetWindowPos (hwnd, HWND_TOPMOST, left + 32, y, 1200, 800, SWP_NOACTIVATE);
+            pumpWin32MessagesForTest();
+        };
+        position (b.getY() - 160);
+        host.addAndMakeVisible (editor);
+        editor.setBounds (host.getLocalBounds());
+        pumpWin32MessagesForTest();
+        const auto scale = host.getPeer()->getPlatformScaleFactor();
+        RECT before {}, after {};
+        ::GetWindowRect (hwnd, &before);
+        const int x = (before.right - before.left) * 2 / 3;
+        const int y = juce::roundToInt (13.0 * scale);
+        POINT cursor {};
+        if (! ::GetCursorPos (&cursor)) // isolated desktop, event position drives the drag
+        {
+            ::SendMessageW (hwnd, WM_MOUSEMOVE, 0, MAKELPARAM (x, y));
+            ::SendMessageW (hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (x, y));
+            ::SendMessageW (hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (x + 42, y + 12));
+            ::SendMessageW (hwnd, WM_LBUTTONUP, 0, MAKELPARAM (x, y));
+            pumpWin32MessagesForTest();
+            ::GetWindowRect (hwnd, &after);
+            std::cout << "Title drag across seam at " << b.getY() << " moved "
+                      << after.left - before.left << "," << after.top - before.top << " physical px\n";
+            check (std::abs (after.left - before.left - 42) <= 1 && std::abs (after.top - before.top - 12) <= 1,
+                   "T5.S1 Main title moves the straddling editor by the physical drag distance");
+
+            if (a.getHeight() >= 900 && b.getHeight() >= 1100
+                && juce::approximatelyEqual (upper.scale, 1.0) && juce::approximatelyEqual (lower.scale, 1.5))
+            {
+                // A single captured gesture with no corrective motion between
+                // DPI switches. Pumping idle events here would release the
+                // simulated button on a non-interactive desktop.
+                position (b.getY() - 160);
+                editor.setBounds (host.getLocalBounds());
+                const auto grip = juce::Point<int> (480, 13);
+                const auto atScale = [grip] (double dpi)
+                {
+                    const auto point = (grip.toDouble() * dpi).roundToInt();
+                    return POINT { point.x, point.y };
+                };
+                const auto start = atScale (host.getPeer()->getPlatformScaleFactor());
+                POINT screen = start;
+                ::ClientToScreen (hwnd, &screen);
+                ::SendMessageW (hwnd, WM_MOUSEMOVE, 0, MAKELPARAM (start.x, start.y));
+                ::SendMessageW (hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM (start.x, start.y));
+                for (const int step : { -760, 560, -720, 560 })
+                {
+                    const POINT target { screen.x, b.getY() + step };
+                    auto client = target;
+                    ::ScreenToClient (hwnd, &client);
+                    ::SendMessageW (hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM (client.x, client.y));
+                    const auto dpi = host.getPeer()->getPlatformScaleFactor();
+                    auto actual = atScale (dpi);
+                    ::ClientToScreen (hwnd, &actual);
+                    std::cout << "DPI " << dpi << " target " << target.x << "," << target.y
+                              << " grip " << actual.x << "," << actual.y << "\n";
+                    check (juce::approximatelyEqual (dpi, step < 0 ? upper.scale : lower.scale)
+                           && std::abs (actual.x - target.x) <= 1 && std::abs (actual.y - target.y) <= 1,
+                           "T5.S1a Title grip stays under the pointer on each DPI switch");
+                }
+                ::SendMessageW (hwnd, WM_LBUTTONUP, 0, MAKELPARAM (start.x, start.y));
+                pumpWin32MessagesForTest();
+            }
+        }
+
+        // Put the trigger on the opposite screen from its HWND in both directions.
+        for (const bool onUpper : { true, false })
+        {
+            position (b.getY() - (onUpper ? 160 : 640));
+            position (b.getY() - (onUpper ? 160 : 640));
+            editor.setBounds (host.getLocalBounds());
+            const auto ownerScale = host.getPeer()->getPlatformScaleFactor();
+            const auto& target = onUpper ? upper : lower;
+            const auto rect = juce::Rectangle<int> (180, onUpper ? 14 : host.getHeight() - 42, 112, 22);
+            POINT origin { juce::roundToInt (rect.getX() * ownerScale), juce::roundToInt (rect.getY() * ownerScale) };
+            ::ClientToScreen (hwnd, &origin);
+            const auto area = host.localAreaToGlobal (rect);
+            auto adjusted = area;
+            const auto mon = y2k::ui::popup_guard::resolveAnchor (&host, adjusted);
+            check (mon.topLeftPhysical == target.topLeftPhysical && adjusted.getWidth() > 0,
+                   "T5.S2 Custom popups resolve the button display independently of their owner");
+            juce::PopupMenu menu;
+            for (int i = 1; i <= 5; ++i)
+                menu.addItem (i, "Choice " + juce::String (i));
+            auto options = juce::PopupMenu::Options().withTargetComponent (&host).withTargetScreenArea (area)
+                                 .withMinimumWidth (140).withStandardItemHeight (24);
+            menu.showMenuAsync (PinkXP::withFullScreenMenuArea (options, host), [] (int) {});
+            pumpWin32MessagesForTest();
+            auto* popup = juce::Component::getCurrentlyModalComponent();
+            RECT native {};
+            const bool found = popup && popup->getName() == "menu"
+                               && ::GetWindowRect (static_cast<HWND> (popup->getWindowHandle()), &native);
+            const auto distance = juce::jmin (std::abs (native.bottom - origin.y),
+                std::abs (native.top - origin.y - juce::roundToInt (rect.getHeight() * ownerScale)));
+            check (found && std::abs (native.left - origin.x) <= 2 && distance <= 3
+                   && native.bottom - native.top >= juce::roundToInt (120 * target.scale)
+                   && std::abs (popup->getPeer()->getPlatformScaleFactor() - target.scale) < 0.01,
+                   onUpper ? "T5.S3 A lower-screen owner opens its menu on the upper display"
+                           : "T5.S4 An upper-screen owner opens its menu on the lower display");
+            juce::PopupMenu::dismissAllActiveMenus();
+            pumpWin32MessagesForTest();
+
+            // Use the real scroll host, including addToDesktop on the side
+            // whose scale differs from the initial DPI of a new popup.
+            PalettePanel palette;
+            host.addAndMakeVisible (palette);
+            palette.setSize (660, 698);
+            const auto bounds = palette.floatingBoundsFor (adjusted, mon.logicalWorkArea);
+            palette.setFloating (true, &host, bounds, &mon);
+            pumpWin32MessagesForTest();
+            auto* viewport = dynamic_cast<juce::Viewport*> (palette.getTopLevelComponent());
+            RECT physical {};
+            const bool created = viewport != nullptr && viewport->getName() == "paletteViewport"
+                && ::GetWindowRect (static_cast<HWND> (viewport->getWindowHandle()), &physical);
+            check (created && std::abs (physical.left - origin.x) <= 2
+                   && std::abs (physical.right - physical.left - juce::roundToInt (bounds.getWidth() * target.scale)) <= 2
+                   && std::abs (physical.bottom - physical.top - juce::roundToInt (bounds.getHeight() * target.scale)) <= 2
+                   && physical.top >= mon.physicalWorkArea.getY() && physical.bottom <= mon.physicalWorkArea.getBottom(),
+                   "T5.S5 Real palette uses the trigger monitor and restores its requested size");
+            palette.setFloating (false);
+            check (palette.getParentComponent() == &host, "T5.S6 Closing a floating palette restores its parent");
+        }
+        host.removeChildComponent (&editor);
+        editor.setSize (1120, 680);
+    }
+}
+
+// Opt-in because these borderless hosts cover each monitor. Run on an isolated
+// Windows desktop. Compare native pixels, including the first WM_DPICHANGED.
+void testPresetOnEachDisplay (ModuleWorkspace& workspace)
+{
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_POPUP_DISPLAYS", {}) != "1")
+        return;
+
+    const auto directory = juce::SystemStats::getEnvironmentVariable ("Y2KM_FILTER_SCREENSHOTS", {});
+    const auto displays = juce::Desktop::getInstance().getDisplays().displays;
+    juce::StringArray visited;
+    for (const auto& display : displays)
+    {
+        const auto origin = display.topLeftPhysical;
+        const auto label = juce::String (origin.x) + "_" + juce::String (origin.y);
+        check (! visited.contains (label), "T5.D0 Unique display origin " + label);
+        visited.add (label);
+        const POINT inside { origin.x + 1, origin.y + 1 };
+        MONITORINFO mi {};
+        mi.cbSize = sizeof (mi);
+        if (! ::GetMonitorInfoW (::MonitorFromPoint (inside, MONITOR_DEFAULTTONULL), &mi))
+        {
+            check (false, "T5.D Display found at " + label);
+            continue;
+        }
+
+        juce::Component host, button;
+        host.addAndMakeVisible (button);
+        host.setBounds (display.userArea);
+        host.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+        host.setVisible (true);
+        const auto hwnd = static_cast<HWND> (host.getWindowHandle());
+        const auto& work = mi.rcWork;
+        ::SetWindowPos (hwnd, nullptr, work.left, work.top, work.right - work.left, work.bottom - work.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER);
+        pumpWin32MessagesForTest();
+        button.setBounds (host.getWidth() - 420, host.getHeight() - 30, 150, 22);
+        const double scale = host.getPeer()->getPlatformScaleFactor();
+        POINT expected { juce::roundToInt (button.getX() * scale), juce::roundToInt (button.getY() * scale) };
+        ::ClientToScreen (hwnd, &expected);
+
+        int selection = 0;
+        y2k::ui::PresetAccordionPopup menu (workspace.buildPresetAccordionState(),
+                                            [&] (int id) { selection = id; }, [] {});
+        menu.showAtScreenAnchor (button.getScreenBounds(), &host);
+        pumpWin32MessagesForTest();
+        const auto popup = static_cast<HWND> (menu.getWindowHandle());
+        RECT first {};
+        ::GetWindowRect (popup, &first);
+        const auto dx = first.left - expected.x;
+        const auto gap = expected.y - first.bottom;
+        std::cout << "Display " << label << " scale=" << scale
+                  << " button=" << expected.x << "," << expected.y
+                  << " popup=" << first.left << "," << first.top << " "
+                  << first.right - first.left << "x" << first.bottom - first.top
+                  << " offset=" << dx << " gap=" << gap << "\n";
+        check (first.left >= work.left && first.top >= work.top && first.right <= work.right
+               && first.bottom <= work.bottom && std::abs (dx) <= 2
+               && std::abs (gap - juce::roundToInt (2.0 * scale)) <= 2,
+               "T5.D1 Native popup meets the button on " + label);
+        const auto header = menu.getGroupHeaderBoundsForTest (0);
+        const bool clicked = ! header.isEmpty() && menu.getLocalBounds().contains (header.getCentre())
+                          && sendRealDesktopPeerClick (menu, header.getCentre());
+        pumpWin32MessagesForTest();
+        RECT expanded {};
+        ::GetWindowRect (popup, &expanded);
+        const auto item = menu.getPresetItemBoundsForTest (0, 0);
+        check (clicked && menu.getState().expandedGroupIndex == 0 && ::EqualRect (&first, &expanded)
+               && ! item.isEmpty() && menu.getLocalBounds().contains (item),
+               "T5.D2 Expand stays anchored and reveals items on " + label);
+        if (directory.isNotEmpty())
+            savePng (menu.createComponentSnapshot (menu.getLocalBounds()),
+                     juce::File (directory).getChildFile ("monitor-" + label + ".png"));
+        if (! item.isEmpty())
+            sendRealDesktopPeerClick (menu, item.getCentre());
+        pumpWin32MessagesForTest();
+        check (menu.isDismissed() && selection != 0 && selection == menu.getState().groups.front().items.front().id,
+               "T5.D3 Physical peer click selects and closes on " + label);
+        menu.dismiss();
+    }
+}
+#endif
+
 void testPresetAccordionRealDesktopPeerClicks()
 {
     loadFreshLanguageAndTypeface ("zh-CN");
@@ -624,6 +863,10 @@ void testPresetAccordionRealDesktopPeerClicks()
     }
     ed->setSize (1120, 680);
 
+   #if JUCE_WINDOWS
+    testStraddlingEditor (*ed);
+    testPresetOnEachDisplay (*ed->getWorkspace());
+   #endif
     const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
     const auto userArea = (primary != nullptr) ? primary->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
     const juce::Rectangle<int> anchor (userArea.getX() + 120, userArea.getY() + 60, 120, 24);
@@ -1785,7 +2028,15 @@ int main (int argc, char** argv)
 {
     // Keep the last completed check in redirected Windows CI logs, even on a crash.
     std::cout << std::unitbuf;
+   #if JUCE_WINDOWS
+    // JUCE only loads its per-monitor DPI functions for standalone applications.
+    // The console test never calls JUCEApplicationBase::main or this factory.
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_POPUP_DISPLAYS", {}) == "1")
+        juce::JUCEApplicationBase::createInstance = [] () -> juce::JUCEApplicationBase* { return nullptr; };
+   #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
+    WinampModule::setStickyProfileEnabled (false);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
 
     juce::File exportDir;
     juce::File refinementShotDir;

@@ -333,7 +333,8 @@ private:
 
 ShortCodeInputDialog::ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBounds,
                                             Callbacks callbacks,
-                                            const juce::String& initialText)
+                                            const juce::String& initialText,
+                                            const juce::Component* owner)
     : juce::DocumentWindow ("Import Desk Short Code",
                             PinkXP::face,
                             0,
@@ -352,7 +353,7 @@ ShortCodeInputDialog::ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBou
     const int w = PinkXP::ui (520);
     const int h = PinkXP::ui (236);
     const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
-        *this, w, h, anchorScreenBounds, nullptr, true /*centerAroundAnchor*/, 10);
+        *this, w, h, anchorScreenBounds, owner, true /*centerAroundAnchor*/, 10);
 
     addToDesktop (getDesktopWindowStyleFlags());
    #if JUCE_WINDOWS

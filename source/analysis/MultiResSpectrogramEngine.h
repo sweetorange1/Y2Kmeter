@@ -90,7 +90,7 @@ public:
 
     int step (float frameDtSec, float pixelsPerSecond, int cellPx) noexcept
     {
-        if (! std::isfinite (frameDtSec) || frameDtSec <= 0.0f)
+        if (! std::isfinite (frameDtSec) || frameDtSec <= 0.0f || ! std::isfinite (pixelsPerSecond))
             return 0;
 
         const float dt = std::clamp (frameDtSec, 0.001f, 0.1f);
@@ -105,9 +105,7 @@ public:
 
             if (dtCount_ >= 3)
             {
-                std::array<float, kWindowSize> sorted {};
-                for (std::size_t i = 0; i < dtCount_; ++i)
-                    sorted[i] = dtWindow_[i];
+                auto sorted = dtWindow_;
                 std::sort (sorted.begin(), sorted.begin() + (std::ptrdiff_t) dtCount_);
                 steadyDt_ = sorted[dtCount_ / 2];
             }

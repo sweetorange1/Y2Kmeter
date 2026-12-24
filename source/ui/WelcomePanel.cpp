@@ -1,7 +1,11 @@
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/StyleThumbnail.h"
 #include "source/ui/modules/WinampModule.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/i18n/Localisation.h"
 
 namespace y2k::onboarding
@@ -21,10 +25,76 @@ namespace
         g.setFont (PinkXP::SymbolGlyphs::buttonFont (text, size, juce::Font::bold));
         g.drawFittedText (text, bounds, align, lines, .65f);
     }
+
+    void drawAdvance (juce::Graphics& g, juce::Button& button, bool hover, bool down)
+    {
+        using namespace PinkXP;
+        const auto r = button.getLocalBounds();
+        if (r.isEmpty()) return;
+        const bool enabled = button.isEnabled();
+        const bool focus = enabled && button.hasKeyboardFocus (true);
+        const auto accent = Craft::readableAccentOn (sel, face, 2.4f);
+        const auto field = enabled ? accent.interpolatedWith (readableInkOn (accent), down ? .15f : hover ? .075f : 0.f)
+                                   : btnFace;
+        const auto pen = readableInkOn (field).withMultipliedAlpha (enabled ? 1.f : .56f);
+        if (PinkXP::Desktop::enabled())
+            PinkXP::Desktop::drawControl (g, r, field, down, hover, focus);
+        else if (Liquid::enabled())
+            Liquid::drawControl (g, r, field, down, hover);
+        else if (Paper::enabled())
+            Paper::drawControl (g, r, field, down, hover);
+        else
+            Craft::drawControlChrome (g, r, field, ! enabled ? ControlState::disabled
+                                                   : down ? ControlState::pressed
+                                                   : hover ? ControlState::hover : ControlState::normal);
+
+        const int h = r.getHeight();
+        const int pad = juce::jmin (r.getWidth() / 8, juce::jmax (4, h / 3));
+        const int arrow = juce::jmax (6, h * 2 / 5);
+        const int gap = juce::jmax (3, h / 4);
+        const int available = r.getWidth() - 2 * pad - arrow - gap;
+        if (available <= 0) return;
+
+        // Centre the label and vector arrow together. Keep both inside the caps
+        // when a long translation needs two lines or a reduced horizontal scale.
+        const auto text = button.getButtonText();
+        auto font = SymbolGlyphs::buttonFont (text, 10.5f, juce::Font::bold);
+        const int natural = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text));
+        const bool wrap = natural * .72f > available && text.containsChar (' ');
+        const int lineHeight = h - 2 * juce::jmax (3, h / 9);
+        const int lines = wrap ? 2 : 1;
+        if (font.getHeight() * lines > lineHeight) font.setHeight ((float) lineHeight / lines);
+        const int w = juce::jmin (available, natural + 2);
+        auto group = r.withSizeKeepingCentre (w + gap + arrow, lineHeight);
+        g.setColour (pen);
+        g.setFont (font);
+        g.drawFittedText (text, group.removeFromLeft (w), juce::Justification::centred, lines, .45f);
+        const auto a = group.removeFromRight (arrow).toFloat().reduced (1.f, 0.f);
+        const float x = a.getRight(), y = r.getHeight() * .5f, d = a.getWidth() * .42f;
+        juce::Path path;
+        path.startNewSubPath (a.getX(), y);
+        path.lineTo (x, y);
+        path.startNewSubPath (x - d, y - d);
+        path.lineTo (x, y);
+        path.lineTo (x - d, y + d);
+        g.strokePath (path, juce::PathStrokeType (juce::jmax (1.3f, h * .055f),
+                                                  juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (focus && ! PinkXP::Desktop::enabled())
+        {
+            const auto ring = r.toFloat().reduced (juce::jmax (3.f, h * .12f));
+            const bool pill = Liquid::enabled() || (Metal::enabled() && getSkinVariant (SkinId::chrome) == 1);
+            const float radius = pill ? ring.getHeight() * .5f : getSkinTokens().controlRadius;
+            if (radius > 0) g.drawRoundedRectangle (ring, radius, 1.f);
+            else            g.drawRect (ring, 1.f);
+        }
+    }
 }
 
 void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, bool down)
 {
+    if (advancesSetup)
+        return drawAdvance (g, *this, hover, down);
     auto r = getLocalBounds();
     const auto id = getComponentID();
     const bool primary = id == "welcome-next";
@@ -180,6 +250,8 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
     button (output, "welcome-system", [this] { selectInput (systemId); });
     button (back, "welcome-back", [this] { setPage (Page::input); });
     button (next, "welcome-next", [this] { advance(); });
+    next.advancesSetup = setup;
+    next.setWantsKeyboardFocus (true);
     button (skip, "welcome-skip", [this] { finish (false); });
     button (closeButton, "welcome-close", [this] { finish (false); });
     button (resetButton, "welcome-restore", [this]
@@ -195,7 +267,7 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
     });
     button (more, "welcome-more", [this]
     {
-        if (workspace != nullptr) workspace->showStyleOptions (more.getScreenBounds());
+        if (workspace != nullptr) workspace->showStyleOptions (more);
     });
     for (const auto& family : PinkXP::getAllSkins())
     {
@@ -250,8 +322,8 @@ void WelcomePanel::show()
        #endif
         tips = std::make_unique<juce::TooltipWindow> (this, 450);
     }
-    setVisible (true);
     followAnchor (true);
+    setVisible (true);
     toFront (true);
     grabKeyboardFocus();
 }
@@ -348,17 +420,27 @@ WelcomePanel::Rect WelcomePanel::desiredBounds (Rect anchor, Rect area) const
 void WelcomePanel::followAnchor (bool force)
 {
     if (workspace == nullptr) return;
-    const auto anchor = workspace->getScreenBounds();
-    auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (anchor);
-    if (display == nullptr || anchor.isEmpty()) return;
-    const auto area = display->userArea;
+    auto anchor = workspace->getScreenBounds();
+    if (anchor.isEmpty()) return;
+    const auto monitor = y2k::ui::popup_guard::resolveAnchor (workspace.getComponent(), anchor);
+    const auto area = monitor.logicalWorkArea;
+    if (area.isEmpty()) return;
     if (! force && anchor == previousAnchor && area == previousArea) return;
     previousAnchor = anchor;
     previousArea = area;
     zoom = juce::jmin (PinkXP::ui (100) / 100.0f, (area.getHeight() - 16) / 425.0f,
                        (area.getWidth() - 16) / 550.0f);
     zoom = juce::jmax (0.6f, zoom);
-    setBounds (desiredBounds (anchor, area));
+    y2k::ui::popup_guard::pinWindowToSingleMonitor (*this, monitor);
+    const auto bounds = desiredBounds (anchor, area);
+    setBounds (bounds);
+    if (isOnDesktop())
+    {
+        // A move to a different DPI can synchronously replace the requested bounds.
+        if (getBounds() != bounds)
+            setBounds (bounds);
+        y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &monitor, 4);
+    }
 }
 
 void WelcomePanel::resized()
@@ -466,31 +548,47 @@ void WelcomePanel::paint (juce::Graphics& g)
 
 void WelcomePanel::drawMeter (juce::Graphics& g)
 {
-    g.setColour (juce::Colour (0xff101014));
+    // Use the same meter base and peak zone as the instruments. The title-bar
+    // accent can be a completely different colour in a custom palette.
+    const auto surface = PinkXP::content;
+    const auto text = PinkXP::readableInkOn (surface);
+    const auto signal = y2k::palette::meterPrimaryOn (surface, 3.5f);
+    const auto peak = PinkXP::Craft::readableAccentOn (
+        y2k::palette::levelMeterZoneColour (y2k::palette::PaletteId::theme, 0.f, false), surface, 3.5f);
+    const auto idle = surface.interpolatedWith (signal, .18f);
+    g.setColour (surface);
     g.fillRect (meter);
+    g.setColour (text.withAlpha (.2f));
+    g.drawRect (meter);
     auto r = meter.reduced (unit (13), unit (8));
     auto status = r.removeFromTop (unit (24));
     auto device = status.removeFromRight (status.getWidth() * 42 / 100);
     auto name = lastSource == micId ? y2k::tr ("Microphone")
         : lastSource.startsWith ("app:") ? lastSource.substring (4) :
           lastSource == systemId ? y2k::tr ("System output") : y2k::tr ("Audio input");
-    label (g, name, device, 10.f, juce::Colour (0xffd2d0db), juce::Justification::centredRight);
+    label (g, name, device, 10.f, text, juce::Justification::centredRight);
     label (g, levels.audible ? y2k::tr ("Sound detected") : y2k::tr ("Waiting for sound"), status, 11.f,
-           levels.audible ? juce::Colour (0xff80f0c1) : juce::Colours::white);
+           levels.audible ? y2k::palette::meterPrimaryOn (surface, 4.5f) : text);
     const int h = r.getHeight() / 2;
     for (int row = 0; row < 2; ++row)
     {
         auto line = r.removeFromTop (h);
-        label (g, row == 0 ? "L" : "R", line.removeFromLeft (unit (19)), 10.f, juce::Colours::white);
+        label (g, row == 0 ? "L" : "R", line.removeFromLeft (unit (19)), 10.f, text);
         const float value = row == 0 ? levels.left : levels.right;
-        const int n = 44;
+        constexpr int n = 44;
+        const int lit = juce::roundToInt (n * value);
         for (int i = 0; i < n; ++i)
         {
-            g.setColour (i < juce::roundToInt (n * value)
-                ? (i >= n - 2 ? juce::Colour (0xffff8459) : juce::Colour (0xffff84b7))
-                : juce::Colour (0xff38303b));
-            g.fillRect (line.getX() + line.getWidth() * i / n, line.getY() + unit (3),
-                        juce::jmax (1, line.getWidth() / n - unit (2)), h - unit (6));
+            const int x = line.getX() + line.getWidth() * i / n;
+            const int end = line.getX() + line.getWidth() * (i + 1) / n;
+            const Rect cell { x, line.getY() + unit (3), juce::jmax (1, end - x - unit (2)), h - unit (6) };
+            if (i < lit)
+                PinkXP::Craft::drawMeterCell (g, cell, i >= n - 2 ? peak : signal, true);
+            else
+            {
+                g.setColour (idle);
+                g.fillRect (cell);
+            }
         }
     }
 }

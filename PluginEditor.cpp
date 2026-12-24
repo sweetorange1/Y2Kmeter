@@ -4401,6 +4401,62 @@ ModulePanel* Y2KmeterAudioProcessorEditor::getFloatingModuleForTest (int index) 
     return (wnd != nullptr) ? wnd->getHostedModule() : nullptr;
 }
 
+namespace
+{
+    // Compare the canvas, floating window and pointer in the workspace HWND's
+    // coordinate system. Screen coordinates of two peers can overlap even when
+    // their physical displays don't, which used to trigger docking at a distance.
+    juce::Rectangle<int> floatingRectOnWorkspaceScreen (juce::Component& workspace,
+                                                         juce::Component& window,
+                                                         juce::Point<int>* pointer = nullptr)
+    {
+       #if JUCE_WINDOWS
+        auto* top = workspace.getTopLevelComponent();
+        const auto hwnd = y2kGetWindowHwnd (top);
+        const auto rect = y2kGetWindowRectPx (&window);
+        POINT origin {};
+        if (hwnd != nullptr && ! rect.isEmpty() && ! y2kScreenSimulationActive()
+            && ::ClientToScreen (hwnd, &origin))
+        {
+            const auto scale = top->getPeer()->getPlatformScaleFactor() * juce::Desktop::getInstance().getGlobalScaleFactor();
+            const juce::Point<int> pxOrigin ((int) origin.x, (int) origin.y);
+            const auto logicalOrigin = top->getScreenBounds().getPosition();
+            juce::Point<int> cursor;
+            if (pointer != nullptr && y2kGetCursorPosPx (cursor))
+                *pointer = ((cursor - pxOrigin).toDouble() / scale).roundToInt() + logicalOrigin;
+            return ((rect - pxOrigin).toDouble() / scale).toNearestInt() + logicalOrigin;
+        }
+       #else
+        juce::ignoreUnused (workspace, pointer);
+       #endif
+        return window.getScreenBounds();
+    }
+
+    void followFloatingGrab (juce::Component& window, juce::Point<int> cursorScreen, juce::Point<int> grab)
+    {
+       #if JUCE_WINDOWS
+        juce::Point<int> cursor;
+        if (! y2kScreenSimulationActive() && window.getPeer() != nullptr && y2kGetCursorPosPx (cursor))
+        {
+            const auto target = [&]
+            {
+                const auto scale = window.getPeer()->getPlatformScaleFactor() * juce::Desktop::getInstance().getGlobalScaleFactor();
+                return cursor - (grab.toDouble() * scale).roundToInt();
+            };
+            const auto before = target();
+            if (y2kGetWindowRectPx (&window).getPosition() != before)
+                y2kMoveWindowToPx (&window, before);
+            // A synchronous WM_DPICHANGED may have rescaled the panel.
+            const auto after = target();
+            if (before != after)
+                y2kMoveWindowToPx (&window, after);
+            return;
+        }
+       #endif
+        window.setTopLeftPosition (cursorScreen - grab);
+    }
+}
+
 std::vector<juce::Rectangle<int>>
 Y2KmeterAudioProcessorEditor::collectOtherFloatingRectsInWorkspace (const ModulePanel* except) const
 {
@@ -4418,7 +4474,7 @@ Y2KmeterAudioProcessorEditor::collectOtherFloatingRectsInWorkspace (const Module
         auto* hosted = wnd->getHostedModule();
         if (hosted == nullptr || hosted == except)
             continue;
-        const auto scr = wnd->getScreenBounds();
+        const auto scr = floatingRectOnWorkspaceScreen (*workspace, *wnd);
         if (! scr.isEmpty() && canvasScreen.expanded (8).intersects (scr))
             out.push_back (workspace->getLocalArea (nullptr, scr));
     }
@@ -4459,10 +4515,7 @@ void Y2KmeterAudioProcessorEditor::FloatingDragContinuationTimer::timerCallback(
         return;
     }
 
-    auto bounds = wnd->getBounds();
-    bounds += wnd->getLocalPoint (nullptr, cursorScreen) - owner.dragContGrabOffset_;
-    if (bounds != wnd->getBounds())
-        wnd->setBounds (bounds);
+    followFloatingGrab (*wnd, cursorScreen, owner.dragContGrabOffset_);
 
     if (auto* hosted = wnd->getHostedModule())
         owner.handleFloatingModuleDragging (hosted, cursorScreen);
@@ -4505,7 +4558,7 @@ void Y2KmeterAudioProcessorEditor::beginDragOutAutoDetach (ModulePanel* panel,
     if (wnd == nullptr)
         return;
 
-    wnd->setTopLeftPosition (targetTopLeft);
+    followFloatingGrab (*wnd, targetTopLeft + grabOffsetInPanel, grabOffsetInPanel);
     workspace->updateFloatingStateScreenBounds (panel->getModuleId(), wnd->getScreenBounds());
 
     if (juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown())
@@ -4531,7 +4584,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragging (ModulePanel* pa
     auto* top = getTopLevelComponent();
     const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
     if (wnd == nullptr || wnd->isPseudoFullScreen() || wnd->isFullScreen()
-        || mainWindowHiddenInTray_ || wallpaperModeActive_ || ! workspace->isShowing()
+        || mainWindowHiddenInTray_ || wallpaperModeActive_ || isPureMeterLocked() || ! workspace->isShowing()
         || mainMinimised)
     {
         workspace->clearDragPreview();
@@ -4546,7 +4599,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragging (ModulePanel* pa
         return;
     }
 
-    const auto winScreen = wnd->getScreenBounds();
+    const auto winScreen = floatingRectOnWorkspaceScreen (*workspace, *wnd, &mouseScreenPos);
     if (panel->shouldAutoDockOnWorkspaceDrop())
     {
         // 自动脱离模块拖回模块显示区：高亮停靠目标吸附框与辅助线
@@ -4605,6 +4658,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragEnd (ModulePanel* pan
     const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
     const bool workspaceReachable = ! mainWindowHiddenInTray_
                                     && ! wallpaperModeActive_
+                                    && ! isPureMeterLocked()
                                     && workspace->isShowing()
                                     && ! mainMinimised
                                     && ! wnd->isPseudoFullScreen()
@@ -4614,7 +4668,7 @@ void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragEnd (ModulePanel* pan
     {
         const auto canvasLocal  = workspace->getCanvasArea();
         const auto canvasScreen = workspace->localAreaToGlobal (canvasLocal);
-        const auto winScreen    = wnd->getScreenBounds();
+        const auto winScreen    = floatingRectOnWorkspaceScreen (*workspace, *wnd, &mouseScreenPos);
 
         if (! canvasLocal.isEmpty() && ! canvasScreen.isEmpty())
         {
@@ -4915,6 +4969,10 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::onWallpaperBackdropOrAl
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setLayoutLocked(bool locked)
 {
     module_.setFloatingLayoutLocked(locked);
+    // Focus freezes the workspace and deck geometry, but the separate player can still move.
+    if (auto* player = dynamic_cast<WinampModule*> (&module_))
+        player->setFloatingFocusMode (locked && editor_ != nullptr
+                                     && ! editor_->isLayoutLocked() && editor_->isPureMeterLocked());
 
     // 自定义无框集群（如 Winamp）已关闭系统边框拉伸并由内部手势尊重 L 锁，
     // 保持最小/最大范围不变以免折叠/切换子窗时被旧尺寸夹裁。
@@ -5967,7 +6025,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 const auto& displays = juce::Desktop::getInstance().getDisplays();
                 const juce::Displays::Display* disp = nullptr;
                 if (auto* w = safeWin.getComponent())
-                    disp = displays.getDisplayForRect (w->getBounds());
+                    disp = displays.getDisplayForComponent (w);
                 if (disp == nullptr)
                     disp = displays.getPrimaryDisplay();
                 return (disp != nullptr) ? disp->userArea : juce::Rectangle<int> (0, 0, 1920, 1040);
@@ -5991,7 +6049,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                     return;
                 const auto oldB = w->getBounds();
                 const auto& displays = juce::Desktop::getInstance().getDisplays();
-                const auto* disp = displays.getDisplayForRect (oldB);
+                const auto* disp = displays.getDisplayForComponent (w);
                 if (disp == nullptr)
                     disp = displays.getPrimaryDisplay();
                 const auto ua = (disp != nullptr && ! disp->userArea.isEmpty())
@@ -6016,7 +6074,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 const auto& displays = juce::Desktop::getInstance().getDisplays();
                 const juce::Displays::Display* disp = nullptr;
                 if (auto* w = safeWin.getComponent())
-                    disp = displays.getDisplayForRect (w->getBounds());
+                    disp = displays.getDisplayForComponent (w);
                 if (disp == nullptr)
                     disp = displays.getPrimaryDisplay();
                 const auto work = (disp != nullptr && ! disp->userArea.isEmpty())
@@ -15826,18 +15884,11 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
             if (auto* top = getTopLevelComponent())
             {
                #if JUCE_WINDOWS
-                // 混合 DPI 多屏：窗口拖动必须在物理像素上做（见 y2kSnapWindowToMonitorEdgesPx
-                // 上方的说明）。ComponentDragger 的目标点 = 逻辑光标 - 按下偏移，而
-                // "上下排布 + 缩放不同" 的桌面上逻辑光标坐标在中缝两侧不连续
-                // （juce_Displays.cpp updateToLogical 的 on-bottom 分支用
-                // physicalX / 父屏 scale 求逻辑 x），光标一过中缝窗口就整体瞬移。
-                winDragStartRectPx = y2kGetWindowRectPx (top);
-                winDragPxActive    = ! winDragStartRectPx.isEmpty()
-                                     && y2kGetCursorPosPx (winDragStartCursorPx);
+                // JUCE patch 0016 keeps the grab point in client space, including
+                // when Windows switches the window DPI during this gesture.
+                winDragPxActive = ! y2kGetWindowRectPx (top).isEmpty() && ! y2kScreenSimulationActive();
                #endif
-
-                if (! winDragPxActive)
-                    windowDragger.startDraggingComponent(top, e.getEventRelativeTo(top));
+                windowDragger.startDraggingComponent (top, e.getEventRelativeTo (top));
 
                 draggingWindow = true;
             }
@@ -15854,21 +15905,6 @@ void Y2KmeterAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e)
     {
         if (auto* top = getTopLevelComponent())
         {
-           #if JUCE_WINDOWS
-            // 绝对式物理拖动：目标 = 按下时窗口物理位置 + 光标物理位移。
-            //   绝对式本身自带纠错 —— 跨 DPI 时 Windows 给的建议矩形（尺寸变化）
-            //   不会累积漂移；只写位置不写尺寸，避免与 WM_DPICHANGED 互相覆盖。
-            if (winDragPxActive)
-            {
-                juce::Point<int> cursorPx;
-                if (y2kGetCursorPosPx (cursorPx))
-                    y2kMoveWindowToPx (top, winDragStartRectPx.getTopLeft()
-                                              + (cursorPx - winDragStartCursorPx));
-
-                return;   // 物理路径失败也不回退：windowDragger 本次未启动
-            }
-           #endif
-
             windowDragger.dragComponent(top, e.getEventRelativeTo(top), nullptr);
         }
     }
@@ -24519,7 +24555,7 @@ void Y2KmeterAudioProcessorEditor::openShortCodeInputDialog (const juce::String&
 
     const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
     shortCodeInputDialog_ = std::make_unique<y2k::ui::ShortCodeInputDialog> (
-        anchor, std::move (cbs), initialText);
+        anchor, std::move (cbs), initialText, this);
     *scDlgToken = shortCodeInputDialog_.get();
 }
 

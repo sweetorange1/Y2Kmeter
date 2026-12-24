@@ -5859,6 +5859,8 @@ private:
             y2k::ui::popup_guard::unbindWallpaperEmbeddedWindow (*mainWindow);
             mainWindow->removeFromDesktop();
             mainWindow->addToDesktop (mainWindow->getDesktopWindowStyleFlags());
+            if (auto* peer = mainWindow->getPeer())
+                peer->setCurrentRenderingEngine (0);
             mainWindow->setVisible (true);
             if (auto* newHwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
             {

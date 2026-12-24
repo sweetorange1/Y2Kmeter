@@ -17,6 +17,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPAlertDialog.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/palette/ThemeSpec.h"
 #include "source/ui/palette/PaletteGenerator.h"
 #include <memory>
@@ -284,7 +285,10 @@ public:
     //   · mainWindow：主窗口顶层组件（用于外部点击关闭 + 检测主窗口移动）
     //   · 悬浮期间 LookAndFeel 会显式钉住当前像素风 LnF（脱离父链后否则会
     //     回退成系统默认外观）
-    void setFloating(bool shouldFloat, juce::Component* mainWindow = nullptr);
+    juce::Rectangle<int> floatingBoundsFor (juce::Rectangle<int> anchor, juce::Rectangle<int> workArea) const;
+    void setFloating (bool shouldFloat, juce::Component* mainWindow = nullptr,
+                      juce::Rectangle<int> bounds = {},
+                      const y2k::ui::popup_guard::ResolvedSingleMonitor* monitor = nullptr);
     bool isFloating() const noexcept { return floating_; }
 
     std::function<void()> onClosed;         // 关闭时通知父组件
@@ -292,6 +296,7 @@ public:
     std::function<void()> onOpenWorkshopPalette; // 仅 Steam Standalone 绑定：打开创意工坊配色/发布页
 
 private:
+    friend struct PalettePanelScrollTest;
     // ---- 打开面板时的快照（还原点，R3）----
     struct Snapshot
     {
@@ -322,6 +327,7 @@ private:
     juce::TextButton advancedToggle_, myThemesToggle_;
     std::unique_ptr<RoleRow> roleRows_[y2kpal::kRoleCount];
     SvHuePicker svPicker_;
+    juce::Point<int> pickerReturnPosition_;
     MyThemesList myThemesList_;
     std::unique_ptr<juce::Viewport> myThemesViewport_;
     juce::Label myThemesHint_;
@@ -400,6 +406,7 @@ private:
 
     // ---- 悬浮态状态 ----
     bool floating_ = false;
+    std::unique_ptr<juce::Viewport> floatingViewport_;
     bool floatingLookAndFeelPinned_ = false;   // 悬浮期间显式钉住 LookAndFeel
     juce::Component::SafePointer<juce::Component> floatingParent_;      // 归位用
     juce::Component::SafePointer<juce::Component> floatingMainWindow_;  // 主窗口（跟随检测）
@@ -416,7 +423,7 @@ private:
     void refreshUndoButtonState();
     void layoutUndoButton();
     void syncFromGlobalThemeIfExternal();
-    void updatePanelHeight();
+    void updatePanelHeight (const juce::Component* reveal = nullptr);
     void randomize();
     void enterCompare();
     void exitCompare();

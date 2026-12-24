@@ -1,0 +1,442 @@
+diff --git a/modules/juce_gui_basics/components/juce_Component.cpp b/modules/juce_gui_basics/components/juce_Component.cpp
+index cc68c8fe..65eb5239 100644
+--- a/modules/juce_gui_basics/components/juce_Component.cpp
++++ b/modules/juce_gui_basics/components/juce_Component.cpp
+@@ -2904,6 +2904,25 @@ void Component::sendEnablementChangeMessage()
+ }
+
+ //==============================================================================
++#if JUCE_WINDOWS
++// [Y2Kmeter patch] Poll in the same client space as WM_MOUSEMOVE. A
++// straddling window has one DPI even when its buttons are on another screen.
++static std::optional<Point<float>> getClientMousePosition (const Component& target)
++{
++    if (auto* peer = target.getPeer())
++    {
++        const auto hwnd = static_cast<HWND> (peer->getNativeHandle());
++        POINT p {};
++        if (isPerMonitorDPIAwareWindow (hwnd) && GetCursorPos (&p) && ScreenToClient (hwnd, &p))
++        {
++            const auto scale = (float) (peer->getPlatformScaleFactor() * Desktop::getInstance().getGlobalScaleFactor());
++            return target.getLocalPoint (&peer->getComponent(), Point<float> ((float) p.x, (float) p.y) / scale);
++        }
++    }
++    return {};
++}
++#endif
++
+ bool Component::isMouseOver (bool includeChildren) const
+ {
+     if (! MessageManager::getInstance()->isThisTheMessageThread())
+@@ -2913,10 +2932,23 @@ bool Component::isMouseOver (bool includeChildren) const
+     {
+         auto* c = ms.getComponentUnderMouse();
+
+-        if (c != nullptr && (c == this || (includeChildren && isParentOf (c))))
+-            if (ms.isDragging() || ! (ms.isTouch() || ms.isPen()))
+-                if (c->reallyContains (c->getLocalPoint (nullptr, ms.getScreenPosition()), false))
+-                    return true;
++        if (c != nullptr && (c == this || (includeChildren && isParentOf (c)))
++            && (ms.isDragging() || ! (ms.isTouch() || ms.isPen())))
++        {
++            // Keep hover and button-up hit tests in the same client space
++            // as the down event on a window spanning different DPI scales.
++           #if JUCE_WINDOWS
++            if (ms.isMouse())
++                if (const auto position = getClientMousePosition (*c))
++                {
++                    if (c->reallyContains (*position, false))
++                        return true;
++                    continue;
++                }
++           #endif
++            if (c->reallyContains (c->getLocalPoint (nullptr, ms.getScreenPosition()), false))
++                return true;
++        }
+     }
+
+     return false;
+@@ -2957,6 +2989,10 @@ bool JUCE_CALLTYPE Component::isMouseButtonDownAnywhere() noexcept
+
+ Point<int> Component::getMouseXYRelative() const
+ {
++   #if JUCE_WINDOWS
++    if (const auto position = getClientMousePosition (*this))
++        return position->roundToInt();
++   #endif
+     return getLocalPoint (nullptr, Desktop::getMousePositionFloat()).roundToInt();
+ }
+
+diff --git a/modules/juce_gui_basics/desktop/juce_Displays.h b/modules/juce_gui_basics/desktop/juce_Displays.h
+index 98db987d..62cbebdf 100644
+--- a/modules/juce_gui_basics/desktop/juce_Displays.h
++++ b/modules/juce_gui_basics/desktop/juce_Displays.h
+@@ -206,6 +206,14 @@ public:
+     */
+     const Display* getDisplayForComponent (const Component* comp) const noexcept;
+
++   #if JUCE_WINDOWS
++    /** [Y2Kmeter patch] Map an owner-relative screen rectangle onto the desktop
++        display containing the control. The optional anchor selects the display
++        when the requested popup position is offset from the original control. */
++    const Display* getDisplayForScreenAnchor (const Component* owner, Rectangle<int>& screenArea,
++                                              Rectangle<int> displayAnchor = {}) const noexcept;
++   #endif
++
+     /** Returns the Display object representing the display acting as the user's main screen, or nullptr
+         if there are no connected displays.
+     */
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+index a2402e57..2e001b0e 100644
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+@@ -367,6 +367,7 @@ struct MenuWindow final : public Component
+
+         auto& lf = getLookAndFeel();
+
++        auto targetArea = options.getTargetScreenArea();
+         if (auto* pc = options.getParentComponent())
+         {
+             pc->addChildComponent (this);
+@@ -392,7 +393,17 @@ struct MenuWindow final : public Component
+             // 避免混合 DPI 多屏下逻辑坐标重叠导致菜单弹出位置或 parentArea 跳到错误屏。
+             const Component* anchorComp = (parent != nullptr) ? static_cast<const Component*> (parent)
+                                                               : options.getTargetComponent();
+-            if (const auto* anchorDisp = Desktop::getInstance().getDisplays().getDisplayForComponent (anchorComp))
++            const auto& displays = Desktop::getInstance().getDisplays();
++           #if JUCE_WINDOWS
++            // [Y2Kmeter patch] Pick the display under the actual target. An
++            // embedded GL menu stays in owner coordinates; a submenu is
++            // already expressed in its parent menu's display coordinates.
++            const auto* anchorDisplay = parent != nullptr ? displays.getDisplayForComponent (parent)
++                : displays.getDisplayForScreenAnchor (anchorComp, targetArea, options.getDisplayAnchor());
++           #else
++            const auto* anchorDisplay = displays.getDisplayForComponent (anchorComp);
++           #endif
++            if (const auto* anchorDisp = anchorDisplay)
+             {
+                 getProperties().set ("y2kAnchorMonitorPhysX", anchorDisp->topLeftPhysical.x);
+                 getProperties().set ("y2kAnchorMonitorPhysY", anchorDisp->topLeftPhysical.y);
+@@ -427,7 +438,7 @@ struct MenuWindow final : public Component
+             }
+         }
+
+-        auto targetArea = options.getTargetScreenArea() / scaleFactor;
++        targetArea = targetArea / scaleFactor;
+
+         calculateWindowPos (targetArea, alignToRectangle);
+         setTopLeftPosition (windowPos.getPosition());
+@@ -1205,6 +1216,12 @@ struct MenuWindow final : public Component
+         }
+
+         setBounds (r);
++       #if JUCE_WINDOWS
++        // A first move to a different DPI may replace r with the rectangle
++        // suggested by WM_DPICHANGED. Restore the menu before laying out rows.
++        if (isOnDesktop() && getBounds() != r)
++            setBounds (r);
++       #endif
+         updateYPositions();
+     }
+
+@@ -2164,6 +2181,11 @@ PopupMenu::Options PopupMenu::Options::withPreferredPopupDirection (PopupDirecti
+     return with (*this, &Options::preferredPopupDirection, direction);
+ }
+
++PopupMenu::Options PopupMenu::Options::withDisplayAnchor (Rectangle<int> anchor) const
++{
++    return with (*this, &Options::displayAnchor, anchor);
++}
++
+ PopupMenu::Options PopupMenu::Options::withParentAreaOverride (Rectangle<int> area) const
+ {
+     return with (*this, &Options::parentAreaOverride, area);
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.h b/modules/juce_gui_basics/menus/juce_PopupMenu.h
+index d4a997c6..ce754a0c 100644
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.h
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.h
+@@ -581,6 +581,11 @@ public:
+         /** Gets the custom parent area set with withParentAreaOverride(). */
+         Rectangle<int> getParentAreaOverride() const noexcept        { return parentAreaOverride; }
+
++        /** [Y2Kmeter patch] Select the monitor from this control/click before
++            positioning a menu offset to make room for a preview. */
++        [[nodiscard]] Options withDisplayAnchor (Rectangle<int> anchor) const;
++        Rectangle<int> getDisplayAnchor() const noexcept             { return displayAnchor; }
++
+         /** Sets an item to select in the menu.
+
+             This is useful for controls such as combo boxes, where opening the combo box
+@@ -676,6 +681,7 @@ public:
+     private:
+         //==============================================================================
+         Rectangle<int> targetArea;
++        Rectangle<int> displayAnchor;
+         Rectangle<int> parentAreaOverride; // 非空时覆盖 userArea，允许弹窗越过 AppBar 等保留区
+         WeakReference<Component> targetComponent, parentComponent, componentToWatchForDeletion, topLevelTarget;
+         int visibleItemID = 0, minWidth = 0, minColumns = 1, maxColumns = 0, standardHeight = 0, initiallySelectedItemId = 0;
+diff --git a/modules/juce_gui_basics/mouse/juce_ComponentDragger.cpp b/modules/juce_gui_basics/mouse/juce_ComponentDragger.cpp
+index 32c0c545..4959b02f 100644
+--- a/modules/juce_gui_basics/mouse/juce_ComponentDragger.cpp
++++ b/modules/juce_gui_basics/mouse/juce_ComponentDragger.cpp
+@@ -56,6 +56,60 @@ void ComponentDragger::dragComponent (Component* const componentToDrag, const Mo
+
+     if (componentToDrag != nullptr)
+     {
++       #if JUCE_WINDOWS
++        // [Y2Kmeter patch] A dragged desktop window can straddle overlapping
++        // logical displays. Keep the grab point in the HWND's client space.
++        if (componentToDrag->isOnDesktop() && constrainer == nullptr && e.source.isMouse())
++        {
++            const auto hwnd = static_cast<HWND> (componentToDrag->getWindowHandle());
++            if (hwnd != nullptr && isPerMonitorDPIAwareWindow (hwnd)
++                && (GetWindowLongPtrW (hwnd, GWL_STYLE) & WS_CHILD) == 0)
++            {
++                const auto scale = (float) (componentToDrag->getPeer()->getPlatformScaleFactor()
++                                            * Desktop::getInstance().getGlobalScaleFactor());
++                POINT cursor {};
++                if (! GetCursorPos (&cursor))
++                {
++                    const auto pos = (e.getEventRelativeTo (componentToDrag).position * scale).roundToInt();
++                    cursor = { pos.x, pos.y };
++                    if (! ClientToScreen (hwnd, &cursor))
++                        return;
++                }
++                // SetWindowPos may synchronously generate another drag and
++                // WM_DPICHANGED. Never nest moves for the same peer.
++                static thread_local HWND movingWindow = nullptr;
++                if (movingWindow == hwnd)
++                    return;
++                const ScopedValueSetter<HWND> moving (movingWindow, hwnd);
++                const Component::SafePointer<Component> safe (componentToDrag);
++                const auto grip = mouseDownWithinTarget.toFloat();
++                const auto moveToCursor = [&] (float clientScale)
++                {
++                    RECT boundsPx {};
++                    POINT client {};
++                    if (! GetWindowRect (hwnd, &boundsPx) || ! ClientToScreen (hwnd, &client))
++                        return;
++                    const auto grab = (grip * clientScale).roundToInt();
++                    const auto dx = cursor.x - client.x - grab.x, dy = cursor.y - client.y - grab.y;
++                    if (dx != 0 || dy != 0)
++                        SetWindowPos (hwnd, nullptr, boundsPx.left + dx, boundsPx.top + dy, 0, 0,
++                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
++                };
++                moveToCursor (scale);
++                // Correct the grab point once if the window changed DPI.
++                // Re-check lifetime first because the move can run callbacks.
++                if (safe != nullptr && safe->isOnDesktop() && safe->getWindowHandle() == hwnd)
++                    if (auto* peer = safe->getPeer())
++                    {
++                        const auto next = (float) (peer->getPlatformScaleFactor()
++                                                   * Desktop::getInstance().getGlobalScaleFactor());
++                        if (! approximatelyEqual (next, scale))
++                            moveToCursor (next);
++                    }
++                return;
++            }
++        }
++       #endif
+         auto bounds = componentToDrag->getBounds();
+
+         // If the component is a window, multiple mouse events can get queued while it's in the same position,
+diff --git a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+index b264875d..bfd0f539 100644
+--- a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
++++ b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+@@ -1596,8 +1596,12 @@ public:
+                         return Desktop::getInstance().getDisplays().logicalToPhysical (bounds, &d);
+             }
+
+-            return convertLogicalScreenRectangleToPhysical (bounds, hwnd)
+-                    .withPosition (Desktop::getInstance().getDisplays().logicalToPhysical (bounds.getTopLeft()));
++            // [Y2Kmeter patch] A size-only update on a straddling window must
++            // not reinterpret its unchanged origin as a point on another screen.
++            auto physical = convertLogicalScreenRectangleToPhysical (bounds, hwnd);
++            if (bounds.getPosition() == getScreenPosition())
++                return physical.withPosition (getClientRectInScreen().getPosition());
++            return physical.withPosition (Desktop::getInstance().getDisplays().logicalToPhysical (bounds.getTopLeft()));
+         }());
+
+         if (getTransparencyKind() == TransparencyKind::perPixel)
+@@ -2974,7 +2978,9 @@ private:
+         if (peer == nullptr)
+             peer = this;
+
+-        return std::tuple (peer, peer->globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (currentMousePos), hwnd).toFloat()));
++        // [Y2Kmeter patch] A forwarded wheel event belongs to the peer under the pointer.
++        const auto targetHwnd = static_cast<HWND> (peer->getNativeHandle());
++        return std::tuple (peer, peer->globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (currentMousePos), targetHwnd).toFloat()));
+     }
+
+     static MouseInputSource::InputSourceType getPointerType (WPARAM wParam)
+@@ -3845,18 +3851,20 @@ private:
+         if (! isPerMonitorDPIAwareWindow (hwnd))
+             return p.toFloat();
+
+-        // LPARAM is relative to this window's top-left but may be on a different monitor so we need to calculate the
+-        // physical screen position and then convert this to local logical coordinates
+-        auto r = getWindowScreenRect (hwnd);
+-        const auto windowBorder = findPhysicalBorderSize().value_or (BorderSize<int>{});
+-        const auto offset = p
+-                          + Point { (int) r.left, (int) r.top }
+-                          + Point { windowBorder.getLeft(), windowBorder.getTop() };
+-        return globalToLocal (Desktop::getInstance().getDisplays().physicalToLogical (offset).toFloat());
++        // [Y2Kmeter patch] WM_*BUTTON and WM_MOUSEMOVE already carry client
++        // pixels. A straddling HWND has one DPI, even when the title bar or
++        // captured pointer lies on a different monitor (possibly at negative X/Y).
++        return p.toFloat() / (float) getPlatformScaleFactor();
+     }
+
+     Point<float> getCurrentMousePos() noexcept
+     {
++        if (isPerMonitorDPIAwareWindow (hwnd))
++        {
++            auto point = getPOINTFromLParam ((LPARAM) GetMessagePos());
++            if (ScreenToClient (hwnd, &point))
++                return D2DUtilities::toPoint (point).toFloat() / (float) getPlatformScaleFactor();
++        }
+         return globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (getPOINTFromLParam ((LPARAM) GetMessagePos())), hwnd).toFloat());
+     }
+
+@@ -5948,8 +5956,12 @@ bool detail::MouseInputSourceList::canUseTouch() const
+
+ Point<float> MouseInputSource::getCurrentRawMousePosition()
+ {
+-    POINT mousePos;
+-    GetCursorPos (&mousePos);
++    POINT mousePos {};
++    if (! GetCursorPos (&mousePos))
++    {
++        const auto pos = GetMessagePos();
++        mousePos = { GET_X_LPARAM (pos), GET_Y_LPARAM (pos) };
++    }
+
+     auto p = D2DUtilities::toPoint (mousePos);
+
+@@ -6188,6 +6200,68 @@ static const Displays::Display* getCurrentDisplayFromScaleFactor (HWND hwnd)
+     return Desktop::getInstance().getDisplays().getPrimaryDisplay();
+ }
+
++// [Y2Kmeter patch] Logical desktop rectangles may overlap or leave gaps.
++// A child control's screen bounds are expressed in its HWND's coordinates,
++// not necessarily those of the monitor underneath that control.
++const Displays::Display* Displays::getDisplayForScreenAnchor (const Component* owner, Rectangle<int>& area,
++                                                             Rectangle<int> anchor) const noexcept
++{
++    const auto* top = owner != nullptr ? owner->getTopLevelComponent() : nullptr;
++    const auto hwnd = top != nullptr ? static_cast<HWND> (top->getWindowHandle()) : nullptr;
++    Rectangle<int> physical, selector;
++    if (hwnd != nullptr && ! area.isEmpty())
++    {
++        RECT client {};
++        POINT origin {};
++        const auto host = top->getScreenBounds();
++        if (! isPerMonitorDPIAwareWindow (hwnd) || host.isEmpty() || ! GetClientRect (hwnd, &client)
++            || client.right <= 0 || client.bottom <= 0 || ! ClientToScreen (hwnd, &origin))
++            return getDisplayForComponent (owner);
++
++        const Point<double> scale { (double) client.right / host.getWidth(), (double) client.bottom / host.getHeight() };
++        const auto map = [&] (Rectangle<int> bounds)
++        {
++            return ((bounds - host.getPosition()).toDouble() * scale).toNearestInt().translated ((int) origin.x, (int) origin.y);
++        };
++        physical = map (area);
++        selector = anchor.isEmpty() ? physical : map (anchor);
++    }
++    else
++    {
++        // Options::withMousePosition and unanchored context menus use a
++        // zero-sized rectangle in desktop coordinates, not the owner's scale.
++        POINT cursor {};
++        if (! area.isEmpty() || ! GetCursorPos (&cursor) || ! isPerMonitorDPIAwareThread())
++            return area.isEmpty() ? getDisplayForPoint (area.getPosition()) : getDisplayForRect (area);
++        physical = { (int) cursor.x, (int) cursor.y, 0, 0 };
++        selector = physical.withSize (1, 1);
++    }
++
++    const RECT rc { selector.getX(), selector.getY(), selector.getRight(), selector.getBottom() };
++    MONITORINFO mi {};
++    mi.cbSize = sizeof (mi);
++    if (GetMonitorInfoW (MonitorFromRect (&rc, MONITOR_DEFAULTTONEAREST), &mi))
++        for (const auto& d : displays)
++            if (d.topLeftPhysical == Point<int> ((int) mi.rcMonitor.left, (int) mi.rcMonitor.top) && d.scale > 0.0)
++            {
++                auto mapped = ((physical - d.topLeftPhysical).toDouble() / d.scale).toNearestInt() + d.totalArea.getPosition();
++                if (! anchor.isEmpty())
++                {
++                    // The preview offset and estimated menu width are menu DIPs.
++                    // Only the click itself is tied to the owner window's DPI.
++                    const auto click = ((selector.getPosition() - d.topLeftPhysical).toDouble() / d.scale).roundToInt()
++                                       + d.totalArea.getPosition();
++                    mapped = area + (click - anchor.getPosition());
++                }
++                if (! area.isEmpty())
++                    mapped.setSize (jmax (1, mapped.getWidth()), jmax (1, mapped.getHeight()));
++                area = mapped;
++                return &d;
++            }
++
++    return getDisplayForComponent (owner);
++}
++
+ const Displays::Display* Displays::getDisplayForComponent (const Component* comp) const noexcept
+ {
+     if (comp == nullptr)
+diff --git a/modules/juce_gui_basics/windows/juce_TooltipWindow.cpp b/modules/juce_gui_basics/windows/juce_TooltipWindow.cpp
+index 7443c6cf..ff938496 100644
+--- a/modules/juce_gui_basics/windows/juce_TooltipWindow.cpp
++++ b/modules/juce_gui_basics/windows/juce_TooltipWindow.cpp
+@@ -120,19 +120,48 @@ void TooltipWindow::displayTipInternal (Point<int> screenPos, const String& tip,
+
+         if (auto* parent = getParentComponent())
+         {
+-            updatePosition (tip, parent->getLocalPoint (nullptr, screenPos),
+-                            parent->getLocalBounds());
++            auto local = parent->getLocalPoint (nullptr, screenPos);
++           #if JUCE_WINDOWS
++            // [Y2Kmeter patch] The automatic tooltip follows the pointer in
++            // the parent's client coordinates, including across DPI seams.
++            if (shownManually == ShownManually::no)
++                local = parent->getMouseXYRelative();
++           #endif
++            updatePosition (tip, local, parent->getLocalBounds());
+         }
+         else
+         {
+             const auto physicalPos = detail::ScalingHelpers::scaledScreenPosToUnscaled (screenPos);
+             const auto scaledPos = detail::ScalingHelpers::unscaledScreenPosToScaled (*this, physicalPos);
+-            updatePosition (tip, scaledPos, Desktop::getInstance().getDisplays().getDisplayForPoint (screenPos)->userArea);
+-
++            const auto& displays = Desktop::getInstance().getDisplays();
++            const auto* display = displays.getDisplayForPoint (screenPos);
++           #if JUCE_WINDOWS
++            if (shownManually == ShownManually::no)
++            {
++                auto pointer = Rectangle<int>().withPosition (screenPos);
++                display = displays.getDisplayForScreenAnchor (nullptr, pointer);
++            }
++            if (display != nullptr)
++            {
++                getProperties().set ("y2kAnchorMonitorPhysX", display->topLeftPhysical.x);
++                getProperties().set ("y2kAnchorMonitorPhysY", display->topLeftPhysical.y);
++            }
++           #endif
++            if (display == nullptr)
++                return;
++            updatePosition (tip, scaledPos, display->userArea);
++
++           #if JUCE_WINDOWS
++            const auto requested = getBounds();
++           #endif
+             addToDesktop (ComponentPeer::windowHasDropShadow
+                           | ComponentPeer::windowIsTemporary
+                           | ComponentPeer::windowIgnoresKeyPresses
+                           | ComponentPeer::windowIgnoresMouseClicks);
++           #if JUCE_WINDOWS
++            if (getBounds() != requested)
++                setBounds (requested);
++           #endif
+         }
+
+        #if JUCE_DEBUG

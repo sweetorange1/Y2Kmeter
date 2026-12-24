@@ -828,6 +828,8 @@ private:
                 if (auto* peer = getPeer())
                     if (peer->getAvailableRenderingEngines().size() > 1)
                         peer->setCurrentRenderingEngine (0);
+                if (getBounds() != clamped)
+                    setBounds (clamped);
                #endif
             }
 

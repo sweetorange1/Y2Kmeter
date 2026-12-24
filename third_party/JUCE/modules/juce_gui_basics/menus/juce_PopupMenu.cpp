@@ -367,6 +367,7 @@ struct MenuWindow final : public Component
 
         auto& lf = getLookAndFeel();
 
+        auto targetArea = options.getTargetScreenArea();
         if (auto* pc = options.getParentComponent())
         {
             pc->addChildComponent (this);
@@ -392,7 +393,17 @@ struct MenuWindow final : public Component
             // 避免混合 DPI 多屏下逻辑坐标重叠导致菜单弹出位置或 parentArea 跳到错误屏。
             const Component* anchorComp = (parent != nullptr) ? static_cast<const Component*> (parent)
                                                               : options.getTargetComponent();
-            if (const auto* anchorDisp = Desktop::getInstance().getDisplays().getDisplayForComponent (anchorComp))
+            const auto& displays = Desktop::getInstance().getDisplays();
+           #if JUCE_WINDOWS
+            // [Y2Kmeter patch] Pick the display under the actual target. An
+            // embedded GL menu stays in owner coordinates; a submenu is
+            // already expressed in its parent menu's display coordinates.
+            const auto* anchorDisplay = parent != nullptr ? displays.getDisplayForComponent (parent)
+                : displays.getDisplayForScreenAnchor (anchorComp, targetArea, options.getDisplayAnchor());
+           #else
+            const auto* anchorDisplay = displays.getDisplayForComponent (anchorComp);
+           #endif
+            if (const auto* anchorDisp = anchorDisplay)
             {
                 getProperties().set ("y2kAnchorMonitorPhysX", anchorDisp->topLeftPhysical.x);
                 getProperties().set ("y2kAnchorMonitorPhysY", anchorDisp->topLeftPhysical.y);
@@ -427,7 +438,7 @@ struct MenuWindow final : public Component
             }
         }
 
-        auto targetArea = options.getTargetScreenArea() / scaleFactor;
+        targetArea = targetArea / scaleFactor;
 
         calculateWindowPos (targetArea, alignToRectangle);
         setTopLeftPosition (windowPos.getPosition());
@@ -1205,6 +1216,12 @@ struct MenuWindow final : public Component
         }
 
         setBounds (r);
+       #if JUCE_WINDOWS
+        // A first move to a different DPI may replace r with the rectangle
+        // suggested by WM_DPICHANGED. Restore the menu before laying out rows.
+        if (isOnDesktop() && getBounds() != r)
+            setBounds (r);
+       #endif
         updateYPositions();
     }
 
@@ -2162,6 +2179,11 @@ PopupMenu::Options PopupMenu::Options::withParentComponent (Component* parent) c
 PopupMenu::Options PopupMenu::Options::withPreferredPopupDirection (PopupDirection direction) const
 {
     return with (*this, &Options::preferredPopupDirection, direction);
+}
+
+PopupMenu::Options PopupMenu::Options::withDisplayAnchor (Rectangle<int> anchor) const
+{
+    return with (*this, &Options::displayAnchor, anchor);
 }
 
 PopupMenu::Options PopupMenu::Options::withParentAreaOverride (Rectangle<int> area) const

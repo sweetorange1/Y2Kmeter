@@ -20,6 +20,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/PinkXPStyle.h"
@@ -127,6 +128,79 @@ void testWelcomeSignal()
     check (! input.poll (540.).audible, "stream with all zero samples is silent");
 }
 
+void checkWelcomeAdvance (juce::Button& button)
+{
+    auto render = [&] (juce::Button::ButtonState state)
+    {
+        button.setState (state);
+        juce::Image img (juce::Image::ARGB, button.getWidth(), button.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g (img);
+        button.paintEntireComponent (g, true);
+        return img;
+    };
+    auto differs = [] (const juce::Image& a, const juce::Image& b)
+    {
+        int changed = 0;
+        for (int y = 0; y < a.getHeight(); ++y)
+            for (int x = 0; x < a.getWidth(); ++x)
+                if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) ++changed;
+        return changed > a.getWidth() * a.getHeight() / 100;
+    };
+    const auto idle = render (juce::Button::buttonNormal);
+    const auto hover = render (juce::Button::buttonOver);
+    const auto down = render (juce::Button::buttonDown);
+    button.setState (juce::Button::buttonNormal);
+    check (button.getWantsKeyboardFocus() && differs (idle, hover) && differs (idle, down) && differs (hover, down),
+           "quick setup advance button accepts focus and distinguishes hover from press");
+}
+
+void testWelcomeMeterPalette (ModuleWorkspace& ws, const juce::File& dumpDir)
+{
+    using namespace y2k::onboarding;
+    // A private analyser supplies an impulse to the visual probe only. No device is opened.
+    auto hub = std::make_unique<AnalyserHub>();
+    hub->prepare (48000, 512);
+    WelcomePanel panel (ws, *hub, true, WelcomePanel::Page::input, {});
+    const auto bounds = panel.desiredBounds ({ 0, 0, 1120, 680 }, { 0, 0, 1920, 1080 });
+    auto render = [&]() { return renderComponentSoftware (panel, bounds.getWidth(), bounds.getHeight()); };
+    const auto count = [] (const juce::Image& image, juce::Colour colour)
+    {
+        int pixels = 0;
+        for (int y = image.getHeight() * 37 / 100; y < image.getHeight() * 55 / 100; ++y)
+            for (int x = image.getWidth() / 10; x < image.getWidth() * 9 / 10; ++x)
+                if (image.getPixelAt (x, y) == colour) ++pixels;
+        return pixels;
+    };
+    for (bool dark : { true, false })
+    {
+        auto spec = PinkXP::getCurrentThemeSpec();
+        spec.brightness = dark ? y2kpal::Brightness::Dark : y2kpal::Brightness::Light;
+        spec.overrides[(size_t) y2kpal::Role::Chart] = { true, dark ? y2kpal::Rgb8 { 30, 230, 175 }
+                                                                   : y2kpal::Rgb8 { 36, 75, 170 } };
+        PinkXP::applyThemeFromSpec (spec, "Meter test");
+        panel.setPage (WelcomePanel::Page::input);
+        const auto bg = PinkXP::content;
+        const auto signal = y2k::palette::meterPrimaryOn (bg, 3.5f);
+        const auto unlit = bg.interpolatedWith (signal, .18f);
+        const int minimum = bounds.getWidth() * bounds.getHeight() / 200;
+        const auto quiet = render();
+        check (y2k::palette::isDarkSurface (bg) == dark && count (quiet, bg) > minimum
+               && count (quiet, unlit) > minimum && count (quiet, signal) < minimum,
+               "waiting meter uses the active light or dark surface and muted chart colour");
+        std::array<float, 512> left {}, right {};
+        left[0] = .8f;
+        right[0] = .26f;
+        hub->pushStereo (left.data(), right.data(), (int) left.size(), 2);
+        pumpPendingMessages (55);
+        juce::Timer::callPendingTimersSynchronously();
+        const auto live = render();
+        check (count (live, signal) > minimum && count (live, unlit) < count (quiet, unlit),
+               "active meter follows the edited chart colour independently of the title bar");
+        savePngIfRequested (dumpDir, dark ? "meter-dark.png" : "meter-light.png", live);
+    }
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+}
+
 void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
 {
     using namespace y2k::onboarding;
@@ -170,6 +244,9 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
             if (! b->isVisible()) continue;
             if (b->getComponentID().startsWith ("style-")) ++styleCount;
             if (b->getComponentID().startsWith ("colour-")) ++colourCount;
+            if (b->getComponentID() == "welcome-next")
+                if (auto* next = dynamic_cast<juce::Button*> (b))
+                    checkWelcomeAdvance (*next);
             check (! b->getBounds().isEmpty() && panel.getLocalBounds().contains (b->getBounds()), "all welcome controls fit");
             for (int j = 0; j < i; ++j)
             {
@@ -210,6 +287,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
         pumpPendingMessages (55);
         snap (1280, "detected-zh-CN");
     }
+    testWelcomeMeterPalette (*ws, dir);
     if (actions.bundledTrack.existsAsFile())
     {
         click ("welcome-winamp");

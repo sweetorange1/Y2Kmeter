@@ -6,6 +6,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
@@ -255,7 +256,7 @@ WinampModule::ScopedPreviewMode::~ScopedPreviewMode() noexcept
 class WinampModule::RadioUrlDialog final : public juce::DocumentWindow
 {
 public:
-    RadioUrlDialog (juce::Rectangle<int> anchorScreenBounds,
+    RadioUrlDialog (const juce::Component& source, juce::Rectangle<int> anchorScreenBounds,
                     std::function<void (bool confirmed, juce::String url, juce::String title)> onFinished)
         : juce::DocumentWindow (y2k::tr ("Open Radio Stream URL"),
                                 PinkXP::face,
@@ -274,18 +275,8 @@ public:
         setContentOwned (content_, true);
 
         const auto sz = content_->computeRequiredSize();
-        setSize (sz.x, sz.y);
-
-        auto& displays = juce::Desktop::getInstance().getDisplays();
-        const auto* disp = ! anchorScreenBounds.isEmpty()
-                               ? displays.getDisplayForRect (anchorScreenBounds)
-                               : displays.getPrimaryDisplay();
-        const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                              ? disp->userArea
-                              : juce::Rectangle<int> (0, 0, 1280, 720);
-        setBounds (area.getCentreX() - sz.x / 2,
-                   area.getCentreY() - sz.y / 2,
-                   sz.x, sz.y);
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, sz.x, sz.y, anchorScreenBounds, &source);
 
         addToDesktop();
        #if JUCE_WINDOWS
@@ -294,6 +285,7 @@ public:
                 peer->setCurrentRenderingEngine (0);
        #endif
         setVisible (true);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon);
         toFront (true);
         if (content_ != nullptr)
             content_->focusUrlEditor();
@@ -591,7 +583,7 @@ private:
 class WinampModule::UnsupportedAudioDialog final : public juce::DocumentWindow
 {
 public:
-    UnsupportedAudioDialog (juce::Rectangle<int> anchorScreenBounds,
+    UnsupportedAudioDialog (const juce::Component& source, juce::Rectangle<int> anchorScreenBounds,
                             const juce::StringArray& unsupportedFiles,
                             std::function<void()> onDismissed)
         : juce::DocumentWindow (y2k::tr ("Unsupported Audio Format"),
@@ -611,18 +603,8 @@ public:
         setContentOwned (content_, true);
 
         const auto sz = content_->computeRequiredSize();
-        setSize (sz.x, sz.y);
-
-        auto& displays = juce::Desktop::getInstance().getDisplays();
-        const auto* disp = ! anchorScreenBounds.isEmpty()
-                               ? displays.getDisplayForRect (anchorScreenBounds)
-                               : displays.getPrimaryDisplay();
-        const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
-                              ? disp->userArea
-                              : juce::Rectangle<int> (0, 0, 1280, 720);
-        setBounds (area.getCentreX() - sz.x / 2,
-                   area.getCentreY() - sz.y / 2,
-                   sz.x, sz.y);
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, sz.x, sz.y, anchorScreenBounds, &source);
 
         addToDesktop();
        #if JUCE_WINDOWS
@@ -631,6 +613,7 @@ public:
                 peer->setCurrentRenderingEngine (0);
        #endif
         setVisible (true);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon);
         toFront (true);
         if (content_ != nullptr)
             content_->grabKeyboardFocus();
@@ -839,7 +822,16 @@ juce::File WinampModule::getStickyProfileFile()
     }
 
     auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-   #if JUCE_MAC
+   #if JUCE_WINDOWS
+    // An unavailable roaming folder must never turn this into a drive-root path.
+    if (dir == juce::File())
+    {
+        const auto fallback = juce::SystemStats::getEnvironmentVariable ("APPDATA", {});
+        if (! juce::File::isAbsolutePath (fallback))
+            return {};
+        dir = juce::File (fallback);
+    }
+   #elif JUCE_MAC
     dir = dir.getChildFile ("Application Support");
    #endif
     return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_profile.settings");
@@ -1676,7 +1668,12 @@ int WinampModule::computeDefaultScalePresetIndexForCurrentDisplay() noexcept
     const juce::Displays::Display* disp = nullptr;
 
     const auto cursor = desktop.getMainMouseSource().getScreenPosition().roundToInt();
+   #if JUCE_WINDOWS
+    auto pointer = juce::Rectangle<int>().withPosition (cursor);
+    disp = displays.getDisplayForScreenAnchor (nullptr, pointer);
+   #else
     disp = displays.getDisplayForPoint (cursor);
+   #endif
     if (disp == nullptr)
         disp = displays.getPrimaryDisplay();
     if (disp == nullptr)
@@ -5225,7 +5222,7 @@ void WinampModule::updateCursorForHit (const ClusterHit& hit)
 
 void WinampModule::mouseMove (const juce::MouseEvent& e)
 {
-    const bool locked      = isLayoutLockedInHost();
+    const bool locked      = isLayoutLockedInHost() && ! moveAsUnitInFocus();
     const bool altMoveHint = (e.mods.isAltDown() || (isShowing() && isWinampAltKeyDownNow())) && ! locked;
 
     if (! altMoveHint && isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (e.getPosition()))
@@ -5402,6 +5399,7 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
     }
 
     const bool locked  = isLayoutLockedInHost();
+    const bool moveAsUnit = moveAsUnitInFocus();
     const bool altDrag = (e.mods.isAltDown() || (isShowing() && isWinampAltKeyDownNow()))
                          && e.mods.isLeftButtonDown();
 
@@ -5418,7 +5416,7 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         {
             // Alt + Left-Drag anywhere on an opaque pixel moves the freeform window
             // (bypassing buttons, sliders, <EFFECTS>, and <PLAYLIST>).
-            if (locked || ! wmpRuntime_->hitTestPixel (e.getPosition(), sc))
+            if ((locked && ! moveAsUnit) || ! wmpRuntime_->hitTestPixel (e.getPosition(), sc))
                 return;
             wmpRuntime_->handleMouseExit();
         }
@@ -5431,7 +5429,7 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         }
 
         // Clicking an opaque non-control area (or Alt+Left-Click anywhere opaque) drags the entire freeform floating window
-        if (locked)
+        if (locked && ! moveAsUnit)
             return;
 
         uncloakHostAndDismissOverlay();
@@ -5460,7 +5458,7 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
     pressedZone_   = hit.zone;
     sessionMutatedLayout_ = false;
 
-    const auto dragTarget = decideClassicMouseDownTarget (hit.deck, hit.zone, altDrag, locked);
+    const auto dragTarget = decideClassicMouseDownTarget (hit.deck, hit.zone, altDrag, locked, moveAsUnit);
 
     // Alt + Left-Drag anywhere on ANY deck (Main, EQ, or Playlist) always drags the entire
     // Winamp assembly together as one rigid cluster (never detaching/re-docking a sub-deck
@@ -5602,7 +5600,7 @@ void WinampModule::mouseDrag (const juce::MouseEvent& e)
 
     if (interactionMode_ == InteractionMode::dragMainCluster)
     {
-        if (isLayoutLockedInHost())
+        if (isLayoutLockedInHost() && ! moveAsUnitInFocus())
             return;
 
         if (isFloating())
@@ -5944,7 +5942,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 engine_.nextTrack();
                 break;
             case HitZone::btnEject:
-                launchAddAudioFilesDialog();
+                launchAddAudioFilesDialog (localAreaToGlobal (juce::Rectangle<int> (e.x, e.y, 1, 1)));
                 break;
             case HitZone::btnShuffle:
                 engine_.setShuffle (! engine_.isShuffle());
@@ -6078,7 +6076,7 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
         }
         else if (engine_.getTrackCount() == 0)
         {
-            launchAddAudioFilesDialog();
+            launchAddAudioFilesDialog (localAreaToGlobal (juce::Rectangle<int> (e.x, e.y, 1, 1)));
         }
     }
     else if (hit.zone == HitZone::mainBalance || hit.zone == HitZone::eqShadeBal)
@@ -6395,7 +6393,7 @@ int WinampModule::importDroppedAudioFiles (const juce::StringArray& files, bool 
     return res.addedCount;
 }
 
-void WinampModule::filesDropped (const juce::StringArray& files, int, int)
+void WinampModule::filesDropped (const juce::StringArray& files, int x, int y)
 {
     fileDragOver_ = false;
     juce::Array<juce::File> audioItems;
@@ -6437,7 +6435,7 @@ void WinampModule::filesDropped (const juce::StringArray& files, int, int)
             notifyUserStateChanged();
         }
         if (! res.unsupportedFiles.isEmpty())
-            showUnsupportedAudioAlert (res.unsupportedFiles);
+            showUnsupportedAudioAlert (res.unsupportedFiles, localAreaToGlobal (juce::Rectangle<int> (x, y, 1, 1)));
     }
 
     repaint();
@@ -7324,15 +7322,15 @@ void WinampModule::showPlAddMenu (juce::Rectangle<int> anchorScreenRect)
                                 .withTargetComponent (*this)
                                 .withTargetScreenArea (anchorScreenRect),
                             *this),
-                        [safe] (int r)
+                        [safe, anchorScreenRect] (int r)
                         {
                             auto* self = safe.getComponent();
                             if (self == nullptr) return;
                             if (r == 10)      self->openPlaylistHub (0);
                             else if (r == 11) self->openPlaylistHub (1);
-                            else if (r == 1)  self->launchAddAudioFilesDialog();
-                            else if (r == 2)  self->launchAddFolderDialog();
-                            else if (r == 3)  self->launchOpenRadioUrlDialog();
+                            else if (r == 1)  self->launchAddAudioFilesDialog (anchorScreenRect);
+                            else if (r == 2)  self->launchAddFolderDialog (anchorScreenRect);
+                            else if (r == 3)  self->launchOpenRadioUrlDialog (anchorScreenRect);
                         });
 }
 
@@ -7453,7 +7451,7 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                                 .withTargetComponent (*this)
                                 .withTargetScreenArea (anchorScreenRect),
                             *this),
-                        [safe] (int r)
+                        [safe, anchorScreenRect] (int r)
                         {
                             auto* self = safe.getComponent();
                             if (self == nullptr) return;
@@ -7461,7 +7459,7 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                             else if (r == 11) self->openPlaylistHub (1);
                             else if (r == 1)  self->launchLoadPlaylistDialog();
                             else if (r == 2)  self->launchSavePlaylistDialog();
-                            else if (r == 3)  self->launchOpenRadioUrlDialog();
+                            else if (r == 3)  self->launchOpenRadioUrlDialog (anchorScreenRect);
                             else if (r >= 1000)
                             {
                                 const int idx = r - 1000;
@@ -7486,7 +7484,7 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                         });
 }
 
-void WinampModule::launchAddAudioFilesDialog()
+void WinampModule::launchAddAudioFilesDialog (juce::Rectangle<int> anchorScreenRect)
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
     const auto startDir = PinkXP::RememberedFolder::get (
@@ -7500,7 +7498,7 @@ void WinampModule::launchAddAudioFilesDialog()
     fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
                                | juce::FileBrowserComponent::canSelectFiles
                                | juce::FileBrowserComponent::canSelectMultipleItems,
-                               [safe, aot] (const juce::FileChooser& fc)
+                               [safe, aot, anchorScreenRect] (const juce::FileChooser& fc)
                                {
                                    aot->restore();
                                    auto* self = safe.getComponent();
@@ -7525,11 +7523,11 @@ void WinampModule::launchAddAudioFilesDialog()
                                        self->notifyUserStateChanged();
                                    }
                                    if (! res.unsupportedFiles.isEmpty())
-                                       self->showUnsupportedAudioAlert (res.unsupportedFiles);
+                                       self->showUnsupportedAudioAlert (res.unsupportedFiles, anchorScreenRect);
                                });
 }
 
-void WinampModule::launchAddFolderDialog()
+void WinampModule::launchAddFolderDialog (juce::Rectangle<int> anchorScreenRect)
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
     const auto startDir = PinkXP::RememberedFolder::get (
@@ -7541,7 +7539,7 @@ void WinampModule::launchAddFolderDialog()
     juce::Component::SafePointer<WinampModule> safe (this);
     fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
                                | juce::FileBrowserComponent::canSelectDirectories,
-                               [safe, aot] (const juce::FileChooser& fc)
+                               [safe, aot, anchorScreenRect] (const juce::FileChooser& fc)
                                {
                                    aot->restore();
                                    auto* self = safe.getComponent();
@@ -7568,7 +7566,7 @@ void WinampModule::launchAddFolderDialog()
                                        self->notifyUserStateChanged();
                                    }
                                    if (! res.unsupportedFiles.isEmpty())
-                                       self->showUnsupportedAudioAlert (res.unsupportedFiles);
+                                       self->showUnsupportedAudioAlert (res.unsupportedFiles, anchorScreenRect);
                                });
 }
 
@@ -7632,7 +7630,8 @@ void WinampModule::launchSavePlaylistDialog()
                                });
 }
 
-void WinampModule::showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles)
+void WinampModule::showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles,
+                                               juce::Rectangle<int> anchorScreenRect)
 {
     if (unsupportedFiles.isEmpty())
         return;
@@ -7651,12 +7650,9 @@ void WinampModule::showUnsupportedAudioAlert (const juce::StringArray& unsupport
         return;
 
     unsupportedAudioDialog_.reset();
-    const auto anchor = (getTopLevelComponent() != nullptr)
-                            ? getTopLevelComponent()->getScreenBounds()
-                            : getScreenBounds();
     juce::Component::SafePointer<WinampModule> safe (this);
     unsupportedAudioDialog_ = std::make_unique<UnsupportedAudioDialog> (
-        anchor,
+        *this, anchorScreenRect.isEmpty() ? getScreenBounds() : anchorScreenRect,
         unsupportedFiles,
         [safe]
         {
@@ -7668,7 +7664,7 @@ void WinampModule::showUnsupportedAudioAlert (const juce::StringArray& unsupport
         });
 }
 
-void WinampModule::launchOpenRadioUrlDialog()
+void WinampModule::launchOpenRadioUrlDialog (juce::Rectangle<int> anchorScreenRect)
 {
     if (radioUrlDialog_ != nullptr)
     {
@@ -7677,13 +7673,10 @@ void WinampModule::launchOpenRadioUrlDialog()
     }
 
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
-    const auto anchor = (getTopLevelComponent() != nullptr)
-                            ? getTopLevelComponent()->getScreenBounds()
-                            : getScreenBounds();
 
     juce::Component::SafePointer<WinampModule> safe (this);
     radioUrlDialog_ = std::make_unique<RadioUrlDialog> (
-        anchor,
+        *this, anchorScreenRect.isEmpty() ? getScreenBounds() : anchorScreenRect,
         [safe, aot] (bool confirmed, juce::String urlText, juce::String titleText)
         {
             aot->restore();

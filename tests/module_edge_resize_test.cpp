@@ -833,6 +833,35 @@ void testUtilityRecorderMilkdropAndStates (AnalyserHub& hub)
     }
 }
 
+void testRecorderRateBoundary()
+{
+    AudioRecorder recorder;
+    auto monitor = std::make_unique<RecorderMonitor>();
+    std::vector<float> silence (520000, 0.0f);
+    const auto waitFor = [&] (double rate, juce::uint64 count)
+    {
+        const auto timeout = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+        do
+        {
+            recorder.tryReadMonitor (*monitor);
+            if (monitor->rate == rate && monitor->frames == count)
+                return true;
+            juce::Thread::sleep (2);
+        }
+        while (juce::Time::getMillisecondCounterHiRes() < timeout);
+        return false;
+    };
+
+    // Place the write head just before the ring wraps, then enqueue both
+    // rates without waiting for the worker between the two blocks.
+    recorder.pushRaw (silence.data(), silence.data(), (int) silence.size(), 48000.0);
+    check (waitFor (48000.0, silence.size()), "Recorder drains the initial 48 kHz history");
+    recorder.pushRaw (silence.data(), silence.data(), 4800, 48000.0);
+    recorder.pushRaw (silence.data(), silence.data(), 19200, 192000.0);
+    check (waitFor (192000.0, 19200) && std::abs (recorder.getBufferedSeconds() - 0.1) < 1.0e-6,
+           "Recorder history after a wrapped rate switch contains only the new 100 ms");
+}
+
 } // namespace
 
 int main()
@@ -849,6 +878,7 @@ int main()
     testBulletTimeAndHoldModules (hub);
     testUtilityRecorderMilkdropAndStates (hub);
     testRecorderFaces (hub);
+    testRecorderRateBoundary();
 
     PinkXP::setUiScale (1.0f);
     ModulePanel::setAltDragTestOverride (0);

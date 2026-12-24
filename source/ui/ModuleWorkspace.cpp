@@ -2146,39 +2146,11 @@ void ModuleWorkspace::updatePalettePanelPlacement()
         return;
     }
 
-    // ---- ② 独立桌面窗口（坐标全部换成屏幕坐标）----
-    auto* mainWindow    = getTopLevelComponent();
-    const auto wsScreen = getScreenBounds();
-
-    const int anchorXScreen      = wsScreen.getX() + edgeX;
-    const int anchorBottomScreen = wsScreen.getY() + anchorBottom;
-
-    // 屏幕可用区域（锁定宿主所在的单一物理显示器工作区，杜绝混合 DPI 逻辑重叠区跨屏错位）
-    const auto targetMon = y2k::ui::popup_guard::resolveSingleMonitor (
-        mainWindow != nullptr ? mainWindow : this, wsScreen);
-    const juce::Rectangle<int> screenArea = ! targetMon.logicalWorkArea.isEmpty()
-                                                ? targetMon.logicalWorkArea
-                                                : wsScreen;
-
-    const int spaceAbove = anchorBottomScreen - screenArea.getY() - 4;
-    const int spaceBelow = screenArea.getBottom() - anchorBottomScreen - 4;
-
-    // 向下展开时挂在软件窗口下沿之外，避免遮住底部工具栏的按钮
-    const int belowY = juce::jmax(anchorBottomScreen + gap, wsScreen.getBottom() + 2);
-
-    int y = 0;
-    if (spaceAbove >= panelH)       y = anchorBottomScreen - panelH;  // 向上
-    else if (spaceBelow >= panelH)  y = belowY;                       // 向下
-    else if (spaceBelow > spaceAbove) y = belowY;                     // 都不够：选空间大的一侧
-    else                            y = anchorBottomScreen - panelH;
-
-    const auto clamped = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
-        { anchorXScreen, y, panelW, panelH }, screenArea, 4);
-
-    y2k::ui::popup_guard::pinWindowToSingleMonitor (*palettePanel, targetMon);
-    palettePanel->setFloating(true, mainWindow);
-    palettePanel->setBounds(clamped);
-    y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*palettePanel, targetMon, true /*keepMonitorPinned*/, 4);
+    // Resolve the toolbar edge, not the centre of a potentially spanning workspace.
+    auto anchor = localAreaToGlobal (juce::Rectangle<int> (edgeX, anchorBottom + gap, 1, PinkXP::ui (toolbarHeight)));
+    const auto targetMon = y2k::ui::popup_guard::resolveAnchor (this, anchor);
+    const auto bounds = palettePanel->floatingBoundsFor (anchor, targetMon.logicalWorkArea);
+    palettePanel->setFloating (true, getTopLevelComponent(), bounds, &targetMon);
 }
 
 // ----------------------------------------------------------
@@ -3506,29 +3478,12 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         targetArea = { anchorScreenPos.x, anchorScreenPos.y, 1, 1 };
     }
 
-    options = options.withTargetScreenArea (targetArea);
-
-    // stick 驻留态（Windows）或 macOS 原生全屏：点击位置/可用区域可能落在
-    //   display->userArea 之外（AppBar 条带 / 全屏覆盖的菜单栏-Dock 区域），
-    //   JUCE 默认把菜单 clamp 到 userArea 会把它推到远离点击处。这里把允许区域
-    //   放宽到整个显示器，让菜单贴着点击位置弹出。
-    //   withParentAreaOverride 是本仓库 JUCE 的扩展，全平台可用。
-    bool needsAreaOverride = PinkXP::isStickDockActive();
-   #if JUCE_MAC
-    if (! needsAreaOverride)
-        if (auto* top = getTopLevelComponent())
-            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
-                needsAreaOverride = rw->isFullScreen();
-   #endif
-    if (needsAreaOverride)
-    {
-        if (const auto* display = juce::Desktop::getInstance().getDisplays()
-                                      .getDisplayForPoint (targetArea.getCentre()))
-            options = options.withParentAreaOverride (
-                display->safeAreaInsets.subtractedFrom (display->totalArea));
-    }
-
-    options = options.withDeletionCheck (*this);
+    // The preview avoidance offset can put the target rectangle on another
+    // display. Select the display from the actual click before positioning.
+    options = PinkXP::withFullScreenMenuArea (
+        options.withDisplayAnchor ({ anchorScreenPos.x, anchorScreenPos.y, 1, 1 })
+               .withTargetScreenArea (targetArea)
+               .withDeletionCheck (*this), *this);
     const auto placePos = hasPlacement ? hoverPreviewPos : placeAtCanvasPos;
     juce::Component::SafePointer<ModuleWorkspace> safeWs (this);
 
@@ -6494,7 +6449,9 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
 
     if (id >= kPresetActionBase)
     {
-        const auto clickScreenPt = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        // The backdrop menu below has an owner peer. Save the cursor in that
+        // peer's coordinates even if the accordion was on a second display.
+        const auto clickScreenPt = localPointToGlobal (getMouseXYRelative());
         juce::Component::SafePointer<ModuleWorkspace> safe (this);
         juce::MessageManager::callAsync ([safe, id, clickScreenPt]()
         {
@@ -9026,7 +8983,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
             open();
         }
         else
-            showStyleOptions ({}, false);
+            showStyleOptions();
         return;
     }
 
@@ -9106,8 +9063,9 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
     }
 }
 
-void ThemeSwatchBar::showStyleOptions (juce::Rectangle<int> screenAnchor, bool preview)
+void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton)
 {
+    const bool preview = previewButton != nullptr;
     // Windows and Chrome have two selectable finishes each. Backdrop remains independent.
     juce::PopupMenu m;
     m.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -9143,18 +9101,21 @@ void ThemeSwatchBar::showStyleOptions (juce::Rectangle<int> screenAnchor, bool p
         m.addItem (y2k::ui::skinMenu::legacyPixelItem, y2k::tr ("Use legacy pixel look (keep colors)"));
     }
 
-    const auto area = screenAnchor.isEmpty() ? localAreaToGlobal (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()))
-                                             : screenAnchor;
+    // The preview strip is a separate peer. Its button supplies both the
+    // screen rectangle and the HWND used to resolve the target display.
+    auto& anchor = preview ? *previewButton : static_cast<juce::Component&> (*this);
+    const auto area = preview ? anchor.getScreenBounds()
+                              : localAreaToGlobal (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()));
 
     // bug2：macOS 原生全屏下 display->userArea 仍扣除了菜单栏/Dock，而底部工具栏
     //   正好落在这段被扣除的区域内 —— JUCE 会把菜单 clamp 到 userArea，表现为
     //   "菜单跑到按钮上方很远"。与右侧布局预设 / 音频源下拉同一套修正。
     auto options = PinkXP::withFullScreenMenuArea (
-        juce::PopupMenu::Options().withTargetComponent (this)
+        juce::PopupMenu::Options().withTargetComponent (anchor)
                                   .withStandardItemHeight (y2k::ui::skinMenu::rowHeight())
                                   .withDeletionCheck (*this)
                                   .withTargetScreenArea (area),
-        *this);
+        anchor);
 
     juce::Component::SafePointer<ThemeSwatchBar>  safe (this);
     juce::Component::SafePointer<ModuleWorkspace> safeWs (ws);
@@ -11809,9 +11770,9 @@ bool ModuleWorkspace::selectVisualStyle (int menuItemId)
     return ensureRestoreBanner().chooseStyle (menuItemId);
 }
 
-void ModuleWorkspace::showStyleOptions (juce::Rectangle<int> screenAnchor)
+void ModuleWorkspace::showStyleOptions (juce::Component& previewButton)
 {
-    themeBar.showStyleOptions (screenAnchor, true);
+    themeBar.showStyleOptions (&previewButton);
 }
 
 bool ModuleWorkspace::previewVisualStyle (int menuItemId)

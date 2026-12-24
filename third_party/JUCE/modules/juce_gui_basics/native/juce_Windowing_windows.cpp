@@ -1596,8 +1596,12 @@ public:
                         return Desktop::getInstance().getDisplays().logicalToPhysical (bounds, &d);
             }
 
-            return convertLogicalScreenRectangleToPhysical (bounds, hwnd)
-                    .withPosition (Desktop::getInstance().getDisplays().logicalToPhysical (bounds.getTopLeft()));
+            // [Y2Kmeter patch] A size-only update on a straddling window must
+            // not reinterpret its unchanged origin as a point on another screen.
+            auto physical = convertLogicalScreenRectangleToPhysical (bounds, hwnd);
+            if (bounds.getPosition() == getScreenPosition())
+                return physical.withPosition (getClientRectInScreen().getPosition());
+            return physical.withPosition (Desktop::getInstance().getDisplays().logicalToPhysical (bounds.getTopLeft()));
         }());
 
         if (getTransparencyKind() == TransparencyKind::perPixel)
@@ -2974,7 +2978,9 @@ private:
         if (peer == nullptr)
             peer = this;
 
-        return std::tuple (peer, peer->globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (currentMousePos), hwnd).toFloat()));
+        // [Y2Kmeter patch] A forwarded wheel event belongs to the peer under the pointer.
+        const auto targetHwnd = static_cast<HWND> (peer->getNativeHandle());
+        return std::tuple (peer, peer->globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (currentMousePos), targetHwnd).toFloat()));
     }
 
     static MouseInputSource::InputSourceType getPointerType (WPARAM wParam)
@@ -3845,18 +3851,20 @@ private:
         if (! isPerMonitorDPIAwareWindow (hwnd))
             return p.toFloat();
 
-        // LPARAM is relative to this window's top-left but may be on a different monitor so we need to calculate the
-        // physical screen position and then convert this to local logical coordinates
-        auto r = getWindowScreenRect (hwnd);
-        const auto windowBorder = findPhysicalBorderSize().value_or (BorderSize<int>{});
-        const auto offset = p
-                          + Point { (int) r.left, (int) r.top }
-                          + Point { windowBorder.getLeft(), windowBorder.getTop() };
-        return globalToLocal (Desktop::getInstance().getDisplays().physicalToLogical (offset).toFloat());
+        // [Y2Kmeter patch] WM_*BUTTON and WM_MOUSEMOVE already carry client
+        // pixels. A straddling HWND has one DPI, even when the title bar or
+        // captured pointer lies on a different monitor (possibly at negative X/Y).
+        return p.toFloat() / (float) getPlatformScaleFactor();
     }
 
     Point<float> getCurrentMousePos() noexcept
     {
+        if (isPerMonitorDPIAwareWindow (hwnd))
+        {
+            auto point = getPOINTFromLParam ((LPARAM) GetMessagePos());
+            if (ScreenToClient (hwnd, &point))
+                return D2DUtilities::toPoint (point).toFloat() / (float) getPlatformScaleFactor();
+        }
         return globalToLocal (convertPhysicalScreenPointToLogical (D2DUtilities::toPoint (getPOINTFromLParam ((LPARAM) GetMessagePos())), hwnd).toFloat());
     }
 
@@ -5948,8 +5956,12 @@ bool detail::MouseInputSourceList::canUseTouch() const
 
 Point<float> MouseInputSource::getCurrentRawMousePosition()
 {
-    POINT mousePos;
-    GetCursorPos (&mousePos);
+    POINT mousePos {};
+    if (! GetCursorPos (&mousePos))
+    {
+        const auto pos = GetMessagePos();
+        mousePos = { GET_X_LPARAM (pos), GET_Y_LPARAM (pos) };
+    }
 
     auto p = D2DUtilities::toPoint (mousePos);
 
@@ -6186,6 +6198,68 @@ static const Displays::Display* getCurrentDisplayFromScaleFactor (HWND hwnd)
     }
 
     return Desktop::getInstance().getDisplays().getPrimaryDisplay();
+}
+
+// [Y2Kmeter patch] Logical desktop rectangles may overlap or leave gaps.
+// A child control's screen bounds are expressed in its HWND's coordinates,
+// not necessarily those of the monitor underneath that control.
+const Displays::Display* Displays::getDisplayForScreenAnchor (const Component* owner, Rectangle<int>& area,
+                                                             Rectangle<int> anchor) const noexcept
+{
+    const auto* top = owner != nullptr ? owner->getTopLevelComponent() : nullptr;
+    const auto hwnd = top != nullptr ? static_cast<HWND> (top->getWindowHandle()) : nullptr;
+    Rectangle<int> physical, selector;
+    if (hwnd != nullptr && ! area.isEmpty())
+    {
+        RECT client {};
+        POINT origin {};
+        const auto host = top->getScreenBounds();
+        if (! isPerMonitorDPIAwareWindow (hwnd) || host.isEmpty() || ! GetClientRect (hwnd, &client)
+            || client.right <= 0 || client.bottom <= 0 || ! ClientToScreen (hwnd, &origin))
+            return getDisplayForComponent (owner);
+
+        const Point<double> scale { (double) client.right / host.getWidth(), (double) client.bottom / host.getHeight() };
+        const auto map = [&] (Rectangle<int> bounds)
+        {
+            return ((bounds - host.getPosition()).toDouble() * scale).toNearestInt().translated ((int) origin.x, (int) origin.y);
+        };
+        physical = map (area);
+        selector = anchor.isEmpty() ? physical : map (anchor);
+    }
+    else
+    {
+        // Options::withMousePosition and unanchored context menus use a
+        // zero-sized rectangle in desktop coordinates, not the owner's scale.
+        POINT cursor {};
+        if (! area.isEmpty() || ! GetCursorPos (&cursor) || ! isPerMonitorDPIAwareThread())
+            return area.isEmpty() ? getDisplayForPoint (area.getPosition()) : getDisplayForRect (area);
+        physical = { (int) cursor.x, (int) cursor.y, 0, 0 };
+        selector = physical.withSize (1, 1);
+    }
+
+    const RECT rc { selector.getX(), selector.getY(), selector.getRight(), selector.getBottom() };
+    MONITORINFO mi {};
+    mi.cbSize = sizeof (mi);
+    if (GetMonitorInfoW (MonitorFromRect (&rc, MONITOR_DEFAULTTONEAREST), &mi))
+        for (const auto& d : displays)
+            if (d.topLeftPhysical == Point<int> ((int) mi.rcMonitor.left, (int) mi.rcMonitor.top) && d.scale > 0.0)
+            {
+                auto mapped = ((physical - d.topLeftPhysical).toDouble() / d.scale).toNearestInt() + d.totalArea.getPosition();
+                if (! anchor.isEmpty())
+                {
+                    // The preview offset and estimated menu width are menu DIPs.
+                    // Only the click itself is tied to the owner window's DPI.
+                    const auto click = ((selector.getPosition() - d.topLeftPhysical).toDouble() / d.scale).roundToInt()
+                                       + d.totalArea.getPosition();
+                    mapped = area + (click - anchor.getPosition());
+                }
+                if (! area.isEmpty())
+                    mapped.setSize (jmax (1, mapped.getWidth()), jmax (1, mapped.getHeight()));
+                area = mapped;
+                return &d;
+            }
+
+    return getDisplayForComponent (owner);
 }
 
 const Displays::Display* Displays::getDisplayForComponent (const Component* comp) const noexcept

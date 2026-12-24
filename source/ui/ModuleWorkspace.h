@@ -123,7 +123,7 @@ public:
 
     // 用户点击预览方块或"+"时触发，由父组件挂载以展开调色面板（R1/R2）
     std::function<void()> onPreviewClicked;
-    void showStyleOptions (juce::Rectangle<int> screenAnchor, bool preview);
+    void showStyleOptions (juce::Component* previewButton = nullptr);
 
 private:
     juce::Rectangle<int> getPreviewBounds() const;
@@ -1542,7 +1542,7 @@ public:
     void                          handlePresetAccordionAction (int id);
     void                          stepLayoutPreset (int delta);
     std::function<void()>         onStyleStripRequested;
-    void                          showStyleOptions (juce::Rectangle<int> screenAnchor);
+    void                          showStyleOptions (juce::Component& previewButton);
     bool                          previewVisualStyle (int menuItemId);
     bool                          previewVisualPalette (PinkXP::ThemeId id);
     void                          finishVisualPreview();

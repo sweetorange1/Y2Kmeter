@@ -956,7 +956,7 @@ float VirtuPetModule::getActiveDpiScale() const noexcept
     if (isOnDesktop())
     {
         const auto& displays = juce::Desktop::getInstance().getDisplays();
-        if (const auto* disp = displays.getDisplayForRect (getScreenBounds()))
+        if (const auto* disp = displays.getDisplayForComponent (this))
             if (disp->scale > 1.01)
                 return (float) disp->scale;
     }
@@ -2575,6 +2575,15 @@ void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
     tossVy_                  = 0.0f;
     dragStartScreenMouse_    = e.getScreenPosition();
     lastDragScreenMouse_     = dragStartScreenMouse_;
+   #if JUCE_WINDOWS
+    if (stageCallbacks_.moveWindowTopLeft && getPeer() != nullptr)
+    {
+        auto start = juce::Rectangle<int> (dragStartScreenMouse_.x, dragStartScreenMouse_.y, 1, 1);
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        if (const auto* display = displays.getDisplayForScreenAnchor (this, start))
+            lastDragScreenMouse_ = displays.logicalToPhysical (start.getPosition(), display);
+    }
+   #endif
     lastDragSampleMs_        = juce::Time::currentTimeMillis();
     if (stageCallbacks_.getWindowScreenBounds)
         dragStartWindowTopLeft_ = stageCallbacks_.getWindowScreenBounds().getPosition();
@@ -2692,12 +2701,32 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
         // 计算平滑甩抛速度（换算到 20Hz 每 tick 像素位移，供松手抛物线落回任务栏）
         const juce::int64 nowMs = juce::Time::currentTimeMillis();
         const float dtMs = (float) juce::jmax ((juce::int64) 8, nowMs - lastDragSampleMs_);
-        const auto stepDelta = curScreen - lastDragScreenMouse_;
+        auto sample = curScreen;
+        auto carriedPosition = curScreen;
+        const juce::Displays::Display* carriedDisplay = nullptr;
+        float sampleScale = 1.0f;
+       #if JUCE_WINDOWS
+        // The two displays can have the same logical point at different
+        // physical locations. Measure velocity before switching coordinate systems.
+        if (stageCallbacks_.moveWindowTopLeft && getPeer() != nullptr)
+        {
+            const auto& displays = juce::Desktop::getInstance().getDisplays();
+            auto point = juce::Rectangle<int> (curScreen.x, curScreen.y, 1, 1);
+            carriedDisplay = displays.getDisplayForScreenAnchor (this, point);
+            if (carriedDisplay != nullptr)
+            {
+                carriedPosition = point.getPosition();
+                sample = displays.logicalToPhysical (carriedPosition, carriedDisplay);
+                sampleScale = (float) carriedDisplay->scale;
+            }
+        }
+       #endif
+        const auto stepDelta = (sample - lastDragScreenMouse_).toFloat() / sampleScale;
         const float instVx = (float) stepDelta.x * (50.0f / dtMs);
         const float instVy = (float) stepDelta.y * (50.0f / dtMs);
         tossVx_ = tossVx_ * 0.55f + instVx * 0.45f;
         tossVy_ = tossVy_ * 0.55f + instVy * 0.45f;
-        lastDragScreenMouse_ = curScreen;
+        lastDragScreenMouse_ = sample;
         lastDragSampleMs_    = nowMs;
 
         if (motionMode != MotionMode::carried
@@ -2725,9 +2754,10 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
         if (stageCallbacks_.moveWindowTopLeft)
         {
             // 永久脱离态：直接拎起整个紧凑透明小窗到全屏任意空中位置（支持多屏，且限幅在最近显示器工作区内防止拖丢）
-            auto newTopLeft = dragStartWindowTopLeft_ + screenDelta;
+            auto newTopLeft = dragStartWindowTopLeft_ + (carriedPosition - dragStartScreenMouse_);
             const auto centerPt = newTopLeft + juce::Point<int> (getWidth() / 2, getHeight() / 2);
-            if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (centerPt))
+            if (const auto* disp = carriedDisplay != nullptr ? carriedDisplay
+                    : juce::Desktop::getInstance().getDisplays().getDisplayForPoint (centerPt))
             {
                 const auto area = ! disp->userArea.isEmpty() ? disp->userArea : disp->totalArea;
                 if (! area.isEmpty())
@@ -2738,7 +2768,22 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
                     newTopLeft.y = juce::jlimit (area.getY(), maxY, newTopLeft.y);
                 }
             }
-            stageCallbacks_.moveWindowTopLeft (newTopLeft);
+           #if JUCE_WINDOWS
+            auto& properties = getTopLevelComponent()->getProperties();
+            if (carriedDisplay != nullptr && ! properties.contains ("y2kAnchorMonitorPhysX")
+                && ! properties.contains ("y2kAnchorMonitorPhysY"))
+            {
+                // The stage callback takes logical coordinates. Supply the
+                // correct monitor only for this move, without locking the pet.
+                properties.set ("y2kAnchorMonitorPhysX", carriedDisplay->topLeftPhysical.x);
+                properties.set ("y2kAnchorMonitorPhysY", carriedDisplay->topLeftPhysical.y);
+                stageCallbacks_.moveWindowTopLeft (newTopLeft);
+                properties.remove ("y2kAnchorMonitorPhysX");
+                properties.remove ("y2kAnchorMonitorPhysY");
+            }
+            else
+           #endif
+                stageCallbacks_.moveWindowTopLeft (newTopLeft);
             desktopWindowPosF_ = newTopLeft.toFloat();
             repaintSelfAndParent();
             return;
@@ -2862,7 +2907,7 @@ void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
         repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
 
         if (stillOnLv)
-            openPetProfileDialog();
+            openPetProfileDialog (localAreaToGlobal (getIntimacyBadgeBounds()));
         return;
     }
 
@@ -2879,7 +2924,9 @@ void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
                 const auto win = stageCallbacks_.getWindowScreenBounds();
                 if (! win.isEmpty())
                 {
-                    if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (win))
+                    const auto& displays = juce::Desktop::getInstance().getDisplays();
+                    if (const auto* disp = getPeer() != nullptr ? displays.getDisplayForComponent (this)
+                                                               : displays.getDisplayForRect (win))
                     {
                         const auto area = ! disp->userArea.isEmpty() ? disp->userArea : disp->totalArea;
                         if (! area.isEmpty())
@@ -4997,33 +5044,44 @@ void VirtuPetModule::refreshStableRoleTopInset() noexcept
     cachedInsetTopRow_     = 0;
     cachedOpaqueRect_      = {};
 
-    std::vector<int> topRows;
-    topRows.reserve (24);
+    // Only the clamped lower quartile is used. Count the 35 possible inset
+    // values directly so this noexcept path never has to allocate or sort.
+    std::array<int, 35> rowCounts {};
+    int total = 0;
+    const auto countRow = [&] (const juce::Image& img)
+    {
+        if (! img.isNull())
+        {
+            ++rowCounts[(size_t) juce::jlimit (0, 34, findTopOpaqueRow (img))];
+            ++total;
+        }
+    };
     static constexpr int kStandingRefAnims[] = { 16, 18, 19, 28, 29 };
     for (int aid : kStandingRefAnims)
     {
         const auto& arr = animFrames[(size_t) (aid - 1)];
         for (const auto& img : arr)
-            if (! img.isNull())
-                topRows.push_back (findTopOpaqueRow (img));
+            countRow (img);
     }
 
-    if (topRows.empty())
+    if (total == 0)
     {
         for (const auto& arr : animFrames)
             for (const auto& img : arr)
-                if (! img.isNull())
-                    topRows.push_back (findTopOpaqueRow (img));
+                countRow (img);
     }
 
-    if (topRows.empty())
+    int rank = total / 4;
+    stableRoleTopInsetRow_ = 0;
+    for (size_t row = 0; row < rowCounts.size(); ++row)
     {
-        stableRoleTopInsetRow_ = 0;
-        return;
+        rank -= rowCounts[row];
+        if (rank < 0)
+        {
+            stableRoleTopInsetRow_ = (int) row;
+            break;
+        }
     }
-
-    std::sort (topRows.begin(), topRows.end());
-    stableRoleTopInsetRow_ = juce::jlimit (0, 34, topRows[topRows.size() / 4]);
 }
 
 int VirtuPetModule::getStableVisualTopInsetPx() const noexcept
@@ -6619,14 +6677,15 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
             menu.addItem (3, y2k::tr ("Remove Pet..."));
     }
 
+    const auto anchorScreenRect = localAreaToGlobal (juce::Rectangle<int> (localPos.x, localPos.y, 1, 1));
     auto opts = juce::PopupMenu::Options()
                     .withTargetComponent (this)
-                    .withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (localPos.x, localPos.y, 1, 1)));
+                    .withTargetScreenArea (anchorScreenRect);
     opts = PinkXP::withFullScreenMenuArea (opts, *this);
 
     popupMenuOpen_ = true;
     juce::Component::SafePointer<VirtuPetModule> safeThis (this);
-    menu.showMenuAsync (opts, [safeThis, localPos] (int result)
+    menu.showMenuAsync (opts, [safeThis, localPos, anchorScreenRect] (int result)
     {
         if (safeThis == nullptr)
             return;
@@ -6655,9 +6714,9 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         else if (result >= 41 && result <= 44)
             safeThis->dispatchToysMiniGameMenuAction (result);
         else if (result == 50)
-            safeThis->openPixelDexDialog();
+            safeThis->openPixelDexDialog (safeThis.getComponent(), anchorScreenRect);
         else if (result == 51)
-            safeThis->openPetProfileDialog();
+            safeThis->openPetProfileDialog (anchorScreenRect);
         else if (result >= 11 && result <= 14)
             safeThis->setDesktopScale (result - 10);
         else if (result == 21)
@@ -10282,7 +10341,7 @@ juce::Image VirtuPetModule::loadSpeciesPortraitForDex (const juce::String& targe
     return {};
 }
 
-void VirtuPetModule::openPixelDexDialog()
+void VirtuPetModule::openPixelDexDialog (const juce::Component* source, juce::Rectangle<int> anchorScreenRect)
 {
     syncCurrentPetToDex();
 
@@ -10308,10 +10367,13 @@ void VirtuPetModule::openPixelDexDialog()
         });
     };
 
-    pixelDexWindow_ = y2k::petdex::createPixelDexWindow (roleName, std::move (cbs));
+    if (source == nullptr)
+        source = this;
+    pixelDexWindow_ = y2k::petdex::createPixelDexWindow (
+        roleName, std::move (cbs), *source, anchorScreenRect.isEmpty() ? source->getScreenBounds() : anchorScreenRect);
 }
 
-void VirtuPetModule::openPetProfileDialog()
+void VirtuPetModule::openPetProfileDialog (juce::Rectangle<int> anchorScreenRect)
 {
     if (! isInEggPhase())
         syncCurrentPetToDex();
@@ -10348,14 +10410,16 @@ void VirtuPetModule::openPetProfileDialog()
 
     juce::Component::SafePointer<VirtuPetModule> safeThis (this);
     y2k::petdex::PetProfileCallbacks cbs;
-    cbs.onOpenDexRequested = [safeThis]()
+    cbs.onOpenDexRequested = [safeThis] (juce::Rectangle<int> dexButtonScreenRect)
     {
-        juce::MessageManager::callAsync ([safeThis]()
+        juce::MessageManager::callAsync ([safeThis, dexButtonScreenRect]()
         {
             if (auto* self = safeThis.getComponent())
             {
-                self->profileCardWindow_.reset();
-                self->openPixelDexDialog();
+                // Keep the profile peer available while mapping its button to the correct monitor.
+                auto profile = std::move (self->profileCardWindow_);
+                if (profile != nullptr)
+                    self->openPixelDexDialog (profile.get(), dexButtonScreenRect);
             }
         });
     };
@@ -10368,7 +10432,8 @@ void VirtuPetModule::openPetProfileDialog()
         });
     };
 
-    profileCardWindow_ = y2k::petdex::createPetProfileWindow (std::move (snap), std::move (cbs));
+    profileCardWindow_ = y2k::petdex::createPetProfileWindow (
+        std::move (snap), std::move (cbs), *this, anchorScreenRect.isEmpty() ? getScreenBounds() : anchorScreenRect);
 }
 
 // ==========================================================

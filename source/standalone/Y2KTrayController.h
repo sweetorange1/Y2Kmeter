@@ -1006,13 +1006,10 @@ private:
         menu.addSeparator();
         menu.addItem (kMenuQuit,             quitLabel);
 
-        const auto mousePos = juce::Desktop::getInstance()
-                                  .getMainMouseSource()
-                                  .getScreenPosition()
-                                  .roundToInt();
-
+        // The tray has no owner peer. Let PopupMenu resolve the physical
+        // cursor display instead of re-selecting it from logical coordinates.
         auto options = juce::PopupMenu::Options()
-                           .withTargetScreenArea ({ mousePos.x, mousePos.y, 1, 1 })
+                           .withMousePosition()
                            .withStandardItemHeight (juce::jmax (22, PinkXP::ui (24)));
 
         menuOpen_ = true;

@@ -875,9 +875,25 @@ namespace
 
     inline float wrapDeg180 (float deg) noexcept
     {
-        while (deg >  180.0f) deg -= 360.0f;
-        while (deg < -180.0f) deg += 360.0f;
+        // Very large saved angles may have a float spacing greater than
+        // 360 degrees, so repeated subtraction would never make progress.
+        if (! std::isfinite (deg))
+            return 0.0f;
+        if (std::abs (deg) > 180.0f)
+            deg = std::fmod (deg, 360.0f);
+        if (deg >  180.0f) deg -= 360.0f;
+        if (deg < -180.0f) deg += 360.0f;
         return deg;
+    }
+
+    inline float safeCameraPitch (float pitch) noexcept
+    {
+        return std::isfinite (pitch) ? juce::jlimit (8.0f, 78.0f, pitch) : 32.0f;
+    }
+
+    inline float safeCameraZoom (float zoom) noexcept
+    {
+        return std::isfinite (zoom) ? juce::jlimit (0.60f, 1.80f, zoom) : 1.0f;
     }
 }
 
@@ -985,9 +1001,9 @@ float Spectrogram3DModule::clampBasePitchDeg (float rawPitch) const noexcept
 void Spectrogram3DModule::setCameraAngles (float yawDeg, float pitchDeg, float zoom)
 {
     camYawDeg   = wrapDeg180 (yawDeg);
-    camPitchDeg = juce::jlimit (8.0f, 78.0f, pitchDeg);
+    camPitchDeg = safeCameraPitch (pitchDeg);
     if (zoom > 0.0f)
-        camZoom = juce::jlimit (0.60f, 1.80f, zoom);
+        camZoom = safeCameraZoom (zoom);
     targetYawDeg_    = camYawDeg;
     targetPitchDeg_  = camPitchDeg;
     targetZoom_      = camZoom;
@@ -1096,7 +1112,7 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("camYaw") || state.hasProperty ("camPitch"))
     {
         camYawDeg   = wrapDeg180 ((float) (double) state.getProperty ("camYaw", (double) camYawDeg));
-        camPitchDeg = juce::jlimit (8.0f, 78.0f, (float) (double) state.getProperty ("camPitch", (double) camPitchDeg));
+        camPitchDeg = safeCameraPitch ((float) (double) state.getProperty ("camPitch", (double) camPitchDeg));
     }
     else
     {
@@ -1104,7 +1120,7 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     }
 
     if (state.hasProperty ("camZoom"))
-        camZoom = juce::jlimit (0.60f, 1.80f, (float) (double) state.getProperty ("camZoom"));
+        camZoom = safeCameraZoom ((float) (double) state.getProperty ("camZoom"));
     else
         camZoom = 1.0f;
 
@@ -1275,7 +1291,7 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     }
     else if (id == "zoom")
     {
-        camZoom          = juce::jlimit (0.60f, 1.80f, (float) v);
+        camZoom          = safeCameraZoom ((float) v);
         targetZoom_      = camZoom;
         glidingToPreset_ = false;
     }
@@ -2524,6 +2540,11 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     // ----------------------------------------------------------
     if (renderStyle == StyleMode::voxelPillars)
     {
+        // All distance keys are derived from this shared camera and scroll
+        // phase. Reject an invalid frame before populating the sort buffer.
+        if (! std::isfinite (cam.eyeX) || ! std::isfinite (cam.eyeZ) || ! std::isfinite (slicePhase))
+            return;
+
         constexpr int kVoxCols = 30;
         const int voxRows = targetRows;
         const auto ridge = resolveRidgeStyle (tokens, showRidges, darkScene, colourMode);

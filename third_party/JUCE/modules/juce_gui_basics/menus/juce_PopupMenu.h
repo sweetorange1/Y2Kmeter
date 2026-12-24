@@ -581,6 +581,11 @@ public:
         /** Gets the custom parent area set with withParentAreaOverride(). */
         Rectangle<int> getParentAreaOverride() const noexcept        { return parentAreaOverride; }
 
+        /** [Y2Kmeter patch] Select the monitor from this control/click before
+            positioning a menu offset to make room for a preview. */
+        [[nodiscard]] Options withDisplayAnchor (Rectangle<int> anchor) const;
+        Rectangle<int> getDisplayAnchor() const noexcept             { return displayAnchor; }
+
         /** Sets an item to select in the menu.
 
             This is useful for controls such as combo boxes, where opening the combo box
@@ -676,6 +681,7 @@ public:
     private:
         //==============================================================================
         Rectangle<int> targetArea;
+        Rectangle<int> displayAnchor;
         Rectangle<int> parentAreaOverride; // 非空时覆盖 userArea，允许弹窗越过 AppBar 等保留区
         WeakReference<Component> targetComponent, parentComponent, componentToWatchForDeletion, topLevelTarget;
         int visibleItemID = 0, minWidth = 0, minColumns = 1, maxColumns = 0, standardHeight = 0, initiallySelectedItemId = 0;

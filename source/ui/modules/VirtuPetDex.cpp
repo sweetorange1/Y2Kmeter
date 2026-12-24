@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
+#include "source/ui/SingleMonitorPopupGuard.h"
 
 #include <cmath>
 #include <vector>
@@ -801,11 +802,12 @@ private:
 class PixelDexWindow : public juce::DocumentWindow
 {
 public:
-    PixelDexWindow (const juce::String& activeRole, DexWindowCallbacks cbs)
+    PixelDexWindow (const juce::String& activeRole, DexWindowCallbacks cbs,
+                    const juce::Component& source, juce::Rectangle<int> anchorScreenRect)
         : juce::DocumentWindow (y2k::tr ("VirtuPet Pixel Dex"),
                                 PinkXP::face,
                                 0,
-                                true),
+                                false /*addToDesktop*/),
           onClose_ (cbs.onCloseRequested)
     {
         setUsingNativeTitleBar (false);
@@ -816,7 +818,9 @@ public:
         setLookAndFeel (&getPinkXPLookAndFeel());
 
         setContentOwned (new PixelDexContent (activeRole, std::move (cbs)), true);
-        centreWithSize (getWidth(), getHeight());
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, getWidth(), getHeight(), anchorScreenRect, &source);
+        addToDesktop();
        #if JUCE_WINDOWS
         if (auto* peer = getPeer())
             if (peer->getAvailableRenderingEngines().size() > 1)
@@ -834,6 +838,7 @@ public:
             repaint();
         });
         setVisible (true);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon);
     }
 
     ~PixelDexWindow() override
@@ -889,7 +894,7 @@ public:
         dexBtn_.onClick = [this]()
         {
             if (callbacks_.onOpenDexRequested)
-                callbacks_.onOpenDexRequested();
+                callbacks_.onOpenDexRequested (dexBtn_.getScreenBounds());
         };
         addAndMakeVisible (dexBtn_);
 
@@ -1064,8 +1069,9 @@ private:
 class PetProfileWindow : public juce::DocumentWindow
 {
 public:
-    PetProfileWindow (PetProfileSnapshot snap, PetProfileCallbacks cbs)
-        : juce::DocumentWindow (y2k::tr ("VirtuPet Profile"), PinkXP::face, 0, true),
+    PetProfileWindow (PetProfileSnapshot snap, PetProfileCallbacks cbs,
+                      const juce::Component& source, juce::Rectangle<int> anchorScreenRect)
+        : juce::DocumentWindow (y2k::tr ("VirtuPet Profile"), PinkXP::face, 0, false /*addToDesktop*/),
           onClose_ (cbs.onCloseRequested)
     {
         setUsingNativeTitleBar (false);
@@ -1076,7 +1082,9 @@ public:
         setLookAndFeel (&getPinkXPLookAndFeel());
 
         setContentOwned (new PetProfileContent (std::move (snap), std::move (cbs)), true);
-        centreWithSize (getWidth(), getHeight());
+        const auto targetMon = y2k::ui::popup_guard::placeTopLevelWindowOnSingleMonitor (
+            *this, getWidth(), getHeight(), anchorScreenRect, &source);
+        addToDesktop();
        #if JUCE_WINDOWS
         if (auto* peer = getPeer())
             if (peer->getAvailableRenderingEngines().size() > 1)
@@ -1094,6 +1102,7 @@ public:
             repaint();
         });
         setVisible (true);
+        y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, targetMon);
     }
 
     ~PetProfileWindow() override
@@ -1120,15 +1129,19 @@ private:
 } // namespace
 
 std::unique_ptr<juce::DocumentWindow> createPixelDexWindow (const juce::String& activeRoleName,
-                                                            DexWindowCallbacks callbacks)
+                                                            DexWindowCallbacks callbacks,
+                                                            const juce::Component& source,
+                                                            juce::Rectangle<int> anchorScreenRect)
 {
-    return std::make_unique<PixelDexWindow> (activeRoleName, std::move (callbacks));
+    return std::make_unique<PixelDexWindow> (activeRoleName, std::move (callbacks), source, anchorScreenRect);
 }
 
 std::unique_ptr<juce::DocumentWindow> createPetProfileWindow (PetProfileSnapshot snapshot,
-                                                              PetProfileCallbacks callbacks)
+                                                              PetProfileCallbacks callbacks,
+                                                              const juce::Component& source,
+                                                              juce::Rectangle<int> anchorScreenRect)
 {
-    return std::make_unique<PetProfileWindow> (std::move (snapshot), std::move (callbacks));
+    return std::make_unique<PetProfileWindow> (std::move (snapshot), std::move (callbacks), source, anchorScreenRect);
 }
 
 } // namespace y2k::petdex

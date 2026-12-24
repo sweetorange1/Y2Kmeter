@@ -29,7 +29,8 @@ public:
 
     ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBounds,
                           Callbacks callbacks,
-                          const juce::String& initialText = {});
+                          const juce::String& initialText = {},
+                          const juce::Component* owner = nullptr);
     ~ShortCodeInputDialog() override;
 
     void closeButtonPressed() override;

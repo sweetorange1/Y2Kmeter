@@ -955,7 +955,11 @@ public:
         if (owner_.patternCombo_.isPopupActive() || owner_.patternTintCombo_.isPopupActive())
             return;
 
-        if (!owner_.getScreenBounds().contains(e.getScreenPosition()))
+        const auto* host = owner_.floatingViewport_ != nullptr
+            ? static_cast<const juce::Component*> (owner_.floatingViewport_.get()) : &owner_;
+        if (e.eventComponent == host || (e.eventComponent != nullptr && host->isParentOf (e.eventComponent)))
+            return;
+        if (! host->getScreenBounds().contains (e.getScreenPosition()))
             owner_.dismiss();
     }
 
@@ -1243,7 +1247,7 @@ PalettePanel::PalettePanel()
             pickingRole_ = -1;
             resized();
         }
-        updatePanelHeight();
+        updatePanelHeight (advancedOpen_ ? roleRows_[(int) y2kpal::Role::Accent].get() : nullptr);
     };
     addAndMakeVisible(advancedToggle_);
 
@@ -1288,7 +1292,11 @@ PalettePanel::PalettePanel()
                                                   start.getBrightness(), 1.0f);
                 }
                 svPicker_.setColourToEdit(start);
+                pickerReturnPosition_ = floatingViewport_ != nullptr ? floatingViewport_->getViewPosition()
+                                                                      : juce::Point<int>();
                 updatePanelHeight();
+                if (floatingViewport_ != nullptr)
+                    floatingViewport_->setViewPosition (0, 0);
                 // 显式 resized：取色器显隐在 resized 里处理，而 updatePanelHeight
                 //   在高度未变时不会触发 resized → 取色器可能不显示。
                 resized();
@@ -1335,6 +1343,8 @@ PalettePanel::PalettePanel()
         }
         pickingRole_ = -1;
         resized();
+        if (floatingViewport_ != nullptr)
+            floatingViewport_->setViewPosition (pickerReturnPosition_);
     };
     addChildComponent(svPicker_);
 
@@ -1345,7 +1355,7 @@ PalettePanel::PalettePanel()
         myThemesOpen_ = !myThemesOpen_;
         myThemesToggle_.setButtonText(juce::String::fromUTF8(
             myThemesOpen_ ? "My Themes \xE2\x96\xBE" : "My Themes \xE2\x96\xB8"));
-        updatePanelHeight();
+        updatePanelHeight (myThemesOpen_ ? myThemesViewport_.get() : nullptr);
     };
     addAndMakeVisible(myThemesToggle_);
 
@@ -1976,6 +1986,8 @@ void PalettePanel::promptForName(const juce::String& initial,
     nameCancelBtn_.toFront(false);
     nameEditor_.grabKeyboardFocus();
     resized();
+    if (floatingViewport_ != nullptr)
+        floatingViewport_->setViewPosition (getWidth(), getHeight());
 }
 
 void PalettePanel::closeNamePrompt(bool commit)
@@ -2155,6 +2167,8 @@ void PalettePanel::show()
 
     visible_ = true;
     setVisible(true);
+    if (floatingViewport_ != nullptr)
+        floatingViewport_->setVisible (true);
     y2k::ui::setGlSafeImageCache(*this, ! floating_);
     toFront(false);
     grabKeyboardFocus();
@@ -2201,14 +2215,57 @@ void PalettePanel::dismiss()
 // ==================================================
 // 悬浮（独立桌面窗口）
 // ==================================================
-void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
+juce::Rectangle<int> PalettePanel::floatingBoundsFor (juce::Rectangle<int> anchor, juce::Rectangle<int> workArea) const
+{
+    const auto work = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (workArea, workArea, 4);
+    if (work.isEmpty())
+        return {};
+    const int above = juce::jlimit (work.getY(), work.getBottom(), anchor.getY() - 6);
+    const int below = juce::jlimit (work.getY(), work.getBottom(), anchor.getBottom() + 2);
+    const int roomUp = above - work.getY();
+    const int roomDown = work.getBottom() - below;
+    const int bar = PinkXP::ui (12);
+    const int needH = getHeight() + (getWidth() > work.getWidth() ? bar : 0);
+    const bool up = roomUp >= needH || roomUp >= roomDown;
+    const int h = juce::jmin (needH, up ? roomUp : roomDown);
+    const int w = getWidth() + (h < needH ? bar : 0);
+    return y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+        { anchor.getX(), up ? above - h : below, w, h }, workArea, 4);
+}
+
+void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow, juce::Rectangle<int> bounds,
+                                const y2k::ui::popup_guard::ResolvedSingleMonitor* monitor)
 {
     if (shouldFloat)
     {
         floatingMainWindow_ = mainWindow;
 
+        auto place = [&]
+        {
+            auto& host = *floatingViewport_;
+            if (monitor != nullptr)
+                y2k::ui::popup_guard::pinWindowToSingleMonitor (host, *monitor);
+            host.setBounds (bounds);
+            if (! host.isOnDesktop())
+            {
+                host.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+               #if JUCE_WINDOWS
+                if (auto* peer = host.getPeer(); peer != nullptr && peer->getAvailableRenderingEngines().size() > 1)
+                    peer->setCurrentRenderingEngine (0);
+               #endif
+            }
+            if (host.getBounds() != bounds)
+                host.setBounds (bounds);
+            if (monitor != nullptr)
+                y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (host, *monitor, true, 4);
+        };
+
         if (floating_)
+        {
+            if (! bounds.isEmpty())
+                place();
             return;
+        }
 
         const bool wasDismissAttached = dismissAttached_;
         detachDismissListener();
@@ -2230,21 +2287,19 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
         floating_ = true;
         y2k::ui::setGlSafeImageCache (*this, false);
 
-        // 面板自身绘制覆盖整个矩形（drawSunken + inner 填充），标成不透明可
-        //   避免 Windows 走分层窗口（半透明窗口）——那是拖动时明显的性能坑。
-        setOpaque (true);
-
-        // setAlwaysOnTop 必须早于 addToDesktop —— Windows 在创建 peer 时读取该标志
-        setAlwaysOnTop (true);
-        addToDesktop (juce::ComponentPeer::windowIsTemporary);
-       #if JUCE_WINDOWS
-        if (auto* peer = getPeer())
-            if (peer->getAvailableRenderingEngines().size() > 1)
-                peer->setCurrentRenderingEngine (0);
-       #endif
-
-        if (wasVisible)
-            setVisible (true);
+        // Keep the full palette layout intact. Only the desktop host shrinks
+        // when the compact display cannot accommodate all expanded sections.
+        if (bounds.isEmpty())
+            bounds = getScreenBounds();
+        floatingViewport_ = std::make_unique<juce::Viewport> ("paletteViewport");
+        floatingViewport_->setOpaque (true);
+        floatingViewport_->setLookAndFeel (&getLookAndFeel());
+        floatingViewport_->setScrollBarThickness (PinkXP::ui (12));
+        floatingViewport_->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::never);
+        floatingViewport_->setAlwaysOnTop (true);
+        floatingViewport_->setViewedComponent (this, false);
+        place();
+        floatingViewport_->setVisible (wasVisible);
 
         // 已展开状态下由内嵌切至悬浮（如展开 Advanced/My Themes 撑高面板）：重新挂上外部点击关闭监听
         if (wasDismissAttached && visible_)
@@ -2272,9 +2327,10 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
     const bool wasVisible = isVisible();
 
     floating_ = false;
-    removeFromDesktop();
-    setAlwaysOnTop (false);
-    setOpaque (true);
+    floatingViewport_->setViewedComponent (nullptr, false);
+    floatingViewport_->removeFromDesktop();
+    floatingViewport_->setLookAndFeel (nullptr);
+    floatingViewport_.reset();
     if (visible_ && ! liveDragActive_)
         y2k::ui::setGlSafeImageCache (*this, true);
 
@@ -2409,7 +2465,7 @@ void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
     refreshRoleRows();
 }
 
-void PalettePanel::updatePanelHeight()
+void PalettePanel::updatePanelHeight (const juce::Component* reveal)
 {
     int h = 306;                                    // 标题栏 + 主体区(238) + 按钮行
     if (advancedOpen_) h += 238;                    // 8 个语义角色行（含仪表主色）
@@ -2419,8 +2475,14 @@ void PalettePanel::updatePanelHeight()
     if (getHeight() != h)
         setSize(getWidth(), h);
 
+    juce::Component::SafePointer<PalettePanel> safe (this);
     if (onHeightChanged)
         onHeightChanged();
+    // The newly opened section can be above another expanded section.
+    // Let the viewport clamp to the bottom only when there is enough space.
+    if (safe != nullptr && reveal != nullptr && floatingViewport_ != nullptr
+        && floatingViewport_->getViewHeight() < getHeight())
+        floatingViewport_->setViewPosition (0, juce::jmax (0, reveal->getY() - 12));
 }
 
 // ==================================================

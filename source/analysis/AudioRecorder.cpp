@@ -225,7 +225,7 @@ AudioRecorder::AudioRecorder()
     : juce::Thread ("Y2Kmeter-AudioRecorder"), monitor (std::make_unique<RecorderMonitor>())
 {
     fifoData.resize ((size_t) fifoCapacityPerChannel * 2u);
-    std::fill (fifoData.begin(), fifoData.end(), 0.0f);
+    fifoSampleRates.resize ((size_t) fifoCapacityPerChannel);
 
     if (! isTestModeActive())
     {
@@ -421,6 +421,8 @@ void AudioRecorder::pushRaw (const float* left, const float* right,
 
     if (sampleRate > 0.0 && std::isfinite (sampleRate))
         inputSampleRate.store (sampleRate, std::memory_order_release);
+    else
+        sampleRate = inputSampleRate.load (std::memory_order_relaxed);
 
     const int wanted = juce::jmin (numSamples, fifoCapacityPerChannel - 1);
 
@@ -432,12 +434,14 @@ void AudioRecorder::pushRaw (const float* left, const float* right,
 
     if (size1 > 0)
     {
+        std::fill_n (fifoSampleRates.data() + start1, size1, sampleRate);
         juce::FloatVectorOperations::copy (base + start1, left, size1);
         juce::FloatVectorOperations::copy (base + fifoCapacityPerChannel + start1, right, size1);
     }
 
     if (size2 > 0)
     {
+        std::fill_n (fifoSampleRates.data() + start2, size2, sampleRate);
         juce::FloatVectorOperations::copy (base + start2, left + size1, size2);
         juce::FloatVectorOperations::copy (base + fifoCapacityPerChannel + start2,
                                            right + size1, size2);
@@ -486,9 +490,7 @@ void AudioRecorder::run()
             if (takeRequested.exchange (false, std::memory_order_acq_rel))
                 latchPendingTake();
 
-            const double srNow = inputSampleRate.load (std::memory_order_acquire);
-            ensureHistory (srNow);
-            appendFromFifo (srNow);
+            appendFromFifo();
         }
 
         // 停止请求 + 数据已排空 → 关闭手动录制文件（若期间从未收到任何音频块则写合法 0 帧 WAV 收尾）
@@ -528,11 +530,7 @@ void AudioRecorder::run()
         latchPendingTake();
 
     while (fifo.getNumReady() > 0)
-    {
-        const double srNow = inputSampleRate.load (std::memory_order_acquire);
-        ensureHistory (srNow);
-        appendFromFifo (srNow);
-    }
+        appendFromFifo();
 
     if (takeAwaitingFirstBlock)
     {
@@ -568,7 +566,7 @@ void AudioRecorder::ensureHistory (double sampleRate)
     historyReady.store (0, std::memory_order_relaxed);
 }
 
-void AudioRecorder::appendFromFifo (double currentSampleRate)
+void AudioRecorder::appendFromFifo()
 {
     const int ready = fifo.getNumReady();
     if (ready <= 0)
@@ -577,30 +575,27 @@ void AudioRecorder::appendFromFifo (double currentSampleRate)
     int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
     fifo.prepareToRead (juce::jmin (ready, moveChunkSize), start1, size1, start2, size2);
 
-    if (size1 > 0)
+    const auto drain = [this] (int start, int count)
     {
-        writeTake (fifoData.data() + start1,
-                   fifoData.data() + fifoCapacityPerChannel + start1,
-                   size1,
-                   currentSampleRate);
+        const int end = start + count;
+        while (start < end)
+        {
+            const double rate = fifoSampleRates[(size_t) start];
+            int next = start + 1;
+            while (next < end && fifoSampleRates[(size_t) next] == rate)
+                ++next;
 
-        appendHistory (fifoData.data() + start1,
-                       fifoData.data() + fifoCapacityPerChannel + start1,
-                       size1);
-    }
+            ensureHistory (rate);
+            const auto* left = fifoData.data() + start;
+            const auto* right = left + fifoCapacityPerChannel;
+            writeTake (left, right, next - start, rate);
+            appendHistory (left, right, next - start);
+            start = next;
+        }
+    };
 
-    if (size2 > 0)
-    {
-        writeTake (fifoData.data() + start2,
-                   fifoData.data() + fifoCapacityPerChannel + start2,
-                   size2,
-                   currentSampleRate);
-
-        appendHistory (fifoData.data() + start2,
-                       fifoData.data() + fifoCapacityPerChannel + start2,
-                       size2);
-    }
-
+    drain (start1, size1);
+    drain (start2, size2);
     fifo.finishedRead (size1 + size2);
 }
 

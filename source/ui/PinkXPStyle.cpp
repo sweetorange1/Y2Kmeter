@@ -7883,9 +7883,15 @@ juce::PopupMenu::Options PinkXP::withFullScreenMenuArea (juce::PopupMenu::Option
                 needsOverride = rw->isFullScreen();
    #endif
 
-    const auto anchorScreen = anchor.getScreenBounds();
     const auto& allDisplays = juce::Desktop::getInstance().getDisplays();
+   #if JUCE_WINDOWS
+    auto anchorScreen = options.getDisplayAnchor().isEmpty() ? options.getTargetScreenArea() : options.getDisplayAnchor();
+    const auto* owner = options.getTargetComponent() != nullptr ? options.getTargetComponent() : &anchor;
+    const auto* display = allDisplays.getDisplayForScreenAnchor (owner, anchorScreen);
+   #else
+    const auto anchorScreen = anchor.getScreenBounds();
     const auto* display = allDisplays.getDisplayForComponent (&anchor);
+   #endif
     if (display == nullptr)
         display = allDisplays.getDisplayForPoint (anchorScreen.getCentre());
     if (display == nullptr)
@@ -7959,9 +7965,10 @@ void PinkXPLookAndFeel::preparePopupMenuWindow (juce::Component& newWindow)
    #if JUCE_WINDOWS
     // 强制独立顶层 PopupMenu 窗口走 Software 2D 后端（与主窗/浮窗/弹窗完全一致），
     //   杜绝每次右键弹菜单隐式拉起 Direct2D/D3D11 交换链引发 AMD atidxx64.dll 等偶发崩溃。
-    if (auto* peer = newWindow.getPeer())
-        if (peer->getAvailableRenderingEngines().size() > 1)
-            peer->setCurrentRenderingEngine (0);
+    if (newWindow.isOnDesktop())
+        if (auto* peer = newWindow.getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
    #endif
 
     juce::LookAndFeel_V4::preparePopupMenuWindow (newWindow);

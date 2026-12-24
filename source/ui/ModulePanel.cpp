@@ -1126,7 +1126,7 @@ bool ModulePanel::handleCtrlWheelResize (const juce::MouseEvent& e, const juce::
             wheelResizeExactH_ = (double) oldWin.getHeight();
         }
 
-        const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (oldWin);
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForComponent (topLevel);
         const juce::Rectangle<int> limArea = (disp != nullptr && ! disp->userArea.isEmpty())
                                                  ? disp->userArea
                                                  : juce::Rectangle<int> (0, 0, 3840, 2160);
@@ -1586,19 +1586,20 @@ void ModulePanel::layoutControlDrawer()
     auto* ws = dynamic_cast<ModuleWorkspace*> (getParentComponent());
     auto* top = getTopLevelComponent();
     const bool hasRealPeer = (top != nullptr && top->getPeer() != nullptr);
-    const auto ownerScreen = hasRealPeer ? getScreenBounds() : juce::Rectangle<int>();
+    auto ownerScreen = hasRealPeer ? getScreenBounds() : juce::Rectangle<int>();
+    y2k::ui::popup_guard::ResolvedSingleMonitor targetMon;
     juce::Rectangle<int> screenWorkArea;
     if (hasRealPeer && ! ownerScreen.isEmpty())
     {
-        if (auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (ownerScreen.getCentre()))
-        {
-            const auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
-            const bool isNativeFs = (rw != nullptr && rw->isFullScreen());
-            const auto baseArea = isNativeFs
-                                      ? disp->safeAreaInsets.subtractedFrom (disp->totalArea)
-                                      : disp->userArea;
-            screenWorkArea = baseArea.reduced (6);
-        }
+        // Placement, tab resizing and the final native peer must agree on
+        // one display, including when the workspace straddles the seam.
+        targetMon = y2k::ui::popup_guard::resolveAnchor (this, ownerScreen);
+        const auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
+        const auto* disp = targetMon.display;
+        const auto baseArea = rw != nullptr && rw->isFullScreen() && disp != nullptr
+                                  ? disp->safeAreaInsets.subtractedFrom (disp->totalArea)
+                                  : targetMon.logicalWorkArea;
+        screenWorkArea = baseArea.reduced (6);
     }
 
     const int minW  = controlDrawer_->getMinimumOuterWidth();
@@ -1631,8 +1632,12 @@ void ModulePanel::layoutControlDrawer()
                                         controlDrawer_->getX());
             const int y = juce::jlimit (clampRect.getY(), juce::jmax (clampRect.getY(), clampRect.getBottom() - h),
                                         controlDrawer_->getY());
+            if (controlDrawer_->isDesktopFloating())
+                y2k::ui::popup_guard::pinWindowToSingleMonitor (*controlDrawer_, targetMon);
             controlDrawer_->setDragClampBounds (clampRect);
             controlDrawer_->setBounds (x, y, curW, h);
+            if (controlDrawer_->isDesktopFloating())
+                y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*controlDrawer_, &targetMon, 4);
             controlDrawer_->ensureLayoutCurrent();
         }
         controlDrawer_->toFront (false);
@@ -1724,7 +1729,6 @@ void ModulePanel::layoutControlDrawer()
 
     if (placement.host == ControlDrawerPlacement::Host::desktop)
     {
-        const auto targetMon = y2k::ui::popup_guard::resolveSingleMonitor (top != nullptr ? top : this, getScreenBounds());
         y2k::ui::popup_guard::pinWindowToSingleMonitor (*controlDrawer_, targetMon);
         controlDrawer_->setDesktopFloating (true, top);
         const auto singleWork = ! targetMon.logicalWorkArea.isEmpty() ? targetMon.logicalWorkArea : screenWorkArea;
@@ -1732,8 +1736,8 @@ void ModulePanel::layoutControlDrawer()
         const auto clampedPlacement = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (placement.bounds, singleWork, 4);
         controlDrawer_->setBounds (clampedPlacement);
         controlDrawer_->ensureLayoutCurrent();
-        controlDrawer_->setVisible (true);
         y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*controlDrawer_, targetMon, true /*keepMonitorPinned*/, 4);
+        controlDrawer_->setVisible (true);
         controlDrawer_->toFront (false);
     }
     else

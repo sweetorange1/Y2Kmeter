@@ -120,19 +120,48 @@ void TooltipWindow::displayTipInternal (Point<int> screenPos, const String& tip,
 
         if (auto* parent = getParentComponent())
         {
-            updatePosition (tip, parent->getLocalPoint (nullptr, screenPos),
-                            parent->getLocalBounds());
+            auto local = parent->getLocalPoint (nullptr, screenPos);
+           #if JUCE_WINDOWS
+            // [Y2Kmeter patch] The automatic tooltip follows the pointer in
+            // the parent's client coordinates, including across DPI seams.
+            if (shownManually == ShownManually::no)
+                local = parent->getMouseXYRelative();
+           #endif
+            updatePosition (tip, local, parent->getLocalBounds());
         }
         else
         {
             const auto physicalPos = detail::ScalingHelpers::scaledScreenPosToUnscaled (screenPos);
             const auto scaledPos = detail::ScalingHelpers::unscaledScreenPosToScaled (*this, physicalPos);
-            updatePosition (tip, scaledPos, Desktop::getInstance().getDisplays().getDisplayForPoint (screenPos)->userArea);
+            const auto& displays = Desktop::getInstance().getDisplays();
+            const auto* display = displays.getDisplayForPoint (screenPos);
+           #if JUCE_WINDOWS
+            if (shownManually == ShownManually::no)
+            {
+                auto pointer = Rectangle<int>().withPosition (screenPos);
+                display = displays.getDisplayForScreenAnchor (nullptr, pointer);
+            }
+            if (display != nullptr)
+            {
+                getProperties().set ("y2kAnchorMonitorPhysX", display->topLeftPhysical.x);
+                getProperties().set ("y2kAnchorMonitorPhysY", display->topLeftPhysical.y);
+            }
+           #endif
+            if (display == nullptr)
+                return;
+            updatePosition (tip, scaledPos, display->userArea);
 
+           #if JUCE_WINDOWS
+            const auto requested = getBounds();
+           #endif
             addToDesktop (ComponentPeer::windowHasDropShadow
                           | ComponentPeer::windowIsTemporary
                           | ComponentPeer::windowIgnoresKeyPresses
                           | ComponentPeer::windowIgnoresMouseClicks);
+           #if JUCE_WINDOWS
+            if (getBounds() != requested)
+                setBounds (requested);
+           #endif
         }
 
        #if JUCE_DEBUG

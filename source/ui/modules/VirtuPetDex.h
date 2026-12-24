@@ -110,7 +110,7 @@ struct PetProfileSnapshot
 
 struct PetProfileCallbacks
 {
-    std::function<void ()> onOpenDexRequested;
+    std::function<void (juce::Rectangle<int>)> onOpenDexRequested;
     std::function<void ()> onCloseRequested;
 };
 
@@ -118,9 +118,13 @@ int computeFavoriteSnackIndex (const juce::String& roleName) noexcept;
 juce::String getSpeciesDexBio (const juce::String& roleName);
 
 std::unique_ptr<juce::DocumentWindow> createPixelDexWindow (const juce::String& activeRoleName,
-                                                            DexWindowCallbacks callbacks);
+                                                            DexWindowCallbacks callbacks,
+                                                            const juce::Component& source,
+                                                            juce::Rectangle<int> anchorScreenRect);
 
 std::unique_ptr<juce::DocumentWindow> createPetProfileWindow (PetProfileSnapshot snapshot,
-                                                              PetProfileCallbacks callbacks);
+                                                              PetProfileCallbacks callbacks,
+                                                              const juce::Component& source,
+                                                              juce::Rectangle<int> anchorScreenRect);
 
 } // namespace y2k::petdex

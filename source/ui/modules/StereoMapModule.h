@@ -113,9 +113,11 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return canvasBounds(); }
 
 private:
+    friend struct StereoMapRenderTest;
     void computeStereoMap (float dtSec);
     void drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const;
     void drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) const;
+    bool prepareLiveTrace (juce::Rectangle<int> plot) const;
 
     // 悬停标尺 / 点击读数
     void drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> canvas);
@@ -190,6 +192,9 @@ private:
     mutable std::vector<float> gridLinesScratch_;
     mutable std::vector<float> gridLabelsScratch_;
     std::vector<juce::Point<float>> pkPtsScratch_;
+    mutable std::vector<juce::Point<float>> livePoints_;
+    mutable std::vector<juce::Colour> liveColours_, liveFill_;
+    mutable juce::ColourGradient liveGradient_;
     std::vector<float>              toyCurveScratch_;
 
     // Precomputed static per-band frequency/visibility/gate coefficients
