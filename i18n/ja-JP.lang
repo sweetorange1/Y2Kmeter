@@ -4296,6 +4296,8 @@
 "Reduce flashes" = "点滅を低減"
 "Skip bright flashes" = "強い明滅を除外"
 "Skip rapid colors" = "急な変色を除外"
+"Review excluded" = "除外項目を表示"
+"Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering." = "有効な点滅フィルターで除外されたプリセットだけを表示します。スタイルタグは無視され、映像が点滅することがあります。もう一度クリックすると通常の絞り込みに戻ります。"
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "白い閃光や激しい明滅が予想されるプリセットを除外します。すべての点滅を防ぐことはできません。"
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "色が急変しそうなプリセットを除外します。いずれかに一致する場合も有効ですが、検出は完全ではありません。"
 

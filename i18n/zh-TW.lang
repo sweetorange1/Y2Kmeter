@@ -4296,6 +4296,8 @@
 "Reduce flashes" = "防爆閃"
 "Skip bright flashes" = "減少閃白"
 "Skip rapid colors" = "減少快速變色"
+"Review excluded" = "反選"
+"Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering." = "只查看被已啟用的防爆閃規則排除的預設。此時忽略風格標籤，畫面可能閃爍。再點一次恢復正常篩選。"
 "Skip presets likely to flash white or pulse sharply. Estimates can miss flashes." = "跳過可能閃白或明暗驟變的預設。依預設內容估算，仍可能出現閃爍。"
 "Skip likely rapid color changes, even in ANY mode. Detection is approximate." = "跳過可能快速變色的預設。「符合任一」時也生效，仍可能有漏判。"
 

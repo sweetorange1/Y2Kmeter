@@ -24,6 +24,8 @@ namespace y2k::milkdrop
 inline constexpr std::uint32_t kExcludeFlashes = 1u << 18;
 inline constexpr std::uint32_t kExcludeFastColours = 1u << 19;
 inline constexpr std::uint32_t kDefaultExclusions = kExcludeFlashes | kExcludeFastColours;
+// Session-only filter mode flag; distinct from the preset taxonomy.
+inline constexpr std::uint32_t kReviewExcluded = 1u << 20;
 inline constexpr int kFilterChipCount = 20;
 inline constexpr int kFilterGroupCount = 6;
 

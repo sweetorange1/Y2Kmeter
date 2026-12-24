@@ -76,6 +76,7 @@ inline constexpr int           kPresetTagCount      = static_cast<int> (PresetTa
 inline constexpr int           kPresetGroupCount    = kFilterGroupCount;
 inline constexpr int           kPresetTagGroupCount = kPresetGroupCount;
 inline constexpr std::uint32_t kAllPresetTagsMask   = (1u << kPresetTagCount) - 1u;
+inline constexpr std::uint32_t kPresetFilterMask   = kAllPresetTagsMask | kReviewExcluded;
 
 constexpr std::uint32_t tagBit (PresetTagId id) noexcept
 {
@@ -83,6 +84,7 @@ constexpr std::uint32_t tagBit (PresetTagId id) noexcept
 }
 
 static_assert (kPresetTagCount == kFilterChipCount
+               && (kAllPresetTagsMask & kReviewExcluded) == 0u
                && tagBit (PresetTagId::kFlashes) == kExcludeFlashes
                && tagBit (PresetTagId::kFastColours) == kExcludeFastColours);
 
@@ -177,13 +179,21 @@ inline int countActiveTagBits (std::uint32_t mask) noexcept
     return count;
 }
 
+inline bool presetMatchesFlashFilter (std::uint32_t presetRisks, std::uint32_t filterMask) noexcept
+{
+    const bool hasSelectedRisk = (presetRisks & filterMask & kDefaultExclusions) != 0u;
+    return (filterMask & kReviewExcluded) != 0u ? hasSelectedRisk : ! hasSelectedRisk;
+}
+
 inline bool presetMatchesTagFilter (std::uint32_t presetTags,
                                     std::uint32_t activeFilterMask,
                                     bool          matchAll) noexcept
 {
-    // An exclusion is always a veto, even for ANY with no positive tags.
-    if ((presetTags & activeFilterMask & kDefaultExclusions) != 0u)
+    if (! presetMatchesFlashFilter (presetTags, activeFilterMask))
         return false;
+    // Review the entire set rejected by the enabled flash rules.
+    if ((activeFilterMask & kReviewExcluded) != 0u)
+        return true;
     const std::uint32_t active = activeFilterMask & kAllPresetTagsMask & ~kDefaultExclusions;
     if (active == 0u)
         return true;
@@ -1184,7 +1194,7 @@ inline int countFilteredPresets (const std::vector<std::uint32_t>& tags,
                                  std::uint32_t                     filterMask,
                                  bool                              matchAll) noexcept
 {
-    const std::uint32_t active = filterMask & kAllPresetTagsMask;
+    const std::uint32_t active = filterMask & kPresetFilterMask;
     if (active == 0u)
         return static_cast<int> (tags.size());
 
@@ -1205,7 +1215,7 @@ inline int rawIndexToFilteredPosition (const std::vector<std::uint32_t>& tags,
     if (rawIndex < 0 || rawIndex >= n)
         return -1;
 
-    const std::uint32_t active = filterMask & kAllPresetTagsMask;
+    const std::uint32_t active = filterMask & kPresetFilterMask;
     if (active == 0u)
         return rawIndex;
 
@@ -1229,7 +1239,7 @@ inline int filteredPositionToRawIndex (const std::vector<std::uint32_t>& tags,
     if (n <= 0)
         return -1;
 
-    const std::uint32_t active = filterMask & kAllPresetTagsMask;
+    const std::uint32_t active = filterMask & kPresetFilterMask;
     if (active == 0u)
         return (filteredSlot < 0) ? 0 : ((filteredSlot >= n) ? (n - 1) : filteredSlot);
 
@@ -1260,7 +1270,7 @@ inline int stepFilteredPresetIndex (const std::vector<std::uint32_t>& tags,
     if (n <= 0)
         return -1;
 
-    const std::uint32_t active = filterMask & kAllPresetTagsMask;
+    const std::uint32_t active = filterMask & kPresetFilterMask;
     if (active == 0u)
         return wrapPresetIndex (currentRawIndex, delta, n);
 
@@ -1323,7 +1333,7 @@ inline int pickRandomFilteredPresetIndex (const std::vector<std::uint32_t>& tags
     if (n <= 0)
         return -1;
 
-    const std::uint32_t active = filterMask & kAllPresetTagsMask;
+    const std::uint32_t active = filterMask & kPresetFilterMask;
     if (active == 0u)
     {
         if (n == 1)

@@ -663,6 +663,19 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                 bounded &= pickRandomFilteredPresetIndex (mixed, seed % 4, mask, all, seed) == 2;
         }
         check (bounded, "T2.2g Exclusion vetoes survive ANY/ALL, random, numbering, restore and empty libraries");
+
+        const std::vector<uint32_t> reviewCatalog { kExcludeFlashes, kExcludeFastColours, kDefaultExclusions, 0u };
+        const auto reviewBoth = kReviewExcluded | kDefaultExclusions | style;
+        check (countFilteredPresets (reviewCatalog, reviewBoth, true) == 3
+               && countFilteredPresets (reviewCatalog, reviewBoth, false) == 3
+               && countFilteredPresets (reviewCatalog, kReviewExcluded | kExcludeFlashes, true) == 2
+               && countFilteredPresets (reviewCatalog, kReviewExcluded | kExcludeFastColours, true) == 2
+               && countFilteredPresets (reviewCatalog, kReviewExcluded, true) == 0
+               && filteredPositionToRawIndex (reviewCatalog, 1, reviewBoth, true) == 1
+               && rawIndexToFilteredPosition (reviewCatalog, 3, reviewBoth, true) == -1
+               && stepFilteredPresetIndex (reviewCatalog, 2, 1, reviewBoth, true) == 0
+               && pickRandomFilteredPresetIndex (reviewCatalog, 0, reviewBoth, true, 4) == 1,
+               "T2.2j Review is the union of the enabled exclusions, independent of style and ALL/ANY");
     }
 
     // 3. MilkdropModule Filter UI, ALL vs ANY, 0-Match Safety, Filtered Navigation & Persistence
@@ -842,6 +855,29 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         mod.restoreLiveSnapshot (optOut, true);
         check (protectedLayout && mod.getPresetFilterMask() == 0u,
                "T2.3m Layout import resets opt-outs while same-session undo restores them");
+        mod.restoreModuleSpecificState (legacy);
+        paintMod (340, 240);
+        const auto reviewButton = mod.getFilterReviewBtnBoundsForTest();
+        clickAt (mod, reviewButton.getCentre());
+        const bool startedReview = ! reviewButton.isEmpty() && mod.isReviewingExcludedPresets()
+            && mod.getFilteredPresetCount() == 2 && mod.getCurrentPresetIndexForTest() < 2;
+        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFlashes).getCentre());
+        const bool rapidOnly = mod.getFilteredPresetCount() == 1 && mod.getCurrentPresetIndexForTest() == 1;
+        clickAt (mod, mod.getFilterTagChipBoundsForTest ((int) PresetTagId::kFastColours).getCentre());
+        const bool noFlags = mod.getFilteredPresetCount() == 0;
+        clickAt (mod, reviewButton.getCentre());
+        check (startedReview && rapidOnly && noFlags && ! mod.isReviewingExcludedPresets()
+               && mod.getFilteredPresetCount() == 3,
+               "T2.3o Review works in the compact panel and restores the normal filter when toggled off");
+
+        mod.setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
+        const auto savedWhileReviewing = mod.saveModuleSpecificState();
+        mod.restoreLiveSnapshot (savedWhileReviewing, false);
+        const bool sameModule = mod.isReviewingExcludedPresets();
+        mod.restoreModuleSpecificState (savedWhileReviewing);
+        check (sameModule && ! mod.isReviewingExcludedPresets() && mod.getFilteredPresetCount() == 1
+               && mod.getCurrentPresetIndexForTest() == 2,
+               "T2.3p A live hand-off keeps review active, and a saved layout restores the protected filter");
         mod.restoreModuleSpecificState (legacy);
         y2k::i18n::setLanguage ("zh-CN");
         PinkXP::applySkin (PinkXP::SkinId::neon);
@@ -1131,6 +1167,15 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                                "T3.1c2 Embedded GL skips preset 0006 by name and raw index",
                                "queued=" + juce::String ((int) queued) + " current="
                                    + juce::String (ed->GetMilkdropCurrentPresetIndex()));
+
+                        dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
+                        ed->RequestMilkdropPresetJump (glowsticksIndex);
+                        pumpAudioAndGl (220);
+                        const bool reviewed = ed->GetMilkdropCurrentPresetIndex() == glowsticksIndex
+                            && ed->GetMilkdropCurrentPresetTags() == lookupShippedPresetTags (glowsticksName);
+                        dockedMilk->setPresetFilter (kDefaultExclusions, true);
+                        pumpAudioAndGl (180);
+                        check (reviewed && allowed(), "T3.1c8 Embedded GL can inspect preset 0006 and resumes the normal filter");
                     }
                    #if JUCE_WINDOWS
                     // Wallpaper entry/exit (including failed parent switches) detach
@@ -1184,17 +1229,29 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         if (! dockedMilk->isFilterPanelOpen()) dockedMilk->toggleFilterPanel();
                         const juce::File folder (screenshots);
                         folder.createDirectory();
-                        for (int w : { 820, 340 })
+                        const auto saveShots = [&] (const juce::String& prefix)
                         {
-                            dockedMilk->setSize (w, w == 820 ? 460 : 240);
-                            const auto area = dockedMilk->getFilterPanelBoundsForTest()
-                                .getUnion (dockedMilk->getFilterButtonBoundsForTest()).expanded (0, 3);
-                            const auto shot = dockedMilk->createComponentSnapshot (area);
-                            juce::FileOutputStream stream (folder.getChildFile ("milkdrop-" + juce::String (w) + ".png"));
-                            stream.setPosition (0);
-                            stream.truncate();
-                            juce::PNGImageFormat().writeImageToStream (shot, stream);
-                        }
+                            for (int w : { 820, 340 })
+                            {
+                                dockedMilk->setSize (w, w == 820 ? 460 : 240);
+                                pumpAudioAndGl (100);
+                                const auto area = dockedMilk->getFilterPanelBoundsForTest()
+                                    .getUnion (dockedMilk->getFilterButtonBoundsForTest()).expanded (0, 3);
+                                juce::Image shot (juce::Image::ARGB, area.getWidth(), area.getHeight(), true,
+                                                  juce::SoftwareImageType {});
+                                juce::Graphics graphics (shot);
+                                graphics.setOrigin (-area.getPosition());
+                                dockedMilk->paintEntireComponent (graphics, true);
+                                juce::FileOutputStream stream (folder.getChildFile (prefix + juce::String (w) + ".png"));
+                                stream.setPosition (0);
+                                stream.truncate();
+                                juce::PNGImageFormat().writeImageToStream (shot, stream);
+                            }
+                        };
+                        saveShots ("milkdrop-");
+                        dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
+                        saveShots ("milkdrop-review-");
+                        dockedMilk->setPresetFilter (kDefaultExclusions, true, false, false);
                         dockedMilk->toggleFilterPanel();
                         y2k::i18n::setLanguage (language);
                     }
@@ -1230,7 +1287,24 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                                && (fltMd->getTotalLibraryPresetCount() != (int) kShippedPresetTagCount
                                    || fltMd->getCurrentPresetIndexForTest() != glowsticksIndex)),
                            "T3.1c4 Floating navigation honours the exclusions and skips preset 0006");
-                    fltMd->onPopOutClicked (*fltMd);
+                    if (fltMd->getTotalLibraryPresetCount() == (int) kShippedPresetTagCount)
+                    {
+                        fltMd->setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
+                        fltMd->jumpToPresetIndex (glowsticksIndex);
+                        pumpAudioAndGl (200);
+                        const bool reviewed = fltMd->getCurrentPresetIndexForTest() == glowsticksIndex
+                            && (fltMd->getCurrentPresetTagMask() & kExcludeFlashes) != 0u;
+                        fltMd->onPopOutClicked (*fltMd);
+                        pumpAudioAndGl (160);
+                        const bool keptReviewOnDock = dockedMilk != nullptr && dockedMilk->isReviewingExcludedPresets()
+                            && ed->GetMilkdropPresetFilterMask() == (kDefaultExclusions | kReviewExcluded);
+                        if (dockedMilk != nullptr)
+                            dockedMilk->setPresetFilter (kDefaultExclusions, true);
+                        check (reviewed && keptReviewOnDock,
+                               "T3.1c9 Floating review selects 0006 and stays active after docking");
+                    }
+                    else
+                        fltMd->onPopOutClicked (*fltMd);
                 }
                 pumpAudioAndGl (80);
             }

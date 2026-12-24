@@ -18699,7 +18699,8 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
   // A newly added module can reuse an already-running editor renderer.
   // Revalidate even when no jump was queued or the new selection is empty.
   if (milkdrop_recheck_filter_.exchange (false) && ! switched
-      && (milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u))
+      && (milkdrop_current_preset_ < 0
+          || ! y2k::milkdrop::presetMatchesFlashFilter (milkdrop_loaded_risks_, GetMilkdropPresetFilterMask())))
   {
     milkdrop_current_preset_ = StepMilkdropFilteredPresetIndex (milkdrop_current_preset_, 0);
     milkdrop_current_preset_ui_.store (milkdrop_current_preset_);
@@ -18766,7 +18767,8 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPreLock()
 
   const bool presetSwitched = processPendingMilkdropPresetRequests();
 
-  if (milkdrop_current_preset_ >= 0 && (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) == 0u
+  if (milkdrop_current_preset_ >= 0
+      && y2k::milkdrop::presetMatchesFlashFilter (milkdrop_loaded_risks_, GetMilkdropPresetFilterMask())
       && milkdrop_pre_w_ > 0 && milkdrop_pre_h_ > 0)
   {
     milkdrop_pre_blit_fbo_ = renderMilkdropFrameCore (milkdrop_pre_w_, milkdrop_pre_h_, presetSwitched);
@@ -19063,7 +19065,8 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   const bool latePresetSwitch = processPendingMilkdropPresetRequests();
   if (latePresetSwitch)
     milkdrop_pre_done_ = false;
-  if (milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u)
+  if (milkdrop_current_preset_ < 0
+      || ! y2k::milkdrop::presetMatchesFlashFilter (milkdrop_loaded_risks_, GetMilkdropPresetFilterMask()))
   {
     milkdrop_pre_done_ = false;
     return;
@@ -19951,7 +19954,7 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
 
   const auto risks = y2k::milkdrop::resolvePresetTagsForPath (path.toStdString())
                      & y2k::milkdrop::kDefaultExclusions;
-  if ((risks & GetMilkdropPresetFilterMask()) != 0u)
+  if (! y2k::milkdrop::presetMatchesFlashFilter (risks, GetMilkdropPresetFilterMask()))
     return false;
   auto& api = projectm_api::Api::instance();
   if (api.hasLoadPresetData()) {
@@ -20123,7 +20126,7 @@ int Y2KmeterAudioProcessorEditor::GetMilkdropTotalPresets() const noexcept {
 
 void Y2KmeterAudioProcessorEditor::SetMilkdropPresetFilter (uint32_t tagMask, bool matchAll)
 {
-  milkdrop_filter_mask_.store (tagMask & y2k::milkdrop::kAllPresetTagsMask, std::memory_order_release);
+  milkdrop_filter_mask_.store (tagMask & y2k::milkdrop::kPresetFilterMask, std::memory_order_release);
   milkdrop_filter_match_all_.store (matchAll, std::memory_order_release);
   milkdrop_recheck_filter_.store (true, std::memory_order_release);
 }
@@ -23593,7 +23596,8 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
         return;
 
     if (editorBeingDestructed.load (std::memory_order_acquire) || milkdrop_pm_handle_ == nullptr
-        || milkdrop_current_preset_ < 0 || (milkdrop_loaded_risks_ & GetMilkdropPresetFilterMask()) != 0u)
+        || milkdrop_current_preset_ < 0
+        || ! y2k::milkdrop::presetMatchesFlashFilter (milkdrop_loaded_risks_, GetMilkdropPresetFilterMask()))
     {
         slot->state.store (3 /*failed*/, std::memory_order_release);
         return;
