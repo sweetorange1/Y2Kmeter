@@ -560,6 +560,29 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && ! presetMatchesTagFilter (indexed, kDefaultExclusions, false)
                && presetMatchesTagFilter (indexed, 0u, true),
                "T2.1d Exclude shipped preset 0006 and detect its feedback flash after renaming");
+
+        const std::array<std::pair<const char*, uint32_t>, 7> riskControls {{
+            { "0023_", 0u }, { "0034_", 0u }, { "0052_", 0u }, { "0053_", 0u },
+            { "1187_", kDefaultExclusions }, { "2225_", kExcludeFlashes }, { "6224_", kExcludeFastColours }
+        }};
+        bool controlsMatch = true;
+        for (const auto& [prefix, expected] : riskControls)
+        {
+            const auto file = std::find_if (milkFiles.begin(), milkFiles.end(), [prefix] (const auto& f) {
+                return f.getFileName().startsWith (prefix);
+            });
+            if (file == milkFiles.end())
+            {
+                controlsMatch = false;
+                continue;
+            }
+            const auto resolved = lookupShippedPresetTags (file->getFileName().toStdString());
+            const auto reclassified = classifyPresetContent ("renamed.milk", file->loadFileAsString().toStdString());
+            controlsMatch &= (resolved & kDefaultExclusions) == expected
+                && (reclassified & kDefaultExclusions) == expected
+                && presetMatchesTagFilter (resolved, kDefaultExclusions, true) == (expected == 0u);
+        }
+        check (controlsMatch, "T2.1e Reported false positives are clear; real timed and audio-driven controls stay flagged");
     }
 
     // 2. Pure-C++17 runtime content classifier on synthetic mathematical/shader presets
@@ -638,11 +661,24 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && flashRisks (invertedWarp) == 0u && flashRisks (brightBlend) == 0u
                && flashRisks (invertedWarp + "comp_1=`// ret = lerp(ret, 2, GetPixel(uv).z);\n") == 0u,
                "T2.2i Detect amplified inverted feedback with an overbright output, allow the inputs alone");
-        check ((indirect & kDefaultExclusions) == kDefaultExclusions && !(fixed & kDefaultExclusions),
-               "T2.2h Detect fast q-register modulation but keep static inversion and tone mapping");
+        const std::string fastLevel = "per_frame_1=q7=1+sin(time*32);\n";
+        check ((indirect & kDefaultExclusions) == kExcludeFastColours && !(fixed & kDefaultExclusions)
+               && flashRisks (fastLevel + "comp_1=ret=float3(q7,q7,q7);\n") == kExcludeFlashes
+               && flashRisks (fastLevel + "comp_1=ret=GetPixel(uv)*q7;\n") == kExcludeFlashes,
+               "T2.2h Fast chromatic and achromatic output modulation are classified separately");
         check ((white & kDefaultExclusions) == kExcludeFlashes
                && (rgb & kDefaultExclusions) == kExcludeFastColours && !(slow & kDefaultExclusions),
                "T2.2f Detect beat-driven inversion and fast RGB, allow slow colour drift and ignore comments");
+        const auto misleading = classifyPresetContent ("epileptic strobe.milk",
+            "bInvert=1\nwavecode_0_enabled=0\nshapecode_0_enabled=0\n"
+            "wave_0_per_frame1=q7=rand(10);\nshape_0_per_frame1=r=rand(10);\n"
+            "ob_size=0.05\nob_a=1\nper_frame_1=ob_g=ob_g+.2*sin(time*15);\n"
+            "per_frame_2=decay=decay-.01*equal(frame%6,0);\n"
+            "comp_1=ret=GetPixel(uv+rand_frame.xy*.01);\n");
+        check (!(misleading & kDefaultExclusions)
+               && flashRisks ("per_frame_1=t=sin(time*.5);q7=if(above(t,.9999),rand(10),q7);\n"
+                              "comp_1=ret=float3(q7,0,1);\n") == 0u,
+               "T2.2k Names, disabled effects, weak decay, coordinate jitter and slow random gates are ignored");
         const auto style = tagBit (PresetTagId::kFractal);
         const std::vector<uint32_t> mixed { white | style, rgb | style, slow | style, slow };
         const uint32_t mask = style | kDefaultExclusions;
@@ -912,6 +948,33 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
         y2k::i18n::setLanguage ("en");
         check (filterLabelFits,
                "T2.3n The localized filter button fits the two-digit count and remains interactive in both control bar layouts");
+
+        mod.setPresetFilter (0u, true);
+        mod.jumpToPresetIndex (0);
+        paintMod (340, 240);
+        const auto summary = mod.getFilterPresetSummaryBoundsForTest();
+        const auto flashStatus = mod.getHoverHelp (summary.getCentre()).text;
+        mod.jumpToPresetIndex (1);
+        const auto rapidStatus = mod.getHoverHelp (summary.getCentre()).text;
+        mod.setPresetFilter (kDefaultExclusions | kReviewExcluded, true);
+        mod.ensureFilterTagChipVisibleForTest (17);
+        paintMod (340, 240);
+        const bool summaryPinned = mod.getFilterPresetSummaryBoundsForTest() == summary
+            && mod.getHoverHelp (summary.getCentre()).text == rapidStatus;
+        check (! summary.isEmpty() && summaryPinned
+               && flashStatus.contains ("White flashes: Flagged") && flashStatus.contains ("Rapid colors: Not flagged")
+               && rapidStatus.contains ("White flashes: Not flagged") && rapidStatus.contains ("Rapid colors: Flagged"),
+               "T2.3q Current preset statuses stay readable and independent of filter settings and scrolling");
+
+        mod.setPresetFilter (kDefaultExclusions, true);
+        const auto styleStatus = mod.getHoverHelp (summary.getCentre()).text;
+        mod.setPresetCatalogForTest ({}, 0);
+        const auto emptyStatus = mod.getHoverHelp (summary.getCentre()).text;
+        check (styleStatus.contains ("Centro / Radial") && styleStatus.contains ("Fractal")
+               && styleStatus.contains ("White flashes: Not flagged") && styleStatus.contains ("Rapid colors: Not flagged")
+               && emptyStatus.contains ("White flashes: Pending")
+               && emptyStatus.contains ("Rapid colors: Pending"),
+               "T2.3r Current preset style tags are listed and unknown risk status stays distinct from an unflagged preset");
     }
 }
 
@@ -1176,6 +1239,18 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         dockedMilk->setPresetFilter (kDefaultExclusions, true);
                         pumpAudioAndGl (180);
                         check (reviewed && allowed(), "T3.1c8 Embedded GL can inspect preset 0006 and resumes the normal filter");
+
+                        constexpr std::array<int, 4> correctedIndices { 22, 33, 51, 52 };
+                        const auto isEligible = [ed = ed.get()] (int rawIndex)
+                        {
+                            return ed->StepMilkdropFilteredPresetIndex (rawIndex, 0) == rawIndex;
+                        };
+                        const bool normalAccepts = std::all_of (correctedIndices.begin(), correctedIndices.end(), isEligible);
+                        dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
+                        const bool reviewSkips = std::none_of (correctedIndices.begin(), correctedIndices.end(), isEligible);
+                        dockedMilk->setPresetFilter (kDefaultExclusions, true);
+                        check (normalAccepts && reviewSkips,
+                               "T3.1c10 Presets 0023, 0034, 0052 and 0053 are eligible normally and absent from flash review");
                     }
                    #if JUCE_WINDOWS
                     // Wallpaper entry/exit (including failed parent switches) detach
@@ -1248,8 +1323,18 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                                 juce::PNGImageFormat().writeImageToStream (shot, stream);
                             }
                         };
+                        const auto selectForScreenshot = [&] (int index)
+                        {
+                            if (ed->GetMilkdropTotalPresets() != (int) kShippedPresetTagCount)
+                                return;
+                            ed->RequestMilkdropPresetJump (index);
+                            for (int poll = 0; poll < 40 && ed->GetMilkdropCurrentPresetIndex() != index; ++poll)
+                                pumpAudioAndGl (25);
+                        };
+                        selectForScreenshot (22);
                         saveShots ("milkdrop-");
                         dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
+                        selectForScreenshot (glowsticksIndex);
                         saveShots ("milkdrop-review-");
                         dockedMilk->setPresetFilter (kDefaultExclusions, true, false, false);
                         dockedMilk->toggleFilterPanel();

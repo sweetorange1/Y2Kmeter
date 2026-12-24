@@ -542,59 +542,108 @@ inline bool hasInvertedFeedbackFlash (std::string_view code) noexcept
     });
 }
 
-// Static estimates, not a guarantee about a shader's output. Inspect the
-// comment-free equations, not just the name or the presence of bright colours.
-// Rates are radians/second for sin/cos; frame counters and random switches
-// are handled independently. Keep this path allocation-free per statement.
-inline std::uint32_t estimateFlashRisks (std::string_view stem, std::string_view code,
-                                         bool highContrast)
+struct FlashRiskInputs
+{
+    double waveAlpha = 1.0;
+    double outerBorderSize = 0.0;
+    double innerBorderSize = 0.0;
+    double outerBorderAlpha = 0.0;
+    double innerBorderAlpha = 0.0;
+    double motionAlpha = 0.0;
+    bool motionEnabled = false;
+    bool warpEnabled = true;
+    bool compEnabled = true;
+    std::array<bool, 4> shapeEnabled {};
+    std::array<bool, 4> waveEnabled {};
+    std::array<double, 4> shapeRadius {};
+};
+
+// Look for fast temporal modulation reaching a visible output. File names,
+// static tone mapping and rapidly changing texture coordinates alone do not
+// describe a flash or a change in colour.
+inline std::uint32_t estimateFlashRisks (std::string_view code, const FlashRiskInputs& input)
 {
     using View = std::string_view;
-    auto any = [] (View s, std::initializer_list<View> tokens)
+    const auto oneOf = [] (View value, std::initializer_list<View> choices)
     {
-        for (auto t : tokens)
-            if (s.find (t) != View::npos) return true;
+        for (const auto choice : choices)
+            if (value == choice)
+                return true;
         return false;
     };
-    auto fastTime = [] (View expr)
+    const auto startsWith = [] (View value, View prefix) { return value.rfind (prefix, 0) == 0; };
+    const auto skipCall = [] (View expression, std::size_t opening)
     {
-        for (std::size_t pos = 0; (pos = expr.find ("time", pos)) != View::npos; pos += 4)
+        int depth = 0;
+        for (auto i = opening; i < expression.size(); ++i)
         {
-            auto number = [] (char c) { return (c >= '0' && c <= '9') || c == '.'; };
-            double factor = 0.0;
-            if (pos > 1 && expr[pos - 1] == '*')
+            if (expression[i] == '(') ++depth;
+            if (expression[i] == ')' && --depth == 0) return i + 1;
+        }
+        return expression.size();
+    };
+    const auto splitArguments = [] (View args)
+    {
+        std::array<View, 3> parts {};
+        std::size_t from = 0;
+        unsigned used = 0;
+        int depth = 0;
+        for (std::size_t i = 0; i < args.size() && used < parts.size() - 1; ++i)
+        {
+            if (args[i] == '(') ++depth;
+            if (args[i] == ')') --depth;
+            if (args[i] == ',' && depth == 0)
             {
-                auto a = pos - 1;
-                while (a && number (expr[a - 1])) --a;
-                if (tryParseStrictFloat (expr.substr (a, pos - 1 - a), factor) && factor >= 12.0)
-                    return true;
+                parts[used++] = args.substr (from, i - from);
+                from = i + 1;
             }
-            if (pos + 5 < expr.size() && (expr[pos + 4] == '*' || expr[pos + 4] == '/'))
+        }
+        parts[used] = args.substr (from);
+        return parts;
+    };
+    const auto hasChromaticVector = [&] (View expression)
+    {
+        for (auto start = expression.find ("float3("); start != View::npos;
+             start = expression.find ("float3(", start + 7))
+        {
+            constexpr std::size_t prefixLength = 7;
+            const auto end = skipCall (expression, start + prefixLength - 1);
+            if (end <= start + prefixLength || expression[end - 1] != ')')
+                continue;
+            const auto channels = splitArguments (expression.substr (start + prefixLength, end - start - prefixLength - 1));
+            const auto sameChannel = [] (View lhs, View rhs)
             {
-                auto b = pos + 5;
-                while (b < expr.size() && number (expr[b])) ++b;
-                if (tryParseStrictFloat (expr.substr (pos + 5, b - pos - 5), factor)
-                    && (expr[pos + 4] == '*' ? factor >= 12.0 : factor > 0 && factor <= 0.0834))
-                    return true;
-            }
+                double a = 0.0, b = 0.0;
+                return lhs == rhs || (tryParseStrictFloat (lhs, a) && tryParseStrictFloat (rhs, b) && a == b);
+            };
+            if (! channels[1].empty() && (channels[2].empty() || ! sameChannel (channels[0], channels[1])
+                                                             || ! sameChannel (channels[0], channels[2])))
+                return true;
         }
         return false;
     };
-
-    const bool warning = any (stem, { "epilep", "seizure", "strob", "flicker", "blink" });
-    // Fixed invert/solarize and ret *= (1-ret)*4 (a common tone curve)
-    // alone do not indicate temporal changes. Look for modulation as well.
-    bool flash = warning || any (stem, { "flash", "lightning", "scintillat" })
-                 || any (code, { "strob", "flash", "flicker", "blink", "ret=1-ret", "ret=1.0-ret" })
-                 || (highContrast && any (code, { "above(bass", "above(treb", "beat=", "rand_frame" }))
-                 || hasInvertedFeedbackFlash (code);
-    bool colours = warning || any (stem, { "color cycl", "colour cycl", "color flash", "rgb flash",
-                                            "color strob", "disco", "color switch", "colour switch" });
-    // MilkDrop frequently passes modulation to the shader in q1..q32.
-    // Track fast assignments, avoiding false positives from random position
-    // jitter, unused variables or per-frame initialisation constants.
-    std::array<bool, 33> rapidQ {};
-    auto qRegister = [] (View name) -> unsigned
+    const auto fastClock = [] (View expr, std::size_t begin, std::size_t end)
+    {
+        constexpr double minAngularRate = 18.85; // Three cycles per second.
+        const auto digit = [] (char c) { return (c >= '0' && c <= '9') || c == '.'; };
+        double factor = 0.0;
+        if (begin > 1 && expr[begin - 1] == '*')
+        {
+            auto start = begin - 1;
+            while (start > 0 && digit (expr[start - 1])) --start;
+            if (tryParseStrictFloat (expr.substr (start, begin - 1 - start), factor) && factor >= minAngularRate)
+                return true;
+        }
+        if (end + 1 < expr.size() && (expr[end] == '*' || expr[end] == '/'))
+        {
+            auto stop = end + 1;
+            while (stop < expr.size() && digit (expr[stop])) ++stop;
+            return tryParseStrictFloat (expr.substr (end + 1, stop - end - 1), factor)
+                && (expr[end] == '*' ? factor >= minAngularRate : factor > 0.0 && factor <= 1.0 / minAngularRate);
+        }
+        return false;
+    };
+    const auto qRegister = [] (View name) -> unsigned
     {
         if (name.size() < 2 || name.size() > 3 || name.front() != 'q') return 0;
         unsigned index = 0;
@@ -605,44 +654,234 @@ inline std::uint32_t estimateFlashRisks (std::string_view stem, std::string_view
         }
         return index <= 32 ? index : 0;
     };
+
+    std::array<bool, 33> rapidQ {};
+    std::array<std::vector<std::string>, 3> rapidNames;
+    const auto isRapid = [&] (View expr, const std::vector<std::string>& aliases, bool screenOutput = false)
+    {
+        bool audio = false;
+        bool step = expr.find_first_of ("?<>%") != View::npos;
+        bool frame = false;
+        for (std::size_t i = 0; i < expr.size();)
+        {
+            if (! isTagWordChar (expr[i])) { ++i; continue; }
+            const auto start = i;
+            while (i < expr.size() && isTagWordChar (expr[i])) ++i;
+            const View word = expr.substr (start, i - start);
+            if (i < expr.size() && expr[i] == '('
+                && (startsWith (word, "tex2d") || startsWith (word, "tex3d")
+                    || oneOf (word, { "getpixel", "getblur1", "getblur2", "getblur3" })))
+            {
+                i = skipCall (expr, i);
+                continue;
+            }
+            if (rapidQ[qRegister (word)] || std::find (aliases.begin(), aliases.end(), word) != aliases.end()
+                || word == "rand_frame" || word == "frame_rand"
+                || (word == "rand" && i < expr.size() && expr[i] == '(')
+                || (word == "time" && fastClock (expr, start, i)))
+                return true;
+            const bool audioBand = oneOf (word, { "bass", "bass_att", "mid", "mid_att", "treb", "treb_att" });
+            if (screenOutput && audioBand && i + 1 < expr.size() && expr[i] == '*')
+            {
+                auto stop = i + 1;
+                while (stop < expr.size() && ((expr[stop] >= '0' && expr[stop] <= '9') || expr[stop] == '.')) ++stop;
+                double gain = 0.0;
+                if (tryParseStrictFloat (expr.substr (i + 1, stop - i - 1), gain) && gain >= 0.25)
+                    return true;
+            }
+            audio |= audioBand || word == "beat" || word == "onset";
+            step |= oneOf (word, { "if", "above", "below", "equal", "step", "sign", "floor", "int", "frac", "fmod", "mod" });
+            frame |= word == "frame";
+        }
+        return step && (audio || frame);
+    };
+    const auto rapidAssignment = [&] (View target, View value, const std::vector<std::string>& aliases)
+    {
+        if (startsWith (value, "if(") && value.back() == ')' && skipCall (value, 2) == value.size())
+        {
+            const auto parts = splitArguments (value.substr (3, value.size() - 4));
+            // A random draw kept in the same variable until the next trigger
+            // changes only as often as its trigger, not at the render rate.
+            if (parts[1] == target || parts[2] == target)
+                return isRapid (parts[0], aliases);
+        }
+        return isRapid (value, aliases);
+    };
+
+    const bool checkFeedback = input.warpEnabled && input.compEnabled && code.find ("ret=cross(") != View::npos;
+    std::string feedbackCode;
+    struct ShaderOutputState
+    {
+        bool fastBranch = false;
+        unsigned offsets = 0;
+        unsigned inversions = 0;
+    };
+    std::array<ShaderOutputState, 2> shaderStates {};
+    bool flash = false;
+    bool colours = false;
+    bool blockComment = false;
     while (! code.empty() && ! (flash && colours))
     {
-        const auto end = code.find_first_of (";\n");
-        const View line = code.substr (0, end);
-        code.remove_prefix (end == View::npos ? code.size() : end + 1);
-        const auto eq = line.rfind ('=');
-        if (eq == View::npos) continue;
-        const View lhs = line.substr (0, eq), rhs = line.substr (eq + 1);
-        const bool output = any (lhs, { "ret", "col", "rgb", "hue", "wave_r", "wave_g", "wave_b",
-                                        "ob_r", "ob_g", "ob_b", "ib_r", "ib_g", "ib_b", "mv_r", "mv_g", "mv_b" })
-                         || hasWord (lhs, "r") || hasWord (lhs, "g") || hasWord (lhs, "b");
-        const bool level = any (lhs, { "invert", "solarize", "brighten", "darken", "gamma", "decay",
-                                       "brightness", "exposure", "wave_a", "ob_a", "ib_a", "alpha" });
-        const auto target = qRegister (lhs.substr (lhs.rfind ('=') + 1));
-        if (! output && ! level && target == 0) continue;
-        bool rapid = any (rhs, { "rand(", "rand_frame", "frame_rand", "frame%", "frame*",
-                                "mod(frame", "sin(frame", "cos(frame", "strob", "flash", "flicker" })
-                     || fastTime (rhs);
-        for (std::size_t i = 0; ! rapid && i < rhs.size();)
+        const auto lineEnd = code.find ('\n');
+        View line = code.substr (0, lineEnd);
+        code.remove_prefix (lineEnd == View::npos ? code.size() : lineEnd + 1);
+        const auto keyEnd = line.find ('=');
+        if (keyEnd == View::npos)
+            continue;
+        const auto key = line.substr (0, keyEnd);
+        line.remove_prefix (keyEnd + 1);
+
+        const bool frame = startsWith (key, "per_frame_") && ! startsWith (key, "per_frame_init_");
+        const bool warp = input.warpEnabled && startsWith (key, "warp_");
+        const bool comp = input.compEnabled && startsWith (key, "comp_");
+        const int objectIndex = key.size() > 7 ? (startsWith (key, "shape_") ? key[6] : key[5]) - '0' : -1;
+        const bool validIndex = objectIndex >= 0 && objectIndex < 4;
+        const bool shape = validIndex && startsWith (key, "shape_") && key.find ("_per_frame") != View::npos
+                           && input.shapeEnabled[(std::size_t) objectIndex] && input.shapeRadius[(std::size_t) objectIndex] >= 0.15;
+        const bool wave = validIndex && startsWith (key, "wave_") && key.find ("_per_") != View::npos
+                          && input.waveEnabled[(std::size_t) objectIndex];
+        if (! frame && ! warp && ! comp && ! shape && ! wave)
+            continue;
+        auto& stageNames = rapidNames[comp ? 2u : (warp ? 1u : 0u)];
+        auto& shaderState = shaderStates[comp ? 1u : 0u];
+
+        // Keep the assignment stage from the numbered key on every statement.
+        // Skip commented code, even when a block spans multiple numbered lines.
+        std::string uncommented;
+        if (blockComment || line.find ("/*") != View::npos)
         {
-            if (! isTagWordChar (rhs[i])) { ++i; continue; }
-            const auto start = i;
-            while (i < rhs.size() && isTagWordChar (rhs[i])) ++i;
-            rapid = rapidQ[qRegister (rhs.substr (start, i - start))];
+            while (! line.empty())
+            {
+                const auto comment = line.find (blockComment ? "*/" : "/*");
+                if (! blockComment) uncommented.append (line.substr (0, comment));
+                if (comment == View::npos) break;
+                blockComment = ! blockComment;
+                line.remove_prefix (comment + 2);
+            }
+            line = uncommented;
         }
-        if (target != 0 && rapid && lhs.find ("init") == View::npos)
-            rapidQ[target] = true;
-        const bool audio = any (rhs, { "beat", "bass", "mid", "treb", "vol", "kick", "onset" });
-        const bool step = any (rhs, { "if(", "above(", "below(", "step(", "sign(", "floor(", "int(", "?" });
-        double constant = 0;
-        if (level && ! tryParseStrictFloat (rhs, constant)
-            && (rapid || audio || step || any (lhs, { "invert", "solarize", "brighten", "darken", "gamma" })))
-            flash = true;
-        if (output && (rapid || (audio && (step || hasWord (rhs, "beat")))))
-            colours = true;
-        if (lhs.find ("ret") != View::npos && (rapid || (audio && step) || hasWord (rhs, "beat")))
-            flash = true;
+        if (checkFeedback && (warp || comp))
+        {
+            feedbackCode.append (key);
+            feedbackCode.push_back ('=');
+            feedbackCode.append (line);
+            feedbackCode.push_back ('\n');
+        }
+        while (! line.empty())
+        {
+            const auto end = line.find (';');
+            const auto statement = line.substr (0, end);
+            line.remove_prefix (end == View::npos ? line.size() : end + 1);
+            bool fastCondition = false;
+            if (warp || comp)
+            {
+                if (statement.find ('}') != View::npos)
+                {
+                    shaderState.fastBranch = false;
+                    shaderState.offsets = 0;
+                }
+                const auto start = statement.find ("if(");
+                if (start != View::npos)
+                {
+                    const auto close = skipCall (statement, start + 2);
+                    const auto condition = statement.substr (start + 3, close - start - 4);
+                    fastCondition = isRapid (condition, stageNames);
+                    if (close < statement.size() && statement[close] == '{')
+                    {
+                        shaderState.fastBranch = fastCondition;
+                        shaderState.offsets = 0;
+                    }
+                }
+            }
+            auto eq = statement.find ('=');
+            while (eq != View::npos && ((eq > 0 && oneOf (statement.substr (eq - 1, 1), { "<", ">", "=", "!" }))
+                                       || (eq + 1 < statement.size() && statement[eq + 1] == '=')))
+                eq = statement.find ('=', eq + 1);
+            if (eq == View::npos || eq == 0)
+                continue;
+            auto lhs = statement.substr (0, eq);
+            const auto rhs = statement.substr (eq + 1);
+            if (oneOf (lhs.substr (lhs.size() - 1), { "+", "-", "*", "/" }))
+                lhs.remove_suffix (1);
+            const auto left = lhs.find_last_not_of ("abcdefghijklmnopqrstuvwxyz0123456789_.");
+            lhs.remove_prefix (left == View::npos ? 0 : left + 1);
+            if (warp || comp)
+            {
+                for (const auto type : { "float4", "float3", "float2", "float", "half4", "half3", "half2", "half", "bool", "int" })
+                    if (startsWith (lhs, type) && lhs.size() > View (type).size())
+                    {
+                        lhs.remove_prefix (View (type).size());
+                        break;
+                    }
+            }
+
+            const bool shaderOutput = (warp || comp) && (lhs == "ret" || startsWith (lhs, "ret."));
+            const bool switchesTone = frame && oneOf (lhs, { "invert", "solarize", "brighten", "darken" });
+            const bool localRgb = (shape || wave) && oneOf (lhs, { "r", "g", "b", "r2", "g2", "b2" });
+            const bool frameRgb = frame && (
+                (input.waveAlpha > 0.08 && oneOf (lhs, { "wave_r", "wave_g", "wave_b" }))
+                || (input.outerBorderAlpha > 0.08 && input.outerBorderSize >= 0.075 && oneOf (lhs, { "ob_r", "ob_g", "ob_b" }))
+                || (input.innerBorderAlpha > 0.08 && input.innerBorderSize >= 0.075 && oneOf (lhs, { "ib_r", "ib_g", "ib_b" }))
+                || (input.motionEnabled && input.motionAlpha > 0.08 && oneOf (lhs, { "mv_r", "mv_g", "mv_b" })));
+            const auto value = rhs.substr (0, rhs.find ('}'));
+            if (! shaderOutput && ! switchesTone && ! localRgb && ! frameRgb)
+            {
+                if ((frame || warp || comp) && ! lhs.empty() && lhs.find ('.') == View::npos)
+                {
+                    const bool rapid = rapidAssignment (lhs, value, stageNames);
+                    const auto target = frame ? qRegister (lhs) : 0;
+                    if (target != 0)
+                        rapidQ[target] = rapid;
+                    else
+                    {
+                        const auto found = std::find (stageNames.begin(), stageNames.end(), lhs);
+                        if (rapid && found == stageNames.end()) stageNames.emplace_back (lhs);
+                        if (! rapid && found != stageNames.end()) stageNames.erase (found);
+                    }
+                }
+                continue;
+            }
+            const bool invertedFeedback = warp && lhs == "ret" && oneOf (value, { "1-ret", "1.0-ret" });
+            const bool toggles = switchesTone && ((startsWith (value, "1-") && value.substr (2) == lhs)
+                               || (startsWith (value, "bnot(") && value.size() == lhs.size() + 6
+                                   && value.substr (5, lhs.size()) == lhs && value.back() == ')'));
+            flash |= invertedFeedback || toggles;
+            const bool gated = (warp || comp) && (fastCondition || shaderState.fastBranch);
+            if (gated && shaderOutput && lhs.size() == 5 && startsWith (lhs, "ret."))
+            {
+                const auto coord = View ("xyz").find (lhs.back());
+                const auto rgb = View ("rgb").find (lhs.back());
+                const auto component = coord != View::npos ? coord : rgb;
+                if (component != View::npos)
+                {
+                    double offset = 0.0;
+                    const bool strongOffset = shaderState.fastBranch && startsWith (value, lhs)
+                        && tryParseStrictFloat (value.substr (lhs.size()), offset) && std::abs (offset) >= 0.35;
+                    if (strongOffset)
+                    {
+                        shaderState.offsets |= 1u << component;
+                        flash |= shaderState.offsets == 7u;
+                        continue;
+                    }
+                    const auto minus = value.find ('-');
+                    double gain = 0.0;
+                    if (minus != View::npos && tryParseStrictFloat (value.substr (0, minus), gain) && gain >= 0.5
+                        && startsWith (value.substr (minus + 1), "ret"))
+                    {
+                        shaderState.inversions |= 1u << component;
+                        flash |= shaderState.inversions == 7u;
+                    }
+                }
+            }
+            if (! gated && ! isRapid (value, stageNames, shaderOutput))
+                continue;
+            const bool shaderRgb = shaderOutput && (lhs != "ret" || hasChromaticVector (value)
+                                  || hasWord (value, "hue_shader") || hasWord (value, "hsv2rgb"));
+            flash |= switchesTone || (shaderOutput && ! shaderRgb);
+            colours |= frameRgb || localRgb || shaderRgb;
+        }
     }
+    flash |= checkFeedback && hasInvertedFeedbackFlash (feedbackCode);
     return (flash ? kExcludeFlashes : 0u) | (colours ? kExcludeFastColours : 0u);
 }
 
@@ -700,6 +939,8 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
         int    waveUseDots[4]        { 0, 0, 0, 0 };
     } sc;
 
+    FlashRiskInputs flashInput;
+
     bool hasWarpShader = false;
     bool hasCompShader = false;
 
@@ -754,7 +995,7 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
                 else if (k == "warp")                  sc.warp = num;
                 else if (k == "fdecay")                sc.fDecay = num;
                 else if (k == "bwavedots")             sc.bWaveDots = static_cast<int> (num);
-                else if (k == "fwavealpha")            sc.fWaveAlpha = num;
+                else if (k == "fwavealpha")            sc.fWaveAlpha = flashInput.waveAlpha = num;
                 else if (k == "fwavescale")            sc.fWaveScale = num;
                 else if (k == "bmotionvectorson")      sc.bMotionVectorsOn = static_cast<int> (num);
                 else if (k == "mv_a")                  sc.mvA = num;
@@ -763,6 +1004,12 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
                 else if (k == "bbrighten")             sc.bBrighten = static_cast<int> (num);
                 else if (k == "bdarken")               sc.bDarken = static_cast<int> (num);
                 else if (k == "bdarkencenter")         sc.bDarkenCenter = static_cast<int> (num);
+                else if (k == "ob_size")               flashInput.outerBorderSize = num;
+                else if (k == "ib_size")               flashInput.innerBorderSize = num;
+                else if (k == "ob_a")                  flashInput.outerBorderAlpha = num;
+                else if (k == "ib_a")                  flashInput.innerBorderAlpha = num;
+                else if (k == "psversion_warp")        flashInput.warpEnabled = num != 0.0;
+                else if (k == "psversion_comp")        flashInput.compEnabled = num != 0.0;
                 else if (k.size() >= 13u && k.rfind ("shapecode_", 0u) == 0u
                          && k[10] >= '0' && k[10] <= '3' && k[11] == '_')
                 {
@@ -1150,7 +1397,15 @@ inline std::uint32_t classifyPresetContent (std::string_view fileNameOrPath,
             mask |= tagBit (PresetTagId::kAmbientCalm);
     }
 
-    return mask | estimateFlashRisks (stem, compact, sc.bInvert != 0 || sc.bSolarize != 0);
+    flashInput.motionEnabled = sc.bMotionVectorsOn != 0;
+    flashInput.motionAlpha = sc.mvA;
+    for (std::size_t i = 0; i < flashInput.shapeEnabled.size(); ++i)
+    {
+        flashInput.shapeEnabled[i] = sc.shapeEnabled[i] != 0;
+        flashInput.shapeRadius[i] = sc.shapeRad[i];
+        flashInput.waveEnabled[i] = sc.waveEnabled[i] != 0;
+    }
+    return mask | estimateFlashRisks (compact, flashInput);
 }
 
 // Thread-safe runtime cache for user/custom `.milk` presets not in `kShippedPresetTagTable`

@@ -356,6 +356,7 @@ public:
     juce::Rectangle<int> getFilterRandomBtnBoundsForTest() const;
     juce::Rectangle<int> getFilterClearBtnBoundsForTest() const;
     juce::Rectangle<int> getFilterReviewBtnBoundsForTest() const;
+    juce::Rectangle<int> getFilterPresetSummaryBoundsForTest() const;
     juce::Rectangle<int> getFilterTagChipBoundsForTest (int tagIndex) const;
     juce::Rectangle<int> getTweakToyboxBoundsForTest() const
     {
@@ -911,6 +912,8 @@ private:
     {
         juce::Rectangle<int>                  panel;
         juce::Rectangle<int>                  headerRect;
+        juce::Rectangle<int>                  presetSummary;
+        juce::Rectangle<int>                  presetSummaryClip;
         juce::Rectangle<int>                  titleCountRect;
         juce::Rectangle<int>                  matchAllBtn;
         juce::Rectangle<int>                  matchAnyBtn;

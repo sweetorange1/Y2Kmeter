@@ -93,6 +93,41 @@ namespace
 {
     constexpr auto kReviewExcludedLabel = "Review excluded";
     constexpr auto kReviewExcludedHelp = "Show only presets excluded by the enabled flash filters. Style tags are ignored. Presets may flash. Click again to resume normal filtering.";
+    constexpr auto kCurrentPresetLabel = "Current preset";
+    constexpr auto kCurrentPresetClassificationHelp = "The labels show the detector's findings for the current preset. Unflagged presets can still flash.";
+
+    struct CurrentPresetClassification
+    {
+        juce::String whiteFlashes;
+        juce::String rapidColors;
+        juce::String style;
+        bool hasWhiteFlashes = false;
+        bool hasRapidColors = false;
+    };
+
+    CurrentPresetClassification describeCurrentPresetClassification (uint32_t tags)
+    {
+        using namespace y2k::milkdrop;
+        CurrentPresetClassification result;
+        const bool known = (tags & kAllPresetTagsMask & ~kDefaultExclusions) != 0u;
+        result.hasWhiteFlashes = known && (tags & kExcludeFlashes) != 0u;
+        result.hasRapidColors = known && (tags & kExcludeFastColours) != 0u;
+        const auto status = [known] (bool flagged)
+        {
+            return y2k::tr (! known ? "Pending" : flagged ? "Flagged" : "Not flagged");
+        };
+        result.whiteFlashes = y2k::trf ("White flashes: {0}", status (result.hasWhiteFlashes));
+        result.rapidColors  = y2k::trf ("Rapid colors: {0}", status (result.hasRapidColors));
+
+        juce::StringArray styles;
+        for (const auto& tag : kPresetTagDefs)
+            if ((tags & tagBit (tag.id) & ~kDefaultExclusions) != 0u)
+                styles.add (y2k::tr (tag.displayName));
+        const auto styleNames = known ? styles.joinIntoString (juce::String::fromUTF8 (" · "))
+                                      : y2k::tr ("Pending");
+        result.style = y2k::trf ("Style: {0}", styleNames);
+        return result;
+    }
 
     /**
      * @brief 运行时修正 .milk 预设中 Milkdrop DSL → GLSL 的类型不兼容问题。
@@ -6360,6 +6395,13 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
     if (isFilterPanelOpen_)
     {
         const auto lay = computeFilterPanelLayout (topBar);
+        if (lay.presetSummaryClip.contains (pos))
+        {
+            const auto current = describeCurrentPresetClassification (getCurrentPresetTagMask());
+            return tip (make (kCurrentPresetLabel, current.whiteFlashes + "\n" + current.rapidColors
+                                                  + "\n" + current.style + "\n"
+                                                  + y2k::tr (kCurrentPresetClassificationHelp)));
+        }
         const bool reviewing = isReviewingExcludedPresets();
         if (lay.reviewBtn.getIntersection (lay.bodyViewport).contains (pos)
             || (reviewing && (lay.matchAllBtn.contains (pos) || lay.matchAnyBtn.contains (pos) || lay.clearBtn.contains (pos))))
@@ -6394,7 +6436,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                     if (reviewing && ! riskTag)
                         return tip (make (kReviewExcludedLabel, kReviewExcludedHelp));
                     const bool selected = (getPresetFilterMask() & bit) != 0u;
-                    const bool onCurrent = (curTags & bit) != 0u && (reviewing || ! riskTag);
+                    const bool onCurrent = (curTags & bit) != 0u;
                     juce::String body = y2k::tr (def.helpSummary);
                     if (onCurrent)
                         body += "\n" + y2k::tr ("Matched on the currently playing preset.");
@@ -10970,6 +11012,11 @@ juce::Rectangle<int> MilkdropModule::getFilterReviewBtnBoundsForTest() const
   return lay.reviewBtn.getIntersection (lay.bodyViewport);
 }
 
+juce::Rectangle<int> MilkdropModule::getFilterPresetSummaryBoundsForTest() const
+{
+  return computeFilterPanelLayout (getOverlayBounds (getContentBounds())).presetSummaryClip;
+}
+
 juce::Rectangle<int> MilkdropModule::getFilterTagChipBoundsForTest (int tagIndex) const
 {
   if (tagIndex < 0 || tagIndex >= y2k::milkdrop::kPresetTagCount)
@@ -11009,10 +11056,18 @@ MilkdropModule::FilterPanelLayout MilkdropModule::computeFilterPanelLayout (juce
 
   const int maxAvailH = juce::jmax (44, content.getBottom() - topBar.getBottom() - 2);
   const int innerWFull = juce::jmax (48, topBar.getWidth() - kPadX * 2);
+  const int summaryH = innerWFull >= 400 ? 53 : innerWFull >= 237 ? 63 : 83;
+  const bool pinSummary = maxAvailH >= kHdrH + summaryH + 44 + kBotPad;
+  const int gridTop = topBar.getBottom() + kHdrH + (pinSummary ? summaryH : 0);
+  const int gridOffset = pinSummary ? 0 : summaryH;
 
   // Measure virtual body height first so we know whether vertical scroll is needed
   auto computeVirtualGrid = [&] (int bodyAvailW, int scrollPx, int bodyOriginX, int bodyOriginY) -> int
   {
+    if (! pinSummary)
+      lay.presetSummary = { bodyOriginX, bodyOriginY - scrollPx + 2, bodyAvailW, summaryH - 4 };
+    bodyOriginY += gridOffset;
+
     const bool wideRowMode = (bodyAvailW >= 410);
     if (wideRowMode)
     {
@@ -11042,15 +11097,15 @@ MilkdropModule::FilterPanelLayout MilkdropModule::computeFilterPanelLayout (juce
           const int ti = grp.firstTagIndex + ci;
           const int w  = baseW + (ci == grp.tagCount - 1 ? rem : 0);
           const int vChipY = vRowY + (kRowH - kChipH) / 2;
-          lay.chipVirtualTopY[(size_t) ti]    = vChipY;
-          lay.chipVirtualBottomY[(size_t) ti] = vChipY + kChipH;
+          lay.chipVirtualTopY[(size_t) ti]    = gridOffset + vChipY;
+          lay.chipVirtualBottomY[(size_t) ti] = gridOffset + vChipY + kChipH;
           lay.chipRects[(size_t) ti]          = { cx, bodyOriginY + vChipY - scrollPx, w, kChipH };
           cx += w + kChipGap;
         }
         if (flashGroup)
           lay.reviewBtn = { cx, drawY + (kRowH - kChipH) / 2, baseW + rem, kChipH };
       }
-      return y2k::milkdrop::kPresetGroupCount * kRowH;
+      return gridOffset + y2k::milkdrop::kPresetGroupCount * kRowH;
     }
 
     // Compact wrapped mode (1 or 2 columns per group)
@@ -11090,28 +11145,29 @@ MilkdropModule::FilterPanelLayout MilkdropModule::computeFilterPanelLayout (juce
         const int x   = bodyOriginX + col * (baseW + kChipGap);
         const int w   = (col == cols - 1) ? (baseW + rem) : baseW;
         const int vChipY = curVy + r * kRowH + (kRowH - kChipH) / 2;
-        lay.chipVirtualTopY[(size_t) ti]    = vChipY;
-        lay.chipVirtualBottomY[(size_t) ti] = vChipY + kChipH;
+        lay.chipVirtualTopY[(size_t) ti]    = gridOffset + vChipY;
+        lay.chipVirtualBottomY[(size_t) ti] = gridOffset + vChipY + kChipH;
         lay.chipRects[(size_t) ti]          = { x, bodyOriginY + vChipY - scrollPx, w, kChipH };
       }
       curVy += rowsInGrp * kRowH + 2;
     }
-    return curVy;
+    return gridOffset + curVy;
   };
 
-  const int dryVirtualH = computeVirtualGrid (innerWFull, 0, topBar.getX() + kPadX, topBar.getBottom() + kHdrH);
-  const bool needsScroll = (kHdrH + dryVirtualH + kBotPad > maxAvailH);
+  const int fixedH = gridTop - topBar.getBottom() + kBotPad;
+  const int dryVirtualH = computeVirtualGrid (innerWFull, 0, topBar.getX() + kPadX, gridTop);
+  const bool needsScroll = fixedH + dryVirtualH > maxAvailH;
   const int bodyW = needsScroll ? juce::jmax (40, innerWFull - 7) : innerWFull;
   const int virtualH = needsScroll
-                           ? computeVirtualGrid (bodyW, 0, topBar.getX() + kPadX, topBar.getBottom() + kHdrH)
+                           ? computeVirtualGrid (bodyW, 0, topBar.getX() + kPadX, gridTop)
                            : dryVirtualH;
 
-  const int panelH = juce::jmin (maxAvailH, kHdrH + virtualH + kBotPad);
+  const int panelH = juce::jmin (maxAvailH, fixedH + virtualH);
   lay.panel        = { topBar.getX(), topBar.getBottom(), topBar.getWidth(), panelH };
   lay.headerRect   = { lay.panel.getX(), lay.panel.getY(), lay.panel.getWidth(), juce::jmin (kHdrH, panelH) };
 
-  const int bodyH        = juce::jmax (12, panelH - kHdrH - kBotPad);
-  lay.bodyViewport       = { topBar.getX() + kPadX, topBar.getBottom() + kHdrH, bodyW, bodyH };
+  const int bodyH        = juce::jmax (12, panelH - fixedH);
+  lay.bodyViewport       = { topBar.getX() + kPadX, gridTop, bodyW, bodyH };
   lay.virtualBodyHeight  = virtualH;
   lay.needsScroll        = (virtualH > bodyH);
   lay.maxScrollPx        = juce::jmax (0, virtualH - bodyH);
@@ -11119,6 +11175,9 @@ MilkdropModule::FilterPanelLayout MilkdropModule::computeFilterPanelLayout (juce
   filterScrollOffsetPx_  = lay.effectiveScrollPx;
 
   (void) computeVirtualGrid (bodyW, lay.effectiveScrollPx, lay.bodyViewport.getX(), lay.bodyViewport.getY());
+  if (pinSummary)
+    lay.presetSummary = { lay.bodyViewport.getX(), lay.headerRect.getBottom() + 2, innerWFull, summaryH - 4 };
+  lay.presetSummaryClip = pinSummary ? lay.presetSummary : lay.presetSummary.getIntersection (lay.bodyViewport);
 
   if (lay.needsScroll)
   {
@@ -11268,12 +11327,62 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
   g.setColour (hudTitle.withAlpha (0.22f));
   g.fillRect (lay.panel.getX() + 6, lay.headerRect.getBottom() - 1, juce::jmax (1, lay.panel.getWidth() - 12), 1);
 
-  // Body viewport: 5 groups + 18 chips (self-clipped to bodyViewport)
+  const uint32_t currentPresetTags = getCurrentPresetTagMask();
+  if (! lay.presetSummaryClip.isEmpty())
+  {
+    juce::Graphics::ScopedSaveState clipGuard (g);
+    g.reduceClipRegion (lay.presetSummaryClip);
+    const auto current = describeCurrentPresetClassification (currentPresetTags);
+    const auto surface = PinkXP::Paper::enabled() ? PinkXP::Paper::paper() : juce::Colour (0xff12131b);
+    const auto ink = PinkXP::readableInkOn (surface);
+    g.setColour (surface);
+    g.fillRect (lay.presetSummary);
+    g.setColour (ink.withAlpha (0.35f));
+    g.drawRect (lay.presetSummary);
+
+    auto rows = lay.presetSummary.reduced (4, 2);
+    g.setColour (ink);
+    g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
+    g.drawFittedText (y2k::tr (kCurrentPresetLabel), rows.removeFromTop (13), juce::Justification::centredLeft, 1);
+
+    auto drawRisk = [&] (juce::Rectangle<int> badge, const juce::String& label, bool flagged)
+    {
+      const auto fill = flagged ? PinkXP::warn : surface.interpolatedWith (ink, 0.10f);
+      const auto fg = PinkXP::readableInkOn (fill);
+      g.setColour (fill);
+      g.fillRect (badge);
+      g.setColour (fg.withAlpha (0.42f));
+      g.drawRect (badge);
+      g.setColour (fg);
+      g.setFont (PinkXP::getFont (8.5f, juce::Font::bold));
+      g.drawFittedText (label, badge.reduced (4, 0), juce::Justification::centredLeft, 1, 0.70f);
+    };
+
+    auto flashBadge = rows.removeFromTop (15);
+    auto rapidBadge = flashBadge;
+    if (rows.getWidth() < 222)
+    {
+      rows.removeFromTop (2);
+      rapidBadge = rows.removeFromTop (15);
+    }
+    else
+    {
+      const int flashWidth = (flashBadge.getWidth() - 4) / 2;
+      flashBadge.setWidth (flashWidth);
+      rapidBadge.removeFromLeft (flashWidth + 4);
+    }
+    drawRisk (flashBadge, current.whiteFlashes, current.hasWhiteFlashes);
+    drawRisk (rapidBadge, current.rapidColors, current.hasRapidColors);
+
+    g.setColour (ink);
+    g.setFont (PinkXP::getFont (8.5f, juce::Font::plain));
+    g.drawFittedText (current.style, rows, juce::Justification::centredLeft, rows.getHeight() >= 27 ? 3 : 2, 0.76f);
+  }
+
   {
     juce::Graphics::ScopedSaveState clipGuard (g);
     g.reduceClipRegion (lay.bodyViewport);
 
-    const uint32_t currentPresetTags = getCurrentPresetTagMask();
     drawHdrBtn (lay.reviewBtn, y2k::tr (kReviewExcludedLabel), reviewing, false, reviewing);
 
     for (int gi = 0; gi < y2k::milkdrop::kPresetGroupCount; ++gi)
@@ -11301,7 +11410,7 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
       const bool riskTag    = (bit & y2k::milkdrop::kDefaultExclusions) != 0u;
       const bool muted      = reviewing && ! riskTag;
       const bool selected   = ! muted && (filterTagMask_ & bit) != 0u;
-      const bool onCurrent  = ! muted && (currentPresetTags & bit) != 0u && (reviewing || ! riskTag);
+      const bool onCurrent  = (currentPresetTags & bit) != 0u;
       const bool hovered    = ! muted && vis.contains (mousePos);
 
       const auto fg = drawMilkdropOverlayButton (g, chip, selected, hovered, false, muted);
@@ -11313,12 +11422,11 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
         textRc.translate (1, 1);
       g.drawFittedText (y2k::tr (def.displayName), textRc, juce::Justification::centred, 1, 0.68f);
 
-      // Subtle 3x3 pixel LED marker on chips matching the currently playing preset
+      // A full-height marker remains visible independently of filter selection.
       if (onCurrent && chip.getWidth() >= 14 && chip.getHeight() >= 10)
       {
-        const auto dotCol = selected ? fg.withAlpha (0.92f) : PinkXP::accent2.withAlpha (0.95f);
-        g.setColour (dotCol);
-        g.fillRect (chip.getRight() - 5, chip.getY() + 2, 3, 3);
+        g.setColour (riskTag ? PinkXP::warn : selected ? fg : hudTitle);
+        g.fillRect (chip.getX() + 2, chip.getY() + 3, 2, chip.getHeight() - 6);
       }
     }
   }
