@@ -356,6 +356,20 @@ void testGlassPopups (ModuleWorkspace& workspace, const juce::File& dumpDir)
             juce::PopupMenu::dismissAllActiveMenus();
             pumpPendingMessages (35);
         };
+        // Standalone can embed a menu inside the GL editor. JUCE paints an extra
+        // resizable frame over child menus, so test that path independently.
+        juce::Component host;
+        host.setBounds (0, 0, 900, 600);
+        host.setVisible (true);
+        juce::PopupMenu embedded;
+        embedded.setLookAndFeel (&getPinkXPLookAndFeel());
+        embedded.addItem (1, "Embedded");
+        embedded.showMenuAsync (juce::PopupMenu::Options().withParentComponent (&host)
+                                  .withTargetScreenArea ({ 100, 100, 2, 2 }));
+        auto* childMenu = juce::Component::getCurrentlyModalComponent();
+        check (childMenu && childMenu->getParentComponent() == &host, "menu is embedded in its host");
+        inspectOpenMenu ("embedded");
+
         auto& lang = workspace.getLanguageDropdownForTest();
         lang.showPopup();
         inspectOpenMenu ("language");

@@ -27,6 +27,7 @@
 | 0014 | `juce_Windowing_windows.cpp`、`juce_OpenGLContext.cpp` | 混合 DPI 多屏壁纸子窗 `y2kWallpaperMonitorScale` 与 `y2kAnchorMonitorPhysX/Y` 精确绑定 + 外部 `WS_CHILD` 负坐标虚拟桌面客户区换算，消除低分/异构 DPI 副屏进入壁纸模式时 OpenGL 视口仅渲染左下角与跨屏弹窗跳变 | v3.7.3（多屏壁纸与防跨屏加固） |
 | 0015 | `juce_Image.h/.cpp`、`juce_OpenGLGraphicsContext.cpp`、`juce_OpenGLContext.h/.cpp`、`juce_OpenGLTexture.cpp`、`juce_OpenGL_windows.h` | `TraitsVAO::isCoreProfile()` 按 `OpenGLContext` 生命周期缓存（消除每帧 13~15 次 `glGetIntegerv` + `glGetError`）；`OverlayShaderProgram` 常驻 quad VAO/VBO 与无 `glGet*`/`glCheckFramebufferStatus` 的 `copyTexture` 合成快路径；`ShaderQuadQueue` 常驻静态 IBO + 流式 VBO 及全平台 VBO orphaning；`CachedImageList` `O(1)` 哈希表（`DummyCriticalSection` + 共享递归 `ImagePixelData::getListenerLock()` + `ThreadSafeListenerList`，杜绝扩容自死锁、多线程 UAF 与多上下文 ABBA 锁反转）+ 单调 `accessCounter` LRU（零系统时钟调用）；`OpenGLTexture::loadImage` 36 MB 封顶 `thread_local` 复用缓冲 + `Image::ARGB` 整行 `memcpy` 翻转；`WinDCompGlPresenter` `glInteropRbo` 首锁单次挂载 + 无交换链 `IDCompositionSurface` 硬件 GPU 合成模式（`setSwapChainFreeCompositionEnabled`，零 `SwapBuffers`/`IDXGISwapChain` 绕过 Steam Overlay 多窗钩子冲突） | v3.7.4（OpenGL 热路径零停顿与 Steam 多窗 GPU 直通） |
 | 0016 | `juce_Windowing_windows.cpp`、`juce_Displays.h`、`juce_Component.cpp`、`juce_ComponentDragger.cpp`、`juce_PopupMenu.h/.cpp`、`juce_TooltipWindow.cpp` | 按客户区 DPI 处理跨屏鼠标与拖窗。独立菜单从控件的物理位置选屏并恢复首次 DPI 变化前的预期大小。 | v3.8.0（多屏交互） |
+| 0017 | `juce_PopupMenu.cpp` | 内嵌透明菜单使用皮肤自身的轮廓，避免 JUCE 额外绘制矩形黑框。不透明菜单保持原样。 | v3.8.0（液态玻璃） |
 
 ## 升级 JUCE 时
 

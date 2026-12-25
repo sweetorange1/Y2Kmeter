@@ -77,6 +77,8 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_gui_basics/components/juce_Component.cpp|getClientMousePosition (*c)"
   "modules/juce_gui_basics/components/juce_Component.cpp|ScreenToClient (hwnd, &p)"
   "modules/juce_gui_basics/windows/juce_TooltipWindow.cpp|parent->getMouseXYRelative()"
+  # 0017 内嵌透明菜单由皮肤绘制边缘
+  "modules/juce_gui_basics/menus/juce_PopupMenu.cpp|if (options.getParentComponent() && isOpaque())"
 )
 
 function(y2k_verify_juce_patches juce_dir)

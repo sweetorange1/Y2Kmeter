@@ -512,7 +512,8 @@ struct MenuWindow final : public Component
     {
         auto& lf = getLookAndFeel();
 
-        if (options.getParentComponent())
+        // [Y2Kmeter patch] Transparent popup skins paint their own non-rectangular rim.
+        if (options.getParentComponent() && isOpaque())
             lf.drawResizableFrame (g, getWidth(), getHeight(),
                                    BorderSize<int> (getLookAndFeel().getPopupMenuBorderSizeWithOptions (options)));
 

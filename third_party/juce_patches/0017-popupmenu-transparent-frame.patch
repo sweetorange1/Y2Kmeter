@@ -1,0 +1,12 @@
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+index 2e001b0e..f69653be 100644
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+@@ -513,5 +513,6 @@ struct MenuWindow final : public Component
+         auto& lf = getLookAndFeel();
+
+-        if (options.getParentComponent())
++        // [Y2Kmeter patch] Transparent popup skins paint their own non-rectangular rim.
++        if (options.getParentComponent() && isOpaque())
+             lf.drawResizableFrame (g, getWidth(), getHeight(),
+                                    BorderSize<int> (getLookAndFeel().getPopupMenuBorderSizeWithOptions (options)));
