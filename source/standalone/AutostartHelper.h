@@ -269,6 +269,7 @@ namespace detail
             .getChildFile ("LaunchAgents")
             .getChildFile ("cn.iisaacbeats.y2kmeter.plist");
     }
+   #endif
 
     inline juce::String escapeXmlText (const juce::String& s)
     {
@@ -278,7 +279,40 @@ namespace detail
                 .replace ("\"", "&quot;")
                 .replace ("'", "&apos;");
     }
-   #endif
+
+    inline bool syncMacLaunchAgent (const juce::File& plistFile, const juce::String& exePath,
+                                    SteamAutostartMode mode)
+    {
+        if (exePath.isEmpty())
+            return false;
+
+        const juce::String xml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\">\n"
+            "<dict>\n"
+            "    <key>Label</key>\n"
+            "    <string>cn.iisaacbeats.y2kmeter</string>\n"
+            "    <key>ProgramArguments</key>\n"
+            "    <array>\n"
+            "        <string>" + escapeXmlText (exePath) + "</string>\n"
+            "        <string>" + juce::String (autostartArgForMode (mode)) + "</string>\n"
+            "    </array>\n"
+            "    <key>RunAtLoad</key>\n"
+            "    <true/>\n"
+            "    <key>KeepAlive</key>\n"
+            "    <false/>\n"
+            "</dict>\n"
+            "</plist>\n";
+        // Replacing an unchanged LaunchAgent can trigger another background item notification.
+        if (plistFile.existsAsFile() && plistFile.loadFileAsString() == xml)
+            return true;
+
+        if (plistFile.getParentDirectory().createDirectory().failed())
+            return false;
+        return plistFile.replaceWithText (xml, false, false, "\n");
+    }
 } // namespace detail
 
 inline SteamAutostartMode getDryRunSteamAutostartMode() noexcept
@@ -442,30 +476,7 @@ inline bool setLaunchAtLoginEnabled (bool enable, SteamAutostartMode mode = Stea
 
     const auto exePath = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
                              .getFullPathName();
-    if (exePath.isEmpty())
-        return false;
-
-    plistFile.getParentDirectory().createDirectory();
-    const juce::String xml =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
-        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-        "<plist version=\"1.0\">\n"
-        "<dict>\n"
-        "    <key>Label</key>\n"
-        "    <string>cn.iisaacbeats.y2kmeter</string>\n"
-        "    <key>ProgramArguments</key>\n"
-        "    <array>\n"
-        "        <string>" + detail::escapeXmlText (exePath) + "</string>\n"
-        "        <string>" + juce::String (autostartArgForMode (mode)) + "</string>\n"
-        "    </array>\n"
-        "    <key>RunAtLoad</key>\n"
-        "    <true/>\n"
-        "    <key>KeepAlive</key>\n"
-        "    <false/>\n"
-        "</dict>\n"
-        "</plist>\n";
-    return plistFile.replaceWithText (xml, false, false, "\n");
+    return detail::syncMacLaunchAgent (plistFile, exePath, mode);
    #else
     juce::ignoreUnused (enable, mode);
     return false;

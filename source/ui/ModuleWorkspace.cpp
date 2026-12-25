@@ -11663,14 +11663,19 @@ void ModuleWorkspace::drawPureMeterHoverHint (juce::Graphics& g)
     g.reduceClipRegion (canvas);
     g.setOpacity (pureMeterHoverHintAlpha_);
 
-    // 硬阴影（2px 偏移，零模糊，遵循地下像素美学）
-    g.setColour (PinkXP::ink.withAlpha (0.35f));
-    g.fillRect (pill.translated (2, 2));
+    if (PinkXP::Liquid::enabled())
+        PinkXP::Liquid::drawPopupPanel (g, pill, PinkXP::face, PinkXP::sel);
+    else
+    {
+        // 硬阴影（2px 偏移，零模糊，遵循地下像素美学）
+        g.setColour (PinkXP::ink.withAlpha (0.35f));
+        g.fillRect (pill.translated (2, 2));
 
-    PinkXP::drawRaised (g, pill, PinkXP::face);
-    // 左侧主题强调竖条
-    g.setColour (PinkXP::sel);
-    g.fillRect (pill.getX() + 2, pill.getY() + 2, PinkXP::ui (4), pill.getHeight() - 4);
+        PinkXP::drawRaised (g, pill, PinkXP::face);
+        // 左侧主题强调竖条
+        g.setColour (PinkXP::sel);
+        g.fillRect (pill.getX() + 2, pill.getY() + 2, PinkXP::ui (4), pill.getHeight() - 4);
+    }
 
     const auto textRect = pill.withTrimmedLeft (PinkXP::ui (8)).withTrimmedRight (PinkXP::ui (6));
     g.setFont (font);
@@ -11728,10 +11733,15 @@ void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
     g.reduceClipRegion (canvas);
     g.setOpacity (alpha);
 
-    PinkXP::drawRaised (g, pill, PinkXP::face);
-    // 左侧主题强调竖条
-    g.setColour (PinkXP::sel);
-    g.fillRect (pill.getX() + 2, pill.getY() + 2, PinkXP::ui (4), pill.getHeight() - 4);
+    if (PinkXP::Liquid::enabled())
+        PinkXP::Liquid::drawPopupPanel (g, pill, PinkXP::face, PinkXP::sel);
+    else
+    {
+        PinkXP::drawRaised (g, pill, PinkXP::face);
+        // 左侧主题强调竖条
+        g.setColour (PinkXP::sel);
+        g.fillRect (pill.getX() + 2, pill.getY() + 2, PinkXP::ui (4), pill.getHeight() - 4);
+    }
 
     const auto textRect = pill.withTrimmedLeft (PinkXP::ui (8)).withTrimmedRight (PinkXP::ui (6));
     g.setFont (font);

@@ -385,6 +385,26 @@ namespace PinkXP::Liquid
             drawAction (g, k);
     }
 
+    void drawPopupPanel (Graphics& g, Rect bounds, Colour base, Colour tint, int outline)
+    {
+        // Keep the same rim on short menus and tall lists, independent of button sizing.
+        const auto radius = (float) ui (9);
+        drawSurface (g, bounds.toFloat(), Surface::panel, base.withAlpha (1.f), tint, radius);
+        if (outline > 0)
+        {
+            Graphics::ScopedSaveState state (g);
+            g.setColour (tint);
+            g.drawRoundedRectangle (bounds.toFloat().reduced (outline * .5f), radius, (float) outline);
+        }
+    }
+
+    void clipPopupInterior (Graphics& g, Rect bounds)
+    {
+        juce::Path inside;
+        inside.addRoundedRectangle (bounds.toFloat().reduced (2.f), jmax (1.f, (float) ui (9) - 2.f));
+        g.reduceClipRegion (inside);
+    }
+
     void drawSurface (Graphics& g, juce::Rectangle<float> area, Surface surface, Colour base,
                       Colour tint, float radius, float opacity)
     {

@@ -63,6 +63,8 @@ namespace PinkXP::Liquid
     enum class Surface { panel, band, well, key, bead };
     void drawSurface (juce::Graphics&, juce::Rectangle<float>, Surface, juce::Colour base,
                       juce::Colour tint, float radius, float opacity = 1.f);
+    void drawPopupPanel (juce::Graphics&, Rect, juce::Colour base, juce::Colour tint, int outline = 0);
+    void clipPopupInterior (juce::Graphics&, Rect);
     void drawDeckShell (juce::Graphics&, Rect, int titleHeight, juce::Colour body, juce::Colour tint);
     void drawDialLight (juce::Graphics&, juce::Point<float> centre, float radius);
     void drawRecordKey (juce::Graphics&, Rect square, bool taking, float pressure);

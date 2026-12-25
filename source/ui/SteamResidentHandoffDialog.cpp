@@ -229,17 +229,8 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
     {
         const auto rb = getRelaunchButtonBounds();
         const bool pressed = (pressedBtn_ == 1);
-        if (relaunchHovered_ && ! pressed)
-            PinkXP::drawHardShadow (g, rb, 2);
-
         const auto fill = (pressed || relaunchHovered_) ? PinkXP::sel : PinkXP::pink200;
-        if (pressed)
-            PinkXP::drawPressed (g, rb, fill);
-        else
-            PinkXP::drawRaised (g, rb, fill);
-
-        g.setColour (PinkXP::dark);
-        g.drawRect (rb, 2);
+        PinkXP::drawDialogButton (g, rb, fill, PinkXP::dark, 2, pressed, relaunchHovered_ && ! pressed ? 2 : 0);
 
         const auto lbl = y2k::tr (kRelaunchKey);
         g.setColour ((pressed || relaunchHovered_) ? PinkXP::selInk : PinkXP::ink);
@@ -252,13 +243,7 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
         const auto sb = getStayButtonBounds();
         const bool pressed = (pressedBtn_ == 2);
         const auto fill = (pressed || stayHovered_) ? PinkXP::pink200 : PinkXP::btnFace;
-        if (pressed)
-            PinkXP::drawPressed (g, sb, fill);
-        else
-            PinkXP::drawRaised (g, sb, fill);
-
-        g.setColour (PinkXP::shdw);
-        g.drawRect (sb, 1);
+        PinkXP::drawDialogButton (g, sb, fill, PinkXP::shdw, 1, pressed);
 
         const auto lbl = y2k::tr (kStayKey);
         g.setColour (PinkXP::ink);

@@ -1,4 +1,5 @@
 #include "source/ui/SteamReviewBanner.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KSteam.h"
 
@@ -275,24 +276,23 @@ void SteamReviewBanner::paint (juce::Graphics& g)
     if (card.isEmpty())
         return;
 
-    // 1) 硬偏移 4px 像素阴影 + 硬 2px 边框悬浮通知卡片（0px 直角，零渐变）
-    PinkXP::drawHardShadow (g, card, kShadowMargin);
-    PinkXP::drawRaised (g, card, PinkXP::pink100);
-    g.setColour (PinkXP::sel);
-    g.drawRect (card, 2);
+    PinkXP::drawFloatingCard (g, card, PinkXP::pink100, kShadowMargin);
+    if (! PinkXP::Liquid::enabled())
+    {
+        g.setColour (PinkXP::sel);
+        g.fillRect (card.getX() + 2, card.getY() + 2, 4, juce::jmax (0, card.getHeight() - 4));
+    }
 
-    // 左侧 4px 强调竖条，一眼识别为克制的 Y2K 独立通知条
-    g.setColour (PinkXP::sel);
-    g.fillRect (card.getX() + 2, card.getY() + 2, 4, juce::jmax (0, card.getHeight() - 4));
-
-    // 2) 左侧 22×22 像素爱心徽章盒
     const int pad   = PinkXP::ui (12);
     const int iconS = PinkXP::ui (22);
     const auto msgB = getMessageBounds();
     const juce::Rectangle<int> iconBox (card.getX() + pad,
                                         msgB.getCentreY() - iconS / 2,
                                         iconS, iconS);
-    PinkXP::drawSunken (g, iconBox, PinkXP::pink50);
+    if (PinkXP::Liquid::enabled())
+        PinkXP::Liquid::drawControl (g, iconBox, PinkXP::pink50, false, false, false, true);
+    else
+        PinkXP::drawSunken (g, iconBox, PinkXP::pink50);
     drawPixelHeartIcon (g, iconBox.reduced (2));
 
     // 3) Valve 合规中英双语邀请文案
@@ -316,19 +316,10 @@ void SteamReviewBanner::paint (juce::Graphics& g)
     {
         const auto rb = getReviewButtonBounds();
         const bool isPressed = (pressedBtn_ == 1);
-        if (reviewHovered_ && ! isPressed)
-            PinkXP::drawHardShadow (g, rb, 2);
-
         const auto fill = isPressed      ? PinkXP::sel
                         : reviewHovered_ ? PinkXP::sel
                                          : PinkXP::pink200;
-        if (isPressed)
-            PinkXP::drawPressed (g, rb, fill);
-        else
-            PinkXP::drawRaised (g, rb, fill);
-
-        g.setColour (PinkXP::dark);
-        g.drawRect (rb, 2);
+        PinkXP::drawDialogButton (g, rb, fill, PinkXP::dark, 2, isPressed, reviewHovered_ && ! isPressed ? 2 : 0);
 
         const auto label = y2k::tr (kReviewBtnKey);
         g.setColour ((reviewHovered_ || isPressed) ? PinkXP::selInk : PinkXP::ink);
@@ -344,13 +335,7 @@ void SteamReviewBanner::paint (juce::Graphics& g)
         const auto fill = isPressed       ? PinkXP::pink200
                         : dismissHovered_ ? PinkXP::pink200
                                           : PinkXP::btnFace;
-        if (isPressed)
-            PinkXP::drawPressed (g, db, fill);
-        else
-            PinkXP::drawRaised (g, db, fill);
-
-        g.setColour (PinkXP::shdw);
-        g.drawRect (db, 1);
+        PinkXP::drawDialogButton (g, db, fill, PinkXP::shdw, 1, isPressed);
 
         const auto label = y2k::tr (kDismissBtnKey);
         g.setColour (PinkXP::ink);

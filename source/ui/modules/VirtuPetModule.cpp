@@ -8744,8 +8744,14 @@ void VirtuPetConfirmOverlay::paint (juce::Graphics& g)
     g.setColour (juce::Colours::black.withAlpha (0.55f));
     g.fillRect (moduleArea);
 
-    // 对话框外壳：全风格统一经由 PinkXP::drawRaised
-    PinkXP::drawRaised (g, dlgBounds, PinkXP::face);
+    juce::Graphics::ScopedSaveState clip (g);
+    if (PinkXP::Liquid::enabled())
+    {
+        PinkXP::Liquid::drawPopupPanel (g, dlgBounds, PinkXP::face, PinkXP::sel);
+        PinkXP::Liquid::clipPopupInterior (g, dlgBounds);
+    }
+    else
+        PinkXP::drawRaised (g, dlgBounds, PinkXP::face);
 
     if (dlgBounds.getHeight() < 52) return;
 

@@ -28,7 +28,7 @@
 
 namespace PinkXP
 {
-    class SafeTextEditorLookAndFeel final : public juce::LookAndFeel_V4
+    class SafeTextEditorLookAndFeel final : public PinkXPLookAndFeel
     {
     public:
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override

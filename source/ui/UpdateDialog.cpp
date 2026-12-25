@@ -10,6 +10,7 @@
 //   按钮操作后通过 CloseDialog() → removeFromDesktop + 异步自删除。
 // ==========================================================
 
+#include "source/ui/LiquidGlass.h"
 #include "UpdateDialog.h"
 #include "PinkXPStyle.h"
 #include "SingleMonitorPopupGuard.h"
@@ -66,11 +67,12 @@ UpdateDialog::~UpdateDialog() {
 void UpdateDialog::paint(juce::Graphics& g) {
   const auto dlg = GetDialogBounds();
 
-  // 0. 硬阴影（右侧+底部 4px 偏移，模拟模块窗口的层次感）
-  PinkXP::drawHardShadow(g, dlg, 4);
-
-  // 1. 对话框外壳：凸起边框（Win95 风格）
-  PinkXP::drawRaised(g, dlg, PinkXP::btnFace);
+  if (PinkXP::Liquid::enabled()) {
+    PinkXP::Liquid::drawPopupPanel(g, dlg, PinkXP::btnFace, PinkXP::sel);
+  } else {
+    PinkXP::drawHardShadow(g, dlg, 4);
+    PinkXP::drawRaised(g, dlg, PinkXP::btnFace);
+  }
 
   // 2. 面板内部区域（边框内缩 6px）
   auto inner = dlg.reduced(6);
@@ -217,7 +219,8 @@ void UpdateDialog::paint(juce::Graphics& g) {
   }
 
   // 6. 四角像素 L 形装饰（Y2K 典型元素，对齐模块窗口风格）
-  PinkXP::drawPixelCorners(g, dlg, PinkXP::pink400, 6, 2);
+  if (!PinkXP::Liquid::enabled())
+    PinkXP::drawPixelCorners(g, dlg, PinkXP::pink400, 6, 2);
 }
 
 // ==========================================================

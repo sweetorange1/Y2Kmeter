@@ -83,9 +83,7 @@ namespace
                 PinkXP::Paper::drawControl (g, bounds, paper, false, false);
             else if (glass)
             {
-                g.fillAll (paper);
-                PinkXP::Liquid::drawSurface (g, bounds.toFloat(), Glass::panel, paper, accent,
-                                             (float) PinkXP::ui (9));
+                PinkXP::Liquid::drawPopupPanel (g, bounds, paper, accent);
             }
             else if (metal)
             {
@@ -657,7 +655,7 @@ class PresetAccordionPopup::WireframePreviewWindow final : public juce::Componen
 public:
     WireframePreviewWindow()
     {
-        setOpaque (true);
+        setOpaque (! PinkXP::Liquid::enabled());
         setInterceptsMouseClicks (false, false);
         setWantsKeyboardFocus (false);
         getProperties().set ("toy.optOut", true);
@@ -696,7 +694,7 @@ public:
         {
             const int flags = juce::ComponentPeer::windowIsTemporary
                             | juce::ComponentPeer::windowIgnoresMouseClicks
-                            | juce::ComponentPeer::windowHasDropShadow;
+                            | getPinkXPLookAndFeel().getMenuWindowFlags();
             addToDesktop (flags);
            #if JUCE_WINDOWS
             // L0-01C: Force JUCE software renderer on Windows transient popup peers
@@ -866,7 +864,7 @@ public:
     explicit BackdropOptionsFlyoutWindow (std::function<void()> onAnyOptionMutated = {})
         : onMutated_ (std::move (onAnyOptionMutated))
     {
-        setOpaque (true);
+        setOpaque (! PinkXP::Liquid::enabled());
         setWantsKeyboardFocus (false);
         setMouseClickGrabsKeyboardFocus (false);
         setLookAndFeel (&getPinkXPLookAndFeel());
@@ -1203,14 +1201,16 @@ public:
     explicit PresetListContent (PresetAccordionPopup& owner) noexcept
         : owner_ (owner)
     {
-        setOpaque (true);
+        setOpaque (! PinkXP::Liquid::enabled());
         setWantsKeyboardFocus (false);
         getProperties().set ("toy.optOut", true);
     }
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (PresetSurface().paper);
+        // Keep the parent's glass gradient continuous behind rounded headers and rows.
+        if (! PinkXP::Liquid::enabled())
+            g.fillAll (PresetSurface().paper);
         owner_.paintListRows (g, g.getClipBounds());
     }
 
@@ -1240,7 +1240,7 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
       onActionSelected_ (std::move (onActionSelected)),
       onDismissed_ (std::move (onDismissed))
 {
-    setOpaque (true);
+    setOpaque (! PinkXP::Liquid::enabled());
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (true);
     setRepaintsOnMouseActivity (true);
@@ -1422,7 +1422,7 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
     const auto requestedBounds = getBounds();
    #endif
     const int flags = juce::ComponentPeer::windowIsTemporary
-                    | juce::ComponentPeer::windowHasDropShadow;
+                    | getPinkXPLookAndFeel().getMenuWindowFlags();
     addToDesktop (flags);
 
    #if JUCE_WINDOWS

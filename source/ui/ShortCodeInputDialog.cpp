@@ -16,7 +16,7 @@ namespace y2k::ui
 
 namespace
 {
-    class ShortCodeEditorLookAndFeel final : public juce::LookAndFeel_V4
+    class ShortCodeEditorLookAndFeel final : public PinkXPLookAndFeel
     {
     public:
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }

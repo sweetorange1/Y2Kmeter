@@ -82,6 +82,9 @@ namespace PinkXP
     void drawSunken   (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill);
     void drawPressed  (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = face);
     void drawHardShadow(juce::Graphics& g, juce::Rectangle<int> r, int offset = 4);
+    void drawFloatingCard (juce::Graphics&, juce::Rectangle<int>, juce::Colour base, int shadow);
+    void drawDialogButton (juce::Graphics&, juce::Rectangle<int>, juce::Colour base,
+                           juce::Colour border, int thickness, bool pressed, int shadow = 0);
     void drawDesktop  (juce::Graphics& g, juce::Rectangle<int> r);
     // 始终绘制当前主题/皮肤的正常桌面底纹（忽略绿幕/透明早退，供离屏视频导出保真绘制模块显示区底纹）
     void drawNormalDesktop (juce::Graphics& g, juce::Rectangle<int> r);
@@ -1083,6 +1086,8 @@ public:
     // 按钮自适应宽度（AlertWindow 按钮等）按译文测量
     int getTextButtonWidthToFitText (juce::TextButton&, int buttonHeight) override;
 
+    int getPopupMenuBorderSize() override;
+    int getMenuWindowFlags() override;
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
 
     // ---- 滚动条（Viewport / 列表）----

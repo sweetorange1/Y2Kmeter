@@ -4,6 +4,7 @@
 // ==========================================================
 
 #include "OnboardingFlow.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/AutostartHelper.h"
@@ -1477,21 +1478,16 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         const bool pressed  = (pressedCard_ == i);
         const bool active   = hovered || focused;
 
-        if (active && ! pressed)
-            PinkXP::drawHardShadow (g, card, 3);
-
         const auto cardBg = pressed ? PinkXP::pink200
                           : (hovered ? PinkXP::pink100 : PinkXP::content);
-        if (pressed)
-            PinkXP::drawPressed (g, card, cardBg);
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawPopupPanel (g, card, cardBg, active ? PinkXP::sel : PinkXP::accent2, active ? 2 : 0);
         else
-            PinkXP::drawRaised (g, card, cardBg);
-
-        if (active)
         {
-            g.setColour (PinkXP::sel);
-            g.drawRect (card, 2);
-            PinkXP::drawPixelCorners (g, card.reduced (3), PinkXP::sel, 5, 2);
+            PinkXP::drawDialogButton (g, card, cardBg, PinkXP::sel, active ? 2 : 0, pressed,
+                                      active && ! pressed ? 3 : 0);
+            if (active)
+                PinkXP::drawPixelCorners (g, card.reduced (3), PinkXP::sel, 5, 2);
         }
 
         auto inner = card.reduced (PinkXP::ui (10), PinkXP::ui (9));
@@ -1648,11 +1644,8 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         if (isSteamBuild_)
         {
             const auto wsBtn = getWorkshopButtonBounds();
-            if (workshopHovered_)
-                PinkXP::drawHardShadow (g, wsBtn, 2);
-            PinkXP::drawRaised (g, wsBtn, workshopHovered_ ? PinkXP::pink200 : PinkXP::pink100);
-            g.setColour (PinkXP::sel);
-            g.drawRect (wsBtn, workshopHovered_ ? 2 : 1);
+            PinkXP::drawDialogButton (g, wsBtn, workshopHovered_ ? PinkXP::pink200 : PinkXP::pink100,
+                                      PinkXP::sel, workshopHovered_ ? 2 : 1, false, workshopHovered_ ? 2 : 0);
             g.setColour (PinkXP::ink);
             const auto wsLabel = y2k::tr ("Or browse Workshop presets ->");
             PinkXP::SymbolGlyphs::drawText (g, wsLabel, wsBtn,
@@ -2388,10 +2381,7 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
     if (bubble.isEmpty())
         return;
 
-    PinkXP::drawHardShadow (g, bubble, 4);
-    PinkXP::drawRaised (g, bubble, PinkXP::btnFace);
-    g.setColour (PinkXP::sel);
-    g.drawRect (bubble, 2);
+    PinkXP::drawFloatingCard (g, bubble, PinkXP::btnFace, 4);
 
     auto inner = bubble.reduced (PinkXP::ui (5));
     if (inner.getHeight() < 48)
@@ -2464,12 +2454,7 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
         const auto bg = primary
                             ? (hovered ? PinkXP::pink300 : PinkXP::pink200)
                             : (hovered ? PinkXP::pink100 : PinkXP::btnFace);
-        PinkXP::drawRaised (g, r, bg);
-        if (primary)
-        {
-            g.setColour (PinkXP::sel);
-            g.drawRect (r, 2);
-        }
+        PinkXP::drawDialogButton (g, r, bg, PinkXP::sel, primary ? 2 : 0, false);
         g.setColour (PinkXP::ink);
         PinkXP::SymbolGlyphs::drawText (g, label, r, juce::Justification::centred,
                                         PinkXP::SymbolGlyphs::buttonFont (label, 8.5f, juce::Font::bold));
@@ -2489,10 +2474,7 @@ void OnboardingCoachOverlay::drawConfirmSkipDialog (juce::Graphics& g) const
     g.setColour (juce::Colours::black.withAlpha (0.40f));
     g.fillRect (getLocalBounds());
 
-    PinkXP::drawHardShadow (g, dlg, 4);
-    PinkXP::drawRaised (g, dlg, PinkXP::btnFace);
-    g.setColour (PinkXP::sel);
-    g.drawRect (dlg, 2);
+    PinkXP::drawFloatingCard (g, dlg, PinkXP::btnFace, 4);
 
     auto inner    = dlg.reduced (PinkXP::ui (6));
     auto titleRow = inner.removeFromTop (PinkXP::ui (20));

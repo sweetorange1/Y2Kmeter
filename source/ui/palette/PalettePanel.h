@@ -336,7 +336,7 @@ private:
     // ---- 内嵌命名输入栏（插件模式下 JUCE_MODAL_LOOPS_PERMITTED=0，
     //   AlertWindow::runModalLoop 不可用，故命名/重命名走面板内嵌输入；
     //   独立极简 TextEditor LnF 阻断 PinkXP ASCII 像素字劫持，英文界面下输入中文主题名也不乱码）----
-    struct NameEditorLookAndFeel final : public juce::LookAndFeel_V4
+    struct NameEditorLookAndFeel final : public PinkXPLookAndFeel
     {
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
     };

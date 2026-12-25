@@ -23,6 +23,7 @@
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/WelcomePanel.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/modules/UtilityTools.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
@@ -275,6 +276,142 @@ void testStylePickerTooltip (y2k::onboarding::WelcomePanel& panel, const juce::F
     initCustomTypeface (loadActiveTypeface());
 }
 
+void testGlassPopups (ModuleWorkspace& workspace, const juce::File& dumpDir)
+{
+    using namespace PinkXP;
+    const auto skin = getCurrentSkin();
+    const auto theme = getCurrentThemeId();
+    applySkin (SkinId::glass);
+    initCustomTypeface (loadActiveTypeface());
+
+    auto inspect = [&] (juce::Component& popup, juce::Rectangle<int> frame, const juce::String& name)
+    {
+        check (! popup.isOpaque(), (name + " allows transparent corners").toRawUTF8());
+        for (int scale : { 1, 2 })
+        {
+            juce::Image image (juce::Image::ARGB, popup.getWidth() * scale, popup.getHeight() * scale,
+                               true, juce::SoftwareImageType());
+            juce::Graphics g (image);
+            g.addTransform (juce::AffineTransform::scale ((float) scale));
+            popup.paintEntireComponent (g, true);
+            const auto b = frame * scale;
+            for (int x : { b.getX(), b.getRight() - 1 })
+                for (int y : { b.getY(), b.getBottom() - 1 })
+                    check (image.getPixelAt (x, y).isTransparent(), (name + " clear corner").toRawUTF8());
+            check (image.getPixelAt (b.getCentreX(), b.getCentreY()).isOpaque(),
+                   (name + " solid body").toRawUTF8());
+            if (scale == 2)
+                savePngIfRequested (dumpDir, name + ".png", image);
+        }
+    };
+
+    auto notes = y2k::util::createToolView (y2k::util::ToolKind::notes);
+    auto* editor = dynamic_cast<juce::TextEditor*> (notes->getChildComponent (0));
+    check (editor != nullptr, "notes has an editable text field");
+    for (auto palette : { ThemeId::bubblegum, ThemeId::starlight })
+    {
+        applyTheme (palette);
+        const juce::String suffix = palette == ThemeId::bubblegum ? "-light" : "-dark";
+        y2k::ui::PresetAccordionState state;
+        state.groups.push_back ({ y2k::tr ("Presets"), { { 1, "Studio" } } });
+        state.expandedGroupIndex = 0;
+        state.backdropGroupTitle = y2k::tr ("Backdrop");
+        state.backdropItems.push_back ({ 2, y2k::tr ("Options"), false, true,
+                                         y2k::ui::PresetAccordionIcon::backdropOptions });
+        state.backdropExpanded = true;
+        y2k::ui::PresetAccordionPopup presets (state, [] (int) {});
+        presets.setSize (340, 240);
+        inspect (presets, presets.getLocalBounds(), "presets" + suffix);
+        const auto preview = presets.renderWireframePreviewForTest (state.groups.front().items.front());
+        for (int x : { 0, preview.getWidth() - 1 })
+            for (int y : { 0, preview.getHeight() - 1 })
+                check (preview.getPixelAt (x, y).isTransparent(), "preset preview clear corner");
+        savePngIfRequested (dumpDir, "preview" + suffix + ".png", preview);
+        presets.simulateHoverAtPopupPointForTest (presets.getBackdropOptionsRowBoundsForTest().getCentre());
+        auto* flyout = presets.getBackdropOptionsFlyoutComponentForTest();
+        check (flyout != nullptr, "backdrop flyout opened");
+        if (flyout != nullptr)
+            inspect (*flyout, flyout->getLocalBounds(), "backdrop" + suffix);
+
+        y2k::review::SteamReviewBanner banner;
+        for (int width : { 350, 740 })
+        {
+            const int shadow = y2k::review::SteamReviewBanner::kShadowMargin;
+            banner.setSize (width + shadow, banner.computeRequiredHeight (width) + shadow);
+            inspect (banner, banner.getCardBounds(), "review-" + juce::String (width) + suffix);
+        }
+        if (editor != nullptr)
+            check (dynamic_cast<PinkXPLookAndFeel*> (&editor->getLookAndFeel()) != nullptr,
+                   "notes context menu uses the application theme");
+        for (const auto* action : { "Cut", "Copy", "Paste", "Delete", "Select All", "Undo", "Redo" })
+            check (y2k::tr (action) != action, "edit commands are translated in Chinese");
+
+       #if JUCE_WINDOWS
+        auto inspectOpenMenu = [&] (const juce::String& name)
+        {
+            auto* menu = juce::Component::getCurrentlyModalComponent();
+            check (menu != nullptr && menu->getName() == "menu", (name + " opened").toRawUTF8());
+            if (menu && menu->getName() == "menu")
+                inspect (*menu, menu->getLocalBounds(), name + suffix);
+            juce::PopupMenu::dismissAllActiveMenus();
+            pumpPendingMessages (35);
+        };
+        auto& lang = workspace.getLanguageDropdownForTest();
+        lang.showPopup();
+        inspectOpenMenu ("language");
+        juce::ComboBox* audio = nullptr;
+        for (auto* child : workspace.getChildren())
+            if (auto* box = dynamic_cast<juce::ComboBox*> (child))
+                if (box->getTooltip().startsWith ("Audio source\n"))
+                    audio = box;
+        check (audio != nullptr, "found toolbar audio source");
+        if (audio)
+        {
+            audio->showPopup();
+            inspectOpenMenu ("audio");
+        }
+        if (editor)
+        {
+            juce::PopupMenu edit;
+            edit.setLookAndFeel (&editor->getLookAndFeel());
+            editor->addPopupMenuItems (edit, nullptr);
+            edit.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (editor));
+            inspectOpenMenu ("notes");
+        }
+       #else
+        juce::ignoreUnused (workspace);
+       #endif
+    }
+    applySkin (skin);
+    applyTheme (theme);
+    initCustomTypeface (loadActiveTypeface());
+}
+
+void testLaunchAgentUpdates()
+{
+    using namespace y2k::standalone;
+    juce::TemporaryFile temp (".plist");
+    const auto file = temp.getFile();
+    const juce::String path ("/Applications/A & B/Y2Kmeter.app/Contents/MacOS/Y2Kmeter");
+    auto sync = [&] (const juce::String& exe, SteamAutostartMode mode)
+    {
+        return y2k::standalone::detail::syncMacLaunchAgent (file, exe, mode);
+    };
+    check (sync (path, SteamAutostartMode::resident), "create isolated Mac login item");
+    const auto contents = file.loadFileAsString();
+    check (contents.contains ("A &amp; B") && contents.contains ("<string>--autostart</string>"),
+           "login item escapes the path and uses the resident mode");
+    check (file.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (1)),
+           "set test timestamp");
+    const auto stamp = file.getLastModificationTime();
+    check (sync (path, SteamAutostartMode::resident) && file.getLastModificationTime() == stamp,
+           "unchanged login item preserves its timestamp");
+    check (sync (path, SteamAutostartMode::steamClient)
+           && file.loadFileAsString().contains ("<string>--autostart-steam</string>"), "update changed login mode");
+    check (sync ("/new/Y2Kmeter", SteamAutostartMode::steamClient)
+           && file.loadFileAsString().contains ("<string>/new/Y2Kmeter</string>"), "update moved app");
+}
+
 void testWelcomeSignal()
 {
     using namespace y2k::onboarding;
@@ -486,6 +623,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     WelcomePanel daily (*ws, hub, false, WelcomePanel::Page::input, actions);
     check (daily.currentPage() == WelcomePanel::Page::styles && ! daily.inSetup(), "daily style strip skips audio");
     testStylePickerTooltip (daily, dumpDir);
+    testGlassPopups (*ws, dumpDir);
     daily.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (closeCalls == 1 && sceneCalls == 1, "daily escape does not trigger setup");
     y2k::i18n::setLanguage (prevLanguage);
@@ -1949,6 +2087,7 @@ int main (int argc, char** argv)
     testBubblePlacementGeometry();
     testChooserAndOverlayInteractions (dumpDir);
     testProcessorAndEditorIntegration (dumpDir);
+    testLaunchAgentUpdates();
     testAutostartAndSteamWorkshopChooser();
     testSteamReviewBannerLogicAndUi();
     testRefinementAccordionDawRecAndReviewPreview();

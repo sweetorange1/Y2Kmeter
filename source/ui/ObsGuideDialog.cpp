@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
@@ -358,9 +359,14 @@ void ObsGuideContent::paint (juce::Graphics& g)
     // 2) Two Clean Cards
     auto drawCardFrame = [&] (juce::Rectangle<int> rc)
     {
-        PinkXP::drawSunken (g, rc, PinkXP::content);
-        g.setColour (PinkXP::dark);
-        g.drawRect (rc, 2);
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawPopupPanel (g, rc, PinkXP::content, PinkXP::dark, 2);
+        else
+        {
+            PinkXP::drawSunken (g, rc, PinkXP::content);
+            g.setColour (PinkXP::dark);
+            g.drawRect (rc, 2);
+        }
     };
     drawCardFrame (quickCardRc_);
     drawCardFrame (guideCardRc_);
@@ -447,9 +453,14 @@ void ObsGuideContent::paint (juce::Graphics& g)
         }
 
         // Right sunken anti-black-screen box (2 plain tips)
-        PinkXP::drawSunken (g, rightCol, PinkXP::face);
-        g.setColour (PinkXP::sel.withAlpha (0.75f));
-        g.drawRect (rightCol, 1);
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawPopupPanel (g, rightCol, PinkXP::face, PinkXP::sel.withAlpha (0.75f), 1);
+        else
+        {
+            PinkXP::drawSunken (g, rightCol, PinkXP::face);
+            g.setColour (PinkXP::sel.withAlpha (0.75f));
+            g.drawRect (rightCol, 1);
+        }
 
         auto box = rightCol.reduced (PinkXP::ui (8), PinkXP::ui (6));
         const auto accentOnFace = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f);

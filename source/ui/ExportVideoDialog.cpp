@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
@@ -1331,8 +1332,13 @@ void ExportVideoContent::paint (juce::Graphics& g)
         const juce::Rectangle<int> dropBox (audioRowRc_.getX(), audioRowRc_.getY(),
                                             juce::jmax (60, browseBtnRc_.getX() - audioRowRc_.getX() - PinkXP::ui (8)),
                                             audioRowRc_.getHeight());
-        PinkXP::drawSunken (g, dropBox, fileDragHover_ ? PinkXP::sel.withAlpha (0.22f) : PinkXP::face);
-        if (fileDragHover_)
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawPopupPanel (g, dropBox, fileDragHover_ ? PinkXP::face.interpolatedWith (PinkXP::sel, .22f)
+                                                                      : PinkXP::face,
+                                             PinkXP::sel, fileDragHover_ ? 2 : 0);
+        else
+            PinkXP::drawSunken (g, dropBox, fileDragHover_ ? PinkXP::sel.withAlpha (0.22f) : PinkXP::face);
+        if (fileDragHover_ && ! PinkXP::Liquid::enabled())
         {
             g.setColour (PinkXP::sel);
             g.drawRect (dropBox, 2);

@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/winamp/WinampSkinBrowser.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
@@ -26,7 +27,7 @@ namespace
     // Minimal TextEditor-only LookAndFeel:
     //   Only blocks getTypefaceForFont so PinkXP's ASCII bitmap typeface never garbles
     //   CJK/Latin input inside JUCE 8 DirectWrite TextEditor; draws themed outline.
-    class SearchEditorLookAndFeel final : public juce::LookAndFeel_V4
+    class SearchEditorLookAndFeel final : public PinkXPLookAndFeel
     {
     public:
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
@@ -861,14 +862,20 @@ namespace
             g.fillAll (PinkXP::content);
 
             const auto card = cardBounds();
-            PinkXP::drawRaised (g, card, PinkXP::face);
-
-            // Hard 2px warning accent frame
             const auto warnCol = PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), PinkXP::face, 4.0f);
-            g.setColour (warnCol);
-            g.drawRect (card, 2);
+            juce::Graphics::ScopedSaveState clip (g);
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawPopupPanel (g, card, PinkXP::face, warnCol, 2);
+                PinkXP::Liquid::clipPopupInterior (g, card);
+            }
+            else
+            {
+                PinkXP::drawRaised (g, card, PinkXP::face);
+                g.setColour (warnCol);
+                g.drawRect (card, 2);
+            }
 
-            // Header bar
             auto inner = card.reduced (2);
             const auto hdr = inner.removeFromTop (28);
             g.setColour (warnCol.withAlpha (0.20f));

@@ -302,6 +302,7 @@ void RecorderModule::triggerExportMv()
 void RecorderModule::showFormatPopupMenu (juce::Rectangle<int> anchorLocal)
 {
     juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
     const auto cur = recorder.getOutputFormat();
     menu.addSectionHeader (y2k::tr ("Recording Format"));
     menu.addItem (1, y2k::tr ("16-bit WAV"),       true, cur == AudioRecorder::OutputFormat::wav16Bit);

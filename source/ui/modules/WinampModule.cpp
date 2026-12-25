@@ -537,7 +537,7 @@ private:
             return tl;
         }
 
-        class DialogEditorLookAndFeel final : public juce::LookAndFeel_V4
+        class DialogEditorLookAndFeel final : public PinkXPLookAndFeel
         {
         public:
             juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }

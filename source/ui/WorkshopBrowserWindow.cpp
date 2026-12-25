@@ -2,6 +2,7 @@
 // WorkshopBrowserWindow.cpp
 //   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
 // ============================================================================
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/WorkshopBrowserWindow.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/preset/DeskShortCode.h"
@@ -265,7 +266,7 @@ namespace
 
     // Minimal TextEditor LookAndFeel: blocks PinkXP ASCII bitmap font override
     // so CJK + Latin editing inside JUCE 8 DirectWrite TextEditor never garbles.
-    class WorkshopEditorLookAndFeel final : public juce::LookAndFeel_V4
+    class WorkshopEditorLookAndFeel final : public PinkXPLookAndFeel
     {
     public:
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
@@ -487,13 +488,10 @@ namespace
                 const bool hovered = (i == hoverIndex_);
                 const auto fill = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.12f)
                                           : PinkXP::btnFace;
-                PinkXP::drawRaised (g, card, fill);
-
-                if (hovered)
-                {
-                    g.setColour (PinkXP::sel);
-                    g.drawRect (card, 2);
-                }
+                if (PinkXP::Liquid::enabled())
+                    PinkXP::Liquid::drawPopupPanel (g, card, fill, hovered ? PinkXP::sel : PinkXP::accent2, hovered ? 2 : 0);
+                else
+                    PinkXP::drawDialogButton (g, card, fill, PinkXP::sel, hovered ? 2 : 0, false);
 
                 // 16:9 thumbnail box
                 const auto thumbRect = card.reduced (6).removeFromTop ((cardW - 12) * 9 / 16);

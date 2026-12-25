@@ -11,6 +11,7 @@
 //   · 严格遵循 Y2K / PinkXP 美学：硬 2px 边框、无渐变、禁圆角柔化。
 // ==========================================================
 
+#include "source/ui/LiquidGlass.h"
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -332,7 +333,11 @@ namespace y2k
                 if (! trayBtn_.getBounds().isEmpty())
                 {
                     g.setColour (PinkXP::sel);
-                    g.drawRect (trayBtn_.getBounds().expanded (2), 2);
+                    const auto ring = trayBtn_.getBounds().expanded (2);
+                    if (PinkXP::Liquid::enabled())
+                        g.drawRoundedRectangle (ring.toFloat().reduced (1.f), ring.getHeight() * .5f, 2.f);
+                    else
+                        g.drawRect (ring, 2);
                 }
             }
 

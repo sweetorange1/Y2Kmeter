@@ -3889,6 +3889,37 @@ namespace PinkXP
         }
     }
 
+    void drawFloatingCard (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour base, int shadow)
+    {
+        if (Liquid::enabled())
+        {
+            Liquid::drawPopupPanel (g, bounds, base, sel);
+            return;
+        }
+        drawHardShadow (g, bounds, shadow);
+        drawRaised (g, bounds, base);
+        g.setColour (sel);
+        g.drawRect (bounds, 2);
+    }
+
+    void drawDialogButton (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour base,
+                           juce::Colour border, int thickness, bool pressed, int shadow)
+    {
+        if (Liquid::enabled())
+        {
+            Liquid::drawControl (g, bounds, base, pressed, false);
+            return;
+        }
+        if (shadow > 0) drawHardShadow (g, bounds, shadow);
+        if (pressed) drawPressed (g, bounds, base);
+        else         drawRaised (g, bounds, base);
+        if (thickness > 0)
+        {
+            g.setColour (border);
+            g.drawRect (bounds, thickness);
+        }
+    }
+
     void drawRaised(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill)
     {
         juce::Graphics::ScopedSaveState savedState (g);
@@ -6067,7 +6098,9 @@ namespace
         lf.setColour (juce::TextButton::textColourOnId,        PinkXP::ink);
 
         const bool desktop = PinkXP::Desktop::enabled();
-        lf.setColour (juce::PopupMenu::backgroundColourId,            desktop ? PinkXP::Desktop::menuPaper() : PinkXP::btnFace);
+        // JUCE uses this alpha to choose a transparent native peer and skip its white prefill.
+        const auto menuPaper = desktop ? PinkXP::Desktop::menuPaper() : PinkXP::btnFace;
+        lf.setColour (juce::PopupMenu::backgroundColourId,            PinkXP::Liquid::enabled() ? menuPaper.withAlpha (0.f) : menuPaper);
         lf.setColour (juce::PopupMenu::textColourId,                  desktop ? PinkXP::readableInkOn (PinkXP::Desktop::menuPaper()) : PinkXP::ink);
         lf.setColour (juce::PopupMenu::highlightedBackgroundColourId, desktop ? PinkXP::Desktop::menuHighlight() : PinkXP::sel);
         lf.setColour (juce::PopupMenu::highlightedTextColourId,       desktop ? PinkXP::readableInkOn (PinkXP::Desktop::menuHighlight()) : PinkXP::selInk);
@@ -7096,6 +7129,17 @@ juce::Label* PinkXPLookAndFeel::createSliderTextBox(juce::Slider& slider)
     return l;
 }
 
+int PinkXPLookAndFeel::getPopupMenuBorderSize()
+{
+    return PinkXP::Liquid::enabled() ? juce::jmax (4, PinkXP::ui (5))
+                                     : juce::LookAndFeel_V4::getPopupMenuBorderSize();
+}
+
+int PinkXPLookAndFeel::getMenuWindowFlags()
+{
+    return PinkXP::Liquid::enabled() ? 0 : juce::LookAndFeel_V4::getMenuWindowFlags();
+}
+
 void PinkXPLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
 {
     // 诊断埋点（UIPOPUP）：菜单窗口的绘制（paint）被调起。距上一次绘制超过 2s
@@ -7110,6 +7154,11 @@ void PinkXPLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, in
     }
 
     const juce::Rectangle<int> bounds (0, 0, width, height);
+    if (PinkXP::Liquid::enabled())
+    {
+        PinkXP::Liquid::drawPopupPanel (g, bounds, PinkXP::btnFace, PinkXP::accent2);
+        return;
+    }
     if (PinkXP::Paper::enabled())
     {
         PinkXP::Paper::drawControl (g, bounds, PinkXP::Paper::paper(), false, false);
@@ -7704,7 +7753,7 @@ void PinkXPLookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g,
 {
     const auto shown = y2k::tr (sectionName);
     const auto font  = PinkXP::SymbolGlyphs::getFont (shown, 10.5f, juce::Font::bold);
-    const auto bg    = findColour (juce::PopupMenu::backgroundColourId);
+    const auto bg    = PinkXP::Desktop::enabled() ? PinkXP::Desktop::menuPaper() : PinkXP::btnFace;
     const auto ink   = PinkXP::readableInkOn (bg).withAlpha (0.62f);
 
     auto r = area.reduced (8, 0);
@@ -7961,6 +8010,10 @@ void PinkXPLookAndFeel::preparePopupMenuWindow (juce::Component& newWindow)
     //   HWND 已创建）。与 "menu window create" 的时间差 = 构造主体 + 原生窗口
     //   创建耗时；与首帧 paint 的时间差 = setVisible 上屏 + 首帧调度耗时。
     Y2K_DIAG ("UIPOPUP", "menu window prepared (preparePopupMenuWindow)");
+
+    // Per-editor look-and-feel instances can outlive a skin change.
+    if (PinkXP::Liquid::enabled())
+        newWindow.setOpaque (false);
 
    #if JUCE_WINDOWS
     // 强制独立顶层 PopupMenu 窗口走 Software 2D 后端（与主窗/浮窗/弹窗完全一致），

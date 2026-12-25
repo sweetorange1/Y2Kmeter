@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/standalone/WindowsWallpaperHost.h"
 #include "source/ui/PinkXPStyle.h"
 
@@ -1188,7 +1189,7 @@ struct DesktopWallpaperModernMenuCompanion::Impl
         explicit CompanionBarComponent (std::function<void()> onClicked)
             : onClicked_ (std::move (onClicked))
         {
-            setOpaque (true);
+            setOpaque (! PinkXP::Liquid::enabled());
             setWantsKeyboardFocus (false);
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
@@ -1209,16 +1210,8 @@ struct DesktopWallpaperModernMenuCompanion::Impl
                 return;
 
             const bool highlight = hovered_ || pressed_;
-            if (pressed_)
-                PinkXP::drawPressed (g, b, PinkXP::sel);
-            else if (hovered_)
-                PinkXP::drawRaised (g, b, PinkXP::sel);
-            else
-                PinkXP::drawRaised (g, b, PinkXP::btnFace);
-
-            // 外层 2px 硬边高对比轮廓（零圆角、零渐变、零模糊，严格遵循宪章硬像素美学）
-            g.setColour (PinkXP::dark);
-            g.drawRect (b, 2);
+            PinkXP::drawDialogButton (g, b, highlight ? PinkXP::sel : PinkXP::btnFace,
+                                      PinkXP::dark, 2, pressed_);
 
             g.setColour (highlight ? PinkXP::selInk : PinkXP::ink);
             auto f = ::getPinkXPLookAndFeel().getPopupMenuFont();

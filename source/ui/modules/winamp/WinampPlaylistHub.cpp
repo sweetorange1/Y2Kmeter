@@ -1,3 +1,4 @@
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/winamp/WinampPlaylistHub.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/modules/winamp/WinampRadioStream.h"
@@ -44,7 +45,7 @@ namespace
 
     // Minimal TextEditor-only LookAndFeel: prevents JUCE 8 DirectWrite CJK garbling
     // under PinkXP's ASCII pixel typeface while preserving crisp Y2Kmeter theming.
-    class HubEditorLookAndFeel final : public juce::LookAndFeel_V4
+    class HubEditorLookAndFeel final : public PinkXPLookAndFeel
     {
     public:
         juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
@@ -303,15 +304,21 @@ namespace
             g.fillAll (juce::Colour (0xA80A0812));
 
             const auto card = cardBounds();
-            // Hard pixel drop shadow (zero blur)
-            g.setColour (juce::Colour (0xCC000000));
-            g.fillRect (card.translated (4, 4));
-
-            PinkXP::drawRaised (g, card, PinkXP::face);
-
             const auto warnCol = PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), PinkXP::face, 4.0f);
-            g.setColour (warnCol);
-            g.drawRect (card, 2);
+            juce::Graphics::ScopedSaveState clip (g);
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawPopupPanel (g, card, PinkXP::face, warnCol, 2);
+                PinkXP::Liquid::clipPopupInterior (g, card);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xCC000000));
+                g.fillRect (card.translated (4, 4));
+                PinkXP::drawRaised (g, card, PinkXP::face);
+                g.setColour (warnCol);
+                g.drawRect (card, 2);
+            }
 
             auto inner = card.reduced (2);
             const auto hdr = inner.removeFromTop (28);
@@ -1966,11 +1973,16 @@ private:
                                      ? PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), bg, 4.5f)
                                      : PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFFB74D), bg, 4.5f);
 
-        PinkXP::drawSunken (g, radioNoticeBannerRect_, bg);
-        g.setColour (warnCol.withAlpha (0.14f));
-        g.fillRect (radioNoticeBannerRect_.reduced (1));
-        g.setColour (warnCol);
-        g.drawRect (radioNoticeBannerRect_, 2);
+        if (PinkXP::Liquid::enabled())
+            PinkXP::Liquid::drawPopupPanel (g, radioNoticeBannerRect_, bg, warnCol, 2);
+        else
+        {
+            PinkXP::drawSunken (g, radioNoticeBannerRect_, bg);
+            g.setColour (warnCol.withAlpha (0.14f));
+            g.fillRect (radioNoticeBannerRect_.reduced (1));
+            g.setColour (warnCol);
+            g.drawRect (radioNoticeBannerRect_, 2);
+        }
 
         const auto badge = juce::Rectangle<int> (radioNoticeBannerRect_.getX() + 8,
                                                  radioNoticeBannerRect_.getCentreY() - 9,
