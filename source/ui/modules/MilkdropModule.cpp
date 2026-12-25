@@ -61,6 +61,7 @@ public:
     explicit OverlayTipWindow (juce::Component* parentComponent)
         : juce::TooltipWindow (parentComponent, 500)
     {
+        setOpaque (false); // Liquid Glass tooltip corners reveal the underlying controls.
         setInterceptsMouseClicks (false, false);
         setLookAndFeel (&getPinkXPLookAndFeel());
     }

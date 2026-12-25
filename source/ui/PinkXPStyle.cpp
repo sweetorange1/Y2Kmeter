@@ -8143,13 +8143,9 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
 
     if (PinkXP::Liquid::enabled())
     {
-        // TooltipWindow is opaque. Cover its full rectangle even on a partial
-        // repaint, then put the curved glass rim on that backing. A short
-        // style name should not inherit a button's half-height pill radius.
-        const auto paper = PinkXP::content.withAlpha (1.0f);
-        g.fillAll (paper);
+        // Keep the body solid and blend the antialiased rim with the control underneath.
         PinkXP::Liquid::drawSurface (g, bounds.toFloat(), PinkXP::Liquid::Surface::panel,
-                                     paper, PinkXP::accent2, (float) L.border + 3.f);
+                                     PinkXP::content.withAlpha (1.f), PinkXP::accent2, (float) L.border + 3.f);
     }
     else if (modernTip)
     {

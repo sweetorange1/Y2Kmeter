@@ -782,7 +782,7 @@ private:
     public:
         ConsoleTooltipPopup()
         {
-            setOpaque (true);
+            setOpaque (false); // The Liquid Glass tooltip does not paint the outer corners.
             setInterceptsMouseClicks (false, false);
             setWantsKeyboardFocus (false);
             setAlwaysOnTop (true);

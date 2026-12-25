@@ -1,4 +1,5 @@
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SkinCraft.h"
@@ -295,6 +296,8 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
     }
     addAndMakeVisible (language);
     language.onLanguageSelected = [this] (const juce::String&) { refresh(); };
+    tips = std::make_unique<Y2KTooltipWindow> (this);
+    tips->setMillisecondsBeforeTipAppears (450);
     setPage (page);
 }
 
@@ -320,8 +323,6 @@ void WelcomePanel::show()
         if (auto* peer = getPeer(); peer != nullptr && peer->getAvailableRenderingEngines().size() > 1)
             peer->setCurrentRenderingEngine (0);
        #endif
-        tips = std::make_unique<juce::TooltipWindow> (this, 450);
-        tips->setInterceptsMouseClicks (false, false);
     }
     followAnchor (true);
     setVisible (true);
@@ -356,6 +357,7 @@ void WelcomePanel::setPage (Page target)
 
 void WelcomePanel::refresh()
 {
+    tips->hideTip();
     language.syncFromCurrentLanguage();
     closeButton.setButtonText (juce::String::charToString (0xd7));
     closeButton.setTooltip (y2k::tr ("Close"));

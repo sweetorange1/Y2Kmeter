@@ -305,6 +305,10 @@ Y2KTooltipWindow::Y2KTooltipWindow (juce::Component* parentComponent)
     // 绘制交给 PinkXP LookAndFeel（drawTooltip / getTooltipBounds）
     setLookAndFeel (&getPinkXPLookAndFeel());
 
+    // JUCE defaults to opaque, which clips the underlying card out of
+    // all four corners. Skins may change while this window is alive.
+    setOpaque (false);
+
     // 提示框本身永不拦截鼠标：
     //   · 避免出现在光标下时抢走 hover（TooltipWindow::mouseEnter 会立即隐藏自己）；
     //   · getComponentUnderMouse 永远不会命中提示框本身。
@@ -343,7 +347,7 @@ void Y2KTooltipWindow::StaleTipGuard::timerCallback()
 
     // 鼠标在别的窗口（或已经不在任何组件上）：本提示窗口无法再被 JUCE
     //   的定时器更新，直接收起，避免留下上一个组件 / 模块的说明。
-    if (under == nullptr || under->getPeer() != owner.getPeer())
+    if (! y2k::help::isEnabled() || under == nullptr || under->getPeer() != owner.getPeer())
         owner.hideTip();
 }
 

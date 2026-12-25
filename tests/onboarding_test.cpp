@@ -22,6 +22,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
@@ -173,7 +174,7 @@ void testPetDesktopPixels (const juce::File& dumpDir)
 void testGlassTooltip (const juce::File& dumpDir, const juce::String& lang)
 {
     auto& look = getPinkXPLookAndFeel();
-    const auto name = y2k::tr ("Liquid Glass");
+    const auto name = y2k::tr ("Modern Minimal");
     for (const auto& text : { name, name + "\nClick to apply this preset theme." })
     {
         const auto bounds = look.getTooltipBounds (text, { 60, 60 }, { 0, 0, 800, 600 });
@@ -184,15 +185,94 @@ void testGlassTooltip (const juce::File& dumpDir, const juce::String& lang)
             juce::Graphics g (img);
             g.addTransform (juce::AffineTransform::scale ((float) scale));
             look.drawTooltip (g, text, bounds.getWidth(), bounds.getHeight());
-            int holes = 0;
-            for (int y = 0; y < img.getHeight(); ++y)
-                for (int x = 0; x < img.getWidth(); ++x)
-                    if (img.getPixelAt (x, y).getAlpha() != 255) ++holes;
-            check (holes == 0, "opaque glass tooltip cannot expose old pixels at rounded corners");
+            const int w = img.getWidth(), h = img.getHeight();
+            check (img.getPixelAt (0, 0).isTransparent() && img.getPixelAt (w - 1, 0).isTransparent()
+                   && img.getPixelAt (0, h - 1).isTransparent() && img.getPixelAt (w - 1, h - 1).isTransparent(),
+                   "glass tooltip has no rectangular backing");
+            check (img.getPixelAt (w / 2, h / 2).isOpaque(), "glass tooltip stays readable inside the rim");
             if (scale == 2)
                 savePngIfRequested (dumpDir, "glass-" + lang + (text == name ? "-name.png" : "-hint.png"), img);
         }
     }
+}
+
+void testStylePickerTooltip (y2k::onboarding::WelcomePanel& panel, const juce::File& dumpDir)
+{
+    using namespace PinkXP;
+    const auto savedSkin = getCurrentSkin();
+    const auto savedTheme = getCurrentThemeId();
+    const bool savedTips = y2k::help::isEnabled();
+    applySkin (SkinId::glass);
+    applyTheme (ThemeId::starlight);
+    initCustomTypeface (loadActiveTypeface());
+    panel.refresh();
+    panel.setSize (1280, 218);
+
+    juce::TooltipWindow* tip = nullptr;
+    juce::Button* tile = nullptr;
+    for (auto* child : panel.getChildren())
+    {
+        if (auto* window = dynamic_cast<juce::TooltipWindow*> (child))
+            tip = window;
+        if (child->getComponentID().startsWith ("style-") && child->getName() == y2k::tr ("Modern Minimal"))
+            tile = dynamic_cast<juce::Button*> (child);
+    }
+    check (tile && tip, "daily picker has Modern Minimal and a tooltip");
+    if (tile && tip)
+    {
+        check (! tip->isOpaque(), "picker must paint the thumbnail under rounded corners");
+        // Position the offscreen panel under the pointer without moving the user's mouse.
+        auto hoverName = [&] (bool enabled)
+        {
+            y2k::help::setEnabled (enabled);
+            panel.setTopLeftPosition (juce::Desktop::getMousePosition() - tile->getBounds().getCentre());
+            return tip->getTipFor (*tile);
+        };
+        check (hoverName (false).isEmpty(), "global hover-off suppresses the style name");
+        const auto name = hoverName (true);
+        check (name.isNotEmpty() && name == tile->getTooltip(), "re-enable without reopening the picker");
+
+        const auto card = tile->getBounds();
+        const auto size = tip->getLookAndFeel().getTooltipBounds (name, {}, panel.getLocalBounds());
+        // Straddle the light preview and the dark strip with the style name.
+        const auto pos = card.getCentre().translated (-size.getWidth() / 2 - ui (14), -ui (2));
+        for (int scale : { 1, 2 })
+        {
+            auto render = [&]
+            {
+                juce::Image img (juce::Image::ARGB, panel.getWidth() * scale, panel.getHeight() * scale,
+                                 true, juce::SoftwareImageType());
+                juce::Graphics g (img);
+                g.addTransform (juce::AffineTransform::scale ((float) scale));
+                panel.paintEntireComponent (g, true);
+                return img;
+            };
+            const auto background = render();
+            tip->displayTip (panel.localPointToGlobal (pos), name);
+            const auto shown = render();
+            const auto bounds = tip->getBounds() * scale;
+            check (tip->isVisible() && ! bounds.isEmpty(), "real style name popup shown");
+            bool cornersMatch = true;
+            for (int x : { bounds.getX(), bounds.getRight() - 1 })
+                for (int y : { bounds.getY(), bounds.getBottom() - 1 })
+                    cornersMatch = cornersMatch && shown.getPixelAt (x, y) == background.getPixelAt (x, y);
+            check (cornersMatch, "glass tooltip preserves all four underlying card pixels");
+            check (shown.getPixelAt (bounds.getCentreX(), bounds.getCentreY())
+                       != background.getPixelAt (bounds.getCentreX(), bounds.getCentreY()),
+                   "glass tooltip body is painted");
+            if (scale == 2)
+            {
+                const auto crop = (card * scale).expanded (12);
+                savePngIfRequested (dumpDir, "modern-card.png", background.getClippedImage (crop));
+                savePngIfRequested (dumpDir, "modern-hover.png", shown.getClippedImage (crop));
+            }
+            tip->hideTip();
+        }
+    }
+    y2k::help::setEnabled (savedTips);
+    applySkin (savedSkin);
+    applyTheme (savedTheme);
+    initCustomTypeface (loadActiveTypeface());
 }
 
 void testWelcomeSignal()
@@ -294,7 +374,7 @@ void testWelcomeMeterPalette (ModuleWorkspace& ws, const juce::File& dumpDir)
     PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
 }
 
-void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
+void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const juce::File& dumpDir)
 {
     using namespace y2k::onboarding;
     auto* ws = ed.getWorkspace();
@@ -405,6 +485,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub)
     check (sceneCalls == 1 && closeCalls == 0 && inputCalls == 2 && playCalls == beforeNext, "scene advance has no extra input work");
     WelcomePanel daily (*ws, hub, false, WelcomePanel::Page::input, actions);
     check (daily.currentPage() == WelcomePanel::Page::styles && ! daily.inSetup(), "daily style strip skips audio");
+    testStylePickerTooltip (daily, dumpDir);
     daily.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (closeCalls == 1 && sceneCalls == 1, "daily escape does not trigger setup");
     y2k::i18n::setLanguage (prevLanguage);
@@ -878,7 +959,7 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
 
     // 构造期不应在未上屏时自动弹顶层窗口或占住 overlay
     check (! ed->isOnboardingActive(), "headless editor ctor does not eagerly launch onboarding");
-    testWelcomeStrip (*ed, proc.getAnalyserHub());
+    testWelcomeStrip (*ed, proc.getAnalyserHub(), dumpDir);
 
     // 赛道 2（电子宠物）中文离屏快照
     const auto prevLang = y2k::i18n::getCurrentLanguageCode();
