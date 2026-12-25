@@ -725,14 +725,17 @@ namespace PinkXP
                     {
                         auto sheen = rf.reduced (1.5f, 1.0f);
                         sheen.setHeight (juce::jmax (2.0f, rf.getHeight() * 0.40f));
-                        const float topA = (isDark ? (hoverLook ? 0.17f : 0.12f)
-                                                   : (hoverLook ? 0.26f : 0.20f)) * a;
-                        const float botA = (isDark ? 0.02f : 0.04f) * a;
-                        juce::ColourGradient dome (white.withAlpha (topA), 0.0f, sheen.getY(),
-                                                   white.withAlpha (botA), 0.0f, sheen.getBottom(), false);
-                        g.setGradientFill (dome);
-                        if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.25f));
-                        else       g.fillRect (sheen);
+                        if (g.clipRegionIntersects (sheen.getSmallestIntegerContainer().expanded (1)))
+                        {
+                            const float topA = (isDark ? (hoverLook ? 0.17f : 0.12f)
+                                                       : (hoverLook ? 0.26f : 0.20f)) * a;
+                            const float botA = (isDark ? 0.02f : 0.04f) * a;
+                            juce::ColourGradient dome (white.withAlpha (topA), 0.0f, sheen.getY(),
+                                                       white.withAlpha (botA), 0.0f, sheen.getBottom(), false);
+                            g.setGradientFill (dome);
+                            if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.25f));
+                            else       g.fillRect (sheen);
+                        }
                     }
 
                     // 激活/按下态底部强调色玻璃内折射光晕（精准贴合圆角，零溢边）
@@ -3361,17 +3364,36 @@ namespace PinkXP
                 uint64_t                            clock      = 0;
                 std::vector<CanvasFinishCacheEntry> entries;
 
+                void syncGeneration (uint32_t curAppGen)
+                {
+                    if (cachedGen == curAppGen)
+                        return;
+
+                    cachedGen = curAppGen;
+                    size_t dst = 0;
+                    for (size_t i = 0; i < entries.size(); ++i)
+                    {
+                        if (entries[i].key.gen != 0u && entries[i].key.gen != curAppGen)
+                        {
+                            totalBytes = (totalBytes >= entries[i].bytes) ? (totalBytes - entries[i].bytes) : 0;
+                        }
+                        else
+                        {
+                            if (dst != i)
+                                entries[dst] = std::move (entries[i]);
+                            ++dst;
+                        }
+                    }
+                    entries.resize (dst);
+                }
+
                 CanvasFinishCacheEntry getOrCreate (const CanvasFinishCacheKey& key,
                                                     int w, int h, float scale)
                 {
+                    const uint32_t curAppGen = getAppearanceGeneration();
                     {
                         const juce::SpinLock::ScopedLockType sl (lock);
-                        if (cachedGen != key.gen)
-                        {
-                            entries.clear();
-                            totalBytes = 0;
-                            cachedGen  = key.gen;
-                        }
+                        syncGeneration (curAppGen);
                         for (auto& e : entries)
                         {
                             if (e.key == key)
@@ -3557,12 +3579,9 @@ namespace PinkXP
                     }
 
                     const juce::SpinLock::ScopedLockType sl (lock);
-                    if (cachedGen != key.gen)
-                    {
-                        entries.clear();
-                        totalBytes = 0;
-                        cachedGen  = key.gen;
-                    }
+                    syncGeneration (getAppearanceGeneration());
+                    if (out.key.gen != 0u && out.key.gen != cachedGen)
+                        return out;
                     while (! entries.empty() && (entries.size() >= kMaxEntries || totalBytes + out.bytes > kMaxBytes))
                     {
                         size_t oldest = 0;

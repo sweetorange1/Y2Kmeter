@@ -4240,8 +4240,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::ensureWindowOnScreenWin
     }
 
     // 非伪全屏态兜底：若用户手动把浮窗拖满整块屏（且已松手），让出 1 物理像素退出 FSO。
-    if (! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
-        && y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total)))
+    // 先做纯寄存器矩形比对，避免常规非全屏浮窗在后台轮询中触发 GetAsyncKeyState 系统调用。
+    if (y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total))
+        && ! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())
     {
         const auto safeRect = y2kAvoidTrueFullScreenRectPx (winPx, mon);
         if (safeRect != winPx && ! safeRect.isEmpty())
@@ -10607,6 +10608,25 @@ void Y2KmeterAudioProcessorEditor::embedFloatingModulesIntoWallpaperHost (
     if (! host.isAttached())
         return;
 
+    bool hasPendingCandidate = false;
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr || ! wnd->isVisible() || wnd->isIconicOrMinimised())
+            continue;
+        const auto* hosted = wnd->getHostedModule();
+        if (hosted == nullptr || hosted->requiresAlwaysFloating())
+            continue;
+        auto* preHwnd = reinterpret_cast<HWND> (wnd->getWindowHandle());
+        if (preHwnd == nullptr || ! ::IsWindow (preHwnd))
+            continue;
+        if (wnd->isWallpaperEmbedded() && host.isAuxiliaryWindowAttached (preHwnd))
+            continue;
+        hasPendingCandidate = true;
+        break;
+    }
+    if (! hasPendingCandidate)
+        return;
+
     const auto monPx = host.targetMonitorRectPx();
     rebuildWallpaperMatCacheIfNeeded();
 
@@ -11182,27 +11202,30 @@ void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
         return;
     }
 
-    // 2) 本实例的 cache Image = 共享底图 + 居中 logo 叠加
-    //    由于 logo 位置/尺寸依赖 bounds，无法跨实例共用最终图；
-    //    但共享部分已经覆盖了 drawDesktop 所有重复循环（最大头）。
+    // 2) 本实例的 cache Image：不叠加 Logo 时直接共享进程级底图（零拷贝、零额外显存纹理）；
+    //    需叠加居中 Logo 时才拷贝一份独立底板（logo 位置/尺寸依赖本实例 bounds）。
+    desktopCacheBounds = bounds;
+    desktopCacheIncludeLogo = wantDesktopLogo;
+    desktopCacheDirty = false;
+    if (! wantDesktopLogo)
+    {
+        desktopCacheImage = sharedBase;
+        return;
+    }
+
     desktopCacheImage = juce::Image (juce::Image::RGB,
                                      bounds.getWidth(),
                                      bounds.getHeight(),
                                      false,
                                      juce::SoftwareImageType{});
-    desktopCacheBounds = bounds;
-    desktopCacheIncludeLogo = wantDesktopLogo;
-    desktopCacheDirty = false;
 
     juce::Graphics cacheGraphics (desktopCacheImage);
     cacheGraphics.drawImageAt (sharedBase, 0, 0);
     // drawLogo 期望 area 是"目标绘制矩形"，而 cache Image 以 (0,0) 起点，
     // 因此传递一个左上角为 (0,0) 的等尺寸矩形。
-    //   绿幕风格与纯仪表隐藏态：桌面只留纯底纹，不叠品牌 Logo
-    if (wantDesktopLogo)
-        PinkXP::drawLogo (cacheGraphics,
-                          juce::Rectangle<int>(0, 0, bounds.getWidth(), bounds.getHeight()),
-                          logoImage);
+    PinkXP::drawLogo (cacheGraphics,
+                      juce::Rectangle<int>(0, 0, bounds.getWidth(), bounds.getHeight()),
+                      logoImage);
 }
 
 // ----------------------------------------------------------
@@ -11258,13 +11281,61 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
 
             if (PinkXP::isThemeLivePreviewActive() || PinkXP::isInteractiveWindowResizeActive())
             {
-                // 拖动实时调色 / 窗口边界实时拖拽缩放期：直接用 GPU 轻量渐变/纯色 + 缓存 Logo 绘制，
-                // 避免 2560×1440 / 4K 下每次变化 1px 就分配 ~22MB 软件位图、CPU 软烘焙与重采样 Logo 阻塞 MessageManager 锁。
-                PinkXP::drawDesktopLivePreview (g, wsBounds);
-                if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop() && ! PinkXP::isChromaKeySkin())
+                // 拖动实时调色 / 窗口边界实时拖拽缩放期：
+                //   · 软件渲染路径（!openGLContext.isAttached()）下，由于 workspace->isOpaque() 为 false，
+                //     JUCE 默认未在 Editor::paint 前剔除 workspace 内部的不透明模块面板；此处显式排除不透明子面板，
+                //     避免在被 100% 覆盖的模块下方白做整窗底色填充与 ~500x500 Logo 缩放混色（附着 GL 时保持完整裁剪以兼容 LiquidGlass 直绘）。
+                //   · 仅对剩余可见缝隙绘制轻量底色 + 低质量重采样 Logo，消除 2560x1440 / 4K 软位图烘焙阻塞。
+                if (! openGLContext.isAttached()
+                    && explicitInteractiveResizeActive_
+                    && workspace->isVisible()
+                    && ! workspace->isTransformed()
+                    && workspace->getAlpha() >= 1.0f)
                 {
-                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-                    PinkXP::drawLogo (g, wsBounds, logoImage);
+                    const auto wsPos = wsBounds.getPosition();
+                    const int numWsChildren = workspace->getNumChildComponents();
+                    for (int ci = 0; ci < numWsChildren; ++ci)
+                    {
+                        if (const auto* child = workspace->getChildComponent (ci))
+                        {
+                            if (child->isVisible() && child->isOpaque()
+                                && ! child->isTransformed() && child->getAlpha() >= 1.0f)
+                            {
+                                g.excludeClipRegion (child->getBounds() + wsPos);
+                            }
+                        }
+                    }
+                    if (workspace->hasOpaqueBottomToolbar())
+                        g.excludeClipRegion (workspace->getToolbarArea() + wsPos);
+                }
+
+                if (! g.isClipEmpty())
+                {
+                    PinkXP::drawDesktopLivePreview (g, wsBounds);
+                    if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop() && ! PinkXP::isChromaKeySkin()
+                        && logoImage.isValid())
+                    {
+                        bool needLogo = true;
+                        if (! openGLContext.isAttached() && explicitInteractiveResizeActive_
+                            && wsBounds.getWidth() >= 80 && wsBounds.getHeight() >= 80)
+                        {
+                            const float side = juce::jmin ((float) wsBounds.getWidth(),
+                                                           (float) wsBounds.getHeight()) * 0.80f;
+                            const float aspect = (float) logoImage.getWidth() / (float) juce::jmax (1, logoImage.getHeight());
+                            const float lw = (aspect >= 1.0f) ? side : (side * aspect);
+                            const float lh = (aspect >= 1.0f) ? (side / aspect) : side;
+                            const juce::Rectangle<int> logoRc = juce::Rectangle<float> (
+                                (float) wsBounds.getCentreX() - lw * 0.5f,
+                                (float) wsBounds.getCentreY() - lh * 0.5f,
+                                lw, lh).getSmallestIntegerContainer().expanded (1);
+                            needLogo = g.clipRegionIntersects (logoRc);
+                        }
+                        if (needLogo)
+                        {
+                            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                            PinkXP::drawLogo (g, wsBounds, logoImage);
+                        }
+                    }
                 }
             }
             else
@@ -11364,11 +11435,40 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         const auto urlFont = paper || signal ? versionFont : metal ? PinkXP::captionFont (urlText, 10.f)
                                    : PinkXP::getFont (glass ? 11.f : 10.f, juce::Font::plain);
 
-        const int nameW        = nameFont.getStringWidth (y2k::tr (nameText));
-        const int versionBaseW = versionFont.getStringWidth (y2k::tr (versionBase));
-        const int versionW     = versionFont.getStringWidth (y2k::tr (versionText));   // 含 " debug"
+        const auto  tmAppGen  = PinkXP::getAppearanceGeneration();
+        const auto  tmFontGen = PinkXP::getFontGeneration();
+        const auto  tmLangGen = y2k::i18n::getGeneration();
+        const int   tmSkin    = (int) PinkXP::getCurrentSkin();
+        const float tmUiScale = PinkXP::uiScale();
+        if (! titleMetricsValid_
+            || titleMetricsAppGen_  != tmAppGen
+            || titleMetricsFontGen_ != tmFontGen
+            || titleMetricsLangGen_ != tmLangGen
+            || titleMetricsSkin_    != tmSkin
+            || std::abs (titleMetricsUiScale_ - tmUiScale) > 1.0e-4f)
+        {
+            titleMetricsValid_    = true;
+            titleMetricsAppGen_   = tmAppGen;
+            titleMetricsFontGen_  = tmFontGen;
+            titleMetricsLangGen_  = tmLangGen;
+            titleMetricsSkin_     = tmSkin;
+            titleMetricsUiScale_  = tmUiScale;
+            titleMetricsNameW_    = nameFont.getStringWidth (y2k::tr (nameText));
+            titleMetricsVerBaseW_ = versionFont.getStringWidth (y2k::tr (versionBase));
+            titleMetricsVerW_     = versionTag.isEmpty() ? titleMetricsVerBaseW_
+                                                         : versionFont.getStringWidth (y2k::tr (versionText));
+            titleMetricsUrlW_     = urlFont.getStringWidth (y2k::tr (urlText));
+            titleMetricsNameDy_   = juce::roundToInt (PinkXP::opticalNudge (nameFont));
+            titleMetricsVerDy_    = juce::roundToInt (PinkXP::opticalNudge (versionFont));
+            titleMetricsUrlDy_    = juce::roundToInt (PinkXP::opticalNudge (urlFont));
+            liveTitleTextSprite_  = {};
+        }
+
+        const int nameW        = titleMetricsNameW_;
+        const int versionBaseW = titleMetricsVerBaseW_;
+        const int versionW     = titleMetricsVerW_;
         const int versionTagW  = versionW - versionBaseW;
-        const int urlW         = urlFont.getStringWidth (y2k::tr (urlText));
+        const int urlW         = titleMetricsUrlW_;
 
         constexpr int gap1 = 6;   // name ↔ version 之间
         constexpr int gap2 = 10;  // version ↔ url 之间
@@ -11386,54 +11486,86 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
 
         // 跨字体光学居中（见 PinkXP::FontOptics）：三种字号各自按字形带修正；
         //   像素复古的修正量 < 0.5px，四舍五入后为 0 → 旧外观逐像素不变。
-        const int nameDy    = juce::roundToInt (PinkXP::opticalNudge (nameFont));
-        const int versionDy = juce::roundToInt (PinkXP::opticalNudge (versionFont));
-        const int urlDy     = juce::roundToInt (PinkXP::opticalNudge (urlFont));
+        const int nameDy    = titleMetricsNameDy_;
+        const int versionDy = titleMetricsVerDy_;
+        const int urlDy     = titleMetricsUrlDy_;
 
         g.saveState();
         g.reduceClipRegion (textArea);
-        // 文字阴影（1,1）
-        if (! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
+        const int totalTitleTextW = nameW + gap1 + versionW + gap2 + urlW;
+        const bool useLiveTitleTextSprite = (explicitInteractiveResizeActive_
+                                             && ! openGLContext.isAttached()
+                                             && ! titleTextHovered
+                                             && totalTitleTextW > 0
+                                             && h > 0
+                                             && std::abs ((float) g.getInternalContext().getPhysicalPixelScaleFactor() - 1.0f) < 1.0e-3f);
+        auto drawTitleWords = [&] (juce::Graphics& tg, int ox, int oy)
         {
-            g.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
-            g.setFont (nameFont);
-            g.drawText (y2k::tr (nameText), x0 + 1, y + nameDy + 1, nameW, h, juce::Justification::centredLeft, false);
-            g.setFont (versionFont);
-            g.drawText (y2k::tr (versionText), x0 + nameW + gap1 + 1, y + versionDy + 1, versionW, h, juce::Justification::centredLeft, false);
-            g.setFont (urlFont);
-            g.drawText (y2k::tr (urlText), x0 + nameW + gap1 + versionW + gap2 + 1, y + urlDy + 1, urlW, h, juce::Justification::centredLeft, false);
-        }
+            if (! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
+            {
+                tg.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
+                tg.setFont (nameFont);
+                tg.drawText (y2k::tr (nameText), ox + 1, oy + nameDy + 1, nameW, h, juce::Justification::centredLeft, false);
+                tg.setFont (versionFont);
+                tg.drawText (y2k::tr (versionText), ox + nameW + gap1 + 1, oy + versionDy + 1, versionW, h, juce::Justification::centredLeft, false);
+                tg.setFont (urlFont);
+                tg.drawText (y2k::tr (urlText), ox + nameW + gap1 + versionW + gap2 + 1, oy + urlDy + 1, urlW, h, juce::Justification::centredLeft, false);
+            }
 
-        g.setColour (titleInk);
-        g.setFont (nameFont);
-        g.drawText (y2k::tr (nameText), x0, y + nameDy, nameW, h, juce::Justification::centredLeft, false);
-        if (paper)
+            tg.setColour (titleInk);
+            tg.setFont (nameFont);
+            tg.drawText (y2k::tr (nameText), ox, oy + nameDy, nameW, h, juce::Justification::centredLeft, false);
+            if (paper)
+            {
+                // The embedded Inter face has a very light default weight. Thicken
+                // the wordmark without changing the measured width or hit targets.
+                tg.drawText (y2k::tr (nameText), ox + 1, oy + nameDy, nameW, h, juce::Justification::centredLeft, false);
+                tg.setColour (titleInk.withAlpha (.76f));
+            }
+            tg.setFont (versionFont);
+            tg.drawText (y2k::tr (versionBase), ox + nameW + gap1, oy + versionDy, versionBaseW, h, juce::Justification::centredLeft, false);
+            if (versionTagW > 0)
+            {
+                // " debug" 用强调色，方便一眼认出诊断包
+                tg.setColour (PinkXP::warn);
+                tg.drawText (y2k::tr (versionTag), ox + nameW + gap1 + versionBaseW, oy + versionDy, versionTagW, h,
+                             juce::Justification::centredLeft, false);
+                tg.setColour (titleInk);   // 恢复后续 url 文字颜色
+            }
+            tg.setFont (urlFont);
+            tg.drawText (y2k::tr (urlText), ox + nameW + gap1 + versionW + gap2, oy + urlDy, urlW, h, juce::Justification::centredLeft, false);
+        };
+
+        if (useLiveTitleTextSprite)
         {
-            // The embedded Inter face has a very light default weight. Thicken
-            // the wordmark without changing the measured width or hit targets.
-            g.drawText (y2k::tr (nameText), x0 + 1, y + nameDy, nameW, h, juce::Justification::centredLeft, false);
-            g.setColour (titleInk.withAlpha (.76f));
+            if (! liveTitleTextSprite_.isValid()
+                || liveTitleTextSprite_.getWidth() != totalTitleTextW + 2
+                || liveTitleTextSpriteH_           != h
+                || liveTitleTextSpriteInk_         != titleInk.getARGB())
+            {
+                liveTitleTextSprite_ = juce::Image (juce::Image::ARGB, totalTitleTextW + 2, h + 2, true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics sg (liveTitleTextSprite_);
+                    drawTitleWords (sg, 0, 0);
+                }
+                liveTitleTextSpriteH_   = h;
+                liveTitleTextSpriteInk_ = titleInk.getARGB();
+            }
+            g.drawImageAt (liveTitleTextSprite_, x0, y);
         }
-        g.setFont (versionFont);
-        g.drawText (y2k::tr (versionBase), x0 + nameW + gap1, y + versionDy, versionBaseW, h, juce::Justification::centredLeft, false);
-        if (versionTagW > 0)
+        else
         {
-            // " debug" 用强调色，方便一眼认出诊断包
-            g.setColour (PinkXP::warn);
-            g.drawText (y2k::tr (versionTag), x0 + nameW + gap1 + versionBaseW, y + versionDy, versionTagW, h,
-                        juce::Justification::centredLeft, false);
-            g.setColour (titleInk);   // 恢复后续 url 文字颜色
+            if (! explicitInteractiveResizeActive_ && liveTitleTextSprite_.isValid())
+                liveTitleTextSprite_ = {};
+            drawTitleWords (g, x0, y);
         }
-        g.setFont (urlFont);
-        g.drawText (y2k::tr (urlText), x0 + nameW + gap1 + versionW + gap2, y + urlDy, urlW, h, juce::Justification::centredLeft, false);
 
         // hover 时在可点击区域（name + version + url 整段）画下划线
         if (titleTextHovered)
         {
             const int lineY = y + h - 3;
-            const int totalW = nameW + gap1 + versionW + gap2 + urlW;
             g.setColour (titleInk);
-            g.fillRect (x0, lineY, totalW, 1);
+            g.fillRect (x0, lineY, totalTitleTextW, 1);
         }
 
         // 缓存实际绘制宽度，供 mouseMove / mouseDown 精确命中（参考 titleTextHovered）
@@ -11625,6 +11757,8 @@ void Y2KmeterAudioProcessorEditor::beginInteractiveWindowResize()
         return;
 
     explicitInteractiveResizeActive_ = true;
+    if (workspace != nullptr)
+        workspace->setExplicitSwResizeActive (! openGLContext.isAttached());
     if (autoInteractiveResizeActive_)
     {
         autoResizeSettleTimer_.stopTimer();
@@ -11642,6 +11776,9 @@ void Y2KmeterAudioProcessorEditor::endInteractiveWindowResize()
         return;
 
     explicitInteractiveResizeActive_ = false;
+    liveTitleTextSprite_ = {};
+    if (workspace != nullptr)
+        workspace->setExplicitSwResizeActive (false);
     if (! autoInteractiveResizeActive_)
     {
         PinkXP::endInteractiveWindowResize();
@@ -12458,16 +12595,46 @@ void Y2KmeterAudioProcessorEditor::updateUiScaleForCurrentDisplay()
             RECT wr = {};
             if (GetWindowRect (hwnd, &wr) != FALSE)
             {
-                const juce::Point<int> centre { (int) (wr.left + wr.right) / 2,
-                                                (int) (wr.top + wr.bottom) / 2 };
-
-                Y2KMonitorPx mon;
-                if (y2kGetMonitorPxForPoint (centre, mon) && ! mon.total.isEmpty())
+                const auto& dispList = juce::Desktop::getInstance().getDisplays().displays;
+                uint64_t dispSig = (uint64_t) dispList.size();
+                for (const auto& d : dispList)
                 {
-                    const double s = mon.scale > 0.1 ? mon.scale : 1.0;
-                    displayArea = { 0, 0,
-                                    juce::roundToInt ((double) mon.total.getWidth()  / s),
-                                    juce::roundToInt ((double) mon.total.getHeight() / s) };
+                    dispSig ^= (uint64_t) (uint32_t) d.topLeftPhysical.x + 0x9e3779b97f4a7c15ull + (dispSig << 6) + (dispSig >> 2);
+                    dispSig ^= (uint64_t) (uint32_t) d.topLeftPhysical.y + 0x9e3779b97f4a7c15ull + (dispSig << 6) + (dispSig >> 2);
+                    dispSig ^= (uint64_t) (uint32_t) d.totalArea.getWidth()  + (dispSig << 6) + (dispSig >> 2);
+                    dispSig ^= (uint64_t) (uint32_t) d.totalArea.getHeight() + (dispSig << 6) + (dispSig >> 2);
+                    dispSig ^= (uint64_t) juce::roundToInt (d.scale * 1000.0) + (dispSig << 6) + (dispSig >> 2);
+                }
+
+                const juce::Rectangle<int> winPx {
+                    (int) wr.left, (int) wr.top,
+                    (int) (wr.right - wr.left), (int) (wr.bottom - wr.top)
+                };
+
+                if (uiScaleMemoHwnd_ == static_cast<void*> (hwnd)
+                    && uiScaleMemoDispSig_ == dispSig
+                    && uiScaleMemoWinPx_ == winPx
+                    && ! uiScaleMemoArea_.isEmpty())
+                {
+                    displayArea = uiScaleMemoArea_;
+                }
+                else
+                {
+                    const juce::Point<int> centre { (int) (wr.left + wr.right) / 2,
+                                                    (int) (wr.top + wr.bottom) / 2 };
+
+                    Y2KMonitorPx mon;
+                    if (y2kGetMonitorPxForPoint (centre, mon) && ! mon.total.isEmpty())
+                    {
+                        const double s = mon.scale > 0.1 ? mon.scale : 1.0;
+                        displayArea = { 0, 0,
+                                        juce::roundToInt ((double) mon.total.getWidth()  / s),
+                                        juce::roundToInt ((double) mon.total.getHeight() / s) };
+                        uiScaleMemoHwnd_    = static_cast<void*> (hwnd);
+                        uiScaleMemoWinPx_   = winPx;
+                        uiScaleMemoDispSig_ = dispSig;
+                        uiScaleMemoArea_    = displayArea;
+                    }
                 }
             }
         }
@@ -12620,8 +12787,9 @@ void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
 
     // 3) 非伪全屏态安全网（全屏磁贴预设期间切隐藏任务栏 / 手动把窗口拖满整屏 / 历史存档）：
     //    仅在未按住鼠标拖拽时，将覆盖整块物理屏幕的无边框窗口收缩 1 物理像素退出 FSO。
-    if (! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
-        && y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total)))
+    //    先判纯整数矩形覆盖，避免稳态轮询触发 GetAsyncKeyState 系统调用。
+    if (y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total))
+        && ! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())
     {
         const auto safeRect = y2kAvoidTrueFullScreenRectPx (winPx, mon);
         if (safeRect != winPx && ! safeRect.isEmpty())
@@ -16804,15 +16972,19 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
         updateStickDockGeometry();
 
     // 显示器拓扑兜底：窗口跑出所有显示器 / 伪全屏目标工作区变了（拔投影仪、切任务栏自动隐藏等）。
-    if (! powerFrozenNow && ! mainWindowHiddenInTray_ && ! wallpaperModeActive_)
-        ensureWindowOnScreen();
-
-    // 独立浮窗同样做伪全屏同步与防真全屏 FSO 兜底（主窗收起在托盘期间浮窗仍独立运行）。
+    // 按每实例独立计数稳态降频至 ~3.33Hz（首拍 0ms 立即检查、随后每 300ms 一拍，远快于 <1.8s 脱屏回收预算），
+    // 既削减 67% 后台多窗口 Win32 Monitor/Rect 系统调用，又避免多实例 VST3 共享计数器发生取模饥饿。
     if (! powerFrozenNow)
     {
-        for (auto& wnd : floatingWindows_)
-            if (wnd != nullptr)
-                wnd->ensureWindowOnScreenWin();
+        if (((screenGuardTick_++ % 3u) == 0u) || pseudoFullScreen)
+        {
+            if (! mainWindowHiddenInTray_ && ! wallpaperModeActive_)
+                ensureWindowOnScreen();
+
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr)
+                    wnd->ensureWindowOnScreenWin();
+        }
     }
 #endif
 

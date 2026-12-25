@@ -567,6 +567,7 @@ private:
     void handlePointerMove (juce::Point<int> popupPt);
     void handlePointerExit();
     void handlePointerUp   (juce::Point<int> popupPt);
+    void repaintInteractiveSlot (int rowIdx, int utilIdx);
     void paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea);
     void triggerAction (int actionId);
     void revealGroup (int groupIndex);
@@ -610,6 +611,13 @@ private:
     juce::Rectangle<int>                        displayAreaRc_;
     y2k::ui::popup_guard::ResolvedSingleMonitor targetMonitor_;
     OutsideClickDismissListener                 outsideClickListener_ { *this };
+    mutable uint64_t                            cachedIdealContentHash_ = 0;
+    mutable juce::uint32                        cachedIdealAppGen_      = 0;
+    mutable juce::uint32                        cachedIdealFontGen_     = 0;
+    mutable juce::uint32                        cachedIdealLangGen_     = 0;
+    mutable float                               cachedIdealUiScale_     = 0.0f;
+    mutable int                                 cachedIdealWidth_       = 0;
+    mutable int                                 cachedIdealUtilBlockH_  = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetAccordionPopup)
 };

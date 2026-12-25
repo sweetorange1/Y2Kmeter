@@ -97,7 +97,7 @@ namespace PinkXP::Paper
     {
         if (b.bounds.isEmpty()) return;
         Graphics::ScopedSaveState state (g);
-        g.reduceClipRegion (b.bounds);
+        if (! g.reduceClipRegion (b.bounds)) return;
         const auto key = b.glyph == Glyph::close ? danger : accent();
         auto colour = textColour();
         if (b.active || b.down || b.hovered)
@@ -168,22 +168,28 @@ namespace PinkXP::Paper
         {
             const int n = ui (position < 100 ? 24 : 32);
             auto index = area.removeFromLeft (n);
-            g.setFont (numberFont (16.f));
-            g.setColour (Craft::readableAccentOn (accent(), paper(), 4.5f));
-            g.drawText (juce::String (position).paddedLeft ('0', 2), index, juce::Justification::centredLeft, false);
-            g.setColour (ruleColour());
-            g.fillRect (index.withWidth (1).withX (index.getRight() - 1).reduced (0, title.getHeight() / 4));
+            if (g.clipRegionIntersects (index.expanded (4)))
+            {
+                g.setFont (numberFont (16.f));
+                g.setColour (Craft::readableAccentOn (accent(), paper(), 4.5f));
+                g.drawText (juce::String (position).paddedLeft ('0', 2), index, juce::Justification::centredLeft, false);
+                g.setColour (ruleColour());
+                g.fillRect (index.withWidth (1).withX (index.getRight() - 1).reduced (0, title.getHeight() / 4));
+            }
             area.removeFromLeft (ui (7));
         }
         if (area.getWidth() >= ui (52))
         {
             const int side = jmin (ui (16), title.getHeight() - 2);
             const auto slot = area.removeFromLeft (side).withSizeKeepingCentre (side, side);
-            if (followsThemeIcon()) Liquid::drawSignalMark (g, slot, type, textColour());
-            else                    drawSelectedTitleIcon (g, slot, textColour());
+            if (g.clipRegionIntersects (slot.expanded (4)))
+            {
+                if (followsThemeIcon()) Liquid::drawSignalMark (g, slot, type, textColour());
+                else                    drawSelectedTitleIcon (g, slot, textColour());
+            }
             area.removeFromLeft (ui (6));
         }
-        if (area.getWidth() >= ui (8))
+        if (area.getWidth() >= ui (8) && g.clipRegionIntersects (area.expanded (4)))
         {
             const auto shown = y2k::tr (titleText);
             g.setColour (textColour());

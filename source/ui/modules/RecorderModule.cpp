@@ -660,10 +660,21 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         {
             case Display::history:
                 history (g, design, layout.control, monitor, selectedSeconds, keying, hot);
+                lastPaintedHistoryAllZero_ = monitor.isHistoryAllZero ();
+                lastPaintedHistoryFilled_ =
+                    layout.control.getRight ()
+                    - int (std::ceil (layout.control.getWidth () * monitor.availableSeconds () / recface::windowSeconds));
                 break;
             case Display::digital:
+            {
                 digital (g, design, monitor, meterLive, selectedSeconds, hot);
+                const float p0 = meterLive ? monitor.channels[0].peak : 0.f;
+                const float p1 = meterLive ? monitor.channels[1].peak : 0.f;
+                lastPaintedDigitalSilent_ = (p0 < .001f && p1 < .001f);
+                lastPaintedDigitalPk0_    = meterLive ? recface::digitalSegmentCount (monitor.channels[0].held) - 1 : -1;
+                lastPaintedDigitalPk1_    = meterLive ? recface::digitalSegmentCount (monitor.channels[1].held) - 1 : -1;
                 break;
+            }
             case Display::cassette:
                 cassette (g, design, seconds, selectedSeconds, hot);
                 break;
@@ -672,12 +683,19 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                 auto rightMeter = design;
                 auto leftMeter = rightMeter.removeFromLeft ((design.getWidth () - 5) / 2);
                 rightMeter.removeFromLeft (5);
-                needle (g, leftMeter, true, meterLive ? monitor.channels[0].power : 0.f);
-                needle (g, rightMeter, false, meterLive ? monitor.channels[1].power : 0.f);
+                const float pow0 = meterLive ? monitor.channels[0].power : 0.f;
+                const float pow1 = meterLive ? monitor.channels[1].power : 0.f;
+                needle (g, leftMeter, true, pow0);
+                needle (g, rightMeter, false, pow1);
                 thumbwheel (g, layout.control, selectedSeconds, hot);
+                lastPaintedNeedleL_ = recface::needlePositionForPower (pow0);
+                lastPaintedNeedleR_ = recface::needlePositionForPower (pow1);
                 break;
             }
         }
+        lastPaintedDisplay_         = display;
+        lastPaintedInstrument_      = r.instrument;
+        lastPaintedInstrumentValid_ = true;
     }
     if (g.clipRegionIntersects (r.transport))
     {
@@ -1077,7 +1095,57 @@ void RecorderModule::timerCallback ()
         repaint ();
     else
     {
-        if ((display == Display::cassette ? timeChanged : frameChanged) && !r.instrument.isEmpty ())
+        bool needInstrumentRepaint = false;
+        if (!r.instrument.isEmpty ())
+        {
+            if (display == Display::cassette)
+            {
+                needInstrumentRepaint = timeChanged;
+            }
+            else if (frameChanged)
+            {
+                const bool sameTarget = lastPaintedInstrumentValid_
+                                     && lastPaintedDisplay_ == display
+                                     && lastPaintedInstrument_ == r.instrument;
+                if (!sameTarget)
+                {
+                    needInstrumentRepaint = true;
+                }
+                else if (display == Display::history)
+                {
+                    if (!lastPaintedHistoryAllZero_ || !monitor.isHistoryAllZero ())
+                    {
+                        needInstrumentRepaint = true;
+                    }
+                    else
+                    {
+                        const auto layout = faceLayout (r.instrument);
+                        const int curFilled =
+                            layout.control.getRight ()
+                            - int (std::ceil (layout.control.getWidth () * buffered / recface::windowSeconds));
+                        needInstrumentRepaint = (curFilled != lastPaintedHistoryFilled_);
+                    }
+                }
+                else if (display == Display::digital)
+                {
+                    const float p0 = live ? monitor.channels[0].peak : 0.f;
+                    const float p1 = live ? monitor.channels[1].peak : 0.f;
+                    const int pk0  = live ? recface::digitalSegmentCount (monitor.channels[0].held) - 1 : -1;
+                    const int pk1  = live ? recface::digitalSegmentCount (monitor.channels[1].held) - 1 : -1;
+                    const bool curSilent = (p0 < .001f && p1 < .001f);
+                    needInstrumentRepaint = !(lastPaintedDigitalSilent_ && curSilent
+                                              && pk0 == lastPaintedDigitalPk0_
+                                              && pk1 == lastPaintedDigitalPk1_);
+                }
+                else if (display == Display::needles)
+                {
+                    const float posL = recface::needlePositionForPower (live ? monitor.channels[0].power : 0.f);
+                    const float posR = recface::needlePositionForPower (live ? monitor.channels[1].power : 0.f);
+                    needInstrumentRepaint = (posL != lastPaintedNeedleL_ || posR != lastPaintedNeedleR_);
+                }
+            }
+        }
+        if (needInstrumentRepaint)
             repaint (r.instrument);
         if (timeChanged) repaint (r.transport);
         if (shownSeconds != lastBuffered) repaint (r.footer);

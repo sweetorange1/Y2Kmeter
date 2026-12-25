@@ -46,20 +46,6 @@ namespace y2k::ui
                 return;
 
             const float w = juce::jlimit (0.0f, 1.0f, blendWeight01);
-            const float u0 = uvRect.getX();
-            const float v0 = uvRect.getY();
-            const float u1 = uvRect.getRight();
-            const float v1 = uvRect.getBottom();
-
-            // OpenGL 屏幕左下角 (-1,-1) 对应图像底部 v1，左上角 (-1,+1) 对应图像顶部 v0
-            const float verts[24] = {
-                -1.0f, -1.0f, u0, v1,
-                 1.0f, -1.0f, u1, v1,
-                -1.0f,  1.0f, u0, v0,
-                 1.0f, -1.0f, u1, v1,
-                 1.0f,  1.0f, u1, v0,
-                -1.0f,  1.0f, u0, v0
-            };
 
             glBindFramebuffer (GL_DRAW_FRAMEBUFFER, ctx.getFrameBufferID());
             glDisable (GL_SCISSOR_TEST);
@@ -90,12 +76,31 @@ namespace y2k::ui
                 glUniform1f (uGainLoc_, juce::jlimit (0.5f, 1.6f, brightnessGain));
 
             glBindVertexArray (vao_);
-            glBindBuffer (GL_ARRAY_BUFFER, vbo_);
-            glBufferSubData (GL_ARRAY_BUFFER, 0, sizeof (verts), verts);
+            if (! vboValid_ || vboUvRect_ != uvRect)
+            {
+                const float u0 = uvRect.getX();
+                const float v0 = uvRect.getY();
+                const float u1 = uvRect.getRight();
+                const float v1 = uvRect.getBottom();
+
+                // OpenGL 屏幕左下角 (-1,-1) 对应图像底部 v1，左上角 (-1,+1) 对应图像顶部 v0
+                const float verts[24] = {
+                    -1.0f, -1.0f, u0, v1,
+                     1.0f, -1.0f, u1, v1,
+                    -1.0f,  1.0f, u0, v0,
+                     1.0f, -1.0f, u1, v1,
+                     1.0f,  1.0f, u1, v0,
+                    -1.0f,  1.0f, u0, v0
+                };
+                glBindBuffer (GL_ARRAY_BUFFER, vbo_);
+                glBufferSubData (GL_ARRAY_BUFFER, 0, sizeof (verts), verts);
+                glBindBuffer (GL_ARRAY_BUFFER, 0);
+                vboUvRect_ = uvRect;
+                vboValid_  = true;
+            }
             glDrawArrays (GL_TRIANGLES, 0, 6);
 
             glBindVertexArray (0);
-            glBindBuffer (GL_ARRAY_BUFFER, 0);
             glBindTexture (GL_TEXTURE_2D, 0);
             glUseProgram (0);
 
@@ -128,9 +133,12 @@ namespace y2k::ui
                 vao_ = 0;
             }
             shader_.reset();
+            std::vector<uint8_t>().swap (uploadScratch_);
             uploadedGen_ = 0;
             texW_        = 0;
             texH_        = 0;
+            vboValid_    = false;
+            vboUvRect_   = {};
             initChecked_ = false;
             ready_       = false;
         }
@@ -229,9 +237,12 @@ namespace y2k::ui
                     return false;
             }
 
-            // Convert via direct scanline pointers into a transient upload buffer (freed immediately after upload,
-            // saving 33.2 MB of permanent RAM at 4K and eliminating 8.3M virtual/unpremultiply getPixelColour calls).
-            std::vector<uint8_t> uploadBuf ((size_t) w * (size_t) h * 4u);
+            // Reuse uploadScratch_ across live slider updates (eliminates 60Hz 33.2 MB VirtualAlloc/VirtualFree churn at 4K;
+            // freed cleanly in release() when exiting wallpaper mode).
+            const size_t neededBytes = (size_t) w * (size_t) h * 4u;
+            if (uploadScratch_.size() != neededBytes)
+                uploadScratch_.resize (neededBytes);
+            auto& uploadBuf = uploadScratch_;
             {
                 juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
                 const int stride = bd.pixelStride;
@@ -284,16 +295,24 @@ namespace y2k::ui
                 }
             }
 
+            GLint prevAlign = 4;
+            glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevAlign);
+           #if ! JUCE_OPENGL_ES
+            GLint prevRowLen = 0;
+            glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevRowLen);
+            glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+           #endif
+
             glActiveTexture (GL_TEXTURE0);
             glBindTexture (GL_TEXTURE_2D, texId_);
             glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
             if (texW_ != w || texH_ != h)
             {
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf.data());
                 texW_ = w;
                 texH_ = h;
@@ -303,13 +322,18 @@ namespace y2k::ui
                 glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, uploadBuf.data());
             }
 
-            glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+           #if ! JUCE_OPENGL_ES
+            glPixelStorei (GL_UNPACK_ROW_LENGTH, prevRowLen);
+           #endif
+            glPixelStorei (GL_UNPACK_ALIGNMENT, prevAlign);
             glBindTexture (GL_TEXTURE_2D, 0);
             uploadedGen_ = gen;
             return true;
         }
 
         std::unique_ptr<juce::OpenGLShaderProgram> shader_;
+        std::vector<uint8_t>                       uploadScratch_;
+        juce::Rectangle<float>                     vboUvRect_    {};
         GLuint   vao_         = 0;
         GLuint   vbo_         = 0;
         GLuint   texId_       = 0;
@@ -318,6 +342,7 @@ namespace y2k::ui
         int      texW_        = 0;
         int      texH_        = 0;
         uint64_t uploadedGen_ = 0;
+        bool     vboValid_    = false;
         bool     initChecked_ = false;
         bool     ready_       = false;
     };

@@ -18,6 +18,8 @@ public:
     bool prepare (Rect source, Rect dest, bool banner)
     {
         using namespace juce::gl;
+        if (source.isEmpty() || dest.isEmpty())
+            return false;
         if (! tried)
         {
             auto* context = juce::OpenGLContext::getCurrentContext();
@@ -31,8 +33,8 @@ public:
         glBindTexture (GL_TEXTURE_2D, texture);
         if (source.getWidth() > width || source.getHeight() > height)
         {
-            width = juce::jmax (width, (source.getWidth() + 127) & ~127);
-            height = juce::jmax (height, (source.getHeight() + 15) & ~15);
+            width = std::max (width, (source.getWidth() + 127) & ~127);
+            height = std::max (height, (source.getHeight() + 15) & ~15);
             glBindBuffer (GL_PIXEL_UNPACK_BUFFER, 0);
             glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         }

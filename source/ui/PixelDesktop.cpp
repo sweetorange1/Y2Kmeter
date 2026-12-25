@@ -497,12 +497,15 @@ namespace PinkXP::Desktop
             if (side >= 6)
             {
                 const auto slot = text.removeFromLeft (side).withSizeKeepingCentre (side, side);
-                if (followsThemeIcon()) icon (g, slot, type);
-                else                    drawSelectedTitleIcon (g, slot, white);
+                if (g.clipRegionIntersects (slot.expanded (4)))
+                {
+                    if (followsThemeIcon()) icon (g, slot, type);
+                    else                    drawSelectedTitleIcon (g, slot, white);
+                }
             }
             text.removeFromLeft (ui (4));
         }
-        if (text.getWidth() > ui (7))
+        if (text.getWidth() > ui (7) && g.clipRegionIntersects (text.expanded (4)))
         {
             const auto shadow = xp ? p.edge.darker (.28f) : juce::Colours::black.withAlpha (.3f);
             const auto shown = y2k::tr (titleText);

@@ -3522,6 +3522,9 @@ namespace PinkXP
                 else       g.fillRect (r);
             }
 
+            if (! round && r.reduced (3).contains (g.getClipBounds()))
+                return;
+
             const auto ref = fill.isTransparent() ? face : fill;
             const auto outline = pressedLook
                                    ? sel
@@ -3607,6 +3610,8 @@ namespace PinkXP
         void chromeFrame (juce::Graphics& g, juce::Rectangle<int> r, bool sunkenLook)
         {
             if (r.getWidth() < 2 || r.getHeight() < 2)
+                return;
+            if (r.reduced (2).contains (g.getClipBounds()))
                 return;
 
             const bool isDark = face.getPerceivedBrightness() < 0.45f;
@@ -3711,11 +3716,14 @@ namespace PinkXP
             {
                 auto sheen = rf.reduced (1.5f, 1.0f);
                 sheen.setHeight (juce::jmax (2.0f, rf.getHeight() * 0.40f));
-                juce::ColourGradient dome (white.withAlpha ((isDark ? 0.12f : 0.20f) * a), 0.0f, sheen.getY(),
-                                           white.withAlpha ((isDark ? 0.02f : 0.04f) * a), 0.0f, sheen.getBottom(), false);
-                g.setGradientFill (dome);
-                if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.25f));
-                else       g.fillRect (sheen);
+                if (g.clipRegionIntersects (sheen.getSmallestIntegerContainer().expanded (1)))
+                {
+                    juce::ColourGradient dome (white.withAlpha ((isDark ? 0.12f : 0.20f) * a), 0.0f, sheen.getY(),
+                                               white.withAlpha ((isDark ? 0.02f : 0.04f) * a), 0.0f, sheen.getBottom(), false);
+                    g.setGradientFill (dome);
+                    if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.25f));
+                    else       g.fillRect (sheen);
+                }
             }
             else if (pressedLook && r.getHeight() >= 10 && ! isGreenScreenBackdrop())
             {
@@ -3732,6 +3740,8 @@ namespace PinkXP
         void glassFrame (juce::Graphics& g, juce::Rectangle<int> r, bool sunkenLook)
         {
             if (r.getWidth() < 4 || r.getHeight() < 4)
+                return;
+            if (! modernRounded (r) && r.reduced (2).contains (g.getClipBounds()))
                 return;
 
             if (Liquid::enabled())
@@ -3819,6 +3829,8 @@ namespace PinkXP
                 return;
 
             const bool round = modernRounded (r);
+            if (! round && r.reduced (2).contains (g.getClipBounds()))
+                return;
             const auto rf    = r.toFloat();
             const bool isDark = face.getPerceivedBrightness() < 0.45f;
 
@@ -3874,6 +3886,8 @@ namespace PinkXP
         void crtFrame (juce::Graphics& g, juce::Rectangle<int> r, bool sunkenLook, bool hot)
         {
             if (r.getWidth() < 3 || r.getHeight() < 3)
+                return;
+            if (r.reduced (2).contains (g.getClipBounds()))
                 return;
 
             fillRectOutline1Px (g, r, sunkenLook ? sel.withAlpha (0.62f) : sel.withAlpha (hot ? 1.0f : 0.85f));
@@ -3989,6 +4003,9 @@ namespace PinkXP
             default:
                 break;
         }
+
+        if (r.reduced (3).contains (g.getClipBounds()))
+            return;
 
         // 外层 2px 硬边框：左+上 白高光，右+下 深色
         g.setColour(hl);
@@ -4768,7 +4785,9 @@ namespace PinkXP
         {
             ThemeId       theme;
             SkinId        skin;
+            int           skinVariant = 0;
             BackdropMode  backdrop;
+            juce::uint32  appearanceGen = 0;
             int           width;
             int           height;
             int           patternVersion;
@@ -4804,6 +4823,8 @@ namespace PinkXP
         const juce::ScopedLock sl (getDesktopTextureCacheLock());
         auto& cache = getDesktopTextureCache();
         const auto currentTheme = getCurrentThemeId();
+        const int  curVariant   = getSkinVariant (gCurrentSkin);
+        const auto curAppGen    = getAppearanceGeneration();
 
         // 查找既存条目
         for (size_t i = 0; i < cache.size(); ++i)
@@ -4811,7 +4832,9 @@ namespace PinkXP
             auto& e = cache[i];
             if (e.theme == currentTheme
                 && e.skin == gCurrentSkin
+                && e.skinVariant == curVariant
                 && e.backdrop == gBackdropMode
+                && e.appearanceGen == curAppGen
                 && e.width == width
                 && e.height == height
                 && e.patternVersion == kDesktopPatternVersion
@@ -4842,7 +4865,7 @@ namespace PinkXP
                 tileW = 32;
                 tileH = 32;
             }
-            else if (usesPixelBevel (gCurrentSkin))
+            else if (usesPixelBevel (gCurrentSkin) || gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::fluent)
             {
                 const DesktopPattern pat = getCurrentTheme().desktopPattern;
                 if (pat == DesktopPattern::checker)       { tileW = 16; tileH = 16; }
@@ -4886,7 +4909,7 @@ namespace PinkXP
         if (cache.size() >= kMaxDesktopTextureEntries)
             cache.erase(cache.begin());
 
-        cache.push_back({ currentTheme, gCurrentSkin, gBackdropMode, width, height, kDesktopPatternVersion, img });
+        cache.push_back({ currentTheme, gCurrentSkin, curVariant, gBackdropMode, curAppGen, width, height, kDesktopPatternVersion, img });
         return cache.back().image;
     }
 
@@ -8082,24 +8105,37 @@ namespace
         return as;
     }
 
+    struct CachedTipLayout
+    {
+        juce::String     tip;
+        float            uiSc        = 0.0f;
+        juce::uint32     appGen      = 0;
+        juce::uint32     fontGen     = 0;
+        juce::uint32     langGen     = 0;
+        TipLayout        layout;
+        juce::TextLayout bodyLayout;
+        int              bodyLayoutW = 0;
+        juce::uint32     bodyInkArgb = 0;
+        bool             bodyReady   = false;
+        bool             valid       = false;
+    };
+
+    CachedTipLayout& tipLayoutCache()
+    {
+        thread_local CachedTipLayout sCache;
+        return sCache;
+    }
+
     TipLayout measureTip (const juce::String& tip)
     {
-        struct CachedTipLayout
-        {
-            juce::String tip;
-            float        uiSc    = 0.0f;
-            juce::uint32 fontGen = 0;
-            juce::uint32 langGen = 0;
-            TipLayout    layout;
-            bool         valid   = false;
-        };
-        thread_local CachedTipLayout sCache;
+        auto& sCache = tipLayoutCache();
 
         const float        curUiSc = PinkXP::uiScale();
+        const juce::uint32 appGen  = PinkXP::getAppearanceGeneration();
         const juce::uint32 fontGen = PinkXP::getFontGeneration();
         const juce::uint32 langGen = y2k::i18n::getGeneration();
-        if (sCache.valid && sCache.uiSc == curUiSc && sCache.fontGen == fontGen
-            && sCache.langGen == langGen && sCache.tip == tip)
+        if (sCache.valid && sCache.uiSc == curUiSc && sCache.appGen == appGen
+            && sCache.fontGen == fontGen && sCache.langGen == langGen && sCache.tip == tip)
         {
             return sCache.layout;
         }
@@ -8151,13 +8187,33 @@ namespace
         L.height = L.border * 2 + L.titleH
                  + (L.body.isNotEmpty() ? (L.bodyH + L.padY * 2) : 0);
 
-        sCache.tip     = tip;
-        sCache.uiSc    = curUiSc;
-        sCache.fontGen = fontGen;
-        sCache.langGen = langGen;
-        sCache.layout  = L;
-        sCache.valid   = true;
+        sCache.tip       = tip;
+        sCache.uiSc      = curUiSc;
+        sCache.appGen    = appGen;
+        sCache.fontGen   = fontGen;
+        sCache.langGen   = langGen;
+        sCache.layout    = L;
+        sCache.bodyReady = false;
+        sCache.valid     = true;
         return L;
+    }
+
+    const juce::TextLayout& getCachedTipBodyLayout (const TipLayout& L, juce::Colour ink)
+    {
+        auto& sCache = tipLayoutCache();
+        const juce::uint32 inkArgb = ink.getARGB();
+        if (! (sCache.valid && sCache.bodyReady
+               && sCache.bodyLayoutW == L.bodyW
+               && sCache.bodyInkArgb == inkArgb
+               && sCache.layout.body == L.body))
+        {
+            sCache.bodyLayout  = juce::TextLayout();
+            sCache.bodyLayout.createLayout (makeTipBody (L.body, ink), (float) L.bodyW);
+            sCache.bodyLayoutW = L.bodyW;
+            sCache.bodyInkArgb = inkArgb;
+            sCache.bodyReady   = true;
+        }
+        return sCache.bodyLayout;
     }
 }
 
@@ -8321,10 +8377,7 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
     if (L.body.isNotEmpty())
     {
         const auto bodyArea = inner.reduced (L.padX, L.padY);
-
-        juce::TextLayout tl;
-        tl.createLayout (makeTipBody (L.body, PinkXP::readableInkOn (PinkXP::content)),
-                         (float) L.bodyW);
+        const auto& tl = getCachedTipBodyLayout (L, PinkXP::readableInkOn (PinkXP::content));
 
         juce::Graphics::ScopedSaveState save (g);
         g.reduceClipRegion (bodyArea);

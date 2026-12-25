@@ -645,6 +645,7 @@ public:
             addAndMakeVisible (*c);
         setWantsKeyboardFocus (false);
         getProperties().set ("toy.optOut", true);
+        y2k::ui::setGlSafeImageCache (*this, true);
     }
 
     StyleVisit beginVisit (bool preview) const
@@ -1660,6 +1661,27 @@ ModuleWorkspace::ModuleWorkspace()
     //   先按当前值设一次；即便日后再切主题，上面的订阅也会刷新。
     fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
     audioSourceLabel.setColour (juce::Label::textColourId, PinkXP::ink);
+
+    for (juce::Component* tbCtrl : {
+             static_cast<juce::Component*> (&audioSourceLabel),
+             static_cast<juce::Component*> (&audioSourceBox),
+             static_cast<juce::Component*> (&fpsLabel),
+             static_cast<juce::Component*> (&fpsBtn),
+             static_cast<juce::Component*> (&langBox),
+             static_cast<juce::Component*> (&gridBtn),
+             static_cast<juce::Component*> (&layoutPresetBox),
+             static_cast<juce::Component*> (&wallpaperBtn),
+             static_cast<juce::Component*> (&stickBtn),
+             static_cast<juce::Component*> (&stickExitBtn),
+             static_cast<juce::Component*> (&stickToggleBtn),
+             static_cast<juce::Component*> (&toolbarOverflowBtn),
+             static_cast<juce::Component*> (&shareCardBtn),
+             static_cast<juce::Component*> (&gainBtn),
+             static_cast<juce::Component*> (&hideBtn) })
+    {
+        y2k::ui::setGlSafeImageCache (*tbCtrl, true);
+    }
+
     runWorkspaceTransparentSync (this);
 }
 
@@ -4180,8 +4202,13 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
         return;
     }
 
-    // 非透明模式下先铺实底（Modern / Frosted Glass 圆角工具栏四角处避免透出下层越界模块边角）
-    if (! PinkXP::isTransparentBackdrop())
+    // 非透明模式下仅对圆角工具栏（Modern / Frosted Glass）先铺实底，避免四角处透出下层越界模块边角；
+    // 直角工具栏由 paintToolbarBackground 100% 不透明铺满，避免每帧双重整条填充。
+    if (! PinkXP::isTransparentBackdrop()
+        && (PinkXP::Paper::enabled()
+            || PinkXP::Liquid::enabled()
+            || PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::modernStudio
+            || PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::frostedGlass))
     {
         g.setColour (PinkXP::face);
         g.fillRect (getLocalBounds());
@@ -11885,7 +11912,13 @@ bool ModuleWorkspace::isShortCodeImportBannerVisible() const noexcept
 
 void ModuleWorkspace::setHideRestoreBannerForCapture (bool hide) noexcept
 {
-    hideRestoreBannerForCapture_ = hide;
+    if (hideRestoreBannerForCapture_ != hide)
+    {
+        hideRestoreBannerForCapture_ = hide;
+        if (presetRestoreBanner_ != nullptr)
+            if (auto* cache = presetRestoreBanner_->getCachedComponentImage())
+                cache->invalidateAll();
+    }
 }
 
 void ModuleWorkspace::layoutPresetRestoreBanner()
@@ -12585,8 +12618,52 @@ void ModuleWorkspace::adaptModulesToCanvasResize()
     }
 }
 
+void ModuleWorkspace::setExplicitSwResizeActive (bool active) noexcept
+{
+    if (explicitSwResizeActive_ == active)
+        return;
+
+    explicitSwResizeActive_ = active;
+    if (! active)
+    {
+        for (juce::Component* tbCtrl : {
+                 static_cast<juce::Component*> (&audioSourceLabel),
+                 static_cast<juce::Component*> (&audioSourceBox),
+                 static_cast<juce::Component*> (&fpsLabel),
+                 static_cast<juce::Component*> (&fpsBtn),
+                 static_cast<juce::Component*> (&langBox),
+                 static_cast<juce::Component*> (&gridBtn),
+                 static_cast<juce::Component*> (&layoutPresetBox),
+                 static_cast<juce::Component*> (&wallpaperBtn),
+                 static_cast<juce::Component*> (&stickBtn),
+                 static_cast<juce::Component*> (&stickExitBtn),
+                 static_cast<juce::Component*> (&stickToggleBtn),
+                 static_cast<juce::Component*> (&toolbarOverflowBtn),
+                 static_cast<juce::Component*> (&shareCardBtn),
+                 static_cast<juce::Component*> (&gainBtn),
+                 static_cast<juce::Component*> (&hideBtn) })
+        {
+            if (auto* ci = tbCtrl->getCachedComponentImage())
+                ci->releaseResources();
+        }
+        for (auto* m : modules)
+            if (m != nullptr)
+                m->clearLiveResizeSprites();
+    }
+}
+
+bool ModuleWorkspace::hasOpaqueBottomToolbar() const noexcept
+{
+    return ! minimalMode_
+        && isToolbarShown()
+        && ! PinkXP::isTransparentBackdrop()
+        && toolbarBackdrop != nullptr
+        && toolbarBackdrop->isVisible();
+}
+
 void ModuleWorkspace::onInteractiveWindowResizeEnded()
 {
+    setExplicitSwResizeActive (false);
     canvasBgCacheDirty = true;
 
     // 拖拽期跳过了 Waveform/Spectrogram 的历史缓冲重建，松手后按最终精确像素一次性补建

@@ -554,8 +554,45 @@ private:
         juce::String local_error_;
         mutable juce::StringArray     local_preset_paths_;
         mutable std::vector<uint32_t> local_preset_tags_;
+        mutable uint64_t              local_catalog_gen_          = 1;
         mutable bool                  standalone_catalog_scanned_ = false;
         mutable bool                  test_catalog_override_      = false;
+        mutable uint64_t              cached_local_count_gen_     = 0;
+        mutable uint32_t              cached_local_count_mask_    = 0;
+        mutable bool                  cached_local_count_all_     = true;
+        mutable int                   cached_local_count_val_     = 0;
+        mutable uint64_t              cached_local_pos_gen_       = 0;
+        mutable uint32_t              cached_local_pos_mask_      = 0;
+        mutable bool                  cached_local_pos_all_       = true;
+        mutable int                   cached_local_pos_raw_       = -2;
+        mutable int                   cached_local_pos_val_       = -1;
+        struct ExtCountCache
+        {
+            bool         valid   = false;
+            int          total   = -1;
+            bool         inLike  = false;
+            uint32_t     mask    = 0;
+            bool         all     = true;
+            uint32_t     likeGen = 0;
+            juce::uint32 ms      = 0;
+            int          val     = 0;
+        };
+        struct ExtPosCache
+        {
+            bool         valid   = false;
+            int          total   = -1;
+            bool         inLike  = false;
+            uint32_t     mask    = 0;
+            bool         all     = true;
+            uint32_t     likeGen = 0;
+            int          raw     = -2;
+            uint32_t     tags    = 0;
+            juce::uint32 ms      = 0;
+            int          val     = -1;
+        };
+        mutable std::mutex            ext_filter_cache_mutex_;
+        mutable ExtCountCache         ext_count_cache_;
+        mutable ExtPosCache           ext_pos_cache_;
         uint32_t localLoadedRisks_ = 0; // GL thread only
         std::atomic<int> local_current_preset_{-1};
         // 保护 local_preset_paths_ 的跨线程读写：
@@ -780,6 +817,12 @@ private:
     mutable juce::String restored_preset_filename_;
     mutable juce::String cached_builtin_probe_path_;
     mutable juce::String cached_builtin_probe_name_;
+    mutable juce::String cached_like_probe_path_;
+    mutable juce::uint32 cached_like_probe_ms_   = 0;
+    mutable uint32_t     cached_like_probe_gen_  = 0;
+    mutable bool         cached_like_probe_val_  = false;
+    std::atomic<uint32_t> like_state_gen_ { 1 };
+    bool isCurrentPresetLikedCached() const;
 
     // ---- 焦点与叠加层控件 ----
     bool focused_ { false };

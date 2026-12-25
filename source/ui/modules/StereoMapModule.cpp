@@ -109,75 +109,110 @@ namespace
     }
 
     // value 0..1 → 该侧色阶上的颜色（按三端色缓存 65 档 1D LUT，覆盖 Mono 抵消模式零 OKLab 查表）
-    juce::Colour sampleRamp (const SideRamp& r, float value)
+    juce::Colour sampleRampImpl (const SideRamp& r, float value, bool readableContour)
     {
         constexpr int kSteps = 65;
         struct RampLutSlot
         {
-            juce::uint32 loArgb  = 0;
-            juce::uint32 midArgb = 0;
-            juce::uint32 hiArgb  = 0;
-            bool         valid   = false;
+            juce::uint32 gen         = 0;
+            juce::uint32 loArgb      = 0;
+            juce::uint32 midArgb     = 0;
+            juce::uint32 hiArgb      = 0;
+            juce::uint32 contentArgb = 0;
+            bool         valid       = false;
             juce::Colour table[kSteps];
+            juce::Colour contourTable[kSteps];
         };
         thread_local RampLutSlot cache[4];
 
+        const auto gNow = PinkXP::getAppearanceGeneration();
         const auto loK  = r.lo.getARGB();
         const auto midK = r.mid.getARGB();
         const auto hiK  = r.hi.getARGB();
+        const auto conK = PinkXP::content.getARGB();
         const unsigned idxSlot = ((loK ^ (midK * 2654435761u) ^ (hiK * 2246822519u)) >> 30) & 3u;
         auto& slot = cache[idxSlot];
-        if (! slot.valid || slot.loArgb != loK || slot.midArgb != midK || slot.hiArgb != hiK)
+        if (! slot.valid || slot.gen != gNow || slot.loArgb != loK || slot.midArgb != midK
+            || slot.hiArgb != hiK || slot.contentArgb != conK)
         {
-            slot.loArgb  = loK;
-            slot.midArgb = midK;
-            slot.hiArgb  = hiK;
-            slot.valid   = true;
+            slot.gen         = gNow;
+            slot.loArgb      = loK;
+            slot.midArgb     = midK;
+            slot.hiArgb      = hiK;
+            slot.contentArgb = conK;
+            slot.valid       = true;
             for (int i = 0; i < kSteps; ++i)
             {
                 const float u = (float) i / (float) (kSteps - 1);
                 slot.table[i] = (u <= 0.5f)
                                     ? PinkXP::interpolateOkLab (r.lo,  r.mid, u * 2.0f)
                                     : PinkXP::interpolateOkLab (r.mid, r.hi,  (u - 0.5f) * 2.0f);
+                slot.contourTable[i] = PinkXP::Craft::readableAccentOn (slot.table[i], PinkXP::content, 4.5f);
             }
         }
 
         const float v = juce::jlimit (0.0f, 1.0f, value);
         const int   k = juce::jlimit (0, kSteps - 1,
                                       juce::roundToInt (v * (float) (kSteps - 1)));
-        return slot.table[k];
+        return readableContour ? slot.contourTable[k] : slot.table[k];
+    }
+
+    juce::Colour sampleRamp (const SideRamp& r, float value)
+    {
+        return sampleRampImpl (r, value, false);
+    }
+
+    juce::Colour sampleRampContour (const SideRamp& r, float value)
+    {
+        return sampleRampImpl (r, value, true);
     }
 
     // pan: +1 = 全左（主色），-1 = 全右（accent2）；value: 0..1 能量。
     //   使用 OKLCH 极坐标 interpolateVivid 绕过灰心，避免居中声像（pan≈0）变成灰泥团。
-    //   按 (appearanceGen, leftMid, rightMid, content) 预烘焙 33×17 二维 LUT，
+    //   按 (appearanceGen, leftRamp.lo/mid/hi, rightRamp.lo/mid/hi, content) 预烘焙 33×17 二维 LUT，
     //   每帧数百频段纯数组查表（0 次 pow/cbrt/atan2/cos/sin）。
     struct StereoMapPanLut
     {
         static constexpr int kWSteps   = 33;
         static constexpr int kValSteps = 17;
 
-        bool         built       = false;
-        juce::uint32 gen         = 0;
-        juce::uint32 leftArgb    = 0;
-        juce::uint32 rightArgb   = 0;
-        juce::uint32 contentArgb = 0;
+        bool         built        = false;
+        juce::uint32 gen          = 0;
+        juce::uint32 leftLoArgb   = 0;
+        juce::uint32 leftMidArgb  = 0;
+        juce::uint32 leftHiArgb   = 0;
+        juce::uint32 rightLoArgb  = 0;
+        juce::uint32 rightMidArgb = 0;
+        juce::uint32 rightHiArgb  = 0;
+        juce::uint32 contentArgb  = 0;
         juce::Colour table[kWSteps][kValSteps];
+        juce::Colour contourTable[kWSteps][kValSteps];
 
         void ensureBuilt (const SideRamp& leftRamp, const SideRamp& rightRamp)
         {
             const auto gNow = PinkXP::getAppearanceGeneration();
-            const auto lKey = leftRamp.mid.getARGB();
-            const auto rKey = rightRamp.mid.getARGB();
+            const auto lLo  = leftRamp.lo.getARGB();
+            const auto lMid = leftRamp.mid.getARGB();
+            const auto lHi  = leftRamp.hi.getARGB();
+            const auto rLo  = rightRamp.lo.getARGB();
+            const auto rMid = rightRamp.mid.getARGB();
+            const auto rHi  = rightRamp.hi.getARGB();
             const auto cKey = PinkXP::content.getARGB();
-            if (built && gen == gNow && leftArgb == lKey && rightArgb == rKey && contentArgb == cKey)
+            if (built && gen == gNow
+                && leftLoArgb == lLo && leftMidArgb == lMid && leftHiArgb == lHi
+                && rightLoArgb == rLo && rightMidArgb == rMid && rightHiArgb == rHi
+                && contentArgb == cKey)
                 return;
 
-            built       = true;
-            gen         = gNow;
-            leftArgb    = lKey;
-            rightArgb   = rKey;
-            contentArgb = cKey;
+            built        = true;
+            gen          = gNow;
+            leftLoArgb   = lLo;
+            leftMidArgb  = lMid;
+            leftHiArgb   = lHi;
+            rightLoArgb  = rLo;
+            rightMidArgb = rMid;
+            rightHiArgb  = rHi;
+            contentArgb  = cKey;
 
             juce::Colour colL[kValSteps];
             juce::Colour colR[kValSteps];
@@ -192,13 +227,17 @@ namespace
             {
                 const float w = (float) iw / (float) (kWSteps - 1);
                 for (int iv = 0; iv < kValSteps; ++iv)
-                    table[iw][iv] = PinkXP::Craft::interpolateVivid (colR[iv], colL[iv], w);
+                {
+                    const auto c = PinkXP::Craft::interpolateVivid (colR[iv], colL[iv], w);
+                    table[iw][iv]        = c;
+                    contourTable[iw][iv] = PinkXP::Craft::readableAccentOn (c, PinkXP::content, 4.5f);
+                }
             }
         }
     };
 
-    juce::Colour stereoMapColour (const SideRamp& leftRamp, const SideRamp& rightRamp,
-                                  float pan, float value)
+    juce::Colour stereoMapColourImpl (const SideRamp& leftRamp, const SideRamp& rightRamp,
+                                      float pan, float value, bool readableContour)
     {
         thread_local StereoMapPanLut lut;
         lut.ensureBuilt (leftRamp, rightRamp);
@@ -210,7 +249,13 @@ namespace
                                      juce::roundToInt (w * (float) (StereoMapPanLut::kWSteps - 1)));
         const int iv = juce::jlimit (0, StereoMapPanLut::kValSteps - 1,
                                      juce::roundToInt (v * (float) (StereoMapPanLut::kValSteps - 1)));
-        return lut.table[iw][iv];
+        return readableContour ? lut.contourTable[iw][iv] : lut.table[iw][iv];
+    }
+
+    juce::Colour stereoMapColour (const SideRamp& leftRamp, const SideRamp& rightRamp,
+                                  float pan, float value)
+    {
+        return stereoMapColourImpl (leftRamp, rightRamp, pan, value, false);
     }
 
     // ==========================================================
@@ -950,9 +995,10 @@ bool StereoMapModule::prepareLiveTrace (juce::Rectangle<int> plot) const
             liveFill_[i] = tint.withAlpha (a < kReadingGate ? 0.0f : a * fillOpacity);
         }
         const float fade = juce::jlimit (0.0f, 1.0f, (a - kReadingGate) * 10.0f);
-        const auto tint = pan ? stereoMapColour (left, right, value, juce::jmax (0.35f, s)) : sampleRamp (left, value);
-        liveColours_[i] = PinkXP::Craft::readableAccentOn (tint, PinkXP::content, 4.5f)
-                            .withAlpha (fade * (0.84f + 0.16f * a));
+        const auto contourCol = pan
+                                    ? stereoMapColourImpl (left, right, value, juce::jmax (0.35f, s), true)
+                                    : sampleRampContour (left, value);
+        liveColours_[i] = contourCol.withAlpha (fade * (0.84f + 0.16f * a));
         anyVisible |= ! liveColours_[i].isTransparent();
     }
     return anyVisible;
@@ -1323,10 +1369,11 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
 
         g.setColour (axisInk.withAlpha (0.64f));
         g.setFont (PinkXP::getAxisFont (9.0f, juce::Font::plain));
-        std::vector<float> gridLines, gridLabels;
-        gridFreqs (gridLines, gridLabels);
+        gridLinesScratch_.clear();
+        gridLabelsScratch_.clear();
+        gridFreqs (gridLinesScratch_, gridLabelsScratch_);
         int lastDrawnX = -9999;
-        for (const float f : gridLabels)
+        for (const float f : gridLabelsScratch_)
         {
             const float x = xForNorm (normFromFreq (f), plot);
             const int ix = juce::roundToInt (x);

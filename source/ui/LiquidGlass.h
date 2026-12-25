@@ -37,9 +37,9 @@ namespace PinkXP::Liquid
         // Keep only the narrow optical strips. The plot and its pixels stay with the module.
         juce::Image top, bottom;
         juce::uint32 generation = 0;
-        int width = 0, height = 0, inset = 0, pointerX = -1;
+        int width = 0, height = 0, inset = 0, radiusCached = 0, baseHeight = 0, bevelDepth = 0, pointerX = -1;
         juce::Point<int> origin;
-        bool transmitted = false;
+        bool transmitted = false, waterfallCached = false;
         void drawCorners (juce::Graphics&, Rect bounds, Rect contentArea) const;
         void draw (juce::Graphics&, Rect bounds, Rect title, Rect contentArea,
                    juce::Point<int> canvasOrigin, ModuleType, const juce::String& titleText,

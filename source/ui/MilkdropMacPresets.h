@@ -16,7 +16,10 @@ inline juce::File findInstalledMacPresets (const juce::File& applications,
 
     const auto hasPresets = [] (const juce::File& dir)
     {
-        return dir.isDirectory() && dir.getNumberOfChildFiles (juce::File::findFiles, "*.milk") > 0;
+        if (! dir.isDirectory())
+            return false;
+        return juce::RangedDirectoryIterator (dir, false, "*.milk", juce::File::findFiles)
+               != juce::RangedDirectoryIterator();
     };
 
     static std::mutex firstUse;

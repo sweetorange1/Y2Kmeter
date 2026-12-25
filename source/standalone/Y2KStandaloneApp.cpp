@@ -5808,6 +5808,12 @@ private:
         }
 
         cachedEditor->embedFloatingModulesIntoWallpaperHost (wallpaperHost_);
+        if (powerThrottleController_.currentMode() == y2k::standalone::PowerThrottleMode::frozen)
+        {
+            // 全屏遮挡/锁屏冻结期间暂停跨进程 Explorer COM IDesktopWallpaper 轮询；置满计数确保唤醒首拍立刻复核
+            wallpaperCaptureWatchTicks_ = 3;
+            return;
+        }
         if (PinkXP::isWallpaperOriginalBackdrop() && (++wallpaperCaptureWatchTicks_ >= 3))
         {
             wallpaperCaptureWatchTicks_ = 0;

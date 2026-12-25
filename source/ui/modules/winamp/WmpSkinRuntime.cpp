@@ -3292,11 +3292,10 @@ bool WmpSkinRuntime::tick (double deltaSec)
         return nullptr;
     };
 
-    // Snapshot view IDs so closing/switching views inside callbacks never causes UAF or skipped views
-    std::vector<std::string> viewIds;
-    viewIds.reserve (openViews_.size());
+    // Snapshot view IDs in inline stack storage so closing/switching views inside callbacks never heap-allocates at 30Hz
+    juce::Array<std::string, juce::DummyCriticalSection, 8> viewIds;
     for (const auto& ov : openViews_)
-        viewIds.push_back (ov->idLower);
+        viewIds.add (ov->idLower);
 
     // 1) Advance moveTo / alphaBlendTo animations & view timers
     for (const auto& vid : viewIds)
@@ -3366,10 +3365,10 @@ bool WmpSkinRuntime::tick (double deltaSec)
             // Advance animated GIFs (both container intro/looping shutters like XBOX/Catwoman AND active button hover/down/normal GIFs)
             if (el.visible && el.alphaBlend >= 4.0)
             {
-                juce::String activeImg;
+                const juce::String* activeImgPtr = nullptr;
                 if (el.tag == "view" || el.tag == "subview")
                 {
-                    activeImg = el.backgroundImage;
+                    activeImgPtr = &el.backgroundImage;
                 }
                 else if (isButtonTag (el.tag))
                 {
@@ -3377,21 +3376,24 @@ bool WmpSkinRuntime::tick (double deltaSec)
                                          && vp == openViews_[(size_t) hoverViewIdx_].get() && hoverElemIdx_ == el.index);
                     const bool ePress = (pressedViewIdx_ >= 0 && pressedViewIdx_ < (int) openViews_.size()
                                          && vp == openViews_[(size_t) pressedViewIdx_].get() && pressedElemIdx_ == el.index);
-                    activeImg = el.image;
-                    if (! el.enabled && el.disabledImage.isNotEmpty())       activeImg = el.disabledImage;
-                    else if (ePress && el.downImage.isNotEmpty())            activeImg = el.downImage;
-                    else if (el.down && eHover && el.hoverDownImage.isNotEmpty()) activeImg = el.hoverDownImage;
-                    else if (el.down && el.downImage.isNotEmpty())           activeImg = el.downImage;
-                    else if (eHover && el.hoverImage.isNotEmpty())           activeImg = el.hoverImage;
+                    activeImgPtr = &el.image;
+                    if (! el.enabled && el.disabledImage.isNotEmpty())            activeImgPtr = &el.disabledImage;
+                    else if (ePress && el.downImage.isNotEmpty())                 activeImgPtr = &el.downImage;
+                    else if (el.down && eHover && el.hoverDownImage.isNotEmpty()) activeImgPtr = &el.hoverDownImage;
+                    else if (el.down && el.downImage.isNotEmpty())                activeImgPtr = &el.downImage;
+                    else if (eHover && el.hoverImage.isNotEmpty())                activeImgPtr = &el.hoverImage;
                 }
                 else
                 {
-                    activeImg = el.backgroundImage.endsWithIgnoreCase (".gif") ? el.backgroundImage : el.image;
+                    activeImgPtr = el.backgroundImage.endsWithIgnoreCase (".gif") ? &el.backgroundImage : &el.image;
                 }
 
-                const juce::String gifName = activeImg.endsWithIgnoreCase (".gif") ? activeImg : juce::String();
-                if (gifName.isNotEmpty())
+                const bool isGif = (activeImgPtr != nullptr
+                                    && activeImgPtr->length() > 4
+                                    && activeImgPtr->endsWithIgnoreCase (".gif"));
+                if (isGif)
                 {
+                    const juce::String& gifName = *activeImgPtr;
                     bool chainVis = true;
                     int p = el.parentIdx;
                     int guard = 0;

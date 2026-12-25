@@ -1722,6 +1722,88 @@ int main (int argc, char* argv[])
                    "T11.5 WS_CHILD embedded wallpaper window honours target secondary monitor scale instead of parent Progman DPI (100% viewport coverage, zero black border)");
         }
        #endif
+
+        // T11.6: Bit-exact 0-byte-diff parity & 4K performance verification for 1:1 RGB fast-path + Duotone/Phosphor LUTs
+        {
+            const int pw = 192, ph = 128;
+            juce::Image rgbSrc  (juce::Image::RGB,  pw, ph, false, juce::SoftwareImageType {});
+            juce::Image argbSrc (juce::Image::ARGB, pw, ph, false, juce::SoftwareImageType {});
+            {
+                juce::Image::BitmapData bRgb  (rgbSrc,  juce::Image::BitmapData::writeOnly);
+                juce::Image::BitmapData bArgb (argbSrc, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < ph; ++y)
+                {
+                    for (int x = 0; x < pw; ++x)
+                    {
+                        const juce::Colour c ((juce::uint8) ((x * 37 + y * 13) & 255),
+                                              (juce::uint8) ((x * 11 + y * 53 + 70) & 255),
+                                              (juce::uint8) ((x * 71 + y * 29 + 140) & 255));
+                        bRgb.setPixelColour  (x, y, c);
+                        bArgb.setPixelColour (x, y, c);
+                    }
+                }
+            }
+
+            bool bitExactAllFilters = true;
+            for (int flt = 0; flt <= 5 && bitExactAllFilters; ++flt)
+            {
+                for (float inten : { 0.45f, 1.0f })
+                {
+                    const auto fastOut = renderWallpaperImageWithFitAndFilter (
+                        rgbSrc, juce::Colours::black, pw, ph, DesktopWallpaperFitMode::stretch,
+                        0.28f, flt, {}, {}, inten, 1.22f,
+                        juce::Colour (0xff12081c), juce::Colour (0xffff2e93));
+                    const auto fullOut = renderWallpaperImageWithFitAndFilter (
+                        argbSrc, juce::Colours::black, pw, ph, DesktopWallpaperFitMode::stretch,
+                        0.28f, flt, {}, {}, inten, 1.22f,
+                        juce::Colour (0xff12081c), juce::Colour (0xffff2e93));
+
+                    const juce::Image::BitmapData bdA (fastOut, juce::Image::BitmapData::readOnly);
+                    const juce::Image::BitmapData bdB (fullOut, juce::Image::BitmapData::readOnly);
+                    for (int y = 0; y < ph && bitExactAllFilters; ++y)
+                    {
+                        const auto* lineA = bdA.getLinePointer (y);
+                        const auto* lineB = bdB.getLinePointer (y);
+                        if (std::memcmp (lineA, lineB, (size_t) pw * (size_t) bdA.pixelStride) != 0)
+                            bitExactAllFilters = false;
+                    }
+                }
+            }
+
+            // 4K (3840x2160) micro-benchmark for live Console slider drag hotpaths
+            juce::Image wp4k (juce::Image::RGB, 3840, 2160, false, juce::SoftwareImageType {});
+            {
+                juce::Graphics g4k (wp4k);
+                g4k.fillAll (juce::Colour (0xff1d2b53));
+                g4k.setColour (juce::Colour (0xffff2e93));
+                g4k.fillRect (640, 360, 2560, 1440);
+            }
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto outDim4k = renderWallpaperImageWithFitAndFilter (
+                wp4k, juce::Colours::black, 3840, 2160, DesktopWallpaperFitMode::stretch,
+                0.35f, 0, {}, {}, 1.0f, 1.15f);
+            const double msDim4k = juce::Time::getMillisecondCounterHiRes() - t0;
+
+            const double t1 = juce::Time::getMillisecondCounterHiRes();
+            const auto outDuo4k = renderWallpaperImageWithFitAndFilter (
+                wp4k, juce::Colours::black, 3840, 2160, DesktopWallpaperFitMode::stretch,
+                0.20f, 4, {}, {}, 0.85f, 1.0f,
+                juce::Colour (0xff12081c), juce::Colour (0xffff2e93));
+            const double msDuo4k = juce::Time::getMillisecondCounterHiRes() - t1;
+
+            const double t2 = juce::Time::getMillisecondCounterHiRes();
+            const auto outPhos4k = renderWallpaperImageWithFitAndFilter (
+                wp4k, juce::Colours::black, 3840, 2160, DesktopWallpaperFitMode::stretch,
+                0.20f, 5, {}, {}, 0.85f, 1.0f);
+            const double msPhos4k = juce::Time::getMillisecondCounterHiRes() - t2;
+
+            std::cout << "  [BENCH] 4K (3840x2160) Wallpaper Bake: dim+sat=" << juce::String (msDim4k, 2)
+                      << "ms, duotone=" << juce::String (msDuo4k, 2)
+                      << "ms, phosphor=" << juce::String (msPhos4k, 2) << "ms\n";
+
+            check (bitExactAllFilters && outDim4k.isValid() && outDuo4k.isValid() && outPhos4k.isValid(),
+                   "T11.6 1:1 RGB fast-path and Duotone/Phosphor LUTs match reference pixels with maxByteDiff == 0 across all 6 retro filters");
+        }
     }
 
     if (gFailures == 0)

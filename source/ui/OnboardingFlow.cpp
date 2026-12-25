@@ -45,6 +45,53 @@ juce::TextLayout buildWrappedTextLayout (const juce::String& text,
                                          juce::Justification just = juce::Justification::centredLeft,
                                          float lineSpacing = 2.0f)
 {
+    const int          clampedW  = juce::jmax (60, maxWidth);
+    const float        fontH     = font.getHeight();
+    const int          fontStyle = font.getStyleFlags();
+    const uintptr_t    tfPtr     = reinterpret_cast<uintptr_t> (font.getTypefacePtr().get());
+    const juce::uint32 colArgb   = colour.getARGB();
+    const int          justFlags = just.getFlags();
+    const juce::uint32 appGen    = PinkXP::getAppearanceGeneration();
+    const juce::uint32 fontGen   = PinkXP::getFontGeneration();
+    const float        uiSc      = PinkXP::uiScale();
+
+    struct CachedWrappedLayout
+    {
+        juce::String     text;
+        float            fontH       = 0.0f;
+        int              fontStyle   = 0;
+        uintptr_t        tfPtr       = 0;
+        juce::uint32     colArgb     = 0;
+        int              clampedW    = 0;
+        int              justFlags   = 0;
+        float            lineSpacing = 0.0f;
+        juce::uint32     appGen      = 0;
+        juce::uint32     fontGen     = 0;
+        float            uiSc        = 0.0f;
+        uint64_t         stamp       = 0;
+        juce::TextLayout layout;
+        bool             valid       = false;
+    };
+    constexpr size_t kWrappedLayoutSlots = 16;
+    struct WrappedLayoutPool
+    {
+        std::array<CachedWrappedLayout, 16> slots {};
+        uint64_t clock = 0;
+    };
+    thread_local WrappedLayoutPool sPool;
+
+    for (auto& s : sPool.slots)
+    {
+        if (s.valid && s.clampedW == clampedW && s.colArgb == colArgb
+            && s.tfPtr == tfPtr && s.fontH == fontH && s.fontStyle == fontStyle
+            && s.justFlags == justFlags && s.lineSpacing == lineSpacing
+            && s.appGen == appGen && s.fontGen == fontGen && s.uiSc == uiSc && s.text == text)
+        {
+            s.stamp = ++sPool.clock;
+            return s.layout;
+        }
+    }
+
     juce::AttributedString as;
     as.setJustification (just);
     as.setWordWrap (juce::AttributedString::byWord);
@@ -52,7 +99,34 @@ juce::TextLayout buildWrappedTextLayout (const juce::String& text,
     as.append (text, font, colour);
 
     juce::TextLayout tl;
-    tl.createLayout (as, (float) juce::jmax (60, maxWidth));
+    tl.createLayout (as, (float) clampedW);
+
+    size_t victim = 0;
+    for (size_t i = 0; i < kWrappedLayoutSlots; ++i)
+    {
+        if (! sPool.slots[i].valid)
+        {
+            victim = i;
+            break;
+        }
+        if (sPool.slots[i].stamp < sPool.slots[victim].stamp)
+            victim = i;
+    }
+    auto& dst       = sPool.slots[victim];
+    dst.text        = text;
+    dst.fontH       = fontH;
+    dst.fontStyle   = fontStyle;
+    dst.tfPtr       = tfPtr;
+    dst.colArgb     = colArgb;
+    dst.clampedW    = clampedW;
+    dst.justFlags   = justFlags;
+    dst.lineSpacing = lineSpacing;
+    dst.appGen      = appGen;
+    dst.fontGen     = fontGen;
+    dst.uiSc        = uiSc;
+    dst.stamp       = ++sPool.clock;
+    dst.layout      = tl;
+    dst.valid       = true;
     return tl;
 }
 
@@ -1151,6 +1225,51 @@ CardTagRowLayout computeCardTagRowLayout (Scenario scenario,
                                           bool isSteamBuild,
                                           juce::Rectangle<int> tagsRow)
 {
+    struct CachedTagRow
+    {
+        Scenario             scenario     = Scenario::none;
+        bool                 isSteamBuild = false;
+        juce::Rectangle<int> tagsRow;
+        juce::uint32         appGen       = 0;
+        juce::uint32         fontGen      = 0;
+        juce::uint32         langGen      = 0;
+        float                uiSc         = 0.0f;
+        CardTagRowLayout     layout;
+        bool                 valid        = false;
+    };
+    thread_local std::array<CachedTagRow, 8> sTagCache {};
+    thread_local size_t sNextSlot = 0;
+
+    const juce::uint32 appGen  = PinkXP::getAppearanceGeneration();
+    const juce::uint32 fontGen = PinkXP::getFontGeneration();
+    const juce::uint32 langGen = y2k::i18n::getGeneration();
+    const float        uiSc    = PinkXP::uiScale();
+    for (const auto& c : sTagCache)
+    {
+        if (c.valid && c.scenario == scenario && c.isSteamBuild == isSteamBuild
+            && c.tagsRow == tagsRow && c.appGen == appGen && c.fontGen == fontGen
+            && c.langGen == langGen && c.uiSc == uiSc)
+        {
+            return c.layout;
+        }
+    }
+
+    auto storeAndReturn = [&] (const CardTagRowLayout& out) -> CardTagRowLayout
+    {
+        auto& dst        = sTagCache[sNextSlot];
+        sNextSlot        = (sNextSlot + 1) % sTagCache.size();
+        dst.scenario     = scenario;
+        dst.isSteamBuild = isSteamBuild;
+        dst.tagsRow      = tagsRow;
+        dst.appGen       = appGen;
+        dst.fontGen      = fontGen;
+        dst.langGen      = langGen;
+        dst.uiSc         = uiSc;
+        dst.layout       = out;
+        dst.valid        = true;
+        return out;
+    };
+
     CardTagRowLayout best;
     const auto tagKeys = scenarioTagKeys (scenario, isSteamBuild);
     std::array<juce::String, 3> trLabels {};
@@ -1191,11 +1310,11 @@ CardTagRowLayout computeCardTagRowLayout (Scenario scenario,
         }
         cur.visibleCount = shown;
         if (shown >= nonEmptyCount)
-            return cur;
+            return storeAndReturn (cur);
         if (shown > best.visibleCount)
             best = cur;
     }
-    return best;
+    return storeAndReturn (best);
 }
 } // namespace
 
@@ -1473,6 +1592,8 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
     {
         const auto scenario = kOrderedScenarios[(size_t) i];
         const auto card     = getCardBounds (i);
+        if (! g.clipRegionIntersects (card.expanded (6)))
+            continue;
         const bool hovered  = (hoveredCard_ == i);
         const bool focused  = (focusedCard_ == i && hoveredCard_ < 0);
         const bool pressed  = (pressedCard_ == i);
@@ -2191,6 +2312,43 @@ void OnboardingCoachOverlay::refreshLanguageAndTheme()
 
 juce::Point<int> OnboardingCoachOverlay::computeBubbleSize (int maxW, int maxH) const
 {
+    struct CachedBubbleSize
+    {
+        int              maxW        = 0;
+        int              maxH        = 0;
+        int              stepIndex   = -1;
+        int              totalSteps  = -1;
+        ActionKind       action      = ActionKind::none;
+        juce::String     titleKey;
+        juce::String     bodyKey;
+        juce::String     actionKey;
+        juce::uint32     appGen      = 0;
+        juce::uint32     fontGen     = 0;
+        juce::uint32     langGen     = 0;
+        float            uiSc        = 0.0f;
+        juce::Point<int> size;
+        bool             valid       = false;
+    };
+    thread_local CachedBubbleSize sBubbleCache;
+
+    const juce::uint32 appGen    = PinkXP::getAppearanceGeneration();
+    const juce::uint32 fontGen   = PinkXP::getFontGeneration();
+    const juce::uint32 langGen   = y2k::i18n::getGeneration();
+    const float        uiSc      = PinkXP::uiScale();
+    const juce::String titleKey  (descriptor_.titleKey != nullptr ? descriptor_.titleKey : "");
+    const juce::String bodyKey   (descriptor_.bodyKey  != nullptr ? descriptor_.bodyKey  : "");
+    const juce::String actionKey (descriptor_.actionButtonKey != nullptr ? descriptor_.actionButtonKey : "");
+
+    if (sBubbleCache.valid && sBubbleCache.maxW == maxW && sBubbleCache.maxH == maxH
+        && sBubbleCache.stepIndex == descriptor_.stepIndex && sBubbleCache.totalSteps == descriptor_.totalSteps
+        && sBubbleCache.action == descriptor_.action && sBubbleCache.appGen == appGen && sBubbleCache.fontGen == fontGen
+        && sBubbleCache.langGen == langGen && sBubbleCache.uiSc == uiSc
+        && sBubbleCache.titleKey == titleKey && sBubbleCache.bodyKey == bodyKey
+        && sBubbleCache.actionKey == actionKey)
+    {
+        return sBubbleCache.size;
+    }
+
     const bool isLast    = (descriptor_.stepIndex + 1 >= descriptor_.totalSteps);
     const auto modesTxt  = y2k::tr ("< Modes");
     const auto nextTxt   = y2k::tr (isLast ? "Done!" : "Next >");
@@ -2230,7 +2388,22 @@ juce::Point<int> OnboardingCoachOverlay::computeBubbleSize (int maxW, int maxH) 
     const int rawH    = PinkXP::ui (12) + titleH + PinkXP::ui (6) + bodyH + PinkXP::ui (8) + footerH + PinkXP::ui (10);
 
     const int h = juce::jlimit (juce::jmin (104, maxH), juce::jmax (104, maxH), rawH);
-    return { w, h };
+    const juce::Point<int> out { w, h };
+    sBubbleCache.maxW       = maxW;
+    sBubbleCache.maxH       = maxH;
+    sBubbleCache.stepIndex  = descriptor_.stepIndex;
+    sBubbleCache.totalSteps = descriptor_.totalSteps;
+    sBubbleCache.action     = descriptor_.action;
+    sBubbleCache.titleKey   = titleKey;
+    sBubbleCache.bodyKey    = bodyKey;
+    sBubbleCache.actionKey  = actionKey;
+    sBubbleCache.appGen     = appGen;
+    sBubbleCache.fontGen    = fontGen;
+    sBubbleCache.langGen    = langGen;
+    sBubbleCache.uiSc       = uiSc;
+    sBubbleCache.size       = out;
+    sBubbleCache.valid      = true;
+    return out;
 }
 
 juce::Rectangle<int> OnboardingCoachOverlay::getBubbleBounds() const

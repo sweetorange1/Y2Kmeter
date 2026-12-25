@@ -28,6 +28,12 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/AcidMetal.h"
+#include "source/ui/PixelDesktop.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SignalChrome.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/SteamReviewBanner.h"
 
@@ -2072,6 +2078,541 @@ void testRefinementAccordionDawRecAndReviewPreview()
     }
 }
 
+int maxImageByteDiffExact (const juce::Image& a, const juce::Image& b)
+{
+    if (! a.isValid() || ! b.isValid()
+        || a.getWidth() != b.getWidth()
+        || a.getHeight() != b.getHeight()
+        || a.getFormat() != b.getFormat())
+    {
+        return 999;
+    }
+
+    const juce::Image::BitmapData bdA (a, juce::Image::BitmapData::readOnly);
+    const juce::Image::BitmapData bdB (b, juce::Image::BitmapData::readOnly);
+    const size_t rowBytes = (size_t) a.getWidth() * (size_t) bdA.pixelStride;
+    int maxDiff = 0;
+    for (int y = 0; y < a.getHeight(); ++y)
+    {
+        const auto* pA = bdA.getLinePointer (y);
+        const auto* pB = bdB.getLinePointer (y);
+        for (size_t x = 0; x < rowBytes; ++x)
+        {
+            const int d = std::abs ((int) pA[x] - (int) pB[x]);
+            if (d > maxDiff)
+                maxDiff = d;
+        }
+    }
+    return maxDiff;
+}
+
+void testSkinUiPerfAndCacheInvariants()
+{
+    using namespace y2k::onboarding;
+    using namespace y2k::ui;
+
+    const auto savedSkin        = PinkXP::getCurrentSkin();
+    const int  savedPixVar      = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    const int  savedChrVar      = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+    const auto savedTheme       = PinkXP::getCurrentThemeId();
+    const auto savedBackdrop    = PinkXP::getBackdropMode();
+    const float savedUiScale    = PinkXP::uiScale();
+    const auto savedLang        = y2k::i18n::getCurrentLanguageCode();
+
+    auto restoreAll = [&]()
+    {
+        PinkXP::setUiScale (savedUiScale);
+        PinkXP::restoreSkin (savedSkin, savedPixVar, savedChrVar);
+        PinkXP::applyBackdropMode (savedBackdrop);
+        PinkXP::applyTheme (savedTheme);
+        y2k::i18n::setLanguage (savedLang);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    };
+
+    // 1) LiquidGlass Panel cache invalidation (uiScale & ModuleType without resize) + multi-scale partial-clip parity
+    {
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        PinkXP::applySkin (PinkXP::SkinId::glass);
+        PinkXP::applyTheme (PinkXP::ThemeId::cyberLilac);
+
+        const juce::Rectangle<int> bounds (0, 0, 420, 300);
+        auto renderPanel = [&] (PinkXP::Liquid::Panel& panel,
+                                float physScale,
+                                ModuleType modType,
+                                juce::Rectangle<int> clipLogical,
+                                const juce::Image* seedBase = nullptr) -> juce::Image
+        {
+            const int pw = juce::roundToInt ((float) bounds.getWidth() * physScale);
+            const int ph = juce::roundToInt ((float) bounds.getHeight() * physScale);
+            juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType {});
+            if (seedBase != nullptr)
+            {
+                juce::Graphics sg (img);
+                sg.drawImageAt (*seedBase, 0, 0);
+            }
+            const auto title = PinkXP::Liquid::titleBounds (bounds);
+            const auto plot  = PinkXP::Liquid::plotBounds (bounds);
+            const int  bsz   = PinkXP::ui (18);
+            const int  by    = title.getCentreY() - bsz / 2;
+            PinkXP::Liquid::Button btnSet   { { title.getRight() - bsz * 3 - 10, by, bsz, bsz }, PinkXP::Liquid::Glyph::settings, false, false, false };
+            PinkXP::Liquid::Button btnDock  { { title.getRight() - bsz * 2 - 7,  by, bsz, bsz }, PinkXP::Liquid::Glyph::popOut,   false, false, false };
+            PinkXP::Liquid::Button btnClose { { title.getRight() - bsz - 4,      by, bsz, bsz }, PinkXP::Liquid::Glyph::close,    true,  false, false };
+
+            juce::Graphics g (img);
+            if (physScale != 1.0f)
+                g.addTransform (juce::AffineTransform::scale (physScale));
+            if (! clipLogical.isEmpty())
+            {
+                g.reduceClipRegion (clipLogical);
+                if (seedBase != nullptr)
+                {
+                    juce::Graphics::ScopedSaveState clr (g);
+                    const juce::Image::BitmapData srcBd (*seedBase, juce::Image::BitmapData::readOnly);
+                    juce::Image::BitmapData dstBd (img, juce::Image::BitmapData::writeOnly);
+                    const auto physClip = (clipLogical.toFloat() * physScale).getSmallestIntegerContainer()
+                                              .getIntersection ({ 0, 0, pw, ph });
+                    for (int py = physClip.getY(); py < physClip.getBottom(); ++py)
+                    {
+                        std::memset (dstBd.getLinePointer (py) + (size_t) physClip.getX() * 4u,
+                                     0,
+                                     (size_t) physClip.getWidth() * 4u);
+                    }
+                }
+            }
+            PinkXP::drawDesktop (g, bounds);
+            panel.pointerX = 165;
+            panel.draw (g, bounds, title, plot, { 24, 36 }, modType, "SPECTRUM",
+                        btnSet, btnDock, btnClose, false, false);
+            PinkXP::Liquid::drawSurface (g, plot.reduced (8).toFloat(), PinkXP::Liquid::Surface::panel,
+                                         PinkXP::content, PinkXP::accent2, 8.0f);
+            panel.drawCorners (g, bounds, plot);
+            return img;
+        };
+
+        PinkXP::Liquid::Panel reusedPanel;
+        for (float uiSc : { 1.0f, 1.25f, 1.0f })
+        {
+            PinkXP::setUiScale (uiSc);
+            for (auto mt : { ModuleType::spectrum, ModuleType::spectrogram })
+            {
+                PinkXP::Liquid::Panel freshCold;
+                const auto warmImg  = renderPanel (reusedPanel, 1.5f, mt, {});
+                const auto freshImg = renderPanel (freshCold,   1.5f, mt, {});
+                check (maxImageByteDiffExact (warmImg, freshImg) == 0,
+                       "Liquid::Panel cache invalidates cleanly across uiScale & ModuleType without bounds resize");
+            }
+        }
+
+        PinkXP::setUiScale (1.0f);
+        for (float physScale : { 1.0f, 1.25f, 1.5f, 2.0f })
+        {
+            PinkXP::Liquid::Panel pFull, pClip;
+            const auto fullImg = renderPanel (pFull, physScale, ModuleType::spectrum, {});
+            (void) renderPanel (pClip, physScale, ModuleType::spectrum, {});
+            for (const auto& subClip : { juce::Rectangle<int> (330, 0, 90, 36),
+                                         juce::Rectangle<int> (110, 0, 110, 36),
+                                         juce::Rectangle<int> (20, 120, 380, 170) })
+            {
+                const auto clipped = renderPanel (pClip, physScale, ModuleType::spectrum, subClip, &fullImg);
+                check (maxImageByteDiffExact (fullImg, clipped) == 0,
+                       "LiquidGlass partial-clip render (actions / pointerX glint / tall surface) has 0 byte diff vs full render");
+            }
+        }
+    }
+
+    // 2) All finishes (AcidMetal / SignalChrome / PixelDesktop / Paper / drawRaised) partial-clip & desktop cache parity
+    {
+        PinkXP::setUiScale (1.0f);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        // Verify PinkXP Classic 98 (variant 0) <-> XP Luna (variant 1) desktop texture cache never returns stale variant pixels
+        PinkXP::applyTheme (PinkXP::ThemeId::winXP);
+        PinkXP::restoreSkin (PinkXP::SkinId::pinkXP, 0, 0);
+        const auto texClassic = PinkXP::getSharedDesktopTexture (192, 144);
+        PinkXP::applySkinVariant (PinkXP::SkinId::pinkXP, 1);
+        const auto texLuna = PinkXP::getSharedDesktopTexture (192, 144);
+        juce::Image expectedLuna (juce::Image::RGB, 192, 144, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (expectedLuna);
+            PinkXP::drawDesktop (g, { 0, 0, 192, 144 });
+        }
+        check (maxImageByteDiffExact (texLuna, expectedLuna) == 0,
+               "getSharedDesktopTexture invalidates cleanly across pinkXP Classic 98 <-> XP Luna variant switch");
+        (void) texClassic;
+
+        // Verify Paper White (SkinId::modern + ThemeId::paperGrey scanGrid 48x48) periodic tile memcpy matches full drawDesktop
+        PinkXP::applySkin (PinkXP::SkinId::modern);
+        PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+        PinkXP::invalidateDesktopTextureCache();
+        const auto t0 = juce::Time::getHighResolutionTicks();
+        const auto texPaper4k = PinkXP::getSharedDesktopTexture (3840, 2160);
+        const double paper4kMs = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+        const auto texPaperSmall = PinkXP::getSharedDesktopTexture (260, 190);
+        juce::Image expectedPaperSmall (juce::Image::RGB, 260, 190, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (expectedPaperSmall);
+            PinkXP::drawDesktop (g, { 0, 0, 260, 190 });
+        }
+        check (texPaper4k.isValid() && maxImageByteDiffExact (texPaperSmall, expectedPaperSmall) == 0,
+               "Paper White periodic tile memcpy desktop texture has 0 byte diff vs drawDesktop");
+        std::printf ("  [PERF-SKIN] PaperWhite 4K (3840x2160) getSharedDesktopTexture cold bake: %.3f ms\n", paper4kMs);
+
+        // Verify AcidMetal (with active phase=0.42f glint), PixelDesktop, Paper partial right-button clip parity
+        const juce::Rectangle<int> pBounds (0, 0, 440, 240);
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            if (mode == 0) { PinkXP::restoreSkin (PinkXP::SkinId::chrome, 0, 0); PinkXP::applyTheme (PinkXP::ThemeId::starlight); }
+            if (mode == 1) { PinkXP::restoreSkin (PinkXP::SkinId::pinkXP, 1, 0); PinkXP::applyTheme (PinkXP::ThemeId::bubblegum); }
+            if (mode == 2) { PinkXP::applySkin (PinkXP::SkinId::modern);         PinkXP::applyTheme (PinkXP::ThemeId::paperGrey); }
+
+            auto paintChrome = [&] (juce::Rectangle<int> subClip, const juce::Image* baseImg) -> juce::Image
+            {
+                juce::Image img (juce::Image::ARGB, pBounds.getWidth(), pBounds.getHeight(), true, juce::SoftwareImageType {});
+                if (baseImg != nullptr)
+                {
+                    juce::Graphics sg (img);
+                    sg.drawImageAt (*baseImg, 0, 0);
+                }
+                juce::Graphics g (img);
+                if (! subClip.isEmpty())
+                {
+                    g.reduceClipRegion (subClip);
+                    juce::Image::BitmapData dstBd (img, juce::Image::BitmapData::writeOnly);
+                    for (int py = subClip.getY(); py < subClip.getBottom(); ++py)
+                        std::memset (dstBd.getLinePointer (py) + (size_t) subClip.getX() * 4u, 0, (size_t) subClip.getWidth() * 4u);
+                }
+                const auto title = (mode == 0) ? PinkXP::Metal::titleBounds (pBounds)
+                                               : juce::Rectangle<int> (2, 2, pBounds.getWidth() - 4, PinkXP::ui (22));
+                const auto plot  = (mode == 0) ? PinkXP::Metal::plotBounds (pBounds)
+                                               : pBounds.reduced (4).withTop (title.getBottom() + 2);
+                const int bsz = PinkXP::ui (16);
+                const int by  = title.getCentreY() - bsz / 2;
+                PinkXP::Liquid::Button b1 { { title.getRight() - bsz * 3 - 8, by, bsz, bsz }, PinkXP::Liquid::Glyph::settings, false, false, false };
+                PinkXP::Liquid::Button b2 { { title.getRight() - bsz * 2 - 5, by, bsz, bsz }, PinkXP::Liquid::Glyph::popOut,   false, false, false };
+                PinkXP::Liquid::Button b3 { { title.getRight() - bsz - 2,     by, bsz, bsz }, PinkXP::Liquid::Glyph::close,    true,  false, false };
+                if (mode == 0)
+                    PinkXP::Metal::drawPanel (g, pBounds, title, plot, ModuleType::oscilloscope, "OSCILLOSCOPE", b1, b2, b3, false, 180.0f, 0.42f);
+                else if (mode == 1)
+                    PinkXP::Desktop::drawPanel (g, pBounds, title, plot, ModuleType::oscilloscope, "OSCILLOSCOPE", b1, b2, b3, false);
+                else
+                    PinkXP::Paper::drawPanel (g, pBounds, title, plot, ModuleType::oscilloscope, 1, "OSCILLOSCOPE", b1, b2, b3, false);
+                return img;
+            };
+
+            const auto full = paintChrome ({}, nullptr);
+            const auto clipRight = paintChrome ({ 370, 0, 70, 32 }, &full);
+            check (maxImageByteDiffExact (full, clipRight) == 0,
+                   "Panel header right-button partial clip has 0 byte diff vs full paint (AcidMetal/Desktop/Paper)");
+        }
+
+        // Verify SkinCraft CanvasFinishOverlayCache across Neon -> CRT -> Neon(theme change) -> CRT
+        auto renderOverlay = [&] (bool uncached) -> juce::Image
+        {
+            juce::Image img (juce::Image::ARGB, 360, 220, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            g.fillAll (PinkXP::content);
+            if (uncached) PinkXP::beginInteractiveWindowResize();
+            PinkXP::Craft::drawCanvasFinishOverlay (g, { 0, 0, 360, 220 });
+            if (uncached) PinkXP::endInteractiveWindowResize();
+            return img;
+        };
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::cyberLilac);
+        const auto neon1Cached   = renderOverlay (false);
+        const auto neon1Uncached = renderOverlay (true);
+        check (maxImageByteDiffExact (neon1Cached, neon1Uncached) == 0, "Neon finish overlay cached == uncached");
+
+        PinkXP::applySkin (PinkXP::SkinId::crt);
+        const auto crt1Cached   = renderOverlay (false);
+        const auto crt1Uncached = renderOverlay (true);
+        // full1x bakes two alpha passes (scanlines + radial vignette) into an 8-bit ARGB texture before compositing (<= 1 LSB rounding)
+        check (maxImageByteDiffExact (crt1Cached, crt1Uncached) <= 1, "CRT finish overlay cached matches uncached within 8-bit premul 1 LSB");
+
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::jungle);
+        const auto neon2Cached   = renderOverlay (false);
+        const auto neon2Uncached = renderOverlay (true);
+        check (maxImageByteDiffExact (neon2Cached, neon2Uncached) == 0,
+               "Neon finish overlay invalidates cleanly on theme switch without corrupting cache");
+
+        PinkXP::applySkin (PinkXP::SkinId::crt);
+        PinkXP::applyTheme (PinkXP::ThemeId::cyberLilac);
+        const auto crt2Cached = renderOverlay (false);
+        check (maxImageByteDiffExact (crt2Cached, crt1Cached) == 0,
+               "CRT finish overlay survives Neon<->CRT switches with 0 byte diff");
+
+        // Verify GreenScreen interior clip frame-skip across all 6 skins
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+        const juce::Rectangle<int> gsBounds (0, 0, 320, 200);
+        const juce::Rectangle<int> gsInterior = gsBounds.reduced (8, 24);
+        for (auto sk : { PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome, PinkXP::SkinId::modern,
+                         PinkXP::SkinId::glass,  PinkXP::SkinId::neon,   PinkXP::SkinId::crt })
+        {
+            PinkXP::applySkin (sk);
+            juce::Image fullGs (juce::Image::ARGB, gsBounds.getWidth(), gsBounds.getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (fullGs);
+                PinkXP::drawRaised (g, gsBounds, PinkXP::face);
+            }
+            juce::Image clipGs = fullGs.createCopy();
+            {
+                juce::Graphics g (clipGs);
+                g.reduceClipRegion (gsInterior);
+                PinkXP::drawRaised (g, gsBounds, PinkXP::face);
+            }
+            check (maxImageByteDiffExact (fullGs, clipGs) == 0,
+                   "drawRaised interior-clip fast path has 0 byte diff across all 6 skins");
+        }
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+
+    // 3) PresetAccordionPopup computeIdealSize cache invariance & partial hover repaint parity
+    {
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        y2k::i18n::setLanguage ("en");
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        PresetAccordionState st;
+        st.utilityItems = {
+            { 1001, "Quick Setup Wizard...", false, true, PresetAccordionIcon::quickWizard },
+            { 1002, "OBS Capture Help...",   false, true, PresetAccordionIcon::obsGuide },
+            { 1003, "Save Current Layout",   false, true, PresetAccordionIcon::saveLocal },
+            { 1004, "Load Layout File...",   false, true, PresetAccordionIcon::loadLocal }
+        };
+        st.backdropGroupTitle = "Backdrop Mode";
+        st.backdropItems = {
+            { 2001, "Normal Opaque",       true,  true, PresetAccordionIcon::backdropNormal },
+            { 2002, "Green Screen",        false, true, PresetAccordionIcon::backdropGreen },
+            { 2003, "Transparent Overlay", false, true, PresetAccordionIcon::backdropTransparent }
+        };
+        for (int g = 0; g < 6; ++g)
+        {
+            PresetAccordionGroup grp;
+            grp.title = "Category Group " + juce::String (g + 1);
+            for (int it = 0; it < 8; ++it)
+                grp.items.push_back ({ g * 100 + it + 1, "Studio Preset Layout #" + juce::String (it + 1), (g == 0 && it == 0), true });
+            st.groups.push_back (std::move (grp));
+        }
+
+        PresetAccordionPopup popup (st, nullptr);
+        const auto szCollapsedWarm = popup.computeIdealSize();
+        PresetAccordionPopup freshCollapsed (st, nullptr);
+        check (szCollapsedWarm == freshCollapsed.computeIdealSize(),
+               "PresetAccordionPopup::computeIdealSize collapsed warm == cold");
+
+        popup.toggleGroupAt (2);
+        PresetAccordionState stExp = st;
+        stExp.toggleGroup (2);
+        PresetAccordionPopup freshExpanded (stExp, nullptr);
+        check (popup.computeIdealSize() == freshExpanded.computeIdealSize(),
+               "PresetAccordionPopup::computeIdealSize expanded group 2 warm == cold");
+
+        popup.toggleBackdropSection();
+        stExp.backdropExpanded = true;
+        PresetAccordionPopup freshBdExp (stExp, nullptr);
+        check (popup.computeIdealSize() == freshBdExp.computeIdealSize(),
+               "PresetAccordionPopup::computeIdealSize backdrop-expanded warm == cold");
+
+        // Direct getState() mutation + skin typeface switch invalidation test
+        popup.getState().groups[0].title = "Extra Wide Custom Mastering Category Header Title";
+        PresetAccordionPopup freshMutated (popup.getState(), nullptr);
+        check (popup.computeIdealSize() == freshMutated.computeIdealSize(),
+               "PresetAccordionPopup::computeIdealSize FNV-1a hash detects direct getState() mutation");
+
+        PinkXP::applySkin (PinkXP::SkinId::crt); // VT323 typeface vs Silkscreen
+        PresetAccordionPopup freshCrt (popup.getState(), nullptr);
+        check (popup.computeIdealSize() == freshCrt.computeIdealSize(),
+               "PresetAccordionPopup::computeIdealSize invalidates across skin typeface switch");
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+
+        const auto t0 = juce::Time::getHighResolutionTicks();
+        int sinkW = 0;
+        for (int iter = 0; iter < 200; ++iter)
+        {
+            popup.getState().toggleGroup (iter % 6);
+            sinkW += popup.computeIdealSize().x;
+        }
+        const double ideal200Ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+        check (sinkW > 0, "PresetAccordionPopup::computeIdealSize benchmark sink valid");
+        std::printf ("  [PERF-SKIN] PresetAccordionPopup::computeIdealSize 200x group-toggle total: %.3f ms (%.4f ms/call)\n",
+                     ideal200Ms, ideal200Ms / 200.0);
+    }
+
+    // 4) OnboardingChooserContent (Steam OFF/ON), OnboardingCoachOverlay & drawTooltip cache parity + micro-benchmarks
+    {
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+
+        for (bool steamMode : { false, true })
+        {
+            OnboardingChooserContent chooser (true, steamMode);
+            const auto req = chooser.computeRequiredSize();
+            chooser.setBounds (0, 0, req.x, req.y);
+            juce::Image fullChooser (juce::Image::ARGB, req.x, req.y, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (fullChooser);
+                chooser.paint (g);
+            }
+            juce::Image clipChooser = fullChooser.createCopy();
+            const juce::Rectangle<int> subCard (req.x / 3, 70, req.x / 3, 180);
+            {
+                juce::Graphics g (clipChooser);
+                g.reduceClipRegion (subCard);
+                chooser.paint (g);
+            }
+            check (maxImageByteDiffExact (fullChooser, clipChooser) == 0,
+                   "OnboardingChooserContent partial card clip paint has 0 byte diff (Steam OFF & ON)");
+        }
+
+        OnboardingCoachOverlay coach;
+        coach.setBounds (0, 0, 1280, 720);
+        const auto desc = getStepDescriptor (Scenario::proAudio, 0, true);
+        coach.showStep (desc, { 80, 90, 420, 280 });
+
+        const auto t0 = juce::Time::getHighResolutionTicks();
+        juce::Image coachImg (juce::Image::ARGB, 640, 360, true, juce::SoftwareImageType {});
+        for (int iter = 0; iter < 200; ++iter)
+        {
+            juce::Graphics g (coachImg);
+            coach.paint (g);
+        }
+        const double coach200Ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+        std::printf ("  [PERF-SKIN] OnboardingCoachOverlay::paint 200x warm total: %.3f ms (%.4f ms/paint)\n",
+                     coach200Ms, coach200Ms / 200.0);
+
+        auto& lnf = getPinkXPLookAndFeel();
+        const juce::String tipText = "Spectrum Analyzer\nReal-time 1/24-octave perceptual FFT analyzer with peak hold and harmonic cursor readout.";
+        const auto tipBounds = lnf.getTooltipBounds (tipText, { 100, 100 }, { 0, 0, 1280, 720 });
+        juce::Image tipLight (juce::Image::ARGB, tipBounds.getWidth(), tipBounds.getHeight(), true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (tipLight);
+            lnf.drawTooltip (g, tipText, tipBounds.getWidth(), tipBounds.getHeight());
+        }
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        juce::Image tipDark1 (juce::Image::ARGB, tipBounds.getWidth(), tipBounds.getHeight(), true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (tipDark1);
+            lnf.drawTooltip (g, tipText, tipBounds.getWidth(), tipBounds.getHeight());
+        }
+        // Force cold tip cache by measuring a dummy string, then re-render dark tooltip and verify 0 byte diff
+        (void) lnf.getTooltipBounds ("Dummy\nReset", { 0, 0 }, { 0, 0, 800, 600 });
+        juce::Image tipDarkCold (juce::Image::ARGB, tipBounds.getWidth(), tipBounds.getHeight(), true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (tipDarkCold);
+            lnf.drawTooltip (g, tipText, tipBounds.getWidth(), tipBounds.getHeight());
+        }
+        check (maxImageByteDiffExact (tipDark1, tipDarkCold) == 0 && maxImageByteDiffExact (tipLight, tipDark1) > 0,
+               "drawTooltip cached TextLayout updates ink colour cleanly across light/dark theme switch with 0 byte diff");
+
+        const auto tTip = juce::Time::getHighResolutionTicks();
+        for (int iter = 0; iter < 500; ++iter)
+        {
+            juce::Graphics g (tipDark1);
+            lnf.drawTooltip (g, tipText, tipBounds.getWidth(), tipBounds.getHeight());
+        }
+        const double tip500Ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - tTip) * 1000.0;
+        std::printf ("  [PERF-SKIN] PinkXPLookAndFeel::drawTooltip 500x warm total: %.3f ms (%.4f ms/paint)\n",
+                     tip500Ms, tip500Ms / 500.0);
+
+        // Liquid::Panel cold strip bake + Liquid::drawSurface tall panel benchmark (@ 1.5x DPI)
+        PinkXP::applySkin (PinkXP::SkinId::glass);
+        PinkXP::applyTheme (PinkXP::ThemeId::cyberLilac);
+        {
+            juce::Image surfImg (juce::Image::ARGB, 960, 840, true, juce::SoftwareImageType {});
+            const auto tCold = juce::Time::getHighResolutionTicks();
+            for (int iter = 0; iter < 40; ++iter)
+            {
+                PinkXP::Liquid::Panel coldP;
+                juce::Graphics g (surfImg);
+                g.addTransform (juce::AffineTransform::scale (1.5f));
+                const juce::Rectangle<int> pb (0, 0, 640, 420);
+                const auto tb = PinkXP::Liquid::titleBounds (pb);
+                const auto pl = PinkXP::Liquid::plotBounds (pb);
+                PinkXP::Liquid::Button btn { { 0, 0, 16, 16 }, PinkXP::Liquid::Glyph::close, false, false, false };
+                coldP.draw (g, pb, tb, pl, { 0, 0 }, ModuleType::spectrum, "BENCH", btn, btn, btn, false, false);
+            }
+            const double cold40Ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - tCold) * 1000.0;
+            std::printf ("  [PERF-SKIN] Liquid::Panel cold 640x420@1.5x strip bake 40x: %.3f ms (%.3f ms/panel)\n",
+                         cold40Ms, cold40Ms / 40.0);
+
+            const auto tSurf = juce::Time::getHighResolutionTicks();
+            for (int iter = 0; iter < 100; ++iter)
+            {
+                juce::Graphics g (surfImg);
+                g.addTransform (juce::AffineTransform::scale (1.5f));
+                PinkXP::Liquid::drawSurface (g, { 0.0f, 0.0f, 480.0f, 560.0f }, PinkXP::Liquid::Surface::panel,
+                                             PinkXP::content, PinkXP::accent2, 8.0f);
+            }
+            const double surf100Ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - tSurf) * 1000.0;
+            std::printf ("  [PERF-SKIN] Liquid::drawSurface tall 480x560@1.5x 100x: %.3f ms (%.3f ms/call)\n",
+                         surf100Ms, surf100Ms / 100.0);
+        }
+
+        // 5) WelcomePanel idle 24Hz timer 0-repaint invariant + partial meter/tip clip parity
+        {
+            struct RepaintCounter final : public juce::CachedComponentImage
+            {
+                int invalidations = 0;
+                void paint (juce::Graphics&) override {}
+                bool invalidateAll() override { ++invalidations; return true; }
+                bool invalidate (const juce::Rectangle<int>&) override { ++invalidations; return true; }
+                void releaseResources() override {}
+            };
+
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            Y2KmeterAudioProcessor proc;
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            if (ed != nullptr && ed->getWorkspace() != nullptr)
+            {
+                ed->setSize (1200, 720);
+                ed->resized();
+                pumpPendingMessages (60); // drain Editor/Workspace async audio-source init before opening WelcomePanel
+                WelcomePanel wp (*ed->getWorkspace(), proc.getAnalyserHub(), true, WelcomePanel::Page::input, {});
+                wp.setBounds (0, 0, 560, 420);
+                wp.setVisible (true);
+                wp.resized();
+
+                // Initial full paint records lastPainted* state
+                juce::Image wpFull (juce::Image::ARGB, 560, 420, true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics g (wpFull);
+                    wp.paint (g);
+                }
+
+                // Partial clip over meter+tip region must match full paint with 0 byte diff
+                juce::Image wpPartial = wpFull.createCopy();
+                {
+                    juce::Graphics g (wpPartial);
+                    g.reduceClipRegion ({ 0, 120, 560, 160 });
+                    wp.paint (g);
+                }
+                check (maxImageByteDiffExact (wpFull, wpPartial) == 0,
+                       "WelcomePanel partial meter+tip clip paint has 0 byte diff vs full paint");
+
+                auto* counter = new RepaintCounter();
+                wp.setCachedComponentImage (counter);
+                counter->invalidations = 0;
+                pumpPendingMessages (260); // ~6 ticks at 24Hz while completely silent
+                const int idleInvalidations = counter->invalidations;
+                wp.setCachedComponentImage (nullptr);
+                check (idleInvalidations == 0,
+                       "WelcomePanel 24Hz timer triggers 0 repaints when silent and state unchanged");
+                std::printf ("  [PERF-SKIN] WelcomePanel 260ms silent 24Hz timer repaints: %d (expected 0)\n",
+                             idleInvalidations);
+            }
+            ed.reset();
+        }
+    }
+
+    restoreAll();
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -2105,6 +2646,7 @@ int main (int argc, char** argv)
     testAutostartAndSteamWorkshopChooser();
     testSteamReviewBannerLogicAndUi();
     testRefinementAccordionDawRecAndReviewPreview();
+    testSkinUiPerfAndCacheInvariants();
     if (p04ShotDir.isDirectory())
         dumpP04FullWindowScreenshots (p04ShotDir);
 

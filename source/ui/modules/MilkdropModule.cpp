@@ -46,6 +46,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -602,6 +603,14 @@ namespace
       return base.getChildFile("Y2Kmeter");
     }
 
+    static bool directoryHasAnyFileMatching (const juce::File& d, const juce::String& wildcard)
+    {
+      if (!d.isDirectory())
+        return false;
+      return juce::RangedDirectoryIterator (d, false, wildcard, juce::File::findFiles)
+             != juce::RangedDirectoryIterator();
+    }
+
     static juce::File FindMilkdropAssetsDirForModule(const juce::String& subdir)
     {
       // 判断路径 A 是否是"有效"的资源目录：
@@ -610,11 +619,11 @@ namespace
       // 这个判空规则保证："AppData 目录存在但是空的（例如旧版本残留）"
       // 不会屏蔽掉 bundle 内合法的资源目录。
       auto isValidAssetsDir = [&](const juce::File& d) -> bool {
-        if (!d.exists() || !d.isDirectory()) return false;
+        if (!d.isDirectory()) return false;
         if (subdir == "milkdrop_presets") {
-          return d.findChildFiles(juce::File::findFiles, false, "*.milk").size() > 0;
+          return directoryHasAnyFileMatching (d, "*.milk");
         }
-        return d.getNumberOfChildFiles(juce::File::findFiles) > 0;
+        return directoryHasAnyFileMatching (d, "*");
       };
 
       // 1) 用户数据目录（macOS: ~/Library/Application Support/Y2Kmeter/，
@@ -805,8 +814,7 @@ namespace
             .getChildFile("milkdrop_presets_like");
         if (!legacyDir.isDirectory() || legacyDir == newDir)
           return;
-        if (newDir.isDirectory()
-            && newDir.findChildFiles(juce::File::findFiles, false, "*.milk").size() > 0)
+        if (directoryHasAnyFileMatching (newDir, "*.milk"))
           return;
         const auto legacyFiles = legacyDir.findChildFiles(
             juce::File::findFiles, false, "*.milk");
@@ -3018,6 +3026,8 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         {
             const auto autoPanel = getAutoRowBounds (getOverlayBounds (getContentBounds()));
             repaint (autoPanel);
+            if (usesLocalFloatingGl() && glView != nullptr)
+                glView->repaint();
            #if JUCE_MAC
             if (overlayView_ != nullptr && overlayView_->isOnDesktop())
                 overlayView_->repaint();
@@ -3135,8 +3145,15 @@ struct DockedMilkdropRepaintState
   bool     loadingActive      = false;
   bool     transparentHidden  = false;
   bool     inLikeLib          = false;
+  bool     autoMode           = false;
+  bool     autoRowExpanded    = false;
+  bool     colorPanelOpen     = false;
+  bool     effectsPanelOpen   = false;
+  bool     wavePanelOpen      = false;
+  bool     tweakPanelOpen     = false;
   bool     filterPanelOpen    = false;
   bool     filterMatchAll     = true;
+  bool     toyActive          = false;
   uint32_t filterMask         = 0u;
   int64_t  lastSwitchMs       = 0;
   int      presetIndex        = -1;
@@ -3314,6 +3331,7 @@ void MilkdropModule::GLView::ScanPresetFiles() {
     std::lock_guard<std::mutex> lock(preset_paths_mutex_);
     local_preset_paths_.clear();
     local_preset_tags_.clear();
+    ++local_catalog_gen_;
     standalone_catalog_scanned_ = true;
     return;
   }
@@ -3328,11 +3346,16 @@ void MilkdropModule::GLView::ScanPresetFiles() {
   std::vector<uint32_t> resolvedTags;
   resolvedTags.reserve ((size_t) sortedPaths.size());
   for (int i = 0; i < sortedPaths.size(); ++i)
-    resolvedTags.push_back (y2k::milkdrop::resolvePresetTagsForPath (sortedPaths[i].toStdString()));
+  {
+    const auto& p = sortedPaths[i];
+    resolvedTags.push_back (y2k::milkdrop::resolvePresetTagsForPath (
+        std::string_view (p.toRawUTF8(), p.getNumBytesAsUTF8())));
+  }
 
   std::lock_guard<std::mutex> lock(preset_paths_mutex_);
   local_preset_paths_.swapWith (sortedPaths);
   local_preset_tags_.swap (resolvedTags);
+  ++local_catalog_gen_;
   standalone_catalog_scanned_ = true;
 }
 
@@ -3352,11 +3375,16 @@ void MilkdropModule::GLView::SetTestCatalog (const juce::StringArray& paths, int
   std::vector<uint32_t> tags;
   tags.reserve ((size_t) paths.size());
   for (int i = 0; i < paths.size(); ++i)
-    tags.push_back (y2k::milkdrop::resolvePresetTagsForPath (paths[i].toStdString()));
+  {
+    const auto& p = paths[i];
+    tags.push_back (y2k::milkdrop::resolvePresetTagsForPath (
+        std::string_view (p.toRawUTF8(), p.getNumBytesAsUTF8())));
+  }
 
   std::lock_guard<std::mutex> lock (preset_paths_mutex_);
   local_preset_paths_ = paths;
   local_preset_tags_  = std::move (tags);
+  ++local_catalog_gen_;
   test_catalog_override_      = true;
   standalone_catalog_scanned_ = true;
   const int clamped = paths.isEmpty() ? -1 : juce::jlimit (0, paths.size() - 1, initialIndex);
@@ -4780,34 +4808,118 @@ int MilkdropModule::GLView::GetTotalPresetCount() const {
 
 int MilkdropModule::GLView::GetFilteredPresetCount() const {
   const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  const uint32_t mask     = owner_.filterTagMask_.load (std::memory_order_acquire);
+  const bool     matchAll = owner_.filterMatchAll_.load (std::memory_order_acquire);
   if (use_local) {
     EnsureStandaloneCatalogScanned();
     std::lock_guard<std::mutex> lock (preset_paths_mutex_);
-    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
     if (mask == 0u)
       return local_preset_paths_.size();
-    return y2k::milkdrop::countFilteredPresets (
-        local_preset_tags_, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+    if (cached_local_count_gen_ == local_catalog_gen_
+        && cached_local_count_mask_ == mask
+        && cached_local_count_all_ == matchAll)
+      return cached_local_count_val_;
+    cached_local_count_val_  = y2k::milkdrop::countFilteredPresets (local_preset_tags_, mask, matchAll);
+    cached_local_count_gen_  = local_catalog_gen_;
+    cached_local_count_mask_ = mask;
+    cached_local_count_all_  = matchAll;
+    return cached_local_count_val_;
   }
-  if (owner_.editor_ != nullptr)
-    return owner_.editor_->GetMilkdropFilteredPresetCount();
+  if (owner_.editor_ != nullptr) {
+    const int      total   = owner_.editor_->GetMilkdropTotalPresets();
+    const bool     inLike  = owner_.editor_->IsMilkdropUseLikeLibrary();
+    const uint32_t likeGen = owner_.like_state_gen_.load (std::memory_order_acquire);
+    const auto     nowMs   = juce::Time::getMillisecondCounter();
+    if (mask == 0u)
+      return total;
+    {
+      std::lock_guard<std::mutex> lock (ext_filter_cache_mutex_);
+      if (ext_count_cache_.valid
+          && ext_count_cache_.total == total
+          && ext_count_cache_.inLike == inLike
+          && ext_count_cache_.mask == mask
+          && ext_count_cache_.all == matchAll
+          && ext_count_cache_.likeGen == likeGen
+          && (nowMs - ext_count_cache_.ms) < 120u)
+        return ext_count_cache_.val;
+    }
+    const int counted = owner_.editor_->GetMilkdropFilteredPresetCount();
+    {
+      std::lock_guard<std::mutex> lock (ext_filter_cache_mutex_);
+      ext_count_cache_.valid   = true;
+      ext_count_cache_.total   = total;
+      ext_count_cache_.inLike  = inLike;
+      ext_count_cache_.mask    = mask;
+      ext_count_cache_.all     = matchAll;
+      ext_count_cache_.likeGen = likeGen;
+      ext_count_cache_.ms      = nowMs;
+      ext_count_cache_.val     = counted;
+    }
+    return counted;
+  }
   return 0;
 }
 
 int MilkdropModule::GLView::GetCurrentFilteredPosition() const {
   const bool use_local = owner_.usesLocalFloatingGl() || owner_.editor_ == nullptr || test_catalog_override_;
+  const uint32_t mask     = owner_.filterTagMask_.load (std::memory_order_acquire);
+  const bool     matchAll = owner_.filterMatchAll_.load (std::memory_order_acquire);
   if (use_local) {
     EnsureStandaloneCatalogScanned();
     const int cur = GetCurrentPresetIndex();
     std::lock_guard<std::mutex> lock (preset_paths_mutex_);
-    const uint32_t mask = owner_.filterTagMask_.load (std::memory_order_acquire);
     if (mask == 0u)
       return (cur >= 0 && cur < local_preset_paths_.size()) ? cur : -1;
-    return y2k::milkdrop::rawIndexToFilteredPosition (
-        local_preset_tags_, cur, mask, owner_.filterMatchAll_.load (std::memory_order_acquire));
+    if (cached_local_pos_gen_ == local_catalog_gen_
+        && cached_local_pos_mask_ == mask
+        && cached_local_pos_all_ == matchAll
+        && cached_local_pos_raw_ == cur)
+      return cached_local_pos_val_;
+    cached_local_pos_val_  = y2k::milkdrop::rawIndexToFilteredPosition (local_preset_tags_, cur, mask, matchAll);
+    cached_local_pos_gen_  = local_catalog_gen_;
+    cached_local_pos_mask_ = mask;
+    cached_local_pos_all_  = matchAll;
+    cached_local_pos_raw_  = cur;
+    return cached_local_pos_val_;
   }
-  if (owner_.editor_ != nullptr)
-    return owner_.editor_->GetMilkdropCurrentFilteredPosition();
+  if (owner_.editor_ != nullptr) {
+    const int      total   = owner_.editor_->GetMilkdropTotalPresets();
+    const bool     inLike  = owner_.editor_->IsMilkdropUseLikeLibrary();
+    const int      cur     = owner_.editor_->GetMilkdropCurrentPresetIndex();
+    const uint32_t curTags = owner_.editor_->GetMilkdropCurrentPresetTags();
+    const uint32_t likeGen = owner_.like_state_gen_.load (std::memory_order_acquire);
+    const auto     nowMs   = juce::Time::getMillisecondCounter();
+    if (mask == 0u)
+      return (cur >= 0 && cur < total) ? cur : -1;
+    {
+      std::lock_guard<std::mutex> lock (ext_filter_cache_mutex_);
+      if (ext_pos_cache_.valid
+          && ext_pos_cache_.raw == cur
+          && ext_pos_cache_.tags == curTags
+          && ext_pos_cache_.total == total
+          && ext_pos_cache_.inLike == inLike
+          && ext_pos_cache_.mask == mask
+          && ext_pos_cache_.all == matchAll
+          && ext_pos_cache_.likeGen == likeGen
+          && (nowMs - ext_pos_cache_.ms) < 120u)
+        return ext_pos_cache_.val;
+    }
+    const int pos = owner_.editor_->GetMilkdropCurrentFilteredPosition();
+    {
+      std::lock_guard<std::mutex> lock (ext_filter_cache_mutex_);
+      ext_pos_cache_.valid   = true;
+      ext_pos_cache_.total   = total;
+      ext_pos_cache_.inLike  = inLike;
+      ext_pos_cache_.mask    = mask;
+      ext_pos_cache_.all     = matchAll;
+      ext_pos_cache_.likeGen = likeGen;
+      ext_pos_cache_.raw     = cur;
+      ext_pos_cache_.tags    = curTags;
+      ext_pos_cache_.ms      = nowMs;
+      ext_pos_cache_.val     = pos;
+    }
+    return pos;
+  }
   return -1;
 }
 
@@ -4960,16 +5072,24 @@ void MilkdropModule::GLView::timerCallback() {
     const int curIdx      = curFocused ? GetCurrentPresetIndex()   : st.presetIndex;
     const int curTotal    = curFocused ? GetTotalPresetCount()     : st.presetTotal;
     const int curFiltered = curFocused ? GetFilteredPresetCount()  : st.filteredCount;
+    const bool curToyActive = (owner_.toyState != nullptr && ! owner_.toyState->actors.empty());
 
     const bool needRepaint = (! st.ready)
-                          || (owner_.isFloating() && curFocused)
                           || (curFocused != st.focused)
                           || (curExportBusy != st.exportBusy)
                           || (curTransparentHidden != st.transparentHidden)
                           || (curInLikeLib != st.inLikeLib)
+                          || (owner_.isAutoMode_ != st.autoMode)
+                          || (owner_.isAutoRowExpanded_ != st.autoRowExpanded)
+                          || (owner_.isColorPanelOpen_ != st.colorPanelOpen)
+                          || (owner_.isEffectsPanelOpen_ != st.effectsPanelOpen)
+                          || (owner_.isWavePanelOpen_ != st.wavePanelOpen)
+                          || (owner_.isTweakPanelOpen_ != st.tweakPanelOpen)
                           || (owner_.isFilterPanelOpen_ != st.filterPanelOpen)
                           || (owner_.filterTagMask_.load (std::memory_order_acquire) != st.filterMask)
                           || (owner_.filterMatchAll_.load (std::memory_order_acquire) != st.filterMatchAll)
+                          || curToyActive
+                          || (curToyActive != st.toyActive)
                           || (curLastSwitch != st.lastSwitchMs)
                           || curLoading
                           || (curLoading != st.loadingActive)
@@ -4983,9 +5103,16 @@ void MilkdropModule::GLView::timerCallback() {
     st.loadingActive     = curLoading;
     st.transparentHidden = curTransparentHidden;
     st.inLikeLib         = curInLikeLib;
+    st.autoMode          = owner_.isAutoMode_;
+    st.autoRowExpanded   = owner_.isAutoRowExpanded_;
+    st.colorPanelOpen    = owner_.isColorPanelOpen_;
+    st.effectsPanelOpen  = owner_.isEffectsPanelOpen_;
+    st.wavePanelOpen     = owner_.isWavePanelOpen_;
+    st.tweakPanelOpen    = owner_.isTweakPanelOpen_;
     st.filterPanelOpen   = owner_.isFilterPanelOpen_;
     st.filterMask        = owner_.filterTagMask_.load (std::memory_order_acquire);
     st.filterMatchAll    = owner_.filterMatchAll_.load (std::memory_order_acquire);
+    st.toyActive         = curToyActive;
     st.lastSwitchMs      = curLastSwitch;
     if (curFocused) {
       st.presetIndex   = curIdx;
@@ -6021,6 +6148,8 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
             || isWavePanelOpen_ || isTweakPanelOpen_ || isFilterPanelOpen_)
         {
             repaint();
+            if (usesLocalFloatingGl() && glView != nullptr)
+                glView->repaint();
         }
     }
     else
@@ -6192,11 +6321,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                             "Left / Right / Space preset shortcuts are disabled. Click to re-enable."));
             case OverlayButton::kLike:
             {
-                bool liked = false;
-                const auto path = glView->GetCurrentPresetFilePath();
-                if (path.isNotEmpty())
-                    liked = FindMilkdropLikeDirForModule()
-                                .getChildFile (juce::File (path).getFileName()).existsAsFile();
+                const bool liked = isCurrentPresetLikedCached();
                 return tip (liked ? make ("Liked", "This preset is in your Likes. Click to remove it.")
                                   : make ("Like", "Save this preset to your Likes so you can browse "
                                                   "your favourites only."));
@@ -6600,19 +6725,72 @@ namespace
 // 控制栏文字按钮统一宽度（auto / theme / color / effects / wave / tweak / reset / keys）：
 //   按当前语言的按钮文本测量（中文模式下"主题/颜色/效果/波形/画面/重置/自动/键盘"两字等宽，
 //   按钮不再长短不一），与绘制处 getFont(8.0f, bold) 同字体同字号。
+namespace
+{
+    struct OverlayBtnWidthCache
+    {
+        bool         valid        = false;
+        juce::uint32 appGen       = 0;
+        juce::uint32 fontGen      = 0;
+        juce::uint32 langGen      = 0;
+        int          skinId       = -1;
+        int          frameStyle   = -1;
+        int          uiScalePerm  = 0;
+        int          textBtnW     = 32;
+        int          filterLabelW = 48;
+    };
+
+    const OverlayBtnWidthCache& getCachedOverlayBtnWidths()
+    {
+        thread_local OverlayBtnWidthCache cache;
+        const auto appGen   = PinkXP::getAppearanceGeneration();
+        const auto fontGen  = PinkXP::getFontGeneration();
+        const auto langGen  = y2k::i18n::getGeneration();
+        const int  skinId   = (int) PinkXP::getCurrentSkin();
+        const int  frameSt  = (int) PinkXP::getSkinTokens().frameStyle;
+        const int  scalePrm = juce::roundToInt (PinkXP::uiScale() * 1000.0f);
+
+        if (cache.valid
+            && cache.appGen == appGen
+            && cache.fontGen == fontGen
+            && cache.langGen == langGen
+            && cache.skinId == skinId
+            && cache.frameStyle == frameSt
+            && cache.uiScalePerm == scalePrm)
+        {
+            return cache;
+        }
+
+       #ifdef Y2KMETER_MILKDROP_ONLY
+        static const char* const kLabels[] = { "filter", "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
+       #else
+        static const char* const kLabels[] = { "filter", "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
+       #endif
+        const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
+
+        int w = 32;
+        for (const auto* t : kLabels)
+            w = juce::jmax (w, juce::GlyphArrangement::getStringWidthInt (font, y2k::tr (t)) + 8);
+
+        const auto filterFull = y2k::tr ("filter") + ":" + juce::String (y2k::milkdrop::kFilterChipCount);
+        const int filterW = juce::GlyphArrangement::getStringWidthInt (font, filterFull) + 8;
+
+        cache.valid        = true;
+        cache.appGen       = appGen;
+        cache.fontGen      = fontGen;
+        cache.langGen      = langGen;
+        cache.skinId       = skinId;
+        cache.frameStyle   = frameSt;
+        cache.uiScalePerm  = scalePrm;
+        cache.textBtnW     = w;
+        cache.filterLabelW = filterW;
+        return cache;
+    }
+}
+
 int MilkdropModule::overlayTextBtnWidth()
 {
-   #ifdef Y2KMETER_MILKDROP_ONLY
-    static const char* const kLabels[] = { "filter", "auto", "color", "effects", "wave", "tweak", "reset", "keys" };
-   #else
-    static const char* const kLabels[] = { "filter", "auto", "theme", "color", "effects", "wave", "tweak", "reset", "keys" };
-   #endif
-    const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
-
-    int w = 32;   // 最小宽度（图标按钮 22 + 余量）
-    for (const auto* t : kLabels)
-        w = juce::jmax (w, juce::GlyphArrangement::getStringWidthInt (font, y2k::tr (t)) + 8);
-    return w;
+    return getCachedOverlayBtnWidths().textBtnW;
 }
 
 juce::Rectangle<int> MilkdropModule::getOverlayBounds(juce::Rectangle<int> content) const
@@ -6648,10 +6826,8 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
    #endif
     constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
     constexpr int kOtherTextBtns = kNumTextBtns - 1;
-    const auto font = PinkXP::getFont (8.0f, juce::Font::bold);
     // Reserve room for the count without shifting buttons when tags are toggled.
-    const int filterLabelW = juce::GlyphArrangement::getStringWidthInt (
-        font, overlayFilterLabel (y2k::milkdrop::kFilterChipCount)) + 8;
+    const int filterLabelW = getCachedOverlayBtnWidths().filterLabelW;
 
     // 窄宽模式：自动换行为清晰 2 行布局 (#20.1)
     if (overlay.getWidth() < kTwoRowMinWidth && overlay.getHeight() >= 50)
@@ -8026,6 +8202,33 @@ MilkdropModule::OverlayButton MilkdropModule::hitTestLibraryButton(
     return OverlayButton::kNone;
 }
 
+bool MilkdropModule::isCurrentPresetLikedCached() const
+{
+    if (glView == nullptr)
+        return false;
+    const juce::String path = glView->GetCurrentPresetFilePath();
+    if (path.isEmpty())
+        return false;
+
+    const uint32_t gen   = like_state_gen_.load (std::memory_order_acquire);
+    const auto     nowMs = juce::Time::getMillisecondCounter();
+    if (cached_like_probe_gen_ == gen
+        && cached_like_probe_path_ == path
+        && (nowMs - cached_like_probe_ms_) < 500u)
+    {
+        return cached_like_probe_val_;
+    }
+
+    const bool exists = FindMilkdropLikeDirForModule()
+                            .getChildFile (juce::File (path).getFileName())
+                            .existsAsFile();
+    cached_like_probe_path_ = path;
+    cached_like_probe_ms_   = nowMs;
+    cached_like_probe_gen_  = gen;
+    cached_like_probe_val_  = exists;
+    return exists;
+}
+
 void MilkdropModule::executeLibraryAction(OverlayButton btn)
 {
     if (glView == nullptr || editor_ == nullptr)
@@ -8048,6 +8251,7 @@ void MilkdropModule::executeLibraryAction(OverlayButton btn)
         {
             // 已收藏 → 取消收藏：删除收藏库内的对应预设文件。
             dst.deleteFile();
+            like_state_gen_.fetch_add (1u, std::memory_order_acq_rel);
             // 若当前浏览的是收藏库，该预设已从列表中移除，需重扫并切换到下一个；
             // 若仍在内置库，仅删除收藏副本，内置列表不变，无需重扫。
             if (editor_->IsMilkdropUseLikeLibrary())
@@ -8059,11 +8263,13 @@ void MilkdropModule::executeLibraryAction(OverlayButton btn)
             if (!likeDir.exists())
                 likeDir.createDirectory();
             src.copyFileTo(dst);
+            like_state_gen_.fetch_add (1u, std::memory_order_acq_rel);
         }
     }
     else if (btn == OverlayButton::kLibraryToggle)
     {
         // 切换预设库（内置库 ↔ 收藏库）。
+        like_state_gen_.fetch_add (1u, std::memory_order_acq_rel);
         glView->RequestLibraryToggle();
     }
 }
@@ -8075,13 +8281,7 @@ void MilkdropModule::paintLibraryButtons(juce::Graphics& g, juce::Rectangle<int>
         return;
 
     // 收藏按钮：当前预设已收藏时显示按下态（再次点击取消收藏）。
-    const bool liked = [&]() {
-        if (glView == nullptr) return false;
-        const juce::String path = glView->GetCurrentPresetFilePath();
-        if (path.isEmpty()) return false;
-        return FindMilkdropLikeDirForModule()
-            .getChildFile(juce::File(path).getFileName()).existsAsFile();
-    }();
+    const bool liked = isCurrentPresetLikedCached();
 
     // 切换按钮：当前浏览收藏库时显示按下态。
     const bool inLikeLib = (editor_ != nullptr) && editor_->IsMilkdropUseLikeLibrary();

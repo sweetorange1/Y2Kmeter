@@ -147,5 +147,16 @@ private:
     int  themeSubToken     = -1;
     int  chromaRevealToken = -1;
 
+    Display              lastPaintedDisplay_         = Display::history;
+    juce::Rectangle<int> lastPaintedInstrument_;
+    bool                 lastPaintedInstrumentValid_ = false;
+    bool                 lastPaintedHistoryAllZero_  = false;
+    int                  lastPaintedHistoryFilled_   = -1;
+    bool                 lastPaintedDigitalSilent_   = false;
+    int                  lastPaintedDigitalPk0_      = -2;
+    int                  lastPaintedDigitalPk1_      = -2;
+    float                lastPaintedNeedleL_         = -1.0f;
+    float                lastPaintedNeedleR_         = -1.0f;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RecorderModule)
 };

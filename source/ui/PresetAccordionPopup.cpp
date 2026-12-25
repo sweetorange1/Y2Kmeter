@@ -1311,67 +1311,110 @@ PresetAccordionPopup::~PresetAccordionPopup()
 
 juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
 {
-    const auto utilFont   = PinkXP::getNoteFont (11.8f, juce::Font::bold);
-    const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
-    const auto subFont    = PinkXP::getNoteFont (12.0f, juce::Font::plain);
-
-    int maxTextW = PinkXP::ui (250);
+    uint64_t contentHash = 14695981039346656037ull;
+    auto mixHash = [&contentHash] (uint64_t v) noexcept
+    {
+        contentHash ^= v;
+        contentHash *= 1099511628211ull;
+    };
+    mixHash ((uint64_t) state_.utilityItems.size());
     for (const auto& u : state_.utilityItems)
     {
-        const int w = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (52);
-        maxTextW = juce::jmax (maxTextW, w);
+        mixHash ((uint64_t) u.label.hashCode64());
+        mixHash ((uint64_t) u.icon);
     }
-    if (! state_.backdropItems.empty())
-    {
-        const int bw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.backdropGroupTitle, utilFont)) + PinkXP::ui (110);
-        maxTextW = juce::jmax (maxTextW, bw);
-        for (const auto& bi : state_.backdropItems)
-        {
-            const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (bi.label, subFont)) + PinkXP::ui (88);
-            maxTextW = juce::jmax (maxTextW, iw);
-        }
-    }
+    mixHash ((uint64_t) state_.backdropItems.size());
+    mixHash ((uint64_t) state_.backdropGroupTitle.hashCode64());
+    for (const auto& bi : state_.backdropItems)
+        mixHash ((uint64_t) bi.label.hashCode64());
+    mixHash ((uint64_t) state_.groups.size());
     for (const auto& g : state_.groups)
     {
-        const juce::String hdr = g.title + " (" + juce::String ((int) g.items.size()) + ")";
-        const int gw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hdr, groupFont)) + PinkXP::ui (84);
-        maxTextW = juce::jmax (maxTextW, gw);
+        mixHash ((uint64_t) g.title.hashCode64());
+        mixHash ((uint64_t) g.items.size());
         for (const auto& it : g.items)
-        {
-            const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (it.label, subFont)) + PinkXP::ui (68);
-            maxTextW = juce::jmax (maxTextW, iw);
-        }
+            mixHash ((uint64_t) it.label.hashCode64());
     }
 
-    const int w = juce::jlimit (PinkXP::ui (kMinPopupW), PinkXP::ui (kMaxPopupW), maxTextW + kBorderPx * 2 + kPadPx * 2);
-    const int innerW = juce::jmax (40, w - (kBorderPx + kPadPx) * 2);
-    const int colGap = PinkXP::ui (4);
-    const int colW   = (innerW - colGap) / 2;
-    const int utilH  = PinkXP::ui (state_.utilityItems.size() >= 4 ? 26 : kUtilRowH);
+    const juce::uint32 curAppGen  = PinkXP::getAppearanceGeneration();
+    const juce::uint32 curFontGen = PinkXP::getFontGeneration();
+    const juce::uint32 curLangGen = y2k::i18n::getGeneration();
+    const float        curUiScale = PinkXP::uiScale();
+    const int utilH   = PinkXP::ui (state_.utilityItems.size() >= 4 ? 26 : kUtilRowH);
     const int utilGap = PinkXP::ui (2);
 
-    auto utilNeedW = [&] (const PresetAccordionItem& u) -> int
+    int w = cachedIdealWidth_;
+    int totalH = cachedIdealUtilBlockH_;
+    if (w <= 0 || cachedIdealContentHash_ != contentHash
+        || cachedIdealAppGen_ != curAppGen
+        || cachedIdealFontGen_ != curFontGen || cachedIdealLangGen_ != curLangGen
+        || cachedIdealUiScale_ != curUiScale)
     {
-        return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (34);
-    };
+        const auto utilFont   = PinkXP::getNoteFont (11.8f, juce::Font::bold);
+        const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+        const auto subFont    = PinkXP::getNoteFont (12.0f, juce::Font::plain);
 
-    int totalH = kBorderPx * 2 + kPadPx * 2;
-    for (int ui = 0; ui < (int) state_.utilityItems.size();)
-    {
-        const auto& u0 = state_.utilityItems[(size_t) ui];
-        const bool canPair = state_.utilityItems.size() >= 4
-                          && u0.icon != PresetAccordionIcon::restorePrevious
-                          && u0.icon != PresetAccordionIcon::exportVideo
-                          && (ui + 1) < (int) state_.utilityItems.size()
-                          && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::restorePrevious
-                          && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::exportVideo
-                          && utilNeedW (u0) <= colW
-                          && utilNeedW (state_.utilityItems[(size_t) (ui + 1)]) <= colW;
-        totalH += utilH + utilGap;
-        ui += canPair ? 2 : 1;
+        int maxTextW = PinkXP::ui (250);
+        std::vector<int> utilTextW (state_.utilityItems.size(), 0);
+        for (size_t idx = 0; idx < state_.utilityItems.size(); ++idx)
+        {
+            const int tw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.utilityItems[idx].label, utilFont));
+            utilTextW[idx] = tw;
+            maxTextW = juce::jmax (maxTextW, tw + PinkXP::ui (52));
+        }
+        if (! state_.backdropItems.empty())
+        {
+            const int bw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.backdropGroupTitle, utilFont)) + PinkXP::ui (110);
+            maxTextW = juce::jmax (maxTextW, bw);
+            for (const auto& bi : state_.backdropItems)
+            {
+                const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (bi.label, subFont)) + PinkXP::ui (88);
+                maxTextW = juce::jmax (maxTextW, iw);
+            }
+        }
+        for (const auto& g : state_.groups)
+        {
+            const juce::String hdr = g.title + " (" + juce::String ((int) g.items.size()) + ")";
+            const int gw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hdr, groupFont)) + PinkXP::ui (84);
+            maxTextW = juce::jmax (maxTextW, gw);
+            for (const auto& it : g.items)
+            {
+                const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (it.label, subFont)) + PinkXP::ui (68);
+                maxTextW = juce::jmax (maxTextW, iw);
+            }
+        }
+
+        w = juce::jlimit (PinkXP::ui (kMinPopupW), PinkXP::ui (kMaxPopupW), maxTextW + kBorderPx * 2 + kPadPx * 2);
+        const int innerW = juce::jmax (40, w - (kBorderPx + kPadPx) * 2);
+        const int colGap = PinkXP::ui (4);
+        const int colW   = (innerW - colGap) / 2;
+
+        totalH = kBorderPx * 2 + kPadPx * 2;
+        for (int ui = 0; ui < (int) state_.utilityItems.size();)
+        {
+            const auto& u0 = state_.utilityItems[(size_t) ui];
+            const bool canPair = state_.utilityItems.size() >= 4
+                              && u0.icon != PresetAccordionIcon::restorePrevious
+                              && u0.icon != PresetAccordionIcon::exportVideo
+                              && (ui + 1) < (int) state_.utilityItems.size()
+                              && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::restorePrevious
+                              && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::exportVideo
+                              && (utilTextW[(size_t) ui] + PinkXP::ui (34)) <= colW
+                              && (utilTextW[(size_t) (ui + 1)] + PinkXP::ui (34)) <= colW;
+            totalH += utilH + utilGap;
+            ui += canPair ? 2 : 1;
+        }
+        if (! state_.utilityItems.empty())
+            totalH -= utilGap;
+
+        cachedIdealContentHash_ = contentHash;
+        cachedIdealAppGen_      = curAppGen;
+        cachedIdealFontGen_     = curFontGen;
+        cachedIdealLangGen_     = curLangGen;
+        cachedIdealUiScale_     = curUiScale;
+        cachedIdealWidth_       = w;
+        cachedIdealUtilBlockH_  = totalH;
     }
-    if (! state_.utilityItems.empty())
-        totalH -= utilGap;
 
     if (! state_.backdropItems.empty())
     {
@@ -2211,7 +2254,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
     if (! scrollTools_)
         paintTools (g);
 
-    if (! searchBarBounds_.isEmpty())
+    if (! searchBarBounds_.isEmpty() && g.clipRegionIntersects (searchBarBounds_.expanded (2)))
     {
         skin.well (g, searchBarBounds_, searchEditor_ != nullptr && searchEditor_->hasKeyboardFocus (true));
         const auto lensSlot = searchBarBounds_.withWidth (PinkXP::ui (22));
@@ -2243,6 +2286,8 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
         const auto& cell = utilCells_[(size_t) ui];
         const auto& u    = cell.item;
         const auto  rc   = cell.bounds;
+        if (! g.clipRegionIntersects (rc.expanded (2)))
+            continue;
 
         int matchingRowIdx = -1;
         for (int ri = 0; ri < (int) rowLayouts_.size(); ++ri)
@@ -2386,6 +2431,8 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                 if (rl.row.kind != PresetAccordionVisibleRow::Kind::backdropItem)
                     continue;
                 const auto rc    = rl.bounds;
+                if (! g.clipRegionIntersects (rc.expanded (2)))
+                    continue;
                 const bool flyoutActive = (rl.row.icon == PresetAccordionIcon::backdropOptions
                                            && isBackdropOptionsFlyoutVisibleForTest());
                 const bool isHot = rl.row.enabled && (ri == hoveredRow_ || ri == state_.focusedRowIndex);
@@ -2634,6 +2681,35 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
     }
 }
 
+void PresetAccordionPopup::repaintInteractiveSlot (int rowIdx, int utilIdx)
+{
+    auto dirtyRect = [this] (juce::Rectangle<int> rc, bool inSticky)
+    {
+        if (rc.isEmpty())
+            return;
+        const auto padded = rc.expanded (2);
+        if (inSticky)
+            repaint (padded);
+        else if (listContent_ != nullptr)
+            listContent_->repaint (padded);
+    };
+
+    if (utilIdx >= 0 && utilIdx < (int) utilCells_.size())
+        dirtyRect (utilCells_[(size_t) utilIdx].bounds, ! scrollTools_);
+
+    if (rowIdx >= 0 && rowIdx < (int) rowLayouts_.size())
+    {
+        const auto& rl = rowLayouts_[(size_t) rowIdx];
+        dirtyRect (rl.bounds, rl.inStickyHeader);
+        if (rl.row.kind == PresetAccordionVisibleRow::Kind::utilityItem)
+        {
+            for (const auto& cell : utilCells_)
+                if (cell.utilIndex == rl.row.itemIndex)
+                    dirtyRect (cell.bounds, ! scrollTools_);
+        }
+    }
+}
+
 void PresetAccordionPopup::handlePointerMove (juce::Point<int> popupPt)
 {
     const bool onClear = searchClearBtnBounds_.contains (popupPt);
@@ -2646,15 +2722,28 @@ void PresetAccordionPopup::handlePointerMove (juce::Point<int> popupPt)
     const int idx     = rowIndexAt (popupPt);
     if (idx != hoveredRow_ || utilIdx != hoveredHeaderUtilIdx_)
     {
+        const int  prevRow        = hoveredRow_;
+        const int  prevFocus      = state_.focusedRowIndex;
+        const int  prevUtil       = hoveredHeaderUtilIdx_;
+        const bool wasFlyoutShown = isBackdropOptionsFlyoutVisibleForTest();
+
         hoveredRow_           = idx;
         hoveredHeaderUtilIdx_ = utilIdx;
         if (idx >= 0 && idx < (int) rowLayouts_.size() && rowLayouts_[(size_t) idx].row.enabled)
             state_.focusedRowIndex = idx;
         updateHoverWireframePreview();
         updateHoverBackdropOptionsFlyout();
-        repaint();
-        if (listContent_ != nullptr)
-            listContent_->repaint();
+
+        repaintInteractiveSlot (prevRow, prevUtil);
+        if (prevFocus != prevRow)
+            repaintInteractiveSlot (prevFocus, -1);
+        repaintInteractiveSlot (hoveredRow_, hoveredHeaderUtilIdx_);
+        if (wasFlyoutShown != isBackdropOptionsFlyoutVisibleForTest())
+        {
+            for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+                if (rowLayouts_[(size_t) i].row.icon == PresetAccordionIcon::backdropOptions)
+                    repaintInteractiveSlot (i, -1);
+        }
     }
 }
 
@@ -2667,13 +2756,22 @@ void PresetAccordionPopup::handlePointerExit()
     }
     if (hoveredRow_ != -1 || hoveredHeaderUtilIdx_ != -1)
     {
+        const int  prevRow        = hoveredRow_;
+        const int  prevUtil       = hoveredHeaderUtilIdx_;
+        const bool wasFlyoutShown = isBackdropOptionsFlyoutVisibleForTest();
+
         hoveredRow_           = -1;
         hoveredHeaderUtilIdx_ = -1;
         updateHoverWireframePreview();
         updateHoverBackdropOptionsFlyout();
-        repaint();
-        if (listContent_ != nullptr)
-            listContent_->repaint();
+
+        repaintInteractiveSlot (prevRow, prevUtil);
+        if (wasFlyoutShown != isBackdropOptionsFlyoutVisibleForTest())
+        {
+            for (int i = 0; i < (int) rowLayouts_.size(); ++i)
+                if (rowLayouts_[(size_t) i].row.icon == PresetAccordionIcon::backdropOptions)
+                    repaintInteractiveSlot (i, -1);
+        }
     }
 }
 
@@ -2828,7 +2926,6 @@ void PresetAccordionPopup::mouseWheelMove (const juce::MouseEvent& e, const juce
         listViewport_->setViewPosition (0, next);
         updateHoverWireframePreview();
         updateHoverBackdropOptionsFlyout();
-        repaint();
         listContent_->repaint();
     }
 }

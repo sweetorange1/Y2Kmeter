@@ -41,55 +41,93 @@ namespace
         return p;
     }
 
-    // 主题 → 画布喷泉池（附录 A.2）
-    juce::Array<EmojiId> poolFor (PinkXP::ThemeId id)
+    struct EmojiPoolView
+    {
+        const EmojiId* data = nullptr;
+        int             num  = 0;
+
+        bool    isEmpty() const noexcept { return num <= 0; }
+        int     size() const noexcept    { return num; }
+        EmojiId operator[] (int i) const noexcept { return data[i]; }
+    };
+
+    // 主题 → 画布喷泉池（附录 A.2，零堆分配静态常量表）
+    EmojiPoolView poolFor (PinkXP::ThemeId id) noexcept
     {
         using T = PinkXP::ThemeId;
-        juce::Array<EmojiId> p;
+        static constexpr EmojiId kBlackPink[] = {
+            EmojiId::Heart, EmojiId::SparklingHeart, EmojiId::Star,
+            EmojiId::Butterfly, EmojiId::Bolt, EmojiId::Cherry,
+            EmojiId::Vhs, EmojiId::Sparkles, EmojiId::Cd, EmojiId::BlackHeart
+        };
+        static constexpr EmojiId kBubblegum[] = {
+            EmojiId::SparklingHeart, EmojiId::Strawberry, EmojiId::Ribbon,
+            EmojiId::Lollipop, EmojiId::Candy, EmojiId::Blossom, EmojiId::Star
+        };
+        static constexpr EmojiId kStarlight[] = {
+            EmojiId::Star, EmojiId::Moon, EmojiId::Earth, EmojiId::Sparkles,
+            EmojiId::Dizzy, EmojiId::Comet, EmojiId::ShootingStar
+        };
+        static constexpr EmojiId kCyberLilac[] = {
+            EmojiId::Alien, EmojiId::Bolt, EmojiId::Cd, EmojiId::CrystalBall,
+            EmojiId::Headphone, EmojiId::Joystick, EmojiId::SpaceInvader
+        };
+        static constexpr EmojiId kTangerinePop[] = {
+            EmojiId::Orange, EmojiId::Sun, EmojiId::IceCream,
+            EmojiId::Sunglasses, EmojiId::Cocktail, EmojiId::Umbrella
+        };
+        static constexpr EmojiId kAquaPearl[] = {
+            EmojiId::Shell, EmojiId::Drop, EmojiId::Fish, EmojiId::OceanWave,
+            EmojiId::Dolphin, EmojiId::Crab
+        };
+        static constexpr EmojiId kMatchaSoda[] = {
+            EmojiId::CupWithStraw, EmojiId::Leaf, EmojiId::GreenApple,
+            EmojiId::Tea, EmojiId::Herb, EmojiId::Clover
+        };
+        static constexpr EmojiId kJungle[] = {
+            EmojiId::Leaf, EmojiId::Frog, EmojiId::Butterfly,
+            EmojiId::Mushroom, EmojiId::PalmTree, EmojiId::Lizard
+        };
+        static constexpr EmojiId kWinXP[] = {
+            EmojiId::Floppy, EmojiId::Cd, EmojiId::Mouse, EmojiId::Hourglass,
+            EmojiId::Folder, EmojiId::Desktop, EmojiId::Laptop
+        };
+        static constexpr EmojiId kCrimsonNoir[] = {
+            EmojiId::Skull, EmojiId::Bat, EmojiId::Rose,
+            EmojiId::WiltedRose, EmojiId::Spider, EmojiId::BlackHeart
+        };
+        static constexpr EmojiId kMonoGrey[] = {
+            EmojiId::BlackSquare, EmojiId::WhiteSquare, EmojiId::ButtonSquare,
+            EmojiId::FrameSquare, EmojiId::Plus, EmojiId::Check
+        };
+        static constexpr EmojiId kDefaultPool[] = {
+            EmojiId::Heart, EmojiId::SparklingHeart, EmojiId::Star, EmojiId::GlowStar,
+            EmojiId::Sparkles, EmojiId::Note, EmojiId::Notes, EmojiId::Sunglasses,
+            EmojiId::HeartEyes, EmojiId::Dizzy, EmojiId::Fire, EmojiId::PartyPopper, EmojiId::Gem
+        };
+
+        auto makeView = [] (const auto& arr) noexcept -> EmojiPoolView
+        {
+            return { arr, (int) (sizeof (arr) / sizeof (arr[0])) };
+        };
+
         switch (id)
         {
-            case T::blackPink:
-                return { EmojiId::Heart, EmojiId::SparklingHeart, EmojiId::Star,
-                         EmojiId::Butterfly, EmojiId::Bolt, EmojiId::Cherry,
-                         EmojiId::Vhs, EmojiId::Sparkles, EmojiId::Cd, EmojiId::BlackHeart };
-            case T::bubblegum:
-                return { EmojiId::SparklingHeart, EmojiId::Strawberry, EmojiId::Ribbon,
-                         EmojiId::Lollipop, EmojiId::Candy, EmojiId::Blossom, EmojiId::Star };
-            case T::starlight:
-                return { EmojiId::Star, EmojiId::Moon, EmojiId::Earth, EmojiId::Sparkles,
-                         EmojiId::Dizzy, EmojiId::Comet, EmojiId::ShootingStar };
-            case T::cyberLilac:
-                return { EmojiId::Alien, EmojiId::Bolt, EmojiId::Cd, EmojiId::CrystalBall,
-                         EmojiId::Headphone, EmojiId::Joystick, EmojiId::SpaceInvader };
-            case T::tangerinePop:
-                return { EmojiId::Orange, EmojiId::Sun, EmojiId::IceCream,
-                         EmojiId::Sunglasses, EmojiId::Cocktail, EmojiId::Umbrella };
-            case T::aquaPearl:
-                return { EmojiId::Shell, EmojiId::Drop, EmojiId::Fish, EmojiId::OceanWave,
-                         EmojiId::Dolphin, EmojiId::Crab };
-            case T::matchaSoda:
-                return { EmojiId::CupWithStraw, EmojiId::Leaf, EmojiId::GreenApple,
-                         EmojiId::Tea, EmojiId::Herb, EmojiId::Clover };
-            case T::jungle:
-                return { EmojiId::Leaf, EmojiId::Frog, EmojiId::Butterfly,
-                         EmojiId::Mushroom, EmojiId::PalmTree, EmojiId::Lizard };
-            case T::winXP:
-                return { EmojiId::Floppy, EmojiId::Cd, EmojiId::Mouse, EmojiId::Hourglass,
-                         EmojiId::Folder, EmojiId::Desktop, EmojiId::Laptop };
-            case T::crimsonNoir:
-                return { EmojiId::Skull, EmojiId::Bat, EmojiId::Rose,
-                         EmojiId::WiltedRose, EmojiId::Spider, EmojiId::BlackHeart };
+            case T::blackPink:    return makeView (kBlackPink);
+            case T::bubblegum:    return makeView (kBubblegum);
+            case T::starlight:    return makeView (kStarlight);
+            case T::cyberLilac:   return makeView (kCyberLilac);
+            case T::tangerinePop: return makeView (kTangerinePop);
+            case T::aquaPearl:    return makeView (kAquaPearl);
+            case T::matchaSoda:   return makeView (kMatchaSoda);
+            case T::jungle:       return makeView (kJungle);
+            case T::winXP:        return makeView (kWinXP);
+            case T::crimsonNoir:  return makeView (kCrimsonNoir);
             case T::voidGrey:
-            case T::paperGrey:
-                return { EmojiId::BlackSquare, EmojiId::WhiteSquare, EmojiId::ButtonSquare,
-                         EmojiId::FrameSquare, EmojiId::Plus, EmojiId::Check };
-            default:
-                break;
+            case T::paperGrey:    return makeView (kMonoGrey);
+            default:              break;
         }
-        // custom / 未覆盖 → 通用池
-        return { EmojiId::Heart, EmojiId::SparklingHeart, EmojiId::Star, EmojiId::GlowStar,
-                 EmojiId::Sparkles, EmojiId::Note, EmojiId::Notes, EmojiId::Sunglasses,
-                 EmojiId::HeartEyes, EmojiId::Dizzy, EmojiId::Fire, EmojiId::PartyPopper, EmojiId::Gem };
+        return makeView (kDefaultPool);
     }
 }
 
@@ -584,7 +622,7 @@ static void spawnFountain (ToyDirector& dir, juce::Point<float> at, float charge
     using DP = PinkXP::DesktopPattern;
     const PinkXP::Theme& theme = PinkXP::getCurrentTheme();
     const Personality pers = personalityFor (theme.desktopPattern);
-    const juce::Array<EmojiId> pool = poolFor (theme.id);
+    const EmojiPoolView pool = poolFor (theme.id);
 
     if (pool.isEmpty())
         return;
@@ -660,7 +698,7 @@ void ToyDirector::spawnSmallBurst (juce::Point<float> at, float speedBoost)
         return;
     }
     const PinkXP::Theme& theme = PinkXP::getCurrentTheme();
-    const juce::Array<EmojiId> pool = poolFor (theme.id);
+    const EmojiPoolView pool = poolFor (theme.id);
     if (pool.isEmpty()) return;
 
     const Personality pers = personalityFor (theme.desktopPattern);

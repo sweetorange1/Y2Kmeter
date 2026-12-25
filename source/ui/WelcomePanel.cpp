@@ -425,6 +425,11 @@ void WelcomePanel::followAnchor (bool force)
     if (workspace == nullptr) return;
     auto anchor = workspace->getScreenBounds();
     if (anchor.isEmpty()) return;
+    const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+    if (! force && anchor == previousAnchor && ! previousArea.isEmpty()
+        && (juce::uint32) (nowMs - lastMonitorPollMs) < 500u)
+        return;
+    lastMonitorPollMs = nowMs;
     const auto monitor = y2k::ui::popup_guard::resolveAnchor (workspace.getComponent(), anchor);
     const auto area = monitor.logicalWorkArea;
     if (area.isEmpty()) return;
@@ -513,40 +518,65 @@ void WelcomePanel::paint (juce::Graphics& g)
     g.setColour (PinkXP::ink.withAlpha (.7f));
     g.drawRect (getLocalBounds(), 2);
     auto bar = getLocalBounds().reduced (2).removeFromTop (unit (30));
-    auto title = y2k::tr ("Y2K METER // QUICK SETUP");
-    if (page == Page::styles)
+    if (g.clipRegionIntersects (bar.expanded (2)))
     {
-        const auto names = y2k::trf ("Style: {0}", menu::currentName()) + "    /    " + menu::activePaletteLabel();
-        const juce::String prefix = setup ? "02 / 03    " : "";
-        title = prefix + names;
-        const int available = language.getX() - unit (52);
-        if (juce::GlyphArrangement::getStringWidth (PinkXP::captionFont (title, 10.5f), title) > available)
-            title = prefix + y2k::tr ("Style and palette");
+        auto title = y2k::tr ("Y2K METER // QUICK SETUP");
+        if (page == Page::styles)
+        {
+            const auto names = y2k::trf ("Style: {0}", menu::currentName()) + "    /    " + menu::activePaletteLabel();
+            const juce::String prefix = setup ? "02 / 03    " : "";
+            title = prefix + names;
+            const int available = language.getX() - unit (52);
+            if (juce::GlyphArrangement::getStringWidth (PinkXP::captionFont (title, 10.5f), title) > available)
+                title = prefix + y2k::tr ("Style and palette");
+        }
+        PinkXP::drawPinkTitleBar (g, bar, title, 10.5f);
     }
-    PinkXP::drawPinkTitleBar (g, bar, title, 10.5f);
     if (page != Page::input) return;
-    int index = 0;
-    for (const auto& text : { y2k::tr ("Sound"), y2k::tr ("Style and palette"), y2k::tr ("Scene") })
+    if (g.clipRegionIntersects (progress.expanded (2)))
     {
-        auto slot = progress.withWidth (progress.getWidth() / 3 - unit (6))
-            .translated (progress.getWidth() * index / 3, 0);
-        g.setColour (index == 0 ? PinkXP::sel : PinkXP::ink.withAlpha (.25f));
-        g.fillRect (slot.removeFromBottom (unit (3)));
-        label (g, "0" + juce::String (index + 1) + "   " + text, slot, 10.f, PinkXP::ink);
-        ++index;
+        int index = 0;
+        for (const auto& text : { y2k::tr ("Sound"), y2k::tr ("Style and palette"), y2k::tr ("Scene") })
+        {
+            auto slot = progress.withWidth (progress.getWidth() / 3 - unit (6))
+                .translated (progress.getWidth() * index / 3, 0);
+            g.setColour (index == 0 ? PinkXP::sel : PinkXP::ink.withAlpha (.25f));
+            g.fillRect (slot.removeFromBottom (unit (3)));
+            label (g, "0" + juce::String (index + 1) + "   " + text, slot, 10.f, PinkXP::ink);
+            ++index;
+        }
     }
-    auto body = heading;
-    const bool microphone = lastSource == micId;
-    label (g, microphone ? y2k::tr ("Microphone") : y2k::tr ("Play something first"),
-           body.removeFromTop (unit (32)), 18.f, PinkXP::ink);
-    label (g, microphone ? y2k::tr ("Speak into your microphone to test the input.")
-                          : y2k::tr ("Play a song or video in your usual player. Watch the meters below."),
-           body, 10.f, PinkXP::ink, juce::Justification::centredLeft, 2);
-    drawMeter (g);
-    if (failed || (! levels.audible && juce::Time::getMillisecondCounterHiRes() - waitingSince > 4000.0))
+    if (g.clipRegionIntersects (heading.expanded (2)))
+    {
+        auto body = heading;
+        const bool microphone = lastSource == micId;
+        label (g, microphone ? y2k::tr ("Microphone") : y2k::tr ("Play something first"),
+               body.removeFromTop (unit (32)), 18.f, PinkXP::ink);
+        label (g, microphone ? y2k::tr ("Speak into your microphone to test the input.")
+                              : y2k::tr ("Play a song or video in your usual player. Watch the meters below."),
+               body, 10.f, PinkXP::ink, juce::Justification::centredLeft, 2);
+    }
+    const bool showTip = failed || (! levels.audible && juce::Time::getMillisecondCounterHiRes() - waitingSince > 4000.0);
+    const bool paintMeter = g.clipRegionIntersects (meter.expanded (2));
+    const bool paintTip   = g.clipRegionIntersects (tip.expanded (2));
+    if (paintMeter)
+        drawMeter (g);
+    if (showTip && paintTip)
         label (g, failed ? y2k::tr ("Unable to play this file. Try another one.")
                          : y2k::tr ("No sound yet? Try another source or continue."),
                tip, 9.5f, PinkXP::ink);
+    if (paintMeter && paintTip)
+    {
+        lastPaintedLitL    = juce::roundToInt (44 * levels.left);
+        lastPaintedLitR    = juce::roundToInt (44 * levels.right);
+        lastPaintedAudible = levels.audible;
+        lastPaintedShowTip = showTip;
+        lastPaintedFailed  = failed;
+        lastPaintedSource  = lastSource;
+        lastPaintedAppGen  = PinkXP::getAppearanceGeneration();
+        lastPaintedFontGen = PinkXP::getFontGeneration();
+        lastPaintedLangGen = y2k::i18n::getGeneration();
+    }
 }
 
 void WelcomePanel::drawMeter (juce::Graphics& g)
@@ -625,7 +655,20 @@ void WelcomePanel::timerCallback()
         const auto now = juce::Time::getMillisecondCounterHiRes();
         levels = probe->poll (now);
         if (levels.audible) waitingSince = now;
-        repaint (meter.getUnion (tip));
+        const int  litL    = juce::roundToInt (44 * levels.left);
+        const int  litR    = juce::roundToInt (44 * levels.right);
+        const bool showTip = failed || (! levels.audible && now - waitingSince > 4000.0);
+        const auto appGen  = PinkXP::getAppearanceGeneration();
+        const auto fontGen = PinkXP::getFontGeneration();
+        const auto langGen = y2k::i18n::getGeneration();
+        if (litL != lastPaintedLitL || litR != lastPaintedLitR
+            || levels.audible != lastPaintedAudible || showTip != lastPaintedShowTip
+            || failed != lastPaintedFailed || lastSource != lastPaintedSource
+            || appGen != lastPaintedAppGen || fontGen != lastPaintedFontGen
+            || langGen != lastPaintedLangGen)
+        {
+            repaint (meter.getUnion (tip));
+        }
     }
     else if (match.getToggleState() != menu::matchColours()
              || resetButton.isEnabled() != workspace->canRestoreVisualStyle())

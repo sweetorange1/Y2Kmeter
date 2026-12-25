@@ -978,6 +978,11 @@ private:
     juce::Rectangle<int> pseudoFullScreenRectPx; // Windows：本次伪全屏提交的物理矩形（拓扑变化时用来判断是否需要重新贴合）
     juce::Rectangle<int> pseudoFullScreenWorkPx; // Windows：计算 pseudoFullScreenRectPx 时对应的原始 rcWork（避免稳态轮询重复查任务栏）
     int                  pseudoFullScreenEdgeCheckTicks = 0;
+    uint32_t             screenGuardTick_               = 0;
+    void*                uiScaleMemoHwnd_               = nullptr;
+    juce::Rectangle<int> uiScaleMemoWinPx_              {};
+    uint64_t             uiScaleMemoDispSig_            = 0;
+    juce::Rectangle<int> uiScaleMemoArea_               {};
     void checkManualResizeExitFromPseudoFullScreen() noexcept;
 
     // Windows 下强制关闭 Direct2D 渲染器的一次性 flag。
@@ -1174,6 +1179,22 @@ private:
     bool                  explicitInteractiveResizeActive_ = false;
     bool                  autoInteractiveResizeActive_     = false;
     bool                  glSwapIntervalZeroForResize_     = false;
+    bool                  titleMetricsValid_               = false;
+    juce::uint32          titleMetricsAppGen_              = 0;
+    juce::uint32          titleMetricsFontGen_             = 0;
+    juce::uint32          titleMetricsLangGen_             = 0;
+    int                   titleMetricsSkin_                = -1;
+    float                 titleMetricsUiScale_             = 0.0f;
+    int                   titleMetricsNameW_               = 0;
+    int                   titleMetricsVerBaseW_            = 0;
+    int                   titleMetricsVerW_                = 0;
+    int                   titleMetricsUrlW_                = 0;
+    int                   titleMetricsNameDy_              = 0;
+    int                   titleMetricsVerDy_               = 0;
+    int                   titleMetricsUrlDy_               = 0;
+    juce::Image           liveTitleTextSprite_;
+    int                   liveTitleTextSpriteH_            = 0;
+    juce::uint32          liveTitleTextSpriteInk_          = 0;
     juce::Point<int>      lastResizeSize_                  { 0, 0 };
     double                lastImplicitResizeMs_            = 0.0;
     AutoResizeSettleTimer autoResizeSettleTimer_           { *this };

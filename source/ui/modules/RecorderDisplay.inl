@@ -107,6 +107,18 @@ namespace recface
         Graphics::ScopedSaveState ss (g);
         g.addTransform (AffineTransform::scale (u).translated (float (r.getCentreX ()) - 54 * u,
                                                                float (r.getCentreY ()) - 12 * u));
+        static const Path segPath = []
+        {
+            Path p;
+            p.startNewSubPath (-5.12f, 0);
+            p.lineTo (-3.85f, -1.29f);
+            p.lineTo (3.85f, -1.29f);
+            p.lineTo (5.12f, 0);
+            p.lineTo (3.85f, 1.29f);
+            p.lineTo (-3.85f, 1.29f);
+            p.closeSubPath ();
+            return p;
+        }();
         float x = .25f;
         for (auto c : digits)
         {
@@ -120,16 +132,8 @@ namespace recface
             int mask = table[c - '0'];
             auto bar = [&] (float bx, float by, int index, bool rotate)
             {
-                Path p;
-                p.startNewSubPath (-5.12f, 0);
-                p.lineTo (-3.85f, -1.29f);
-                p.lineTo (3.85f, -1.29f);
-                p.lineTo (5.12f, 0);
-                p.lineTo (3.85f, 1.29f);
-                p.lineTo (-3.85f, 1.29f);
-                p.closeSubPath ();
                 g.setColour ((mask & (1 << index)) != 0 ? ink : ink.withAlpha (.065f));
-                g.fillPath (p, AffineTransform::rotation (rotate ? 1.57079633f : 0.f).translated (x + bx, by));
+                g.fillPath (segPath, AffineTransform::rotation (rotate ? 1.57079633f : 0.f).translated (x + bx, by));
             };
             bar (6.65f, 1.3f, 0, false);
             bar (12.f, 6.65f, 1, true);
@@ -223,6 +227,28 @@ namespace recface
         micro (g, dial, lengthText (seconds), 13, ink);
     }
 
+    inline int digitalSegmentCount (float gain) noexcept
+    {
+        const float levels[] = {-60, -42, -30, -18, -12, -6, -3, 0};
+        const float segments[] = {0, 8, 16, 24, 28, 32, 36, 40};
+        const float db = Decibels::gainToDecibels (gain);
+        float cells = 0;
+        for (int k = 1; k < 8 && db > levels[k - 1]; ++k)
+            cells = jmap (jmin (db, levels[k]), levels[k - 1], levels[k], segments[k - 1], segments[k]);
+        return int (std::ceil (cells));
+    }
+
+    inline float needlePositionForPower (float power) noexcept
+    {
+        const float ticks[] = {.0f, .14f, .29f, .455f, .59f, .74f, .87f, 1.f};
+        const float marks[] = {-20, -10, -7, -5, -3, 0, 2, 3};
+        const float db = Decibels::gainToDecibels (std::sqrt (jmax (0.f, power))) + 18.f;
+        float position = 0;
+        for (int i = 1; i < 8 && db > marks[i - 1]; ++i)
+            position = jmap (jmin (db, marks[i]), marks[i - 1], marks[i], ticks[i - 1], ticks[i]);
+        return position;
+    }
+
     void digital (Graphics& g, Box r, const RecorderMonitor& data, bool live, double seconds, bool hot)
     {
         using namespace PinkXP;
@@ -253,19 +279,9 @@ namespace recface
         micro (g, {inner.getRight () - 35, y0 - 1, 35, 13}, "dBFS", 10, fg);
         for (int i = 0; i < 2; ++i)
         {
-            const auto count = [] (float gain)
-            {
-                const float levels[] = {-60, -42, -30, -18, -12, -6, -3, 0};
-                const float segments[] = {0, 8, 16, 24, 28, 32, 36, 40};
-                const float db = Decibels::gainToDecibels (gain);
-                float cells = 0;
-                for (int k = 1; k < 8 && db > levels[k - 1]; ++k)
-                    cells = jmap (jmin (db, levels[k]), levels[k - 1], levels[k], segments[k - 1], segments[k]);
-                return int (std::ceil (cells));
-            };
             const auto& ch = data.channels[(size_t)i];
             const float peak = live ? ch.peak : 0.f;
-            int on = count (peak), pk = live ? count (ch.held) - 1 : -1, sy = y0 + 16 + i * (hh + 3);
+            int on = digitalSegmentCount (peak), pk = live ? digitalSegmentCount (ch.held) - 1 : -1, sy = y0 + 16 + i * (hh + 3);
             const auto value = peak < .001f ? String ("--") : String (Decibels::gainToDecibels (peak), 1);
             micro (g, {inner.getX (), sy, 16, hh}, i ? "R" : "L", 15, fg);
             micro (g, {inner.getRight () - 35, sy, 34, hh}, value, 14,
@@ -485,11 +501,7 @@ namespace recface
         micro (g, {leftChannel ? ir.getX () + 7 : ir.getRight () - 23, ir.getBottom () - 15, 16, 13},
                leftChannel ? "L" : "R", 12, print);
         // A 0 VU indication is calibrated to -18 dBFS RMS.
-        const float marks[] = {-20, -10, -7, -5, -3, 0, 2, 3};
-        const float db = Decibels::gainToDecibels (std::sqrt (jmax (0.f, power))) + 18.f;
-        float position = 0;
-        for (int i = 1; i < 8 && db > marks[i - 1]; ++i)
-            position = jmap (jmin (db, marks[i]), marks[i - 1], marks[i], ticks[i - 1], ticks[i]);
+        const float position = needlePositionForPower (power);
         const Pt pt = pos (position, R + 3.f);
         line (g, cx + 2, cy + 1, pt.x + 2, pt.y + 1, print.withAlpha (.24f), 1.3f);
         line (g, cx, cy, pt.x, pt.y, body, 1.2f);
@@ -504,7 +516,7 @@ namespace recface
     // 1 px rectangles leaves seams at fractional UI / screen scales.
     void envelope (Graphics& g, Box plot, const RecorderMonitor& data, int split, Ink old, Ink selected)
     {
-        if (data.frames == 0 || plot.isEmpty ()) return;
+        if (data.frames == 0 || plot.isEmpty () || data.isHistoryAllZero ()) return;
         const auto grid = data.timeline (plot.getWidth ());
         const float spacing = float (plot.getWidth ()) / grid.columns;
         const float rightX = float (plot.getRight ());

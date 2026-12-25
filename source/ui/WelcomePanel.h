@@ -53,8 +53,12 @@ private:
     bool trackRejected = false;
     std::unique_ptr<juce::TooltipWindow> tips;
     Rect meter, heading, tip, progress, previousAnchor, previousArea;
-    juce::String lastSource;
+    juce::String lastSource, lastPaintedSource;
     bool failed = false, closing = false;
+    juce::uint32 lastMonitorPollMs = 0;
+    int lastPaintedLitL = -1, lastPaintedLitR = -1;
+    bool lastPaintedAudible = false, lastPaintedShowTip = false, lastPaintedFailed = false;
+    juce::uint32 lastPaintedAppGen = 0, lastPaintedFontGen = 0, lastPaintedLangGen = 0;
     float zoom = 1.f;
     int unit (int n) const noexcept { return juce::roundToInt (zoom * (float) n); }
     double waitingSince = 0;

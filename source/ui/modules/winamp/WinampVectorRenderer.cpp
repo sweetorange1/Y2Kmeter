@@ -1826,21 +1826,55 @@ namespace
         g.setFont (mf);
         g.setColour (isTransient ? p.lcdHot : p.lcdText);
 
-        const float textW = juce::GlyphArrangement::getStringWidth (mf, text);
-        if (textW <= (float) inner.getWidth() || isTransient)
+        struct MarqueeMeasureCache
+        {
+            juce::String text;
+            juce::String looped;
+            float        fontPt      = -1.0f;
+            float        sc          = -1.0f;
+            juce::uint32 fontGen     = 0;
+            juce::uint32 appGen      = 0;
+            uintptr_t    typefaceKey = 0;
+            float        textW       = 0.0f;
+            float        loopW       = 1.0f;
+        };
+        thread_local MarqueeMeasureCache sCache[2] {};
+        const juce::uint32 curFontGen   = PinkXP::getFontGeneration();
+        const juce::uint32 curAppGen    = PinkXP::getAppearanceGeneration();
+        const uintptr_t    curTypeface  = reinterpret_cast<uintptr_t> (mf.getTypefacePtr().get());
+        const size_t slotIdx = isTransient ? 1u : 0u;
+        auto& entry = sCache[slotIdx];
+        if (entry.fontGen != curFontGen
+            || entry.appGen != curAppGen
+            || entry.typefaceKey != curTypeface
+            || entry.fontPt != fontPt
+            || entry.sc != sc
+            || entry.text != text)
+        {
+            entry.text        = text;
+            entry.fontPt      = fontPt;
+            entry.sc          = sc;
+            entry.fontGen     = curFontGen;
+            entry.appGen      = curAppGen;
+            entry.typefaceKey = curTypeface;
+            entry.textW       = juce::GlyphArrangement::getStringWidth (mf, text);
+            entry.looped      = text + "   ***   ";
+            entry.loopW       = juce::jmax (1.0f, juce::GlyphArrangement::getStringWidth (mf, entry.looped));
+        }
+
+        if (entry.textW <= (float) inner.getWidth() || isTransient)
         {
             g.drawText (text, inner, juce::Justification::centredLeft, true);
         }
         else
         {
-            const juce::String looped = text + "   ***   ";
-            const float loopW = juce::jmax (1.0f, juce::GlyphArrangement::getStringWidth (mf, looped));
+            const float loopW = entry.loopW;
             const float scrollPx = std::fmod (juce::jmax (0.0f, marqueeScrollPx) * sc, loopW);
             const float x1 = (float) inner.getX() - scrollPx;
-            g.drawText (looped, (int) std::round (x1), inner.getY(),
+            g.drawText (entry.looped, (int) std::round (x1), inner.getY(),
                         (int) std::ceil (loopW) + 6, inner.getHeight(),
                         juce::Justification::centredLeft, false);
-            g.drawText (looped, (int) std::round (x1 + loopW), inner.getY(),
+            g.drawText (entry.looped, (int) std::round (x1 + loopW), inner.getY(),
                         (int) std::ceil (loopW) + 6, inner.getHeight(),
                         juce::Justification::centredLeft, false);
         }

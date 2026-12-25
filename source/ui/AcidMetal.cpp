@@ -107,9 +107,8 @@ namespace PinkXP::Metal
             g.reduceClipRegion (r);
             g.addTransform (AffineTransform::scale (r.getWidth()/200.f, r.getHeight()/24.f)
                              .translated ((float) r.getX(), (float) r.getY()));
-            const auto chromeShape = [&] (const Path& p, float skew)
+            const auto chromeShape = [&] (const Path& p, Box b, float skew)
             {
-                auto b = p.getBounds();
                 auto env = chrome (b, liquid);
                 env.point1.y -= skew;
                 env.point2.y -= skew;
@@ -137,17 +136,27 @@ namespace PinkXP::Metal
             };
             if (! liquid)
             {
-                Path outer;
-                outer.startNewSubPath (1,12);
-                outer.lineTo (47,9); outer.lineTo (64,3); outer.lineTo (160,3);
-                outer.lineTo (147,9); outer.lineTo (199,5); outer.lineTo (169,15);
-                outer.lineTo (122,15); outer.lineTo (99,21); outer.lineTo (36,21);
-                outer.lineTo (54,14); outer.closeSubPath();
-                chromeShape (outer, 3.f);
-                Path fin;
-                fin.startNewSubPath (38,18); fin.lineTo (78,6); fin.lineTo (130,6);
-                fin.lineTo (148,1);fin.lineTo (128,12);fin.lineTo (72,12);fin.closeSubPath();
-                chromeShape (fin, -2.f);
+                static const Path outer = []
+                {
+                    Path p;
+                    p.startNewSubPath (1,12);
+                    p.lineTo (47,9); p.lineTo (64,3); p.lineTo (160,3);
+                    p.lineTo (147,9); p.lineTo (199,5); p.lineTo (169,15);
+                    p.lineTo (122,15); p.lineTo (99,21); p.lineTo (36,21);
+                    p.lineTo (54,14); p.closeSubPath();
+                    return p;
+                }();
+                static const Box outerBounds = outer.getBounds();
+                chromeShape (outer, outerBounds, 3.f);
+                static const Path fin = []
+                {
+                    Path p;
+                    p.startNewSubPath (38,18); p.lineTo (78,6); p.lineTo (130,6);
+                    p.lineTo (148,1); p.lineTo (128,12); p.lineTo (72,12); p.closeSubPath();
+                    return p;
+                }();
+                static const Box finBounds = fin.getBounds();
+                chromeShape (fin, finBounds, -2.f);
                 g.setColour (shade());
                 g.drawLine (65,16,111,16,2.4f);
                 g.setColour (accent2);
@@ -163,20 +172,30 @@ namespace PinkXP::Metal
             }
             else
             {
-                Path outer;
-                outer.startNewSubPath (1,15);
-                outer.cubicTo (62,7,80,2,111,2);
-                outer.cubicTo (150,2,134,15,199,8);
-                outer.cubicTo (134,23,155,5,114,19);
-                outer.cubicTo (79,30,60,8,1,15);
-                outer.closeSubPath();
-                chromeShape (outer, 3.f);
-                Path curve;
-                curve.startNewSubPath (42,21);
-                curve.cubicTo (100,18,102,-4,163,4);
-                curve.cubicTo (100,5,120,25,42,21);
-                curve.closeSubPath();
-                chromeShape (curve,-3.f);
+                static const Path outer = []
+                {
+                    Path p;
+                    p.startNewSubPath (1,15);
+                    p.cubicTo (62,7,80,2,111,2);
+                    p.cubicTo (150,2,134,15,199,8);
+                    p.cubicTo (134,23,155,5,114,19);
+                    p.cubicTo (79,30,60,8,1,15);
+                    p.closeSubPath();
+                    return p;
+                }();
+                static const Box outerBounds = outer.getBounds();
+                chromeShape (outer, outerBounds, 3.f);
+                static const Path curve = []
+                {
+                    Path p;
+                    p.startNewSubPath (42,21);
+                    p.cubicTo (100,18,102,-4,163,4);
+                    p.cubicTo (100,5,120,25,42,21);
+                    p.closeSubPath();
+                    return p;
+                }();
+                static const Box curveBounds = curve.getBounds();
+                chromeShape (curve, curveBounds, -3.f);
                 jewel ({88,4,23,16});
                 jewel ({119,6,9,7});
             }
@@ -252,9 +271,13 @@ namespace PinkXP::Metal
             void rim (Graphics& g, Rect b, bool liquid) const
             {
                 if (amount <= 0) return;
-                g.setGradientFill (glint (x, (float) ui (48), liquid, .52f));
-                g.fillRect (b.withHeight (ui (2)));
-                g.fillRect (b.withTop (b.getBottom()-1));
+                const float halfW = (float) ui (48);
+                const auto span = b.getIntersection (Rect ((int) std::floor (x - halfW) - 2, b.getY(),
+                                                           (int) std::ceil (halfW * 2.f) + 4, b.getHeight()));
+                if (span.isEmpty()) return;
+                g.setGradientFill (glint (x, halfW, liquid, .52f));
+                g.fillRect (span.withHeight (ui (2)));
+                g.fillRect (span.withTop (b.getBottom()-1));
             }
             float amount = 0, x = 0, progress = 0;
         };
@@ -288,12 +311,12 @@ namespace PinkXP::Metal
 
         void panelKeys (Graphics& g, Rect keys, Button settings, Button dock, Button close, bool liquid)
         {
-            if (keys.isEmpty()) return;
+            if (keys.isEmpty() || ! g.clipRegionIntersects (keys.expanded (3))) return;
             const auto a = alloy();
             const auto ink = readableInkOn (a);
             for (auto key : { settings, dock, close })
             {
-                if (key.bounds.isEmpty()) continue;
+                if (key.bounds.isEmpty() || ! g.clipRegionIntersects (key.bounds.expanded (3))) continue;
                 const auto b = key.bounds.toFloat().reduced (.55f);
                 const bool pressed = key.active || key.down;
                 const auto tint = key.glyph == Glyph::close && (key.hovered || pressed) ? rgb (0xfa5875) : pigment();
@@ -338,28 +361,30 @@ namespace PinkXP::Metal
             if (sample || text.getWidth() >= indent + ui (24))
             {
                 Graphics::ScopedSaveState clip (g);
-                g.reduceClipRegion (keys.isEmpty() ? title : title.withRight (keys.getX() - ui (2)));
-                emblem (g, title, kind, liquid, light, sample);
+                if (g.reduceClipRegion (keys.isEmpty() ? title : title.withRight (keys.getX() - ui (2))))
+                    emblem (g, title, kind, liquid, light, sample);
                 text.setLeft (title.getX() + indent);
             }
             if (! sample && text.getWidth() > ui (7))
             {
-                const auto translated = y2k::tr (label);
-                const auto font = captionFont (translated, 11.5f);
                 Graphics::ScopedSaveState clip (g);
-                g.reduceClipRegion (text);
-                const auto inkColour = readableInkOn (field);
-                g.setColour (inkColour);
-                SymbolGlyphs::drawText (g, translated, text, Justification::centredLeft, font);
-                if (! liquid)
+                if (g.reduceClipRegion (text))
                 {
-                    const int x = text.getX() + roundToInt (SymbolGlyphs::getTextWidth (translated,font)) + ui (9);
-                    if (const int w = text.getRight() - x - ui (5); w > ui (14))
+                    const auto translated = y2k::tr (label);
+                    const auto font = captionFont (translated, 11.5f);
+                    const auto inkColour = readableInkOn (field);
+                    g.setColour (inkColour);
+                    SymbolGlyphs::drawText (g, translated, text, Justification::centredLeft, font);
+                    if (! liquid)
                     {
-                        g.setColour (shade().withAlpha (lightPane ? .18f : .54f));
-                        g.fillRect (x,text.getCentreY()-1,w,1);
-                        g.setColour (white.withAlpha (lightPane ? .5f : .13f));
-                        g.fillRect (x,text.getCentreY(),w,1);
+                        const int x = text.getX() + roundToInt (SymbolGlyphs::getTextWidth (translated,font)) + ui (9);
+                        if (const int w = text.getRight() - x - ui (5); w > ui (14))
+                        {
+                            g.setColour (shade().withAlpha (lightPane ? .18f : .54f));
+                            g.fillRect (x,text.getCentreY()-1,w,1);
+                            g.setColour (white.withAlpha (lightPane ? .5f : .13f));
+                            g.fillRect (x,text.getCentreY(),w,1);
+                        }
                     }
                 }
             }

@@ -62,39 +62,59 @@ namespace PinkXP::Liquid
         {
             Image img (Image::ARGB, w, h, true, SoftwareImageType());
             Image::BitmapData pixels (img, Image::BitmapData::writeOnly);
-            const float r = (float) jmin (radius, w / 2);
+            const bool directArgb = pixels.pixelFormat == Image::ARGB
+                                 && pixels.pixelStride == (int) sizeof (PixelARGB);
+            const PixelARGB seamPixel = m.seam.getPixelARGB();
+            const float wf = (float) w;
+            const float hf = (float) h;
+            const int halfW = w / 2;
+            const float posXf = (float) pos.x;
+            const float r = (float) jmin (radius, halfW);
             const float side = lower ? 1.f : -1.f;
             const float bevel = (float) jmax (2, depth);
+            const float depthPlusHalf = (float) depth + .5f;
+            const float heightTint = m.light ? .40f : .37f;
+            const float whiteBias = m.light ? .07f : .017f;
             const auto tint = blend (m.plate, content, m.light ? .14f : .31f);
             const auto under = spectrogram ? blend (content, m.chart, m.light ? .62f : .52f) : content;
 
             for (int y = 0; y < h; ++y)
             {
+                auto* rowPixels = directArgb ? reinterpret_cast<PixelARGB*> (pixels.getLinePointer (y)) : nullptr;
                 const float py = (float) (lower ? h - y - 1 : y) + .5f;
                 const float sy = (float) (pos.y + y);
                 const float row = sy * .48f + 42.f * std::sin (sy * .014f);
-                const float t = py / (float) h;
-                const float heightTint = m.light ? .40f : .37f;
+                const float t = py / hf;
+                const float heightTerm = heightTint * (1.f - t);
                 const auto bed = blend (tint, under, .12f + .64f * t);
+                const float dy = r - py;
+                const float qy = jmax (dy, 0.f);
+                const float qy2 = qy * qy;
+                const float sheenBeam = beam ((py - 3.f) / 6.f);
+                const float poolBeam = beam ((py - 4.f) / 5.4f);
+                const float topBeam = lower ? 0.f : beam ((py - hf + 3.f) / 6.f);
 
                 for (int x = 0; x < w; ++x)
                 {
                     const float px = (float) x + .5f;
-                    const float dx = r - jmin (px, (float) w - px);
-                    const float dy = r - py;
-                    const float qx = jmax (dx, 0.f), qy = jmax (dy, 0.f);
-                    const float q = std::sqrt (qx * qx + qy * qy);
+                    const float dx = r - jmin (px, wf - px);
+                    const float qx = jmax (dx, 0.f);
+                    const float q = (qx == 0.f && qy == 0.f) ? 0.f : std::sqrt (qx * qx + qy2);
                     const float d = r - q - jmin (0.f, jmax (dx, dy));
-                    if (lower && d >= (float) depth + .5f) continue;
+                    if (lower && d >= depthPlusHalf) continue;
                     if (d < -.5f)
                     {
-                        if (lower) pixels.setPixelColour (x, y, m.seam);
+                        if (lower)
+                        {
+                            if (rowPixels != nullptr) rowPixels[x].set (seamPixel);
+                            else                      pixels.setPixelColour (x, y, m.seam);
+                        }
                         continue;
                     }
-                    const float nx = (q > 0.f ? qx / q : dx > dy ? 1.f : 0.f) * (x < w / 2 ? -1.f : 1.f);
+                    const float nx = (q > 0.f ? qx / q : dx > dy ? 1.f : 0.f) * (x < halfW ? -1.f : 1.f);
                     const float ny = (q > 0.f ? qy / q : dy >= dx ? 1.f : 0.f) * side;
                     const float bend = square (clamp01 (1.f - d / bevel));
-                    const float phase = px + (float) pos.x + row - (nx + .48f * ny) * bend * 55.f;
+                    const float phase = px + posXf + row - (nx + .48f * ny) * bend * 55.f;
                     const float incidence = .5f + .5f * std::sin (.017f * phase + nx * .77f + ny);
                     const float spot = .5f + .5f * std::cos (.011f * phase - .81f);
                     const float pool = square (.5f + .5f * std::cos (.0154f * phase + 2.54f));
@@ -104,28 +124,33 @@ namespace PinkXP::Liquid
                     const float corner = std::abs (nx * ny) * 2.f;
                     const float hit = nx * -.64f + ny * -.77f;
                     const float catchLight = square (hit) * (.17f + .75f * incidence);
-                    auto colour = blend (bed, prism, heightTint * (1.f - t) + .27f * edge);
+                    auto colour = blend (bed, prism, heightTerm + .27f * edge);
                     colour = blend (colour, m.seam, .38f * beam ((d - 1.43f) / .73f));
                     const float line = beam ((d - .55f) / .68f)
                                        * (.14f + catchLight + .35f * corner + .27f * spot);
                     const float caustic = beam ((d - 1.3f - 1.65f * incidence) / .76f)
                                          * (.07f + .22f * corner + .14f * (1.f - incidence));
-                    const float sheen = (.13f * square (spot) + .14f * pool) * beam ((py - 3.f) / 6.f);
+                    const float sheen = (.13f * square (spot) + .14f * pool) * sheenBeam;
                     colour = blend (colour, blend (m.chart, m.second, incidence),
-                                    (.32f * pool + .10f * corner) * beam ((py - 4.f) / 5.4f));
+                                    (.32f * pool + .10f * corner) * poolBeam);
                     if (! lower)
-                        colour = blend (colour, m.first, .17f * square (incidence)
-                                                       * beam ((py - (float) h + 3.f) / 6.f));
-                    colour = blend (colour, white, line + caustic + sheen + (m.light ? .07f : .017f));
+                        colour = blend (colour, m.first, .17f * square (incidence) * topBeam);
+                    colour = blend (colour, white, line + caustic + sheen + whiteBias);
                     // GPU modules can transmit a live, refracted strip behind this header.
                     const float transmission = direct && ! lower ? .29f * clamp01 ((d - 1.f) / 4.f) : 0.f;
                     if (lower)
                     {
                         colour = blend (m.seam, colour, d + .5f);
-                        pixels.setPixelColour (x, y, colour.withAlpha (clamp01 ((float) depth + .5f - d)));
+                        const auto outCol = colour.withAlpha (clamp01 (depthPlusHalf - d));
+                        if (rowPixels != nullptr) rowPixels[x].set (outCol.getPixelARGB());
+                        else                      pixels.setPixelColour (x, y, outCol);
                     }
                     else
-                        pixels.setPixelColour (x, y, colour.withAlpha (clamp01 (d + .5f) * (1.f - transmission)));
+                    {
+                        const auto outCol = colour.withAlpha (clamp01 (d + .5f) * (1.f - transmission));
+                        if (rowPixels != nullptr) rowPixels[x].set (outCol.getPixelARGB());
+                        else                      pixels.setPixelColour (x, y, outCol);
+                    }
                 }
             }
             return img;
@@ -325,15 +350,23 @@ namespace PinkXP::Liquid
         switch (key.glyph)
         {
             case Glyph::settings:
+            {
+                static const auto rays = []
+                {
+                    std::array<Point<float>, 8> r {};
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        const float t = (float) i * MathConstants<float>::pi * .25f;
+                        r[(size_t) i] = { std::cos (t), std::sin (t) };
+                    }
+                    return r;
+                }();
                 g.drawEllipse (-4.2f, -4.2f, 8.4f, 8.4f, 1.45f);
                 g.fillEllipse (-1.26f, -1.26f, 2.52f, 2.52f);
-                for (int i = 0; i < 8; ++i)
-                {
-                    const float t = (float) i * MathConstants<float>::pi * .25f;
-                    const auto x = std::cos (t), y = std::sin (t);
-                    g.drawLine (3.6f * x, 3.6f * y, 5.42f * x, 5.42f * y, 1.66f);
-                }
+                for (const auto& ray : rays)
+                    g.drawLine (3.6f * ray.x, 3.6f * ray.y, 5.42f * ray.x, 5.42f * ray.y, 1.66f);
                 break;
+            }
             case Glyph::close:
                 g.drawLine (-3.5f, -3.5f, 3.5f, 3.5f, 1.35f);
                 g.drawLine (3.5f, -3.5f, -3.5f, 3.5f, 1.35f);
@@ -351,14 +384,18 @@ namespace PinkXP::Liquid
                 // Orientation identifies the state even on low-saturation custom palettes.
                 if (! key.active)
                     g.addTransform (AffineTransform::rotation (.64f));
-                Path pin;
-                pin.startNewSubPath (-2.65f, -4.2f);
-                pin.lineTo (2.65f, -4.2f);
-                pin.lineTo (1.9f, -.7f);
-                pin.lineTo (3.8f, 1.25f);
-                pin.lineTo (-3.8f, 1.25f);
-                pin.lineTo (-1.9f, -.7f);
-                pin.closeSubPath();
+                static const Path pin = []
+                {
+                    Path p;
+                    p.startNewSubPath (-2.65f, -4.2f);
+                    p.lineTo (2.65f, -4.2f);
+                    p.lineTo (1.9f, -.7f);
+                    p.lineTo (3.8f, 1.25f);
+                    p.lineTo (-3.8f, 1.25f);
+                    p.lineTo (-1.9f, -.7f);
+                    p.closeSubPath();
+                    return p;
+                }();
                 if (key.active) g.fillPath (pin);
                 else g.strokePath (pin, PathStrokeType (1.15f, PathStrokeType::curved));
                 g.drawLine (0.f, 1.f, 0.f, 5.f, 1.25f);
@@ -437,11 +474,16 @@ namespace PinkXP::Liquid
         const float lip = jmin (b.getHeight() * .42f, band ? 7.f : panel ? 5.f : 3.6f);
         if (lip > 1.1f)
         {
-            const auto c = well ? coal : white;
-            ColourGradient gloss (c.withAlpha (a * (bead ? .78f : well ? .35f : .27f)),
-                                  0.f, b.getY(), c.withAlpha (0.f), 0.f, b.getY() + lip, false);
-            g.setGradientFill (gloss);
-            g.fillRoundedRectangle (b, rad);
+            Graphics::ScopedSaveState glossClip (g);
+            if (g.reduceClipRegion (area.withBottom (jmin (area.getBottom(), b.getY() + lip + 2.f))
+                                        .getSmallestIntegerContainer()))
+            {
+                const auto c = well ? coal : white;
+                ColourGradient gloss (c.withAlpha (a * (bead ? .78f : well ? .35f : .27f)),
+                                      0.f, b.getY(), c.withAlpha (0.f), 0.f, b.getY() + lip, false);
+                g.setGradientFill (gloss);
+                g.fillRoundedRectangle (b, rad);
+            }
         }
         const auto shade = light ? blend (coal, tint, .47f) : iris;
         ColourGradient rim ((well ? shade : white).withAlpha (a * .94f), b.getX(), b.getY(),
@@ -487,20 +529,21 @@ namespace PinkXP::Liquid
         }
 
         // The four decks can have different widths. Cache the narrow lens only.
-        struct Lens { Image strip; uint32 generation = 0; int radius = 0; };
+        struct Lens { Image strip; uint32 generation = 0; int radius = 0; int depth = 0; };
         thread_local Lens cache[4];
         thread_local unsigned next = 0;
         const auto gen = getAppearanceGeneration();
+        const int depth = ui (5);
         for (const auto& lens : cache)
-            if (lens.generation == gen && lens.radius == rad && lens.strip.getWidth() == head.getWidth()
-                && lens.strip.getHeight() == head.getHeight())
+            if (lens.generation == gen && lens.radius == rad && lens.depth == depth
+                && lens.strip.getWidth() == head.getWidth() && lens.strip.getHeight() == head.getHeight())
             {
                 g.drawImageAt (lens.strip, head.getX(), head.getY());
                 return;
             }
         auto& lens = cache[next++ % 4u];
-        lens = { makeStrip (m, head.getWidth(), head.getHeight(), rad, ui (5), {}, false, false, false),
-                 gen, rad };
+        lens = { makeStrip (m, head.getWidth(), head.getHeight(), rad, depth, {}, false, false, false),
+                 gen, rad, depth };
         g.drawImageAt (lens.strip, head.getX(), head.getY());
     }
 
@@ -708,17 +751,24 @@ namespace PinkXP::Liquid
         }
         else g.fillRect (bounds);
         const auto gen = getAppearanceGeneration();
+        const int depth = ui (5);
+        const bool waterfall = kind == ModuleType::spectrogram || kind == ModuleType::spectrogram3d;
         if (! draft && (top.isNull() || width != shell.getWidth() || height != shell.getHeight()
-                        || generation != gen || inset != cap || origin != pos || transmitted != showThrough))
+                        || generation != gen || inset != cap || radiusCached != radius
+                        || baseHeight != baseH || bevelDepth != depth
+                        || origin != pos || transmitted != showThrough || waterfallCached != waterfall))
         {
             width = shell.getWidth();
             height = shell.getHeight();
             generation = gen;
             inset = cap;
+            radiusCached = radius;
+            baseHeight = baseH;
+            bevelDepth = depth;
             origin = pos;
             transmitted = showThrough;
-            const bool waterfall = kind == ModuleType::spectrogram || kind == ModuleType::spectrogram3d;
-            top = makeStrip (m, width, cap, radius, ui (5), pos, false, waterfall, showThrough);
+            waterfallCached = waterfall;
+            top = makeStrip (m, width, cap, radius, depth, pos, false, waterfall, showThrough);
             bottom = makeStrip (m, width, radius, radius, baseH,
                                 pos.translated (0, height - radius), true, waterfall, false);
         }
@@ -753,9 +803,16 @@ namespace PinkXP::Liquid
         {
             const float x = (float) pointerX;
             const float y = (float) title.getY();
-            g.setGradientFill (ColourGradient (white.withAlpha (dragging ? .44f : .21f), x, y,
-                                                 white.withAlpha (0.f), x + (float) ui (60), y, true));
-            g.fillRect (title.reduced (ui (5), 1).withHeight (ui (4)));
+            const float rad = (float) ui (60);
+            const auto span = title.reduced (ui (5), 1).withHeight (ui (4))
+                                   .getIntersection (Rect ((int) std::floor (x - rad) - 2, title.getY(),
+                                                           (int) std::ceil (rad * 2.f) + 4, title.getHeight()));
+            if (! span.isEmpty() && clip.intersects (span))
+            {
+                g.setGradientFill (ColourGradient (white.withAlpha (dragging ? .44f : .21f), x, y,
+                                                   white.withAlpha (0.f), x + rad, y, true));
+                g.fillRect (span);
+            }
         }
         auto text = title.reduced (large ? ui (10) : ui (4), 0);
         const auto keys = settings.bounds.getUnion (dock.bounds).getUnion (close.bounds);
@@ -763,17 +820,21 @@ namespace PinkXP::Liquid
         if (text.getWidth() >= ui (62))
         {
             const auto icon = text.removeFromLeft (ui (16));
-            if (followsThemeIcon()) signalMark (g, icon, symbolFor (kind), m.accent);
-            else                    drawSelectedTitleIcon (g, icon, m.type);
+            if (clip.intersects (icon.expanded (4)))
+            {
+                if (followsThemeIcon()) signalMark (g, icon, symbolFor (kind), m.accent);
+                else                    drawSelectedTitleIcon (g, icon, m.type);
+            }
             text.removeFromLeft (ui (5));
         }
-        if (text.getWidth() > ui (7))
+        if (text.getWidth() > ui (7) && clip.intersects (text.expanded (4)))
         {
             const auto translated = y2k::tr (label);
             g.setColour (m.type);
             const auto font = captionFont (translated, large ? 12.5f : 11.8f);
             SymbolGlyphs::drawText (g, translated, text, Justification::centredLeft, font);
         }
-        drawActions (g, settings, dock, close);
+        if (! keys.isEmpty() && clip.intersects (keys.expanded (ui (4), 3)))
+            drawActions (g, settings, dock, close);
     }
 }

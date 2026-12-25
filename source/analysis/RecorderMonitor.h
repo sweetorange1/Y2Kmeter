@@ -38,10 +38,22 @@ struct RecorderMonitor
         start = 0;
         next = boundary (1);
         ticks = 0;
+        hasAnyNonZeroBin_ = false;
+        lastNonZeroTick_ = 0;
         clearLevels ();
     }
 
     double availableSeconds () const noexcept { return rate > 0 ? juce::jmin (60.0, double (frames) / rate) : 0.0; }
+
+    bool isHistoryAllZero () const noexcept
+    {
+        if (partial.low != 0.0f || partial.high != 0.0f)
+            return false;
+        if (!hasAnyNonZeroBin_)
+            return true;
+        return ticks > lastNonZeroTick_
+            && (ticks - lastNonZeroTick_) > (juce::uint64)capacity;
+    }
 
     // The newest column can contain a partial bin. Index backwards from
     // 'now' so a partially filled history stays anchored to the right.
@@ -54,7 +66,9 @@ struct RecorderMonitor
             --age;
         }
         if (juce::uint64 (age) >= ticks) return {};
-        return history[(size_t)((write + capacity - 1 - age) % capacity)];
+        int idx = write - 1 - age;
+        if (idx < 0) idx += capacity;
+        return history[(size_t)idx];
     }
 
     // As in WaveformModule, a finished column owns a fixed interval of audio.
@@ -67,6 +81,8 @@ struct RecorderMonitor
 
         Extent column (const RecorderMonitor& data, int age) const noexcept
         {
+            if (data.isHistoryAllZero ())
+                return {};
             const int c = newestColumn - age;
             const auto firstBin = [this] (int i) { return (i * capacity + columns - 1) / columns; };
             const int end = juce::jmin (newestBin + 1, firstBin (c + 1));
@@ -140,6 +156,11 @@ struct RecorderMonitor
                 const float mean = (float)(squares[ch] / double (next - start));
                 meter.power += 0.22119922f * (mean - meter.power);
             }
+            if (partial.low != 0.0f || partial.high != 0.0f)
+            {
+                hasAnyNonZeroBin_ = true;
+                lastNonZeroTick_ = ticks;
+            }
             history[(size_t)write] = partial;
             write = (write + 1) % capacity;
             partial = {};
@@ -153,7 +174,9 @@ struct RecorderMonitor
     std::array<Extent, capacity> history{};
     Extent partial{};
     juce::uint64 ticks = 0, start = 0, next = 1;
+    juce::uint64 lastNonZeroTick_ = 0;
     int write = 0;
+    bool hasAnyNonZeroBin_ = false;
     float maxima[2]{};
     double squares[2]{};
 

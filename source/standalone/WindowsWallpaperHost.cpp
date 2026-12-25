@@ -1,6 +1,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/standalone/WindowsWallpaperHost.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/WinWicImageLoader.h"
 
 #include <string>
 #include <vector>
@@ -1558,75 +1559,20 @@ namespace
     }
 
    #if JUCE_WINDOWS
-    juce::Image decodeImageViaWic (const juce::File& file)
-    {
-        if (! file.existsAsFile())
-            return {};
-
-        const HRESULT hrCo = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = (hrCo == S_OK || hrCo == S_FALSE);
-        struct CoGuard
-        {
-            bool active = false;
-            ~CoGuard() { if (active) ::CoUninitialize(); }
-        } coGuard { needUninit };
-
-        IWICImagingFactory* factory = nullptr;
-        HRESULT hr = ::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                         IID_PPV_ARGS (&factory));
-        if (FAILED (hr) || factory == nullptr)
-            return {};
-
-        IWICBitmapDecoder* decoder = nullptr;
-        hr = factory->CreateDecoderFromFilename (file.getFullPathName().toWideCharPointer(),
-                                                 nullptr, GENERIC_READ,
-                                                 WICDecodeMetadataCacheOnDemand, &decoder);
-        juce::Image result;
-        if (SUCCEEDED (hr) && decoder != nullptr)
-        {
-            IWICBitmapFrameDecode* frame = nullptr;
-            if (SUCCEEDED (decoder->GetFrame (0, &frame)) && frame != nullptr)
-            {
-                UINT w = 0, h = 0;
-                if (SUCCEEDED (frame->GetSize (&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384)
-                {
-                    IWICFormatConverter* conv = nullptr;
-                    if (SUCCEEDED (factory->CreateFormatConverter (&conv)) && conv != nullptr)
-                    {
-                        if (SUCCEEDED (conv->Initialize (frame, GUID_WICPixelFormat32bppBGRA,
-                                                         WICBitmapDitherTypeNone, nullptr, 0.0,
-                                                         WICBitmapPaletteTypeCustom)))
-                        {
-                            result = juce::Image (juce::Image::ARGB, (int) w, (int) h, false, juce::SoftwareImageType {});
-                            juce::Image::BitmapData bd (result, juce::Image::BitmapData::writeOnly);
-                            if (FAILED (conv->CopyPixels (nullptr, (UINT) bd.lineStride,
-                                                          (UINT) (bd.lineStride * (int) h),
-                                                          reinterpret_cast<BYTE*> (bd.data))))
-                            {
-                                result = {};
-                            }
-                        }
-                        conv->Release();
-                    }
-                }
-                frame->Release();
-            }
-            decoder->Release();
-        }
-        factory->Release();
-        return result;
-    }
-
     juce::Image loadAnyWindowsWallpaperFile (const juce::File& file)
     {
         if (! file.existsAsFile() || file.getSize() <= 16)
             return {};
-        // 优先走纯 CPU WIC 解码（SoftwareImageType，零 Direct2D / DXGI 初始化开销），失败再回退 JUCE ImageFileFormat
-        if (juce::Image wicImg = decodeImageViaWic (file); wicImg.isValid())
+        // 优先走纯 CPU 线程局部 WIC 解码（SoftwareImageType，零 Direct2D 初始化开销、零 UI 线程 CoUninitialize）；
+        // 超出 64MB 的巨幅无压缩 BMP 等边缘壁纸回退 JUCE ImageFileFormat 并转为 SoftwareImageType 副本
+        if (juce::Image wicImg = y2k::winwic::decodeFileSafe (file, 16384); wicImg.isValid())
             return wicImg;
-        juce::Image img = juce::ImageFileFormat::loadFrom (file);
-        if (img.isValid())
-            return ensureSoftwareRgbCopy (img);
+        if (file.getSize() <= static_cast<juce::int64> (256ull * 1024ull * 1024ull))
+        {
+            juce::Image img = juce::ImageFileFormat::loadFrom (file);
+            if (img.isValid() && img.getWidth() <= 16384 && img.getHeight() <= 16384)
+                return ensureSoftwareRgbCopy (img);
+        }
         return {};
     }
 
@@ -1720,8 +1666,14 @@ SystemWallpaperCaptureResult probeWindowsDesktopWallpaperMetadataForMonitor (uin
 
     // 1) 首选 COM IDesktopWallpaper（支持多显示器各自独立壁纸、幻灯片轮播当前帧与精确填充枚举）
     {
-        const HRESULT hrCo = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = (hrCo == S_OK || hrCo == S_FALSE);
+        const bool onMessageThread =
+            (juce::MessageManager::getInstanceWithoutCreating() != nullptr
+             && juce::MessageManager::getInstanceWithoutCreating()->isThisTheMessageThread());
+        const HRESULT hrCo = ::CoInitializeEx (
+            nullptr,
+            onMessageThread ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED);
+        // 严禁在 UI 消息线程调用 CoUninitialize（engineering-lessons §2）
+        const bool needUninit = (! onMessageThread) && (hrCo == S_OK || hrCo == S_FALSE);
         struct CoGuard
         {
             bool active = false;
@@ -1879,8 +1831,26 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
     const int h = juce::jmax (1, outH);
     juce::Image out (juce::Image::RGB, w, h, false, juce::SoftwareImageType {});
 
-    // 1) 按 Windows 壁纸铺放几何绘制基础画面
+    const float clampedDim = juce::jlimit (0.0f, 0.90f, dimming01);
+    const float clampedSat = juce::jlimit (0.0f, 1.50f, saturation);
+    const int   brightMul  = juce::jlimit (16, 256, juce::roundToInt ((1.0f - clampedDim) * 256.0f));
+    const int   satMul     = juce::jlimit (0,  384, juce::roundToInt (clampedSat * 256.0f));
+    const int   filter     = juce::jlimit (0, 5, retroFilterMode);
+    const int   fxMix      = (filter == 0) ? 0 : juce::jlimit (26, 256, juce::roundToInt (juce::jlimit (0.10f, 1.0f, filterIntensity01) * 256.0f));
+
+    // 1:1 预烘焙 RGB 底图直通快路径（控制台实时拖动压暗/饱和度/滤镜滑条时 100% 命中，跳过 4K fillAll + Graphics::drawImage 二次往返）
+    const bool directRgb1To1 = rawWallpaper.isValid()
+                            && rawWallpaper.getFormat() == juce::Image::RGB
+                            && rawWallpaper.getWidth()  == w
+                            && rawWallpaper.getHeight() == h
+                            && (fitMode == DesktopWallpaperFitMode::stretch
+                                || fitMode == DesktopWallpaperFitMode::center
+                                || fitMode == DesktopWallpaperFitMode::fill
+                                || fitMode == DesktopWallpaperFitMode::fit);
+
+    if (! directRgb1To1)
     {
+        // 1) 按 Windows 壁纸铺放几何绘制基础画面
         juce::Graphics g (out);
         g.fillAll (desktopBgColour.withAlpha (1.0f));
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
@@ -1952,23 +1922,69 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 }
             }
         }
+
+        if (brightMul == 256 && satMul == 256 && fxMix == 0)
+            return out;
     }
-
-    const float clampedDim = juce::jlimit (0.0f, 0.90f, dimming01);
-    const float clampedSat = juce::jlimit (0.0f, 1.50f, saturation);
-    const int   brightMul  = juce::jlimit (16, 256, juce::roundToInt ((1.0f - clampedDim) * 256.0f));
-    const int   satMul     = juce::jlimit (0,  384, juce::roundToInt (clampedSat * 256.0f));
-    const int   filter     = juce::jlimit (0, 5, retroFilterMode);
-    const int   fxMix      = (filter == 0) ? 0 : juce::jlimit (26, 256, juce::roundToInt (juce::jlimit (0.10f, 1.0f, filterIntensity01) * 256.0f));
-
-    if (brightMul == 256 && satMul == 256 && fxMix == 0)
-        return out;
 
     juce::Image::BitmapData bd (out, juce::Image::BitmapData::readWrite);
     const int stride = bd.pixelStride;
 
-    // 2) 先统一施加饱和度与压暗度（直接扫描线 PixelRGB 整数定点运算，消除 8.3M 次 getPixelColour/setPixelColour）
-    if (brightMul != 256 || satMul != 256)
+    // 2) 先统一施加饱和度与压暗度（直接扫描线 PixelRGB 整数定点运算；1:1 快路径直接从 rawWallpaper 单遍融合写入）
+    if (directRgb1To1)
+    {
+        const juce::Image::BitmapData srcBd (rawWallpaper, juce::Image::BitmapData::readOnly);
+        const int srcStride = srcBd.pixelStride;
+        if (brightMul == 256 && satMul == 256)
+        {
+            if (srcStride == stride)
+            {
+                const size_t rowBytes = (size_t) w * (size_t) stride;
+                for (int y = 0; y < h; ++y)
+                    std::memcpy (bd.getLinePointer (y), srcBd.getLinePointer (y), rowBytes);
+            }
+            else
+            {
+                for (int y = 0; y < h; ++y)
+                {
+                    const juce::uint8* srcLine = srcBd.getLinePointer (y);
+                    juce::uint8* dstLine       = bd.getLinePointer (y);
+                    for (int x = 0; x < w; ++x, srcLine += srcStride, dstLine += stride)
+                        *reinterpret_cast<juce::PixelRGB*> (dstLine) = *reinterpret_cast<const juce::PixelRGB*> (srcLine);
+                }
+            }
+            if (fxMix == 0)
+                return out;
+        }
+        else
+        {
+            for (int y = 0; y < h; ++y)
+            {
+                const juce::uint8* srcLine = srcBd.getLinePointer (y);
+                juce::uint8* dstLine       = bd.getLinePointer (y);
+                for (int x = 0; x < w; ++x, srcLine += srcStride, dstLine += stride)
+                {
+                    const auto& sp = *reinterpret_cast<const juce::PixelRGB*> (srcLine);
+                    int r = (int) sp.getRed();
+                    int g = (int) sp.getGreen();
+                    int b = (int) sp.getBlue();
+                    if (satMul != 256)
+                    {
+                        const int luma = (r * 54 + g * 183 + b * 19) >> 8;
+                        r = luma + (((r - luma) * satMul) >> 8);
+                        g = luma + (((g - luma) * satMul) >> 8);
+                        b = luma + (((b - luma) * satMul) >> 8);
+                    }
+                    r = (juce::jlimit (0, 255, r) * brightMul) >> 8;
+                    g = (juce::jlimit (0, 255, g) * brightMul) >> 8;
+                    b = (juce::jlimit (0, 255, b) * brightMul) >> 8;
+                    reinterpret_cast<juce::PixelRGB*> (dstLine)->setARGB (
+                        255u, (juce::uint8) r, (juce::uint8) g, (juce::uint8) b);
+                }
+            }
+        }
+    }
+    else if (brightMul != 256 || satMul != 256)
     {
         for (int y = 0; y < h; ++y)
         {
@@ -2059,20 +2075,105 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
         return out;
     }
 
-    // 4) 逐行复古管线：1=CRT扫描线, 3=VHS磁带色散, 4=主题双色调, 5=荧光绿终端
+    // 4a) 无邻域依赖单点明度滤镜（filter == 4 主题双色调 & filter == 5 荧光绿终端）：
+    //     预计算精确 256 阶整数明度查找表并原地单遍扫描，消除 8.3M 次逐像素除法/分支与 rowR/G/B 行缓冲拷贝（字节级 100% 一致）
+    if (filter == 4)
+    {
+        const int darkR = (int) themeDarkTone.getRed();
+        const int darkG = (int) themeDarkTone.getGreen();
+        const int darkB = (int) themeDarkTone.getBlue();
+        const int accR  = (int) themeAccentTone.getRed();
+        const int accG  = (int) themeAccentTone.getGreen();
+        const int accB  = (int) themeAccentTone.getBlue();
+        const int hiR   = juce::jmin (255, accR + ((255 - accR) * 140 >> 8));
+        const int hiG   = juce::jmin (255, accG + ((255 - accG) * 140 >> 8));
+        const int hiB   = juce::jmin (255, accB + ((255 - accB) * 140 >> 8));
+
+        int duoFxR[256] {};
+        int duoFxG[256] {};
+        int duoFxB[256] {};
+        for (int luma = 0; luma < 256; ++luma)
+        {
+            if (luma < 140)
+            {
+                const int t = (luma * 256) / 140;
+                duoFxR[luma] = darkR + (((accR - darkR) * t) >> 8);
+                duoFxG[luma] = darkG + (((accG - darkG) * t) >> 8);
+                duoFxB[luma] = darkB + (((accB - darkB) * t) >> 8);
+            }
+            else
+            {
+                const int t = ((luma - 140) * 256) / 115;
+                duoFxR[luma] = accR + (((hiR - accR) * t) >> 8);
+                duoFxG[luma] = accG + (((hiG - accG) * t) >> 8);
+                duoFxB[luma] = accB + (((hiB - accB) * t) >> 8);
+            }
+        }
+
+        for (int y = 0; y < h; ++y)
+        {
+            juce::uint8* dst = bd.getLinePointer (y);
+            for (int x = 0; x < w; ++x, dst += stride)
+            {
+                auto& px = *reinterpret_cast<juce::PixelRGB*> (dst);
+                const int r = (int) px.getRed();
+                const int g = (int) px.getGreen();
+                const int b = (int) px.getBlue();
+                const int luma = (r * 54 + g * 183 + b * 19) >> 8;
+                px.setARGB (255u,
+                    lerpByte (r, duoFxR[luma]),
+                    lerpByte (g, duoFxG[luma]),
+                    lerpByte (b, duoFxB[luma]));
+            }
+        }
+        return out;
+    }
+
+    if (filter == 5)
+    {
+        int phosFxR[2][256] {};
+        int phosFxG[2][256] {};
+        int phosFxB[2][256] {};
+        for (int odd = 0; odd < 2; ++odd)
+        {
+            const int scanMul = (odd == 1) ? 204 : 256;
+            for (int rawLuma = 0; rawLuma < 256; ++rawLuma)
+            {
+                const int luma = juce::jlimit (0, 255, ((rawLuma - 24) * 292) >> 8);
+                const int p    = (luma * scanMul) >> 8;
+                phosFxR[odd][rawLuma] = (p * 42) >> 8;
+                phosFxG[odd][rawLuma] = juce::jmin (255, 6 + ((p * 248) >> 8));
+                phosFxB[odd][rawLuma] = (p * 76) >> 8;
+            }
+        }
+
+        for (int y = 0; y < h; ++y)
+        {
+            const int odd    = (y & 1);
+            const int* lutR  = phosFxR[odd];
+            const int* lutG  = phosFxG[odd];
+            const int* lutB  = phosFxB[odd];
+            juce::uint8* dst = bd.getLinePointer (y);
+            for (int x = 0; x < w; ++x, dst += stride)
+            {
+                auto& px = *reinterpret_cast<juce::PixelRGB*> (dst);
+                const int r = (int) px.getRed();
+                const int g = (int) px.getGreen();
+                const int b = (int) px.getBlue();
+                const int luma = (r * 54 + g * 183 + b * 19) >> 8;
+                px.setARGB (255u,
+                    lerpByte (r, lutR[luma]),
+                    lerpByte (g, lutG[luma]),
+                    lerpByte (b, lutB[luma]));
+            }
+        }
+        return out;
+    }
+
+    // 4b) 邻域采样逐行复古管线：1=CRT扫描线, 3=VHS磁带色散
     std::vector<uint8_t> rowR ((size_t) w, 0);
     std::vector<uint8_t> rowG ((size_t) w, 0);
     std::vector<uint8_t> rowB ((size_t) w, 0);
-
-    const int darkR = (int) themeDarkTone.getRed();
-    const int darkG = (int) themeDarkTone.getGreen();
-    const int darkB = (int) themeDarkTone.getBlue();
-    const int accR  = (int) themeAccentTone.getRed();
-    const int accG  = (int) themeAccentTone.getGreen();
-    const int accB  = (int) themeAccentTone.getBlue();
-    const int hiR   = juce::jmin (255, accR + ((255 - accR) * 140 >> 8));
-    const int hiG   = juce::jmin (255, accG + ((255 - accG) * 140 >> 8));
-    const int hiB   = juce::jmin (255, accB + ((255 - accB) * 140 >> 8));
     const int vhsShift = juce::jmax (2, w / 320);
 
     for (int y = 0; y < h; ++y)
@@ -2124,52 +2225,6 @@ juce::Image renderWallpaperImageWithFitAndFilter (const juce::Image& rawWallpape
                 fxR = juce::jlimit (0, 255, 10 + ((fxR * 238) >> 8) + (trackingLine ? 18 : 0));
                 fxG = juce::jlimit (0, 255,  7 + ((fxG * 232) >> 8) + (trackingLine ? 14 : 0));
                 fxB = juce::jlimit (0, 255, 14 + ((fxB * 242) >> 8) + (trackingLine ? 20 : 0));
-                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
-                    lerpByte ((int) rowR[(size_t) x], fxR),
-                    lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB));
-            }
-        }
-        else if (filter == 4) // 主题双色调映射（原壁纸明度映射至当前 Y2K 主题暗底 -> 主题强调色 -> 高光）
-        {
-            juce::uint8* dst = line;
-            for (int x = 0; x < w; ++x, dst += stride)
-            {
-                const int luma = ((int) rowR[(size_t) x] * 54 + (int) rowG[(size_t) x] * 183 + (int) rowB[(size_t) x] * 19) >> 8;
-                int fxR = 0, fxG = 0, fxB = 0;
-                if (luma < 140)
-                {
-                    const int t = (luma * 256) / 140;
-                    fxR = darkR + (((accR - darkR) * t) >> 8);
-                    fxG = darkG + (((accG - darkG) * t) >> 8);
-                    fxB = darkB + (((accB - darkB) * t) >> 8);
-                }
-                else
-                {
-                    const int t = ((luma - 140) * 256) / 115;
-                    fxR = accR + (((hiR - accR) * t) >> 8);
-                    fxG = accG + (((hiG - accG) * t) >> 8);
-                    fxB = accB + (((hiB - accB) * t) >> 8);
-                }
-                reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
-                    lerpByte ((int) rowR[(size_t) x], fxR),
-                    lerpByte ((int) rowG[(size_t) x], fxG),
-                    lerpByte ((int) rowB[(size_t) x], fxB));
-            }
-        }
-        else if (filter == 5) // 荧光绿终端单色（P1/P39 地下终端高对比荧光绿 + 微扫描线）
-        {
-            const int scanMul = ((y & 1) == 1) ? 204 : 256;
-            juce::uint8* dst = line;
-            for (int x = 0; x < w; ++x, dst += stride)
-            {
-                int luma = ((int) rowR[(size_t) x] * 54 + (int) rowG[(size_t) x] * 183 + (int) rowB[(size_t) x] * 19) >> 8;
-                // S 型高对比荧光曲线
-                luma = juce::jlimit (0, 255, ((luma - 24) * 292) >> 8);
-                const int p = (luma * scanMul) >> 8;
-                const int fxR = (p * 42)  >> 8;
-                const int fxG = juce::jmin (255, 6 + ((p * 248) >> 8));
-                const int fxB = (p * 76)  >> 8;
                 reinterpret_cast<juce::PixelRGB*> (dst)->setARGB (255u,
                     lerpByte ((int) rowR[(size_t) x], fxR),
                     lerpByte ((int) rowG[(size_t) x], fxG),

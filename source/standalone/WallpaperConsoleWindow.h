@@ -279,118 +279,154 @@ public:
     juce::Rectangle<int> getToggleBoundsForTest (int idx) const noexcept            { return (idx >= 0 && idx < 4) ? toggles_[idx].hitRect : juce::Rectangle<int> {}; }
     juce::Rectangle<int> getGuideBannerBoundsForTest() const noexcept               { return guideBoxRect_; }
 
-    juce::String getTooltipForLocalPoint (juce::Point<int> pt) const
+    int getTooltipSlotForLocalPoint (juce::Point<int> pt) const noexcept
     {
         if (shrinkingToOrb_ || ! y2k::help::isEnabled())
-            return {};
+            return 0;
 
         if (! expanded_)
         {
             if (! getLocalBounds().contains (pt))
-                return {};
-            if (getOrbCloseRect().contains (pt))
-            {
-                return y2k::help::make (
-                    "Close Floating Ball",
-                    "Hide this floating ball while keeping live wallpaper running (reopen anytime from the system tray).");
-            }
-            return y2k::help::make (
-                "Y2Kmeter Wallpaper Console",
-                "Click to open wallpaper settings, drag to move, or right-click for quick exit.");
+                return 0;
+            return getOrbCloseRect().contains (pt) ? 1 : 2;
         }
 
         if (minToOrbBtnRect_.contains (pt) || footerOrbBtnRect_.contains (pt))
-        {
-            return y2k::help::make (
-                "Minimize to Floating Ball",
-                "Collapse this console into a draggable desktop floating ball while keeping live wallpaper active.");
-        }
+            return 3;
         if (resetBtnRect_.contains (pt))
-        {
-            return y2k::help::make (
-                "Reset Wallpaper Options",
-                "Restore all wallpaper backdrop, filter, slider, and behavior options back to factory defaults.");
-        }
+            return 4;
         if (exitWallpaperBtnRect_.contains (pt))
-        {
-            return y2k::help::make (
-                "Exit Wallpaper Mode",
-                "Detach Y2Kmeter from the desktop background and restore your normal desktop window.");
-        }
+            return 5;
         if (guideBoxRect_.contains (pt))
-        {
-            return y2k::help::make (
-                "Live Wallpaper Active Below Desktop Icons",
-                "Meters are embedded below desktop icons. Minimize front windows or press Win+D to view; right-click desktop or use the tray icon anytime.");
-        }
+            return 6;
 
-        static const char* const kStyleTitles[3] = {
-            "Theme Backdrop",
-            "Original / Clean Curves",
-            "Original / With Backplates"
-        };
-        static const char* const kStyleBodies[3] = {
-            "Fill the desktop background with the current Y2Kmeter theme texture and pixel showcase mat.",
-            "Keep your original Windows desktop wallpaper and overlay pure floating audio curves without panel boxes.",
-            "Keep your original Windows desktop wallpaper while retaining solid module panel backplates for contrast."
-        };
         for (int i = 0; i < 3; ++i)
             if (styleRects_[i].contains (pt))
-                return y2k::help::make (kStyleTitles[i], kStyleBodies[i]);
+                return 10 + i;
 
-        static const char* const kFilterTitles[6] = {
-            "No Retro Filter",
-            "CRT Scanlines",
-            "Y2K Pixel Mosaic",
-            "VHS Tape Bleed",
-            "Theme Duotone",
-            "Phosphor Terminal"
-        };
-        static const char* const kFilterBodies[6] = {
-            "Display clean, unfiltered wallpaper colours and sharp meter pixels.",
-            "Overlay classic horizontal cathode-ray scanlines across the wallpaper backdrop.",
-            "Quantize the wallpaper image into crisp retro low-res pixel blocks.",
-            "Add analog magnetic-tape RGB chroma offset and warm VHS tracking texture.",
-            "Remap wallpaper luminance into the active Y2Kmeter theme palette so any photo matches your meters.",
-            "Render the wallpaper in monochrome oscilloscope phosphor green with scanline glow."
-        };
         for (int i = 0; i < 6; ++i)
             if (filterRects_[i].contains (pt))
-                return y2k::help::make (kFilterTitles[i], kFilterBodies[i]);
+                return 20 + i;
 
-        static const char* const kSliderTitles[4] = {
-            "Wallpaper Dimming",
-            "Wallpaper Saturation",
-            "Filter Intensity",
-            "Meter Opacity"
-        };
-        static const char* const kSliderBodies[4] = {
-            "Darken your original desktop photo (0%-85%) so bright wallpapers never wash out meter curves.",
-            "Adjust original wallpaper colour saturation from monochrome (0%) to vivid (150%).",
-            "Control the strength of the active retro wallpaper filter (10%-100%).",
-            "Adjust live meter overlay opacity above the wallpaper (15%-100%)."
-        };
         for (int i = 0; i < 4; ++i)
             if (sliders_[i].rowRect.contains (pt))
-                return y2k::help::make (kSliderTitles[i], kSliderBodies[i]);
+                return 30 + i;
 
-        static const char* const kToggleTitles[4] = {
-            "Always Fill Full Screen",
-            "Show Chart Grids & Scale Labels",
-            "Auto-Fade Meters on Silence",
-            "Audio-Reactive Wallpaper Pulse"
-        };
-        static const char* const kToggleBodies[4] = {
-            "Stretch the meter workspace across the entire monitor even if entered from a smaller window.",
-            "Keep dB/Hz grid lines and numeric scale readouts visible in wallpaper mode.",
-            "Gently dim idle meters when audio is silent and wake instantly when sound plays.",
-            "Subtly pulse wallpaper brightness in sync with bass and loudness transients."
-        };
         for (int i = 0; i < 4; ++i)
             if (toggles_[i].hitRect.contains (pt))
-                return y2k::help::make (kToggleTitles[i], kToggleBodies[i]);
+                return 40 + i;
+
+        return 0;
+    }
+
+    static juce::String buildTooltipForSlot (int slot)
+    {
+        switch (slot)
+        {
+            case 1:
+                return y2k::help::make (
+                    "Close Floating Ball",
+                    "Hide this floating ball while keeping live wallpaper running (reopen anytime from the system tray).");
+            case 2:
+                return y2k::help::make (
+                    "Y2Kmeter Wallpaper Console",
+                    "Click to open wallpaper settings, drag to move, or right-click for quick exit.");
+            case 3:
+                return y2k::help::make (
+                    "Minimize to Floating Ball",
+                    "Collapse this console into a draggable desktop floating ball while keeping live wallpaper active.");
+            case 4:
+                return y2k::help::make (
+                    "Reset Wallpaper Options",
+                    "Restore all wallpaper backdrop, filter, slider, and behavior options back to factory defaults.");
+            case 5:
+                return y2k::help::make (
+                    "Exit Wallpaper Mode",
+                    "Detach Y2Kmeter from the desktop background and restore your normal desktop window.");
+            case 6:
+                return y2k::help::make (
+                    "Live Wallpaper Active Below Desktop Icons",
+                    "Meters are embedded below desktop icons. Minimize front windows or press Win+D to view; right-click desktop or use the tray icon anytime.");
+            default:
+                break;
+        }
+
+        if (slot >= 10 && slot < 13)
+        {
+            static const char* const kStyleTitles[3] = {
+                "Theme Backdrop",
+                "Original / Clean Curves",
+                "Original / With Backplates"
+            };
+            static const char* const kStyleBodies[3] = {
+                "Fill the desktop background with the current Y2Kmeter theme texture and pixel showcase mat.",
+                "Keep your original Windows desktop wallpaper and overlay pure floating audio curves without panel boxes.",
+                "Keep your original Windows desktop wallpaper while retaining solid module panel backplates for contrast."
+            };
+            return y2k::help::make (kStyleTitles[slot - 10], kStyleBodies[slot - 10]);
+        }
+
+        if (slot >= 20 && slot < 26)
+        {
+            static const char* const kFilterTitles[6] = {
+                "No Retro Filter",
+                "CRT Scanlines",
+                "Y2K Pixel Mosaic",
+                "VHS Tape Bleed",
+                "Theme Duotone",
+                "Phosphor Terminal"
+            };
+            static const char* const kFilterBodies[6] = {
+                "Display clean, unfiltered wallpaper colours and sharp meter pixels.",
+                "Overlay classic horizontal cathode-ray scanlines across the wallpaper backdrop.",
+                "Quantize the wallpaper image into crisp retro low-res pixel blocks.",
+                "Add analog magnetic-tape RGB chroma offset and warm VHS tracking texture.",
+                "Remap wallpaper luminance into the active Y2Kmeter theme palette so any photo matches your meters.",
+                "Render the wallpaper in monochrome oscilloscope phosphor green with scanline glow."
+            };
+            return y2k::help::make (kFilterTitles[slot - 20], kFilterBodies[slot - 20]);
+        }
+
+        if (slot >= 30 && slot < 34)
+        {
+            static const char* const kSliderTitles[4] = {
+                "Wallpaper Dimming",
+                "Wallpaper Saturation",
+                "Filter Intensity",
+                "Meter Opacity"
+            };
+            static const char* const kSliderBodies[4] = {
+                "Darken your original desktop photo (0%-85%) so bright wallpapers never wash out meter curves.",
+                "Adjust original wallpaper colour saturation from monochrome (0%) to vivid (150%).",
+                "Control the strength of the active retro wallpaper filter (10%-100%).",
+                "Adjust live meter overlay opacity above the wallpaper (15%-100%)."
+            };
+            return y2k::help::make (kSliderTitles[slot - 30], kSliderBodies[slot - 30]);
+        }
+
+        if (slot >= 40 && slot < 44)
+        {
+            static const char* const kToggleTitles[4] = {
+                "Always Fill Full Screen",
+                "Show Chart Grids & Scale Labels",
+                "Auto-Fade Meters on Silence",
+                "Audio-Reactive Wallpaper Pulse"
+            };
+            static const char* const kToggleBodies[4] = {
+                "Stretch the meter workspace across the entire monitor even if entered from a smaller window.",
+                "Keep dB/Hz grid lines and numeric scale readouts visible in wallpaper mode.",
+                "Gently dim idle meters when audio is silent and wake instantly when sound plays.",
+                "Subtly pulse wallpaper brightness in sync with bass and loudness transients."
+            };
+            return y2k::help::make (kToggleTitles[slot - 40], kToggleBodies[slot - 40]);
+        }
 
         return {};
+    }
+
+    juce::String getTooltipForLocalPoint (juce::Point<int> pt) const
+    {
+        return buildTooltipForSlot (getTooltipSlotForLocalPoint (pt));
     }
 
     bool isTooltipPopupVisibleForTest() const noexcept
@@ -542,7 +578,7 @@ public:
 
     void mouseEnter (const juce::MouseEvent& e) override
     {
-        if (! expanded_)
+        if (! expanded_ && ! orbHovered_)
         {
             orbHovered_ = true;
             repaint();
@@ -552,15 +588,23 @@ public:
 
     void mouseExit (const juce::MouseEvent&) override
     {
+        bool dirty = (hoveredBtnId_ != 0);
         hoveredBtnId_ = 0;
-        if (! expanded_)
+        if (! expanded_ && (orbHovered_ || orbCloseHovered_))
         {
             orbHovered_      = false;
             orbCloseHovered_ = false;
+            dirty            = true;
+        }
+        if (pointingCursorActive_)
+        {
+            pointingCursorActive_ = false;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
         }
         hideHoverTooltip();
         hoverPollTimer_.stopTimer();
-        repaint();
+        if (dirty)
+            repaint();
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -591,9 +635,14 @@ public:
                 }
             }
         }
-        setMouseCursor ((nextHover != 0 || overEnabledSlider)
-                            ? juce::MouseCursor::PointingHandCursor
-                            : juce::MouseCursor::NormalCursor);
+        const bool wantPointing = (nextHover != 0 || overEnabledSlider);
+        if (wantPointing != pointingCursorActive_)
+        {
+            pointingCursorActive_ = wantPointing;
+            setMouseCursor (wantPointing
+                                ? juce::MouseCursor::PointingHandCursor
+                                : juce::MouseCursor::NormalCursor);
+        }
         if (nextHover != hoveredBtnId_)
         {
             hoveredBtnId_ = nextHover;
@@ -959,19 +1008,19 @@ private:
             return;
         }
 
-        const auto candidate = getTooltipForLocalPoint (localPt);
-        if (candidate.isEmpty())
+        const int slot = getTooltipSlotForLocalPoint (localPt);
+        if (slot == 0)
         {
-            pendingHoverTip_.clear();
             hideHoverTooltip();
             return;
         }
 
         lastHoverScreenPt_ = screenPt;
-        if (candidate != pendingHoverTip_)
+        if (slot != pendingHoverTipSlot_ || pendingHoverTip_.isEmpty())
         {
-            pendingHoverTip_   = candidate;
-            hoverCandidateMs_  = juce::Time::getMillisecondCounter();
+            pendingHoverTipSlot_ = slot;
+            pendingHoverTip_     = buildTooltipForSlot (slot);
+            hoverCandidateMs_    = juce::Time::getMillisecondCounter();
             if (tooltipPopup_ != nullptr && tooltipPopup_->isVisible())
                 showHoverTooltipAt (pendingHoverTip_, lastHoverScreenPt_);
         }
@@ -992,10 +1041,14 @@ private:
 
         const auto mon = resolveTargetSingleMonitor ({});
         tooltipPopup_->showTip (tip, mouseScreenPos, mon);
+        shownTipSlot_     = pendingHoverTipSlot_;
+        shownTipScreenPt_ = mouseScreenPos;
     }
 
     void hideHoverTooltip()
     {
+        pendingHoverTipSlot_ = 0;
+        shownTipSlot_        = 0;
         pendingHoverTip_.clear();
         if (tooltipPopup_ != nullptr)
             tooltipPopup_->hideTip();
@@ -1027,22 +1080,30 @@ private:
         }
 
         const auto localPt = getLocalPoint (nullptr, mouseScreen);
-        const auto tip     = getTooltipForLocalPoint (localPt);
-        if (tip.isEmpty())
+        const int  slot    = getTooltipSlotForLocalPoint (localPt);
+        if (slot == 0)
         {
             hideHoverTooltip();
             return;
         }
 
-        if (tip != pendingHoverTip_)
+        if (slot != pendingHoverTipSlot_ || pendingHoverTip_.isEmpty())
         {
-            pendingHoverTip_  = tip;
-            hoverCandidateMs_ = juce::Time::getMillisecondCounter();
+            pendingHoverTipSlot_ = slot;
+            pendingHoverTip_     = buildTooltipForSlot (slot);
+            hoverCandidateMs_    = juce::Time::getMillisecondCounter();
         }
 
         const auto elapsed = juce::Time::getMillisecondCounter() - hoverCandidateMs_;
         if (elapsed >= (juce::uint32) kConsoleTipDelayMs)
-            showHoverTooltipAt (pendingHoverTip_, mouseScreen);
+        {
+            const bool alreadyShownAtSamePos = (tooltipPopup_ != nullptr
+                                                && tooltipPopup_->isVisible()
+                                                && shownTipSlot_ == pendingHoverTipSlot_
+                                                && shownTipScreenPt_ == mouseScreen);
+            if (! alreadyShownAtSamePos)
+                showHoverTooltipAt (pendingHoverTip_, mouseScreen);
+        }
     }
 
     void refreshLocalizedTexts() {}
@@ -1145,14 +1206,41 @@ private:
             return;
         const float t = juce::jlimit (0.0f, 1.0f, (float) (localX - inner.getX()) / (float) inner.getWidth());
         auto opts = PinkXP::getWallpaperOptions();
+        bool changed = false;
         switch (idx)
         {
-            case 0: opts.wallpaperDimming    = std::round (t * 85.0f) * 0.01f; break;
-            case 1: opts.wallpaperSaturation = std::round (t * 150.0f) * 0.01f; break;
-            case 2: opts.filterIntensity     = std::round ((0.10f + t * 0.90f) * 100.0f) * 0.01f; break;
+            case 0:
+            {
+                const float next = std::round (t * 85.0f) * 0.01f;
+                changed = (std::abs (next - opts.wallpaperDimming) > 1.0e-5f);
+                opts.wallpaperDimming = next;
+                break;
+            }
+            case 1:
+            {
+                const float next = std::round (t * 150.0f) * 0.01f;
+                changed = (std::abs (next - opts.wallpaperSaturation) > 1.0e-5f);
+                opts.wallpaperSaturation = next;
+                break;
+            }
+            case 2:
+            {
+                const float next = std::round ((0.10f + t * 0.90f) * 100.0f) * 0.01f;
+                changed = (std::abs (next - opts.filterIntensity) > 1.0e-5f);
+                opts.filterIntensity = next;
+                break;
+            }
             case 3:
-            default: opts.meterOpacity       = std::round ((0.15f + t * 0.85f) * 100.0f) * 0.01f; break;
+            default:
+            {
+                const float next = std::round ((0.15f + t * 0.85f) * 100.0f) * 0.01f;
+                changed = (std::abs (next - opts.meterOpacity) > 1.0e-5f);
+                opts.meterOpacity = next;
+                break;
+            }
         }
+        if (! changed)
+            return;
         PinkXP::setWallpaperOptions (opts);
         repaint();
     }
@@ -1630,16 +1718,20 @@ private:
     int                  activeSliderIdx_        = -1;
     int                  hoveredBtnId_           = 0;
     int                  pressedBtnId_           = 0;
+    bool                 pointingCursorActive_   = false;
     juce::Point<int>     dragStartMouseScreen_   {};
     juce::Point<int>     dragStartWinOrigin_     {};
     juce::Point<int>     orbPos_                 {};
     juce::Rectangle<int> lastDialogBounds_       {};
 
     std::unique_ptr<ConsoleTooltipPopup> tooltipPopup_;
-    HoverTooltipPollTimer                hoverPollTimer_    { *this };
+    HoverTooltipPollTimer                hoverPollTimer_      { *this };
     juce::String                         pendingHoverTip_;
-    juce::Point<int>                     lastHoverScreenPt_ {};
-    juce::uint32                         hoverCandidateMs_  = 0;
+    int                                  pendingHoverTipSlot_ = 0;
+    int                                  shownTipSlot_        = 0;
+    juce::Point<int>                     shownTipScreenPt_    {};
+    juce::Point<int>                     lastHoverScreenPt_   {};
+    juce::uint32                         hoverCandidateMs_    = 0;
 
     juce::Rectangle<int> titleBarRect_;
     juce::Rectangle<int> minToOrbBtnRect_;

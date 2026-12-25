@@ -63,6 +63,7 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "source/analysis/AnalyserHub.h"
+#include "source/analysis/RecorderMonitor.h"
 #include "source/export/OfflineVideoExporter.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/MacAppLifecycle.h"
@@ -79,6 +80,7 @@
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/OscilloscopeModule.h"
 #include "source/ui/modules/PhaseModule.h"
+#include "source/ui/modules/RecorderModule.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/SpectrumModule.h"
@@ -1601,6 +1603,116 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
             check (perf4kOk,
                    "T3.2 4K fullscreen (3840x2160) combined Spectrum + Spectrogram3D + WovenScope GL frame build with stationary hover runs well within 60fps SLA",
                    "combined3ModulesMeanMs=" + juce::String (mean4kMs, 3));
+        }
+
+        // T3.3: RecorderMonitor O(1) silence tracking across 60s wrap + MilkDrop 9,921-catalog O(1) cached filter parity
+        {
+            RecorderMonitor mon;
+            mon.reset (4000.0); // 100 samples per bin (40 bins/sec)
+            bool recZeroOk = mon.isHistoryAllZero();
+
+            std::array<float, 100> z100 {};
+            std::array<float, 100> pulse100 {};
+            pulse100[17] = 0.42f;
+
+            // Partial open bin with non-zero sample is immediately detected as non-zero
+            mon.push (pulse100.data(), z100.data(), 50);
+            recZeroOk = recZeroOk && (! mon.isHistoryAllZero());
+            // Finish bin 0
+            mon.push (pulse100.data() + 50, z100.data() + 50, 50);
+            recZeroOk = recZeroOk && (! mon.isHistoryAllZero());
+
+            // Push 2,399 full zero bins: bin 0 is still the oldest visible bin in the 2,400-bin ring!
+            for (int b = 0; b < RecorderMonitor::capacity - 1; ++b)
+                mon.push (z100.data(), z100.data(), 100);
+            recZeroOk = recZeroOk && (! mon.isHistoryAllZero());
+
+            // Push 1 more full zero bin (bin 2,400 overwrites bin 0): history is now provably 100% zero again!
+            mon.push (z100.data(), z100.data(), 100);
+            recZeroOk = recZeroOk && mon.isHistoryAllZero();
+
+            check (recZeroOk,
+                   "T3.3a RecorderMonitor::isHistoryAllZero() tracks partial transients and 2,400-bin 60s wrap in O(1)");
+
+            // Verify MilkDrop 9,921-entry default filter count (8,670 / 9,921) & instant cache invalidation
+            const auto cwd = juce::File::getCurrentWorkingDirectory();
+            const auto sourceRoot = cwd.getChildFile (juce::String::fromUTF8 (__FILE__)).getParentDirectory().getParentDirectory();
+            auto presetsDir = sourceRoot.getChildFile ("assets/milkdrop_presets");
+            if (! presetsDir.isDirectory())
+                presetsDir = cwd.getChildFile ("assets/milkdrop_presets");
+            if (presetsDir.isDirectory())
+            {
+                auto files = presetsDir.findChildFiles (juce::File::findFiles, false, "*.milk");
+                if ((size_t) files.size() == y2k::milkdrop::kShippedPresetTagCount)
+                {
+                    juce::StringArray sortedPaths;
+                    sortedPaths.ensureStorageAllocated ((int) files.size());
+                    for (const auto& f : files)
+                        sortedPaths.add (f.getFullPathName());
+                    sortedPaths.sort (false);
+
+                    MilkdropModule md (&proc.getAnalyserHub(), nullptr);
+                    md.setBounds (0, 0, 820, 460);
+                    md.setPresetCatalogForTest (sortedPaths, 0);
+
+                    const int defaultMatched = md.getFilteredPresetCount();
+                    const auto t0 = std::chrono::steady_clock::now();
+                    int sumCounts = 0;
+                    for (int q = 0; q < 1000; ++q)
+                        sumCounts += md.getFilteredPresetCount();
+                    const double query1000Ms = std::chrono::duration<double, std::milli> (
+                                                   std::chrono::steady_clock::now() - t0).count();
+
+                    md.setPresetFilter (0u, true, false, false);
+                    const int allMatched = md.getFilteredPresetCount();
+                    md.setPresetFilter (y2k::milkdrop::kDefaultExclusions, true, false, false);
+                    const int restoredMatched = md.getFilteredPresetCount();
+
+                    check (defaultMatched == 8670
+                           && sumCounts == 8670 * 1000
+                           && allMatched == 9921
+                           && restoredMatched == 8670
+                           && query1000Ms < 25.0,
+                           "T3.3b MilkDrop 9,921-preset catalog preserves exact 8,670/9,921 default filter count and O(1) cached lookup",
+                           "default=" + juce::String (defaultMatched)
+                               + " all=" + juce::String (allMatched)
+                               + " 1000xMs=" + juce::String (query1000Ms, 3));
+                }
+            }
+
+            // T3.3c: Embedded MilkdropModule (editor_ != nullptr) never cross-poisons filtered count vs position caches on <1ms mask switches
+            ws->clearAllModules();
+            if (auto* embMd = dynamic_cast<MilkdropModule*> (ws->addModuleByType (ModuleType::milkdrop)))
+            {
+                embMd->setBounds (10, 10, 820, 460);
+                for (int w = 0; w < 60 && ed->GetMilkdropTotalPresets() == 0; ++w)
+                    pumpAudioAndGl (20);
+                if (ed->GetMilkdropTotalPresets() > 0)
+                {
+                    using namespace y2k::milkdrop;
+                    embMd->setPresetFilter (kDefaultExclusions, true, false, false);
+                    const int c0 = embMd->getFilteredPresetCount();
+                    const int p0 = embMd->getCurrentFilteredPosition();
+
+                    const uint32_t fractalMask = kDefaultExclusions | tagBit (PresetTagId::kFractal);
+                    embMd->setPresetFilter (fractalMask, true, false, false);
+                    // Call position FIRST, then count within microseconds (< 120ms TTL): count MUST equal editor's fractal count, not c0!
+                    const int p1 = embMd->getCurrentFilteredPosition();
+                    const int c1 = embMd->getFilteredPresetCount();
+                    const int expectedC1 = ed->GetMilkdropFilteredPresetCount();
+                    const int expectedP1 = ed->GetMilkdropCurrentFilteredPosition();
+
+                    // Now switch mask again and call count FIRST, then position within microseconds: position MUST equal editor's position!
+                    embMd->setPresetFilter (kDefaultExclusions, true, false, false);
+                    const int c2 = embMd->getFilteredPresetCount();
+                    const int p2 = embMd->getCurrentFilteredPosition();
+
+                    check (c1 == expectedC1 && p1 == expectedP1 && c1 < c0 && c2 == c0 && p2 == p0,
+                           "T3.3c Embedded MilkDrop count and position caches stay independent across rapid sub-millisecond filter switches",
+                           "c0=" + juce::String (c0) + " c1=" + juce::String (c1) + " expC1=" + juce::String (expectedC1)
+                               + " p1=" + juce::String (p1) + " expP1=" + juce::String (expectedP1));
+                }
+            }
         }
 
         ws->clearAllModules();

@@ -2032,10 +2032,84 @@ namespace
         }
     }
 
+    float cachedGlyphStringWidth (const juce::Font& font, const juce::String& text)
+    {
+        if (text.isEmpty())
+            return 0.0f;
+
+        struct Entry
+        {
+            bool           valid       = false;
+            juce::uint32   appGen      = 0;
+            juce::uint32   fontGen     = 0;
+            juce::uint32   langGen     = 0;
+            std::uintptr_t typefaceId  = 0;
+            float          height      = 0.0f;
+            float          hScale      = 1.0f;
+            int            styleFlags  = 0;
+            juce::String   text;
+            float          width       = 0.0f;
+        };
+
+        static constexpr size_t kSlots = 32;
+        thread_local std::array<Entry, kSlots> table {};
+
+        const auto           aGen   = PinkXP::getAppearanceGeneration();
+        const auto           fGen   = PinkXP::getFontGeneration();
+        const auto           lGen   = y2k::i18n::getGeneration();
+        const std::uintptr_t tfId   = reinterpret_cast<std::uintptr_t> (font.getTypefacePtr().get());
+        const float          fH     = font.getHeight();
+        const float          hSc    = font.getHorizontalScale();
+        const int            sFlags = font.getStyleFlags();
+
+        const uint32_t tfMix = (uint32_t) (tfId ^ (tfId >> 32)) * 2654435761u;
+        uint32_t h = (uint32_t) text.hashCode()
+                   ^ (uint32_t) (aGen * 3266489917u)
+                   ^ (uint32_t) (fGen * 2654435761u)
+                   ^ tfMix
+                   ^ (uint32_t) (sFlags * 2246822519u)
+                   ^ (uint32_t) juce::roundToInt (fH * 100.0f);
+        const size_t idx0 = (size_t) (h & (kSlots - 1));
+        const size_t idx1 = (size_t) ((idx0 + 1) & (kSlots - 1));
+
+        for (size_t idx : { idx0, idx1 })
+        {
+            const auto& e = table[idx];
+            if (e.valid
+                && e.appGen == aGen
+                && e.fontGen == fGen
+                && e.langGen == lGen
+                && e.typefaceId == tfId
+                && e.styleFlags == sFlags
+                && e.height == fH
+                && e.hScale == hSc
+                && e.text == text)
+            {
+                return e.width;
+            }
+        }
+
+        const float measured = juce::GlyphArrangement::getStringWidth (font, text);
+        auto& dst = (! table[idx0].valid) ? table[idx0]
+                  : (! table[idx1].valid) ? table[idx1]
+                                          : table[idx0];
+        dst.valid      = true;
+        dst.appGen     = aGen;
+        dst.fontGen    = fGen;
+        dst.langGen    = lGen;
+        dst.typefaceId = tfId;
+        dst.height     = fH;
+        dst.hScale     = hSc;
+        dst.styleFlags = sFlags;
+        dst.text       = text;
+        dst.width      = measured;
+        return measured;
+    }
+
     int measureTagPillWidth (const juce::String& text, const juce::Font& font, int padPx = -1)
     {
         const int pad = (padPx >= 0) ? padPx : PinkXP::ui (10);
-        const int tw  = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text));
+        const int tw  = (int) std::ceil (cachedGlyphStringWidth (font, text));
         return juce::jmax (PinkXP::ui (28), tw + pad);
     }
 
@@ -3764,10 +3838,14 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
         lastPaintedPlayheadKey_ = computePlayheadVisualKey (ph);
 
     if (! isPluginHost_ && followSystem_)
-        latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    {
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        y2k::lab::pollMediaSnapshotIfChanged (svc, lastPolledMediaSerial_, latestMediaSnap_);
+    }
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
 
     coverHitRc_     = {};
+    peakLedRc_      = {};
     titleHitRc_     = {};
     producerHitRc_  = {};
     bpmHitRc_       = {};
@@ -4635,18 +4713,23 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
     juce::String hwText = (getWidth() < PinkXP::ui (320))
                               ? juce::String ("Y2K // FREE")
                               : juce::String ("Y2K METER // FREE");
-    if (measureTagPillWidth (hwText, badgeFont, pillPad) > work.getWidth())
-        hwText = "Y2K // FREE";
-    if (measureTagPillWidth (hwText, badgeFont, pillPad) > work.getWidth())
+    int hwPillW = measureTagPillWidth (hwText, badgeFont, pillPad);
+    if (hwPillW > work.getWidth() && hwText != "Y2K // FREE")
+    {
+        hwText  = "Y2K // FREE";
+        hwPillW = measureTagPillWidth (hwText, badgeFont, pillPad);
+    }
+    if (hwPillW > work.getWidth())
     {
         badgePt   = 8.2f;
         pillPad   = PinkXP::ui (6);
         badgeFont = PinkXP::fitFontToHeight (
             PinkXP::getAxisFont (badgePt * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (10, badgeH - 3));
+        hwPillW   = measureTagPillWidth (hwText, badgeFont, pillPad);
     }
 
     {
-        const int hwW = juce::jmin (work.getWidth(), measureTagPillWidth (hwText, badgeFont, pillPad));
+        const int hwW = juce::jmin (work.getWidth(), hwPillW);
         if (hwW >= 24)
         {
             hwBadgeRc_       = work.removeFromRight (hwW).withSizeKeepingCentre (hwW, badgeH);
@@ -4807,11 +4890,14 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
             if (outHitRc != nullptr)
                 *outHitRc = rc;
-            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
-            const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
-            drawTagPill (g, rc, txt, tagFont,
-                         accent ? PinkXP::sel : pal.pillBg,
-                         bdCol, fgCol, overlayMode);
+            if (clipRc.intersects (rc.expanded (2)))
+            {
+                const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+                const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
+                drawTagPill (g, rc, txt, tagFont,
+                             accent ? PinkXP::sel : pal.pillBg,
+                             bdCol, fgCol, overlayMode);
+            }
             topRow.removeFromLeft (PinkXP::ui (4));
         };
 
@@ -4909,6 +4995,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
+    const auto clipRc = g.getClipBounds();
     const auto footerRc = work.removeFromBottom (PinkXP::ui (19));
     work.removeFromBottom (PinkXP::ui (2));
 
@@ -4917,7 +5004,8 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (44), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_      = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
+        if (clipRc.intersects (artRc.expanded (4)))
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (7));
     }
 
@@ -5160,12 +5248,18 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
         }
         if (drawLed && x + ledW <= tagRowRc.getRight())
         {
-            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, { x, tagRowRc.getY(), ledW, tagRowRc.getHeight() }, peakDb, overlayMode, greenScreenOverlay);
+            const juce::Rectangle<int> ledRc (x, tagRowRc.getY(), ledW, tagRowRc.getHeight());
+            peakLedRc_ = ledRc;
+            if (clipRc.intersects (ledRc.expanded (2)))
+            {
+                const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+                drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
+            }
         }
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
+    if (clipRc.intersects (footerRc.expanded (4)))
+        drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
@@ -5202,6 +5296,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
+    const auto clipRc = g.getClipBounds();
     // 左侧：皮肤正交 CD 托盘棱纹脊 + 1:1 封面盒
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (210))
     {
@@ -5245,7 +5340,8 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
         }
 
         coverHitRc_ = caseZone;
-        drawCoverBox (g, caseZone, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
+        if (clipRc.intersects (caseZone.expanded (4)))
+            drawCoverBox (g, caseZone, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
@@ -5263,10 +5359,14 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
 
         if (showBpmKey_ && hdr.getWidth() >= PinkXP::ui (130))
         {
-            const auto ledRc = hdr.removeFromRight (PinkXP::ui (52));
+            const auto ledRc = hdr.removeFromRight (PinkXP::ui (52)).reduced (0, 2);
+            peakLedRc_       = ledRc;
             hdr.removeFromRight (PinkXP::ui (6));
-            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc.reduced (0, 2), peakDb, true, greenScreenOverlay);
+            if (clipRc.intersects (ledRc.expanded (2)))
+            {
+                const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+                drawPeakLedMeter (g, ledRc, peakDb, true, greenScreenOverlay);
+            }
         }
 
         const juce::String hdrLabel = activeTransport ? "COMPACT DISC // PLAY" : "COMPACT DISC // TRACK 01";
@@ -5426,6 +5526,7 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
+    const auto clipRc = g.getClipBounds();
     // 顶部满幅磁带标签带（皮肤正交材质 + 皮肤正交螺丝孔）
     const int bannerH = PinkXP::ui (20);
     {
@@ -5444,10 +5545,14 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
 
         if (showBpmKey_ && banner.getWidth() >= PinkXP::ui (130))
         {
-            const auto ledRc = banner.removeFromRight (PinkXP::ui (54));
+            const auto ledRc = banner.removeFromRight (PinkXP::ui (54)).reduced (0, 3);
+            peakLedRc_       = ledRc;
             banner.removeFromRight (PinkXP::ui (6));
-            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc.reduced (0, 3), peakDb, true, greenScreenOverlay);
+            if (clipRc.intersects (ledRc.expanded (2)))
+            {
+                const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+                drawPeakLedMeter (g, ledRc, peakDb, true, greenScreenOverlay);
+            }
         }
 
         const juce::String tapeLabel = activeTransport ? "SIDE A // REC" : "SIDE A // C-60 TYPE II";
@@ -5467,7 +5572,8 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
         const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
+        if (clipRc.intersects (artRc.expanded (4)))
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
@@ -5595,13 +5701,15 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
+    const auto clipRc = g.getClipBounds();
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (196))
     {
         const int maxSide = juce::jmin (PinkXP::ui (154), juce::jmin (work.getHeight(), work.getWidth() * 34 / 100));
         const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
+        if (clipRc.intersects (artRc.expanded (4)))
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (13));
     }
 
@@ -5670,9 +5778,13 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         if (showBpmKey_ && mWork.getWidth() >= PinkXP::ui (130))
         {
             const auto ledRc = mWork.removeFromRight (PinkXP::ui (48));
+            peakLedRc_       = ledRc;
             mWork.removeFromRight (PinkXP::ui (6));
-            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
+            if (clipRc.intersects (ledRc.expanded (2)))
+            {
+                const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+                drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
+            }
         }
 
         const auto metaFg = pal.titleInk.withAlpha (0.88f);
@@ -5683,7 +5795,7 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         {
             if (txt.isEmpty()) return;
             const int sepW = drewAny ? PinkXP::ui (14) : 0;
-            const int tw   = (int) std::ceil (juce::GlyphArrangement::getStringWidth (metaFont, txt)) + PinkXP::ui (4);
+            const int tw   = (int) std::ceil (cachedGlyphStringWidth (metaFont, txt)) + PinkXP::ui (4);
             if (mWork.getWidth() < sepW + tw) return;
             if (drewAny)
             {

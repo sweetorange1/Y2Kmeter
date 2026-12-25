@@ -50,12 +50,22 @@ namespace
 
         void paint (juce::Graphics& g) override
         {
+            if (cachedDuringResize && ! PinkXP::isInteractiveWindowResizeActive())
+                releaseResources();
+
             auto& ctx = g.getInternalContext();
 
             // 判断绘制目标本身是否 GL 合成（不能用"当前线程有无 GL 上下文"：
             //   GL 线程上的离屏软件绘制同样有 current context，见 PROJECT_OVERVIEW §6.5）
             const auto preferredType = ctx.getPreferredImageTypeForTemporaryImages();
-            if (dynamic_cast<const juce::OpenGLImageType*> (preferredType.get()) == nullptr)
+            const bool isGlTarget = (dynamic_cast<const juce::OpenGLImageType*> (preferredType.get()) != nullptr);
+            bool useSwResizeCache = false;
+            if (! isGlTarget && PinkXP::isInteractiveWindowResizeActive())
+            {
+                if (const auto* ws = dynamic_cast<const ModuleWorkspace*> (owner.getParentComponent()))
+                    useSwResizeCache = ws->isExplicitSwResizeActive();
+            }
+            if (! isGlTarget && ! useSwResizeCache)
             {
                 owner.paintEntireComponent (g, false);
                 return;
@@ -79,13 +89,29 @@ namespace
             if (imageBounds.isEmpty())
                 return;
 
-            // 窗口边界实时拖拽缩放期：模块尺寸每帧都在变化，直接绘制到 OpenGLContext GPU FBO，
-            // 避免每帧为每个缓存模块分配新 SoftwareImageType 位图 + CPU 光栅化 + GL 纹理上传/淘汰。
+            // 窗口边界实时拖拽缩放期：
+            //   · GL 合成目标维持无条件直绘到 OpenGLContext GPU FBO，杜绝缩放期 draft 视觉滞留进持久纹理；
+            //   · 显式软件缩放期仅对尺寸恒定的小型工具栏控件缓存临时位图，缩放结束自动清空释放。
             if (PinkXP::isInteractiveWindowResizeActive())
             {
-                validArea.clear();
-                owner.paintEntireComponent (g, false);
-                return;
+                if (isGlTarget)
+                {
+                    validArea.clear();
+                    owner.paintEntireComponent (g, false);
+                    return;
+                }
+
+                if (hasResizeBounds && lastResizeBounds.getWidth() != compBounds.getWidth())
+                    resizingControl = true;
+                lastResizeBounds = compBounds;
+                hasResizeBounds  = true;
+
+                if (resizingControl || compBounds.getHeight() > 48 || compBounds.getWidth() > 260)
+                {
+                    validArea.clear();
+                    owner.paintEntireComponent (g, false);
+                    return;
+                }
             }
 
             // 超过 200 万物理像素（如被拉大到接近/全屏 4K 的模块）时自动旁路整组件软件位图缓存并释放旧图：
@@ -102,15 +128,23 @@ namespace
                 return;
             }
 
-            // 外观代次（主题 / 皮肤 / 配色）或透明/悬停显露态变化 → 整张缓存作废：
-            //   缓存只按"自己失效的区域"重画，主题或悬停显露变化时必须清空 validArea，
-            //   避免透明模式下模块标题/底衬停在旧显露态。
+            // 外观代次（主题 / 皮肤 / 配色 / 字体 / 语言）或透明/悬停显露态变化 → 整张缓存作废：
+            //   缓存只按"自己失效的区域"重画，主题、字体、语言或悬停显露变化时必须清空 validArea，
+            //   避免透明模式下模块标题/底衬或横幅译文停在旧状态。
             const auto appearance = PinkXP::getAppearanceGeneration();
+            const auto fontGen    = PinkXP::getFontGeneration();
+            const auto langGen    = y2k::i18n::getGeneration();
             const bool opaqueNow  = owner.isOpaque();
             const bool chromaNow  = PinkXP::isChromaRevealed (owner);
-            if (appearance != cachedAppearance || opaqueNow != cachedOpaque || chromaNow != cachedChromaRevealed)
+            if (appearance != cachedAppearance
+                || fontGen != cachedFontGen
+                || langGen != cachedLangGen
+                || opaqueNow != cachedOpaque
+                || chromaNow != cachedChromaRevealed)
             {
                 cachedAppearance     = appearance;
+                cachedFontGen        = fontGen;
+                cachedLangGen        = langGen;
                 cachedOpaque         = opaqueNow;
                 cachedChromaRevealed = chromaNow;
                 validArea.clear();
@@ -148,23 +182,47 @@ namespace
 
                 owner.paintEntireComponent (imG, true);
                 validArea = compBounds;
+                if (PinkXP::isInteractiveWindowResizeActive())
+                    cachedDuringResize = true;
             }
 
-            g.setColour (juce::Colours::black.withAlpha (owner.getAlpha()));
-            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);   // 父组件已 ScopedSaveState
-            g.drawImageTransformed (image, juce::AffineTransform::scale (1.0f / scale), false);
+            if (std::abs (scale - 1.0f) < 1.0e-3f && owner.getAlpha() >= 0.999f)
+            {
+                g.setOpacity (1.0f);
+                g.drawImageAt (image, 0, 0);
+            }
+            else
+            {
+                g.setColour (juce::Colours::black.withAlpha (owner.getAlpha()));
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);   // 父组件已 ScopedSaveState
+                g.drawImageTransformed (image, juce::AffineTransform::scale (1.0f / scale), false);
+            }
         }
 
         bool invalidateAll() override                                 { validArea.clear(); return true; }
         bool invalidate (const juce::Rectangle<int>& area) override   { validArea.subtract (area); return true; }
-        void releaseResources() override                              { image = {}; validArea.clear(); }
+        void releaseResources() override
+        {
+            image = {};
+            validArea.clear();
+            lastResizeBounds   = {};
+            hasResizeBounds    = false;
+            resizingControl    = false;
+            cachedDuringResize = false;
+        }
 
     private:
         juce::Component& owner;
         juce::Image image;
         juce::RectangleList<int> validArea;
+        juce::Rectangle<int> lastResizeBounds;
+        bool hasResizeBounds    = false;
+        bool resizingControl    = false;
+        bool cachedDuringResize = false;
         float cachedScale = 0.0f;
         juce::uint32 cachedAppearance = 0;
+        juce::uint32 cachedFontGen = 0;
+        juce::uint32 cachedLangGen = 0;
         bool cachedOpaque = true;
         bool cachedChromaRevealed = true;
 
@@ -195,23 +253,6 @@ namespace
         return PanelLayout::standard;
     }
 
-    struct PanelChromaState
-    {
-        PinkXP::Liquid::Panel glass;
-        std::unique_ptr<PinkXP::Metal::Glint> glint;
-        PanelLayout layout = currentPanelLayout();
-        int  themeSubToken         = -1;
-        int  revealSubToken        = -1;
-        bool forcedNonOpaque       = false;
-        bool lastTransparentHidden = false;
-    };
-
-    std::unordered_map<const ModulePanel*, PanelChromaState>& panelChromaStates()
-    {
-        static std::unordered_map<const ModulePanel*, PanelChromaState> states;
-        return states;
-    }
-
     void repaintPanelAndParentIfNonOpaque (ModulePanel& panel)
     {
         if (auto* cache = panel.getCachedComponentImage())
@@ -220,47 +261,6 @@ namespace
         if (! panel.isOpaque())
             if (auto* parent = panel.getParentComponent())
                 parent->repaint (panel.getBoundsInParent());
-    }
-
-    void syncPanelBackdropState (ModulePanel& panel, bool forceRepaint)
-    {
-        auto& states = panelChromaStates();
-        auto it = states.find (&panel);
-        if (it == states.end())
-            return;
-
-        auto& st = it->second;
-        const bool wantTransparent = PinkXP::isTransparentBackdrop() && ! panel.isBareMode();
-        bool changed = false;
-
-        if (wantTransparent)
-        {
-            if (panel.isOpaque())
-            {
-                st.forcedNonOpaque = true;
-                panel.setOpaque (false);
-                changed = true;
-            }
-        }
-        else if (st.forcedNonOpaque)
-        {
-            st.forcedNonOpaque = false;
-            if (panel.getModuleType() != ModuleType::virtuPet && ! panel.usesCustomFramelessChrome())
-            {
-                panel.setOpaque (true);
-                changed = true;
-            }
-        }
-
-        const bool hidden = wantTransparent && PinkXP::shouldHideModuleChrome (panel);
-        if (hidden != st.lastTransparentHidden)
-        {
-            st.lastTransparentHidden = hidden;
-            changed = true;
-        }
-
-        if (changed || forceRepaint)
-            repaintPanelAndParentIfNonOpaque (panel);
     }
 
     // 从任一 ModulePanel 查取父 workspace 的布局锁定态。
@@ -763,9 +763,84 @@ bool ModulePanel::isCtrlWheelModifierDown (juce::ModifierKeys mods) noexcept
 // ==========================================================
 // ModulePanel
 // ==========================================================
+struct ModulePanel::PanelChromaState
+{
+    PinkXP::Liquid::Panel glass;
+    std::unique_ptr<PinkXP::Metal::Glint> glint;
+    PanelLayout layout = currentPanelLayout();
+    int  themeSubToken         = -1;
+    int  revealSubToken        = -1;
+    bool forcedNonOpaque       = false;
+    bool lastTransparentHidden = false;
+
+    juce::Image  liveDesktopTitleImg;
+    juce::Image  liveDesktopBtnsImg;
+    juce::uint32 liveSpriteAppGen  = 0;
+    juce::uint32 liveSpriteFontGen = 0;
+    juce::uint32 liveSpriteLangGen = 0;
+    juce::uint32 liveSpriteFlags   = 0;
+    int          liveSpriteBarH    = 0;
+    int          liveSpriteBtnsW   = 0;
+    int          liveSpriteBtnsH   = 0;
+    juce::String liveSpriteTitle;
+
+    void clearSprites() noexcept
+    {
+        liveDesktopTitleImg = {};
+        liveDesktopBtnsImg  = {};
+        liveSpriteBarH      = 0;
+    }
+};
+
+void ModulePanel::clearLiveResizeSprites() noexcept
+{
+    if (chromaState_ != nullptr)
+        chromaState_->clearSprites();
+}
+
+void ModulePanel::syncPanelBackdropState (bool forceRepaint)
+{
+    if (chromaState_ == nullptr)
+        return;
+
+    auto& st = *chromaState_;
+    const bool wantTransparent = PinkXP::isTransparentBackdrop() && ! isBareMode();
+    bool changed = false;
+
+    if (wantTransparent)
+    {
+        if (isOpaque())
+        {
+            st.forcedNonOpaque = true;
+            setOpaque (false);
+            changed = true;
+        }
+    }
+    else if (st.forcedNonOpaque)
+    {
+        st.forcedNonOpaque = false;
+        if (getModuleType() != ModuleType::virtuPet && ! usesCustomFramelessChrome())
+        {
+            setOpaque (true);
+            changed = true;
+        }
+    }
+
+    const bool hidden = wantTransparent && PinkXP::shouldHideModuleChrome (*this);
+    if (hidden != st.lastTransparentHidden)
+    {
+        st.lastTransparentHidden = hidden;
+        changed = true;
+    }
+
+    if (changed || forceRepaint)
+        repaintPanelAndParentIfNonOpaque (*this);
+}
+
 ModulePanel::ModulePanel(ModuleType type)
     : titleText(getModuleDisplayName(type)),
-      moduleType(type)
+      moduleType(type),
+      chromaState_(std::make_unique<PanelChromaState>())
 {
     setMouseCursor(juce::MouseCursor::NormalCursor);
     setWantsKeyboardFocus(false);
@@ -787,7 +862,7 @@ ModulePanel::ModulePanel(ModuleType type)
     PinkXP::markChromaRegion (*this);
 
     {
-        auto& st = panelChromaStates()[this];
+        auto& st = *chromaState_;
         juce::Component::SafePointer<ModulePanel> safe (this);
         st.themeSubToken = PinkXP::subscribeThemeChanged ([safe]()
         {
@@ -805,7 +880,9 @@ ModulePanel::ModulePanel(ModuleType type)
                     self->repaint();
                     return;
                 }
-                auto& state = panelChromaStates().at (self);
+                if (self->chromaState_ == nullptr)
+                    return;
+                auto& state = *self->chromaState_;
                 const auto layout = currentPanelLayout();
                 if (! PinkXP::Metal::enabled()) state.glint.reset();
                 if (! PinkXP::Liquid::enabled()) state.glass = {};
@@ -819,7 +896,7 @@ ModulePanel::ModulePanel(ModuleType type)
                             direct->forceRebuildGlSnapshot();
                     }
                 }
-                syncPanelBackdropState (*self, true);
+                self->syncPanelBackdropState (true);
             }
         });
         st.revealSubToken = PinkXP::subscribeChromaRevealChanged ([safe] (juce::Component* prev, juce::Component* next)
@@ -827,10 +904,10 @@ ModulePanel::ModulePanel(ModuleType type)
             if (auto* self = safe.getComponent())
             {
                 if (prev == self || next == self || (prev == nullptr && next == nullptr))
-                    syncPanelBackdropState (*self, true);
+                    self->syncPanelBackdropState (true);
             }
         });
-        syncPanelBackdropState (*this, false);
+        syncPanelBackdropState (false);
     }
 
     // Alt + 左键抓取层：VirtuPet 自带全区域物理拎起拖动、Winamp 自管多面板分区域拖动，其余标准模块统一接入
@@ -861,16 +938,13 @@ ModulePanel::~ModulePanel()
         altDragShield_.reset();
     }
 
+    if (chromaState_ != nullptr)
     {
-        auto& states = panelChromaStates();
-        if (auto it = states.find (this); it != states.end())
-        {
-            if (it->second.themeSubToken >= 0)
-                PinkXP::unsubscribeThemeChanged (it->second.themeSubToken);
-            if (it->second.revealSubToken > 0)
-                PinkXP::unsubscribeChromaRevealChanged (it->second.revealSubToken);
-            states.erase (it);
-        }
+        if (chromaState_->themeSubToken >= 0)
+            PinkXP::unsubscribeThemeChanged (chromaState_->themeSubToken);
+        if (chromaState_->revealSubToken > 0)
+            PinkXP::unsubscribeChromaRevealChanged (chromaState_->revealSubToken);
+        chromaState_.reset();
     }
 
     // 监听器是本对象的成员，先摘掉再析构，避免监听列表持有悬空指针
@@ -2777,6 +2851,10 @@ void ModulePanel::paint(juce::Graphics& g)
     const bool metal = framed && PinkXP::Metal::enabled();
     const bool paper = framed && PinkXP::Paper::enabled();
     const bool signal = framed && PinkXP::SignalChrome::enabled();
+    const bool wsSwResize = (hostWorkspace_ != nullptr && hostWorkspace_->isExplicitSwResizeActive());
+    if (! wsSwResize && chromaState_ != nullptr && chromaState_->liveSpriteBarH != 0)
+        chromaState_->clearSprites();
+
     if (liquid || metal || paper || signal || (framed && PinkXP::Desktop::enabled()))
     {
         const auto plot = getContentBounds();
@@ -2801,33 +2879,132 @@ void ModulePanel::paint(juce::Graphics& g)
             const Button close { getCloseButtonBounds(), Glyph::close, closeButtonHovered, closeButtonPressed };
             const bool dragging = dragMode != DragMode::none || isDraggingFloatingWindow_;
             const auto bar = getTitleBarBounds();
-            auto& state = panelChromaStates().at (this);
-            if (liquid)
-                state.glass.draw (g, bounds, bar, plot, getPosition(), moduleType, titleText, settings, dock, close,
-                                  ! PinkXP::isTransparentBackdrop() && shell.isTransparent() && ! milk
-                                      && PinkXP::Liquid::spacious (bounds), dragging);
-            else if (metal)
-                PinkXP::Metal::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging,
-                                          state.glint ? state.glint->pointerX() : -1.f,
-                                          state.glint ? state.glint->phase() : 0.f);
-            else if (signal)
-                PinkXP::SignalChrome::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
-            else if (paper)
+            if (chromaState_ != nullptr)
             {
-                // Sequence numbers belong to the active workspace, never to saved module IDs.
-                int position = 0;
-                if (hostWorkspace_ != nullptr && ! isFloating_ && bar.getWidth() >= PinkXP::ui (150))
-                    for (int i = 0; i < hostWorkspace_->getNumModules(); ++i)
-                        if (hostWorkspace_->getModule (i) == this)
+                auto& state = *chromaState_;
+                if (liquid)
+                    state.glass.draw (g, bounds, bar, plot, getPosition(), moduleType, titleText, settings, dock, close,
+                                      ! PinkXP::isTransparentBackdrop() && shell.isTransparent() && ! milk
+                                          && PinkXP::Liquid::spacious (bounds), dragging);
+                else if (metal)
+                    PinkXP::Metal::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging,
+                                              state.glint ? state.glint->pointerX() : -1.f,
+                                              state.glint ? state.glint->phase() : 0.f);
+                else if (signal)
+                    PinkXP::SignalChrome::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
+                else if (paper)
+                {
+                    // Sequence numbers belong to the active workspace, never to saved module IDs.
+                    int position = 0;
+                    if (hostWorkspace_ != nullptr && ! isFloating_ && bar.getWidth() >= PinkXP::ui (150))
+                        for (int i = 0; i < hostWorkspace_->getNumModules(); ++i)
+                            if (hostWorkspace_->getModule (i) == this)
+                            {
+                                position = i + 1;
+                                break;
+                            }
+                    PinkXP::Paper::drawPanel (g, bounds, bar, plot, moduleType, position, titleText,
+                                               settings, dock, close, dragging);
+                }
+                else
+                {
+                    const auto keys = settings.bounds.getUnion (dock.bounds).getUnion (close.bounds);
+                    auto textSlot = bar.reduced (PinkXP::ui (5), 0);
+                    if (! keys.isEmpty())
+                        textSlot.setRight (juce::jmax (textSlot.getX(), keys.getX() - PinkXP::ui (3)));
+                    const bool canUseDesktopSprites = (wsSwResize
+                                                       && ! PinkXP::Desktop::luna()
+                                                       && ! dragging
+                                                       && ! bar.isEmpty()
+                                                       && ! keys.isEmpty()
+                                                       && textSlot.getWidth() >= PinkXP::ui (56)
+                                                       && ! settings.hovered && ! settings.down
+                                                       && ! dock.hovered && ! dock.down
+                                                       && ! close.hovered && ! close.down
+                                                       && std::abs ((float) g.getInternalContext().getPhysicalPixelScaleFactor() - 1.0f) < 1.0e-3f);
+                    if (canUseDesktopSprites)
+                    {
+                        PinkXP::Desktop::drawPanel (g, bounds, bar, plot, moduleType, {}, {}, {}, {}, false);
+
+                        const int side = juce::jmin (PinkXP::ui (16), textSlot.getHeight() - 2);
+                        if (side >= 6)
+                            textSlot.removeFromLeft (side);
+                        textSlot.removeFromLeft (PinkXP::ui (4));
+
+                        const juce::uint32 appGen  = PinkXP::getAppearanceGeneration();
+                        const juce::uint32 fontGen = PinkXP::getFontGeneration();
+                        const juce::uint32 langGen = y2k::i18n::getGeneration();
+                        const juce::uint32 flags   = (showDock          ? 1u : 0u)
+                                                   | (isFloating_       ? 2u : 0u)
+                                                   | (hasControlPanel() ? 4u : 0u)
+                                                   | (controlPanelOpen_ ? 8u : 0u);
+
+                        if (! state.liveDesktopBtnsImg.isValid()
+                            || state.liveSpriteAppGen  != appGen
+                            || state.liveSpriteFontGen != fontGen
+                            || state.liveSpriteLangGen != langGen
+                            || state.liveSpriteFlags   != flags
+                            || state.liveSpriteBarH    != bar.getHeight()
+                            || state.liveSpriteBtnsW   != keys.getWidth()
+                            || state.liveSpriteBtnsH   != keys.getHeight()
+                            || state.liveSpriteTitle   != titleText)
                         {
-                            position = i + 1;
-                            break;
+                            state.liveDesktopBtnsImg = juce::Image (juce::Image::ARGB,
+                                                                    juce::jmax (1, keys.getWidth()),
+                                                                    juce::jmax (1, keys.getHeight()),
+                                                                    true, juce::SoftwareImageType {});
+                            {
+                                juce::Graphics bg (state.liveDesktopBtnsImg);
+                                const auto off = -keys.getPosition();
+                                Button sB = settings; if (! sB.bounds.isEmpty()) sB.bounds += off;
+                                Button dB = dock;     if (! dB.bounds.isEmpty()) dB.bounds += off;
+                                Button cB = close;    if (! cB.bounds.isEmpty()) cB.bounds += off;
+                                PinkXP::Desktop::drawAction (bg, sB);
+                                PinkXP::Desktop::drawAction (bg, dB);
+                                PinkXP::Desktop::drawAction (bg, cB);
+                            }
+
+                            const auto shown = y2k::tr (titleText);
+                            const auto font  = PinkXP::captionFont (shown, 10.0f);
+                            const int  tw    = juce::jmax (8, (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shown, font)) + 6);
+                            const int  th    = juce::jmax (8, textSlot.getHeight() + 2);
+                            state.liveDesktopTitleImg = juce::Image (juce::Image::ARGB, tw, th, true, juce::SoftwareImageType {});
+                            {
+                                juce::Graphics tg (state.liveDesktopTitleImg);
+                                const juce::Rectangle<int> localText (0, 0, tw - 2, textSlot.getHeight());
+                                tg.setColour (juce::Colours::black.withAlpha (0.3f));
+                                PinkXP::SymbolGlyphs::drawText (tg, shown, localText.translated (1, 1),
+                                                                juce::Justification::centredLeft, font);
+                                tg.setColour (juce::Colours::white);
+                                PinkXP::SymbolGlyphs::drawText (tg, shown, localText,
+                                                                juce::Justification::centredLeft, font);
+                            }
+
+                            state.liveSpriteAppGen  = appGen;
+                            state.liveSpriteFontGen = fontGen;
+                            state.liveSpriteLangGen = langGen;
+                            state.liveSpriteFlags   = flags;
+                            state.liveSpriteBarH    = bar.getHeight();
+                            state.liveSpriteBtnsW   = keys.getWidth();
+                            state.liveSpriteBtnsH   = keys.getHeight();
+                            state.liveSpriteTitle   = titleText;
                         }
-                PinkXP::Paper::drawPanel (g, bounds, bar, plot, moduleType, position, titleText,
-                                           settings, dock, close, dragging);
+
+                        if (textSlot.getWidth() > PinkXP::ui (7) && state.liveDesktopTitleImg.isValid())
+                        {
+                            juce::Graphics::ScopedSaveState ssTxt (g);
+                            g.reduceClipRegion (textSlot.withHeight (textSlot.getHeight() + 2));
+                            g.drawImageAt (state.liveDesktopTitleImg, textSlot.getX(), textSlot.getY());
+                        }
+                        if (state.liveDesktopBtnsImg.isValid())
+                            g.drawImageAt (state.liveDesktopBtnsImg, keys.getX(), keys.getY());
+                    }
+                    else
+                    {
+                        PinkXP::Desktop::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
+                    }
+                }
             }
-            else
-                PinkXP::Desktop::drawPanel (g, bounds, bar, plot, moduleType, titleText, settings, dock, close, dragging);
         }
     }
     else if (framed)
@@ -2872,18 +3049,14 @@ void ModulePanel::paint(juce::Graphics& g)
             }
         }
 
-        // 2~3.5：标题栏 / 分割线 / 关闭 & 弹出按钮 —— 均位于 tb（含下沿 1px 分割线）内。
-        //   逐帧刷新只失效内容区（repaintFrameContent），此时裁剪区与标题栏不相交，
-        //   整段跳过即可（裁剪区外的绘制本来就不会产生像素，输出完全一致），省掉
-        //   标题图标/按钮文字逐帧塑形 + 逐 glyph 绘制的 CPU 开销。
         auto tb = getTitleBarBounds();
         if (g.clipRegionIntersects (tb.withHeight (tb.getHeight() + 1)))
         {
             PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType);
 
             // 标题栏下沿分割线（凸出边框外 1px；霓虹风格下是灯管亮色，让光漏进内容区）
-            g.setColour(PinkXP::titleBarDividerColour());
-            g.fillRect(tb.getX(), tb.getBottom(), tb.getWidth(), 1);
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
             const auto titleFrameStyle = PinkXP::getSkinTokens().frameStyle;
             const bool useCraftTitleBtns = (titleFrameStyle == PinkXP::FrameStyle::machinedChrome
@@ -2936,9 +3109,9 @@ void ModulePanel::paint(juce::Graphics& g)
                     PinkXP::Craft::drawControlChrome (g, ctl, ctlFill, st);
                 }
                 else if (down)
-                    PinkXP::drawPressed(g, ctl, PinkXP::pink100);
+                    PinkXP::drawPressed (g, ctl, PinkXP::pink100);
                 else
-                    PinkXP::drawRaised(g, ctl, controlButtonHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
+                    PinkXP::drawRaised (g, ctl, controlButtonHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
 
                 auto icon = ctl.toFloat().reduced (3.0f);
                 if (down) icon.translate (1.0f, 1.0f);
@@ -2974,9 +3147,9 @@ void ModulePanel::paint(juce::Graphics& g)
     if (content.getWidth() > 0 && content.getHeight() > 0
         && g.clipRegionIntersects (content))
     {
-        paintContent(g, content);
-        if (liquid)
-            panelChromaStates().at (this).glass.drawCorners (g, bounds, content);
+        paintContent (g, content);
+        if (liquid && chromaState_ != nullptr)
+            chromaState_->glass.drawCorners (g, bounds, content);
     }
 
     // 注意：CPU 小字放到 paintOverChildren() 里绘制，确保处在所有子组件之上
@@ -3538,31 +3711,36 @@ void ModulePanel::mouseEnter(const juce::MouseEvent& e)
 
 void ModulePanel::mouseExit(const juce::MouseEvent&)
 {
-    if (PinkXP::Metal::enabled())
-        if (auto& glint = panelChromaStates().at (this).glint) glint->leave();
-    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden())
+    auto* st = chromaState_.get();
+    if (PinkXP::Metal::enabled() && st != nullptr)
+        if (auto& glint = st->glint) glint->leave();
+    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden() && st != nullptr && st->glass.pointerX != -1)
     {
-        panelChromaStates().at (this).glass.pointerX = -1;
+        st->glass.pointerX = -1;
         repaint (getTitleBarBounds());
     }
-    closeButtonHovered = false;
-    popOutButtonHovered_ = false;
+    const bool hadCloseHover = closeButtonHovered;
+    const bool hadPopHover   = popOutButtonHovered_;
+    const bool hadCtlHover   = controlButtonHovered_;
+    closeButtonHovered    = false;
+    popOutButtonHovered_  = false;
     controlButtonHovered_ = false;
     setMouseCursor(juce::MouseCursor::NormalCursor);
-    repaint(getCloseButtonBounds());
-    if (popOutEnabled_ || isFloating_)
+    if (hadCloseHover)
+        repaint(getCloseButtonBounds());
+    if (hadPopHover && (popOutEnabled_ || isFloating_))
         repaint(getPopOutButtonBounds());
-    if (hasControlPanel())
+    if (hadCtlHover && hasControlPanel())
         repaint(getControlButtonBounds());
 }
 
 void ModulePanel::mouseMove(const juce::MouseEvent& e)
 {
-    if (PinkXP::Metal::enabled())
-        PinkXP::Metal::Glint::track (panelChromaStates().at (this).glint, *this, getTitleBarBounds(), e.getPosition());
-    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden())
+    if (PinkXP::Metal::enabled() && chromaState_ != nullptr)
+        PinkXP::Metal::Glint::track (chromaState_->glint, *this, getTitleBarBounds(), e.getPosition());
+    if (PinkXP::Liquid::enabled() && ! isPanelChromeHidden() && chromaState_ != nullptr)
     {
-        auto& x = panelChromaStates().at (this).glass.pointerX;
+        auto& x = chromaState_->glass.pointerX;
         const auto tb = getTitleBarBounds();
         const int next = tb.contains (e.getPosition()) ? e.x : -1;
         if (next != x)
@@ -3692,8 +3870,8 @@ void ModulePanel::bringModuleToFront()
 
 void ModulePanel::mouseDown(const juce::MouseEvent& e)
 {
-    if (PinkXP::Metal::enabled() && e.mods.isLeftButtonDown())
-        PinkXP::Metal::Glint::track (panelChromaStates().at (this).glint, *this, getTitleBarBounds(), e.getPosition(), true);
+    if (PinkXP::Metal::enabled() && e.mods.isLeftButtonDown() && chromaState_ != nullptr)
+        PinkXP::Metal::Glint::track (chromaState_->glint, *this, getTitleBarBounds(), e.getPosition(), true);
     // 右键：
     //   · 无论嵌入态还是独立浮窗、正常态还是纯仪表隐藏态，一律透传 onRightClick：
     //       - 隐藏态 → 解除隐藏 / 删除脱离模块 / 导出视频菜单
@@ -3779,9 +3957,9 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
 
 void ModulePanel::mouseDrag(const juce::MouseEvent& e)
 {
-    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
+    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_) && chromaState_ != nullptr)
     {
-        panelChromaStates().at (this).glass.pointerX = e.x;
+        chromaState_->glass.pointerX = e.x;
         repaintHover (getTitleBarBounds());
     }
     if (isPanelLayoutLocked(*this))
@@ -3900,9 +4078,9 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
 {
     if (PinkXP::Metal::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
         repaint (getTitleBarBounds());
-    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_))
+    if (PinkXP::Liquid::enabled() && (dragMode != DragMode::none || isDraggingFloatingWindow_) && chromaState_ != nullptr)
     {
-        panelChromaStates().at (this).glass.pointerX = -1;
+        chromaState_->glass.pointerX = -1;
         repaint();
     }
     // 控制按钮点击判定（锁定态下同样有效，所以放在锁定早退之前）

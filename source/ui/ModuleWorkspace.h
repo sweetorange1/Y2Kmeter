@@ -695,6 +695,7 @@ public:
     {
         return contentCoversBoundsOpaquely (contentBounds);
     }
+    void clearLiveResizeSprites() noexcept;
 
     juce::Rectangle<int> getTitleBarBoundsForTest() const      { return getTitleBarBounds(); }
     juce::Rectangle<int> getCloseButtonBoundsForTest() const   { return getCloseButtonBounds(); }
@@ -884,6 +885,10 @@ private:
 
     juce::Point<int>     dragStartMouse;
     juce::Rectangle<int> dragStartBounds;
+
+    struct PanelChromaState;
+    std::unique_ptr<PanelChromaState> chromaState_;
+    void syncPanelBackdropState (bool forceRepaint);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ModulePanel)
 };
@@ -1725,6 +1730,9 @@ public:
 
     // 窗口边界实时拖拽缩放结束结算：提交延迟的 Undo 基线与布局持久化、重建高清底纹与波形/语谱缓冲
     void onInteractiveWindowResizeEnded();
+    void setExplicitSwResizeActive (bool active) noexcept;
+    bool isExplicitSwResizeActive() const noexcept { return explicitSwResizeActive_; }
+    bool hasOpaqueBottomToolbar() const noexcept;
 
     static constexpr int getGridSize() noexcept { return gridSize; }
 
@@ -2475,6 +2483,7 @@ private:
     };
     ResizeReferenceState resizeRef_;
     bool                 deferredResizeCommitPending_ = false;
+    bool                 explicitSwResizeActive_      = false;
     void captureResizeReference();
     void invalidateResizeReference() noexcept;
     void adaptModulesToCanvasResize();
