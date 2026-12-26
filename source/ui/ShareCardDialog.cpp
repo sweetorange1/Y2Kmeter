@@ -1,4 +1,5 @@
 #include "source/ui/ShareCardDialog.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
 #include "source/i18n/Localisation.h"
@@ -91,7 +92,8 @@ namespace
         if (rc.isEmpty())
             return;
 
-        const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
+        const bool isPixelBevel = ! PinkXP::Millennium::enabled()
+                               && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel;
         juce::Colour fill = PinkXP::btnFace;
         juce::Colour fg   = PinkXP::readableInkOn (fill);
         auto state        = PinkXP::ControlState::normal;
@@ -741,12 +743,7 @@ void ShareCardContent::resized()
 void ShareCardContent::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
-    g.setColour (PinkXP::face);
-    g.fillRect (bounds);
-
-    // Outer hard 2px Y2K frame
-    g.setColour (PinkXP::dark);
-    g.drawRect (bounds, 2);
+    y2k::ui::devicePanel::panel (g, bounds, PinkXP::face, PinkXP::dark, 2, PinkXP::Millennium::Relief::raised);
 
     // 1) Custom title bar
     PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Y2K METER // DESK SHARE CARD"), 10.5f);
@@ -812,12 +809,12 @@ void ShareCardContent::paint (juce::Graphics& g)
     const juce::Colour stBd = statusIsError_   ? PinkXP::danger
                             : statusIsSuccess_ ? PinkXP::ok
                                                : PinkXP::shdw;
-    g.setColour (stBg);
-    g.fillRect (statusStripRc_);
-    g.setColour (stBd);
-    g.drawRect (statusStripRc_, 1);
+    y2k::ui::devicePanel::status (g, statusStripRc_, stBg, stBd);
     g.setFont (PinkXP::getNoteFont (9.2f, statusIsSuccess_ || statusIsError_ ? juce::Font::bold : juce::Font::plain));
-    g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::ink);
+    const auto noticeInk = statusIsError_ ? PinkXP::danger : PinkXP::ink;
+    g.setColour (PinkXP::Millennium::enabled()
+                     ? PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f)
+                     : noticeInk);
     g.drawText (resolveStatusNote(), statusStripRc_.reduced (8, 0), juce::Justification::centredLeft, true);
 
     const auto chipFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);

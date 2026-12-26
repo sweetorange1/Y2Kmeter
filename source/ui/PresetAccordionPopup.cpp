@@ -9,6 +9,7 @@
 #include "source/ui/SignalChrome.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 
@@ -150,7 +151,9 @@ namespace
             else
                 PinkXP::drawSunken (g, bounds, field);
 
-            if (focused)
+            if (device && focused)
+                y2k::ui::devicePanel::editorRim (g, bounds, field, true);
+            else if (focused)
             {
                 g.setColour (accent);
                 if (glass)
@@ -320,7 +323,9 @@ namespace
             const auto base = themed ? (hot ? paper : active ? accent : field.interpolatedWith (ink, .10f))
                                      : (hot ? PinkXP::dark : active ? PinkXP::sel : normal);
             g.setColour (base);
-            if (glass || metal || (device && PinkXP::getSkinTokens().badgeRadius > 0))
+            if (device)
+                PinkXP::Millennium::drawKey (g, r, base, PinkXP::Millennium::Relief::recessed);
+            else if (glass || metal)
             {
                 const float radius = (float) r.getHeight() * .5f;
                 g.fillRoundedRectangle (r.toFloat(), radius);
@@ -365,7 +370,62 @@ namespace
             g.setColour (col);
             g.fillRect (px (x, y, w, h));
         };
-        const juce::Colour hi = isHot ? fg : accent;
+        const bool device = PinkXP::Millennium::enabled();
+        const auto field = isHot ? PinkXP::sel : PinkXP::face;
+        const auto hi = device ? y2k::ui::devicePanel::detail (field).withMultipliedAlpha (fg.getFloatAlpha())
+                               : isHot ? fg : accent;
+        if (device)
+        {
+            using Icon = PresetAccordionIcon;
+            using PinkXP::Millennium::Glyph;
+            const auto draw = [&] (Glyph kind)
+            {
+                PinkXP::Millennium::drawGlyph (g, { ox, oy, s, s }, kind, fg, hi);
+            };
+            switch (icon)
+            {
+                case Icon::restorePrevious: return draw (Glyph::reset);
+                case Icon::shareCard: return draw (Glyph::share);
+                case Icon::exportVideo:
+                    for (int i = 0; i < 4; ++i) fill (1 + 3 * i, 0, 2, 2, hi);
+                    return PinkXP::Millennium::drawGlyph (g, px (1, 3, 11, 11), Glyph::play, fg, hi);
+                case Icon::quickWizard: return draw (Glyph::appearance);
+                case Icon::obsGuide: return draw (Glyph::view);
+                case Icon::loadLocal: return draw (Glyph::folder);
+                case Icon::workshopShare:
+                case Icon::workshopDownload:
+                    fill (1, 12, 12, 2, hi);
+                    return PinkXP::Millennium::drawGlyph (g, px (1, 0, 12, 11),
+                        icon == Icon::workshopShare ? Glyph::up : Glyph::down, fg, hi);
+                case Icon::copyCode: return draw (Glyph::undock);
+                case Icon::pasteCode: return draw (Glyph::dock);
+                case Icon::grpEveryday: return draw (Glyph::note);
+                case Icon::grpMixing: return draw (Glyph::gain);
+                case Icon::grpVisuals: return draw (Glyph::view);
+                case Icon::grpFullscreen: return draw (Glyph::expand);
+                case Icon::grpStick: return draw (Glyph::stick);
+                case Icon::backdropMode: return draw (Glyph::backdrop);
+                case Icon::backdropNormal: return PinkXP::Millennium::drawMark (g, px (0, 0, 14, 14), fg);
+                case Icon::backdropClickThrough: return draw (Glyph::focus);
+                case Icon::backdropWallpaper: return draw (Glyph::wallpaper);
+                case Icon::backdropOptions: return draw (Glyph::settings);
+                case Icon::addModule:
+                    PinkXP::Millennium::drawFrame (g, px (0, 0, 14, 14), field, PinkXP::Millennium::Relief::raised);
+                    fill (3, 6, 8, 2, hi);
+                    fill (6, 3, 2, 8, hi);
+                    return;
+                case Icon::grpVertical:
+                    PinkXP::Millennium::drawCell (g, px (3, 0, 8, 4), fg, true);
+                    PinkXP::Millennium::drawCell (g, px (3, 5, 8, 4), hi, true);
+                    PinkXP::Millennium::drawCell (g, px (3, 10, 8, 4), fg, true);
+                    return;
+                // Preserve the floppy notch, keyed green and alpha checker as universal cues.
+                case Icon::saveLocal:
+                case Icon::backdropGreen:
+                case Icon::backdropTransparent:
+                case Icon::none: break;
+            }
+        }
 
         switch (icon)
         {
@@ -552,7 +612,7 @@ namespace
             case PresetAccordionIcon::grpStick:
                 // Edge dock bar
                 fill (1, 1, 12, 12, fg);
-                fill (2, 2, 10, 10, isHot ? PinkXP::dark : PinkXP::content);
+                fill (2, 2, 10, 10, device ? field : isHot ? PinkXP::dark : PinkXP::content);
                 fill (2, 2, 10, 4, hi);      // docked top strip
                 fill (3, 3, 3, 2, fg);       // strip meter block
                 fill (7, 3, 4, 2, fg);
@@ -652,11 +712,18 @@ namespace
             const int y1 = oy + ((y + h) * s) / 12;
             return { x0, y0, juce::jmax (1, x1 - x0), juce::jmax (1, y1 - y0) };
         };
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawGlyph (g, px (0, 0, 9, 9), PinkXP::Millennium::Glyph::focus,
+                                           col, y2k::ui::devicePanel::detail (PinkXP::content));
+        else
+        {
+            g.setColour (col);
+            g.fillRect (px (2, 1, 5, 1));
+            g.fillRect (px (2, 7, 5, 1));
+            g.fillRect (px (1, 2, 1, 5));
+            g.fillRect (px (7, 2, 1, 5));
+        }
         g.setColour (col);
-        g.fillRect (px (2, 1, 5, 1));
-        g.fillRect (px (2, 7, 5, 1));
-        g.fillRect (px (1, 2, 1, 5));
-        g.fillRect (px (7, 2, 1, 5));
         g.fillRect (px (7, 7, 2, 2));
         g.fillRect (px (9, 9, 2, 2));
     }
@@ -2442,7 +2509,11 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                                  (float) (tx + triSize), (float) tcy);
             }
             g.setColour (bhFg);
-            g.fillPath (tri);
+            if (skin.device)
+                y2k::ui::devicePanel::glyph (g, triSlot, state_.backdropExpanded
+                    ? PinkXP::Millennium::Glyph::down : PinkXP::Millennium::Glyph::next, bhFg, bhFg);
+            else
+                g.fillPath (tri);
         }
 
         if (bhRowIdx >= 0 && rowLayouts_[(size_t) bhRowIdx].row.badgeTag.isNotEmpty())
@@ -2463,7 +2534,7 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
         const auto iconSlot = work.removeFromLeft (PinkXP::ui (17));
         work.removeFromLeft (PinkXP::ui (5));
         drawY2KPixelIcon (g, iconSlot, PresetAccordionIcon::backdropMode, bhFg, skin.accent,
-                          bhHot || (skin.desktop && state_.backdropExpanded));
+                          bhHot || ((skin.desktop || skin.device) && state_.backdropExpanded));
         g.setColour (bhFg);
         drawPresetLabel (g, state_.backdropGroupTitle, work, juce::Justification::centredLeft, utilFont);
 
@@ -2530,7 +2601,10 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                                      (float) tx, (float) (tcy + triSz / 2),
                                      (float) (tx + triSz), (float) tcy);
                     g.setColour (fg);
-                    g.fillPath (tri);
+                    if (skin.device)
+                        y2k::ui::devicePanel::glyph (g, arrowArea, PinkXP::Millennium::Glyph::next, fg, fg);
+                    else
+                        g.fillPath (tri);
                 }
 
                 const auto biIconSlot = textRc.removeFromLeft (PinkXP::ui (16));
@@ -2548,7 +2622,10 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
         g.setColour (skin.themed ? skin.ink.withAlpha (.28f) : PinkXP::dark);
         const int x = scrollTools_ ? 0 : kBorderPx + kPadPx;
         const int w = scrollTools_ ? listContent_->getWidth() : getWidth() - 2 * x;
-        g.fillRect (x, separatorY_ - 1, w, skin.themed ? 1 : 2);
+        if (skin.device)
+            y2k::ui::devicePanel::rule (g, {x, separatorY_ - 2, w, 5}, skin.paper);
+        else
+            g.fillRect (x, separatorY_ - 1, w, skin.themed ? 1 : 2);
     }
 }
 
@@ -2611,7 +2688,11 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                                  (float) (triX + triSize), (float) triCy);
             }
             g.setColour (fg);
-            g.fillPath (tri);
+            if (skin.device)
+                y2k::ui::devicePanel::glyph (g, {triX - 1, triCy - triSize / 2 - 1, triSize + 2, triSize + 2},
+                    rl.row.expanded ? PinkXP::Millennium::Glyph::down : PinkXP::Millennium::Glyph::next, fg, fg);
+            else
+                g.fillPath (tri);
 
             // Count badge on right: "(7)" + active preset dot indicator when collapsed
             auto work = rc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6));
@@ -2628,7 +2709,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             {
                 const auto iconSlot = work.removeFromLeft (PinkXP::ui (18));
                 work.removeFromLeft (PinkXP::ui (5));
-                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, skin.accent, isHot || (skin.desktop && rl.row.expanded));
+                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, skin.accent, isHot || ((skin.desktop || skin.device) && rl.row.expanded));
             }
             g.setColour (fg);
             drawPresetLabel (g, rl.row.label, work, juce::Justification::centredLeft, groupFont);
@@ -2701,7 +2782,13 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                 textRc.removeFromLeft (PinkXP::ui (4));
                 const int gSz = juce::jmax (8, PinkXP::ui (9));
                 const juce::Rectangle<int> gridRc (dotRc.getCentreX() - gSz / 2, dotRc.getCentreY() - gSz / 2, gSz, gSz);
-                if (rl.row.active && skin.signal)
+                if (skin.device)
+                {
+                    const auto ink = fg.withMultipliedAlpha (rl.row.active || isHot ? 1.f : .66f);
+                    y2k::ui::devicePanel::glyph (g, dotRc, rl.row.active ? PinkXP::Millennium::Glyph::tick
+                        : PinkXP::Millennium::Glyph::view, ink, ink, 11);
+                }
+                else if (rl.row.active && skin.signal)
                 {
                     const auto box = gridRc.toFloat();
                     g.setColour (fg);

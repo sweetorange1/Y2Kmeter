@@ -1,4 +1,5 @@
 #include "source/ui/SteamReviewBanner.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KSteam.h"
@@ -277,7 +278,7 @@ void SteamReviewBanner::paint (juce::Graphics& g)
         return;
 
     PinkXP::drawFloatingCard (g, card, PinkXP::pink100, kShadowMargin);
-    if (! PinkXP::Liquid::enabled())
+    if (! PinkXP::Liquid::enabled() && ! PinkXP::Millennium::enabled())
     {
         g.setColour (PinkXP::sel);
         g.fillRect (card.getX() + 2, card.getY() + 2, 4, juce::jmax (0, card.getHeight() - 4));
@@ -293,7 +294,10 @@ void SteamReviewBanner::paint (juce::Graphics& g)
         PinkXP::Liquid::drawControl (g, iconBox, PinkXP::pink50, false, false, false, true);
     else
         PinkXP::drawSunken (g, iconBox, PinkXP::pink50);
-    drawPixelHeartIcon (g, iconBox.reduced (2));
+    if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawMark (g, iconBox.reduced (4), PinkXP::Millennium::edgeInk (PinkXP::pink50));
+    else
+        drawPixelHeartIcon (g, iconBox.reduced (2));
 
     // 3) Valve 合规中英双语邀请文案
     const auto msgText = y2k::tr (kBannerMessageKey);

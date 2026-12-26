@@ -54,6 +54,27 @@ public:
     void        setDisplayMode (DisplayMode m);
     DisplayMode getDisplayMode() const noexcept { return displayMode; }
 
+    // ---- 等高线地形渲染模式（默认 Off：原有存档 100% 保持原貌）----
+    enum class ContourMode : int
+    {
+        Off          = 0,
+        TopoDither   = 1, // 网点地形：半调点阵 + 4x4 Bayer 有序抖动 + 双阶等高线 + 瞬态峰顶高亮
+        ContourLines = 2, // 纯等高线：纯净底色/透明底 + 锐利声学等高线环
+        Terraced     = 3  // 阶梯色带：零渐变海报化色阶平台 + 等高线描边
+    };
+    void        setContourMode (ContourMode m);
+    ContourMode getContourMode() const noexcept { return contourMode; }
+
+    // ---- 声道视图（默认 Mono；L/R Mirror 为低频中轴蝴蝶镜像；L/R Split 为上下双轨）----
+    enum class ChannelView : int
+    {
+        Mono     = 0,
+        LrMirror = 1,
+        LrSplit  = 2
+    };
+    void        setChannelView (ChannelView v);
+    ChannelView getChannelView() const noexcept { return channelView; }
+
     // ---- 分辨率模式（Multi-Res 5 频段 / Multi-Res HQ 16K 低频 / 1K..8K 单窗瀑布图预设）----
     using ResolutionMode = y2k::spectrogram::ResolutionMode;
     void           setResolutionMode (ResolutionMode m);
@@ -107,6 +128,12 @@ public:
     void setFreqRange     (FreqRange r);
     void setShowGrid      (bool on);
     void setShowLabels    (bool on);
+    void setContourLevels (int levels);
+    int  getContourLevels() const noexcept { return contourLevels; }
+    void setTimeWarp      (float pct0To100);
+    float getTimeWarp() const noexcept { return timeWarpPct; }
+    void setShowBeatGrid  (bool on);
+    bool isShowBeatGrid() const noexcept { return showBeatGrid; }
 
     // ---- Toybox ----
     juce::Rectangle<int> getToyCanvasBounds() const { return getCanvasBounds (getContentBounds()); }
@@ -141,16 +168,55 @@ private:
     float activeMaxFreqHz() const noexcept;
 
     void ensureGrid (int canvasW, int canvasH);
-    void pushColumn (const std::vector<float>& rowsDb);
+    void pushTopDownColumn (const std::vector<float>& topDownDb,
+                            juce::uint8 transient255 = 0,
+                            juce::uint8 beatMeta = 0);
     void writeLatestColumnToImage();
     void ensureImage();
     void redrawFullImage();
+    void ensureWarpedImage();
 
-    // 重建 256 级调色 LUT（含 Contrast 幂曲线与绿幕抠像）及每行频率倾斜补偿表
+    // 重建 256 级调色 LUT（含 Contrast 幂曲线、等高线/网点调色表与绿幕抠像）及每行频率倾斜补偿表
     void rebuildPaletteLut();
     void rebuildRowTiltLut();
     void invalidateRingTexture() noexcept;
     void invalidateVisualGrading (bool paletteDirty = true, bool tiltDirty = true);   // 调色/量程/倾斜改变：保留历史，按需重绘整屏
+    void syncBeatAnalysisSubscription() noexcept;
+
+    bool  isTimeWarped() const noexcept { return timeWarpPct > 0.05f; }
+    bool  usesCustomCellShading() const noexcept { return contourMode != ContourMode::Off || showBeatGrid; }
+    bool  effectiveTexLinear() const noexcept;
+    float warpAgeFromNewestU (float u01) const noexcept;
+    double rowToFreqUnit (int r) const noexcept;
+    int   freqNeighborRow (int r) const noexcept;
+    void  rowChannelBand (int r, int& outBandLo, int& outBandHi) const noexcept;
+    float rawDbToElevation (float rawDb, int r) const noexcept;
+    float sampleRingElevation (int r, int c) const noexcept;
+    juce::uint32 shadeSpectrogramCell (int r,
+                                       float h,
+                                       float hTimePrev,
+                                       float hFreqNeighbor,
+                                       int ditherX,
+                                       int ditherY,
+                                       juce::uint8 transient255,
+                                       juce::uint8 beatMeta) const noexcept;
+    juce::uint32 ringCellToArgb (int r, int c) const noexcept;
+
+    struct WarpTap
+    {
+        int   lag0   = 0;
+        int   lag1   = 0;
+        float frac   = 0.0f;
+        int   spanLo = 0;
+        int   spanHi = 0;
+        int   beatLo = 0;
+        int   beatHi = -1;
+    };
+    void ensureWarpTable() const;
+    void buildWarpedGridPixels (std::vector<juce::uint32>& out,
+                                int& outW,
+                                int& outH,
+                                bool transposedHorizontal) const;
 
     juce::Colour intensityToColour (float t) const noexcept;
     inline juce::uint32 dbRowToArgb (float rawDb, int r) const noexcept
@@ -177,7 +243,7 @@ private:
 
     void buildUnrolledTexture (std::vector<juce::uint32>& out, int& outW, int& outH) const;
     void hoverToFreqAndAge (juce::Rectangle<int> canvas, juce::Point<int> p,
-                            float& freqHz, float& secondsAgo) const;
+                            float& freqHz, float& secondsAgo, char* outChannelTag = nullptr) const;
 
     void refreshSpectrogramColours();
     bool syncAppearanceIfChanged();
@@ -196,27 +262,69 @@ private:
 
     juce::Image imageBuf;
     bool imageBufDirty_ = true;
+    juce::Image warpedImageBuf_;
+    bool warpedImageDirty_ = true;
     int lastCanvasW = 0;
     int lastCanvasH = 0;
+    bool lastGridWarped_ = false;
 
     // 每帧复用工作缓冲（零堆分配）
     juce::Array<float> rowMagBuf;
     juce::Array<float> classicMagBuf;
     std::vector<float> sharpBlendBuf;
+    juce::Array<float> rowMagBufR_;
+    juce::Array<float> classicMagBufR_;
+    std::vector<float> sharpBlendBufR_;
+    std::vector<float> contourWorkMag_;
     std::vector<float> colDbBuf;
-    std::vector<float> smoothColDb;     // Time smooth 状态
+    std::vector<float> smoothColDb;     // Time smooth 状态（按 r = 0..rows-1 顶到底对齐）
     std::vector<float> monoSnapBuf_;    // 连续单声道历史快照缓冲（32768 样本复用）
+    std::vector<float> stereoSnapL_;    // 连续左声道历史快照缓冲（仅 L/R 视图按需分配）
+    std::vector<float> stereoSnapR_;    // 连续右声道历史快照缓冲（仅 L/R 视图按需分配）
     std::vector<float> sharedRawRe_;    // 从 AnalyserHub 共享缓存借用的主窗实数 FFT Re
     std::vector<float> sharedRawIm_;    // 从 AnalyserHub 共享缓存借用的主窗实数 FFT Im
     juce::uint64       lastMonoTotal_ = 0;
     y2k::spectrogram::MultiResSpectrogramEngine multiResEngine_;
     y2k::spectrogram::ScrollPacer               scrollPacer_;
 
-    // 256 级 ARGB 查表 + 每行高频倾斜补偿（dB）
+    // 每列同步元数据（瞬态冲击强度 0..255、节拍/小节脉冲标记 0/1/2、单调列序号防环形网点跳相）
+    std::vector<juce::uint8>  colTransient_;
+    std::vector<juce::uint8>  colBeatMeta_;
+    std::vector<juce::uint32> colSerial_;
+    juce::uint32              nextColSerial_ = 0;
+
+    // 节拍同步追踪器（仅 showBeatGrid 开启时订阅 MusicAnalysis，结合低频瞬态锁相）
+    bool   beatHubRetained_  = false;
+    float  prevBassMeanDb_   = kSilenceDb;
+    float  prevFullMeanDb_   = kSilenceDb;
+    double beatPhaseSec_     = 0.0;
+    double sinceLastBeatSec_ = 10.0;
+    int    beatCounter_      = 0;
+
+    // 256 级 ARGB 查表 + 1024 级幂次高程查表 + 等高线/网点调色表 + 每行高频倾斜补偿（dB）
     std::array<juce::uint32, 256> paletteLut_ {};
+    std::array<float, 1024>       gammaLut_ {};
+    juce::uint32                  topoBgArgb_         = 0xff000000u;
+    juce::uint32                  contourLoArgb_      = 0xffffffffu;
+    juce::uint32                  contourHiArgb_      = 0xffffffffu;
+    juce::uint32                  transientCrestArgb_ = 0xffffffffu;
+    juce::uint32                  beatLineArgb_       = 0xffffffffu;
+    juce::uint32                  barLineArgb_        = 0xffffffffu;
+    std::array<juce::uint32, 9>   terraceFillArgb_ {};
+    std::array<juce::uint32, 9>   terraceBaseArgb_ {};
+    std::array<juce::uint32, 9>   contourTintArgb_ {};
     std::vector<float>            rowTiltDb_;
     double                        tiltSampleRate_ = 0.0;
     float                         invDbSpan_ = 1.0f / 76.0f;
+
+    // 时间拉伸（Time Warp）预计算采样表与展开帧工作缓冲
+    mutable std::vector<WarpTap>      warpTable_;
+    mutable int                       warpTableCols_ = 0;
+    mutable float                     warpTablePct_  = -1.0f;
+    mutable std::vector<float>        warpedRawElev_;
+    mutable std::vector<float>        warpedSmoothElev_;
+    mutable std::vector<juce::uint8>  warpedTransient_;
+    mutable std::vector<juce::uint8>  warpedBeatMeta_;
 
     // GL 增量纹理像素缓存（Left/Right 列主序环形纹理 + texRowPatches；Up/Down 展开缓存共用）
     std::vector<juce::uint32> texPixelsCache_;
@@ -245,10 +353,17 @@ private:
     float ceilDb        =  -8.0f;   // 峰值上限（-36 .. 0 dB）
     float contrastGamma =   1.15f;  // 对比度幂曲线（0.40 .. 2.50）
     float slopeDbPerOct =   3.0f;   // 高频倾斜补偿（0.0 .. 9.0 dB/oct，1 kHz 为支点）
-    float timeSmoothPct =  15.0f;   // 时间平滑（0 .. 80 %）
-    bool  smoothPixels  =  true;    // GL_LINEAR / 中等采样平滑
-    bool  showGrid      =  true;    // 细频率参考线
-    bool  showLabels    =  true;    // 刻度标签与 older/newer 提示
+    float  timeSmoothPct =  15.0f;   // 时间平滑（0 .. 80 %）
+    bool   smoothPixels  =  true;    // GL_LINEAR / 中等采样平滑
+    bool   showGrid      =  true;    // 细频率参考线
+    bool   showLabels    =  true;    // 刻度标签与 older/newer 提示
+
+    // 新增可选效果参数（默认全部关闭/单声道，保证既有存档外观 100% 零改动）
+    ContourMode contourMode   = ContourMode::Off;
+    int         contourLevels = 3;      // 等高线阶数（2 .. 8）
+    ChannelView channelView   = ChannelView::Mono;
+    float       timeWarpPct   = 0.0f;   // 指数近端时间拉伸（0 .. 100 %）
+    bool        showBeatGrid  = false;  // 同步滚动节拍/小节脉冲线
 
     bool isVertical() const noexcept { return direction == Direction::Up || direction == Direction::Down; }
 

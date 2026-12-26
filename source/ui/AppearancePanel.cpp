@@ -1,4 +1,5 @@
 #include "source/ui/AppearancePanel.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PopupChrome.h"
 #include "source/ui/NavigationFocus.h"
@@ -35,6 +36,8 @@ namespace
 
     void tick (juce::Graphics& g, Area r, juce::Colour ink)
     {
+        if (PinkXP::Millennium::enabled())
+            return y2k::ui::devicePanel::glyph (g, r, PinkXP::Millennium::Glyph::tick, ink, ink);
         const auto c = r.toFloat().getCentre();
         const float d = juce::jmin (r.getHeight(), r.getWidth()) * .30f;
         g.setColour (ink);
@@ -180,8 +183,14 @@ namespace
                 label (g, getName(), caption.reduced (ui (3), 0), ink, layout ? 11.f : 10.f,
                        juce::Justification::centred, layout ? 2 : 1);
             }
-            g.setColour (rim);
-            g.strokePath (outline, juce::PathStrokeType (selected ? 4.f : 2.f));
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawFrame (g, area, field, selected ? PinkXP::Millennium::Relief::pressed
+                                                                        : PinkXP::Millennium::Relief::raised);
+            else
+            {
+                g.setColour (rim);
+                g.strokePath (outline, juce::PathStrokeType (selected ? 4.f : 2.f));
+            }
             if (! isEnabled())
             {
                 g.setColour (PinkXP::face.withAlpha (.52f));
@@ -203,9 +212,14 @@ namespace
             if (check)
             {
                 auto box = r.removeFromLeft (ui (19)).withSizeKeepingCentre (ui (15), ui (15));
-                g.setColour (colour);
-                g.drawRect (box, over ? 2 : 1);
-                if (getToggleState()) tick (g, box, colour);
+                if (PinkXP::Millennium::enabled())
+                    y2k::ui::devicePanel::checkBox (g, box, getToggleState(), over || down);
+                else
+                {
+                    g.setColour (colour);
+                    g.drawRect (box, over ? 2 : 1);
+                    if (getToggleState()) tick (g, box, colour);
+                }
                 r.removeFromLeft (ui (3));
             }
             else if (active)
@@ -507,7 +521,10 @@ public:
         if (page == layout)
             label (g, hint, match.getBounds(), ink, 10.f, juce::Justification::centredLeft, 2);
         g.setColour (PinkXP::skinHairlineOn (PinkXP::face, .38f));
-        g.fillRect (ui (12), ui (373), getWidth() - ui (24), 1);
+        if (PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::rule (g, {ui (12), ui (373) - 2, getWidth() - ui (24), 5}, PinkXP::face);
+        else
+            g.fillRect (ui (12), ui (373), getWidth() - ui (24), 1);
     }
 
     AppearancePanel& owner;

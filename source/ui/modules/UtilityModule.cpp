@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -535,7 +536,7 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             PinkXP::Craft::drawControlChrome (g, tabRc, fill, state);
 
             // Pixel XP 激活态填充纯正高对比选中色（消除浅抖动点对紧凑小字号的干扰）
-            if (isActive && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
+            if (isActive && ! PinkXP::Millennium::enabled() && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
                 && tabRc.getWidth() >= 6 && tabRc.getHeight() >= 6)
             {
                 g.setColour (PinkXP::sel);

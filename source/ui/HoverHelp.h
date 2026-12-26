@@ -2,6 +2,7 @@
 #define Y2K_HOVER_HELP_H_INCLUDED
 
 #include <JuceHeader.h>
+#include "source/ui/UiFrameClock.h"
 
 // ==========================================================
 // HoverHelp —— 悬停提示（按钮 / 仪表模块的详细功能说明）
@@ -46,6 +47,38 @@ namespace y2k::help
     // 通用 Alt+拖动 / Ctrl+滚轮模块操作提示（单行独立翻译键，供标题栏与内容区共用）
     inline constexpr const char* kAltDragModuleTip   = "Hold Alt + drag anywhere on the module to move it.";
     inline constexpr const char* kCtrlWheelResizeTip = "Hold Ctrl + scroll anywhere on the module to resize it.";
+
+    struct TipMotionTest;
+    // JUCE clears its private tip text before notifying us that it hid the
+    // window. A non-interactive plate carries the last resolved text for the
+    // brief release. The wallpaper console uses the same plate inside its
+    // fixed, monitor-clamped peer for both directions.
+    class TipMotion final : public juce::Component
+    {
+    public:
+        TipMotion();
+        void show (juce::Component& target);
+        void dismiss (juce::Component& target, bool animate = true);
+        void cancel();
+        bool isCurrent() const noexcept;
+        bool isLeaving() const noexcept { return leaving; }
+        juce::String text;
+        std::function<void()> onDismiss;
+
+    private:
+        friend struct TipMotionTest;
+        void paint (juce::Graphics&) override;
+        void start (juce::Component&, bool exit);
+        void resetPose();
+        void finish();
+        void advance (double now);
+        juce::Component::SafePointer<juce::Component> moving;
+        y2k::UiFrameClock::Subscription frames;
+        double started = 0.0;
+        float amount = 1.f, origin = 0.f, scale = 0.f;
+        juce::uint32 appearance = 0, fonts = 0, language = 0;
+        bool leaving = false;
+    };
 }
 
 // ----------------------------------------------------------
@@ -56,9 +89,12 @@ class Y2KTooltipWindow : public juce::TooltipWindow
 {
 public:
     explicit Y2KTooltipWindow (juce::Component* parentComponent);
+    Y2KTooltipWindow (juce::Component* parentComponent, bool manual);
     ~Y2KTooltipWindow() override;
 
     juce::String getTipFor (juce::Component& c) override;
+    void displayTip (juce::Point<int>, const juce::String&);
+    bool hasCurrentStyle() const noexcept { return motion.isCurrent(); }
     void visibilityChanged() override;
 
     // 鼠标在仪表内容区需静止多久才弹出说明（ms）
@@ -69,6 +105,10 @@ public:
     static constexpr int kTipDelayMs = 650;
 
 private:
+    friend struct y2k::help::TipMotionTest;
+    juce::String resolveTipFor (juce::Component&);
+    y2k::help::TipMotion motion;
+    const bool manualPolling;
     juce::Point<int> lastPollPos { -100000, -100000 };
     juce::uint32     stillSinceMs = 0;
 

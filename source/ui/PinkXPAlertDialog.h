@@ -17,6 +17,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
@@ -53,6 +54,9 @@ namespace PinkXP
             if (col.isTransparent())
                 return;
 
+            if (Millennium::enabled())
+                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
+                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
             g.setColour (col);
             g.drawRect (0, 0, w, h, focused ? 2 : 1);
         }

@@ -5,6 +5,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/SkinCraft.h"
 
 #include <cmath>
@@ -530,7 +531,10 @@ namespace
                 {
                     const auto delRect = deleteButtonRectForImgBox (imgBox);
                     const bool delHot  = (i == hoverDeleteIndex_);
-                    if (delHot)
+                    if (PinkXP::Millennium::enabled())
+                        PinkXP::Millennium::drawKey (g, delRect, delHot ? juce::Colour (0xFFD93848) : PinkXP::btnFace,
+                                                     PinkXP::Millennium::Relief::raised);
+                    else if (delHot)
                     {
                         g.setColour (juce::Colour (0xFFD93848));
                         g.fillRect (delRect);
@@ -543,10 +547,15 @@ namespace
                     }
                     const auto xCol = delHot ? juce::Colours::white
                                              : PinkXP::readableInkOn (PinkXP::btnFace);
-                    const auto xr = delRect.toFloat().reduced (5.0f);
-                    g.setColour (xCol);
-                    g.drawLine (xr.getX(), xr.getY(), xr.getRight(), xr.getBottom(), delHot ? 1.8f : 1.4f);
-                    g.drawLine (xr.getRight(), xr.getY(), xr.getX(), xr.getBottom(), delHot ? 1.8f : 1.4f);
+                    if (PinkXP::Millennium::enabled())
+                        PinkXP::Millennium::drawGlyph (g, delRect.reduced (3), PinkXP::Millennium::Glyph::close, xCol, xCol);
+                    else
+                    {
+                        const auto xr = delRect.toFloat().reduced (5.0f);
+                        g.setColour (xCol);
+                        g.drawLine (xr.getX(), xr.getY(), xr.getRight(), xr.getBottom(), delHot ? 1.8f : 1.4f);
+                        g.drawLine (xr.getRight(), xr.getY(), xr.getX(), xr.getBottom(), delHot ? 1.8f : 1.4f);
+                    }
                 }
                 else if (loading)
                 {

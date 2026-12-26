@@ -7,6 +7,7 @@
 #include "Paper.h"
 #include "SignalChrome.h"
 #include "SkinCraft.h"
+#include "MillenniumGlyphs.h"
 #include "source/i18n/Localisation.h"
 
 #if JUCE_WINDOWS
@@ -47,6 +48,14 @@ ToolInk drawKey (Graphics& g, Box box, bool hover, bool down, bool selected)
     auto letters = readableInkOn (base);
     auto line = letters;
     auto detail = Craft::readableAccentOn (highlight, base, 3.4f);
+
+    if (Millennium::enabled())
+    {
+        const auto pad = hot ? base.interpolatedWith (sel, down ? .33f : .17f) : base;
+        Millennium::drawKey (g, box, pad, down || selected ? Millennium::Relief::pressed : Millennium::Relief::raised);
+        const auto pen = readableInkOn (pad, 6.f);
+        return { pen, pen, Craft::readableAccentOn (highlight, pad, 4.2f) };
+    }
 
     switch (getCurrentSkin())
     {
@@ -151,7 +160,7 @@ ToolInk drawKey (Graphics& g, Box box, bool hover, bool down, bool selected)
             letters = readableInkOn (base);
             line = Craft::readableAccentOn (sel, base, 4.f);
             detail = hot ? line : letters;
-            if (hot && ! isMillenniumSkin (getCurrentSkin()))
+            if (hot)
             {
                 g.setColour (line);
                 g.drawRect (box.reduced (1));
@@ -349,6 +358,130 @@ double durationMs()
     }
 }
 
+// Keep icon and caption in the same stationary key. No surface allocation or
+// timer per button. The same transition runs backwards on pointer exit.
+template <typename DrawIcon>
+void revealDevice (Graphics& g, Box bounds, const juce::String& name, const juce::Font& font,
+                   Colour ink, Colour accent, float t, DrawIcon&& drawIcon)
+{
+    Graphics::ScopedSaveState key (g);
+    if (!g.reduceClipRegion (bounds)) return;
+    const auto letters = bounds.translated (0, juce::roundToInt (opticalNudge (font)));
+    const auto label = [&] (int dy = 0)
+    {
+        g.setFont (font);
+        g.setColour (ink);
+        g.drawFittedText (name, letters.translated (0,dy), juce::Justification::centred, 1, .92f);
+    };
+    if (t >= 1.f) { label(); return; }
+    const int w = bounds.getWidth(), h = bounds.getHeight();
+    const int x = bounds.getX(), y = bounds.getY(), cx = bounds.getCentreX(), cy = bounds.getCentreY();
+    const float eased = t*t*(3.f-2.f*t);
+    switch (getCurrentSkin())
+    {
+        case SkinId::blueberryMD:
+        {
+            // Cartridge shutter. A bevel wipes diagonally over the artwork.
+            const float tilt = h * .27f;
+            const float left = x + (w + tilt) * eased - tilt;
+            juce::Path p;
+            p.addQuadrilateral ((float)x,(float)y, left+tilt,(float)y,
+                                left,(float)(y+h), (float)x,(float)(y+h));
+            {
+                Graphics::ScopedSaveState part (g);
+                juce::Path hole;
+                hole.addQuadrilateral (left+tilt,(float)y, (float)(x+w+tilt),(float)y,
+                                       (float)(x+w+tilt),(float)(y+h), left,(float)(y+h));
+                if (g.reduceClipRegion (hole)) drawIcon();
+            }
+            if (g.reduceClipRegion (p))
+            {
+                label();
+                g.setColour (accent);
+                g.drawLine (left+tilt,(float)y,left,(float)(y+h),1.6f);
+            }
+            break;
+        }
+        case SkinId::midnightVCD:
+        {
+            // The glyph and the caption change fields like a vertical sync roll.
+            const int shift = juce::roundToInt (h*eased);
+            {
+                Graphics::ScopedSaveState part (g);
+                g.setOrigin (0,-shift);
+                drawIcon();
+            }
+            label (h-shift);
+            g.setColour (accent);
+            g.fillRect (x,y+h-shift,w,1);
+            break;
+        }
+        case SkinId::dolphinDeck:
+        {
+            // A car display opens from the centre between two travelling stops.
+            const int half = juce::roundToInt ((w+1)*.5f*eased);
+            const Box slit (cx-half,y,2*half,h);
+            { Graphics::ScopedSaveState part (g); g.excludeClipRegion (slit); drawIcon(); }
+            if (!g.reduceClipRegion (slit)) break;
+            label();
+            g.setColour (accent);
+            for (const auto end : {slit.getX(),slit.getRight()-1})
+                g.fillRect (end,y+2,1,h-4);
+            break;
+        }
+        case SkinId::purikura:
+        {
+            // Peel the old sticker up at the corner. Stamp the new label down
+            // with one small overshoot and a single pen sparkle, then settle.
+            if (t < .55f)
+            {
+                Graphics::ScopedSaveState paper (g);
+                const float a = t/.55f;
+                g.addTransform (juce::AffineTransform::rotation (-a*.38f,(float)cx,(float)cy)
+                               .translated (-.18f*w*a, -h*a*a));
+                drawIcon();
+            }
+            if (t > .28f)
+            {
+                const float a = (t-.28f)/.72f;
+                const float s = 1.f + (a-1)*(a-1)*(1.8f*a-.36f);
+                g.addTransform (juce::AffineTransform::scale (s,s,(float)cx,(float)cy)
+                               .rotated ((1.f-a)*.20f,(float)cx,(float)cy)
+                               .translated (0.f, h * juce::jmax (0.f,.51f-2.9f*a)));
+                label();
+                juce::Path star;
+                star.addStar ({(float)(x+w-4),(float)y+4.f},4,1.f,3.2f);
+                g.setColour (accent.withMultipliedAlpha (1.f-a));
+                g.fillPath (star);
+            }
+            break;
+        }
+        case SkinId::basementRave:
+        {
+            // Two halves of a torn stub travel in opposite directions.
+            const int dx = juce::roundToInt (w*eased);
+            for (int sign : {-1,1})
+            {
+                Graphics::ScopedSaveState part (g);
+                g.reduceClipRegion (sign < 0 ? bounds.withBottom (cy) : bounds.withTop (cy));
+                { Graphics::ScopedSaveState old (g); g.setOrigin (sign*dx,0); drawIcon(); }
+                g.setOrigin (sign*(dx-w),0);
+                label();
+            }
+            break;
+        }
+        case SkinId::flipPhone:
+        {
+            // Six latched LCD row banks. No opacity pulsing between updates.
+            const int split = y + (h * juce::jmin (6,(int)(7*t)) + 3)/6;
+            { Graphics::ScopedSaveState part (g); if (g.reduceClipRegion (bounds.withTop (split))) drawIcon(); }
+            if (g.reduceClipRegion (bounds.withBottom (split))) label();
+            break;
+        }
+        default: break;
+    }
+}
+
 // The icon and the caption share a stencil. Even the Mercury overshoot and
 // Neon split are clipped to this key, away from all neighbours and controls.
 template <typename DrawIcon>
@@ -356,6 +489,8 @@ void revealName (Graphics& g, Box bounds, const juce::String& name, const juce::
                  Colour text, Colour accent, float time, DrawIcon&& drawIcon)
 {
     if (time <= 0.f) { drawIcon(); return; }
+    if (Millennium::enabled())
+        return revealDevice (g, bounds, name, font, text, accent, time, drawIcon);
     Graphics::ScopedSaveState state (g);
     const auto skin = getCurrentSkin();
     const bool luna = skin == SkinId::pinkXP && PinkXP::Desktop::luna();
@@ -365,7 +500,6 @@ void revealName (Graphics& g, Box bounds, const juce::String& name, const juce::
     const bool crt = skin == SkinId::crt;
     auto progress = time;
     if (skin == SkinId::pixelClassic) progress = std::floor (time * 4.f) / 4.f;
-    if (skin == SkinId::flipPhone) progress = std::floor (time * 5.f) / 5.f;
     if (skin == SkinId::pinkXP)
         progress = luna ? 1.f - std::pow (1.f - time, 3.f) : .27f + .73f * time;
     if (mercury)
@@ -582,7 +716,7 @@ public:
             || (action == focus && tools.workspace.isPureMeterMode())
             || (action == wallpaper && isWallpaperRuntimeActive());
         const auto style = getCurrentSkin();
-        const bool pixels = style == SkinId::flipPhone || style == SkinId::midnightVCD || style == SkinId::basementRave || style == SkinId::pixelClassic || style == SkinId::crt
+        const bool pixels = style == SkinId::pixelClassic || style == SkinId::crt
                          || (style == SkinId::pinkXP && ! PinkXP::Desktop::luna());
         const auto key = bounds.reduced (1, 0);
         const auto progress = tools.amount[action];
@@ -593,7 +727,13 @@ public:
         const Box mark (cx - side / 2, contents.getCentreY() - side / 2, side, side);
         auto draw = [&]
         {
-            if (pixels) drawPixelTool (g, mark, action, pen, tools.edge);
+            if (Millennium::enabled())
+            {
+                static_assert ((int) Tools::view == (int) Millennium::Glyph::view);
+                static_assert (Tools::count == 7);
+                Millennium::drawGlyph (g, mark, static_cast<Millennium::Glyph> (action), pen.line, pen.detail, tools.edge);
+            }
+            else if (pixels) drawPixelTool (g, mark, action, pen, tools.edge);
             else drawLineTool (g, mark, action, pen, tools.edge);
         };
         if (labelledMenu())
@@ -604,7 +744,9 @@ public:
             g.setColour (pen.text);
             g.setFont (font());
             g.drawText (getButtonText(), text, juce::Justification::centredLeft, false);
-            for (int i = 0; i < 3; ++i)
+            if (Millennium::enabled())
+                Millennium::drawGlyph (g, Box (ui (10), ui (10)).withCentre (arrow), Millennium::Glyph::down, pen.text, pen.detail);
+            else for (int i = 0; i < 3; ++i)
                 g.fillRect (arrow.x - 2 + i, arrow.y - 1 + i, 5 - 2 * i, 1);
         }
         else if (progress > 0.f && fits())
@@ -617,7 +759,9 @@ public:
             const int d = ui (3);
             auto dot = key.withSizeKeepingCentre (d, d).withX (key.getX() + ui (5));
             g.setColour (pen.line);
-            if (pixels) g.fillRect (dot);
+            if (Millennium::enabled())
+                Millennium::drawCell (g, dot, pen.detail, true);
+            else if (pixels) g.fillRect (dot);
             else g.fillEllipse (dot.toFloat());
         }
         if (focused)
@@ -932,23 +1076,25 @@ void WindowTools::activate (Action action)
 void WindowTools::choose (Action action)
 {
     enum { edgeBase = 20, undock = 24, confirm, cancel, pinWindow, minimiseWindow };
+    using DeviceIcon = PinkXP::Millennium::Glyph;
+    using PinkXP::Millennium::menuGlyph;
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
     if (action == stick)
     {
         for (int i = 0; i < 4; ++i)
-            menu.addItem (edgeBase + i, y2k::tr (edgeChoices[i]), true, edge == i);
+            menu.addItem (edgeBase + i, y2k::tr (edgeChoices[i]), true, edge == i, menuGlyph (DeviceIcon::stick, i));
         if (edge >= 0)
         {
             menu.addSeparator();
-            menu.addItem (undock, y2k::tr ("Exit Stick Mode"));
+            menu.addItem (undock, y2k::tr ("Exit Stick Mode"), true, false, menuGlyph (DeviceIcon::undock));
         }
     }
     else if (action == wallpaper)
     {
         menu.addSectionHeader (y2k::tr ("Wallpaper will undock the window."));
-        menu.addItem (confirm, y2k::tr ("Undock and use wallpaper"));
-        menu.addItem (cancel, y2k::tr ("Cancel"));
+        menu.addItem (confirm, y2k::tr ("Undock and use wallpaper"), true, false, menuGlyph (DeviceIcon::wallpaper));
+        menu.addItem (cancel, y2k::tr ("Cancel"), true, false, menuGlyph (DeviceIcon::close));
     }
     else
     {
@@ -957,13 +1103,13 @@ void WindowTools::choose (Action action)
            #if ! JUCE_WINDOWS
             if (i == stick || i == wallpaper) continue;
            #endif
-            menu.addItem (i + 1, buttons[i]->getButtonText());
+            menu.addItem (i + 1, buttons[i]->getButtonText(), true, false, menuGlyph (static_cast<DeviceIcon> (i), edge));
         }
         if (tiny && edge < 0)
         {
             menu.addSeparator();
-            menu.addItem (pinWindow, y2k::tr ("Always on Top"), true, pin);
-            menu.addItem (minimiseWindow, y2k::tr ("Minimise"));
+            menu.addItem (pinWindow, y2k::tr ("Always on Top"), true, pin, menuGlyph (DeviceIcon::pin));
+            menu.addItem (minimiseWindow, y2k::tr ("Minimise"), true, false, menuGlyph (DeviceIcon::minimise));
         }
     }
     auto& target = anchor (action);

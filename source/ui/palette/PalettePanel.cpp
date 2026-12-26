@@ -4,6 +4,9 @@
 #include "source/ui/palette/PalettePanel.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/DevicePanel.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/HoverHelp.h"
@@ -327,6 +330,8 @@ void HueRing::paint(juce::Graphics& g)
     const float rr = (float) (rInner + rOuter) / 2.0f;
     const int px = cx + (int) std::lroundf(rr * std::cos(rad));
     const int py = cy + (int) std::lroundf(rr * std::sin(rad));
+    if (PinkXP::Millennium::enabled())
+        return PinkXP::Millennium::drawGrip (g, {px - 5, py - 5, 11, 11}, PinkXP::btnFace, false, dragging_);
     g.setColour(PinkXP::ink);
     g.fillEllipse((float) px - 5.0f, (float) py - 5.0f, 10.0f, 10.0f);
     g.setColour(PinkXP::hl);
@@ -375,33 +380,46 @@ void MiniPreviewCard::paint(juce::Graphics& g)
 {
     // 用面板的 lastGen_（拖动中实时）绘制；gen_ 为空时回退 PinkXP 全局。
     const bool live = (gen_ != nullptr);
-    const auto L = [&](y2kpal::Rgb8 c, juce::Colour fallback)
+    const bool device = PinkXP::Millennium::enabled();
+    using Preview = y2kpal::GeneratedTheme;
+    const auto L = [&](y2kpal::Rgb8 Preview::* field, juce::Colour fallback)
     {
-        return live ? juce::Colour(c.r, c.g, c.b) : fallback;
+        if (!live) return fallback;
+        const auto c = gen_->*field;
+        return juce::Colour(c.r, c.g, c.b);
     };
 
     const auto a = getLocalBounds();
-    PinkXP::drawSunken(g, a, live ? L(gen_->face, {}) : PinkXP::face);
+    PinkXP::drawSunken(g, a, L(&Preview::face, PinkXP::face));
     auto in = a.reduced(3);
 
     // 迷你标题栏
     auto bar = in.removeFromTop(18);
-    g.setColour(L(gen_->accent, PinkXP::sel));
+    g.setColour(L(&Preview::accent, PinkXP::sel));
     g.fillRect(bar);
-    g.setColour(L(gen_->selInk, PinkXP::selInk));
+    if (device && bar.getWidth() >= 100)
+    {
+        const auto slot = bar.reduced (2).withWidth (14);
+        const auto ink = L(&Preview::selInk, PinkXP::selInk);
+        if (PinkXP::followsThemeIcon())
+            PinkXP::Millennium::drawModuleMark (g, slot, ModuleType::loudness, ink, L(&Preview::accent, PinkXP::sel));
+        else
+            PinkXP::drawSelectedTitleIcon (g, slot, ink);
+    }
+    g.setColour(L(&Preview::selInk, PinkXP::selInk));
     g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
     g.drawText(y2k::tr("MODULE 01"), bar, juce::Justification::centred, false);
 
     auto body = in.reduced(4, 2);
-    const juce::Colour colAcc  = L(gen_->accent, PinkXP::sel);
-    const juce::Colour colAcc2 = L(gen_->accent2, PinkXP::accent2);
+    const juce::Colour colAcc  = L(&Preview::accent, PinkXP::sel);
+    const juce::Colour colAcc2 = L(&Preview::accent2, PinkXP::accent2);
 
     // 按钮 + A2 次强调色标（切换 Harmony 或改 Role::Accent2 时 0ms 所见即所得）
     {
         auto topRow = body.removeFromTop(14);
         auto btn = topRow.removeFromLeft(34);
-        PinkXP::drawRaised(g, btn, L(gen_->btnFace, PinkXP::btnFace));
-        g.setColour(L(gen_->ink, PinkXP::ink));
+        PinkXP::drawRaised(g, btn, L(&Preview::btnFace, PinkXP::btnFace));
+        g.setColour(L(&Preview::ink, PinkXP::ink));
         g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
         g.drawText(y2k::tr("OK"), btn, juce::Justification::centred, false);
 
@@ -410,20 +428,28 @@ void MiniPreviewCard::paint(juce::Graphics& g)
         const auto a1Chip = chipArea.removeFromLeft(16);
         chipArea.removeFromLeft(2);
         const auto a2Chip = chipArea;
-        g.setColour(colAcc);
-        g.fillRect(a1Chip);
-        g.setColour(L(gen_->shdw, PinkXP::shdw));
-        g.drawRect(a1Chip, 1);
-        g.setColour(colAcc2);
-        g.fillRect(a2Chip);
-        g.setColour(L(gen_->shdw, PinkXP::shdw));
-        g.drawRect(a2Chip, 1);
+        if (device)
+        {
+            PinkXP::Millennium::drawSwatch (g, a1Chip, colAcc, false, false);
+            PinkXP::Millennium::drawSwatch (g, a2Chip, colAcc2, false, false);
+        }
+        else
+        {
+            g.setColour(colAcc);
+            g.fillRect(a1Chip);
+            g.setColour(L(&Preview::shdw, PinkXP::shdw));
+            g.drawRect(a1Chip, 1);
+            g.setColour(colAcc2);
+            g.fillRect(a2Chip);
+            g.setColour(L(&Preview::shdw, PinkXP::shdw));
+            g.drawRect(a2Chip, 1);
+        }
     }
 
     auto fader = body.removeFromTop(14);
-    g.setColour(L(gen_->face, PinkXP::face));
+    g.setColour(L(&Preview::face, PinkXP::face));
     g.fillRect(fader);
-    g.setColour(L(gen_->shdw, PinkXP::shdw));
+    g.setColour(L(&Preview::shdw, PinkXP::shdw));
     g.fillRect(fader.getX(), fader.getBottom() - 1, fader.getWidth(), 1);
     const int trackW = fader.getWidth() * 2 / 3;
     const int trackX = fader.getX() + (fader.getWidth() - trackW) / 2;
@@ -445,11 +471,14 @@ void MiniPreviewCard::paint(juce::Graphics& g)
         const int h = (ramp.getHeight() - 4) * (i + 2) / (n + 2);
         const int bx = ramp.getX() + i * w;
         const int by = ramp.getBottom() - h;
-        g.setColour(live ? juce::Colour(gen_->chartRamp[i].r,
-                                        gen_->chartRamp[i].g,
-                                        gen_->chartRamp[i].b)
-                         : PinkXP::chartRamp[i]);
-        g.fillRect(bx, by, w - 1, h);
+        const auto barColour = live ? toJuce(gen_->chartRamp[i]) : PinkXP::chartRamp[i];
+        if (device)
+            PinkXP::Millennium::drawCell (g, {bx, by, w - 1, h}, barColour, true);
+        else
+        {
+            g.setColour(barColour);
+            g.fillRect(bx, by, w - 1, h);
+        }
 
         // 每柱上方 2px accent2 浮空峰值帽（Mono 时同色自然高光，非 Mono 时鲜明双色撞色）
         g.setColour(colAcc2);
@@ -458,7 +487,7 @@ void MiniPreviewCard::paint(juce::Graphics& g)
 
     // 文字行（"Aa 123 · Y2K" 含 · 装饰符号：SymbolGlyphs 按 run 选字体）
     body.removeFromTop(4);
-    g.setColour(L(gen_->ink, PinkXP::ink));
+    g.setColour(L(&Preview::ink, PinkXP::ink));
     PinkXP::SymbolGlyphs::drawText (g, y2k::tr (juce::String::fromUTF8("Aa 123 \xC2\xB7 Y2K")),
                                     body, juce::Justification::centredLeft,
                                     PinkXP::getFont(8.0f, juce::Font::bold));
@@ -511,6 +540,8 @@ void SvHuePicker::paint(juce::Graphics& g)
     // 选点标记
     const int mx = svRect_.getX() + (int) std::lroundf(sat_ * (svRect_.getWidth() - 1));
     const int my = svRect_.getY() + (int) std::lroundf((1.0f - val_) * (svRect_.getHeight() - 1));
+    if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawCursor (g, svRect_, mx, my);
     g.setColour(PinkXP::ink);
     g.drawRect(mx - 3, my - 3, 6, 6, 2);
     g.setColour(juce::Colours::white);
@@ -534,10 +565,15 @@ void SvHuePicker::paint(juce::Graphics& g)
     // 当前色 + OK
     in.removeFromTop(8);
     auto row = in.removeFromTop(22);
-    g.setColour(current_);
-    g.fillRect(row.removeFromLeft(30));
-    g.setColour(PinkXP::dark);
-    g.drawRect(row.getX() - 30, row.getY(), 30, row.getHeight(), 1);
+    if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawSwatch (g, row.removeFromLeft (30), current_, false, false);
+    else
+    {
+        g.setColour(current_);
+        g.fillRect(row.removeFromLeft(30));
+        g.setColour(PinkXP::dark);
+        g.drawRect(row.getX() - 30, row.getY(), 30, row.getHeight(), 1);
+    }
     okRect_ = row.removeFromRight(44).reduced(0, 2);
     PinkXP::drawRaised(g, okRect_, PinkXP::btnFace);
     g.setColour(PinkXP::ink);
@@ -741,12 +777,19 @@ void RoleRow::paint(juce::Graphics& g)
 {
     g.setColour(PinkXP::face);
     g.fillRect(getLocalBounds());
-    g.setColour(PinkXP::shdw);
-    g.fillRect(0, getHeight() - 1, getWidth(), 1);
+    if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawDivider (g, {0, getHeight() - 1, getWidth(), 1}, PinkXP::face);
+    else
+    {
+        g.setColour(PinkXP::shdw);
+        g.fillRect(0, getHeight() - 1, getWidth(), 1);
+    }
 
     // 当前颜色展示块（hex 与 Auto 之间）
     if (!swatchViewRect_.isEmpty())
     {
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::Millennium::drawSwatch (g, swatchViewRect_, toJuce(displayColour_), false, false);
         g.setColour(juce::Colour(displayColour_.r, displayColour_.g, displayColour_.b));
         g.fillRect(swatchViewRect_);
         g.setColour(PinkXP::dark);
@@ -866,14 +909,16 @@ void MyThemesList::paint(juce::Graphics& g)
     g.fillAll();
 
     const auto& lib = PinkXP::ThemeLibrary::instance();
-    const int w = getWidth();
+    const bool device = PinkXP::Millennium::enabled();
 
     for (int i = 0; i < lib.size(); ++i)
     {
         auto r = rowBounds(i);
         if (r.getBottom() < 0 || r.getY() > getHeight()) continue;
 
-        g.setColour(PinkXP::face);
+        const auto rowBase = device && hoverRow_ == i ? PinkXP::face.interpolatedWith (PinkXP::sel, .18f)
+                                                     : PinkXP::face;
+        g.setColour(rowBase);
         g.fillRect(r);
 
         const auto& t = lib.themes()[(size_t) i];
@@ -906,8 +951,8 @@ void MyThemesList::paint(juce::Graphics& g)
 
         // 名字（行底色是 face：Starlight / Cyber Lilac 下 ink 与 face 撞色，需兜底）
         //   用户命名的主题可能含装饰符号 → 走 run 化绘制
-        g.setColour(PinkXP::readableInkOn(PinkXP::face));
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr (t.name), r.withTrimmedLeft(4),
+        g.setColour(PinkXP::readableInkOn(rowBase));
+        PinkXP::SymbolGlyphs::drawText (g, y2k::tr (t.name), r.withTrimmedLeft(4).withTrimmedRight(device ? 148 : 0),
                                         juce::Justification::centredLeft,
                                         PinkXP::getFont(10.0f, juce::Font::bold));
 
@@ -927,10 +972,26 @@ void MyThemesList::paint(juce::Graphics& g)
 
         // "Use ↑ ↓ ✎ ×"：Use 的译文是中文（"应用"），必须用当前语言字体；
         //   四个图标是纯符号，各自走 SymbolGlyphs（英文 UI 字体，字形固定）。
-        g.setColour(PinkXP::ink);
+        const auto ink = device ? PinkXP::readableInkOn (PinkXP::btnFace) : PinkXP::ink;
+        g.setColour(ink);
         PinkXP::SymbolGlyphs::drawText (g, y2k::tr("Use"), applyR,
                                         juce::Justification::centred,
                                         PinkXP::getFont(8.0f, juce::Font::bold));
+        if (device)
+        {
+            using PinkXP::Millennium::Glyph;
+            const auto accent = y2k::ui::devicePanel::detail (PinkXP::btnFace);
+            y2k::ui::devicePanel::glyph (g, upR, Glyph::up, ink, accent, 11);
+            y2k::ui::devicePanel::glyph (g, dnR, Glyph::down, ink, accent, 11);
+            y2k::ui::devicePanel::glyph (g, delR, Glyph::close, ink, accent, 11);
+            const int x = rnR.getCentreX(), y = rnR.getCentreY();
+            g.setColour (ink);
+            for (int p = -3; p <= 3; ++p) g.fillRect (x + p - 1, y - p - 1, 3, 3);
+            g.fillRect (x - 5, y + 4, 2, 2);
+            g.setColour (accent);
+            g.fillRect (x + 2, y - 5, 3, 3);
+            continue;
+        }
         const auto drawIcon = [&] (const char* utf8, juce::Rectangle<int> r)
         {
             const auto text = juce::String::fromUTF8 (utf8);
@@ -1193,6 +1254,7 @@ PalettePanel::PalettePanel()
     followThemeIcon_.onClick = [this]
     {
         PinkXP::setFollowsThemeIcon (followThemeIcon_.getToggleState());
+        previewCard_.repaint();
     };
     addAndMakeVisible (followThemeIcon_);
     for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
@@ -2543,6 +2605,12 @@ void PalettePanel::paint(juce::Graphics& g)
         const auto& choice = palettes[(size_t) i];
         const auto slot = paletteChoiceBounds (hueRing_->getBounds(), i);
         const auto swatch = slot.reduced (1);
+        if (PinkXP::Millennium::enabled())
+        {
+            const bool selected = !PinkXP::isCustomThemeActive() && choice.id == PinkXP::getCurrentThemeId();
+            PinkXP::Millennium::drawSwatch (g, swatch, choice.swatch, selected, false);
+            continue;
+        }
         g.setColour (choice.swatch);
         g.fillRect (swatch);
         g.setColour (PinkXP::readableInkOn (choice.swatch));
@@ -2558,7 +2626,11 @@ void PalettePanel::paint(juce::Graphics& g)
     // 标题栏：与模块抬头同一套 PinkXP 标题栏绘制（玫瑰粉底 + 顶部高光 +
     //   底部暗线 + 左侧主题图标 + 带阴影标题）。高度与 ModulePanel 一致（ui(22)）。
     auto bar = inner.removeFromTop(PinkXP::ui(22));
-    PinkXP::drawPinkTitleBar(g, bar, y2k::tr("PALETTE STUDIO"), 12.0f);
+    // Keep the band ornament clear of the Undo button even when it is translucent.
+    if (PinkXP::Millennium::enabled())
+        y2k::ui::popup::drawTitle (g, bar, y2k::tr("PALETTE STUDIO"), 12.0f, undoPaletteBtn_.getX());
+    else
+        PinkXP::drawPinkTitleBar(g, bar, y2k::tr("PALETTE STUDIO"), 12.0f);
 
     // 标题栏下沿分割线（与 ModulePanel 一致：在标题栏底边外再补 1px）
     g.setColour(PinkXP::titleBarDividerColour());

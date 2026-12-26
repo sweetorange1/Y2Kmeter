@@ -2,6 +2,7 @@
 // source/ui/ShortCodeInputDialog.cpp
 // ============================================================================
 #include "source/ui/ShortCodeInputDialog.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -30,6 +31,9 @@ namespace
         void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
         {
             const bool focused = ed.hasKeyboardFocus (true);
+            if (PinkXP::Millennium::enabled())
+                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
+                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
             g.setColour (ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
                                                 : juce::TextEditor::outlineColourId));
             const int bw = focused ? 2 : 1;
@@ -110,10 +114,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto b = getLocalBounds();
-        g.setColour (PinkXP::face);
-        g.fillRect (b);
-        g.setColour (PinkXP::dark);
-        g.drawRect (b, 2);
+        y2k::ui::devicePanel::panel (g, b, PinkXP::face, PinkXP::dark, 2, PinkXP::Millennium::Relief::raised);
 
         // Title bar (unified PinkXP title bar + unified close button)
         PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Import Desk Short Code"), 10.5f);
@@ -136,10 +137,7 @@ public:
         const juce::Colour pillBd = decoded_.isValid()
                                         ? PinkXP::ok
                                         : (hasText ? PinkXP::danger : PinkXP::shdw);
-        g.setColour (pillBg);
-        g.fillRect (statusRc_);
-        g.setColour (pillBd);
-        g.drawRect (statusRc_, 1);
+        y2k::ui::devicePanel::status (g, statusRc_, pillBg, pillBd);
 
         juce::String msg;
         if (decoded_.isValid())

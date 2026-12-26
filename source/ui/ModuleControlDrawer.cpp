@@ -1,4 +1,6 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/DevicePanel.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
@@ -57,6 +59,8 @@ namespace
     // 卡片底色：在任意深浅主题下都与 PinkXP::face 形成细腻分层，且保持高文字对比度
     juce::Colour getCardFillColour() noexcept
     {
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::face.interpolatedWith (PinkXP::content, .60f);
         const auto& tokens = PinkXP::getSkinTokens();
         const bool isDark  = PinkXP::face.getPerceivedBrightness() < 0.45f;
         if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
@@ -102,6 +106,9 @@ namespace
     {
         if (rect.isEmpty())
             return;
+
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::Millennium::drawKey (g, rect, cardFill, PinkXP::Millennium::Relief::recessed);
 
         juce::Graphics::ScopedSaveState ss (g);
         const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
@@ -498,7 +505,8 @@ public:
                          : expanded_ ? PinkXP::ControlState::active
                          : hovered_  ? PinkXP::ControlState::hover
                                      : PinkXP::ControlState::normal;
-        const bool keepNativeHover = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+        const bool keepNativeHover = (PinkXP::Millennium::enabled()
+                                      || tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                                       || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
                                       || tokens.frameStyle == PinkXP::FrameStyle::neonTube
                                       || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
@@ -515,10 +523,15 @@ public:
         // 左侧色块
         const int swW = juce::jlimit (12, 22, inner.getHeight() + 4);
         const auto swRect = inner.removeFromLeft (swW);
-        g.setColour (y2k::palette::rgb24ToColour (rgb24_));
-        g.fillRect (swRect);
-        g.setColour (PinkXP::dark);
-        g.drawRect (swRect, 1);
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawSwatch (g, swRect, y2k::palette::rgb24ToColour (rgb24_), false, hovered_);
+        else
+        {
+            g.setColour (y2k::palette::rgb24ToColour (rgb24_));
+            g.fillRect (swRect);
+            g.setColour (PinkXP::dark);
+            g.drawRect (swRect, 1);
+        }
 
         inner.removeFromLeft (4);
 
@@ -529,7 +542,11 @@ public:
         g.setColour (ink.withAlpha (0.85f));
         const int ax = arrowArea.getCentreX();
         const int ay = arrowArea.getCentreY();
-        if (expanded_)
+        if (PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::glyph (g, arrowArea, expanded_ ? PinkXP::Millennium::Glyph::up
+                                                                 : PinkXP::Millennium::Glyph::down,
+                                         ink, y2k::ui::devicePanel::detail (fill));
+        else if (expanded_)
         {
             g.fillRect (ax,     ay - 2, 1, 1);
             g.fillRect (ax - 1, ay - 1, 3, 1);
@@ -757,6 +774,11 @@ public:
             if (r.isEmpty())
                 continue;
             const juce::uint32 rgb = swatches[(size_t) i];
+            if (PinkXP::Millennium::enabled())
+            {
+                PinkXP::Millennium::drawSwatch (g, r, y2k::palette::rgb24ToColour (rgb), rgb == currentRgb_, false);
+                continue;
+            }
             g.setColour (y2k::palette::rgb24ToColour (rgb));
             g.fillRect (r);
             if (rgb == currentRgb_)
@@ -804,6 +826,8 @@ public:
 
             const int mx = x0 + (int) std::lround (sat_ * (float) (w - 1));
             const int my = y0 + (int) std::lround ((1.0f - val_) * (float) (h - 1));
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawCursor (g, svRect_, mx, my);
             g.setColour (juce::Colours::black);
             g.drawRect (mx - 4, my - 4, 8, 8, 1);
             g.setColour (juce::Colours::white);
@@ -985,8 +1009,11 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
     const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
     const auto cardFill = getCardFillColour();
     const auto labelInk = PinkXP::readableInkOn (cardFill);
+    const bool device = PinkXP::Millennium::enabled();
     juce::Colour headerInk;
-    if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
+    if (device)
+        headerInk = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f);
+    else if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
     {
         // Modern Minimal：克制演播室标题层级，任意深浅主题皆保持高可读对比
         headerInk = PinkXP::readableInkOn (PinkXP::face).withAlpha (isDark ? 0.88f : 0.82f);
@@ -1027,10 +1054,12 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
         const auto font = PinkXP::fitFontToHeight (PinkXP::getFont (10.0f, juce::Font::bold),
                                                    (float) juce::jmax (1, h.rect.getHeight()));
 
-        const int barW = 3;
+        const int barW = device ? PinkXP::ui (12) : 3;
         const int barH = juce::jmax (8, h.rect.getHeight() - 4);
         const int barY = h.rect.getY() + (h.rect.getHeight() - barH) / 2;
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+        if (device)
+            PinkXP::Millennium::drawMark (g, h.rect.withSizeKeepingCentre (barW, barW).withX (h.rect.getX()), headerInk);
+        else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
         {
             // CNC 金属嵌条 + 顶沿反光点 + 右侧微刻影
             g.setColour (PinkXP::sel);
@@ -1083,6 +1112,11 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
         {
             const int ruleW = h.rect.getRight() - ruleX;
             const int ruleY = h.rect.getCentreY();
+            if (device)
+            {
+                y2k::ui::devicePanel::rule (g, {ruleX, ruleY - 2, ruleW, 5}, PinkXP::face);
+                continue;
+            }
             switch (tokens.frameStyle)
             {
                 case PinkXP::FrameStyle::pixelBevel:
@@ -1161,6 +1195,14 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
     {
         for (const auto& div : drawer.pairDividers_)
         {
+            if (device)
+            {
+                g.setColour (PinkXP::Millennium::edgeInk (cardFill).withAlpha (.46f));
+                g.fillRect (div);
+                const auto marker = div.withSizeKeepingCentre (3, 5);
+                PinkXP::Millennium::drawCell (g, marker, y2k::ui::devicePanel::detail (cardFill), true);
+                continue;
+            }
             switch (tokens.frameStyle)
             {
                 case PinkXP::FrameStyle::pixelBevel:
@@ -1229,7 +1271,7 @@ void ModuleControlDrawer::Inner::paintOverChildren (juce::Graphics& g)
     //    · Pixel XP 下 PinkXPLookAndFeel 画 Win95 按下抖动底纹，此处叠 0px 锐利强调底条；
     //    · 其余风格已由 Craft::drawControlChrome(..., ControlState::active) 自带原生激活标记，
     //      不再叠加生硬直角方条，避免盖住 Modern/Glass 圆胶囊或 Neon/CRT 边框。
-    if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+    if (! PinkXP::Millennium::enabled() && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
     {
         for (const auto& r : drawer.rows)
         {
@@ -1263,6 +1305,20 @@ void ModuleControlDrawer::Inner::paintOverChildren (juce::Graphics& g)
             {
                 const float a   = juce::jlimit (0.0f, 1.0f, drawer.highlightAlpha_);
                 const auto  hr  = r->highlightRect.toFloat();
+                if (PinkXP::Millennium::enabled())
+                {
+                    const auto box = r->highlightRect;
+                    const auto base = getCardFillColour();
+                    // The existing 900 ms locate animation also drives the device rim.
+                    g.beginTransparencyLayer (a);
+                    g.setColour (accent.withAlpha (.11f));
+                    g.fillRect (box);
+                    PinkXP::Millennium::drawFrame (g, box, base, PinkXP::Millennium::Relief::raised);
+                    const int w = juce::jmin (box.getWidth(), 44);
+                    y2k::ui::devicePanel::rule (g, box.withTrimmedLeft (box.getWidth() - w).withHeight (4), base);
+                    g.endTransparencyLayer();
+                    break;
+                }
                 const float rad = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                                    || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                                     ? tokens.controlRadius
@@ -1395,7 +1451,13 @@ public:
             return { x0, y0, juce::jmax (1, x1 - x0), juce::jmax (1, y1 - y0) };
         };
 
-        if (iconKind_ == IconKind::resetDefault)
+        if (PinkXP::Millennium::enabled())
+        {
+            const auto icon = isRandom ? PinkXP::Millennium::Glyph::shuffle : PinkXP::Millennium::Glyph::reset;
+            PinkXP::Millennium::drawGlyph (g, {startX, iconY, iconS, iconS}, icon, fg,
+                                           y2k::ui::devicePanel::detail (baseFill));
+        }
+        else if (iconKind_ == IconKind::resetDefault)
         {
             // Crisp 10x10 integer pixel undo/reset curved arrow (zero font tofu)
             g.setColour (hi);
@@ -3585,6 +3647,18 @@ void ModuleControlDrawer::paintTabStrip (juce::Graphics& g) const
     const auto& tokens = PinkXP::getSkinTokens();
     const auto strip   = tabStripLayout_.stripBounds;
     const bool isDark  = PinkXP::face.getPerceivedBrightness() < 0.45f;
+    if (PinkXP::Millennium::enabled())
+    {
+        const auto fill = PinkXP::face.interpolatedWith (PinkXP::content, .80f);
+        PinkXP::Millennium::drawKey (g, strip, fill, PinkXP::Millennium::Relief::recessed);
+        for (const auto& tab : tabStripLayout_.tabs)
+        {
+            const bool active = tab.groupIndex == activeTabIndex_;
+            PinkXP::Craft::drawTabButton (g, tab.bounds, active, ! active && tab.groupIndex == hoveredTabIndex_,
+                                          tab.name, 10.5f);
+        }
+        return;
+    }
 
     // 1. 风格化标签条底槽与底部分割基线
     juce::Colour troughBg;
@@ -3716,7 +3790,10 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
     const auto tb = getHeaderBarBounds();
     if (tb.getWidth() > 4 && tb.getHeight() > 4)
     {
-        PinkXP::drawPinkTitleBar (g, tb, owner.getTitleText(), 10.5f);
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawModuleCaption (g, tb, owner.getTitleText(), 10.5f, owner.getModuleType(), 24);
+        else
+            PinkXP::drawPinkTitleBar (g, tb, owner.getTitleText(), 10.5f);
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
@@ -3728,6 +3805,14 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
 
     if (! actionBarBounds_.isEmpty())
     {
+        if (PinkXP::Millennium::enabled())
+        {
+            const auto fill = PinkXP::face.interpolatedWith (PinkXP::content, .38f);
+            g.setColour (fill);
+            g.fillRect (actionBarBounds_);
+            y2k::ui::devicePanel::rule (g, actionBarBounds_.withHeight (5).reduced (4, 0), fill);
+            return;
+        }
         const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
         g.setColour (isDark ? PinkXP::face.darker (0.12f) : PinkXP::face.darker (0.04f));
         g.fillRect (actionBarBounds_);

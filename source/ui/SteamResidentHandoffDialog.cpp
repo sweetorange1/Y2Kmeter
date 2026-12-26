@@ -1,4 +1,5 @@
 #include "source/ui/SteamResidentHandoffDialog.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 
@@ -182,8 +183,11 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds();
     PinkXP::drawRaised (g, b, PinkXP::face);
-    g.setColour (PinkXP::dark);
-    g.drawRect (b, 2);
+    if (! PinkXP::Millennium::enabled())
+    {
+        g.setColour (PinkXP::dark);
+        g.drawRect (b, 2);
+    }
 
     // 1) 顶部 PinkXP 标题栏
     const auto tb = PinkXP::drawPinkTitleBar (g, getTitleBarBounds(), y2k::tr (kTitleKey), 10.0f);
@@ -198,7 +202,11 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
     const int iconSz = PinkXP::ui (36);
     const juce::Rectangle<int> iconBox (body.getX(), body.getY() + PinkXP::ui (2), iconSz, iconSz);
     PinkXP::drawSunken (g, iconBox, PinkXP::pink50);
-    drawPixelSteamLinkIcon (g, iconBox.reduced (4));
+    if (PinkXP::Millennium::enabled())
+        y2k::ui::devicePanel::glyph (g, iconBox.reduced (5), PinkXP::Millennium::Glyph::workshop,
+                                     PinkXP::readableInkOn (PinkXP::pink50), y2k::ui::devicePanel::detail (PinkXP::pink50), 22);
+    else
+        drawPixelSteamLinkIcon (g, iconBox.reduced (4));
 
     auto textCol = body.withTrimmedLeft (iconSz + PinkXP::ui (12));
     auto headRow = textCol.removeFromTop (PinkXP::ui (24));
@@ -220,10 +228,15 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
 
     // 分割线
     const auto btnRow = getButtonRowBounds();
-    g.setColour (PinkXP::shdw);
-    g.fillRect (btnRow.getX(), btnRow.getY() - PinkXP::ui (7), btnRow.getWidth(), 1);
-    g.setColour (PinkXP::hl);
-    g.fillRect (btnRow.getX(), btnRow.getY() - PinkXP::ui (6), btnRow.getWidth(), 1);
+    if (PinkXP::Millennium::enabled())
+        y2k::ui::devicePanel::rule (g, {btnRow.getX(), btnRow.getY() - PinkXP::ui (9), btnRow.getWidth(), 5}, PinkXP::face);
+    else
+    {
+        g.setColour (PinkXP::shdw);
+        g.fillRect (btnRow.getX(), btnRow.getY() - PinkXP::ui (7), btnRow.getWidth(), 1);
+        g.setColour (PinkXP::hl);
+        g.fillRect (btnRow.getX(), btnRow.getY() - PinkXP::ui (6), btnRow.getWidth(), 1);
+    }
 
     // 3) 主按钮：[Relaunch via Steam / 通过 Steam 重启并连接]
     {

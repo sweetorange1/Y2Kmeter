@@ -1,5 +1,6 @@
 #pragma once
 
+#include "source/ui/MillenniumGlyphs.h"
 #include <JuceHeader.h>
 #include <cmath>
 #include "source/i18n/Localisation.h"
@@ -248,7 +249,9 @@ namespace y2k::meter
             {
                 const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
                 const int ruleY = titleRow.getBottom();
-                if (isChrome)
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawDivider (g, { inner.getX(), ruleY, inner.getWidth(), 2 }, PinkXP::content);
+                else if (isChrome)
                 {
                     // Millennium Chrome：标题行下方刻蚀 2px 金属细沟槽（1px 暗槽 + 1px 镜面高光）
                     g.setColour (PinkXP::dark.withAlpha (isDark ? 0.50f : 0.30f));
@@ -352,7 +355,9 @@ namespace y2k::meter
                 g.fillRect (peakRect.expanded (1));
             }
             g.setColour (peakCol);
-            if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawPeakCap (g, peakRect, peakCol);
+            else if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
             {
                 g.fillRoundedRectangle (peakRect.toFloat(), juce::jmin (1.0f, tokens.barCellRadius * 0.5f));
                 if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && ! PinkXP::isGreenScreenBackdrop())

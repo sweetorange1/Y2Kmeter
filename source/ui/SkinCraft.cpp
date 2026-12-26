@@ -1221,7 +1221,10 @@ namespace PinkXP
                 {
                     g.setColour (Millennium::edgeInk (key));
                     const int inset = juce::jmin (r.getWidth() / 3, juce::jmax (2, (int) t.controlRadius));
-                    g.fillRect (r.getX() + inset, r.getBottom() - 4, r.getWidth() - inset * 2, 2);
+                    if (r.getWidth() <= ui (22))
+                        g.fillRect (r.getCentreX() - 2, r.getBottom() - 2, 4, 1);
+                    else
+                        g.fillRect (r.getX() + inset, r.getBottom() - 4, r.getWidth() - inset * 2, 2);
                 }
                 return;
             }
@@ -2418,6 +2421,32 @@ namespace PinkXP
             juce::Graphics::ScopedSaveState savedState (g);
 
             const auto& t = getSkinTokens();
+            if (Millennium::enabled())
+            {
+                if (!lit && t.isChromaKey) return;
+                const auto b = bounds.toNearestInt();
+                const auto id = getCurrentSkin();
+                if (id == SkinId::purikura || id == SkinId::dolphinDeck)
+                {
+                    // Resin dome and smoked instrument lens respectively.
+                    const auto lens = id == SkinId::purikura ? bounds : bounds.reduced (0.f, bounds.getHeight()*.16f);
+                    const float radius = lens.getHeight() * (id == SkinId::purikura ? .5f : .22f);
+                    if (lit && useGlow && !isGreenScreenBackdrop())
+                    {
+                        g.setColour (col.withMultipliedAlpha (.16f));
+                        g.fillRoundedRectangle (lens.expanded (1.5f), radius+1.5f);
+                    }
+                    g.setColour (lit ? col : col.withMultipliedAlpha (t.unlitCellAlpha));
+                    g.fillRoundedRectangle (lens, radius);
+                    if (lit && b.getHeight() >= 6)
+                    {
+                        g.setColour (juce::Colours::white.withAlpha (col.getFloatAlpha()*.65f));
+                        g.fillRoundedRectangle (lens.reduced (lens.getWidth()*.24f,1.f).withHeight (1.2f), .6f);
+                    }
+                }
+                else Millennium::drawCell (g,b,col,lit);
+                return;
+            }
             if (t.isChromaKey && (! lit || ! Liquid::enabled()))
             {
                 if (! lit)

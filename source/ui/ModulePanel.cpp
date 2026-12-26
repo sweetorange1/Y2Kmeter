@@ -1,4 +1,5 @@
 #include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
@@ -19,6 +20,8 @@
 #include <juce_opengl/juce_opengl.h>
 #include <atomic>
 #include <unordered_map>
+
+#include "source/ui/modules/MillenniumModuleIcons.inl"
 
 #if JUCE_WINDOWS
  #ifndef WIN32_LEAN_AND_MEAN
@@ -3132,14 +3135,20 @@ void ModulePanel::paint(juce::Graphics& g)
         auto tb = getTitleBarBounds();
         if (g.clipRegionIntersects (tb.withHeight (tb.getHeight() + 1)))
         {
-            PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType);
+            const bool device = PinkXP::Millennium::enabled();
+            if (device)
+            {
+                const int actions = 1 + int (hasControlPanel()) + int (popOutEnabled_ || isFloating_);
+                PinkXP::Millennium::drawModuleCaption (g, tb, titleText, 12.0f, moduleType, 10 + actions * 18);
+            }
+            else
+                PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType);
 
             // 标题栏下沿分割线（凸出边框外 1px；霓虹风格下是灯管亮色，让光漏进内容区）
             g.setColour (PinkXP::titleBarDividerColour());
             if (! PinkXP::Millennium::enabled()) g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
             const auto titleFrameStyle = PinkXP::getSkinTokens().frameStyle;
-            const bool device = PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin());
             const bool useCraftTitleBtns = (device || titleFrameStyle == PinkXP::FrameStyle::machinedChrome
                                             || titleFrameStyle == PinkXP::FrameStyle::frostedGlass
                                             || titleFrameStyle == PinkXP::FrameStyle::neonTube
@@ -3195,11 +3204,22 @@ void ModulePanel::paint(juce::Graphics& g)
                 else
                     PinkXP::drawRaised (g, ctl, controlButtonHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
 
-                auto icon = ctl.toFloat().reduced (3.0f);
-                if (down) icon.translate (1.0f, 1.0f);
-                drawGearIcon (g, icon,
-                              useCraftTitleBtns ? PinkXP::readableInkOn (ctlFill) : PinkXP::ink,
-                              ctlFill);
+                if (device)
+                {
+                    const int side = juce::jlimit (9, 16, ctl.getWidth() - 4);
+                    auto icon = ctl.withSizeKeepingCentre (side, side);
+                    if (controlButtonPressed_) icon.translate (1, 1);
+                    PinkXP::Millennium::drawGlyph (g, icon, PinkXP::Millennium::Glyph::settings,
+                                                   PinkXP::readableInkOn (ctlFill), PinkXP::Millennium::edgeInk (ctlFill));
+                }
+                else
+                {
+                    auto icon = ctl.toFloat().reduced (3.0f);
+                    if (down) icon.translate (1.0f, 1.0f);
+                    drawGearIcon (g, icon,
+                                  useCraftTitleBtns ? PinkXP::readableInkOn (ctlFill) : PinkXP::ink,
+                                  ctlFill);
+                }
             }
         } // 标题栏区域
     } // ! transparentHidden && ! isPanelChromeHidden()

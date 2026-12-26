@@ -1,3 +1,4 @@
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MeterWidgets.h"
@@ -494,7 +495,9 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             g.fillRect (peakRect.expanded (1));
         }
         g.setColour (peakCol);
-        if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawPeakCap (g, peakRect, peakCol);
+        else if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
         {
             g.fillRoundedRectangle (peakRect.toFloat(), juce::jmin (1.0f, tokens.barCellRadius * 0.5f));
             if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && ! PinkXP::isGreenScreenBackdrop())
@@ -555,7 +558,9 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     const bool  crtScale    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
     const float labelAlpha  = modernScale ? 0.72f : (chromeScale ? 0.85f : ((neonScale || crtScale) ? 0.88f : 0.84f));
 
-    if (chromeScale)
+    if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+        PinkXP::Millennium::drawDivider (g, { scaleArea.getX(), aligned.getY(), 2, aligned.getHeight() }, scaleBg);
+    else if (chromeScale)
     {
         // 激光刻蚀垂直刻度导轨（1px 深槽 + 1px 镜面亮沿）
         g.setColour (PinkXP::dark.withAlpha (isDarkFace ? 0.50f : 0.32f));
@@ -596,7 +601,14 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         if (! major && height < 44.0f)
             continue;
 
-        if (modernScale)
+        if (PinkXP::Millennium::enabled())
+        {
+            const int width = juce::jmin (major ? 5 : 3, scaleArea.getWidth());
+            const int h = major && tickY + 1 < scaleArea.getBottom() ? 2 : 1;
+            PinkXP::Millennium::drawPeakCap (g, { scaleArea.getX(), tickY, width, h },
+                                             pixelTick.withAlpha (major ? .90f : .56f));
+        }
+        else if (modernScale)
         {
             g.setColour (scaleInk.withAlpha (major ? 0.40f : 0.22f));
             g.fillRect (scaleArea.getX(), tickY, major ? 4 : 3, 1);

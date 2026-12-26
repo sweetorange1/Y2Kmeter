@@ -11,6 +11,7 @@
 // ==========================================================
 
 #include "source/ui/PopupChrome.h"
+#include "source/ui/DevicePanel.h"
 #include "UpdateDialog.h"
 #include "PinkXPStyle.h"
 #include "SingleMonitorPopupGuard.h"
@@ -87,7 +88,14 @@ void UpdateDialog::paint(juce::Graphics& g) {
   auto iconCol = body.removeFromLeft(56);
   auto iconBox = juce::Rectangle<int>(iconCol.getX() + 4,
                                        iconCol.getY() + 6, 42, 42);
-  if (info_.force_update) {
+  if (PinkXP::Millennium::enabled()) {
+    const auto mark = info_.force_update ? PinkXP::danger : PinkXP::sel;
+    const auto field = PinkXP::content.interpolatedWith (mark, .18f);
+    PinkXP::Millennium::drawKey (g, iconBox, field, PinkXP::Millennium::Relief::recessed);
+    g.setColour (PinkXP::Craft::readableAccentOn (mark, field, 4.5f));
+    g.setFont (PinkXP::getFont (22.0f, juce::Font::bold));
+    g.drawText (y2k::tr (info_.force_update ? "!!" : "i"), iconBox, juce::Justification::centred, false);
+  } else if (info_.force_update) {
     g.setColour(PinkXP::pink600.withAlpha(0.12f));
     g.fillRect(iconBox);
     g.setColour(PinkXP::pink600.withAlpha(0.45f));

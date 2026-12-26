@@ -1,5 +1,6 @@
 #include "source/ui/modules/StereoMapModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1089,11 +1090,15 @@ void StereoMapModule::buildGlSnapshot()
                 const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.25f : 0.40f)
                                            .withAlpha (darkBg ? 0.36f : 0.28f);
                 const auto crtTickC  = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
+                const bool deviceGrid = PinkXP::Millennium::Scale::enabled() && plot.getWidth() >= 110;
+                const auto deviceInk = deviceGrid ? PinkXP::readableInkOn (PinkXP::content).withAlpha (.44f) : juce::Colour();
                 for (const float f : gridLinesScratch_)
                 {
                     const float x = xForNorm (normFromFreq (f), plot);
                     appendGridLine (glStaticBgVerts_, x, yTop, x, yBot, false, PinkXP::pink300);
-                    if (isChrome || isCrt)
+                    if (deviceGrid)
+                        PinkXP::Millennium::Scale::mark (glStaticBgVerts_, x, mode == Mode::pan ? yMid : yTop, deviceInk);
+                    else if (isChrome || isCrt)
                     {
                         const float halfH = isCrt ? 3.0f : 2.5f;
                         const float ty = (mode == Mode::pan) ? (yMid - halfH) : yTop;
@@ -1741,11 +1746,15 @@ void StereoMapModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> ca
     const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.25f : 0.40f)
                                .withAlpha (darkBg ? 0.36f : 0.28f);
     const auto crtTickC  = PinkXP::sel.interpolatedWith (PinkXP::pink400, 0.40f).withAlpha (0.48f);
+    const bool deviceGrid = PinkXP::Millennium::Scale::enabled() && plot.getWidth() >= 110;
+    const auto deviceInk = deviceGrid ? PinkXP::readableInkOn (PinkXP::content).withAlpha (.44f) : juce::Colour();
     for (const float f : bgLines)
     {
         const float x = xForNorm (normFromFreq (f), plot);
         PinkXP::Craft::drawGridLine (g, x, yTop, x, yBot, false, PinkXP::pink300);
-        if (isChrome || isCrt)
+        if (deviceGrid)
+            PinkXP::Millennium::Scale::mark (g, x, mode == Mode::pan ? yMid : yTop, deviceInk);
+        else if (isChrome || isCrt)
         {
             const float halfH = isCrt ? 3.0f : 2.5f;
             const float ty = (mode == Mode::pan) ? (yMid - halfH) : yTop;

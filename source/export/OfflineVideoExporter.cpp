@@ -1,3 +1,4 @@
+#include "source/ui/CanvasGrid.h"
 #include "source/export/OfflineVideoExporter.h"
 #include "source/ui/ModuleStickyBackup.h"
 
@@ -354,25 +355,7 @@ juce::Image renderModuleDisplayAreaBackdrop (int w,
     // 3) 网格点阵（与 ModuleWorkspace::rebuildCanvasBgCacheIfNeeded 逐像素一致）
     const int gridSize = ModuleWorkspace::getGridSize();
     if (includeSunkenAndDots && gridSize > 0)
-    {
-        const auto& tokens = PinkXP::getSkinTokens();
-        const float dotAlpha = (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel) ? 0.35f
-                             : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass) ? 0.20f
-                             : 0.28f;
-        const juce::Colour dotCol = PinkXP::pink200.withAlpha (dotAlpha);
-        juce::PixelARGB dotPx (dotCol.getAlpha(), dotCol.getRed(), dotCol.getGreen(), dotCol.getBlue());
-        dotPx.premultiply();
-
-        const int xStep = gridSize * 2;
-        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
-        for (int y = 0; y < h; y += gridSize)
-        {
-            auto* row = reinterpret_cast<juce::PixelARGB*> (bd.getLinePointer (y));
-            for (int x = 0; x < w; x += xStep)
-                row[x].blend (dotPx);
-        }
-    }
+        PinkXP::drawGridDots (img, img.getBounds(), gridSize);
 
     // 4) 用户若开启了 Grid 叠加网格线，一并忠实还原
     if (includeSunkenAndDots && includeGridOverlay && gridSize > 0)

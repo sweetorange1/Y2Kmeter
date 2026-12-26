@@ -1,3 +1,4 @@
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include <cmath>
@@ -617,19 +618,49 @@ void DynamicsModule::invalidateStaticLayer() noexcept
 static void drawMeterLabel (juce::Graphics& g, const juce::String& label,
                             juce::Rectangle<int> bounds, juce::Colour ink)
 {
-    // 窄柱不能丢掉末尾的声道标记。极窄时只显示本地化后的左、右标记。
-    const auto text = PinkXP::cachedStaticText (g, label, 9.0f, juce::Font::bold, ink);
+    // Narrow columns use PL, PR, RL and RR to preserve both meter type and channel.
+    const bool tight = bounds.getWidth() < PinkXP::ui (26);
+    const auto display = tight ? label.substring (0, 1) + label.getLastCharacters (1) : label;
+    const auto text = PinkXP::cachedStaticText (g, display, 9.0f, juce::Font::bold, ink);
     if (text.isValid() && text.textWidth <= (float) bounds.getWidth())
     {
-        PinkXP::drawCachedText (g, label, bounds, juce::Justification::centred, 9.0f, juce::Font::bold, ink);
+        PinkXP::drawCachedText (g, display, bounds, juce::Justification::centred, 9.0f, juce::Font::bold, ink);
         return;
     }
 
-    const auto shown = y2k::tr (label);
+    const auto shown = y2k::tr (display);
     g.setColour (ink);
-    g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-    g.drawFittedText (bounds.getWidth() < 18 ? shown.getLastCharacters (1) : shown,
-                      bounds, juce::Justification::centred, 1, 0.45f);
+    const auto font = PinkXP::fitFontToHeight (PinkXP::getFont (9.0f, juce::Font::bold),
+                                              (float) bounds.getHeight());
+    g.setFont (font);
+    const bool shortLabel = juce::GlyphArrangement::getStringWidth (font, shown) * .45f > bounds.getWidth();
+    g.drawFittedText (shortLabel ? shown.getLastCharacters (1) : shown,
+                      bounds, juce::Justification::centred, 1, 0.52f);
+}
+
+// Both the cached plate and the live values must reserve the same line
+// heights. A 130% typeface can be taller than the old 8px quarter-row.
+static void drawDrLabel (juce::Graphics& g, const juce::String& title, juce::Rectangle<int> area,
+                         juce::Colour colour)
+{
+    juce::Graphics::ScopedSaveState state (g);
+    if (area.isEmpty() || ! g.reduceClipRegion (area)) return;
+    g.setColour (colour);
+    g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (9.f, juce::Font::bold), (float) area.getHeight()));
+    g.drawFittedText (y2k::tr (title), area, juce::Justification::centredLeft, 1, .46f);
+}
+
+static juce::Rectangle<int> takeDrLabel (juce::Rectangle<int>& row)
+{
+    const int h = juce::jmin (juce::jmax (PinkXP::ui (10), 12), row.getHeight() * 2 / 5);
+    const auto label = row.removeFromTop (h);
+    if (row.getHeight() >= 8) row.removeFromTop (1);
+    return label;
+}
+
+static int drUnitHeight (int remaining)
+{
+    return remaining >= juce::jmax (26, PinkXP::ui (24)) ? juce::jmin (remaining / 3, PinkXP::ui (11)) : 0;
 }
 
 void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, float scale)
@@ -747,7 +778,10 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
 
                     if (slot > 0)
                     {
-                        if (chromeDividers)
+                        if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+                            PinkXP::Millennium::drawDivider (sg, { inner.getX(), inner.getY() + slot * rowH - 2,
+                                inner.getWidth(), 2 }, PinkXP::content);
+                        else if (chromeDividers)
                         {
                             const int divY = inner.getY() + slot * rowH - 2;
                             sg.setColour (PinkXP::dark.withAlpha (isDarkCard ? 0.52f : 0.30f));
@@ -782,13 +816,8 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
 
                     juce::Rectangle<int> row (inner.getX(), inner.getY() + slot * rowH,
                                               inner.getWidth(), rowH);
-                    const int titleH = juce::jlimit (8, 12, row.getHeight() / 4);
-                    sg.setColour (cardInk.withAlpha (0.85f));
-                    sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-                    sg.drawFittedText (y2k::tr (titles[r]), row.removeFromTop (titleH),
-                                       juce::Justification::topLeft, 1, 0.8f);
-
-                    const int unitH = (row.getHeight() >= 26) ? juce::jlimit (8, 12, row.getHeight() / 4) : 0;
+                    drawDrLabel (sg, titles[r], takeDrLabel (row), cardInk.withAlpha (.85f));
+                    const int unitH = drUnitHeight (row.getHeight());
                     if (unitH > 0)
                     {
                         auto unitRect = row.removeFromBottom (unitH);
@@ -809,10 +838,7 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
             if (inner.getWidth() > 4 && inner.getHeight() > 4)
             {
                 const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
-                sg.setColour (PinkXP::ink.withAlpha (titleAlpha));
-                sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-                PinkXP::drawCachedText (sg, "CREST HISTORY", inner.withHeight (12), juce::Justification::topLeft,
-                                        9.0f, juce::Font::bold, PinkXP::ink.withAlpha (titleAlpha));
+                drawDrLabel (sg, "CREST HISTORY", inner.withHeight (12), PinkXP::ink.withAlpha (titleAlpha));
 
                 auto plot = inner.withTrimmedTop (14);
                 if (! plot.isEmpty())
@@ -1054,7 +1080,9 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
                 g.fillRect (peakRect.expanded (1));
             }
             g.setColour (peakCol);
-            if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawPeakCap (g, peakRect, peakCol);
+            else if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
             {
                 g.fillRoundedRectangle (peakRect.toFloat(), juce::jmin (1.0f, tokens.barCellRadius * 0.5f));
                 if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && ! PinkXP::isGreenScreenBackdrop())
@@ -1112,19 +1140,15 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
                                  inner.getWidth(), rowH);
 
         // ① 标题：窄面板下按行宽压缩（静态层已绘制时直接跳过，仅切掉顶部高度保持排版一致）
-        const int titleH = juce::jlimit(8, 12, row.getHeight() / 4);
-        auto titleRect = row.removeFromTop(titleH);
+        const auto titleRect = takeDrLabel (row);
         if (! hasStaticLayer)
-        {
-            g.setColour(cardInk.withAlpha(0.85f));
-            g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-            g.drawFittedText(y2k::tr (title), titleRect,
-                             juce::Justification::topLeft, 1, 0.8f);
-        }
+            drawDrLabel (g, title, titleRect, cardInk.withAlpha (.85f));
 
-        // ② 单位 "dB" 在数值下方；面板被拖得很矮时不再单独留单位行
-        const int unitH = (row.getHeight() >= 26) ? juce::jlimit(8, 12, row.getHeight() / 4) : 0;
+        const int unitH = drUnitHeight (row.getHeight());
         auto unitRect = (unitH > 0) ? row.removeFromBottom(unitH) : juce::Rectangle<int>();
+
+        // Reserve clear space above the next row's divider at small UI scales.
+        if (unitH == 0 && row.getHeight() >= 10) row.removeFromBottom (3);
 
         // ③ 数值：整行宽度都可用来画大数字，字号按可用宽度收缩（样本 "88.8" 保证稳定）
         const juce::String numText = juce::String(value, 1);
@@ -1146,9 +1170,11 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
         }
         px = juce::jmax(6.0f, px);
 
-        const juce::String cacheKey = numText + "|" + juce::String(px, 1);
+        const auto sizeKey = juce::String (px, 2) + "|";
+        const juce::String cacheKey = sizeKey + numText;
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
         const bool mustRebuild = ! drValueCache_[rowIdx].isValid()
+                              || ! drValueText_[rowIdx].startsWith (sizeKey)
                               || std::abs (drValueScale_[rowIdx] - curScale) > 1.0e-3f
                               || drValueColour_[rowIdx] != valueCol;
         const bool throttledChange = (cacheKey != drValueText_[rowIdx])
@@ -1170,6 +1196,7 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             const auto& numImg = drValueCache_[rowIdx];
             if (numImg.isValid())
             {
+                g.setOpacity (1.0f);
                 numImg.drawAt (g,
                                (float) row.getX(),
                                (float) (row.getY() + juce::jmax(0, (row.getHeight() - numImg.getHeight()) / 2)));
@@ -1218,7 +1245,10 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             continue;
         if (! hasStaticLayer && slot > 0)
         {
-            if (chromeDividers)
+            if (PinkXP::Millennium::enabled() && ! cardTokens.isChromaKey)
+                PinkXP::Millennium::drawDivider (g, { inner.getX(), inner.getY() + slot * rowH - 2,
+                    inner.getWidth(), 2 }, PinkXP::content);
+            else if (chromeDividers)
             {
                 const int divY = inner.getY() + slot * rowH - 2;
                 g.setColour (PinkXP::dark.withAlpha (isDarkCard ? 0.52f : 0.30f));
@@ -1307,10 +1337,7 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
     if (! hasStaticLayer && ! tokens.isChromaKey)
     {
         const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
-        g.setColour(PinkXP::ink.withAlpha(titleAlpha));
-        g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-        PinkXP::drawCachedText(g, "CREST HISTORY", inner.withHeight(12), juce::Justification::topLeft,
-                               9.0f, juce::Font::bold, PinkXP::ink.withAlpha(titleAlpha));
+        drawDrLabel (g, "CREST HISTORY", inner.withHeight (12), PinkXP::ink.withAlpha (titleAlpha));
     }
 
     auto plot = inner.withTrimmedTop(14);

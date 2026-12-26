@@ -1,4 +1,5 @@
 #include "source/ui/modules/UtilityTools.h"
+#include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/LiquidGlass.h"
 
 #include "source/ui/modules/ScreenColourSampler.h"
@@ -64,6 +65,7 @@ namespace
     // 工具内嵌显示框：Modern / Glass 圆角卡片，Chrome 拉丝金属面板，CRT 0px 磷光终端卡片；Pixel XP / Neon 为凹槽
     PinkXP::WellKind displayWellKind() noexcept
     {
+        if (PinkXP::Millennium::enabled()) return PinkXP::WellKind::card;
         const auto fs = PinkXP::getSkinTokens().frameStyle;
         return (fs == PinkXP::FrameStyle::modernStudio
                 || fs == PinkXP::FrameStyle::frostedGlass
@@ -79,6 +81,9 @@ namespace
         const auto& tokens = PinkXP::getSkinTokens();
         if (tokens.isChromaKey)
             return;
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::Millennium::drawDivider (g, { juce::roundToInt (x0), juce::roundToInt (y),
+                                                        juce::roundToInt (x1 - x0), 1 }, PinkXP::content);
         const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
         if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
         {
@@ -122,7 +127,9 @@ namespace
     {
         const auto fg = inkOnContent();
         const auto& tokens = PinkXP::getSkinTokens();
-        const auto outline = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+        const auto outline = PinkXP::Millennium::enabled()
+                                 ? PinkXP::Millennium::edgeInk (PinkXP::content).withAlpha (.66f)
+                             : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                               || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                                  ? PinkXP::skinHairlineOn (PinkXP::content, 0.24f)
                              : (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
@@ -136,7 +143,8 @@ namespace
         ed.setColour (juce::TextEditor::textColourId, fg);
         ed.setColour (juce::CaretComponent::caretColourId, fg);
         ed.setColour (juce::TextEditor::outlineColourId, outline);
-        ed.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+        ed.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::Millennium::enabled()
+                                                              ? PinkXP::Millennium::edgeInk (PinkXP::content) : PinkXP::sel);
         ed.setColour (juce::TextEditor::highlightColourId, PinkXP::sel.withAlpha (0.45f));
         ed.setColour (juce::TextEditor::highlightedTextColourId, fg);
 
@@ -449,7 +457,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        PinkXP::Craft::drawPanelWell (g, displayRect, PinkXP::content, displayWellKind());
+        PinkXP::Millennium::Readout::panel (g, displayRect, PinkXP::content, displayWellKind());
         auto inner = displayRect.reduced (6, 4);
         const auto ink = inkOnContent();
 
@@ -459,7 +467,7 @@ public:
             const int lineH = juce::jlimit (9, 13, tapeH / 4);
             const int maxLines = juce::jmax (1, tapeArea.getHeight() / lineH);
 
-            g.setColour (ink.withAlpha (0.45f));
+            g.setColour (ink.withAlpha (PinkXP::Millennium::enabled() ? .74f : .45f));
             int y = tapeArea.getBottom() - lineH;
             for (int i = tape.size() - 1, shown = 0; i >= 0 && shown < maxLines; --i, ++shown)
             {
@@ -475,7 +483,7 @@ public:
         const int exprH = juce::jlimit (8, 13, inner.getHeight() / 3);
         auto exprRow = inner.removeFromTop (exprH);
 
-        g.setColour (ink.withAlpha (0.5f));
+        g.setColour (ink.withAlpha (PinkXP::Millennium::enabled() ? .74f : .5f));
         drawFitted (g, expr, exprRow, juce::Justification::centredRight, (float) exprH);
 
         if (juce::Time::getMillisecondCounter() < copiedUntil)
@@ -892,6 +900,7 @@ public:
         const auto& tokens   = PinkXP::getSkinTokens();
         const bool chromaKey = tokens.isChromaKey;
 
+        const bool device = PinkXP::Millennium::enabled();
         const bool roundedSwatch = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                                     || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
 
@@ -926,6 +935,8 @@ public:
             g.setColour (current);
             g.fillRect (swatchRect);
         }
+        else if (device)
+            PinkXP::Millennium::drawSwatch (g, swatchRect, current, false, false);
         else if (roundedSwatch)
         {
             const auto rf  = swatchRect.toFloat();
@@ -955,10 +966,15 @@ public:
         {
             lineRects[i] = { info.getX(), top + i * lineH, info.getWidth(), lineH };
             auto line = lineRects[i];
+            const auto deviceFill = i == format && ! chromaKey
+                                        ? PinkXP::content.interpolatedWith (PinkXP::sel, .22f) : PinkXP::content;
+            const auto dataInk = device ? PinkXP::readableInkOn (deviceFill) : PinkXP::ink;
 
             if (i == format && ! chromaKey)
             {
-                if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+                if (device)
+                    PinkXP::Millennium::drawKey (g, line, deviceFill, PinkXP::Millennium::Relief::pressed);
+                else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                     || tokens.frameStyle == PinkXP::FrameStyle::neonTube)
                 {
                     g.setColour (PinkXP::pink500.withAlpha (tokens.frameStyle == PinkXP::FrameStyle::neonTube ? 0.18f : 0.14f));
@@ -996,12 +1012,13 @@ public:
                 }
             }
 
+            if (device && line.getWidth() >= 80) line.reduce (4, 0);
             const int labelW = juce::jlimit (22, 40, line.getWidth() / 4);
-            g.setColour (PinkXP::ink.withAlpha (0.55f));
+            g.setColour (dataInk.withAlpha (device ? .78f : .55f));
             drawFitted (g, labels[i], line.removeFromLeft (labelW).reduced (2, 0), juce::Justification::centredLeft,
                         (float) lineH * 0.6f, 6.0f, juce::Font::bold);
 
-            g.setColour (PinkXP::ink);
+            g.setColour (dataInk);
             drawFitted (g, values[i], line.reduced (2, 0), juce::Justification::centredLeft,
                         (float) lineH * 0.75f, 6.0f, juce::Font::bold);
         }
@@ -1022,7 +1039,7 @@ public:
 
             if (history.isEmpty())
             {
-                g.setColour (PinkXP::ink.withAlpha (0.35f));
+                g.setColour (device ? inkOnContent().withAlpha (.66f) : PinkXP::ink.withAlpha (.35f));
                 drawFitted (g, y2k::tr ("Picked colours appear here"), historyRow,
                             juce::Justification::centredLeft, (float) s * 0.6f);
             }
@@ -1035,6 +1052,8 @@ public:
                     g.setColour (history[i]);
                     g.fillRect (sq);
                 }
+                else if (device)
+                    PinkXP::Millennium::drawSwatch (g, sq, history[i], history[i] == current, false);
                 else if (roundedSwatch)
                 {
                     const auto rf   = sq.toFloat();
@@ -1391,7 +1410,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        PinkXP::Craft::drawReadoutCard (g, displayRect, PinkXP::content);
+        PinkXP::Millennium::Readout::panel (g, displayRect, PinkXP::content);
         g.setColour (inkOnContent());
         drawFitted (g, formatDuration (elapsedMs(), hundredths), displayRect.reduced (6, 4),
                     juce::Justification::centred, (float) displayRect.getHeight() * 0.7f, 8.0f, juce::Font::bold);
@@ -1402,7 +1421,7 @@ public:
 
         {
             const auto fs = PinkXP::getSkinTokens().frameStyle;
-            if (fs == PinkXP::FrameStyle::machinedChrome
+            if (PinkXP::Millennium::enabled() || fs == PinkXP::FrameStyle::machinedChrome
                 || fs == PinkXP::FrameStyle::frostedGlass
                 || fs == PinkXP::FrameStyle::neonTube
                 || fs == PinkXP::FrameStyle::crtPhosphor)
@@ -1653,7 +1672,7 @@ public:
         const auto& tokens = PinkXP::getSkinTokens();
         const bool flashOn = finished && flash && ((juce::Time::getMillisecondCounter() / 400) % 2 == 0);
         const auto bg = flashOn ? PinkXP::pink500 : PinkXP::content;
-        PinkXP::Craft::drawReadoutCard (g, displayRect, bg);
+        PinkXP::Millennium::Readout::panel (g, displayRect, bg);
 
         auto inner = displayRect.reduced (6, 4);
         const auto ink = tokens.isChromaKey ? inkOnContent() : PinkXP::readableInkOn (bg);
@@ -1663,14 +1682,17 @@ public:
         const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
         const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
         const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const int barH = (isChrome || isGlass || isNeon || isCrt)
+        const bool device = PinkXP::Millennium::enabled();
+        const int barH = (device || isChrome || isGlass || isNeon || isCrt)
                              ? juce::jlimit (4, 7, inner.getHeight() / 12)
                              : juce::jlimit (2, 5, inner.getHeight() / 14);
         auto bar = inner.removeFromBottom (barH);
         inner.removeFromBottom (2);
         const float frac = juce::jlimit (0.0f, 1.0f, durationMs > 0.0 ? (float) (remaining() / durationMs) : 0.0f);
         const auto barCol = finished ? PinkXP::danger : PinkXP::pink500;
-        if (isChrome)
+        if (device)
+            PinkXP::Millennium::Readout::strip (g, bar, frac, barCol, bg);
+        else if (isChrome)
         {
             const bool isDark = bg.getPerceivedBrightness() < 0.45f;
             const bool useWell = (bar.getHeight() >= 6);
@@ -1766,7 +1788,7 @@ public:
         if (inner.getHeight() >= 40)
             labelRow = inner.removeFromTop (juce::jlimit (8, 12, inner.getHeight() / 6));
 
-        g.setColour (ink.withAlpha (0.55f));
+        g.setColour (ink.withAlpha (device ? .78f : .55f));
         drawFitted (g, finished ? y2k::tr ("TIME UP - click to dismiss")
                                 : (running ? y2k::tr ("RUNNING") : y2k::tr ("Scroll here to adjust")),
                     labelRow, juce::Justification::centred, (float) labelRow.getHeight());
@@ -2053,7 +2075,7 @@ public:
         if (resultRect.getHeight() < 14)
             return;
 
-        PinkXP::Craft::drawPanelWell (g, resultRect, PinkXP::content, displayWellKind());
+        PinkXP::Millennium::Readout::panel (g, resultRect, PinkXP::content, displayWellKind());
         auto area = resultRect.reduced (6, 4);
 
         std::vector<std::array<juce::String, 4>> rows;
@@ -2372,7 +2394,7 @@ public:
         const auto now = juce::Time::getCurrentTime();
         const auto fullBounds = getLocalBounds();
         auto r = fullBounds;
-        PinkXP::Craft::drawPanelWell (g, r, PinkXP::content, displayWellKind());
+        PinkXP::Millennium::Readout::panel (g, r, PinkXP::content, displayWellKind());
         r = r.reduced (6, 4);
         const auto ink = inkOnContent();
 
@@ -2422,7 +2444,12 @@ private:
 
         if (! smallArea.isEmpty())
         {
-            g.setColour (PinkXP::pink500);
+            if (PinkXP::Millennium::enabled() && ! PinkXP::shouldHideModuleBackplate()
+                && smallArea.getWidth() >= 32 && smallArea.getHeight() >= 24)
+                PinkXP::Millennium::drawDivider (g, smallArea.reduced (0, smallArea.getHeight() / 3).withWidth (1),
+                                                 PinkXP::content);
+            g.setColour (PinkXP::Millennium::enabled() ? PinkXP::Craft::readableAccentOn (PinkXP::pink500, PinkXP::content, 4.5f)
+                                                       : PinkXP::pink500);
             drawFitted (g, smallText, smallArea.reduced (3, 0), juce::Justification::centredLeft,
                         (float) r.getHeight() * 0.35f, 6.0f, juce::Font::bold);
         }
@@ -2449,7 +2476,8 @@ private:
         const float unit = juce::jmax (1.5f, d / 44.0f);
         const auto  dialRect = juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre (c);
 
-        const bool isPixelXP   = (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel);
+        const bool device      = PinkXP::Millennium::enabled();
+        const bool isPixelXP   = ! device && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel;
         const bool isChrome    = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
         const bool isGlass     = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
         const bool isNeon      = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
@@ -2462,7 +2490,63 @@ private:
         const float ringInset    = isChrome ? chromeBezelW : (isGlass ? glassBezelW : (isNeon ? 3.5f : 0.0f));
 
         // ---- 1. 表盘外圈（全风格统一平滑抗锯齿圆环，完整继承当前视觉风格；透明模式内盘严格保持 alpha=0）----
-        if (! greenScreen)
+        if (device)
+        {
+            using Id = PinkXP::SkinId;
+            const auto id = PinkXP::getCurrentSkin();
+            const auto accent = PinkXP::Millennium::edgeInk (PinkXP::content);
+            if (! PinkXP::shouldHideModuleBackplate() && rad >= 20.f)
+            {
+                g.setColour (accent.withAlpha (.63f));
+                if (id == Id::flipPhone)
+                    g.drawRoundedRectangle (dialRect, rad * .34f, 1.4f);
+                else if (id == Id::midnightVCD)
+                {
+                    for (float x : { -1.f, 1.f }) for (float y : { -1.f, 1.f })
+                    {
+                        const auto corner = c + juce::Point<float> (x * rad, y * rad);
+                        g.drawLine (corner.x, corner.y, corner.x - x * rad * .21f, corner.y, 2.f);
+                        g.drawLine (corner.x, corner.y, corner.x, corner.y - y * rad * .21f, 2.f);
+                    }
+                }
+                else if (id == Id::blueberryMD || id == Id::purikura)
+                {
+                    g.drawEllipse (dialRect, id == Id::blueberryMD ? 2.4f : 1.25f);
+                    if (id == Id::blueberryMD)
+                    {
+                        g.setColour (ink.withAlpha (.40f));
+                        g.drawEllipse (dialRect.reduced (2.4f), .85f);
+                    }
+                }
+                else
+                {
+                    juce::Path quarters;
+                    for (int i = 0; i < 4; ++i)
+                        quarters.addCentredArc (c.x, c.y, rad, rad, 0.f, twoPi * i / 4.f + .12f,
+                                                twoPi * (i + 1) / 4.f - .12f, true);
+                    g.strokePath (quarters, juce::PathStrokeType (id == Id::basementRave ? 3.2f : 1.f));
+                }
+            }
+            juce::Path major, minor;
+            const float tickRadius = rad * .85f;
+            for (int i = 0; i < 12; ++i)
+            {
+                const bool cardinal = (i % 3) == 0;
+                const float angle = twoPi * i / 12.f;
+                const float scale = juce::jmin (rad * .075f, unit * (cardinal ? 1.22f : .72f));
+                if (id == Id::purikura && cardinal && rad >= 26.f)
+                    major.addStar (c + juce::Point<float> (std::sin (angle), -std::cos (angle)) * tickRadius,
+                                   4, scale * .6f, scale * 1.65f);
+                else
+                    PinkXP::Millennium::Readout::indexMark (cardinal ? major : minor, id, c, tickRadius, angle,
+                                                            scale, scale * 1.3f);
+            }
+            g.setColour (ink.withAlpha (.82f));
+            g.fillPath (minor);
+            g.setColour (accent);
+            g.fillPath (major);
+        }
+        else if (! greenScreen)
         {
             if (isGlass)
             {
@@ -2642,7 +2726,7 @@ private:
                 g.fillRect (tx - s / 2, ty - s / 2, s, s);
             }
         }
-        else
+        else if (! device)
         {
             const float tickOuterR = (ringInset > 0.0f) ? (rad - ringInset - 1.8f) : (rad - 2.4f);
 
@@ -2809,12 +2893,19 @@ private:
                               juce::AffineTransform::translation (0.9f, 1.2f));
             }
             PinkXP::Craft::drawStyledStroke (g, secPath,
-                                             (isChrome || isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500,
+                                             device ? PinkXP::Millennium::edgeInk (PinkXP::content)
+                                                    : (isChrome || isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500,
                                              juce::jmax (1.0f, unit * 0.48f));
         }
 
         // ---- 4. 轴心：Pixel XP 方形 / Chrome CNC 金属帽 / Glass 晶珠 / Neon 发光环 / CRT 矢量空心环 / Modern 圆轴心 ----
-        if (isPixelXP)
+        if (device)
+        {
+            const float hub = juce::jmin (rad * .22f, juce::jmax (2.f, unit * 1.36f));
+            const auto centre = juce::Rectangle<float> (hub * 2, hub * 2).withCentre (c).toNearestInt();
+            PinkXP::Millennium::drawSwatch (g, centre, PinkXP::Millennium::edgeInk (PinkXP::content), false, false);
+        }
+        else if (isPixelXP)
         {
             const int px    = juce::jmax (2, juce::roundToInt (d / 42.0f));
             const int pivSz = juce::jmax (4, px * 2);
@@ -3041,12 +3132,16 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        PinkXP::Craft::drawPanelWell (g, getLocalBounds(), PinkXP::content, displayWellKind());
+        PinkXP::Millennium::Readout::panel (g, getLocalBounds(), PinkXP::content, displayWellKind());
+        if (PinkXP::Millennium::enabled() && ! PinkXP::shouldHideModuleBackplate() && getWidth() >= 90 && getHeight() >= 42)
+            PinkXP::Millennium::drawDivider (g, {6, 6, 2, getHeight() - 12}, PinkXP::content);
     }
 
     void resized() override
     {
         const auto fs = PinkXP::getSkinTokens().frameStyle;
+        if (PinkXP::Millennium::enabled() && getWidth() >= 90 && getHeight() >= 42)
+            return editor.setBounds (getLocalBounds().reduced (5, 4).withTrimmedLeft (5));
         const int inset = (fs == PinkXP::FrameStyle::modernStudio || fs == PinkXP::FrameStyle::frostedGlass) ? 3 : 2;
         editor.setBounds (getLocalBounds().reduced (inset));
     }

@@ -508,7 +508,7 @@ private:
     struct ThemeBakeParams
     {
         bool            liquid = false;
-        bool            windowsDesktop = false;
+        PinkXP::SkinId  skin = PinkXP::SkinId::pixelClassic;
         juce::Colour    caustic;
         juce::Colour    midC;
         juce::Colour    stroke;

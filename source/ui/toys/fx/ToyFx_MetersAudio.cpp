@@ -344,6 +344,24 @@ namespace
             const float squeeze = (skin == y2ktoy::ToySkin::modern)
                                       ? std::abs (y2ktoy::dampedSpringDisplacement (simT, 16.0f, 0.52f))
                                       : (std::sin (juce::jmin (1.0f, simT * 3.2f) * kPi) * std::exp (-2.2f * simT));
+            if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
+            {
+                // Squeeze from both ends of the side rails, clear of the live
+                // reading, its unit and the label at every animation phase.
+                const float dy = 1.f + cell.getHeight() * .28f * juce::jlimit (0.f, 1.f, squeeze);
+                const float top = cell.getY() + dy, bottom = cell.getBottom() - dy;
+                for (bool right : {false, true})
+                {
+                    const float x = right ? cell.getRight() + 1.f : cell.getX() - 2.f;
+                    const auto c = right ? PinkXP::accent2 : PinkXP::sel;
+                    y2ktoy::drawPixelBresenhamLine (g, {x,top}, {x,bottom}, c, fade, 2, 64);
+                    g.setColour (c.withAlpha (fade));
+                    for (auto y : {top,bottom})
+                        g.fillRect (juce::roundToInt (x)-1, juce::roundToInt (y)-1, 3, 3);
+                }
+                return;
+            }
+
             const float maxInset = juce::jmin (14.0f, cell.getWidth() * 0.20f);
             float inset = maxInset * juce::jlimit (0.0f, 1.0f, squeeze);
             if (skin == y2ktoy::ToySkin::pinkXP)

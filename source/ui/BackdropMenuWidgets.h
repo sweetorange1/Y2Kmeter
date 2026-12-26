@@ -10,6 +10,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/AcidMetal.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/PinkXPStyle.h"
@@ -31,6 +32,12 @@ namespace y2k::ui
         if (! hot)
             return ink;
         r.reduce (2, 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            const auto base = PinkXP::btnFace.interpolatedWith (PinkXP::sel, alpha);
+            PinkXP::Millennium::drawKey (g, r, base, PinkXP::Millennium::Relief::pressed);
+            return PinkXP::readableInkOn (base);
+        }
         if (PinkXP::Desktop::enabled())
         {
             const auto highlight = PinkXP::Desktop::menuHighlight();
@@ -125,7 +132,9 @@ namespace y2k::ui
             if (fillW > 0 && inner.getHeight() > 0)
             {
                 g.setColour (active ? accent : PinkXP::shdw);
-                if (metal)
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawCell (g, inner.withWidth (fillW), active ? accent : PinkXP::shdw, true);
+                else if (metal)
                     g.fillRoundedRectangle (inner.withWidth (fillW).toFloat(), inner.getHeight() * .5f);
                 else
                     g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
@@ -139,7 +148,9 @@ namespace y2k::ui
             const int thumbY = trackArea.getCentreY() - thumbH / 2;
             const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
 
-            if (metal)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawGrip (g, thumb.expanded (1, 0), PinkXP::btnFace, false, dragging_);
+            else if (metal)
                 PinkXP::Metal::drawControl (g, thumb.expanded (2, 0), PinkXP::btnFace, dragging_, hovered_);
             else if (desktop)
                 PinkXP::Desktop::drawControl (g, thumb, PinkXP::Desktop::dialogPaper(), dragging_, hovered_);
@@ -303,7 +314,9 @@ namespace y2k::ui
             const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
 
             const auto fill = checked ? PinkXP::sel : PinkXP::content;
-            if (PinkXP::Desktop::enabled())
+            if (PinkXP::Millennium::enabled())
+                devicePanel::checkBox (g, box, checked, hovered_);
+            else if (PinkXP::Desktop::enabled())
                 PinkXP::Desktop::drawCheck (g, box, checked, isMouseButtonDown(), hovered_);
             else if (PinkXP::Liquid::enabled())
                 PinkXP::Liquid::drawSurface (g, box.toFloat(), checked ? PinkXP::Liquid::Surface::key
@@ -313,7 +326,7 @@ namespace y2k::ui
                 PinkXP::Metal::drawControl (g, box, fill, isMouseButtonDown(), hovered_, checked);
             else
                 PinkXP::drawSunken (g, box, fill);
-            if (checked && ! PinkXP::Desktop::enabled())
+            if (checked && ! PinkXP::Desktop::enabled() && ! PinkXP::Millennium::enabled())
             {
                 const auto checkCol = PinkXP::readableInkOn (PinkXP::sel);
                 g.setColour (checkCol);
@@ -508,7 +521,10 @@ namespace y2k::ui
             const auto bounds   = getLocalBounds();
             const bool selected = isSelected_ ? isSelected_() : false;
 
-            if (hovered_)
+            auto ink = PinkXP::ink;
+            if (PinkXP::Millennium::enabled())
+                ink = backdropOptionInk (g, bounds, hovered_);
+            else if (hovered_)
             {
                 g.setColour (PinkXP::pink100.withAlpha (0.45f));
                 g.fillRect (bounds.reduced (2, 1));
@@ -519,8 +535,11 @@ namespace y2k::ui
             const int boxY  = bounds.getCentreY() - boxSz / 2;
             const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
 
-            PinkXP::drawSunken (g, box, PinkXP::content);
-            if (selected)
+            if (PinkXP::Millennium::enabled())
+                devicePanel::checkBox (g, box, selected, hovered_);
+            else
+                PinkXP::drawSunken (g, box, PinkXP::content);
+            if (selected && ! PinkXP::Millennium::enabled())
             {
                 g.setColour (PinkXP::sel);
                 g.fillRect (box.reduced (3));
@@ -530,7 +549,7 @@ namespace y2k::ui
             const auto font = backdropLabelFont (text, selected ? juce::Font::bold : juce::Font::plain);
             const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
                                         .withTrimmedRight (PinkXP::ui (8));
-            g.setColour (PinkXP::ink);
+            g.setColour (ink);
             PinkXP::SymbolGlyphs::drawText (g, text, textArea, juce::Justification::centredLeft, font);
         }
 
@@ -594,7 +613,10 @@ namespace y2k::ui
             const float val   = juce::jlimit (minVal_, maxVal_, getter_ ? getter_() : minVal_);
             const int pct     = juce::jlimit (0, 100, (int) std::lround (val * 100.0f));
 
-            if (dragging_ || hovered_)
+            auto ink = PinkXP::ink;
+            if (PinkXP::Millennium::enabled())
+                ink = backdropOptionInk (g, bounds, dragging_ || hovered_, .35f);
+            else if (dragging_ || hovered_)
             {
                 g.setColour (PinkXP::pink100.withAlpha (0.35f));
                 g.fillRect (bounds.reduced (2, 1));
@@ -616,7 +638,7 @@ namespace y2k::ui
             const auto valArea   = row.removeFromRight (valW);
             const auto trackArea = computeTrackBounds (row);
 
-            const auto textCol = active ? PinkXP::ink : PinkXP::ink.withAlpha (0.55f);
+            const auto textCol = active ? ink : ink.withAlpha (0.55f);
             g.setColour (textCol);
             PinkXP::SymbolGlyphs::drawText (g, labelStr, labelArea, juce::Justification::centredLeft, font);
             PinkXP::SymbolGlyphs::drawText (g, valueStr, valArea,   juce::Justification::centredRight, valFont);
@@ -629,8 +651,14 @@ namespace y2k::ui
                                              (int) std::lround ((float) inner.getWidth() * norm));
             if (fillW > 0 && inner.getHeight() > 0)
             {
-                g.setColour (active ? PinkXP::sel : PinkXP::shdw);
-                g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+                const auto fill = active ? PinkXP::sel : PinkXP::shdw;
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawCell (g, inner.withWidth (fillW), fill, true);
+                else
+                {
+                    g.setColour (fill);
+                    g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+                }
             }
 
             const int thumbW = juce::jmax (8, PinkXP::ui (9));
@@ -640,7 +668,9 @@ namespace y2k::ui
             const int thumbY = trackArea.getCentreY() - thumbH / 2;
             const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
 
-            if (dragging_)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawGrip (g, thumb.expanded (1, 0), PinkXP::btnFace, false, dragging_);
+            else if (dragging_)
                 PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
             else
                 PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
@@ -762,14 +792,17 @@ namespace y2k::ui
         {
             const auto bounds = getLocalBounds();
             const bool active = PinkXP::hasNonDefaultWallpaperOptions();
-            if (hovered_ && active)
+            auto ink = PinkXP::ink;
+            if (PinkXP::Millennium::enabled())
+                ink = backdropOptionInk (g, bounds, hovered_ && active);
+            else if (hovered_ && active)
             {
                 g.setColour (PinkXP::pink100.withAlpha (0.45f));
                 g.fillRect (bounds.reduced (2, 1));
             }
             const auto text = y2k::tr ("Reset Wallpaper Options");
             const auto font = backdropLabelFont (text);
-            g.setColour (active ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f));
+            g.setColour (active ? ink : ink.withAlpha (0.45f));
             PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
                                             juce::Justification::centredLeft, font);
         }

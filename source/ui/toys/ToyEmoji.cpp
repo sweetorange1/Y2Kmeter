@@ -716,7 +716,7 @@ EmojiAtlas::ThemeBakeParams EmojiAtlas::captureCurrentThemeParams (uint32_t epoc
 {
     ThemeBakeParams p;
     p.liquid          = PinkXP::Liquid::enabled();
-    p.windowsDesktop  = PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP;
+    p.skin            = PinkXP::getCurrentSkin();
     p.caustic         = PinkXP::accent2;
     p.midC            = p.liquid ? PinkXP::chartAnchor : PinkXP::sel;
     p.stroke          = PinkXP::ink;
@@ -1548,6 +1548,78 @@ void EmojiAtlas::bakeThemedOne (EmojiId id, Size size)
 
 namespace
 {
+    // One signature object per set. Keep the other five emoji legible and
+    // leave semantic roles (warning, check, flame) entirely alone. The
+    // atlas worker reads only its captured palette, never the live UI.
+    juce::Image deviceObjectImage (PinkXP::SkinId skin, EmojiId id, int side, juce::Colour accent)
+    {
+        using S = PinkXP::SkinId;
+        using E = EmojiId;
+        using Grid = std::array<const char*, 16>;
+        static constexpr Grid md {{
+            "................", "..############..", ".#wwwwwwwwwwwx#.", ".#waaaaaaaaxxX#.",
+            ".#waa#####axxX#.", ".#wa#wwwww#aaX#.", ".#w#wxxxxww#aX#.", ".#w#wx##xww#aX#.",
+            ".#w#ww##xxw#aX#.", ".#w#wwxxxww#aX#.", ".#wa#wwwxx#aaX#.", ".#waa#####aaaX#.",
+            ".#w##########X#.", ".#X#wwwwww#xx#..", ".############...", "................"
+        }};
+        static constexpr Grid tape {{
+            "................", "................", ".##############.", ".#xxxxxxxxxxxx#.",
+            ".#X##########X#.", ".##www#XX#www##.", ".##w#w#XX#w#w##.", ".##www#XX#www##.",
+            ".#X##########X#.", ".#XXXXXXXXXXXX#.", ".#wwwwwwwwwwww#.", ".#aaaaawwwwwww#.",
+            ".#XX#X#XX#X#XX#.", ".##############.", "................", "................"
+        }};
+        static constexpr Grid dolphin {{
+            "................", ".....####.......", "......#wa#......", ".....##waa###...",
+            "...##wwwwwaaa#..", "..#wwaaaaa#waa#.", ".#waaxxxxxxw###.", ".#wxx##wwwww#...",
+            ".#ax#..#####....", ".#ax#...#x#.....", "..#x#....#......", "..##............",
+            ".#wa###.........", ".#x##aa#........", ".##..###........", "................"
+        }};
+        static constexpr Grid camera {{
+            "................", ".....######.....", "..###wwwwww###..", ".#wwwwwwwwwwww#.",
+            ".#waaa####a##w#.", ".#waa#wwww#aaX#.", ".#wa#wX##xw#aX#.", ".#wa#w#w#xx#aX#.",
+            ".#wa#x###xx#aX#.", ".#waa#xxxx#aaX#.", ".#wwww####wwww#.", ".#XXXXXaaXXXXX#.",
+            "..###wwwwww###..", "....#waaaaw#....", "....########....", "................"
+        }};
+        static constexpr Grid mirror {{
+            ".......##.......", ".......##....w..", ".....######.www.", "...##wa#wwx##w..",
+            "..#ww#a#ww#xa#..", "..#XX######xx#..", ".#x#ww#xx#wa#X#.", ".#w#ww#XX#aa#X#.",
+            ".##############.", ".#x#xx#ww#XX#w#.", ".#X#aX#ww#xx#a#.", "..#xx######Xa#..",
+            "..#XX#x#ww#Xx#..", "...##XX#axX##...", ".....######.....", "................"
+        }};
+        static constexpr Grid phone {{
+            "..........##....", "....######x#....", "...#wwwwwww#....", "...#w#####x#....",
+            "...#w#aaawx#....", "...#w#aXawx#....", "...#w#####x#....", "....#xwwxx#.....",
+            "....######x#....", "....#xxaaxx#....", "....#wXwXwX#....", "....#XXXXXX#....",
+            "....#wXwXwX#....", "....#XxXxXX#....", ".....######.....", "................"
+        }};
+        const Grid* grid = nullptr;
+        if      (skin == S::blueberryMD  && id == E::Cd)        grid = &md;
+        else if (skin == S::midnightVCD  && id == E::Vhs)       grid = &tape;
+        else if (skin == S::dolphinDeck  && id == E::Dolphin)   grid = &dolphin;
+        else if (skin == S::purikura     && id == E::Camera)    grid = &camera;
+        else if (skin == S::basementRave && id == E::DiscoBall) grid = &mirror;
+        else if (skin == S::flipPhone    && id == E::Satellite) grid = &phone;
+        else return {};
+
+        const auto black = juce::Colour (0xff161724);
+        const auto white = juce::Colour (0xfffffdf6);
+        const auto shade = black.interpolatedWith (accent, .38f);
+        const auto metal = white.interpolatedWith (shade, .48f);
+        const auto colour = accent.interpolatedWith (white, .14f);
+        juce::Image img (juce::Image::ARGB, side, side, true, juce::SoftwareImageType());
+        juce::Graphics g (img);
+        const auto px = [side] (int value) { return (value * side + 8) / 16; };
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+            {
+                const char c = (*grid)[y][x];
+                if (c == '.') continue;
+                g.setColour (c == '#' ? black : c == 'w' ? white : c == 'X' ? shade : c == 'x' ? metal : colour);
+                g.fillRect (px (x), px (y), px (x + 1) - px (x), px (y + 1) - px (y));
+            }
+        return img;
+    }
+
     // Integer-grid miniature icons, baked once on the atlas worker. The real
     // 1px stepped silhouettes and highlights survive the 18px tier on CPU/GL.
     juce::Image desktopObjectImage (EmojiId id, int side, juce::Colour accent)
@@ -1638,9 +1710,12 @@ void EmojiAtlas::bakeThemedSlot (EmojiId id, Size size, const ThemeBakeParams& p
     if (baseState_[i][s].load (std::memory_order_acquire) != 2)
         return;
 
-    if (params.windowsDesktop)
+    if (params.skin == PinkXP::SkinId::pinkXP || PinkXP::isMillenniumSkin (params.skin))
     {
-        auto item = desktopObjectImage (id, logicalSize (size) * 2 + 2, params.midC);
+        const int side = logicalSize (size) * 2 + 2;
+        auto item = params.skin == PinkXP::SkinId::pinkXP
+                  ? desktopObjectImage (id, side, params.midC)
+                  : deviceObjectImage (params.skin, id, side, params.midC);
         if (item.isValid())
         {
             {

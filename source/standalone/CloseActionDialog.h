@@ -12,6 +12,7 @@
 // ==========================================================
 
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/DevicePanel.h"
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -308,8 +309,13 @@ namespace y2k
                     mode_ == Mode::withVirtuPet ? y2k::tr ("Close Y2Kmeter & VirtuPet?")
                                                 : y2k::tr ("Close Y2Kmeter"),
                     11.0f);
-                g.setColour (PinkXP::titleBarDividerColour());
-                g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+                if (PinkXP::Millennium::enabled())
+                    y2k::ui::devicePanel::rule (g, { 3, tb.getBottom(), b.getWidth() - 6, 5 }, PinkXP::face);
+                else
+                {
+                    g.setColour (PinkXP::titleBarDividerColour());
+                    g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+                }
 
                 // 中间说明凹槽卡片
                 const int pad      = PinkXP::ui (12);
@@ -336,6 +342,8 @@ namespace y2k
                     const auto ring = trayBtn_.getBounds().expanded (2);
                     if (PinkXP::Liquid::enabled())
                         g.drawRoundedRectangle (ring.toFloat().reduced (1.f), ring.getHeight() * .5f, 2.f);
+                    else if (PinkXP::Millennium::enabled())
+                        PinkXP::Millennium::drawFrame (g, ring, PinkXP::sel, PinkXP::Millennium::Relief::recessed);
                     else
                         g.drawRect (ring, 2);
                 }

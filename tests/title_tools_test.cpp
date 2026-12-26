@@ -14,6 +14,8 @@
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/UiPrefs.h"
 #include "source/ui/WindowTools.h"
@@ -652,6 +654,77 @@ namespace
         check (row == 15 && checked == 15 * 13 * keysPerFinish,
                juce::String (checked) + " title buttons with four distinct states and stable bounds");
         if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
+    }
+
+    void checkMillenniumSymbols()
+    {
+        using namespace PinkXP::Millennium;
+        constexpr int nGlyphs = int (Glyph::expand) + 1, nModules = int (ModuleType::trackCard);
+        constexpr int keyCount = int (Glyph::view) + 1;
+        juce::Image contact (juce::Image::RGB, nGlyphs * 26, 6 * 58, true, juce::SoftwareImageType {});
+        juce::Graphics proof (contact);
+        int row = 0;
+        for (int size : { 12, 16, 21 })
+        {
+            for (auto background : { juce::Colours::white, juce::Colours::black })
+            {
+                const auto ink = background.contrasting();
+                std::vector<juce::Image> seen[keyCount + nModules];
+                row = 0;
+                for (const auto& skin : PinkXP::getAllSkins())
+                {
+                    if (! PinkXP::isMillenniumSkin (skin.id)) continue;
+                    PinkXP::restoreSkin (skin.id, 0, 0);
+                    PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+                    const bool capture = size == 21 && background == juce::Colours::white;
+                    if (capture)
+                    {
+                        proof.setColour (background);
+                        proof.fillRect (0, row*58, contact.getWidth(), 54);
+                    }
+                    bool inside = true, unique = true;
+                    for (int group : { 0, 1 })
+                    {
+                        std::vector<juce::Image> siblings;
+                        for (int i = 0; i < (group ? nModules : nGlyphs); ++i)
+                        {
+                            juce::Image tile (juce::Image::RGB, 26, 26, true, juce::SoftwareImageType {});
+                            const auto bounds = tile.getBounds().withSizeKeepingCentre (size, size);
+                            {
+                                juce::Graphics g (tile);
+                                g.fillAll (background);
+                                if (group) drawModuleMark (g, bounds, ModuleType (i+1), ink, background);
+                                else drawGlyph (g, bounds, Glyph (i), ink, ink, 2);
+                            }
+                            int painted = 0;
+                            for (int y = 0; y < 26; ++y)
+                                for (int x = 0; x < 26; ++x)
+                                    if (tile.getPixelAt (x,y) != background)
+                                    {
+                                        ++painted;
+                                        inside = inside && bounds.contains (x,y);
+                                    }
+                            inside = inside && painted > 4;
+                            if (capture) proof.drawImageAt (tile, i*26, row*58+group*27);
+                            if (!group && i >= keyCount) continue;
+                            auto& earlier = seen[group ? keyCount+i : i];
+                            for (const auto& prev : earlier) unique = unique && different (prev, tile);
+                            for (const auto& prev : siblings) unique = unique && different (prev, tile);
+                            siblings.push_back (tile);
+                            earlier.push_back (tile);
+                        }
+                    }
+                    const auto context = " skin " + juce::String ((int) skin.id) + " size " + juce::String (size)
+                                       + " paper " + background.toDisplayString (false);
+                    check (inside, "Every symbol paints within its allotted area" + context);
+                    check (unique, "Action and module symbols remain distinct on identical paper" + context);
+                    ++row;
+                }
+                check (row == 6, "Six symbol sets");
+            }
+        }
+        if (output != juce::File {}) saveImage (contact, "41-action-and-module-symbols.png");
+        selectStyle (Skin::pixelClassic, 0);
     }
 
     void checkMillenniumMaterials()
@@ -1349,6 +1422,7 @@ int main (int argc, char** argv)
     checkSettings();
     checkAudioPopupCorners();
     checkMillenniumMaterials();
+    checkMillenniumSymbols();
     checkPopupTitles();
     checkAppearance();
     checkEditor (false);

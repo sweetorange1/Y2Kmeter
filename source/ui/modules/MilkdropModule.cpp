@@ -14,6 +14,7 @@
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "ProjectMApi.h"
@@ -60,20 +61,12 @@
 //   juce::TooltipWindow 自带的 123ms 定时解析在这里既不会更新也不会隐藏
 //   （还可能把轮询刚显示的提示立刻收掉）——这里直接禁用其定时器逻辑，
 //   只保留 displayTip / hideTip 两个手动接口。
-class MilkdropModule::OverlayTipWindow : public juce::TooltipWindow
+class MilkdropModule::OverlayTipWindow : public Y2KTooltipWindow
 {
 public:
     explicit OverlayTipWindow (juce::Component* parentComponent)
-        : juce::TooltipWindow (parentComponent, 500)
+        : Y2KTooltipWindow (parentComponent, true)
     {
-        setOpaque (false); // Liquid Glass tooltip corners reveal the underlying controls.
-        setInterceptsMouseClicks (false, false);
-        setLookAndFeel (&getPinkXPLookAndFeel());
-    }
-
-    ~OverlayTipWindow() override
-    {
-        setLookAndFeel (nullptr);
     }
 
     // TooltipWindow 的定时回调（私有虚函数）：轮询驱动模式下禁用
@@ -4269,7 +4262,7 @@ void MilkdropModule::paintExportBusyOverlay (juce::Graphics& g, juce::Rectangle<
   g.setColour (juce::Colour (0xc80d0914));
   g.fillRect (content);
 
-  // 2) Centered hard-edged Y2K placard (2px PinkXP::dark border, 0px corners, zero blur/gradient)
+  // 2) Centred placard for hosts without a full-window export shield.
   const int margin = PinkXP::ui (10);
   const int availW = juce::jmax (80, content.getWidth()  - margin * 2);
   const int availH = juce::jmax (46, content.getHeight() - margin * 2);
@@ -4282,35 +4275,48 @@ void MilkdropModule::paintExportBusyOverlay (juce::Graphics& g, juce::Rectangle<
   g.setColour (juce::Colour (0xd0000000));
   g.fillRect (card.translated (3, 3));
 
-  g.setColour (PinkXP::face);
-  g.fillRect (card);
-  g.setColour (PinkXP::dark);
-  g.drawRect (card, 2);
+  const bool device = PinkXP::Millennium::enabled();
+  if (device)
+    PinkXP::Millennium::drawKey (g, card, PinkXP::face, PinkXP::Millennium::Relief::raised);
+  else
+  {
+    g.setColour (PinkXP::face);
+    g.fillRect (card);
+    g.setColour (PinkXP::dark);
+    g.drawRect (card, 2);
+  }
 
   auto inner = card.reduced (2);
 
   // Accent header strip with crisp pixel lock + film icon
   const int hdrH = compact ? PinkXP::ui (18) : PinkXP::ui (22);
   auto hdrRc = inner.removeFromTop (hdrH);
-  g.setColour (PinkXP::sel);
-  g.fillRect (hdrRc);
-  g.setColour (PinkXP::dark);
-  g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+  const juce::String hdrLabel = y2k::tr ("EXPORT LOCK");
+  const auto headerFont = PinkXP::getNoteFont (compact ? 9.5f : 10.5f, juce::Font::bold);
+  const auto headerInk = device ? PinkXP::Millennium::titleInk() : PinkXP::selInk;
+  if (device)
+    PinkXP::Millennium::drawBand (g, hdrRc, false, juce::roundToInt (PinkXP::SymbolGlyphs::getTextWidth (hdrLabel, headerFont)));
+  else
+  {
+    g.setColour (PinkXP::sel);
+    g.fillRect (hdrRc);
+    g.setColour (PinkXP::dark);
+    g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+  }
 
   // Crisp 10x10 pixel padlock icon inside header strip
   const int icX = hdrRc.getX() + PinkXP::ui (6);
   const int icY = hdrRc.getCentreY() - 5;
-  g.setColour (PinkXP::selInk);
+  g.setColour (headerInk);
   g.fillRect (icX + 2, icY,     6, 2); // shackle top
   g.fillRect (icX + 2, icY + 2, 2, 2); // shackle left
   g.fillRect (icX + 6, icY + 2, 2, 2); // shackle right
   g.fillRect (icX,     icY + 4, 10, 6); // lock body
-  g.setColour (PinkXP::sel);
+  g.setColour (device ? PinkXP::Millennium::titleBase() : PinkXP::sel);
   g.fillRect (icX + 4, icY + 6, 2, 2); // keyhole
 
-  const juce::String hdrLabel = y2k::tr ("EXPORT LOCK");
-  g.setColour (PinkXP::selInk);
-  g.setFont (PinkXP::getNoteFont (compact ? 9.5f : 10.5f, juce::Font::bold));
+  g.setColour (headerInk);
+  g.setFont (headerFont);
   g.drawText (hdrLabel, hdrRc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6)),
               juce::Justification::centredLeft, true);
 
@@ -7667,8 +7673,9 @@ namespace
             g.setColour (PinkXP::readableInkOn (base));
             if (bipolar && sliderBounds.contains (neutralX, sliderBounds.getCentreY()))
                 g.fillRect (neutralX, sliderBounds.getY(), 1, sliderBounds.getHeight());
-            const int thumb = juce::jmin (sliderBounds.getWidth(), dragging ? 5 : 3);
-            g.fillRect (sliderBounds.withWidth (thumb).withX (valueX - thumb / 2).constrainedWithin (sliderBounds));
+            const int thumb = juce::jmin (sliderBounds.getWidth(), dragging ? 11 : 9);
+            const auto grip = sliderBounds.withWidth (thumb).withX (valueX - thumb / 2).constrainedWithin (sliderBounds);
+            PinkXP::Millennium::drawGrip (g, grip, PinkXP::btnFace, false, dragging);
             return;
         }
 
@@ -8017,6 +8024,16 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         auto tr = r;
         if (pressed && ! PinkXP::Paper::enabled() && ! PinkXP::SignalChrome::enabled())
             tr.translate (1, 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            using PinkXP::Millennium::Glyph;
+            const auto symbol = btn == OverlayButton::kPrev ? Glyph::previous
+                              : btn == OverlayButton::kNext ? Glyph::next : Glyph::shuffle;
+            const int side = juce::jmin (PinkXP::ui (14), tr.getWidth() - 4, tr.getHeight() - 4);
+            if (side > 0)
+                PinkXP::Millennium::drawGlyph (g, tr.withSizeKeepingCentre (side, side), symbol, fg, fg);
+            return;
+        }
         if ((PinkXP::Liquid::enabled() || PinkXP::Paper::enabled()) && btn != OverlayButton::kRandom && ! r.isEmpty())
         {
             const auto c = tr.toFloat().getCentre();
@@ -9061,6 +9078,9 @@ void MilkdropModule::updateOverlayHoverTip()
 {
     if (overlayTooltip_ == nullptr || overlayView_ == nullptr
         || ! overlayView_->isOnDesktop() || ! overlayView_->isVisible()
+        || ! y2k::help::isEnabled() || PinkXP::isClickThroughBackdrop()
+        || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()
+        || (overlayTooltip_->isVisible() && ! overlayTooltip_->hasCurrentStyle())
         || ! isShowing())
     {
         tipPollState = 0;
@@ -10692,10 +10712,16 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
         const bool pressed = (waveModeStepperPressed_ == zone);
         const bool hovered = (waveModeStepperHover_ == zone);
 
-        g.setColour (drawMilkdropOverlayButton (g, r, false, hovered, pressed));
+        const auto fg = drawMilkdropOverlayButton (g, r, false, hovered, pressed);
+        g.setColour (fg);
         auto tr = r;
         if (pressed)
             tr.translate (1, 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            using PinkXP::Millennium::Glyph;
+            return PinkXP::Millennium::drawGlyph (g, tr.reduced (3), zone == 0 ? Glyph::previous : Glyph::next, fg, fg);
+        }
         g.setFont(PinkXP::SymbolGlyphs::iconFont(9.0f, juce::Font::bold));
         g.drawText(y2k::tr (label), tr, juce::Justification::centred, false);
     };
@@ -11487,13 +11513,19 @@ void MilkdropModule::paintFilterPanel (juce::Graphics& g, juce::Rectangle<int> t
     {
       const auto fg = drawMilkdropOverlayButton (g, lay.scrollUpBtn, false,
                                                  canUp && lay.scrollUpBtn.contains (mousePos), false, ! canUp);
-      PinkXP::SymbolGlyphs::drawIconGlyph (g, "^", lay.scrollUpBtn, 8.5f, fg, 0, 0);
+      if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawGlyph (g, lay.scrollUpBtn.reduced (2), PinkXP::Millennium::Glyph::up, fg, fg);
+      else
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, "^", lay.scrollUpBtn, 8.5f, fg, 0, 0);
     }
     if (! lay.scrollDownBtn.isEmpty())
     {
       const auto fg = drawMilkdropOverlayButton (g, lay.scrollDownBtn, false,
                                                  canDn && lay.scrollDownBtn.contains (mousePos), false, ! canDn);
-      PinkXP::SymbolGlyphs::drawIconGlyph (g, "v", lay.scrollDownBtn, 8.5f, fg, 0, 0);
+      if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawGlyph (g, lay.scrollDownBtn.reduced (2), PinkXP::Millennium::Glyph::down, fg, fg);
+      else
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, "v", lay.scrollDownBtn, 8.5f, fg, 0, 0);
     }
   }
 

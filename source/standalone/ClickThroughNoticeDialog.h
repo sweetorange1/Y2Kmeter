@@ -13,6 +13,7 @@
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -234,6 +235,17 @@ namespace y2k
                     PinkXP::SymbolGlyphs::drawText (g, title, tb.withTrimmedLeft (PinkXP::ui (31))
                         .withRight (shortcut.getX() - PinkXP::ui (8)), juce::Justification::centredLeft,
                         PinkXP::SymbolGlyphs::getFont (title, 11.f, juce::Font::bold));
+                }
+                else if (PinkXP::Millennium::enabled())
+                {
+                    y2k::ui::popup::drawFrame (g, b);
+                    const auto shortcut = tb.withRight (closeBtn_.getX() - PinkXP::ui (9))
+                        .removeFromRight (PinkXP::ui (72)).reduced (0, PinkXP::ui (5));
+                    y2k::ui::popup::drawTitle (g, tb, title, 11.f, shortcut.getX());
+                    PinkXP::Millennium::drawKey (g, shortcut, PinkXP::btnFace, PinkXP::Millennium::Relief::raised);
+                    g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+                    g.setFont (PinkXP::getFont (10.f, juce::Font::bold));
+                    g.drawText ("Ctrl + P", shortcut, juce::Justification::centred);
                 }
                 else
                 {

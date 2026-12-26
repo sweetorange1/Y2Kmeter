@@ -6,11 +6,13 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace y2k::winamp
@@ -136,7 +138,8 @@ namespace
                              juce::Rectangle<int> r,
                              const juce::String& label,
                              bool active,
-                             bool hovered)
+                             bool hovered,
+                             std::optional<PinkXP::Millennium::Glyph> symbol = {})
     {
         const auto bg = active  ? PinkXP::sel
                       : hovered ? PinkXP::face.interpolatedWith (PinkXP::sel, 0.28f)
@@ -144,10 +147,20 @@ namespace
         const auto fg = PinkXP::readableInkOn (bg);
         const auto bd = active ? PinkXP::sel : PinkXP::skinHairlineOn (PinkXP::content, 0.45f);
 
-        g.setColour (bg);
-        g.fillRect (r);
-        g.setColour (bd);
-        g.drawRect (r, 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            using namespace PinkXP::Millennium;
+            drawKey (g, r, bg, active ? Relief::pressed : Relief::raised);
+            if (symbol)
+                return drawGlyph (g, r.reduced (3), *symbol, fg, edgeInk (bg));
+        }
+        else
+        {
+            g.setColour (bg);
+            g.fillRect (r);
+            g.setColour (bd);
+            g.drawRect (r, 1);
+        }
 
         g.setColour (fg);
         g.setFont (makeHubFont (11.0f));
@@ -216,6 +229,26 @@ namespace
                                            ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.22f)
                                            : PinkXP::btnFace);
 
+            if (PinkXP::Millennium::enabled())
+            {
+                using namespace PinkXP::Millennium;
+                drawKey (g, b, baseBg, shouldDrawButtonAsDown ? Relief::pressed : Relief::raised);
+                const auto symbol = kind_ == HubTransportIcon::prev ? Glyph::previous
+                                  : kind_ == HubTransportIcon::next ? Glyph::next
+                                  : kind_ == HubTransportIcon::stop ? Glyph::stop
+                                  : activePlay ? Glyph::pause : Glyph::play;
+                const float opacity = isEnabled() ? 1.f : .4f;
+                const auto fg = PinkXP::readableInkOn (baseBg).withAlpha (opacity);
+                const int side = juce::jmin (PinkXP::ui (15), b.getHeight() - 4, b.getWidth() - 4);
+                auto icon = b.withSizeKeepingCentre (side, side);
+                if (shouldDrawButtonAsDown) icon.translate (1, 1);
+                if (symbol == Glyph::previous || symbol == Glyph::next)
+                {
+                    g.setColour (fg);
+                    g.fillRect (symbol == Glyph::previous ? icon.removeFromLeft (2) : icon.removeFromRight (2));
+                }
+                return drawGlyph (g, icon, symbol, fg, edgeInk (baseBg).withAlpha (opacity));
+            }
             if (shouldDrawButtonAsDown)
                 PinkXP::drawSunken (g, b, baseBg);
             else
@@ -695,13 +728,14 @@ namespace
 
                 if (hov || sel)
                 {
+                    using PinkXP::Millennium::Glyph;
                     if (canReorder_)
                     {
-                        drawMiniActionChip (g, upR, "^", false, hov && hoverBtn_ == 2);
-                        drawMiniActionChip (g, dnR, "v", false, hov && hoverBtn_ == 3);
+                        drawMiniActionChip (g, upR, "^", false, hov && hoverBtn_ == 2, Glyph::up);
+                        drawMiniActionChip (g, dnR, "v", false, hov && hoverBtn_ == 3, Glyph::down);
                     }
-                    drawMiniActionChip (g, playR, ">", r.isPlaying, hov && hoverBtn_ == 1);
-                    drawMiniActionChip (g, remR,  "x", false, hov && hoverBtn_ == 4);
+                    drawMiniActionChip (g, playR, ">", r.isPlaying, hov && hoverBtn_ == 1, Glyph::play);
+                    drawMiniActionChip (g, remR,  "x", false, hov && hoverBtn_ == 4, Glyph::close);
                 }
 
                 g.setColour (sep);

@@ -1,6 +1,7 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -2206,7 +2207,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
             }
 
             auto drawMiniBtn = [&] (juce::Rectangle<int> rc, bool hovered, bool pressed,
-                                    const juce::String& label, bool withHeart)
+                                    const juce::String& label, bool withHeart, bool menu = false)
             {
                 if (rc.isEmpty())
                     return;
@@ -2223,6 +2224,11 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 auto innerBtn = rc.reduced (3, 1);
                 if (pressed)
                     innerBtn.translate (1, 1);
+                if (menu && PinkXP::Millennium::enabled())
+                {
+                    const auto fg = PinkXP::readableInkOn (fill);
+                    return PinkXP::Millennium::drawGlyph (g, innerBtn, PinkXP::Millennium::Glyph::more, fg, fg);
+                }
                 if (withHeart && rc.getWidth() >= 34)
                 {
                     const auto heartCol = (fill == PinkXP::sel) ? PinkXP::readableInkOn (fill)
@@ -2265,16 +2271,22 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 auto iconRc = minimiseRc.reduced (4, 3);
                 if (minimiseBtnPressed)
                     iconRc.translate (1, 1);
-                g.setColour (PinkXP::readableInkOn (fill));
-                const int barW = juce::jmax (6, iconRc.getWidth() - 2);
-                const int barX = iconRc.getCentreX() - barW / 2;
-                const int barY = iconRc.getBottom() - 3;
-                g.fillRect (barX, barY, barW, 2);
+                const auto fg = PinkXP::readableInkOn (fill);
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawGlyph (g, iconRc, PinkXP::Millennium::Glyph::minimise, fg, fg);
+                else
+                {
+                    g.setColour (fg);
+                    const int barW = juce::jmax (6, iconRc.getWidth() - 2);
+                    const int barX = iconRc.getCentreX() - barW / 2;
+                    const int barY = iconRc.getBottom() - 3;
+                    g.fillRect (barX, barY, barW, 2);
+                }
             }
 
             const auto menuRc = getMenuButtonBounds();
             if (! menuRc.isEmpty())
-                drawMiniBtn (menuRc, menuBtnHovered, menuBtnPressed, "...", false);
+                drawMiniBtn (menuRc, menuBtnHovered, menuBtnPressed, "...", false, true);
         }
     }
 

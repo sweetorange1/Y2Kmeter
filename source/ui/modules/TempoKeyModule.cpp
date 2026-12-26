@@ -1,3 +1,4 @@
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/TempoKeyModule.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -74,7 +75,7 @@ namespace
                     return;
             }
             const int cellW = juce::jlimit (3, 5, bar.getHeight());
-            const int gap   = 1;
+            const int gap   = PinkXP::Millennium::enabled() ? tokens.defaultCellGapPx : 1;
             const int step  = cellW + gap;
             const int total = juce::jmax (1, (bar.getWidth() + gap) / step);
             const int litN  = juce::jlimit (0, total, (int) std::lround ((double) total * (double) norm));
@@ -762,7 +763,9 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
 
     if (showBpm && showKey)
     {
-        if (isChrome && ! tokens.isChromaKey)
+        if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+            PinkXP::Millennium::drawDivider (g, { keyCol.getX()-3, keyCol.getY()+3, 2, keyCol.getHeight()-6 }, PinkXP::content);
+        else if (isChrome && ! tokens.isChromaKey)
         {
             // 刻蚀 2px 金属中缝（1px 暗槽 + 1px 镜面高光）
             const int divX = keyCol.getX() - 3;
@@ -1007,7 +1010,9 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     // ---- 状态行 ----
     if (showStatus && ! statusRow.isEmpty())
     {
-        if (isChrome && ! tokens.isChromaKey)
+        if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
+            PinkXP::Millennium::drawDivider (g, { statusRow.getX(), statusRow.getY()-2, statusRow.getWidth(), 2 }, PinkXP::content);
+        else if (isChrome && ! tokens.isChromaKey)
         {
             const int ruleY = statusRow.getY() - 2;
             g.setColour (PinkXP::dark.withAlpha (isDarkCard ? 0.52f : 0.30f));

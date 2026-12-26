@@ -18,7 +18,7 @@
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/UpdateDialog.h"
 #include "source/ui/SkinCraft.h"
-#include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/WindowTools.h"
 #include "source/ui/GlobalSettings.h"
@@ -11735,7 +11735,9 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                     return;
                 const juce::Rectangle<int> rc (badgeX, badgeY, bw, badgeH);
                 g.setColour (bg);
-                if (glass)
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawKey (g, rc, bg, PinkXP::Millennium::Relief::recessed);
+                else if (glass)
                 {
                     const auto face = rc.toFloat().reduced (.5f);
                     const float radius = face.getHeight() * .5f;
@@ -11775,7 +11777,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                     PinkXP::Millennium::drawBand (g, gap.expanded (PinkXP::ui (34), 0)
                                                     .withRight (badgeLimitX + PinkXP::ui (70)), true, 0);
             }
-            else if (windowTools && ! paper && ! metal && badgeX + PinkXP::ui (40) < badgeLimitX)
+            else if (windowTools && ! PinkXP::Millennium::enabled() && ! paper && ! metal && badgeX + PinkXP::ui (40) < badgeLimitX)
             {
                 const int span = PinkXP::ui (12);
                 const int yGrip = tb.getCentreY() - span / 2;
@@ -11790,9 +11792,15 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             }
             if (windowTools && ! stickActive && ! compactWindowControls())
             {
-                g.setColour (titleInk.withAlpha (.45f));
-                g.fillRect (getMinimiseButtonBounds().getX() - PinkXP::ui (5), tb.getY() + PinkXP::ui (5),
-                            1, tb.getHeight() - PinkXP::ui (10));
+                const int x = getMinimiseButtonBounds().getX() - PinkXP::ui (5);
+                const auto line = tb.reduced (0, PinkXP::ui (5)).withX (x);
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawDivider (g, line.withWidth (2), PinkXP::Millennium::titleBase());
+                else
+                {
+                    g.setColour (titleInk.withAlpha (.45f));
+                    g.fillRect (line.withWidth (1));
+                }
             }
             const int step = PinkXP::ui (4);
             const int start = badgeLimitX - step * 20;

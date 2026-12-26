@@ -8,6 +8,8 @@
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/AcidMetal.h"
 
@@ -754,9 +756,22 @@ namespace
         {
             PinkXP::Millennium::drawBand (g, tbRect, false, 0);
             if (drawStripes)
-                for (auto band : { leftStripeBand, rightStripeBand })
-                    if (band.getWidth() >= 13 && band.getHeight() >= 9)
-                        PinkXP::Millennium::drawMark (g, band.reduced (1), p.titleInk, p.activeFocus);
+            {
+                // The left bay is independent of the centred title. Keep the
+                // original device engraving in the right bay if it fits.
+                const int side = juce::jmin (leftStripeBand.getWidth() - 2, tbRect.getHeight());
+                if (side >= 12)
+                {
+                    const int d = side > 13 ? side - 2 : side;
+                    const auto icon = leftStripeBand.withSizeKeepingCentre (d, d).getIntersection (tbRect);
+                    if (PinkXP::followsThemeIcon())
+                        PinkXP::Millennium::drawModuleMark (g, icon, ModuleType::winampPlayer, p.titleInk, p.titleBg);
+                    else
+                        PinkXP::drawSelectedTitleIcon (g, icon, p.titleInk);
+                }
+                if (rightStripeBand.getWidth() >= 13 && rightStripeBand.getHeight() >= 9)
+                    PinkXP::Millennium::drawMark (g, rightStripeBand.reduced (1), p.titleInk, p.activeFocus);
+            }
             return;
         }
 
@@ -1585,6 +1600,31 @@ namespace
         }
     }
 
+    // Keep the classic transport geometry for external archives. In the device
+    // decks add a stop line to the two arrows so Next differs from Play.
+    void drawTransportKey (juce::Graphics& g, juce::Rectangle<int> key, const DeckPalette& p, int kind,
+                           bool down, bool active, bool hovered, bool mini)
+    {
+        if (down) key.translate (1, 1);
+        if (! p.millennium)
+            return drawVectorTransportGlyph (g, key, kind, down || active ? p.iconActive : p.iconInk, mini);
+        using PinkXP::Millennium::Glyph;
+        static constexpr Glyph symbols[] { Glyph::previous, Glyph::play, Glyph::pause, Glyph::stop, Glyph::next };
+        const auto surface = down || active ? p.btnDown : hovered ? p.btnHover : p.btnBg;
+        const auto fg = PinkXP::readableInkOn (surface);
+        if (kind < 0 || kind >= 5) return drawVectorTransportGlyph (g, key, kind, fg, mini);
+        const int side = juce::jmin (key.getWidth(), key.getHeight());
+        const int d = juce::jmax (3, juce::roundToInt (side * .70f));
+        auto icon = key.withSizeKeepingCentre (d, d);
+        if (kind == 0 || kind == 4)
+        {
+            const int stop = juce::jmax (1, d / 8);
+            g.setColour (fg);
+            g.fillRect (kind == 0 ? icon.removeFromLeft (stop) : icon.removeFromRight (stop));
+        }
+        PinkXP::Millennium::drawGlyph (g, icon, symbols[kind], fg, PinkXP::Millennium::edgeInk (surface));
+    }
+
     // Titlebar mini button ('O'=menu, '_'=min/detach, '='=shade/unshade, 'X'=close)
     void drawTitleMiniButton (juce::Graphics& g,
                               juce::Rectangle<int> r,
@@ -1606,6 +1646,19 @@ namespace
             return;
         }
         drawDeckButton (g, r, p, sc, activeToggle, down, hovered, true);
+
+        if (p.millennium)
+        {
+            using PinkXP::Millennium::Glyph;
+            const auto glyph = sym == 'X' ? Glyph::close : sym == 'O' ? Glyph::more : sym == '_' ? Glyph::minimise
+                             : activeToggle ? Glyph::up : Glyph::down;
+            const auto surface = down || activeToggle ? p.btnDown : hovered ? p.btnHover : p.btnBg;
+            const int d = juce::jmax (3, side - juce::jmax (2, side / 4));
+            auto icon = r.withSizeKeepingCentre (d, d);
+            if (down) icon.translate (1, 1);
+            return PinkXP::Millennium::drawGlyph (g, icon, glyph, PinkXP::readableInkOn (surface),
+                                                  PinkXP::Millennium::edgeInk (surface));
+        }
 
         const auto fg = p.paper() ? (down || activeToggle ? p.iconActive : p.btnInk)
                                   : down && ! p.metal() && ! p.desktop() ? p.titleInk : p.btnInk;
@@ -2113,8 +2166,7 @@ namespace
                 const bool active = (kZones[i] == HitZone::btnPlay  && state.playState == PlayState::playing)
                                  || (kZones[i] == HitZone::btnPause && state.playState == PlayState::paused);
                 drawDeckButton (g, br, p, sc, active, down, hov, false);
-                drawVectorTransportGlyph (g, down ? br.translated (1, 1) : br, i,
-                                          (down || active) ? p.iconActive : p.iconInk, true);
+                drawTransportKey (g, br, p, i, down, active, hov, true);
             }
         }
 
@@ -2709,8 +2761,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                                      || (tb.z == HitZone::btnPause && state.playState == PlayState::paused);
 
                     drawDeckButton (cg, br, p, sc, active, down, hov, false);
-                    drawVectorTransportGlyph (cg, down ? br.translated (1, 1) : br, tb.glyph,
-                                              (down || active) ? p.iconActive : p.iconInk, false);
+                    drawTransportKey (cg, br, p, tb.glyph, down, active, hov, false);
                 }
             }
 
@@ -3501,8 +3552,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                              || (kMiniZones[i] == HitZone::btnPause && state.playState == PlayState::paused);
 
             drawDeckButton (g, mb, p, sc, active, down, hov, false);
-            drawVectorTransportGlyph (g, down ? mb.translated (1, 1) : mb, i,
-                                      (down || active) ? p.iconActive : p.iconInk, true);
+            drawTransportKey (g, mb, p, i, down, active, hov, true);
         }
 
         const auto mtRect = rm.rect (rx + 189.0f, (float) (midBottom + 23), 33.0f, 11.0f);

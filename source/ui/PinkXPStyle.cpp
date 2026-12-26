@@ -5,7 +5,8 @@
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
 #include "source/ui/SkinCraft.h"
-#include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/UiPrefs.h"
 #include "source/steam/Y2KAchievements.h"
 #include <Y2KmeterAssets.h>
@@ -2339,7 +2340,12 @@ namespace PinkXP
         const auto& tokens = getSkinTokens();
 
         // 1) 十字标尺线（跟随当前视觉风格）
-        switch (tokens.frameStyle)
+        if (Millennium::enabled())
+        {
+            if (!g.reduceClipRegion (canvas)) return;
+            Millennium::drawCursor (g, canvas, x, y);
+        }
+        else switch (tokens.frameStyle)
         {
             case FrameStyle::neonTube:
                 g.setColour (sel.withAlpha (0.22f));
@@ -2468,7 +2474,9 @@ namespace PinkXP
             : content.interpolatedWith (ink, 0.06f).withAlpha (0.95f);
         const juce::Colour textCol = readableInkOn (boxFill);
 
-        switch (tokens.frameStyle)
+        if (Millennium::enabled())
+            Millennium::drawKey (g, box.getIntersection (canvas), boxFill.withAlpha (1.f), Millennium::Relief::raised);
+        else switch (tokens.frameStyle)
         {
             case FrameStyle::pixelBevel:
                 g.setColour (boxFill);
@@ -2570,7 +2578,7 @@ namespace PinkXP
         }
 
         g.setColour (textCol);
-        SymbolGlyphs::drawText (g, readout, box, juce::Justification::centred, readoutFont);
+        SymbolGlyphs::drawText (g, readout, Millennium::enabled() ? box.getIntersection (canvas).reduced (3,0) : box, juce::Justification::centred, readoutFont);
     }
 
     // ==========================================================
@@ -4027,6 +4035,8 @@ namespace PinkXP
             return;
         }
         drawHardShadow (g, bounds, shadow);
+        if (Millennium::enabled())
+            return Millennium::drawKey (g, bounds, base, Millennium::Relief::raised);
         drawRaised (g, bounds, base);
         g.setColour (sel);
         g.drawRect (bounds, 2);
@@ -4043,6 +4053,13 @@ namespace PinkXP
         if (shadow > 0) drawHardShadow (g, bounds, shadow);
         if (pressed) drawPressed (g, bounds, base);
         else         drawRaised (g, bounds, base);
+        if (Millennium::enabled() && thickness > 0)
+        {
+            const auto len = juce::jmin (bounds.getWidth()/2, ui (28));
+            g.setColour (border);
+            g.fillRect (bounds.getCentreX()-len/2, bounds.getBottom()-3-thickness, len, thickness);
+            return;
+        }
         if (thickness > 0)
         {
             g.setColour (border);
@@ -4292,6 +4309,16 @@ namespace PinkXP
         // 各风格的阴影占位完全相同（右侧 + 底部各 offset 宽），只改质感
         if (offset > 0)
         {
+            if (Millennium::enabled())
+            {
+                const auto id = getCurrentSkin();
+                const float radius = juce::jmin (getSkinTokens().cardRadius, r.getHeight()*.4f);
+                g.setColour (juce::Colours::black.withAlpha (id == SkinId::basementRave || id == SkinId::midnightVCD
+                                                           ? .72f : id == SkinId::purikura ? .56f : .30f));
+                g.excludeClipRegion (r);
+                g.fillRoundedRectangle (r.translated (offset,offset).toFloat(), radius);
+                return;
+            }
             switch (gCurrentSkin)
             {
                 case SkinId::greenScreen:
@@ -4602,6 +4629,13 @@ namespace PinkXP
             return;
         }
 
+        if (Millennium::enabled())
+        {
+            g.setColour (desktop);
+            g.fillRect (r);
+            Millennium::desktopDetail (g, r);
+            return;
+        }
         const auto rf = r.toFloat();
         switch (gCurrentSkin)
         {
@@ -5134,6 +5168,44 @@ namespace PinkXP
         return neonTitleLowerColour().interpolatedWith (juce::Colours::white, 0.50f);
     }
 
+    static void drawDeviceCaption (juce::Graphics& g, juce::Rectangle<int> bounds,
+                                   const juce::String& title, float fontHeight,
+                                   const ModuleType* module, int rightInset)
+    {
+        if (bounds.isEmpty() || ! g.clipRegionIntersects (bounds)) return;
+        const auto text = y2k::tr (title);
+        const auto font = fitFontToHeight (captionFont (text, fontHeight), (float) juce::jmax (1, bounds.getHeight() - 2));
+        const auto fg = Millennium::titleInk();
+        Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)),
+                              module != nullptr ? (int) *module : 0);
+        const int side = juce::jmin (ui (16), bounds.getHeight() - 2, bounds.getWidth() - ui (4));
+        if (side <= 0) return;
+        const auto area = bounds.withTrimmedLeft (ui (4)).withWidth (side);
+        if (g.clipRegionIntersects (area))
+        {
+            if (! followsThemeIcon()) drawSelectedTitleIcon (g, area, fg);
+            else if (module != nullptr) Millennium::drawModuleMark (g, area, *module, fg, Millennium::titleBase());
+            else Millennium::drawMark (g, area, fg);
+        }
+        if (text.isEmpty()) return;
+        const auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (ui (rightInset));
+        juce::Graphics::ScopedSaveState state (g);
+        if (line.isEmpty() || ! g.reduceClipRegion (line)) return;
+        if (gCurrentSkin == SkinId::midnightVCD)
+        {
+            g.setColour (Millennium::titleBase().darker (1.f));
+            SymbolGlyphs::drawText (g, text, line.translated (1, 1), juce::Justification::centredLeft, font);
+        }
+        g.setColour (fg);
+        SymbolGlyphs::drawText (g, text, line, juce::Justification::centredLeft, font);
+    }
+
+    void Millennium::drawModuleCaption (juce::Graphics& g, Box bounds, const juce::String& title, float fontHeight,
+                                        ModuleType type, int rightInset)
+    {
+        drawDeviceCaption (g, bounds, title, fontHeight, &type, rightInset);
+    }
+
     juce::Rectangle<int> drawPinkTitleBar(juce::Graphics& g,
                                           juce::Rectangle<int> bounds,
                                           const juce::String& title,
@@ -5142,29 +5214,7 @@ namespace PinkXP
     {
         if (Millennium::enabled())
         {
-            const auto text = y2k::tr (title);
-            const auto font = fitFontToHeight (captionFont (text, fontHeight), (float) juce::jmax (1, bounds.getHeight()-2));
-            const auto fg = Millennium::titleInk();
-            Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)), module != nullptr ? (int) *module : 0);
-            const int side = juce::jmin (ui (16), bounds.getHeight()-2);
-            auto area = bounds.withTrimmedLeft (ui (4)).withWidth (juce::jmax (0,side));
-            if (! followsThemeIcon()) drawSelectedTitleIcon (g, area, fg);
-            else if (module != nullptr) Desktop::drawModuleMark (g, area.withSizeKeepingCentre (side,side), *module);
-            else Millennium::drawMark (g, area, fg);
-            if (text.isNotEmpty())
-            {
-                auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (ui (module != nullptr ? 64 : 6));
-                if (line.getWidth() <= 0) return bounds;
-                juce::Graphics::ScopedSaveState state (g);
-                if (! g.reduceClipRegion (line)) return bounds;
-                if (gCurrentSkin == SkinId::midnightVCD)
-                {
-                    g.setColour (Millennium::titleBase().darker (1.f));
-                    SymbolGlyphs::drawText (g, text, line.translated (1,1), juce::Justification::centredLeft, font);
-                }
-                g.setColour (fg);
-                SymbolGlyphs::drawText (g, text, line, juce::Justification::centredLeft, font);
-            }
+            drawDeviceCaption (g, bounds, title, fontHeight, module, module != nullptr ? 64 : 6);
             return bounds;
         }
         if (SignalChrome::enabled())
@@ -5473,6 +5523,15 @@ namespace PinkXP
             textRc.translate (1, 1);
 
         const juce::Colour glyphInk = readableInkOn (fill);
+        if (Millennium::enabled() && (glyph == "x" || glyph == "_" || glyph == "*" || glyph == "-" || glyph == "="))
+        {
+            using Icon = Millennium::Glyph;
+            const auto icon = glyph == "x" ? Icon::close : glyph == "_" ? Icon::minimise
+                            : glyph == "*" ? Icon::pin : glyph == "=" ? Icon::dock : Icon::undock;
+            const int side = juce::jmax (5, juce::jmin (textRc.getWidth(), textRc.getHeight()) - ui (6));
+            const auto spot = Craft::readableAccentOn (accent2, fill, 4.f);
+            return Millennium::drawGlyph (g, textRc.withSizeKeepingCentre (side,side), icon, glyphInk, spot);
+        }
         SymbolGlyphs::drawIconGlyph (g, glyph, textRc, fontHeight, glyphInk, pixelSkinDx, pixelSkinDy);
     }
 
@@ -6439,7 +6498,21 @@ void PinkXPLookAndFeel::drawToggleButton (juce::Graphics& g,
     const float tickX     = 3.0f;
     const float tickY     = (h - tickSize) * 0.5f;
 
-    if (PinkXP::Liquid::enabled())
+    if (PinkXP::Millennium::enabled())
+    {
+        const bool on = button.getToggleState();
+        const auto base = (on ? PinkXP::sel : PinkXP::btnFace)
+            .interpolatedWith (PinkXP::accent2, shouldDrawButtonAsHighlighted ? .18f : 0.f);
+        const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize).toNearestInt();
+        using namespace PinkXP::Millennium;
+        drawKey (g, box, base, shouldDrawButtonAsDown ? Relief::pressed : on ? Relief::raised : Relief::recessed);
+        if (on)
+        {
+            const auto c = PinkXP::readableInkOn (base).withMultipliedAlpha (button.isEnabled() ? 1.f : .45f);
+            drawGlyph (g, box.reduced (3), Glyph::tick, c, c);
+        }
+    }
+    else if (PinkXP::Liquid::enabled())
     {
         const bool on = button.getToggleState();
         const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize);
@@ -6614,6 +6687,12 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
         const int thumbW = isVertical ? juce::jmin(w - 4, 18) : 12;
         const int thumbH = isVertical ? 12 : juce::jmin(h - 4, 18);
 
+        auto paintThumb = [&] (juce::Rectangle<int> thumb)
+        {
+            if (!PinkXP::Millennium::enabled()) return PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
+            const auto base = slider.isMouseOverOrDragging() ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .25f) : PinkXP::btnFace;
+            PinkXP::Millennium::drawGrip (g, thumb, base, isVertical, slider.isMouseButtonDown());
+        };
         if (isTwoValue)
         {
             if (isVertical)
@@ -6636,7 +6715,7 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
                 juce::Rectangle<int> thumb = isVertical
                     ? juce::Rectangle<int>(x + (w - thumbW) / 2, (int) pos - thumbH / 2, thumbW, thumbH)
                     : juce::Rectangle<int>((int) pos - thumbW / 2, y + (h - thumbH) / 2, thumbW, thumbH);
-                PinkXP::drawRaised(g, thumb, PinkXP::btnFace);
+                paintThumb (thumb);
             };
             drawThumb(minSliderPos);
             drawThumb(maxSliderPos);
@@ -6659,7 +6738,7 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
         juce::Rectangle<int> thumb = isVertical
             ? juce::Rectangle<int>(x + (w - thumbW) / 2, (int) sliderPos - thumbH / 2, thumbW, thumbH)
             : juce::Rectangle<int>((int) sliderPos - thumbW / 2, y + (h - thumbH) / 2, thumbW, thumbH);
-        PinkXP::drawRaised(g, thumb, PinkXP::btnFace);
+        paintThumb (thumb);
         return;
     }
 
@@ -7421,6 +7500,20 @@ void PinkXPLookAndFeel::drawScrollbar(juce::Graphics& g, juce::ScrollBar& bar,
     if (track.isEmpty())
         return;
 
+    if (PinkXP::Millennium::enabled())
+    {
+        const auto base = PinkXP::content.interpolatedWith (PinkXP::btnFace, .32f);
+        g.setColour (base);
+        g.fillRect (track);
+        if (thumbSize <= 0) return;
+        auto thumb = isScrollbarVertical ? track.withY (y+thumbStartPosition).withHeight (thumbSize)
+                                         : track.withX (x+thumbStartPosition).withWidth (thumbSize);
+        thumb = thumb.getIntersection (track);
+        if (thumb.isEmpty()) return;
+        const auto cap = PinkXP::Craft::readableAccentOn (isMouseOver || isMouseDown ? PinkXP::sel : PinkXP::btnFace,base,2.2f);
+        PinkXP::Millennium::drawGrip (g, thumb, cap, isScrollbarVertical, isMouseDown);
+        return;
+    }
     const auto& tokens = PinkXP::getSkinTokens();
 
     // 轨道背景与边框
@@ -7660,6 +7753,14 @@ void PinkXPLookAndFeel::drawScrollbarButton (juce::Graphics& g, juce::ScrollBar&
                                                      : PinkXP::ControlState::normal;
     const auto fill  = shouldDrawButtonAsDown ? PinkXP::pink300 : PinkXP::btnFace;
 
+    if (PinkXP::Millennium::enabled())
+    {
+        using Icon = PinkXP::Millennium::Glyph;
+        constexpr Icon directions[] { Icon::up, Icon::next, Icon::down, Icon::previous };
+        PinkXP::Craft::drawControlChrome (g,r,fill,state);
+        const auto fg = PinkXP::readableInkOn (fill);
+        return PinkXP::Millennium::drawGlyph (g,r.reduced (2),directions[buttonDirection & 3],fg,fg);
+    }
     if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
         || tokens.frameStyle == PinkXP::FrameStyle::chromaNone)
     {
@@ -7741,10 +7842,12 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
                                           bool isSeparator, bool isActive, bool isHighlighted,
                                           bool isTicked, bool hasSubMenu,
                                           const juce::String& text, const juce::String& /*shortcutKeyText*/,
-                                          const juce::Drawable* /*icon*/, const juce::Colour* /*textColour*/)
+                                          const juce::Drawable* icon, const juce::Colour* /*textColour*/)
 {
     const auto& tokens = PinkXP::getSkinTokens();
 
+    if (isSeparator && PinkXP::Millennium::enabled())
+        return PinkXP::Millennium::drawDivider (g, area.reduced (7,0).withY (area.getCentreY()).withHeight (2), PinkXP::btnFace);
     if (isSeparator)
     {
         switch (tokens.frameStyle)
@@ -7894,6 +7997,27 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
     const juce::String shown = y2k::tr (text);
 
     auto textArea = area.reduced(8, 0);
+    if (PinkXP::Millennium::enabled())
+    {
+        using namespace PinkXP::Millennium;
+        const auto base = isHighlighted && isActive ? PinkXP::sel : PinkXP::btnFace;
+        const auto fg = PinkXP::readableInkOn (base,5.f).withMultipliedAlpha (isActive ? 1.f : .45f);
+        g.setColour (fg);
+        auto tick = textArea.removeFromLeft (14);
+        if (isTicked) drawGlyph (g,tick.withSizeKeepingCentre (11,11),Glyph::tick,fg,fg);
+        else if (const auto* symbol = dynamic_cast<const MenuGlyph*> (icon))
+        {
+            const auto colour = PinkXP::Craft::readableAccentOn (PinkXP::accent2, base, 4.f)
+                                    .withMultipliedAlpha (isActive ? 1.f : .45f);
+            drawGlyph (g, tick.withSizeKeepingCentre (12,12).translated (-2,0), symbol->symbol, fg, colour, symbol->edge);
+        }
+        if (hasSubMenu)
+        {
+            auto arrow = textArea.removeFromRight (14);
+            drawGlyph (g,arrow.withSizeKeepingCentre (10,10),Glyph::next,fg,fg);
+        }
+        return PinkXP::SymbolGlyphs::drawText (g,shown,textArea,juce::Justification::centredLeft,popupLabelFont (shown));
+    }
     if (isTicked)
     {
         auto tick = textArea.removeFromLeft(14);
@@ -8035,6 +8159,19 @@ void PinkXPLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height,
     }
 
     // 2) 右侧箭头区分隔线
+    if (PinkXP::Millennium::enabled())
+    {
+        using namespace PinkXP::Millennium;
+        const auto base = active ? PinkXP::pink100 : PinkXP::btnFace;
+        const auto fg = PinkXP::readableInkOn (base).withMultipliedAlpha (box.isEnabled() ? 1.f : .4f);
+        const int left = juce::jlimit (0, width, buttonX);
+        if (left > 2) drawDivider (g, {left,4,2,height-8}, base);
+        const int side = juce::jmin (PinkXP::ui (10),width-left-3,height-3);
+        if (side >= 3)
+            drawGlyph (g,bounds.withLeft (left).withSizeKeepingCentre (side,side),
+                       box.isPopupActive() ? Glyph::up : Glyph::down,fg,fg);
+        return;
+    }
     if (buttonX > 2)
     {
         switch (tokens.frameStyle)
@@ -8294,7 +8431,7 @@ namespace
         juce::String title, body;
         int border = 3;          // drawRaised：2px 外框 + 1px 内高光
         int padX = 0, padY = 0;
-        int titleH = 0;
+        int titleH = 0, titleW = 0, stampW = 0;
         int bodyW = 0, bodyH = 0;
         int width = 0, height = 0;
     };
@@ -8371,12 +8508,18 @@ namespace
         L.padY = PinkXP::ui (5);
         const int maxTextW = PinkXP::ui (300);
 
-        int titleW = 0;
+        const bool stamped = PinkXP::Millennium::enabled();
+        if (stamped)
+        {
+            L.border = juce::jmax (4, PinkXP::ui (4));
+            L.stampW = PinkXP::ui (20);
+        }
+
         if (L.title.isNotEmpty())
         {
             const auto f = tipTitleFont (L.title);
-            L.titleH = (int) std::ceil (f.getHeight()) + PinkXP::ui (5);
-            titleW   = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (L.title, f)) + 2;
+            L.titleH = (int) std::ceil (f.getHeight()) + PinkXP::ui (stamped ? 9 : 5);
+            L.titleW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (L.title, f)) + 2;
         }
 
         if (L.body.isNotEmpty())
@@ -8392,7 +8535,11 @@ namespace
             L.bodyH = (int) std::ceil (tl.getHeight());
         }
 
-        const int textW = juce::jlimit (PinkXP::ui (40), maxTextW + 2, juce::jmax (titleW, L.bodyW));
+        // With a heading the emblem lives in the title strip. A one-line tip
+        // carries it beside the text instead, without narrowing its wrap box.
+        const int textW = juce::jlimit (PinkXP::ui (40), maxTextW + 2 + L.stampW,
+                                       juce::jmax (L.titleW + L.stampW,
+                                                   L.bodyW + (L.titleH == 0 ? L.stampW : 0)));
         L.width  = textW + L.padX * 2 + L.border * 2;
         L.height = L.border * 2 + L.titleH
                  + (L.body.isNotEmpty() ? (L.bodyH + L.padY * 2) : 0);
@@ -8424,6 +8571,83 @@ namespace
             sCache.bodyReady   = true;
         }
         return sCache.bodyLayout;
+    }
+
+    juce::Rectangle<int> drawMillenniumTip (juce::Graphics& g, juce::Rectangle<int> bounds, const TipLayout& L)
+    {
+        using namespace PinkXP;
+        const auto skin = getCurrentSkin();
+        const auto surface = content.withAlpha (1.f);
+        const auto f = bounds.toFloat().reduced (0.85f);
+        g.setColour (surface);
+        // The shell is hollow. Leave the rounded / cut corners transparent,
+        // including on top of a playing visualiser.
+        if (skin == SkinId::midnightVCD)
+            g.fillRect (bounds);
+        else if (skin == SkinId::purikura || skin == SkinId::flipPhone)
+            g.fillRoundedRectangle (f, skin == SkinId::purikura ? 7.f : 11.f);
+        else
+        {
+            const auto t = juce::jmin (skin == SkinId::basementRave ? 6.f : 4.f,
+                                       f.getWidth() * 0.28f, f.getHeight() * 0.38f);
+            const auto d = skin == SkinId::dolphinDeck ? t : 1.f;
+            const auto x = f.getX(), y = f.getY(), r = f.getRight(), b = f.getBottom();
+            juce::Path shell;
+            shell.startNewSubPath (x + t, y);
+            shell.lineTo (r - d, y); shell.lineTo (r, y + d);
+            shell.lineTo (r, b - t); shell.lineTo (r - t, b);
+            shell.lineTo (x + d, b); shell.lineTo (x, b - d);
+            shell.lineTo (x, y + t); shell.closeSubPath();
+            g.fillPath (shell);
+        }
+        Millennium::drawFrame (g, bounds, surface, Millennium::Relief::raised);
+
+        auto inner = bounds.reduced (L.border);
+        if (inner.isEmpty()) return {};
+        const bool heading = L.titleH > 0;
+        const auto strip = heading ? inner.removeFromTop (L.titleH) : inner.removeFromLeft (L.stampW);
+        const auto fg = heading ? Millennium::titleInk() : readableInkOn (surface);
+        if (heading)
+            Millennium::drawBand (g, strip, false, L.titleW);
+        const int side = juce::jmin (ui (15), strip.getHeight() - 2, strip.getWidth() - 2);
+        if (side >= 6)
+        {
+            const auto mark = strip.withTrimmedLeft (ui (5)).withWidth (side).withSizeKeepingCentre (side, side);
+            if (heading && side >= 10 && skin == SkinId::basementRave)
+            {
+                // The stub already carries a B1 serial. Put just its barcode
+                // beside the heading, leaving the perforations unobstructed.
+                g.setColour (fg);
+                for (const int x : { 0, 2, 5, 6, 9, 12 })
+                    g.fillRect (mark.getX() + x * side / 15, mark.getY() + 2,
+                                juce::jmax (1, side / 13), side - 4);
+            }
+            else if (heading && side >= 10 && skin == SkinId::midnightVCD)
+            {
+                // A chapter strip to the left of the OSD's play indicator.
+                g.setColour (fg);
+                g.drawRect (mark.reduced (0, 2), 1);
+                for (int x = mark.getX() + 2; x < mark.getRight() - 1; x += 3)
+                {
+                    g.fillRect (x, mark.getY() + 4, 1, 1);
+                    g.fillRect (x, mark.getBottom() - 5, 1, 1);
+                }
+            }
+            else
+                Millennium::drawMark (g, mark, fg);
+        }
+        if (heading)
+        {
+            const auto label = strip.withTrimmedLeft (L.stampW + ui (5)).withTrimmedRight (L.padX)
+                                    .withTrimmedBottom (skin == SkinId::purikura ? 2 : 1);
+            juce::Graphics::ScopedSaveState state (g);
+            if (g.reduceClipRegion (label))
+            {
+                g.setColour (fg);
+                SymbolGlyphs::drawText (g, L.title, label, juce::Justification::centredLeft, tipTitleFont (L.title));
+            }
+        }
+        return inner;
     }
 }
 
@@ -8460,7 +8684,10 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
     const bool modernTip = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                             || tokens.frameStyle == PinkXP::FrameStyle::chromaNone);
 
-    if (PinkXP::Liquid::enabled())
+    auto inner = bounds.reduced (modernTip ? 1 : L.border);
+    if (L.stampW > 0)
+        inner = drawMillenniumTip (g, bounds, L);
+    else if (PinkXP::Liquid::enabled())
     {
         // Keep the body solid and blend the antialiased rim with the control underneath.
         PinkXP::Liquid::drawSurface (g, bounds.toFloat(), PinkXP::Liquid::Surface::panel,
@@ -8487,9 +8714,7 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
             PinkXP::drawPixelCorners (g, bounds, PinkXP::sel.interpolatedWith (juce::Colours::white, 0.25f), 4, 1);
     }
 
-    auto inner = bounds.reduced (modernTip ? 1 : L.border);
-
-    if (L.titleH > 0)
+    if (L.titleH > 0 && L.stampW == 0)
     {
         auto strip = inner.removeFromTop (L.titleH);
 

@@ -161,6 +161,16 @@ namespace recface
     {
         float x = box.getCentreX (), y = box.getCentreY ();
         int size = jmin (box.getWidth (), box.getHeight ());
+        if (PinkXP::Millennium::enabled ())
+        {
+            // Keep the safety-red record/stop lens and its pressure response.
+            // Only the mounting plate and the rollover follow the enclosure.
+            const auto plate = hover ? mix (PinkXP::btnFace, PinkXP::sel, .29f) : PinkXP::btnFace;
+            PinkXP::Millennium::drawKey (g, box, plate, pressure > .5f ? PinkXP::Millennium::Relief::pressed
+                                                                      : PinkXP::Millennium::Relief::raised);
+            const int lens = jmax (2, roundToInt (.80f * size));
+            return PinkXP::Liquid::drawRecordKey (g, box.withSizeKeepingCentre (lens, lens), recording, pressure);
+        }
         float r = size * .48f;
         auto ink = mix (PinkXP::content, PinkXP::ink, .25f);
         auto metal = ColourGradient::vertical (mix (ink, black, .49f), y - r, mix (ink, white, .72f), y + r);

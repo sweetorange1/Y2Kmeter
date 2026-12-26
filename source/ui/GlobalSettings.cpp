@@ -1,4 +1,5 @@
 #include "source/ui/GlobalSettings.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/PopupChrome.h"
 #include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -46,7 +47,16 @@ namespace
             if (down) bounds.translate (1, 1);
             const auto p = bounds.removeFromLeft (ui (17)).getCentre().toFloat();
             const auto unit = (float) ui (5);
-            if (on)
+            if (PinkXP::Millennium::enabled())
+            {
+                juce::Graphics::ScopedSaveState state (g);
+                const auto sz = ui (12);
+                const auto mark = Area (0, 0, sz, sz).withCentre (p.roundToInt());
+                PinkXP::Millennium::drawGlyph (g, mark, on ? PinkXP::Millennium::Glyph::tick
+                                                           : PinkXP::Millennium::Glyph::minimise,
+                                               PinkXP::readableInkOn (fill), y2k::ui::devicePanel::detail (fill));
+            }
+            else if (on)
             {
                 g.drawLine (p.x - unit, p.y, p.x - 0.25f * unit, p.y + 0.75f * unit, 2.0f);
                 g.drawLine (p.x - 0.4f * unit, p.y + 0.75f * unit, p.x + unit, p.y - unit, 2.0f);
@@ -368,7 +378,10 @@ public:
         y2k::ui::popup::drawTitle (g, header, y2k::tr ("Settings"));
         g.setColour (PinkXP::skinHairlineOn (surface, 0.32f));
         for (int y : rules)
-            g.fillRect (ui (14), y, getWidth() - 2 * ui (14), 1);
+            if (PinkXP::Millennium::enabled())
+                y2k::ui::devicePanel::rule (g, {ui (14), y - 2, getWidth() - 2 * ui (14), 5}, surface);
+            else
+                g.fillRect (ui (14), y, getWidth() - 2 * ui (14), 1);
 
         auto label = [&] (const juce::String& text, Area area, float size = 10.5f, bool muted = false, int lines = 2)
         {

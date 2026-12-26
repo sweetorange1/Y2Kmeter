@@ -1,4 +1,5 @@
 #include "source/ui/modules/SystemMonitorModule.h"
+#include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/LiquidGlass.h"
 
 #include "source/i18n/Localisation.h"
@@ -162,6 +163,46 @@ namespace
                                 false);
     }
 
+    // Static and live layers use identical silhouettes, segment centres and
+    // angular coverage. Only the last cell of a partial reading changes alpha.
+    void drawDeviceRing (juce::Graphics& g, juce::Point<float> centre, float radius, float thickness,
+                         int segments, float fraction, juce::Colour colour)
+    {
+        const auto skin = PinkXP::getCurrentSkin();
+        const float step = juce::MathConstants<float>::pi * 1.5f / segments;
+        const float halfWidth = radius * step * (skin == PinkXP::SkinId::purikura ? .43f : .36f);
+        const float filled = juce::jlimit (0.f, 1.f, fraction) * segments;
+        juce::Path whole, last;
+        const int cells = juce::jmin (segments, (int) std::ceil (filled));
+        for (int i = 0; i < cells; ++i)
+            PinkXP::Millennium::Readout::indexMark (i + 1 > filled ? last : whole, skin, centre, radius,
+                step * (i + .5f - .5f * segments), halfWidth, thickness * .5f);
+        g.setColour (colour);
+        g.fillPath (whole);
+        if (! last.isEmpty())
+        {
+            g.setColour (colour.withMultipliedAlpha (filled - std::floor (filled)));
+            g.fillPath (last);
+        }
+    }
+
+    // Preserve the label layout across backing-image and resize passes.
+    void drawMonitorLabel (juce::Graphics& g, juce::Rectangle<int> row, const juce::String& name,
+                           juce::Colour ink, float alpha)
+    {
+        const bool device = PinkXP::Millennium::enabled();
+        if (device && ! PinkXP::shouldHideModuleBackplate() && row.getWidth() >= 58 && row.getHeight() >= 10)
+        {
+            const int size = juce::jmin (9, row.getHeight() - 1);
+            const auto chip = row.removeFromLeft (size + 4).withSizeKeepingCentre (size, size);
+            // This layer is cached between load samples. Keep the chip independent of the load colour.
+            PinkXP::Millennium::drawSwatch (g, chip, PinkXP::Millennium::edgeInk (PinkXP::content), false, false);
+        }
+        g.setColour (ink.withAlpha (device ? .86f : alpha));
+        drawFitted (g, y2k::tr (name), row, juce::Justification::centredLeft,
+                    (float) row.getHeight(), 6.0f, juce::Font::bold);
+    }
+
     // 分段环形表静态底槽层（凹槽 / 金属切边 / CRT 校准刻度 / 未亮轨道弧）
     void drawSegmentRingStatic (juce::Graphics& g, juce::Point<float> c, float radius,
                                 float thickness, int segments)
@@ -169,6 +210,10 @@ namespace
         const auto& tokens = PinkXP::getSkinTokens();
         if (tokens.isChromaKey && ! PinkXP::Liquid::keepsBackplate())
             return;
+
+        if (PinkXP::Millennium::enabled())
+            return drawDeviceRing (g, c, radius, thickness, segments, 1.f,
+                                   PinkXP::readableInkOn (PinkXP::content).withAlpha (.15f));
 
         const float start      = -juce::MathConstants<float>::pi * 0.75f;
         const float sweep      =  juce::MathConstants<float>::pi * 1.5f;
@@ -274,6 +319,10 @@ namespace
 
         if (frac < 0.0f)
             return;
+
+        if (PinkXP::Millennium::enabled())
+            return drawDeviceRing (g, c, radius, thickness, segments, frac,
+                                   PinkXP::Craft::readableAccentOn (colour, PinkXP::content, 3.4f));
 
         const auto& tokens      = PinkXP::getSkinTokens();
         const float start       = -juce::MathConstants<float>::pi * 0.75f;
@@ -421,7 +470,7 @@ namespace
             return out;
 
         const auto& tokens = PinkXP::getSkinTokens();
-        if ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+        if ((PinkXP::Millennium::enabled() || tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
              || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
              || tokens.frameStyle == PinkXP::FrameStyle::neonTube
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
@@ -1429,7 +1478,10 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                 area.removeFromTop (3);
 
                 // 信息条底部分割线（静态）
-                if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawDivider (sg, { infoArea.getX(), infoArea.getBottom() + 1,
+                                                          infoArea.getWidth(), 2 }, PinkXP::content);
+                else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
                 {
                     const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
                     const int y = infoArea.getBottom() + 1;
@@ -1497,7 +1549,7 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                     {
                         const auto& v    = views[i];
                         const auto  tile = tiles[i];
-                        PinkXP::Craft::drawPanelWell (sg, tile, cardFill, PinkXP::WellKind::card);
+                        PinkXP::Millennium::Readout::panel (sg, tile, cardFill);
 
                         auto inner = tile.reduced (5, 4);
                         if (inner.getWidth() < 16 || inner.getHeight() < 16)
@@ -1505,14 +1557,15 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
 
                         const int labelH = juce::jlimit (8, 13, inner.getHeight() / 6);
                         auto labelRow = inner.removeFromTop (labelH);
-                        sg.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
-                        drawFitted (sg, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
-                                    (float) labelH, 6.0f, juce::Font::bold);
+                        drawMonitorLabel (sg, labelRow, v.label, cardInk,
+                                          (isChromeTile || isNeonTile || isCrtTile) ? .80f : .68f);
 
                         if (inner.getHeight() >= 54)
                         {
                             const int ruleY = labelRow.getBottom();
-                            if (isChromeTile)
+                            if (PinkXP::Millennium::enabled())
+                                PinkXP::Millennium::drawDivider (sg, { inner.getX(), ruleY, inner.getWidth(), 2 }, cardFill);
+                            else if (isChromeTile)
                             {
                                 const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
                                 sg.setColour (PinkXP::dark.withAlpha (isDark ? 0.42f : 0.24f));
@@ -1642,7 +1695,7 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                     {
                         const auto& v    = views[i];
                         const auto  tile = tiles[i];
-                        PinkXP::Craft::drawPanelWell (sg, tile, cardFill, PinkXP::WellKind::card);
+                        PinkXP::Millennium::Readout::panel (sg, tile, cardFill);
 
                         auto inner = tile.reduced (4, 3);
                         if (inner.getHeight() < 14)
@@ -1652,9 +1705,7 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
                         const int valueW = juce::jmax (head.getWidth() / 2, 24);
                         head.removeFromRight (valueW);
 
-                        sg.setColour (cardInk.withAlpha (0.68f));
-                        drawFitted (sg, y2k::tr (v.label), head, juce::Justification::centredLeft,
-                                    (float) headH, 6.0f, juce::Font::bold);
+                        drawMonitorLabel (sg, head, v.label, cardInk, .68f);
                     }
                 }
             }
@@ -1764,7 +1815,7 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
 
 void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticBackdrop)
 {
-    const auto col = PinkXP::readableInkOn (PinkXP::content).withAlpha (0.58f);
+    const auto col = PinkXP::readableInkOn (PinkXP::content).withAlpha (PinkXP::Millennium::enabled() ? .76f : .58f);
     drawCachedFittedText (g, infoBarTextCache_, buildInfoBarText(), area,
                           juce::Justification::centredLeft,
                           (float) area.getHeight() - 1.0f, 6.5f, juce::Font::plain, col);
@@ -1773,7 +1824,9 @@ void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> 
         return;
 
     const auto& infoTokens = PinkXP::getSkinTokens();
-    if (! infoTokens.isChromaKey && infoTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+    if (PinkXP::Millennium::enabled() && ! infoTokens.isChromaKey)
+        PinkXP::Millennium::drawDivider (g, { area.getX(), area.getBottom() + 1, area.getWidth(), 2 }, PinkXP::content);
+    else if (! infoTokens.isChromaKey && infoTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
     {
         const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
         const int y = area.getBottom() + 1;
@@ -1846,7 +1899,7 @@ void SystemMonitorModule::paintCoreStrip (juce::Graphics& g, juce::Rectangle<int
 
             juce::Rectangle<int> localArea (0, 0, area.getWidth(), area.getHeight());
             const auto& tokens = PinkXP::getSkinTokens();
-            if ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+            if ((PinkXP::Millennium::enabled() || tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                  || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
                  || tokens.frameStyle == PinkXP::FrameStyle::neonTube
                  || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
@@ -1929,7 +1982,7 @@ void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> 
             const bool  isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
             const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
 
-            if ((isChrome || isGlass || isNeon || isCrt)
+            if ((PinkXP::Millennium::enabled() || isChrome || isGlass || isNeon || isCrt)
                 && (! tokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && localArea.getWidth() >= 18 && localArea.getHeight() >= 12)
             {
                 const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
@@ -2189,17 +2242,18 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             continue;
 
         if (! hasStaticBackdrop)
-            PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
+            PinkXP::Millennium::Readout::panel (g, tile, cardFill);
 
         if (! hasStaticBackdrop && clip.intersects (labelRow.expanded (2)))
         {
-            g.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
-            drawFitted (g, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
-                        (float) labelH, 6.0f, juce::Font::bold);
+            drawMonitorLabel (g, labelRow, v.label, cardInk,
+                              (isChromeTile || isNeonTile || isCrtTile) ? .80f : .68f);
             if ((! tileTokens.isChromaKey || PinkXP::Liquid::keepsBackplate()) && inner.getHeight() >= 54)
             {
                 const int ruleY = labelRow.getBottom();
-                if (isChromeTile)
+                if (PinkXP::Millennium::enabled())
+                    PinkXP::Millennium::drawDivider (g, { inner.getX(), ruleY, inner.getWidth(), 2 }, cardFill);
+                else if (isChromeTile)
                 {
                     const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
                     g.setColour (PinkXP::dark.withAlpha (isDark ? 0.42f : 0.24f));
@@ -2446,7 +2500,7 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
             continue;
 
         if (! hasStaticBackdrop)
-            PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
+            PinkXP::Millennium::Readout::panel (g, tile, cardFill);
 
         auto inner = tile.reduced (4, 3);
         if (inner.getHeight() < 14)
@@ -2463,9 +2517,7 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
 
         if (! hasStaticBackdrop)
         {
-            g.setColour (cardInk.withAlpha (0.68f));
-            drawFitted (g, y2k::tr (v.label), head, juce::Justification::centredLeft,
-                        (float) headH, 6.0f, juce::Font::bold);
+            drawMonitorLabel (g, head, v.label, cardInk, .68f);
         }
 
         paintHistory (g, inner, v, true);
@@ -2600,6 +2652,13 @@ void SystemMonitorModule::paintCompact (juce::Graphics& g, juce::Rectangle<int> 
                 g.drawText (v.value, cell.withTrimmedLeft (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
 
                 const auto bar = juce::Rectangle<int> (cell.getX(), cell.getY() + (int) fh + 1, cell.getWidth(), barH);
+                if (PinkXP::Millennium::enabled())
+                {
+                    PinkXP::Millennium::Readout::strip (g, bar, v.available ? shownFrac[(size_t) v.item] : 0.f,
+                                                       v.colour, PinkXP::content);
+                    x += tw + gapX;
+                    continue;
+                }
                 if (! barTokens.isChromaKey || PinkXP::Liquid::keepsBackplate())
                 {
                     if (barTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)

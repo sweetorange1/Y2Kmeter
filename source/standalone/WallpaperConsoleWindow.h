@@ -16,6 +16,7 @@
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/WindowTools.h"
@@ -65,7 +66,7 @@ public:
             syncControlsFromOptions();
             repaint();
             if (tooltipPopup_ != nullptr && tooltipPopup_->isVisible())
-                tooltipPopup_->repaint();
+                hideHoverTooltip(); // Re-measure in the new shell on the next poll.
         });
         wpOptsSubToken_ = PinkXP::subscribeWallpaperOptionsChanged ([this] (const PinkXP::WallpaperOptions&)
         {
@@ -571,8 +572,8 @@ public:
         const int footerY = full.getHeight() - pad - footerH;
         footerSepY_ = footerY - PinkXP::ui (7);
         const int exitW = PinkXP::ui (158);
-        const int orbW  = PinkXP::ui (144);
-        const int rstW  = PinkXP::ui (126);
+        const int orbW  = PinkXP::ui (158);
+        const int rstW  = innerW - exitW - orbW - PinkXP::ui (12);
         resetBtnRect_         = { innerX, footerY, rstW, footerH };
         exitWallpaperBtnRect_ = { innerX + innerW - exitW, footerY, exitW, footerH };
         footerOrbBtnRect_     = { exitWallpaperBtnRect_.getX() - PinkXP::ui (6) - orbW, footerY, orbW, footerH };
@@ -596,7 +597,7 @@ public:
             pointingCursorActive_ = false;
             setMouseCursor (juce::MouseCursor::NormalCursor);
         }
-        hideHoverTooltip();
+        hideHoverTooltip (true);
         hoverPollTimer_.stopTimer();
         if (dirty)
             repaint();
@@ -836,8 +837,15 @@ private:
             setOpaque (false); // The Liquid Glass tooltip does not paint the outer corners.
             setInterceptsMouseClicks (false, false);
             setWantsKeyboardFocus (false);
+            setAccessible (false);
             setAlwaysOnTop (true);
             getProperties().set ("toy.optOut", true);
+            // Keep the HWND and its DPI anchor fixed throughout the transition.
+            motion_.onDismiss = [this]
+            {
+                setVisible (false);
+                if (isOnDesktop()) removeFromDesktop();
+            };
         }
 
         ~ConsoleTooltipPopup() override
@@ -845,7 +853,7 @@ private:
             hideTip();
         }
 
-        const juce::String& getTipText() const noexcept { return tipText_; }
+        const juce::String& getTipText() const noexcept { return motion_.text; }
 
         void showTip (const juce::String& tip,
                       juce::Point<int> mouseScreenPos,
@@ -857,11 +865,12 @@ private:
                 return;
             }
 
-            const bool textChanged = (tipText_ != tip);
-            tipText_ = tip;
+            const bool open = ! isVisible() || motion_.isLeaving() || ! motion_.isCurrent();
+            const bool textChanged = (motion_.text != tip);
+            motion_.text = tip;
 
             auto& lf = getPinkXPLookAndFeel();
-            const auto rawBounds = lf.getTooltipBounds (tipText_, mouseScreenPos, mon.logicalWorkArea);
+            const auto rawBounds = lf.getTooltipBounds (motion_.text, mouseScreenPos, mon.logicalWorkArea);
             const auto clamped   = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
                 rawBounds, mon.logicalWorkArea, 4);
 
@@ -884,8 +893,9 @@ private:
                #endif
             }
 
-            if (! isVisible())
-                setVisible (true);
+            if (open)
+                motion_.show (*this);
+            if (! isVisible()) setVisible (true);
 
             y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &mon, 4);
 
@@ -898,25 +908,19 @@ private:
            #endif
 
             if (textChanged)
-                repaint();
+                motion_.repaint();
         }
 
-        void hideTip()
+        void hideTip (bool animate = false)
         {
-            tipText_.clear();
             if (isVisible())
-                setVisible (false);
-            if (isOnDesktop())
-                removeFromDesktop();
+                motion_.dismiss (*this, animate);
         }
 
-        void paint (juce::Graphics& g) override
-        {
-            getPinkXPLookAndFeel().drawTooltip (g, tipText_, getWidth(), getHeight());
-        }
+        void resized() override { motion_.setBounds (getLocalBounds()); }
 
     private:
-        juce::String tipText_;
+        y2k::help::TipMotion motion_;
     };
 
     class HoverTooltipPollTimer final : public juce::Timer
@@ -1013,7 +1017,7 @@ private:
         const int slot = getTooltipSlotForLocalPoint (localPt);
         if (slot == 0)
         {
-            hideHoverTooltip();
+            hideHoverTooltip (true);
             return;
         }
 
@@ -1047,13 +1051,13 @@ private:
         shownTipScreenPt_ = mouseScreenPos;
     }
 
-    void hideHoverTooltip()
+    void hideHoverTooltip (bool animate = false)
     {
         pendingHoverTipSlot_ = 0;
         shownTipSlot_        = 0;
         pendingHoverTip_.clear();
         if (tooltipPopup_ != nullptr)
-            tooltipPopup_->hideTip();
+            tooltipPopup_->hideTip (animate);
     }
 
     void handleHoverTooltipPollTick()
@@ -1072,7 +1076,7 @@ private:
         {
             if (! expanded_)
                 updateOrbHover (false, false);
-            hideHoverTooltip();
+            hideHoverTooltip (true);
             hoverPollTimer_.stopTimer();
             return;
         }
@@ -1081,7 +1085,7 @@ private:
         const int  slot    = getTooltipSlotForLocalPoint (localPt);
         if (slot == 0)
         {
-            hideHoverTooltip();
+            hideHoverTooltip (true);
             return;
         }
 
@@ -1401,6 +1405,16 @@ private:
                            orbCloseHovered_, orbClosePressed_);
     }
 
+    static void drawConsoleLabel (juce::Graphics& g, const juce::String& label,
+                                  juce::Rectangle<int> bounds, juce::Justification align, juce::Font font)
+    {
+        if (bounds.isEmpty()) return;
+        const float width = PinkXP::SymbolGlyphs::getTextWidth (label, font);
+        if (width > bounds.getWidth())
+            font.setHorizontalScale (font.getHorizontalScale() * (float) bounds.getWidth() / (width + 1.f));
+        PinkXP::SymbolGlyphs::drawText (g, label, bounds, align, font);
+    }
+
     void paintPixelButton (juce::Graphics& g,
                            juce::Rectangle<int> rc,
                            const juce::String& text,
@@ -1430,8 +1444,23 @@ private:
         auto inkCol = PinkXP::readableInkOn (fill);
         if (! enabled)
             inkCol = inkCol.withAlpha (0.45f);
+        auto label = rc.reduced (4, 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            namespace panel = y2k::ui::devicePanel;
+            using PinkXP::Millennium::Glyph;
+            if (btnId == kBtnMinToOrb)
+                return panel::glyph (g, rc.reduced (2), Glyph::minimise, inkCol, panel::detail (fill));
+            if (btnId <= kBtnExitWallpaper
+                && label.getWidth() > PinkXP::SymbolGlyphs::getTextWidth (text, font) + PinkXP::ui (22))
+            {
+                const auto type = btnId == kBtnResetDefaults ? Glyph::reset :
+                                  btnId == kBtnExitWallpaper ? Glyph::close : Glyph::minimise;
+                panel::glyph (g, label.removeFromLeft (PinkXP::ui (18)), type, inkCol, panel::detail (fill));
+            }
+        }
         g.setColour (inkCol);
-        PinkXP::SymbolGlyphs::drawText (g, text, rc.reduced (4, 1), juce::Justification::centred, font);
+        drawConsoleLabel (g, text, label, juce::Justification::centred, font);
     }
 
     void paintExpandedConsole (juce::Graphics& g)
@@ -1451,7 +1480,7 @@ private:
             const auto area = titleBarRect_.withTrimmedLeft (PinkXP::ui (28))
                                            .withRight (minToOrbBtnRect_.getX() - PinkXP::ui (6));
             g.setColour (PinkXP::readableInkOn (PinkXP::face, 7.f));
-            PinkXP::SymbolGlyphs::drawText (g, title, area, juce::Justification::centredLeft,
+            drawConsoleLabel (g, title, area, juce::Justification::centredLeft,
                                             PinkXP::captionFont (title, 11.5f));
         }
         else
@@ -1475,10 +1504,10 @@ private:
 
         auto tipTextArea = guideBoxRect_.reduced (PinkXP::ui (12), PinkXP::ui (5));
         g.setColour (guideInk);
-        PinkXP::SymbolGlyphs::drawText (g, tipTitle, tipTextArea.removeFromTop (PinkXP::ui (18)),
+        drawConsoleLabel (g, tipTitle, tipTextArea.removeFromTop (PinkXP::ui (18)),
                                         juce::Justification::centredLeft, tipTitleFont);
         g.setColour (guideInk.withAlpha (0.82f));
-        PinkXP::SymbolGlyphs::drawText (g, tipBody, tipTextArea,
+        drawConsoleLabel (g, tipBody, tipTextArea,
                                         juce::Justification::centredLeft, tipBodyFont);
 
         const auto opts = PinkXP::getWallpaperOptions();
@@ -1490,7 +1519,7 @@ private:
             const auto s = y2k::tr (key);
             const auto f = PinkXP::SymbolGlyphs::getFont (s, 10.5f, juce::Font::bold);
             g.setColour (bodyInk);
-            PinkXP::SymbolGlyphs::drawText (g, s, { pad, y, innerW, PinkXP::ui (16) },
+            drawConsoleLabel (g, s, { pad, y, innerW, PinkXP::ui (16) },
                                             juce::Justification::centredLeft, f);
         };
 
@@ -1541,8 +1570,8 @@ private:
             const auto textCol  = en ? bodyInk : bodyInk.withAlpha (0.45f);
 
             g.setColour (textCol);
-            PinkXP::SymbolGlyphs::drawText (g, lbl, sliders_[i].labelRect, juce::Justification::centredLeft, lblFont);
-            PinkXP::SymbolGlyphs::drawText (g, val, sliders_[i].valueRect, juce::Justification::centredRight, valFont);
+            drawConsoleLabel (g, lbl, sliders_[i].labelRect, juce::Justification::centredLeft, lblFont);
+            drawConsoleLabel (g, val, sliders_[i].valueRect, juce::Justification::centredRight, valFont);
 
             const auto trk = sliders_[i].trackRect;
             PinkXP::drawSunken (g, trk, PinkXP::content);
@@ -1560,7 +1589,9 @@ private:
             const int travel = juce::jmax (1, inner.getWidth() - thumbW);
             const int thumbX = inner.getX() + (int) std::lround ((float) travel * norm);
             const juce::Rectangle<int> thumb (thumbX, trk.getCentreY() - thumbH / 2, thumbW, thumbH);
-            if (activeSliderIdx_ == i)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawGrip (g, thumb, PinkXP::btnFace, false, activeSliderIdx_ == i);
+            else if (activeSliderIdx_ == i)
                 PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
             else
                 PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
@@ -1590,8 +1621,12 @@ private:
             }
             const int boxSz = juce::jmax (12, PinkXP::ui (13));
             const juce::Rectangle<int> box (rc.getX() + 2, rc.getCentreY() - boxSz / 2, boxSz, boxSz);
-            PinkXP::drawSunken (g, box, toggleVals[i] ? PinkXP::sel : PinkXP::content);
-            if (toggleVals[i])
+            const bool device = PinkXP::Millennium::enabled();
+            if (device)
+                y2k::ui::devicePanel::checkBox (g, box, toggleVals[i], hoveredBtnId_ == kBtnToggleBase + i);
+            else
+                PinkXP::drawSunken (g, box, toggleVals[i] ? PinkXP::sel : PinkXP::content);
+            if (!device && toggleVals[i])
             {
                 g.setColour (PinkXP::readableInkOn (PinkXP::sel));
                 const float x0 = (float) box.getX() + (float) boxSz * 0.20f;
@@ -1609,16 +1644,21 @@ private:
             g.setColour (hoveredBtnId_ == kBtnToggleBase + i
                          ? PinkXP::readableInkOn (PinkXP::face.overlaidWith (PinkXP::pink100.withAlpha (0.45f)))
                          : bodyInk);
-            PinkXP::SymbolGlyphs::drawText (g, lbl,
+            drawConsoleLabel (g, lbl,
                                             rc.withTrimmedLeft (box.getRight() - rc.getX() + PinkXP::ui (6)),
                                             juce::Justification::centredLeft, f);
         }
 
         // 6) 底部分隔硬线 + [恢复默认] + [收起为悬浮球] + [退出壁纸模式]
-        g.setColour (PinkXP::shdw);
-        g.fillRect (pad, footerSepY_, innerW, 1);
-        g.setColour (PinkXP::hl);
-        g.fillRect (pad, footerSepY_ + 1, innerW, 1);
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawDivider (g, { pad, footerSepY_, innerW, 2 }, PinkXP::face);
+        else
+        {
+            g.setColour (PinkXP::shdw);
+            g.fillRect (pad, footerSepY_, innerW, 1);
+            g.setColour (PinkXP::hl);
+            g.fillRect (pad, footerSepY_ + 1, innerW, 1);
+        }
 
         paintPixelButton (g, resetBtnRect_, y2k::tr ("Reset Wallpaper Options"),
                           kBtnResetDefaults, false, false,

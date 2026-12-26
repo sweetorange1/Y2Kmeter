@@ -6,6 +6,9 @@
 #include "OnboardingFlow.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/DevicePanel.h"
+#include "source/ui/ModuleWorkspace.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -626,9 +629,26 @@ void drawScenarioPixelIcon (juce::Graphics& g,
                             Scenario scenario,
                             bool highlighted)
 {
-    const auto primary = PinkXP::ink;
+    const bool device = PinkXP::Millennium::enabled();
+    const auto tile = highlighted ? PinkXP::pink50 : PinkXP::face;
+    const auto primary = device ? PinkXP::readableInkOn (tile) : PinkXP::ink;
     const auto accent  = highlighted ? PinkXP::sel : PinkXP::pink500;
-    const auto hi      = PinkXP::chartAnchor;
+    const auto hi      = device ? y2k::ui::devicePanel::detail (tile) : PinkXP::chartAnchor;
+
+    if (device)
+    {
+        using namespace PinkXP::Millennium;
+        const auto icon = area.reduced (2);
+        switch (scenario)
+        {
+            case Scenario::musicDesk: return drawGlyph (g, icon, Glyph::note, primary, hi);
+            case Scenario::pixelPet: return drawModuleMark (g, icon, ModuleType::virtuPet, primary, tile);
+            case Scenario::proAudio: return drawGlyph (g, icon, Glyph::gain, primary, hi);
+            case Scenario::streamOverlay: return drawGlyph (g, icon, Glyph::backdrop, primary, hi);
+            case Scenario::dawRecording: return drawModuleMark (g, icon, ModuleType::recorder, primary, tile);
+            default: return;
+        }
+    }
 
     switch (scenario)
     {
@@ -746,14 +766,17 @@ void drawScenarioMiniPreview (juce::Graphics& g,
     if (area.getWidth() < 40 || area.getHeight() < 20)
         return;
 
-    const juce::Colour crtBg      (0xff190b15);
-    const juce::Colour crtPanel   (0xff261121);
-    const juce::Colour neonPink   = highlighted ? PinkXP::sel : PinkXP::pink400;
-    const juce::Colour neonSoft   = PinkXP::pink200;
-    const juce::Colour neonCyan   (0xff52f2ff);
-    const juce::Colour neonGreen  (0xff38e86b);
-    const juce::Colour neonYellow (0xffffd84a);
-    const juce::Colour lineDim    = PinkXP::shdw.withAlpha (0.55f);
+    const bool device = PinkXP::Millennium::enabled();
+    const auto crtBg = device ? PinkXP::content : juce::Colour (0xff190b15);
+    const auto crtPanel = device ? crtBg.interpolatedWith (PinkXP::face, .44f) : juce::Colour (0xff261121);
+    const auto neonPink = device ? PinkXP::Millennium::edgeInk (crtPanel)
+                                 : highlighted ? PinkXP::sel : PinkXP::pink400;
+    const auto neonSoft = device ? PinkXP::readableInkOn (crtPanel) : PinkXP::pink200;
+    const auto neonCyan = device ? y2k::ui::devicePanel::detail (crtPanel) : juce::Colour (0xff52f2ff);
+    const auto neonGreen = device ? PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, crtPanel, 3.f)
+                                  : juce::Colour (0xff38e86b);
+    const auto neonYellow = device ? neonCyan : juce::Colour (0xffffd84a);
+    const auto lineDim = (device ? neonPink : PinkXP::shdw).withAlpha (.55f);
 
     PinkXP::drawSunken (g, area, crtBg);
     auto inner = area.reduced (2);
@@ -788,7 +811,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             auto lcd = juce::Rectangle<int> (leftPane.getX() + 4, leftPane.getY() + 7,
                                              juce::jmax (44, (leftPane.getWidth() * 38) / 100),
                                              juce::jmax (14, leftPane.getHeight() - 16));
-            g.setColour (juce::Colour (0xff0b050b));
+            g.setColour (device ? crtBg : juce::Colour (0xff0b050b));
             g.fillRect (lcd);
             g.setColour (neonGreen);
             // Pixel-exact 3x5 bitmap digits "02:47" (zero ambiguity)
@@ -845,7 +868,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             }
 
             // Right: MilkDrop concentric pixel frames + horizon bars
-            g.setColour (juce::Colour (0xff120824));
+            g.setColour (device ? crtBg : juce::Colour (0xff120824));
             g.fillRect (rightPane);
             g.setColour (lineDim);
             g.drawRect (rightPane, 1);
@@ -874,7 +897,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
         case Scenario::pixelPet:
         {
             // Retro desktop sky + bottom taskbar + dancing pixel VirtuPet + music notes
-            g.setColour (juce::Colour (0xff23132b));
+            g.setColour (device ? crtBg : juce::Colour (0xff23132b));
             g.fillRect (inner);
             // Subtle pixel starfield dots
             g.setColour (neonSoft.withAlpha (0.45f));
@@ -921,7 +944,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
                 {
                     const char ch = kPet[r][c];
                     if (ch == '.') continue;
-                    g.setColour (ch == '#' ? juce::Colour (0xff12040d)
+                    g.setColour (ch == '#' ? (device ? crtPanel : juce::Colour (0xff12040d))
                                : ch == 'R' ? neonPink
                                            : neonSoft);
                     g.fillRect (petX + c * px, petY + r * px, px, px);
@@ -1004,8 +1027,14 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             {
                 const int bh = juce::jmax (2, (maxBH * kSpec[b % 16]) / 100);
                 const int bx = bay2.getX() + 4 + b * step;
-                g.setColour (neonPink);
-                g.fillRect (bx, bay2.getBottom() - 3 - bh, juce::jmax (2, step - 2), bh);
+                const juce::Rectangle<int> bin (bx, bay2.getBottom() - 3 - bh, juce::jmax (2, step - 2), bh);
+                if (device)
+                    PinkXP::Millennium::drawCell (g, bin, neonPink, true);
+                else
+                {
+                    g.setColour (neonPink);
+                    g.fillRect (bin);
+                }
                 g.setColour (neonSoft);
                 g.fillRect (bx, bay2.getBottom() - 5 - bh, juce::jmax (2, step - 2), 1);
             }
@@ -1041,7 +1070,8 @@ void drawScenarioMiniPreview (juce::Graphics& g,
                 for (int x = ix; x < ix + iw; x += cell)
                 {
                     const bool odd = (((x - ix) / cell) + ((y - iy) / cell)) & 1;
-                    g.setColour (odd ? juce::Colour (0xff271d29) : juce::Colour (0xff1a121c));
+                    g.setColour (device ? (odd ? crtBg : crtBg.interpolatedWith (neonSoft, .10f))
+                                        : (odd ? juce::Colour (0xff271d29) : juce::Colour (0xff1a121c)));
                     g.fillRect (x, y, cell, cell);
                 }
             }
@@ -1054,7 +1084,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
 
             // Centered horizontal OBS audio bar
             auto bar = juce::Rectangle<int> (ix + 13, iy + 5, iw - 17, ih - 10);
-            g.setColour (juce::Colour (0xff140914));
+            g.setColour (device ? crtPanel : juce::Colour (0xff140914));
             g.fillRect (bar);
             g.setColour (neonPink);
             g.drawRect (bar, 1);
@@ -1137,7 +1167,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             const int rw = juce::jmax (36, ix + iw - rx - 3);
             const int cardH = juce::jmax (16, (ih - 8) * 56 / 100);
             auto tc = juce::Rectangle<int> (rx, iy + 3, rw, cardH);
-            g.setColour (juce::Colour (0xff140914));
+            g.setColour (device ? crtPanel : juce::Colour (0xff140914));
             g.fillRect (tc);
             g.setColour (neonPink);
             g.drawRect (tc, 1);
@@ -1152,7 +1182,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             const int tw = juce::jmax (12, tc.getRight() - tx - 3);
             g.setColour (neonGreen);
             g.fillRect (tx, tc.getY() + 3, juce::jmin (tw, 24), 3);
-            g.setColour (juce::Colours::white);
+            g.setColour (device ? neonSoft : juce::Colours::white);
             g.fillRect (tx, tc.getY() + 8, juce::jmin (tw, 42), 2);
             g.setColour (neonSoft);
             g.fillRect (tc.getRight() - juce::jmin (tw, 26) - 2, tc.getBottom() - 5, juce::jmin (tw, 26), 2);
@@ -1659,10 +1689,8 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
                                               badgeW, badgeH);
         topRow.removeFromRight (badgeW + PinkXP::ui (6));
 
-        g.setColour (active ? PinkXP::sel : PinkXP::face);
-        g.fillRect (keyBadge);
-        g.setColour (PinkXP::dark);
-        g.drawRect (keyBadge, 1);
+        y2k::ui::devicePanel::panel (g, keyBadge, active ? PinkXP::sel : PinkXP::face, PinkXP::dark,
+                                     1, PinkXP::Millennium::Relief::raised);
         g.setColour (active ? PinkXP::selInk : PinkXP::ink);
         PinkXP::SymbolGlyphs::drawText (g, "[" + juce::String (i + 1) + "]", keyBadge,
                                         juce::Justification::centred, keyFont);
@@ -1702,10 +1730,9 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         auto goBox = tagsRow.removeFromRight (goW);
         tagsRow.removeFromRight (PinkXP::ui (4));
 
-        g.setColour (active ? PinkXP::sel : PinkXP::btnFace);
-        g.fillRect (goBox);
-        g.setColour (active ? PinkXP::dark : PinkXP::shdw);
-        g.drawRect (goBox, 1);
+        y2k::ui::devicePanel::panel (g, goBox, active ? PinkXP::sel : PinkXP::btnFace,
+                                     active ? PinkXP::dark : PinkXP::shdw, 1,
+                                     pressed ? PinkXP::Millennium::Relief::pressed : PinkXP::Millennium::Relief::raised);
         g.setColour (active ? PinkXP::selInk : PinkXP::ink);
         PinkXP::SymbolGlyphs::drawText (g, goText, goBox, juce::Justification::centred, tagFont);
 
@@ -1715,11 +1742,9 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         {
             const auto& chip  = tagLayout.rects[(size_t) ti];
             const auto& label = tagLayout.labels[(size_t) ti];
-            g.setColour (active ? PinkXP::face : PinkXP::pink50);
-            g.fillRect (chip);
-            g.setColour (PinkXP::shdw);
-            g.drawRect (chip, 1);
-            g.setColour (PinkXP::ink);
+            const auto chipBase = active ? PinkXP::face : PinkXP::pink50;
+            y2k::ui::devicePanel::panel (g, chip, chipBase, PinkXP::shdw);
+            g.setColour (PinkXP::Millennium::enabled() ? PinkXP::readableInkOn (chipBase) : PinkXP::ink);
             PinkXP::SymbolGlyphs::drawText (g, label, chip, juce::Justification::centred, tagLayout.font);
         }
     }
@@ -1734,7 +1759,9 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
                                              optRow.getCentreY() - boxSz / 2,
                                              boxSz, boxSz);
 
-        if (autostartChecked_)
+        if (PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::checkBox (g, checkBox, autostartChecked_, autostartHovered_);
+        else if (autostartChecked_)
         {
             // 高对比实心主题色勾选盒 + 粗体 2px 高反差硬边缘像素对勾（100% & 150% DPI 均一眼可辨）
             g.setColour (autostartHovered_ ? PinkXP::pink400 : PinkXP::sel);
@@ -2577,7 +2604,9 @@ void OnboardingCoachOverlay::drawSpotlight (juce::Graphics& g) const
             g.drawDashedLine ({ x1, y1, x0, y1 }, dash, 2, 2.0f);
             g.drawDashedLine ({ x0, y1, x0, y0 }, dash, 2, 2.0f);
 
-            if (hl.getWidth() >= 24 && hl.getHeight() >= 24)
+            if (PinkXP::Millennium::enabled() && hl.getWidth() >= 24 && hl.getHeight() >= 24)
+                PinkXP::Millennium::drawFrame (g, hl.reduced (1), PinkXP::face, PinkXP::Millennium::Relief::raised);
+            else if (hl.getWidth() >= 24 && hl.getHeight() >= 24)
                 PinkXP::drawPixelCorners (g, hl.reduced (1), PinkXP::pink300, 6, 2);
         }
     }
@@ -2600,8 +2629,14 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
     const auto lb = getLangButtonBounds();
     auto titleRow = juce::Rectangle<int> (inner.getX(), inner.getY(),
                                           inner.getWidth(), juce::jmax (PinkXP::ui (20), cb.getHeight() + 2));
-    g.setColour (PinkXP::sel);
-    g.fillRect (titleRow);
+    const auto device = PinkXP::Millennium::enabled();
+    if (device)
+        PinkXP::Millennium::drawBand (g, titleRow, false, titleRow.getWidth());
+    else
+    {
+        g.setColour (PinkXP::sel);
+        g.fillRect (titleRow);
+    }
     g.setColour (PinkXP::dark);
     g.fillRect (titleRow.getX(), titleRow.getBottom(), titleRow.getWidth(), 1);
 
@@ -2616,6 +2651,11 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
     for (int i = 0; i < pipCnt; ++i)
     {
         const juce::Rectangle<int> pip (pipsX + i * (pipSz + pipGap), pipsY, pipSz, pipSz);
+        if (device)
+        {
+            PinkXP::Millennium::drawCell (g, pip, PinkXP::Millennium::titleInk(), i <= descriptor_.stepIndex);
+            continue;
+        }
         g.setColour (i <= descriptor_.stepIndex ? PinkXP::selInk : PinkXP::sel.darker (0.35f));
         g.fillRect (pip);
         g.setColour (PinkXP::dark);
@@ -2623,7 +2663,7 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
     }
 
     auto titleTextArea = titleRow.withRight (pipsX - PinkXP::ui (6)).reduced (PinkXP::ui (4), 0);
-    g.setColour (PinkXP::selInk);
+    g.setColour (device ? PinkXP::Millennium::titleInk() : PinkXP::selInk);
     PinkXP::SymbolGlyphs::drawText (g, y2k::tr (descriptor_.titleKey), titleTextArea,
                                     juce::Justification::centredLeft,
                                     PinkXP::getFont (9.5f, juce::Font::bold));
@@ -2696,14 +2736,19 @@ void OnboardingCoachOverlay::drawConfirmSkipDialog (juce::Graphics& g) const
 
     auto inner    = dlg.reduced (PinkXP::ui (6));
     auto titleRow = inner.removeFromTop (PinkXP::ui (20));
-    g.setColour (PinkXP::sel);
-    g.fillRect (titleRow);
-    g.setColour (PinkXP::dark);
-    g.fillRect (titleRow.getX(), titleRow.getBottom(), titleRow.getWidth(), 1);
-    g.setColour (PinkXP::selInk);
-    PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("SKIP GUIDE?"), titleRow.reduced (PinkXP::ui (4), 0),
-                                    juce::Justification::centredLeft,
-                                    PinkXP::getFont (9.5f, juce::Font::bold));
+    if (PinkXP::Millennium::enabled())
+        PinkXP::drawPinkTitleBar (g, titleRow, y2k::tr ("SKIP GUIDE?"), 9.5f);
+    else
+    {
+        g.setColour (PinkXP::sel);
+        g.fillRect (titleRow);
+        g.setColour (PinkXP::dark);
+        g.fillRect (titleRow.getX(), titleRow.getBottom(), titleRow.getWidth(), 1);
+        g.setColour (PinkXP::selInk);
+        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("SKIP GUIDE?"), titleRow.reduced (PinkXP::ui (4), 0),
+                                        juce::Justification::centredLeft,
+                                        PinkXP::getFont (9.5f, juce::Font::bold));
+    }
 
     auto cancelBtn = getConfirmBtnBounds (0);
     auto skipBtn   = getConfirmBtnBounds (1);

@@ -3,6 +3,7 @@
 //   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
 // ============================================================================
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/WorkshopBrowserWindow.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/preset/DeskShortCode.h"
@@ -280,6 +281,9 @@ namespace
         void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
         {
             const bool focused = ed.hasKeyboardFocus (true);
+            if (PinkXP::Millennium::enabled())
+                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
+                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
             const auto col = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
                                                     : juce::TextEditor::outlineColourId);
             g.setColour (col);
@@ -296,7 +300,8 @@ namespace
         const auto bg = PinkXP::content;
         const auto fg = PinkXP::readableInkOn (bg);
         const auto& tokens = PinkXP::getSkinTokens();
-        const auto outline = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+        const auto outline = PinkXP::Millennium::enabled() ? PinkXP::Millennium::edgeInk (bg)
+                             : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                               || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                                  ? PinkXP::skinHairlineOn (bg, 0.28f)
                              : (tokens.frameStyle == PinkXP::FrameStyle::neonTube
@@ -488,7 +493,13 @@ namespace
                 const bool hovered = (i == hoverIndex_);
                 const auto fill = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.12f)
                                           : PinkXP::btnFace;
-                if (PinkXP::Liquid::enabled())
+                if (PinkXP::Millennium::enabled())
+                {
+                    PinkXP::Millennium::drawKey (g, card, fill, PinkXP::Millennium::Relief::raised);
+                    if (hovered)
+                        y2k::ui::devicePanel::rule (g, card.withHeight (5).reduced (6, 0), fill);
+                }
+                else if (PinkXP::Liquid::enabled())
                     PinkXP::Liquid::drawPopupPanel (g, card, fill, hovered ? PinkXP::sel : PinkXP::accent2, hovered ? 2 : 0);
                 else
                     PinkXP::drawDialogButton (g, card, fill, PinkXP::sel, hovered ? 2 : 0, false);
@@ -524,10 +535,7 @@ namespace
                 const int kindW = juce::jlimit (46, thumbRect.getWidth() / 2,
                                                 (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, kindText)) + 12);
                 const juce::Rectangle<int> kindBadge (thumbRect.getX() + 4, thumbRect.getY() + 4, kindW, 17);
-                g.setColour (PinkXP::sel);
-                g.fillRect (kindBadge);
-                g.setColour (PinkXP::dark);
-                g.drawRect (kindBadge, 1);
+                y2k::ui::devicePanel::panel (g, kindBadge, PinkXP::sel, PinkXP::dark);
                 g.setColour (PinkXP::readableInkOn (PinkXP::sel));
                 g.setFont (badgeFont);
                 g.drawText (kindText, kindBadge, juce::Justification::centred, false);
@@ -576,10 +584,7 @@ namespace
                                                   (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, stateText)) + 10);
                     const juce::Rectangle<int> stBadge (thumbRect.getRight() - stW - 4, thumbRect.getY() + 4, stW, 17);
                     stateBadgeLeft = stBadge.getX() - 4;
-                    g.setColour (stateBg);
-                    g.fillRect (stBadge);
-                    g.setColour (PinkXP::dark);
-                    g.drawRect (stBadge, 1);
+                    y2k::ui::devicePanel::panel (g, stBadge, stateBg, PinkXP::dark);
                     g.setColour (PinkXP::readableInkOn (stateBg));
                     g.setFont (badgeFont);
                     g.drawText (stateText, stBadge, juce::Justification::centred, false);
@@ -604,10 +609,7 @@ namespace
                     if (featW >= 42)
                     {
                         const juce::Rectangle<int> featBadge (kindBadge.getRight() + 4, thumbRect.getY() + 4, featW, 17);
-                        g.setColour (PinkXP::warn);
-                        g.fillRect (featBadge);
-                        g.setColour (PinkXP::dark);
-                        g.drawRect (featBadge, 1);
+                        y2k::ui::devicePanel::panel (g, featBadge, PinkXP::warn, PinkXP::dark);
                         g.setColour (PinkXP::readableInkOn (PinkXP::warn));
                         g.setFont (badgeFont);
                         g.drawText (featText, featBadge, juce::Justification::centred, true);
@@ -627,10 +629,7 @@ namespace
                         const int gw = juce::jlimit (48, thumbRect.getWidth() - 56,
                                                      (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, geoText)) + 10);
                         const juce::Rectangle<int> geoBadge (pillX, pillY, gw, 15);
-                        g.setColour (PinkXP::dark.withAlpha (0.86f));
-                        g.fillRect (geoBadge);
-                        g.setColour (PinkXP::hl.withAlpha (0.65f));
-                        g.drawRect (geoBadge, 1);
+                        y2k::ui::devicePanel::panel (g, geoBadge, PinkXP::dark.withAlpha (0.86f), PinkXP::hl.withAlpha (0.65f));
                         g.setColour (juce::Colours::white);
                         g.setFont (badgeFont);
                         g.drawText (geoText, geoBadge, juce::Justification::centred, true);
@@ -642,10 +641,7 @@ namespace
                         const int sw = juce::jlimit (36, thumbRect.getRight() - 4 - pillX,
                                                      (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, skTxt)) + 8);
                         const juce::Rectangle<int> skBadge (pillX, pillY, sw, 15);
-                        g.setColour (PinkXP::accent2);
-                        g.fillRect (skBadge);
-                        g.setColour (PinkXP::dark);
-                        g.drawRect (skBadge, 1);
+                        y2k::ui::devicePanel::panel (g, skBadge, PinkXP::accent2, PinkXP::dark);
                         g.setColour (PinkXP::readableInkOn (PinkXP::accent2));
                         g.setFont (badgeFont);
                         g.drawText (skTxt, skBadge, juce::Justification::centred, true);

@@ -1,5 +1,6 @@
 #include "source/ui/modules/PhaseModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1071,7 +1072,9 @@ void PhaseModule::buildGlSnapshot()
                 appendGridLine (glStaticBgVerts_, cx - R, cy - R, cx, cy, false, PinkXP::pink300);
                 appendGridLine (glStaticBgVerts_, cx + R, cy - R, cx, cy, false, PinkXP::pink300);
 
-                if (isChrome)
+                if (PinkXP::Millennium::Scale::enabled())
+                    PinkXP::Millennium::Scale::diamond (glStaticBgVerts_, cx, cy, R);
+                else if (isChrome)
                 {
                     const auto etchTickC = PinkXP::hl.interpolatedWith (PinkXP::ink, darkBg ? 0.30f : 0.45f)
                                                .withAlpha (darkBg ? 0.34f : 0.28f);
@@ -1706,6 +1709,11 @@ void PhaseModule::buildGlSnapshot()
                     appendDisc (snap->vertices, cx, cy, 2.2f, chromaKey ? PinkXP::dark : PinkXP::content, 16);
                     appendDisc (snap->vertices, cx, cy, 0.70f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.45f), 10);
                 }
+                else if (PinkXP::Millennium::Scale::enabled())
+                {
+                    appendDisc (snap->vertices, cx, cy, 3.8f, PinkXP::sel, 20);
+                    PinkXP::Millennium::Scale::mark (snap->vertices, cx, cy, PinkXP::selInk);
+                }
                 else
                 {
                     const float hubOuter = isModern ? 3.4f : 3.8f;
@@ -2217,6 +2225,12 @@ void PhaseModule::drawCorrDial(juce::Graphics& g, juce::Rectangle<int> area) con
         g.setColour(PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.45f));
         g.fillEllipse(cx - 0.70f, cy - 0.70f, 1.4f, 1.4f);
     }
+    else if (PinkXP::Millennium::Scale::enabled())
+    {
+        g.setColour (PinkXP::sel);
+        g.fillEllipse (cx - 3.8f, cy - 3.8f, 7.6f, 7.6f);
+        PinkXP::Millennium::Scale::mark (g, cx, cy, PinkXP::selInk);
+    }
     else
     {
         const float hubOuter = isModern ? 3.4f : 3.8f;
@@ -2484,7 +2498,9 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
             PinkXP::Craft::drawGridLine(sg, cx - R, cy - R, cx, cy, false, PinkXP::pink300);
             PinkXP::Craft::drawGridLine(sg, cx + R, cy - R, cx, cy, false, PinkXP::pink300);
 
-            if (isChrome)
+            if (PinkXP::Millennium::Scale::enabled())
+                PinkXP::Millennium::Scale::diamond (sg, cx, cy, R);
+            else if (isChrome)
             {
                 const auto etchTickC = PinkXP::hl.interpolatedWith(PinkXP::ink, darkBg ? 0.30f : 0.45f)
                                            .withAlpha(darkBg ? 0.34f : 0.28f);

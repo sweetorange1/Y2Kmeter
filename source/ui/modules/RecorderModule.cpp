@@ -3,6 +3,7 @@
 #include "source/ui/modules/RecorderModule.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
@@ -617,6 +618,14 @@ void RecorderModule::CtrlWheelPassThroughSlider::paint (juce::Graphics& g)
     if (x > start) roundBox (g, {start, y - t, x - start, t * 2}, float (t), hi);
     for (int i = 0; i <= 4; ++i)
         rect (g, {start + (end - start) * i / 4, y + 2 * t + 1, 1, i % 4 == 0 ? 2 * t : t}, base.withAlpha (.46f));
+    if (PinkXP::Millennium::enabled ())
+    {
+        const auto cap = isMouseOverOrDragging () || hasKeyboardFocus (false)
+                             ? mix (PinkXP::btnFace, hi, .3f) : PinkXP::btnFace;
+        const auto grip = Box (juce::jmin (b.getWidth (), PinkXP::ui (12)),
+                               juce::jmin (b.getHeight (), PinkXP::ui (16))).withCentre ({x, y});
+        return PinkXP::Millennium::drawGrip (g, grip.constrainedWithin (b), cap, false, isMouseButtonDown ());
+    }
     circle (g, float (x), float (y), size, hi);
     circle (g, float (x), float (y), size * (isMouseButtonDown () ? .28f : .42f), bg);
     if (isMouseOver () || hasKeyboardFocus (false)) rim (g, float (x), float (y), size + 1.f, hi.withAlpha (.65f));
@@ -737,19 +746,33 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         {
             auto chip = r.formatChip;
             const float radius = 2.f * density;
-            roundBox (g, chip, radius, main.withAlpha (formatChipHovered_ ? .17f : .075f));
-            g.setColour (formatChipHovered_ ? main : main.withAlpha (.34f));
-            g.drawRoundedRectangle (chip.toFloat ().reduced (.5f), radius, .9f);
+            const bool device = PinkXP::Millennium::enabled ();
+            const auto chipFace = formatChipHovered_ ? mix (PinkXP::btnFace, PinkXP::sel, .26f) : PinkXP::btnFace;
+            const auto chipInk = device ? PinkXP::readableInkOn (chipFace) : main;
+            if (device)
+                PinkXP::Millennium::drawKey (g, chip, chipFace, PinkXP::Millennium::Relief::raised);
+            else
+            {
+                roundBox (g, chip, radius, main.withAlpha (formatChipHovered_ ? .17f : .075f));
+                g.setColour (formatChipHovered_ ? main : main.withAlpha (.34f));
+                g.drawRoundedRectangle (chip.toFloat ().reduced (.5f), radius, .9f);
+            }
             const int pad = jmin (chip.getWidth () / 5, PinkXP::ui (13));
             auto arrow = chip.removeFromRight (pad);
             micro (g, chip.reduced (1, 0), formatBadgeText (recorder.getOutputFormat ()),
-                   jmin (13.5f * density, float (chip.getHeight ()) * .85f), main);
-            const float ax = float (arrow.getCentreX ()), ay = float (arrow.getCentreY ()), radiusX = .28f * pad;
-            Path p;
-            p.addTriangle (ax - radiusX, ay - radiusX * .5f, ax + radiusX, ay - radiusX * .5f, ax,
-                           ay + radiusX * .7f);
-            g.setColour (muted);
-            g.fillPath (p);
+                   jmin (13.5f * density, float (chip.getHeight ()) * .85f), chipInk);
+            if (device)
+                PinkXP::Millennium::drawGlyph (g, arrow.withTrimmedRight (2), PinkXP::Millennium::Glyph::down,
+                                               chipInk, chipInk);
+            else
+            {
+                const float ax = float (arrow.getCentreX ()), ay = float (arrow.getCentreY ()), radiusX = .28f * pad;
+                Path p;
+                p.addTriangle (ax - radiusX, ay - radiusX * .5f, ax + radiusX, ay - radiusX * .5f, ax,
+                               ay + radiusX * .7f);
+                g.setColour (muted);
+                g.fillPath (p);
+            }
         }
         if (taking)
         {

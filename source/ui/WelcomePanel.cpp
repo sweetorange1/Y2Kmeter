@@ -1,4 +1,5 @@
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/PopupChrome.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -81,8 +82,15 @@ namespace
         path.startNewSubPath (x - d, y - d);
         path.lineTo (x, y);
         path.lineTo (x - d, y + d);
-        g.strokePath (path, juce::PathStrokeType (juce::jmax (1.3f, h * .055f),
-                                                  juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (Millennium::enabled())
+        {
+            juce::Graphics::ScopedSaveState saved (g);
+            y2k::ui::devicePanel::glyph (g, a.toNearestInt(), Millennium::Glyph::next,
+                                         pen, y2k::ui::devicePanel::detail (field));
+        }
+        else
+            g.strokePath (path, juce::PathStrokeType (juce::jmax (1.3f, h * .055f),
+                                                      juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         if (focus && ! PinkXP::Desktop::enabled())
         {
@@ -108,9 +116,14 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
     {
         auto box = r.removeFromLeft (juce::jmin (PinkXP::ui (20), r.getHeight())).reduced (2, 0);
         box = box.withSizeKeepingCentre (box.getWidth(), box.getWidth());
-        g.setColour (PinkXP::ink);
-        g.drawRect (box, hover ? 2 : 1);
-        if (getToggleState())
+        if (PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::checkBox (g, box, getToggleState(), hover || down);
+        else
+        {
+            g.setColour (PinkXP::ink);
+            g.drawRect (box, hover ? 2 : 1);
+        }
+        if (getToggleState() && ! PinkXP::Millennium::enabled())
         {
             const auto c = box.toFloat().getCentre();
             g.drawLine (c.x - 4, c.y, c.x - 1, c.y + 3, 1.8f);
@@ -122,11 +135,17 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
         auto field = PinkXP::sel.interpolatedWith (PinkXP::selInk, down ? .2f : hover ? .09f : .0f);
         g.setColour (field);
         auto skin = PinkXP::getCurrentSkin();
-        if (skin == PinkXP::SkinId::glass || (skin == PinkXP::SkinId::chrome && PinkXP::getSkinVariant (skin) == 1))
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawKey (g, r, field, PinkXP::Millennium::Relief::pressed);
+        else if (skin == PinkXP::SkinId::glass || (skin == PinkXP::SkinId::chrome && PinkXP::getSkinVariant (skin) == 1))
             g.fillRoundedRectangle (r.toFloat(), r.getHeight() * .45f);
         else
             g.fillRect (r);
-        if (! primary)
+        if (! primary && PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::glyph (g, r.removeFromLeft (juce::jmin (28, r.getWidth() / 7)),
+                                         PinkXP::Millennium::Glyph::tick, PinkXP::readableInkOn (field),
+                                         y2k::ui::devicePanel::detail (field));
+        else if (! primary)
         {
             auto mark = r.removeFromLeft (juce::jmin (28, r.getWidth() / 7)).toFloat().getCentre();
             g.setColour (PinkXP::selInk);
@@ -186,10 +205,20 @@ public:
         const auto rim = selected ? accent : hover || showingNavigationFocus()
                                             ? PinkXP::ink : PinkXP::ink.withAlpha (.36f);
         g.setColour (rim);
-        g.drawRect (bounds, selected ? 2 : 1);
+        if (PinkXP::Millennium::enabled())
+        {
+            PinkXP::Millennium::drawFrame (g, bounds, PinkXP::face, selected ? PinkXP::Millennium::Relief::pressed
+                                                                               : PinkXP::Millennium::Relief::raised);
+            if (hover || showingNavigationFocus() || selected)
+                g.drawRect (bounds.reduced (2), 1);
+        }
+        else
+            g.drawRect (bounds, selected ? 2 : 1);
         auto r = bounds.reduced (3);
         if (palette != nullptr)
         {
+            if (PinkXP::Millennium::enabled())
+                return PinkXP::Millennium::drawSwatch (g, r, palette->swatch, selected, hover || showingNavigationFocus());
             g.setColour (palette->swatch);
             g.fillRect (r);
             if (selected)
@@ -206,7 +235,10 @@ public:
         g.setColour (selected ? PinkXP::sel : PinkXP::ink.withAlpha (down ? .22f : hover ? .15f : .055f));
         g.fillRect (caption);
         const auto ink = selected ? PinkXP::selInk : PinkXP::ink;
-        if (selected)
+        if (selected && PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::glyph (g, caption.removeFromRight (juce::jmin (16, caption.getWidth() / 6)),
+                                         PinkXP::Millennium::Glyph::tick, ink, y2k::ui::devicePanel::detail (PinkXP::sel));
+        else if (selected)
         {
             const auto mark = caption.removeFromRight (juce::jmin (16, caption.getWidth() / 6)).toFloat();
             const auto c = mark.getCentre();
@@ -553,7 +585,10 @@ void WelcomePanel::paint (juce::Graphics& g)
             auto slot = progress.withWidth (progress.getWidth() / 3 - unit (6))
                 .translated (progress.getWidth() * index / 3, 0);
             g.setColour (index == 0 ? PinkXP::sel : PinkXP::ink.withAlpha (.25f));
-            g.fillRect (slot.removeFromBottom (unit (3)));
+            if (PinkXP::Millennium::enabled() && index == 0)
+                y2k::ui::devicePanel::rule (g, slot.removeFromBottom (unit (3)).expanded (0, 1), PinkXP::face);
+            else
+                g.fillRect (slot.removeFromBottom (unit (3)));
             label (g, "0" + juce::String (index + 1) + "   " + text, slot, 10.f, PinkXP::ink);
             ++index;
         }
@@ -604,7 +639,10 @@ void WelcomePanel::drawMeter (juce::Graphics& g)
     g.setColour (surface);
     g.fillRect (meter);
     g.setColour (text.withAlpha (.2f));
-    g.drawRect (meter);
+    if (PinkXP::Millennium::enabled())
+        PinkXP::Millennium::drawFrame (g, meter, surface, PinkXP::Millennium::Relief::recessed);
+    else
+        g.drawRect (meter);
     auto r = meter.reduced (unit (13), unit (8));
     auto status = r.removeFromTop (unit (24));
     auto device = status.removeFromRight (status.getWidth() * 42 / 100);
@@ -627,7 +665,9 @@ void WelcomePanel::drawMeter (juce::Graphics& g)
             const int x = line.getX() + line.getWidth() * i / n;
             const int end = line.getX() + line.getWidth() * (i + 1) / n;
             const Rect cell { x, line.getY() + unit (3), juce::jmax (1, end - x - unit (2)), h - unit (6) };
-            if (i < lit)
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawCell (g, cell, i < lit ? (i >= n - 2 ? peak : signal) : idle, true);
+            else if (i < lit)
                 PinkXP::Craft::drawMeterCell (g, cell, i >= n - 2 ? peak : signal, true);
             else
             {

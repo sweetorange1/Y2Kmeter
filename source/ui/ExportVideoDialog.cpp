@@ -1,4 +1,5 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
@@ -91,7 +92,8 @@ void drawCraftBtn (juce::Graphics& g,
     if (rc.isEmpty())
         return;
 
-    const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
+    const bool isPixelBevel = ! PinkXP::Millennium::enabled()
+                           && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel;
     juce::Colour fill = PinkXP::btnFace;
     juce::Colour fg   = PinkXP::readableInkOn (fill);
     auto state        = PinkXP::ControlState::normal;
@@ -154,18 +156,12 @@ void drawStepCardHeader (juce::Graphics& g,
                          const juce::String& badgeNum,
                          const juce::String& titleText)
 {
-    g.setColour (PinkXP::content);
-    g.fillRect (cardRc);
-    g.setColour (PinkXP::dark);
-    g.drawRect (cardRc, 2);
+    y2k::ui::devicePanel::panel (g, cardRc, PinkXP::content, PinkXP::dark, 2);
 
     const int pad = PinkXP::ui (10);
     const int bh  = PinkXP::ui (18);
     const juce::Rectangle<int> badge (cardRc.getX() + pad, cardRc.getY() + PinkXP::ui (8), bh, bh);
-    g.setColour (PinkXP::sel);
-    g.fillRect (badge);
-    g.setColour (PinkXP::dark);
-    g.drawRect (badge, 1);
+    y2k::ui::devicePanel::panel (g, badge, PinkXP::sel, PinkXP::dark);
 
     g.setFont (PinkXP::getNoteFont (9.5f, juce::Font::bold));
     g.setColour (PinkXP::readableInkOn (PinkXP::sel));
@@ -1308,10 +1304,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
     }
 
     const auto bounds = getLocalBounds();
-    g.setColour (PinkXP::face);
-    g.fillRect (bounds);
-    g.setColour (PinkXP::dark);
-    g.drawRect (bounds, 2);
+    y2k::ui::devicePanel::panel (g, bounds, PinkXP::face, PinkXP::dark, 2, PinkXP::Millennium::Relief::raised);
 
     // Title bar
     PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Y2K METER // EXPORT BEAT VISUAL MV (MP4)"), 10.5f);
@@ -1581,8 +1574,14 @@ void ExportVideoContent::paint (juce::Graphics& g)
         const int fillW = juce::roundToInt (prog.fraction * (double) pInner.getWidth());
         if (fillW > 0)
         {
-            g.setColour (prog.completed ? PinkXP::ok : PinkXP::sel);
-            g.fillRect (pInner.withWidth (fillW));
+            const auto bar = prog.completed ? PinkXP::ok : PinkXP::sel;
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawCell (g, pInner.withWidth (fillW), bar, true);
+            else
+            {
+                g.setColour (bar);
+                g.fillRect (pInner.withWidth (fillW));
+            }
         }
 
         juce::String progText;
@@ -1624,13 +1623,14 @@ void ExportVideoContent::paint (juce::Graphics& g)
         const juce::Colour stBg = statusIsError_   ? PinkXP::danger.withAlpha (0.16f)
                                 : statusIsSuccess_ ? PinkXP::ok.withAlpha (0.16f)
                                                    : PinkXP::face;
-        g.setColour (stBg);
-        g.fillRect (statusStripRc_);
-        g.setColour (statusIsError_ ? PinkXP::danger : (statusIsSuccess_ ? PinkXP::ok : PinkXP::shdw));
-        g.drawRect (statusStripRc_, 1);
+        y2k::ui::devicePanel::status (g, statusStripRc_, stBg,
+                                     statusIsError_ ? PinkXP::danger : statusIsSuccess_ ? PinkXP::ok : PinkXP::shdw);
 
         g.setFont (PinkXP::getNoteFont (9.5f, (statusIsSuccess_ || statusIsError_) ? juce::Font::bold : juce::Font::plain));
-        g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::face));
+        const auto noticeInk = statusIsError_ ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::face);
+        g.setColour (PinkXP::Millennium::enabled()
+                         ? PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f)
+                         : noticeInk);
         g.drawText (displayStatus, statusStripRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
 
         if (busy)
@@ -1654,16 +1654,14 @@ void ExportVideoContent::paint (juce::Graphics& g)
     // ---- Right Column (or middle stacked card): Real-Time Export Video Preview Pane ----
     if (! previewCardRc_.isEmpty())
     {
-        g.setColour (PinkXP::content);
-        g.fillRect (previewCardRc_);
-        g.setColour (PinkXP::dark);
-        g.drawRect (previewCardRc_, 2);
+        y2k::ui::devicePanel::panel (g, previewCardRc_, PinkXP::content, PinkXP::dark, 2);
 
         const bool isComplete = ! busy && (previewCompletedState_ || visualCompletedOverride_);
         const juce::Colour badgeBg = busy       ? PinkXP::danger
                                    : isComplete ? PinkXP::ok
                                                 : PinkXP::sel;
-        const juce::Colour badgeFg = busy ? juce::Colours::white : PinkXP::readableInkOn (badgeBg);
+        const juce::Colour badgeFg = busy && ! PinkXP::Millennium::enabled()
+                                       ? juce::Colours::white : PinkXP::readableInkOn (badgeBg);
         const juce::String badgeText = busy
             ? y2k::tr ("LIVE RENDER")
             : (isComplete ? y2k::tr ("COMPLETE") : y2k::tr ("LIVE PREVIEW"));
@@ -1673,15 +1671,19 @@ void ExportVideoContent::paint (juce::Graphics& g)
                                         juce::jmin (hdrLeft.getWidth() / 2, PinkXP::ui (98)));
         const juce::Rectangle<int> pillRc (hdrLeft.getX(), hdrLeft.getY() + PinkXP::ui (3),
                                            pillW, hdrLeft.getHeight() - PinkXP::ui (6));
-        g.setColour (badgeBg);
-        g.fillRect (pillRc);
-        g.setColour (PinkXP::dark);
-        g.drawRect (pillRc, 1);
+        y2k::ui::devicePanel::panel (g, pillRc, badgeBg, PinkXP::dark);
 
         const int dotSz = PinkXP::ui (5);
-        g.setColour (badgeFg);
-        g.fillRect (pillRc.getX() + PinkXP::ui (5), pillRc.getCentreY() - dotSz / 2, dotSz, dotSz);
+        const juce::Rectangle<int> dot (pillRc.getX() + PinkXP::ui (5), pillRc.getCentreY() - dotSz / 2, dotSz, dotSz);
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawCell (g, dot, badgeFg, true);
+        else
+        {
+            g.setColour (badgeFg);
+            g.fillRect (dot);
+        }
 
+        g.setColour (badgeFg);
         g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
         g.drawText (badgeText, pillRc.withTrimmedLeft (PinkXP::ui (14)).withTrimmedRight (PinkXP::ui (4)),
                     juce::Justification::centredLeft, true);
@@ -1754,10 +1756,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xd0000000));
         g.fillRect (abortCardRc_.translated (4, 4));
 
-        g.setColour (PinkXP::face);
-        g.fillRect (abortCardRc_);
-        g.setColour (PinkXP::dark);
-        g.drawRect (abortCardRc_, 2);
+        y2k::ui::devicePanel::panel (g, abortCardRc_, PinkXP::face, PinkXP::dark, 2, PinkXP::Millennium::Relief::raised);
 
         auto cardInner = abortCardRc_.reduced (2);
         auto hdrRc = cardInner.removeFromTop (PinkXP::ui (24));
@@ -1767,7 +1766,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
 
         g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
-        g.setColour (juce::Colours::white);
+        g.setColour (PinkXP::Millennium::enabled() ? PinkXP::readableInkOn (PinkXP::danger) : juce::Colours::white);
         g.drawText (y2k::tr ("ABORT VIDEO EXPORT?"),
                     hdrRc.reduced (PinkXP::ui (10), 0), juce::Justification::centredLeft, true);
 
@@ -2390,31 +2389,35 @@ void VideoExportBusyShield::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xd0000000));
     g.fillRect (card.translated (3, 3));
 
-    g.setColour (PinkXP::face);
-    g.fillRect (card);
-    g.setColour (PinkXP::dark);
-    g.drawRect (card, 2);
+    y2k::ui::devicePanel::panel (g, card, PinkXP::face, PinkXP::dark, 2, PinkXP::Millennium::Relief::raised);
 
     auto inner = card.reduced (2);
 
     const int hdrH = compact ? PinkXP::ui (18) : PinkXP::ui (22);
     auto hdrRc = inner.removeFromTop (hdrH);
-    g.setColour (PinkXP::sel);
-    g.fillRect (hdrRc);
-    g.setColour (PinkXP::dark);
-    g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+    const bool device = PinkXP::Millennium::enabled();
+    if (device)
+        PinkXP::Millennium::drawBand (g, hdrRc, false, hdrRc.getWidth());
+    else
+    {
+        g.setColour (PinkXP::sel);
+        g.fillRect (hdrRc);
+        g.setColour (PinkXP::dark);
+        g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+    }
 
     const int icX = hdrRc.getX() + PinkXP::ui (6);
     const int icY = hdrRc.getCentreY() - 5;
-    g.setColour (PinkXP::readableInkOn (PinkXP::sel));
+    const auto hdrInk = device ? PinkXP::Millennium::titleInk() : PinkXP::readableInkOn (PinkXP::sel);
+    g.setColour (hdrInk);
     g.fillRect (icX + 2, icY,     6, 2);
     g.fillRect (icX + 2, icY + 2, 2, 2);
     g.fillRect (icX + 6, icY + 2, 2, 2);
     g.fillRect (icX,     icY + 4, 10, 6);
-    g.setColour (PinkXP::sel);
+    g.setColour (device ? PinkXP::Millennium::titleBase() : PinkXP::sel);
     g.fillRect (icX + 4, icY + 6, 2, 2);
 
-    g.setColour (PinkXP::readableInkOn (PinkXP::sel));
+    g.setColour (hdrInk);
     g.setFont (PinkXP::getNoteFont (compact ? 9.5f : 10.5f, juce::Font::bold));
     g.drawText (y2k::tr ("EXPORT LOCK"),
                 hdrRc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6)),

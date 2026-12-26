@@ -1,5 +1,6 @@
 #include "source/ui/modules/StereoFieldModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -839,7 +840,8 @@ void StereoFieldModule::buildGlSnapshot()
 
                 if (showRings)
                 {
-                    if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware)
+                    const bool deviceGrid = PinkXP::Millennium::Scale::enabled();
+                    if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware && ! deviceGrid)
                     {
                         const auto refC = PinkXP::pink200.withAlpha (0.45f);
                         appendLineSegment (glStaticBgVerts_, cx, baseY, cx - r45, baseY - r45, 0.5f, refC);
@@ -851,6 +853,8 @@ void StereoFieldModule::buildGlSnapshot()
                         appendGridLine (glStaticBgVerts_, cx, baseY, cx - r45, baseY - r45, false, PinkXP::pink300);
                         appendGridLine (glStaticBgVerts_, cx, baseY, cx + r45, baseY - r45, false, PinkXP::pink300);
                         appendGridLine (glStaticBgVerts_, cx, baseY, cx, baseY - R, true, PinkXP::pink300);
+                        if (deviceGrid)
+                            PinkXP::Millennium::Scale::radar (glStaticBgVerts_, cx, baseY, r45);
                     }
 
                     const float frac[3] = { 0.25f, 0.50f, 0.75f };
@@ -1249,7 +1253,8 @@ void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
     // 45° 参考线（左 / 右）、顶部中线与能量环（受 showRings 控制）
     if (showRings)
     {
-        if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware)
+        const bool deviceGrid = PinkXP::Millennium::Scale::enabled();
+        if (tokens.dialFinish == PinkXP::DialFinish::pixelHardware && ! deviceGrid)
         {
             g.setColour (PinkXP::pink200.withAlpha (0.45f));
             g.drawLine ((float) cx, (float) baseY, (float) cx - r45, (float) baseY - r45, 1.0f);
@@ -1261,6 +1266,8 @@ void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
             PinkXP::Craft::drawGridLine (g, (float) cx, (float) baseY, (float) cx - r45, (float) baseY - r45, false, PinkXP::pink300);
             PinkXP::Craft::drawGridLine (g, (float) cx, (float) baseY, (float) cx + r45, (float) baseY - r45, false, PinkXP::pink300);
             PinkXP::Craft::drawGridLine (g, (float) cx, (float) baseY, (float) cx, (float) baseY - (float) R, true, PinkXP::pink300);
+            if (deviceGrid)
+                PinkXP::Millennium::Scale::radar (g, (float) cx, (float) baseY, r45);
         }
 
         const float innerFrac[3] = { 0.25f, 0.50f, 0.75f };

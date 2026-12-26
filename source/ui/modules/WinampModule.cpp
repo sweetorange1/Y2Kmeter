@@ -4,6 +4,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -21,6 +22,19 @@
 
 namespace
 {
+    void drawDefaultActionRing (juce::Graphics& g, juce::Rectangle<int> bounds)
+    {
+        if (bounds.isEmpty())
+            return;
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawFrame (g, bounds.expanded (2), PinkXP::sel, PinkXP::Millennium::Relief::recessed);
+        else
+        {
+            g.setColour (PinkXP::sel);
+            g.drawRect (bounds.expanded (2), 2);
+        }
+    }
+
    #if JUCE_WINDOWS
     bool setWinampHostDwmCloak (juce::Component* top, bool cloak) noexcept
     {
@@ -482,12 +496,7 @@ private:
                         pad, titleEditor_.getY() - lblH, getWidth() - pad * 2, lblH,
                         juce::Justification::centredLeft, true);
 
-            // 2px Y2K hard accent ring on default primary Play button
-            if (! playBtn_.getBounds().isEmpty())
-            {
-                g.setColour (PinkXP::sel);
-                g.drawRect (playBtn_.getBounds().expanded (2), 2);
-            }
+            drawDefaultActionRing (g, playBtn_.getBounds());
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -712,11 +721,7 @@ private:
             tl.draw (g, textArea.toFloat());
             g.restoreState();
 
-            if (! okBtn_.getBounds().isEmpty())
-            {
-                g.setColour (PinkXP::sel);
-                g.drawRect (okBtn_.getBounds().expanded (2), 2);
-            }
+            drawDefaultActionRing (g, okBtn_.getBounds());
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -6910,8 +6915,14 @@ public:
                                         (int) std::lround ((float) inner.getWidth() * norm));
         if (fillW > 0 && inner.getHeight() > 0)
         {
-            g.setColour (enabled_ ? PinkXP::sel : PinkXP::shdw);
-            g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+            const auto fill = enabled_ ? PinkXP::sel : PinkXP::shdw;
+            if (PinkXP::Millennium::enabled())
+                PinkXP::Millennium::drawCell (g, inner.withWidth (fillW), fill, true);
+            else
+            {
+                g.setColour (fill);
+                g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+            }
         }
 
         // Subtle 100% (1.0x) reference tick mark on the track
@@ -6922,14 +6933,18 @@ public:
         g.fillRect (oneX, trackArea.getBottom(), 1, 2);
 
         // Crisp raised/pressed pixel thumb
-        const int thumbW = juce::jmax (8, PinkXP::ui (9));
+        const int thumbW = PinkXP::Millennium::enabled() ? juce::jmax (10, PinkXP::ui (12))
+                                                         : juce::jmax (8, PinkXP::ui (9));
         const int thumbH = juce::jmax (14, trackArea.getHeight() + PinkXP::ui (4));
         const int travel = juce::jmax (1, inner.getWidth() - thumbW);
         const int thumbX = inner.getX() + (int) std::lround ((float) travel * norm);
         const int thumbY = trackArea.getCentreY() - thumbH / 2;
         const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
 
-        if (dragging_)
+        if (PinkXP::Millennium::enabled())
+            PinkXP::Millennium::drawGrip (g, thumb, enabled_ && hovered_
+                ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .22f) : PinkXP::btnFace, false, dragging_);
+        else if (dragging_)
             PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
         else
             PinkXP::drawRaised (g, thumb, PinkXP::btnFace);

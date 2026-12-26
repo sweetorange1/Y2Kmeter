@@ -2,6 +2,7 @@
 
 #include "source/ui/SkinCraft.h"
 #include <cmath>
+#include "source/ui/MillenniumGlyphs.h"
 
 namespace y2k::standalone
 {
@@ -398,19 +399,29 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
     if (dragging)
     {
         g.setColour (screen);
-        if (PinkXP::isMillenniumSkin (skin)) rect (14, 36, 22, 10, screen);
-        else g.fillRoundedRectangle (14, 36, 22, 10, 5);
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            PinkXP::Millennium::drawKey (g, {14,36,22,10}, screen, PinkXP::Millennium::Relief::pressed);
+            PinkXP::Millennium::drawGlyph (g, {20,36,10,10}, PinkXP::Millennium::Glyph::more, white, second);
+            return;
+        }
+        g.fillRoundedRectangle (14, 36, 22, 10, 5);
         for (int x = 19; x <= 31; x += 6)
-            if (PinkXP::isMillenniumSkin (skin)) rect (x - 1, 40, 3, 3, white);
-            else dot ((float) x, 41.f, 1.65f, white);
+            dot ((float) x, 41.f, 1.65f, white);
     }
     else if ((hover > 0.f && ! pressed) || closePressed)
     {
         const auto badge = closePressed ? screen : closeHovered ? PinkXP::danger : shell;
         const float corner = blocky ? 0.f : skin == SkinId::neon ? 2.f : 7.f;
         g.setColour (screen);
-        if (PinkXP::isMillenniumSkin (skin)) rect (33, 1, 16, 16, screen);
-        else g.fillRoundedRectangle (33, 1, 16, 16, corner + 1.f);
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            using namespace PinkXP::Millennium;
+            drawKey (g, {33,1,16,16}, badge, closePressed ? Relief::pressed : Relief::raised);
+            drawGlyph (g, {36,4,10,10}, Glyph::close, PinkXP::readableInkOn (badge, 6.f), second);
+            return;
+        }
+        g.fillRoundedRectangle (33, 1, 16, 16, corner + 1.f);
         g.setColour (badge);
         g.fillRoundedRectangle (34, 2, 14, 14, corner);
         g.setColour (PinkXP::readableInkOn (badge, 6.f));

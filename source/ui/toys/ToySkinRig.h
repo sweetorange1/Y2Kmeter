@@ -79,6 +79,64 @@ namespace y2ktoy
                                    juce::Rectangle<int> area, juce::Justification alignment,
                                    juce::Colour ink, float fade)
     {
+        using S = PinkXP::SkinId;
+        const auto device = PinkXP::getCurrentSkin();
+        if (skin == ToySkin::pinkXP && PinkXP::isMillenniumSkin (device))
+        {
+            if (fade <= .01f || area.isEmpty()) return;
+            // The probe, note and stereo tags can cross a bright signal trace.
+            // Provide a backing and keep every pixel of the original text box.
+            const auto r = area.expanded (3, 1);
+            const auto bg = device == S::basementRave || device == S::midnightVCD
+                          ? PinkXP::sel : PinkXP::content;
+            const auto edge = PinkXP::readableInkOn (bg).withAlpha (fade);
+            g.setColour (bg.withAlpha (.96f * fade));
+            g.fillRect (r);
+            g.setColour (edge);
+            const int x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
+            switch (device)
+            {
+                case S::blueberryMD:
+                    g.drawRect (r);
+                    g.fillRect (x + 4, y + h - 2, w / 4, 1);
+                    g.fillRect (x + w - 10, y, 6, 2);
+                    break;
+                case S::midnightVCD:
+                    for (int col : { x, x + w - 6 }) for (int row : { y, y + h - 1 })
+                        g.fillRect (col, row, 6, 1);
+                    for (int col : { x, x + w - 1 })
+                        g.fillRect (col, y, 1, h);
+                    break;
+                case S::dolphinDeck:
+                    g.fillRect (x, y, w, 1);
+                    g.fillRect (x, y + h - 1, w, 1);
+                    for (int col : { x, x + w - 2 })
+                        for (int row = 2; row < h - 2; row += 3)
+                            g.fillRect (col, y + row, 2, 2);
+                    break;
+                case S::purikura:
+                    g.fillRect (x + 1, y + h - 1, w - 1, 1);
+                    g.fillRect (x + w - 1, y + 1, 1, h - 1);
+                    for (int col = 2; col < w - 2; col += 6)
+                        g.fillRect (x + col, y, 3, 1);
+                    break;
+                case S::basementRave:
+                    g.fillRect (x, y, 2, h);
+                    for (int row = 1; row < h; row += 4)
+                        g.fillRect (x + w - 2, y + row, 2, 2);
+                    break;
+                case S::flipPhone:
+                    g.fillRect (x + 2, y, w - 4, 1);
+                    g.fillRect (x + 2, y + h - 1, w - 4, 1);
+                    for (int col : { x, x + w - 1 })
+                        g.fillRect (col, y + 2, 1, h - 4);
+                    g.fillRect (x + w / 2 - 5, y + h - 2, 10, 1);
+                    break;
+                default: break;
+            }
+            PinkXP::drawCachedText (g, label, area, alignment, 9.f, juce::Font::bold, edge);
+            return;
+        }
         if (skin == ToySkin::pinkXP && isWindowsDesktopToy())
         {
             const auto paper = area.expanded (3, 1);

@@ -4,7 +4,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/SkinPalettes.h"
-#include "source/ui/Millennium.h"
+#include "source/ui/MillenniumGlyphs.h"
 #include "source/i18n/Localisation.h"
 #include <algorithm>
 
@@ -250,16 +250,23 @@ void TitlePlayback::showTrackMenu()
 {
     if (! shown_.active) return;
     const auto expected = shown_;
+    using DeviceIcon = PinkXP::Millennium::Glyph;
+    using PinkXP::Millennium::menuGlyph;
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getLookAndFeel());
-    menu.addItem (1, y2k::tr (localPlayer (expected) ? "Show in Winamp" : "Follow in Winamp"), (bool) onShowWinamp);
+    menu.addItem (1, y2k::tr (localPlayer (expected) ? "Show in Winamp" : "Follow in Winamp"), (bool) onShowWinamp, false,
+                  menuGlyph (DeviceIcon::note));
     menu.addSeparator();
     const bool ready = pendingUntil_ <= 0;
-    menu.addItem (2, y2k::tr ("Previous track"), ready && expected.canSkipPrevious);
-    menu.addItem (3, y2k::tr (expected.playing ? "Pause" : "Play"), ready && expected.canControl);
-    menu.addItem (4, y2k::tr ("Next track"), ready && expected.canSkipNext);
+    menu.addItem (2, y2k::tr ("Previous track"), ready && expected.canSkipPrevious, false,
+                  menuGlyph (DeviceIcon::previous));
+    menu.addItem (3, y2k::tr (expected.playing ? "Pause" : "Play"), ready && expected.canControl, false,
+                  menuGlyph (expected.playing ? DeviceIcon::pause : DeviceIcon::play));
+    menu.addItem (4, y2k::tr ("Next track"), ready && expected.canSkipNext, false,
+                  menuGlyph (DeviceIcon::next));
     menu.addSeparator();
-    menu.addItem (5, y2k::tr ("Copy track info"));
+    menu.addItem (5, y2k::tr ("Copy track info"), true, false,
+                  menuGlyph (DeviceIcon::backdrop));
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
                             .withDeletionCheck (*this),
         [safe = juce::Component::SafePointer<TitlePlayback> (this), expected] (int choice)
@@ -520,7 +527,13 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
     const auto symbol = readable (skin == Skin::crt ? primary : (cap == screen ? accent : PinkXP::ink), cap);
     if ((hovered && shown_.canControl) || hasKeyboardFocus (false))
     {
-        if (skin == Skin::glass)
+        if (PinkXP::Millennium::enabled())
+        {
+            const int n = juce::jmax (2, glyph.getWidth() / 4);
+            g.setColour (symbol);
+            g.fillRect (glyph.getCentreX() - n, glyph.getBottom()-3, n*2, hasKeyboardFocus (false) ? 2 : 1);
+        }
+        else if (skin == Skin::glass)
         {
             g.setColour (symbol);
             g.drawRoundedRectangle (glyph.toFloat().reduced (1.f), 0.45f * glyph.getHeight(), 1.f);
@@ -528,7 +541,17 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
         else frame (glyph.reduced (1), symbol, hasKeyboardFocus (false) ? 2 : 1);
     }
     g.setColour (symbol);
-    drawGlyph (g, pressed ? glyph.translated (1, 1) : glyph, shown_.canControl, shown_.playing, pendingUntil_ > 0.0);
+    if (PinkXP::Millennium::enabled())
+    {
+        using Icon = PinkXP::Millennium::Glyph;
+        const auto which = !shown_.canControl ? Icon::note : pendingUntil_ > 0.0 ? Icon::more
+                         : shown_.playing ? Icon::pause : Icon::play;
+        const int s = juce::jmin (ui (12), glyph.getHeight() - 5);
+        const int shift = pressed ? 1 : 0;
+        PinkXP::Millennium::drawGlyph (g, glyph.withSizeKeepingCentre (s,s).translated (shift,shift),
+                                       which, symbol, readable (accent, cap));
+    }
+    else drawGlyph (g, pressed ? glyph.translated (1, 1) : glyph, shown_.canControl, shown_.playing, pendingUntil_ > 0.0);
 
     // A resize, hover or transport repaint normally changes only the space
     // available. Keep glyph selection and measurement out of those frames.

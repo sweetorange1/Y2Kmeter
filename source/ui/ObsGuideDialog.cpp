@@ -4,6 +4,7 @@
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/DevicePanel.h"
 
 namespace y2k::obs
 {
@@ -53,7 +54,8 @@ namespace
         if (rc.isEmpty())
             return;
 
-        const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
+        const bool isPixelBevel = ! PinkXP::Millennium::enabled()
+                               && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel;
         juce::Colour fill = PinkXP::btnFace;
         juce::Colour fg   = PinkXP::readableInkOn (fill);
         auto state        = PinkXP::ControlState::normal;
@@ -96,10 +98,7 @@ namespace
         const int bw  = PinkXP::ui (26);
         const juce::Rectangle<int> badge (cardRc.getX() + pad, cardRc.getY() + PinkXP::ui (8), bw, bh);
 
-        g.setColour (PinkXP::sel);
-        g.fillRect (badge);
-        g.setColour (PinkXP::dark);
-        g.drawRect (badge, 1);
+        y2k::ui::devicePanel::panel (g, badge, PinkXP::sel, PinkXP::dark);
 
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
         g.setColour (PinkXP::readableInkOn (PinkXP::sel));
@@ -345,8 +344,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds();
     PinkXP::drawRaised (g, b, PinkXP::face);
-    g.setColour (PinkXP::dark);
-    g.drawRect (b, 2);
+    if (! PinkXP::Millennium::enabled())
+    {
+        g.setColour (PinkXP::dark);
+        g.drawRect (b, 2);
+    }
 
     // 1) Title Bar
     const auto title = y2k::tr ("Y2K METER // OBS CAPTURE HELP");
@@ -368,8 +370,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
         else
         {
             PinkXP::drawSunken (g, rc, PinkXP::content);
-            g.setColour (PinkXP::dark);
-            g.drawRect (rc, 2);
+            if (! PinkXP::Millennium::enabled())
+            {
+                g.setColour (PinkXP::dark);
+                g.drawRect (rc, 2);
+            }
         }
     };
     drawCardFrame (quickCardRc_);
@@ -401,7 +406,10 @@ void ObsGuideContent::paint (juce::Graphics& g)
                                  ? PinkXP::ControlState::pressed
                                  : (lockHovered_ ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
         PinkXP::Craft::drawControlChrome (g, lockBoxRc_, cbFill, cbState);
-        if (state_.windowSizeLocked)
+        if (state_.windowSizeLocked && PinkXP::Millennium::enabled())
+            y2k::ui::devicePanel::glyph (g, lockBoxRc_.reduced (2), PinkXP::Millennium::Glyph::tick,
+                                         PinkXP::readableInkOn (cbFill), y2k::ui::devicePanel::detail (cbFill));
+        else if (state_.windowSizeLocked)
         {
             g.setColour (PinkXP::readableInkOn (cbFill));
             const auto ck = lockBoxRc_.reduced (PinkXP::ui (3));
@@ -462,8 +470,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
         else
         {
             PinkXP::drawSunken (g, rightCol, PinkXP::face);
-            g.setColour (PinkXP::sel.withAlpha (0.75f));
-            g.drawRect (rightCol, 1);
+            if (! PinkXP::Millennium::enabled())
+            {
+                g.setColour (PinkXP::sel.withAlpha (0.75f));
+                g.drawRect (rightCol, 1);
+            }
         }
 
         auto box = rightCol.reduced (PinkXP::ui (8), PinkXP::ui (6));

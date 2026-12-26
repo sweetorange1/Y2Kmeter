@@ -2,6 +2,8 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/UiPrefs.h"
+#include "source/ui/WindowTools.h"
+#include "source/i18n/Localisation.h"
 #include "PluginEditor.h"   // 提示窗口的宿主是 Editor：按屏幕坐标定位模块需要 workspace
 
 // ==========================================================
@@ -170,6 +172,7 @@ namespace y2k::help
                 return make (name,
                     "Real-time spectrogram: frequency over time, scrolling continuously.\n"
                     "- Press and hold the picture to freeze it, release to continue from live.\n"
+                    "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers.\n"
                     "Colourmap, floor/ceiling/contrast/tilt, sharpening, smoothing, pixel size, frequency range, grid, direction and speed sit behind the gear button.\n"
                     "Hover to read frequency, time and note name.");
 
@@ -299,8 +302,196 @@ namespace y2k::help
 // ==========================================================
 // Y2KTooltipWindow
 // ==========================================================
+namespace y2k::help
+{
+    TipMotion::TipMotion()
+    {
+        setInterceptsMouseClicks (false, false);
+        setAccessible (false);
+        setAlwaysOnTop (true);
+        getProperties().set ("toy.optOut", true);
+        y2k::ui::setGlSafeImageCache (*this, true);
+    }
+
+    bool TipMotion::isCurrent() const noexcept
+    {
+        return appearance == PinkXP::getAppearanceGeneration() && fonts == PinkXP::getFontGeneration()
+            && language == y2k::i18n::getGeneration() && scale == PinkXP::uiScale();
+    }
+
+    void TipMotion::paint (juce::Graphics& g)
+    {
+        if (! leaving || isCurrent())
+            getPinkXPLookAndFeel().drawTooltip (g, text, getWidth(), getHeight());
+    }
+
+    void TipMotion::resetPose()
+    {
+        frames.reset();
+        if (moving != nullptr)
+        {
+            moving->setTransform ({});
+            moving->setAlpha (1.f);
+            moving = nullptr;
+        }
+        amount = 1.f;
+    }
+
+    void TipMotion::cancel()
+    {
+        resetPose();
+        if (auto* parent = getParentComponent())
+            parent->removeChildComponent (this);
+        leaving = false;
+    }
+
+    void TipMotion::show (juce::Component& target)
+    {
+        cancel();
+        appearance = PinkXP::getAppearanceGeneration();
+        fonts = PinkXP::getFontGeneration();
+        language = y2k::i18n::getGeneration();
+        scale = PinkXP::uiScale();
+        if (onDismiss) // The native peer stays still. Only its child moves.
+        {
+            setBounds (target.getLocalBounds());
+            target.addAndMakeVisible (*this);
+            repaint();
+        }
+        if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()) && ! WindowTools::prefersReducedMotion())
+            start (onDismiss ? *this : target, false);
+    }
+
+    void TipMotion::dismiss (juce::Component& target, bool animate)
+    {
+        auto* host = onDismiss ? &target : target.getParentComponent();
+        if (! animate || text.isEmpty() || ! PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+            || ! isCurrent() || ! y2k::help::isEnabled() || ! host || ! host->isVisible()
+            || host->isCurrentlyBlockedByAnotherModalComponent() || PinkXP::isClickThroughBackdrop()
+            || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()
+            || WindowTools::prefersReducedMotion())
+        {
+            leaving = true;
+            finish();
+            return;
+        }
+        if (leaving) return;
+        const auto reached = amount;
+        if (! onDismiss)
+        {
+            cancel();
+            setBounds (target.getBounds());
+            host->addAndMakeVisible (*this);
+            repaint();
+        }
+        amount = reached;
+        start (*this, true);
+    }
+
+    void TipMotion::finish()
+    {
+        if (leaving)
+        {
+            cancel();
+            text.clear();
+            if (onDismiss) onDismiss();
+            return;
+        }
+        resetPose();
+    }
+
+    void TipMotion::start (juce::Component& target, bool exit)
+    {
+        moving = &target;
+        leaving = exit;
+        started = juce::Time::getMillisecondCounterHiRes();
+        origin = exit ? amount : 0.f;
+        // The clock copies its subscriber list before dispatch. A callback can
+        // outlive the window even when the RAII subscription has been reset.
+        frames = y2k::UiFrameClock::instance().subscribe ([weak = SafePointer<TipMotion> (this)]
+        {
+            if (auto* plate = weak.getComponent())
+                plate->advance (juce::Time::getMillisecondCounterHiRes());
+        });
+        advance (started);
+    }
+
+    void TipMotion::advance (double now)
+    {
+        if (! frames.isActive()) return;
+        const float t = (float) ((now - started) / (leaving ? 108.0 : 154.0));
+        // On the first tick a native host is still opening. From the next
+        // tick on, an invalidated entrance must not snap to fully visible.
+        if (moving == nullptr || (t > 0.f && (! isCurrent() || ! y2k::help::isEnabled()
+            || ! moving->isVisible() || ! moving->getParentComponent()
+            || ! moving->getParentComponent()->isVisible() || PinkXP::isClickThroughBackdrop()
+            || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown())))
+        {
+            if (auto* window = dynamic_cast<juce::TooltipWindow*> (moving.getComponent()))
+            {
+                resetPose();
+                text.clear();
+                window->hideTip();
+            }
+            else
+            {
+                leaving = true;
+                finish();
+            }
+            return;
+        }
+        if (t >= 1.f)
+        {
+            finish();
+            return;
+        }
+
+        // Monotonic travel, no spring overshoot or flicker. Restore the exact
+        // identity at rest so fractional desktop scales never soften type.
+        const float p = juce::jmax (0.f, t);
+        amount = leaving ? origin * (1.f - p * p) : 1.f - (1.f - p) * (1.f - p);
+        const auto b = moving->getBounds().toFloat();
+        const float q = 1.f - amount, dx = q * (float) PinkXP::ui (6);
+        juce::AffineTransform pose;
+        using Skin = PinkXP::SkinId;
+        switch (PinkXP::getCurrentSkin())
+        {
+            case Skin::blueberryMD:   // cartridge slides into the latch
+                pose = pose.translated (-dx, 0.f); break;
+            case Skin::midnightVCD:   // OSD opens outward from a scan line
+                pose = pose.scaled (1.f, 1.f - .24f * q, b.getCentreX(), b.getCentreY()); break;
+            case Skin::dolphinDeck:   // motorised fascia rises
+                pose = pose.translated (0.f, dx); break;
+            case Skin::purikura:      // settle the upper corner of a loose print
+                pose = pose.rotated (-.022f * q, b.getX(), b.getY()).translated (dx * .4f, dx * .35f); break;
+            case Skin::basementRave:  // diagonal ticket feed
+                pose = pose.translated (dx, -dx * .62f); break;
+            case Skin::flipPhone:     // LCD folds up around the bottom hinge
+                pose = pose.scaled (1.f, 1.f - .35f * q, b.getCentreX(), b.getBottom()); break;
+            default: break;
+        }
+        // Top-level peers cannot grow across a DPI seam. Keep the *entire*
+        // outline inside the native popup, including the tilted print.
+        if (onDismiss && ! b.isEmpty())
+        {
+            const auto footprint = b.transformedBy (pose);
+            const auto safe = b.getUnion (footprint);
+            pose = pose.translated (-safe.getX(), -safe.getY())
+                       .scaled (b.getWidth() / safe.getWidth(), b.getHeight() / safe.getHeight())
+                       .translated (b.getX(), b.getY());
+        }
+        moving->setTransform (pose);
+        moving->setAlpha (amount);
+    }
+}
+
 Y2KTooltipWindow::Y2KTooltipWindow (juce::Component* parentComponent)
-    : juce::TooltipWindow (parentComponent, kTipDelayMs)
+    : Y2KTooltipWindow (parentComponent, false)
+{
+}
+
+Y2KTooltipWindow::Y2KTooltipWindow (juce::Component* parentComponent, bool manual)
+    : juce::TooltipWindow (parentComponent, kTipDelayMs), manualPolling (manual)
 {
     // 绘制交给 PinkXP LookAndFeel（drawTooltip / getTooltipBounds）
     setLookAndFeel (&getPinkXPLookAndFeel());
@@ -324,15 +515,29 @@ Y2KTooltipWindow::Y2KTooltipWindow (juce::Component* parentComponent)
 Y2KTooltipWindow::~Y2KTooltipWindow()
 {
     staleTipGuard.stopTimer();
+    motion.cancel();
     setLookAndFeel (nullptr);
+}
+
+void Y2KTooltipWindow::displayTip (juce::Point<int> pos, const juce::String& tip)
+{
+    motion.text = tip;
+    juce::TooltipWindow::displayTip (pos, tip);
 }
 
 void Y2KTooltipWindow::visibilityChanged()
 {
     if (isVisible())
-        staleTipGuard.startTimerHz (8);
+    {
+        motion.show (*this);
+        if (! manualPolling)
+            staleTipGuard.startTimerHz (8);
+    }
     else
+    {
         staleTipGuard.stopTimer();
+        motion.dismiss (*this);
+    }
 }
 
 void Y2KTooltipWindow::StaleTipGuard::timerCallback()
@@ -347,11 +552,26 @@ void Y2KTooltipWindow::StaleTipGuard::timerCallback()
 
     // 鼠标在别的窗口（或已经不在任何组件上）：本提示窗口无法再被 JUCE
     //   的定时器更新，直接收起，避免留下上一个组件 / 模块的说明。
-    if (! y2k::help::isEnabled() || under == nullptr || under->getPeer() != owner.getPeer())
+    if (! y2k::help::isEnabled() || ! owner.hasCurrentStyle() || PinkXP::isClickThroughBackdrop()
+        || under == nullptr || under->getPeer() != owner.getPeer())
+    {
+        owner.motion.text.clear(); // Never leave a release behind another peer.
         owner.hideTip();
+    }
 }
 
 juce::String Y2KTooltipWindow::getTipFor (juce::Component& c)
+{
+    auto text = resolveTipFor (c);
+    if (text.isNotEmpty())
+    {
+        if (motion.isLeaving()) motion.cancel();
+        motion.text = text;
+    }
+    return text;
+}
+
+juce::String Y2KTooltipWindow::resolveTipFor (juce::Component& c)
 {
     if (! y2k::help::isEnabled())
         return {};
