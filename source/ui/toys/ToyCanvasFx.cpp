@@ -54,6 +54,9 @@ namespace
     // 主题 → 画布喷泉池（附录 A.2，零堆分配静态常量表）
     EmojiPoolView poolFor (PinkXP::ThemeId id) noexcept
     {
+        if (const auto* set = millenniumToyObjects (PinkXP::getCurrentSkin()))
+            return { set->data(), (int) set->size() };
+
         using T = PinkXP::ThemeId;
         static constexpr EmojiId kBlackPink[] = {
             EmojiId::Heart, EmojiId::SparklingHeart, EmojiId::Star,

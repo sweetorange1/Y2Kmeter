@@ -194,6 +194,8 @@ namespace
 
         if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
             push ({ EmojiId::Paperclip, EmojiId::Floppy, EmojiId::Folder, EmojiId::Hourglass, EmojiId::Desktop });
+        if (const auto* set = millenniumToyObjects (PinkXP::getCurrentSkin()))
+            ids.insert (ids.end(), set->begin(), set->end());
         switch (id)
         {
             case T::blackPink:

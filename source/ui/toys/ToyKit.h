@@ -138,6 +138,11 @@ namespace ToyPalette
 // 角色 → emoji（按当前主题，E.3.1 草案表）
 EmojiId toyRoleEmoji (ToyRole role);
 
+// Shared by module actors, the canvas fountain and the CPU/GL atlas queue.
+// Reward through Pin are decorative. Alert, Clear and Flame stay universal.
+using ToyObjectSet = std::array<EmojiId, (size_t) ToyRole::Pin + 1>;
+const ToyObjectSet* millenniumToyObjects (PinkXP::SkinId skin) noexcept;
+
 // ==========================================================
 // 命中结构（§11.3）
 // ==========================================================

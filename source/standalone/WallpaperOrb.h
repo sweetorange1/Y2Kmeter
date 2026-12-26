@@ -26,7 +26,7 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
     const auto skin = PinkXP::getCurrentSkin();
     const bool luna = skin == SkinId::pinkXP && PinkXP::getSkinVariant (skin) == 1;
     const bool mercury = skin == SkinId::chrome && PinkXP::getSkinVariant (skin) == 1;
-    const bool blocky = skin == SkinId::pixelClassic || skin == SkinId::crt
+    const bool blocky = skin == SkinId::pixelClassic || skin == SkinId::crt || PinkXP::isMillenniumSkin (skin)
                      || (skin == SkinId::pinkXP && ! luna);
     const float hot = pressed || dragging ? 1.f : jlimit (0.f, 1.f, hover);
     const auto white = Colours::white;
@@ -260,6 +260,116 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
         g.strokePath (pulse, PathStrokeType (1.2f));
         rect (31, 42, 7, 2, second);
     }
+    else if (PinkXP::isMillenniumSkin (skin))
+    {
+        // The same editable palette as the live panels. Limit each drawing to
+        // the inset square, leaving a clear background around the silhouette.
+        const auto paper = PinkXP::content.withAlpha (1.f);
+        const auto ink = PinkXP::readableInkOn (paper, 6.f);
+        const auto led = readableAccentOn (PinkXP::chartAnchor, paper, 4.5f);
+        const auto peak = readableAccentOn (PinkXP::accent2, paper, 4.5f);
+        const auto key = PinkXP::readableInkOn (shell, 5.f);
+        switch (skin)
+        {
+            case SkinId::blueberryMD:
+            {
+                rect (3, 6, 44, 39, screen);
+                rect (5, 8, 40, 35, shell);
+                rect (11, 11, 18, 4, accent);
+                rect (32, 11, 9, 4, paper);
+                rect (33 + roundToInt (3.f * hot), 12, 4, 2, peak);
+                rect (8, 18, 34, 16, paper);
+                for (int row = 0; row < 2; ++row)
+                {
+                    const int n = 5 + row * 2 + roundToInt (2.f * hot);
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const auto c = i == n - 1 ? peak : led;
+                        rect (12 + 3 * i, 21 + row * 6, 2, 2, c);
+                        rect (11 + 3 * i, 23 + row * 6, 2, 2, c);
+                    }
+                }
+                for (int x : { 7, 40 })
+                {
+                    rect (x, 37, 3, 3, key);
+                    rect (x + 1, 38, 1, 1, shell);
+                }
+                for (int x = 16; x < 34; x += 4) rect (x, 37, 2, 3, key);
+                break;
+            }
+            case SkinId::midnightVCD:
+            {
+                rect (2, 8, 46, 34, ink);
+                rect (4, 10, 42, 30, paper);
+                for (int i = -4; i <= 4; ++i)
+                    rect (8, 17 + i, 10 - std::abs (i) * 2, 1, readableAccentOn (accent, paper, 5.f));
+                for (int x : { 26, 30, 36, 40 }) rect (x, 14, 2, 6, ink);
+                for (int row = 0; row < 2; ++row)
+                    for (int i = 0; i < 7; ++i)
+                    {
+                        const auto c = i < 2 + 2 * row + roundToInt (3.f * hot) ? peak : ink;
+                        rect (8 + i * 5, 25 + row * 7, 4, 4, c);
+                    }
+                break;
+            }
+            case SkinId::dolphinDeck:
+            {
+                rect (1, 10, 48, 32, shell);
+                rect (3, 12, 44, 22, paper);
+                constexpr int values[] { 2, 4, 3, 1, 2, 1, 2, 1, 3, 4 };
+                for (int i = 0; i < 10; ++i)
+                {
+                    const int n = values[i] + roundToInt (hot * (i % 3 == 0 ? 1.f : -1.f));
+                    for (int j = 0; j < n; ++j)
+                        rect (6 + i * 4, 31 - j * 3, 3, 2, led);
+                    rect (6 + i * 4, 31 - n * 3, 3, 1, peak);
+                }
+                const int y = 21 - roundToInt (hot * 4.f);
+                rect (14, y + 1, 4, 2, led); rect (17, y - 2, 12, 4, led);
+                rect (21, y - 4, 5, 2, led); rect (19, y - 1, 1, 1, paper);
+                rect (29, y, 3, 3, led); rect (31, y + 3, 2, 3, led); rect (30, y + 6, 6, 1, led);
+                for (int x = 5; x < 43; x += 7) rect (x, 36, 5, 3, key);
+                break;
+            }
+            case SkinId::purikura:
+            {
+                rect (5, 5, 40, 41, ink); rect (7, 7, 36, 37, paper);
+                rect (9, 9, 32, 28, shell);
+                const auto heart = readableAccentOn (accent, shell, 3.f);
+                const int y = 18 - roundToInt (2.f * hot);
+                rect (15, y - 3, 8, 3, heart); rect (27, y - 3, 8, 3, heart);
+                rect (13, y, 24, 6, heart); rect (16, y, 3, 3, key);
+                for (int i = 0; i < 4; ++i) rect (15 + 2 * i, y + 6 + 2 * i, 20 - 4 * i, 2, heart);
+                rect (35, 7, 3, 13, peak); rect (30, 12, 13, 3, peak);
+                for (int x = 12; x < 40; x += 5) rect (x, 39, 3, 2, led);
+                break;
+            }
+            case SkinId::basementRave:
+            {
+                rect (2, 9, 46, 32, ink); rect (4, 11, 42, 28, paper);
+                rect (6, 13, 27, 5, ink);
+                for (int i = 0; i < 8; ++i)
+                {
+                    const int n = 7 + (i * 7 + roundToInt (7.f * hot)) % 10;
+                    rect (6 + i * 4, 36 - n, 1 + i % 3, n, ink);
+                }
+                for (int y = 12; y < 37; y += 5) rect (37, y, 1, 3, ink);
+                rect (40, 13, 4, 23, peak);
+                break;
+            }
+            case SkinId::flipPhone:
+            {
+                rect (10, 5, 30, 42, ink); rect (12, 7, 26, 38, shell);
+                rect (33, 1, 5, 7, ink); rect (14, 10, 22, 18, paper);
+                for (int i = 0; i < 4; ++i)
+                    rect (16 + 3 * i, 24 - 3 * i, 2, 2 + 3 * i, i < 2 + roundToInt (2.f * hot) ? ink : ink.withAlpha (.21f));
+                rect (29, 12, 5, 3, ink); rect (12, 30, 26, 2, key);
+                for (int y : { 34, 38, 42 }) for (int x : { 15, 23, 31 }) rect (x, y, 4, 2, key);
+                break;
+            }
+            default: break;
+        }
+    }
     else // CRT terminal
     {
         const auto phosphor = readableAccentOn (PinkXP::chartAnchor, screen, 8.f);
@@ -288,16 +398,19 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
     if (dragging)
     {
         g.setColour (screen);
-        g.fillRoundedRectangle (14, 36, 22, 10, 5);
+        if (PinkXP::isMillenniumSkin (skin)) rect (14, 36, 22, 10, screen);
+        else g.fillRoundedRectangle (14, 36, 22, 10, 5);
         for (int x = 19; x <= 31; x += 6)
-            dot ((float) x, 41.f, 1.65f, white);
+            if (PinkXP::isMillenniumSkin (skin)) rect (x - 1, 40, 3, 3, white);
+            else dot ((float) x, 41.f, 1.65f, white);
     }
     else if ((hover > 0.f && ! pressed) || closePressed)
     {
         const auto badge = closePressed ? screen : closeHovered ? PinkXP::danger : shell;
         const float corner = blocky ? 0.f : skin == SkinId::neon ? 2.f : 7.f;
         g.setColour (screen);
-        g.fillRoundedRectangle (33, 1, 16, 16, corner + 1.f);
+        if (PinkXP::isMillenniumSkin (skin)) rect (33, 1, 16, 16, screen);
+        else g.fillRoundedRectangle (33, 1, 16, 16, corner + 1.f);
         g.setColour (badge);
         g.fillRoundedRectangle (34, 2, 14, 14, corner);
         g.setColour (PinkXP::readableInkOn (badge, 6.f));

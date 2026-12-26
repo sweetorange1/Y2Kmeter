@@ -1,11 +1,11 @@
 // ============================================================================
 // tests/toybox_orthogonal_matrix_test.cpp
-//   All-Module x 9-Style (22 x 9 = 198) Orthogonal Toybox Click Interaction,
+//   All-Module x 15-Style (22 x 15 = 330) Orthogonal Toybox Click Interaction,
 //   Hold-Read Decoupling, Universal Settings Toggle & Floating Z-Order Suite:
 //
-//   M1: All 22 ModulePanel classes x 9 appearances, with the same palette.
+//   M1: All 22 ModulePanel classes x 15 appearances, with the same palette.
 //      Step the actual module actors to t = 0.12s, then hash the isolated
-//      overlay. The 7 families must stay distinct even without the extra
+//      overlay. The 13 families must stay distinct even without the extra
 //      Windows drag marquee. Classic and Luna share a motion model, as
 //      do the two chrome variants. All actors must expire after their TTL.
 //      Y2KM_TOY_SCREENSHOTS optionally exports actual panel renders.
@@ -84,6 +84,7 @@
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
+#include "source/standalone/WallpaperOrb.h"
 
 #include <algorithm>
 #include <array>
@@ -263,7 +264,7 @@ struct ToyStyle
     void apply() const { PinkXP::applySkinVariant (skin, variant); }
 };
 
-constexpr std::array<ToyStyle, 9> kStyles {{
+constexpr std::array<ToyStyle, 15> kStyles {{
     { PinkXP::SkinId::pixelClassic, 0, "pixelClassic" },
     { PinkXP::SkinId::pinkXP, 0, "classic" },
     { PinkXP::SkinId::pinkXP, 1, "luna" },
@@ -272,7 +273,13 @@ constexpr std::array<ToyStyle, 9> kStyles {{
     { PinkXP::SkinId::modern, 0, "modern" },
     { PinkXP::SkinId::glass, 0, "glass" },
     { PinkXP::SkinId::neon, 0, "neon" },
-    { PinkXP::SkinId::crt, 0, "crt" }
+    { PinkXP::SkinId::crt, 0, "crt" },
+    { PinkXP::SkinId::blueberryMD, 0, "blueberryMD" },
+    { PinkXP::SkinId::midnightVCD, 0, "midnightVCD" },
+    { PinkXP::SkinId::dolphinDeck, 0, "dolphinDeck" },
+    { PinkXP::SkinId::purikura, 0, "purikura" },
+    { PinkXP::SkinId::basementRave, 0, "basementRave" },
+    { PinkXP::SkinId::flipPhone, 0, "flipPhone" }
 }};
 
 std::unique_ptr<ModulePanel> createModuleInstance (ModuleType mt, AnalyserHub& hub)
@@ -594,13 +601,55 @@ OverlayHashResult hashOverlayImage (const juce::Image& img)
 }
 
 // ============================================================================
-// M1: 22 Modules x 9 Styles = 198 Pixel-Distinct Orthogonality Gate
+// All appearances use one colour scheme to catch silent fallbacks to CRT
+// artwork. Verify gesture input and the enlarged hover/drag paint region.
+void testDeviceOrbsAndRoles()
+{
+    const auto oldSkin = PinkXP::getCurrentSkin();
+    const auto oldTheme = PinkXP::getCurrentThemeId();
+    PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+    std::set<uint64_t> orbs;
+    std::set<ToyObjectSet> objects;
+    for (const auto& style : kStyles)
+    {
+        style.apply();
+        if (const auto* set = millenniumToyObjects (style.skin))
+        {
+            objects.insert (*set);
+            check (toyRoleEmoji (ToyRole::Reward) == set->front()
+                   && toyRoleEmoji (ToyRole::Pin) == set->back()
+                   && toyRoleEmoji (ToyRole::Alert) == EmojiId::Warning
+                   && toyRoleEmoji (ToyRole::Clear) == EmojiId::Check
+                   && toyRoleEmoji (ToyRole::Flame) == EmojiId::Fire,
+                   juce::String (style.name) + " role semantics");
+        }
+        for (int state = 0; state < 3; ++state)
+        {
+            juce::Image image (juce::Image::ARGB, 74, 74, true, juce::SoftwareImageType {});
+            const juce::Rectangle<int> area (6, 6, 62, 62);
+            {
+                juce::Graphics g (image);
+                y2k::standalone::paintWallpaperOrb (g, area, state == 0 ? 0.f : 1.f, state == 2, state == 2);
+            }
+            const auto result = hashOverlayImage (image);
+            if (state == 0) orbs.insert (result.hash64);
+            check (result.nonZeroPx > 0 && image.getPixelAt (0, 0).isTransparent()
+                   && image.getPixelAt (73, 73).isTransparent(), juce::String (style.name) + " orb bounds");
+        }
+    }
+    check (objects.size() == 6, "device fountains have distinct object pools");
+    check (orbs.size() == kStyles.size(), "all wallpaper orbs have distinct idle artwork");
+    PinkXP::applySkin (oldSkin);
+    PinkXP::applyTheme (oldTheme);
+}
+
+// M1: 22 Modules x 15 Styles = 330 Pixel-Distinct Orthogonality Gate
 // ============================================================================
 void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
 {
-    std::cout << "\n=== M1: 22 Modules x 9 Styles = 198 Pixel-Distinct Orthogonal Click Effects ===\n";
+    std::cout << "\n=== M1: 22 Modules x 15 Styles = 330 Pixel-Distinct Orthogonal Click Effects ===\n";
 
-    // Pin a SINGLE constant ThemeId across all 9 styles so ToyPalette colours are 100% identical!
+    // Pin a single ThemeId so palette differences cannot supply the signature.
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
     PinkXP::setUiScale (1.0f);
@@ -615,7 +664,7 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
 
     for (const auto& ms : kAll22Modules)
     {
-        // Resolve a single shared click coordinate across all 9 styles on a reference instance first
+        // Resolve a single shared click coordinate on a reference instance first.
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
         PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
         auto refMod = createModuleInstance (ms.type, hub);
@@ -722,24 +771,25 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
             }
         }
 
-        if (moduleNonEmpty && skinHashes.size() == 7u)
+        if (moduleNonEmpty && skinHashes.size() == PinkXP::getAllSkins().size())
         {
             ++modulesDistinct;
         }
         else if (firstFail.isEmpty())
         {
-            firstFail = juce::String (ms.name) + ": distinctSkinHashes=" + juce::String ((int) skinHashes.size()) + "/7";
+            firstFail = juce::String (ms.name) + ": distinctSkinHashes=" + juce::String ((int) skinHashes.size())
+                      + "/" + juce::String ((int) PinkXP::getAllSkins().size());
         }
     }
 
     check (totalCellsNonEmpty == (int) (kAll22Modules.size() * kStyles.size()),
-           "M1.1 All 198 (22 Modules x 9 Styles) click effects spawn & render non-empty overlay pixels",
+           "M1.1 All 330 (22 Modules x 15 Styles) click effects spawn & render non-empty overlay pixels",
            firstFail);
     check (modulesDistinct == 22,
-           "M1.2 All 22 Modules produce 7/7 pairwise-distinct overlay hashes across the 7 families under a fixed ThemeId",
+           "M1.2 All 22 Modules produce 13/13 distinct overlay hashes under a fixed ThemeId",
            "distinctModules=" + juce::String (modulesDistinct) + "/22 " + firstFail);
     check (allIdleCleanAfterTtl,
-           "M1.3 All 198 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
+           "M1.3 All 330 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
            firstFail);
     check (uncalibratedDrags == 40, "M1.4 Other 20 modules on both desktops omit uncalibrated drag units", firstFail);
 }
@@ -924,7 +974,7 @@ void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
     }
     for (const auto& style : kStyles)
     {
-        if (! PinkXP::usesPixelBevel (style.skin)) continue;
+        if (! PinkXP::usesPixelBevel (style.skin) && ! PinkXP::isMillenniumSkin (style.skin)) continue;
         style.apply();
         PinkXP::applyMatchingSkinPalette();
         for (auto type : { ModuleType::spectrum, ModuleType::waveform, ModuleType::loudness })
@@ -1424,7 +1474,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
                "smooth=" + juce::String (smoothModulesCount) + "/22 " + smoothFail);
     }
 
-    // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock (0.00px cumulative slip across all 9 styles)
+    // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock.
     {
         PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
         const juce::Rectangle<int> canvas (0, 0, 640, 380);
@@ -1470,7 +1520,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
             }
         }
         check (allLockedZeroSlip,
-               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 9 styles",
+               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 15 styles",
                lockFail);
     }
 
@@ -1517,7 +1567,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
                "M5.2b SpectrogramModule waterfall displacement odometer advances accurately across Left/Right/Up/Down and freezes 0.00px on hold");
     }
 
-    // 3. StereoMap PAN L/C/R Vertical Stereo Balance Probe + Frequency-Band Curve Runners + MONO Ceiling Probe across all 9 styles
+    // 3. StereoMap PAN L/C/R Vertical Stereo Balance Probe + Frequency-Band Curve Runners + MONO Ceiling Probe.
     {
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         const juce::Rectangle<int> plot (20, 20, 440, 240); // midY = 140
@@ -1593,10 +1643,10 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
         }
 
         check (allPanLcrValid,
-               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 9 styles",
+               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 15 styles",
                stereoFail);
         check (allPanVsMonoDistinct,
-               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 9 styles");
+               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 15 styles");
     }
 }
 
@@ -1648,6 +1698,7 @@ int main()
             ed->resized();
             ToyDirector testDirector (*ed, *ed->getWorkspace(), proc.getAnalyserHub());
 
+            testDeviceOrbsAndRoles();
             testM1AllModulesByStyle (proc.getAnalyserHub(), testDirector);
             testDesktopToyGestures (proc.getAnalyserHub(), testDirector);
             testDesktopSelectionUnits (proc.getAnalyserHub(), testDirector);
@@ -1659,7 +1710,7 @@ int main()
         }
     }
 
-    std::cout << "\n=== TOYBOX 22x9 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
+    std::cout << "\n=== TOYBOX 22x15 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
               << " failed=" << gFailures << " ===\n";
     if (gFailures > 0)
     {

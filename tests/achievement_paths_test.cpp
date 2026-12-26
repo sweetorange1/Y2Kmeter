@@ -133,6 +133,21 @@ void testIndividualPaths()
     PinkXP::applySkinVariant (SkinId::pinkXP, 1);
     PinkXP::applySkinVariant (SkinId::pinkXP, 1);
     once ("ACH_SKIN_EXPLORER", [] { PinkXP::applySkin (SkinId::glass); });
+    PinkXP::applySkinVariant (SkinId::chrome, 1);
+    const int legacy = (1 << 0) | (1 << 9) | (1 << 3) | (1 << 10);
+    check (props.getIntValue ("steam.skinsMask", 0) == legacy, "legacy variant bits remain stable");
+    int expectedMask = legacy, bit = 11;
+    for (const auto id : { SkinId::blueberryMD, SkinId::midnightVCD, SkinId::dolphinDeck,
+                           SkinId::purikura, SkinId::basementRave, SkinId::flipPhone })
+    {
+        PinkXP::restoreSavedSkin ((int) id, -1, -1);
+        check (props.getIntValue ("steam.skinsMask", 0) == expectedMask, "new saved styles never award exploration");
+        PinkXP::restoreSavedSkin ((int) SkinId::glass, -1, -1);
+        PinkXP::applySkin (id);
+        expectedMask |= (1 << bit++);
+        check (props.getIntValue ("steam.skinsMask", 0) == expectedMask, "new style gets its own bit");
+    }
+    check (account.attempts[ids::skinExplorer] == 1, "new styles preserve the single exploration award");
     reportBackdropSwitched (0);
     once ("ACH_TRANSPARENT_MODE", [] { PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent); });
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);

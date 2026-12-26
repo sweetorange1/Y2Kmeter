@@ -4,8 +4,8 @@
 // ToySkinRig.h —— Toybox physics & rendering primitives
 //
 //   Zero-allocation, deterministic, full-framerate (60–240 FPS) header-only
-//   Six motion models, seven visual families. Keep the old pinkXP seed and
-//   trajectories for Pixel Classic and both Windows desktops.
+//   Motion and artwork are separate. The hard-edged finishes keep the
+//   original pixel physics, timing, collision bounds and trajectory units.
 //     0. pinkXP : 1px pixel craft or classic desktop controls
 //     1. chrome : Y2K CNC machined liquid-mercury spheres & specular bevel blades
 //     2. modern : Precision mastering-studio damped springs & Vernier calipers
@@ -41,6 +41,12 @@ namespace y2ktoy
     {
         switch (PinkXP::getCurrentSkin())
         {
+            case PinkXP::SkinId::blueberryMD:
+            case PinkXP::SkinId::midnightVCD:
+            case PinkXP::SkinId::dolphinDeck:
+            case PinkXP::SkinId::purikura:
+            case PinkXP::SkinId::basementRave:
+            case PinkXP::SkinId::flipPhone:
             case PinkXP::SkinId::pixelClassic:
             case PinkXP::SkinId::pinkXP: return ToySkin::pinkXP;
             case PinkXP::SkinId::chrome: return ToySkin::chrome;
@@ -171,7 +177,7 @@ namespace y2ktoy
     };
 
     // ==========================================================
-    // 0) Shared pixel motion, separate Pixel Classic and Windows finishes
+    // 0) Shared pixel motion, separate desktop and millennium finishes
     //    (Paint-time 1px integer lattice ONLY — NEVER quantize physics state
     //     and NEVER skip display frames!)
     // ==========================================================
@@ -229,6 +235,59 @@ namespace y2ktoy
         g.fillRect (r.reduced (1));
     }
 
+    // Paint the active hardware's tiny movable cursor at integer coordinates.
+    // Also used by sparks and both ends of a travelling pulse. No image cache,
+    // random state or extra actor: this follows palette changes mid-flight.
+    inline void drawDeviceCursor (juce::Graphics& g, PinkXP::SkinId skin, int x, int y,
+                                  int halfSize, juce::Colour colour, float alpha)
+    {
+        using S = PinkXP::SkinId;
+        const int r = juce::jmax (2, halfSize), d = 2 * r + 1;
+        const auto c = colour.withAlpha (alpha);
+        const auto edge = PinkXP::readableInkOn (colour).withAlpha (alpha);
+        const auto rect = [&] (int dx, int dy, int w, int h, juce::Colour paint)
+        {
+            g.setColour (paint);
+            g.fillRect (x + dx, y + dy, w, h);
+        };
+        switch (skin)
+        {
+            case S::blueberryMD: // diagonal screw slot in the shell
+                rect (-r + 1, -r, d - 2, d, c);
+                rect (-r, -r + 1, d, d - 2, c);
+                for (int i = 1 - r; i < r; ++i) rect (i, -i, 1, 1, edge);
+                break;
+            case S::midnightVCD: // OSD play triangle
+                for (int i = -r; i <= r; ++i)
+                    rect (-r, i, d - 2 * std::abs (i), 1, c);
+                rect (-r, -r, 1, d, edge);
+                break;
+            case S::dolphinDeck: // three equaliser segments
+                rect (-r, 0, r - 1, r + 1, c);
+                rect (-1, -r, 2, d, c);
+                rect (2, -1, r - 1, r + 2, c);
+                rect (-1, -r, 2, 1, edge);
+                break;
+            case S::purikura: // die-cut four-point star
+                rect (-r, -1, d, 3, c);
+                rect (-1, -r, 3, d, c);
+                rect (-r, 0, d, 1, edge);
+                rect (0, -r, 1, d, edge);
+                break;
+            case S::basementRave: // ticket bars
+                rect (-r, -r, 1, d, c);
+                rect (2 - r, -r, d - 4, d, c);
+                rect (r, -r, 1, d, c);
+                rect (-r, r, d, 1, edge);
+                break;
+            case S::flipPhone: // four LCD pixels
+                for (int dx : { -r, 1 }) for (int dy : { -r, 1 })
+                    rect (dx, dy, r, r, c);
+                break;
+            default: break;
+        }
+    }
+
     inline void drawPixelSpark (juce::Graphics& g, float x, float y,
                                 juce::Colour col, float alpha, int pxSize = 2, bool hardShadow = true)
     {
@@ -237,6 +296,12 @@ namespace y2ktoy
         const int sz = juce::jmax (1, pxSize);
         const int ix = static_cast<int> (std::lround (x)) - sz / 2;
         const int iy = static_cast<int> (std::lround (y)) - sz / 2;
+        const auto skin = PinkXP::getCurrentSkin();
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            drawDeviceCursor (g, skin, juce::roundToInt (x), juce::roundToInt (y), sz / 2, col, alpha);
+            return;
+        }
         if (isWindowsDesktopToy())
         {
             g.setColour (col.withAlpha (alpha));
@@ -259,6 +324,8 @@ namespace y2ktoy
     {
         if (alpha <= 0.01f)
             return;
+        using S = PinkXP::SkinId;
+        const auto skin = PinkXP::getCurrentSkin();
         const bool desktop = isWindowsDesktopToy();
         const int sz = desktop ? 1 : juce::jlimit (1, 3, pxThickness);
         int x0 = static_cast<int> (std::lround (a.x));
@@ -273,11 +340,38 @@ namespace y2ktoy
         const int stride = juce::jmax (1, (juce::jmax (dx, -dy) + maxSteps - 1) / juce::jmax (1, maxSteps));
         int err = dx + dy;
 
-        g.setColour (col.withAlpha (alpha));
+        // Keep the sampling lattice fixed. Only the trace material changes:
+        // MD contact strips, video underline, VFD blocks, sticker stitching,
+        // ticket perforations and the phone's small gaps between LCD cells.
+        const auto stroke = col.withAlpha (alpha);
+        const auto edge = PinkXP::accent2.withAlpha (alpha * .8f);
+        g.setColour (stroke);
         for (int step = 0; step <= maxSteps * stride; ++step)
         {
             if ((step % stride) == 0 && (! desktop || ((step / stride) & 3) < 2))
-                g.fillRect (x0 - sz / 2, y0 - sz / 2, sz, sz);
+            {
+                const int n = step / stride;
+                const bool gap = (skin == S::blueberryMD && n % 6 == 5)
+                              || (skin == S::dolphinDeck && n % 5 >= 3)
+                              || (skin == S::purikura && n % 8 >= 5)
+                              || (skin == S::basementRave && n % 7 >= 4)
+                              || (skin == S::flipPhone && n % 3 == 2);
+                if (! gap)
+                {
+                    if (skin == S::midnightVCD)
+                    {
+                        g.setColour (edge);
+                        g.fillRect (x0 + 1, y0 + 1, sz, sz);
+                        g.setColour (stroke);
+                    }
+                    if (skin == S::flipPhone)
+                        g.fillRect (x0, y0, 1, 1);
+                    else if (skin == S::basementRave)
+                        g.fillRect (x0 - 1, y0 - 1, 3, 3);
+                    else
+                        g.fillRect (x0 - sz / 2, y0 - sz / 2, sz, sz);
+                }
+            }
             if (x0 == x1 && y0 == y1)
                 break;
             const int e2 = 2 * err;
@@ -296,6 +390,14 @@ namespace y2ktoy
         const int y  = static_cast<int> (std::lround (r.getY()));
         const int w  = juce::jmax (sz * 2, static_cast<int> (std::lround (r.getWidth())));
         const int h  = juce::jmax (sz * 2, static_cast<int> (std::lround (r.getHeight())));
+        const auto skin = PinkXP::getCurrentSkin();
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            g.setColour (col.withAlpha (alpha));
+            g.drawRect (x, y, w, h, 1);
+            drawDeviceCursor (g, skin, x + w / 2, y, 2, col, alpha);
+            return;
+        }
         if (isWindowsDesktopToy())
         {
             if (juce::jmin (w, h) < 9)
@@ -327,6 +429,21 @@ namespace y2ktoy
         const int icx = static_cast<int> (std::lround (cx));
         const int icy = static_cast<int> (std::lround (cy));
         const int rad = juce::jmax (2, static_cast<int> (std::lround (radius)));
+        const auto skin = PinkXP::getCurrentSkin();
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            using S = PinkXP::SkinId;
+            const int sy = skin == S::dolphinDeck ? juce::jmax (2, rad / 2) : rad;
+            const int corner = skin == S::purikura ? rad : juce::jmax (2, rad / 3);
+            g.setColour (col.withAlpha (alpha));
+            for (int sign : { -1, 1 })
+            {
+                g.fillRect (icx - corner, icy + sign * sy, 2 * corner + 1, sz);
+                g.fillRect (icx + sign * rad, icy - corner, sz, 2 * corner + 1);
+                drawDeviceCursor (g, skin, icx + sign * rad, icy, 2, col, alpha);
+            }
+            return;
+        }
         if (isWindowsDesktopToy())
         {
             const int halfHeight = juce::jmax (2, rad * 2 / 3);
@@ -369,6 +486,20 @@ namespace y2ktoy
         const int x1 = juce::jmax (x0 + sz, static_cast<int> (std::lround (r.getRight())));
         const int y1 = juce::jmax (y0 + sz, static_cast<int> (std::lround (r.getBottom())));
 
+        const auto skin = PinkXP::getCurrentSkin();
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            const int pitch = juce::jmax (4, (y1 - y0 + 95) / 96);
+            g.setColour (col.withAlpha (alpha));
+            for (int y = y1; y > y0; y -= pitch)
+            {
+                const int h = juce::jmin (pitch - 1, y - y0);
+                g.fillRect (x0, y - h, x1 - x0, h);
+            }
+            drawDeviceCursor (g, skin, (x0 + x1) / 2, y0, 2, col, alpha);
+            return;
+        }
+
         if (isWindowsDesktopToy())
         {
             // Short separated blocks, filled from the meter's base.
@@ -400,6 +531,12 @@ namespace y2ktoy
         const int ix = static_cast<int> (std::lround (cx));
         const int iy = static_cast<int> (std::lround (cy));
         const int hs = juce::jmax (2, halfSize);
+        const auto skin = PinkXP::getCurrentSkin();
+        if (PinkXP::isMillenniumSkin (skin))
+        {
+            drawDeviceCursor (g, skin, ix, iy, hs, fillCol, alpha);
+            return;
+        }
         if (isWindowsDesktopToy())
         {
             drawDesktopHandle (g, { ix - hs, iy - hs, hs * 2 + 1, hs * 2 + 1 }, fillCol, alpha);

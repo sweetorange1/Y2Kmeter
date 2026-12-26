@@ -59,8 +59,33 @@ namespace
     }
 }
 
+const ToyObjectSet* millenniumToyObjects (PinkXP::SkinId skin) noexcept
+{
+    using E = EmojiId;
+    using S = PinkXP::SkinId;
+    // Indexed by the decorative roles, not by palette or paint order.
+    static constexpr ToyObjectSet md      { E::Cd, E::Bolt, E::Gem, E::SpaceInvader, E::Headphone, E::Note };
+    static constexpr ToyObjectSet video   { E::Popcorn, E::Notes, E::Cd, E::Alien, E::Tv, E::Vhs };
+    static constexpr ToyObjectSet deck    { E::Dolphin, E::Drop, E::Fish, E::Crab, E::OceanWave, E::Shell };
+    static constexpr ToyObjectSet sticker { E::SparklingHeart, E::Sparkles, E::Cherry, E::BlackHeart, E::Ribbon, E::Camera };
+    static constexpr ToyObjectSet ticket  { E::DiscoBall, E::Boom, E::Bolt, E::Skull, E::PartyFace, E::Headphone };
+    static constexpr ToyObjectSet phone   { E::Satellite, E::Plus, E::ButtonSquare, E::SpaceInvader, E::Notes, E::Hourglass };
+    switch (skin)
+    {
+        case S::blueberryMD:  return &md;
+        case S::midnightVCD:  return &video;
+        case S::dolphinDeck:  return &deck;
+        case S::purikura:     return &sticker;
+        case S::basementRave: return &ticket;
+        case S::flipPhone:    return &phone;
+        default:              return nullptr;
+    }
+}
+
 EmojiId toyRoleEmoji (ToyRole role)
 {
+    if (const auto* set = millenniumToyObjects (PinkXP::getCurrentSkin()))
+        if ((size_t) role < set->size()) return (*set)[(size_t) role];
     const auto& s = currentRoleSet();
     switch (role)
     {

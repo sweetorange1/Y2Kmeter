@@ -21,6 +21,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/SpectrumModule.h"
@@ -47,6 +48,29 @@ namespace
             std::fprintf (stderr, "FAIL: %s\n", msg);
             ++gFailures;
         }
+    }
+
+    void testDevicePalettes()
+    {
+        int count = 0;
+        for (const auto& family : PinkXP::getAllSkins())
+        {
+            if (! PinkXP::isMillenniumSkin (family.id)) continue;
+            ++count;
+            const auto spec = PinkXP::skinPaletteSpec (family.id, 0);
+            check (spec.has_value(), "every device has an editable palette");
+            if (! spec) continue;
+            check (PinkXP::skinPaletteName (family.id, 0) == family.displayName, "device name matches palette");
+            y2kpal::ThemeSpec restored;
+            check (y2kpal::ThemeSpec::fromShareCode (spec->shareCode(), restored)
+                   && restored.canonicalEquals (*spec), "device colours round-trip through a share code");
+            const auto p = y2kpal::generate (*spec);
+            check (y2kpal::wcagContrast (p.ink, p.content) >= 4.5f
+                && y2kpal::wcagContrast (p.ink, p.face) >= 4.5f
+                && y2kpal::wcagContrast (p.selInk, p.sel) >= 4.5f, "device text and selection contrast");
+            check (y2kpal::wcagContrast (p.chartAnchor, p.content) >= 3.f, "device chart contrast");
+        }
+        check (count == 6, "all six device styles covered");
     }
 
     void testPeakEnvelopeCoverage()
@@ -905,18 +929,15 @@ namespace
             }
         }
 
-        // 6. Orthogonal SkinId craft signatures on Spectrogram3D (all 6 skins produce distinct 3D stage renders on dark & light themes)
+        // 6. Pixel Classic and Windows share the original 3D canvas.
+        // Exercise every distinct stage on both dark and light themes.
         {
             const auto prevSkin  = PinkXP::getCurrentSkin();
             const auto prevTheme = PinkXP::getCurrentThemeId();
-            const PinkXP::SkinId allSkins[6] = {
-                PinkXP::SkinId::pinkXP,
-                PinkXP::SkinId::chrome,
-                PinkXP::SkinId::modern,
-                PinkXP::SkinId::glass,
-                PinkXP::SkinId::neon,
-                PinkXP::SkinId::crt
-            };
+            std::vector<PinkXP::SkinId> allSkins;
+            for (const auto& family : PinkXP::getAllSkins())
+                if (family.id != PinkXP::SkinId::pixelClassic) allSkins.push_back (family.id);
+            check (allSkins.size() == 12, "all 12 distinct 3D stages registered");
             const PinkXP::ThemeId testThemes[2] = {
                 PinkXP::ThemeId::blackPink,
                 PinkXP::ThemeId::bubblegum
@@ -929,8 +950,8 @@ namespace
             for (auto tid : testThemes)
             {
                 PinkXP::applyTheme (tid);
-                juce::uint64 hashes[6] = {};
-                for (int si = 0; si < 6; ++si)
+                std::vector<juce::uint64> hashes (allSkins.size());
+                for (size_t si = 0; si < allSkins.size(); ++si)
                 {
                     PinkXP::applySkin (allSkins[si]);
                     juce::Image img (juce::Image::ARGB, 260, 180, true, juce::SoftwareImageType());
@@ -951,13 +972,17 @@ namespace
                 }
 
                 bool allDistinct = true;
-                for (int a = 0; a < 6; ++a)
-                    for (int b = a + 1; b < 6; ++b)
+                for (size_t a = 0; a < allSkins.size(); ++a)
+                    for (size_t b = a + 1; b < allSkins.size(); ++b)
                         if (hashes[a] == hashes[b])
+                        {
+                            std::fprintf (stderr, "Duplicate 3D skins %d and %d, theme %d\n",
+                                          (int) allSkins[a], (int) allSkins[b], (int) tid);
                             allDistinct = false;
+                        }
 
                 check (allDistinct,
-                       "Spectrogram3D renders 6 distinct orthogonal 3D stage craft signatures across all 6 SkinIds");
+                       "Spectrogram3D renders distinct orthogonal stage signatures");
             }
 
             PinkXP::applySkin (prevSkin);
@@ -1202,7 +1227,7 @@ struct StereoMapRenderTest
                 }
             }
         }
-        check (styles == 9, "StereoMap checks all nine visual styles");
+        check (styles == 15, "StereoMap checks all fifteen visual styles");
         PinkXP::restoreSkin (skin, pixel, metal);
         PinkXP::applyTheme (theme);
     }
@@ -1213,6 +1238,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     testSerialization();
+    testDevicePalettes();
     testThemeAnchorsAndDualAccent();
     testDarkAndLightPolarityMonotonicity();
     testPeakEnvelopeCoverage();
