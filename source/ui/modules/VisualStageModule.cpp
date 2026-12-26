@@ -1,5 +1,6 @@
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumLab.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
@@ -73,30 +74,8 @@ namespace
     struct Vec3 { float x, y, z; };
     struct Vec4 { float x, y, z, w; };
 
-    enum class CraftSkin
-    {
-        pixelXP = 0,
-        chrome  = 1,
-        modern  = 2,
-        glass   = 3,
-        neon    = 4,
-        crt     = 5
-    };
-
-    inline CraftSkin activeCraftSkin() noexcept
-    {
-        switch (PinkXP::getSkinTokens().frameStyle)
-        {
-            case PinkXP::FrameStyle::machinedChrome: return CraftSkin::chrome;
-            case PinkXP::FrameStyle::modernStudio:   return CraftSkin::modern;
-            case PinkXP::FrameStyle::frostedGlass:   return CraftSkin::glass;
-            case PinkXP::FrameStyle::neonTube:       return CraftSkin::neon;
-            case PinkXP::FrameStyle::crtPhosphor:    return CraftSkin::crt;
-            case PinkXP::FrameStyle::pixelBevel:
-            case PinkXP::FrameStyle::chromaNone:
-            default:                                 return CraftSkin::pixelXP;
-        }
-    }
+    using y2k::lab::device::CraftSkin;
+    using y2k::lab::device::activeCraftSkin;
 
     struct RotMat3
     {
@@ -241,6 +220,9 @@ namespace
 
         switch (skin)
         {
+            case CraftSkin::device:
+                y2k::lab::device::stroke (v, x0, y0, x1, y1, halfWidth, col, clip, chromaKey);
+                break;
             case CraftSkin::pixelXP:
             {
                 const float px0 = quantizePx (x0, true), py0 = quantizePx (y0, true);
@@ -325,6 +307,10 @@ namespace
 
         switch (skin)
         {
+            case CraftSkin::device:
+                y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), x, y,
+                                          juce::jlimit (1.25f, 4.5f, radius), col, clip);
+                break;
             case CraftSkin::pixelXP:
             {
                 // Crisp Y2K pixel star (+) for bright/larger nodes, tidy 2..3px pixel dot for small nodes
@@ -1039,6 +1025,9 @@ void VisualStageModule::drawSkinReticle (std::vector<float>& v,
 
     switch (skin)
     {
+        case CraftSkin::device:
+            y2k::lab::device::dial (v, cx, cy, maxR * .97f, innerR, accentA.withAlpha (.67f), baseInk, clip);
+            break;
         case CraftSkin::pixelXP:
         {
             const int dots = 48;
@@ -1179,6 +1168,11 @@ void VisualStageModule::drawSkinCoreHub (std::vector<float>& v,
 
     switch (skin)
     {
+        case CraftSkin::device:
+            if (! chromaKey)
+                y2k::lab::appendClippedDisc (v, cx, cy, coreR, cIn, clip, 20);
+            y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), cx, cy, coreR * .86f, cRim, clip);
+            break;
         case CraftSkin::pixelXP:
         {
             // Authentic 8-bit symmetric pixel circle + crisp inner pixel glint (NO awkward square!)
@@ -1343,7 +1337,30 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
         const auto cOut = dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (colorU, 0.96f), 0.35f * val)
                                : sampleColor (colorU, 0.96f);
 
-        if (skin == CraftSkin::pixelXP)
+        if (skin == CraftSkin::device)
+        {
+            // Split deck and LCD lamps within the unquantised bin amplitude.
+            using Id = PinkXP::SkinId;
+            const auto id = PinkXP::getCurrentSkin();
+            const float width = id == Id::basementRave ? (s % 3 == 0 ? 1.16f : .62f)
+                              : id == Id::purikura ? .82f : 1.f;
+            const float length = val * barMaxLen;
+            const float pitch = id == Id::dolphinDeck ? 5.f : id == Id::flipPhone ? 7.f : 0.f;
+            const int n = pitch > 0.f ? juce::jlimit (1, 10, (int) (length / pitch)) : 1;
+            const float step = length / (float) n;
+            const float a0 = a - halfArc * width, a1 = a + halfArc * width;
+            const float c0 = std::cos (a0), s0 = std::sin (a0);
+            const float c1 = std::cos (a1), s1 = std::sin (a1);
+            for (int k = 0; k < n && step > 0.f; ++k)
+            {
+                const float start = baseR + 2.f + (float) k * step;
+                const float end = start + step - (k == n - 1 ? 0.f : 1.f);
+                const auto colour = k + 1 == n ? cOut : cIn;
+                y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, start, end, c0, s0, c1, s1,
+                                                          colour, colour, clip);
+            }
+        }
+        else if (skin == CraftSkin::pixelXP)
         {
             constexpr int kCells = 7;
             const int litCells = juce::roundToInt (val * (float) kCells);
@@ -1416,7 +1433,7 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
         if (pk > 0.06f)
         {
             const float rPk = baseR + 3.6f + pk * barMaxLen;
-            if (skin == CraftSkin::pixelXP || skin == CraftSkin::crt)
+            if (skin == CraftSkin::device || skin == CraftSkin::pixelXP || skin == CraftSkin::crt)
                 appendCraftNode (v, cx + cosA * rPk, cy + sinA * rPk, 1.4f, cOut, clip, skin, chromaKey);
             else
                 y2k::lab::appendClippedRingArc (v, cx, cy, rPk, rPk + 2.2f, a - halfArc * 0.9f, a + halfArc * 0.9f, 1, cOut, cOut, clip);
@@ -1484,7 +1501,13 @@ void VisualStageModule::buildSonicSonarVerts (std::vector<float>& v, juce::Recta
             const float rt = (float) r / (float) (kSonarRings - 1);
             const auto col = sampleColor (rt, juce::jlimit (0.0f, 1.0f, val * 0.92f));
 
-            if (skin == CraftSkin::pixelXP)
+            if (skin == CraftSkin::device)
+            {
+                const float rm = r0 + ringStep * .5f;
+                appendCraftNode (v, cx + c0 * rm, cy + s0 * rm,
+                                 juce::jlimit (1.2f, 2.6f, ringStep * (.18f + .14f * val)), col, clip, skin, chromaKey);
+            }
+            else if (skin == CraftSkin::pixelXP)
             {
                 const float rm = r0 + ringStep * 0.5f;
                 const float px = std::floor (cx + c0 * rm);
@@ -1838,7 +1861,7 @@ void VisualStageModule::buildPolarWaveVerts (std::vector<float>& v, juce::Rectan
                            1.35f, dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (u, 0.96f), 0.35f)
                                        : sampleColor (u, 0.96f), clip, skin, chromaKey);
 
-        if (skin == CraftSkin::pixelXP && (i % 4 == 0))
+        if ((skin == CraftSkin::device || skin == CraftSkin::pixelXP) && (i % 4 == 0))
             appendCraftNode (v, ptsL[(size_t) i].x, ptsL[(size_t) i].y, 1.5f, sampleColor (u, 0.95f), clip, skin, chromaKey);
     }
 
@@ -1977,7 +2000,7 @@ void VisualStageModule::buildLissajousRoseVerts (std::vector<float>& v, juce::Re
         }
         appendCraftStroke (v, outerPts[(size_t) i].x, outerPts[(size_t) i].y, outerPts[(size_t) j].x, outerPts[(size_t) j].y,
                            1.25f, col, clip, skin, chromaKey);
-        if ((skin == CraftSkin::pixelXP || skin == CraftSkin::crt) && (i % 8 == 0))
+        if ((skin == CraftSkin::device || skin == CraftSkin::pixelXP || skin == CraftSkin::crt) && (i % 8 == 0))
             appendCraftNode (v, outerPts[(size_t) i].x, outerPts[(size_t) i].y, 1.5f, col, clip, skin, chromaKey);
     }
 
@@ -2086,7 +2109,7 @@ void VisualStageModule::buildVortexTunnelVerts (std::vector<float>& v, juce::Rec
             }
             appendCraftStroke (v, pts[(size_t) s].x, pts[(size_t) s].y, pts[(size_t) ns].x, pts[(size_t) ns].y,
                                strokeW, segCol, clip, skin, chromaKey);
-            if ((skin == CraftSkin::pixelXP || skin == CraftSkin::chrome) && depth > 0.40f)
+            if ((skin == CraftSkin::device || skin == CraftSkin::pixelXP || skin == CraftSkin::chrome) && depth > 0.40f)
                 appendCraftNode (v, pts[(size_t) s].x, pts[(size_t) s].y, 1.1f + depth * 1.3f, segCol, clip, skin, chromaKey);
         }
 
@@ -2299,7 +2322,7 @@ void VisualStageModule::buildPrismKaleidoVerts (std::vector<float>& v, juce::Rec
                 y2k::lab::appendClippedLine (v, rx - gs, ry, tx - gs, ty, 0.80f, y2k::lab::secondaryAccent().withAlpha (0.45f), clip);
             }
 
-            if (e > 0.40f && (skin == CraftSkin::neon || skin == CraftSkin::crt || skin == CraftSkin::pixelXP))
+            if (e > 0.40f && (skin == CraftSkin::device || skin == CraftSkin::neon || skin == CraftSkin::crt || skin == CraftSkin::pixelXP))
                 appendCraftNode (v, tx, ty, 1.3f + e * 1.5f, tipCol, clip, skin, chromaKey);
         }
     }

@@ -947,6 +947,25 @@ namespace
             s3dCraft.setBounds (0, 0, 260, 180);
             s3dCraft.setParamValue ("showLabels", 0.0); // hash pure 3D stage geometry without font changes
 
+            // Sample the interior, excluding title controls and frame edges.
+            // The legacy paint path consumes the same vertex stream as GL.
+            const auto interiorHash = [] (juce::Component& component)
+            {
+                juce::Image img (juce::Image::ARGB, 260, 180, true, juce::SoftwareImageType());
+                {
+                    juce::Graphics g (img);
+                    component.paintEntireComponent (g, false);
+                }
+                juce::uint64 h = 14695981039346656037ull;
+                for (int y = 34; y < 164; y += 2)
+                    for (int x = 20; x < 240; x += 2)
+                    {
+                        h ^= (juce::uint64) img.getPixelAt (x, y).getARGB();
+                        h *= 1099511628211ull;
+                    }
+                return h;
+            };
+
             for (auto tid : testThemes)
             {
                 PinkXP::applyTheme (tid);
@@ -954,21 +973,7 @@ namespace
                 for (size_t si = 0; si < allSkins.size(); ++si)
                 {
                     PinkXP::applySkin (allSkins[si]);
-                    juce::Image img (juce::Image::ARGB, 260, 180, true, juce::SoftwareImageType());
-                    {
-                        juce::Graphics g (img);
-                        s3dCraft.paintEntireComponent (g, false);
-                    }
-                    juce::uint64 h = 14695981039346656037ull;
-                    for (int y = 34; y < 164; y += 2)
-                    {
-                        for (int x = 20; x < 240; x += 2)
-                        {
-                            h ^= (juce::uint64) img.getPixelAt (x, y).getARGB();
-                            h *= 1099511628211ull;
-                        }
-                    }
-                    hashes[si] = h;
+                    hashes[si] = interiorHash (s3dCraft);
                 }
 
                 bool allDistinct = true;
@@ -983,6 +988,39 @@ namespace
 
                 check (allDistinct,
                        "Spectrogram3D renders distinct orthogonal stage signatures");
+            }
+
+            // Reuse one instance per module to exercise the reticle cache on
+            // device changes. Hold the palette and input constant.
+            auto checkDeviceCraft = [&] (juce::Component& component, const char* name, int mode)
+            {
+                std::vector<juce::uint64> hashes;
+                for (auto skin : allSkins)
+                {
+                    if (! PinkXP::isMillenniumSkin (skin)) continue;
+                    PinkXP::applySkin (skin);
+                    const auto h = interiorHash (component);
+                    if (std::find (hashes.begin(), hashes.end(), h) != hashes.end())
+                        std::fprintf (stderr, "Duplicate %s rendering for skin %d, mode %d\n", name, (int) skin, mode);
+                    else
+                        hashes.push_back (h);
+                }
+                check (hashes.size() == 6, "Lab module renders six distinct device interiors");
+            };
+            HarmonicRollModule roll (hub);
+            roll.setBounds (0, 0, 260, 180);
+            roll.setParamValue ("itemWheel", 1.0);
+            roll.setParamValue ("itemRoll", 0.0);
+            roll.setParamValue ("itemTuner", 0.0);
+            roll.setParamValue ("showGrid", 1.0);
+            checkDeviceCraft (roll, "HarmonicRoll", 0);
+            VisualStageModule stage (hub);
+            stage.setBounds (0, 0, 260, 180);
+            stage.setParamValue ("polar_reticle", 1.0);
+            for (int mode = 0; mode < 8; ++mode)
+            {
+                stage.setParamValue ("polar_mode", (double) mode);
+                checkDeviceCraft (stage, "VisualStage", mode);
             }
 
             PinkXP::applySkin (prevSkin);

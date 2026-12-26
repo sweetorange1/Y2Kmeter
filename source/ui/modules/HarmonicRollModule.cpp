@@ -1,5 +1,6 @@
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumLab.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
@@ -104,30 +105,8 @@ namespace
         return juce::jlimit (22, 42, pane.getWidth() / 8);
     }
 
-    enum class CraftSkin
-    {
-        pixelXP = 0,
-        chrome  = 1,
-        modern  = 2,
-        glass   = 3,
-        neon    = 4,
-        crt     = 5
-    };
-
-    inline CraftSkin activeCraftSkin() noexcept
-    {
-        switch (PinkXP::getSkinTokens().frameStyle)
-        {
-            case PinkXP::FrameStyle::machinedChrome: return CraftSkin::chrome;
-            case PinkXP::FrameStyle::modernStudio:   return CraftSkin::modern;
-            case PinkXP::FrameStyle::frostedGlass:   return CraftSkin::glass;
-            case PinkXP::FrameStyle::neonTube:       return CraftSkin::neon;
-            case PinkXP::FrameStyle::crtPhosphor:    return CraftSkin::crt;
-            case PinkXP::FrameStyle::pixelBevel:
-            case PinkXP::FrameStyle::chromaNone:
-            default:                                 return CraftSkin::pixelXP;
-        }
-    }
+    using y2k::lab::device::CraftSkin;
+    using y2k::lab::device::activeCraftSkin;
 
     inline float quantizePx (float v, bool snap) noexcept
     {
@@ -222,6 +201,9 @@ namespace
 
         switch (skin)
         {
+            case CraftSkin::device:
+                y2k::lab::device::stroke (v, x0, y0, x1, y1, halfWidth, col, clip, chromaKey);
+                break;
             case CraftSkin::pixelXP:
             {
                 const float px0 = quantizePx (x0, true), py0 = quantizePx (y0, true);
@@ -307,6 +289,10 @@ namespace
 
         switch (skin)
         {
+            case CraftSkin::device:
+                y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), x, y,
+                                          juce::jmin (5.5f, active ? radius * 1.20f : radius), col, clip);
+                break;
             case CraftSkin::pixelXP:
             {
                 const float px = std::floor (x);
@@ -415,6 +401,20 @@ namespace
 
         switch (skin)
         {
+            case CraftSkin::device:
+            {
+                // Anchor the key strip to the selected materials. Keep the
+                // darker key visually recessed even on near-black palettes.
+                const auto face = PinkXP::face.interpolatedWith (juce::Colours::white, dark ? .53f : .08f);
+                kp.whiteBody = face.withAlpha (keyAlpha);
+                kp.whiteHi   = PinkXP::hl.withAlpha (keyAlpha);
+                kp.whiteLo   = PinkXP::dark.withAlpha (keyAlpha);
+                kp.blackBody = PinkXP::content.interpolatedWith (juce::Colours::black, dark ? .35f : .78f).withAlpha (keyAlpha);
+                kp.blackHi   = PinkXP::readableInkOn (kp.blackBody).withAlpha (.58f);
+                kp.divider   = PinkXP::dark.withAlpha (.68f);
+                kp.labelInk  = PinkXP::readableInkOn (face);
+                break;
+            }
             case CraftSkin::pixelXP:
                 kp.whiteBody = (dark ? PinkXP::face.interpolatedWith (PinkXP::hl, 0.36f)
                                      : PinkXP::hl.interpolatedWith (PinkXP::face, 0.12f)).withAlpha (keyAlpha);
@@ -1321,7 +1321,7 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
 
     const float rowH = rollRect.getHeight() / (float) numVis;
 
-    // 1) Reference grid & black-key lanes (orthogonal across all 6 skins)
+    // 1) Reference grid & black-key lanes
     if (! chromaKey && showGrid)
     {
         juce::Colour laneShade;
@@ -1553,7 +1553,16 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
                 }
 
                 // 3) 整段顶沿高光 / 内芯辉光（零重叠绘制）
-                if (skin == CraftSkin::pixelXP && rh >= 3.0f)
+                if (skin == CraftSkin::device && rh >= 3.f && wRun >= 4.f)
+                {
+                    // One leading mark per continuous note, independent of how
+                    // many spectral history segments were merged above.
+                    const float r = juce::jmin (4.f, .45f * juce::jmin (rh, wRun));
+                    const auto note = colourAt (rowEnergy[(size_t) runStart], xRun0);
+                    y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), xRun0 + r, ry + .5f * rh, r,
+                                               PinkXP::readableInkOn (note).withAlpha (note.getFloatAlpha() * .78f), rollClip);
+                }
+                else if (skin == CraftSkin::pixelXP && rh >= 3.0f)
                 {
                     int h0 = runStart;
                     while (h0 < runEnd)
@@ -1652,7 +1661,7 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
         }
     }
 
-    // 3) Piano keyboard strip (theme + 6-skin crafted materials)
+    // 3) Piano keyboard strip
     const auto kp = computeKeyPalette (skin, dark, chromaKey);
 
     for (int i = 0; i < numVis; ++i)
@@ -1714,6 +1723,13 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
                 else if (kp.wireframeKeys)
                     y2k::lab::appendClippedBorder (v, blkR, 0.8f, kp.blackHi, clip);
             }
+        }
+
+        if (skin == CraftSkin::device && blk && rowH >= 2.5f && ! chromaKey)
+        {
+            const float r = juce::jmin (3.2f, rowH * .45f);
+            y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), keyRect.getX() + kw - r - 1.f,
+                                       yTop + rowH * .5f, r, kp.blackHi, clip);
         }
 
         if (isHovered && press <= 0.05f)
@@ -1818,12 +1834,12 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
 
     const auto gridCol = PinkXP::ink.withAlpha (dark ? 0.24f : 0.18f);
 
-    // 1) Orthogonal 6-skin concentric reticle & 12 fifths spokes (cached across frames)
+    // 1) Concentric reticle and twelve fifths spokes (cached across frames)
     const auto curAppGen = PinkXP::getAppearanceGeneration();
     const uint8_t retFlags = (uint8_t) ((showGrid ? 1u : 0u)
                                       | (chromaKey ? 2u : 0u)
                                       | (dark ? 4u : 0u)
-                                      | (((uint8_t) skin & 7u) << 3));
+                                      | (((uint8_t) PinkXP::getCurrentSkin() & 31u) << 3));
     if (wheelReticlePane_ != pane
         || wheelReticleAppGen_ != curAppGen
         || wheelReticleFlags_ != retFlags)
@@ -1834,6 +1850,9 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
         {
             switch (skin)
             {
+                case CraftSkin::device:
+                    y2k::lab::device::dial (rv, cx, cy, maxR, innerR, accentA.withAlpha (.65f), gridCol, clip);
+                    break;
                 case CraftSkin::pixelXP:
                 {
                     for (int i = 0; i < 48; ++i)
@@ -2160,7 +2179,7 @@ void HarmonicRollModule::buildTunerVerts (std::vector<float>& v, juce::Rectangle
     const float barH = juce::jlimit (10.0f, 24.0f, h * (compact ? 0.18f : 0.14f));
     const auto  barR = juce::Rectangle<float> (clip.getX() + pad, barY, w, barH);
 
-    // 1) 21-LED Strobe Bar using canonical GlDirectModuleBase::appendStyledBarCell (all 6 skins!)
+    // 1) 21-LED Strobe Bar using the shared GlDirectModuleBase::appendStyledBarCell
     constexpr int kNumLeds = 21;
     const float gap = (w > 180.0f) ? 2.0f : 1.0f;
     const float cellW = (barR.getWidth() - (float) (kNumLeds - 1) * gap) / (float) kNumLeds;
@@ -2195,6 +2214,8 @@ void HarmonicRollModule::buildTunerVerts (std::vector<float>& v, juce::Rectangle
         const float nx = barR.getX() + norm * barR.getWidth();
         const auto needleCol = inTune ? PinkXP::ok : accentA;
         appendCraftStroke (v, nx, barR.getY() - 3.5f, nx, barR.getBottom() + 3.5f, 1.55f, needleCol, clip, skin, chromaKey);
+        if (skin == CraftSkin::device)
+            y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), nx, barR.getY() - 3.5f, 2.5f, needleCol, clip);
     }
 
     // 3) Pitch glide history well & trace (skin-crafted well + grid + stroke)
