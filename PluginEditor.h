@@ -291,6 +291,10 @@ public:
     bool hasActiveVirtuPet() const noexcept;
     bool isVirtuPetHiddenInTray() const noexcept { return virtuPetHiddenInTray_; }
     bool isVirtuPetVisibleOnDesktop() const noexcept;
+    bool isVirtuPetMinimised() const noexcept;
+    void minimiseVirtuPet();
+    void restoreMinimisedVirtuPet();
+    // Only the main window's explicit "Hide Both" action uses the tray.
     void hideVirtuPetToTray();
     void showVirtuPetFromTray();
     bool isVirtuPetClickThroughActive() const noexcept;
@@ -384,7 +388,7 @@ public:
         return 0;
        #endif
     }
-    // 判定给定 Editor 本地坐标是否落在顶部标题栏右上角按钮或纯仪表右下角 Show 按钮上（用于 Windows 边界拖拽避让）
+    // 判定给定 Editor 本地坐标是否落在顶部标题栏右上角按钮或纯仪表右上角 Show 按钮上（用于 Windows 边界拖拽避让）
     bool isPointOnWindowChromeButton (juce::Point<int> posInEditor) const noexcept;
 
     // 窗口边界实时拖拽缩放会话（Windows BorderlessEdgeResizer 显式起止，macOS/VST3 连续 resized 自动接入）
@@ -1027,7 +1031,7 @@ private:
     //      · 进入/退出时顶层窗口几何**严格保持不变**，释放出的顶栏 + 底栏高度由
     //        workspace 对所有模块做等比纵向拉伸填满（退出时 100% 无损还原原坐标）。
     //      · 纯仪表隐藏态下悬停窗口时，顶部居中显示防迷路退出提示（静止 3s 或离窗淡出，
-    //        再次移动光标立即重新提示），右下角热区保留单颗 Show 按钮。
+    //        再次移动光标立即重新提示），右上角热区保留单颗 Show 按钮。
     //   ③ Stick：AppBar 驻留，仅在几何真正改变（进入/退出/切边/用户拖高度）时重新提交占位，
     //      Hide/Show 切换与悬停均不改变窗口尺寸与占位。
     // =====================================================================
@@ -1036,7 +1040,7 @@ private:
 
     bool autoHideMode   = false;       // Hide 已开启（持久化为 ui.chromeVisible=false）
     bool chromeRevealed = false;       // Hide 下鼠标悬停 → chrome 浮层显示中（纯仪表态恒 false）
-    bool revealArmed    = false;       // Hide 刚开启时需鼠标先离开右下角热区一次才允许浮现 Show
+    bool revealArmed    = false;       // Hide 刚开启时需鼠标先离开右上角热区一次才允许浮现 Show
     juce::uint32 revealLastInsideMs = 0;
     bool hideAnchorKnown = false;      // 兼容保留（Hide 已保持窗口几何不变）
     bool hideAnchorBottom = false;

@@ -6,6 +6,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/WindowTools.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -881,6 +882,7 @@ VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
 
 VirtuPetModule::~VirtuPetModule()
 {
+    windowMotion_.stopTimer();
     stopTimer();
     profileCardWindow_.reset();
     pixelDexWindow_.reset();
@@ -906,8 +908,8 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
         trickBtnPressed = false;
         scaleBtnHovered = false;
         scaleBtnPressed = false;
-        trayBtnHovered = false;
-        trayBtnPressed = false;
+        minimiseBtnHovered = false;
+        minimiseBtnPressed = false;
         menuBtnHovered = false;
         menuBtnPressed = false;
         lvBadgeHovered = false;
@@ -927,6 +929,7 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
 
 void VirtuPetModule::setDesktopStageCallbacks (DesktopStageCallbacks callbacks)
 {
+    cancelWindowAction();
     stageCallbacks_ = std::move (callbacks);
 }
 
@@ -966,7 +969,7 @@ float VirtuPetModule::getActiveDpiScale() const noexcept
 
 bool VirtuPetModule::isDesktopMovementPaused() const noexcept
 {
-    return focused || popupMenuOpen_ || confirmOverlay != nullptr
+    return minimised_ || isWindowActionPlaying() || focused || popupMenuOpen_ || confirmOverlay != nullptr
         || hoverGraceTicks_ > 0 || dragMode != DragMode::none;
 }
 
@@ -1269,6 +1272,7 @@ void VirtuPetModule::setHiddenInTray (bool hidden) noexcept
 
 void VirtuPetModule::prepareForTrayHide()
 {
+    cancelWindowAction();
     setFocusVisual (false);
     if (snackBaitActive_)
         cancelSnackBaitTeaseMode();
@@ -1279,18 +1283,150 @@ void VirtuPetModule::prepareForTrayHide()
     setSimulationPaused (true);
 }
 
-void VirtuPetModule::requestHideToTray()
+void VirtuPetModule::playWindowAction (WindowAction action, std::function<void()> onFinish)
 {
-    if (! hasTrayHideButton())
-        return;
-    if (stageCallbacks_.onHideToTrayRequested)
-        stageCallbacks_.onHideToTrayRequested();
+    beginWindowAction (action, std::move (onFinish), isShowing() && ! WindowTools::prefersReducedMotion());
 }
 
-bool VirtuPetModule::hasTrayHideButton() const noexcept
+void VirtuPetModule::beginWindowAction (WindowAction action, std::function<void()> onFinish, bool animate)
+{
+    if (isWindowActionPlaying() && windowMotion_.action == action)
+        return;
+
+    cancelWindowAction();
+    if (minimised_ || hiddenInTray_ || simulationPaused_ || offlineDeterministicClock_
+        || ! animate || getCurrentFrame().isNull())
+    {
+        if (onFinish)
+            onFinish();
+        return;
+    }
+
+    windowMotion_.action = action;
+    windowMotion_.progress = 0.0f;
+    windowMotion_.startedMs = juce::Time::getMillisecondCounterHiRes();
+    windowMotion_.onFinish = std::move (onFinish);
+    windowMotion_.startTimerHz (30);
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::cancelWindowAction()
+{
+    if (! isWindowActionPlaying())
+        return;
+
+    windowMotion_.stopTimer();
+    windowMotion_.onFinish = {};
+    windowMotion_.progress = 1.0f;
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::WindowMotion::timerCallback()
+{
+    const double durationMs = action == WindowAction::minimise ? 240.0
+                            : action == WindowAction::restore ? 320.0 : 380.0;
+    owner.advanceWindowAction ((float) ((juce::Time::getMillisecondCounterHiRes() - startedMs) / durationMs));
+}
+
+void VirtuPetModule::advanceWindowAction (float progress)
+{
+    if (! isWindowActionPlaying())
+        return;
+
+    if (progress < 1.0f)
+    {
+        windowMotion_.progress = juce::jmax (windowMotion_.progress, progress);
+        repaintSelfAndParent();
+        return;
+    }
+
+    // The host may synchronously close the window or start another action.
+    auto onFinish = std::move (windowMotion_.onFinish);
+    cancelWindowAction();
+    if (onFinish)
+        onFinish();
+}
+
+VirtuPetModule::WindowPose VirtuPetModule::applyWindowPose (juce::Image& frame) const
+{
+    WindowPose pose;
+    if (! isWindowActionPlaying() || frame.isNull())
+        return pose;
+
+    // Borrow a few expression frames without changing the simulated animation,
+    // firing a trick/interaction or disturbing a meal, nap or hatch sequence.
+    const float t = windowMotion_.progress;
+    const bool returning = windowMotion_.action == WindowAction::restore;
+    pose.bowingOut = windowMotion_.action == WindowAction::minimise;
+    const bool canGreet = motionMode == MotionMode::patrol && feedPhase == FeedPhase::none
+                       && ! desktopFalling_ && ! snackBaitActive_ && ! beatCatchActive_;
+    if (canGreet)
+    {
+        const auto expression = pose.bowingOut ? PetAnim::talkShy
+                              : returning ? PetAnim::talkHappiest : PetAnim::talkHappy;
+        const auto& frames = getFramesForAnim ((int) expression);
+        if (! frames.isEmpty())
+        {
+            const auto& face = frames.getReference (juce::jmin (frames.size() - 1, (int) (t * 4.0f)));
+            if (face.getBounds() == frame.getBounds())
+            {
+                frame = face;
+                pose.expression = true;
+            }
+        }
+    }
+
+    if (pose.bowingOut)
+    {
+        // Brief crouch, then duck below the floor.
+        const float u = juce::jmax (0.0f, (t - 0.22f) / 0.78f);
+        pose.sink = u * u * (3.0f - 2.0f * u);
+        pose.crouch = canGreet && t < 0.34f;
+        return pose;
+    }
+
+    // Restore peeks up from below. Open starts on the ground and hops higher.
+    const float takeoff = returning ? 0.34f : 0.12f;
+    if (returning && t < takeoff)
+    {
+        const float u = 1.0f - t / takeoff;
+        pose.sink = u * u;
+    }
+    if (canGreet || motionMode == MotionMode::egg)
+    {
+        const float u = juce::jlimit (0.0f, 1.0f, (t - takeoff) / (0.84f - takeoff));
+        pose.lift = 4.0f * u * (1.0f - u) * (returning ? 0.12f : 0.20f);
+        pose.crouch = (! returning && t < takeoff) || (t >= 0.84f && t < 0.96f);
+    }
+    return pose;
+}
+
+void VirtuPetModule::setMinimised (bool minimised)
+{
+    if (minimised_ == minimised)
+        return;
+
+    cancelWindowAction();
+    minimised_ = minimised;
+    if (minimised_)
+        setFocusVisual (false);
+    updateSimulationTimer();
+}
+
+void VirtuPetModule::requestMinimise()
+{
+    if (minimised_ || hiddenInTray_ || ! hasMinimiseButton()
+        || (isWindowActionPlaying() && windowMotion_.action == WindowAction::minimise))
+        return;
+
+    auto request = stageCallbacks_.onMinimiseRequested;
+    request();
+}
+
+bool VirtuPetModule::hasMinimiseButton() const noexcept
 {
     return ! isRunningInsideDawPluginHost()
-        && (bool) stageCallbacks_.onHideToTrayRequested;
+        && (bool) stageCallbacks_.onMinimiseRequested;
 }
 
 void VirtuPetModule::snapToTaskbarNow()
@@ -1336,6 +1472,9 @@ bool VirtuPetModule::hitTestDesktopPixel (juce::Point<int> pt) const
 
 bool VirtuPetModule::hitTestPet (juce::Point<int> pt, bool pixelAccurate) const
 {
+    if (minimised_ || (isWindowActionPlaying() && windowMotion_.action == WindowAction::minimise))
+        return false;
+
     if (taskbarClickThrough_ && ! isRunningInsideDawPluginHost()
         && (isFloating() || stageCallbacks_.onClickThroughChanged != nullptr))
         return false;
@@ -1414,7 +1553,8 @@ void VirtuPetModule::paint (juce::Graphics& g)
     const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this) && ! isFloating();
     auto bounds = getLocalBounds();
 
-    const auto frame = getCurrentFrame();
+    auto frame = getCurrentFrame();
+    const auto pose = applyWindowPose (frame);
     const float activeDpi = offlineDeterministicClock_
                                 ? 1.0f
                                 : juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
@@ -1444,7 +1584,9 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const int clipDx   = (clipAlertTicks_ > 0) ? (int) std::round (clipShakeOffsetX_) : 0;
         const int beatDy   = (int) std::round (beatBounceOffsetY_);
         const int x = (int) std::floor (petPos.x) + wobbleDx + clipDx;
-        const int y = (int) std::floor (petPos.y) + wobbleDy + beatDy;
+        const int restingY = (int) std::floor (petPos.y) + wobbleDy + beatDy;
+        const int y = restingY + juce::roundToInt (pose.sink * (float) (stageBottomY - restingY)
+                                                   - pose.lift * (float) sz.y);
 
         // 脚下像素接地影（悬空蛋 / 拎起 / 下落时不画假地影，落地后自然呈现立体接地感）
         if (motionMode != MotionMode::carried && ! desktopFalling_ && ! isInEggPhase() && ! PinkXP::isGreenScreenBackdrop())
@@ -1455,7 +1597,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
             const int shadowH = juce::jmax (2, spriteScale);
             const int shadowX = x + sz.x / 2 - shadowW / 2;
             const int shadowY = juce::jmin (getHeight() - shadowH - 1, stageBottomY - 1);
-            g.setColour (juce::Colours::black.withAlpha (0.24f * shadowFactor));
+            g.setColour (juce::Colours::black.withAlpha (0.24f * shadowFactor * (1.0f - pose.sink)));
             g.fillRect (shadowX + spriteScale, shadowY, juce::jmax (4, shadowW - spriteScale * 2), shadowH);
             g.fillRect (shadowX, shadowY + juce::jmax (0, shadowH / 2), shadowW, juce::jmax (1, shadowH / 2));
         }
@@ -1465,7 +1607,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const float snappedLogicalScale = (float) physMult / activeDpi;
         const float snappedW = (float) frame.getWidth()  * snappedLogicalScale;
         const float snappedH = (float) frame.getHeight() * snappedLogicalScale;
-        const bool isSquashing = (landingSquashTicks_ > 0 || beatSquashTicks_ > 0);
+        const bool isSquashing = pose.crouch || landingSquashTicks_ > 0 || beatSquashTicks_ > 0;
 
         int drawW = sz.x;
         int drawH = sz.y;
@@ -1473,8 +1615,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
         int drawY = y;
         if (isSquashing)
         {
-            const int squashPx = (landingSquashTicks_ > 0) ? juce::jmax (2, 2 * spriteScale)
-                                                           : juce::jmax (1, spriteScale);
+            const int squashPx = (pose.crouch || landingSquashTicks_ > 0) ? 2 * spriteScale : spriteScale;
             drawH = juce::jmax (8, sz.y - squashPx);
             drawW = sz.x + squashPx;
             drawX = x - squashPx / 2;
@@ -1483,7 +1624,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
 
         const bool shouldMirrorPatrol = (motionMode == MotionMode::patrol)
                                      && patrolMirrorX
-                                     && ! hasRightVariantFrames (currentAnimId);
+                                     && (pose.expression || ! hasRightVariantFrames (currentAnimId));
         const bool shouldMirrorEating = (motionMode == MotionMode::eating)
                                      && eatingMirrorX
                                      && ! hasRightVariantFrames (currentAnimId);
@@ -1493,6 +1634,8 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const bool mirrorNow = shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed;
         {
             juce::Graphics::ScopedSaveState spriteSs (g);
+            if (pose.sink > 0.0f)
+                g.reduceClipRegion (0, 0, getWidth(), stageBottomY);
             g.setOpacity (1.0f);
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
             // Retain only a shared reference and the inverse of the actual
@@ -1546,6 +1689,9 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                 .translated ((float) (mirrorNow ? drawX + drawW : drawX), (float) drawY));
             }
         }
+
+        if (pose.bowingOut || pose.sink > 0.0f)
+            return;
 
         // ---- #9 屏幕/平台边缘坐下晃脚像素小细节 ----
         if (edgeSittingTicks_ > 0 && ! isInEggPhase() && motionMode == MotionMode::patrol)
@@ -2094,20 +2240,20 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 drawMiniBtn (scaleRc, scaleBtnHovered, scaleBtnPressed,
                              juce::String (getPetSpriteScale()) + "x", false);
 
-            const auto trayRc = getTrayHideButtonBounds();
-            if (! trayRc.isEmpty())
+            const auto minimiseRc = getMinimiseButtonBounds();
+            if (! minimiseRc.isEmpty())
             {
-                const auto st = trayBtnPressed ? PinkXP::ControlState::pressed
-                              : trayBtnHovered ? PinkXP::ControlState::hover
+                const auto st = minimiseBtnPressed ? PinkXP::ControlState::pressed
+                              : minimiseBtnHovered ? PinkXP::ControlState::hover
                                                : PinkXP::ControlState::normal;
-                const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (trayBtnPressed || trayBtnHovered))
+                const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (minimiseBtnPressed || minimiseBtnHovered))
                                     ? PinkXP::sel
-                                : trayBtnPressed ? PinkXP::pink100
-                                : (trayBtnHovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
+                                : minimiseBtnPressed ? PinkXP::pink100
+                                : (minimiseBtnHovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
                                                                                   : PinkXP::btnFace;
-                PinkXP::Craft::drawControlChrome (g, trayRc, fill, st);
-                auto iconRc = trayRc.reduced (4, 3);
-                if (trayBtnPressed)
+                PinkXP::Craft::drawControlChrome (g, minimiseRc, fill, st);
+                auto iconRc = minimiseRc.reduced (4, 3);
+                if (minimiseBtnPressed)
                     iconRc.translate (1, 1);
                 g.setColour (PinkXP::readableInkOn (fill));
                 const int barW = juce::jmax (6, iconRc.getWidth() - 2);
@@ -2255,7 +2401,7 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
     const bool hoveredFeed  = getFeedButtonBounds().contains (pos);
     const bool hoveredTrick = getTrickButtonBounds().contains (pos);
     const bool hoveredScale = getScaleButtonBounds().contains (pos);
-    const bool hoveredTray  = getTrayHideButtonBounds().contains (pos);
+    const bool hoveredMinimise = getMinimiseButtonBounds().contains (pos);
     const bool hoveredMenu  = getMenuButtonBounds().contains (pos);
     const bool hoveredLv    = getIntimacyBadgeBounds().contains (pos);
 
@@ -2263,7 +2409,7 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
     if (hoveredFeed  != feedBtnHovered)  { feedBtnHovered  = hoveredFeed;  changed = true; }
     if (hoveredTrick != trickBtnHovered) { trickBtnHovered = hoveredTrick; changed = true; }
     if (hoveredScale != scaleBtnHovered) { scaleBtnHovered = hoveredScale; changed = true; }
-    if (hoveredTray  != trayBtnHovered)  { trayBtnHovered  = hoveredTray;  changed = true; }
+    if (hoveredMinimise != minimiseBtnHovered) { minimiseBtnHovered = hoveredMinimise; changed = true; }
     if (hoveredMenu  != menuBtnHovered)  { menuBtnHovered  = hoveredMenu;  changed = true; }
     if (hoveredLv    != lvBadgeHovered)  { lvBadgeHovered  = hoveredLv;    changed = true; }
     if (changed)
@@ -2292,7 +2438,7 @@ void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
         return;
     }
 
-    if (hoveredFeed || hoveredTrick || hoveredScale || hoveredTray || hoveredMenu || hoveredLv
+    if (hoveredFeed || hoveredTrick || hoveredScale || hoveredMinimise || hoveredMenu || hoveredLv
         || (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pos)))
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -2351,7 +2497,7 @@ void VirtuPetModule::mouseExit (const juce::MouseEvent& e)
     feedBtnHovered = false;
     trickBtnHovered = false;
     scaleBtnHovered = false;
-    trayBtnHovered  = false;
+    minimiseBtnHovered = false;
     menuBtnHovered  = false;
     lvBadgeHovered  = false;
     if (dragMode == DragMode::none && ! snackBaitActive_)
@@ -2424,7 +2570,7 @@ bool VirtuPetModule::toyAccepts (juce::Point<int> panelPos) const
         if (getFeedButtonBounds().contains (panelPos)
             || getTrickButtonBounds().contains (panelPos)
             || getScaleButtonBounds().contains (panelPos)
-            || getTrayHideButtonBounds().contains (panelPos)
+            || getMinimiseButtonBounds().contains (panelPos)
             || getMenuButtonBounds().contains (panelPos)
             || getIntimacyBadgeBounds().contains (panelPos))
             return false;
@@ -2571,9 +2717,9 @@ void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (focused && getTrayHideButtonBounds().contains (pos))
+    if (focused && getMinimiseButtonBounds().contains (pos))
     {
-        trayBtnPressed = true;
+        minimiseBtnPressed = true;
         repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
         return;
     }
@@ -2903,14 +3049,14 @@ void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
-    if (trayBtnPressed)
+    if (minimiseBtnPressed)
     {
-        trayBtnPressed = false;
-        const bool stillOnTray = getTrayHideButtonBounds().contains (e.getPosition());
+        minimiseBtnPressed = false;
+        const bool stillOnMinimise = getMinimiseButtonBounds().contains (e.getPosition());
         repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
 
-        if (stillOnTray)
-            requestHideToTray();
+        if (stillOnMinimise)
+            requestMinimise();
         return;
     }
 
@@ -3083,6 +3229,7 @@ void VirtuPetModule::setOfflineDeterministicClock (bool enabled)
 {
     if (enabled)
     {
+        cancelWindowAction();
         offlineDeterministicClock_ = true;
         offlineClockInitialized_   = false;
         offlineLastSimTimeSec_     = 0.0;
@@ -3099,7 +3246,7 @@ void VirtuPetModule::setOfflineDeterministicClock (bool enabled)
         offlineTickAccumSec_       = 0.0;
         currentVisualHz  = getTargetVisualHzForMode (motionMode);
         currentTickDtSec = 1.0f / (float) juce::jmax (1, currentVisualHz);
-        startTimerHz (currentVisualHz);
+        updateSimulationTimer();
     }
 }
 
@@ -3150,9 +3297,12 @@ void VirtuPetModule::setSimulationPaused (bool paused)
     if (simulationPaused_ == paused)
         return;
     simulationPaused_ = paused;
-    if (offlineDeterministicClock_)
-        return;
-    if (simulationPaused_)
+    updateSimulationTimer();
+}
+
+void VirtuPetModule::updateSimulationTimer()
+{
+    if (offlineDeterministicClock_ || simulationPaused_ || minimised_)
         stopTimer();
     else
         startTimerHz (juce::jmax (1, currentVisualHz));
@@ -3160,7 +3310,7 @@ void VirtuPetModule::setSimulationPaused (bool paused)
 
 void VirtuPetModule::timerCallback()
 {
-    if (simulationPaused_ && ! offlineDeterministicClock_)
+    if ((simulationPaused_ || minimised_) && ! offlineDeterministicClock_)
     {
         stopTimer();
         return;
@@ -6066,7 +6216,6 @@ juce::ValueTree VirtuPetModule::saveModuleSpecificState() const
     st.setProperty ("taskbarClickThrough",      taskbarClickThrough_, nullptr);
     st.setProperty ("stayPutMode",              stayPutMode_, nullptr);
     st.setProperty ("autoHideOnFullscreen",     autoHideOnFullscreen_, nullptr);
-    st.setProperty ("hiddenInTray",             hiddenInTray_, nullptr);
     st.setProperty ("hatchOnboardingDone",      hatchOnboardingDone_, nullptr);
     st.setProperty ("tasteTotalMusicSec",       tasteTotalMusicSec_, nullptr);
     st.setProperty ("tasteBassSec",             tasteBassSec_, nullptr);
@@ -6186,10 +6335,9 @@ void VirtuPetModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("autoHideOnFullscreen"))
         autoHideOnFullscreen_ = (bool) state.getProperty ("autoHideOnFullscreen", true);
 
-    if (state.hasProperty ("hiddenInTray"))
-        hiddenInTray_ = (bool) state.getProperty ("hiddenInTray", false) && ! isRunningInsideDawPluginHost();
-    else
-        hiddenInTray_ = false;
+    // Legacy saves could strand an individual pet in the tray on startup.
+    // Window visibility now belongs to the running desktop session only.
+    hiddenInTray_ = false;
 
     if (state.hasProperty ("hatchOnboardingDone"))
         hatchOnboardingDone_ = (bool) state.getProperty ("hatchOnboardingDone", false);
@@ -6450,7 +6598,7 @@ juce::Rectangle<int> VirtuPetModule::getFloatingHudPillBounds() const
                         ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
                         : getScaledFrameSize (frame);
     const int headInsetPx = frame.isNull() ? 0 : getStableVisualTopInsetPx();
-    const int preferredPillW = hasTrayHideButton() ? 200 : 180;
+    const int preferredPillW = hasMinimiseButton() ? 200 : 180;
     const int pillW = juce::jlimit (120, juce::jmax (120, getWidth() - 8), preferredPillW);
     const int pillH = 44;
     const int cx = hasPetPosition ? ((int) std::floor (petPos.x) + sz.x / 2) : (getWidth() / 2);
@@ -6505,9 +6653,9 @@ juce::Rectangle<int> VirtuPetModule::getFeedButtonBounds() const
     auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
     const bool hasTrick = (! isInEggPhase() && getIntimacyLevel() >= 3);
     const int scaleW = 24;
-    const int trayW  = hasTrayHideButton() ? (18 + 3) : 0;
+    const int minimiseW = hasMinimiseButton() ? (18 + 3) : 0;
     const int menuW  = 18;
-    const int availW = juce::jmax (24, botRow.getWidth() - scaleW - trayW - menuW - 6);
+    const int availW = juce::jmax (24, botRow.getWidth() - scaleW - minimiseW - menuW - 6);
     const int feedW  = hasTrick ? juce::jmax (38, (availW - 3) / 2) : availW;
     return { botRow.getX(), botRow.getY(), feedW, botRow.getHeight() };
 }
@@ -6538,14 +6686,14 @@ juce::Rectangle<int> VirtuPetModule::getScaleButtonBounds() const
         return {};
     auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
     botRow.removeFromRight (18 + 3); // 为右侧 [...] 快捷菜单按钮预留空间
-    if (hasTrayHideButton())
-        botRow.removeFromRight (18 + 3); // 为 [–] 收起至系统托盘按钮预留空间
+    if (hasMinimiseButton())
+        botRow.removeFromRight (18 + 3); // Reserve space for the minimise button.
     return botRow.removeFromRight (24);
 }
 
-juce::Rectangle<int> VirtuPetModule::getTrayHideButtonBounds() const
+juce::Rectangle<int> VirtuPetModule::getMinimiseButtonBounds() const
 {
-    if (! focused || ! hasTrayHideButton())
+    if (! focused || ! hasMinimiseButton())
         return {};
     const auto pill = getFloatingHudPillBounds();
     if (pill.isEmpty())
@@ -6692,13 +6840,13 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
     }
    #endif
 
-    const bool canHideToTray = hasTrayHideButton();
+    const bool canMinimise = hasMinimiseButton();
     const bool canRemove = (bool) onCloseClicked;
-    if (canHideToTray || canRemove)
+    if (canMinimise || canRemove)
     {
         menu.addSeparator();
-        if (canHideToTray)
-            menu.addItem (35, y2k::tr ("Hide Pet to Tray"));
+        if (canMinimise)
+            menu.addItem (35, y2k::tr ("Minimise Pet"));
         if (canRemove)
             menu.addItem (3, y2k::tr ("Remove Pet..."));
     }
@@ -6760,7 +6908,7 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         else if (result == 34)
             safeThis->setAutoHideOnFullscreenEnabled (! safeThis->isAutoHideOnFullscreenEnabled());
         else if (result == 35)
-            safeThis->requestHideToTray();
+            safeThis->requestMinimise();
         else if (result == 36)
         {
             safeThis->setToyInteractionEnabled (! safeThis->isToyInteractionEnabled());
@@ -6850,10 +6998,10 @@ ModulePanel::HoverHelp VirtuPetModule::getHoverHelp (juce::Point<int> localPos) 
         return h;
     }
 
-    if (focused && getTrayHideButtonBounds().contains (localPos))
+    if (focused && getMinimiseButtonBounds().contains (localPos))
     {
-        h.text = y2k::help::make ("Hide pet to tray",
-                                  "Stash your pet in the system tray without deleting it (progress is saved; restore anytime from the tray icon).");
+        h.text = y2k::help::make ("Minimise pet",
+                                  "Minimise the pet window. Your pet and its progress are kept.");
         return h;
     }
 
@@ -7018,8 +7166,7 @@ void VirtuPetModule::showInteractiveBubble (const juce::String& displayText, int
     {
         currentVisualHz  = ticksPerSecond;
         currentTickDtSec = 1.0f / (float) ticksPerSecond;
-        if (! offlineDeterministicClock_)
-            startTimerHz (ticksPerSecond);
+        updateSimulationTimer();
     }
 
     enqueuePetDirtyRepaint (oldBounds.getUnion (getCurrentPetVisualBounds()));
@@ -7855,8 +8002,7 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
     {
         currentVisualHz = 20;
         currentTickDtSec = 1.0f / 20.0f;
-        if (! offlineDeterministicClock_)
-            startTimerHz (20);
+        updateSimulationTimer();
     }
 
     const auto area = getLocalBounds();
@@ -8034,8 +8180,7 @@ void VirtuPetModule::dropSnackAtExactLocalPos (juce::Point<int> localPos, SnackK
     {
         currentVisualHz = 20;
         currentTickDtSec = 1.0f / 20.0f;
-        if (! offlineDeterministicClock_)
-            startTimerHz (20);
+        updateSimulationTimer();
     }
 
     silentTicks = 0;

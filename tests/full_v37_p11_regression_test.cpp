@@ -1713,21 +1713,83 @@ void runAllTests (const juce::File& dumpDir)
     }
 
     // ========================================================================
-    // T11: VirtuPet Hide-to-Tray HUD [–] button, state cleanup, callback order,
-    //      fullscreen orthogonality, persistence round-trip, and tray restore
+    // T11: Standalone VirtuPet actions, minimisation, whole-app tray and legacy saves
     // ========================================================================
     {
         juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
         Y2KmeterAudioProcessor proc;
         proc.prepareToPlay (48000.0, 512);
 
+        // Drive the real pose renderer without a native peer, sleeps or any
+        // dependency on the machine's accessibility animation preference.
+        {
+            using Action = VirtuPetModule::WindowAction;
+            VirtuPetModule preview (true);
+            preview.restorePersistentState ("Mametchi", 92.0f, 94.0f);
+            preview.setDesktopScale (1);
+            const auto render = [&] { return paintOffscreen (preview, 208, 204, juce::Colours::transparentBlack); };
+            const auto idle = render();
+            const auto before = preview.saveModuleSpecificState();
+            const auto frame = preview.getCurrentFrameIdxForTest();
+            int completed = 0, stale = 0;
+            preview.playWindowActionForTest (Action::open, [&] { ++completed; });
+            preview.advanceWindowActionForTest (0.48f);
+            const auto greeting = render();
+            preview.advanceWindowActionForTest (1.0f);
+            preview.playWindowActionForTest (Action::minimise, [&] { ++stale; });
+            preview.advanceWindowActionForTest (0.68f);
+            const auto duck = render();
+            preview.playWindowActionForTest (Action::restore, [&] { ++completed; });
+            preview.advanceWindowActionForTest (0.06f);
+            const auto peek = render();
+            preview.advanceWindowActionForTest (1.0f);
+            preview.advanceWindowActionForTest (1.0f);
+            const auto settled = render();
+            const auto area = idle.getBounds();
+            check (countDifferentPixels (idle, greeting, area) > 20
+                   && countDifferentPixels (greeting, duck, area) > 20
+                   && countDifferentPixels (duck, peek, area) > 20
+                   && countDifferentPixels (idle, settled, area) == 0
+                   && ! preview.isWindowActionPlaying() && completed == 2 && stale == 0
+                   && frame == preview.getCurrentFrameIdxForTest()
+                   && before.isEquivalentTo (preview.saveModuleSpecificState()),
+                   "T11.1 VirtuPet greeting, duck, interrupted restore and idle settle preserve the simulation");
+
+            preview.playWindowActionForTest (Action::minimise, [&] { ++completed; });
+            preview.playWindowActionForTest (Action::minimise, [&] { ++stale; });
+            preview.advanceWindowActionForTest (1.0f);
+            preview.playWindowActionForTest (Action::minimise, [&] { ++stale; });
+            preview.setDesktopStageCallbacks ({});
+            preview.advanceWindowActionForTest (1.0f);
+            const bool interruptsOk = completed == 3 && stale == 0 && ! preview.isWindowActionPlaying();
+            preview.setSimulationPaused (true);
+            preview.setMinimised (true);
+            preview.setMinimised (false);
+            const bool stillPaused = ! preview.isSimulationTimerRunningForTest();
+            preview.setSimulationPaused (false);
+            const bool resumed = preview.isSimulationTimerRunningForTest();
+            preview.setOfflineDeterministicClock (true);
+            preview.playWindowActionForTest (Action::minimise, [&] { ++completed; });
+            preview.setMinimised (true);
+            preview.setOfflineDeterministicClock (false);
+            const bool stillMinimised = ! preview.isSimulationTimerRunningForTest();
+            preview.setMinimised (false);
+            check (interruptsOk && stillPaused && resumed && stillMinimised
+                   && ! preview.isWindowActionPlaying() && completed == 4 && preview.isSimulationTimerRunningForTest(),
+                   "T11.2 Duplicate actions, host detach, pause and offline clock never leave stale timers");
+        }
+
         bool hudGeometryOk = false;
+        bool minimiseOk = false;
+        bool restoreOk = false;
+        bool fullscreenWhileMinimisedOk = false;
         bool hideStateOk = false;
         bool callbackOrderOk = false;
         bool fullscreenOrthogonalOk = false;
-        bool coldRestoreHiddenOk = false;
         bool restoreFromTrayOk = false;
+        bool coldRestoreVisibleOk = false;
         juce::String savedFloatingXml;
+        std::vector<juce::String> events;
 
         {
             std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
@@ -1751,24 +1813,18 @@ void runAllTests (const juce::File& dumpDir)
                     const auto pillRc  = pet->getFloatingHudPillBoundsForTest();
                     const auto trickRc = pet->getTrickButtonBoundsForTest();
                     const auto scaleRc = pet->getScaleButtonBoundsForTest();
-                    const auto trayRc  = pet->getTrayHideButtonBoundsForTest();
-                    hudGeometryOk = pet->hasTrayHideButton()
+                    const auto minimiseRc  = pet->getMinimiseButtonBoundsForTest();
+                    hudGeometryOk = pet->hasMinimiseButton()
                                  && ! pillRc.isEmpty()
                                  && ! trickRc.isEmpty()
                                  && ! scaleRc.isEmpty()
-                                 && ! trayRc.isEmpty()
-                                 && pillRc.contains (trayRc)
+                                 && ! minimiseRc.isEmpty()
+                                 && pillRc.contains (minimiseRc)
                                  && ! trickRc.intersects (scaleRc)
-                                 && ! scaleRc.intersects (trayRc)
-                                 && scaleRc.getRight() < trayRc.getX();
+                                 && ! scaleRc.intersects (minimiseRc)
+                                 && scaleRc.getRight() < minimiseRc.getX();
 
-                    // Spawn toy & snack bait + click-through to verify hide-to-tray cleans all transient states
-                    pet->spawnDesktopToy (VirtuPetModule::DesktopToyKind::bouncyBall);
-                    pet->startSnackBaitTeaseMode();
-                    pet->setTaskbarClickThroughEnabled (true);
-
-                    // Record exact callback sequence: onVirtuPetTrayStateChanged(true) MUST fire BEFORE onFloatingWindowsChanged(0)
-                    std::vector<juce::String> events;
+                    // A manual minimise keeps the OS window available, never enters the tray.
                     ed->onVirtuPetTrayStateChanged = [&] (bool hidden)
                     {
                         events.push_back (hidden ? "tray:hide" : "tray:show");
@@ -1778,7 +1834,33 @@ void runAllTests (const juce::File& dumpDir)
                         events.push_back ("float:" + juce::String (visibleCount));
                     };
 
-                    pet->requestHideToTray();
+                    pet->mouseDown (makeSynthMouse (*pet, minimiseRc.getCentre()));
+                    pet->mouseUp (makeSynthMouse (*pet, minimiseRc.getCentre(), false));
+                    pet->advanceWindowActionForTest (1.0f);
+                    minimiseOk = ed->isVirtuPetMinimised() && pet->isMinimised()
+                              && ! ed->isVirtuPetHiddenInTray() && ! pet->isHiddenInTray()
+                              && ! ed->isVirtuPetVisibleOnDesktop()
+                              && ed->getVisibleFloatingWindowCount() == 1 && ed->hasVisibleFloatingWindows()
+                              && ! pet->isSimulationTimerRunningForTest() && ! pet->isWindowActionPlaying()
+                              && ! pet->saveModuleSpecificState().hasProperty ("minimised")
+                              && std::find (events.begin(), events.end(), "tray:hide") == events.end();
+                    pet->requestMinimise(); // duplicate via the context menu action
+                    ed->setVirtuPetHiddenByFullscreen (true);
+                    ed->setVirtuPetHiddenByFullscreen (false);
+                    fullscreenWhileMinimisedOk = ed->isVirtuPetMinimised() && ! ed->isVirtuPetVisibleOnDesktop()
+                                              && ! pet->isSimulationTimerRunningForTest();
+                    ed->restoreMinimisedVirtuPet();
+                    pet->advanceWindowActionForTest (1.0f);
+                    restoreOk = ! ed->isVirtuPetMinimised() && ! pet->isMinimised()
+                             && ed->isVirtuPetVisibleOnDesktop() && pet->isSimulationTimerRunningForTest()
+                             && pet->getIntimacyPoints() == 60 && pet->getRoleName() == "Mametchi";
+
+                    // The independent whole-app tray path still clears transient input.
+                    pet->spawnDesktopToy (VirtuPetModule::DesktopToyKind::bouncyBall);
+                    pet->startSnackBaitTeaseMode();
+                    pet->setTaskbarClickThroughEnabled (true);
+                    events.clear();
+                    ed->hideVirtuPetToTray();
 
                     hideStateOk = ed->hasActiveVirtuPet()
                                && ed->isVirtuPetHiddenInTray()
@@ -1801,11 +1883,20 @@ void runAllTests (const juce::File& dumpDir)
                                           && ed->getVisibleFloatingWindowCount() == 0;
 
                     savedFloatingXml = proc.getSavedFloatingModulesXml();
+                    ed->showVirtuPetFromTray();
+                    pet->advanceWindowActionForTest (1.0f);
+                    restoreFromTrayOk = ed->hasActiveVirtuPet() && ! ed->isVirtuPetHiddenInTray()
+                                     && ed->isVirtuPetVisibleOnDesktop() && ! pet->isHiddenInTray()
+                                     && ed->getVisibleFloatingWindowCount() == 1
+                                     && pet->getIntimacyPoints() == 60 && pet->getRoleName() == "Mametchi";
                 }
             }
         }
 
-        // Cold-start persistence round-trip: a fresh editor on the same processor restores VirtuPet STILL hidden in tray!
+        // Simulate an older build's persisted per-pet hide flag on a cold start.
+        const auto legacyXml = savedFloatingXml.replace ("roleName=\"Mametchi\"",
+                                                        "roleName=\"Mametchi\" hiddenInTray=\"1\"");
+        proc.setSavedFloatingModulesXml (legacyXml);
         {
             std::unique_ptr<juce::AudioProcessorEditor> baseEd2 (proc.createEditor());
             auto* ed2 = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd2.get());
@@ -1816,41 +1907,31 @@ void runAllTests (const juce::File& dumpDir)
                 ed2->resized();
 
                 auto* pet2 = dynamic_cast<VirtuPetModule*> (ed2->findVirtuPetModuleForTest());
-                coldRestoreHiddenOk = savedFloatingXml.contains ("hiddenInTray=\"1\"")
-                                   && pet2 != nullptr
-                                   && ed2->hasActiveVirtuPet()
-                                   && ed2->isVirtuPetHiddenInTray()
-                                   && ! ed2->isVirtuPetVisibleOnDesktop()
-                                   && ed2->getFloatingWindowCount() == 1
-                                   && ed2->getVisibleFloatingWindowCount() == 0
-                                   && pet2->isHiddenInTray()
-                                   && pet2->getIntimacyPoints() == 60
-                                   && pet2->getRoleName() == "Mametchi";
-
-                // Now restore from tray -> visible on desktop with full progress preserved
-                ed2->showVirtuPetFromTray();
-                restoreFromTrayOk = ed2->hasActiveVirtuPet()
-                                 && ! ed2->isVirtuPetHiddenInTray()
-                                 && ed2->isVirtuPetVisibleOnDesktop()
-                                 && ed2->getVisibleFloatingWindowCount() == 1
-                                 && pet2 != nullptr
-                                 && ! pet2->isHiddenInTray()
-                                 && pet2->getIntimacyPoints() == 60
-                                 && pet2->getRoleName() == "Mametchi";
+                coldRestoreVisibleOk = ! savedFloatingXml.contains ("hiddenInTray=")
+                                    && legacyXml.contains ("hiddenInTray=\"1\"")
+                                    && pet2 != nullptr && ed2->hasActiveVirtuPet()
+                                    && ! ed2->isVirtuPetHiddenInTray() && ! ed2->isVirtuPetMinimised()
+                                    && ed2->isVirtuPetVisibleOnDesktop() && ed2->getVisibleFloatingWindowCount() == 1
+                                    && ! pet2->isHiddenInTray() && ! pet2->isMinimised()
+                                    && pet2->getIntimacyPoints() == 60 && pet2->getRoleName() == "Mametchi";
 
                 ws2->loadFloatingModulesFromTree ({}, /*preserveVirtuPet=*/false);
             }
         }
 
-        check (hudGeometryOk && hideStateOk && callbackOrderOk
-               && fullscreenOrthogonalOk && coldRestoreHiddenOk && restoreFromTrayOk,
-               "T11 VirtuPet hide-to-tray [–] HUD geometry, state cleanup, callback order, fullscreen orthogonality & persistence round-trip",
-               "hud=" + juce::String (hudGeometryOk ? 1 : 0)
-               + " hide=" + juce::String (hideStateOk ? 1 : 0)
-               + " ord=" + juce::String (callbackOrderOk ? 1 : 0)
-               + " fs=" + juce::String (fullscreenOrthogonalOk ? 1 : 0)
-               + " cold=" + juce::String (coldRestoreHiddenOk ? 1 : 0)
-               + " show=" + juce::String (restoreFromTrayOk ? 1 : 0));
+        check (hudGeometryOk && minimiseOk && fullscreenWhileMinimisedOk && restoreOk,
+               "T11.3 HUD minimise, taskbar availability, fullscreen isolation and explicit restore",
+               "hud=" + juce::String ((int) hudGeometryOk)
+               + " minimise=" + juce::String ((int) minimiseOk)
+               + " fs=" + juce::String ((int) fullscreenWhileMinimisedOk)
+               + " restore=" + juce::String ((int) restoreOk));
+        check (hideStateOk && callbackOrderOk && fullscreenOrthogonalOk && restoreFromTrayOk && coldRestoreVisibleOk,
+               "T11.4 Whole-app tray cleanup, callback order, restore and legacy hidden pet recovery",
+               "hide=" + juce::String ((int) hideStateOk)
+               + " ord=" + juce::String ((int) callbackOrderOk)
+               + " fs=" + juce::String ((int) fullscreenOrthogonalOk)
+               + " show=" + juce::String ((int) restoreFromTrayOk)
+               + " cold=" + juce::String ((int) coldRestoreVisibleOk));
     }
 
     // ========================================================================

@@ -39,6 +39,9 @@ struct WindowToolsMotionTest
     static float value (T& t, T::Action a) { return t.amount[a]; }
     static void focus (T& t, T::Action a) { t.focusKey (a); }
     static T::Action next (T& t, T::Action a, int delta) { return t.adjacent (a, delta); }
+    static void cold (T& t) { t.labels = {}; t.transport.caption_.reset(); }
+    static void error (T& t) { t.transport.showError(); }
+    static const void* snapshots (T& t) { return t.transport.previous_.data(); }
 };
 
 namespace
@@ -324,6 +327,100 @@ namespace
             if (std::memcmp (left.getLinePointer (y), right.getLinePointer (y), left.width * left.pixelStride) != 0)
                 return true;
         return false;
+    }
+
+    void checkTitleMetricCache()
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        selectStyle (Skin::glass, 0);
+        ModuleWorkspace ws;
+        WindowTools tools (ws);
+        tools.setVisible (true);
+        auto& bar = tools.transport;
+        auto track = song();
+        auto refresh = [&]
+        {
+            media().setMockSnapshotOverride (true, track);
+            bar.refresh ({});
+        };
+        bar.setListening (true);
+        refresh();
+        const auto* a = Motion::snapshots (tools);
+        refresh();
+        const auto* b = Motion::snapshots (tools);
+        refresh();
+        check (a && b && a != b && a == Motion::snapshots (tools), "Media snapshots reuse two alternating buffers");
+
+        auto compare = [&] (int w, int dock = -1)
+        {
+            tools.setSize (w, PinkXP::meterTitleHeight());
+            auto draw = [&]
+            {
+                tools.arrange (PinkXP::ui (30), w - PinkXP::ui (78), dock, false, false);
+                juce::Image image (juce::Image::ARGB, w, tools.getHeight(), true, juce::SoftwareImageType {});
+                juce::Graphics g (image);
+                tools.paintEntireComponent (g, true);
+                return image;
+            };
+            const auto warm = draw();
+            const auto songArea = bar.getBounds();
+            const auto label = tools.anchor (WindowTools::backdrop).getTitle();
+            Motion::cold (tools);
+            const auto cold = draw();
+            return bar.isVisible() && songArea == bar.getBounds()
+                && label == tools.anchor (WindowTools::backdrop).getTitle() && ! different (warm, cold);
+        };
+        check (compare (1136) && compare (410) && compare (410, 1) && compare (1136),
+               "Cached title matches cold paint across resize, fold and dock");
+        PinkXP::setUiScale (.8f);
+        check (compare (1136), "Density change remeasures title");
+        PinkXP::setUiScale (1.f);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        check (compare (1136), "Backdrop label updates without a skin change");
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        selectStyle (Skin::chrome, 1);
+        check (compare (1136), "Style updates before the next media polling tick");
+        auto custom = PinkXP::getCurrentThemeSpec();
+        custom.hue = 155.f;
+        PinkXP::applyThemeFromSpec (custom, "Test");
+        check (compare (1136), "Custom palette keeps fresh text colours");
+        selectStyle (Skin::glass, 0);
+        track.canControl = false;
+        refresh();
+        check (compare (1136), "Restored style and read-only source match cold paint");
+        y2k::i18n::setLanguage ("en");
+        check (compare (1136), "Read-only caption changes language without waiting for new media");
+        Motion::error (tools);
+        check (compare (1136), "Player error replaces the song caption");
+        track.canControl = true;
+        track.sourceAppName = "Player";
+        track.title += "  /  Midnight shift, extended instrumental version, alternative take";
+        refresh();
+        check (compare (1136), "New title and source clear the previous error");
+        tools.setVisible (false);
+        bar.setListening (false);
+        tools.setVisible (true);
+        bar.setListening (true);
+        refresh();
+        check (compare (1136), "Restoring the window resubscribes and repaints the player");
+
+        juce::Image strip (juce::Image::ARGB, 350, 32, true, juce::SoftwareImageType {});
+        auto bench = [&] (bool cold)
+        {
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < 200; ++i)
+            {
+                if (cold) Motion::cold (tools);
+                tools.arrange (30, 1050 + i % 32, -1, false, false);
+                juce::Graphics g (strip);
+                bar.paintButton (g, false, false);
+            }
+            return juce::Time::getMillisecondCounterHiRes() - start;
+        };
+        std::cout << "[PERF-TITLE] 200 layout+paint cold_ms=" << bench (true)
+                  << " warm_ms=" << bench (false) << '\n';
+        bar.setListening (false);
+        media().setMockSnapshotOverride (true, {});
     }
 
     // Route the proof through the actual title, TextButton and popup painters.
@@ -1061,6 +1158,7 @@ int main (int argc, char** argv)
     media().setMockSnapshotOverride (true, {});
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     checkTools();
+    checkTitleMetricCache();
     checkToolFinishes();
     checkChineseFonts();
     checkSettings();

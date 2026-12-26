@@ -1007,16 +1007,6 @@ public:
                         if (hiddenToTray)
                         {
                             pendingClosePromptAfterFloatingExit_ = false;
-                            if (! virtuPetTrayHintShown_)
-                            {
-                                virtuPetTrayHintShown_ = true;
-                                auto& s = getUserSettings();
-                                s.setValue ("ui.virtuPetTrayHintShown", true);
-                                s.saveIfNeeded();
-                                ensureTrayControllerCreated();
-                                if (trayController_ != nullptr)
-                                    trayController_->showVirtuPetHiddenToTrayHint();
-                            }
                         }
                         else
                         {
@@ -1232,7 +1222,6 @@ public:
                    #endif
                     trayHintShown_         = getUserSettings().getBoolValue ("ui.trayHintShown",         false);
                     winampTrayHintShown_   = getUserSettings().getBoolValue ("ui.winampTrayHintShown",   false);
-                    virtuPetTrayHintShown_ = getUserSettings().getBoolValue ("ui.virtuPetTrayHintShown", false);
                     wallpaperHintShown_    = getUserSettings().getBoolValue ("ui.wallpaperHintShown",    false);
                     closeWithPetPref_      = y2k::standalone::closeWithPetPrefFromString (
                         getUserSettings().getValue ("ui.closeWithPetAction", "ask").toStdString());
@@ -2176,7 +2165,7 @@ private:
         }
 
         // 桌宠全屏游戏 / 全屏视频 / 锁屏自动隐身（独立按桌宠所在显示器探测，多屏互不干扰；退全屏立刻无缝恢复）
-        if (cachedEditor->hasActiveVirtuPet() && ! cachedEditor->isVirtuPetHiddenInTray())
+        if (cachedEditor->hasActiveVirtuPet() && ! cachedEditor->isVirtuPetHiddenInTray() && ! cachedEditor->isVirtuPetMinimised())
         {
             if (cachedEditor->isVirtuPetAutoHideFullscreenEnabled())
             {
@@ -2921,7 +2910,6 @@ private:
                     y2k::standalone::closeWithPetPrefToString (closeWithPetPref_));
         s.setValue ("ui.trayHintShown",          trayHintShown_);
         s.setValue ("ui.winampTrayHintShown",    winampTrayHintShown_);
-        s.setValue ("ui.virtuPetTrayHintShown",  virtuPetTrayHintShown_);
         s.setValue ("ui.firstRunCompleted",      firstRunCompleted_);
         s.setValue ("ui.autostartEnabled",       autostartEnabled_);
         s.setValue (y2k::standalone::kKeyAutostartUserOptOut,       autostartUserOptOut_);
@@ -4228,7 +4216,10 @@ private:
         trayCb.getBackdropMode           = []()     { return PinkXP::getBackdropMode(); };
         trayCb.isWinampActive            = [this]() { return isWinampModuleLoaded(); };
         trayCb.isVirtuPetActive          = [this]() { return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet(); };
-        trayCb.isVirtuPetHiddenInTray    = [this]() { return isVirtuPetHiddenInTray(); };
+        trayCb.virtuPetNeedsRestore      = [this]()
+        {
+            return cachedEditor != nullptr && (cachedEditor->isVirtuPetHiddenInTray() || cachedEditor->isVirtuPetMinimised());
+        };
         trayCb.isVirtuPetClickThrough    = [this]() { return cachedEditor != nullptr && cachedEditor->isVirtuPetClickThroughActive(); };
         trayCb.hasFloatingWindows        = [this]() { return hasVisibleFloatingWindows(); };
         trayCb.isPureMeterHidden         = [this]() { return cachedEditor != nullptr && ! cachedEditor->isChromeVisible(); };
@@ -4284,11 +4275,11 @@ private:
             if (cachedEditor != nullptr)
                 cachedEditor->recallVirtuPetToTaskbar();
         };
-        trayCb.onHideVirtuPetToTray      = [this]()
+        trayCb.onMinimiseVirtuPet        = [this]()
         {
             recordDailyUserInteraction();
             if (cachedEditor != nullptr)
-                cachedEditor->hideVirtuPetToTray();
+                cachedEditor->minimiseVirtuPet();
         };
         trayCb.onShowVirtuPetFromTray    = [this]()
         {
@@ -6263,7 +6254,7 @@ private:
         policyIn.isMacOs = false;
        #endif
         policyIn.winampActive     = isWinampModuleLoaded();
-        policyIn.virtuPetActive   = isVirtuPetVisibleOnDesktop();
+        policyIn.virtuPetActive   = isVirtuPetActive() && ! isVirtuPetHiddenInTray();
         policyIn.closePromptMuted = closePromptMuted_;
         policyIn.closeToTray      = closeToTray_;
         policyIn.closeWithPetPref = closeWithPetPref_;
@@ -6882,7 +6873,6 @@ private:
     y2k::standalone::CloseWithPetPref               closeWithPetPref_ = y2k::standalone::CloseWithPetPref::ask;
     bool                                            trayHintShown_         = false;
     bool                                            winampTrayHintShown_   = false;
-    bool                                            virtuPetTrayHintShown_ = false;
     bool                                            firstRunCompleted_   = false;
     bool                                            autostartEnabled_          = false;
     bool                                            autostartUserOptOut_       = false;

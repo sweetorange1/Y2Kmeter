@@ -146,7 +146,8 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
 {
     if (! subscription_) return;
     const auto now = juce::Time::getMillisecondCounterHiRes();
-    std::vector<Track> tracks;
+    // Keep the two buffers but release old snapshots after each arbitration.
+    auto& tracks = candidates_;
     tracks.reserve (players.size() + 1);
     WinampModule* localTarget = nullptr;
     for (auto* player : players)
@@ -182,6 +183,7 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
             if (sameTrack (candidate, shown_)) candidate = next;
     }
     previous_.swap (tracks);
+    tracks.clear();
     const bool changed = shown_.active != next.active || (next.active && ! sameTrack (shown_, next))
                       || shown_.playing != next.playing || shown_.canControl != next.canControl
                       || shown_.canSkipNext != next.canSkipNext || shown_.canSkipPrevious != next.canSkipPrevious
@@ -207,6 +209,7 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
 
 void TitlePlayback::updateDescription()
 {
+    caption_.reset();
     appearance_ = PinkXP::getAppearanceGeneration();
     language_ = y2k::i18n::getGeneration();
     setWantsKeyboardFocus (shown_.active);
@@ -507,34 +510,45 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
     g.setColour (symbol);
     drawGlyph (g, pressed ? glyph.translated (1, 1) : glyph, shown_.canControl, shown_.playing, pendingUntil_ > 0.0);
 
-    const auto title = errorUntil_ > 0.0 ? y2k::tr ("No response from player") : oneLine (shown_.title);
-    const auto source = ! shown_.canControl ? y2k::tr ("Read only") : oneLine (shown_.sourceAppName);
-    if (! wide) { start = key.getRight() + 2; end = w - 3; }
-    const auto font = PinkXP::fitFontToHeight (PinkXP::captionFont (title, skin == Skin::chrome ? 14.0f : 12.5f), (float) h - 4.0f);
-    const auto sourceFont = PinkXP::fitFontToHeight (PinkXP::captionFont (source, 10.0f), (float) h - 5.0f);
-    const int sourceWidth = juce::roundToInt (std::ceil (PinkXP::SymbolGlyphs::getTextWidth (source, sourceFont))) + 2;
-    const float titleWidth = PinkXP::SymbolGlyphs::getTextWidth (title, font);
-    const bool canFit = end - start - sourceWidth - ui (18) >= titleWidth;
-    if (source.isNotEmpty() && errorUntil_ == 0.0 &&
-        ((wide && canFit) || (! shown_.canControl && end - start >= sourceWidth + ui (60))))
+    // A resize, hover or transport repaint normally changes only the space
+    // available. Keep glyph selection and measurement out of those frames.
+    const auto fonts = PinkXP::getFontGeneration();
+    const auto language = y2k::i18n::getGeneration();
+    if (! caption_ || caption_->height != h || caption_->fonts != fonts
+        || caption_->language != language || caption_->scale != PinkXP::uiScale())
     {
-        const int x = end - sourceWidth;
+        const auto title = errorUntil_ > 0.0 ? y2k::tr ("No response from player") : oneLine (shown_.title);
+        const auto source = ! shown_.canControl ? y2k::tr ("Read only") : oneLine (shown_.sourceAppName);
+        const auto font = PinkXP::fitFontToHeight (PinkXP::captionFont (title, skin == Skin::chrome ? 14.0f : 12.5f), (float) h - 4.0f);
+        const auto sourceFont = PinkXP::fitFontToHeight (PinkXP::captionFont (source, 10.0f), (float) h - 5.0f);
+        const auto titleWidth = PinkXP::SymbolGlyphs::getTextWidth (title, font);
+        const int sourceWidth = juce::roundToInt (std::ceil (PinkXP::SymbolGlyphs::getTextWidth (source, sourceFont))) + 2;
+        caption_ = Caption { title, source, font, sourceFont, titleWidth, sourceWidth, h,
+                             fonts, language, PinkXP::uiScale() };
+    }
+    const auto& text = *caption_;
+    if (! wide) { start = key.getRight() + 2; end = w - 3; }
+    const bool canFit = end - start - text.sourceWidth - ui (18) >= text.titleWidth;
+    if (text.source.isNotEmpty() && errorUntil_ == 0.0 &&
+        ((wide && canFit) || (! shown_.canControl && end - start >= text.sourceWidth + ui (60))))
+    {
+        const int x = end - text.sourceWidth;
         if (skin == Skin::modern || (skin == Skin::pinkXP && ! variant))
             fill ({ x - ui (8), 6, 2, juce::jmax (1, h - 12) }, edge);
-        if (skin == Skin::glass && x - start > titleWidth + ui (42))
+        if (skin == Skin::glass && x - start > text.titleWidth + ui (42))
             stripes (x - ui (27), 3, readable (PinkXP::ink, screen).withAlpha (0.14f));
         const auto sourceColour = skin == Skin::crt ? primary
                                 : skin == Skin::modern || (skin == Skin::pinkXP && ! variant) ? PinkXP::ink
                                 : skin == Skin::chrome && ! variant ? cap : accent;
         g.setColour (readable (sourceColour, screen));
-        g.setFont (sourceFont);
-        g.drawText (source, x, 0, sourceWidth, h, juce::Justification::centredRight, false);
+        g.setFont (text.sourceFont);
+        g.drawText (text.source, x, 0, text.sourceWidth, h, juce::Justification::centredRight, false);
         end = x - ui (16);
     }
     if (end > start)
     {
         g.setColour (readable (skin == Skin::crt ? primary : PinkXP::ink, screen));
-        g.setFont (font);
-        g.drawText (title, start, 0, end - start, h, juce::Justification::centredLeft, true);
+        g.setFont (text.font);
+        g.drawText (text.title, start, 0, end - start, h, juce::Justification::centredLeft, true);
     }
 }

@@ -340,8 +340,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "DESK SETUP (4/4)";
                 d.bodyKey         = chromeHidden
-                    ? "Awesome! Focus Mode is active for a clean, borderless desk! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
-                    : "Try clicking the highlighted Focus button to enter borderless Focus Mode for a clean music desk! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
+                    ? "Awesome! Focus Mode is active for a clean, borderless desk! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore."
+                    : "Try clicking the highlighted Focus button to enter borderless Focus Mode for a clean music desk! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore.";
                 d.actionButtonKey = "";
             }
             break;
@@ -383,8 +383,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "PIXEL PET (4/4)";
                 d.bodyKey         = chromeHidden
-                    ? "Awesome! Focus Mode is active - only your pet and meters remain! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
-                    : "Want zero toolbars around your pet? Click the highlighted Focus button to enter Focus Mode! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
+                    ? "Awesome! Focus Mode is active - only your pet and meters remain! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore."
+                    : "Want zero toolbars around your pet? Click the highlighted Focus button to enter Focus Mode! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore.";
                 d.actionButtonKey = "";
             }
             break;
@@ -433,8 +433,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = hasStickStep ? "PRO AUDIO (5/5)" : "PRO AUDIO (4/4)";
                 d.bodyKey         = chromeHidden
-                    ? "Great! Focus Mode is active for full-focus metering! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
-                    : "Want a distraction-free metering wall while mixing? Click the highlighted Focus button to enter Focus Mode! Right-click anywhere, press Esc, or hover bottom-right anytime to restore.";
+                    ? "Great! Focus Mode is active for full-focus metering! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore."
+                    : "Want a distraction-free metering wall while mixing? Click the highlighted Focus button to enter Focus Mode! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore.";
                 d.actionButtonKey = "";
             }
             break;
@@ -475,8 +475,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (4/4)";
                 d.bodyKey         = chromeHidden
-                    ? "Great! Focus Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
-                    : "Try clicking the highlighted Focus button yourself to enter Focus Mode for clean OBS capture (right-click anywhere, press Esc, or hover bottom-right to exit).";
+                    ? "Great! Focus Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore."
+                    : "Try clicking the highlighted Focus button yourself to enter Focus Mode for clean OBS capture (right-click anywhere, press Esc, or click Show in the top-right corner to exit).";
                 d.actionButtonKey = "";
             }
             break;
@@ -513,7 +513,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "DAW RECORDING (4/4)";
                 d.bodyKey         = (chromeHidden || isTransparent)
-                    ? "Awesome! Focus Mode is active for clean DAW screen recording! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore controls."
+                    ? "Awesome! Focus Mode is active for clean DAW screen recording! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore controls."
                     : "Click Focus to hide borders while recording your DAW. Press Esc to restore them. For transparency, open Background.";
                 d.actionButtonKey = "";
             }

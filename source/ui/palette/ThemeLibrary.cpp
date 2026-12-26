@@ -74,20 +74,16 @@ namespace PinkXP
         const y2kpal::ThemeSpec qSpec = spec.quantized();
         const int existing = indexOfName(name.trim());
         if (existing >= 0)
-        {
             themes_[(size_t) existing].spec = qSpec;
-            persistAfterChange();
-            return true;
+        else
+        {
+            if ((int) themes_.size() >= kMaxUserThemes)
+                return false;
+            themes_.push_back({ name.trim(), qSpec });
         }
-
-        if ((int) themes_.size() >= kMaxUserThemes)
-            return false;   // 满员：面板提示用户先删除
-
-        themes_.push_back({ name.trim(), qSpec });
         persistAfterChange();
 
-        // 成就：#6 调色师（保存主题成功）/ #7 主题收藏家（总数 ≥5）。
-        //   只统计"新增"分支：覆盖同名主题不算新收藏（上面已提前 return）。
+        // 覆盖同名配色也是一次保存，收藏数只看库里实际存在的主题。
         y2k::ach::reportThemeSaved ((int) themes_.size());
 
         return true;

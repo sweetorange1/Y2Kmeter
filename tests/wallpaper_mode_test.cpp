@@ -1311,12 +1311,27 @@ int main (int argc, char* argv[])
             const juce::Rectangle<int> workArea (0, 0, 1920, 1040);
             consoleWin.showExpandedConsole (workArea);
 
-            check (consoleWin.isVisible() && consoleWin.isExpandedConsole() && consoleWin.isAlwaysOnTop(),
+            const auto transparentPeer = [&]
+            {
+                if (consoleWin.isOpaque() || consoleWin.getAlpha() != 1.0f)
+                    return false;
+               #if JUCE_WINDOWS
+                auto* hwnd = reinterpret_cast<HWND> (consoleWin.getWindowHandle());
+                if (hwnd == nullptr || ! ::IsWindowVisible (hwnd))
+                    return false;
+                const auto ex = ::GetWindowLongPtrW (hwnd, GWL_EXSTYLE);
+                return (ex & WS_EX_LAYERED) != 0 && (ex & WS_EX_TOPMOST) != 0;
+               #else
+                return true;
+               #endif
+            };
+            check (consoleWin.isVisible() && consoleWin.isExpandedConsole() && consoleWin.isAlwaysOnTop()
+                   && transparentPeer(),
                    "T10.3a WallpaperConsoleWindow opens as topmost expanded console dialog");
 
             // Render expanded console software frame
             {
-                juce::Image snap (juce::Image::RGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
+                juce::Image snap (juce::Image::ARGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
                 juce::Graphics g (snap);
                 consoleWin.paintEntireComponent (g, true);
                 if (dumpDir != juce::File {})
@@ -1339,7 +1354,7 @@ int main (int argc, char* argv[])
             const bool startedShrinkAnim = consoleWin.isAnimatingToOrbForTest();
             if (dumpDir != juce::File {})
             {
-                juce::Image animSnap (juce::Image::RGB,
+                juce::Image animSnap (juce::Image::ARGB,
                                       juce::jmax (32, consoleWin.getWidth() / 2),
                                       juce::jmax (32, consoleWin.getHeight() / 2),
                                       true, juce::SoftwareImageType {});
@@ -1350,28 +1365,16 @@ int main (int argc, char* argv[])
             }
             consoleWin.finishOrbAnimationForTest();
 
-            bool win32OrbVisibleAndUnlayered = true;
-           #if JUCE_WINDOWS
-            if (auto* peer = consoleWin.getPeer())
-            {
-                auto* orbHwnd = reinterpret_cast<HWND> (peer->getNativeHandle());
-                const LONG_PTR ex = (orbHwnd != nullptr) ? ::GetWindowLongPtrW (orbHwnd, GWL_EXSTYLE) : 0;
-                win32OrbVisibleAndUnlayered = (orbHwnd != nullptr
-                                               && ::IsWindowVisible (orbHwnd) != FALSE
-                                               && ((ex & WS_EX_LAYERED) == 0)
-                                               && ((ex & WS_EX_TOPMOST) != 0));
-            }
-           #endif
             check (startedShrinkAnim
                    && consoleWin.isVisible() && consoleWin.isOrbMode()
-                   && win32OrbVisibleAndUnlayered
+                   && transparentPeer()
                    && consoleWin.getAlpha() == 1.0f
                    && consoleWin.getWidth() == PinkXP::ui (WallpaperConsoleWindow::kOrbSizeLogical)
                    && consoleWin.getHeight() == PinkXP::ui (WallpaperConsoleWindow::kOrbSizeLogical),
-                   "T10.3b Closing dialog runs shrink-to-orb guiding animation and lands as 100% opaque TOPMOST 48x48 icon floating ball");
+                   "T10.3b Closing dialog runs shrink-to-orb guiding animation and lands as TOPMOST per-pixel transparent floating ball");
 
             {
-                juce::Image orbSnap (juce::Image::RGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
+                juce::Image orbSnap (juce::Image::ARGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
                 juce::Graphics g (orbSnap);
                 consoleWin.paintEntireComponent (g, true);
                 if (dumpDir != juce::File {})
@@ -1382,7 +1385,7 @@ int main (int argc, char* argv[])
                 const juce::Point<float> cpt (10.0f, 10.0f);
                 consoleWin.mouseEnter (juce::MouseEvent (ms, cpt, juce::ModifierKeys (),
                                                          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &consoleWin, &consoleWin, tNow, cpt, tNow, 0, false));
-                juce::Image orbHoverSnap (juce::Image::RGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
+                juce::Image orbHoverSnap (juce::Image::ARGB, consoleWin.getWidth(), consoleWin.getHeight(), true, juce::SoftwareImageType {});
                 juce::Graphics hg (orbHoverSnap);
                 consoleWin.paintEntireComponent (hg, true);
                 if (dumpDir != juce::File {})
@@ -1393,7 +1396,7 @@ int main (int argc, char* argv[])
 
             // Click floating ball center to re-expand full console dialog
             clickAt (consoleWin.getLocalBounds().getCentre());
-            check (consoleWin.isVisible() && consoleWin.isExpandedConsole(),
+            check (consoleWin.isVisible() && consoleWin.isExpandedConsole() && transparentPeer(),
                    "T10.3c Clicking floating ball re-expands full WallpaperConsoleWindow dialog");
 
             // Esc key starts shrink animation to floating ball; orb [x] closes floating ball cleanly
@@ -1413,6 +1416,97 @@ int main (int argc, char* argv[])
 
             check (reopenedOrb && exitCalls == 1,
                    "T10.3e Re-entering reopens floating ball and [Exit Wallpaper Mode] button dispatches exit callback");
+
+            // Verify final composited pixels with the same global backdrop flags used
+            // while the host is attached to the desktop (including clean overlay).
+            using Skin = PinkXP::SkinId;
+            const auto savedSkin = PinkXP::getCurrentSkin();
+            const auto pixel = PinkXP::getSkinVariant (Skin::pinkXP);
+            const auto metal = PinkXP::getSkinVariant (Skin::chrome);
+            const auto savedTheme = PinkXP::getCurrentThemeId();
+            const bool savedWallpaper = PinkXP::isWallpaperRuntimeActive();
+            const auto savedOptions = PinkXP::getWallpaperOptions();
+            const auto render = [&]
+            {
+                juce::Image image (juce::Image::ARGB, consoleWin.getWidth(), consoleWin.getHeight(),
+                                   true, juce::SoftwareImageType {});
+                juce::Graphics g (image);
+                consoleWin.paintEntireComponent (g, true);
+                return image;
+            };
+            const auto clearCorners = [] (const juce::Image& image)
+            {
+                for (int x : { 0, image.getWidth() - 1 })
+                    for (int y : { 0, image.getHeight() - 1 })
+                        if (image.getPixelAt (x, y).getAlpha() != 0)
+                            return false;
+                return image.getPixelAt (image.getWidth() / 2, image.getHeight() / 2).getAlpha() > 128;
+            };
+            PinkXP::setWallpaperRuntimeActive (true);
+            PinkXP::applySkin (Skin::glass);
+            bool glassOK = true, titleOK = true;
+            for (auto theme : { PinkXP::ThemeId::voidGrey, PinkXP::ThemeId::paperGrey })
+            {
+                PinkXP::applyTheme (theme);
+                for (int style = 0; style < 3; ++style)
+                {
+                    auto options = savedOptions;
+                    options.backdropStyle = (PinkXP::WallpaperBackdropStyle) style;
+                    PinkXP::setWallpaperOptions (options);
+                    consoleWin.showExpandedConsole (workArea);
+                    consoleWin.enforceTopmostZOrder();
+                    auto image = render();
+                    glassOK &= transparentPeer() && clearCorners (image);
+                    // Count legible glyph strokes away from the trim, icon and close button.
+                    const auto button = consoleWin.getMinimizeToOrbButtonBoundsForTest();
+                    int strokes = 0;
+                    const int cy = button.getCentreY();
+                    const bool dark = theme == PinkXP::ThemeId::voidGrey;
+                    for (int y = cy - PinkXP::ui (6); y <= cy + PinkXP::ui (6); ++y)
+                        for (int x = PinkXP::ui (31); x < button.getX() - PinkXP::ui (32); ++x)
+                        {
+                            const auto ink = image.getPixelAt (x, y).getPerceivedBrightness();
+                            if (dark ? ink > .68f : ink < .32f) ++strokes;
+                        }
+                    titleOK &= strokes > 24;
+                    if (dumpDir != juce::File {})
+                        savePng (image, dumpDir.getChildFile (juce::String (dark ? "glass-dark-" : "glass-light-")
+                                                             + juce::String (style) + ".png"));
+                }
+            }
+            check (glassOK, "T10.3f Glass corners stay transparent in all three wallpaper modes, dark and light");
+            check (titleOK, "T10.3g Console title includes contrasting strokes in dark and light palettes");
+
+            PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+            PinkXP::resetWallpaperOptions();
+            consoleWin.minimizeToFloatingOrb ({}, workArea);
+            const auto size = consoleWin.getWidth();
+            juce::Image sheet (juce::Image::ARGB, size * 9, size, true, juce::SoftwareImageType {});
+            juce::Graphics row (sheet);
+            std::vector<juce::MemoryBlock> frames;
+            bool shapesOK = true;
+            for (int i = 0; i < 9; ++i)
+            {
+                const auto skin = i < 6 ? (Skin) i : (i == 6 ? Skin::pixelClassic : (Skin) (i - 7));
+                PinkXP::applySkinVariant (skin, i >= 7 ? 1 : 0);
+                auto image = render();
+                shapesOK &= clearCorners (image) && transparentPeer();
+                row.drawImageAt (image, size * i, 0);
+                juce::MemoryOutputStream bytes;
+                juce::PNGImageFormat().writeImageToStream (image, bytes);
+                for (const auto& other : frames)
+                    shapesOK &= other != bytes.getMemoryBlock();
+                frames.push_back (bytes.getMemoryBlock());
+            }
+            if (dumpDir != juce::File {})
+                savePng (sheet, dumpDir.getChildFile ("orb-skins.png"));
+            check (shapesOK,
+                   "T10.3h All orb finishes are distinct on one live peer with transparent outer corners");
+            consoleWin.closeFloatingUi();
+            PinkXP::setWallpaperRuntimeActive (savedWallpaper);
+            PinkXP::setWallpaperOptions (savedOptions);
+            PinkXP::restoreSkin (savedSkin, pixel, metal);
+            PinkXP::applyTheme (savedTheme);
         }
 
         // T10.4: All 7 .lang packs translate all 21 new toolbar/console/orb/filter keys

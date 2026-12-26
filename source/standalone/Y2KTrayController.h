@@ -85,7 +85,7 @@ public:
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
         std::function<bool()>                                isVirtuPetActive;
-        std::function<bool()>                                isVirtuPetHiddenInTray;
+        std::function<bool()>                                virtuPetNeedsRestore;
         std::function<bool()>                                isVirtuPetClickThrough;
         std::function<bool()>                                hasFloatingWindows;
         std::function<bool()>                                isPureMeterHidden;
@@ -100,7 +100,7 @@ public:
         std::function<void()>                                        onLaunchWinamp;
         std::function<void()>                                        onCloseWinamp;
         std::function<void()>                                        onRecallVirtuPet;
-        std::function<void()>                                        onHideVirtuPetToTray;
+        std::function<void()>                                        onMinimiseVirtuPet;
         std::function<void()>                                        onShowVirtuPetFromTray;
         std::function<void()>                                        onOpenWorkshop;
         std::function<void()>                                        onOpenOnboardingWizard;
@@ -193,14 +193,6 @@ public:
         showInfoBubble (
             y2k::tr ("Y2Kmeter kept in system tray"),
             y2k::tr ("VirtuPet stays on your desktop while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
-    }
-
-    // 首次将虚拟宠物收起到系统托盘时展示一次性气泡提示（持久化 ui.virtuPetTrayHintShown）
-    void showVirtuPetHiddenToTrayHint()
-    {
-        showInfoBubble (
-            y2k::tr ("VirtuPet hidden to system tray"),
-            y2k::tr ("Your pet is resting in the system tray (progress saved). Right-click the tray icon and choose 'Show VirtuPet' to bring it back."));
     }
 
     // 首次进入动态桌面壁纸模式时展示一次性气泡提示（持久化 ui.wallpaperHintShown）
@@ -361,7 +353,7 @@ private:
         kMenuRecallVirtuPet          = 21,
         kMenuExitPureMeterMode       = 22,
         kMenuShowVirtuPet            = 23,
-        kMenuHideVirtuPetToTray      = 24,
+        kMenuMinimiseVirtuPet      = 24,
         kMenuExitWallpaperMode       = 25,
         kMenuEnterWallpaperMode      = 26,
         kMenuOpenWallpaperConsole    = 27,
@@ -403,11 +395,11 @@ private:
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
         const bool petActive      = callbacks_.isVirtuPetActive        ? callbacks_.isVirtuPetActive()        : false;
-        const bool petHiddenTray  = petActive && callbacks_.isVirtuPetHiddenInTray && callbacks_.isVirtuPetHiddenInTray();
+        const bool petNeedsRestore = petActive && callbacks_.virtuPetNeedsRestore && callbacks_.virtuPetNeedsRestore();
         const bool petClickThru   = callbacks_.isVirtuPetClickThrough  ? callbacks_.isVirtuPetClickThrough()  : false;
-        const bool hasShowPet     = petActive && petHiddenTray && (bool) callbacks_.onShowVirtuPetFromTray;
-        const bool hasHidePet     = petActive && ! petHiddenTray && (bool) callbacks_.onHideVirtuPetToTray;
-        const bool hasRecallPet   = petActive && ! petHiddenTray && (bool) callbacks_.onRecallVirtuPet;
+        const bool hasShowPet     = petActive && petNeedsRestore && (bool) callbacks_.onShowVirtuPetFromTray;
+        const bool hasMinimisePet     = petActive && ! petNeedsRestore && (bool) callbacks_.onMinimiseVirtuPet;
+        const bool hasRecallPet   = petActive && ! petNeedsRestore && (bool) callbacks_.onRecallVirtuPet;
         const bool hasFloating      = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
         const bool hasWallpaperSupport = (bool) callbacks_.onSetWallpaperMode;
         const bool inWallpaperMode  = hasWallpaperSupport && callbacks_.isWallpaperModeActive && callbacks_.isWallpaperModeActive();
@@ -454,7 +446,7 @@ private:
                                                                     ? "Recall Taskbar Pet (Exit Click-Through)"
                                                                     : "Recall Taskbar Pet");
         const juce::String showPetMenuLabel          = y2k::tr ("Show VirtuPet");
-        const juce::String hidePetMenuLabel          = y2k::tr ("Hide Pet to Tray");
+        const juce::String minimisePetMenuLabel          = y2k::tr ("Minimise Pet");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
@@ -578,13 +570,13 @@ private:
             });
             menu.addItem (std::move (item));
         }
-        if (hasHidePet)
+        if (hasMinimisePet)
         {
-            juce::PopupMenu::Item item (hidePetMenuLabel);
+            juce::PopupMenu::Item item (minimisePetMenuLabel);
             item.setAction ([safeThis]()
             {
                 if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onHideVirtuPetToTray)
+                    if (auto fn = self->callbacks_.onMinimiseVirtuPet)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -923,8 +915,8 @@ private:
             menu.addItem (kMenuShowVirtuPet, showPetMenuLabel);
         if (hasRecallPet && ! petClickThru)
             menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
-        if (hasHidePet)
-            menu.addItem (kMenuHideVirtuPetToTray, hidePetMenuLabel);
+        if (hasMinimisePet)
+            menu.addItem (kMenuMinimiseVirtuPet, minimisePetMenuLabel);
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
@@ -1058,8 +1050,8 @@ private:
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
-                case kMenuHideVirtuPetToTray:
-                    if (auto fn = self->callbacks_.onHideVirtuPetToTray)
+                case kMenuMinimiseVirtuPet:
+                    if (auto fn = self->callbacks_.onMinimiseVirtuPet)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 

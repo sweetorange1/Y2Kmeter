@@ -46,7 +46,7 @@ namespace
 
     std::mutex                      g_unlockCacheMutex;
     std::unordered_set<std::string> g_unlockedCache;
-    std::unordered_set<std::string> g_rejectedCache; // 会话内记录 Steam 后台未配置/拒绝的成就，防 1Hz IPC 风暴
+    std::unordered_set<std::string> g_unstoredCache; // SetAchievement succeeded but StoreStats returned false.
 
    #if defined(_WIN32)
     HANDLE g_steamProcessHandle = nullptr;
@@ -165,7 +165,7 @@ namespace
         {
             const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
             g_unlockedCache.clear();
-            g_rejectedCache.clear();
+            g_unstoredCache.clear();
         }
 
         // 仅在 Steam 进程尚存活且允许优雅关闭时调用 SteamAPI_Shutdown()；
@@ -311,51 +311,6 @@ namespace
         return true;
     }
 
-    bool steamUnlock (const char* apiName)
-    {
-        if (apiName == nullptr || apiName[0] == '\0' || ! steamAvailable())
-            return false;
-
-        {
-            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-            if (g_unlockedCache.find (apiName) != g_unlockedCache.end())
-                return true;
-            if (g_rejectedCache.find (apiName) != g_rejectedCache.end())
-                return false;
-        }
-
-        auto* stats = SteamUserStats();
-        if (stats == nullptr)
-            return false;
-
-        // 幂等：已解锁直接缓存并返回，绝不在主线程高频重复打 IPC。
-        bool alreadyAchieved = false;
-        if (stats->GetAchievement (apiName, &alreadyAchieved) && alreadyAchieved)
-        {
-            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-            g_unlockedCache.insert (apiName);
-            return true;
-        }
-
-        if (! stats->SetAchievement (apiName))
-        {
-            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-            g_rejectedCache.insert (apiName);
-            return false;
-        }
-
-        // 必须 StoreStats，否则只留在本地缓存、Steam 客户端不会弹通知。
-        if (! stats->StoreStats())
-            return false;
-
-        {
-            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-            g_unlockedCache.insert (apiName);
-        }
-
-        return true;
-    }
-
     void steamIndicateProgress (const char* apiName, int cur, int max)
     {
         if (apiName == nullptr || ! g_ready.load (std::memory_order_acquire))
@@ -376,6 +331,8 @@ namespace
             const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
             if (g_unlockedCache.find (apiName) != g_unlockedCache.end())
                 return true;
+            if (g_unstoredCache.find (apiName) != g_unstoredCache.end())
+                return false;
         }
 
         auto* stats = SteamUserStats();
@@ -441,41 +398,57 @@ namespace
                     ++alreadyCount;
                     continue;
                 }
-                if (g_rejectedCache.find (name) != g_rejectedCache.end())
-                    continue;
             }
 
+            // A missing definition and stats that are still loading both return
+            // false. Do not SetAchievement in either case. The caller limits
+            // retries per ID instead of blacklisting a transient error forever.
             bool alreadyAchieved = false;
-            if (stats->GetAchievement (name, &alreadyAchieved) && alreadyAchieved)
+            if (! stats->GetAchievement (name, &alreadyAchieved))
+                continue;
+
+            if (alreadyAchieved)
             {
                 const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-                g_unlockedCache.insert (name);
-                ++alreadyCount;
-                continue;
+                if (g_unstoredCache.find (name) != g_unstoredCache.end())
+                    newlySet.emplace_back (name);
+                else
+                {
+                    g_unlockedCache.insert (name);
+                    ++alreadyCount;
+                }
             }
-
-            if (stats->SetAchievement (name))
+            else if (stats->SetAchievement (name))
             {
                 newlySet.emplace_back (name);
-            }
-            else
-            {
-                const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
-                g_rejectedCache.insert (name);
             }
         }
 
         if (! newlySet.empty())
         {
-            if (! stats->StoreStats())
-                return alreadyCount;
-
+            const bool stored = stats->StoreStats();
             const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+            if (! stored)
+            {
+                // GetAchievement can already see the local change. Keep
+                // retrying StoreStats before counting it towards completion.
+                g_unstoredCache.insert (newlySet.begin(), newlySet.end());
+                return alreadyCount;
+            }
+
             for (const auto& nm : newlySet)
+            {
+                g_unstoredCache.erase (nm);
                 g_unlockedCache.insert (nm);
+            }
         }
 
         return alreadyCount + static_cast<int> (newlySet.size());
+    }
+
+    bool steamUnlock (const char* apiName)
+    {
+        return steamUnlockBatch (&apiName, 1) == 1;
     }
 
     bool steamRestartRequested()

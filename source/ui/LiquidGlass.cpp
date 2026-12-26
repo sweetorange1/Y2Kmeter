@@ -500,18 +500,14 @@ namespace PinkXP::Liquid
     void drawDeckShell (Graphics& g, Rect bounds, int titleHeight, Colour body, Colour tint)
     {
         if (bounds.isEmpty()) return;
-        // Winamp has fixed deck metrics. Inset only the paint, keeping its controls
-        // and docking edges anchored to the original rectangle.
+        // Share the module shell's true top edge and transparent corners.
+        // Keep the original deck coordinates for buttons and docking.
         Graphics::ScopedSaveState state (g);
         const Material m;
-        const int inset = jmin (ui (3), bounds.getHeight() / 4);
-        const auto plate = bounds.reduced (inset);
-        if (plate.isEmpty()) return;
-        const auto head = plate.withHeight (jlimit (1, plate.getHeight(), titleHeight - inset));
-        const int rad = jmin (shellRadius (plate), head.getHeight());
-        g.setColour (m.seam);
-        g.fillRect (bounds);
-        drawSurface (g, plate.toFloat(), Surface::panel, body, tint, (float) rad);
+        const auto head = bounds.withHeight (jlimit (1, bounds.getHeight(), titleHeight));
+        const int rad = jmin (shellRadius (bounds), head.getHeight());
+        clipShell (g, bounds);
+        drawSurface (g, bounds.toFloat(), Surface::panel, body, tint, (float) rad);
         if (! g.clipRegionIntersects (head)) return;
         if (isInteractiveWindowResizeActive() || isThemeLivePreviewActive())
         {

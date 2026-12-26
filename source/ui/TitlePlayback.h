@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "source/system/SystemMediaInfo.h"
+#include <optional>
 
 class WinampModule;
 
@@ -28,10 +29,21 @@ public:
     void paintButton (juce::Graphics&, bool hovered, bool pressed) override;
 
 private:
+    friend struct WindowToolsMotionTest;
     using Track = y2k::media::SystemMediaSnapshot;
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> subscription_;
     Track shown_;
-    std::vector<Track> previous_;
+    std::vector<Track> previous_, candidates_;
+    struct Caption
+    {
+        juce::String title, source;
+        juce::Font font, sourceFont;
+        float titleWidth;
+        int sourceWidth, height;
+        juce::uint32 fonts, language;
+        float scale;
+    };
+    std::optional<Caption> caption_;
     uint32_t appearance_ = 0, language_ = 0;
     double pendingUntil_ = 0.0, errorUntil_ = 0.0;
     using Command = y2k::media::TransportCommand;

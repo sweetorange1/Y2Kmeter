@@ -1113,12 +1113,20 @@ private:
 std::vector<juce::Rectangle<int>> ModuleWorkspace::canvasObstacles (bool forButton) const
 {
     y2k::canvas::Regions obstacles;
+    collectCanvasObstacles (forButton, obstacles);
+    return obstacles;
+}
+
+void ModuleWorkspace::collectCanvasObstacles (bool forButton, y2k::canvas::Regions& obstacles) const
+{
+    obstacles.clear();
+    const int margin = forButton ? PinkXP::ui (6) : 0;
     for (auto* panel : modules)
         if (panel->isVisible() && ! panel->isFloating())
-            obstacles.push_back (panel->getBounds().expanded (forButton ? PinkXP::ui (6) : 0));
+            obstacles.push_back (panel->getBounds().expanded (margin));
     for (auto* layer : perlerLayers)
         if (layer->isVisible())
-            obstacles.push_back (layer->getBounds().expanded (forButton ? PinkXP::ui (6) : 0));
+            obstacles.push_back (layer->getBounds().expanded (margin));
     if (forButton)
     {
         for (auto r : hitTestHoles) obstacles.push_back (r);
@@ -1126,15 +1134,16 @@ std::vector<juce::Rectangle<int>> ModuleWorkspace::canvasObstacles (bool forButt
             obstacles.push_back (presetRestoreBanner_->getBounds());
         if (! overlayPassThroughRect.isEmpty()) obstacles.push_back (overlayPassThroughRect);
     }
-    return obstacles;
 }
 
 // One real button, never a canvas-wide click listener. When idle it stays in
 // the Tab order but neither paints nor intercepts a click outside the gap.
-class ModuleWorkspace::CanvasAddButton final : public juce::Button, private juce::Timer
+class ModuleWorkspace::CanvasAddButton final : public juce::Button, private juce::Timer,
+                                               private juce::ComponentMovementWatcher
 {
 public:
-    explicit CanvasAddButton (ModuleWorkspace& w) : juce::Button ("Add Module"), ws (w)
+    explicit CanvasAddButton (ModuleWorkspace& w)
+        : juce::Button ("Add Module"), juce::ComponentMovementWatcher (&w), ws (w)
     {
         setComponentID ("canvasAddModule");
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -1145,7 +1154,7 @@ public:
             const auto at = getBounds().contains (releasePoint) ? releasePoint : getBounds().getCentre();
             ws.showAddMenu (ws.localPointToGlobal (at), at);
         };
-        startTimer (80);
+        if (ws.isShowing()) startTimer (activeMs);
     }
 
     bool showingButton() const { return isVisible() && (revealed || hasKeyboardFocus (false)); }
@@ -1221,34 +1230,44 @@ public:
 
     void refresh()
     {
+        if (isTimerRunning())
+        {
+            const int desired = normalCanvas() ? activeMs : idleMs;
+            if (getTimerInterval() != desired) startTimer (desired);
+        }
         if (! allowed() || (juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown() && ! isDown()))
         {
             setVisible (false);
             return;
         }
         const auto canvas = ws.getCanvasArea();
-        auto next = ws.canvasObstacles (true);
-        if (canvas != lastCanvas || next != obstacles)
+        ws.collectCanvasObstacles (true, scratch);
+        bool changed = canvas != lastCanvas || scratch != obstacles;
+        if (changed)
         {
-            obstacles = std::move (next);
+            obstacles.swap (scratch);
             lastCanvas = canvas;
             regions = y2k::canvas::spaces (canvas, obstacles);
             region = {};
         }
         if (language != y2k::i18n::getGeneration() || fontGeneration != PinkXP::getFontGeneration()
-            || styleGeneration != PinkXP::getStyleEditGeneration() || height != PinkXP::ui (36))
+            || scale != PinkXP::uiScale())
         {
             const auto label = y2k::tr ("Add Module");
             setButtonText (label);
             setTitle (label);
             fontGeneration = PinkXP::getFontGeneration();
-            styleGeneration = PinkXP::getStyleEditGeneration();
+            scale = PinkXP::uiScale();
             language = y2k::i18n::getGeneration();
             height = PinkXP::ui (36);
             const auto font = labelFont();
             width = juce::jmax (PinkXP::ui (126), (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font)) + PinkXP::ui (48));
             region = {};
+            changed = true;
         }
+        // A failed search already tried every free rectangle. A moving
+        // pointer cannot create space on a tightly packed canvas.
+        if (! changed && region.isEmpty()) { setVisible (false); return; }
         const bool empty = obstacles.empty();
         const auto gap = PinkXP::ui (12);
         const y2k::canvas::Point minSize { width + gap * 2, height + gap * 2 };
@@ -1259,7 +1278,7 @@ public:
         if (region.isEmpty() || (! hasKeyboardFocus (false) && hover && ! region.contains (cursor)))
         {
             region = y2k::canvas::buttonRegion (regions, minSize, cursor, hover);
-            if (region.isEmpty())
+            if (hover && region.isEmpty())
                 region = y2k::canvas::buttonRegion (regions, minSize, {}, false);
         }
         if (region.isEmpty()) { setVisible (false); return; }
@@ -1276,9 +1295,25 @@ public:
     }
 
 private:
+    static constexpr int activeMs = 80, idleMs = 450;
+    // Watch the workspace and its parents, not this button: the button is
+    // normally invisible on a full canvas, even in an active editor.
+    void componentMovedOrResized (bool, bool) override {}
+    void componentPeerChanged() override { componentVisibilityChanged(); }
+    void componentVisibilityChanged() override
+    {
+        if (ws.isShowing()) startTimer (activeMs);
+        else { stopTimer(); setVisible (false); }
+    }
     void timerCallback() override
     {
-        if (! ws.isShowing()) { setVisible (false); return; }
+        if (! ws.isShowing())
+        {
+            // A native peer may be mid-transition before JUCE notifies us.
+            if (getTimerInterval() != idleMs) startTimer (idleMs);
+            setVisible (false);
+            return;
+        }
         refresh();
     }
     juce::Font labelFont() const
@@ -1301,22 +1336,24 @@ private:
             if (m->isControlPanelOpen() || m->isPanelChromePointerActive()) return false;
         return true;
     }
-    bool stillFree() const
+    bool stillFree()
     {
         const auto safe = getBounds().expanded (PinkXP::ui (12));
         if (! ws.getCanvasArea().contains (safe)) return false;
-        for (auto r : ws.canvasObstacles (true))
+        ws.collectCanvasObstacles (true, scratch);
+        for (auto r : scratch)
             if (r.intersects (safe)) return false;
         return true;
     }
     ModuleWorkspace& ws;
     juce::Point<int> releasePoint { -1, -1 };
-    y2k::canvas::Regions obstacles, regions;
+    y2k::canvas::Regions obstacles, scratch, regions;
     y2k::canvas::Rect lastCanvas, region;
     bool revealed = false, noticed = false;
     double hintUntil = 0.0;
     int width = 0, height = 0;
-    juce::uint32 fontGeneration = 0, styleGeneration = 0, language = 0;
+    juce::uint32 fontGeneration = 0, language = 0;
+    float scale = 0.f;
 };
 
 ModuleWorkspace::ModuleWorkspace()
@@ -1410,14 +1447,14 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible (audioSourceBox);
     audioSourceBox.addMouseListener (&audioSourceProbe, true);
 
-    // 右下角 Hide 按钮：默认"显示态"不透明；按下进入纯仪表隐藏态（隐藏所有非仪表部分、放大模块内部仪表并锁定大小）
+    // 右上角 Hide 按钮：默认"显示态"不透明；按下进入纯仪表隐藏态（隐藏所有非仪表部分、放大模块内部仪表并锁定大小）
     hideBtn.setButtonText("Focus");
     hideBtn.setDimWhenIdle(false);
     hideBtn.setPureMeterActive(false);
     hideBtn.setTooltip (y2k::help::make ("Focus / Show",
         "Focus: hide all non-meter UI (window bar, toolbar, module headers & borders), "
         "expand every meter to cover its header, and lock all module sizes. "
-        "Right-click anywhere, press Esc, or hover the bottom-right corner to exit.\n"
+        "Right-click anywhere, press Esc, or click Show in the top-right corner to exit.\n"
         "Show: restore headers, controls and unlock module resizing."));
     hideBtn.onClick = [this]()
     {
@@ -1425,7 +1462,7 @@ ModuleWorkspace::ModuleWorkspace()
         const bool enteringHide = chromeVisible;
         setChromeVisible (! chromeVisible);
         if (enteringHide && pureMeterMode_)
-            showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit"),
+            showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or click Show in the top-right corner to exit"),
                              2600u);
     };
     addAndMakeVisible(hideBtn);
@@ -3221,7 +3258,7 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         //   嵌入态现在由 Editor GL 按组件树 z 序合成（FBO blit），与 Windows
         //   一致；保留强制置顶反而会把 Milkdrop 反复冒回顶层、覆盖其他模块。
 
-        // 工具栏始终在所有模块之上（正常态）；纯仪表态仅置顶右下角单颗 Show 按钮
+        // 工具栏始终在所有模块之上（正常态）；纯仪表态仅置顶右上角单颗 Show 按钮
         if (isToolbarShown())
             raiseToolbarOverlay();
         else if (cornerShowRevealed_ && hideBtn.isVisible())
@@ -4637,7 +4674,9 @@ juce::Rectangle<int> ModuleWorkspace::getCornerShowButtonBounds() const noexcept
     const int w = juce::jmin (btnW, juce::jmax (1, getWidth()));
     const int h = juce::jmin (btnH, juce::jmax (1, getHeight()));
     const int x = juce::jmax (0, getWidth()  - margin - w);
-    const int y = juce::jmax (0, getHeight() - margin - h);
+    // Keep the restore affordance in the same corner as the title tools.
+    // Small plug-in windows must still contain the entire target.
+    const int y = juce::jlimit (0, juce::jmax (0, getHeight() - h), margin);
     return { x, y, w, h };
 }
 
@@ -4657,6 +4696,12 @@ void ModuleWorkspace::setCornerShowButtonRevealed (bool revealed)
 
     cornerShowRevealed_ = revealed;
     const auto dirty = getCornerShowButtonBounds().expanded (4);
+    // Toast and hover hint are painted over children. Clear their previous
+    // footprint on both transitions, including in narrow plug-in windows.
+    if (! lastPureMeterHoverHintBounds_.isEmpty())
+        repaint (lastPureMeterHoverHintBounds_);
+    if (isStatusToastActive() && ! lastToastBounds_.isEmpty())
+        repaint (lastToastBounds_.expanded (3));
 
     if (cornerShowRevealed_)
     {
@@ -5851,7 +5896,7 @@ void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeter
     chromeVisible  = shouldBeVisible;
     pureMeterMode_ = targetPureMeter;
 
-    // 无论进入还是退出纯仪表隐藏态，先清零旧浮层、悬停防迷路提示与右下角单颗唤醒按钮，保证进入瞬间 0 非仪表像素
+    // 无论进入还是退出纯仪表隐藏态，先清零旧浮层、悬停防迷路提示与右上角单颗唤醒按钮，保证进入瞬间 0 非仪表像素
     toolbarOverlayRevealed = false;
     cornerShowRevealed_    = false;
     setPureMeterHoverHintAlpha (0.0f);
@@ -8264,7 +8309,7 @@ void ThemeSwatchBar::showPresetOverflowMenu()
 
 
 // ==========================================================
-// HideChromeButton —— 右下角的隐藏/显示按钮
+// HideChromeButton —— 右上角的隐藏/显示按钮
 // ==========================================================
 namespace
 {
@@ -10786,7 +10831,7 @@ void ModuleWorkspace::setPureMeterHoverHintAlpha (float alpha)
 
 void ModuleWorkspace::drawPureMeterHoverHint (juce::Graphics& g)
 {
-    if (hideRestoreBannerForCapture_ || chromeVisible || minimalMode_ || ! pureMeterMode_
+    if (hideRestoreBannerForCapture_ || cornerShowRevealed_ || chromeVisible || minimalMode_ || ! pureMeterMode_
         || PinkXP::isClickThroughBackdrop() || pureMeterHoverHintAlpha_ <= 0.01f
         || isStatusToastActive())
         return;
@@ -10795,7 +10840,7 @@ void ModuleWorkspace::drawPureMeterHoverHint (juce::Graphics& g)
     if (canvas.getWidth() < 80 || canvas.getHeight() < 36)
         return;
 
-    const juce::String hintText = y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit");
+    const juce::String hintText = y2k::tr ("Focus Mode - Right-click, press Esc, or click Show in the top-right corner to exit");
     const auto font  = PinkXP::getFont (11.0f, juce::Font::bold);
     const int textW  = juce::GlyphArrangement::getStringWidthInt (font, hintText);
     const int padX   = PinkXP::ui (12);
@@ -10852,7 +10897,7 @@ void ModuleWorkspace::ToastTimer::timerCallback()
 
 void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
 {
-    if (toastText_.isEmpty())
+    if (toastText_.isEmpty() || cornerShowRevealed_)
         return;
 
     const juce::uint32 elapsed = juce::Time::getMillisecondCounter() - toastStartMs_;

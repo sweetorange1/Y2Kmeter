@@ -14,6 +14,8 @@ public:
     explicit WindowTools (ModuleWorkspace&);
     ~WindowTools() override;
 
+    // Query at the start of a transition, on the message thread.
+    static bool prefersReducedMotion();
     void arrange (int brandStartX, int windowControlX, int dockedEdge, bool narrow, bool pinned);
     juce::Component& anchor (Action) const;
     juce::Rectangle<int> brandArea() const { return { 0, 0, brandEnd, getHeight() }; }
@@ -50,6 +52,15 @@ private:
     void visibilityChanged() override;
     void resetMotion();
     Action adjacent (Action, int direction) const;
+    // Only glyph metrics are stable while the editor is being resized.
+    struct LabelMetrics
+    {
+        juce::uint32 fonts = 0, language = 0;
+        float scale = 0.f;
+        int dock = -1, background = 0;
+        int nameWidth = 0, urlWidth = 0, full = 0;
+        std::array<int, count> widths {};
+    } labels;
     int edge = -1, brandEnd = 0, firstTool = 0;
     bool nameVisible = true, urlVisible = true, tiny = false, pin = false;
     void activate (Action);

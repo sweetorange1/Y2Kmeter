@@ -3,7 +3,7 @@
 //   Pure-Meter Hide Mode refactor verification suite (Round 1 + Round 2):
 //     T1: Standalone Hide -> Pure-Meter expansion + entry toast + hover toolbar/titlebar removal
 //         + full module/window lock + right-click context menu + Esc instant exit
-//         + bottom-right corner single Show button exit
+//         + top-right corner single Show button exit
 //     T2: VST3 Plugin Host Hide -> Pure-Meter expansion + lock + right-click + Esc + corner Show
 //     T3: OfflineVideoExporter syncPureMeterMode=false vs true isolation
 //     T4: All 7 i18n language packs translate all Pure-Meter & exit-method strings
@@ -515,7 +515,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                && ! ed->isChromeRevealedForTest(),
            "T1.12b Hover-reveal of full bottom toolbar & top titlebar is disabled in Focus Mode");
 
-    // Round 2: Verify bottom-right corner single Show button works WITHOUT any toolbar backdrop or top titlebar
+    // Round 2: Verify top-right corner single Show button works WITHOUT any toolbar backdrop or top titlebar
     const auto cornerBtnBounds = ws->getCornerShowButtonBounds();
     const auto cornerHotspot   = ws->getCornerShowHotspotBounds();
     ws->setCornerShowButtonRevealed (true);
@@ -524,11 +524,16 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                && ws->getHideButtonForTest().getBounds() == cornerBtnBounds
                && ! ws->isToolbarBackdropVisibleForTest()
                && ! ed->isChromeRevealedForTest()
+               && cornerHotspot.contains (ws->getWidth() - 1, 0)
+               && ! cornerHotspot.contains (ws->getWidth() - 1, ws->getHeight() - 1)
+               && cornerHotspot.contains (cornerBtnBounds)
+               && cornerBtnBounds.getY() <= PinkXP::ui (6)
+               && ws->isPointOnInteractiveCanvasItem (cornerBtnBounds.getCentre())
                && cornerHotspot.getWidth() < ws->getWidth() / 4
                && cornerHotspot.getHeight() < ws->getHeight() / 4,
-           "T1.12c Bottom-right corner reveals ONLY the compact Show button (zero top bar, zero bottom toolbar)");
+           "T1.12c Top-right corner reveals ONLY the compact Show button (zero top bar, zero bottom toolbar)");
 
-    // Screenshot 03: Bottom-right corner single Show button over pure meters
+    // Screenshot 03: Top-right corner single Show button over pure meters
     if (shotDir != juce::File {})
     {
         juce::Image img (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
@@ -538,7 +543,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     }
     ws->setCornerShowButtonRevealed (false);
     check (! ws->isCornerShowButtonRevealed() && ! ws->getHideButtonForTest().isVisible(),
-           "T1.12d Leaving bottom-right corner hides the compact Show button back to 0 non-meter pixels");
+           "T1.12d Leaving top-right corner hides the compact Show button back to 0 non-meter pixels");
 
     // P0-3 + P1-5 Regression: In Transparent Overlay + Pure-Meter Hide Mode, revealed corner Show button
     // MUST stay opaque (alpha > 0.9f), and entering Click-Through MUST immediately hide the corner Show button!
@@ -709,7 +714,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     }
 
     // Round 2: Esc key instantly exits Pure-Meter Mode and clears any active entry toast
-    ws->showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit"), 2600u);
+    ws->showStatusToast (y2k::tr ("Focus Mode - Right-click, press Esc, or click Show in the top-right corner to exit"), 2600u);
     const bool escHandled = ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
     check (escHandled
                && ed->isChromeVisible()
@@ -1012,7 +1017,7 @@ void testVst3PluginHostPureMeterHide()
     check (vstEsc && ed->isChromeVisible() && ! ws->isLayoutLocked() && ! mod->isMeterOnlyMode(),
            "T2.3d VST3 Esc immediately exits Focus Mode");
 
-    // Re-enter and exit via bottom-right corner Show button
+    // Re-enter and exit via top-right corner Show button
     clickFocusControl (*ws);
     ws->setCornerShowButtonRevealed (true);
     clickFocusControl (*ws);
@@ -1056,9 +1061,9 @@ void testI18nTranslations()
         "Focus", "Focus / Show", "Focus Mode",
         "Focus: hide all non-meter UI (window bar, toolbar, module headers & borders), "
         "expand every meter to cover its header, and lock all module sizes. "
-        "Right-click anywhere, press Esc, or hover the bottom-right corner to exit.",
+        "Right-click anywhere, press Esc, or click Show in the top-right corner to exit.",
         "Show: restore headers, controls and unlock module resizing.",
-        "Focus Mode - Right-click, press Esc, or hover bottom-right corner to exit",
+        "Focus Mode - Right-click, press Esc, or click Show in the top-right corner to exit",
         "Exit Focus Mode   [Esc]",
         "Exit Focus Mode",
         "Remove This Module",
@@ -1068,8 +1073,8 @@ void testI18nTranslations()
         "Edit & Resubmit",
         "Resubmit for Review",
         "Withdraw",
-        "Great! Focus Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore.",
-        "Try clicking the highlighted Focus button yourself to enter Focus Mode for clean OBS capture (right-click anywhere, press Esc, or hover bottom-right to exit)."
+        "Great! Focus Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or click Show in the top-right corner anytime to restore.",
+        "Try clicking the highlighted Focus button yourself to enter Focus Mode for clean OBS capture (right-click anywhere, press Esc, or click Show in the top-right corner to exit)."
     };
 
     bool allTranslated = true;

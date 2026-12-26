@@ -3857,6 +3857,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::minimisationStateChange
 {
     juce::DocumentWindow::minimisationStateChanged (isNowMinimised);
 
+    // A taskbar/Dock click bypasses the pet HUD. Use the native transition
+    // to pause simulation and to start the return animation exactly once.
+    if (auto* pet = dynamic_cast<VirtuPetModule*> (moduleSafe_.getComponent());
+        pet != nullptr && moduleAttached_ && pet->isMinimised() != isNowMinimised)
+    {
+        pet->setMinimised (isNowMinimised);
+        if (! isNowMinimised && isVisible())
+            pet->playWindowAction (VirtuPetModule::WindowAction::restore);
+    }
+
     if (! isNowMinimised)
     {
         requestGlFrame();
@@ -4027,7 +4037,10 @@ int Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getDesktopWindowStyleFla
 {
     // 剥离 windowIsResizable 以防止 JUCE WM_NCHITTEST 在无 WS_THICKFRAME 的 WS_POPUP 窗口上
     // 拦截四边拖拽却被 DefWindowProc 忽略；改为全透明 8 向 BorderlessEdgeResizer 接管。
-    return juce::DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowIsResizable;
+    auto flags = juce::DocumentWindow::getDesktopWindowStyleFlags() & ~juce::ComponentPeer::windowIsResizable;
+    if (module_.getModuleType() == ModuleType::virtuPet)
+        flags |= juce::ComponentPeer::windowAppearsOnTaskbar | juce::ComponentPeer::windowHasMinimiseButton;
+    return flags;
 }
 #endif
 
@@ -5704,7 +5717,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     addAndMakeVisible(*workspace);
 
     // 2) 统一窗口缩放约束（单一事实源 syncWindowResizeLimits）：
-    //    · 插件模式：50×50 .. 8192×8192（保留隐形右下角缩放热区以兼容无外框拉伸的 DAW，斜线已由 LnF 移除）；
+    //    · 插件模式：50×50 .. 8192×8192（保留隐形右上角缩放热区以兼容无外框拉伸的 DAW，斜线已由 LnF 移除）；
     //    · Standalone：Show 240×120 / Hide 240×64 .. 32768×32768（四边/四角由顶层窗口直接拖拽，
     //      不再叠放右下角 ResizableCornerComponent 与三条斜线，也不遮挡右下角按钮）。
     setResizable (true, isPluginHost);
@@ -6268,10 +6281,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                     ed->persistCurrentLayoutToProcessor();
                 }
             };
-            stageCb.onHideToTrayRequested = [safeEditor]()
+            stageCb.onMinimiseRequested = [safeEditor]()
             {
                 if (auto* ed = safeEditor.getComponent())
-                    ed->hideVirtuPetToTray();
+                    ed->minimiseVirtuPet();
             };
             petPanel->setDesktopStageCallbacks (std::move (stageCb));
         }
@@ -6379,19 +6392,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         //   ② setAlwaysOnTop + setVisible 完成后立即恢复 glHost_ 可见并同步 attachGlContextIfEligible()，
         //      确保任何后续 WM_PAINT 均命中 glHost_::cachedImage，且等首帧 GL SwapBuffers +
         //      子 GL HWND 显示后再瞬间揭幕。
-        bool startHiddenInTray = false;
-        if (auto* petPanel = dynamic_cast<VirtuPetModule*> (panel))
-        {
-            startHiddenInTray = (! isPluginHost && petPanel->isHiddenInTray());
-            virtuPetHiddenInTray_ = startHiddenInTray;
-            if (startHiddenInTray)
-            {
-                petPanel->setSimulationPaused (true);
-                window->setVisible (false);
-            }
-        }
+        if (panel->getModuleType() == ModuleType::virtuPet)
+            virtuPetHiddenInTray_ = virtuPetHiddenByFullscreen_ = false;
 
-        if (! headlessTestNoDesktop && ! startHiddenInTray)
+        if (! headlessTestNoDesktop)
         {
             if (willUseFloatingGl)
             {
@@ -6417,6 +6421,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
             // 独立浮窗挂载专属 OpenGLContext + GlDirectRenderer（与主窗口完全一致的 GPU 渲染管线）
             window->attachGlContextIfEligible();
+            if (auto* pet = dynamic_cast<VirtuPetModule*> (panel))
+                pet->playWindowAction (VirtuPetModule::WindowAction::open);
         }
         if (Y2K_DIAG_ENABLED())
         {
@@ -8811,7 +8817,7 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
             ModulePanel* pet = findVirtuPetModuleForTest();
             if (pet == nullptr)
                 pet = workspace->addModuleByType (ModuleType::virtuPet);
-            else if (virtuPetHiddenInTray_)
+            else if (virtuPetHiddenInTray_ || isVirtuPetMinimised())
                 showVirtuPetFromTray();
             if (pet != nullptr && ! pet->isFloating())
                 positionVirtuPetInOpenPlayground (*pet);
@@ -13748,7 +13754,62 @@ bool Y2KmeterAudioProcessorEditor::hasActiveVirtuPet() const noexcept
 
 bool Y2KmeterAudioProcessorEditor::isVirtuPetVisibleOnDesktop() const noexcept
 {
-    return hasActiveVirtuPet() && ! virtuPetHiddenInTray_;
+    return hasActiveVirtuPet() && ! virtuPetHiddenInTray_ && ! isVirtuPetMinimised();
+}
+
+bool Y2KmeterAudioProcessorEditor::isVirtuPetMinimised() const noexcept
+{
+    if (auto* pet = dynamic_cast<VirtuPetModule*> (findVirtuPetModuleForTest()))
+        return pet->isMinimised();
+    return false;
+}
+
+void Y2KmeterAudioProcessorEditor::minimiseVirtuPet()
+{
+    if (editorBeingDestructed || isPluginHost || virtuPetHiddenInTray_ || isVirtuPetMinimised())
+        return;
+
+    for (auto& window : floatingWindows_)
+    {
+        auto* pet = window ? dynamic_cast<VirtuPetModule*> (window->getHostedModule()) : nullptr;
+        if (pet == nullptr)
+            continue;
+
+        // Keep the native peer and its last normal bounds. The window or
+        // its hosted module can go away while the short gesture is playing.
+        juce::Component::SafePointer<FloatingModuleWindow> safeWindow (window.get());
+        juce::Component::SafePointer<VirtuPetModule> safePet (pet);
+        pet->playWindowAction (VirtuPetModule::WindowAction::minimise, [safeWindow, safePet]
+        {
+            auto* wnd = safeWindow.getComponent();
+            auto* p = safePet.getComponent();
+            if (! wnd || ! p || wnd->getHostedModule() != p || p->isHiddenInTray())
+                return;
+            if (wnd->getPeer() == nullptr)
+                p->setMinimised (true); // Peerless editor tests.
+            else if (wnd->isVisible())
+                wnd->setMinimised (true);
+        });
+        return;
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::restoreMinimisedVirtuPet()
+{
+    if (editorBeingDestructed || isPluginHost || virtuPetHiddenInTray_)
+        return;
+    for (auto& wnd : floatingWindows_)
+    {
+        auto* pet = wnd ? dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()) : nullptr;
+        if (pet == nullptr)
+            continue;
+        pet->cancelWindowAction();
+        if (wnd->getPeer() == nullptr)
+            pet->setMinimised (false);
+        else if (wnd->isMinimised())
+            wnd->setMinimised (false);
+        return;
+    }
 }
 
 bool Y2KmeterAudioProcessorEditor::isVirtuPetClickThroughActive() const noexcept
@@ -13827,6 +13888,7 @@ void Y2KmeterAudioProcessorEditor::applyVirtuPetVisibilityState()
         pet->setHiddenInTray (virtuPetHiddenInTray_);
         if (shouldHide)
         {
+            pet->cancelWindowAction();
             pet->setSimulationPaused (true);
             if (wnd->isVisible())
                 wnd->setVisible (false);
@@ -13834,10 +13896,8 @@ void Y2KmeterAudioProcessorEditor::applyVirtuPetVisibilityState()
         else
         {
             pet->setSimulationPaused (false);
-            if (! headlessTestNoDesktop)
+            if (! headlessTestNoDesktop && ! pet->isMinimised())
             {
-                if (wnd->isMinimised())
-                    wnd->setMinimised (false);
                 if (! wnd->isVisible())
                     wnd->setVisible (true);
                 wnd->setAlwaysOnTop (false);
@@ -13857,7 +13917,7 @@ void Y2KmeterAudioProcessorEditor::setVirtuPetHiddenByFullscreen (bool hidden)
     if (editorBeingDestructed)
         return;
 
-    if (hidden == virtuPetHiddenByFullscreen_)
+    if (hidden == virtuPetHiddenByFullscreen_ || (hidden && isVirtuPetMinimised()))
         return;
 
     virtuPetHiddenByFullscreen_ = hidden;
@@ -13877,7 +13937,7 @@ void Y2KmeterAudioProcessorEditor::hideVirtuPetToTray()
     }
 
     virtuPetHiddenInTray_ = true;
-    // 先捕获隐藏前最后可见的桌面坐标与 hiddenInTray=true 状态，再隐藏原生浮窗
+    // 仅保存桌面坐标和养成进度。主窗联动收起是本次会话的临时状态。
     syncFloatingWindowStatesToWorkspace();
     applyVirtuPetVisibilityState();
     persistCurrentLayoutToProcessor();
@@ -13894,6 +13954,7 @@ void Y2KmeterAudioProcessorEditor::showVirtuPetFromTray()
     const bool wasHiddenInTray = virtuPetHiddenInTray_;
     virtuPetHiddenInTray_       = false;
     virtuPetHiddenByFullscreen_ = false;
+    restoreMinimisedVirtuPet();
     applyVirtuPetVisibilityState();
 
     for (auto& wnd : floatingWindows_)
@@ -13938,6 +13999,7 @@ void Y2KmeterAudioProcessorEditor::recallVirtuPetToTaskbar()
     const bool wasHiddenInTray = virtuPetHiddenInTray_;
     virtuPetHiddenInTray_       = false;
     virtuPetHiddenByFullscreen_ = false;
+    restoreMinimisedVirtuPet();
     applyVirtuPetVisibilityState();
 
     for (auto& wnd : floatingWindows_)
@@ -15605,7 +15667,7 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
     hideAnchorBottom = false;
 
     // 纯仪表隐藏态：彻底隐藏顶部水印文字与悬浮关闭按钮（整个软件界面只保留仪表），
-    // 不再通过鼠标悬停弹出顶部标题栏或底部任务栏；退出走右键菜单 / Esc / 右下角单颗 Show 按钮 / 系统托盘，
+    // 不再通过鼠标悬停弹出顶部标题栏或底部任务栏；退出走右键菜单 / Esc / 右上角单颗 Show 按钮 / 系统托盘，
     // 悬停窗口时由顶部居中防迷路退出提示引导用户（静止 3 秒或移出窗口后自动淡出）。
     if (chromeHiddenOverlay != nullptr)
         chromeHiddenOverlay->setVisible (false);
@@ -15648,7 +15710,7 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
             if (! isPluginHost && isShowing())
                 grabKeyboardFocus();
 
-            // 刚点完 Hide 鼠标还在右下角：需先移出该小热区一次再移回才显露单颗 Show 按钮
+            // 刚点完 Hide 鼠标还在右上角：需先移出该小热区一次再移回才显露单颗 Show 按钮
             revealArmed        = false;
             revealLastInsideMs = 0;
             chromeRevealPoller.callback = [this] { updateChromeReveal(); };
@@ -15714,7 +15776,7 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     }
 
     // 隐藏态永不弹出顶部抬头或底部完整工具栏；仅在鼠标悬停到原 Hide 按钮所在的
-    // 右下角极小热区时显露单颗紧凑 Show 按钮，平时 0 像素打扰。
+    // 右上角极小热区时显露单颗紧凑 Show 按钮，平时 0 像素打扰。
     if (chromeRevealed)
         setChromeRevealed (false);
 

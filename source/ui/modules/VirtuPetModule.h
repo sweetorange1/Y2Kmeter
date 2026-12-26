@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <initializer_list>
+#include <utility>
 #include <vector>
 #include "source/ui/ModuleWorkspace.h"
 
@@ -151,7 +152,7 @@ public:
         std::function<void (bool)>                    onClickThroughChanged;
         std::function<void (bool)>                    onAutoHideFullscreenChanged;
         std::function<void ()>                        onPersistentStateChanged;
-        std::function<void ()>                        onHideToTrayRequested;
+        std::function<void ()>                        onMinimiseRequested;
         std::function<std::vector<LandingSurface>()>  getLandingSurfaces;
     };
 
@@ -176,8 +177,17 @@ public:
     void setHiddenInTray (bool hidden) noexcept;
     bool isHiddenInTray() const noexcept { return hiddenInTray_; }
     void prepareForTrayHide();
-    void requestHideToTray();
-    bool hasTrayHideButton() const noexcept;
+
+    // Window actions are transient. The host owns native window state and
+    // supplies the minimise completion; repeated requests never queue up.
+    enum class WindowAction { open, minimise, restore };
+    void playWindowAction (WindowAction action, std::function<void()> onFinish = {});
+    void cancelWindowAction();
+    bool isWindowActionPlaying() const noexcept { return windowMotion_.isTimerRunning(); }
+    void setMinimised (bool minimised);
+    bool isMinimised() const noexcept { return minimised_; }
+    void requestMinimise();
+    bool hasMinimiseButton() const noexcept;
     void snapToTaskbarNow();
     void openPetProfileDialog (juce::Rectangle<int> anchorScreenRect = {});
 
@@ -329,6 +339,12 @@ public:
     int  getActiveSnackCount() const noexcept { return (int) activeSnacks.size(); }
     int  getInteractCombo() const noexcept { return interactCombo; }
     void stepTickForTest() { timerCallback(); }
+    void playWindowActionForTest (WindowAction action, std::function<void()> onFinish = {})
+    {
+        beginWindowAction (action, std::move (onFinish), true);
+    }
+    void advanceWindowActionForTest (float progress) { advanceWindowAction (progress); }
+    bool isSimulationTimerRunningForTest() const noexcept { return isTimerRunning(); }
     void showConfirmOverlayForTest() { showConfirmOverlay(); }
     int  getKickHitCountForTest() const noexcept { return kickHitCount_; }
     int  getSnareHopCountForTest() const noexcept { return snareHopCount_; }
@@ -343,7 +359,7 @@ public:
     juce::Rectangle<int> getHoverHudBridgeBoundsForTest() const { return getHoverHudBridgeBounds(); }
     juce::Rectangle<int> getTrickButtonBoundsForTest() const { return getTrickButtonBounds(); }
     juce::Rectangle<int> getScaleButtonBoundsForTest() const { return getScaleButtonBounds(); }
-    juce::Rectangle<int> getTrayHideButtonBoundsForTest() const { return getTrayHideButtonBounds(); }
+    juce::Rectangle<int> getMinimiseButtonBoundsForTest() const { return getMinimiseButtonBounds(); }
     juce::String getPerchedSurfaceIdForTest() const { return perchedSurfaceId_; }
     SurfaceKind  getPerchedSurfaceKindForTest() const noexcept { return perchedSurfaceKind_; }
     bool isDesktopMovementPausedForTest() const noexcept { return isDesktopMovementPaused(); }
@@ -434,6 +450,30 @@ private:
         soulmateSerenade   // Lv.9  解锁：满级心心大巡演
     };
 
+    struct WindowMotion final : juce::Timer
+    {
+        explicit WindowMotion (VirtuPetModule& module) : owner (module) {}
+        void timerCallback() override;
+
+        VirtuPetModule& owner;
+        WindowAction action = WindowAction::open;
+        double startedMs = 0.0;
+        float progress = 1.0f;
+        std::function<void()> onFinish;
+    };
+
+    struct WindowPose
+    {
+        float sink = 0.0f;
+        float lift = 0.0f;
+        bool crouch = false;
+        bool bowingOut = false;
+        bool expression = false;
+    };
+    WindowPose applyWindowPose (juce::Image& frame) const;
+    void beginWindowAction (WindowAction action, std::function<void()> onFinish, bool animate);
+    void advanceWindowAction (float progress);
+    void updateSimulationTimer();
     void timerCallback() override;
     void stepSimulationTick();
 
@@ -506,7 +546,7 @@ private:
     juce::Rectangle<int> getFeedButtonBounds() const;
     juce::Rectangle<int> getTrickButtonBounds() const;
     juce::Rectangle<int> getScaleButtonBounds() const;
-    juce::Rectangle<int> getTrayHideButtonBounds() const;
+    juce::Rectangle<int> getMinimiseButtonBounds() const;
     juce::Rectangle<int> getMenuButtonBounds() const;
     juce::Rectangle<int> getIntimacyBadgeBounds() const;
     juce::Rectangle<int> getFloatingHudPillBounds() const;
@@ -767,8 +807,8 @@ private:
     bool trickBtnPressed = false;
     bool scaleBtnHovered = false;
     bool scaleBtnPressed = false;
-    bool trayBtnHovered = false;
-    bool trayBtnPressed = false;
+    bool minimiseBtnHovered = false;
+    bool minimiseBtnPressed = false;
     bool menuBtnHovered = false;
     bool menuBtnPressed = false;
     bool lvBadgeHovered = false;
@@ -783,6 +823,8 @@ private:
     int  hatchGuideTimerTicks_ = 0;
     bool stayPutMode_ = false;
     bool autoHideOnFullscreen_ = true;
+    WindowMotion windowMotion_ { *this };
+    bool minimised_ = false;
     bool hiddenInTray_ = false;
     int  clickThroughHoverTicks_ = 0;
     int  clickThroughHintCooldownTicks_ = 0;

@@ -1070,7 +1070,7 @@ public:
     // 用户操作布局（添加/删除/移动/缩放）后回调，由 Editor 订阅 → 写回 Processor
     std::function<void()> onLayoutChanged;
 
-    // 隐藏/显示全部非仪表界面（右下角 Hide/Show 按钮驱动，也可外部调用）：
+    // 隐藏/显示全部非仪表界面（右上角 Hide/Show 按钮驱动，也可外部调用）：
     //   · syncPureMeterMode=true（默认）：隐藏顶部抬头、底部控制台及所有模块内部抬头/外框，
     //     放大模块内部仪表覆盖抬头并锁定所有模块大小；
     //   · syncPureMeterMode=false：仅隐藏工作区底部控制台（供离屏视频导出等保持原模块外壳）。
@@ -1139,7 +1139,7 @@ public:
     }
     bool isAutoHideActive() const noexcept { return autoHideActive; }
 
-    // 纯仪表隐藏态右下角单颗极简「显示/Show」唤醒按钮（不弹出顶栏、不弹出底栏）
+    // 纯仪表隐藏态右上角单颗极简「显示/Show」唤醒按钮（不弹出顶栏、不弹出底栏）
     void setCornerShowButtonRevealed (bool revealed);
     bool isCornerShowButtonRevealed() const noexcept { return cornerShowRevealed_; }
     juce::Rectangle<int> getCornerShowButtonBounds() const noexcept;
@@ -1825,7 +1825,7 @@ private:
 
 
 
-    // 右下角的 Hide/Show 按钮（隐藏白色底框 + 控制区）
+    // 右上角的 Hide/Show 按钮（隐藏白色底框 + 控制区）
     HideChromeButton hideBtn;
     struct FooterActionButton : public y2k::ui::NavigationControl<juce::TextButton>
     {
@@ -1843,7 +1843,7 @@ private:
     bool             layoutLocked = false;
     bool             autoHideActive = false;  // v1.8.6：auto-hide 模式下按钮始终显示 "Show"
 
-    // 隐藏态浮层：纯仪表模式下已废除顶栏/底栏悬停浮现，仅保留右下角单颗极简 Show 唤醒按钮
+    // 隐藏态浮层：纯仪表模式下已废除顶栏/底栏悬停浮现，仅保留右上角单颗极简 Show 唤醒按钮
     bool             toolbarOverlayRevealed = false;
     bool             cornerShowRevealed_    = false;
     juce::uint32     lastPureMeterMenuMs_   = 0;
@@ -1873,7 +1873,7 @@ private:
     //   跳过模块越界 clamp 与"窗口尺寸变化关闭调色工作台"逻辑）
     int              moduleClampSuppressDepth_ = 0;
 
-    // FPS 限制按钮 + 实时 FPS 标签（右下角，Hide 按钮左侧）
+    // FPS 限制按钮 + 实时 FPS 标签（右上角，Hide 按钮左侧）
     //   · 按钮文案循环："30FPS" → "60FPS" → "120FPS" → "no limit"（中文：不限制）
     juce::TextButton fpsBtn;
     juce::Label      fpsLabel;
@@ -2127,6 +2127,7 @@ private:
     bool canAddType (ModuleType t) const;
     ModulePanel& insertModule (std::unique_ptr<ModulePanel> panel, bool autoPosition, bool floatIfRequired);
     std::vector<juce::Rectangle<int>> canvasObstacles (bool forButton) const;
+    void collectCanvasObstacles (bool forButton, std::vector<juce::Rectangle<int>>& result) const;
     void layoutAddPreview (ModuleType t);
     void commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
                           const std::function<void()>& onCancel);

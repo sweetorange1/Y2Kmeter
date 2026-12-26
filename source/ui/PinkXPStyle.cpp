@@ -2600,14 +2600,30 @@ namespace PinkXP
         return id == SkinId::pinkXP ? gPixelVariant : id == SkinId::chrome ? gMetalVariant : 0;
     }
 
+    // Keep all historical skin bits, including the legacy pixel style. The
+    // alternative pixel and metal finishes are distinct choices in the menu.
+    static int selectedSkinBit() noexcept
+    {
+        if (getSkinVariant (gCurrentSkin) == 1)
+        {
+            if (gCurrentSkin == SkinId::pinkXP) return 9;
+            if (gCurrentSkin == SkinId::chrome) return 10;
+        }
+        return (int) gCurrentSkin;
+    }
+
     void applySkin (SkinId id)
     {
-        restoreSkin (id, -1, -1);
+        applySkinVariant (id, -1);
     }
 
     void applySkinVariant (SkinId id, int variant)
     {
+        const int previous = selectedSkinBit();
         restoreSkin (id, id == SkinId::pinkXP ? variant : -1, id == SkinId::chrome ? variant : -1);
+        const int selected = selectedSkinBit();
+        if (selected != previous)
+            y2k::ach::reportSkinSwitched (selected);
     }
 
     void restoreSavedSkin (int rawSkin, int pixelVariant, int metalVariant)
@@ -2703,7 +2719,6 @@ namespace PinkXP
         // 视觉风格与背景模式 100% 正交：切风格不重置 gBackdropMode 也不销毁 ChromaHoverTracker
         invalidateDesktopTextureCache();
         notifyThemeSubscribers();
-        y2k::ach::reportSkinSwitched ((int) id);
     }
 
     juce::Colour skinHairlineOn (juce::Colour fill, float amount) noexcept

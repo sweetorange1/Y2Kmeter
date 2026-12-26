@@ -2,7 +2,7 @@
 // Y2KAchievements.cpp
 //   成就触发逻辑实现。只依赖 y2k::steam 的薄封装，不含任何 Steamworks 头。
 //
-//   后台成就已由 16 条精简为 7 条（2026-11-09），本文件与之严格一一对应：
+//   19 条成就包含下列原有 7 条和 P11 新增 12 条。
 //     #1 ACH_FIRST_BOOT        reportFirstBoot()          初次启动
 //     #2 ACH_MARATHON          sessionTick() 累计 10 h    忠实用户（唯一的长期成就）
 //     #3 ACH_MILKDROP_DIVER    reportMilkdropPreset() 5 个深潜
@@ -19,6 +19,7 @@
 #include "source/steam/Y2KSteam.h"
 
 #include <cmath>
+#include <iterator>
 
 namespace y2k::ach
 {
@@ -62,226 +63,67 @@ namespace
     double gLoudnessHoldSeconds = 0.0;
     double gSecondsSincePersist = 0.0;
 
-    // 进程级本地解锁锁存：避免 60–120 Hz reportShortTermLufs / 1 Hz sessionTick
-    // 在已解锁后持续向 Steam 主线程发送重复 IPC 请求（退出 Steam 时会引发死管道阻塞）。
-    bool gFirstBootLatched       = false;
-    bool gMarathonLatched        = false;
-    bool gMilkdropDiverLatched   = false;
-    bool gPaletteSmithLatched    = false;
-    bool gCaptureLatched         = false;
-    bool gLoudnessMasterLatched  = false;
-    bool gWebsiteVisitedLatched  = false;
-    bool gShareCardLatched       = false;
-    bool gBeatMvLatched          = false;
-    bool gWinampDjLatched        = false;
-    bool gWinampSkinLatched      = false;
-    bool gPetHatchLatched        = false;
-    bool gPetBondLv3Latched      = false;
-    bool gPetToyPlayLatched      = false;
-    bool gTrackCardLatched       = false;
-    bool gSkinExplorerLatched    = false;
-    bool gTransparentModeLatched = false;
-    bool gPresetSwitcherLatched  = false;
-    bool gStickDockLatched       = false;
-
-    uint32_t          gTriedSkinsMask           = 0u;
-    juce::StringArray gTriedLayoutIds;
-    juce::StringArray gPendingUnlockIds;
-    int               gPendingRetryAttempts     = 0;
-    double            gSecondsSincePendingRetry = 0.0;
-    bool              gLegacyCompletionCheckedAtBoot = false;
-    bool              gLegacyCompletionGranted       = false;
-    int               gLegacyStatsWaitTicks          = 0;
-    bool              gLegacyGrantInProgress         = false;
-
-    constexpr int kMaxLegacyStatsWaitTicks = 150; // 200ms * 150 = 30s 等待 UserStatsReceived_t 上限
-
+    // A pending request suppresses repeated UI/audio events, but is never proof
+    // of a Steam unlock. Only confirmed originals count towards the 7/7 bonus.
     struct AchievementSlot
     {
         const char* apiName;
-        bool*       latch;
+        bool original = false;
+        bool unlocked = false;
+        bool pending = false;
+        bool savePending = false;
+        int failures = 0;
+        double retryIn = 0.0;
     };
 
-    const AchievementSlot* getLegacyOriginalSlots (int& outCount) noexcept
+    AchievementSlot gFirstBoot        { ids::firstBoot, true };
+    AchievementSlot gMarathon         { ids::marathon, true };
+    AchievementSlot gMilkdropDiver    { ids::milkdropDiver, true };
+    AchievementSlot gPaletteSmith     { ids::paletteSmith, true };
+    AchievementSlot gCapture          { ids::capture, true };
+    AchievementSlot gLoudnessMaster   { ids::loudnessMaster, true };
+    AchievementSlot gWebsiteVisited   { ids::isaacDeptStore, true };
+    AchievementSlot gShareCard        { ids::shareCard };
+    AchievementSlot gBeatMv           { ids::beatMv };
+    AchievementSlot gWinampDj         { ids::winampDj };
+    AchievementSlot gWinampSkin       { ids::winampSkin };
+    AchievementSlot gPetHatch         { ids::petHatch };
+    AchievementSlot gPetBondLv3       { ids::petBondLv3 };
+    AchievementSlot gPetToyPlay       { ids::petToyPlay };
+    AchievementSlot gTrackCard        { ids::trackCard };
+    AchievementSlot gSkinExplorer     { ids::skinExplorer };
+    AchievementSlot gTransparentMode  { ids::transparentMode };
+    AchievementSlot gPresetSwitcher   { ids::presetSwitcher };
+    AchievementSlot gStickDock        { ids::stickDock };
+
+    AchievementSlot* const kSlots[] = {
+        &gFirstBoot, &gMarathon, &gMilkdropDiver, &gPaletteSmith, &gCapture,
+        &gLoudnessMaster, &gWebsiteVisited, &gShareCard, &gBeatMv, &gWinampDj,
+        &gWinampSkin, &gPetHatch, &gPetBondLv3, &gPetToyPlay, &gTrackCard,
+        &gSkinExplorer, &gTransparentMode, &gPresetSwitcher, &gStickDock
+    };
+    static_assert (std::size (kSlots) == ids::kTotalAchievementCount);
+
+    uint32_t gTriedSkinsMask = 0u;
+    juce::StringArray gTriedLayoutIds;
+    bool gBootChecked = false;
+    bool gBonusProcessed = false;
+    int gStatsWaitTicks = 0;
+
+    void resetSession() noexcept
     {
-        static const AchievementSlot kLegacySlots[] = {
-            { ids::firstBoot,       &gFirstBootLatched },
-            { ids::marathon,        &gMarathonLatched },
-            { ids::milkdropDiver,   &gMilkdropDiverLatched },
-            { ids::paletteSmith,    &gPaletteSmithLatched },
-            { ids::capture,         &gCaptureLatched },
-            { ids::loudnessMaster,  &gLoudnessMasterLatched },
-            { ids::isaacDeptStore,  &gWebsiteVisitedLatched },
-        };
-        outCount = static_cast<int> (sizeof (kLegacySlots) / sizeof (kLegacySlots[0]));
-        return kLegacySlots;
+        for (auto* slot : kSlots)
+            *slot = { slot->apiName, slot->original };
+        gBootChecked = gBonusProcessed = false;
+        gStatsWaitTicks = 0;
     }
 
-    const AchievementSlot* getExpansionSlots (int& outCount) noexcept
+    AchievementSlot* findAchievementSlot (const juce::String& name) noexcept
     {
-        static const AchievementSlot kExpansionSlots[] = {
-            { ids::shareCard,       &gShareCardLatched },
-            { ids::beatMv,          &gBeatMvLatched },
-            { ids::winampDj,        &gWinampDjLatched },
-            { ids::winampSkin,      &gWinampSkinLatched },
-            { ids::petHatch,        &gPetHatchLatched },
-            { ids::petBondLv3,      &gPetBondLv3Latched },
-            { ids::petToyPlay,      &gPetToyPlayLatched },
-            { ids::trackCard,       &gTrackCardLatched },
-            { ids::skinExplorer,    &gSkinExplorerLatched },
-            { ids::transparentMode, &gTransparentModeLatched },
-            { ids::presetSwitcher,  &gPresetSwitcherLatched },
-            { ids::stickDock,       &gStickDockLatched },
-        };
-        outCount = static_cast<int> (sizeof (kExpansionSlots) / sizeof (kExpansionSlots[0]));
-        return kExpansionSlots;
-    }
-
-    bool isLegacyOriginalAchievement (const char* apiName) noexcept
-    {
-        if (apiName == nullptr || apiName[0] == '\0')
-            return false;
-        int n = 0;
-        const auto* legacy = getLegacyOriginalSlots (n);
-        for (int i = 0; i < n; ++i)
-            if (juce::String (apiName) == legacy[i].apiName)
-                return true;
-        return false;
-    }
-
-    void persist();
-
-    void tryGrantLegacyAllAchievementsCompletion (bool markBootCheckDoneWhenReady)
-    {
-        if (gSettings == nullptr || gLegacyCompletionGranted || gLegacyGrantInProgress)
-            return;
-
-        if (! y2k::steam::available() || ! y2k::steam::userStatsReady())
-            return;
-
-        if (markBootCheckDoneWhenReady)
-            gLegacyCompletionCheckedAtBoot = true;
-
-        int legacyCount = 0;
-        const auto* legacy = getLegacyOriginalSlots (legacyCount);
-        for (int i = 0; i < legacyCount; ++i)
-        {
-            const bool unlocked = (legacy[i].latch != nullptr && *(legacy[i].latch))
-                                  || y2k::steam::isUnlocked (legacy[i].apiName);
-            if (! unlocked)
-                return;
-            if (legacy[i].latch != nullptr)
-                *(legacy[i].latch) = true;
-        }
-
-        // 原有 7 条成就已全部达成（含老 100% 玩家及后续凑齐原 7 条的玩家）：
-        // 一次性批量解锁新增的 12 条成就（仅 1 次 StoreStats），立刻恢复/达成 19/19 全成就。
-        gLegacyGrantInProgress = true;
-
-        int expCount = 0;
-        const auto* expansion = getExpansionSlots (expCount);
-        const char* batchNames[ids::kTotalAchievementCount] {};
-        int batchCount = 0;
-        for (int i = 0; i < expCount; ++i)
-        {
-            if (expansion[i].latch == nullptr || ! *(expansion[i].latch))
-                batchNames[batchCount++] = expansion[i].apiName;
-        }
-
-        const int granted = (batchCount > 0)
-                                ? y2k::steam::unlockBatch (batchNames, batchCount)
-                                : 0;
-
-        bool pendingChanged = false;
-        bool allExpansionDone = true;
-        for (int i = 0; i < expCount; ++i)
-        {
-            const bool isNowDone = (expansion[i].latch != nullptr && *(expansion[i].latch))
-                                   || (granted == batchCount && batchCount > 0)
-                                   || y2k::steam::isUnlocked (expansion[i].apiName);
-            if (isNowDone)
-            {
-                if (expansion[i].latch != nullptr)
-                    *(expansion[i].latch) = true;
-                const juce::String id (expansion[i].apiName);
-                if (gPendingUnlockIds.contains (id))
-                {
-                    gPendingUnlockIds.removeString (id, false);
-                    pendingChanged = true;
-                }
-            }
-            else
-            {
-                allExpansionDone = false;
-            }
-        }
-
-        if (allExpansionDone)
-            gLegacyCompletionGranted = true;
-
-        if (pendingChanged)
-        {
-            persist();
-            if (gSettings != nullptr)
-                gSettings->saveIfNeeded();
-        }
-
-        gLegacyGrantInProgress = false;
-    }
-
-    const AchievementSlot* findAchievementSlot (const juce::String& apiName) noexcept
-    {
-        static const AchievementSlot kSlots[] = {
-            { ids::firstBoot,       &gFirstBootLatched },
-            { ids::marathon,        &gMarathonLatched },
-            { ids::milkdropDiver,   &gMilkdropDiverLatched },
-            { ids::paletteSmith,    &gPaletteSmithLatched },
-            { ids::capture,         &gCaptureLatched },
-            { ids::loudnessMaster,  &gLoudnessMasterLatched },
-            { ids::isaacDeptStore,  &gWebsiteVisitedLatched },
-            { ids::shareCard,       &gShareCardLatched },
-            { ids::beatMv,          &gBeatMvLatched },
-            { ids::winampDj,        &gWinampDjLatched },
-            { ids::winampSkin,      &gWinampSkinLatched },
-            { ids::petHatch,        &gPetHatchLatched },
-            { ids::petBondLv3,      &gPetBondLv3Latched },
-            { ids::petToyPlay,      &gPetToyPlayLatched },
-            { ids::trackCard,       &gTrackCardLatched },
-            { ids::skinExplorer,    &gSkinExplorerLatched },
-            { ids::transparentMode, &gTransparentModeLatched },
-            { ids::presetSwitcher,  &gPresetSwitcherLatched },
-            { ids::stickDock,       &gStickDockLatched },
-        };
-        static_assert (sizeof (kSlots) / sizeof (kSlots[0]) == ids::kTotalAchievementCount,
-                       "Achievement slot table must cover all ids::kTotalAchievementCount achievements");
-
-        for (const auto& slot : kSlots)
-            if (apiName == slot.apiName)
-                return &slot;
+        for (auto* slot : kSlots)
+            if (name == slot->apiName)
+                return slot;
         return nullptr;
-    }
-
-    void resetLatches() noexcept
-    {
-        gFirstBootLatched       = false;
-        gMarathonLatched        = false;
-        gMilkdropDiverLatched   = false;
-        gPaletteSmithLatched    = false;
-        gCaptureLatched         = false;
-        gLoudnessMasterLatched  = false;
-        gWebsiteVisitedLatched  = false;
-        gShareCardLatched       = false;
-        gBeatMvLatched          = false;
-        gWinampDjLatched        = false;
-        gWinampSkinLatched      = false;
-        gPetHatchLatched        = false;
-        gPetBondLv3Latched      = false;
-        gPetToyPlayLatched      = false;
-        gTrackCardLatched       = false;
-        gSkinExplorerLatched    = false;
-        gTransparentModeLatched = false;
-        gPresetSwitcherLatched  = false;
-        gStickDockLatched       = false;
     }
 
     int countBits (uint32_t v) noexcept
@@ -316,103 +158,154 @@ namespace
         gSettings->setValue (kKeySkinsMask, static_cast<int> (gTriedSkinsMask));
         gSettings->setValue (kKeyLayoutIds, gTriedLayoutIds.joinIntoString (","));
 
-        if (gPendingUnlockIds.isEmpty())
-        {
-            if (gSettings->containsKey (kKeyPendingAchievements))
-                gSettings->removeValue (kKeyPendingAchievements);
-        }
+        juce::StringArray pending;
+        for (const auto* slot : kSlots)
+            if (slot->pending && slot->savePending)
+                pending.add (slot->apiName);
+        if (pending.isEmpty())
+            gSettings->removeValue (kKeyPendingAchievements);
         else
+            gSettings->setValue (kKeyPendingAchievements, pending.joinIntoString (","));
+    }
+
+    void saveQueue()
+    {
+        persist();
+        gSettings->saveIfNeeded();
+    }
+
+    bool statsReady()
+    {
+        return y2k::steam::available() && y2k::steam::userStatsReady();
+    }
+
+    void noteResult (AchievementSlot& slot, bool success)
+    {
+        slot.unlocked = success;
+        slot.pending = ! success;
+        if (! success)
         {
-            gSettings->setValue (kKeyPendingAchievements, gPendingUnlockIds.joinIntoString (","));
+            ++slot.failures;
+            slot.retryIn = kPendingRetryIntervalSeconds;
         }
     }
 
-    void unlockOnce (const char* apiName, bool& latch, bool queueWhenOffline = true)
+    // Coalesce replays into a single StoreStats call. A partial batch must
+    // never grant an undefined ID or impede successfully submitted siblings.
+    void submit (AchievementSlot* const* batch, int count)
     {
-        if (latch || apiName == nullptr || apiName[0] == '\0')
+        if (count == 0)
             return;
 
-        if (y2k::steam::unlock (apiName))
+        if (count == 1)
         {
-            latch = true;
-            const juce::String id (apiName);
-            if (gPendingUnlockIds.contains (id))
-            {
-                gPendingUnlockIds.removeString (id, false);
-                persist();
-                if (gSettings != nullptr)
-                    gSettings->saveIfNeeded();
-            }
-            if (isLegacyOriginalAchievement (apiName))
-                tryGrantLegacyAllAchievementsCompletion (false);
+            noteResult (*batch[0], y2k::steam::unlock (batch[0]->apiName));
             return;
         }
 
-        // Steam 构建离线运行（未开 Steam / 免 Steam 直启 / 运行中途关闭 Steam）时，
-        // 将已达成成就记入本地待补发队列并立即落盘，待下次经 Steam 启动时自动解锁；
-        // 非 Steam 构建与 VST3 插件永不写入该队列。
-        if (queueWhenOffline
-            && gSettings != nullptr
-            && y2k::steam::backendLinked()
-            && ! y2k::steam::available())
-        {
-            latch = true;
-            const juce::String id (apiName);
-            if (findAchievementSlot (id) != nullptr && ! gPendingUnlockIds.contains (id))
-            {
-                gPendingUnlockIds.add (id);
-                persist();
-                gSettings->saveIfNeeded();
-            }
-        }
+        const char* names[ids::kTotalAchievementCount] {};
+        for (int i = 0; i < count; ++i)
+            names[i] = batch[i]->apiName;
+
+        const bool allGranted = y2k::steam::unlockBatch (names, count) == count;
+        for (int i = 0; i < count; ++i)
+            noteResult (*batch[i], allGranted || y2k::steam::isUnlocked (names[i]));
     }
 
-    void flushPendingAndCumulativeToSteam (bool checkCumulativeThresholds)
+    // Called only with ready stats, at boot or after confirming another original.
+    // v3.7.1 awards the expansion to anyone who reaches 7/7, even mid-session.
+    void checkLegacyCompletion()
     {
-        if (gSettings == nullptr || ! y2k::steam::available())
+        if (gBonusProcessed)
             return;
 
-        bool pendingChanged = false;
-        juce::StringArray remaining;
-        for (const auto& id : gPendingUnlockIds)
+        for (auto* slot : kSlots)
         {
-            const auto* slot = findAchievementSlot (id);
-            if (slot == nullptr)
-            {
-                pendingChanged = true;
+            if (! slot->original || slot->unlocked)
                 continue;
-            }
 
-            if (y2k::steam::unlock (slot->apiName))
+            if (slot->pending || ! y2k::steam::isUnlocked (slot->apiName))
+                return;
+
+            noteResult (*slot, true);
+        }
+
+        // Failed bonuses retry in memory only. A new session first rechecks
+        // the account's 7/7. Directly earned events retain their own retries.
+        gBonusProcessed = true;
+        AchievementSlot* batch[ids::kTotalAchievementCount] {};
+        int count = 0;
+        for (auto* slot : kSlots)
+            if (! slot->original && ! slot->unlocked && ! slot->pending)
+                batch[count++] = slot;
+        submit (batch, count);
+    }
+
+    void unlockOnce (AchievementSlot& slot)
+    {
+        if (slot.unlocked || ! y2k::steam::backendLinked())
+            return;
+
+        if (! slot.pending)
+        {
+            if (gBootChecked && statsReady())
             {
-                if (slot->latch != nullptr)
-                    *(slot->latch) = true;
-                pendingChanged = true;
+                noteResult (slot, y2k::steam::unlock (slot.apiName));
+                if (slot.unlocked)
+                {
+                    if (slot.original)
+                        checkLegacyCompletion();
+                    return;
+                }
             }
             else
             {
-                remaining.addIfNotAlreadyThere (id);
+                slot.pending = true;
             }
         }
 
-        if (pendingChanged)
+        // Even a one-off event can arrive during startup or an online failure.
+        // First boot runs on every launch, so keep that one in memory only.
+        if (&slot != &gFirstBoot && ! slot.savePending)
         {
-            gPendingUnlockIds = remaining;
-            persist();
-            gSettings->saveIfNeeded();
+            slot.savePending = true;
+            saveQueue();
+        }
+    }
+
+    void replayPending (double dt, bool atBoot)
+    {
+        AchievementSlot* batch[ids::kTotalAchievementCount] {};
+        int count = 0;
+        for (auto* slot : kSlots)
+        {
+            if (! slot->pending || slot->failures > kMaxPendingRetryAttempts)
+                continue;
+
+            slot->retryIn -= dt;
+            if (slot->retryIn <= 0.0)
+                batch[count++] = slot;
         }
 
-        if (checkCumulativeThresholds)
+        if (! atBoot && (count == 0 || ! statsReady()))
+            return;
+
+        submit (batch, count);
+        bool changed = false;
+        bool checkBonus = atBoot;
+        for (int i = 0; i < count; ++i)
         {
-            if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
-                unlockOnce (ids::marathon, gMarathonLatched);
-            if (! gMilkdropDiverLatched && gPresetNames.size() >= kPresetsForDiver)
-                unlockOnce (ids::milkdropDiver, gMilkdropDiverLatched);
-            if (! gSkinExplorerLatched && countBits (gTriedSkinsMask) >= kSkinsForExplorer)
-                unlockOnce (ids::skinExplorer, gSkinExplorerLatched);
-            if (! gPresetSwitcherLatched && gTriedLayoutIds.size() >= kLayoutsForSwitcher)
-                unlockOnce (ids::presetSwitcher, gPresetSwitcherLatched);
+            if (batch[i]->unlocked)
+            {
+                changed |= batch[i]->savePending;
+                checkBonus |= batch[i]->original;
+            }
         }
+
+        if (checkBonus)
+            checkLegacyCompletion();
+        if (changed)
+            saveQueue();
     }
 }
 
@@ -426,7 +319,7 @@ void attach (juce::PropertiesFile& settings)
     gRuntimeSeconds      = juce::jmax (0.0, settings.getDoubleValue (kKeyRuntimeSeconds, 0.0));
     gLoudnessHoldSeconds = 0.0;
     gSecondsSincePersist = 0.0;
-    resetLatches();
+    resetSession();
 
     gPresetNames.clear();
     const int saved = juce::jlimit (0, kMaxTrackedPresets,
@@ -450,41 +343,38 @@ void attach (juce::PropertiesFile& settings)
             gTriedLayoutIds.remove (0);
     }
 
-    gPendingUnlockIds.clear();
-    gPendingRetryAttempts          = 0;
-    gSecondsSincePendingRetry      = 0.0;
-    gLegacyCompletionCheckedAtBoot = false;
-    gLegacyCompletionGranted       = false;
-    gLegacyStatsWaitTicks          = 0;
-    gLegacyGrantInProgress         = false;
     const auto savedPending = settings.getValue (kKeyPendingAchievements);
     if (savedPending.isNotEmpty())
     {
         juce::StringArray tokens;
         tokens.addTokens (savedPending, ",", "");
-        tokens.removeEmptyStrings (true);
         bool sanitized = false;
         for (const auto& raw : tokens)
         {
-            const auto token = raw.trim();
-            if (findAchievementSlot (token) == nullptr || gPendingUnlockIds.contains (token))
+            auto* slot = findAchievementSlot (raw.trim());
+            if (slot == nullptr || slot == &gFirstBoot || slot->pending)
             {
                 sanitized = true;
                 continue;
             }
-            gPendingUnlockIds.add (token);
+            slot->pending = slot->savePending = true;
         }
         if (sanitized)
-        {
-            persist();
-            gSettings->saveIfNeeded();
-        }
+            saveQueue();
     }
 
-    // 若本次经 Steam 客户端启动且连接就绪，立刻回放离线积攒的待补发成就与已达标的累计型成就；
-    // 若 Steam 统计缓存已就绪，同步检查原 7 条旧成就全解兜底。
-    flushPendingAndCumulativeToSteam (/*checkCumulativeThresholds=*/ true);
-    tryGrantLegacyAllAchievementsCompletion (/*markBootCheckDoneWhenReady=*/ true);
+    // Reconstruct cumulative achievements without spending retry attempts
+    // before Steam has loaded the current account's stats.
+    if (gRuntimeSeconds >= kMarathonSeconds)
+        gMarathon.pending = true;
+    if (gPresetNames.size() >= kPresetsForDiver)
+        gMilkdropDiver.pending = true;
+    if (countBits (gTriedSkinsMask) >= kSkinsForExplorer)
+        gSkinExplorer.pending = true;
+    if (gTriedLayoutIds.size() >= kLayoutsForSwitcher)
+        gPresetSwitcher.pending = true;
+
+    onSteamTick();
 }
 
 void detach()
@@ -495,17 +385,10 @@ void detach()
     gRuntimeSeconds                = 0.0;
     gLoudnessHoldSeconds           = 0.0;
     gSecondsSincePersist           = 0.0;
-    gPendingRetryAttempts          = 0;
-    gSecondsSincePendingRetry      = 0.0;
-    gLegacyCompletionCheckedAtBoot = false;
-    gLegacyCompletionGranted       = false;
-    gLegacyStatsWaitTicks          = 0;
-    gLegacyGrantInProgress         = false;
-    resetLatches();
+    resetSession();
     gPresetNames.clear();
     gTriedSkinsMask = 0u;
     gTriedLayoutIds.clear();
-    gPendingUnlockIds.clear();
 }
 
 void flush()
@@ -534,7 +417,7 @@ void reportFirstBoot()
 
     // 不做本地磁盘标记：Steam 账号侧的解锁状态才是真值，仅进程内锁存防重复 IPC；
     // 且每次启动都会调用 reportFirstBoot()，无需写入离线待补发队列。
-    unlockOnce (ids::firstBoot, gFirstBootLatched, /*queueWhenOffline=*/ false);
+    unlockOnce (gFirstBoot);
 }
 
 // ----------------------------------------------------------
@@ -545,7 +428,7 @@ void reportThemeSaved (int /*librarySize*/)
     if (gSettings == nullptr)
         return;
 
-    unlockOnce (ids::paletteSmith, gPaletteSmithLatched);
+    unlockOnce (gPaletteSmith);
 }
 
 // ----------------------------------------------------------
@@ -556,7 +439,7 @@ void reportClipSaved()
     if (gSettings == nullptr)
         return;
 
-    unlockOnce (ids::capture, gCaptureLatched);
+    unlockOnce (gCapture);
 }
 
 // ----------------------------------------------------------
@@ -567,7 +450,8 @@ void reportMilkdropPreset (const juce::String& presetPath)
     if (gSettings == nullptr || presetPath.isEmpty())
         return;
 
-    const auto name = juce::File (presetPath).getFileName();
+    const auto name = presetPath.substring (juce::jmax (presetPath.lastIndexOfChar ('/'),
+                                                        presetPath.lastIndexOfChar ('\\')) + 1);
     if (name.isEmpty() || gPresetNames.contains (name))
         return;
 
@@ -581,15 +465,15 @@ void reportMilkdropPreset (const juce::String& presetPath)
     persist();
 
     if (gPresetNames.size() >= kPresetsForDiver)
-        unlockOnce (ids::milkdropDiver, gMilkdropDiverLatched);
+        unlockOnce (gMilkdropDiver);
 }
 
 // ----------------------------------------------------------
-// #6 响度计短期读数 -14 LUFS ±1.5 稳定 1 s
+// #6 响度计短期读数 -14 LUFS ±10 稳定 1 s
 // ----------------------------------------------------------
 void reportShortTermLufs (float lufsS, double deltaSeconds)
 {
-    if (gSettings == nullptr || gLoudnessMasterLatched || deltaSeconds <= 0.0)
+    if (gSettings == nullptr || gLoudnessMaster.unlocked || deltaSeconds <= 0.0)
         return;
 
     // lufsS 在无信号时是 -144（静音哨兵），不参与判定
@@ -605,7 +489,7 @@ void reportShortTermLufs (float lufsS, double deltaSeconds)
     gLoudnessHoldSeconds += juce::jlimit (0.0, 0.25, deltaSeconds);  // 防掉帧跳变
 
     if (gLoudnessHoldSeconds >= kLoudnessHoldSeconds)
-        unlockOnce (ids::loudnessMaster, gLoudnessMasterLatched);
+        unlockOnce (gLoudnessMaster);
 }
 
 // ----------------------------------------------------------
@@ -618,26 +502,15 @@ void sessionTick (double deltaSeconds)
 
     const double dt = juce::jlimit (0.0, 5.0, deltaSeconds);  // 防休眠唤醒后一次性跳变
 
+    if (! gBootChecked)
+        onSteamTick();
+    else
+        replayPending (dt, false);
+
     gRuntimeSeconds += dt;
 
-    if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
-        unlockOnce (ids::marathon, gMarathonLatched);
-
-    if (! gPendingUnlockIds.isEmpty()
-        && y2k::steam::available()
-        && gPendingRetryAttempts < kMaxPendingRetryAttempts)
-    {
-        gSecondsSincePendingRetry += dt;
-        if (gSecondsSincePendingRetry >= kPendingRetryIntervalSeconds)
-        {
-            gSecondsSincePendingRetry = 0.0;
-            ++gPendingRetryAttempts;
-            flushPendingAndCumulativeToSteam (/*checkCumulativeThresholds=*/ false);
-        }
-    }
-
-    if (! gLegacyCompletionCheckedAtBoot && ! gLegacyCompletionGranted)
-        onSteamTick();
+    if (! gMarathon.unlocked && gRuntimeSeconds >= kMarathonSeconds)
+        unlockOnce (gMarathon);
 
     gSecondsSincePersist += dt;
     if (gSecondsSincePersist >= kPersistIntervalSeconds)
@@ -654,20 +527,25 @@ void sessionTick (double deltaSeconds)
 
 void onSteamTick()
 {
-    if (gSettings == nullptr || gLegacyCompletionCheckedAtBoot || gLegacyCompletionGranted)
+    if (gSettings == nullptr || gBootChecked || ! y2k::steam::backendLinked())
         return;
 
-    if (! y2k::steam::available())
-        return;
-
-    if (y2k::steam::userStatsReady())
+    // Keep waiting after a slow startup without polling at 5 Hz forever.
+    // Once ready this entire path becomes an early return.
+    constexpr int fastTicks = 150;
+    constexpr int slowInterval = 10;
+    if (++gStatsWaitTicks > fastTicks)
     {
-        tryGrantLegacyAllAchievementsCompletion (/*markBootCheckDoneWhenReady=*/ true);
-        return;
+        if (gStatsWaitTicks < fastTicks + slowInterval)
+            return;
+        gStatsWaitTicks = fastTicks;
     }
 
-    if (++gLegacyStatsWaitTicks >= kMaxLegacyStatsWaitTicks)
-        gLegacyCompletionCheckedAtBoot = true;
+    if (statsReady())
+    {
+        gBootChecked = true;
+        replayPending (0.0, true);
+    }
 }
 
 // ----------------------------------------------------------
@@ -678,7 +556,7 @@ void reportWebsiteVisited()
     if (gSettings == nullptr)
         return;
 
-    unlockOnce (ids::isaacDeptStore, gWebsiteVisitedLatched);
+    unlockOnce (gWebsiteVisited);
 }
 
 // ----------------------------------------------------------
@@ -688,35 +566,35 @@ void reportShareCardSaved()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::shareCard, gShareCardLatched);
+    unlockOnce (gShareCard);
 }
 
 void reportVideoExported()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::beatMv, gBeatMvLatched);
+    unlockOnce (gBeatMv);
 }
 
 void reportWinampUsed()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::winampDj, gWinampDjLatched);
+    unlockOnce (gWinampDj);
 }
 
 void reportWinampSkinApplied()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::winampSkin, gWinampSkinLatched);
+    unlockOnce (gWinampSkin);
 }
 
 void reportPetHatched()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::petHatch, gPetHatchLatched);
+    unlockOnce (gPetHatch);
 }
 
 void reportPetIntimacyLevel (int level)
@@ -724,21 +602,21 @@ void reportPetIntimacyLevel (int level)
     if (gSettings == nullptr)
         return;
     if (level >= 3)
-        unlockOnce (ids::petBondLv3, gPetBondLv3Latched);
+        unlockOnce (gPetBondLv3);
 }
 
 void reportPetToyPlayed()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::petToyPlay, gPetToyPlayLatched);
+    unlockOnce (gPetToyPlay);
 }
 
 void reportTrackCardEdited()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::trackCard, gTrackCardLatched);
+    unlockOnce (gTrackCard);
 }
 
 void reportSkinSwitched (int skinId)
@@ -752,16 +630,16 @@ void reportSkinSwitched (int skinId)
         persist();
     }
     if (countBits (gTriedSkinsMask) >= kSkinsForExplorer)
-        unlockOnce (ids::skinExplorer, gSkinExplorerLatched);
+        unlockOnce (gSkinExplorer);
 }
 
 void reportBackdropSwitched (int backdropMode)
 {
     if (gSettings == nullptr)
         return;
-    // BackdropMode::normal == 0; transparent(1) / greenScreen(2) / transparentClickThrough(3)
-    if (backdropMode != 0)
-        unlockOnce (ids::transparentMode, gTransparentModeLatched);
+    // normal(0), greenScreen(1), transparent(2), transparentClickThrough(3)
+    if (backdropMode >= 1 && backdropMode <= 3)
+        unlockOnce (gTransparentMode);
 }
 
 void reportLayoutPresetApplied (int presetId)
@@ -780,7 +658,7 @@ void reportLayoutPresetApplied (int presetId)
             persist();
         }
         if (gTriedLayoutIds.size() >= kLayoutsForSwitcher)
-            unlockOnce (ids::presetSwitcher, gPresetSwitcherLatched);
+            unlockOnce (gPresetSwitcher);
     }
 }
 
@@ -788,7 +666,7 @@ void reportStickDockUsed()
 {
     if (gSettings == nullptr)
         return;
-    unlockOnce (ids::stickDock, gStickDockLatched);
+    unlockOnce (gStickDock);
 }
 
 } // namespace y2k::ach

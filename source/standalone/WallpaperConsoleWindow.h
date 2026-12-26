@@ -8,15 +8,18 @@
 //     1) 用户点击底部工具栏独立 [壁纸] 按钮（位于 [吸附] 与 [布局预设 v] 之间）：
 //        · 主窗口立即沉入桌面图标下方成为实时动态壁纸；
 //        · 每次手动进入默认展开完整「壁纸模式控制台」弹框；
-//        · 关闭弹框时通过平滑缩小变形动画收起为纯图标 Y2K CRT 像素小悬浮球（零落地闪烁）。
+//        · 关闭弹框时通过平滑缩小变形动画收起为随主题变化的小悬浮球（零落地闪烁）。
 //     2) 全控件配备 PinkXP 本地化悬停提示（独立置顶软件渲染提示窗，即使桌面 Explorer 在前台亦稳定响应）。
 //     3) 多屏混合分辨率 / 混合 DPI 防跨缝保护：控制台与悬浮球严格锁定在单一显示器物理工作区内，绝不跨缝错位。
 // ==========================================================
 
 #include <JuceHeader.h>
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
+#include "source/ui/WindowTools.h"
+#include "WallpaperOrb.h"
 #include "source/i18n/Localisation.h"
 
 #include <cmath>
@@ -52,7 +55,9 @@ public:
     explicit WallpaperConsoleWindow (Callbacks callbacks)
         : callbacks_ (std::move (callbacks))
     {
-        setOpaque (true);
+        // The console and orb share one native peer, including during the
+        // transition. JUCE must create it with per-pixel alpha from the start.
+        setOpaque (false);
         setWantsKeyboardFocus (true);
 
         themeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
@@ -99,6 +104,7 @@ public:
                               void* explicitWin32HMonitor = nullptr)
     {
         stopTimer();
+        resetOrbInteraction();
         hideHoverTooltip();
         if (explicitWin32HMonitor != nullptr)
             preferredWin32HMonitor_ = explicitWin32HMonitor;
@@ -148,6 +154,7 @@ public:
                                 bool animate = false,
                                 void* explicitWin32HMonitor = nullptr)
     {
+        resetOrbInteraction();
         hideHoverTooltip();
         if (explicitWin32HMonitor != nullptr)
             preferredWin32HMonitor_ = explicitWin32HMonitor;
@@ -157,7 +164,7 @@ public:
         if (expanded_ && ! fromBounds.isEmpty())
             lastDialogBounds_ = fromBounds;
 
-        setAlpha (1.0f); // 严禁在 Windows GDI 软件渲染顶层窗调用 <1.0f setAlpha（会触发未初始化 WS_EX_LAYERED 导致窗口完全不可见）
+        setAlpha (1.0f); // Coverage comes from the painted shape, never a whole-window fade.
         const int sz         = PinkXP::ui (kOrbSizeLogical);
         const auto targetMon = resolveTargetSingleMonitor (monitorWorkArea);
         const auto work      = targetMon.logicalWorkArea;
@@ -185,7 +192,6 @@ public:
             animEndBounds_   = targetOrbBounds;
             animTargetMon_   = targetMon;
             animStartMs_     = juce::Time::getMillisecondCounterHiRes();
-            animProgress_    = 0.0f;
             resized();
             setVisible (true);
             setAlwaysOnTop (true);
@@ -215,7 +221,6 @@ public:
         stopTimer();
         shrinkingToOrb_ = false;
         expanded_       = false;
-        animProgress_   = 1.0f;
         setBounds (animEndBounds_);
         y2k::ui::popup_guard::finalizeTopLevelPopupPlacement (*this, animTargetMon_, false, 4);
         orbPos_ = getPosition();
@@ -235,13 +240,9 @@ public:
             {
                 if (::IsWindow (hwnd))
                 {
-                    const LONG_PTR ex = ::GetWindowLongPtrW (hwnd, GWL_EXSTYLE);
-                    UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-                    if ((ex & WS_EX_LAYERED) != 0)
-                    {
-                        ::SetWindowLongPtrW (hwnd, GWL_EXSTYLE, ex & ~((LONG_PTR) WS_EX_LAYERED));
-                        swpFlags |= SWP_FRAMECHANGED;
-                    }
+                    // JUCE's software renderer uses UpdateLayeredWindow.
+                    // Changing WS_EX_LAYERED here breaks all subsequent alpha blits.
+                    constexpr UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
                     ::SetWindowPos (hwnd, HWND_TOPMOST, 0, 0, 0, 0, swpFlags);
                     ::RedrawWindow (hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
                 }
@@ -254,6 +255,7 @@ public:
     {
         stopTimer();
         hoverPollTimer_.stopTimer();
+        resetOrbInteraction();
         hideHoverTooltip();
         shrinkingToOrb_ = false;
         if (isOnDesktop())
@@ -578,24 +580,17 @@ public:
 
     void mouseEnter (const juce::MouseEvent& e) override
     {
-        if (! expanded_ && ! orbHovered_)
-        {
-            orbHovered_ = true;
-            repaint();
-        }
+        if (! expanded_)
+            updateOrbHover (true, getOrbCloseRect().contains (e.getPosition()));
         scheduleHoverTooltipCheck (e.getPosition(), e.getScreenPosition());
     }
 
     void mouseExit (const juce::MouseEvent&) override
     {
-        bool dirty = (hoveredBtnId_ != 0);
+        const bool dirty = (hoveredBtnId_ != 0);
         hoveredBtnId_ = 0;
-        if (! expanded_ && (orbHovered_ || orbCloseHovered_))
-        {
-            orbHovered_      = false;
-            orbCloseHovered_ = false;
-            dirty            = true;
-        }
+        if (! expanded_)
+            updateOrbHover (false, false);
         if (pointingCursorActive_)
         {
             pointingCursorActive_ = false;
@@ -613,12 +608,7 @@ public:
 
         if (! expanded_)
         {
-            const bool overClose = getOrbCloseRect().contains (e.getPosition());
-            if (overClose != orbCloseHovered_)
-            {
-                orbCloseHovered_ = overClose;
-                repaint();
-            }
+            updateOrbHover (true, getOrbCloseRect().contains (e.getPosition()));
             return;
         }
 
@@ -675,6 +665,7 @@ public:
             orbClosePressed_ = false;
             draggingWindow_  = true;
             orbMovedOnDrag_  = false;
+            repaint();
             y2k::ui::popup_guard::unpinWindowSingleMonitorForInteractiveDrag (*this);
             dragStartMouseScreen_ = e.getScreenPosition();
             dragStartWinOrigin_   = getPosition();
@@ -724,8 +715,12 @@ public:
             if (! draggingWindow_)
                 return;
             const auto delta = e.getScreenPosition() - dragStartMouseScreen_;
-            if (std::abs (delta.x) >= 4 || std::abs (delta.y) >= 4)
+            if (! orbMovedOnDrag_ && (std::abs (delta.x) >= 4 || std::abs (delta.y) >= 4))
+            {
                 orbMovedOnDrag_ = true;
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                repaint();
+            }
             if (orbMovedOnDrag_)
             {
                 const auto nextPos = dragStartWinOrigin_ + delta;
@@ -772,6 +767,13 @@ public:
             const bool didMove     = orbMovedOnDrag_;
             draggingWindow_ = false;
             orbMovedOnDrag_ = false;
+            if (wasDragging)
+            {
+                const bool inside = getLocalBounds().contains (e.getPosition());
+                updateOrbHover (inside, inside && getOrbCloseRect().contains (e.getPosition()));
+                setMouseCursor (inside ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+                repaint();
+            }
 
             if (wasDragging && didMove)
             {
@@ -1068,12 +1070,8 @@ private:
         const auto mouseScreen = juce::Desktop::getMousePosition();
         if (! getScreenBounds().contains (mouseScreen))
         {
-            if (! expanded_ && (orbHovered_ || orbCloseHovered_))
-            {
-                orbHovered_      = false;
-                orbCloseHovered_ = false;
-                repaint();
-            }
+            if (! expanded_)
+                updateOrbHover (false, false);
             hideHoverTooltip();
             hoverPollTimer_.stopTimer();
             return;
@@ -1118,7 +1116,6 @@ private:
             const float  t     = juce::jlimit (0.0f, 1.0f, static_cast<float> (rawT));
             const float  inv   = 1.0f - t;
             const float  eased = 1.0f - (inv * inv * inv); // cubic ease-out guiding trajectory
-            animProgress_      = eased;
 
             auto lerpInt = [] (int a, int b, float u) noexcept -> int
             {
@@ -1151,13 +1148,59 @@ private:
             return;
         }
 
+        if (! expanded_ && isVisible())
+        {
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            const float delta = (float) (now - orbHoverTickMs_) / (orbHovered_ ? 148.f : 106.f);
+            orbHoverTickMs_ = now;
+            orbHeat_ = juce::jlimit (0.f, 1.f, orbHeat_ + (orbHovered_ ? delta : -delta));
+            repaint();
+            if (orbHeat_ > 0.f && orbHeat_ < 1.f)
+                return;
+        }
         stopTimer();
+    }
+
+    void resetOrbInteraction()
+    {
+        orbHovered_ = orbCloseHovered_ = orbClosePressed_ = false;
+        draggingWindow_ = orbMovedOnDrag_ = pointingCursorActive_ = false;
+        orbHeat_ = 0.f;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
+    void updateOrbHover (bool over, bool overClose)
+    {
+        if (shrinkingToOrb_ || (over == orbHovered_ && overClose == orbCloseHovered_))
+            return;
+
+        orbCloseHovered_ = overClose;
+        if (over != orbHovered_)
+        {
+            orbHovered_ = pointingCursorActive_ = over;
+            setMouseCursor (over ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            if (WindowTools::prefersReducedMotion())
+            {
+                stopTimer();
+                orbHeat_ = over ? 1.f : 0.f;
+            }
+            else
+            {
+                // Expose the close badge on the first frame, even on a quick click.
+                if (over)
+                    orbHeat_ = juce::jmax (.01f, orbHeat_);
+                orbHoverTickMs_ = juce::Time::getMillisecondCounterHiRes();
+                startTimerHz (45);
+            }
+        }
+        repaint();
     }
 
     juce::Rectangle<int> getOrbCloseRect() const noexcept
     {
-        const int sz = PinkXP::ui (14);
-        return { getWidth() - sz - 2, 2, sz, sz };
+        const int sz = juce::roundToInt ((float) getWidth() * .28f);
+        const int inset = juce::roundToInt ((float) getWidth() * .04f);
+        return { getWidth() - sz - inset, inset, sz, sz };
     }
 
     bool isSliderEnabled (int idx) const noexcept
@@ -1341,149 +1384,21 @@ private:
                             });
     }
 
-    void drawWallpaperOrbPixelIcon (juce::Graphics& g, juce::Rectangle<int> slot, bool hot) const
-    {
-        // 16x16 高对比度像素艺术「CRT 桌面显示器 + 实时双色频谱」图标（零文字，铺满悬浮球核心视觉区）
-        const int unit   = juce::jmax (1, juce::jmin (slot.getWidth(), slot.getHeight()) / 16);
-        const int iconSz = unit * 16;
-        const int ox     = slot.getCentreX() - iconSz / 2;
-        const int oy     = slot.getCentreY() - iconSz / 2;
-
-        auto fillPx = [&] (int gx, int gy, int gw, int gh, juce::Colour col)
-        {
-            g.setColour (col);
-            g.fillRect (ox + gx * unit, oy + gy * unit, gw * unit, gh * unit);
-        };
-
-        const juce::Colour bezelHi   = PinkXP::sel.interpolatedWith (juce::Colours::white, hot ? 0.72f : 0.52f);
-        const juce::Colour bezelBody = PinkXP::sel.interpolatedWith (juce::Colours::white, hot ? 0.42f : 0.24f);
-        const juce::Colour bezelShdw = PinkXP::sel.darker (0.48f);
-        const juce::Colour scrBg     = juce::Colour (0xff07040d);
-        const juce::Colour waveMain  = PinkXP::sel;
-        const juce::Colour waveAlt   = PinkXP::accent2.interpolatedWith (juce::Colours::white, 0.18f);
-        const juce::Colour peakCol   = juce::Colours::white;
-
-        // 1) 饱满 CRT 显示器外壳与像素切角边框（16x16 满幅构图）
-        fillPx (1,  1, 14,  1, bezelHi);
-        fillPx (0,  2, 16, 10, bezelBody);
-        fillPx (0,  2,  1,  9, bezelHi);
-        fillPx (15, 2,  1, 10, bezelShdw);
-        fillPx (1, 11, 14,  1, bezelShdw);
-
-        // 2) 深黑显像管内屏
-        fillPx (1, 2, 14, 8, scrBg);
-
-        // 3) 屏幕左侧桌面快捷方式像素图标（直观表达「桌面壁纸」）
-        fillPx (2, 3, 1, 1, peakCol.withAlpha (0.90f));
-        fillPx (2, 5, 1, 1, peakCol.withAlpha (0.75f));
-        fillPx (2, 7, 1, 1, waveAlt.withAlpha (0.85f));
-
-        // 4) 屏幕中央高对比霓虹频谱柱 + 纯白 1px 峰值帽
-        fillPx (4,  6, 1, 3, waveMain);  fillPx (4,  5, 1, 1, peakCol);
-        fillPx (6,  4, 1, 5, waveAlt);   fillPx (6,  3, 1, 1, peakCol);
-        fillPx (8,  3, 2, 6, waveMain);  fillPx (8,  2, 2, 1, peakCol);
-        fillPx (11, 5, 1, 4, waveAlt);   fillPx (11, 4, 1, 1, peakCol);
-        fillPx (13, 4, 1, 5, waveMain);  fillPx (13, 3, 1, 1, peakCol);
-
-        // 5) 显示器下沿金属铭牌条 + 电源灯 + 像素底座支架
-        fillPx (1,  10, 14, 1, bezelBody);
-        fillPx (13, 10,  1, 1, peakCol);
-        fillPx (6,  12,  4, 2, bezelShdw);
-        fillPx (7,  12,  2, 2, bezelBody);
-        fillPx (4,  14,  8, 1, bezelHi);
-        fillPx (3,  15, 10, 1, bezelShdw);
-    }
-
     void paintShrinkingGuideFrame (juce::Graphics& g)
     {
-        // 弹窗向悬浮球收敛飞行的 Y2K CRT 像素引导门框（纯硬边几何、零渐变、零模糊、零闪烁）
+        // Track the moving window with a smaller version of the final face.
+        // At touchdown it has exactly the resting size and no extra frame.
         const auto r = getLocalBounds();
-        PinkXP::drawRaised (g, r, PinkXP::face);
-
-        const auto outerRim = r.reduced (2);
-        g.setColour (PinkXP::sel);
-        g.drawRect (outerRim, 2);
-
-        const auto well = r.reduced (PinkXP::ui (4));
-        if (well.getWidth() <= 4 || well.getHeight() <= 4)
-            return;
-
-        const auto scrCol = juce::Colour (0xff0b0712).interpolatedWith (PinkXP::desktop, 0.22f);
-        PinkXP::drawSunken (g, well, scrCol);
-
-        // CRT 扫描纹理线
-        g.setColour (PinkXP::sel.withAlpha (0.18f));
-        for (int y = well.getY() + 2; y < well.getBottom() - 2; y += 3)
-            g.fillRect (well.getX() + 2, y, juce::jmax (1, well.getWidth() - 4), 1);
-
-        // 收敛准星内框（引导视线落向悬浮球中心）
-        const int inset = juce::jmax (3, static_cast<int> (std::lround ((1.0f - animProgress_) * 14.0f)));
-        const auto innerGuide = well.reduced (inset);
-        if (innerGuide.getWidth() > 10 && innerGuide.getHeight() > 10)
-        {
-            g.setColour (PinkXP::hl.withAlpha (0.85f));
-            const int arm = juce::jmin (8, innerGuide.getWidth() / 4, innerGuide.getHeight() / 4);
-            g.fillRect (innerGuide.getX(), innerGuide.getY(), arm, 2);
-            g.fillRect (innerGuide.getX(), innerGuide.getY(), 2, arm);
-            g.fillRect (innerGuide.getRight() - arm, innerGuide.getY(), arm, 2);
-            g.fillRect (innerGuide.getRight() - 2, innerGuide.getY(), 2, arm);
-            g.fillRect (innerGuide.getX(), innerGuide.getBottom() - 2, arm, 2);
-            g.fillRect (innerGuide.getX(), innerGuide.getBottom() - arm, 2, arm);
-            g.fillRect (innerGuide.getRight() - arm, innerGuide.getBottom() - 2, arm, 2);
-            g.fillRect (innerGuide.getRight() - 2, innerGuide.getBottom() - arm, 2, arm);
-        }
-
-        if (well.getWidth() >= 22 && well.getHeight() >= 22)
-            drawWallpaperOrbPixelIcon (g, well.reduced (2), true);
+        const int size = juce::roundToInt (std::sqrt ((float) juce::jmin (r.getWidth(), r.getHeight())
+                                                       * (float) animEndBounds_.getWidth()));
+        paintWallpaperOrb (g, r.withSizeKeepingCentre (size, size), 0.f, false, false);
     }
 
     void paintFloatingOrb (juce::Graphics& g)
     {
-        const auto r = getLocalBounds();
-        PinkXP::drawRaised (g, r, orbHovered_ ? PinkXP::pink100 : PinkXP::face);
-
-        // 1px 主题高光内边线（平稳常亮，无任何落地闪烁）
-        const auto rim = r.reduced (2);
-        g.setColour (orbHovered_ ? PinkXP::sel : PinkXP::sel.withAlpha (0.78f));
-        g.drawRect (rim, 1);
-
-        // 内嵌深色 CRT 像素凹槽屏幕（零文字，纯图标）
-        const auto well = r.reduced (PinkXP::ui (4));
-        const auto wellBg = juce::Colour (0xff0b0712).interpolatedWith (PinkXP::desktop, 0.24f);
-        PinkXP::drawSunken (g, well, wellBg);
-
-        const auto scr = well.reduced (2);
-        g.setColour (PinkXP::sel.withAlpha (0.12f));
-        for (int y = scr.getY() + 1; y < scr.getBottom(); y += 2)
-            g.fillRect (scr.getX(), y, scr.getWidth(), 1);
-
-        // 四角 1px 微型像素准星点缀
-        g.setColour (PinkXP::sel.withAlpha (orbHovered_ ? 0.85f : 0.48f));
-        g.fillRect (scr.getX() + 1,     scr.getY() + 1,      2, 1);
-        g.fillRect (scr.getRight() - 3, scr.getY() + 1,      2, 1);
-        g.fillRect (scr.getX() + 1,     scr.getBottom() - 2, 2, 1);
-        g.fillRect (scr.getRight() - 3, scr.getBottom() - 2, 2, 1);
-
-        // 居中纯像素艺术图标（无任何文字；scr 尺寸 38x38 -> unit=2 -> 32x32 饱满显示）
-        drawWallpaperOrbPixelIcon (g, scr, orbHovered_);
-
-        // 仅在鼠标悬停时浮现右上角精致微型 [×] 关闭角标，平时保持 100% 纯净对称图标外观
-        if (orbHovered_)
-        {
-            const auto cr   = getOrbCloseRect();
-            const auto fill = orbClosePressed_ ? PinkXP::sel
-                                               : (orbCloseHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-            if (orbClosePressed_)
-                PinkXP::drawPressed (g, cr, fill);
-            else
-                PinkXP::drawRaised (g, cr, fill);
-
-            g.setColour (PinkXP::readableInkOn (fill));
-            const int cx = cr.getCentreX();
-            const int cy = cr.getCentreY();
-            g.drawLine ((float) (cx - 2), (float) (cy - 2), (float) (cx + 2), (float) (cy + 2), 1.5f);
-            g.drawLine ((float) (cx + 2), (float) (cy - 2), (float) (cx - 2), (float) (cy + 2), 1.5f);
-        }
+        const float eased = orbHeat_ * orbHeat_ * (3.f - 2.f * orbHeat_);
+        paintWallpaperOrb (g, getLocalBounds(), eased, draggingWindow_, orbMovedOnDrag_,
+                           orbCloseHovered_, orbClosePressed_);
     }
 
     void paintPixelButton (juce::Graphics& g,
@@ -1512,7 +1427,7 @@ private:
 
         const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f,
                                                          (selected || primaryAccent) ? juce::Font::bold : juce::Font::plain);
-        auto inkCol = (selected || primaryAccent) ? PinkXP::readableInkOn (fill) : PinkXP::ink;
+        auto inkCol = PinkXP::readableInkOn (fill);
         if (! enabled)
             inkCol = inkCol.withAlpha (0.45f);
         g.setColour (inkCol);
@@ -1522,17 +1437,28 @@ private:
     void paintExpandedConsole (juce::Graphics& g)
     {
         const auto full = getLocalBounds();
-        PinkXP::drawRaised (g, full, PinkXP::face);
-
-        // 1) 顶部 PinkXP 标题栏 + 右上角 [X] 收起为悬浮球
-        PinkXP::drawPinkTitleBar (g, titleBarRect_, juce::String(), 12.0f);
-        const auto titleStr  = y2k::tr ("Y2Kmeter Wallpaper Console");
-        const auto titleFont = PinkXP::SymbolGlyphs::getFont (titleStr, 11.5f, juce::Font::bold);
-        g.setColour (PinkXP::selInk);
-        PinkXP::SymbolGlyphs::drawText (
-            g, titleStr,
-            titleBarRect_.withTrimmedLeft (PinkXP::ui (24)).withTrimmedRight (PinkXP::ui (30)),
-            juce::Justification::centredLeft, titleFont);
+        const auto bodyInk = PinkXP::readableInkOn (PinkXP::face);
+        const auto guideInk = PinkXP::readableInkOn (PinkXP::content);
+        // A clean wallpaper disables the meter backplates globally. This
+        // separate, interactive window must retain its own material and mask.
+        if (PinkXP::getCurrentSkin() == PinkXP::SkinId::glass)
+        {
+            PinkXP::Liquid::drawPopupPanel (g, full, PinkXP::face, PinkXP::accent2);
+            juce::Graphics::ScopedSaveState clip (g);
+            PinkXP::Liquid::clipPopupInterior (g, full);
+            PinkXP::Liquid::drawBar (g, titleBarRect_, false);
+            const auto title = y2k::tr ("Y2Kmeter Wallpaper Console");
+            const auto area = titleBarRect_.withTrimmedLeft (PinkXP::ui (28))
+                                           .withRight (minToOrbBtnRect_.getX() - PinkXP::ui (6));
+            g.setColour (PinkXP::readableInkOn (PinkXP::face, 7.f));
+            PinkXP::SymbolGlyphs::drawText (g, title, area, juce::Justification::centredLeft,
+                                            PinkXP::captionFont (title, 11.5f));
+        }
+        else
+        {
+            PinkXP::drawRaised (g, full, PinkXP::face);
+            PinkXP::drawPinkTitleBar (g, titleBarRect_, "Y2Kmeter Wallpaper Console", 11.5f);
+        }
 
         // 右上角关闭按钮 [X]：关闭弹框时触发缩小变成小悬浮球的变形动画
         paintPixelButton (g, minToOrbBtnRect_, "X", kBtnMinToOrb, false);
@@ -1548,10 +1474,10 @@ private:
         const auto tipBodyFont  = PinkXP::SymbolGlyphs::getFont (tipBody,  10.0f, juce::Font::plain);
 
         auto tipTextArea = guideBoxRect_.reduced (PinkXP::ui (12), PinkXP::ui (5));
-        g.setColour (PinkXP::ink);
+        g.setColour (guideInk);
         PinkXP::SymbolGlyphs::drawText (g, tipTitle, tipTextArea.removeFromTop (PinkXP::ui (18)),
                                         juce::Justification::centredLeft, tipTitleFont);
-        g.setColour (PinkXP::ink.withAlpha (0.82f));
+        g.setColour (guideInk.withAlpha (0.82f));
         PinkXP::SymbolGlyphs::drawText (g, tipBody, tipTextArea,
                                         juce::Justification::centredLeft, tipBodyFont);
 
@@ -1563,7 +1489,7 @@ private:
         {
             const auto s = y2k::tr (key);
             const auto f = PinkXP::SymbolGlyphs::getFont (s, 10.5f, juce::Font::bold);
-            g.setColour (PinkXP::ink);
+            g.setColour (bodyInk);
             PinkXP::SymbolGlyphs::drawText (g, s, { pad, y, innerW, PinkXP::ui (16) },
                                             juce::Justification::centredLeft, f);
         };
@@ -1612,7 +1538,7 @@ private:
             const auto val      = getSliderValueText (i);
             const auto lblFont  = PinkXP::SymbolGlyphs::getFont (lbl, 10.0f, juce::Font::plain);
             const auto valFont  = PinkXP::getFont (10.0f, juce::Font::bold);
-            const auto textCol  = en ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f);
+            const auto textCol  = en ? bodyInk : bodyInk.withAlpha (0.45f);
 
             g.setColour (textCol);
             PinkXP::SymbolGlyphs::drawText (g, lbl, sliders_[i].labelRect, juce::Justification::centredLeft, lblFont);
@@ -1680,7 +1606,9 @@ private:
 
             const auto lbl = y2k::tr (kToggleLabels[i]);
             const auto f   = PinkXP::SymbolGlyphs::getFont (lbl, 10.0f, juce::Font::plain);
-            g.setColour (PinkXP::ink);
+            g.setColour (hoveredBtnId_ == kBtnToggleBase + i
+                         ? PinkXP::readableInkOn (PinkXP::face.overlaidWith (PinkXP::pink100.withAlpha (0.45f)))
+                         : bodyInk);
             PinkXP::SymbolGlyphs::drawText (g, lbl,
                                             rc.withTrimmedLeft (box.getRight() - rc.getX() + PinkXP::ui (6)),
                                             juce::Justification::centredLeft, f);
@@ -1705,11 +1633,12 @@ private:
     bool                 expanded_               = true;
     bool                 shrinkingToOrb_         = false;
     double               animStartMs_            = 0.0;
-    float                animProgress_           = 0.0f;
     juce::Rectangle<int> animStartBounds_        {};
     juce::Rectangle<int> animEndBounds_          {};
     y2k::ui::popup_guard::ResolvedSingleMonitor animTargetMon_ {};
     void*                preferredWin32HMonitor_ = nullptr;
+    double               orbHoverTickMs_         = 0.0;
+    float                orbHeat_                = 0.f;
     bool                 orbHovered_             = false;
     bool                 orbCloseHovered_        = false;
     bool                 orbClosePressed_        = false;

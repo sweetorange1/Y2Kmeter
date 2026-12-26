@@ -2103,6 +2103,18 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_appearance_layout_test COMMAND Y2Kmeter_appearance_layout_test)
 
+add_executable(Y2Kmeter_achievement_paths_test tests/achievement_paths_test.cpp)
+target_compile_features(Y2Kmeter_achievement_paths_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_achievement_paths_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_achievement_paths_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_achievement_paths_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_achievement_paths_test COMMAND Y2Kmeter_achievement_paths_test)
+
 add_executable(Y2Kmeter_appearance_history_test tests/appearance_history_test.cpp)
 target_compile_features(Y2Kmeter_appearance_history_test PRIVATE cxx_std_17)
 target_include_directories(Y2Kmeter_appearance_history_test PRIVATE
@@ -2417,6 +2429,7 @@ set_tests_properties(
   Y2Kmeter_desktop_resident_p02_test
   Y2Kmeter_winamp_smtc_p03_test
   Y2Kmeter_canvas_add_placement_test
+  Y2Kmeter_achievement_paths_test
   Y2Kmeter_title_tools_test
   Y2Kmeter_shortcode_workshop_test
   Y2Kmeter_full_v37_p11_test

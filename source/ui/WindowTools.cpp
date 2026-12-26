@@ -306,7 +306,9 @@ void drawLineTool (Graphics& g, Box icon, Action action, ToolInk pen, int edge)
     }
 }
 
-bool prefersReducedMotion()
+}
+
+bool WindowTools::prefersReducedMotion()
 {
    #if JUCE_WINDOWS
     BOOL animate = TRUE;
@@ -325,6 +327,8 @@ bool prefersReducedMotion()
    #endif
 }
 
+namespace
+{
 double durationMs()
 {
     switch (getCurrentSkin())
@@ -828,32 +832,41 @@ void WindowTools::arrange (int brandStartX, int windowControlX, int dockedEdge, 
     edge = dockedEdge;
     tiny = narrow;
     pin = pinned;
-    const char* captions[count] = {
-        "Appearance",
-        isClickThroughBackdrop() ? "Click-through" : isTransparentBackdrop() ? "Transparent Overlay"
-            : isGreenScreenBackdrop() ? "Green Screen" : "Background",
-        edge < 0 ? "Stick" : edges[edge], "Wallpaper", "Focus", "Settings",
-        edge < 0 ? "Interface" : edges[edge]
-    };
-    int widths[count] {};
-    int full = 0;
-    for (int i = 0; i < count; ++i)
+    const int background = isClickThroughBackdrop() ? 3 : isTransparentBackdrop() ? 2 : isGreenScreenBackdrop() ? 1 : 0;
+    const auto fonts = getFontGeneration();
+    const auto language = y2k::i18n::getGeneration();
+    if (labels.fonts != fonts || labels.language != language || labels.scale != uiScale()
+        || labels.dock != edge || labels.background != background)
     {
-       #if ! JUCE_WINDOWS
-        if (i == stick || i == wallpaper) continue;
-       #endif
-        widths[i] = buttons[i]->measure (captions[i]);
-        if (i != view) full += widths[i];
+        // Font generation includes skin and variant switches. Colours are
+        // intentionally read live by paint, including during palette drags.
+        labels = { fonts, language, uiScale(), edge, background };
+        const char* backgrounds[] { "Background", "Green Screen", "Transparent Overlay", "Click-through" };
+        const char* captions[count] = {
+            "Appearance", backgrounds[background], edge < 0 ? "Stick" : edges[edge],
+            "Wallpaper", "Focus", "Settings", edge < 0 ? "Interface" : edges[edge]
+        };
+        for (int i = 0; i < count; ++i)
+        {
+           #if ! JUCE_WINDOWS
+            if (i == stick || i == wallpaper) continue;
+           #endif
+            labels.widths[i] = buttons[i]->measure (captions[i]);
+            if (i != view) labels.full += labels.widths[i];
+        }
+        const auto name = captionFont ("Y2Kmeter", Metal::enabled() || Liquid::enabled() || Paper::enabled() ? 14.2f : 12.f);
+        labels.nameWidth = name.getStringWidth ("Y2Kmeter");
+        labels.urlWidth = captionFont ("iisaacbeats.cn", 10.f).getStringWidth ("iisaacbeats.cn");
     }
+    const auto& widths = labels.widths;
     const int h = juce::jmin (getHeight() - 2 * ui (1), ui (24));
     const int y = (getHeight() - h) / 2;
     const bool playing = transport.hasTrack();
-    const auto name = captionFont ("Y2Kmeter", Metal::enabled() || Liquid::enabled() || Paper::enabled() ? 14.2f : 12.f);
-    const int logo = brandStartX + name.getStringWidth ("Y2Kmeter");
-    const int url = logo + ui (8) + captionFont ("iisaacbeats.cn", 10.f).getStringWidth ("iisaacbeats.cn");
+    const int logo = brandStartX + labels.nameWidth;
+    const int url = logo + ui (8) + labels.urlWidth;
     const int gap = ui (8);
     const int right = windowControlX - gap;
-    const bool fold = tiny || right < full + logo + ui (218);
+    const bool fold = tiny || right < labels.full + logo + ui (218);
     const int icon = ui (38);
     const bool shortView = tiny || right < widths[view] + icon + brandStartX + ui (105);
     firstTool = right;

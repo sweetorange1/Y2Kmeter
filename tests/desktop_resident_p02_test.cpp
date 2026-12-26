@@ -570,7 +570,7 @@ void testEditorPowerThrottleAndTaskbarBackdropWiring()
         }
 
         // 透明覆层空白缝隙命中测试：模块上为 true、空白画布缝隙为 false；
-        // Hide 隐藏态下底部空白工具栏带也不再拦截点击（仅保留右下角 Show 热区）
+        // Hide 隐藏态下底部空白工具栏带也不再拦截点击（仅保留右上角 Show 热区）
         while (ws->getNumModules() > 0)
             ws->removeModule (*ws->getModule (0));
         if (auto* added = ws->addModuleByType (ModuleType::loudness))
@@ -1714,12 +1714,12 @@ void testVirtuPetClosePolicyAndDialogLayout()
     }
     check (dialogLayoutOk, "T10.3 CloseActionDialog(Mode::withVirtuPet) EN & zh-CN 3-button zero-clipping layout", layoutDetail);
 
-    // 4) All 19 new VirtuPet tray & close prompt keys translated across all 7 non-English languages
+    // 4) VirtuPet minimise & close prompt keys translated across all 7 non-English languages
     static const char* const kNewKeys[] = {
-        "Hide Pet to Tray",
+        "Minimise Pet",
         "Show VirtuPet",
-        "Hide pet to tray",
-        "Stash your pet in the system tray without deleting it (progress is saved; restore anytime from the tray icon).",
+        "Minimise pet",
+        "Minimise the pet window. Your pet and its progress are kept.",
         "Close Y2Kmeter & VirtuPet?",
         "Keep Pet on Desktop",
         "Hide Both to Tray",
@@ -1730,8 +1730,6 @@ void testVirtuPetClosePolicyAndDialogLayout()
         "3. Quit All (With Pet): saves progress and exits Y2Kmeter, Winamp, and VirtuPet.",
         "3. Quit All (With Pet): saves pet progress and exits Y2Kmeter completely.",
         "Your pet is never deleted when closing. Change this anytime in the tray menu.",
-        "VirtuPet hidden to system tray",
-        "Your pet is resting in the system tray (progress saved). Right-click the tray icon and choose 'Show VirtuPet' to bring it back.",
         "Y2Kmeter - VirtuPet active (Click to show main window)",
         "Y2Kmeter - Main & VirtuPet in tray (Click to show)",
         "When VirtuPet Is On Desktop",
@@ -1754,7 +1752,7 @@ void testVirtuPetClosePolicyAndDialogLayout()
         }
     }
     y2k::i18n::setLanguage ("en");
-    check (missCount == 0, "T10.4 All 19 VirtuPet tray & close-prompt i18n keys translated in all 7 languages", firstMiss);
+    check (missCount == 0, "T10.4 All VirtuPet minimise & close-prompt i18n keys translated in all 7 languages", firstMiss);
 
     // 5) Tray restore policy: when all windows are hidden (or pet was hidden together with main),
     //    activating the tray icon restores VirtuPet alongside the main window

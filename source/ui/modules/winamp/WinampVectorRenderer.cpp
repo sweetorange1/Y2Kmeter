@@ -449,8 +449,8 @@ namespace
         g.fillRect (r.getRight() - bw, r.getY(), bw, r.getHeight());
     }
 
-    // Outer sub-deck chassis across ALL 6 SkinIds (always rectangular outer perimeter so
-    // adjacent docked sub-decks meet cleanly with zero corner pinholes)
+    // All decks share the same docking rectangle. Glass paints its rounded shell
+    // directly on the outer edge and leaves the corner cutouts transparent.
     void drawDeckChassis (juce::Graphics& g,
                           juce::Rectangle<int> r,
                           const DeckPalette& p,

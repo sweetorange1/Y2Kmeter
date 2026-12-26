@@ -2322,6 +2322,9 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
         { "pinkXP_dark_125x_shade", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink,   1.0, true  },
         { "chrome_dark_125x",       PinkXP::SkinId::chrome, PinkXP::ThemeId::blackPink,   1.0, false },
         { "modern_dark_125x",       PinkXP::SkinId::modern, PinkXP::ThemeId::blackPink,   1.0, false },
+        { "glass_light_100x",       PinkXP::SkinId::glass,  PinkXP::ThemeId::bubblegum,   0.0, false },
+        { "glass_dark_150x",        PinkXP::SkinId::glass,  PinkXP::ThemeId::blackPink,   2.0, false },
+        { "glass_dark_200x",        PinkXP::SkinId::glass,  PinkXP::ThemeId::blackPink,   3.0, false },
         { "glass_dark_125x",        PinkXP::SkinId::glass,  PinkXP::ThemeId::blackPink,   1.0, false },
         { "neon_dark_125x",         PinkXP::SkinId::neon,   PinkXP::ThemeId::blackPink,   1.0, false },
         { "crt_dark_125x",          PinkXP::SkinId::crt,    PinkXP::ThemeId::blackPink,   1.0, false },
@@ -2381,9 +2384,27 @@ void testTitleBarTopEdgeAlignment (const juce::File& dumpDir = {})
             winamp.paintEntireComponent (g, false);
         }
 
+        if (c.skin == PinkXP::SkinId::glass)
+            check (waImg.getPixelAt (0, 0).getAlpha() == 0
+                   && waImg.getPixelAt (waImg.getWidth() - 1, 0).getAlpha() == 0,
+                   (std::string ("TopEdge[") + c.name + "]: glass corners reveal the underlying desktop").c_str());
+
         // At x=100 the player icon must stay below the first three rows at every zoom.
-        const int refSampleX = 140;
         const int waSampleX  = juce::jlimit (24, waImg.getWidth() - 40, (int) std::lround (100.0f * winamp.getRenderScale()));
+        // Glass refraction varies with the pixel's x coordinate. Compare the
+        // same phase at each zoom and check the entire shared central band.
+        const bool glass = c.skin == PinkXP::SkinId::glass;
+        const int refSampleX = glass ? waSampleX : 140;
+        if (glass)
+        {
+            int maxDiff = 0;
+            for (int y = 0; y < 3; ++y)
+                for (int x = 100; x <= 200; ++x)
+                    maxDiff = juce::jmax (maxDiff, colourDiff (refImg.getPixelAt (x, y), waImg.getPixelAt (x, y)));
+            check (maxDiff <= 4,
+                   (std::string ("TopEdge[") + c.name + "]: glass refraction matches at all 303 samples (max="
+                    + std::to_string (maxDiff) + ")").c_str());
+        }
 
         // Luna's vertical gradient is relative to caption height. The compact
         // player is 14 units high. Compare its gradient to a desktop bar at

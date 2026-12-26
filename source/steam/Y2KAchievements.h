@@ -28,7 +28,7 @@ namespace y2k::ach
     // Steamworks 后台的成就 API Name（v3.7.0 既定 7 条 + P11 新增 12 条 = 19 条）
     //   ★ 前 7 条既有 API Name 绝不改名，向后 100% 兼容老玩家进度；
     //     新增 12 条温和陪伴成就遵循"零打扰、顺手解锁"原则，在 Steamworks
-    //     后台尚未配置对应 API Name 前 SetAchievement 会静默返回 false（安全无副作用）。
+    //     后台尚未配置对应 API Name 时只跳过该条，每次会话最多重试三次。
     // ------------------------------------------------------
     namespace ids
     {
@@ -87,7 +87,7 @@ namespace y2k::ach
     /** #2 会话心跳（建议 1 Hz 调用一次，驱动 10h 陪伴成就）。 */
     void sessionTick (double deltaSeconds);
 
-    /** Steam 200ms 轮询后调用：在 UserStatsReceived_t 到达瞬间自动校验原 7 条成就全解兜底，
+    /** Steam 轮询后调用：统计首次就绪时补发积压的成就并核对原 7 条的完成状况，
         校验完毕后即为单分支空操作（零额外 IPC）。 */
     void onSteamTick();
 
