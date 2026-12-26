@@ -2466,7 +2466,7 @@ void testToolbarReadoutMargins()
 {
     using namespace PinkXP;
     const auto oldScale = uiScale();
-    bool layout = true, colours = true, readout = true;
+    bool layout = true, colours = true, readout = true, styleAccess = true;
     int samples = 0;
     for (const auto* language : {"zh-CN", "zh-TW", "en", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU"})
     {
@@ -2486,17 +2486,25 @@ void testToolbarReadoutMargins()
             auto* bar = dynamic_cast<ThemeSwatchBar*> (ws.findChildWithID ("footer-palette"));
             auto* audio = ws.findChildWithID ("source-gain");
             auto* shop = ws.findChildWithID ("footer-workshop");
+            auto* style = bar != nullptr ? dynamic_cast<juce::Button*> (bar->findChildWithID ("footer-style")) : nullptr;
             auto& presets = ws.getLayoutPresetDropdownForTest();
-            if (bar == nullptr || audio == nullptr || shop == nullptr) { layout = false; continue; }
+            if (bar == nullptr || audio == nullptr || shop == nullptr || style == nullptr) { layout = false; continue; }
+            int styleOpens = 0, paletteOpens = 0;
+            ws.onStyleStripRequested = [&] (ModuleWorkspace::StyleOrigin origin) { if (origin == ModuleWorkspace::StyleOrigin::footer) ++styleOpens; };
+            bar->onPreviewClicked = [&] { ++paletteOpens; };
             for (float density : {0.85f, 1.f, 1.5f})
             {
                 setUiScale (density);
+                for (int height : {420, 180})
                 for (int width : {1136, 760, 410, 360, 240})
                 {
-                    ws.setSize (ui (width), ui (420));
+                    ws.setSize (ui (width), ui (height));
                     ws.resized();
                     const auto tb = ws.getToolbarArea();
                     const auto share = ws.getShareTriggerBounds();
+                    layout &= tb.getHeight() == ui (height == 420 ? 34 : 28)
+                           && audio->getHeight() == ui (height == 420 ? 24 : 22)
+                           && presets.getHeight() == audio->getHeight();
                     layout &= bar->isVisible() && audio->isVisible() && presets.isVisible()
                            && !share.isEmpty() && tb.contains (share) && tb.contains (audio->getBounds())
                            && tb.contains (bar->getBounds()) && tb.contains (presets.getBounds())
@@ -2513,20 +2521,35 @@ void testToolbarReadoutMargins()
                     bar->mouseMove (makeSynthMouse (*bar, { ui (10), bar->getHeight() / 2 }, false));
                     colours &= bar->getTooltip().contains (
                         y2k::trf ("Palette: {0}", y2k::tr (getCurrentTheme().displayName)));
-                    if (width == 1136) colours &= bar->getVisibleSwatchCountForTest() == 12 && shop->isVisible();
+                    if (width == 1136)
+                        colours &= bar->getVisibleSwatchCountForTest() == (height == 420 ? 12 : 8) && shop->isVisible();
                     if (width == 410) colours &= bar->getVisibleSwatchCountForTest() == 4;
+                    if (width >= 410)
+                    {
+                        styleAccess &= style->isVisible() && bar->getLocalBounds().contains (style->getBounds())
+                                    && style->getButtonText() == y2k::ui::skinMenu::currentName()
+                                    && style->getTitle() == y2k::trf ("Style: {0}", y2k::ui::skinMenu::currentName())
+                                    && bar->getTitle() == y2k::ui::skinMenu::activePaletteLabel()
+                                    && bar->getComponentAt (style->getBounds().getCentre()) == style;
+                        if (style->onClick) style->onClick();
+                        bar->mouseDown (makeSynthMouse (*bar, {ui (10), bar->getHeight()/2}));
+                    }
                     readout &= ws.getMeasuredFpsDisplay() == "59.5 fps"
                             && ws.getOnboardingSpotlightBounds (ModuleWorkspace::OnboardingSpotlightTarget::audioSource)
                                 .contains (audio->getBounds());
                     ++samples;
                 }
             }
+            styleAccess &= styleOpens == 18 && paletteOpens == 18;
+            ws.onStyleStripRequested = {};
+            bar->onPreviewClicked = {};
             ws.setLookAndFeel (nullptr);
         }
     }
-    check (layout && samples == 240, "T17.1 Footer stays ordered without overlapping in all languages, widths and metal finishes",
+    check (layout && samples == 480, "T17.1 Both footer heights stay ordered without overlap across languages, widths and finishes",
            "samples=" + juce::String (samples));
     check (colours && readout, "T17.2 Palette scales from 12 to 4 chips, FPS stays live, audio spotlight follows the merged button");
+    check (styleAccess, "T17.2b Independent style and palette names and actions remain accessible at 410px and above");
 
     setUiScale (1.f);
     int gainEvents = 0;

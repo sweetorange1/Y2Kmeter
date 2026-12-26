@@ -63,18 +63,31 @@ struct Placement
     bool overlap = false;
 };
 
-// Use the same origin/size for the preview and commit. Never round a rectangle
-// outwards across a neighbour. Pet stages have fixed pixel dimensions.
+// Use the same inward snap as a double-click on a module title. Obstacles
+// need not be grid aligned. Never round outwards across a neighbour.
+inline Rect snapInwards (Rect r, int grid)
+{
+    if (r.isEmpty() || grid <= 0) return {};
+    const int x = (r.getX() + grid - 1) / grid * grid;
+    const int y = (r.getY() + grid - 1) / grid * grid;
+    const int right = r.getRight() / grid * grid;
+    const int bottom = r.getBottom() / grid * grid;
+    return right > x && bottom > y ? Rect (x, y, right - x, bottom - y) : Rect {};
+}
+
+// Grow normal meters to the entire free rectangle. Default dimensions apply
+// only to an explicitly confirmed overlap. Fixed-size stages keep their size.
 inline Placement place (Rect canvas, const Regions& available, Point point,
                         Point ideal, Point minimum, int grid, bool fixed = false)
 {
+    if (canvas.isEmpty() || grid <= 0) return {};
     const auto up = [grid] (int x) { return (x + grid - 1) / grid * grid; };
     const auto down = [grid] (int x) { return x / grid * grid; };
     const auto size = [&] (int preferred, int smallest, int limit)
     {
         return fixed ? preferred : juce::jmin (down (limit), juce::jmax (up (smallest), down (preferred + grid / 2)));
     };
-    const auto candidate = [&] (Rect r)
+    const auto defaultBox = [&] (Rect r)
     {
         const int x = up (r.getX()), y = up (r.getY());
         const int w = size (ideal.x, minimum.x, r.getRight() - x);
@@ -87,22 +100,28 @@ inline Placement place (Rect canvas, const Regions& available, Point point,
     };
 
     Rect best;
-    bool hasAnchor = false;
+    int bestRank = -1;
     for (const auto& region : available)
     {
-        const auto r = candidate (region);
-        if (r.isEmpty()) continue;
-        const bool atAnchor = region.contains (point);
-        if (best.isEmpty() || (atAnchor && ! hasAnchor)
-            || (atAnchor == hasAnchor && (r.getWidth() * r.getHeight() > best.getWidth() * best.getHeight()
-                || (r.getWidth() * r.getHeight() == best.getWidth() * best.getHeight()
-                    && r.getCentre().getDistanceSquaredFrom (point) < best.getCentre().getDistanceSquaredFrom (point)))))
+        const auto room = region.getIntersection (canvas);
+        const auto r = fixed ? defaultBox (room) : snapInwards (room, grid);
+        if (r.isEmpty() || r.getWidth() < minimum.x || r.getHeight() < minimum.y) continue;
+
+        // Prefer a placement containing the click. At an unaligned edge the
+        // click can be in the sliver lost to snapping. Stay in that gap before
+        // considering a larger empty rectangle elsewhere on the canvas.
+        const int rank = r.contains (point) ? 2 : room.contains (point) ? 1 : 0;
+        const auto area = r.getWidth() * r.getHeight();
+        const auto bestArea = best.getWidth() * best.getHeight();
+        if (rank > bestRank || (rank == bestRank && (area > bestArea
+            || (area == bestArea && r.getCentre().getDistanceSquaredFrom (point)
+                                 < best.getCentre().getDistanceSquaredFrom (point)))))
         {
             best = r;
-            hasAnchor = atAnchor;
+            bestRank = rank;
         }
     }
     if (! best.isEmpty()) return { best, false };
-    return { candidate (canvas), true };
+    return { defaultBox (canvas), true };
 }
 } // namespace y2k::canvas

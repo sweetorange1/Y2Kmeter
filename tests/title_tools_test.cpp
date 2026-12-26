@@ -15,6 +15,7 @@
 #include "source/ui/modules/WinampModule.h"
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 namespace
@@ -139,7 +140,7 @@ namespace
                             {
                                 const bool tiny = width == 240;
                                 const int right = width - PinkXP::ui (tiny || dock >= 0 ? 27 : 78);
-                                tools.setSize (width, PinkXP::ui (36));
+                                tools.setSize (width, PinkXP::ui (tiny ? 26 : 30));
                                 tools.arrange (PinkXP::ui (30), right, dock, tiny, false);
                                 ++attempts;
                                 auto& player = tools.transport;
@@ -180,7 +181,7 @@ namespace
                + juce::String (stableLayouts) + " layouts");
 
         const int right = 1050;
-        tools.setSize (1136, 36);
+        tools.setSize (1136, 30);
         tools.arrange (30, right, -1, false, false);
         const int stable = tools.toolsStart();
         now.playing = false;
@@ -194,6 +195,115 @@ namespace
         tools.arrange (30, right, -1, false, false);
         check (! tools.transport.isVisible() && tools.toolsStart() == stable, "No media: controls stay put");
         tools.transport.setListening (false);
+    }
+
+    juce::Image renderTool (juce::Button& button, int state)
+    {
+        using B = juce::Button;
+        button.setToggleState (state == 3, juce::dontSendNotification);
+        button.setState (state == 1 ? B::buttonOver : state == 2 ? B::buttonDown : B::buttonNormal);
+        juce::Image image (juce::Image::ARGB, button.getWidth(), button.getHeight(), true, juce::SoftwareImageType {});
+        juce::Graphics g (image);
+        button.paintEntireComponent (g, true);
+        return image;
+    }
+
+    bool different (const juce::Image& a, const juce::Image& b)
+    {
+        const juce::Image::BitmapData left (a, juce::Image::BitmapData::readOnly);
+        const juce::Image::BitmapData right (b, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < left.height; ++y)
+            if (std::memcmp (left.getLinePointer (y), right.getLinePointer (y), left.width * left.pixelStride) != 0)
+                return true;
+        return false;
+    }
+
+    void checkToolFinishes()
+    {
+        using T = WindowTools;
+        using Theme = PinkXP::ThemeId;
+        y2k::i18n::setLanguage ("zh-CN");
+        ModuleWorkspace ws;
+        WindowTools tools (ws);
+        juce::Image sheet (juce::Image::ARGB, 1088, 340, true, juce::SoftwareImageType {});
+        juce::Graphics proof (sheet);
+        proof.fillAll (juce::Colour (0xff19151d));
+        int row = 0, checked = 0;
+        for (auto style : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern,
+                            Skin::glass, Skin::neon, Skin::crt })
+        {
+            const int variants = style == Skin::pinkXP || style == Skin::chrome ? 2 : 1;
+            for (int variant = 0; variant < variants; ++variant, ++row)
+            {
+                selectStyle (style, variant);
+                for (int palette = -1; palette <= (int) Theme::blackPink; ++palette)
+                {
+                    if (palette == (int) Theme::custom) continue;
+                    if (palette >= 0) PinkXP::applyTheme ((Theme) palette);
+                    const int y = row * 37 + 8;
+                    auto sample = [&] (T::Action action, int& x)
+                    {
+                        auto* button = dynamic_cast<juce::Button*> (&tools.anchor (action));
+                        if (button == nullptr || ! button->isVisible() || button->getLocalBounds().isEmpty())
+                        {
+                            check (false, "Missing title action " + juce::String ((int) action));
+                            return;
+                        }
+                        const auto before = button->getBounds();
+                        juce::Image frames[4];
+                        bool distinct = true;
+                        for (int state = 0; state < 4; ++state)
+                        {
+                            frames[state] = renderTool (*button, state);
+                            for (int old = 0; old < state; ++old)
+                                distinct = distinct && different (frames[old], frames[state]);
+                        }
+                        button->setToggleState (false, juce::dontSendNotification);
+                        button->setState (juce::Button::buttonNormal);
+                        if (! distinct || before != button->getBounds())
+                            check (false, "Tool paint row=" + juce::String (row) + " palette=" + juce::String (palette)
+                                   + " action=" + juce::String ((int) action));
+                        else ++checked;
+                        if (palette == -1)
+                        {
+                            proof.drawImageAt (frames[0], x, y);
+                            x += before.getWidth();
+                        }
+                        // Compare the same four states with the same palette across finishes.
+                        if (palette == (int) Theme::tangerinePop && action == T::appearance)
+                            for (int i = 0; i < 4; ++i)
+                                proof.drawImageAt (frames[i], 730 + i * 88, y);
+                    };
+                    tools.setSize (1600, 30);
+                    tools.arrange (30, 1520, -1, false, false);
+                    int x = 8;
+                    for (auto action : { T::appearance, T::backdrop, T::stick, T::wallpaper, T::focus, T::settings })
+                    {
+                       #if ! JUCE_WINDOWS
+                        if (action == T::stick || action == T::wallpaper) continue;
+                       #endif
+                        sample (action, x);
+                    }
+                    tools.setSize (410, 30);
+                    tools.arrange (30, 332, -1, false, false);
+                    x = 545;
+                    sample (T::view, x);
+                    sample (T::settings, x);
+                    tools.setSize (240, 26);
+                    tools.arrange (30, 213, -1, true, false);
+                    x = 680;
+                    sample (T::view, x);
+                }
+            }
+        }
+       #if JUCE_WINDOWS
+        constexpr int keysPerFinish = 9;
+       #else
+        constexpr int keysPerFinish = 7;
+       #endif
+        check (row == 9 && checked == 9 * 13 * keysPerFinish,
+               juce::String (checked) + " title buttons with four distinct states and stable bounds");
+        if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
     }
 
     void checkSettings()
@@ -399,6 +509,10 @@ namespace
                 tools->transport.setListening (true);
                 tools->transport.refresh ({});
                 editor->resized();
+                const bool compact = height < 260;
+                check (tools->getHeight() == PinkXP::ui (compact ? 26 : 30)
+                       && editor->getWorkspace()->getToolbarHeightPx() == PinkXP::ui (compact ? 28 : 34),
+                       juce::String ("Compact chrome budget ") + filename);
                 check (tools->isVisible() && tools->transport.isVisible() && tools->getWidth() == editor->getWidth()
                        && inBounds (*tools, tools->getWidth()) && tools->afterSong() <= tools->toolsStart(),
                        juce::String ("Real editor geometry ") + filename);
@@ -441,6 +555,7 @@ int main (int argc, char** argv)
     media().setMockSnapshotOverride (true, {});
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     checkTools();
+    checkToolFinishes();
     checkSettings();
     checkEditor (false);
     checkEditor (true);

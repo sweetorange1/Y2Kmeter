@@ -102,7 +102,7 @@ inline bool  moduleTypeRequiresAlwaysFloating (ModuleType t) noexcept
 
 // ------------------------------------------------------------
 // ThemeSwatchBar —— 参考 Win XP 画图底部调色板样式的主题选择器
-//   Current preview and two rows of six direct palette choices.
+//   The swatches and the separate appearance selector reflect independent settings.
 // ------------------------------------------------------------
 class ThemeSwatchBar : public juce::Component,
                        public juce::SettableTooltipClient
@@ -119,13 +119,19 @@ public:
     // The preview chip, colour label and selected palette name open the same editor.
     std::function<void()> onPreviewClicked;
     void showStyleOptions (juce::Component* previewButton = nullptr, bool styleOnly = false);
+    void refreshLabels();
     bool keyPressed (const juce::KeyPress&) override;
     int getVisibleSwatchCountForTest() const noexcept { return swatchCount_; }
 
 private:
     int swatchAt (juce::Point<int>) const;
     void showPresetOverflowMenu();
-    juce::Rectangle<int> chip_, label_, name_;
+    struct StyleButton final : public juce::TextButton
+    {
+        void paintButton (juce::Graphics&, bool, bool) override;
+        void mouseDown (const juce::MouseEvent&) override;
+    } style_;
+    juce::Rectangle<int> chip_, name_;
     std::array<juce::Rectangle<int>, 12> swatches_;
     int swatchCount_ = 0;
     int hoverHit_ = -2;
@@ -1067,6 +1073,8 @@ public:
     bool isPureMeterMode() const noexcept { return pureMeterMode_; }
     bool isGridOverlayVisible() const noexcept { return gridOverlayVisible; }
     void setGridOverlayVisible (bool visible);
+    static constexpr int toolbarHeight = 34;
+    static constexpr int compactToolbarHeight = 28;
     int getToolbarHeightPx() const;
     bool dismissAudioPanel();
     void toggleFocusMode() { if (hideBtn.onClick) hideBtn.onClick(); }
@@ -1506,7 +1514,8 @@ public:
     void                          closePresetAccordionPopup();
     void                          handlePresetAccordionAction (int id);
     void                          stepLayoutPreset (int delta);
-    std::function<void()>         onStyleStripRequested;
+    enum class StyleOrigin { title, footer };
+    std::function<void(StyleOrigin)> onStyleStripRequested;
     void                          showStyleOptions (juce::Component& previewButton);
     bool                          previewVisualStyle (int menuItemId);
     bool                          previewVisualPalette (PinkXP::ThemeId id);
@@ -1628,6 +1637,10 @@ public:
     void clearPerlerImages();
     int  getNumPerlerImages() const noexcept;
     const juce::Image& getHoverPreviewImageForTest (ModuleType t) { return getHoverPreviewImage (t); }
+    juce::Rectangle<int> getAddPreviewBoundsForTest() const noexcept
+    {
+        return hoverPreviewActive ? hoverPreviewBounds_ : juce::Rectangle<int>();
+    }
     // 导出当前画布拼豆贴画的 (sourcePath, quantizedPixelImage) 供创意工坊安全打包（不含本地路径落盘）
     std::vector<std::pair<juce::String, juce::Image>> exportPerlerSnapshots() const;
 
@@ -1699,7 +1712,6 @@ public:
 private:
     static constexpr int gridSize       = 8;
     static constexpr int margin         = 0;   // 0 = 模块可以紧贴窗口边框
-    static constexpr int toolbarHeight  = 46;
 
     // 极简模式（milkdrop-only 插件变体）：隐藏 toolbar、canvas 满铺。
     bool minimalMode_ = false;

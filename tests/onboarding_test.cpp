@@ -690,6 +690,14 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     check (sceneCalls == 1 && closeCalls == 0 && inputCalls == 2 && playCalls == beforeNext, "scene advance has no extra input work");
     WelcomePanel daily (*ws, hub, false, WelcomePanel::Page::input, actions);
     check (daily.currentPage() == WelcomePanel::Page::styles && ! daily.inSetup(), "daily style strip skips audio");
+    const juce::Rectangle<int> sample (100, 120, 1136, 674), monitor (0, 0, 1920, 1080);
+    check (daily.desiredBounds (sample, monitor).getBottom() == sample.getBottom() - ws->getToolbarHeightPx(),
+           "Footer style picker stays directly above the swatches");
+    actions.fromTitle = true;
+    WelcomePanel titlePicker (*ws, hub, false, WelcomePanel::Page::styles, actions);
+    check (titlePicker.desiredBounds (sample, monitor).getY() >= sample.getY()
+           && titlePicker.desiredBounds (sample, monitor).getY() <= sample.getY() + 8,
+           "Header appearance picker stays beneath the title");
     testStylePickerTooltip (daily, dumpDir);
     testGlassPopups (*ws, dumpDir);
     daily.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
@@ -794,7 +802,7 @@ void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcesso
     check (panel() == nullptr && scene() != nullptr, "scene replaces strip");
     if (scene() != nullptr && root.isNotEmpty())
         savePngIfRequested (juce::File (root), "scene-zh-CN.png", scene()->createComponentSnapshot (scene()->getLocalBounds()));
-    if (ws->onStyleStripRequested) ws->onStyleStripRequested();
+    if (ws->onStyleStripRequested) ws->onStyleStripRequested (ModuleWorkspace::StyleOrigin::footer);
     check (scene() != nullptr && panel() == nullptr, "cannot stack the daily strip on a setup scene");
     click (scene(), "scene-back-to-styles");
     check (panel() && panel()->currentPage() == WelcomePanel::Page::styles && scene() == nullptr,
@@ -805,7 +813,7 @@ void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcesso
     check (proc.isTutorialCompleted() && ! ed.isOnboardingActive(), "escape saves skip, hides all setup windows");
     ed.startFirstRunOnboardingIfNeeded();
     check (! ed.isOnboardingActive(), "saved completion prevents another launch");
-    if (ws->onStyleStripRequested) ws->onStyleStripRequested();
+    if (ws->onStyleStripRequested) ws->onStyleStripRequested (ModuleWorkspace::StyleOrigin::footer);
     pumpPendingMessages (30);
     check (panel() && ! panel()->inSetup() && ! ed.isOnboardingActive(), "daily strip has its own lifecycle");
     if (auto* daily = panel()) daily->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
@@ -1137,7 +1145,7 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
             vstEd->applyOnboardingScenarioAndStartGuide (Scenario::pixelPet);
             check (! vstEd->isOnboardingActive(), "VST3 host strictly ignores onboarding");
            #if JUCE_WINDOWS
-            if (auto* ws = vstEd->getWorkspace(); ws && ws->onStyleStripRequested) ws->onStyleStripRequested();
+            if (auto* ws = vstEd->getWorkspace(); ws && ws->onStyleStripRequested) ws->onStyleStripRequested (ModuleWorkspace::StyleOrigin::footer);
             auto* strip = visibleWindow<WelcomePanel>();
             check (strip && ! strip->inSetup() && ! vstEd->isOnboardingActive(), "VST3 can use daily styles without onboarding");
             if (strip) strip->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
@@ -1959,6 +1967,9 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     auto& ws = *editor->getWorkspace();
     editor->setSize (1136, 704);
     editor->setVisible (true);
+    // Let the editor finish its deferred typeface and theme setup before
+    // capturing the first frame so the preview and committed frame match.
+    pumpPendingMessages (25);
     if (auto* tools = titleToolsFor (*editor))
     {
         tools->transport.setListening (true);
@@ -1981,6 +1992,13 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     auto shot = [&] (const char* name)
     {
         if (! dumpDir.isDirectory()) return;
+        // In this software renderer there is no native peer. The normal
+        // visibility timer can unsubscribe between popup callbacks.
+        if (auto* tools = titleToolsFor (*editor))
+        {
+            tools->transport.setListening (true);
+            tools->transport.refresh ({});
+        }
         savePngIfRequested (dumpDir, name,
             renderComponentSoftware (*editor, editor->getWidth(), editor->getHeight()));
     };
@@ -2041,7 +2059,7 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     ws.setAvailableModuleTypes ({ ModuleType::phase });
     ws.resetUndoHistory();
     auto menu = [] { return juce::Component::getCurrentlyModalComponent(); };
-    auto pick = [&]
+    auto pick = [&] (const char* screenshot = nullptr) -> Rect
     {
         auto locate = [] (auto& self, juce::Component& parent) -> juce::PopupMenu::CustomComponent*
         {
@@ -2055,17 +2073,50 @@ void testCanvasWorkflow (const juce::File& dumpDir)
         };
         auto* row = menu() ? locate (locate, *menu()) : nullptr;
         check (row && row->isEnabled(), "Phase row enabled in native module menu");
-        if (! row) return;
+        if (! row) return {};
         ws.setAddMenuHoverPreview (true, ModuleType::phase);
-        check (! ws.canUndo(), "Hover preview is not an edit");
+        const auto preview = ws.getAddPreviewBoundsForTest();
+        check (! preview.isEmpty() && ! ws.canUndo(), "Hover shows placement without recording an edit");
+        check (ws.getHoverPreviewImageForTest (ModuleType::phase).getBounds() == preview.withZeroOrigin(),
+               "Preview draws the meter at final size without stretching its title");
+        if (screenshot) shot (screenshot);
         row->triggerMenuItem();
         pumpPendingMessages (45);
+        return preview;
     };
+    const int bottom = canvas.getBottom() / unit * unit;
+    const int left = cell (0, 1).getRight();
+    const int top = cell (1, 0).getBottom();
+    const Rect largestGap (left, top, cell (2, 1).getX() - left, bottom - top);
     add->onClick();
-    pick();
-    check (ws.getNumModules() == 6 && cell (1, 1).contains (ws.getModule (5)->getBounds())
-           && ws.canUndo() && ! menu(), "A free slot accepts a single click without overlap confirmation");
+    const auto gapPreview = pick ("canvas-gap-preview.png");
+    check (ws.getNumModules() == 6 && gapPreview == largestGap && ws.getModule (5)->getBounds() == gapPreview
+           && ws.canUndo() && ! menu(), "One click fills the entire free rectangle exactly as previewed");
+    if (dumpDir.isDirectory() && ws.getNumModules() == 6)
+    {
+        auto* added = ws.getModule (5);
+        if (auto* direct = dynamic_cast<GlDirectModuleBase*> (added)) direct->setGlHostAvailable (false);
+        added->setSoftwarePaintTarget (true);
+        feedSyntheticAudio (proc, &ws);
+        shot ("canvas-gap-filled.png");
+    }
     check (ws.undo() && ws.getNumModules() == 5 && ! ws.canUndo(), "One undo removes only the new meter");
+    if (ws.getNumModules() == 5)
+        for (int i = 0; i < 5; ++i)
+            check (ws.getModule (i)->getBounds() == cell (i == 4 ? 2 : i % 3, i / 3),
+                   "Undo preserves every previous panel and its gutters");
+    check (ws.redo() && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == gapPreview,
+           "Redo restores the exact expanded bounds");
+
+    ws.clearAllModules();
+    ws.resetUndoHistory();
+    refresh();
+    add->onClick();
+    const auto emptyPreview = pick();
+    check (ws.getNumModules() == 1 && emptyPreview == Rect (canvas.getWidth() / unit * unit, bottom)
+           && ws.getModule (0)->getBounds() == emptyPreview && ! menu(),
+           "First meter expands to the empty canvas with title double-click snapping");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 0, "One undo restores an empty desk");
 
     ws.clearAllModules();
     meter (ModuleType::spectrum, canvas);
@@ -2080,9 +2131,11 @@ void testCanvasWorkflow (const juce::File& dumpDir)
         {
             ws.handlePresetAccordionAction (preset.utilityItems.front().id);
             pumpPendingMessages (35);
-            pick();
+            const auto overlapPreview = pick();
             auto* confirm = menu();
-            check (confirm && ! ws.canUndo() && ws.getNumModules() == 1, "Overlap waits for confirmation");
+            check (confirm && ! ws.canUndo() && ws.getNumModules() == 1
+                   && overlapPreview == ws.getAddPreviewBoundsForTest() && overlapPreview != emptyPreview,
+                   "Overlap waits for confirmation with a default-sized preview");
             if (confirm)
             {
                 if (approve) confirm->exitModalState (1);
@@ -2090,7 +2143,8 @@ void testCanvasWorkflow (const juce::File& dumpDir)
                 pumpPendingMessages (45);
             }
             check (! menu() && ws.getNumModules() == (approve ? 2 : 1)
-                   && ws.getModule (0)->getBounds() == canvas && ws.canUndo() == approve,
+                   && ws.getModule (0)->getBounds() == canvas && ws.canUndo() == approve
+                   && (! approve || ws.getModule (1)->getBounds() == overlapPreview),
                    "Cancel or confirm leaves the covered module untouched");
         }
         check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1,

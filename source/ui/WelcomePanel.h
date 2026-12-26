@@ -15,6 +15,7 @@ public:
         std::function<void (const juce::String&)> selectInput;
         std::function<bool (const juce::File&)> playFile;
         juce::File bundledTrack;
+        bool fromTitle = false;
     };
 
     WelcomePanel (ModuleWorkspace&, AnalyserHub&, bool setup, Page, Actions);

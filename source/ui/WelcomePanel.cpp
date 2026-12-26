@@ -411,8 +411,8 @@ WelcomePanel::Rect WelcomePanel::desiredBounds (Rect anchor, Rect area) const
     result.setCentre (anchor.getCentre());
     if (! audio)
     {
-        const int bottom = anchor.getBottom() - (workspace ? workspace->getToolbarHeightPx() : unit (46));
-        const bool fromTitle = ! setup && workspace && ! workspace->isPluginHostMode();
+        const int bottom = anchor.getBottom() - (workspace ? workspace->getToolbarHeightPx() : unit (ModuleWorkspace::toolbarHeight));
+        const bool fromTitle = ! setup && actions.fromTitle && workspace && ! workspace->isPluginHostMode();
         result.setY (fromTitle ? anchor.getY() + unit (3) : bottom - height);
         // A docked meter strip must stay visible even if shorter than this picker.
         if (anchor.getHeight() < height + unit (135))

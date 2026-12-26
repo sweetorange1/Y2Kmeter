@@ -6651,10 +6651,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         layoutTitleTools();
     }
    #endif
-    workspace->onStyleStripRequested = [this]()
+    workspace->onStyleStripRequested = [this] (ModuleWorkspace::StyleOrigin origin)
     {
         if (! editorBeingDestructed)
-            showWelcome (false, false);
+            showWelcome (false, false, origin == ModuleWorkspace::StyleOrigin::title);
     };
 
     // 4.05b2) 应用级桌面/分享/创作功能入口（仅 Standalone 暴露，VST3/AU 插件宿主完全屏蔽）：
@@ -7883,7 +7883,7 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
     showWelcome (true, true);
 }
 
-void Y2KmeterAudioProcessorEditor::showWelcome (bool asSetup, bool startWithSound)
+void Y2KmeterAudioProcessorEditor::showWelcome (bool asSetup, bool startWithSound, bool fromTitle)
 {
     using Panel = y2k::onboarding::WelcomePanel;
     if (editorBeingDestructed || workspace == nullptr || (isPluginHost && asSetup)) return;
@@ -7917,6 +7917,7 @@ void Y2KmeterAudioProcessorEditor::showWelcome (bool asSetup, bool startWithSoun
         });
     };
     Panel::Actions actions;
+    actions.fromTitle = fromTitle;
     actions.close = [done] { done (false); };
     actions.chooseScene = [done] { done (true); };
     if (asSetup)
@@ -12584,9 +12585,10 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
 // ==========================================================
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleBarBounds() const
 {
-    const bool shortBar = isPluginHost || getHeight() < PinkXP::ui (298)
+    constexpr int normalTitleHeight = 30;
+    const bool shortBar = isPluginHost || getHeight() < PinkXP::ui (260 + normalTitleHeight)
                           || (stickActive && ! isVerticalStickActive());
-    return { 0, 0, getWidth(), PinkXP::ui (shortBar ? titleBarHeight : 38) };
+    return { 0, 0, getWidth(), PinkXP::ui (shortBar ? titleBarHeight : normalTitleHeight) };
 }
 
 bool Y2KmeterAudioProcessorEditor::compactWindowControls() const
@@ -15491,7 +15493,7 @@ void Y2KmeterAudioProcessorEditor::childrenChanged()
 
 int Y2KmeterAudioProcessorEditor::getChromeHeightPx() const noexcept
 {
-    return getTitleBarBounds().getHeight() + (workspace ? workspace->getToolbarHeightPx() : PinkXP::ui (46));
+    return getTitleBarBounds().getHeight() + (workspace ? workspace->getToolbarHeightPx() : PinkXP::ui (ModuleWorkspace::toolbarHeight));
 }
 
 void Y2KmeterAudioProcessorEditor::resetPureMeterHoverHintState (bool seedInsideWindow) noexcept
@@ -15850,7 +15852,7 @@ void Y2KmeterAudioProcessorEditor::updateWorkspaceHitTestHoles()
         const int textW = chromeHiddenOverlay->getCachedTitleTextWidth();
         if (textW > 0)
         {
-            juce::Rectangle<int> textRect (28, 0, textW, titleBarHeight);
+            juce::Rectangle<int> textRect (28, 0, textW, chromeHiddenOverlay->getHeight());
             holes.add (textRect);
         }
     }
@@ -16046,7 +16048,7 @@ void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
         juce::Rectangle<int> textRc (28 + chromeHiddenOverlay->getX(),
                                       chromeHiddenOverlay->getY(),
                                       juce::jmax (0, textW),
-                                      titleBarHeight);
+                                      chromeHiddenOverlay->getHeight());
         const bool overText = textW > 0 && textRc.contains (p);
         chromeHiddenOverlay->setTitleTextHovered (overText);
         if (overText != titleTextHovered)
@@ -16187,7 +16189,7 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
         juce::Rectangle<int> textRc (28 + chromeHiddenOverlay->getX(),
                                       chromeHiddenOverlay->getY(),
                                       juce::jmax (0, textW),
-                                      titleBarHeight);
+                                      chromeHiddenOverlay->getHeight());
         if (textW > 0 && textRc.contains (p))
         {
             openWebsiteFromTitleClick();

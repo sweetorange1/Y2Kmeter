@@ -926,8 +926,8 @@ void testLegacyDashboardRestore()
     editor->endStartupWindowRestore();
     const auto canvas = ws.getCanvasArea();
     check (loaded && ! ws.isStartupRestorePending() && ws.getNumModules() == 7
-           && canvas.getWidth() == 1120 && canvas.getHeight() < 608,
-           "Legacy startup restores all modules into the shorter 1120x680 editor", canvas.toString());
+           && canvas == Rect (1120, 680 - PinkXP::ui (30) - PinkXP::ui (34)),
+           "Legacy startup restores all modules into the 616px dashboard above the slim footer", canvas.toString());
     if (ws.getNumModules() != 7) return;
     std::vector<Rect> restored;
     for (int i = 0; i < 7; ++i)

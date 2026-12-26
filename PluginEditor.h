@@ -1555,7 +1555,7 @@ private:
     std::unique_ptr<y2k::onboarding::OnboardingChooserDialog> onboardingChooser_;
     std::unique_ptr<y2k::onboarding::WelcomePanel> welcome_;
     bool retainWelcomePlayer_ = false;
-    void showWelcome (bool asSetup, bool startWithSound);
+    void showWelcome (bool asSetup, bool startWithSound, bool fromTitle = false);
     void showWelcomeScenes();
     bool playWelcomeAudio (const juce::File&);
     void changeWelcomeSource (const juce::String&);
