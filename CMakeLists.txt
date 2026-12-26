@@ -767,6 +767,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/VBlankPacer.h
   source/ui/MilkdropPresetIndex.h
   source/ui/MilkdropMacPresets.h
+  source/ui/MilkdropLibrary.h
   source/ui/MilkdropPresetTagTable.h
   source/ui/MilkdropPresetTags.h
   # 悬停提示（HoverHelp）：按钮 / 仪表模块详细说明 + Pink XP 风格提示窗口

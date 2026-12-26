@@ -54,6 +54,7 @@
 #include "source/ui/MilkdropParamIds.h"
 #include "source/ui/MilkdropPresetIndex.h"
 #include "source/ui/MilkdropMacPresets.h"
+#include "source/ui/MilkdropLibrary.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlDirectRenderer.h"
@@ -5221,7 +5222,7 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
     enforceAlwaysFloatingAboveMain();
 
     // 同步工作区中是否存在嵌入态 Milkdrop：
-    //   · 存在时立即启动后台线程预扫 9,921 个预设，与窗口创建 / WGL 初始化并行完成；
+    //   · 存在时立即启动后台线程预扫内置预设，与窗口创建 / WGL 初始化并行完成；
     //   · 不存在（或全部在浮动态）时延后 projectM 初始化至真正需要时。
     const bool hasMilkdropNow = hasEmbeddedMilkdropModule();
     milkdrop_has_module_in_editor_.store (hasMilkdropNow, std::memory_order_release);
@@ -17640,10 +17641,23 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
   auto isValidAssetsDir = [&](const juce::File& d) -> bool {
     if (!d.exists() || !d.isDirectory()) return false;
     if (subdir == "milkdrop_presets") {
-      return d.findChildFiles(juce::File::findFiles, false, "*.milk").size() > 0;
+      return juce::RangedDirectoryIterator (d, false, "*.milk", juce::File::findFiles)
+             != juce::RangedDirectoryIterator();
     }
     return d.getNumberOfChildFiles(juce::File::findFiles) > 0;
   };
+
+ #if JUCE_WINDOWS
+  // Steam 独立版自带完整 assets/<subdir> 并由 Steam 原生增量更新：优先直读 Steam 安装目录，
+  // 避免被同机官网/VST3 安装包遗留的旧版 %APPDATA%\Y2Kmeter\<subdir> 屏蔽，同时零首启拷贝开销；
+  // 非 Steam 版 / VST3 的 backendLinked() 恒为 false，继续沿用 AppData 共享目录与增量升级逻辑。
+  if (const auto steamDir = y2k::milkdrop::findSteamManagedAssetsDir (
+          juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory(),
+          subdir,
+          y2k::steam::backendLinked());
+      steamDir != juce::File{})
+    return steamDir;
+ #endif
 
   // v2.3.1: 预设/纹理集中存放在用户数据目录（Windows: %APPDATA%\Y2Kmeter\；
   //   macOS: ~/Library/Application Support/Y2Kmeter/），Standalone 和 VST3/AU 共享同一份。
@@ -17661,7 +17675,7 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
       .getChildFile ("Y2Kmeter")
       .getChildFile (subdir);
   if (isValidAssetsDir (appDataDir))
-    return appDataDir;
+    return y2k::milkdrop::existingMilkdropLibrary (appDataDir, subdir);
 
  #if JUCE_MAC
   // 兼容旧版 macOS（曾落在 ~/Library/Y2Kmeter/<subdir>）：若新目录尚空且旧目录有效，
@@ -17672,9 +17686,9 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
     {
       appDataDir.getParentDirectory().createDirectory();
       if (legacyAppDataDir.moveFileTo (appDataDir) && isValidAssetsDir (appDataDir))
-        return appDataDir;
+        return y2k::milkdrop::existingMilkdropLibrary (appDataDir, subdir);
     }
-    return legacyAppDataDir;
+    return y2k::milkdrop::existingMilkdropLibrary (legacyAppDataDir, subdir);
   }
  #endif
 
@@ -17975,7 +17989,7 @@ void Y2KmeterAudioProcessorEditor::startMilkdropPresetScanAsync (bool useLike, b
     juce::StringArray newPaths;
     if (presetsDir.isDirectory())
     {
-      newPaths.ensureStorageAllocated (useLike ? 128 : 10240);
+      newPaths.ensureStorageAllocated (useLike ? 128 : (int) y2k::milkdrop::kShippedPresetTagCount);
       for (const auto& entry : juce::RangedDirectoryIterator (
                presetsDir, false, "*.milk", juce::File::findFiles))
       {
@@ -17986,7 +18000,7 @@ void Y2KmeterAudioProcessorEditor::startMilkdropPresetScanAsync (bool useLike, b
       }
       if (! milkdrop_scan_cancel_.load (std::memory_order_acquire)
           && milkdrop_scan_generation_.load (std::memory_order_acquire) == gen)
-        newPaths.sort (false);
+        y2k::milkdrop::sortPresetPaths (newPaths, useLike);
     }
 
     std::vector<uint32_t> newTags;
@@ -18065,7 +18079,7 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
     }
   }
 
-  // 1) 若存在已保存的预设序号（内置库按 4 位数字前缀 0001_... 命名），单步通配符命中 (<0.5ms)
+  // 1) 若存在已保存的预设序号（内置库按至少 4 位数字前缀 0001_... 命名），单步通配符命中 (<0.5ms)
   if (! useLike && preferredIndex >= 0)
   {
     const auto pattern = juce::String::formatted ("%04d_*.milk", preferredIndex + 1);
@@ -18074,7 +18088,7 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
       if (permitted (entry.getFile())) return entry.getFile().getFullPathName();
   }
 
-  // 2) 兜底：单步目录迭代取首个 .milk 文件 (<0.5ms)，不扫描剩余 9,920 个文件
+  // 2) 兜底：单步目录迭代取首个 .milk 文件 (<0.5ms)，不扫描剩余文件
   // Bound GL-thread work. Rare/empty combinations wait for the async catalogue.
   int remaining = 32;
   for (const auto& entry : juce::RangedDirectoryIterator (
@@ -18160,7 +18174,7 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     api.setTextureSearchPaths(milkdrop_pm_handle_, paths);
   }
 
-  // 快速首帧预设加载（禁止在 GL 线程首帧同步遍历/排序 9,921 个 .milk 文件）：
+  // 快速首帧预设加载（禁止在 GL 线程首帧同步遍历/排序 整个 .milk 目录）：
   //   · 若后台线程已完成同库的完整扫描 → 直接按索引加载（0ms 扫描开销）；
   //   · 否则单步 <0.5ms 命中首个/目标预设立刻渲染首帧，后台扫描完成后在
   //     renderOpenGLPreLock() 中无锁对账真实索引并消费在途切换请求。
@@ -18954,7 +18968,7 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
     }
   }
 
-  // 后台 9,921 预设扫描仍在途中（<80ms）：保留 jump/delta/random 原子不消费，等扫描就绪后一并精确对账
+  // 后台预设扫描仍在途中（<80ms）：保留 jump/delta/random 原子不消费，等扫描就绪后一并精确对账
   if (! milkdrop_presets_ready_.load (std::memory_order_acquire))
     return anySwitched;
 
@@ -20254,11 +20268,11 @@ void Y2KmeterAudioProcessorEditor::RescanMilkdropPresetPaths() {
   //   （预设名 / 总数 / 收藏按钮）→ 读到"清空到一半"的 StringArray。
   juce::StringArray newPaths;
   if (presetsDir.isDirectory()) {
-    newPaths.ensureStorageAllocated (useLike ? 128 : 10240);
+    newPaths.ensureStorageAllocated (useLike ? 128 : (int) y2k::milkdrop::kShippedPresetTagCount);
     for (const auto& entry : juce::RangedDirectoryIterator (
              presetsDir, false, "*.milk", juce::File::findFiles))
       newPaths.add (entry.getFile().getFullPathName());
-    newPaths.sort(false);
+    y2k::milkdrop::sortPresetPaths (newPaths, useLike);
   }
 
   std::vector<uint32_t> newTags;

@@ -26,6 +26,9 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/MilkdropMacPresets.h"
+#include "source/ui/MilkdropLibrary.h"
+#include "source/steam/Y2KSteam.h"
+#include "source/preset/Y2KPresetPackage.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/palette/OkLchUtils.h"
@@ -630,10 +633,21 @@ namespace
       //    Windows: %APPDATA%\Y2Kmeter\）—— 最高优先级，允许用户自行替换预设。
       //    仅当目录"有效"（含 .milk / 子文件）时才使用；空目录会继续 fallback，
       //    避免旧版本残留空目录屏蔽 bundle 内合法资源。
+     #if JUCE_WINDOWS
+      // Steam 独立版优先直读同目录 assets/<subdir>（由 Steam 原生增量更新），
+      // 避免被官网/VST3 安装包遗留的旧版 %APPDATA%\Y2Kmeter\<subdir> 屏蔽。
+      if (const auto steamDir = y2k::milkdrop::findSteamManagedAssetsDir (
+              juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory(),
+              subdir,
+              y2k::steam::backendLinked());
+          steamDir != juce::File{})
+        return steamDir;
+     #endif
+
       juce::File appDataDir = GetMilkdropAppDataRootForModule()
           .getChildFile(subdir);
       if (isValidAssetsDir(appDataDir))
-        return appDataDir;
+        return y2k::milkdrop::existingMilkdropLibrary (appDataDir, subdir);
 
       const juce::String zipFileName =
           (subdir == "milkdrop_presets")  ? juce::String ("milkdrop_presets.zip")
@@ -743,7 +757,7 @@ namespace
             .getChildFile("Y2Kmeter")
             .getChildFile(subdir);
         if (isValidAssetsDir(legacyDir))
-          return legacyDir;
+          return y2k::milkdrop::existingMilkdropLibrary (legacyDir, subdir);
       }
       if (subdir == "milkdrop_presets")
       {
@@ -2493,10 +2507,7 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
   if (state.hasProperty("presetFileName"))
   {
     const auto fn = state.getProperty("presetFileName").toString().trim();
-    const bool safeName = fn.isNotEmpty() && fn.length() <= 255
-                       && fn.endsWithIgnoreCase(".milk")
-                       && ! fn.contains("..") && ! fn.containsChar('/')
-                       && ! fn.containsChar('\\') && ! fn.containsChar(':');
+    const bool safeName = y2k::preset::isSafeMilkdropPresetFileName (fn);
     const auto builtInDir = FindMilkdropAssetsDirForModule("milkdrop_presets");
     if (safeName && builtInDir.isDirectory() && builtInDir.getChildFile(fn).existsAsFile())
     {
@@ -3341,7 +3352,7 @@ void MilkdropModule::GLView::ScanPresetFiles() {
   sortedPaths.ensureStorageAllocated ((int) files.size());
   for (auto& file : files)
     sortedPaths.add (file.getFullPathName());
-  sortedPaths.sort (false);
+  y2k::milkdrop::sortPresetPaths (sortedPaths, use_like);
 
   std::vector<uint32_t> resolvedTags;
   resolvedTags.reserve ((size_t) sortedPaths.size());
@@ -6286,7 +6297,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                             "Filter MilkDrop presets by visual symmetry, geometry, motif, energy and era. "
                             "Prev / Next / Random / Auto stay inside the active filter.")
                     : make ("Tag filter",
-                            "Filter all 9,921 MilkDrop presets by content tags (centrosymmetric, axial mirror, "
+                            "Filter all MilkDrop presets by content tags (centrosymmetric, axial mirror, "
                             "kaleidoscope, fractal, tunnel, 3D, waveform, particles...)."));
             case OverlayButton::kAuto:
                 return tip (make (isAutoMode_ ? "Auto: ON" : "Auto: OFF",

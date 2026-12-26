@@ -4262,7 +4262,7 @@
 "Tag filter" = "Filtro de tags"
 "Tag filter: ACTIVE" = "Filtro de tags: ATIVO"
 "Filter MilkDrop presets by visual symmetry, geometry, motif, energy and era. Prev / Next / Random / Auto stay inside the active filter." = "Filtre os presets do MilkDrop por simetria, geometria, motivo, energia e época. Anterior / Próximo / Aleatório / Auto permanecem dentro do filtro ativo."
-"Filter all 9,921 MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "Filtre todos os 9.921 presets do MilkDrop por tags de conteúdo (simetria central, espelho axial, caleidoscópio, fractal, túnel, 3D, onda, partículas...)."
+"Filter all MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "Filtre todos os presets do MilkDrop por tags de conteúdo (simetria central, espelho axial, caleidoscópio, fractal, túnel, 3D, onda, partículas...)."
 "Match ALL tags" = "Coincidir TODAS as tags"
 "Intersection mode: presets must contain every selected tag at the same time." = "Modo interseção: os presets devem conter todas as tags selecionadas ao mesmo tempo."
 "Match ANY tag" = "Coincidir QUALQUER tag"

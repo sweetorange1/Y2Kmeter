@@ -4262,7 +4262,7 @@
 "Tag filter" = "태그 필터"
 "Tag filter: ACTIVE" = "태그 필터: 활성"
 "Filter MilkDrop presets by visual symmetry, geometry, motif, energy and era. Prev / Next / Random / Auto stay inside the active filter." = "대칭성, 기하 구조, 시각 모티프, 에너지, 세대별로 MilkDrop 프리셋을 필터링합니다. 이전/다음/랜덤/자동 전환이 필터 결과 내에서만 동작합니다."
-"Filter all 9,921 MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "전체 9,921개 MilkDrop 프리셋을 콘텐츠 태그(점대칭, 축대칭, 만화경, 프랙탈, 터널, 3D, 파형, 입자 등)로 다중 필터링합니다."
+"Filter all MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "전체 MilkDrop 프리셋을 콘텐츠 태그(점대칭, 축대칭, 만화경, 프랙탈, 터널, 3D, 파형, 입자 등)로 다중 필터링합니다."
 "Match ALL tags" = "선택 태그 모두 만족"
 "Intersection mode: presets must contain every selected tag at the same time." = "교집합(AND) 모드: 선택한 모든 태그를 동시에 포함하는 프리셋만 표시합니다."
 "Match ANY tag" = "선택 태그 중 하나라도 만족"

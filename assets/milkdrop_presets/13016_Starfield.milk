@@ -1,0 +1,84 @@
+[preset00]
+// "Starfield" — written for this app's bundled pack.
+// Flying through stars that burn brighter with the treble.
+fRating=3
+fGammaAdj=1.800
+fDecay=0.920
+fVideoEchoZoom=1.000
+fVideoEchoAlpha=0.000
+nVideoEchoOrientation=0
+nWaveMode=0
+bAdditiveWaves=0
+bWaveDots=0
+bWaveThick=1
+bModWaveAlphaByVolume=0
+bMaximizeWaveColor=1
+bTexWrap=1
+bDarkenCenter=0
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.000
+fWaveScale=1.000
+fWaveSmoothing=0.600
+fWaveParam=0.000
+fModWaveAlphaStart=0.750
+fModWaveAlphaEnd=0.950
+fWarpAnimSpeed=1.000
+fWarpScale=1.000
+fZoomExponent=1.000
+fShader=0.000
+zoom=1.030
+rot=0.000
+cx=0.500
+cy=0.500
+dx=0.000
+dy=0.000
+warp=0.000
+sx=1.000
+sy=1.000
+wave_r=1.000
+wave_g=1.000
+wave_b=1.000
+wave_x=0.500
+wave_y=0.500
+ob_size=0.010
+ob_r=0.000
+ob_g=0.000
+ob_b=0.000
+ob_a=0.000
+ib_size=0.010
+ib_r=0.000
+ib_g=0.000
+ib_b=0.000
+ib_a=0.000
+nMotionVectorsX=0
+nMotionVectorsY=0
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+wavecode_0_enabled=1
+wavecode_0_samples=160
+wavecode_0_sep=0
+wavecode_0_bSpectrum=0
+wavecode_0_bUseDots=1
+wavecode_0_bDrawThick=1
+wavecode_0_bAdditive=1
+wavecode_0_scaling=1.000
+wavecode_0_smoothing=0.500
+wavecode_0_r=0.800
+wavecode_0_g=0.900
+wavecode_0_b=1.000
+wavecode_0_a=1.000
+wave_0_per_frame1=a = 0.4 + 0.6*treb;
+wave_0_per_point1=x = 0.5 + (rand(1000)/1000 - 0.5)*0.6;
+wave_0_per_point2=y = 0.5 + (rand(1000)/1000 - 0.5)*0.6;
+per_frame_1=zoom = 1.02 + 0.04*bass_att;
+per_frame_2=rot = 0.004*sin(time*0.1);
+per_pixel_1=zoom = zoom + 0.05*rad*bass_att;

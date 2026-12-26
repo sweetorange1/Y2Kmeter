@@ -1,0 +1,72 @@
+[preset00]
+// "Tidal Tunnel" — written for this app's bundled pack.
+// An endless tunnel whose rings are the border, pushed by bass.
+fRating=3
+fGammaAdj=1.800
+fDecay=0.960
+fVideoEchoZoom=1.000
+fVideoEchoAlpha=0.000
+nVideoEchoOrientation=0
+nWaveMode=0
+bAdditiveWaves=0
+bWaveDots=0
+bWaveThick=1
+bModWaveAlphaByVolume=0
+bMaximizeWaveColor=1
+bTexWrap=1
+bDarkenCenter=0
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.800
+fWaveScale=1.200
+fWaveSmoothing=0.600
+fWaveParam=0.000
+fModWaveAlphaStart=0.750
+fModWaveAlphaEnd=0.950
+fWarpAnimSpeed=1.000
+fWarpScale=1.000
+fZoomExponent=1.000
+fShader=0.000
+zoom=1.030
+rot=0.000
+cx=0.500
+cy=0.500
+dx=0.000
+dy=0.000
+warp=0.000
+sx=1.000
+sy=1.000
+wave_r=0.100
+wave_g=0.700
+wave_b=0.900
+wave_x=0.500
+wave_y=0.500
+ob_size=0.006
+ob_r=0.000
+ob_g=0.000
+ob_b=0.000
+ob_a=0.500
+ib_size=0.010
+ib_r=0.000
+ib_g=0.000
+ib_b=0.000
+ib_a=0.000
+nMotionVectorsX=0
+nMotionVectorsY=0
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+per_frame_1=zoom = 1.02 + 0.05*bass_att;
+per_frame_2=rot = 0.03*sin(time*0.2);
+per_frame_3=wave_g = 0.6 + 0.3*sin(time*0.37);
+per_frame_4=ob_r = 0.2 + 0.2*sin(time*0.61); ob_g = 0.5 + 0.4*sin(time*0.43 + 1); ob_b = 0.8 + 0.2*sin(time*0.29 + 2);
+per_frame_5=ob_a = 0.2 + 0.6*bass;
+per_pixel_1=zoom = zoom + 0.04*(1 - rad)*mid_att;
+per_pixel_2=rot = rot + 0.05*sin(rad*6 - time)*treb_att;

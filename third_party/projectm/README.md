@@ -9,25 +9,23 @@ used by the `MilkdropModule` in Y2KMeter to render Milkdrop-style audio visualiz
 
 | Path | Origin |
 |---|---|
-| `bin/projectM-4.dll` | Extracted from [`projectMSDL-2.0.0-win64.zip`](https://github.com/projectM-visualizer/frontend-sdl-cpp/releases/tag/2.0.0-pre1) (upstream projectM master ~= 4.1.x). |
-| `bin/projectM-4-playlist.dll` | Same source. Currently unused by Y2KMeter (we walk the preset folder ourselves), kept for future use. |
-| `bin/glew32.dll` | Required by `projectM-4.dll` at load time. |
-| `bin/macos/libprojectM-4.dylib` | Built from [projectM v4.1.3](https://github.com/projectM-visualizer/projectm/releases/tag/v4.1.3) source as a Universal Binary (x86_64 + arm64). Only depends on system OpenGL / CoreFoundation / libc++. |
-| `bin/macos/libprojectM-4.4.dylib` | Symlink / copy of the above (soname alias). |
-| `bin/macos/libprojectM-4.4.1.3.dylib` | Full-version copy of the above. |
-| `include/projectM-4/*.h` | Copied verbatim from `projectm` master `src/api/include/projectM-4/` at the same revision. |
+| `bin/projectM-4.dll` | Built from [projectM commit `349b7cc2`](https://github.com/projectM-visualizer/projectm/commit/349b7cc2db312d47cef6be24c6856ced6643a385) (`4.2.0`, x64 Release, MSVC `v142` toolset + `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`, embedded GLAD + vendored `projectm-eval`). |
+| `bin/projectM-4-playlist.dll` | Built from the same `349b7cc2` (`4.2.0`) revision. Y2KMeter walks the preset folder directly and leaves this library out of runtime packages. |
+| `bin/glew32.dll` | Retained for `ProjectMApi::initGlew()` and offline capture tooling compatibility. |
+| `bin/macos/libprojectM-4.dylib` | Universal binary. Both `x86_64` and `arm64` slices report projectM `4.2.0` at commit `349b7cc2`. The bundle build sets its install name to `@rpath/libprojectM-4.dylib`. |
+| `include/projectM-4/*.h` | Public C API declarations used by the dynamic loader. |
 | `include/projectM-4/projectM_export.h` | Hand-written stub replacing the CMake-generated export macros (see comment in file). |
 | `include/projectM-4/version.h` | Hand-written to match `version.h.in`. |
 
 ## Linking model
 
 Y2KMeter does **not** link against `projectM-4.lib` / `libprojectM-4.dylib` at
-build time. Instead the library is loaded at runtime via platform-specific APIs:
+build time. The loader uses the following platform APIs.
 
-- **Windows**: `LoadLibraryW()` + `GetProcAddress()`
-- **macOS**: `dlopen()` + `dlsym()`
+- **Windows** uses `LoadLibraryExW()` and `GetProcAddress()`.
+- **macOS** uses `dlopen()` and `dlsym()`.
 
-See `source/ui/modules/ProjectMApi.{h,cpp}` for details. This keeps the build
+See [ProjectMApi.cpp](../../source/ui/modules/ProjectMApi.cpp) for details. This keeps the build
 toolchain free of any link-time dependency on projectM and allows users to swap
 in a newer/self-built library without rebuilding Y2KMeter.
 
@@ -36,61 +34,61 @@ in a newer/self-built library without rebuilding Y2KMeter.
 libprojectM is released under **LGPL-2.1-or-later**. See
 [projectM/LICENSE.txt](https://github.com/projectM-visualizer/projectm/blob/master/LICENSE.txt).
 
-Because Y2KMeter loads the library dynamically and only through the published C
-API, LGPL requirements are satisfied by:
-
-1. Keeping the shared library as a **separate, unmodified file** shipped alongside
-   the application. Users can drop in a newer/self-built library (of compatible
-   ABI) without rebuilding Y2KMeter.
-2. Providing this notice, a link to the upstream sources, and the full license
-   text (see [../../README.md](../../README.md) and `LICENSES/`).
+The [project README](../../README.md) lists the bundled dependencies.
 
 ## Refreshing the bundled version
 
-### Windows binaries (DLLs)
+Start each platform build in `third_party/projectm` with a fresh checkout of
+the pinned source and its submodules.
+
+```sh
+git clone https://github.com/projectM-visualizer/projectm.git _projectm
+cd _projectm
+git checkout 349b7cc2db312d47cef6be24c6856ced6643a385
+git submodule update --init --recursive
+```
+
+### Windows binaries (DLLs — aligned to exact commit `349b7cc2`)
 
 ```powershell
-Invoke-WebRequest https://github.com/projectM-visualizer/frontend-sdl-cpp/releases/download/2.0.0-pre1/projectMSDL-2.0.0-win64.zip -OutFile projectMSDL.zip
-Expand-Archive projectMSDL.zip -DestinationPath _tmp
-Copy-Item _tmp\projectMSDL-2.0.0-win64\projectM-4.dll,_tmp\projectMSDL-2.0.0-win64\projectM-4-playlist.dll,_tmp\projectMSDL-2.0.0-win64\glew32.dll bin/
+cmake -S . -B _build -G "Visual Studio 18 2026" -A x64 -T v142 `
+  -DBUILD_SHARED_LIBS=ON `
+  -DENABLE_SYSTEM_PROJECTM_EVAL=OFF `
+  -DENABLE_SYSTEM_GLM=OFF `
+  -DENABLE_PLAYLIST=ON `
+  -DENABLE_SDL_UI=OFF `
+  -DBUILD_TESTING=OFF `
+  -DBUILD_DOCS=OFF `
+  -DCMAKE_CXX_FLAGS="/DWIN32 /D_WINDOWS /EHsc /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR /FIiterator" `
+  -DCMAKE_INSTALL_PREFIX="_install"
+cmake --build _build --config Release --parallel 8
+cmake --install _build --config Release
+Copy-Item _install\bin\projectM-4.dll,_install\bin\projectM-4-playlist.dll ..\bin\
 ```
 
 ### macOS dylib (Universal Binary x86_64 + arm64)
 
-Build from source (requires CMake + Xcode Command Line Tools):
+Run these commands in `_projectm` with CMake and Xcode Command Line Tools.
 
 ```bash
-# 1. Download projectM v4.1.3 source
-curl -L https://github.com/projectM-visualizer/projectm/archive/refs/tags/v4.1.3.tar.gz -o /tmp/projectm-4.1.3.tar.gz
-tar xzf /tmp/projectm-4.1.3.tar.gz -C /tmp
-
-# 2. Download the projectm-eval submodule (required by the build)
-curl -L https://github.com/projectM-visualizer/projectm-eval/archive/refs/heads/master.tar.gz -o /tmp/projectm-eval.tar.gz
-tar xzf /tmp/projectm-eval.tar.gz -C /tmp/projectm-4.1.3/vendor/
-mv /tmp/projectm-4.1.3/vendor/projectm-eval-master /tmp/projectm-4.1.3/vendor/projectm-eval
-
-# 3. Configure and build as Universal Binary
-cmake -S /tmp/projectm-4.1.3 -B /tmp/projectm-build \
+cmake -S . -B _build \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON \
-  -DCMAKE_INSTALL_PREFIX=/tmp/projectm-install \
+  -DCMAKE_INSTALL_PREFIX="$PWD/_install" \
+  -DENABLE_SYSTEM_PROJECTM_EVAL=OFF \
+  -DENABLE_SYSTEM_GLM=OFF \
   -DENABLE_PLAYLIST=OFF \
-  -DENABLE_TESTING=OFF \
+  -DBUILD_TESTING=OFF \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3 \
   -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
-cmake --build /tmp/projectm-build --parallel 4
-cmake --install /tmp/projectm-build --prefix /tmp/projectm-install
-
-# 4. Copy into this repo
-mkdir -p bin/macos
-cp /tmp/projectm-install/lib/libprojectM-4.dylib     bin/macos/
-cp /tmp/projectm-install/lib/libprojectM-4.4.dylib   bin/macos/
-cp /tmp/projectm-install/lib/libprojectM-4.4.1.3.dylib bin/macos/
+cmake --build _build --parallel 4
+cmake --install _build
+lipo _install/lib/libprojectM-4.dylib -verify_arch x86_64 arm64
+cp -L _install/lib/libprojectM-4.dylib ../bin/macos/libprojectM-4.dylib
 ```
 
 ### Public headers (both platforms)
 
-```bash
-curl -L https://codeload.github.com/projectM-visualizer/projectm/zip/refs/heads/master -o projectm-src.zip
-unzip -q projectm-src.zip
-cp projectm-master/src/api/include/projectM-4/*.h include/projectM-4/
-```
+Compare `_install/include/projectM-4/` with `../include/projectM-4/` in the
+same checkout. Keep the local `projectM_export.h` stub and update `version.h`
+to match the runtime version and commit.

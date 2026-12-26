@@ -1,0 +1,79 @@
+[preset00]
+// Milkdrop spike preset 2 of 2 — "Spiral"
+// Written for this repo. Two presets exist so the 100 load/unload cycles in Phase 0's leak
+// criterion have something to alternate between; libprojectM has no "unload", so a cycle is a
+// load that replaces the current preset.
+//
+// Visually distinct from Pulse on purpose: if a preset switch is silently failing, two presets
+// that look alike would hide it.
+fRating=3.000
+fGammaAdj=2.000
+fDecay=0.980
+fVideoEchoZoom=1.010
+fVideoEchoAlpha=0.300
+nVideoEchoOrientation=3
+nWaveMode=2
+bAdditiveWaves=0
+bWaveDots=0
+bWaveThick=1
+bModWaveAlphaByVolume=1
+bMaximizeWaveColor=1
+bTexWrap=1
+bDarkenCenter=1
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.900
+fWaveScale=2.200
+fWaveSmoothing=0.500
+fWaveParam=0.200
+fModWaveAlphaStart=0.700
+fModWaveAlphaEnd=1.000
+fWarpAnimSpeed=1.500
+fWarpScale=1.500
+fZoomExponent=1.000
+fShader=0.000
+zoom=0.998
+rot=0.020
+cx=0.500
+cy=0.500
+dx=0.000
+dy=0.000
+warp=0.200
+sx=1.000
+sy=1.000
+wave_r=0.200
+wave_g=0.800
+wave_b=1.000
+wave_x=0.500
+wave_y=0.500
+ob_size=0.005
+ob_r=0.000
+ob_g=0.000
+ob_b=0.000
+ob_a=0.000
+ib_size=0.005
+ib_r=0.000
+ib_g=0.100
+ib_b=0.200
+ib_a=0.000
+nMotionVectorsX=0.000
+nMotionVectorsY=0.000
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+per_frame_1=rot = 0.020 + 0.060*bass_att - 0.030*treb_att;
+per_frame_2=zoom = 0.998 + 0.020*mid_att;
+per_frame_3=cx = 0.500 + 0.080*sin(time*0.230)*bass;
+per_frame_4=cy = 0.500 + 0.080*cos(time*0.190)*bass;
+per_frame_5=wave_r = 0.200 + 0.700*treb;
+per_frame_6=wave_g = 0.800 - 0.400*bass;
+per_frame_7=wave_b = 1.000 - 0.500*mid;
+per_frame_8=warp = 0.200 + 0.600*treb_att;
+per_pixel_1=rot = rot + 0.030*(1.000 - rad)*bass_att;

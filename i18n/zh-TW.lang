@@ -4262,7 +4262,7 @@
 "Tag filter" = "標籤篩選"
 "Tag filter: ACTIVE" = "標籤篩選：已啟用"
 "Filter MilkDrop presets by visual symmetry, geometry, motif, energy and era. Prev / Next / Random / Auto stay inside the active filter." = "按對稱方式、空間幾何、視覺母題、律動能量與色彩世代篩選 MilkDrop 預設；上一個 / 下一個 / 隨機 / 自動輪播均嚴格限定在目前篩選結果內。"
-"Filter all 9,921 MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "對全部 9,921 個 MilkDrop 預設按內容特徵多標籤篩選（中心對稱、軸對稱、萬花筒、分形結構、隧道、3D、示波波形、粒子星雲等）。"
+"Filter all MilkDrop presets by content tags (centrosymmetric, axial mirror, kaleidoscope, fractal, tunnel, 3D, waveform, particles...)." = "對全部 MilkDrop 預設按內容特徵多標籤篩選（中心對稱、軸對稱、萬花筒、分形結構、隧道、3D、示波波形、粒子星雲等）。"
 "Match ALL tags" = "同時滿足全部標籤"
 "Intersection mode: presets must contain every selected tag at the same time." = "交集模式：預設必須同時具備你選中的每一個標籤（例如同時勾選「中心對稱」+「分形結構」）。"
 "Match ANY tag" = "滿足任意一個標籤"

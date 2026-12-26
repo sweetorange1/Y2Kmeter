@@ -25,6 +25,7 @@ struct Source
     fs::path file;
     Reading reading;
     std::uint32_t fallback = 0;
+    const ShippedPresetTagEntry* reusable = nullptr;
 };
 
 struct Row
@@ -58,7 +59,7 @@ static void measure (Reading& reading, const fs::path& dir, const std::string& k
     if (fs::file_size (path) != bytes
         || !std::ifstream (path, std::ios::binary).read (reinterpret_cast<char*> (frames.data()), bytes))
         throw std::runtime_error ("Invalid metrics: " + path.u8string());
-    // The bundled 4.1 renderer uses wall time. Measure the batch rate
+    // The renderer uses wall time. Measure the batch rate
     // instead of treating slower GL draws as fast cuts.
     if (!fs::exists (dir / (key + ".fps"))) return;
     double observed = 0;
@@ -107,8 +108,17 @@ inline constexpr ShippedPresetTagEntry kShippedPresetTagTable[kShippedPresetTagC
 
 int main (int argc, char** argv) try
 {
-    if (argc < 6 || argc % 3 != 0)
-        throw std::runtime_error ("usage: index report.tsv [new_header.h|-] directory fps seconds [directory fps seconds ...]");
+    bool reuseExisting = false;
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::string (argv[i]) == "--reuse-existing")
+            reuseExisting = true;
+        else
+            args.emplace_back (argv[i]);
+    }
+    if (args.size() < 5 || (args.size() - 2) % 3 != 0)
+        throw std::runtime_error ("usage: index [--reuse-existing] report.tsv [new_header.h|-] directory fps seconds [directory fps seconds ...]");
     std::map<std::uint64_t, Row> catalogue;
     std::map<std::uint64_t, Source> sources;
     std::map<std::string, fs::path> paths;
@@ -130,36 +140,43 @@ int main (int argc, char** argv) try
             throw std::runtime_error ("Content hash collision: " + name);
         source.file = path;
         const auto old = lookupShippedPresetTags (name);
-        if (!old || !catalogue.emplace (hashPresetFileNameLower (name), Row { key, hash, old }).second)
+        const auto baseStyle = old ? old : (detail::analysePreset (name, text, nullptr) & ~kDefaultExclusions);
+        if (!baseStyle || !catalogue.emplace (hashPresetFileNameLower (name), Row { key, hash, baseStyle }).second)
             throw std::runtime_error ("Missing or duplicate style entry: " + name);
-        for (int i = 3; i < argc; i += 3)
+        for (std::size_t i = 2; i < args.size(); i += 3)
         {
-            const int fps = std::stoi (argv[i + 1]), seconds = std::stoi (argv[i + 2]);
+            const int fps = std::stoi (args[i + 1]), seconds = std::stoi (args[i + 2]);
             if (fps < 12 || fps > 120 || seconds < 1 || seconds > 120)
                 throw std::runtime_error ("Invalid recording parameters");
-            measure (source.reading, argv[i], key, fps, seconds);
+            measure (source.reading, args[i], key, fps, seconds);
         }
         if (source.reading.failed && !source.reading.passes)
             source.fallback = detail::analysePreset (name, text, nullptr) & kDefaultExclusions;
+        // Never count reused flags as a successful capture. Fresh readings
+        // for another filename with the same content always take precedence.
+        else if (reuseExisting && !source.reading.passes)
+            source.reusable = detail::findShippedContent (text);
     }
-    if (catalogue.size() != kShippedPresetTagCount)
+    if (catalogue.size() < kShippedPresetTagCount)
         throw std::runtime_error ("Incomplete source catalogue");
 
-    std::ofstream report (argv[1]);
+    std::ofstream report (args[0]);
     report << "key\tprevious\tcurrent\tpasses\torigin\n";
     std::array<int, 4> counts {};
-    int changed = 0, missing = 0, fallback = 0;
+    int changed = 0, missing = 0, fallback = 0, reused = 0;
     std::vector<ShippedPresetTagEntry> rows;
     for (const auto& [hash, row] : catalogue)
     {
         const auto& src = sources.at (row.content);
         const auto& r = src.reading;
         const auto old = row.previous & kDefaultExclusions;
-        const auto flags = r.passes ? r.mask : src.fallback;
+        const bool reuse = !r.passes && !r.failed && src.reusable != nullptr;
+        const auto flags = r.passes ? r.mask : reuse ? (src.reusable->tagMask & kDefaultExclusions) : src.fallback;
         report << row.key << '\t' << (old >> 18) << '\t' << (flags >> 18) << '\t' << r.passes << '\t'
-               << (r.passes ? "frames" : r.failed ? "source" : "missing") << '\n';
-        if (!r.passes && !r.failed) { ++missing; continue; }
-        if (!r.passes) ++fallback;
+               << (r.passes ? "frames" : r.failed ? "source" : reuse ? "reused" : "missing") << '\n';
+        if (reuse) ++reused;
+        else if (!r.passes && !r.failed) { ++missing; continue; }
+        else if (!r.passes) ++fallback;
         ++counts[flags >> 18];
         changed += old != flags;
         rows.push_back ({ hash, (row.previous & ~kDefaultExclusions) | flags, row.content });
@@ -167,13 +184,13 @@ int main (int argc, char** argv) try
     report.close();
     if (!report) throw std::runtime_error ("Report write failed");
     std::cout << "presets=" << catalogue.size() << " distinct=" << sources.size() << " missing=" << missing
-              << " fallback=" << fallback << " changed=" << changed << "\n"
+              << " reused=" << reused << " fallback=" << fallback << " changed=" << changed << "\n"
               << "clear=" << counts[0] << " flash=" << counts[1] << " colour=" << counts[2]
               << " both=" << counts[3] << std::endl;
-    if (std::string (argv[2]) != "-")
+    if (args[1] != "-")
     {
         if (missing) throw std::runtime_error ("Refusing to publish an incomplete scan");
-        writeTable (argv[2], rows);
+        writeTable (args[1], rows);
     }
     return 0;
 }

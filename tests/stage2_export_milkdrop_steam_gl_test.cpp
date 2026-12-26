@@ -9,8 +9,8 @@
 //     - Monotonic painted progress % advancement across active export slices;
 //     - Fast (< 500 ms) mid-export cancellation + zero .y2kpart residue.
 //
-//   T2 [Req 2]: Milkdrop 9,921-Preset 18-Tag Content Classifier & Filter UI
-//     - kShippedPresetTagTable integrity: 9,921 entries, strictly sorted
+//   T2 [Req 2]: Milkdrop 21,403-Preset 18-Tag Content Classifier & Filter UI
+//     - kShippedPresetTagTable integrity: 21,403 entries, strictly sorted
 //       (0 64-bit FNV-1a collisions), 100% non-zero valid 18-bit masks,
 //       balanced per-tag selectivity across all 18 tags, and 100% disk lookup
 //       hit rate across assets/milkdrop_presets/*.milk;
@@ -72,6 +72,7 @@
 #include "scripts/milkdrop_motion.h"
 #include "source/ui/MilkdropPresetTagTable.h"
 #include "source/ui/MilkdropMacPresets.h"
+#include "source/ui/MilkdropLibrary.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -497,7 +498,7 @@ void testReq1VideoExportUnclickedProgressUnderPostMessageFlood (const juce::File
 }
 
 // ============================================================================
-// T2 [Req 2]: Milkdrop 9,921-Preset 18-Tag Content Classifier & Filter UI
+// T2 [Req 2]: Milkdrop 21,403-Preset 18-Tag Content Classifier & Filter UI
 // ============================================================================
 void testMacFirstPluginLoad (const juce::File& tempDir)
 {
@@ -551,12 +552,81 @@ void testMacFirstPluginLoad (const juce::File& tempDir)
 
 void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
 {
-    std::cout << "\n=== T2 [Req 2]: Milkdrop 9,921-Preset 18-Tag Classifier & Multi-Tag Filter UI ===\n";
+    std::cout << "\n=== T2 [Req 2]: Milkdrop 21,403-Preset 18-Tag Classifier & Multi-Tag Filter UI ===\n";
     using namespace y2k::milkdrop;
 
-    // 1. Precomputed 9,921-entry constexpr table invariants
-    check (kPresetTagCount == 20 && kPresetTagGroupCount == 6 && kShippedPresetTagCount == 9921,
-           "T2.1a Taxonomy defines 18 styles and two exclusions across 6 groups and 9,921 shipped table entries");
+    {
+        const auto old = tempDir.getChildFile ("Expansion/milkdrop_presets");
+        const auto assets = tempDir.getChildFile ("Expansion/assets");
+        const auto loose = assets.getChildFile ("milkdrop_presets");
+        old.createDirectory();
+        loose.createDirectory();
+        const juce::String first = "9922_3dRaGoNs & Unchained - Dragon Science.milk";
+        const juce::String last = "21403_Zylot_Rovastar_Sullys_Trip_The_Worstest_Mix.milk";
+        const juce::String legacy = "58797_136.milk";
+        const juce::String deleted = "0001_$$$ Royal - Mashup (104).milk";
+        old.getChildFile ("private.milk").replaceWithText ("user");
+        check (! needsLibraryExpansion (old, true), "T2.U1 Leave custom libraries alone");
+        old.getChildFile (legacy).replaceWithText ("edited");
+        old.getChildFile ("9921_doqumentalryphilm.milk").replaceWithText ("legacy");
+        for (const auto& n : { first, last, legacy, deleted })
+            loose.getChildFile (n).replaceWithText ("factory");
+        check (needsLibraryExpansion (old, true) && expandLibraryFromAssets (old, assets, true)
+               && ! needsLibraryExpansion (old, true)
+               && old.getChildFile (legacy).loadFileAsString() == "edited"
+               && ! old.getChildFile (deleted).exists()
+               && old.getChildFile ("private.milk").loadFileAsString() == "user"
+               && old.getChildFile (first).loadFileAsString() == "factory",
+               "T2.U2 Loose upgrade adds new presets only and preserves edits, deletions and custom files");
+        const auto archive = assets.getChildFile ("milkdrop_presets.zip");
+        loose.deleteRecursively();
+        for (const juce::String prefix : { juce::String{}, juce::String ("milkdrop_presets/") })
+        {
+            juce::ZipFile::Builder builder;
+            for (const auto& n : { first, last, legacy, deleted })
+                builder.addFile (old.getChildFile ("private.milk"), 6, prefix + n);
+            juce::MemoryOutputStream data;
+            old.getChildFile (last).deleteFile();
+            old.getChildFile (first).deleteFile();
+            check (builder.writeToStream (data, nullptr)
+                   && archive.replaceWithData (data.getData(), data.getDataSize())
+                   && expandLibraryFromAssets (old, assets, true)
+                   && old.getChildFile (last).existsAsFile()
+                   && old.getChildFile (first).loadFileAsString() == "user"
+                   && ! old.getChildFile (deleted).exists()
+                   && old.getChildFile (legacy).loadFileAsString() == "edited",
+                   "T2.U3 Flat and wrapped archives preserve the existing library", prefix);
+        }
+        const auto textures = assets.getChildFile ("milkdrop_textures");
+        const auto stored = old.getSiblingFile ("milkdrop_textures");
+        textures.createDirectory();
+        stored.createDirectory();
+        for (const auto* n : { "bw3.jpg", "fire_alpha.jpg", "cells.png" })
+            stored.getChildFile (n).replaceWithText ("edited");
+        for (const auto* n : { "bw3.jpg", "cells.png", "noise_hq.png", "worms.jpg" })
+            textures.getChildFile (n).replaceWithText ("new");
+        check (needsLibraryExpansion (stored, false) && expandLibraryFromAssets (stored, assets, false)
+               && ! needsLibraryExpansion (stored, false)
+               && stored.getChildFile ("noise_hq.png").existsAsFile()
+               && stored.getChildFile ("cells.png").loadFileAsString() == "edited",
+               "T2.U4 New textures appear without overwriting user files");
+        const auto steamExeDir = tempDir.getChildFile ("SteamInstall");
+        const auto steamPresets = steamExeDir.getChildFile ("assets/milkdrop_presets");
+        const auto steamTextures = steamExeDir.getChildFile ("assets/milkdrop_textures");
+        steamPresets.createDirectory();
+        steamTextures.createDirectory();
+        steamPresets.getChildFile (last).replaceWithText ("steam-new");
+        steamTextures.getChildFile ("worms.jpg").replaceWithText ("steam-tex");
+        check (findSteamManagedAssetsDir (steamExeDir, "milkdrop_presets", true) == steamPresets
+               && findSteamManagedAssetsDir (steamExeDir, "milkdrop_textures", true) == steamTextures
+               && findSteamManagedAssetsDir (steamExeDir, "milkdrop_presets", false) == juce::File{}
+               && findSteamManagedAssetsDir (steamExeDir, "milkdrop_textures", false) == juce::File{},
+               "T2.U5 Steam builds prefer exe-adjacent assets directly while non-Steam builds keep AppData priority");
+    }
+
+    // 1. Precomputed 21,403-entry constexpr table invariants
+    check (kPresetTagCount == 20 && kPresetTagGroupCount == 6 && kShippedPresetTagCount == 21403,
+           "T2.1a Taxonomy defines 18 styles and two exclusions across 6 groups and 21,403 shipped table entries");
 
     bool strictlySorted = true;
     bool allNonZeroValid = true;
@@ -583,7 +653,7 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
             histSummary += juce::String (kPresetTagDefs[(size_t) b].slug) + "=" + juce::String (tagHist[(size_t) b]) + " ";
     }
     check (strictlySorted && allNonZeroValid && allTagsPopulated,
-           "T2.1b All 9,921 constexpr entries have 0 FNV-1a collisions, 100% non-zero 20-bit masks, and nontrivial coverage for each filter",
+           "T2.1b All 21,403 constexpr entries have 0 FNV-1a collisions, 100% non-zero 20-bit masks, and nontrivial coverage for each filter",
            histSummary.trim());
 
     // Verify 100% lookup hit rate against real shipped assets/milkdrop_presets/*.milk on disk
@@ -597,6 +667,26 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
     {
         juce::Array<juce::File> milkFiles;
         shippedDir.findChildFiles (milkFiles, juce::File::findFiles, false, "*.milk");
+        juce::StringArray paths, original;
+        for (const auto& f : milkFiles)
+        {
+            paths.add (f.getFullPathName());
+            const int number = f.getFileName().getIntValue();
+            if (number < 9922 || number > 21403)
+                original.add (f.getFullPathName());
+        }
+        original.sort (false);
+        auto likes = paths;
+        sortPresetPaths (likes, true);
+        auto lexical = paths;
+        lexical.sort (false);
+        sortPresetPaths (paths, false);
+        bool stable = original.size() == 9921 && paths.size() == 21403;
+        for (int i = 0; stable && i < paths.size(); ++i)
+            stable = i < original.size() ? paths[i] == original[i]
+                                         : juce::File (paths[i]).getFileName().getIntValue() == i + 1;
+        check (stable && likes == lexical,
+               "T2.1j Preserve all 9,921 original DAW slots, append 9922..21403 in order and keep likes lexical");
         int hits = 0, contentHits = 0;
         juce::File glowsticks;
         std::string source;
@@ -613,8 +703,8 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
             if (f.getFileName().startsWith ("0006_EoS - glowsticks"))
                 glowsticks = f;
         }
-        check (milkFiles.size() == 9921 && hits == milkFiles.size(),
-               "T2.1c lookupShippedPresetTags resolves 100% (9,921/9,921) of shipped .milk files on disk in O(log N)",
+        check (milkFiles.size() == 21403 && hits == milkFiles.size(),
+               "T2.1c lookupShippedPresetTags resolves 100% (21,403/21,403) of shipped .milk files on disk in O(log N)",
                "found=" + juce::String (milkFiles.size()) + " hits=" + juce::String (hits));
 
         check (contentHits == milkFiles.size() && contentHits > 0,
@@ -629,10 +719,11 @@ void testReq2Milkdrop18TagClassifierAndFilterUi (const juce::File& tempDir)
                && presetMatchesTagFilter (indexed, 0u, true),
                "T2.1d Exclude shipped preset 0006 and detect its feedback flash after renaming");
 
-        const std::array<std::pair<const char*, uint32_t>, 12> riskControls {{
-            { "0008_", 0u }, { "0017_", 0u }, { "0037_", kDefaultExclusions }, { "0049_", 0u }, { "0128_", 0u },
+        const std::array<std::pair<const char*, uint32_t>, 15> riskControls {{
+            { "0006_", kDefaultExclusions }, { "19999_", kExcludeFastColours }, { "21403_", kExcludeFlashes },
+            { "0008_", 0u }, { "0017_", 0u }, { "0037_", kDefaultExclusions }, { "0049_", kDefaultExclusions }, { "0128_", 0u },
             { "0023_", 0u }, { "0034_", 0u }, { "0052_", 0u }, { "0053_", 0u },
-            { "1187_", kDefaultExclusions }, { "2225_", kExcludeFlashes }, { "6224_", kExcludeFastColours }
+            { "1187_", kDefaultExclusions }, { "2225_", kExcludeFlashes }, { "6224_", kDefaultExclusions }
         }};
         bool controlsMatch = true;
         for (const auto& [prefix, expected] : riskControls)
@@ -1605,7 +1696,7 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                    "combined3ModulesMeanMs=" + juce::String (mean4kMs, 3));
         }
 
-        // T3.3: RecorderMonitor O(1) silence tracking across 60s wrap + MilkDrop 9,921-catalog O(1) cached filter parity
+        // T3.3: RecorderMonitor O(1) silence tracking across 60s wrap + MilkDrop 21,403-catalog O(1) cached filter parity
         {
             RecorderMonitor mon;
             mon.reset (4000.0); // 100 samples per bin (40 bins/sec)
@@ -1634,7 +1725,7 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
             check (recZeroOk,
                    "T3.3a RecorderMonitor::isHistoryAllZero() tracks partial transients and 2,400-bin 60s wrap in O(1)");
 
-            // Verify MilkDrop 9,921-entry default filter count (8,670 / 9,921) & instant cache invalidation
+            // Verify MilkDrop 21,403-entry default filter count (18,713 / 21,403) & instant cache invalidation
             const auto cwd = juce::File::getCurrentWorkingDirectory();
             const auto sourceRoot = cwd.getChildFile (juce::String::fromUTF8 (__FILE__)).getParentDirectory().getParentDirectory();
             auto presetsDir = sourceRoot.getChildFile ("assets/milkdrop_presets");
@@ -1668,12 +1759,12 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                     md.setPresetFilter (y2k::milkdrop::kDefaultExclusions, true, false, false);
                     const int restoredMatched = md.getFilteredPresetCount();
 
-                    check (defaultMatched == 8670
-                           && sumCounts == 8670 * 1000
-                           && allMatched == 9921
-                           && restoredMatched == 8670
+                    check (defaultMatched == 18713
+                           && sumCounts == 18713 * 1000
+                           && allMatched == 21403
+                           && restoredMatched == 18713
                            && query1000Ms < 25.0,
-                           "T3.3b MilkDrop 9,921-preset catalog preserves exact 8,670/9,921 default filter count and O(1) cached lookup",
+                           "T3.3b MilkDrop 21,403-preset catalog preserves exact 18,713/21,403 default filter count and O(1) cached lookup",
                            "default=" + juce::String (defaultMatched)
                                + " all=" + juce::String (allMatched)
                                + " 1000xMs=" + juce::String (query1000Ms, 3));

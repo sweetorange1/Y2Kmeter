@@ -4,6 +4,7 @@
 // ============================================================================
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/i18n/Localisation.h"
+#include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/WinWicImageLoader.h"
 
@@ -524,7 +525,7 @@ bool isSafeMilkdropPresetFileName (const juce::String& fileName)
         return false;
     if (! s.endsWithIgnoreCase (".milk"))
         return false;
-    if (s.contains ("..") || s.containsChar ('/') || s.containsChar ('\\') || s.containsChar (':'))
+    if (s.containsChar ('/') || s.containsChar ('\\') || s.containsChar (':'))
         return false;
     for (auto p = s.getCharPointer(); ! p.isEmpty();)
     {
@@ -532,7 +533,9 @@ bool isSafeMilkdropPresetFileName (const juce::String& fileName)
         if (ch < 0x20 || ch == 0x7f)
             return false;
     }
-    return true;
+    // Some shipped titles contain ellipses. Check the entire path above
+    // before querying the catalogue, since its lookup extracts the basename.
+    return ! s.contains ("..") || y2k::milkdrop::lookupShippedPresetTags (s.toStdString()) != 0;
 }
 
 bool isSafeDlcSkinFileName (const juce::String& fileName)

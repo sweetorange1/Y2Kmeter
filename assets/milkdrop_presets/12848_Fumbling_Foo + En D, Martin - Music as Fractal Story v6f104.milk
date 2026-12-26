@@ -1,0 +1,850 @@
+MILKDROP_PRESET_VERSION=201
+PSVERSION=4
+PSVERSION_WARP=4
+PSVERSION_COMP=4
+[preset00]
+fRating=5.000
+fGammaAdj=1.000
+fDecay=0.500
+fVideoEchoZoom=1.000
+fVideoEchoAlpha=0.500
+nVideoEchoOrientation=3
+nWaveMode=7
+bAdditiveWaves=1
+bWaveDots=0
+bWaveThick=0
+bModWaveAlphaByVolume=1
+bMaximizeWaveColor=0
+bTexWrap=0
+bDarkenCenter=0
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.001
+fWaveScale=1.157
+fWaveSmoothing=0.630
+fWaveParam=0.000
+fModWaveAlphaStart=0.710
+fModWaveAlphaEnd=1.300
+fWarpAnimSpeed=1.459
+fWarpScale=2.007
+fZoomExponent=1.00000
+fShader=0.000
+zoom=0.99990
+rot=0.00000
+cx=0.500
+cy=0.500
+dx=0.00500
+dy=0.00000
+warp=0.01000
+sx=0.99990
+sy=1.00000
+wave_r=0.650
+wave_g=0.650
+wave_b=0.650
+wave_x=0.500
+wave_y=0.500
+ob_size=0.000
+ob_r=0.000
+ob_g=0.100
+ob_b=1.000
+ob_a=1.000
+ib_size=0.000
+ib_r=0.000
+ib_g=0.000
+ib_b=0.000
+ib_a=0.000
+nMotionVectorsX=12.000
+nMotionVectorsY=9.000
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+b1n=0.000
+b2n=0.000
+b3n=0.000
+b1x=1.000
+b2x=1.000
+b3x=1.000
+b1ed=0.000
+wavecode_0_enabled=0
+wavecode_0_samples=512
+wavecode_0_sep=51
+wavecode_0_bSpectrum=1
+wavecode_0_bUseDots=1
+wavecode_0_bDrawThick=1
+wavecode_0_bAdditive=0
+wavecode_0_scaling=1.32735
+wavecode_0_smoothing=0.82000
+wavecode_0_r=1.000
+wavecode_0_g=1.000
+wavecode_0_b=3.000
+wavecode_0_a=1.000
+wave_0_per_point1=x = rand(1001)*.001;
+wave_0_per_point2=y = rand(1001)*.001;
+wave_0_per_point3=
+wave_0_per_point4=tm = time*.5 + sample*2;
+wave_0_per_point5=
+wave_0_per_point6=r = .5 + .5*sin(tm*1.132);
+wave_0_per_point7=g = .5 + .5*sin(tm*1.121);
+wave_0_per_point8=b = .5 + .5*sin(tm*1.187);
+wavecode_1_enabled=0
+wavecode_1_samples=512
+wavecode_1_sep=51
+wavecode_1_bSpectrum=1
+wavecode_1_bUseDots=1
+wavecode_1_bDrawThick=0
+wavecode_1_bAdditive=0
+wavecode_1_scaling=1.32735
+wavecode_1_smoothing=0.82000
+wavecode_1_r=1.000
+wavecode_1_g=1.000
+wavecode_1_b=3.000
+wavecode_1_a=1.000
+wave_1_per_point1=x = rand(1001)*.001;
+wave_1_per_point2=y = rand(1001)*.001;
+wave_1_per_point3=
+wave_1_per_point4=tm = time*.5 + sample*2;
+wave_1_per_point5=
+wave_1_per_point6=r = .5 + .5*sin(tm*1.132);
+wave_1_per_point7=g = .5 + .5*sin(tm*1.121);
+wave_1_per_point8=b = .5 + .5*sin(tm*1.187);
+wavecode_2_enabled=0
+wavecode_2_samples=512
+wavecode_2_sep=51
+wavecode_2_bSpectrum=0
+wavecode_2_bUseDots=1
+wavecode_2_bDrawThick=1
+wavecode_2_bAdditive=0
+wavecode_2_scaling=1.32735
+wavecode_2_smoothing=0.82000
+wavecode_2_r=1.000
+wavecode_2_g=1.000
+wavecode_2_b=3.000
+wavecode_2_a=1.000
+wave_2_per_point1=x = rand(1001)*.001;
+wave_2_per_point2=y = rand(1001)*.001;
+wave_2_per_point3=
+wave_2_per_point4=tm = time*.5 + sample*2;
+wave_2_per_point5=
+wave_2_per_point6=r = .5 + .5*sin(tm*1.132);
+wave_2_per_point7=g = .5 + .5*sin(tm*1.121);
+wave_2_per_point8=b = .5 + .5*sin(tm*1.187);
+wavecode_3_enabled=0
+wavecode_3_samples=16
+wavecode_3_sep=51
+wavecode_3_bSpectrum=0
+wavecode_3_bUseDots=1
+wavecode_3_bDrawThick=0
+wavecode_3_bAdditive=1
+wavecode_3_scaling=1.32735
+wavecode_3_smoothing=0.82000
+wavecode_3_r=1.000
+wavecode_3_g=1.000
+wavecode_3_b=3.000
+wavecode_3_a=1.000
+wave_3_per_point1=x = rand(1001)*.001;
+wave_3_per_point2=y = rand(1001)*.001;
+wave_3_per_point3=
+wave_3_per_point4=tm = time*.5 + sample*2;
+wave_3_per_point5=
+wave_3_per_point6=r = .5 + .5*sin(tm*1.132);
+wave_3_per_point7=g = .5 + .5*sin(tm*1.121);
+wave_3_per_point8=b = .5 + .5*sin(tm*1.187);
+shapecode_0_enabled=0
+shapecode_0_sides=54
+shapecode_0_additive=0
+shapecode_0_thickOutline=0
+shapecode_0_textured=1
+shapecode_0_num_inst=1
+shapecode_0_x=0.000
+shapecode_0_y=1.000
+shapecode_0_rad=0.49138
+shapecode_0_ang=1.57080
+shapecode_0_tex_ang=3.14159
+shapecode_0_tex_zoom=1.00000
+shapecode_0_r=1.000
+shapecode_0_g=1.000
+shapecode_0_b=1.000
+shapecode_0_a=1.000
+shapecode_0_r2=1.000
+shapecode_0_g2=1.000
+shapecode_0_b2=1.000
+shapecode_0_a2=0.000
+shapecode_0_border_r=1.000
+shapecode_0_border_g=1.000
+shapecode_0_border_b=1.000
+shapecode_0_border_a=0.000
+shape_0_per_frame1=//x = .33;
+shape_0_per_frame2=//y = .67;
+shape_0_per_frame3=
+shape_0_per_frame4=a_echo = (1.25 - .4*abs(q15) );
+shape_0_per_frame5=//a2_echo = 1.2 - abs(.2*q15);
+shape_0_per_frame6=
+shape_0_per_frame7=a = if(a_echo > 0, if(a_echo > 1, 1, a_echo), 0);
+shape_0_per_frame8=rad = sqrt(10*q14)*.5 + 100*q10;
+shapecode_1_enabled=0
+shapecode_1_sides=54
+shapecode_1_additive=0
+shapecode_1_thickOutline=0
+shapecode_1_textured=0
+shapecode_1_num_inst=1
+shapecode_1_x=0.500
+shapecode_1_y=0.500
+shapecode_1_rad=0.08195
+shapecode_1_ang=0.00000
+shapecode_1_tex_ang=0.00000
+shapecode_1_tex_zoom=1.00000
+shapecode_1_r=0.000
+shapecode_1_g=1.000
+shapecode_1_b=0.000
+shapecode_1_a=1.000
+shapecode_1_r2=0.000
+shapecode_1_g2=0.000
+shapecode_1_b2=0.000
+shapecode_1_a2=0.000
+shapecode_1_border_r=1.000
+shapecode_1_border_g=1.000
+shapecode_1_border_b=1.000
+shapecode_1_border_a=0.000
+shape_1_per_frame1=x=abs(q3 - .5);
+shape_1_per_frame2=y=abs(1-q4 + .5);
+shape_1_per_frame3=
+shape_1_per_frame4=r = abs(q20);
+shape_1_per_frame5=g = abs(q21);
+shape_1_per_frame6=b = abs(q22);
+shape_1_per_frame7=
+shape_1_per_frame8=rad = .05*pow(mid, .85);
+shapecode_2_enabled=0
+shapecode_2_sides=54
+shapecode_2_additive=0
+shapecode_2_thickOutline=0
+shapecode_2_textured=0
+shapecode_2_num_inst=1
+shapecode_2_x=0.500
+shapecode_2_y=0.500
+shapecode_2_rad=0.08195
+shapecode_2_ang=0.00000
+shapecode_2_tex_ang=0.00000
+shapecode_2_tex_zoom=1.00000
+shapecode_2_r=0.000
+shapecode_2_g=0.000
+shapecode_2_b=0.000
+shapecode_2_a=1.000
+shapecode_2_r2=0.000
+shapecode_2_g2=0.000
+shapecode_2_b2=0.000
+shapecode_2_a2=0.000
+shapecode_2_border_r=1.000
+shapecode_2_border_g=1.000
+shapecode_2_border_b=1.000
+shapecode_2_border_a=0.000
+shape_2_per_frame1=x=abs(q5 - .5);
+shape_2_per_frame2=y=abs(1-q6 + .5);
+shape_2_per_frame3=
+shape_2_per_frame4=rad = .1*pow(bass, .85);
+shapecode_3_enabled=0
+shapecode_3_sides=54
+shapecode_3_additive=0
+shapecode_3_thickOutline=0
+shapecode_3_textured=0
+shapecode_3_num_inst=1
+shapecode_3_x=0.500
+shapecode_3_y=0.500
+shapecode_3_rad=0.08195
+shapecode_3_ang=0.00000
+shapecode_3_tex_ang=0.00000
+shapecode_3_tex_zoom=1.00000
+shapecode_3_r=0.000
+shapecode_3_g=0.000
+shapecode_3_b=1.000
+shapecode_3_a=1.000
+shapecode_3_r2=0.000
+shapecode_3_g2=0.000
+shapecode_3_b2=0.000
+shapecode_3_a2=0.000
+shapecode_3_border_r=1.000
+shapecode_3_border_g=1.000
+shapecode_3_border_b=1.000
+shapecode_3_border_a=0.000
+shape_3_per_frame1=x=abs(q1 - .5);
+shape_3_per_frame2=y=abs(1-q2 + .5);
+shape_3_per_frame3=
+shape_3_per_frame4=r = (q23);
+shape_3_per_frame5=g = (q24);
+shape_3_per_frame6=b = (q25);
+shape_3_per_frame7=a = q19;
+shape_3_per_frame8=
+shape_3_per_frame9=rad = pow(bass, .85)*.05;
+per_frame_init_1=
+per_frame_init_2=//******** INITIALIZATION *********
+per_frame_init_3=//---------- some global vars, do not change -------------
+per_frame_init_4=//fps_ratio = 1/.91;//sqrt((1 + sqrt(5))/2);
+per_frame_init_5=avg = 0.01;
+per_frame_init_6=q7 = 1; //MyZoom
+per_frame_init_7=//q8 =  rand(2.0)-1.0; //fractal modifier
+per_frame_init_8=q8 = 1.000; //#
+per_frame_init_9=q16 = .999 + rand(1); //Tele ; rather fish eye
+per_frame_init_10=//q16 = 1; //#
+per_frame_init_11=q18 = rand(0.8)+.1; //brightness balance back/front
+per_frame_init_12=q30 = 1; //logarithmic Z-Dist storage; unused
+per_frame_init_13=q31 = 8192; //128;
+per_frame_init_14=start = 1; travel = 0; RotZ = 0; look = 0; slow = 0; t0 = time+3; lampx = .5; lampy = .5;
+per_frame_init_15=cran0 = rand(1);
+per_frame_init_16=n = 0; loop (10000, gmegabuf(n)=0; n=n+1; ); 
+per_frame_init_17=n = 0; loop (10000,  megabuf(n)=0; n=n+1; ); 
+per_frame_init_18=trelx = 0;  trely = 0; trelz = 0;
+per_frame_init_19=reg20 = 1; reg21 = 0; reg22 = 0; reg23 = 0; reg24 = 1; reg25 = 0; reg26 = 0; reg27 = 0; reg28 = 1;
+per_frame_init_20=
+per_frame_init_21=  dist2 = 1/pow(((1 + sqrt(5))/2), 36.5);
+per_frame_init_22=  square2 = 1/pow(((1 + sqrt(5))/2),5/.9); //(((1 + sqrt(5))/2));
+per_frame_init_23=
+per_frame_init_24=//Find random starting point
+per_frame_init_25=while (exec2(
+per_frame_init_26=  ran1 = rand(800)/100;  ran2 = rand(800)/100;  ran3 = rand(800)/100;
+per_frame_init_27=  PosX = rand(5)-2;   PosY = rand(5)-2;   PosZ = rand(5)-2; 
+per_frame_init_28=
+per_frame_init_29=//  PosX = 3.3; PosY = 2; PosZ = -2; ran1 = 0; ran2 = 0; ran3 = 0; //#
+per_frame_init_30=
+per_frame_init_31=  c1 = cos(ran1); c2 = cos(ran2); c3 = cos(ran3); 
+per_frame_init_32=  s1 = sin(ran1); s2 = sin(ran2); s3 = sin(ran3);
+per_frame_init_33=
+per_frame_init_34=  reg20 = c2*c1; reg21 = c2*s1; reg22 = -s2;
+per_frame_init_35=  reg23 = s3*s2*c1 - c3*s1; reg24 = s3*s2*s1 + c3*c1; reg25 = s3*c2;
+per_frame_init_36=  reg26 = c3*s2*c1 + s3*s1; reg27 = c3*s2*s1 - s3*c1; reg28 = c3*c2;
+per_frame_init_37=
+per_frame_init_38=  //***********BOT*************
+per_frame_init_39=  //Coord. Trans. must exactly match def in warp S. !!!!
+per_frame_init_40=  dist = dist2;
+per_frame_init_41=  square = square2; //(((1 + sqrt(5))/2));
+per_frame_init_42=  while (exec2(
+per_frame_init_43=    uvx = reg26*dist/q7; uvy = reg27*dist/q7; uvz = reg28*dist/q7;
+per_frame_init_44=    uvx += PosX; uvy += PosY; uvz += PosZ;
+per_frame_init_45=    uvx = 8.0*((uvx/8+30.5 - int(uvx/8+30.5))-.5);
+per_frame_init_46=    uvy = 8.0*((uvy/8+30.5 - int(uvy/8+30.5))-.5);
+per_frame_init_47=    uvz = 8.0*((uvz/8+30.5 - int(uvz/8+30.5))-.5);
+per_frame_init_48=    uvx0 = uvx+q8; uvy0 = uvy+q8; uvz0 = uvz+q8;
+per_frame_init_49=    loop (7+1,
+per_frame_init_50=      uvx = if (uvx > 1, 2-uvx, if(uvx < -1, -2-uvx, uvx));
+per_frame_init_51=      uvy = if (uvy > 1, 2-uvy, if(uvy < -1, -2-uvy, uvy));
+per_frame_init_52=      uvz = if (uvz > 1, 2-uvz, if(uvz < -1, -2-uvz, uvz));
+per_frame_init_53=      slen = uvx*uvx + uvy*uvy + uvz*uvz;
+per_frame_init_54=      uvx = if (slen < 0.25, uvx*4, if (slen < 1, uvx/slen, uvx)) *2.6 + uvx0; 
+per_frame_init_55=      uvy = if (slen < 0.25, uvy*4, if (slen < 1, uvy/slen, uvy)) *2.6 + uvy0; 
+per_frame_init_56=      uvz = if (slen < 0.25, uvz*4, if (slen < 1, uvz/slen, uvz)) *2.6 + uvz0; 
+per_frame_init_57=    );
+per_frame_init_58=    len = sqrt(uvx*uvx + uvy*uvy + uvz*uvz);
+per_frame_init_59=    dist *= 1.1;
+per_frame_init_60=  ,(dist < square)*(len > 30)));
+per_frame_init_61=,(dist < .06))); //end while
+per_frame_init_62=
+per_frame_1=q15 = avg;
+per_frame_2=//q15 = sign(q15)*pow(abs(q15), .9);
+per_frame_3=
+per_frame_4=fps_ = .0 * fps_ + fps; 
+per_frame_5=dec_s = 1-1/fps_;
+per_frame_6=beat = (time >  (t0+3)); t0 = if(beat, time, t0);
+per_frame_7=
+per_frame_8=speed = (.2*dist_) * (2*avg + 1) *(1-(slow/pow(((1 + sqrt(5))/2), 200/3))); //#
+per_frame_9=ds = ds * dec_s + (1-dec_s)*speed*.25/fps_; 
+per_frame_10=RotZ = if (RotZ==0,beat*(rand(100)<20*travel)*(rand(10)/10-.3),
+per_frame_11=                   bnot(beat*(rand(100)<30))*RotZ);
+per_frame_12=slow = if (bnot(slow), beat*(rand(1000*avg)<6), bnot(beat*(rand(100)<50)));
+per_frame_13=look = if (bnot(look), beat*(rand(1000*speed)<12), bnot(beat*(rand(100)<50)));
+per_frame_14=
+per_frame_15=//Lamp View
+per_frame_16=lx = if (beat,rand(150)/200+.15,lx);
+per_frame_17=ly = if (beat,rand(150)/200+.15,ly);
+per_frame_18=lampx = lampx * dec_s + (1-dec_s)*if (look,lx,0.5);
+per_frame_19=lampy = lampy * dec_s + (1-dec_s)*if (look,ly,0.5);
+per_frame_20=q1 = lampx; q2 = lampy;
+per_frame_21=
+per_frame_22=//Position 
+per_frame_23=DirX= reg26; DirY= reg27; DirZ = reg28;
+per_frame_24=PosX = PosX + ds*DirX ; PosY = PosY + ds*DirY; PosZ = PosZ + ds*DirZ; 
+per_frame_25=q4 = PosX; q5 = PosY; q6 = PosZ;
+per_frame_26=
+per_frame_27=angchg = (.2-dist_)*(dist_ < .2)*2;
+per_frame_28=travel = if (angchg > 0,0,travel+ds);
+per_frame_29=v1 = v1 *dec_s + (1-dec_s)* RotZ * ds;
+per_frame_30=v2 = v2 *dec_s + (1-dec_s)*angchg *xslope/fps_;
+per_frame_31=v3 = v3 *dec_s + (1-dec_s)*(angchg *yslope/fps_ + 2*v1);
+per_frame_32=//v2 = .008;
+per_frame_33=//push old RotMat
+per_frame_34=reg30 =reg20; reg31 =reg21; reg32 =reg22; 
+per_frame_35=reg33 =reg23; reg34 =reg24; reg35 =reg25; 
+per_frame_36=reg36 =reg26; reg37 =reg27; reg38 =reg28; 
+per_frame_37=//q8 = (reg20 + reg21 + reg22 + reg23 + reg24 + reg25 + reg26 + reg27 + reg28)/9;
+per_frame_38=
+per_frame_39=square = 1/pow(((1 + sqrt(5))/2), 10/3);//2.02002//1.08/(((1 + sqrt(5))/2));
+per_frame_40=tmpdist = 1/pow(((1 + sqrt(5))/2), 36.5);
+per_frame_41=n = 0; avg = 0;
+per_frame_42=loop (8,
+per_frame_43=  n = n+1;
+per_frame_44=  //new Rot. Mat for infinitesimal angles
+per_frame_45=  ran1 = rand(100)/100;
+per_frame_46=  ran2 = rand(100)/200-.25;
+per_frame_47=  tx = cos(n*1.57079632679489661923132169164+ran2) * (n <= 4)*ran1; ty = sin(n*1.57079632679489661923132169164+ran2) * (n <= 4)*ran1;
+per_frame_48=  c1 = cos(v1); c2 = cos(v2+ty); c3 = cos(v3+tx); 
+per_frame_49=  s1 = sin(v1); s2 = sin(v2+ty); s3 = sin(v3+tx);
+per_frame_50=  reg10 = c2*c1; reg11 = c2*s1; reg12 = -s2;
+per_frame_51=  reg13 = s3*s2*c1 - c3*s1; reg14 = s3*s2*s1 + c3*c1; reg15 = s3*c2;
+per_frame_52=  reg16 = c3*s2*c1 + s3*s1; reg17 = c3*s2*s1 - s3*c1; reg18 = c3*c2;
+per_frame_53=
+per_frame_54=  //pop old RotMat
+per_frame_55=  reg20 =reg30; reg21 =reg31; reg22 =reg32; 
+per_frame_56=  reg23 =reg33; reg24 =reg34; reg25 =reg35; 
+per_frame_57=  reg26 =reg36; reg27 =reg37; reg28 =reg38; 
+per_frame_58=
+per_frame_59=  //Multiply new RotMat by old one
+per_frame_60=  q20 = reg10*reg20 + reg11*reg23 + reg12*reg26;
+per_frame_61=  q21 = reg10*reg21 + reg11*reg24 + reg12*reg27;
+per_frame_62=  q22 = reg10*reg22 + reg11*reg25 + reg12*reg28;
+per_frame_63=  q23 = reg13*reg20 + reg14*reg23 + reg15*reg26;
+per_frame_64=  q24 = reg13*reg21 + reg14*reg24 + reg15*reg27;
+per_frame_65=  q25 = reg13*reg22 + reg14*reg25 + reg15*reg28;
+per_frame_66=  q26 = reg16*reg20 + reg17*reg23 + reg18*reg26;
+per_frame_67=  q27 = reg16*reg21 + reg17*reg24 + reg18*reg27;
+per_frame_68=  q28 = reg16*reg22 + reg17*reg25 + reg18*reg28;
+per_frame_69=
+per_frame_70=  reg20 =q20; reg21 =q21; reg22 =q22;
+per_frame_71=  reg23 =q23; reg24 =q24; reg25 =q25;
+per_frame_72=  reg26 =q26; reg27 =q27; reg28 =q28;
+per_frame_73=
+per_frame_74=  //***********BOT*************
+per_frame_75=  //Coord. Trans. must exactly match def in warp S. !!!!
+per_frame_76=  dist = tmpdist;
+per_frame_77=  while (exec2(
+per_frame_78=    uvx = reg26*dist/q7; uvy = reg27*dist/q7; uvz = reg28*dist/q7;
+per_frame_79=    uvx += PosX; uvy += PosY; uvz += PosZ;
+per_frame_80=    uvx = 8.0*((uvx/8+30.5 - int(uvx/8+30.5))-.5);
+per_frame_81=    uvy = 8.0*((uvy/8+30.5 - int(uvy/8+30.5))-.5);
+per_frame_82=    uvz = 8.0*((uvz/8+30.5 - int(uvz/8+30.5))-.5);
+per_frame_83=    uvx0 = uvx+q8; uvy0 = uvy+q8; uvz0 = uvz+q8;
+per_frame_84=    loop (7+1,
+per_frame_85=      uvx = if (uvx > 1, 2-uvx, if(uvx < -1, -2-uvx, uvx));
+per_frame_86=      uvy = if (uvy > 1, 2-uvy, if(uvy < -1, -2-uvy, uvy));
+per_frame_87=      uvz = if (uvz > 1, 2-uvz, if(uvz < -1, -2-uvz, uvz));
+per_frame_88=      slen = uvx*uvx + uvy*uvy + uvz*uvz;
+per_frame_89=      uvx = if (slen < 0.25, uvx*4, if (slen < 1, uvx/slen, uvx)) *2.6 + uvx0; 
+per_frame_90=      uvy = if (slen < 0.25, uvy*4, if (slen < 1, uvy/slen, uvy)) *2.6 + uvy0; 
+per_frame_91=      uvz = if (slen < 0.25, uvz*4, if (slen < 1, uvz/slen, uvz)) *2.6 + uvz0; 
+per_frame_92=    );
+per_frame_93=    len = sqrt(uvx*uvx + uvy*uvy + uvz*uvz);
+per_frame_94=    dist *= 1.1;
+per_frame_95=  ,(dist < (square))*(len > 30)));
+per_frame_96=  megabuf(n) = megabuf(n)*dec_s + (1-dec_s)*dist; //stores the 4 trial points
+per_frame_97=  avg = avg+abs(megabuf(n)/8);
+per_frame_98=); //end loop 5
+per_frame_99=
+per_frame_100=n = 0; avg = 0; loop (8, n=n+1; avg = avg+abs(megabuf(n)/8));
+per_frame_101=
+per_frame_102=xslope = min(max(2/avg*(megabuf(1)-megabuf(3)),-3),3);
+per_frame_103=yslope = min(max(2/avg*(megabuf(4)-megabuf(2)),-3),3);
+per_frame_104=monitor = avg;
+per_frame_105=dist_ = dist_*dec_s + (1-dec_s)*dist;
+per_frame_106=
+per_frame_107=q10 = 1*ds; //compensation of lin. movement in GetDist and zoom uv
+per_frame_108=q14 = 1*abs(ds) + 2*(abs(v1) + abs(v2) + abs(v3)) + 1.0/255 + start*.05; 
+per_frame_109=//q7 = (-reg21);
+per_frame_110=//q7 = .5*(1.11 + reg24);
+per_frame_111=q19 = speed;//.6 + .4*sin(time*.02+cran0*6); //brightness backgd
+per_frame_112=start = start * .9;
+per_frame_113=q11 = v1; q12 = v2; q13 = v3;
+per_frame_114=//forward comp. of Rotation
+per_frame_115=
+per_frame_116=q3 = reg20;
+per_frame_117=q18 = reg21;
+per_frame_118=q9 = reg22;
+per_frame_119=q1 = reg23; //q22
+per_frame_120=q17 = reg24;
+per_frame_121=q16 = reg25;
+per_frame_122=q29 = reg26;
+per_frame_123=q2 = reg27;
+per_frame_124=q32 = reg28;
+per_frame_125=
+per_frame_126=//monitor = ( 1.4 + q3);
+per_frame_127=//monitor = q9;
+per_frame_128=monitor = q4;
+per_frame_129=//monitor = 1.15*q15;
+per_frame_130=//monitor = 1 - 3*q17;
+per_frame_131=//monitor = 2.5 + 2*q29;
+per_frame_132=//monitor = -1.5 + 3*q32;
+per_frame_133=//monitor = .7*(3.5 - (q22 + q25 + q28));
+per_pixel_1= warp = 0.0; zoom = 1 + .001*q19; dx = -q12/(2 - 1*q19)*(1-0*pow(x-.5,2)); dy = q13/(2 - 1*q19)*(1-0*pow(y-.5,2)); rot =q11;
+warp_1=`sampler sampler_pw_noise_mq;
+warp_2=`static float dist, len, struc; static float2 uv0, uv1; static float3 uv2; static float4 box, box2;
+warp_3=`static const float3x3 RotMat = float3x3(q20,q21,q22,q23,q24,q25,q26,q27,q28);
+warp_4=`
+warp_5=`static const float3 CamPos = float3(q4,q5,q6);
+warp_6=`static const float myzoom =  .4*(q17 + 1.5),  res = 70 + 30*q18, res2 = 150 + 50*q9, tele = 3.5 + 1.5*q2;
+warp_7=`static const float change = q14, sustain = .9 - change, ds = q10, tic8 = 1.0/255, ffac = 1;
+warp_8=`static const float limit = 10 + 2*sign(q3)*sqrt(abs(q3));
+warp_9=`
+warp_10=`float2 fstep2 (float2 xy) {return 1.0/res*round(res*xy);}
+warp_11=`
+warp_12=`float GetDist(float2 uvi) {float2 tmp; tmp = fstep2(tex2D (sampler_pc_main, uvi).gb); 
+warp_13=`  return 1-(tmp.y + .6/res2*(tmp.x-1));}
+warp_14=`
+warp_15=`float2 PutDist(float x) {float tmp; tmp = fstep2(1-x);
+warp_16=`  return (float2(res2*((1-x)-tmp)+0.8,tmp));}
+warp_17=`
+warp_18=`float MinDist (float2 uvi) 
+warp_19=`{
+warp_20=`   float tmp; float4 nb; float4 nb2; float2 pix;
+warp_21=`   pix = texsize.zw*(1.0+length(uvi-0.5)*1);   
+warp_22=`   nb.x = GetDist(uvi+pix*float2(-1,-1));   nb.y = GetDist(uvi+pix*float2(1,-1));
+warp_23=`   nb.z = GetDist(uvi+pix*float2(1,1));     nb.w = GetDist(uvi+pix*float2(-1,1));         
+warp_24=`   nb2.x = GetDist(uvi+pix*float2(0,-1));   nb2.y = GetDist(uvi+pix*float2(1,0));          
+warp_25=`   nb2.z = GetDist(uvi+pix*float2(0,1));    nb2.w = GetDist(uvi+pix*float2(-1,0));
+warp_26=`   //Eo.S. more efficient usage of min to get min value of all 8 GetDist() calls, removes 11ALU
+warp_27=`   nb = min( nb, nb2 );
+warp_28=`   nb.xy = min( nb.xy, nb.zw );
+warp_29=`   tmp =min( nb.x, nb.y );
+warp_30=`   return min(tmp, GetDist(uvi));
+warp_31=`}
+warp_32=`
+warp_33=`float3 Get1 (float2 uvi, float uvn) {return lerp (GetPixel(uvi), GetBlur1(uvi), tex3D(sampler_noisevol_hq, uvn));} 
+warp_34=`
+warp_35=`
+warp_36=`
+warp_37=`
+warp_38=`//----------------------------------------------------------------------------------------------
+warp_39=`float4 mbox (float3 uvi, float3 uvn) {float3 zz, zz0, zz1; float tmp, li;
+warp_40=`  zz0 = uvi; zz = uvi * float3 (1,1,1); int iterations = 8 - (dist>.8); float square = 1.1; float golden = 1/pow(((1 + sqrt(5))/2), 1);
+warp_41=`
+warp_42=`     uvi = (tex3D(sampler_noisevol_hq, frac(uvn/(8 - 3*q17)) ) * -.5);
+warp_43=`     uvn = reflect(uvn, uvi);
+warp_44=`
+warp_45=`     zz = (tex3D (sampler_noisevol_hq, frac(zz0/(8 - 3*q17)) ) * -.5);
+warp_46=`     zz0 = reflect(zz0, zz);
+warp_47=`
+warp_48=`     zz1 = reflect(uvi, refract(tan(-uvi)/2, tan(-zz0)/2, cos(zz)));   
+warp_49=`
+warp_50=`//     zz1 = reflect(uvi, refract(tan(-(tex3D(sampler_noisevol_hq, frac(-uvn/(6 - 5*q7)) ) * -.5)), tan(-reflect(zz0, zz)), cos((tex3D (sampler_noisevol_hq, frac(-zz0/(6 - 5*q7)) ) * -.5))));   
+warp_51=`
+warp_52=`  for (int n = -7; n <= 0; n++) 
+warp_53=`  {
+warp_54=`
+warp_55=`     uvi = (tex3D(sampler_noisevol_hq, frac(-uvn/(7 + 1*q1)) ) * -.5);
+warp_56=`     uvn = square*reflect(uvn/square, uvi);
+warp_57=`
+warp_58=`     zz = (tex3D (sampler_noisevol_hq, frac(-zz0/(7 + 1*q29)) ) * -.5);
+warp_59=`     zz0 = square*reflect(-zz0/square, zz);
+warp_60=`
+warp_61=`     zz1 = reflect(reflect(zz1/square, refract(tan((-uvi))/2, tan((-zz0))/2, acos(zz)))/square, refract(tan((tex3D(sampler_noisevol_hq, frac(-uvn/(8)) ) * -.5))/2, tan(reflect(zz0, zz))/2, cos((tex3D (sampler_noisevol_hq, frac(-zz0/(8)) ) * -.5)).zxy));   
+warp_62=`
+warp_63=`     uvi = (tex3D(sampler_noisevol_hq, frac(-uvn/(7 + 1*q16)) ) * -.5);
+warp_64=`     uvn = square*reflect(uvn/square, uvi.zxy);
+warp_65=`
+warp_66=`     zz = (tex3D (sampler_noisevol_hq, frac(-zz0/(7 + 1*q32)) ) * -.5);
+warp_67=`     zz0 = square*reflect(-zz0/square, zz.zxy);
+warp_68=`
+warp_69=`     zz1 = reflect(reflect(zz1/square, refract(tan((-uvi))/2, tan((-zz0))/2, acos(zz)))/square, refract(tan((tex3D(sampler_noisevol_hq, frac(-uvn/(8)) ) * -.5))/2, tan(reflect(zz0, zz))/2, cos(tex3D (sampler_noisevol_hq, frac(-zz0/(8)) ) * -.5)).zxy);   
+warp_70=`  }
+warp_71=`
+warp_72=`
+warp_73=`return float4((zz*golden + ((zz1) % (zz) )*(1-golden))*limit, length( (zz1*limit) ));}
+warp_74=`//----------------------------------------------------------------------------------------------
+warp_75=`
+warp_76=`
+warp_77=`
+warp_78=`
+warp_79=`//----------------------------------------------------------------------------------------------
+warp_80=`float4 mbox_b (float3 uvi, float3 uvn) {float3 zz, zz0, zz1; float tmp, li;
+warp_81=`  zz0 = uvi; zz = uvi * float3 (1,1,1); int iterations = 8 - (dist>.8); float square = 1.1; float golden = 1/pow(((1 + sqrt(5))/2), 1);
+warp_82=`
+warp_83=`     uvi = (tex3D(sampler_noisevol_hq, frac(uvn/(8 - 3*q17)) ) * -.5);
+warp_84=`     uvn = reflect(uvn, uvi);
+warp_85=`
+warp_86=`     zz = (tex3D (sampler_noisevol_hq, frac(zz0/(8 - 3*q17)) ) * -.5);
+warp_87=`     zz0 = reflect(zz0, zz);
+warp_88=`
+warp_89=`     zz1 = reflect(uvi, refract(tan(-uvi)/2, tan(-zz0)/2, cos(zz)));   
+warp_90=`
+warp_91=`//     zz1 = reflect(uvi, refract(tan(-(tex3D(sampler_noisevol_hq, frac(-uvn/(6 - 5*q7)) ) * -.5)), tan(-reflect(zz0, zz)), cos((tex3D (sampler_noisevol_hq, frac(-zz0/(6 - 5*q7)) ) * -.5))));   
+warp_92=`
+warp_93=`  for (int n = -7; n <= 0; n++) 
+warp_94=`  {
+warp_95=`
+warp_96=`     uvi = (tex3D(sampler_noisevol_hq, frac(-uvn/(7 + 1*q3)) ) * -.5);
+warp_97=`     uvn = square*reflect(uvn/square, uvi);
+warp_98=`
+warp_99=`     zz = (tex3D (sampler_noisevol_hq, frac(-zz0/(7 + 1*q18)) ) * -.5);
+warp_100=`     zz0 = square*reflect(-zz0/square, zz);
+warp_101=`
+warp_102=`     zz1 = reflect(reflect(zz1/square, refract(tan((-uvi))/2, tan((-zz0))/2, cos(zz)))/square, refract(tan((tex3D(sampler_noisevol_hq, frac(-uvn/(8)) ) * -.5))/2, tan(reflect(zz0, zz))/2, acos((tex3D (sampler_noisevol_hq, frac(-zz0/(8)) ) * -.5)).zxy));   
+warp_103=`
+warp_104=`     uvi = (tex3D(sampler_noisevol_hq, frac(-uvn/(7 + 1*q9)) ) * -.5);
+warp_105=`     uvn = square*reflect(uvn/square, uvi.zxy);
+warp_106=`
+warp_107=`     zz = (tex3D (sampler_noisevol_hq, frac(-zz0/(7 + 1*q2)) ) * -.5);
+warp_108=`     zz0 = square*reflect(-zz0/square, zz.zxy);
+warp_109=`
+warp_110=`   zz1 = reflect(reflect(zz1/square, refract(tan((-uvi))/2, tan((-zz0))/2, acos(zz)))/square, refract(tan((tex3D(sampler_noisevol_hq, frac(-uvn/(8)) ) * -.5))/2, tan(reflect(zz0, zz))/2, cos((tex3D (sampler_noisevol_hq, frac(-zz0/(8)) ) * -.5))).zxy);   
+warp_111=`   }
+warp_112=`
+warp_113=`
+warp_114=`return float4(zz*limit, length( (zz1*limit) ));}
+warp_115=`//----------------------------------------------------------------------------------------------
+warp_116=`
+warp_117=`
+warp_118=`
+warp_119=`
+warp_120=`shader_body {uv0 = uv_orig; float2 uv_echo = uv;
+warp_121=`//uv = (uv-.5)*(1-ds/(1-GetPixel(uv).b)) + .5;
+warp_122=`uv1 = (uv0-.5)*aspect.xy*tele;
+warp_123=`float3 noise = frac(mbox_b(GetPixel(uv),rand_frame.xyz).zxy - 1); 
+warp_124=`   if (length(noise) > 32/255 ) 
+warp_125=`   {
+warp_126=`       float3 noiseBiased = noise + 0*float3(-0.01, -0.01, -0.01 );
+warp_127=`      //Eo.S. combine the subtraction on noise to a single float3 
+warp_128=`      //to ensure compiler does the subtraction in a single ALU
+warp_129=`      dist = MinDist( (noiseBiased.yz) * -0.000 + uv_echo ) +  .00005*(noiseBiased.g*(-.1*((q23) + (q24)) + .6) + noiseBiased.b*(-.1*((q26) + (q27)) + .6 ));
+warp_130=`   }    
+warp_131=`   else {dist = .0001*noise.r*(-.1*(q20 + q21) + .6);}
+warp_132=`//float tdist = (min(dist, GetDist(uv))  - ds*.1);
+warp_133=`dist = (min(dist, GetDist(uv))  - ds*.1);
+warp_134=`
+warp_135=`//float3 dist2 = frac(pow(dist, 3) + pow(dist,2)) + dist;
+warp_136=`float tdist = frac(pow(dist, 3) + pow(dist,2)) + dist;
+warp_137=`uv2.xyz = mul(float3(uv1*tdist,tdist-.0)/myzoom,RotMat)+CamPos;
+warp_138=`uv2 = (frac(uv2/8.0+.5)-.5)*8.0;
+warp_139=`box = mbox (uv2, tex2D (sampler_pw_main, uv ));
+warp_140=`float4 box2 = mbox_b (uv2, tex2D (sampler_pw_main,uv));
+warp_141=`//box2 = mbox (uv2, tex2D (sampler_pw_main,uv));
+warp_142=`float4 box3 = frac(mbox (uv2, tex2D (sampler_pw_main,uv)));
+warp_143=`float4 box4 = frac(mbox_b (uv2, tex2D (sampler_pw_main,uv)));
+warp_144=`len = (length((box)));
+warp_145=`struc = length(mbox (uv2, tex2D (sampler_pw_main, uv )))/limit;
+warp_146=`
+warp_147=`float3 ret1 = tex2D (sampler_pw_main,uv);
+warp_148=`float3 ret2 = box4.xyz;
+warp_149=`
+warp_150=`if ( struc < abs(.7*sin(exp2((pow(125*q10, 1.5)))*(dist - .1))  ) ){
+warp_151=` ret1.r = (1-sustain)*(.64*struc*limit)+sustain*.75*(Get1(uv, box3.w)); ret1.gb =  PutDist(dist); } 
+warp_152=` else {
+warp_153=`  ret1 = (box3.xyz*(-.1*(-1*q17 + 1.4)*clamp(float3( (box.x + .01*box.x*bass), (box.y + .01*box.y*mid), (box.z + .01*box.z*treb) ), -50, 100 ) )*pow(sustain, 1/3)/3
+warp_154=`                         + .1*(1.4 - 1*q25)*clamp(log(float3(abs(box.r + .005*box.r*(1.15)*( bass_att)), 
+warp_155=`                                     abs(box.g + .005*box.g*(1.15)*( mid_att)), 
+warp_156=`                                     abs(box.b + .005*box.b*(1.15)*( treb_att)) )), -50, 99));
+warp_157=`//                         + .02*float3(abs(box.r), 
+warp_158=`//                                     abs(box.g ), 
+warp_159=`//                                     abs(box.b ) );
+warp_160=`
+warp_161=`
+warp_162=`
+warp_163=`// if ( length( (box.rgb) >= ( box3.rgb/(dist + (.000001)) ) ) ) { 
+warp_164=`
+warp_165=`//box2 = mbox_b (uv2, ret1);
+warp_166=`//box4 = frac(mbox_b (uv2, ret1));
+warp_167=`  ret1 = (box4.xyz*(-.1*(-1*q17 + 1.4)*clamp(float3( (box2.x), (box2.y), box2.z), -50,99.9 ) )*pow(sustain, 1/3)/3
+warp_168=`                         + .1*(1.4 - 1*q25)*clamp(log(float3(abs(box2.r + .0094*box.r*(1.15)*( bass_att)), 
+warp_169=`                                     abs(box2.g + .0094*box.g*(1.15)*( mid_att)), 
+warp_170=`                                     abs(box2.b + .0094*box.b*(1.15)*( treb_att)) )), -50, 99.9))
+warp_171=`                         + clamp(.0333*float3(abs(box2.r), 
+warp_172=`                                     abs(box2.g ), 
+warp_173=`                                     abs(box2.b )  ), 0, 1);
+warp_174=`
+warp_175=`box = mbox (uv2, ret1);
+warp_176=`box3 = frac(mbox (uv2, ret1));
+warp_177=`if( ( length(box) < abs(.7*limit*sin(exp2((pow(125*q10, 1.5)))*(dist - .1)))  ) && lum( (box3.rgb) >= ( box.rgb/(dist + (.000001)) ) > 0) ) {
+warp_178=` ret1 = -.000001*(ret1%(float3( (length((box3.x ))), 
+warp_179=`                           (length((box3.y ))), 
+warp_180=`                           (length((box3.z ))) ) ) ) + 1.000001*ret1;};
+warp_181=`
+warp_182=`};
+warp_183=`
+warp_184=`
+warp_185=`ret = ret1;
+warp_186=`}
+comp_1=`#define sat saturate
+comp_2=`sampler sampler_pw_noise_lq;
+comp_3=`sampler sampler_pw_noise_hq;
+comp_4=`static const int anz = 31;
+comp_5=`static const float2 moonpos = .5;
+comp_6=`static const float2 hor = texsize.zw*float2(1,0);
+comp_7=`static const float2 ver = texsize.zw*float2(1,0).yx;
+comp_8=`float3 Get1 (float2 uvi, float par);
+comp_9=`static const float2 pix = texsize.zw;
+comp_10=`
+comp_11=`static float3 dz, glow, tmp, lamp, dist, bdist, b2dist, dist_c, cloud, inten, z;
+comp_12=`static float2 uv1,uv2, uv3, uv4, uva, uv_foo, dz2;
+comp_13=`static float z1, z0, dx, dy, radi, limit;
+comp_14=`
+comp_15=`static const float3 CamPos = float3(q4,q5,q6);
+comp_16=`static const float myzoom = q7;
+comp_17=`static const float3x3 RotMat = float3x3(q20,q21,q22,q23,q24,q25,q26,q27,q28);
+comp_18=`static const float3 col_struc =  float3(1,.7,.3) + .2*(rand_preset.xyz-.5);
+comp_19=`
+comp_20=`float3 GetBlurX (float2 uvi, float2 uvk, float2 uvj) {return lerp (GetPixel(uvi), GetPixel(uvk), GetPixel(uvj) );}
+comp_21=`float3 GetBlurY (float2 uvi, float3 uvj) {return tex3D(sampler_noisevol_hq, sin(.5*M_PI*atan2(uvj, tex3D(sampler_noisevol_hq, GetPixel(uvi)))));}
+comp_22=`float3 GetBlurZ (float3 uvi, float3 uvj, float3 uvk) {return (refract(sin(M_PI*uvi),sin(M_PI*uvj),sin(M_PI*uvk)) );}
+comp_23=`float3 GetDist(float2 uvi)   {return 1-tex2D(sampler_fw_main, uvi);}
+comp_24=`float3 GetDistB(float2 uvi)  {return 1-GetBlur1(uvi);}
+comp_25=`float3 GetDistB2(float2 uvi) {return 1-GetBlur2(uvi);}
+comp_26=`
+comp_27=`float3 ColorTransformH( float3 color, float hueAdjust ){
+comp_28=`
+comp_29=`    float3  kRGBToYPrime = float3 (0.299, 0.587, 0.114);
+comp_30=`    float3  kRGBToI      = float3 (0.596, -0.275, -0.321);
+comp_31=`    float3  kRGBToQ      = float3 (0.212, -0.523, 0.311);
+comp_32=`
+comp_33=`    float3  kYIQToR     = float3 (1.0, 0.956, 0.621);
+comp_34=`    float3  kYIQToG     = float3 (1.0, -0.272, -0.647);
+comp_35=`    float3  kYIQToB     = float3 (1.0, -1.107, 1.704);
+comp_36=`
+comp_37=`    float   YPrime  = dot (color, kRGBToYPrime);
+comp_38=`    float   I       = dot (color, kRGBToI);
+comp_39=`    float   Q       = dot (color, kRGBToQ);
+comp_40=`    float   hue     = atan2 (Q, I);
+comp_41=`    float   chroma  = sqrt (I * I + Q * Q);
+comp_42=`
+comp_43=`    hue += hueAdjust;
+comp_44=`
+comp_45=`    Q = chroma * sin (hue);
+comp_46=`    I = chroma * cos (hue);
+comp_47=`
+comp_48=`    float3    yIQ   = float3 (YPrime, I, Q);
+comp_49=`
+comp_50=`    return float3( dot (yIQ, kYIQToR), dot (yIQ, kYIQToG), dot (yIQ, kYIQToB) );
+comp_51=`
+comp_52=`}// https://gist.github.com/mairod/a75e7b44f68110e1576d77419d608786
+comp_53=`
+comp_54=`float4 mbox4 (float3 uvw) {float3 tmp, zz1, zz2, zz3; float li;
+comp_55=`  zz1 = uvw; zz2 = zz1-1 + sin(.1*q4); zz3 = tex3D(sampler_noisevol_hq, zz2 + sin(.1*q6) ); li=0; limit = 10;
+comp_56=`  for (int n = 0; n <= 2; n++) {
+comp_57=`    tmp = dot(zz3,zz1); 
+comp_58=`    if lum(tmp >= zz1) {zz1 = cross(zz3, zz1); li=limit;} else if lum(tmp <= zz2) {zz1 = refract((zz1), (tmp), (zz3));}
+comp_59=`    zz1 = (2.6*zz1 + zz3);}
+comp_60=`  return float4(zz1,li)/3;}
+comp_61=`
+comp_62=`float3 MinDistB (float2 uvi) { //##nicht ideal
+comp_63=`//  tmp = GetBlurY(uvi, GetPixel(uvi));
+comp_64=`  tmp = atan2( GetPixel(uvi), GetBlurY(uvi, GetPixel(uvi)) ) ;
+comp_65=`  return (tmp);}
+comp_66=`
+comp_67=`float3 noise4 (float2 uvi) { float3 n1,n2,n3,n4,zz2; zz2 = 0.008*time;
+comp_68=`  n1 = (tex2D(sampler_pw_main, frac(uvi)));
+comp_69=`  n2 = (tex2D(sampler_pw_main, frac(uvi*2+zz2)));
+comp_70=`  n3 = (tex2D(sampler_pw_main, frac(uvi*4+2*zz2)));
+comp_71=`  n4 = (tex2D(sampler_pw_main, frac(uvi*8+4*zz2)));
+comp_72=`  return n1 + n2/2 + n3/4 + n4/8;}
+comp_73=`
+comp_74=`float3 shadow (float2 uvi, float3 dark) {uvi = frac(uvi); int n; float3 dx = 1; float2 uvc=uvi;
+comp_75=`  n = 1;
+comp_76=`  while ( (n <= 3)) 
+comp_77=`     {dx = dx + n*lum(GetPixel(uvi)); 
+comp_78=`      dark = dark + sqrt(ColorTransformH(float3(dx.x, dx.y, dx.z), q17)); 
+comp_79=`      dx += (GetPixel(uvc)) * (-1 + 2*GetBlurY(uvc, GetPixel(uvi))-dz <= 2*lum(dx*dark)); 
+comp_80=`      n++;
+comp_81=`     ;}
+comp_82=`  return dark/4;
+comp_83=`}
+comp_84=`
+comp_85=`shader_body {
+comp_86=`
+comp_87=`    uv_foo = uv + .075;
+comp_88=`   
+comp_89=`    float2 uva = (uv-0.5) + .5;
+comp_90=`
+comp_91=`    float2 uv_temp1 = (uv - 0.5) * texsize.xy;
+comp_92=`    float2 c = ((uv-0.5)*aspect.wz);
+comp_93=`    float rad_hq = length(uv_temp1);
+comp_94=`    float ang_hq = atan2(c.x,-c.y);
+comp_95=`
+comp_96=`    uv2 = (uv2-0.5);
+comp_97=`    float rad2 = 1*rad_hq;
+comp_98=`    float ang2 = ang_hq * M_INV_PI_2;
+comp_99=`
+comp_100=`        // FIN TYPE
+comp_101=`        float fins = (2);
+comp_102=`        ang2 = frac(ang2*fins)/fins;
+comp_103=`              // ENABLE THIS TO MAKE THE FINS ALTERNATE: (seamless!)
+comp_104=`              ang2 = abs(ang2 - 0.5/fins);
+comp_105=`
+comp_106=`    ang2 *= M_PI_2;
+comp_107=`    uv_foo = 0.5 + rad2*float2(cos(ang2),sin(ang2))*texsize.zw;
+comp_108=`
+comp_109=`    float2 uva1 = (uv+0.5) - .5;
+comp_110=`
+comp_111=`    float2 uv_temp11 = (uv + 0.5) * texsize.xy;
+comp_112=`    float2 c1 = ((uv+0.5)*aspect.wz);
+comp_113=`    float rad_hq1 = length(uv_temp11);
+comp_114=`    float ang_hq1 = atan2(c1.x,-c1.y);
+comp_115=`
+comp_116=`    float uv21 = (uv2);
+comp_117=`    float rad21 = 1*rad_hq1;
+comp_118=`    float ang21 = ang_hq1 * M_INV_PI_2;
+comp_119=`
+comp_120=`        // FIN TYPE
+comp_121=`        float fins1 = (2);
+comp_122=`        ang21 = frac(ang21*fins1)/fins1;
+comp_123=`              // ENABLE THIS TO MAKE THE FINS ALTERNATE: (seamless!)
+comp_124=`              ang21 = abs(ang21 - 0.5/fins1);
+comp_125=`
+comp_126=`    ang21 *= M_PI_2;
+comp_127=`
+comp_128=`float2    uv_foo1 = 0.5 + rad21*float2(cos(ang21),sin(ang21))*texsize.zw;
+comp_129=`
+comp_130=`
+comp_131=`float tele = q16;
+comp_132=`float2 uv0 = uv;
+comp_133=`uv = 2*float2(abs(uv.x-.5)+.5,abs(uv.y-.5)+.5);
+comp_134=`
+comp_135=`uv1= frac((uv0+.5));
+comp_136=`
+comp_137=`dist = MinDistB(uv);
+comp_138=`//bdist = lerp(shadow(uv, pow(50000*q10, 1.1)*GetPixel(frac(uv))), GetBlurX(uv, uv0), dist);
+comp_139=`//float3 struc0 = GetBlurX(uv,1*dist);
+comp_140=`//float3 struc = struc0 * (1-dist)*dist;
+comp_141=`
+comp_142=`//tmp = 0;
+comp_143=`//for (int k = 1; k <= 1; k++) {
+comp_144=`//  uv2 = (uv1*(1-.1*tmp))*.2-float2(q11,q12)*.2;
+comp_145=`//  tmp = saturate(lum(tex2D (sampler_noise_hq,uv2 +.03*noise4(uv2*4))-.4));}
+comp_146=`//tmp = saturate(pow(tmp,1.2) * sign(tmp));
+comp_147=`
+comp_148=`float3 ret6 = tex2D(sampler_pw_main, frac(uv)) ;
+comp_149=`
+comp_150=`float dx = lum((ColorTransformH(GetPixel (uv+hor),360*(1+ q27)) - ColorTransformH(GetPixel (uv-hor),360*(1+ q26))));
+comp_151=`float dy = lum((ColorTransformH(GetPixel (uv+ver),360*(1+ q24)) - ColorTransformH(GetPixel (uv-ver),360*(1+ q23))));    
+comp_152=`dz = float3(dx,dy,1);
+comp_153=`
+comp_154=`//dz = frac(dz*=frac(tex2D(sampler_pw_main, frac( ((( .1*uv*(4 + q23 + q24)+q31)-.5) + .5)) )));
+comp_155=`//dz += frac(dz%=(tex3D(sampler_noisevol_hq, 1*(abs(atan2(float3(uv0.x, uv0.y, lum(uv)), (.1/float3(uv.x, uv.y, lum(uv0)) + tele )*(4 + q23 + q24 )+q31)-.5)+.5 )) ));
+comp_156=`
+comp_157=`float3 dz2 = (tex2D(sampler_pw_main, frac(uv*(1 + .001*sin(q4))+q31) ));
+comp_158=`dz = mbox4((lerp(GetPixel( frac(uv0)), GetPixel( .5 + frac(rad21*float2(cos(ang21),sin(ang21))*texsize.zw + float2(q27, q28)) ), GetPixel( frac(float2(-.5,.5) + rad2*float2(cos(ang2),sin(ang2))*texsize.zw + float2(q21, q22)  ))) )  ); //
+comp_159=`
+comp_160=`float2 uv2 = -uv1;
+comp_161=`
+comp_162=`float3 uvz = dz + tex2D(sampler_pw_main, frac( uv1+float2(q23, q24)));
+comp_163=`float3 uvz2 = dz + tex2D(sampler_pw_main, frac( uv1+float2(q25, q26)));
+comp_164=`
+comp_165=`float degrees = M_PI;// .5*M_PI;
+comp_166=`float bright = 1;
+comp_167=`float third = .6;
+comp_168=`ret = 0.63661977236758134307553505349006*atan(abs(0.366*(
+comp_169=`                  lerp(((( ( bright + ( third) * q9)*ColorTransformH(GetBlurZ( GetPixel(uv0),GetPixel(frac(uv_foo)),GetPixel(frac(2*float2(abs(uv1.x-.5)+.5,abs(uv1.y-.5)+.5) + float2(q20, q21))) ), 2*degrees*(q23)) ) )), 
+comp_170=`                   (( (bright + (third) *q32)*ColorTransformH( (abs(atan2(uvz, GetPixel(frac(.5 + frac(rad21*float2(cos(ang21),sin(ang21))*texsize.zw + float2(q20, q21) )))))), 2*degrees*( q20)) )), 
+comp_171=`                   .5*(((( ColorTransformH( lerp(shadow(frac(uv_foo1), -(15*sin(.5*M_PI*q1))*uvz2), GetBlurX(frac(.5 + frac(rad21*float2(cos(ang21),sin(ang21))*texsize.zw + float2(q22, q23))), uv0, uv1),  MinDistB(uv0)) ,               degrees*(2*q26))) )) ) ).zxy +
+comp_172=`                  lerp(((( (bright + (third) * q3)*ColorTransformH(atan2(tex3D(sampler_noisevol_hq, GetPixel(uv)), (GetPixel(frac(-uv0 + float2(q22, q23))))),                 degrees*(2*q21) ) + -.005 )) ), 
+comp_173=`                   ((( (bright + (third)*q29)*ColorTransformH(tex3D(sampler_noisevol_hq, atan2(.75*GetPixel(frac(uv0)) , GetPixel(frac(-uv1 + float2(q24, q25))) )),               2*degrees*(q24)) + (-.005) ))), 
+comp_174=`                   ( (    (( bright + (third)*q16 )* ColorTransformH( GetPixel( frac(2*float2(abs(uv0.x-.5)+.5,abs(uv0.y-.5)+.5) + float2(q24, q25) ) ) ,               2*degrees*(q27)) ))  ) ) +
+comp_175=`                  GetBlurZ(((( ((bright + (third) *q18)*ColorTransformH( (GetBlurX(frac( 0.5 + -rad21*float2(cos(ang21),sin(ang21))*texsize.zw + float2(q23, q24)), frac(2*float2(abs(uv1.x-.5)+.5,abs(uv1.y-.5)+.5) + float2(q26, q27)), -uv0 + float2(q3, q18))), 2*degrees*(q22))) ))), 
+comp_176=`                    ((( (bright + (third)*q2)*tex3D(sampler_noisevol_hq, ColorTransformH(GetPixel( frac(0.5 + -rad2*float2(cos(ang2),sin(ang2))*texsize.zw + float2(q26, q27) ) ), 2*degrees*(q25) ))) )), 
+comp_177=`                    ((( (bright + (third) *q17)*ColorTransformH(GetBlurZ(GetPixel(frac(uv1 + float2(q28, q20))), GetPixel(uv_foo1), GetPixel(uv0)), 2*degrees*(q28)) ) )) ).yzx
+comp_178=`                    ) ));
+comp_179=`
+comp_180=`//ret = abs(ColorTransformH(GetBlurZ( GetPixel(uv),GetPixel(uv0),GetPixel(uv_foo) ), degrees*q20)) ;
+comp_181=`
+comp_182=`//ret = GetPixel(uv2);
+comp_183=`//Thanks To God for helping me judiciously here on how to figure this step of the processing :D !
+comp_184=`}
+comp_185=`//Lots of code written by martin and En D (and some by me, Fumbling_Foo)

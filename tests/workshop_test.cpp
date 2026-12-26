@@ -604,6 +604,15 @@ namespace
         // Filename validator accepts real installer built-in names & rejects traversal
         expect (y2k::preset::isSafeMilkdropPresetFileName ("0001_$$$ Royal - Mashup (104).milk"),
                 "accepts real built-in MilkDrop filename with special chars");
+        const juce::String dottedName = "12110_LuxXx - God is in the Radio v..6.milk";
+        expect (y2k::preset::isSafeMilkdropPresetFileName (dottedName),
+                "accepts consecutive dots inside a shipped MilkDrop title");
+        expect (! y2k::preset::isSafeMilkdropPresetFileName ("unknown..title.milk"),
+                "keeps the double-dot restriction for unknown files");
+        expect (! y2k::preset::isSafeMilkdropPresetFileName ("../" + dottedName)
+                && ! y2k::preset::isSafeMilkdropPresetFileName ("..\\" + dottedName)
+                && ! y2k::preset::isSafeMilkdropPresetFileName ("C:" + dottedName),
+                "rejects path prefixes even if the basename matches a shipped preset");
         expect (! y2k::preset::isSafeMilkdropPresetFileName ("../secret.milk"),
                 "rejects traversal MilkDrop filename");
         expect (! y2k::preset::isSafeMilkdropPresetFileName ("C:\\presets\\a.milk"),
@@ -629,6 +638,11 @@ namespace
         expect (cleanBiMd.getProperty ("presetFileName").toString()
                     == "0010_Phat_Zylot_EoS Trippy_rotation_v2_alt_colours.milk",
                 "built-in MilkDrop keeps presetFileName");
+        biMd.setProperty ("presetFileName", dottedName, nullptr);
+        const auto cleanDotted = y2k::preset::sanitizeModuleStateForShare ("milkdrop", biMd);
+        expect (cleanDotted.getProperty ("presetFileName").toString() == dottedName
+                && cleanDotted.hasProperty ("presetIndex"),
+                "sharing a dotted built-in title preserves its filename and index");
 
         // Full visual (brightness up to 8.0) & wave (mode up to 15, alpha > 1.0) round-trip
         y2k::preset::PresetPackage pkg;
@@ -667,6 +681,12 @@ namespace
         expect (parsed.milkdrop.wave.enabled && parsed.milkdrop.wave.mode == 13
                     && std::abs (parsed.milkdrop.wave.a - 2.5f) < 1e-3f && parsed.milkdrop.wave.additive,
                 "MilkDrop wave mode 13 and alpha 2.5 preserved");
+
+        pkg.milkdrop.presetFileName = dottedName;
+        y2k::preset::PresetPackage dottedParsed;
+        expect (y2k::preset::parsePayloadXml (y2k::preset::buildPayloadXml (pkg), dottedParsed, err)
+                && dottedParsed.milkdrop.presetFileName == dottedName,
+                "a shipped title with consecutive dots survives the Workshop XML round-trip");
     }
 
     void testWinampSkinBundlingAndDlcProtection()

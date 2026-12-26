@@ -57,8 +57,8 @@
 Y2Kmeter v2.1.0 起内置完整 **Milkdrop 可视化引擎**：
 
 - 基于 **libprojectM 4**（OpenGL Core Profile 4.1）：通过 `LoadLibrary` 动态加载 `projectM-4.dll`，零编译期依赖
-- 1114 个精选 `.milk` 预设（来自 [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)），扁平化存储，0 重复
-- 66 个基础纹理（来自 projectM 官方 texture pack）
+- 21,403 个内置 `.milk` 预设，支持 18 种风格标签和闪白、快速变色筛选
+- 81 个内置纹理文件
 - 预设切换软渐变（soft-cut 1.0s），支持上一个/下一个/随机/指定
 - 分辨率缩放（1:1 / 1:2 / 1:4）平衡画质与性能
 - 音频实时联动（立体声 PCM 推流 → `bass`/`mid`/`treb` 变量调制视觉效果）
@@ -114,7 +114,7 @@ cmake --build cmake-build-release --config Release
 - **[projectM](https://github.com/projectM-visualizer/projectm)** — 将 Milkdrop 可视化引擎带出 Winamp，移植到跨平台 OpenGL 的杰出项目。Y2Kmeter 的 Milkdrop 模块完全基于 libprojectM 4 构建。
 - **[ProjectM Team](https://github.com/projectM-visualizer)** — 感谢所有 projectM 维护者和贡献者，让 Milkdrop 生态得以在现代系统中延续。
 - **[Ryan Geiss](https://www.geisswerks.com/milkdrop/)** — 致敬 Milkdrop 原始作者，创造了一个影响深远的可视化传奇。
-- **[presets-cream-of-the-crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)** — 精选 Milkdrop 预设集，Y2Kmeter 内 100 个预设来源。
+- **[presets-cream-of-the-crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)** — 精选 Milkdrop 预设集，贡献了部分内置预设。
 - **所有 Milkdrop 预设作者** — 感谢每一位 `.milk` 创作者的想象力与艺术贡献，包括但不限于：suksma、flexi、shifter、martin、rova、fiShbRaiN、EvilTwin、orb、geiss、unChained、Zylot 等。
 
 ### 框架与工具

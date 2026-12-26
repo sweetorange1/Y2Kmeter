@@ -1,0 +1,97 @@
+[preset00]
+// "Hex Bloom" — written for this app's bundled pack.
+// Six hexagons turning about the centre and swelling on the beat.
+fRating=3
+fGammaAdj=1.800
+fDecay=0.950
+fVideoEchoZoom=1.000
+fVideoEchoAlpha=0.000
+nVideoEchoOrientation=0
+nWaveMode=2
+bAdditiveWaves=0
+bWaveDots=0
+bWaveThick=1
+bModWaveAlphaByVolume=0
+bMaximizeWaveColor=1
+bTexWrap=1
+bDarkenCenter=0
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.300
+fWaveScale=1.000
+fWaveSmoothing=0.600
+fWaveParam=0.000
+fModWaveAlphaStart=0.750
+fModWaveAlphaEnd=0.950
+fWarpAnimSpeed=1.000
+fWarpScale=1.000
+fZoomExponent=1.000
+fShader=0.000
+zoom=0.990
+rot=0.010
+cx=0.500
+cy=0.500
+dx=0.000
+dy=0.000
+warp=0.000
+sx=1.000
+sy=1.000
+wave_r=1.000
+wave_g=1.000
+wave_b=1.000
+wave_x=0.500
+wave_y=0.500
+ob_size=0.010
+ob_r=0.000
+ob_g=0.000
+ob_b=0.000
+ob_a=0.000
+ib_size=0.010
+ib_r=0.000
+ib_g=0.000
+ib_b=0.000
+ib_a=0.000
+nMotionVectorsX=0
+nMotionVectorsY=0
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+shapecode_0_enabled=1
+shapecode_0_sides=6
+shapecode_0_additive=1
+shapecode_0_thickOutline=0
+shapecode_0_textured=0
+shapecode_0_num_inst=6
+shapecode_0_x=0.500
+shapecode_0_y=0.500
+shapecode_0_rad=0.080
+shapecode_0_ang=0.000
+shapecode_0_tex_ang=0.000
+shapecode_0_tex_zoom=1.000
+shapecode_0_r=1.000
+shapecode_0_g=1.000
+shapecode_0_b=1.000
+shapecode_0_a=0.500
+shapecode_0_r2=1.000
+shapecode_0_g2=1.000
+shapecode_0_b2=1.000
+shapecode_0_a2=0.000
+shapecode_0_border_r=1.000
+shapecode_0_border_g=1.000
+shapecode_0_border_b=1.000
+shapecode_0_border_a=0.600
+shape_0_per_frame1=ang = time*0.3 + instance/num_inst*6.283;
+shape_0_per_frame2=x = 0.5 + 0.22*cos(ang)*(0.6 + 0.4*bass_att);
+shape_0_per_frame3=y = 0.5 + 0.22*sin(ang)*(0.6 + 0.4*bass_att);
+shape_0_per_frame4=rad = 0.06 + 0.05*bass;
+shape_0_per_frame5=r = 0.5 + 0.5*sin(time + instance); g = 0.5 + 0.5*sin(time*0.8 + instance*2); b = 0.5 + 0.5*sin(time*0.6 + instance*3);
+shape_0_per_frame6=r2 = g; g2 = b; b2 = r;
+shape_0_per_frame7=border_r = r; border_g = g; border_b = b;
+per_frame_1=rot = 0.01 + 0.03*treb_att;

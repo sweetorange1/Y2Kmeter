@@ -1,0 +1,79 @@
+[preset00]
+// Milkdrop spike preset 1 of 2 — "Pulse"
+// Written for this repo. Not derived from any third-party pack, so Phase 0 carries no
+// preset-licensing question; the bundled default set in Phase 2 is a separate decision.
+//
+// Deliberately audio-reactive on every axis that matters, because Phase 0's exit criterion is
+// "animating IN RESPONSE TO the synthetic PCM" — a preset that moves on time alone would pass
+// the eye test while proving nothing about the PCM path.
+fRating=3.000
+fGammaAdj=1.700
+fDecay=0.960
+fVideoEchoZoom=1.000
+fVideoEchoAlpha=0.000
+nVideoEchoOrientation=0
+nWaveMode=0
+bAdditiveWaves=1
+bWaveDots=0
+bWaveThick=1
+bModWaveAlphaByVolume=1
+bMaximizeWaveColor=1
+bTexWrap=1
+bDarkenCenter=0
+bRedBlueStereo=0
+bBrighten=0
+bDarken=0
+bSolarize=0
+bInvert=0
+fWaveAlpha=0.800
+fWaveScale=1.500
+fWaveSmoothing=0.750
+fWaveParam=0.000
+fModWaveAlphaStart=0.750
+fModWaveAlphaEnd=0.950
+fWarpAnimSpeed=1.000
+fWarpScale=1.000
+fZoomExponent=1.000
+fShader=0.000
+zoom=1.001
+rot=0.000
+cx=0.500
+cy=0.500
+dx=0.000
+dy=0.000
+warp=0.010
+sx=1.000
+sy=1.000
+wave_r=1.000
+wave_g=0.600
+wave_b=0.200
+wave_x=0.500
+wave_y=0.500
+ob_size=0.010
+ob_r=0.000
+ob_g=0.000
+ob_b=0.000
+ob_a=0.000
+ib_size=0.010
+ib_r=0.100
+ib_g=0.000
+ib_b=0.200
+ib_a=0.000
+nMotionVectorsX=0.000
+nMotionVectorsY=0.000
+mv_dx=0.000
+mv_dy=0.000
+mv_l=0.900
+mv_r=1.000
+mv_g=1.000
+mv_b=1.000
+mv_a=0.000
+per_frame_1=zoom = 1.000 + 0.030*bass_att;
+per_frame_2=rot = 0.020*sin(time*0.300) + 0.010*treb_att;
+per_frame_3=warp = 0.010 + 0.400*mid_att;
+per_frame_4=wave_r = 0.500 + 0.500*sin(time*0.700);
+per_frame_5=wave_g = 0.500 + 0.500*sin(time*0.430 + 2.000);
+per_frame_6=wave_b = 0.500 + 0.500*sin(time*0.310 + 4.000);
+per_frame_7=wave_a = 0.400 + 0.600*bass;
+per_frame_8=decay = 0.940 + 0.050*treb_att;
+per_pixel_1=zoom = zoom + 0.020*sin(rad*10.000 - time*2.000)*bass_att;
