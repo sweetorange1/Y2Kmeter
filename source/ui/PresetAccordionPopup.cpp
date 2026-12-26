@@ -55,6 +55,30 @@ namespace
     constexpr int kMaxPopupW       = 430;
     constexpr int kMaxPopupH       = 680;
 
+    // Resolve per label. A custom preset name can need the original typeface
+    // even when its neighbours use the skin's display font.
+    juce::Font presetLabelFont (const juce::String& label, const juce::Font& base)
+    {
+        // Preset names start in unscaled note-font units. Bring only the
+        // themed labels to the optical size of the adjacent toolbar controls.
+        auto font = PinkXP::controlLabelFont (label, base);
+        if (font.getTypefacePtr() == base.getTypefacePtr()) return base;
+        const auto scale = juce::jmax (.86f, PinkXP::uiScale());
+        return font.withHeight (font.getHeight() * 1.40f * scale);
+    }
+
+    int presetLabelWidth (const juce::String& label, const juce::Font& base)
+    {
+        const auto font = presetLabelFont (label, base);
+        return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font));
+    }
+
+    void drawPresetLabel (juce::Graphics& g, const juce::String& label, juce::Rectangle<int> area,
+                          juce::Justification alignment, const juce::Font& base)
+    {
+        PinkXP::SymbolGlyphs::drawText (g, label, area, alignment, presetLabelFont (label, base));
+    }
+
     // The list is a separate opaque component. Resolve the same palette for each
     // paint pass so the viewport, sticky controls and floating panes stay in sync.
     struct PresetSurface
@@ -766,7 +790,7 @@ public:
             hdr.reduce (PinkXP::ui (4), 0);
         if (item_.formFactorTag.isNotEmpty())
         {
-            const auto tagFont = PinkXP::getNoteFont (9.5f, juce::Font::bold);
+            const auto tagFont = presetLabelFont (item_.formFactorTag, PinkXP::getNoteFont (9.5f, juce::Font::bold));
             const int tagW = juce::GlyphArrangement::getStringWidthInt (tagFont, item_.formFactorTag) + PinkXP::ui (10);
             auto tagRc = hdr.removeFromRight (tagW).reduced (0, 1);
             skin.badge (g, tagRc, false, true, PinkXP::sel, PinkXP::selInk);
@@ -776,9 +800,8 @@ public:
         }
 
         g.setColour (titleInk);
-        PinkXP::SymbolGlyphs::drawText (g, item_.label, hdr,
-                                        juce::Justification::centredLeft,
-                                        PinkXP::getNoteFont (11.5f, juce::Font::bold));
+        drawPresetLabel (g, item_.label, hdr, juce::Justification::centredLeft,
+                         PinkXP::getNoteFont (11.5f, juce::Font::bold));
 
         area.removeFromTop (PinkXP::ui (4));
 
@@ -947,8 +970,7 @@ public:
         int maxItemW = PinkXP::ui (242);
         const auto titleStr  = y2k::tr ("Transparent / Green Screen Options");
         const auto titleFont = PinkXP::getNoteFont (10.8f, juce::Font::bold);
-        maxItemW = juce::jmax (maxItemW,
-                               (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (titleStr, titleFont)) + PinkXP::ui (24));
+        maxItemW = juce::jmax (maxItemW, presetLabelWidth (titleStr, titleFont) + PinkXP::ui (24));
 
         int w = 0, h = 0;
         int totalH = kBorderPx * 2 + padY * 2 + hdrH + PinkXP::ui (3);
@@ -1123,8 +1145,8 @@ public:
         drawY2KPixelIcon (g, hdrIconSlot, PresetAccordionIcon::backdropOptions,
                           titleInk, skin.accent, skin.themed);
         g.setColour (titleInk);
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Transparent / Green Screen Options"),
-                                        hdrTextRc, juce::Justification::centredLeft, hdrFont);
+        drawPresetLabel (g, y2k::tr ("Transparent / Green Screen Options"),
+                         hdrTextRc, juce::Justification::centredLeft, hdrFont);
 
         const int innerX = kBorderPx + PinkXP::ui (6);
         const int innerW = juce::jmax (40, getWidth() - innerX * 2);
@@ -1138,12 +1160,10 @@ public:
 
         const auto secFont = PinkXP::getNoteFont (10.0f, juce::Font::bold);
         g.setColour ((skin.themed ? skin.ink : PinkXP::ink).withAlpha (0.80f));
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Window Chrome"),
-                                        secBounds_[0].reduced (PinkXP::ui (6), 0),
-                                        juce::Justification::centredLeft, secFont);
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Module Appearance"),
-                                        secBounds_[1].reduced (PinkXP::ui (6), 0),
-                                        juce::Justification::centredLeft, secFont);
+        drawPresetLabel (g, y2k::tr ("Window Chrome"), secBounds_[0].reduced (PinkXP::ui (6), 0),
+                         juce::Justification::centredLeft, secFont);
+        drawPresetLabel (g, y2k::tr ("Module Appearance"), secBounds_[1].reduced (PinkXP::ui (6), 0),
+                         juce::Justification::centredLeft, secFont);
     }
 
 private:
@@ -1371,28 +1391,28 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
         std::vector<int> utilTextW (state_.utilityItems.size(), 0);
         for (size_t idx = 0; idx < state_.utilityItems.size(); ++idx)
         {
-            const int tw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.utilityItems[idx].label, utilFont));
+            const int tw = presetLabelWidth (state_.utilityItems[idx].label, utilFont);
             utilTextW[idx] = tw;
             maxTextW = juce::jmax (maxTextW, tw + PinkXP::ui (52));
         }
         if (! state_.backdropItems.empty())
         {
-            const int bw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (state_.backdropGroupTitle, utilFont)) + PinkXP::ui (110);
+            const int bw = presetLabelWidth (state_.backdropGroupTitle, utilFont) + PinkXP::ui (110);
             maxTextW = juce::jmax (maxTextW, bw);
             for (const auto& bi : state_.backdropItems)
             {
-                const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (bi.label, subFont)) + PinkXP::ui (88);
+                const int iw = presetLabelWidth (bi.label, subFont) + PinkXP::ui (88);
                 maxTextW = juce::jmax (maxTextW, iw);
             }
         }
         for (const auto& g : state_.groups)
         {
             const juce::String hdr = g.title + " (" + juce::String ((int) g.items.size()) + ")";
-            const int gw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hdr, groupFont)) + PinkXP::ui (84);
+            const int gw = presetLabelWidth (hdr, groupFont) + PinkXP::ui (84);
             maxTextW = juce::jmax (maxTextW, gw);
             for (const auto& it : g.items)
             {
-                const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (it.label, subFont)) + PinkXP::ui (68);
+                const int iw = presetLabelWidth (it.label, subFont) + PinkXP::ui (68);
                 maxTextW = juce::jmax (maxTextW, iw);
             }
         }
@@ -1714,7 +1734,7 @@ int PresetAccordionPopup::layoutTools (int innerX, int y, int innerW)
 
     auto utilNeedW = [&] (const PresetAccordionItem& u) -> int
     {
-        return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (34);
+        return presetLabelWidth (u.label, utilFont) + PinkXP::ui (34);
     };
 
     for (int ui = 0; ui < (int) state_.utilityItems.size();)
@@ -2351,7 +2371,7 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                               u.enabled ? skin.accent : textCol.withAlpha (0.35f), isHot);
         }
         g.setColour (textCol);
-        PinkXP::SymbolGlyphs::drawText (g, u.label, textRc, juce::Justification::centredLeft, utilFont);
+        drawPresetLabel (g, u.label, textRc, juce::Justification::centredLeft, utilFont);
     }
 
     // Backdrop Mode Selector (collapsible strip with custom 14x14 Y2K pixel icons)
@@ -2410,8 +2430,8 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
 
         if (bhRowIdx >= 0 && rowLayouts_[(size_t) bhRowIdx].row.badgeTag.isNotEmpty())
         {
-            const auto badgeFont = PinkXP::getNoteFont (9.6f, juce::Font::bold);
             const auto badgeText = rowLayouts_[(size_t) bhRowIdx].row.badgeTag;
+            const auto badgeFont = presetLabelFont (badgeText, PinkXP::getNoteFont (9.6f, juce::Font::bold));
             const int maxBadgeW  = juce::jmax (PinkXP::ui (60), work.getWidth() / 2);
             const int rawBadgeW  = juce::GlyphArrangement::getStringWidthInt (badgeFont, badgeText) + PinkXP::ui (10);
             const int badgeW     = juce::jmin (maxBadgeW, rawBadgeW);
@@ -2428,7 +2448,7 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
         drawY2KPixelIcon (g, iconSlot, PresetAccordionIcon::backdropMode, bhFg, skin.accent,
                           bhHot || (skin.desktop && state_.backdropExpanded));
         g.setColour (bhFg);
-        PinkXP::SymbolGlyphs::drawText (g, state_.backdropGroupTitle, work, juce::Justification::centredLeft, utilFont);
+        drawPresetLabel (g, state_.backdropGroupTitle, work, juce::Justification::centredLeft, utilFont);
 
         if (state_.backdropExpanded && ! backdropItemBounds_.empty())
         {
@@ -2438,8 +2458,8 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
             g.setColour (skin.accent);
             g.fillRect (railX, railY0, 2, juce::jmax (1, railY1 - railY0));
 
-            const auto itemFont = PinkXP::getNoteFont (11.4f, juce::Font::plain);
-            const auto itemBold = PinkXP::getNoteFont (11.4f, juce::Font::bold);
+            const auto itemFont = PinkXP::getNoteFont (12.0f, juce::Font::plain);
+            const auto itemBold = PinkXP::getNoteFont (12.0f, juce::Font::bold);
             for (int ri = 0; ri < (int) rowLayouts_.size(); ++ri)
             {
                 const auto& rl = rowLayouts_[(size_t) ri];
@@ -2470,7 +2490,7 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                 if (rl.row.active)
                 {
                     const juce::String tagStr = y2k::tr ("IN USE");
-                    const auto tagFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+                    const auto tagFont = presetLabelFont (tagStr, PinkXP::getNoteFont (9.0f, juce::Font::bold));
                     const int tagW = juce::GlyphArrangement::getStringWidthInt (tagFont, tagStr) + PinkXP::ui (8);
                     if (textRc.getWidth() > tagW + PinkXP::ui (70))
                     {
@@ -2500,9 +2520,8 @@ void PresetAccordionPopup::paintTools (juce::Graphics& g)
                 textRc.removeFromLeft (PinkXP::ui (5));
                 drawY2KPixelIcon (g, biIconSlot, rl.row.icon, fg, skin.accent, isHot);
                 g.setColour (fg);
-                PinkXP::SymbolGlyphs::drawText (g, rl.row.label, textRc,
-                                                juce::Justification::centredLeft,
-                                                rl.row.active ? itemBold : itemFont);
+                drawPresetLabel (g, rl.row.label, textRc, juce::Justification::centredLeft,
+                                 rl.row.active ? itemBold : itemFont);
             }
         }
     }
@@ -2595,7 +2614,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
                 drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, skin.accent, isHot || (skin.desktop && rl.row.expanded));
             }
             g.setColour (fg);
-            PinkXP::SymbolGlyphs::drawText (g, rl.row.label, work, juce::Justification::centredLeft, groupFont);
+            drawPresetLabel (g, rl.row.label, work, juce::Justification::centredLeft, groupFont);
         }
         else // presetItem (indented inside expanded group, or flat search result)
         {
@@ -2640,7 +2659,7 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             if (rl.row.active || rl.row.badgeTag.isNotEmpty())
             {
                 const juce::String tagStr = rl.row.active ? y2k::tr ("IN USE") : rl.row.badgeTag;
-                const auto tagFont = PinkXP::getNoteFont (9.2f, juce::Font::bold);
+                const auto tagFont = presetLabelFont (tagStr, PinkXP::getNoteFont (9.2f, juce::Font::bold));
                 const int tagW = juce::GlyphArrangement::getStringWidthInt (tagFont, tagStr) + PinkXP::ui (8);
                 if (textRc.getWidth() > tagW + PinkXP::ui (90))
                 {
@@ -2689,9 +2708,8 @@ void PresetAccordionPopup::paintListRows (juce::Graphics& g, juce::Rectangle<int
             }
 
             g.setColour (fg);
-            PinkXP::SymbolGlyphs::drawText (g, rl.row.label, textRc,
-                                            juce::Justification::centredLeft,
-                                            rl.row.active ? PinkXP::getNoteFont (12.0f, juce::Font::bold) : presetFont);
+            drawPresetLabel (g, rl.row.label, textRc, juce::Justification::centredLeft,
+                             rl.row.active ? PinkXP::getNoteFont (12.0f, juce::Font::bold) : presetFont);
         }
     }
 }

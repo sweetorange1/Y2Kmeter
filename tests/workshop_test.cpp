@@ -1385,7 +1385,15 @@ namespace
                 return nullptr;
             });
 
+            ws.setAvailableModuleTypes ({ ModuleType::utility });
+            // A late hover notification with a closed popup must do nothing.
             ws.setAddMenuHoverPreview (true, ModuleType::utility);
+            expect (factoryCalls == 0, "closed add menu ignores stale hover");
+            ws.setLayoutLocked (false);
+            const auto at = ws.getCanvasArea().getCentre();
+            ws.showAddMenu (ws.localPointToGlobal (at), at, { ModuleType::utility });
+            ws.setAddMenuHoverPreview (true, ModuleType::utility);
+            expect (! ws.getAddPreviewBoundsForTest().isEmpty(), "open menu has a visible utility preview");
             expect (factoryCalls == 1, "hover preview builds once on Message Thread");
             expect (sawBuildingFlag, "isBuildingHoverPreview() is true inside hover-preview factory call");
             expect (! ws.isBuildingHoverPreview(), "isBuildingHoverPreview() resets after hover preview build");
@@ -1396,6 +1404,7 @@ namespace
             ws.setAddMenuHoverPreview (true, ModuleType::utility);
             ws.paintEntireComponent (g, false);
             expect (factoryCalls == 1, "paintOverChildren & repeated hover preview use cache without re-invoking factory");
+            juce::PopupMenu::dismissAllActiveMenus();
         }
 
         // 2) Calculator stability: tiny bounds, in-place restore (no child destruction on undo),

@@ -326,6 +326,141 @@ namespace
         return false;
     }
 
+    // Route the proof through the actual title, TextButton and popup painters.
+    // A raw font specimen would miss a second font selection inside the L&F.
+    void drawChineseControls (juce::Image& sheet, int row)
+    {
+        auto& look = getPinkXPLookAndFeel();
+        juce::Graphics g (sheet);
+        g.setOrigin (0, row * 40);
+        g.setColour (PinkXP::face);
+        g.fillRect (6, 3, sheet.getWidth() - 12, 34);
+        PinkXP::drawPinkTitleBar (g, { 12, 9, 196, 22 },
+                                  y2k::ui::skinMenu::currentName() + "   FFT " + y2k::tr ("Spectrum"));
+        int x = 214;
+        const auto drawButton = [&] (const char* key, int width)
+        {
+            juce::TextButton button (y2k::tr (key));
+            button.setLookAndFeel (&look);
+            button.setSize (width, 24);
+            g.setOpacity (1.f);
+            g.drawImageAt (renderTool (button, 0), x, 8);
+            x += width + 6;
+            button.setLookAndFeel (nullptr);
+        };
+        drawButton ("Source and gain", 112);
+        drawButton ("Presets", 76);
+        g.setOrigin (x, 6);
+        const int width = sheet.getWidth() - x - 12;
+        look.drawPopupMenuBackground (g, width, 28);
+        look.drawPopupMenuItem (g, { 2, 2, width - 4, 24 }, false, true, false, false, true,
+                                "Add Module", {}, nullptr, nullptr);
+    }
+
+    void checkChineseFonts()
+    {
+        using Glyphs = PinkXP::SymbolGlyphs;
+        const auto name = [] (const juce::Font& f) { return f.getTypefacePtr()->getName(); };
+        const auto button = [] (const juce::String& t) { return Glyphs::buttonFont (t, 11.f, juce::Font::bold); };
+        const auto title = [] (const juce::String& t) { return PinkXP::captionFont (t, 11.f); };
+        const auto menu = [] (const juce::String& t)
+        {
+            return PinkXP::controlLabelFont (t, Glyphs::getFont (t, 12.f, juce::Font::bold));
+        };
+        const auto originalScale = PinkXP::uiScale();
+        for (auto language : { "zh-CN", "zh-TW" })
+        {
+            y2k::i18n::setLanguage (language);
+            selectStyle (Skin::pixelClassic, 0);
+            const auto spectrum = y2k::tr ("Spectrum");
+            const auto mixed = spectrum + " FFT";
+            const auto presets = y2k::tr ("Presets");
+            const auto add = y2k::tr ("Add Module");
+            const auto pixel = name (PinkXP::getFont (11.f));
+            check (spectrum != "Spectrum" && ! pixel.contains ("Noto"), "Chinese pixel baseline " + juce::String (language));
+            const juce::String noto ("Noto Sans SC");
+            struct Style { Skin skin; int variant; juce::String caption, control, latin; };
+            const Style styles[] {
+                { Skin::pixelClassic, 0, pixel, pixel, {} },
+                { Skin::pinkXP, 0, pixel, pixel, "Silkscreen" },
+                { Skin::pinkXP, 1, noto, pixel, "Barlow" },
+                { Skin::modern, 0, noto, noto, "Inter" },
+                { Skin::chrome, 0, "Y2KMeterCondensed", "Y2KMeterCondensed", "Audiowide" },
+                { Skin::chrome, 1, "Y2KMeterCondensed", "Y2KMeterCondensed", "Audiowide" },
+                { Skin::glass, 0, "Y2KMeterRound", "Y2KMeterRound", "Nunito" },
+                { Skin::neon, 0, "Y2KMeterTech", "Y2KMeterTech", "Orbitron" },
+                { Skin::crt, 0, pixel, pixel, "VT323" }
+            };
+            juce::Image sheet;
+            if (output != juce::File {})
+                sheet = juce::Image (juce::Image::ARGB, 566, 200, true, juce::SoftwareImageType {});
+            int row = 0;
+            for (const auto& s : styles)
+            {
+                selectStyle (s.skin, s.variant);
+                const auto label = juce::String (language) + " " + y2k::ui::skinMenu::currentName();
+                bool ok = true;
+                float lastTitle = 0, lastButton = 0;
+                for (float scale : { .75f, 1.f, 1.3f })
+                {
+                    PinkXP::setUiScale (scale);
+                    const auto cap = title (spectrum), key = button (presets), item = menu (add);
+                    int w = 0, h = 0;
+                    getPinkXPLookAndFeel().getIdealPopupMenuItemSize ("Add Module", false, 0, w, h);
+                    ok &= name (cap).contains (s.caption) && name (title (mixed)) == name (cap)
+                       && name (key).contains (s.control) && name (item) == name (key)
+                       && name (button (mixed)) == name (key) && name (menu (mixed)) == name (key)
+                       && cap.getHeight() >= lastTitle && key.getHeight() >= lastButton
+                       && cap.getHeight() <= PinkXP::meterTitleHeight() + 1 && key.getHeight() <= PinkXP::ui (24)
+                       && w >= Glyphs::getTextWidth (add, item) + 30 && h >= item.getHeight();
+                    lastTitle = cap.getHeight();
+                    lastButton = key.getHeight();
+                    if (scale == 1.f && sheet.isValid() && (s.skin == Skin::chrome || s.skin == Skin::glass
+                                                            || s.skin == Skin::neon || s.skin == Skin::crt))
+                        drawChineseControls (sheet, row++);
+                }
+                PinkXP::setUiScale (1.f);
+                check (ok, label + " caption / button / menu at 75, 100, 130%: " + name (title (mixed))
+                           + " / " + name (button (presets)) + " / " + name (menu (add)));
+                if (s.latin.isNotEmpty())
+                    check (name (title ("FFT")).contains (s.latin)
+                           && ! name (button ("FFT")).startsWith ("Y2KMeter")
+                           && ! name (menu ("FFT")).startsWith ("Y2KMeter"), label + " preserves Latin labels");
+                if (s.control.startsWith ("Y2KMeter"))
+                {
+                    const auto localized = juce::String::fromUTF8 ("佈局與頻譜 / 尝试回溯");
+                    check (name (button (localized)) == s.control && name (menu (localized)) == s.control,
+                           label + " covers Chinese controls including traditional variants");
+                    const auto rare = mixed + juce::String::charToString (0x9f98);
+                    check (name (title (rare)).contains (noto) && name (button (rare)).contains (noto)
+                           && name (menu (rare)).contains (noto) && name (title (mixed)) == s.caption
+                           && name (button (presets)) == s.control && name (menu (add)) == s.control,
+                           label + " falls back for the entire custom name without poisoning the next label");
+                }
+            }
+            if (sheet.isValid())
+            {
+                check (row == 5, "Five Chinese control samples");
+                saveImage (sheet, "40-chinese-controls-" + juce::String (language) + ".png");
+            }
+            // The selected body typeface stays the same across these three.
+            // The cached button texture still needs to follow the display face.
+            selectStyle (Skin::glass, 0);
+            const auto gen = PinkXP::getFontGeneration();
+            PinkXP::restoreSkin (Skin::neon, 0, 0);
+            check (PinkXP::getFontGeneration() != gen && name (button (presets)) == "Y2KMeterTech",
+                   "Restyling without a language reload invalidates the text cache");
+            PinkXP::restoreSkin (Skin::chrome, 0, 1);
+            check (name (button (presets)) == "Y2KMeterCondensed", "Metal face follows live style switch");
+            selectStyle (Skin::glass, 0);
+            check (name (button (presets)) == "Y2KMeterRound" && name (title (spectrum)) == "Y2KMeterRound",
+                   "Returning to glass after CRT reloads both Chinese faces");
+        }
+        PinkXP::setUiScale (originalScale);
+        y2k::i18n::setLanguage ("zh-CN");
+        selectStyle (Skin::pixelClassic, 0);
+    }
+
     void checkToolFinishes()
     {
         using T = WindowTools;
@@ -927,6 +1062,7 @@ int main (int argc, char** argv)
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     checkTools();
     checkToolFinishes();
+    checkChineseFonts();
     checkSettings();
     checkAudioPopupCorners();
     checkAppearance();

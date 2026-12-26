@@ -20,6 +20,11 @@
 
 namespace y2k::ui
 {
+    inline juce::Font backdropLabelFont (const juce::String& label, int style = juce::Font::plain)
+    {
+        return PinkXP::controlLabelFont (label, PinkXP::SymbolGlyphs::getFont (label, 10.5f, style));
+    }
+
     inline juce::Colour backdropOptionInk (juce::Graphics& g, juce::Rectangle<int> r, bool hot, float alpha = .45f)
     {
         const auto ink = PinkXP::Desktop::enabled() ? PinkXP::Desktop::bodyInk() : PinkXP::ink;
@@ -76,7 +81,7 @@ namespace y2k::ui
 
             const auto labelStr = y2k::tr ("Opacity");
             const auto valueStr = juce::String (pct) + "%";
-            const auto font = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (labelStr);
             const auto valFont = PinkXP::getFont (10.5f, juce::Font::plain);
 
             const int padX = PinkXP::ui (10);
@@ -202,7 +207,7 @@ namespace y2k::ui
         {
             const auto bounds = getLocalBounds();
             const auto labelStr = y2k::tr ("Opacity");
-            const auto font = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (labelStr);
             const auto valFont = PinkXP::getFont (10.5f, juce::Font::plain);
 
             const int padX = PinkXP::ui (10);
@@ -279,7 +284,7 @@ namespace y2k::ui
         void getIdealSize (int& idealWidth, int& idealHeight) override
         {
             const auto text = y2k::tr (labelKey_);
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font));
             idealWidth  = juce::jmax (PinkXP::ui (216), textW + PinkXP::ui (42));
             idealHeight = juce::jmax (24, PinkXP::ui (25));
@@ -323,7 +328,7 @@ namespace y2k::ui
             }
 
             const auto text = y2k::tr (labelKey_);
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
                                         .withTrimmedRight (PinkXP::ui (8));
             g.setColour (ink);
@@ -365,7 +370,7 @@ namespace y2k::ui
         void getIdealSize (int& idealWidth, int& idealHeight) override
         {
             const auto text = y2k::tr ("Reset to Clean Overlay");
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             idealWidth  = juce::jmax (PinkXP::ui (216),
                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font)) + PinkXP::ui (24));
             idealHeight = juce::jmax (24, PinkXP::ui (25));
@@ -391,7 +396,7 @@ namespace y2k::ui
             else
                 ink = backdropOptionInk (g, bounds, hot);
             const auto text = y2k::tr ("Reset to Clean Overlay");
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             g.setColour (active ? ink : ink.withAlpha (0.45f));
             PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
                                             juce::Justification::centredLeft, font);
@@ -492,7 +497,7 @@ namespace y2k::ui
         void getIdealSize (int& idealWidth, int& idealHeight) override
         {
             const auto text = y2k::tr (labelKey_);
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font));
             idealWidth  = juce::jmax (PinkXP::ui (244), textW + PinkXP::ui (42));
             idealHeight = juce::jmax (24, PinkXP::ui (25));
@@ -522,7 +527,7 @@ namespace y2k::ui
             }
 
             const auto text = y2k::tr (labelKey_);
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, selected ? juce::Font::bold : juce::Font::plain);
+            const auto font = backdropLabelFont (text, selected ? juce::Font::bold : juce::Font::plain);
             const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
                                         .withTrimmedRight (PinkXP::ui (8));
             g.setColour (PinkXP::ink);
@@ -576,7 +581,7 @@ namespace y2k::ui
         void getIdealSize (int& idealWidth, int& idealHeight) override
         {
             const auto labelStr = y2k::tr (labelKey_);
-            const auto font = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (labelStr);
             const int labelW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font));
             idealWidth  = juce::jmax (PinkXP::ui (244), labelW + PinkXP::ui (154));
             idealHeight = juce::jmax (28, PinkXP::ui (30));
@@ -597,7 +602,7 @@ namespace y2k::ui
 
             const auto labelStr = y2k::tr (labelKey_);
             const auto valueStr = juce::String (pct) + "%";
-            const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto font     = backdropLabelFont (labelStr);
             const auto valFont  = PinkXP::getFont (10.5f, juce::Font::plain);
 
             const int padX   = PinkXP::ui (10);
@@ -689,7 +694,7 @@ namespace y2k::ui
         {
             const auto bounds   = getLocalBounds();
             const auto labelStr = y2k::tr (labelKey_);
-            const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::plain);
+            const auto font     = backdropLabelFont (labelStr);
             const auto valFont  = PinkXP::getFont (10.5f, juce::Font::plain);
             const int padX      = PinkXP::ui (10);
             const int labelW    = juce::jmax (PinkXP::ui (68),
@@ -747,7 +752,7 @@ namespace y2k::ui
         void getIdealSize (int& idealWidth, int& idealHeight) override
         {
             const auto text = y2k::tr ("Reset Wallpaper Options");
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             idealWidth  = juce::jmax (PinkXP::ui (244),
                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font)) + PinkXP::ui (24));
             idealHeight = juce::jmax (24, PinkXP::ui (25));
@@ -763,7 +768,7 @@ namespace y2k::ui
                 g.fillRect (bounds.reduced (2, 1));
             }
             const auto text = y2k::tr ("Reset Wallpaper Options");
-            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto font = backdropLabelFont (text);
             g.setColour (active ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f));
             PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
                                             juce::Justification::centredLeft, font);

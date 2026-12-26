@@ -576,7 +576,7 @@ juce_add_binary_data(Y2KI18nData
 )
 
 # ==========================================================
-# 风格字体、标题字与中文标题子集。中文正文保留原有字库。
+# 风格字体、标题与控件中文子集。中文正文保留原有字库。
 #   全部为 SIL Open Font License 1.1，
 #   许可证原文见 ttf/skin/licenses/。
 #   独立 binary data target（Noto Sans SC ~8 MB），改动其它资源不会触发它重新生成。
@@ -594,6 +594,7 @@ set(Y2KM_SKIN_FONT_FILES
   "${Y2KM_SKIN_FONT_DIR}/BarlowSemiCondensed.ttf"
   "${Y2KM_SKIN_FONT_DIR}/Y2KMeterRound.ttf"
   "${Y2KM_SKIN_FONT_DIR}/Y2KMeterCondensed.ttf"
+  "${Y2KM_SKIN_FONT_DIR}/Y2KMeterTech.ttf"
 )
 foreach(_y2k_font IN LISTS Y2KM_SKIN_FONT_FILES)
   if (NOT EXISTS "${_y2k_font}")

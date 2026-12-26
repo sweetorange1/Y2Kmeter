@@ -287,6 +287,9 @@ namespace PinkXP
     // Window and module headings. A localised caption falls back as a whole
     // when the display face lacks a glyph. Numeric scales retain getAxisFont.
     juce::Font captionFont (const juce::String& shown, float height);
+    // Short translated controls only. Use the same result to measure and draw.
+    // The caller's font is retained for other languages and unsupported names.
+    juce::Font controlLabelFont (const juce::String& shown, const juce::Font& base);
 
     // 坐标轴刻度专用字体：不做放大，保持原始 height
     juce::Font getAxisFont(float height, int styleFlags = juce::Font::plain);

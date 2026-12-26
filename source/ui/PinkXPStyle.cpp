@@ -1186,6 +1186,75 @@ namespace PinkXP
         return fitFontToHeight (font, float (juce::jmax (1, height - 2 * ui (2))));
     }
 
+    // One face per finish, selected by the actual text. Height is measured in
+    // JUCE line units: the condensed face has a 1.0 em line, the other two
+    // have a 1.448 em line. Keep the apparent size close to the body font.
+    static juce::Font chineseDisplayFont (const juce::String& text, const juce::Font& base,
+                                          float captionHeight = 0.f)
+    {
+        using namespace Y2KSkinFontData;
+        enum { roundCN = 6, condensedCN = 7, techCN = 13 };
+        int key;
+        SkinFontSpec spec {};
+        float labelScale;
+        if (Metal::enabled())
+        {
+            key = condensedCN;
+            spec = { "display:Condensed", Y2KMeterCondensed_ttf, Y2KMeterCondensed_ttfSize, 1.23f, false };
+            labelScale = .74f;
+        }
+        else if (Liquid::enabled())
+        {
+            key = roundCN;
+            spec = { "display:Round", Y2KMeterRound_ttf, Y2KMeterRound_ttfSize, 1.62f, false };
+            labelScale = 1.03f;
+        }
+        else if (getCurrentSkin() == SkinId::neon && SignalChrome::enabled())
+        {
+            key = techCN;
+            spec = { "display:Tech", Y2KMeterTech_ttf, Y2KMeterTech_ttfSize, 1.68f, false };
+            labelScale = 1.f;
+        }
+        else if (getCurrentSkin() == SkinId::crt && SignalChrome::enabled())
+        {
+            // Normal CRT buttons already use the active pixel face. A custom
+            // popup can supply a system font for imported preset names.
+            if (base.getTypefacePtr() == getFont (12.f).getTypefacePtr()) return base;
+            labelScale = .84f;
+            key = 0;
+        }
+        else return base;
+
+        bool hasHan = false;
+        for (auto it = text.getCharPointer(); ! it.isEmpty() && ! hasHan;)
+        {
+            const auto cp = it.getAndAdvance();
+            hasHan = cp >= 0x3400 && cp <= 0x9fff;
+        }
+        if (! hasHan || ! currentLanguageIsChinese()) return base;
+
+        const float line = captionHeight > 0.f && key != 0 ? captionHeight * uiScale() * spec.scale
+                                                           : base.getHeight() * labelScale;
+        const auto font = key == 0 ? getFont (12.f).withHeight (line) : cachedFont (key, line, 0, [&]
+        {
+            const auto tf = typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
+            if (tf == nullptr) return base;
+            return juce::Font (juce::FontOptions (tf).withFallbacks (uiFallbackFamilies()).withHeight (line));
+        });
+        // A user-supplied name can contain arbitrary characters. Keep its
+        // original typeface for the whole line if the subset cannot draw it.
+        const auto tf = font.getTypefacePtr();
+        for (auto it = text.getCharPointer(); ! it.isEmpty();)
+            if (tf == nullptr || ! tf->getNominalGlyphForCodepoint (it.getAndAdvance()).has_value())
+                return base;
+        return font;
+    }
+
+    juce::Font controlLabelFont (const juce::String& shown, const juce::Font& base)
+    {
+        return chineseDisplayFont (shown, base);
+    }
+
     juce::Font captionFont (const juce::String& text, float height)
     {
         const auto fallback = [&] { return SymbolGlyphs::getFont (text, height, juce::Font::bold); };
@@ -1198,7 +1267,7 @@ namespace PinkXP
         const bool latin = ! requiresLanguageFont (text);
         const bool chinese = ! latin && currentLanguageIsChinese();
         SkinFontSpec spec {};
-        enum DisplayFace { pixel = 2, luna, mirror, glass, roundCN, condensedCN, desktopCN, paperLatin, neonLatin = 11, crtLatin } key;
+        enum DisplayFace { pixel = 2, luna, mirror, glass, desktopCN = 8, paperLatin, neonLatin = 11, crtLatin } key;
         if (SignalChrome::enabled() && latin)
         {
             const bool crt = getCurrentSkin() == SkinId::crt;
@@ -1211,17 +1280,12 @@ namespace PinkXP
             key = mirror;
             spec = { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 1.24f, false };
         }
-        else if (Metal::enabled() && chinese)
-        {
-            key = condensedCN;
-            spec = { "display:Condensed", Y2KMeterCondensed_ttf, Y2KMeterCondensed_ttfSize, 1.23f, false };
-        }
         else if (Desktop::enabled() && Desktop::luna() && latin)
         {
             key = luna;
             spec = { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.61f, false };
         }
-        else if (((Desktop::enabled() && Desktop::luna()) || Paper::enabled() || SignalChrome::enabled()) && chinese)
+        else if (((Desktop::enabled() && Desktop::luna()) || Paper::enabled()) && chinese)
         {
             key = desktopCN;
             spec = { kCjkSkinFontId, NotoSansSC_otf, NotoSansSC_otfSize, 1.72f, false };
@@ -1244,11 +1308,8 @@ namespace PinkXP
             spec = skinFontSpec (SkinId::glass);
             spec.scale = 1.55f;
         }
-        else if (Liquid::enabled() && chinese)
-        {
-            key = roundCN;
-            spec = { "display:Round", Y2KMeterRound_ttf, Y2KMeterRound_ttfSize, 1.62f, false };
-        }
+        else if (chinese)
+            return chineseDisplayFont (text, fallback(), height);
         else return fallback();
 
         const auto font = cachedFont (key, height, 0, [&]
@@ -1258,13 +1319,6 @@ namespace PinkXP
             return juce::Font ((tf != nullptr ? juce::FontOptions (tf) : juce::FontOptions())
                                  .withFallbacks (uiFallbackFamilies()).withHeight (h));
         });
-        if (key == condensedCN || key == roundCN)
-        {
-            const auto tf = font.getTypefacePtr();
-            for (auto it = text.getCharPointer(); ! it.isEmpty();)
-                if (! tf->getNominalGlyphForCodepoint (it.getAndAdvance()).has_value())
-                    return fallback();
-        }
         return font;
     }
 
@@ -1284,7 +1338,7 @@ namespace PinkXP
 
         // CJK 方块字撑满字面框，按钮里视觉比英文大 —— 在语言包 @fontScale
         //   的全局校正之外，按钮文字再收紧 10%（英文界面 0.9 系数不生效）。
-        return getFont (text, cjkFontActive() ? height * 0.9f : height, styleFlags);
+        return controlLabelFont (text, getFont (text, cjkFontActive() ? height * 0.9f : height, styleFlags));
     }
 
     juce::Font SymbolGlyphs::iconFont (float height, int styleFlags)
@@ -2624,7 +2678,12 @@ namespace PinkXP
         if (pixelVariant == 0 || pixelVariant == 1) gPixelVariant = pixelVariant;
         if (metalVariant == 0 || metalVariant == 1) gMetalVariant = metalVariant;
         if (id != gCurrentSkin || previousPixel != gPixelVariant || previousMetal != gMetalVariant)
+        {
             ++gStyleEditGeneration;
+            // Metal, glass and neon share the same Chinese body face. A cached
+            // button bitmap must still be invalidated when their display face changes.
+            ++gFontGeneration;
+        }
         if (id == gCurrentSkin)
         {
             // A second selection in the same family changes only the window chrome.
@@ -7065,12 +7124,16 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
 
         // 字号上限：行高明显超过标签可用高度时收回来（高行框字体在窄条里会溢出）。
         //   +1 容差：像素复古 11pt→16.5px 落在 16px 标签里保持旧观感，不触发收缩。
-        const bool metalLabel = PinkXP::Metal::enabled() && dynamic_cast<juce::ComboBox*> (label.getParentComponent()) != nullptr;
-        const auto baseFont = readout ? PinkXP::Metal::readoutFont (shown, label.getHeight())
-                                     : PinkXP::fitFontToHeight (metalLabel && ! PinkXP::requiresLanguageFont (shown)
-                                                           ? PinkXP::captionFont (shown, 10.5f)
-                                                           : getLabelFont (label),
-                                                       (float) textArea.getHeight() + 1.0f);
+        const bool combo = dynamic_cast<juce::ComboBox*> (label.getParentComponent()) != nullptr;
+        const auto baseFont = [&]
+        {
+            if (readout) return PinkXP::Metal::readoutFont (shown, label.getHeight());
+            auto font = getLabelFont (label);
+            if (combo)
+                font = PinkXP::Metal::enabled() && ! PinkXP::requiresLanguageFont (shown)
+                         ? PinkXP::captionFont (shown, 10.5f) : PinkXP::controlLabelFont (shown, font);
+            return PinkXP::fitFontToHeight (font, (float) textArea.getHeight() + 1.f);
+        }();
 
         // 只有"含装饰符号"的文本才走 run 化绘制（CJK + 符号混排时符号换英文
         //   字体，CJK 留中文字体）；其余文本保持 drawFittedText 的原有缩放 /
@@ -7118,8 +7181,9 @@ void PinkXPLookAndFeel::drawComboBoxTextWhenNothingSelected (juce::Graphics& g, 
 
     const juce::String shown = y2k::tr (box.getTextWhenNothingSelected());
     const auto textArea = getLabelBorderSize (label).subtractedFrom (label.getBounds());
-    const auto baseFont = PinkXP::fitFontToHeight (label.getLookAndFeel().getLabelFont (label),
-                                                   (float) textArea.getHeight() + 1.0f);
+    const auto baseFont = PinkXP::fitFontToHeight (
+        PinkXP::controlLabelFont (shown, label.getLookAndFeel().getLabelFont (label)),
+        (float) textArea.getHeight() + 1.0f);
 
     const auto runs = PinkXP::SymbolGlyphs::splitRuns (shown);
     const bool needsRunLayout = runs.size() > 1 || (runs.size() == 1 && runs[0].symbol);
@@ -7533,6 +7597,11 @@ void PinkXPLookAndFeel::drawScrollbarButton (juce::Graphics& g, juce::ScrollBar&
     g.fillPath (tri);
 }
 
+static juce::Font popupLabelFont (const juce::String& shown, float height = 12.f)
+{
+    return PinkXP::controlLabelFont (shown, PinkXP::SymbolGlyphs::getFont (shown, height, juce::Font::bold));
+}
+
 void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
                                           bool isSeparator, bool isActive, bool isHighlighted,
                                           bool isTicked, bool hasSubMenu,
@@ -7703,7 +7772,7 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
         textArea.removeFromRight (14);
 
     // 菜单条目可能中英/符号混排（如「高级 ▸」）：按 run 绘制
-    const auto itemFont = PinkXP::SymbolGlyphs::getFont (shown, 12.0f, juce::Font::bold);
+    const auto itemFont = popupLabelFont (shown);
     PinkXP::SymbolGlyphs::drawText (g, shown, textArea, juce::Justification::centredLeft, itemFont);
 
     if (hasSubMenu)
@@ -7761,7 +7830,7 @@ void PinkXPLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool
 
     // 测量与 drawPopupMenuItem 同一套"按文本选字体 + run 化"
     const auto shown    = y2k::tr (text);
-    const auto font     = PinkXP::SymbolGlyphs::getFont (shown, 12.0f, juce::Font::bold);
+    const auto font     = popupLabelFont (shown);
     const int  textPx   = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shown, font));
     constexpr int hPad  = 8 + 14 + 18;  // 左侧 8+14（打勾区）+ 右侧 18（兼顾子菜单 ">" 箭头留白）
 
@@ -7776,7 +7845,7 @@ void PinkXPLookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g,
                                                     const juce::String& sectionName)
 {
     const auto shown = y2k::tr (sectionName);
-    const auto font  = PinkXP::SymbolGlyphs::getFont (shown, 10.5f, juce::Font::bold);
+    const auto font  = popupLabelFont (shown, 10.5f);
     const auto bg    = PinkXP::Desktop::enabled() ? PinkXP::Desktop::menuPaper() : PinkXP::btnFace;
     const auto ink   = PinkXP::readableInkOn (bg).withAlpha (0.62f);
 

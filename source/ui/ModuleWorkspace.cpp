@@ -1216,7 +1216,7 @@ public:
         g.fillRect (cx - arm, cy - half, 2 * arm, 2 * half);
         PinkXP::SymbolGlyphs::drawText (g, getButtonText(),
             r.withTrimmedLeft (PinkXP::ui (31)).withTrimmedRight (PinkXP::ui (9)),
-            juce::Justification::centred, PinkXP::getFont (13.0f, juce::Font::bold));
+            juce::Justification::centred, labelFont());
     }
 
     void refresh()
@@ -1235,15 +1235,17 @@ public:
             regions = y2k::canvas::spaces (canvas, obstacles);
             region = {};
         }
-        if (language != y2k::i18n::getGeneration() || fontGeneration != PinkXP::getFontGeneration() || height != PinkXP::ui (36))
+        if (language != y2k::i18n::getGeneration() || fontGeneration != PinkXP::getFontGeneration()
+            || styleGeneration != PinkXP::getStyleEditGeneration() || height != PinkXP::ui (36))
         {
             const auto label = y2k::tr ("Add Module");
             setButtonText (label);
             setTitle (label);
             fontGeneration = PinkXP::getFontGeneration();
+            styleGeneration = PinkXP::getStyleEditGeneration();
             language = y2k::i18n::getGeneration();
             height = PinkXP::ui (36);
-            const auto font = PinkXP::getFont (13.0f, juce::Font::bold);
+            const auto font = labelFont();
             width = juce::jmax (PinkXP::ui (126), (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font)) + PinkXP::ui (48));
             region = {};
         }
@@ -1279,6 +1281,10 @@ private:
         if (! ws.isShowing()) { setVisible (false); return; }
         refresh();
     }
+    juce::Font labelFont() const
+    {
+        return PinkXP::controlLabelFont (getButtonText(), PinkXP::getFont (13.0f, juce::Font::bold));
+    }
     bool normalCanvas() const
     {
         return ws.chromeVisible && ! ws.chromeTransitionActive && ! ws.minimalMode_
@@ -1310,7 +1316,7 @@ private:
     bool revealed = false, noticed = false;
     double hintUntil = 0.0;
     int width = 0, height = 0;
-    juce::uint32 fontGeneration = 0, language = 0;
+    juce::uint32 fontGeneration = 0, styleGeneration = 0, language = 0;
 };
 
 ModuleWorkspace::ModuleWorkspace()
@@ -8366,14 +8372,15 @@ void HideChromeButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
     }
 
     // 与 PinkXPLookAndFeel::drawButtonText 同一套口径：字号上限 + 光学居中
-    const auto btnFont = PinkXP::fitFontToHeight (PinkXP::getFont (12.0f, juce::Font::bold),
-                                                  (float) r.getHeight());
+    const auto label = y2k::tr (getButtonText());
+    const auto btnFont = PinkXP::fitFontToHeight (
+        PinkXP::controlLabelFont (label, PinkXP::getFont (12.0f, juce::Font::bold)), (float) r.getHeight());
     g.setFont (btnFont);
     g.setColour (PinkXP::readableInkOn (fill));
     // Fit localized labels even in the narrow vertical Stick toolbar.
     auto textArea = r.reduced (juce::jmax (1, toolbarInset (r.getHeight())), 2);
     if (isButtonDown) textArea.translate (1, 1);
-    g.drawFittedText (y2k::tr (getButtonText()),
+    g.drawFittedText (label,
                       textArea.translated (0, juce::roundToInt (PinkXP::opticalNudge (btnFont))),
                       juce::Justification::centred, 1, 0.65f);
 }

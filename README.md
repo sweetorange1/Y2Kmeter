@@ -144,7 +144,7 @@ Y2Kmeter 本体以 **GPL-3.0** 开源。
 | JUCE | GPL-3.0 / 商业双授权 |
 | Silkscreen 字体 | SIL Open Font License |
 | Inter / Nunito / Orbitron / Exo 2 / VT323 / Noto Sans SC 字体 | SIL Open Font License 1.1（原文见 `ttf/skin/licenses/`） |
-| Audiowide、Barlow Semi Condensed、资源圆体与站酷庆科黄油体的标题字库 | SIL Open Font License 1.1（[来源与子集说明](ttf/skin/licenses/DisplayFonts.md)） |
+| Audiowide、Barlow Semi Condensed、资源圆体、站酷庆科黄油体和未来荧黑的标题与控件字库 | SIL Open Font License 1.1（[来源与子集说明](ttf/skin/licenses/DisplayFonts.md)） |
 
 > 详细许可文本见根目录 `LICENSE` 文件。
 
