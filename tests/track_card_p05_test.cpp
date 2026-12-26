@@ -5,7 +5,7 @@
 //
 //   覆盖维度：
 //     T1: HostPlayheadSnapshot 多拍号 BAR 格式化（4/4、3/4、6/8、5/4、7/8）与 BPM 优先级 + Key 拼写
-//     T2: TrackCardModule 全 6 皮肤 × 2 样式 × ZH/EN × 正常/透明/绿幕（零绿边、零重叠、丝印开关、WS #ID）
+//     T2: TrackCardModule 全 15 款视觉风格 × 6 版式，检查标题、硬件丝印和绿幕托板
 //     T3: 双击内联编辑与零 DAW 空格焦点劫持 + ModuleControlDrawer ParamDef::Kind::text 联调
 //     T4: Standalone 系统媒体跟随 + 封面 SoftwareImageType 载入与 VST3 工程 Base64 往返持久化
 //     T5: Y2KPresetPackage 隐私与本地路径脱敏（绝不泄露本地路径、封面 Blob 或 SMTC 私人歌名）
@@ -253,8 +253,44 @@ void testPlayheadBarFormattingAndKeySpelling()
 }
 
 // ==========================================================
-// T2: 全 6 皮肤 × 2 样式 × 透明/绿幕 + 强制常驻硬件丝印 + 默认关闭像素滤镜 + 空封面拖入占位框
+// T2: 全 15 款视觉风格 × 6 版式 + 强制常驻硬件丝印 + 默认关闭像素滤镜
 // ==========================================================
+struct CardSkin
+{
+    PinkXP::SkinId id;
+    int variant;
+    juce::String name;
+
+    void apply() const
+    {
+        // Keep one palette across the matrix, including both desktop and metal finishes.
+        PinkXP::restoreSkin (id, id == PinkXP::SkinId::pinkXP ? variant : 0,
+                                 id == PinkXP::SkinId::chrome ? variant : 0);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    }
+};
+
+const std::vector<CardSkin>& trackCardSkins()
+{
+    static const auto choices = []
+    {
+        std::vector<CardSkin> result;
+        for (const auto& skin : PinkXP::getAllSkins())
+        {
+            const bool desktop = skin.id == PinkXP::SkinId::pinkXP;
+            const bool metal = skin.id == PinkXP::SkinId::chrome;
+            result.push_back ({ skin.id, 0, skin.displayName });
+            if (desktop || metal)
+                result.push_back ({ skin.id, 1, desktop ? "Luna Desktop" : "Liquid Mercury" });
+        }
+        return result;
+    }();
+    return choices;
+}
+
+constexpr int kCardSkinCount = 15;
+constexpr int kCardCombinations = kCardSkinCount * TrackCardModule::kStyleCount;
+
 void testTrackCardRenderingSkinsAndBadges()
 {
     loadFreshLanguageAndTypeface ("zh-CN");
@@ -282,14 +318,13 @@ void testTrackCardRenderingSkinsAndBadges()
     card.setPlayheadOverrideForTest (true, ph);
     card.setPeakDbOverrideForTest (true, -8.5f);
 
-    const PinkXP::SkinId skins[] = {
-        PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome, PinkXP::SkinId::modern,
-        PinkXP::SkinId::glass,  PinkXP::SkinId::neon,   PinkXP::SkinId::crt
-    };
+    const auto& skins = trackCardSkins();
+    check (skins.size() == kCardSkinCount, "T2.0c TrackCard matrix covers all 15 menu choices");
     int okCombos = 0;
-    for (auto skin : skins)
+    juce::String missed;
+    for (const auto& skin : skins)
     {
-        PinkXP::applySkin (skin);
+        skin.apply();
         for (int st = 0; st < TrackCardModule::kStyleCount; ++st)
         {
             card.setStyle (static_cast<TrackCardModule::Style> (st));
@@ -300,13 +335,18 @@ void testTrackCardRenderingSkinsAndBadges()
             card.paintEntireComponent (g, true);
             const bool hasBadge = ! card.getHardwareBadgeBounds().isEmpty();
             const bool hasTitle = ! card.getTitleHitBounds().isEmpty();
-            if (countNonBlankPixels (img) > 800 && hasBadge && hasTitle)
+            if (PinkXP::getCurrentSkin() == skin.id && PinkXP::getSkinVariant (skin.id) == skin.variant
+                && countNonBlankPixels (img) > 800 && hasBadge && hasTitle)
                 ++okCombos;
+            else
+                missed << skin.name << "/" << st << " ";
         }
     }
     card.setSize (440, 152);
-    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-    check (okCombos == 36, "T2.1 TrackCard renders non-blank with valid badge & title across all 6 skins x 6 styles");
+    PinkXP::restoreSkin (PinkXP::SkinId::pinkXP, 0, 0);
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    check (okCombos == kCardCombinations,
+           "T2.1 TrackCard renders non-blank with valid badge & title across all 15 skins x 6 styles", missed);
 
     // 校验 Y2K METER // FREE 常驻强制显示（无法关闭、零 WS #ID 残留）
     card.setStyle (TrackCardModule::Style::studioPlate);
@@ -1990,17 +2030,14 @@ void testSixStylesAndFontScale()
 }
 
 // ==========================================================
-// T12: 6 套视觉皮肤 × 6 套版式 × 主题/透明/绿幕 100% 正交验证
+// T12: 15 款视觉风格 × 6 套版式 × 主题/透明/绿幕正交验证
 // ==========================================================
-void testSixSkinOrthogonalityAndThemeOverlay()
+void testSkinOrthogonalityAndThemeOverlay()
 {
     y2k::ui::ModuleStickyBackup::ScopedSuppress suppressSticky;
     AnalyserHub hub;
 
-    const PinkXP::SkinId skins[6] = {
-        PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome, PinkXP::SkinId::modern,
-        PinkXP::SkinId::glass,  PinkXP::SkinId::neon,   PinkXP::SkinId::crt
-    };
+    const auto& skins = trackCardSkins();
 
     auto countDiffPixels = [] (const juce::Image& a, const juce::Image& b) -> int
     {
@@ -2025,18 +2062,17 @@ void testSixSkinOrthogonalityAndThemeOverlay()
         return diffs;
     };
 
-    // T12.1: 同一版式在 6 套视觉皮肤下两两均存在显著像素工艺差异（全部 15 对 > 400 px）
+    // T12.1: 同一版式、同一配色下，全部 105 对视觉风格各有超过 400 个像素明显不同。
     {
         y2k::i18n::setLanguage ("en");
         PinkXP::applyTheme (PinkXP::ThemeId::starlight);
         const auto cover = makeProducerCoverArt();
         std::vector<juce::Image> renders;
-        renders.reserve (6);
+        renders.reserve (skins.size());
 
-        for (auto skin : skins)
+        for (const auto& skin : skins)
         {
-            PinkXP::applySkin (skin);
-            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            skin.apply();
             TrackCardModule card (hub, /*isPluginHost=*/false);
             card.setTrackTitle ("STARLIGHT DRIVE 2001");
             card.setProducerCredit ("PROD. BY @IISAAC");
@@ -2057,34 +2093,36 @@ void testSixSkinOrthogonalityAndThemeOverlay()
 
         int distinctPairs = 0;
         int minDiff = 999999;
-        for (int i = 0; i < 6; ++i)
+        juce::String collisions;
+        for (size_t i = 0; i < renders.size(); ++i)
         {
-            for (int j = i + 1; j < 6; ++j)
+            for (size_t j = i + 1; j < renders.size(); ++j)
             {
-                const int d = countDiffPixels (renders[(size_t) i], renders[(size_t) j]);
+                const int d = countDiffPixels (renders[i], renders[j]);
                 minDiff = juce::jmin (minDiff, d);
                 if (d > 400)
                     ++distinctPairs;
+                else
+                    collisions << " " << skins[i].name << "/" << skins[j].name << "=" << d;
             }
         }
-        check (distinctPairs == 15,
-               "T12.1 All 6 visual skins render distinct orthogonal craft on TrackCard (15/15 pairs diverge)",
-               "distinctPairs=" + juce::String (distinctPairs) + " minDiff=" + juce::String (minDiff));
+        check (distinctPairs == kCardSkinCount * (kCardSkinCount - 1) / 2,
+               "T12.1 All 15 TrackCard skins diverge by >400 pixels per pair (105/105 pairs)",
+               "distinctPairs=" + juce::String (distinctPairs) + " minDiff=" + juce::String (minDiff) + collisions);
     }
 
-    // T12.2: 非粉色主题（Jungle 绿）下透明与绿幕托板零硬编码紫红泄露，且全 6 皮肤 × 6 版式绿幕 100% 不透明
+    // T12.2: Jungle 绿下全 15 款 × 6 版式绿幕托板不透明且无硬编码紫红泄露。
     {
         y2k::i18n::setLanguage ("zh-CN");
         PinkXP::applyTheme (PinkXP::ThemeId::jungle);
         const auto prevBackdrop = PinkXP::getBackdropMode();
 
-        int greenOpaque36 = 0;
-        int greenNonPurple36 = 0;
+        int greenOpaque = 0, greenNonPurple = 0;
+        juce::String missed;
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
-        for (auto skin : skins)
+        for (const auto& skin : skins)
         {
-            PinkXP::applySkin (skin);
-            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            skin.apply();
             for (int st = 0; st < TrackCardModule::kStyleCount; ++st)
             {
                 TrackCardModule card (hub, /*isPluginHost=*/false);
@@ -2105,7 +2143,7 @@ void testSixSkinOrthogonalityAndThemeOverlay()
                 }
                 const auto midPx = img.getPixelAt (220, h / 2);
                 if (midPx.getAlpha() == 255)
-                    ++greenOpaque36;
+                    ++greenOpaque;
 
                 // 全画布扫描：非粉色 Jungle 主题下严禁出现硬编码紫红像素（R > G + 8 && B > G + 8）
                 bool hasRoguePurple = false;
@@ -2123,56 +2161,65 @@ void testSixSkinOrthogonalityAndThemeOverlay()
                         }
                     }
                 if (! hasRoguePurple)
-                    ++greenNonPurple36;
+                    ++greenNonPurple;
+                if (hasRoguePurple || midPx.getAlpha() != 255)
+                    missed << " " << skin.name << "/" << st << (hasRoguePurple ? " purple" : " alpha");
             }
         }
         PinkXP::applyBackdropMode (prevBackdrop);
-        check (greenOpaque36 == 36 && greenNonPurple36 == 36,
-               "T12.2 All 6 skins x 6 layouts are 100% opaque in Green Screen with zero hardcoded purple pixels under Jungle theme",
-               "opaque=" + juce::String (greenOpaque36) + " nonPurple=" + juce::String (greenNonPurple36));
+        check (greenOpaque == kCardCombinations && greenNonPurple == kCardCombinations,
+               "T12.2 All 15 skins x 6 layouts have opaque green-screen centres and zero rogue purple under Jungle",
+               "opaque=" + juce::String (greenOpaque) + " nonPurple=" + juce::String (greenNonPurple) + missed);
     }
 
     // T12.3: 纯黑灰主题（Void Grey）下透明模式保持纯净无色偏（零粉色残留）
     {
         PinkXP::applyTheme (PinkXP::ThemeId::voidGrey);
-        PinkXP::applySkin (PinkXP::SkinId::modern);
-        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
         const auto prevBackdrop = PinkXP::getBackdropMode();
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
 
-        TrackCardModule card (hub, /*isPluginHost=*/false);
-        card.setTrackTitle ("MONOCHROME SIGNAL");
-        card.setProducerCredit ("PROD. BY @VOID");
-        card.setShowCoverSlotEnabled (false);
-        card.setShowBpmKeyEnabled (false);
-        card.setStyle (TrackCardModule::Style::studioPlate);
-        card.setSize (420, 148);
-
-        juce::Image img (juce::Image::ARGB, 420, 148, true, juce::SoftwareImageType {});
+        int achromatic = 0;
+        juce::String missed;
+        for (const auto& skin : skins)
         {
-            juce::Graphics g (img);
-            card.paintEntireComponent (g, true);
-        }
-        PinkXP::applyBackdropMode (prevBackdrop);
+            skin.apply();
+            TrackCardModule card (hub, /*isPluginHost=*/false);
+            card.setTrackTitle ("MONOCHROME SIGNAL");
+            card.setProducerCredit ("PROD. BY @VOID");
+            card.setShowCoverSlotEnabled (false);
+            card.setShowBpmKeyEnabled (false);
+            card.setStyle (TrackCardModule::Style::studioPlate);
+            card.setSize (420, 148);
 
-        int maxChromaDelta = 0;
-        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
-        for (int y = 0; y < img.getHeight(); ++y)
-            for (int x = 0; x < img.getWidth(); ++x)
+            juce::Image img (juce::Image::ARGB, 420, 148, true, juce::SoftwareImageType {});
             {
-                const auto c = bd.getPixelColour (x, y);
-                if (c.getAlpha() < 40) continue;
-                const int hi = juce::jmax ((int) c.getRed(), juce::jmax ((int) c.getGreen(), (int) c.getBlue()));
-                const int lo = juce::jmin ((int) c.getRed(), juce::jmin ((int) c.getGreen(), (int) c.getBlue()));
-                maxChromaDelta = juce::jmax (maxChromaDelta, hi - lo);
+                juce::Graphics g (img);
+                card.paintEntireComponent (g, true);
             }
 
-        check (maxChromaDelta <= 12,
-               "T12.3 Void Grey monochrome theme stays achromatic in transparent overlay (zero rogue pink/purple)",
-               "maxChromaDelta=" + juce::String (maxChromaDelta));
+            int maxChromaDelta = 0, pixels = 0;
+            juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+            for (int y = 0; y < img.getHeight(); ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                {
+                    const auto c = bd.getPixelColour (x, y);
+                    if (c.getAlpha() < 40) continue;
+                    ++pixels;
+                    const int hi = juce::jmax ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+                    const int lo = juce::jmin ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+                    maxChromaDelta = juce::jmax (maxChromaDelta, hi - lo);
+                }
+            if (pixels > 800 && maxChromaDelta <= 12)
+                ++achromatic;
+            else
+                missed << skin.name << " pixels=" << pixels << " maxChromaDelta=" << maxChromaDelta << " ";
+        }
+        PinkXP::applyBackdropMode (prevBackdrop);
+        check (achromatic == kCardSkinCount,
+               "T12.3 Void Grey stays achromatic on all 15 transparent Studio Plates", missed);
     }
 
-    // T12.4: 封面不透明度防回归校验（全 6 皮肤 × 6 版式下纯亮黄封面中心亮度保持饱满，杜绝 g.setOpacity 污染发灰）
+    // T12.4: 全 15 款 × 6 版式下纯亮黄封面中心亮度保持饱满，杜绝 g.setOpacity 污染发灰。
     {
         juce::Image solidBrightCover (juce::Image::ARGB, 128, 128, true, juce::SoftwareImageType {});
         {
@@ -2183,11 +2230,11 @@ void testSixSkinOrthogonalityAndThemeOverlay()
         }
 
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
-        int vividCover36 = 0;
-        for (auto skin : skins)
+        int vividCover = 0;
+        juce::String missed;
+        for (const auto& skin : skins)
         {
-            PinkXP::applySkin (skin);
-            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            skin.apply();
             for (int st = 0; st < TrackCardModule::kStyleCount; ++st)
             {
                 TrackCardModule card (hub, /*isPluginHost=*/false);
@@ -2209,16 +2256,19 @@ void testSixSkinOrthogonalityAndThemeOverlay()
                     const auto px = img.getPixelAt (cRc.getCentreX(), cRc.getCentreY());
                     // 正常满不透明度渲染：R >= 190 && G >= 200 && B <= 65（CRT/Glass 叠加极轻后处理仍在 200+）
                     if (px.getRed() >= 190 && px.getGreen() >= 200 && px.getBlue() <= 65)
-                        ++vividCover36;
+                    {
+                        ++vividCover;
+                        continue;
+                    }
                 }
+                missed << skin.name << "/" << st << " ";
             }
         }
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
         PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
-        check (vividCover36 == 36,
-               "T12.4 Album cover renders at 100% full vivid opacity across all 6 skins x 6 layouts (zero Graphics alpha fade)",
-               "vividCover36=" + juce::String (vividCover36));
+        check (vividCover == kCardCombinations,
+               "T12.4 Vivid cover centre preserved across all 15 skins x 6 layouts", missed);
     }
 }
 
@@ -2804,7 +2854,7 @@ int main (int argc, char* argv[])
     testDirective3StickyBackupForTrackCardAndNotes();
     testDirective3SixBugFixesHardening();
     testSixStylesAndFontScale();
-    testSixSkinOrthogonalityAndThemeOverlay();
+    testSkinOrthogonalityAndThemeOverlay();
     testV373IterationRequirements();
 
     if (dumpDir != juce::File())
