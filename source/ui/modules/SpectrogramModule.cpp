@@ -51,6 +51,27 @@ namespace
             default:                                  return SpectrogramModule::ColourScheme::Theme;
         }
     }
+
+    constexpr juce::uint8 kBayer4x4[4][4] =
+    {
+        {  0,  8,  2, 10 },
+        { 12,  4, 14,  6 },
+        {  3, 11,  1,  9 },
+        { 15,  7, 13,  5 }
+    };
+
+    inline juce::uint32 blendArgbFast (juce::uint32 a, juce::uint32 b, int w256) noexcept
+    {
+        const int w = juce::jlimit (0, 256, w256);
+        const int iw = 256 - w;
+        const juce::uint32 aa = ((a >> 24) & 0xffu);
+        const juce::uint32 ba = ((b >> 24) & 0xffu);
+        const juce::uint32 oa = (aa * (juce::uint32) iw + ba * (juce::uint32) w) >> 8;
+        const juce::uint32 or_ = (((a >> 16) & 0xffu) * (juce::uint32) iw + ((b >> 16) & 0xffu) * (juce::uint32) w) >> 8;
+        const juce::uint32 og  = (((a >>  8) & 0xffu) * (juce::uint32) iw + ((b >>  8) & 0xffu) * (juce::uint32) w) >> 8;
+        const juce::uint32 ob  = (( a        & 0xffu) * (juce::uint32) iw + ( b        & 0xffu) * (juce::uint32) w) >> 8;
+        return (oa << 24) | (or_ << 16) | (og << 8) | ob;
+    }
 }
 
 SpectrogramModule::SpectrogramModule (AnalyserHub& h)
@@ -112,7 +133,49 @@ SpectrogramModule::~SpectrogramModule()
     }
 
     hub.removeFrameListener (this);
+    if (beatHubRetained_)
+    {
+        hub.release (AnalyserHub::Kind::MusicAnalysis);
+        beatHubRetained_ = false;
+    }
     hub.release (AnalyserHub::Kind::Spectrum);
+}
+
+void SpectrogramModule::syncBeatAnalysisSubscription() noexcept
+{
+    if (showBeatGrid && ! beatHubRetained_)
+    {
+        hub.retain (AnalyserHub::Kind::MusicAnalysis);
+        beatHubRetained_ = true;
+    }
+    else if (! showBeatGrid && beatHubRetained_)
+    {
+        hub.release (AnalyserHub::Kind::MusicAnalysis);
+        beatHubRetained_ = false;
+    }
+}
+
+bool SpectrogramModule::effectiveTexLinear() const noexcept
+{
+    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced)
+        return false;
+    if (contourMode == ContourMode::ContourLines)
+        return smoothPixels && (cellPx == 1);
+    return smoothPixels;
+}
+
+float SpectrogramModule::warpAgeFromNewestU (float u01) const noexcept
+{
+    const float u = juce::jlimit (0.0f, 1.0f, u01);
+    if (! isTimeWarped())
+        return 1.0f - u;
+
+    const float w     = juce::jlimit (0.0f, 1.0f, timeWarpPct * 0.01f);
+    const float k     = 1.35f + 4.85f * w;
+    const float denom = std::exp (k) - 1.0f;
+    return (denom > 1.0e-5f)
+               ? juce::jlimit (0.0f, 1.0f, (std::exp (k * (1.0f - u)) - 1.0f) / denom)
+               : (1.0f - u);
 }
 
 float SpectrogramModule::activeMinFreqHz() const noexcept
@@ -142,6 +205,7 @@ float SpectrogramModule::activeMaxFreqHz() const noexcept
 void SpectrogramModule::invalidateRingTexture() noexcept
 {
     texCacheValid_     = false;
+    warpedImageDirty_  = true;
     lastBuiltWriteCol_ = -1;
     ringSeq_ += (juce::uint64) juce::jmax (1, cols) + 2u;
     if (ringSeq_ == 0)
@@ -182,9 +246,14 @@ juce::ValueTree SpectrogramModule::saveModuleSpecificState() const
     s.setProperty ("timeSmooth",  (double) timeSmoothPct, nullptr);
     s.setProperty ("smooth",      smoothPixels, nullptr);
     s.setProperty ("pixelSize",   cellPx, nullptr);
-    s.setProperty ("freqRange",   (int) freqRange, nullptr);
-    s.setProperty ("showGrid",    showGrid, nullptr);
-    s.setProperty ("showLabels",  showLabels, nullptr);
+    s.setProperty ("freqRange",     (int) freqRange, nullptr);
+    s.setProperty ("showGrid",      showGrid, nullptr);
+    s.setProperty ("showLabels",    showLabels, nullptr);
+    s.setProperty ("contourMode",   (int) contourMode, nullptr);
+    s.setProperty ("contourLevels", contourLevels, nullptr);
+    s.setProperty ("channelView",   (int) channelView, nullptr);
+    s.setProperty ("timeWarp",      (double) timeWarpPct, nullptr);
+    s.setProperty ("beatGrid",      showBeatGrid, nullptr);
     return s;
 }
 
@@ -296,12 +365,69 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
         if (showLabels != sl) { showLabels = sl; visualTouched = true; }
     }
 
+    // 新增可选参数：旧存档缺键时严格回到默认关闭/单声道态，保证既有预设与用户存档效果 100% 零改动
+    {
+        const auto cm = state.hasProperty ("contourMode")
+                            ? (ContourMode) juce::jlimit (0, 3, (int) state.getProperty ("contourMode"))
+                            : ContourMode::Off;
+        if (contourMode != cm)
+        {
+            contourMode = cm;
+            paletteDirty = true;
+            gradingChanged = true;
+        }
+    }
+    {
+        const int cl = state.hasProperty ("contourLevels")
+                           ? juce::jlimit (2, 8, (int) state.getProperty ("contourLevels"))
+                           : 3;
+        if (contourLevels != cl)
+        {
+            contourLevels = cl;
+            paletteDirty = true;
+            gradingChanged = true;
+        }
+    }
+    {
+        const auto cv = state.hasProperty ("channelView")
+                            ? (ChannelView) juce::jlimit (0, 2, (int) state.getProperty ("channelView"))
+                            : ChannelView::Mono;
+        if (channelView != cv)
+        {
+            channelView = cv;
+            gridInvalid = true;
+            tiltDirty   = true;
+        }
+    }
+    {
+        const float tw = state.hasProperty ("timeWarp")
+                             ? juce::jlimit (0.0f, 100.0f, (float) (double) state.getProperty ("timeWarp"))
+                             : 0.0f;
+        if (std::abs (timeWarpPct - tw) >= 1.0e-4f)
+        {
+            timeWarpPct = tw;
+            warpTableCols_ = 0;
+            gradingChanged = true;
+        }
+    }
+    {
+        const bool bg = state.hasProperty ("beatGrid") ? (bool) state.getProperty ("beatGrid") : false;
+        if (showBeatGrid != bg)
+        {
+            showBeatGrid = bg;
+            syncBeatAnalysisSubscription();
+            gradingChanged = true;
+        }
+    }
+
     if (gridInvalid)
     {
         lastCanvasW = lastCanvasH = 0;
         invalidateRingTexture();
         imageBuf = juce::Image();
+        warpedImageBuf_ = juce::Image();
         imageBufDirty_ = true;
+        warpedImageDirty_ = true;
     }
 
     if (gradingChanged || paletteDirty || tiltDirty)
@@ -337,6 +463,26 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::slider ("slope", "Tilt", 0.0, 9.0, 0.5, " dB/oct",
         "Boosts higher frequencies around a 1 kHz pivot so hi-hats and upper harmonics shine evenly with bass.")
         .in ("Colour"));
+
+    // ---- 等高线与地形特效（默认全部关闭，零影响原有存档）----
+    out.push_back (ParamDef::choice ("contourMode", "Contour style",
+        { "Off", "Topo Dither", "Contour Lines", "Terraced" },
+        "Off keeps the continuous waterfall. Topo Dither shades elevation islands with pixel halftone dots, 4x4 Bayer dithering and crisp isolines. Contour Lines draws pure topographic rings. Terraced fills posterized elevation steps.")
+        .in ("Contour"));
+    out.push_back (ParamDef::slider ("contourLevels", "Contour levels", 2.0, 8.0, 1.0, "",
+        "Number of topographic elevation rings and terraces sliced between Floor and Ceiling.")
+        .in ("Contour")
+        .when ([this] { return contourMode != ContourMode::Off; }));
+    out.push_back (ParamDef::choice ("channelView", "Channel view",
+        { "L+R Merged", "L/R Mirror", "L/R Split" },
+        "L+R Merged sums L+R across the full height. L/R Mirror unfolds Left up and Right down from a shared bass equator. L/R Split stacks Left above Right.")
+        .in ("Contour"));
+    out.push_back (ParamDef::slider ("timeWarp", "Time warp", 0.0, 100.0, 5.0, " %",
+        "Exponential acoustic fisheye along the time axis: stretches recent beats wide to reveal transient island shapes while compressing older history.")
+        .in ("Contour"));
+    out.push_back (ParamDef::toggle ("beatGrid", "Beat markers",
+        "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline.")
+        .in ("Contour"));
 
     // ---- 清晰度与画质 ----
     out.push_back (ParamDef::choice ("shaper", "Sharpening",
@@ -406,30 +552,40 @@ double SpectrogramModule::getParamValue (const juce::String& id) const
     if (id == "smooth")     return smoothPixels ? 1.0 : 0.0;
     if (id == "pixelSize")  return (double) juce::jlimit (0, 3, cellPx - 1);
     if (id == "freqRange")  return (double) (int) freqRange;
-    if (id == "showGrid")   return showGrid ? 1.0 : 0.0;
-    if (id == "showLabels") return showLabels ? 1.0 : 0.0;
+    if (id == "showGrid")      return showGrid ? 1.0 : 0.0;
+    if (id == "showLabels")    return showLabels ? 1.0 : 0.0;
+    if (id == "contourMode")   return (double) (int) contourMode;
+    if (id == "contourLevels") return (double) contourLevels;
+    if (id == "channelView")   return (double) (int) channelView;
+    if (id == "timeWarp")      return (double) timeWarpPct;
+    if (id == "beatGrid")      return showBeatGrid ? 1.0 : 0.0;
     return 0.0;
 }
 
 void SpectrogramModule::setParamValue (const juce::String& id, double v)
 {
-    if      (id == "direction")  setDirection ((Direction) juce::jlimit (0, 3, juce::roundToInt (v)));
-    else if (id == "speed")      setScrollSpeed ((float) v);
-    else if (id == "shaper")     setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
-    else if (id == "resolution") setResolutionMode ((ResolutionMode) juce::jlimit (0, 5, juce::roundToInt (v)));
-    else if (id == "colour")     setColourScheme (fromPaletteId (y2k::palette::paletteAtRoster (
+    if      (id == "direction")     setDirection ((Direction) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "speed")         setScrollSpeed ((float) v);
+    else if (id == "shaper")        setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "resolution")    setResolutionMode ((ResolutionMode) juce::jlimit (0, 5, juce::roundToInt (v)));
+    else if (id == "colour")        setColourScheme (fromPaletteId (y2k::palette::paletteAtRoster (
         y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, juce::roundToInt (v))));
-    else if (id == "fftScale")   setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
-    else if (id == "floorDb")    setFloorDb ((float) v);
-    else if (id == "ceilDb")     setCeilDb ((float) v);
-    else if (id == "gamma")      setContrast ((float) v);
-    else if (id == "slope")      setSlopeDbPerOct ((float) v);
-    else if (id == "timeSmooth") setTimeSmooth ((float) v);
-    else if (id == "smooth")     setSmoothPixels (v >= 0.5);
-    else if (id == "pixelSize")  setCellPx (juce::jlimit (1, 4, juce::roundToInt (v) + 1));
-    else if (id == "freqRange")  setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
-    else if (id == "showGrid")   setShowGrid (v >= 0.5);
-    else if (id == "showLabels") setShowLabels (v >= 0.5);
+    else if (id == "fftScale")      setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
+    else if (id == "floorDb")       setFloorDb ((float) v);
+    else if (id == "ceilDb")        setCeilDb ((float) v);
+    else if (id == "gamma")         setContrast ((float) v);
+    else if (id == "slope")         setSlopeDbPerOct ((float) v);
+    else if (id == "timeSmooth")    setTimeSmooth ((float) v);
+    else if (id == "smooth")        setSmoothPixels (v >= 0.5);
+    else if (id == "pixelSize")     setCellPx (juce::jlimit (1, 4, juce::roundToInt (v) + 1));
+    else if (id == "freqRange")     setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "showGrid")      setShowGrid (v >= 0.5);
+    else if (id == "showLabels")    setShowLabels (v >= 0.5);
+    else if (id == "contourMode")   setContourMode ((ContourMode) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "contourLevels") setContourLevels (juce::jlimit (2, 8, juce::roundToInt (v)));
+    else if (id == "channelView")   setChannelView ((ChannelView) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "timeWarp")      setTimeWarp ((float) v);
+    else if (id == "beatGrid")      setShowBeatGrid (v >= 0.5);
 }
 
 void SpectrogramModule::setScrollSpeed (float pxPerSec)
@@ -559,6 +715,67 @@ void SpectrogramModule::setResolutionMode (ResolutionMode m)
     repaint();
 }
 
+void SpectrogramModule::setContourMode (ContourMode m)
+{
+    if (contourMode == m) return;
+    contourMode = m;
+    invalidateVisualGrading (true, false);
+    refreshControlPanel();
+}
+
+void SpectrogramModule::setContourLevels (int levels)
+{
+    const int clamped = juce::jlimit (2, 8, levels);
+    if (contourLevels == clamped) return;
+    contourLevels = clamped;
+    invalidateVisualGrading (true, false);
+}
+
+void SpectrogramModule::setChannelView (ChannelView v)
+{
+    if (channelView == v) return;
+    channelView = v;
+    lastCanvasW = lastCanvasH = 0;
+    lastMonoTotal_ = 0;
+    std::fill (smoothColDb.begin(), smoothColDb.end(), kSilenceDb);
+    invalidateRingTexture();
+    imageBuf = juce::Image();
+    warpedImageBuf_ = juce::Image();
+    imageBufDirty_ = true;
+    warpedImageDirty_ = true;
+    rebuildRowTiltLut();
+    buildGlSnapshot();
+    repaint();
+}
+
+void SpectrogramModule::setTimeWarp (float pct0To100)
+{
+    const float clamped = juce::jlimit (0.0f, 100.0f, pct0To100);
+    if (std::abs (timeWarpPct - clamped) < 1.0e-4f) return;
+    timeWarpPct = clamped;
+    warpTableCols_ = 0;
+    invalidateRingTexture();
+    imageBufDirty_ = true;
+    warpedImageDirty_ = true;
+    if (! glDirectActive.load (std::memory_order_acquire))
+    {
+        if (isTimeWarped())
+            ensureWarpedImage();
+        else if (rows > 0 && cols > 0)
+            ensureImage();
+    }
+    buildGlSnapshot();
+    repaint();
+}
+
+void SpectrogramModule::setShowBeatGrid (bool on)
+{
+    if (showBeatGrid == on) return;
+    showBeatGrid = on;
+    syncBeatAnalysisSubscription();
+    invalidateVisualGrading (false, false);
+}
+
 void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDirty)
 {
     invDbSpan_ = 1.0f / juce::jmax (1.0f, ceilDb - floorDb);
@@ -568,9 +785,20 @@ void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDir
         rebuildRowTiltLut();
     invalidateRingTexture();
     imageBufDirty_ = true;
-    // GL 直绘已接管时不重绘 CPU 软件位图（脱离/回退到软绘时由 ensureImage 按需重建）
-    if (! glDirectActive.load (std::memory_order_acquire) && imageBuf.isValid())
-        ensureImage(); // Re-check dimensions before a palette-triggered redraw.
+    warpedImageDirty_ = true;
+    // GL 直绘已接管时不重绘 CPU 软件位图（脱离/回退到软绘时由 ensureImage / ensureWarpedImage 按需重建）
+    if (! glDirectActive.load (std::memory_order_acquire))
+    {
+        if (isTimeWarped())
+        {
+            if (warpedImageBuf_.isValid())
+                ensureWarpedImage();
+        }
+        else if (imageBuf.isValid())
+        {
+            ensureImage(); // Re-check dimensions before a palette-triggered redraw.
+        }
+    }
     buildGlSnapshot();
     repaint();
 }
@@ -655,6 +883,15 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
     const int spanRowsPx = isVertical() ? canvasW : canvasH;
     int newCols = juce::jmax (1, spanColsPx / cellPx);
     int newRows = juce::jmax (1, spanRowsPx / cellPx);
+    const bool warpedNow = isTimeWarped();
+
+    // 时间拉伸（Time Warp）需每帧按非线性年龄重采样整屏历史：在超大窗/4K 全屏下限制展开网格至 960x540，
+    //   保持 60/120Hz 稳态 CPU < 0.8ms，同时与 FoxScope 1024x256 地形密度相当。
+    if (warpedNow && (juce::int64) canvasW * (juce::int64) canvasH > 480000)
+    {
+        newCols = juce::jmin (newCols, 960);
+        newRows = juce::jmin (newRows, 540);
+    }
 
     // 软件回退大窗口/全屏保护（如 Steam 单 GL 脱离大窗或纯 CPU 绘制）：
     //   面积 > 480k 逻辑像素时限制内部网格上限为 1280x640，将双倍环形位图从 30~65 MB 压至 <= 6.5 MB，
@@ -667,26 +904,47 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
         newRows = juce::jmin (newRows, 640);
     }
 
-    if (canvasW == lastCanvasW && canvasH == lastCanvasH
-        && newRows == rows && newCols == cols
-        && (int) gridData.size() == rows * cols)
+    if (newRows == rows && newCols == cols && (int) gridData.size() == rows * cols)
+    {
+        if (canvasW == lastCanvasW && canvasH == lastCanvasH && warpedNow == lastGridWarped_)
+            return;
+
+        // 网格行列数未变（如切换 Time Warp 开关或微调 1~2px 外框）：完整保留现有语谱瀑布历史，零黑屏重置
+        lastCanvasW = canvasW;
+        lastCanvasH = canvasH;
+        lastGridWarped_ = warpedNow;
+        warpTableCols_ = 0;
+        invalidateRingTexture();
+        imageBufDirty_ = true;
+        warpedImageDirty_ = true;
         return;
+    }
 
     // Layout may change between audio columns. Don't leave a smaller double
     // buffer accessible to theme callbacks before the next paint or sample.
     if (rows != newRows || cols != newCols)
+    {
         imageBuf = {};
+        warpedImageBuf_ = {};
+    }
     rows = newRows;
     cols = newCols;
     gridData.assign ((size_t) rows * (size_t) cols, kSilenceDb);
     colDbBuf.assign ((size_t) rows, kSilenceDb);
     smoothColDb.assign ((size_t) rows, kSilenceDb);
+    colTransient_.assign ((size_t) cols, 0);
+    colBeatMeta_.assign ((size_t) cols, 0);
+    colSerial_.assign ((size_t) cols, 0);
+    nextColSerial_ = 0;
+    warpTableCols_ = 0;
     writeCol = 0;
 
     lastCanvasW = canvasW;
     lastCanvasH = canvasH;
+    lastGridWarped_ = warpedNow;
     invalidateRingTexture();
     imageBufDirty_ = true;
+    warpedImageDirty_ = true;
 
     rebuildRowTiltLut();
 }
@@ -743,6 +1001,286 @@ void SpectrogramModule::rebuildPaletteLut()
         const float curved = std::pow (lin, contrastGamma);
         paletteLut_[(size_t) i] = intensityToColour (curved).getARGB();
     }
+
+    for (int i = 0; i < 1024; ++i)
+        gammaLut_[(size_t) i] = std::pow ((float) i * (1.0f / 1023.0f), contrastGamma);
+
+    const auto pid       = toPaletteId (colourScheme);
+    const bool lightBase = (colourScheme == ColourScheme::Theme || colourScheme == ColourScheme::DualAccent)
+                        && (spectrogramBaseColour_.getPerceivedBrightness() > 0.55f);
+    const bool darkBg    = ! lightBase;
+    const bool keyed     = PinkXP::isChromaKeySkin();
+    const bool transKey  = keyed && PinkXP::isTransparentBackdrop();
+
+    const juce::Colour bgCol = keyed
+                                   ? (transKey ? juce::Colours::transparentBlack : PinkXP::chromaKeyGreen())
+                                   : y2k::palette::samplePalette (pid, 0.0f, lightBase);
+    topoBgArgb_ = bgCol.getARGB();
+
+    const int nLvls = juce::jlimit (2, 8, contourLevels);
+    terraceFillArgb_.fill (topoBgArgb_);
+    terraceBaseArgb_.fill (topoBgArgb_);
+    contourTintArgb_.fill (topoBgArgb_);
+
+    for (int k = 1; k <= nLvls; ++k)
+    {
+        const float u = (float) k / (float) nLvls;
+        const float samplePos = juce::jlimit (0.0f, 1.0f, 0.34f + 0.52f * u);
+        const juce::Colour fillC = y2k::palette::samplePalette (pid, samplePos, lightBase);
+        terraceFillArgb_[(size_t) k] = fillC.getARGB();
+
+        if (k == 1)
+        {
+            terraceBaseArgb_[(size_t) k] = topoBgArgb_;
+        }
+        else if (keyed)
+        {
+            terraceBaseArgb_[(size_t) k] = y2k::palette::samplePalette (pid, 0.16f + 0.18f * u, lightBase).getARGB();
+        }
+        else
+        {
+            terraceBaseArgb_[(size_t) k] = bgCol.interpolatedWith (fillC, 0.20f + 0.14f * u).getARGB();
+        }
+
+        if (keyed)
+            contourTintArgb_[(size_t) k] = transKey ? fillC.withAlpha (0.18f * u).getARGB() : topoBgArgb_;
+        else
+            contourTintArgb_[(size_t) k] = bgCol.interpolatedWith (fillC, 0.16f * u).getARGB();
+    }
+
+    const juce::Colour rawPeak = y2k::palette::samplePalette (pid, 0.96f, lightBase);
+    const juce::Colour rawMid  = y2k::palette::samplePalette (pid, 0.72f, lightBase);
+    const juce::Colour hiCol   = darkBg ? rawPeak.interpolatedWith (juce::Colours::white, 0.46f)
+                                        : rawPeak.interpolatedWith (PinkXP::ink, 0.42f);
+    const juce::Colour loCol   = keyed ? rawMid.interpolatedWith (hiCol, 0.25f)
+                                       : bgCol.interpolatedWith (hiCol, 0.76f);
+    contourHiArgb_ = hiCol.getARGB();
+    contourLoArgb_ = loCol.getARGB();
+
+    if (colourScheme == ColourScheme::DualAccent || colourScheme == ColourScheme::Theme)
+    {
+        const juce::Colour refBg = darkBg ? juce::Colour (0xff0a0912) : spectrogramBaseColour_;
+        const juce::Colour sec   = y2k::palette::synthDualSecondaryOn (refBg, 2.8f);
+        transientCrestArgb_ = sec.interpolatedWith (darkBg ? juce::Colours::white : PinkXP::ink, 0.22f).getARGB();
+    }
+    else
+    {
+        transientCrestArgb_ = rawPeak.interpolatedWith (darkBg ? juce::Colours::white : PinkXP::ink, 0.56f).getARGB();
+    }
+
+    barLineArgb_  = hiCol.getARGB();
+    beatLineArgb_ = loCol.getARGB();
+}
+
+double SpectrogramModule::rowToFreqUnit (int r) const noexcept
+{
+    if (rows <= 1)
+        return 0.0;
+
+    if (channelView == ChannelView::Mono || rows < 4)
+        return 1.0 - (double) juce::jlimit (0, rows - 1, r) / (double) (rows - 1);
+
+    const int half = rows / 2;
+    const int rem  = rows - half;
+    const int cr   = juce::jlimit (0, rows - 1, r);
+
+    if (cr < half)
+        return 1.0 - (double) cr / (double) juce::jmax (1, half - 1);
+
+    if (channelView == ChannelView::LrMirror)
+        return (double) (cr - half) / (double) juce::jmax (1, rem - 1);
+
+    return 1.0 - (double) (cr - half) / (double) juce::jmax (1, rem - 1);
+}
+
+void SpectrogramModule::rowChannelBand (int r, int& outBandLo, int& outBandHi) const noexcept
+{
+    if (channelView == ChannelView::Mono || rows < 4)
+    {
+        outBandLo = 0;
+        outBandHi = juce::jmax (0, rows - 1);
+        return;
+    }
+
+    const int half = rows / 2;
+    if (r < half)
+    {
+        outBandLo = 0;
+        outBandHi = half - 1;
+    }
+    else
+    {
+        outBandLo = half;
+        outBandHi = rows - 1;
+    }
+}
+
+int SpectrogramModule::freqNeighborRow (int r) const noexcept
+{
+    if (rows <= 1)
+        return 0;
+
+    if (channelView == ChannelView::Mono || rows < 4)
+        return juce::jmax (0, r - 1);
+
+    const int half = rows / 2;
+    if (r < half)
+        return juce::jmax (0, r - 1);
+
+    if (channelView == ChannelView::LrMirror)
+        return juce::jmin (rows - 1, r + 1);
+
+    return juce::jmax (half, r - 1);
+}
+
+float SpectrogramModule::rawDbToElevation (float rawDb, int r) const noexcept
+{
+    const float tilt = (r >= 0 && r < (int) rowTiltDb_.size()) ? rowTiltDb_[(size_t) r] : 0.0f;
+    const float lin  = juce::jlimit (0.0f, 1.0f, (rawDb + tilt - floorDb) * invDbSpan_);
+    const int   idx  = juce::jlimit (0, 1023, (int) (lin * 1023.0f + 0.5f));
+    return gammaLut_[(size_t) idx];
+}
+
+float SpectrogramModule::sampleRingElevation (int r, int c) const noexcept
+{
+    if (contourMode == ContourMode::Off)
+        return rawDbToElevation (at (r, c), r);
+
+    int lo = 0, hi = rows - 1;
+    rowChannelBand (r, lo, hi);
+    const int rM = juce::jmax (lo, r - 1);
+    const int rP = juce::jmin (hi, r + 1);
+    return 0.25f * rawDbToElevation (at (rM, c), rM)
+         + 0.50f * rawDbToElevation (at (r,  c), r)
+         + 0.25f * rawDbToElevation (at (rP, c), rP);
+}
+
+juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
+                                                      float h,
+                                                      float hTimePrev,
+                                                      float hFreqNeighbor,
+                                                      int ditherX,
+                                                      int ditherY,
+                                                      juce::uint8 transient255,
+                                                      juce::uint8 beatMeta) const noexcept
+{
+    juce::uint32 argb = topoBgArgb_;
+
+    if (contourMode == ContourMode::Off)
+    {
+        const int idx = juce::jlimit (0, 255, (int) (juce::jlimit (0.0f, 1.0f, h) * 255.0f + 0.5f));
+        argb = paletteLut_[(size_t) idx];
+    }
+    else
+    {
+        const int   nLvls   = juce::jlimit (2, 8, contourLevels);
+        const float step    = 0.96f / (float) (nLvls + 1);
+        const float invStep = 1.0f / step;
+        auto tierOf = [nLvls, invStep] (float val) noexcept -> int
+        {
+            return (val < 1.0e-5f) ? 0 : juce::jlimit (0, nLvls, (int) (val * invStep));
+        };
+
+        const int  tier  = tierOf (h);
+        const int  tierT = tierOf (hTimePrev);
+        const int  tierF = tierOf (hFreqNeighbor);
+        const bool isIso = (tier != tierT) || (tier != tierF);
+        const int  maxCross = juce::jmax (tier, juce::jmax (tierT, tierF));
+
+        if (isIso)
+        {
+            argb = (maxCross >= 2) ? contourHiArgb_ : contourLoArgb_;
+        }
+        else if (tier <= 0)
+        {
+            argb = topoBgArgb_;
+        }
+        else if (contourMode == ContourMode::ContourLines)
+        {
+            argb = contourTintArgb_[(size_t) tier];
+        }
+        else if (contourMode == ContourMode::Terraced)
+        {
+            argb = terraceFillArgb_[(size_t) tier];
+        }
+        else // ContourMode::TopoDither
+        {
+            const float localT = juce::jlimit (0.0f, 1.0f, (h - (float) tier * step) * invStep);
+            const int   dx4    = ditherX & 3;
+            const int   dy4    = ditherY & 3;
+            const int   bayer  = (int) kBayer4x4[dy4][dx4];
+
+            if (tier == nLvls)
+            {
+                juce::uint32 core = terraceFillArgb_[(size_t) nLvls];
+                if (localT > 0.35f && (int) ((localT - 0.35f) * 24.0f) > bayer)
+                    core = blendArgbFast (core, contourHiArgb_, 108);
+                if (transient255 > 118 && h > 0.56f)
+                    core = blendArgbFast (core, transientCrestArgb_,
+                                          juce::jlimit (0, 152, ((int) transient255 - 118) * 152 / 137));
+                argb = core;
+            }
+            else if (tier >= (nLvls + 1) / 2)
+            {
+                const int  thresh16  = juce::jlimit (2, 15, 3 + (int) (localT * 12.5f));
+                const bool anchorDot = (dx4 == 1 && dy4 == 1);
+                const bool lit       = anchorDot || (bayer < thresh16);
+                argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+            }
+            else
+            {
+                const bool dotA  = (dx4 == 0 && dy4 == 0);
+                const bool dotB  = (localT > 0.34f) && (dx4 == 2 && dy4 == 2);
+                const bool cross = (localT > 0.68f) && ((dx4 == 0 && dy4 == 1) || (dx4 == 1 && dy4 == 0));
+                const bool lit   = dotA || dotB || cross;
+                argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+            }
+        }
+    }
+
+    if (showBeatGrid && beatMeta != 0 && rows > 4)
+    {
+        const bool isBar      = (beatMeta >= 2);
+        const int  edgeNotch  = isBar ? 4 : 2;
+        const juce::uint32 ln = isBar ? barLineArgb_ : beatLineArgb_;
+        const bool atOuterEdge = (r < edgeNotch) || (r >= rows - edgeNotch);
+        const bool atCenterEq  = (channelView != ChannelView::Mono)
+                              && (std::abs (r - rows / 2) <= (isBar ? 3 : 1));
+
+        if (atOuterEdge || atCenterEq)
+        {
+            argb = ln;
+        }
+        else if (PinkXP::isChromaKeySkin())
+        {
+            const bool activeTerrain = ((argb >> 24) > 0x18u)
+                                    && (! PinkXP::isGreenScreenBackdrop() || argb != PinkXP::chromaKeyGreen().getARGB());
+            if (activeTerrain && (isBar ? ((r & 3) < 2) : ((r % 6) == 0)))
+                argb = blendArgbFast (argb, ln, isBar ? 120 : 76);
+        }
+        else if (isBar ? ((r & 3) < 2) : ((r % 6) == 0))
+        {
+            argb = blendArgbFast (argb, ln, isBar ? 104 : 58);
+        }
+    }
+
+    return argb;
+}
+
+juce::uint32 SpectrogramModule::ringCellToArgb (int r, int c) const noexcept
+{
+    if (! usesCustomCellShading())
+        return dbRowToArgb (at (r, c), r);
+
+    const int cPrev  = (c == writeCol) ? c : ((c - 1 + cols) % cols);
+    const int rFreq  = freqNeighborRow (r);
+    const float h    = sampleRingElevation (r, c);
+    const float hT   = (cPrev == c) ? h : sampleRingElevation (r, cPrev);
+    const float hF   = (rFreq == r) ? h : sampleRingElevation (rFreq, c);
+    const int   dx   = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 3u) : (c & 3);
+    const auto  tr   = (c < (int) colTransient_.size()) ? colTransient_[(size_t) c] : (juce::uint8) 0;
+    const auto  bm   = (c < (int) colBeatMeta_.size())  ? colBeatMeta_[(size_t) c]  : (juce::uint8) 0;
+    return shadeSpectrogramCell (r, h, hT, hF, dx, r, tr, bm);
 }
 
 void SpectrogramModule::rebuildRowTiltLut()
@@ -759,31 +1297,39 @@ void SpectrogramModule::rebuildRowTiltLut()
     if (fMax <= fMin || slopeDbPerOct <= 1.0e-5f)
         return;
 
-    // r = 0 顶 = 高频，r = rows-1 底 = 低频
-    const double denom = (double) juce::jmax (1, rows - 1);
     for (int r = 0; r < rows; ++r)
     {
-        const double u = 1.0 - (double) r / denom;
+        const double u = rowToFreqUnit (r);
         const double f = y2k::fscale::fromUnit (fftScale, u, fMin, fMax);
         rowTiltDb_[(size_t) r] = slopeDbPerOct * (float) std::log2 (juce::jmax (20.0, f) / 1000.0);
     }
 }
 
 // ----------------------------------------------------------
-// 一帧 dB → 写入环形列
+// 一帧 dB（已按 r=0 顶 → r=rows-1 底排好）→ 写入环形列
 // ----------------------------------------------------------
-void SpectrogramModule::pushColumn (const std::vector<float>& rowsDb)
+void SpectrogramModule::pushTopDownColumn (const std::vector<float>& topDownDb,
+                                           juce::uint8 transient255,
+                                           juce::uint8 beatMeta)
 {
     if (rows <= 0 || cols <= 0 || gridData.empty()) return;
-    if ((int) rowsDb.size() != rows) return;
+    if ((int) topDownDb.size() != rows) return;
 
-    // rowsDb 顺序为 低频(0) → 高频(rows-1)，写入翻转到 r=0 高频、r=rows-1 低频
-    for (int i = 0; i < rows; ++i)
-        set (rows - 1 - i, writeCol, rowsDb[(size_t) i]);
+    if ((int) colTransient_.size() != cols) colTransient_.assign ((size_t) cols, 0);
+    if ((int) colBeatMeta_.size()  != cols) colBeatMeta_.assign ((size_t) cols, 0);
+    if ((int) colSerial_.size()    != cols) colSerial_.assign ((size_t) cols, 0);
+
+    for (int r = 0; r < rows; ++r)
+        set (r, writeCol, topDownDb[(size_t) r]);
+
+    colTransient_[(size_t) writeCol] = transient255;
+    colBeatMeta_[(size_t) writeCol]  = beatMeta;
+    colSerial_[(size_t) writeCol]    = nextColSerial_++;
 
     writeCol = (writeCol + 1) % cols;
     if (++ringSeq_ == 0)
         ringSeq_ = 1;
+    warpedImageDirty_ = true;
 
     waterfallColsScrolled_ += 1.0;
     const auto plot = getCanvasBounds (getContentBounds()).reduced (2);
@@ -849,13 +1395,16 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const bool  needSample = (nCols > 0);
 
     // 2) 采样 + 多分辨率单帧解析重分配 + 写入历史列
-    const bool glActive = glDirectActive.load (std::memory_order_acquire);
+    const bool glActive   = glDirectActive.load (std::memory_order_acquire);
+    const bool timeWarped = isTimeWarped();
     if (glActive)
     {
         if (imageBuf.isValid())
             imageBuf = juce::Image();
+        if (warpedImageBuf_.isValid())
+            warpedImageBuf_ = juce::Image();
     }
-    else if (nCols > 0)
+    else if (nCols > 0 && ! timeWarped)
     {
         ensureImage();
     }
@@ -873,10 +1422,22 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                             (int) std::ceil ((double) dtSec * ((sr > 0.0) ? sr : 48000.0)))
             : 0;
         const int snapLen = juce::jlimit (512, maxCap, reqWin + extraWanted);
-        if ((int) monoSnapBuf_.size() < snapLen)
-            monoSnapBuf_.resize ((size_t) maxCap, 0.0f);
 
-        const juce::uint64 curTotal = hub.getMonoHistorySnapshot (monoSnapBuf_.data(), snapLen);
+        const bool useStereo = (channelView != ChannelView::Mono) && (rows >= 4);
+        juce::uint64 curTotal = 0;
+        if (useStereo)
+        {
+            if ((int) stereoSnapL_.size() < snapLen) stereoSnapL_.resize ((size_t) maxCap, 0.0f);
+            if ((int) stereoSnapR_.size() < snapLen) stereoSnapR_.resize ((size_t) maxCap, 0.0f);
+            curTotal = hub.getStereoHistorySnapshot (stereoSnapL_.data(), stereoSnapR_.data(), snapLen);
+        }
+        else
+        {
+            if ((int) monoSnapBuf_.size() < snapLen)
+                monoSnapBuf_.resize ((size_t) maxCap, 0.0f);
+            curTotal = hub.getMonoHistorySnapshot (monoSnapBuf_.data(), snapLen);
+        }
+
         int newSamples = 0;
         if (nCols > 1 && lastMonoTotal_ > 0 && curTotal >= lastMonoTotal_)
         {
@@ -886,87 +1447,255 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         }
         lastMonoTotal_ = curTotal;
 
-        const bool needClassic = (displayMode == DisplayMode::Classic || displayMode == DisplayMode::Sharp);
-        const bool needReass   = (displayMode == DisplayMode::Sharp   || displayMode == DisplayMode::Sharper);
-        if (needReass)   rowMagBuf.resize (rows);
-        if (needClassic) classicMagBuf.resize (rows);
-        if (displayMode == DisplayMode::Sharp && (int) sharpBlendBuf.size() != rows)
-            sharpBlendBuf.assign ((size_t) rows, 0.0f);
+        const bool contourActive = (contourMode != ContourMode::Off);
+        const bool needClassic   = contourActive || (displayMode == DisplayMode::Classic || displayMode == DisplayMode::Sharp);
+        const bool needReass     = (displayMode == DisplayMode::Sharp || displayMode == DisplayMode::Sharper);
+        const float effRelAlpha  = contourActive ? juce::jmax (relAlpha, 0.44f) : relAlpha;
+        const float effAtkAlpha  = contourActive ? (effRelAlpha * 0.32f) : (effRelAlpha * 0.45f);
 
-        auto analyzeAtOffset = [&] (int endOffsetSamples)
+        auto synthesizeBandMagToDb = [&] (const float* cPtr,
+                                          const float* rPtr,
+                                          float* scratchPtr,
+                                          int bandRows,
+                                          auto writeRowDb)
         {
-            y2k::spectrogram::PrecomputedRawFft sharedMax {};
-            const y2k::spectrogram::PrecomputedRawFft* sharedPtr = nullptr;
-            if (endOffsetSamples == 0 && hub.getSharedRawMidFft (reqWin, sharedRawRe_, sharedRawIm_))
+            if (! contourActive)
             {
-                sharedMax.fftSize = reqWin;
-                sharedMax.rawRe   = sharedRawRe_.data();
-                sharedMax.rawIm   = sharedRawIm_.data();
-                sharedPtr         = &sharedMax;
+                if (displayMode == DisplayMode::Classic)
+                {
+                    for (int i = 0; i < bandRows; ++i)
+                        writeRowDb (i, juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (cPtr[i]))));
+                }
+                else if (displayMode == DisplayMode::Sharp)
+                {
+                    y2k::spectrogram::blendSharpColumn (rPtr, cPtr, bandRows, scratchPtr);
+                    for (int i = 0; i < bandRows; ++i)
+                        writeRowDb (i, juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, scratchPtr[i])));
+                }
+                else
+                {
+                    for (int i = 0; i < bandRows; ++i)
+                        writeRowDb (i, juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (rPtr[i]))));
+                }
+                return;
             }
 
-            multiResEngine_.analyzeColumn (
-                monoSnapBuf_.data(),
-                snapLen,
-                endOffsetSamples,
-                sr,
-                resolutionMode,
-                0,
-                rows,
-                fMin,
-                fMax,
-                fftScale,
-                needClassic,
-                needReass,
-                needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
-                needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
-                sharedPtr);
+            // 等高线模式：融合饱满 Classic 能量山体与谐波脊线，并做 5 抽头频域柔化以形成闭合地形环
+            if ((int) contourWorkMag_.size() < bandRows)
+                contourWorkMag_.resize ((size_t) bandRows, 0.0f);
 
             if (displayMode == DisplayMode::Classic)
             {
-                const float* cPtr = classicMagBuf.getRawDataPointer();
-                for (int i = 0; i < rows; ++i)
-                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (cPtr[i])));
+                for (int i = 0; i < bandRows; ++i)
+                    contourWorkMag_[(size_t) i] = std::abs (cPtr[i]);
             }
             else if (displayMode == DisplayMode::Sharp)
             {
-                // Sharp（默认）：丝滑 2px 聚焦乐音脊线 + 乐音光晕抑制（压暗 -20 dB）+ 宽带瞬态保留（-11 dB）
-                y2k::spectrogram::blendSharpColumn (
-                    rowMagBuf.getRawDataPointer(),
-                    classicMagBuf.getRawDataPointer(),
-                    rows,
-                    sharpBlendBuf.data());
-                for (int i = 0; i < rows; ++i)
-                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, sharpBlendBuf[(size_t) i]));
+                y2k::spectrogram::blendSharpColumn (rPtr, cPtr, bandRows, scratchPtr);
+                for (int i = 0; i < bandRows; ++i)
+                {
+                    const float cm = std::abs (cPtr[i]);
+                    const float sm = scratchPtr[i];
+                    contourWorkMag_[(size_t) i] = std::sqrt (0.62f * cm * cm + 0.50f * sm * sm);
+                }
             }
             else
             {
-                // Sharper：纯多分辨率解析重分配光束（高低频同时清晰、无全局门限吞高频）
-                const float* rPtr = rowMagBuf.getRawDataPointer();
-                for (int i = 0; i < rows; ++i)
-                    colDbBuf[(size_t) i] = juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, std::abs (rPtr[i])));
-            }
-
-            // 非对称时间平滑（起音保持利落、拖尾滤除横向噪点颗粒）
-            if (relAlpha > 0.001f)
-            {
-                const float atkAlpha = relAlpha * 0.45f;
-                for (int i = 0; i < rows; ++i)
+                for (int i = 0; i < bandRows; ++i)
                 {
-                    const float cur = colDbBuf[(size_t) i];
-                    const float prv = smoothColDb[(size_t) i];
-                    const float a   = (cur > prv) ? atkAlpha : relAlpha;
-                    smoothColDb[(size_t) i] = (prv <= -135.0f) ? cur : (prv * a + cur * (1.0f - a));
+                    const float cm = std::abs (cPtr[i]);
+                    const float rm = std::abs (rPtr[i]);
+                    contourWorkMag_[(size_t) i] = std::sqrt (0.22f * cm * cm + 0.85f * rm * rm);
                 }
             }
-        };
 
-        const auto& activeColDb = (relAlpha > 0.001f) ? smoothColDb : colDbBuf;
+            for (int i = 0; i < bandRows; ++i)
+            {
+                const float m0 = contourWorkMag_[(size_t) i];
+                const float mL1 = (i >= 1) ? contourWorkMag_[(size_t) (i - 1)] : m0;
+                const float mR1 = (i + 1 < bandRows) ? contourWorkMag_[(size_t) (i + 1)] : m0;
+                const float mL2 = (i >= 2) ? contourWorkMag_[(size_t) (i - 2)] : mL1;
+                const float mR2 = (i + 2 < bandRows) ? contourWorkMag_[(size_t) (i + 2)] : mR1;
+                const float smoothM = (mL2 + 2.0f * mL1 + 3.0f * m0 + 2.0f * mR1 + mR2) * (1.0f / 9.0f);
+                writeRowDb (i, juce::Decibels::gainToDecibels (juce::jmax (1.0e-7f, smoothM)));
+            }
+        };
 
         // 每帧最多执行 4 次独立时间切片分析（高滚动速度下逐列精确对齐时间，偶发卡顿不雪崩）
         constexpr int kMaxDistinctSlices = 4;
         const int distinctSlices = juce::jmin (nCols, kMaxDistinctSlices);
-        int lastSliceIdx = -1;
+        const double sliceDtSec  = (double) dtSec / (double) juce::jmax (1, distinctSlices);
+        juce::uint8 sliceTransient255 = 0;
+        juce::uint8 sliceBeatMeta     = 0;
+
+        auto analyzeAtOffset = [&] (int endOffsetSamples)
+        {
+            float bassSumDb = 0.0f;
+            int   bassCount = 0;
+            float fullSumDb = 0.0f;
+            int   fullCount = 0;
+
+            if (! useStereo)
+            {
+                if (needReass)   rowMagBuf.resize (rows);
+                if (needClassic) classicMagBuf.resize (rows);
+                if (displayMode == DisplayMode::Sharp && (int) sharpBlendBuf.size() < rows)
+                    sharpBlendBuf.assign ((size_t) rows, 0.0f);
+
+                y2k::spectrogram::PrecomputedRawFft sharedMax {};
+                const y2k::spectrogram::PrecomputedRawFft* sharedPtr = nullptr;
+                if (endOffsetSamples == 0 && hub.getSharedRawMidFft (reqWin, sharedRawRe_, sharedRawIm_))
+                {
+                    sharedMax.fftSize = reqWin;
+                    sharedMax.rawRe   = sharedRawRe_.data();
+                    sharedMax.rawIm   = sharedRawIm_.data();
+                    sharedPtr         = &sharedMax;
+                }
+
+                multiResEngine_.analyzeColumn (
+                    monoSnapBuf_.data(), snapLen, endOffsetSamples, sr,
+                    resolutionMode, 0, rows, fMin, fMax, fftScale,
+                    needClassic, needReass,
+                    needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
+                    sharedPtr);
+
+                const int bassCut = juce::jmax (1, rows / 4);
+                synthesizeBandMagToDb (
+                    needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
+                    sharpBlendBuf.data(),
+                    rows,
+                    [&] (int i, float dbVal)
+                    {
+                        colDbBuf[(size_t) (rows - 1 - i)] = dbVal;
+                        if (i < bassCut) { bassSumDb += dbVal; ++bassCount; }
+                        fullSumDb += dbVal;
+                        ++fullCount;
+                    });
+            }
+            else
+            {
+                const int half = rows / 2;
+                const int rem  = rows - half;
+                if (needReass)   { rowMagBuf.resize (half);       rowMagBufR_.resize (rem); }
+                if (needClassic) { classicMagBuf.resize (half);   classicMagBufR_.resize (rem); }
+                if (displayMode == DisplayMode::Sharp)
+                {
+                    if ((int) sharpBlendBuf.size() < half)  sharpBlendBuf.assign ((size_t) half, 0.0f);
+                    if ((int) sharpBlendBufR_.size() < rem) sharpBlendBufR_.assign ((size_t) rem, 0.0f);
+                }
+
+                multiResEngine_.analyzeColumn (
+                    stereoSnapL_.data(), snapLen, endOffsetSamples, sr,
+                    resolutionMode, 0, half, fMin, fMax, fftScale,
+                    needClassic, needReass,
+                    needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
+                    nullptr);
+
+                multiResEngine_.analyzeColumn (
+                    stereoSnapR_.data(), snapLen, endOffsetSamples, sr,
+                    resolutionMode, 0, rem, fMin, fMax, fftScale,
+                    needClassic, needReass,
+                    needClassic ? classicMagBufR_.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBufR_.getRawDataPointer()     : nullptr,
+                    nullptr);
+
+                const int bassCutL = juce::jmax (1, half / 4);
+                synthesizeBandMagToDb (
+                    needClassic ? classicMagBuf.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBuf.getRawDataPointer()     : nullptr,
+                    sharpBlendBuf.data(),
+                    half,
+                    [&] (int i, float dbVal)
+                    {
+                        colDbBuf[(size_t) (half - 1 - i)] = dbVal;
+                        if (i < bassCutL) { bassSumDb += dbVal; ++bassCount; }
+                        fullSumDb += dbVal;
+                        ++fullCount;
+                    });
+
+                const int bassCutR = juce::jmax (1, rem / 4);
+                const bool mirrorR = (channelView == ChannelView::LrMirror);
+                synthesizeBandMagToDb (
+                    needClassic ? classicMagBufR_.getRawDataPointer() : nullptr,
+                    needReass   ? rowMagBufR_.getRawDataPointer()     : nullptr,
+                    sharpBlendBufR_.data(),
+                    rem,
+                    [&] (int i, float dbVal)
+                    {
+                        const int dstR = mirrorR ? (half + i) : (rows - 1 - i);
+                        colDbBuf[(size_t) dstR] = dbVal;
+                        if (i < bassCutR) { bassSumDb += dbVal; ++bassCount; }
+                        fullSumDb += dbVal;
+                        ++fullCount;
+                    });
+            }
+
+            // 瞬态冲击与节拍脉冲跟踪（零堆分配）
+            const float bassMean = (bassCount > 0) ? (bassSumDb / (float) bassCount) : kSilenceDb;
+            const float fullMean = (fullCount > 0) ? (fullSumDb / (float) fullCount) : kSilenceDb;
+            const float bassRise = (prevBassMeanDb_ > -125.0f) ? juce::jmax (0.0f, bassMean - prevBassMeanDb_) : 0.0f;
+            const float fullRise = (prevFullMeanDb_ > -125.0f) ? juce::jmax (0.0f, fullMean - prevFullMeanDb_) : 0.0f;
+            prevBassMeanDb_ = (prevBassMeanDb_ <= -125.0f) ? bassMean : (prevBassMeanDb_ * 0.72f + bassMean * 0.28f);
+            prevFullMeanDb_ = (prevFullMeanDb_ <= -125.0f) ? fullMean : (prevFullMeanDb_ * 0.72f + fullMean * 0.28f);
+
+            const float tr01 = juce::jlimit (0.0f, 1.0f, bassRise * 0.085f + fullRise * 0.045f - 0.14f);
+            sliceTransient255 = (juce::uint8) juce::jlimit (0, 255, (int) (tr01 * 255.0f + 0.5f));
+
+            sliceBeatMeta = 0;
+            if (showBeatGrid)
+            {
+                sinceLastBeatSec_ += sliceDtSec;
+                const bool audible   = (bassMean > floorDb + 8.0f) || (fullMean > floorDb + 10.0f);
+                const bool kickOnset = audible && (bassRise >= 4.0f || (bassRise + fullRise * 0.6f) >= 5.4f);
+
+                if (frame.musicAnalysis.bpmValid
+                    && frame.musicAnalysis.bpm >= 45.0f
+                    && frame.musicAnalysis.bpm <= 220.0f)
+                {
+                    const double period = 60.0 / (double) frame.musicAnalysis.bpm;
+                    beatPhaseSec_ += sliceDtSec;
+                    if (kickOnset && sinceLastBeatSec_ >= period * 0.62)
+                        beatPhaseSec_ = juce::jmax (beatPhaseSec_, period);
+
+                    if (beatPhaseSec_ >= period)
+                    {
+                        beatPhaseSec_ = std::fmod (beatPhaseSec_, period);
+                        if (audible && sinceLastBeatSec_ >= 0.18)
+                        {
+                            sliceBeatMeta     = (beatCounter_ == 0) ? (juce::uint8) 2 : (juce::uint8) 1;
+                            beatCounter_      = (beatCounter_ + 1) & 3;
+                            sinceLastBeatSec_ = 0.0;
+                        }
+                    }
+                }
+                else if (kickOnset && sinceLastBeatSec_ >= 0.28)
+                {
+                    sliceBeatMeta     = (beatCounter_ == 0) ? (juce::uint8) 2 : (juce::uint8) 1;
+                    beatCounter_      = (beatCounter_ + 1) & 3;
+                    sinceLastBeatSec_ = 0.0;
+                }
+            }
+
+            // 非对称时间平滑（起音保持利落、拖尾滤除横向噪点颗粒）
+            if (effRelAlpha > 0.001f)
+            {
+                for (int r = 0; r < rows; ++r)
+                {
+                    const float cur = colDbBuf[(size_t) r];
+                    const float prv = smoothColDb[(size_t) r];
+                    const float a   = (cur > prv) ? effAtkAlpha : effRelAlpha;
+                    smoothColDb[(size_t) r] = (prv <= -135.0f) ? cur : (prv * a + cur * (1.0f - a));
+                }
+            }
+        };
+
+        const auto& activeColDb = (effRelAlpha > 0.001f) ? smoothColDb : colDbBuf;
+
+        int  lastSliceIdx = -1;
+        bool sliceBeatEmitted = false;
 
         for (int k = 0; k < nCols; ++k)
         {
@@ -979,18 +1708,26 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                     : 0;
                 analyzeAtOffset (endOffset);
                 lastSliceIdx = sliceIdx;
+                sliceBeatEmitted = false;
             }
 
-            pushColumn (activeColDb);
-            if (! glActive)
+            const juce::uint8 beatForCol = (! sliceBeatEmitted) ? sliceBeatMeta : (juce::uint8) 0;
+            sliceBeatEmitted = true;
+            pushTopDownColumn (activeColDb, sliceTransient255, beatForCol);
+            if (! glActive && ! timeWarped)
                 writeLatestColumnToImage();
         }
 
+        if (nCols >= cols || timeWarped)
+            texCacheValid_ = false;
         if (nCols >= cols)
             invalidateRingTexture();
         if (glActive)
             imageBufDirty_ = true;
+        warpedImageDirty_ = true;
     }
+
+    const bool effLinear = effectiveTexLinear();
 
     // 本帧无新列且外观/滤镜/画布均已同步时直接跳过快照与重绘（GL 与软件浮窗统一零无效唤醒）
     if (wantsGlSnapshot())
@@ -999,7 +1736,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             && texCacheValid_ && lastBuiltWriteCol_ == writeCol
             && ringSeq_ != 0
             && glTexUploadedGen.load (std::memory_order_acquire) == ringSeq_
-            && smoothPixels == lastUploadedLinear_)
+            && effLinear == lastUploadedLinear_)
             return;
 
         buildGlSnapshot();
@@ -1008,7 +1745,8 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
     else
     {
-        if (! appearanceChanged && nCols == 0 && ! imageBufDirty_)
+        const bool cpuDirty = timeWarped ? warpedImageDirty_ : imageBufDirty_;
+        if (! appearanceChanged && nCols == 0 && ! cpuDirty)
             return;
 
         // 软件浮窗（如 Steam Overlay 单 GL 模式）下，列推进已由 VBlankPacer + ScrollPacer 严格锁帧，
@@ -1059,15 +1797,40 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
     auto* self = const_cast<SpectrogramModule*> (this);
     self->syncAppearanceIfChanged();
     self->ensureGrid (plot.getWidth(), plot.getHeight());
-    self->ensureImage();
-    if (rows <= 0 || cols <= 0 || ! imageBuf.isValid()) return;
+    if (rows <= 0 || cols <= 0) return;
 
+    const bool effLinear = effectiveTexLinear();
+
+    if (isTimeWarped())
     {
+        self->ensureWarpedImage();
+        if (! warpedImageBuf_.isValid())
+            return;
+
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (plot);
         const int cw = plot.getWidth();
         const int ch = plot.getHeight();
-        const bool forceLowResample = (! smoothPixels) || ((juce::int64) cw * (juce::int64) ch > 360000);
+        const bool forceLowResample = (! effLinear) || ((juce::int64) cw * (juce::int64) ch > 360000);
+        g.setImageResamplingQuality (forceLowResample ? juce::Graphics::lowResamplingQuality
+                                                      : juce::Graphics::mediumResamplingQuality);
+        g.setOpacity (1.0f);
+        g.drawImage (warpedImageBuf_,
+                     plot.getX(), plot.getY(), cw, ch,
+                     0, 0, warpedImageBuf_.getWidth(), warpedImageBuf_.getHeight(),
+                     false);
+        PinkXP::Craft::drawCanvasFinishOverlay (g, plot);
+    }
+    else
+    {
+        self->ensureImage();
+        if (! imageBuf.isValid()) return;
+
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (plot);
+        const int cw = plot.getWidth();
+        const int ch = plot.getHeight();
+        const bool forceLowResample = (! effLinear) || ((juce::int64) cw * (juce::int64) ch > 360000);
         g.setImageResamplingQuality (forceLowResample ? juce::Graphics::lowResamplingQuality
                                                       : juce::Graphics::mediumResamplingQuality);
 
@@ -1131,13 +1894,17 @@ void SpectrogramModule::buildGlSnapshot()
     if (rows <= 0 || cols <= 0)
         return;
 
+    const bool effLinear  = effectiveTexLinear();
+    const bool timeWarped = isTimeWarped();
+
     auto snap = beginGlSnapshot();
     snap->canvasLocal = canvas;
-    snap->texLinear   = smoothPixels;
+    snap->texLinear   = effLinear;
 
-    if (isVertical())
+    if (isVertical() || timeWarped)
     {
-        // Up / Down 方向：使用展开纹理缓存（时间纵向，频率横向）
+        // Up / Down 方向或启用 Time Warp 非线性时间轴：构建完整展开纹理缓存
+        const bool transposedHoriz = (! isVertical()) && timeWarped;
         const int  expectedW = rows;
         const int  expectedH = cols;
         const size_t expectedPix = (size_t) expectedW * (size_t) expectedH;
@@ -1150,18 +1917,30 @@ void SpectrogramModule::buildGlSnapshot()
                            && texPixelsCache_.size() == expectedPix;
         if (! cacheHit)
         {
-            buildUnrolledTexture (texPixelsCache_, texCacheW_, texCacheH_);
+            if (timeWarped)
+                buildWarpedGridPixels (texPixelsCache_, texCacheW_, texCacheH_, transposedHoriz);
+            else
+                buildUnrolledTexture (texPixelsCache_, texCacheW_, texCacheH_);
             texCacheValid_     = true;
             lastBuiltDir_      = direction;
             lastBuiltWriteCol_ = writeCol;
         }
 
-        snap->texW          = texCacheW_;
-        snap->texH          = texCacheH_;
-        snap->texTransposed = false;
+        snap->texW           = texCacheW_;
+        snap->texH           = texCacheH_;
+        snap->texTransposed  = transposedHoriz;
         snap->texWrapRepeatT = false;
-        snap->texScrollU    = 0.0f;
-        snap->texWinW       = 1.0f;
+        if (transposedHoriz && effLinear && cols >= 2)
+        {
+            const float invCols = 1.0f / (float) cols;
+            snap->texScrollU = 0.5f * invCols;
+            snap->texWinW    = (float) (cols - 1) * invCols;
+        }
+        else
+        {
+            snap->texScrollU = 0.0f;
+            snap->texWinW    = 1.0f;
+        }
         snap->texTargetRect = plot;
         snap->fxRect        = snap->texTargetRect;
         snap->texDataGen    = ringSeq_;
@@ -1170,7 +1949,7 @@ void SpectrogramModule::buildGlSnapshot()
         const bool gpuUpToDate = glDirectActive.load (std::memory_order_acquire)
                               && (uploaded != 0)
                               && (uploaded == ringSeq_)
-                              && (smoothPixels == lastUploadedLinear_);
+                              && (effLinear == lastUploadedLinear_);
         if (gpuUpToDate)
         {
             snap->texDirty = false;
@@ -1178,7 +1957,7 @@ void SpectrogramModule::buildGlSnapshot()
         else
         {
             snap->texDirty      = true;
-            lastUploadedLinear_ = smoothPixels;
+            lastUploadedLinear_ = effLinear;
             snap->texPixels     = texPixelsCache_;
         }
 
@@ -1188,10 +1967,7 @@ void SpectrogramModule::buildGlSnapshot()
         return;
     }
 
-    // ---- Left / Right 方向：列主序环形纹理（texW = rows, texH = cols, GL_REPEAT）+ O(新增列) 增量上传 ----
-    //   1. 彻底取消双倍宽全量 memcpy + 全图 glTexSubImage2D（每帧上传从 ~2-4 MB 降至 ~1-2 KB）；
-    //   2. 严格对齐整列纹素中心，根治 GL_LINEAR 亚像素 sRGB 50% 亮度衰减引起的 ~2 Hz 全屏明暗闪烁，
-    //      同时消除 (cols - 2)/cols 横向拉伸摩尔纹与接缝混色。
+    // ---- Left / Right 方向（线性时间轴）：列主序环形纹理（texW = rows, texH = cols, GL_REPEAT）+ O(新增列) 增量上传 ----
     snap->texW           = rows;
     snap->texH           = cols;
     snap->texTransposed  = true;
@@ -1200,7 +1976,7 @@ void SpectrogramModule::buildGlSnapshot()
     snap->fxRect         = snap->texTargetRect;
 
     const float invCols = 1.0f / (float) juce::jmax (1, cols);
-    if (smoothPixels && cols >= 2)
+    if (effLinear && cols >= 2)
     {
         const float spanCols = (float) (cols - 1);
         if (direction == Direction::Left)
@@ -1236,7 +2012,8 @@ void SpectrogramModule::buildGlSnapshot()
             || texPixelsCache_.size() != totalPix)
             texCacheValid_ = false;
 
-        const juce::uint32* const lut      = paletteLut_.data();
+        const bool customShade           = usesCustomCellShading();
+        const juce::uint32* const lut    = paletteLut_.data();
         const float               scale255 = invDbSpan_ * 255.0f;
         const int                 tiltSize = (int) rowTiltDb_.size();
         const float* const        tiltPtr  = rowTiltDb_.data();
@@ -1244,12 +2021,20 @@ void SpectrogramModule::buildGlSnapshot()
         auto rasterizeCol = [&] (int c)
         {
             juce::uint32* const dstCol = texPixelsCache_.data() + (size_t) c * (size_t) rows;
-            for (int r = 0; r < rows; ++r)
+            if (! customShade)
             {
-                const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
-                const float t255 = (gridData[(size_t) (r * cols + c)] + rowOffset) * scale255;
-                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                dstCol[r] = lut[idx];
+                for (int r = 0; r < rows; ++r)
+                {
+                    const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
+                    const float t255 = (gridData[(size_t) (r * cols + c)] + rowOffset) * scale255;
+                    const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
+                    dstCol[r] = lut[idx];
+                }
+            }
+            else
+            {
+                for (int r = 0; r < rows; ++r)
+                    dstCol[r] = ringCellToArgb (r, c);
             }
         };
 
@@ -1286,13 +2071,13 @@ void SpectrogramModule::buildGlSnapshot()
                            || (uploaded == 0)
                            || (ringSeq_ < uploaded)
                            || ((ringSeq_ - uploaded) >= (juce::uint64) cols)
-                           || (smoothPixels != lastUploadedLinear_);
+                           || (effLinear != lastUploadedLinear_);
 
         snap->texDataGen = ringSeq_;
         if (needFull)
         {
             snap->texDirty      = true;
-            lastUploadedLinear_ = smoothPixels;
+            lastUploadedLinear_ = effLinear;
             snap->texPixels     = texPixelsCache_;
         }
         else if (ringSeq_ > uploaded)
@@ -1329,6 +2114,255 @@ void SpectrogramModule::buildGlSnapshot()
     publishGlSnapshot (std::move (snap));
 }
 
+void SpectrogramModule::ensureWarpTable() const
+{
+    if (cols <= 0)
+        return;
+
+    if (warpTableCols_ == cols && std::abs (warpTablePct_ - timeWarpPct) < 1.0e-4f
+        && (int) warpTable_.size() == cols)
+        return;
+
+    warpTable_.resize ((size_t) cols);
+    warpTableCols_ = cols;
+    warpTablePct_  = timeWarpPct;
+
+    const float denom = (float) juce::jmax (1, cols - 1);
+    for (int q = 0; q < cols; ++q)
+    {
+        const float u   = (cols > 1) ? ((float) q / denom) : 1.0f;
+        const float lag = warpAgeFromNewestU (u) * denom;
+
+        WarpTap tap;
+        tap.lag0 = juce::jlimit (0, cols - 1, (int) std::floor (lag));
+        tap.lag1 = juce::jmin (cols - 1, tap.lag0 + 1);
+        tap.frac = juce::jlimit (0.0f, 1.0f, lag - (float) tap.lag0);
+
+        const float uOlder = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q - 0.5f) / denom) : 0.0f;
+        const float uNewer = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q + 0.5f) / denom) : 1.0f;
+        const float lagOlder = (q == 0)        ? denom : (warpAgeFromNewestU (uOlder) * denom);
+        const float lagNewer = (q == cols - 1) ? 0.0f  : (warpAgeFromNewestU (uNewer) * denom);
+
+        tap.spanLo = juce::jlimit (0, cols - 1, (int) std::floor (lagNewer));
+        tap.spanHi = juce::jlimit (tap.spanLo, juce::jmin (cols - 1, tap.spanLo + 5), (int) std::ceil (lagOlder));
+
+        // 严格不相交整数历史滞后区间，确保拉伸端节拍线恒为 1 列锐线、压缩端永不漏拍
+        tap.beatLo = (q == cols - 1) ? 0 : juce::jmin (cols, (int) std::floor (lagNewer) + 1);
+        tap.beatHi = (q == 0)        ? (cols - 1) : juce::jlimit (-1, cols - 1, (int) std::floor (lagOlder));
+
+        warpTable_[(size_t) q] = tap;
+    }
+}
+
+void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
+                                               int& outW,
+                                               int& outH,
+                                               bool transposedHorizontal) const
+{
+    if (rows <= 0 || cols <= 0 || gridData.size() != (size_t) rows * (size_t) cols)
+    {
+        outW = outH = 0;
+        out.clear();
+        return;
+    }
+
+    ensureWarpTable();
+
+    const size_t totalPix = (size_t) rows * (size_t) cols;
+    warpedRawElev_.resize (totalPix);
+    warpedTransient_.resize ((size_t) cols);
+    warpedBeatMeta_.resize ((size_t) cols);
+
+    const int newestCol = (writeCol - 1 + cols) % cols;
+    const int trSize    = (int) colTransient_.size();
+    const int bmSize    = (int) colBeatMeta_.size();
+
+    for (int q = 0; q < cols; ++q)
+    {
+        const auto& tap = warpTable_[(size_t) q];
+        const int c0 = (newestCol - tap.lag0 + cols) % cols;
+        const int c1 = (newestCol - tap.lag1 + cols) % cols;
+        const float t0 = (c0 < trSize) ? (float) colTransient_[(size_t) c0] : 0.0f;
+        const float t1 = (c1 < trSize) ? (float) colTransient_[(size_t) c1] : 0.0f;
+        float trVal = t0 + (t1 - t0) * tap.frac;
+        for (int L = tap.spanLo; L <= tap.spanHi; ++L)
+        {
+            const int cL = (newestCol - L + cols) % cols;
+            if (cL < trSize)
+                trVal = juce::jmax (trVal, (float) colTransient_[(size_t) cL]);
+        }
+        warpedTransient_[(size_t) q] = (juce::uint8) juce::jlimit (0, 255, (int) (trVal + 0.5f));
+
+        juce::uint8 beatMax = 0;
+        if (showBeatGrid && tap.beatLo <= tap.beatHi && bmSize == cols)
+        {
+            const int hiCap = juce::jmin (cols - 1, juce::jmin (tap.beatHi, tap.beatLo + 24));
+            for (int L = juce::jmax (0, tap.beatLo); L <= hiCap; ++L)
+            {
+                const int cL = (newestCol - L + cols) % cols;
+                beatMax = juce::jmax (beatMax, colBeatMeta_[(size_t) cL]);
+            }
+        }
+        warpedBeatMeta_[(size_t) q] = beatMax;
+    }
+
+    for (int r = 0; r < rows; ++r)
+    {
+        const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
+        float* const       dstRow = warpedRawElev_.data() + (size_t) r * (size_t) cols;
+
+        for (int q = 0; q < cols; ++q)
+        {
+            const auto& tap = warpTable_[(size_t) q];
+            if (tap.spanHi <= tap.spanLo + 1)
+            {
+                const int c0 = (newestCol - tap.lag0 + cols) % cols;
+                const int c1 = (newestCol - tap.lag1 + cols) % cols;
+                const float e0 = rawDbToElevation (srcRow[c0], r);
+                const float e1 = rawDbToElevation (srcRow[c1], r);
+                dstRow[q] = e0 + (e1 - e0) * tap.frac;
+            }
+            else
+            {
+                float sumE = 0.0f, maxE = 0.0f;
+                int cnt = 0;
+                for (int L = tap.spanLo; L <= tap.spanHi; ++L)
+                {
+                    const int cL = (newestCol - L + cols) % cols;
+                    const float e = rawDbToElevation (srcRow[cL], r);
+                    sumE += e;
+                    maxE  = juce::jmax (maxE, e);
+                    ++cnt;
+                }
+                const float avgE = (cnt > 0) ? (sumE / (float) cnt) : 0.0f;
+                dstRow[q] = 0.58f * avgE + 0.42f * maxE;
+            }
+        }
+    }
+
+    const float* elevGrid = warpedRawElev_.data();
+    if (contourMode != ContourMode::Off)
+    {
+        warpedSmoothElev_.resize (totalPix);
+        for (int r = 0; r < rows; ++r)
+        {
+            int lo = 0, hi = rows - 1;
+            rowChannelBand (r, lo, hi);
+            const int rM = juce::jmax (lo, r - 1);
+            const int rP = juce::jmin (hi, r + 1);
+            const float* rowM = warpedRawElev_.data() + (size_t) rM * (size_t) cols;
+            const float* row0 = warpedRawElev_.data() + (size_t) r  * (size_t) cols;
+            const float* rowP = warpedRawElev_.data() + (size_t) rP * (size_t) cols;
+            float*       dst  = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+            for (int q = 0; q < cols; ++q)
+                dst[q] = 0.25f * rowM[q] + 0.50f * row0[q] + 0.25f * rowP[q];
+        }
+        elevGrid = warpedSmoothElev_.data();
+    }
+
+    outW = rows;
+    outH = cols;
+    out.resize (totalPix);
+    juce::uint32* const dstBase = out.data();
+
+    for (int r = 0; r < rows; ++r)
+    {
+        const int rFreq = freqNeighborRow (r);
+        const float* const curRow  = elevGrid + (size_t) r     * (size_t) cols;
+        const float* const freqRow = elevGrid + (size_t) rFreq * (size_t) cols;
+
+        for (int q = 0; q < cols; ++q)
+        {
+            const float h  = curRow[q];
+            const float hT = (q > 0) ? curRow[q - 1] : h;
+            const float hF = freqRow[q];
+            const int dispQ = (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
+            const juce::uint32 argb = shadeSpectrogramCell (
+                r, h, hT, hF, dispQ, r, warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q]);
+
+            if (transposedHorizontal)
+            {
+                const int colX = (direction == Direction::Left) ? q : (cols - 1 - q);
+                dstBase[(size_t) colX * (size_t) rows + (size_t) r] = argb;
+            }
+            else
+            {
+                const int x = rows - 1 - r;
+                const int uvRow = (direction == Direction::Up) ? (cols - 1 - q) : q;
+                dstBase[(size_t) uvRow * (size_t) outW + (size_t) x] = argb;
+            }
+        }
+    }
+}
+
+void SpectrogramModule::ensureWarpedImage()
+{
+    if (rows <= 0 || cols <= 0 || gridData.size() != (size_t) rows * (size_t) cols)
+        return;
+
+    const bool vertical = isVertical();
+    const int desiredW = vertical ? rows : cols;
+    const int desiredH = vertical ? cols : rows;
+
+    if (! warpedImageBuf_.isValid()
+        || warpedImageBuf_.getWidth()  != desiredW
+        || warpedImageBuf_.getHeight() != desiredH)
+    {
+        warpedImageBuf_ = juce::Image (juce::Image::ARGB, desiredW, desiredH, true, juce::SoftwareImageType());
+        warpedImageDirty_ = true;
+    }
+
+    if (! warpedImageDirty_)
+        return;
+
+    warpedImageDirty_ = false;
+    std::vector<juce::uint32> scratch;
+    int tw = 0, th = 0;
+    buildWarpedGridPixels (scratch, tw, th, ! vertical);
+    if (scratch.size() != (size_t) rows * (size_t) cols)
+        return;
+
+    juce::Image::BitmapData bmp (warpedImageBuf_, juce::Image::BitmapData::writeOnly);
+    if (! vertical)
+    {
+        // scratch 为列主序 colX * rows + r（colX=0..cols-1 从左到右，r=0..rows-1 从顶到底）
+        for (int r = 0; r < rows; ++r)
+        {
+            auto* row = (juce::PixelARGB*) bmp.getLinePointer (r);
+            for (int colX = 0; colX < cols; ++colX)
+            {
+                const juce::uint32 argb = scratch[(size_t) colX * (size_t) rows + (size_t) r];
+                juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
+                                    (juce::uint8) ((argb >> 16) & 0xff),
+                                    (juce::uint8) ((argb >>  8) & 0xff),
+                                    (juce::uint8) ( argb        & 0xff));
+                px.premultiply();
+                row[colX] = px;
+            }
+        }
+    }
+    else
+    {
+        // scratch 为 GL 纵向 UV 行序（uvRow=cols-1 为画面顶部，uvRow=0 为画面底部）
+        for (int y = 0; y < cols; ++y)
+        {
+            auto* row = (juce::PixelARGB*) bmp.getLinePointer (y);
+            const int uvRow = cols - 1 - y;
+            const juce::uint32* src = scratch.data() + (size_t) uvRow * (size_t) rows;
+            for (int x = 0; x < rows; ++x)
+            {
+                const juce::uint32 argb = src[x];
+                juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
+                                    (juce::uint8) ((argb >> 16) & 0xff),
+                                    (juce::uint8) ((argb >>  8) & 0xff),
+                                    (juce::uint8) ( argb        & 0xff));
+                px.premultiply();
+                row[x] = px;
+            }
+        }
+    }
+}
+
 void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, int& outW, int& outH) const
 {
     const bool vertical = isVertical();
@@ -1336,16 +2370,26 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
     outH = vertical ? cols : rows;
     out.resize ((size_t) outW * (size_t) outH);
 
-    const juce::uint32* const lut      = paletteLut_.data();
-    const float               scale255 = invDbSpan_ * 255.0f;
-    const int                 tiltSize = (int) rowTiltDb_.size();
-    const float* const        tiltPtr  = rowTiltDb_.data();
-    juce::uint32* const       dstBase  = out.data();
+    const bool                customShade = usesCustomCellShading();
+    const juce::uint32* const lut         = paletteLut_.data();
+    const float               scale255    = invDbSpan_ * 255.0f;
+    const int                 tiltSize    = (int) rowTiltDb_.size();
+    const float* const        tiltPtr     = rowTiltDb_.data();
+    juce::uint32* const       dstBase     = out.data();
 
     for (int r = 0; r < rows; ++r)
     {
         const float rowOffset = ((r < tiltSize) ? tiltPtr[r] : 0.0f) - floorDb;
         const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
+
+        auto cellArgb = [&] (int c) noexcept -> juce::uint32
+        {
+            if (customShade)
+                return ringCellToArgb (r, c);
+            const float t255 = (srcRow[c] + rowOffset) * scale255;
+            const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
+            return lut[idx];
+        };
 
         if (direction == Direction::Right)
         {
@@ -1353,9 +2397,7 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
-                const float t255 = (srcRow[c] + rowOffset) * scale255;
-                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                dstRow[cols - 1 - tau] = lut[idx];
+                dstRow[cols - 1 - tau] = cellArgb (c);
             }
         }
         else if (direction == Direction::Up)
@@ -1364,9 +2406,7 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
-                const float t255 = (srcRow[c] + rowOffset) * scale255;
-                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                dstBase[(size_t) (cols - 1 - tau) * (size_t) outW + (size_t) x] = lut[idx];
+                dstBase[(size_t) (cols - 1 - tau) * (size_t) outW + (size_t) x] = cellArgb (c);
             }
         }
         else // Direction::Down
@@ -1375,16 +2415,14 @@ void SpectrogramModule::buildUnrolledTexture (std::vector<juce::uint32>& out, in
             for (int tau = 0; tau < cols; ++tau)
             {
                 const int c = (writeCol + tau) % cols;
-                const float t255 = (srcRow[c] + rowOffset) * scale255;
-                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-                dstBase[(size_t) tau * (size_t) outW + (size_t) x] = lut[idx];
+                dstBase[(size_t) tau * (size_t) outW + (size_t) x] = cellArgb (c);
             }
         }
     }
 }
 
 void SpectrogramModule::hoverToFreqAndAge (juce::Rectangle<int> canvas, juce::Point<int> p,
-                                           float& freqHz, float& secondsAgo) const
+                                           float& freqHz, float& secondsAgo, char* outChannelTag) const
 {
     const double sampleRate = hub.getSampleRate();
     const double nyquist    = (sampleRate > 0.0) ? sampleRate * 0.5 : 24000.0;
@@ -1412,9 +2450,42 @@ void SpectrogramModule::hoverToFreqAndAge (juce::Rectangle<int> canvas, juce::Po
             break;
     }
 
+    freqT = juce::jlimit (0.0f, 1.0f, freqT);
+    char chTag = 0;
+    if (channelView == ChannelView::LrMirror && rows >= 4)
+    {
+        if (freqT >= 0.5f)
+        {
+            chTag = 'L';
+            freqT = (freqT - 0.5f) * 2.0f;
+        }
+        else
+        {
+            chTag = 'R';
+            freqT = (0.5f - freqT) * 2.0f;
+        }
+    }
+    else if (channelView == ChannelView::LrSplit && rows >= 4)
+    {
+        if (freqT >= 0.5f)
+        {
+            chTag = 'L';
+            freqT = (freqT - 0.5f) * 2.0f;
+        }
+        else
+        {
+            chTag = 'R';
+            freqT = freqT * 2.0f;
+        }
+    }
+    if (outChannelTag != nullptr)
+        *outChannelTag = chTag;
+
     freqHz = (float) y2k::fscale::fromUnit (fftScale, juce::jlimit (0.0, 1.0, (double) freqT), fMin, fMax);
-    const float spanPx = isVertical() ? (float) canvas.getHeight() : (float) canvas.getWidth();
-    secondsAgo = juce::jlimit (0.0f, 1.0f, ageFrac) * spanPx / juce::jmax (1.0f, pixelsPerSecond);
+    const float spanPx     = isVertical() ? (float) canvas.getHeight() : (float) canvas.getWidth();
+    const float linearAge  = juce::jlimit (0.0f, 1.0f, ageFrac);
+    const float effAgeFrac = isTimeWarped() ? warpAgeFromNewestU (1.0f - linearAge) : linearAge;
+    secondsAgo = effAgeFrac * spanPx / juce::jmax (1.0f, pixelsPerSecond);
 }
 
 void SpectrogramModule::mouseMove (const juce::MouseEvent& e)
@@ -1504,10 +2575,15 @@ void SpectrogramModule::drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> 
         return;
 
     float freqHz = 0.0f, secondsAgo = 0.0f;
-    hoverToFreqAndAge (canvas, hoverPos, freqHz, secondsAgo);
+    char chTag = 0;
+    hoverToFreqAndAge (canvas, hoverPos, freqHz, secondsAgo, &chTag);
 
-    juce::String readout = PinkXP::formatFreqHz (freqHz)
-                         + "  " + juce::String (-secondsAgo, 1) + " s";
+    juce::String readout;
+    if (chTag != 0)
+        readout << juce::String::charToString ((juce::juce_wchar) chTag) << "  ";
+
+    readout << PinkXP::formatFreqHz (freqHz)
+            << "  " << juce::String (-secondsAgo, 1) << " s";
 
     // 悬停即显示当前频率坐标对应的音名
     const juce::String note = PinkXP::noteNameForHz (freqHz);
@@ -1545,10 +2621,11 @@ void SpectrogramModule::redrawFullImage()
         || gridData.size() != (size_t) rows * (size_t) cols) return;
 
     juce::Image::BitmapData bmp (imageBuf, juce::Image::BitmapData::readWrite);
-    const juce::uint32* const lut      = paletteLut_.data();
-    const float               scale255 = invDbSpan_ * 255.0f;
-    const int                 tiltSize = (int) rowTiltDb_.size();
-    const float* const        tiltPtr  = rowTiltDb_.data();
+    const bool                customShade = usesCustomCellShading();
+    const juce::uint32* const lut         = paletteLut_.data();
+    const float               scale255    = invDbSpan_ * 255.0f;
+    const int                 tiltSize    = (int) rowTiltDb_.size();
+    const float* const        tiltPtr     = rowTiltDb_.data();
 
     for (int r = 0; r < rows; ++r)
     {
@@ -1557,9 +2634,17 @@ void SpectrogramModule::redrawFullImage()
         const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
         for (int c = 0; c < cols; ++c)
         {
-            const float t255 = (srcRow[c] + rowOffset) * scale255;
-            const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
-            const juce::uint32 argb = lut[idx];
+            juce::uint32 argb = 0;
+            if (customShade)
+            {
+                argb = ringCellToArgb (r, c);
+            }
+            else
+            {
+                const float t255 = (srcRow[c] + rowOffset) * scale255;
+                const int idx = (t255 <= 0.0f) ? 0 : (t255 >= 255.0f ? 255 : (int) (t255 + 0.5f));
+                argb = lut[idx];
+            }
             juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
                                 (juce::uint8) ((argb >> 16) & 0xff),
                                 (juce::uint8) ((argb >>  8) & 0xff),
@@ -1577,12 +2662,14 @@ void SpectrogramModule::writeLatestColumnToImage()
         || gridData.size() != (size_t) rows * (size_t) cols) return;
 
     const int justWrittenCol = (writeCol - 1 + cols) % cols;
+    const bool customShade   = usesCustomCellShading();
     juce::Image::BitmapData bmp (imageBuf, juce::Image::BitmapData::writeOnly);
 
     for (int r = 0; r < rows; ++r)
     {
         auto* row = (juce::PixelARGB*) bmp.getLinePointer (r);
-        const juce::uint32 argb = dbRowToArgb (at (r, justWrittenCol), r);
+        const juce::uint32 argb = customShade ? ringCellToArgb (r, justWrittenCol)
+                                              : dbRowToArgb (at (r, justWrittenCol), r);
         juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
                             (juce::uint8) ((argb >> 16) & 0xff),
                             (juce::uint8) ((argb >>  8) & 0xff),
@@ -1691,23 +2778,9 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
 
     g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));
     const int minSpacingPx = isVertical() ? ((isCrt || isNeon) ? 38 : 32) : 18;
-    int lastPosPx = -10000;
 
-    for (int li = 0; li < numTicks; ++li)
+    auto drawTickAt = [&] (int posPx, const char* labelText)
     {
-        const auto& tk = ticks[li];
-        if ((double) tk.hz <= fMin * 1.05 || (double) tk.hz >= fMax * 0.96)
-            continue;
-
-        const double t = y2k::fscale::toUnit (fftScale, (double) tk.hz, fMin, fMax);
-        const int posPx = isVertical()
-            ? canvas.getX() + (int) std::round (t * (double) canvas.getWidth())
-            : canvas.getY() + (int) std::round ((1.0 - t) * (double) canvas.getHeight());
-
-        if (std::abs (posPx - lastPosPx) < minSpacingPx)
-            continue;
-        lastPosPx = posPx;
-
         if (showGrid)
         {
             if (isVertical())
@@ -1718,10 +2791,10 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
                                              (float) canvas.getRight(), (float) posPx, true, gridBaseCol);
         }
 
-        if (showLabels)
+        if (showLabels && labelText != nullptr)
         {
             const auto img = PinkXP::cachedStaticText (
-                g, tk.label, labelPt, juce::Font::plain, badgeText,
+                g, labelText, labelPt, juce::Font::plain, badgeText,
                 juce::Colours::transparentBlack, true);
             const int minBw = (isCrt || isNeon) ? 32 : 26;
             const int bw = juce::jlimit (minBw, 44, img.isValid() ? (img.getWidth() + 8) : minBw);
@@ -1744,7 +2817,122 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
             {
                 g.setColour (badgeText);
                 g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));
-                g.drawFittedText (y2k::tr (tk.label), badgeRect.reduced (2, 0), juce::Justification::centred, 1, 0.70f);
+                g.drawFittedText (y2k::tr (labelText), badgeRect.reduced (2, 0), juce::Justification::centred, 1, 0.70f);
+            }
+        }
+    };
+
+    if (channelView == ChannelView::Mono || rows < 4)
+    {
+        int lastPosPx = -10000;
+        for (int li = 0; li < numTicks; ++li)
+        {
+            const auto& tk = ticks[li];
+            if ((double) tk.hz <= fMin * 1.05 || (double) tk.hz >= fMax * 0.96)
+                continue;
+
+            const double t = y2k::fscale::toUnit (fftScale, (double) tk.hz, fMin, fMax);
+            const int posPx = isVertical()
+                ? canvas.getX() + (int) std::round (t * (double) canvas.getWidth())
+                : canvas.getY() + (int) std::round ((1.0 - t) * (double) canvas.getHeight());
+
+            if (std::abs (posPx - lastPosPx) < minSpacingPx)
+                continue;
+            if (! isVertical() && posPx > canvas.getBottom() - 22)
+                continue;
+            if (isVertical() && posPx > canvas.getRight() - 76)
+                continue;
+            lastPosPx = posPx;
+            drawTickAt (posPx, tk.label);
+        }
+    }
+    else
+    {
+        // L/R Mirror 或 L/R Split：绘制中轴分界线 + 上下/左右两半频段刻度与 L/R 声道角标
+        const int midPx = isVertical()
+            ? (canvas.getX() + canvas.getWidth() / 2)
+            : (canvas.getY() + canvas.getHeight() / 2);
+
+        if (showGrid)
+        {
+            const juce::Colour divCol = gridBaseCol.withAlpha (juce::jmin (1.0f, gridBaseCol.getFloatAlpha() * 1.32f));
+            if (isVertical())
+                PinkXP::Craft::drawGridLine (g, (float) midPx, (float) canvas.getY(),
+                                             (float) midPx, (float) canvas.getBottom(), true, divCol);
+            else
+                PinkXP::Craft::drawGridLine (g, (float) canvas.getX(), (float) midPx,
+                                             (float) canvas.getRight(), (float) midPx, true, divCol);
+        }
+
+        const int spanPx = isVertical() ? canvas.getWidth() : canvas.getHeight();
+        const double halfSpan = 0.5 * (double) spanPx;
+
+        for (int side = 0; side < 2; ++side)
+        {
+            int lastPosPx = -10000;
+            for (int li = 0; li < numTicks; ++li)
+            {
+                const auto& tk = ticks[li];
+                if ((double) tk.hz <= fMin * 1.05 || (double) tk.hz >= fMax * 0.96)
+                    continue;
+
+                const double t = y2k::fscale::toUnit (fftScale, (double) tk.hz, fMin, fMax);
+                double normPos = 0.0; // 0 = top/left, 1 = bottom/right
+                if (! isVertical())
+                {
+                    if (side == 0)
+                        normPos = 0.5 * (1.0 - t); // L: top(0)=fMax -> mid(0.5)=fMin
+                    else if (channelView == ChannelView::LrMirror)
+                        normPos = 0.5 + 0.5 * t;   // R mirror: mid(0.5)=fMin -> bottom(1)=fMax
+                    else
+                        normPos = 0.5 + 0.5 * (1.0 - t); // R split: mid(0.5)=fMax -> bottom(1)=fMin
+                }
+                else
+                {
+                    if (side == 0)
+                        normPos = 0.5 + 0.5 * t;   // L: mid(0.5)=fMin -> right(1)=fMax
+                    else if (channelView == ChannelView::LrMirror)
+                        normPos = 0.5 * (1.0 - t); // R mirror: left(0)=fMax -> mid(0.5)=fMin
+                    else
+                        normPos = 0.5 * t;         // R split: left(0)=fMin -> mid(0.5)=fMax
+                }
+
+                const int posPx = (isVertical() ? canvas.getX() : canvas.getY())
+                                + (int) std::round (normPos * (double) spanPx);
+                if (std::abs (posPx - midPx) < 12 || std::abs (posPx - lastPosPx) < minSpacingPx)
+                    continue;
+                if (! isVertical() && posPx > canvas.getBottom() - 22)
+                    continue;
+                if (isVertical() && posPx > canvas.getRight() - 76)
+                    continue;
+                if (halfSpan < 48.0)
+                    continue;
+
+                lastPosPx = posPx;
+                drawTickAt (posPx, tk.label);
+            }
+        }
+
+        if (showLabels && spanPx >= 64)
+        {
+            const int chW = 18, chH = 13;
+            auto drawChBadge = [&] (juce::Rectangle<int> rc, const char* chTxt)
+            {
+                PinkXP::Craft::drawBadgePill (g, rc, badgeFill, badgeBorder);
+                PinkXP::drawCachedSymbolText (g, chTxt, rc, juce::Justification::centred,
+                                              labelPt, juce::Font::bold, badgeText);
+            };
+            if (! isVertical())
+            {
+                const int rx = canvas.getRight() - chW - 2;
+                drawChBadge ({ rx, canvas.getY() + 2, chW, chH }, "L");
+                drawChBadge ({ rx, midPx + 2,         chW, chH }, "R");
+            }
+            else
+            {
+                const int by = canvas.getY() + 17;
+                drawChBadge ({ midPx + 2,            by, chW, chH }, "L");
+                drawChBadge ({ canvas.getX() + 2,    by, chW, chH }, "R");
             }
         }
     }

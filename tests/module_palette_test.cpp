@@ -966,6 +966,372 @@ namespace
 
         hub.release (AnalyserHub::Kind::Spectrum);
     }
+
+    void testSpectrogramContourAndLegacyParity()
+    {
+        std::printf ("  [Spectrogram Contour Options, Legacy Bit-Exact Parity & Preview Render]\n");
+        const auto prevSkin     = PinkXP::getCurrentSkin();
+        const auto prevTheme    = PinkXP::getCurrentThemeId();
+        const auto prevBackdrop = PinkXP::getBackdropMode();
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        AnalyserHub hubA, hubB;
+        constexpr double sr = 48000.0;
+        constexpr int kBlock = 512;
+        hubA.prepare (sr, kBlock);
+        hubB.prepare (sr, kBlock);
+
+        // 1. Default opt-in invariant & conditional param visibility
+        {
+            SpectrogramModule sgDef (hubA);
+            check (sgDef.getContourMode() == SpectrogramModule::ContourMode::Off
+                   && sgDef.getContourLevels() == 3
+                   && sgDef.getChannelView() == SpectrogramModule::ChannelView::Mono
+                   && std::fabs (sgDef.getTimeWarp()) < 1.0e-4f
+                   && ! sgDef.isShowBeatGrid()
+                   && ! hubA.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Spectrogram defaults all 5 new Contour options to OFF/Mono with zero MusicAnalysis overhead");
+
+            std::vector<ParamDef> defs;
+            sgDef.buildParamDefs (defs);
+            const auto* pMode   = findParam (defs, "contourMode");
+            const auto* pLevels = findParam (defs, "contourLevels");
+            const auto* pChan   = findParam (defs, "channelView");
+            const auto* pWarp   = findParam (defs, "timeWarp");
+            const auto* pBeat   = findParam (defs, "beatGrid");
+            check (pMode != nullptr && pMode->group == "Contour" && pMode->choices.size() == 4
+                   && pLevels != nullptr && pLevels->group == "Contour" && (bool) pLevels->visibleIf
+                   && pChan != nullptr && pChan->group == "Contour" && pChan->choices.size() == 3
+                   && pWarp != nullptr && pWarp->group == "Contour"
+                   && pBeat != nullptr && pBeat->group == "Contour",
+                   "Spectrogram exposes all 5 new parameters under the Contour tab");
+            check (! pLevels->visibleIf(), "contourLevels slider is hidden when contourMode == Off");
+            sgDef.setParamValue ("contourMode", 1.0);
+            check (pLevels->visibleIf(), "contourLevels slider becomes visible when contourMode != Off");
+
+            // Beat markers dynamic MusicAnalysis subscription lifecycle
+            sgDef.setParamValue ("beatGrid", 1.0);
+            check (sgDef.isShowBeatGrid() && hubA.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Enabling beatGrid retains AnalyserHub::Kind::MusicAnalysis");
+            sgDef.setParamValue ("beatGrid", 0.0);
+            check (! sgDef.isShowBeatGrid() && ! hubA.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Disabling beatGrid releases AnalyserHub::Kind::MusicAnalysis cleanly");
+        }
+
+        // 2. Roundtrip persistence for all 5 new parameters
+        {
+            SpectrogramModule src (hubA);
+            src.setParamValue ("contourMode",   2.0);  // Contour Lines
+            src.setParamValue ("contourLevels", 6.0);
+            src.setParamValue ("channelView",   1.0);  // L/R Mirror
+            src.setParamValue ("timeWarp",      65.0);
+            src.setParamValue ("beatGrid",      1.0);
+            const auto saved = src.saveModuleSpecificState();
+
+            SpectrogramModule dst (hubA);
+            dst.restoreModuleSpecificState (saved);
+            check (dst.getContourMode() == SpectrogramModule::ContourMode::ContourLines
+                   && dst.getContourLevels() == 6
+                   && dst.getChannelView() == SpectrogramModule::ChannelView::LrMirror
+                   && std::fabs (dst.getTimeWarp() - 65.0f) < 1.0e-3f
+                   && dst.isShowBeatGrid()
+                   && hubA.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Spectrogram roundtrips contourMode, contourLevels, channelView, timeWarp and beatGrid");
+            src.setParamValue ("beatGrid", 0.0);
+            dst.setParamValue ("beatGrid", 0.0);
+            check (! hubA.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Both Spectrogram instances release MusicAnalysis cleanly after roundtrip test");
+        }
+
+        // Helper to drive deterministic musical stereo frames (kick pulses + L/R distinct melodic chords)
+        auto feedMusicalTimeline = [] (AnalyserHub& hub, SpectrogramModule& sg, int numFrames, bool monoSymmetry = false)
+        {
+            constexpr double fs = 48000.0;
+            constexpr double twoPi = 6.28318530717958647692;
+            constexpr int stepSamples = 800; // 60 FPS @ 48 kHz
+            std::vector<float> bufL (stepSamples), bufR (stepSamples);
+            int sampleCursor = 0;
+
+            for (int f = 0; f < numFrames; ++f)
+            {
+                const double frameTimeSec = (double) f / 60.0;
+                // 120 BPM kick pulse every 30 frames (0.5 s)
+                const int frameInBeat = f % 30;
+                const float kickEnv = (frameInBeat < 7) ? std::exp (-0.42f * (float) frameInBeat) : 0.0f;
+                // Melodic note islands every 15 frames
+                const int noteIdx = (f / 15) % 4;
+                const double noteHzL = (noteIdx == 0) ? 523.25 : (noteIdx == 1) ? 659.25 : (noteIdx == 2) ? 783.99 : 1046.50;
+                const double noteHzR = monoSymmetry ? noteHzL
+                                     : ((noteIdx == 0) ? 1567.98 : (noteIdx == 1) ? 2093.00 : (noteIdx == 2) ? 2637.02 : 3135.96);
+                const float noteEnv = std::exp (-0.16f * (float) (f % 15));
+
+                for (int n = 0; n < stepSamples; ++n, ++sampleCursor)
+                {
+                    const double t = (double) sampleCursor / fs;
+                    const float kick = kickEnv * (0.62f * (float) std::sin (twoPi * 62.0 * t)
+                                                + 0.25f * (float) std::sin (twoPi * 124.0 * t));
+                    const float pad  = 0.14f * (float) std::sin (twoPi * 220.0 * t);
+                    const float leadL = noteEnv * (0.36f * (float) std::sin (twoPi * noteHzL * t)
+                                                 + 0.15f * (float) std::sin (twoPi * noteHzL * 2.0 * t));
+                    const float leadR = noteEnv * (0.36f * (float) std::sin (twoPi * noteHzR * t)
+                                                 + 0.15f * (float) std::sin (twoPi * noteHzR * 2.0 * t));
+                    bufL[(size_t) n] = kick + pad + leadL;
+                    bufR[(size_t) n] = kick + pad + leadR;
+                }
+
+                hub.pushStereo (bufL.data(), bufR.data(), stepSamples);
+                AnalyserHub::FrameSnapshot snap {};
+                snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum)
+                                | (hub.isActive (AnalyserHub::Kind::MusicAnalysis)
+                                       ? (1u << (int) AnalyserHub::Kind::MusicAnalysis) : 0u);
+                snap.timeSec = frameTimeSec;
+                snap.dtSec = 1.0f / 60.0f;
+                snap.musicAnalysis.bpm = 120.0f;
+                snap.musicAnalysis.bpmConfidence = 0.92f;
+                sg.onFrame (snap);
+            }
+        };
+
+        auto renderModule = [] (SpectrogramModule& sg, int w = 420, int h = 240) -> juce::Image
+        {
+            juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            g.fillAll (PinkXP::face);
+            sg.paintEntireComponent (g, false);
+            return img;
+        };
+
+        auto hashImage = [] (const juce::Image& img) -> juce::uint64
+        {
+            juce::uint64 h = 14695981039346656037ull;
+            for (int y = 0; y < img.getHeight(); ++y)
+            {
+                for (int x = 0; x < img.getWidth(); ++x)
+                {
+                    h ^= (juce::uint64) img.getPixelAt (x, y).getARGB();
+                    h *= 1099511628211ull;
+                }
+            }
+            return h;
+        };
+
+        // 3. STRICT BACKWARDS COMPATIBILITY PROOF:
+        //    A legacy v3.7 ValueTree (missing all 5 new properties) restored onto an instance that was
+        //    previously mutated across ALL 5 new modes MUST produce 100% BIT-FOR-BIT IDENTICAL pixels
+        //    to a clean default instance loaded with that same legacy ValueTree!
+        juce::Image imgLegacyClean;
+        {
+            juce::ValueTree legacySave ("Spectrogram");
+            legacySave.setProperty ("displayMode", 1,     nullptr); // Sharp
+            legacySave.setProperty ("resolution",  0,     nullptr); // Multi-Res
+            legacySave.setProperty ("speed",       72.0,  nullptr);
+            legacySave.setProperty ("direction",   0,     nullptr); // Leftwards
+            legacySave.setProperty ("colour",      4,     nullptr); // Magma
+            legacySave.setProperty ("fftScale",    0,     nullptr); // Log
+            legacySave.setProperty ("floorDb",    -84.0,  nullptr);
+            legacySave.setProperty ("ceilDb",     -10.0,  nullptr);
+            legacySave.setProperty ("gamma",       1.10,  nullptr);
+            legacySave.setProperty ("slope",       3.0,   nullptr);
+            legacySave.setProperty ("timeSmooth",  25.0,  nullptr);
+            legacySave.setProperty ("smooth",      true,  nullptr);
+            legacySave.setProperty ("pixelSize",   1,     nullptr);
+            legacySave.setProperty ("freqRange",   0,     nullptr);
+            legacySave.setProperty ("showGrid",    true,  nullptr);
+            legacySave.setProperty ("showLabels",  true,  nullptr);
+
+            SpectrogramModule sgClean (hubA);
+            sgClean.setVisible (true);
+            sgClean.setBounds (0, 0, 420, 240);
+            sgClean.restoreModuleSpecificState (legacySave);
+
+            SpectrogramModule sgMutated (hubB);
+            sgMutated.setVisible (true);
+            sgMutated.setBounds (0, 0, 420, 240);
+            sgMutated.setParamValue ("contourMode",   1.0);  // Topo Dither
+            sgMutated.setParamValue ("contourLevels", 7.0);
+            sgMutated.setParamValue ("channelView",   1.0);  // L/R Mirror
+            sgMutated.setParamValue ("timeWarp",      80.0);
+            sgMutated.setParamValue ("beatGrid",      1.0);
+            feedMusicalTimeline (hubB, sgMutated, 18);
+
+            // Reset hubB2 to identical fresh DSP state before restoring legacySave onto a mutated module
+            AnalyserHub hubB2;
+            hubB2.prepare (sr, kBlock);
+            SpectrogramModule sgRestored (hubB2);
+            sgRestored.setVisible (true);
+            sgRestored.setBounds (0, 0, 420, 240);
+            sgRestored.setParamValue ("contourMode",   3.0);
+            sgRestored.setParamValue ("contourLevels", 6.0);
+            sgRestored.setParamValue ("channelView",   2.0);
+            sgRestored.setParamValue ("timeWarp",      70.0);
+            sgRestored.setParamValue ("beatGrid",      1.0);
+            sgRestored.restoreModuleSpecificState (legacySave);
+
+            check (sgRestored.getContourMode() == SpectrogramModule::ContourMode::Off
+                   && sgRestored.getContourLevels() == 3
+                   && sgRestored.getChannelView() == SpectrogramModule::ChannelView::Mono
+                   && std::fabs (sgRestored.getTimeWarp()) < 1.0e-4f
+                   && ! sgRestored.isShowBeatGrid()
+                   && ! hubB2.isActive (AnalyserHub::Kind::MusicAnalysis),
+                   "Restoring a legacy ValueTree resets all 5 new Spectrogram options to canonical OFF/Mono defaults");
+
+            feedMusicalTimeline (hubA,  sgClean,    150);
+            feedMusicalTimeline (hubB2, sgRestored, 150);
+
+            imgLegacyClean = renderModule (sgClean);
+            const auto imgRestored = renderModule (sgRestored);
+
+            int diffPixels = 0;
+            int litWaterfallPixels = 0;
+            for (int y = 0; y < imgLegacyClean.getHeight(); ++y)
+            {
+                for (int x = 0; x < imgLegacyClean.getWidth(); ++x)
+                {
+                    const auto pxA = imgLegacyClean.getPixelAt (x, y);
+                    const auto pxB = imgRestored.getPixelAt (x, y);
+                    if (pxA.getARGB() != pxB.getARGB())
+                        ++diffPixels;
+                    if (pxA.getBrightness() > 0.22f && y > 32 && y < imgLegacyClean.getHeight() - 22)
+                        ++litWaterfallPixels;
+                }
+            }
+
+            check (diffPixels == 0 && litWaterfallPixels > 3000,
+                   "Legacy Spectrogram save renders 100% bit-for-bit identical live waterfall pixels (0 pixel drift)");
+        }
+
+        // 4. Visual distinctness & GL/CPU parity across Topo Dither, Contour Lines, Terraced, L/R Mirror, Time Warp & Beat Markers
+        {
+            AnalyserHub hubLive;
+            hubLive.prepare (sr, kBlock);
+            SpectrogramModule sg (hubLive);
+            sg.setVisible (true);
+            sg.setBounds (0, 0, 480, 270);
+            sg.setGlHostAvailable (true);
+            sg.setParamValue ("colour",      5.0);   // Inferno
+            sg.setParamValue ("floorDb",   -82.0);
+            sg.setParamValue ("ceilDb",    -10.0);
+            sg.setParamValue ("slope",       3.5);
+            sg.setParamValue ("speed",      90.0);
+            sg.setParamValue ("beatGrid",    1.0);
+            sg.setParamValue ("channelView", 1.0);  // L/R Mirror
+
+            feedMusicalTimeline (hubLive, sg, 180, false);
+
+            // Capture hashes across all 4 ContourMode choices on the exact same live stereo buffer
+            juce::uint64 modeHashes[4] = {};
+            juce::Image modeImgs[4];
+            for (int m = 0; m < 4; ++m)
+            {
+                sg.setParamValue ("contourMode", (double) m);
+                const auto snap = sg.getGlSnapshot();
+                check (snap != nullptr && (! snap->texRowPatches.empty() || ! snap->texPixels.empty()),
+                       "Spectrogram GL snapshot emits valid texture payload in ring mode");
+                modeImgs[m] = renderModule (sg, 480, 270);
+                modeHashes[m] = hashImage (modeImgs[m]);
+            }
+            bool all4Distinct = true;
+            for (int a = 0; a < 4; ++a)
+                for (int b = a + 1; b < 4; ++b)
+                    if (modeHashes[a] == modeHashes[b])
+                        all4Distinct = false;
+            check (all4Distinct,
+                   "Off, Topo Dither, Contour Lines, and Terraced each produce visually distinct waterfall renders");
+
+            // Verify Beat markers toggle visibly changes rendered timeline
+            sg.setParamValue ("contourMode", 1.0); // Topo Dither
+            const auto hashWithBeats = hashImage (renderModule (sg, 480, 270));
+            sg.setParamValue ("beatGrid", 0.0);
+            const auto hashWithoutBeats = hashImage (renderModule (sg, 480, 270));
+            check (hashWithBeats != hashWithoutBeats,
+                   "Beat markers toggle stamps visible beat/bar lines onto the waterfall");
+            sg.setParamValue ("beatGrid", 1.0);
+
+            // Verify Time Warp exponential fisheye (horizontal + vertical GL & CPU + hover ruler timestamp math)
+            sg.setParamValue ("timeWarp", 75.0);
+            const auto warpSnapH = sg.getGlSnapshot();
+            const auto imgTopoMirrorWarpBeat = renderModule (sg, 480, 270);
+            check (warpSnapH != nullptr && ! warpSnapH->texPixels.empty()
+                   && warpSnapH->texW > 20 && warpSnapH->texH > 20
+                   && hashImage (imgTopoMirrorWarpBeat) != hashWithBeats,
+                   "Time Warp (75%) unrolls exponential acoustic fisheye in both GL texPixels and CPU render");
+
+            // Verify hoverToFreqAndAge under L/R Mirror + Time Warp
+            const auto canvas = sg.getToyCanvasBounds();
+            const juce::Point<int> ptUpper (canvas.getX() + (canvas.getWidth() * 3) / 4, canvas.getY() + canvas.getHeight() / 4);
+            const juce::Point<int> ptLower (canvas.getX() + (canvas.getWidth() * 3) / 4, canvas.getY() + (canvas.getHeight() * 3) / 4);
+            auto ms = juce::Desktop::getInstance().getMainMouseSource();
+            const auto now = juce::Time::getCurrentTime();
+            sg.mouseMove (juce::MouseEvent (ms, ptUpper.toFloat(), juce::ModifierKeys(), 0, 0, 0, 0, 0, &sg, &sg, now, ptUpper.toFloat(), now, 0, false));
+            const auto imgHoverL = renderModule (sg, 480, 270);
+            sg.mouseMove (juce::MouseEvent (ms, ptLower.toFloat(), juce::ModifierKeys(), 0, 0, 0, 0, 0, &sg, &sg, now, ptLower.toFloat(), now, 0, false));
+            const auto imgHoverR = renderModule (sg, 480, 270);
+            check (hashImage (imgHoverL) != hashImage (imgHoverR),
+                   "Hover ruler updates cleanly across L/R Mirror upper (L) and lower (R) stereo halves");
+            sg.mouseExit (juce::MouseEvent (ms, { -5.0f, -5.0f }, juce::ModifierKeys(), 0, 0, 0, 0, 0, &sg, &sg, now, { -5.0f, -5.0f }, now, 0, false));
+
+            // Also test Vertical scroll direction + Time Warp + Terraced + L/R Split
+            sg.setParamValue ("direction",   2.0); // Upwards
+            sg.setParamValue ("contourMode", 3.0); // Terraced
+            sg.setParamValue ("channelView", 2.0); // L/R Split
+            feedMusicalTimeline (hubLive, sg, 120, false);
+            const auto warpSnapV = sg.getGlSnapshot();
+            const auto imgTerracedVertical = renderModule (sg, 480, 270);
+            check (warpSnapV != nullptr && ! warpSnapV->texPixels.empty()
+                   && hashImage (imgTerracedVertical) != 0,
+                   "Vertical scroll + Time Warp + Terraced + L/R Split renders cleanly in GL and CPU");
+
+            // Verify ModuleControlDrawer renders the new Contour tab cleanly with PinkXPLookAndFeel localization
+            PinkXPLookAndFeel drawerLnf;
+            ModuleControlDrawer drawer (sg);
+            drawer.setLookAndFeel (&drawerLnf);
+            const int dw = drawer.getPreferredOuterWidth();
+            drawer.selectTab (1); // 0=Colour, 1=Contour
+            const int dh = drawer.getPreferredTotalHeight (dw);
+            drawer.setBounds (0, 0, dw, dh);
+            drawer.ensureLayoutCurrent();
+            check (drawer.hasTabs() && drawer.getTabCount() >= 5 && drawer.getTabName (1) == "Contour"
+                   && drawer.getVisibleRowCount() == 5,
+                   "ModuleControlDrawer exposes Contour tab at index 1 with all 5 visible parameter rows");
+
+            // Optional preview PNG export when Y2K_DUMP_SPECTROGRAM_PREVIEWS is set
+            const auto dumpEnv = juce::SystemStats::getEnvironmentVariable ("Y2K_DUMP_SPECTROGRAM_PREVIEWS", {});
+            if (dumpEnv.isNotEmpty())
+            {
+                juce::File outDir (dumpEnv);
+                outDir.createDirectory();
+                auto savePng = [&] (const juce::Image& im, const char* filename)
+                {
+                    juce::PNGImageFormat png;
+                    juce::File f = outDir.getChildFile (filename);
+                    f.deleteFile();
+                    if (auto stream = f.createOutputStream())
+                        png.writeImageToStream (im, *stream);
+                };
+                savePng (imgLegacyClean,        "01_legacy_off_magma.png");
+                savePng (modeImgs[1],           "02a_topo_dither_mirror_linear.png");
+                savePng (imgTopoMirrorWarpBeat, "02b_topo_dither_mirror_warp_beat.png");
+                savePng (modeImgs[2],           "03_contour_lines_mirror_beat.png");
+                savePng (modeImgs[3],           "04_terraced_mirror_beat.png");
+                savePng (imgTerracedVertical,   "05_terraced_split_vertical_warp.png");
+
+                juce::Image drawerImg (juce::Image::ARGB, dw, dh, true, juce::SoftwareImageType());
+                {
+                    juce::Graphics gd (drawerImg);
+                    gd.fillAll (PinkXP::face);
+                    drawer.paintEntireComponent (gd, false);
+                }
+                savePng (drawerImg, "06_contour_drawer_ui.png");
+            }
+            drawer.setLookAndFeel (nullptr);
+        }
+
+        PinkXP::applyBackdropMode (prevBackdrop);
+        PinkXP::applySkin (prevSkin);
+        PinkXP::applyTheme (prevTheme);
+    }
 }
 
 // Feed deterministic display bands directly: no FFT smoothing, audio device
@@ -1219,6 +1585,7 @@ int main()
     StereoMapRenderTest::run();
     testAllModulesParamsAndPersistence();
     testPerModuleFftRulesAndSharedDeduplication();
+    testSpectrogramContourAndLegacyParity();
 
     if (gFailures == 0)
     {
