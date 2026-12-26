@@ -1602,8 +1602,21 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
 
 } // namespace
 
+#include "source/ui/toys/MetronomeGeometry.h"
+
 int main()
 {
+    for (const auto r : { juce::Rectangle<float> (6, 4, 46, 126), juce::Rectangle<float> (5, 8, 161, 60) })
+    {
+        const auto a = y2ktoy::metronomeArm (r, 0.f);
+        const auto b = y2ktoy::metronomeArm (r, 0.5f);
+        const auto c = y2ktoy::metronomeArm (r, 1.f);
+        check (a.pivot == b.pivot && a.pivot == c.pivot && a.pivot.y > r.getCentreY()
+            && a.weight.y < a.pivot.y && b.weight.y < a.weight.y && c.weight.y < c.pivot.y
+            && r.contains (a.weight) && r.contains (c.weight) && a.weight.x < b.weight.x && b.weight.x < c.weight.x
+            && std::abs (a.weight.getDistanceFrom (a.pivot) - b.weight.getDistanceFrom (b.pivot)) < 0.01f,
+            "Metronome swings from the bottom on a fixed arm, one beat per side");
+    }
    #if defined(_WIN32)
     _putenv_s ("Y2KM_TEST_MODE", "1");
     _putenv_s ("Y2KM_DISABLE_OS_AUTOSTART", "1");

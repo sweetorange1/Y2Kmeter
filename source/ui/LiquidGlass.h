@@ -21,6 +21,7 @@ namespace PinkXP::Liquid
 
     // All layout, hit testing and GL viewport calculations use these logical bounds.
     bool spacious (Rect bounds) noexcept;
+    int shellRadius (Rect bounds) noexcept;
     Rect titleBounds (Rect bounds) noexcept;
     Rect plotBounds (Rect bounds) noexcept;
 

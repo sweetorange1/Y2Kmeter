@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "source/standalone/StandaloneClosePolicy.h"
 
 class ModuleWorkspace;
 
@@ -12,9 +13,27 @@ public:
     GlobalSettings (ModuleWorkspace& ws, bool plugin, juce::String version);
     ~GlobalSettings() override;
 
+    // These accessors read and mutate the standalone app's existing tray state.
+    // Hosted editors never receive accessors or load OS startup code.
+    template <typename T>
+    struct Preference
+    {
+        std::function<T()> read;
+        std::function<void (T)> write;
+        bool available() const noexcept { return read && write; }
+    };
+    struct DesktopOptions
+    {
+        Preference<y2k::standalone::CloseActionPref> close;
+        Preference<y2k::standalone::CloseWithPetPref> closeWithPet;
+        Preference<bool> minimizeToTray, powerSaving, autostart, startInTray, viaSteam;
+    };
+
+    void setDesktopOptions (DesktopOptions);
     void showAt (juce::Component& anchor);
     bool dismiss();
     std::function<void (bool)> onTrackVisibilityChanged;
+    std::function<void()> onWebsiteRequested;
 
     void paint (juce::Graphics&) override;
     void resized() override;

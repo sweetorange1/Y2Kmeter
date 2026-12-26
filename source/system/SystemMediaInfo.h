@@ -51,6 +51,13 @@ struct SystemMediaSnapshot
     // canControl applies to the current direction (Pause or Resume) only.
     uint64_t     sessionId       = 0;
     bool         canControl      = false;
+    bool         canSkipNext     = false;
+    bool         canSkipPrevious = false;
+    bool permits (TransportCommand command) const noexcept
+    {
+        return command == TransportCommand::nextTrack ? canSkipNext
+             : command == TransportCommand::prevTrack ? canSkipPrevious : canControl;
+    }
 };
 
 // Unbound commands are the pre-existing Winamp transport. The title bar uses
@@ -164,6 +171,7 @@ public:
     // 异步发送播放控制指令（不阻塞 UI 线程）
     bool playPause();
     bool playPauseFor (const SystemMediaSnapshot& shown);
+    bool commandFor (const SystemMediaSnapshot& shown, TransportCommand command);
     bool nextTrack();
     bool previousTrack();
     bool sendCommand (TransportCommand cmd);

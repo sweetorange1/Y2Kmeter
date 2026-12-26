@@ -5336,17 +5336,15 @@ public:
     // 几何（Editor 需要用来做 hit-test 与冒泡处理）
     juce::Rectangle<int> getFloatingCloseButtonRect() const
     {
-        constexpr int margin = 4;
-        const int size = PinkXP::ui(18); // 与 Editor::closeButtonSize 保持一致
-        return { getWidth() - margin - size, margin, size, size };
+        return owner.getFloatingCloseButtonBounds();
     }
 
     // 标题文字整体命中矩形（宽度取实际像素宽度，由 paint 写入）
     juce::Rectangle<int> getTitleTextHitRect() const
     {
         const int x = 28;
-        const int w = juce::jmax (0, cachedTitleTextW);
-        return { x, 0, w, getHeight() };
+        const int w = juce::jmax (0, getFloatingCloseButtonRect().getX() - PinkXP::ui (6) - x);
+        return { x, 0, juce::jmin (cachedTitleTextW, w), getHeight() };
     }
 
     void paint (juce::Graphics& g) override
@@ -5377,9 +5375,13 @@ public:
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
 
-        const int x0 = 28;
+        cachedTitleTextW = nameW + gap1 + versionW + gap2 + urlW;
+        const auto label = getTitleTextHitRect();
+        const int x0 = label.getX();
         const int y  = 0;
         const int h  = getHeight();
+        g.saveState();
+        g.reduceClipRegion (label);
 
         // chrome 隐藏态：文字淡淡贴在底图上，hover 时略亮并加下划线
         const float textAlpha = titleTextHovered ? 0.95f : 0.55f;
@@ -5423,8 +5425,7 @@ public:
             g.fillRect (x0, lineY, totalW, 1);
         }
 
-        // 缓存实际绘制宽度，供 Editor 做精确命中测试
-        cachedTitleTextW = nameW + gap1 + versionW + gap2 + urlW;
+        g.restoreState();
 
         // ------- 2) 右上角浮动关闭按钮（15% / 100% 两档透明度）-------
         juce::Graphics::ScopedSaveState save (g);
@@ -5433,7 +5434,7 @@ public:
                                          closeButtonHovered, closeButtonPressed);
     }
 
-    int getCachedTitleTextWidth() const noexcept { return cachedTitleTextW; }
+    int getCachedTitleTextWidth() const noexcept { return getTitleTextHitRect().getWidth(); }
 
 private:
     Y2KmeterAudioProcessorEditor& owner;
@@ -6617,6 +6618,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             const auto version = juce::String ("v") + JucePlugin_VersionString
                                  + (y2kIsDiagnosticBuild() ? " debug" : "");
             globalSettings = std::make_unique<GlobalSettings> (*workspace, isPluginHost, version);
+            if (! isPluginHost && configureSystemSettings) configureSystemSettings (*globalSettings);
+            globalSettings->onWebsiteRequested = [this] { openWebsiteFromTitleClick(); };
             globalSettings->onTrackVisibilityChanged = [this] (bool enabled)
             {
                 showTitleTrack = enabled;
@@ -6630,6 +6633,31 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         showTitleTrack = y2k::prefs::getBool ("showTitleTrack", true);
         windowTools = std::make_unique<WindowTools> (*workspace);
         addChildComponent (*windowTools);
+        windowTools->transport.onShowWinamp = [this] (const y2k::media::SystemMediaSnapshot& shown)
+        {
+            if (editorBeingDestructed || isPluginHost || workspace == nullptr
+                || (videoExportBusyShield_ && videoExportBusyShield_->isVisible()))
+                return false;
+            const bool local = shown.sourceAppId == "y2k:winamp";
+            if (! hasActiveWinampModule() && (local || ! launchWinampFromTray (true))) return false;
+            auto [player, window] = findActiveWinamp();
+            if (! player) return false;
+            if (local)
+            {
+                const auto track = player->titlePlaybackSnapshot();
+                if (! track.active || track.sessionId != shown.sessionId || track.serial != shown.serial
+                    || track.title != shown.title || track.artist != shown.artist) return false;
+            }
+            else if (! player->followFromTitle()) return false;
+            if (window)
+            {
+                if (window->isMinimised()) window->setMinimised (false);
+                window->setVisible (true);
+                window->toFront (true);
+            }
+            else player->toFront (true);
+            return true;
+        };
         windowTools->minimise = [this] { handleMinimiseClicked(); };
         windowTools->togglePin = [this] { handlePinClicked(); };
        #if JUCE_WINDOWS
@@ -11310,7 +11338,7 @@ void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
 
 // ----------------------------------------------------------
 // 绘制：方案乙（完全铺满）
-//   · 顶部 TitleBar（26px，Pink XP 风格抬头；含 Logo + 标题文字 + 右侧 × 按钮）
+//   · 顶部 TitleBar（22px，Pink XP 风格抬头；含 Logo + 标题文字 + 右侧 × 按钮）
 //   · 中部 Workspace（半透明），下面铺桌面棋盘纹理 + 中央 logo，作为"透过来的纹理背景"
 //   · 底部 Toolbar（由 ModuleWorkspace 自己画）
 //   关闭按钮嵌入 TitleBar 最右侧；chrome 隐藏时 TitleBar + × 均按 chromeAlpha 半透明
@@ -11698,9 +11726,20 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                     return;
                 const juce::Rectangle<int> rc (badgeX, badgeY, bw, badgeH);
                 g.setColour (bg);
-                g.fillRect (rc);
-                g.setColour (PinkXP::dark);
-                g.drawRect (rc, 1);
+                if (glass)
+                {
+                    const auto face = rc.toFloat().reduced (.5f);
+                    const float radius = face.getHeight() * .5f;
+                    g.fillRoundedRectangle (face, radius);
+                    g.setColour (PinkXP::dark);
+                    g.drawRoundedRectangle (face, radius, 1.f);
+                }
+                else
+                {
+                    g.fillRect (rc);
+                    g.setColour (PinkXP::dark);
+                    g.drawRect (rc, 1);
+                }
                 g.setColour (fg);
                 g.setFont (badgeFont);
                 g.drawText (label, rc.translated (0, badgeDy), juce::Justification::centred, false);
@@ -11751,8 +11790,11 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         }
 
         // 标题栏下沿 1px 分割线（与 ModulePanel 视觉一致；霓虹风格下换成灯管亮色）
-        g.setColour (PinkXP::titleBarDividerColour());
-        g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
+        if (! glass)
+        {
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
+        }
 
         // 3) 右上角按钮组（从右到左：关闭 × / 固定置顶 ★ / 最小化 _ / 锁定 L ）
         //    · 插件宿主模式（VST3 等）：完全不画按钮 —— 宿主自带系统级
@@ -12061,7 +12103,7 @@ void Y2KmeterAudioProcessorEditor::resized()
     //     （目的是让窗口先从屏幕上隐形），若此时回写到 savedEditorSize，下次
     //     重新打开插件窗口就会恢复成这个异常小尺寸；
     //   · 写入下限提到 400×300：该阈值大于任何正常可用的最小 Editor 尺寸
-    //     （标题栏 26 + toolbar 36 + 至少一行模块 ≈ 需要 300+ 高度），但又
+    //     （标题栏 22 + toolbar 36 + 至少一行模块 ≈ 需要 300+ 高度），但又
     //     远小于构造默认值 960×640，起到"防止宿主偷偷塞小尺寸"的护栏作用，
     //     同时不会阻碍用户主动把窗口拉到合理的较小尺寸。
     if (isPluginHost && ! editorBeingDestructed)
@@ -12606,10 +12648,7 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
 // ==========================================================
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleBarBounds() const
 {
-    constexpr int normalTitleHeight = 30;
-    const bool shortBar = isPluginHost || getHeight() < PinkXP::ui (260 + normalTitleHeight)
-                          || (stickActive && ! isVerticalStickActive());
-    return { 0, 0, getWidth(), PinkXP::ui (shortBar ? titleBarHeight : normalTitleHeight) };
+    return { 0, 0, getWidth(), PinkXP::meterTitleHeight() };
 }
 
 bool Y2KmeterAudioProcessorEditor::compactWindowControls() const
@@ -12665,7 +12704,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
 {
     auto tb = getTitleBarBounds();
     const int x = tb.getX() + (PinkXP::Metal::enabled() || PinkXP::Paper::enabled() ? PinkXP::ui (32)
-                             : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : PinkXP::SignalChrome::enabled() ? PinkXP::ui (29) : 28);
+                             : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : PinkXP::SignalChrome::enabled() ? PinkXP::ui (29)
+                             : PinkXP::Liquid::enabled() ? PinkXP::ui (28) : 28);
     const int rightButtonsLeftX = (stickActive || compactWindowControls() ? getCloseButtonBounds().getX()
                                                : getMinimiseButtonBounds().getX());
     const int right = isPluginHost ? (tb.getRight() - 8)
@@ -12678,7 +12718,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getCloseButtonBounds() const
     auto tb = getTitleBarBounds();
     const int s = PinkXP::ui (PinkXP::Liquid::enabled() || PinkXP::Metal::enabled() ? 20 : closeButtonSize);
     const int y = tb.getY() + (tb.getHeight() - s) / 2;
-    return { tb.getRight() - closeButtonMargin - s, y, s, s };
+    const int margin = PinkXP::Liquid::enabled() ? PinkXP::ui (6) : closeButtonMargin;
+    return { tb.getRight() - margin - s, y, s, s };
 }
 
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getPinButtonBounds() const
@@ -12714,9 +12755,8 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getLockButtonBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getFloatingCloseButtonBounds() const
 {
     // chrome 隐藏态下的悬浮关闭按钮：右上角，距边距 4px
-    constexpr int margin = 4;
-    const int s = PinkXP::ui(closeButtonSize);
-    return { getWidth() - margin - s, margin, s, s };
+    const int s = PinkXP::ui (closeButtonSize);
+    return getTitleBarBounds().withSizeKeepingCentre (s, s).withRightX (getWidth() - PinkXP::ui (4));
 }
 
 bool Y2KmeterAudioProcessorEditor::isPointOnWindowChromeButton (juce::Point<int> posInEditor) const noexcept
@@ -15836,9 +15876,9 @@ int Y2KmeterAudioProcessorEditor::getToyLevel() const noexcept
 
 
 // 同步 workspace 的 hit-test 挖洞。
-//   · chrome 可见时：无挖洞（workspace 占据 y=titleBarHeight 以下区域，顶部 26px 是
+//   · chrome 可见时：无挖洞（workspace 占据 y=titleBarHeight 以下区域，顶部 22px 是
 //     Editor 的标题栏范围，workspace 根本不覆盖那里，自然不需要挖洞）。
-//   · chrome 隐藏时：workspace 扩到全窗口，顶部 26px 中存在"浮动关闭按钮矩形 +
+//   · chrome 隐藏时：workspace 扩到全窗口，顶部 22px 中存在"浮动关闭按钮矩形 +
 //     标题文字矩形"两块区域需要冒泡给 Editor 处理；挖洞坐标已转换成 workspace
 //     坐标系（workspace 此时 y=0，与 Editor 坐标系一致）。
 void Y2KmeterAudioProcessorEditor::updateWorkspaceHitTestHoles()
@@ -15862,11 +15902,7 @@ void Y2KmeterAudioProcessorEditor::updateWorkspaceHitTestHoles()
     juce::Array<juce::Rectangle<int>> holes;
 
     // 1) 浮动关闭按钮矩形（固定位置，与 ChromeHiddenOverlay::getFloatingCloseButtonRect 保持一致）
-    constexpr int floatMargin = 4;
-    juce::Rectangle<int> closeRect (getWidth() - floatMargin - closeButtonSize,
-                                     floatMargin,
-                                     closeButtonSize, closeButtonSize);
-    holes.add (closeRect);
+    holes.add (getFloatingCloseButtonBounds());
 
     // 2) 标题文字矩形（实际像素宽度由 overlay paint 后回写；首次未 paint 时宽度为 0 不添加）
     if (chromeHiddenOverlay != nullptr)
@@ -16175,6 +16211,15 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
     brandPressed = false;
     noteUserInteraction (true);
+    if (windowTools && windowTools->isVisible() && windowTools->transport.isVisible() && e.mods.isPopupMenu())
+    {
+        auto& bar = windowTools->transport;
+        if (bar.getLocalBounds().contains (bar.getLocalPoint (this, e.getPosition())))
+        {
+            bar.showTrackMenu();
+            return;
+        }
+    }
     if (! chromeDim && PinkXP::Metal::enabled() && e.mods.isLeftButtonDown())
         PinkXP::Metal::Glint::track (titleGlint_, *this, getTitleBarBounds(), e.getPosition(), true);
     // 纯仪表隐藏态：任意落到主窗口外壳/边缘的右键同样弹出解除隐藏菜单
@@ -16448,6 +16493,18 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
     if (isPluginHost) return;
     // Hide 态：浮现的标题栏只是浮层，全屏会与 Hide 的几何收缩互相干扰，不响应
     if (chromeDim)    return;
+    if (windowTools && windowTools->isVisible() && windowTools->transport.isVisible()
+        && e.mods.isLeftButtonDown() && ! e.mouseWasDraggedSinceMouseDown())
+    {
+        auto& bar = windowTools->transport;
+        const auto p = bar.getLocalPoint (this, e.getPosition());
+        if (bar.getLocalBounds().contains (p) && ! bar.onPlayKey (p))
+        {
+            draggingWindow = false;
+            bar.showInWinamp();
+            return;
+        }
+    }
     // L 锁定：禁止改变窗口尺寸（但允许从伪全屏还原）
     if (layoutLocked && ! pseudoFullScreen) return;
     // stick 驻留态：全屏会破坏 AppBar 占位（窗口脱离贴边），禁止双击全屏

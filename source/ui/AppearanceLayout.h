@@ -55,13 +55,13 @@ inline Indices readingOrder (const std::vector<ModuleBox>& boxes)
     return order;
 }
 
-// Partition a line in whole grid units. Clamp undersized slots to their
+// Partition in pixels so even a canvas between grid lines is filled exactly.
+// Clamp undersized slots to their
 // individual minima and share the remaining space by weight. Rounding
 // cumulative edges (rather than dimensions) consumes every available unit.
-inline Indices partition (int span, const Indices& minimum, int gap, int main = -1, int percent = 0)
+inline Indices partition (int remaining, const Indices& minimum, int main = -1, int percent = 0)
 {
     const int count = (int) minimum.size();
-    int remaining = span - gap * (count - 1);
     if (count <= 0 || remaining < std::accumulate (minimum.begin(), minimum.end(), 0)) return {};
     Indices weights (count, 1), sizes (count, 0);
     if (count > 1 && main >= 0)
@@ -141,23 +141,21 @@ inline Bands distribute (const Indices& order, int count, Arrangement kind, int 
     return bands;
 }
 
-inline Layout fit (juce::Rectangle<int> area, int gap, const std::vector<ModuleBox>& boxes,
+inline Layout fit (juce::Rectangle<int> area, const std::vector<ModuleBox>& boxes,
                    const Bands& bands, Arrangement kind)
 {
-    constexpr int grid = ModuleWorkspace::getGridSize();
     const bool side = kind == Arrangement::left || kind == Arrangement::right;
     const int count = (int) bands.size();
     const int primary = kind == Arrangement::grid ? -1 : kind == Arrangement::right ? count - 1 : 0;
     const int ratio = side ? (count == 2 ? 60 : 45) : 56;
-    const auto units = [grid] (int pixels) { return 1 + (std::max (pixels, 1) - 1) / grid; };
     Indices limits (count, 1);
     for (int band = 0; band < count; ++band)
         for (int item : bands[band])
         {
             const auto m = boxes[item].minimum;
-            limits[band] = std::max (limits[band], units (side ? m.x : m.y));
+            limits[band] = std::max (limits[band], side ? m.x : m.y);
         }
-    auto spans = partition (side ? area.getWidth() : area.getHeight(), limits, gap, primary, ratio);
+    auto spans = partition (side ? area.getWidth() : area.getHeight(), limits, primary, ratio);
     if (spans.empty()) return {};
 
     Layout result (boxes.size());
@@ -169,10 +167,10 @@ inline Layout fit (juce::Rectangle<int> area, int gap, const std::vector<ModuleB
         for (int item : indices)
         {
             const auto m = boxes[item].minimum;
-            innerLimits.push_back (units (side ? m.y : m.x));
+            innerLimits.push_back (std::max (1, side ? m.y : m.x));
         }
         const int lead = side ? (kind == Arrangement::left ? 66 : 64) : 55;
-        const auto sizes = partition (side ? area.getHeight() : area.getWidth(), innerLimits, gap,
+        const auto sizes = partition (side ? area.getHeight() : area.getWidth(), innerLimits,
                                       band == primary ? 0 : -1, lead);
         if (sizes.empty()) return {};
         int inner = side ? area.getY() : area.getX();
@@ -180,10 +178,10 @@ inline Layout fit (juce::Rectangle<int> area, int gap, const std::vector<ModuleB
         {
             const int x = side ? outer : inner, y = side ? inner : outer;
             const int w = side ? spans[band] : sizes[i], h = side ? sizes[i] : spans[band];
-            result[indices[i]] = { x * grid, y * grid, w * grid, h * grid };
-            inner += sizes[i] + gap;
+            result[indices[i]] = { x, y, w, h };
+            inner += sizes[i];
         }
-        outer += spans[band] + gap;
+        outer += spans[band];
     }
     return result;
 }
@@ -200,47 +198,34 @@ inline Layout plan (juce::Rectangle<int> canvas, const std::vector<ModuleBox>& b
         return result;
     }
     if (n == 0 || canvas.isEmpty() || (n == 1 && kind != Arrangement::grid)) return {};
-    constexpr int grid = ModuleWorkspace::getGridSize();
-    const int x = (canvas.getX() + grid - 1) / grid;
-    const int y = (canvas.getY() + grid - 1) / grid;
-    const juce::Rectangle<int> area (x, y, canvas.getRight() / grid - x, canvas.getBottom() / grid - y);
-    if (area.isEmpty()) return {};
-    long long space = (long long) area.getWidth() * area.getHeight();
+    long long space = (long long) canvas.getWidth() * canvas.getHeight();
     for (const auto& box : boxes)
     {
-        const int w = 1 + (std::max (box.minimum.x, 1) - 1) / grid;
-        const int h = 1 + (std::max (box.minimum.y, 1) - 1) / grid;
+        const int w = std::max (box.minimum.x, 1);
+        const int h = std::max (box.minimum.y, 1);
         space -= (long long) w * h;
-        if (space < 0 || w > area.getWidth() || h > area.getHeight()) return {};
+        if (space < 0 || w > canvas.getWidth() || h > canvas.getHeight()) return {};
     }
     const auto order = detail::readingOrder (boxes);
-    const double aspect = (double) area.getWidth() / area.getHeight();
+    const double aspect = (double) canvas.getWidth() / canvas.getHeight();
     const auto preferred = [] (double v) { return juce::roundToInt (std::sqrt (v)); };
 
-    // Try the closest aspect first. Preserve one grid gutter and an outside
-    // margin where possible, then drop the margin, finally just the gutters.
-    for (int pass = n == 1 ? 2 : 0; pass < 3; ++pass)
+    const auto attempt = [&] (int bands, int head = 0)
     {
-        const auto inner = area.reduced (pass == 0 ? 1 : 0);
-        if (inner.isEmpty()) continue;
-        const int gap = pass < 2 ? 1 : 0;
-        const auto attempt = [&] (int bands, int head = 0)
-        {
-            return detail::fit (inner, gap, boxes, detail::distribute (order, bands, kind, head), kind);
-        };
-        if (kind == Arrangement::top)
-        {
-            for (int head : detail::nearFirst (preferred (n * aspect / 2.6), 1, n - 1))
-                for (int rows : detail::nearFirst (preferred ((n - head) * .57 / aspect), 1, n - head))
-                    if (auto result = attempt (rows, head); ! result.empty()) return result;
-        }
-        else
-        {
-            const bool columns = kind == Arrangement::left || kind == Arrangement::right;
-            const int ideal = preferred (columns ? n * aspect / 1.32 : n * 1.32 / aspect);
-            for (int bands : detail::nearFirst (ideal, columns ? 2 : 1, n))
-                if (auto result = attempt (bands); ! result.empty()) return result;
-        }
+        return detail::fit (canvas, boxes, detail::distribute (order, bands, kind, head), kind);
+    };
+    if (kind == Arrangement::top)
+    {
+        for (int head : detail::nearFirst (preferred (n * aspect / 2.6), 1, n - 1))
+            for (int rows : detail::nearFirst (preferred ((n - head) * .57 / aspect), 1, n - head))
+                if (auto result = attempt (rows, head); ! result.empty()) return result;
+    }
+    else
+    {
+        const bool columns = kind == Arrangement::left || kind == Arrangement::right;
+        const int ideal = preferred (columns ? n * aspect / 1.32 : n * 1.32 / aspect);
+        for (int bands : detail::nearFirst (ideal, columns ? 2 : 1, n))
+            if (auto result = attempt (bands); ! result.empty()) return result;
     }
     return {};
 }

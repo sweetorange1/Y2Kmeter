@@ -7,6 +7,7 @@
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlobalSettings.h"
+#include "settings_options_test.h"
 #include "source/ui/AppearancePanel.h"
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/ModuleStickyBackup.h"
@@ -15,6 +16,7 @@
 #include "source/ui/UiPrefs.h"
 #include "source/ui/WindowTools.h"
 #include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/SpectrogramModule.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -165,7 +167,7 @@ namespace
                                 const bool tiny = width == 240;
                                 const int right = width - PinkXP::ui (tiny || dock >= 0 ? 27 : 78);
                                 host.setSize (width, 120);
-                                tools.setSize (width, PinkXP::ui (tiny ? 26 : 30));
+                                tools.setSize (width, PinkXP::meterTitleHeight());
                                 tools.arrange (PinkXP::ui (30), right, dock, tiny, false);
                                 ++attempts;
                                 auto& player = tools.transport;
@@ -481,6 +483,12 @@ namespace
         click ("original");
         check (first->getBounds() == initial && menu::currentChoice() == menu::mercury, "Reset arrangement leaves the style alone");
         click ("arrange-4");
+        const auto arranged = first->getBounds();
+        check (key ("restore") && key ("restore")->isVisible(), "Restore is available before Apply");
+        save (panel, "17-quick-restore-mercury.png");
+        click ("restore");
+        check (first->getBounds() == arranged && PinkXP::getCurrentSkin() == Skin::pixelClassic
+               && ! key ("restore")->isVisible() && ! ws.canUndo(), "Instant restore keeps the proposed arrangement");
         if (auto* hold = key ("preview"))
         {
             hold->setState (juce::Button::buttonDown);
@@ -525,12 +533,13 @@ namespace
         selectStyle (Skin::pixelClassic, 0);
         const juce::String version = juce::String ("v") + JucePlugin_VersionString;
         GlobalSettings panel (ws, false, version);
+        checkSystemSettings (panel);
         auto* language = findControl<juce::ComboBox> (panel, "settings-language");
         auto* cap = findControl<juce::ComboBox> (panel, "settings-fps");
         auto* track = findControl<juce::Button> (panel, "settings-track");
         check (language && cap && track && findControl<juce::Button> (panel, "settings-obs")
                && findControl<juce::Button> (panel, "settings-wizard")
-               && findControl<juce::Button> (panel, "settings-version"), "Standalone settings controls");
+               && findControl<juce::Button> (panel, "settings-website"), "Standalone settings controls");
         if (! language || ! cap || ! track) return;
         check (language->getNumItems() == 8 && language->getY() < track->getY() && track->getY() < cap->getY(),
                "Language first, then visibility and frame rate");
@@ -772,7 +781,9 @@ namespace
                 tools->transport.refresh ({});
                 editor->resized();
                 const bool compact = height < 260;
-                check (tools->getHeight() == PinkXP::ui (compact ? 26 : 30)
+                check (tools->getHeight() == PinkXP::meterTitleHeight()
+                       && editor->getWorkspace()->getNumModules() > 0
+                       && tools->getHeight() == editor->getWorkspace()->getModule (0)->getTitleBarBoundsForTest().getHeight()
                        && editor->getWorkspace()->getToolbarHeightPx() == PinkXP::ui (compact ? 28 : 34),
                        juce::String ("Compact chrome budget ") + filename);
                 check (tools->isVisible() && tools->transport.isVisible() && tools->getWidth() == editor->getWidth()
@@ -781,6 +792,27 @@ namespace
                 save (*editor, filename);
             };
             capture (1136, 704, "01-main-zh.png");
+            // A layout undo can enlarge the grid between two scroll ticks.
+            // Recolour it before the next paint, just as the palette editor does.
+            auto* spectrum = dynamic_cast<SpectrogramModule*> (editor->getWorkspace()->getModule (3));
+            const auto latest = processor->getAnalyserHub().getLatestFrame();
+            check (spectrum && latest && latest->has (AnalyserHub::Kind::Spectrum), "Spectrogram has an analysis frame");
+            if (spectrum && latest)
+            {
+                auto frame = std::make_unique<AnalyserHub::FrameSnapshot> (*latest);
+                frame->dtSec = .001f;
+                spectrum->setScrollSpeed (5.f);
+                bool valid = true;
+                for (int i = 0; i < 8; ++i)
+                {
+                    spectrum->setSize (i % 2 == 0 ? 148 : 475, i % 2 == 0 ? 103 : 328);
+                    spectrum->onFrame (*frame);
+                    PinkXP::notifyThemeSubscribers();
+                    const auto result = spectrum->createComponentSnapshot (spectrum->getLocalBounds());
+                    valid &= result.isValid() && result.getBounds() == spectrum->getLocalBounds();
+                }
+                check (valid, "Repeated layout undo and immediate palette changes between scroll ticks");
+            }
             capture (410, 740, "03-narrow-zh.png");
             capture (360, 640, "04-compact-zh.png");
             capture (240, 120, "05-mini-zh.png");

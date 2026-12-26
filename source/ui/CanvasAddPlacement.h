@@ -76,7 +76,7 @@ inline Rect snapInwards (Rect r, int grid)
 }
 
 // Grow normal meters to the entire free rectangle. Default dimensions apply
-// only to an explicitly confirmed overlap. Fixed-size stages keep their size.
+// to a default-sized overlapping module when no opening fits. Fixed-size stages keep their size.
 inline Placement place (Rect canvas, const Regions& available, Point point,
                         Point ideal, Point minimum, int grid, bool fixed = false)
 {

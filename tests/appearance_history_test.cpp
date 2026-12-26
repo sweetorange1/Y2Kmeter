@@ -78,6 +78,7 @@ namespace
         const auto initial = ws.saveLayoutTree();
 
         ws.beginAppearancePreview();
+        check (! ws.appearanceColoursOrStyleChanged(), "No quick restore until a visual change");
         check (ws.previewVisualStyle (menu::classic) && ws.previewVisualStyle (menu::mercury),
                "Switch both finish families during a single visit");
         const Look paired;
@@ -93,6 +94,13 @@ namespace
         check (saved == 0 && ! ws.canUndo() && ! ws.canRestoreVisualStyle()
                && ! ws.isPresetRestoreBannerVisible() && ! PalettePanel::canUndoPreviousPalette(),
                "Live previews leave all history and persistence untouched");
+        check (ws.appearanceColoursOrStyleChanged(), "Quick restore is available before Apply");
+        ws.restoreAppearanceColoursAndStyle();
+        check (! ws.appearanceColoursOrStyleChanged() && opening.current()
+               && first->getBounds() == c && second->getBounds() == d && ! ws.canUndo() && saved == 0,
+               "In-panel restore resets colours, finish and preferences, keeping live arrangement edits");
+        check (ws.previewVisualStyle (menu::mercury) && ws.appearanceColoursOrStyleChanged(),
+               "Still previewing after restoring in place");
         ws.endAppearancePreview (false);
         ws.flushPendingLayoutChange();
         check (opening.current() && initial.isEquivalentTo (ws.saveLayoutTree()) && saved == 0

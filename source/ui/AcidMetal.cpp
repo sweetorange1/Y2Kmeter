@@ -221,13 +221,13 @@ namespace PinkXP::Metal
             grad.addColour (.94, rgb (0x596378));
             g.setGradientFill (grad);
             g.fillRect (r);
-            if (liquid && jmin (r.getWidth(),r.getHeight()) >= 10)
+            // Full-width plates have square ends. Keep the flowing reflection
+            // in the alloy itself and reserve curved rims for individual keys.
+            if (liquid && r.getHeight() >= 10)
             {
-                const float radius = jmin (b.getWidth(), b.getHeight()) * .47f;
-                g.setGradientFill (chrome (b,true));
-                g.drawRoundedRectangle (b.reduced (1.5f), radius, panel ? 1.25f : 2.8f);
-                g.setColour (graphite.withAlpha (.58f));
-                g.drawRoundedRectangle (b.reduced (panel ? 2.3f : 3.1f), radius-1.5f,.8f);
+                g.setGradientFill (chrome (b, true));
+                g.fillRect (r.withHeight (1).translated (0, 1));
+                g.fillRect (r.withTop (r.getBottom() - 2).withHeight (1));
             }
         }
 
@@ -242,7 +242,7 @@ namespace PinkXP::Metal
             rail.addColour (.52, a);
             rail.addColour (.78, a.interpolatedWith (white,.24f));
             g.setGradientFill (rail);
-            g.fillRoundedRectangle (inside, liquid ? inside.getHeight()*.5f : 1.f);
+            g.fillRect (inside);
         }
 
         // Only the icon rim and a reflection near the pointer react. The cursor and
@@ -399,7 +399,7 @@ namespace PinkXP::Metal
 
     Rect titleBounds (Rect bounds) noexcept
     {
-        return bounds.reduced (1).withHeight (jlimit (0, jmax (0,bounds.getHeight()-2), ui (20)));
+        return bounds.reduced (1).withHeight (jlimit (0, jmax (0,bounds.getHeight()-2), meterTitleHeight()));
     }
 
     Rect plotBounds (Rect bounds) noexcept
@@ -455,7 +455,7 @@ namespace PinkXP::Metal
         // Keep the machined lip at the same pitch as neighbouring module headers.
         // The rest of the reflection scales with the independent player zoom.
         if (! g.reduceClipRegion (band.withHeight (2))) return;
-        deck (g, band.withHeight (ui (20) + 1), mercury(), true);
+        deck (g, band.withHeight (meterTitleHeight() + 1), mercury(), true);
         g.setColour (white.withAlpha (bright() ? .76f : .29f));
         g.fillRect (band.withHeight (1));
     }

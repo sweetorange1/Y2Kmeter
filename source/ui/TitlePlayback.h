@@ -14,6 +14,12 @@ public:
     void setListening (bool);
     void refresh (const std::vector<WinampModule*>& players);
     bool hasTrack() const noexcept { return shown_.active; }
+    // The editor forwards only these caption gestures. Single clicks and
+    // ordinary drags on the title still belong to the window.
+    std::function<bool (const y2k::media::SystemMediaSnapshot&)> onShowWinamp;
+    void showInWinamp();
+    void showTrackMenu();
+    bool onPlayKey (juce::Point<int> p) const { return keyBounds().contains (p); }
 
     bool hitTest (int x, int y) override;
     bool keyPressed (const juce::KeyPress&) override;
@@ -28,10 +34,12 @@ private:
     std::vector<Track> previous_;
     uint32_t appearance_ = 0, language_ = 0;
     double pendingUntil_ = 0.0, errorUntil_ = 0.0;
+    using Command = y2k::media::TransportCommand;
+    Command pendingCommand_ = Command::playPause;
     bool sendLocal_ = false, cancelClick_ = false;
 
     juce::Rectangle<int> keyBounds() const;
-    void requestChange();
+    void requestChange (Command command = Command::playPause);
     void showError();
     void updateDescription();
 

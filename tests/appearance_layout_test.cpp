@@ -18,18 +18,18 @@ void check (bool ok, const char* name)
 
 bool valid (Rect canvas, const Boxes& boxes, const Layout& result)
 {
-    constexpr int unit = ModuleWorkspace::getGridSize();
+    long long covered = 0;
     if (result.empty() || result.size() != boxes.size()) return false;
     for (size_t i = 0; i < result.size(); ++i)
     {
         auto r = result[i];
         if (! canvas.contains (r) || r.isEmpty() || r.getWidth() < boxes[i].minimum.x
-            || r.getHeight() < boxes[i].minimum.y || r.getX() % unit != 0 || r.getY() % unit != 0
-            || r.getWidth() % unit != 0 || r.getHeight() % unit != 0) return false;
+            || r.getHeight() < boxes[i].minimum.y) return false;
+        covered += (long long) r.getWidth() * r.getHeight();
         for (size_t prior = 0; prior < i; ++prior)
             if (r.intersects (result[prior])) return false;
     }
-    return true;
+    return covered == (long long) canvas.getWidth() * canvas.getHeight();
 }
 
 Boxes makeBoxes (int n)
@@ -59,7 +59,7 @@ void testGeometry()
     {
         check (grid[0].getY() == grid[2].getY() && grid[2].getY() < grid[3].getY()
                && grid[0].getX() == grid[3].getX() && grid[3].getX() < grid[4].getX()
-               && std::abs (grid[0].getWidth() - grid[1].getWidth()) <= 8, "Grid is three by two");
+               && std::abs (grid[0].getWidth() - grid[1].getWidth()) <= 1, "Grid is three by two");
         check (left[0].getWidth() > left[1].getWidth() && left[0].getHeight() > left[1].getHeight()
                && left[0].getX() == left[3].getX() && left[3].getY() > left[4].getY(), "Left main meter");
         check (right[2].getWidth() > right[1].getWidth() && right[2].getHeight() > right[1].getHeight()
@@ -93,7 +93,11 @@ void testGeometry()
     boxes[4].minimum = { 266, 117 };
     check (valid (area, boxes, plan (area, boxes, A::grid)), "Redistribution respects odd minimum dimensions");
     const Boxes two { { { 1, 1, 20, 20 }, { 64, 64 } }, { { 22, 1, 20, 20 }, { 64, 64 } } };
-    check (valid ({ 128, 64 }, two, plan (Rect (128, 64), two, A::grid)), "Tight fit drops optional gutters");
+    check (valid ({ 128, 64 }, two, plan (Rect (128, 64), two, A::grid)), "Tight fit shares an edge");
+    const Rect odd { 3, 7, 131, 69 };
+    auto precise = two;
+    precise[0].minimum = { 67, 69 };
+    check (valid (odd, precise, plan (odd, precise, A::grid)), "An exact fit uses off-grid pixels, including the outer edges");
     check (plan (Rect (127, 64), two, A::grid).empty(), "Infeasible plans do not shrink below minimum");
 }
 
@@ -139,6 +143,9 @@ void testWorkspace()
     ws.onAudioSourceChanged = [&] (const juce::String&, bool) { ++sourceEvents; };
     ws.resetUndoHistory();
     auto current = [&] { return plan (ws, A::original); };
+    Boxes live;
+    for (auto* panel : identity)
+        live.push_back ({ panel->getBounds(), { panel->getMinWidth(), panel->getMinHeight() } });
     const auto baseline = current();
     const auto left = plan (ws, A::left);
     const auto right = plan (ws, A::right);
@@ -156,6 +163,7 @@ void testWorkspace()
     {
         const auto next = plan (ws, kind, nullptr, &baseline);
         check (apply (ws, kind, next, &baseline) && current() == next, "Live preview can cycle arrangements");
+        check (valid (ws.getCanvasArea(), live, current()), "Applied panels tile the entire canvas without gaps or overlaps");
     }
     check (current() == right && plan (ws, A::original, nullptr, &baseline) == baseline,
            "Successive previews preserve the opening visual order");

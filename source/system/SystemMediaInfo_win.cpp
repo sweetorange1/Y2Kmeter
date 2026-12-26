@@ -471,7 +471,7 @@ namespace
 
                 auto readPlayback = [&] (SystemMediaSnapshot& snap)
                 {
-                    snap.playing = snap.active = snap.canControl = false;
+                    snap.playing = snap.active = snap.canControl = snap.canSkipNext = snap.canSkipPrevious = false;
                     ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> info;
                     if (FAILED (boundSession->GetPlaybackInfo (&info)) || info == nullptr) return;
                     WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus status =
@@ -484,6 +484,8 @@ namespace
                     boolean enabled = FALSE;
                     const auto hr = snap.playing ? controls->get_IsPauseEnabled (&enabled) : controls->get_IsPlayEnabled (&enabled);
                     snap.canControl = SUCCEEDED (hr) && enabled;
+                    snap.canSkipNext = SUCCEEDED (controls->get_IsNextEnabled (&enabled)) && enabled;
+                    snap.canSkipPrevious = SUCCEEDED (controls->get_IsPreviousEnabled (&enabled)) && enabled;
                 };
 
                 auto chooseSession = [&] () -> ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>
@@ -707,7 +709,11 @@ namespace
                                         doMedia = true;
                                         continue;
                                     }
-                                    if (request.wasPlaying)
+                                    if (cmd == TransportCommand::nextTrack)
+                                        boundSession->TrySkipNextAsync (&op);
+                                    else if (cmd == TransportCommand::prevTrack)
+                                        boundSession->TrySkipPreviousAsync (&op);
+                                    else if (request.wasPlaying)
                                         boundSession->TryPauseAsync (&op);
                                     else
                                         boundSession->TryPlayAsync (&op);
@@ -723,7 +729,7 @@ namespace
                                 {
                                     boolean ok = FALSE;
                                     if (awaitAsyncOp (op.Get(), stopEvent_, 600, &ok) && ok && request.sessionId != 0)
-                                        holdPause = request.wasPlaying;
+                                        holdPause = cmd == TransportCommand::playPause && request.wasPlaying;
                                 }
                             }
                             doPlayback = true;

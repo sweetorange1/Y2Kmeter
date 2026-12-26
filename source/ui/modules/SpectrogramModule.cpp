@@ -570,10 +570,7 @@ void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDir
     imageBufDirty_ = true;
     // GL 直绘已接管时不重绘 CPU 软件位图（脱离/回退到软绘时由 ensureImage 按需重建）
     if (! glDirectActive.load (std::memory_order_acquire) && imageBuf.isValid())
-    {
-        redrawFullImage();
-        imageBufDirty_ = false;
-    }
+        ensureImage(); // Re-check dimensions before a palette-triggered redraw.
     buildGlSnapshot();
     repaint();
 }
@@ -675,6 +672,10 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
         && (int) gridData.size() == rows * cols)
         return;
 
+    // Layout may change between audio columns. Don't leave a smaller double
+    // buffer accessible to theme callbacks before the next paint or sample.
+    if (rows != newRows || cols != newCols)
+        imageBuf = {};
     rows = newRows;
     cols = newCols;
     gridData.assign ((size_t) rows * (size_t) cols, kSilenceDb);
@@ -1540,7 +1541,8 @@ void SpectrogramModule::ensureImage()
 
 void SpectrogramModule::redrawFullImage()
 {
-    if (! imageBuf.isValid() || rows <= 0 || cols <= 0) return;
+    if (rows <= 0 || cols <= 0 || imageBuf.getWidth() != 2 * cols || imageBuf.getHeight() != rows
+        || gridData.size() != (size_t) rows * (size_t) cols) return;
 
     juce::Image::BitmapData bmp (imageBuf, juce::Image::BitmapData::readWrite);
     const juce::uint32* const lut      = paletteLut_.data();
@@ -1571,7 +1573,8 @@ void SpectrogramModule::redrawFullImage()
 
 void SpectrogramModule::writeLatestColumnToImage()
 {
-    if (! imageBuf.isValid() || rows <= 0 || cols <= 0) return;
+    if (rows <= 0 || cols <= 0 || imageBuf.getWidth() != 2 * cols || imageBuf.getHeight() != rows
+        || gridData.size() != (size_t) rows * (size_t) cols) return;
 
     const int justWrittenCol = (writeCol - 1 + cols) % cols;
     juce::Image::BitmapData bmp (imageBuf, juce::Image::BitmapData::writeOnly);

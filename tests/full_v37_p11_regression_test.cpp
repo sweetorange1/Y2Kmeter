@@ -651,7 +651,7 @@ void runAllTests (const juce::File& dumpDir)
             const auto plot = panel.getContentBounds();
             check (title.contains (close) && title.contains (gear) && title.contains (pop)
                    && gear.getRight() < pop.getX() && pop.getRight() < close.getX()
-                   && plot.getY() == title.getBottom() && plot.getWidth() < standard.getWidth()
+                   && plot.getY() == title.getBottom() && plot.getWidth() == panel.getWidth() - 6
                    && panel.getLocalBounds().contains (plot),
                    "T3.1c Glass controls fit the raised title with the plot below it");
             panel.setMeterOnlyMode (true);
@@ -660,6 +660,31 @@ void runAllTests (const juce::File& dumpDir)
             panel.setMeterOnlyMode (false);
             panel.setSize (180, 108);
             const auto compact = panel.getContentBounds();
+            bool sameCorners = true;
+            for (bool toolbar : { false, true })
+            {
+                juce::Image bar (juce::Image::ARGB, 384, toolbar ? PinkXP::ui (34) : PinkXP::meterTitleHeight(),
+                                 true, juce::SoftwareImageType {});
+                { juce::Graphics g (bar); PinkXP::Liquid::drawBar (g, bar.getBounds(), toolbar); }
+                const auto corner = bar.getPixelAt (0, 0);
+                sameCorners &= PinkXP::Liquid::shellRadius (bar.getBounds()) == PinkXP::ui (10)
+                            && PinkXP::Liquid::shellRadius (panel.getLocalBounds()) == PinkXP::ui (10)
+                            && corner == bar.getPixelAt (bar.getWidth() - 1, 0)
+                            && corner == bar.getPixelAt (0, bar.getHeight() - 1)
+                            && corner == bar.getPixelAt (bar.getWidth() - 1, bar.getHeight() - 1)
+                            && corner != bar.getPixelAt (bar.getWidth() / 2, bar.getHeight() / 2);
+            }
+            check (sameCorners, "T3.1e1 Glass app bars have four clear corners and the compact module radius");
+            juce::Image cover (juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (cover);
+                g.fillAll (juce::Colours::magenta);
+                PinkXP::Liquid::Panel().drawCorners (g, panel.getLocalBounds(), compact);
+            }
+            check (cover.getPixelAt (compact.getX(), compact.getBottom() - 1) != juce::Colours::magenta
+                   && cover.getPixelAt (compact.getRight() - 1, compact.getBottom() - 1) != juce::Colours::magenta
+                   && cover.getPixelAt (compact.getCentreX(), compact.getBottom() - 1) == juce::Colours::magenta,
+                   "T3.1e2 Compact glass masks child plot corners during resize without hiding the bottom strip");
             PinkXP::applySkin (PinkXP::SkinId::pinkXP);
             check (compact == panel.getContentBounds(), "T3.1e Compact glass preserves meter space");
             panel.setSize (384, 240);
@@ -1984,19 +2009,23 @@ void testTitleVariants()
             setFollowsThemeIcon (false);
             iconsOk &= countDifferentPixels (star, frame (spectrum), iconArea) == 0
                     && getPresetDecor().titleIconIndex == 1;
-            if (skin != SkinId::chrome) continue;
-
-            for (float scale : { .85f, 1.f, 1.25f, 1.5f, 2.f })
+            for (float scale : { .75f, .85f, 1.f, 1.25f, 1.3f })
             {
                 setUiScale (scale);
-                const auto title = spectrum.getTitleBarBoundsForTest();
-                const auto plot = spectrum.getContentBounds();
-                boundsOk &= plot.getY() < ui (26) && title.getBottom() < plot.getY()
-                          && title.contains (spectrum.getCloseButtonBoundsForTest())
-                          && title.contains (spectrum.getPopOutButtonBoundsForTest())
-                          && title.contains (spectrum.getControlButtonBoundsForTest());
+                for (int width : { 156, 384 })
+                {
+                    spectrum.setSize (width, 240);
+                    const auto title = spectrum.getTitleBarBoundsForTest();
+                    const auto plot = spectrum.getContentBounds();
+                    boundsOk &= title.getHeight() == meterTitleHeight() && title.getBottom() <= plot.getY()
+                              && title.contains (spectrum.getCloseButtonBoundsForTest())
+                              && title.contains (spectrum.getPopOutButtonBoundsForTest())
+                              && title.contains (spectrum.getControlButtonBoundsForTest());
+                    if (skin == SkinId::chrome) boundsOk &= plot.getY() < ui (26);
+                }
             }
             setUiScale (1.f);
+            if (skin != SkinId::chrome) continue;
             // Compare plates of two dark palettes, well away from text and controls.
             auto rails = []()
             {
@@ -2017,7 +2046,7 @@ void testTitleVariants()
     }
     setFollowsThemeIcon (wasFollowing);
     check (iconsOk, "T14.1 Nine finishes respect manual icons, opt into module marks and restore the chosen icon");
-    check (boundsOk, "T14.2 Metal module headers stay slimmer than the app caption and contain all button targets");
+    check (boundsOk, "T14.2 All module headers match the app caption and contain their buttons across UI scales");
     check (tintOk, "T14.3 Both metal finishes respond to same-brightness palette changes across all three bars");
 }
 

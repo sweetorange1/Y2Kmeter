@@ -89,7 +89,7 @@ namespace
                 const auto f = box.getIntersection (canvas).toFloat().translated ((float) -canvas.getX(), (float) -canvas.getY())
                                   .transformedBy (juce::AffineTransform::scale ((float) r.getWidth() / canvas.getWidth(),
                                                                                (float) r.getHeight() / canvas.getHeight()));
-                const auto cell = f.toNearestInt().translated (r.getX(), r.getY()).reduced (1);
+                const auto cell = f.toNearestIntEdges().translated (r.getX(), r.getY());
                 if (cell.isEmpty()) continue;
                 const bool mainCell = kind != Arrangement::grid && box == *largest;
                 const auto fill = paper.interpolatedWith (accent, mainCell ? .58f : .19f);
@@ -246,6 +246,11 @@ public:
             update();
         });
         add (edit, "edit", [this] { owner.editPalette(); });
+        add (restore, "restore", [this]
+        {
+            if (workspace) workspace->restoreAppearanceColoursAndStyle();
+            update();
+        });
         add (original, "original", [this] { place (Arrangement::original); });
         add (preview, "preview", {});
         preview.onStateChange = [this] { owner.peek (preview.isDown()); };
@@ -280,6 +285,7 @@ public:
         name (close, "Close");
         name (match, "Match colors to style");
         name (edit, "Edit palette");
+        name (restore, "Restore style and colors");
         name (original, "Original layout");
         name (preview, "Hold to preview");
         name (cancel, "Cancel");
@@ -351,6 +357,7 @@ bool sameCanvas() const
             c->setToggleState (menu::choiceId (c->skin, c->variant) == menu::currentChoice(), juce::dontSendNotification);
         for (auto* c : cards[colours])
             c->setToggleState (PinkXP::getCurrentThemeId() == c->palette->id, juce::dontSendNotification);
+        restore.setVisible (workspace->appearanceColoursOrStyleChanged());
         original.setEnabled (current != Arrangement::original);
         if (page == layout)
         {
@@ -390,6 +397,8 @@ bool sameCanvas() const
         auto row = [&] (int y, int h) { return Area (pad, ui (y), w, ui (h)); };
         header = getLocalBounds().withHeight (ui (28));
         close.setBounds (PinkXP::computeTitleBarCloseButtonBounds (header, 19, 6));
+        const auto restoreWidth = juce::jmin (ui (212), w / 2);
+        restore.setBounds (close.getX() - gap - restoreWidth, ui (3), restoreWidth, header.getHeight() - ui (6));
         auto distribute = [gap] (Area r, int i, int nx, int ny)
         {
             const int x = i % nx, y = i / nx;
@@ -439,7 +448,7 @@ bool sameCanvas() const
 
     AppearancePanel& owner;
     juce::Component::SafePointer<ModuleWorkspace> workspace;
-    Action tabs[3], match, edit, original, preview, cancel, apply;
+    Action tabs[3], match, edit, original, restore, preview, cancel, apply;
     juce::OwnedArray<Card> cards[3];
     PinkXP::TitleBarCloseButton close;
     Page page = styles;

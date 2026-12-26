@@ -762,7 +762,8 @@ void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcesso
     {
         strip->keyPressed (juce::KeyPress ('7'));
         pumpPendingMessages (50);
-        check (PinkXP::getCurrentSkin() == PinkXP::SkinId::glass, "strip immediately restyles editor");
+        check (PinkXP::getCurrentSkin() == PinkXP::SkinId::glass && ! ws->isPresetRestoreBannerVisible(),
+               "First-run strip restyles the editor without a second overlay");
         if (root.isNotEmpty())
         {
             // Render the two native components at their real relative positions. No screen capture.
@@ -816,7 +817,43 @@ void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcesso
     if (ws->onStyleStripRequested) ws->onStyleStripRequested (ModuleWorkspace::StyleOrigin::footer);
     pumpPendingMessages (30);
     check (panel() && ! panel()->inSetup() && ! ed.isOnboardingActive(), "daily strip has its own lifecycle");
-    if (auto* daily = panel()) daily->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    if (auto* daily = panel())
+    {
+        const auto initialStyle = PinkXP::getCurrentSkin();
+        const auto initialPalette = PinkXP::getCurrentThemeSpec();
+        daily->keyPressed (juce::KeyPress (initialStyle == PinkXP::SkinId::glass ? '1' : '7'));
+        pumpPendingMessages (35);
+        auto* banner = ws->findChildWithID ("style-restore-banner");
+        check (banner && banner->isVisible() && ! ws->visiblePresetBannerBounds().isEmpty()
+               && ! banner->getScreenBounds().intersects (daily->getScreenBounds()) && daily->isVisible(),
+               "Daily style preview immediately presents accessible restore controls outside the strip");
+        if (banner && banner->isVisible())
+        {
+            if (root.isNotEmpty())
+            {
+                for (int i = 1; i <= 9; ++i)
+                {
+                    daily->keyPressed (juce::KeyPress ('0' + i));
+                    pumpPendingMessages (25);
+                    savePngIfRequested (juce::File (root), "style-banner-" + juce::String (i) + ".png",
+                                        banner->createComponentSnapshot (banner->getLocalBounds()));
+                }
+            }
+            const auto pos = banner->getLocalBounds().getCentre().toFloat();
+            const auto time = juce::Time::getCurrentTime();
+            daily->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos,
+                              juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                              0.f, 0.f, 0.f, 0.f, 0.f, banner, banner, time, pos, time, 1, false));
+            click (banner, "style-next");
+            check (panel() == daily && ws->isPresetRestoreBannerVisible(),
+                   "Interacting with the live banner leaves the picker open");
+            click (banner, "style-restore");
+            check (panel() == daily && ! ws->isPresetRestoreBannerVisible()
+                   && PinkXP::getCurrentSkin() == initialStyle && PinkXP::getCurrentThemeSpec().canonicalEquals (initialPalette),
+                   "Quick restore returns to the opening style and palette before Finish");
+        }
+        if (auto* current = panel()) current->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    }
     pumpPendingMessages (50);
     check (scene() == nullptr && panel() == nullptr && ! ed.hasActiveWinampModule(), "no orphan windows or playback");
     ed.setSize (oldSize.getWidth(), oldSize.getHeight());
@@ -2127,28 +2164,16 @@ void testCanvasWorkflow (const juce::File& dumpDir)
            && preset.utilityItems.front().label == y2k::tr ("Add Module"), "Full canvas keeps Presets > Add Module");
     if (! preset.utilityItems.empty())
     {
-        for (bool approve : { false, true })
-        {
-            ws.handlePresetAccordionAction (preset.utilityItems.front().id);
-            pumpPendingMessages (35);
-            const auto overlapPreview = pick();
-            auto* confirm = menu();
-            check (confirm && ! ws.canUndo() && ws.getNumModules() == 1
-                   && overlapPreview == ws.getAddPreviewBoundsForTest() && overlapPreview != emptyPreview,
-                   "Overlap waits for confirmation with a default-sized preview");
-            if (confirm)
-            {
-                if (approve) confirm->exitModalState (1);
-                else confirm->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
-                pumpPendingMessages (45);
-            }
-            check (! menu() && ws.getNumModules() == (approve ? 2 : 1)
-                   && ws.getModule (0)->getBounds() == canvas && ws.canUndo() == approve
-                   && (! approve || ws.getModule (1)->getBounds() == overlapPreview),
-                   "Cancel or confirm leaves the covered module untouched");
-        }
-        check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1,
-               "Confirmed overlap creates one undo step");
+        ws.handlePresetAccordionAction (preset.utilityItems.front().id);
+        pumpPendingMessages (35);
+        const auto overlapPreview = pick();
+        check (! menu() && ws.getNumModules() == 2 && ws.canUndo() && overlapPreview != emptyPreview
+               && ws.getModule (0)->getBounds() == canvas && ws.getModule (1)->getBounds() == overlapPreview,
+               "Full canvas stacks the default-sized preview immediately with no second popup");
+        check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1 && ws.getModule (0)->getBounds() == canvas,
+               "One undo removes the new meter and leaves the covered module untouched");
+        check (ws.redo() && ws.getNumModules() == 2 && ws.getModule (1)->getBounds() == overlapPreview,
+               "Redo restores the stacked meter at the preview coordinates");
     }
     juce::PopupMenu::dismissAllActiveMenus();
     pumpPendingMessages (15);

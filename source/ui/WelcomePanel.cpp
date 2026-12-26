@@ -306,7 +306,11 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
 WelcomePanel::~WelcomePanel()
 {
     stopTimer();
-    if (! setup) juce::Desktop::getInstance().removeGlobalMouseListener (this);
+    if (! setup)
+    {
+        juce::Desktop::getInstance().removeGlobalMouseListener (this);
+        if (! closing && isOnDesktop() && workspace != nullptr) workspace->finishVisualPreview();
+    }
     chooser.reset();
     restoreOwnerPin();
     tips.reset();
@@ -453,6 +457,7 @@ void WelcomePanel::followAnchor (bool force)
         if (getBounds() != bounds)
             setBounds (bounds);
         y2k::ui::popup_guard::enforceWin32PhysicalSingleMonitorWorkArea (*this, &monitor, 4);
+        if (! setup && ! closing && workspace != nullptr) workspace->setQuickStylePicker (*this);
     }
 }
 
@@ -783,7 +788,14 @@ void WelcomePanel::mouseDown (const juce::MouseEvent& e)
 {
     if (! setup && ! closing && isVisible() && e.eventComponent != this
         && ! isParentOf (e.eventComponent) && ! getScreenBounds().contains (e.getScreenPosition()))
+    {
+        // The live restore controls belong to the same interaction, even
+        // though their owner is the workspace behind this desktop window.
+        if (workspace != nullptr && workspace->canRestoreVisualStyle()
+            && workspace->visiblePresetBannerBounds().contains (workspace->getLocalPoint (nullptr, e.getScreenPosition())))
+            return;
         finish (false);
+    }
 }
 
 bool WelcomePanel::keyPressed (const juce::KeyPress& key)

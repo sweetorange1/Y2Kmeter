@@ -1330,7 +1330,7 @@ juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
         return PinkXP::Metal::titleBounds (getLocalBounds());
     if (PinkXP::Liquid::enabled())
         return PinkXP::Liquid::titleBounds (getLocalBounds());
-    return juce::Rectangle<int>(2, 2, getWidth() - 4, PinkXP::ui(titleBarHeight));
+    return juce::Rectangle<int>(2, 2, getWidth() - 4, PinkXP::meterTitleHeight());
 }
 
 juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
@@ -2153,7 +2153,7 @@ juce::Rectangle<int> ModulePanel::getContentBounds() const
     if (PinkXP::Liquid::enabled())
         return PinkXP::Liquid::plotBounds (getLocalBounds());
 
-    const int th = PinkXP::ui(titleBarHeight);
+    const int th = PinkXP::meterTitleHeight();
     return juce::Rectangle<int>(
         2,
         2 + th + 1,
@@ -3146,11 +3146,7 @@ void ModulePanel::paint(juce::Graphics& g)
     auto content = getContentBounds();
     if (content.getWidth() > 0 && content.getHeight() > 0
         && g.clipRegionIntersects (content))
-    {
         paintContent (g, content);
-        if (liquid && chromaState_ != nullptr)
-            chromaState_->glass.drawCorners (g, bounds, content);
-    }
 
     // 注意：CPU 小字放到 paintOverChildren() 里绘制，确保处在所有子组件之上
     // （避免填满内容区的子组件把 paint() 绘制的文字遮挡）
@@ -3197,6 +3193,13 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
 
     // 诊断：组件层真正被合成的次数（与 GL 出帧数对比，即可判断"合成饥饿"）
     ++diagPaints;
+
+    // Some meters paint their plot in child views. Seal both lower corners last,
+    // including compact meters, without clipping the whole live plot.
+    if (chromaState_ != nullptr && PinkXP::Liquid::enabled() && ! isPanelChromeHidden()
+        && moduleType != ModuleType::virtuPet
+        && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this)))
+        chromaState_->glass.drawCorners (g, getLocalBounds(), getContentBounds());
 
     // 重绘合并标记在这里统一清理：
     // 某些模块（如 VirtuPet）会重写 paint()，导致 ModulePanel::paint() 不一定执行；

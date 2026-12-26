@@ -1014,6 +1014,23 @@ static void testLocalTitlePlayback (TitlePlayback& strip, const int& sent)
         check (sent == before && strip.getTooltip().contains ("Spotify")
                && other.getPlayState() == PlayState::playing && ! window.isOnDesktop(),
                "Local.6 Removing both instances never forwards the last click to the system session");
+        check (! floating.followFromTitle() && other.getPlayState() == PlayState::playing,
+               "Local.7 Follow never interrupts a playing local file");
+        other.pause();
+        const auto count = other.getTrackCount();
+        auto& service = y2k::media::SystemMediaService::getInstance();
+        const auto existing = service.getSnapshot();
+        const auto position = other.getCurrentPositionSec();
+        check (floating.followFromTitle() && floating.followFromTitle()
+               && other.getTrackCount() <= count + 1 && other.getPlayState() == PlayState::paused
+               && std::abs (other.getCurrentPositionSec() - position) < .01,
+               "Local.8 Follow preserves the paused file, position and queue");
+        service.setMockSnapshotOverride (true, {});
+        strip.refresh ({ &floating });
+        check (! strip.hasTrack() && floating.dispatchFollowSystemTransportForTest (y2k::winamp::HitZone::btnPlay)
+               && other.getPlayState() == PlayState::paused && sent == before,
+               "Local.9 Closing the followed player cannot start the local playlist");
+        service.setMockSnapshotOverride (true, existing);
     }
     WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
     WinampModule::clearAutoPlayOnLoadOverrideForTest();
@@ -1026,10 +1043,11 @@ static void testTitlePlayback (const juce::File& dump = {})
     auto& svc = SystemMediaService::getInstance();
     const auto initialConsumers = svc.getActiveConsumerCount();
     svc.setMockSnapshotOverride (true, {});
-    int sent = 0;
+    int sent = 0, skips = 0;
     svc.setMockTransportHandler ([&] (TransportCommand action)
     {
         if (action == TransportCommand::playPause) ++sent;
+        else ++skips;
     });
     TitlePlayback strip;
     strip.setSize (334, 28);
@@ -1086,6 +1104,22 @@ static void testTitlePlayback (const juce::File& dump = {})
     svc.setMockSnapshotOverride (true, current);
     strip.onClick();
     check (sent == 2, "Title.7b Player permission was revoked before Resume");
+    current.canSkipNext = true;
+    publish();
+    int opened = 0;
+    strip.onShowWinamp = [&] (const SystemMediaSnapshot& t) { ++opened; return t.title == current.title; };
+    strip.showInWinamp();
+    check (opened == 1 && svc.commandFor (current, TransportCommand::nextTrack)
+           && ! svc.commandFor (current, TransportCommand::prevTrack) && skips == 1,
+           "Title.7c Read-only playback may still expose an independent Next permission");
+    auto old = current;
+    ++current.sessionId;
+    svc.setMockSnapshotOverride (true, current);
+    strip.showInWinamp();
+    check (opened == 1 && ! svc.commandFor (old, TransportCommand::nextTrack) && skips == 1,
+           "Title.7d Stale title cannot launch Winamp or skip in another session");
+    strip.onShowWinamp = {};
+    current.canSkipNext = false;
     current.canControl = true;
     current.title = "   ";
     publish();

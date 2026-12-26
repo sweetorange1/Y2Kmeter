@@ -213,6 +213,7 @@ bool snapshotContentEquals (const SystemMediaSnapshot& a,
                             const SystemMediaSnapshot& b) noexcept
 {
     if (a.sessionId != b.sessionId || a.canControl != b.canControl
+        || a.canSkipNext != b.canSkipNext || a.canSkipPrevious != b.canSkipPrevious
         || a.active != b.active
         || a.playing != b.playing
         || a.title != b.title
@@ -442,7 +443,7 @@ bool SystemMediaService::playPause()     { return sendCommand (TransportCommand:
 bool TransportRequest::matches (const SystemMediaSnapshot& actual) const
 {
     return sessionId != 0 && sessionId == actual.sessionId
-        && actual.active && actual.canControl && actual.playing == wasPlaying
+        && actual.active && actual.permits (command) && actual.playing == wasPlaying
         && sourceAppId.isNotEmpty() && sourceAppId == actual.sourceAppId
         && title.isNotEmpty() && title == actual.title && artist == actual.artist
         && juce::Time::getMillisecondCounterHiRes() < expiresMs;
@@ -450,9 +451,14 @@ bool TransportRequest::matches (const SystemMediaSnapshot& actual) const
 
 bool SystemMediaService::playPauseFor (const SystemMediaSnapshot& shown)
 {
-    if (! shown.active || ! shown.canControl)
-        return false;
+    return commandFor (shown, TransportCommand::playPause);
+}
+
+bool SystemMediaService::commandFor (const SystemMediaSnapshot& shown, TransportCommand command)
+{
+    if (! shown.active || ! shown.permits (command)) return false;
     TransportRequest request;
+    request.command = command;
     request.sessionId = shown.sessionId;
     request.wasPlaying = shown.playing;
     request.sourceAppId = shown.sourceAppId;

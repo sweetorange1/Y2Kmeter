@@ -1445,6 +1445,7 @@ WinampModule::WinampModule()
         observeSteamDemoQueue (false);
         engine_.onStateChanged = [this]
         {
+            if (engine_.getPlayState() == y2k::winamp::PlayState::playing) explicitTitleFollow_ = false;
             if (previousTitleIndex_ != engine_.getCurrentIndex() || previousTitleState_ != engine_.getPlayState())
             {
                 previousTitleIndex_ = engine_.getCurrentIndex();
@@ -1453,7 +1454,7 @@ WinampModule::WinampModule()
             }
             if (! restoringState_ && steamDemoPath_ != juce::File {} && observedQueueSize_ != engine_.getTrackCount())
                 observeSteamDemoQueue (true);
-            if (engine_.getCurrentIndex() >= 0)
+            if (! explicitTitleFollow_ && engine_.getCurrentIndex() >= 0)
                 selectedTrackIdx_ = engine_.getCurrentIndex();
             if (! restoringState_)
                 syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
@@ -7729,6 +7730,7 @@ void WinampModule::setFollowSystemPlayingInternal (bool enabled, bool allowAutoO
 {
     const bool stateChanged = (followSystemPlaying_ != enabled);
     followSystemPlaying_ = enabled;
+    if (! enabled) explicitTitleFollow_ = false;
     if (followSystemPlaying_ && ! previewOnly_)
     {
         if (systemMediaSub_ == nullptr)
@@ -7955,7 +7957,7 @@ y2k::media::SystemMediaSnapshot WinampModule::titlePlaybackSnapshot() const
     using namespace y2k::winamp;
     y2k::media::SystemMediaSnapshot result;
     const auto* track = engine_.getCurrentTrack();
-    if (previewOnly_ || track == nullptr || track->isSystemFollow() || engine_.getPlayState() == PlayState::stopped)
+    if (previewOnly_ || explicitTitleFollow_ || track == nullptr || track->isSystemFollow() || engine_.getPlayState() == PlayState::stopped)
         return result;
 
     result.title = track->isStream() ? engine_.getCurrentStreamLiveTitle().trim() : juce::String();
@@ -7968,6 +7970,8 @@ y2k::media::SystemMediaSnapshot WinampModule::titlePlaybackSnapshot() const
     result.serial = static_cast<uint32_t> (engine_.getCurrentIndex() + 1);
     result.sourceAppId = "y2k:winamp";
     result.sourceAppName = "Winamp";
+    const int playable = engine_.getTrackCount() - (hasSystemFollowPlaylistEntry() ? 1 : 0);
+    result.canSkipNext = result.canSkipPrevious = playable > 1;
     result.snapshotWallSec = lastTransportTime_;
     result.playing = engine_.getPlayState() == PlayState::playing;
     result.active = true;
@@ -7976,13 +7980,34 @@ y2k::media::SystemMediaSnapshot WinampModule::titlePlaybackSnapshot() const
     return result;
 }
 
-bool WinampModule::changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected)
+bool WinampModule::followFromTitle()
+{
+    if (previewOnly_) return false;
+    // Cancel the deck's deferred startup even when the external session is
+    // paused. Never start a demo or erase a queued or paused local track.
+    externalSeedReceived_ = true;
+    if (engine_.getPlayState() == y2k::winamp::PlayState::playing) return false;
+    if (! hasSystemFollowPlaylistEntry()) addSystemFollowEntryToPlaylist();
+    if (! hasSystemFollowPlaylistEntry()) return false;
+    if (engine_.getPlayState() == y2k::winamp::PlayState::paused)
+        syncFollowSystemWithPlaylistEntry (false, false);
+    else
+        activatePlaylistTrack (findSystemFollowPlaylistIndex());
+    explicitTitleFollow_ = isActivelyFollowingSystemMedia();
+    if (explicitTitleFollow_) selectedTrackIdx_ = findSystemFollowPlaylistIndex();
+    return explicitTitleFollow_;
+}
+
+bool WinampModule::changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected,
+                                        y2k::media::TransportCommand command)
 {
     const auto current = titlePlaybackSnapshot();
-    if (! current.canControl || ! expected.canControl || expected.sourceAppId != current.sourceAppId
+    if (! current.permits (command) || ! expected.permits (command) || expected.sourceAppId != current.sourceAppId
         || expected.sessionId != current.sessionId || expected.serial != current.serial
         || expected.title != current.title || expected.playing != current.playing)
         return false;
+    if (command == y2k::media::TransportCommand::nextTrack) return engine_.nextTrack();
+    if (command == y2k::media::TransportCommand::prevTrack) return engine_.prevTrack();
     // pause() resumes only the existing reader or stream. play() could open
     // another entry if the reader disappeared while the user was clicking.
     engine_.pause();
@@ -8028,10 +8053,20 @@ bool WinampModule::dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zo
 
     auto& svc = y2k::media::SystemMediaService::getInstance();
     const auto snap = svc.getSnapshot();
-    if (! snap.active)
-        return false;
-
     using y2k::winamp::HitZone;
+    if (explicitTitleFollow_)
+    {
+        // Never resume a paused local playlist when the followed app closes.
+        using Command = y2k::media::TransportCommand;
+        if (zone != HitZone::btnPrev && zone != HitZone::btnNext
+            && zone != HitZone::btnPlay && zone != HitZone::btnPause) return false;
+        const auto command = zone == HitZone::btnPrev ? Command::prevTrack :
+                             zone == HitZone::btnNext ? Command::nextTrack : Command::playPause;
+        if (! svc.commandFor (snap, command))
+            setMarqueeStatus (y2k::tr ("No response from player"), 1.5);
+        return true;
+    }
+    if (! snap.active) return false;
     if (zone == HitZone::btnPrev)
     {
         svc.previousTrack();

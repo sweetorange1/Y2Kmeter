@@ -58,6 +58,7 @@
 #include "../ui/PinkXPStyle.h"
 #include "../ui/PinkXPAlertDialog.h"
 #include "../ui/UpdateDialog.h"
+#include "../ui/GlobalSettings.h"
 #include "../i18n/Localisation.h"
 #include "../ui/palette/ThemeLibrary.h"
 
@@ -978,6 +979,10 @@ public:
                     y2kEditor->onShowMainWindowRequested = [this]()
                     {
                         restoreMainWindowFromTray();
+                    };
+                    y2kEditor->configureSystemSettings = [this] (GlobalSettings& panel)
+                    {
+                        connectDesktopSettings (panel);
                     };
                     y2kEditor->isMinimizeToTrayEnabled = [this]()
                     {
@@ -4137,6 +4142,69 @@ private:
        #endif
     }
 
+    void connectDesktopSettings (GlobalSettings& panel)
+    {
+        using Close = y2k::standalone::CloseActionPref;
+        using Pet = y2k::standalone::CloseWithPetPref;
+        using Launch = y2k::standalone::AutostartLaunchMode;
+        using Steam = y2k::standalone::SteamAutostartMode;
+        GlobalSettings::DesktopOptions options;
+       #if ! JUCE_MAC
+        // macOS always closes the main window directly (same policy as the menu).
+        options.close.read = [this] { return y2k::standalone::resolveCloseActionPref (false, closePromptMuted_, closeToTray_); };
+        options.close.write = [this] (Close pref)
+        {
+            recordDailyUserInteraction();
+            using Action = Y2KTrayController::CloseButtonAction;
+            setCloseButtonActionPreference (pref == Close::ask ? Action::ask
+                                          : pref == Close::minimizeToTray ? Action::minimizeToTray : Action::quit);
+        };
+       #endif
+        options.closeWithPet.read = [this] { return closeWithPetPref_; };
+        options.closeWithPet.write = [this] (Pet pref)
+        {
+            recordDailyUserInteraction();
+            setCloseWithPetPrefPreference (pref);
+        };
+        options.minimizeToTray.read = [this] { return minimizeToTray_; };
+        options.minimizeToTray.write = [this] (bool enabled)
+        {
+            recordDailyUserInteraction();
+            if (enabled != minimizeToTray_) toggleMinimizeToTrayPreference();
+        };
+        options.powerSaving.read = [this] { return autoPowerSave_; };
+        options.powerSaving.write = [this] (bool enabled)
+        {
+            recordDailyUserInteraction();
+            if (enabled != autoPowerSave_) toggleAutoPowerSavePreference();
+        };
+        if (y2k::standalone::isAutostartPlatformSupported())
+        {
+            options.autostart.read = [this] { return autostartEnabled_; };
+            options.autostart.write = [this] (bool enabled)
+            {
+                recordDailyUserInteraction();
+                if (enabled != autostartEnabled_) setAutostartPreference (enabled);
+            };
+            options.startInTray.read = [this] { return autostartLaunchMode_ == Launch::tray; };
+            options.startInTray.write = [this] (bool tray)
+            {
+                recordDailyUserInteraction();
+                setAutostartLaunchModePreference (tray ? Launch::tray : Launch::desktop);
+            };
+            if (y2k::steam::backendLinked())
+            {
+                options.viaSteam.read = [this] { return steamAutostartMode_ == Steam::steamClient; };
+                options.viaSteam.write = [this] (bool steam)
+                {
+                    recordDailyUserInteraction();
+                    setSteamAutostartModePreference (steam ? Steam::steamClient : Steam::resident);
+                };
+            }
+        }
+        panel.setDesktopOptions (std::move (options));
+    }
+
     void ensureTrayControllerCreated()
     {
         if (trayController_ != nullptr || shuttingDown_ || bootAborted)
@@ -6053,20 +6121,21 @@ private:
     {
         if (shuttingDown_)
             return;
+        // Commit only after the active login entry accepts the new arguments.
+        // If the OS denies the write both the tray and the panel retain the old mode.
+        if (autostartEnabled_ && y2k::standalone::isAutostartPlatformSupported())
+        {
+            const auto effectiveMode = y2k::steam::backendLinked()
+                                           ? mode
+                                           : y2k::standalone::SteamAutostartMode::resident;
+            if (! y2k::standalone::setLaunchAtLoginEnabled (true, effectiveMode))
+                return;
+        }
         steamAutostartMode_ = mode;
         auto& s = getUserSettings();
         s.setValue (y2k::standalone::kKeySteamAutostartMode,
                     y2k::standalone::steamAutostartModeToString (steamAutostartMode_));
         s.saveIfNeeded();
-
-        // 若已启用开机自启，立即刷新 OS 注册表/LaunchAgent 参数（--autostart <-> --autostart-steam）
-        if (autostartEnabled_ && y2k::standalone::isAutostartPlatformSupported())
-        {
-            const auto effectiveMode = y2k::steam::backendLinked()
-                                           ? steamAutostartMode_
-                                           : y2k::standalone::SteamAutostartMode::resident;
-            y2k::standalone::setLaunchAtLoginEnabled (true, effectiveMode);
-        }
     }
 
     void toggleAutoPowerSavePreference()

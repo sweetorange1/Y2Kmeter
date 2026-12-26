@@ -281,7 +281,9 @@ public:
     void         setShowCoverDeck (bool visible, bool recordUndo = false);
     bool         isCoverDeckVisible() const noexcept { return dockLayout_.isDeckVisible (y2k::winamp::DeckId::cover); }
     y2k::media::SystemMediaSnapshot titlePlaybackSnapshot() const;
-    bool changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected);
+    bool changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected,
+                              y2k::media::TransportCommand command = y2k::media::TransportCommand::playPause);
+    bool followFromTitle();
 
     bool         tryGetPlayingLocalTrackForPet (juce::String& titleOut, juce::String& artistOut) const
     {
@@ -705,6 +707,7 @@ private:
     bool              floatingFocusMode_             = false;
     bool moveAsUnitInFocus() const noexcept { return floatingFocusMode_ && isFloating(); }
     bool              followSystemPlaying_                 = false;
+    bool              explicitTitleFollow_                 = false;
     bool              userRemovedSystemFollowEntry_        = false;
     // The slot is empty for the ordinary edition and for preview renderers.
     juce::File        steamDemoPath_;

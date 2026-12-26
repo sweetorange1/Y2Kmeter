@@ -137,7 +137,7 @@ namespace
         outSnap.playing         = (stLower == "playing");
         outSnap.active          = outSnap.title.isNotEmpty();
         outSnap.sessionId       = static_cast<uint64_t> (pid);
-        outSnap.canControl      = outSnap.active;
+        outSnap.canControl      = outSnap.canSkipNext = outSnap.canSkipPrevious = outSnap.active;
 
         const double durRaw = parts[4].trim().getDoubleValue();
         outSnap.durationSec = (durationInMs && durRaw > 1000.0) ? (durRaw * 0.001) : juce::jmax (0.0, durRaw);
@@ -240,7 +240,7 @@ namespace
             snap.active          = snap.title.isNotEmpty() && (stateStr == "playing" || stateStr == "paused");
             const auto pid = playerPid (snap.sourceAppId);
             snap.sessionId = static_cast<uint64_t> (pid);
-            snap.canControl = snap.active && automationAllowed (pid);
+            snap.canControl = snap.canSkipNext = snap.canSkipPrevious = snap.active && automationAllowed (pid);
 
             const double durRaw  = nsNumberToDouble ([info objectForKey: @"Total Time"]);
             snap.durationSec     = (durRaw > 10000.0) ? (durRaw * 0.001) : juce::jmax (0.0, durRaw);
@@ -342,9 +342,12 @@ namespace
                         if (stopRequested_.load() || targetApp != lastActiveAppId_) continue;
                     }
                     // Only literal player names and verbs go into the script.
+                    const auto verb = cmd == TransportCommand::nextTrack ? "next track"
+                                    : cmd == TransportCommand::prevTrack ? "previous track"
+                                    : request.wasPlaying ? "pause" : "play";
                     const auto app = juce::String (name);
                     if (runOsascriptCommand ("if application \"" + app + "\" is running then tell application \""
-                                             + app + "\" to " + (request.wasPlaying ? "pause" : "play"))
+                                             + app + "\" to " + verb)
                         && ! stopRequested_.load()
                         && queryRunningPlayerSnapshot (name, targetApp.toRawUTF8(), spotify ? "Spotify" : "Apple Music",
                                                        spotify, actual))

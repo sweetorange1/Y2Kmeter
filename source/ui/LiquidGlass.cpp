@@ -14,16 +14,20 @@ namespace PinkXP::Liquid
             || (b.getWidth() >= ui (380) && b.getHeight() >= ui (112));
     }
 
+    // The corner is a shared physical detail. Only clamp it when two arcs would overlap.
+    int shellRadius (Rect bounds) noexcept
+    {
+        return jlimit (0, ui (10), jmin (bounds.getWidth(), bounds.getHeight()) / 2);
+    }
+
     Rect titleBounds (Rect b) noexcept
     {
-        const bool large = spacious (b);
-        const int margin = large ? ui (3) : 2;
-        return b.reduced (margin).withHeight (ui (large ? 28 : 22));
+        return b.reduced (2).withHeight (meterTitleHeight());
     }
 
     Rect plotBounds (Rect b) noexcept
     {
-        const int rim = spacious (b) ? ui (6) : 2;
+        const int rim = spacious (b) ? 3 : 2;
         return b.reduced (rim).withTop (titleBounds (b).getBottom() + (spacious (b) ? 0 : 1));
     }
 
@@ -246,26 +250,14 @@ namespace PinkXP::Liquid
     void drawBar (Graphics& g, Rect r, bool toolbar)
     {
         if (r.isEmpty()) return;
+        Graphics::ScopedSaveState state (g);
         const Material m;
-        ColourGradient lighting (blend (m.plate, m.second, .19f), (float) r.getX(), 0.f,
-                                 blend (m.plate, m.chart, .17f), (float) r.getRight(), 0.f, false);
-        lighting.addColour (.28, blend (m.plate, m.first, .16f));
-        lighting.addColour (.55, m.plate);
-        lighting.addColour (.8, blend (m.plate, m.first, .13f));
-        g.setGradientFill (lighting);
-        g.fillRect (r);
-        g.setColour (white.withAlpha (m.light ? .7f : .35f));
-        g.fillRect (r.withHeight (1));
-        g.setColour (m.seam);
-        g.fillRect (r.withTop (r.getBottom() - 1));
-        const auto rim = r.toFloat().reduced (1.5f);
-        ColourGradient edge (m.second.withAlpha (.48f), rim.getX(), 0.f,
-                             m.second.withAlpha (.34f), rim.getRight(), 0.f, false);
-        edge.addColour (.17, m.first.withAlpha (.57f));
-        edge.addColour (.48, m.chart.withAlpha (.25f));
-        edge.addColour (.82, m.first.withAlpha (.54f));
-        g.setGradientFill (edge);
-        g.drawRect (rim, 1.f);
+        if (! isTransparentBackdrop())
+        {
+            g.setColour (m.seam);
+            g.fillRect (r);
+        }
+        drawSurface (g, r.toFloat(), Surface::panel, m.plate, m.first, (float) shellRadius (r));
         if (! toolbar)
             drawMark (g, r.withTrimmedLeft (ui (8)).withWidth (ui (16)));
     }
@@ -276,11 +268,9 @@ namespace PinkXP::Liquid
         Graphics::ScopedSaveState state (g);
         if (down && r.getHeight() > 11) r.reduce (1, 1);
         const auto b = r.toFloat().reduced (.5f);
-        const bool pill = r.getHeight() <= ui (34) && r.getWidth() <= ui (340);
+        const bool pill = r.getHeight() <= ui (34);
         const float shortSide = jmin (b.getWidth(), b.getHeight());
-        const float rad = pill ? shortSide * .5f
-                               : (! recessed && r.getWidth() <= ui (220) && r.getHeight() <= ui (108)
-                                      ? jmin ((float) ui (10), shortSide * .22f) : 0.f);
+        const float rad = pill ? shortSide * .5f : recessed ? 0.f : (float) shellRadius (r);
         const bool light = base.getPerceivedBrightness() >= .5f;
         const auto tint = blend (base, sel, down ? .28f : active ? .18f : hover ? .12f : .0f);
         auto body = blend (tint, recessed ? coal : white, recessed ? .07f : light ? .38f : .06f);
@@ -417,7 +407,7 @@ namespace PinkXP::Liquid
         auto keys = right.bounds.getUnion (middle.bounds).getUnion (left.bounds);
         if (keys.isEmpty()) return;
         const auto m = Material();
-        drawControl (g, keys.expanded (ui (2), 1), blend (m.plate, m.light ? white : coal, .20f), false, false);
+        drawControl (g, keys.expanded (ui (2), keys.getHeight() <= ui (18) ? 1 : 0), blend (m.plate, m.light ? white : coal, .20f), false, false);
         for (const auto& k : { left, middle, right })
             drawAction (g, k);
     }
@@ -425,7 +415,7 @@ namespace PinkXP::Liquid
     void drawPopupPanel (Graphics& g, Rect bounds, Colour base, Colour tint, int outline)
     {
         // Keep the same rim on short menus and tall lists, independent of button sizing.
-        const auto radius = (float) ui (9);
+        const auto radius = (float) shellRadius (bounds);
         drawSurface (g, bounds.toFloat(), Surface::panel, base.withAlpha (1.f), tint, radius);
         if (outline > 0)
         {
@@ -438,7 +428,7 @@ namespace PinkXP::Liquid
     void clipPopupInterior (Graphics& g, Rect bounds)
     {
         juce::Path inside;
-        inside.addRoundedRectangle (bounds.toFloat().reduced (2.f), jmax (1.f, (float) ui (9) - 2.f));
+        inside.addRoundedRectangle (bounds.toFloat().reduced (2.f), jmax (1.f, (float) shellRadius (bounds) - 2.f));
         g.reduceClipRegion (inside);
     }
 
@@ -517,7 +507,7 @@ namespace PinkXP::Liquid
         const auto plate = bounds.reduced (inset);
         if (plate.isEmpty()) return;
         const auto head = plate.withHeight (jlimit (1, plate.getHeight(), titleHeight - inset));
-        const int rad = jmin (ui (13), head.getHeight() / 2 + 1);
+        const int rad = jmin (shellRadius (plate), head.getHeight());
         g.setColour (m.seam);
         g.fillRect (bounds);
         drawSurface (g, plate.toFloat(), Surface::panel, body, tint, (float) rad);
@@ -702,18 +692,31 @@ namespace PinkXP::Liquid
 
     void Panel::drawCorners (Graphics& g, Rect bounds, Rect plot) const
     {
-        if (bottom.isNull() || ! spacious (bounds) || generation != getAppearanceGeneration()) return;
-        const auto shell = bounds.reduced (ui (3));
-        if (width != shell.getWidth() || height != shell.getHeight()) return;
-        const int y = shell.getBottom() - bottom.getHeight();
-        if (g.getClipBounds().getBottom() <= y) return;
-        for (const int x : { shell.getX(), shell.getRight() - bottom.getHeight() })
+        const auto shell = bounds; // Shared edges must stay flush, even at the spacious breakpoint.
+        const int radius = shellRadius (shell);
+        const int y = shell.getBottom() - radius;
+        if (radius < 1 || g.getClipBounds().getBottom() <= y) return;
+        const bool cached = bottom.isValid() && generation == getAppearanceGeneration()
+                         && width == shell.getWidth() && height == shell.getHeight() && radiusCached == radius;
+        for (const int x : { shell.getX(), shell.getRight() - radius })
         {
-            const auto tile = Rect (x, y, bottom.getHeight(), bottom.getHeight()).getIntersection (plot);
-            if (! g.clipRegionIntersects (tile)) continue;
+            const auto tile = Rect (x, y, radius, radius).getIntersection (plot);
+            if (tile.isEmpty() || ! g.clipRegionIntersects (tile)) continue;
             Graphics::ScopedSaveState state (g);
             g.reduceClipRegion (tile);
-            g.drawImageAt (bottom, shell.getX(), y);
+            if (cached)
+                g.drawImageAt (bottom, shell.getX(), y);
+            else
+            {
+                // During live preview/resize there is no cached strip at this size.
+                Path outside;
+                outside.setUsingNonZeroWinding (false);
+                outside.addRectangle (tile);
+                outside.addEllipse ((float) (x == shell.getX() ? x : x - radius),
+                                    (float) (y - radius), 2.f * radius, 2.f * radius);
+                g.setColour (Material().seam);
+                g.fillPath (outside);
+            }
         }
     }
 
@@ -724,12 +727,11 @@ namespace PinkXP::Liquid
         if (bounds.isEmpty() || title.isEmpty()) return;
         const Material m;
         const bool large = spacious (bounds);
-        const int pad = large ? ui (3) : 1;
-        const auto shell = bounds.reduced (pad);
+        const auto shell = bounds; // Shared edges must stay flush, even at the spacious breakpoint.
         if (shell.isEmpty()) return;
-        const int cap = jlimit (1, shell.getHeight(), plot.getY() - pad);
-        const int baseH = jlimit (1, shell.getHeight(), bounds.getHeight() - plot.getBottom() - pad);
-        const int radius = large ? ui (13) : ui (6);
+        const int cap = jlimit (1, shell.getHeight(), plot.getY());
+        const int baseH = jlimit (1, shell.getHeight(), bounds.getHeight() - plot.getBottom());
+        const int radius = jmax (1, shellRadius (shell));
         const auto topBox = shell.withHeight (cap);
         const auto foot = shell.withTop (shell.getBottom() - baseH);
         const bool draft = dragging || isInteractiveWindowResizeActive() || isThemeLivePreviewActive();
@@ -772,10 +774,16 @@ namespace PinkXP::Liquid
             bottom = makeStrip (m, width, radius, radius, baseH,
                                 pos.translated (0, height - radius), true, waterfall, false);
         }
+        if (draft)
+        {
+            Path shape;
+            shape.addRoundedRectangle (shell.toFloat(), (float) radius);
+            g.reduceClipRegion (shape);
+        }
         for (int side : { -1, 1 })
         {
             const int x = side < 0 ? shell.getX() : plot.getRight();
-            const int w = jmax (1, plot.getX() - pad);
+            const int w = jmax (1, plot.getX());
             const Rect rail (x, plot.getY(), w, plot.getHeight());
             if (! clip.intersects (rail)) continue;
             g.setColour (blend (m.plate, side < 0 ? m.chart : m.first, .30f));

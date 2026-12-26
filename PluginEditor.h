@@ -273,6 +273,7 @@ public:
     std::function<void(bool)> onWallpaperModeRequested;
     std::function<void(PinkXP::BackdropMode)> onSelectBackdropFromEditorUi;
     std::function<void(bool)> onAutostartPreferenceChanged;
+    std::function<void(GlobalSettings&)> configureSystemSettings;
     std::function<void()>    onOnboardingCompletedOrSkipped;
     std::function<void(bool)> onSteamReviewBannerAction;
     std::function<void()>    onRelaunchViaSteamRequested;
@@ -858,7 +859,6 @@ private:
     void applyLanguageChange();
 
     // —— 顶部标题栏 + 右上角三个按钮（样式与 ModulePanel 的 × 一致）——
-    static constexpr int titleBarHeight     = 26;   // XP 风标题栏高度
     static constexpr int closeButtonSize    = 18;   // 按钮尺寸（嵌入标题栏右侧）
     static constexpr int closeButtonMargin  = 4;    // 最右按钮距标题栏右边缘
     static constexpr int titleButtonGap     = 3;    // 三个按钮之间的水平间距

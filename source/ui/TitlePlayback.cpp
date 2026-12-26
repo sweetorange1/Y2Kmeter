@@ -1,6 +1,7 @@
 #include "source/ui/TitlePlayback.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/i18n/Localisation.h"
@@ -164,7 +165,8 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
     if (system.active && system.title.trim().isNotEmpty() && ! y2k::media::isSelfY2KMeterApp (system.sourceAppId))
     {
         system.artwork = {};
-        system.canControl = system.canControl && system.sessionId != 0 && system.sourceAppId.isNotEmpty();
+        if (system.sessionId == 0 || system.sourceAppId.isEmpty())
+            system.canControl = system.canSkipNext = system.canSkipPrevious = false;
         tracks.push_back (std::move (system));
     }
 
@@ -173,7 +175,8 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
     // a new source, replaced a module, or resumed the old track elsewhere.
     if (localTarget != nullptr && sameTrack (shown_, next) && next.playing == shown_.playing)
     {
-        if (! localTarget->changeTitlePlayback (shown_)) showError();
+        if (! localTarget->changeTitlePlayback (shown_, pendingCommand_)) showError();
+        else { pendingUntil_ = 0.0; repaint(); } // Previous may rewind the same track.
         next = localTarget->titlePlaybackSnapshot();
         for (auto& candidate : tracks)
             if (sameTrack (candidate, shown_)) candidate = next;
@@ -181,6 +184,7 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
     previous_.swap (tracks);
     const bool changed = shown_.active != next.active || (next.active && ! sameTrack (shown_, next))
                       || shown_.playing != next.playing || shown_.canControl != next.canControl
+                      || shown_.canSkipNext != next.canSkipNext || shown_.canSkipPrevious != next.canSkipPrevious
                       || shown_.sourceAppName != next.sourceAppName;
     const bool clearError = errorUntil_ > 0.0 && now >= errorUntil_;
     if (changed)
@@ -191,7 +195,11 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
     }
     if (clearError) errorUntil_ = 0.0;
     shown_ = std::move (next);
-    if (pendingUntil_ > 0.0 && now >= pendingUntil_) showError();
+    if (pendingUntil_ > 0.0 && now >= pendingUntil_)
+    {
+        if (pendingCommand_ == Command::playPause) showError();
+        else { pendingUntil_ = 0.0; repaint(); }
+    }
     if (changed || clearError || appearance_ != PinkXP::getAppearanceGeneration()
         || language_ != y2k::i18n::getGeneration())
         updateDescription();
@@ -201,7 +209,7 @@ void TitlePlayback::updateDescription()
 {
     appearance_ = PinkXP::getAppearanceGeneration();
     language_ = y2k::i18n::getGeneration();
-    setWantsKeyboardFocus (shown_.canControl);
+    setWantsKeyboardFocus (shown_.active);
     juce::String action, full;
     if (shown_.active)
     {
@@ -213,6 +221,7 @@ void TitlePlayback::updateDescription()
     }
     setTitle (full);
     setButtonText (action);
+    if (shown_.active && onShowWinamp) full += "\n" + y2k::tr ("Double-click the song for Winamp. Right-click for more.");
     setTooltip (errorUntil_ > 0.0 ? y2k::tr ("No response from player") : full);
     repaint();
 }
@@ -224,13 +233,54 @@ void TitlePlayback::showError()
     updateDescription();
 }
 
-void TitlePlayback::requestChange()
+void TitlePlayback::showInWinamp()
 {
-    if (! shown_.active || ! shown_.canControl || pendingUntil_ > 0.0) return;
-    pendingUntil_ = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+    if (! shown_.active || ! onShowWinamp) return;
+    const auto expected = shown_;
+    if ((! localPlayer (expected) && ! sameTrack (expected, y2k::media::SystemMediaService::getInstance().getSnapshot()))
+        || ! onShowWinamp (expected))
+        showError();
+}
+
+void TitlePlayback::showTrackMenu()
+{
+    if (! shown_.active) return;
+    const auto expected = shown_;
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.addItem (1, y2k::tr (localPlayer (expected) ? "Show in Winamp" : "Follow in Winamp"), (bool) onShowWinamp);
+    menu.addSeparator();
+    const bool ready = pendingUntil_ <= 0;
+    menu.addItem (2, y2k::tr ("Previous track"), ready && expected.canSkipPrevious);
+    menu.addItem (3, y2k::tr (expected.playing ? "Pause" : "Play"), ready && expected.canControl);
+    menu.addItem (4, y2k::tr ("Next track"), ready && expected.canSkipNext);
+    menu.addSeparator();
+    menu.addItem (5, y2k::tr ("Copy track info"));
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                            .withDeletionCheck (*this),
+        [safe = juce::Component::SafePointer<TitlePlayback> (this), expected] (int choice)
+        {
+            if (! safe || choice == 0 || ! sameTrack (safe->shown_, expected)) return;
+            if (choice == 5)
+            {
+                auto text = oneLine (expected.title);
+                if (expected.artist.isNotEmpty()) text = oneLine (expected.artist) + " - " + text;
+                juce::SystemClipboard::copyTextToClipboard (text);
+            }
+            else if (choice == 1) safe->showInWinamp();
+            else if (expected.playing == safe->shown_.playing)
+                safe->requestChange (choice == 2 ? Command::prevTrack : choice == 4 ? Command::nextTrack : Command::playPause);
+        });
+}
+
+void TitlePlayback::requestChange (Command command)
+{
+    if (! shown_.active || ! shown_.permits (command) || pendingUntil_ > 0.0) return;
+    pendingCommand_ = command;
+    pendingUntil_ = juce::Time::getMillisecondCounterHiRes() + (command == Command::playPause ? 2000.0 : 450.0);
     errorUntil_ = 0.0;
     sendLocal_ = localPlayer (shown_);
-    if (! sendLocal_ && ! y2k::media::SystemMediaService::getInstance().playPauseFor (shown_))
+    if (! sendLocal_ && ! y2k::media::SystemMediaService::getInstance().commandFor (shown_, command))
         showError();
     else
         updateDescription();
@@ -251,6 +301,7 @@ bool TitlePlayback::hitTest (int x, int y)
 void TitlePlayback::mouseDown (const juce::MouseEvent& e)
 {
     cancelClick_ = ! e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || pendingUntil_ > 0.0;
+    if (e.mods.isPopupMenu()) { showTrackMenu(); return; }
     juce::Button::mouseDown (e);
 }
 
@@ -263,10 +314,16 @@ void TitlePlayback::mouseUp (const juce::MouseEvent& e)
 
 bool TitlePlayback::keyPressed (const juce::KeyPress& key)
 {
-    if (! hasKeyboardFocus (false) || ! shown_.canControl || key.getModifiers().isAnyModifierKeyDown())
+    if (hasKeyboardFocus (false) && key.getModifiers().isShiftDown() && key.isKeyCode (juce::KeyPress::F10Key))
+    {
+        showTrackMenu();
+        return true;
+    }
+    if (! hasKeyboardFocus (false) || ! shown_.active || key.getModifiers().isAnyModifierKeyDown())
         return false;
     if (! key.isKeyCode (juce::KeyPress::spaceKey) && ! key.isKeyCode (juce::KeyPress::returnKey)) return false;
-    requestChange();
+    if (shown_.canControl) requestChange();
+    else showTrackMenu();
     return true;
 }
 
@@ -372,10 +429,15 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
 
         case Skin::glass:
             cap = screen;
-            fill (box, screen);
-            frame (box.reduced (1), primary, 1);
-            fill ({ 0, 0, w / 3, 2 }, accent);
-            fill ({ 0, 0, 2, h - 2 }, accent);
+            {
+                const float radius = (float) PinkXP::Liquid::shellRadius (box);
+                g.setColour (screen);
+                g.fillRoundedRectangle (box.toFloat(), radius);
+                g.setColour (primary.withAlpha (0.70f));
+                g.drawRoundedRectangle (box.toFloat().reduced (0.5f), radius, 1.0f);
+                g.setColour (accent.withAlpha (0.85f));
+                g.drawHorizontalLine (1, radius, w * 0.33f);
+            }
             fill ({ key.getRight(), 2, 2, h - 4 }, edge);
             if (wide)
             {
@@ -433,8 +495,15 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
     }
 
     const auto symbol = readable (skin == Skin::crt ? primary : (cap == screen ? accent : PinkXP::ink), cap);
-    if ((hovered || hasKeyboardFocus (false)) && shown_.canControl)
-        frame (glyph.reduced (1), symbol, hasKeyboardFocus (false) ? 2 : 1);
+    if ((hovered && shown_.canControl) || hasKeyboardFocus (false))
+    {
+        if (skin == Skin::glass)
+        {
+            g.setColour (symbol);
+            g.drawRoundedRectangle (glyph.toFloat().reduced (1.f), 0.45f * glyph.getHeight(), 1.f);
+        }
+        else frame (glyph.reduced (1), symbol, hasKeyboardFocus (false) ? 2 : 1);
+    }
     g.setColour (symbol);
     drawGlyph (g, pressed ? glyph.translated (1, 1) : glyph, shown_.canControl, shown_.playing, pendingUntil_ > 0.0);
 

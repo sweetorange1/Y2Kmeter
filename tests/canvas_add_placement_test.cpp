@@ -35,11 +35,11 @@ int main()
     check (buttonRegion (full, minHot, {}, false).isEmpty(), "full has no hot area");
     auto overlap = place (desk, full, desk.getCentre(), normal, minMeter, 8);
     check (overlap.overlap && overlap.bounds == Rect (368, 184, 384, 256),
-           "confirmed overlap keeps the default size instead of covering the whole desk");
+           "direct overlap keeps the default size instead of covering the whole desk");
     check (place ({ 0, 0, 120, 80 }, {}, {}, normal, minMeter, 8).bounds.isEmpty(), "window too small");
     auto slit = spaces (desk, { { 0, 0, 611, 624 }, { 620, 0, 500, 624 } });
     check (buttonRegion (slit, minHot, {}, false).isEmpty(), "fragment has no hot area");
-    check (place (desk, slit, { 612, 170 }, normal, minMeter, 8).overlap, "a slit never bypasses confirmation");
+    check (place (desk, slit, { 612, 170 }, normal, minMeter, 8).overlap, "a slit too narrow for the module falls back to stacking");
     const auto separated = spaces (desk, { { 170, 0, 100, 624 } });
     check (place (desk, separated, { 78, 120 }, normal, minMeter, 8).bounds == Rect (0, 0, 168, 624),
            "clicked gap beats a bigger disconnected gap");

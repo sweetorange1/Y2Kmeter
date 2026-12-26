@@ -782,7 +782,6 @@ private:
     int defaultW = 320;
     int defaultH = 220;
 
-    static constexpr int titleBarHeight  = 22;
     static constexpr int closeButtonSize = 16;
     static constexpr int popOutButtonSize = 16;
     static constexpr int edgeHotSize     = 8;
@@ -1518,19 +1517,22 @@ public:
     std::function<void(StyleOrigin)> onStyleStripRequested;
     // The appearance editor previews in place. Only Apply creates an undo step.
     void                          beginAppearancePreview();
+    bool                          appearanceColoursOrStyleChanged() const;
+    void                          restoreAppearanceColoursAndStyle();
     void                          endAppearancePreview (bool commit);
     bool                          appearancePaletteOpen() const noexcept { return isPalettePanelShowing(); }
     std::function<bool()>         isAppearanceExportBusy;
     bool isArrangementBlocked() const
     {
         return stickActive || hideRestoreBannerForCapture_ || backdropWindowTransitionPending_
-            || hasDragPreview || canvasFileDrag_ || addMenuOpen_ || confirmOverlapOpen_
+            || hasDragPreview || canvasFileDrag_ || addMenuOpen_
             || (isAppearanceExportBusy && isAppearanceExportBusy());
     }
     void finishArrangementChange() { captureResizeReference(); notifyLayoutChanged(); repaint(); }
     void                          showStyleOptions (juce::Component& previewButton);
     bool                          previewVisualStyle (int menuItemId);
     bool                          previewVisualPalette (PinkXP::ThemeId id);
+    void                          setQuickStylePicker (juce::Component& picker);
     void                          finishVisualPreview();
     bool                          selectVisualStyle (int menuItemId);
     bool                          canRestoreVisualStyle() const noexcept;
@@ -2113,12 +2115,12 @@ private:
 
     class CanvasAddButton;
     std::unique_ptr<CanvasAddButton> canvasAddButton_;
-    bool addMenuOpen_ = false, confirmOverlapOpen_ = false, canvasFileDrag_ = false;
+    bool addMenuOpen_ = false, canvasFileDrag_ = false;
     bool canAddType (ModuleType t) const;
     ModulePanel& insertModule (std::unique_ptr<ModulePanel> panel, bool autoPosition, bool floatIfRequired);
     std::vector<juce::Rectangle<int>> canvasObstacles (bool forButton) const;
     void layoutAddPreview (ModuleType t);
-    void commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected, bool confirmed,
+    void commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
                           const std::function<void()>& onCancel);
     // 添加模块菜单（双击 / 右键空白区）hover 预览状态
     //   · 当用户在 PopupMenu 里悬停在某一模块名上时，在 canvas 的 hoverPreviewPos
@@ -2130,7 +2132,6 @@ private:
     ModuleType    hoverPreviewType   = ModuleType::spectrum;
     juce::Point<int> hoverPreviewPos { 0, 0 };
     juce::Rectangle<int> hoverPreviewBounds_;
-    bool hoverOverlaps_ = false;
     std::unordered_map<int, juce::Point<int>> hoverMinSize_;
 
     // hover 预览 —— 每个 ModuleType 缓存一张"空态快照"（含完整子组件），
@@ -2363,6 +2364,7 @@ private:
 
     class PresetRestoreBanner;
     std::unique_ptr<PresetRestoreBanner> presetRestoreBanner_;
+    juce::Component::SafePointer<juce::Component> quickStylePicker_;
     struct PresetRestoreBannerTimer final : public juce::Timer
     {
         explicit PresetRestoreBannerTimer (ModuleWorkspace& o) noexcept : owner (o) {}

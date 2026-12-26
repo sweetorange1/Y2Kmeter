@@ -665,9 +665,12 @@ public:
         stripPreview_ = preview;
         displayedChoice_ = y2k::ui::skinMenu::currentChoice();
         displayedEdit_ = PinkXP::getStyleEditGeneration();
-        if (preview) owner_.hidePresetRestoreBanner();
+        // Keep the controls usable throughout a daily picker visit. First-run
+        // setup and programmatic previews remain quiet until they finish.
+        const bool live = preview && owner_.quickStylePicker_ != nullptr && ! owner_.minimalMode_;
+        if (preview && ! live) owner_.hidePresetRestoreBanner();
         setContent (Mode::restoreStyle, {}, {});
-        if (! preview) owner_.presentRestoreBanner (8500);
+        if (! preview || live) owner_.presentRestoreBanner (live ? 0 : 8500);
     }
 
     bool chooseStyle (int choice, bool preview = false)
@@ -795,7 +798,9 @@ public:
     {
         if (getLocalBounds().isEmpty()) return;
         const auto unit = [] (int n) { return PinkXP::ui (n); };
-        auto inner = plate().reduced (unit (9), unit (5));
+        const auto body = plate();
+        const int inset = PinkXP::Liquid::enabled() ? juce::jmax (unit (9), body.getHeight() / 4) : unit (9);
+        auto inner = body.reduced (inset, unit (5));
         const bool browse = canStep();
         const bool split = getWidth() < unit (300) && inner.getHeight() >= unit (52);
         const int gap = unit (5);
@@ -900,7 +905,7 @@ private:
         }
         const bool terminal = getCurrentSkin() == SkinId::crt;
         const bool neon = getCurrentSkin() == SkinId::neon;
-        const float rad = glass ? b.getHeight() * .48f : metal ? (float) ui (10) : neon ? (float) ui (4) : 0.f;
+        const float rad = glass ? b.getHeight() * .5f : neon ? (float) ui (4) : 0.f;
         const auto key = modern ? Paper::accent() : metal ? accent2 : glass || neon ? sel : chartAnchor;
         const auto shape = [&] (Rect box, juce::Colour colour, float radius)
         {
@@ -931,8 +936,6 @@ private:
         if (glass)
         {
             Liquid::drawFloatingPlate (g, b);
-            g.setColour (sel.interpolatedWith (juce::Colours::white, .58f).withAlpha (.92f));
-            g.drawRoundedRectangle (b.toFloat().reduced (.7f), rad, 1.35f);
             return Liquid::textColour();
         }
         if (retro)
@@ -947,11 +950,8 @@ private:
         if (metal)
         {
             Metal::drawPlate (g, b);
-            g.setColour (juce::Colours::white.withAlpha (.88f));
-            g.drawRoundedRectangle (b.toFloat().reduced (.6f), rad, 1.15f);
             g.setColour (accent2);
-            g.fillRoundedRectangle (b.withSizeKeepingCentre (ui (3), b.getHeight() / 2)
-                                      .withX (b.getX() + ui (5)).toFloat(), 1.5f);
+            g.fillRect (b.withSizeKeepingCentre (ui (3), b.getHeight() / 2).withX (b.getX() + ui (4)));
             return Metal::textColour();
         }
         if (modern)
@@ -1054,13 +1054,14 @@ private:
             const auto it = std::find (ids.begin(), ids.end(), displayedChoice_);
             if (it == ids.end()) return;
             const int count = (int) ids.size();
-            chooseStyle (ids[(size_t) (((int) (it - ids.begin()) + count + offset) % count)]);
+            chooseStyle (ids[(size_t) (((int) (it - ids.begin()) + count + offset) % count)], stripPreview_);
             return;
         }
         if (action == Action::close)
         {
             const bool prompt = isPrompt();
             const auto token = shortCodeToken_;
+            stripPreview_ = false; // Finish must not resurrect a dismissed banner.
             owner_.hidePresetRestoreBanner();
             if (prompt && owner_.onDismissShortCodeBannerClicked)
                 owner_.onDismissShortCodeBannerClicked (token);
@@ -1279,7 +1280,7 @@ private:
     bool allowed() const
     {
         if (! normalCanvas() || ws.canvasFileDrag_ || ws.hasDragPreview || ws.addMenuOpen_
-            || ws.confirmOverlapOpen_ || ws.hasActiveCanvasDragOrOverlay()
+            || ws.hasActiveCanvasDragOrOverlay()
             || ws.isCurrentlyBlockedByAnotherModalComponent()
             || (ws.isWallpaperModeActiveQuery && ws.isWallpaperModeActiveQuery())) return false;
         for (auto* m : ws.modules)
@@ -3659,7 +3660,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     juce::PopupMenu m;
     m.setLookAndFeel(&getLookAndFeel());
 
-    if (isLayoutLocked() || minimalMode_ || addMenuOpen_ || confirmOverlapOpen_ || getCanvasArea().isEmpty())
+    if (isLayoutLocked() || minimalMode_ || addMenuOpen_ || getCanvasArea().isEmpty())
     {
         if (onMenuClosed) onMenuClosed();
         return;
@@ -3693,7 +3694,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     const int menuMinWidth = 160;
     int maxItemW = menuMinWidth;
 
-    // Instance limits are rechecked on commit, after any asynchronous confirmation.
+    // The menu is asynchronous. Recheck instance limits on commit.
     // ------------------------------------------------------------
     // VST3 运行时限制：电子宠物与 Winamp 播放器模块仅在 Standalone 中可用，
     //   在 VST3/AU 插件形态下从菜单中排除。
@@ -3871,7 +3872,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             return;
         }
         const auto preview = self->hoverPreviewType == type ? self->hoverPreviewBounds_ : juce::Rectangle<int>();
-        self->commitCanvasAdd (type, preview, false, onMenuClosed);
+        self->commitCanvasAdd (type, preview, onMenuClosed);
     });
 }
 
@@ -3897,7 +3898,6 @@ void ModuleWorkspace::layoutAddPreview (ModuleType t)
 {
     hoverPreviewType = t;
     hoverPreviewBounds_ = {};
-    hoverOverlaps_ = false;
     const auto minIt = hoverMinSize_.find ((int) t);
     if (minIt == hoverMinSize_.end()) return;
     const auto size = getDefaultSizeForType (t);
@@ -3916,10 +3916,9 @@ void ModuleWorkspace::layoutAddPreview (ModuleType t)
     const auto choice = y2k::canvas::place (canvas, y2k::canvas::spaces (canvas, canvasObstacles (false)),
         hoverPreviewPos, size, minIt->second, gridSize, stage);
     hoverPreviewBounds_ = choice.bounds;
-    hoverOverlaps_ = choice.overlap;
 }
 
-void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected, bool confirmed,
+void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
                                        const std::function<void()>& onCancel)
 {
     if (! canAddType (t)) { if (onCancel) onCancel(); return; }
@@ -3935,33 +3934,8 @@ void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expect
         if (onCancel) onCancel();
         return;
     }
-    if (hoverOverlaps_ && ! confirmed)
-    {
-        // Keep the ghost visible throughout confirmation. A real module is
-        // constructed only after approval, so Cancel cannot affect the undo stack.
-        confirmOverlapOpen_ = hoverPreviewActive = true;
-        repaint (box.expanded (4));
-        juce::PopupMenu confirm;
-        confirm.setLookAndFeel (&getLookAndFeel());
-        confirm.addSectionHeader (y2k::tr ("No free space"));
-        confirm.addItem (1, y2k::tr ("Place on top"));
-        confirm.addItem (2, y2k::tr ("Cancel"));
-        auto anchor = localAreaToGlobal (box);
-        anchor = { anchor.getRight(), anchor.getCentreY(), 1, 1 };
-        const auto options = PinkXP::withFullScreenMenuArea (
-            juce::PopupMenu::Options().withTargetComponent (*this)
-                .withTargetScreenArea (anchor).withDeletionCheck (*this), *this);
-        juce::Component::SafePointer<ModuleWorkspace> safe (this);
-        confirm.showMenuAsync (options, [safe, box, t, onCancel] (int result)
-        {
-            if (safe == nullptr) return;
-            safe->confirmOverlapOpen_ = safe->hoverPreviewActive = false;
-            safe->repaint (box.expanded (4));
-            if (result == 1) safe->commitCanvasAdd (t, box, true, onCancel);
-            else if (onCancel) onCancel();
-        });
-        return;
-    }
+    // If no opening fits, place the default-sized module above the others.
+    // Both cases commit the preview as one normal, undoable insertion.
     auto panel = factory (t);
     if (! panel) { if (onCancel) onCancel(); return; }
     panel->setBounds (box);
@@ -4122,7 +4096,7 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
 // ----------------------------------------------------------
 void ModuleWorkspace::setAddMenuHoverPreview (bool active, ModuleType t)
 {
-    if (! addMenuOpen_ || confirmOverlapOpen_) return;
+    if (! addMenuOpen_) return;
     if (active && hoverPreviewActive && hoverPreviewType == t) return;
     if (active && ! canAddType (t)) return;
     if (! active && (! hoverPreviewActive || hoverPreviewType != t)) return;
@@ -10013,6 +9987,7 @@ struct ModuleWorkspace::AppearanceSnapshot
     PalettePanel::SavedPalette palette = PalettePanel::currentPalette();
     std::map<std::pair<juce::String, ModuleType>, juce::Rectangle<int>> bounds;
 
+    AppearanceSnapshot() = default; // Visual settings only, for the in-panel restore control.
     explicit AppearanceSnapshot (const ModuleWorkspace& ws)
     {
         for (auto* panel : ws.modules)
@@ -10037,6 +10012,17 @@ void ModuleWorkspace::beginAppearancePreview()
     if (presetRestoreBanner_ != nullptr) presetRestoreBanner_->appearanceChanged();
     hidePresetRestoreBanner();
     appearancePreview_ = std::make_shared<AppearanceSnapshot> (*this);
+}
+
+bool ModuleWorkspace::appearanceColoursOrStyleChanged() const
+{
+    return appearancePreview_ != nullptr && ! appearancePreview_->sameVisuals (AppearanceSnapshot {});
+}
+
+void ModuleWorkspace::restoreAppearanceColoursAndStyle()
+{
+    if (appearancePreview_ != nullptr)
+        restoreAppearance (*appearancePreview_, false);
 }
 
 void ModuleWorkspace::restoreAppearance (const AppearanceSnapshot& state, bool restoreArrangement)
@@ -10869,7 +10855,8 @@ void ModuleWorkspace::presentRestoreBanner (int timeoutMs)
         raiseToolbarOverlay();
     else
         presetRestoreBanner_->toFront (false);
-    presetRestoreBannerTimer_.startTimer (timeoutMs);
+    if (timeoutMs > 0) presetRestoreBannerTimer_.startTimer (timeoutMs);
+    else presetRestoreBannerTimer_.stopTimer();
     repaint (presetRestoreBanner_->getBounds().expanded (4));
 }
 
@@ -10923,8 +10910,16 @@ bool ModuleWorkspace::previewVisualPalette (PinkXP::ThemeId id)
     return ensureRestoreBanner().previewPalette (id);
 }
 
+void ModuleWorkspace::setQuickStylePicker (juce::Component& picker)
+{
+    quickStylePicker_ = &picker;
+    if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isStyle())
+        layoutPresetRestoreBanner();
+}
+
 void ModuleWorkspace::finishVisualPreview()
 {
+    quickStylePicker_ = nullptr;
     if (appearancePreview_ == nullptr && presetRestoreBanner_ != nullptr)
         presetRestoreBanner_->finishPreview();
 }
@@ -11025,7 +11020,19 @@ void ModuleWorkspace::layoutPresetRestoreBanner()
     if (presetRestoreBanner_ == nullptr || ! presetRestoreBanner_->isVisible())
         return;
 
-    const auto canvas = getCanvasArea();
+    auto canvas = getCanvasArea();
+    // The picker is a separate, always-on-top desktop window. Treat its
+    // intersection as occupied, including when it is anchored to the title.
+    if (quickStylePicker_ != nullptr && quickStylePicker_->isVisible() && presetRestoreBanner_->isStyle())
+    {
+        const auto strip = getLocalArea (quickStylePicker_.getComponent(), quickStylePicker_->getLocalBounds());
+        if (strip.intersects (canvas))
+        {
+            const auto above = canvas.withBottom (strip.getY());
+            const auto below = canvas.withTop (strip.getBottom());
+            canvas = above.getHeight() >= below.getHeight() ? above : below;
+        }
+    }
     if (canvas.getWidth() < PinkXP::ui (160) || canvas.getHeight() < PinkXP::ui (44))
     {
         presetRestoreBanner_->setBounds ({});

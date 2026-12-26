@@ -439,16 +439,11 @@ public:
 
     void paint (Graphics& g) override
     {
-        const auto bg = PinkXP::content;
-        const auto fg = readableInkOn (bg);
-        const auto accent = Craft::readableAccentOn (PinkXP::sel, bg);
-        g.fillAll (bg);
-        g.setColour (skinHairlineOn (bg, .55f));
-        g.drawRect (getLocalBounds());
-        g.setColour (accent);
-        g.fillRect (1, 1, 2, getHeight() - 2);
-        revealName (g, getLocalBounds().reduced (ui (5), 1), title, captionFont (title, 12.f),
-                    fg, accent, amount, [] {});
+        // A translated caption may sit outside its key. Keep the same material
+        // and contrast there, including the rounded ends of glass and mercury.
+        const auto pen = drawKey (g, getLocalBounds(), false, false, false);
+        revealName (g, getLocalBounds().reduced (ui (7), 1), title, captionFont (title, 12.f),
+                    pen.text, pen.detail, amount, [] {});
     }
 
     juce::String title;
@@ -605,10 +600,14 @@ public:
             revealName (g, contents.reduced (ui (3), 1), getButtonText(), font(), pen.text, pen.detail, progress, draw);
         else draw();
 
-        if (active)
+        if (active && ! labelledMenu() && (progress <= 0.f || ! fits()))
         {
+            // Keep the state marker clear of both the glyph and the revealed text.
+            const int d = ui (3);
+            auto dot = key.withSizeKeepingCentre (d, d).withX (key.getX() + ui (5));
             g.setColour (pen.line);
-            g.fillRect (cx - ui (4), key.getBottom() - 3, ui (8), 2);
+            if (pixels) g.fillRect (dot);
+            else g.fillEllipse (dot.toFloat());
         }
         if (focused)
         {
@@ -846,7 +845,7 @@ void WindowTools::arrange (int brandStartX, int windowControlX, int dockedEdge, 
         widths[i] = buttons[i]->measure (captions[i]);
         if (i != view) full += widths[i];
     }
-    const int h = juce::jmin (getHeight() - ui (4), ui (28));
+    const int h = juce::jmin (getHeight() - 2 * ui (1), ui (24));
     const int y = (getHeight() - h) / 2;
     const bool playing = transport.hasTrack();
     const auto name = captionFont ("Y2Kmeter", Metal::enabled() || Liquid::enabled() || Paper::enabled() ? 14.2f : 12.f);

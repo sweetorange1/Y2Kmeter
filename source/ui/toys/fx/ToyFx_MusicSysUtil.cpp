@@ -1,4 +1,5 @@
 #include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/MetronomeGeometry.h"
 #include "source/ui/toys/ToySkinRig.h"
 #include <array>
 #include <cmath>
@@ -69,10 +70,10 @@ namespace
             const auto cf      = col.reduced (4).toFloat();
             const float beatHz = bpm / 60.0f;
             const float phase  = simT * beatHz * kTwoPi;
-            const float swing  = std::sin (phase);
-            const float pendX  = cf.getCentreX() + swing * cf.getWidth() * 0.36f;
-            const float pendY  = cf.getBottom() - 6.0f;
-            const juce::Point<float> pivot (cf.getCentreX(), cf.getY() + 6.0f);
+            const auto arm = y2ktoy::metronomeArm (cf, simT * beatHz);
+            const auto pivot = arm.pivot;
+            const auto pendX = arm.weight.x;
+            const auto pendY = arm.weight.y;
             const juce::Colour c1 = PinkXP::sel;
             const juce::Colour c2 = PinkXP::accent2;
             const float beatFrac  = std::fmod (simT * beatHz, 1.0f);
@@ -96,6 +97,11 @@ namespace
                 y2ktoy::drawSkinSegment (g, skin, pivot, { pendX, pendY }, c1, c2, fade * 0.78f, 0xB9A1u);
                 y2ktoy::drawSkinNode (g, skin, pendX, pendY, 4.0f, c2, fade, phase);
             }
+            g.setColour (c1.withMultipliedAlpha (fade));
+            g.fillRect (pivot.x - 6.f, pivot.y + 2.f, 12.f, 2.f);
+            g.fillEllipse (pivot.x - 3.f, pivot.y - 3.f, 6.f, 6.f);
+            g.setColour (c2.withMultipliedAlpha (fade));
+            g.fillEllipse (pivot.x - 1.f, pivot.y - 1.f, 2.f, 2.f);
         }
 
         juce::Rectangle<float> getBounds() const override { return col.toFloat(); }
