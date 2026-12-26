@@ -31,8 +31,11 @@ namespace y2k::test
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         const auto hub = std::make_unique<AnalyserHub>();
         hub->prepare (rate, block);
+        hub->setExternalFrameClock (true);
+        hub->startFrameDispatcher (60);
         VuMeterModule vu (*hub);
         SpectrumModule spectrum (*hub);
+        spectrum.setGlHostAvailable (false);
         for (auto* module : { static_cast<ModulePanel*> (&vu), static_cast<ModulePanel*> (&spectrum) })
         {
             module->setSize (width, height);
@@ -94,12 +97,23 @@ namespace y2k::test
                     }
                     hub->pushStereo (left.data(), right.data(), block);
                     clockSec += block / rate;
-                    if (n % 2 == 1) hub->dispatchFrameNow (clockSec);
+                    if (n % 2 == 1)
+                    {
+                        hub->dispatchFrameNow (clockSec);
+                        const auto frame = hub->getLatestFrame();
+                        if (! frame) return false;
+                        // The normal fan-out skips components without a visible
+                        // native peer. Feed the real analysis frame offscreen.
+                        vu.onFrame (*frame);
+                        spectrum.onFrame (*frame);
+                    }
                 }
+                const auto last = hub->getLatestFrame();
+                return last && ! last->oscSilent && ! last->spectrumSilent;
             };
-            drive (true);
+            if (! drive (true)) ++failures;
             const auto prior = paint();
-            drive (false);
+            if (! drive (false)) ++failures;
             const auto img = paint();
             int changed = 0;
             for (int y = 40; y < height + 5; y += 2)
@@ -111,6 +125,7 @@ namespace y2k::test
             if (changed < 50 || ! saved) ++failures;
             std::cout << shot.filename << " changed VU samples=" << changed << " saved=" << saved << "\n";
         }
+        hub->stopFrameDispatcher();
         return failures == 0 ? 0 : 1;
     }
 }
