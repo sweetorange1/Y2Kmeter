@@ -91,6 +91,49 @@ namespace
         return typeStr == "virtuPet" || typeStr.equalsIgnoreCase ("virtupet");
     }
 
+    // v1 allows 12 key/value pairs per module. Keep the legacy VU properties
+    // (including palette and toy options) and group the extra single-digit
+    // selectors in one optional value. Older readers skip this unknown key.
+    struct VuOption { const char* key; int maximum; };
+    constexpr VuOption vuOptions[] {
+        { "barDialStyle", 4 }, { "barDensity", 2 }, { "barFinish", 2 },
+        { "channels", 3 }, { "scaleRange", 3 }, { "showLed", 1 },
+        { "showReadout", 1 }, { "needleShape", 2 }, { "backlight", 1 }
+    };
+    constexpr const char* vuDisplayKey = "vuDisplay1";
+    constexpr const char* vuCaptions[] { "vcdLineL", "vcdLineR" };
+
+    juce::String encodeVuDisplay (const juce::ValueTree& state)
+    {
+        juce::String digits;
+        bool present = false;
+        for (auto option : vuOptions)
+        {
+            const int n = (int) state.getProperty (option.key, -1);
+            if (n < 0 || n > option.maximum) digits += "-";
+            else { digits += juce::String (n); present = true; }
+        }
+        return present ? digits : juce::String {};
+    }
+
+    void decodeVuDisplay (juce::ValueTree& state, const juce::String& digits)
+    {
+        if (digits.length() != (int) std::size (vuOptions)) return;
+        int i = 0;
+        for (auto option : vuOptions)
+        {
+            const int n = (int) digits[i++] - '0';
+            if (n >= 0 && n <= option.maximum) state.setProperty (option.key, n, nullptr);
+        }
+    }
+
+    juce::String vuCaption (const juce::String& value)
+    {
+        // Match the editor's sixteen-character limit. Even 16 four-byte
+        // characters fit in kMaxStateValBytes without cutting a glyph.
+        return value.substring (0, 16).replaceCharacters ("\t\n\r", "   ").trim();
+    }
+
     bool isSafeVisualStatePropKey (const juce::String& key)
     {
         static const std::unordered_set<std::string> kAllowed = {
@@ -644,7 +687,11 @@ namespace
                     {
                         const auto k = r.shortStr (kMaxStateKeyBytes);
                         const auto v = r.shortStr (kMaxStateValBytes);
-                        if (isSafeVisualStatePropKey (k))
+                        if (typeStr == "vu_meter" && k == vuDisplayKey)
+                            decodeVuDisplay (stateTree, v);
+                        else if (typeStr == "vu_meter" && (k == vuCaptions[0] || k == vuCaptions[1]))
+                            stateTree.setProperty (juce::Identifier (k), vuCaption (v), nullptr);
+                        else if (isSafeVisualStatePropKey (k))
                         {
                             if (k == "presetFileName" && ! isSafeMilkdropPresetFileName (v))
                                 continue;
@@ -1031,9 +1078,22 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
 
             // Collect compact allowlisted visual state props
             std::vector<std::pair<juce::String, juce::String>> props;
-            const auto st = m.getChildWithName ("state");
+            const auto rawState = m.getChildWithName ("state");
+            const auto st = typeStr == "vu_meter" ? sanitizeModuleStateForShare (typeStr, rawState) : rawState;
             if (st.isValid())
             {
+                if (typeStr == "vu_meter")
+                {
+                    const auto display = encodeVuDisplay (st);
+                    if (display.isNotEmpty()) props.emplace_back (vuDisplayKey, display);
+                    // Only the two user-authored meter labels may leave this
+                    // module. Never copy live track metadata or a local path.
+                    for (auto caption : vuCaptions)
+                    {
+                        const auto value = vuCaption (st.getProperty (caption).toString());
+                        if (value.isNotEmpty()) props.emplace_back (caption, value);
+                    }
+                }
                 for (int p = 0; p < st.getNumProperties() && (int) props.size() < kMaxStatePropsPerMod; ++p)
                 {
                     const auto k = st.getPropertyName (p).toString();

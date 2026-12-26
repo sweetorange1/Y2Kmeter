@@ -27,6 +27,7 @@
 #include "source/ui/UiPrefs.h"
 #include "source/ui/ShareCardDialog.h"
 #include "source/ui/WinWicImageLoader.h"
+#include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -153,6 +154,62 @@ namespace
         return pkg;
     }
 
+    void testVuShortCode()
+    {
+        using namespace y2k::preset;
+        auto pkg = makeRichSamplePackage();
+        pkg.theme.skinId = (int) PinkXP::SkinId::midnightVCD;
+        pkg.theme.backdropHint = "normal";
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (48000.0, 512);
+        hub->setExternalFrameClock (true);
+        VuMeterModule meter (*hub);
+        meter.setParamValue ("meterType", 1);
+        meter.setParamValue ("barDialStyle", 1);
+        meter.setParamValue ("barFinish", 2);
+        meter.setParamValue ("barDensity", 2);
+        meter.setParamValue ("channels", 1);
+        meter.setParamValue ("showReadout", 0);
+        meter.setParamValue ("scaleRange", 2);
+        const auto left = juce::String::fromUTF8 ("左声道 最高电平");
+        const auto right = juce::String::fromUTF8 ("右声道 123456789012");
+        meter.setParamText ("vcdLineL", left);
+        meter.setParamText ("vcdLineR", right);
+        auto state = meter.saveModuleSpecificState();
+        state.setProperty ("toyEmojiBurst", true, nullptr);
+        auto vu = pkg.layoutTree.getChildWithProperty ("type", "vu_meter");
+        vu.appendChild (state, nullptr);
+        const auto encoded = encodeDeskShortCode (pkg);
+        const auto decoded = decodeDeskShortCode (encoded.code);
+        const auto restored = decoded.package.layoutTree.getChildWithProperty ("type", "vu_meter")
+                                                   .getChildWithName ("state");
+        expect (encoded.ok && decoded.isValid() && restored.isValid() && decoded.package.theme.skinId == 10
+                && restored.hasProperty ("toyEmojiBurst") && restored.hasProperty ("ballistics"),
+                "VU labels fit the v1 property limit without displacing the legacy state");
+        VuMeterModule imported (*hub);
+        imported.restoreModuleSpecificState (restored);
+        expect (imported.getMeterType() == VuMeterModule::MeterType::bar
+                && imported.getBarDialStyle() == VuMeterModule::BarDialStyle::ledBlocks
+                && imported.getBarFinish() == VuMeterModule::BarFinish::glow
+                && imported.getBarDensity() == VuMeterModule::BarDensity::fine
+                && imported.getChannelMode() == VuMeterModule::ChannelMode::stereo
+                && ! imported.isReadoutEnabled() && imported.getScaleRange() == VuMeterModule::ScaleRange::r48
+                && imported.getParamText ("vcdLineL") == left && imported.getParamText ("vcdLineR") == right,
+                "Imported VCD meter preserves both localized captions and bar controls");
+
+        // Compare the actual wire strings, so a decode-only filter cannot
+        // conceal a path or private metadata sent in a shared short code.
+        state.removeProperty ("vcdLineR", nullptr);
+        const auto withoutPrivateData = encodeDeskShortCode (pkg);
+        state.setProperty ("vcdLineR", "C:/Users/demo", nullptr);
+        state.setProperty ("liveArtist", "Private artist", nullptr);
+        auto spectrumState = juce::ValueTree ("state");
+        spectrumState.setProperty ("vcdLineL", "Not a VU label", nullptr);
+        pkg.layoutTree.getChildWithProperty ("type", "spectrum").appendChild (spectrumState, nullptr);
+        expect (withoutPrivateData.ok && encodeDeskShortCode (pkg).code == withoutPrivateData.code,
+                "Only meter captions are shared, without local paths or metadata on other modules");
+    }
+
     void testShortCodeCodecAndExtraction()
     {
         auto pkg = makeRichSamplePackage();
@@ -250,7 +307,16 @@ namespace
                     && pixelRoundTrip.package.theme.skinId == 8 && pixelRoundTrip.package.theme.skinVariant == -1
                     && pixelRoundTrip.package.theme.followThemeIcon == 0,
                 "Pixel Classic uses ID 8 and keeps the icon preference without a variant suffix");
-        for (const auto id : { 7, 9 })
+        for (int id = 9; id <= 14; ++id)
+        {
+            pixel.theme.skinId = id;
+            pixel.theme.skinVariant = 1;
+            const auto recovered = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (pixel).code);
+            expect (recovered.isValid() && recovered.package.theme.includeSkin && recovered.package.theme.skinId == id
+                     && recovered.package.theme.skinVariant == -1 && recovered.package.theme.followThemeIcon == 0,
+                    "New finishes preserve IDs and manual icons without a variant suffix");
+        }
+        for (const auto id : { 7, 15, 30 })
         {
             pixel.theme.skinId = id;
             const auto ignored = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (pixel).code);
@@ -1827,6 +1893,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     testShortCodeCodecAndExtraction();
+    testVuShortCode();
     testZipPackUnpackAndSecurity();
     testDualSourceFacadeIsolation();
     testRealWebWorkshopBackendNoDeadlockAndLifecycle();
