@@ -1,9 +1,9 @@
 // ============================================================================
 // tests/toybox_orthogonal_matrix_test.cpp
-//   All-Module x 15-Style (22 x 15 = 330) Orthogonal Toybox Click Interaction,
+//   All-Module x All-Style Orthogonal Toybox Click Interaction,
 //   Hold-Read Decoupling, Universal Settings Toggle & Floating Z-Order Suite:
 //
-//   M1: All 22 ModulePanel classes x 15 appearances, with the same palette.
+//   M1: All current ModulePanel classes x 15 appearances, with the same palette.
 //      Step the actual module actors to t = 0.12s, then hash the isolated
 //      overlay. The 13 families must stay distinct even without the extra
 //      Windows drag marquee. Classic and Luna share a motion model, as
@@ -13,7 +13,7 @@
 //      contact-sheet and timing pass. No editor, device or native window.
 //
 //   M2 [Hard Law #3 - Universal Default-ON Per-Module Settings Toggle]:
-//      Verifies all 22 modules default to isToyInteractionEnabled() == true,
+//      Verifies all modules default to isToyInteractionEnabled() == true,
 //      toggle OFF clears active actors & blocks clicks, toggle ON restores
 //      clicks, ValueTree savePersistentState/restorePersistentState round-trips
 //      false <-> true, Spectrogram3D exposes separate "Toybox interaction" &
@@ -92,6 +92,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <string>
@@ -231,7 +232,7 @@ struct ModuleSpec
     const char* name;
 };
 
-constexpr std::array<ModuleSpec, 22> kAll22Modules {{
+constexpr ModuleSpec kModules[] {
     { ModuleType::loudness,      "Loudness"      },
     { ModuleType::oscilloscope,  "Oscilloscope"  },
     { ModuleType::spectrum,      "Spectrum"      },
@@ -254,7 +255,35 @@ constexpr std::array<ModuleSpec, 22> kAll22Modules {{
     { ModuleType::visualStage,   "VisualStage"   },
     { ModuleType::winampPlayer,  "Winamp"        },
     { ModuleType::trackCard,     "TrackCard"     },
-}};
+};
+constexpr int kModuleCount = (int) std::size (kModules);
+
+void checkModuleCoverage (const ModuleWorkspace& workspace)
+{
+    // The standalone editor registers the full Add menu, including detached
+    // panels. canAddType() would hide singletons already open in this layout.
+    // Resolve saved-layout aliases through the same migration as createModule().
+    std::set<ModuleType> registered;
+    for (const auto type : workspace.getAvailableModuleTypesForTest())
+    {
+        juce::ValueTree seed;
+        registered.insert (resolveRetiredModuleType (type, seed));
+    }
+
+    std::set<ModuleType> fixtures;
+    for (const auto& spec : kModules)
+        fixtures.insert (spec.type);
+    check (fixtures.size() == std::size (kModules), "M0.1 Toybox module fixtures are unique");
+
+    juce::StringArray missing;
+    for (const auto type : registered)
+        if (fixtures.count (type) == 0)
+            missing.add (moduleTypeToString (type) + " (#" + juce::String ((int) type) + ")");
+    check (! registered.empty() && missing.isEmpty(),
+           "M0.2 Every registered panel has a Toybox module x skin fixture",
+           registered.empty() ? juce::String ("Empty standalone Add menu")
+                              : "Add to kModules and createModuleInstance: " + missing.joinIntoString (", "));
+}
 
 struct ToyStyle
 {
@@ -643,11 +672,12 @@ void testDeviceOrbsAndRoles()
     PinkXP::applyTheme (oldTheme);
 }
 
-// M1: 22 Modules x 15 Styles = 330 Pixel-Distinct Orthogonality Gate
+// M1: Module x style pixel-distinct orthogonality gate
 // ============================================================================
 void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
 {
-    std::cout << "\n=== M1: 22 Modules x 15 Styles = 330 Pixel-Distinct Orthogonal Click Effects ===\n";
+    std::cout << "\n=== M1: " << kModuleCount << " Modules x " << kStyles.size() << " Styles = "
+              << kModuleCount * kStyles.size() << " Pixel-Distinct Orthogonal Click Effects ===\n";
 
     // Pin a single ThemeId so palette differences cannot supply the signature.
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
@@ -662,7 +692,7 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
     bool allIdleCleanAfterTtl = true;
     juce::String firstFail;
 
-    for (const auto& ms : kAll22Modules)
+    for (const auto& ms : kModules)
     {
         // Resolve a single shared click coordinate on a reference instance first.
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
@@ -782,16 +812,17 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
         }
     }
 
-    check (totalCellsNonEmpty == (int) (kAll22Modules.size() * kStyles.size()),
-           "M1.1 All 330 (22 Modules x 15 Styles) click effects spawn & render non-empty overlay pixels",
+    check (totalCellsNonEmpty == kModuleCount * (int) kStyles.size(),
+           "M1.1 All module x style click effects spawn & render non-empty overlay pixels",
            firstFail);
-    check (modulesDistinct == 22,
-           "M1.2 All 22 Modules produce 13/13 distinct overlay hashes under a fixed ThemeId",
-           "distinctModules=" + juce::String (modulesDistinct) + "/22 " + firstFail);
+    check (modulesDistinct == kModuleCount,
+           "M1.2 Every module produces distinct skin overlay hashes under a fixed ThemeId",
+           "distinctModules=" + juce::String (modulesDistinct) + "/" + juce::String (kModuleCount) + " " + firstFail);
     check (allIdleCleanAfterTtl,
-           "M1.3 All 330 (Module x Skin) actors expire cleanly to 0 idle actors after TTL",
+           "M1.3 All module x skin actors expire cleanly to 0 idle actors after TTL",
            firstFail);
-    check (uncalibratedDrags == 40, "M1.4 Other 20 modules on both desktops omit uncalibrated drag units", firstFail);
+    check (uncalibratedDrags == (kModuleCount - 2) * 2,
+           "M1.4 All except spectrum and waveform omit uncalibrated drag units on both desktops", firstFail);
 }
 
 // ============================================================================
@@ -1037,24 +1068,24 @@ void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
 // ============================================================================
 void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)
 {
-    std::cout << "\n=== M2: Universal 22-Module Default-ON Settings Toggle, Native Menus & Persistence ===\n";
+    std::cout << "\n=== M2: Universal Default-ON Settings Toggle, Native Menus & Persistence ===\n";
 
     PinkXP::applySkin (PinkXP::SkinId::pinkXP);
     PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
 
-    bool all22DefaultOn      = true;
-    bool all22ToggleAndSave  = true;
+    bool allDefaultOn      = true;
+    bool allToggleAndSave  = true;
     juce::String failDetail;
 
-    for (const auto& ms : kAll22Modules)
+    for (const auto& ms : kModules)
     {
         auto mod = createModuleInstance (ms.type, hub);
-        if (mod == nullptr) { all22DefaultOn = false; break; }
+        if (mod == nullptr) { allDefaultOn = false; break; }
         warmModuleLayoutAndTelemetry (*mod);
 
         if (! mod->isToyInteractionEnabled())
         {
-            all22DefaultOn = false;
+            allDefaultOn = false;
             if (failDetail.isEmpty()) failDetail = juce::String (ms.name) + " default OFF";
         }
 
@@ -1089,7 +1120,7 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
 
         if (! (acceptedWhenOn && blockedWhenOff && restoredOffOk && restoredOnOk))
         {
-            all22ToggleAndSave = false;
+            allToggleAndSave = false;
             if (failDetail.isEmpty())
                 failDetail = juce::String (ms.name)
                            + " on=" + juce::String ((int) acceptedWhenOn)
@@ -1099,9 +1130,9 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         }
     }
 
-    check (all22DefaultOn, "M2.1 All 22 modules default to Toybox interaction = ON (true)", failDetail);
-    check (all22ToggleAndSave,
-           "M2.2 All 22 modules clear actors & block clicks when OFF, re-enable when ON, and round-trip ValueTree persistence",
+    check (allDefaultOn, "M2.1 All modules default to Toybox interaction = ON (true)", failDetail);
+    check (allToggleAndSave,
+           "M2.2 All modules clear actors & block clicks when OFF, re-enable when ON, and round-trip ValueTree persistence",
            failDetail);
 
     // Verify Spectrogram3D exposes BOTH canonical kParamToyInteract ("Toybox interaction") AND independent "viewDrag"
@@ -1411,7 +1442,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
 {
     std::cout << "\n=== M5: 120Hz pinkXP Smoothness, Spectrogram Waterfall Lock & StereoMap PAN L/C/R Probe ===\n";
 
-    // 1. 120Hz pinkXP Zero-Frame-Skip Smoothness across all 22 modules:
+    // 1. 120Hz animation across all modules:
     //    Stepping 12 consecutive 120Hz ticks (dt = 1/120s = 8.333ms) must advance smooth float physics
     //    on every display frame without 24-28Hz quantized clock skipping or multi-frame stalls.
     for (const auto& style : kStyles)
@@ -1423,7 +1454,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
         int smoothModulesCount = 0;
         juce::String smoothFail;
 
-        for (const auto& ms : kAll22Modules)
+        for (const auto& ms : kModules)
         {
             auto mod = createModuleInstance (ms.type, hub);
             if (mod == nullptr) continue;
@@ -1469,9 +1500,9 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
             }
         }
 
-        check (smoothModulesCount == 22,
-               "M5.1 All 22 modules animate smoothly at 120Hz under " + juce::String (style.name),
-               "smooth=" + juce::String (smoothModulesCount) + "/22 " + smoothFail);
+        check (smoothModulesCount == kModuleCount,
+               "M5.1 All modules animate smoothly at 120Hz under " + juce::String (style.name),
+               "smooth=" + juce::String (smoothModulesCount) + "/" + juce::String (kModuleCount) + " " + smoothFail);
     }
 
     // 2a. SpectrogramBuoyActor closed-loop waterfall odometer lock.
@@ -1698,6 +1729,7 @@ int main()
             ed->resized();
             ToyDirector testDirector (*ed, *ed->getWorkspace(), proc.getAnalyserHub());
 
+            checkModuleCoverage (*ed->getWorkspace());
             testDeviceOrbsAndRoles();
             testM1AllModulesByStyle (proc.getAnalyserHub(), testDirector);
             testDesktopToyGestures (proc.getAnalyserHub(), testDirector);
@@ -1710,7 +1742,7 @@ int main()
         }
     }
 
-    std::cout << "\n=== TOYBOX 22x15 ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
+    std::cout << "\n=== TOYBOX " << kModuleCount << "x" << kStyles.size() << " ORTHOGONAL MATRIX SUMMARY: passed=" << gPasses
               << " failed=" << gFailures << " ===\n";
     if (gFailures > 0)
     {
