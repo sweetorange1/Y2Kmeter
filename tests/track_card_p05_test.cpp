@@ -39,6 +39,7 @@
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "millennium_meter_shots.h"
 
 #include <atomic>
 #include <cmath>
@@ -2775,6 +2776,9 @@ void testV373IterationRequirements()
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto sixShots = juce::SystemStats::getEnvironmentVariable ("Y2KM_SIX_SHOTS", {});
+    if (sixShots.isNotEmpty())
+        return y2k::test::renderMillenniumMeters (juce::File (sixShots));
 
     juce::File dumpDir;
     juce::File galleryDir;

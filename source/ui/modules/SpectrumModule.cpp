@@ -1,4 +1,5 @@
 #include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/modules/MillenniumDolphin.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -1961,23 +1962,137 @@ void SpectrumModule::computeBandLevels (std::vector<float>& outMainDb,
 
     if (outPeakDb != nullptr)
     {
-        *outPeakDb = outMainDb;
         if (peakHoldEnabled && (int) peakDb.size() == N)
-        {
-            std::vector<float> tmpPeak ((size_t) numBands, floorDb);
-            aggregateSeries (peakDb, smoothedHz, tmpPeak);
-            for (int b = 0; b < numBands; ++b)
-                (*outPeakDb)[(size_t) b] = juce::jmax ((*outPeakDb)[(size_t) b], tmpPeak[(size_t) b]);
-        }
-        if ((int) barPeakDb.size() == numBands)
-        {
-            for (int b = 0; b < numBands; ++b)
-                (*outPeakDb)[(size_t) b] = juce::jmax ((*outPeakDb)[(size_t) b], barPeakDb[(size_t) b]);
-        }
+            aggregateSeries (peakDb, smoothedHz, *outPeakDb);
+        const bool useBars = (fillStyle == FillStyle::bars || fillStyle == FillStyle::led)
+                          && (int) barPeakDb.size() == numBands;
+        for (size_t b = 0; b < outPeakDb->size(); ++b)
+            (*outPeakDb)[b] = juce::jmax ((*outPeakDb)[b], outMainDb[b],
+                                          useBars ? barPeakDb[b] : floorDb);
     }
 
     if (outSecondaryDb != nullptr && hasSecondaryCurve() && (int) secondaryDb.size() >= 2)
         aggregateSeries (secondaryDb, secondaryHz, *outSecondaryDb);
+}
+
+bool SpectrumModule::usesDeckOrTicket() const noexcept
+{
+    const auto skin = PinkXP::getCurrentSkin();
+    return (skin == PinkXP::SkinId::dolphinDeck || skin == PinkXP::SkinId::basementRave)
+        && (fillStyle == FillStyle::energy || fillStyle == FillStyle::bars || fillStyle == FillStyle::led);
+}
+
+// Identical integer geometry on the GL and software/export paths. Keep the real
+// frequency scale, dB range, secondary curve, hover and peak state in control.
+template <typename Fill>
+void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) const
+{
+    if (inner.isEmpty()) return;
+    const bool deck = PinkXP::getCurrentSkin() == PinkXP::SkinId::dolphinDeck;
+    const bool theme = colorMap == ColorMap::theme;
+    const bool bare = PinkXP::shouldHideModuleBackplate();
+    const int w = inner.getWidth(), h = inner.getHeight();
+    const int bottom = inner.getBottom();
+    const auto bg = PinkXP::content;
+    const auto primary = theme ? PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f)
+                               : sampleEnergyPalette (0.90f);
+    const auto cap = theme ? PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.5f)
+                           : sampleEnergyPalette (1.0f);
+    const auto norm = [this] (float db)
+    {
+        return juce::jlimit (0.0f, 1.0f, (db - floorDb) / juce::jmax (1.0f, ceilDb - floorDb));
+    };
+    const auto midTone = theme ? primary.withRotatedHue (0.090f) : sampleEnergyPalette (0.54f);
+    const auto lowTone = theme ? primary.withRotatedHue (0.143f) : sampleEnergyPalette (0.28f);
+    const bool segmented = fillStyle == FillStyle::led || (deck && fillStyle == FillStyle::energy);
+    const int steps = juce::jlimit (2, fillStyle == FillStyle::led ? 36 : 22, h / 5);
+    const int n = getBarBandCount();
+    computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
+
+    if (deck && ! bare && w >= 90 && h >= 40)
+    {
+        // The bass comes from actual Hz, not a fixed percentage of the bins.
+        // Use the decaying FFT envelope directly, with no timer or synthetic beat.
+        float bass = 0.0f;
+        const size_t count = smoothedDb.size();
+        if (count > 1 && activeMinFreqHz() < 150.0f)
+        {
+            const float limit = unitOfHz (150.0f);
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (smoothedHz.size() == count ? smoothedHz[i] > 150.0f
+                                               : (float) i > limit * (float) (count - 1)) break;
+                bass = juce::jmax (bass, norm (smoothedDb[i]));
+                if (hasSecondaryCurve() && secondaryDb.size() == count)
+                    bass = juce::jmax (bass, norm (secondaryDb[i]));
+            }
+        }
+        const int size = juce::jlimit (1, 6, juce::jmin (w / 126, h / 42));
+        const float jump = juce::jlimit (0.0f, 1.0f, (bass - 0.23f) * 1.65f);
+        const int y = inner.getY() + 2 + juce::roundToInt ((1.0f - jump) * 0.45f * (h - 16 * size));
+        const int x = inner.getCentreX() - 14 * size;
+        y2k::millennium::dolphinRuns ({ x, y, 28 * size, 16 * size }, primary, midTone, fill);
+        for (int side : { -1, 1 })
+        {
+            const int sx = inner.getCentreX() + 19 * size * side;
+            const int sy = y + (side < 0 ? 9 : 5) * size;
+            fill ({ sx - size, sy, 2 * size + 1, 1 }, primary);
+            fill ({ sx, sy - size, 1, 2 * size + 1 }, primary);
+        }
+    }
+
+    const bool sockets = segmented && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides();
+    const auto off = bg.interpolatedWith (midTone, 0.13f);
+    const int groupCount = juce::jmin (n, w);
+    for (int i = 0; i < groupCount; ++i)
+    {
+        const int start = i * n / groupCount;
+        const int end = (i + 1) * n / groupCount;
+        float level = 0.0f, peak = 0.0f;
+        for (int band = start; band < end; ++band)
+        {
+            level = juce::jmax (level, norm (bandLevelScratch_[(size_t) band]));
+            if (peakHoldEnabled)
+                peak = juce::jmax (peak, norm (bandPeakScratch_[(size_t) band]));
+        }
+        const int x = inner.getX() + i * w / groupCount;
+        const int pitch = inner.getX() + (i + 1) * w / groupCount - x;
+        // Width variation is confined to the gap. The barcode never shifts
+        // adjacent FFT bands or rescales their heights.
+        static constexpr int gaps[] { 2, 5, 1, 1, 4, 3, 6, 2, 1, 4, 1, 3, 5 };
+        const int gap = pitch <= 2 ? 0 : juce::jmax (1, deck ? pitch / 6 : pitch * gaps[i % 13] / 9);
+        const int width = pitch - gap;
+        const float contrast = fillStyle == FillStyle::energy ? std::pow (level, energyContrast) : level;
+        const auto ink = ghostTint (theme ? primary : sampleEnergyPalette (0.16f + 0.84f * contrast), PinkXP::sel);
+        const int top = bottom - juce::roundToInt (level * h);
+        if (segmented)
+        {
+            const int lit = juce::roundToInt (steps * level);
+            for (int k = 0; k < (sockets ? steps : lit); ++k)
+            {
+                const int y = bottom - (k + 1) * h / steps;
+                const int cellH = juce::jmax (1, bottom - k * h / steps - y - 1);
+                if (k >= lit && deck && y < inner.getY() + h / 2) continue;
+                const float t = (float) k / steps;
+                const auto c = k >= lit ? off : ! deck ? ink
+                             : t < 0.18f ? lowTone : t < 0.40f ? midTone : ink;
+                fill ({ x, y, width, cellH }, c);
+            }
+        }
+        else if (top < bottom)
+        {
+            const auto colour = ! deck && theme && fillStyle == FillStyle::energy
+                              ? bg.interpolatedWith (ink, 0.76f + 0.24f * contrast) : ink;
+            fill ({ x, top, width, bottom - top }, colour);
+        }
+        if (top < bottom)
+            fill ({ x, top, width, juce::jmin (bottom - top, h >= 110 ? 2 : 1) }, cap);
+        if (peakHoldEnabled && peak > 0.0f)
+        {
+            const int y = juce::jlimit (inner.getY(), bottom - 2, bottom - juce::roundToInt (peak * h));
+            fill ({ x, y, width, 2 }, cap);
+        }
+    }
 }
 
 // ----------------------------------------------------------
@@ -2095,6 +2210,16 @@ void SpectrumModule::buildGlSnapshot()
 
     snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
+    const bool hardwareBands = usesDeckOrTicket();
+    if (hardwareBands)
+    {
+        ensureEnergyLut();
+        drawDeckOrTicket (inner, [&] (juce::Rectangle<int> r, juce::Colour c)
+        {
+            appendQuad (snap->vertices, r.toFloat(), c);
+        });
+    }
+
     if (N <= 1)
     {
         const int bgVerts = (int) (snap->vertices.size() / 6);
@@ -2116,9 +2241,9 @@ void SpectrumModule::buildGlSnapshot()
     const bool isBarsMode   = (fillStyle == FillStyle::bars);
     const bool isLedMode    = (fillStyle == FillStyle::led);
     const bool isGlowMode   = (fillStyle == FillStyle::glow);
-    const bool isEnergyMode = (fillStyle == FillStyle::energy);
+    const bool isEnergyMode = (fillStyle == FillStyle::energy && ! hardwareBands);
     const bool isMirrorMode = (fillStyle == FillStyle::mirror);
-    const bool isBandMode   = (isBarsMode || isLedMode);
+    const bool isBandMode   = (isBarsMode || isLedMode || hardwareBands);
     const bool wantsFill    = (channelMode == ChannelMode::mid)
                               && (fillStyle == FillStyle::fill || fillStyle == FillStyle::glow);
 
@@ -2395,7 +2520,7 @@ void SpectrumModule::buildGlSnapshot()
             }
         }
     }
-    else if (isBarsMode)
+    else if (isBarsMode && ! hardwareBands)
     {
         // 专业频段柱形图（经由 appendStyledBarCell 耦合 7 种皮肤材质；浮空峰帽严格受 peakHoldEnabled 门控）
         computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
@@ -2457,7 +2582,7 @@ void SpectrumModule::buildGlSnapshot()
             }
         }
     }
-    else if (isLedMode)
+    else if (isLedMode && ! hardwareBands)
     {
         // 分格 LED 砖柱分析仪（经由 appendStyledBarCell 耦合 7 种皮肤材质；Pixel XP 锐利 0px + 1px 左上高光 + 1px 隙）
         computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
@@ -2708,7 +2833,7 @@ void SpectrumModule::buildGlSnapshot()
     }
 
     // ---- 4) Sharper：重分配谱线（柱形图 / LED 砖柱模式下不显示锐化谱线）----
-    if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
+    if (sharpEnabled && ! isBarsMode && ! isLedMode && ! sharpLines.empty())
     {
         const float yBotF = (float) inner.getBottom();
         const bool forceDual   = (colorMap == ColorMap::dualAccent);
@@ -3018,10 +3143,19 @@ void SpectrumModule::drawGrid(juce::Graphics& g, juce::Rectangle<int> canvas) co
 void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
     const int N = (int) smoothedDb.size();
-    if (N <= 1) return;
-
     auto inner = canvas.reduced(2);
     if (inner.getWidth() <= 2) return;
+    const bool hardwareBands = usesDeckOrTicket();
+    if (hardwareBands)
+    {
+        ensureEnergyLut();
+        drawDeckOrTicket (inner, [&g] (juce::Rectangle<int> r, juce::Colour c)
+        {
+            g.setColour (c);
+            g.fillRect (r);
+        });
+    }
+    if (N <= 1) return;
 
     const auto& tokens = PinkXP::getSkinTokens();
     const bool snapPx  = tokens.pixelSnapped;
@@ -3121,9 +3255,9 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     const bool isBarsMode   = (fillStyle == FillStyle::bars);
     const bool isLedMode    = (fillStyle == FillStyle::led);
     const bool isGlowMode   = (fillStyle == FillStyle::glow);
-    const bool isEnergyMode = (fillStyle == FillStyle::energy);
+    const bool isEnergyMode = (fillStyle == FillStyle::energy && ! hardwareBands);
     const bool isMirrorMode = (fillStyle == FillStyle::mirror);
-    const bool isBandMode   = (isBarsMode || isLedMode);
+    const bool isBandMode   = (isBarsMode || isLedMode || hardwareBands);
     const bool wantsFill    = (channelMode == ChannelMode::mid)
                               && (fillStyle == FillStyle::fill || fillStyle == FillStyle::glow);
 
@@ -3397,7 +3531,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                 g.drawImage (energyCpuCache_, inner.getX(), inner.getY(), iw, ih, 0, 0, cw, ch, false);
         }
     }
-    else if (isBarsMode)
+    else if (isBarsMode && ! hardwareBands)
     {
         computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
         const int   numBands = getBarBandCount();
@@ -3456,7 +3590,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
             }
         }
     }
-    else if (isLedMode)
+    else if (isLedMode && ! hardwareBands)
     {
         computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
         const int   numBands = getBarBandCount();
@@ -3754,7 +3888,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     }
 
     // 4) Sharper：重分配谱线（柱形图 / LED 砖柱模式下不显示锐化谱线）
-    if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
+    if (sharpEnabled && ! isBarsMode && ! isLedMode && ! sharpLines.empty())
     {
         const bool forceDual   = (colorMap == ColorMap::dualAccent);
         const bool useSecSharp = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());

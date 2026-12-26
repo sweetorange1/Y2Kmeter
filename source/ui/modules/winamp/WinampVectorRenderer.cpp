@@ -7,6 +7,7 @@
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/AcidMetal.h"
 
@@ -141,6 +142,7 @@ namespace
         bool isTransparent  = false;
         bool dualAccent     = false;
         bool activeFocus    = true;
+        bool millennium     = false;
 
         juce::Colour body;
         juce::Colour bodyDark;
@@ -287,6 +289,20 @@ namespace
         // original fallback and let makeCoverDeckPalette apply the archive's colours.
         if (state.coverUseWszTint)
             return p;
+
+        if (PinkXP::Millennium::enabled())
+        {
+            p.millennium = true;
+            p.titleBg = PinkXP::Millennium::titleBase();
+            p.titleInk = PinkXP::Millennium::titleInk();
+            p.tokens.useTextShadow = false;
+            p.lcdBg = PinkXP::content;
+            p.lcdPrimary = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, p.lcdBg, 5.0f);
+            p.lcdHot = PinkXP::Craft::readableAccentOn (PinkXP::accent2, p.lcdBg, 4.5f);
+            p.lcdGrid = p.lcdBg.interpolatedWith (p.lcdPrimary, 0.18f);
+            p.lcdText = PinkXP::readableInkOn (p.lcdBg);
+            return p;
+        }
 
         if (PinkXP::SignalChrome::enabled())
         {
@@ -471,6 +487,8 @@ namespace
             PinkXP::Liquid::drawDeckShell (g, r, titleBarH, p.body, p.activeFocus ? p.accent : p.body);
             return;
         }
+        if (p.millennium)
+            return PinkXP::Millennium::drawKey (g, r, p.body, PinkXP::Millennium::Relief::raised);
         if (p.paper())
         {
             g.setColour (PinkXP::desktop);
@@ -731,6 +749,16 @@ namespace
         const auto white = juce::Colours::white;
         const auto black = juce::Colours::black;
         const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
+
+        if (p.millennium)
+        {
+            PinkXP::Millennium::drawBand (g, tbRect, false, 0);
+            if (drawStripes)
+                for (auto band : { leftStripeBand, rightStripeBand })
+                    if (band.getWidth() >= 13 && band.getHeight() >= 9)
+                        PinkXP::Millennium::drawMark (g, band.reduced (1), p.titleInk, p.activeFocus);
+            return;
+        }
 
         if (p.paper())
         {
@@ -1023,6 +1051,9 @@ namespace
         const auto black = juce::Colours::black;
         const bool darkFill = (fill.getPerceivedBrightness() < 0.45f);
 
+        if (p.millennium)
+            return PinkXP::Millennium::drawKey (g, r, fill, PinkXP::Millennium::Relief::recessed);
+
         if (p.paper())
         {
             g.setColour (fill);
@@ -1236,6 +1267,10 @@ namespace
             return;
 
         juce::Graphics::ScopedSaveState ss (g);
+
+        if (p.millennium)
+            return PinkXP::Millennium::drawKey (g, r, pressed || active ? p.btnDown : hovered ? p.btnHover : p.btnBg,
+                pressed || active ? PinkXP::Millennium::Relief::pressed : PinkXP::Millennium::Relief::raised);
 
         if (isLiquidDeck (p))
         {

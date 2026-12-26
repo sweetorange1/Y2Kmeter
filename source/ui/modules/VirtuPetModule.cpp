@@ -1,5 +1,6 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -38,6 +39,8 @@ void drawKeyedPetCard (juce::Graphics& g,
         return;
 
     juce::Graphics::ScopedSaveState ss (g);
+    if (PinkXP::Millennium::enabled())
+        return PinkXP::Millennium::drawKey (g, rect, fill, PinkXP::Millennium::Relief::raised);
     const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
 
     switch (tokens.frameStyle)
@@ -164,6 +167,8 @@ void drawKeyedPetBadge (juce::Graphics& g,
         return;
 
     juce::Graphics::ScopedSaveState ss (g);
+    if (PinkXP::Millennium::enabled())
+        return PinkXP::Millennium::drawKey (g, rect, fill, PinkXP::Millennium::Relief::raised);
     switch (tokens.frameStyle)
     {
         case PinkXP::FrameStyle::pixelBevel:
@@ -268,6 +273,8 @@ void drawKeyedPetTrough (juce::Graphics& g,
         return;
 
     juce::Graphics::ScopedSaveState ss (g);
+    if (PinkXP::Millennium::enabled())
+        return PinkXP::Millennium::drawKey (g, rect, fill, PinkXP::Millennium::Relief::recessed);
     switch (tokens.frameStyle)
     {
         case PinkXP::FrameStyle::pixelBevel:
@@ -1900,6 +1907,9 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     g.fillRect (bubble.getX() + 2, bubble.getY() + 2, bubble.getWidth() - 4, 1);
                     g.fillRect (bubble.getX() + 2, bubble.getY() + 2, 1, bubble.getHeight() - 4);
                 }
+
+                if (PinkXP::Millennium::enabled() && ! interactiveBubbleIsClipAlert_)
+                    PinkXP::Millennium::drawFrame (g, bubble, bubbleFill, PinkXP::Millennium::Relief::raised);
 
                 if (drawTail)
                 {

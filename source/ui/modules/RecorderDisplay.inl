@@ -1,5 +1,7 @@
 // Private vector drawing for the four recorder faces. The display works in
 // local design coordinates. Hit testing and transport layout stay in the panel.
+#include "source/ui/Millennium.h"
+
 namespace
 {
 namespace recface
@@ -47,12 +49,19 @@ namespace recface
 
     void roundBox (Graphics& g, Box r, float radius, Ink col)
     {
+        if (PinkXP::Millennium::enabled()) return rect (g, r, col);
         g.setColour (col);
         g.fillRoundedRectangle (r.toFloat (), radius);
     }
 
     void gradBox (Graphics& g, Box r, float radius, Ink a, Ink b)
     {
+        if (PinkXP::Millennium::enabled())
+        {
+            rect (g, r, b);
+            if (r.getHeight() > 2) rect (g, r.withHeight (1), a);
+            return;
+        }
         g.setGradientFill (ColourGradient::vertical (a, float (r.getY ()), b, float (r.getBottom ())));
         g.fillRoundedRectangle (r.toFloat (), radius);
     }
@@ -78,6 +87,8 @@ namespace recface
     void panel (Graphics& g, Box r, Ink bg, Ink top, Ink edgeCol)
     {
         const auto skin = PinkXP::getCurrentSkin ();
+        if (PinkXP::isMillenniumSkin (skin))
+            return PinkXP::Millennium::drawKey (g, r, bg, PinkXP::Millennium::Relief::recessed);
         if (skin == PinkXP::SkinId::crt || PinkXP::usesPixelBevel (skin))
         {
             rect (g, r, skin == PinkXP::SkinId::crt ? PinkXP::sel : mix (edgeCol, black, .63f));
@@ -579,12 +590,13 @@ namespace recface
     {
         using namespace PinkXP;
         const bool light = content.getPerceivedBrightness () > .48f;
-        const auto bg = mix (content, black, light ? .72f : .33f);
-        const auto signal = getCurrentSkin () == SkinId::neon ? accent2
+        const auto bg = Millennium::enabled() ? content : mix (content, black, light ? .72f : .33f);
+        const auto signal = Millennium::enabled() ? chartAnchor
+                            : getCurrentSkin () == SkinId::neon ? accent2
                             : Paper::enabled ()               ? Paper::accent ()
                                                               : mix (chartAnchor, white, .55f);
         const auto key = Craft::readableAccentOn (signal, bg, 4.5f);
-        const auto trace = mix (chartAnchor, hex (0xadc1e0), .30f);
+        const auto trace = Millennium::enabled() ? accent2 : mix (chartAnchor, hex (0xadc1e0), .30f);
         auto muted = Craft::readableAccentOn (mix (bg, trace, .79f), bg, 2.75f);
         if (getCurrentSkin () == SkinId::crt) muted = mix (bg, sel, .58f);
         if (!transparent) panel (g, r, bg, mix (content, black, light ? .84f : .56f), face);

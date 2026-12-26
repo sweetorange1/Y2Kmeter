@@ -1,5 +1,6 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Millennium.h"
 #include "source/diag/Y2KDiagLog.h"
 
 #include <array>
@@ -583,6 +584,48 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
         }
     };
 
+    if (PinkXP::Millennium::enabled())
+    {
+        // The same two-pixel recessed well as Millennium::drawFrame. Keep
+        // chart geometry and the size of the live GL aperture unchanged.
+        using Id = PinkXP::SkinId;
+        const auto skin = PinkXP::getCurrentSkin();
+        const auto key = PinkXP::Millennium::edgeInk (fill);
+        const auto shade = fill.interpolatedWith (key, 0.70f);
+        const auto aux = PinkXP::Craft::readableAccentOn (PinkXP::accent2, fill, 3.0f);
+        const float x = cr.getX(), y = cr.getY(), w = cr.getWidth(), h = cr.getHeight();
+        appendQuad (v, cr, fill);
+        appendBorder1px (cr, shade, 1.0f);
+        appendBorder1px (cr, key, 0.0f);
+        if (w < 8 || h < 8) return;
+        switch (skin)
+        {
+            case Id::blueberryMD:
+                appendQuad (v, { x + 2, y + h - 2, w - 4, 1 }, fill.brighter (0.48f));
+                for (float side : { x, x + w - 2 })
+                    appendQuad (v, { side, y + 3, 2, juce::jmin (6.f, h - 6) }, aux);
+                break;
+            case Id::midnightVCD:
+                appendQuad (v, { x + w - 2, y, 2, h }, key);
+                appendQuad (v, { x, y + h - 2, w, 2 }, aux);
+                break;
+            case Id::dolphinDeck:
+                appendBorder1px (cr, fill.darker (0.6f), 0.0f);
+                appendQuad (v, { x + 3, y + h - 2, w - 6, 1 }, aux);
+                break;
+            case Id::purikura:
+                appendBorder1px (cr, PinkXP::readableInkOn (fill), 0.0f);
+                appendQuad (v, { x + 1, y + h - 2, w - 2, 1 }, aux);
+                break;
+            case Id::basementRave:
+                appendBorder1px (cr, key, 1.0f);
+                if (w >= 18) appendQuad (v, { x + w - 8, y, 6, 2 }, aux);
+                break;
+            default: break;
+        }
+        return;
+    }
+
     switch (tokens.frameStyle)
     {
         case PinkXP::FrameStyle::chromaNone:
@@ -841,6 +884,43 @@ void GlDirectModuleBase::appendStyledBarCell (std::vector<float>& v,
 
     const auto& tokens = PinkXP::getSkinTokens();
     const float p = juce::jlimit (0.0f, 1.0f, pulse);
+
+    const auto skin = PinkXP::getCurrentSkin();
+    if (PinkXP::isMillenniumSkin (skin))
+    {
+        if (! lit && PinkXP::shouldHideModuleBackplate()) return;
+        if (! lit) col = col.withMultipliedAlpha (tokens.unlitCellAlpha);
+        const float x = rect.getX(), y = rect.getY(), w = rect.getWidth(), h = rect.getHeight();
+        using Id = PinkXP::SkinId;
+        if (skin == Id::blueberryMD && w >= 5 && h >= 5)
+        {
+            const int cut = juce::jmin ((int) w / 3, (int) h / 3, 4);
+            for (int i = 0; i <= cut; ++i)
+            {
+                const float top = std::floor (i * h / (cut + 1));
+                const float next = i == cut ? h : std::floor ((i + 1) * h / (cut + 1));
+                appendQuad (v, { x + cut - i, y + top, w - cut, next - top }, col);
+            }
+            return;
+        }
+        appendQuad (v, rect, col);
+        if (w < 3 || h < 3) return;
+        if (skin == Id::flipPhone)
+        {
+            // Cap at 48 LCD rows even for large, continuous 4K spectrum bars.
+            const float step = juce::jmax (4.f, std::ceil (h / 48.f));
+            for (float dy = step - 1; dy + 1 <= h; dy += step)
+                appendQuad (v, { x, y + dy, w, 1 }, col.darker (0.5f));
+        }
+        if (! lit) return;
+        if (skin == Id::purikura)
+            appendQuad (v, { x + 1, y + 1, w - 2, 1 }, juce::Colours::white.withAlpha (0.68f * col.getFloatAlpha()));
+        if (skin == Id::dolphinDeck || skin == Id::midnightVCD)
+            appendQuad (v, { x, y, w, 1 }, col.brighter (0.36f));
+        if (skin == Id::basementRave && w > 5)
+            appendQuad (v, { x + 1, y, 1, h }, col.darker (0.75f));
+        return;
+    }
 
     if (! lit)
     {

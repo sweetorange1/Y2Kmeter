@@ -1199,6 +1199,234 @@ namespace vuBarDetail
     }
 } // namespace vuBarDetail
 
+// Keep the ballistics, range, peak-hold switch and channel selection of the
+// original meter. The paper, ruler and empty cells live on its static plate.
+void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> area, RenderPass pass) const
+{
+    using Id = PinkXP::SkinId;
+    using Box = juce::Rectangle<int>;
+    const auto skin = PinkXP::getCurrentSkin();
+    const bool md = skin == Id::blueberryMD, vcd = skin == Id::midnightVCD;
+    const bool sticker = skin == Id::purikura, phone = skin == Id::flipPhone;
+    const bool ticket = skin == Id::basementRave;
+    const bool bare = useKeyedVuMeter();
+    const bool paper = ! bare && pass != RenderPass::dynamicOnly;
+    const bool live = pass != RenderPass::staticOnly;
+    const bool theme = colorMap_ == ColorMap::theme;
+    const bool stereo = isStereoMode();
+    const int rows = stereo ? 2 : 1;
+    const bool blocks = barDialStyle_ == BarDialStyle::ledBlocks;
+    const int w = area.getWidth(), h = area.getHeight();
+    const int margin = juce::jlimit (3, 18, w / 35);
+    const int nameW = w >= 79 ? juce::jlimit (12, 35, w / 14) : 0;
+    const int numberW = showReadout_ && w >= 82 ? juce::jlimit (37, 96, w / 6) : 0;
+    const int starPad = sticker && w >= 144 ? juce::jlimit (4, 15, w / 40) : 0;
+    const int left = area.getX() + margin + nameW + starPad;
+    const int right = area.getRight() - margin - numberW - starPad;
+    const int width = right - left;
+    if (width < 8) return;
+    const int legend = ! bare && h >= 84 && w >= 132 ? juce::jlimit (17, 32, h / 6) : 0;
+    const int ruler = ! bare && h >= 58 && width >= 75 ? juce::jlimit (13, 23, h / 8) : 0;
+    const int ledClear = showLed ? ledBounds (area).getBottom() - area.getY() : 0;
+    const int top = area.getY() + juce::jmax (legend + ruler + 4, ledClear + 1);
+    const int room = area.getBottom() - 4 - top;
+    const int pitch = room / rows;
+    const int trackH = juce::jlimit (4, juce::jmax (4, width / 5), pitch - juce::jmax (2, pitch / 5));
+    const bool lyrics = vcd && ! bare && width >= 132 && trackH >= 20;
+    const auto bg = PinkXP::content;
+    const auto ink = PinkXP::readableInkOn (bg, 5.0f);
+    const auto main = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f);
+    const auto second = PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.8f);
+    const auto tag = PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 4.5f);
+    const auto dim = bg.interpolatedWith (phone ? main : ink, phone ? 0.23f : 0.16f);
+    const bool dark = vuBarDetail::isDarkCanvas();
+    auto text = [&g] (Box box, const juce::String& s, float size, juce::Colour c, int align)
+    {
+        if (box.isEmpty()) return;
+        g.setColour (c);
+        g.setFont (PinkXP::getAxisFont (size).withHeight (size));
+        g.drawFittedText (s, box, align, 1, 0.55f);
+    };
+    dialGeom.leftX = (float) left;
+    dialGeom.rightX = (float) right;
+    dialGeom.ladderRows = rows;
+    if (paper && legend > 0)
+    {
+        const char* title = md ? "MDLP" : vcd ? "VCD 2.0" : sticker ? "LOVE METER"
+                          : phone ? "Y2K MOBILE" : ticket ? "B1 / LEVEL" : "CAR AUDIO";
+        const int lastX = showLed ? ledBounds (area).getX() - 5 : area.getRight() - margin;
+        Box head (area.getX() + margin, area.getY() + 3, lastX - area.getX() - margin, legend);
+        const int half = head.getWidth() / 2;
+        text (head.removeFromLeft (half), title, 0.89f * legend, tag, juce::Justification::centredLeft);
+        text (head, vcd ? "KARAOKE" : stereo ? "L + R" : isSingleChannelMode() ? activeChannelTag() : "MONO",
+              0.80f * legend, ink, juce::Justification::centredRight);
+        g.setColour (phone || ticket ? ink : dim);
+        g.fillRect (area.getX() + margin, head.getBottom(), w - 2 * margin, 1);
+    }
+    if (paper && ruler > 0)
+    {
+        std::vector<VuScaleTick> ticks;
+        getScaleTicks (ticks);
+        const int tickWidth = juce::jmax (20, ruler * 2);
+        int last = left - tickWidth;
+        for (auto tick : ticks)
+        {
+            const int x = juce::roundToInt (linearXFor (tick.db));
+            const int size = tick.major ? 3 : 1;
+            g.setColour (tick.db >= warnDbfs ? vuAlertColour() : ink);
+            g.fillRect (x, top - size, 1, size);
+            if (tick.label == nullptr || x < last + tickWidth) continue;
+            text ({x - tickWidth / 2, top - ruler, tickWidth, ruler - 2}, tick.label,
+                  0.82f * ruler, ink, juce::Justification::centred);
+            last = x;
+        }
+        if (numberW >= 36)
+            text ({right + starPad, top - ruler, numberW, ruler - 2}, "dBFS",
+                  0.8f * ruler, ink, juce::Justification::centredRight);
+    }
+
+    for (int row = 0; row < rows; ++row)
+    {
+        const bool rightChannel = stereo ? row == 1 : channelMode_ == ChannelMode::right;
+        const float db = stereo ? (rightChannel ? displayedR : displayedL) : activeSingleDbfs();
+        const float peak = stereo ? (rightChannel ? peakHoldR : peakHoldL) : activeSinglePeakDbfs();
+        const float t = dialTFor (db);
+        const int end = left + juce::roundToInt (t * width);
+        const int y = top + (room - pitch * rows) / 2 + row * pitch + (pitch - trackH) / 2;
+        const int cy = y + trackH / 2;
+        const auto active = theme ? (sticker && rightChannel ? second : main)
+                                  : vuPaletteColour (t, db, dark);
+        const auto track = Box (left, y, width, trackH);
+        dialGeom.rowTop[row] = (float) y;
+        dialGeom.rowBot[row] = (float) track.getBottom();
+        dialGeom.rowHang[row] = false;
+        if (paper || (bare && live))
+        {
+            const char* letter = rightChannel ? "R" : (stereo || isSingleChannelMode()) ? "L" : "M";
+            text ({area.getX() + margin, y, nameW, trackH}, letter,
+                  juce::jmin ((float) trackH, nameW * 0.81f), tag, juce::Justification::centredLeft);
+        }
+        if (live && numberW > 0)
+            text ({right + starPad + 2, y, numberW - 2, trackH}, formatDbReadout (db),
+                  juce::jmin ((float) trackH, numberW * 0.32f),
+                  db >= warnDbfs ? vuAlertColour() : ink, juce::Justification::centredRight);
+
+        if (lyrics)
+        {
+            // Each glyph occupies exactly 1/8 of the calibrated span. Both the
+            // subtitle wipe and its underline terminate at the actual RMS value.
+            static const juce::String lines[] {
+                juce::String::fromUTF8 ("把音量调到刚刚好"),
+                juce::String::fromUTF8 ("让低音穿过整条街")
+            };
+            const int lineY = track.getBottom() - 2;
+            auto letters = [&] (juce::Colour colour, int shift)
+            {
+                const float size = juce::jmin (0.97f * (trackH - 3), (float) width / 8.0f);
+                for (int j = 0; j < 8; ++j)
+                {
+                    const int x = left + j * width / 8;
+                    const int cellW = left + (j + 1) * width / 8 - x;
+                    PinkXP::drawCachedText (g, lines[rightChannel ? 1 : 0].substring (j, j + 1),
+                        Box (x + shift, y + shift, cellW, trackH - 3), juce::Justification::centred,
+                        size, juce::Font::plain, colour, true);
+                }
+            };
+            if (paper)
+            {
+                letters (bg.darker (0.78f), 1);
+                letters (ink, 0);
+                g.setColour (dim);
+                g.fillRect (left, lineY, width, 2);
+            }
+            if (live && end > left)
+            {
+                juce::Graphics::ScopedSaveState state (g);
+                g.reduceClipRegion (track.withWidth (end - left));
+                letters (active, 0);
+                g.setColour (active);
+                g.fillRect (left, lineY, end - left, 2);
+            }
+        }
+        else
+        {
+            const int target = blocks ? (barDensity_ == BarDensity::fine ? 60 : barDensity_ == BarDensity::medium ? 38 : 22)
+                             : sticker ? 24 : phone ? 32 : ticket ? 54 : 36;
+            const int cells = juce::jlimit (2, target, width / (sticker ? 6 : 4));
+            const int lit = juce::roundToInt (t * cells);
+            const int skew = md ? juce::jmin (width / cells / 2, trackH / 4) : 0;
+            auto cellX = [=] (int i) { return left + i * (width - skew) / cells; };
+            for (int i = 0; i < cells; ++i)
+            {
+                // Never bake the first frame's signal into the cached dial.
+                const bool on = live && i < lit;
+                if (! on && ! paper) continue;
+                const float level = (float) (i + 1) / (float) cells;
+                const float bandDb = juce::jmap (level, minDisplayDb(), maxDisplayDb());
+                const auto c = ! on ? dim : ! theme ? vuPaletteColour (level, bandDb, dark)
+                             : bandDb >= warnDbfs ? vuAlertColour()
+                             : md && bandDb >= cautionDbfs() ? second : active;
+                const int x = cellX (i);
+                const int gap = ticket && i % 3 == 1 ? 2 : 1;
+                const int cw = juce::jmax (1, cellX (i + 1) - x - gap);
+                const Box cell (x, y, cw, trackH);
+                g.setColour (c);
+                if (md && skew > 0)
+                {
+                    juce::Path led;
+                    led.addQuadrilateral ((float) (x + skew), (float) y,
+                                          (float) (x + skew + cw), (float) y,
+                                          (float) (x + cw), (float) cell.getBottom(),
+                                          (float) x, (float) cell.getBottom());
+                    g.fillPath (led);
+                }
+                else if (phone || skin == Id::dolphinDeck)
+                {
+                    const int dots = juce::jlimit (1, 5, trackH / 4);
+                    for (int k = 0; k < dots; ++k)
+                    {
+                        const int offset = k * trackH / dots;
+                        g.fillRect (x, y + offset, cw, (k + 1) * trackH / dots - offset - 1);
+                    }
+                }
+                else if (sticker && cw >= 4 && trackH >= 6)
+                {
+                    g.setColour (ink);
+                    g.fillRect (cell);
+                    g.setColour (on ? c : bg);
+                    g.fillRect (cell.reduced (1));
+                    g.setColour (juce::Colours::white);
+                    g.fillRect (x + 1, y + 1, cw - 2, juce::jmax (1, trackH / 7));
+                }
+                else
+                    g.fillRect (cell);
+            }
+        }
+        if (! live) continue;
+        const bool held = vuBarDetail::shouldDrawPeak (peakHold, peak, minDisplayDb());
+        const int capX = held ? juce::roundToInt (linearXFor (peak)) : end;
+        if (sticker && starPad > 0 && (end > left || held))
+        {
+            const float radius = juce::jmin ((float) starPad, trackH * 0.58f);
+            juce::Path sparkle;
+            sparkle.addStar ({ (float) capX, (float) cy }, 4, 0.34f * radius, radius);
+            g.setColour (juce::Colours::white);
+            g.fillPath (sparkle);
+            g.setColour (ink);
+            g.strokePath (sparkle, juce::PathStrokeType (radius > 7.0f ? 2.0f : 1.0f));
+        }
+        else if (held || (md && end > left))
+        {
+            g.setColour (held && peak >= warnDbfs ? vuAlertColour() : ink);
+            g.fillRect (capX - 1, y, 2, trackH);
+        }
+    }
+    dialGeom.trackTop = dialGeom.bandTop = dialGeom.rowTop[0];
+    dialGeom.trackBottom = dialGeom.bandBottom = dialGeom.rowBot[rows - 1];
+    dialGeom.radius = dialGeom.trackBottom - dialGeom.trackTop;
+    dialGeom.valid = true;
+}
+
 
 // ============================================================================
 // 1. Studio bar —— Sleek broadcast / mastering horizontal level meter
@@ -1210,6 +1438,9 @@ namespace vuBarDetail
 // ============================================================================
 void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
+    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()) && barFinish_ == BarFinish::smooth)
+        return drawMillenniumBar (g, dialArea, pass);
+
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)
         return;
@@ -1491,6 +1722,9 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
 // ============================================================================
 void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
+    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
+        return drawMillenniumBar (g, dialArea, pass);
+
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)
         return;

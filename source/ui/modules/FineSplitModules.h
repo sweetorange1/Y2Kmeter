@@ -184,6 +184,7 @@ private:
     void drawNeedleOverlay       (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
 
     // ---- 横向条形渲染器（实现于 VuBarRenderer.inl）----
+    void drawMillenniumBar    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const;
     void drawBarStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
     void drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
     void drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;

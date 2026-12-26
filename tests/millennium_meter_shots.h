@@ -1,0 +1,106 @@
+#pragma once
+
+#include "source/analysis/AnalyserHub.h"
+#include "source/ui/modules/FineSplitModules.h"
+#include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/palette/SkinPalettes.h"
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <memory>
+
+namespace y2k::test
+{
+    // Opt-in, offscreen fixture. No editor, plugin state, audio device, media
+    // player, or saved layout is opened. Only the requested PNGs go to disk.
+    inline int renderMillenniumMeters (const juce::File& directory)
+    {
+        if (directory.createDirectory().failed()) return 1;
+        using Id = PinkXP::SkinId;
+        struct Shot { Id skin; const char* filename; };
+        constexpr Shot shots[] {
+            { Id::blueberryMD,  "01-blueberry-md.png" },
+            { Id::midnightVCD,  "02-midnight-vcd.png" },
+            { Id::dolphinDeck,  "03-dolphin-deck.png" },
+            { Id::purikura,     "04-purikura.png" },
+            { Id::basementRave, "05-basement-rave.png" },
+            { Id::flipPhone,    "06-flip-phone.png" }
+        };
+        constexpr int width = 720, height = 210, block = 512;
+        constexpr double rate = 48000.0;
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        const auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (rate, block);
+        VuMeterModule vu (*hub);
+        SpectrumModule spectrum (*hub);
+        for (auto* module : { static_cast<ModulePanel*> (&vu), static_cast<ModulePanel*> (&spectrum) })
+        {
+            module->setSize (width, height);
+            module->setVisible (true);
+        }
+        vu.setParamValue ("meterType", 1);
+        vu.setParamValue ("barDialStyle", 0);
+        vu.setParamValue ("channels", 1);
+        vu.setParamValue ("scaleRange", 2);
+        spectrum.setFloorDb (-72.0f);
+        spectrum.setFillStyle (SpectrumModule::FillStyle::energy);
+        auto paint = [&]
+        {
+            juce::Image img (juce::Image::RGB, width + 24, 2 * height + 32, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            g.fillAll (PinkXP::desktop);
+            g.setOrigin (12, 12);
+            vu.paintEntireComponent (g, true);
+            g.setOrigin (0, height + 8);
+            spectrum.paintEntireComponent (g, true);
+            return img;
+        };
+        int failures = 0;
+        double clockSec = 0.0;
+        for (const auto& shot : shots)
+        {
+            const auto palette = PinkXP::skinPaletteSpec (shot.skin, 0);
+            if (! palette) return 1;
+            PinkXP::restoreSkin (shot.skin, -1, -1);
+            PinkXP::applyThemeFromSpec (*palette, PinkXP::skinPaletteName (shot.skin, 0));
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            // A deterministic analyser test signal. Reverse the channel levels
+            // first to verify that the rendered bars change in both directions.
+            juce::Random random (0x1234);
+            std::array<float, block> left {}, right {};
+            auto drive = [&] (bool swapped)
+            {
+                for (int n = 0; n < 96; ++n)
+                {
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const double t = juce::MathConstants<double>::twoPi * (n * block + i) / rate;
+                        const float noise = (random.nextFloat() - 0.5f) * 0.026f;
+                        const auto signal = (float) (0.38 * std::sin (68 * t) + 0.14 * std::sin (197 * t)
+                                                 + 0.09 * std::sin (512 * t) + 0.05 * std::sin (1380 * t)
+                                                 + 0.025 * std::sin (4073 * t) + 0.012 * std::sin (9750 * t)) + noise;
+                        left[(size_t) i] = swapped ? signal * 0.24f : signal;
+                        right[(size_t) i] = swapped ? signal : signal * 0.31f;
+                    }
+                    hub->pushStereo (left.data(), right.data(), block);
+                    clockSec += block / rate;
+                    if (n % 2 == 1) hub->dispatchFrameNow (clockSec);
+                }
+            };
+            drive (true);
+            const auto prior = paint();
+            drive (false);
+            const auto img = paint();
+            int changed = 0;
+            for (int y = 40; y < height + 5; y += 2)
+                for (int x = 80; x < width - 105; x += 2)
+                    changed += (prior.getPixelAt (x, y) != img.getPixelAt (x, y)) ? 1 : 0;
+            juce::MemoryOutputStream output;
+            const bool saved = juce::PNGImageFormat().writeImageToStream (img, output)
+                            && directory.getChildFile (shot.filename).replaceWithData (output.getData(), output.getDataSize());
+            if (changed < 50 || ! saved) ++failures;
+            std::cout << shot.filename << " changed VU samples=" << changed << " saved=" << saved << "\n";
+        }
+        return failures == 0 ? 0 : 1;
+    }
+}

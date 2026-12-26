@@ -2034,6 +2034,65 @@ void Spectrogram3DModule::drawStageFloorGrid (std::vector<float>& verts,
                                                          : PinkXP::readableInkOn (PinkXP::content, 3.6f));
     const RgbaF railBase = RgbaF::from (baseInk);
 
+    const auto skin = PinkXP::getCurrentSkin();
+    if (PinkXP::isMillenniumSkin (skin))
+    {
+        // Fit the print to the actual X/Z floor. It then follows camera rotation,
+        // occlusion, the low-resolution preview and the offline software raster.
+        using Id = PinkXP::SkinId;
+        const int columns = skin == Id::basementRave ? 36 : skin == Id::flipPhone ? 16 : 8;
+        const int rows = skin == Id::midnightVCD ? 2 : skin == Id::flipPhone ? 8 : 4;
+        auto project = [&] (float u, float v)
+        {
+            juce::Point<float> point;
+            cam.project (2.36f * u - 1.18f, 0.0f, frontZ + v * (farZ - frontZ), point.x, point.y);
+            return point;
+        };
+        auto line = [&] (float u, float v, float u1, float v1, RgbaF ink, float w)
+        {
+            const auto a = project (u, v), b = project (u1, v1);
+            pushCrispSegment (verts, a.x, a.y, ink, b.x, b.y, ink, w, pxUnit);
+        };
+        for (int row = 0; row <= rows; ++row)
+        {
+            const float v = (float) row / (float) rows;
+            const auto rail = craft.priRgba.withAlpha (row == 0 ? 0.66f : 0.24f);
+            if (skin == Id::midnightVCD)
+            {
+                // Two-channel karaoke bars with an unfilled lead-in.
+                line (0, v, 1, v, rail, 0.75f);
+                if (row != rows)
+                    for (int i = 0; i < 8; ++i)
+                        line (i * 0.125f, v + 0.08f, i * 0.125f + 0.10f, v + 0.08f,
+                              craft.secRgba.withAlpha (row == 0 ? 0.52f : 0.31f), 1.35f);
+                continue;
+            }
+            if (skin != Id::flipPhone && skin != Id::dolphinDeck)
+                line (0, v, 1, v, rail, row == 0 ? 0.85f : 0.46f);
+            for (int k = 0; k <= columns; ++k)
+            {
+                const float u = (float) k / (float) columns;
+                const auto pt = project (u, v);
+                if (skin == Id::flipPhone)
+                    pushPixelRect (verts, pt.x, pt.y, 1.5f, 1.05f, rail, pxUnit);
+                else if (skin == Id::dolphinDeck && k < columns)
+                {
+                    const float wave = (k % 2 == 0) ? 0.055f : -0.055f;
+                    const float base = 0.06f + 0.88f * v;
+                    line (u, base + wave, u + 0.125f, base - wave, rail, 0.73f);
+                }
+                else if (skin == Id::purikura && (k + row) % 2 == 0)
+                    pushPixelCrossStar (verts, pt.x, pt.y, 2.7f, 0.9f,
+                                        craft.secRgba.withAlpha (0.60f), rail, pxUnit);
+                else if (row == 0 && skin == Id::blueberryMD)
+                    line (u * 0.94f, 0, u * 0.94f + 0.06f, 1, railBase.withAlpha (0.24f), 0.72f);
+                else if (row == 0 && skin == Id::basementRave)
+                    line (u, 0, u, 1, railBase.withAlpha (0.19f), (k % 5 == 0) ? 1.65f : 0.42f);
+            }
+        }
+        return;
+    }
+
     if (craft.skin == CraftSkin::pinkXP)
     {
         // Pixel XP: segmented retro pixel-CAD inner lines + front ruler ticks + 4 corner L-brackets
