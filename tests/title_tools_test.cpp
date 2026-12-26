@@ -8,6 +8,7 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlobalSettings.h"
 #include "settings_options_test.h"
+#include "audio_popup_corners_test.h"
 #include "source/ui/AppearancePanel.h"
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/ModuleStickyBackup.h"
@@ -466,6 +467,82 @@ namespace
         }
         check (pages == 24, "Three pages fit all eight languages without overlaps");
         y2k::i18n::setLanguage ("zh-CN");
+        {
+            auto geometry = [&]
+            {
+                std::vector<Area> result;
+                for (int i = 0; i < ws.getNumModules(); ++i)
+                    result.push_back (ws.getModule (i)->getBounds());
+                return result;
+            };
+            const auto before = geometry();
+            const auto canvas = ws.getCanvasArea();
+            auto fillsCanvas = [&] (const std::vector<Area>& boxes)
+            {
+                if (boxes.size() != 5) return false;
+                int remaining = canvas.getWidth() * canvas.getHeight();
+                for (size_t i = 0; i < boxes.size(); ++i)
+                {
+                    const auto box = boxes[i];
+                    if (box.isEmpty() || ! canvas.contains (box)) return false;
+                    for (size_t j = 0; j < i; ++j)
+                        if (boxes[j].intersects (box)) return false;
+                    remaining -= box.getWidth() * box.getHeight();
+                }
+                return remaining == 0;
+            };
+            // Snapshot the complete subtree. A rectangular viewport or header
+            // can overwrite the glass corners after the shell has been painted.
+            auto checkShell = [&] (bool glass, const juce::String& label)
+            {
+                const auto frame = panel.createComponentSnapshot (panel.getLocalBounds());
+                const int w = frame.getWidth(), h = frame.getHeight();
+                bool ok = frame.isValid() && frame.getPixelAt (w / 2, h / 2).getAlpha() == 255;
+                if (ok)
+                    for (int d : { 0, 2 })
+                        for (int x : { d, w - 1 - d })
+                            for (int y : { d, h - 1 - d })
+                                ok &= frame.getPixelAt (x, y).getAlpha() == (glass ? 0 : 255);
+                check (ok, label);
+            };
+
+            AppearancePanelTest::begin (panel, ws);
+            checkShell (false, "Classic appearance panel is solid to the edges");
+            click ("style-" + juce::String (menu::choiceId (Skin::glass, 0)));
+            checkShell (true, "Glass style page has transparent corners and a solid centre");
+            save (panel, "32-appearance-glass-0.png");
+            click ("page-1");
+            checkShell (true, "Glass colour page stays inside the lens");
+            save (panel, "33-appearance-glass-colours.png");
+            click ("page-2");
+            checkShell (true, "Glass layout page stays inside the lens");
+            save (panel, "34-appearance-glass-layout.png");
+            int visible = 0;
+            for (int i = 1; i <= 8; ++i)
+                if (auto* b = key ("arrange-" + juce::String (i)))
+                    if (b->isVisible() && b->isEnabled() && ! b->getBounds().isEmpty()) ++visible;
+            check (visible == 8, "All eight arrangements are available for five meters");
+
+            click ("arrange-8");
+            const auto sample = geometry();
+            check (fillsCanvas (sample), "Random fill covers every canvas pixel exactly once");
+            click ("arrange-8");
+            const auto shuffled = geometry();
+            check (shuffled != sample && fillsCanvas (shuffled) && ! ws.canUndo(),
+                   "A second click reshuffles the preview without gaps, overlaps or history entries");
+            save (panel, "35-appearance-random.png");
+            click ("page-0");
+            click ("page-2");
+            auto* random = key ("arrange-8");
+            check (random && random->getToggleState() && geometry() == shuffled,
+                   "Changing pages preserves the selected random layout");
+            click ("apply");
+            check (ws.getUndoDepth() == 1 && geometry() == shuffled && PinkXP::getCurrentSkin() == Skin::glass,
+                   "Apply keeps the exact shuffled layout and glass style as one edit");
+            check (ws.undo() && ! ws.canUndo() && geometry() == before && PinkXP::getCurrentSkin() == Skin::pixelClassic,
+                   "One undo restores all five meters and the original finish");
+            ws.resetUndoHistory();
+        }
         AppearancePanelTest::begin (panel, ws);
         const auto orange = "colour-" + juce::String ((int) Theme::tangerinePop);
         click ("style-" + juce::String (menu::choiceId (Skin::glass, 0)));
@@ -851,6 +928,7 @@ int main (int argc, char** argv)
     checkTools();
     checkToolFinishes();
     checkSettings();
+    checkAudioPopupCorners();
     checkAppearance();
     checkEditor (false);
     checkEditor (true);

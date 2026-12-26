@@ -3952,7 +3952,8 @@ namespace PinkXP
 
             case SkinId::glass:
                 glassFill (g, r, fill, false);
-                glassFrame (g, r, false);
+                // drawControl already supplies its own material rim, including on press.
+                if (! Liquid::enabled() || fill.isTransparent()) glassFrame (g, r, false);
                 return;
 
             case SkinId::neon:
@@ -4131,7 +4132,7 @@ namespace PinkXP
         if (gCurrentSkin == SkinId::glass)
         {
             glassFill (g, r, fill, true);
-            glassFrame (g, r, true);
+            if (! Liquid::enabled() || fill.isTransparent()) glassFrame (g, r, true);
             return;
         }
         if (gCurrentSkin == SkinId::neon)

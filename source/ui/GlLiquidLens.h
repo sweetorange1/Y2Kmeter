@@ -89,7 +89,7 @@ private:
                 vec2 n = p - vec2 (clamp (p.x, r, shape.x - r), r);
                 float len = length (n);
                 float depth = r - len;
-                if (banner && depth < 0.6) discard;
+                if ((banner || p.y > r) && depth < 0.6) discard;
                 float bend = clamp (1.0 - depth / (0.25 * h), 0.0, 1.0);
                 p -= n * (bend * bend * h * 0.38 / max (1.0, len));
                 // The lip of the title reflects the upper rows of its own plot.

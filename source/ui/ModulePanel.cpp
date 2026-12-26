@@ -53,6 +53,14 @@ namespace
             if (cachedDuringResize && ! PinkXP::isInteractiveWindowResizeActive())
                 releaseResources();
 
+            // JUCE restores the clip between paint() and each child. Keep an
+            // outer mask around cached panels with child controls as well.
+            if (PinkXP::Liquid::enabled() && owner.getNumChildComponents() > 1)
+                if (auto* panel = dynamic_cast<ModulePanel*> (&owner))
+                    if (! panel->isPanelChromeHidden()
+                        && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*panel)))
+                        PinkXP::Liquid::clipShell (g, panel->getLocalBounds());
+
             auto& ctx = g.getInternalContext();
 
             // 判断绘制目标本身是否 GL 合成（不能用"当前线程有无 GL 上下文"：
@@ -804,7 +812,10 @@ void ModulePanel::syncPanelBackdropState (bool forceRepaint)
         return;
 
     auto& st = *chromaState_;
-    const bool wantTransparent = PinkXP::isTransparentBackdrop() && ! isBareMode();
+    const bool transparentBackdrop = PinkXP::isTransparentBackdrop() && ! isBareMode();
+    // Rounded panels expose the real parent or a stacked module at their corners,
+    // even on an opaque desktop. JUCE must paint those pixels first.
+    const bool wantTransparent = transparentBackdrop || (PinkXP::Liquid::enabled() && ! isPanelChromeHidden());
     bool changed = false;
 
     if (wantTransparent)
@@ -826,7 +837,7 @@ void ModulePanel::syncPanelBackdropState (bool forceRepaint)
         }
     }
 
-    const bool hidden = wantTransparent && PinkXP::shouldHideModuleChrome (*this);
+    const bool hidden = transparentBackdrop && PinkXP::shouldHideModuleChrome (*this);
     if (hidden != st.lastTransparentHidden)
     {
         st.lastTransparentHidden = hidden;
@@ -875,7 +886,8 @@ ModulePanel::ModulePanel(ModuleType type)
                 }
                 // 色环实时拖动期仅改色相、绝不切换背景模式；跳过强制清光每块面板的软件位图缓存，
                 // 避免 60Hz 全模块 SoftwareImage 重绘与 GL 纹理上传风暴（松手终帧会完整刷新）。
-                if (PinkXP::isThemeLivePreviewActive())
+                if (PinkXP::isThemeLivePreviewActive() && self->chromaState_ != nullptr
+                    && self->chromaState_->layout == currentPanelLayout())
                 {
                     self->repaint();
                     return;
@@ -2114,6 +2126,7 @@ void ModulePanel::setMeterOnlyMode (bool enabled)
         return;
 
     meterOnlyMode_ = enabled;
+    syncPanelBackdropState (false);
 
     if (enabled)
     {
@@ -2848,6 +2861,7 @@ void ModulePanel::paint(juce::Graphics& g)
 
     const bool framed = ! transparentHidden && ! isPanelChromeHidden();
     const bool liquid = framed && PinkXP::Liquid::enabled();
+    if (liquid) PinkXP::Liquid::clipShell (g, bounds);
     const bool metal = framed && PinkXP::Metal::enabled();
     const bool paper = framed && PinkXP::Paper::enabled();
     const bool signal = framed && PinkXP::SignalChrome::enabled();
@@ -2860,6 +2874,21 @@ void ModulePanel::paint(juce::Graphics& g)
         const auto plot = getContentBounds();
         const auto shell = getShellFillColour();
         const bool milk = moduleType == ModuleType::milkdrop;
+        // Glass lets JUCE paint the parent first. Open only the in-shell
+        // region backed by the GPU, keeping all four corners composited.
+        if (liquid && ! isSoftwarePaintTarget())
+        {
+            const bool direct = shell.isTransparent() && ! PinkXP::isTransparentBackdrop();
+            const bool embeddedMilk = milk && ! isFloating();
+            if (direct || embeddedMilk)
+            {
+                juce::Graphics::ScopedSaveState state (g);
+                g.setColour (juce::Colours::transparentBlack);
+                g.getInternalContext().fillRect (plot, true);
+                if (direct && ! milk && PinkXP::Liquid::spacious (bounds))
+                    g.getInternalContext().fillRect (getTitleBarBounds(), true);
+            }
+        }
         if (! PinkXP::shouldHideModuleBackplate() && ! shell.isTransparent()
             && (! milk || isFloating() || isSoftwarePaintTarget())
             && ! contentCoversBoundsOpaquely (plot))
@@ -3194,12 +3223,14 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     // 诊断：组件层真正被合成的次数（与 GL 出帧数对比，即可判断"合成饥饿"）
     ++diagPaints;
 
-    // Some meters paint their plot in child views. Seal both lower corners last,
-    // including compact meters, without clipping the whole live plot.
+    // Restore only the optical lip after child views, never an opaque patch.
     if (chromaState_ != nullptr && PinkXP::Liquid::enabled() && ! isPanelChromeHidden()
         && moduleType != ModuleType::virtuPet
         && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this)))
+    {
+        PinkXP::Liquid::clipShell (g, getLocalBounds());
         chromaState_->glass.drawCorners (g, getLocalBounds(), getContentBounds());
+    }
 
     // 重绘合并标记在这里统一清理：
     // 某些模块（如 VirtuPet）会重写 paint()，导致 ModulePanel::paint() 不一定执行；

@@ -20,6 +20,22 @@ namespace PinkXP::Liquid
         return jlimit (0, ui (10), jmin (bounds.getWidth(), bounds.getHeight()) / 2);
     }
 
+    void clipShell (Graphics& g, Rect bounds)
+    {
+        const int r = shellRadius (bounds);
+        if (r < 1) return;
+        // Most live reads touch only the centre. Avoid allocating a path or GL
+        // stencil for repaint rectangles which never reach the four cut-outs.
+        const auto clip = g.getClipBounds().getIntersection (bounds);
+        if (clip.isEmpty()
+            || (clip.getX() >= bounds.getX() + r && clip.getRight() <= bounds.getRight() - r)
+            || (clip.getY() >= bounds.getY() + r && clip.getBottom() <= bounds.getBottom() - r))
+            return;
+        Path lens;
+        lens.addRoundedRectangle (bounds.toFloat(), (float) r);
+        g.reduceClipRegion (lens);
+    }
+
     Rect titleBounds (Rect b) noexcept
     {
         return b.reduced (2).withHeight (meterTitleHeight());
@@ -68,7 +84,6 @@ namespace PinkXP::Liquid
             Image::BitmapData pixels (img, Image::BitmapData::writeOnly);
             const bool directArgb = pixels.pixelFormat == Image::ARGB
                                  && pixels.pixelStride == (int) sizeof (PixelARGB);
-            const PixelARGB seamPixel = m.seam.getPixelARGB();
             const float wf = (float) w;
             const float hf = (float) h;
             const int halfW = w / 2;
@@ -106,15 +121,7 @@ namespace PinkXP::Liquid
                     const float q = (qx == 0.f && qy == 0.f) ? 0.f : std::sqrt (qx * qx + qy2);
                     const float d = r - q - jmin (0.f, jmax (dx, dy));
                     if (lower && d >= depthPlusHalf) continue;
-                    if (d < -.5f)
-                    {
-                        if (lower)
-                        {
-                            if (rowPixels != nullptr) rowPixels[x].set (seamPixel);
-                            else                      pixels.setPixelColour (x, y, m.seam);
-                        }
-                        continue;
-                    }
+                    if (d <= -.5f) continue;
                     const float nx = (q > 0.f ? qx / q : dx > dy ? 1.f : 0.f) * (x < halfW ? -1.f : 1.f);
                     const float ny = (q > 0.f ? qy / q : dy >= dx ? 1.f : 0.f) * side;
                     const float bend = square (clamp01 (1.f - d / bevel));
@@ -142,19 +149,13 @@ namespace PinkXP::Liquid
                     colour = blend (colour, white, line + caustic + sheen + whiteBias);
                     // GPU modules can transmit a live, refracted strip behind this header.
                     const float transmission = direct && ! lower ? .29f * clamp01 ((d - 1.f) / 4.f) : 0.f;
-                    if (lower)
-                    {
-                        colour = blend (m.seam, colour, d + .5f);
-                        const auto outCol = colour.withAlpha (clamp01 (depthPlusHalf - d));
-                        if (rowPixels != nullptr) rowPixels[x].set (outCol.getPixelARGB());
-                        else                      pixels.setPixelColour (x, y, outCol);
-                    }
-                    else
-                    {
-                        const auto outCol = colour.withAlpha (clamp01 (d + .5f) * (1.f - transmission));
-                        if (rowPixels != nullptr) rowPixels[x].set (outCol.getPixelARGB());
-                        else                      pixels.setPixelColour (x, y, outCol);
-                    }
+                    // Both strips store premultiplied coverage, never a baked-in
+                    // background. The lower lip fades back into the live plot.
+                    const float coverage = clamp01 (d + .5f) * (lower ? clamp01 (depthPlusHalf - d)
+                                                                      : 1.f - transmission);
+                    const auto outCol = colour.withAlpha (coverage);
+                    if (rowPixels != nullptr) rowPixels[x].set (outCol.getPixelARGB());
+                    else                      pixels.setPixelColour (x, y, outCol);
                 }
             }
             return img;
@@ -698,25 +699,14 @@ namespace PinkXP::Liquid
         if (radius < 1 || g.getClipBounds().getBottom() <= y) return;
         const bool cached = bottom.isValid() && generation == getAppearanceGeneration()
                          && width == shell.getWidth() && height == shell.getHeight() && radiusCached == radius;
+        if (! cached || isThemeLivePreviewActive() || isInteractiveWindowResizeActive()) return;
         for (const int x : { shell.getX(), shell.getRight() - radius })
         {
             const auto tile = Rect (x, y, radius, radius).getIntersection (plot);
             if (tile.isEmpty() || ! g.clipRegionIntersects (tile)) continue;
             Graphics::ScopedSaveState state (g);
             g.reduceClipRegion (tile);
-            if (cached)
-                g.drawImageAt (bottom, shell.getX(), y);
-            else
-            {
-                // During live preview/resize there is no cached strip at this size.
-                Path outside;
-                outside.setUsingNonZeroWinding (false);
-                outside.addRectangle (tile);
-                outside.addEllipse ((float) (x == shell.getX() ? x : x - radius),
-                                    (float) (y - radius), 2.f * radius, 2.f * radius);
-                g.setColour (Material().seam);
-                g.fillPath (outside);
-            }
+            g.drawImageAt (bottom, shell.getX(), y);
         }
     }
 
@@ -744,14 +734,9 @@ namespace PinkXP::Liquid
         // Leave the middle open for the direct renderer. Never sample a module by
         // calling its paint method recursively or by downloading its framebuffer.
         const bool showThrough = direct && ! draft;
-        g.setColour (m.seam);
-        if (showThrough)
-        {
-            Graphics::ScopedSaveState sideClip (g);
-            g.excludeClipRegion (topBox.reduced (radius, 1));
-            g.fillRect (bounds);
-        }
-        else g.fillRect (bounds);
+        // The strips and side rails provide all coverage. A rectangular undercoat
+        // would replace the true background in each transparent corner.
+        g.setOpacity (1.f);
         const auto gen = getAppearanceGeneration();
         const int depth = ui (5);
         const bool waterfall = kind == ModuleType::spectrogram || kind == ModuleType::spectrogram3d;
@@ -774,17 +759,14 @@ namespace PinkXP::Liquid
             bottom = makeStrip (m, width, radius, radius, baseH,
                                 pos.translated (0, height - radius), true, waterfall, false);
         }
-        if (draft)
-        {
-            Path shape;
-            shape.addRoundedRectangle (shell.toFloat(), (float) radius);
-            g.reduceClipRegion (shape);
-        }
+        if (draft || cap + radius > shell.getHeight()) clipShell (g, shell);
         for (int side : { -1, 1 })
         {
             const int x = side < 0 ? shell.getX() : plot.getRight();
             const int w = jmax (1, plot.getX());
-            const Rect rail (x, plot.getY(), w, plot.getHeight());
+            // End the straight rail where the lower cached arc starts.
+            const int end = draft ? plot.getBottom() : jmin (plot.getBottom(), shell.getBottom() - radius);
+            const Rect rail (x, plot.getY(), w, jmax (0, end - plot.getY()));
             if (! clip.intersects (rail)) continue;
             g.setColour (blend (m.plate, side < 0 ? m.chart : m.first, .30f));
             g.fillRect (rail);

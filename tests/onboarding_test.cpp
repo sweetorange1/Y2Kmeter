@@ -2125,10 +2125,51 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     const int left = cell (0, 1).getRight();
     const int top = cell (1, 0).getBottom();
     const Rect largestGap (left, top, cell (2, 1).getX() - left, bottom - top);
+    const Rect phaseSize (320, 192);
+    const auto addFromPresets = [&]
+    {
+        const auto state = ws.buildPresetAccordionState();
+        check (! state.utilityItems.empty() && state.utilityItems.front().enabled, "Preset add is available");
+        if (! state.utilityItems.empty()) ws.handlePresetAccordionAction (state.utilityItems.front().id);
+        pumpPendingMessages (35);
+    };
+    const auto buttonCentre = add->getBounds().getCentre();
     add->onClick();
+    const auto buttonPreview = pick();
+    check (buttonPreview.withZeroOrigin() == phaseSize && buttonPreview.getCentre().getDistanceFrom (buttonCentre) <= unit
+           && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == buttonPreview && ! menu(),
+           "Canvas shortcut inserts at its own position without maximising");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 5, "Undo shortcut placement");
+
+    const auto overMeter = juce::Point<int> (200, 160);
+    if (auto* covered = ws.getModule (0); covered && covered->onRightClick)
+        covered->onRightClick (*covered, overMeter - covered->getPosition());
+    check (menu() && menu()->getScreenBounds().expanded (unit * 2).contains (ws.localPointToGlobal (overMeter)),
+           "Context menu stays at the pointer on the existing meter even with a distant empty tile");
+    const auto stacked = pick ("canvas-stacked-preview.png");
+    check (stacked == phaseSize.withCentre (overMeter) && ! stacked.intersects (largestGap)
+           && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == stacked && ! menu(),
+           "Right-click over a meter stacks the preview at the click without moving to an empty tile");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 5 && ws.getModule (0)->getBounds() == cell (0, 0),
+           "Undo reveals the untouched meter below");
+    check (ws.redo() && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == stacked && ws.undo(),
+           "Redo preserves the clicked position even with free space");
+
+    const auto inGap = largestGap.getTopLeft().translated (16, 16);
+    const auto now = juce::Time::getCurrentTime();
+    ws.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), inGap.toFloat(),
+        juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier), 0.f, 0.f, 0.f, 0.f, 0.f,
+        &ws, &ws, now, inGap.toFloat(), now, 1, false));
+    const auto atGap = pick();
+    check (atGap == phaseSize.withCentre (inGap) && atGap.intersects (cell (0, 0))
+           && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == atGap && ! menu(),
+           "Right-click on empty canvas ignores the gap boundaries and can overlap neighbouring meters");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 5, "Undo direct placement from a gap");
+
+    addFromPresets();
     const auto gapPreview = pick ("canvas-gap-preview.png");
     check (ws.getNumModules() == 6 && gapPreview == largestGap && ws.getModule (5)->getBounds() == gapPreview
-           && ws.canUndo() && ! menu(), "One click fills the entire free rectangle exactly as previewed");
+           && ws.canUndo() && ! menu(), "Only Presets fills the entire free rectangle exactly as previewed");
     if (dumpDir.isDirectory() && ws.getNumModules() == 6)
     {
         auto* added = ws.getModule (5);
@@ -2150,10 +2191,16 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     refresh();
     add->onClick();
     const auto emptyPreview = pick();
-    check (ws.getNumModules() == 1 && emptyPreview == Rect (canvas.getWidth() / unit * unit, bottom)
+    check (ws.getNumModules() == 1 && emptyPreview.withZeroOrigin() == phaseSize
            && ws.getModule (0)->getBounds() == emptyPreview && ! menu(),
-           "First meter expands to the empty canvas with title double-click snapping");
+           "First meter from the canvas keeps its normal size even on an empty desk");
     check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 0, "One undo restores an empty desk");
+    addFromPresets();
+    const auto fullPreview = pick();
+    check (ws.getNumModules() == 1 && fullPreview == Rect (canvas.getWidth() / unit * unit, bottom)
+           && ws.getModule (0)->getBounds() == fullPreview && ! menu(),
+           "Presets still expands the first meter using title double-click snapping");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 0, "Undo preset placement on an empty desk");
 
     ws.clearAllModules();
     meter (ModuleType::spectrum, canvas);
@@ -2167,7 +2214,7 @@ void testCanvasWorkflow (const juce::File& dumpDir)
         ws.handlePresetAccordionAction (preset.utilityItems.front().id);
         pumpPendingMessages (35);
         const auto overlapPreview = pick();
-        check (! menu() && ws.getNumModules() == 2 && ws.canUndo() && overlapPreview != emptyPreview
+        check (! menu() && ws.getNumModules() == 2 && ws.canUndo() && overlapPreview.withZeroOrigin() == phaseSize
                && ws.getModule (0)->getBounds() == canvas && ws.getModule (1)->getBounds() == overlapPreview,
                "Full canvas stacks the default-sized preview immediately with no second popup");
         check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1 && ws.getModule (0)->getBounds() == canvas,

@@ -14,8 +14,17 @@ int main()
     };
     auto empty = spaces (desk, {});
     check (buttonRegion (empty, minHot, {}, false).getCentre() == desk.getCentre(), "empty centre");
-    auto first = place (desk, empty, { 72, 40 }, normal, minMeter, 8);
-    check (! first.overlap && first.bounds == desk, "first meter fills empty canvas from any click");
+    check (placeAtPoint (desk, { 72, 40 }, normal, minMeter, 8) == Rect (0, 0, 384, 256),
+           "direct insertion on an empty desk stays at the click and uses the default size");
+    check (placeAtPoint (desk, { 1119, 623 }, normal, minMeter, 8) == Rect (736, 368, 384, 256),
+           "edge click keeps the full meter inside the canvas");
+    check (placeAtPoint ({ 0, 0, 153, 111 }, { 120, 80 }, normal, minMeter, 8) == Rect (153, 111)
+           && placeAtPoint ({ 0, 0, 127, 111 }, {}, normal, minMeter, 8).isEmpty(),
+           "only the window can constrain direct placement, respecting minimum dimensions");
+    check (placeAtPoint (desk, { 450, 300 }, { 400, 300 }, minMeter, 8).getHeight() == 300,
+           "direct placement preserves an off-grid default size");
+    auto first = place (desk, empty, desk.getCentre(), normal, minMeter, 8);
+    check (! first.overlap && first.bounds == desk, "presets can fill the empty canvas");
     const Rect odd { 0, 0, 1137, 619 };
     check (place (odd, { odd }, odd.getCentre(), normal, minMeter, 8).bounds == Rect (0, 0, 1136, 616),
            "same inward snap as title double-click on non-grid window edges");
@@ -25,10 +34,16 @@ int main()
     check (buttonRegion (available, minHot, { 390, 362 }, true) == gap, "pointer in gap");
     check (buttonRegion (available, minHot, { 710, 567 }, true) == gap, "stable centre");
     check (buttonRegion (available, minHot, { 350, 567 }, true).isEmpty(), "hover only");
+    const auto direct = placeAtPoint (desk, { 240, 160 }, normal, minMeter, 8);
+    check (direct == Rect (48, 32, 384, 256) && ! direct.intersects (gap),
+           "direct placement over a meter ignores the available gap");
+    const auto edge = placeAtPoint (desk, { 384, 320 }, normal, minMeter, 8);
+    check (edge == Rect (192, 192, 384, 256) && edge.intersects (modules[0]) && edge.intersects (gap),
+           "direct placement in a gap can overlap its neighbours");
     auto drop = place (desk, available, gap.getCentre(), normal, minMeter, 8);
     check (! drop.overlap && gap == drop.bounds, "fill gap in both directions beyond preferred height");
     auto menu = place (desk, available, { 100, 20 }, normal, minMeter, 8);
-    check (! menu.overlap && gap == menu.bounds, "find other free spot from a module");
+    check (! menu.overlap && gap == menu.bounds, "preset placement can find free space away from its anchor");
     check (place (desk, available, gap.getCentre(), normal, { 384, 128 }, 8).overlap, "respect minimum");
 
     const auto full = spaces (desk, { desk });

@@ -4,6 +4,7 @@
 #include <JuceHeader.h>
 #include <unordered_map>
 #include "source/ui/LanguageDropdownBox.h"
+#include "source/ui/NavigationFocus.h"
 #include "source/ui/PresetAccordionPopup.h"
 
 // ============================================================
@@ -104,7 +105,7 @@ inline bool  moduleTypeRequiresAlwaysFloating (ModuleType t) noexcept
 // ThemeSwatchBar —— 参考 Win XP 画图底部调色板样式的主题选择器
 //   The swatches and the separate appearance selector reflect independent settings.
 // ------------------------------------------------------------
-class ThemeSwatchBar : public juce::Component,
+class ThemeSwatchBar : public y2k::ui::NavigationControl<juce::Component>,
                        public juce::SettableTooltipClient
 {
 public:
@@ -126,7 +127,7 @@ public:
 private:
     int swatchAt (juce::Point<int>) const;
     void showPresetOverflowMenu();
-    struct StyleButton final : public juce::TextButton
+    struct StyleButton final : public y2k::ui::NavigationControl<juce::TextButton>
     {
         void paintButton (juce::Graphics&, bool, bool) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -505,7 +506,13 @@ public:
 
     // 裸模式：隐藏卡片外壳（标题栏/边框/关闭/弹出按钮），内容区铺满整个面板。
     // 仅 milkdrop-only 插件变体使用。
-    void setBareMode(bool bare) noexcept { if (bareMode_ == bare) return; bareMode_ = bare; repaint(); }
+    void setBareMode (bool bare) noexcept
+    {
+        if (bareMode_ == bare) return;
+        bareMode_ = bare;
+        syncPanelBackdropState (false);
+        repaint();
+    }
     bool isBareMode() const noexcept { return bareMode_; }
 
     // 纯仪表隐藏模式（由控制台最右侧 Hide/Show 按钮驱动）：
@@ -1820,7 +1827,7 @@ private:
 
     // 右下角的 Hide/Show 按钮（隐藏白色底框 + 控制区）
     HideChromeButton hideBtn;
-    struct FooterActionButton : public juce::TextButton
+    struct FooterActionButton : public y2k::ui::NavigationControl<juce::TextButton>
     {
         void paintButton (juce::Graphics&, bool, bool) override;
     };
@@ -1896,7 +1903,7 @@ private:
     std::unique_ptr<juce::LookAndFeel> fpsMiniLnf;
 
     // 输入增益：gain 按钮（位于 hide 左侧）+ 上方弹出控制条
-    struct AudioButton final : juce::TextButton
+    struct AudioButton final : public y2k::ui::NavigationControl<juce::TextButton>
     {
         explicit AudioButton (ModuleWorkspace& parent) : owner (parent) {}
         void paintButton (juce::Graphics&, bool, bool) override;
@@ -1937,7 +1944,7 @@ private:
         bool keyPressed (const juce::KeyPress&) override;
         int desiredHeight() const;
         void sync();
-        struct Choice : public juce::TextButton
+        struct Choice : public y2k::ui::NavigationControl<juce::TextButton>
         {
             void paintButton (juce::Graphics&, bool, bool) override;
             juce::String label, detail;
@@ -2029,7 +2036,7 @@ private:
     mutable int          dropHintCachedW_ = 0;
 
     // 预设：沿用 ComboBox 的键盘与辅助功能，按钮启动手风琴菜单。
-    class AccordionTriggerBox final : public juce::ComboBox
+    class AccordionTriggerBox final : public y2k::ui::NavigationControl<juce::ComboBox>
     {
     public:
         std::function<void()> onShowAccordionPopup;
@@ -2045,6 +2052,7 @@ private:
         }
         void mouseDown (const juce::MouseEvent& e) override
         {
+            clearNavigationFocus();
             if (e.mods.isLeftButtonDown() && isEnabled() && onShowAccordionPopup)
             {
                 onShowAccordionPopup();
@@ -2131,6 +2139,7 @@ private:
     // 兜底类型（菜单刚弹出、还没 hover 任何一项时用它算预览框尺寸）。
     ModuleType    hoverPreviewType   = ModuleType::spectrum;
     juce::Point<int> hoverPreviewPos { 0, 0 };
+    bool fillAvailableSpace_ = false; // Only Presets > Add Module has no explicit canvas point.
     juce::Rectangle<int> hoverPreviewBounds_;
     std::unordered_map<int, juce::Point<int>> hoverMinSize_;
 

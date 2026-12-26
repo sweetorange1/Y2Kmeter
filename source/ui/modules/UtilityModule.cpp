@@ -2,6 +2,7 @@
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/LiquidGlass.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -190,7 +191,7 @@ float UtilityModule::getNotesFontSizeForTest() const
 void UtilityModule::syncBackdropMode()
 {
     const bool transparent = PinkXP::isTransparentBackdrop();
-    setOpaque (! transparent);
+    setOpaque (! transparent && (! PinkXP::Liquid::enabled() || isPanelChromeHidden()));
     y2k::ui::setGlSafeImageCache (*this, true);
 
     if (view != nullptr)

@@ -75,29 +75,37 @@ inline Rect snapInwards (Rect r, int grid)
     return right > x && bottom > y ? Rect (x, y, right - x, bottom - y) : Rect {};
 }
 
-// Grow normal meters to the entire free rectangle. Default dimensions apply
-// to a default-sized overlapping module when no opening fits. Fixed-size stages keep their size.
+// A canvas gesture specifies the position. Never inspect neighbouring modules
+// or use a free rectangle to decide where a direct insertion goes.
+inline Rect placeAtPoint (Rect canvas, Point point, Point ideal, Point minimum, int grid, bool fixed = false)
+{
+    if (canvas.isEmpty() || grid <= 0) return {};
+    const auto size = [fixed] (int preferred, int smallest, int limit)
+    {
+        return fixed ? preferred : juce::jmin (limit, juce::jmax (smallest, preferred));
+    };
+    const int w = size (ideal.x, minimum.x, canvas.getWidth());
+    const int h = size (ideal.y, minimum.y, canvas.getHeight());
+    if (w < minimum.x || h < minimum.y || w > canvas.getWidth() || h > canvas.getHeight()) return {};
+
+    const auto origin = [grid] (int centre, int span, int start, int end)
+    {
+        const int lo = (start + grid - 1) / grid * grid, hi = (end - span) / grid * grid;
+        const int snapped = juce::roundToInt ((centre - span / 2) / (double) grid) * grid;
+        // Use the actual edge if a tight fit leaves no grid-aligned origin.
+        return lo <= hi ? juce::jlimit (lo, hi, snapped) : start;
+    };
+    return { origin (point.x, w, canvas.getX(), canvas.getRight()),
+             origin (point.y, h, canvas.getY(), canvas.getBottom()), w, h };
+}
+
+// Presets > Add Module fills a free rectangle. If none fits, it uses the
+// same ordinary stacked placement as a direct click. Stages stay fixed-size.
 inline Placement place (Rect canvas, const Regions& available, Point point,
                         Point ideal, Point minimum, int grid, bool fixed = false)
 {
     if (canvas.isEmpty() || grid <= 0) return {};
-    const auto up = [grid] (int x) { return (x + grid - 1) / grid * grid; };
-    const auto down = [grid] (int x) { return x / grid * grid; };
-    const auto size = [&] (int preferred, int smallest, int limit)
-    {
-        return fixed ? preferred : juce::jmin (down (limit), juce::jmax (up (smallest), down (preferred + grid / 2)));
-    };
-    const auto defaultBox = [&] (Rect r)
-    {
-        const int x = up (r.getX()), y = up (r.getY());
-        const int w = size (ideal.x, minimum.x, r.getRight() - x);
-        const int h = size (ideal.y, minimum.y, r.getBottom() - y);
-        if (w < minimum.x || h < minimum.y || x + w > r.getRight() || y + h > r.getBottom())
-            return Rect {};
-        const int cx = juce::jlimit (x, down (r.getRight() - w), down (point.x - w / 2 + grid / 2));
-        const int cy = juce::jlimit (y, down (r.getBottom() - h), down (point.y - h / 2 + grid / 2));
-        return Rect (cx, cy, w, h);
-    };
+    const auto defaultBox = [&] (Rect room) { return placeAtPoint (room, point, ideal, minimum, grid, fixed); };
 
     Rect best;
     int bestRank = -1;

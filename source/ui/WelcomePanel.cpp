@@ -27,13 +27,13 @@ namespace
         g.drawFittedText (text, bounds, align, lines, .65f);
     }
 
-    void drawAdvance (juce::Graphics& g, juce::Button& button, bool hover, bool down)
+    void drawAdvance (juce::Graphics& g, y2k::ui::NavigationControl<juce::TextButton>& button, bool hover, bool down)
     {
         using namespace PinkXP;
         const auto r = button.getLocalBounds();
         if (r.isEmpty()) return;
         const bool enabled = button.isEnabled();
-        const bool focus = enabled && button.hasKeyboardFocus (true);
+        const bool focus = enabled && button.showingNavigationFocus();
         const auto accent = Craft::readableAccentOn (sel, face, 2.4f);
         const auto field = enabled ? accent.interpolatedWith (readableInkOn (accent), down ? .15f : hover ? .075f : 0.f)
                                    : btnFace;
@@ -106,7 +106,7 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
         auto box = r.removeFromLeft (juce::jmin (PinkXP::ui (20), r.getHeight())).reduced (2, 0);
         box = box.withSizeKeepingCentre (box.getWidth(), box.getWidth());
         g.setColour (PinkXP::ink);
-        g.drawRect (box);
+        g.drawRect (box, hover ? 2 : 1);
         if (getToggleState())
         {
             const auto c = box.toFloat().getCentre();
@@ -134,11 +134,7 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
     else
         getLookAndFeel().drawButtonBackground (g, *this, PinkXP::btnFace, hover, down);
     const auto ink = active ? PinkXP::selInk : PinkXP::ink;
-    if (hasKeyboardFocus (true) || (checkBox && hover))
-    {
-        g.setColour (ink);
-        g.drawRect (getLocalBounds().reduced (2));
-    }
+    y2k::ui::drawNavigationFocus (g, *this, ink);
     auto text = getButtonText();
     auto area = r.reduced (juce::jmin (r.getWidth() / 10, PinkXP::ui (7)), 1);
     auto font = PinkXP::SymbolGlyphs::buttonFont (text, checkBox ? 9.f : 10.f, juce::Font::bold);
@@ -153,17 +149,17 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
                       wrap ? 2 : 1, .45f);
 }
 
-class WelcomePanel::Tile final : public juce::Button
+class WelcomePanel::Tile final : public y2k::ui::NavigationControl<juce::Button>
 {
 public:
     Tile (PinkXP::SkinId id, int sub, const char* name)
-        : juce::Button (name), skin (id), variant (sub), title (name)
+        : NavigationControl (name), skin (id), variant (sub), title (name)
     {
         setComponentID ("style-" + juce::String (menu::choiceId (skin, variant)));
     }
 
     explicit Tile (const PinkXP::Theme& colour)
-        : juce::Button (colour.displayName), palette (&colour), title (colour.displayName)
+        : NavigationControl (colour.displayName), palette (&colour), title (colour.displayName)
     {
         setComponentID ("colour-" + juce::String ((int) colour.id));
     }
@@ -184,7 +180,7 @@ public:
             ? ! PinkXP::isCustomThemeActive() && palette->id == PinkXP::getCurrentThemeId()
             : skin == PinkXP::getCurrentSkin() && variant == PinkXP::getSkinVariant (skin);
         const auto accent = PinkXP::sel.contrasting (PinkXP::face, .42f);
-        const auto rim = selected ? accent : hover || hasKeyboardFocus (true)
+        const auto rim = selected ? accent : hover || showingNavigationFocus()
                                             ? PinkXP::ink : PinkXP::ink.withAlpha (.36f);
         g.setColour (rim);
         g.drawRect (bounds, selected ? 2 : 1);

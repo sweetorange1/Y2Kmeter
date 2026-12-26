@@ -327,6 +327,17 @@ public:
         if (! isReady())
             return;
 
+        // A glass panel has transparent corners. Its GPU clear and plot must
+        // not replace a lower meter or the desktop outside the content area.
+        const auto outerClip = hostClipPx;
+        const bool glassFrame = PinkXP::Liquid::enabled() && ! mod.isPanelChromeHidden();
+        if (glassFrame)
+        {
+            const auto plot = hostComponent.getLocalArea (&mod, mod.getContentBounds());
+            const auto pixels = GlLiquidLens::toPixels (plot, dpiScale, hostPhysH);
+            hostClipPx = outerClip.isEmpty() ? pixels : pixels.getIntersection (outerClip);
+            if (hostClipPx.isEmpty()) return;
+        }
         const bool hasHostClip = ! hostClipPx.isEmpty();
         auto applyHostScissor = [&] ()
         {
@@ -1041,7 +1052,7 @@ public:
             }
         }
 
-        if (! isTransparentBackdrop && PinkXP::Liquid::enabled() && ! mod.isPanelChromeHidden()
+        if (! isTransparentBackdrop && glassFrame
             && PinkXP::Liquid::spacious (mod.getLocalBounds()))
         {
             const auto pos = hostComponent.getLocalPoint (&mod, juce::Point<int>());
@@ -1054,7 +1065,7 @@ public:
                 sample.setHeight (juce::jmin (sample.getHeight(), title.getHeight() * 2));
                 const auto src = GlLiquidLens::toPixels (sample + pos, dpiScale, hostPhysH);
                 const auto dst = GlLiquidLens::toPixels (title + pos, dpiScale, hostPhysH);
-                if (! hasHostClip || (hostClipPx.contains (src) && hostClipPx.contains (dst)))
+                if (outerClip.isEmpty() || (outerClip.contains (src) && outerClip.contains (dst)))
                     drawLens (src, dst, vw, vh, false);
             }
         }

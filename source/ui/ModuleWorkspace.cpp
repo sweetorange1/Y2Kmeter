@@ -1141,8 +1141,8 @@ public:
         setMouseClickGrabsKeyboardFocus (false);
         onClick = [this]
         {
-            const auto at = getBounds().getCentre();
             if (! allowed() || ! showingButton() || ! stillFree()) return;
+            const auto at = getBounds().contains (releasePoint) ? releasePoint : getBounds().getCentre();
             ws.showAddMenu (ws.localPointToGlobal (at), at);
         };
         startTimer (80);
@@ -1174,6 +1174,14 @@ public:
             return;
         }
         juce::Button::mouseDown (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        // Button::mouseUp invokes onClick synchronously. Keyboard activation
+        // has no pointer, so it keeps the button centre as its anchor.
+        const juce::ScopedValueSetter<juce::Point<int>> at (releasePoint, e.getEventRelativeTo (&ws).getPosition());
+        juce::Button::mouseUp (e);
     }
 
     void paintButton (juce::Graphics& g, bool over, bool down) override
@@ -1296,6 +1304,7 @@ private:
         return true;
     }
     ModuleWorkspace& ws;
+    juce::Point<int> releasePoint { -1, -1 };
     y2k::canvas::Regions obstacles, regions;
     y2k::canvas::Rect lastCanvas, region;
     bool revealed = false, noticed = false;
@@ -2014,7 +2023,7 @@ void ModuleWorkspace::AudioButton::paintButton (juce::Graphics& g, bool over, bo
     const auto accent = PinkXP::sel.getPerceivedBrightness();
     const auto detail = std::abs (accent - fill.getPerceivedBrightness()) > .38f ? PinkXP::sel : ink;
     auto line = rc.reduced (juce::jmax (PinkXP::ui (7), toolbarInset (rc.getHeight())), 2);
-    if (hasKeyboardFocus (true)) { g.setColour (ink); g.drawRect (rc.reduced (2)); }
+    y2k::ui::drawNavigationFocus (g, *this, ink);
     const int u = PinkXP::ui (2);
     g.setColour (detail);
     const bool iconOnly = line.getWidth() < PinkXP::ui (76);
@@ -2080,6 +2089,9 @@ void ModuleWorkspace::requestAudioSource (const juce::String& id)
 ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : owner (ws)
 {
     setComponentID ("source-gain-panel");
+    // Keep the area outside the glass rim transparent even when this component
+    // is promoted from an in-canvas overlay to a temporary desktop window.
+    setOpaque (false);
     setInterceptsMouseClicks (true, true);
     setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
     closeBtn.setButtonText ("X");
@@ -2111,15 +2123,25 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
 void ModuleWorkspace::GainPopupBackdrop::Choice::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const bool checked = getToggleState();
+    const bool glass = PinkXP::Liquid::enabled();
     const auto fill = checked ? PinkXP::sel : over ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .2f) : PinkXP::btnFace;
-    if (checked || down) PinkXP::drawPressed (g, getLocalBounds(), fill);
+    if (glass) PinkXP::Liquid::drawControl (g, getLocalBounds(), fill, down, over, checked);
+    else if (checked || down) PinkXP::drawPressed (g, getLocalBounds(), fill);
     else PinkXP::drawRaised (g, getLocalBounds(), fill);
+    y2k::ui::drawNavigationFocus (g, *this, PinkXP::readableInkOn (fill));
     g.setColour (PinkXP::readableInkOn (fill));
-    if (hasKeyboardFocus (true)) g.drawRect (getLocalBounds().reduced (3));
     auto line = getLocalBounds().reduced (juce::jmax (toolbarInset (getHeight()), PinkXP::ui (10)), 2);
     const auto mark = line.removeFromLeft (PinkXP::ui (13)).withSizeKeepingCentre (PinkXP::ui (11), PinkXP::ui (11));
-    g.drawRect (mark);
-    if (checked) g.fillRect (mark.reduced (PinkXP::ui (3)));
+    if (glass)
+    {
+        g.drawEllipse (mark.toFloat(), 1.25f);
+        if (checked) g.fillEllipse (mark.reduced (PinkXP::ui (3)).toFloat());
+    }
+    else
+    {
+        g.drawRect (mark);
+        if (checked) g.fillRect (mark.reduced (PinkXP::ui (3)));
+    }
     line.removeFromLeft (PinkXP::ui (8));
     const auto font = PinkXP::SymbolGlyphs::buttonFont (label, 13.f, juce::Font::bold);
     const int width = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font));
@@ -2206,10 +2228,23 @@ bool ModuleWorkspace::GainPopupBackdrop::keyPressed (const juce::KeyPress& key)
 void ModuleWorkspace::GainPopupBackdrop::paint (juce::Graphics& g)
 {
     const auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
-    PinkXP::drawRaised (g, getLocalBounds(), PinkXP::btnFace);
     const auto header = getLocalBounds().reduced (2).removeFromTop (PinkXP::ui (30));
-    g.setColour (PinkXP::sel);
-    g.fillRect (header);
+    if (PinkXP::Liquid::enabled())
+    {
+        // Use the popup's rim, not a second button frame. Only the header's
+        // upper corners follow the shell; its lower edge meets the flat body.
+        PinkXP::Liquid::drawPopupPanel (g, getLocalBounds(), PinkXP::btnFace, PinkXP::accent2);
+        juce::Graphics::ScopedSaveState clip (g);
+        PinkXP::Liquid::clipPopupInterior (g, getLocalBounds());
+        PinkXP::Liquid::drawSurface (g, header.toFloat(), PinkXP::Liquid::Surface::band,
+                                     PinkXP::sel, PinkXP::accent2, 0.f);
+    }
+    else
+    {
+        PinkXP::drawRaised (g, getLocalBounds(), PinkXP::btnFace);
+        g.setColour (PinkXP::sel);
+        g.fillRect (header);
+    }
     auto line = [&g] (const juce::String& value, juce::Rectangle<int> box, juce::Colour colour, float size, int rows = 1)
     {
         if (box.isEmpty()) return;
@@ -2271,6 +2306,10 @@ void ModuleWorkspace::positionAudioPanel()
             panel.external = true;
             panel.setBounds (bounds);
             panel.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+           #if JUCE_WINDOWS
+            if (auto* peer = panel.getPeer())
+                if (peer->getAvailableRenderingEngines().size() > 1) peer->setCurrentRenderingEngine (0);
+           #endif
             if (auto* main = getTopLevelComponent()) panel.setAlwaysOnTop (main->isAlwaysOnTop());
         }
         panel.setBounds (bounds);
@@ -3680,12 +3719,17 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     }
     if (canvasAddButton_) canvasAddButton_->setVisible (false);
     const auto canvas = getCanvasArea();
-    const auto spaces = y2k::canvas::spaces (canvas, canvasObstacles (false));
-    const bool automatic = placeAtCanvasPos.x < 0 || placeAtCanvasPos.y < 0;
-    const auto room = y2k::canvas::buttonRegion (spaces, { 1, 1 }, placeAtCanvasPos, ! automatic);
-    hoverPreviewPos = automatic ? (room.isEmpty() ? canvas : room).getCentre() : placeAtCanvasPos;
-    const auto reference = y2k::canvas::place (canvas, spaces, hoverPreviewPos,
-        getDefaultSizeForType (ModuleType::spectrum), { 128, 96 }, gridSize).bounds;
+    fillAvailableSpace_ = placeAtCanvasPos == juce::Point<int> (-1, -1);
+    hoverPreviewPos = placeAtCanvasPos;
+    juce::Rectangle<int> reference;
+    if (fillAvailableSpace_)
+    {
+        const auto spaces = y2k::canvas::spaces (canvas, canvasObstacles (false));
+        const auto room = y2k::canvas::buttonRegion (spaces, { 1, 1 }, {}, false);
+        hoverPreviewPos = (room.isEmpty() ? canvas : room).getCentre();
+        reference = y2k::canvas::place (canvas, spaces, hoverPreviewPos,
+            getDefaultSizeForType (ModuleType::spectrum), { 128, 96 }, gridSize).bounds;
+    }
 
     // 预测量菜单宽度：沿用 AddMenuItemComponent::getIdealSize 的 LookAndFeel 路径，
     //   对每个条目算一次理想宽度取最大，再加上 popup 左右 border 与 minimumWidth 兜底。
@@ -3795,16 +3839,22 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     // 估算菜单总宽度（保守地多留 4px，避免极端字体下四舍五入偏差）
     const int estimatedMenuW = juce::jmax (menuMinWidth, maxItemW + popupBorder * 2) + 4;
 
-    // A new module can fill the entire canvas. Place the menu beside the gap
-    // if it fits. Otherwise keep it by the click instead of jumping off-canvas.
-    const auto target = reference.isEmpty() ? canvas : reference;
-    const int left = target.getX() - canvas.getX();
-    const int right = canvas.getRight() - target.getRight();
-    const bool alongside = juce::jmax (left, right) >= estimatedMenuW;
-    const bool menuOnLeft = alongside ? left > right : hoverPreviewPos.x > canvas.getCentreX();
-    const auto edge = alongside
-        ? localPointToGlobal (juce::Point<int> (menuOnLeft ? target.getX() : target.getRight(), target.getCentreY()))
-        : localPointToGlobal (hoverPreviewPos);
+    // Pin a corner to the actual click even when there is an empty region
+    // elsewhere. Only the preset menu can move aside to reveal a fitted preview.
+    auto edge = anchorScreenPos;
+    bool menuOnLeft = hoverPreviewPos.x > canvas.getCentreX();
+    if (fillAvailableSpace_)
+    {
+        edge = localPointToGlobal (hoverPreviewPos);
+        const auto target = reference.isEmpty() ? canvas : reference;
+        const int left = target.getX() - canvas.getX();
+        const int right = canvas.getRight() - target.getRight();
+        if (juce::jmax (left, right) >= estimatedMenuW)
+        {
+            menuOnLeft = left > right;
+            edge = localPointToGlobal (juce::Point<int> (menuOnLeft ? target.getX() : target.getRight(), target.getCentreY()));
+        }
+    }
     const juce::Rectangle<int> targetArea {
         menuOnLeft ? edge.x - estimatedMenuW : edge.x, edge.y - 1, estimatedMenuW, 1 };
 
@@ -3913,9 +3963,11 @@ void ModuleWorkspace::layoutAddPreview (ModuleType t)
         hoverPreviewBounds_ = r;
         return;
     }
-    const auto choice = y2k::canvas::place (canvas, y2k::canvas::spaces (canvas, canvasObstacles (false)),
-        hoverPreviewPos, size, minIt->second, gridSize, stage);
-    hoverPreviewBounds_ = choice.bounds;
+    if (fillAvailableSpace_)
+        hoverPreviewBounds_ = y2k::canvas::place (canvas, y2k::canvas::spaces (canvas, canvasObstacles (false)),
+            hoverPreviewPos, size, minIt->second, gridSize, stage).bounds;
+    else
+        hoverPreviewBounds_ = y2k::canvas::placeAtPoint (canvas, hoverPreviewPos, size, minIt->second, gridSize, stage);
 }
 
 void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected,
@@ -3934,8 +3986,7 @@ void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expect
         if (onCancel) onCancel();
         return;
     }
-    // If no opening fits, place the default-sized module above the others.
-    // Both cases commit the preview as one normal, undoable insertion.
+    // Commit the preview without any second placement search or confirmation.
     auto panel = factory (t);
     if (! panel) { if (onCancel) onCancel(); return; }
     panel->setBounds (box);
@@ -5312,7 +5363,8 @@ namespace
 {
     // The preset launcher has no selected item. Draw its command name at full
     // contrast just like Workshop and Share, instead of a ComboBox placeholder.
-    void paintFooterCommand (juce::Graphics& g, juce::Component& button,
+    template <typename Control>
+    void paintFooterCommand (juce::Graphics& g, Control& button,
                              const juce::String& caption, bool hover, bool down, bool preset)
     {
         const auto bounds = button.getLocalBounds();
@@ -5322,7 +5374,7 @@ namespace
         auto ink = PinkXP::readableInkOn (fill);
         if (!button.isEnabled()) ink = ink.withAlpha (.46f);
         g.setColour (ink);
-        if (button.hasKeyboardFocus (true)) g.drawRect (bounds.reduced (2));
+        y2k::ui::drawNavigationFocus (g, button, ink);
         auto area = bounds.reduced (juce::jmax (PinkXP::ui (5), toolbarInset (bounds.getHeight())), 2);
         const auto font = PinkXP::SymbolGlyphs::buttonFont (caption, 12.f, juce::Font::bold);
         const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (caption, font));
@@ -7856,6 +7908,7 @@ void ThemeSwatchBar::refreshLabels()
 
 void ThemeSwatchBar::StyleButton::mouseDown (const juce::MouseEvent& e)
 {
+    clearNavigationFocus();
     if (e.mods.isPopupMenu())
     {
         if (auto* bar = findParentComponentOfClass<ThemeSwatchBar>())
@@ -7947,7 +8000,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         g.setColour (PinkXP::readableInkOn (PinkXP::chartAnchor));
         g.drawRect (box);
     }
-    if (hoverHit_ == -1 || hasKeyboardFocus (true))
+    if (hoverHit_ == -1 || showingNavigationFocus())
     {
         g.setColour (ink);
         g.drawRect (chip_, 2);
@@ -8013,6 +8066,7 @@ void ThemeSwatchBar::mouseExit (const juce::MouseEvent&)
 
 void ThemeSwatchBar::mouseDown (const juce::MouseEvent& e)
 {
+    clearNavigationFocus();
     if (e.mods.isPopupMenu())
     {
         showPresetOverflowMenu();

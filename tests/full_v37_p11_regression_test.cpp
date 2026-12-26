@@ -50,6 +50,7 @@
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/Paper.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/palette/PalettePanel.h"
 #include "source/ui/palette/SkinPalettes.h"
@@ -656,7 +657,8 @@ void runAllTests (const juce::File& dumpDir)
                    "T3.1c Glass controls fit the raised title with the plot below it");
             panel.setMeterOnlyMode (true);
             check (panel.getTitleBarBoundsForTest().isEmpty() && panel.getCloseButtonBoundsForTest().isEmpty()
-                   && panel.getContentBounds() == panel.getLocalBounds(), "T3.1d Glass focus mode fills the panel");
+                   && panel.isOpaque() && panel.getContentBounds() == panel.getLocalBounds(),
+                   "T3.1d Glass focus mode fills the panel and restores rectangular occlusion");
             panel.setMeterOnlyMode (false);
             panel.setSize (180, 108);
             const auto compact = panel.getContentBounds();
@@ -675,17 +677,51 @@ void runAllTests (const juce::File& dumpDir)
                             && corner != bar.getPixelAt (bar.getWidth() / 2, bar.getHeight() / 2);
             }
             check (sameCorners, "T3.1e1 Glass app bars have four clear corners and the compact module radius");
-            juce::Image cover (juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true, juce::SoftwareImageType {});
+            // Compare against live pixels, including a sibling below the song card.
+            // A solid matte matching just one background cannot satisfy both passes.
+            struct Stripes final : juce::Component
             {
-                juce::Graphics g (cover);
-                g.fillAll (juce::Colours::magenta);
-                PinkXP::Liquid::Panel().drawCorners (g, panel.getLocalBounds(), compact);
-            }
-            check (cover.getPixelAt (compact.getX(), compact.getBottom() - 1) != juce::Colours::magenta
-                   && cover.getPixelAt (compact.getRight() - 1, compact.getBottom() - 1) != juce::Colours::magenta
-                   && cover.getPixelAt (compact.getCentreX(), compact.getBottom() - 1) == juce::Colours::magenta,
-                   "T3.1e2 Compact glass masks child plot corners during resize without hiding the bottom strip");
+                void paint (juce::Graphics& g) override
+                {
+                    g.fillAll (juce::Colour (0xfffff4d9));
+                    g.setColour (juce::Colour (0xff86bcf3));
+                    for (int y = 0; y < getHeight(); y += 2) g.fillRect (0, y, getWidth(), 1);
+                }
+            };
+            juce::Component stage;
+            Stripes stripes;
+            TrackCardModule card (proc.getAnalyserHub(), true);
+            stage.addAndMakeVisible (stripes);
+            stage.addAndMakeVisible (card);
+            bool transparentCorners = ! panel.isOpaque() && ! card.isOpaque();
+            auto checkRoundTrip = [&] (int w, int h)
+            {
+                card.setBounds (0, 0, w, h);
+                stripes.setBounds (card.getBounds());
+                const auto under = paintOffscreen (stripes, w, h, juce::Colours::transparentBlack);
+                const auto solo = paintOffscreen (card, w, h, juce::Colours::transparentBlack);
+                const auto stacked = paintOffscreen (stage, w, h, juce::Colours::transparentBlack);
+                for (int i : { 0, 1 })
+                    for (int x : { i, w - 1 - i })
+                        for (int y : { i, h - 1 - i })
+                            transparentCorners &= solo.getPixelAt (x, y).isTransparent()
+                                               && stacked.getPixelAt (x, y) == under.getPixelAt (x, y);
+                transparentCorners &= solo.getPixelAt (w / 2, 6).isOpaque()
+                                   && solo.getPixelAt (w / 2, h - 1).isOpaque();
+            };
+            checkRoundTrip (384, 240);
+            checkRoundTrip (180, 108);
+            checkRoundTrip (180, 108); // cached optical strips
+            PinkXP::setThemeLivePreviewActive (true);
+            checkRoundTrip (180, 108);
+            PinkXP::setThemeLivePreviewActive (false);
+            PinkXP::beginInteractiveWindowResize();
+            checkRoundTrip (280, 165);
+            PinkXP::endInteractiveWindowResize();
+            checkRoundTrip (180, PinkXP::meterTitleHeight() + 2);
+            check (transparentCorners, "T3.1e2 Glass song card corners expose stripes during resize, preview and collapse");
             PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            check (card.isOpaque() && panel.isOpaque(), "T3.1e3 Returning to a solid finish restores occlusion");
             check (compact == panel.getContentBounds(), "T3.1e Compact glass preserves meter space");
             panel.setSize (384, 240);
             check (panel.getContentBounds() == standard, "T3.1f Switching away restores original content bounds");

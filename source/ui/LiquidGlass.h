@@ -22,6 +22,8 @@ namespace PinkXP::Liquid
     // All layout, hit testing and GL viewport calculations use these logical bounds.
     bool spacious (Rect bounds) noexcept;
     int shellRadius (Rect bounds) noexcept;
+    // Restrict all module layers to the physical lens, leaving parent pixels untouched.
+    void clipShell (juce::Graphics&, Rect bounds);
     Rect titleBounds (Rect bounds) noexcept;
     Rect plotBounds (Rect bounds) noexcept;
 

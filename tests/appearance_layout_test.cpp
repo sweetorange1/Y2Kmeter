@@ -75,12 +75,42 @@ void testGeometry()
                "Visual reading order takes priority over creation order");
     }
 
+    boxes = makeBoxes (6);
+    const auto rows = plan (area, boxes, A::rows);
+    const auto columns = plan (area, boxes, A::columns);
+    const auto hero = plan (area, boxes, A::hero);
+    check (valid (area, boxes, rows) && rows.front().getWidth() == area.getWidth()
+           && rows.back().getWidth() == area.getWidth() && rows.front().getBottom() == rows[1].getY(),
+           "Rows give each meter a full horizontal strip");
+    check (valid (area, boxes, columns) && columns.front().getHeight() == area.getHeight()
+           && columns.back().getHeight() == area.getHeight() && columns[1].getRight() == columns[2].getX(),
+           "Columns give each meter a full vertical strip");
+    check (valid (area, boxes, hero) && hero[0] == Rect (0, 0, 1136, 320)
+           && hero[1].getY() == 320 && hero != top, "Hero spans the top, distinct from a weighted top row");
+    const Rect compact { 3, 11, 285, 202 };
+    check (valid (compact, boxes, plan (compact, boxes, A::rows))
+           && valid (compact, boxes, plan (compact, boxes, A::columns)),
+           "Both strip layouts wrap when the desk is too small for six whole strips");
+
+    const auto firstRoll = plan (area, boxes, A::random, 84);
+    bool variedCuts = false;
+    for (int seed = 0; seed < 32; ++seed)
+    {
+        const auto roll = plan (area, boxes, A::random, seed);
+        check (valid (area, boxes, roll), "Random cuts respect each meter's minimum and cover the canvas");
+        check (roll == plan (area, boxes, A::random, seed), "Same seed reproduces every edge and module index");
+        if (roll.size() == boxes.size() && firstRoll.size() == boxes.size())
+            variedCuts |= roll[0].withZeroOrigin() != firstRoll[0].withZeroOrigin();
+    }
+    check (variedCuts, "Random changes the shape of the tiles as well as their order");
     check (plan (area, {}, A::grid).empty(), "Empty layout unavailable");
     check (plan (area, makeBoxes (1), A::left).empty() && plan (area, makeBoxes (1), A::grid) == Layout { area },
            "One meter can fill the desk without a fake second region");
+    for (auto kind : { A::rows, A::columns, A::hero, A::random })
+        check (plan (area, makeBoxes (1), kind).empty(), "A single meter does not advertise redundant layouts");
     for (auto canvas : { Rect (5, 3, 1131, 613), Rect (425, 1107), Rect (1783, 321) })
         for (int n : { 2, 3, 4, 5, 6, 7, 8, 9, 13, 18 })
-            for (auto kind : { A::grid, A::left, A::top, A::right })
+            for (auto kind : { A::grid, A::left, A::top, A::right, A::rows, A::columns, A::hero, A::random })
             {
                 const auto entries = makeBoxes (n);
                 const auto result = plan (canvas, entries, kind);
@@ -98,7 +128,12 @@ void testGeometry()
     auto precise = two;
     precise[0].minimum = { 67, 69 };
     check (valid (odd, precise, plan (odd, precise, A::grid)), "An exact fit uses off-grid pixels, including the outer edges");
-    check (plan (Rect (127, 64), two, A::grid).empty(), "Infeasible plans do not shrink below minimum");
+    const auto tight = plan (odd, precise, A::random, 6);
+    const auto flipped = plan (odd, precise, A::random, 7);
+    check (valid (odd, precise, tight) && valid (odd, precise, flipped) && tight != flipped,
+           "A random redraw can swap meters even when no divider can move");
+    for (auto kind : { A::grid, A::rows, A::columns, A::hero, A::random })
+        check (plan (Rect (127, 64), two, kind).empty(), "Infeasible plans do not shrink below minimum");
 }
 
 void testWorkspace()
@@ -159,7 +194,7 @@ void testWorkspace()
 
     ws.beginAppearancePreview();
     check (apply (ws, A::left, left, &baseline) && current() == left, "Preview moves existing modules only");
-    for (auto kind : { A::right, A::top, A::left, A::grid, A::right })
+    for (auto kind : { A::right, A::top, A::left, A::rows, A::columns, A::hero, A::grid, A::right })
     {
         const auto next = plan (ws, kind, nullptr, &baseline);
         check (apply (ws, kind, next, &baseline) && current() == next, "Live preview can cycle arrangements");
@@ -180,6 +215,33 @@ void testWorkspace()
     ws.setLayoutLocked (false);
     check (ws.undo() && current() == baseline && ! ws.canUndo(), "Undo restores opening geometry");
     check (ws.redo() && current() == right, "Redo restores applied geometry");
+    ws.beginAppearancePreview();
+    int seed = 42;
+    auto randomLayout = plan (ws, A::random, nullptr, &right, seed);
+    check (! apply (ws, A::random, randomLayout, &right, seed ^ 1) && current() == right,
+           "A mismatched random preview seed cannot mutate the workspace");
+    check (apply (ws, A::random, randomLayout, &right, seed) && current() == randomLayout,
+           "Random selection uses the geometry displayed on the card");
+    for (int i = 0; i < 12; ++i)
+    {
+        const int next = nextRandomSeed (ws, right, seed);
+        const auto rolled = plan (ws, A::random, nullptr, &right, next);
+        check (rolled != randomLayout && valid (ws.getCanvasArea(), live, rolled)
+               && apply (ws, A::random, rolled, &right, next) && current() == rolled,
+               "Repeated random clicks change the arrangement while respecting the opening order and current minima");
+        randomLayout = rolled;
+        seed = next;
+    }
+    check (current() == plan (ws, A::random, nullptr, &right, seed) && ws.getUndoDepth() == 1,
+           "Refreshing a random preview neither rerolls nor adds undo steps");
+    ws.endAppearancePreview (true);
+    check (current() == randomLayout && ws.getUndoDepth() == 2 && ws.undo() && current() == right
+           && ws.redo() && current() == randomLayout, "One undo and redo recover the exact random preview");
+    ws.setLayoutLocked (true);
+    check (reason (ws, A::random, &right, seed) == Block::locked
+           && ! apply (ws, A::random, randomLayout, &right, seed) && current() == randomLayout,
+           "Layout lock rejects random changes without side effects");
+    ws.setLayoutLocked (false);
     check (factoryCalls == 0 && ws.getNumModules() == 6, "Neither layout nor undo invokes the module factory");
     for (int i = 0; i < std::min (6, ws.getNumModules()); ++i)
         check (ws.getModule (i) == identity[(size_t) i], "Pointers and workspace indices survive");

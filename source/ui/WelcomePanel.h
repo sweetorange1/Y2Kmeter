@@ -1,5 +1,6 @@
 #pragma once
 #include "source/ui/WelcomeInput.h"
+#include "source/ui/NavigationFocus.h"
 #include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/ModuleWorkspace.h"
 
@@ -40,7 +41,7 @@ private:
     Page page;
     Actions actions;
     y2k::ui::LanguageDropdownBox language;
-    struct ActionButton final : juce::TextButton
+    struct ActionButton final : y2k::ui::NavigationControl<juce::TextButton>
     {
         bool advancesSetup = false;
         void paintButton (juce::Graphics&, bool, bool) override;

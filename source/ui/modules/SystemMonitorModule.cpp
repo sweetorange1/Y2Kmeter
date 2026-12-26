@@ -577,7 +577,7 @@ SystemMonitorModule::~SystemMonitorModule()
 void SystemMonitorModule::syncBackdropMode()
 {
     const bool transparent = PinkXP::isTransparentBackdrop();
-    setOpaque (! transparent);
+    setOpaque (! transparent && (! PinkXP::Liquid::enabled() || isPanelChromeHidden()));
     y2k::ui::setGlSafeImageCache (*this, false);
     invalidateCaches();
 }

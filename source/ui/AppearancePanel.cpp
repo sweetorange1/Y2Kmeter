@@ -1,4 +1,5 @@
 #include "source/ui/AppearancePanel.h"
+#include "source/ui/NavigationFocus.h"
 #include "source/ui/AppearanceLayout.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/SkinCraft.h"
@@ -38,24 +39,49 @@ namespace
         g.drawLine (c.x - d * .28f, c.y + d * .72f, c.x + d, c.y - d * .86f, 1.8f);
     }
 
-    // The colour cards use each preset's real paper, accent and ink. A single
-    // colour chip would make several similarly hued light/dark palettes identical.
+    // Show the same trace against each preset's own plotting surface. Keep
+    // the signal fixed so the palette is the only variable between previews.
     void swatch (juce::Graphics& g, Area r, const PinkXP::Theme& theme)
     {
-        g.setColour (theme.face);
+        g.setColour (theme.content);
         g.fillRect (r);
-        g.setColour (theme.swatch);
-        g.fillRect (r.removeFromLeft (r.getWidth() / 2));
-        g.setColour (theme.sel);
-        g.fillRect (r.removeFromRight (r.getWidth() / 2));
-        g.setColour (theme.ink);
-        g.fillRect (r.removeFromBottom (r.getHeight() / 3));
+        const bool miniature = r.getWidth() < ui (35);
+        const auto ink = PinkXP::Craft::readableAccentOn (theme.ink, theme.content, 4.5f);
+        const auto trace = PinkXP::Craft::readableAccentOn (theme.sel, theme.content, 3.f);
+        const auto second = PinkXP::Craft::readableAccentOn (theme.swatch, theme.content, 2.5f);
+        if (! miniature)
+        {
+            g.setColour (ink.withAlpha (.09f));
+            for (int i = 1; i < 6; ++i)
+                g.fillRect (r.getX() + i * r.getWidth() / 6, r.getY(), 1, r.getHeight());
+            for (int i = 1; i < 4; ++i)
+                g.fillRect (r.getX(), r.getY() + i * r.getHeight() / 4, r.getWidth(), 1);
+        }
+        auto wave = r.reduced (ui (miniature ? 2 : 5), ui (3)).toFloat();
+        for (int channel = miniature ? 0 : 1; channel >= 0; --channel)
+        {
+            juce::Path path;
+            for (int i = 0; i <= 80; ++i)
+            {
+                const float t = i / 80.f;
+                const float phase = juce::MathConstants<float>::twoPi * (miniature ? 1.5f : 2.f) * t;
+                const float signal = std::sin (phase + .78f * channel) * .34f
+                                   + std::sin (phase * 2.f - .45f) * .10f;
+                const float x = wave.getX() + wave.getWidth() * t;
+                const float y = wave.getCentreY() - signal * wave.getHeight();
+                if (i == 0) path.startNewSubPath (x, y);
+                else path.lineTo (x, y);
+            }
+            g.setColour (channel ? second.withAlpha (.64f) : trace);
+            g.strokePath (path, juce::PathStrokeType (ui (2) * (channel ? .55f : .85f),
+                                                       juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
     }
 
-    class Card final : public juce::Button
+    class Card final : public y2k::ui::NavigationControl<juce::Button>
     {
     public:
-        explicit Card (juce::String key) : juce::Button (key), textKey (std::move (key)) {}
+        explicit Card (juce::String key) : NavigationControl (key), textKey (std::move (key)) {}
         juce::String textKey;
         Skin skin = Skin::pixelClassic;
         int variant = 0;
@@ -91,7 +117,8 @@ namespace
                                                                                (float) r.getHeight() / canvas.getHeight()));
                 const auto cell = f.toNearestIntEdges().translated (r.getX(), r.getY());
                 if (cell.isEmpty()) continue;
-                const bool mainCell = kind != Arrangement::grid && box == *largest;
+                const bool mainCell = kind != Arrangement::grid && kind != Arrangement::rows
+                                   && kind != Arrangement::columns && &box == &*largest;
                 const auto fill = paper.interpolatedWith (accent, mainCell ? .58f : .19f);
                 g.setColour (fill);
                 g.fillRect (cell);
@@ -100,7 +127,7 @@ namespace
                 if (cell.getHeight() > ui (7) && cell.getWidth() > ui (5))
                 {
                     g.setColour (accent);
-                    g.fillRect (cell.reduced (1).withHeight (ui (3)));
+                    g.fillRect (cell.reduced (1).withHeight (ui (2)));
                 }
             }
         }
@@ -108,37 +135,57 @@ namespace
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             const bool selected = getToggleState();
-            const auto rim = selected ? PinkXP::sel.contrasting (PinkXP::face, .46f)
-                                      : PinkXP::ink.withAlpha (over ? 1.f : .33f);
-            auto area = getLocalBounds();
-            g.setColour (rim);
-            g.drawRect (area, selected ? 2 : 1);
-            auto r = area.reduced (3);
-            auto caption = r.removeFromBottom (juce::jmin (ui (22), r.getHeight() / 2));
-            g.setOpacity (1.f);
-            if (palette) swatch (g, r, *palette);
-            else if (kind != Arrangement::original) drawPlan (g, r);
-            else y2k::ui::drawStyleThumbnail (g, r, skin, variant);
+            const auto area = getLocalBounds();
             const auto field = selected ? PinkXP::sel : PinkXP::face.interpolatedWith (PinkXP::ink, down ? .2f : over ? .14f : .05f);
-            const auto ink = PinkXP::readableInkOn (field);
-            g.setColour (field);
-            g.fillRect (caption);
-            if (selected) tick (g, caption.removeFromRight (ui (16)), ink);
-            label (g, getName(), caption.reduced (ui (3), 0), ink, 10.f);
+            auto ink = PinkXP::readableInkOn (field);
+            const auto rim = selected ? PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 3.f)
+                                      : PinkXP::ink.withAlpha (over ? 1.f : .33f);
+            const auto radius = PinkXP::Liquid::enabled() ? (float) ui (8) : 0.f;
+            juce::Path outline;
+            outline.addRoundedRectangle (area.toFloat(), radius);
+            g.reduceClipRegion (outline);
+            auto caption = area;
+            if (palette)
+            {
+                const auto face = palette->face.interpolatedWith (palette->sel, down ? .28f : over ? .16f : .0f);
+                ink = PinkXP::Craft::readableAccentOn (palette->ink, face, 4.5f);
+                g.setColour (face);
+                g.fillRect (area);
+                swatch (g, caption.removeFromLeft (area.getWidth() * 38 / 100), *palette);
+                if (selected)
+                {
+                    auto mark = caption.removeFromRight (ui (23)).withSizeKeepingCentre (ui (15), ui (15));
+                    g.setColour (palette->sel);
+                    g.fillEllipse (mark.toFloat());
+                    tick (g, mark, PinkXP::readableInkOn (palette->sel));
+                }
+                label (g, getName(), caption.reduced (ui (6), 0), ink, 11.f, juce::Justification::centredLeft);
+            }
+            else
+            {
+                g.setColour (field);
+                g.fillRect (area);
+                const bool layout = kind != Arrangement::original;
+                if (layout)
+                    drawPlan (g, caption.removeFromLeft (area.getWidth() * 46 / 100));
+                else
+                    y2k::ui::drawStyleThumbnail (g, caption.removeFromTop (area.getHeight() - ui (23)), skin, variant);
+                if (selected) tick (g, caption.removeFromRight (ui (16)), ink);
+                label (g, getName(), caption.reduced (ui (3), 0), ink, layout ? 11.f : 10.f,
+                       juce::Justification::centred, layout ? 2 : 1);
+            }
+            g.setColour (rim);
+            g.strokePath (outline, juce::PathStrokeType (selected ? 4.f : 2.f));
             if (! isEnabled())
             {
                 g.setColour (PinkXP::face.withAlpha (.52f));
                 g.fillRect (area);
             }
-            if (hasKeyboardFocus (true))
-            {
-                g.setColour (PinkXP::ink);
-                g.drawRect (area.reduced (2));
-            }
+            y2k::ui::drawNavigationFocus (g, *this, ink);
         }
     };
 
-    class Action final : public juce::TextButton
+    class Action final : public y2k::ui::NavigationControl<juce::TextButton>
     {
     public:
         bool primary = false, check = false;
@@ -151,7 +198,7 @@ namespace
             {
                 auto box = r.removeFromLeft (ui (19)).withSizeKeepingCentre (ui (15), ui (15));
                 g.setColour (colour);
-                g.drawRect (box);
+                g.drawRect (box, over ? 2 : 1);
                 if (getToggleState()) tick (g, box, colour);
                 r.removeFromLeft (ui (3));
             }
@@ -160,7 +207,7 @@ namespace
                 const auto field = PinkXP::sel.interpolatedWith (PinkXP::selInk, down ? .22f : over ? .12f : .0f);
                 using namespace PinkXP;
                 if (PinkXP::Desktop::enabled())
-                    PinkXP::Desktop::drawControl (g, r, field, down, over, hasKeyboardFocus (false));
+                    PinkXP::Desktop::drawControl (g, r, field, down, over, showingNavigationFocus());
                 else if (Liquid::enabled())
                     Liquid::drawControl (g, r, field, down, over);
                 else if (Paper::enabled())
@@ -177,14 +224,7 @@ namespace
             }
             label (g, getButtonText(), r.reduced (ui (4), 2), colour.withMultipliedAlpha (isEnabled() ? 1.f : .45f),
                    check ? 10.f : 11.f, check ? juce::Justification::centredLeft : juce::Justification::centred);
-            if ((hasKeyboardFocus (true) && ! active) || (check && over))
-            {
-                g.setColour (colour.withAlpha (.72f));
-                auto focus = getLocalBounds().reduced (3);
-                if (PinkXP::Liquid::enabled() && ! check)
-                    g.drawRoundedRectangle (focus.toFloat(), focus.getHeight() * .5f, 1.f);
-                else g.drawRect (focus);
-            }
+            y2k::ui::drawNavigationFocus (g, *this, colour);
         }
     };
 }
@@ -232,8 +272,10 @@ public:
                 update();
             });
         }
-        const char* plans[] { "Even grid", "Main on left", "Top and bottom", "Main on right" };
-        for (int i = 0; i < 4; ++i)
+        const char* plans[] { "Even grid", "Main on left", "Top and bottom", "Main on right",
+                              "Horizontal rows", "Vertical columns", "Top feature", "Random fill" };
+        static_assert (std::size (plans) == (int) Arrangement::random);
+        for (int i = 0; i < (int) std::size (plans); ++i)
         {
             auto* c = cards[layout].add (new Card (plans[i]));
             c->kind = (Arrangement) (i + 1);
@@ -261,6 +303,7 @@ public:
 
     void prepare()
     {
+        seed = juce::Random::getSystemRandom().nextInt();
         baseline = arrangement::plan (*workspace, Arrangement::original);
         canvas = workspace->getCanvasArea();
         members.clear();
@@ -295,7 +338,7 @@ public:
         owner.setTitle (y2k::tr ("Appearance"));
         language = y2k::i18n::getGeneration();
     }
-bool sameCanvas() const
+    bool sameCanvas() const
     {
         if (! workspace || workspace->getCanvasArea() != canvas
             || workspace->getNumModules() != (int) members.size()) return false;
@@ -308,7 +351,7 @@ bool sameCanvas() const
     {
         if (current == Arrangement::original) return true;
         if (! sameCanvas()) return false;
-        const auto fresh = arrangement::plan (*workspace, current, nullptr, &baseline);
+        const auto fresh = arrangement::plan (*workspace, current, nullptr, &baseline, seed);
         return ! fresh.empty() && fresh == arrangement::plan (*workspace, Arrangement::original);
     }
 
@@ -321,10 +364,19 @@ bool sameCanvas() const
                 members[i]->setBounds (baseline[i]);
             workspace->finishArrangementChange();
         }
-        else if (! arrangement::apply (*workspace, kind, cards[layout][(int) kind - 1]->boxes, &baseline))
+        else
         {
-            update();
-            return;
+            auto* card = cards[layout][(int) kind - 1];
+            if (kind == Arrangement::random && current == kind)
+            {
+                seed = arrangement::nextRandomSeed (*workspace, baseline, seed);
+                card->boxes = arrangement::plan (*workspace, kind, nullptr, &baseline, seed);
+            }
+            if (! arrangement::apply (*workspace, kind, card->boxes, &baseline, seed))
+            {
+                update();
+                return;
+            }
         }
         current = kind;
         update();
@@ -365,7 +417,7 @@ bool sameCanvas() const
             for (auto* c : cards[layout])
             {
                 c->canvas = canvas;
-                c->boxes = arrangement::plan (*workspace, c->kind, &c->reason, &baseline);
+                c->boxes = arrangement::plan (*workspace, c->kind, &c->reason, &baseline, seed);
                 c->setEnabled (! c->boxes.empty());
                 c->setToggleState (current == c->kind, juce::dontSendNotification);
                 if (! c->isEnabled()) problem = c->reason;
@@ -381,7 +433,8 @@ bool sameCanvas() const
                                                ? "Add a second module for more layouts." : "Cannot rearrange in this mode."; break;
                 default: break;
             }
-            hint = y2k::tr (reason);
+            hint = y2k::tr (current == Arrangement::random && cards[layout].getLast()->isEnabled()
+                            ? "Click again to shuffle." : reason);
         }
         sendLookAndFeelChange();
         repaint();
@@ -409,7 +462,7 @@ bool sameCanvas() const
         for (int i = 0; i < 3; ++i)
         {
             tabs[i].setBounds (distribute (row (38, 30), i, 3, 1));
-            const int nx = i == layout ? 2 : 3;
+            const int nx = i == styles ? 3 : 2;
             const int ny = (cards[i].size() + nx - 1) / nx;
             int k = 0;
             for (auto* c : cards[i])
@@ -428,8 +481,23 @@ bool sameCanvas() const
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (PinkXP::face);
-        PinkXP::drawPinkTitleBar (g, header, y2k::tr ("Appearance"), 11.f);
+        const auto title = y2k::tr ("Appearance");
+        if (PinkXP::Liquid::enabled())
+        {
+            // The outer lens owns all four corners. Join the header to its
+            // body without the opaque seam used by standalone title bars.
+            PinkXP::Liquid::drawSurface (g, header.toFloat(), PinkXP::Liquid::Surface::band,
+                                         PinkXP::face, PinkXP::sel, 0.f);
+            PinkXP::Liquid::drawMark (g, header.withTrimmedLeft (ui (8)).withWidth (ui (16)));
+            g.setColour (PinkXP::Liquid::textColour());
+            PinkXP::SymbolGlyphs::drawText (g, title, header.withTrimmedLeft (ui (28)).withTrimmedRight (ui (6)),
+                                            juce::Justification::centredLeft, PinkXP::captionFont (title, 11.f));
+        }
+        else
+        {
+            g.fillAll (PinkXP::face);
+            PinkXP::drawPinkTitleBar (g, header, title, 11.f);
+        }
         const auto ink = PinkXP::readableInkOn (PinkXP::face);
         if (page == styles)
         {
@@ -453,6 +521,7 @@ bool sameCanvas() const
     PinkXP::TitleBarCloseButton close;
     Page page = styles;
     Layout baseline;
+    int seed = 0;
     Area canvas, header;
     std::vector<juce::Component::SafePointer<ModulePanel>> members;
     Arrangement current = Arrangement::original;
@@ -463,8 +532,30 @@ AppearancePanel::AppearancePanel (ModuleWorkspace& ws) : form (std::make_unique<
 {
     setComponentID ("appearance-panel");
     setLookAndFeel (&getPinkXPLookAndFeel());
-    setOpaque (true);
+    // JUCE chooses the native peer's alpha mode when addToDesktop runs.
+    // Keep it stable while previewing finishes so a switch never drops focus.
+    setOpaque (false);
     setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+
+    // A clip in paint() would be restored before JUCE visits the viewport's
+    // children. Wrap the whole live subtree, including its scrollbar, without
+    // caching any pixels or tying the mask to the scrolled form's origin.
+    struct ViewportClip final : juce::CachedComponentImage
+    {
+        explicit ViewportClip (juce::Viewport& target) : view (target) {}
+        void paint (juce::Graphics& g) override
+        {
+            juce::Graphics::ScopedSaveState state (g);
+            if (auto* shell = view.getParentComponent(); shell && PinkXP::Liquid::enabled())
+                PinkXP::Liquid::clipPopupInterior (g, view.getLocalArea (shell, shell->getLocalBounds()));
+            view.paintEntireComponent (g, false);
+        }
+        bool invalidateAll() override { return true; }
+        bool invalidate (const juce::Rectangle<int>&) override { return true; }
+        void releaseResources() override {}
+        juce::Viewport& view;
+    };
+    viewport.setCachedComponentImage (new ViewportClip (viewport));
     viewport.setViewedComponent (form.get(), false);
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (ui (10));
@@ -475,6 +566,7 @@ AppearancePanel::AppearancePanel (ModuleWorkspace& ws) : form (std::make_unique<
 AppearancePanel::~AppearancePanel()
 {
     finish (false, false);
+    viewport.setCachedComponentImage (nullptr);
     viewport.setViewedComponent (nullptr, false);
     setLookAndFeel (nullptr);
 }
@@ -570,6 +662,11 @@ bool AppearancePanel::finish (bool commit, bool focus)
 
 void AppearancePanel::paint (juce::Graphics& g)
 {
+    if (PinkXP::Liquid::enabled())
+    {
+        PinkXP::Liquid::drawPopupPanel (g, getLocalBounds(), PinkXP::face, PinkXP::accent2);
+        return;
+    }
     g.fillAll (PinkXP::face);
     g.setColour (PinkXP::dark);
     g.drawRect (getLocalBounds(), 2);
@@ -577,6 +674,7 @@ void AppearancePanel::paint (juce::Graphics& g)
 
 void AppearancePanel::resized()
 {
+    viewport.setScrollBarThickness (ui (10));
     viewport.setBounds (getLocalBounds().reduced (2));
     const auto h = form->desiredHeight();
     const auto scroll = h > viewport.getHeight() ? viewport.getScrollBarThickness() : 0;
