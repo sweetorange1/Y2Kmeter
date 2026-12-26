@@ -4202,13 +4202,14 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
         return;
     }
 
-    // 非透明模式下仅对圆角工具栏（Modern / Frosted Glass）先铺实底，避免四角处透出下层越界模块边角；
-    // 直角工具栏由 paintToolbarBackground 100% 不透明铺满，避免每帧双重整条填充。
+    // 非透明模式下，圆角工具栏先铺实底。Neon 在窄窗下也会走 modernRounded。
+    const auto frameStyle = PinkXP::getSkinTokens().frameStyle;
     if (! PinkXP::isTransparentBackdrop()
         && (PinkXP::Paper::enabled()
             || PinkXP::Liquid::enabled()
-            || PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::modernStudio
-            || PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::frostedGlass))
+            || frameStyle == PinkXP::FrameStyle::modernStudio
+            || frameStyle == PinkXP::FrameStyle::frostedGlass
+            || (frameStyle == PinkXP::FrameStyle::neonTube && getWidth() <= 320)))
     {
         g.setColour (PinkXP::face);
         g.fillRect (getLocalBounds());

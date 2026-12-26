@@ -172,6 +172,7 @@ public:
     juce::Rectangle<int> getProgressBarBoundsForTest()  const noexcept { return progressBarRc_; }
     juce::String         getLastHardwareBadgeTextForTest() const noexcept { return lastHwBadgeText_; }
     bool                 pollPlayheadChangeForTest();
+    bool                 pollMediaChangeForTest() { return pollMediaChange(); }
     bool                 isInlineEditingActive()        const noexcept { return inlineEditor_ != nullptr && inlineEditor_->isVisible(); }
     void                 beginInlineEditForTest (int fieldIndex);
     void                 typeInlineTextForTest (const juce::String& txt);
@@ -204,6 +205,7 @@ private:
     void timerCallback() override;
 
     void updateSubscriptions();
+    bool pollMediaChange();
     void rebuildCachedCoversIfNeeded (const y2k::media::SystemMediaSnapshot& snap);
 
     void beginInlineEdit (InlineEditField field, juce::Rectangle<int> bounds);
@@ -370,7 +372,7 @@ private:
         }
     };
     static PlayheadVisualKey computePlayheadVisualKey (const HostPlayheadSnapshot& ph);
-    PlayheadVisualKey        lastPaintedPlayheadKey_;
+    PlayheadVisualKey        lastPolledPlayheadKey_;
 
     // 内联双击编辑器（懒创建，关闭时释放焦点绝不劫持 DAW 空格键）
     std::unique_ptr<juce::TextEditor>  inlineEditor_;

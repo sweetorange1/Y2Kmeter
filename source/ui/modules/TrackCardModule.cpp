@@ -2661,15 +2661,14 @@ void TrackCardModule::updateSubscriptions()
     }
 
     const bool wantMedia = active && ! offline && ! isPluginHost_ && followSystem_;
-    if (wantMedia)
+    if (wantMedia && mediaSub_ == nullptr)
     {
-        if (mediaSub_ == nullptr)
-            mediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
+        mediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
         latestMediaSnap_       = y2k::media::SystemMediaService::getInstance().getSnapshot();
         lastPolledMediaSerial_ = latestMediaSnap_.serial;
         rebuildCachedCoversIfNeeded (latestMediaSnap_);
     }
-    else
+    else if (! wantMedia)
     {
         mediaSub_.reset();
     }
@@ -2756,12 +2755,23 @@ bool TrackCardModule::pollPlayheadChangeForTest()
     const auto ph = playheadOverrideOn_ ? playheadOverride_
                                         : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
     const auto key = computePlayheadVisualKey (ph);
-    if (key != lastPaintedPlayheadKey_)
+    if (key != lastPolledPlayheadKey_)
     {
-        lastPaintedPlayheadKey_ = key;
+        lastPolledPlayheadKey_ = key;
         return true;
     }
     return false;
+}
+
+bool TrackCardModule::pollMediaChange()
+{
+    if (isPluginHost_ || ! followSystem_)
+        return false;
+    auto& svc = y2k::media::SystemMediaService::getInstance();
+    if (! y2k::lab::pollMediaSnapshotIfChanged (svc, lastPolledMediaSerial_, latestMediaSnap_))
+        return false;
+    rebuildCachedCoversIfNeeded (latestMediaSnap_);
+    return true;
 }
 
 void TrackCardModule::timerCallback()
@@ -2772,17 +2782,8 @@ void TrackCardModule::timerCallback()
         return;
     }
 
-    bool fullDirty = false;
+    bool fullDirty = pollMediaChange();
     bool spinDirty = false;
-    if (! isPluginHost_ && followSystem_)
-    {
-        auto& svc = y2k::media::SystemMediaService::getInstance();
-        if (y2k::lab::pollMediaSnapshotIfChanged (svc, lastPolledMediaSerial_, latestMediaSnap_))
-        {
-            rebuildCachedCoversIfNeeded (latestMediaSnap_);
-            fullDirty = true;
-        }
-    }
 
     // VST3/AU：同时捕获播放推进、停止态回拖时间线（BAR 跳转）与停止态改 BPM，稳定不变时跳过多余重绘
     if (isPluginHost_ && (showTransportBar_ || showBpmKey_))
@@ -3834,13 +3835,13 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
                                ? playheadOverride_
                                : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {}))
                         : HostPlayheadSnapshot {};
-    if (isPluginHost_)
-        lastPaintedPlayheadKey_ = computePlayheadVisualKey (ph);
-
+    // A paint may cover only the peak LEDs or spinning disc. Leave both change
+    // cursors to the timer so it still repaints the title, transport and cover.
     if (! isPluginHost_ && followSystem_)
     {
         auto& svc = y2k::media::SystemMediaService::getInstance();
-        y2k::lab::pollMediaSnapshotIfChanged (svc, lastPolledMediaSerial_, latestMediaSnap_);
+        auto paintSerial = latestMediaSnap_.serial;
+        y2k::lab::pollMediaSnapshotIfChanged (svc, paintSerial, latestMediaSnap_);
     }
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
 

@@ -1666,14 +1666,11 @@ SystemWallpaperCaptureResult probeWindowsDesktopWallpaperMetadataForMonitor (uin
 
     // 1) 首选 COM IDesktopWallpaper（支持多显示器各自独立壁纸、幻灯片轮播当前帧与精确填充枚举）
     {
-        const bool onMessageThread =
-            (juce::MessageManager::getInstanceWithoutCreating() != nullptr
-             && juce::MessageManager::getInstanceWithoutCreating()->isThisTheMessageThread());
-        const HRESULT hrCo = ::CoInitializeEx (
-            nullptr,
-            onMessageThread ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED);
-        // 严禁在 UI 消息线程调用 CoUninitialize（engineering-lessons §2）
-        const bool needUninit = (! onMessageThread) && (hrCo == S_OK || hrCo == S_FALSE);
+        // JUCE owns the message thread's OLE apartment. Even S_FALSE from
+        // CoInitializeEx would add a reference on every wallpaper poll.
+        const auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        const bool onMessageThread = mm != nullptr && mm->isThisTheMessageThread();
+        const bool needUninit = ! onMessageThread && SUCCEEDED (::CoInitializeEx (nullptr, COINIT_MULTITHREADED));
         struct CoGuard
         {
             bool active = false;

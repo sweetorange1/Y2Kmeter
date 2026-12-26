@@ -923,6 +923,53 @@ void testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick()
         svc.setMockSnapshotOverride (false);
         check (ok, "T9.4 Double-clicking TrackCard while followSystem=true prefills live song & switches to manual edit");
     }
+
+    // A peak-LED repaint can arrive before the next media or transport timer tick.
+    {
+        struct CardProbe final : TrackCardModule
+        {
+            using TrackCardModule::TrackCardModule;
+            using TrackCardModule::paintContent;
+        };
+        auto paintPartial = [] (CardProbe& card)
+        {
+            card.setSize (440, 158);
+            juce::Image img (juce::Image::ARGB, 440, 158, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            g.reduceClipRegion (380, 12, 45, 14);
+            card.paintContent (g, card.getLocalBounds());
+        };
+
+        y2k::ui::ModuleStickyBackup::ScopedSuppress guard;
+        AnalyserHub hub;
+        CardProbe standalone (hub, false);
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        y2k::media::SystemMediaSnapshot mock;
+        mock.active = true;
+        mock.title = "First track";
+        svc.setMockSnapshotOverride (true, mock);
+        standalone.setFollowSystemEnabled (true);
+        standalone.pollMediaChangeForTest();
+        mock.title = "Second track";
+        svc.setMockSnapshotOverride (true, mock);
+        paintPartial (standalone);
+        const bool mediaDirty = standalone.pollMediaChangeForTest();
+        const bool mediaSteady = ! standalone.pollMediaChangeForTest();
+        svc.setMockSnapshotOverride (false);
+        check (mediaDirty && mediaSteady, "T9.5a Partial paint leaves one full refresh pending after a track change");
+
+        CardProbe plugin (hub, true);
+        HostPlayheadSnapshot ph;
+        ph.valid = true;
+        ph.bpm = 128.0;
+        plugin.setPlayheadOverrideForTest (true, ph);
+        plugin.pollPlayheadChangeForTest();
+        ph.bpm = 140.0;
+        plugin.setPlayheadOverrideForTest (true, ph);
+        paintPartial (plugin);
+        check (plugin.pollPlayheadChangeForTest() && ! plugin.pollPlayheadChangeForTest(),
+               "T9.5b Partial paint leaves one full refresh pending after a stopped DAW tempo change");
+    }
 }
 
 // ==========================================================
