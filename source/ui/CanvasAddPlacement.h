@@ -75,7 +75,7 @@ inline Rect snapInwards (Rect r, int grid)
     return right > x && bottom > y ? Rect (x, y, right - x, bottom - y) : Rect {};
 }
 
-// A canvas gesture specifies the position. Never inspect neighbouring modules
+// A context-menu click specifies the position. Never inspect neighbouring modules
 // or use a free rectangle to decide where a direct insertion goes.
 inline Rect placeAtPoint (Rect canvas, Point point, Point ideal, Point minimum, int grid, bool fixed = false)
 {
@@ -99,7 +99,7 @@ inline Rect placeAtPoint (Rect canvas, Point point, Point ideal, Point minimum, 
              origin (point.y, h, canvas.getY(), canvas.getBottom()), w, h };
 }
 
-// Presets > Add Module fills a free rectangle. If none fits, it uses the
+// The canvas Add button and Presets fill a free rectangle. If none fits, use the
 // same ordinary stacked placement as a direct click. Stages stay fixed-size.
 inline Placement place (Rect canvas, const Regions& available, Point point,
                         Point ideal, Point minimum, int grid, bool fixed = false)

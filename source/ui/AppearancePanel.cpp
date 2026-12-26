@@ -1,4 +1,5 @@
 #include "source/ui/AppearancePanel.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/NavigationFocus.h"
 #include "source/ui/AppearanceLayout.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -448,10 +449,9 @@ public:
         const int pad = ui (12), gap = ui (6);
         const int w = getWidth() - 2 * pad;
         auto row = [&] (int y, int h) { return Area (pad, ui (y), w, ui (h)); };
-        header = getLocalBounds().withHeight (ui (28));
-        close.setBounds (PinkXP::computeTitleBarCloseButtonBounds (header, 19, 6));
+        header = y2k::ui::popup::layoutTitle (getLocalBounds(), close);
         const auto restoreWidth = juce::jmin (ui (212), w / 2);
-        restore.setBounds (close.getX() - gap - restoreWidth, ui (3), restoreWidth, header.getHeight() - ui (6));
+        restore.setBounds (close.getX() - gap - restoreWidth, close.getY(), restoreWidth, close.getHeight());
         auto distribute = [gap] (Area r, int i, int nx, int ny)
         {
             const int x = i % nx, y = i / nx;
@@ -481,23 +481,8 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        const auto title = y2k::tr ("Appearance");
-        if (PinkXP::Liquid::enabled())
-        {
-            // The outer lens owns all four corners. Join the header to its
-            // body without the opaque seam used by standalone title bars.
-            PinkXP::Liquid::drawSurface (g, header.toFloat(), PinkXP::Liquid::Surface::band,
-                                         PinkXP::face, PinkXP::sel, 0.f);
-            PinkXP::Liquid::drawMark (g, header.withTrimmedLeft (ui (8)).withWidth (ui (16)));
-            g.setColour (PinkXP::Liquid::textColour());
-            PinkXP::SymbolGlyphs::drawText (g, title, header.withTrimmedLeft (ui (28)).withTrimmedRight (ui (6)),
-                                            juce::Justification::centredLeft, PinkXP::captionFont (title, 11.f));
-        }
-        else
-        {
-            g.fillAll (PinkXP::face);
-            PinkXP::drawPinkTitleBar (g, header, title, 11.f);
-        }
+        if (! PinkXP::Liquid::enabled()) g.fillAll (PinkXP::face);
+        y2k::ui::popup::drawTitle (g, header, y2k::tr ("Appearance"));
         const auto ink = PinkXP::readableInkOn (PinkXP::face);
         if (page == styles)
         {
@@ -537,25 +522,7 @@ AppearancePanel::AppearancePanel (ModuleWorkspace& ws) : form (std::make_unique<
     setOpaque (false);
     setFocusContainerType (FocusContainerType::keyboardFocusContainer);
 
-    // A clip in paint() would be restored before JUCE visits the viewport's
-    // children. Wrap the whole live subtree, including its scrollbar, without
-    // caching any pixels or tying the mask to the scrolled form's origin.
-    struct ViewportClip final : juce::CachedComponentImage
-    {
-        explicit ViewportClip (juce::Viewport& target) : view (target) {}
-        void paint (juce::Graphics& g) override
-        {
-            juce::Graphics::ScopedSaveState state (g);
-            if (auto* shell = view.getParentComponent(); shell && PinkXP::Liquid::enabled())
-                PinkXP::Liquid::clipPopupInterior (g, view.getLocalArea (shell, shell->getLocalBounds()));
-            view.paintEntireComponent (g, false);
-        }
-        bool invalidateAll() override { return true; }
-        bool invalidate (const juce::Rectangle<int>&) override { return true; }
-        void releaseResources() override {}
-        juce::Viewport& view;
-    };
-    viewport.setCachedComponentImage (new ViewportClip (viewport));
+    viewport.setCachedComponentImage (new y2k::ui::popup::ViewportClip (viewport));
     viewport.setViewedComponent (form.get(), false);
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (ui (10));
@@ -662,14 +629,7 @@ bool AppearancePanel::finish (bool commit, bool focus)
 
 void AppearancePanel::paint (juce::Graphics& g)
 {
-    if (PinkXP::Liquid::enabled())
-    {
-        PinkXP::Liquid::drawPopupPanel (g, getLocalBounds(), PinkXP::face, PinkXP::accent2);
-        return;
-    }
-    g.fillAll (PinkXP::face);
-    g.setColour (PinkXP::dark);
-    g.drawRect (getLocalBounds(), 2);
+    y2k::ui::popup::drawFrame (g, getLocalBounds());
 }
 
 void AppearancePanel::resized()

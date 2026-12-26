@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/NavigationFocus.h"
+#include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 
 // ============================================================
@@ -637,7 +638,7 @@ protected:
     //   Spectrogram3D）覆写返回 transparentBlack，组件缓存的内容区保持透明，
     //   透出 FBO 0 上 GL 直画的内容（与 MilkdropModule 覆写 paint() 同理，
     //   只是用钩子避免整段复制标题栏/按钮绘制代码）。
-    //   实现位于 ModulePanel.cpp（本头文件不包含 PinkXPStyle.h）。
+    //   实现位于 ModulePanel.cpp。
     virtual juce::Colour getShellFillColour() const;
 
     // 非抠像/非透明外壳下，paintContent() 是否用不透明像素 100% 铺满 contentBounds：
@@ -1950,7 +1951,8 @@ private:
             juce::String label, detail;
         };
         Choice outputBtn, micBtn, appsBtn;
-        juce::TextButton closeBtn, resetBtn, permissionsBtn, retryBtn;
+        PinkXP::TitleBarCloseButton closeBtn;
+        juce::TextButton resetBtn, permissionsBtn, retryBtn;
         juce::Rectangle<int> gainRow, meterRow, sourceHint;
         bool external = false;
         ModuleWorkspace& owner;
@@ -2123,6 +2125,10 @@ private:
 
     class CanvasAddButton;
     std::unique_ptr<CanvasAddButton> canvasAddButton_;
+    enum class AddPlacement { atPoint, fillAtPoint, fillLargest };
+    void showAddMenu (AddPlacement placement, juce::Point<int> anchorScreenPos, juce::Point<int> canvasPos,
+                      const juce::Array<ModuleType>& enabledOnlyTypes = {},
+                      std::function<void()> onMenuClosed = nullptr);
     bool addMenuOpen_ = false, canvasFileDrag_ = false;
     bool canAddType (ModuleType t) const;
     ModulePanel& insertModule (std::unique_ptr<ModulePanel> panel, bool autoPosition, bool floatIfRequired);
@@ -2140,7 +2146,7 @@ private:
     // 兜底类型（菜单刚弹出、还没 hover 任何一项时用它算预览框尺寸）。
     ModuleType    hoverPreviewType   = ModuleType::spectrum;
     juce::Point<int> hoverPreviewPos { 0, 0 };
-    bool fillAvailableSpace_ = false; // Only Presets > Add Module has no explicit canvas point.
+    bool fillAvailableSpace_ = false; // Canvas Add and Presets share fitted previews. Context menus stack freely.
     juce::Rectangle<int> hoverPreviewBounds_;
     std::unordered_map<int, juce::Point<int>> hoverMinSize_;
 

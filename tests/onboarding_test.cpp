@@ -604,6 +604,8 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
     PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
     WelcomePanel panel (*ws, hub, true, WelcomePanel::Page::input, actions);
+    auto* close = dynamic_cast<PinkXP::TitleBarCloseButton*> (panel.findChildWithID ("welcome-close"));
+    check (close && close->getWantsKeyboardFocus(), "Welcome uses the focusable themed title close button");
     auto click = [&] (juce::String id)
     {
         auto* b = dynamic_cast<juce::Button*> (panel.findChildWithID (id));
@@ -2135,11 +2137,28 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     };
     const auto buttonCentre = add->getBounds().getCentre();
     add->onClick();
-    const auto buttonPreview = pick();
-    check (buttonPreview.withZeroOrigin() == phaseSize && buttonPreview.getCentre().getDistanceFrom (buttonCentre) <= unit
+    check (menu() && menu()->getScreenBounds().expanded (unit * 2).contains (ws.localPointToGlobal (buttonCentre)),
+           "Canvas Add keeps the popup by the button even when fitting the module");
+    const auto buttonPreview = pick ("canvas-button-preview.png");
+    check (buttonPreview == largestGap
            && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == buttonPreview && ! menu(),
-           "Canvas shortcut inserts at its own position without maximising");
+           "Canvas Add preview and insertion fill the clicked gap up to all four edges");
     check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 5, "Undo shortcut placement");
+    check (ws.redo() && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == largestGap && ws.undo(),
+           "Redo restores the fitted module without a second resize step");
+
+    refresh();
+    const auto buttonLocal = add->getLocalBounds().getCentre().toFloat();
+    const auto buttonTime = juce::Time::getCurrentTime();
+    static_cast<juce::Component*> (add)->mouseDown (juce::MouseEvent (
+        juce::Desktop::getInstance().getMainMouseSource(), buttonLocal,
+        juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier), 0.f, 0.f, 0.f, 0.f, 0.f,
+        add, add, buttonTime, buttonLocal, buttonTime, 1, false));
+    const auto onButton = pick();
+    check (onButton.withZeroOrigin() == phaseSize && onButton.getCentre().getDistanceFrom (buttonCentre) <= unit
+           && ws.getNumModules() == 6 && ws.getModule (5)->getBounds() == onButton && ! menu(),
+           "Right-click on the Add button still places the default size at the pointer");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 5, "Undo context placement from Add button");
 
     const auto overMeter = juce::Point<int> (200, 160);
     if (auto* covered = ws.getModule (0); covered && covered->onRightClick)
@@ -2168,8 +2187,9 @@ void testCanvasWorkflow (const juce::File& dumpDir)
 
     addFromPresets();
     const auto gapPreview = pick ("canvas-gap-preview.png");
-    check (ws.getNumModules() == 6 && gapPreview == largestGap && ws.getModule (5)->getBounds() == gapPreview
-           && ws.canUndo() && ! menu(), "Only Presets fills the entire free rectangle exactly as previewed");
+    check (ws.getNumModules() == 6 && gapPreview == largestGap && gapPreview == buttonPreview
+           && ws.getModule (5)->getBounds() == gapPreview && ws.canUndo() && ! menu(),
+           "Presets and Canvas Add fill the same free rectangle exactly as previewed");
     if (dumpDir.isDirectory() && ws.getNumModules() == 6)
     {
         auto* added = ws.getModule (5);
@@ -2190,14 +2210,14 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     ws.resetUndoHistory();
     refresh();
     add->onClick();
-    const auto emptyPreview = pick();
-    check (ws.getNumModules() == 1 && emptyPreview.withZeroOrigin() == phaseSize
+    const auto emptyPreview = pick ("canvas-empty-preview.png");
+    check (ws.getNumModules() == 1 && emptyPreview == Rect (canvas.getWidth() / unit * unit, bottom)
            && ws.getModule (0)->getBounds() == emptyPreview && ! menu(),
-           "First meter from the canvas keeps its normal size even on an empty desk");
+           "First meter from Canvas Add fills the entire empty canvas with inward snapping");
     check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 0, "One undo restores an empty desk");
     addFromPresets();
     const auto fullPreview = pick();
-    check (ws.getNumModules() == 1 && fullPreview == Rect (canvas.getWidth() / unit * unit, bottom)
+    check (ws.getNumModules() == 1 && fullPreview == emptyPreview
            && ws.getModule (0)->getBounds() == fullPreview && ! menu(),
            "Presets still expands the first meter using title double-click snapping");
     check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 0, "Undo preset placement on an empty desk");
@@ -2222,6 +2242,22 @@ void testCanvasWorkflow (const juce::File& dumpDir)
         check (ws.redo() && ws.getNumModules() == 2 && ws.getModule (1)->getBounds() == overlapPreview,
                "Redo restores the stacked meter at the preview coordinates");
     }
+    // Where Toybox is absent, double-click uses the same fit logic. A smaller
+    // clicked gap must win over a larger disconnected area on the right.
+    ws.clearAllModules();
+    ws.setToyDirector (nullptr);
+    meter (ModuleType::spectrum, Rect (w, 0, 24 * unit, canvas.getHeight()));
+    ws.resetUndoHistory();
+    const auto spot = juce::Point<float> (w * .5f, h * .5f);
+    const auto clickTime = juce::Time::getCurrentTime();
+    ws.mouseDoubleClick (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), spot,
+        juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 0.f, 0.f, 0.f, 0.f, 0.f,
+        &ws, &ws, clickTime, spot, clickTime, 2, false));
+    const auto clicked = pick();
+    check (clicked == Rect (w, bottom) && ws.getNumModules() == 2
+           && ws.getModule (1)->getBounds() == clicked && ! menu(),
+           "Double-click fills the clicked gap instead of the largest gap elsewhere");
+    check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1, "Undo double-click placement");
     juce::PopupMenu::dismissAllActiveMenus();
     pumpPendingMessages (15);
 }

@@ -1,4 +1,5 @@
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/Paper.h"
@@ -231,7 +232,7 @@ private:
 WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onboarding, Page initial, Actions callbacks)
     : workspace (&ws), hub (analyser), setup (onboarding), page (initial), actions (std::move (callbacks))
 {
-    setOpaque (true);
+    setOpaque (false); // Keep the peer alpha-capable during live style previews.
     setWantsKeyboardFocus (true);
     setLookAndFeel (&getPinkXPLookAndFeel());
     setComponentID ("welcome-panel");
@@ -251,6 +252,7 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
     next.setWantsKeyboardFocus (true);
     button (skip, "welcome-skip", [this] { finish (false); });
     button (closeButton, "welcome-close", [this] { finish (false); });
+    closeButton.setWantsKeyboardFocus (true);
     button (resetButton, "welcome-restore", [this]
     {
         if (workspace != nullptr) workspace->selectVisualStyle (menu::restoreStyleItem);
@@ -363,7 +365,6 @@ void WelcomePanel::refresh()
 {
     tips->hideTip();
     language.syncFromCurrentLanguage();
-    closeButton.setButtonText (juce::String::charToString (0xd7));
     closeButton.setTooltip (y2k::tr ("Close"));
     closeButton.setTitle (y2k::tr ("Close"));
     const bool demo = ! trackRejected && actions.bundledTrack.existsAsFile();
@@ -460,9 +461,12 @@ void WelcomePanel::followAnchor (bool force)
 void WelcomePanel::resized()
 {
     auto b = getLocalBounds().reduced (2);
-    auto header = b.removeFromTop (unit (30));
-    closeButton.setBounds (header.removeFromRight (unit (29)).reduced (unit (3)));
-    language.setBounds (header.removeFromRight (unit (116)).reduced (unit (5), unit (3)));
+    // Welcome can shrink below the global UI scale on a small monitor.
+    auto header = b.removeFromTop (unit (PinkXP::kMeterTitleHeightPx));
+    const int side = unit (PinkXP::kDefaultTitleBarCloseSizePx);
+    closeButton.setBounds (header.withSizeKeepingCentre (side, side).withRightX (header.getRight() - unit (6)));
+    language.setBounds (header.withRight (closeButton.getX() - unit (6)).removeFromRight (unit (106))
+                              .withY (closeButton.getY()).withHeight (side));
     const bool audio = page == Page::input;
     b = b.reduced (unit (audio ? 21 : 11), unit (audio ? 13 : 6));
     const int gap = unit (6);
@@ -520,10 +524,10 @@ void WelcomePanel::resized()
 
 void WelcomePanel::paint (juce::Graphics& g)
 {
-    g.fillAll (PinkXP::face);
-    g.setColour (PinkXP::ink.withAlpha (.7f));
-    g.drawRect (getLocalBounds(), 2);
-    auto bar = getLocalBounds().reduced (2).removeFromTop (unit (30));
+    y2k::ui::popup::drawFrame (g, getLocalBounds());
+    juce::Graphics::ScopedSaveState clip (g);
+    if (PinkXP::Liquid::enabled()) PinkXP::Liquid::clipPopupInterior (g, getLocalBounds());
+    auto bar = getLocalBounds().reduced (2).removeFromTop (unit (PinkXP::kMeterTitleHeightPx));
     if (g.clipRegionIntersects (bar.expanded (2)))
     {
         auto title = y2k::tr ("Y2K METER // QUICK SETUP");
@@ -536,7 +540,7 @@ void WelcomePanel::paint (juce::Graphics& g)
             if (juce::GlyphArrangement::getStringWidth (PinkXP::captionFont (title, 10.5f), title) > available)
                 title = prefix + y2k::tr ("Style and palette");
         }
-        PinkXP::drawPinkTitleBar (g, bar, title, 10.5f);
+        y2k::ui::popup::drawTitle (g, bar, title, 10.5f);
     }
     if (page != Page::input) return;
     if (g.clipRegionIntersects (progress.expanded (2)))

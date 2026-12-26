@@ -1,4 +1,5 @@
 #include "source/ui/GlobalSettings.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -310,11 +311,10 @@ public:
         const int fieldW = juce::jmin (ui (215), width * 55 / 100);
         if (place)
         {
-            header = getLocalBounds().removeFromTop (ui (28));
-            close.setBounds (PinkXP::computeTitleBarCloseButtonBounds (header, 19, 6));
+            header = y2k::ui::popup::layoutTitle (getLocalBounds(), close);
             rules.clear();
         }
-        int y = ui (36);
+        int y = PinkXP::meterTitleHeight() + ui (8);
         auto gap = [&]
         {
             if (place) rules.push_back (y + ui (4));
@@ -364,8 +364,8 @@ public:
         const auto surface = PinkXP::face;
         const auto ink = PinkXP::readableInkOn (surface);
         const auto subtle = ink.interpolatedWith (surface, 0.16f);
-        g.fillAll (surface);
-        PinkXP::drawPinkTitleBar (g, header, y2k::tr ("Settings"), 11.0f);
+        if (! PinkXP::Liquid::enabled()) g.fillAll (surface);
+        y2k::ui::popup::drawTitle (g, header, y2k::tr ("Settings"));
         g.setColour (PinkXP::skinHairlineOn (surface, 0.32f));
         for (int y : rules)
             g.fillRect (ui (14), y, getWidth() - 2 * ui (14), 1);
@@ -448,8 +448,9 @@ GlobalSettings::GlobalSettings (ModuleWorkspace& ws, bool plugin, juce::String v
 {
     setComponentID ("global-settings");
     setLookAndFeel (&getPinkXPLookAndFeel());
-    setOpaque (true);
+    setOpaque (false);
     setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+    viewport_.setCachedComponentImage (new y2k::ui::popup::ViewportClip (viewport_));
     viewport_.setViewedComponent (form_.get(), false);
     viewport_.setScrollBarsShown (true, false);
     viewport_.setScrollBarThickness (ui (10));
@@ -460,6 +461,7 @@ GlobalSettings::GlobalSettings (ModuleWorkspace& ws, bool plugin, juce::String v
 GlobalSettings::~GlobalSettings()
 {
     hidePanel (false);
+    viewport_.setCachedComponentImage (nullptr);
     viewport_.setViewedComponent (nullptr, false);
     setLookAndFeel (nullptr);
 }
@@ -519,9 +521,7 @@ bool GlobalSettings::hidePanel (bool returnFocus)
 
 void GlobalSettings::paint (juce::Graphics& g)
 {
-    g.fillAll (PinkXP::face);
-    g.setColour (PinkXP::dark);
-    g.drawRect (getLocalBounds(), 2);
+    y2k::ui::popup::drawFrame (g, getLocalBounds());
 }
 
 void GlobalSettings::resized()

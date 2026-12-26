@@ -1,4 +1,5 @@
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/CanvasAddPlacement.h"
 #include "source/ui/AcidMetal.h"
@@ -1152,7 +1153,7 @@ public:
         {
             if (! allowed() || ! showingButton() || ! stillFree()) return;
             const auto at = getBounds().contains (releasePoint) ? releasePoint : getBounds().getCentre();
-            ws.showAddMenu (ws.localPointToGlobal (at), at);
+            ws.showAddMenu (AddPlacement::fillAtPoint, ws.localPointToGlobal (at), at);
         };
         if (ws.isShowing()) startTimer (activeMs);
     }
@@ -2137,8 +2138,7 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
     setOpaque (false);
     setInterceptsMouseClicks (true, true);
     setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
-    closeBtn.setButtonText ("X");
-    closeBtn.setTitle (y2k::tr ("Close"));
+    closeBtn.setComponentID ("source-gain-close");
     closeBtn.onClick = [this] { owner.dismissAudioPanel(); };
     resetBtn.setButtonText ("Reset gain");
     resetBtn.onClick = [this] { owner.gainSlider.setValue (0., juce::sendNotificationSync); };
@@ -2147,7 +2147,7 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
     appsBtn.onClick = [this] { owner.showAppSources (appsBtn); };
     permissionsBtn.onClick = [this] { owner.requestAudioSource ("mac:settings"); };
     retryBtn.onClick = [this] { owner.requestAudioSource ("mac:retry"); };
-    for (auto* b : std::array<juce::TextButton*, 7> { &closeBtn, &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
+    for (auto* b : std::array<juce::Button*, 7> { &closeBtn, &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
     {
         addAndMakeVisible (*b);
         b->setWantsKeyboardFocus (true);
@@ -2233,6 +2233,7 @@ void ModuleWorkspace::GainPopupBackdrop::sync()
     retryBtn.setVisible (source && retry);
     setTitle (y2k::tr (source ? "Source and gain" : "Meter gain"));
     closeBtn.setTitle (y2k::tr ("Close"));
+    closeBtn.setTooltip (closeBtn.getTitle());
     resized();
     repaint();
 }
@@ -2242,16 +2243,18 @@ int ModuleWorkspace::GainPopupBackdrop::desiredHeight() const
     int rows = 0;
     for (auto* b : std::array<const juce::TextButton*, 5> { &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn })
         if (b->isVisible()) ++rows;
-    return PinkXP::ui (166 + (rows ? 66 : 0) + rows * 36);
+    // Reserve the source section even while the system is enumerating devices.
+    return 4 + PinkXP::meterTitleHeight() + PinkXP::ui (6)
+        + (owner.audioSourceUiVisible ? PinkXP::ui (28) + PinkXP::ui (38) : 0)
+        + rows * PinkXP::ui (36) + 2 * PinkXP::ui (28) + PinkXP::ui (18) + PinkXP::ui (44);
 }
 
 void ModuleWorkspace::GainPopupBackdrop::resized()
 {
     if (getLocalBounds().isEmpty() || owner.gainSliderDragging) return;
-    auto area = getLocalBounds().reduced (PinkXP::ui (12), PinkXP::ui (4));
+    const auto title = y2k::ui::popup::layoutTitle (getLocalBounds().reduced (2), closeBtn);
+    auto area = getLocalBounds().reduced (PinkXP::ui (12), 2).withTop (title.getBottom());
     const int unit = PinkXP::ui (28);
-    auto title = area.removeFromTop (unit);
-    closeBtn.setBounds (title.removeFromRight (unit).reduced (2));
     area.removeFromTop (PinkXP::ui (6));
     meterRow = area.removeFromTop (owner.audioSourceUiVisible ? PinkXP::ui (28) : 0);
     for (auto* b : std::array<juce::TextButton*, 5> { &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn })
@@ -2271,23 +2274,14 @@ bool ModuleWorkspace::GainPopupBackdrop::keyPressed (const juce::KeyPress& key)
 void ModuleWorkspace::GainPopupBackdrop::paint (juce::Graphics& g)
 {
     const auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
-    const auto header = getLocalBounds().reduced (2).removeFromTop (PinkXP::ui (30));
+    const auto header = getLocalBounds().reduced (2).removeFromTop (PinkXP::meterTitleHeight());
     if (PinkXP::Liquid::enabled())
-    {
-        // Use the popup's rim, not a second button frame. Only the header's
-        // upper corners follow the shell; its lower edge meets the flat body.
         PinkXP::Liquid::drawPopupPanel (g, getLocalBounds(), PinkXP::btnFace, PinkXP::accent2);
-        juce::Graphics::ScopedSaveState clip (g);
-        PinkXP::Liquid::clipPopupInterior (g, getLocalBounds());
-        PinkXP::Liquid::drawSurface (g, header.toFloat(), PinkXP::Liquid::Surface::band,
-                                     PinkXP::sel, PinkXP::accent2, 0.f);
-    }
     else
-    {
         PinkXP::drawRaised (g, getLocalBounds(), PinkXP::btnFace);
-        g.setColour (PinkXP::sel);
-        g.fillRect (header);
-    }
+    juce::Graphics::ScopedSaveState clip (g);
+    if (PinkXP::Liquid::enabled()) PinkXP::Liquid::clipPopupInterior (g, getLocalBounds());
+    y2k::ui::popup::drawTitle (g, header, getTitle());
     auto line = [&g] (const juce::String& value, juce::Rectangle<int> box, juce::Colour colour, float size, int rows = 1)
     {
         if (box.isEmpty()) return;
@@ -2295,7 +2289,6 @@ void ModuleWorkspace::GainPopupBackdrop::paint (juce::Graphics& g)
         g.setFont (PinkXP::SymbolGlyphs::buttonFont (value, size, juce::Font::plain));
         g.drawFittedText (value, box, juce::Justification::centredLeft, rows, .75f);
     };
-    line (getTitle(), header.reduced (PinkXP::ui (10), 0).withTrimmedRight (PinkXP::ui (30)), PinkXP::readableInkOn (PinkXP::sel), 14.f);
     if (owner.audioSourceUiVisible)
     {
         line (y2k::tr ("Meter source"), meterRow, ink, 13.f);
@@ -3739,6 +3732,16 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
                                    const juce::Array<ModuleType>& enabledOnlyTypes,
                                    std::function<void()> onMenuClosed)
 {
+    const auto placement = placeAtCanvasPos == juce::Point<int> (-1, -1)
+                         ? AddPlacement::fillLargest : AddPlacement::atPoint;
+    showAddMenu (placement, anchorScreenPos, placeAtCanvasPos, enabledOnlyTypes, std::move (onMenuClosed));
+}
+
+void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anchorScreenPos,
+                                   juce::Point<int> placeAtCanvasPos,
+                                   const juce::Array<ModuleType>& enabledOnlyTypes,
+                                   std::function<void()> onMenuClosed)
+{
     juce::PopupMenu m;
     m.setLookAndFeel(&getLookAndFeel());
 
@@ -3762,10 +3765,10 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     }
     if (canvasAddButton_) canvasAddButton_->setVisible (false);
     const auto canvas = getCanvasArea();
-    fillAvailableSpace_ = placeAtCanvasPos == juce::Point<int> (-1, -1);
+    fillAvailableSpace_ = placement != AddPlacement::atPoint;
     hoverPreviewPos = placeAtCanvasPos;
     juce::Rectangle<int> reference;
-    if (fillAvailableSpace_)
+    if (placement == AddPlacement::fillLargest)
     {
         const auto spaces = y2k::canvas::spaces (canvas, canvasObstacles (false));
         const auto room = y2k::canvas::buttonRegion (spaces, { 1, 1 }, {}, false);
@@ -3882,11 +3885,11 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     // 估算菜单总宽度（保守地多留 4px，避免极端字体下四舍五入偏差）
     const int estimatedMenuW = juce::jmax (menuMinWidth, maxItemW + popupBorder * 2) + 4;
 
-    // Pin a corner to the actual click even when there is an empty region
-    // elsewhere. Only the preset menu can move aside to reveal a fitted preview.
+    // A canvas click always anchors the menu, even when the module will
+    // fill that gap. Only Presets has no canvas anchor and can move aside.
     auto edge = anchorScreenPos;
     bool menuOnLeft = hoverPreviewPos.x > canvas.getCentreX();
-    if (fillAvailableSpace_)
+    if (placement == AddPlacement::fillLargest)
     {
         edge = localPointToGlobal (hoverPreviewPos);
         const auto target = reference.isEmpty() ? canvas : reference;
@@ -4389,7 +4392,7 @@ void ModuleWorkspace::mouseDown(const juce::MouseEvent& e)
 
 void ModuleWorkspace::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    if (! getCanvasArea().contains(e.getPosition()))
+    if (e.mods.isPopupMenu() || ! getCanvasArea().contains(e.getPosition()))
         return;
     // 锁定态 / 纯仪表隐藏态：禁止双击弹"添加模块"菜单。
     if (isLayoutLocked())
@@ -4398,7 +4401,7 @@ void ModuleWorkspace::mouseDoubleClick(const juce::MouseEvent& e)
     //   连击玩法冲突 —— 档位非 Off 时禁用双击弹菜单（右键菜单入口保留）。
     if (toyDirector != nullptr && toyLevel != 0)
         return;
-    showAddMenu(e.getScreenPosition(), e.getPosition());
+    showAddMenu (AddPlacement::fillAtPoint, e.getScreenPosition(), e.getPosition());
 }
 
 // ----------------------------------------------------------

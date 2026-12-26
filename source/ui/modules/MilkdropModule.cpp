@@ -2703,27 +2703,12 @@ void MilkdropModule::paint(juce::Graphics& g) {
   g.setColour(PinkXP::titleBarDividerColour());
   g.fillRect(tb.getX(), tb.getBottom(), tb.getWidth(), 2);
 
-  // 3. 关闭按钮（×）与 3.5 弹出/停靠按钮 —— 全风格（含现代简约 Modern Minimal）统一走 Craft::drawControlChrome，
-  //    杜绝旧版 modernTitleBtns 分支漏画常态按钮底框且用 selInk 导致在现代简约风格下右上角两颗按钮不可见的问题。
-  auto drawTitleGlyphBtn = [&](juce::Rectangle<int> r, const char* glyph, bool hovered, bool pressed)
-  {
-    const auto state = pressed ? PinkXP::ControlState::pressed
-                     : hovered ? PinkXP::ControlState::hover
-                               : PinkXP::ControlState::normal;
-    const auto fill  = pressed ? PinkXP::pink100
-                     : hovered ? PinkXP::pink200
-                               : PinkXP::btnFace;
-    PinkXP::Craft::drawControlChrome(g, r, fill, state);
-    auto tr = r;
-    if (pressed) tr.translate(1, 1);
-    PinkXP::SymbolGlyphs::drawIconGlyph(g, glyph, tr, 11.0f, PinkXP::readableInkOn(fill), 0, -1);
-  };
-
-  drawTitleGlyphBtn(getCloseButtonBounds(), "x", closeButtonHovered, closeButtonPressed);
+  // Keep the legacy GL shell's title actions in step with ModulePanel.
+  PinkXP::drawTitleBarCloseButton(g, getCloseButtonBounds(), closeButtonHovered, closeButtonPressed);
 
   if (isPopOutEnabled() || isFloating())
-    drawTitleGlyphBtn(getPopOutButtonBounds(), isFloating() ? "=" : "-",
-                      popOutButtonHovered_, popOutButtonPressed_);
+    PinkXP::drawTitleBarIconButton(g, getPopOutButtonBounds(), isFloating() ? "=" : "-",
+                                   popOutButtonHovered_, popOutButtonPressed_, false, 11.0f);
   } // if (!isBareMode())
 
   // 4. 内容区叠加控件（不填充背景 — projectM 帧已由 GPU 渲染）
