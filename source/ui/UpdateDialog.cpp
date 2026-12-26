@@ -4,13 +4,13 @@
 //
 //   通过 addToDesktop 创建独立原生小窗口（480×340），
 //   setAlwaysOnTop(true) → WS_EX_TOPMOST 确保始终置顶。
-//   视觉风格对齐软件模块窗口：硬阴影 + 像素角标 + PinkXP 标题栏。
+//   标题栏与边框跟随当前窗口风格。
 //   标题栏支持鼠标拖拽移动窗口位置。
 //   两个操作按钮：Download / Remind Me Later。
 //   按钮操作后通过 CloseDialog() → removeFromDesktop + 异步自删除。
 // ==========================================================
 
-#include "source/ui/LiquidGlass.h"
+#include "source/ui/PopupChrome.h"
 #include "UpdateDialog.h"
 #include "PinkXPStyle.h"
 #include "SingleMonitorPopupGuard.h"
@@ -61,52 +61,23 @@ UpdateDialog::~UpdateDialog() {
 
 // ==========================================================
 // paint
-//   三层结构：硬阴影 → 凸起面板（Win95 边框）→ 像素角标
-//   面板内部：PinkXP 标题栏 + 内容区 + 按钮行
+//   标题栏、更新说明、操作按钮
 // ==========================================================
 void UpdateDialog::paint(juce::Graphics& g) {
   const auto dlg = GetDialogBounds();
 
-  if (PinkXP::Liquid::enabled()) {
-    PinkXP::Liquid::drawPopupPanel(g, dlg, PinkXP::btnFace, PinkXP::sel);
-  } else {
-    PinkXP::drawHardShadow(g, dlg, 4);
-    PinkXP::drawRaised(g, dlg, PinkXP::btnFace);
-  }
+  popup::drawFrame(g, dlg);
+  if (PinkXP::Liquid::enabled())
+    PinkXP::Liquid::clipPopupInterior(g, dlg);
 
   // 2. 面板内部区域（边框内缩 6px）
   auto inner = dlg.reduced(6);
   if (inner.getHeight() < 60) return;
 
-  // 3. 标题栏（使用与模块窗口一致的风格）
-  auto titleRow = inner.removeFromTop(kTitleBarH);
-  g.setColour(PinkXP::sel);
-  g.fillRect(titleRow);
-
-  // 标题栏顶部高光线（基于当前主题 sel 色推演）
-  g.setColour(PinkXP::sel.brighter(0.35f));
-  g.fillRect(titleRow.getX(), titleRow.getY(), titleRow.getWidth(), 1);
-
-  // 标题栏底部暗线
-  g.setColour(PinkXP::sel.darker(0.45f));
-  g.fillRect(titleRow.getX(), titleRow.getBottom() - 1, titleRow.getWidth(), 1);
-
-  // 标题图标（根据 force_update 显示不同图标）
-  const auto iconArea = titleRow.removeFromLeft(24).reduced(4, 2);
-  g.setColour(PinkXP::selInk);
-  g.setFont(PinkXP::getFont(12.0f, juce::Font::bold));
-  g.drawText(y2k::tr (info_.force_update ? "!" : "i"), iconArea,
-             juce::Justification::centred, false);
-
-  // 标题文字（带阴影增强可读性）
-  g.setColour(PinkXP::selInk.contrasting().withAlpha(0.45f));
-  g.setFont(PinkXP::getFont(11.0f, juce::Font::bold));
-  g.drawText(y2k::tr("Update Available"), titleRow.reduced(6, 0).translated(1, 1),
-             juce::Justification::centredLeft, false);
-
-  g.setColour(PinkXP::selInk);
-  g.drawText(y2k::tr("Update Available"), titleRow.reduced(6, 0),
-             juce::Justification::centredLeft, false);
+  // 保持原来的标题拖动范围。强制更新标识仍由正文左侧的状态图标显示。
+  const auto titleRow = GetTitleBarBounds();
+  popup::drawTitle(g, titleRow, y2k::tr("Update Available"));
+  inner.removeFromTop(titleRow.getHeight());
 
   // 4. 内容区域
   auto body = inner.reduced(8, 6);
@@ -146,7 +117,7 @@ void UpdateDialog::paint(juce::Graphics& g) {
 
   // 第二行：当前版本 + 最新版本（→ 在 ChillBitmap 中为空白字形，走 SymbolGlyphs 按 run 绘制）
   auto verRow = textCol.withY(textCol.getY() + 20).withHeight(16);
-  g.setColour(PinkXP::pink700.withAlpha(0.7f));
+  g.setColour(PinkXP::ink.withAlpha(0.88f));
   const auto verText = y2k::trf("Current: {0}", JucePlugin_VersionString)
                      + juce::String::fromUTF8("    \xe2\x86\x92    ") + y2k::trf("Latest: {0}", info_.latest_version);
   PinkXP::SymbolGlyphs::drawText(g, verText, verRow, juce::Justification::centredLeft,
@@ -160,27 +131,35 @@ void UpdateDialog::paint(juce::Graphics& g) {
         inner.getBottom() - verRow.getBottom() - 8 - 40);
 
     if (changeArea.getHeight() > 20) {
-      g.setColour(PinkXP::pink700.withAlpha(0.6f));
+      g.setColour(PinkXP::ink);
       g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
       g.drawText(y2k::tr("What's new:"),
                  changeArea.getX(), changeArea.getY(),
                  changeArea.getWidth(), 16,
                  juce::Justification::centredLeft, false);
 
-      auto logArea = changeArea.withY(changeArea.getY() + 14)
-                                .withHeight(changeArea.getHeight() - 14);
-      const auto logBox = logArea.reduced(0, 2);
-      g.setColour(PinkXP::pink50.withAlpha(0.5f));
-      g.fillRect(logBox);
-      g.setColour(PinkXP::shdw.withAlpha(0.35f));
-      g.drawRect(logBox, 1);
-
-      g.setColour(PinkXP::ink.withAlpha(0.75f));
-      g.setFont(PinkXP::getFont(8.5f, juce::Font::plain));
-      g.drawFittedText(y2k::tr (info_.changelog),
-                       logArea.reduced(6, 4),
-                       juce::Justification::topLeft,
-                       12);
+      const auto logBox = changeArea.withTrimmedTop(18).withTrimmedBottom(2);
+      PinkXP::drawSunken(g, logBox, PinkXP::content);
+      const auto textArea = logBox.reduced(8, 6);
+      const auto text = y2k::tr(info_.changelog);
+      const auto font = PinkXP::getFont(8.5f, juce::Font::plain);
+      const auto ink = PinkXP::readableInkOn(PinkXP::content);
+      juce::AttributedString notes;
+      notes.setWordWrap(juce::AttributedString::byWord);
+      notes.setLineSpacing(4.f);
+      PinkXP::SymbolGlyphs::appendRuns(notes, text, font, ink);
+      juce::TextLayout layout;
+      layout.createLayout(notes, (float) textArea.getWidth());
+      juce::Graphics::ScopedSaveState clip(g);
+      g.reduceClipRegion(textArea);
+      if (layout.getHeight() <= textArea.getHeight() && layout.getWidth() <= textArea.getWidth()) {
+        layout.draw(g, textArea.toFloat());
+      } else {
+        // 固定大小的更新窗仍需容纳旧版支持的十二行长日志。
+        g.setColour(ink);
+        g.setFont(font);
+        g.drawFittedText(text, textArea, juce::Justification::topLeft, 12);
+      }
     }
   }
 
@@ -219,7 +198,7 @@ void UpdateDialog::paint(juce::Graphics& g) {
   }
 
   // 6. 四角像素 L 形装饰（Y2K 典型元素，对齐模块窗口风格）
-  if (!PinkXP::Liquid::enabled())
+  if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic)
     PinkXP::drawPixelCorners(g, dlg, PinkXP::pink400, 6, 2);
 }
 

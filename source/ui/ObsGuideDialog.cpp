@@ -1,4 +1,4 @@
-#include "source/ui/LiquidGlass.h"
+#include "source/ui/PopupChrome.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 
@@ -349,7 +349,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
     g.drawRect (b, 2);
 
     // 1) Title Bar
-    PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Y2K METER // OBS CAPTURE HELP"), 10.5f);
+    const auto title = y2k::tr ("Y2K METER // OBS CAPTURE HELP");
+    if (PinkXP::Millennium::enabled())
+        y2k::ui::popup::drawTitle (g, titleBarRc_, title, 10.5f, langBtnRc_.getX());
+    else
+        PinkXP::drawPinkTitleBar (g, titleBarRc_, title, 10.5f);
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, titleBarRc_.getBottom(), b.getWidth() - 4, 1);
 

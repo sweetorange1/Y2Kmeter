@@ -614,6 +614,24 @@ void DynamicsModule::invalidateStaticLayer() noexcept
     }
 }
 
+static void drawMeterLabel (juce::Graphics& g, const juce::String& label,
+                            juce::Rectangle<int> bounds, juce::Colour ink)
+{
+    // 窄柱不能丢掉末尾的声道标记。极窄时只显示本地化后的左、右标记。
+    const auto text = PinkXP::cachedStaticText (g, label, 9.0f, juce::Font::bold, ink);
+    if (text.isValid() && text.textWidth <= (float) bounds.getWidth())
+    {
+        PinkXP::drawCachedText (g, label, bounds, juce::Justification::centred, 9.0f, juce::Font::bold, ink);
+        return;
+    }
+
+    const auto shown = y2k::tr (label);
+    g.setColour (ink);
+    g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
+    g.drawFittedText (bounds.getWidth() < 18 ? shown.getLastCharacters (1) : shown,
+                      bounds, juce::Justification::centred, 1, 0.45f);
+}
+
 void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, float scale)
 {
     if (content.isEmpty() || PinkXP::isChromaKeySkin())
@@ -697,11 +715,8 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
                         }
                     }
 
-                    sg.setColour (labelInk);
-                    sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-                    PinkXP::drawCachedText (sg, bars[i]->label,
-                                            juce::Rectangle<int> (r.getX(), areaMeters.getBottom() - labelH, r.getWidth(), labelH),
-                                            juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
+                    drawMeterLabel (sg, bars[i]->label,
+                                    { r.getX(), areaMeters.getBottom() - labelH, r.getWidth(), labelH }, labelInk);
                 }
             }
         }
@@ -873,6 +888,12 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
             PinkXP::Craft::drawPanelWell (g, content, PinkXP::content, PinkXP::WellKind::canvas);
         }
     }
+    else if (! chromaKey)
+    {
+        // 交互缩放省略缓存层，仍须覆盖柱间和表头文字下方的底色。
+        g.setColour (PinkXP::content);
+        g.fillRect (content);
+    }
     else if (PinkXP::isGreenScreenBackdrop())
     {
         g.setColour (PinkXP::chromaKeyGreen());
@@ -970,13 +991,8 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
         drawSingleBar(g, r, *bars[i], barIsRms[i], hasStaticLayer);
 
         if (! hasStaticLayer)
-        {
-            g.setColour(labelInk);
-            g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-            PinkXP::drawCachedText(g, bars[i]->label,
-                                   juce::Rectangle<int>(r.getX(), area.getBottom() - labelH, r.getWidth(), labelH),
-                                   juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
-        }
+            drawMeterLabel (g, bars[i]->label,
+                            { r.getX(), area.getBottom() - labelH, r.getWidth(), labelH }, labelInk);
     }
 }
 

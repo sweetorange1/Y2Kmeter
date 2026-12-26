@@ -13,6 +13,7 @@
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/UiPrefs.h"
 #include "source/ui/WindowTools.h"
@@ -653,6 +654,132 @@ namespace
         if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
     }
 
+    void checkMillenniumMaterials()
+    {
+        // Same paper, no captions, theme glyphs, patterns or audio. Compare
+        // luminance so changing a default hue alone cannot satisfy this test.
+        using namespace PinkXP;
+        std::vector<juce::Image> surfaces;
+        for (const auto& family : getAllSkins())
+        {
+            if (! isMillenniumSkin (family.id)) continue;
+            selectStyle (family.id, 0);
+            applyTheme (ThemeId::paperGrey);
+            const auto name = juce::String ((int) family.id);
+            juce::Image sample (juce::Image::RGB, 210, 78, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (sample);
+                g.fillAll (face);
+                Millennium::drawFrame (g, sample.getBounds(), face, Millennium::Relief::raised);
+                Millennium::drawKey (g, { 10, 10, 88, 24 }, btnFace, Millennium::Relief::raised);
+                Millennium::drawKey (g, { 108, 10, 92, 24 }, btnFace, Millennium::Relief::pressed);
+                Millennium::drawBand (g, { 8, 43, 194, 22 }, false, 30);
+            }
+            for (const auto& other : surfaces)
+            {
+                int changed = 0;
+                for (int y = 0; y < sample.getHeight(); ++y)
+                    for (int x = 0; x < sample.getWidth(); ++x)
+                        changed += std::abs (sample.getPixelAt (x, y).getPerceivedBrightness()
+                                            - other.getPixelAt (x, y).getPerceivedBrightness()) > .12f;
+                check (changed > 400, "Distinct material on paper grey " + name
+                                      + ", different pixels=" + juce::String (changed));
+            }
+            surfaces.push_back (sample);
+            juce::Image menu (juce::Image::ARGB, 108, 44, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics mg (menu);
+                getPinkXPLookAndFeel().drawPopupMenuBackground (mg, 108, 44);
+            }
+            bool solid = true;
+            for (int y : { 0, 43 })
+                for (int x : { 0, 107 })
+                    solid &= menu.getPixelAt (x, y).isOpaque();
+            check (solid, "Two-row menu has a complete backing " + name);
+        }
+        check (surfaces.size() == 6, "Every millennium material compared");
+        selectStyle (Skin::pixelClassic, 0);
+    }
+
+    void checkPopupTitles()
+    {
+        using namespace PinkXP;
+        const auto originalScale = uiScale();
+        y2k::i18n::setLanguage ("zh-CN");
+        juce::Image sheet (juce::Image::ARGB, 704, 15 * 34, true, juce::SoftwareImageType {});
+        juce::Graphics proof (sheet);
+        proof.fillAll (juce::Colour (0xff34323a));
+        for (const auto scale : { .75f, 1.f, 1.3f })
+        {
+            setUiScale (scale);
+            ModuleWorkspace ws;
+            ws.setLookAndFeel (&getPinkXPLookAndFeel());
+            ws.setSize (1136, 680);
+            ws.setAudioSourceUiVisible (true);
+            ws.setAudioSourceItems ({}, {});
+            auto* trigger = findControl<juce::Button> (ws, "source-gain");
+            if (trigger) trigger->onClick();
+            auto* audio = ws.findChildWithID ("source-gain-panel");
+            GlobalSettings settings (ws, false, "3.8.0");
+            AppearancePanel appearance (ws);
+            auto* a = findControl<TitleBarCloseButton> (ws, "source-gain-close");
+            auto* b = findControl<TitleBarCloseButton> (settings, "settings-close");
+            auto* c = findControl<TitleBarCloseButton> (appearance, "appearance-close");
+            const auto suffix = " at " + juce::String (juce::roundToInt (scale * 100)) + "%";
+            check (audio && a && b && c, "Tool panels use skinned title close buttons" + suffix);
+            if (! audio || ! a || ! b || ! c) continue;
+            const auto expected = computeTitleBarCloseButtonBounds (
+                audio->getLocalBounds().reduced (2).withHeight (meterTitleHeight()), 18, 6);
+            auto* slider = audio->findChildWithID ("meter-gain");
+            check (a->getBounds() == expected && a->getWantsKeyboardFocus()
+                   && slider && slider->getBottom() + ui (50) < audio->getHeight(),
+                   "Compact header and room for gain while sources are loading" + suffix);
+            juce::Array<ModuleWorkspace::AudioSourceItem> devices;
+            devices.add ({ "Output", "loopback:default", true });
+            devices.add ({ "Microphone", "input:default", false });
+            devices.add ({ "Player", "app:player", true, { "App Audio Capture" } });
+            devices.add ({ "Permissions", "mac:settings", false });
+            devices.add ({ "Retry", "mac:retry", false });
+            ws.setAudioSourceItems (devices, "loopback:default");
+            check (inBounds (*audio, audio->getWidth()) && slider && slider->getBottom() + ui (50) < audio->getHeight(),
+                   "Device refresh and permission rows preserve the gain controls" + suffix);
+            int row = 0;
+            bool matched = true;
+            for (const auto& family : getAllSkins())
+            {
+                const int variants = family.id == Skin::pinkXP || family.id == Skin::chrome ? 2 : 1;
+                for (int variant = 0; variant < variants; ++variant, ++row)
+                {
+                    selectStyle (family.id, variant);
+                    for (int state : { 0, 1, 2 })
+                    {
+                        const auto ref = renderTool (*a, state);
+                        for (auto* btn : { b, c })
+                            matched &= btn->getBounds().withZeroOrigin() == expected.withZeroOrigin()
+                                && btn->getY() + 2 == expected.getY() && ! different (ref, renderTool (*btn, state));
+                    }
+                    for (auto* btn : { a, b, c }) btn->setState (juce::Button::buttonNormal);
+                    if (scale == 1.f && output != juce::File {})
+                    {
+                        for (int column : { 0, 1 })
+                        {
+                            if (column) applyTheme (ThemeId::blackPink);
+                            const auto top = audio->createComponentSnapshot (audio->getLocalBounds().withHeight (28));
+                            proof.drawImageAt (top, 4 + column * 352, 3 + row * 34);
+                        }
+                    }
+                }
+            }
+            check (matched && row == 15, "Fifteen finishes share close geometry, normal, hover and press pixels" + suffix);
+            a->onClick();
+            check (! ws.isGainPopupVisible(), "Title close button dismisses audio" + suffix);
+            ws.setLookAndFeel (nullptr);
+        }
+        if (output != juce::File {}) saveImage (sheet, "36-audio-titles.png");
+        setUiScale (originalScale);
+        selectStyle (Skin::pixelClassic, 0);
+    }
+
     void checkAppearance()
     {
         namespace menu = y2k::ui::skinMenu;
@@ -860,6 +987,24 @@ namespace
         check (language->getNumItems() == 8 && language->getY() < track->getY() && track->getY() < cap->getY(),
                "Language first, then visibility and frame rate");
         save (panel, "02-settings-zh.png");
+        selectStyle (Skin::glass, 0);
+        const auto size = panel.getLocalBounds();
+        panel.setSize (size.getWidth(), size.getHeight() / 2);
+        if (auto* viewport = findControl<juce::Viewport> (panel))
+        {
+            viewport->setViewPosition (0, size.getHeight());
+            const auto frame = panel.createComponentSnapshot (panel.getLocalBounds());
+            bool clipped = ! panel.isOpaque() && viewport->getViewPositionY() > 0;
+            for (int x : { 2, frame.getWidth() - 3 })
+                for (int y : { 2, frame.getHeight() - 3 })
+                    clipped &= frame.getPixelAt (x, y).isTransparent();
+            check (clipped, "Scrolled settings and scrollbar respect all four glass corners");
+            viewport->setViewPosition (0, 0);
+        }
+        else check (false, "Settings viewport missing");
+        panel.setSize (size.getWidth(), size.getHeight());
+        save (panel, "02-settings-glass.png");
+        selectStyle (Skin::pixelClassic, 0);
         int languages = 0;
         for (int index = 0; index < language->getNumItems(); ++index)
         {
@@ -1203,6 +1348,8 @@ int main (int argc, char** argv)
     checkChineseFonts();
     checkSettings();
     checkAudioPopupCorners();
+    checkMillenniumMaterials();
+    checkPopupTitles();
     checkAppearance();
     checkEditor (false);
     checkEditor (true);

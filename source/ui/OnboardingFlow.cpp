@@ -5,6 +5,9 @@
 
 #include "OnboardingFlow.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/Millennium.h"
+#include "source/ui/Paper.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/i18n/Localisation.h"
 #include "source/standalone/AutostartHelper.h"
@@ -28,6 +31,15 @@ constexpr std::array<Scenario, 5> kOrderedScenarios = {
     Scenario::streamOverlay,
     Scenario::dawRecording
 };
+
+// Tint the key itself so the focus colour follows its moulded rim.
+void drawMillenniumAction (juce::Graphics& g, juce::Rectangle<int> bounds, bool hovered)
+{
+    const auto accent = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 2.4f);
+    const auto field = hovered ? accent.interpolatedWith (PinkXP::readableInkOn (accent), .09f) : accent;
+    PinkXP::drawRaised (g, bounds, field);
+    g.setColour (PinkXP::readableInkOn (field));
+}
 
 // 安全测量单行文本宽度（含 SymbolGlyphs 分段兼容）
 int measureSingleLineWidth (const juce::String& text, const juce::Font& font)
@@ -1553,8 +1565,20 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
     PinkXP::drawRaised (g, b, PinkXP::face);
 
     // 1) 顶部 PinkXP 标题栏
-    const auto tb = PinkXP::drawPinkTitleBar (
-        g, getTitleBarBounds(), y2k::tr ("Y2K METER // QUICK SETUP"), 10.5f);
+    const auto tb = getTitleBarBounds();
+    {
+        juce::Graphics::ScopedSaveState titleClip (g);
+        auto run = tb;
+        if (PinkXP::Millennium::enabled())
+        {
+            // Match the preceding WelcomePanel pages without cutting the band
+            // at the left edge of the language selector.
+            PinkXP::Millennium::drawBand (g, tb, false, 0);
+            g.reduceClipRegion (tb.withRight (langCombo_.getX() - PinkXP::ui (4)));
+            run.setRight (langCombo_.getX() + PinkXP::ui (18));
+        }
+        PinkXP::drawPinkTitleBar (g, run, y2k::tr ("Y2K METER // QUICK SETUP"), 10.5f);
+    }
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
 
@@ -1603,6 +1627,12 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
                           : (hovered ? PinkXP::pink100 : PinkXP::content);
         if (PinkXP::Liquid::enabled())
             PinkXP::Liquid::drawPopupPanel (g, card, cardBg, active ? PinkXP::sel : PinkXP::accent2, active ? 2 : 0);
+        else if (PinkXP::Millennium::enabled())
+        {
+            const auto surface = active ? cardBg.interpolatedWith (PinkXP::sel, .14f) : cardBg;
+            PinkXP::Millennium::drawKey (g, card, surface, pressed ? PinkXP::Millennium::Relief::pressed
+                                                                 : PinkXP::Millennium::Relief::raised);
+        }
         else
         {
             PinkXP::drawDialogButton (g, card, cardBg, PinkXP::sel, active ? 2 : 0, pressed,
@@ -1765,9 +1795,14 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         if (isSteamBuild_)
         {
             const auto wsBtn = getWorkshopButtonBounds();
-            PinkXP::drawDialogButton (g, wsBtn, workshopHovered_ ? PinkXP::pink200 : PinkXP::pink100,
-                                      PinkXP::sel, workshopHovered_ ? 2 : 1, false, workshopHovered_ ? 2 : 0);
-            g.setColour (PinkXP::ink);
+            if (PinkXP::Millennium::enabled())
+                drawMillenniumAction (g, wsBtn, workshopHovered_);
+            else
+            {
+                PinkXP::drawDialogButton (g, wsBtn, workshopHovered_ ? PinkXP::pink200 : PinkXP::pink100,
+                                          PinkXP::sel, workshopHovered_ ? 2 : 1, false, workshopHovered_ ? 2 : 0);
+                g.setColour (PinkXP::ink);
+            }
             const auto wsLabel = y2k::tr ("Or browse Workshop presets ->");
             PinkXP::SymbolGlyphs::drawText (g, wsLabel, wsBtn,
                                             juce::Justification::centred,
@@ -2594,8 +2629,13 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
                                     PinkXP::getFont (9.5f, juce::Font::bold));
 
     // 语言选择下拉框由子组件 langCombo_ 绘制
-    // × 跳过按钮（统一走 PinkXP::drawTitleBarCloseButton）
-    PinkXP::drawTitleBarCloseButton (g, cb, hoveredControl_ == 1, false);
+    // Paper's idle glyph has no fill. This title is painted with the selection
+    // colour instead of the paper surface, so use its contrasting ink.
+    if (PinkXP::Paper::enabled() && hoveredControl_ != 1)
+        PinkXP::Liquid::drawGlyph (g, { cb, PinkXP::Liquid::Glyph::close, false, false },
+                                  PinkXP::readableInkOn (PinkXP::sel));
+    else
+        PinkXP::drawTitleBarCloseButton (g, cb, hoveredControl_ == 1, false);
 
     // 2) 中间正文凹槽卡
     const auto modesBtn  = getModesButtonBounds();
@@ -2624,11 +2664,16 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
     {
         if (r.isEmpty())
             return;
-        const auto bg = primary
-                            ? (hovered ? PinkXP::pink300 : PinkXP::pink200)
-                            : (hovered ? PinkXP::pink100 : PinkXP::btnFace);
-        PinkXP::drawDialogButton (g, r, bg, PinkXP::sel, primary ? 2 : 0, false);
-        g.setColour (PinkXP::ink);
+        if (primary && PinkXP::Millennium::enabled())
+            drawMillenniumAction (g, r, hovered);
+        else
+        {
+            const auto bg = primary
+                                ? (hovered ? PinkXP::pink300 : PinkXP::pink200)
+                                : (hovered ? PinkXP::pink100 : PinkXP::btnFace);
+            PinkXP::drawDialogButton (g, r, bg, PinkXP::sel, primary ? 2 : 0, false);
+            g.setColour (PinkXP::ink);
+        }
         PinkXP::SymbolGlyphs::drawText (g, label, r, juce::Justification::centred,
                                         PinkXP::SymbolGlyphs::buttonFont (label, 8.5f, juce::Font::bold));
     };

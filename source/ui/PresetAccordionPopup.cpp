@@ -8,6 +8,7 @@
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 
@@ -92,7 +93,8 @@ namespace
         const bool desktop = PinkXP::Desktop::enabled();
         const bool modern = PinkXP::Paper::enabled();
         const bool signal = PinkXP::SignalChrome::enabled();
-        const bool themed = glass || metal || desktop || modern || signal;
+        const bool device = PinkXP::Millennium::enabled();
+        const bool themed = glass || metal || desktop || modern || signal || device;
         const Colour paper = desktop ? PinkXP::Desktop::dialogPaper() : PinkXP::face;
         const Colour field = desktop ? PinkXP::Desktop::menuPaper() : PinkXP::content;
         const Colour ink = desktop ? PinkXP::Desktop::bodyInk() : PinkXP::readableInkOn (paper);
@@ -101,7 +103,9 @@ namespace
 
         void frame (juce::Graphics& g, Rect bounds) const
         {
-            if (desktop)
+            if (device)
+                PinkXP::drawRaised (g, bounds, paper);
+            else if (desktop)
                 PinkXP::Desktop::dialogFrame (g, bounds);
             else if (modern)
                 PinkXP::Paper::drawControl (g, bounds, paper, false, false);
@@ -161,6 +165,13 @@ namespace
         Colour header (juce::Graphics& g, Rect bounds, bool hot, bool open) const
         {
             const auto r = bounds.reduced (0, 1);
+            if (device)
+            {
+                const auto base = open ? accent : hot ? paper.interpolatedWith (accent, .28f) : paper;
+                PinkXP::Millennium::drawKey (g, r, base, open ? PinkXP::Millennium::Relief::pressed
+                                                               : PinkXP::Millennium::Relief::raised);
+                return PinkXP::readableInkOn (base);
+            }
             if (signal)
             {
                 if (hot || open)
@@ -221,7 +232,7 @@ namespace
 
         Colour key (juce::Graphics& g, Rect r, bool hot, bool primary) const
         {
-            if (signal)
+            if (signal || device)
             {
                 const auto base = primary ? accent : paper;
                 PinkXP::Craft::drawControlChrome (g, r, base, hot ? PinkXP::ControlState::hover
@@ -249,6 +260,12 @@ namespace
 
         Colour option (juce::Graphics& g, Rect r, bool hot, bool active) const
         {
+            if (device && (hot || active))
+            {
+                const auto base = hot ? accent : field.interpolatedWith (accent, .17f);
+                PinkXP::Millennium::drawKey (g, r.reduced (1), base, PinkXP::Millennium::Relief::pressed);
+                return PinkXP::readableInkOn (base);
+            }
             if (signal)
             {
                 if (hot && PinkXP::getCurrentSkin() == PinkXP::SkinId::crt)
@@ -303,7 +320,7 @@ namespace
             const auto base = themed ? (hot ? paper : active ? accent : field.interpolatedWith (ink, .10f))
                                      : (hot ? PinkXP::dark : active ? PinkXP::sel : normal);
             g.setColour (base);
-            if (glass || metal)
+            if (glass || metal || (device && PinkXP::getSkinTokens().badgeRadius > 0))
             {
                 const float radius = (float) r.getHeight() * .5f;
                 g.fillRoundedRectangle (r.toFloat(), radius);

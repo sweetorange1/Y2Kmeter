@@ -651,7 +651,8 @@ public:
                 const auto badge = juce::Rectangle<int> (cell.getX() + 3, cell.getY() + 3, 34, 14);
                 g.setColour (PinkXP::pink500);
                 g.fillRect (badge);
-                g.setColour (juce::Colours::white);
+                g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+                                 ? PinkXP::readableInkOn (PinkXP::pink500) : juce::Colours::white);
                 PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("NOW"), badge, juce::Justification::centred, badgeFont);
             }
             else if (e.unlocked)
@@ -659,7 +660,8 @@ public:
                 const auto lvBadge = juce::Rectangle<int> (cell.getRight() - 34, cell.getY() + 3, 31, 14);
                 g.setColour (PinkXP::sel);
                 g.fillRect (lvBadge);
-                g.setColour (juce::Colours::white);
+                g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+                                 ? PinkXP::readableInkOn (PinkXP::sel) : juce::Colours::white);
                 PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (e.maxIntimacyLevel),
                                                 lvBadge, juce::Justification::centred, badgeFont);
             }

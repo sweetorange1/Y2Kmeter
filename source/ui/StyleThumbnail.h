@@ -95,18 +95,23 @@ namespace y2k::ui::styleThumbnailDetail
         {
             constexpr RGB ink = 0x371233, pink = 0xff3993, aqua = 0x28d9df, lemon = 0xffeb41;
             box (0, 0, 112, 52, 0xff84c0);
-            for (int y : { 1, 46 })
-                for (int x = 0; x < 106; x += 13)
-                {
-                    box (x, y, 6, 4, ink);
-                    box (x + 4, y + 2, 6, 3, ink);
-                }
-            box (6, 6, 100, 40, ink);
-            box (8, 8, 96, 36, 0xfff8e9);
-            box (12, 8, 57, 13, ink);
-            box (10, 6, 57, 13, lemon);
-            text ("LOVE", 11, 6, 54, 13, ink);
-            box (76, 9, 21, 9, aqua);
+            g.setColour (colour (ink));
+            g.fillRoundedRectangle (6.f, 4.f, 103.f, 47.f, 7.f);
+            g.setColour (colour (white));
+            g.fillRoundedRectangle (7.f, 5.f, 99.f, 43.f, 6.f);
+            g.setColour (colour (0xfff8e9));
+            g.fillRoundedRectangle (9.f, 7.f, 95.f, 39.f, 4.f);
+            {
+                juce::Graphics::ScopedSaveState tilted (g);
+                g.addTransform (juce::AffineTransform::rotation (-.055f, 44.f, 13.f));
+                g.setColour (colour (ink));
+                g.fillRoundedRectangle (13.f, 7.f, 55.f, 15.f, 7.f);
+                g.setColour (colour (lemon));
+                g.fillRoundedRectangle (13.f, 7.f, 53.f, 13.f, 6.f);
+                text ("LOVE", 14, 7, 48, 13, ink);
+            }
+            g.setColour (colour (aqua));
+            g.drawLine (74.f, 4.f, 99.f, 7.f, 5.f);
             for (int row : { 0, 1 })
             {
                 const int end = 11 - 3 * row, y = 24 + 10 * row;

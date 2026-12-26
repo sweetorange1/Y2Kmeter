@@ -1748,8 +1748,10 @@ public:
         // Offline / Steam unavailable warning banner
         if (! offlineBannerRect_.isEmpty())
         {
-            PinkXP::drawSunken (g, offlineBannerRect_, PinkXP::warn.withAlpha (0.24f));
-            g.setColour (PinkXP::readableInkOn (PinkXP::face));
+            // Opaque stock prevents a key's drop shadow showing through the message.
+            const auto banner = PinkXP::face.overlaidWith (PinkXP::warn.withAlpha (0.24f));
+            PinkXP::drawSunken (g, offlineBannerRect_, banner);
+            g.setColour (PinkXP::readableInkOn (banner));
             g.setFont (PinkXP::getNoteFont (11.5f));
             g.drawText (y2k::tr ("Steam is not connected. Launch Y2K Meter via Steam to browse, subscribe or publish Workshop presets."),
                         offlineBannerRect_.reduced (8, 0), juce::Justification::centredLeft, true);

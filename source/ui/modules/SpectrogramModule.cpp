@@ -1692,6 +1692,7 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
     g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));
     const int minSpacingPx = isVertical() ? ((isCrt || isNeon) ? 38 : 32) : 18;
     int lastPosPx = -10000;
+    juce::Rectangle<int> tickBounds;
 
     for (int li = 0; li < numTicks; ++li)
     {
@@ -1732,6 +1733,7 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
             by = juce::jlimit (canvas.getY() + 1, juce::jmax (canvas.getY() + 1, canvas.getBottom() - bh - 1), by);
 
             const juce::Rectangle<int> badgeRect (bx, by, bw, bh);
+            tickBounds = tickBounds.getUnion (badgeRect);
             PinkXP::Craft::drawBadgePill (g, badgeRect, badgeFill, badgeBorder);
 
             if (img.isValid() && img.getWidth() <= bw - 4)
@@ -1754,7 +1756,6 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
 
     // older / newer 方向提示（耦合 Craft::drawBadgePill）
     {
-        const int bh = 13, bw = (isCrt || isNeon) ? 68 : 60;
         const float dirPt = isNeon ? 7.8f : 8.5f;
         auto slot = [&] (juce::Rectangle<int> r, const juce::String& text)
         {
@@ -1762,25 +1763,32 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
             PinkXP::drawCachedSymbolText (g, text, r, juce::Justification::centred,
                                           dirPt, juce::Font::plain, badgeText);
         };
-        const juce::String older = juce::String::fromUTF8 ("older");
-        const juce::String newer = juce::String::fromUTF8 ("newer");
         const juce::String arrL  = juce::String::fromUTF8 ("\xe2\x86\x90 ");
         const juce::String arrR  = juce::String::fromUTF8 (" \xe2\x86\x92");
         const juce::String arrU  = juce::String::fromUTF8 ("\xe2\x86\x91 ");
-        const juce::String arrD  = juce::String::fromUTF8 ("\xe2\x86\x93 ");
+        const juce::String arrD  = juce::String::fromUTF8 (" \xe2\x86\x93");
+
+        // 词表收录的是默认方向的完整提示。先翻译，再按当前滚动方向重排箭头。
+        const auto older = y2k::tr (arrL + "older").removeCharacters (arrL.trim()).trim();
+        const auto newer = y2k::tr ("newer" + arrR).removeCharacters (arrR.trim()).trim();
+        const int bh = 13;
+        const int bw = juce::jmax ((isCrt || isNeon) ? 68 : 60,
+                                    18 + 6 * juce::jmax (older.length(), newer.length()));
 
         const int by = canvas.getBottom() - bh - 2;
-        const juce::Rectangle<int> left  (canvas.getX() + 2,          by, bw, bh);
-        const juce::Rectangle<int> right (canvas.getRight() - bw - 2, by, bw, bh);
-        const juce::Rectangle<int> top   (canvas.getRight() - bw - 2, canvas.getY() + 2, bw, bh);
-        const juce::Rectangle<int> bot   (canvas.getRight() - bw - 2, by, bw, bh);
+        const juce::Rectangle<int> end (canvas.getRight() - bw - 2, by, bw, bh);
+        auto start = isVertical() ? end.withY (canvas.getY() + 2) : end.withX (canvas.getX() + 2);
+        if (start.intersects (tickBounds))
+            start = isVertical() ? start.withY (tickBounds.getBottom() + 2)
+                                 : start.withX (tickBounds.getRight() + 2);
 
-        switch (direction)
-        {
-            case Direction::Left:  slot (left, arrL + older); slot (right, newer + arrR); break;
-            case Direction::Right: slot (left, arrL + newer); slot (right, older + arrR); break;
-            case Direction::Up:    slot (top,  arrU + older); slot (bot,   newer + juce::String (" ") + arrD.trim()); break;
-            case Direction::Down:  slot (top,  arrU + newer); slot (bot,   older + juce::String (" ") + arrD.trim()); break;
-        }
+        // 超小视图优先保留频率刻度，不让方向标签互相遮挡。
+        if (! canvas.contains (start) || ! canvas.contains (end)
+            || start.expanded (1).intersects (end) || end.intersects (tickBounds))
+            return;
+
+        const bool olderFirst = direction == Direction::Left || direction == Direction::Up;
+        slot (start, (isVertical() ? arrU : arrL) + (olderFirst ? older : newer));
+        slot (end,   (olderFirst ? newer : older) + (isVertical() ? arrD : arrR));
     }
 }

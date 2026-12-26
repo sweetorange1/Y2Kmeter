@@ -611,7 +611,8 @@ namespace PinkXP
     float uiScale() noexcept;                                   // 当前密度缩放因子
     int   ui (int px) noexcept;                                 // round(px * uiScale())，最小 1
     // One title pitch for the app, docked and floating modules, across every material.
-    inline int meterTitleHeight() noexcept { return ui (22); }
+    inline constexpr int kMeterTitleHeightPx = 22;
+    inline int meterTitleHeight() noexcept { return ui (kMeterTitleHeightPx); }
 
     void  setUiScale (float s) noexcept;                        // 由 Editor 按显示器分辨率设置
 

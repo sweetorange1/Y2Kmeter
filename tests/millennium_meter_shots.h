@@ -124,6 +124,29 @@ namespace y2k::test
                             && directory.getChildFile (shot.filename).replaceWithData (output.getData(), output.getDataSize());
             if (changed < 50 || ! saved) ++failures;
             std::cout << shot.filename << " changed VU samples=" << changed << " saved=" << saved << "\n";
+            if (shot.skin == Id::midnightVCD)
+            {
+                const auto original = vu.saveModuleSpecificState();
+                vu.setParamValue ("barDialStyle", 1);
+                auto previous = img;
+                for (int density = 0; density < 3; ++density)
+                {
+                    vu.setParamValue ("barDensity", density);
+                    const auto frame = paint();
+                    int delta = 0;
+                    for (int y = 40; y < height; ++y)
+                        for (int x = 85; x < width - 120; ++x)
+                            delta += previous.getPixelAt (x, y) != frame.getPixelAt (x, y);
+                    std::cout << "VCD LED density " << density << " changed pixels=" << delta << "\n";
+                    juce::MemoryOutputStream png;
+                    if (delta < 100 || ! juce::PNGImageFormat().writeImageToStream (frame, png)
+                        || ! directory.getChildFile ("vcd-density-" + juce::String (density) + ".png")
+                                      .replaceWithData (png.getData(), png.getDataSize()))
+                        ++failures;
+                    previous = frame;
+                }
+                vu.restoreModuleSpecificState (original);
+            }
             const auto visibility = PinkXP::getBackdropVisibility();
             for (const auto mode : { PinkXP::BackdropMode::transparent, PinkXP::BackdropMode::greenScreen,
                                      PinkXP::BackdropMode::transparentClickThrough })

@@ -1398,7 +1398,7 @@ DecodedShortCode decodeDeskShortCode (const juce::String& rawOrNoisyText)
     }
 
     out.errorMessage = lastError.isNotEmpty() ? lastError
-                                              : juce::String ("No valid Y2K-SET:// or Y2K-WKS:// desk short code found.");
+                                              : y2k::tr ("No valid Y2K-SET:// or Y2K-WKS:// code detected.");
     return out;
 }
 

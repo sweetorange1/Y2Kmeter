@@ -3594,15 +3594,18 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
     auto editBounds = bounds.expanded (2, 1);
     if (isTagField)
     {
-        const int minW = PinkXP::ui (64);
+        // Only grow into spare space. Shifting a right-aligned editor back to
+        // the left can obscure its preceding tag in the compact layout.
+        int right = getLocalBounds().reduced (4).getRight();
+        for (const auto& neighbour : { keyHitRc_, peakLedRc_ })
+            if (! neighbour.isEmpty() && neighbour.getX() >= bounds.getRight()
+                && neighbour.getY() < bounds.getBottom() && neighbour.getBottom() > bounds.getY())
+                right = juce::jmin (right, neighbour.getX() - PinkXP::ui (2));
+        const int desiredW = juce::jmax (editBounds.getWidth(), PinkXP::ui (64));
+        editBounds.setWidth (juce::jmax (bounds.getWidth(), juce::jmin (desiredW, right - editBounds.getX())));
         const int minH = PinkXP::ui (18);
-        if (editBounds.getWidth() < minW)
-            editBounds.setWidth (minW);
         if (editBounds.getHeight() < minH)
             editBounds = editBounds.withSizeKeepingCentre (editBounds.getWidth(), minH);
-        const auto lim = getLocalBounds().reduced (4);
-        if (editBounds.getRight() > lim.getRight())
-            editBounds.setX (juce::jmax (lim.getX(), lim.getRight() - editBounds.getWidth()));
     }
 
     addAndMakeVisible (*inlineEditor_);
@@ -3790,7 +3793,9 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
     //   1) 用户手填 customBpm_ (非空)
     //   2) VST3/AU 模式下，留空则自动回退 DAW 宿主 Playhead BPM
     //   3) Standalone 模式下留空直接隐藏（绝不跑自动识别）
-    const auto manualBpm = customBpm_.trim();
+    // Keep the underlying row at its original width while typing. The editor
+    // shows the live text and updates the stored value, including on Escape.
+    const auto manualBpm = (inlineField_ == InlineEditField::bpm ? inlineOriginalText_ : customBpm_).trim();
     if (manualBpm.isNotEmpty())
     {
         outBpmText = manualBpm.endsWithIgnoreCase ("bpm")
@@ -3803,7 +3808,7 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
     }
 
     // Key 严格纯手动（留空隐藏，悬停可双击填写）
-    const auto manualKey = customKey_.trim();
+    const auto manualKey = (inlineField_ == InlineEditField::key ? inlineOriginalText_ : customKey_).trim();
     if (manualKey.isNotEmpty())
         outKeyText = manualKey;
 

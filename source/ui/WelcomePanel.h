@@ -47,7 +47,7 @@ private:
         void paintButton (juce::Graphics&, bool, bool) override;
     };
     ActionButton file, source, back, next, resetButton, more, skip, output, match;
-    juce::TextButton closeButton;
+    PinkXP::TitleBarCloseButton closeButton;
     juce::OwnedArray<Tile> styles, colours;
     std::unique_ptr<WelcomeInput> probe;
     WelcomeInput::Levels levels;

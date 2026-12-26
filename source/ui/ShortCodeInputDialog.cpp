@@ -160,8 +160,9 @@ public:
         }
 
         g.setFont (PinkXP::getNoteFont (10.5f, decoded_.isValid() ? juce::Font::bold : juce::Font::plain));
-        g.setColour (decoded_.isValid() ? PinkXP::readableInkOn (PinkXP::face)
-                                        : (hasText ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::content).withAlpha (0.78f)));
+        // The outline conveys status. Keep the message legible on its actual tinted surface.
+        g.setColour (hasText ? PinkXP::readableInkOn (PinkXP::face.overlaidWith (pillBg))
+                             : PinkXP::readableInkOn (PinkXP::content).withAlpha (0.78f));
         g.drawText (msg, statusRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
     }
 
@@ -266,17 +267,7 @@ private:
         applyBtn_.setButtonText  (y2k::tr ("Apply Setup"));
         cancelBtn_.setButtonText (y2k::tr ("Cancel"));
 
-        if (decoded_.isValid())
-        {
-            applyBtn_.setColour (juce::TextButton::buttonColourId, PinkXP::sel);
-            applyBtn_.setColour (juce::TextButton::textColourOffId, PinkXP::selInk);
-        }
-        else
-        {
-            applyBtn_.removeColour (juce::TextButton::buttonColourId);
-            applyBtn_.removeColour (juce::TextButton::textColourOffId);
-        }
-
+        updateApplyButton();
         sendLookAndFeelChange();
         repaint();
     }
@@ -284,18 +275,26 @@ private:
     void revalidateInput()
     {
         decoded_ = y2k::preset::decodeDeskShortCode (editor_.getText());
+        updateApplyButton();
+        repaint();
+    }
+
+    void updateApplyButton()
+    {
         applyBtn_.setEnabled (decoded_.isValid());
         if (decoded_.isValid())
         {
             applyBtn_.setColour (juce::TextButton::buttonColourId, PinkXP::sel);
-            applyBtn_.setColour (juce::TextButton::textColourOffId, PinkXP::selInk);
+            const auto ink = PinkXP::readableInkOn (PinkXP::sel);
+            applyBtn_.setColour (juce::TextButton::textColourOffId, ink);
+            applyBtn_.setColour (juce::TextButton::textColourOnId, ink);
         }
         else
         {
             applyBtn_.removeColour (juce::TextButton::buttonColourId);
             applyBtn_.removeColour (juce::TextButton::textColourOffId);
+            applyBtn_.removeColour (juce::TextButton::textColourOnId);
         }
-        repaint();
     }
 
     void triggerApplyIfValid()

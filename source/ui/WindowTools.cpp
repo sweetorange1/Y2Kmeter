@@ -151,7 +151,7 @@ ToolInk drawKey (Graphics& g, Box box, bool hover, bool down, bool selected)
             letters = readableInkOn (base);
             line = Craft::readableAccentOn (sel, base, 4.f);
             detail = hot ? line : letters;
-            if (hot)
+            if (hot && ! isMillenniumSkin (getCurrentSkin()))
             {
                 g.setColour (line);
                 g.drawRect (box.reduced (1));
@@ -582,7 +582,7 @@ public:
             || (action == focus && tools.workspace.isPureMeterMode())
             || (action == wallpaper && isWallpaperRuntimeActive());
         const auto style = getCurrentSkin();
-        const bool pixels = isMillenniumSkin (style) || style == SkinId::pixelClassic || style == SkinId::crt
+        const bool pixels = style == SkinId::flipPhone || style == SkinId::midnightVCD || style == SkinId::basementRave || style == SkinId::pixelClassic || style == SkinId::crt
                          || (style == SkinId::pinkXP && ! PinkXP::Desktop::luna());
         const auto key = bounds.reduced (1, 0);
         const auto progress = tools.amount[action];

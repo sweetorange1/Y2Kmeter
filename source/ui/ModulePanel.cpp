@@ -1,3 +1,4 @@
+#include "source/ui/Millennium.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
@@ -253,11 +254,25 @@ namespace
     // 按 ModulePanel 实例管理背景模式（Normal / Green Screen / Transparent）与悬停显露订阅：
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
     //   · 透明模式未悬停时切换 setOpaque(false) 并跳过外壳/标题栏/按钮绘制，保持纯 alpha=0。
-    enum class PanelLayout { standard, glass, metal };
+    enum class PanelLayout { standard, glass, metal, rim3, rim4, rim6, rim7 };
     PanelLayout currentPanelLayout() noexcept
     {
         if (PinkXP::Liquid::enabled()) return PanelLayout::glass;
         if (PinkXP::Metal::enabled()) return PanelLayout::metal;
+        if (PinkXP::Millennium::enabled())
+        {
+            // Keep child layout, title hit boxes and GL snapshot in sync during a live skin change.
+            switch (PinkXP::getCurrentSkin())
+            {
+                case PinkXP::SkinId::blueberryMD:
+                case PinkXP::SkinId::dolphinDeck: return PanelLayout::rim6;
+                case PinkXP::SkinId::purikura:
+                case PinkXP::SkinId::flipPhone: return PanelLayout::rim7;
+                case PinkXP::SkinId::midnightVCD: return PanelLayout::rim3;
+                case PinkXP::SkinId::basementRave: return PanelLayout::rim4;
+                default: break;
+            }
+        }
         return PanelLayout::standard;
     }
 
@@ -815,7 +830,7 @@ void ModulePanel::syncPanelBackdropState (bool forceRepaint)
     const bool transparentBackdrop = PinkXP::isTransparentBackdrop() && ! isBareMode();
     // Rounded panels expose the real parent or a stacked module at their corners,
     // even on an opaque desktop. JUCE must paint those pixels first.
-    const bool wantTransparent = transparentBackdrop || (PinkXP::Liquid::enabled() && ! isPanelChromeHidden());
+    const bool wantTransparent = transparentBackdrop || ((PinkXP::Liquid::enabled() || PinkXP::Millennium::enabled()) && ! isPanelChromeHidden());
     bool changed = false;
 
     if (wantTransparent)
@@ -1337,6 +1352,11 @@ juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
 {
     if (isPanelChromeHidden())
         return {};
+    if (PinkXP::Millennium::enabled())
+    {
+        const int edge = PinkXP::Millennium::rim (getLocalBounds());
+        return getLocalBounds().reduced (edge).withHeight (PinkXP::meterTitleHeight());
+    }
     // 标题栏在外框 2px 内（高度随 UI 密度缩放，低分辨率下更紧凑）
     if (PinkXP::Metal::enabled())
         return PinkXP::Metal::titleBounds (getLocalBounds());
@@ -2160,6 +2180,11 @@ juce::Rectangle<int> ModulePanel::getContentBounds() const
     if (isPanelChromeHidden())
         return getLocalBounds();
 
+    if (PinkXP::Millennium::enabled())
+    {
+        const int edge = PinkXP::Millennium::rim (getLocalBounds());
+        return getLocalBounds().reduced (edge).withTrimmedTop (PinkXP::meterTitleHeight()+2);
+    }
     // 去掉外边框 2px + 标题栏高度 + 1px 分割线（标题栏高度随 UI 密度缩放）
     if (PinkXP::Metal::enabled())
         return PinkXP::Metal::plotBounds (getLocalBounds());
@@ -3038,43 +3063,69 @@ void ModulePanel::paint(juce::Graphics& g)
     }
     else if (framed)
     {
-        // 1. 像素凸起窗口外壳
-        //   v2.9.3：填充色走 getShellFillColour() 钩子 —— GL 直渲染模块返回
-        //   transparentBlack，内容区透明以透出 FBO 0 的 GL 内容（边框/标题栏不变）。
-        //   v2.9.5：透明外壳改为"face 填充（挖掉 contentBounds）+ 仅边框"——
-        //   透明填充会让标题栏/分割线与内容区之间的缝隙行透出 FBO 0（抬头下方
-        //   1px 透底），face 兜底后 canvas 外所有像素都不透明；canvas 区域由
-        //   paintContent 的挖洞分支保持透明。
-        if (getShellFillColour().isTransparent())
+        if (PinkXP::Millennium::enabled())
         {
-            g.setColour (PinkXP::face);
+            const auto plot = getContentBounds();
+            const auto shell = getShellFillColour();
+            const bool milk = moduleType == ModuleType::milkdrop && ! isFloating();
+            // The parent was drawn into the rounded corners. Clear just the live GL
+            // viewport before compositing the shell. Snapshots use the CPU surface.
+            if (! isSoftwarePaintTarget() && (milk || (shell.isTransparent() && ! PinkXP::isTransparentBackdrop())))
             {
-                juce::Graphics::ScopedSaveState ss (g);
-                g.excludeClipRegion (getContentBounds());
-                g.fillRect (bounds);
+                juce::Graphics::ScopedSaveState restore (g);
+                g.setColour (juce::Colours::transparentBlack);
+                g.getInternalContext().fillRect (plot, true);
             }
-            PinkXP::drawRaisedFrame (g, bounds);
+            else if (! PinkXP::shouldHideModuleBackplate() && ! shell.isTransparent() && ! contentCoversBoundsOpaquely (plot))
+            {
+                g.setColour (shell);
+                g.fillRect (plot);
+            }
+            if (! plot.contains (g.getClipBounds()))
+            {
+                PinkXP::Millennium::drawShell (g, bounds, getTitleBarBounds(), plot, (int) moduleType);
+            }
         }
         else
         {
-            // 非抠像/透明模式下，以下 4 个纯 CPU 模块的 paintContent() 会用不透明底板/静态层
-            // 100% 覆写整个 contentBounds；跳过/挖除 contentBounds 可避免 Chrome/Modern/Glass
-            // 整面积渐变重绘（如 2000×1000 SystemMonitor 省 11~22ms/帧），像素输出 100% 一致。
-            const auto contentBounds = getContentBounds();
-            const bool opaqueContentCovers = contentCoversBoundsOpaquely (contentBounds);
-
-            if (opaqueContentCovers)
+            // 1. 像素凸起窗口外壳
+            //   v2.9.3：填充色走 getShellFillColour() 钩子 —— GL 直渲染模块返回
+            //   transparentBlack，内容区透明以透出 FBO 0 的 GL 内容（边框/标题栏不变）。
+            //   v2.9.5：透明外壳改为"face 填充（挖掉 contentBounds）+ 仅边框"——
+            //   透明填充会让标题栏/分割线与内容区之间的缝隙行透出 FBO 0（抬头下方
+            //   1px 透底），face 兜底后 canvas 外所有像素都不透明；canvas 区域由
+            //   paintContent 的挖洞分支保持透明。
+            if (getShellFillColour().isTransparent())
             {
-                if (! contentBounds.contains (g.getClipBounds()))
+                g.setColour (PinkXP::face);
                 {
                     juce::Graphics::ScopedSaveState ss (g);
-                    g.excludeClipRegion (contentBounds);
-                    PinkXP::drawRaised (g, bounds, getShellFillColour());
+                    g.excludeClipRegion (getContentBounds());
+                    g.fillRect (bounds);
                 }
+                PinkXP::drawRaisedFrame (g, bounds);
             }
             else
             {
-                PinkXP::drawRaised (g, bounds, getShellFillColour());
+                // 非抠像/透明模式下，以下 4 个纯 CPU 模块的 paintContent() 会用不透明底板/静态层
+                // 100% 覆写整个 contentBounds；跳过/挖除 contentBounds 可避免 Chrome/Modern/Glass
+                // 整面积渐变重绘（如 2000×1000 SystemMonitor 省 11~22ms/帧），像素输出 100% 一致。
+                const auto contentBounds = getContentBounds();
+                const bool opaqueContentCovers = contentCoversBoundsOpaquely (contentBounds);
+
+                if (opaqueContentCovers)
+                {
+                    if (! contentBounds.contains (g.getClipBounds()))
+                    {
+                        juce::Graphics::ScopedSaveState ss (g);
+                        g.excludeClipRegion (contentBounds);
+                        PinkXP::drawRaised (g, bounds, getShellFillColour());
+                    }
+                }
+                else
+                {
+                    PinkXP::drawRaised (g, bounds, getShellFillColour());
+                }
             }
         }
 
@@ -3085,7 +3136,7 @@ void ModulePanel::paint(juce::Graphics& g)
 
             // 标题栏下沿分割线（凸出边框外 1px；霓虹风格下是灯管亮色，让光漏进内容区）
             g.setColour (PinkXP::titleBarDividerColour());
-            g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
+            if (! PinkXP::Millennium::enabled()) g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
             const auto titleFrameStyle = PinkXP::getSkinTokens().frameStyle;
             const bool device = PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin());

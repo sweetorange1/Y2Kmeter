@@ -1278,7 +1278,10 @@ OscilloscopeModule::WaveColours OscilloscopeModule::waveColours() const
     if (waveColor == y2k::palette::PaletteId::theme)
     {
         const auto lCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
-        const auto rCol = y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::chartRamp[6], darkCanvas ? 2.8f : 2.5f);
+        // The phone LCD uses two ink densities even when both accents have the same hue.
+        const auto rCol = PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
+                              ? PinkXP::Craft::readableAccentOn (PinkXP::accent2, PinkXP::content, 3.0f)
+                              : y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::chartRamp[6], darkCanvas ? 2.8f : 2.5f);
         c.lMain = lCol;
         c.lGlow = lCol.withAlpha (0.35f);
         c.rMain = rCol;

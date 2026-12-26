@@ -19,6 +19,8 @@ namespace y2k::winamp
 namespace
 {
     constexpr int kTitleBarH = 24;
+    // Keep the opaque list and scrollbar inside the chamfered / rounded frame.
+    constexpr int kListInset = 4;
 
     juce::String formatMinSec (double sec)
     {
@@ -107,6 +109,27 @@ namespace
         if (isSourceEn && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel)
             h = juce::jmax (8.5f, pt * 0.84f);
         return PinkXP::getAxisFont (h, juce::Font::plain);
+    }
+
+    void drawHubHint (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area,
+                      juce::Colour ink, float size, juce::Justification alignment)
+    {
+        if (text.isEmpty() || area.isEmpty()) return;
+        const auto font = makeHubFont (size);
+        juce::AttributedString message;
+        message.setJustification (alignment);
+        message.setLineSpacing (4.f);
+        message.append (text, font, ink);
+        juce::TextLayout layout;
+        layout.createLayout (message, (float) area.getWidth());
+        if (layout.getHeight() <= area.getHeight() && layout.getWidth() <= area.getWidth())
+            layout.draw (g, area.toFloat());
+        else
+        {
+            g.setFont (font);
+            g.setColour (ink);
+            g.drawFittedText (text, area, alignment, 3);
+        }
     }
 
     void drawMiniActionChip (juce::Graphics& g,
@@ -345,11 +368,9 @@ namespace
             auto body = inner.reduced (14, 10);
             body.removeFromBottom (36); // space for OK button
 
-            g.setColour (faceInk.withAlpha (0.92f));
-            g.setFont (makeHubFont (11.5f));
             const auto introRect = body.removeFromTop (36);
-            g.drawFittedText (y2k::tr ("The following audio file(s) could not be decoded and were skipped.\nSupported: MP3 / WAV / FLAC / OGG / AIFF / M4A / AAC / WMA / OPUS"),
-                              introRect, juce::Justification::topLeft, 3, 0.90f);
+            drawHubHint (g, y2k::tr ("The following audio file(s) could not be decoded and were skipped.\nSupported: MP3 / WAV / FLAC / OGG / AIFF / M4A / AAC / WMA / OPUS"),
+                         introRect, faceInk.withAlpha (0.92f), 11.5f, juce::Justification::topLeft);
 
             body.removeFromTop (6);
             PinkXP::drawSunken (g, body, PinkXP::content);
@@ -591,10 +612,8 @@ namespace
 
             if (rows_.empty())
             {
-                g.setColour (fg.withAlpha (0.58f));
-                g.setFont (makeHubFont (12.5f));
-                g.drawFittedText (emptyHint_, getLocalBounds().reduced (20, 24),
-                                  juce::Justification::centred, 3);
+                drawHubHint (g, emptyHint_, getLocalBounds().reduced (20, 24),
+                             fg.withAlpha (0.76f), 12.5f, juce::Justification::centred);
                 return;
             }
 
@@ -822,10 +841,8 @@ namespace
 
             if (stations_.empty())
             {
-                g.setColour (fg.withAlpha (0.60f));
-                g.setFont (makeHubFont (12.5f));
-                g.drawFittedText (emptyMsg_, getLocalBounds().reduced (20, 24),
-                                  juce::Justification::centred, 3);
+                drawHubHint (g, emptyMsg_, getLocalBounds().reduced (20, 24),
+                             fg.withAlpha (0.76f), 12.5f, juce::Justification::centred);
                 return;
             }
 
@@ -1648,8 +1665,8 @@ public:
 
         if (activeTab_ == 0)
         {
-            PinkXP::drawSunken (g, sidebarViewport_.getBounds().expanded (1), PinkXP::content);
-            PinkXP::drawSunken (g, trackViewport_.getBounds().expanded (1), PinkXP::content);
+            PinkXP::drawSunken (g, sidebarViewport_.getBounds().expanded (kListInset), PinkXP::content);
+            PinkXP::drawSunken (g, trackViewport_.getBounds().expanded (kListInset), PinkXP::content);
 
             g.setColour (faceInk.withAlpha (0.85f));
             g.setFont (makeHubFont (11.5f));
@@ -1659,7 +1676,7 @@ public:
         {
             paintRadioTelemetryBar (g);
             paintRadioNoticeBanner (g);
-            PinkXP::drawSunken (g, radioViewport_.getBounds().expanded (1), PinkXP::content);
+            PinkXP::drawSunken (g, radioViewport_.getBounds().expanded (kListInset), PinkXP::content);
         }
 
         // Persistent bottom Now-Playing & Live Speed summary pill
@@ -2067,7 +2084,7 @@ private:
             inlineNameEditor_.setBounds (renRow);
         }
 
-        sidebarViewport_.setBounds (left.reduced (1));
+        sidebarViewport_.setBounds (left.reduced (kListInset));
         sidebarList_.setSize (juce::jmax (120, sidebarViewport_.getWidth() - sidebarViewport_.getScrollBarThickness()),
                               sidebarList_.getHeight());
 
@@ -2117,7 +2134,7 @@ private:
         }
 
         area.removeFromTop (6);
-        trackViewport_.setBounds (area.reduced (1));
+        trackViewport_.setBounds (area.reduced (kListInset));
         trackList_.setSize (juce::jmax (260, trackViewport_.getWidth() - trackViewport_.getScrollBarThickness()),
                             trackList_.getHeight());
     }
@@ -2184,7 +2201,7 @@ private:
             radioRetryBtn_.setVisible (false);
         }
 
-        radioViewport_.setBounds (area.reduced (1));
+        radioViewport_.setBounds (area.reduced (kListInset));
         radioList_.setSize (juce::jmax (300, radioViewport_.getWidth() - radioViewport_.getScrollBarThickness()),
                             radioList_.getHeight());
     }

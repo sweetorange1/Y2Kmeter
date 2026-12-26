@@ -13,7 +13,10 @@ namespace PinkXP::Millennium
     juce::Colour edgeInk (juce::Colour) noexcept;
     void drawFrame (juce::Graphics&, Box, juce::Colour, Relief);
     void drawKey (juce::Graphics&, Box, juce::Colour, Relief);
-    void drawBand (juce::Graphics&, Box, bool module, int labelWidth);
+    void drawBand (juce::Graphics&, Box, bool module, int labelWidth, int moduleType = 0);
+    int rim (Box) noexcept;
+    void drawShell (juce::Graphics&, Box bounds, Box title, Box plot, int moduleType);
+    void drawPhotoLabel (juce::Graphics&, Box);
     void drawMark (juce::Graphics&, Box, juce::Colour, bool active = true);
     void drawCell (juce::Graphics&, Box, juce::Colour, bool lit);
     void desktopDetail (juce::Graphics&, Box);

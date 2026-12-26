@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"

@@ -114,7 +114,8 @@ void drawCraftBtn (juce::Graphics& g,
     {
         fill  = pressed ? PinkXP::danger.darker (0.18f)
                         : (hovered ? PinkXP::danger.brighter (0.10f) : PinkXP::danger);
-        fg    = juce::Colours::white;
+        // The mirrored highlight makes white text disappear on light reds.
+        fg    = PinkXP::readableInkOn (fill);
         state = pressed ? PinkXP::ControlState::pressed
               : hovered ? PinkXP::ControlState::hover
                         : PinkXP::ControlState::normal;

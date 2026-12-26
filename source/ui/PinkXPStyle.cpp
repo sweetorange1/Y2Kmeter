@@ -4420,7 +4420,7 @@ namespace PinkXP
         {
             g.setColour (desktop);
             g.fillRect (r);
-            overlayPattern (texBase.withMultipliedAlpha (.58f), texHiBase.withAlpha (.08f));
+            overlayPattern (texBase.withMultipliedAlpha (gCurrentSkin == SkinId::purikura ? .16f : .38f), texHiBase.withAlpha (.05f));
             Millennium::desktopDetail (g, r);
             return;
         }
@@ -4926,7 +4926,7 @@ namespace PinkXP
 
         // 底纹绘制算法/参数版本：改动 drawDesktop 的视觉参数时 +1，
         // 旧版本条目视为未命中，强制重新烘焙（避免升级后仍显示旧纹理）。
-        static constexpr int kDesktopPatternVersion = 6;
+        static constexpr int kDesktopPatternVersion = 7;
 
         // 采用普通 vector + 简单 LRU 淘汰；N 不会很大（通常 1~3 种尺寸）；
         //   跨 UI 线程与 OpenGL 渲染线程并发访问，由 getDesktopTextureCacheLock() 同步保护。
@@ -5145,7 +5145,7 @@ namespace PinkXP
             const auto text = y2k::tr (title);
             const auto font = fitFontToHeight (captionFont (text, fontHeight), (float) juce::jmax (1, bounds.getHeight()-2));
             const auto fg = Millennium::titleInk();
-            Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)));
+            Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)), module != nullptr ? (int) *module : 0);
             const int side = juce::jmin (ui (16), bounds.getHeight()-2);
             auto area = bounds.withTrimmedLeft (ui (4)).withWidth (juce::jmax (0,side));
             if (! followsThemeIcon()) drawSelectedTitleIcon (g, area, fg);
@@ -6303,6 +6303,13 @@ PinkXPLookAndFeel::PinkXPLookAndFeel()
     syncPinkXPColours (*this);
 }
 
+static bool hasPrimaryButtonColours (const juce::Button& button)
+{
+    return ! button.getToggleState() && button.isColourSpecified (juce::TextButton::buttonColourId)
+        && button.isColourSpecified (juce::TextButton::textColourOffId)
+        && button.isColourSpecified (juce::TextButton::textColourOnId);
+}
+
 void PinkXPLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button,
                                              const juce::Colour&, bool shouldDrawButtonAsHighlighted,
                                              bool shouldDrawButtonAsDown)
@@ -6310,6 +6317,16 @@ void PinkXPLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     auto bounds = button.getLocalBounds();
     const bool toggled = button.getToggleState();
     const bool pressed = shouldDrawButtonAsDown || toggled;
+
+    // A primary action can specify a complete colour pair. Honour the
+    // selected face as well as the ink, including while the mouse is down.
+    if (hasPrimaryButtonColours (button))
+    {
+        const auto field = button.findColour (juce::TextButton::buttonColourId);
+        if (pressed) PinkXP::drawPressed (g, bounds, field);
+        else PinkXP::drawRaised (g, bounds, shouldDrawButtonAsHighlighted ? field.brighter (.06f) : field);
+        return;
+    }
 
     if (PinkXP::Paper::enabled())
     {
@@ -6361,7 +6378,8 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     const bool toggled = shouldDrawButtonAsDown || button.getToggleState();
     const juce::Colour tc = button.findColour(toggled ? juce::TextButton::textColourOnId
                                                       : juce::TextButton::textColourOffId);
-    const juce::Colour textColour = PinkXP::Paper::enabled()
+    const juce::Colour textColour = hasPrimaryButtonColours (button) ? tc
+        : PinkXP::Paper::enabled()
         ? PinkXP::readableInkOn (button.getToggleState() ? PinkXP::sel : PinkXP::Paper::paper())
         : PinkXP::Desktop::enabled() && (bool) button.getProperties().getWithDefault ("y2k.dialogButton", false)
             ? PinkXP::Desktop::bodyInk() : tc.isOpaque() ? tc : PinkXP::ink;
@@ -6582,7 +6600,16 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
             const int th = 8;
             track = juce::Rectangle<int>(x, y + (h - th) / 2, w, th);
         }
-        PinkXP::drawSunken(g, track, PinkXP::Millennium::enabled() ? PinkXP::content : juce::Colours::white);
+        const bool rounded = PinkXP::Millennium::enabled() && tokens.sliderTrackRadius > 0.f;
+        if (rounded)
+        {
+            g.setColour (PinkXP::content);
+            g.fillRoundedRectangle (track.toFloat(), tokens.sliderTrackRadius);
+            g.setColour (PinkXP::Millennium::edgeInk (PinkXP::face));
+            g.drawRoundedRectangle (track.toFloat().reduced (.65f), tokens.sliderTrackRadius, 1.3f);
+        }
+        else
+            PinkXP::drawSunken (g, track, PinkXP::Millennium::enabled() ? PinkXP::content : juce::Colours::white);
 
         const int thumbW = isVertical ? juce::jmin(w - 4, 18) : 12;
         const int thumbH = isVertical ? 12 : juce::jmin(h - 4, 18);
@@ -7371,6 +7398,14 @@ void PinkXPLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, in
         }
         return;
     }
+    if (PinkXP::Millennium::enabled())
+    {
+        // A short menu is still a window. Paint its whole backing, including
+        // the corners outside the bezel, before the native peer composites it.
+        g.fillAll (PinkXP::btnFace);
+        PinkXP::Millennium::drawFrame (g, bounds, PinkXP::btnFace, PinkXP::Millennium::Relief::raised);
+        return;
+    }
     PinkXP::drawRaised (g, bounds, PinkXP::btnFace);
 }
 
@@ -7772,6 +7807,11 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
         else
             g.setColour (PinkXP::readableInkOn (PinkXP::Desktop::menuPaper()).withAlpha (isActive ? 1.f : .45f));
     }
+    else if (PinkXP::Millennium::enabled() && isHighlighted && isActive)
+    {
+        PinkXP::Millennium::drawKey (g, area.reduced (2, 1), PinkXP::sel, PinkXP::Millennium::Relief::pressed);
+        g.setColour (PinkXP::readableInkOn (PinkXP::sel, 5.f));
+    }
     else if (isHighlighted && isActive)
     {
         switch (tokens.frameStyle)
@@ -7937,7 +7977,7 @@ void PinkXPLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool
     idealWidth  = textPx + hPad + 2;
     idealHeight = (standardMenuItemHeight > 0)
                       ? standardMenuItemHeight
-                      : juce::roundToInt (font.getHeight() * 1.3f);
+                      : juce::roundToInt (font.getHeight() * 1.3f) + (PinkXP::Millennium::enabled() ? 4 : 0);
 }
 
 void PinkXPLookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g,

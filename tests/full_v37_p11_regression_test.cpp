@@ -2164,7 +2164,7 @@ void testTitleVariants()
         }
     }
     setFollowsThemeIcon (wasFollowing);
-    check (iconsOk, "T14.1 Nine finishes respect manual icons, opt into module marks and restore the chosen icon");
+    check (iconsOk, "T14.1 All finishes respect manual icons, opt into module marks and restore the chosen icon");
     check (boundsOk, "T14.2 All module headers match the app caption and contain their buttons across UI scales");
     check (tintOk, "T14.3 Both metal finishes respond to same-brightness palette changes across all three bars");
 }

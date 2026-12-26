@@ -1236,6 +1236,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     // On keyed outputs the lit glyphs are the meter. Omit the unlit text
     // and the plate, just like the unlit cells on the other five faces.
     const bool lyrics = vcd && width >= 132 && trackH >= 20;
+    const int blockCount = barDensity_ == BarDensity::fine ? 60 : barDensity_ == BarDensity::medium ? 38 : 22;
     const auto bg = PinkXP::content;
     const auto ink = PinkXP::readableInkOn (bg, 5.0f);
     const auto main = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f);
@@ -1260,7 +1261,10 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         const int lastX = showLed ? ledBounds (area).getX() - 5 : area.getRight() - margin;
         Box head (area.getX() + margin, area.getY() + 3, lastX - area.getX() - margin, legend);
         const int half = head.getWidth() / 2;
-        text (head.removeFromLeft (half), title, 0.89f * legend, tag, juce::Justification::centredLeft);
+        if (sticker && half >= 93 && legend >= 24)
+            PinkXP::Millennium::drawPhotoLabel (g, head.removeFromLeft (juce::jmin (half + 15, 175)));
+        else
+            text (head.removeFromLeft (half), title, 0.89f * legend, tag, juce::Justification::centredLeft);
         text (head, vcd ? "KARAOKE" : stereo ? "L + R" : isSingleChannelMode() ? activeChannelTag() : "MONO",
               0.80f * legend, ink, juce::Justification::centredRight);
         if (head.getWidth() >= legend * 6)
@@ -1315,7 +1319,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         const int end = left + juce::roundToInt (t * width);
         const int y = top + (room - pitch * rows) / 2 + row * pitch + (pitch - trackH) / 2;
         const int cy = y + trackH / 2;
-        const auto active = theme ? (sticker && rightChannel ? second : main)
+        const auto active = theme ? ((sticker || phone) && rightChannel ? second : main)
                                   : vuPaletteColour (t, db, dark);
         const auto track = Box (left, y, width, trackH);
         dialGeom.rowTop[row] = (float) y;
@@ -1339,7 +1343,10 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
             const int channel = rightChannel ? 1 : 0;
             const auto& line = karaokeText_[channel].isEmpty() ? defaultKaraokeText (channel) : karaokeText_[channel];
             auto& mask = karaokeMasks_[channel];
-            const int labelH = trackH - 3;
+            // Retain custom captions on LED meters, with the selected bank of
+            // LEDs in place of the continuous studio underline.
+            const int lineH = blocks ? juce::jlimit (4, 14, trackH / 4) : 2;
+            const int labelH = trackH - lineH - 1;
             const float scale = juce::jlimit (1.f, 4.f, g.getInternalContext().getPhysicalPixelScaleFactor());
             const int maskW = juce::roundToInt (width * scale);
             const int maskH = juce::roundToInt (labelH * scale);
@@ -1362,7 +1369,22 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
                                           juce::Justification::centred, 1, 0.55f);
                 }
             }
-            const int lineY = track.getBottom() - 2;
+            auto drawLine = [&] (int length)
+            {
+                const int lineY = track.getBottom() - lineH;
+                if (! blocks)
+                {
+                    g.fillRect (left, lineY, length, lineH);
+                    return;
+                }
+                const int count = juce::jmin (blockCount, width / 3);
+                for (int i = 0; i < count; ++i)
+                {
+                    const int start = i * width / count;
+                    if (start >= length) break;
+                    g.fillRect (left + start, lineY, (i + 1) * width / count - start - 1, lineH);
+                }
+            };
             auto letters = [&] (juce::Colour colour, int shift)
             {
                 g.setColour (colour);
@@ -1373,7 +1395,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
                 letters (bg.darker (0.78f), 1);
                 letters (ink, 0);
                 g.setColour (dim);
-                g.fillRect (left, lineY, width, 2);
+                drawLine (width);
             }
             if (live && end > left)
             {
@@ -1381,12 +1403,12 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
                 g.reduceClipRegion (track.withWidth (end - left));
                 letters (active, 0);
                 g.setColour (active);
-                g.fillRect (left, lineY, end - left, 2);
+                drawLine (end - left);
             }
         }
         else
         {
-            const int target = blocks ? (barDensity_ == BarDensity::fine ? 60 : barDensity_ == BarDensity::medium ? 38 : 22)
+            const int target = blocks ? blockCount
                              : sticker ? 24 : phone ? 32 : ticket ? 54 : 36;
             const int cells = juce::jlimit (2, target, width / (sticker ? 6 : 4));
             const int lit = juce::roundToInt (t * cells);

@@ -768,6 +768,8 @@ namespace VuNeedleDetail
 
         if (map == VuMeterModule::ColorMap::theme)
         {
+            if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone && ! PinkXP::Craft::hasDistinctAccent2())
+                return PinkXP::Craft::readableAccentOn (PinkXP::accent2, PinkXP::content, 3.0f);
             if (PinkXP::Craft::hasDistinctAccent2())
             {
                 const auto a2 = y2k::palette::meterSecondaryOn (surface, false, leftBase, faceIsDark ? 3.0f : 2.6f);

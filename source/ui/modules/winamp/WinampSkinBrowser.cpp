@@ -1498,13 +1498,13 @@ public:
         // 3) Subtle divider lines framing the grid viewport
         const auto divCol = PinkXP::skinHairlineOn (PinkXP::face, 0.35f);
         g.setColour (divCol);
-        const int topDivY = viewport_.getY() - 2;
-        const int botDivY = viewport_.getBottom() + 1;
+        const int topDivY = gridFrame_.getY() - 1;
+        const int botDivY = gridFrame_.getBottom();
         g.fillRect (4, topDivY, getWidth() - 8, 1);
         g.fillRect (4, botDivY, getWidth() - 8, 1);
 
         // 4) Sunken frame around grid viewport
-        PinkXP::drawSunken (g, viewport_.getBounds().expanded (1), PinkXP::content);
+        PinkXP::drawSunken (g, gridFrame_, PinkXP::content);
     }
 
     void resized() override
@@ -1611,7 +1611,9 @@ public:
 
         // Grid viewport & offline error overlay
         const auto gridArea = b.reduced (6, 2);
-        viewport_.setBounds (gridArea);
+        gridFrame_ = gridArea.expanded (1);
+        viewport_.setBounds (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+                                 ? gridFrame_.reduced (4) : gridArea);
         errorPanel_.setBounds (gridArea);
         grid_.updateGridSize (juce::jmax (200, viewport_.getWidth() - viewport_.getScrollBarThickness()));
     }
@@ -2366,6 +2368,7 @@ private:
     std::vector<std::unique_ptr<juce::TextButton>> wmpArchiveTagButtons_;
     std::vector<std::unique_ptr<juce::TextButton>> plingTagButtons_;
 
+    juce::Rectangle<int> gridFrame_;
     juce::Viewport    viewport_;
     SkinCardGrid      grid_;
     NetworkErrorPanel errorPanel_;

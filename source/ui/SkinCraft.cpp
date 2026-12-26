@@ -390,6 +390,8 @@ namespace PinkXP
                     t.strokeWidthScale = 1.22f; t.gridMinorAlpha = .07f;
                     break;
                 case SkinId::purikura:
+                    t.controlRadius = 7.f; t.cardRadius = 11.f; t.badgeRadius = 6.f; t.tabRadius = 6.f;
+                    t.sliderThumbRadius = 7.f; t.sliderTrackRadius = 4.f;
                     t.gridStyle = GridStyle::dashedTech; t.cellHighlightAlpha = .68f;
                     t.strokeWidthScale = 1.52f; t.areaFillAlphaScale = .82f;
                     t.defaultCellGapPx = 2;
@@ -400,6 +402,8 @@ namespace PinkXP
                     t.gridMajorAlpha = .36f; t.gridMinorAlpha = .08f;
                     break;
                 case SkinId::flipPhone:
+                    t.controlRadius = 9.f; t.cardRadius = 15.f; t.badgeRadius = 8.f; t.tabRadius = 9.f;
+                    t.sliderThumbRadius = 8.f; t.sliderTrackRadius = 5.f;
                     t.unlitCellAlpha = .23f; t.areaFillAlphaScale = .54f;
                     t.gridMinorAlpha = .17f; t.gridMajorAlpha = .34f;
                     break;
@@ -1216,7 +1220,8 @@ namespace PinkXP
                 if (isActive && r.getHeight() >= 8)
                 {
                     g.setColour (Millennium::edgeInk (key));
-                    g.fillRect (r.getX()+2, r.getBottom()-4, r.getWidth()-4, 2);
+                    const int inset = juce::jmin (r.getWidth() / 3, juce::jmax (2, (int) t.controlRadius));
+                    g.fillRect (r.getX() + inset, r.getBottom() - 4, r.getWidth() - inset * 2, 2);
                 }
                 return;
             }
@@ -1570,7 +1575,13 @@ namespace PinkXP
                 const float p = juce::jlimit (0.0f, 1.0f, pulse);
                 const juce::Colour litCol = (p > 0.001f) ? col.brighter (0.18f * p) : col;
                 if (Millennium::enabled())
-                    return Millennium::drawCell (g, r.toNearestInt(), litCol, lit);
+                {
+                    // Preserve the palette hue but separate active LEDs from
+                    // the printed, unlit scale even on a light LCD background.
+                    const auto colour = lit && ! t.isChromaKey
+                        ? readableAccentOn (litCol, content, 2.75f) : litCol;
+                    return Millennium::drawCell (g, r.toNearestInt(), colour, lit);
+                }
 
                 switch (t.cellFinish)
                 {
