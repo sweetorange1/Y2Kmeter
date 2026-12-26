@@ -737,6 +737,8 @@ set(Y2KM_PLUGIN_SOURCES
 
   source/ui/PinkXPStyle.h
   source/ui/PinkXPStyle.cpp
+  source/ui/Millennium.cpp
+  source/ui/Millennium.h
   source/ui/SkinCraft.h
   source/ui/SkinCraft.cpp
   source/ui/LiquidGlass.h

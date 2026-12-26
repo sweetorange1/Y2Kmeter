@@ -1225,14 +1225,17 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     const int right = area.getRight() - margin - numberW - starPad;
     const int width = right - left;
     if (width < 8) return;
-    const int legend = ! bare && h >= 84 && w >= 132 ? juce::jlimit (17, 32, h / 6) : 0;
-    const int ruler = ! bare && h >= 58 && width >= 75 ? juce::jlimit (13, 23, h / 8) : 0;
+    const bool guides = ! bare && ! PinkXP::shouldHideModuleGuides();
+    const int legend = guides && h >= 84 && w >= 132 ? juce::jlimit (17, 32, h / 6) : 0;
+    const int ruler = guides && h >= 58 && width >= 75 ? juce::jlimit (13, 23, h / 8) : 0;
     const int ledClear = showLed ? ledBounds (area).getBottom() - area.getY() : 0;
     const int top = area.getY() + juce::jmax (legend + ruler + 4, ledClear + 1);
     const int room = area.getBottom() - 4 - top;
     const int pitch = room / rows;
     const int trackH = juce::jlimit (4, juce::jmax (4, width / 5), pitch - juce::jmax (2, pitch / 5));
-    const bool lyrics = vcd && ! bare && width >= 132 && trackH >= 20;
+    // On keyed outputs the lit glyphs are the meter. Omit the unlit text
+    // and the plate, just like the unlit cells on the other five faces.
+    const bool lyrics = vcd && width >= 132 && trackH >= 20;
     const auto bg = PinkXP::content;
     const auto ink = PinkXP::readableInkOn (bg, 5.0f);
     const auto main = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f);
@@ -1260,6 +1263,24 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         text (head.removeFromLeft (half), title, 0.89f * legend, tag, juce::Justification::centredLeft);
         text (head, vcd ? "KARAOKE" : stereo ? "L + R" : isSingleChannelMode() ? activeChannelTag() : "MONO",
               0.80f * legend, ink, juce::Justification::centredRight);
+        if (head.getWidth() >= legend * 6)
+        {
+            const int x = head.getX(), y = head.getCentreY(), s = juce::jmax (1, legend / 10);
+            if (phone)
+            {
+                g.setColour (ink);
+                for (int k = 0; k < 4; ++k)
+                    g.fillRect (x + (2 * k - 4) * s, y + (1 - k) * s, s, (k + 1) * s);
+            }
+            else if (md)
+            {
+                g.setColour (tag);
+                g.drawRect (x - 7 * s, y - 3 * s, 13 * s, 6 * s, 1);
+                for (int k = 0; k < 5; ++k)
+                    g.fillRect (x + (2 * k - 5) * s, y - 2 * s, s, 4 * s);
+                g.fillRect (x + 6 * s, y - s, s, 2 * s);
+            }
+        }
         g.setColour (phone || ticket ? ink : dim);
         g.fillRect (area.getX() + margin, head.getBottom(), w - 2 * margin, 1);
     }

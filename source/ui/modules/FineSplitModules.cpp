@@ -1141,6 +1141,8 @@ void VuMeterModule::drawLed (juce::Graphics& g, juce::Rectangle<int> ledArea) co
 // the complete layer when both elements have been requested on an alpha window.
 static bool useKeyedVuMeter() noexcept
 {
+    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
+        return PinkXP::isChromaKeySkin() && PinkXP::shouldHideModuleBackplate();
     return PinkXP::isChromaKeySkin()
         && (! PinkXP::Liquid::keepsBackplate() || PinkXP::shouldHideModuleGuides());
 }

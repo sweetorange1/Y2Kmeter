@@ -2331,6 +2331,9 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
 
         if (PinkXP::isInteractiveWindowResizeActive())
         {
+            // Grid dots use translucent ink. Do not pass their opacity on to
+            // the cached traces when resizing or restoring a workspace.
+            juce::Graphics::ScopedSaveState gridState (g);
             drawBackground (g, canvas);
         }
         else
@@ -2350,6 +2353,7 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
         if (dynamicLayer.isValid())
         {
             juce::Graphics::ScopedSaveState ss (g);
+            g.setOpacity (1.0f);
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
             g.drawImageAt(dynamicLayer, canvas.getX(), canvas.getY());
         }

@@ -2041,6 +2041,27 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
         }
     }
 
+    if (! deck && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides() && w >= 172 && h >= 76)
+    {
+        // Print the perforated B1 stub under the spectrum. Never reserve any
+        // of the frequency axis for artwork or cover a peak/hover marker.
+        const int unit = juce::jlimit (2, 9, juce::jmin (w / 48, h / 21));
+        const int x = inner.getRight() - 14 * unit, y = inner.getY() + 2 * unit;
+        const auto print = bg.interpolatedWith (primary, 0.24f);
+        const auto stamp = [=, &fill] (int dx, int dy, int dw, int dh)
+        {
+            fill ({ x + unit * dx, y + unit * dy, dw * unit, dh * unit }, print);
+        };
+        stamp (0, 0, 2, 7);
+        for (int j : { 0, 3, 6 }) stamp (2, j, 3, 1);
+        for (int j : { 1, 4 }) stamp (4, j, 2, 2);
+        stamp (9, 0, 2, 7);
+        stamp (8, 1, 1, 1);
+        stamp (7, 2, 2, 1);
+        for (int j = 0; j < 8; ++j) stamp (-2, j * 2 - 2, 1, 1);
+        stamp (-1, 8, 13, 1);
+        stamp (7, 10, 5, 1);
+    }
     const bool sockets = segmented && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides();
     const float ledContrast = fillStyle == FillStyle::energy ? 1.25f / juce::jmax (0.5f, energyContrast) : 1.0f;
     const auto off = bg.interpolatedWith (midTone, 0.13f);

@@ -330,7 +330,19 @@ namespace
                 && imported.theme.includeSkin && imported.theme.skinId == 8
                 && imported.theme.skinVariant == -1 && imported.theme.followThemeIcon == 0,
                 "Pixel Classic survives Workshop XML without a Windows variant or icon override");
-        for (const auto id : { 7, 9, 80 })
+        for (int id = 9; id <= 14; ++id)
+        {
+            pkg.theme.skinId = id;
+            const auto data = buildPayloadXml (pkg);
+            expect (! data.contains ("skinVariant=") && parsePayloadXml (data, imported, err)
+                    && imported.theme.includeSkin && imported.theme.skinId == id
+                    && imported.theme.skinVariant == -1 && imported.theme.followThemeIcon == 0,
+                    "Workshop preserves one and two digit style IDs and the icon override");
+        }
+        for (auto bad : { "09", "-1", "1x", "10oops", "123", "0014", "" })
+            expect (parsePayloadXml (pixel.replace ("skinId=\"8\"", "skinId=\"" + juce::String (bad) + "\""), imported, err)
+                    && ! imported.theme.includeSkin, "Invalid workshop ID cannot override the local finish");
+        for (const auto id : { 7, 15, 80 })
         {
             pkg.theme.skinId = id;
             expect (parsePayloadXml (buildPayloadXml (pkg), imported, err)

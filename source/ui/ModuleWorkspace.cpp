@@ -16,6 +16,7 @@
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/MilkdropModule.h"
@@ -893,6 +894,14 @@ private:
         using namespace PinkXP;
         const bool glass = Liquid::enabled(), metal = Metal::enabled();
         const bool retro = PinkXP::Desktop::enabled(), modern = Paper::enabled();
+        if (Millennium::enabled())
+        {
+            drawHardShadow (g, b, ui (3));
+            Millennium::drawKey (g, b, face, Millennium::Relief::raised);
+            g.setColour (Millennium::edgeInk (face));
+            g.fillRect (b.reduced (ui (3)).withWidth (ui (3)));
+            return readableInkOn (face);
+        }
         if (getCurrentSkin() == SkinId::pixelClassic)
         {
             drawHardShadow (g, b, ui (3));

@@ -18,6 +18,7 @@
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/UpdateDialog.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/WindowTools.h"
 #include "source/ui/GlobalSettings.h"
@@ -11234,6 +11235,7 @@ void Y2KmeterAudioProcessorEditor::setStickSuspendedForWallpaper (bool suspended
 // instances so no device resources survive a plugin window being closed.
 static juce::Image workspaceLogoForSkin (PinkXP::SkinId skin)
 {
+    if (PinkXP::isMillenniumSkin (skin)) return PinkXP::Millennium::workspaceLogo (skin);
     struct Logo { const char* bytes; int size; };
     static const Logo artwork[] = {
         { Y2KmeterAssets::workspace_pixel_png,  Y2KmeterAssets::workspace_pixel_pngSize },
@@ -11522,7 +11524,8 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         const bool desktop = PinkXP::Desktop::enabled();
         const bool paper = PinkXP::Paper::enabled();
         const bool signal = PinkXP::SignalChrome::enabled();
-        const auto titleInk = signal ? PinkXP::SignalChrome::titleInk()
+        const auto titleInk = PinkXP::Millennium::enabled() ? PinkXP::Millennium::titleInk()
+                               : signal ? PinkXP::SignalChrome::titleInk()
                                : glass ? PinkXP::Liquid::textColour() : metal ? PinkXP::Metal::textColour()
                                : desktop ? PinkXP::Desktop::textColour()
                                : paper ? PinkXP::readableInkOn (PinkXP::desktop) : PinkXP::selInk;
@@ -11640,7 +11643,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                 }
                 return;
             }
-            if (! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
+            if (! PinkXP::Millennium::enabled() && ! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
             {
                 tg.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
                 tg.setFont (nameFont);
@@ -11763,7 +11766,16 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                 drawStatusBadge (y2k::tr ("Rendering paused"), PinkXP::face, PinkXP::ink);
 
             // The speaker grille occupies spare title space only, after status badges.
-            if (windowTools && ! paper && ! metal && badgeX + PinkXP::ui (40) < badgeLimitX)
+            if (windowTools && PinkXP::Millennium::enabled() && badgeX + PinkXP::ui (54) < badgeLimitX)
+            {
+                const auto gap = tb.withLeft (badgeX + PinkXP::ui (4)).withRight (badgeLimitX);
+                // Use the same inlay as the module title without consuming any hit target.
+                juce::Graphics::ScopedSaveState clip (g);
+                if (g.reduceClipRegion (gap))
+                    PinkXP::Millennium::drawBand (g, gap.expanded (PinkXP::ui (34), 0)
+                                                    .withRight (badgeLimitX + PinkXP::ui (70)), true, 0);
+            }
+            else if (windowTools && ! paper && ! metal && badgeX + PinkXP::ui (40) < badgeLimitX)
             {
                 const int span = PinkXP::ui (12);
                 const int yGrip = tb.getCentreY() - span / 2;

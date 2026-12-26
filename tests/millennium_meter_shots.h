@@ -124,6 +124,44 @@ namespace y2k::test
                             && directory.getChildFile (shot.filename).replaceWithData (output.getData(), output.getDataSize());
             if (changed < 50 || ! saved) ++failures;
             std::cout << shot.filename << " changed VU samples=" << changed << " saved=" << saved << "\n";
+            const auto visibility = PinkXP::getBackdropVisibility();
+            for (const auto mode : { PinkXP::BackdropMode::transparent, PinkXP::BackdropMode::greenScreen,
+                                     PinkXP::BackdropMode::transparentClickThrough })
+            {
+                PinkXP::applyBackdropMode (mode);
+                PinkXP::resetBackdropVisibility();
+                const auto before = paint();
+                if (shot.skin == Id::midnightVCD)
+                {
+                    vu.setParamText ("vcdLineL", "TEST");
+                    const auto after = paint();
+                    int delta = 0;
+                    for (int y = 16; y < height; y += 2)
+                        for (int x = 80; x < width / 2; x += 2)
+                            delta += before.getPixelAt (x, y) != after.getPixelAt (x, y);
+                    std::cout << "VCD keyed caption " << (int) mode << " changed pixels=" << delta << "\n";
+                    if (delta < 50) ++failures;
+                    vu.setParamText ("vcdLineL", {});
+                }
+                auto retained = PinkXP::getBackdropVisibility();
+                retained.moduleBackplate = true;
+                PinkXP::setBackdropVisibility (retained);
+                const auto plate = paint();
+                retained.moduleGuides = true;
+                PinkXP::setBackdropVisibility (retained);
+                const auto guided = paint();
+                int platePixels = 0, guidePixels = 0;
+                for (int y = 22; y < height; y += 3)
+                    for (int x = 40; x < width - 40; x += 3)
+                    {
+                        platePixels += before.getPixelAt (x, y) != plate.getPixelAt (x, y);
+                        guidePixels += plate.getPixelAt (x, y) != guided.getPixelAt (x, y);
+                    }
+                std::cout << "Backdrop " << (int) mode << " plate=" << platePixels << " guides=" << guidePixels << "\n";
+                if (platePixels < 500 || guidePixels < 50) ++failures;
+            }
+            PinkXP::setBackdropVisibility (visibility);
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         }
         hub->stopFrameDispatcher();
         return failures == 0 ? 0 : 1;

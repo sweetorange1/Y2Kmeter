@@ -861,8 +861,19 @@ namespace PinkXP
         crt    = 5,   // CRT 终端（磷光单色描边 + 扫描线 + 暗角；等宽终端字体）
         fluent = 6,   // [已合并至 modern] 保留枚举整数兼容旧存档；skinFromInt(6) / applySkin(6) 均映射至 modern
         greenScreen = 7, // [已迁移至 BackdropMode::greenScreen] 保留枚举整数兼容旧存档；applySkin(7) 切背景模式不改视觉风格
-        pixelClassic = 8 // 像素经典（独立风格，无子款）
+        pixelClassic = 8, // 像素经典（独立风格，无子款）
+        blueberryMD = 9,
+        midnightVCD = 10,
+        dolphinDeck = 11,
+        purikura = 12,
+        basementRave = 13,
+        flipPhone = 14
     };
+
+    inline constexpr bool isMillenniumSkin (SkinId id) noexcept
+    {
+        return id >= SkinId::blueberryMD && id <= SkinId::flipPhone;
+    }
 
     inline constexpr bool usesPixelBevel (SkinId id) noexcept
     {
@@ -875,7 +886,7 @@ namespace PinkXP
         const char* displayName;   // 英文源文案（翻译键）
     };
 
-    // 按菜单顺序返回全部 7 套纯视觉风格，与持久化 ID 顺序无关。
+    // Menu order is independent of persisted IDs. Variant families expand in SkinVariantMenu.
     const std::vector<SkinInfo>& getAllSkins();
     SkinId getCurrentSkin() noexcept;
     // 越界 / 未知值 / 遗留 greenScreen(7) 回退 pinkXP(0)；遗留 fluent(6) 映射至 modern(2)

@@ -3088,12 +3088,14 @@ void ModulePanel::paint(juce::Graphics& g)
             g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
             const auto titleFrameStyle = PinkXP::getSkinTokens().frameStyle;
-            const bool useCraftTitleBtns = (titleFrameStyle == PinkXP::FrameStyle::machinedChrome
+            const bool device = PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin());
+            const bool useCraftTitleBtns = (device || titleFrameStyle == PinkXP::FrameStyle::machinedChrome
                                             || titleFrameStyle == PinkXP::FrameStyle::frostedGlass
                                             || titleFrameStyle == PinkXP::FrameStyle::neonTube
                                             || titleFrameStyle == PinkXP::FrameStyle::crtPhosphor);
             auto resolveCraftTitleFill = [&] (bool pressed, bool active) -> juce::Colour
             {
+                if (device) return (pressed || active) ? PinkXP::sel : PinkXP::btnFace;
                 if (titleFrameStyle == PinkXP::FrameStyle::machinedChrome)
                     return (pressed || active) ? PinkXP::pink100 : PinkXP::btnFace;
                 if (titleFrameStyle == PinkXP::FrameStyle::crtPhosphor)

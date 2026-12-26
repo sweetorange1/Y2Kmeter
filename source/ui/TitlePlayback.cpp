@@ -4,6 +4,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/SkinPalettes.h"
+#include "source/ui/Millennium.h"
 #include "source/i18n/Localisation.h"
 #include <algorithm>
 
@@ -358,6 +359,25 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
 
     switch (skin)
     {
+        case Skin::blueberryMD:
+        case Skin::midnightVCD:
+        case Skin::dolphinDeck:
+        case Skin::purikura:
+        case Skin::basementRave:
+        case Skin::flipPhone:
+        {
+            using namespace PinkXP::Millennium;
+            drawKey (g, box, screen, Relief::recessed);
+            cap = readable (skin == Skin::midnightVCD || skin == Skin::purikura ? accent : primary, screen);
+            drawKey (g, glyph, cap, pressed ? Relief::pressed : Relief::raised);
+            if (wide)
+            {
+                const int side = juce::jmin (h - 6, ui (14));
+                drawMark (g, { end - side, (h - side) / 2, side, side }, readable (accent, screen), shown_.playing);
+                end -= side + ui (5);
+            }
+            break;
+        }
         case Skin::pinkXP:
             if (! variant)
             {

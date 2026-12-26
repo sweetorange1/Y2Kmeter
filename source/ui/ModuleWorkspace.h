@@ -879,6 +879,7 @@ public:
     void setModuleFactory(ModuleFactory f) { factory = std::move(f); }
 
     void setAvailableModuleTypes(juce::Array<ModuleType> types) { availableTypes = std::move(types); }
+    const juce::Array<ModuleType>& getAvailableModuleTypesForTest() const noexcept { return availableTypes; }
 
     ModulePanel& addModule(std::unique_ptr<ModulePanel> panel, bool autoPosition = true);
     ModulePanel* addModuleByType(ModuleType t);

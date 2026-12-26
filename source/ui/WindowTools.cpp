@@ -339,6 +339,12 @@ double durationMs()
         case SkinId::glass:  return 176.;
         case SkinId::neon:   return 154.;
         case SkinId::crt:    return 180.;
+        case SkinId::blueberryMD: return 138.;
+        case SkinId::midnightVCD: return 160.;
+        case SkinId::dolphinDeck: return 124.;
+        case SkinId::purikura: return 148.;
+        case SkinId::basementRave: return 110.;
+        case SkinId::flipPhone: return 169.;
         default:             return 144.;
     }
 }
@@ -359,6 +365,7 @@ void revealName (Graphics& g, Box bounds, const juce::String& name, const juce::
     const bool crt = skin == SkinId::crt;
     auto progress = time;
     if (skin == SkinId::pixelClassic) progress = std::floor (time * 4.f) / 4.f;
+    if (skin == SkinId::flipPhone) progress = std::floor (time * 5.f) / 5.f;
     if (skin == SkinId::pinkXP)
         progress = luna ? 1.f - std::pow (1.f - time, 3.f) : .27f + .73f * time;
     if (mercury)
@@ -575,7 +582,7 @@ public:
             || (action == focus && tools.workspace.isPureMeterMode())
             || (action == wallpaper && isWallpaperRuntimeActive());
         const auto style = getCurrentSkin();
-        const bool pixels = style == SkinId::pixelClassic || style == SkinId::crt
+        const bool pixels = isMillenniumSkin (style) || style == SkinId::pixelClassic || style == SkinId::crt
                          || (style == SkinId::pinkXP && ! PinkXP::Desktop::luna());
         const auto key = bounds.reduced (1, 0);
         const auto progress = tools.amount[action];

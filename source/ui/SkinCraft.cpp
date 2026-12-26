@@ -1,5 +1,6 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/Paper.h"
 #include "source/i18n/Localisation.h"
@@ -361,23 +362,73 @@ namespace PinkXP
             return t;
         }
 
-        static constexpr SkinTokens kNormalTable[6] = {
+        // All six use square pixel geometry. Grid, trace, LED and dial cues
+        // stay available even when the user hides the panel or keying is on.
+        constexpr SkinTokens makeMillenniumTokens (SkinId id) noexcept
+        {
+            auto t = makePinkXPTokens();
+            t.pixelCornerAccents = false;
+            t.useTextShadow = id == SkinId::midnightVCD;
+            t.antiAliasStrokes = id == SkinId::blueberryMD || id == SkinId::purikura;
+            t.cellHighlightAlpha = 0.f;
+            t.needleShadow = t.needleHardPixelShadow = t.useTextShadow;
+            switch (id)
+            {
+                case SkinId::blueberryMD:
+                    t.gridStyle = GridStyle::dashedTech;
+                    t.unlitCellAlpha = .21f; t.cellHighlightAlpha = .45f;
+                    t.strokeWidthScale = 1.12f;
+                    break;
+                case SkinId::midnightVCD:
+                    t.gridStyle = GridStyle::solidHairline;
+                    t.gridMinorAlpha = .08f; t.areaFillAlphaScale = .60f;
+                    t.strokeWidthScale = 1.4f;
+                    break;
+                case SkinId::dolphinDeck:
+                    t.defaultCellGapPx = 2; t.unlitCellAlpha = .17f;
+                    t.gridStyle = GridStyle::dottedPixel;
+                    t.strokeWidthScale = 1.22f; t.gridMinorAlpha = .07f;
+                    break;
+                case SkinId::purikura:
+                    t.gridStyle = GridStyle::dashedTech; t.cellHighlightAlpha = .68f;
+                    t.strokeWidthScale = 1.52f; t.areaFillAlphaScale = .82f;
+                    t.defaultCellGapPx = 2;
+                    break;
+                case SkinId::basementRave:
+                    t.gridStyle = GridStyle::solidHairline;
+                    t.unlitCellAlpha = .09f; t.strokeWidthScale = 1.65f;
+                    t.gridMajorAlpha = .36f; t.gridMinorAlpha = .08f;
+                    break;
+                case SkinId::flipPhone:
+                    t.unlitCellAlpha = .23f; t.areaFillAlphaScale = .54f;
+                    t.gridMinorAlpha = .17f; t.gridMajorAlpha = .34f;
+                    break;
+                default: break;
+            }
+            return t;
+        }
+
+        static constexpr SkinTokens kNormalTable[] = {
             makePinkXPTokens(),
             makeChromeTokens(),
             makeModernTokens(),
             makeGlassTokens(),
             makeNeonTokens(),
-            makeCrtTokens()
+            makeCrtTokens(),
+            makeMillenniumTokens (SkinId::blueberryMD),
+            makeMillenniumTokens (SkinId::midnightVCD),
+            makeMillenniumTokens (SkinId::dolphinDeck),
+            makeMillenniumTokens (SkinId::purikura),
+            makeMillenniumTokens (SkinId::basementRave),
+            makeMillenniumTokens (SkinId::flipPhone)
         };
 
-        static constexpr SkinTokens kKeyedTable[6] = {
-            makeKeyedVariant (kNormalTable[0]),
-            makeKeyedVariant (kNormalTable[1]),
-            makeKeyedVariant (kNormalTable[2]),
-            makeKeyedVariant (kNormalTable[3]),
-            makeKeyedVariant (kNormalTable[4]),
-            makeKeyedVariant (kNormalTable[5])
-        };
+        static constexpr auto kKeyedTable = [] {
+            std::array<SkinTokens, std::size (kNormalTable)> keyed {};
+            for (size_t i = 0; i < keyed.size(); ++i)
+                keyed[i] = makeKeyedVariant (kNormalTable[i]);
+            return keyed;
+        }();
 
         // 编译期自检：确保 hasCanvasFx() 与 keyed 继承表严格符合产品规格
         static_assert (! kNormalTable[0].hasCanvasFx(), "pinkXP must not trigger canvas post-FX");
@@ -395,6 +446,7 @@ namespace PinkXP
 
         constexpr int skinToTableIndex (SkinId id) noexcept
         {
+            if (isMillenniumSkin (id)) return 6 + (int) id - (int) SkinId::blueberryMD;
             switch (id)
             {
                 case SkinId::chrome: return 1;
@@ -972,6 +1024,11 @@ namespace PinkXP
 
             juce::Graphics::ScopedSaveState savedState (g);
 
+            if (Millennium::enabled())
+            {
+                Millennium::drawKey (g, r, fill, Millennium::Relief::recessed);
+                return;
+            }
             if (Liquid::enabled() && kind != WellKind::canvas && r.getWidth() >= 4 && r.getHeight() >= 4)
             {
                 const bool card = kind == WellKind::card;
@@ -1151,6 +1208,18 @@ namespace PinkXP
             const bool isDisabled = (state == ControlState::disabled);
 
             const juce::Colour baseFill = isDisabled ? fill.withMultipliedAlpha (0.65f) : fill;
+            if (Millennium::enabled())
+            {
+                const auto key = isHover ? baseFill.interpolatedWith (sel, .14f) : baseFill;
+                Millennium::drawKey (g, r, key, isPressed || isActive ? Millennium::Relief::pressed
+                                                                      : Millennium::Relief::raised);
+                if (isActive && r.getHeight() >= 8)
+                {
+                    g.setColour (Millennium::edgeInk (key));
+                    g.fillRect (r.getX()+2, r.getBottom()-4, r.getWidth()-4, 2);
+                }
+                return;
+            }
 
             switch (t.frameStyle)
             {
@@ -1266,7 +1335,13 @@ namespace PinkXP
             const auto& t = getSkinTokens();
             juce::Colour textCol = readableInkOn (btnFace);
 
-            switch (t.frameStyle)
+            if (Millennium::enabled())
+            {
+                auto tab = active ? sel : hover ? btnFace.interpolatedWith (sel, .16f) : btnFace;
+                Millennium::drawKey (g, r, tab, active ? Millennium::Relief::pressed : Millennium::Relief::raised);
+                textCol = readableInkOn (tab);
+            }
+            else switch (t.frameStyle)
             {
                 case FrameStyle::pixelBevel:
                 {
@@ -1494,6 +1569,8 @@ namespace PinkXP
 
                 const float p = juce::jlimit (0.0f, 1.0f, pulse);
                 const juce::Colour litCol = (p > 0.001f) ? col.brighter (0.18f * p) : col;
+                if (Millennium::enabled())
+                    return Millennium::drawCell (g, r.toNearestInt(), litCol, lit);
 
                 switch (t.cellFinish)
                 {
@@ -2019,6 +2096,8 @@ namespace PinkXP
             const auto clamped = fillRect.getIntersection (r);
             if (clamped.getWidth() <= 0.25f || clamped.getHeight() <= 0.25f)
                 return;
+            if (Millennium::enabled())
+                return Millennium::drawCell (g, clamped.toNearestInt(), col, true);
 
             switch (t.cellFinish)
             {
@@ -2178,6 +2257,12 @@ namespace PinkXP
 
             juce::Graphics::ScopedSaveState savedState (g);
 
+            if (Millennium::enabled())
+            {
+                Millennium::drawKey (g, r, fill, Millennium::Relief::raised);
+                if (! borderCol.isTransparent()) { g.setColour (borderCol); g.drawRect (r); }
+                return;
+            }
             if (Liquid::enabled())
             {
                 const auto tint = borderCol.isTransparent() ? accent2 : borderCol;

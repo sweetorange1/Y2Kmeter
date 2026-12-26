@@ -378,7 +378,8 @@ void ThemeSnippet::resolveImportedSkin() noexcept
 {
     // Check the original ID first. skinFromInt maps missing/unknown IDs and
     // legacy green screen to pinkXP, which must not reset a local desktop choice.
-    if (skinId < 0 || (skinId > (int) PinkXP::SkinId::fluent && skinId != (int) PinkXP::SkinId::pixelClassic))
+    if (skinId < 0 || (skinId != (int) PinkXP::SkinId::fluent
+                       && (int) PinkXP::skinFromInt (skinId) != skinId))
         includeSkin = false;
     skinVariant = usesSkinVariant() ? (skinVariant == 1 ? 1 : 0) : -1;
     skinId = (int) PinkXP::skinFromInt (skinId);
@@ -2332,7 +2333,9 @@ bool parsePayloadXml (const juce::String& xmlText,
             return value == "0" ? 0 : value == "1" ? 1 : -1;
         };
         const auto skin = themeEl->getStringAttribute ("skinId").trim();
-        pkg.theme.skinId             = skin.length() == 1 && skin.containsOnly ("0123456789") ? skin.getIntValue() : -1;
+        const bool canonicalId = skin.isNotEmpty() && skin.length() <= 2 && skin.containsOnly ("0123456789")
+                              && (skin.length() == 1 || ! skin.startsWithChar ('0'));
+        pkg.theme.skinId             = canonicalId ? skin.getIntValue() : -1;
         pkg.theme.skinVariant        = readChoice ("skinVariant");
         pkg.theme.followThemeIcon    = readChoice ("followThemeIcon");
         pkg.theme.includeSkin        = themeEl->getBoolAttribute ("includeSkin", pkg.kind == PresetKind::fullSetup);

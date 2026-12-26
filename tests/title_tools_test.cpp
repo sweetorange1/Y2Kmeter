@@ -154,9 +154,9 @@ namespace
         {
             const auto code = y2k::i18n::getLanguage (language).code;
             y2k::i18n::setLanguage (code);
-            for (auto style : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern,
-                                Skin::glass, Skin::neon, Skin::crt })
+            for (const auto& family : PinkXP::getAllSkins())
             {
+                const auto style = family.id;
                 for (int variant = 0; variant < ((style == Skin::pinkXP || style == Skin::chrome) ? 2 : 1); ++variant)
                 {
                     selectStyle (style, variant);
@@ -250,7 +250,7 @@ namespace
                 }
             }
         }
-        check (attempts == 8 * 9 * 2 * 6 * 2 && attempts == passes,
+        check (attempts == 8 * 15 * 2 * 6 * 2 && attempts == passes,
                "Toolbar geometry, hit areas and settings access in " + juce::String (passes) + " layouts");
         check (attempts == stableLayouts, "Same right-side buttons and bounds without a track in "
                + juce::String (stableLayouts) + " layouts");
@@ -486,11 +486,17 @@ namespace
                 { Skin::chrome, 1, "Y2KMeterCondensed", "Y2KMeterCondensed", "Audiowide" },
                 { Skin::glass, 0, "Y2KMeterRound", "Y2KMeterRound", "Nunito" },
                 { Skin::neon, 0, "Y2KMeterTech", "Y2KMeterTech", "Orbitron" },
-                { Skin::crt, 0, pixel, pixel, "VT323" }
+                { Skin::crt, 0, pixel, pixel, "VT323" },
+                { Skin::blueberryMD, 0, pixel, pixel, "Audiowide" },
+                { Skin::midnightVCD, 0, pixel, pixel, "VT323" },
+                { Skin::dolphinDeck, 0, pixel, pixel, "Audiowide" },
+                { Skin::purikura, 0, pixel, pixel, "Nunito" },
+                { Skin::basementRave, 0, pixel, pixel, "Barlow" },
+                { Skin::flipPhone, 0, pixel, pixel, "Silkscreen" }
             };
             juce::Image sheet;
             if (output != juce::File {})
-                sheet = juce::Image (juce::Image::ARGB, 566, 200, true, juce::SoftwareImageType {});
+                sheet = juce::Image (juce::Image::ARGB, 566, 440, true, juce::SoftwareImageType {});
             int row = 0;
             for (const auto& s : styles)
             {
@@ -513,7 +519,8 @@ namespace
                     lastTitle = cap.getHeight();
                     lastButton = key.getHeight();
                     if (scale == 1.f && sheet.isValid() && (s.skin == Skin::chrome || s.skin == Skin::glass
-                                                            || s.skin == Skin::neon || s.skin == Skin::crt))
+                                                            || s.skin == Skin::neon || s.skin == Skin::crt
+                                                            || PinkXP::isMillenniumSkin (s.skin)))
                         drawChineseControls (sheet, row++);
                 }
                 PinkXP::setUiScale (1.f);
@@ -537,7 +544,7 @@ namespace
             }
             if (sheet.isValid())
             {
-                check (row == 5, "Five Chinese control samples");
+                check (row == 11, "Eleven Chinese control samples");
                 saveImage (sheet, "40-chinese-controls-" + juce::String (language) + ".png");
             }
             // The selected body typeface stays the same across these three.
@@ -565,13 +572,13 @@ namespace
         y2k::i18n::setLanguage ("zh-CN");
         ModuleWorkspace ws;
         WindowTools tools (ws);
-        juce::Image sheet (juce::Image::ARGB, 644, 340, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, 644, 15 * 37 + 8, true, juce::SoftwareImageType {});
         juce::Graphics proof (sheet);
         proof.fillAll (juce::Colour (0xff19151d));
         int row = 0, checked = 0;
-        for (auto style : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern,
-                            Skin::glass, Skin::neon, Skin::crt })
+        for (const auto& family : PinkXP::getAllSkins())
         {
+            const auto style = family.id;
             const int variants = style == Skin::pinkXP || style == Skin::chrome ? 2 : 1;
             for (int variant = 0; variant < variants; ++variant, ++row)
             {
@@ -641,7 +648,7 @@ namespace
        #else
         constexpr int keysPerFinish = 7;
        #endif
-        check (row == 9 && checked == 9 * 13 * keysPerFinish,
+        check (row == 15 && checked == 15 * 13 * keysPerFinish,
                juce::String (checked) + " title buttons with four distinct states and stable bounds");
         if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
     }
@@ -905,6 +912,13 @@ namespace
             if (auto* module = ws.addModuleByType (type))
             {
                 module->setSoftwarePaintTarget (true);
+                if (type == ModuleType::vuMeter && PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
+                {
+                    module->setParamValue ("meterType", 1);
+                    module->setParamValue ("channels", 1);
+                    module->setParamValue ("barDialStyle", 0);
+                    module->setParamValue ("scaleRange", 2);
+                }
                 if (auto* direct = dynamic_cast<GlDirectModuleBase*> (module))
                     direct->setGlHostAvailable (false);
                 module->setBounds (bounds.reduced (3));
@@ -972,19 +986,20 @@ namespace
         if (output == juce::File {}) return;
         y2k::i18n::setLanguage ("zh-CN");
         const int w = editor.getWidth(), h = tools.getHeight(), gap = 8;
-        juce::Image sheet (juce::Image::ARGB, w, 9 * h + 8 * gap, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, w, 15 * h + 14 * gap, true, juce::SoftwareImageType {});
         const auto stripWidth = PinkXP::ui (6 * 38) + 2 * gap;
         auto image = [&] (int width) { return juce::Image (juce::Image::ARGB, width, sheet.getHeight(),
                                                            true, juce::SoftwareImageType {}); };
         auto expanded = image (w), motion = image (stripWidth * 5 + 4 * gap), orange = image (motion.getWidth());
-        const double durations[] { 144., 118., 156., 162., 190., 112., 176., 154., 180. };
+        const double durations[] { 144., 118., 156., 162., 190., 112., 176., 154., 180.,
+                                   138., 160., 124., 148., 110., 169. };
         int row = 0;
         {
             juce::Graphics g (sheet), expandedG (expanded), motionG (motion), orangeG (orange);
             for (auto* page : { &g, &expandedG, &motionG, &orangeG }) page->fillAll (juce::Colour (0xff19151d));
-            for (auto style : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern,
-                                Skin::glass, Skin::neon, Skin::crt })
+            for (const auto& family : PinkXP::getAllSkins())
             {
+                const auto style = family.id;
                 const int variants = style == Skin::pinkXP || style == Skin::chrome ? 2 : 1;
                 for (int variant = 0; variant < variants; ++variant)
                 {
@@ -1038,7 +1053,7 @@ namespace
                 }
             }
         }
-        check (row == 9, "Nine complete title bars");
+        check (row == 15, "Fifteen complete title bars");
         saveImage (sheet, "08-title-bars.png");
         saveImage (motion, "10-title-motion.png");
         saveImage (orange, "11-title-motion-orange.png");
@@ -1125,6 +1140,31 @@ namespace
             capture (410, 740, "03-narrow-zh.png");
             capture (360, 640, "04-compact-zh.png");
             capture (240, 120, "05-mini-zh.png");
+            for (const auto& family : PinkXP::getAllSkins())
+            {
+                if (! PinkXP::isMillenniumSkin (family.id)) continue;
+                selectStyle (family.id, 0);
+                const auto name = juce::String ("skin-") + juce::String ((int) family.id) + ".png";
+                capture (1136, 704, name.toRawUTF8());
+                const bool light = PinkXP::content.getPerceivedBrightness() > .55f;
+                for (int index : { 1, 5 })
+                {
+                    auto& module = *editor->getWorkspace()->getModule (index);
+                    const auto image = module.createComponentSnapshot (module.getLocalBounds());
+                    int clearPixels = 0;
+                    // Exclude chrome, labels and grid margins. The live signal
+                    // must stand out even when the grid uses translucent dots.
+                    for (int y = image.getHeight() / 4; y < image.getHeight() * 3 / 4; ++y)
+                        for (int x = 24; x < image.getWidth() - 24; ++x)
+                        {
+                            const auto p = image.getPixelAt (x, y).getPerceivedBrightness();
+                            const auto background = PinkXP::content.getPerceivedBrightness();
+                            clearPixels += (light ? background - p : p - background) > .30f;
+                        }
+                    check (clearPixels > 100, name + " trace contrast " + juce::String (index)
+                                            + " samples=" + juce::String (clearPixels));
+                }
+            }
             y2k::i18n::setLanguage ("en");
             selectStyle (Skin::chrome, 0);
             capture (1136, 704, "01-main-en.png");

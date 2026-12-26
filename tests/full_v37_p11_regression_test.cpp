@@ -42,6 +42,7 @@
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/FineSplitModules.h"
@@ -603,14 +604,15 @@ void runAllTests (const juce::File& dumpDir)
         const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt" };
         bool logosOk = true;
         juce::String logoDiff;
-        for (int idx : { 8, 0, 1, 2, 3, 4, 5, 8 })
+        for (int idx : { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 8 })
         {
             PinkXP::applySkin (PinkXP::skinFromInt (idx));
-            const auto* name = artNames[idx == 8 ? 0 : idx];
+            const auto* name = idx > 8 ? "millennium" : artNames[idx == 8 ? 0 : idx];
             const auto key = juce::String ("workspace_") + name + "_png";
             int size = 0;
             const auto* data = Y2KmeterAssets::getNamedResource (key.toRawUTF8(), size);
             auto art = data ? y2k::winwic::decodeMemorySafe (data, (size_t) size) : juce::Image {};
+            if (idx > 8) art = PinkXP::Millennium::workspaceLogo ((PinkXP::SkinId) idx);
             const auto rc = ws->getBounds();
             auto base = PinkXP::getSharedDesktopTexture (rc.getWidth(), rc.getHeight());
             if (! art.isValid() || ! base.isValid()) { logosOk = false; continue; }
@@ -637,7 +639,7 @@ void runAllTests (const juce::File& dumpDir)
             logosOk &= changed > 200 && missed * 20 < changed;
             dumpImage (actual, "logo-" + juce::String (idx) + "-" + name);
         }
-        check (logosOk, "T3.1b Seven skins select six logos and both classics share the pixel artwork", logoDiff);
+        check (logosOk, "T3.1b All families select valid workspace art and both classics share the pixel artwork", logoDiff);
 
         {
             ModulePanel panel (ModuleType::spectrum);
@@ -2255,8 +2257,8 @@ void testSkinVariantMenuAndState()
         menu::addChoices (popup, canRestore);
         const bool windows = getCurrentSkin() == SkinId::pinkXP;
         const auto& skins = getAllSkins();
-        constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5 };
-        if (skins.size() != std::size (storedIds) || popup.getNumItems() != 8 + (int) windows + (int) canRestore)
+        constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14 };
+        if (skins.size() != std::size (storedIds) || popup.getNumItems() != (int) skins.size() + 1 + (int) windows + (int) canRestore)
             return false;
         juce::PopupMenu::MenuItemIterator rows (popup);
         const int ids[] = { menu::classic, menu::luna, menu::silver, menu::mercury };
@@ -2272,7 +2274,7 @@ void testSkinVariantMenuAndState()
             if (i == 1 && ! row.text.startsWith (juce::String::fromUTF8 ("Windows 经典"))) return false;
             if (skin.id != SkinId::pinkXP && skin.id != SkinId::chrome)
             {
-                if (row.subMenu != nullptr || row.itemID != storedIds[i] + 1) return false;
+                if (row.subMenu != nullptr || row.itemID != menu::choiceId (skin.id, 0)) return false;
                 continue;
             }
             if (row.itemID != 0 || row.subMenu == nullptr || row.subMenu->getNumItems() != 2) return false;
@@ -2298,11 +2300,12 @@ void testSkinVariantMenuAndState()
     };
 
     const auto initial = getAppearanceGeneration();
-    const std::vector<int> order { 9, menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6 };
+    const std::vector<int> order { 9, menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6,
+                                   30, 31, 32, 33, 34, 35 };
     check (menuMatches() && menuMatches (true) && menu::browseOrder() == order
            && ! menu::applyChoice (0) && ! menu::applyChoice (7) && ! menu::applyChoice (8) && ! menu::applyChoice (100)
            && getAppearanceGeneration() == initial,
-           "T13.1 Seven ordered rows and nine choices skip retired IDs, cancellation and backdrop actions");
+           "T13.1 Thirteen ordered rows and fifteen choices skip retired IDs, cancellation and backdrop actions");
 
     const auto matches = [] (SkinId current, int pixel, int metal)
     {
@@ -2331,11 +2334,12 @@ void testSkinVariantMenuAndState()
 
     applyTheme (ThemeId::paperGrey);
     bool retained = true;
-    for (int id : { 9, 3, 4, 5, 6 })
-        retained &= menu::applyChoice (id) && matches (skinFromInt (id - 1), 0, 1) && menuMatches();
+    for (const auto& info : getAllSkins())
+        if (info.id != SkinId::pinkXP && info.id != SkinId::chrome)
+            retained &= menu::applyChoice (menu::choiceId (info.id, 0)) && matches (info.id, 0, 1) && menuMatches();
     check (retained && menu::applyChoice (menu::mercury) && matches (SkinId::chrome, 0, 1)
            && getCurrentThemeId() == ThemeId::paperGrey && getBackdropMode() == BackdropMode::transparent,
-           "T13.3 Both choices survive a palette change and all five single-style skins");
+           "T13.3 Both choices survive a palette change and all single-style skins");
 
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
     auto processor = std::make_unique<Y2KmeterAudioProcessor>();
@@ -2383,6 +2387,50 @@ void testSkinVariantMenuAndState()
     processor->setStateInformation (data.getData(), (int) data.getSize());
     check (matches (SkinId::pixelClassic, 1, 1) && getSkinVariant (SkinId::pixelClassic) == 0,
            "T13.7 VST3 keeps Pixel Classic separate from the remembered Luna and Mercury finishes");
+    const auto vis = getBackdropVisibility();
+    bool overlays = true;
+    int cases = 0;
+    for (int theme = 0; theme <= (int) ThemeId::blackPink; ++theme)
+    {
+        if (theme == (int) ThemeId::custom) continue;
+        applyTheme ((ThemeId) theme);
+        const auto palette = getCurrentThemeSpec();
+        for (auto mode : { BackdropMode::normal, BackdropMode::greenScreen, BackdropMode::transparent,
+                           BackdropMode::transparentClickThrough })
+        {
+            applyBackdropMode (mode);
+            for (int id = 9; id <= 14; ++id)
+            {
+                const auto skin = (SkinId) id;
+                restoreSkin (skin, 1, 1);
+                overlays &= getCurrentThemeSpec().canonicalEquals (palette) && getBackdropMode() == mode
+                         && getSkinTokens().isChromaKey == (mode != BackdropMode::normal)
+                         && ! getSkinTokens().hasCanvasFx() && matches (skin, 1, 1);
+                juce::Image desktopImage (juce::Image::ARGB, 96, 54, true, juce::SoftwareImageType {});
+                { juce::Graphics g (desktopImage); drawDesktop (g, desktopImage.getBounds()); }
+                const auto sample = desktopImage.getPixelAt (16, 20);
+                if (mode == BackdropMode::greenScreen) overlays &= sample == chromaKeyGreen();
+                else if (mode == BackdropMode::normal) overlays &= sample.isOpaque();
+                else overlays &= sample.isTransparent();
+                ++cases;
+            }
+        }
+    }
+    check (overlays && cases == 288, "T13.7b Six finishes x twelve palettes x four backdrops keep separate colour and keying state");
+    setBackdropVisibility (vis);
+    applyBackdropMode (BackdropMode::normal);
+    for (int id = 9; id <= 14; ++id)
+    {
+        auto skin = (SkinId) id;
+        restoreSkin (skin, 1, 1);
+        applyTheme (ThemeId::starlight);
+        processor->getStateInformation (data);
+        restoreSkin (SkinId::pinkXP, 0, 0);
+        applyTheme (ThemeId::paperGrey);
+        processor->setStateInformation (data.getData(), (int) data.getSize());
+        check (matches (skin, 1, 1) && getCurrentThemeId() == ThemeId::starlight && getSkinVariant (skin) == 0,
+               "T13.8 VST3 round-trip retains palette and both saved variants for " + juce::String (id));
+    }
     menu::setMatchColours (wasMatching);
 }
 
@@ -2445,7 +2493,7 @@ void testStyleMigrationAndMatching()
         matched &= menu::applyChoice (choice) && generation == getAppearanceGeneration();
         matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
     }
-    check (matched, "T16.2 All nine matching palettes preserve manual icons and support colour undo");
+    check (matched, "T16.2 All fifteen matching palettes preserve manual icons and support colour undo");
     if (auto modern = skinPaletteSpec (SkinId::modern, 0))
     {
         applySkin (SkinId::modern);
@@ -2511,6 +2559,14 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeId() == ThemeId::starlight && followsThemeIcon(),
            "T16.3d Pixel Classic imports keep the Workshop palette and both local variant choices");
+    for (int id = 9; id <= 14; ++id)
+    {
+        theme.skinId = id;
+        check (ed->applyWorkshopPresetPackage (legacy, err, options) && getCurrentSkin() == (SkinId) id
+               && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
+               && getCurrentThemeId() == ThemeId::starlight && followsThemeIcon(),
+               "T16.3f Imported palette independent of auto-match for style " + juce::String (id));
+    }
     theme.skinId = (int) SkinId::pinkXP;
     theme.includeSkin = false;
     theme.decorActive = true;
@@ -2559,6 +2615,18 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
            "T16.8 Pixel Classic archives keep edited colours and the manual icon even with matching enabled");
+    for (int id = 9; id <= 14; ++id)
+    {
+        restoreSkin ((SkinId) id, 1, 1);
+        const bool ok = ed->exportLocalSettingsFileFromEditor (file, err);
+        restoreSkin (SkinId::modern, 0, 0);
+        applyTheme (ThemeId::paperGrey);
+        restoreThemeIconMode (1);
+        check (ok && ed->hotLoadLocalArchiveFile (file, err) && getCurrentSkin() == (SkinId) id
+               && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
+               && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
+               "T16.8b Local archive keeps edited colours, manual icon and style " + juce::String (id));
+    }
 
     const auto oldPink = "<PROPERTIES><VALUE name=\"ui.themeId\" val=\"" + juce::String ((int) ThemeId::blackPink)
                        + "\"/><VALUE name=\"ui.skinId\" val=\"0\"/></PROPERTIES>";

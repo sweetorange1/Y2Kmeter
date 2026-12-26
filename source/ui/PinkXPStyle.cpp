@@ -5,6 +5,7 @@
 #include "source/ui/Paper.h"
 #include "source/ui/SignalChrome.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/UiPrefs.h"
 #include "source/steam/Y2KAchievements.h"
 #include <Y2KmeterAssets.h>
@@ -117,6 +118,12 @@ namespace PinkXP
         using namespace Y2KSkinFontData;
         switch (s)
         {
+            case SkinId::blueberryMD:
+            case SkinId::dolphinDeck: return { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 0.90f, true };
+            case SkinId::midnightVCD: return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,    1.30f, true };
+            case SkinId::purikura:    return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,   1.07f, true };
+            case SkinId::basementRave:return { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.04f, true };
+            case SkinId::flipPhone:   return skinFontSpec (SkinId::pixelClassic);
             case SkinId::chrome:      return { "skin:Exo2",     Exo2_ttf,     Exo2_ttfSize,     0.95f, false };
             case SkinId::modern:
             case SkinId::fluent:      return { "skin:Inter",    Inter_ttf,    Inter_ttfSize,    1.00f, false };
@@ -1267,8 +1274,19 @@ namespace PinkXP
         const bool latin = ! requiresLanguageFont (text);
         const bool chinese = ! latin && currentLanguageIsChinese();
         SkinFontSpec spec {};
-        enum DisplayFace { pixel = 2, luna, mirror, glass, desktopCN = 8, paperLatin, neonLatin = 11, crtLatin } key;
-        if (SignalChrome::enabled() && latin)
+        enum DisplayFace { pixel = 2, luna, mirror, glass, desktopCN = 8, paperLatin, neonLatin = 11, crtLatin,
+                           millenniumLatin = 14 };
+        int key;
+        if (Millennium::enabled() && latin)
+        {
+            // Several of these styles share the same CJK body. Do not share
+            // their Latin caption entries when the language stays Chinese.
+            const auto id = getCurrentSkin();
+            key = millenniumLatin + (int) id - (int) SkinId::blueberryMD;
+            spec = skinFontSpec (id);
+            spec.scale *= 1.43f;
+        }
+        else if (SignalChrome::enabled() && latin)
         {
             const bool crt = getCurrentSkin() == SkinId::crt;
             key = crt ? crtLatin : neonLatin;
@@ -2570,6 +2588,12 @@ namespace PinkXP
             { SkinId::glass,  "Liquid Glass" },
             { SkinId::neon,   "Neon Cyber" },
             { SkinId::crt,    "CRT Terminal" },
+            { SkinId::blueberryMD,  "Blueberry MD" },
+            { SkinId::midnightVCD,  "Midnight VCD" },
+            { SkinId::dolphinDeck,  "Dolphin Deck" },
+            { SkinId::purikura,     "Shibuya Purikura" },
+            { SkinId::basementRave, "B1 Rave" },
+            { SkinId::flipPhone,    "Flip Phone" },
         };
         return skins;
     }
@@ -2578,6 +2602,8 @@ namespace PinkXP
 
     SkinId skinFromInt (int raw) noexcept
     {
+        if (isMillenniumSkin (static_cast<SkinId> (raw)))
+            return static_cast<SkinId> (raw);
         switch (raw)
         {
             case (int) SkinId::pixelClassic: return SkinId::pixelClassic;
@@ -2604,6 +2630,8 @@ namespace PinkXP
     // alternative pixel and metal finishes are distinct choices in the menu.
     static int selectedSkinBit() noexcept
     {
+        // Achievement bits 9 and 10 belong to Luna and Mercury in existing saves.
+        if (isMillenniumSkin (gCurrentSkin)) return (int) gCurrentSkin + 2;
         if (getSkinVariant (gCurrentSkin) == 1)
         {
             if (gCurrentSkin == SkinId::pinkXP) return 9;
@@ -2659,6 +2687,20 @@ namespace PinkXP
 
     static void syncChartRamp (const Theme& t)
     {
+        // These light palettes use dark ink on tinted stock. The bright
+        // chromatic ramp loses their mid-level detail. Match the actual pair
+        // so editing either colour or loading a different palette releases it.
+        for (auto id : { SkinId::purikura, SkinId::basementRave, SkinId::flipPhone })
+        {
+            const auto* p = skinPaletteDetail::find (id, 0);
+            if (p == nullptr || t.content != juce::Colour (0xff000000u | p->surface)
+                || t.swatch != juce::Colour (0xff000000u | p->chart))
+                continue;
+            constexpr float levels[] { .02f, .16f, .50f, .72f, .83f, .91f, .965f, 1.f };
+            for (size_t i = 0; i < std::size (levels); ++i)
+                chartRamp[i] = t.content.interpolatedWith (t.swatch, levels[i]);
+            return;
+        }
         if (getCurrentSkin() == SkinId::modern && usesPaperPair())
         {
             // Darken the middle of the ink scale while keeping silence off-white.
@@ -4011,6 +4053,7 @@ namespace PinkXP
     void drawRaised(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill)
     {
         juce::Graphics::ScopedSaveState savedState (g);
+        if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::raised);
         switch (gCurrentSkin)
         {
             case SkinId::chrome:
@@ -4054,6 +4097,7 @@ namespace PinkXP
     void drawRaisedFrame(juce::Graphics& g, juce::Rectangle<int> r)
     {
         juce::Graphics::ScopedSaveState savedState (g);
+        if (Millennium::enabled()) return Millennium::drawFrame (g, r, face, Millennium::Relief::raised);
         switch (gCurrentSkin)
         {
             case SkinId::chrome:
@@ -4102,6 +4146,7 @@ namespace PinkXP
     void drawSunken(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill)
     {
         juce::Graphics::ScopedSaveState savedState (g);
+        if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::recessed);
         if (gCurrentSkin == SkinId::chrome)
         {
             const bool isDark = fill.getPerceivedBrightness() < 0.45f;
@@ -4191,6 +4236,7 @@ namespace PinkXP
     void drawPressed(juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill)
     {
         juce::Graphics::ScopedSaveState savedState (g);
+        if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::pressed);
         if (gCurrentSkin == SkinId::chrome)
         {
             fillChrome (g, r, fill, true);
@@ -4369,6 +4415,15 @@ namespace PinkXP
         {
             drawDesktopPatternLayer (g, r, userPattern, tex, texHi);
         };
+
+        if (Millennium::enabled())
+        {
+            g.setColour (desktop);
+            g.fillRect (r);
+            overlayPattern (texBase.withMultipliedAlpha (.58f), texHiBase.withAlpha (.08f));
+            Millennium::desktopDetail (g, r);
+            return;
+        }
 
         if (gCurrentSkin == SkinId::glass)
         {
@@ -4871,7 +4926,7 @@ namespace PinkXP
 
         // 底纹绘制算法/参数版本：改动 drawDesktop 的视觉参数时 +1，
         // 旧版本条目视为未命中，强制重新烘焙（避免升级后仍显示旧纹理）。
-        static constexpr int kDesktopPatternVersion = 5;
+        static constexpr int kDesktopPatternVersion = 6;
 
         // 采用普通 vector + 简单 LRU 淘汰；N 不会很大（通常 1~3 种尺寸）；
         //   跨 UI 线程与 OpenGL 渲染线程并发访问，由 getDesktopTextureCacheLock() 同步保护。
@@ -5085,6 +5140,33 @@ namespace PinkXP
                                           float fontHeight,
                                           const ModuleType* module)
     {
+        if (Millennium::enabled())
+        {
+            const auto text = y2k::tr (title);
+            const auto font = fitFontToHeight (captionFont (text, fontHeight), (float) juce::jmax (1, bounds.getHeight()-2));
+            const auto fg = Millennium::titleInk();
+            Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)));
+            const int side = juce::jmin (ui (16), bounds.getHeight()-2);
+            auto area = bounds.withTrimmedLeft (ui (4)).withWidth (juce::jmax (0,side));
+            if (! followsThemeIcon()) drawSelectedTitleIcon (g, area, fg);
+            else if (module != nullptr) Desktop::drawModuleMark (g, area.withSizeKeepingCentre (side,side), *module);
+            else Millennium::drawMark (g, area, fg);
+            if (text.isNotEmpty())
+            {
+                auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (ui (module != nullptr ? 64 : 6));
+                if (line.getWidth() <= 0) return bounds;
+                juce::Graphics::ScopedSaveState state (g);
+                if (! g.reduceClipRegion (line)) return bounds;
+                if (gCurrentSkin == SkinId::midnightVCD)
+                {
+                    g.setColour (Millennium::titleBase().darker (1.f));
+                    SymbolGlyphs::drawText (g, text, line.translated (1,1), juce::Justification::centredLeft, font);
+                }
+                g.setColour (fg);
+                SymbolGlyphs::drawText (g, text, line, juce::Justification::centredLeft, font);
+            }
+            return bounds;
+        }
         if (SignalChrome::enabled())
         {
             SignalChrome::drawTitle (g, bounds, title, fontHeight);
@@ -5298,6 +5380,7 @@ namespace PinkXP
 
     juce::Colour titleBarDividerColour() noexcept
     {
+        if (Millennium::enabled()) return Millennium::edgeInk (face);
         if (Paper::enabled()) return Paper::ruleColour();
         if (Liquid::enabled()) return face.interpolatedWith (content, .6f);
         // 霓虹：用灯管亮色代替深色硬线 —— 深色线会把标题栏底部的辉光切断，
@@ -5336,7 +5419,7 @@ namespace PinkXP
             return;
 
         const auto frameStyle = getSkinTokens().frameStyle;
-        const bool useCraft   = (frameStyle == FrameStyle::machinedChrome
+        const bool useCraft   = (Millennium::enabled() || frameStyle == FrameStyle::machinedChrome
                                  || frameStyle == FrameStyle::frostedGlass
                                  || frameStyle == FrameStyle::neonTube
                                  || frameStyle == FrameStyle::crtPhosphor);
@@ -5345,7 +5428,9 @@ namespace PinkXP
         if (useCraft)
         {
             const bool active = pressed || activeLatched;
-            if (frameStyle == FrameStyle::machinedChrome)
+            if (Millennium::enabled())
+                fill = active ? sel : btnFace;
+            else if (frameStyle == FrameStyle::machinedChrome)
                 fill = active ? pink100 : btnFace;
             else if (frameStyle == FrameStyle::crtPhosphor)
                 fill = active ? sel : btnFace;
@@ -6497,7 +6582,7 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
             const int th = 8;
             track = juce::Rectangle<int>(x, y + (h - th) / 2, w, th);
         }
-        PinkXP::drawSunken(g, track, juce::Colours::white);
+        PinkXP::drawSunken(g, track, PinkXP::Millennium::enabled() ? PinkXP::content : juce::Colours::white);
 
         const int thumbW = isVertical ? juce::jmin(w - 4, 18) : 12;
         const int thumbH = isVertical ? 12 : juce::jmin(h - 4, 18);
