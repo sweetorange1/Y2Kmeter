@@ -25,6 +25,7 @@
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/modules/UtilityTools.h"
 #include "source/ui/palette/ModulePalette.h"
@@ -216,7 +217,7 @@ void testStylePickerTooltip (y2k::onboarding::WelcomePanel& panel, const juce::F
     applyTheme (ThemeId::starlight);
     initCustomTypeface (loadActiveTypeface());
     panel.refresh();
-    panel.setSize (1280, 218);
+    panel.setSize (1280, 274);
 
     juce::TooltipWindow* tip = nullptr;
     juce::Button* tile = nullptr;
@@ -620,7 +621,13 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
         {
             auto* b = panel.getChildComponent (i);
             if (! b->isVisible()) continue;
-            if (b->getComponentID().startsWith ("style-")) ++styleCount;
+            if (b->getComponentID().startsWith ("style-"))
+            {
+                ++styleCount;
+                auto* tile = dynamic_cast<juce::Button*> (b);
+                check (tile && tile->getName().isNotEmpty() && tile->getTooltip() == tile->getName(),
+                       "Style preview has a translated hover name");
+            }
             if (b->getComponentID().startsWith ("colour-")) ++colourCount;
             if (b->getComponentID() == "welcome-next")
                 if (auto* next = dynamic_cast<juce::Button*> (b))
@@ -633,7 +640,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
             }
         }
         if (panel.currentPage() == WelcomePanel::Page::styles)
-            check (styleCount == 9 && colourCount == (int) PinkXP::getAllThemes().size(), "all styles and colours visible");
+            check (styleCount == 15 && colourCount == (int) PinkXP::getAllThemes().size(), "all styles and colours visible");
         savePngIfRequested (dir, file + ".png", image);
     };
     check (inputCalls == 0 && playCalls == 0, "first page never enables mic or playback on its own");
@@ -676,11 +683,23 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     }
     const auto beforeNext = playCalls;
     click ("welcome-next");
-    for (int k = 1; k <= 9; ++k)
+    namespace choices = y2k::ui::skinMenu;
+    const auto& order = choices::browseOrder();
+    check (order.size() == 15, "Fifteen quick picks including the six millennium skins");
+    for (int k = 1; k <= (int) order.size(); ++k)
     {
-        panel.keyPressed (juce::KeyPress ('0' + k));
+        if (k <= 9) panel.keyPressed (juce::KeyPress ('0' + k));
+        else click ("style-" + juce::String (order[(size_t) k - 1]));
+        check (choices::currentChoice() == order[(size_t) k - 1], "Picker selects the intended menu item");
         snap (1200, "choice-" + juce::String (k));
     }
+    check (! panel.keyPressed (juce::KeyPress (';')) && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+           "Style slots above nine never bind punctuation");
+    check (panel.keyPressed (juce::KeyPress (juce::KeyPress::rightKey))
+           && PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic
+           && panel.keyPressed (juce::KeyPress (juce::KeyPress::leftKey))
+           && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+           "Both arrow directions wrap through all styles");
     click ("colour-0");
     check (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::bubblegum, "swatch previews palette");
     click ("welcome-restore");
@@ -831,9 +850,11 @@ void testWelcomeWindows (Y2KmeterAudioProcessorEditor& ed, Y2KmeterAudioProcesso
         {
             if (root.isNotEmpty())
             {
-                for (int i = 1; i <= 9; ++i)
+                int i = 0;
+                for (int choice : y2k::ui::skinMenu::browseOrder())
                 {
-                    daily->keyPressed (juce::KeyPress ('0' + i));
+                    ++i;
+                    click (daily, "style-" + juce::String (choice));
                     pumpPendingMessages (25);
                     savePngIfRequested (juce::File (root), "style-banner-" + juce::String (i) + ".png",
                                         banner->createComponentSnapshot (banner->getLocalBounds()));

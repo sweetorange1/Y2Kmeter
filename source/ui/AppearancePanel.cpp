@@ -1,4 +1,5 @@
 #include "source/ui/AppearancePanel.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/NavigationFocus.h"
 #include "source/ui/AppearanceLayout.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
@@ -19,6 +20,7 @@ namespace
     using arrangement::Layout;
     using Area = juce::Rectangle<int>;
     using Skin = PinkXP::SkinId;
+    constexpr int pickerWidth = 596;
 
     void label (juce::Graphics& g, const juce::String& text, Area r, juce::Colour colour,
                 float size, int align = juce::Justification::centred, int lines = 1)
@@ -169,7 +171,10 @@ namespace
                 if (layout)
                     drawPlan (g, caption.removeFromLeft (area.getWidth() * 46 / 100));
                 else
-                    y2k::ui::drawStyleThumbnail (g, caption.removeFromTop (area.getHeight() - ui (23)), skin, variant);
+                {
+                    const int captionHeight = juce::jmin (ui (23), area.getHeight() / 3);
+                    y2k::ui::drawStyleThumbnail (g, caption.removeFromTop (area.getHeight() - captionHeight), skin, variant);
+                }
                 if (selected) tick (g, caption.removeFromRight (ui (16)), ink);
                 label (g, getName(), caption.reduced (ui (3), 0), ink, layout ? 11.f : 10.f,
                        juce::Justification::centred, layout ? 2 : 1);
@@ -334,7 +339,11 @@ public:
         name (cancel, "Cancel");
         name (apply, "Apply changes");
         for (auto& group : cards)
-            for (auto* card : group) name (*card, card->textKey);
+            for (auto* card : group)
+            {
+                name (*card, card->textKey);
+                card->setTooltip (card->getName());
+            }
         owner.setTitle (y2k::tr ("Appearance"));
         language = y2k::i18n::getGeneration();
     }
@@ -462,7 +471,9 @@ public:
         for (int i = 0; i < 3; ++i)
         {
             tabs[i].setBounds (distribute (row (38, 30), i, 3, 1));
-            const int nx = i == styles ? 3 : 2;
+            // The entire popup keeps the same bounds across tab changes.
+            // On displays narrower than five readable cards, wrap to 3 x 5.
+            const int nx = i == styles ? (w >= ui (510) ? 5 : 3) : 2;
             const int ny = (cards[i].size() + nx - 1) / nx;
             int k = 0;
             for (auto* c : cards[i])
@@ -560,7 +571,9 @@ AppearancePanel::AppearancePanel (ModuleWorkspace& ws) : form (std::make_unique<
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (ui (10));
     addAndMakeVisible (viewport);
-    setSize (ui (424), form->desiredHeight() + 4);
+    tips = std::make_unique<Y2KTooltipWindow> (this);
+    tips->setMillisecondsBeforeTipAppears (450);
+    setSize (ui (pickerWidth), form->desiredHeight() + 4);
 }
 
 AppearancePanel::~AppearancePanel()
@@ -595,7 +608,8 @@ void AppearancePanel::showForm()
     if (! active || ! anchor) return;
     auto ref = anchor->getScreenBounds();
     const auto work = guard::resolveAnchor (anchor.getComponent(), ref).logicalWorkArea;
-    const int width = ui (424), height = form->desiredHeight() + 4, gap = ui (5);
+    const int width = juce::jmin (ui (pickerWidth), juce::jmax (1, work.getWidth() - 10));
+    const int height = form->desiredHeight() + 4, gap = ui (5);
     int y = ref.getBottom() + gap;
     if (y + height > work.getBottom() && ref.getY() - height - gap >= work.getY())
         y = ref.getY() - height - gap;
@@ -620,6 +634,7 @@ void AppearancePanel::editPalette()
 {
     if (! active || inPalette || ! form->workspace) return;
     inPalette = true;
+    tips->hideTip();
     setVisible (false);
     removeFromDesktop();
     form->workspace->openPaletteForOnboarding();
@@ -646,6 +661,7 @@ bool AppearancePanel::finish (bool commit, bool focus)
         return false;
     }
     active = false;
+    tips->hideTip();
     stopTimer();
     juce::Desktop::getInstance().removeGlobalMouseListener (this);
     peek (false);

@@ -16,6 +16,9 @@ namespace y2k::ui::skinMenu
     constexpr int classic = 10, luna = 11, silver = 12, mercury = 13;
     constexpr int matchColoursItem = 20;
     constexpr int legacyPixelItem = 21, restoreStyleItem = 22;
+    // Saved IDs 9 onward would collide with the desktop and metal variants.
+    constexpr int firstMillenniumItem = 30;
+    constexpr int millenniumOffset = firstMillenniumItem - (int) PinkXP::SkinId::blueberryMD;
     inline constexpr char matchColoursPref[] = "matchSkinColours";
 
     inline bool matchColours() { return y2k::prefs::getBool (matchColoursPref, true); }
@@ -125,6 +128,7 @@ namespace y2k::ui::skinMenu
     {
         if (skin == PinkXP::SkinId::pinkXP) return classic + variant;
         if (skin == PinkXP::SkinId::chrome) return silver + variant;
+        if (PinkXP::isMillenniumSkin (skin)) return millenniumOffset + (int) skin;
         return 1 + (int) skin;
     }
 
@@ -253,8 +257,9 @@ namespace y2k::ui::skinMenu
 
         const bool pixel = result == classic || result == luna;
         const bool metal = result == silver || result == mercury;
+        const int offset = result >= firstMillenniumItem ? millenniumOffset : 1;
         const auto skin = pixel ? PinkXP::SkinId::pinkXP : metal ? PinkXP::SkinId::chrome
-                                                                 : PinkXP::skinFromInt (result - 1);
+                                                                 : PinkXP::skinFromInt (result - offset);
         const int variant = pixel ? result - classic : metal ? result - silver : -1;
         if (skin == PinkXP::getCurrentSkin() && (variant < 0 || variant == PinkXP::getSkinVariant (skin)))
             return true;

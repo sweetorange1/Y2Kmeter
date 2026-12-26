@@ -17,7 +17,9 @@ namespace
 {
     constexpr auto systemId = "loopback:default";
     constexpr auto micId = "input:default";
-    int columnsFor (int width) { return width >= 840 ? 9 : width >= 675 ? 5 : 3; }
+    // Nine originals followed by the six hardware/club designs. At small
+    // widths, three equal rows keep the setup controls above the fold.
+    int columnsFor (int width) { return width >= 936 ? 9 : 5; }
     void label (juce::Graphics& g, juce::String text, juce::Rectangle<int> bounds,
                 float size, juce::Colour ink, int align = juce::Justification::centredLeft, int lines = 1)
     {
@@ -801,7 +803,8 @@ bool WelcomePanel::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::returnKey) { advance(); return true; }
     if (page != Page::styles) return false;
     if (setup && key == juce::KeyPress::backspaceKey) { setPage (Page::input); return true; }
-    int i = key.getKeyCode() - '1';
+    const auto code = key.getKeyCode();
+    int i = code >= '1' && code <= '9' ? code - '1' : -1;
     if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
     {
         const auto& order = menu::browseOrder();

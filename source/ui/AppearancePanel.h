@@ -23,6 +23,7 @@ private:
     class Form;
     std::unique_ptr<Form> form;
     juce::Viewport viewport;
+    std::unique_ptr<juce::TooltipWindow> tips;
     juce::Component::SafePointer<juce::Component> anchor;
     bool active = false, inPalette = false, peeking = false;
     double lostFocusAt = 0.0;

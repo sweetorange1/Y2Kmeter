@@ -1,9 +1,165 @@
 #pragma once
 
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/modules/MillenniumDolphin.h"
 
 namespace y2k::ui::styleThumbnailDetail
 {
+    // The six previews use the same 112 x 52 crop. They never change the
+    // running skin, palette, signal buffers or animation state.
+    inline void millenniumDetail (juce::Graphics& g, juce::Rectangle<int> r, PinkXP::SkinId skin)
+    {
+        using S = PinkXP::SkinId;
+        using RGB = juce::uint32;
+        const auto colour = [] (RGB rgb) { return juce::Colour (0xff000000u | rgb); };
+        g.addTransform (juce::AffineTransform::scale (r.getWidth() / 112.f, r.getHeight() / 52.f)
+                            .translated ((float) r.getX(), (float) r.getY()));
+        auto box = [&] (int x, int y, int w, int h, RGB c)
+        {
+            g.setColour (colour (c));
+            g.fillRect (x, y, w, h);
+        };
+        auto text = [&] (const char* value, int x, int y, int w, int h, RGB c)
+        {
+            g.setColour (colour (c));
+            g.setFont (juce::Font (juce::FontOptions ((float) h, juce::Font::bold)));
+            g.drawFittedText (value, x, y, w, h, juce::Justification::centred, 1, .55f);
+        };
+        constexpr RGB white = 0xffffff, black = 0x101008;
+        constexpr int levels[] { 3, 4, 6, 5, 3, 2, 5, 8, 7, 5, 3, 4, 5, 3, 4, 8, 6, 5, 3, 2, 3, 5, 6, 4, 3, 2 };
+        if (skin == S::blueberryMD)
+        {
+            // Injection-moulded shell, recessed screws, HOLD switch and angled cells.
+            constexpr RGB shell = 0x623bc8, edge = 0xb89aff, lcd = 0x141b48, lime = 0xd7fc36;
+            box (0, 0, 112, 52, shell);
+            box (2, 2, 108, 2, edge);
+            box (2, 48, 108, 2, edge);
+            for (int x : { 4, 100 })
+                for (int y : { 5, 39 })
+                {
+                    box (x, y, 8, 8, 0x301371);
+                    box (x + 1, y + 1, 6, 6, edge);
+                    g.setColour (colour (lcd));
+                    g.drawLine (x + 2.f, y + 6.f, x + 6.f, y + 2.f, 1.5f);
+                }
+            box (15, 4, 82, 12, 0x301371);
+            text ("MD", 17, 4, 23, 12, white);
+            text ("HOLD", 48, 5, 29, 10, white);
+            box (79, 7, 10, 6, lime);
+            box (5, 17, 102, 20, lcd);
+            for (int row : { 0, 1 })
+                for (int i = 0; i < 19; ++i)
+                {
+                    const int x = 9 + 5 * i, y = 20 + row * 8, peak = 15 - row * 4;
+                    const RGB cell = i > peak ? 0x3b4268 : i == peak ? white : i >= 12 ? lime : 0x57f0ff;
+                    box (x + 1, y, 4, 3, cell);
+                    box (x, y + 3, 4, 3, cell);
+                }
+            for (int i = 0; i < 16; ++i) box (17 + i * 5, 40, 3, 5, i > 12 ? 0x57f0ff : edge);
+        }
+        else if (skin == S::midnightVCD)
+        {
+            constexpr RGB green = 0x43ff9b, gold = 0xffeb00;
+            box (0, 0, 112, 52, 0x0b19ce);
+            for (int i = 0; i < 5; ++i) box (6 + i * 2, 4 + i, 2, 10 - 2 * i, green);
+            text ("PLAY 02", 18, 3, 42, 12, green);
+            text ("VCD", 79, 3, 26, 12, white);
+            for (int row : { 0, 1 })
+            {
+                const auto* title = row ? "KARAOKE" : "Y2K METER";
+                const int y = 16 + row * 17, span = row ? 39 : 65;
+                text (title, 10, y + 2, 96, 14, black);
+                text (title, 8, y, 96, 14, white);
+                box (12, y + 14, span, 1, gold);
+                juce::Graphics::ScopedSaveState clip (g);
+                g.reduceClipRegion (juce::Rectangle<int> (8, y, span + 4, 14));
+                text (title, 8, y, 96, 14, gold);
+            }
+        }
+        else if (skin == S::dolphinDeck)
+        {
+            constexpr RGB cyan = 0x5ef7fe, orange = 0xff751b;
+            box (0, 0, 112, 52, 0x050d17);
+            text ("EQ", 4, 4, 18, 12, cyan);
+            text ("S-A", 84, 4, 22, 12, orange);
+            y2k::millennium::drawDolphin (g, { 36, 2, 39, 22 }, colour (cyan), colour (0x388cff));
+            for (int i = 0; i < 26; ++i)
+            {
+                const int x = 4 + i * 4, count = levels[i];
+                for (int j = 0; j < 8; ++j)
+                    box (x, 46 - j * 3, 3, 2, j >= count ? 0x142842 : j > 4 ? cyan : j > 1 ? 0x2182ff : 0x383dff);
+                box (x, 45 - count * 3, 3, 2, orange);
+            }
+        }
+        else if (skin == S::purikura)
+        {
+            constexpr RGB ink = 0x371233, pink = 0xff3993, aqua = 0x28d9df, lemon = 0xffeb41;
+            box (0, 0, 112, 52, 0xff84c0);
+            for (int y : { 1, 46 })
+                for (int x = 0; x < 106; x += 13)
+                {
+                    box (x, y, 6, 4, ink);
+                    box (x + 4, y + 2, 6, 3, ink);
+                }
+            box (6, 6, 100, 40, ink);
+            box (8, 8, 96, 36, 0xfff8e9);
+            box (12, 8, 57, 13, ink);
+            box (10, 6, 57, 13, lemon);
+            text ("LOVE", 11, 6, 54, 13, ink);
+            box (76, 9, 21, 9, aqua);
+            for (int row : { 0, 1 })
+            {
+                const int end = 11 - 3 * row, y = 24 + 10 * row;
+                for (int i = 0; i < 15; ++i)
+                {
+                    const int x = 11 + i * 6;
+                    box (x, y, 5, 8, ink);
+                    box (x + 1, y + 1, 3, 6, i >= end ? white : row ? aqua : pink);
+                }
+                const int x = 13 + end * 6;
+                box (x - 2, y - 2, 5, 12, ink);
+                box (x - 6, y + 2, 13, 4, ink);
+                box (x - 1, y, 3, 8, lemon);
+                box (x - 4, y + 3, 9, 2, lemon);
+            }
+        }
+        else if (skin == S::basementRave)
+        {
+            constexpr RGB acid = 0xe1ff18, red = 0xff5121;
+            box (0, 0, 112, 52, acid);
+            box (3, 3, 31, 46, black);
+            text ("B1", 4, 7, 29, 38, acid);
+            box (37, 3, 59, 14, black);
+            text ("RAVE ///", 39, 4, 54, 12, acid);
+            for (int i = 0; i < 26; ++i)
+            {
+                const int x = 38 + i * 2, h = 3 * levels[i];
+                box (x, 44 - h, i % 4 == 0 ? 2 : 1, h, black);
+                box (x, 42 - h, 1, 2, red);
+            }
+            box (37, 45, 59, 4, black);
+            for (int y = 0; y < 52; y += 6) box (99, y, 2, 4, black);
+            for (int y = 5; y < 48; y += 7) box (104, y, 5, 3, black);
+        }
+        else if (skin == S::flipPhone)
+        {
+            constexpr RGB screen = 0xd6e989, ink = 0x1e300c, idle = 0xa1b45c;
+            box (0, 0, 112, 52, 0x536634);
+            box (3, 3, 106, 46, screen);
+            for (int i = 0; i < 4; ++i) box (8 + 4 * i, 13 - i * 3, 3, 3 + i * 3, ink);
+            text ("23:59", 31, 5, 46, 13, ink);
+            box (81, 6, 20, 10, ink);
+            box (101, 8, 3, 6, ink);
+            box (83, 8, 16, 6, screen);
+            for (int x : { 83, 88, 93 }) box (x, 8, 4, 6, ink);
+            box (8, 19, 96, 2, ink);
+            for (int i = 0; i < 19; ++i)
+                for (int y = 0; y < 6; ++y)
+                    box (9 + 5 * i, 24 + 3 * y + (y > 2 ? 2 : 0), 4, 2, i < (y > 2 ? 11 : 15) ? ink : idle);
+            box (35, 45, 42, 4, ink);
+        }
+    }
+
     enum class Finish { pixel, classic, luna, silver, mercury, paper, glass, neon, terminal };
     inline Finish finishFor (PinkXP::SkinId skin, int variant)
     {
@@ -210,6 +366,9 @@ namespace y2k::ui
         if (rect.isEmpty() || ! g.clipRegionIntersects (rect)) return;
         juce::Graphics::ScopedSaveState state (g);
         g.reduceClipRegion (rect);
-        styleThumbnailDetail::detail (g, rect, styleThumbnailDetail::finishFor (skin, variant));
+        if (PinkXP::isMillenniumSkin (skin))
+            styleThumbnailDetail::millenniumDetail (g, rect, skin);
+        else
+            styleThumbnailDetail::detail (g, rect, styleThumbnailDetail::finishFor (skin, variant));
     }
 }

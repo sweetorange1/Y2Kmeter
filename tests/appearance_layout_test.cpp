@@ -1,5 +1,12 @@
 #include "source/ui/AppearanceLayout.h"
+#include "source/ui/AppearancePanel.h"
+#include "source/ui/SkinVariantMenu.h"
 #include <iostream>
+
+struct AppearancePanelTest
+{
+    static void begin (AppearancePanel& panel, juce::Component& button) { panel.beginSession (button); }
+};
 
 namespace
 {
@@ -273,6 +280,61 @@ void testWorkspace()
         check (reason (fixed, A::grid) == Block::fixed, "Fixed player or pet cannot be resized");
     }
 }
+
+void testStyleGrid()
+{
+    namespace menu = y2k::ui::skinMenu;
+    const auto& choices = menu::browseOrder();
+    const auto scale = PinkXP::uiScale();
+    check (choices.size() == 15, "All finishes appear in both pickers");
+    for (auto zoom : { .75f, 1.f, 1.3f })
+        for (bool plugin : { false, true })
+        {
+            PinkXP::setUiScale (zoom);
+            ModuleWorkspace ws;
+            ws.setPluginHostMode (plugin);
+            ws.setSize (plugin ? 360 : 1100, 620);
+            AppearancePanel panel (ws);
+            if (plugin) panel.setSize (PinkXP::ui (360), panel.getHeight());
+            const int opening = menu::currentChoice();
+            const auto palette = PalettePanel::currentPalette();
+            AppearancePanelTest::begin (panel, ws);
+
+            auto button = [&] (auto& self, juce::Component& root, const juce::String& id) -> juce::Button*
+            {
+                if (auto* b = dynamic_cast<juce::Button*> (root.findChildWithID (id))) return b;
+                for (auto* child : root.getChildren())
+                    if (auto* b = self (self, *child, id)) return b;
+                return nullptr;
+            };
+            Layout placed;
+            for (int id : choices)
+            {
+                auto* card = button (button, panel, "appearance-style-" + juce::String (id));
+                if (! card || ! card->isVisible() || ! card->isEnabled() || ! card->onClick)
+                {
+                    check (false, "Each style has a live and visible card");
+                    continue;
+                }
+                const auto r = panel.getLocalArea (card, card->getLocalBounds());
+                check (r.getHeight() >= PinkXP::ui (42) && r.getWidth() >= PinkXP::ui (102)
+                       && panel.getLocalBounds().contains (r), "Style preview and label fit at each scale");
+                for (auto previous : placed) check (! r.intersects (previous), "Style cards never overlap");
+                placed.push_back (r);
+                card->onClick();
+                check (card->getToggleState() && menu::currentChoice() == id
+                       && card->getTooltip() == menu::currentName(), "Name, selection and preview agree");
+            }
+            if (auto* restore = button (button, panel, "appearance-restore"); restore && restore->onClick)
+                restore->onClick();
+            check (menu::currentChoice() == opening && PalettePanel::samePalette (palette, PalettePanel::currentPalette()),
+                   "Restore recovers the original style and palette");
+            ws.previewVisualStyle (menu::choiceId (PinkXP::SkinId::midnightVCD, 0));
+            check (panel.dismiss() && menu::currentChoice() == opening
+                   && PalettePanel::samePalette (palette, PalettePanel::currentPalette()), "Cancel reverts the full visit");
+        }
+    PinkXP::setUiScale (scale);
+}
 } // namespace
 
 int main()
@@ -280,6 +342,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI gui;
     testGeometry();
     testWorkspace();
+    testStyleGrid();
     if (failures == 0) std::cout << "APPEARANCE_LAYOUT_OK\n";
     return failures == 0 ? 0 : 1;
 }
