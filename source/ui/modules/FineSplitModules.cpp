@@ -1007,6 +1007,14 @@ void VuMeterModule::drawLed (juce::Graphics& g, juce::Rectangle<int> ledArea) co
     if (square.getWidth() < 4 || square.getHeight() < 4)
         return;
 
+    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
+    {
+        const auto ink = danger ? vuAlertColour()
+                                : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+        PinkXP::Craft::drawStatusLed (g, square, ink, hasSignal, false);
+        return;
+    }
+
     juce::Colour coreCol;
     float pulse = 0.5f;
 

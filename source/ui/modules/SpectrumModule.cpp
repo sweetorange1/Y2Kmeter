@@ -2042,6 +2042,7 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
     }
 
     const bool sockets = segmented && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides();
+    const float ledContrast = fillStyle == FillStyle::energy ? 1.25f / juce::jmax (0.5f, energyContrast) : 1.0f;
     const auto off = bg.interpolatedWith (midTone, 0.13f);
     const int groupCount = juce::jmin (n, w);
     for (int i = 0; i < groupCount; ++i)
@@ -2073,7 +2074,7 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
                 const int y = bottom - (k + 1) * h / steps;
                 const int cellH = juce::jmax (1, bottom - k * h / steps - y - 1);
                 if (k >= lit && deck && y < inner.getY() + h / 2) continue;
-                const float t = (float) k / steps;
+                const float t = (float) k / steps * ledContrast;
                 const auto c = k >= lit ? off : ! deck ? ink
                              : t < 0.18f ? lowTone : t < 0.40f ? midTone : ink;
                 fill ({ x, y, width, cellH }, c);

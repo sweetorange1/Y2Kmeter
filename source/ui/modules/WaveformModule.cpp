@@ -1542,6 +1542,16 @@ void WaveformModule::rasterizeColumnSlot (int slot)
         {
             // Pixel XP：纯粹利落的像素实心波柱（无边缘白点噪点）
             fillColumnSolid (colDst, ringH_, yTop, yBot, baseCol, false);
+            if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone && ! tokens.isChromaKey && hCol >= 6)
+            {
+                // Keep the waveform extrema and source hue intact at LCD cell boundaries.
+                const auto seam = baseCol.withMultipliedAlpha (0.48f);
+                if (slot % 5 == 4)
+                    fillColumnSolid (colDst, ringH_, yTop + 1, yBot - 1, seam, false);
+                else
+                    for (int y = yTop + 5 - (yTop % 5); y < yBot - 1; y += 5)
+                        fillColumnSolid (colDst, ringH_, y, y + 1, seam, false);
+            }
         }
         else if (isGlowSkin)
         {
