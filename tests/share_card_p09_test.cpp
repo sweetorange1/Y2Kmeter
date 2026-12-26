@@ -634,13 +634,16 @@ void testEditorIntegrationZeroMutationAndShortcuts()
     check (handled && opened && renderedValid && closed && zeroMutation,
            "T4.1 Ctrl+Shift+S opens live ShareCardDialog with valid render and ZERO theme/skin/backdrop/chrome/layout mutation");
 
-    // Verify PresetAccordionPopup exposes Desk Share Card entry cleanly
-    const auto accState = ed->getWorkspace()->buildPresetAccordionState();
-    bool hasShareUtility = false;
-    for (const auto& u : accState.utilityItems)
-        if (u.label.contains (juce::String::fromUTF8 ("\xe6\xa1\x8c\xe6\x90\xad\xe5\x88\x86\xe4\xba\xab\xe5\x8d\xa1")))
-            hasShareUtility = true;
-    check (hasShareUtility, "T4.2 PresetAccordionPopup exposes Desk Share Card utility entry");
+    auto findShare = [] (const juce::PopupMenu& menu)
+    {
+        juce::PopupMenu::MenuItemIterator it (menu, true);
+        while (it.next())
+            if (it.getItem().text == y2k::tr ("Share Card")) return it.getItem().itemID;
+        return 0;
+    };
+    auto* ws = ed->getWorkspace();
+    check (findShare (ws->buildFooterMenu (false, true)) > 0 && !ws->getShareTriggerBounds().isEmpty(),
+           "T4.2 Wide Share menu exposes the Desk Share Card action");
 
     // Verify CLI self-test parser
     check (y2k::standalone::hasTestShareCardCliArg ("--test-share-card")
@@ -661,15 +664,16 @@ void testEditorIntegrationZeroMutationAndShortcuts()
                               && cpuCap.getWidth() == cropLogical.getWidth()
                               && cpuCap.getHeight() == cropLogical.getHeight();
 
-    // Narrow window triggers More overflow panel -> Share Card button visible & clickable
-    ed->setSize (720, 560);
+    // In a compact footer the same action is available under the overflow button.
+    ed->setSize (410, 560);
     ed->resized();
-    ed->getWorkspace()->setToolbarOverflowExpandedForTest (true);
-    const bool overflowVisible = ed->getWorkspace()->isOverflowShareCardButtonVisibleForTest();
-    const auto overflowBounds  = ed->getWorkspace()->getOverflowShareCardButtonBoundsForTest();
+    auto* more = ws->findChildWithID ("footer-more");
+    const bool overflowVisible = more != nullptr && more->isVisible();
+    const auto overflowBounds  = ws->getShareTriggerBounds();
     const bool overflowInBounds = ! overflowBounds.isEmpty()
                                && ed->getWorkspace()->getLocalBounds().contains (overflowBounds);
-    ed->getWorkspace()->clickOverflowShareCardButtonForTest();
+    if (overflowVisible && more->getBounds() == overflowBounds)
+        ws->performFooterAction (findShare (ws->buildFooterMenu (true, true)), *more);
     const bool openedFromMore = ed->isShareCardDialogOpen();
     ed->closeShareCardDialog();
     ed->setSize (1120, 680);

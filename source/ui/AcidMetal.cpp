@@ -485,7 +485,7 @@ namespace PinkXP::Metal
         g.fillEllipse (-4.5f,-4.f,9.f,8.f);
     }
 
-    void drawBar (Graphics& g, Rect r, bool toolbar, float pointerX, float phase, int textWidth)
+    void drawBar (Graphics& g, Rect r, bool toolbar, float pointerX, float phase, int textWidth, int decorationEnd)
     {
         if (r.isEmpty() || ! g.clipRegionIntersects (r)) return;
         Graphics::ScopedSaveState state (g);
@@ -499,7 +499,7 @@ namespace PinkXP::Metal
             // Keep the emblem at its natural width on wide windows. On small
             // setups it compresses, then drops out before it could reach text or keys.
             const int start = r.getX() + ui (46) + textWidth;
-            const int end = r.getRight() - ui (95);
+            const int end = decorationEnd >= 0 ? decorationEnd : r.getRight() - ui (95);
             if (textWidth > 0 && end - start >= ui (72))
             {
                 const int span = jmin (end-start,ui (230));

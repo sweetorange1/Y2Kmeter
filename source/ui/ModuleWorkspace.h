@@ -102,9 +102,7 @@ inline bool  moduleTypeRequiresAlwaysFloating (ModuleType t) noexcept
 
 // ------------------------------------------------------------
 // ThemeSwatchBar —— 参考 Win XP 画图底部调色板样式的主题选择器
-//   调色板重构（R1）布局：
-//     [当前主题预览块] [预设色票 x12] [我的主题 xN(角标)] [+] [SKIN] [主题名]
-//   超宽时支持滚轮横向滚动。
+//   Current preview and two rows of six direct palette choices.
 // ------------------------------------------------------------
 class ThemeSwatchBar : public juce::Component,
                        public juce::SettableTooltipClient
@@ -118,64 +116,19 @@ public:
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
     void mouseDown(const juce::MouseEvent& e) override;
-    void mouseWheelMove(const juce::MouseEvent& e,
-                        const juce::MouseWheelDetails& wheel) override;
-
-    // 用户点击预览方块或"+"时触发，由父组件挂载以展开调色面板（R1/R2）
+    // The preview chip, colour label and selected palette name open the same editor.
     std::function<void()> onPreviewClicked;
-    void showStyleOptions (juce::Component* previewButton = nullptr);
+    void showStyleOptions (juce::Component* previewButton = nullptr, bool styleOnly = false);
+    bool keyPressed (const juce::KeyPress&) override;
+    int getVisibleSwatchCountForTest() const noexcept { return swatchCount_; }
 
 private:
-    juce::Rectangle<int> getPreviewBounds() const;
-    juce::Rectangle<int> getPresetSwatchBounds(int index) const;
-    juce::Rectangle<int> getUserSwatchBounds(int index) const;
-    juce::Rectangle<int> getNewButtonBounds() const;
-
-    // hitTest：kind = 0 无 / 1 预览块 / 2 预设 / 3 我的主题 / 4 "+" / 5 视觉风格（SKIN）
-    struct Hit { int kind = 0; int index = -1; };
-    Hit hitTest(juce::Point<int> p) const;
-
-    int  totalContentWidth() const;
-    void updateScrollLimits();
-
-    // 宽度不足时的让位规则（bug1）：右侧固定保留"+"/SKIN 与内边距，色票数量随
-    //   剩余宽度递减 —— 预设色票优先让位，其次才是"我的主题"色票；
-    //   不再出现 SKIN 按钮被右侧控制区挡住的情况。
-    int  reservedTailWidth() const;      // 从最后一个色票之后到右边界的固定占用
-    int  visiblePresetCount() const;     // 实际显示的预设色票数量
-    int  visibleUserCount() const;       // 实际显示的"我的主题"色票数量
-
-    // 宽度装不下全部预设色票时，在可见色票右侧显示一个"…"展开按钮，
-    //   点开是全部官方预设的菜单 —— 保证任何宽度下都能选到每一个预设（bug3）。
-    //   三个函数共用 presetStartX() / presetAvailWidth()，避免各处口径漂移。
-    int  presetStartX() const;
-    int  presetAvailWidth() const;
-    bool presetOverflowVisible() const;
-    juce::Rectangle<int> overflowButtonBounds() const;
+    int swatchAt (juce::Point<int>) const;
     void showPresetOverflowMenu();
-
-    Hit hoverHit_;
-    int  scrollX_ = 0;
-    int  libToken_ = 0;
-    std::vector<juce::Colour> userSwatchCache_;
-    void rebuildUserSwatchCache();
-
-    struct MetricsCache
-    {
-        bool         valid         = false;
-        int          barW          = -1;
-        int          barH          = -1;
-        int          libSize       = -1;
-        juce::uint32 appGen        = 0;
-        juce::uint32 fontGen       = 0;
-        juce::uint32 langGen       = 0;
-        int          reservedTailW = 0;
-        int          visPresets    = 0;
-        int          visUsers      = 0;
-        bool         overflowVis   = false;
-    };
-    mutable MetricsCache metricsCache_;
-    const MetricsCache& ensureMetrics() const;
+    juce::Rectangle<int> chip_, label_, name_;
+    std::array<juce::Rectangle<int>, 12> swatches_;
+    int swatchCount_ = 0;
+    int hoverHit_ = -2;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ThemeSwatchBar)
 };
@@ -1113,6 +1066,14 @@ public:
     bool isChromeVisible() const noexcept { return chromeVisible; }
     bool isPureMeterMode() const noexcept { return pureMeterMode_; }
     bool isGridOverlayVisible() const noexcept { return gridOverlayVisible; }
+    void setGridOverlayVisible (bool visible);
+    int getToolbarHeightPx() const;
+    bool dismissAudioPanel();
+    void toggleFocusMode() { if (hideBtn.onClick) hideBtn.onClick(); }
+    void openBackdropMenu (juce::Component& anchor) { themeBar.showStyleOptions (&anchor); }
+    void showStyleOptionsAt (juce::Component& anchor) { themeBar.showStyleOptions (&anchor, true); }
+    juce::String getMeasuredFpsDisplay() const { return fpsLabel.getText(); }
+    std::function<void(juce::Component&)> onSettingsRequested;
     bool isToolbarShown()  const noexcept { return ! minimalMode_ && (chromeVisible || toolbarOverlayRevealed); }
 
     // 极简模式（milkdrop-only 插件变体）：隐藏底部 toolbar、canvas 满铺。
@@ -1183,7 +1144,6 @@ public:
     juce::ComboBox&   getLayoutPresetDropdownForTest() noexcept { return layoutPresetBox; }
     y2k::ui::PresetAccordionState buildPresetAccordionStateForTest() const { return buildPresetAccordionState(); }
     bool isLayoutPresetControlEnabledForTest() const noexcept { return layoutPresetBox.isEnabled(); }
-    bool isGridButtonEnabledForTest() const noexcept { return gridBtn.isEnabled(); }
     bool isToolbarBackdropVisibleForTest() const noexcept { return toolbarBackdrop != nullptr && toolbarBackdrop->isVisible(); }
 
     // v2.8.2：Hide 态悬停浮层。
@@ -1525,6 +1485,7 @@ public:
 
     // P06: Plain-language OBS Capture Help dialog callback (Standalone preset popup)
     std::function<void()> onOpenObsGuideClicked;
+    std::function<void()> onTitleBackdropRequested;
 
     // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenShareCardClicked;
@@ -1535,10 +1496,9 @@ public:
     // P08: WYSIWYG Beat Visual MV Exporter dialog callback (Standalone preset popup / canvas menu / system tray)
     std::function<void()> onOpenExportVideoClicked;
     juce::StringArray     getActiveModuleDisplayNames() const;
-    bool                  isOverflowShareCardButtonVisibleForTest() const noexcept { return shareCardBtn.isVisible(); }
-    juce::Rectangle<int>  getOverflowShareCardButtonBoundsForTest() const noexcept { return shareCardBtn.getBounds(); }
-    void                  setToolbarOverflowExpandedForTest (bool expanded) { setToolbarOverflowExpanded (expanded); }
-    void                  clickOverflowShareCardButtonForTest() { if (shareCardBtn.onClick) shareCardBtn.onClick(); }
+    juce::Rectangle<int>  getShareTriggerBounds() const noexcept;
+    juce::PopupMenu       buildFooterMenu (bool workshop, bool share, bool pluginView = false) const;
+    void                  performFooterAction (int id, juce::Component& anchor);
 
     // Single-Expand Accordion Preset Popup state builder & trigger (exposed for tests & UI)
     y2k::ui::PresetAccordionState buildPresetAccordionState() const;
@@ -1739,7 +1699,7 @@ public:
 private:
     static constexpr int gridSize       = 8;
     static constexpr int margin         = 0;   // 0 = 模块可以紧贴窗口边框
-    static constexpr int toolbarHeight  = 36;
+    static constexpr int toolbarHeight  = 46;
 
     // 极简模式（milkdrop-only 插件变体）：隐藏 toolbar、canvas 满铺。
     bool minimalMode_ = false;
@@ -1821,19 +1781,12 @@ private:
     juce::Array<AudioSourceItem>   audioSourceItems;
     juce::Label                    audioSourceLabel;    // "Source:" 前缀标签
 
-    // 信号源下拉在底部 toolbar 中的可见性。true = 显示（Standalone 默认）；
-    //   false = 插件模式下隐藏整个 Source 区（下拉 + 标签 + 左侧分隔线）。
+    // 独立版显示音源与增益，插件版只显示增益。
     bool                           audioSourceUiVisible = true;
 
-    // 布局预设下拉在底部 toolbar 中的可见性。true = 显示（Standalone 默认）；
-    //   false = 插件模式下隐藏整个"布局预设"区（下拉 + Grid 按钮与之间的分隔线）。
+    // 内置预设只在独立版显示，插件保留本地保存和读取。
     bool                           layoutPresetUiVisible = true;
 
-    // Save/Load 两个按钮的独立可见性（与布局预设下拉解耦）。true = 显示（默认）。
-    //   · Standalone 下两者均 true，按钮紧贴下拉框左侧。
-    //   · VST3/AU 插件模式下，Editor 构造里会 setLayoutPresetUiVisible(false) 隐藏下拉，
-    //     但保留 saveLoadUiVisible=true，让两个按钮独立贴在 Grid 按钮左侧显示 ——
-    //     用于在 DAW 中把当前插件状态另存为 .settings 文件 / 从文件加载布局。
     bool                           saveLoadUiVisible     = true;
     bool                           workshopUiVisible     = false;
 
@@ -1841,8 +1794,13 @@ private:
 
     // 右下角的 Hide/Show 按钮（隐藏白色底框 + 控制区）
     HideChromeButton hideBtn;
-    juce::TextButton toolbarOverflowBtn; // 工具栏宽度不足时显示"More"，展开二级控制区
-    juce::TextButton shareCardBtn;       // P09：展开 More 二级控制区时直达 3 秒桌搭分享卡
+    struct FooterActionButton : public juce::TextButton
+    {
+        void paintButton (juce::Graphics&, bool, bool) override;
+    };
+    FooterActionButton toolbarOverflowBtn, shareCardBtn, workshopBtn_, pluginViewBtn_;
+    void showFooterActions (juce::Component&, bool workshop, bool share, bool pluginView);
+    void layoutFooter();
     bool             chromeVisible = true;
     bool             pureMeterMode_ = false; // 纯仪表隐藏模式：隐藏所有模块抬头/外框并锁定模块大小
 
@@ -1856,10 +1814,7 @@ private:
     bool             toolbarOverlayRevealed = false;
     bool             cornerShowRevealed_    = false;
     juce::uint32     lastPureMeterMenuMs_   = 0;
-    bool             toolbarOverflowCollapsed = false;
-    bool             toolbarOverflowExpanded  = false;
     juce::Rectangle<int> overlayPassThroughRect;
-    juce::Rectangle<int> toolbarOverflowPanelBounds;
 
     // 底部工具栏的背景板：绘制凸起面板 + 分隔线，并吞掉落在工具栏条带上的鼠标事件，
     //   防止点穿到下方模块。正常态与 Hide 浮层态只要工具栏可见即处于模块之上。
@@ -1871,18 +1826,7 @@ private:
     };
     std::unique_ptr<ToolbarOverlayBackdrop> toolbarBackdrop;
 
-    // 工具栏溢出展开区的背景板（位于主工具栏上方）
-    struct ToolbarOverflowBackdrop : public juce::Component
-    {
-        explicit ToolbarOverflowBackdrop (ModuleWorkspace& o) : owner (o) { setInterceptsMouseClicks (true, false); }
-        void paint (juce::Graphics& g) override;
-        ModuleWorkspace& owner;
-    };
-    std::unique_ptr<ToolbarOverflowBackdrop> toolbarOverflowBackdrop;
-
     void paintToolbarBackground (juce::Graphics& g, juce::Rectangle<int> tb);
-    void setToolbarOverflowExpanded (bool expanded);
-    void raiseToolbarOverflowPanel();
 
     // Chrome 切换过渡期标志（由 beginChromeTransition/endChromeTransition 设置）
     //   · true 期间，resized() 末尾的"模块越界 clamp"会被跳过，
@@ -1926,7 +1870,19 @@ private:
     std::unique_ptr<juce::LookAndFeel> fpsMiniLnf;
 
     // 输入增益：gain 按钮（位于 hide 左侧）+ 上方弹出控制条
-    juce::TextButton gainBtn;
+    struct AudioButton final : juce::TextButton
+    {
+        explicit AudioButton (ModuleWorkspace& parent) : owner (parent) {}
+        void paintButton (juce::Graphics&, bool, bool) override;
+        ModuleWorkspace& owner;
+    };
+    AudioButton      gainBtn { *this };
+    juce::String selectedSourceLabel() const;
+    juce::String gainReadout() const;
+    void refreshAudioReadout();
+    void requestAudioSource (const juce::String& id);
+    void showAppSources (juce::Component& anchor);
+    void positionAudioPanel();
     juce::Slider     gainSlider;
     bool             gainPopupVisible = false;
     float            inputGainDb      = 0.0f;
@@ -1949,18 +1905,27 @@ private:
     //   · 改为子组件后，层级由 z-order 保证，常驻态 / Hide 浮层态行为一致。
     struct GainPopupBackdrop : public juce::Component
     {
-        explicit GainPopupBackdrop (ModuleWorkspace& o) : owner (o)
-        {
-            // 不拦截鼠标：点击落在底板上时应冒泡给 workspace（等同"点外部关闭"）
-            setInterceptsMouseClicks (false, false);
-        }
+        explicit GainPopupBackdrop (ModuleWorkspace&);
         void paint (juce::Graphics& g) override;
+        void resized() override;
+        bool keyPressed (const juce::KeyPress&) override;
+        int desiredHeight() const;
+        void sync();
+        struct Choice : public juce::TextButton
+        {
+            void paintButton (juce::Graphics&, bool, bool) override;
+            juce::String label, detail;
+        };
+        Choice outputBtn, micBtn, appsBtn;
+        juce::TextButton closeBtn, resetBtn, permissionsBtn, retryBtn;
+        juce::Rectangle<int> gainRow, meterRow, sourceHint;
+        bool external = false;
         ModuleWorkspace& owner;
     };
     std::unique_ptr<GainPopupBackdrop> gainPopupBackdrop;
 
     // 弹窗底板矩形（含右侧数值区），供 resized() 与 setGainPopupVisible() 共用
-    juce::Rectangle<int> getGainPopupBounds() const;
+    void closeFloatingAudioPanel();
 
 public:
     // Hide 浮层态下 Editor 的 30Hz 悬停轮询需要知道"用户正按着 gain 滑块"或"调色工作台正展开"，
@@ -1977,10 +1942,12 @@ private:
     //   · 任何 mouseDown 若落点不在 gainSlider 的屏幕矩形内即关闭 popup
     //   · 关闭或析构时 detach，避免悬空回调
     // ------------------------------------------------------------
-    class GainPopupDismissListener : public juce::MouseListener
+    class GainPopupDismissListener : public juce::MouseListener, public juce::ComponentListener
     {
     public:
         explicit GainPopupDismissListener (ModuleWorkspace& ownerRef) : owner (ownerRef) {}
+        void componentMovedOrResized (juce::Component&, bool, bool) override;
+        void componentVisibilityChanged (juce::Component&) override;
         void mouseDown (const juce::MouseEvent& e) override;
     private:
         ModuleWorkspace& owner;
@@ -2020,10 +1987,7 @@ private:
     int          lastThemeLayoutBackdrop_ = -1;
     juce::uint32 lastThemeLayoutFontGen_  = 0;
 
-    // Grid 显示切换按钮（toolbar 中，位于 FPS 按钮左侧 / themeBar 右侧）
-    //   · 点击切换 gridOverlayVisible；paint() 会据此在 canvas 上绘制 8px 网格线
-    //   · 持久化到 layout tree，以便恢复上次打开时的状态
-    juce::TextButton gridBtn;
+    // Alignment lines are a persisted canvas preference, independent of snapping.
     bool             gridOverlayVisible = false;
 
     // P7 · 画布背景缓存（性能优化）：
@@ -2038,17 +2002,12 @@ private:
     mutable juce::uint32 dropHintLangGen_ = 0;
     mutable int          dropHintCachedW_ = 0;
 
-    // 统一预设下拉（位于语言切换按钮左侧，聚合本地预设保存/载入、Steam 创意工坊
-    // 分享/下载与内置一键布局列表）
-    //   · 样式：与 audioSourceBox 一致 —— PinkXP LookAndFeel 下的 ComboBox
-    //   · 内置布局选中后通过 onLayoutPresetChanged 通知 Editor 执行布局变更；
-    //     本地保存/载入弹 FileChooser；工坊两项分别触发 onWorkshopPublishClicked /
-    //     onWorkshopClicked。
-    // 统一预设按钮（保持既有 PinkXP ComboBox 外观与工具栏占位，点击时弹出单展开手风琴菜单）
+    // 预设：沿用 ComboBox 的键盘与辅助功能，按钮启动手风琴菜单。
     class AccordionTriggerBox final : public juce::ComboBox
     {
     public:
         std::function<void()> onShowAccordionPopup;
+        void paint (juce::Graphics&) override;
         void showPopup() override
         {
             if (onShowAccordionPopup)
@@ -2088,6 +2047,8 @@ private:
     static constexpr int kPresetActionRestorePrePreset = 1010;
     static constexpr int kPresetActionCopyShortCode    = 1011;
     static constexpr int kPresetActionPasteShortCode   = 1012;
+    static constexpr int kPresetActionAddModule        = 1013;
+    static constexpr int kPresetActionTitleBackdrop    = 1014;
     static constexpr int kPresetActionBackdropNormal       = 1020;
     static constexpr int kPresetActionBackdropGreenScreen  = 1021;
     static constexpr int kPresetActionBackdropTransparent  = 1022;
@@ -2126,6 +2087,15 @@ private:
     int              stickEdge      = 0;      // 0=顶(T), 1=底(B), 2=左(L), 3=右(R)
     bool             stickUiVisible = true;   // false = 插件宿主模式，整组不显示也不占位
 
+    class CanvasAddButton;
+    std::unique_ptr<CanvasAddButton> canvasAddButton_;
+    bool addMenuOpen_ = false, confirmOverlapOpen_ = false, canvasFileDrag_ = false;
+    bool canAddType (ModuleType t) const;
+    ModulePanel& insertModule (std::unique_ptr<ModulePanel> panel, bool autoPosition, bool floatIfRequired);
+    std::vector<juce::Rectangle<int>> canvasObstacles (bool forButton) const;
+    void layoutAddPreview (ModuleType t);
+    void commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected, bool confirmed,
+                          const std::function<void()>& onCancel);
     // 添加模块菜单（双击 / 右键空白区）hover 预览状态
     //   · 当用户在 PopupMenu 里悬停在某一模块名上时，在 canvas 的 hoverPreviewPos
     //     处绘制一个半透明的"模块占位框"（标题栏 + 模块名），给用户一个
@@ -2135,6 +2105,9 @@ private:
     // 兜底类型（菜单刚弹出、还没 hover 任何一项时用它算预览框尺寸）。
     ModuleType    hoverPreviewType   = ModuleType::spectrum;
     juce::Point<int> hoverPreviewPos { 0, 0 };
+    juce::Rectangle<int> hoverPreviewBounds_;
+    bool hoverOverlaps_ = false;
+    std::unordered_map<int, juce::Point<int>> hoverMinSize_;
 
     // hover 预览 —— 每个 ModuleType 缓存一张"空态快照"（含完整子组件），
     //   首次 hover 时通过 factory 创建临时 ModulePanel → createComponentSnapshot
@@ -2172,7 +2145,6 @@ private:
 
     // Toolbar 各控制区之间的竖线分隔符 X 坐标列表（由 resized() 统一写入，paint 时统一绘制）
     std::vector<int> toolbarDividerXs;
-    std::vector<int> overflowDividerXs;
 
     ModuleFactory factory;
     // 添加模块菜单里按本表顺序列出；**不在本表里的类型 = 产品里不可添加**。
@@ -2494,16 +2466,9 @@ private:
         bool         valid            = false;
         juce::uint32 appearanceGen    = 0;
         juce::uint32 fontGen          = 0;
-        int          btnW             = 0;
+        juce::uint32 langGen          = 0;
         int          btnH             = 0;
-        juce::String langCode;
-        juce::String sourceLabelText;
-        int          gridW = 0, gainW = 0, stickW = 0, focusW = 0, moreW = 0;
-        int          sourceLabelW     = 0;
-        int          fpsLabelW        = 0;
-        int          fpsBtnW          = 0;
-        int          shareCardBtnW    = 0;
-        int          wallpaperBtnW    = 0;
+        int          presetW = 0, shareW = 0, shopW = 0, viewW = 0;
     };
     ToolbarMetricsCache toolbarMetricsCache_;
 

@@ -14,6 +14,8 @@
 // 前向声明（把 ModuleWorkspace/ModulePanel/ModuleType 的头文件下沉到 .cpp，
 // 以规避 MSVC 多文件编译时 include guard 串扰的问题）
 class ModuleWorkspace;
+class WindowTools;
+class GlobalSettings;
 class ModulePanel;
 namespace PinkXP::Metal { class Glint; }
 enum class ModuleType;
@@ -830,6 +832,14 @@ private:
 
     // pimpl ：头里只用前向声明的指针，完整类型只在 .cpp 中可见
     std::unique_ptr<ModuleWorkspace> workspace;
+    std::unique_ptr<WindowTools> windowTools;
+    std::unique_ptr<GlobalSettings> globalSettings;
+    bool showTitleTrack = false, brandPressed = false;
+    juce::uint32 lastTitlePoll = 0;
+    void layoutTitleTools();
+    void refreshTitlePlayback();
+    bool compactWindowControls() const;
+    juce::Rectangle<int> getBrandHotspot() const;
 
     // 主题变更订阅 token
     int themeSubToken = 0;

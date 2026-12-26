@@ -47,6 +47,23 @@ struct SystemMediaSnapshot
     uint32_t     artworkGen      = 0;
     juce::Image  artwork;        // 严格 juce::SoftwareImageType（零 Direct2D）
     uint32_t     serial          = 0;
+    // A session, not an application: two browser tabs may have the same app ID.
+    // canControl applies to the current direction (Pause or Resume) only.
+    uint64_t     sessionId       = 0;
+    bool         canControl      = false;
+};
+
+// Unbound commands are the pre-existing Winamp transport. The title bar uses
+// a short-lived, directed request; never redirect it to a replacement session.
+struct TransportRequest
+{
+    TransportCommand command = TransportCommand::playPause;
+    uint64_t sessionId = 0;
+    bool wasPlaying = false;
+    juce::String sourceAppId, title, artist;
+    double expiresMs = 0.0;
+
+    bool matches (const SystemMediaSnapshot&) const;
 };
 
 // 将 Windows AUMID / macOS BundleID / 可执行名归一为友好的来源软件展示名
@@ -101,7 +118,7 @@ public:
     virtual ~IPlatformMediaBackend() = default;
     virtual void start (std::function<void (SystemMediaSnapshot)> onUpdate) = 0;
     virtual void stop() = 0;
-    virtual bool sendCommand (TransportCommand cmd) = 0;
+    virtual bool sendCommand (const TransportRequest&) = 0;
 };
 
 std::unique_ptr<IPlatformMediaBackend> createPlatformMediaBackend();
@@ -146,6 +163,7 @@ public:
 
     // 异步发送播放控制指令（不阻塞 UI 线程）
     bool playPause();
+    bool playPauseFor (const SystemMediaSnapshot& shown);
     bool nextTrack();
     bool previousTrack();
     bool sendCommand (TransportCommand cmd);

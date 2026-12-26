@@ -26,7 +26,7 @@ namespace PinkXP::Metal
     void drawDeckCaption (juce::Graphics&, Rect inset);
 
     void drawBar (juce::Graphics&, Rect, bool toolbar, float pointerX = -1.f,
-                  float phase = 0.f, int textWidth = 0);
+                  float phase = 0.f, int textWidth = 0, int decorationEnd = -1);
     juce::Colour textColour();
     void drawMark (juce::Graphics&, Rect);
     // Shared by toolbar measurement and painting. The rounded ends are

@@ -280,6 +280,9 @@ public:
                                                double elapsedSec);
     void         setShowCoverDeck (bool visible, bool recordUndo = false);
     bool         isCoverDeckVisible() const noexcept { return dockLayout_.isDeckVisible (y2k::winamp::DeckId::cover); }
+    y2k::media::SystemMediaSnapshot titlePlaybackSnapshot() const;
+    bool changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected);
+
     bool         tryGetPlayingLocalTrackForPet (juce::String& titleOut, juce::String& artistOut) const
     {
         if (engine_.getPlayState() != y2k::winamp::PlayState::playing)
@@ -593,6 +596,11 @@ private:
 
     // Engine, magnetic layout & skin state
     y2k::winamp::WinampAudioEngine              engine_;
+    inline static std::atomic<uint64_t> nextTitlePlayerId_ { 1 };
+    const uint64_t titlePlayerId_ = nextTitlePlayerId_.fetch_add (1);
+    int previousTitleIndex_ = -1;
+    y2k::winamp::PlayState previousTitleState_ = y2k::winamp::PlayState::stopped;
+    double lastTransportTime_ = 0.0;
     y2k::winamp::WinampDockLayout               dockLayout_;
     std::shared_ptr<y2k::winamp::WinampSkin>    skin_;
     std::unique_ptr<y2k::winamp::WmpSkinRuntime> wmpRuntime_;

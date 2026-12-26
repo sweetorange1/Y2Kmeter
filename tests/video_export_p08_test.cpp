@@ -756,18 +756,16 @@ void testDialogEditorWiringAndI18n()
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
         const int modsBefore = ed->getWorkspace()->getNumModules();
 
-        // PresetAccordionPopup utility item check & action triggers Export Video dialog
-        const auto acc = ed->getWorkspace()->buildPresetAccordionState();
-        int presetExportActionId = 0;
-        for (const auto& u : acc.utilityItems)
+        const auto menu = ed->getWorkspace()->buildFooterMenu (false, true);
+        juce::PopupMenu::MenuItemIterator it (menu, true);
+        int exportId = 0;
+        while (it.next())
+            if (it.getItem().text == y2k::tr ("Export Video (MP4)...")) exportId = it.getItem().itemID;
+        auto* share = ed->getWorkspace()->findChildWithID ("footer-share");
+        const bool hasExport = exportId > 0 && share != nullptr && share->isVisible();
+        if (hasExport)
         {
-            if (u.label.contains (juce::String::fromUTF8 ("\xe5\xaf\xbc\xe5\x87\xba\xe9\x9f\xb3\xe4\xb9\x90\xe8\xa7\x86\xe9\xa2\x91")))
-                presetExportActionId = u.id;
-        }
-        const bool hasPresetExport = (presetExportActionId > 0);
-        if (hasPresetExport)
-        {
-            ed->getWorkspace()->handlePresetAccordionAction (presetExportActionId);
+            ed->getWorkspace()->performFooterAction (exportId, *share);
            #if JUCE_WINDOWS
             for (int r = 0; r < 8 && ! ed->isExportVideoDialogOpen(); ++r)
             {
@@ -780,21 +778,16 @@ void testDialogEditorWiringAndI18n()
                 }
                 juce::Thread::sleep (2);
             }
-           #else
-            if (ed->getWorkspace()->onOpenExportVideoClicked)
-                ed->getWorkspace()->onOpenExportVideoClicked();
            #endif
         }
         const bool opened = ed->isExportVideoDialogOpen();
         ed->closeExportVideoDialog();
         const bool closed = ! ed->isExportVideoDialogOpen();
 
-        // Onboarding exportVideo spotlight targets the Presets dropdown (layoutPresetBox)
-        const auto presetTriggerRc = ed->getWorkspace()->getPresetTriggerBounds();
+        const auto shareTriggerRc = ed->getWorkspace()->getShareTriggerBounds();
         const auto exportSpotRc    = ed->getWorkspace()->getOnboardingSpotlightBounds (
             ModuleWorkspace::OnboardingSpotlightTarget::exportVideo);
-        const bool spotlightTargetsPresets = ! presetTriggerRc.isEmpty()
-                                          && exportSpotRc.contains (presetTriggerRc);
+        const bool spotlightTargetsShare = ! shareTriggerRc.isEmpty() && exportSpotRc.contains (shareTriggerRc);
 
         const bool zeroMutation = (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight)
                                && (PinkXP::getCurrentSkin() == PinkXP::SkinId::crt)
@@ -804,8 +797,8 @@ void testDialogEditorWiringAndI18n()
         const bool cliOk = y2k::standalone::hasTestExportVideoCliArg ("--test-export-video")
                         && y2k::standalone::extractTestExportVideoOutDirCliArg ("--test-export-video-out=C:\\tmp\\p08") == "C:\\tmp\\p08";
 
-        check (hasPresetExport && opened && closed && spotlightTargetsPresets && zeroMutation && cliOk,
-               "T5.5 PluginEditor P08 entry points (Preset popup, onboarding spotlight, CLI) & zero live state mutation");
+        check (hasExport && opened && closed && spotlightTargetsShare && zeroMutation && cliOk,
+               "T5.5 Export entry points (Share, onboarding spotlight, CLI) preserve live state");
 
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);

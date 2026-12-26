@@ -16,6 +16,7 @@
 #include "PluginProcessor.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/WindowTools.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/WinampModule.h"
 
@@ -112,23 +113,54 @@ void buildRichTestLayout (ModuleWorkspace& ws)
         return m;
     };
 
-    // Full-coverage 2-row meter dashboard inside 1120x618 canvas
-    addAt (ModuleType::spectrum,     8,   8,  544, 304);
-    addAt (ModuleType::oscilloscope, 560, 8,  320, 304);
-    addAt (ModuleType::loudness,     888, 8,  224, 304);
-    addAt (ModuleType::vuMeter,      8,   320, 304, 288);
-    addAt (ModuleType::tempoKey,     320, 320, 264, 288);
-    addAt (ModuleType::recorder,     592, 320, 224, 288);
-    addAt (ModuleType::utility,      824, 320, 288, 288);
+    const auto canvas = ws.getCanvasArea();
+    constexpr int gap = ModuleWorkspace::getGridSize();
+    const int rows = canvas.getHeight() - 3 * gap;
+    const int h1 = (rows / 2 / gap) * gap;
+    const int h2 = ((rows - h1) / gap) * gap;
+    const int y2 = 2 * gap + h1;
+    addAt (ModuleType::spectrum,     8,   gap, 544, h1);
+    addAt (ModuleType::oscilloscope, 560, gap, 320, h1);
+    addAt (ModuleType::loudness,     888, gap, 224, h1);
+    addAt (ModuleType::vuMeter,      8,   y2, 304, h2);
+    addAt (ModuleType::tempoKey,     320, y2, 264, h2);
+    addAt (ModuleType::recorder,     592, y2, 224, h2);
+    addAt (ModuleType::utility,      824, y2, 288, h2);
+    for (int i = 0; i < ws.getNumModules(); ++i)
+        check (canvas.contains (ws.getModule (i)->getBounds()), "Baseline meter is inside the available canvas");
 }
 
-void clickHideButton (ModuleWorkspace& ws)
+void clickFocusControl (ModuleWorkspace& ws)
 {
-    auto& btn = ws.getHideButtonForTest();
-    juce::Component& comp = btn;
+    if (! ws.isPureMeterMode() && ws.isPluginHostMode())
+    {
+        // Plugin hosts do not have a custom title bar. Exercise the same
+        // menu and dispatch path as the plugin's visible View button.
+        auto* anchor = dynamic_cast<juce::Button*> (ws.findChildWithID ("footer-view"));
+        const auto menu = ws.buildFooterMenu (false, false, true);
+        juce::PopupMenu::MenuItemIterator it (menu, true);
+        int action = 0;
+        while (it.next())
+            if (it.getItem().isEnabled && it.getItem().text == y2k::tr ("Focus"))
+                action = it.getItem().itemID;
+        check (anchor && anchor->isVisible() && anchor->onClick && action > 0, "Plugin View menu offers Focus");
+        if (anchor && action > 0) ws.performFooterAction (action, *anchor);
+        return;
+    }
+    juce::Button* target = nullptr;
+    if (ws.isPureMeterMode())
+        target = &ws.getHideButtonForTest();
+    else if (auto* editor = ws.findParentComponentOfClass<Y2KmeterAudioProcessorEditor>())
+        for (auto* child : editor->getChildren())
+            if (auto* header = dynamic_cast<WindowTools*> (child))
+                target = dynamic_cast<juce::Button*> (&header->anchor (WindowTools::focus));
+    check (target && target->isVisible() && target->isEnabled() && !target->getBounds().isEmpty(),
+           "Focus entry or corner Show is a visible, enabled button");
+    if (! target) return;
+    juce::Component& comp = *target;
     auto src = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
-    const juce::Point<float> pt ((float) (btn.getWidth() / 2), (float) (btn.getHeight() / 2));
+    const juce::Point<float> pt = comp.getLocalBounds().getCentre().toFloat();
     const juce::ModifierKeys leftDown (juce::ModifierKeys::leftButtonModifier);
 
     comp.mouseDown (juce::MouseEvent (src, pt, leftDown, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -294,8 +326,9 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
            "T1.1 Before Hide: all 7 modules have title bars, close buttons, and inset content bounds");
     check (ed->isChromeVisible() && ! ws->isPureMeterMode() && ! ws->isLayoutLocked()
                && ! ed->isUserResizeGateBlockedForTest()
-               && ws->isLayoutPresetControlEnabledForTest() && ws->isGridButtonEnabledForTest(),
-           "T1.2 Before Hide: normal chrome visible, unlocked, preset/grid controls enabled");
+               && ws->isLayoutPresetControlEnabledForTest() && ! ws->getHideButtonForTest().isVisible(),
+           "T1.2 Before Focus: normal controls available and no duplicate footer focus button");
+    const bool guidesBeforeFocus = ws->isGridOverlayVisible();
 
     // Open a module's control drawer before clicking Hide to verify auto-close
     auto* specMod = ws->getModule (0);
@@ -317,8 +350,8 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     if (specMod != nullptr && specMod->hasControlPanel())
         specMod->setControlPanelOpen (true);
 
-    // Click the rightmost Hide button (real mouseDown + mouseUp on HideChromeButton)!
-    clickHideButton (*ws);
+    // Real mouseDown + mouseUp on the title Focus button.
+    clickFocusControl (*ws);
 
     check (! ed->isChromeVisible()
                && ws->isPureMeterMode()
@@ -336,11 +369,12 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     check (ws->getLastToastText().isNotEmpty(),
            "T1.4b Manual Hide click shows intuitive exit hint toast",
            ws->getLastToastText());
+    ws->setGridOverlayVisible (! guidesBeforeFocus);
     check (ws->getHideButtonForTest().getButtonText() == "Show"
                && ws->getHideButtonForTest().isPureMeterActive()
                && ! ws->isLayoutPresetControlEnabledForTest()
-               && ! ws->isGridButtonEnabledForTest(),
-           "T1.5 After Hide click: Show button accented & layout-mutating toolbar controls disabled");
+               && ws->isGridOverlayVisible() == guidesBeforeFocus,
+           "T1.5 Focus prevents preset and alignment guide changes");
     check (specMod != nullptr && ! specMod->isControlPanelOpen(),
            "T1.6 After Hide click: previously open control drawer automatically dismissed");
     if (specMod != nullptr)
@@ -353,7 +387,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     check (topWin->getBounds() == windowBoundsBeforeHide
                && ed->getBounds() == editorBoundsBeforeHide
                && ws->getCanvasArea().getHeight() > normalCanvasBeforeHide.getHeight(),
-           "T1.4c Fixed window size: Hide Mode keeps top-level window & editor bounds 100% unchanged while canvas absorbs freed 62px",
+           "T1.4c Fixed window size: Focus preserves the window and editor while the canvas absorbs freed space",
            "winBefore=" + windowBoundsBeforeHide.toString() + " winAfter=" + topWin->getBounds().toString()
                + " normalCanvasH=" + juce::String (normalCanvasBeforeHide.getHeight())
                + " hideCanvasH=" + juce::String (ws->getCanvasArea().getHeight()));
@@ -375,7 +409,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                      && m->getX() == base.getX()
                      && m->getWidth() == base.getWidth()
                      && m->getHeight() > base.getHeight()
-                     && m->getBottom() <= hideCanvasNow.getBottom()
+                     && hideCanvasNow.contains (m->getBounds())
                      && m->getContentBounds().getHeight() > baselineContent[(size_t) i].getHeight();
         if (! ok)
         {
@@ -692,7 +726,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     // Reveal corner Show button and click it to restore normal mode!
     const auto windowBoundsBeforeShow = topWin->getBounds();
     ws->setCornerShowButtonRevealed (true);
-    clickHideButton (*ws);
+    clickFocusControl (*ws);
 
     check (ed->isChromeVisible()
                && ! ws->isPureMeterMode()
@@ -708,8 +742,8 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                && ws->getHideButtonForTest().getButtonText() == "Focus"
                && ! ws->getHideButtonForTest().isPureMeterActive()
                && ws->isLayoutPresetControlEnabledForTest()
-               && ws->isGridButtonEnabledForTest(),
-           "T1.13 After corner Show click: normal chrome, unlocked layout, unchanged window bounds, Hide button & toolbar controls restored",
+               && ! ws->getHideButtonForTest().isVisible() && ws->isGridOverlayVisible() == guidesBeforeFocus,
+           "T1.13 After corner Show click: normal chrome, unlocked layout, unchanged guides and window bounds",
            "winBeforeShow=" + windowBoundsBeforeShow.toString() + " winAfter=" + topWin->getBounds().toString()
                + " edBefore=" + editorBoundsBeforeHide.toString() + " edAfter=" + ed->getBounds().toString());
 
@@ -839,6 +873,83 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     topWin.reset();
 }
 
+void testLegacyDashboardRestore()
+{
+    ScopedStandaloneWrapper standalone;
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    Y2KmeterAudioProcessor proc;
+    proc.setTutorialCompleted (true);
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> editor (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (! editor || ! editor->getWorkspace()) { check (false, "Legacy editor construction"); return; }
+    auto& ws = *editor->getWorkspace();
+    editor->setSize (1120, 680);
+    editor->setVisible (true);
+    editor->resized();
+    ws.clearAllModules();
+    ws.setLayoutLocked (false);
+
+    // The original seven-panel fixture from before the title/footer redesign.
+    // Preserve its exact coordinates and serialize through the real module factory.
+    using Rect = juce::Rectangle<int>;
+    struct Slot { ModuleType type; Rect bounds; };
+    const Slot legacy[] = {
+        { ModuleType::spectrum,     {   8,   8, 544, 304 } },
+        { ModuleType::oscilloscope, { 560,   8, 320, 304 } },
+        { ModuleType::loudness,     { 888,   8, 224, 304 } },
+        { ModuleType::vuMeter,      {   8, 320, 304, 288 } },
+        { ModuleType::tempoKey,     { 320, 320, 264, 288 } },
+        { ModuleType::recorder,     { 592, 320, 224, 288 } },
+        { ModuleType::utility,      { 824, 320, 288, 288 } },
+    };
+    ws.setSize (1120, 618 + ws.getToolbarHeightPx());
+    check (ws.getCanvasArea() == Rect (1120, 618), "Legacy fixture uses the original 1120x618 canvas");
+    for (const auto& slot : legacy)
+    {
+        auto* m = ws.addModuleByType (slot.type);
+        if (! m) { check (false, "Legacy module construction"); return; }
+        m->setBounds (slot.bounds);
+    }
+    const auto tree = ws.saveLayoutTree();
+    bool unchanged = tree.getNumChildren() == 7;
+    for (int i = 0; unchanged && i < 7; ++i)
+    {
+        auto node = tree.getChild (i);
+        unchanged = node.hasType ("Module")
+            && Rect ((int) node["x"], (int) node["y"], (int) node["w"], (int) node["h"]) == legacy[i].bounds;
+    }
+    check (unchanged, "Legacy XML preserves all seven original rectangles through y=608");
+    ws.clearAllModules();
+    editor->beginStartupWindowRestore();
+    editor->resized();
+    const bool loaded = ws.loadLayoutFromXml (tree.toXmlString());
+    editor->endStartupWindowRestore();
+    const auto canvas = ws.getCanvasArea();
+    check (loaded && ! ws.isStartupRestorePending() && ws.getNumModules() == 7
+           && canvas.getWidth() == 1120 && canvas.getHeight() < 608,
+           "Legacy startup restores all modules into the shorter 1120x680 editor", canvas.toString());
+    if (ws.getNumModules() != 7) return;
+    std::vector<Rect> restored;
+    for (int i = 0; i < 7; ++i)
+    {
+        const auto* m = ws.getModule (i);
+        const auto r = m->getBounds();
+        check (m->getModuleType() == legacy[i].type && ! r.isEmpty() && canvas.contains (r),
+               "Legacy meter fits above the footer", "index=" + juce::String (i) + " bounds=" + r.toString());
+        for (const auto& prior : restored)
+            check (! r.intersects (prior), "Legacy dashboard preserves non-overlapping meters");
+        restored.push_back (r);
+    }
+    clickFocusControl (ws);
+    check (ws.isPureMeterMode(), "Legacy dashboard enters Focus");
+    ws.setCornerShowButtonRevealed (true);
+    clickFocusControl (ws);
+    bool stable = ! ws.isPureMeterMode() && ws.getCanvasArea() == canvas && ws.getNumModules() == 7;
+    for (int i = 0; stable && i < 7; ++i)
+        stable = ws.getModule (i)->getBounds() == restored[(size_t) i];
+    check (stable, "Focus and back preserve the migrated rectangles exactly");
+}
+
 void testVst3PluginHostPureMeterHide()
 {
     ScopedVst3Wrapper vst3;
@@ -859,7 +970,7 @@ void testVst3PluginHostPureMeterHide()
         return;
 
     const auto origBounds = mod->getBounds();
-    clickHideButton (*ws);
+    clickFocusControl (*ws);
 
     check (! ed->isChromeVisible()
                && ws->isPureMeterMode()
@@ -902,9 +1013,9 @@ void testVst3PluginHostPureMeterHide()
            "T2.3d VST3 Esc immediately exits Focus Mode");
 
     // Re-enter and exit via bottom-right corner Show button
-    clickHideButton (*ws);
+    clickFocusControl (*ws);
     ws->setCornerShowButtonRevealed (true);
-    clickHideButton (*ws);
+    clickFocusControl (*ws);
     check (ed->isChromeVisible() && ! ws->isLayoutLocked() && ! mod->isMeterOnlyMode()
                && ! mod->getTitleBarBoundsForTest().isEmpty()
                && mod->getBounds() == origBounds,
@@ -999,6 +1110,7 @@ int main (int argc, char** argv)
     }
 
     testStandalonePureMeterHide (shotDir);
+    testLegacyDashboardRestore();
     testVst3PluginHostPureMeterHide();
     testOfflineExportChromeIsolation();
     testI18nTranslations();

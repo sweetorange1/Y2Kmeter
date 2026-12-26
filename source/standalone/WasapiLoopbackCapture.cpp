@@ -1500,6 +1500,7 @@ void WasapiLoopbackCapture::runProcessCapture (std::uint64_t       gen,
             if (error.isEmpty())
             {
                 everConnectedOrWaited = true;
+                waitingForTargetGen_.store (0, std::memory_order_release);
 
                 TargetWatch watch (pid, targetExe);
                 pumpCapture (stream.capture.Get(),
@@ -1522,6 +1523,7 @@ void WasapiLoopbackCapture::runProcessCapture (std::uint64_t       gen,
         }
 
         // 目标没在运行（或刚退出）：进入等待期并持续补静音，每 1 秒重试解析，stopEvent 0 ms 打断
+        waitingForTargetGen_.store (gen, std::memory_order_release);
         everConnectedOrWaited = true;
         if (! waitInterruptibleMs (stopEvt, shouldAbort, 1000, &sink, sampleRate, 2))
             return;

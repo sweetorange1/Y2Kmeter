@@ -24,6 +24,7 @@
 #include "source/standalone/WindowsWallpaperHost.h"
 #include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/WindowTools.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/WinampModule.h"
 
@@ -1228,7 +1229,7 @@ int main (int argc, char* argv[])
                && phosHalfPx.getRed() > phosPx.getRed(),
                "T10.1b VHS Tape Bleed, Theme Duotone, Phosphor Terminal, and Filter Intensity blend render accurately");
 
-        // T10.2: Toolbar [Stick] [Wallpaper] [Layout Preset v] ordering & Backdrop Mode decoupling
+        // T10.2: title tools, footer preset and Backdrop Mode redirection
         {
             ScopedStandaloneWrapper standaloneScope;
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
@@ -1253,49 +1254,41 @@ int main (int argc, char* argv[])
                 ed->resized();
 
                #if JUCE_WINDOWS
-                auto& stickBtn  = ws->getStickButtonForTest();
-                auto& wpBtn     = ws->getWallpaperButtonForTest();
+                WindowTools* header = nullptr;
+                for (auto* child : ed->getChildren())
+                    if (auto* tools = dynamic_cast<WindowTools*> (child)) header = tools;
                 auto& presetBox = ws->getLayoutPresetDropdownForTest();
-
-                check (stickBtn.isVisible() && wpBtn.isVisible() && presetBox.isVisible()
-                       && stickBtn.getRight() <= wpBtn.getX()
-                       && wpBtn.getRight() <= presetBox.getX(),
-                       "T10.2a Bottom toolbar places [Wallpaper] button strictly between [Stick] and [Layout Preset] dropdown",
-                       "stick=" + stickBtn.getBounds().toString()
-                       + " wp=" + wpBtn.getBounds().toString()
-                       + " preset=" + presetBox.getBounds().toString());
-
-                if (wpBtn.onClick)
-                    wpBtn.onClick();
+                auto* stickBtn = header ? &header->anchor (WindowTools::stick) : nullptr;
+                auto* wpBtn = header ? dynamic_cast<juce::Button*> (&header->anchor (WindowTools::wallpaper)) : nullptr;
+                check (stickBtn && wpBtn && stickBtn->isVisible() && wpBtn->isVisible()
+                       && stickBtn->getRight() <= wpBtn->getX() && presetBox.isVisible()
+                       && ! ws->getStickButtonForTest().isVisible() && ! ws->getWallpaperButtonForTest().isVisible(),
+                       "T10.2a Stick and Wallpaper are in the header, Presets remains in the footer");
+                if (wpBtn && wpBtn->onClick)
+                    wpBtn->onClick();
                 check (requestCount == 1 && requestedValue,
-                       "T10.2b Clicking bottom toolbar [Wallpaper] button triggers immediate enter-wallpaper request");
+                       "T10.2b Title wallpaper button calls the fake host exactly once");
                #endif
 
                 const auto prevLang = y2k::i18n::getCurrentLanguageCode();
                 y2k::i18n::setLanguage ("zh-CN");
-                const auto accState = ws->buildPresetAccordionStateForTest();
-                bool hasAnyWallpaperInBackdrop = false;
-                for (const auto& item : accState.backdropItems)
-                {
-                    if (item.label.containsIgnoreCase ("Wallpaper")
-                        || item.searchKeywords.containsIgnoreCase ("wallpaper"))
-                        hasAnyWallpaperInBackdrop = true;
-                }
-                const auto expectedDefaultBd = juce::String::fromUTF8 ("\xe9\xbb\x98\xe8\xae\xa4\xe8\x83\x8c\xe6\x99\xaf\xe6\xa8\xa1\xe5\xbc\x8f"); // 默认背景模式
-                const auto expectedBdOpts    = juce::String::fromUTF8 ("\xe9\x80\x8f\xe6\x98\x8e/\xe7\xbb\xbf\xe5\xb9\x95\xe9\x80\x89\xe9\xa1\xb9"); // 透明/绿幕选项
+                auto accState = ws->buildPresetAccordionStateForTest();
                 juce::PopupMenu bdOptsMenu;
                 y2k::ui::populateBackdropVisibilityMenu (bdOptsMenu, 200);
-
-                check (accState.backdropItems.size() == 5
-                       && ! hasAnyWallpaperInBackdrop
-                       && accState.backdropItems[0].label == expectedDefaultBd
-                       && accState.backdropItems[4].label == expectedBdOpts
+                bool matched = true;
+                for (auto term : { juce::String::fromUTF8 ("绿幕"), juce::String::fromUTF8 ("透明"),
+                                   juce::String::fromUTF8 ("穿底") })
+                {
+                    accState.setSearchQuery (term);
+                    const auto rows = accState.buildVisibleRows();
+                    matched = matched && ! rows.empty() && rows.front().enabled
+                        && rows.front().actionId == accState.backdropSearchLink.id;
+                }
+                check (accState.backdropItems.empty() && matched && accState.backdropSearchLink.id > 0
+                       && ! accState.backdropSearchLink.searchKeywords.containsIgnoreCase ("wallpaper")
                        && bdOptsMenu.getNumItems() >= 10,
-                       "T10.2c Backdrop Mode uses 'Default Backdrop Mode', adds 'Transparent / Green Screen Options' (with Opacity inside), and has 0 Wallpaper items",
-                       "count=" + juce::String ((int) accState.backdropItems.size())
-                       + " first=" + (accState.backdropItems.empty() ? juce::String() : accState.backdropItems[0].label)
-                       + " last=" + (accState.backdropItems.empty() ? juce::String() : accState.backdropItems.back().label)
-                       + " menuItems=" + juce::String (bdOptsMenu.getNumItems()));
+                       "T10.2c Chinese legacy search routes to the title backdrop tool, with wallpaper separate",
+                       "menuItems=" + juce::String (bdOptsMenu.getNumItems()));
                 if (prevLang.isNotEmpty())
                     y2k::i18n::setLanguage (prevLang);
             }
@@ -1600,7 +1593,11 @@ int main (int argc, char* argv[])
             auto* ws = ed != nullptr ? ed->getWorkspace() : nullptr;
             if (ws != nullptr)
             {
+                // An owner without a title tool keeps the inline backdrop flyout.
+                const auto titleHandler = ws->onTitleBackdropRequested;
+                ws->onTitleBackdropRequested = nullptr;
                 auto state = ws->buildPresetAccordionState();
+                ws->onTitleBackdropRequested = titleHandler;
                 int dispatchedAction = -1;
                 bool wasDismissed    = false;
                 y2k::ui::PresetAccordionPopup popup (

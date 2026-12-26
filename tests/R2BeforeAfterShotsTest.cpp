@@ -29,6 +29,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/GlobalSettings.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
@@ -884,10 +885,16 @@ void runFastRound2HermeticAssertions()
                 }
             }
         }
-        check (ws != nullptr && ! anyModuleOverlap
+        auto* palette = ws != nullptr ? ws->findChildWithID ("footer-palette") : nullptr;
+        auto* sound = ws != nullptr ? ws->findChildWithID ("source-gain") : nullptr;
+        check (ws != nullptr && ! anyModuleOverlap && palette != nullptr && sound != nullptr
+               && palette->isVisible() && sound->isVisible() && ws->getLayoutPresetDropdownForTest().isVisible()
                && ws->getPresetTriggerBounds().getWidth() > 20
+               && ws->getToolbarArea().contains (ws->getPresetTriggerBounds())
+               && palette->getRight() <= ws->getPresetTriggerBounds().getX()
+               && ws->getPresetTriggerBounds().getRight() <= sound->getX()
                && ws->isPresetRestoreBannerVisible(),
-               "R2-#17 Narrow 410x740 9:16 workspace resolves module overlaps & keeps [Preset] on primary bar");
+               "R2-#17 Narrow 410x740 desk fits modules and exposes Palette, Preset and audio together");
 
         VirtuPetModule vp (true);
         vp.restorePersistentState ("Kuchipatchi", 95.0f, 95.0f);
@@ -1935,14 +1942,16 @@ void runFastRound2HermeticAssertions()
             const char* kFullSurfaceKeys[] = {
                 "Overlay Visible Elements",
                 "Pick your desk in 5 seconds",
-                "Choose a starting workspace & tailored guide - switch anytime from Presets or Tray.",
+                "Choose Share > Export Video to render your meters and Track Card with an audio file.",
                 "Music & Desk Setup",
                 "Pixel Pet Companion",
                 "Pro Audio & Mixing",
                 "Skip (Keep Default)",
                 "Start Y2K Meter at login (can disable anytime in System Tray)",
                 "Show Utility Quick Switch Bar",
-                "System Output (Loopback)",
+                "System output",
+                "Source and gain",
+                "Meter gain",
                 "Frame rate cap",
                 "Show Hover Tips",
                 "Palette Studio",
@@ -2029,11 +2038,17 @@ void runFastRound2HermeticAssertions()
                 return true;
             };
 
-            // P11-C UI Dropdown verification: Toolbar + First-Run Onboarding Chooser + Coachmark + OBS Guide
-            bool dropdownsOk = true;
+            // P11-C UI Dropdown verification: Settings + Chooser + Coachmark + OBS Guide.
+            bool dropdownsOk = ws != nullptr;
             if (ws != nullptr)
             {
-                if (! verifyRepeatedPopupLifecycle (ws->getLanguageDropdownForTest(), "ja-JP", "es-ES"))
+                GlobalSettings settings (*ws, false, JucePlugin_VersionString);
+                auto* vp = findAccordionViewportRecursive (settings);
+                auto* form = vp != nullptr ? vp->getViewedComponent() : nullptr;
+                auto* language = form != nullptr ? dynamic_cast<juce::ComboBox*> (form->findChildWithID ("settings-language")) : nullptr;
+                if (language == nullptr || !language->isVisible() || language->getBounds().isEmpty()
+                    || ws->getLanguageDropdownForTest().isVisible()
+                    || !verifyRepeatedPopupLifecycle (*language, "ja-JP", "es-ES"))
                     dropdownsOk = false;
             }
             {
@@ -2078,7 +2093,7 @@ void runFastRound2HermeticAssertions()
             y2k::i18n::setLanguage (prevLang);
 
             check (y2k::ach::ids::kTotalAchievementCount == 19 && allLangsOk && dropdownsOk,
-                   "P11-A/C 19 Steam achievements, full 8-lang coverage & multi-click non-sticking dropdowns (toolbar + onboarding + OBS)",
+                   "P11-A/C 19 Steam achievements, full 8-lang coverage & multi-click non-sticking dropdowns (settings + onboarding + OBS)",
                    "langs=" + juce::String (y2k::i18n::getNumLanguages())
                    + " dropdowns=" + juce::String (dropdownsOk ? 1 : 0)
                    + (firstUntranslated.isNotEmpty() ? (" untranslated=" + firstUntranslated) : juce::String()));

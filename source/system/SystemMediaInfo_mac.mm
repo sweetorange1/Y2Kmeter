@@ -6,6 +6,7 @@
 #if defined(__APPLE__)
 
 #import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
 
 #include <atomic>
 #include <chrono>
@@ -19,14 +20,38 @@ namespace y2k::media
 
 namespace
 {
-    bool isBundleRunning (NSString* bundleId)
+    pid_t runningPid (NSString* bundleId)
     {
         @autoreleasepool
         {
             NSArray<NSRunningApplication*>* apps =
                 [NSRunningApplication runningApplicationsWithBundleIdentifier: bundleId];
-            return apps != nil && [apps count] > 0;
+            return apps != nil && [apps count] > 0 ? [[apps firstObject] processIdentifier] : 0;
         }
+    }
+
+    pid_t playerPid (const juce::String& appId)
+    {
+        if (appId == "com.spotify.client") return runningPid (@"com.spotify.client");
+        if (appId == "com.apple.Music") return runningPid (@"com.apple.Music");
+        return 0;
+    }
+
+    // A newly visible title bar must never open a system permission dialog
+    // in the background. Notifications still give us a read-only song title.
+    bool automationAllowed (pid_t pid)
+    {
+        if (pid == 0) return false;
+        if (@available (macOS 10.14, *))
+        {
+            AEAddressDesc target {};
+            if (AECreateDesc (typeKernelProcessID, &pid, sizeof (pid), &target) != noErr)
+                return false;
+            const auto status = AEDeterminePermissionToAutomateTarget (&target, typeWildCard, typeWildCard, false);
+            AEDisposeDesc (&target);
+            return status == noErr;
+        }
+        return true;
     }
 
     juce::String nsStringToJuce (id obj)
@@ -55,15 +80,13 @@ namespace
         args.add (script);
         if (! proc.start (args))
             return false;
+        if (! proc.waitForProcessToFinish (1200))
+        {
+            proc.kill();
+            return false;
+        }
         if (outStdout != nullptr)
-        {
             *outStdout = proc.readAllProcessOutput().trim();
-            proc.waitForProcessToFinish (1200);
-        }
-        else
-        {
-            proc.waitForProcessToFinish (1200);
-        }
         return proc.getExitCode() == 0;
     }
 
@@ -74,7 +97,10 @@ namespace
                                      SystemMediaSnapshot& outSnap)
     {
         // 单条受保护查询脚本：由调用方先验 NSRunningApplication 确认已运行，绝不拉起未开播放器
+        const auto pid = playerPid (bundleId);
+        if (! automationAllowed (pid)) return false;
         const juce::String script =
+            "if application \"" + juce::String (appName) + "\" is not running then return \"\"\n"
             "tell application \"" + juce::String (appName) + "\"\n"
             "  set st to (player state as string)\n"
             "  if st is \"playing\" or st is \"paused\" then\n"
@@ -89,7 +115,7 @@ namespace
             "return \"\"";
 
         juce::String output;
-        if (! runOsascriptCommand (script, &output) || output.isEmpty())
+        if (! runOsascriptCommand (script, &output) || output.isEmpty() || pid != playerPid (bundleId))
             return false;
 
         juce::StringArray parts;
@@ -110,6 +136,8 @@ namespace
         outSnap.album           = parts[3].trim();
         outSnap.playing         = (stLower == "playing");
         outSnap.active          = outSnap.title.isNotEmpty();
+        outSnap.sessionId       = static_cast<uint64_t> (pid);
+        outSnap.canControl      = outSnap.active;
 
         const double durRaw = parts[4].trim().getDoubleValue();
         outSnap.durationSec = (durationInMs && durRaw > 1000.0) ? (durRaw * 0.001) : juce::jmax (0.0, durRaw);
@@ -177,7 +205,7 @@ namespace
             }
         }
 
-        bool sendCommand (TransportCommand cmd) override
+        bool sendCommand (const TransportRequest& cmd) override
         {
             if (stopRequested_.load (std::memory_order_acquire))
                 return false;
@@ -210,6 +238,9 @@ namespace
             const auto stateStr  = nsStringToJuce ([info objectForKey: @"Player State"]).toLowerCase();
             snap.playing         = (stateStr == "playing");
             snap.active          = snap.title.isNotEmpty() && (stateStr == "playing" || stateStr == "paused");
+            const auto pid = playerPid (snap.sourceAppId);
+            snap.sessionId = static_cast<uint64_t> (pid);
+            snap.canControl = snap.active && automationAllowed (pid);
 
             const double durRaw  = nsNumberToDouble ([info objectForKey: @"Total Time"]);
             snap.durationSec     = (durRaw > 10000.0) ? (durRaw * 0.001) : juce::jmax (0.0, durRaw);
@@ -217,7 +248,9 @@ namespace
 
             {
                 std::lock_guard<std::mutex> lk (cmdMutex_);
-                lastActiveAppId_ = appId;
+                if (lastActiveAppId_.isNotEmpty() && lastActiveAppId_ != appId && ! snap.playing)
+                    return;
+                lastActiveAppId_ = snap.active ? snap.sourceAppId : juce::String();
             }
 
             if (onUpdate_)
@@ -231,19 +264,26 @@ namespace
 
             SystemMediaSnapshot initial;
             bool found = false;
-            if (isBundleRunning (@"com.spotify.client"))
+            if (runningPid (@"com.spotify.client"))
                 found = queryRunningPlayerSnapshot ("Spotify", "com.spotify.client", "Spotify", true, initial);
 
-            if (! found && ! stopRequested_.load (std::memory_order_acquire)
-                && isBundleRunning (@"com.apple.Music"))
+            if ((! found || ! initial.playing) && ! stopRequested_.load (std::memory_order_acquire)
+                && runningPid (@"com.apple.Music"))
             {
-                found = queryRunningPlayerSnapshot ("Music", "com.apple.Music", "Apple Music", false, initial);
+                SystemMediaSnapshot music;
+                if (queryRunningPlayerSnapshot ("Music", "com.apple.Music", "Apple Music", false, music)
+                    && (! found || music.playing))
+                {
+                    initial = music;
+                    found = true;
+                }
             }
 
             if (found && ! stopRequested_.load (std::memory_order_acquire))
             {
                 {
                     std::lock_guard<std::mutex> lk (cmdMutex_);
+                    if (lastActiveAppId_.isNotEmpty()) return;
                     lastActiveAppId_ = initial.sourceAppId;
                 }
                 if (onUpdate_)
@@ -258,7 +298,7 @@ namespace
 
             while (! stopRequested_.load (std::memory_order_acquire))
             {
-                TransportCommand cmd = TransportCommand::playPause;
+                TransportRequest request;
                 juce::String targetApp;
                 {
                     std::unique_lock<std::mutex> lk (cmdMutex_);
@@ -266,16 +306,57 @@ namespace
                     {
                         return stopRequested_.load (std::memory_order_acquire) || ! cmdQueue_.empty();
                     });
-                    if (stopRequested_.load (std::memory_order_acquire) || cmdQueue_.empty())
+                    if (stopRequested_.load (std::memory_order_acquire))
                         continue;
-                    cmd = cmdQueue_.front();
+                    if (cmdQueue_.empty())
+                    {
+                        if (lastActiveAppId_.isNotEmpty() && playerPid (lastActiveAppId_) == 0)
+                        {
+                            lastActiveAppId_.clear();
+                            lk.unlock();
+                            if (onUpdate_) onUpdate_ ({});
+                        }
+                        continue;
+                    }
+                    request = cmdQueue_.front();
                     cmdQueue_.pop_front();
                     targetApp = lastActiveAppId_;
                 }
 
                 // 仅向已经在运行的播放器发指令，绝不误启动未开的 Apple Music / Spotify
-                const bool spotifyRunning = isBundleRunning (@"com.spotify.client");
-                const bool musicRunning   = isBundleRunning (@"com.apple.Music");
+                const bool spotifyRunning = runningPid (@"com.spotify.client") != 0;
+                const bool musicRunning   = runningPid (@"com.apple.Music") != 0;
+                const auto cmd = request.command;
+                if (request.sessionId != 0)
+                {
+                    if (request.sourceAppId != targetApp || request.sessionId != static_cast<uint64_t> (playerPid (targetApp)))
+                        continue;
+                    const bool spotify = targetApp == "com.spotify.client";
+                    const char* name = spotify ? "Spotify" : "Music";
+                    SystemMediaSnapshot actual;
+                    if (! queryRunningPlayerSnapshot (name, targetApp.toRawUTF8(), spotify ? "Spotify" : "Apple Music",
+                                                       spotify, actual) || ! request.matches (actual))
+                        continue;
+                    {
+                        std::lock_guard<std::mutex> lock (cmdMutex_);
+                        if (stopRequested_.load() || targetApp != lastActiveAppId_) continue;
+                    }
+                    // Only literal player names and verbs go into the script.
+                    const auto app = juce::String (name);
+                    if (runOsascriptCommand ("if application \"" + app + "\" is running then tell application \""
+                                             + app + "\" to " + (request.wasPlaying ? "pause" : "play"))
+                        && ! stopRequested_.load()
+                        && queryRunningPlayerSnapshot (name, targetApp.toRawUTF8(), spotify ? "Spotify" : "Apple Music",
+                                                       spotify, actual))
+                    {
+                        std::unique_lock<std::mutex> lock (cmdMutex_);
+                        const bool current = lastActiveAppId_ == targetApp && actual.sessionId == request.sessionId;
+                        lock.unlock();
+                        if (onUpdate_ && current)
+                            onUpdate_ (std::move (actual));
+                    }
+                    continue;
+                }
 
                 juce::String appName;
                 if (targetApp == "com.spotify.client" && spotifyRunning)
@@ -302,7 +383,7 @@ namespace
         NSMutableArray*                           observerTokens_ = nil;
         std::mutex                                cmdMutex_;
         std::condition_variable                   cv_;
-        std::deque<TransportCommand>              cmdQueue_;
+        std::deque<TransportRequest>              cmdQueue_;
         juce::String                              lastActiveAppId_;
         std::thread                               worker_;
     };

@@ -212,7 +212,8 @@ double computeAnchoredPositionFromFileTime (double reportedPosSec,
 bool snapshotContentEquals (const SystemMediaSnapshot& a,
                             const SystemMediaSnapshot& b) noexcept
 {
-    if (a.active != b.active
+    if (a.sessionId != b.sessionId || a.canControl != b.canControl
+        || a.active != b.active
         || a.playing != b.playing
         || a.title != b.title
         || a.artist != b.artist
@@ -354,7 +355,11 @@ void SystemMediaService::releaseConsumer()
             --consumerCount_;
 
         if (consumerCount_ == 0 && backend_ != nullptr)
+        {
             toStop = std::move (backend_);
+            liveSnapshot_ = {};
+            publishedSerial_.store (0, std::memory_order_release);
+        }
     }
 
     if (toStop != nullptr)
@@ -376,7 +381,7 @@ bool SystemMediaService::isBackendRunning() const noexcept
 void SystemMediaService::handleBackendSnapshot (SystemMediaSnapshot incoming)
 {
     std::lock_guard<std::mutex> lk (mutex_);
-    if (shuttingDown_)
+    if (shuttingDown_ || backend_ == nullptr)
         return;
 
     if (incoming.sourceAppName.isEmpty() && incoming.sourceAppId.isNotEmpty())
@@ -433,6 +438,42 @@ bool SystemMediaService::getSnapshotIfChanged (uint32_t& ioLastSerial, SystemMed
 }
 
 bool SystemMediaService::playPause()     { return sendCommand (TransportCommand::playPause); }
+
+bool TransportRequest::matches (const SystemMediaSnapshot& actual) const
+{
+    return sessionId != 0 && sessionId == actual.sessionId
+        && actual.active && actual.canControl && actual.playing == wasPlaying
+        && sourceAppId.isNotEmpty() && sourceAppId == actual.sourceAppId
+        && title.isNotEmpty() && title == actual.title && artist == actual.artist
+        && juce::Time::getMillisecondCounterHiRes() < expiresMs;
+}
+
+bool SystemMediaService::playPauseFor (const SystemMediaSnapshot& shown)
+{
+    if (! shown.active || ! shown.canControl)
+        return false;
+    TransportRequest request;
+    request.sessionId = shown.sessionId;
+    request.wasPlaying = shown.playing;
+    request.sourceAppId = shown.sourceAppId;
+    request.title = shown.title;
+    request.artist = shown.artist;
+    request.expiresMs = juce::Time::getMillisecondCounterHiRes() + 1400.0;
+    std::function<void (TransportCommand)> mockFn;
+    {
+        std::lock_guard<std::mutex> lock (mutex_);
+        if (! request.matches (mockEnabled_ ? mockSnapshot_ : liveSnapshot_))
+            return false;
+        if (! mockEnabled_)
+            return backend_ != nullptr && backend_->sendCommand (request);
+        mockFn = mockTransportHandler_;
+    }
+    if (! mockFn)
+        return false;
+    mockFn (request.command);
+    return true;
+}
+
 bool SystemMediaService::nextTrack()     { return sendCommand (TransportCommand::nextTrack); }
 bool SystemMediaService::previousTrack() { return sendCommand (TransportCommand::prevTrack); }
 
@@ -447,7 +488,9 @@ bool SystemMediaService::sendCommand (TransportCommand cmd)
         }
         else if (backend_ != nullptr)
         {
-            return backend_->sendCommand (cmd);
+            TransportRequest request;
+            request.command = cmd;
+            return backend_->sendCommand (request);
         }
         else
         {

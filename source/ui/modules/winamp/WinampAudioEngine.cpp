@@ -1781,6 +1781,17 @@ bool WinampAudioEngine::ensureAudioDeviceOpen()
     if (deviceInitialised_)
         return true;
 
+    // Exercise the real reader and transport in the isolated P03 harness.
+    // No system output, device selection or callback in that test process.
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", {}) == "1"
+        && juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+               .getFileNameWithoutExtension().equalsIgnoreCase ("Y2Kmeter_winamp_smtc_p03_test"))
+    {
+        if (transportSource_.getLengthInSeconds() <= 0.0)
+            transportSource_.prepareToPlay (512, 48000.0);
+        return true;
+    }
+
     // Output-only initialization: 0 inputs, 2 outputs.
     // Never requests microphone permission and never collides with Loopback capture!
     const auto err = deviceManager_.initialise (0, 2, nullptr, true);

@@ -1,5 +1,6 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/CanvasAddPlacement.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
@@ -45,6 +46,7 @@ namespace
 {
     // 悬停提示开关：右键菜单开关的菜单项 ID（远离模块项 1..N）
     constexpr int kHoverTipsMenuItemId        = 0x7100;
+    constexpr int kAlignmentGuidesMenuItemId  = 0x7101;
 
     // 按 ModuleWorkspace 实例管理透明背景模式下的工具栏显隐同步与 ChromaReveal 订阅
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
@@ -65,15 +67,6 @@ namespace
         auto& states = workspaceChromaStates();
         if (auto it = states.find (ws); it != states.end() && it->second.syncTransparentChrome)
             it->second.syncTransparentChrome();
-    }
-
-    // 悬停提示：gain 按钮文案（带当前值，多处刷新共用）
-    juce::String makeGainTooltip (float db)
-    {
-        return y2k::help::make ("Input gain: " + juce::String (db, 1) + " dB",
-            "Click to open the gain slider (-4 to +18 dB, double-click it for 0 dB). "
-            "Only boosts what the meters see - your audio is untouched. "
-            "The Recorder always records the raw input.");
     }
 
     // 软件默认 settings 文件的实际磁盘路径（与 Y2KStandaloneApp 构造 PropertiesFile
@@ -256,7 +249,7 @@ namespace
     //     点击由基类 CustomComponent 的默认逻辑负责（点击 → dismiss +
     //     返回 item id 给 showMenuAsync 的回调）。
     // ======================================================
-    class AddMenuItemComponent : public juce::PopupMenu::CustomComponent
+    class AddMenuItemComponent : public juce::PopupMenu::CustomComponent, private juce::AsyncUpdater
     {
     public:
         AddMenuItemComponent (ModuleWorkspace& ws, ModuleType t, juce::String name,
@@ -279,6 +272,9 @@ namespace
 
         void paint (juce::Graphics& g) override
         {
+            // Arrow-key navigation also highlights custom rows. Bake on the
+            // message thread, never in paint or on the GL thread.
+            if (itemEnabled && isItemHighlighted()) triggerAsyncUpdate();
             juce::PopupMenu::Item item (displayName);
             item.itemID = getItem() != nullptr ? getItem()->itemID : 0;
 
@@ -309,6 +305,12 @@ namespace
         }
 
     private:
+        void handleAsyncUpdate() override
+        {
+            if (auto* ws = workspace.getComponent())
+                if (itemEnabled && isItemHighlighted())
+                    ws->setAddMenuHoverPreview (true, moduleType);
+        }
         juce::Component::SafePointer<ModuleWorkspace> workspace;
         ModuleType       moduleType;
         juce::String     displayName;
@@ -1101,9 +1103,205 @@ private:
 // ==========================================================
 // ModuleWorkspace
 // ==========================================================
+std::vector<juce::Rectangle<int>> ModuleWorkspace::canvasObstacles (bool forButton) const
+{
+    y2k::canvas::Regions obstacles;
+    for (auto* panel : modules)
+        if (panel->isVisible() && ! panel->isFloating())
+            obstacles.push_back (panel->getBounds().expanded (forButton ? PinkXP::ui (6) : 0));
+    for (auto* layer : perlerLayers)
+        if (layer->isVisible())
+            obstacles.push_back (layer->getBounds().expanded (forButton ? PinkXP::ui (6) : 0));
+    if (forButton)
+    {
+        for (auto r : hitTestHoles) obstacles.push_back (r);
+        if (presetRestoreBanner_ && presetRestoreBanner_->isVisible() && presetRestoreBanner_->shouldDraw())
+            obstacles.push_back (presetRestoreBanner_->getBounds());
+        if (! overlayPassThroughRect.isEmpty()) obstacles.push_back (overlayPassThroughRect);
+    }
+    return obstacles;
+}
+
+// One real button, never a canvas-wide click listener. When idle it stays in
+// the Tab order but neither paints nor intercepts a click outside the gap.
+class ModuleWorkspace::CanvasAddButton final : public juce::Button, private juce::Timer
+{
+public:
+    explicit CanvasAddButton (ModuleWorkspace& w) : juce::Button ("Add Module"), ws (w)
+    {
+        setComponentID ("canvasAddModule");
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setMouseClickGrabsKeyboardFocus (false);
+        onClick = [this]
+        {
+            const auto at = getBounds().getCentre();
+            if (! allowed() || ! showingButton() || ! stillFree()) return;
+            ws.showAddMenu (ws.localPointToGlobal (at), at);
+        };
+        startTimer (80);
+    }
+
+    bool showingButton() const { return isVisible() && (revealed || hasKeyboardFocus (false)); }
+
+    bool hitTest (int, int) override
+    {
+        return showingButton() && allowed() && stillFree();
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key.isKeyCode (juce::KeyPress::spaceKey) && hasKeyboardFocus (false))
+        {
+            triggerClick();
+            return true;
+        }
+        return juce::Button::keyPressed (key);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            const auto at = e.getEventRelativeTo (&ws).getPosition();
+            if (allowed() && stillFree()) ws.showAddMenu (e.getScreenPosition(), at);
+            return;
+        }
+        juce::Button::mouseDown (e);
+    }
+
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        if (! showingButton() || ! normalCanvas()) return;
+        const auto r = getLocalBounds();
+        const bool hot = over || down || hasKeyboardFocus (false);
+        // Keep the logo or a custom canvas image from showing through the text.
+        // A theme's pink300 can itself be dark (e.g. Black Pink).
+        const auto paper = PinkXP::content.withAlpha (1.0f);
+        const auto fill = hot ? PinkXP::sel.withAlpha (1.0f) : paper;
+        const auto accent = PinkXP::Craft::readableAccentOn (PinkXP::sel, paper, 7.0f);
+        g.fillAll (fill);
+        g.setColour (hot ? PinkXP::readableInkOn (fill) : accent);
+        if (! hot)
+        {
+            const int step = PinkXP::ui (8), dash = PinkXP::ui (5);
+            for (int x = 0; x < getWidth(); x += step)
+            {
+                g.fillRect (x, 0, dash, 2);
+                g.fillRect (x, getHeight() - 2, dash, 2);
+            }
+            for (int y = 0; y < getHeight(); y += step)
+            {
+                g.fillRect (0, y, 2, dash);
+                g.fillRect (getWidth() - 2, y, 2, dash);
+            }
+        }
+        const int cx = PinkXP::ui (20), cy = getHeight() / 2;
+        const int arm = PinkXP::ui (6), half = PinkXP::ui (2);
+        g.fillRect (cx - half, cy - arm, 2 * half, 2 * arm);
+        g.fillRect (cx - arm, cy - half, 2 * arm, 2 * half);
+        PinkXP::SymbolGlyphs::drawText (g, getButtonText(),
+            r.withTrimmedLeft (PinkXP::ui (31)).withTrimmedRight (PinkXP::ui (9)),
+            juce::Justification::centred, PinkXP::getFont (13.0f, juce::Font::bold));
+    }
+
+    void refresh()
+    {
+        if (! allowed() || (juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown() && ! isDown()))
+        {
+            setVisible (false);
+            return;
+        }
+        const auto canvas = ws.getCanvasArea();
+        auto next = ws.canvasObstacles (true);
+        if (canvas != lastCanvas || next != obstacles)
+        {
+            obstacles = std::move (next);
+            lastCanvas = canvas;
+            regions = y2k::canvas::spaces (canvas, obstacles);
+            region = {};
+        }
+        if (language != y2k::i18n::getGeneration() || fontGeneration != PinkXP::getFontGeneration() || height != PinkXP::ui (36))
+        {
+            const auto label = y2k::tr ("Add Module");
+            setButtonText (label);
+            setTitle (label);
+            fontGeneration = PinkXP::getFontGeneration();
+            language = y2k::i18n::getGeneration();
+            height = PinkXP::ui (36);
+            const auto font = PinkXP::getFont (13.0f, juce::Font::bold);
+            width = juce::jmax (PinkXP::ui (126), (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font)) + PinkXP::ui (48));
+            region = {};
+        }
+        const bool empty = obstacles.empty();
+        const auto gap = PinkXP::ui (12);
+        const y2k::canvas::Point minSize { width + gap * 2, height + gap * 2 };
+        const bool over = ws.isMouseOver (true);
+        const auto cursor = over ? ws.getMouseXYRelative() : juce::Point<int>();
+        const bool hover = over && ws.isEmptyCanvasPoint (cursor);
+        // Keep the same centre throughout the hovered gap, even on an L-shaped desk.
+        if (region.isEmpty() || (! hasKeyboardFocus (false) && hover && ! region.contains (cursor)))
+        {
+            region = y2k::canvas::buttonRegion (regions, minSize, cursor, hover);
+            if (region.isEmpty())
+                region = y2k::canvas::buttonRegion (regions, minSize, {}, false);
+        }
+        if (region.isEmpty()) { setVisible (false); return; }
+        if (! empty && ! noticed)
+        {
+            noticed = true;
+            hintUntil = juce::Time::getMillisecondCounterHiRes() + 2700.0;
+        }
+        const bool reveal = empty || (hover && region.contains (cursor))
+                           || juce::Time::getMillisecondCounterHiRes() < hintUntil;
+        if (revealed != reveal) { revealed = reveal; repaint(); }
+        setBounds (region.withSizeKeepingCentre (width, height));
+        setVisible (true);
+    }
+
+private:
+    void timerCallback() override
+    {
+        if (! ws.isShowing()) { setVisible (false); return; }
+        refresh();
+    }
+    bool normalCanvas() const
+    {
+        return ws.chromeVisible && ! ws.chromeTransitionActive && ! ws.minimalMode_
+            && ! ws.hideRestoreBannerForCapture_ && ! ws.isLayoutLocked()
+            && ! PinkXP::isWallpaperRuntimeActive() && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal;
+    }
+    bool allowed() const
+    {
+        if (! normalCanvas() || ws.canvasFileDrag_ || ws.hasDragPreview || ws.addMenuOpen_
+            || ws.confirmOverlapOpen_ || ws.hasActiveCanvasDragOrOverlay()
+            || ws.isCurrentlyBlockedByAnotherModalComponent()
+            || (ws.isWallpaperModeActiveQuery && ws.isWallpaperModeActiveQuery())) return false;
+        for (auto* m : ws.modules)
+            if (m->isControlPanelOpen() || m->isPanelChromePointerActive()) return false;
+        return true;
+    }
+    bool stillFree() const
+    {
+        const auto safe = getBounds().expanded (PinkXP::ui (12));
+        if (! ws.getCanvasArea().contains (safe)) return false;
+        for (auto r : ws.canvasObstacles (true))
+            if (r.intersects (safe)) return false;
+        return true;
+    }
+    ModuleWorkspace& ws;
+    y2k::canvas::Regions obstacles, regions;
+    y2k::canvas::Rect lastCanvas, region;
+    bool revealed = false, noticed = false;
+    double hintUntil = 0.0;
+    int width = 0, height = 0;
+    juce::uint32 fontGeneration = 0, language = 0;
+};
+
 ModuleWorkspace::ModuleWorkspace()
 {
     Y2K_LOG ("[boot] ModuleWorkspace ctor begin");
+    canvasAddButton_ = std::make_unique<CanvasAddButton> (*this);
+    addChildComponent (*canvasAddButton_);
 
     // 工作区自身接收鼠标事件（用于双击/右键添加模块）
     setInterceptsMouseClicks(true, true);
@@ -1114,7 +1312,7 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible(themeBar);
     Y2K_LOG ("[boot] themeBar added");
 
-    // 调色面板：懒创建（首次点击预览方块 / "+" 时才构造 ~50 个内部控件，缩短启动耗时）
+    // 首次点击预览色、调色或配色名时再构造完整面板。
     themeBar.onPreviewClicked = [this]()
     {
         if (palettePanel != nullptr && palettePanel->isShowing())
@@ -1214,28 +1412,27 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible(hideBtn);
 
-    // 工具栏溢出开关：窗口较窄时把右侧可选控件折叠，点击后在上方展开二级控制区。
-    toolbarOverflowBtn.setButtonText ("More");
-    toolbarOverflowBtn.setTooltip (y2k::help::make ("More", "The window is narrow: show the toolbar controls that did not fit."));
-    toolbarOverflowBtn.onClick = [this]()
+    // Full-width and compact footers share the exact same actions.
+    toolbarOverflowBtn.setButtonText ("...");
+    toolbarOverflowBtn.setComponentID ("footer-more");
+    toolbarOverflowBtn.onClick = [this]
     {
-        setToolbarOverflowExpanded (! toolbarOverflowExpanded);
+        showFooterActions (toolbarOverflowBtn, workshopUiVisible, ! isPluginHostMode(), isPluginHostMode());
     };
-    addAndMakeVisible (toolbarOverflowBtn);
-    toolbarOverflowBtn.setVisible (false);
-
-    // P09：工具栏 More 溢出二级控制区内的「桌搭分享卡」快捷按钮（不影响主工具栏宽度与 360px 吸附条）
-    shareCardBtn.setButtonText ("Share Card");
-    shareCardBtn.setTooltip (y2k::help::make ("Desk Share Card",
-        "Capture the clean visualizer workspace and export a 3-second share card PNG or copy to clipboard (Ctrl+Shift+S)."));
-    shareCardBtn.onClick = [this]()
+    shareCardBtn.setButtonText ("Share");
+    shareCardBtn.setComponentID ("footer-share");
+    shareCardBtn.onClick = [this] { showFooterActions (shareCardBtn, false, true, false); };
+    workshopBtn_.setButtonText ("Workshop");
+    workshopBtn_.setComponentID ("footer-workshop");
+    workshopBtn_.onClick = [this] { showFooterActions (workshopBtn_, true, false, false); };
+    pluginViewBtn_.setButtonText ("View");
+    pluginViewBtn_.setComponentID ("footer-view");
+    pluginViewBtn_.onClick = [this] { showFooterActions (pluginViewBtn_, false, false, true); };
+    for (auto* button : { &toolbarOverflowBtn, &shareCardBtn, &workshopBtn_, &pluginViewBtn_ })
     {
-        setToolbarOverflowExpanded (false);
-        if (onOpenShareCardClicked)
-            onOpenShareCardClicked();
-    };
-    addAndMakeVisible (shareCardBtn);
-    shareCardBtn.setVisible (false);
+        addChildComponent (*button);
+        button->setWantsKeyboardFocus (true);
+    }
 
     // 左下角：FPS 限制按钮 + 实时 FPS 标签
     //   · 按钮文案循环："30FPS" → "60FPS" → "120FPS" → "no limit"（中文：不限制）
@@ -1264,8 +1461,9 @@ ModuleWorkspace::ModuleWorkspace()
     // Toybox 档位切换按钮已移除：档位改由 ToyDirector 按连续互动自动升级。
 
     // gain：输入增益按钮（位于 hide 左侧）
-    gainBtn.setButtonText ("gain");
-    gainBtn.setTooltip (makeGainTooltip (inputGainDb));
+    gainBtn.setComponentID ("source-gain");
+    gainBtn.setWantsKeyboardFocus (true);
+    refreshAudioReadout();
     gainBtn.onClick = [this]()
     {
         setGainPopupVisible (! gainPopupVisible);
@@ -1302,8 +1500,7 @@ ModuleWorkspace::ModuleWorkspace()
         inputGainDb = db;
         // 拖动过程中不刷新 tooltip：tooltip 在拖拽时本就不可见，逐帧 setTooltip
         //   会给 TooltipWindow 制造大量无谓的失效与重算。
-        if (! gainSliderDragging)
-            gainBtn.setTooltip (makeGainTooltip (inputGainDb));
+        refreshAudioReadout();
         if (onInputGainChanged)
             onInputGainChanged (inputGainDb);
 
@@ -1359,9 +1556,10 @@ ModuleWorkspace::ModuleWorkspace()
         if (! isToolbarShown())
             setGainPopupVisible (false);
 
-        gainBtn.setTooltip (makeGainTooltip (inputGainDb));
+        refreshAudioReadout();
+        if (gainPopupVisible) positionAudioPanel();
     };
-    addChildComponent (gainSlider);
+    gainSlider.setComponentID ("meter-gain");
 
     fpsLabel.setText ("-- fps", juce::dontSendNotification);
     fpsLabel.getProperties().set ("y2k.toolbarReadout", true);
@@ -1378,24 +1576,7 @@ ModuleWorkspace::ModuleWorkspace()
     langBox.syncFromCurrentLanguage();
     addAndMakeVisible (langBox);
 
-    // Grid 显示切换按钮：在画布上叠加 8px 网格线（方便对齐拼豆贴画/模块）
-    //   · 默认关闭（gridOverlayVisible=false）；通过 layout tree 持久化
-    //   · 使用 setClickingTogglesState 让按钮保持"按下"视觉状态
-    gridBtn.setButtonText ("Grid");
-    gridBtn.setTooltip    (y2k::help::make ("Grid",
-        "Show an 8 px alignment grid on the desktop. Modules always snap to it when "
-        "dragged or resized - the grid just makes it visible."));
-    gridBtn.setClickingTogglesState (true);
-    gridBtn.setToggleState (gridOverlayVisible, juce::dontSendNotification);
-    gridBtn.onClick = [this]()
-    {
-        gridOverlayVisible = gridBtn.getToggleState();
-        canvasBgCacheDirty = true;  // P7：Grid 叠加线变化 → 下次 paint 重建缓存
-        repaint();
-        notifyLayoutChanged();
-        commitUndoFromBaseline (y2k::tr ("Toggle grid"), {}, false);
-    };
-    addAndMakeVisible (gridBtn);
+    // Alignment aids are toggled from the canvas context menu, not the toolbar.
 
     // 统一预设按钮（点击弹出单展开手风琴预设菜单 PresetAccordionPopup，零长列表溢出）
     layoutPresetBox.setTextWhenNothingSelected ("preset");
@@ -1505,8 +1686,6 @@ ModuleWorkspace::ModuleWorkspace()
                     self->setOpaque (false);
                 if (self->toolbarBackdrop != nullptr && self->toolbarBackdrop->isOpaque())
                     self->toolbarBackdrop->setOpaque (false);
-                if (self->toolbarOverflowBackdrop != nullptr && self->toolbarOverflowBackdrop->isOpaque())
-                    self->toolbarOverflowBackdrop->setOpaque (false);
                 if (self->gainPopupBackdrop != nullptr && self->gainPopupBackdrop->isOpaque())
                     self->gainPopupBackdrop->setOpaque (false);
             }
@@ -1527,12 +1706,12 @@ ModuleWorkspace::ModuleWorkspace()
             juce::Component* toolbarComps[] = {
                 &self->themeBar, &self->audioSourceLabel, &self->audioSourceBox,
                 &self->fpsLabel, &self->fpsBtn, &self->langBox,
-                &self->gridBtn,
+                &self->shareCardBtn, &self->workshopBtn_, &self->pluginViewBtn_,
                 &self->layoutPresetBox,
                 &self->wallpaperBtn,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
                 &self->toolbarOverflowBtn, &self->gainBtn, &self->gainSlider,
-                self->toolbarBackdrop.get(), self->toolbarOverflowBackdrop.get(),
+                self->toolbarBackdrop.get(),
                 self->gainPopupBackdrop.get()
             };
             for (auto* c : toolbarComps)
@@ -1585,7 +1764,6 @@ ModuleWorkspace::ModuleWorkspace()
         {
             hoverPreviewCache.clear();
             if (toolbarBackdrop != nullptr) toolbarBackdrop->repaint();
-            if (toolbarOverflowBackdrop != nullptr) toolbarOverflowBackdrop->repaint();
             repaint();
             return;
         }
@@ -1650,8 +1828,6 @@ ModuleWorkspace::ModuleWorkspace()
             runWorkspaceTransparentSync (this);
         if (toolbarBackdrop != nullptr && toolbarBackdrop->isVisible())
             toolbarBackdrop->repaint();
-        if (toolbarOverflowBackdrop != nullptr && toolbarOverflowBackdrop->isVisible())
-            toolbarOverflowBackdrop->repaint();
         repaint();
         if (! livePreview)
             if (auto* parent = getParentComponent())
@@ -1668,7 +1844,8 @@ ModuleWorkspace::ModuleWorkspace()
              static_cast<juce::Component*> (&fpsLabel),
              static_cast<juce::Component*> (&fpsBtn),
              static_cast<juce::Component*> (&langBox),
-             static_cast<juce::Component*> (&gridBtn),
+             static_cast<juce::Component*> (&workshopBtn_),
+             static_cast<juce::Component*> (&pluginViewBtn_),
              static_cast<juce::Component*> (&layoutPresetBox),
              static_cast<juce::Component*> (&wallpaperBtn),
              static_cast<juce::Component*> (&stickBtn),
@@ -1687,6 +1864,7 @@ ModuleWorkspace::ModuleWorkspace()
 
 ModuleWorkspace::~ModuleWorkspace()
 {
+    canvasAddButton_.reset();
     {
         auto& states = workspaceChromaStates();
         if (auto it = states.find (this); it != states.end())
@@ -1712,6 +1890,7 @@ ModuleWorkspace::~ModuleWorkspace()
     activeFileChooser_.reset();
     if (palettePanel != nullptr)
         palettePanel->dismiss();
+    closeFloatingAudioPanel();
     audioSourceBox.removeMouseListener (&audioSourceProbe);
     layoutPresetBox.removeMouseListener (&layoutPresetProbe);
 
@@ -1723,7 +1902,10 @@ ModuleWorkspace::~ModuleWorkspace()
     if (gainPopupListenerAttached)
     {
         if (gainPopupListenerHost != nullptr)
+        {
             gainPopupListenerHost->removeMouseListener (&gainPopupDismissListener);
+            gainPopupListenerHost->removeComponentListener (&gainPopupDismissListener);
+        }
         gainPopupListenerHost = nullptr;
         gainPopupListenerAttached = false;
     }
@@ -1789,189 +1971,386 @@ ModuleWorkspace::~ModuleWorkspace()
 //     · 唯一差异是"点到本窗口外部"无法自动关闭 —— 但此时本窗口已失焦，
 //       再次点回窗口的那一下会冒泡到 topLevel 触发关闭，体感等价。
 // ----------------------------------------------------------
-void ModuleWorkspace::setGainPopupVisible (bool shouldBeVisible)
+juce::String ModuleWorkspace::selectedSourceLabel() const
 {
-    // 拖动滑块期间禁止关闭：中途 setVisible(false) 会让 JUCE 的鼠标捕获状态残留，
-    //   之后整个界面不再响应鼠标（Hide 态悬停轮询收起浮层时正好会走到这里）。
-    //   拖动结束后由 slider.onDragEnd 重新评估是否需要收起。
-    if (! shouldBeVisible && gainSliderDragging)
-        return;
+    if (! audioSourceUiVisible) return {};
+    const auto idx = audioSourceBox.getSelectedId() - 1;
+    if (idx < 0 || idx >= audioSourceItems.size()) return y2k::tr ("Source");
+    const auto& item = audioSourceItems.getReference (idx);
+    if (item.sourceId == "loopback:default"
+        && (item.displayName == "Output" || item.displayName == y2k::tr ("Output") || item.displayName == "System Output (Loopback)"))
+        return y2k::tr ("System output");
+    return item.sourceId.startsWith ("app:") ? item.displayName : y2k::tr (item.displayName);
+}
 
-    if (gainPopupVisible == shouldBeVisible)
+juce::String ModuleWorkspace::gainReadout() const
+{
+    return (inputGainDb > 0.0f ? juce::String ("+") : juce::String()) + juce::String (inputGainDb, 1) + " dB";
+}
+
+void ModuleWorkspace::refreshAudioReadout()
+{
+    gainBtn.repaint();
+    if (gainPopupBackdrop != nullptr) gainPopupBackdrop->repaint();
+    if (gainSliderDragging) return;
+    const auto title = audioSourceUiVisible ? y2k::tr ("Source and gain") + "  " + selectedSourceLabel()
+                                            : y2k::tr ("Meter gain");
+    gainBtn.setTitle (title + "  " + gainReadout());
+    gainBtn.setTooltip (y2k::help::make (gainBtn.getTitle(), y2k::tr ("Only meters change. Playback and recording stay untouched.")));
+}
+
+void ModuleWorkspace::AudioButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto rc = getLocalBounds();
+    const bool selected = down || owner.gainPopupVisible;
+    const auto fill = selected ? PinkXP::sel : over ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .2f) : PinkXP::btnFace;
+    if (selected) PinkXP::drawPressed (g, rc, fill);
+    else PinkXP::drawRaised (g, rc, fill);
+    const auto ink = PinkXP::readableInkOn (fill);
+    const auto accent = PinkXP::sel.getPerceivedBrightness();
+    const auto detail = std::abs (accent - fill.getPerceivedBrightness()) > .38f ? PinkXP::sel : ink;
+    auto line = rc.reduced (juce::jmax (PinkXP::ui (7), toolbarInset (rc.getHeight())), 2);
+    if (hasKeyboardFocus (true)) { g.setColour (ink); g.drawRect (rc.reduced (2)); }
+    const int u = PinkXP::ui (2);
+    g.setColour (detail);
+    const bool iconOnly = line.getWidth() < PinkXP::ui (76);
+    int x = iconOnly ? rc.getCentreX() - 4 * u : line.getX();
+    for (int n : { 3, 6, 8, 4, 2 })
     {
-        // 即便状态未变，也保底同步一次可见性（防御性）
-        gainSlider.setVisible (shouldBeVisible);
-        if (gainPopupBackdrop != nullptr)
-            gainPopupBackdrop->setVisible (shouldBeVisible);
-        return;
+        g.fillRect (x, rc.getCentreY() - u*n/2, u, u*n);
+        x += 2*u;
     }
-
-    gainPopupVisible = shouldBeVisible;
-    gainSlider.setVisible (shouldBeVisible);
-
-    if (shouldBeVisible)
+    if (iconOnly) return;
+    line.removeFromLeft (PinkXP::ui (22));
+    if (rc.getWidth() >= PinkXP::ui (150))
     {
-        // 底板子组件：只在"要显示"时懒创建。
-        //   隐藏路径经常由 resized() 内部触发，此时新增子组件会再引发一次
-        //   子组件结构变更 / 重排，属于不必要的重入风险，因此放到显示分支。
-        if (gainPopupBackdrop == nullptr)
-        {
-            gainPopupBackdrop = std::make_unique<GainPopupBackdrop> (*this);
-            addChildComponent (*gainPopupBackdrop);
-        }
-
-        gainPopupBackdrop->setBounds (getGainPopupBounds());
-        gainPopupBackdrop->setVisible (true);
-        gainPopupBackdrop->toFront (false);
-        gainSlider.toFront (false);
-
-        // 挂到 topLevel 的 MouseListener 上，wantsEventsForAllNestedChildComponents=true
-        //   → 该窗口内任何 Component 的鼠标事件都会再冒泡给我们，成本仅在本窗口局部。
-        if (! gainPopupListenerAttached)
-        {
-            if (auto* top = getTopLevelComponent())
-            {
-                top->addMouseListener (&gainPopupDismissListener,
-                                       /*wantsEventsForAllNestedChildComponents=*/ true);
-                gainPopupListenerHost = top;
-                gainPopupListenerAttached = true;
-            }
-        }
+        const auto p = line.removeFromRight (PinkXP::ui (12)).getCentre();
+        g.setColour (ink);
+        for (int n = 0; n < 3; ++n)
+            g.fillRect (p.x - n*u, p.y + (selected ? 1-n : n-1)*u, (n*2+1)*u, u);
     }
-    else
+    auto text = [&g] (const juce::String& s, juce::Rectangle<int> r, juce::Colour c, juce::Justification j)
     {
-        if (gainPopupBackdrop != nullptr)
-            gainPopupBackdrop->setVisible (false);
-
-        if (gainPopupListenerAttached)
-        {
-            if (gainPopupListenerHost != nullptr)
-                gainPopupListenerHost->removeMouseListener (&gainPopupDismissListener);
-            gainPopupListenerHost = nullptr;
-            gainPopupListenerAttached = false;
-        }
+        if (r.isEmpty()) return;
+        g.setColour (c);
+        g.setFont (PinkXP::SymbolGlyphs::buttonFont (s, 12.f, juce::Font::bold));
+        g.drawFittedText (s, r, j, 1, .85f);
+    };
+    const int numeric = juce::jmin (line.getWidth(), PinkXP::ui (rc.getWidth() >= PinkXP::ui (260) ? 69 : 63));
+    text (owner.gainReadout(), line.removeFromRight (numeric), detail, juce::Justification::centred);
+    const bool labelled = rc.getWidth() >= PinkXP::ui (260);
+    if (labelled || (!owner.audioSourceUiVisible && line.getWidth() >= PinkXP::ui (32)))
+        text (y2k::tr ("gain"), line.removeFromRight (PinkXP::ui (44)), detail, juce::Justification::centred);
+    if (owner.audioSourceUiVisible && line.getWidth() > PinkXP::ui (18))
+    {
+        line.removeFromRight (PinkXP::ui (4));
+        g.setColour (ink.withAlpha (.4f));
+        g.fillRect (line.getRight(), line.getY() + 2, 1, line.getHeight() - 4);
+        const auto source = owner.selectedSourceLabel();
+        const auto name = labelled ? y2k::tr ("Source") + "  " + source : source;
+        const auto font = PinkXP::SymbolGlyphs::buttonFont (name, 12.f, juce::Font::bold);
+        const bool fits = PinkXP::SymbolGlyphs::getTextWidth (name, font) * .85f <= (float) line.getWidth();
+        text (fits ? name : source, line, ink, juce::Justification::centredLeft);
     }
+}
 
-    runWorkspaceTransparentSync (this);
+void ModuleWorkspace::requestAudioSource (const juce::String& id)
+{
+    // Copy the stable ID before leaving the message turn. A device refresh may
+    // reorder or destroy the menu entries while the OS changes capture devices.
+    for (const auto& item : audioSourceItems)
+    {
+        if (item.sourceId != id || id.isEmpty()) continue;
+        juce::Component::SafePointer<ModuleWorkspace> safe (this);
+        juce::MessageManager::callAsync ([safe, id, loopback = item.isLoopback]
+        {
+            if (safe == nullptr || ! safe->onAudioSourceChanged) return;
+            auto fn = safe->onAudioSourceChanged;
+            fn (id, loopback);
+            if (safe != nullptr) safe->refreshAudioReadout();
+        });
+        break;
+    }
+}
+
+ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : owner (ws)
+{
+    setComponentID ("source-gain-panel");
+    setInterceptsMouseClicks (true, true);
+    setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
+    closeBtn.setButtonText ("X");
+    closeBtn.setTitle (y2k::tr ("Close"));
+    closeBtn.onClick = [this] { owner.dismissAudioPanel(); };
+    resetBtn.setButtonText ("Reset gain");
+    resetBtn.onClick = [this] { owner.gainSlider.setValue (0., juce::sendNotificationSync); };
+    outputBtn.onClick = [this] { owner.requestAudioSource ("loopback:default"); };
+    micBtn.onClick = [this] { owner.requestAudioSource ("input:default"); };
+    appsBtn.onClick = [this] { owner.showAppSources (appsBtn); };
+    permissionsBtn.onClick = [this] { owner.requestAudioSource ("mac:settings"); };
+    retryBtn.onClick = [this] { owner.requestAudioSource ("mac:retry"); };
+    for (auto* b : std::array<juce::TextButton*, 7> { &closeBtn, &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
+    {
+        addAndMakeVisible (*b);
+        b->setWantsKeyboardFocus (true);
+    }
+    outputBtn.setComponentID ("source-output");
+    micBtn.setComponentID ("source-mic");
+    appsBtn.setComponentID ("source-app");
+    resetBtn.setComponentID ("gain-reset");
+    permissionsBtn.setButtonText ("Open System Settings");
+    retryBtn.setButtonText ("Retry");
+    addAndMakeVisible (owner.gainSlider);
+    owner.gainSlider.setWantsKeyboardFocus (true);
+    sync();
+}
+
+void ModuleWorkspace::GainPopupBackdrop::Choice::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const bool checked = getToggleState();
+    const auto fill = checked ? PinkXP::sel : over ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .2f) : PinkXP::btnFace;
+    if (checked || down) PinkXP::drawPressed (g, getLocalBounds(), fill);
+    else PinkXP::drawRaised (g, getLocalBounds(), fill);
+    g.setColour (PinkXP::readableInkOn (fill));
+    if (hasKeyboardFocus (true)) g.drawRect (getLocalBounds().reduced (3));
+    auto line = getLocalBounds().reduced (juce::jmax (toolbarInset (getHeight()), PinkXP::ui (10)), 2);
+    const auto mark = line.removeFromLeft (PinkXP::ui (13)).withSizeKeepingCentre (PinkXP::ui (11), PinkXP::ui (11));
+    g.drawRect (mark);
+    if (checked) g.fillRect (mark.reduced (PinkXP::ui (3)));
+    line.removeFromLeft (PinkXP::ui (8));
+    const auto font = PinkXP::SymbolGlyphs::buttonFont (label, 13.f, juce::Font::bold);
+    const int width = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font));
+    auto lhs = line.removeFromLeft (juce::jmin (line.getWidth() * 2 / 3, width + PinkXP::ui (4)));
+    g.setFont (font);
+    g.drawFittedText (label, lhs, juce::Justification::centredLeft, 1, .72f);
+    line.removeFromLeft (PinkXP::ui (6));
+    g.setFont (PinkXP::SymbolGlyphs::buttonFont (detail, 12.f, juce::Font::plain));
+    g.drawFittedText (detail, line, juce::Justification::centredRight, 1, .78f);
+}
+
+void ModuleWorkspace::GainPopupBackdrop::sync()
+{
+    const auto selected = owner.getSelectedAudioSourceId();
+    const bool source = owner.audioSourceUiVisible;
+    bool apps = false, mic = false, output = false, settings = false, retry = false;
+    auto outputName = y2k::tr ("System output");
+    for (auto& item : owner.audioSourceItems)
+    {
+        if (item.sourceId == "input:default") mic = true;
+        if (item.sourceId == "loopback:default")
+        {
+            output = true;
+            if (item.displayName.contains (y2k::tr ("Output (permission needed)")))
+                outputName = item.displayName;
+        }
+        if (item.sourceId == "mac:settings") settings = true;
+        if (item.sourceId == "mac:retry") retry = true;
+        if (! item.submenuPath.isEmpty()) apps = true;
+    }
+    auto sourceButton = [source] (Choice& b, bool exists, bool checked,
+                                 const juce::String& name, const juce::String& description)
+    {
+        b.setVisible (source && exists);
+        b.label = name;
+        b.detail = description;
+        b.setButtonText (name + "    " + description);
+        b.setTooltip (b.getButtonText());
+        b.setToggleState (checked, juce::dontSendNotification);
+    };
+    sourceButton (outputBtn, output, selected == "loopback:default", outputName, y2k::tr ("All computer audio"));
+    sourceButton (micBtn, mic, selected == "input:default", y2k::tr ("Microphone"), y2k::tr ("Default input"));
+    const bool app = selected.startsWith ("app:");
+    sourceButton (appsBtn, apps, app, y2k::tr ("App audio"), (app ? owner.selectedSourceLabel() + "  " : juce::String()) + ">");
+    permissionsBtn.setVisible (source && settings);
+    retryBtn.setVisible (source && retry);
+    setTitle (y2k::tr (source ? "Source and gain" : "Meter gain"));
+    closeBtn.setTitle (y2k::tr ("Close"));
+    resized();
     repaint();
 }
 
-// ----------------------------------------------------------
-// gain 弹窗底板几何 & 绘制
-// ----------------------------------------------------------
-juce::Rectangle<int> ModuleWorkspace::getGainPopupBounds() const
+int ModuleWorkspace::GainPopupBackdrop::desiredHeight() const
 {
-    constexpr int valueW   = 56;
-    constexpr int valueGap = 2;
+    int rows = 0;
+    for (auto* b : std::array<const juce::TextButton*, 5> { &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn })
+        if (b->isVisible()) ++rows;
+    return PinkXP::ui (166 + (rows ? 66 : 0) + rows * 36);
+}
 
-    auto popup = gainSlider.getBounds().expanded (8, 6);
-    popup = popup.withRight (popup.getRight() + valueGap + valueW);
-    popup = popup.withHeight (30).withY (juce::jmax (4, gainBtn.getY() - 34));
-    return popup;
+void ModuleWorkspace::GainPopupBackdrop::resized()
+{
+    if (getLocalBounds().isEmpty() || owner.gainSliderDragging) return;
+    auto area = getLocalBounds().reduced (PinkXP::ui (12), PinkXP::ui (4));
+    const int unit = PinkXP::ui (28);
+    auto title = area.removeFromTop (unit);
+    closeBtn.setBounds (title.removeFromRight (unit).reduced (2));
+    area.removeFromTop (PinkXP::ui (6));
+    meterRow = area.removeFromTop (owner.audioSourceUiVisible ? PinkXP::ui (28) : 0);
+    for (auto* b : std::array<juce::TextButton*, 5> { &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn })
+        if (b->isVisible()) b->setBounds (area.removeFromTop (PinkXP::ui (36)).reduced (0, PinkXP::ui (2)));
+    sourceHint = area.removeFromTop (owner.audioSourceUiVisible ? PinkXP::ui (38) : 0);
+    gainRow = area.removeFromTop (unit);
+    resetBtn.setBounds (gainRow.withTrimmedLeft (juce::jmax (0, gainRow.getWidth() - PinkXP::ui (106))));
+    owner.gainSlider.setBounds (area.removeFromTop (unit));
+}
+
+bool ModuleWorkspace::GainPopupBackdrop::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::escapeKey) return owner.dismissAudioPanel();
+    return false;
 }
 
 void ModuleWorkspace::GainPopupBackdrop::paint (juce::Graphics& g)
 {
-    if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner))
-        return;
-
-    const auto local = getLocalBounds();
-    const auto& tokens = PinkXP::getSkinTokens();
-
-    // 凸起面板（全风格随 PinkXP::drawRaised 自动切换质感）
-    PinkXP::drawRaised (g, local, PinkXP::btnFace);
-
-    // 0 dB 参考竖线：slider 是后加的子组件，会盖在上层，因此这里画在它下面
-    const auto sb = owner.gainSlider.getBounds() - getPosition();
-    if (! sb.isEmpty())
+    const auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
+    PinkXP::drawRaised (g, getLocalBounds(), PinkXP::btnFace);
+    const auto header = getLocalBounds().reduced (2).removeFromTop (PinkXP::ui (30));
+    g.setColour (PinkXP::sel);
+    g.fillRect (header);
+    auto line = [&g] (const juce::String& value, juce::Rectangle<int> box, juce::Colour colour, float size, int rows = 1)
     {
-        const int zeroX = sb.getX()
-                        + (int) std::round (owner.gainSlider.getPositionOfValue (0.0)) - 1;
-        const int tickY = sb.getY() - 2;
-        const int tickH = sb.getHeight() + 4;
+        if (box.isEmpty()) return;
+        g.setColour (colour);
+        g.setFont (PinkXP::SymbolGlyphs::buttonFont (value, size, juce::Font::plain));
+        g.drawFittedText (value, box, juce::Justification::centredLeft, rows, .75f);
+    };
+    line (getTitle(), header.reduced (PinkXP::ui (10), 0).withTrimmedRight (PinkXP::ui (30)), PinkXP::readableInkOn (PinkXP::sel), 14.f);
+    if (owner.audioSourceUiVisible)
+    {
+        line (y2k::tr ("Meter source"), meterRow, ink, 13.f);
+        line (y2k::tr ("Changing source does not control playback."), sourceHint, ink, 11.f, 2);
+        g.setColour (ink.withAlpha (.4f));
+        g.fillRect (sourceHint.getX(), sourceHint.getBottom() - 3, sourceHint.getWidth(), 1);
+    }
+    auto label = gainRow.withRight (resetBtn.getX());
+    line (owner.gainReadout(), label.removeFromRight (PinkXP::ui (80)), ink, 13.f);
+    line (y2k::tr ("Meter gain"), label, ink, 13.f);
+    auto ticks = owner.gainSlider.getBounds().translated (0, owner.gainSlider.getHeight()).withHeight (PinkXP::ui (18));
+    line ("-4", ticks, ink, 10.f);
+    line ("+18 dB", ticks.withLeft (ticks.getRight() - PinkXP::ui (47)), ink, 10.f);
+    line ("0", ticks.withLeft (ticks.getX() + juce::roundToInt (owner.gainSlider.getPositionOfValue (0.)) - 3), ink, 10.f);
+    line (y2k::tr ("Only meters change. Playback and recording stay untouched."),
+          getLocalBounds().reduced (PinkXP::ui (12), 3).withTop (ticks.getBottom()), ink, 11.f, 2);
+}
 
-        if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+void ModuleWorkspace::closeFloatingAudioPanel()
+{
+    if (gainPopupBackdrop == nullptr || ! gainPopupBackdrop->external) return;
+    auto& panel = *gainPopupBackdrop;
+    panel.setVisible (false);
+    panel.removeFromDesktop();
+    panel.setLookAndFeel (nullptr);
+    panel.external = false;
+}
+
+void ModuleWorkspace::positionAudioPanel()
+{
+    if (!gainPopupVisible || gainPopupBackdrop == nullptr || gainSliderDragging) return;
+    auto& panel = *gainPopupBackdrop;
+    auto target = getToolbarArea();
+    const int gap = PinkXP::ui (6);
+    const int panelW = PinkXP::ui (344), panelH = panel.desiredHeight();
+    const bool outside = (getWidth() < panelW + gap * 2 || target.getY() < panelH + gap * 2)
+                         && isShowing() && getPeer() != nullptr;
+    if (outside)
+    {
+        auto anchor = gainBtn.getScreenBounds();
+        const auto work = y2k::ui::popup_guard::resolveAnchor (&gainBtn, anchor).logicalWorkArea;
+        int y = anchor.getY() - panelH - gap;
+        if (y < work.getY() && anchor.getBottom() + panelH + gap <= work.getBottom())
+            y = anchor.getBottom() + gap;
+        const auto bounds = y2k::ui::popup_guard::clampRectToSingleMonitorWorkArea (
+            { anchor.getRight() - panelW, y, panelW, panelH }, work, 2);
+        if (!panel.external)
         {
-            g.setColour (PinkXP::ink.withAlpha (0.65f));
-            g.fillRect (zeroX, tickY, 1, tickH);
-            g.setColour (PinkXP::hl.withAlpha (0.70f));
-            g.fillRect (zeroX + 1, tickY, 1, tickH);
+            panel.setVisible (false);
+            panel.setLookAndFeel (&getPinkXPLookAndFeel());
+            panel.external = true;
+            panel.setBounds (bounds);
+            panel.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+            if (auto* main = getTopLevelComponent()) panel.setAlwaysOnTop (main->isAlwaysOnTop());
         }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+        panel.setBounds (bounds);
+    }
+    else
+    {
+        closeFloatingAudioPanel();
+        if (panel.getParentComponent() != this) addChildComponent (panel);
+        panel.setBounds (juce::jmax (0, getWidth() - panelW - gap), juce::jmax (0, target.getY() - panelH - gap),
+                         panelW, panelH);
+    }
+    panel.setVisible (true);
+    panel.toFront (false);
+}
+
+bool ModuleWorkspace::dismissAudioPanel()
+{
+    if (!gainPopupVisible) return false;
+    setGainPopupVisible (false);
+    if (!gainSliderDragging && gainBtn.isShowing()) gainBtn.grabKeyboardFocus();
+    return true;
+}
+
+void ModuleWorkspace::setGainPopupVisible (bool visible)
+{
+    if (gainSliderDragging || visible == gainPopupVisible) return;
+    if (visible)
+    {
+        if (!isToolbarShown()) return;
+        if (palettePanel != nullptr && palettePanel->isShowing()) palettePanel->dismiss();
+        closePresetAccordionPopup();
+        if (audioSourceUiVisible && onAudioSourceListRequested) onAudioSourceListRequested();
+        if (gainPopupBackdrop == nullptr) gainPopupBackdrop = std::make_unique<GainPopupBackdrop> (*this);
+        gainPopupVisible = true;
+        gainPopupBackdrop->sync();
+        positionAudioPanel();
+        if (auto* top = getTopLevelComponent())
         {
-            const bool isDarkBar = PinkXP::btnFace.getPerceivedBrightness() < 0.45f;
-            g.setColour (PinkXP::dark.withAlpha (isDarkBar ? 0.80f : 0.62f));
-            g.fillRect (zeroX, tickY, 1, tickH);
-            g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.52f)
-                                   .withAlpha (isDarkBar ? 0.38f : 0.78f));
-            g.fillRect (zeroX + 1, tickY, 1, tickH);
-            // 顶部/底部 3px 机加工 0 dB 刻度帽
-            g.setColour (PinkXP::sel.withAlpha (0.85f));
-            g.fillRect (zeroX - 1, tickY, 3, 1);
-            g.fillRect (zeroX - 1, tickY + tickH - 1, 3, 1);
+            top->addMouseListener (&gainPopupDismissListener, true);
+            top->addComponentListener (&gainPopupDismissListener);
+            gainPopupListenerHost = top;
+            gainPopupListenerAttached = true;
         }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        if (gainPopupBackdrop->isShowing())
         {
-            const bool isDarkBar = PinkXP::btnFace.getPerceivedBrightness() < 0.45f;
-            g.setColour (PinkXP::dark.withAlpha (isDarkBar ? 0.36f : 0.24f));
-            g.fillRect (zeroX, tickY, 1, tickH);
-            g.setColour (juce::Colours::white.withAlpha (isDarkBar ? 0.24f : 0.72f));
-            g.fillRect (zeroX + 1, tickY, 1, tickH);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-        {
-            g.setColour (PinkXP::sel.withAlpha (0.26f));
-            g.fillRect (zeroX - 1, tickY, 3, tickH);
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.90f));
-            g.fillRect (zeroX, tickY, 1, tickH);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            g.setColour (PinkXP::sel.withAlpha (0.85f));
-            g.fillRect (zeroX, tickY, 1, tickH);
-            g.fillRect (zeroX - 1, tickY, 3, 1);
-            g.fillRect (zeroX - 1, tickY + tickH - 1, 3, 1);
-        }
-        else
-        {
-            g.setColour (PinkXP::skinHairlineOn (PinkXP::btnFace, 0.36f));
-            g.fillRect (zeroX, tickY, 1, tickH);
+            if (gainPopupBackdrop->outputBtn.isShowing()) gainPopupBackdrop->outputBtn.grabKeyboardFocus();
+            else gainSlider.grabKeyboardFocus();
         }
     }
-
-    // 右侧 dB 数值
-    constexpr int valueW = 56;
-    auto valueArea = local.withTrimmedRight (10).removeFromRight (valueW);
-
-    g.setColour (PinkXP::readableInkOn (PinkXP::btnFace).withAlpha (0.92f));
-    g.setFont (PinkXP::getFont (10.0f, juce::Font::plain));
-    g.drawText (y2k::tr (juce::String (owner.inputGainDb, 1) + " dB"),
-                valueArea, juce::Justification::centredRight, false);
+    else
+    {
+        gainPopupVisible = false;
+        if (gainPopupListenerHost != nullptr)
+        {
+            gainPopupListenerHost->removeMouseListener (&gainPopupDismissListener);
+            gainPopupListenerHost->removeComponentListener (&gainPopupDismissListener);
+        }
+        gainPopupListenerHost = nullptr;
+        gainPopupListenerAttached = false;
+        if (gainPopupBackdrop != nullptr) gainPopupBackdrop->setVisible (false);
+        closeFloatingAudioPanel();
+    }
+    runWorkspaceTransparentSync (this);
+    repaint();
 }
 
 void ModuleWorkspace::GainPopupDismissListener::mouseDown (const juce::MouseEvent& e)
 {
-    // popup 已不在显示状态时直接忽略（理论上不会命中：关闭时已 detach）
-    if (! owner.gainPopupVisible)
-        return;
-
-    // 拖动滑块期间的任何点击都不关闭（防御：避免拖拽中弹窗被收起）
-    if (owner.gainSliderDragging)
-        return;
-
-    // 屏蔽"点击 gain 按钮本身"—— 按钮的 onClick 会自己 toggle popup，
-    //   如果这里再关一次 popup，点击按钮就变成"打开 → 立刻关闭"的净效果。
-    const auto gainBtnScreen = owner.gainBtn.getScreenBounds();
-    if (gainBtnScreen.contains (e.getScreenPosition()))
-        return;
-
-    // 落点若在 gainSlider 屏幕矩形内 → 用户正在操作滑块，不关闭
-    const auto sliderScreen = owner.gainSlider.getScreenBounds();
-    if (sliderScreen.contains (e.getScreenPosition()))
-        return;
-
-    // 其余任何位置（画布空白 / 模块 / 其他按钮 / 窗口外）→ 关闭 popup
+    if (!owner.gainPopupVisible || owner.gainSliderDragging) return;
+    const auto p = e.getScreenPosition();
+    if (owner.gainBtn.getScreenBounds().contains (p)) return;
+    if (owner.gainPopupBackdrop != nullptr && owner.gainPopupBackdrop->getScreenBounds().contains (p)) return;
     owner.setGainPopupVisible (false);
+}
+
+void ModuleWorkspace::GainPopupDismissListener::componentMovedOrResized (juce::Component&, bool moved, bool)
+{
+    if (moved && owner.gainPopupBackdrop != nullptr && owner.gainPopupBackdrop->external)
+        owner.positionAudioPanel();
+}
+
+void ModuleWorkspace::GainPopupDismissListener::componentVisibilityChanged (juce::Component& c)
+{
+    if (!c.isShowing()) owner.setGainPopupVisible (false);
 }
 
 // ----------------------------------------------------------
@@ -1990,7 +2369,7 @@ juce::Rectangle<int> ModuleWorkspace::getCanvasArea() const
     // chrome 隐藏 / 极简模式时，canvas 满铺（不再留 toolbar 空间）
     auto r = getLocalBounds();
     if (chromeVisible && ! minimalMode_)
-        r = r.withTrimmedBottom(PinkXP::ui(toolbarHeight));
+        r = r.withTrimmedBottom (getToolbarHeightPx());
     return r.reduced(margin);
 }
 
@@ -1999,7 +2378,7 @@ juce::Rectangle<int> ModuleWorkspace::getToolbarArea() const
     if (minimalMode_)
         return {};
     auto r = getLocalBounds();
-    return r.removeFromBottom(PinkXP::ui(toolbarHeight));
+    return r.removeFromBottom (getToolbarHeightPx());
 }
 
 bool ModuleWorkspace::isPointInToolbarOverlay (juce::Point<int> wsLocal) const noexcept
@@ -2008,12 +2387,8 @@ bool ModuleWorkspace::isPointInToolbarOverlay (juce::Point<int> wsLocal) const n
     if (! tb.isEmpty() && tb.contains (wsLocal))
         return true;
 
-    if (toolbarOverflowExpanded && ! toolbarOverflowPanelBounds.isEmpty()
-        && toolbarOverflowPanelBounds.contains (wsLocal))
-        return true;
-
     if (gainPopupVisible && gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible()
-        && gainPopupBackdrop->getBounds().contains (wsLocal))
+        && !gainPopupBackdrop->external && gainPopupBackdrop->getBounds().contains (wsLocal))
         return true;
 
     if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating()
@@ -2036,11 +2411,8 @@ bool ModuleWorkspace::isPointOnInteractiveCanvasItem (juce::Point<int> wsLocal) 
             return true;
         if (cornerShowRevealed_ && getCornerShowButtonBounds().contains (wsLocal))
             return true;
-        if (toolbarOverflowExpanded && ! toolbarOverflowPanelBounds.isEmpty()
-            && toolbarOverflowPanelBounds.contains (wsLocal))
-            return true;
         if (gainPopupVisible && gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible()
-            && gainPopupBackdrop->getBounds().contains (wsLocal))
+            && !gainPopupBackdrop->external && gainPopupBackdrop->getBounds().contains (wsLocal))
             return true;
         if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating()
             && palettePanel->getBounds().contains (wsLocal))
@@ -2075,7 +2447,7 @@ bool ModuleWorkspace::isPointOnInteractiveCanvasItem (juce::Point<int> wsLocal) 
 
 bool ModuleWorkspace::hasActiveCanvasDragOrOverlay() const noexcept
 {
-    if (gainSliderDragging || toolbarOverflowExpanded || gainPopupVisible
+    if (gainSliderDragging || gainPopupVisible
         || isPalettePanelShowing()
         || draggingPerlerIdx >= 0 || resizingPerlerIdx >= 0
         || cellSizeDraggingIdx >= 0 || opacityDraggingIdx >= 0)
@@ -2138,7 +2510,6 @@ void ModuleWorkspace::dismissTransientOverlays()
             palettePanel->setFloating (false, nullptr);
         palettePanel->setVisible (false);
     }
-    setToolbarOverflowExpanded (false);
     setGainPopupVisible (false);
     hidePresetRestoreBanner();
     ModulePanel::closeOpenControlDrawers (this, { -10000, -10000 });
@@ -2155,7 +2526,7 @@ void ModuleWorkspace::updatePalettePanelPlacement()
     const int gap    = 6;
 
     // 锚点：工具栏上沿再往上 gap（老行为下面板底边所在的那条线）
-    const int anchorBottom = getHeight() - PinkXP::ui(toolbarHeight) - gap;
+    const int anchorBottom = getHeight() - getToolbarHeightPx() - gap;
     const int insideY      = anchorBottom - panelH;
 
     // ---- ① 窗口内完整放得下：保持内嵌 ----
@@ -2169,7 +2540,7 @@ void ModuleWorkspace::updatePalettePanelPlacement()
     }
 
     // Resolve the toolbar edge, not the centre of a potentially spanning workspace.
-    auto anchor = localAreaToGlobal (juce::Rectangle<int> (edgeX, anchorBottom + gap, 1, PinkXP::ui (toolbarHeight)));
+    auto anchor = localAreaToGlobal (juce::Rectangle<int> (edgeX, anchorBottom + gap, 1, getToolbarHeightPx()));
     const auto targetMon = y2k::ui::popup_guard::resolveAnchor (this, anchor);
     const auto bounds = palettePanel->floatingBoundsFor (anchor, targetMon.logicalWorkArea);
     palettePanel->setFloating (true, getTopLevelComponent(), bounds, &targetMon);
@@ -2914,13 +3285,8 @@ void ModuleWorkspace::collectToyExclusionRects (const juce::Component& targetSpa
     if (toolbarBackdrop != nullptr && toolbarBackdrop->isVisible())
         pushLocal (toolbarBackdrop->getBounds());
 
-    if (toolbarOverflowBackdrop != nullptr && toolbarOverflowBackdrop->isVisible())
-        pushLocal (toolbarOverflowBackdrop->getBounds());
-
-    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
+    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible() && !gainPopupBackdrop->external)
         pushLocal (gainPopupBackdrop->getBounds());
-    else if (gainSlider.isVisible())
-        pushLocal (gainSlider.getBounds());
 
     for (int i = 0; i < getNumChildComponents(); ++i)
     {
@@ -2935,10 +3301,16 @@ void ModuleWorkspace::collectToyExclusionRects (const juce::Component& targetSpa
 
 ModulePanel& ModuleWorkspace::addModule(std::unique_ptr<ModulePanel> panel, bool autoPosition)
 {
+    return insertModule (std::move (panel), autoPosition, autoPosition);
+}
+
+ModulePanel& ModuleWorkspace::insertModule (std::unique_ptr<ModulePanel> panel, bool autoPosition,
+                                            bool floatIfRequired)
+{
     jassert(panel != nullptr);
     auto* raw = panel.get();
     const bool autoPopOutNow = raw->requiresAlwaysFloating()
-                               && autoPosition
+                               && floatIfRequired
                                && onModulePopOutRequested != nullptr;
     const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_ && ! autoPopOutNow)
                                            ? saveLayoutTree() : juce::ValueTree();
@@ -3289,66 +3661,32 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     juce::PopupMenu m;
     m.setLookAndFeel(&getLookAndFeel());
 
-    // ------------------------------------------------------------
-    // Bug2：预览框位置 vs. 菜单位置的智能避让
-    //   · 原行为：预览框左上角 = 鼠标点；菜单也弹在鼠标右下 → 两者重叠
-    //   · 新策略：先判断 canvas 右侧剩余空间是否放得下"默认模块"尺寸的预览框：
-    //        - 放得下 → 预览在鼠标右下；菜单锚到预览框左边（出现在左下）
-    //        - 放不下 → 预览改到鼠标左下；菜单锚到预览框右边（出现在右下）
-    //     这样预览与菜单始终分立于鼠标点两侧，永不互相遮挡。
-    //   · 把最终计算出的预览框左上角写入 hoverPreviewPos，paintOverChildren
-    //     直接用这个位置画预览，与菜单的 target 保持一致。
-    // ------------------------------------------------------------
-    const bool  hasPlacement = (placeAtCanvasPos.x >= 0 && placeAtCanvasPos.y >= 0);
-    const auto  canvas       = getCanvasArea();
-    // 预览框大小：用"当前 hover 的模块类型"的默认尺寸；菜单刚弹出时还没
-    //   hover 某项，用 spectrum 作为稳妥兜底（不影响菜单摆位计算）。
-    const auto  prevSize     = getDefaultSizeForType (hoverPreviewActive ? hoverPreviewType
-                                                                         : ModuleType::spectrum);
-    // 自动缩小：窗口过小时把预览框夹到 canvas 的实际尺寸，保持和真实插入
-    //   路径（showMenuAsync lambda 中）的"模块不越过下方控制区"逻辑一致，
-    //   用户看到的 ghost 与最终放下来的模块大小相符。
-    const int   prevW        = juce::jmin (prevSize.x, juce::jmax (1, canvas.getWidth()));
-    const int   prevH        = juce::jmin (prevSize.y, juce::jmax (1, canvas.getHeight()));
-
-    juce::Rectangle<int> previewBoxLocal; // workspace 本地坐标系下的预览框
-    bool previewOnRight = true;           // 预览框在鼠标的右下（true）或左下（false）
-
-    if (hasPlacement)
+    if (isLayoutLocked() || minimalMode_ || addMenuOpen_ || confirmOverlapOpen_ || getCanvasArea().isEmpty())
     {
-        // 1) 尝试预览放在鼠标右下
-        int rx = placeAtCanvasPos.x;
-        int ry = placeAtCanvasPos.y;
-        const int rightSpace = canvas.getRight() - rx;
-
-        if (rightSpace >= prevW)
-        {
-            // 右侧放得下 → 预览在右下，菜单在左下
-            previewOnRight = true;
-        }
-        else
-        {
-            // 右侧放不下 → 预览改到鼠标左下（以鼠标点为预览框右上角）
-            previewOnRight = false;
-            rx = placeAtCanvasPos.x - prevW;
-        }
-
-        // 夹紧到 canvas（与 paintOverChildren 的逻辑保持一致）
-        rx = juce::jlimit (canvas.getX(),
-                           juce::jmax (canvas.getX(), canvas.getRight()  - prevW), rx);
-        ry = juce::jlimit (canvas.getY(),
-                           juce::jmax (canvas.getY(), canvas.getBottom() - prevH), ry);
-
-        // 8px 网格吸附（与 paintOverChildren 一致）
-        previewBoxLocal = snapRect ({ rx, ry, prevW, prevH });
-        hoverPreviewPos = previewBoxLocal.getTopLeft();
+        if (onMenuClosed) onMenuClosed();
+        return;
     }
-    else
+    addMenuOpen_ = true;
+    if (canvasAddButton_ && canvasAddButton_->hasKeyboardFocus (false))
     {
-        // 非落点触发：预览画在 canvas 中心（保留旧行为）
-        hoverPreviewPos = canvas.getCentre();
-        previewBoxLocal = snapRect ({ hoverPreviewPos.x, hoverPreviewPos.y, prevW, prevH });
+        juce::Component::SafePointer<CanvasAddButton> button (canvasAddButton_.get());
+        onMenuClosed = [button, onMenuClosed]
+        {
+            if (onMenuClosed) onMenuClosed();
+            if (button == nullptr) return;
+            button->refresh();
+            if (button->isShowing()) button->grabKeyboardFocus();
+        };
     }
+    if (canvasAddButton_) canvasAddButton_->setVisible (false);
+    const auto canvas = getCanvasArea();
+    const auto spaces = y2k::canvas::spaces (canvas, canvasObstacles (false));
+    const bool automatic = placeAtCanvasPos.x < 0 || placeAtCanvasPos.y < 0;
+    const auto room = y2k::canvas::buttonRegion (spaces, { 1, 1 }, placeAtCanvasPos, ! automatic);
+    hoverPreviewPos = automatic ? (room.isEmpty() ? canvas : room).getCentre() : placeAtCanvasPos;
+    const auto reference = y2k::canvas::place (canvas, spaces, hoverPreviewPos,
+        getDefaultSizeForType (ModuleType::spectrum), { 128, 96 }, gridSize).bounds;
+    const bool previewOnRight = hoverPreviewPos.x > canvas.getCentreX();
 
     // 预测量菜单宽度：沿用 AddMenuItemComponent::getIdealSize 的 LookAndFeel 路径，
     //   对每个条目算一次理想宽度取最大，再加上 popup 左右 border 与 minimumWidth 兜底。
@@ -3357,28 +3695,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     const int menuMinWidth = 160;
     int maxItemW = menuMinWidth;
 
-    // ------------------------------------------------------------
-    // 单例限制：Milkdrop 模块底层 libprojectM 4 (Windows) 内部依赖
-    //   进程全局的 GLEW 状态，第二个 juce::OpenGLContext 尝试挂载 projectM
-    //   时会因 GLEW 函数指针错乱直接跳到 0x0 崩溃。
-    //   —— 因此工作区内同一时刻只允许存在 1 个 MilkdropModule；
-    //   若已有一个，则在"添加模块"菜单里把 Milkdrop 项置灰。
-    // ------------------------------------------------------------
-    auto isTypeAtInstanceLimit = [this] (ModuleType t) -> bool
-    {
-        if (t != ModuleType::milkdrop && t != ModuleType::winampPlayer)
-            return false;
-        for (auto* m : modules)
-            if (m != nullptr && m->getModuleType() == t)
-                return true;
-        // ★ 修复：脱离（浮动）的 Milkdrop / Winamp 模块在 popOutModule 时
-        // 从 modules 数组移出并记录到 floatingModuleStates_。
-        for (const auto& [id, state] : floatingModuleStates_)
-            if (state.type == t)
-                return true;
-        return false;
-    };
-
+    // Instance limits are rechecked on commit, after any asynchronous confirmation.
     // ------------------------------------------------------------
     // VST3 运行时限制：电子宠物与 Winamp 播放器模块仅在 Standalone 中可用，
     //   在 VST3/AU 插件形态下从菜单中排除。
@@ -3402,7 +3719,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             continue;
         const bool passesWhitelist = enabledOnlyTypes.isEmpty()
                                   || enabledOnlyTypes.contains (t);
-        const bool underInstanceLimit = ! isTypeAtInstanceLimit (t);
+        const bool underInstanceLimit = canAddType (t);
         const bool itemOk = passesWhitelist && underInstanceLimit;
 
         juce::PopupMenu::Item item (getModuleDisplayName (t));
@@ -3452,6 +3769,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
         const juce::String tipsText ("Show Hover Tips");
         m.addSeparator();
+        m.addItem (kAlignmentGuidesMenuItemId, y2k::tr ("Show alignment guides"), true, gridOverlayVisible);
         {
             juce::PopupMenu::Item tipsItem (tipsText);
             tipsItem.itemID   = kHoverTipsMenuItemId;
@@ -3478,27 +3796,12 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     // 估算菜单总宽度（保守地多留 4px，避免极端字体下四舍五入偏差）
     const int estimatedMenuW = juce::jmax (menuMinWidth, maxItemW + popupBorder * 2) + 4;
 
-    // Bug2：根据"预览框在鼠标左下 / 右下"决定菜单的哪一个角对齐到鼠标点击处。
-    //   JUCE 的 PopupMenu 在 targetArea 非空时，菜单左上角 ≈ (target.getX(), target.getBottom())，
-    //   下方空间不足时会自动翻到上方。我们利用这一规律：
-    //     · 预览在鼠标右下 → 菜单右上角对齐鼠标点 → target.x = mouseX - menuW
-    //     · 预览在鼠标左下 → 菜单左上角对齐鼠标点 → target.x = mouseX
-    //   target 高度取 1，让 target.getBottom() = mouseScreenY，菜单顶边即鼠标点。
-    juce::Rectangle<int> targetArea;
-    if (hasPlacement)
-    {
-        const int mx = anchorScreenPos.x;
-        const int my = anchorScreenPos.y;
-        if (previewOnRight)
-            targetArea = { mx - estimatedMenuW, my - 1, estimatedMenuW, 1 };
-        else
-            targetArea = { mx, my - 1, estimatedMenuW, 1 };
-    }
-    else
-    {
-        // 兜底：用 1×1 锚点回到旧行为
-        targetArea = { anchorScreenPos.x, anchorScreenPos.y, 1, 1 };
-    }
+    // Keep the popup alongside the target. Its display remains the one clicked.
+    const auto target = reference.isEmpty() ? canvas : reference;
+    const auto edge = localPointToGlobal (juce::Point<int> (previewOnRight ? target.getX() : target.getRight(),
+                                                            target.getCentreY()));
+    const juce::Rectangle<int> targetArea {
+        previewOnRight ? edge.x - estimatedMenuW : edge.x, edge.y - 1, estimatedMenuW, 1 };
 
     // The preview avoidance offset can put the target rectangle on another
     // display. Select the display from the actual click before positioning.
@@ -3506,15 +3809,15 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         options.withDisplayAnchor ({ anchorScreenPos.x, anchorScreenPos.y, 1, 1 })
                .withTargetScreenArea (targetArea)
                .withDeletionCheck (*this), *this);
-    const auto placePos = hasPlacement ? hoverPreviewPos : placeAtCanvasPos;
     juce::Component::SafePointer<ModuleWorkspace> safeWs (this);
 
-    m.showMenuAsync(options, [safeWs, hasPlacement, placePos, onMenuClosed](int result)
+    m.showMenuAsync(options, [safeWs, enabledOnlyTypes, onMenuClosed](int result)
     {
         auto* self = safeWs.getComponent();
         if (self == nullptr)
             return;
 
+        self->addMenuOpen_ = false;
         // 无论用户是选中了某项还是取消菜单，都清除 hover 预览
         if (self->hoverPreviewActive)
         {
@@ -3542,6 +3845,11 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             return;
         }
 
+        if (result == kAlignmentGuidesMenuItemId)
+        {
+            self->setGridOverlayVisible (! self->isGridOverlayVisible());
+            return;
+        }
         if (result == kHoverTipsMenuItemId)
         {
             y2k::help::setEnabled (! y2k::help::isEnabled());
@@ -3552,88 +3860,106 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         if (idx < 0 || idx >= self->availableTypes.size())
             return;
 
-        // 运行时安全防护：插件形态下不允许添加 VirtuPet / Winamp Player
-        // （正常情况下菜单中不会显示该项，此处为纵深防御）
-        if (!juce::JUCEApplicationBase::isStandaloneApp()
-            && (self->availableTypes[idx] == ModuleType::virtuPet
-                || self->availableTypes[idx] == ModuleType::winampPlayer))
-            return;
-
-        if (! hasPlacement)
+        const auto type = self->availableTypes[idx];
+        if (! enabledOnlyTypes.isEmpty() && ! enabledOnlyTypes.contains (type))
         {
-            self->addModuleByType(self->availableTypes[idx]);
+            if (onMenuClosed) onMenuClosed();
             return;
         }
-
-        // 把新模块放到点击位置（canvas 内部坐标 = ModuleWorkspace 组件坐标）
-        if (self->factory == nullptr) { jassertfalse; return; }
-        auto panel = self->factory(self->availableTypes[idx]);
-        if (panel == nullptr) return;
-
-        // 使用该模块自己声明的 default 大小
-        int w = juce::jmax(panel->getMinWidth(),  panel->getDefaultWidth());
-        int h = juce::jmax(panel->getMinHeight(), panel->getDefaultHeight());
-
-        auto canvas = self->getCanvasArea();
-
-        // 自动缩小：当窗口被用户调到很小、default 尺寸装不进 canvas 时，
-        //   把 w/h 夹到 canvas 的实际可用宽高，避免模块溢出 canvas 下边界
-        //   覆盖底部控制区（toolbar：Hide/Source/FPS/ThemeBar 等）。
-        //   · 下限仍由 minW/minH 保证，极端窄窗口下模块可能比 canvas 还小但
-        //     不会比模块自身最小尺寸小，这是我们能接受的视觉降级（总好过遮挡）。
-        if (! panel->usesCustomFramelessChrome())
-        {
-            w = juce::jmax (panel->getMinWidth(),  juce::jmin (w, canvas.getWidth()));
-            h = juce::jmax (panel->getMinHeight(), juce::jmin (h, canvas.getHeight()));
-        }
-
-        int x = placePos.x;
-        int y = placePos.y;
-        x = juce::jlimit(canvas.getX(), juce::jmax(canvas.getX(), canvas.getRight()  - w), x);
-        y = juce::jlimit(canvas.getY(), juce::jmax(canvas.getY(), canvas.getBottom() - h), y);
-
-        if (panel->usesCustomFramelessChrome())
-        {
-            const int sx = juce::roundToInt ((double) x / (double) self->gridSize) * self->gridSize;
-            const int sy = juce::roundToInt ((double) y / (double) self->gridSize) * self->gridSize;
-            const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
-            const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
-            panel->setBounds ({ cx, cy, w, h });
-        }
-        else
-        {
-            panel->setBounds(self->snapRect({ x, y, w, h }));
-        }
-
-        auto* raw = panel.get();
-        const bool autoPopOutNow = raw->requiresAlwaysFloating()
-                                   && self->onModulePopOutRequested != nullptr;
-        const juce::ValueTree beforeUndo = (! self->suspendNotifications && ! self->undoSuspended_ && ! autoPopOutNow)
-                                               ? self->saveLayoutTree() : juce::ValueTree();
-        if (raw->getModuleId().isEmpty())
-            raw->setModuleId(juce::String(self->nextIdCounter++));
-        self->addAndMakeVisible(*raw);
-        self->hookPanel(*raw);
-        self->modules.add(panel.release());
-        raw->toFront(false);
-        self->raisePerlerLayersAboveModules();
-
-        if (autoPopOutNow)
-        {
-            // 永久脱离态模块（如 Winamp）：右键添加即弹出独立置顶浮窗，不入驻工作区 canvas
-            self->popOutModule (*raw);
-            if (self->onModuleAdded)
-                self->onModuleAdded (*raw);
-            return;
-        }
-
-        self->notifyLayoutChanged();
-        if (beforeUndo.isValid())
-            self->recordUndoStep (beforeUndo, self->saveLayoutTree(),
-                                  y2k::trf ("Add {0}", y2k::tr (raw->getTitleText())), {}, true);
-        if (self->onModuleAdded)
-            self->onModuleAdded (*raw);
+        self->commitCanvasAdd (type, {}, false, onMenuClosed);
     });
+}
+
+bool ModuleWorkspace::canAddType (ModuleType t) const
+{
+    if (isLayoutLocked() || minimalMode_ || factory == nullptr || ! availableTypes.contains (t))
+        return false;
+    if ((isPluginHostMode() || ! juce::JUCEApplicationBase::isStandaloneApp())
+        && (t == ModuleType::virtuPet || t == ModuleType::winampPlayer))
+        return false;
+    // A second projectM GL context is unsafe. Detached players count, too.
+    if (t == ModuleType::milkdrop || t == ModuleType::winampPlayer)
+    {
+        for (auto* panel : modules)
+            if (panel->getModuleType() == t) return false;
+        for (const auto& entry : floatingModuleStates_)
+            if (entry.second.type == t) return false;
+    }
+    return true;
+}
+
+void ModuleWorkspace::layoutAddPreview (ModuleType t)
+{
+    hoverPreviewType = t;
+    hoverPreviewBounds_ = {};
+    hoverOverlaps_ = false;
+    // The guarded snapshot factory gives us exact per-module defaults/minima
+    // even when choosing with the keyboard without first hovering a menu item.
+    (void) getHoverPreviewImage (t);
+    const auto minIt = hoverMinSize_.find ((int) t);
+    if (minIt == hoverMinSize_.end()) return;
+    const auto size = getDefaultSizeForType (t);
+    const auto canvas = getCanvasArea();
+    const bool stage = t == ModuleType::virtuPet || t == ModuleType::winampPlayer;
+    if (stage && onModulePopOutRequested)
+    {
+        // An independent pet/player window never needs to displace a meter.
+        auto r = juce::Rectangle<int> (size.x, size.y).withCentre (hoverPreviewPos);
+        const auto snapped = snapRect (r);
+        r.setPosition (juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight() - size.x), snapped.getX()),
+                       juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - size.y), snapped.getY()));
+        hoverPreviewBounds_ = r;
+        return;
+    }
+    const auto choice = y2k::canvas::place (canvas, y2k::canvas::spaces (canvas, canvasObstacles (false)),
+        hoverPreviewPos, size, minIt->second, gridSize, stage);
+    hoverPreviewBounds_ = choice.bounds;
+    hoverOverlaps_ = choice.overlap;
+}
+
+void ModuleWorkspace::commitCanvasAdd (ModuleType t, juce::Rectangle<int> expected, bool confirmed,
+                                       const std::function<void()>& onCancel)
+{
+    if (! canAddType (t)) { if (onCancel) onCancel(); return; }
+    layoutAddPreview (t);
+    const auto box = hoverPreviewBounds_;
+    if (box.isEmpty() || (confirmed && box != expected))
+    {
+        if (box.isEmpty()) showStatusToast (y2k::tr ("Enlarge the window to fit this module."));
+        if (onCancel) onCancel();
+        return;
+    }
+    if (hoverOverlaps_ && ! confirmed)
+    {
+        // Keep the ghost visible throughout confirmation. A real module is
+        // constructed only after approval, so Cancel cannot affect the undo stack.
+        confirmOverlapOpen_ = hoverPreviewActive = true;
+        repaint (box.expanded (4));
+        juce::PopupMenu confirm;
+        confirm.setLookAndFeel (&getLookAndFeel());
+        confirm.addSectionHeader (y2k::tr ("No free space"));
+        confirm.addItem (1, y2k::tr ("Place on top"));
+        confirm.addItem (2, y2k::tr ("Cancel"));
+        auto anchor = localAreaToGlobal (box);
+        anchor = { anchor.getRight(), anchor.getCentreY(), 1, 1 };
+        const auto options = PinkXP::withFullScreenMenuArea (
+            juce::PopupMenu::Options().withTargetComponent (*this)
+                .withTargetScreenArea (anchor).withDeletionCheck (*this), *this);
+        juce::Component::SafePointer<ModuleWorkspace> safe (this);
+        confirm.showMenuAsync (options, [safe, box, t, onCancel] (int result)
+        {
+            if (safe == nullptr) return;
+            safe->confirmOverlapOpen_ = safe->hoverPreviewActive = false;
+            safe->repaint (box.expanded (4));
+            if (result == 1) safe->commitCanvasAdd (t, box, true, onCancel);
+            else if (onCancel) onCancel();
+        });
+        return;
+    }
+    auto panel = factory (t);
+    if (! panel) { if (onCancel) onCancel(); return; }
+    panel->setBounds (box);
+    insertModule (std::move (panel), false, true);
 }
 
 // ----------------------------------------------------------
@@ -3731,6 +4057,7 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
     const int w = juce::jmax (1, panel->getDefaultWidth());
     const int h = juce::jmax (1, panel->getDefaultHeight());
     hoverPreviewSizeCache[key] = { w, h };
+    hoverMinSize_[key] = { panel->getMinWidth(), panel->getMinHeight() };
 
     if (panel->getModuleId().isEmpty())
         panel->setModuleId ("preview");
@@ -3764,44 +4091,15 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
 // ----------------------------------------------------------
 void ModuleWorkspace::setAddMenuHoverPreview (bool active, ModuleType t)
 {
-    const bool wasActive       = hoverPreviewActive;
-    const ModuleType prevType  = hoverPreviewType;
-
-    if (active)
-    {
-        hoverPreviewActive = true;
-        hoverPreviewType   = t;
-        // 在消息线程提前生成纯 CPU SoftwareImageType 预览图，确保后续
-        // OpenGL 渲染线程的 paintOverChildren 只做零分配缓存查表。
-        (void) getHoverPreviewImage (t);
-    }
-    else
-    {
-        // 仅在"要清除的类型正是当前预览类型"时才关闭；避免与下一个 item
-        // 的 mouseEnter 竞争（先 Enter 新项 → 再 Exit 旧项，会错误清除预览）。
-        if (! hoverPreviewActive || hoverPreviewType != t)
-            return;
-        hoverPreviewActive = false;
-    }
-
-    // 状态无变化：无需重绘
-    if (wasActive == hoverPreviewActive && prevType == hoverPreviewType)
-        return;
-
-    // 预览框的脏区 = 基于 hoverPreviewPos 的"当前/前一 hover 类型默认尺寸"矩形，
-    //   稍加 expand 以防边框阴影被裁
-    const auto sz = getDefaultSizeForType (hoverPreviewActive ? hoverPreviewType : prevType);
-    auto canvas = getCanvasArea();
-    // 同 paintOverChildren / showAddMenu lambda 的"自动缩小"策略，
-    //   保证脏区矩形与真正的预览 / 插入尺寸一致，避免 hover 切换时残影。
-    const int w = juce::jmin (sz.x, juce::jmax (1, canvas.getWidth()));
-    const int h = juce::jmin (sz.y, juce::jmax (1, canvas.getHeight()));
-    int x = hoverPreviewPos.x;
-    int y = hoverPreviewPos.y;
-    x = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), x);
-    y = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), y);
-    juce::Rectangle<int> box { x, y, w, h };
-    repaint (box.expanded (4));
+    if (! addMenuOpen_ || confirmOverlapOpen_) return;
+    if (active && hoverPreviewActive && hoverPreviewType == t) return;
+    if (active && ! canAddType (t)) return;
+    if (! active && (! hoverPreviewActive || hoverPreviewType != t)) return;
+    const auto previous = hoverPreviewActive ? hoverPreviewBounds_ : juce::Rectangle<int> {};
+    if (active) layoutAddPreview (t);
+    hoverPreviewActive = active && ! hoverPreviewBounds_.isEmpty();
+    if (! previous.isEmpty()) repaint (previous.expanded (4));
+    if (hoverPreviewActive) repaint (hoverPreviewBounds_.expanded (4));
 }
 
 // ----------------------------------------------------------
@@ -4018,7 +4316,7 @@ void ModuleWorkspace::mouseDoubleClick(const juce::MouseEvent& e)
 void ModuleWorkspace::rebuildCanvasBgCacheIfNeeded()
 {
     auto canvasOuter = minimalMode_ ? getLocalBounds()
-                                    : getLocalBounds().withTrimmedBottom(PinkXP::ui(toolbarHeight));
+                                    : getLocalBounds().withTrimmedBottom (getToolbarHeightPx());
     const int w = canvasOuter.getWidth();
     const int h = canvasOuter.getHeight();
     if (w <= 0 || h <= 0)
@@ -4220,63 +4518,6 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
     owner.paintToolbarBackground (g, getBounds());
 }
 
-void ModuleWorkspace::ToolbarOverflowBackdrop::paint (juce::Graphics& g)
-{
-    if (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideBottomToolbar (owner))
-        return;
-
-    g.addTransform (juce::AffineTransform::translation ((float) -getX(), (float) -getY()));
-    const auto tb = getBounds();
-    PinkXP::drawRaised (g, tb, PinkXP::btnFace);
-
-    const int y1 = tb.getY()      + 6;
-    const int y2 = tb.getBottom() - 6;
-    for (int x : owner.overflowDividerXs)
-        drawSkinToolbarDivider (g, x, y1, y2);
-}
-
-void ModuleWorkspace::setToolbarOverflowExpanded (bool expanded)
-{
-    if (! toolbarOverflowCollapsed)
-        expanded = false;
-
-    if (toolbarOverflowExpanded == expanded)
-        return;
-
-    toolbarOverflowExpanded = expanded;
-    if (! expanded)
-    {
-        setGainPopupVisible (false);
-        if (palettePanel != nullptr && palettePanel->isShowing())
-            palettePanel->dismiss();
-    }
-
-    relayoutToolbarOnly();
-    repaint();
-}
-
-void ModuleWorkspace::raiseToolbarOverflowPanel()
-{
-    if (! toolbarOverflowExpanded || toolbarOverflowBackdrop == nullptr)
-        return;
-
-    toolbarOverflowBackdrop->toFront (false);
-    // More 面板可承载这些控件（按当前溢出集动态显示），全部提到 backdrop 之上。
-    gainBtn.toFront (false);
-    audioSourceLabel.toFront (false);
-    audioSourceBox.toFront (false);
-    fpsBtn.toFront (false);
-    fpsLabel.toFront (false);
-    langBox.toFront (false);
-    gridBtn.toFront (false);
-    layoutPresetBox.toFront (false);
-    wallpaperBtn.toFront (false);
-    stickBtn.toFront (false);
-    stickExitBtn.toFront (false);
-    stickToggleBtn.toFront (false);
-    shareCardBtn.toFront (false);
-}
-
 void ModuleWorkspace::showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel)
 {
     if (! pureMeterMode_)
@@ -4393,7 +4634,6 @@ void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
     if (! revealed)
     {
         setGainPopupVisible (false);
-        setToolbarOverflowExpanded (false);
         if (palettePanel != nullptr && palettePanel->isShowing())
             palettePanel->dismiss();
     }
@@ -4411,13 +4651,12 @@ void ModuleWorkspace::raiseToolbarOverlay()
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBox,
-        &gridBtn, &layoutPresetBox, &wallpaperBtn,
+        &workshopBtn_, &pluginViewBtn_, &layoutPresetBox, &wallpaperBtn,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
     };
 
-    const bool hasPopupOrOverlay = toolbarOverflowExpanded
-        || (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
+    const bool hasPopupOrOverlay = (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
         || (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
         || (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible());
 
@@ -4463,14 +4702,9 @@ void ModuleWorkspace::raiseToolbarOverlay()
     for (auto* c : toolbarComps)
         c->toFront (false);
 
-    if (toolbarOverflowExpanded)
-        raiseToolbarOverflowPanel();
-
-    // gain 弹窗底板与滑块位于主工具栏及 More 面板之上
-    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
+    // 内嵌声音面板位于主工具栏之上。
+    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible() && !gainPopupBackdrop->external)
         gainPopupBackdrop->toFront (false);
-    if (gainSlider.isVisible())
-        gainSlider.toFront (false);
 
     if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
         palettePanel->toFront (false);
@@ -4500,7 +4734,7 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         if (! transparent || gridOverlayVisible)
         {
             auto canvasOuter = minimalMode_ ? getLocalBounds()
-                                            : getLocalBounds().withTrimmedBottom(PinkXP::ui(toolbarHeight));
+                                            : getLocalBounds().withTrimmedBottom (getToolbarHeightPx());
             if (PinkXP::isThemeLivePreviewActive() || PinkXP::isInteractiveWindowResizeActive())
             {
                 if (PinkXP::isGreenScreenBackdrop())
@@ -4594,7 +4828,9 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         const juce::Rectangle<int> hintBounds (right - hintW - 8, bottom - totalH - 6,
                                                hintW + 16, totalH + 12);
 
-        if (g.clipRegionIntersects (hintBounds))
+        const bool underAddButton = canvasAddButton_ && canvasAddButton_->showingButton()
+                                 && canvasAddButton_->getBounds().intersects (hintBounds);
+        if (! underAddButton && g.clipRegionIntersects (hintBounds))
         {
             bool overlapsVirtuPet = false;
             for (auto* m : modules)
@@ -4880,34 +5116,8 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
 
     if (hoverPreviewActive)
     {
-        // 计算预览框位置 + 尺寸（落点已在 showAddMenu 中记录）
-        const auto sz = getDefaultSizeForType (hoverPreviewType);
-        auto canvas = getCanvasArea();
-        // 自动缩小：窗口过小装不下 default 时，把预览夹到 canvas 尺寸，
-        //   与 showMenuAsync 插入 lambda 中的"不越过下方控制区"逻辑保持一致，
-        //   用户看到的 ghost 与真实放下来的模块大小完全相符。
-        const bool keepExactStageSize = (hoverPreviewType == ModuleType::virtuPet);
-        const int w = keepExactStageSize ? sz.x : juce::jmin (sz.x, juce::jmax (1, canvas.getWidth()));
-        const int h = keepExactStageSize ? sz.y : juce::jmin (sz.y, juce::jmax (1, canvas.getHeight()));
-        int x = hoverPreviewPos.x;
-        int y = hoverPreviewPos.y;
-        // 以触发位置为左上角，夹紧到 canvas 内
-        x = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), x);
-        y = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), y);
-        // 与模块添加时一致：snap 到 8px 网格（桌宠自定义无框舞台保持精确宽高，仅对齐左上角）
-        juce::Rectangle<int> box;
-        if (keepExactStageSize)
-        {
-            const int sx = juce::roundToInt ((double) x / (double) gridSize) * gridSize;
-            const int sy = juce::roundToInt ((double) y / (double) gridSize) * gridSize;
-            const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
-            const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
-            box = { cx, cy, w, h };
-        }
-        else
-        {
-            box = snapRect ({ x, y, w, h });
-        }
+        const auto canvas = getCanvasArea();
+        const auto box = hoverPreviewBounds_;
 
         // 裁剪到 canvas 区域，避免预览覆盖 toolbar
         juce::Graphics::ScopedSaveState save (g);
@@ -5007,711 +5217,267 @@ ModulePanel* ModuleWorkspace::getModuleAtScreenPoint (juce::Point<int> screenPos
     return nullptr;
 }
 
+int ModuleWorkspace::getToolbarHeightPx() const
+{
+    const bool shortBar = getHeight() < PinkXP::ui (260) || (stickActive && stickEdge < 2);
+    return PinkXP::ui (shortBar ? 36 : toolbarHeight);
+}
+
+void ModuleWorkspace::setGridOverlayVisible (bool visible)
+{
+    if (visible == gridOverlayVisible || pureMeterMode_) return;
+    gridOverlayVisible = visible;
+    canvasBgCacheDirty = true;
+    repaint();
+    notifyLayoutChanged();
+    commitUndoFromBaseline (y2k::tr ("Toggle grid"), {}, false);
+}
+
+juce::Rectangle<int> ModuleWorkspace::getShareTriggerBounds() const noexcept
+{
+    if (isPluginHostMode() || !isToolbarShown()) return {};
+    if (shareCardBtn.isVisible()) return shareCardBtn.getBounds();
+    if (toolbarOverflowBtn.isVisible()) return toolbarOverflowBtn.getBounds();
+    return {};
+}
+
+juce::PopupMenu ModuleWorkspace::buildFooterMenu (bool workshop, bool share, bool pluginView) const
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    if (pluginView && isPluginHostMode())
+    {
+        menu.addItem (6, y2k::tr ("Visual Style"));
+        menu.addItem (7, y2k::tr ("Backdrop Mode"));
+        menu.addItem (8, y2k::tr ("Focus"));
+        if (onSettingsRequested) menu.addItem (9, y2k::tr ("Settings"));
+    }
+    if (workshop && workshopUiVisible && ! isPluginHostMode())
+    {
+        if (onWorkshopClicked) menu.addItem (1, y2k::tr ("Download from Workshop"));
+        if (onWorkshopPublishClicked) menu.addItem (2, y2k::tr ("Share to Workshop"));
+    }
+    if (share && ! isPluginHostMode())
+    {
+        if (menu.getNumItems() > 0) menu.addSeparator();
+        if (onOpenShareCardClicked) menu.addItem (3, y2k::tr ("Share Card"));
+        if (onCopyDeskShortCodeClicked) menu.addItem (4, y2k::tr ("Copy Desk Short Code"));
+        if (onOpenExportVideoClicked) menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+    }
+    return menu;
+}
+
+void ModuleWorkspace::showFooterActions (juce::Component& anchor, bool workshop, bool share, bool pluginView)
+{
+    setGainPopupVisible (false);
+    closePresetAccordionPopup();
+    if (palettePanel != nullptr && palettePanel->isShowing()) palettePanel->dismiss();
+    auto menu = buildFooterMenu (workshop, share, pluginView);
+    if (menu.getNumItems() == 0) return;
+    auto opts = PinkXP::withFullScreenMenuArea (juce::PopupMenu::Options().withTargetComponent (anchor)
+        .withDeletionCheck (*this).withPreferredPopupDirection (juce::PopupMenu::Options::PopupDirection::upwards), anchor);
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    juce::Component::SafePointer<juce::Component> target (&anchor);
+    menu.showMenuAsync (opts, [safe, target] (int id)
+    {
+        if (safe == nullptr || target == nullptr) return;
+        safe->performFooterAction (id, *target);
+    });
+}
+
+void ModuleWorkspace::performFooterAction (int id, juce::Component& anchor)
+{
+    if (isPluginHostMode() && id <= 5) return;
+    switch (id)
+    {
+        case 1: if (onWorkshopClicked) onWorkshopClicked(); break;
+        case 2: if (onWorkshopPublishClicked) onWorkshopPublishClicked(); break;
+        case 3: if (onOpenShareCardClicked) onOpenShareCardClicked(); break;
+        case 4: if (onCopyDeskShortCodeClicked) onCopyDeskShortCodeClicked(); break;
+        case 5: if (onOpenExportVideoClicked) onOpenExportVideoClicked(); break;
+        case 6: if (onStyleStripRequested) onStyleStripRequested(); else showStyleOptionsAt (anchor); break;
+        case 7: openBackdropMenu (anchor); break;
+        case 8: toggleFocusMode(); break;
+        case 9: if (onSettingsRequested) onSettingsRequested (anchor); break;
+        default: break;
+    }
+}
+
+namespace
+{
+    // The preset launcher has no selected item. Draw its command name at full
+    // contrast just like Workshop and Share, instead of a ComboBox placeholder.
+    void paintFooterCommand (juce::Graphics& g, juce::Component& button,
+                             const juce::String& caption, bool hover, bool down, bool preset)
+    {
+        const auto bounds = button.getLocalBounds();
+        const auto fill = hover ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, .18f) : PinkXP::btnFace;
+        if (down) PinkXP::drawPressed (g, bounds, fill);
+        else PinkXP::drawRaised (g, bounds, fill);
+        auto ink = PinkXP::readableInkOn (fill);
+        if (!button.isEnabled()) ink = ink.withAlpha (.46f);
+        g.setColour (ink);
+        if (button.hasKeyboardFocus (true)) g.drawRect (bounds.reduced (2));
+        auto area = bounds.reduced (juce::jmax (PinkXP::ui (7), toolbarInset (bounds.getHeight())), 2);
+        const auto font = PinkXP::SymbolGlyphs::buttonFont (caption, 13.f, juce::Font::bold);
+        const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (caption, font));
+        const bool share = button.getComponentID() == "footer-share";
+        const bool shop = button.getComponentID() == "footer-workshop";
+        const int u = PinkXP::ui (2);
+        const bool compactPreset = preset && (bounds.getWidth() < PinkXP::ui (64)
+                                   || area.getWidth() < textW * 3 / 4 + 7*u);
+        const bool arrow = (preset || share) && !compactPreset && area.getWidth() >= PinkXP::ui (46);
+        const int arrowW = arrow ? 7 * u : 0;
+        const int iconW = compactPreset ? area.getWidth()
+                          : (preset || share || shop) && area.getWidth() >= arrowW + 10*u + textW * 3/4 ? 10*u : 0;
+        area = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), textW + iconW + arrowW + 2), area.getHeight());
+        if (down) area.translate (1, 1);
+        if (arrow)
+        {
+            const auto p = area.removeFromRight (arrowW).getCentre().translated (u, 0);
+            for (int i = 0; i < 3; ++i)
+                g.fillRect (p.x - u*i, p.y + (i-1)*u, u*(2*i+1), u);
+        }
+        if (iconW)
+        {
+            static constexpr int folder[] = { 0, 112, 127, 65, 65, 65, 127 };
+            static constexpr int market[] = { 62, 42, 85, 127, 34, 42, 42 };
+            static constexpr int send[]   = { 8, 12, 126, 77, 8, 64, 126 };
+            const auto* glyph = preset ? folder : share ? send : market;
+            const auto p = area.removeFromLeft (iconW).getCentre().translated (compactPreset ? -7*u/2 : -5*u, -7*u/2);
+            if (std::abs (PinkXP::sel.getPerceivedBrightness() - fill.getPerceivedBrightness()) > .35f)
+                g.setColour (PinkXP::sel);
+            for (int row = 0; row < 7; ++row)
+                for (int col = 0; col < 7; ++col)
+                    if ((glyph[row] & (64 >> col)) != 0)
+                        g.fillRect (p.x + col*u, p.y + row*u, u, u);
+        }
+        if (compactPreset) return;
+        g.setColour (ink);
+        g.setFont (font);
+        g.drawFittedText (caption, area, juce::Justification::centred, 1, .76f);
+    }
+}
+
+void ModuleWorkspace::AccordionTriggerBox::paint (juce::Graphics& g)
+{
+    paintFooterCommand (g, *this, y2k::tr (getTextWhenNothingSelected()), isMouseOver (true), isMouseButtonDown(), true);
+}
+
+void ModuleWorkspace::FooterActionButton::paintButton (juce::Graphics& g, bool hover, bool down)
+{
+    paintFooterCommand (g, *this, y2k::tr (getButtonText()), hover, down, false);
+}
+
+void ModuleWorkspace::layoutFooter()
+{
+    const bool plugin = isPluginHostMode();
+    const bool hasShare = ! plugin && (onOpenShareCardClicked || onCopyDeskShortCodeClicked || onOpenExportVideoClicked);
+    const bool hasWorkshop = ! plugin && workshopUiVisible && (onWorkshopClicked || onWorkshopPublishClicked);
+    const bool hasPreset = isPresetDropdownAvailable();
+    auto tb = getToolbarArea();
+    const int pad = juce::jmin (PinkXP::ui (8), tb.getWidth() / 40);
+    tb.reduce (pad, 0);
+    const int w = tb.getWidth();
+    const int h = juce::jmin (tb.getHeight(), PinkXP::ui (tb.getHeight() >= PinkXP::ui (44) ? 28 : 24));
+    const int gap = juce::jmin (PinkXP::ui (6), w / 24);
+    auto& m = toolbarMetricsCache_;
+    if (! m.valid || m.btnH != h || m.appearanceGen != PinkXP::getAppearanceGeneration()
+        || m.fontGen != PinkXP::getFontGeneration() || m.langGen != y2k::i18n::getGeneration())
+    {
+        m.valid = true;
+        m.btnH = h;
+        m.appearanceGen = PinkXP::getAppearanceGeneration();
+        m.fontGen = PinkXP::getFontGeneration();
+        m.langGen = y2k::i18n::getGeneration();
+        auto widthFor = [h] (const char* raw, int minimum, int extra)
+        {
+            const auto text = y2k::tr (raw);
+            auto f = PinkXP::SymbolGlyphs::buttonFont (text, 13.f, juce::Font::bold);
+            return juce::jmax (PinkXP::ui (minimum), (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, f))
+                               + PinkXP::ui (extra) + 2 * juce::jmax (PinkXP::ui (8), toolbarInset (h)));
+        };
+        m.presetW = widthFor ("preset", 94, 36);
+        m.shareW = widthFor ("Share", 94, 36);
+        m.shopW = widthFor ("Workshop", 110, 22);
+        m.viewW = widthFor ("View", 78, 6);
+        toolbarOverflowBtn.setTooltip (y2k::tr ("Workshop and share"));
+        toolbarOverflowBtn.setTitle (y2k::tr ("Workshop and share"));
+    }
+
+    const int audioW = PinkXP::ui (plugin ? 156 : 284);
+    const int extraW = (hasWorkshop ? m.shopW + gap : 0) + (hasShare ? m.shareW + gap : 0)
+                     + (plugin ? m.viewW + gap : 0);
+    const bool full = w >= PinkXP::ui (262) + 3 * gap + (hasPreset ? m.presetW : 0) + extraW + audioW;
+    const bool overflow = ! full && (hasShare || hasWorkshop);
+    const int auxiliary = (overflow || (! full && plugin)) ? juce::jmin (PinkXP::ui (32), w / 6) + gap : extraW;
+    const int presetW = !hasPreset ? 0 : full ? m.presetW : juce::jmin (PinkXP::ui (w >= PinkXP::ui (320) ? 68 : 56), w / 4);
+    const int avail = juce::jmax (0, w - auxiliary - presetW - 2 * gap);
+    const int minColour = juce::jmin (PinkXP::ui (34), avail / 3);
+    const int audioSpace = full ? audioW : juce::jmin (avail - minColour,
+                                        PinkXP::ui (plugin ? 114 : (w >= PinkXP::ui (320) ? 174 : 115)));
+    const int colorSpace = juce::jmin (avail - audioSpace, PinkXP::ui (full ? 292 : 254));
+    auto place = [&tb,h] (juce::Component& c, int width)
+    {
+        c.setVisible (width > 0);
+        if (width > 0)
+        {
+            auto slot = tb.removeFromLeft (width);
+            c.setBounds (slot.withSizeKeepingCentre (slot.getWidth(), h));
+        }
+    };
+    auto audio = tb.removeFromRight (audioSpace);
+    gainBtn.setBounds (audio.withSizeKeepingCentre (audio.getWidth(), h));
+    gainBtn.setVisible (audio.getWidth() > 0);
+    themeBar.setBounds (tb.removeFromLeft (colorSpace).reduced (0, PinkXP::ui (3)));
+    themeBar.setVisible (colorSpace > 0);
+    if (full) toolbarDividerXs.push_back (tb.getX() + gap / 2);
+    tb.removeFromLeft (gap);
+    place (layoutPresetBox, presetW);
+    if (full && hasWorkshop) toolbarDividerXs.push_back (tb.getX() + gap / 2);
+    tb.removeFromLeft (gap);
+    place (toolbarOverflowBtn, overflow ? auxiliary - gap : 0);
+    place (workshopBtn_, full && hasWorkshop ? m.shopW : 0);
+    if (full && hasWorkshop) tb.removeFromLeft (gap);
+    place (shareCardBtn, full && hasShare ? m.shareW : 0);
+    pluginViewBtn_.setButtonText (full ? "View" : "...");
+    pluginViewBtn_.setTitle (y2k::tr ("View"));
+    place (pluginViewBtn_, plugin ? (full ? m.viewW : auxiliary - gap) : 0);
+    if (gainPopupVisible && ! gainSliderDragging) positionAudioPanel();
+}
+
 void ModuleWorkspace::resized()
 {
-    // 窗口尺寸变化时关闭可能处于错误位置的调色面板；
-    //   仅重排工具栏（relayoutToolbarOnly，画布尺寸未变）时严禁关闭正在操作的调色工作台。
     if (moduleClampSuppressDepth_ == 0 && palettePanel != nullptr && palettePanel->isShowing())
         palettePanel->dismiss();
 
-    // ---- 按钮尺寸（随 UI 密度缩放，低分辨率下更紧凑）----
-    const int btnW = PinkXP::ui(52);
-    const int btnH = PinkXP::ui(22);
-
     toolbarDividerXs.clear();
-    overflowDividerXs.clear();
-
+    audioSourceLabel.setVisible (false);
+    audioSourceBox.setVisible (false);
+    fpsBtn.setVisible (false);
+    fpsLabel.setVisible (false);
+    langBox.setVisible (false);
+    wallpaperBtn.setVisible (false);
+    stickBtn.setVisible (false);
+    stickExitBtn.setVisible (false);
+    stickToggleBtn.setVisible (false);
     if (isToolbarShown())
     {
-        // 底部工具栏从左到右逻辑分区（优先级从低到高，窄窗从左向右依次收进 More）：
-        //   [ThemeBar] | [FFT 大小] | [增益] | [FPS] | [网格] | [吸附 预设 v] | [语言] | [音源] | [隐藏]
-        auto tb = getToolbarArea().reduced (6, 4);
-        const bool narrowToolbar = (! stickActive && tb.getWidth() < PinkXP::ui (548));
-
-        const int gap     = PinkXP::ui (4);  // 同组控件间距
-        const int lblGap  = PinkXP::ui (3);  // 标签与紧邻控件间距
-        const int divPad  = PinkXP::ui (narrowToolbar ? 3 : 5);  // 分隔线两侧对称留白
-        const int divSlot = 2;               // 2px 槽位，保证像素/金属/玻璃/霓虹双线分隔符居中对称
-        const int divW    = divPad * 2 + divSlot;
-
-        auto measureLabelW = [&] (const juce::String& rawText, int minW, int extraPad = 6) -> int
-        {
-            const juce::String shown = y2k::tr (rawText);
-            const bool framed = PinkXP::Metal::enabled();
-            const auto font = framed ? PinkXP::Metal::readoutFont (shown, btnH)
-                                     : PinkXP::fitFontToHeight (PinkXP::getFont (11.0f, juce::Font::bold),
-                                                                 (float) btnH + 1.0f);
-            if (framed)
-                extraPad = 2 * PinkXP::Metal::readoutInset (btnH);
-            const auto rebased = PinkXP::SymbolGlyphs::rebase (font, shown);
-            const float w = PinkXP::SymbolGlyphs::getTextWidth (shown, rebased);
-            return juce::jmax (minW, (int) std::ceil (w) + extraPad);
-        };
-
-        // 1) 最右侧常驻：Hide / Show 按钮
-        const bool verticalStick = stickActive && (stickEdge == 2 || stickEdge == 3);
-        const int stickExitW   = verticalStick ? PinkXP::ui (24) : btnW;
-        const int stickToggleW = verticalStick ? PinkXP::ui (62) : PinkXP::ui (72);
-
-        // 2) 各区精确动态测量宽度（按外观代次 / 字体代次 / 语言 / 按钮尺寸 / 标签文本缓存，
-        //    窗口边界拖拽缩放期间 0 次 HarfBuzz / GlyphArrangement 重复塑形）
-        const auto curAppGen      = PinkXP::getAppearanceGeneration();
-        const auto curFontGen     = PinkXP::getFontGeneration();
-        const auto curLangCode    = y2k::i18n::getCurrentLanguageCode();
-        const auto curSourceText  = audioSourceLabel.getText();
-        if (! toolbarMetricsCache_.valid
-            || toolbarMetricsCache_.appearanceGen   != curAppGen
-            || toolbarMetricsCache_.fontGen         != curFontGen
-            || toolbarMetricsCache_.btnW            != btnW
-            || toolbarMetricsCache_.btnH            != btnH
-            || toolbarMetricsCache_.langCode        != curLangCode
-            || toolbarMetricsCache_.sourceLabelText != curSourceText)
-        {
-            toolbarMetricsCache_.valid           = true;
-            toolbarMetricsCache_.appearanceGen   = curAppGen;
-            toolbarMetricsCache_.fontGen         = curFontGen;
-            toolbarMetricsCache_.btnW            = btnW;
-            toolbarMetricsCache_.btnH            = btnH;
-            toolbarMetricsCache_.langCode        = curLangCode;
-            toolbarMetricsCache_.sourceLabelText = curSourceText;
-
-            const int pad = 2 * toolbarInset (btnH);
-            auto buttonWidth = [pad, btnH] (const char* text)
-            {
-                if (pad == 0) return 0;
-                auto label = y2k::tr (text);
-                auto font = PinkXP::fitFontToHeight (PinkXP::SymbolGlyphs::buttonFont (
-                    label, 12.f, juce::Font::bold), float (btnH));
-                return (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, font)) + pad;
-            };
-            toolbarMetricsCache_.gridW  = juce::jmax (btnW, buttonWidth ("Grid"));
-            toolbarMetricsCache_.gainW  = juce::jmax (btnW, buttonWidth ("gain"));
-            toolbarMetricsCache_.stickW = juce::jmax (btnW, buttonWidth ("Stick"));
-            toolbarMetricsCache_.moreW  = juce::jmax (buttonWidth ("More"), buttonWidth ("Less"));
-            toolbarMetricsCache_.focusW = juce::jmax (buttonWidth ("Focus"), buttonWidth ("Show"));
-            toolbarMetricsCache_.sourceLabelW = measureLabelW (curSourceText, PinkXP::ui (24), 5);
-            toolbarMetricsCache_.fpsLabelW = [&]
-            {
-                int w = PinkXP::ui (44);
-                for (const char* s : { "120.0 fps", "240.0 fps", "-- fps", "ECO 15fps", "PAUSED" })
-                    w = juce::jmax (w, measureLabelW (s, PinkXP::ui (44), 5));
-                w = juce::jmax (w, measureLabelW (y2k::tr ("ECO") + " 60fps", PinkXP::ui (44), 5));
-                return w;
-            }();
-            toolbarMetricsCache_.fpsBtnW = [&]
-            {
-                float textW = 0.0f;
-                for (const char* s : { "30FPS", "60FPS", "120FPS", "no limit" })
-                {
-                    const juce::String shown = y2k::tr (s);
-                    textW = juce::jmax (textW, PinkXP::SymbolGlyphs::getTextWidth (
-                        shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold)));
-                }
-                return juce::jmax (btnW + PinkXP::ui (10),
-                                   (int) std::ceil (textW) + juce::jmax (pad, PinkXP::ui (10)));
-            }();
-            toolbarMetricsCache_.shareCardBtnW = [&]()
-            {
-                const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
-                const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
-                return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
-            }();
-            toolbarMetricsCache_.wallpaperBtnW = [&]()
-            {
-                const juce::String shown = y2k::tr ("Wallpaper");
-                const float tw = PinkXP::SymbolGlyphs::getTextWidth (
-                    shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold));
-                return juce::jmax (btnW, (int) std::ceil (tw) + juce::jmax (pad, PinkXP::ui (12)));
-            }();
-        }
-
-        const int gridW = toolbarMetricsCache_.gridW;
-        const int gainW = toolbarMetricsCache_.gainW;
-        const int stickW = toolbarMetricsCache_.stickW;
-        const int hideBtnW = verticalStick ? PinkXP::ui (42)
-            : juce::jmax (narrowToolbar ? PinkXP::ui (44) : btnW, toolbarMetricsCache_.focusW);
-        auto hideArea = tb.removeFromRight (hideBtnW);
-        hideBtn.setBounds (hideArea.withSizeKeepingCentre (hideBtnW, btnH));
-        hideBtn.setVisible (true);
-
-        const int sourceBoxW    = PinkXP::ui (180);
-        const int sourceLabelW  = toolbarMetricsCache_.sourceLabelW;
-        const int fpsLabelW     = toolbarMetricsCache_.fpsLabelW;
-        const int fpsBtnW       = toolbarMetricsCache_.fpsBtnW;
-
-        const int langBtnW       = PinkXP::ui (94);   // 下拉框：容纳 "简体中文"/"English"/"Português" + 箭头
-        const bool presetBoxAvail = isPresetDropdownAvailable();
-        const int layoutBoxW     = PinkXP::ui (verticalStick ? 92
-                                                             : (stickActive ? 200
-                                                                            : (narrowToolbar ? (layoutPresetUiVisible ? 74 : 68)
-                                                                                             : (layoutPresetUiVisible ? 150 : 96))));
-        const int overflowBtnW   = verticalStick ? PinkXP::ui (44)
-            : juce::jmax (narrowToolbar ? PinkXP::ui (46) : btnW + PinkXP::ui (12), toolbarMetricsCache_.moreW);
-        const int shareCardBtnW  = toolbarMetricsCache_.shareCardBtnW;
-        const int wallpaperBtnW  = toolbarMetricsCache_.wallpaperBtnW;
-        const int minThemeW      = PinkXP::ui (verticalStick ? 28 : (narrowToolbar ? 126 : 220));
-
-       #if JUCE_WINDOWS
-        const bool stickAvail     = stickUiVisible;
-        const bool wallpaperAvail = stickUiVisible && ! isPluginHostMode();
-       #else
-        const bool stickAvail     = false;
-        const bool wallpaperAvail = false;
-       #endif
-
-        // 统一布局控制区（从左至右：[吸附]  [壁纸]  [布局预设 v]，区内部不加竖线分隔）
-        auto layoutZoneWidth = [&] (bool uLayout, bool uWallpaper, bool uStick) -> int
-        {
-            int w = 0;
-            int parts = 0;
-            if (uLayout && presetBoxAvail)
-            {
-                w += layoutBoxW;
-                ++parts;
-            }
-            if (uWallpaper && wallpaperAvail)
-            {
-                if (parts > 0) w += gap;
-                w += wallpaperBtnW;
-                ++parts;
-            }
-            if (uStick && stickAvail)
-            {
-                if (parts > 0) w += gap;
-                w += stickActive ? (stickToggleW + gap + stickExitW) : stickW;
-                ++parts;
-            }
-            return w;
-        };
-
-        auto measureSectionsWidth = [&] (bool sSource, bool sLang,
-                                         bool sLayout, bool sWallpaper, bool sStick,
-                                         bool sGrid, bool sFps, bool sGain,
-                                         bool hasRightNeighbour, bool includeLeftBoundaryDiv,
-                                         bool sShareCard = false) -> int
-        {
-            int total = 0;
-            bool hasPrevOnRight = hasRightNeighbour;
-            auto addSec = [&] (int secW)
-            {
-                if (secW <= 0) return;
-                if (hasPrevOnRight) total += divW;
-                total += secW;
-                hasPrevOnRight = true;
-            };
-
-            if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
-            if (sLang)                           addSec (langBtnW);
-            addSec (layoutZoneWidth (sLayout, sWallpaper, sStick));
-            if (sGrid)                           addSec (gridW);
-            if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
-            if (sGain)                           addSec (gainW);
-            if (sShareCard)                      addSec (shareCardBtnW);
-
-            if (includeLeftBoundaryDiv && hasPrevOnRight)
-                total += divW;
-            return total;
-        };
-
-        bool showGain      = true;
-        bool showFps       = true;
-        bool showGrid      = true;
-        bool showStick     = stickAvail;
-        bool showWallpaper = wallpaperAvail;
-        bool showLayout    = presetBoxAvail;
-        bool showLang      = true;
-        bool showSource    = audioSourceUiVisible;
-
-        auto hasHiddenAny = [&]()
-        {
-            return ! showGain || ! showFps || ! showGrid
-                || (stickAvail && ! showStick)
-                || (wallpaperAvail && ! showWallpaper)
-                || (presetBoxAvail && ! showLayout)
-                || ! showLang
-                || (audioSourceUiVisible && ! showSource);
-        };
-
-        const int langThemeMinW = juce::jmax (minThemeW, PinkXP::ui (196));
-        auto fitsWithTheme = [&] (int reqThemeW)
-        {
-            const bool collapsed = hasHiddenAny();
-            const int sectionsW  = measureSectionsWidth (showSource, showLang,
-                                                         showLayout, showWallpaper, showStick,
-                                                         showGrid, showFps, showGain,
-                                                         true /*hideBtn on right*/,
-                                                         ! collapsed /*leading divider if no More*/);
-            const int moreW = collapsed ? (divW + overflowBtnW + divW) : 0;
-            return tb.getWidth() >= (reqThemeW + sectionsW + moreW);
-        };
-        auto fitsNow = [&]() { return fitsWithTheme (minThemeW); };
-
-        // 窄窗口折叠优先级：
-        //   · 常规模式：从左到右折叠，优先把 [语言] 收进 [更多] 以给 ThemeSwatchBar 右侧主题名（如 "Sakura VHS"）
-        //     保留 >=196px 展示空间，同时把 [预设 v] 钉在主底栏直至 360px 窄窗；
-        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 壁纸 + 预设下拉」保在主工具栏。
-        if (stickActive)
-        {
-            if (! fitsNow() && showGain)      showGain      = false;
-            if (! fitsNow() && showFps)       showFps       = false;
-            if (! fitsNow() && showGrid)      showGrid      = false;
-            if (! fitsNow() && showSource)    showSource    = false;
-            if (! fitsNow() && showLang)      showLang      = false;
-            if (! fitsNow() && showWallpaper) showWallpaper = false;
-            if (! fitsNow() && showLayout)    showLayout    = false;
-            if (! fitsNow() && showStick)     showStick     = false;
-        }
-        else
-        {
-            if (! fitsWithTheme (langThemeMinW) && showGain)      showGain      = false;
-            if (! fitsWithTheme (langThemeMinW) && showFps)       showFps       = false;
-            if (! fitsWithTheme (langThemeMinW) && showGrid)      showGrid      = false;
-            if (! fitsWithTheme (langThemeMinW) && showStick)     showStick     = false;
-            if (! fitsWithTheme (langThemeMinW) && showWallpaper) showWallpaper = false;
-            if (! fitsWithTheme (langThemeMinW) && showSource)    showSource    = false;
-            if (! fitsWithTheme (langThemeMinW) && showLang)      showLang      = false;
-            if (! fitsNow() && showLayout)                        showLayout    = false;
-        }
-
-        const bool hideGain      = ! showGain;
-        const bool hideFps       = ! showFps;
-        const bool hideGrid      = ! showGrid;
-        const bool hideStick     = stickAvail && ! showStick;
-        const bool hideWallpaper = wallpaperAvail && ! showWallpaper;
-        const bool hideLayout    = presetBoxAvail && ! showLayout;
-        const bool hideLang      = ! showLang;
-        const bool hideSource    = audioSourceUiVisible && ! showSource;
-
-        toolbarOverflowCollapsed = hasHiddenAny();
-        if (! toolbarOverflowCollapsed)
-            toolbarOverflowExpanded = false;
-
-        auto pushDivider = [&] (juce::Rectangle<int>& area, std::vector<int>& divs)
-        {
-            area.removeFromRight (divPad);
-            const int x = area.removeFromRight (divSlot).getX();
-            area.removeFromRight (divPad);
-            divs.push_back (x);
-        };
-
-        auto placeControlSections = [&] (juce::Rectangle<int>& area,
-                                         std::vector<int>& divs,
-                                         bool hasRightNeighbour,
-                                         bool sSource, bool sLang,
-                                         bool sLayout, bool sWallpaper, bool sStick,
-                                         bool sGrid, bool sFps, bool sGain,
-                                         bool hideExcluded,
-                                         bool sShareCard = false)
-        {
-            bool hasPrevOnRight = hasRightNeighbour;
-            auto beginSection = [&]()
-            {
-                if (hasPrevOnRight)
-                    pushDivider (area, divs);
-                hasPrevOnRight = true;
-            };
-
-            // ---- 1. 音源区（最高优先级，紧邻隐藏按钮左侧）----
-            if (audioSourceUiVisible && sSource)
-            {
-                beginSection();
-                auto boxArea = area.removeFromRight (sourceBoxW);
-                audioSourceBox.setBounds (boxArea.withSizeKeepingCentre (sourceBoxW, btnH));
-                area.removeFromRight (lblGap);
-                auto lblArea = area.removeFromRight (sourceLabelW);
-                audioSourceLabel.setBounds (lblArea.withSizeKeepingCentre (sourceLabelW, btnH));
-                audioSourceBox.setVisible (true);
-                audioSourceLabel.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                audioSourceBox.setVisible (false);
-                audioSourceLabel.setVisible (false);
-            }
-
-            // ---- 2. 语言选择下拉框 ----
-            if (sLang)
-            {
-                beginSection();
-                auto langArea = area.removeFromRight (langBtnW);
-                langBox.setBounds (langArea.withSizeKeepingCentre (langBtnW, btnH));
-                langBox.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                langBox.setVisible (false);
-            }
-
-            // ---- 3. 统一布局控制区（从左至右：[吸附]  [壁纸]  [布局预设 v]，位于语言左侧，区内部无竖线）----
-            const bool doLayout    = presetBoxAvail && sLayout;
-            const bool doWallpaper = wallpaperAvail && sWallpaper;
-            const bool doStick     = stickAvail && sStick;
-
-            if (doLayout || doWallpaper || doStick)
-            {
-                beginSection();
-                bool placedInZone = false;
-
-                if (doLayout)
-                {
-                    auto layoutArea = area.removeFromRight (layoutBoxW);
-                    layoutPresetBox.setBounds (layoutArea.withSizeKeepingCentre (layoutBoxW, btnH));
-                    layoutPresetBox.setVisible (true);
-                    placedInZone = true;
-                }
-                else if (hideExcluded)
-                {
-                    layoutPresetBox.setVisible (false);
-                }
-
-               #if JUCE_WINDOWS
-                if (doWallpaper)
-                {
-                    if (placedInZone) area.removeFromRight (gap);
-                    auto wpArea = area.removeFromRight (wallpaperBtnW);
-                    wallpaperBtn.setBounds (wpArea.withSizeKeepingCentre (wallpaperBtnW, btnH));
-                    wallpaperBtn.setVisible (true);
-                    placedInZone = true;
-                }
-                else if (hideExcluded)
-                {
-                    wallpaperBtn.setVisible (false);
-                }
-
-                if (doStick)
-                {
-                    if (placedInZone) area.removeFromRight (gap);
-                    if (stickActive)
-                    {
-                        auto toggleArea = area.removeFromRight (stickToggleW);
-                        stickToggleBtn.setBounds (toggleArea.withSizeKeepingCentre (stickToggleW, btnH));
-                        stickToggleBtn.setVisible (true);
-
-                        area.removeFromRight (gap);
-                        auto exitArea = area.removeFromRight (stickExitW);
-                        stickExitBtn.setBounds (exitArea.withSizeKeepingCentre (stickExitW, btnH));
-                        stickExitBtn.setVisible (true);
-
-                        stickBtn.setVisible (false);
-                    }
-                    else
-                    {
-                        auto stickArea = area.removeFromRight (stickW);
-                        stickBtn.setBounds (stickArea.withSizeKeepingCentre (stickW, btnH));
-                        stickBtn.setVisible (true);
-
-                        stickExitBtn.setVisible (false);
-                        stickToggleBtn.setVisible (false);
-                    }
-                    placedInZone = true;
-                }
-                else if (hideExcluded)
-                {
-                    stickBtn.setVisible (false);
-                    stickExitBtn.setVisible (false);
-                    stickToggleBtn.setVisible (false);
-                }
-               #endif
-            }
-            else if (hideExcluded)
-            {
-                layoutPresetBox.setVisible (false);
-               #if JUCE_WINDOWS
-                wallpaperBtn.setVisible (false);
-                stickBtn.setVisible (false);
-                stickExitBtn.setVisible (false);
-                stickToggleBtn.setVisible (false);
-               #endif
-            }
-
-            // ---- 4. 网格按钮 ----
-            if (sGrid)
-            {
-                beginSection();
-                auto gridArea = area.removeFromRight (gridW);
-                gridBtn.setBounds (gridArea.withSizeKeepingCentre (gridW, btnH));
-                gridBtn.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                gridBtn.setVisible (false);
-            }
-
-            // ---- 5. FPS 限制按钮 + 实时帧率 ----
-            if (sFps)
-            {
-                beginSection();
-                auto fpsLblArea = area.removeFromRight (fpsLabelW);
-                fpsLabel.setBounds (fpsLblArea.withSizeKeepingCentre (fpsLabelW, btnH));
-                area.removeFromRight (gap);
-                auto fpsBtnArea = area.removeFromRight (fpsBtnW);
-                fpsBtn.setBounds (fpsBtnArea.withSizeKeepingCentre (fpsBtnW, btnH));
-                fpsBtn.setVisible (true);
-                fpsLabel.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                fpsBtn.setVisible (false);
-                fpsLabel.setVisible (false);
-            }
-
-            // ---- 6. 增益按钮（低优先级，靠左）----
-            if (sGain)
-            {
-                beginSection();
-                auto gainArea = area.removeFromRight (gainW);
-                gainBtn.setBounds (gainArea.withSizeKeepingCentre (gainW, btnH));
-                gainBtn.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                gainBtn.setVisible (false);
-                // 注意：不要在此处提前调用 setGainPopupVisible(false) —— 窄窗口展开 "More" 二级控制栏时，
-                //   步骤 4 会立即把 gainBtn 重新设为可见；最终是否收起弹窗统一由步骤 4 之后的第 4780 行判定。
-            }
-
-            // ---- 7. P09 桌搭分享卡按钮（仅在 More 溢出二级控制区显示，不影响主栏宽度）----
-            if (sShareCard)
-            {
-                beginSection();
-                auto shareArea = area.removeFromRight (shareCardBtnW);
-                shareCardBtn.setBounds (shareArea.withSizeKeepingCentre (shareCardBtnW, btnH));
-                shareCardBtn.setVisible (true);
-            }
-            else if (hideExcluded)
-            {
-                shareCardBtn.setVisible (false);
-            }
-        };
-
-        // 3) 放置主工具栏右侧可见控制区
-        placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
-                              showSource, showLang,
-                              showLayout, showWallpaper, showStick,
-                              showGrid, showFps, showGain,
-                              true /*hideExcluded*/);
-
-        // 4) 溢出开关（More / Less）与二级控制浮层
-        if (toolbarOverflowCollapsed)
-        {
-            pushDivider (tb, toolbarDividerXs);
-            auto overflowArea = tb.removeFromRight (overflowBtnW);
-            toolbarOverflowBtn.setBounds (overflowArea.withSizeKeepingCentre (overflowBtnW, btnH));
-            toolbarOverflowBtn.setButtonText (toolbarOverflowExpanded ? "Less" : "More");
-            toolbarOverflowBtn.setTooltip (toolbarOverflowExpanded
-                ? y2k::help::make ("Less", "Fold the extra toolbar controls away again.")
-                : y2k::help::make ("More", "The window is narrow: show the toolbar controls that did not fit."));
-            toolbarOverflowBtn.setVisible (true);
-
-            if (! toolbarOverflowExpanded)
-            {
-                shareCardBtn.setVisible (false);
-                if (toolbarOverflowBackdrop != nullptr)
-                    toolbarOverflowBackdrop->setVisible (false);
-                toolbarOverflowPanelBounds = {};
-            }
-            else
-            {
-                if (toolbarOverflowBackdrop == nullptr)
-                {
-                    toolbarOverflowBackdrop = std::make_unique<ToolbarOverflowBackdrop> (*this);
-                    addChildComponent (*toolbarOverflowBackdrop);
-                }
-
-                const bool showOverflowShare = (onOpenShareCardClicked != nullptr);
-                if (! showOverflowShare)
-                    shareCardBtn.setVisible (false);
-
-                const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
-                                                             hideLayout, hideWallpaper, hideStick,
-                                                             hideGrid, hideFps, hideGain,
-                                                             false /*no right neighbour*/,
-                                                             false /*no left boundary div*/,
-                                                             showOverflowShare);
-                const auto bar       = getToolbarArea();
-                const int panelNeed  = hiddenNeed + PinkXP::ui (16);
-                const int panelWCap  = juce::jmax (PinkXP::ui (140), bar.getWidth() - 8);
-                const int rowH       = PinkXP::ui (toolbarHeight);
-
-                if (panelNeed <= panelWCap)
-                {
-                    const int panelW = juce::jmax (PinkXP::ui (120), panelNeed);
-                    const int panelH = rowH + 2;
-                    const int panelX = bar.getRight() - 4 - panelW;
-                    const int panelY = juce::jmax (0, bar.getY() - panelH - 4);
-                    toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
-                    toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
-                    toolbarOverflowBackdrop->setVisible (true);
-
-                    auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
-                    placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
-                                          hideSource, hideLang,
-                                          hideLayout, hideWallpaper, hideStick,
-                                          hideGrid, hideFps, hideGain,
-                                          false /*do not hide main-bar controls*/,
-                                          showOverflowShare);
-                }
-                else
-                {
-                    // Narrow sidebar wrap: pack hidden sections into stacked rows so nothing clips off-screen
-                    struct OverflowRow
-                    {
-                        bool src = false, lang = false, layout = false, wallpaper = false, stick = false;
-                        bool grid = false, fps = false, gain = false;
-                        bool shareCard = false;
-                        bool any() const noexcept
-                        {
-                            return src || lang || layout || wallpaper || stick || grid || fps || gain
-                                || shareCard;
-                        }
-                    };
-                    const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
-                    std::vector<OverflowRow> rows;
-                    rows.emplace_back();
-
-                    auto tryAddToRow = [&] (bool flag, auto setter)
-                    {
-                        if (! flag) return;
-                        OverflowRow cand = rows.back();
-                        setter (cand, true);
-                        const int w = measureSectionsWidth (cand.src, cand.lang,
-                                                            cand.layout, cand.wallpaper, cand.stick,
-                                                            cand.grid, cand.fps, cand.gain,
-                                                            false, false, cand.shareCard);
-                        if (rows.back().any() && w > innerCap)
-                        {
-                            rows.emplace_back();
-                            setter (rows.back(), true);
-                        }
-                        else
-                        {
-                            rows.back() = cand;
-                        }
-                    };
-
-                    tryAddToRow (hideSource,         [] (OverflowRow& r, bool v) { r.src       = v; });
-                    tryAddToRow (hideLang,           [] (OverflowRow& r, bool v) { r.lang      = v; });
-                    tryAddToRow (hideLayout,         [] (OverflowRow& r, bool v) { r.layout    = v; });
-                    tryAddToRow (hideWallpaper,      [] (OverflowRow& r, bool v) { r.wallpaper = v; });
-                    tryAddToRow (hideStick,          [] (OverflowRow& r, bool v) { r.stick     = v; });
-                    tryAddToRow (hideGrid,           [] (OverflowRow& r, bool v) { r.grid      = v; });
-                    tryAddToRow (hideFps,            [] (OverflowRow& r, bool v) { r.fps       = v; });
-                    tryAddToRow (hideGain,           [] (OverflowRow& r, bool v) { r.gain      = v; });
-                    tryAddToRow (showOverflowShare,  [] (OverflowRow& r, bool v) { r.shareCard = v; });
-
-                    const int numRows = juce::jmax (1, (int) rows.size());
-                    const int panelW  = panelWCap;
-                    const int panelH  = numRows * rowH + 6;
-                    const int panelX  = bar.getRight() - 4 - panelW;
-                    const int panelY  = juce::jmax (0, bar.getY() - panelH - 4);
-                    toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
-                    toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
-                    toolbarOverflowBackdrop->setVisible (true);
-
-                    std::vector<int> dummyDivs;
-                    for (int ri = 0; ri < numRows; ++ri)
-                    {
-                        const auto& r = rows[(size_t) ri];
-                        auto rowRect = juce::Rectangle<int> (panelX + 6, panelY + 3 + ri * rowH,
-                                                             panelW - 12, rowH).reduced (0, 2);
-                        placeControlSections (rowRect, dummyDivs, false,
-                                              r.src, r.lang, r.layout, r.wallpaper, r.stick,
-                                              r.grid, r.fps, r.gain,
-                                              false, r.shareCard);
-                    }
-                }
-            }
-        }
-        else
-        {
-            toolbarOverflowBtn.setVisible (false);
-            shareCardBtn.setVisible (false);
-            if (toolbarOverflowBackdrop != nullptr)
-                toolbarOverflowBackdrop->setVisible (false);
-            toolbarOverflowPanelBounds = {};
-        }
-
-        // 右侧控制块与左侧主题栏之间的分隔竖线（防止主题名文字与 FFT 大小标签粘连）
-        pushDivider (tb, toolbarDividerXs);
-
-        // gain 弹出控制条的位置依赖 gainBtn 最终 bounds，必须放在动态布局之后。
-        if (gainBtn.isVisible())
-        {
-            const auto toolbar    = getToolbarArea();
-            const int availPopupW = juce::jmax (110, toolbar.getWidth() - 16);
-            const int gainPopupW  = juce::jmin (PinkXP::ui (380), availPopupW);
-            const int minPopupX   = toolbar.getX() + 8;
-            const int maxPopupX   = juce::jmax (minPopupX, toolbar.getRight() - gainPopupW - 8);
-            const int popupX      = juce::jlimit (minPopupX,
-                                                  maxPopupX,
-                                                  gainBtn.getBounds().getCentreX() - gainPopupW / 2);
-
-            auto popup = gainBtn.getBounds().withY (juce::jmax (4, gainBtn.getY() - 34)).withHeight (30);
-            popup = popup.withWidth (gainPopupW).withX (popupX);
-            const int trimRight = juce::jmin (58, juce::jmax (0, popup.getWidth() - 32));
-            auto sliderArea = popup.reduced (8, 6).withTrimmedRight (trimRight);
-
-            if (! gainSliderDragging)
-            {
-                gainSlider.setBounds (sliderArea);
-
-                if (gainPopupBackdrop != nullptr)
-                {
-                    gainPopupBackdrop->setBounds (getGainPopupBounds());
-                    gainPopupBackdrop->setVisible (gainPopupVisible);
-                    if (gainPopupVisible)
-                        gainPopupBackdrop->toFront (false);
-                }
-            }
-
-            gainSlider.setVisible (gainPopupVisible);
-            if (gainPopupVisible)
-                gainSlider.toFront (false);
-        }
-        else
-        {
-            setGainPopupVisible (false);
-        }
-
-        // 5) 剩余区域：主题栏
-        themeBar.setBounds (tb);
-        themeBar.setVisible (true);
+        hideBtn.setVisible (false);
+        layoutFooter();
     }
     else
     {
-        // 隐藏态（Hide 且浮层未显示 / 极简模式）：整条工具栏全部收起。
-        //   v2.8.2：不再在右下角悬浮 Show 按钮 —— 鼠标移入窗口即浮现完整工具栏，
-        //   Show 按钮就在浮层工具栏里，行为与常驻态完全一致。
-        themeBar.setVisible (false);
-        audioSourceLabel.setVisible (false);
-        audioSourceBox.setVisible (false);
-        fpsBtn.setVisible   (false);
-        fpsLabel.setVisible (false);
-        langBox.setVisible  (false);
-        toolbarOverflowBtn.setVisible (false);
-        shareCardBtn.setVisible (false);
-        toolbarOverflowCollapsed = false;
-        toolbarOverflowExpanded  = false;
-        if (toolbarOverflowBackdrop != nullptr)
-            toolbarOverflowBackdrop->setVisible (false);
-        toolbarOverflowPanelBounds = {};
-        gainBtn.setVisible  (false);
+        for (juce::Component* c : std::array<juce::Component*, 7> {
+                 &themeBar, &layoutPresetBox, &toolbarOverflowBtn, &shareCardBtn,
+                 &workshopBtn_, &pluginViewBtn_, &gainBtn })
+            c->setVisible (false);
         setGainPopupVisible (false);
-        gridBtn.setVisible  (false);
-        layoutPresetBox.setVisible (false);
-        wallpaperBtn.setVisible    (false);
-        stickBtn.setVisible        (false);
-        stickExitBtn.setVisible    (false);
-        stickToggleBtn.setVisible  (false);
-        if (pureMeterMode_ && cornerShowRevealed_)
+        hideBtn.setVisible (pureMeterMode_ && cornerShowRevealed_);
+        if (hideBtn.isVisible())
         {
             hideBtn.setBounds (getCornerShowButtonBounds());
-            hideBtn.setVisible (true);
             hideBtn.toFront (false);
-        }
-        else
-        {
-            hideBtn.setVisible (false);
         }
     }
 
@@ -5724,9 +5490,6 @@ void ModuleWorkspace::resized()
         if (showBackdrop)
             toolbarBackdrop->repaint();
     }
-
-    if (toolbarOverflowExpanded)
-        raiseToolbarOverflowPanel();
 
     // 模块自身保留各自 bounds；但要保证不越界（窗口缩小时裁剪）
     //
@@ -6048,7 +5811,6 @@ void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeter
     hideBtn.setDimWhenIdle (false);
     hideBtn.setPureMeterActive (! chromeVisible);
     layoutPresetBox.setEnabled (! pureMeterMode_);
-    gridBtn.setEnabled (! pureMeterMode_);
 
     // 同步全部嵌入模块的纯仪表隐藏态：
     //   · 开启时隐藏模块外框、标题栏、按钮及内部非仪表控件，仪表内容放大铺满整块模块（覆盖原标题栏）
@@ -6166,7 +5928,7 @@ namespace
                 if (it.separatorBefore && menu.getNumItems() > 0)
                     menu.addSeparator();
                 // sourceId 为空 = 提示行：灰显、不可选
-                menu.addItem (i + 1, it.displayName, it.sourceId.isNotEmpty());
+                menu.addItem (i + 1, it.displayName, it.sourceId.isNotEmpty(), i == selectIdx);
                 holdsSelection = holdsSelection || (i == selectIdx);
                 ++i;
                 continue;
@@ -6187,6 +5949,28 @@ namespace
 
         return holdsSelection;
     }
+}
+
+void ModuleWorkspace::showAppSources (juce::Component& anchor)
+{
+    if (onAudioSourceListRequested) onAudioSourceListRequested();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    juce::StringArray ids;
+    for (const auto& it : audioSourceItems) ids.add (it.sourceId);
+    int first = 0;
+    while (first < audioSourceItems.size() && audioSourceItems.getReference (first).submenuPath.isEmpty()) ++first;
+    if (first == audioSourceItems.size()) return;
+    const juce::StringArray prefix { audioSourceItems.getReference (first).submenuPath[0] };
+    addAudioSourceMenuItems (menu, audioSourceItems, first, prefix, audioSourceBox.getSelectedId() - 1);
+    auto opts = PinkXP::withFullScreenMenuArea (juce::PopupMenu::Options().withTargetComponent (anchor)
+                                             .withDeletionCheck (*this), anchor);
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    menu.showMenuAsync (opts, [safe, ids] (int result)
+    {
+        if (safe != nullptr && safe->gainPopupVisible && result > 0 && result <= ids.size())
+            safe->requestAudioSource (ids[result - 1]);
+    });
 }
 
 void ModuleWorkspace::setAudioSourceItems (const juce::Array<AudioSourceItem>& items,
@@ -6211,6 +5995,12 @@ void ModuleWorkspace::setAudioSourceItems (const juce::Array<AudioSourceItem>& i
 
     if (selectIdx >= 0)
         audioSourceBox.setSelectedId (selectIdx + 1, juce::dontSendNotification);
+    refreshAudioReadout();
+    if (gainPopupVisible && gainPopupBackdrop != nullptr)
+    {
+        gainPopupBackdrop->sync();
+        positionAudioPanel();
+    }
 }
 
 juce::String ModuleWorkspace::getSelectedAudioSourceId() const
@@ -6224,6 +6014,8 @@ void ModuleWorkspace::setAudioSourceUiVisible (bool shouldBeVisible)
 {
     if (audioSourceUiVisible == shouldBeVisible) return;
     audioSourceUiVisible = shouldBeVisible;
+    refreshAudioReadout();
+    if (gainPopupBackdrop != nullptr) gainPopupBackdrop->sync();
 
     // 立刻同步控件可见性（resized 里还会再做一次，这里是"显式显隐"的即时反馈）
     if (! shouldBeVisible)
@@ -6292,13 +6084,7 @@ juce::Rectangle<int> ModuleWorkspace::getOnboardingSpotlightBounds (OnboardingSp
             return ! toolbar.isEmpty() ? toolbar : canvas;
 
         case OnboardingSpotlightTarget::audioSource:
-            if (audioSourceBox.isVisible() && ! audioSourceBox.getBounds().isEmpty())
-            {
-                auto r = audioSourceBox.getBounds();
-                if (audioSourceLabel.isVisible() && ! audioSourceLabel.getBounds().isEmpty())
-                    r = r.getUnion (audioSourceLabel.getBounds());
-                return expandSafely (r);
-            }
+            if (gainBtn.isVisible()) return expandSafely (gainBtn.getBounds());
             return ! toolbar.isEmpty() ? toolbar : canvas;
 
         case OnboardingSpotlightTarget::presetsAndStick:
@@ -6339,8 +6125,7 @@ juce::Rectangle<int> ModuleWorkspace::getOnboardingSpotlightBounds (OnboardingSp
             return ! toolbar.isEmpty() ? toolbar : canvas;
 
         case OnboardingSpotlightTarget::exportVideo:
-            if (layoutPresetBox.isVisible() && ! layoutPresetBox.getBounds().isEmpty())
-                return expandSafely (layoutPresetBox.getBounds());
+            if (shareCardBtn.isVisible()) return expandSafely (shareCardBtn.getBounds());
             if (toolbarOverflowBtn.isVisible() && ! toolbarOverflowBtn.getBounds().isEmpty())
                 return expandSafely (toolbarOverflowBtn.getBounds());
             return ! toolbar.isEmpty() ? toolbar : canvas;
@@ -6381,13 +6166,7 @@ void ModuleWorkspace::setStickActive (bool active, int edge)
 
 void ModuleWorkspace::updatePresetBoxTooltip()
 {
-    if (saveLoadUiVisible && workshopUiVisible && layoutPresetUiVisible)
-    {
-        layoutPresetBox.setTooltip (y2k::help::make ("Presets",
-            "Save or load local .settings presets, copy/import Desk Short Codes, share or download "
-            "Workshop presets, or switch built-in one-click layouts."));
-    }
-    else if (saveLoadUiVisible && layoutPresetUiVisible)
+    if (saveLoadUiVisible && layoutPresetUiVisible)
     {
         layoutPresetBox.setTooltip (y2k::help::make ("Presets",
             "Save or load local .settings presets, or rearrange the workspace with built-in "
@@ -6488,6 +6267,13 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
 
             switch (id)
             {
+                case kPresetActionAddModule:
+                    if (! safe->isLayoutLocked() && ! safe->minimalMode_)
+                        safe->showAddMenu (safe->layoutPresetBox.getScreenBounds().getCentre());
+                    break;
+                case kPresetActionTitleBackdrop:
+                    if (safe->onTitleBackdropRequested) safe->onTitleBackdropRequested();
+                    break;
                 case kPresetActionSaveLocal:
                     safe->launchSavePresetChooser();
                     break;
@@ -6612,16 +6398,19 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     st.expandedGroupIndex = -1; // ALL groups collapsed (▸) by default
 
     const bool hasLocal    = saveLoadUiVisible;
-    const bool hasWorkshop = workshopUiVisible;
-    const bool hasWizard   = layoutPresetUiVisible;
+    const bool standaloneHeader = ! isPluginHostMode() && (bool) onTitleBackdropRequested;
+    const bool hasWorkshop = workshopUiVisible && ! standaloneHeader;
+    const bool hasWizard   = layoutPresetUiVisible && ! standaloneHeader;
 
     using Icon = y2k::ui::PresetAccordionIcon;
 
+    st.utilityItems.push_back ({ kPresetActionAddModule, y2k::tr ("Add Module"), false,
+        ! isLayoutLocked() && ! minimalMode_, Icon::addModule });
     if (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout() && onRestorePrePresetLayoutClicked)
     {
         st.utilityItems.push_back ({ kPresetActionRestorePrePreset, y2k::tr ("Restore Pre-Preset Layout"), false, true, Icon::restorePrevious });
     }
-    if (onOpenShareCardClicked)
+    if (! standaloneHeader && onOpenShareCardClicked)
     {
        #if JUCE_MAC
         st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Cmd+Shift+S)"), false, true, Icon::shareCard });
@@ -6629,7 +6418,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Ctrl+Shift+S)"), false, true, Icon::shareCard });
        #endif
     }
-    if (onOpenExportVideoClicked)
+    if (! standaloneHeader && onOpenExportVideoClicked)
     {
         st.utilityItems.push_back ({ kPresetActionExportVideo, y2k::tr ("Export Video (MP4)..."), false, true, Icon::exportVideo });
     }
@@ -6645,7 +6434,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         st.utilityItems.push_back ({ kPresetActionSaveLocal, y2k::tr ("Save Preset Locally"), false, true, Icon::saveLocal });
         st.utilityItems.push_back ({ kPresetActionLoadLocal, y2k::tr ("Load Local Preset"),   false, true, Icon::loadLocal });
     }
-    if (onCopyDeskShortCodeClicked)
+    if (! standaloneHeader && onCopyDeskShortCodeClicked)
         st.utilityItems.push_back ({ kPresetActionCopyShortCode,  y2k::tr ("Copy Desk Short Code"),       false, true, Icon::copyCode });
     if (onPasteDeskShortCodeClicked)
         st.utilityItems.push_back ({ kPresetActionPasteShortCode, y2k::tr ("Import Desk Short Code..."),  false, true, Icon::pasteCode });
@@ -6655,6 +6444,14 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         st.utilityItems.push_back ({ kPresetActionWorkshopDownload, y2k::tr ("Download from Workshop"), false, true, Icon::workshopDownload });
     }
 
+    if (standaloneHeader)
+    {
+        const auto terms = y2k::tr ("Backdrop Mode") + " " + y2k::tr ("Green Screen") + " " + y2k::tr ("Transparent Overlay") + " "
+            + y2k::tr ("Transparent Click-Through") + " " + y2k::tr ("Transparent / Green Screen Options");
+        st.backdropSearchLink = { kPresetActionTitleBackdrop, y2k::tr ("Background"), false, true,
+            Icon::backdropMode, terms + " backdrop normal transparent alpha overlay click through green screen chroma obs" };
+    }
+    else
     {
         const bool isHost        = isPluginHostMode();
         const bool standaloneApp = ! isHost && (juce::JUCEApplicationBase::isStandaloneApp() || popOutEnabled_);
@@ -6936,6 +6733,7 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
         layoutPresetBox.setTextWhenNothingSelected ("preset");
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+    layoutPresetBox.setTitle (y2k::tr (layoutPresetBox.getTextWhenNothingSelected()));
     updatePresetBoxTooltip();
 }
 
@@ -7036,6 +6834,8 @@ void ModuleWorkspace::setFpsLimit (int hz)
 void ModuleWorkspace::refreshLanguageUi()
 {
     langBox.syncFromCurrentLanguage();
+    refreshAudioReadout();
+    if (gainPopupBackdrop != nullptr) gainPopupBackdrop->sync();
     relayoutToolbarOnly();
     repaint();
 }
@@ -7101,7 +6901,7 @@ void ModuleWorkspace::setInputGainDb (float db)
 
     inputGainDb = clamped;
     gainSlider.setValue ((double) inputGainDb, juce::dontSendNotification);
-    gainBtn.setTooltip (makeGainTooltip (inputGainDb));
+    refreshAudioReadout();
     if (onInputGainChanged)
         onInputGainChanged (inputGainDb);
     notifyLayoutChanged();
@@ -7484,7 +7284,6 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree,
     if (tree.hasProperty ("gridVisible"))
     {
         gridOverlayVisible = (bool) tree.getProperty ("gridVisible");
-        gridBtn.setToggleState (gridOverlayVisible, juce::dontSendNotification);
         canvasBgCacheDirty = true;  // P7：从布局恢复后确保缓存含正确的 grid 叠加状态
     }
 
@@ -7992,1108 +7791,192 @@ bool ModuleWorkspace::loadLayoutFromXml(const juce::String& xmlString,
 }
 
 // ==========================================================
-// ThemeSwatchBar —— XP 画图底部调色板样式的主题选择器
-//   调色板重构（R1）：
-//     [当前主题预览块] [预设色票 x12] [我的主题 xN] [+] [主题名]
-//   我的主题色票带右上角角标；空间不足时滚轮横向滚动。
-// ==========================================================
-
+// The same colour selector opens the advanced editor from the current chip,
+// the label and the palette name. Only the individual swatches apply directly.
 namespace
 {
-    constexpr int kPreviewW   = 30;   // 左侧预览方块宽
-    constexpr int kSwatchW    = 18;   // 单个主题色票宽
-    constexpr int kSwatchH    = 18;   // 单个主题色票高
-    constexpr int kSwatchGap  = 3;    // 色票间距
-    constexpr int kGroupGap   = 10;   // 组间间距
-    constexpr int kBarLeftPad = 6;    // 整体左内边距
-    constexpr int kBarRightPad = 8;   // 整体右内边距（缩进，见 bug1）
-}
-
-namespace
-{
-    // 视觉风格和当前配色分别显示，避免把色票名称误认成风格名称。
-    //   宽度按当前语言译文测量；几何只由 "+" 按钮位置推导，不新增成员状态。
-    juce::String skinButtonText (int barWidth)
-    {
-        if (barWidth >= PinkXP::ui (580))
-            return y2k::trf ("Style: {0}", y2k::ui::skinMenu::currentName());
-        return y2k::i18n::getCurrentLanguageCode().startsWith ("zh") ? y2k::tr ("SKIN") : y2k::tr ("Style");
-    }
-
-    juce::Font skinButtonFont (const juce::String& text)
-    {
-        return PinkXP::SymbolGlyphs::buttonFont (text, 10.0f, juce::Font::bold);
-    }
-
-    juce::Rectangle<int> skinButtonBoundsAfter (juce::Rectangle<int> newButton, int barWidth)
-    {
-        const auto text = skinButtonText (barWidth);
-        const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, skinButtonFont (text)));
-        return { newButton.getRight() + PinkXP::ui (6), newButton.getY(),
-                 textW + juce::jmax (PinkXP::ui (12), 2 * toolbarInset (newButton.getHeight())), newButton.getHeight() };
-    }
-
     using y2k::ui::skinMenu::activePaletteName;
     using y2k::ui::skinMenu::activePaletteLabel;
-}
-
-namespace
-{
-    // 我的主题色票颜色：与官方预设共用单一真源 computeSwatchRgb（优先显式 Meter Base 仪表主色，否则强调色）
-    juce::Colour quickSwatchForSpec(const y2kpal::ThemeSpec& s)
+    juce::Colour quickSwatchForSpec (const y2kpal::ThemeSpec& s)
     {
-        const auto c = y2kpal::computeSwatchRgb(s);
-        return juce::Colour(c.r, c.g, c.b);
+        const auto c = y2kpal::computeSwatchRgb (s);
+        return juce::Colour (c.r, c.g, c.b);
     }
 }
 
 ThemeSwatchBar::ThemeSwatchBar()
 {
-    setInterceptsMouseClicks(true, false);
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    setInterceptsMouseClicks (true, false);
+    setWantsKeyboardFocus (true);
+    setComponentID ("footer-palette");
+    setTitle (y2k::tr ("Palette Studio"));
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
     y2k::ui::setGlSafeImageCache (*this, true);
-    rebuildUserSwatchCache();
-
-    // 我的主题库变化（增删改）时刷新色票缓存
-    libToken_ = PinkXP::ThemeLibrary::instance().subscribe([this]
-    {
-        rebuildUserSwatchCache();
-        metricsCache_.valid = false;
-        updateScrollLimits();
-        repaint();
-    });
 }
 
-void ThemeSwatchBar::rebuildUserSwatchCache()
-{
-    const auto& lib = PinkXP::ThemeLibrary::instance();
-    userSwatchCache_.clear();
-    userSwatchCache_.reserve ((size_t) lib.size());
-    for (int i = 0; i < lib.size(); ++i)
-        userSwatchCache_.push_back (quickSwatchForSpec (lib.themes()[(size_t) i].spec));
-    metricsCache_.valid = false;
-}
-
-ThemeSwatchBar::~ThemeSwatchBar()
-{
-    PinkXP::ThemeLibrary::instance().unsubscribe(libToken_);
-}
-
-juce::Rectangle<int> ThemeSwatchBar::getPreviewBounds() const
-{
-    // 尺寸全部跟随 PinkXP::ui() 密度缩放：低分辨率档（uiScale<1）下与
-    //   色票/间距保持同一比例，不再出现"预览块比色票还小"的比例崩坏。
-    const int side = juce::jmin(getHeight() - PinkXP::ui (6), PinkXP::ui (kPreviewW));
-    const int y = (getHeight() - side) / 2;
-    return { PinkXP::ui (kBarLeftPad) - scrollX_, y, side, side };
-}
-
-juce::Rectangle<int> ThemeSwatchBar::getPresetSwatchBounds(int index) const
-{
-    const int startX = PinkXP::ui (kBarLeftPad)
-                     + juce::jmin(getHeight() - PinkXP::ui (6), PinkXP::ui (kPreviewW))
-                     + PinkXP::ui (kGroupGap);
-    const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
-    return { startX - scrollX_ + index * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap)),
-             y, PinkXP::ui (kSwatchW), PinkXP::ui (kSwatchH) };
-}
-
-juce::Rectangle<int> ThemeSwatchBar::getUserSwatchBounds(int index) const
-{
-    // 起点跟随"实际显示的预设色票数量"（bug1：宽度不足时预设让位给 SKIN 按钮）；
-    //   预设装不下时还要多让一个"…"展开按钮的位置（bug3）。
-    const int presetCount = visiblePresetCount();
-    const int presetSlots = presetCount + (presetOverflowVisible() ? 1 : 0);
-    const int usersX = PinkXP::ui (kBarLeftPad)
-                     + juce::jmin(getHeight() - PinkXP::ui (6), PinkXP::ui (kPreviewW))
-                     + PinkXP::ui (kGroupGap)
-                     + presetSlots * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap))
-                     + PinkXP::ui (kGroupGap);
-    const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
-    return { usersX - scrollX_ + index * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap)),
-             y, PinkXP::ui (kSwatchW), PinkXP::ui (kSwatchH) };
-}
-
-juce::Rectangle<int> ThemeSwatchBar::getNewButtonBounds() const
-{
-    const int users = visibleUserCount();
-    const int x = (users > 0)
-        ? getUserSwatchBounds(users - 1).getRight() + PinkXP::ui (6)
-        : getUserSwatchBounds(0).getX();
-    const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
-    const juce::Rectangle<int> plus { x, y, PinkXP::ui (kSwatchH), PinkXP::ui (kSwatchH) };
-    // The preview opens the same panel. Give the localized Style button
-    // priority over its duplicate shortcut in very narrow toolbars.
-    if (skinButtonBoundsAfter (plus, getWidth()).getRight() > getWidth())
-        return { x - PinkXP::ui (6), y, 0, plus.getHeight() };
-    return plus;
-}
-
-const ThemeSwatchBar::MetricsCache& ThemeSwatchBar::ensureMetrics() const
-{
-    const int barW = getWidth();
-    const int barH = getHeight();
-    const auto& lib = PinkXP::ThemeLibrary::instance();
-    const int libSz = lib.size();
-    const juce::uint32 appGen  = PinkXP::getAppearanceGeneration();
-    const juce::uint32 fontGen = PinkXP::getFontGeneration();
-    const juce::uint32 langGen = y2k::i18n::getGeneration();
-
-    if (metricsCache_.valid
-        && metricsCache_.barW == barW
-        && metricsCache_.barH == barH
-        && metricsCache_.libSize == libSz
-        && metricsCache_.appGen == appGen
-        && metricsCache_.fontGen == fontGen
-        && metricsCache_.langGen == langGen)
-    {
-        return metricsCache_;
-    }
-
-    auto& m = metricsCache_;
-    m.valid   = true;
-    m.barW    = barW;
-    m.barH    = barH;
-    m.libSize = libSz;
-    m.appGen  = appGen;
-    m.fontGen = fontGen;
-    m.langGen = langGen;
-
-    const int startX = presetStartX();
-    const int swW    = PinkXP::ui (kSwatchW);
-    const int swGap  = PinkXP::ui (kSwatchGap);
-    const int grpGap = PinkXP::ui (kGroupGap);
-    const int step   = swW + swGap;
-
-    // 1) reservedTailWidth
-    {
-        const int plusW = PinkXP::ui (kSwatchH);
-        const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }, barW).getWidth();
-        const int baseTailW = PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
-        int nameReserveW = 0;
-        const int maxKeepOverflowChip = barW - startX - baseTailW - swW;
-        if (barW >= PinkXP::ui (152) && maxKeepOverflowChip >= PinkXP::ui (24))
-        {
-            const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
-            const juce::String label = activePaletteLabel();
-            const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
-            const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
-            const int padding = PinkXP::Metal::enabled() ? 2 * PinkXP::Metal::readoutInset (plusW)
-                                                        : PinkXP::ui (PinkXP::Liquid::enabled() ? 10 : 4);
-            const int cap = PinkXP::ui (barW < PinkXP::ui (260) ? 90 : 138);
-            const int minimum = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (
-                y2k::trf ("Palette: {0}", activePaletteName().substring (0, 1) + "..."), nameFont));
-            const int available = juce::jmin (maxKeepOverflowChip - nameGap, cap);
-            if (available >= juce::jmin (measuredW, minimum) + padding)
-                nameReserveW = nameGap + juce::jmin (available, measuredW + padding);
-        }
-        m.reservedTailW = baseTailW + nameReserveW;
-    }
-
-    const int totalPresets = (int) PinkXP::getAllThemes().size();
-
-    // 2) visibleUserCount
-    if (libSz <= 0)
-    {
-        m.visUsers = 0;
-    }
-    else
-    {
-        const int userAvail = barW - startX - m.reservedTailW - grpGap;
-        if (userAvail < swW)
-        {
-            m.visUsers = 0;
-        }
-        else
-        {
-            int cap = (userAvail + swGap) / step;
-            if (totalPresets > 0 && barW >= PinkXP::ui (260))
-            {
-                const int reserveForPresets = juce::jmin (totalPresets, 4) * step + grpGap;
-                cap = juce::jmax (0, (userAvail - reserveForPresets + swGap) / step);
-            }
-            m.visUsers = juce::jlimit (0, libSz, cap);
-        }
-    }
-
-    // 3) presetAvailWidth -> presetOverflowVisible & visiblePresetCount
-    const int usersW      = m.visUsers > 0 ? m.visUsers * step - swGap + grpGap : 0;
-    const int presetAvail = barW - startX - m.reservedTailW - usersW;
-    if (totalPresets <= 0 || presetAvail < swW)
-    {
-        m.overflowVis = false;
-        m.visPresets  = 0;
-    }
-    else
-    {
-        const int fits = juce::jlimit (0, totalPresets, (presetAvail + swGap) / step);
-        if (fits >= totalPresets)
-        {
-            m.overflowVis = false;
-            m.visPresets  = fits;
-        }
-        else
-        {
-            m.overflowVis = true;
-            const int avail2 = presetAvail - step;
-            m.visPresets = (avail2 < swW) ? 0 : juce::jlimit (0, totalPresets - 1, (avail2 + swGap) / step);
-        }
-    }
-
-    return m;
-}
-
-int ThemeSwatchBar::reservedTailWidth() const
-{
-    return ensureMetrics().reservedTailW;
-}
-
-int ThemeSwatchBar::presetStartX() const
-{
-    return PinkXP::ui (kBarLeftPad)
-         + juce::jmin (getHeight() - PinkXP::ui (6), PinkXP::ui (kPreviewW))
-         + PinkXP::ui (kGroupGap);
-}
-
-// 预设色票可用宽度：扣掉左侧固定部分、尾部固定占用与"我的主题"色票区。
-int ThemeSwatchBar::presetAvailWidth() const
-{
-    const auto& m    = ensureMetrics();
-    const int step   = PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap);
-    const int usersW = m.visUsers > 0 ? m.visUsers * step - PinkXP::ui (kSwatchGap) + PinkXP::ui (kGroupGap) : 0;
-    return getWidth() - presetStartX() - m.reservedTailW - usersW;
-}
-
-// 是否要显示"…"：装不下全部预设，且让出一个色票的位置后还放得下按钮。
-bool ThemeSwatchBar::presetOverflowVisible() const
-{
-    return ensureMetrics().overflowVis;
-}
-
-int ThemeSwatchBar::visiblePresetCount() const
-{
-    return ensureMetrics().visPresets;
-}
-
-juce::Rectangle<int> ThemeSwatchBar::overflowButtonBounds() const
-{
-    const auto& m = ensureMetrics();
-    if (! m.overflowVis)
-        return {};
-
-    const int y = (getHeight() - PinkXP::ui (kSwatchH)) / 2;
-    const int x = presetStartX() - scrollX_
-                + m.visPresets * (PinkXP::ui (kSwatchW) + PinkXP::ui (kSwatchGap));
-    return { x, y, PinkXP::ui (kSwatchW), PinkXP::ui (kSwatchH) };
-}
-
-int ThemeSwatchBar::visibleUserCount() const
-{
-    return ensureMetrics().visUsers;
-}
-
-int ThemeSwatchBar::totalContentWidth() const
-{
-    // 内容已按宽度自适应（预设让位），横向滚动只剩极小概率的极端组合，
-    //   这里返回真实右边界，滚动极限自然为 0。
-    return skinButtonBoundsAfter (getNewButtonBounds(), getWidth()).getRight() + PinkXP::ui (kBarRightPad);
-}
-
-void ThemeSwatchBar::updateScrollLimits()
-{
-    const int maxScroll = juce::jmax(0, totalContentWidth() - getWidth());
-    scrollX_ = juce::jlimit(0, maxScroll, scrollX_);
-}
-
-ThemeSwatchBar::Hit ThemeSwatchBar::hitTest(juce::Point<int> p) const
-{
-    if (getPreviewBounds().contains(p))
-        return { 1, 0 };
-
-    const auto& themes = PinkXP::getAllThemes();
-    for (int i = 0, n = juce::jmin (visiblePresetCount(), (int) themes.size()); i < n; ++i)
-        if (getPresetSwatchBounds(i).contains(p))
-            return { 2, i };
-
-    // "…" 展开按钮（装不下的预设收在这里，bug3）。排在"我的主题"之前判断：
-    //   它紧贴最后一个可见预设色票，与用户色票区不重叠但顺序更自然。
-    if (const auto ov = overflowButtonBounds(); ! ov.isEmpty() && ov.contains (p))
-        return { 6, 0 };
-
-    const auto& lib = PinkXP::ThemeLibrary::instance();
-    for (int i = 0, n = juce::jmin (visibleUserCount(), lib.size()); i < n; ++i)
-        if (getUserSwatchBounds(i).contains(p))
-            return { 3, i };
-
-    if (getNewButtonBounds().contains(p))
-        return { 4, 0 };
-
-    if (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()).contains (p))
-        return { 5, 0 };
-
-    return {};
-}
-
-void ThemeSwatchBar::paint(juce::Graphics& g)
-{
-    const auto& tokens = PinkXP::getSkinTokens();
-    const bool smoothChip = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                             || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-
-    // ---- 左侧预览方块（Pixel XP 复刻 MS-Paint 凹槽预览块；其余风格按 SkinTokens 呈现材质）----
-    {
-        const auto prev = getPreviewBounds();
-        if (prev.getX() < getWidth() && prev.getRight() > 0)
-        {
-            const auto& th  = PinkXP::getCurrentTheme();
-            const auto colA = th.swatch;
-            const auto colB = th.hl;
-
-            if (PinkXP::Paper::enabled())
-                PinkXP::Paper::drawSwatch (g, prev, colA, true, hoverHit_.kind == 1, false);
-            else if (PinkXP::Metal::enabled())
-                PinkXP::Metal::drawSwatch (g, prev, colA, true, hoverHit_.kind == 1, false);
-            else if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-            {
-                PinkXP::drawSunken (g, prev, juce::Colours::white);
-                auto inner = prev.reduced (3);
-
-                g.setColour (colA);
-                g.fillRect (inner);
-
-                juce::Path tri;
-                tri.startNewSubPath ((float) inner.getX(),     (float) inner.getY());
-                tri.lineTo          ((float) inner.getRight(), (float) inner.getY());
-                tri.lineTo          ((float) inner.getX(),     (float) inner.getBottom());
-                tri.closeSubPath();
-                g.setColour (colB);
-                g.fillPath (tri);
-
-                if (hoverHit_.kind == 1)
-                {
-                    g.setColour (PinkXP::ink.withAlpha (0.55f));
-                    g.drawRect (prev.expanded (1), 1);
-                }
-            }
-            else if (smoothChip)
-            {
-                const auto rf   = prev.toFloat();
-                const float rad = juce::jmin (tokens.controlRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.35f);
-                const auto innerF = rf.reduced (1.5f);
-                const float innerRad = juce::jmax (1.0f, rad - 1.0f);
-
-                g.setColour (PinkXP::btnFace);
-                g.fillRoundedRectangle (rf, rad);
-
-                {
-                    juce::Graphics::ScopedSaveState save (g);
-                    juce::Path clip;
-                    clip.addRoundedRectangle (innerF, innerRad);
-                    g.reduceClipRegion (clip);
-
-                    g.setColour (colA);
-                    g.fillRect (innerF);
-
-                    juce::Path tri;
-                    tri.startNewSubPath (innerF.getX(),     innerF.getY());
-                    tri.lineTo          (innerF.getRight(), innerF.getY());
-                    tri.lineTo          (innerF.getX(),     innerF.getBottom());
-                    tri.closeSubPath();
-                    g.setColour (colB);
-                    g.fillPath (tri);
-
-                    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                    {
-                        auto sheen = innerF.withHeight (innerF.getHeight() * 0.44f);
-                        juce::ColourGradient dome (juce::Colours::white.withAlpha (0.36f), 0.0f, sheen.getY(),
-                                                   juce::Colours::white.withAlpha (0.08f), 0.0f, sheen.getBottom(), false);
-                        g.setGradientFill (dome);
-                        g.fillRect (sheen);
-                    }
-                }
-
-                g.setColour (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-                                 ? PinkXP::dark.withAlpha (0.36f)
-                                 : PinkXP::skinHairlineOn (PinkXP::btnFace, 0.22f));
-                g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-
-                if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                {
-                    g.setColour (juce::Colours::white.withAlpha (0.74f));
-                    g.fillRect (prev.getX() + 3, prev.getY() + 1, juce::jmax (1, prev.getWidth() - 6), 1);
-                }
-
-                if (hoverHit_.kind == 1)
-                {
-                    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                    {
-                        g.setColour (PinkXP::sel.withAlpha (0.34f));
-                        g.drawRoundedRectangle (rf.expanded (2.25f), rad + 2.25f, 1.5f);
-                    }
-                    g.setColour (PinkXP::sel.withAlpha (0.90f));
-                    g.drawRoundedRectangle (rf.expanded (1.5f).reduced (0.5f), rad + 1.5f, 1.5f);
-                }
-            }
-            else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-            {
-                // Millennium Chrome：CNC 拉丝铬凹陷色票预览框（正常与键控悬停模式共用统一金属工艺）
-                g.setColour (PinkXP::dark);
-                g.fillRect (prev);
-
-                auto rim = prev.reduced (1);
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.78f));
-                g.fillRect (rim.getX(), rim.getY(), rim.getWidth(), 1);
-                g.fillRect (rim.getX(), rim.getY(), 1, rim.getHeight());
-                g.setColour (PinkXP::dark.withAlpha (0.82f));
-                g.fillRect (rim.getX(), rim.getBottom() - 1, rim.getWidth(), 1);
-                g.fillRect (rim.getRight() - 1, rim.getY(), 1, rim.getHeight());
-
-                auto inner = prev.reduced (2);
-                g.setColour (colA);
-                g.fillRect (inner);
-
-                juce::Path tri;
-                tri.startNewSubPath ((float) inner.getX(),     (float) inner.getY());
-                tri.lineTo          ((float) inner.getRight(), (float) inner.getY());
-                tri.lineTo          ((float) inner.getX(),     (float) inner.getBottom());
-                tri.closeSubPath();
-                g.setColour (colB);
-                g.fillPath (tri);
-
-                // 柔和 4-stop 拉丝金属釉面反光层（保色同时呈现阳极金属微光泽）
-                juce::ColourGradient sheen (juce::Colours::white.withAlpha (0.24f), 0.0f, (float) inner.getY(),
-                                            juce::Colours::black.withAlpha (0.14f), 0.0f, (float) inner.getBottom(), false);
-                sheen.addColour (0.38, juce::Colours::white.withAlpha (0.09f));
-                sheen.addColour (0.42, juce::Colours::black.withAlpha (0.04f));
-                g.setGradientFill (sheen);
-                g.fillRect (inner);
-
-                if (hoverHit_.kind == 1)
-                {
-                    g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.58f).withAlpha (0.90f));
-                    g.drawRect (prev.expanded (1), 1);
-                    g.setColour (PinkXP::sel);
-                    g.fillRect (prev.getX(), prev.getY() - 1, prev.getWidth(), 1);
-                }
-            }
-            else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-            {
-                // Neon Cyber：深色烟熏双通道霓虹色票预览框
-                g.setColour (juce::Colour (0x0a, 0x08, 0x12));
-                g.fillRect (prev);
-                auto inner = prev.reduced (2);
-
-                g.setColour (colA);
-                g.fillRect (inner);
-
-                juce::Path tri;
-                tri.startNewSubPath ((float) inner.getX(),     (float) inner.getY());
-                tri.lineTo          ((float) inner.getRight(), (float) inner.getY());
-                tri.lineTo          ((float) inner.getX(),     (float) inner.getBottom());
-                tri.closeSubPath();
-                g.setColour (colB);
-                g.fillPath (tri);
-
-                g.setColour (PinkXP::sel.withAlpha (0.38f));
-                g.drawRect (prev, 1);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.30f).withAlpha (0.88f));
-                g.drawRect (prev.reduced (1), 1);
-
-                if (hoverHit_.kind == 1)
-                {
-                    g.setColour (PinkXP::sel.withAlpha (0.42f));
-                    g.drawRect (prev.expanded (2), 1);
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f));
-                    g.drawRect (prev.expanded (1), 1);
-                }
-            }
-            else
-            {
-                // CRT Terminal：0px 锐利荧光终端预览块 + 扫描线
-                g.setColour (PinkXP::content);
-                g.fillRect (prev);
-                auto inner = prev.reduced (2);
-
-                g.setColour (colA);
-                g.fillRect (inner);
-
-                juce::Path tri;
-                tri.startNewSubPath ((float) inner.getX(),     (float) inner.getY());
-                tri.lineTo          ((float) inner.getRight(), (float) inner.getY());
-                tri.lineTo          ((float) inner.getX(),     (float) inner.getBottom());
-                tri.closeSubPath();
-                g.setColour (colB);
-                g.fillPath (tri);
-
-                g.setColour (juce::Colours::black.withAlpha (0.16f));
-                for (int py = inner.getY() + 1; py < inner.getBottom(); py += 2)
-                    g.fillRect (inner.getX(), py, inner.getWidth(), 1);
-
-                g.setColour (PinkXP::sel.withAlpha (0.85f));
-                g.drawRect (prev, 1);
-
-                if (hoverHit_.kind == 1)
-                {
-                    g.setColour (PinkXP::sel);
-                    g.drawRect (prev.expanded (1), 1);
-                }
-            }
-        }
-    }
-
-    // ---- 色票绘制公共逻辑（完全遵循 SkinTokens，统一纯单色核心色块）----
-    auto drawSwatch = [&](juce::Rectangle<int> r, juce::Colour fillColour,
-                          bool isCurrent, bool isHover, bool withCornerMark)
-    {
-        if (r.getRight() <= 0 || r.getX() >= getWidth())
-            return;
-
-        const auto cornerInk = PinkXP::readableInkOn (fillColour);
-
-        if (PinkXP::Paper::enabled())
-        {
-            PinkXP::Paper::drawSwatch (g, r, fillColour, isCurrent, isHover, withCornerMark);
-            return;
-        }
-        if (PinkXP::Metal::enabled())
-        {
-            PinkXP::Metal::drawSwatch (g, r, fillColour, isCurrent, isHover, withCornerMark);
-            return;
-        }
-        if (PinkXP::Liquid::enabled())
-        {
-            const auto dot = r.toFloat().reduced (1.8f);
-            g.setColour (fillColour);
-            g.fillEllipse (dot);
-            g.setColour (juce::Colours::white.withAlpha (isHover ? 1.f : .56f));
-            g.drawEllipse (dot, 1.f);
-            if (withCornerMark)
-            {
-                g.setColour (cornerInk);
-                g.fillEllipse (dot.getRight() - 5.f, dot.getY() + 2.f, 3.f, 3.f);
-            }
-            if (isCurrent || isHover)
-            {
-                g.setColour (PinkXP::Liquid::textColour().withAlpha (isCurrent ? .92f : .55f));
-                g.drawEllipse (dot.expanded (2.f), 1.25f);
-            }
-            return;
-        }
-
-        if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-        {
-            // Pixel XP：经典 Win95 MS-Paint 锐利 2px 凹陷色票槽
-            g.setColour (PinkXP::dark);
-            g.fillRect (r.getX(), r.getY(), r.getWidth(), 1);
-            g.fillRect (r.getX(), r.getY(), 1, r.getHeight());
-            g.setColour (PinkXP::hl);
-            g.fillRect (r.getX() + 1, r.getBottom() - 1, r.getWidth() - 1, 1);
-            g.fillRect (r.getRight() - 1, r.getY() + 1, 1, r.getHeight() - 1);
-
-            g.setColour (fillColour);
-            g.fillRect (r.reduced (1));
-
-            if (withCornerMark)
-            {
-                juce::Path mark;
-                mark.startNewSubPath ((float) r.getRight() - 1, (float) r.getY() + 1);
-                mark.lineTo          ((float) r.getRight() - 1, (float) r.getY() + 6);
-                mark.lineTo          ((float) r.getRight() - 6, (float) r.getY() + 1);
-                mark.closeSubPath();
-                g.setColour (cornerInk);
-                g.fillPath (mark);
-            }
-
-            if (isCurrent)
-            {
-                g.setColour (PinkXP::ink);
-                g.drawRect (r.expanded (2), 2);
-            }
-            else if (isHover)
-            {
-                g.setColour (PinkXP::ink.withAlpha (0.55f));
-                g.drawRect (r.expanded (1), 1);
-            }
-            return;
-        }
-
-        if (smoothChip)
-        {
-            const auto rf   = r.toFloat();
-            const bool isGlassSwatch = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-            const float rad = juce::jmin (tokens.controlRadius, isGlassSwatch ? 5.0f : 4.0f);
-            const auto focusInk = PinkXP::readableInkOn (PinkXP::btnFace);
-
-            {
-                juce::Graphics::ScopedSaveState save (g);
-                juce::Path clip;
-                clip.addRoundedRectangle (rf, rad);
-                g.reduceClipRegion (clip);
-
-                g.setColour (fillColour);
-                g.fillRect (rf);
-
-                if (isGlassSwatch)
-                {
-                    auto sheen = rf.withHeight (rf.getHeight() * 0.46f);
-                    juce::ColourGradient dome (juce::Colours::white.withAlpha (0.40f), 0.0f, sheen.getY(),
-                                               juce::Colours::white.withAlpha (0.08f), 0.0f, sheen.getBottom(), false);
-                    g.setGradientFill (dome);
-                    g.fillRect (sheen);
-                    g.setColour (juce::Colours::white.withAlpha (0.16f));
-                    g.fillRect (rf.getX(), rf.getBottom() - 2.0f, rf.getWidth(), 2.0f);
-                }
-
-                if (withCornerMark)
-                {
-                    juce::Path mark;
-                    mark.startNewSubPath (rf.getRight(), rf.getY());
-                    mark.lineTo          (rf.getRight(), rf.getY() + 6.0f);
-                    mark.lineTo          (rf.getRight() - 6.0f, rf.getY());
-                    mark.closeSubPath();
-                    g.setColour (cornerInk);
-                    g.fillPath (mark);
-                }
-            }
-
-            g.setColour (isGlassSwatch
-                             ? PinkXP::dark.withAlpha (0.36f)
-                             : PinkXP::skinHairlineOn (fillColour, 0.22f));
-            g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-
-            if (isGlassSwatch)
-            {
-                g.setColour (juce::Colours::white.withAlpha (0.76f));
-                g.fillRect (r.getX() + 3, r.getY() + 1, juce::jmax (1, r.getWidth() - 6), 1);
-            }
-
-            if (isCurrent)
-            {
-                if (isGlassSwatch)
-                {
-                    // Frosted Glass：莹亮发光激活环（外柔光 + 内亮白折射环）
-                    g.setColour (PinkXP::sel.withAlpha (0.36f));
-                    g.drawRoundedRectangle (rf.expanded (2.5f), rad + 2.5f, 1.5f);
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.35f));
-                    g.drawRoundedRectangle (rf.expanded (1.25f), rad + 1.25f, 1.5f);
-                }
-                else
-                {
-                    // 演播室级激活聚焦环：1px 工具栏底色呼吸缝 + 1.6px 高对比外环
-                    g.setColour (PinkXP::btnFace);
-                    g.drawRoundedRectangle (rf.expanded (0.5f), rad + 0.5f, 1.0f);
-                    g.setColour (focusInk.withAlpha (0.92f));
-                    g.drawRoundedRectangle (rf.expanded (2.0f), rad + 2.0f, 1.6f);
-                }
-            }
-            else if (isHover)
-            {
-                g.setColour (isGlassSwatch ? PinkXP::sel.withAlpha (0.78f) : focusInk.withAlpha (0.55f));
-                g.drawRoundedRectangle (rf.expanded (1.25f).reduced (0.5f), rad + 1.25f, 1.2f);
-            }
-            return;
-        }
-
-        // Chrome / Neon / CRT：0px 材质化直角色票槽
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            // Millennium Chrome：CNC 机加工斜角金属色票槽（4-stop 釉面金属折痕 + 顶左镜面沿 + 底右暗沿）
-            g.setColour (PinkXP::dark.withAlpha (0.92f));
-            g.fillRect (r);
-            auto in = r.reduced (1);
-            juce::ColourGradient grad (fillColour.interpolatedWith (juce::Colours::white, 0.28f),
-                                       0.0f, (float) in.getY(),
-                                       fillColour.darker (0.14f),
-                                       0.0f, (float) in.getBottom(), false);
-            grad.addColour (0.38, fillColour.interpolatedWith (juce::Colours::white, 0.10f));
-            grad.addColour (0.42, fillColour);
-            g.setGradientFill (grad);
-            g.fillRect (in);
-
-            g.setColour (juce::Colours::white.withAlpha (0.60f));
-            g.fillRect (in.getX(), in.getY(), in.getWidth(), 1);
-            g.fillRect (in.getX(), in.getY(), 1, in.getHeight());
-            g.setColour (juce::Colours::black.withAlpha (0.28f));
-            g.fillRect (in.getX() + 1, in.getBottom() - 1, in.getWidth() - 1, 1);
-            g.fillRect (in.getRight() - 1, in.getY() + 1, 1, in.getHeight() - 1);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-        {
-            // Neon Cyber：暗烟熏外框 + 鲜明色芯 + 亮霓虹内沿
-            g.setColour (juce::Colour (0x0a, 0x08, 0x12));
-            g.fillRect (r);
-            g.setColour (fillColour);
-            g.fillRect (r.reduced (1));
-            g.setColour (fillColour.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.85f));
-            g.drawRect (r, 1);
-        }
-        else // FrameStyle::crtPhosphor
-        {
-            g.setColour (fillColour);
-            g.fillRect (r.reduced (1));
-            g.setColour (juce::Colours::black.withAlpha (0.18f));
-            for (int py = r.getY() + 2; py < r.getBottom() - 1; py += 2)
-                g.fillRect (r.getX() + 1, py, r.getWidth() - 2, 1);
-            g.setColour (PinkXP::sel.withAlpha (0.80f));
-            g.drawRect (r, 1);
-        }
-
-        if (withCornerMark)
-        {
-            juce::Path mark;
-            mark.startNewSubPath ((float) r.getRight() - 1, (float) r.getY() + 1);
-            mark.lineTo          ((float) r.getRight() - 1, (float) r.getY() + 6);
-            mark.lineTo          ((float) r.getRight() - 6, (float) r.getY() + 1);
-            mark.closeSubPath();
-            g.setColour (cornerInk);
-            g.fillPath (mark);
-        }
-
-        if (isCurrent)
-        {
-            if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-            {
-                // 亮金属激活表圈环（内暗槽分隔 + 外亮铬环 + 顶部/底部主题高光条）
-                g.setColour (PinkXP::dark.withAlpha (0.88f));
-                g.drawRect (r.expanded (1), 1);
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.65f));
-                g.drawRect (r.expanded (2), 1);
-                g.setColour (PinkXP::sel);
-                g.fillRect (r.getX() - 1, r.getY() - 2, r.getWidth() + 2, 1);
-                g.fillRect (r.getX() - 1, r.getBottom() + 1, r.getWidth() + 2, 1);
-            }
-            else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-            {
-                // Neon Cyber：耀眼双层发光外光环
-                g.setColour (PinkXP::sel.withAlpha (0.34f));
-                g.drawRect (r.expanded (3), 1);
-                g.setColour (PinkXP::sel.withAlpha (0.68f));
-                g.drawRect (r.expanded (2), 1);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f));
-                g.drawRect (r.expanded (1), 1);
-            }
-            else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-            {
-                // CRT Terminal：暗隔缝 + 反相亮荧光粗框
-                g.setColour (PinkXP::dark.withAlpha (0.85f));
-                g.drawRect (r.expanded (1), 1);
-                g.setColour (PinkXP::sel);
-                g.drawRect (r.expanded (2), 2);
-            }
-            else
-            {
-                g.setColour (PinkXP::ink);
-                g.drawRect (r.expanded (2), 2);
-            }
-        }
-        else if (isHover)
-        {
-            if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-            {
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.90f));
-                g.drawRect (r.expanded (1), 1);
-            }
-            else
-            {
-                const auto hovCol = (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                                     || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-                                        ? PinkXP::sel.withAlpha (0.85f)
-                                        : PinkXP::ink.withAlpha (0.55f);
-                g.setColour (hovCol);
-                g.drawRect (r.expanded (1), 1);
-            }
-        }
-    };
-
-    // ---- 预设色票（12 个：统一纯单色核心色块，th.swatch = 仪表主色锚点）----
-    const auto& themes = PinkXP::getAllThemes();
-    for (int i = 0, n = juce::jmin (visiblePresetCount(), (int) themes.size()); i < n; ++i)
-    {
-        const auto& th = themes[(size_t) i];
-        drawSwatch (getPresetSwatchBounds (i), th.swatch,
-                    th.id == PinkXP::getCurrentThemeId(),
-                    hoverHit_.kind == 2 && hoverHit_.index == i,
-                    false);
-    }
-
-    const bool keepCraftHover = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
-                                 || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-                                 || tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-
-    // ---- "…"：装不下的预设收进这里（bug3）----
-    if (const auto ov = overflowButtonBounds(); ! ov.isEmpty())
-    {
-        const bool hovered = (hoverHit_.kind == 6);
-        const auto ovFill  = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && hovered) ? PinkXP::sel
-                           : (hovered && ! smoothChip && ! keepCraftHover) ? PinkXP::pink200
-                                                                           : PinkXP::btnFace;
-        PinkXP::Craft::drawControlChrome (g, ov, ovFill,
-                                          hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
-
-        // 三个点：像素/直角风格用锐利方块，平滑圆角风格用精致小圆点
-        const int dot    = juce::jmax (2, PinkXP::ui (2));
-        const int gap    = juce::jmax (1, PinkXP::ui (1));
-        const int totalW = dot * 3 + gap * 2;
-        int dx           = ov.getCentreX() - totalW / 2;
-        const int dy     = ov.getCentreY() - dot / 2;
-        g.setColour (PinkXP::readableInkOn (ovFill));
-        for (int i = 0; i < 3; ++i, dx += dot + gap)
-        {
-            if (smoothChip)
-                g.fillEllipse ((float) dx, (float) dy, (float) dot, (float) dot);
-            else
-                g.fillRect (dx, dy, dot, dot);
-        }
-    }
-
-    // ---- 我的主题（R1/R11：与预设同款纯单色核心色票 + 角标区分，零漂移）----
-    const auto& lib = PinkXP::ThemeLibrary::instance();
-    if ((int) userSwatchCache_.size() != lib.size())
-        rebuildUserSwatchCache();
-    const bool customActive = PinkXP::isCustomThemeActive();
-    for (int i = 0, n = juce::jmin (visibleUserCount(), lib.size()); i < n; ++i)
-    {
-        drawSwatch (getUserSwatchBounds (i),
-                    userSwatchCache_[(size_t) i],
-                    customActive && PinkXP::getCustomThemeName() == lib.themes()[(size_t) i].name,
-                    hoverHit_.kind == 3 && hoverHit_.index == i,
-                    true);
-    }
-
-    // ---- "+" 新建/编辑入口（R1，经由 Craft::drawControlChrome 与当前风格统一）----
-    {
-        const auto r = getNewButtonBounds();
-        if (! r.isEmpty() && r.getX() < getWidth() && r.getRight() > 0)
-        {
-            const bool hovered = (hoverHit_.kind == 4);
-            const auto fill    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && hovered) ? PinkXP::sel
-                               : (hovered && ! smoothChip && ! keepCraftHover) ? PinkXP::pink200
-                                                                               : PinkXP::btnFace;
-            PinkXP::Craft::drawControlChrome (g, r, fill,
-                                              hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
-            PinkXP::SymbolGlyphs::drawIconGlyph (g, "+", r, 11.0f, PinkXP::readableInkOn (fill), 0, 0);
-        }
-    }
-
-    // ---- 视觉风格入口（SKIN）：经由 Craft::drawControlChrome 绘制，所见即所选 ----
-    const auto skinBtn = skinButtonBoundsAfter (getNewButtonBounds(), getWidth());
-    if (skinBtn.getX() < getWidth() && skinBtn.getRight() > 0)
-    {
-        const bool hovered = (hoverHit_.kind == 5);
-        const auto fill    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && hovered) ? PinkXP::sel
-                           : (hovered && ! smoothChip && ! keepCraftHover) ? PinkXP::pink200
-                                                                           : PinkXP::btnFace;
-        if (PinkXP::Paper::enabled())
-            PinkXP::Paper::drawControl (g, skinBtn, PinkXP::sel, false, hovered, true);
-        else
-            PinkXP::Craft::drawControlChrome (g, skinBtn, fill,
-                                              hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
-        g.setColour (PinkXP::readableInkOn (PinkXP::Paper::enabled() ? PinkXP::sel : fill));
-        const auto text = skinButtonText (getWidth());
-        PinkXP::SymbolGlyphs::drawText (g, text, skinBtn, juce::Justification::centred, skinButtonFont (text));
-    }
-
-    // ---- 右侧当前主题名（自定义主题显示真实命名如 "Sakura VHS"，超长平滑省略号截断）----
-    {
-        const int nameGap = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 6 : kGroupGap);
-        const int rightPad = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 4 : kBarRightPad);
-        const int tx = skinBtn.getRight() + nameGap;
-        const bool metal = PinkXP::Metal::enabled();
-        const auto nameSlot = juce::Rectangle<int> (tx, skinBtn.getY(), juce::jmax (0, getWidth() - tx - rightPad),
-                                                     skinBtn.getHeight());
-        const auto nameText = metal ? nameSlot.reduced (PinkXP::Metal::readoutInset (nameSlot.getHeight()), 0)
-                                    : nameSlot;
-        const int tw = nameText.getWidth();
-        if (tw > 10 && tx < getWidth())
-        {
-            auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
-            juce::String shown = activePaletteLabel();
-            const auto width = PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont);
-            if (width > (float) tw && width * 0.84f < (float) tw)
-                nameFont.setHorizontalScale (nameFont.getHorizontalScale() * ((float) tw - 0.5f) / width);
-            if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
-            {
-                // Never leave a bare prefix or an unlabelled palette name.
-                const auto name = activePaletteName();
-                int lo = 1, hi = name.length();
-                while (lo < hi)
-                {
-                    const int mid = (lo + hi + 1) / 2;
-                    const auto trial = y2k::trf ("Palette: {0}", name.substring (0, mid).trimEnd() + "...");
-                    if (PinkXP::SymbolGlyphs::getTextWidth (trial, nameFont) <= (float) tw) lo = mid;
-                    else hi = mid - 1;
-                }
-                shown = y2k::trf ("Palette: {0}", name.substring (0, lo).trimEnd() + "...");
-                if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
-                    return; // Too narrow even for the first glyph and ellipsis.
-            }
-            g.setColour (metal ? PinkXP::Metal::drawReadout (g, nameSlot) : PinkXP::readableInkOn (PinkXP::btnFace));
-            PinkXP::SymbolGlyphs::drawText (g, shown, nameText,
-                                            metal ? juce::Justification::centred : juce::Justification::centredLeft, nameFont);
-        }
-    }
-}
+ThemeSwatchBar::~ThemeSwatchBar() = default;
 
 void ThemeSwatchBar::resized()
 {
-    metricsCache_.valid = false;
-    updateScrollLimits();
+    hoverHit_ = -2;
+    auto rc = getLocalBounds();
+    const int side = juce::jmin (PinkXP::ui (32), rc.getHeight(), rc.getWidth());
+    chip_ = rc.removeFromLeft (side).withSizeKeepingCentre (side, side);
+    rc.removeFromLeft (PinkXP::ui (5));
+    const bool wide = getWidth() >= PinkXP::ui (235);
+    label_ = rc.removeFromLeft (wide ? PinkXP::ui (y2k::i18n::getCurrentLanguageCode().startsWith ("zh") ? 43 : 67) : 0);
+    const bool dual = wide && getHeight() >= PinkXP::ui (36);
+    const int dx = PinkXP::ui (dual ? 20 : 15);
+    const int dy = PinkXP::ui (18);
+    const int rows = dual ? 2 : 1;
+    const int maxCols = dual ? 6 : wide ? 8 : 4;
+    const int cols = juce::jmin (maxCols, rc.getWidth() / dx);
+    swatchCount_ = juce::jmin (rows * cols, (int) PinkXP::getAllThemes().size());
+    auto band = rc.removeFromLeft (cols * dx);
+    const int startY = band.getCentreY() - rows * dy / 2;
+    for (int i = 0; i < swatchCount_; ++i)
+        swatches_[(size_t) i] = { band.getX() + (i % cols) * dx, startY + (i / cols) * dy, dx, dy };
+    rc.removeFromLeft (PinkXP::ui (7));
+    name_ = rc.getWidth() >= PinkXP::ui (35) ? rc : juce::Rectangle<int>();
 }
 
-void ThemeSwatchBar::mouseMove(const juce::MouseEvent& e)
+int ThemeSwatchBar::swatchAt (juce::Point<int> p) const
 {
-    const Hit h = hitTest(e.getPosition());
-    if (h.kind != hoverHit_.kind || h.index != hoverHit_.index)
+    for (int i = 0; i < swatchCount_; ++i)
+        if (swatches_[(size_t) i].contains (p)) return i;
+    return -1;
+}
+
+void ThemeSwatchBar::paint (juce::Graphics& g)
+{
+    if (chip_.isEmpty()) return;
+    const auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
+    PinkXP::drawSunken (g, chip_, PinkXP::content);
+    auto inner = chip_.reduced (2);
+    g.setColour (PinkXP::content);
+    g.fillRect (inner);
+    juce::Path triangle;
+    triangle.addTriangle ((float) inner.getX(), (float) inner.getBottom(),
+                          (float) inner.getRight(), (float) inner.getY(),
+                          (float) inner.getRight(), (float) inner.getBottom());
+    g.setColour (PinkXP::sel);
+    g.fillPath (triangle);
+    if (inner.getWidth() >= PinkXP::ui (20))
     {
-        hoverHit_ = h;
-        switch (h.kind)
-        {
-            case 1:
-                setTooltip(y2k::help::make ("Palette Studio",
-                    activePaletteLabel() + "\nOpen the theme designer: hue wheel, mood, harmony, readability guard, "
-                    "My Themes, share codes and desktop textures."));
-                break;
-            case 2:
-            {
-                const auto& th = PinkXP::getAllThemes()[(size_t) h.index];
-                setTooltip(y2k::help::make (th.displayName,
-                                            th.keywordHint + "\nClick to apply this preset theme."));
-                break;
-            }
-            case 3:
-                setTooltip(y2k::help::make (PinkXP::ThemeLibrary::instance().themes()[(size_t) h.index].name,
-                                            "One of My Themes - click to apply. Rename, reorder or "
-                                            "share it in Palette Studio."));
-                break;
-            case 4:
-                setTooltip(y2k::help::make ("New palette",
-                                            "Open Palette Studio to build a new theme from the current one."));
-                break;
-            case 5:
-            {
-                auto* ws = findParentComponentOfClass<ModuleWorkspace>();
-                const bool isHost = (ws != nullptr && ws->isPluginHostMode());
-                setTooltip(y2k::help::make ("Visual Style",
-                                            isHost
-                                                ? "Switch the shape and texture of the whole interface.\n"
-                                                  "Turn off 'Match colors to style' to keep your palette.\n"
-                                                  "Each style also brings its own font.\n"
-                                                  "Backdrop Mode: switch between Normal and Green Screen (chroma key) while keeping your chosen visual style."
-                                                : "Switch the shape and texture of the whole interface.\n"
-                                                  "Turn off 'Match colors to style' to keep your palette.\n"
-                                                  "Each style also brings its own font.\n"
-                                                  "Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style."));
-                break;
-            }
-            default:
-                setTooltip({});
-                break;
-        }
-        repaint();
+        auto box = inner.reduced (PinkXP::ui (3)).withSize (PinkXP::ui (10), PinkXP::ui (10));
+        g.setColour (PinkXP::chartAnchor);
+        g.fillRect (box);
+        g.setColour (PinkXP::readableInkOn (PinkXP::chartAnchor));
+        g.drawRect (box);
     }
-}
-
-void ThemeSwatchBar::mouseExit(const juce::MouseEvent&)
-{
-    if (hoverHit_.kind != 0) { hoverHit_ = {}; repaint(); }
-}
-
-void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
-{
-    const Hit h = hitTest (e.getPosition());
-    if (h.kind == 5 && (e.mods.isPopupMenu() || e.mods.isLeftButtonDown()))
+    if (hoverHit_ == -1 || hasKeyboardFocus (true))
     {
-        auto* ws = findParentComponentOfClass<ModuleWorkspace>();
-        if (! e.mods.isPopupMenu() && ws != nullptr && ws->onStyleStripRequested)
-        {
-            const auto open = ws->onStyleStripRequested;
-            open();
-        }
+        g.setColour (ink);
+        g.drawRect (chip_, 2);
+    }
+    auto label = [&g, ink] (const juce::String& text, juce::Rectangle<int> box, bool fit)
+    {
+        if (box.isEmpty()) return;
+        g.setColour (ink);
+        g.setFont (PinkXP::SymbolGlyphs::buttonFont (text, 12.f, juce::Font::bold));
+        if (fit) g.drawFittedText (text, box.reduced (1, 0), juce::Justification::centred, 1, .68f);
+        else g.drawText (text, box, juce::Justification::centredLeft, true);
+    };
+    label (y2k::tr ("Mix colors"), label_, true);
+    if (!name_.isEmpty())
+    {
+        auto area = name_;
+        const auto arrow = area.removeFromRight (PinkXP::ui (12)).getCentre();
+        label (activePaletteName(), area, true);
+        g.setColour (ink);
+        for (int i = 0; i < 3; ++i)
+            g.fillRect (arrow.x - 2*i, arrow.y - 2 + 2*i, i*4+2, 2);
+    }
+    const auto& themes = PinkXP::getAllThemes();
+    for (int i = 0; i < swatchCount_ && i < (int) themes.size(); ++i)
+    {
+        const auto& th = themes[(size_t) i];
+        const auto box = swatches_[(size_t) i].reduced (1);
+        const bool active = !PinkXP::isCustomThemeActive() && th.id == PinkXP::getCurrentThemeId();
+        const bool hover = hoverHit_ == i;
+        if (PinkXP::Metal::enabled()) PinkXP::Metal::drawSwatch (g, box, th.swatch, active, hover, false);
+        else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, th.swatch, active, hover, false);
         else
-            showStyleOptions();
-        return;
-    }
-
-    if (e.mods.isPopupMenu())
-    {
-        juce::PopupMenu menu;
-        menu.setLookAndFeel (&getPinkXPLookAndFeel());
-        menu.addItem (1, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
-        menu.addSeparator();
-        menu.addItem (2, y2k::tr ("Open Palette Studio..."), (bool) onPreviewClicked);
-
-        const auto screenPt = localPointToGlobal (e.getPosition());
-        auto options = PinkXP::withFullScreenMenuArea (
-            juce::PopupMenu::Options().withTargetComponent (this)
-                                      .withTargetScreenArea ({ screenPt.x, screenPt.y, 1, 1 }),
-            *this);
-
-        juce::Component::SafePointer<ThemeSwatchBar> safe (this);
-        menu.showMenuAsync (options, [safe] (int result)
         {
-            if (safe == nullptr || result <= 0)
-                return;
-            if (result == 1)
-            {
-                if (PalettePanel::undoPreviousPalette())
-                {
-                    if (auto* ws = safe->findParentComponentOfClass<ModuleWorkspace>())
-                        ws->showStatusToast (y2k::tr ("Restored previous palette"));
-                    if (auto* top = safe->getTopLevelComponent()) top->repaint();
-                    else                                          safe->repaint();
-                }
-            }
-            else if (result == 2 && safe->onPreviewClicked)
-            {
-                safe->onPreviewClicked();
-            }
-        });
-        return;
+            g.setColour (th.swatch);
+            g.fillRect (box);
+            g.setColour (juce::Colours::black.withAlpha (.55f));
+            g.drawRect (box);
+            g.setColour (juce::Colours::white.withAlpha (.35f));
+            g.fillRect (box.getX(), box.getBottom() - 1, box.getWidth(), 1);
+        }
+        if (active)
+        {
+            g.setColour (PinkXP::readableInkOn (th.swatch));
+            g.drawRect (box.reduced (juce::jmax (1, box.getWidth()/5)), 2);
+        }
+        if (hover)
+        {
+            g.setColour (ink);
+            g.drawRect (box.expanded (1));
+        }
     }
+}
 
-    if (! e.mods.isLeftButtonDown())
-        return;
-
-    if (h.kind == 1 || h.kind == 4)
+void ThemeSwatchBar::mouseMove (const juce::MouseEvent& e)
+{
+    const auto n = swatchAt (e.getPosition());
+    if (n == hoverHit_) return;
+    hoverHit_ = n;
+    if (n < 0)
+        setTooltip (y2k::help::make ("Palette Studio", activePaletteLabel() + "\nOpen the theme designer: hue wheel, mood, harmony, readability guard, My Themes, share codes and desktop textures."));
+    else
     {
-        // 预览块 / "+" → 展开调色面板
-        if (onPreviewClicked)
-            onPreviewClicked();
-        return;
+        const auto& t = PinkXP::getAllThemes()[(size_t) n];
+        setTooltip (y2k::help::make (t.displayName, t.keywordHint + "\nClick to apply this preset theme."));
     }
+    repaint();
+}
 
-    if (h.kind == 2)
-    {
-        const auto& themes = PinkXP::getAllThemes();
-        if (h.index < 0 || h.index >= (int) themes.size())
-            return;
-        PalettePanel::capturePreviousPaletteSnapshot();
-        PinkXP::applyTheme(themes[(size_t) h.index].id);
-        if (auto* top = getTopLevelComponent()) top->repaint();
-        else                                    repaint();
-        return;
-    }
+void ThemeSwatchBar::mouseExit (const juce::MouseEvent&)
+{
+    hoverHit_ = -2;
+    repaint();
+}
 
-    if (h.kind == 3)
-    {
-        PalettePanel::capturePreviousPaletteSnapshot();
-        PinkXP::ThemeLibrary::instance().applyThemeAt(h.index);
-        if (auto* top = getTopLevelComponent()) top->repaint();
-        else                                    repaint();
-        return;
-    }
-
-    if (h.kind == 6)
+void ThemeSwatchBar::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
     {
         showPresetOverflowMenu();
         return;
     }
+    if (!e.mods.isLeftButtonDown()) return;
+    const int n = swatchAt (e.getPosition());
+    if (n < 0)
+    {
+        if (onPreviewClicked) onPreviewClicked();
+        return;
+    }
+    const auto id = PinkXP::getAllThemes()[(size_t) n].id;
+    y2k::ui::skinMenu::setMatchColours (false);
+    if (!PinkXP::isCustomThemeActive() && PinkXP::getCurrentThemeId() == id) return;
+    PalettePanel::capturePreviousPaletteSnapshot();
+    PinkXP::applyTheme (id);
+    if (auto* top = getTopLevelComponent()) top->repaint();
+    else repaint();
 }
 
-void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton)
+bool ThemeSwatchBar::keyPressed (const juce::KeyPress& key)
 {
-    const bool preview = previewButton != nullptr;
+    if (key != juce::KeyPress::returnKey && key != juce::KeyPress::spaceKey) return false;
+    if (onPreviewClicked) onPreviewClicked();
+    return true;
+}
+
+void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton, bool styleOnly)
+{
+    const bool preview = previewButton != nullptr && !styleOnly;
     // Windows and Chrome have two selectable finishes each. Backdrop remains independent.
     juce::PopupMenu m;
     m.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -9111,7 +7994,7 @@ void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton)
     {
         sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
         if (standaloneApp)
-            sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
+            sub.addItem (103, y2k::tr ("Transparent Click-Through") + "    " + y2k::tr ("Exit Click-Through (Ctrl+P)"), true,
                          currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
         sub.addSeparator();
         y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
@@ -9119,21 +8002,12 @@ void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton)
     if (! preview)
     {
         y2k::ui::skinMenu::addChoices (m, ws != nullptr && ws->canRestoreVisualStyle());
-        m.addSeparator();
-        m.addSubMenu (y2k::tr ("Backdrop Mode"), backdrop, true,
-                      std::unique_ptr<juce::Drawable>(), currentBackdrop != PinkXP::BackdropMode::normal);
-    }
-    else if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
-    {
-        m.addSeparator();
-        m.addItem (y2k::ui::skinMenu::legacyPixelItem, y2k::tr ("Use legacy pixel look (keep colors)"));
     }
 
     // The preview strip is a separate peer. Its button supplies both the
     // screen rectangle and the HWND used to resolve the target display.
-    auto& anchor = preview ? *previewButton : static_cast<juce::Component&> (*this);
-    const auto area = preview ? anchor.getScreenBounds()
-                              : localAreaToGlobal (skinButtonBoundsAfter (getNewButtonBounds(), getWidth()));
+    auto& anchor = previewButton != nullptr ? *previewButton : static_cast<juce::Component&> (*this);
+    const auto area = anchor.getScreenBounds();
 
     // bug2：macOS 原生全屏下 display->userArea 仍扣除了菜单栏/Dock，而底部工具栏
     //   正好落在这段被扣除的区域内 —— JUCE 会把菜单 clamp 到 userArea，表现为
@@ -9160,8 +8034,11 @@ void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton)
                                                                : PinkXP::BackdropMode::normal;
                              if (auto* w = safeWs.getComponent(); w != nullptr && (bool) w->onBackdropModeSelectedFromUi)
                              {
-                                 auto fn = w->onBackdropModeSelectedFromUi;
-                                 juce::MessageManager::callAsync ([fn, mode]() { fn (mode); });
+                                 juce::MessageManager::callAsync ([safeWs, mode]()
+                                 {
+                                     if (safeWs != nullptr)
+                                         if (auto fn = safeWs->onBackdropModeSelectedFromUi) fn (mode);
+                                 });
                                  return;
                              }
                              PinkXP::applyBackdropMode (mode);
@@ -9213,7 +8090,7 @@ void ThemeSwatchBar::showPresetOverflowMenu()
     m.addSeparator();
     m.addItem (2000, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
 
-    const auto area = localAreaToGlobal (overflowButtonBounds());
+    const auto area = localAreaToGlobal (chip_);
     auto options = PinkXP::withFullScreenMenuArea (
         juce::PopupMenu::Options().withTargetComponent (this)
                                   .withTargetScreenArea (area),
@@ -9222,9 +8099,10 @@ void ThemeSwatchBar::showPresetOverflowMenu()
     juce::Component::SafePointer<ThemeSwatchBar> safe (this);
     m.showMenuAsync (options, [safe] (int result)
     {
-        if (result <= 0)
+        if (result <= 0 || safe == nullptr)
             return;
 
+        if (result != 2000) y2k::ui::skinMenu::setMatchColours (false);
         if (result == 2000)
         {
             PalettePanel::undoPreviousPalette();
@@ -9256,17 +8134,6 @@ void ThemeSwatchBar::showPresetOverflowMenu()
     });
 }
 
-void ThemeSwatchBar::mouseWheelMove(const juce::MouseEvent&,
-                                    const juce::MouseWheelDetails& wheel)
-{
-    const int maxScroll = juce::jmax(0, totalContentWidth() - getWidth());
-    if (maxScroll <= 0)
-        return;
-
-    scrollX_ = juce::jlimit(0, maxScroll,
-                            scrollX_ - (int) std::lroundf(wheel.deltaY * 40.0f));
-    repaint();
-}
 
 
 // ==========================================================
@@ -9832,12 +8699,17 @@ bool ModuleWorkspace::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-void ModuleWorkspace::fileDragEnter (const juce::StringArray&, int, int) {}
+void ModuleWorkspace::fileDragEnter (const juce::StringArray&, int, int)
+{
+    canvasFileDrag_ = true;
+    canvasAddButton_->setVisible (false);
+}
 void ModuleWorkspace::fileDragMove  (const juce::StringArray&, int, int) {}
-void ModuleWorkspace::fileDragExit  (const juce::StringArray&)            {}
+void ModuleWorkspace::fileDragExit  (const juce::StringArray&) { canvasFileDrag_ = false; }
 
 void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y)
 {
+    canvasFileDrag_ = false;
     if (minimalMode_)
         return;
     const juce::Point<int> dropPos { x, y };
@@ -10332,6 +9204,7 @@ void ModuleWorkspace::mouseUp (const juce::MouseEvent&)
 // ----------------------------------------------------------
 void ModuleWorkspace::mouseMove (const juce::MouseEvent& e)
 {
+    if (canvasAddButton_) canvasAddButton_->refresh();
     // v1.8.6：每次鼠标移动都通知外部——比 mouseEnter 更可靠（resize 后
     //   mouseEnter 可能因 JUCE 内部 isMouseOverOrDragging 状态被跳过）。
     //   必须放在所有 early return 之前，确保无拼豆聚焦时也能触发 hover show。
@@ -11241,22 +10114,13 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
         if (targetGrid != gridOverlayVisible)
         {
             gridOverlayVisible = targetGrid;
-            gridBtn.setToggleState (gridOverlayVisible, juce::dontSendNotification);
             canvasBgCacheDirty = true;
         }
     }
 
     // 2) 恢复全局分析输入增益
     if (targetTree.hasProperty ("inputGainDb"))
-    {
-        const float targetGain = (float) (double) targetTree.getProperty ("inputGainDb", 0.0);
-        if (std::abs (targetGain - inputGainDb) > 0.0001f)
-        {
-            setInputGainDb (targetGain);
-            if (onInputGainChanged)
-                onInputGainChanged (inputGainDb);
-        }
-    }
+        setInputGainDb ((float) (double) targetTree.getProperty ("inputGainDb", 0.0));
 
     // 3) 收集目标模块列表并比对当前存活模块（同 id + 同 type 就地保留，不销毁重建）
     struct TargetMod
@@ -12633,7 +11497,8 @@ void ModuleWorkspace::setExplicitSwResizeActive (bool active) noexcept
                  static_cast<juce::Component*> (&fpsLabel),
                  static_cast<juce::Component*> (&fpsBtn),
                  static_cast<juce::Component*> (&langBox),
-                 static_cast<juce::Component*> (&gridBtn),
+                 static_cast<juce::Component*> (&workshopBtn_),
+                 static_cast<juce::Component*> (&pluginViewBtn_),
                  static_cast<juce::Component*> (&layoutPresetBox),
                  static_cast<juce::Component*> (&wallpaperBtn),
                  static_cast<juce::Component*> (&stickBtn),

@@ -20,6 +20,9 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/WindowTools.h"
+#include "source/ui/GlobalSettings.h"
+#include "source/system/SystemMediaInfo.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/WelcomePanel.h"
 #include "source/ui/HoverHelp.h"
@@ -110,7 +113,7 @@ void savePngIfRequested (const juce::File& dumpDir, const juce::String& name, co
     }
 }
 
-void feedSyntheticAudio (Y2KmeterAudioProcessor& proc);
+void feedSyntheticAudio (Y2KmeterAudioProcessor& proc, ModuleWorkspace* preview = nullptr);
 
 void testMacCaptureAccess()
 {
@@ -282,6 +285,25 @@ void testStylePickerTooltip (y2k::onboarding::WelcomePanel& panel, const juce::F
     initCustomTypeface (loadActiveTypeface());
 }
 
+#if JUCE_WINDOWS
+template<class T> T* visibleWindow();
+
+juce::Component* findControl (juce::Component& root, const juce::String& id)
+{
+    if (root.getComponentID() == id) return &root;
+    for (auto* child : root.getChildren())
+        if (auto* found = findControl (*child, id)) return found;
+    return nullptr;
+}
+#endif
+
+WindowTools* titleToolsFor (juce::Component& editor)
+{
+    for (auto* child : editor.getChildren())
+        if (auto* tools = dynamic_cast<WindowTools*> (child)) return tools;
+    return nullptr;
+}
+
 void testGlassPopups (ModuleWorkspace& workspace, const juce::File& dumpDir)
 {
     using namespace PinkXP;
@@ -376,19 +398,45 @@ void testGlassPopups (ModuleWorkspace& workspace, const juce::File& dumpDir)
         check (childMenu && childMenu->getParentComponent() == &host, "menu is embedded in its host");
         inspectOpenMenu ("embedded");
 
-        auto& lang = workspace.getLanguageDropdownForTest();
-        lang.showPopup();
-        inspectOpenMenu ("language");
-        juce::ComboBox* audio = nullptr;
-        for (auto* child : workspace.getChildren())
-            if (auto* box = dynamic_cast<juce::ComboBox*> (child))
-                if (box->getTooltip().startsWith ("Audio source\n"))
-                    audio = box;
-        check (audio != nullptr, "found toolbar audio source");
-        if (audio)
+        auto* parent = workspace.findParentComponentOfClass<Y2KmeterAudioProcessorEditor>();
+        auto* tools = parent ? titleToolsFor (*parent) : nullptr;
+        auto* gear = tools ? dynamic_cast<juce::Button*> (&tools->anchor (WindowTools::settings)) : nullptr;
+        check (gear && gear->isVisible() && gear->onClick, "visible title settings control");
+        if (gear && gear->onClick) gear->onClick();
+        auto* settings = visibleWindow<GlobalSettings>();
+        auto* lang = settings ? dynamic_cast<juce::ComboBox*> (findControl (*settings, "settings-language")) : nullptr;
+        check (lang && lang->isVisible() && lang->getExplicitFocusOrder() == 1
+               && ! workspace.getLanguageDropdownForTest().isVisible(), "language has moved to the first settings row");
+        if (lang)
         {
-            audio->showPopup();
-            inspectOpenMenu ("audio");
+            lang->showPopup();
+            inspectOpenMenu ("language");
+        }
+        if (settings) settings->dismiss();
+        auto* audio = dynamic_cast<juce::Button*> (workspace.findChildWithID ("source-gain"));
+        check (audio && audio->isVisible() && audio->onClick, "combined source and gain button");
+        if (audio && audio->onClick) audio->onClick();
+        auto* panel = workspace.findChildWithID ("source-gain-panel");
+        if (! panel)
+        {
+            auto& desktop = juce::Desktop::getInstance();
+            for (int i = 0; i < desktop.getNumComponents() && ! panel; ++i)
+                panel = findControl (*desktop.getComponent (i), "source-gain-panel");
+        }
+        check (workspace.isGainPopupVisible() && panel && panel->isVisible(), "audio button opens the combined panel");
+        if (panel)
+        {
+            auto* output = panel->findChildWithID ("source-output");
+            auto* gain = dynamic_cast<juce::Slider*> (panel->findChildWithID ("meter-gain"));
+            check (output && output->isVisible() && gain && gain->isVisible()
+                   && output->getBottom() <= gain->getY() && gain->getMinimum() == -4 && gain->getMaximum() == 18,
+                   "source choices above the gain slider with the original range");
+            const auto snap = renderComponentSoftware (*panel, panel->getWidth(), panel->getHeight());
+            check (snap.isValid() && snap.getPixelAt (snap.getWidth() / 2, snap.getHeight() / 2).isOpaque(),
+                   "combined panel body is solid");
+            savePngIfRequested (dumpDir, "audio" + suffix + ".png", snap);
+            check (panel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey))
+                   && ! workspace.isGainPopupVisible(), "Esc closes the audio panel");
         }
         if (editor)
         {
@@ -841,7 +889,7 @@ void testStateMachineAndDescriptors()
     const auto dPetStep3Normal = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::normal);
     const auto dPetStep3Trans  = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::transparent);
     check (dPetStep3Normal.action == ActionKind::none && dPetStep3Normal.spotlight == SpotlightKind::themeAndSkin,
-           "pixelPet step 3 hands-on guide spotlights SKIN without auto-switching");
+           "pixelPet step 3 hands-on guide spotlights Background without auto-switching");
     check (juce::String (dPetStep3Normal.bodyKey) != juce::String (dPetStep3Trans.bodyKey),
            "pixelPet step 3 dynamically celebrates when user manually enables Transparent");
 
@@ -853,12 +901,12 @@ void testStateMachineAndDescriptors()
     const auto dStream3Vis  = getStepDescriptor (Scenario::streamOverlay, 3, false, false, PinkXP::BackdropMode::normal, false, false);
     const auto dStream3Hid  = getStepDescriptor (Scenario::streamOverlay, 3, false, false, PinkXP::BackdropMode::normal, false, true);
     check (dStream0Off.action == ActionKind::none && dStream0Off.spotlight == SpotlightKind::themeAndSkin,
-           "stream step 0 hands-on spotlights SKIN (no auto green screen)");
+           "stream step 0 hands-on spotlights Background (no auto green screen)");
     check (juce::String (dStream0Off.bodyKey) != juce::String (dStream0On.bodyKey),
            "stream step 0 updates copy when user toggles backdrop");
     check (dStream1On.action == ActionKind::none && dStream1Off.action == ActionKind::none
            && juce::String (dStream1On.bodyKey) != juce::String (dStream1Off.bodyKey),
-           "stream step 1 teaches SKIN/Tray/Taskbar revert cleanly");
+           "stream step 1 teaches Background/Tray/Taskbar revert cleanly");
     check (dStream3Vis.action == ActionKind::none && dStream3Vis.spotlight == SpotlightKind::hideChrome
            && juce::String (dStream3Vis.bodyKey) != juce::String (dStream3Hid.bodyKey),
            "stream step 3 spotlights Hide and dynamically celebrates when chrome is hidden");
@@ -1165,10 +1213,12 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
     {
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1 (auto-adds pet)
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (hands-on transparent guide)
-        check (ov->getCurrentDescriptor().action == ActionKind::none
+        auto* tools = titleToolsFor (*ed);
+        check (tools && ov->getHighlightArea() == tools->anchor (WindowTools::backdrop).getBounds()
+               && ov->getCurrentDescriptor().action == ActionKind::none
                && ov->getCurrentDescriptor().spotlight == SpotlightKind::themeAndSkin
                && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal,
-               "pixelPet step 3 hands-on guide keeps Normal backdrop and spotlights SKIN");
+               "pixelPet step 3 keeps Normal and spotlights the visible Background tool");
         const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
         savePngIfRequested (dumpDir, "track2_pet_step3_zh.png", img);
     }
@@ -1199,14 +1249,17 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
         const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
         savePngIfRequested (dumpDir, "track3_pro_step1_drawer_zh.png", img);
 
-        // 推进至 Step 3/4（Stick 贴边模式引导）：验证聚光灯框住底栏「吸附」按钮并导出验收截图
+        // 验证聚光灯框住抬头「吸附」入口。
         if (isStickModeSupportedOnPlatform())
         {
             ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1
             ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (Stick)
             check (ov->getCurrentDescriptor().action == ActionKind::toggleStickMode,
                    "proAudio live step 3 uses toggleStickMode");
-            check (! ov->getHighlightArea().isEmpty(), "proAudio Stick step has valid spotlight");
+            auto* tools = titleToolsFor (*ed);
+            check (tools && ! ov->getHighlightArea().isEmpty()
+                   && ov->getHighlightArea() == tools->anchor (WindowTools::stick).getBounds(),
+                   "proAudio Stick step highlights the visible title control");
             const auto stickImg = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
             savePngIfRequested (dumpDir, "track3_pro_step3_stick_zh.png", stickImg);
         }
@@ -1237,9 +1290,12 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
         savePngIfRequested (dumpDir, "track4_obs_step1_normal_zh.png", img);
     }
 
-    // 模拟用户自己手动在 SKIN 中切到绿幕 → CoachOverlay 自动刷新为庆祝文案；再切回 Normal → 恢复默认文案
+    // 模拟用户手动切换背景并检查引导同步。
     if (auto* ov = findOverlay())
     {
+        auto* tools = titleToolsFor (*ed);
+        check (tools && ov->getHighlightArea() == tools->anchor (WindowTools::backdrop).getBounds(),
+               "OBS guide targets the visible Background control");
         const auto bodyBefore = juce::String (ov->getCurrentDescriptor().bodyKey);
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
         check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "manual greenScreen switch activates greenScreen");
@@ -1815,7 +1871,7 @@ void testSteamReviewBannerLogicAndUi()
     PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
 }
 
-void feedSyntheticAudio (Y2KmeterAudioProcessor& proc)
+void feedSyntheticAudio (Y2KmeterAudioProcessor& proc, ModuleWorkspace* preview)
 {
     constexpr double sr = 48000.0;
     constexpr int blockSize = 512;
@@ -1824,7 +1880,7 @@ void feedSyntheticAudio (Y2KmeterAudioProcessor& proc)
     juce::MidiBuffer midi;
     double phase1 = 0.0, phase2 = 0.0, phase3 = 0.0, phase4 = 0.0;
 
-    for (int blk = 0; blk < 48; ++blk)
+    for (int blk = 0; blk < (preview ? 304 : 48); ++blk)
     {
         for (int i = 0; i < blockSize; ++i)
         {
@@ -1846,8 +1902,204 @@ void feedSyntheticAudio (Y2KmeterAudioProcessor& proc)
             phase4 += 2.0 * juce::MathConstants<double>::pi * 5280.0 / sr;
         }
         proc.processBlock (buf, midi);
+        // A software preview has no native peer. Dispatch each analysis frame
+        // so the history meter shows the whole input, not a single last sample.
+        if (preview && (blk & 1) != 0)
+        {
+            auto& hub = proc.getAnalyserHub();
+            hub.dispatchFrameNow ((double) (blk + 1) * blockSize / sr);
+            if (const auto audio = hub.getLatestFrame())
+                for (int i = 0; i < preview->getNumModules(); ++i)
+                    if (auto* listener = dynamic_cast<AnalyserHub::FrameListener*> (preview->getModule (i)))
+                        listener->onFrame (*audio);
+        }
     }
 }
+
+#if JUCE_WINDOWS
+void testCanvasWorkflow (const juce::File& dumpDir)
+{
+    using Rect = juce::Rectangle<int>;
+    using Mode = PinkXP::BackdropMode;
+    struct Restore
+    {
+        juce::String language = y2k::i18n::getCurrentLanguageCode();
+        PinkXP::SkinId skin = PinkXP::getCurrentSkin();
+        PinkXP::ThemeId theme = PinkXP::getCurrentThemeId();
+        Mode backdrop = PinkXP::getBackdropMode();
+        ~Restore()
+        {
+            y2k::media::SystemMediaService::getInstance().setMockSnapshotOverride (false);
+            PinkXP::applyBackdropMode (backdrop);
+            PinkXP::applySkin (skin);
+            PinkXP::applyTheme (theme);
+            y2k::i18n::setLanguage (language);
+        }
+    } restore;
+    y2k::media::SystemMediaSnapshot song;
+    song.active = song.playing = song.canControl = true;
+    song.title = juce::String::fromUTF8 ("凌晨三点的便利店");
+    song.sourceAppId = "spotify.exe";
+    song.sessionId = 91;
+    y2k::media::SystemMediaService::getInstance().setMockSnapshotOverride (true, song);
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applyBackdropMode (Mode::normal);
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+    Y2KmeterAudioProcessor proc;
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    proc.setTutorialCompleted (true);
+    proc.setAnalysisActive (true);
+    auto& hub = proc.getAnalyserHub();
+    hub.setExternalFrameClock (true);
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> editor (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (! editor || ! editor->getWorkspace()) { check (false, "Canvas editor construction"); return; }
+    auto& ws = *editor->getWorkspace();
+    editor->setSize (1136, 704);
+    editor->setVisible (true);
+    if (auto* tools = titleToolsFor (*editor))
+    {
+        tools->transport.setListening (true);
+        tools->transport.refresh ({});
+    }
+    editor->resized();
+    ws.clearAllModules();
+    ws.hidePresetRestoreBanner();
+    ws.setLayoutLocked (false);
+    const auto canvas = ws.getCanvasArea();
+    auto* add = dynamic_cast<juce::Button*> (ws.findChildWithID ("canvasAddModule"));
+    if (! add || ! add->onClick) { check (false, "Canvas Add button missing"); return; }
+    auto refresh = [&]
+    {
+        const auto now = juce::Time::getCurrentTime();
+        const auto centre = canvas.getCentre().toFloat();
+        ws.mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+            centre, juce::ModifierKeys(), 0.f, 0.f, 0.f, 0.f, 0.f, &ws, &ws, now, centre, now, 0, false));
+    };
+    auto shot = [&] (const char* name)
+    {
+        if (! dumpDir.isDirectory()) return;
+        savePngIfRequested (dumpDir, name,
+            renderComponentSoftware (*editor, editor->getWidth(), editor->getHeight()));
+    };
+    refresh();
+    check (add->isVisible() && add->getWantsKeyboardFocus() && add->hitTest (1, 1)
+           && add->getBounds().getCentre().getDistanceFrom (canvas.getCentre()) <= 1.5f, "Empty canvas Add is centred and focusable");
+    shot ("canvas-empty.png");
+    for (auto mode : { Mode::greenScreen, Mode::transparent, Mode::transparentClickThrough })
+    {
+        PinkXP::applyBackdropMode (mode);
+        refresh();
+        check (! add->isVisible() && ! add->hitTest (1, 1), "Capture modes remove the Add hit area");
+    }
+    PinkXP::applyBackdropMode (Mode::normal);
+    auto wallpaperQuery = ws.isWallpaperModeActiveQuery;
+    ws.isWallpaperModeActiveQuery = [] { return true; };
+    refresh();
+    check (! add->isVisible() && ! add->hitTest (1, 1), "Wallpaper disables the Add button");
+    ws.isWallpaperModeActiveQuery = wallpaperQuery;
+    editor->setChromeVisible (false);
+    refresh();
+    check (ws.isPureMeterMode() && ! add->isVisible() && ! add->hitTest (1, 1),
+           "Focus removes both the Add button and its hit area");
+    editor->setChromeVisible (true);
+    ws.setLayoutLocked (true);
+    refresh();
+    const auto locked = ws.buildPresetAccordionState();
+    check (! add->isVisible() && ! locked.utilityItems.empty() && ! locked.utilityItems.front().enabled,
+           "Layout lock blocks Add both on canvas and in presets");
+    ws.setLayoutLocked (false);
+
+    // One free tile in the centre of the second row.
+    constexpr int unit = ModuleWorkspace::getGridSize();
+    const int w = (canvas.getWidth() - unit * 4) / 3 / unit * unit;
+    const int h = (canvas.getHeight() - unit * 3) / 2 / unit * unit;
+    auto cell = [=] (int x, int y) { return Rect (unit + x * (w + unit), unit + y * (h + unit), w, h); };
+    auto meter = [&] (ModuleType type, Rect r)
+    {
+        auto* m = ws.addModuleByType (type);
+        check (m != nullptr, "Canvas fixture meter");
+        if (! m) return;
+        if (auto* direct = dynamic_cast<GlDirectModuleBase*> (m)) direct->setGlHostAvailable (false);
+        m->setSoftwarePaintTarget (true);
+        m->setBounds (r);
+    };
+    meter (ModuleType::spectrum, cell (0, 0));
+    meter (ModuleType::oscilloscope, cell (1, 0));
+    meter (ModuleType::vuMeter, cell (2, 0));
+    meter (ModuleType::waveform, cell (0, 1));
+    meter (ModuleType::loudness, cell (2, 1));
+    if (dumpDir.isDirectory()) feedSyntheticAudio (proc, &ws);
+    refresh();
+    check (add->isVisible() && cell (1, 1).contains (add->getBounds()) && add->hitTest (1, 1),
+           "Add button fits the only free cell");
+    shot ("canvas-gap.png");
+
+    // Exercise JUCE's real custom item, popup callbacks and undo stack.
+    ws.setAvailableModuleTypes ({ ModuleType::phase });
+    ws.resetUndoHistory();
+    auto menu = [] { return juce::Component::getCurrentlyModalComponent(); };
+    auto pick = [&]
+    {
+        auto locate = [] (auto& self, juce::Component& parent) -> juce::PopupMenu::CustomComponent*
+        {
+            for (auto* child : parent.getChildren())
+            {
+                if (auto* row = dynamic_cast<juce::PopupMenu::CustomComponent*> (child))
+                    if (row->getItem() && row->getItem()->itemID == 1) return row;
+                if (auto* row = self (self, *child)) return row;
+            }
+            return nullptr;
+        };
+        auto* row = menu() ? locate (locate, *menu()) : nullptr;
+        check (row && row->isEnabled(), "Phase row enabled in native module menu");
+        if (! row) return;
+        ws.setAddMenuHoverPreview (true, ModuleType::phase);
+        check (! ws.canUndo(), "Hover preview is not an edit");
+        row->triggerMenuItem();
+        pumpPendingMessages (45);
+    };
+    add->onClick();
+    pick();
+    check (ws.getNumModules() == 6 && cell (1, 1).contains (ws.getModule (5)->getBounds())
+           && ws.canUndo() && ! menu(), "A free slot accepts a single click without overlap confirmation");
+    check (ws.undo() && ws.getNumModules() == 5 && ! ws.canUndo(), "One undo removes only the new meter");
+
+    ws.clearAllModules();
+    meter (ModuleType::spectrum, canvas);
+    ws.resetUndoHistory();
+    refresh();
+    const auto preset = ws.buildPresetAccordionState();
+    check (! add->isVisible() && ! preset.utilityItems.empty() && preset.utilityItems.front().enabled
+           && preset.utilityItems.front().label == y2k::tr ("Add Module"), "Full canvas keeps Presets > Add Module");
+    if (! preset.utilityItems.empty())
+    {
+        for (bool approve : { false, true })
+        {
+            ws.handlePresetAccordionAction (preset.utilityItems.front().id);
+            pumpPendingMessages (35);
+            pick();
+            auto* confirm = menu();
+            check (confirm && ! ws.canUndo() && ws.getNumModules() == 1, "Overlap waits for confirmation");
+            if (confirm)
+            {
+                if (approve) confirm->exitModalState (1);
+                else confirm->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                pumpPendingMessages (45);
+            }
+            check (! menu() && ws.getNumModules() == (approve ? 2 : 1)
+                   && ws.getModule (0)->getBounds() == canvas && ws.canUndo() == approve,
+                   "Cancel or confirm leaves the covered module untouched");
+        }
+        check (ws.undo() && ! ws.canUndo() && ws.getNumModules() == 1,
+               "Confirmed overlap creates one undo step");
+    }
+    juce::PopupMenu::dismissAllActiveMenus();
+    pumpPendingMessages (15);
+}
+#endif
 
 void dumpP04FullWindowScreenshots (const juce::File& outDir)
 {
@@ -2635,6 +2887,14 @@ int main (int argc, char** argv)
         }
     }
 
+   #if JUCE_WINDOWS
+    if (argc > 1 && std::string (argv[1]) == "--canvas-only")
+    {
+        testCanvasWorkflow (dumpDir);
+        if (gFailures == 0) std::printf ("CANVAS_WORKFLOW_OK\n");
+        return gFailures == 0 ? 0 : 1;
+    }
+   #endif
     testMacCaptureAccess();
     testPetDesktopPixels (dumpDir);
     testWelcomeSignal();
@@ -2647,6 +2907,9 @@ int main (int argc, char** argv)
     testSteamReviewBannerLogicAndUi();
     testRefinementAccordionDawRecAndReviewPreview();
     testSkinUiPerfAndCacheInvariants();
+   #if JUCE_WINDOWS
+    testCanvasWorkflow (dumpDir);
+   #endif
     if (p04ShotDir.isDirectory())
         dumpP04FullWindowScreenshots (p04ShotDir);
 

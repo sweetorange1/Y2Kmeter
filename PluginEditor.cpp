@@ -19,6 +19,9 @@
 #include "source/ui/UpdateDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/WindowTools.h"
+#include "source/ui/GlobalSettings.h"
+#include "source/ui/UiPrefs.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/HoverHelp.h"
 #include "source/i18n/Localisation.h"
@@ -6603,6 +6606,51 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
 
     // Daily style previews also work inside the plugin, without audio setup or scene selection.
+   #ifndef Y2KMETER_MILKDROP_ONLY
+    workspace->onSettingsRequested = [this] (juce::Component& anchor)
+    {
+        if (editorBeingDestructed) return;
+        workspace->dismissAudioPanel();
+        if (! globalSettings)
+        {
+            const auto version = juce::String ("v") + JucePlugin_VersionString
+                                 + (y2kIsDiagnosticBuild() ? " debug" : "");
+            globalSettings = std::make_unique<GlobalSettings> (*workspace, isPluginHost, version);
+            globalSettings->onTrackVisibilityChanged = [this] (bool enabled)
+            {
+                showTitleTrack = enabled;
+                refreshTitlePlayback();
+            };
+        }
+        globalSettings->showAt (anchor);
+    };
+    if (! isPluginHost)
+    {
+        showTitleTrack = y2k::prefs::getBool ("showTitleTrack", true);
+        windowTools = std::make_unique<WindowTools> (*workspace);
+        addChildComponent (*windowTools);
+        windowTools->minimise = [this] { handleMinimiseClicked(); };
+        windowTools->togglePin = [this] { handlePinClicked(); };
+       #if JUCE_WINDOWS
+        windowTools->dock = [this] (int index)
+        {
+            const auto edge = static_cast<Y2KmeterAudioProcessor::StickEdge> (juce::jlimit (0, 3, index));
+            if (stickActive) setStickEdge (edge);
+            else
+            {
+                processor.setSavedStickSession (false, edge);
+                enterStickMode();
+            }
+            layoutTitleTools();
+        };
+       #endif
+        workspace->onTitleBackdropRequested = [this]
+        {
+            if (windowTools) workspace->openBackdropMenu (windowTools->anchor (WindowTools::backdrop));
+        };
+        layoutTitleTools();
+    }
+   #endif
     workspace->onStyleStripRequested = [this]()
     {
         if (! editorBeingDestructed)
@@ -6816,6 +6864,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         if (PinkXP::isSkinVariantChange())
         {
+            layoutTitleTools();
             titleGlint_.reset();
             repaint();
             for (auto& wnd : floatingWindows_)
@@ -6873,6 +6922,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
            #endif
         }
         syncEditorChromeAlpha();
+        layoutTitleTools();
        #if JUCE_WINDOWS
         syncStickBackdropAppBarMode();
         syncTransparentGapPollerState();
@@ -7635,6 +7685,8 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // 1) 释放 workspace（内部会停止所有 Timer、清空子组件）
     //    必须在清理 LookAndFeel / Typeface 之前完成
+    globalSettings.reset();
+    windowTools.reset();
     workspace.reset();
 
     // Editor 销毁后关闭分析，避免后台继续进行无意义计算
@@ -8091,6 +8143,9 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
     {
         case y2k::onboarding::SpotlightKind::themeAndSkin:
         {
+            if (windowTools && (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet
+                            || onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay))
+                return windowTools->anchor (WindowTools::backdrop).getBounds();
             auto r = workspace->getOnboardingSpotlightBounds (
                 ModuleWorkspace::OnboardingSpotlightTarget::themeAndSkin).translated (wsPos.x, wsPos.y);
             const auto pal = workspace->getOpenPaletteBounds();
@@ -8108,10 +8163,12 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
                 ModuleWorkspace::OnboardingSpotlightTarget::presetsAndStick).translated (wsPos.x, wsPos.y);
 
         case y2k::onboarding::SpotlightKind::stickControl:
+            if (windowTools) return windowTools->anchor (WindowTools::stick).getBounds();
             return workspace->getOnboardingSpotlightBounds (
                 ModuleWorkspace::OnboardingSpotlightTarget::stickControl).translated (wsPos.x, wsPos.y);
 
         case y2k::onboarding::SpotlightKind::hideChrome:
+            if (windowTools) return windowTools->anchor (WindowTools::focus).getBounds();
             return workspace->getOnboardingSpotlightBounds (
                 ModuleWorkspace::OnboardingSpotlightTarget::hideChrome).translated (wsPos.x, wsPos.y);
 
@@ -8443,7 +8500,7 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
 
     auto canvas = workspace->getCanvasArea();
     if (canvas.getWidth() < 160 || canvas.getHeight() < 140)
-        canvas = { 0, 0, juce::jmax (320, getWidth()), juce::jmax (180, getHeight() - PinkXP::ui (62)) };
+        canvas = { 0, 0, juce::jmax (320, getWidth()), juce::jmax (180, getHeight() - getChromeHeightPx()) };
 
     constexpr int kGrid = 8;
     const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
@@ -11414,9 +11471,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                                : desktop ? PinkXP::Desktop::textColour()
                                : paper ? PinkXP::readableInkOn (PinkXP::desktop) : PinkXP::selInk;
 
-        // 左侧 Logo 图标：drawPinkTitleBar 已保留最左侧 24px 给 icon 区域，
-        //   我们继续在 icon 右侧顺延绘制标题文字，所以 textArea 的 x 从 28 开始。
-        //   标题布局：[Y2Kmeter] [空格] [v1.1 小字] [空格-空格] [iisaacbeats.cn 小字]
+        // 各皮肤保留自己的图标。独立版将版本信息移到设置，宿主保留精简文字抬头。
         auto textArea = getTitleTextBounds();
 
         // 主标题 "Y2Kmeter"
@@ -11433,7 +11488,8 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                                      ? PinkXP::captionFont (versionText, 9.4f)
                                      : paper || signal ? PinkXP::Paper::numberFont (15.f) : metal ? PinkXP::captionFont (versionText, 10.f)
                                        : PinkXP::getFont (glass ? 11.f : 10.f, glass ? juce::Font::plain : juce::Font::italic);
-        const auto urlFont = paper || signal ? versionFont : metal ? PinkXP::captionFont (urlText, 10.f)
+        const auto urlFont = windowTools ? PinkXP::captionFont (urlText, 10.f)
+                            : paper || signal ? versionFont : metal ? PinkXP::captionFont (urlText, 10.f)
                                    : PinkXP::getFont (glass ? 11.f : 10.f, juce::Font::plain);
 
         const auto  tmAppGen  = PinkXP::getAppearanceGeneration();
@@ -11465,21 +11521,33 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             liveTitleTextSprite_  = {};
         }
 
-        const int nameW        = titleMetricsNameW_;
-        const int versionBaseW = titleMetricsVerBaseW_;
-        const int versionW     = titleMetricsVerW_;
+        const int nameW        = windowTools && ! windowTools->showName() ? 0 : titleMetricsNameW_;
+        const int versionBaseW = windowTools ? 0 : titleMetricsVerBaseW_;
+        const int versionW     = windowTools ? 0 : titleMetricsVerW_;
         const int versionTagW  = versionW - versionBaseW;
-        const int urlW         = titleMetricsUrlW_;
-
-        constexpr int gap1 = 6;   // name ↔ version 之间
-        constexpr int gap2 = 10;  // version ↔ url 之间
+        const int urlW         = windowTools && ! windowTools->showUrl() ? 0 : titleMetricsUrlW_;
+        const int gap1 = windowTools ? 0 : 6;
+        const int gap2 = windowTools ? (urlW > 0 ? PinkXP::ui (8) : 0) : 10;
 
         if (metal)
             PinkXP::Metal::drawBar (g, tb, false, titleGlint_ ? titleGlint_->pointerX() : -1.f,
                                     titleGlint_ ? titleGlint_->phase() : 0.f,
-                                    nameW + gap1 + versionW + gap2 + urlW);
+                                    windowTools ? juce::jmax (0, windowTools->afterSong() - PinkXP::ui (32))
+                                                : nameW + gap1 + versionW + gap2 + urlW,
+                                    windowTools ? windowTools->toolsStart() - PinkXP::ui (8) : -1);
         else
             PinkXP::drawPinkTitleBar (g, tb, {}, 12.f);
+
+        // The classic desktop caption fades to a pale blue at its right edge.
+        // Hold enough contrast behind the white icons, including on custom palettes.
+        if (desktop && ! PinkXP::Desktop::luna() && windowTools)
+        {
+            const int left = windowTools->toolsStart();
+            const int right = (stickActive || compactWindowControls() ? getCloseButtonBounds()
+                                                                        : getMinimiseButtonBounds()).getX();
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.fillRect (left, tb.getY() + 3, right - left - PinkXP::ui (7), tb.getHeight() - 6);
+        }
 
         const int y  = textArea.getY();
         const int h  = textArea.getHeight();
@@ -11502,6 +11570,20 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                                              && std::abs ((float) g.getInternalContext().getPhysicalPixelScaleFactor() - 1.0f) < 1.0e-3f);
         auto drawTitleWords = [&] (juce::Graphics& tg, int ox, int oy)
         {
+            if (windowTools)
+            {
+                if (nameW < 1) return;
+                tg.setColour (titleInk);
+                tg.setFont (nameFont);
+                tg.drawText (nameText, ox, oy + nameDy, nameW, h, juce::Justification::centredLeft, false);
+                if (urlW > 0)
+                {
+                    tg.setColour (titleInk.withAlpha (0.83f));
+                    tg.setFont (urlFont);
+                    tg.drawText (urlText, ox + nameW + gap2, oy + urlDy, urlW, h, juce::Justification::centredLeft, false);
+                }
+                return;
+            }
             if (! signal && ! paper && ! glass && ! metal && (! desktop || PinkXP::Desktop::luna()))
             {
                 tg.setColour (desktop ? PinkXP::Desktop::menuHighlight().darker (.55f) : PinkXP::sel.darker (.55f));
@@ -11576,8 +11658,9 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         // P02 状态徽章：桌面底层贴墙 [WALL/贴墙] 与智能节能 [ECO/节能] / [PAUSED/已暂停]
         if (! isPluginHost)
         {
-            int badgeX = x0 + cachedTitleTextW + PinkXP::ui (10);
-            const int rightButtonsLeftX = (stickActive ? getCloseButtonBounds().getX()
+            int badgeX = (windowTools ? windowTools->afterSong() : x0 + cachedTitleTextW) + PinkXP::ui (10);
+            const int rightButtonsLeftX = windowTools ? windowTools->toolsStart()
+                                            : (stickActive ? getCloseButtonBounds().getX()
                                                        : getMinimiseButtonBounds().getX());
             const int badgeLimitX = rightButtonsLeftX - PinkXP::ui (6);
             const auto badgeFont = PinkXP::getFont (9.5f, juce::Font::bold);
@@ -11610,9 +11693,28 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                 drawStatusBadge (y2k::tr ("ECO"), PinkXP::warn, ecoFg);
             }
             else if (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen)
-                drawStatusBadge (y2k::tr ("PAUSED"), PinkXP::face, PinkXP::ink);
+                drawStatusBadge (y2k::tr ("Rendering paused"), PinkXP::face, PinkXP::ink);
 
             // The speaker grille occupies spare title space only, after status badges.
+            if (windowTools && ! paper && ! metal && badgeX + PinkXP::ui (40) < badgeLimitX)
+            {
+                const int span = PinkXP::ui (12);
+                const int yGrip = tb.getCentreY() - span / 2;
+                for (int i = 1; i <= 5; ++i)
+                {
+                    const int gx = badgeLimitX - PinkXP::ui (i * 4);
+                    g.setColour (titleInk.withAlpha (.32f));
+                    g.fillRect (gx, yGrip, 1, span);
+                    g.setColour (titleInk.contrasting().withAlpha (.46f));
+                    g.fillRect (gx + 1, yGrip, 1, span);
+                }
+            }
+            if (windowTools && ! stickActive && ! compactWindowControls())
+            {
+                g.setColour (titleInk.withAlpha (.45f));
+                g.fillRect (getMinimiseButtonBounds().getX() - PinkXP::ui (5), tb.getY() + PinkXP::ui (5),
+                            1, tb.getHeight() - PinkXP::ui (10));
+            }
             const int step = PinkXP::ui (4);
             const int start = badgeLimitX - step * 20;
             if (paper && start >= badgeX)
@@ -11639,7 +11741,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             using PinkXP::Liquid::Glyph;
             const auto draw = signal ? PinkXP::SignalChrome::drawAction
                             : paper ? PinkXP::Paper::drawAction : metal ? PinkXP::Metal::drawAction : PinkXP::Desktop::drawAction;
-            if (! stickActive)
+            if (! stickActive && ! compactWindowControls())
             {
                 draw (g, { getMinimiseButtonBounds(), Glyph::minimise, minButtonHovered, minButtonPressed });
                 draw (g, { getPinButtonBounds(), Glyph::pin, pinButtonHovered, pinButtonPressed, alwaysOnTopActive });
@@ -11659,7 +11761,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
             // #16: 冗余锁定布局按钮（L）已删除；仅绘制最小化 / 置顶 / 关闭按钮
             // 3a) 最小化按钮 + 3b) 固定（置顶）按钮
             //   stick 模式（AppBar 驻留）下隐藏。
-            if (! stickActive)
+            if (! stickActive && ! compactWindowControls())
             {
                 PinkXP::drawTitleBarIconButton (g, getMinimiseButtonBounds(), "_",
                                                 minButtonHovered, minButtonPressed, false,
@@ -11679,8 +11781,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
 
 // ----------------------------------------------------------
 // 布局：方案乙（完全铺满）
-//   titleBar (26px) | workspace（自带底部 toolbar 36px） —— 三段占满整个 Editor
-//   workspace 内部的 toolbar 会自动占据最底部 36px（由 ModuleWorkspace 处理）
+//   标题栏由 Editor 测量，底栏由 ModuleWorkspace 根据高度和停靠状态测量。
 // ----------------------------------------------------------
 void Y2KmeterAudioProcessorEditor::checkManualResizeExitFromPseudoFullScreen() noexcept
 {
@@ -11862,7 +11963,7 @@ void Y2KmeterAudioProcessorEditor::resized()
     //   宿主窗口已提供自己的系统标题栏和边框，不会与此抬头冲突。
 #ifndef Y2KMETER_MILKDROP_ONLY
     if (! chromeDim)
-        r.removeFromTop (PinkXP::ui(titleBarHeight));
+        r.removeFromTop (getTitleBarBounds().getHeight());
 #endif
     // workspace 始终保持 100% 原始尺寸：Steam 老用户邀评横条采用零裁切悬浮底条，
     // 绝不从 workspace 扣减高度，杜绝压住底排仪表读数或污染用户布局。
@@ -11874,7 +11975,7 @@ void Y2KmeterAudioProcessorEditor::resized()
         auto stageRc = getWallpaperStageBoundsLogical();
        #ifndef Y2KMETER_MILKDROP_ONLY
         if (! chromeDim)
-            stageRc.removeFromTop (PinkXP::ui (titleBarHeight));
+            stageRc.removeFromTop (getTitleBarBounds().getHeight());
        #endif
         workspace->setBounds (stageRc);
     }
@@ -11901,7 +12002,8 @@ void Y2KmeterAudioProcessorEditor::resized()
 
     // 浮层固定在顶部，与 TitleBar 同尺寸（Editor 同宽 × titleBarHeight）。
     if (chromeHiddenOverlay != nullptr)
-        chromeHiddenOverlay->setBounds (0, 0, getWidth(), PinkXP::ui(titleBarHeight));
+        chromeHiddenOverlay->setBounds (getTitleBarBounds());
+    layoutTitleTools();
 
     // 教程覆盖层始终铺满整个 Editor，并同步聚光灯目标坐标
     if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
@@ -12482,7 +12584,58 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
 // ==========================================================
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleBarBounds() const
 {
-    return { 0, 0, getWidth(), PinkXP::ui(titleBarHeight) };
+    const bool shortBar = isPluginHost || getHeight() < PinkXP::ui (298)
+                          || (stickActive && ! isVerticalStickActive());
+    return { 0, 0, getWidth(), PinkXP::ui (shortBar ? titleBarHeight : 38) };
+}
+
+bool Y2KmeterAudioProcessorEditor::compactWindowControls() const
+{
+    return ! isPluginHost && getWidth() < PinkXP::ui (330);
+}
+
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getBrandHotspot() const
+{
+    if (windowTools)
+        return windowTools->isVisible() ? windowTools->brandArea() : juce::Rectangle<int>();
+    auto text = getTitleTextBounds();
+    return text.withWidth (juce::jlimit (0, text.getWidth(), cachedTitleTextW));
+}
+
+void Y2KmeterAudioProcessorEditor::layoutTitleTools()
+{
+    if (! windowTools || editorBeingDestructed) return;
+    const auto tb = getTitleBarBounds();
+    windowTools->setBounds (tb);
+    windowTools->setVisible (! chromeDim && ! wallpaperModeActive_ && ! PinkXP::shouldHideAppTitleBar (*this));
+    const auto leftmost = stickActive || compactWindowControls() ? getCloseButtonBounds() : getMinimiseButtonBounds();
+    windowTools->arrange (getTitleTextBounds().getX(), leftmost.getX(),
+                          stickActive ? getStickEdgeForResize() : -1, compactWindowControls(), alwaysOnTopActive);
+    repaint (tb);
+}
+
+void Y2KmeterAudioProcessorEditor::refreshTitlePlayback()
+{
+    if (! windowTools || editorBeingDestructed) return;
+    const bool visible = ! chromeDim && ! wallpaperModeActive_ && ! PinkXP::shouldHideAppTitleBar (*this);
+    auto& bar = windowTools->transport;
+    const bool wasActive = bar.hasTrack();
+    const bool listen = showTitleTrack && visible && isShowing() && ! mainWindowHiddenInTray_;
+    bar.setListening (listen);
+    if (listen)
+    {
+        std::vector<WinampModule*> players;
+        for (const auto& wnd : floatingWindows_)
+            if (wnd != nullptr)
+                if (auto* player = dynamic_cast<WinampModule*> (wnd->getHostedModule()))
+                    players.push_back (player);
+        for (int i = 0; i < workspace->getNumModules(); ++i)
+            if (auto* player = dynamic_cast<WinampModule*> (workspace->getModule (i)))
+                players.push_back (player);
+        bar.refresh (players);
+    }
+    if (wasActive != bar.hasTrack() || visible != windowTools->isVisible())
+        layoutTitleTools();
 }
 
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
@@ -12490,7 +12643,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getTitleTextBounds() const
     auto tb = getTitleBarBounds();
     const int x = tb.getX() + (PinkXP::Metal::enabled() || PinkXP::Paper::enabled() ? PinkXP::ui (32)
                              : PinkXP::Desktop::enabled() ? PinkXP::ui (27) : PinkXP::SignalChrome::enabled() ? PinkXP::ui (29) : 28);
-    const int rightButtonsLeftX = (stickActive ? getCloseButtonBounds().getX()
+    const int rightButtonsLeftX = (stickActive || compactWindowControls() ? getCloseButtonBounds().getX()
                                                : getMinimiseButtonBounds().getX());
     const int right = isPluginHost ? (tb.getRight() - 8)
                                    : (rightButtonsLeftX - 8);
@@ -12508,7 +12661,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getCloseButtonBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getPinButtonBounds() const
 {
     // stick 驻留态：置顶按钮隐藏，不占位（否则会与 L/× 之间留出一段空隙）
-    if (stickActive) return {};
+    if (stickActive || compactWindowControls()) return {};
 
     // 关闭按钮左侧（中间那一个）：固定（置顶）按钮
     auto cb = getCloseButtonBounds();
@@ -12520,7 +12673,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getPinButtonBounds() const
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getMinimiseButtonBounds() const
 {
     // stick 驻留态：最小化按钮隐藏，不占位
-    if (stickActive) return {};
+    if (stickActive || compactWindowControls()) return {};
 
     // 固定（置顶）按钮左侧：最小化按钮
     auto pb = getPinButtonBounds();
@@ -12547,6 +12700,8 @@ bool Y2KmeterAudioProcessorEditor::isPointOnWindowChromeButton (juce::Point<int>
 {
     if (! chromeDim)
     {
+        if (windowTools && windowTools->isVisible() && windowTools->getComponentAt (posInEditor) != nullptr)
+            return true;
         if (getCloseButtonBounds().contains (posInEditor)
             || getPinButtonBounds().contains (posInEditor)
             || getMinimiseButtonBounds().contains (posInEditor))
@@ -12846,6 +13001,7 @@ void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
         return;
     }
     alwaysOnTopActive = shouldBeOnTop;
+    layoutTitleTools();
     initialAlwaysOnTopApplied = true;
 
     // 主窗口藏入托盘或处于桌面底层壁纸模式期间仅更新状态位，避免对隐藏/子级 HWND 发多余 SetWindowPos(HWND_TOPMOST)；
@@ -12912,7 +13068,7 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         }
         else if (mode == y2k::standalone::PowerThrottleMode::frozen)
         {
-            workspace->setPowerStatusOverride (y2k::tr ("PAUSED"));
+            workspace->setPowerStatusOverride (y2k::tr ("Rendering paused"));
         }
         else
         {
@@ -13090,6 +13246,8 @@ void Y2KmeterAudioProcessorEditor::enforceAlwaysFloatingAboveMain()
 void Y2KmeterAudioProcessorEditor::syncEditorChromeAlpha()
 {
     const bool hideChrome = PinkXP::shouldHideAppTitleBar (*this);
+    if (windowTools)
+        windowTools->setVisible (! hideChrome && ! chromeDim && ! wallpaperModeActive_);
     if (chromeHiddenOverlay != nullptr)
         chromeHiddenOverlay->setAlpha (hideChrome ? 0.0f : 1.0f);
 }
@@ -14019,6 +14177,8 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
         }
 
         mainWindowHiddenInTray_ = true;
+        refreshTitlePlayback();
+        if (globalSettings) globalSettings->dismiss();
         trayFullStandbyActive_  = fullStandby;
 
         if (fullStandby)
@@ -14652,6 +14812,7 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
     // 4) 更新 UI（隐藏最小化/置顶按钮；toolbar 切换到 X + 边选择按钮）
     repaint();
     workspace->setStickActive (true, (int) stickEdge);
+    layoutTitleTools();
     workspace->setStickPresetLabel (vertical ? "Side: Classic" : "Bar: Classic");
     workspace->resetUndoHistory();
 }
@@ -14766,6 +14927,7 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
     if (workspace != nullptr)
     {
         workspace->setStickActive (false);
+        layoutTitleTools();
         workspace->resetUndoHistory();
     }
 }
@@ -14845,6 +15007,7 @@ void Y2KmeterAudioProcessorEditor::setStickEdge (Y2KmeterAudioProcessor::StickEd
     if (workspace != nullptr)
     {
         workspace->setStickActive (true, (int) stickEdge);
+        layoutTitleTools();
         workspace->setStickPresetLabel (newVertical ? "Side: Classic" : "Bar: Classic");
         workspace->resetUndoHistory();
     }
@@ -14950,6 +15113,7 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
     // 6) 更新 UI
     repaint();
     workspace->setStickActive (true, (int) stickEdge);
+    layoutTitleTools();
     workspace->setStickPresetLabel (vertical ? "Side: Classic" : "Bar: Classic");
 
     // 7) 存档是 hide 态：最后再收起
@@ -15327,9 +15491,7 @@ void Y2KmeterAudioProcessorEditor::childrenChanged()
 
 int Y2KmeterAudioProcessorEditor::getChromeHeightPx() const noexcept
 {
-    // 必须与 Y2KStandaloneApp::saveMainWindowBounds 的 kChromeShrink 保持一致
-    constexpr int kToolbarHeight = 36;   // == ModuleWorkspace::toolbarHeight
-    return PinkXP::ui (titleBarHeight) + PinkXP::ui (kToolbarHeight);
+    return getTitleBarBounds().getHeight() + (workspace ? workspace->getToolbarHeightPx() : PinkXP::ui (46));
 }
 
 void Y2KmeterAudioProcessorEditor::resetPureMeterHoverHintState (bool seedInsideWindow) noexcept
@@ -15771,6 +15933,10 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
 {
     using y2k::help::make;
 
+    if (windowTools && windowTools->isVisible() && windowTools->transport.isVisible()
+        && windowTools->transport.getBounds().contains (getMouseXYRelative()))
+        return windowTools->transport.getTooltip();
+
     if (titleTextHovered)
         return make ("Y2Kmeter website",
                      "Click to open the official website for updates, presets and news.");
@@ -15813,8 +15979,7 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
     if (isTitleBarInteractive() && getTitleBarBounds().contains (getMouseXYRelative()))
         return make ("Title bar",
                      stickActive
-                         ? juce::String ("Stick mode: the bar is docked to the screen edge. "
-                                         "Use X and the edge button in the toolbar to leave or switch edges.")
+                         ? juce::String ("Use the dock menu to change edges or undock.")
                          : juce::String ("Drag to move the window. Double-click to fill the screen, "
                                          "double-click again to restore."));
 
@@ -15833,10 +15998,7 @@ void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
     {
         mouseInsideEditor = true;
 
-        auto tt = getTitleTextBounds();
-        const int textW = juce::jmax (0, juce::jmin (cachedTitleTextW, tt.getWidth()));
-        juce::Rectangle<int> hotspot (tt.getX(), tt.getY(), textW, tt.getHeight());
-        const bool hovered = textW > 0 && hotspot.contains (e.getPosition());
+        const bool hovered = getBrandHotspot().contains (e.getPosition());
         if (hovered != titleTextHovered)
         {
             titleTextHovered = hovered;
@@ -15910,10 +16072,7 @@ void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
         lockButtonHovered = false;
 
         // 标题文字 hover 检测（实际文字像素矩形，宽度由 paint 回写）
-        auto tt = getTitleTextBounds();
-        const int textW = juce::jmax (0, juce::jmin (cachedTitleTextW, tt.getWidth()));
-        juce::Rectangle<int> hotspot (tt.getX(), tt.getY(), textW, tt.getHeight());
-        const bool hovered = textW > 0 && hotspot.contains (e.getPosition());
+        const bool hovered = getBrandHotspot().contains (e.getPosition());
         if (hovered != titleTextHovered)
         {
             titleTextHovered = hovered;
@@ -15988,6 +16147,7 @@ void Y2KmeterAudioProcessorEditor::openWebsiteFromTitleClick()
 
 void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
+    brandPressed = false;
     noteUserInteraction (true);
     if (! chromeDim && PinkXP::Metal::enabled() && e.mods.isLeftButtonDown())
         PinkXP::Metal::Glint::track (titleGlint_, *this, getTitleBarBounds(), e.getPosition(), true);
@@ -16001,13 +16161,7 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
     //   但允许"标题文字"点击打开官网。其他区域点击继续冒泡给子组件。
     if (isPluginHost)
     {
-        auto tt = getTitleTextBounds();
-        const int textW = juce::jmax (0, juce::jmin (cachedTitleTextW, tt.getWidth()));
-        juce::Rectangle<int> hotspot (tt.getX(), tt.getY(), textW, tt.getHeight());
-        if (textW > 0 && hotspot.contains (e.getPosition()))
-        {
-            openWebsiteFromTitleClick();
-        }
+        brandPressed = e.mods.isLeftButtonDown() && getBrandHotspot().contains (e.getPosition());
         return;
     }
 
@@ -16066,17 +16220,9 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
     if (! getTitleBarBounds().contains(e.getPosition()))
         return;
 
-    // 2.1) 命中标题文字热区 → 打开官网（iisaacbeats.cn），不启动窗口拖拽
-    {
-        auto tt = getTitleTextBounds();
-        const int textW = juce::jmax (0, juce::jmin (cachedTitleTextW, tt.getWidth()));
-        juce::Rectangle<int> hotspot (tt.getX(), tt.getY(), textW, tt.getHeight());
-        if (textW > 0 && hotspot.contains (e.getPosition()))
-        {
-            openWebsiteFromTitleClick();
-            return;
-        }
-    }
+    // Only a click opens the site. Dragging the brand still moves the window.
+    if (! e.mods.isLeftButtonDown()) return;
+    brandPressed = getBrandHotspot().contains (e.getPosition());
 
     if (juce::JUCEApplicationBase::isStandaloneApp())
     {
@@ -16122,6 +16268,16 @@ void Y2KmeterAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e)
 void Y2KmeterAudioProcessorEditor::mouseUp(const juce::MouseEvent& e)
 {
     noteUserInteraction (true);
+    if (std::exchange (brandPressed, false) && ! e.mouseWasDraggedSinceMouseDown()
+        && getBrandHotspot().contains (e.getPosition()))
+    {
+        draggingWindow = false;
+       #if JUCE_WINDOWS
+        winDragPxActive = false;
+       #endif
+        openWebsiteFromTitleClick();
+        return;
+    }
     // 插件宿主模式：无 chrome 按钮点击处理
     if (isPluginHost) return;
 
@@ -16143,7 +16299,7 @@ void Y2KmeterAudioProcessorEditor::mouseUp(const juce::MouseEvent& e)
                 if (! stickActive && top != static_cast<juce::Component*> (this))
                 {
                     y2kSnapDebugDumpDisplays ("snap (first window drag release)");
-                    y2kSnapWindowToMonitorEdgesPx (top, PinkXP::ui (titleBarHeight));
+                    y2kSnapWindowToMonitorEdgesPx (top, getTitleBarBounds().getHeight());
                 }
             }
             else
@@ -16280,12 +16436,8 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
     if (getMinimiseButtonBounds().contains (pos)) return;
     if (getLockButtonBounds()       .contains (pos)) return;
 
-    {
-        auto tt = getTitleTextBounds();
-        const int textW = juce::jmax (0, juce::jmin (cachedTitleTextW, tt.getWidth()));
-        juce::Rectangle<int> hotspot (tt.getX(), tt.getY(), textW, tt.getHeight());
-        if (textW > 0 && hotspot.contains (pos)) return;
-    }
+    if (getBrandHotspot().contains (pos) || (windowTools && windowTools->transport.isVisible()
+        && windowTools->transport.getBounds().contains (pos))) return;
 
     if (! juce::JUCEApplicationBase::isStandaloneApp()) return;
 
@@ -16299,6 +16451,8 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   if (isMilkdropExportBusy())
       return true;
   noteUserInteraction (true);
+  if (key == juce::KeyPress::escapeKey && ((globalSettings && globalSettings->dismiss())
+      || (workspace && workspace->dismissAudioPanel()))) return true;
   // 纯仪表隐藏态：按 Esc 一键解除隐藏模式（壁纸模式下不解除壁纸纯仪表态；Standalone + VST3/AU 通用，不抢 TextEditor 或模态框）
   if (key == juce::KeyPress::escapeKey
       && isPureMeterLocked()
@@ -16792,6 +16946,12 @@ void Y2KmeterAudioProcessorEditor::prepareConstrainerForWindowRestore (int, int)
 // ==========================================================
 void Y2KmeterAudioProcessorEditor::timerCallback()
 {
+    const auto titleNow = juce::Time::getMillisecondCounter();
+    if (windowTools && titleNow - lastTitlePoll >= 180)
+    {
+        lastTitlePoll = titleNow;
+        refreshTitlePlayback();
+    }
     // v2.9.3：帧耗时统计周期性落盘（诊断构建；release 构建为空操作）
    #if Y2K_ENABLE_FRAME_PERF_LOG
     y2k::perflog::dumpIfDue();

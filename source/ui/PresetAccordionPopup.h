@@ -69,7 +69,8 @@ enum class PresetAccordionIcon : int
     backdropTransparent,
     backdropClickThrough,
     backdropWallpaper,
-    backdropOptions
+    backdropOptions,
+    addModule
 };
 
 struct PresetWireframeTile
@@ -138,6 +139,7 @@ struct PresetAccordionState
     std::vector<PresetAccordionItem>  utilityItems;
     juce::String                      backdropGroupTitle;
     std::vector<PresetAccordionItem>  backdropItems;
+    PresetAccordionItem               backdropSearchLink; // standalone title-bar shortcut, search only
     bool                              backdropExpanded   = false;
     std::vector<PresetAccordionGroup> groups;
     int                               expandedGroupIndex = -1; // -1 == all collapsed (default)
@@ -229,6 +231,16 @@ struct PresetAccordionState
             tokens.addTokens (trimmedQuery.toLowerCase(), " \t,+/", "");
             tokens.removeEmptyStrings (true);
 
+            if (backdropSearchLink.id > 0 && itemMatchesQueryTokens (backdropSearchLink, {}, tokens))
+            {
+                PresetAccordionVisibleRow link;
+                link.kind = PresetAccordionVisibleRow::Kind::presetItem;
+                link.actionId = backdropSearchLink.id;
+                link.label = backdropSearchLink.label;
+                link.icon = backdropSearchLink.icon;
+                link.enabled = backdropSearchLink.enabled;
+                rows.push_back (std::move (link));
+            }
             for (int i = 0; i < (int) backdropItems.size(); ++i)
             {
                 const auto& it = backdropItems[(size_t) i];

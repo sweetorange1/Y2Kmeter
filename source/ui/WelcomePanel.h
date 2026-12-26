@@ -26,6 +26,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    void mouseDown (const juce::MouseEvent&) override;
     void userTriedToCloseWindow() override;
     juce::Rectangle<int> desiredBounds (juce::Rectangle<int> anchor, juce::Rectangle<int> area) const;
     void setPage (Page);

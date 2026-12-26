@@ -37,6 +37,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/GlobalSettings.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
@@ -256,6 +257,13 @@ juce::Viewport* findViewportRecursive (juce::Component& root)
     return nullptr;
 }
 
+juce::ComboBox* settingsLanguage (GlobalSettings& panel)
+{
+    auto* vp = findViewportRecursive (panel);
+    auto* form = vp != nullptr ? vp->getViewedComponent() : nullptr;
+    return form != nullptr ? dynamic_cast<juce::ComboBox*> (form->findChildWithID ("settings-language")) : nullptr;
+}
+
 double averageRegionBrightness (const juce::Image& img, juce::Rectangle<int> rc)
 {
     const auto clamped = rc.getIntersection (img.getBounds());
@@ -388,10 +396,13 @@ void runAllTests (const juce::File& dumpDir)
         ed->setBounds (0, 0, 1120, 680);
         ed->resized();
 
+        const bool originalMatching = y2k::ui::skinMenu::matchColours();
+        y2k::ui::skinMenu::setMatchColours (true);
         PalettePanel pal;
         pal.setBounds (0, 0, 660, 312);
         pal.resized();
         pal.show();
+        const bool preservedOnOpen = y2k::ui::skinMenu::matchColours();
         auto* ring = pal.getHueRingForTest();
         check (ring != nullptr && ! ring->getBounds().isEmpty(),
                "T1.1 PalettePanel exposes live HueRing component");
@@ -451,7 +462,24 @@ void runAllTests (const juce::File& dumpDir)
                     livePreviewExited = true;
             }
         }
+        check (preservedOnOpen && !y2k::ui::skinMenu::matchColours(),
+               "T1.1b Opening Palette preserves matching, committing a hue edit keeps the user's colours");
+        bool wholeRow = ring != nullptr && PinkXP::getAllThemes().size() == 12;
+        if (ring != nullptr)
+        {
+            const auto skin = PinkXP::getCurrentSkin();
+            for (int i = 0; i < (int) PinkXP::getAllThemes().size(); ++i)
+            {
+                const juce::Point<int> p { ring->getBounds().getCentreX() - 83 + i * 15, ring->getBottom() + 14 };
+                wholeRow &= pal.getComponentAt (p) == &pal;
+                pal.mouseDown (makeSynthMouse (pal, p));
+                wholeRow &= !PinkXP::isCustomThemeActive() && PinkXP::getCurrentSkin() == skin
+                         && PinkXP::getCurrentThemeId() == PinkXP::getAllThemes()[(size_t) i].id;
+            }
+        }
+        check (wholeRow, "T1.1c Palette Studio opens all 12 colours below the wheel without changing the skin");
         pal.dismiss();
+        y2k::ui::skinMenu::setMatchColours (originalMatching);
 
         check (livePreviewEntered && livePreviewExited && hueActuallyShifted && allSkinsPaintedOk
                && ! PinkXP::isThemeLivePreviewActive(),
@@ -462,11 +490,14 @@ void runAllTests (const juce::File& dumpDir)
     }
 
     // ========================================================================
-    // T2: Real-Time Theme Color Refresh on ALL 4 Language Dropdowns + Toolbar ComboBoxes
+    // T2: Real-Time Theme Color Refresh on ALL 4 Language Dropdowns
     // ========================================================================
     {
         applyStyle ("zh-CN", PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP);
-        auto& tbLang = ws->getLanguageDropdownForTest();
+        GlobalSettings settings (*ws, false, JucePlugin_VersionString);
+        auto* selector = settingsLanguage (settings);
+        if (selector == nullptr) { check (false, "T2 Settings language selector missing"); return; }
+        auto& tbLang = *selector;
         y2k::onboarding::OnboardingChooserContent chooser (true, true);
         y2k::onboarding::OnboardingCoachOverlay   coach;
         y2k::obs::ObsGuideContent                 obs ({});
@@ -1004,7 +1035,9 @@ void runAllTests (const juce::File& dumpDir)
         obs.setBounds (0, 0, 668, 468);
         obs.resized();
 
-        const bool cToolbar = verifyNonStickingCycles (ws->getLanguageDropdownForTest(), "ja-JP", "ko-KR", "ru-RU");
+        GlobalSettings settings (*ws, false, JucePlugin_VersionString);
+        auto* language = settingsLanguage (settings);
+        const bool cSettings = language != nullptr && verifyNonStickingCycles (*language, "ja-JP", "ko-KR", "ru-RU");
         const bool cChooser = verifyNonStickingCycles (chooser.getLanguageComboForTest(), "es-ES", "pt-BR", "zh-TW");
         const bool cCoach   = verifyNonStickingCycles (coach.getLanguageComboForTest(), "zh-CN", "ja-JP", "en");
         const bool cObs     = verifyNonStickingCycles (obs.getLanguageComboForTest(), "ko-KR", "zh-TW", "zh-CN");
@@ -1040,9 +1073,9 @@ void runAllTests (const juce::File& dumpDir)
             }
         }
 
-        check (cToolbar && cChooser && cCoach && cObs && untranslated == 0,
+        check (cSettings && cChooser && cCoach && cObs && untranslated == 0,
                "T6 All 4 language dropdowns pass 3-cycle non-sticking popup test & all 8 languages translate deep UI",
-               "tb=" + juce::String (cToolbar ? 1 : 0) + " ch=" + juce::String (cChooser ? 1 : 0)
+               "settings=" + juce::String (cSettings ? 1 : 0) + " ch=" + juce::String (cChooser ? 1 : 0)
                + " co=" + juce::String (cCoach ? 1 : 0) + " obs=" + juce::String (cObs ? 1 : 0)
                + (firstMiss.isNotEmpty() ? (" miss=" + firstMiss) : juce::String()));
     }
@@ -2131,9 +2164,10 @@ void testSkinVariantMenuAndState()
             && getSkinVariant (SkinId::chrome) == metal;
     };
     const bool wasMatching = menu::matchColours();
-    check (wasMatching && menu::applyChoice (menu::matchColoursItem) && ! menu::matchColours()
+    menu::setMatchColours (true);
+    check (menu::applyChoice (menu::matchColoursItem) && ! menu::matchColours()
            && getAppearanceGeneration() == initial && menuMatches(),
-           "T13.1b Matching defaults on and toggling it leaves current colours intact");
+           "T13.1b Toggling matched colours preserves the active palette");
     bool refresh = true;
     for (int id : { menu::luna, 9, menu::silver, menu::mercury, menu::classic })
     {
@@ -2211,6 +2245,7 @@ void testStyleMigrationAndMatching()
     using namespace PinkXP;
     namespace menu = y2k::ui::skinMenu;
     using y2k::preset::PresetKind;
+    const bool wasMatching = menu::matchColours();
 
     applyStyle ("zh-CN", ThemeId::starlight, SkinId::modern);
     restorePresetDecor (ThemeId::starlight, -1, -1);
@@ -2424,71 +2459,177 @@ void testStyleMigrationAndMatching()
                                : "T16.11 Win98 3.6.1 theme import, try, restore and reload");
         }
     }
+    menu::setMatchColours (wasMatching);
 }
 
 void testToolbarReadoutMargins()
 {
     using namespace PinkXP;
     const auto oldScale = uiScale();
-    bool labelsFit = true, stripAccess = true;
+    bool layout = true, colours = true, readout = true;
     int samples = 0;
     for (const auto* language : {"zh-CN", "zh-TW", "en", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU"})
     {
         applyStyle (language, ThemeId::starlight, SkinId::chrome);
-        labelsFit &= y2k::i18n::getCurrentLanguageCode() == language;
+        layout &= y2k::i18n::getCurrentLanguageCode() == language;
         for (int finish : {0, 1})
         {
             applySkinVariant (SkinId::chrome, finish);
             ModuleWorkspace ws;
             ws.setLookAndFeel (&getPinkXPLookAndFeel());
+            ws.onOpenShareCardClicked = [] {};
+            ws.onWorkshopClicked = [] {};
+            ws.setWorkshopUiVisible (true);
+            ws.setLayoutPresetUiVisible (true);
             ws.setAudioSourceUiVisible (true);
-            int opens = 0;
-            ws.onStyleStripRequested = [&opens] { ++opens; };
+            ws.setMeasuredFps (59.5f);
+            auto* bar = dynamic_cast<ThemeSwatchBar*> (ws.findChildWithID ("footer-palette"));
+            auto* audio = ws.findChildWithID ("source-gain");
+            auto* shop = ws.findChildWithID ("footer-workshop");
+            auto& presets = ws.getLayoutPresetDropdownForTest();
+            if (bar == nullptr || audio == nullptr || shop == nullptr) { layout = false; continue; }
             for (float density : {0.85f, 1.f, 1.5f})
             {
                 setUiScale (density);
-                ws.setBounds (0, 0, ui (2200), ui (420));
-                ws.resized();
-                for (auto* child : ws.getChildren())
-                    if (auto* bar = dynamic_cast<ThemeSwatchBar*> (child))
+                for (int width : {1136, 760, 410, 360, 240})
+                {
+                    ws.setSize (ui (width), ui (420));
+                    ws.resized();
+                    const auto tb = ws.getToolbarArea();
+                    const auto share = ws.getShareTriggerBounds();
+                    layout &= bar->isVisible() && audio->isVisible() && presets.isVisible()
+                           && !share.isEmpty() && tb.contains (share) && tb.contains (audio->getBounds())
+                           && tb.contains (bar->getBounds()) && tb.contains (presets.getBounds())
+                           && bar->getRight() <= presets.getX() && presets.getRight() <= share.getX()
+                           && share.getRight() <= audio->getX();
+                    if (shop->isVisible())
+                        layout &= shop->getX() >= presets.getRight() && shop->getRight() <= share.getX();
+                    for (auto* c : ws.getChildren())
                     {
-                        const auto original = bar->getBounds();
-                        bar->setBounds (0, 0, ui (126), ui (32));
-                        bar->mouseMove (makeSynthMouse (*bar, { ui (10), ui (16) }, false));
-                        stripAccess &= bar->getTooltip().contains (
-                            y2k::trf ("Palette: {0}", y2k::tr (getCurrentTheme().displayName)));
-                        for (int x = ui (32); x < bar->getWidth(); ++x)
-                        {
-                            const juce::Point<int> pt { x, bar->getHeight() / 2 };
-                            bar->mouseMove (makeSynthMouse (*bar, pt, false));
-                            if (! bar->getTooltip().startsWith ("Visual Style")) continue;
-                            bar->mouseDown (makeSynthMouse (*bar, pt));
-                            break;
-                        }
-                        bar->setBounds (original);
+                        if (!c->isVisible()) continue;
+                        if (auto* combo = dynamic_cast<juce::ComboBox*> (c)) layout &= combo == &presets;
+                        if (auto* b = dynamic_cast<juce::Button*> (c)) layout &= b->getButtonText() != "Grid";
                     }
-                for (auto* child : ws.getChildren())
-                    if (auto* label = dynamic_cast<juce::Label*> (child))
-                        if (label->isVisible() && (bool) label->getProperties().getWithDefault ("y2k.toolbarReadout", false))
-                        {
-                            const int h = label->getHeight();
-                            const auto text = y2k::tr (label->getText());
-                            const int pad = Metal::readoutInset (h);
-                            const float width = SymbolGlyphs::getTextWidth (text, SymbolGlyphs::rebase (
-                                Metal::readoutFont (text, h), text));
-                            labelsFit &= pad >= h / 3 && label->getWidth() >= (int) std::ceil (width) + pad * 2;
-                            ++samples;
-                        }
+                    bar->mouseMove (makeSynthMouse (*bar, { ui (10), bar->getHeight() / 2 }, false));
+                    colours &= bar->getTooltip().contains (
+                        y2k::trf ("Palette: {0}", y2k::tr (getCurrentTheme().displayName)));
+                    if (width == 1136) colours &= bar->getVisibleSwatchCountForTest() == 12 && shop->isVisible();
+                    if (width == 410) colours &= bar->getVisibleSwatchCountForTest() == 4;
+                    readout &= ws.getMeasuredFpsDisplay() == "59.5 fps"
+                            && ws.getOnboardingSpotlightBounds (ModuleWorkspace::OnboardingSpotlightTarget::audioSource)
+                                .contains (audio->getBounds());
+                    ++samples;
+                }
             }
-            stripAccess &= opens == 3;
-            ws.onStyleStripRequested = {};
             ws.setLookAndFeel (nullptr);
         }
     }
+    check (layout && samples == 240, "T17.1 Footer stays ordered without overlapping in all languages, widths and metal finishes",
+           "samples=" + juce::String (samples));
+    check (colours && readout, "T17.2 Palette scales from 12 to 4 chips, FPS stays live, audio spotlight follows the merged button");
+
+    setUiScale (1.f);
+    int gainEvents = 0;
+    ModuleWorkspace ws;
+    // Snapshot restoration requires the same module factory hook the editor installs.
+    ws.setModuleFactory ([] (ModuleType) -> std::unique_ptr<ModulePanel> { return nullptr; });
+    ws.onInputGainChanged = [&] (float) { ++gainEvents; };
+    ws.setSize (1136, 520);
+    ws.setAudioSourceUiVisible (true);
+    juce::Array<ModuleWorkspace::AudioSourceItem> items;
+    items.add ({ "Output", "loopback:default", true });
+    items.add ({ "Microphone", "input:default", false });
+    ws.setAudioSourceItems (items, "loopback:default");
+    ws.resetUndoHistory();
+    auto* trigger = dynamic_cast<juce::Button*> (ws.findChildWithID ("source-gain"));
+    if (trigger != nullptr) trigger->onClick();
+    auto* panel = ws.findChildWithID ("source-gain-panel");
+    bool actions = panel != nullptr && ws.isGainPopupVisible();
+    if (actions)
+    {
+        auto* slider = dynamic_cast<juce::Slider*> (panel->findChildWithID ("meter-gain"));
+        auto* reset = dynamic_cast<juce::Button*> (panel->findChildWithID ("gain-reset"));
+        auto* mic = dynamic_cast<juce::Button*> (panel->findChildWithID ("source-mic"));
+        actions &= slider != nullptr && reset != nullptr && mic != nullptr;
+        if (actions)
+        {
+            slider->onDragStart();
+            slider->setValue (3., juce::sendNotificationSync);
+            slider->setValue (6., juce::sendNotificationSync);
+            slider->onDragEnd();
+            actions &= ws.getInputGainDb() == 6.f && ws.getUndoDepth() == 1 && gainEvents == 2;
+            ws.setAudioSourceItems (items, "input:default");
+            actions &= mic->getToggleState() && ws.getInputGainDb() == 6.f && gainEvents == 2;
+            reset->onClick();
+            actions &= ws.getInputGainDb() == 0.f && gainEvents == 3 && ws.getUndoDepth() == 2;
+            actions &= ws.undo() && ws.getInputGainDb() == 6.f && gainEvents == 4;
+            actions &= ws.redo() && ws.getInputGainDb() == 0.f && gainEvents == 5;
+            actions &= ws.getSelectedAudioSourceId() == "input:default";
+            actions &= ws.dismissAudioPanel() && !ws.isGainPopupVisible();
+            ws.setPluginHostMode (true);
+            ws.setAudioSourceUiVisible (false);
+            trigger->onClick();
+            actions &= ws.isGainPopupVisible() && !mic->isVisible() && slider->isVisible();
+            ws.dismissAudioPanel();
+        }
+    }
+    check (actions, "T17.3 Gain gesture, source refresh, reset, undo, redo and host-only gain work through a single panel",
+           "gain events=" + juce::String (gainEvents) + " undo depth=" + juce::String (ws.getUndoDepth()));
     setUiScale (oldScale);
-    check (labelsFit && samples == 96, "T17.1 Source and FPS clear the round caps of both metal finishes",
-           "labels=" + juce::String (samples));
-    check (stripAccess, "T17.2 Narrow toolbars identify the palette and open Style in all eight languages");
+}
+
+void dumpAudioPanels (const juce::File& dir)
+{
+    using namespace PinkXP;
+    setUiScale (1.f);
+    bool ok = dir.createDirectory().wasOk();
+    for (auto* lang : { "zh-CN", "en" })
+    {
+        applyStyle (lang, ThemeId::winXP, SkinId::pinkXP);
+        ModuleWorkspace ws;
+        ws.setLookAndFeel (&getPinkXPLookAndFeel());
+        ws.onOpenShareCardClicked = [] {};
+        ws.onWorkshopClicked = [] {};
+        ws.setWorkshopUiVisible (true);
+        ws.setLayoutPresetUiVisible (true);
+        ws.setAudioSourceUiVisible (true);
+        ws.setInputGainDb (3.f);
+        juce::Array<ModuleWorkspace::AudioSourceItem> items;
+        items.add ({ "Microphone", "input:default", false });
+        items.add ({ "Output", "loopback:default", true });
+        items.add ({ "Music Player", "app:player.exe", true, { "App Audio Capture" } });
+        ws.setAudioSourceItems (items, "loopback:default");
+        ws.setSize (1136, 460);
+        auto* trigger = dynamic_cast<juce::Button*> (ws.findChildWithID ("source-gain"));
+        if (trigger != nullptr) trigger->onClick();
+        auto* panel = ws.findChildWithID ("source-gain-panel");
+        if (panel != nullptr && ws.isGainPopupVisible() && panel->getPeer() == nullptr)
+        {
+            auto capture = [&] (const char* suffix)
+            {
+                auto clip = ws.getLocalBounds().withTop (juce::jmax (0, panel->getY() - 6));
+                auto img = ws.createComponentSnapshot (clip);
+                ok &= savePng (img, dir.getChildFile (juce::String (lang) + "-" + suffix + ".png"));
+            };
+            capture ("system");
+            ws.setSize (410, 460);
+            ws.setAudioSourceItems (items, "app:player.exe");
+            capture ("app");
+            items.removeLast();
+            items.getReference (1).displayName = y2k::tr ("Output (permission needed)");
+            items.add ({ y2k::tr ("Open System Settings"), "mac:settings", true });
+            items.add ({ y2k::tr ("Retry"), "mac:retry", true });
+            ws.setAudioSourceItems (items, "loopback:default");
+            capture ("permissions");
+            ws.setPluginHostMode (true);
+            ws.setAudioSourceUiVisible (false);
+            capture ("plugin");
+            ws.dismissAudioPanel();
+        }
+        else ok = false;
+        ws.setLookAndFeel (nullptr);
+    }
+    check (ok, "T17.4 Wrote English and Chinese audio panels without a desktop peer");
 }
 
 void testLunaCaptionButtons()
@@ -2705,7 +2846,7 @@ void testPresetPopupScreens()
 
 } // namespace
 
-int main (int /*argc*/, char** /*argv*/)
+int main (int argc, char** argv)
 {
    #if defined(_WIN32)
     _putenv_s ("Y2KM_TEST_MODE", "1");
@@ -2716,6 +2857,17 @@ int main (int /*argc*/, char** /*argv*/)
    #endif
 
     juce::ScopedJuceInitialiser_GUI juceInit;
+    check (y2k::prefs::getString (y2k::ui::skinMenu::matchColoursPref, {}).isEmpty()
+           && y2k::ui::skinMenu::matchColours(), "T0.1 Fresh preferences match colours to style by default");
+    if (argc == 3 && juce::String (argv[1]) == "--dump-audio")
+    {
+        ScopedStateGuard guard;
+        const auto path = juce::String::fromUTF8 (argv[2]);
+        testToolbarReadoutMargins();
+        dumpAudioPanels (juce::File::isAbsolutePath (path) ? juce::File (path)
+                         : juce::File::getCurrentWorkingDirectory().getChildFile (path));
+        return gFailures > 0 ? 1 : 0;
+    }
     const juce::String dumpDirStr = juce::SystemStats::getEnvironmentVariable ("Y2KM_DUMP_V37_AUDIT_DIR", "").trim();
     const juce::File dumpDir = dumpDirStr.isNotEmpty()
                                    ? (juce::File::isAbsolutePath (dumpDirStr)

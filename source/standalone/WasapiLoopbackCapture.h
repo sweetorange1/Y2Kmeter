@@ -102,6 +102,11 @@ public:
     void stopAndJoin();
 
     bool isRunning() const noexcept { return running.load (std::memory_order_acquire); }
+    bool isWaitingForTargetProcess() const noexcept
+    {
+        const auto gen = waitingForTargetGen_.load (std::memory_order_acquire);
+        return gen != 0 && gen == atomicDesiredGen_.load (std::memory_order_acquire);
+    }
 
     // 最近一次启动失败时的可读错误描述（线程安全）
     juce::String getLastError() const;
@@ -138,6 +143,7 @@ private:
     std::atomic<bool>          running { false };
     std::atomic<bool>          failed  { false };
     std::atomic<std::uint64_t> atomicDesiredGen_ { 0 };
+    std::atomic<std::uint64_t> waitingForTargetGen_ { 0 };
 
     CaptureMode                captureMode   = CaptureMode::systemLoopback;
     juce::String               targetExeName;   // 空 = 非定向程序

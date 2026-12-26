@@ -56,6 +56,7 @@
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/GlobalSettings.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
@@ -1290,8 +1291,7 @@ void testFiveIssueRegressionsAndVisuals (const juce::File& tempRoot,
 
 // ============================================================================
 // T11: v3.7.0-r3 Export Video Entry Unification & Borderless Module Style Audit
-//   1) Onboarding DAW Step 3 spotlights layoutPresetBox (Presets dropdown),
-//      all 8 languages translate updated Presets->Export Video guidance
+//   1) Onboarding DAW Step 3 spotlights Share, with translated export guidance.
 //   2) ALL modules unify edge-to-edge WellKind::canvas (ZERO outer panelSurface
 //      white collar in both Normal Mode & Hide Mode) and inside-canvas readouts
 // ============================================================================
@@ -1310,7 +1310,7 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
         }
     };
 
-    // 1) Verify updated DAW Step 3 Presets->Export Video key across all 8 languages
+    // 1) Verify updated DAW Step 3 Share -> Export Video key across all 8 languages
     {
         using namespace y2k::onboarding;
         const auto prevLang = y2k::i18n::getCurrentLanguageCode();
@@ -1318,7 +1318,7 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
                                              PinkXP::BackdropMode::normal, false, false);
         const juce::String key (desc.bodyKey);
         const char* const langs[] = { "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
-        bool ok = key.contains ("Presets dropdown");
+        bool ok = key.contains ("Share > Export Video");
         for (const char* code : langs)
         {
             y2k::i18n::setLanguage (code);
@@ -1328,11 +1328,11 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
             if (std::string (code) != "en-US" && tr == key)
                 ok = false;
         }
-        check (ok, "T11.1 DAW Step 3 guides Presets dropdown -> Export Video across all 8 languages");
+        check (ok, "T11.1 DAW Step 3 guides Share -> Export Video across all 8 languages");
         y2k::i18n::setLanguage (prevLang);
     }
 
-    // 2) Full Editor test: Presets spotlight + tightly packed 13-module Normal/Hide Mode visual unification
+    // 2) Full Editor test: Share spotlight + tightly packed 13-module Normal/Hide Mode visual unification
     {
         ScopedStandaloneWrapper sa;
         Y2KmeterAudioProcessor proc;
@@ -1347,11 +1347,10 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
         ed->setSize (1320, 680);
         ed->resized();
 
-        // Spotlight for exportVideo must strictly enclose layoutPresetBox (Presets dropdown)
-        const auto presetRc = ws->getPresetTriggerBounds();
+        const auto shareRc = ws->getShareTriggerBounds();
         const auto spotRc   = ws->getOnboardingSpotlightBounds (ModuleWorkspace::OnboardingSpotlightTarget::exportVideo);
-        check (! presetRc.isEmpty() && spotRc.contains (presetRc),
-               "T11.3 Onboarding exportVideo spotlight targets Presets dropdown (layoutPresetBox)");
+        check (! shareRc.isEmpty() && spotRc.contains (shareRc),
+               "T11.3 Onboarding exportVideo spotlight targets the Share menu");
 
         if (dumpDir.isDirectory())
         {
@@ -1498,9 +1497,14 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
         // 3) Fullscreen bottom-edge ComboBox popup regression:
         //    getOptionsForComboBoxPopupMenu must clear itemThatMustBeVisible (0) so JUCE's
         //    resizeToBestWindowPos never chops the top off an 8-item Language dropdown into a
-        //    2-row scroll box when the bottom toolbar touches the screen bottom in fullscreen!
+        //    2-row scroll box when Settings reaches the bottom edge of the screen.
         {
-            auto& langBox = ws->getLanguageDropdownForTest();
+            GlobalSettings settings (*ws, false, JucePlugin_VersionString);
+            auto* vp = dynamic_cast<juce::Viewport*> (settings.getChildComponent (0));
+            auto* form = vp != nullptr ? vp->getViewedComponent() : nullptr;
+            auto* language = form != nullptr ? dynamic_cast<juce::ComboBox*> (form->findChildWithID ("settings-language")) : nullptr;
+            if (language == nullptr) { check (false, "T11.5 Settings language selector missing"); return; }
+            auto& langBox = *language;
             langBox.setSelectedId (2, juce::dontSendNotification); // zh-CN (near top of 8-item list)
             juce::Label probeLabel;
             probeLabel.setSize (langBox.getWidth(), langBox.getHeight());

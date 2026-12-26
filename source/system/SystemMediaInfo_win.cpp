@@ -21,6 +21,7 @@
 #include <windows.storage.streams.h>
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -270,7 +271,7 @@ namespace
         bool                         mediaDirty    = true;
         bool                         playbackDirty = true;
         bool                         timelineDirty = true;
-        std::deque<TransportCommand> cmdQueue;
+        std::deque<TransportRequest> cmdQueue;
 
         void markSessionsDirty()
         {
@@ -359,7 +360,7 @@ namespace
             wake_.reset();
         }
 
-        bool sendCommand (TransportCommand cmd) override
+        bool sendCommand (const TransportRequest& cmd) override
         {
             if (stopRequested_.load (std::memory_order_acquire) || wake_ == nullptr)
                 return false;
@@ -463,6 +464,27 @@ namespace
                 juce::Image  cachedArtImg;
                 bool         hasPublishedOnce = false;
                 SystemMediaSnapshot lastPublishedSnap;
+                static std::atomic<uint64_t> nextSessionId { 1 };
+                uint64_t boundId = 0;
+                bool holdPause = false;
+                std::vector<ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>> alreadyPlaying;
+
+                auto readPlayback = [&] (SystemMediaSnapshot& snap)
+                {
+                    snap.playing = snap.active = snap.canControl = false;
+                    ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> info;
+                    if (FAILED (boundSession->GetPlaybackInfo (&info)) || info == nullptr) return;
+                    WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus status =
+                        WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Closed;
+                    if (FAILED (info->get_PlaybackStatus (&status))) return;
+                    snap.playing = status == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing;
+                    snap.active = snap.playing || status == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused;
+                    ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackControls> controls;
+                    if (! snap.active || FAILED (info->get_Controls (&controls)) || controls == nullptr) return;
+                    boolean enabled = FALSE;
+                    const auto hr = snap.playing ? controls->get_IsPauseEnabled (&enabled) : controls->get_IsPlayEnabled (&enabled);
+                    snap.canControl = SUCCEEDED (hr) && enabled;
+                };
 
                 auto chooseSession = [&] () -> ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>
                 {
@@ -511,6 +533,27 @@ namespace
                                 candidates.push_back (std::move (cand));
                             }
 
+                            // Pausing A should not hand the Resume button to B if B
+                            // was already playing. A fresh play event may take over.
+                            bool targetPaused = false, newPlayer = false;
+                            std::vector<ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>> playingNow;
+                            for (size_t i = 0; i < liveSessions.size(); ++i)
+                            {
+                                const auto& s = liveSessions[i];
+                                if (s.Get() == boundSession.Get())
+                                    targetPaused = candidates[i].paused;
+                                if (! candidates[i].playing || isSelfY2KMeterApp (candidates[i].sourceAppId))
+                                    continue;
+                                playingNow.push_back (s);
+                                if (s.Get() != boundSession.Get() &&
+                                    std::none_of (alreadyPlaying.begin(), alreadyPlaying.end(),
+                                                  [&] (const auto& old) { return old.Get() == s.Get(); }))
+                                    newPlayer = true;
+                            }
+                            alreadyPlaying.swap (playingNow);
+                            if (holdPause && targetPaused && ! newPlayer)
+                                return boundSession;
+                            holdPause = false;
                             const int bestIdx = selectBestMediaSession (candidates);
                             if (bestIdx >= 0 && (size_t) bestIdx < liveSessions.size())
                                 return liveSessions[(size_t) bestIdx];
@@ -538,7 +581,7 @@ namespace
                     bool doMedia    = false;
                     bool doPlayback = false;
                     bool doTimeline = false;
-                    std::deque<TransportCommand> cmds;
+                    std::deque<TransportRequest> cmds;
                     {
                         std::unique_lock<std::mutex> lk (wake->mutex);
                         doSessions = wake->sessionsDirty;
@@ -563,13 +606,15 @@ namespace
                     if (manager != nullptr)
                     {
                         bool sessionChanged = false;
-                        if (doSessions || boundSession == nullptr)
+                        if (doSessions || boundSession == nullptr || ! cmds.empty())
                         {
                             auto chosen = chooseSession();
                             if (chosen.Get() != boundSession.Get())
                             {
                                 detachSessionEvents (boundSession, mediaTok, playbackTok, timelineTok);
                                 boundSession   = chosen;
+                                boundId = chosen != nullptr ? nextSessionId.fetch_add (1) : 0;
+                                holdPause = false;
                                 sessionChanged = true;
                                 doMedia        = true;
                                 doPlayback     = true;
@@ -631,10 +676,43 @@ namespace
                         // 先执行外部媒体控制指令
                         if (boundSession != nullptr && ! cmds.empty())
                         {
-                            for (const auto cmd : cmds)
+                            for (const auto& request : cmds)
                             {
+                                const auto cmd = request.command;
                                 ComPtr<WF::IAsyncOperation<bool>> op;
-                                if (cmd == TransportCommand::playPause)
+                                if (request.sessionId != 0)
+                                {
+                                    if (request.sessionId != boundId || ! request.matches (lastPublishedSnap))
+                                        continue;
+                                    // Check fresh metadata, not a cache captured before
+                                    // MediaPropertiesChanged. Never issue a blind toggle.
+                                    ComPtr<WF::IAsyncOperation<WMC::GlobalSystemMediaTransportControlsSessionMediaProperties*>> read;
+                                    ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties> props;
+                                    if (FAILED (boundSession->TryGetMediaPropertiesAsync (&read)) || read == nullptr
+                                        || ! awaitAsyncOp (read.Get(), stopEvent_, 500, props.GetAddressOf()) || props == nullptr)
+                                        continue;
+                                    auto verify = lastPublishedSnap;
+                                    HSTRING title = nullptr, artist = nullptr;
+                                    props->get_Title (&title);
+                                    props->get_Artist (&artist);
+                                    verify.title = title != nullptr ? hstringToJuce (api, title).trim() : juce::String();
+                                    verify.artist = artist != nullptr ? hstringToJuce (api, artist).trim() : juce::String();
+                                    if (title != nullptr) api.deleteStr (title);
+                                    if (artist != nullptr) api.deleteStr (artist);
+                                    // The player may have stopped, resumed or revoked
+                                    // control while we were waiting for its metadata.
+                                    readPlayback (verify);
+                                    if (! request.matches (verify) || stopRequested_.load())
+                                    {
+                                        doMedia = true;
+                                        continue;
+                                    }
+                                    if (request.wasPlaying)
+                                        boundSession->TryPauseAsync (&op);
+                                    else
+                                        boundSession->TryPlayAsync (&op);
+                                }
+                                else if (cmd == TransportCommand::playPause)
                                     boundSession->TryTogglePlayPauseAsync (&op);
                                 else if (cmd == TransportCommand::nextTrack)
                                     boundSession->TrySkipNextAsync (&op);
@@ -644,7 +722,8 @@ namespace
                                 if (op != nullptr)
                                 {
                                     boolean ok = FALSE;
-                                    awaitAsyncOp (op.Get(), stopEvent_, 600, &ok);
+                                    if (awaitAsyncOp (op.Get(), stopEvent_, 600, &ok) && ok && request.sessionId != 0)
+                                        holdPause = request.wasPlaying;
                                 }
                             }
                             doPlayback = true;
@@ -659,19 +738,9 @@ namespace
                         {
                             snap.sourceAppId   = cachedAppId;
                             snap.sourceAppName = cachedAppName;
+                            snap.sessionId = boundId;
 
-                            ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> playInfo;
-                            if (SUCCEEDED (boundSession->GetPlaybackInfo (&playInfo)) && playInfo != nullptr)
-                            {
-                                WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus status =
-                                    WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Closed;
-                                if (SUCCEEDED (playInfo->get_PlaybackStatus (&status)))
-                                {
-                                    snap.playing = (status == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing);
-                                    snap.active  = (status == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing
-                                                 || status == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused);
-                                }
-                            }
+                            readPlayback (snap);
 
                             ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionTimelineProperties> timeline;
                             if (SUCCEEDED (boundSession->GetTimelineProperties (&timeline)) && timeline != nullptr)
@@ -762,8 +831,6 @@ namespace
                             snap.album       = cachedAlbum;
                             snap.artworkHash = cachedArtHash;
                             snap.artwork     = cachedArtImg;
-                            if (snap.title.isNotEmpty())
-                                snap.active = true;
                         }
 
                         const bool changed = ! hasPublishedOnce || ! snapshotContentEquals (lastPublishedSnap, snap);

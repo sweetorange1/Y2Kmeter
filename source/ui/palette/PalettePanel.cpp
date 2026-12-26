@@ -5,6 +5,7 @@
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/i18n/Localisation.h"
@@ -12,6 +13,13 @@
 
 namespace
 {
+    // Fit the complete palette under the hue wheel even when the narrow
+    // workspace footer only has space for the first four choices.
+    juce::Rectangle<int> paletteChoiceBounds (juce::Rectangle<int> wheel, int index)
+    {
+        return { wheel.getCentreX() - 90 + index * 15, wheel.getBottom() + 4, 15, 20 };
+    }
+
     // ---- hex 工具 ----
     juce::String rgbToHex(juce::Colour c)
     {
@@ -1377,6 +1385,7 @@ PalettePanel::PalettePanel()
         if (i < 0 || i >= lib.size()) return;
         capturePreviousPaletteSnapshot();
         const auto item = lib.themes()[(size_t) i];
+        y2k::ui::skinMenu::setMatchColours (false);
         spec_ = item.spec;
         activeCustomName_ = item.name.trim().isNotEmpty() ? item.name.trim() : juce::String("Custom");
         loadSpecIntoUi(spec_);
@@ -1669,6 +1678,11 @@ void PalettePanel::specChanged()
 {
     if (compareHeld_)
         return;
+
+    // Manual commits retain this palette when changing visual style. Loading
+    // a desk, holding Compare or just opening the editor preserves the preference.
+    if (visible_ && !liveDragActive_ && y2k::ui::skinMenu::matchColours())
+        y2k::ui::skinMenu::setMatchColours (false);
 
     // 单次 generate + 单次提交 + 单次面板 UI 刷新（消除旧路径双重 generate 与双重 refreshRoleRows）
     lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
@@ -2037,6 +2051,7 @@ void PalettePanel::pasteShareCode()
 
     // 应用为当前预览（要放弃可 Revert；先提交全局色再刷徽章/提示字）
     capturePreviousPaletteSnapshot();
+    y2k::ui::skinMenu::setMatchColours (false);
     spec_             = spec;
     activeCustomName_ = name;
     loadSpecIntoUi(spec_);
@@ -2117,6 +2132,7 @@ void PalettePanel::importFromFile()
         }
 
         capturePreviousPaletteSnapshot();
+        y2k::ui::skinMenu::setMatchColours (false);
         safe->activeCustomName_ = name.trim().isNotEmpty() ? name.trim() : juce::String("Custom");
         safe->spec_ = spec;
         safe->loadSpecIntoUi(spec);
@@ -2497,6 +2513,20 @@ void PalettePanel::paint(juce::Graphics& g)
     g.setColour(PinkXP::content);
     g.fillRect(inner);
 
+    const auto& palettes = PinkXP::getAllThemes();
+    for (int i = 0; i < (int) palettes.size(); ++i)
+    {
+        const auto& choice = palettes[(size_t) i];
+        const auto slot = paletteChoiceBounds (hueRing_->getBounds(), i);
+        const auto swatch = slot.reduced (1);
+        g.setColour (choice.swatch);
+        g.fillRect (swatch);
+        g.setColour (PinkXP::readableInkOn (choice.swatch));
+        g.drawRect (swatch);
+        if (!PinkXP::isCustomThemeActive() && choice.id == PinkXP::getCurrentThemeId())
+            g.drawRect (swatch.reduced (3), 2);
+    }
+
     // 命名输入栏可见时：输入框四周画 PinkXP 凹陷边框（贴合项目像素风）
     if (namePromptVisible_ && nameEditor_.isVisible())
         PinkXP::drawSunken(g, nameEditor_.getBounds().expanded(3), PinkXP::btnFace);
@@ -2530,6 +2560,19 @@ void PalettePanel::mouseDown (const juce::MouseEvent& e)
     {
         closePressed_ = true;
         repaint (getCloseButtonBounds());
+        return;
+    }
+    if (!e.mods.isLeftButtonDown() || compareHeld_ || namePromptVisible_ || pickingRole_ >= 0) return;
+    const auto& palettes = PinkXP::getAllThemes();
+    for (int i = 0; i < (int) palettes.size(); ++i)
+    {
+        if (!paletteChoiceBounds (hueRing_->getBounds(), i).contains (e.getPosition())) continue;
+        const auto id = palettes[(size_t) i].id;
+        y2k::ui::skinMenu::setMatchColours (false);
+        if (!PinkXP::isCustomThemeActive() && id == PinkXP::getCurrentThemeId()) return;
+        capturePreviousPaletteSnapshot();
+        PinkXP::applyTheme (id);
+        return;
     }
 }
 
@@ -2547,6 +2590,10 @@ void PalettePanel::mouseUp (const juce::MouseEvent& e)
 
 void PalettePanel::mouseMove (const juce::MouseEvent& e)
 {
+    const auto& choices = PinkXP::getAllThemes();
+    const bool overPalette = !choices.empty() && paletteChoiceBounds (hueRing_->getBounds(), 0)
+        .withWidth (15 * (int) choices.size()).contains (e.getPosition());
+    setMouseCursor (overPalette ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     const bool hovered = getCloseButtonBounds().contains (e.getPosition());
     if (hovered != closeHovered_)
     {
@@ -2557,6 +2604,7 @@ void PalettePanel::mouseMove (const juce::MouseEvent& e)
 
 void PalettePanel::mouseExit (const juce::MouseEvent&)
 {
+    setMouseCursor (juce::MouseCursor::NormalCursor);
     if (closeHovered_ || closePressed_)
     {
         closeHovered_ = false;

@@ -328,6 +328,19 @@ namespace
 
         switch (icon)
         {
+            case PresetAccordionIcon::addModule:
+                // Echo the four corners and plus on the canvas Add button.
+                for (int edge : { 0, 13 })
+                {
+                    fill (0, edge, 4, 1, fg);
+                    fill (10, edge, 4, 1, fg);
+                    fill (edge, 0, 1, 4, fg);
+                    fill (edge, 10, 1, 4, fg);
+                }
+                fill (3, 6, 8, 2, hi);
+                fill (6, 3, 2, 8, hi);
+                break;
+
             case PresetAccordionIcon::restorePrevious:
                 // Crisp 14x14 pixel undo / restore curved arrow
                 fill (2, 4, 4, 2, hi);       // arrow tip center
@@ -1394,6 +1407,7 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
         {
             const auto& u0 = state_.utilityItems[(size_t) ui];
             const bool canPair = state_.utilityItems.size() >= 4
+                              && u0.icon != PresetAccordionIcon::addModule
                               && u0.icon != PresetAccordionIcon::restorePrevious
                               && u0.icon != PresetAccordionIcon::exportVideo
                               && (ui + 1) < (int) state_.utilityItems.size()
@@ -1707,6 +1721,7 @@ int PresetAccordionPopup::layoutTools (int innerX, int y, int innerW)
     {
         const auto& u0 = state_.utilityItems[(size_t) ui];
         const bool canPair = state_.utilityItems.size() >= 4
+                          && u0.icon != PresetAccordionIcon::addModule
                           && u0.icon != PresetAccordionIcon::restorePrevious
                           && u0.icon != PresetAccordionIcon::exportVideo
                           && (ui + 1) < (int) state_.utilityItems.size()

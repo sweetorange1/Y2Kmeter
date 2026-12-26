@@ -940,6 +940,9 @@ public:
                         }
                        #endif
                         handleAudioSourceChanged (sourceId);
+                        // The combined panel leaves the previous selection intact until this callback.
+                        if (cachedEditor != nullptr)
+                            syncDropdownToCurrentDevice (*cachedEditor);
                     };
 
                     // Source 下拉即将弹出 → 重新枚举"可定向采集的程序"并刷新条目
@@ -2252,6 +2255,13 @@ private:
                 handlePowerThrottleTick();
 
            #if JUCE_WINDOWS
+            // Reuse the capture worker's process watch. Never scan the process
+            // list or query the audio session manager on a UI timer.
+            if (!shuttingDown_ && !bootAborted && !audioSuspendedForTray_
+                && cachedEditor != nullptr && loopback != nullptr
+                && selectedAudioSourceId_.startsWith (kAppSourcePrefix)
+                && loopback->isWaitingForTargetProcess() != shownWaitingForApp_)
+                populateAudioSources (*cachedEditor);
             pollWallpaperHealthTick();
            #endif
 
@@ -3042,12 +3052,14 @@ private:
         const juce::StringArray appMenu  { kAppSubmenuName };
         const juce::StringArray restMenu { kAppSubmenuName, kAllAppsSubmenuName };
         const juce::String      currentExe = currentAppExe();
+        shownWaitingForApp_ = currentExe.isNotEmpty() && loopback != nullptr && loopback->isWaitingForTargetProcess();
+        const auto waitingPrefix = shownWaitingForApp_ ? y2k::tr ("Waiting for app") + " - " : juce::String();
 
         auto addApp = [&] (const appaudio::AppAudioTarget& app, const juce::StringArray& menu, bool sepBefore = false)
         {
             // 当前目标沿用 currentExe 的大小写，保证与 getCurrentSourceId() 逐字相等
             const bool isCurrent = app.exeName.equalsIgnoreCase (currentExe);
-            items.add ({ clipAppDisplayName (app.displayName),
+            items.add ({ (isCurrent ? waitingPrefix : juce::String()) + clipAppDisplayName (app.displayName),
                          makeAppSourceId (isCurrent ? currentExe : app.exeName),
                          true,
                          menu,
@@ -3067,7 +3079,7 @@ private:
         if (currentExe.isNotEmpty() && findAppTarget (currentExe) == nullptr)
         {
             // 当前目标已退出（采集器在等它回来）：哪个列表里都没有，单独保留一项
-            items.add ({ clipAppDisplayName (currentAppDisplayName()),
+            items.add ({ waitingPrefix + clipAppDisplayName (currentAppDisplayName()),
                          makeAppSourceId (currentExe),
                          true,
                          appMenu });
@@ -3468,7 +3480,6 @@ private:
                         + appExe + "\n" + errorDetail,
                     { y2k::tr ("OK") });
             }
-            if (cachedEditor != nullptr)
             if (cachedEditor != nullptr)
                 syncDropdownToCurrentDevice (*cachedEditor);
             return;
@@ -6696,6 +6707,7 @@ private:
     Y2KmeterAudioProcessorEditor*                   cachedEditor = nullptr;
 
     juce::String                                    selectedAudioSourceId_ { "loopback:default" };
+    bool                                            shownWaitingForApp_ = false;
     // WASAPI 采集器 —— Windows 下统一承载 Output（整机回环）、定向程序回环与 Microphone（默认录音端点）
     std::unique_ptr<WasapiLoopbackCapture>          loopback;
     std::atomic<bool>                               loopbackActive { false };

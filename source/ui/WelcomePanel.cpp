@@ -290,11 +290,13 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
         addChildComponent (colour);
         colour->onClick = [this, id = theme.id]
         {
+            if (! setup) menu::setMatchColours (false);
             if (workspace != nullptr) workspace->previewVisualPalette (id);
             syncButtons();
         };
     }
     addAndMakeVisible (language);
+    language.setVisible (setup);
     language.onLanguageSelected = [this] (const juce::String&) { refresh(); };
     tips = std::make_unique<Y2KTooltipWindow> (this);
     tips->setMillisecondsBeforeTipAppears (450);
@@ -304,6 +306,7 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
 WelcomePanel::~WelcomePanel()
 {
     stopTimer();
+    if (! setup) juce::Desktop::getInstance().removeGlobalMouseListener (this);
     chooser.reset();
     restoreOwnerPin();
     tips.reset();
@@ -316,6 +319,7 @@ void WelcomePanel::show()
 {
     if (! isOnDesktop())
     {
+        if (! setup) juce::Desktop::getInstance().addGlobalMouseListener (this);
         followAnchor (true);
         setAlwaysOnTop (true);
         addToDesktop (0);
@@ -342,7 +346,7 @@ void WelcomePanel::setPage (Page target)
     for (auto* tile : styles) tile->setVisible (! audio);
     for (auto* tile : colours) tile->setVisible (! audio);
     match.setVisible (! audio);
-    more.setVisible (! audio);
+    more.setVisible (setup && ! audio);
     resetButton.setVisible (! audio);
     back.setVisible (setup && ! audio);
     file.setVisible (audio && (bool) actions.playFile);
@@ -407,8 +411,9 @@ WelcomePanel::Rect WelcomePanel::desiredBounds (Rect anchor, Rect area) const
     result.setCentre (anchor.getCentre());
     if (! audio)
     {
-        const int bottom = anchor.getBottom() - unit (36);
-        result.setY (bottom - height);
+        const int bottom = anchor.getBottom() - (workspace ? workspace->getToolbarHeightPx() : unit (46));
+        const bool fromTitle = ! setup && workspace && ! workspace->isPluginHostMode();
+        result.setY (fromTitle ? anchor.getY() + unit (3) : bottom - height);
         // A docked meter strip must stay visible even if shorter than this picker.
         if (anchor.getHeight() < height + unit (135))
         {
@@ -489,9 +494,9 @@ void WelcomePanel::resized()
     for (auto* c : colours) c->setBounds (swatches.removeFromLeft (swatchW).reduced (0, 1));
     match.setBounds (swatches.withTrimmedLeft (gap));
     const int navWidth = nav.getWidth();
-    next.setBounds (nav.removeFromRight (navWidth * (setup ? 25 : 23) / 100));
+    next.setBounds (nav.removeFromRight (navWidth * (setup ? 25 : 36) / 100));
     nav.removeFromRight (gap);
-    resetButton.setBounds (nav.removeFromRight (navWidth * (setup ? 32 : 39) / 100));
+    resetButton.setBounds (nav.removeFromRight (setup ? navWidth * 32 / 100 : nav.getWidth()));
     nav.removeFromRight (gap);
     if (setup)
     {
@@ -526,7 +531,7 @@ void WelcomePanel::paint (juce::Graphics& g)
             const auto names = y2k::trf ("Style: {0}", menu::currentName()) + "    /    " + menu::activePaletteLabel();
             const juce::String prefix = setup ? "02 / 03    " : "";
             title = prefix + names;
-            const int available = language.getX() - unit (52);
+            const int available = (setup ? language.getX() : closeButton.getX()) - unit (52);
             if (juce::GlyphArrangement::getStringWidth (PinkXP::captionFont (title, 10.5f), title) > available)
                 title = prefix + y2k::tr ("Style and palette");
         }
@@ -773,6 +778,13 @@ void WelcomePanel::finish (bool goToScene)
 }
 
 void WelcomePanel::userTriedToCloseWindow() { finish (false); }
+
+void WelcomePanel::mouseDown (const juce::MouseEvent& e)
+{
+    if (! setup && ! closing && isVisible() && e.eventComponent != this
+        && ! isParentOf (e.eventComponent) && ! getScreenBounds().contains (e.getScreenPosition()))
+        finish (false);
+}
 
 bool WelcomePanel::keyPressed (const juce::KeyPress& key)
 {

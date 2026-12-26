@@ -503,7 +503,7 @@ namespace
                       renderComponentOffscreen (sc, sz.x, sz.y));
         }
 
-        // 5) PresetAccordionPopup visual capture showing new Copy / Import Short Code utility entries
+        // 5) Import changes the layout. Copy belongs with the other sharing actions.
         {
             auto st = ws->buildPresetAccordionState();
             bool hasCopy = false, hasPaste = false;
@@ -512,7 +512,13 @@ namespace
                 if (u.icon == y2k::ui::PresetAccordionIcon::copyCode)  hasCopy  = true;
                 if (u.icon == y2k::ui::PresetAccordionIcon::pasteCode) hasPaste = true;
             }
-            expect (hasCopy && hasPaste, "PresetAccordion utility strip includes Copy & Import Desk Short Code");
+            auto share = ws->buildFooterMenu (false, true);
+            juce::PopupMenu::MenuItemIterator items (share);
+            bool canCopy = false;
+            while (items.next())
+                if (items.getItem().text == y2k::tr ("Copy Desk Short Code") && items.getItem().isEnabled)
+                    canCopy = true;
+            expect (! hasCopy && hasPaste && canCopy, "Presets imports Desk Short Code and Share copies it");
             y2k::ui::PresetAccordionPopup popup (st, nullptr, nullptr);
             const auto psz = popup.computeIdealSize();
             saveShot (shotDir, "03_preset_accordion_shortcode_items.png",
@@ -1738,12 +1744,11 @@ namespace
         expect (hasSaveLocal && hasLoadLocal && ! hasBlockedUtility && acc.groups.empty(),
                 "VST3 preset menu keeps Save/Load Local Preset and strips all app-level actions");
 
-        // 3) Narrow toolbar More overflow bar must NOT show Share Card button in VST3
+        // 3) The host owns output. No standalone sharing action in the compact footer.
         editor->setBounds (0, 0, 520, 480);
         editor->resized();
-        ws->setToolbarOverflowExpandedForTest (true);
-        expect (! ws->isOverflowShareCardButtonVisibleForTest(),
-                "VST3 More overflow panel hides Share Card button");
+        expect (ws->getShareTriggerBounds().isEmpty() && ws->buildFooterMenu (true, true).getNumItems() == 0,
+                "VST3 footer omits Share and Workshop");
 
         // 4) Pure-Meter Hide context menu in VST3 must NOT include Export Video (5), Workshop (6), Always on Top (2), or Close (3)
         {

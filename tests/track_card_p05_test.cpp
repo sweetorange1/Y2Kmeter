@@ -2573,26 +2573,33 @@ void testV373IterationRequirements()
                "V373.2b Redesigned 3D Spectrogram presets all use Auto Orbit (5) and showcase >=4 distinct 3D styles",
                "stylesMask=" + juce::String (distinctStylesMask));
 
-        // Req 5: PresetAccordionPopup Backdrop Mode section (with icons!) & Stick Mode auto-expand
+        // R2: one Add Module action. Backdrops are reached via a search redirect.
         {
             ws->setStickActive (false, 0);
             auto normalAcc = ws->buildPresetAccordionState();
-            bool allIconsPresent = ! normalAcc.backdropItems.empty();
-            for (const auto& bi : normalAcc.backdropItems)
-                if (bi.icon == y2k::ui::PresetAccordionIcon::none)
-                    allIconsPresent = false;
-            check (normalAcc.expandedGroupIndex == -1
-                   && normalAcc.backdropItems.size() >= 4
-                   && allIconsPresent,
-                   "V373.5a Preset dropdown includes Backdrop Mode options with dedicated Y2K pixel icons");
+            check (normalAcc.expandedGroupIndex == -1 && normalAcc.backdropItems.empty()
+                   && normalAcc.backdropSearchLink.id > 0 && ! normalAcc.utilityItems.empty()
+                   && normalAcc.utilityItems.front().label == y2k::tr ("Add Module")
+                   && normalAcc.utilityItems.front().enabled,
+                   "R2.5a Presets starts with Add Module and has no duplicate Backdrop Mode list");
 
-            normalAcc.toggleBackdrop();
-            int backdropRows = 0;
-            for (const auto& r : normalAcc.buildVisibleRows())
-                if (r.kind == y2k::ui::PresetAccordionVisibleRow::Kind::backdropItem)
-                    ++backdropRows;
-            check (normalAcc.backdropExpanded && backdropRows == (int) normalAcc.backdropItems.size(),
-                   "V373.5b Expanding Backdrop Mode in preset dropdown reveals all backdrop mode rows");
+            const auto backdropId = normalAcc.backdropSearchLink.id;
+            const auto countLinks = [&normalAcc, backdropId]
+            {
+                int count = 0;
+                for (const auto& row : normalAcc.buildVisibleRows())
+                    if (row.actionId == backdropId && row.enabled
+                        && row.icon == y2k::ui::PresetAccordionIcon::backdropMode)
+                        ++count;
+                return count;
+            };
+            bool redirects = countLinks() == 0;
+            for (const auto* term : { "green screen", "transparent", "click through" })
+            {
+                normalAcc.setSearchQuery (term);
+                redirects = redirects && countLinks() == 1;
+            }
+            check (redirects, "R2.5b Legacy backdrop keywords find a single title-bar shortcut");
 
             ws->setStickActive (true, 0);
             const auto stickAcc = ws->buildPresetAccordionState();

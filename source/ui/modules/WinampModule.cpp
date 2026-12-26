@@ -1445,6 +1445,12 @@ WinampModule::WinampModule()
         observeSteamDemoQueue (false);
         engine_.onStateChanged = [this]
         {
+            if (previousTitleIndex_ != engine_.getCurrentIndex() || previousTitleState_ != engine_.getPlayState())
+            {
+                previousTitleIndex_ = engine_.getCurrentIndex();
+                previousTitleState_ = engine_.getPlayState();
+                lastTransportTime_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            }
             if (! restoringState_ && steamDemoPath_ != juce::File {} && observedQueueSize_ != engine_.getTrackCount())
                 observeSteamDemoQueue (true);
             if (engine_.getCurrentIndex() >= 0)
@@ -7942,6 +7948,46 @@ void WinampModule::refreshLocalArtworkCacheForCurrentTrack()
             }
         }
     }
+}
+
+y2k::media::SystemMediaSnapshot WinampModule::titlePlaybackSnapshot() const
+{
+    using namespace y2k::winamp;
+    y2k::media::SystemMediaSnapshot result;
+    const auto* track = engine_.getCurrentTrack();
+    if (previewOnly_ || track == nullptr || track->isSystemFollow() || engine_.getPlayState() == PlayState::stopped)
+        return result;
+
+    result.title = track->isStream() ? engine_.getCurrentStreamLiveTitle().trim() : juce::String();
+    if (result.title.isEmpty()) result.title = track->displayTitle.trim();
+    if (result.title.isEmpty() || result.title.startsWithIgnoreCase ("http://")
+        || result.title.startsWithIgnoreCase ("https://"))
+        return {};
+
+    result.sessionId = titlePlayerId_;
+    result.serial = static_cast<uint32_t> (engine_.getCurrentIndex() + 1);
+    result.sourceAppId = "y2k:winamp";
+    result.sourceAppName = "Winamp";
+    result.snapshotWallSec = lastTransportTime_;
+    result.playing = engine_.getPlayState() == PlayState::playing;
+    result.active = true;
+    result.canControl = ! track->isStream() || engine_.getRadioStatus() == RadioStreamStatus::playing
+                       || (! result.playing && engine_.getRadioStatus() == RadioStreamStatus::buffering);
+    return result;
+}
+
+bool WinampModule::changeTitlePlayback (const y2k::media::SystemMediaSnapshot& expected)
+{
+    const auto current = titlePlaybackSnapshot();
+    if (! current.canControl || ! expected.canControl || expected.sourceAppId != current.sourceAppId
+        || expected.sessionId != current.sessionId || expected.serial != current.serial
+        || expected.title != current.title || expected.playing != current.playing)
+        return false;
+    // pause() resumes only the existing reader or stream. play() could open
+    // another entry if the reader disappeared while the user was clicking.
+    engine_.pause();
+    return engine_.getPlayState() == (expected.playing ? y2k::winamp::PlayState::paused
+                                                       : y2k::winamp::PlayState::playing);
 }
 
 bool WinampModule::isActivelyFollowingSystemMedia() const noexcept

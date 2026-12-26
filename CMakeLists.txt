@@ -757,6 +757,9 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleControlDrawer.cpp
   source/ui/ModuleWorkspace.h
   source/ui/ModuleWorkspace.cpp
+  source/ui/TitlePlayback.cpp
+  source/ui/WindowTools.cpp
+  source/ui/GlobalSettings.cpp
   source/ui/ResponsiveLayoutSolver.h
   source/ui/PresetAccordionPopup.h
   source/ui/PresetAccordionPopup.cpp
@@ -2066,6 +2069,24 @@ endif()
 add_test(NAME Y2Kmeter_desktop_resident_p02_test COMMAND Y2Kmeter_desktop_resident_p02_test)
 
 # P03 Winamp 融合专辑封面仓 + 系统「正在播放」SMTC 联动（4th 磁吸仓 / 旋转黑胶 / ID3 封面 / 隐私脱敏 / 旧 XML 兼容）
+add_executable(Y2Kmeter_canvas_add_placement_test tests/canvas_add_placement_test.cpp)
+target_compile_features(Y2Kmeter_canvas_add_placement_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_canvas_add_placement_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(Y2Kmeter_canvas_add_placement_test PRIVATE juce::juce_graphics)
+add_test(NAME Y2Kmeter_canvas_add_placement_test COMMAND Y2Kmeter_canvas_add_placement_test)
+
+add_executable(Y2Kmeter_title_tools_test tests/title_tools_test.cpp)
+target_compile_features(Y2Kmeter_title_tools_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_title_tools_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_title_tools_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_title_tools_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_title_tools_test COMMAND Y2Kmeter_title_tools_test)
+
 add_executable(Y2Kmeter_winamp_smtc_p03_test tests/winamp_smtc_p03_test.cpp)
 target_compile_features(Y2Kmeter_winamp_smtc_p03_test PRIVATE cxx_std_17)
 target_include_directories(Y2Kmeter_winamp_smtc_p03_test PRIVATE
@@ -2367,6 +2388,8 @@ set_tests_properties(
   Y2Kmeter_onboarding_test
   Y2Kmeter_desktop_resident_p02_test
   Y2Kmeter_winamp_smtc_p03_test
+  Y2Kmeter_canvas_add_placement_test
+  Y2Kmeter_title_tools_test
   Y2Kmeter_shortcode_workshop_test
   Y2Kmeter_full_v37_p11_test
   Y2Kmeter_track_card_p05_test

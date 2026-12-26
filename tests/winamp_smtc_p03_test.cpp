@@ -19,11 +19,13 @@
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/TitlePlayback.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/winamp/WinampDockLayout.h"
 #include "source/ui/modules/winamp/WinampVectorRenderer.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -909,12 +911,265 @@ void dumpWinampEqUnavailableScreenshot (const juce::File& outFile)
 
 } // namespace
 
+static void testLocalTitlePlayback (TitlePlayback& strip, const int& sent)
+{
+    using namespace y2k::winamp;
+    // Fail closed if this harness is renamed or its isolated environment is
+    // unavailable. No real playback-device initialisation is allowed here.
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", {}) != "1"
+        || ! juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                 .getFileNameWithoutExtension().equalsIgnoreCase ("Y2Kmeter_winamp_smtc_p03_test"))
+    {
+        check (false, "Offline Winamp transport guard");
+        return;
+    }
+    juce::TemporaryFile file (juce::String (".wav"));
+    const auto wav = file.getFile();
+    {
+        auto stream = wav.createOutputStream();
+        juce::WavAudioFormat format;
+        std::unique_ptr<juce::AudioFormatWriter> writer (stream == nullptr ? nullptr
+            : format.createWriterFor (stream.get(), 48000.0, 2u, 16, {}, 0));
+        if (! writer) { check (false, "Create silent Winamp WAV"); return; }
+        stream.release();
+        juce::AudioBuffer<float> silent (2, 48000);
+        silent.clear();
+        if (! writer->writeFromAudioSampleBuffer (silent, 0, silent.getNumSamples()))
+        {
+            check (false, "Write silent Winamp WAV");
+            return;
+        }
+    }
+
+    const auto before = sent;
+    WinampModule::setStickyProfileEnabled (false);
+    WinampModule::setSuppressDialogsForTest (true);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+    WinampModule::setExternalAudioActiveOverrideForTest (true);
+    {
+        juce::Component canvas, window;
+        WinampModule docked, floating;
+        docked.setDockedInLayout (true);
+        docked.setFloating (false);
+        canvas.addAndMakeVisible (docked);
+        floating.setDockedInLayout (false);
+        floating.setFloating (true);
+        window.addAndMakeVisible (floating);
+        strip.refresh ({ &floating, &docked });
+        check (! docked.titlePlaybackSnapshot().active && ! floating.titlePlaybackSnapshot().active
+               && strip.getTooltip().contains ("Spotify"), "Local.1 System followers never become a second transport");
+
+        auto& first = docked.getAudioEngineForTest();
+        auto& other = floating.getAudioEngineForTest();
+        const bool loaded = first.playLocalFileOnce (wav);
+        first.setPositionSec (0.25);
+        strip.refresh ({ &floating, &docked });
+        const auto bound = docked.titlePlaybackSnapshot();
+        check (loaded && docked.isDockedInLayout() && ! docked.isFloating() && bound.playing
+               && strip.getTooltip().contains (bound.title) && strip.getTooltip().contains ("Winamp"),
+               "Local.2 Active embedded Winamp wins over an already playing system session");
+
+        auto exercise = [&] (WinampModule& target, const juce::String& mode)
+        {
+            auto& engine = target.getAudioEngineForTest();
+            int changes = 0;
+            const auto original = engine.onStateChanged;
+            engine.onStateChanged = [&] { ++changes; if (original) original(); };
+            const auto position = engine.getCurrentPositionSec();
+            auto clickTwice = [&]
+            {
+                strip.onClick();
+                strip.onClick();
+                strip.refresh ({ &floating, &docked });
+                strip.refresh ({ &floating, &docked });
+            };
+            clickTwice();
+            check (changes == 1 && engine.getPlayState() == PlayState::paused
+                   && strip.getButtonText() == y2k::tr ("Play") && strip.getTooltip().contains ("Winamp")
+                   && sent == before, mode + " pause once and hold the same target");
+            clickTwice();
+            check (changes == 2 && engine.getPlayState() == PlayState::playing && position > 0.1
+                   && std::abs (engine.getCurrentPositionSec() - position) < 0.005
+                   && strip.getButtonText() == y2k::tr ("Pause") && sent == before,
+                   mode + " resume once without restarting the file or controlling the OS player");
+            engine.onStateChanged = original;
+        };
+        exercise (docked, "Local.3 Embedded");
+        const bool secondLoaded = other.playLocalFileOnce (wav);
+        other.setPositionSec (0.5);
+        strip.refresh ({ &floating, &docked });
+        strip.onClick();
+        // The embedded instance disappears before the next refresh. A second
+        // Winamp with the exact same file and track index must not be paused.
+        strip.refresh ({ &floating });
+        const auto replacement = floating.titlePlaybackSnapshot();
+        check (secondLoaded && floating.isFloating() && ! floating.isDockedInLayout()
+               && replacement.title == bound.title && replacement.serial == bound.serial
+               && replacement.sessionId != bound.sessionId && replacement.playing
+               && first.getPlayState() == PlayState::playing && sent == before,
+               "Local.4 Stale click never transfers to an identically named floating instance");
+        exercise (floating, "Local.5 Floating");
+        strip.onClick();
+        strip.refresh ({});
+        check (sent == before && strip.getTooltip().contains ("Spotify")
+               && other.getPlayState() == PlayState::playing && ! window.isOnDesktop(),
+               "Local.6 Removing both instances never forwards the last click to the system session");
+    }
+    WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+    WinampModule::clearAutoPlayOnLoadOverrideForTest();
+}
+
+static void testTitlePlayback (const juce::File& dump = {})
+{
+    using namespace y2k::media;
+    using Skin = PinkXP::SkinId;
+    auto& svc = SystemMediaService::getInstance();
+    const auto initialConsumers = svc.getActiveConsumerCount();
+    svc.setMockSnapshotOverride (true, {});
+    int sent = 0;
+    svc.setMockTransportHandler ([&] (TransportCommand action)
+    {
+        if (action == TransportCommand::playPause) ++sent;
+    });
+    TitlePlayback strip;
+    strip.setSize (334, 28);
+    strip.setListening (true);
+    strip.setListening (true);
+    strip.refresh ({});
+    check (! strip.hasTrack() && ! strip.hitTest (10, 14) && svc.getActiveConsumerCount() == initialConsumers + 1,
+           "Title.1 No session: collapse strip, subscribe once");
+
+    SystemMediaSnapshot current;
+    current.active = current.playing = true;
+    current.sessionId = 77;
+    current.sourceAppId = "chrome.exe";
+    current.title = juce::String::fromUTF8 ("凌晨三点的便利店");
+    current.artist = "Test Artist";
+    auto publish = [&] { svc.setMockSnapshotOverride (true, current); strip.refresh ({}); };
+    publish();
+    strip.onClick();
+    check (strip.hasTrack() && ! strip.hitTest (10, 14) && sent == 0
+           && strip.getTooltip().contains (current.title) && strip.getTooltip().contains (current.artist),
+           "Title.2 Read-only metadata includes title and artist but cannot dispatch");
+    current.canControl = true;
+    publish();
+    strip.onClick();
+    strip.onClick();
+    check (sent == 1 && strip.hitTest (10, 14) && ! strip.hitTest (73, 14)
+           && strip.getButtonText() == y2k::tr ("Pause"),
+           "Title.3 Single dispatch, no optimistic state change, caption is a drag zone");
+    current.playing = false;
+    publish();
+    check (strip.getButtonText() == y2k::tr ("Play") && strip.getTooltip().contains ("Chrome"),
+           "Title.4 Pause acknowledged: keep the same song and source");
+    strip.onClick();
+    current.playing = true;
+    publish();
+    check (sent == 2 && strip.getButtonText() == y2k::tr ("Pause"),
+           "Title.5 Acknowledged resume is reflected in the action");
+    ++current.sessionId;
+    svc.setMockSnapshotOverride (true, current);
+    strip.onClick();
+    check (sent == 2, "Title.6 Replacement tab with identical app and title never receives a stale click");
+    strip.refresh ({});
+    current.title = "Second song";
+    svc.setMockSnapshotOverride (true, current);
+    strip.onClick();
+    check (sent == 2, "Title.7 New title in the same session rejects old click");
+    strip.refresh ({});
+    current.playing = false;
+    svc.setMockSnapshotOverride (true, current);
+    strip.onClick();
+    check (sent == 2, "Title.7a A pause elsewhere cancels an outdated Pause action");
+    strip.refresh ({});
+    current.canControl = false;
+    svc.setMockSnapshotOverride (true, current);
+    strip.onClick();
+    check (sent == 2, "Title.7b Player permission was revoked before Resume");
+    current.canControl = true;
+    current.title = "   ";
+    publish();
+    check (! strip.hasTrack() && strip.getTooltip().isEmpty(), "Title.8 No reliable title, no metadata retained in tooltip");
+
+    y2k::i18n::setLanguage ("zh-CN");
+    current.sourceAppId = "Spotify.exe";
+    current.title = juce::String::fromUTF8 ("凌晨三点的便利店");
+    juce::Image grid (juce::Image::RGB, 714, 9 * 40 + 12, true, juce::SoftwareImageType {});
+    juce::Graphics gridGraphics (grid);
+    gridGraphics.fillAll (juce::Colour (0xff16151b));
+    int row = 0, rendered = 0;
+    for (auto skin : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern, Skin::glass, Skin::neon, Skin::crt })
+    {
+        const int variants = skin == Skin::pinkXP || skin == Skin::chrome ? 2 : 1;
+        for (int version = 0; version < variants; ++version, ++row)
+        {
+            PinkXP::restoreSkin (skin, version, version);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            for (int palette = -1; palette < 13; ++palette)
+            {
+                if (palette == static_cast<int> (PinkXP::ThemeId::custom)) continue;
+                if (palette == -1) PinkXP::applyMatchingSkinPalette();
+                else PinkXP::applyTheme (static_cast<PinkXP::ThemeId> (palette));
+                current.playing = palette != (int) PinkXP::ThemeId::tangerinePop;
+                publish();
+                for (int width : { 48, 154, 334 })
+                {
+                    strip.setSize (width, 28);
+                    juce::Image img (juce::Image::ARGB, width, 28, true, juce::SoftwareImageType {});
+                    {
+                        juce::Graphics g (img);
+                        strip.paintEntireComponent (g, true);
+                    }
+                    if (countNonBlankPixels (img) > 4 && strip.hitTest (10, 14) && ! strip.hitTest (width - 1, 14))
+                        ++rendered;
+                    if (width == 334 && (palette == -1 || ! current.playing))
+                    {
+                        const int x = current.playing ? 6 : 360;
+                        gridGraphics.setColour (PinkXP::sel);
+                        gridGraphics.fillRect (x, row * 40 + 8, 348, 36);
+                        gridGraphics.drawImageAt (img, x + 7, row * 40 + 12);
+                    }
+                }
+            }
+        }
+    }
+    check (row == 9 && rendered == 9 * 13 * 3 && sent == 2,
+           "Title.9 Nine variants x (native + twelve palettes) x three widths, no transport side effects",
+           juce::String (rendered));
+    if (dump != juce::File {})
+    {
+        dump.getParentDirectory().createDirectory();
+        juce::MemoryOutputStream pixels;
+        check (juce::PNGImageFormat().writeImageToStream (grid, pixels)
+               && dump.replaceWithData (pixels.getData(), pixels.getDataSize()), "Title grid saved");
+    }
+    current.playing = true;
+    publish();
+    testLocalTitlePlayback (strip, sent);
+    strip.setListening (false);
+    strip.onClick();
+    check (sent == 2 && ! strip.hasTrack() && svc.getActiveConsumerCount() == initialConsumers
+           && strip.getTooltip().isEmpty(), "Title.10 Privacy toggle clears metadata and releases its subscription");
+    svc.setMockTransportHandler ({});
+    svc.setMockSnapshotOverride (false);
+}
+
 int main (int argc, char** argv)
 {
+   #if JUCE_WINDOWS
+    _putenv_s ("Y2KM_TEST_MODE", "1");
+   #else
+    setenv ("Y2KM_TEST_MODE", "1", 1);
+   #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     for (int i = 1; i + 1 < argc; ++i)
     {
+        if (std::string (argv[i]) == "--dump-title-playback")
+        {
+            testTitlePlayback (juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]));
+            return gFailures == 0 ? 0 : 1;
+        }
         if (std::string (argv[i]) == "--dump-gm-winamp-3dir-shots")
         {
             const auto outDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
@@ -934,6 +1189,7 @@ int main (int argc, char** argv)
     testWinampSmtcFusionAndId3Cover();
     testPrivacySanitizationAndLegacyXmlMigration();
     testGmWinampThreeDirectives();
+    testTitlePlayback();
 
     if (gFailures == 0)
     {

@@ -321,7 +321,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight       = SpotlightKind::themeAndSkin;
                 d.action          = ActionKind::openPalette;
                 d.titleKey        = "DESK SETUP (2/4)";
-                d.bodyKey         = "Open Palette to adjust meter colors. Use Style to change window frames or the background.";
+                d.bodyKey         = "Pick a color below. Use Appearance for frames and Background for the canvas.";
                 d.actionButtonKey = "Open Palette";
             }
             else if (d.stepIndex == 2)
@@ -330,7 +330,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = isSteamBuild ? ActionKind::openWorkshop : ActionKind::none;
                 d.titleKey        = "DESK SETUP (3/4)";
                 d.bodyKey         = isSteamBuild
-                    ? "Open Presets for 1-click layouts or Workshop desks! Use STICK to dock to any screen edge, or close to tray."
+                    ? "Choose a layout in Presets or find a desk in Workshop. Use Stick to dock the window."
                     : "Open Presets for 1-click full-screen or mini-bar setups! Use STICK to dock to any screen edge, or close to tray.";
                 d.actionButtonKey = isSteamBuild ? "Open Workshop" : "";
             }
@@ -373,8 +373,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "PIXEL PET (3/4)";
                 d.bodyKey         = isTransparent
-                    ? "Transparent Overlay is on. Press Ctrl+P for click-through. To restore the background, choose Normal under Style > Backdrop Mode."
-                    : "To float your pet over the desktop, choose Style > Backdrop Mode > Transparent Overlay.";
+                    ? "Transparent Overlay is on. Press Ctrl+P for click-through. To restore the background, choose Normal under Background."
+                    : "To float your pet over the desktop, choose Background > Transparent Overlay.";
                 d.actionButtonKey = "";
             }
             else
@@ -415,7 +415,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::toggleStickMode;
                 d.titleKey        = "PRO AUDIO (3/5)";
                 d.bodyKey         = stickActive
-                    ? "Stick mode is ON! Switch Top/Bottom/Left/Right edge in the toolbar, drag the border to resize, or click below to exit."
+                    ? "Use the dock menu to change edges or undock."
                     : "Enable Stick mode to dock Y2Kmeter along your screen top/bottom/side edge so your DAW stays 100% unobstructed while mixing!";
                 d.actionButtonKey = stickActive ? "Exit Stick Mode" : "Enable Stick Mode";
             }
@@ -447,8 +447,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (1/4)";
                 d.bodyKey         = isKeyed
-                    ? "Your OBS background is active. Choose Normal under Style > Backdrop Mode to switch back."
-                    : "For OBS, open Style > Backdrop Mode and select Green Screen (#00FF00) or Transparent Overlay.";
+                    ? "Your OBS background is active. Choose Normal under Background to switch back."
+                    : "For OBS, open Background and select Green Screen (#00FF00) or Transparent Overlay.";
                 d.actionButtonKey = "";
             }
             else if (d.stepIndex == 1)
@@ -457,8 +457,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (2/4)";
                 d.bodyKey         = isKeyed
-                    ? "To switch back, choose Normal under Style > Backdrop Mode or right-click the tray or taskbar icon."
-                    : "Normal is on. Choose another backdrop under Style > Backdrop Mode or right-click the tray or taskbar icon.";
+                    ? "To switch back, choose Normal under Background or right-click the tray or taskbar icon."
+                    : "Normal is on. Choose another backdrop under Background or right-click the tray or taskbar icon.";
                 d.actionButtonKey = "";
             }
             else if (d.stepIndex == 2)
@@ -504,7 +504,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight       = SpotlightKind::exportVideo;
                 d.action          = ActionKind::openExportVideo;
                 d.titleKey        = "DAW RECORDING (3/4)";
-                d.bodyKey         = "No screen recorder needed! Open the highlighted Presets dropdown -> Export Video (or click Open Export Video below) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in.";
+                d.bodyKey         = "Choose Share > Export Video to render your meters and Track Card with an audio file.";
                 d.actionButtonKey = "Open Export Video";
             }
             else
@@ -514,7 +514,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.titleKey        = "DAW RECORDING (4/4)";
                 d.bodyKey         = (chromeHidden || isTransparent)
                     ? "Awesome! Focus Mode is active for clean DAW screen recording! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore controls."
-                    : "Click Focus to hide borders while recording your DAW. Press Esc to restore them. For transparency, open Style > Backdrop Mode.";
+                    : "Click Focus to hide borders while recording your DAW. Press Esc to restore them. For transparency, open Background.";
                 d.actionButtonKey = "";
             }
             break;
@@ -1577,7 +1577,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
 
         g.setColour (PinkXP::ink.withAlpha (0.80f));
         PinkXP::SymbolGlyphs::drawText (
-            g, y2k::tr ("Choose a starting workspace & tailored guide - switch anytime from Presets or Tray."),
+            g, y2k::tr ("Reopen Quick Setup from Settings or the system tray."),
             subRow, juce::Justification::centredLeft,
             PinkXP::getFont (8.5f, juce::Font::plain));
     }
@@ -2667,7 +2667,7 @@ void OnboardingCoachOverlay::drawConfirmSkipDialog (juce::Graphics& g) const
                                            juce::jmax (24, cancelBtn.getY() - titleRow.getBottom() - 8));
 
     const auto tl = buildWrappedTextLayout (
-        y2k::tr ("You can reopen the 4-mode Quick Setup anytime from Presets or the System Tray."),
+        y2k::tr ("Reopen Quick Setup from Settings or the system tray."),
         PinkXP::getFont (8.5f, juce::Font::plain),
         PinkXP::ink, textArea.getWidth(), juce::Justification::centred);
     {
