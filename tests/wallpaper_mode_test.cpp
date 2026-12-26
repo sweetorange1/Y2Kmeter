@@ -1481,17 +1481,29 @@ int main (int argc, char* argv[])
             PinkXP::resetWallpaperOptions();
             consoleWin.minimizeToFloatingOrb ({}, workArea);
             const auto size = consoleWin.getWidth();
-            juce::Image sheet (juce::Image::ARGB, size * 9, size, true, juce::SoftwareImageType {});
+            // Follow the menu's family order. IDs 6 and 7 are legacy values,
+            // not finishes, and the two variant families are non-contiguous.
+            struct Finish { Skin skin; int variant; };
+            std::vector<Finish> finishes;
+            for (const auto& entry : PinkXP::getAllSkins())
+            {
+                finishes.push_back ({ entry.id, 0 });
+                if (entry.id == Skin::pinkXP || entry.id == Skin::chrome)
+                    finishes.push_back ({ entry.id, 1 });
+            }
+            check (finishes.size() == 15, "T10.3h All 15 wallpaper finishes registered");
+            juce::Image sheet (juce::Image::ARGB, size * (int) finishes.size(), size, true, juce::SoftwareImageType {});
             juce::Graphics row (sheet);
             std::vector<juce::MemoryBlock> frames;
             bool shapesOK = true;
-            for (int i = 0; i < 9; ++i)
+            for (const auto& finish : finishes)
             {
-                const auto skin = i < 6 ? (Skin) i : (i == 6 ? Skin::pixelClassic : (Skin) (i - 7));
-                PinkXP::applySkinVariant (skin, i >= 7 ? 1 : 0);
+                PinkXP::applySkinVariant (finish.skin, finish.variant);
                 auto image = render();
-                shapesOK &= clearCorners (image) && transparentPeer();
-                row.drawImageAt (image, size * i, 0);
+                shapesOK &= PinkXP::getCurrentSkin() == finish.skin
+                         && PinkXP::getSkinVariant (finish.skin) == finish.variant
+                         && clearCorners (image) && transparentPeer();
+                row.drawImageAt (image, size * (int) frames.size(), 0);
                 juce::MemoryOutputStream bytes;
                 juce::PNGImageFormat().writeImageToStream (image, bytes);
                 for (const auto& other : frames)
