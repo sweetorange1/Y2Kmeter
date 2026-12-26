@@ -164,6 +164,7 @@ void LoudnessMeter::reset()
 {
     filterL.reset();
     filterR.reset();
+    maxPeakLinear=0; measuredSamples=maxPeakIndex=0; blockPeakIndex=-1;
     tpL.reset();
     tpR.reset();
 
@@ -390,8 +391,16 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         }
 
         // ---- True Peak（双镜像环形缓冲 + 精确 L1 上界短路 + 4 相位并行 SIMD）----
+        const float previousPeak=std::max(tpL.peak,tpR.peak);
         updateTruePeakSimd (tpL, fl);
         updateTruePeakSimd (tpR, fr);
+        const float newMaximum=std::max(tpL.peak,tpR.peak);
+        if (newMaximum>previousPeak) blockPeakIndex=std::max<int64_t>(0,measuredSamples-5);
+        if (newMaximum>maxPeakLinear) {
+            maxPeakLinear=newMaximum;
+            maxPeakIndex=std::max<int64_t>(0,measuredSamples-5);
+        }
+        ++measuredSamples;
 
         // ---- 100ms 子块结束 ----
         if (momentaryWriteCount >= momBlk)
@@ -443,6 +452,7 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
 
             updateSnapshot();
 
+            blockPeakIndex=-1;
             tpL.peak = 0.0f;
             tpR.peak = 0.0f;
         }
@@ -454,7 +464,7 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
     // ---- Integrated 静音自动重置 ----
     {
         const int rmsN = rmsHistCount;
-        if (rmsN > 0)
+        if (autoReset && rmsN > 0)
         {
             const double meanSq = (rmsSumL + rmsSumR) / (2.0 * static_cast<double> (rmsN));
             if (! std::isfinite (meanSq) || meanSq < silenceMeanSqThreshold)
@@ -481,6 +491,7 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
                             std::fill (gatedHistCount.begin()  + lo, gatedHistCount.begin()  + hi + 1, (juce::uint64) 0);
                             std::fill (gatedHistEnergy.begin() + lo, gatedHistEnergy.begin() + hi + 1, 0.0);
                         }
+                        maxPeakLinear=0; measuredSamples=maxPeakIndex=0; blockPeakIndex=-1;
                         gatedTotalCount = 0;
                         gatedMinBin     = kGatedHistBins;
                         gatedMaxBin     = -1;
@@ -600,6 +611,9 @@ void LoudnessMeter::updateSnapshot()
     // True Peak：门限下探至 -80 dBFS（1.0e-4f），确保 -36 dBFS 等弱电平校准音正常显示 True Peak，
     //   同时仍能把数字静音与极低底噪压回 -144 dBTP。
     constexpr float tpGate = 1.0e-4f; // -80 dBFS
+    s.blockPeakIndex=blockPeakIndex;
+    s.maxTruePeak=juce::Decibels::gainToDecibels(maxPeakLinear,-144.0f);
+    s.maxPeakTime=sampleRate>0?maxPeakIndex/sampleRate:0;
     s.truePeakL = (std::isfinite (tpL.peak) && tpL.peak >= tpGate)
         ? juce::Decibels::gainToDecibels (tpL.peak)
         : -144.0f;

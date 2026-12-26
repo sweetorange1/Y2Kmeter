@@ -354,6 +354,9 @@ namespace
             case ModuleType::visualStage:      return "visual_stage";
             case ModuleType::winampPlayer:     return "winamp_player";
             case ModuleType::trackCard:        return "track_card";
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: return key;
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
             default:                           return "module";
         }
     }
@@ -638,6 +641,9 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::visualStage:       return "Polar Radar";
         case ModuleType::winampPlayer:      return "Winamp Player";
         case ModuleType::trackCard:         return "Track Card";
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: return title;
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
 
         default:                            return "Module";
 

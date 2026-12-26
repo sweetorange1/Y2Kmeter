@@ -39,6 +39,14 @@ LoudnessModule::LoudnessModule(AnalyserHub& h)
     rebuildBarSlots();
 }
 
+void LoudnessModule::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown() && getContentBounds().contains(e.getPosition())
+        && !isResizeEdgePoint(e.getPosition()))
+        hub.requestMeterReset();
+    else ModulePanel::mouseDoubleClick(e);
+}
+
 LoudnessModule::~LoudnessModule()
 {
     if (themeSubToken >= 0)

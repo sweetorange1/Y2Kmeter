@@ -69,6 +69,11 @@ if (APPLE)
 endif()
 
 project(Y2Kmeter VERSION 3.8.0 LANGUAGES C CXX)
+option(Y2K_INSTALL_PLUGINS "Copy built plugins to the system folders" ON)
+option(Y2K_ANALYSIS_PREVIEW "Use a separate standalone profile and disable login registration" OFF)
+if (Y2K_ANALYSIS_PREVIEW)
+  set_property(SOURCE source/standalone/Y2KStandaloneApp.cpp APPEND PROPERTY COMPILE_DEFINITIONS Y2K_ANALYSIS_PREVIEW=1)
+endif()
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -445,7 +450,7 @@ Y2Kmeter
         # 已经从下方 target_compile_definitions 中移除。projectM DLL 通过
         # LoadLibrary 动态加载，见 source/ui/modules/ProjectMApi.cpp。
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD TRUE
+        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
         # Used only for user-selected input. System audio uses ScreenCaptureKit
         # and its own usage description on the Standalone target below.
         MICROPHONE_PERMISSION_ENABLED TRUE
@@ -483,7 +488,7 @@ Y2Kmeter_milkdrop
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD TRUE
+        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
 )
 
 juce_generate_juce_header(Y2Kmeter_milkdrop)
@@ -943,6 +948,13 @@ source/ui/modules/OscilloscopeModule.cpp
   # P05：录屏美学「歌曲信息铭牌 / Track Card」（Standalone + VST3/AU 双端）
   source/ui/modules/TrackCardModule.h
   source/ui/modules/TrackCardModule.cpp
+  source/analysis/LabStream.h
+  source/analysis/ProgramScan.h
+  source/ui/modules/LabPanel.cpp
+  source/ui/modules/MeterLab.cpp
+  source/ui/modules/MixLab.cpp
+  source/ui/modules/SongLab.cpp
+  source/ui/modules/VoiceLab.cpp
   # v3.3：小工具模块（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
   source/ui/modules/UtilityModule.h
   source/ui/modules/UtilityModule.cpp
@@ -1781,7 +1793,7 @@ endif()
 #     C:\Program Files\Common Files\VST3\Y2Kmeter.vst3\Contents\x86_64-win\，
 #     无需额外 cmake --install 步骤即可让 DAW 加载到完整插件。
 # ==========================================================
-if (WIN32 AND TARGET Y2Kmeter_VST3)
+if (WIN32 AND Y2K_INSTALL_PLUGINS AND TARGET Y2Kmeter_VST3)
   set(Y2KM_VST3_INSTALL_DEST
       "$ENV{CommonProgramFiles}/VST3/Y2Kmeter.vst3/Contents/x86_64-win")
 
@@ -1801,7 +1813,7 @@ endif()
 
 # Milkdrop-only VST3 系统部署：projectM DLL 同步到系统 VST3 目录。
 # 预设/纹理与完整版共享 {userappdata}\Y2Kmeter\（由完整版安装包 seed）。
-if (WIN32 AND TARGET Y2Kmeter_milkdrop_VST3)
+if (WIN32 AND Y2K_INSTALL_PLUGINS AND TARGET Y2Kmeter_milkdrop_VST3)
   set(Y2KM_MILKDROP_VST3_INSTALL_DEST
       "$ENV{CommonProgramFiles}/VST3/Y2Kmeter_milkdrop.vst3/Contents/x86_64-win")
 
@@ -2193,6 +2205,27 @@ if (MSVC)
   target_compile_options(Y2Kmeter_video_export_p08_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_video_export_p08_test COMMAND Y2Kmeter_video_export_p08_test)
+
+# Analysis instruments, host timing, numerical reference signals and theme matrix.
+add_executable(Y2Kmeter_analysis_lab_test tests/analysis_lab_test.cpp)
+target_include_directories(Y2Kmeter_analysis_lab_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>)
+target_link_libraries(Y2Kmeter_analysis_lab_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if(WIN32)
+    target_link_libraries(Y2Kmeter_analysis_lab_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if(MSVC)
+    target_compile_options(Y2Kmeter_analysis_lab_test PRIVATE /utf-8)
+endif()
+add_test(NAME analysis_lab COMMAND Y2Kmeter_analysis_lab_test)
+foreach(lab IN ITEMS mix voice song)
+  add_executable(${lab}_lab_test tests/${lab}_lab_test.cpp source/analysis/music/RealFft.cpp)
+  target_include_directories(${lab}_lab_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(MSVC)
+    target_compile_options(${lab}_lab_test PRIVATE /utf-8)
+  endif()
+  add_test(NAME ${lab}_lab COMMAND ${lab}_lab_test)
+endforeach()
 
 # R2 20 项体验优化离屏 Before/After 截图验收套件（Y2KM_DUMP_BA_DIR 门控，常规 ctest 0ms 秒过）
 add_executable(y2kmeter_tests tests/R2BeforeAfterShotsTest.cpp)

@@ -50,6 +50,10 @@
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/MeterLab.h"
+#include "source/ui/modules/MixLab.h"
+#include "source/ui/modules/SongLab.h"
+#include "source/ui/modules/VoiceLab.h"
 #include "source/preset/VerticalFramePresets.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/modules/MilkdropModule.h"
@@ -5701,7 +5705,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         ModuleType::winampPlayer,
 
         // P05: Producer / DAW Screen-Recording Track Card (Standalone + VST3/AU)
-        ModuleType::trackCard
+        ModuleType::trackCard,
+#define Y2K_LAB(tag,key,title,group,factory,w,h) ModuleType::tag,
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
     });
 
     workspace->setPluginHostMode (isPluginHost);
@@ -10291,6 +10298,9 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return mod;
         }
 
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: return std::make_unique<factory>(type,processor.getAnalyserHub());
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
         default:
             jassertfalse; // 暂未实现
             return nullptr;

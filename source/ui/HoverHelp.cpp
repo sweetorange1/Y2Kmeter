@@ -66,7 +66,7 @@ namespace y2k::help
                     "- TP-L / TP-R: true peak (4x oversampled)\n"
                     "- RMS-L / RMS-R: average level of each channel\n"
                     "LED bars or big-number readouts; rows can be hidden behind the gear button.\n"
-                    "Integrated resets automatically after a long silence.");
+                    "Double-click the meter to reset LUFS-I. Silence also resets it.");
 
             case ModuleType::oscilloscope:
                 return make (name,

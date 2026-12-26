@@ -48,6 +48,9 @@
 
 // 我们需要直接访问 Y2KmeterAudioProcessorEditor（填音频源下拉 + 订阅回调）
 #include "../../PluginEditor.h"
+#if defined(Y2K_ANALYSIS_PREVIEW)
+ #include "../ui/ModuleWorkspace.h"
+#endif
 #include "../../PluginProcessor.h"
 #include "../analysis/AnalyserHub.h"
 #include "../perf/PerformanceCounterSystem.h"
@@ -258,7 +261,12 @@ public:
     Y2KStandaloneApp()
     {
         juce::PropertiesFile::Options options;
-        options.applicationName     = juce::CharPointer_UTF8 (JucePlugin_Name);
+        options.applicationName = getApplicationName();
+       #if defined(Y2K_ANALYSIS_PREVIEW) && JUCE_WINDOWS
+        // Keep the preview from changing the installed program's startup registration.
+        ::SetEnvironmentVariableW(L"Y2KM_DISABLE_OS_AUTOSTART", L"1");
+        _wputenv_s(L"Y2KM_DISABLE_OS_AUTOSTART",L"1");
+       #endif
         options.filenameSuffix      = ".settings";
         options.osxLibrarySubFolder = "Application Support";
        #if JUCE_LINUX || JUCE_BSD
@@ -270,7 +278,13 @@ public:
         appProperties.setStorageParameters (options);
     }
 
-    const juce::String getApplicationName()    override { return juce::CharPointer_UTF8 (JucePlugin_Name); }
+    const juce::String getApplicationName() override {
+       #if defined(Y2K_ANALYSIS_PREVIEW)
+        return "Y2Kmeter Analysis Lab";
+       #else
+        return juce::CharPointer_UTF8 (JucePlugin_Name);
+       #endif
+    }
     const juce::String getApplicationVersion() override { return JucePlugin_VersionString; }
 
     bool moreThanOneInstanceAllowed() override
@@ -1307,6 +1321,16 @@ public:
         //    物理像素贴合，见下方 callAsync 里的 restorePseudoFullScreen()。
         //    若不存在历史 bounds（首次启动），默认贴到当前屏幕 userArea 顶部，
         //    与默认 horizontal bar(t) 预设的定位语义保持一致（不再居中）。
+       #if defined(Y2K_ANALYSIS_PREVIEW)
+        if (! getUserSettings().getBoolValue ("analysisLab.demoLayout", false))
+        {
+            const auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+            const auto area = screen != nullptr ? screen->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
+            mainWindow->setBounds (area.withSizeKeepingCentre (juce::jmin (1340, area.getWidth()),
+                                                                juce::jmin (812, area.getHeight())));
+        }
+        else
+       #endif
         if (! restoreMainWindowBounds())
         {
             const auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -1630,6 +1654,35 @@ public:
                 }
                #endif
 
+               #if defined(Y2K_ANALYSIS_PREVIEW)
+                // The preview has a private profile. Only seed the canvas once, preserving later edits.
+                if (! getUserSettings().getBoolValue ("analysisLab.demoLayout", false)
+                    && ! hiddenInTray_ && ! wallpaperModeActive_)
+                {
+                    if (auto* ws = cachedEditor->getWorkspace())
+                    {
+                        const auto a = ws->getCanvasArea();
+                        if (a.getWidth() >= 400 && a.getHeight() >= 280)
+                        {
+                            ws->clearAllModules();
+                            const ModuleType demo[] = { ModuleType::timeMachine, ModuleType::songMap,
+                                                        ModuleType::vocalPitch, ModuleType::musicDNA };
+                            // Leave a strip of canvas for the add menu.
+                            const int w = (a.getWidth() - 4) / 2;
+                            const int h = (a.getHeight() - (a.getHeight() > 500 ? 52 : 4)) / 2;
+                            for (int i = 0; i < 4; ++i)
+                                if (auto* panel = ws->addModuleByType (demo[i]))
+                                    panel->setBounds (a.getX() + i % 2 * (w + 4), a.getY() + i / 2 * (h + 4), w, h);
+
+                            ws->finishArrangementChange();
+                            ws->resetUndoHistory();
+                            firstRunCompleted_ = true;
+                            getUserSettings().setValue ("ui.firstRunCompleted", true);
+                            getUserSettings().setValue ("analysisLab.demoLayout", true);
+                        }
+                    }
+                }
+               #endif
                 // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 5 选 1」向导（壁纸模式下不弹不可点击的引导框）
                 if (! hiddenInTray_ && ! wallpaperModeActive_ && ! firstRunCompleted_)
                     cachedEditor->startFirstRunOnboardingIfNeeded();

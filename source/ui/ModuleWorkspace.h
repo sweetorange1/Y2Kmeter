@@ -88,7 +88,10 @@ enum class ModuleType
     winampPlayer,   // 29
 
     // P05: Producer / DAW Screen-Recording Track Card nameplate (Standalone + VST3/AU)
-    trackCard       // 30
+    trackCard,      // 30
+#define Y2K_LAB(tag,key,title,group,factory,w,h) tag,
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
 };
 
 juce::String getModuleDisplayName(ModuleType t);

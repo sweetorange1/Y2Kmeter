@@ -357,6 +357,9 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
         case ModuleType::trackCard:         return "track_card";
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: return key;
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
     }
 
     return "unknown";
@@ -407,6 +410,9 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "winamp",            ModuleType::winampPlayer },
         { "track_card",        ModuleType::trackCard },
         { "trackcard",         ModuleType::trackCard },
+#define Y2K_LAB(tag,key,title,group,factory,w,h) {key, ModuleType::tag},
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -3798,6 +3804,23 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         return true;
     };
 
+    static const char* const groups[] = { "Meters & Review", "Spectrum & Waveforms", "Mix & Compare", "Arrangement & Rhythm", "Vocals & Singing", "Stereo & Phase", "Music & Visuals", "Recording & Tools" };
+    std::array<juce::PopupMenu, 8> sections;
+    auto sectionFor = [](ModuleType type) -> size_t {
+        switch(type) {
+            case ModuleType::loudness: case ModuleType::vuMeter: case ModuleType::dynamics: return 0;
+            case ModuleType::spectrum: case ModuleType::spectrogram: case ModuleType::spectrogram3d:
+            case ModuleType::oscilloscope: case ModuleType::waveform: case ModuleType::wovenScope: return 1;
+            case ModuleType::tempoKey: case ModuleType::harmonicRoll: return 3;
+            case ModuleType::phase: case ModuleType::stereoField: case ModuleType::stereoMap: return 5;
+            case ModuleType::winampPlayer: case ModuleType::milkdrop: case ModuleType::visualStage:
+            case ModuleType::trackCard: return 6;
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: return group;
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
+            default: return 7;
+        }
+    };
     for (int i = 0; i < availableTypes.size(); ++i)
     {
         const auto t = availableTypes[i];
@@ -3812,12 +3835,19 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         item.itemID = i + 1;
         item.isEnabled = itemOk;
         item.customComponent = new AddMenuItemComponent (*this, t, getModuleDisplayName (t), itemOk);
-        m.addItem (std::move (item));
+        if (enabledOnlyTypes.isEmpty())
+            sections[sectionFor(t)].addItem (std::move (item));
+        else if (passesWhitelist)
+            m.addItem (std::move (item));
 
         int iw = 180, ih = 22;
         lfRef.getIdealPopupMenuItemSize (getModuleDisplayName (t), false, 22, iw, ih);
         maxItemW = juce::jmax (maxItemW, iw);
     }
+
+    for (size_t x=0;x<sections.size();++x)
+        if (sections[x].getNumItems()>0)
+            m.addSubMenu (y2k::tr(groups[x]),sections[x]);
 
     // 悬停提示总开关 + 恢复原布局 + 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
     static constexpr int kExportVideoMenuItemId      = 9997;
@@ -4081,6 +4111,9 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
         case ModuleType::trackCard:        sz = { 420, 146 }; break;
+#define Y2K_LAB(tag,key,title,group,factory,w,h) case ModuleType::tag: sz = { w,h }; break;
+#include "source/ui/modules/LabCatalog.inc"
+#undef Y2K_LAB
         default:                           sz = { 320, 220 }; break;
     }
 
