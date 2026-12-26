@@ -1516,6 +1516,18 @@ public:
     void                          stepLayoutPreset (int delta);
     enum class StyleOrigin { title, footer };
     std::function<void(StyleOrigin)> onStyleStripRequested;
+    // The appearance editor previews in place. Only Apply creates an undo step.
+    void                          beginAppearancePreview();
+    void                          endAppearancePreview (bool commit);
+    bool                          appearancePaletteOpen() const noexcept { return isPalettePanelShowing(); }
+    std::function<bool()>         isAppearanceExportBusy;
+    bool isArrangementBlocked() const
+    {
+        return stickActive || hideRestoreBannerForCapture_ || backdropWindowTransitionPending_
+            || hasDragPreview || canvasFileDrag_ || addMenuOpen_ || confirmOverlapOpen_
+            || (isAppearanceExportBusy && isAppearanceExportBusy());
+    }
+    void finishArrangementChange() { captureResizeReference(); notifyLayoutChanged(); repaint(); }
     void                          showStyleOptions (juce::Component& previewButton);
     bool                          previewVisualStyle (int menuItemId);
     bool                          previewVisualPalette (PinkXP::ThemeId id);
@@ -2264,8 +2276,13 @@ public:
     bool isGainPopupVisible() const noexcept { return gainPopupVisible; }
 
 private:
+    struct AppearanceSnapshot;
+    std::shared_ptr<const AppearanceSnapshot> appearancePreview_;
+    void restoreAppearance (const AppearanceSnapshot&, bool restoreArrangement);
+
     struct UndoEntry
     {
+        std::shared_ptr<const AppearanceSnapshot> beforeAppearance, afterAppearance;
         juce::ValueTree beforeTree;
         juce::ValueTree afterTree;
         juce::ValueTree beforeWindowState;

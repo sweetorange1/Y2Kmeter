@@ -107,6 +107,25 @@ namespace
                                     && a.decorPattern == b.decorPattern
                                     && a.decorIcon == b.decorIcon));
     }
+
+    void capturePaletteStep (std::vector<GlobalPaletteUndoEntry>& history)
+    {
+        if (gApplyingPaletteUndo) return;
+        const auto cur = captureCurrentGlobalPaletteEntry();
+        if (! history.empty() && sameGlobalPaletteEntry (history.back(), cur)) return;
+        history.push_back (cur);
+        if (history.size() > kMaxGlobalPaletteUndo)
+            history.erase (history.begin());
+    }
+
+    bool undoPaletteStep (std::vector<GlobalPaletteUndoEntry>& history)
+    {
+        if (history.empty()) return false;
+        const auto prev = history.back();
+        history.pop_back();
+        PalettePanel::restorePalette (prev, false);
+        return true;
+    }
 }
 
 PalettePanel::SavedPalette PalettePanel::currentPalette()
@@ -114,16 +133,27 @@ PalettePanel::SavedPalette PalettePanel::currentPalette()
     return captureCurrentGlobalPaletteEntry();
 }
 
+bool PalettePanel::samePalette (const SavedPalette& a, const SavedPalette& b)
+{
+    return sameGlobalPaletteEntry (a, b);
+}
+
+std::vector<PalettePanel::SavedPalette>& PalettePanel::editorHistory() noexcept
+{
+    return editingAppearance_ ? appearanceHistory_ : gPaletteUndoStack;
+}
+
+void PalettePanel::useAppearanceHistory (bool enabled)
+{
+    if (editingAppearance_ == enabled) return;
+    editingAppearance_ = enabled;
+    appearanceHistory_.clear();
+    refreshUndoButtonState();
+}
+
 void PalettePanel::capturePreviousPaletteSnapshot()
 {
-    if (gApplyingPaletteUndo)
-        return;
-    const auto cur = captureCurrentGlobalPaletteEntry();
-    if (! gPaletteUndoStack.empty() && sameGlobalPaletteEntry (gPaletteUndoStack.back(), cur))
-        return;
-    gPaletteUndoStack.push_back (cur);
-    if (gPaletteUndoStack.size() > kMaxGlobalPaletteUndo)
-        gPaletteUndoStack.erase (gPaletteUndoStack.begin());
+    capturePaletteStep (gPaletteUndoStack);
 }
 
 bool PalettePanel::canUndoPreviousPalette() noexcept
@@ -138,13 +168,7 @@ void PalettePanel::clearPreviousPaletteSnapshotForTest() noexcept
 
 bool PalettePanel::undoPreviousPalette()
 {
-    if (gPaletteUndoStack.empty())
-        return false;
-
-    const GlobalPaletteUndoEntry prev = gPaletteUndoStack.back();
-    gPaletteUndoStack.pop_back();
-    restorePalette (prev, false);
-    return true;
+    return undoPaletteStep (gPaletteUndoStack);
 }
 
 void PalettePanel::restorePalette (const SavedPalette& prev, bool clearMatchingUndo)
@@ -1218,13 +1242,13 @@ PalettePanel::PalettePanel()
         "Restore the previous colour palette before your last swatch, library, or Random change."));
     undoPaletteBtn_.onClick = [this]
     {
-        if (undoPreviousPalette())
+        if (undoPaletteStep (editorHistory()))
         {
             syncFromGlobalThemeIfExternal();
             showToast("Restored previous palette");
         }
     };
-    undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
+    refreshUndoButtonState();
     addAndMakeVisible(undoPaletteBtn_);
 
     // 标题栏 × 已改为 paint 自绘（复刻 ModulePanel 样式），不再使用 TextButton。
@@ -1383,7 +1407,7 @@ PalettePanel::PalettePanel()
     {
         auto& lib = PinkXP::ThemeLibrary::instance();
         if (i < 0 || i >= lib.size()) return;
-        capturePreviousPaletteSnapshot();
+        capturePaletteStep (editorHistory());
         const auto item = lib.themes()[(size_t) i];
         y2k::ui::skinMenu::setMatchColours (false);
         spec_ = item.spec;
@@ -1798,7 +1822,7 @@ void PalettePanel::refreshBadge()
 
 void PalettePanel::refreshUndoButtonState()
 {
-    undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
+    undoPaletteBtn_.setEnabled (! editorHistory().empty());
 }
 
 void PalettePanel::syncFromGlobalThemeIfExternal()
@@ -1818,7 +1842,7 @@ void PalettePanel::syncFromGlobalThemeIfExternal()
 // ==================================================
 void PalettePanel::randomize()
 {
-    capturePreviousPaletteSnapshot();
+    capturePaletteStep (editorHistory());
     activeCustomName_ = "Custom";
 
     const auto& recipes = y2kpal::getCuratedRecipes();
@@ -2050,7 +2074,7 @@ void PalettePanel::pasteShareCode()
     }
 
     // 应用为当前预览（要放弃可 Revert；先提交全局色再刷徽章/提示字）
-    capturePreviousPaletteSnapshot();
+    capturePaletteStep (editorHistory());
     y2k::ui::skinMenu::setMatchColours (false);
     spec_             = spec;
     activeCustomName_ = name;
@@ -2131,7 +2155,7 @@ void PalettePanel::importFromFile()
             return;
         }
 
-        capturePreviousPaletteSnapshot();
+        capturePaletteStep (safe->editorHistory());
         y2k::ui::skinMenu::setMatchColours (false);
         safe->activeCustomName_ = name.trim().isNotEmpty() ? name.trim() : juce::String("Custom");
         safe->spec_ = spec;
@@ -2570,7 +2594,7 @@ void PalettePanel::mouseDown (const juce::MouseEvent& e)
         const auto id = palettes[(size_t) i].id;
         y2k::ui::skinMenu::setMatchColours (false);
         if (!PinkXP::isCustomThemeActive() && id == PinkXP::getCurrentThemeId()) return;
-        capturePreviousPaletteSnapshot();
+        capturePaletteStep (editorHistory());
         PinkXP::applyTheme (id);
         return;
     }

@@ -269,7 +269,10 @@ public:
         int               decorIcon    = -1;
     };
     static SavedPalette currentPalette();
+    static bool samePalette (const SavedPalette&, const SavedPalette&);
     static void restorePalette (const SavedPalette&, bool clearMatchingUndo);
+    // Embedded editing has its own Undo Palette stack until the parent closes.
+    void useAppearanceHistory (bool enabled);
     static void capturePreviousPaletteSnapshot();
     static bool canUndoPreviousPalette() noexcept;
     static bool undoPreviousPalette();
@@ -297,6 +300,9 @@ public:
 
 private:
     friend struct PalettePanelScrollTest;
+    bool editingAppearance_ = false;
+    std::vector<SavedPalette> appearanceHistory_;
+    std::vector<SavedPalette>& editorHistory() noexcept;
     // ---- 打开面板时的快照（还原点，R3）----
     struct Snapshot
     {

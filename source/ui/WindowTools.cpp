@@ -9,6 +9,16 @@
 #include "SkinCraft.h"
 #include "source/i18n/Localisation.h"
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#elif JUCE_MAC
+ #include <objc/message.h>
+ #include <objc/runtime.h>
+#endif
+
 namespace
 {
 using namespace PinkXP;
@@ -296,27 +306,154 @@ void drawLineTool (Graphics& g, Box icon, Action action, ToolInk pen, int edge)
     }
 }
 
-void drawMenuArrow (Graphics& g, juce::Point<int> centre, Colour colour, bool pixels)
+bool prefersReducedMotion()
 {
-    const auto x = centre.x, y = centre.y;
-    g.setColour (colour);
-    if (pixels)
+   #if JUCE_WINDOWS
+    BOOL animate = TRUE;
+    return ::SystemParametersInfoW (SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && ! animate;
+   #elif JUCE_MAC
+    // This translation unit is C++. Ask AppKit on the message thread, at
+    // transition boundaries only, so a live accessibility change takes effect.
+    const auto workspaceClass = objc_lookUpClass ("NSWorkspace");
+    const auto query = sel_registerName ("accessibilityDisplayShouldReduceMotion");
+    if (workspaceClass == nullptr || ! class_respondsToSelector (workspaceClass, query)) return false;
+    const auto instance = reinterpret_cast<id (*) (id, SEL)> (objc_msgSend)
+        (reinterpret_cast<id> (workspaceClass), sel_registerName ("sharedWorkspace"));
+    return instance != nullptr && reinterpret_cast<BOOL (*) (id, SEL)> (objc_msgSend) (instance, query);
+   #else
+    return false;
+   #endif
+}
+
+double durationMs()
+{
+    switch (getCurrentSkin())
     {
-        const int n = juce::jmax (3, ui (4));
-        for (int i = 0; i < n; ++i)
-            g.fillRect (x - n + 1 + i, y - n / 2 + i, 2 * (n - i) - 1, 1);
+        case SkinId::pinkXP: return PinkXP::Desktop::luna() ? 156. : 118.;
+        case SkinId::chrome: return getSkinVariant (SkinId::chrome) == 1 ? 190. : 162.;
+        case SkinId::modern: return 112.;
+        case SkinId::glass:  return 176.;
+        case SkinId::neon:   return 154.;
+        case SkinId::crt:    return 180.;
+        default:             return 144.;
     }
-    else
+}
+
+// The icon and the caption share a stencil. Even the Mercury overshoot and
+// Neon split are clipped to this key, away from all neighbours and controls.
+template <typename DrawIcon>
+void revealName (Graphics& g, Box bounds, const juce::String& name, const juce::Font& font,
+                 Colour text, Colour accent, float time, DrawIcon&& drawIcon)
+{
+    if (time <= 0.f) { drawIcon(); return; }
+    Graphics::ScopedSaveState state (g);
+    const auto skin = getCurrentSkin();
+    const bool luna = skin == SkinId::pinkXP && PinkXP::Desktop::luna();
+    const bool silver = skin == SkinId::chrome && getSkinVariant (skin) == 0;
+    const bool mercury = skin == SkinId::chrome && ! silver;
+    const bool glass = skin == SkinId::glass;
+    const bool crt = skin == SkinId::crt;
+    auto progress = time;
+    if (skin == SkinId::pixelClassic) progress = std::floor (time * 4.f) / 4.f;
+    if (skin == SkinId::pinkXP)
+        progress = luna ? 1.f - std::pow (1.f - time, 3.f) : .27f + .73f * time;
+    if (mercury)
     {
-        const auto d = (float) ui (3);
-        juce::Path arrow;
-        arrow.startNewSubPath (x - d, y - d * .45f);
-        arrow.lineTo ((float) x, y + d * .55f);
-        arrow.lineTo (x + d, y - d * .45f);
-        g.strokePath (arrow, juce::PathStrokeType (uiScale() * 1.55f, juce::PathStrokeType::mitered));
+        const auto r = time - 1.f;
+        progress = 1.f + r * r * (2.65f * r + 1.65f);
+    }
+    const int span = bounds.getWidth();
+    const int left = bounds.getRight() - juce::roundToInt (span * juce::jmin (1.f, progress));
+    if (progress < 1.f && ! crt)
+    {
+        Graphics::ScopedSaveState clipped (g);
+        if (glass) g.beginTransparencyLayer (1.f - time);
+        else g.reduceClipRegion (bounds.withRight (left));
+        drawIcon();
+        if (glass) g.endTransparencyLayer();
+    }
+
+    g.reduceClipRegion (bounds);
+    const auto letters = bounds.translated (0, juce::roundToInt (opticalNudge (font)));
+    g.setFont (font);
+    g.setColour (text);
+    const auto draw = [&] (Box box)
+    {
+        g.drawFittedText (name, box, juce::Justification::centred, 1, .92f);
+    };
+    if (time >= 1.f) { draw (letters); return; }
+    if (crt)
+    {
+        const int characters = juce::jmin (name.length(), (int) (time * (name.length() + 1)));
+        const auto typed = name.substring (0, characters);
+        const int x = letters.getCentreX() - font.getStringWidth (name) / 2;
+        g.drawText (typed, letters.withLeft (x), juce::Justification::centredLeft, false);
+        g.fillRect (juce::jmin (bounds.getRight() - 3, x + font.getStringWidth (typed)),
+                    bounds.getCentreY() - ui (5), 2, ui (10));
+        return;
+    }
+    if (glass)
+    {
+        g.setColour (text.withMultipliedAlpha (time));
+        draw (letters);
+        return;
+    }
+    if (! g.reduceClipRegion (bounds.withLeft (left))) return;
+    if (skin == SkinId::neon && time < .77f)
+    {
+        const int shift = juce::roundToInt ((.77f - time) * ui (4));
+        for (int sign : { -1, 1 })
+        {
+            Graphics::ScopedSaveState slice (g);
+            g.reduceClipRegion (sign < 0 ? bounds.withBottom (bounds.getCentreY()) : bounds.withTop (bounds.getCentreY()));
+            g.setColour (sign < 0 ? accent : text);
+            draw (letters.translated (sign * shift, 0));
+        }
+    }
+    else draw (letters.translated (mercury ? juce::roundToInt ((1.f - progress) * ui (19)) : 0, 0));
+
+    if (luna || silver || skin == SkinId::pixelClassic)
+    {
+        g.setColour (silver ? juce::Colours::white : accent);
+        g.fillRect (left, bounds.getY() + 2, luna ? 2 : 1, bounds.getHeight() - 4);
+        if (silver)
+        {
+            g.setColour (juce::Colours::white.withAlpha (.28f));
+            g.fillRect (left + 1, bounds.getY() + 2, ui (3), bounds.getHeight() - 4);
+        }
     }
 }
 }
+
+// A long translation stays at its normal size. Use spare title space first,
+// otherwise a single non-interactive label under its key in the existing editor.
+class WindowTools::Caption final : public juce::Component
+{
+public:
+    Caption()
+    {
+        setInterceptsMouseClicks (false, false);
+        setAccessible (false);
+        setAlwaysOnTop (true);
+    }
+
+    void paint (Graphics& g) override
+    {
+        const auto bg = PinkXP::content;
+        const auto fg = readableInkOn (bg);
+        const auto accent = Craft::readableAccentOn (PinkXP::sel, bg);
+        g.fillAll (bg);
+        g.setColour (skinHairlineOn (bg, .55f));
+        g.drawRect (getLocalBounds());
+        g.setColour (accent);
+        g.fillRect (1, 1, 2, getHeight() - 2);
+        revealName (g, getLocalBounds().reduced (ui (5), 1), title, captionFont (title, 12.f),
+                    fg, accent, amount, [] {});
+    }
+
+    juce::String title;
+    float amount = 0.f;
+};
 
 class WindowTools::Tool final : public juce::Button
 {
@@ -324,35 +461,102 @@ public:
     Tool (WindowTools& owner, Action which) : Button (juce::String()), tools (owner), action (which)
     {
         setWantsKeyboardFocus (true);
+        setExplicitFocusOrder (action == view ? 1 : (int) action + 1);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
-        onClick = [&owner, which] { owner.activate (which); };
-        more = [&owner, which] { owner.activate (which, true); };
+        onClick = [this] { tools.activate (action); };
     }
 
     int measure (const char* key)
     {
-        auto label = y2k::tr (key);
+        const auto label = y2k::tr (key);
         if (label != getButtonText())
         {
             setButtonText (label);
             setName (label);
-            setTooltip (label);
+            setTitle (label);
+            // The key itself (or Caption) owns the localized name. No
+            // competing tooltip after the app's usual 650 ms delay.
+            setTooltip ({});
         }
-        return ui (35 + (menu() ? 11 : 0)) + font().getStringWidth (label);
+        return action == view ? ui (44) + font().getStringWidth (label) : ui (38);
+    }
+
+    bool labelledMenu() const { return action == view && getWidth() > ui (40); }
+    bool fits() const
+    {
+        return labelledMenu() || font().getStringWidth (getButtonText()) * .92f <= getWidth() - ui (6);
+    }
+
+    void mouseEnter (const juce::MouseEvent& e) override
+    {
+        Button::mouseEnter (e);
+        if (! e.source.isTouch()) tools.point (action, now());
+    }
+
+    void mouseExit (const juce::MouseEvent& e) override
+    {
+        Button::mouseExit (e);
+        if (! e.source.isTouch() && tools.pending == action) tools.point (count, now());
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu())
+        if (e.source.isTouch()) tools.point (action, now(), true);
+        else if (e.mods.isPopupMenu())
         {
-            if (action == appearance) more();
+            if (action == appearance) tools.activate (appearance);
             return;
         }
         Button::mouseDown (e);
     }
 
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.source.isTouch() && e.getDistanceFromDragStart() > ui (6)) tools.resetMotion();
+        Button::mouseDrag (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.source.isTouch())
+        {
+            // Holding to identify a key must not perform its action on release.
+            if (tools.touch != action || tools.revealed == action || e.getLengthOfMousePress() >= 450)
+                setState (buttonNormal);
+            tools.resetMotion();
+        }
+        Button::mouseUp (e);
+    }
+
+    void focusGained (FocusChangeType cause) override
+    {
+        Button::focusGained (cause);
+        // Opening the editor or dismissing a panel also grabs focus. Only
+        // explicit keyboard navigation asks to read a key's label.
+        if (cause == focusChangedByTabKey) tools.focusKey (action);
+    }
+
+    void focusLost (FocusChangeType cause) override
+    {
+        Button::focusLost (cause);
+        if (tools.keyboard == action) tools.resetMotion();
+    }
+
     bool keyPressed (const juce::KeyPress& k) override
     {
+        if (k == juce::KeyPress::leftKey || k == juce::KeyPress::rightKey)
+        {
+            const auto target = tools.adjacent (action, k == juce::KeyPress::leftKey ? -1 : 1);
+            auto& next = tools.anchor (target);
+            if (next.isShowing()) next.grabKeyboardFocus();
+            if (next.hasKeyboardFocus (false)) tools.focusKey (target);
+            return true;
+        }
+        if (k == juce::KeyPress::escapeKey && tools.keyboard == action)
+        {
+            tools.resetMotion();
+            return true;
+        }
         if (k == juce::KeyPress::spaceKey || k == juce::KeyPress::returnKey)
         {
             triggerClick();
@@ -365,7 +569,7 @@ public:
     {
         const auto bounds = getLocalBounds();
         if (bounds.getWidth() < 12 || bounds.getHeight() < 10) return;
-        const bool focused = hasKeyboardFocus (false);
+        const bool focused = tools.keyboard == action && hasKeyboardFocus (false);
         const bool active = getToggleState()
             || ((action == stick || action == view) && tools.edge >= 0)
             || (action == backdrop && getBackdropMode() != BackdropMode::normal)
@@ -375,28 +579,32 @@ public:
         const bool pixels = style == SkinId::pixelClassic || style == SkinId::crt
                          || (style == SkinId::pinkXP && ! PinkXP::Desktop::luna());
         const auto key = bounds.reduced (1, 0);
-        const auto pen = drawKey (g, key, over || focused, down, active);
-        const auto movement = down ? 1 : 0;
-        const auto contents = bounds.translated (movement, movement);
+        const auto progress = tools.amount[action];
+        const auto pen = drawKey (g, key, over || focused || progress > 0.f, down, active);
+        const auto contents = down ? bounds.translated (1, 1) : bounds;
         const int side = juce::jmin (ui (pixels ? 14 : 16), bounds.getHeight() - 4);
-        const int cx = compact ? contents.getCentreX() : contents.getX() + ui (15);
+        const int cx = labelledMenu() ? contents.getX() + ui (14) : contents.getCentreX();
         const Box mark (cx - side / 2, contents.getCentreY() - side / 2, side, side);
-        if (pixels) drawPixelTool (g, mark, action, pen, tools.edge);
-        else drawLineTool (g, mark, action, pen, tools.edge);
-
-        if (! compact)
+        auto draw = [&]
         {
-            auto text = contents.withTrimmedLeft (ui (27));
-            if (menu())
-                drawMenuArrow (g, text.removeFromRight (ui (18)).getCentre().translated (-1, 0),
-                               pen.text, pixels);
-            const auto f = fitFontToHeight (font(), (float) text.getHeight() - 3.f);
-            g.setFont (f);
+            if (pixels) drawPixelTool (g, mark, action, pen, tools.edge);
+            else drawLineTool (g, mark, action, pen, tools.edge);
+        };
+        if (labelledMenu())
+        {
+            draw();
+            auto text = contents.withTrimmedLeft (ui (25));
+            const auto arrow = text.removeFromRight (ui (18)).getCentre();
             g.setColour (pen.text);
-            g.drawText (getButtonText(), text.translated (0, juce::roundToInt (opticalNudge (f))),
-                        juce::Justification::centredLeft, false);
+            g.setFont (font());
+            g.drawText (getButtonText(), text, juce::Justification::centredLeft, false);
+            for (int i = 0; i < 3; ++i)
+                g.fillRect (arrow.x - 2 + i, arrow.y - 1 + i, 5 - 2 * i, 1);
         }
-        // A latched mode and keyboard focus need independent non-colour cues.
+        else if (progress > 0.f && fits())
+            revealName (g, contents.reduced (ui (3), 1), getButtonText(), font(), pen.text, pen.detail, progress, draw);
+        else draw();
+
         if (active)
         {
             g.setColour (pen.line);
@@ -414,13 +622,17 @@ public:
         }
     }
 
-    bool compact = false;
 private:
-    const WindowTools& tools;
+    WindowTools& tools;
     const Action action;
-    bool menu() const { return action <= stick || action == view; }
-    juce::Font font() const { return captionFont (getButtonText(), Paper::enabled() || Liquid::enabled() ? 14.f : 12.f); }
-    std::function<void()> more;
+    static double now() { return juce::Time::getMillisecondCounterHiRes(); }
+    juce::Font font() const
+    {
+        // The folded menu is measured before arrange() assigns its new
+        // height. A stale height must not shift its neighbour on the next tick.
+        return fitFontToHeight (captionFont (getButtonText(), Paper::enabled() || Liquid::enabled() ? 13.f : 11.5f),
+                                (float) ui (18));
+    }
 };
 
 WindowTools::WindowTools (ModuleWorkspace& w) : workspace (w)
@@ -434,7 +646,178 @@ WindowTools::WindowTools (ModuleWorkspace& w) : workspace (w)
     }
 }
 
-WindowTools::~WindowTools() = default;
+WindowTools::~WindowTools()
+{
+    resetMotion();
+}
+
+void WindowTools::resetMotion()
+{
+    stopTimer();
+    endKeyboardReveal();
+    pending = revealed = touch = count;
+    moving = false;
+    due = 0.;
+    origin.fill (0.f);
+    for (int i = 0; i < count; ++i)
+        if (amount[i] != 0.f)
+        {
+            amount[i] = 0.f;
+            buttons[i]->repaint();
+        }
+    if (caption) caption->setVisible (false);
+}
+
+void WindowTools::visibilityChanged()
+{
+    if (! isVisible()) resetMotion();
+}
+
+WindowTools::Action WindowTools::adjacent (Action from, int direction) const
+{
+    const int x = buttons[from]->getX();
+    int nearest = getWidth() * 2 + 1;
+    auto result = from;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto& b = *buttons[i];
+        if (! b.isVisible() || ! b.isEnabled()) continue;
+        int distance = (b.getX() - x) * direction;
+        if (distance <= 0) distance += getWidth();
+        if (distance < nearest)
+        {
+            result = (Action) i;
+            nearest = distance;
+        }
+    }
+    return result;
+}
+
+void WindowTools::focusKey (Action action)
+{
+    resetMotion();
+    keyboard = pending = revealed = action;
+    // A mouse already over the workspace needn't cross a tool on its
+    // next move. Observe the editor only while keyboard navigation owns
+    // this label, ignoring synthetic moves at the same screen position.
+    if (isShowing() && getParentComponent() != nullptr)
+    {
+        keyboardHost = getParentComponent();
+        pointerAtFocus = juce::Desktop::getMousePosition();
+        keyboardHost->addMouseListener (this, true);
+    }
+    amount[action] = 1.f;
+    buttons[action]->repaint();
+    updateCaption();
+}
+
+void WindowTools::endKeyboardReveal()
+{
+    if (keyboardHost != nullptr) keyboardHost->removeMouseListener (this);
+    keyboardHost = nullptr;
+    if (keyboard != count) buttons[keyboard]->repaint();
+    keyboard = count;
+}
+
+void WindowTools::mouseMove (const juce::MouseEvent& e)
+{
+    if (keyboard == count || e.source.isTouch() || e.getScreenPosition() == pointerAtFocus) return;
+    auto hovered = count;
+    for (int i = 0; i < count; ++i)
+        if (e.eventComponent == buttons[i].get()) hovered = (Action) i;
+    point (hovered, juce::Time::getMillisecondCounterHiRes());
+}
+
+void WindowTools::point (Action action, double now, bool isTouch)
+{
+    if (isTouch) resetMotion();
+    endKeyboardReveal();
+    touch = isTouch ? action : count;
+    pending = action;
+    due = action == revealed ? 0. : now + (isTouch ? 450. : action == count ? 90. : 130.);
+    wake (now);
+}
+
+// No polling at rest. A single deadline covers the entire strip, so a fast
+// sweep never queues six callbacks or replays a label after the pointer left.
+void WindowTools::wake (double now)
+{
+    if (! isShowing() || (! moving && due == 0.)) { stopTimer(); return; }
+    const int untilDue = due == 0. ? 16 : juce::jmax (1, (int) std::ceil (due - now));
+    startTimer (moving ? juce::jmin (16, untilDue) : untilDue);
+}
+
+void WindowTools::timerCallback()
+{
+    if (! isShowing()) { resetMotion(); return; }
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    advance (now, due > 0. && now >= due && prefersReducedMotion());
+    wake (now);
+}
+
+void WindowTools::advance (double now, bool reduced)
+{
+    const auto duration = durationMs();
+    auto sample = [&] (double instant)
+    {
+        if (! moving) return;
+        const auto fraction = (float) juce::jlimit (0., 1., (instant - transitionStart) / duration);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto goal = i == revealed ? 1.f : 0.f;
+            const auto value = origin[i] + fraction * (goal - origin[i]);
+            if (amount[i] == value) continue;
+            amount[i] = value;
+            buttons[i]->repaint();
+        }
+        moving = fraction < 1.f;
+    };
+    if (due > 0. && now >= due)
+    {
+        sample (due);
+        origin = amount;
+        revealed = pending;
+        transitionStart = reduced || touch != count ? now - duration : due;
+        due = 0.;
+        moving = true;
+    }
+    sample (now);
+    updateCaption();
+}
+
+void WindowTools::updateCaption()
+{
+    int current = count;
+    for (int i = 0; i < count; ++i)
+        if (amount[i] > 0.f && buttons[i]->isVisible() && ! buttons[i]->fits()
+            && (current == count || amount[i] > amount[current]))
+            current = i;
+    auto* host = getParentComponent();
+    if (current == count || host == nullptr)
+    {
+        if (caption) caption->setVisible (false);
+        return;
+    }
+    auto& b = *buttons[current];
+    const auto title = b.getButtonText();
+    const auto width = juce::jmin (host->getWidth() - ui (4),
+                                  captionFont (title, 12.f).getStringWidth (title) + ui (16));
+    const int height = b.getHeight();
+    const int right = firstTool - ui (5);
+    // Reserve the leading portion of the gap for the app's power-status badge.
+    const bool above = right - width >= afterSong() + ui (130);
+    const int x = above ? right - width : b.getBounds().getCentreX() - width / 2;
+    const int y = above ? b.getY() : getHeight() + ui (2);
+    const auto r = host->getLocalArea (this, Box (x, y, width, height))
+                       .constrainedWithin (host->getLocalBounds());
+    if (! caption) caption = std::make_unique<Caption>();
+    if (caption->getParentComponent() != host) host->addChildComponent (*caption);
+    caption->title = title;
+    caption->amount = amount[current];
+    caption->setBounds (r);
+    caption->setVisible (true);
+    caption->repaint();
+}
 
 juce::Component& WindowTools::anchor (Action action) const
 {
@@ -472,8 +855,8 @@ void WindowTools::arrange (int brandStartX, int windowControlX, int dockedEdge, 
     const int gap = ui (8);
     const int right = windowControlX - gap;
     const bool fold = tiny || right < full + logo + ui (218);
-    const int icon = ui (29);
-    const bool shortView = right < widths[view] + icon + brandStartX + ui (88);
+    const int icon = ui (38);
+    const bool shortView = tiny || right < widths[view] + icon + brandStartX + ui (105);
     firstTool = right;
     for (int i : { settings, view, focus, wallpaper, stick, backdrop, appearance })
     {
@@ -481,8 +864,7 @@ void WindowTools::arrange (int brandStartX, int windowControlX, int dockedEdge, 
         const bool show = widths[i] > 0 && (fold ? i == view || (i == settings && ! tiny) : i != view);
         b.setVisible (show);
         if (! show) continue;
-        b.compact = fold && (i == settings || shortView);
-        const int w = b.compact ? icon : widths[i];
+        const int w = i == view && shortView ? icon : widths[i];
         firstTool -= w;
         b.setBounds (firstTool, y, w, h);
     }
@@ -495,19 +877,23 @@ void WindowTools::arrange (int brandStartX, int windowControlX, int dockedEdge, 
                                                             juce::jmax (ui (288), getWidth() / 4)));
     transport.setBounds (x, y, juce::jmax (0, songWidth), h);
     transport.setVisible (playing && songWidth >= ui (32));
+    if ((pending != count && ! buttons[pending]->isVisible())
+        || (revealed != count && ! buttons[revealed]->isVisible()))
+        resetMotion();
+    else updateCaption();
     repaint();
 }
 
-void WindowTools::activate (Action action, bool secondary)
+void WindowTools::activate (Action action)
 {
+    resetMotion();
     workspace.dismissAudioPanel();
     workspace.closePaletteForOnboarding();
     auto& target = anchor (action);
     switch (action)
     {
         case appearance:
-            if (secondary) workspace.showStyleOptionsAt (target);
-            else if (workspace.onStyleStripRequested) workspace.onStyleStripRequested (ModuleWorkspace::StyleOrigin::title);
+            if (workspace.onStyleStripRequested) workspace.onStyleStripRequested (ModuleWorkspace::StyleOrigin::title);
             break;
         case backdrop: workspace.openBackdropMenu (target); break;
         case focus: workspace.toggleFocusMode(); break;
@@ -526,7 +912,7 @@ void WindowTools::activate (Action action, bool secondary)
 
 void WindowTools::choose (Action action)
 {
-    enum { edgeBase = 20, undock = 24, confirm, cancel, pinWindow, minimiseWindow, styleOptions };
+    enum { edgeBase = 20, undock = 24, confirm, cancel, pinWindow, minimiseWindow };
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
     if (action == stick)
@@ -553,7 +939,6 @@ void WindowTools::choose (Action action)
             if (i == stick || i == wallpaper) continue;
            #endif
             menu.addItem (i + 1, buttons[i]->getButtonText());
-            if (i == appearance) menu.addItem (styleOptions, y2k::tr ("Style options"));
         }
         if (tiny && edge < 0)
         {
@@ -575,7 +960,6 @@ void WindowTools::choose (Action action)
             else if (id == confirm && ws.onWallpaperModeRequested) ws.onWallpaperModeRequested (true);
             else if (id == undock && ws.onStickExitClicked) ws.onStickExitClicked();
             else if (id >= edgeBase && id < undock && safe->dock) safe->dock (id - edgeBase);
-            else if (id == styleOptions) safe->activate (appearance, true);
             else if (id > 0 && id <= view) safe->activate (static_cast<Action> (id - 1));
         });
 }

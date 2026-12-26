@@ -7,7 +7,7 @@ class ModuleWorkspace;
 
 // The editor owns the draggable background, brand and native window controls.
 // This transparent child only takes input inside the tools and the transport key.
-class WindowTools final : public juce::Component
+class WindowTools final : public juce::Component, private juce::Timer
 {
 public:
     enum Action { appearance, backdrop, stick, wallpaper, focus, settings, view, count };
@@ -27,11 +27,32 @@ public:
     std::function<void(int)> dock;
 private:
     class Tool;
+    class Caption;
+    friend struct WindowToolsMotionTest;
     ModuleWorkspace& workspace;
     std::array<std::unique_ptr<Tool>, count> buttons;
+    std::unique_ptr<Caption> caption;
+    // Only the ink inside a key animates. Target rectangles never depend on time.
+    std::array<float, count> amount {}, origin {};
+    Action pending = count, revealed = count, keyboard = count, touch = count;
+    double due = 0., transitionStart = 0.;
+    bool moving = false;
+    juce::Component::SafePointer<juce::Component> keyboardHost;
+    juce::Point<int> pointerAtFocus;
+    void mouseMove (const juce::MouseEvent&) override;
+    void endKeyboardReveal();
+    void point (Action, double now, bool isTouch = false);
+    void focusKey (Action);
+    void advance (double now, bool reduced);
+    void updateCaption();
+    void wake (double now);
+    void timerCallback() override;
+    void visibilityChanged() override;
+    void resetMotion();
+    Action adjacent (Action, int direction) const;
     int edge = -1, brandEnd = 0, firstTool = 0;
     bool nameVisible = true, urlVisible = true, tiny = false, pin = false;
-    void activate (Action, bool secondary = false);
+    void activate (Action);
     void choose (Action);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WindowTools)
 };

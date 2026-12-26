@@ -21,6 +21,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/WindowTools.h"
 #include "source/ui/GlobalSettings.h"
+#include "source/ui/AppearancePanel.h"
 #include "source/ui/UiPrefs.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/HoverHelp.h"
@@ -6651,10 +6652,27 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         layoutTitleTools();
     }
    #endif
+    workspace->isAppearanceExportBusy = [this]
+    {
+        return isMilkdropExportBusy() || isExportVideoDialogOpen();
+    };
     workspace->onStyleStripRequested = [this] (ModuleWorkspace::StyleOrigin origin)
     {
-        if (! editorBeingDestructed)
-            showWelcome (false, false, origin == ModuleWorkspace::StyleOrigin::title);
+        if (editorBeingDestructed || workspace == nullptr) return;
+        if (origin == ModuleWorkspace::StyleOrigin::title && windowTools != nullptr)
+        {
+            if (welcome_ && welcome_->inSetup()) { welcome_->toFront (true); return; }
+            if (onboardingChooser_) { onboardingChooser_->toFront (true); return; }
+            if (workspace->isAppearanceExportBusy()) return;
+            if (globalSettings) globalSettings->dismiss();
+            if (welcome_) { workspace->finishVisualPreview(); welcome_.reset(); }
+            workspace->dismissAudioPanel();
+            ModulePanel::closeOpenControlDrawers (nullptr, {});
+            if (! appearancePanel) appearancePanel = std::make_unique<AppearancePanel> (*workspace);
+            appearancePanel->showAt (windowTools->anchor (WindowTools::appearance));
+            return;
+        }
+        showWelcome (false, false);
     };
 
     // 4.05b2) 应用级桌面/分享/创作功能入口（仅 Standalone 暴露，VST3/AU 插件宿主完全屏蔽）：
@@ -7475,6 +7493,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     stopMilkdropPresetScanThread();
 
     // 悬停提示窗口、场景引导窗口、老用户邀评条与 Steam Workshop 浮窗最先拆：避免析构中途回调到悬垂 Editor。
+    appearancePanel.reset();
     welcome_.reset();
     onboardingChooser_.reset();
     dismissTutorialOverlay();
@@ -7897,6 +7916,7 @@ void Y2KmeterAudioProcessorEditor::showWelcome (bool asSetup, bool startWithSoun
         welcome_->toFront (true);
         return;
     }
+    if (appearancePanel) appearancePanel->dismiss();
     if (asSetup) dismissTutorialOverlay();
     workspace->closePaletteForOnboarding();
     ModulePanel::closeOpenControlDrawers (nullptr, {});
@@ -8993,6 +9013,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getSteamReviewBannerBounds() 
 
 void Y2KmeterAudioProcessorEditor::dismissOnboardingChooser()
 {
+    appearancePanel.reset();
     welcome_.reset();
     onboardingChooser_.reset();
 }
@@ -14180,6 +14201,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
 
         mainWindowHiddenInTray_ = true;
         refreshTitlePlayback();
+        if (appearancePanel) appearancePanel->dismiss();
         if (globalSettings) globalSettings->dismiss();
         trayFullStandbyActive_  = fullStandby;
 
@@ -15938,6 +15960,8 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
     if (windowTools && windowTools->isVisible() && windowTools->transport.isVisible()
         && windowTools->transport.getBounds().contains (getMouseXYRelative()))
         return windowTools->transport.getTooltip();
+    if (windowTools && windowTools->isVisible() && windowTools->getComponentAt (getMouseXYRelative()) != nullptr)
+        return {};
 
     if (titleTextHovered)
         return make ("Y2Kmeter website",
@@ -16453,7 +16477,8 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   if (isMilkdropExportBusy())
       return true;
   noteUserInteraction (true);
-  if (key == juce::KeyPress::escapeKey && ((globalSettings && globalSettings->dismiss())
+  if (key == juce::KeyPress::escapeKey && ((appearancePanel && appearancePanel->dismiss())
+      || (globalSettings && globalSettings->dismiss())
       || (workspace && workspace->dismissAudioPanel()))) return true;
   // 纯仪表隐藏态：按 Esc 一键解除隐藏模式（壁纸模式下不解除壁纸纯仪表态；Standalone + VST3/AU 通用，不抢 TextEditor 或模态框）
   if (key == juce::KeyPress::escapeKey

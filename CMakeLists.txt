@@ -760,6 +760,9 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/TitlePlayback.cpp
   source/ui/WindowTools.cpp
   source/ui/GlobalSettings.cpp
+  source/ui/AppearancePanel.cpp
+  source/ui/AppearancePanel.h
+  source/ui/AppearanceLayout.h
   source/ui/ResponsiveLayoutSolver.h
   source/ui/PresetAccordionPopup.h
   source/ui/PresetAccordionPopup.cpp
@@ -2086,6 +2089,30 @@ if (MSVC)
   target_compile_options(Y2Kmeter_title_tools_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_title_tools_test COMMAND Y2Kmeter_title_tools_test)
+
+add_executable(Y2Kmeter_appearance_layout_test tests/appearance_layout_test.cpp)
+target_compile_features(Y2Kmeter_appearance_layout_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_appearance_layout_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_appearance_layout_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_appearance_layout_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_appearance_layout_test COMMAND Y2Kmeter_appearance_layout_test)
+
+add_executable(Y2Kmeter_appearance_history_test tests/appearance_history_test.cpp)
+target_compile_features(Y2Kmeter_appearance_history_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_appearance_history_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_appearance_history_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_appearance_history_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_appearance_history_test COMMAND Y2Kmeter_appearance_history_test)
 
 add_executable(Y2Kmeter_winamp_smtc_p03_test tests/winamp_smtc_p03_test.cpp)
 target_compile_features(Y2Kmeter_winamp_smtc_p03_test PRIVATE cxx_std_17)

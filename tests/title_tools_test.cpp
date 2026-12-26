@@ -7,6 +7,8 @@
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlobalSettings.h"
+#include "source/ui/AppearancePanel.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -18,8 +20,27 @@
 #include <cstring>
 #include <iostream>
 
+struct AppearancePanelTest
+{
+    static void begin (AppearancePanel& panel, juce::Component& button) { panel.beginSession (button); }
+};
+
+// Sample the actual controller without wall-clock sleeps, desktop peers,
+// changes to OS accessibility settings or synthetic global pointer movement.
+struct WindowToolsMotionTest
+{
+    using T = WindowTools;
+    static void reset (T& t) { t.resetMotion(); }
+    static void enter (T& t, T::Action a, double now, bool touch = false) { t.point (a, now, touch); }
+    static void frame (T& t, double now, bool reduce = false) { t.advance (now, reduce); }
+    static float value (T& t, T::Action a) { return t.amount[a]; }
+    static void focus (T& t, T::Action a) { t.focusKey (a); }
+    static T::Action next (T& t, T::Action a, int delta) { return t.adjacent (a, delta); }
+};
+
 namespace
 {
+    using Motion = WindowToolsMotionTest;
     using Skin = PinkXP::SkinId;
     using Track = y2k::media::SystemMediaSnapshot;
     using Editor = Y2KmeterAudioProcessorEditor;
@@ -105,7 +126,10 @@ namespace
     void checkTools()
     {
         ModuleWorkspace ws;
+        juce::Component host;
         WindowTools tools (ws);
+        host.addAndMakeVisible (tools);
+        host.setVisible (true);
         tools.transport.setListening (true);
         auto now = song();
         now.title += " / Midnight shift, extended instrumental version, alternative take";
@@ -119,7 +143,7 @@ namespace
                     buttons.emplace_back (child, child->getBounds());
             return buttons;
         };
-        int passes = 0, attempts = 0, stableLayouts = 0;
+        int passes = 0, attempts = 0, stableLayouts = 0, fixedTargets = 0;
         for (int language = 0; language < y2k::i18n::getNumLanguages(); ++language)
         {
             const auto code = y2k::i18n::getLanguage (language).code;
@@ -140,6 +164,7 @@ namespace
                             {
                                 const bool tiny = width == 240;
                                 const int right = width - PinkXP::ui (tiny || dock >= 0 ? 27 : 78);
+                                host.setSize (width, 120);
                                 tools.setSize (width, PinkXP::ui (tiny ? 26 : 30));
                                 tools.arrange (PinkXP::ui (30), right, dock, tiny, false);
                                 ++attempts;
@@ -156,6 +181,50 @@ namespace
                                            + "/" + juce::String (variant) + " width=" + juce::String (width)
                                            + " scale=" + juce::String (scale) + " dock=" + juce::String (dock));
                                 const auto withSong = buttonPositions();
+                                const auto songBounds = player.getBounds();
+                                auto stableHit = [&]
+                                {
+                                    if (player.getBounds() != songBounds) return false;
+                                    for (const auto& [button, box] : withSong)
+                                        if (button->getBounds() != box || tools.getComponentAt (box.getCentre()) != button)
+                                            return false;
+                                    return true;
+                                };
+                                using T = WindowTools;
+                                bool fixed = true;
+                                const auto first = tools.anchor (T::view).isVisible() ? T::view : T::appearance;
+                                auto key = first;
+                                for (size_t i = 0; i < withSong.size(); ++i)
+                                {
+                                    auto* button = dynamic_cast<juce::Button*> (&tools.anchor (key));
+                                    fixed = fixed && button && button->isVisible() && button->getTitle().isNotEmpty()
+                                                && button->getTooltip().isEmpty() && (key == T::view || button->getWidth() == PinkXP::ui (38));
+                                    Motion::enter (tools, key, 0.);
+                                    Motion::frame (tools, 129.);
+                                    fixed = fixed && Motion::value (tools, key) == 0.f && stableHit();
+                                    Motion::frame (tools, 200.);
+                                    fixed = fixed && Motion::value (tools, key) > 0.f && Motion::value (tools, key) < 1.f && stableHit();
+                                    Motion::frame (tools, 330.);
+                                    fixed = fixed && Motion::value (tools, key) == 1.f && stableHit();
+                                    Motion::enter (tools, T::count, 330.);
+                                    Motion::frame (tools, 419.);
+                                    fixed = fixed && Motion::value (tools, key) == 1.f;
+                                    Motion::frame (tools, 620.);
+                                    fixed = fixed && Motion::value (tools, key) == 0.f && stableHit();
+                                    Motion::focus (tools, key);
+                                    const auto next = Motion::next (tools, key, 1);
+                                    fixed = fixed && Motion::value (tools, key) == 1.f && Motion::next (tools, next, -1) == key
+                                                && stableHit();
+                                    for (auto* child : host.getChildren())
+                                        if (child != &tools && child->isVisible())
+                                            fixed = fixed && host.getLocalBounds().contains (child->getBounds())
+                                                        && ! child->getBounds().intersects (songBounds);
+                                    Motion::reset (tools);
+                                    key = next;
+                                }
+                                if (fixed && key == first) ++fixedTargets;
+                                else check (false, "Hover or focus " + code + " width=" + juce::String (width)
+                                            + " skin=" + juce::String ((int) style) + " dock=" + juce::String (dock));
                                 media().setMockSnapshotOverride (true, {});
                                 player.refresh ({});
                                 tools.arrange (PinkXP::ui (30), right, dock, tiny, false);
@@ -179,11 +248,47 @@ namespace
                "Toolbar geometry, hit areas and settings access in " + juce::String (passes) + " layouts");
         check (attempts == stableLayouts, "Same right-side buttons and bounds without a track in "
                + juce::String (stableLayouts) + " layouts");
+        check (attempts == fixedTargets, "Fixed button centres, adjacent focus and 130/90 ms dwell in "
+               + juce::String (fixedTargets) + " layouts");
 
         const int right = 1050;
         tools.setSize (1136, 30);
         tools.arrange (30, right, -1, false, false);
         const int stable = tools.toolsStart();
+        using T = WindowTools;
+        Motion::enter (tools, T::appearance, 0.);
+        Motion::enter (tools, T::backdrop, 89.);
+        Motion::frame (tools, 218.);
+        check (Motion::value (tools, T::appearance) == 0 && Motion::value (tools, T::backdrop) == 0,
+               "Sweeping across a neighbour restarts the dwell");
+        Motion::frame (tools, 219., true);
+        check (Motion::value (tools, T::backdrop) == 1, "Reduced motion keeps dwell and skips movement");
+        Motion::enter (tools, T::appearance, 400.);
+        Motion::frame (tools, 600.);
+        check (Motion::value (tools, T::backdrop) > 0 && Motion::value (tools, T::appearance) > 0,
+               "Previous key retracts while new key reveals");
+        Motion::enter (tools, T::appearance, 700., true);
+        Motion::frame (tools, 1149.);
+        const bool pendingTouch = Motion::value (tools, T::appearance) == 0.f;
+        Motion::frame (tools, 1150.);
+        check (pendingTouch && Motion::value (tools, T::appearance) == 1.f, "Long touch reveals name after 450 ms");
+        Motion::reset (tools);
+        int opens = 0;
+        ws.onStyleStripRequested = [&] (ModuleWorkspace::StyleOrigin origin)
+        {
+            if (origin == ModuleWorkspace::StyleOrigin::title) ++opens;
+        };
+        auto& look = tools.anchor (T::appearance);
+        for (const auto mods : { juce::ModifierKeys::leftButtonModifier, juce::ModifierKeys::rightButtonModifier })
+        {
+            const auto pos = look.getLocalBounds().getCentre().toFloat();
+            const auto time = juce::Time::getCurrentTime();
+            const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, mods,
+                                      0.f, 0.f, 0.f, 0.f, 0.f, &look, &look, time, pos, time, 1, false);
+            look.mouseDown (e);
+            look.mouseUp (e);
+        }
+        check (opens == 2, "Both mouse buttons open the same appearance panel exactly once without waiting");
         now.playing = false;
         media().setMockSnapshotOverride (true, now);
         tools.transport.refresh ({});
@@ -225,7 +330,7 @@ namespace
         y2k::i18n::setLanguage ("zh-CN");
         ModuleWorkspace ws;
         WindowTools tools (ws);
-        juce::Image sheet (juce::Image::ARGB, 1088, 340, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, 644, 340, true, juce::SoftwareImageType {});
         juce::Graphics proof (sheet);
         proof.fillAll (juce::Colour (0xff19151d));
         int row = 0, checked = 0;
@@ -272,7 +377,7 @@ namespace
                         // Compare the same four states with the same palette across finishes.
                         if (palette == (int) Theme::tangerinePop && action == T::appearance)
                             for (int i = 0; i < 4; ++i)
-                                proof.drawImageAt (frames[i], 730 + i * 88, y);
+                                proof.drawImageAt (frames[i], 454 + i * 46, y);
                     };
                     tools.setSize (1600, 30);
                     tools.arrange (30, 1520, -1, false, false);
@@ -286,12 +391,12 @@ namespace
                     }
                     tools.setSize (410, 30);
                     tools.arrange (30, 332, -1, false, false);
-                    x = 545;
+                    x = 255;
                     sample (T::view, x);
                     sample (T::settings, x);
                     tools.setSize (240, 26);
                     tools.arrange (30, 213, -1, true, false);
-                    x = 680;
+                    x = 395;
                     sample (T::view, x);
                 }
             }
@@ -304,6 +409,107 @@ namespace
         check (row == 9 && checked == 9 * 13 * keysPerFinish,
                juce::String (checked) + " title buttons with four distinct states and stable bounds");
         if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
+    }
+
+    void checkAppearance()
+    {
+        namespace menu = y2k::ui::skinMenu;
+        using Theme = PinkXP::ThemeId;
+        const bool wasPaired = menu::matchColours();
+        menu::setMatchColours (true);
+        selectStyle (Skin::pixelClassic, 0);
+        ModuleWorkspace ws;
+        ws.setSize (1136, 674);
+        ws.setLayoutLocked (false);
+        for (int i = 0; i < 5; ++i)
+        {
+            auto meter = std::make_unique<ModulePanel> (ModuleType::spectrum);
+            auto* panel = meter.get();
+            ws.addModule (std::move (meter));
+            panel->setBounds (8 + i % 3 * 368, 8 + i / 3 * 320, 352, 296);
+        }
+        ws.resetUndoHistory();
+        auto* first = ws.getModule (0);
+        const auto initial = first->getBounds();
+        AppearancePanel panel (ws);
+        auto key = [&] (const juce::String& id) { return findControl<juce::Button> (panel, "appearance-" + id); };
+        auto click = [&] (const juce::String& id)
+        {
+            auto* b = key (id);
+            if (! b || ! b->isVisible() || ! b->isEnabled() || ! b->onClick)
+            {
+                check (false, "Not actionable: " + id);
+                return;
+            }
+            b->onClick();
+        };
+        int pages = 0;
+        for (auto lang : { "zh-CN", "en", "zh-TW", "ja-JP", "ko-KR", "ru-RU", "es-ES", "pt-BR" })
+        {
+            y2k::i18n::setLanguage (lang);
+            AppearancePanelTest::begin (panel, ws);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto id = "page-" + juce::String (i);
+                click (id);
+                if (auto* b = key (id))
+                {
+                    auto& form = *b->getParentComponent();
+                    if (b->getToggleState() && inBounds (form, form.getWidth())) ++pages;
+                }
+                if (juce::String (lang) == "zh-CN" || juce::String (lang) == "en")
+                    save (panel, "15-appearance-" + juce::String (lang) + "-" + juce::String (i) + ".png");
+            }
+            panel.dismiss();
+        }
+        check (pages == 24, "Three pages fit all eight languages without overlaps");
+        y2k::i18n::setLanguage ("zh-CN");
+        AppearancePanelTest::begin (panel, ws);
+        const auto orange = "colour-" + juce::String ((int) Theme::tangerinePop);
+        click ("style-" + juce::String (menu::choiceId (Skin::glass, 0)));
+        click ("page-1");
+        click (orange);
+        click ("page-0");
+        click ("style-" + juce::String (menu::mercury));
+        check (PinkXP::getCurrentThemeId() == Theme::tangerinePop && menu::currentChoice() == menu::mercury
+               && ! menu::matchColours(), "Manual colour survives a style change on another page");
+        click ("match");
+        check (menu::matchColours() && PinkXP::getCurrentThemeId() != Theme::tangerinePop, "Match takes effect immediately");
+        click ("page-2");
+        click ("arrange-2");
+        check (first->getBounds() != initial && ! ws.canUndo(), "Preview rearranges existing panels without a history entry");
+        click ("original");
+        check (first->getBounds() == initial && menu::currentChoice() == menu::mercury, "Reset arrangement leaves the style alone");
+        click ("arrange-4");
+        if (auto* hold = key ("preview"))
+        {
+            hold->setState (juce::Button::buttonDown);
+            check (panel.getAlpha() == 0.f, "Hold hides the entire panel");
+            hold->setState (juce::Button::buttonNormal);
+            check (panel.getAlpha() == 1.f, "Release restores panel");
+        }
+        check (panel.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey))
+               && first->getBounds() == initial && PinkXP::getCurrentSkin() == Skin::pixelClassic && ! ws.canUndo(),
+               "Escape rolls back all pages");
+        AppearancePanelTest::begin (panel, ws);
+        click ("style-" + juce::String (menu::choiceId (Skin::glass, 0)));
+        click ("page-1");
+        click (orange);
+        click ("page-2");
+        click ("arrange-2");
+        save (panel, "16-appearance-glass-orange.png");
+        click ("apply");
+        const auto applied = first->getBounds();
+        check (ws.getUndoDepth() == 1 && applied != initial && ws.undo() && first->getBounds() == initial
+               && PinkXP::getCurrentSkin() == Skin::pixelClassic && ws.redo() && first->getBounds() == applied
+               && PinkXP::getCurrentThemeId() == Theme::tangerinePop && PinkXP::getCurrentSkin() == Skin::glass,
+               "Apply, undo and redo restore the full selection");
+        ws.setLayoutLocked (true);
+        AppearancePanelTest::begin (panel, ws);
+        click ("page-2");
+        check (key ("arrange-1") && ! key ("arrange-1")->isEnabled(), "Locked layout disables reflow");
+        click ("cancel");
+        menu::setMatchColours (wasPaired);
     }
 
     void checkSettings()
@@ -443,16 +649,21 @@ namespace
         check (frames > 0 && ! listeners.empty() && hub.getLatestInputRmsDb() > -48.0f, "In-memory signal delivered");
     }
 
-    void saveTitleBars (Editor& editor, WindowTools& tools)
+    void saveTitleBars (Editor& editor, WindowTools& tools, Processor& processor)
     {
         if (output == juce::File {}) return;
         y2k::i18n::setLanguage ("zh-CN");
         const int w = editor.getWidth(), h = tools.getHeight(), gap = 8;
         juce::Image sheet (juce::Image::ARGB, w, 9 * h + 8 * gap, true, juce::SoftwareImageType {});
+        const auto stripWidth = PinkXP::ui (6 * 38) + 2 * gap;
+        auto image = [&] (int width) { return juce::Image (juce::Image::ARGB, width, sheet.getHeight(),
+                                                           true, juce::SoftwareImageType {}); };
+        auto expanded = image (w), motion = image (stripWidth * 5 + 4 * gap), orange = image (motion.getWidth());
+        const double durations[] { 144., 118., 156., 162., 190., 112., 176., 154., 180. };
         int row = 0;
         {
-            juce::Graphics g (sheet);
-            g.fillAll (juce::Colour (0xff19151d));
+            juce::Graphics g (sheet), expandedG (expanded), motionG (motion), orangeG (orange);
+            for (auto* page : { &g, &expandedG, &motionG, &orangeG }) page->fillAll (juce::Colour (0xff19151d));
             for (auto style : { Skin::pixelClassic, Skin::pinkXP, Skin::chrome, Skin::modern,
                                 Skin::glass, Skin::neon, Skin::crt })
             {
@@ -466,15 +677,66 @@ namespace
                            && inBounds (tools, w), "Full title strip " + juce::String (row + 1));
                     // Clip the real editor, including its brand and native window
                     // actions painted outside the child WindowTools component.
-                    juce::Graphics::ScopedSaveState saved (g);
-                    g.setOrigin (0, row++ * (h + gap));
-                    g.reduceClipRegion (0, 0, w, h);
-                    editor.paintEntireComponent (g, true);
+                    auto capture = [&] (juce::Graphics& page, int column = -1)
+                    {
+                        const int start = column < 0 ? 0 : tools.toolsStart() - gap;
+                        const int left = column < 0 ? 0 : column * (stripWidth + gap);
+                        juce::Graphics::ScopedSaveState saved (page);
+                        page.setOrigin (left - start, row * (h + gap));
+                        page.reduceClipRegion (start, 0, column < 0 ? w : stripWidth, h);
+                        editor.paintEntireComponent (page, true);
+                    };
+                    using T = WindowTools;
+                    Motion::reset (tools);
+                    capture (g);
+                    auto action = (T::Action) (row % 6);
+                   #if ! JUCE_WINDOWS
+                    if (action == T::stick || action == T::wallpaper) action = T::settings;
+                   #endif
+                    Motion::focus (tools, action);
+                    capture (expandedG);
+                    for (auto* page : { &motionG, &orangeG })
+                    {
+                        Motion::reset (tools);
+                        if (page == &orangeG)
+                        {
+                            PinkXP::applyTheme (PinkXP::ThemeId::tangerinePop);
+                            editor.resized();
+                        }
+                        const auto before = tools.anchor (T::appearance).getBounds();
+                        capture (*page, 0);
+                        Motion::enter (tools, T::appearance, 0.);
+                        int x = 1;
+                        for (const double position : { .27, .52, .79, 1. })
+                        {
+                            Motion::frame (tools, 130. + durations[row] * position);
+                            capture (*page, x++);
+                        }
+                        check (Motion::value (tools, T::appearance) == 1.f
+                               && tools.anchor (T::appearance).getBounds() == before, "Timed native finish " + juce::String (row + 1));
+                        Motion::reset (tools);
+                    }
+                    ++row;
                 }
             }
         }
         check (row == 9, "Nine complete title bars");
         saveImage (sheet, "08-title-bars.png");
+        saveImage (motion, "10-title-motion.png");
+        saveImage (orange, "11-title-motion-orange.png");
+        saveImage (expanded, "12-title-expanded.png");
+        y2k::i18n::setLanguage ("en");
+        selectStyle (Skin::chrome, 0);
+        editor.resized();
+        Motion::focus (tools, WindowTools::appearance);
+        save (editor, "13-title-english.png");
+        Motion::reset (tools);
+        populateMeters (editor, processor, 360, 640);
+        tools.transport.refresh ({});
+        editor.resized();
+        Motion::focus (tools, WindowTools::settings);
+        save (editor, "14-title-narrow-english.png");
+        Motion::reset (tools);
     }
 
     void checkEditor (bool plugin)
@@ -525,7 +787,7 @@ namespace
             y2k::i18n::setLanguage ("en");
             selectStyle (Skin::chrome, 0);
             capture (1136, 704, "01-main-en.png");
-            saveTitleBars (*editor, *tools);
+            saveTitleBars (*editor, *tools, *processor);
         }
         check (! editor->isOnDesktop(), "No editor desktop peer");
         editor.reset();
@@ -557,6 +819,7 @@ int main (int argc, char** argv)
     checkTools();
     checkToolFinishes();
     checkSettings();
+    checkAppearance();
     checkEditor (false);
     checkEditor (true);
     check (! media().isBackendRunning() && media().getActiveConsumerCount() == 0, "No live media backend or leaked consumers");

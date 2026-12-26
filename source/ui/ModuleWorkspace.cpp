@@ -34,6 +34,7 @@
 #include "source/standalone/AppAudioTargets.h"
 #include <cmath>
 #include <functional>
+#include <map>
 #include <unordered_map>
 
 // ==========================================================
@@ -728,8 +729,13 @@ public:
 
     void appearanceChanged()
     {
-        if (! applyingStyle_ && visit_ && ! canRestoreStyle())
+        if (owner_.appearancePreview_ == nullptr && ! applyingStyle_ && visit_ && ! canRestoreStyle())
             owner_.discardStyleVisit();
+    }
+
+    void resumeAfterCancelledPreview() noexcept
+    {
+        if (visit_) displayedEdit_ = PinkXP::getStyleEditGeneration();
     }
 
     void setContent (Mode mode, const juce::String& name, const juce::String& token)
@@ -1320,11 +1326,7 @@ ModuleWorkspace::ModuleWorkspace()
             palettePanel->dismiss();
             return;
         }
-        ensurePalettePanel();
-        if (palettePanel == nullptr)
-            return;
-        palettePanel->show();
-        updatePalettePanelPlacement();
+        openPaletteForOnboarding();
     };
 
     // 底部工具栏中部：音频信号源下拉（默认只放一个占位项 "System Output (Loopback)"，
@@ -2505,6 +2507,8 @@ bool ModuleWorkspace::isPalettePanelShowing() const noexcept
 
 void ModuleWorkspace::dismissTransientOverlays()
 {
+    if (appearancePreview_ != nullptr)
+        closePaletteForOnboarding();
     if (palettePanel != nullptr)
     {
         if (palettePanel->isFloating())
@@ -6081,6 +6085,7 @@ void ModuleWorkspace::openPaletteForOnboarding()
     ensurePalettePanel();
     if (palettePanel == nullptr)
         return;
+    palettePanel->useAppearanceHistory (appearancePreview_ != nullptr);
     palettePanel->show();
     updatePalettePanelPlacement();
 }
@@ -7105,7 +7110,7 @@ void ModuleWorkspace::clearDragPreview()
 void ModuleWorkspace::notifyLayoutChanged()
 {
     // 批量恢复期间静默，避免反复回写 Processor 中间态
-    if (suspendNotifications) return;
+    if (suspendNotifications || appearancePreview_ != nullptr) return;
 
     // P4：短时间内多次 notify 仅保留 1 次真正派发。
     //   · 首次调用立即 startTimer(16)；后续调用会 restart 同一个计时器
@@ -9996,6 +10001,109 @@ namespace
     }
 }
 
+// Keep global appearance and docked geometry separate from the layout tree.
+// A preview never owns the audio source, module parameters, stickers or z-order.
+struct ModuleWorkspace::AppearanceSnapshot
+{
+    PinkXP::SkinId skin = PinkXP::getCurrentSkin();
+    int pixel = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    int metal = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+    bool match = y2k::ui::skinMenu::matchColours();
+    bool followIcon = PinkXP::followsThemeIcon();
+    PalettePanel::SavedPalette palette = PalettePanel::currentPalette();
+    std::map<std::pair<juce::String, ModuleType>, juce::Rectangle<int>> bounds;
+
+    explicit AppearanceSnapshot (const ModuleWorkspace& ws)
+    {
+        for (auto* panel : ws.modules)
+            if (panel != nullptr)
+                bounds.emplace (std::make_pair (panel->getModuleId(), panel->getModuleType()), panel->getBounds());
+    }
+
+    bool sameVisuals (const AppearanceSnapshot& other) const
+    {
+        return skin == other.skin && pixel == other.pixel && metal == other.metal
+            && match == other.match && followIcon == other.followIcon
+            && PalettePanel::samePalette (palette, other.palette);
+    }
+};
+
+void ModuleWorkspace::beginAppearancePreview()
+{
+    if (appearancePreview_ != nullptr) return;
+    closePaletteForOnboarding();
+    flushPendingWheelResizeUndo();
+    flushPendingLayoutChange();
+    if (presetRestoreBanner_ != nullptr) presetRestoreBanner_->appearanceChanged();
+    hidePresetRestoreBanner();
+    appearancePreview_ = std::make_shared<AppearanceSnapshot> (*this);
+}
+
+void ModuleWorkspace::restoreAppearance (const AppearanceSnapshot& state, bool restoreArrangement)
+{
+    const juce::ScopedValueSetter<bool> suspendNotif (suspendNotifications, true);
+    const juce::ScopedValueSetter<bool> suspendUndo (undoSuspended_, true);
+    namespace menu = y2k::ui::skinMenu;
+    if (menu::matchColours() != state.match) menu::setMatchColours (state.match);
+    PinkXP::restoreSkin (state.skin, state.pixel, state.metal);
+    if (! PalettePanel::samePalette (state.palette, PalettePanel::currentPalette()))
+        PalettePanel::restorePalette (state.palette, false);
+    if (PinkXP::followsThemeIcon() != state.followIcon)
+        PinkXP::setFollowsThemeIcon (state.followIcon);
+
+    if (! restoreArrangement) return;
+    for (auto* panel : modules)
+    {
+        if (panel == nullptr) continue;
+        const auto it = state.bounds.find ({ panel->getModuleId(), panel->getModuleType() });
+        if (it != state.bounds.end() && panel->getBounds() != it->second)
+            panel->setBounds (it->second);
+    }
+    captureResizeReference();
+    ModulePanel::relayoutOpenControlDrawers();
+    syncUndoBaseline();
+    repaint();
+}
+
+void ModuleWorkspace::endAppearancePreview (bool commit)
+{
+    if (appearancePreview_ == nullptr) return;
+    // Dismiss flushes the last high-resolution colour update from a live drag.
+    closePaletteForOnboarding();
+    if (palettePanel != nullptr) palettePanel->useAppearanceHistory (false);
+    const auto before = appearancePreview_;
+    const auto after = std::make_shared<AppearanceSnapshot> (*this);
+    const bool moved = before->bounds != after->bounds;
+    const bool changed = moved || ! before->sameVisuals (*after);
+    if (! commit || ! changed)
+    {
+        if (changed) restoreAppearance (*before, moved);
+        // A cancelled preview must not consume a previous footer-strip restore.
+        if (presetRestoreBanner_ != nullptr) presetRestoreBanner_->resumeAfterCancelledPreview();
+        appearancePreview_.reset();
+        return;
+    }
+
+    appearancePreview_.reset();
+    discardStyleVisit();
+    UndoEntry entry;
+    entry.beforeAppearance = before;
+    entry.afterAppearance = after;
+    entry.description = "Appearance";
+    entry.structural = moved;
+    entry.timestampMs = juce::Time::getMillisecondCounter();
+    undoStack_.push_back (std::move (entry));
+    if (undoStack_.size() > kMaxUndoSteps) undoStack_.erase (undoStack_.begin());
+    redoStack_.clear();
+    if (moved)
+    {
+        setActiveLayoutPresetId (-1);
+        if (onUserEditedLayout) onUserEditedLayout();
+        syncUndoBaseline();
+        finishArrangementChange();
+    }
+}
+
 void ModuleWorkspace::resetUndoHistory()
 {
     undoStack_.clear();
@@ -10077,7 +10185,7 @@ void ModuleWorkspace::recordUndoStep (const juce::ValueTree& before,
                                       const juce::String& targetModuleId,
                                       const juce::String& targetFocusHint)
 {
-    if (undoSuspended_ || suspendNotifications)
+    if (undoSuspended_ || suspendNotifications || appearancePreview_ != nullptr)
         return;
 
     if (! before.isValid() || ! after.isValid())
@@ -10163,7 +10271,7 @@ void ModuleWorkspace::commitUndoFromBaseline (const juce::String& description,
 {
     if (wheelResizeUndoPending_)
         flushPendingWheelResizeUndo();
-    if (undoSuspended_ || suspendNotifications)
+    if (undoSuspended_ || suspendNotifications || appearancePreview_ != nullptr)
         return;
 
     const auto after = saveLayoutTree();
@@ -10442,6 +10550,7 @@ void ModuleWorkspace::revealUndoTarget (const UndoEntry& entry)
 
 bool ModuleWorkspace::undo()
 {
+    if (appearancePreview_ != nullptr) return false;
     flushPendingWheelResizeUndo();
     if (undoStack_.empty())
     {
@@ -10466,19 +10575,26 @@ bool ModuleWorkspace::undo()
         onRestoreHostWindowState (entry.beforeWindowState);
     }
 
-    restoreSnapshotInPlace (entry.beforeTree);
-    revealUndoTarget (entry);
+    if (entry.beforeAppearance != nullptr)
+        restoreAppearance (*entry.beforeAppearance, entry.structural);
+    else
+    {
+        restoreSnapshotInPlace (entry.beforeTree);
+        revealUndoTarget (entry);
+    }
     redoStack_.push_back (entry);
     if (redoStack_.size() > kMaxUndoSteps)
         redoStack_.erase (redoStack_.begin());
 
-    notifyLayoutChanged();
+    if (entry.beforeAppearance == nullptr || entry.structural)
+        notifyLayoutChanged();
     showStatusToast (y2k::trf ("Undo: {0}", y2k::tr (entry.description)));
     return true;
 }
 
 bool ModuleWorkspace::redo()
 {
+    if (appearancePreview_ != nullptr) return false;
     flushPendingWheelResizeUndo();
     if (redoStack_.empty())
     {
@@ -10502,13 +10618,19 @@ bool ModuleWorkspace::redo()
         onRestoreHostWindowState (entry.afterWindowState);
     }
 
-    restoreSnapshotInPlace (entry.afterTree);
-    revealUndoTarget (entry);
+    if (entry.afterAppearance != nullptr)
+        restoreAppearance (*entry.afterAppearance, entry.structural);
+    else
+    {
+        restoreSnapshotInPlace (entry.afterTree);
+        revealUndoTarget (entry);
+    }
     undoStack_.push_back (entry);
     if (undoStack_.size() > kMaxUndoSteps)
         undoStack_.erase (undoStack_.begin());
 
-    notifyLayoutChanged();
+    if (entry.afterAppearance == nullptr || entry.structural)
+        notifyLayoutChanged();
     showStatusToast (y2k::trf ("Redo: {0}", y2k::tr (entry.description)));
     return true;
 }
@@ -10753,6 +10875,7 @@ void ModuleWorkspace::presentRestoreBanner (int timeoutMs)
 
 bool ModuleWorkspace::selectVisualStyle (int menuItemId)
 {
+    if (appearancePreview_ != nullptr) return previewVisualStyle (menuItemId);
     if (menuItemId == y2k::ui::skinMenu::restoreStyleItem)
         return presetRestoreBanner_ != nullptr && presetRestoreBanner_->restoreStyle();
     if (minimalMode_ || menuItemId == y2k::ui::skinMenu::matchColoursItem)
@@ -10767,6 +10890,17 @@ void ModuleWorkspace::showStyleOptions (juce::Component& previewButton)
 
 bool ModuleWorkspace::previewVisualStyle (int menuItemId)
 {
+    if (appearancePreview_ != nullptr)
+    {
+        namespace menu = y2k::ui::skinMenu;
+        // This session already owns the full palette snapshot. Do not push
+        // individual preview clicks onto the global palette or strip history.
+        const bool refreshPair = menuItemId == menu::currentChoice() || menuItemId == menu::matchColoursItem;
+        bool alreadySaved = true;
+        if (! menu::applyChoice (menuItemId, &alreadySaved)) return false;
+        if (refreshPair && menu::matchColours()) PinkXP::applyMatchingSkinPalette();
+        return true;
+    }
     if (menuItemId == y2k::ui::skinMenu::restoreStyleItem)
         return selectVisualStyle (menuItemId);
     return ensureRestoreBanner().chooseStyle (menuItemId, true);
@@ -10774,18 +10908,30 @@ bool ModuleWorkspace::previewVisualStyle (int menuItemId)
 
 bool ModuleWorkspace::previewVisualPalette (PinkXP::ThemeId id)
 {
+    if (appearancePreview_ != nullptr)
+    {
+        if (id == PinkXP::ThemeId::custom || y2kpal::findBuiltinPresetSpec ((int) id) == nullptr)
+            return false;
+        y2k::ui::skinMenu::setMatchColours (false);
+        if (id != PinkXP::getCurrentThemeId())
+        {
+            PinkXP::restorePresetDecor (id, -1, PinkXP::getCurrentThemeSpec().titleIcon);
+            PinkXP::applyTheme (id);
+        }
+        return true;
+    }
     return ensureRestoreBanner().previewPalette (id);
 }
 
 void ModuleWorkspace::finishVisualPreview()
 {
-    if (presetRestoreBanner_ != nullptr)
+    if (appearancePreview_ == nullptr && presetRestoreBanner_ != nullptr)
         presetRestoreBanner_->finishPreview();
 }
 
 bool ModuleWorkspace::canRestoreVisualStyle() const noexcept
 {
-    return presetRestoreBanner_ != nullptr && presetRestoreBanner_->canRestoreStyle();
+    return appearancePreview_ == nullptr && presetRestoreBanner_ != nullptr && presetRestoreBanner_->canRestoreStyle();
 }
 
 void ModuleWorkspace::discardStyleVisit() noexcept

@@ -16,6 +16,7 @@
 class ModuleWorkspace;
 class WindowTools;
 class GlobalSettings;
+class AppearancePanel;
 class ModulePanel;
 namespace PinkXP::Metal { class Glint; }
 enum class ModuleType;
@@ -834,6 +835,7 @@ private:
     std::unique_ptr<ModuleWorkspace> workspace;
     std::unique_ptr<WindowTools> windowTools;
     std::unique_ptr<GlobalSettings> globalSettings;
+    std::unique_ptr<AppearancePanel> appearancePanel;
     bool showTitleTrack = false, brandPressed = false;
     juce::uint32 lastTitlePoll = 0;
     void layoutTitleTools();
