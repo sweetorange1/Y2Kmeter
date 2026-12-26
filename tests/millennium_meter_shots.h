@@ -42,6 +42,16 @@ namespace y2k::test
         vu.setParamValue ("barDialStyle", 0);
         vu.setParamValue ("channels", 1);
         vu.setParamValue ("scaleRange", 2);
+        const auto legacy = vu.saveModuleSpecificState();
+        vu.setParamText ("vcdLineL", "  AUDIO TEST  ");
+        vu.setParamText ("vcdLineR", juce::String::fromUTF8 ("左右声道"));
+        const auto custom = vu.saveModuleSpecificState();
+        vu.restoreModuleSpecificState (legacy);
+        if (vu.getParamText ("vcdLineL").isNotEmpty() || vu.getParamText ("vcdLineR").isNotEmpty()) return 1;
+        vu.restoreModuleSpecificState (custom);
+        if (vu.getParamText ("vcdLineL") != "AUDIO TEST"
+            || vu.getParamText ("vcdLineR") != juce::String::fromUTF8 ("左右声道")) return 1;
+        vu.restoreModuleSpecificState (legacy);
         spectrum.setFloorDb (-72.0f);
         spectrum.setFillStyle (SpectrumModule::FillStyle::energy);
         auto paint = [&]

@@ -10,6 +10,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -1315,6 +1316,9 @@ namespace
         const bool  round = (rad > 0.5f);
         const float fa    = pal.surface.getFloatAlpha();
 
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::Millennium::drawKey (g, bounds, pal.surface, PinkXP::Millennium::Relief::raised);
+
         switch (tok.frameStyle)
         {
             case PinkXP::FrameStyle::machinedChrome:
@@ -1454,6 +1458,15 @@ namespace
             return;
         }
 
+        if (PinkXP::Millennium::enabled())
+        {
+            if (heavyBorderOnPixel)
+                PinkXP::Millennium::drawFrame (g, bounds, pal.cardFill, PinkXP::Millennium::Relief::raised);
+            else
+                PinkXP::Millennium::drawKey (g, bounds, pal.cardFill, PinkXP::Millennium::Relief::recessed);
+            return;
+        }
+
         const auto& tok = PinkXP::getSkinTokens();
         if (tok.frameStyle == PinkXP::FrameStyle::pixelBevel)
         {
@@ -1514,6 +1527,14 @@ namespace
         juce::Graphics::ScopedSaveState ss (g);
         const auto& tok = PinkXP::getSkinTokens();
         const auto  rf  = spineRc.toFloat();
+
+        if (PinkXP::Millennium::enabled())
+        {
+            for (int y = spineRc.getY(); y < spineRc.getBottom(); y += 9)
+                PinkXP::Millennium::drawCell (g, spineRc.withY (y).withHeight (juce::jmin (8, spineRc.getBottom() - y)),
+                                              y == spineRc.getY() ? pal.accent2 : pal.accent, true);
+            return;
+        }
 
         switch (tok.frameStyle)
         {
@@ -1835,6 +1856,10 @@ namespace
         const float rad   = resolvedBadgeRadius (strip);
         const bool  round = (rad > 0.5f);
 
+        if (PinkXP::Millennium::enabled())
+            return PinkXP::Millennium::drawKey (g, strip, baseFill, accentStyle
+                ? PinkXP::Millennium::Relief::raised : PinkXP::Millennium::Relief::recessed);
+
         switch (tok.frameStyle)
         {
             case PinkXP::FrameStyle::machinedChrome:
@@ -2132,6 +2157,10 @@ namespace
         if (! overlayMode && ! PinkXP::getSkinTokens().isChromaKey)
         {
             PinkXP::Craft::drawBadgePill (g, rc, bg, border);
+        }
+        else if (PinkXP::Millennium::enabled())
+        {
+            PinkXP::Millennium::drawKey (g, rc, bg, PinkXP::Millennium::Relief::raised);
         }
         else
         {

@@ -546,6 +546,7 @@ juce::Colour VuMeterModule::vuAlertColour() const noexcept
 
 void VuMeterModule::invalidateCaches() noexcept
 {
+    karaokeMasks_ = {};
     staticDialPlate_         = {};
     staticDialContent_       = {};
     staticDialScale_         = 0.0f;
@@ -1409,6 +1410,47 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
 // ==========================================================
 // 持久化（含旧版 dialStyle/needleStyle 存档无缝迁移）
 // ==========================================================
+namespace
+{
+    constexpr int karaokeLimit = 16;
+    constexpr const char* karaokeIds[] = { "vcdLineL", "vcdLineR" };
+
+    const juce::String& defaultKaraokeText (int channel)
+    {
+        static const juce::String lines[] {
+            juce::String::fromUTF8 ("把音量调到刚刚好"),
+            juce::String::fromUTF8 ("让低音穿过整条街")
+        };
+        return lines[channel];
+    }
+
+    juce::String cleanKaraokeText (const juce::String& input)
+    {
+        return input.substring (0, karaokeLimit).replaceCharacters ("\t\n\r", "   ").trim();
+    }
+}
+
+juce::String VuMeterModule::getParamText (const juce::String& id) const
+{
+    for (size_t i = 0; i < karaokeText_.size(); ++i)
+        if (id == karaokeIds[i]) return karaokeText_[i];
+    return {};
+}
+
+void VuMeterModule::setParamText (const juce::String& id, const juce::String& text)
+{
+    for (size_t i = 0; i < karaokeText_.size(); ++i)
+    {
+        if (id != karaokeIds[i]) continue;
+        const auto cleaned = cleanKaraokeText (text);
+        if (cleaned == karaokeText_[i]) return;
+        karaokeText_[i] = cleaned;
+        invalidateCaches();
+        repaint();
+        return;
+    }
+}
+
 juce::ValueTree VuMeterModule::saveModuleSpecificState() const
 {
     juce::ValueTree s ("state");
@@ -1431,6 +1473,9 @@ juce::ValueTree VuMeterModule::saveModuleSpecificState() const
     s.setProperty ("trimDb",          (double) trimDb,        nullptr);
     s.setProperty ("scaleRange",      (int) scaleRange_,      nullptr);
     s.setProperty ("warnDb",          (double) warnDbfs,      nullptr);
+    for (size_t i = 0; i < karaokeText_.size(); ++i)
+        if (karaokeText_[i].isNotEmpty())
+            s.setProperty (karaokeIds[i], karaokeText_[i], nullptr);
     return s;
 }
 
@@ -1517,6 +1562,10 @@ void VuMeterModule::restoreModuleSpecificState (const juce::ValueTree& state)
         scaleRange_ = (ScaleRange) juce::jlimit (0, 3, (int) state.getProperty ("scaleRange"));
     if (state.hasProperty ("warnDb"))
         warnDbfs = juce::jlimit (-6.0f, 0.0f, (float) (double) state.getProperty ("warnDb"));
+    // Old presets have no caption properties. Never carry text over from a
+    // previously open project, or write default copy to otherwise unchanged XML.
+    for (size_t i = 0; i < karaokeText_.size(); ++i)
+        karaokeText_[i] = cleanKaraokeText (state.getProperty (karaokeIds[i]).toString());
 
     invalidateCaches();
     settledSilent_ = false;
@@ -1534,6 +1583,17 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Needle", "Bar" },
         "Switch between analog swinging-needle VU dials and modern horizontal bar meters.")
         .in ("Style"));
+    for (int i = 0; i < 2; ++i)
+        out.push_back (ParamDef::text (karaokeIds[i], i == 0 ? "KARAOKE L" : "KARAOKE R",
+                                       defaultKaraokeText (i), karaokeLimit)
+            .in ("Style").when ([this, i]
+            {
+                return PinkXP::getCurrentSkin() == PinkXP::SkinId::midnightVCD
+                    && meterType_ == MeterType::bar
+                    && (barDialStyle_ == BarDialStyle::ledBlocks
+                        || (barDialStyle_ == BarDialStyle::studioBar && barFinish_ == BarFinish::smooth))
+                    && (isStereoMode() || (i == 1) == (channelMode_ == ChannelMode::right));
+            }));
     out.push_back (ParamDef::choice ("needleDialStyle", "Dial style",
         { "Studio", "Vintage", "Dual arc", "Retro warm" },
         "Studio: classic 180-degree semicircle dial. "

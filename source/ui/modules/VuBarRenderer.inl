@@ -1313,24 +1313,39 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
 
         if (lyrics)
         {
-            // Each glyph occupies exactly 1/8 of the calibrated span. Both the
-            // subtitle wipe and its underline terminate at the actual RMS value.
-            static const juce::String lines[] {
-                juce::String::fromUTF8 ("把音量调到刚刚好"),
-                juce::String::fromUTF8 ("让低音穿过整条街")
-            };
+            // Cache raw (untranslated) subtitle glyphs as a tintable alpha mask.
+            // Text and underline share the exact, unquantised RMS endpoint.
+            const int channel = rightChannel ? 1 : 0;
+            const auto& line = karaokeText_[channel].isEmpty() ? defaultKaraokeText (channel) : karaokeText_[channel];
+            auto& mask = karaokeMasks_[channel];
+            const int labelH = trackH - 3;
+            const float scale = juce::jlimit (1.f, 4.f, g.getInternalContext().getPhysicalPixelScaleFactor());
+            const int maskW = juce::roundToInt (width * scale);
+            const int maskH = juce::roundToInt (labelH * scale);
+            if (mask.getWidth() != maskW || mask.getHeight() != maskH)
+            {
+                mask = juce::Image (juce::Image::ARGB, maskW, maskH, true, juce::SoftwareImageType {});
+                juce::Graphics glyphs (mask);
+                const int length = line.length();
+                const bool ascii = line.getNumBytesAsUTF8() == (size_t) length;
+                const bool fallback = ! ascii && ! y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
+                const float size = juce::jmin ((float) maskH, maskW * (ascii ? 1.24f : 1.0f) / length);
+                const auto font = fallback ? PinkXP::getNoteFont (size) : PinkXP::getAxisFont (size);
+                glyphs.setFont (font.withHeight (size));
+                glyphs.setColour (juce::Colours::white);
+                for (int j = 0; j < length; ++j)
+                {
+                    const int start = j * maskW / length;
+                    glyphs.drawFittedText (line.substring (j, j + 1), start, 0,
+                                          (j + 1) * maskW / length - start, maskH,
+                                          juce::Justification::centred, 1, 0.55f);
+                }
+            }
             const int lineY = track.getBottom() - 2;
             auto letters = [&] (juce::Colour colour, int shift)
             {
-                const float size = juce::jmin (0.97f * (trackH - 3), (float) width / 8.0f);
-                for (int j = 0; j < 8; ++j)
-                {
-                    const int x = left + j * width / 8;
-                    const int cellW = left + (j + 1) * width / 8 - x;
-                    PinkXP::drawCachedText (g, lines[rightChannel ? 1 : 0].substring (j, j + 1),
-                        Box (x + shift, y + shift, cellW, trackH - 3), juce::Justification::centred,
-                        size, juce::Font::plain, colour, true);
-                }
+                g.setColour (colour);
+                g.drawImage (mask, left + shift, y + shift, width, labelH, 0, 0, maskW, maskH, true);
             };
             if (paper)
             {

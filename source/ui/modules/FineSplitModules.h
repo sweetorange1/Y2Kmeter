@@ -68,6 +68,8 @@ public:
     void   buildParamDefs (std::vector<ParamDef>& out) const override;
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
+    juce::String getParamText (const juce::String& id) const override;
+    void setParamText (const juce::String& id, const juce::String& text) override;
 
     // ---- Toybox：迪斯科灯 + 指针虚影（支持单表/双表）+ 5 种横向条形专属互动 ----
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
@@ -97,6 +99,8 @@ private:
     BarDensity      barDensity_      = BarDensity::medium;
     BarFinish       barFinish_       = BarFinish::smooth;
     ChannelMode     channelMode_     = ChannelMode::mono;
+    std::array<juce::String, 2> karaokeText_;
+    mutable std::array<juce::Image, 2> karaokeMasks_;
     ScaleRange      scaleRange_      = ScaleRange::r36; // -36..+3 dB
     bool            showLed          = true;
     bool            showReadout_     = true;

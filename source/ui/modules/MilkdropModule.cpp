@@ -23,6 +23,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/Millennium.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/MilkdropPresetTags.h"
 #include "source/ui/MilkdropMacPresets.h"
@@ -7156,6 +7157,16 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel   = milkdropHudAccent();
         const auto hudTitle = milkdropHudTitleAccent();
+        if (PinkXP::Millennium::enabled())
+        {
+            // MilkDrop presets can be full-white. Keep the overlay's fixed
+            // white labels on a dark, palette-tinted face, including light LCDs.
+            const auto face = juce::Colours::black.interpolatedWith (PinkXP::content, 0.22f);
+            PinkXP::Millennium::drawKey (g, r, face, PinkXP::Millennium::Relief::raised);
+            g.setColour (hudSel);
+            g.fillRect (r.withHeight (2).withWidth (juce::jmin (r.getWidth(), isTopBar ? 42 : 24)));
+            return;
+        }
         if (PinkXP::Paper::enabled())
         {
             g.setColour (paperConsole().withAlpha (.96f));
@@ -7318,6 +7329,16 @@ namespace
         const auto& t = PinkXP::getSkinTokens();
         const auto hudSel     = milkdropHudAccent();
         const bool lowLumSel  = (milkdropRelativeLuminance (PinkXP::sel) < 0.35f);
+        if (PinkXP::Millennium::enabled())
+        {
+            const auto base = PinkXP::face;
+            const auto key = PinkXP::Millennium::edgeInk (base);
+            const auto face = accentAlert ? PinkXP::danger : pressed || active ? key
+                            : hovered ? base.interpolatedWith (key, 0.22f) : base;
+            PinkXP::Millennium::drawKey (g, r, face, pressed || active
+                ? PinkXP::Millennium::Relief::pressed : PinkXP::Millennium::Relief::raised);
+            return PinkXP::readableInkOn (face).withAlpha (muted ? 0.68f : 1.0f);
+        }
         if (PinkXP::Paper::enabled())
         {
             const auto accent = accentAlert ? juce::Colour (0xffe64939) : PinkXP::Paper::accent();
@@ -7648,6 +7669,23 @@ namespace
         const int fillLeft = bipolar ? juce::jmin (neutralX, valueX) : sliderBounds.getX();
         const int fillW    = bipolar ? juce::jmax (1, std::abs (valueX - neutralX))
                                      : juce::jmax (0, valueX - sliderBounds.getX());
+
+        if (PinkXP::Millennium::enabled())
+        {
+            const auto base = PinkXP::content;
+            const auto ink = PinkXP::Craft::readableAccentOn (fillCol, base, 3.0f);
+            PinkXP::Millennium::drawKey (g, sliderBounds, base, PinkXP::Millennium::Relief::recessed);
+            const auto inner = sliderBounds.reduced (1);
+            if (inner.isEmpty()) return;
+            if (fillW > 0)
+                PinkXP::Millennium::drawCell (g, inner.getIntersection (inner.withX (fillLeft).withWidth (fillW)), ink, true);
+            g.setColour (PinkXP::readableInkOn (base));
+            if (bipolar && sliderBounds.contains (neutralX, sliderBounds.getCentreY()))
+                g.fillRect (neutralX, sliderBounds.getY(), 1, sliderBounds.getHeight());
+            const int thumb = juce::jmin (sliderBounds.getWidth(), dragging ? 5 : 3);
+            g.fillRect (sliderBounds.withWidth (thumb).withX (valueX - thumb / 2).constrainedWithin (sliderBounds));
+            return;
+        }
 
         const bool smooth = (t.frameStyle == PinkXP::FrameStyle::modernStudio
                              || t.frameStyle == PinkXP::FrameStyle::frostedGlass);

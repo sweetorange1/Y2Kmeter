@@ -3681,7 +3681,8 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
                     PinkXP::drawCachedText (g, channelTag, tagI, juce::Justification::centred,
                                             isCrt ? 7.8f : 8.5f, juce::Font::bold, PinkXP::readableInkOn (tagBg), true);
                 }
-                else if (PinkXP::usesPixelBevel (PinkXP::getCurrentSkin()))
+                else if (PinkXP::usesPixelBevel (PinkXP::getCurrentSkin())
+                         || PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
                 {
                     const auto tagI = tagBox.toNearestInt();
                     g.setColour (face.scaleInk.withAlpha (0.14f));
