@@ -2124,7 +2124,11 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                      || tokens.frameStyle == PinkXP::FrameStyle::neonTube
                                      || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
             const auto cardFill = PinkXP::content.withAlpha (0.94f);
-            if (! PinkXP::isGreenScreenBackdrop() && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+            // Only the square pixel panels cast a rectangular offset shadow.
+            // Rounded, clipped and stepped key rims provide their own relief.
+            if (! PinkXP::isGreenScreenBackdrop() && ! PinkXP::Millennium::enabled()
+                && !(PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+                && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {
                 g.setColour (PinkXP::dark.withAlpha (0.30f));
                 g.fillRect (pillRc.translated (2, 2));

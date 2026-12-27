@@ -540,38 +540,17 @@ public:
         if (PinkXP::Millennium::enabled())
             PinkXP::Millennium::drawSwatch (g, swRect, y2k::palette::rgb24ToColour (rgb24_), false, hovered_);
         else
-        {
-            g.setColour (y2k::palette::rgb24ToColour (rgb24_));
-            g.fillRect (swRect);
-            g.setColour (PinkXP::dark);
-            g.drawRect (swRect, 1);
-        }
+            y2k::ui::paletteSelection::sample (g, swRect, y2k::palette::rgb24ToColour (rgb24_), false);
 
         inner.removeFromLeft (4);
 
-        // 右侧纯像素展开/收起三角
+        // 右侧展开/收起符号与菜单保持一致
         const int arrowW = 10;
         const auto arrowArea = inner.removeFromRight (arrowW);
         const auto ink = PinkXP::readableInkOn (fill);
-        g.setColour (ink.withAlpha (0.85f));
-        const int ax = arrowArea.getCentreX();
-        const int ay = arrowArea.getCentreY();
-        if (PinkXP::Millennium::enabled())
-            y2k::ui::devicePanel::glyph (g, arrowArea, expanded_ ? PinkXP::Millennium::Glyph::up
-                                                                 : PinkXP::Millennium::Glyph::down,
-                                         ink, y2k::ui::devicePanel::detail (fill));
-        else if (expanded_)
-        {
-            g.fillRect (ax,     ay - 2, 1, 1);
-            g.fillRect (ax - 1, ay - 1, 3, 1);
-            g.fillRect (ax - 2, ay,     5, 1);
-        }
-        else
-        {
-            g.fillRect (ax - 2, ay - 1, 5, 1);
-            g.fillRect (ax - 1, ay,     3, 1);
-            g.fillRect (ax,     ay + 1, 1, 1);
-        }
+        y2k::ui::devicePanel::glyph (g, arrowArea, expanded_ ? PinkXP::Millennium::Glyph::up
+                                                             : PinkXP::Millennium::Glyph::down,
+                                        ink, y2k::ui::devicePanel::detail (fill));
 
         // 中间 #RRGGBB 六位色值
         if (inner.getWidth() > 4)
