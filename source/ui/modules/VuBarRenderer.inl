@@ -1488,8 +1488,12 @@ void VuMeterModule::drawExclusiveBar (juce::Graphics& g, juce::Rectangle<int> ar
         {
             const int target = blocks ? blockCount
                              : air ? 17 : dv ? 42 : race ? 25
-                             : sticker ? 24 : phone ? 32 : ticket ? 54 : 36;
-            const int cells = juce::jlimit (2, target, width / (sticker || (air && ! blocks) ? 6 : 4));
+                             : sticker ? 11 : phone ? 15 : ticket ? 24 : 36;
+            // Decide once per row. Fractional slot widths must never switch
+            // adjacent cells between rectangular LEDs and paper hearts.
+            const int pitchMin = sticker && ! blocks ? 11 : (sticker || (air && ! blocks) ? 6 : 4);
+            const int cells = juce::jlimit (2, target, width / pitchMin);
+            const bool charms = sticker && ! blocks && width / cells >= 8 && trackH >= 12;
             const int lit = juce::roundToInt (t * cells);
             const int skew = race ? juce::jmin (width / cells, trackH / 2)
                            : md ? juce::jmin (width / cells / 2, trackH / 4) : 0;
@@ -1511,7 +1515,47 @@ void VuMeterModule::drawExclusiveBar (juce::Graphics& g, juce::Rectangle<int> ar
                 const int cw = juce::jmax (1, cellX (i + 1) - x - gap);
                 const Box cell (x, y, cw, trackH);
                 g.setColour (c);
-                if (air)
+                if (charms)
+                {
+                    // Individually cut charms on a string. The held peak is
+                    // still a different shape, at its true calibrated value.
+                    const float centre = cell.getCentreX();
+                    const float r = juce::jmin (cw*.46f, trackH*.39f);
+                    const float sy = cy + (i%2 ? -r*.21f : r*.21f);
+                    juce::Path patch;
+                    patch.startNewSubPath (centre, sy+r*.79f);
+                    patch.cubicTo (centre-1.84f*r,sy-.50f*r,centre-.54f*r,sy-1.32f*r,centre,sy-.57f*r);
+                    patch.cubicTo (centre+.54f*r,sy-1.32f*r,centre+1.84f*r,sy-.50f*r,centre,sy+r*.79f);
+                    patch.closeSubPath();
+                    g.fillPath (patch);
+                    g.setColour (on ? ink : ink.withAlpha (.36f));
+                    g.strokePath (patch, juce::PathStrokeType (1.2f));
+                    if (on)
+                    {
+                        g.setColour (juce::Colours::white);
+                        g.fillEllipse (centre-r*.62f,sy-r*.62f,r*.43f,r*.32f);
+                    }
+                }
+                else if (phone && ! blocks && cw >= 3)
+                {
+                    const int ht = juce::jlimit (2, trackH, (int)(trackH*(.23f+.77f*level)));
+                    const int step = juce::jmax (3,trackH/6);
+                    for (int j = 0; j < ht; j += step)
+                        g.fillRect (x, cell.getBottom() - juce::jmin (ht, j+step) + 1, cw, juce::jmin (ht-j,step)-1);
+                }
+                else if (ticket && ! blocks)
+                {
+                    // Leave a tear line and the ends of the admission stubs.
+                    const int notch = juce::jmax (1, trackH/6);
+                    g.fillRect (cell.withTrimmedBottom (notch+1));
+                    g.fillRect (cell.withTrimmedTop (trackH-notch+1));
+                    if (i%4 == 0 && cw > 4)
+                    {
+                        g.setColour (bg);
+                        g.fillRect (x+2,y,cw/3,juce::jmax (2,trackH/5));
+                    }
+                }
+                else if (air)
                 {
                     if (on)
                     {

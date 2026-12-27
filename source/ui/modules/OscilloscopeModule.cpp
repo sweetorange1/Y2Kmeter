@@ -544,11 +544,11 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     const auto isWave = [this] { return ! isThemeExclusive() && displayMode == DisplayMode::waveform; };
     const auto isPitchWave = [this]
     {
-        return ! isThemeExclusive() && displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch;
+        return usesTimeTrace() && waveSyncMode == WaveSyncMode::pitch;
     };
     const auto hasTimeWindow = [this]
     {
-        return ! isThemeExclusive() && displayMode == DisplayMode::waveform
+        return usesTimeTrace()
             && ! (waveSyncMode == WaveSyncMode::pitch && pitchCycle == PitchCycle::single);
     };
     const auto isScatter = [this] { return ! isThemeExclusive() && displayMode != DisplayMode::waveform; };
@@ -565,7 +565,7 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Pitch", "Recent" },
         "Pitch: locks onto the fundamental pitch using autocorrelation so the waveform stands still. "
         "Recent: shows the latest audio scrolling freely.")
-        .in ("Waveform").when (isWave));
+        .in ("Waveform").when (hasWaveTrace));
     out.push_back (ParamDef::choice ("pitchCycle", "Cycle",
         { "Multi", "Single" },
         "Multi: shows multiple cycles in the time window. "
@@ -582,7 +582,7 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Waveform").when (hasWaveTrace));
     out.push_back (ParamDef::slider ("lineWidth", "Line thickness", 1.0, 4.0, 0.2, " px",
         "Stroke thickness of the oscilloscope trace.")
-        .in ("Waveform").when (isWave));
+        .in ("Waveform").when (hasWaveTrace));
     out.push_back (ParamDef::toggle ("fillWave", "Fill under wave",
         "Add a subtle translucent fill between the waveform trace and the centre zero line.")
         .in ("Waveform").when (isWave));
@@ -714,7 +714,7 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
         liveSync.setTriggerChannel (waveChannel);
         if (holdSync != nullptr)
             holdSync->setTriggerChannel (waveChannel);
-        if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+        if (usesTimeTrace() && waveSyncMode == WaveSyncMode::pitch)
         {
             if (hold.active && holdSync != nullptr) holdSync->updateNow();
             else                                    liveSync.updateNow();
@@ -854,7 +854,7 @@ void OscilloscopeModule::setWaveSyncMode (WaveSyncMode m)
 {
     if (waveSyncMode == m) return;
     waveSyncMode = m;
-    if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+    if (usesTimeTrace() && waveSyncMode == WaveSyncMode::pitch)
     {
         if (hold.active && holdSync != nullptr) holdSync->updateNow();
         else                                    liveSync.updateNow();
@@ -1050,10 +1050,10 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
                                                          silentSamplesRun_ + deltaNow);
             silentTrailDecaySec_ = juce::jmin (30.0f, silentTrailDecaySec_ + frame.dtSec);
 
-            const bool waveSettled = (displayMode == DisplayMode::waveform)
+            const bool waveSettled = usesTimeTrace()
                                   && (silentSamplesRun_ >= (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
             const float scatterSettleSec = 4.5f / juce::jmax (0.2f, fadeSpeed);
-            const bool scatterSettled = (displayMode != DisplayMode::waveform)
+            const bool scatterSettled = ! usesTimeTrace()
                                      && (! trailNeedsClear)
                                      && (silentTrailDecaySec_ >= scatterSettleSec);
             if ((waveSettled || scatterSettled) && settledSilentKey_ == curSilentKey)
@@ -1078,7 +1078,7 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
     // 始终把新增的连续立体声样本无缺口压入 liveSync（采样率变化或重置自动处理）
     liveSync.prepare (fs);
     liveSync.setTriggerChannel (waveChannel);
-    const bool wantLivePitchUpdate = (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch);
+    const bool wantLivePitchUpdate = (usesTimeTrace() && waveSyncMode == WaveSyncMode::pitch);
 
     const std::uint64_t total = (std::uint64_t) frame.oscTotalSamples;
     if (! hasIngestedOsc || total < lastIngestedOscTotal)
@@ -1139,7 +1139,7 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
                     holdSyncCursor = targetSample;
                 }
 
-                if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+                if (usesTimeTrace() && waveSyncMode == WaveSyncMode::pitch)
                     holdSync->updateNow();
 
                 const double fracBehind = std::max (0.0, (double) holdSyncCursor - holdPlayPos);
@@ -1169,14 +1169,14 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
 
     const bool frozenHoldSteady = (hold.active && holdFreeze && ! holdFrameCapturedThisTick);
 
-    if (displayMode == DisplayMode::waveform && ! frozenHoldSteady)
+    if (usesTimeTrace() && ! frozenHoldSteady)
         refreshWaveformTrace();
 
     // 方案 A：只有数据真正变化才标脏动态层，避免每帧无谓软件重绘
     if (snapshotChangedSinceLastDraw())
         dynamicLayerDirty = true;
 
-    const bool scatter = (displayMode == DisplayMode::xy || displayMode == DisplayMode::lissajous);
+    const bool scatter = ! usesTimeTrace();
     bool overlayDirty = false;
 
     // v1.8.5 XY/Lissajous 自动缩放：峰值驱动（避免 RMS 过度补偿）
@@ -1248,10 +1248,10 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
 
     if (! hold.active && ! holdPendingStart && framePeak == 0.0f)
     {
-        const bool waveSettled = (displayMode == DisplayMode::waveform)
+        const bool waveSettled = usesTimeTrace()
                               && (silentSamplesRun_ >= (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
         const float scatterSettleSec = 4.5f / juce::jmax (0.2f, fadeSpeed);
-        const bool scatterSettled = (displayMode != DisplayMode::waveform)
+        const bool scatterSettled = ! usesTimeTrace()
                                  && (! trailNeedsClear)
                                  && (silentTrailDecaySec_ >= scatterSettleSec);
         if (waveSettled || scatterSettled)
@@ -1834,7 +1834,7 @@ void OscilloscopeModule::buildGlSnapshot()
     const bool chromaKey   = tokens.isChromaKey;
     const bool greenScreen = PinkXP::isGreenScreenBackdrop();
     const int N = snapshotL.size();
-    const bool scatterMode = (displayMode == DisplayMode::xy || displayMode == DisplayMode::lissajous);
+    const bool scatterMode = ! usesTimeTrace();
     const bool useBandLayers = scatterMode && (N > 1) && xyBandActive() && (int) lowL.size() == N;
     const int layerCount = useBandLayers ? 3 : 1;
 
@@ -1985,8 +1985,9 @@ void OscilloscopeModule::buildGlSnapshot()
         const auto shades = waveColours();
         auto draw = [&] (std::vector<float>& vertices)
         {
-            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),snapshotL,snapshotR,
-                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f));
+            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),waveTraceL,waveTraceR,
+                                 waveTraceInfo.startOffset,waveTraceInfo.exactSpanSamples,
+                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f),lineWidth);
         };
         draw (snap->vertices);
         snap->trailFbo = false;
@@ -2450,8 +2451,9 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
         const auto shades = waveColours();
         auto draw = [&] (std::vector<float>& vertices)
         {
-            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),snapshotL,snapshotR,
-                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f));
+            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),waveTraceL,waveTraceR,
+                                 waveTraceInfo.startOffset,waveTraceInfo.exactSpanSamples,
+                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f),lineWidth);
         };
         y2k::exclusive::cpu(g,canvas,draw);
         paintGlOverlay(g,canvas);

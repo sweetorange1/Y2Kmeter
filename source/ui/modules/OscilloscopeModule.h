@@ -117,6 +117,16 @@ private:
     void drawXY        (juce::Graphics& g, juce::Rectangle<int> canvas, bool rotate45);
 
     void refreshWaveformTrace();
+    bool usesTimeTrace() const noexcept { return isThemeExclusive() || displayMode == DisplayMode::waveform; }
+    void themeExclusiveChanged() override
+    {
+        if (usesTimeTrace()) refreshWaveformTrace();
+        trailNeedsClear = true;
+        settledSilentKey_ = 0;
+        invalidateStaticLayer();
+        invalidateDynamicLayer();
+        GlDirectModuleBase::themeExclusiveChanged();
+    }
     int  getMultiWindowSamples() const noexcept;
     juce::String getWaveModeTag() const;
 
@@ -135,7 +145,7 @@ private:
     WaveColours waveColours() const;
     bool drawsL() const noexcept { return waveChannel == 0 || waveChannel == 2; }
     bool drawsR() const noexcept { return waveChannel == 1 || waveChannel == 2; }
-    bool xyBandActive() const noexcept { return bandColour && displayMode != DisplayMode::waveform; }
+    bool xyBandActive() const noexcept { return bandColour && ! usesTimeTrace(); }
     bool xyGradientActive() const noexcept
     {
         return displayMode != DisplayMode::waveform

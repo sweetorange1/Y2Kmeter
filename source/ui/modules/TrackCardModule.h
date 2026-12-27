@@ -205,6 +205,11 @@ private:
     void timerCallback() override;
 
     void updateSubscriptions();
+    void themeExclusiveChanged() override
+    {
+        lastExclusiveTenth_ = -601;
+        updateSubscriptions();
+    }
     bool pollMediaChange();
     void rebuildCachedCoversIfNeeded (const y2k::media::SystemMediaSnapshot& snap);
 
@@ -341,6 +346,7 @@ private:
     mutable uint32_t    mediaCoverScaledGen_  = 0;
 
     // 实时音频电平快照缓存（驱动 Peak LED 与自动黑胶/光盘/磁带转动，零 BPM/Key 自动猜测）
+    int          lastExclusiveTenth_ = -601;
     float        livePeakDb_        = -144.0f;
     double       lastFramePaintSec_ = 0.0;
     double       lastAudioActiveSec_= -10.0;

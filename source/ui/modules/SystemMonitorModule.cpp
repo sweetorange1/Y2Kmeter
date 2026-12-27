@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/LiquidGlass.h"
@@ -1816,14 +1816,71 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
             }
             tile.reduce(3,1);
             auto line=tile.removeFromTop(juce::jmin(17,tile.getHeight()/3));
-            if (line.getHeight()>10 && line.getWidth()>64)
-                y2k::exclusive::head(g,line.removeFromRight(18).getCentre().toFloat(),5.f,color,v.frac*3.f);
+            const int theme = y2k::exclusive::index();
+            if (line.getHeight() > 10 && line.getWidth() > 64)
+            {
+                // The device name and its silhouette are static. Temperatures
+                // share the scale of their load readout but not its glyph.
+                const auto mark = line.removeFromRight (16).getCentre().toFloat();
+                const float x = mark.x, y = mark.y;
+                g.setColour (color);
+                if (v.item == itemCpuTemp || v.item == itemGpuTemp)
+                {
+                    g.drawRoundedRectangle (x-1.5f,y-5.f,3.f,8.f,1.5f,1.f);
+                    g.fillEllipse (x-3.f,y,6.f,6.f);
+                    if (v.available) g.fillRect (x-.65f,y-4.f*v.frac,1.3f,4.f*v.frac+1);
+                }
+                else if (v.item == itemCpu || v.item == itemGpu)
+                {
+                    g.drawRect (x-4,y-4,8.f,8.f,1.f);
+                    for (int j : { -2, 0, 2 })
+                    {
+                        g.fillRect (x-6,y+j,2.f,1.f);
+                        g.fillRect (x+4,y+j,2.f,1.f);
+                    }
+                    if (v.item == itemCpu) g.fillRect (x-2,y-2,4.f,4.f);
+                    else g.drawEllipse (x-2,y-2,4.f,4.f,1.f);
+                }
+                else if (v.item == itemNet)
+                {
+                    for (int direction : { -1, 1 })
+                    {
+                        const auto a = x + direction*3.f;
+                        g.fillRect (a-.6f,y-4,1.2f,8.f);
+                        y2k::exclusive::wedge (g,a-3,y+direction,a+3,y+direction,a,y+direction*5);
+                    }
+                }
+                else if (v.item == itemRam || v.item == itemVram || v.item == itemBattery)
+                {
+                    g.drawRect (x-6,y-3,12.f,6.f,1.f);
+                    if (v.available) g.fillRect (x-4,y-1,8.f*v.frac,2.f);
+                    if (v.item == itemBattery) g.fillRect (x+6,y-1,2.f,2.f);
+                    else for (int j : { -4,-2,0,2,4 }) g.fillRect (x+j,y+3,1.f,2.f);
+                }
+                else
+                {
+                    g.drawEllipse (x-5,y-5,10.f,10.f,1.5f);
+                    g.fillEllipse (x-1.5f,y-1.5f,3.f,3.f);
+                }
+            }
             g.setColour(ink);
             drawFitted(g,y2k::tr(v.label),line,juce::Justification::centredLeft,12.f,6.f,juce::Font::bold);
             if(tile.getHeight()>32 && v.sub.isNotEmpty())
                 drawFitted(g,v.sub,tile.removeFromBottom(14),juce::Justification::centredLeft,10.f,6.f,juce::Font::plain);
-            if(tile.getHeight()>26 && v.available)
-                y2k::exclusive::strip(g,tile.removeFromBottom(juce::jmin(22,tile.getHeight()/3)).toFloat(),v.frac,color,false);
+            if (v.available && v.frac >= 0.f)
+            {
+                const bool round = theme == 2 || theme == 4 || theme == 6 || theme == 9
+                                || theme == 12 || theme == 15 || theme == 17;
+                if (round && tile.getWidth() >= 80 && tile.getHeight() >= 30)
+                {
+                    auto face = tile.removeFromRight (juce::jmin (tile.getWidth()/3, tile.getHeight()));
+                    y2k::exclusive::movement (g, face.toFloat(), v.frac, color, false);
+                }
+                else if (tile.getHeight() > 26)
+                    y2k::exclusive::levelTrack (g, tile.removeFromBottom (juce::jmin (19, tile.getHeight()/3)).toFloat(), v.frac, color);
+                else if (tile.getHeight() >= 16)
+                    y2k::exclusive::levelTrack (g, tile.removeFromBottom (2).toFloat(), v.frac, color);
+            }
             g.setColour(v.available?y2k::exclusive::pigment(color,4.8f):ink);
             drawFitted(g,v.value,tile,juce::Justification::centredLeft,24.f,6.f,juce::Font::bold);
         }

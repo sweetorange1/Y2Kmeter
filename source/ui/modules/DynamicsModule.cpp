@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/MillenniumReadout.h"
@@ -1403,7 +1403,7 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
             const auto v = drRowValue(i);
             const auto ink = y2k::exclusive::pigment(dbToColour(-18.f, i==1).withAlpha(1.f),4.8f);
             const int d=juce::jmin(row.getHeight(),row.getWidth()/2);
-            if(d>12) y2k::exclusive::dial (g,row.removeFromLeft(d).toFloat(),v/24.f,ink);
+            if(d>12) y2k::exclusive::movement (g, row.removeFromLeft (d).toFloat(), v/24.f, ink, false);
             if (row.getWidth()>30 && row.getHeight()>=20)
             {
                 g.setColour(PinkXP::readableInkOn(PinkXP::content));
@@ -1533,7 +1533,7 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
             .translated((float)inner.getX(), (float)inner.getBottom()));
         const float width=(float)inner.getHeight(), height=(float)inner.getWidth();
         const auto ink = y2k::exclusive::pigment(dbToColour(bar.smoothed, isRmsBar).withAlpha (1.f), 4.5f);
-        y2k::exclusive::strip (g,{0,0,width,height},norm,ink,false);
+        y2k::exclusive::levelTrack (g, { 0, 0, width, height }, norm, ink);
         if(showPeakHold && bar.peakHold > barFloorDb)
         {
             g.setColour(PinkXP::readableInkOn(PinkXP::content));

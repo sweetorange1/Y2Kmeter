@@ -135,83 +135,273 @@ namespace y2k::exclusive
         lab::paintVertexStreamCpu (g,mesh,box);
     }
 
-    inline void osc (std::vector<float>& v, Box b, const juce::Array<float>& left, const juce::Array<float>& right,
-                     Ink l, Ink r, int channel, float gain)
+    // Draw complete, time-aligned stereo traces. No symbol is tied to the
+    // current peak sample: adjacent cycles can trade that peak on every frame.
+    inline void osc (std::vector<float>& v, Box b, const std::vector<float>& left,
+                     const std::vector<float>& right, double offset, double span,
+                     Ink l, Ink r, int channel, float gain, float lineWidth)
     {
-        const int n=juce::jmin(left.size(),right.size());
-        if(n<2 || b.isEmpty())return;
-        Trace trace{v,b};
-        const int skin=trace.skin;
-        const float h=b.getHeight(), w=b.getWidth(), d=juce::jmin(w,h);
-        const auto ctr=b.getCentre();
-        const bool round=skin==3 || skin==4 || skin==6 || skin==7 || skin==9 || skin==10 || skin==15;
-        const int count=juce::jmin(n,juce::jlimit(18,140,int((round?d*2.f:w)/(skin==13?4.f:7.f))));
-        for(int lane=0;lane<2;++lane)
+        const int n = (int) juce::jmin (left.size(), right.size());
+        if (n < 2 || b.isEmpty() || span <= 0.0) return;
+        Trace pen {v, b};
+        const int skin = pen.skin;
+        const bool stereo = channel == 2, bare = PinkXP::shouldHideModuleBackplate();
+        const bool orbit = skin == 9 || skin == 3 || skin == 4;
+        const float w = b.getWidth(), h = b.getHeight();
+        const float scale = juce::jlimit (.56f, 1.65f, juce::jmin (w / 384.f, h / 170.f));
+        const float width = scale * lineWidth;
+        const int count = juce::jlimit (32, 760, (int) (orbit ? (w+h)*.72f : w*.84f));
+        const auto paper = PinkXP::content;
+        const auto ink = PinkXP::readableInkOn (paper);
+        const bool step = skin == 0 || skin == 14;
+        const float padX = juce::jmin (11.f * scale, w*.045f);
+
+        for (int lane = 1; lane >= 0; --lane)
         {
-            if(channel!=2 && channel!=lane)continue;
-            const auto& samples=lane?right:left;
-            const auto c=lane?r:l;
-            Pt prev{};
-            float best=.001f;Pt tip{};
-            for(int i=0;i<count;++i)
+            if (! stereo && channel != lane) continue;
+            const auto& src = lane ? right : left;
+            const auto dye = lane ? r : l;
+            const auto col = pigment (dye, skin == 12 ? 2.65f : 3.f);
+            const auto light = col.interpolatedWith (juce::Colours::white, .73f);
+            const float sign = lane ? 1.f : -1.f;
+            const float separation = ! stereo ? 0.f : skin == 17 ? .24f : skin == 12 ? .14f
+                                          : skin == 11 ? .105f : skin == 5 ? .02f
+                                          : skin == 13 || skin == 1 || skin == 16 ? .20f : .085f;
+            const float amplitude = stereo ? juce::jmin (.355f,.46f-separation) : .45f;
+            const float base = b.getCentreY() + sign*separation*h;
+            if (! orbit && ! PinkXP::shouldHideModuleGuides() && ! bare)
             {
-                const float t=(i+.5f)/count;
-                float sample=0;
-                for(int j=n*i/count;j<n*(i+1)/count;++j)
-                    if(std::abs(samples[j])>std::abs(sample))sample=samples[j];
-                sample=juce::jlimit(-1.f,1.f,sample*gain);
-                const float a=t*2*pi-pi*.5f;
-                const float x=b.getX()+t*w;
-                const float sign=lane?-1.f:1.f;
-                const Pt stem=round?ctr+Pt(std::cos(a),std::sin(a))*d*.29f:Pt(x,ctr.y);
-                Pt crest=round?stem+Pt(std::cos(a),std::sin(a))*d*(.02f+.16f*std::abs(sample))*sign:
-                                Pt(x,ctr.y-sign*(.12f+sample*.33f)*h);
-                if(!round && (skin==0||skin==1||skin==11||skin==12||skin==13||skin==14||skin==17))
-                    crest.y=ctr.y-sign*std::abs(sample)*.47f*h;
-                if(!round && std::abs(sample)<.00001f)crest.y=ctr.y;
-                if(std::abs(sample)>best){best=std::abs(sample);tip=crest;}
-                if(i>0)trace.line(prev,crest,skin==5?2.1f:1.2f,c);
-                if(std::abs(sample)>.00001f)trace.span(stem,crest,c.withAlpha(.75f),i,(round?d*1.71f:w)/count);
-                prev=crest;
+                pen.line ({b.getX()+padX,base},{b.getRight()-padX,base},.74f,col.withAlpha (.22f));
+                // A fixed channel mark, wholly outside the sampling path.
+                const auto origin = Pt (b.getX()+padX,base);
+                pen.line (origin-Pt(padX*.76f,0), origin-Pt(1,0), 2.6f*scale, col);
             }
-            if(best>.001f) trace.joint(tip,juce::jlimit(2.f,7.f,d*.041f),c,lane==0?0:1);
+
+            auto evaluate = [&] (float u)
+            {
+                const double x = juce::jlimit (0., (double) n-1., offset + u*span);
+                const int j = (int) x;
+                const float f = (float) (x-j);
+                float val = src[(size_t) j] + f*(src[(size_t) juce::jmin(n-1,j+1)] - src[(size_t) j]);
+                // Average within a single screen pixel instead of sampling an
+                // arbitrary local maximum. This leaves stereo phase intact.
+                const int radius = juce::jlimit (0, 7, (int) (.5*span/count));
+                if (radius > 0)
+                {
+                    float sum = val*(radius+1);
+                    for (int k=1; k<=radius; ++k)
+                        sum += (radius+1-k)*(src[(size_t) juce::jmax(0,j-k)] + src[(size_t) juce::jmin(n-1,j+k)]);
+                    val = sum/((radius+1)*(radius+1));
+                }
+                return juce::jlimit (-1.f,1.f, val*gain);
+            };
+            auto point = [&] (float u, float sample)
+            {
+                if (orbit)
+                {
+                    const float a = pi*(.65f + 1.7f*u);
+                    const float rad = .69f - (stereo ? sign*.134f : 0.f) + sample*(stereo ? .148f : .265f);
+                    return b.getCentre()+Pt (std::cos(a)*w*.46f,std::sin(a)*h*.49f)*rad;
+                }
+                return Pt (b.getX()+padX+u*(w-2*padX),base - sample*h*amplitude);
+            };
+
+            const int segments = step ? juce::jmax (16,count/(skin == 14 ? 3 : 5)) : count;
+            if (step)
+            {
+                Pt prev = point (0.f, evaluate (0.f));
+                const float sw = juce::jmax (1.2f, width*(skin == 0 ? 1.7f : 1.12f));
+                for (int i=1; i<=segments; ++i)
+                {
+                    const float u = (float)i / segments;
+                    const auto end = point (u,evaluate (u));
+                    const Pt elbow (end.x, prev.y);
+                    pen.line (prev-Pt(sw*.5f,0),elbow+Pt(sw*.5f,0),sw,col);
+                    pen.line (elbow,end,sw,col);
+                    prev = end;
+                }
+                continue;
+            }
+
+            // Share both edges across segment boundaries. Rendering whole
+            // layers in order keeps the paper outline behind the coloured line.
+            std::array<Pt, 761> points, normals;
+            for (int i=0; i<=segments; ++i)
+            {
+                const float u = float(i) / segments;
+                points[(size_t)i] = point (u, evaluate (u));
+            }
+            for (int i=0; i<=segments; ++i)
+            {
+                const auto delta = points[(size_t)juce::jmin (segments,i+1)] - points[(size_t)juce::jmax (0,i-1)];
+                normals[(size_t)i] = Pt (-delta.y,delta.x) / juce::jmax (.001f, delta.getDistanceFromOrigin());
+            }
+            auto draw = [&] (float wt, Ink hue, float dx=0.f, float dy=0.f)
+            {
+                auto side = [&] (size_t i, float sign)
+                {
+                    const auto p = points[i] + Pt (dx*scale,dy*scale) + normals[i]*(sign*wt*width*.5f);
+                    return lab::makeColorVert (p.x,p.y,hue);
+                };
+                auto p = side (0,1.f), q = side (0,-1.f);
+                for (int i=1; i<=segments; ++i)
+                {
+                    const auto top = side ((size_t)i,1.f), bottom = side ((size_t)i,-1.f);
+                    lab::appendClippedTri (v,p,top,bottom,b);
+                    lab::appendClippedTri (v,p,bottom,q,b);
+                    p = top;
+                    q = bottom;
+                }
+            };
+            switch (skin)
+            {
+                case 1: draw (2.4f,ink,.8f,1.2f);draw(1.7f,col);break;
+                case 2: draw (4.8f,col.withAlpha(.26f));draw(2.9f,col);draw(.82f,light,0,-1);break;
+                case 3: draw (2.8f,ink);draw(2.2f,light);draw(1.25f,col,0,.8f);break;
+                case 4: draw (3.8f,col);draw(1.7f,light,0,-1);draw(.78f,col.darker(.28f),0,1.3f);break;
+                case 5: draw (lane ? 1.9f : 1.15f,col);break;
+                case 6: draw (5.6f,col.withAlpha(.19f));draw(2.85f,col);draw(1.5f,bare?light:paper);break;
+                case 7: draw (8.f,col.withAlpha(.09f));draw(3.8f,col.withAlpha(.42f));draw(1.3f,light);break;
+                case 8: draw (3.4f,col.withAlpha(.17f),-3.f,0);draw(1.25f,col);break;
+                case 9: case 11:
+                    draw (skin == 9 ? 4.f : 6.1f,col.withAlpha(.13f));
+                    draw (2.f,col);draw(.62f,light);break;
+                case 10: draw (3.f,ink);draw(1.65f,col);draw(.7f,light,0,-.65f);break;
+                case 12:
+                    if (! bare) draw (6.4f,ink.withAlpha(.18f),1.3f,2.5f);
+                    draw (5.4f,ink);draw (4.f,juce::Colours::white);draw (2.25f,col);
+                    break;
+                case 13: draw (lane ? 1.3f : 3.2f, col);break;
+                case 15: draw (5.f,col.withAlpha(.23f));draw(3.2f,col);draw(1.12f,light,0,-1.22f);break;
+                case 16: draw (1.2f,col.withAlpha(.32f),2.6f,.2f);draw(1.2f,col);break;
+                case 17:
+                    draw (.66f,col.withAlpha(.6f),0,-3.5f);draw (.66f,col.withAlpha(.6f),0,3.5f);
+                    draw (1.8f,col);draw (.6f,light);break;
+                default: draw (1.f,col);break;
+            }
         }
     }
 
-    // Use the same auto-gain, channel angles, crossover and ink as the dot view.
+    // Same materials on the phase envelope, energy fan and frequency map.
+    // Use continuous strokes. Stamping a glyph at every nth sample makes it
+    // jump when the buffer advances and hides the actual mid/side contour.
+    inline void stereoEdge (const Trace& t, Pt a, Pt b, Ink col, float thickness)
+    {
+        const float w=juce::jlimit (.75f,4.5f,thickness);
+        const Ink light=col.interpolatedWith (juce::Colours::white,.60f).withAlpha (col.getFloatAlpha());
+        const Ink deep=col.darker (.45f);
+        auto stroke = [&](float size, Ink colour, float dx=0, float dy=0)
+        {
+            const Pt off (dx*w,dy*w);
+            t.line (a+off,b+off,size*w,colour);
+        };
+        switch (t.skin)
+        {
+            case 0: case 14:
+            {
+                const Pt elbow (b.x,a.y);
+                t.line (a,elbow,w*(t.skin==0?1.52f:1.08f),col);
+                t.line (elbow,b,w*(t.skin==0?1.52f:1.08f),col);
+                break;
+            }
+            case 1: stroke(1.8f,deep,.8f,.8f);stroke(1.25f,col);break;
+            case 2: stroke(2.6f,col);stroke(.64f,light,0,-.48f);break;
+            case 3: stroke(2.35f,deep);stroke(1.6f,light);stroke(.78f,col,0,.42f);break;
+            case 4: stroke(3.1f,col);stroke(1.f,light,0,-.77f);stroke(.5f,deep,0,.9f);break;
+            case 5: stroke(.85f,col);break;
+            case 6: stroke(4.5f,col.withMultipliedAlpha(.13f));stroke(2.3f,col);stroke(1.f,light);break;
+            case 7: stroke(5.2f,col.withMultipliedAlpha(.13f));stroke(2.f,col);stroke(.64f,light);break;
+            case 8: stroke(1.6f,col.withMultipliedAlpha(.24f),0,2.1f);stroke(.94f,col);break;
+            case 9: stroke(.85f,col.withMultipliedAlpha(.57f),0,-2.f);stroke(1.05f,col);break;
+            case 10: stroke(2.6f,deep);stroke(1.7f,col);stroke(.53f,light);break;
+            case 11: stroke(4.4f,col.withMultipliedAlpha(.22f));stroke(1.67f,col);stroke(.57f,light);break;
+            case 12: stroke(4.2f,deep);stroke(3.4f,light);stroke(1.55f,col);break;
+            case 13: stroke(2.3f,col);break;
+            case 15: stroke(4.2f,col.withMultipliedAlpha(.26f));stroke(2.4f,col);stroke(.66f,light,0,-.65f);break;
+            case 16: stroke(.8f,col.withMultipliedAlpha(.4f),1.5f,0);stroke(.92f,col);break;
+            default: stroke(.68f,col.withMultipliedAlpha(.55f),0,2.f);stroke(1.7f,col);stroke(.56f,light);break;
+        }
+    }
+
+    inline void stereoWedge (const Trace& t, Pt pivot, Pt a, Pt b, Ink centre, Ink first, Ink second)
+    {
+        lab::appendClippedTri(t.v,lab::makeColorVert(pivot.x,pivot.y,centre),
+            lab::makeColorVert(a.x,a.y,first),lab::makeColorVert(b.x,b.y,second),t.clip);
+    }
+
+    // Soft, overlapping angular bins retain narrow sources (especially mono).
+    // Low/mid/high keep independent ink and radii; an isolated transient can
+    // light the outer rim without moving the centre of energy across the fan.
     template <class Points>
     inline void field (std::vector<float>& v, Box box, Pt origin, float radius, const Points& points, float dotSize)
     {
-        if (radius <= 0.f || box.isEmpty()) return;
+        if (radius <= 0.f || box.isEmpty() || points.empty()) return;
         Trace t{v,box};
-        const int count=juce::jlimit(15,65,(int)(radius*.47f));
-        float tops[65]{};
-        Ink inks[65]{};
+        constexpr int maxBins = 73;
+        const int last = 2 * juce::jlimit(9,36,int(radius*.14f));
+        struct Bin { float top=0, power=0, weight=0; Ink ink; };
+        Bin fan[3][maxBins]{};
+        float sum=0, moment=0;
+        int layers=1;
         for (const auto& p : points)
         {
-            const float x = origin.x - p.x, y = juce::jmax (0.f, origin.y - p.y);
-            const auto lane = juce::jlimit (0, count-1, (int) (count*std::atan2(y,x)/pi));
-            const auto level = unit (std::hypot(x,y) / radius);
-            if (level > tops[lane])
+            const float x=p.x-origin.x, y=juce::jmax(0.f,origin.y-p.y);
+            const float r=unit(std::hypot(x,y)/radius);
+            if (r<.001f) continue;
+            const float angle=std::atan2(y,-x);
+            const float pos=last*angle/pi;
+            const int layer=juce::jlimit(0,2,p.layer);
+            layers=juce::jmax(layers,layer+1);
+            for (int i=juce::jmax(0,int(pos)-1); i<=juce::jmin(last,int(pos)+2); ++i)
             {
-                tops[lane] = level;
-                inks[lane] = p.col;
+                const float delta=pos-i;
+                const float weight=unit(1.f-delta*delta*.26f);
+                auto& bin=fan[layer][i];
+                bin.power+=r*r*weight;
+                bin.weight+=weight;
+                if (r*weight>bin.top) { bin.top=r*weight; bin.ink=p.col; }
+            }
+            moment+=angle*r*r;
+            sum+=r*r;
+        }
+        for (int layer=0; layer<layers; ++layer)
+        {
+            Pt prev=origin, prevBody=origin;
+            Ink previous;
+            for (int i=0; i<=last; ++i)
+            {
+                const auto& bin=fan[layer][i];
+                const float angle=pi*i/last;
+                const Pt ray(-std::cos(angle),-std::sin(angle));
+                const float rms=std::sqrt(bin.power/juce::jmax(.0001f,bin.weight));
+                const auto peak=origin+ray*(radius*bin.top);
+                const auto body=origin+ray*(radius*juce::jmin(bin.top,rms));
+                const auto col=bin.top>.001f ? pigment(bin.ink) : Ink();
+                if (i && (bin.top>.001f || !previous.isTransparent()))
+                {
+                    auto start=previous.isTransparent()?col:previous;
+                    auto end=col.isTransparent()?start:col;
+                    // A sudden wide transient can fill the entire fan. Keep
+                    // the exact peak edge, but let sustained power carry the
+                    // brighter fill so a short attack cannot flash the panel.
+                    const float power = layers > 1 ? .135f : .22f;
+                    stereoWedge (t,origin,prev,peak,end.withAlpha (.015f),start.withAlpha (power),end.withAlpha (power));
+                    stereoWedge (t,origin,prevBody,body,end.withAlpha (.03f),start.withAlpha (.22f),end.withAlpha (.22f));
+                    stereoEdge(t,prev,peak,end,juce::jlimit(.9f,2.7f,dotSize*.75f));
+                    t.line(prevBody,body,1.f,start.withAlpha(.73f));
+                }
+                prev=peak; prevBody=body; previous=col;
             }
         }
-        Pt last{};
-        for(int i=0;i<count;++i)
+        if (sum>.0001f && ! PinkXP::shouldHideModuleGuides() && radius>26)
         {
-            const float a=pi*(i+.5f)/count;
-            const Pt u{-std::cos(a),-std::sin(a)};
-            const Pt peak=origin+u*(radius*tops[i]);
-            if (tops[i]>.001f)
-            {
-                const auto ink=pigment(inks[i]);
-                t.span(origin,peak,ink.withAlpha(.68f),i,radius*2.f/count);
-                if(i%4==0)t.joint(peak,juce::jlimit(1.4f,8.f,radius*.023f*dotSize),ink,i/4);
-                if(i && tops[i-1]>.001f)t.line(last,peak,.65f*dotSize,ink);
-            }
-            last=peak;
+            const float angle=moment/sum;
+            const Pt ray(-std::cos(angle),-std::sin(angle));
+            const auto ink=PinkXP::readableInkOn(PinkXP::content);
+            const auto p=origin+ray*(radius*.91f);
+            t.line(origin,p,1.1f,ink.withAlpha(.5f));
+            const float size=juce::jlimit(2.f,5.5f,radius*.038f);
+            t.joint(p,size,ink,(t.skin==11 && radius<118)?1:0);
         }
     }
 
@@ -219,51 +409,110 @@ namespace y2k::exclusive
     inline void phase (std::vector<float>& v, Box box, float gain, const Samples& l,
                        const Samples& r, Ink ink, float corr, float stroke, bool guides)
     {
-        if(box.isEmpty())return;
+        if (box.isEmpty()) return;
         Trace t{v,box};
         const float radius=juce::jmin(box.getWidth(),box.getHeight())*.46f;
         const Pt c=box.getCentre();
-        const int n=(int) juce::jmin(l.size(),r.size());
-        Pt prev{};
-        const int step=juce::jmax(1,n/180);
-        for(int j=0;j<n;j+=step)
+        const int n=(int)juce::jmin(l.size(),r.size());
+        auto sample=[&](int j)
         {
-            const auto pt=c+Pt(l[j]-r[j],-l[j]-r[j])*(radius*.59f*gain);
-            const auto col=ink.withRotatedHue(.1f*((float)j/juce::jmax(1,n)));
-            if(j>0)t.line(prev,pt,stroke*.675f,col.withAlpha(.79f));
-            if(j%(step*6)==0)t.span(c,pt,col.withAlpha(.36f),j/step,5.f);
-            if(j%(step*21)==0 && c.getDistanceFrom(pt)>6)t.joint(pt,juce::jlimit(2.f,6.f,radius*.06f),col,j/step);
-            prev=pt;
+            if (!std::isfinite(l[j]) || !std::isfinite(r[j])) return Pt();
+            auto s=Pt(l[j]-r[j],-l[j]-r[j])*(.70710678f*gain);
+            return s/juce::jmax(1.f,s.getDistanceFromOrigin());
+        };
+
+        // The positive square root of the second-moment matrix maps a unit
+        // circle to the RMS ellipse. No unstable principal-angle branch when
+        // the two axes have equal power. Mono remains a straight stroke.
+        float xx=0,xy=0,yy=0;
+        for (int j=0;j<n;++j)
+        {
+            const auto p=sample(j);
+            xx+=p.x*p.x; xy+=p.x*p.y; yy+=p.y*p.y;
         }
-        if(guides && !PinkXP::shouldHideModuleGuides()){
-            for(int i=-8;i<=8;++i)
+        if (n>1 && xx+yy>1.e-8f)
+        {
+            const float det=std::sqrt(juce::jmax(0.f,xx*yy-xy*xy));
+            const float scale=radius*juce::jmin(1.88f/std::sqrt(float(n)),.93f/std::sqrt(xx+yy))
+                             /std::sqrt(xx+yy+2*det);
+            auto point=[&](float angle)
             {
-                const float a=i*pi/16;
-                const Pt ray{std::sin(a),-std::cos(a)};
-                const auto col=ink.withAlpha(i<=corr*8?.92f:.20f);
-                t.span(c+ray*radius*.87f,c+ray*radius*.99f,col,i+8,radius*.106f);
+                const float x=std::cos(angle), y=std::sin(angle);
+                return c+Pt((xx+det)*x+xy*y,xy*x+(yy+det)*y)*scale;
+            };
+            const int segments=juce::jlimit(24,90,int(radius));
+            Pt prev=point(0);
+            for (int i=1;i<=segments;++i)
+            {
+                const auto next=point(2*pi*i/segments);
+                stereoWedge(t,c,prev,next,ink.withAlpha(.03f),ink.withAlpha(.23f),ink.withAlpha(.23f));
+                stereoEdge(t,prev,next,ink,stroke*.72f);
+                prev=next;
             }
+            // Most recent contiguous samples avoid aliasing across long buffers.
+            const int begin=juce::jmax(0,n-juce::jlimit(160,540,int(radius*4.5f)));
+            prev=c+sample(begin)*radius;
+            for (int j=begin+1; j<n; ++j)
+            {
+                const auto next=c+sample(j)*radius;
+                t.line(prev,next,juce::jmax(.74f,stroke*.61f),ink.withAlpha(.18f+.57f*(j-begin)/(n-begin)));
+                prev=next;
+            }
+        }
+        if (guides && !PinkXP::shouldHideModuleGuides() && radius>14)
+        {
+            const float reading=unit(.5f+.5f*corr);
+            const int ticks=radius<48?8:16;
+            for (int i=0;i<=ticks;++i)
+            {
+                const float a=pi*(float(i)/ticks-.5f);
+                const Pt ray{std::sin(a),-std::cos(a)};
+                t.line(c+ray*radius*(i%4?.92f:.86f),c+ray*radius, i%4?1.f:1.8f,
+                       ink.withAlpha(unit(.25f+.73f*unit(1+reading*ticks-i))));
+            }
+            const float a=pi*(reading-.5f);
+            const Pt mark=c+Pt(std::sin(a),-std::cos(a))*radius*.96f;
+            t.joint(mark,juce::jlimit(2.f,5.f,radius*.066f),ink,1);
         }
     }
 
+    // Keep each source band's individual noise gate and strength. Split at
+    // every zero crossing so no inverted triangle bridges to the other side.
     inline void map (std::vector<float>& v, Box b, float base,
                      const std::vector<Pt>& pts,const std::vector<Ink>& colours)
     {
-        if(pts.size()<2 || pts.size()!=colours.size() || b.isEmpty())return;
-        Trace trace{v,b};
-        int n=juce::jmin((int)pts.size(),juce::jlimit(8,96,(int)(b.getWidth()/7)));
-        Pt last{};
-        for(int i=0;i<n;++i)
+        if (pts.size()<2 || pts.size()!=colours.size() || b.isEmpty()) return;
+        Trace t{v,b};
+        const float weight=juce::jlimit(1.0f,2.2f,b.getHeight()*.009f);
+        auto stripSide=[&](Pt a,Pt z,Ink left,Ink right)
         {
-            size_t k=pts.size()*i/n;
-            for(size_t j=k+1;j<pts.size()*(i+1)/n;++j)
-                if(std::abs(pts[j].y-base)>std::abs(pts[k].y-base))k=j;
-            auto p=pts[k];
-            auto c=colours[k];
-            trace.span({p.x,base},p,c,i,b.getWidth()/n);
-            if(i>0)trace.line(last,p,1.36f,c);
-            if(i%5==0 && std::abs(p.y-base)>1)trace.joint(p,4.f,c,i/5);
-            last=p;
+            const Pt p(a.x,base), q(z.x,base);
+            const auto l=left.withMultipliedAlpha(.58f), r=right.withMultipliedAlpha(.58f);
+            const auto low=left.withMultipliedAlpha(.075f), high=right.withMultipliedAlpha(.075f);
+            stereoWedge(t,p,a,z,low,l,r);
+            stereoWedge(t,p,z,q,low,r,high);
+            if (t.skin==0 || t.skin==8 || t.skin==13 || t.skin==14)
+            {
+                const int pitch=t.skin==8 ? 4 : (t.skin==13?7:6);
+                if (int((a.x-b.getX())/pitch)!=int((z.x-b.getX())/pitch))
+                    t.line(p,a,t.skin==13?2.8f:1.25f,l);
+            }
+            if (t.skin==11 || t.skin==6 || t.skin==4 || t.skin==9)
+                t.line(p+(a-p)*.62f,q+(z-q)*.62f,1.f,l);
+        };
+        for (size_t i=1; i<pts.size(); ++i)
+        {
+            const auto a=pts[i-1], z=pts[i];
+            const auto l=colours[i-1], r=colours[i];
+            if (l.isTransparent() && r.isTransparent()) continue;
+            if ((a.y-base)*(z.y-base)<0)
+            {
+                const Pt zero(a.x+(z.x-a.x)*(base-a.y)/(z.y-a.y),base);
+                stripSide(a,zero,l,l);
+                stripSide(zero,z,r,r);
+            }
+            else stripSide(a,z,l,r);
+            stereoEdge(t,a,z,l.interpolatedWith(r,.5f),weight);
         }
     }
 }

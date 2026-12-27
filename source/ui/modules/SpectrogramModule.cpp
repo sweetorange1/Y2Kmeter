@@ -1200,74 +1200,134 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
 
         if (printPlate_ >= 0)
         {
-            // Screen each cell in time/frequency space. The time coordinate is
-            // the acquisition serial, so moving history carries the marks with it.
-            // Warp uses the projected time column instead, as do the normal isolines.
+            // Read the real energy gradient. Most pixels are continuous ink.
+            // Only high-energy ridges and attacks earn a specular edge. Time
+            // marks stay with their source column even when history scrolls.
             const int x = ditherX, y = ditherY;
-            const int a = (x & 15) - 8, b = (y & 15) - 8;
-            const int radius2 = a*a + b*b;
-            const int u = (int) (h * 255.f);
-            const int phase = (int) (h * invStep * 16.f) & 15;
-            const int t = (x + 2*y + 3*tier) & 15;
-            const int edge = (int) ((h - hFreqNeighbor) * 650.f);
-            const int attack = (int) ((h - hTimePrev) * 650.f);
-            int intensity = u, glint = isIso ? 90 : 0;
+            const int u = juce::jlimit (0,255,(int) (255.f*h+.5f));
+            const int slope = juce::jlimit (-64,64,(int) ((h-hFreqNeighbor)*310.f));
+            const int onset = juce::jlimit (-48,48,(int) ((h-hTimePrev)*260.f));
+            const int crest = juce::jmax (0,slope), drop = juce::jmax (0,-slope);
+            const int hit = juce::jmax (0,onset);
+            const int band = tier * 230 / nLvls;
+            const bool strong = u > 90;
+            const int rim = (isIso && strong) ? 20 : 0;
+            int intensity = u, glint = 0;
             switch (printPlate_)
             {
-                case 0:  // Pixel clusters expand as the note grows.
-                    intensity = u * (((x & 3) + (y & 3)) * 28 <= u ? 5 : 1) / 4; break;
-                case 1:  // Bevelled progress slugs.
-                    intensity = ((x & 7) == 7 || (y & 3) == 3) ? u / 4 : u + ((y & 3) == 0 ? u / 2 : 0); break;
-                case 2:  // Pill highlights with a scooped profile.
-                    intensity = u * (68 - b*b + 2*b) / 53;
-                    glint = ((y + tier) & 15) == 6 ? 85 : glint / 3; break;
-                case 3:  // The direction of each harmonic ridge sets its specular edge.
-                    intensity = u / 2 + edge - attack / 2 + u * std::abs (phase - 8) / 8;
-                    glint = isIso && edge > 0 ? 148 : 0; break;
-                case 4:  // Liquid metal, opposing reflections at bends.
-                    intensity = u * (7 + std::abs (phase - 7)) / 10 - edge / 2 + attack; break;
-                case 5:  // Contour cut paper, no repeated halftone.
-                    intensity = isIso ? u + 60 : (tier * 138) / nLvls;
-                    glint = (isIso && tierF != tier) ? 124 : 0; break;
-                case 6:  // Raised lens over a frosted base.
-                    intensity = (u * (64 + 8*phase)) / 125 + std::abs (edge);
-                    glint = phase > 12 ? 88 : glint / 2; break;
-                case 7:  // Etched wirefield. Trace each terrace, leave open interiors.
-                    intensity = isIso ? 180 + u / 4 : ((x ^ y) & 7) == 0 ? u : u / 3; break;
-                case 8:  // Lit phosphor triads, beam relief at the attack.
-                    intensity = u * ((y & 1) ? 3 : (x % 3 == 2) ? 6 : 11) / 7 + attack; break;
-                case 9:  // MD tracks with a moving write halo.
-                    intensity = u * (10 + (((radius2 + u) >> 3) & 7)) / 15;
-                    glint = ((radius2 + u) & 31) < 6 ? 110 : glint; break;
-                case 10: // VCD chapter leaders and a karaoke underline.
-                    intensity = (x & 31) >= 30 ? u / 2 : u * (11 + (x & 15)) / 19;
-                    glint = edge < -17 ? 145 : glint / 5; break;
-                case 11: // Deck wake travelling through the strongest bands.
-                    intensity = u * ((((y + (std::abs (a) >> 1) + tier) & 7) < 3) ? 2 : 5) / 4;
-                    glint = isIso && edge > 0 ? 124 : 0; break;
-                case 12: // Hand-screened hearts, sparse enough to leave room for the lines.
-                    intensity = u * ((std::abs (a) < 6 && b > -6 + std::abs (std::abs (a) - 3) &&
-                                      b <= 5 - std::abs (a)) ? 6 : 3) / 4;
-                    glint = isIso ? 60 : 0; break;
-                case 13: // Punched entrance stubs and a variable-width barcode.
-                    intensity = ((x & 15) == 0 && (y & 3) < 3) ? 0 : u * (((0xb725u >> (x & 15)) & 1) ? 6 : 2) / 4; break;
-                case 14: // Discrete LCD cells.
-                    intensity = ((x & 3) && (y & 3)) ? (tier + 1) * 245 / (nLvls + 1) : u / 3; break;
-                case 15: // Bubbles start at the local floor and open along louder tracks.
-                    intensity = u * (radius2 < (u >> 2) ? 3 : 5) / 5;
-                    glint = std::abs (radius2 - (u >> 2)) < 8 ? 127 : glint / 2; break;
-                case 16: // Separate fields on alternate scan lines. Zebra stripes on peaks.
-                    intensity = u > 148 ? (t < 6 ? 226 : 104) : u + ((y & 1) ? attack : -attack);
-                    glint = (transient255 > 130 && (y & 3) == 0) ? 95 : 0; break;
-                case 17: // Slanted shift teeth, with a redline at the local crest.
-                    intensity = u * (t < 3 ? 1 : t < 7 ? 6 : 4) / 4;
-                    glint = tier == nLvls ? 118 : isIso ? 62 : 0; break;
+                case 0:  // Stair-step the level within a solid pixel ribbon.
+                    intensity = (u*3 + band*2)/5 + (crest>>1);
+                    glint = rim + (strong && (x&15)<3 ? hit : 0);
+                    break;
+                case 1:  // One bevel per harmonic, recessed progress cuts.
+                    intensity += slope/2 + hit/3;
+                    if (strong && (x&31)==31) intensity -= u/8;
+                    glint = crest + rim;
+                    break;
+                case 2:  // Jelly: broad diffuse shoulder and thin top light.
+                    intensity += u*(255-u)/880 + slope/3;
+                    glint = crest + hit/2;
+                    break;
+                case 3:  // Brushed silver reflects both sides of a ridge.
+                    intensity += slope/2-onset/3;
+                    glint = crest + 2*drop/3 + hit/2;
+                    break;
+                case 4:  // Inverted mercury reflections meet on the attack.
+                    intensity += onset/2 - slope/2;
+                    glint = drop + hit + (strong ? rim : 0);
+                    break;
+                case 5:  // Paper steps keep a fine continuous value underneath.
+                    intensity = (u + band*2)/3;
+                    glint = 2*rim;
+                    break;
+                case 6:  // Two edges of a refracting lens.
+                    intensity += std::abs (slope)/3 - onset/5;
+                    glint = crest + drop/3 + rim;
+                    break;
+                case 7:  // Neon wire wraps only the contour of an active note.
+                    intensity = (u*4 + band)/6 + std::abs (slope)/2;
+                    glint = rim*2 + crest;
+                    break;
+                case 8:  // Phosphor persistence along the trailing edge.
+                    intensity += hit - drop/3;
+                    if ((y&3)==3) intensity -= u/13;
+                    glint = hit + crest/2;
+                    break;
+                case 9:  // Optical write head at transient boundaries.
+                    intensity += hit - crest/3;
+                    glint = hit*2 + drop/2 + ((x&63)==0 ? rim : 0);
+                    break;
+                case 10: // Karaoke underline on the falling edge.
+                    intensity = (u*4 + band)/5 + drop/2;
+                    glint = drop + (strong && (x&63)<2 ? 32 : 0);
+                    break;
+                case 11: // Foaming top, shadow underneath, open water between.
+                    intensity += slope/2 + hit/3;
+                    glint = crest + (strong && transient255>100 ? hit : 0);
+                    break;
+                case 12: // Pink satin edge with occasional embroidery.
+                    intensity += slope/3;
+                    glint = (strong && (x&15)<6 ? crest : crest/4) + hit;
+                    break;
+                case 13: // Ticket cuts on real attacks.
+                    intensity = (u*3 + band)/4 + hit;
+                    glint = hit + (hit>12 && (y&15)<9 ? rim*2 : 0);
+                    break;
+                case 14: // Two-tone LCD steps with understated cell dividers.
+                    intensity = (u*2 + band*3)/5;
+                    if (strong && (x&7)==7) intensity -= u/12;
+                    glint = rim;
+                    break;
+                case 15: // A soft meniscus with luminous upper edge.
+                    intensity += drop/4 + u*(255-u)/1320;
+                    glint = crest + hit + (isIso ? drop/2 : 0);
+                    break;
+                case 16: // Zebra warning only in the hottest DV highlights.
+                    intensity += (hit - drop)/2;
+                    glint = (u>186 && ((x+y)&15)<6 ? 46 : 0) + hit;
+                    break;
+                case 17: // Redline: diagonal facets follow only loud ridges.
+                    intensity += onset/2 + slope/4;
+                    glint = hit + (tier==nLvls && ((x+2*y)&31)<10 ? 48 : 0);
+                    break;
             }
-            // Bound contrast around the local reading. Never paint idle or keyed silence.
-            intensity = juce::jlimit (u / 5, juce::jmin (255, u * 2), intensity);
+            // Keep quiet bins quiet, including at topographic boundaries.
+            const int delta = juce::jmin (42, u/3);
+            intensity = juce::jlimit (u-delta, juce::jmin (255,u+delta), intensity);
             argb = paletteLut_[(size_t) intensity];
-            if (glint && u > 24)
-                argb = blendArgbFast (argb, contourHiArgb_, juce::jmin (glint, u));
+            if (glint > 0 && u > 28)
+                argb = blendArgbFast (argb, contourHiArgb_, juce::jmin (glint+glint/2,u-28));
+
+            // Use the chart's second ink to separate impacts from sustained
+            // notes. The accent is proportional to the measured gradient.
+            if (u > 54)
+            {
+                const int pulse = (int)transient255 * (u-54) / 255;
+                int accent = 0;
+                switch (printPlate_)
+                {
+                    case 0:  accent = (x&7)<6 ? hit*3 + pulse/2 : 0; break;
+                    case 1:  accent = (x&31)>26 ? rim*3 + hit : hit*2; break;
+                    case 2:  accent = drop*2 + pulse/3; break;
+                    case 3:  accent = std::abs (onset)*2; break;
+                    case 4:  accent = crest*2 + hit; break;
+                    case 5:  accent = rim + hit; break;
+                    case 6:  accent = drop + pulse/2; break;
+                    case 7:  accent = isIso ? 2*drop + hit : 0; break;
+                    case 8:  accent = hit + pulse/4; break;
+                    case 9:  accent = 3*hit + pulse; break;
+                    case 10: accent = drop + hit*2; break;
+                    case 11: accent = 3*crest + pulse/2; break;
+                    case 12: accent = (x&15)<8 ? 3*drop + hit : hit; break;
+                    case 13: accent = (y&15)<9 ? 3*hit + pulse : hit; break;
+                    case 14: accent = tier==nLvls ? hit*2 + rim : 0; break;
+                    case 15: accent = drop*2 + pulse; break;
+                    case 16: accent = ((x+y)&15)<5 ? pulse + hit*2 : 0; break;
+                    case 17: accent = tier==nLvls ? hit*2 + (u-136) : hit; break;
+                }
+                if (accent>0)
+                    argb = blendArgbFast (argb, transientCrestArgb_, juce::jmin (accent,u-54,165));
+            }
         }
         else if (isIso)
         {

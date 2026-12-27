@@ -198,7 +198,8 @@ struct Shape
                                   1.22f,1.07f,.96f,.78f,1.23f };
         const float minorRadii[] { .91f+.04f*narrow, .865f, .91f, .91f, .90f, .81f };
         const float major = sculpture < 0 ? majorRadii[mode] : 1.19f;
-        const float minor = sculpture < 0 ? minorRadii[mode] : .92f;
+        const float minor = sculpture < 0 ? minorRadii[mode]
+                          : (sculpture == 3 || sculpture == 11 || sculpture == 13) ? 1.04f : .95f;
         scale = zoom*.5f * std::min ((vertical ? h : w)/major, (vertical ? w : h)/minor);
         mx = w*.5f + .043f*m.pan*scale;
         my = h*.5f;
@@ -208,6 +209,18 @@ struct Shape
         auto add = [&] (float x, float y, float radius, float sx = 1, float sy = 1)
         {
             if (sculpture < 0 && mode == 0) x *= 1-.125f*narrow;
+            if (sculpture >= 0 && radius > .065f)
+            {
+                // Smooth deformation across the body: favour the nearer stereo
+                // channel without letting the two halves pull apart at x=0.
+                const float side = sat (.5f+.52f*x);
+                const float depth = m.left + (m.right-m.left)*side;
+                const float pull = stretch*sat (depth);
+                const float bend = .061f*pull*std::sin (m.phase+1.45f*x);
+                x *= 1.f+.052f*pull;
+                y += bend;
+                sy *= 1.f+.043f*pull;
+            }
             balls[(size_t) count++] = vertical ? Sphere { -y,x,radius*sy,radius*sx,radius }
                                                : Sphere { x,y,radius*sx,radius*sy,radius };
         };
@@ -237,28 +250,33 @@ struct Shape
                     for (int i=-3;i<=3;++i)
                     {
                         const int j = std::abs(i);
-                        add (.245f*i,.11f,.15f+puff,1.f,1.07f);
+                        add (.245f*i,.11f,.149f+puff*.67f,1.f,1.07f);
                         if (j<3 && j!=1) add (.245f*i,-.145f,.16f);
                         if (j<3) add (.245f*i,-.375f,.153f);
-                        if (j==1 || j==3) add (.245f*i,.35f+wave,.133f);
+                        if (j==1 || j==3) add (.245f*i,.34f+wave,.142f,1.f,1.24f);
                         if (j==2) add (.245f*i,-.59f-shift,.104f);
                     }
                     break;
                 case 1: // Desktop pointer
-                    for (int j=0;j<6;++j)
+                    // Broad, continuous arrowhead with a bevel at the stem.
+                    for (int j=0;j<=8;++j)
                     {
-                        add (-.13f*j, .35f-.18f*j, .195f+puff, 1.05f,1.08f);
-                        if (j<5) add (.49f-.25f*j, -.09f-.105f*j, .17f);
+                        add (-.65f+.138f*j, -.55f+.058f*j, .141f+puff*.37f);
+                        add (-.65f+.057f*j, -.55f+.131f*j, .136f+puff*.37f);
                     }
-                    add (-.25f,-.09f,.34f+puff);
-                    add (.21f,.23f+wave,.21f);
-                    add (.39f,.48f+wave,.21f+puff);
-                    add (.74f,-.40f-shift,.114f+puff);
+                    add (-.21f,-.13f,.30f+puff);
+                    for (int j=0;j<=5;++j)
+                        add (-.043f+.107f*j,.045f+.103f*j+wave,.156f+puff*.6f);
+                    add (.73f,-.44f-shift,.092f+puff);
                     break;
                 case 2: // Four waving panes
                     for (int side:{-1,1}) for (int row:{-1,1})
-                        add (side*(.44f+.05f*b) - row*.079f,row*.31f+side*(.073f+wave),
-                             .275f+puff,1.34f, .93f);
+                    {
+                        const float cx = side*(.444f+.027f*b) - row*.070f;
+                        const float cy = row*.329f+side*(.070f+wave);
+                        for (int j : {-1,1})
+                            add (cx+.121f*j,cy+.032f*j,.206f+puff*.60f,1.04f,1.08f);
+                    }
                     break;
                 case 3: // Four-point chrome flare
                     add (0,0,.36f + puff);
@@ -294,15 +312,18 @@ struct Shape
                 case 7: // Crossed orbital paths
                     for (int s:{-1,1}) loop (20,[&](float,float c,float d)
                     {
-                        add (.74f*c, .265f*d+s*(.48f+wave)*c,.11f+puff);
+                        add (.80f*c, .29f*d+s*(.451f+wave)*c,.119f+puff*.55f,1.10f,.93f);
                     });
                     break;
                 case 8: // Phosphor sweep
-                    for (int i=0;i<27;++i)
+                    // Constant projected pitch near the zero crossings avoids
+                    // seams in the high-slope parts of the phosphor stroke.
+                    for (int i=0;i<39;++i)
                     {
-                        const float x = (i-13)/13.f;
-                        const float y = (.45f+.11f*b)*std::sin (x*6.4f+wave*6);
-                        add (x,y,.102f+puff,1.f,1.24f);
+                        const float x = (i-19)/19.f;
+                        const float gain = (.37f+.16f*b)*(1.f-.28f*x*x);
+                        const float y = gain*std::sin (x*6.4f+wave*6);
+                        add (x,y,.10f+puff*.61f,.97f,1.31f);
                     }
                     break;
                 case 9: // MD, cut-corner cartridge
@@ -312,14 +333,15 @@ struct Shape
                         if (std::abs (j)<3) add (.72f*s,.19f*j,.151f+puff);
                     }
                     add (.53f,-.34f+wave,.196f);
-                    add (0,0,.254f+puff);
+                    add (0,0,.244f+puff);
+                    add (.335f*std::cos(t),.28f*std::sin(t),.074f+puff);
                     break;
                 case 10: // VCD hub and read head
                     loop (24,[&](float,float c,float d)
                     {
                         add (-.16f+.57f*c, .515f*d,.168f+puff);
                     });
-                    add (-.16f,0,.15f+puff*.55f);
+                    add (-.16f,0,.137f+puff*.47f);
                     for (int i=0;i<6;i++)
                         add (.415f+.1f*i,.39f-.126f*i+shift,.126f);
                     break;
@@ -350,7 +372,7 @@ struct Shape
                     for (int i=-3;i<=3;i++)
                     {
                         const float x = i*.3f;
-                        const float move = std::sin (t*1.3f+i*2.11f);
+                        const float move = (.25f+.75f*drift)*std::sin (t*1.3f+i*1.19f);
                         add (x,.08f+move*.165f,.11f+puff*.5f,1.f,3.2f+move+spread);
                         add (x,-.53f+move*.115f,.092f+puff);
                     }
@@ -359,29 +381,32 @@ struct Shape
                     for (int s:{-1,1})
                     {
                         for (int j=-2;j<=2;++j)
-                            add (.255f*j,.405f*s+.043f*j*(s+wave),.19f+puff,1.1f,1.47f);
+                            add (.237f*j,s*(.411f+.049f*j+.051f*a)+wave,.182f+puff*.59f,1.14f,1.36f);
                     }
-                    add (0,0,.113f,3.89f,.94f);
+                    add (0,0,.096f,4.33f,.94f);
                     break;
                 case 15: // Bubbles coalescing on a strong beat
-                    for (int i=0;i<10;i++)
-                    {
-                        const float p = tau*i/10.f;
-                        const float r = .135f+.117f*(.5f+.5f*std::sin (p*3.f)) + puff;
-                        add (.786f*std::cos (p),(.529f-.08f*b)*std::sin(p)+wave,r);
-                    }
-                    add (0,0,.354f+puff);
+                    // A loose column of small and large bubbles, distinct
+                    // until a bass transient joins the two centre droplets.
+                    add (-.209f,-.027f+shift,.33f+puff,1.12f,1.f);
+                    add (.50f-.125f*b,.11f-wave,.234f+puff);
+                    add (.15f+wave,-.536f+wave,.133f+puff*.47f);
+                    add (.73f+wave,-.397f+shift,.083f+puff*.72f);
+                    add (.047f+shift,.546f-wave,.115f+puff*.5f);
+                    add (-.844f-wave,.303f-shift,.138f+puff*.76f);
+                    add (-.701f+wave,-.414f+shift,.088f+puff*.62f);
                     break;
                 case 16: // Handheld camcorder and lens hood
                     for (int j=-1;j<=1;++j)
                         add (-.31f+.304f*j,wave,.269f+puff,1.10f,1.56f);
-                    add (-.44f,-.49f+wave,.17f,1.85f,.84f);
+                    add (-.44f,-.505f+wave,.14f,1.84f,.84f);
+                    add (-.91f,-.24f+wave,.134f,1.f,1.37f);
                     for (int j=0;j<4;++j)
-                        add (.36f+.16f*j,0,.108f+puff,1.f,1.35f+.78f*j);
+                        add (.292f+.167f*j,0,.12f+puff*.71f,1.f,1.46f+.75f*j);
                     break;
                 default: // Three chrome shift slashes
                     for (int j=-1;j<=1;++j) for (int i=-3;i<=3;++i)
-                        add (.552f*j-.086f*i,.164f*i+.05f*j*drift,.162f+puff,1.07f,1.f);
+                        add (.562f*j-.086f*i,.164f*i+.096f*j*drift,.16f+puff*.76f,1.07f,1.f);
                     break;
             }
             firstDrop = count;
@@ -390,8 +415,11 @@ struct Shape
             const float edgeX = std::min (1.55f,.5f*(vertical ? h : w)/scale-.065f);
             for (int j=0;j<drops;++j)
             {
-                float x = (j%2 ? 1.f : -1.f)*edgeX*(.87f+.075f*std::sin (t+j));
-                add (x,.64f*std::cos (j*2.39996f+t*.33f),.042f+.011f*std::cos (j*4.f));
+                const float side = j%2 ? 1.f : -1.f;
+                const float nearChannel = side > 0.f ? m.right : m.left;
+                const float x = side*edgeX*(.87f+.063f*std::sin (t+j));
+                const float lift = .62f*std::cos (j*2.39996f+t*.35f) - .08f*nearChannel;
+                add (x,lift,.038f+.009f*std::cos (j*4.f)+.017f*m.sparkle);
             }
             return;
         }
@@ -1308,13 +1336,22 @@ void LiquidChromeModule::advanceVisual (float dt)
     auto& s = *scene;
     const auto& d = drive();
     s.elapsed += dt;
-    const bool channels = (s.mode == 1 || isThemeExclusive()) && (s.motion.left != d.left.level || s.motion.right != d.right.level);
-    s.motion.left = d.left.level; s.motion.right = d.right.level;
+    const auto smooth = [&] (float before,float target)
+    {
+        if (! isThemeExclusive() || std::abs (before-target) < .0005f) return target;
+        const float rate = target>before ? 14.f : 6.f;
+        return before+(target-before)*(1.f-std::exp (-std::clamp (dt,0.f,.10f)*rate));
+    };
+    const float nextLeft = smooth (s.motion.left,d.left.level);
+    const float nextRight = smooth (s.motion.right,d.right.level);
+    const bool channels = (s.mode == 1 || isThemeExclusive())
+                       && (s.motion.left != nextLeft || s.motion.right != nextRight);
+    s.motion.left = nextLeft; s.motion.right = nextRight;
     const bool moved = s.motion.tick (dt,d.low*s.bass,d.mid,d.high,d.hit*s.bass,d.balance,d.level,s.speed,s.damping);
     const bool disturbed = s.gesture.tick (dt,s.damping);
     const float period = 1.f / (s.quality == 0 ? 24.f : 36.f);
     // Carry fractional time so 60/120 Hz screens do not change fluid speed.
-    if ((moved || channels || disturbed) && (s.elapsed >= period || (moved && d.level < .001f)
+    if ((moved || channels || disturbed) && (s.elapsed >= period || ((moved || channels) && d.level < .001f)
                                                || (disturbed && ! s.gesture.active())))
     {
         s.dirty = true;

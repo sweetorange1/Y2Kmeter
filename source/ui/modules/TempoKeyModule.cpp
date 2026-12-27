@@ -376,10 +376,15 @@ void TempoKeyModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     refreshButtons();
 
-    // 结果每 200ms 才可能变化，UI 5Hz 刷新足够，且渲染状态签名未变化时跳过无谓重绘。
-    const double nowMs = juce::Time::currentTimeMillis();
+    const auto nowMs=(double)juce::Time::currentTimeMillis();
+    const bool running=isThemeExclusive() && showBpm && latest.bpmValid && std::isfinite(latest.bpm)
+                       && latest.bpm>0.f && latest.status!=y2k::music::Status::idle
+                       && latest.status!=y2k::music::Status::noSignal;
+    if (running && std::isfinite(frame.dtSec))
+        exclusiveBeats=std::fmod(exclusiveBeats+juce::jlimit(0.f,.12f,frame.dtSec)*latest.bpm/60.,4.);
 
-    if (lastRepaintMs > 0.0 && (nowMs - lastRepaintMs) < 200.0)
+    // Limit the escapement to 30 Hz. The static readout retains its 5 Hz cap.
+    if (lastRepaintMs>0.0 && nowMs-lastRepaintMs<(running?33.:200.))
         return;
 
     const int bpmDeci   = (latest.bpm > 0.0f) ? juce::roundToInt (latest.bpm * 10.0f) : -1;
@@ -392,6 +397,7 @@ void TempoKeyModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     auto mixSig = [&curSig] (juce::uint64 v) noexcept { curSig ^= v; curSig *= 1099511628211ull; };
     mixSig ((juce::uint64) PinkXP::getAppearanceGeneration());
     mixSig ((juce::uint64) (uint32_t) getWidth() << 16 | (uint32_t) getHeight());
+    if (running) mixSig((juce::uint64)(exclusiveBeats*64.));
     mixSig ((juce::uint64) (uint32_t) bpmDeci);
     mixSig ((juce::uint64) (uint32_t) (latest.bpmValid ? 1u : 0u));
     mixSig ((juce::uint64) (uint32_t) bpmConfQ);
@@ -433,6 +439,7 @@ void TempoKeyModule::onResetClicked()
     auto& engine = hub.getMusicAnalysisEngine();
 
     hub.resetMusicAnalysis();
+    exclusiveBeats=0.;
 
     // RESET 的语义是"清空并重新开始"：如果分析还没启动（按钮仍是 START），
     //   顺手替用户按下 START，否则重置完只会停在那里，还得再点一次才开始。
@@ -869,39 +876,103 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                            juce::Colour valueAccent,
                            juce::Colour barAccent)
     {
-        if (col.getWidth() <= 12 || col.getHeight() <= 18)
+        if (col.getWidth() <= 12 || col.getHeight() < (isThemeExclusive()?9:19))
             return;
+
+        if (isThemeExclusive() && col.getHeight()<37)
+        {
+            // Never let the age and confidence rows displace the BPM/key.
+            if (valid && showConfidence && col.getHeight()>=16)
+                y2k::exclusive::strip(g,col.removeFromBottom(3).toFloat(),confidence,
+                                      provisional ? PinkXP::warn : barAccent,false);
+            const auto text=y2k::tr(valueText);
+            const auto size=fitTextHeight(text,(float)col.getWidth()-2,(float)col.getHeight()*.78f,7.f,juce::Font::bold);
+            g.setFont(PinkXP::fitFontToHeight(PinkXP::getFont(size,juce::Font::bold),(float)col.getHeight()));
+            g.setColour(valueAccent.withAlpha(stale?.42f:provisional?.68f:1.f));
+            g.drawFittedText(text,col,juce::Justification::centred,1);
+            return;
+        }
 
         if (isThemeExclusive())
         {
-            const int d = juce::jmin(col.getHeight(),col.getWidth()/3);
-            const auto pen = y2k::exclusive::pigment(valueAccent);
-            if (d>=20)
+            // Give the readout priority in a split or narrow panel.
+            const int d=juce::jmin(col.getHeight(),col.getWidth()/3);
+            if (d>=25)
             {
-                auto badge=col.removeFromLeft(d).withSizeKeepingCentre(d,d);
-                const auto c=badge.getCentre().toFloat();
-                const float radius=d*.435f;
-                const bool tempo = labelText.startsWith("BPM");
-                const int segments = tempo ? 16 : 12;
-                const float cursor = tempo ? juce::jlimit(0.f,1.f,(float)latest.bpm / 240.f)
-                                           : (float)latest.keyRoot/12.f;
-                for(int j=0;j<segments;++j){
-                    const float a=j*juce::MathConstants<float>::twoPi/segments;
-                    const auto ray=juce::Point<float>(std::sin(a),-std::cos(a));
-                    const bool active=valid && (tempo ? j%4==0 : j==latest.keyRoot);
-                    g.setColour(pen.withAlpha(active?1.f:.30f));
-                    g.drawLine(juce::Line<float>(c+ray*radius*(active?.58f:.78f),c+ray*radius),active?3.5f:1.5f);
+                using namespace y2k::exclusive;
+                const auto badge=col.removeFromLeft(d).withSizeKeepingCentre(d,d).toFloat();
+                const Pt centre=badge.getCentre();
+                const float radius=d*.427f;
+                const auto pen=pigment(valueAccent);
+                const auto second=y2k::palette::meterSecondaryOn(PinkXP::content,false,pen,3.2f);
+                const bool tempo=labelText.startsWith("BPM");
+                const auto point=[&](float a,float extent)
+                {
+                    return centre+Pt(std::sin(a),-std::cos(a))*(radius*extent);
+                };
+                const auto rim=badge.withSizeKeepingCentre(1.88f*radius,1.88f*radius);
+                const bool pixel=index()==0 || index()==1 || index()==14;
+                g.setColour(pen.withAlpha(valid?.27f:.12f));
+                g.drawEllipse(rim,1.f);
+                if (tempo)
+                {
+                    const float angle=(float)exclusiveBeats* .5f*pi;
+                    // A continuous sweep around four stops, not a downbeat
+                    // detector. Only advance while the analyser has a BPM.
+                    for (int i=0; i<16; ++i)
+                    {
+                        const float a=i*pi/8;
+                        if (i%4)
+                        {
+                            g.setColour(pen.withAlpha(valid?.5f:.20f));
+                            g.drawLine(juce::Line<float>(point(a,.83f),point(a,.94f)),1.f);
+                            continue;
+                        }
+                        const float weight=valid ? std::pow(unit(std::cos(a-angle)),3.f) : 0.f;
+                        const auto slot=point(a,.94f);
+                        const float r=juce::jmax(1.75f,radius*(.081f+.067f*weight));
+                        const auto rect=Box(slot.x-r,slot.y-r,r*2,r*2);
+                        g.setColour(pen.interpolatedWith(second,weight).withAlpha((valid?.52f:.21f)+.48f*weight));
+                        if (pixel) g.fillRect(rect); else g.fillEllipse(rect);
+                    }
+                    if (valid)
+                    {
+                        juce::Path progress;
+                        progress.addCentredArc(centre.x,centre.y,radius*.69f,radius*.69f,0,angle-pi*.55f,angle,true);
+                        g.setColour(pen);
+                        g.strokePath(progress,juce::PathStrokeType(juce::jmax(1.2f,.088f*radius)));
+                        const auto ball=point(angle,.69f);
+                        g.setColour(second); g.fillEllipse(ball.x-2.3f,ball.y-2.3f,4.6f,4.6f);
+                    }
+                    head(g,centre,radius*.32f,pen.withAlpha(valid?1.f:.28f),angle);
                 }
-                if (valid) {
-                    const float ang=cursor*juce::MathConstants<float>::twoPi;
-                    const auto ray=juce::Point<float>(std::sin(ang),-std::cos(ang));
-                    g.setColour(pen);
-                    g.drawLine(juce::Line<float>(c,c+ray*(radius*.91f)),1.6f);
+                else
+                {
+                    // C at twelve o'clock, fifths clockwise just like the
+                    // harmonic roll. Mark the tonic and its third and fifth.
+                    const int root=juce::jlimit(0,11,latest.keyRoot);
+                    const int third=y2k::music::isMinorMode(latest.keyMode)?3:4;
+                    const auto tone=[&](int pc){ return point((pc*7%12)*pi/6,.94f); };
+                    if (valid)
+                    {
+                        g.setColour(pen.withAlpha(.67f));
+                        g.drawLine(juce::Line<float>(tone(root),tone(root+third)),1.3f);
+                        g.drawLine(juce::Line<float>(tone(root+third),tone(root+7)),1.3f);
+                        g.drawLine(juce::Line<float>(tone(root+7),tone(root)),1.3f);
+                    }
+                    for (int i=0;i<12;++i)
+                    {
+                        const auto pt=tone(root+i);
+                        const bool on=valid && (i==0 || i==third || i==7);
+                        const float r=juce::jmax(1.05f,radius*(!on?.054f:i==0?.135f:.098f));
+                        const Box rect(pt.x-r,pt.y-r,2*r,2*r);
+                        g.setColour((i==0?second:pen).withAlpha(on?1.f:.34f));
+                        if (pixel) g.fillRect(rect); else g.fillEllipse(rect);
+                    }
+                    head(g,centre,radius*.30f,pen.withAlpha(valid?1.f:.28f),(root*7%12)*pi/6);
                 }
-                y2k::exclusive::head(g,c,radius*.42f,pen,cursor);
                 col.removeFromLeft(2);
             }
-
         }
         auto labelArea = col.removeFromTop (labelPx);
         auto ageArea   = col.removeFromBottom (agePx);

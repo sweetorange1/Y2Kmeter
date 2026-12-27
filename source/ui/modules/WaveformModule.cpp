@@ -1322,6 +1322,55 @@ void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> 
     if (PinkXP::shouldHideModuleGuides() || ! showGuides)
         return;
 
+    // Stationary details stay on the frame. None of these marks move
+    // through the history buffer, and none are present on clean captures.
+    if (isThemeExclusive() && ! PinkXP::shouldHideModuleBackplate()
+        && canvas.getWidth() >= 174 && canvas.getHeight() >= 68)
+    {
+        const int k = y2k::exclusive::index();
+        const auto face = canvas.reduced (4);
+        const auto ink = y2k::exclusive::pigment (PinkXP::pink600);
+        const auto alt = y2k::exclusive::pigment (PinkXP::accent2);
+        juce::Graphics::ScopedSaveState safe (g);
+        g.reduceClipRegion (face);
+        const int x=face.getX(), y=face.getY(), r=face.getRight(), b=face.getBottom();
+        auto tag = [&] (int tx,int ty,int width, float slope, juce::Colour c)
+        {
+            juce::Graphics::ScopedSaveState saved (g);
+            g.addTransform (juce::AffineTransform::rotation (slope,(float)tx,(float)ty));
+            g.setColour(c);
+            g.fillRect(tx-width/2,ty-4,width,8);
+        };
+        if (k==12)
+        {
+            g.setColour(PinkXP::readableInkOn (PinkXP::content).withAlpha(.53f));
+            g.drawRect(face.reduced(4,6));
+            tag(x+33,y+7,38,-.18f,alt.withAlpha(.9f));
+            tag(r-33,b-7,38,.19f,ink.withAlpha(.53f));
+        }
+        else if (k==17 || k==13)
+        {
+            for (int j=0;j<3;++j) tag(x+8+j*7,y+7,4,.46f,ink);
+        }
+        else if (k==16 || k==1)
+        {
+            g.setColour(ink);
+            for (int edge : { x,r-1 })
+            {
+                g.fillRect(edge,y,1,10);
+                g.fillRect(edge==x ? x : r-13,y,13,1);
+            }
+        }
+        else if (k==9 || k==10 || k==14)
+        {
+            g.setColour(ink);
+            g.drawRect(r-34,y+4,30,8);
+            g.fillRect(r-31,y+6,14,4);
+            g.setColour(alt);
+            g.fillRect(r-15,y+6,8,4);
+        }
+    }
+
     const auto& tokens   = PinkXP::getSkinTokens();
     const bool  isModern = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
     const bool  isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
@@ -1498,6 +1547,43 @@ void WaveformModule::rasterizeColumnSlot (int slot)
         const float rmsV = (c0.rms + c1.rms + c2.rms) * (1.0f / 3.0f) * ampGain;
         const float db   = (c0.db  + c1.db  + c2.db ) * (1.0f / 3.0f);
 
+        const bool hasPrevious = age+1 < validCols;
+        float previousHigh = 0.f, previousLow = 0.f;
+        if (isThemeExclusive())
+        {
+            // Smooth the outline in time, not in screen space. The adjacent
+            // future column is already covered by both incremental upload paths.
+            auto envelope = [&] (int delay)
+            {
+                juce::Point<float> pair;
+                float sum = 0.f;
+                for (int lag=-1; lag<=6 && age+delay+lag<validCols; ++lag)
+                {
+                    const int past = juce::jmax (-age, delay+lag);
+                    const auto c = pickCol ((slot - past + colCap) % colCap, ln.chanB);
+                    const float weight = (float) (7 - std::abs (lag));
+                    pair.x += c.maxV * weight;
+                    pair.y += c.minV * weight;
+                    sum += weight;
+                }
+                return pair * (ampGain / juce::jmax (1.f,sum));
+            };
+            const auto level = envelope (0);
+            maxV = level.x;
+            minV = level.y;
+            if (age+1 < validCols)
+            {
+                const auto previous = envelope (1);
+                previousHigh = previous.x;
+                previousLow = previous.y;
+                if (symmetric)
+                {
+                    previousHigh = juce::jmax (std::abs (previousHigh), std::abs (previousLow));
+                    previousLow = -previousHigh;
+                }
+            }
+        }
+
         if (symmetric)
         {
             const float sym = juce::jmax (std::abs (minV), std::abs (maxV));
@@ -1530,39 +1616,102 @@ void WaveformModule::rasterizeColumnSlot (int slot)
         const auto device = PinkXP::getCurrentSkin();
         if (isThemeExclusive())
         {
-            // Write into the same circular surface as the regular waveform.
-            // The pattern scrolls with the sample and survives partial GPU uploads.
+            // Keep a continuous silhouette. No decoration repeats across time
+            // slots or at fixed vertical intervals inside the audio.
             const int k = y2k::exclusive::index();
-            const auto glint = baseCol.interpolatedWith(hiTarget,.66f).withAlpha(baseCol.getFloatAlpha());
-            const auto shadow = baseCol.withMultipliedAlpha(.22f);
-            const int phase = slot%24;
-            for (int y=yTop; y<yBot; ++y)
+            const int centre = juce::jlimit (yTop, yBot, cy);
+            const auto dye = y2k::exclusive::pigment (baseCol.withAlpha (1.f), 2.75f)
+                                    .withAlpha (baseCol.getFloatAlpha());
+            const auto bright = dye.interpolatedWith (juce::Colours::white.withAlpha (dye.getFloatAlpha()),.6f);
+            const auto dark = dye.darker (.42f);
+            const auto fine = PinkXP::readableInkOn (PinkXP::content).withAlpha (baseCol.getFloatAlpha());
+            const auto second = y2k::exclusive::pigment (PinkXP::accent2, 2.8f)
+                                    .withAlpha (baseCol.getFloatAlpha());
+            const auto accent = colorMap == y2k::palette::PaletteId::theme ? second
+                                     : dye.interpolatedWith (fine, .48f);
+            auto solid = [&] (int a, int b, juce::Colour ink)
             {
-                const int u=y-yTop, z=yBot-1-y, edge=juce::jmin(u,z);
-                const int t=std::abs(cy-y);
-                int coat=1;
-                switch(k)
+                fillColumnSolid (colDst,ringH_,juce::jmax (yTop,a),juce::jmin (yBot,b),ink,false);
+            };
+            auto split = [&] (juce::Colour upper, juce::Colour lower)
+            {
+                solid (yTop,centre,upper); solid (centre,yBot,lower);
+            };
+            auto core = [&] (float amt, juce::Colour positive, juce::Colour negative)
+            {
+                if (! showRms)
                 {
-                    case 0: coat=slot%6==0||t%6==0?0:1;break;
-                    case 1: coat=slot%14==0?0:slot%14==1||u==2?2:1;break;
-                    case 2: coat=t%16<3?2:t%16==15?0:1;break;
-                    case 3: coat=(slot+t)%15<5?2:1;break;
-                    case 4: coat=edge<3?2:((t+int(6.f*std::sin(slot*.17f)))%21<5?0:1);break;
-                    case 5: coat=phase<=12?(u<hCol*phase/12?0:1):(z<hCol*(phase-12)/12?0:1);break;
-                    case 6: coat=edge<2||t%13<2?2:(phase+t)%13<7?0:1;break;
-                    case 7: coat=edge<3?2:(t+slot)%9<3?1:0;break;
-                    case 8: coat=t%3==0?0:phase==0?2:1;break;
-                    case 9: coat=int(std::hypot(float(phase-12),float(t%24-12)))%6<2?0:1;break;
-                    case 10: coat=t%16<=2?0:phase<6?2:1;break;
-                    case 11: coat=t%7==0||slot%8==0?0:t%7==1?2:1;break;
-                    case 12: coat=std::abs(phase-12)+std::abs(t%24-12)<6?2:edge%9==2?0:1;break;
-                    case 13: coat=phase==0||phase==2||phase==7||phase>18?0:1;break;
-                    case 14: coat=slot%4==0||t%4==0?0:1;break;
-                    case 15: {const int d=(phase-12)*(phase-12)+(t%24-12)*(t%24-12);coat=d>100?0:d>57?2:1;break;}
-                    case 16: coat=t%3==0?0:edge<6&&(slot+y)%7<4?2:1;break;
-                    case 17: coat=(slot+t/2)%12<3?0:edge<4?2:1;break;
+                    solid (centre - juce::roundToInt ((centre-yTop)*amt),centre,positive);
+                    solid (centre,centre+juce::roundToInt ((yBot-centre)*amt),negative);
                 }
-                fillColumnSolid(colDst,ringH_,y,y+1,edge==0?baseCol:coat==2?glint:coat==1?baseCol:shadow,false);
+            };
+            auto rim = [&] (juce::Colour upper, juce::Colour lower, int n=1)
+            {
+                // Join steep attacks to the neighbouring column. A single
+                // isolated pixel per slot reads as stipple on light skins.
+                auto edge = [&] (float val)
+                {
+                    return juce::jlimit (laneTop,laneBot,cy - juce::roundToInt (juce::jlimit (-1.f,1.f,val)*halfH));
+                };
+                const int lastTop = hasPrevious ? edge (previousHigh) : yTop;
+                const int lastBot = hasPrevious ? edge (previousLow) : yBot;
+                fillColumnSolid (colDst,ringH_,juce::jmin (yTop,lastTop),juce::jmin (laneBot,juce::jmax (yTop,lastTop)+n),upper,false);
+                fillColumnSolid (colDst,ringH_,juce::jmax (laneTop,juce::jmin (yBot,lastBot)-n),juce::jmax (yBot,lastBot),lower,false);
+            };
+            auto clearSpine = [&] (int thickness=1)
+            {
+                if (hCol > thickness*3)
+                    solid (cy-thickness/2,cy+(thickness+1)/2,juce::Colours::transparentBlack);
+            };
+            auto wash = [&] (juce::Colour face, juce::Colour centreInk, juce::Colour reflection)
+            {
+                fillColumnGrad (colDst,ringH_,yTop,centre,face,centreInk,false);
+                fillColumnGrad (colDst,ringH_,centre,yBot,centreInk,reflection,false);
+            };
+            switch (k)
+            {
+                case 0: // A single stair-stepped crest, solid cartridge ink.
+                    split (dye,dark);rim(bright,dye,2);break;
+                case 1:
+                    split (dye,dye.withMultipliedAlpha (.48f));rim(fine,dark);clearSpine();break;
+                case 2:
+                    wash (bright,dye,dark);core (.56f,bright,dye);break;
+                case 3:
+                    wash (dark,bright,dark);rim(fine,dye);clearSpine();break;
+                case 4:
+                    wash (bright,dark,bright);rim(dye,fine);break;
+                case 5:
+                    split (dye,dye.withMultipliedAlpha (.42f));clearSpine(2);break;
+                case 6:
+                    wash (dye.withMultipliedAlpha(.66f),dye.withMultipliedAlpha(.12f),accent.withMultipliedAlpha(.56f));
+                    rim (dye,accent,2);break;
+                case 7:
+                    split (dye.withMultipliedAlpha(.28f),accent.withMultipliedAlpha(.22f));rim(dye,accent,2);clearSpine();break;
+                case 8:
+                    wash (dye,dye.withMultipliedAlpha(.15f),dye);rim(bright,dye);break;
+                case 9:
+                    split (accent.withMultipliedAlpha(.65f),dye.withMultipliedAlpha(.65f));
+                    rim (fine,dye,2);clearSpine(hCol>22 ? 3:1);break;
+                case 10:
+                    split (dye,accent);core (.54f,dye.withMultipliedAlpha(.55f),accent.withMultipliedAlpha(.5f));clearSpine(2);break;
+                case 11:
+                    split (dye.withMultipliedAlpha(.28f),dye.withRotatedHue(.105f).withMultipliedAlpha(.36f));
+                    core (.56f,dye.withMultipliedAlpha(.68f),dye.withRotatedHue(.105f));
+                    rim (dye,dye.withRotatedHue(.105f),2);solid (cy,cy+1,bright);break;
+                case 12:
+                    solid (yTop,yBot,dye.withMultipliedAlpha(.34f));
+                    core (.66f,dye,dye);rim(fine,fine);clearSpine();break;
+                case 13:
+                    solid(yTop,yBot,dye);rim(accent,dye);break;
+                case 14:
+                    solid(yTop,yBot,dye.withMultipliedAlpha(.78f));rim(fine,fine,2);break;
+                case 15:
+                    wash (bright,dye,dye.withMultipliedAlpha(.5f));rim(fine,accent);break;
+                case 16:
+                    split(dye,dye.withMultipliedAlpha(.57f));rim(accent,fine,2);clearSpine();break;
+                case 17:
+                    split (dye,accent.withMultipliedAlpha(.78f));rim(bright,fine,2);clearSpine(2);break;
+                default: solid(yTop,yBot,dye);break;
             }
         }
         else if (PinkXP::hasTrioDisplayRim (device))

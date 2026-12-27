@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/modules/UtilityTools.h"
 #include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/modules/MillenniumReadout.h"
@@ -73,7 +73,7 @@ namespace
     // A number wheel per character. Colons, signs and decimal separators
     // deliberately have no button face and do not share the digit slots.
     void counter (juce::Graphics& g, const juce::String& value, juce::Rectangle<int> region,
-                  juce::Colour ink, juce::Colour accent, bool alignRight = false)
+                  juce::Colour ink, juce::Colour accent, bool alignRight = false, bool clockFace = false)
     {
         if (region.isEmpty() || value.isEmpty()) return;
         const int n = value.length();
@@ -118,7 +118,7 @@ namespace
                         g.fillRect(cell.getX(),y,cell.getWidth(),1.f);
                 }
             }
-            if (numeric && pitch>=18 && h>=25)
+            if (numeric && pitch>=18 && h>=25 && ! clockFace)
             {
                 const float track=juce::jlimit(3.f,9.f,h*.13f);
                 glyph.removeFromBottom(track+1.f);
@@ -626,7 +626,7 @@ public:
                 // The last typed digit moves the wheel to one of ten stops.
                 const auto digits = entry.retainCharacters ("0123456789");
                 const int digit = digits.isNotEmpty() ? digits.getLastCharacter()-'0' : 0;
-                exclusive::dial (g,inner.removeFromLeft ((int)w).toFloat(),digit/9.f,led);
+                exclusive::movement (g, inner.removeFromLeft ((int)w).toFloat(), digit/9.f, led, false);
             }
             counter(g,entry,inner,ink,led,true);
         }
@@ -1085,7 +1085,7 @@ public:
                 auto id=line.removeFromLeft(juce::jmin(h,8));
                 g.setColour(inks[i]);g.fillRect(id);
                 line.removeFromLeft(1);
-                exclusive::strip(g,line.toFloat(),levels[i],exclusive::pigment(inks[i]),false);
+                exclusive::levelTrack (g, line.toFloat(), levels[i], exclusive::pigment (inks[i]));
             }
         }
         else if (chromaKey)
@@ -1581,13 +1581,13 @@ public:
             if(well.getWidth()>150 && well.getHeight()>=27)
             {
                 const int size=juce::jmin(well.getHeight(),well.getWidth()/4);
-                exclusive::dial(g,well.removeFromLeft(size).toFloat(),seconds,lamp);
+                exclusive::movement (g, well.removeFromLeft (size).toFloat(), seconds, lamp, true);
                 well.removeFromLeft(4);
             }
             if(well.getHeight()>46)
             {
                 auto race=well.removeFromBottom(juce::jlimit(6,13,well.getHeight()/5));
-                exclusive::strip(g,race.toFloat(),seconds,lamp);
+                exclusive::levelTrack (g, race.toFloat(), seconds, lamp);
                 well.removeFromBottom(3);
             }
             counter(g,formatDuration(elapsed,hundredths),well,inkOnContent(),lamp);
@@ -1623,7 +1623,7 @@ public:
             if(limitedTool(*this) && line.getWidth()>180)
             {
                 auto lap=line.removeFromLeft(juce::jmin(58,line.getWidth()/5));
-                exclusive::strip(g,lap.reduced(2,2).toFloat(),(float)(split/juce::jmax(1.,total)),
+                exclusive::levelTrack (g, lap.reduced(2,2).toFloat(),(float)(split/juce::jmax(1.,total)),
                                  exclusive::pigment(accent(PinkXP::sel,.81f)));
             }
             g.setColour (PinkXP::ink.withAlpha (0.5f));
@@ -1879,7 +1879,7 @@ public:
         const float frac = juce::jlimit (0.0f, 1.0f, durationMs > 0.0 ? (float) (remaining() / durationMs) : 0.0f);
         const auto barCol = finished ? PinkXP::danger : accent (PinkXP::pink500, .56f);
         if (themed)
-            exclusive::strip(g,bar.toFloat(),frac,exclusive::pigment(barCol));
+            exclusive::levelTrack (g, bar.toFloat(), frac, exclusive::pigment (barCol));
         else if (device)
             PinkXP::Millennium::Readout::strip (g, bar, frac, barCol, bg);
         else if (isChrome)
@@ -1990,7 +1990,7 @@ public:
             if (inner.getWidth()>=150 && inner.getHeight()>=28)
             {
                 const int size=juce::jmin(inner.getHeight(),inner.getWidth()/4);
-                exclusive::dial(g,inner.removeFromRight(size).toFloat(),frac,lamp);
+                exclusive::movement (g, inner.removeFromRight (size).toFloat(), frac, lamp, false);
                 inner.removeFromRight(4);
             }
             counter(g,formatDuration(std::ceil(remaining()/1000.)*1000.,false),inner,ink,lamp);
@@ -2336,7 +2336,7 @@ public:
                 const float ms48=result.getFloatValue()*(result.endsWith("smp")?1.f/48.f:result.endsWith(" s")?1000.f:1.f);
                 ratio=ms48/(25.f+ms48);
             }
-            exclusive::strip(g,area.removeFromTop(juce::jmin(15,area.getHeight()/8)).toFloat(),ratio,railInk);
+            exclusive::levelTrack (g, area.removeFromTop(juce::jmin(15,area.getHeight()/8)).toFloat(),ratio,railInk);
             area.removeFromTop(2);
         }
         const int lineH = juce::jlimit (9, 20, area.getHeight() / (int) rows.size());
@@ -2359,8 +2359,8 @@ public:
                 // The straight delay halves on each row. Keep the four
                 // existing text columns aligned by using the gap after NOTE.
                 const float w=line.getWidth()*.114f;
-                exclusive::strip(g,{line.getX()+line.getWidth()*.121f,(float)line.getCentreY()-3.f,w,6.f},
-                                 1.f/(float)(1<<(i-1)),railInk,false);
+                exclusive::levelTrack (g, {line.getX()+line.getWidth()*.121f,(float)line.getCentreY()-3.f,w,6.f},
+                                 1.f/(float)(1<<(i-1)),railInk);
             }
 
             if (columns == 2)
@@ -2701,7 +2701,9 @@ private:
         }
         const int n=seconds?3:2;
         const int values[]={hour,mm,ss};
-        const float progress[]={h24?hh/24.f:(hh%12)/12.f,mm/60.f,ss/60.f};
+        const float minutes = mm + ss/60.f;
+        const float progress[] = { ((h24 ? hh : hh%12) + minutes/60.f)/(h24 ? 24.f : 12.f),
+                                   minutes/60.f, ss/60.f };
         const int style=exclusive::index();
         const bool reels=style==0 || style==1 || style==8 || style==10 || style==13 || style==14 || style==16;
         if(!h24)
@@ -2723,17 +2725,18 @@ private:
                 if(cell.getHeight()>54)
                 {
                     auto cap=cell.removeFromTop(juce::jmin(28,cell.getHeight()/3));
-                    exclusive::head(g,cap.getCentre().toFloat(),cap.getHeight()*.42f,hue,progress[i]*exclusive::pi*2);
+                    cap.removeFromLeft (juce::jmax (0, (cap.getWidth() - cap.getHeight()) / 2));
+                    exclusive::movement (g, cap.removeFromLeft (cap.getHeight()).toFloat(), progress[i], hue, true);
                 }
-                counter(g,two(values[i]),cell,ink,hue);
-                exclusive::strip(g,track.toFloat(),progress[i],hue);
+                counter (g, two (values[i]), cell, ink, hue, false, true);
+                exclusive::levelTrack (g, track.toFloat(), progress[i], hue);
             }
             else
             {
                 const int side=juce::jmin(cell.getWidth(),cell.getHeight()*2/3);
                 auto housing=cell.removeFromTop(side);
-                exclusive::dial(g,housing.toFloat(),progress[i],hue);
-                counter(g,two(values[i]),cell,ink,hue);
+                exclusive::movement (g, housing.toFloat(), progress[i], hue, true);
+                counter (g, two (values[i]), cell, ink, hue, false, true);
             }
             if(i<n-1)
             {
@@ -3499,10 +3502,10 @@ public:
                 auto number=ticket.removeFromRight(juce::jmin(52,ticket.getWidth()/3));
                 g.setColour (ink);
                 drawFitted(g,juce::String(count),number,juce::Justification::centredRight,12.f);
-                exclusive::strip(g,ticket.reduced(0,2).toFloat(),1.f,ink,false);
+                exclusive::levelTrack (g, ticket.reduced (0,2).toFloat(), 1.f, ink);
             }
             else if(body.getHeight()>80)
-                exclusive::strip(g,body.withTrimmedLeft(left+2).withHeight(10).toFloat(),1.f,ink,false);
+                exclusive::levelTrack (g, body.withTrimmedLeft(left+2).withHeight(10).toFloat(), 1.f, ink);
             g.setColour (ink.withAlpha(.19f));g.fillRect(binding);
             for(int i=0;i<slots;i++)
                 exclusive::head(g,{(float)binding.getCentreX(),binding.getY()+(i+.5f)*binding.getHeight()/slots},

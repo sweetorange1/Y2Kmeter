@@ -1645,12 +1645,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
 
         if (isThemeExclusive() && pose.sink < .98f && motionMode != MotionMode::dead)
         {
-            const float drive = juce::jmax(signalLevel01,audioTelemetry_.bassEnergy01);
-            const float treble = audioTelemetry_.hasSpectrum ? audioTelemetry_.highEnergy01 : signalLevel01;
             y2k::exclusive::petStage (g, drawX+drawW/2, drawY+drawH, spriteScale,
-                (drawH-getStableVisualTopInsetPx()) / juce::jmax(1,spriteScale), drive, treble,
-                audioTelemetry_.stereoBalance, stagePhase_, moduleAccent(PinkXP::chartAnchor,.72f),
-                moduleAccent(PinkXP::accent2,.42f));
+                (drawH-getStableVisualTopInsetPx()) / juce::jmax(1,spriteScale), stageDrive_, stageAir_,
+                stageBalance_, stagePhase_, moduleAccent(PinkXP::chartAnchor,.72f),
+                moduleAccent(PinkXP::accent2,.42f), stageJoy_);
         }
 
         const bool shouldMirrorPatrol = (motionMode == MotionMode::patrol)
@@ -3567,10 +3565,24 @@ void VirtuPetModule::stepSimulationTick()
 
     if (isThemeExclusive() && !hiddenInTray_)
     {
-        const float drive = juce::jmax(signalLevel01, audioTelemetry_.bassEnergy01);
-        stagePhase_ = std::fmod(stagePhase_ + drive * currentTickDtSec * 3.f, juce::MathConstants<float>::twoPi);
-        if (drive > .001f || stageActive_ || hasQueuedPetDirty) enqueuePetDirtyRepaint (getLocalBounds());
-        stageActive_ = drive > .001f;
+        // Sound and affection have independent envelopes. Petting or feeding can
+        // start the stage in silence, without manufacturing an audio event.
+        const float dt = juce::jlimit (0.f, .10f, currentTickDtSec);
+        auto ease = [dt](float& v, float target, float rise, float fall) {
+            v += (target-v)*(1.f-std::exp(-dt / (std::abs(v)<std::abs(target) ? rise : fall)));
+            if (std::abs(v)<.001f) v=0.f;
+        };
+        const float low = juce::jmax(signalLevel01,audioTelemetry_.bassEnergy01);
+        const float air = audioTelemetry_.hasSpectrum ? audioTelemetry_.highEnergy01 : signalLevel01;
+        ease (stageDrive_, juce::jlimit(0.f,1.f,low), .10f, .21f);
+        ease (stageAir_, juce::jlimit(0.f,1.f,air), .14f, .23f);
+        ease (stageBalance_, juce::jlimit(-1.f,1.f,audioTelemetry_.stereoBalance), .17f, .20f);
+        const bool joy = headRubCooldownTicks_ > 60 || feedPhase == FeedPhase::munching;
+        ease (stageJoy_, joy ? 1.f : 0.f, .16f, .26f);
+        const float energy = juce::jmax(stageDrive_, stageAir_*.67f, stageJoy_);
+        stagePhase_ = std::fmod(stagePhase_ + dt*energy*2.8f, juce::MathConstants<float>::twoPi);
+        if (energy>0.f || stageActive_ || hasQueuedPetDirty) enqueuePetDirtyRepaint (getLocalBounds());
+        stageActive_ = energy>0.f;
     }
     const auto nextInteractiveDirty = getInteractiveOverlayVisualBounds();
     if (hadInteractiveFx || hasActiveFeedInteraction() || ! nextInteractiveDirty.isEmpty())

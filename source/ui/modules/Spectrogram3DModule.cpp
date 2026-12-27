@@ -2984,7 +2984,8 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     // ----------------------------------------------------------
     // Modes 0..4 共用连续三维传送带网格（rowStride = 1 + 亚切片连续 Z 位移，彻底根治跨步跳变与慢速闪烁）
     // ----------------------------------------------------------
-    const int gridCols = sculpture >= 0 ? 48
+    const bool compactMesh = plot.getWidth() < 280 || plot.getHeight() < 130;
+    const int gridCols = sculpture >= 0 ? (compactMesh ? 30 : (plot.getWidth() >= 640 ? 66 : 48))
                        : (renderStyle == StyleMode::cyberGrid)      ? 38
                        : (renderStyle == StyleMode::starlightDrift) ? 44
                        : (renderStyle == StyleMode::floatingSilk)   ? 72
@@ -3214,7 +3215,12 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
         {
             const auto serial = gridSerial_[(size_t)slot];
             const float depth = gridV_[(size_t)slot];
-            const float fade = slotRibbonWeight (slot,depth)*(1.f-.55f*depth*depthFadePct*.01f);
+            const float fade = slotRibbonWeight (slot,depth)*(1.f-.68f*depth*depthFadePct*.01f);
+            // A moving cross-section at the front is readable even in a
+            // shallow window. Interpolate its strength across acquired rows.
+            const float focus = juce::jmax (0.f,1.f-depth*(float)targetRows*.44f);
+            const float key = (serial % (compactMesh ? 4u : 3u)) == 0 ? 1.f : 0.f;
+            const float relief = juce::jmax (focus,key);
             if (fade < .01f) continue;
             const auto* pal = lutRowAt (depthPalettesRgba_,depth);
             const int prev = slot-dStep;
@@ -3228,17 +3234,25 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
                 const float h=gridH01_[k], hn=gridH01_[l];
                 const float amount = juce::jmax (h,hn);
                 if (tokens.isChromaKey && amount<.045f) continue;
-                const float opacity = fade*(tokens.isChromaKey ? juce::jmin(1.f,2.f*amount) : .28f+.72f*amount);
-                const auto ink = rgbaFromLutA (pal[juce::jmax (72,(int)gridColIdx_[k])],opacity);
-                const auto next = rgbaFromLutA (pal[juce::jmax (72,(int)gridColIdx_[l])],opacity);
-                const auto shine = darkScene ? ink.mixWhite(.45f) : ink.scaleRgb(.47f);
-                const auto shadow = ink.mulAlpha(.21f);
+                const float signal = juce::jmin (1.f,amount*1.55f);
+                const float exposure = (.76f+.24f*relief) * (1.f-.22f*depth);
+                const float opacity = fade*exposure*(tokens.isChromaKey ? juce::jmin(1.f,2.f*amount)
+                                                                         : .22f+.78f*signal);
+                const float tint = (.06f+.16f*signal+.13f*relief);
+                auto pigment = [&] (size_t idx)
+                {
+                    auto col = rgbaFromLutA (pal[juce::jmax (88,(int)gridColIdx_[idx])],opacity);
+                    return darkScene ? col.mixWhite (tint*.66f) : col.scaleRgb (1.f-tint);
+                };
+                const auto ink = pigment (k), next = pigment (l);
+                const auto shine = darkScene ? ink.mixWhite(.44f) : ink.scaleRgb(.50f);
+                const auto shadow = ink.mulAlpha(.12f+.17f*focus);
                 const float x=gridSX_[k], y=gridSY_[k], xn=gridSX_[l], yn=gridSY_[l];
                 const float fx=gridFX_[k], fy=gridFY_[k];
                 const float scale=juce::jlimit (.58f,1.5f,gridW_[k]);
                 auto link = [&](float w)
                 {
-                    pushCrispSegment(outVerts,x,y,ink,xn,yn,next,w*scale,pxUnit);
+                    pushCrispSegment(outVerts,x,y,ink,xn,yn,next,w*scale*(1.f+.32f*relief),pxUnit);
                 };
                 auto stitch = [&](bool diagonal, float w)
                 {
@@ -3257,99 +3271,127 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
                     auto dim=next.mulAlpha(.52f*strength);
                     pushTri(outVerts,x,y,lit,xn,yn,dim,gridSX_[j],gridSY_[j],dim);
                 };
+                // Thin fading skirts give the newest ridge a solid edge.
+                // Do not brighten a quiet chroma-key canvas.
+                if (focus > 0.f && amount > .012f && sculpture != 6 && sculpture != 15)
+                {
+                    const auto lit = ink.mulAlpha (.57f*focus), end = next.mulAlpha (.57f*focus);
+                    const auto base = shadow.mulAlpha (.22f*focus);
+                    pushQuad(outVerts,x,y,lit,xn,yn,end,gridFX_[l],gridFY_[l],base,fx,fy,base);
+                }
                 switch (sculpture)
                 {
                     case 0: // Tile islands and floating pixel caps
-                        if (i%2==0) post(1.17f);
-                        pushPixelRect(outVerts,x,y,scale*(1.f+h),scale*.85f,shine,pxUnit);
+                        if (key>0 && i%2==0) post(1.12f);
+                        if (key>0 || focus>0)
+                            pushPixelRect(outVerts,x,y,scale*(1.34f+h),scale*.91f,shine.mulAlpha(relief),pxUnit);
+                        link(.42f*(1.f-.45f*relief));
                         break;
                     case 1: // Progress trains, thin legs under each join
-                        if ((i%5)!=0) link(1.04f); else post(.62f);
-                        if (i%5==1) stitch(false,.38f);
+                        if ((i%5)!=0) link(.92f+.42f*key);
+                        else if (key>0) post(.66f);
+                        if (i%5==1) stitch(false,.5f);
                         break;
                     case 2: // Gel ridges with rounded highlights
-                        pushGlowFilament(outVerts,x,y,ink,xn,yn,next,1.7f*scale,pxUnit);
-                        if (!(serial%4)) link(.57f);
+                        if (key>0) pushGlowFilament(outVerts,x,y,ink,xn,yn,next,2.5f*scale,pxUnit);
+                        else link (.62f);
+                        if (key>0 && h>hn && h>.38f) link(.62f);
                         break;
                     case 3: // Silver faceted triangular sail
-                        fold(1.f); stitch(!((serial+i)%2),.46f);
-                        if (hn>h) link(.72f);
+                        fold(.7f+.3f*key);
+                        if (key>0 && i%2==0) stitch(true,.74f);
+                        if (hn>h || key>0) link(.73f);
                         break;
                     case 4: // Streamwise mercury veins
-                        stitch(false,.79f);
-                        if (h>.23f && h>=hn) pushDiamondOrb(outVerts,x,y,1.19f,1.7f,shine,false,pxUnit);
-                        if (slot==1) link(.5f);
+                        stitch(false,.95f);
+                        if (h>.23f && h>=hn && key>0)
+                            pushDiamondOrb(outVerts,x,y,1.36f,2.25f,shine,false,pxUnit);
+                        if (key>0) link(.57f);
                         break;
                     case 5: // Paper folds
-                        fold(.91f);
-                        if (i%6==0) stitch(false,.33f);
-                        if (!(serial%4)) link(.49f);
+                        fold(.67f);
+                        if (i%9==0) stitch(false,.45f);
+                        if (key>0) link(.88f);
                         break;
                     case 6: // Perspex sheets with a narrow polished edge
-                        if ((serial%3)==0 || slot==0)
+                        if (relief>0.f)
                         {
-                            pushQuad(outVerts,x,y,ink.mulAlpha(.6f),xn,yn,next.mulAlpha(.6f),
-                                     gridFX_[l],gridFY_[l],shadow,fx,fy,shadow);
-                            link(.56f);
+                            const auto foot = shadow.mulAlpha(relief);
+                            pushQuad(outVerts,x,y,ink.mulAlpha(.75f*relief),xn,yn,next.mulAlpha(.75f*relief),
+                                     gridFX_[l],gridFY_[l],foot,fx,fy,foot);
+                            pushCrispSegment(outVerts,x,y,shine.mulAlpha(relief),xn,yn,next.mulAlpha(relief),
+                                             scale*.8f,pxUnit);
                         }
                         break;
                     case 7: // Diagonal laser lattice
-                        stitch(true,.45f);
-                        if (!(serial%3)) pushGlowFilament(outVerts,x,y,shine,xn,yn,next,1.31f*scale,pxUnit);
+                        if ((serial+i)%3==0) stitch(true,.55f);
+                        if (key>0) pushGlowFilament(outVerts,x,y,shine,xn,yn,next,1.88f*scale,pxUnit);
                         break;
                     case 8: // Wire traces and bright phosphor ticks
-                        link(.46f);
-                        if (i%5==0) pushPixelRect(outVerts,x,y,1.1f,.72f,shine,pxUnit);
+                        link(.47f+.49f*key);
+                        if (key>0 && i%5==0) pushPixelRect(outVerts,x,y,1.26f,.85f,shine,pxUnit);
                         break;
                     case 9: // Write heads riding optical tracks
                         if (i%3==0) stitch(false,.77f);
-                        if (serial%5==0) link(.43f);
-                        if (h>.12f && i%3==1 && serial%3==0)
+                        if (key>0) link(.94f);
+                        if (h>.18f && i%6==1 && key>0)
                             pushPixelCrossStar(outVerts,x,y,2.05f,.59f,ink,shine,pxUnit);
                         break;
                     case 10: // Chapter strips, interlaced between beats
-                        if (serial%3==0) link(1.2f);
-                        else if ((serial+i)%2==0) link(.5f);
+                        if (key>0) link(1.33f);
+                        else if ((serial+i)%3==0) link(.59f);
                         if (i==0 || i==gridCols-2) post(.9f);
                         break;
                     case 11: // Wave train with a crest and breaking spray
-                        pushGlowFilament(outVerts,x,y,ink,xn,yn,next,1.24f*scale,pxUnit);
+                        if (key>0)
+                        {
+                            pushGlowFilament(outVerts,x,y,ink,xn,yn,next,1.86f*scale,pxUnit);
+                            pushQuad(outVerts,x,y,ink.mulAlpha(.54f),xn,yn,next.mulAlpha(.54f),
+                                     gridFX_[l],gridFY_[l],shadow,fx,fy,shadow);
+                        }
+                        else link(.48f);
                         if (h>hn+.05f && h>.31f) pushDiamondOrb(outVerts,x,y-2.f,1.48f,1.42f,shine,false,pxUnit);
-                        if (i%8==0) post(.39f);
+                        if (key>0 && i%10==0) post(.42f);
                         break;
                     case 12: // Alternating stitch rows and sequins
-                        if ((serial+i)%3!=0) link(.62f);
-                        if (i%7==0 && serial%4==0)
+                        if (key>0 || (serial+i)%3!=0) link(.54f+key*.52f);
+                        if (i%10==0 && serial%5==0 && h>.08f)
                             pushPixelCrossStar(outVerts,x,y,scale*(1.7f+2.3f*h),.68f,ink,shine,pxUnit);
                         break;
                     case 13: // Perforated stubs, alternating blade widths
-                        if (serial%4==0)
-                            post((i%5==0?1.43f:.58f));
-                        else if (i%3!=0) link(.44f);
+                        if (serial%5==0 && i%2==0)
+                            post((i%6==0?1.43f:.76f));
+                        else if (i%4!=0) link(.57f+.37f*key);
                         break;
                     case 14: // LCD dashes, backlit at high peaks
-                        pushPixelRect(outVerts,x,y,scale*1.56f,scale*.64f,ink,pxUnit);
-                        if (h>.41f) pushPixelRect(outVerts,x,y-1,.72f,.64f,shine,pxUnit);
+                        if (serial%2==0)
+                            pushPixelRect(outVerts,x,y,scale*2.08f,scale*.95f,ink,pxUnit);
+                        else if (h>.41f) pushPixelRect(outVerts,x,y,1.f,.64f,shine,pxUnit);
                         break;
                     case 15: // Beads, with moving pin highlights
                     {
-                        const float r=scale*(.72f+2.87f*h);
+                        if ((i+serial)%2!=0 || (serial&1)!=0)
+                        {
+                            if (key>0) link(.56f);
+                            break;
+                        }
+                        const float r=scale*(1.02f+3.46f*h);
                         pushDiamondOrb(outVerts,x,y,r,r,ink,false,pxUnit);
                         if (h>.25f) pushPixelRect(outVerts,x-r*.25f,y-r*.4f,.6f,.56f,shine,pxUnit);
                         break;
                     }
                     case 16: // Focus slices with active zebra gates
-                        if (h>.38f) { if ((serial+i)%2==0) stitch(true,.94f); }
-                        else if (!(serial%2)) link(.62f);
+                        if (h>.38f) { if ((serial+i)%2==0) stitch(true,1.f); }
+                        else if (!(serial%2)) link(.85f);
                         if (i%12==0) stitch(false,.35f);
                         break;
                     case 17: // Raked shift fins
-                        if ((serial%3)==0)
+                        if (key>0)
                         {
                             pushTri(outVerts,x,y,ink,xn,yn,shine,fx,fy,shadow);
-                            post(.46f);
+                            link(.65f);
                         }
-                        else stitch(true,.44f);
+                        else if ((i+serial)%3==0) stitch(true,.51f);
                         break;
                 }
             }

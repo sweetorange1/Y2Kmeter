@@ -4860,13 +4860,14 @@ void WmpSkinRuntime::paint (juce::Graphics& g,
                             float renderScale,
                             const std::array<float, 19>& visBars,
                             const std::array<float, 19>& visPeaks,
-                            const std::array<juce::Colour, 16>& visRamp, bool exclusive)
+                            const std::array<juce::Colour, 16>& visRamp, bool exclusive, float deckPhase)
 {
     if (openViews_.empty() || renderScale <= 0.0f)
         return;
 
     effectsRamp_ = visRamp;
     exclusiveEffects_ = exclusive;
+    deckPhase_ = deckPhase;
     g.setImageResamplingQuality (renderScale == 1.0f ? juce::Graphics::lowResamplingQuality
                                                      : juce::Graphics::mediumResamplingQuality);
 
@@ -6167,7 +6168,7 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
             return;
 
         if (exclusiveEffects_)
-            return y2k::exclusive::deck (cg, inner.toFloat(), visBars, visPeaks, effectsRamp_, false);
+            return y2k::exclusive::deck (cg, inner.toFloat(), visBars, visPeaks, effectsRamp_, false, deckPhase_);
 
         const int nBars = (int) visBars.size();
         const float slotW = (float) inner.getWidth() / (float) nBars;

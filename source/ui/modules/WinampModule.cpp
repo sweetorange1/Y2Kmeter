@@ -1209,6 +1209,24 @@ void WinampModule::stepOfflineExportFrame (double dtSec,
             visPeaks_[(size_t) b] = juce::jmax (visBars_[(size_t) b], pkDecay);
         }
     }
+    stepExclusiveDeck (dt);
+}
+
+void WinampModule::stepExclusiveDeck (float dt)
+{
+    // Keep the real analyser untouched. Both export and the live timer advance
+    // the same gentle attack/release, even for a deck drawn into several skins.
+    const float rise = 1.f-std::exp(-dt/.052f), fall = 1.f-std::exp(-dt/.096f);
+    float force = 0.f;
+    for (size_t i=0; i<deckBars_.size(); ++i)
+    {
+        auto& v = deckBars_[i];
+        const float raw = juce::jlimit (0.f,1.f,visBars_[i]);
+        v += (raw-v)*(raw>v ? rise : fall);
+        if (v < .002f) v=0.f;
+        force = juce::jmax (force,v);
+    }
+    deckPhase_ = std::fmod(deckPhase_+dt*force*3.4f,juce::MathConstants<float>::twoPi);
 }
 
 void WinampModule::scheduleStickyProfileSave()
@@ -3960,7 +3978,8 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
     const float sc = getRenderScale();
     if (isUsingWmpFreeformSkin())
     {
-        wmpRuntime_->paint (g, sc, visBars_, visPeaks_, visualizerRamp (*this), isThemeExclusive());
+        wmpRuntime_->paint (g, sc, isThemeExclusive() ? deckBars_ : visBars_, visPeaks_,
+                            visualizerRamp (*this), isThemeExclusive(), deckPhase_);
 
         if (fileDragOver_)
         {
@@ -4386,7 +4405,7 @@ void WinampModule::selectVisualizer (int choice)
 void WinampModule::paintExclusiveVis (juce::Graphics& g, float x, float y, float scale) const
 {
     y2k::exclusive::deck (g, {x+24.f*scale, y+43.f*scale, 76.f*scale, 16.f*scale},
-                          visBars_, visPeaks_, visualizerRamp (*this), true);
+                          deckBars_, visPeaks_, visualizerRamp (*this), true, deckPhase_);
 }
 
 void WinampModule::paintWszMiniVisualizer (juce::Graphics& g)
@@ -5014,6 +5033,7 @@ void WinampModule::timerCallback()
     lastTickSec_ = now;
 
     engine_.computeVisualizer (visBars_, visPeaks_, visScope_, dt);
+    stepExclusiveDeck (dt);
 
     const bool usingWmp = isUsingWmpFreeformSkin();
     bool wmpChanged = false;

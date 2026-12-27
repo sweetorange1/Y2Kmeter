@@ -675,6 +675,9 @@ private:
     std::array<float, 19> visBars_  {};
     std::array<float, 19> visPeaks_ {};
     std::array<float, 76> visScope_ {};
+    std::array<float, 19> deckBars_ {};
+    float deckPhase_ = 0.f;
+    void stepExclusiveDeck (float dt);
     float     marqueeScrollPx_     = 0.0f;
     double    lastTickSec_         = 0.0;
     juce::String transientMarquee_;

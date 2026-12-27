@@ -231,7 +231,7 @@ private:
     struct LayoutGeom
     {
         juce::Rectangle<int>   canvas;
-        juce::Rectangle<float> inner;
+        juce::Rectangle<float> inner, stage;
         juce::Rectangle<float> historyRect;
         juce::Rectangle<float> scopeRect;
         float                  splitX      = 0.0f;
@@ -287,6 +287,8 @@ private:
     struct StrandIR
     {
         std::vector<StrandPointIR> pts;
+        std::vector<float>         filtered;
+        std::uint64_t               filteredAt = 0;
         std::vector<float>         miterX;
         std::vector<float>         miterY;
         juce::Colour               lowColour;
@@ -406,8 +408,17 @@ private:
     void buildLayerStrands (int layerIdx, const LayoutGeom& geom, const FrameColourCache& colCache,
                             float effectiveGain, float energyScale,
                             float effGlow, WovenRenderIR& ir);
-    void themeExclusiveChanged() override { markVisualDirtyAndRequestFrame(); }
-    void emitLacing (std::vector<float>&) const;
+    void themeExclusiveChanged() override
+    {
+        for (auto& strand : renderIR_.strands) strand.filtered.clear();
+        motionEnv_ = {}; poleLow_ = {}; poleMid_ = {};
+        markVisualDirtyAndRequestFrame();
+    }
+    void emitLoom (std::vector<float>&) const;
+    std::array<float, 3> motionEnv_ {};
+    std::array<float, 2> poleLow_ {}, poleMid_ {};
+    double motionTime_ = 0.0;
+    float motionDt_ = 1.f / 60.f;
     void rebuildRenderIR (juce::Rectangle<int> canvas);
 
     enum class StrandPass { halo, glow, body, core };

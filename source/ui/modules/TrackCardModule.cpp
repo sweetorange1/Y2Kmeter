@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -2684,7 +2684,7 @@ void TrackCardModule::updateSubscriptions()
     const bool active  = (isShowing() && isVisuallyActiveInWorkspace()) || offline;
     const bool wantSpin = active && showCoverSlot_ && isSpinCapableCoverStyle (coverStyle_) && spinMode_ != SpinMode::paused;
 
-    const bool wantFrame = active && (showBpmKey_ || wantSpin);
+    const bool wantFrame = active && (showBpmKey_ || wantSpin || isThemeExclusive());
     if (wantFrame && ! frameListenerAttached_)
     {
         hub_.addFrameListener (this);
@@ -2774,8 +2774,14 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         updateSubscriptions();
     }
 
-    if ((ledDirty || spinDirty) && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
+    // The numeric track moves between LED thresholds. Compare with the
+    // last repainted value so throttling cannot drop the final quiet frame.
+    const int tenth = std::isfinite (effectivePeak)
+                      ? juce::roundToInt (juce::jlimit (-60.f, 100.f, effectivePeak) * 10.f) : -600;
+    const bool trackDirty = isThemeExclusive() && tenth != lastExclusiveTenth_;
+    if ((ledDirty || spinDirty || trackDirty) && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
     {
+        if (isThemeExclusive()) lastExclusiveTenth_ = tenth;
         lastFramePaintSec_ = nowSec;
         if (! isThemeExclusive() && ! isSoftwarePaintTarget() && ! spinDirty && ledDirty && ! peakLedRc_.isEmpty())
             repaint (peakLedRc_.expanded (2));
@@ -3909,10 +3915,10 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     const int skin = y2k::exclusive::index();
     const bool special = isThemeExclusive();
     static constexpr Style layouts[] = {
-        Style::compactBar, Style::studioPlate, Style::posterHero, Style::cdJewel,
+        Style::cassetteTape, Style::studioPlate, Style::posterHero, Style::cdJewel,
         Style::cdJewel, Style::editorialMinimal, Style::posterHero, Style::cassetteTape,
         Style::studioPlate, Style::cdJewel, Style::cassetteTape, Style::studioPlate,
-        Style::posterHero, Style::editorialMinimal, Style::compactBar, Style::posterHero,
+        Style::posterHero, Style::editorialMinimal, Style::studioPlate, Style::posterHero,
         Style::studioPlate, Style::cassetteTape
     };
     const auto selected = special ? layouts[skin] : style_;
@@ -3923,16 +3929,19 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
         auto rail=inner.removeFromBottom(juce::jmin(22,inner.getHeight()/7));
         const float level = y2k::exclusive::unit(1.f+(peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_)/60.f);
         const auto c=y2k::exclusive::pigment(moduleAccent(PinkXP::chartAnchor));
-        const int d=rail.getHeight();
-        y2k::exclusive::head(g,rail.removeFromLeft(d*2).getCentre().toFloat(),.45f*d,c,level);
-        const int b = rail.getCentreX();
-        auto a=rail.removeFromLeft(b-rail.getX()).reduced(1,2);
-        y2k::exclusive::strip(g,rail.reduced(1,2).toFloat(),level,c,false);
+        const int d = rail.getHeight();
+        const auto badge = rail.removeFromLeft (d*2);
+        y2k::exclusive::head (g, badge.getCentre().toFloat(), .41f*d, c);
+        if (rail.getWidth() >= 182)
         {
-            juce::Graphics::ScopedSaveState mirror(g);
-            g.addTransform(juce::AffineTransform::scale(-1.f,1.f).translated(float(a.getX()+a.getRight()),0));
-            y2k::exclusive::strip(g,a.toFloat(),level,c,false);
+            auto value = rail.removeFromRight (juce::jmin (83, rail.getWidth()/4));
+            const auto db = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
+            const auto label = (db > -60.f && std::isfinite (db) ? juce::String (db,1) : juce::String ("--")) + " dB";
+            g.setFont (PinkXP::instrumentFont (juce::jmin (16.f, d*.84f)));
+            g.setColour (db >= 0.f ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::content));
+            g.drawFittedText (label, value, juce::Justification::centredRight, 1);
         }
+        y2k::exclusive::levelTrack (g, rail.reduced (1,2).toFloat(), level, c);
         inner.removeFromBottom(2);
     }
     if (inner.getWidth() >= 80 && inner.getHeight() >= 34)

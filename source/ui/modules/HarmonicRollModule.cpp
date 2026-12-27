@@ -1466,23 +1466,44 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
 
                 if (isThemeExclusive())
                 {
-                    y2k::exclusive::Trace track {v,rollClip};
+                    // Draw a single ribbon per note. Sample the existing energy
+                    // history in fixed slots, keeping their edges continuous
+                    // through a scroll, rather than retessellating the entire
+                    // note whenever it grows by a pixel.
+                    y2k::exclusive::Trace track{v,rollClip};
+                    const int step=juce::jmax(1,int(3.f/juce::jmax(.001f,colW)));
                     const float cy=ry+.5f*rh;
-                    const auto x0=juce::jmax(rollClip.getX(),xRun0);
-                    const auto x1=juce::jmin(rollClip.getRight(),xRun1);
-                    const int pieces=juce::jlimit(1,40,juce::roundToInt((x1-x0)/12.f));
-                    for(int seg=0;seg<pieces;++seg)
+                    const float thick=juce::jmax(1.15f,rh*.85f);
+                    const auto inkBase=y2k::exclusive::pigment(noteColour(midi,.9f),3.2f);
+                    auto dye=[&](int j,float x)
                     {
-                        const float x=x0+(x1-x0)*seg/pieces;
-                        const float end=x0+(x1-x0)*(seg+1)/pieces;
-                        const auto col=colourAt(rowEnergy[(size_t)(runStart+(runEnd-runStart)*seg/pieces)],x);
-                        track.span ({x,cy},{end,cy},col,seg,rh);
-                        if(seg==0 && runStart<2)
-                            track.joint ({x+3,cy},juce::jmin(6.f,juce::jmax(2.f,rh*.83f)),col,i);
+                        const float energy=rowEnergy[(size_t)j];
+                        const auto raw=colourAt(energy,x);
+                        return inkBase.withAlpha(juce::jmin(1.f,raw.getFloatAlpha()*1.62f));
+                    };
+                    for (int j=runStart; j<runEnd; j+=step)
+                    {
+                        const int last=juce::jmin(runEnd,j+step);
+                        const auto x=xEdgeOf(j), end=xEdgeOf(last);
+                        const auto left=dye(j,x), right=dye(juce::jmin(last,runEnd-1),end);
+                        y2k::lab::appendClippedGradQuadH(v,{x,cy-thick*.5f,end-x,thick},rollClip,left,right);
+                    }
+                    // Only one end cap at note-on. In miniature views the key
+                    // remains legible, even with adjacent semitones sounding.
+                    const auto ink=dye(runEnd-1,xRun1);
+                    const float r=juce::jmin(5.f,thick*.46f,wRun*.46f);
+                    if (r>=1.3f)
+                        track.joint({xRun1-r,cy},r,ink.brighter(.42f),1);
+                    if (runStart==0)
+                        track.line({xRun0,cy},{juce::jmin(xRun1,xRun0+4),cy},thick,dye(0,xRun0).brighter(.5f));
+                    if (thick>3.f && track.skin!=5 && wRun>6.f)
+                    {
+                        const auto gleam=dye(runStart,xRun0).interpolatedWith(juce::Colours::white,.48f)
+                                                        .withMultipliedAlpha(.57f);
+                        track.line({xRun0+1,ry+thick*.28f},{xRun1-1,ry+thick*.28f},.78f,gleam);
                     }
                     continue;
                 }
-
                 // 1) 整段底影 / 外发光（按连续音符条一次性绘制，绝无逐列重叠闪缝）
                 if (! chromaKey)
                 {
@@ -2025,6 +2046,41 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
         const float tr = chromaTrail[(size_t) pc];
         const auto col = noteColour (60 + pc, juce::jmax (0.38f, e));
 
+        if (isThemeExclusive())
+        {
+            // Keep fifths, note labels and the interactive pitch sectors in
+            // lockstep. The old second, chromatically ordered wheel placed
+            // markers on the wrong notes and obscured small labels.
+            y2k::exclusive::Trace track{v,clip};
+            const juce::Point<float> ray(std::cos(a),std::sin(a));
+            const juce::Point<float> centre(cx,cy);
+            const auto tip=centre+ray*(maxR*.685f);
+            const auto tint=y2k::exclusive::pigment(noteColour(60+pc,1.f),3.35f);
+            const float power=y2k::exclusive::unit(e);
+            const float trail=y2k::exclusive::unit(tr);
+            const bool step=track.skin==0 || track.skin==8 || track.skin==14;
+            if (trail>.01f)
+            {
+                const float angle=sectorStep*(step?.40f:.34f);
+                const float extent=maxR*(.34f+.37f*trail);
+                y2k::lab::appendClippedRingArc(v,cx,cy,innerR,extent,a-angle,a+angle,step?2:8,
+                    tint.withAlpha(.06f*trail),tint.withAlpha(.35f*trail),clip);
+            }
+            const float glow=y2k::exclusive::unit((power-.03f)*2.3f);
+            const float extent=maxR*(.35f+.33f*power);
+            if (power>.015f)
+            {
+                const auto start=centre+ray*(maxR*.35f), end=centre+ray*extent;
+                y2k::exclusive::stereoEdge(track,start,end,tint.withAlpha(glow),maxR*.034f);
+            }
+            const auto dot=gridCol.interpolatedWith(tint,glow);
+            const float r=juce::jlimit(1.25f,6.f,maxR*(.032f+.046f*glow));
+            if (power>.015f || showGrid)
+                track.joint(tip,r,dot,1);
+            if (e>.22f && activePtCount<12)
+                activePts[activePtCount++]={tip.x,tip.y,e,pc,tint};
+            continue;
+        }
         if (tr > 0.05f)
         {
             const float rOut = innerR + (nodeR - innerR) * (0.15f + 0.85f * tr);
@@ -2237,7 +2293,9 @@ void HarmonicRollModule::buildTunerVerts (std::vector<float>& v, juce::Rectangle
         const float nx = barR.getX() + norm * barR.getWidth();
         const auto needleCol = inTune ? PinkXP::ok : accentA;
         appendCraftStroke (v, nx, barR.getY() - 3.5f, nx, barR.getBottom() + 3.5f, 1.55f, needleCol, clip, skin, chromaKey);
-        if (skin == CraftSkin::device)
+        if (isThemeExclusive())
+            y2k::exclusive::Trace{v,clip}.joint({nx,barR.getBottom()+2.5f},juce::jmin(3.2f,barH*.23f),needleCol,1);
+        else if (skin == CraftSkin::device)
             y2k::lab::device::marker (v, PinkXP::getCurrentSkin(), nx, barR.getY() - 3.5f, 2.5f, needleCol, clip);
     }
 
@@ -2317,32 +2375,6 @@ void HarmonicRollModule::populateVertexStream (VertexStream& stream, juce::Recta
     if (showWheel && ! panes.wheel.isEmpty()) buildChromaWheelVerts (stream.vertices, panes.wheel);
     if (showTuner && ! panes.tuner.isEmpty()) buildTunerVerts       (stream.vertices, panes.tuner);
 
-    if (isThemeExclusive())
-    {
-        if (showWheel && !panes.wheel.isEmpty())
-        {
-            const auto pane=panes.wheel.toFloat();
-            y2k::exclusive::Trace t{stream.vertices,pane};
-            const float r=juce::jmin(pane.getWidth(),pane.getHeight())*.43f;
-            for (int i=0;i<12;++i)
-            {
-                const float a=(i-3)*juce::MathConstants<float>::pi/6.f;
-                const auto ray=juce::Point<float>(std::cos(a),std::sin(a));
-                const auto col=noteColour(60+i,.85f);
-                const auto root=pane.getCentre()+ray*(r*.79f);
-                const auto tip=root+ray*r*.26f*y2k::exclusive::unit(chroma[i]);
-                t.span(root,tip,col,i,r*.21f);
-                t.joint(tip,juce::jlimit(1.f,6.f,r*.09f),col,i);
-            }
-        }
-        if (showTuner && !panes.tuner.isEmpty())
-        {
-            auto rail=panes.tuner.reduced(5).toFloat();
-            y2k::exclusive::Trace t{stream.vertices,rail};
-            const float x=rail.getX()+rail.getWidth()*y2k::exclusive::unit(.5f+tunerSmoothCent/100.f);
-            t.joint({x,rail.getBottom()-6},5.f,y2k::lab::primaryAccent(),1);
-        }
-    }
     // Skin-crafted dividers between active sub-panes
     if (! chromaKey)
     {
@@ -2512,6 +2544,14 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
 
 void HarmonicRollModule::paintWheelOverlay (juce::Graphics& g, juce::Rectangle<int> pane) const
 {
+    if (isThemeExclusive() && showChord && pane.getWidth()>=32 && pane.getHeight()>=32 && pane.getHeight()<48)
+    {
+        const auto area=pane.withSizeKeepingCentre(juce::jmin(25,pane.getWidth()),11);
+        g.setFont(PinkXP::getAxisFont(8.f,juce::Font::bold));
+        g.setColour(PinkXP::readableInkOn(PinkXP::content));
+        g.drawFittedText(displayedLabel.isNotEmpty() ? displayedLabel : juce::String("--"),area,juce::Justification::centred,1);
+        return;
+    }
     if (pane.getWidth() < 48 || pane.getHeight() < 48)
         return;
 
@@ -2557,6 +2597,33 @@ void HarmonicRollModule::paintWheelOverlay (juce::Graphics& g, juce::Rectangle<i
 
 void HarmonicRollModule::paintTunerOverlay (juce::Graphics& g, juce::Rectangle<int> pane) const
 {
+    if (isThemeExclusive() && pane.getHeight()<61 && pane.getHeight()>=16 && pane.getWidth()>=34)
+    {
+        // Reserve a separate baseline for the pitch even at two-row height.
+        auto row=pane.reduced(3,1);
+        const auto ink=y2k::exclusive::pigment(tunerValid && std::abs(tunerSmoothCent)<=5.5f
+                                               ? PinkXP::ok : y2k::lab::primaryAccent(),4.5f);
+        const int cents=juce::roundToInt(tunerSmoothCent);
+        const auto note=tunerValid ? midiToName(tunerMidi) : juce::String("--");
+        const auto delta=(cents>=0?juce::String("+"):juce::String())+juce::String(cents)+"c";
+        if (pane.getHeight()<36 || pane.getWidth()<40)
+        {
+            auto rail=row.removeFromBottom(4).toFloat();
+            const float x=rail.getX()+rail.getWidth()*y2k::exclusive::unit(.5f+tunerSmoothCent*.01f);
+            g.setColour(ink.withAlpha(.26f));
+            g.fillRect(rail);
+            if (tunerValid)
+            {
+                g.setColour(ink);
+                g.fillRect(x-1.25f,rail.getY(),2.5f,rail.getHeight());
+            }
+        }
+        else row=row.removeFromTop(juce::jmin(13,pane.getHeight()/3));
+        g.setFont(PinkXP::fitFontToHeight(PinkXP::getAxisFont(10.f,juce::Font::bold),(float)row.getHeight()));
+        g.setColour(ink);
+        g.drawFittedText(tunerValid && row.getWidth()>=50 ? note+"  "+delta : note,row,juce::Justification::centred,1);
+        return;
+    }
     if (pane.getWidth() < 48 || pane.getHeight() < 36)
         return;
 

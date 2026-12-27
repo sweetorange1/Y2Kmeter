@@ -161,7 +161,7 @@ public:
     void setSignalLevel01 (float level01) noexcept;
     void setAudioTelemetry (const AudioTelemetry& telemetry) noexcept;
     void setAudioReactionMode (AudioReactionMode mode) noexcept;
-    void themeExclusiveChanged() override { stagePhase_ = 0.f; stageActive_ = false; repaintSelfAndParent(); }
+    void themeExclusiveChanged() override { stageDrive_ = stageAir_ = stageBalance_ = stageJoy_ = stagePhase_ = 0.f; stageActive_ = false; repaintSelfAndParent(); }
     AudioReactionMode getAudioReactionMode() const noexcept { return audioReactionMode_; }
 
     void setDesktopScale (int scale);
@@ -880,7 +880,7 @@ private:
 
     // ---- 音频仪表深度联动状态（60Hz 峰值保持 + 20Hz 确定性步进，实时 + P08 离线导出同源）----
     AudioReactionMode audioReactionMode_ = AudioReactionMode::fullBeatDance;
-    float stagePhase_ = 0.f;
+    float stagePhase_ = 0.f, stageDrive_ = 0.f, stageAir_ = 0.f, stageBalance_ = 0.f, stageJoy_ = 0.f;
     bool stageActive_ = false;
     AudioTelemetry    audioTelemetry_;
     bool  hasPendingAudioPeak_  = false;

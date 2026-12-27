@@ -1125,6 +1125,7 @@ struct StereoSpeakersModule::Speakers
         return cabinetFor[y2k::exclusive::index()];
     }
     float reel = 0.f;
+    std::array<float,2> rotation {};
     int orientation = 0, colourMode = 0;
     float travel = 1.f, light = 1.f, response = 1.f, gain = 1.f, gap = .09f;
     bool cabinet = true, tweeter = true, meters = true, ring = true, badges = true;
@@ -1313,45 +1314,81 @@ struct StereoSpeakersModule::Speakers
             g.drawLine ({p,q},std::max (.55f,width));
         };
         constexpr int teeth[] {16,12,8,12,6,3,5,8,28,16,24,12,5,24,8,9,6,5};
-        const int count = teeth[style];
+        // Keep the pitch at the inner rim above one full stroke in small
+        // drivers, especially the auxiliary tweeter on wood cabinets.
+        const int count = std::min (teeth[style], r<15.f ? 5 : r<29.f ? 8 : r<47.f ? 14 : 28);
+        const float spin = rotation[(size_t)side];
+        const float phase = style==17 || style==10 || style==9 ? spin : 0.f;
+        const float pen = std::max (.7f,.016f*r);
+        const auto lacquer = f.rim.interpolatedWith (f.lamp[(size_t)side], .68f);
+        if (style==6 || style==9 || style==12 || style==15)
+            ringLine (g,b.cx,b.cy,paper,pen,metal.withAlpha(.74f));
         const float step = speakerTau/count;
         for (int i=0;i<count;i++)
         {
-            const float a = i*step - speakerTau*.25f;
+            const float a = i*step - speakerTau*.25f + phase;
             const float mid = inner + gapR*.53f;
             const float blade = gapR*(.53f+.38f*push);
             const auto p = at (a+twist,inner);
             const auto q = at (a,paper);
             const auto c = at (a+twist*.7f,mid);
-            const auto lit = (i+.5f)/count <= power ? hot : metal;
+            const float envelope = ring ? unitValue(power*count-i) : 0.f;
+            const auto lit = metal.interpolatedWith (hot,envelope);
             switch (style)
             {
                 case 0: case 14: // pixel studs, or three ranks of phone LCDs
                 {
-                    const int n=style==0 ? 1 : 3;
+                    const int n=style==0 || gapR<5.f ? 1 : gapR<8.f ? 2 : 3;
                     for (int j=0;j<n;j++)
                     {
                         const auto d=at(a+twist,inner+gapR*(j+.5f)/n);
                         const float w=gapR*(style==0?.39f+.20f*push:.24f);
-                        g.setColour (j==0 || power*3>j ? lit : f.idle);
-                        g.fillRect (juce::Rectangle<float>(w,w).withCentre (d));
+                        const auto part = juce::Rectangle<float>(w,w).withCentre (d);
+                        if (style==0)
+                        {
+                            g.setColour (f.groove); g.fillRect (part.expanded (pen*.56f));
+                            g.setColour (lacquer.interpolatedWith(lit,.48f)); g.fillRect (part);
+                            if (w>3.f)
+                            {
+                                g.setColour (hot); g.fillRect (part.withHeight (pen));
+                            }
+                        }
+                        else
+                        {
+                            const float signal = unitValue ((.5f+.5f*power+.2f*push)*n-j);
+                            g.setColour (f.idle.interpolatedWith (lit,signal));
+                            g.fillRect (part);
+                        }
                     }
                     break;
                 }
                 case 1: // sliding fader pins
                     line(p,q,.058f*r,dark);
                     line(p,at(a,inner+blade),.031f*r,lit);
-                    disc(g,q.x,q.y,.024f*r,hot);
+                    {
+                        const auto pin=at(a,inner+blade);
+                        disc(g,pin.x,pin.y,.048f*r,dark);
+                        disc(g,pin.x,pin.y,.035f*r,hot);
+                        if (gapR>8.f) disc(g,q.x,q.y,.024f*r,hot);
+                    }
                     break;
                 case 2: case 6: case 15: // gel keys, clear lenses, soda bubbles
                 {
-                    const auto d = at(a+twist*.6f,style==15 ? inner+blade*.72f : mid);
+                    const float breath = .5f+.5f*std::sin (spin+2*a);
+                    const auto d = at(a+twist*.6f,style==15 ? inner+gapR*(.40f+.2f*breath) : mid);
                     const float radius = gapR*(style==6 ? .47f : style==2 ? .39f : i%2?.24f:.39f);
                     disc (g,d.x,d.y,radius,metal.withAlpha (style==6?.16f:.51f));
                     ringLine(g,d.x,d.y,radius,std::max (.72f,.014f*r),lit);
                     disc (g,d.x-radius*.38f,d.y-radius*.49f,radius*.23f,f.shine);
-                    if (style==15 && i%2) ringLine(g,q.x,q.y,.061f*r,.012f*r+.48f,hot);
-                    if (style==6) line(c,at(a+step+twist*.6f,mid),.013f*r,hot);
+                    if (style==15 && i%2 && r>27.f)
+                    {
+                        const auto spot=at(a+twist*.6f,paper-gapR*.05f);
+                        ringLine(g,spot.x,spot.y,.043f*r,.011f*r+.42f,hot);
+                    }
+                    if (style==6 && radius>2.f)
+                        glassArc(g,d.x,d.y,radius*.8f,-.28f,.07f,pen,hot);
+                    if (style==2 && radius>3.f)
+                        glassArc(g,d.x,d.y,radius*.78f,.28f,.62f,pen,dark);
                     break;
                 }
                 case 4: case 12: // mercury bridges and a petal surround
@@ -1359,9 +1396,18 @@ struct StereoSpeakersModule::Speakers
                     const float spread = step * (style==12 ? .37f : .21f);
                     juce::Path flower;
                     flower.startNewSubPath(p);
-                    flower.quadraticTo(at(a-spread,paper+blade*.24f),q);
-                    flower.quadraticTo(at(a+spread,paper+blade*.24f),p);
-                    g.setColour(metal.withAlpha(.61f)); g.fillPath(flower);
+                    if (style==12)
+                    {
+                        const auto notch = at(a,paper-.19f*gapR);
+                        flower.cubicTo(at(a-spread,mid),at(a-spread,paper+blade*.40f),notch);
+                        flower.cubicTo(at(a+spread,paper+blade*.40f),at(a+spread,mid),p);
+                    }
+                    else
+                    {
+                        flower.quadraticTo(at(a-spread,paper+blade*.24f),q);
+                        flower.quadraticTo(at(a+spread,paper+blade*.24f),p);
+                    }
+                    g.setColour((style==12?lacquer:metal).withAlpha(.68f)); g.fillPath(flower);
                     g.setColour(hot); g.strokePath(flower,juce::PathStrokeType(std::max(.7f,.016f*r)));
                     if (style==4) disc(g,c.x,c.y,.045f*r,hot);
                     else disc(g,q.x,q.y,.038f*r,f.shine);
@@ -1371,27 +1417,60 @@ struct StereoSpeakersModule::Speakers
                     glassArc(g,b.cx,b.cy,mid,(a+twist)/speakerTau,(a+twist+step*(style==9?.64f:.88f))/speakerTau,
                              std::max(.8f,gapR*(style==5?.13f:style==9?.38f:.21f)),lit);
                     if (style==5) disc(g,c.x,c.y,.031f*r,hot);
-                    if (style==9 && i==0) line(p,q,.055f*r,hot);
+                    if (style==9 && i==0)
+                    {
+                        line(p,q,.055f*r,hot);
+                        disc(g,q.x,q.y,.053f*r,f.dark); disc(g,q.x,q.y,.036f*r,f.shine);
+                    }
+                    if (style==10 && i==0 && r>24.f)
+                        ringLine(g,b.cx,b.cy,paper-.12f*gapR,pen,metal.withAlpha(.70f));
                     if (style==10 && i%3==0) line(c,q,.021f*r,hot);
                     break;
-                case 7: case 11: // laser spokes and deck wave
+                case 7: // crossed laser spokes
                     line(p,at(a+step*.51f,paper),.024f*r,lit);
                     line(at(a+step*.51f,paper),at(a+step+twist,inner),.017f*r,hot);
-                    if (style==7) line(q,at(a+step,paper),.017f*r,metal);
-                    if (style==11) disc(g,c.x,c.y,.037f*r,hot);
+                    line(q,at(a+step,paper),.017f*r,metal);
                     break;
+                case 11: // A crest travels between the spring and the surround.
+                {
+                    const float lift = .5f+.5f*std::sin(2*a+spin);
+                    const auto crest = at (a+step*.54f,mid+gapR*(.17f+lift*.24f));
+                    const auto end = at (a+step+twist,inner);
+                    juce::Path curl;
+                    curl.startNewSubPath (p);
+                    curl.quadraticTo (at(a+.07f*step,paper),crest);
+                    curl.quadraticTo (at(a+.38f*step,mid),end);
+                    g.setColour (lacquer.withAlpha (.82f)); g.fillPath (curl);
+                    g.setColour (hot); g.strokePath(curl,juce::PathStrokeType(pen));
+                    if (i%2==0 && r>27.f)
+                        disc(g,crest.x,crest.y,pen*(1.f+lift),f.shine);
+                    break;
+                }
                 case 8: case 13: // phosphor vanes and barcode stabs
                     line(p,at(a+twist,inner+(style==13 && i%3 ? blade*.69f : blade)),
                          (style==13 && i%4==0?.073f:.023f)*r,lit);
                     break;
                 default: // silver iris / camera shutter / turbine blades
                 {
-                    float bladeTwist = twist + (style==16?.58f:style==17?.92f:.19f);
+                    const float bladeTwist = twist + (style==16?.58f:style==17?.85f:.19f);
                     auto l=at (a+bladeTwist,inner);
                     auto end=at (a+step*.64f,paper);
                     juce::Path panel;
-                    panel.addTriangle(l,q,end);
-                    g.setColour(i%2 && style==3 ? f.shine.withAlpha(.58f) : metal.withAlpha(.57f));
+                    if (style==17)
+                    {
+                        panel.startNewSubPath(l);
+                        panel.quadraticTo(at(a+.13f,mid),q);
+                        panel.lineTo(end);
+                        panel.quadraticTo(at(a+step*.62f,mid),l);
+                    }
+                    else if (style==16)
+                    {
+                        panel.startNewSubPath(l); panel.lineTo(q); panel.lineTo(end);
+                        panel.lineTo(at(a+bladeTwist+step*.41f,inner)); panel.closeSubPath();
+                    }
+                    else panel.addTriangle(l,q,end);
+                    g.setColour(i%2 && style==3 ? f.shine.withAlpha(.58f)
+                                                : (style==17 ? lacquer : metal).withAlpha(.61f));
                     g.fillPath(panel);
                     line(l,q,.023f*r,hot);
                     line(l,end,.013f*r,dark);
@@ -1475,7 +1554,17 @@ struct StereoSpeakersModule::Speakers
             const float height = std::clamp (r * .105f, 7.f, 32.f);
             const auto rect = SpeakerRect (0, 0, (int) std::ceil (height * 1.6f), (int) std::ceil (height + 5))
                                  .withCentre ({ juce::roundToInt (cx), juce::roundToInt (cy) });
-            const auto ink = driver == Driver::silk || driver == Driver::carbon ? f.shine : f.dark;
+            auto ink = driver == Driver::silk || driver == Driver::carbon ? f.shine : f.dark;
+            if (limited)
+            {
+                const float badgeR = std::min (r*.168f,height*.94f);
+                if (badgeR >= 4.f)
+                {
+                    disc (g,cx,cy,badgeR,f.dark.withAlpha(.80f));
+                    if (r>39.f) ringLine (g,cx,cy,badgeR,.75f,f.shine.withAlpha(.55f));
+                    ink = f.shine;
+                }
+            }
             if (f.device)
             {
                 g.setColour (ink);
@@ -1637,6 +1726,17 @@ void StereoSpeakersModule::advanceVisual (float dt)
     if (! isToyInteractionEnabled()) s.pokes = {};
     s.motion[0].tick (drive().left, dt, s.gain, s.response);
     s.motion[1].tick (drive().right, dt, s.gain, s.response);
+    if (s.limited)
+    {
+        for (size_t side = 0; side < s.motion.size(); ++side)
+        {
+            const auto& ch = s.motion[side];
+            const float velocity = unitValue (.64f*ch.level+.26f*ch.middle+.38f*ch.treble);
+            auto& phase = s.rotation[side];
+            phase = std::fmod (phase + (side ? 1.f : -1.f)*std::clamp(dt,0.f,.1f)
+                                       *velocity*s.travel*1.42f,speakerTau);
+        }
+    }
     if (s.activeModel() == BoxModel::tape && drive().level > .01f)
         s.reel = std::fmod (s.reel + std::min (dt, .1f) * 2.7f, speakerTau);
 }

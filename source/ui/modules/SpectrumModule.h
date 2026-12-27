@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <array>
+#include "source/ui/modules/ExclusiveSpectrumMotion.h"
 #include <vector>
 #include "source/ui/GlDirectModule.h"
 #include "source/analysis/AnalyserHub.h"
@@ -304,6 +305,7 @@ private:
     bool  showLabels       = true;
 
     // Bars / LED 专用分频段峰值保持（仅在 peakHoldEnabled 开启时追踪并绘制浮空峰帽 / 峰砖）
+    y2k::exclusive::fft::Motion spectrumMotion_;
     std::vector<float> barPeakDb;
     mutable std::vector<float> bandLevelScratch_;
     mutable std::vector<float> bandPeakScratch_;

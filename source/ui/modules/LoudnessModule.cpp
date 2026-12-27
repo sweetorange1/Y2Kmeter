@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -869,7 +869,7 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
             g.setFont (PinkXP::instrumentFont (juce::jlimit (8.f,23.f,h*.59f)));
             g.drawFittedText (readout + (w>=360 ? juce::String(" ")+units[r] : ""), amount, juce::Justification::centredRight,1,.55f);
             auto track=card.reduced (3,juce::jmax(1,h/5));
-            y2k::exclusive::strip (g,track.toFloat(),tNorm,signal,false);
+            y2k::exclusive::levelTrack (g, track.toFloat(), tNorm, signal);
             if (track.getWidth()>90 && h>=30 && !PinkXP::shouldHideModuleGuides())
             {
                 for(int db=0;db>=floorDb;db-=3)
@@ -883,7 +883,10 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
             {
                 const float travel = track.getX()+track.getWidth()*tNorm;
                 const auto marker = signal.interpolatedWith(ink,.43f);
-                y2k::exclusive::head(g,{travel,(float)track.getY()},juce::jmin(6.f,h*.18f),marker,2.f*tNorm);
+                const float y = (float) track.getY();
+                g.setColour (marker);
+                const float d = juce::jmin (4.f, h*.12f);
+                y2k::exclusive::wedge (g, travel-d, y-d, travel+d, y-d, travel, y);
             }
             if (r<=rI && tgt>=floorDb && tgt<=0 && !PinkXP::shouldHideModuleGuides())
             {

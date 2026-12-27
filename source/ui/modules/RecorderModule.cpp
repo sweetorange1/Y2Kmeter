@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveInstruments.h"
+#include "source/ui/modules/ExclusiveFaces.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Paper.h"
 #include "source/ui/modules/RecorderModule.h"
@@ -717,17 +717,47 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                         g.setColour(pen);
                         g.drawEllipse(reel,1.4f);
                         g.drawEllipse(reel.reduced(2.5f),.75f);
-                        for(int hole=0;hole<5;++hole)
+                        const int theme = y2k::exclusive::index();
+                        const int blades[] = { 4,4,3,6,3,2,3,5,4,4,6,3,5,6,4,5,3,5 };
+                        const int holes = blades[theme];
+                        const bool disc = theme == 3 || theme == 4 || theme == 9 || theme == 10;
+                        if (disc)
                         {
-                            const float q=a+hole*MathConstants<float>::twoPi/5;
-                            const auto arm=Point<float>(std::cos(q),std::sin(q));
-                            const auto p=centre+arm*radius*.64f;
-                            g.setColour(paper);
-                            g.fillEllipse(p.x-radius*.2f,p.y-radius*.2f,radius*.4f,radius*.4f);
-                            g.setColour(pen);
-                            g.drawLine(Line<float>(centre+arm*radius*.18f,centre+arm*radius*.45f),1.f);
+                            // Radial highlights travel at the take speed, not the input peak.
+                            for (float k : { .45f, .52f, .71f, .76f })
+                            {
+                                g.setColour (pen.withAlpha (.52f));
+                                g.drawEllipse (reel.reduced (radius * (1.f-k)), .85f);
+                            }
                         }
-                        y2k::exclusive::head(g,centre,radius*.33f,pen,a);
+                        for (int hole=0; hole<holes; ++hole)
+                        {
+                            const float q = a + hole*MathConstants<float>::twoPi/holes;
+                            const auto arm = Point<float> (std::cos (q), std::sin (q));
+                            const auto p = centre + arm*radius*.61f;
+                            g.setColour (paper);
+                            if (disc)
+                            {
+                                const auto normal = Point<float> (-arm.y, arm.x);
+                                auto farEdge = centre + arm*radius*.84f;
+                                auto one = farEdge - normal*radius*.12f;
+                                auto two = farEdge + normal*radius*.12f;
+                                auto nearEdge = centre + arm*radius*.35f;
+                                y2k::exclusive::wedge (g, one.x,one.y, two.x,two.y, nearEdge.x,nearEdge.y);
+                            }
+                            else if (theme == 0 || theme == 1 || theme == 7 || theme == 8 || theme == 13 || theme == 14)
+                                y2k::exclusive::polygon (g, p, radius*.226f, theme == 7 ? 3 : 4, q+.785f);
+                            else if (theme == 12)
+                                y2k::exclusive::polygon (g, p, radius*.235f, 10, q, .52f);
+                            else
+                            {
+                                const auto size = radius*(theme == 15 && hole%2 ? .125f : .206f);
+                                g.fillEllipse (p.x-size, p.y-size, size*2, size*2);
+                                g.setColour (pen.withAlpha (.65f));
+                                g.drawEllipse (p.x-size, p.y-size, size*2, size*2, 1.f);
+                            }
+                        }
+                        y2k::exclusive::head (g, centre, radius*.29f, pen, a);
                         if (meterLive)
                         {
                             Path arc; arc.addCentredArc(centre.x,centre.y,radius-3,radius-3,0,-2.55f,-2.55f+5.1f*norm,true);
@@ -741,7 +771,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                         auto val=deck.removeFromBottom(18);
                         g.setFont(PinkXP::instrumentFont(14));
                         g.drawFittedText((level>0 ? String(Decibels::gainToDecibels(level),1):String("--"))+" dB",val,Justification::centred,1);
-                        y2k::exclusive::strip(g,deck.reduced(2).toFloat(),norm,pen);
+                        y2k::exclusive::levelTrack (g, deck.reduced (2).toFloat(), norm, pen);
                     }
                 }
                 else
