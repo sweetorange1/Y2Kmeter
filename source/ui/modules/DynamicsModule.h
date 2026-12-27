@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <cmath>
+#include <memory>
 #include <vector>
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -53,7 +54,7 @@ public:
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
 
-    enum class ReadoutStyle { bigDigits = 0, barReadout = 1 };
+    enum class ReadoutStyle { bigDigits = 0, barReadout = 1, bandEnergy = 2 };
 
 protected:
     void layoutContent(juce::Rectangle<int> contentBounds) override;
@@ -110,6 +111,11 @@ private:
     void drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
     void drawDrReadouts (juce::Graphics& g, juce::Rectangle<int> area) const;
     void drawCrestBand (juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
+    struct BandState;
+    void switchStyle (ReadoutStyle);
+    void resetBands();
+    void updateBands (const AnalyserHub::FrameSnapshot&);
+    void drawBands (juce::Graphics&, juce::Rectangle<int>);
     void drawSingleBar (juce::Graphics& g, juce::Rectangle<int> area, const MeterBar& bar, bool isRmsBar, bool hasStaticLayer = false) const;
 
     void rebuildStaticLayerIfNeeded (juce::Rectangle<int> contentBounds, float scale);
@@ -131,6 +137,10 @@ private:
 
     Items items;
     ReadoutStyle readoutStyle = ReadoutStyle::bigDigits;
+    std::unique_ptr<BandState> bands;
+    int bandSpan = 4;
+    float bandFloor = -60.f, bandLowHz = 200.f, bandHighHz = 2000.f;
+    bool bandSlow = true, bandGrid = true;
     y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme;
     float histSpanSec = 1.0f;     // 默认 1 s = 旧 Dynamics 的实际窗口（120 格 × 1/120 s）
     float barFloorDb  = -60.0f;   // 柱状表底噪（-72 / -60 / -48 / -36 dB）

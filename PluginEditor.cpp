@@ -50,6 +50,8 @@
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/LiquidChromeModule.h"
+#include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/preset/VerticalFramePresets.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/modules/MilkdropModule.h"
@@ -2335,6 +2337,8 @@ static juce::String shortWireframeTagForModule (ModuleType t)
         case ModuleType::wovenScope:     return "WOVE";
         case ModuleType::harmonicRoll:   return "ROLL";
         case ModuleType::visualStage:    return "POLR";
+        case ModuleType::liquidChrome:   return "CHRM";
+        case ModuleType::stereoSpeakers: return "SPKR";
         case ModuleType::winampPlayer:   return "AMP";
         case ModuleType::trackCard:      return "CARD";
         default:                         return "MOD";
@@ -2393,6 +2397,10 @@ static juce::String extraSearchAliasesForModule (ModuleType t)
             return juce::String::fromUTF8 ("harmonic roll transcriber piano chord fifths tuner \xe6\x89\x92\xe8\xb0\xb1 \xe9\x92\xa2\xe7\x90\xb4 \xe8\xb0\x83\xe9\x9f\xb3 \xe4\xba\x94\xe5\xba\xa6\xe5\x9c\x88");
         case ModuleType::visualStage:
             return juce::String::fromUTF8 ("polar radar stage aurora \xe6\x9e\x81\xe5\x85\x89 \xe9\x9b\xb7\xe8\xbe\xbe");
+        case ModuleType::liquidChrome:
+            return juce::String::fromUTF8 ("liquid chrome mercury 液态铬 水银 金属");
+        case ModuleType::stereoSpeakers:
+            return juce::String::fromUTF8 ("stereo speakers bass 双音箱 低音 喇叭");
         case ModuleType::winampPlayer:
             return juce::String::fromUTF8 ("winamp player mp3 radio skin \xe6\x92\xad\xe6\x94\xbe\xe5\x99\xa8 \xe5\x90\xac\xe6\xad\x8c \xe7\x94\xb5\xe5\x8f\xb0");
         case ModuleType::trackCard:
@@ -5666,6 +5674,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // Transcriber (real-time harmonic pitch / chord / tuner) & Polar Radar (8-mode polar visualizer)
         ModuleType::harmonicRoll,
         ModuleType::visualStage,
+        ModuleType::liquidChrome,
+        ModuleType::stereoSpeakers,
 
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
@@ -10199,6 +10209,10 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
 
         case ModuleType::visualStage:
             return wireGlRequester (std::make_unique<VisualStageModule>(processor.getAnalyserHub()));
+        case ModuleType::liquidChrome:
+            return std::make_unique<LiquidChromeModule> (processor.getAnalyserHub());
+        case ModuleType::stereoSpeakers:
+            return std::make_unique<StereoSpeakersModule> (processor.getAnalyserHub());
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());

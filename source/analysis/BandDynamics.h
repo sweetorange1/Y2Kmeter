@@ -1,0 +1,187 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+// Continuous 3-band level history, independent of JUCE, audio block size and UI cadence.
+// Used on the message thread with the analyser's existing stereo history snapshots.
+namespace y2k::bands
+{
+class BandDynamics
+{
+public:
+    static constexpr int historyHz = 200;
+    static constexpr int maxSeconds = 16;
+    static constexpr int slowMs = 300;
+    static constexpr float silence = -144.0f;
+    static constexpr int shortMs (int band) noexcept { return band == 0 ? 50 : 20; }
+
+    struct Reading
+    {
+        std::array<float,3> fast { silence, silence, silence };
+        std::array<float,3> slow { silence, silence, silence };
+    };
+
+    void prepare (double sampleRate, double lowHz, double highHz,
+                  uint64_t initialTotal = 0, double now = 0.) noexcept
+    {
+        rate = validRate (sampleRate) ? sampleRate : 48000.;
+        const double lo = std::clamp (lowHz, 60., 500.);
+        const double hi = std::clamp (highHz, 1000., std::min (8000., .45*rate));
+        for (auto& channel : channels) channel.prepare (rate,lo,hi);
+        lastTotal = initialTotal;
+        lastUpdate = now;
+        clearSignal();
+    }
+    static bool validRate (double sr) noexcept { return sr >= 8000. && sr <= 768000.; }
+    double sampleRate() const noexcept { return rate; }
+    uint64_t consumed() const noexcept { return lastTotal; }
+    int64_t size() const noexcept { return ticks; }
+    Reading at (int64_t index) const noexcept
+    {
+        if (index < 0 || index >= ticks || ticks-index > capacity) return {};
+        return history[(size_t) (index % capacity)];
+    }
+    Reading latest() const noexcept { return at (ticks-1); }
+
+    // 'total' is the absolute count at the end of this snapshot, not a UI timestamp.
+    // Return true only if the displayed history changed. Polls without new samples
+    // must neither double-count the existing tail nor leave a stopped input lit.
+    bool ingest (const float* l, const float* r, int n, uint64_t total, double now) noexcept
+    {
+        if (total == lastTotal)
+        {
+            if (now-lastUpdate > .5 && samples > 0) { clearSignal(); return true; }
+            return false;
+        }
+        const bool rewind = total < lastTotal;
+        const uint64_t available = rewind ? total : total-lastTotal;
+        const uint64_t count = std::min (available, (uint64_t) std::max (n,0));
+        const bool gap = rewind || count < available || now-lastUpdate > .5 + available/rate;
+        lastTotal = total;
+        lastUpdate = now;
+        if (gap || !l || !count) clearSignal();
+        if (!l || !count) return true;
+
+        const auto oldTicks = ticks;
+        for (int i = n-(int)count; i < n; ++i)
+        {
+            const auto a = channels[0].split (clean (l[i]));
+            const auto b = channels[1].split (clean (r ? r[i] : l[i]));
+            for (size_t k = 0; k < 3; ++k)
+                work.power[k] += .5 * (a[k]*a[k] + b[k]*b[k]);
+            ++work.count;
+            if (++samples == nextEnd) emit();
+        }
+        return gap || oldTicks != ticks;
+    }
+
+private:
+    // Two matched second-order Butterworth sections per LR4 edge. Unlike the
+    // phase scatter plot's one-shot splitter, these states survive every snapshot.
+    struct Section
+    {
+        double b {}, sign {}, a1 {}, a2 {}, z1 {}, z2 {};
+        void design (double sr, double hz, bool high) noexcept
+        {
+            constexpr double pi = 3.14159265358979323846;
+            const double w = 2.*pi*hz/sr, c = std::cos(w), a = std::sin(w)/std::sqrt(2.);
+            sign = high ? -1. : 1.;
+            b = .5 * (1.-sign*c) / (1.+a);
+            a1 = -2.*c / (1.+a);
+            a2 = (1.-a) / (1.+a);
+        }
+        double step (double x) noexcept
+        {
+            const double y = b*x + z1;
+            z1 = 2.*sign*b*x - a1*y + z2;
+            z2 = b*x - a2*y;
+            return y;
+        }
+    };
+    struct Channel
+    {
+        std::array<Section,8> f;
+        void prepare (double sr, double low, double high) noexcept
+        {
+            for (int k=0; k<8; ++k)
+                f[(size_t)k].design (sr,k<4 ? low : high,(k&2)!=0);
+        }
+        std::array<double,3> split (double x) noexcept
+        {
+            const auto lo = f[1].step (f[0].step (x));
+            const auto rest = f[3].step (f[2].step (x));
+            const auto mid = f[5].step (f[4].step (rest));
+            const auto hi = f[7].step (f[6].step (x));
+            return {lo,mid,hi};
+        }
+    };
+    struct Bucket
+    {
+        std::array<double,3> power {};
+        int count = 0;
+    };
+
+    static double clean (float x) noexcept
+    {
+        return std::isfinite (x) ? std::clamp ((double)x,-64.,64.) : 0.;
+    }
+    static float level (double power, int count) noexcept
+    {
+        if (count <= 0 || power <= 0.) return silence;
+        return (float) std::max ((double)silence,10.*std::log10 (power/count));
+    }
+    void clearSignal() noexcept
+    {
+        samples = ticks = 0;
+        nextEnd = (int64_t)std::llround (rate/historyHz);
+        for (auto& ch : channels)
+            for (auto& f : ch.f) f.z1 = f.z2 = 0.;
+        work = {};
+    }
+    void emit() noexcept
+    {
+        // Sum at most 60 five-ms buckets, avoiding drift from indefinitely
+        // subtracting tiny powers. At 44.1 kHz successive widths are 221 and 220.
+        buckets[(size_t)(ticks%bucketCount)] = work;
+        work = {};
+        Reading point;
+        Bucket sum;
+        const int n = (int) std::min<int64_t> (ticks+1,bucketCount);
+        for (int j = 0; j < n; ++j)
+        {
+            const auto& source = buckets[(size_t)((ticks-j)%bucketCount)];
+            sum.count += source.count;
+            for (size_t k=0;k<3;++k)
+            {
+                sum.power[k] += source.power[k];
+                if (j+1 == shortMs ((int)k)*historyHz/1000)
+                    point.fast[k] = level (sum.power[k],sum.count);
+            }
+        }
+        if (n == bucketCount)
+            for (size_t k=0;k<3;++k) point.slow[k] = level (sum.power[k],sum.count);
+        history[(size_t) (ticks % capacity)] = point;
+        ++ticks;
+        nextEnd = (int64_t)std::llround ((ticks+1)*rate/historyHz);
+        for (auto& ch : channels)
+            for (auto& f : ch.f)
+            {
+                if (std::abs(f.z1) < 1.e-25) f.z1 = 0.;
+                if (std::abs(f.z2) < 1.e-25) f.z2 = 0.;
+            }
+    }
+
+    static constexpr int bucketCount = slowMs*historyHz/1000;
+    static constexpr int capacity = maxSeconds*historyHz;
+    Channel channels[2];
+    Bucket work;
+    std::array<Bucket,bucketCount> buckets;
+    std::array<Reading,capacity> history;
+    double rate = 48000., lastUpdate = 0.;
+    uint64_t lastTotal = 0;
+    int64_t ticks = 0, samples = 0, nextEnd = 240;
+};
+} // namespace y2k::bands

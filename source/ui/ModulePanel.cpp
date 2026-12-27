@@ -354,6 +354,8 @@ namespace
             case ModuleType::visualStage:      return "visual_stage";
             case ModuleType::winampPlayer:     return "winamp_player";
             case ModuleType::trackCard:        return "track_card";
+            case ModuleType::liquidChrome:     return "liquid_chrome";
+            case ModuleType::stereoSpeakers:   return "stereo_speakers";
             default:                           return "module";
         }
     }
@@ -638,6 +640,8 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::visualStage:       return "Polar Radar";
         case ModuleType::winampPlayer:      return "Winamp Player";
         case ModuleType::trackCard:         return "Track Card";
+        case ModuleType::liquidChrome:      return "Liquid Chrome";
+        case ModuleType::stereoSpeakers:    return "Stereo Speakers";
 
         default:                            return "Module";
 

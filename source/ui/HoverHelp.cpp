@@ -265,6 +265,12 @@ namespace y2k::help
                     "- Click ART on the titlebar (or right-click) to toggle the magnetic square album cover & spinning pixel vinyl deck.\n"
                     "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or drag-and-drop audio / playlists / .wsz skins directly onto the player.");
 
+            case ModuleType::liquidChrome:
+                return make (name, "Bass flexes the metal, mids stretch the droplets and treble sweeps the reflections.");
+
+            case ModuleType::stereoSpeakers:
+                return make (name, "The cones follow left and right bass independently. The rings respond to treble.");
+
             case ModuleType::trackCard:
                 return make (name,
                     "Producer & DAW screen-recording Track Card nameplate (Standalone & VST3/AU).\n"

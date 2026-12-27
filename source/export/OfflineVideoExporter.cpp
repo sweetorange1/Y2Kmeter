@@ -25,6 +25,8 @@
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/VisualStageModule.h"
+#include "source/ui/modules/LiquidChromeModule.h"
+#include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/WovenScopeModule.h"
@@ -264,6 +266,8 @@ std::unique_ptr<ModulePanel> createOfflineModuleForExport (Y2KmeterAudioProcesso
         case ModuleType::wovenScope:     return configureSoftwareOffline (std::make_unique<WovenScopeModule> (hub));
         case ModuleType::harmonicRoll:   return configureSoftwareOffline (std::make_unique<HarmonicRollModule> (hub));
         case ModuleType::visualStage:    return configureSoftwareOffline (std::make_unique<VisualStageModule> (hub));
+        case ModuleType::liquidChrome:   return configureSoftwareOffline (std::make_unique<LiquidChromeModule> (hub));
+        case ModuleType::stereoSpeakers: return configureSoftwareOffline (std::make_unique<StereoSpeakersModule> (hub));
         case ModuleType::vuMeter:        return configureSoftwareOffline (std::make_unique<VuMeterModule> (hub));
         case ModuleType::spectrogram:    return configureSoftwareOffline (std::make_unique<SpectrogramModule> (hub));
         case ModuleType::spectrogram3d:  return configureSoftwareOffline (std::make_unique<Spectrogram3DModule> (hub));

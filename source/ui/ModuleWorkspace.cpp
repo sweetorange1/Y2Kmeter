@@ -357,6 +357,8 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
         case ModuleType::trackCard:         return "track_card";
+        case ModuleType::liquidChrome:      return "liquid_chrome";
+        case ModuleType::stereoSpeakers:    return "stereo_speakers";
     }
 
     return "unknown";
@@ -407,6 +409,8 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "winamp",            ModuleType::winampPlayer },
         { "track_card",        ModuleType::trackCard },
         { "trackcard",         ModuleType::trackCard },
+        { "liquid_chrome",     ModuleType::liquidChrome },
+        { "stereo_speakers",   ModuleType::stereoSpeakers },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -4081,6 +4085,8 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
         case ModuleType::trackCard:        sz = { 420, 146 }; break;
+        case ModuleType::liquidChrome:
+        case ModuleType::stereoSpeakers:   sz = { 460, 258 }; break;
         default:                           sz = { 320, 220 }; break;
     }
 
