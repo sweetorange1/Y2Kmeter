@@ -88,22 +88,6 @@ juce::String moduleTypeNameById(int id)
         case 27: return "harmonicRoll";
         case 28: return "visualStage";
         case 29: return "winampPlayer";
-        case 30: return "trackCard";
-        case 31: return "timeMachine";
-        case 32: return "programMeter";
-        case 33: return "referenceAB";
-        case 34: return "masking";
-        case 35: return "kickBass";
-        case 36: return "transientScope";
-        case 37: return "resonance";
-        case 38: return "groove";
-        case 39: return "chordTimeline";
-        case 40: return "vocalPitch";
-        case 41: return "vibrato";
-        case 42: return "formants";
-        case 43: return "orbitField";
-        case 44: return "songMap";
-        case 45: return "musicDNA";
         default: return juce::String("unknown(") + juce::String(id) + ")";
     }
 }

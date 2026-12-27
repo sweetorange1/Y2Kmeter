@@ -1826,7 +1826,7 @@
 "Switch Piano Roll / Chroma Wheel / Tuner or Mono-808 vs Polyphonic mode behind the gear button; hold canvas to freeze." = "톱니바퀴 버튼에서 피아노 롤 / 크로마 휠 / 튜너 또는 모노-808 / 폴리포닉 모드를 전환할 수 있으며, 캔버스를 길게 누르면 일시 정지됩니다."
 "Full (A0-C7)" = "전체 음역 (A0-C7)"
 "Bass / 808 (A0-B3)" = "베이스 / 808 (A0-B3)"
-"Vocal (C2-C7)" = "보컬 (C2-C7)"
+"Vocal (C3-C7)" = "보컬 (C3-C7)"
 "Focus on sub-bass 808s, mid harmony, vocals, or full piano range." = "서브베이스 808, 중음 하모니, 보컬 또는 전체 피아노 음역에 집중합니다."
 "Pitch mode" = "피치 모드"
 "Polyphonic" = "폴리포닉"

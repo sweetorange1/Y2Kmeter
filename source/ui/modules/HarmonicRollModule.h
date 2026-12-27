@@ -31,7 +31,7 @@ public:
         full  = 0, // A0..C7 (76 semitones)
         bass  = 1, // A0..B3 (39 semitones, 808 / bass focus)
         mid   = 2, // C2..B5 (48 semitones, chords / keys)
-        vocal = 3  // C2..C7 (61 semitones, vocal / lead)
+        vocal = 3  // C3..C7 (49 semitones, vocal / lead)
     };
 
     enum class ColorMode

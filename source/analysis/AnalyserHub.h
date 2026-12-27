@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "source/analysis/AudioRecorder.h"
-#include "source/analysis/LabStream.h"
 #include "source/analysis/FreqScale.h"
 #include "source/analysis/PianoSineSynth.h"
 #include "source/analysis/PitchTracker.h"
@@ -49,15 +48,9 @@ public:
         float rmsR      = -144.0f;   // 右声道 RMS dBFS（100ms）
         float truePeakL = -144.0f;   // 左声道 True Peak dBTP
         float truePeakR = -144.0f;   // 右声道 True Peak dBTP
-        float maxTruePeak = -144.0f;
-        double maxPeakTime = 0.0;
-        int64_t blockPeakIndex = -1; // peak of this 100 ms interval, in source samples
         bool  integrated = false;    // 是否已有足够数据计算 Integrated
     };
 
-    // Change on the owning thread only, before starting a program measurement.
-    void setAutoReset (bool enabled) noexcept { autoReset=enabled; }
-    void flushSnapshot() { updateSnapshot(); }
     LoudnessMeter();
     ~LoudnessMeter() = default;
 
@@ -243,9 +236,6 @@ private:
     //   时，自动清空 integrated 积分，下次出现信号时重新开始累积。
     //   目的：DAW 停止播放 / loopback 静音后，旧的节目响度不应继续污染新段落。
     static constexpr double silenceMeanSqThreshold = 3.162e-5; // -45 dBFS 线性均方
-    bool autoReset=true;
-    int64_t measuredSamples=0, maxPeakIndex=0, blockPeakIndex=-1;
-    float maxPeakLinear=0;
     static constexpr double silenceResetSeconds    = 2.0;       // 静音 2s 后重置 Integrated
     double silenceSamples = 0.0; // 连续静音累计样本数
 
@@ -741,12 +731,6 @@ public:
 
     // 音频线程调用：重置 Loudness 相关积分/峰值状态（含 LUFS-I / True Peak）
     void resetLoudness() noexcept;
-    void requestMeterReset() noexcept { manualMeterReset.store(true,std::memory_order_release); }
-    std::atomic<bool> manualMeterReset{false};
-    LabStream lab;
-    bool playLabClip(const void*,const juce::AudioBuffer<float>&,double);
-    bool isPlayingLabClip(const void*) const;
-    void stopLabClip(const void*);
 
     // 相位相关快照
     PhaseCorrelator::Snapshot getPhaseSnapshot();

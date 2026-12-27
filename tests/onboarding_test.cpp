@@ -2093,26 +2093,9 @@ void testCanvasWorkflow (const juce::File& dumpDir)
     shot ("canvas-gap.png");
 
     // Exercise JUCE's real custom item, popup callbacks and undo stack.
-    auto menu = [] { return juce::Component::getCurrentlyModalComponent(); };
-    auto findCategory = [] (const juce::String& title) -> juce::AccessibilityHandler*
-    {
-        if (auto* root = juce::Component::getCurrentlyModalComponent())
-            for (auto* child : root->getChildren())
-                if (auto* handler = child->getAccessibilityHandler(); handler && handler->getTitle() == title)
-                    return handler;
-        return nullptr;
-    };
-    add->onClick();
-    for (const auto* category : { "Meters & Review", "Spectrum & Waveforms", "Mix & Compare",
-                                  "Arrangement & Rhythm", "Vocals & Singing", "Stereo & Phase",
-                                  "Music & Visuals", "Recording & Tools" })
-        check (findCategory (y2k::tr (category)) != nullptr, category);
-    juce::PopupMenu::dismissAllActiveMenus();
-    pumpPendingMessages (45);
-    refresh();
-
     ws.setAvailableModuleTypes ({ ModuleType::phase });
     ws.resetUndoHistory();
+    auto menu = [] { return juce::Component::getCurrentlyModalComponent(); };
     auto pick = [&] (const char* screenshot = nullptr) -> Rect
     {
         auto locate = [] (auto& self, juce::Component& parent) -> juce::PopupMenu::CustomComponent*
@@ -2125,10 +2108,6 @@ void testCanvasWorkflow (const juce::File& dumpDir)
             }
             return nullptr;
         };
-        // Enter the real category before verifying the existing placement, preview and undo paths.
-        auto* group = findCategory (y2k::tr ("Stereo & Phase"));
-        check (group && group->getActions().invoke (juce::AccessibilityActionType::showMenu),
-               "Stereo and phase submenu opens");
         auto* row = menu() ? locate (locate, *menu()) : nullptr;
         check (row && row->isEnabled(), "Phase row enabled in native module menu");
         if (! row) return {};

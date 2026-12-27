@@ -138,7 +138,6 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // ------------------------------------------------------------------
     {
         HostPlayheadSnapshot nextPh;
-        bool hasPpq = false;
         if (auto* ph = getPlayHead())
         {
             if (const auto pos = ph->getPosition())
@@ -181,7 +180,6 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                         pendingLoudnessReset.store (true, std::memory_order_relaxed);
                     }
 
-                    hasPpq = true;
                     nextPh.ppqPosition         = p;
                     hostPlayheadPrevPpq_       = p;
                     hostPlayheadPpqInitialized = true;
@@ -206,9 +204,6 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 && a.ppqPositionOfLastBarStart == b.ppqPositionOfLastBarStart;
         };
 
-        if (analyserHub != nullptr && wrapperType != wrapperType_Standalone)
-            analyserHub->lab.clock(nextPh.bpm,nextPh.ppqPosition,nextPh.timeSigNumerator,
-                                   nextPh.timeSigDenominator,nextPh.valid && nextPh.isPlaying,hasPpq);
         if (nextPh.valid || hostPlayheadLastPublishedValid_)
         {
             if (! hostPlayheadHasPublished_ || ! playheadEquals (nextPh, hostPlayheadLastPublished_))
@@ -457,11 +452,7 @@ void Y2KmeterAudioProcessor::setActiveWorkshopItemId (const juce::String& id)
 
 void Y2KmeterAudioProcessor::setAnalysisActive(bool shouldBeActive) noexcept
 {
-    // A frozen analysis source drops blocks. Close the stream at this boundary
-    // so the program meter cannot silently join material across the gap.
-    const bool wasActive = analysisActive.exchange(shouldBeActive, std::memory_order_relaxed);
-    if (wasActive && ! shouldBeActive && analyserHub != nullptr)
-        analyserHub->lab.split();
+    analysisActive.store(shouldBeActive, std::memory_order_relaxed);
 #if Y2K_ENABLE_PERF_COUNTERS
     y2k::perf::PerformanceCounterSystem::instance().recordEvent(
         y2k::perf::FunctionId::lowFreqThemeOrUiStateChange,
@@ -515,10 +506,8 @@ void Y2KmeterAudioProcessor::setAnalysisInputGainDb (float db) noexcept
                                 std::memory_order_relaxed);
 
     // 用户修改前置增益时，请求在音频线程重置 Loudness 积分（LUFS-I 自动归零重算）。
-    if (std::abs (clamped - oldDb) > 0.0001f) {
+    if (std::abs (clamped - oldDb) > 0.0001f)
         pendingLoudnessReset.store (true, std::memory_order_relaxed);
-        if (analyserHub) analyserHub->lab.split();
-    }
 }
 
 float Y2KmeterAudioProcessor::getAnalysisInputGainDb() const noexcept

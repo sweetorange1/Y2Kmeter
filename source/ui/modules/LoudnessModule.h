@@ -34,7 +34,6 @@ public:
     ~LoudnessModule() override;
 
     void onFrame (const AnalyserHub::FrameSnapshot& frame) override;
-    void mouseDoubleClick(const juce::MouseEvent& e) override;
 
     // ---- 持久化 + 控制面板 ----
     juce::ValueTree saveModuleSpecificState() const override;

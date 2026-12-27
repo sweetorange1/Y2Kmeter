@@ -788,7 +788,7 @@ void HarmonicRollModule::getVisibleMidiBounds (int& loMidi, int& hiMidi) const n
     {
         case OctaveRange::bass:  loMidi = 21; hiMidi = 59; break; // A0..B3 (808 / bass)
         case OctaveRange::mid:   loMidi = 36; hiMidi = 83; break; // C2..B5 (chords / piano)
-        case OctaveRange::vocal: loMidi = 36; hiMidi = 96; break; // C2..C7 (vocal / lead)
+        case OctaveRange::vocal: loMidi = 48; hiMidi = 96; break; // C3..C7 (vocal / lead)
         case OctaveRange::full:
         default:                 loMidi = 21; hiMidi = 96; break; // A0..C7
     }
@@ -2948,7 +2948,7 @@ void HarmonicRollModule::buildParamDefs (std::vector<ParamDef>& out) const
                                      y2k::help::make ("Sensitivity", "Boosts quiet melodic harmonics or tightens gate for loud mixes."))
                        .in ("Analysis"));
     out.push_back (ParamDef::choice ("octaveRange", "Octave range",
-                                     { "Full (A0-C7)", "Bass / 808 (A0-B3)", "Mid (C2-B5)", "Vocal (C2-C7)" },
+                                     { "Full (A0-C7)", "Bass / 808 (A0-B3)", "Mid (C2-B5)", "Vocal (C3-C7)" },
                                      y2k::help::make ("Octave range", "Focus on sub-bass 808s, mid harmony, vocals, or full piano range."))
                        .in ("Analysis")
                        .when ([this] { return showRoll || showTuner; }));

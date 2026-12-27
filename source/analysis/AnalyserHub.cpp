@@ -1760,19 +1760,6 @@ private:
         if (inDispatchedUiFrame)
             return;
 
-        if (owner.lab.reviewing()) {
-            if (lastReview!=owner.lab.cursor || reviewVersion!=owner.lab.revision) {
-                owner.lab.copy(latchedL.data(),latchedR.data(),owner.lab.cursor,kHistoryCap);
-                latchedTotalSamples=(juce::uint64)owner.lab.cursor;
-                latchedValidLen=(int)std::min<int64_t>(kHistoryCap,owner.lab.cursor-owner.lab.oldest());
-                latchedSilent=juce::FloatVectorOperations::findMinAndMax(latchedL.data(),kHistoryCap).isEmpty()
-                           && juce::FloatVectorOperations::findMinAndMax(latchedR.data(),kHistoryCap).isEmpty();
-                lastReview=owner.lab.cursor; reviewVersion=owner.lab.revision;
-                ++currentEpoch;
-            }
-            return;
-        }
-        if (lastReview>=0) { lastReview=-1; latchedTotalSamples=0; }
         const juce::uint64 totalNow = owner.stereoHistTotalSamples.load (std::memory_order_relaxed);
         if (totalNow == latchedTotalSamples)
             return;
@@ -1972,8 +1959,6 @@ private:
     std::vector<float> latchedR;
     std::vector<float> deltaScratchL;
     std::vector<float> deltaScratchR;
-    int64_t lastReview=-1;
-    unsigned reviewVersion=0;
     juce::uint64       latchedTotalSamples  = 0;
     int                latchedValidLen      = 0;
     bool               latchedSilent        = true;
@@ -2058,11 +2043,6 @@ public:
             dt = nominalDt;
         lastDispatchSec = nowSec;
 
-        auto& tape=owner.lab;
-        tape.pump();
-        if (tape.timelines==0 || stampRevision!=tape.revision) {
-            stamps.clear(); stampRevision=tape.revision;
-        }
         // 1) 组装活跃 mask
         juce::uint32 mask = 0;
         for (int i = 0; i < static_cast<int> (Kind::NumKinds); ++i)
@@ -2136,10 +2116,6 @@ public:
                 frame->oscTotalSamples = owner.oscTotalSamples.load (std::memory_order_relaxed);
             }
 
-            if (tape.reviewing()) {
-                tape.copy(frame->oscL.data(),frame->oscR.data(),tape.cursor,oscilloscopeBufferSize);
-                frame->oscTotalSamples=(juce::uint64)tape.cursor;
-            }
             // 在锁外对 L1 热态 2048 样本执行单次 SIMD 峰值统计，供 10+ 示波器/波形模块零扫描复用
             const auto rangeL = juce::FloatVectorOperations::findMinAndMax (frame->oscL.data(), oscilloscopeBufferSize);
             const auto rangeR = juce::FloatVectorOperations::findMinAndMax (frame->oscR.data(), oscilloscopeBufferSize);
@@ -2190,19 +2166,6 @@ public:
         if (frame->has (Kind::MusicAnalysis))
             frame->musicAnalysis = owner.musicEngine.getResult();
 
-        // Sample-clocked meter history, independent of the display frame rate.
-        if(tape.timelines>0 && tape.head>0) {
-            if(stamps.empty() || (tape.head-stamps.back().end)>=tape.rate/40.0)
-                stamps.push_back({tape.head,frame->loudness,frame->phase,frame->dynamics,frame->musicAnalysis});
-            while(!stamps.empty() && stamps.front().end<tape.oldest()) stamps.pop_front();
-            if(tape.reviewing() && !stamps.empty()) {
-                auto it=std::lower_bound(stamps.begin(),stamps.end(),tape.cursor,
-                    [](const Stamp& s,int64_t p){return s.end<p;});
-                if(it==stamps.end() || (it!=stamps.begin() && it->end-tape.cursor>tape.cursor-(it-1)->end)) --it;
-                frame->loudness=it->loud; frame->phase=it->phase;
-                frame->dynamics=it->dynamics; frame->musicAnalysis=it->music;
-            }
-        }
         // 3) 原子发布到 latestFrame
         {
 #if Y2K_ENABLE_PERF_COUNTERS
@@ -2305,7 +2268,7 @@ public:
         //   而 lufsRealtime / vuMeter 等模块同样消费 Loudness 数据，
         //   玩家用那些模块看读数时成就永远不触发（真实踩过的坑，2026-11-09）。
         //   ⚠️ 各模块的 onFrame 里**不得**再调用，否则会按模块数量重复累计。
-        if (!tape.reviewing() && frame->has (Kind::Loudness))
+        if (frame->has (Kind::Loudness))
             y2k::ach::reportShortTermLufs (frame->loudness.lufsS, frame->dtSec);
 
         for (auto* lst : activeListeners)
@@ -2362,15 +2325,6 @@ private:
 
     // 单调递增的 tick 序号，每次 timerCallback 自增 1 并写入 FrameSnapshot，
     //   供 UI 侧各模块自行分频（如 Spectrum/Spectrogram 每 2 帧实际 repaint 一次）。
-    struct Stamp {
-        int64_t end;
-        LoudnessMeter::Snapshot loud;
-        PhaseCorrelator::Snapshot phase;
-        DynamicRangeMeter::Snapshot dynamics;
-        y2k::music::Result music;
-    };
-    std::deque<Stamp> stamps;
-    unsigned stampRevision=0;
     juce::uint64 dispatchTickCounter = 0;
 
     double lastDispatchSec = 0.0;
@@ -2441,23 +2395,7 @@ public:
                                 : 48000.0;
     }
 
-    void audioDeviceStopped() override { const juce::SpinLock::ScopedLockType lock(clipLock); clipOwner=nullptr; }
-    bool play(const void* id,const juce::AudioBuffer<float>& audio,double rate) {
-        if (rate<=0 || !std::isfinite(rate) || audio.getNumChannels()==0 || audio.getNumSamples()<1 || !ensureOpen()) return false;
-        juce::AudioBuffer<float> temp;
-        temp.makeCopyOf(audio);
-        const juce::SpinLock::ScopedLockType lock(clipLock);
-        std::swap(temp,clip); clipRate=rate; clipPos=0; clipOwner=id;
-        return true;
-    }
-    void stop(const void* id) {
-        const juce::SpinLock::ScopedLockType lock(clipLock);
-        if(id==clipOwner) clipOwner=nullptr;
-    }
-    bool playing(const void* id) const {
-        const juce::SpinLock::ScopedLockType lock(clipLock);
-        return clipOwner==id;
-    }
+    void audioDeviceStopped() override {}
 
     void audioDeviceIOCallbackWithContext (const float* const* /*inputChannelData*/,
                                            int /*numInputChannels*/,
@@ -2470,24 +2408,6 @@ public:
             if (outputChannelData[ch] != nullptr)
                 juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
 
-        {
-            const juce::SpinLock::ScopedTryLockType lock(clipLock);
-            if(lock.isLocked() && clipOwner!=nullptr) {
-                const int len=clip.getNumSamples();
-                const double step=clipRate/currentSampleRate;
-                for(int i=0;i<numSamples && clipPos<len;++i,clipPos+=step) {
-                    const int a=(int)clipPos, b=std::min(a+1,len-1);
-                    const float f=(float)(clipPos-a);
-                    const float fade=(float)std::min({1.0,clipPos/(0.005*clipRate),(len-clipPos)/(0.005*clipRate)});
-                    for(int c=0;c<std::min(numOutputChannels,2);++c) if(outputChannelData[c]) {
-                        auto* x=clip.getReadPointer(std::min(c,clip.getNumChannels()-1));
-                        const float v=fade*(x[a]+f*(x[b]-x[a]));
-                        outputChannelData[c][i]=std::isfinite(v)?juce::jlimit(-1.f,1.f,v):0.f;
-                    }
-                }
-                if(clipPos>=len) clipOwner=nullptr;
-            }
-        }
         if (numOutputChannels <= 0 || numSamples <= 0 || ! synth.isAudible())
             return;
 
@@ -2497,10 +2417,6 @@ public:
     }
 
 private:
-    mutable juce::SpinLock clipLock;
-    juce::AudioBuffer<float> clip;
-    double clipRate=0,clipPos=0;
-    const void* clipOwner=nullptr;
     y2k::audio::PianoSineSynth& synth;
     juce::AudioDeviceManager    deviceManager;
     double                      currentSampleRate = 48000.0;
@@ -2511,15 +2427,6 @@ private:
 // ==========================================================
 // AnalyserHub
 // ==========================================================
-bool AnalyserHub::playLabClip(const void* id,const juce::AudioBuffer<float>& audio,double rate)
-{
-    if(!standalonePreviewMode.load(std::memory_order_acquire)) return false;
-    if(!pianoPreviewOutput) pianoPreviewOutput=std::make_unique<PianoPreviewOutput>(pianoSynth);
-    return pianoPreviewOutput->play(id,audio,rate);
-}
-bool AnalyserHub::isPlayingLabClip(const void* id) const {return pianoPreviewOutput && pianoPreviewOutput->playing(id);}
-void AnalyserHub::stopLabClip(const void* id) {if(pianoPreviewOutput) pianoPreviewOutput->stop(id);}
-
 AnalyserHub::AnalyserHub()
 {
     stereoHistL.assign ((size_t) stereoHistoryBufferSize, 0.0f);
@@ -2575,7 +2482,6 @@ void AnalyserHub::renderPianoPreviewAdd (juce::AudioBuffer<float>& buffer, doubl
 
 void AnalyserHub::prepare(double sampleRate, int samplesPerBlock)
 {
-    lab.split();
     cachedSampleRate.store (sampleRate, std::memory_order_relaxed);
 
     // 示波器缓冲清零
@@ -2625,8 +2531,6 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
     if (left == nullptr || right == nullptr || numSamples <= 0)
         return;
 
-    if (manualMeterReset.exchange(false,std::memory_order_acq_rel)) resetLoudness();
-    lab.push(left,right,numSamples,numChannels,getSampleRate());
     // 诊断：音频链路心跳（开关开启时一次原子写；关闭时一次原子读）
     y2k::diag::heartbeat (y2k::diag::Channel::Audio);
 
@@ -2902,7 +2806,6 @@ juce::uint64 AnalyserHub::getStereoHistorySnapshot (float* destL, float* destR, 
     const int cap = stereoHistoryBufferSize;
     const int n   = juce::jlimit (1, cap, numSamples);
 
-    if (lab.reviewing()) {lab.copy(destL,destR,lab.cursor,n);return (juce::uint64)lab.cursor;}
     const juce::SpinLock::ScopedLockType sl (stereoHistLock);
     const int startPos   = (stereoHistWritePos - n + cap) % cap;
     const int firstChunk = juce::jmin (n, cap - startPos);
@@ -2929,12 +2832,6 @@ juce::uint64 AnalyserHub::getMonoHistorySnapshot (float* dest, int numSamples)
     const int cap = stereoHistoryBufferSize;
     const int n   = juce::jlimit (1, cap, numSamples);
 
-    if (lab.reviewing()) {
-        std::vector<float> right((size_t)n);
-        lab.copy(dest,right.data(),lab.cursor,n);
-        for(int i=0;i<n;++i) dest[i]=0.5f*(dest[i]+right[(size_t)i]);
-        return (juce::uint64)lab.cursor;
-    }
     // UI 帧分发期间直接从 SpectrumBank 已锁存的双声道快照做 SIMD 降混，彻底避免再次争抢实时音频线程的 stereoHistLock
     if (spectrumBank != nullptr)
     {
