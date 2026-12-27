@@ -1210,6 +1210,25 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         check (! chipRc.isEmpty() && wasOn && toggledOff && toggledBackOn,
                "M2.4 MilkdropModule [tweak] panel 'Toybox interaction' chip toggles ON -> OFF -> ON cleanly");
 
+        check (WinampModule::getStickyProfileFile() == juce::File(),
+               "M2.5a Winamp test sessions never open the user profile");
+        juce::TemporaryFile scratchProfile (".settings");
+        WinampModule::setStickyProfileFileOverride (scratchProfile.getFile());
+        juce::ValueTree savedPlayer;
+        {
+            WinampModule player;
+            player.setFullParamValue ("colorMap", 7);
+            player.setToyInteractionEnabled (false);
+            savedPlayer = player.savePersistentState();
+        }
+        {
+            WinampModule reopened;
+            check (reopened.getFullParamValue ("colorMap") == 7 && reopened.isToyInteractionEnabled(),
+                   "M2.5b Re-inserting Winamp remembers the palette but starts a fresh Toybox");
+            reopened.restorePersistentState (savedPlayer);
+            check (! reopened.isToyInteractionEnabled(), "M2.5c Restoring a layout respects its own Toybox switch");
+        }
+        WinampModule::setStickyProfileFileOverride ({});
         WinampModule wa;
         warmModuleLayoutAndTelemetry (wa);
         juce::PopupMenu waMenu;

@@ -834,6 +834,11 @@ juce::File WinampModule::getStickyProfileFile()
             return cfg.overrideFile;
     }
 
+    // Tests may explicitly supply a disposable profile above. Never inherit
+    // or overwrite the user's player settings during an integration run.
+    if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", {}) == "1")
+        return {};
+
     auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
    #if JUCE_WINDOWS
     // An unavailable roaming folder must never turn this into a drive-root path.
@@ -1225,7 +1230,11 @@ void WinampModule::saveStickyProfile() const
         return;
 
     file.getParentDirectory().createDirectory();
-    const auto state = savePersistentState();
+    auto state = savePersistentState();
+    // Sticky player preferences cross layout boundaries. Toybox belongs to
+    // each placement, so keep it in normal workspace and export states only.
+    state.removeProperty (kParamToyInteract, nullptr);
+    state.removeProperty (kParamToyEmojiBurst, nullptr);
     if (auto xml = state.createXml())
         file.replaceWithText (xml->toString());
 }
@@ -1260,9 +1269,11 @@ bool WinampModule::loadStickyProfileIfPresent()
 
     if (auto xml = juce::XmlDocument::parse (sourceFile))
     {
-        const auto tree = juce::ValueTree::fromXml (*xml);
+        auto tree = juce::ValueTree::fromXml (*xml);
         if (tree.isValid())
         {
+            tree.removeProperty (kParamToyInteract, nullptr);
+            tree.removeProperty (kParamToyEmojiBurst, nullptr);
             restorePersistentState (tree);
             if (migratedFromLegacy)
             {
