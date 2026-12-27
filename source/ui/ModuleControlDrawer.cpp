@@ -2,6 +2,7 @@
 #include "source/ui/DevicePanel.h"
 #include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/ModuleControlDrawer.h"
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -51,6 +52,12 @@ namespace
     constexpr int kHardOuterMaxW     = 560;  // 拉宽避滚时的外框硬上限
     constexpr int kTabThresholdRows  = 6;    // 可见行数 > 6 且分组 >= 2 时启用分类标签条
     constexpr juce::uint32 kHighlightPulseMs = 900;
+
+    bool drawerIsOpaque (bool desktop) noexcept
+    {
+        return PinkXP::getCurrentSkin() != PinkXP::SkinId::flipPhone
+            || (desktop && ! juce::Desktop::canUseSemiTransparentWindows());
+    }
 
     void markNoToy (juce::Component& c)
     {
@@ -1507,7 +1514,7 @@ ModuleControlDrawer::ModuleControlDrawer (ModulePanel& ownerPanel)
     // 面板本身吃掉鼠标：不穿透到底层模块或画布，并支持 Esc 快捷收起
     setInterceptsMouseClicks (true, true);
     setWantsKeyboardFocus (true);
-    setOpaque (true);
+    setOpaque (drawerIsOpaque (false));
 
     // 挂 GL 安全位图缓存：当外部弹出面板覆盖在 60fps 的 GL 模块/Milkdrop 上方时，
     //   避免每帧重绘所有滑块和按钮（桌面浮动态下该缓存会自动透传，零额外开销）。
@@ -1558,6 +1565,8 @@ void ModuleControlDrawer::prepareForOwnerDestruction()
 
 void ModuleControlDrawer::refreshThemeColours()
 {
+    // A closed drawer may be reused on the next click without reconstruction.
+    setOpaque (drawerIsOpaque (desktopFloating_));
     if (! owner.isControlPanelOpen() || ! isVisible())
     {
         themeDirtyWhileClosed_ = true;
@@ -1667,7 +1676,7 @@ void ModuleControlDrawer::setDesktopFloating (bool shouldFloat, juce::Component*
         lookAndFeelPinned_ = true;
 
         desktopFloating_ = true;
-        setOpaque (true);
+        setOpaque (drawerIsOpaque (true));
         setAlwaysOnTop (true);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
        #if JUCE_WINDOWS
@@ -1693,6 +1702,7 @@ void ModuleControlDrawer::setDesktopFloating (bool shouldFloat, juce::Component*
 
     desktopFloating_ = false;
     removeFromDesktop();
+    setOpaque (drawerIsOpaque (false));
     setAlwaysOnTop (false);
 
     if (lookAndFeelPinned_)
@@ -3771,11 +3781,30 @@ void ModuleControlDrawer::paintTabStrip (juce::Graphics& g) const
 void ModuleControlDrawer::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
-    PinkXP::drawRaised (g, bounds, PinkXP::face);
-
     const auto tb = getHeaderBarBounds();
+    const bool phone = PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone;
+    if (phone)
+    {
+        // Native peers without per-pixel alpha still need a stable backing.
+        if (isOpaque())
+            g.fillAll (PinkXP::face);
+        PinkXP::ModuleGeometry::clipShell (g, bounds);
+        const auto body = bounds.reduced (PinkXP::ModuleGeometry::frame)
+                                .withTrimmedTop (tb.getHeight() + PinkXP::ModuleGeometry::divider);
+        g.setColour (PinkXP::face);
+        g.fillRect (body);
+        if (! body.contains (g.getClipBounds()))
+            PinkXP::Millennium::drawShell (g, bounds, tb, body, (int) owner.getModuleType());
+    }
+    else
+        PinkXP::drawRaised (g, bounds, PinkXP::face);
+
     if (tb.getWidth() > 4 && tb.getHeight() > 4)
     {
+        juce::Graphics::ScopedSaveState captionState (g);
+        if (phone)
+            g.reduceClipRegion (PinkXP::ModuleGeometry::outline (bounds,
+                PinkXP::ModuleGeometry::radius (PinkXP::SkinId::flipPhone, bounds), 2.f));
         if (PinkXP::Millennium::enabled())
             PinkXP::Millennium::drawModuleCaption (g, tb, owner.getTitleText(), 10.5f, owner.getModuleType(), 24);
         else

@@ -60,10 +60,13 @@ namespace
 
             // JUCE restores the clip between paint() and each child. Keep an
             // outer mask around cached panels with child controls as well.
-            if (PinkXP::ModuleGeometry::needsUnderlay() && owner.getNumChildComponents() > 1)
+            // Flip Phone already seals its child viewport in paintOverChildren.
+            // Reapplying the outer mask to the cached surface fades its arcs.
+            if (PinkXP::ModuleGeometry::needsUnderlay() && owner.getNumChildComponents() > 1
+                && PinkXP::getCurrentSkin() != PinkXP::SkinId::flipPhone)
                 if (auto* panel = dynamic_cast<ModulePanel*> (&owner))
                     if (! panel->isPanelChromeHidden()
-                        && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*panel)))
+                        && ! (PinkXP::isChromaKeySkin() && PinkXP::shouldHideModuleChrome (*panel)))
                         PinkXP::ModuleGeometry::clipShell (g, panel->getLocalBounds());
 
             auto& ctx = g.getInternalContext();
@@ -3077,6 +3080,10 @@ void ModulePanel::paint(juce::Graphics& g)
         if (g.clipRegionIntersects (tb.withHeight (tb.getHeight() + 1)))
         {
             const bool device = PinkXP::Millennium::enabled();
+            juce::Graphics::ScopedSaveState captionState (g);
+            if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone)
+                g.reduceClipRegion (PinkXP::ModuleGeometry::outline (bounds,
+                    PinkXP::ModuleGeometry::radius (PinkXP::SkinId::flipPhone, bounds), 2.f));
             if (device)
             {
                 const int actions = 1 + int (hasControlPanel()) + int (popOutEnabled_ || isFloating_);
@@ -3238,8 +3245,10 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     ++diagPaints;
 
     // Hover and drag overlays must respect the same silhouette as the frame.
+    // A hidden green-screen shell needs an unmasked final pass. Otherwise the
+    // key colour blends with the anti-aliased case at the outer corners.
     if (! isPanelChromeHidden() && moduleType != ModuleType::virtuPet
-        && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this)))
+        && ! (PinkXP::isChromaKeySkin() && PinkXP::shouldHideModuleChrome (*this)))
         PinkXP::ModuleGeometry::clipShell (g, getLocalBounds());
 
     // 重绘合并标记在这里统一清理：
@@ -3268,6 +3277,11 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
             toyState->paint (g);
         }
     }
+
+    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
+        && ! isPanelChromeHidden() && moduleType != ModuleType::virtuPet
+        && ! PinkXP::shouldHideModuleBackplate() && ! PinkXP::shouldHideModuleChrome (*this))
+        PinkXP::Millennium::drawPhoneDisplayRim (g, getLocalBounds(), getContentBounds());
 
     // 绿幕：未悬停时把外壳（标题栏 / 边框 / 按钮 / 控件条 / 抽屉）整块盖成纯绿，
     //   只留 getChromaKeyCanvas() 返回的数据画布（不支持的模块返回空 = 整块纯绿）。

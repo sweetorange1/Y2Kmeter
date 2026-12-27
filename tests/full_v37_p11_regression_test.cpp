@@ -896,6 +896,72 @@ void runAllTests (const juce::File& dumpDir)
             check (rounded, "T3.1g2 Round module corner profiles stay fixed across compact breakpoints");
             check (focus, "T3.1g3 Framed vs meter-only mode restores the correct occlusion after a theme switch");
             check (consistent, "T3.1g4 All skins share identical title and plot rectangles across UI scales");
+
+            // An opaque child draws after paintContent, just like the tool
+            // pages. The LCD rim must contain it even on a partial repaint.
+            struct FlatScreen final : juce::Component
+            {
+                void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::magenta); }
+            } screen;
+            applySkin (SkinId::flipPhone);
+            meter.addAndMakeVisible (screen);
+            screen.setOpaque (true);
+            bool bezel = true;
+            for (float scale : { .75f, 1.f, 1.3f })
+            {
+                setUiScale (scale);
+                for (auto size : { Rect (164, 94), Rect (165, 95), Rect (384, 240) })
+                {
+                    meter.setBounds (size);
+                    const auto plot = meter.getContentBounds();
+                    screen.setBounds (plot);
+                    const auto paint = [&] (Rect dirty)
+                    {
+                        juce::Image img (juce::Image::ARGB, size.getWidth(), size.getHeight(), true,
+                                         juce::SoftwareImageType {});
+                        juce::Graphics g (img);
+                        g.reduceClipRegion (dirty);
+                        meter.paintEntireComponent (g, true);
+                        return img;
+                    };
+                    const auto all = paint (size);
+                    bezel &= all.getPixelAt (plot.getCentreX(), plot.getCentreY()) == juce::Colours::magenta;
+                    for (const bool left : { true, false })
+                        for (const bool top : { true, false })
+                        {
+                            const auto x = left ? plot.getX() : plot.getRight() - 1;
+                            const auto y = top ? plot.getY() : plot.getBottom() - 1;
+                            const auto sample = all.getPixelAt (x + (left ? 2 : -2), y + (top ? 2 : -2));
+                            bezel &= sample.isOpaque() && sample != juce::Colours::magenta
+                                  && all.getPixelAt (x + (left ? 7 : -7), y + (top ? 7 : -7)) == juce::Colours::magenta;
+                            const auto dirty = Rect (x - 12, y - 12, 25, 25).getIntersection (size);
+                            // JUCE may round a clipped gradient one RGB step
+                            // differently. Alpha must still match at every pixel.
+                            const auto partial = paint (dirty);
+                            const auto checkArea = dirty.getIntersection (plot);
+                            for (int row = checkArea.getY(); row < checkArea.getBottom(); ++row)
+                                for (int col = checkArea.getX(); col < checkArea.getRight(); ++col)
+                                {
+                                    const auto a = all.getPixelAt (col, row);
+                                    const auto b = partial.getPixelAt (col, row);
+                                    bezel &= a.getAlpha() == b.getAlpha()
+                                          && std::abs (a.getRed()   - b.getRed())   <= 1
+                                          && std::abs (a.getGreen() - b.getGreen()) <= 1
+                                          && std::abs (a.getBlue()  - b.getBlue())  <= 1;
+                                }
+                        }
+                }
+            }
+            meter.setMeterOnlyMode (true);
+            screen.setBounds (meter.getContentBounds());
+            const auto bare = paintOffscreen (meter, meter.getWidth(), meter.getHeight(), juce::Colours::transparentBlack);
+            bezel &= bare.getPixelAt (0, 0) == juce::Colours::magenta;
+            meter.removeChildComponent (&screen);
+            meter.setMeterOnlyMode (false);
+            setUiScale (1.f);
+            applySkin (SkinId::pinkXP);
+            check (bezel, "T3.1g5 Phone LCD rounds all four opaque child corners and preserves partial paints and bare mode");
+
         }
 
         // Pin state is persistent. Hover and mouse-down must not impersonate a latch.

@@ -3207,6 +3207,15 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
   if (!owner_.usesLocalFloatingGl())
     return;
 
+  // A detached native GL view sits above the parent component's overlay.
+  // Keep the same LCD opening above its local controls, even while exporting.
+  const juce::ScopeGuard display { [&]
+  {
+    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
+        && !owner_.isPanelChromeHidden() && !PinkXP::shouldHideModuleBackplate()
+        && !PinkXP::shouldHideModuleChrome (owner_))
+      PinkXP::Millennium::drawPhoneDisplayRim (g, owner_.getLocalBounds() - getPosition(), getLocalBounds());
+  } };
   auto content = owner_.getContentBounds();
   const auto offset = getPosition();
 

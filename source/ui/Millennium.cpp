@@ -372,6 +372,19 @@ void drawPhotoLabel (Graphics& g, Box label)
     g.addTransform (juce::AffineTransform::rotation (-.023f, words.getCentreX (), words.getCentreY ()));
     autograph (g, words, strokeInk);
 }
+namespace
+{
+void phoneCase (Graphics& g, Box bounds, int radius)
+{
+    const auto base = titleBase ();
+    const bool darkFinish = base.getPerceivedBrightness () < .28f;
+    const auto seam = darkFinish ? light (base, .43f) : dark (base, .78f);
+    rect (g, bounds, seam);
+    wash (g, ModuleGeometry::outline (bounds, radius, 1.6f),
+          light (base, darkFinish ? .22f : .48f), light (base, darkFinish ? .04f : .25f));
+}
+}
+
 void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
 {
     Graphics::ScopedSaveState state (g);
@@ -464,19 +477,46 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
     }
     case SkinId::flipPhone:
     {
-        auto shell = ModuleGeometry::outline (b, radius, .6f);
-        wash (g, shell, light (base, .58f), dark (base, .36f));
-        stroke (g, shell, dark (base, .66f), 1.2f);
-        stroke (g, ModuleGeometry::outline (b, radius, 1.55f), light (base, .58f), .9f);
-        const float grip = juce::jmin (19.f, w * .2f);
-        line (g, w * .5f - grip, h - 1.5f, w * .5f + grip, h - 1.5f, dark (base, .62f));
-        line (g, w * .5f - grip + 2, h - .5f, w * .5f + grip - 2, h - .5f, light (base, .28f));
+        // The panel has already clipped us to the outer silhouette. A solid
+        // edge behind one inset fill avoids antialiasing two fine strokes and
+        // the mask on top of each other where the straight runs meet the arcs.
+        phoneCase (g, b, radius);
         break;
     }
     default:
         break;
     }
 }
+void drawPhoneDisplayRim (Graphics& g, Box bounds, Box plot)
+{
+    if (plot.getWidth () < 11 || plot.getHeight () < 9)
+        return;
+    const auto clip = g.getClipBounds ().getIntersection (plot);
+    if (clip.isEmpty () || plot.reduced (13).contains (clip))
+        return;
+
+    // Cover only the four corners and the lip. This pass runs after the
+    // children, so opaque controls and the rectangular GPU viewport share
+    // one LCD opening. No meter has to shrink its data or its hit area.
+    Graphics::ScopedSaveState guard (g);
+    if (!g.reduceClipRegion (plot)) return;
+    const auto edge = frameOutline (plot);
+    Path bezel;
+    bezel.addRectangle (plot.toFloat ());
+    bezel.addPath (edge);
+    bezel.setUsingNonZeroWinding (false);
+    {
+        // Continue the case through the four cut-outs. Using the panel as
+        // the gradient anchor keeps the lip seamless on dark colourways.
+        Graphics::ScopedSaveState mask (g);
+        if (g.reduceClipRegion (bezel))
+            phoneCase (g, bounds, ModuleGeometry::radius (SkinId::flipPhone, bounds));
+    }
+    const auto base = titleBase ();
+    const auto groove = dark (base, .79f);
+    stroke (g, edge, groove, 1.7f);
+}
+
 Path frameOutline (Box b, float inset)
 {
     const auto id = getCurrentSkin ();
