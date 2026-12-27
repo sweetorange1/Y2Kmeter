@@ -1308,6 +1308,38 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         if (ms.type == ModuleType::utility)
             restoredOn->setFullParamValue ("tool", (int) y2k::util::ToolKind::calculator);
         testExclusiveStyle (ms, *restoredOn, *restored);
+        if (ms.type == ModuleType::loudness)
+        {
+            LoudnessModule meter (hub);
+            meter.setFullParamValue ("style", 2);
+            constexpr const char* metrics[] = { "itemM", "itemS", "itemI", "itemTp", "itemRms" };
+            bool complete = true;
+            for (int mask = 1; mask < 32; ++mask)
+            {
+                auto state = meter.saveModuleSpecificState();
+                for (int i=0; i<5; ++i)
+                    state.setProperty (metrics[i], (mask & (1 << i)) != 0, nullptr);
+                meter.restoreModuleSpecificState (state);
+                for (auto size : { juce::Point<int> (64,64), {128,96}, {192,128}, {320,256}, {128,384}, {560,100} })
+                {
+                    meter.setSize (size.x,size.y);
+                    const auto area = meter.getContentBounds();
+                    int seen = 0;
+                    for (int y=area.getY(); y<area.getBottom(); ++y)
+                        for (int x : {area.getX()+6,area.getRight()-7})
+                        {
+                            ToyHit hit;
+                            if (! meter.toyHitTest ({x,y},hit)) continue;
+                            if (hit.kind < 0 || hit.kind > 4 || ! area.toFloat().contains (hit.rect))
+                                complete = false;
+                            else
+                                seen |= 1 << hit.kind;
+                        }
+                    complete &= seen == mask;
+                }
+            }
+            check (complete, "M2.loudness all enabled metrics retain hit areas across 31 combinations and 6 sizes");
+        }
         if (ms.type == ModuleType::utility)
         {
             // Clock has an existing style choice. It replaces the general

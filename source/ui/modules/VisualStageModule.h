@@ -182,6 +182,7 @@ private:
 
     float bassEnergy  = 0.0f, midEnergy = 0.0f, highEnergy = 0.0f;
     float prevBass    = 0.0f, bassPulse = 0.0f, stereoWidth = 0.35f, correlation = 0.5f;
+    float kickEnvelope = 0.f, stereoPan = 0.f;
     float glitchTimer = 0.0f;
     double phaseAngle = 0.0, simTime = 0.0;
 

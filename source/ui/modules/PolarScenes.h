@@ -19,7 +19,7 @@ struct Scene
     float scale;
     int detail;
     bool guides;
-    float t, lo, mid, hi, hit, pan, wide, corr;
+    float t, transport, lo, mid, hi, hit, pan, wide, corr;
     Col bg, ink, a, b, c;
 
     static Col tint (Col x, Col y, float amount) { return x.interpolatedWith (y, amount); }
@@ -33,7 +33,7 @@ struct Scene
     void line (P x, P y, Col colour, float width = 1.f) const
     {
         x = screen (x); y = screen (y);
-        lab::appendClippedLine (v,x.x,x.y,y.x,y.y,juce::jmax (.35f,scale*width*.5f),colour,clip);
+        lab::appendClippedLine (v,x.x,x.y,y.x,y.y,juce::jmax (.46f,scale*width*.5f),colour,clip);
     }
     void tri (P x, P y, P z, Col colour) const
     {
@@ -55,15 +55,34 @@ struct Scene
     }
     void dot (P p, float r, Col colour) const
     {
-        p = screen (p);
-        lab::appendClippedDisc (v,p.x,p.y,r*scale,colour,clip,juce::jlimit (8,100,int(r*scale*.95f)+8));
+        if (r <= 0 || colour.isTransparent()) return;
+        const int count = juce::jlimit (10, 160, int (std::sqrt (r * scale) * 6.f) + 3);
+        if (count <= 48)
+        {
+            const auto q = screen (p);
+            lab::appendClippedDisc (v,q.x,q.y,r*scale,colour,clip,count);
+            return;
+        }
+        // Sweep across the disc in parallel chords. A zero-inner-radius ring
+        // emits one collapsed triangle per segment and hundreds of overlapping
+        // scanline edges at the centre on the software path.
+        const int steps = (count + 1) / 2;
+        P top = p + P (r,0), bottom = top;
+        for (int i = 1; i <= steps; ++i)
+        {
+            const P q = i == steps ? P (-r,0) : ray (pi * i / steps,r);
+            const P nextTop = p + P (q.x, -q.y), nextBottom = p + q;
+            if (i != 1) tri (top,bottom,nextBottom,colour);
+            if (i != steps) tri (top,nextBottom,nextTop,colour);
+            top = nextTop; bottom = nextBottom;
+        }
     }
     void arc (P p, float r, float start, float end, Col colour, float width = 1) const
     {
         if (r <= 0 || end <= start) return;
         p = screen(p);
-        const float radius = r*scale, w = juce::jmax (.38f,width*.5f*scale);
-        const int n = juce::jlimit (2,150,(int)((end-start)*std::sqrt(radius)*1.75f)+1);
+        const float radius = r*scale, w = juce::jmax (.46f,width*.5f*scale);
+        const int n = juce::jlimit (2,240,(int)((end-start)*std::sqrt(radius+w)*1.35f)+2);
         lab::appendClippedRingArc (v,p.x,p.y,juce::jmax (0.f,radius-w),radius+w,start,end,n,colour,colour,clip);
     }
     void circle (P p, float r, Col colour, float width = 1) const { arc(p,r,0,tau,colour,width); }
@@ -83,11 +102,25 @@ struct Scene
     template <class Curve>
     void stroke (int n, Curve curve, Col colour, float z = 1) const
     {
-        P last=curve(0.f);
+        // Share the two vertices at each joint. Independent butt-ended lines
+        // left open notches along the pull tab, glass rails and rotating blades.
+        const float hw = juce::jmax (.46f / scale, z * .5f);
+        const P start = curve (0.f), end = curve (1.f);
+        const bool closed = start.getDistanceFrom (end) < .01f;
+        auto normal = [] (P d) { return P (-d.y, d.x) / juce::jmax (.0001f, d.getDistanceFromOrigin()); };
+        auto join = [hw] (P u, P w) {
+            return (u + w) * (hw / juce::jmax (.75f, 1.f + u.x*w.x + u.y*w.y));
+        };
+        P last = start, next = curve (1.f/n), axis = normal (next - last);
+        const P seam = closed ? join (normal (end - curve (1.f - 1.f/n)), axis) : axis * hw;
+        P edge = seam;
         for (int i=1; i<=n; ++i)
         {
-            P next=curve(float(i)/n);
-            line(last,next,colour,z); last=next;
+            const P following = i < n ? curve ((i+1.f)/n) : next;
+            const P nextAxis = i < n ? normal (following - next) : axis;
+            const P nextEdge = closed && i == n ? seam : join (axis, nextAxis);
+            quad (last + edge, next + nextEdge, next - nextEdge, last - edge, colour);
+            last = next; next = following; axis = nextAxis; edge = nextEdge;
         }
     }
     void ovalRim (P p, float x, float y, Col colour, float z = 1) const
@@ -120,7 +153,8 @@ struct Scene
     }
     void tickRing (P p, float r, int n, float step, Col colour) const
     {
-        if (!guides) return;
+        if (!guides || scale*r < 14.f) return;
+        while (n > 12 && tau*r*scale < n*3.6f) n /= 2;
         for (int i=0; i<n; ++i)
         {
             const float turn=tau*i/n;
@@ -193,7 +227,7 @@ struct Scene
         tri(d(-22,5),d(8,-2),d(20,0),ink); dot(d(17,-5),1.65f,deep);
         for(int i=0;i<4;++i)
         {
-            const float q=cycle(i*.25f+t*.18f);
+            const float q=cycle(i*.25f+transport*.18f);
             circle({48+4*std::cos(q*7),-15-q*47},1.7f+1.5f*q,fade(a,std::sin(q*pi)));
         }
         label({0,-69},"N",ink); label({0,69},"S",a);
@@ -226,7 +260,7 @@ struct Scene
             const float q=pi*.5f+(.14f+.08f*lo)*std::sin(t*2.55f+phase);
             const P end=start+ray(q,length);
             line(start,end,edge,1.4f);
-            for(float j=1;j<length-1;j+=6)
+            for(float j=1;j<length-1 && scale>.45f;j+=6)
             {
                 dot(start+ray(q,j),2.4f,edge); dot(start+ray(q,j),1.45f,paper);
             }
@@ -309,7 +343,8 @@ struct Scene
             const float shine=.45f+.4f*std::cos(i*pi*.2f);
             arc(p,46,q,q+.315f,tint(violet,a,shine),48);
         }
-        for(int i=0;i<4+detail;++i)circle(p,34+i*5.f,fade(ink,.25f));
+        const int grooves = juce::jlimit (0, 4 + detail, int (32.f * scale / 3.5f));
+        for (int i=0; i<grooves; ++i) circle (p,34+i*(32.f/grooves),fade(ink,.23f));
         const Col glints[]={c,metal,ink,a,b};
         for(int j=0;j<2;++j)
             for(int i=0;i<5;++i)
@@ -351,7 +386,7 @@ struct Scene
         for(int i=0;i<8;++i) stud(fan+ray(i*tau/8,71),metal,dark);
         for(int i=0;i<9;++i)
         {
-            const float q=i*tau/9+t*1.37f;
+            const float q=i*tau/9+t*.84f;
             auto blade=[&](float f, float side){return fan+ray(q-f*.73f+side*(.57f-.29f*f),13+44*f);};
             for(int j=0;j<9;++j)
             {
@@ -359,14 +394,14 @@ struct Scene
                 quad(blade(f,0),blade(f,1),blade(g,1),blade(g,0),tint(iron,metal,osc((f-.2f)*tau)));
             }
             stroke(12,[&](float f){return blade(f,1);},metal,1.4f);
-            stroke(7,[&](float f){return blade(.45f+.55f*f,.11f);},a,1.8f);
+            if (scale >= .57f) stroke(7,[&](float f){return blade(.45f+.55f*f,.11f);},a,1.8f);
         }
         dot(fan,18,metal);dot(fan,13,dark);star(fan,9,b,6,0,.87f);dot(fan,4,dark);
         circle(fan,56,fade(a,hit*.8f),2);
         dot(gauge,85,dark);bevel(gauge,82,metal,iron,5);dot(gauge,77,bg);circle(gauge,77,iron,1.5f);
         const float start=pi*.75f,span=pi*1.5f;
         arc(gauge,67,start,start+span*.75f,c,1.6f);arc(gauge,67,start+span*.75f,start+span,a,5);
-        const int sub=3+detail;
+        const int sub=scale<.55f ? 2 : 3+detail;
         for(int i=0;i<=8*sub;++i)
         {
             const float q=start+span*i/(8*sub);
@@ -392,7 +427,7 @@ struct Scene
         const Col shield=tint(a,b,hi);
         for(int i=0;i<13;++i)
         {
-            const float p=cycle(t*.04f+i*.377f);
+            const float p=cycle(transport*.04f+i*.377f);
             box(344*p-172,float((i*53)%153-76),3,3,fade(ink,.72f*std::sin(pi*p)));
         }
         // Stepped shield, rocket and solar wings all stay on a shared 4-unit grid.
@@ -434,7 +469,7 @@ struct Scene
         for(float x:{-68.f,68.f}) box(x-4,54,8,9,bg);
         for(int i=0;i<3;++i)
         {
-            const float f=cycle(t*.42f+i/3.f), x=-151+77*f;
+            const float f=cycle(transport*.42f+i/3.f), x=-151+77*f;
             const float y=-11-26*std::sin(pi*f);
             box(x-8,y-10,16,21,ink);box(x-7,y-9,14,19,bg);
             for(int j=0;j<3;++j)box(x-4,y-5+j*5,8,2,a);
@@ -558,7 +593,7 @@ struct Scene
         for(int i=0;i<3;++i)dot(p+P(22.f*(i-1),-16),6+lo*5,i==1?b:a);
         for(int i=0;i<6;++i)
         {
-            const float f=cycle(i/6.f+t*.16f);
+            const float f=cycle(i/6.f+transport*.16f);
             const P q{(i%2?1.f:-1.f)*(98+15*std::sin(i+t)),84-166*f};
             circle(q,4+6*f,fade(a,std::sin(pi*f)),1.6f);
         }
@@ -626,7 +661,10 @@ struct Scene
             const auto seek=p+ray(.8f+side*1.54f,21+38*level);
             star(seek,8+4*mid,ink);
         }
-        box(-32,-9,64,18,bg);rim(-32,-9,64,18,ink);label({0,0},"CHANGE",ink);
+        if (guides && scale*8 >= 5.8f)
+        {
+            box(-32,-9,64,18,bg);rim(-32,-9,64,18,ink);label({0,0},"CHANGE",ink);
+        }
     }
     void vinyl() const
     {
@@ -634,14 +672,17 @@ struct Scene
         const auto shell=tint(bg,ink,.36f);
         box(-135,-78,270,156,shell);rim(-135,-78,270,156,ink,2);box(-127,-70,254,140,bg);
         dot(p,86,ink);circle(p,86,b,2);
-        for(int j=0;j<5+detail;++j) circle(p,39+5.5f*j,tint(ink,bg,.3f));
-        for(int i=0;i<25;++i)
+        const int grooves = juce::jlimit (0, 5 + detail, int (36.f * scale / 3.7f));
+        for (int j=0; j<grooves; ++j) circle (p,39+j*(36.f/grooves),tint(ink,bg,.30f));
+        const float platter = t * 1.15f - .095f * hit;
+        const int marks = scale < .5f ? 12 : 25;
+        for(int i=0;i<marks;++i)
         {
-            const float f=t*1.15f-.72f*hit+i*tau/25;
-            arc(p,80,f,f+.13f,bg,3);
+            const float f=platter+i*tau/marks;
+            arc(p,80,f,f+pi/marks,bg,3);
         }
         dot(p,32,a);circle(p,32,bg,2);
-        const auto q=ray(t*1.15f-.72f*hit,20);
+        const auto q=ray(platter,20);
         dot(p+q,6,b);dot(p,4,bg);
         const auto needle=p+ray(.33f+.22f*mid,65-17*lo);
         line({93,-42},{79,0},ink,8);line({79,0},needle,ink,7);
@@ -656,7 +697,7 @@ struct Scene
     {
         const Col lcd=tint(bg,ink,.18f);
         box(-97,-72,194,144,lcd);rim(-97,-72,194,144,ink,3);rim(-92,-67,184,134,ink);
-        const float lift=lo*17+4*hit;
+        const float lift=lo*12+2.5f*hit;
         for(int j=-6;j<=6;++j)
         {
             float h=6*std::round(std::sqrt(44.f-j*j));
@@ -686,7 +727,7 @@ struct Scene
     {
         for(float dir:{-1.f,1.f})for(int i=0;i<4;++i)
         {
-            const float u=cycle(t*.22f+i*.25f+(dir<0?.15f:0));
+            const float u=cycle(transport*.22f+i*.25f+(dir<0?.15f:0));
             const P p{dir*(105+32*std::sin(2*u+i)),83-164*u};
             const float radius=6+3*hi+3*i;
             circle(p,radius,fade(a,std::sin(pi*u)),1.5f);

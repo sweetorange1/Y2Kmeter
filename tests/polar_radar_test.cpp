@@ -122,6 +122,9 @@ void verifyVertexStream (const std::shared_ptr<const GlDirectModuleBase::VertexS
 {
     check (vs != nullptr, tag);
     if (vs == nullptr) return;
+    check (! vs->snapToPixels && vs->renderToLogical, "subpixel polar strokes use the filtered framebuffer");
+    check (vs->logicalW == vs->canvasLocal.getWidth() && vs->logicalH == vs->canvasLocal.getHeight(),
+           "framebuffer follows the visible canvas");
     check (! vs->vertices.empty(), "vertex stream must not be empty");
     check ((vs->vertices.size() % 18) == 0, "vertex stream must contain complete triangles");
 
@@ -313,6 +316,47 @@ void runUnitTests()
         }
     }
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    // Short and long frames across pixel, glass and high-detail instrument skins.
+    {
+        TestPolarRadar radar (hub);
+        radar.setThemeExclusive (true);
+        radar.setParamValue ("polar_bars", 3);
+        radar.setParamValue ("polar_react", 2.4);
+        radar.setParamValue ("polar_speed", 2);
+        AnalyserHub::FrameSnapshot input;
+        input.activeMask = (1u << (int) AnalyserHub::Kind::Phase)
+                         | (1u << (int) AnalyserHub::Kind::Oscilloscope);
+        input.oscL.fill (0.f);
+        input.oscR.fill (0.f);
+        input.oscL.back() = 1.f;
+        input.phase.width = 2.f;
+        input.phase.correlation = -1.f;
+        using Id = PinkXP::SkinId;
+        for (auto skin : {Id::pixelClassic, Id::pinkXP, Id::chrome, Id::modern, Id::glass, Id::neon, Id::crt,
+                          Id::blueberryMD, Id::midnightVCD, Id::dolphinDeck, Id::purikura, Id::basementRave,
+                          Id::flipPhone, Id::airPop, Id::miniDV, Id::redline})
+        {
+            PinkXP::applySkin (skin);
+            const int initial = PinkXP::getSkinVariant (skin);
+            for (int variant = 0; variant <= int (skin == Id::pinkXP || skin == Id::chrome); ++variant)
+            {
+                PinkXP::applySkinVariant (skin, variant);
+                for (int width : { 128, 410, 920 })
+                {
+                    radar.setSize (width, width * 2 / 3);
+                    for (float dt : { 1.f/120, 1.f/30, .5f })
+                    {
+                        input.dtSec = dt;
+                        radar.feedFrame (input);
+                        radar.forceBuildGlSnapshot();
+                        verifyVertexStream (radar.getGlSnapshot(), "exclusive polar geometry after resizing");
+                    }
+                }
+            }
+            PinkXP::applySkinVariant (skin, initial);
+        }
+    }
 
     // 4. Phase-wrap continuity test across phaseAngle = 2*pi and 4*pi (ALL 8 modes on Neon skin + Bezel Motifs)
     //    With rotationSpeed = 2.0 and quiet/steady audio, phaseAngle advances ~0.04117 rad/frame,

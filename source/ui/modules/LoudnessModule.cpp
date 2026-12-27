@@ -1,4 +1,4 @@
-#include "source/ui/modules/ExclusiveFaces.h"
+#include "source/ui/modules/ExclusiveLoudness.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -804,17 +804,25 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
     for (bool b : rowOn) n += b ? 1 : 0;
     if (n == 0) return;
 
-    auto area = contentBounds.reduced(4);
-    const int gap = area.getHeight() / n < 25 ? 1 : 3;
-    int slot = 0;
+    auto area = contentBounds.reduced (isThemeExclusive() && contentBounds.getHeight() < 60 ? 1 : 4);
+    const auto face = isThemeExclusive() ? y2k::exclusive::loudness::takeFace (area,n)
+                                         : juce::Rectangle<int>();
+    int remaining = n - (face.isEmpty() ? 0 : 1);
+    const int height = area.getHeight() / juce::jmax (1, remaining);
+    const int gap = isThemeExclusive() && height < 13 ? 0 : height < 25 ? 1 : 3;
     for (int r = 0; r < numReadRows; ++r)
     {
         if (! rowOn[r]) continue;
-        const bool last = (slot == n - 1);
-        auto cell = last ? area : area.removeFromTop (juce::jmax (0, (area.getHeight() + gap) / (n - slot) - gap));
+        if (readoutRects.empty() && ! face.isEmpty())
+        {
+            readoutRects.emplace_back (r, face);
+            continue;
+        }
+        const bool last = remaining == 1;
+        auto cell = last ? area : area.removeFromTop (juce::jmax (0, (area.getHeight() + gap) / remaining - gap));
         readoutRects.emplace_back (r, cell);
         if (! last) area.removeFromTop (gap);
-        ++slot;
+        --remaining;
     }
 }
 
@@ -838,64 +846,27 @@ void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     else                         paintReadouts (g, contentBounds);
 }
 
-void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
+void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     static const char* titles[numReadRows] = { "LUFS-M", "LUFS-S", "LUFS-I", "TRUE PEAK", "RMS" };
     static const char* units [numReadRows] = { "LUFS", "LUFS", "LUFS", "dBTP", "dBFS" };
 
     int slot = 0;
     const float tgt = targetLufsDb();
+    if (isThemeExclusive())
+    {
+        auto area = contentBounds.reduced (contentBounds.getHeight() < 60 ? 1 : 4);
+        const auto face = y2k::exclusive::loudness::takeFace (area,(int) readoutRects.size());
+        for (const auto& [r, rect] : readoutRects)
+            y2k::exclusive::loudness::readout (g,rect,{r,rdValue[r],floorDb,tgt,colorMode},rect == face);
+        return;
+    }
     for (const auto& rr : readoutRects)
     {
         const int r = rr.first;
         const float v = rdValue[r];
         const float tNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (v, floorDb, 0.0f, 0.0f, 1.0f));
         const bool compact = rr.second.getHeight() < 44;
-        if (isThemeExclusive())
-        {
-            auto card = rr.second;
-            if (card.isEmpty()) continue;
-            const auto ink = PinkXP::readableInkOn (PinkXP::content);
-            const auto signal = y2k::exclusive::pigment (y2k::palette::levelMeterAccentCap (colorMode,
-                r == rTp && v >= 0.f ? PinkXP::danger : (slot % 2 ? PinkXP::accent2 : PinkXP::chartAnchor)));
-            const int h = card.getHeight(), w = card.getWidth();
-            auto name = card.removeFromLeft (juce::jlimit (20, 76, w / 5));
-            auto amount = card.removeFromRight (juce::jmin (card.getWidth(), juce::jlimit (27, 102, w/4)));
-            g.setColour (ink);
-            g.setFont (PinkXP::getAxisFont (juce::jlimit (7.f, 14.f, h*.45f), juce::Font::bold));
-            g.drawFittedText (y2k::tr (titles[r]), name, juce::Justification::centredLeft, 1,.52f);
-            const auto readout = !std::isfinite(v) || v<=-140.f ? juce::String ("--") : juce::String(v,1);
-            g.setColour (r==rTp && v>=0 ? PinkXP::danger : ink);
-            g.setFont (PinkXP::instrumentFont (juce::jlimit (8.f,23.f,h*.59f)));
-            g.drawFittedText (readout + (w>=360 ? juce::String(" ")+units[r] : ""), amount, juce::Justification::centredRight,1,.55f);
-            auto track=card.reduced (3,juce::jmax(1,h/5));
-            y2k::exclusive::levelTrack (g, track.toFloat(), tNorm, signal);
-            if (track.getWidth()>90 && h>=30 && !PinkXP::shouldHideModuleGuides())
-            {
-                for(int db=0;db>=floorDb;db-=3)
-                {
-                    const int x=track.getX()+juce::roundToInt((1.f-db/floorDb)*track.getWidth());
-                    g.setColour(ink.withAlpha(db%12?.35f:.81f));
-                    g.fillRect(x,track.getBottom()+1,1,db%12?2:4);
-                }
-            }
-            if (tNorm>0.f && h>=22)
-            {
-                const float travel = track.getX()+track.getWidth()*tNorm;
-                const auto marker = signal.interpolatedWith(ink,.43f);
-                const float y = (float) track.getY();
-                g.setColour (marker);
-                const float d = juce::jmin (4.f, h*.12f);
-                y2k::exclusive::wedge (g, travel-d, y-d, travel+d, y-d, travel, y);
-            }
-            if (r<=rI && tgt>=floorDb && tgt<=0 && !PinkXP::shouldHideModuleGuides())
-            {
-                g.setColour (ink);
-                g.fillRect (track.getX()+juce::roundToInt ((1.f-tgt/floorDb)*track.getWidth()),card.getY(),2,h);
-            }
-            ++slot;
-            continue;
-        }
         if (compact)
         {
             // Keep every enabled metric visible, even when another full card
