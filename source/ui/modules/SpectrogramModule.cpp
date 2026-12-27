@@ -161,7 +161,8 @@ void SpectrogramModule::syncBeatAnalysisSubscription() noexcept
 
 bool SpectrogramModule::effectiveTexLinear() const noexcept
 {
-    if (isThemeExclusive() || contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced)
+    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced
+        || contourMode == ContourMode::PaperTerraces || contourMode == ContourMode::ZebraExposure)
         return false;
     if (contourMode == ContourMode::ContourLines)
         return smoothPixels && (cellPx == 1);
@@ -372,7 +373,7 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
     // 新增可选参数：旧存档缺键时严格回到默认关闭/单声道态，保证既有预设与用户存档效果 100% 零改动
     {
         const auto cm = state.hasProperty ("contourMode")
-                            ? (ContourMode) juce::jlimit (0, 3, (int) state.getProperty ("contourMode"))
+                            ? (ContourMode) juce::jlimit (0, (int) ContourMode::ZebraExposure, (int) state.getProperty ("contourMode"))
                             : ContourMode::Off;
         if (contourMode != cm)
         {
@@ -470,8 +471,8 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
 
     // ---- 等高线与地形特效（默认全部关闭，零影响原有存档）----
     out.push_back (ParamDef::choice ("contourMode", "Contour style",
-        { "Off", "Topo Dither", "Contour Lines", "Terraced" },
-        "Off keeps the continuous waterfall. Topo Dither shades elevation islands with pixel halftone dots, 4x4 Bayer dithering and crisp isolines. Contour Lines draws pure topographic rings. Terraced fills posterized elevation steps.")
+        { "Off", "Topo Dither", "Contour Lines", "Terraced", "Paper Terraces", "Neon Coil", "Mercury Relief", "Zebra Exposure" },
+        "Off keeps the waterfall continuous. Choose dots, lines, steps, paper, neon, mercury or zebra stripes. Contours work with both Standard and Theme exclusive.")
         .in ("Contour"));
     out.push_back (ParamDef::slider ("contourLevels", "Contour levels", 2.0, 8.0, 1.0, "",
         "Number of topographic elevation rings and terraces sliced between Floor and Ceiling.")
@@ -585,7 +586,7 @@ void SpectrogramModule::setParamValue (const juce::String& id, double v)
     else if (id == "freqRange")     setFreqRange ((FreqRange) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "showGrid")      setShowGrid (v >= 0.5);
     else if (id == "showLabels")    setShowLabels (v >= 0.5);
-    else if (id == "contourMode")   setContourMode ((ContourMode) juce::jlimit (0, 3, juce::roundToInt (v)));
+    else if (id == "contourMode")   setContourMode ((ContourMode) juce::jlimit (0, (int) ContourMode::ZebraExposure, juce::roundToInt (v)));
     else if (id == "contourLevels") setContourLevels (juce::jlimit (2, 8, juce::roundToInt (v)));
     else if (id == "channelView")   setChannelView ((ChannelView) juce::jlimit (0, 2, juce::roundToInt (v)));
     else if (id == "timeWarp")      setTimeWarp ((float) v);
@@ -1005,12 +1006,14 @@ juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
 
 void SpectrogramModule::rebuildPaletteLut()
 {
-    printPlate_ = isThemeExclusive() ? y2k::exclusive::index() : -1;
+    waterfallStyle_ = isThemeExclusive() ? y2k::exclusive::index() : -1;
     for (int i = 0; i < 256; ++i)
     {
         const float lin = (float) i * (1.0f / 255.0f);
         const float curved = std::pow (lin, contrastGamma);
         paletteLut_[(size_t) i] = intensityToColour (curved).getARGB();
+        if (waterfallStyle_ >= 0)
+            waterfallLut_[(size_t) i] = intensityToColour (lin).getARGB();
     }
 
     for (int i = 0; i < 1024; ++i)
@@ -1022,6 +1025,34 @@ void SpectrogramModule::rebuildPaletteLut()
     const bool darkBg    = ! lightBase;
     const bool keyed     = PinkXP::isChromaKeySkin();
     const bool transKey  = keyed && PinkXP::isTransparentBackdrop();
+
+    // A secondary ink in the middle of the ribbon leaves the calibrated
+    // floor, peak and custom studio colour maps untouched. Derive it from the
+    // selected colour so the same material survives palette changes.
+    if (waterfallStyle_ >= 0 && colourScheme == ColourScheme::Theme && ! keyed)
+    {
+        const auto ink = PinkXP::chartRamp[5];
+        if (ink.getSaturation() >= .08f)
+        {
+            // Signed hue offsets in turns. An achromatic reflection on
+            // metallic skins, chromatic bloom on neon, surf and video.
+            static constexpr std::array<float, 18> offset {
+                .05f, .04f, -.054f, 0.f, .04f, 0.f, -.08f, .15f, 0.f,
+                .085f, -.087f, .071f, -.05f, -.037f, 0.f, -.092f, -.11f, -.08f };
+            const bool metal = waterfallStyle_ == 3 || waterfallStyle_ == 4;
+            const auto hue = ink.withRotatedHue (offset[(size_t) waterfallStyle_]);
+            const auto tint = hue.withSaturation (metal ? .12f : juce::jmin (.95f, ink.getSaturation() * 1.45f));
+            const float mix = waterfallStyle_ == 5 || waterfallStyle_ == 14 ? .16f : .65f;
+            for (int i = 1; i < 255; ++i)
+            {
+                const auto source = juce::Colour (waterfallLut_[(size_t) i]);
+                const float t = (float) i / 255.f;
+                const float weight = mix * 4.f * t * (1.f - t);
+                waterfallLut_[(size_t) i] = source.interpolatedWith (
+                    tint.withBrightness (source.getBrightness()), weight).getARGB();
+            }
+        }
+    }
 
     const juce::Colour bgCol = keyed
                                    ? (transKey ? juce::Colours::transparentBlack : PinkXP::chromaKeyGreen())
@@ -1166,6 +1197,117 @@ float SpectrogramModule::sampleRingElevation (int r, int c) const noexcept
          + 0.25f * rawDbToElevation (at (rP, c), rP);
 }
 
+// Colour a continuous time/frequency sample without changing its position, the
+// FFT, the attack/release envelope or the raw history. x follows the source
+// column and all highlights follow measured harmonics or attacks.
+juce::uint32 SpectrogramModule::shadeWaterfall (float h, float prev, float neighbour,
+                                              int x, int y, juce::uint8 transient) const noexcept
+{
+    const int u = juce::jlimit (0, 255, (int) (h * 255.f + 0.5f));
+    if (u < 8) return waterfallLut_[(size_t) u];
+
+    const int edge = juce::jlimit (-100, 100, (int) ((h - neighbour) * 425.f));
+    const int top = juce::jmax (0, edge), bottom = juce::jmax (0, -edge);
+    const int attack = juce::jlimit (0, 100, (int) ((h - prev) * 400.f));
+    const int release = juce::jlimit (0, 100, (int) ((prev - h) * 320.f));
+    const int pulse = transient * u / 255;
+    // Signal-weighted specular lobe. Never introduce a mark in a silent bin.
+    const auto gleam = [u] (int at) { return juce::jmax (0, 128 - 3 * std::abs (u - at)); };
+    int value = u, core = 0, accent = 0;
+    switch (waterfallStyle_)
+    {
+        case 0: // Pixel ribbon with staggered brick joints.
+            value = (u + 2 * ((u + 12) & ~31)) / 3;
+            if (((x + (y & 4)) & 7) == 7 || (y & 3) == 3) value -= u / 5;
+            core = top; accent = attack * 2;
+            break;
+        case 1: // Desktop progress track, raised segments.
+            value += edge / 2;
+            if ((x & 15) == 15) value -= u / 3;
+            core = top + ((x & 15) == 0 ? u / 3 : 0);
+            accent = (x & 15) > 10 ? attack : bottom;
+            break;
+        case 2: // Luna gel, broad coloured base and a soft overhead reflection.
+            value += u * (255 - u) / 570;
+            core = top + gleam (167) / 2; accent = bottom + release / 2;
+            break;
+        case 3: // Brushed metal, opposing glints along the grain.
+            value += edge / 2 - attack / 4;
+            core = gleam (143) + gleam (221) + top; accent = bottom;
+            break;
+        case 4: // Mercury: dark horizon between a reflected sky and a silver foot.
+            value += (gleam (113) - gleam (166)) / 3;
+            core = bottom + gleam (203); accent = top + gleam (105) / 2;
+            break;
+        case 5: // Paper and ink. Tapered pooling at the leading edge, no grain.
+            value = u * (190 + u / 2) / 256 + attack / 3;
+            core = top / 2 + attack; accent = release / 3;
+            break;
+        case 6: // Glass, separated light and refracted rims.
+            value -= u * (255 - u) / 840;
+            core = top * 2 + attack; accent = bottom * 2 + release;
+            break;
+        case 7: // Neon tubing: colour in the halo, a fine white-hot core.
+            value += u * (255 - u) / 980;
+            core = juce::jmax (0, (u - 153) * 3) + top;
+            accent = gleam (108) + bottom;
+            break;
+        case 8: // CRT phosphor persists on trailing edges.
+            value += release / 2 - ((y & 3) == 3 ? u / 4 : 0);
+            core = attack + top / 2; accent = release;
+            break;
+        case 9: // MiniDisc: paired optical tracks and a bright recording head.
+            value += (y & 1) ? -u / 10 : u / 12;
+            core = 2 * attack + pulse / 2; accent = gleam (142) + bottom;
+            break;
+        case 10: // Karaoke: a two-ink wipe, with an underline on the low side.
+            value += bottom / 2;
+            accent = juce::jlimit (0, 192, 110 + attack - release * 3 - top);
+            core = 2 * bottom + release;
+            break;
+        case 11: // Surf: bright foam rides the crest. The trough is tinted, not filled.
+            value += edge / 2 + u * (255 - u) / 670;
+            core = 2 * top + attack + pulse / 2 + juce::jmax (0, u - 155);
+            accent = bottom + gleam (106) / 2;
+            break;
+        case 12: // Purikura: hand-stitched trim along the outside of the ribbon.
+            value += u / 12;
+            core = top + ((x & 15) < 10 ? top + bottom : 0);
+            accent = (x & 15) < 10 ? bottom * 2 : top + attack;
+            break;
+        case 13: // Torn admission ticket, perforations only on the attack.
+            value = u - u / 8 + attack;
+            core = (y & 7) < 5 ? attack * 2 : 0;
+            accent = ((x + y) & 31) < 16 ? gleam (167) + attack : bottom;
+            break;
+        case 14: // Handset LCD: primary signal stays continuous under the cell mask.
+            value = (u + 2 * ((u + 24) / 48 * 48)) / 3;
+            if ((x & 3) == 3 || (y & 3) == 3) value -= u / 3;
+            core = top / 2;
+            break;
+        case 15: // Air Pop, separate inner highlight and coloured lower meniscus.
+            value += u * (255 - u) / 520;
+            core = (top * 3 + gleam (180)) / 2; accent = bottom + gleam (115);
+            break;
+        case 16: // MiniDV: colour delay at moving boundaries, no frame noise.
+            value += (attack - release) / 3;
+            accent = 2 * release + bottom; core = attack + top;
+            break;
+        case 17: // Redline: facets cut only across the hot part of a harmonic.
+            value += attack / 2;
+            if (u > 138 && ((x + y * 2) & 31) < 11) core = (u - 138) * 2;
+            accent = juce::jmax (0, (u - 126) * 2) + attack;
+            break;
+    }
+    const int limit = juce::jmin (u / 2, 52);
+    auto colour = waterfallLut_[(size_t) juce::jlimit (u - limit, juce::jmin (255, u + limit), value)];
+    if (accent > 0)
+        colour = blendArgbFast (colour, transientCrestArgb_, juce::jmin (accent, u - 8, 162));
+    if (core > 0)
+        colour = blendArgbFast (colour, contourHiArgb_, juce::jmin (core, u - 8, 224));
+    return colour;
+}
+
 juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
                                                       float h,
                                                       float hTimePrev,
@@ -1180,7 +1322,9 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
     if (! usesTerrain())
     {
         const int idx = juce::jlimit (0, 255, (int) (juce::jlimit (0.0f, 1.0f, h) * 255.0f + 0.5f));
-        argb = paletteLut_[(size_t) idx];
+        argb = waterfallStyle_ >= 0
+            ? shadeWaterfall (h, hTimePrev, hFreqNeighbor, ditherX, ditherY, transient255)
+            : paletteLut_[(size_t) idx];
     }
     else
     {
@@ -1198,136 +1342,50 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         const bool isIso = (tier != tierT) || (tier != tierF);
         const int  maxCross = juce::jmax (tier, juce::jmax (tierT, tierF));
 
-        if (printPlate_ >= 0)
+        // Four favourite print finishes from the original skin-specific terrain.
+        // Their contours are now available in every skin, in either display style.
+        if (contourMode >= ContourMode::PaperTerraces)
         {
-            // Read the real energy gradient. Most pixels are continuous ink.
-            // Only high-energy ridges and attacks earn a specular edge. Time
-            // marks stay with their source column even when history scrolls.
-            const int x = ditherX, y = ditherY;
-            const int u = juce::jlimit (0,255,(int) (255.f*h+.5f));
-            const int slope = juce::jlimit (-64,64,(int) ((h-hFreqNeighbor)*310.f));
-            const int onset = juce::jlimit (-48,48,(int) ((h-hTimePrev)*260.f));
-            const int crest = juce::jmax (0,slope), drop = juce::jmax (0,-slope);
-            const int hit = juce::jmax (0,onset);
+            const int u = juce::jlimit (0, 255, (int) (255.f * h + .5f));
+            const int slope = juce::jlimit (-64, 64, (int) ((h - hFreqNeighbor) * 310.f));
+            const int hit = juce::jlimit (0, 48, (int) ((h - hTimePrev) * 260.f));
+            const int crest = juce::jmax (0, slope), drop = juce::jmax (0, -slope);
             const int band = tier * 230 / nLvls;
-            const bool strong = u > 90;
-            const int rim = (isIso && strong) ? 20 : 0;
-            int intensity = u, glint = 0;
-            switch (printPlate_)
+            const int rim = isIso && u > 90 ? 32 : 0;
+            int value = u, glint = 0, accent = 0;
+            switch (contourMode)
             {
-                case 0:  // Stair-step the level within a solid pixel ribbon.
-                    intensity = (u*3 + band*2)/5 + (crest>>1);
-                    glint = rim + (strong && (x&15)<3 ? hit : 0);
+                case ContourMode::PaperTerraces:
+                    value = (u + band * 2) / 3;
+                    glint = 2 * rim;
+                    accent = rim + hit;
                     break;
-                case 1:  // One bevel per harmonic, recessed progress cuts.
-                    intensity += slope/2 + hit/3;
-                    if (strong && (x&31)==31) intensity -= u/8;
-                    glint = crest + rim;
+                case ContourMode::NeonCoil:
+                    value = (u * 4 + band) / 6 + std::abs (slope) / 2;
+                    glint = 3 * rim + crest;
+                    accent = isIso ? 2 * drop + hit : 0;
                     break;
-                case 2:  // Jelly: broad diffuse shoulder and thin top light.
-                    intensity += u*(255-u)/880 + slope/3;
-                    glint = crest + hit/2;
+                case ContourMode::MercuryRelief:
+                    value += (hit - slope) / 2;
+                    glint = drop + hit + rim;
+                    accent = crest * 2 + hit;
                     break;
-                case 3:  // Brushed silver reflects both sides of a ridge.
-                    intensity += slope/2-onset/3;
-                    glint = crest + 2*drop/3 + hit/2;
-                    break;
-                case 4:  // Inverted mercury reflections meet on the attack.
-                    intensity += onset/2 - slope/2;
-                    glint = drop + hit + (strong ? rim : 0);
-                    break;
-                case 5:  // Paper steps keep a fine continuous value underneath.
-                    intensity = (u + band*2)/3;
-                    glint = 2*rim;
-                    break;
-                case 6:  // Two edges of a refracting lens.
-                    intensity += std::abs (slope)/3 - onset/5;
-                    glint = crest + drop/3 + rim;
-                    break;
-                case 7:  // Neon wire wraps only the contour of an active note.
-                    intensity = (u*4 + band)/6 + std::abs (slope)/2;
-                    glint = rim*2 + crest;
-                    break;
-                case 8:  // Phosphor persistence along the trailing edge.
-                    intensity += hit - drop/3;
-                    if ((y&3)==3) intensity -= u/13;
-                    glint = hit + crest/2;
-                    break;
-                case 9:  // Optical write head at transient boundaries.
-                    intensity += hit - crest/3;
-                    glint = hit*2 + drop/2 + ((x&63)==0 ? rim : 0);
-                    break;
-                case 10: // Karaoke underline on the falling edge.
-                    intensity = (u*4 + band)/5 + drop/2;
-                    glint = drop + (strong && (x&63)<2 ? 32 : 0);
-                    break;
-                case 11: // Foaming top, shadow underneath, open water between.
-                    intensity += slope/2 + hit/3;
-                    glint = crest + (strong && transient255>100 ? hit : 0);
-                    break;
-                case 12: // Pink satin edge with occasional embroidery.
-                    intensity += slope/3;
-                    glint = (strong && (x&15)<6 ? crest : crest/4) + hit;
-                    break;
-                case 13: // Ticket cuts on real attacks.
-                    intensity = (u*3 + band)/4 + hit;
-                    glint = hit + (hit>12 && (y&15)<9 ? rim*2 : 0);
-                    break;
-                case 14: // Two-tone LCD steps with understated cell dividers.
-                    intensity = (u*2 + band*3)/5;
-                    if (strong && (x&7)==7) intensity -= u/12;
-                    glint = rim;
-                    break;
-                case 15: // A soft meniscus with luminous upper edge.
-                    intensity += drop/4 + u*(255-u)/1320;
-                    glint = crest + hit + (isIso ? drop/2 : 0);
-                    break;
-                case 16: // Zebra warning only in the hottest DV highlights.
-                    intensity += (hit - drop)/2;
-                    glint = (u>186 && ((x+y)&15)<6 ? 46 : 0) + hit;
-                    break;
-                case 17: // Redline: diagonal facets follow only loud ridges.
-                    intensity += onset/2 + slope/4;
-                    glint = hit + (tier==nLvls && ((x+2*y)&31)<10 ? 48 : 0);
-                    break;
-            }
-            // Keep quiet bins quiet, including at topographic boundaries.
-            const int delta = juce::jmin (42, u/3);
-            intensity = juce::jlimit (u-delta, juce::jmin (255,u+delta), intensity);
-            argb = paletteLut_[(size_t) intensity];
-            if (glint > 0 && u > 28)
-                argb = blendArgbFast (argb, contourHiArgb_, juce::jmin (glint+glint/2,u-28));
-
-            // Use the chart's second ink to separate impacts from sustained
-            // notes. The accent is proportional to the measured gradient.
-            if (u > 54)
-            {
-                const int pulse = (int)transient255 * (u-54) / 255;
-                int accent = 0;
-                switch (printPlate_)
+                case ContourMode::ZebraExposure:
                 {
-                    case 0:  accent = (x&7)<6 ? hit*3 + pulse/2 : 0; break;
-                    case 1:  accent = (x&31)>26 ? rim*3 + hit : hit*2; break;
-                    case 2:  accent = drop*2 + pulse/3; break;
-                    case 3:  accent = std::abs (onset)*2; break;
-                    case 4:  accent = crest*2 + hit; break;
-                    case 5:  accent = rim + hit; break;
-                    case 6:  accent = drop + pulse/2; break;
-                    case 7:  accent = isIso ? 2*drop + hit : 0; break;
-                    case 8:  accent = hit + pulse/4; break;
-                    case 9:  accent = 3*hit + pulse; break;
-                    case 10: accent = drop + hit*2; break;
-                    case 11: accent = 3*crest + pulse/2; break;
-                    case 12: accent = (x&15)<8 ? 3*drop + hit : hit; break;
-                    case 13: accent = (y&15)<9 ? 3*hit + pulse : hit; break;
-                    case 14: accent = tier==nLvls ? hit*2 + rim : 0; break;
-                    case 15: accent = drop*2 + pulse; break;
-                    case 16: accent = ((x+y)&15)<5 ? pulse + hit*2 : 0; break;
-                    case 17: accent = tier==nLvls ? hit*2 + (u-136) : hit; break;
+                    const bool stripe = tier == nLvls && ((ditherX + ditherY) & 15) < 6;
+                    value += (hit - drop) / 2;
+                    glint = rim + hit + (stripe ? 82 : 0);
+                    accent = stripe ? transient255 / 2 + hit * 2 : 0;
+                    break;
                 }
-                if (accent>0)
-                    argb = blendArgbFast (argb, transientCrestArgb_, juce::jmin (accent,u-54,165));
+                default: break;
             }
+            const int delta = juce::jmin (42, u / 3);
+            argb = paletteLut_[(size_t) juce::jlimit (u - delta, juce::jmin (255, u + delta), value)];
+            if (glint > 0 && u > 28)
+                argb = blendArgbFast (argb, contourHiArgb_, juce::jmin (glint + glint / 2, u - 28));
+            if (accent > 0 && u > 54)
+                argb = blendArgbFast (argb, transientCrestArgb_, juce::jmin (accent, u - 54, 165));
         }
         else if (isIso)
         {
@@ -1377,6 +1435,12 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
                 const bool lit   = dotA || dotB || cross;
                 argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
             }
+        }
+        // Keep isolines and cutouts intact when a contour is layered on a themed waterfall.
+        if (waterfallStyle_ >= 0 && ! isIso && argb != topoBgArgb_)
+        {
+            const auto surface = shadeWaterfall (h, hTimePrev, hFreqNeighbor, ditherX, ditherY, transient255);
+            argb = blendArgbFast (argb, surface, contourMode == ContourMode::ContourLines ? 42 : 100);
         }
     }
 
@@ -2418,7 +2482,9 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
             const float h  = curRow[q];
             const float hT = (q > 0) ? curRow[q - 1] : h;
             const float hF = freqRow[q];
-            const int dispQ = (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
+            const int dispQ = waterfallStyle_ >= 0 || contourMode == ContourMode::ZebraExposure
+                ? (int) ((nextColSerial_ - 1u - (juce::uint32) warpTable_[(size_t) q].lag0) & 0xffffu)
+                : (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
             const juce::uint32 argb = shadeSpectrogramCell (
                 r, h, hT, hF, dispQ, r, warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q]);
 

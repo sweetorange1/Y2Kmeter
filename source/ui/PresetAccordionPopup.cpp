@@ -55,7 +55,7 @@ namespace
     constexpr int kSepBandH        = 10;
     constexpr int kMinPopupW       = 310;
     constexpr int kMaxPopupW       = 430;
-    constexpr int kMaxPopupH       = 680;
+    constexpr int kMaxPopupH       = 880;
 
     // Resolve per label. A custom preset name can need the original typeface
     // even when its neighbours use the skin's display font.
@@ -401,6 +401,9 @@ namespace
                 case Icon::backdropClickThrough: return draw (Glyph::focus);
                 case Icon::backdropWallpaper: return draw (Glyph::wallpaper);
                 case Icon::backdropOptions: return draw (Glyph::settings);
+                case Icon::fillCanvas:
+                case Icon::clearCanvas:
+                    break; // use the same pixel silhouettes with the device material below
                 case Icon::addModule:
                     PinkXP::Millennium::drawFrame (g, px (0, 0, 14, 14), field, PinkXP::Millennium::Relief::raised);
                     fill (3, 6, 8, 2, hi);
@@ -421,6 +424,22 @@ namespace
 
         switch (icon)
         {
+            case PresetAccordionIcon::fillCanvas:
+                // A die with five individually cut pips.
+                if (device) PinkXP::Millennium::drawFrame (g, px (0, 0, 14, 14), field, PinkXP::Millennium::Relief::raised);
+                else
+                {
+                    fill (1, 0, 12, 1, fg); fill (1, 13, 12, 1, fg);
+                    fill (0, 1, 1, 12, fg); fill (13, 1, 1, 12, fg);
+                }
+                for (int x : { 3, 9 }) for (int y : { 3, 9 }) fill (x, y, 2, 2, fg);
+                fill (6, 6, 2, 2, hi);
+                break;
+            case PresetAccordionIcon::clearCanvas:
+                fill (1, 2, 12, 2, hi); fill (5, 0, 4, 2, fg);
+                fill (2, 5, 2, 8, fg); fill (10, 5, 2, 8, fg); fill (3, 12, 8, 2, fg);
+                fill (5, 6, 1, 5, hi); fill (8, 6, 1, 5, hi);
+                break;
             case PresetAccordionIcon::addModule:
                 // Echo the four corners and plus on the canvas Add button.
                 for (int edge : { 0, 13 })
@@ -1621,6 +1640,16 @@ void PresetAccordionPopup::updatePopupDesktopBounds()
         const int listSpace = (int) state_.groups.size() * PinkXP::ui (kGroupRowH);
         const int reserve = juce::jmax (0, extra + (state_.groups.empty() ? 0 : PinkXP::ui (kGroupRowH + kPresetRowH)) - listSpace);
         popupSlot_ = preset_popup::chooseSlot (anchorScreenRc_, displayAreaRc_, sz.x, sz.y + reserve);
+    }
+    // An upward menu used to stay forever at its collapsed height. Grow only
+    // into free space on the anchor's monitor, then keep the tools stationary
+    // as the user searches or switches groups. No empty page on first open.
+    if (popupSlot_.opensUp && sz.y > popupSlot_.bounds.getHeight())
+    {
+        const int limit = displayAreaRc_.getY() + 4;
+        const int top = juce::jmax (limit, popupSlot_.bounds.getBottom() - sz.y);
+        if (top < popupSlot_.bounds.getY())
+            popupSlot_.bounds = popupSlot_.bounds.withTop (top);
     }
     const auto clamped = popupSlot_.forHeight (sz.y);
 

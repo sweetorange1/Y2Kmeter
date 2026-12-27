@@ -1130,19 +1130,38 @@ namespace
                    "Spectrogram defaults all 5 new Contour options to OFF/Mono with zero MusicAnalysis overhead");
 
             std::vector<ParamDef> defs;
-            sgDef.buildParamDefs (defs);
+            sgDef.buildFullParamDefs (defs);
+            const auto* pStyle  = findParam (defs, "displayStyle");
             const auto* pMode   = findParam (defs, "contourMode");
             const auto* pLevels = findParam (defs, "contourLevels");
             const auto* pChan   = findParam (defs, "channelView");
             const auto* pWarp   = findParam (defs, "timeWarp");
             const auto* pBeat   = findParam (defs, "beatGrid");
-            check (pMode != nullptr && pMode->group == "Contour" && pMode->choices.size() == 4
+            check (pMode != nullptr && pMode->group == "Contour" && pMode->choices.size() == 8
+                   && ! pMode->choices.contains ("Theme exclusive")
+                   && pStyle != nullptr && pStyle->group == "Colour" && pStyle->choices.size() == 2
+                   && pStyle->choices[1] == "Theme exclusive"
                    && pLevels != nullptr && pLevels->group == "Contour" && (bool) pLevels->visibleIf
                    && pChan != nullptr && pChan->group == "Contour" && pChan->choices.size() == 3
                    && pWarp != nullptr && pWarp->group == "Contour"
                    && pBeat != nullptr && pBeat->group == "Contour",
                    "Spectrogram exposes all 5 new parameters under the Contour tab");
             check (! pLevels->visibleIf(), "contourLevels slider is hidden when contourMode == Off");
+            sgDef.setFullParamValue ("displayStyle", 1);
+            check (sgDef.isThemeExclusive() && ! pLevels->visibleIf() && sgDef.getFullParamValue ("contourMode") == 0,
+                   "Theme exclusive does not enable the contour DSP or expose its levels");
+            for (int mode = 0; mode < 8; ++mode)
+            {
+                sgDef.setFullParamValue ("contourMode", mode);
+                SpectrogramModule restored (hubB);
+                restored.restorePersistentState (sgDef.savePersistentState());
+                check (restored.getFullParamValue ("contourMode") == mode && restored.isThemeExclusive(),
+                       "Every contour independently round-trips with the theme style");
+                restored.setFullParamValue ("displayStyle", 0);
+                check (! restored.isThemeExclusive() && restored.getFullParamValue ("contourMode") == mode,
+                       "Switching to Standard restores the same contour option");
+            }
+            sgDef.setFullParamValue ("displayStyle", 0);
             sgDef.setParamValue ("contourMode", 1.0);
             check (pLevels->visibleIf(), "contourLevels slider becomes visible when contourMode != Off");
 
@@ -1181,13 +1200,15 @@ namespace
         }
 
         // Helper to drive deterministic musical stereo frames (kick pulses + L/R distinct melodic chords)
-        auto feedMusicalTimeline = [] (AnalyserHub& hub, SpectrogramModule& sg, int numFrames, bool monoSymmetry = false)
+        auto feedMusicalTimeline = [] (AnalyserHub& hub, SpectrogramModule& sg, int numFrames,
+                                       bool monoSymmetry = false, bool sweep = false)
         {
             constexpr double fs = 48000.0;
             constexpr double twoPi = 6.28318530717958647692;
             constexpr int stepSamples = 800; // 60 FPS @ 48 kHz
             std::vector<float> bufL (stepSamples), bufR (stepSamples);
             int sampleCursor = 0;
+            double phase = 0.0;
 
             for (int f = 0; f < numFrames; ++f)
             {
@@ -1205,6 +1226,21 @@ namespace
                 for (int n = 0; n < stepSamples; ++n, ++sampleCursor)
                 {
                     const double t = (double) sampleCursor / fs;
+                    if (sweep)
+                    {
+                        // Continuous phase pitch sweep and overtones expose subtle
+                        // ridge motion that stationary test tones cannot reveal.
+                        const double bend = .42 * std::sin (3.95 * t) + .19 * std::sin (7.7 * t);
+                        phase += twoPi * 159.0 * std::exp (bend) / fs;
+                        const double swell = .43 + .32 * std::cos (5.3 * t) + .18 * std::sin (9.6 * t);
+                        const double body = .18 * std::sin (phase) + .08 * std::sin (2 * phase)
+                            + .057 * std::sin (4 * phase) + .033 * std::sin (7 * phase)
+                            + .024 * std::sin (12 * phase) + .009 * std::sin (19 * phase);
+                        const double hit = kickEnv * (.16 * std::sin (twoPi * 62.0 * t)
+                                                    + .017 * std::sin (27.0 * phase));
+                        bufL[(size_t) n] = bufR[(size_t) n] = (float) (swell * body + hit);
+                        continue;
+                    }
                     const float kick = kickEnv * (0.62f * (float) std::sin (twoPi * 62.0 * t)
                                                 + 0.25f * (float) std::sin (twoPi * 124.0 * t));
                     const float pad  = 0.14f * (float) std::sin (twoPi * 220.0 * t);
@@ -1355,10 +1391,10 @@ namespace
 
             feedMusicalTimeline (hubLive, sg, 180, false);
 
-            // Capture hashes across all 4 ContourMode choices on the exact same live stereo buffer
-            juce::uint64 modeHashes[4] = {};
-            juce::Image modeImgs[4];
-            for (int m = 0; m < 4; ++m)
+            // Capture hashes across all contour choices on the exact same live stereo buffer.
+            juce::uint64 modeHashes[8] = {};
+            juce::Image modeImgs[8];
+            for (int m = 0; m < 8; ++m)
             {
                 sg.setParamValue ("contourMode", (double) m);
                 const auto snap = sg.getGlSnapshot();
@@ -1367,13 +1403,12 @@ namespace
                 modeImgs[m] = renderModule (sg, 480, 270);
                 modeHashes[m] = hashImage (modeImgs[m]);
             }
-            bool all4Distinct = true;
-            for (int a = 0; a < 4; ++a)
-                for (int b = a + 1; b < 4; ++b)
+            bool allDistinct = true;
+            for (int a = 0; a < 8; ++a)
+                for (int b = a + 1; b < 8; ++b)
                     if (modeHashes[a] == modeHashes[b])
-                        all4Distinct = false;
-            check (all4Distinct,
-                   "Off, Topo Dither, Contour Lines, and Terraced each produce visually distinct waterfall renders");
+                        allDistinct = false;
+            check (allDistinct, "Off and all seven contours produce distinct waterfall renders");
 
             // Verify Beat markers toggle visibly changes rendered timeline
             sg.setParamValue ("contourMode", 1.0); // Topo Dither
@@ -1450,6 +1485,10 @@ namespace
                 savePng (imgTopoMirrorWarpBeat, "02b_topo_dither_mirror_warp_beat.png");
                 savePng (modeImgs[2],           "03_contour_lines_mirror_beat.png");
                 savePng (modeImgs[3],           "04_terraced_mirror_beat.png");
+                savePng (modeImgs[4],           "04a_paper.png");
+                savePng (modeImgs[5],           "04b_neon.png");
+                savePng (modeImgs[6],           "04c_mercury.png");
+                savePng (modeImgs[7],           "04d_zebra.png");
                 savePng (imgTerracedVertical,   "05_terraced_split_vertical_warp.png");
 
                 juce::Image drawerImg (juce::Image::ARGB, dw, dh, true, juce::SoftwareImageType());
@@ -1459,8 +1498,82 @@ namespace
                     drawer.paintEntireComponent (gd, false);
                 }
                 savePng (drawerImg, "06_contour_drawer_ui.png");
+                sg.setFullParamValue ("contourMode", 0);
+                sg.setFullParamValue ("displayStyle", 1);
+                drawer.syncFromModule();
+                drawer.selectTab (0);
+                const auto displayH = drawer.getPreferredTotalHeight (dw);
+                drawer.setBounds (0, 0, dw, displayH);
+                drawer.ensureLayoutCurrent();
+                juce::Image displayImg (juce::Image::ARGB, dw, displayH, true, juce::SoftwareImageType());
+                juce::Graphics displayG (displayImg);
+                displayG.fillAll (PinkXP::face);
+                drawer.paintEntireComponent (displayG, false);
+                savePng (displayImg, "07_display_drawer_ui.png");
             }
             drawer.setLookAndFeel (nullptr);
+        }
+
+        // Compare actual GL pixel payloads with an identical fixed palette so
+        // window chrome and a skin's default colours cannot fake distinctness.
+        {
+            using Skin = PinkXP::SkinId;
+            const int xp = PinkXP::getSkinVariant (Skin::pinkXP);
+            const int chrome = PinkXP::getSkinVariant (Skin::chrome);
+            const auto dump = juce::SystemStats::getEnvironmentVariable ("Y2K_DUMP_SPECTROGRAM_PREVIEWS", {});
+            AnalyserHub live;
+            live.prepare (sr, kBlock);
+            SpectrogramModule view (live);
+            view.setVisible (true);
+            view.setBounds (0, 0, 384, 220);
+            view.setGlHostAvailable (true);
+            view.setFullParamValue ("speed", 118);
+            view.setFullParamValue ("colour", 5);
+            view.setFullParamValue ("displayStyle", 1);
+            feedMusicalTimeline (live, view, 212, true, true);
+
+            std::vector<juce::uint64> seen;
+            for (const auto& family : PinkXP::getAllSkins())
+            {
+                const bool dual = family.id == Skin::pinkXP || family.id == Skin::chrome;
+                for (int variant = 0; variant <= (dual ? 1 : 0); ++variant)
+                {
+                    PinkXP::applySkinVariant (family.id, variant);
+                    view.setFullParamValue ("displayStyle", 0);
+                    const auto ordinary = view.getGlSnapshot();
+                    view.setFullParamValue ("displayStyle", 1);
+                    const auto themed = view.getGlSnapshot();
+                    check (ordinary && themed && ! themed->texPixels.empty()
+                           && ordinary->texPixels != themed->texPixels
+                           && view.getContourMode() == SpectrogramModule::ContourMode::Off,
+                           "Themed waterfall changes the signal texture with contours disabled");
+                    if (! themed) continue;
+                    juce::uint64 hash = 14695981039346656037ull;
+                    for (auto pixel : themed->texPixels)
+                        hash = (hash ^ pixel) * 1099511628211ull;
+                    check (std::find (seen.begin(), seen.end(), hash) == seen.end(),
+                           "Every skin has a distinct continuous spectrum treatment on the same palette");
+                    seen.push_back (hash);
+                    view.setFullParamValue ("contourLevels", 7);
+                    const auto same = view.getGlSnapshot();
+                    check (same && same->texPixels == themed->texPixels,
+                           "Inactive contour controls cannot affect the themed spectrum");
+                    view.setFullParamValue ("contourLevels", 3);
+                    if (dump.isNotEmpty())
+                    {
+                        PinkXP::applyMatchingSkinPalette();
+                        view.setFullParamValue ("colour", 0);
+                        const auto file = juce::File (dump).getChildFile ("skin-"
+                            + juce::String ((int) family.id) + "-" + juce::String (variant) + ".png");
+                        file.deleteFile();
+                        if (auto stream = file.createOutputStream())
+                            juce::PNGImageFormat().writeImageToStream (renderModule (view, 384, 220), *stream);
+                        view.setFullParamValue ("colour", 5);
+                    }
+                }
+            }
+            check (seen.size() == 18, "All eighteen spectrogram styles rendered");
+            PinkXP::restoreSkin (prevSkin, xp, chrome);
         }
 
         PinkXP::applyBackdropMode (prevBackdrop);

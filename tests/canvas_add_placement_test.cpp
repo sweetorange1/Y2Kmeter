@@ -1,4 +1,5 @@
 #include "source/ui/CanvasAddPlacement.h"
+#include "source/ui/CanvasFillPlan.h"
 #include <iostream>
 
 int main()
@@ -12,6 +13,22 @@ int main()
     {
         if (! passed) { std::cerr << "FAIL " << what << '\n'; ++failures; }
     };
+    juce::Random rng (390);
+    for (int n = 0; n < 12000; ++n)
+    {
+        const auto area = Rect (7, 13, 64 + rng.nextInt (4033), 64 + rng.nextInt (2241));
+        auto tiles = fillPlan (area, rng);
+        int pixels = 0;
+        bool valid = ! tiles.empty() && tiles.size() <= 16;
+        for (size_t i = 0; i < tiles.size(); ++i)
+        {
+            const auto tile = tiles[i];
+            valid &= area.contains (tile) && tile.getWidth() >= 64 && tile.getHeight() >= 64;
+            pixels += tile.getWidth() * tile.getHeight();
+            for (size_t j = 0; j < i; ++j) valid &= ! tile.intersects (tiles[j]);
+        }
+        check (valid && pixels == area.getWidth() * area.getHeight(), "Random fill partitions every pixel exactly once");
+    }
     auto empty = spaces (desk, {});
     check (buttonRegion (empty, minHot, {}, false).getCentre() == desk.getCentre(), "empty centre");
     check (placeAtPoint (desk, { 72, 40 }, normal, minMeter, 8) == Rect (0, 0, 384, 256),

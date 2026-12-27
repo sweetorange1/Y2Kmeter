@@ -2260,7 +2260,7 @@ namespace
             case T::visualStage:    return { "polar_mode", 8 };
             case T::liquidChrome:   return { "lcShape", 6 };
             case T::stereoSpeakers: return { "speakerModel", 8 };
-            case T::spectrogram:    return { "contourMode", 4 };
+            case T::spectrogram:    return { "displayStyle", 1 };
             case T::spectrogram3d:  return { "renderStyle", 6 };
             case T::stereoField:    return { "dotShape", 2 };
             case T::stereoMap:      return { "style", 3 };
@@ -2275,13 +2275,27 @@ namespace
     }
 }
 
+void ModulePanel::randomiseBaseStyle (juce::Random& rng, bool exclusive)
+{
+    auto style = primaryStyle (moduleType);
+    if (moduleType == ModuleType::utility && getParamValue ("tool") == 5)
+        style = { "clkStyle", 2 };
+    if (exclusive || style.exclusive <= 1)
+        setThemeExclusive (exclusive);
+    else
+        setFullParamValue (style.id, rng.nextInt (style.exclusive));
+}
+
 void ModulePanel::setThemeExclusive (bool enabled)
 {
     if (themeExclusive_ == enabled) return;
     captureFactoryParamDefaultsIfNeeded();
     themeExclusive_ = enabled;
     themeExclusiveChanged();
-    resized();
+    // Presets can switch the style before the first setBounds(). A synthetic
+    // layout at 0 x 0 would seed a one-pixel history that interactive resize
+    // then stretches instead of allocating the real first frame.
+    if (! getLocalBounds().isEmpty()) resized();
     refreshControlPanel();
     repaint();
 }

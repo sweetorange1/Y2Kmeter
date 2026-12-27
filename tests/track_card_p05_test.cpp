@@ -2581,7 +2581,9 @@ void testV373IterationRequirements()
         ed->SetMilkdropVisualState (MilkdropVisualState {}); // start OFF
         check (! ed->GetMilkdropVisualState().follow_theme, "V373.1b MilkDrop follow_theme starts false when cleared");
         ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::desktopCompanion);
-        check (ed->GetMilkdropVisualState().follow_theme, "V373.1c Applying Desktop Companion enables MilkDrop Follow Theme");
+        check (! ed->GetMilkdropVisualState().follow_theme, "V373.1c Desktop Companion leaves unused MilkDrop settings alone");
+        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::musicVisualizerMv);
+        check (ed->GetMilkdropVisualState().follow_theme, "V373.1c2 Applying Music Visualizer enables MilkDrop Follow Theme");
 
         ed->SetMilkdropVisualState (MilkdropVisualState {});
         ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::minimalMilkdropBar);

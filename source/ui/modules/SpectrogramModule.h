@@ -60,7 +60,11 @@ public:
         Off          = 0,
         TopoDither   = 1, // 网点地形：半调点阵 + 4x4 Bayer 有序抖动 + 双阶等高线 + 瞬态峰顶高亮
         ContourLines = 2, // 纯等高线：纯净底色/透明底 + 锐利声学等高线环
-        Terraced     = 3  // 阶梯色带：零渐变海报化色阶平台 + 等高线描边
+        Terraced     = 3, // 阶梯色带：零渐变海报化色阶平台 + 等高线描边
+        PaperTerraces = 4,
+        NeonCoil      = 5,
+        MercuryRelief = 6,
+        ZebraExposure = 7
     };
     void        setContourMode (ContourMode m);
     ContourMode getContourMode() const noexcept { return contourMode; }
@@ -186,9 +190,11 @@ private:
 
     bool  isTimeWarped() const noexcept { return timeWarpPct > 0.05f; }
     void themeExclusiveChanged() override;
-    int printPlate_ = -1;
-    bool  usesTerrain() const noexcept { return printPlate_ >= 0 || contourMode != ContourMode::Off; }
-    bool  usesCustomCellShading() const noexcept { return usesTerrain() || showBeatGrid; }
+    int waterfallStyle_ = -1;
+    bool  usesTerrain() const noexcept { return contourMode != ContourMode::Off; }
+    bool  usesCustomCellShading() const noexcept { return waterfallStyle_ >= 0 || usesTerrain() || showBeatGrid; }
+    juce::uint32 shadeWaterfall (float h, float prev, float neighbour, int x, int y,
+                                 juce::uint8 transient) const noexcept;
     bool  effectiveTexLinear() const noexcept;
     float warpAgeFromNewestU (float u01) const noexcept;
     double rowToFreqUnit (int r) const noexcept;
@@ -307,6 +313,7 @@ private:
 
     // 256 级 ARGB 查表 + 1024 级幂次高程查表 + 等高线/网点调色表 + 每行高频倾斜补偿（dB）
     std::array<juce::uint32, 256> paletteLut_ {};
+    std::array<juce::uint32, 256> waterfallLut_ {}; // rawDbToElevation already applied gamma
     std::array<float, 1024>       gammaLut_ {};
     juce::uint32                  topoBgArgb_         = 0xff000000u;
     juce::uint32                  contourLoArgb_      = 0xffffffffu;

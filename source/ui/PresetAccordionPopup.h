@@ -70,7 +70,9 @@ enum class PresetAccordionIcon : int
     backdropClickThrough,
     backdropWallpaper,
     backdropOptions,
-    addModule
+    addModule,
+    fillCanvas,
+    clearCanvas
 };
 
 struct PresetWireframeTile

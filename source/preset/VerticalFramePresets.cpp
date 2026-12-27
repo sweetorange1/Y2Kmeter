@@ -103,12 +103,12 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         // 上区 [0..5/16]：TrackCard + 频谱；中区 [5/16..11/16]：16:9 完整透明穿底窗；
         // 下区 [11/16..1]：极光雷达 + 双针 VU 表 + 示波器 + 响度表（零桌宠、零齿音、对称视觉张力）
         m.tiles = {
-            { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 0.0 },
-            { ModuleType::spectrum,       0.0000f, 0.1250f, 1.0000f, 0.3125f, "fillStyle", 4.0, "peakHold", 1.0 },
-            { ModuleType::visualStage,    0.0000f, 0.6875f, 0.5600f, 0.8750f, "polar_mode", 0.0, "polar_color", 0.0 },
-            { ModuleType::vuMeter,        0.5600f, 0.6875f, 1.0000f, 0.8750f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-            { ModuleType::oscilloscope,   0.0000f, 0.8750f, 0.6700f, 1.0000f, "displayMode", 0.0 },
-            { ModuleType::loudness,       0.6700f, 0.8750f, 1.0000f, 1.0000f, "style", 0.0 }
+            { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0, "coverStyle", 2.0 },
+            themed ({ ModuleType::spectrum,        0.0000f, 0.1250f, 1.0000f, 0.3125f, "peakHold", 1.0 }),
+            themed ({ ModuleType::visualStage,     0.0000f, 0.6875f, 0.5400f, 0.8750f }),
+            { ModuleType::vuMeter,                 0.5400f, 0.6875f, 1.0000f, 0.8750f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+            { ModuleType::oscilloscope,            0.0000f, 0.8750f, 0.6400f, 1.0000f, "displayMode", 0.0 },
+            { ModuleType::loudness,                0.6400f, 0.8750f, 1.0000f, 1.0000f, "style", 1.0 }
         };
         return m;
     }();
@@ -125,12 +125,12 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.skinId      = PinkXP::SkinId::crt;
         m.cutoutY0    = 0.3125f;
         m.cutoutY1    = 0.6875f;
-        // 上区 [0..5/16]：CRT 铭牌 + 编织示波器；中区 [5/16..11/16]：16:9 透明窗；下区 [11/16..1]：实时扒谱 + 荧光频谱
+        // 上区 [0..5/16]：CRT 铭牌 + 编织示波器；中区 [5/16..11/16]：16:9 透明窗；下区 [11/16..1]：DV 斑马语谱 + LED 频谱
         m.tiles = {
-            { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 0.0 },
-            { ModuleType::wovenScope,     0.0000f, 0.1250f, 1.0000f, 0.3125f },
-            { ModuleType::harmonicRoll,   0.0000f, 0.6875f, 1.0000f, 0.8750f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-            { ModuleType::spectrum,       0.0000f, 0.8750f, 1.0000f, 1.0000f, "fillStyle", 3.0, "peakHold", 1.0 }
+            { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0, "coverStyle", 3.0 },
+            themed ({ ModuleType::wovenScope,      0.0000f, 0.1250f, 1.0000f, 0.3125f }),
+            { ModuleType::spectrogram,             0.0000f, 0.6875f, 1.0000f, 0.8750f, "shaper", 2.0, "contourMode", 7.0 },
+            { ModuleType::spectrum,                0.0000f, 0.8750f, 1.0000f, 1.0000f, "fillStyle", 5.0, "peakHold", 1.0 }
         };
         return m;
     }();
@@ -149,10 +149,10 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY1    = 0.7500f;
         // 上区 [0..4/16]：Compact Bar 铭牌 + 响度表；中区 [4/16..12/16]：超大极净透明窗；下区 [12/16..1]：频谱 + 响度着色波形（禁用齿音）
         m.tiles = {
-            { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0 },
-            { ModuleType::loudness,       0.0000f, 0.1250f, 1.0000f, 0.2500f, "style", 1.0 },
-            { ModuleType::spectrum,       0.0000f, 0.7500f, 1.0000f, 0.8750f },
-            { ModuleType::waveform,       0.0000f, 0.8750f, 1.0000f, 1.0000f, "colorSource", 1.0 }
+            { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0 },
+            { ModuleType::loudness,                0.0000f, 0.1250f, 1.0000f, 0.2500f, "style", 1.0 },
+            { ModuleType::spectrum,                0.0000f, 0.7500f, 1.0000f, 0.8750f, "fillStyle", 1.0 },
+            themed ({ ModuleType::waveform,        0.0000f, 0.8750f, 1.0000f, 1.0000f, "colorSource", 1.0 })
         };
         return m;
     }();
@@ -171,12 +171,12 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY1    = 0.0f;
         // 满画幅竖屏 MV 舞台（零中空，适配 P08 9:16 Beat MV 导出与抖音/Shorts 满屏可视化）
         m.tiles = {
-            { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 0.0 },
-            { ModuleType::visualStage,    0.0000f, 0.1250f, 1.0000f, 0.5625f, "polar_mode", 0.0, "polar_color", 0.0 },
-            { ModuleType::spectrum,       0.0000f, 0.5625f, 1.0000f, 0.6875f, "fillStyle", 4.0, "peakHold", 1.0 },
-            { ModuleType::waveform,       0.0000f, 0.6875f, 1.0000f, 0.8125f, "colorSource", 1.0 },
-            { ModuleType::oscilloscope,   0.0000f, 0.8125f, 0.6500f, 1.0000f, "displayMode", 0.0 },
-            { ModuleType::loudness,       0.6500f, 0.8125f, 1.0000f, 1.0000f, "style", 0.0 }
+            { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0, "coverStyle", 2.0 },
+            themed ({ ModuleType::visualStage,     0.0000f, 0.1250f, 1.0000f, 0.5625f }),
+            { ModuleType::spectrum,                0.0000f, 0.5625f, 1.0000f, 0.6875f, "fillStyle", 4.0, "peakHold", 1.0 },
+            { ModuleType::waveform,                0.0000f, 0.6875f, 1.0000f, 0.8125f, "colorSource", 1.0 },
+            themed ({ ModuleType::stereoSpeakers,  0.0000f, 0.8125f, 0.6100f, 1.0000f, "speakerLayout", 1.0 }),
+            { ModuleType::vuMeter,                 0.6100f, 0.8125f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 }
         };
         return m;
     }();
@@ -195,10 +195,10 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY1    = 0.0f;
         // 满画幅竖屏 MilkDrop 巨幕 + 歌曲铭牌 + 频谱 + 双针 VU
         m.tiles = {
-            { ModuleType::trackCard,      0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 0.0 },
-            { ModuleType::milkdrop,       0.0000f, 0.1250f, 1.0000f, 0.8125f },
-            { ModuleType::spectrum,       0.0000f, 0.8125f, 0.6400f, 1.0000f, "fillStyle", 4.0, "peakHold", 1.0 },
-            { ModuleType::vuMeter,        0.6400f, 0.8125f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
+            { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1250f, "style", 1.0, "coverStyle", 4.0 },
+            { ModuleType::milkdrop,                0.0000f, 0.1250f, 1.0000f, 0.8125f },
+            themed ({ ModuleType::spectrum,        0.0000f, 0.8125f, 0.6200f, 1.0000f }),
+            { ModuleType::vuMeter,                 0.6200f, 0.8125f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
         };
         return m;
     }();
@@ -322,6 +322,8 @@ PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id)
         if (t.k2 != nullptr) state.setProperty (t.k2, t.v2, nullptr);
         if (t.k3 != nullptr) state.setProperty (t.k3, t.v3, nullptr);
         if (t.k4 != nullptr) state.setProperty (t.k4, t.v4, nullptr);
+        if (t.k5 != nullptr) state.setProperty (t.k5, t.v5, nullptr);
+        if (t.themeExclusive) state.setProperty ("themeExclusive", true, nullptr);
         if (state.getNumProperties() > 0 || state.getNumChildren() > 0)
             mod.appendChild (state, nullptr);
 

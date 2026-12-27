@@ -249,7 +249,7 @@ constexpr ModuleSpec kModules[] {
     { ModuleType::dynamics,        "Dynamics",        "style",            3 },
     { ModuleType::waveform,        "Waveform",        "symmetric",        2 },
     { ModuleType::vuMeter,         "VuMeter",         "meterType",        2 },
-    { ModuleType::spectrogram,     "Spectrogram",     "contourMode",      4 },
+    { ModuleType::spectrogram,     "Spectrogram",     "displayStyle",     1 },
     { ModuleType::spectrogram3d,   "Spectrogram3D",   "renderStyle",      6 },
     { ModuleType::stereoField,     "StereoField",     "dotShape",         2 },
     { ModuleType::stereoMap,       "StereoMap",       "style",            3 },
@@ -1221,6 +1221,22 @@ void testExclusiveStyle (const ModuleSpec& ms, ModulePanel& panel, ModulePanel& 
     select (restored, last);
     restored.restorePersistentState ({});
     check (! restored.isThemeExclusive(), label + " empty legacy state clears an earlier selection");
+
+    // Layout shuffling uses the same range as the visible selector. In particular,
+    // a normal choice must leave exclusive mode without changing the utility tool.
+    juce::Random rng (39777), reference (39777);
+    const auto oldTool = ms.type == ModuleType::utility ? panel.getParamValue ("tool") : 0.0;
+    bool shuffled = true;
+    for (int trial = 0; trial < 6; ++trial)
+    {
+        panel.randomiseBaseStyle (rng, true);
+        shuffled &= selected (panel, last);
+        panel.randomiseBaseStyle (rng, false);
+        const int regular = last > 1 ? reference.nextInt (last) : ordinary;
+        shuffled &= selected (panel, regular);
+    }
+    check (shuffled && (ms.type != ModuleType::utility || panel.getParamValue ("tool") == oldTool),
+           label + " seeded layout shuffle selects only primary styles and leaves utility tools alone");
 }
 
 void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)

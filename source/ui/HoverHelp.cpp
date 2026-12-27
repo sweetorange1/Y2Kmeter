@@ -172,7 +172,7 @@ namespace y2k::help
                 return make (name,
                     "Real-time spectrogram: frequency over time, scrolling continuously.\n"
                     "- Press and hold the picture to freeze it, release to continue from live.\n"
-                    "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers.\n"
+                    "- Choose Standard or Theme exclusive under Colour. Contour has seven independent styles, L/R views, time warp and beat markers.\n"
                     "Colourmap, floor/ceiling/contrast/tilt, sharpening, smoothing, pixel size, frequency range, grid, direction and speed sit behind the gear button.\n"
                     "Hover to read frequency, time and note name.");
 

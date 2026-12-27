@@ -4,10 +4,13 @@
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
+#include <juce_opengl/juce_opengl.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace liquid_chrome
@@ -737,11 +740,13 @@ struct Deformation
     }
 };
 
+#include "LiquidChromeSoftware.inl"
+
 struct Raster
 {
     Deformation deformation;
     std::array<Stamp,maxStamps> stamps;
-    std::vector<Accum> accum, belt;
+    RasterRows rows;
     std::array<float,4097> logScale {};
     std::array<float,4096> sinTable {};
 
@@ -775,9 +780,7 @@ struct Raster
             deformation.prepare (shape,w,h,gesture);
         else
             for (int i=0; i<shape.count; ++i) stamps[(size_t)i].prepare (shape,shape.balls[(size_t)i],w,h);
-        accum.resize ((size_t)w);
         const bool planet = shape.ringStart >= 0;
-        if (planet) belt.resize ((size_t)w);
         const float wave = (1-gesture.waveAge)*gesture.waveAmount;
         const float inv = 1/shape.scale;
         const float refPhase = .75f*m.pressure + .25f*std::sin (m.phase) + .32f*m.sparkle;
@@ -786,102 +789,112 @@ struct Raster
         const float highlight = (.12f + .74f*m.sparkle + .28f*m.level) * shineAmount;
         const float edge = .295f*shape.scale;
         const float cycle = finish == 1 ? .13f : finish == 2 ? .06f : .101f;
-        for (int j=0; j<h; ++j)
+        const int lanes = RasterRows::canSplit (w,h) ? (int)rows.lanes.size() : 1;
+        for (int i=0; i<lanes; ++i)
         {
-            if (! warped)
+            rows.lanes[(size_t)i].accum.resize ((size_t)w);
+            if (planet) rows.lanes[(size_t)i].belt.resize ((size_t)w);
+        }
+        rows.run (w,h,[&] (RasterRows::Lane& lane, int begin, int end)
+        {
+            auto& accum = lane.accum;
+            auto& belt = lane.belt;
+            for (int j=begin; j<end; ++j)
             {
-                std::fill (accum.begin(), accum.end(), Accum {});
-                if (planet) std::fill (belt.begin(), belt.end(), Accum {});
-                for (int i=0; i<shape.count; ++i)
+                if (! warped)
                 {
-                    const bool orbit = i>=shape.ringStart && i<shape.ringEnd;
-                    stamps[(size_t)i].apply (j, orbit ? belt.data() : accum.data());
-                }
-            }
-            const float y = (j+.5f-shape.my)*inv;
-            const float ySky = 1-y*y*1.30f;
-            for (int i=0; i<w; ++i)
-            {
-                auto f = accum[(size_t)i];
-                const float x = (i+.5f-shape.mx)*inv;
-                Deformation::Node point;
-                if (warped)
-                {
-                    point = deformation.sample (i,j);
-                    f = deformation.evaluate (shape,point.p);
-                }
-                else if (planet)
-                {
-                    const auto& ring = belt[(size_t)i];
-                    const float depth = shape.rotated ? -x - shape.tilt*y : y - shape.tilt*x;
-                    if ((depth>0 && ring.a>=1) || (f.a<1 && ring.a>f.a)) f = ring;
-                }
-                const RGB bg = mat.sky + mat.haze*std::max (0.f,ySky-x*x*.27f);
-                if (f.a < .4f) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
-                if (wave>0)
-                {
-                    // Perturb the surface normal, not its colour, so the wave
-                    // refracts the actual studio lights of the chosen finish.
-                    const float dx = (warped ? point.p.x : x)-gesture.x;
-                    const float dy = (warped ? point.p.y : y)-gesture.y;
-                    const float radius = std::sqrt (dx*dx+dy*dy+1e-7f);
-                    const float q = radius - (.04f+gesture.waveAge*1.95f);
-                    const float envelope = 1-std::abs(q)*3.f;
-                    if (envelope>0)
+                    std::fill (accum.begin(), accum.end(), Accum {});
+                    if (planet) std::fill (belt.begin(), belt.end(), Accum {});
+                    for (int i=0; i<shape.count; ++i)
                     {
-                        const float slope = sine (25*q)*wave*envelope*envelope*std::sqrt (f.n*f.a)*.6f/radius;
-                        f.u += slope*dx; f.v += slope*dy;
+                        const bool orbit = i>=shape.ringStart && i<shape.ringEnd;
+                        stamps[(size_t)i].apply (j, orbit ? belt.data() : accum.data());
                     }
                 }
-                if (warped)
+                const float y = (j+.5f-shape.my)*inv;
+                const float ySky = 1-y*y*1.30f;
+                for (int i=0; i<w; ++i)
                 {
-                    const V2 normal { f.u,f.v };
-                    f.u = point.du.dot (normal); f.v = point.dv.dot (normal);
+                    auto f = accum[(size_t)i];
+                    const float x = (i+.5f-shape.mx)*inv;
+                    Deformation::Node point;
+                    if (warped)
+                    {
+                        point = deformation.sample (i,j);
+                        f = deformation.evaluate (shape,point.p);
+                    }
+                    else if (planet)
+                    {
+                        const auto& ring = belt[(size_t)i];
+                        const float depth = shape.rotated ? -x - shape.tilt*y : y - shape.tilt*x;
+                        if ((depth>0 && ring.a>=1) || (f.a<1 && ring.a>f.a)) f = ring;
+                    }
+                    const RGB bg = mat.sky + mat.haze*std::max (0.f,ySky-x*x*.27f);
+                    if (f.a < .4f) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
+                    if (wave>0)
+                    {
+                        // Perturb the surface normal, not its colour, so the wave
+                        // refracts the actual studio lights of the chosen finish.
+                        const float dx = (warped ? point.p.x : x)-gesture.x;
+                        const float dy = (warped ? point.p.y : y)-gesture.y;
+                        const float radius = std::sqrt (dx*dx+dy*dy+1e-7f);
+                        const float q = radius - (.04f+gesture.waveAge*1.95f);
+                        const float envelope = 1-std::abs(q)*3.f;
+                        if (envelope>0)
+                        {
+                            const float slope = sine (25*q)*wave*envelope*envelope*std::sqrt (f.n*f.a)*.6f/radius;
+                            f.u += slope*dx; f.v += slope*dy;
+                        }
+                    }
+                    if (warped)
+                    {
+                        const V2 normal { f.u,f.v };
+                        f.u = point.du.dot (normal); f.v = point.dv.dot (normal);
+                    }
+                    const float normal2 = f.u*f.u + f.v*f.v;
+                    const float coverage = sat (.5f + (f.a-1)*edge / std::sqrt (normal2 + 1e-8f));
+                    if (coverage <= 0) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
+                    const float s = std::clamp ((f.a-1)*192.f,0.f,4095.f);
+                    const auto index = (size_t)s;
+                    const float height = logScale[index]+(s-(float)index)*(logScale[index+1]-logScale[index]);
+                    const float nz2 = height*f.n;
+                    const float norm = 1.f / (normal2+nz2+1e-10f);
+                    const float z = 2 * std::sqrt (nz2) * norm;
+                    const float X = f.u*z, Y = -f.v*z, Z = nz2*norm*2-1;
+                    const float t = Y + tilt*X + cycle*sine (5*X+2*Z+refPhase) + .08f*sine (5*Z-2*Y+tau*.25f);
+                    RGB colour = mat.ramp[(size_t)(1024*sat (.5f+.49f*t)+.5f)];
+                    const float rim = 1-std::sqrt (nz2*norm);
+                    const float hot = pow18 (sat (.43f*X+.79f*Y+.44f*Z));
+                    const float strip = pow18 (sat (1-1.6f*std::abs (X-.36f*Y+.35f*Z+.19f))) * sat (Z+.3f);
+                    const float sweep = pow18 (sat (1-2.1f*std::abs (X+beam-.28f*Y)));
+                    if (finish == 3)
+                    {
+                        const float line = pow18 (sat (1-.69f*std::abs (t+.104f)));
+                        colour = colour*.18f + mat.rim*(.075f*hot+.64f*line+.22f*rim);
+                    }
+                    else if (finish == 4)
+                    {
+                        const int phase = (int) (256*(.64f*Z+.19f*X+.25f*Y+.11f*refPhase));
+                        const auto film = mat.film[(size_t)(phase & 255)];
+                        colour = colour*.57f + film*(.28f+.0012f*(colour.r+colour.g+colour.b));
+                    }
+                    else if (finish == 5)
+                    {
+                        const float diffuse = sat (.52f+.18f*Y-.14f*X+.33f*Z);
+                        colour = RGB::mix (mat.rim,mat.white,diffuse)*(.52f+.41f*diffuse)
+                               + colour*.13f + mat.neon*(.18f*rim);
+                    }
+                    const RGB metal = colour*(.58f+.42f*sat (Z*3+.6f)) + mat.rim*(rim*rim*rim*mat.rimPower)
+                                    + mat.white*((hot*hot*hot + strip*.83f)*mat.sheen) + mat.neon*(sweep*highlight);
+                    write (i,j, transparent ? metal : RGB::mix (bg,metal,coverage), transparent ? coverage : 1.f);
                 }
-                const float normal2 = f.u*f.u + f.v*f.v;
-                const float coverage = sat (.5f + (f.a-1)*edge / std::sqrt (normal2 + 1e-8f));
-                if (coverage <= 0) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
-                const float s = std::clamp ((f.a-1)*192.f,0.f,4095.f);
-                const auto index = (size_t)s;
-                const float height = logScale[index]+(s-(float)index)*(logScale[index+1]-logScale[index]);
-                const float nz2 = height*f.n;
-                const float norm = 1.f / (normal2+nz2+1e-10f);
-                const float z = 2 * std::sqrt (nz2) * norm;
-                const float X = f.u*z, Y = -f.v*z, Z = nz2*norm*2-1;
-                const float t = Y + tilt*X + cycle*sine (5*X+2*Z+refPhase) + .08f*sine (5*Z-2*Y+tau*.25f);
-                RGB colour = mat.ramp[(size_t)(1024*sat (.5f+.49f*t)+.5f)];
-                const float rim = 1-std::sqrt (nz2*norm);
-                const float hot = pow18 (sat (.43f*X+.79f*Y+.44f*Z));
-                const float strip = pow18 (sat (1-1.6f*std::abs (X-.36f*Y+.35f*Z+.19f))) * sat (Z+.3f);
-                const float sweep = pow18 (sat (1-2.1f*std::abs (X+beam-.28f*Y)));
-                if (finish == 3)
-                {
-                    const float line = pow18 (sat (1-.69f*std::abs (t+.104f)));
-                    colour = colour*.18f + mat.rim*(.075f*hot+.64f*line+.22f*rim);
-                }
-                else if (finish == 4)
-                {
-                    const int phase = (int) (256*(.64f*Z+.19f*X+.25f*Y+.11f*refPhase));
-                    const auto film = mat.film[(size_t)(phase & 255)];
-                    colour = colour*.57f + film*(.28f+.0012f*(colour.r+colour.g+colour.b));
-                }
-                else if (finish == 5)
-                {
-                    const float diffuse = sat (.52f+.18f*Y-.14f*X+.33f*Z);
-                    colour = RGB::mix (mat.rim,mat.white,diffuse)*(.52f+.41f*diffuse)
-                           + colour*.13f + mat.neon*(.18f*rim);
-                }
-                const RGB metal = colour*(.58f+.42f*sat (Z*3+.6f)) + mat.rim*(rim*rim*rim*mat.rimPower)
-                                + mat.white*((hot*hot*hot + strip*.83f)*mat.sheen) + mat.neon*(sweep*highlight);
-                write (i,j, transparent ? metal : RGB::mix (bg,metal,coverage), transparent ? coverage : 1.f);
             }
-        }
+        });
     }
 };
 }
 
-// JUCE adapter. Paint only performs bounded CPU work in a reusable software
-// surface. GL compositing and native pop-outs share the same rendered frame.
+// The GL and software paths share the same material and motion state.
 namespace liquid_chrome
 {
 static juce::Colour juceColour (RGB c) noexcept
@@ -1129,6 +1142,8 @@ struct Splash final : ToyActor
 };
 }
 
+#include "LiquidChromeGL.inl"
+
 struct LiquidChromeModule::Scene
 {
     liquid_chrome::Material material;
@@ -1145,6 +1160,111 @@ struct LiquidChromeModule::Scene
     float elapsed = 1;
     int cachedFinish = -1, cachedMap = -1, sculpture = -1;
     juce::uint32 appearance = 0;
+
+    std::unique_ptr<juce::OpenGLGraphicsContextCustomShader> shader;
+    int frameWidth = 0, frameHeight = 0;
+    bool glFrame = false;
+
+    bool drawGl (LiquidChromeModule& owner, juce::Graphics& graphics, juce::Rectangle<int> canvas,
+                 int width, int height, float dpi, int activeDrops)
+    {
+        using namespace liquid_chrome;
+        using namespace juce::gl;
+        auto* context = juce::OpenGLContext::getCurrentContext();
+        if (! context || owner.isSoftwarePaintTarget() || quality == 0 || ! context->areShadersAvailable())
+            return false;
+        auto* host = context->getTargetComponent();
+        if (! host || (host != &owner && ! host->isParentOf (&owner))) return false;
+        auto& gc = graphics.getInternalContext();
+        // A thumbnail or export can be painted on the GL thread but into a
+        // software Image. The target itself must support the shader.
+        auto imageType = gc.getPreferredImageTypeForTemporaryImages();
+        if (! dynamic_cast<juce::OpenGLImageType*> (imageType.get())) return false;
+
+        auto& table = LightTable::get (*context);
+        if (table.failed) return false;
+        if (! shader) shader = std::make_unique<juce::OpenGLGraphicsContextCustomShader> (chromeFragment);
+        if (! shader->getProgram (gc))
+        {
+            table.failed = true; // retry when the host creates a new context
+            return false;
+        }
+
+        const auto top = host->getLocalPoint (&owner, canvas.getTopLeft().toFloat()) * dpi;
+        shown = motion;
+        shape.layout (width,height,shown,activeDrops,zoom,stretch,mode,petals,angle*tau/360.f,sculpture);
+        GLint oldUnit = GL_TEXTURE0, oldTexture = 0, oldAlignment = 4;
+        bool enableBlend = false;
+        GLint blend[4] {};
+        shader->onShaderActivated = [&] (juce::OpenGLShaderProgram& program)
+        {
+            // JUCE has flushed all pending quads at this point. Use a separate
+            // texture unit and leave the compositor's bindings untouched.
+            glGetIntegerv (GL_ACTIVE_TEXTURE, &oldUnit);
+            glActiveTexture (GL_TEXTURE3);
+            glGetIntegerv (GL_TEXTURE_BINDING_2D, &oldTexture);
+            glGetIntegerv (GL_UNPACK_ALIGNMENT, &oldAlignment);
+            table.bind (material);
+            program.setUniform ("spectrum", 3);
+            enableBlend = ! glIsEnabled (GL_BLEND);
+            if (enableBlend)
+            {
+                glGetIntegerv (GL_BLEND_SRC_RGB,&blend[0]);
+                glGetIntegerv (GL_BLEND_DST_RGB,&blend[1]);
+                glGetIntegerv (GL_BLEND_SRC_ALPHA,&blend[2]);
+                glGetIntegerv (GL_BLEND_DST_ALPHA,&blend[3]);
+                glEnable (GL_BLEND);
+                glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            }
+            program.setUniform ("fine",quality == 2 ? 1 : 0);
+            program.setUniform ("origin",top.x,top.y,(float)width,(float)height);
+            program.setUniform ("surface",shape.mx,shape.my,1.f/shape.scale,shape.tilt);
+            program.setUniform ("ranges",shape.count,shape.ringStart,shape.ringEnd,shape.rotated ? 1 : 0);
+            std::array<float,maxStamps*4> balls;
+            std::array<float,maxStamps> depths;
+            for (int i=0; i<shape.count; ++i)
+            {
+                const auto& ball = shape.balls[(size_t)i];
+                auto* k = balls.data()+4*i;
+                k[0] = ball.x; k[1] = ball.y; k[2] = 1.f/ball.rx; k[3] = 1.f/ball.ry;
+                depths[(size_t)i] = 1.f/(ball.radius*ball.radius);
+            }
+            glUniform4fv (program.getUniformIDFromName ("kernels[0]"),shape.count,balls.data());
+            program.setUniform ("depths[0]",depths.data(),shape.count);
+            program.setUniform ("lighting",
+                                .75f*shown.pressure + .25f*std::sin (shown.phase) + .32f*shown.sparkle,
+                                material.lightTilt + shown.pan*.16f,
+                                .59f - .48f*shown.sparkle + .18f*std::sin (shown.phase*2.f)*shown.level,
+                                (.12f+.74f*shown.sparkle+.28f*shown.level)*shine);
+            program.setUniform ("finish",(float)finish,material.rimPower,material.sheen,transparent ? 1.f : 0.f);
+            auto set = [&] (const char* name, RGB c) { program.setUniform (name,c.r/255,c.g/255,c.b/255); };
+            set ("sky",material.sky);
+            set ("haze",material.haze);
+            set ("rimLight",material.rim);
+            set ("whiteLight",material.white);
+            set ("neon",material.neon);
+            const auto star = (material.ramp[648]*.48f+material.rim*.17f)*(1.f/255);
+            const float density = stars && ! transparent && width>135 && height>85
+                                ? std::min (1.f/1300,220.f/width/height) : 0.f;
+            program.setUniform ("stars",star.r,star.g,star.b,density);
+            const Flow flow (gesture);
+            program.setUniform ("gesture",gesture.x,gesture.y,gesture.dx,gesture.dy);
+            program.setUniform ("flow",flow.step.x,flow.step.y,gesture.moving() ? (float)flow.steps : 0.f,flow.b);
+            program.setUniform ("wave",(1-gesture.waveAge)*gesture.waveAmount,.04f+gesture.waveAge*1.95f);
+        };
+        graphics.setColour (juce::Colours::white);
+        shader->fillRect (gc,canvas);
+        shader->onShaderActivated = {};
+        if (enableBlend)
+        {
+            glDisable (GL_BLEND);
+            glBlendFuncSeparate ((GLenum)blend[0],(GLenum)blend[1],(GLenum)blend[2],(GLenum)blend[3]);
+        }
+        glPixelStorei (GL_UNPACK_ALIGNMENT,oldAlignment);
+        glBindTexture (GL_TEXTURE_2D,(GLuint)oldTexture);
+        glActiveTexture ((GLenum)oldUnit);
+        return true;
+    }
 
     void rasterise (int width, int height, int activeDrops)
     {
@@ -1211,8 +1331,8 @@ juce::Point<float> LiquidChromeModule::surfacePoint (juce::Point<float> p) const
     const auto& s = *scene;
     const auto& shape = s.shape;
     const int w = std::max (1,canvas.getWidth()), h = std::max (1,canvas.getHeight());
-    const float x = (p.x-canvas.getX())*(s.image.isValid() ? s.image.getWidth() : w)/w;
-    const float y = (p.y-canvas.getY())*(s.image.isValid() ? s.image.getHeight() : h)/h;
+    const float x = (p.x-canvas.getX())*(s.frameWidth > 0 ? s.frameWidth : w)/w;
+    const float y = (p.y-canvas.getY())*(s.frameHeight > 0 ? s.frameHeight : h)/h;
     return { (x-shape.mx)/shape.scale,(y-shape.my)/shape.scale };
 }
 
@@ -1270,7 +1390,7 @@ void LiquidChromeModule::startRipple (juce::Point<float> pos, bool held)
 {
     auto& s = *scene;
     if (s.ripple<=0 && s.pull<=0) return;
-    if (! s.image.isValid())
+    if (! s.frameWidth)
     {
         auto canvas = getContentBounds().reduced (PinkXP::shouldHideModuleBackplate() ? 0 : 2);
         if (canvas.isEmpty()) return;
@@ -1388,23 +1508,54 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
     const auto canvas = hide ? area : area.reduced (2);
     if (! g.reduceClipRegion (canvas)) return;
     const int w = canvas.getWidth(), h = canvas.getHeight();
-    // Respect the panel aspect ratio while capping high-DPI and full-screen
-    // work. No software surface is allocated at physical monitor resolution.
-    const float budget = s.quality == 0 ? 61700.f : s.quality == 1 ? 168000.f : 355000.f;
-    const float scale = std::min ({ 1.f, std::sqrt (budget/((float)w*h)), 1280.f / std::max (w,h) });
-    const int iw = std::max (1,juce::roundToInt (scale*w)), ih = std::max (1,juce::roundToInt (scale*h));
+    const float dpi = juce::jlimit (1.f,4.f,g.getInternalContext().getPhysicalPixelScaleFactor());
+    int iw = juce::roundToInt (dpi*w), ih = juce::roundToInt (dpi*h);
     const int drops = std::min (w,h) < 100 || std::max (w,h) < 174 ? 0 : s.droplets;
-    if (s.dirty || s.image.getWidth()!=iw || s.image.getHeight()!=ih || s.shape.dropsUsed!=drops)
-        s.rasterise (iw,ih,drops);
-    if (! s.image.isValid()) return;
-    g.setOpacity (1);
-    if (iw == w && ih == h)
-        g.drawImageAt (s.image,canvas.getX(),canvas.getY());
+    if (s.drawGl (*this,g,canvas,iw,ih,dpi,drops))
+    {
+        if (! s.glFrame) s.renderer.rows.scaled = {};
+        s.glFrame = true;
+        s.dirty = false;
+    }
     else
     {
-        g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
-        g.drawImage (s.image,canvas.toFloat(),juce::RectanglePlacement::stretchToFit);
+        // Native pop-outs, offline exports and unsupported drivers retain
+        // their own bounded raster, never a GPU image or a synchronous readback.
+        const auto targetW = iw, targetH = ih;
+        const bool parallel = juce::SystemStats::getNumCpus() >= 6;
+        const float budget = s.quality == 0 ? 61700.f
+                           : s.quality == 1 ? (parallel ? 720000.f : 275000.f)
+                                            : (parallel ? 1600000.f : 560000.f);
+        const float scale = std::min ({ dpi, std::sqrt (budget/((float)w*h)), 2048.f/std::max(w,h) });
+        iw = std::max (1,juce::roundToInt (scale*w));
+        ih = std::max (1,juce::roundToInt (scale*h));
+        const bool redraw = s.glFrame || s.dirty || s.image.getWidth()!=iw || s.image.getHeight()!=ih || s.shape.dropsUsed!=drops;
+        if (redraw)
+            s.rasterise (iw,ih,drops);
+        s.glFrame = false;
+        if (! s.image.isValid()) return;
+        g.setOpacity (1);
+        auto& rows = s.renderer.rows;
+        const bool exact = iw == targetW && ih == targetH;
+        const bool useScale = ! exact && s.quality != 0 && (int64_t)targetW*targetH <= 9000000
+                              && dynamic_cast<juce::LowLevelGraphicsSoftwareRenderer*> (&g.getInternalContext());
+        if (useScale) rows.scale (s.image,targetW,targetH,redraw,s.transparent);
+        else rows.scaled = {};
+        if (exact || rows.scaled.isValid())
+        {
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            g.drawImageTransformed (exact ? s.image : rows.scaled,
+                                    juce::AffineTransform::scale (1.f/dpi)
+                                    .translated ((float)canvas.getX(),(float)canvas.getY()));
+        }
+        else
+        {
+            g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+            g.drawImage (s.image,canvas.toFloat(),juce::RectanglePlacement::stretchToFit);
+        }
     }
+    s.frameWidth = iw;
+    s.frameHeight = ih;
     if (s.glints && s.shown.sparkle > .045f && std::min (w,h) >= 100)
     {
         const auto& shape = s.shape;
@@ -1457,7 +1608,7 @@ void LiquidChromeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (D::toggle ("lcFlares","Star glints").in ("Display"));
     out.push_back (D::toggle ("lcSky","Star field").in ("Display"));
     out.push_back (D::choice ("lcDetail","Surface detail", { "Power saver","Balanced","Fine detail" },
-                              "Limits the rendering resolution independently of the window size.").in ("Display"));
+                              "Power saver limits resolution. Balanced renders at display resolution on supported GPUs. Fine detail also smooths reflections.").in ("Display"));
     out.push_back (D::slider ("lcRipple","Ripple strength",0,2,.05,"x",
                               "Click to send a ripple across the surface, even when the music stops.").in ("Interact"));
     out.push_back (D::slider ("lcPull","Drag stretch",0,2,.05,"x",

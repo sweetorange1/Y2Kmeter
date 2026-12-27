@@ -349,14 +349,21 @@ void testVerticalFramePresetsAndPackages()
         const bool loadedOk = wrotePkg && loadPackageFromDirectory (pkgDir, loaded, err);
         const auto diskManifestText = pkgDir.getChildFile ("manifest.json").loadFileAsString();
         const auto diskPayloadText  = pkgDir.getChildFile ("payload.xml").loadFileAsString();
+        bool sameStyles = loaded.layoutTree.getNumChildren() == (int) meta.tiles.size();
+        for (int n = 0; sameStyles && n < loaded.layoutTree.getNumChildren(); ++n)
+        {
+            const auto state = loaded.layoutTree.getChild (n).getChildWithName ("state");
+            sameStyles = (bool) state.getProperty ("themeExclusive", false) == meta.tiles[(size_t) n].themeExclusive;
+        }
         check (loadedOk
+               && sameStyles
                && loaded.title == pkg.title
                && loaded.theme.backdropHint == pkg.theme.backdropHint
                && loaded.chromeHidden == pkg.chromeHidden
                && loaded.layoutTree.isValid()
                && ! diskManifestText.containsIgnoreCase ("ctrl+shift+o")
                && ! diskPayloadText.containsIgnoreCase ("ctrl+shift+o"),
-               tag + "Schema v1 package round-trip preserves layout, backdropHint & chromeHidden",
+               tag + "Schema v1 package round-trip preserves layout, themed styles, backdropHint & chromeHidden",
                err);
     }
 
@@ -1034,10 +1041,16 @@ void testPresetAccordionRealDesktopPeerClicks()
         const auto& choices = menu.getState().groups[1].items;
         const bool clicked = sendRealDesktopPeerClick (menu, menu.getPresetItemBoundsForTest (1, 0).getCentre());
         pumpWin32MessagesForTest (8);
+        // The expanded list now grows *up* into available space. The lower
+        // edge next to the button must stay fixed, including at noninteger DPI.
+        const auto room = original.getY() - userArea.getY() - 4;
+        const bool grew = room <= 1 || before.getHeight() >= original.getHeight()
+                          + juce::jmin (room - 1, PinkXP::ui (56));
         check (clicked && menu.isDismissed() && ! menu.isOnDesktop()
                && ws->getActiveLayoutPresetId() == choices[0].id && ws->isPresetRestoreBannerVisible()
-               && before.getPosition() == original.getPosition() && userArea.contains (before),
-               "T5.7 Upward menu stays anchored until selection, then closes before layout change");
+               && grew && before.getX() == original.getX()
+               && std::abs (before.getBottom() - original.getBottom()) <= 1 && userArea.contains (before),
+               "T5.7 Upward menu grows above its fixed button edge and closes before layout change");
 
         auto* banner = ws->findChildWithID ("layout-restore-banner");
         auto* prev = dynamic_cast<juce::Button*> (banner ? banner->findChildWithID ("layout-previous") : nullptr);
@@ -1286,8 +1299,29 @@ void testPresetAccordionRealDesktopPeerClicks()
                     scopes    += type == ModuleType::oscilloscope ? 1 : 0;
                 }
         }
-        check (workspace && workspace->getNumModules() == 23 && players == 0 && utilities == 2 && scopes == 3,
+        check (workspace && workspace->getNumModules() == 25 && players == 0 && utilities == 2 && scopes == 3,
                "T5.12 Plugin test bench replaces the standalone player with a clock");
+        int tempos = 0, clocks = 0, stopwatches = 0;
+        players = 0;
+        if (workspace != nullptr)
+        {
+            workspace->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::fullAllInOne);
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+                if (auto* m = workspace->getModule (i))
+                {
+                    const auto type = m->getModuleType();
+                    players += type == ModuleType::winampPlayer ? 1 : 0;
+                    tempos += type == ModuleType::tempoKey ? 1 : 0;
+                    if (type == ModuleType::utility)
+                    {
+                        clocks += m->getParamValue ("tool") == 5.0 ? 1 : 0;
+                        stopwatches += m->getParamValue ("tool") == 2.0 ? 1 : 0;
+                    }
+                }
+        }
+        check (workspace && workspace->getNumModules() == 23 && players == 0 && tempos == 1
+               && clocks == 1 && stopwatches == 1,
+               "T5.13 Plugin all-in-one uses a stopwatch alongside its existing clock and tempo display");
     }
 }
 

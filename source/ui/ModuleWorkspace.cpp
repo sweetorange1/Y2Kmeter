@@ -5,6 +5,7 @@
 #include "source/ui/PopupChrome.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/CanvasAddPlacement.h"
+#include "source/ui/CanvasFillPlan.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Paper.h"
@@ -669,7 +670,7 @@ class ModuleWorkspace::PresetRestoreBanner final : public juce::Component
     };
 
 public:
-    enum class Mode { restorePrePreset, restoreStyle, importShortCode };
+    enum class Mode { restorePrePreset, restoreStyle, importShortCode, undoCanvas };
 
     explicit PresetRestoreBanner (ModuleWorkspace& owner) : owner_ (owner)
     {
@@ -799,6 +800,7 @@ public:
     Mode getMode() const noexcept { return mode_; }
     bool isStyle() const noexcept { return mode_ == Mode::restoreStyle; }
     bool isPrompt() const noexcept { return mode_ == Mode::importShortCode; }
+    bool isCanvasUndo() const noexcept { return mode_ == Mode::undoCanvas; }
 
     bool canStepLayout() const noexcept
     {
@@ -895,6 +897,7 @@ public:
 private:
     const char* restoreLabel() const
     {
+        if (isCanvasUndo()) return "Undo";
         return isPrompt() ? "Apply Now" : isStyle() ? "Restore style and colors" : "Restore Previous Layout";
     }
     static void fitText (juce::Graphics& g, Rect rc, juce::String s, juce::Font font,
@@ -1131,6 +1134,10 @@ private:
             if (mode == Mode::importShortCode)
             {
                 if (owner.onApplyShortCodeBannerClicked) owner.onApplyShortCodeBannerClicked (token);
+            }
+            else if (mode == Mode::undoCanvas)
+            {
+                if (owner.canUndoCanvasCommand()) owner.undo();
             }
             else if (owner.onRestorePrePresetLayoutClicked)
                 owner.onRestorePrePresetLayoutClicked();
@@ -6518,6 +6525,124 @@ void ModuleWorkspace::launchLoadPresetChooser()
     });
 }
 
+bool ModuleWorkspace::canUndoCanvasCommand() const
+{
+    return ! undoStack_.empty() && undoStack_.back().canvasCommand && ! wheelResizeUndoPending_
+        && ! isLayoutLocked() && ! minimalMode_ && ! appearancePreview_
+        && (! canReplaceCanvas || canReplaceCanvas());
+}
+
+bool ModuleWorkspace::replaceCanvasModules (bool randomFill, juce::Random& rng)
+{
+    using T = ModuleType;
+    if (isLayoutLocked() || minimalMode_ || availableTypes.size() <= 1 || appearancePreview_
+        || (canReplaceCanvas && ! canReplaceCanvas()))
+        return false;
+
+    // Stage the entire new layout before touching the current one. This keeps
+    // a failed factory or an unusually narrow host from leaving a partial desk.
+    std::vector<std::unique_ptr<ModulePanel>> next;
+    if (randomFill)
+    {
+        const auto cells = y2k::canvas::fillPlan (getCanvasArea(), rng);
+        if (! factory || cells.empty()) return false;
+        const y2k::ui::ModuleStickyBackup::ScopedWriteSuppress stickyGuard;
+        // No automatic players, recorder, single-instance GL engine, or
+        // user-authored text. Put a visual in the large cell and alternate
+        // precise readouts with histories and spatial displays elsewhere.
+        enum Role { lead, reading, history, spatial };
+        struct Instrument { T type; Role role; float aspect; };
+        constexpr Instrument pool[] {
+            { T::liquidChrome, lead, 1.55f }, { T::stereoSpeakers, lead, 1.75f },
+            { T::visualStage, lead, 1.15f }, { T::spectrogram3d, lead, 1.6f },
+            { T::spectrogram, history, 2.15f }, { T::waveform, history, 2.9f },
+            { T::wovenScope, history, 2.5f }, { T::spectrum, history, 1.8f },
+            { T::oscilloscope, history, 2.f }, { T::stereoMap, spatial, 1.7f },
+            { T::phase, spatial, 1.f }, { T::stereoField, spatial, 1.5f },
+            { T::harmonicRoll, spatial, 1.65f }, { T::vuMeter, reading, 1.55f },
+            { T::tempoKey, reading, 1.5f }, { T::dynamics, reading, 1.25f },
+            { T::loudness, reading, 1.f }, { T::systemMonitor, reading, 1.5f },
+            { T::utility, reading, 1.7f }
+        };
+        std::vector<T> used;
+        const auto start = rng.nextInt (3);
+        for (const auto& cell : cells)
+        {
+            const int i = (int) next.size();
+            const Role desired = i == 0 ? lead : i == 1 ? reading
+                                 : static_cast<Role> (1 + (start + i) % 3);
+            const float aspect = (float) cell.getWidth() / (float) cell.getHeight();
+            std::vector<std::pair<float, T>> candidates;
+            for (const auto& item : pool)
+            {
+                if (! canAddType (item.type) || std::find (used.begin(), used.end(), item.type) != used.end())
+                    continue;
+                const bool compact = cell.getWidth() < 172 || cell.getHeight() < 115;
+                const float penalty = compact && (item.role == lead || item.type == T::systemMonitor
+                    || item.type == T::harmonicRoll || item.type == T::tempoKey) ? 2.5f : 0.f;
+                const float score = rng.nextFloat() + (item.role == desired ? .93f : 0.f)
+                                  - std::abs (std::log (aspect / item.aspect)) * .85f - penalty;
+                candidates.emplace_back (score, item.type);
+            }
+            std::sort (candidates.rbegin(), candidates.rend());
+            for (const auto& entry : candidates)
+            {
+                auto panel = factory (entry.second);
+                if (! panel || panel->getMinWidth() > cell.getWidth() || panel->getMinHeight() > cell.getHeight())
+                    continue;
+                panel->captureFactoryParamDefaultsIfNeeded();
+                if (entry.second == T::utility) panel->setParamValue ("tool", 5); // clock
+                panel->randomiseBaseStyle (rng, i == 0 || (i > 1 && rng.nextInt (100) < 40));
+                panel->setBounds (cell);
+                next.push_back (std::move (panel));
+                used.push_back (entry.second);
+                break;
+            }
+            if (next.size() == (size_t) i) return false;
+        }
+    }
+    else if (std::none_of (modules.begin(), modules.end(), [] (const ModulePanel* m)
+             { return m->getModuleType() != T::virtuPet; }))
+        return false;
+
+    const auto title = y2k::tr (randomFill ? "Random Fill" : "Clear All Modules");
+    clearStatusToast();
+    discardStyleVisit();
+    {
+        ScopedUndoTransaction transaction (*this, title);
+        const juce::ScopedValueSetter<bool> mute (suspendNotifications, true);
+        pendingPreChangeTree_ = juce::ValueTree();
+        clearPureMeterStretchBackup();
+        invalidateResizeReference();
+        maximizedPanel = nullptr;
+        maximizedRestoreBounds = {};
+        maximizedAppliedSize = {};
+        maximizedCanvasSize = {};
+        for (int i = modules.size(); --i >= 0;)
+        {
+            auto* panel = modules.getUnchecked (i);
+            if (panel->getModuleType() == T::virtuPet) continue;
+            panel->setControlPanelOpen (false);
+            modules.remove (i);
+        }
+        for (auto& panel : next)
+            addModule (std::move (panel), false);
+        captureResizeReference();
+        setActiveLayoutPresetId (-1);
+    }
+    if (onCanvasReplaced) onCanvasReplaced();
+    notifyLayoutChanged();
+    flushPendingLayoutChange();
+    if (! undoStack_.empty() && undoStack_.back().description == title)
+    {
+        undoStack_.back().canvasCommand = true;
+        ensureRestoreBanner().setContent (PresetRestoreBanner::Mode::undoCanvas, title, {});
+        presentRestoreBanner (8500);
+    }
+    repaint();
+    return true;
+}
+
 void ModuleWorkspace::handlePresetAccordionAction (int id)
 {
     if (id <= 0)
@@ -6536,6 +6661,13 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
 
             switch (id)
             {
+                case kPresetActionFillCanvas:
+                case kPresetActionClearCanvas:
+                    safe->replaceCanvasModules (id == kPresetActionFillCanvas, juce::Random::getSystemRandom());
+                    break;
+                case kPresetActionUndoCanvas:
+                    if (safe->canUndoCanvasCommand()) safe->undo();
+                    break;
                 case kPresetActionAddModule:
                     if (! safe->isLayoutLocked() && ! safe->minimalMode_)
                         safe->showAddMenu (safe->layoutPresetBox.getScreenBounds().getCentre());
@@ -6675,6 +6807,24 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
 
     st.utilityItems.push_back ({ kPresetActionAddModule, y2k::tr ("Add Module"), false,
         ! isLayoutLocked() && ! minimalMode_, Icon::addModule });
+    if (availableTypes.size() > 1)
+    {
+        const bool editable = ! isLayoutLocked() && ! minimalMode_ && ! appearancePreview_
+                           && (! canReplaceCanvas || canReplaceCanvas());
+        const auto canvas = getCanvasArea();
+        const bool nonEmpty = std::any_of (modules.begin(), modules.end(), [] (const ModulePanel* m)
+        {
+            return m->getModuleType() != ModuleType::virtuPet;
+        });
+        st.utilityItems.push_back ({ kPresetActionFillCanvas, y2k::tr ("Random Fill"), false,
+                                     editable && factory != nullptr && canvas.getWidth() >= 64 && canvas.getHeight() >= 64,
+                                     Icon::fillCanvas, "shuffle random" });
+        st.utilityItems.push_back ({ kPresetActionClearCanvas, y2k::tr ("Clear All Modules"), false,
+                                     editable && nonEmpty, Icon::clearCanvas, "clear empty" });
+        if (canUndoCanvasCommand())
+            st.utilityItems.push_back ({ kPresetActionUndoCanvas, y2k::tr ("Undo") + "  " + undoStack_.back().description,
+                                         false, true, Icon::restorePrevious });
+    }
     if (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout() && onRestorePrePresetLayoutClicked)
     {
         st.utilityItems.push_back ({ kPresetActionRestorePrePreset, y2k::tr ("Restore Pre-Preset Layout"), false, true, Icon::restorePrevious });
@@ -10382,6 +10532,7 @@ void ModuleWorkspace::endAppearancePreview (bool commit)
     entry.description = "Appearance";
     entry.structural = moved;
     entry.timestampMs = juce::Time::getMillisecondCounter();
+    if (presetRestoreBanner_ && presetRestoreBanner_->isCanvasUndo()) hidePresetRestoreBanner();
     undoStack_.push_back (std::move (entry));
     if (undoStack_.size() > kMaxUndoSteps) undoStack_.erase (undoStack_.begin());
     redoStack_.clear();
@@ -10525,6 +10676,7 @@ void ModuleWorkspace::recordUndoStep (const juce::ValueTree& before,
     entry.timestampMs       = nowMs;
     entry.structural        = structural;
 
+    if (presetRestoreBanner_ && presetRestoreBanner_->isCanvasUndo()) hidePresetRestoreBanner();
     undoStack_.push_back (std::move (entry));
     if (undoStack_.size() > kMaxUndoSteps)
         undoStack_.erase (undoStack_.begin());
@@ -10855,6 +11007,7 @@ bool ModuleWorkspace::undo()
     }
 
     UndoEntry entry = std::move (undoStack_.back());
+    if (presetRestoreBanner_ && presetRestoreBanner_->isCanvasUndo()) hidePresetRestoreBanner();
     undoStack_.pop_back();
 
     // 先恢复宿主主窗口尺寸/位置/约束（如切换布局预设前），再恢复模块坐标，避免旧模块被新窗口尺寸误夹紧

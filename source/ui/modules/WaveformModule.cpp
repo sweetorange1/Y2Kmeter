@@ -1289,17 +1289,18 @@ void WaveformModule::layoutContent(juce::Rectangle<int> contentBounds)
     // 画布宽度变化（含首次布局）时重建列缓冲 —— 列数严格 = 画布内部宽
     // 窗口边界实时拖拽缩放期：已有有效缓冲时延后到松手一次性重建，由 GPU 线性拉伸现有环形纹理，
     // 消除每像素分配 vector + 清零并重光栅化全列（10万+ 像素）与冲毁历史波形的问题。
-    auto canvas = getCanvasBounds (contentBounds).reduced (4);
-    const int newW = juce::jmax (1, canvas.getWidth());
-    const int newH = juce::jmax (1, canvas.getHeight());
+    const auto canvas = getCanvasBounds (contentBounds).reduced (4);
+    // A collapsed or not-yet-placed module has no drawable history. Keep any
+    // previous samples and let the first real bounds allocate the buffer.
+    if (canvas.isEmpty()) return;
     const bool deferHeavyResize = PinkXP::isInteractiveWindowResizeActive()
-                                  && cachedCanvasWidth > 0
+                                  && cachedCanvasWidth > 1
                                   && ! columnHistory.empty()
-                                  && ringW_ > 0 && ringH_ > 0;
+                                  && ringW_ > 1 && ringH_ > 1;
     if (! deferHeavyResize)
     {
-        rebuildColumnBuffer (newW);
-        ensureRingSurface (newW, newH);
+        rebuildColumnBuffer (canvas.getWidth());
+        ensureRingSurface (canvas.getWidth(), canvas.getHeight());
     }
 
     // 几何变化 → 立即重建 GL 快照（尺寸守卫防 layout 风暴）

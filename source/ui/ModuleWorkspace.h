@@ -298,6 +298,8 @@ public:
     // unchanged so old layouts and the rest of the parameter set keep their meaning.
     bool isThemeExclusive() const noexcept { return themeExclusive_; }
     void setThemeExclusive (bool enabled);
+    // Layout generation owns undo. Change only the primary style, leaving metering and user data alone.
+    void randomiseBaseStyle (juce::Random& rng, bool exclusive);
     virtual void themeExclusiveChanged() {}
     juce::String getModuleId()   const noexcept { return moduleId; }
     void setModuleId(const juce::String& id) { moduleId = id; }
@@ -1039,6 +1041,10 @@ public:
     //   · 用于布局预设切换：先清空再由外部重新填充。
     //   · 不触发 onLayoutChanged 回调，避免中间态把"空布局"写回 Processor。
     void clearAllModules();
+    // Canvas-only commands leave floating windows, the pet and stickers alone.
+    bool replaceCanvasModules (bool randomFill, juce::Random& rng);
+    std::function<bool()> canReplaceCanvas;
+    std::function<void()> onCanvasReplaced;
 
     void autoLayout();
     void resolveCanvasRowOverlaps (bool forceAllRows = false);
@@ -2101,6 +2107,10 @@ private:
     static constexpr int kPresetActionPasteShortCode   = 1012;
     static constexpr int kPresetActionAddModule        = 1013;
     static constexpr int kPresetActionTitleBackdrop    = 1014;
+    static constexpr int kPresetActionFillCanvas       = 1015;
+    static constexpr int kPresetActionClearCanvas      = 1016;
+    static constexpr int kPresetActionUndoCanvas       = 1017;
+    bool canUndoCanvasCommand() const;
     static constexpr int kPresetActionBackdropNormal       = 1020;
     static constexpr int kPresetActionBackdropGreenScreen  = 1021;
     static constexpr int kPresetActionBackdropTransparent  = 1022;
@@ -2327,6 +2337,7 @@ private:
         juce::String    targetFocusHint;  // 选项/子面板定位提示（如 "drawer:..."、"effects"、"workspace:inputGain"）
         juce::uint32    timestampMs = 0;
         bool            structural  = true;
+        bool            canvasCommand = false;
     };
 
     static constexpr size_t kMaxUndoSteps = 64;

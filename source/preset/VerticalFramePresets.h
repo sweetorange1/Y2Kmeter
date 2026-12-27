@@ -35,7 +35,9 @@ enum class VerticalFramePresetId : int
     milkdropShortsStage = 4
 };
 
-struct VerticalFrameTileSpec
+// The menu preview, live layout and exported official frames share one tile.
+// Exclusive mode is independent of a module's underlying display-mode enum.
+struct LayoutTileSpec
 {
     ModuleType type = ModuleType::spectrum;
     float      x0   = 0.0f;
@@ -47,7 +49,17 @@ struct VerticalFrameTileSpec
     const char* k2 = nullptr; double v2 = 0.0;
     const char* k3 = nullptr; double v3 = 0.0;
     const char* k4 = nullptr; double v4 = 0.0;
+    const char* k5 = nullptr; double v5 = 0.0;
+    bool themeExclusive = false;
 };
+
+constexpr LayoutTileSpec themed (LayoutTileSpec tile) noexcept
+{
+    tile.themeExclusive = true;
+    return tile;
+}
+
+using VerticalFrameTileSpec = LayoutTileSpec;
 
 struct VerticalFramePresetMeta
 {

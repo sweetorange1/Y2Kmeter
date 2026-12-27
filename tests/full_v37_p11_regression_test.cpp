@@ -31,6 +31,8 @@
 #include <Y2KmeterAssets.h>
 #include "source/ui/WinWicImageLoader.h"
 #include "PluginProcessor.h"
+#include <set>
+#include "source/analysis/AnalyserHub.h"
 #include "source/i18n/Localisation.h"
 #include "source/preset/DeskShortCode.h"
 #include "source/preset/Y2KPresetPackage.h"
@@ -53,6 +55,7 @@
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/Paper.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
@@ -235,6 +238,39 @@ void pushSyntheticAudio (Y2KmeterAudioProcessor& proc)
             buf.setSample (1, i, sR);
         }
         proc.processBlock (buf, midi);
+    }
+}
+
+// A newly created offscreen component has no active frame dispatcher. Exercise
+// actual FFT, meters and history buffers before recording a layout for review.
+void primeLayoutCapture (AnalyserHub& hub, ModuleWorkspace& ws, double& time)
+{
+    std::vector<AnalyserHub::FrameListener*> listeners;
+    for (int n = 0; n < ws.getNumModules(); ++n)
+        if (auto* l = dynamic_cast<AnalyserHub::FrameListener*> (ws.getModule (n)))
+            listeners.push_back (l);
+
+    constexpr double tau = juce::MathConstants<double>::twoPi;
+    std::array<float, 800> left {}, right {};
+    for (int tick = 0; tick < 120; ++tick)
+    {
+        for (int i = 0; i < 800; ++i)
+        {
+            const double s = (tick * 800 + i) / 48000.0;
+            const double sweep = std::sin (tau * (140.0 * s + 900.0 * s * s));
+            const double pulse = std::exp (-14.0 * std::fmod (s, .37));
+            const double bass = (.22 + .3 * pulse) * std::sin (tau * 86.0 * s);
+            const double air = pulse * std::sin (tau * 7141.0 * s);
+            left[(size_t) i] = (float) (bass + .26 * sweep + .17 * air);
+            right[(size_t) i] = (float) (.81 * bass + .16 * sweep - .08 * air + .18 * std::sin (tau * 515.0 * s));
+        }
+        hub.pushStereo (left.data(), right.data(), 512, 2);
+        hub.pushStereo (left.data() + 512, right.data() + 512, 288, 2);
+        time += 1.0 / 60.0;
+        hub.dispatchFrameNow (time);
+        if (auto frame = hub.getLatestFrame())
+            for (auto* listener : listeners)
+                listener->onFrame (*frame);
     }
 }
 
@@ -1186,20 +1222,56 @@ void runAllTests (const juce::File& dumpDir)
             setBackdropVisibility (savedVis);
         }
 
+        // Styling a new tile used to seed a one-column texture before its first
+        // setBounds(), which was then stretched across the entire waveform.
+        {
+            WaveformModule history (proc.getAnalyserHub());
+            PinkXP::beginInteractiveWindowResize();
+            history.setThemeExclusive (true);
+            history.setSize (640, 160);
+            const float seconds = history.getDisplaySeconds();
+            history.setSize (800, 160);
+            PinkXP::endInteractiveWindowResize();
+            const bool reused = history.getDisplaySeconds() == seconds;
+            history.setSize (0, 0);
+            const bool collapsed = history.getDisplaySeconds() == seconds;
+            history.setSize (800, 160);
+            check (seconds > 4.f && reused && collapsed && history.getDisplaySeconds() > seconds,
+                   "T3.1n New themed history allocates at full width and only defers a usable resize");
+        }
+
         // Exhaustive audit of ALL standard built-in presets in buildPresetAccordionState()
         applyStyle ("zh-CN", PinkXP::ThemeId::starlight, PinkXP::SkinId::crt);
         const auto accState = ws->buildPresetAccordionState();
         bool visited[102] {};
         int tested = 0;
         bool benchOk = false;
+        static constexpr int lastType = (int) ModuleType::stereoSpeakers;
+        bool themedTypes[lastType + 1] {};
+        bool allInOneOk = false;
+        juce::String styleErrors;
         juce::String geometryErrors;
+        double captureClock = juce::Time::getMillisecondCounterHiRes() * .001;
+        const bool previouslyVisible = ed->isVisible();
+        if (shotPath.isNotEmpty())
+        {
+            ed->setVisible (true); // headless, but onFrame skips hidden ancestors
+            proc.getAnalyserHub().startFrameDispatcher (60);
+        }
         auto audit = [&] (const y2k::ui::PresetAccordionItem& item)
         {
             if (item.id <= 0 || item.id > 101 || visited[item.id]) return;
             visited[item.id] = true;
             ++tested;
             const auto canvas = ws->getCanvasArea();
-            bool types[31] {};
+            bool types[lastType + 1] {};
+            using Layout = ModuleWorkspace::LayoutPreset;
+            const auto layout = (Layout) item.id;
+            if ((layout == Layout::squareAlbumCoverMv && canvas.getWidth() != canvas.getHeight())
+                || (layout == Layout::youtubeTypeBeatMv && canvas.getWidth() * 9 != canvas.getHeight() * 16))
+                geometryErrors << item.id << " wrong capture ratio " << canvas.toString() << " ";
+            int exclusive = 0;
+            int needleChannels = 0;
             int scopes = 0, scopeModes = 0;
             for (int mi = 0; mi < ws->getNumModules(); ++mi)
             {
@@ -1207,7 +1279,22 @@ void runAllTests (const juce::File& dumpDir)
                 if (m == nullptr) continue;
                 const auto kind = m->getModuleType();
                 if (kind == ModuleType::virtuPet) continue;
-                if ((int) kind > 0 && (int) kind <= 30) types[(int) kind] = true;
+                if ((int) kind > 0 && (int) kind <= lastType)
+                {
+                    types[(int) kind] = true;
+                    if (m->isThemeExclusive())
+                    {
+                        ++exclusive;
+                        themedTypes[(int) kind] = true;
+                    }
+                }
+                if (kind == ModuleType::vuMeter && ! m->isThemeExclusive() && m->getParamValue ("meterType") == 0)
+                {
+                    if (m->getParamValue ("channels") == 2) needleChannels |= 1;
+                    if (m->getParamValue ("channels") == 3) needleChannels |= 2;
+                }
+                if (kind == ModuleType::spectrogram && m->isThemeExclusive() && m->getParamValue ("contourMode") != 0)
+                    styleErrors << item.id << " forced contours; ";
                 if (kind == ModuleType::oscilloscope)
                 {
                     const int mode = juce::roundToInt (m->getParamValue ("displayMode"));
@@ -1223,20 +1310,58 @@ void runAllTests (const juce::File& dumpDir)
                         geometryErrors << item.id << "/" << j << "+" << mi << " "
                                        << peer->getBounds().toString() << " vs " << b.toString() << "  ";
             }
-            if (item.id == (int) ModuleWorkspace::LayoutPreset::fullModuleTestBench)
+            if (layout == Layout::fullModuleTestBench || layout == Layout::fullAllInOne)
             {
-                benchOk = scopes == 3 && scopeModes == 7 && ws->getNumModules() == 23
-                       && item.formFactorTag == "FULL" && item.wireframeTiles.size() == 23;
-                for (int i = 1; i <= 30; ++i)
+                bool complete = item.formFactorTag == "FULL"
+                             && (int) item.wireframeTiles.size() == ws->getNumModules();
+                for (int i = 1; i <= lastType; ++i)
                     if (! isRetiredModuleType ((ModuleType) i) && (ModuleType) i != ModuleType::virtuPet)
-                        benchOk &= types[i];
+                        complete &= types[i];
+                if (layout == Layout::fullModuleTestBench)
+                    benchOk = complete && scopes == 3 && scopeModes == 7 && ws->getNumModules() == 25;
+                else
+                    allInOneOk = complete && ws->getNumModules() == 23;
             }
+            if ((layout == Layout::onlyMilkdrop) != (exclusive == 0)
+                || item.searchKeywords.containsIgnoreCase ("theme exclusive") != (exclusive > 0)
+                || (layout == Layout::dualVuShowcase && needleChannels != 3)
+                || (layout == Layout::liquidChromeMastering && ! types[(int) ModuleType::liquidChrome])
+                || (layout == Layout::hiFiRackStack && ! types[(int) ModuleType::stereoSpeakers]))
+                styleErrors << item.id << " wrong style or missing module; ";
             if (shotPath.isNotEmpty())
             {
+                primeLayoutCapture (proc.getAnalyserHub(), *ws, captureClock);
+                auto index = juce::File (shotPath).getChildFile ("layouts.tsv");
+                if (tested == 1) index.replaceWithText ("id\tname\tmodules\texclusive\n");
+                index.appendText (juce::String (item.id) + "\t" + item.label + "\t"
+                                  + juce::String (ws->getNumModules()) + "\t" + juce::String (exclusive) + "\n");
                 ws->setHideRestoreBannerForCapture (true);
                 dumpImage (ed->createComponentSnapshot (ed->getLocalBounds()), "layout-" + juce::String (item.id));
                 ws->setHideRestoreBannerForCapture (false);
             }
+        };
+        const auto previewStyle = [&] (int id)
+        {
+            if (shotPath.isEmpty()) return;
+            using S = PinkXP::SkinId;
+            const S skins[] { S::pixelClassic, S::pinkXP, S::pinkXP, S::chrome, S::chrome, S::modern,
+                              S::glass, S::neon, S::crt, S::blueberryMD, S::midnightVCD, S::dolphinDeck,
+                              S::purikura, S::basementRave, S::flipPhone, S::airPop, S::miniDV, S::redline };
+            int index = (id + 5) % 18;
+            switch (id)
+            {
+                case 37: case 48: index = 8; break;
+                case 46: index = 4; break;
+                case 50: index = 1; break;
+                case 47: case 85: index = 7; break;
+                case 38: case 53: case 59: index = 5; break;
+                case 42: case 20: index = 11; break;
+                case 57: case 54: index = 3; break;
+                case 72: index = 9; break;
+                default: break;
+            }
+            PinkXP::applySkinVariant (skins[index], index == 2 || index == 4 ? 1 : 0);
+            PinkXP::applyMatchingSkinPalette();
         };
         int totalStandardPresets = 0;
         int failedPresets = 0;
@@ -1247,6 +1372,9 @@ void runAllTests (const juce::File& dumpDir)
             for (const auto& item : grp.items)
             {
                 ++totalStandardPresets;
+                previewStyle (item.id);
+                const auto expectedTheme = PinkXP::getCurrentThemeId();
+                const auto expectedSkin = PinkXP::getCurrentSkin();
                 ws->onLayoutPresetChanged ((ModuleWorkspace::LayoutPreset) item.id);
                 audit (item);
                 const bool hasModules = (ws->getNumModules() > 0);
@@ -1255,8 +1383,8 @@ void runAllTests (const juce::File& dumpDir)
                     if (auto* m = ws->getModule (mi); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
                         hasPet = true;
 
-                const bool preservedStyle = (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight)
-                                         && (PinkXP::getCurrentSkin() == PinkXP::SkinId::crt)
+                const bool preservedStyle = (PinkXP::getCurrentThemeId() == expectedTheme)
+                                         && (PinkXP::getCurrentSkin() == expectedSkin)
                                          && (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal);
                 if (! hasModules || hasPet || ! preservedStyle)
                 {
@@ -1278,15 +1406,27 @@ void runAllTests (const juce::File& dumpDir)
                 for (const auto& item : group.items)
                     if (item.id > 0 && item.id <= 101 && ! visited[item.id])
                     {
+                        previewStyle (item.id);
                         ws->onLayoutPresetChanged ((ModuleWorkspace::LayoutPreset) item.id);
                         audit (item);
                     }
         }
         ws->setStickActive (false);
+        if (shotPath.isNotEmpty())
+        {
+            ed->setVisible (previouslyVisible);
+            applyStyle ("zh-CN", PinkXP::ThemeId::starlight, PinkXP::SkinId::crt);
+        }
         check (tested == 101 && geometryErrors.isEmpty(),
                "T3.2a All 101 built-in presets fit without overlapping or off-canvas modules",
                "tested=" + juce::String (tested) + " " + geometryErrors.substring (0, 1200));
-        check (benchOk, "T3.2b Module Test Bench includes 21 current module types and three different oscilloscopes");
+        check (benchOk, "T3.2b Module Test Bench includes 23 dockable module types and three different oscilloscopes");
+        for (int i = 1; i <= lastType; ++i)
+            if (! isRetiredModuleType ((ModuleType) i) && (ModuleType) i != ModuleType::virtuPet && ! themedTypes[i])
+                styleErrors << "No themed example for " << moduleTypeToString ((ModuleType) i) << " ";
+        check (allInOneOk && styleErrors.isEmpty(),
+               "T3.2c All-in-One covers all 23 dockable modules and preset styles preserve named features",
+               styleErrors);
 
         // Verify search finds new doubled presets
         auto countSearchMatches = [&] (const char* q)
@@ -1310,6 +1450,103 @@ void runAllTests (const juce::File& dumpDir)
     }
 
     // ========================================================================
+    // Quick commands replace only the canvas and commit a single undo step.
+    {
+        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+        const auto shotPath = juce::SystemStats::getEnvironmentVariable ("Y2KM_LAYOUT_SCREENSHOTS", {});
+        const auto state = ws->buildPresetAccordionState();
+        using Icon = y2k::ui::PresetAccordionIcon;
+        const auto enabled = [] (const auto& st, Icon icon)
+        {
+            for (const auto& u : st.utilityItems) if (u.icon == icon) return u.enabled;
+            return false;
+        };
+        check (enabled (state, Icon::fillCanvas) && enabled (state, Icon::clearCanvas),
+               "T3.3 Canvas commands available on the normal desk");
+        juce::Random rng (390);
+        ws->resetUndoHistory();
+        const int initial = ws->getNumModules();
+        ws->setLayoutLocked (true);
+        const auto locked = ws->buildPresetAccordionState();
+        check (! enabled (locked, Icon::fillCanvas) && ! enabled (locked, Icon::clearCanvas)
+               && ! ws->replaceCanvasModules (true, rng) && ! ws->replaceCanvasModules (false, rng)
+               && ws->getNumModules() == initial, "T3.4 Layout lock protects both commands");
+        ws->setLayoutLocked (false);
+        check (ws->replaceCanvasModules (false, rng) && ws->getNumModules() == 0
+               && ! enabled (ws->buildPresetAccordionState(), Icon::clearCanvas)
+               && ws->isPresetRestoreBannerVisible()
+               && ws->getUndoDepth() == 1 && ws->undo() && ws->getNumModules() == initial
+               && ws->redo() && ws->getNumModules() == 0 && ws->undo(),
+               "T3.5 Clear / undo / redo / undo");
+        const bool wasVisible = ed->isVisible();
+        if (shotPath.isNotEmpty()) ed->setVisible (true);
+        double clock = juce::Time::getMillisecondCounterHiRes() * .001;
+        bool correct = true;
+        std::set<int> seen;
+        const juce::Point<int> sizes[] { {1120, 680}, {731, 479}, {1543, 214}, {366, 960},
+                                         {1920, 1080}, {1281, 719}, {632, 608}, {968, 560} };
+        for (int i = 0; i < 24; ++i)
+        {
+            const auto size = sizes[i % 8];
+            ed->prepareConstrainerForWindowRestore (size.x, size.y);
+            ed->setSize (size.x, size.y);
+            ed->resized();
+            ws->resetUndoHistory();
+            const int count = ws->getNumModules();
+            const auto canvas = ws->getCanvasArea();
+            bool ok = ws->replaceCanvasModules (true, rng);
+            std::set<int> types;
+            int covered = 0, exclusive = 0;
+            for (int n = 0; n < ws->getNumModules(); ++n)
+            {
+                const auto* m = ws->getModule (n);
+                const auto b = m->getBounds();
+                seen.insert ((int) m->getModuleType());
+                ok &= types.insert ((int) m->getModuleType()).second && canvas.contains (b);
+                for (int j = 0; j < n; ++j)
+                    ok &= ! b.intersects (ws->getModule (j)->getBounds());
+                covered += b.getWidth() * b.getHeight();
+                if (m->isThemeExclusive()) ++exclusive;
+            }
+            ok &= covered == canvas.getWidth() * canvas.getHeight() && exclusive > 0;
+            if (shotPath.isNotEmpty() && i < 8)
+            {
+                ws->setHideRestoreBannerForCapture (true);
+                primeLayoutCapture (proc.getAnalyserHub(), *ws, clock);
+                savePng (ed->createComponentSnapshot (ed->getLocalBounds()),
+                         juce::File (shotPath).getChildFile ("random-" + juce::String (i) + ".png"));
+                ws->setHideRestoreBannerForCapture (false);
+            }
+            const int fillCount = ws->getNumModules();
+            if (i == 0)
+            {
+                const auto menu = ws->buildPresetAccordionState();
+                bool foundUndo = false;
+                for (const auto& u : menu.utilityItems)
+                    foundUndo |= u.enabled && u.icon == Icon::restorePrevious && u.label.contains (y2k::tr ("Random Fill"));
+                ok &= foundUndo;
+            }
+            ok &= ws->getUndoDepth() == 1 && ws->undo() && ws->getNumModules() == count
+                  && ws->redo() && ws->getNumModules() == fillCount;
+            if (! ok) std::cerr << "Fill failure at " << i << " " << canvas.toString() << " count=" << fillCount
+                                << " covered=" << covered << " exclusive=" << exclusive << "\n";
+            correct &= ok;
+        }
+        check (correct && seen.size() >= 15, "T3.6 Random fill is diverse, exact, nonoverlapping and reversible",
+               "types=" + juce::String ((int) seen.size()));
+        if (shotPath.isNotEmpty())
+        {
+            ed->setVisible (wasVisible);
+            auto expanded = state;
+            expanded.toggleGroup (0);
+            y2k::ui::PresetAccordionPopup menu (expanded, [] (int) {});
+            const auto ideal = menu.computeIdealSize();
+            savePng (paintOffscreen (menu, ideal.x, ideal.y, PinkXP::face),
+                     juce::File (shotPath).getChildFile ("preset-menu.png"));
+        }
+        ws->resetUndoHistory();
+    }
+
     // T4: Overlay Visible Elements 6-Checkbox Matrix (Predicates + Pixel Diff)
     // ========================================================================
     {
