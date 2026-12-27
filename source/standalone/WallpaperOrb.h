@@ -412,7 +412,7 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
                 const auto zone = readableAccentOn (accent,paper,4.5f);
                 dot (25,25,23,ink); dot (25,25,22,shell);
                 dot (25,25,20,key); dot (25,25,19,paper);
-                const Point<float> hub (25,25);
+                const juce::Point<float> hub (25,25);
                 for (int i=0; i<=18; ++i)
                 {
                     const auto angle = (i-9)*.26f;
