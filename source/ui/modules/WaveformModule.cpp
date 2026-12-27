@@ -1340,7 +1340,8 @@ void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> 
     const bool  isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool  isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const float axisPt   = isNeon ? 7.8f : (isCrt ? 8.5f : 9.0f);
+    const float axisPt   = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? 11.5f
+                         : isNeon ? 7.8f : (isCrt ? 8.5f : 9.0f);
     const auto  axisFont = PinkXP::getAxisFont (axisPt, juce::Font::plain);
     const juce::String hint = windowHintText (getDisplaySeconds(), scrollDirection == 1);
 
@@ -1538,7 +1539,32 @@ void WaveformModule::rasterizeColumnSlot (int slot)
         const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
         const auto hiTarget   = darkCanvas ? juce::Colours::white : PinkXP::hl;
 
-        if (isPixelXp)
+        const auto device = PinkXP::getCurrentSkin();
+        if (PinkXP::hasTrioDisplayRim (device))
+        {
+            fillColumnSolid (colDst, ringH_, yTop, yBot, baseCol, false);
+            // Pattern the actual sample column, leaving its positive and negative peaks intact.
+            if (hCol >= 5 && ! tokens.isChromaKey && device == PinkXP::SkinId::airPop)
+            {
+                const auto gleam = baseCol.interpolatedWith (juce::Colours::white, .58f).withAlpha (baseCol.getFloatAlpha());
+                fillColumnSolid (colDst, ringH_, yTop + 1, yTop + juce::jlimit (2, 5, hCol / 4), gleam, false);
+                fillColumnSolid (colDst, ringH_, yBot - 2, yBot - 1, baseCol.darker (.28f), false);
+            }
+            else if (hCol >= 5 && ! tokens.isChromaKey && device == PinkXP::SkinId::miniDV)
+            {
+                if (slot % 5 == 4)
+                    fillColumnSolid (colDst, ringH_, yTop + 1, yBot - 1, baseCol.withMultipliedAlpha (.48f), false);
+                else if (slot % 4 < 2)
+                    fillColumnSolid (colDst, ringH_, yTop + 1, yTop + 3, baseCol.brighter (.38f), false);
+            }
+            else if (hCol >= 5 && ! tokens.isChromaKey)
+            {
+                const auto shade = baseCol.withMultipliedAlpha (.52f);
+                for (int y = yTop + 8 - ((slot * 2 + yTop) % 8); y < yBot - 1; y += 8)
+                    fillColumnSolid (colDst, ringH_, y, y + 1, shade, false);
+            }
+        }
+        else if (isPixelXp)
         {
             // Pixel XP：纯粹利落的像素实心波柱（无边缘白点噪点）
             fillColumnSolid (colDst, ringH_, yTop, yBot, baseCol, false);

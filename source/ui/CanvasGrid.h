@@ -22,6 +22,9 @@ namespace PinkXP
             case SkinId::midnightVCD: alpha = .22f; strideX *= 2; break;
             case SkinId::dolphinDeck: alpha = .16f; strideY *= 2; break;
             case SkinId::basementRave: alpha = .29f; strideX *= 2; strideY *= 2; break;
+            case SkinId::airPop: alpha = .14f; strideY *= 2; break;
+            case SkinId::miniDV: alpha = .23f; strideX = step; break;
+            case SkinId::redline: alpha = .16f; strideX *= 2; strideY *= 2; break;
             case SkinId::flipPhone: alpha = .28f; strideY *= 2; break;
             default: break;
         }

@@ -293,7 +293,7 @@ struct ToyStyle
     void apply() const { PinkXP::applySkinVariant (skin, variant); }
 };
 
-constexpr std::array<ToyStyle, 15> kStyles {{
+constexpr std::array<ToyStyle, 18> kStyles {{
     { PinkXP::SkinId::pixelClassic, 0, "pixelClassic" },
     { PinkXP::SkinId::pinkXP, 0, "classic" },
     { PinkXP::SkinId::pinkXP, 1, "luna" },
@@ -308,7 +308,10 @@ constexpr std::array<ToyStyle, 15> kStyles {{
     { PinkXP::SkinId::dolphinDeck, 0, "dolphinDeck" },
     { PinkXP::SkinId::purikura, 0, "purikura" },
     { PinkXP::SkinId::basementRave, 0, "basementRave" },
-    { PinkXP::SkinId::flipPhone, 0, "flipPhone" }
+    { PinkXP::SkinId::flipPhone, 0, "flipPhone" },
+    { PinkXP::SkinId::airPop, 0, "airPop" },
+    { PinkXP::SkinId::miniDV, 0, "miniDV" },
+    { PinkXP::SkinId::redline, 0, "redline" }
 }};
 
 std::unique_ptr<ModulePanel> createModuleInstance (ModuleType mt, AnalyserHub& hub)
@@ -666,7 +669,7 @@ void testDeviceOrbsAndRoles()
                    && image.getPixelAt (73, 73).isTransparent(), juce::String (style.name) + " orb bounds");
         }
     }
-    check (objects.size() == 6, "device fountains have distinct object pools");
+    check (objects.size() == 9, "device fountains have distinct object pools");
     check (orbs.size() == kStyles.size(), "all wallpaper orbs have distinct idle artwork");
     PinkXP::applySkin (oldSkin);
     PinkXP::applyTheme (oldTheme);
@@ -1551,7 +1554,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
             }
         }
         check (allLockedZeroSlip,
-               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 15 styles",
+               "M5.2a SpectrogramBuoyActor tracks closed-loop waterfall odometer with 0.00px slip across all 18 styles",
                lockFail);
     }
 
@@ -1674,10 +1677,10 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
         }
 
         check (allPanLcrValid,
-               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 15 styles",
+               "M5.3a StereoMap PAN mode renders L<->R vertical balance probe across midY + bilateral frequency-band curve runners across all 18 styles",
                stereoFail);
         check (allPanVsMonoDistinct,
-               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 15 styles");
+               "M5.3b StereoMap PAN vs MONO modes render distinct domain-specific probe geometry across all 18 styles");
     }
 }
 
@@ -1687,6 +1690,7 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
 
 int main()
 {
+    std::cout << std::unitbuf;
     for (const auto r : { juce::Rectangle<float> (6, 4, 46, 126), juce::Rectangle<float> (5, 8, 161, 60) })
     {
         const auto a = y2ktoy::metronomeArm (r, 0.f);

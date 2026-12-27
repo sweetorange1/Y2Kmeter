@@ -88,6 +88,28 @@ namespace y2k::ui::devicePanel
                     g.fillRect (x - 4 - i * 4, y - 2, i % 3 == 0 ? 3 : 1, 5);
                 }
                 break;
+            case PinkXP::SkinId::airPop:
+                for (int i = 0; i < 3; ++i)
+                {
+                    const int d = 6 - i;
+                    g.setColour (i ? ink : hi);
+                    g.fillEllipse (Box (x - 7 - i * 7, y - d / 2, d, d).toFloat());
+                }
+                break;
+            case PinkXP::SkinId::miniDV:
+                g.setColour (ink);
+                g.drawRect (x - 16, y - 2, 14, 5);
+                g.setColour (hi);
+                for (int i = 0; i < 3; ++i) g.fillRect (x - 14 + 4*i, y - 1, 3, 3);
+                break;
+            case PinkXP::SkinId::redline:
+                for (int i = 0; i < 3; ++i)
+                {
+                    g.setColour (i ? ink : hi);
+                    const float at = (float) (x - 6 - 5*i);
+                    g.drawLine (at, y + 2.f, at + 2.f, y - 2.f, 2.8f);
+                }
+                break;
             case PinkXP::SkinId::flipPhone:
                 g.setColour (ink);
                 for (int i = 0; i < 4; ++i)

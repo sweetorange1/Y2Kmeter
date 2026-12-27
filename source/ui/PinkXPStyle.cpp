@@ -121,7 +121,10 @@ namespace PinkXP
         switch (s)
         {
             case SkinId::blueberryMD:
+            case SkinId::airPop:
+            case SkinId::redline:
             case SkinId::dolphinDeck: return { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 0.90f, true };
+            case SkinId::miniDV:
             case SkinId::midnightVCD: return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,    1.30f, true };
             case SkinId::purikura:    return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,   1.07f, true };
             case SkinId::basementRave:return { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.04f, true };
@@ -2618,6 +2621,9 @@ namespace PinkXP
             { SkinId::purikura,     "Shibuya Purikura" },
             { SkinId::basementRave, "B1 Rave" },
             { SkinId::flipPhone,    "Flip Phone" },
+            { SkinId::airPop,       "Air Pop" },
+            { SkinId::miniDV,       "Mini DV" },
+            { SkinId::redline,      "Redline 02" },
         };
         return skins;
     }
@@ -2714,7 +2720,8 @@ namespace PinkXP
         // These light palettes use dark ink on tinted stock. The bright
         // chromatic ramp loses their mid-level detail. Match the actual pair
         // so editing either colour or loading a different palette releases it.
-        for (auto id : { SkinId::purikura, SkinId::basementRave, SkinId::flipPhone })
+        for (auto id : { SkinId::purikura, SkinId::basementRave, SkinId::flipPhone,
+                         SkinId::airPop, SkinId::miniDV, SkinId::redline })
         {
             const auto* p = skinPaletteDetail::find (id, 0);
             if (p == nullptr || t.content != juce::Colour (0xff000000u | p->surface)
@@ -5501,7 +5508,12 @@ namespace PinkXP
         {
             const bool active = pressed || activeLatched;
             if (Millennium::enabled())
-                fill = active ? sel : btnFace;
+            {
+                const auto id = getCurrentSkin();
+                const bool stop = glyph == "x" && (id == SkinId::redline || id == SkinId::airPop);
+                const bool darkKey = id == SkinId::miniDV || id == SkinId::redline;
+                fill = active || stop ? sel : darkKey ? face.interpolatedWith (juce::Colours::black, .69f) : btnFace;
+            }
             else if (frameStyle == FrameStyle::machinedChrome)
                 fill = active ? pink100 : btnFace;
             else if (frameStyle == FrameStyle::crtPhosphor)
@@ -6818,7 +6830,48 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
         {
             int fillRight = juce::jlimit(track.getX() + 2, track.getRight() - 2, (int) sliderPos);
             g.setColour(PinkXP::sel);
-            g.fillRect(track.getX() + 2, track.getY() + 2, fillRight - (track.getX() + 2), track.getHeight() - 4);
+            const auto id = PinkXP::getCurrentSkin();
+            if (PinkXP::hasTrioDisplayRim (id) && slider.getComponentID() == "meter-gain")
+            {
+                const auto inner = track.reduced (2);
+                const auto filled = inner.withRight (fillRight);
+                const auto signal = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.f);
+                if (id == PinkXP::SkinId::airPop)
+                {
+                    g.setColour (signal);
+                    g.fillRoundedRectangle (filled.toFloat(), 2.f);
+                    g.setColour (juce::Colours::white.withAlpha (.68f));
+                    g.fillRect (filled.withHeight (1));
+                }
+                else if (id == PinkXP::SkinId::miniDV)
+                {
+                    for (int tick = inner.getX(); tick < inner.getRight(); tick += 5)
+                    {
+                        g.setColour (tick < fillRight ? signal : PinkXP::ink.withAlpha (.38f));
+                        g.fillRect (tick, inner.getY(), 1, inner.getHeight());
+                    }
+                    if (w > 110)
+                    {
+                        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+                        g.setFont (PinkXP::captionFont ("W", 9.f));
+                        const auto at = track.withY (track.getY() - 10).withHeight (10);
+                        g.drawText ("W", at, juce::Justification::centredLeft);
+                        g.drawText ("T", at, juce::Justification::centredRight);
+                    }
+                }
+                else
+                {
+                    juce::Graphics::ScopedSaveState limit (g);
+                    if (g.reduceClipRegion (filled))
+                    {
+                        g.setColour (signal);
+                        for (int i = filled.getX() - 2; i < fillRight; i += 6)
+                            g.drawLine ((float) i, (float) filled.getBottom(), i + 2.f, (float) filled.getY(), 4.f);
+                    }
+                }
+            }
+            else
+                g.fillRect(track.getX() + 2, track.getY() + 2, fillRight - (track.getX() + 2), track.getHeight() - 4);
         }
 
         juce::Rectangle<int> thumb = isVertical
@@ -8646,7 +8699,13 @@ namespace
         g.setColour (surface);
         // The shell is hollow. Leave the rounded / cut corners transparent,
         // including on top of a playing visualiser.
-        if (skin == SkinId::midnightVCD)
+        if (hasTrioDisplayRim (skin))
+        {
+            const auto contour = Millennium::frameOutline (bounds);
+            if (contour.isEmpty()) g.fillRect (bounds);
+            else g.fillPath (contour);
+        }
+        else if (skin == SkinId::midnightVCD)
             g.fillRect (bounds);
         else if (skin == SkinId::purikura || skin == SkinId::flipPhone)
             g.fillRoundedRectangle (f, skin == SkinId::purikura ? 7.f : 11.f);

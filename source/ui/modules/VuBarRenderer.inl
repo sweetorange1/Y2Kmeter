@@ -1209,6 +1209,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     const bool md = skin == Id::blueberryMD, vcd = skin == Id::midnightVCD;
     const bool sticker = skin == Id::purikura, phone = skin == Id::flipPhone;
     const bool ticket = skin == Id::basementRave;
+    const bool air = skin == Id::airPop, dv = skin == Id::miniDV, race = skin == Id::redline;
     const bool bare = useKeyedVuMeter();
     const bool paper = ! bare && pass != RenderPass::dynamicOnly;
     const bool live = pass != RenderPass::staticOnly;
@@ -1232,15 +1233,19 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     const int top = area.getY() + juce::jmax (legend + ruler + 4, ledClear + 1);
     const int room = area.getBottom() - 4 - top;
     const int pitch = room / rows;
-    const int trackH = juce::jlimit (4, juce::jmax (4, width / 5), pitch - juce::jmax (2, pitch / 5));
+    const int trackH = juce::jlimit (4, juce::jmax (4, width / 5),
+                                     pitch - juce::jmax (2, pitch / (air || dv ? 3 : 5)));
     // On keyed outputs the lit glyphs are the meter. Omit the unlit text
     // and the plate, just like the unlit cells on the other five faces.
     const bool lyrics = vcd && width >= 132 && trackH >= 20;
     const int blockCount = barDensity_ == BarDensity::fine ? 60 : barDensity_ == BarDensity::medium ? 38 : 22;
     const auto bg = PinkXP::content;
     const auto ink = PinkXP::readableInkOn (bg, 5.0f);
-    const auto main = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f);
-    const auto second = PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.8f);
+    const bool device = air || dv || race;
+    const auto inks = device ? PinkXP::Millennium::Scale::signalInks()
+                             : PinkXP::Millennium::Scale::SignalInks { PinkXP::chartAnchor, PinkXP::sel };
+    const auto main = PinkXP::Craft::readableAccentOn (inks.body, bg, 3.0f);
+    const auto second = device ? inks.highlight : PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.8f);
     const auto tag = PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 4.5f);
     const auto dim = bg.interpolatedWith (phone ? main : ink, phone ? 0.23f : 0.16f);
     const bool dark = vuBarDetail::isDarkCanvas();
@@ -1257,20 +1262,54 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     if (paper && legend > 0)
     {
         const char* title = md ? "MDLP" : vcd ? "VCD 2.0" : sticker ? "LOVE METER"
+                          : air ? "AIR PRESSURE" : dv ? "AUDIO LEVEL" : race ? "BOOST"
                           : phone ? "Y2K MOBILE" : ticket ? "B1 / LEVEL" : "CAR AUDIO";
         const int lastX = showLed ? ledBounds (area).getX() - 5 : area.getRight() - margin;
         Box head (area.getX() + margin, area.getY() + 3, lastX - area.getX() - margin, legend);
         const int half = head.getWidth() / 2;
-        if (sticker && half >= 93 && legend >= 24)
+        if (dv && half >= 100)
+        {
+            auto label = head.removeFromLeft (half);
+            const auto tape = label.removeFromLeft (juce::jmin (52, half / 3)).reduced (0, 3);
+            g.setColour (ink);
+            g.fillRect (tape);
+            text (tape, "DV", .72f * legend, bg, juce::Justification::centred);
+            text (label.withTrimmedLeft (4), title, .73f * legend, ink, juce::Justification::centredLeft);
+        }
+        else if (sticker && half >= 93 && legend >= 24)
             PinkXP::Millennium::drawPhotoLabel (g, head.removeFromLeft (juce::jmin (half + 15, 175)));
         else
-            text (head.removeFromLeft (half), title, 0.89f * legend, tag, juce::Justification::centredLeft);
+            text (head.removeFromLeft (half), title, (air || dv ? .72f : .89f) * legend,
+                  air || dv ? ink : tag, juce::Justification::centredLeft);
         text (head, vcd ? "KARAOKE" : stereo ? "L + R" : isSingleChannelMode() ? activeChannelTag() : "MONO",
               0.80f * legend, ink, juce::Justification::centredRight);
         if (head.getWidth() >= legend * 6)
         {
             const int x = head.getX(), y = head.getCentreY(), s = juce::jmax (1, legend / 10);
-            if (phone)
+            if (air)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    const int d = (5 - i) * s;
+                    const Box bubble (x + 5 * i * s, y - (i == 2 ? 4 : 2) * s, d, d);
+                    PinkXP::Millennium::drawCell (g, bubble, i == 1 ? tag : main, true);
+                }
+            }
+            else if (dv)
+            {
+                g.setColour (ink);
+                g.drawRect (x, y - 2 * s, 10 * s, 5 * s, 1);
+                for (int i = 0; i < 3; ++i)
+                    g.fillRect (x + (1 + 3 * i) * s, y - s, 2 * s, 3 * s);
+                g.fillRect (x + 10 * s, y, s, s);
+            }
+            else if (race)
+            {
+                g.setColour (tag);
+                for (int i = 0; i < 4; ++i)
+                    g.drawLine ((float) (x + s * 3 * i), y + 2.f * s, (float) (x + s * (3 * i + 2)), y - 2.f * s, 1.6f * s);
+            }
+            else if (phone)
             {
                 g.setColour (ink);
                 for (int k = 0; k < 4; ++k)
@@ -1297,7 +1336,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         for (auto tick : ticks)
         {
             const int x = juce::roundToInt (linearXFor (tick.db));
-            const int size = tick.major ? 3 : 1;
+            const int size = tick.major ? (device ? 4 : 3) : (device ? 2 : 1);
             g.setColour (tick.db >= warnDbfs ? vuAlertColour() : ink);
             g.fillRect (x, top - size, 1, size);
             if (tick.label == nullptr || x < last + tickWidth) continue;
@@ -1323,8 +1362,9 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         const int end = left + juce::roundToInt (t * width);
         const int y = top + (room - pitch * rows) / 2 + row * pitch + (pitch - trackH) / 2;
         const int cy = y + trackH / 2;
-        const auto active = theme ? ((sticker || phone) && rightChannel ? second : main)
-                                  : vuPaletteColour (t, db, dark);
+        const auto active = ! theme ? vuPaletteColour (t, db, dark)
+                          : air ? (rightChannel ? second : main)
+                          : (sticker || phone) && rightChannel ? second : main;
         const auto track = Box (left, y, width, trackH);
         dialGeom.rowTop[row] = (float) y;
         dialGeom.rowBot[row] = (float) track.getBottom();
@@ -1332,12 +1372,25 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         if (paper || (bare && live))
         {
             const char* letter = rightChannel ? "R" : (stereo || isSingleChannelMode()) ? "L" : "M";
-            text ({area.getX() + margin, y, nameW, trackH}, letter,
-                  juce::jmin ((float) trackH, nameW * 0.81f), tag, juce::Justification::centredLeft);
+            const Box label (area.getX() + margin, y, nameW, trackH);
+            if (air && nameW >= 14 && trackH >= 12)
+            {
+                const int side = juce::jmin (nameW - 2, trackH);
+                const Box circle = label.withSizeKeepingCentre (side, side);
+                // This part is cached: use a channel identity, never the current signal.
+                const auto tint = (rightChannel ? second : main).interpolatedWith (bg, .45f);
+                PinkXP::Millennium::drawCell (g, circle, tint, true);
+                text (circle, letter, side * .82f, PinkXP::readableInkOn (tint), juce::Justification::centred);
+            }
+            else if (dv && stereo && nameW >= 18)
+                text (label, rightChannel ? "CH2" : "CH1", juce::jmin ((float) trackH, nameW * .58f),
+                      ink, juce::Justification::centredLeft);
+            else
+                text (label, letter, juce::jmin ((float) trackH, nameW * .81f), tag, juce::Justification::centredLeft);
         }
         if (live && numberW > 0)
             text ({right + starPad + 2, y, numberW - 2, trackH}, formatDbReadout (db),
-                  juce::jmin ((float) trackH, numberW * 0.32f),
+                  juce::jmin ((float) trackH, numberW * (device ? .385f : .32f)),
                   db >= warnDbfs ? vuAlertColour() : ink, juce::Justification::centredRight);
 
         if (lyrics)
@@ -1413,10 +1466,12 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         else
         {
             const int target = blocks ? blockCount
+                             : air ? 17 : dv ? 42 : race ? 25
                              : sticker ? 24 : phone ? 32 : ticket ? 54 : 36;
-            const int cells = juce::jlimit (2, target, width / (sticker ? 6 : 4));
+            const int cells = juce::jlimit (2, target, width / (sticker || (air && ! blocks) ? 6 : 4));
             const int lit = juce::roundToInt (t * cells);
-            const int skew = md ? juce::jmin (width / cells / 2, trackH / 4) : 0;
+            const int skew = race ? juce::jmin (width / cells, trackH / 2)
+                           : md ? juce::jmin (width / cells / 2, trackH / 4) : 0;
             auto cellX = [=] (int i) { return left + i * (width - skew) / cells; };
             for (int i = 0; i < cells; ++i)
             {
@@ -1427,13 +1482,41 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
                 const float bandDb = juce::jmap (level, minDisplayDb(), maxDisplayDb());
                 const auto c = ! on ? dim : ! theme ? vuPaletteColour (level, bandDb, dark)
                              : bandDb >= warnDbfs ? vuAlertColour()
+                             : (race || dv) && bandDb >= cautionDbfs() ? second
                              : md && bandDb >= cautionDbfs() ? second : active;
                 const int x = cellX (i);
                 const int gap = ticket && i % 3 == 1 ? 2 : 1;
                 const int cw = juce::jmax (1, cellX (i + 1) - x - gap);
                 const Box cell (x, y, cw, trackH);
                 g.setColour (c);
-                if (md && skew > 0)
+                if (air)
+                {
+                    if (on)
+                    {
+                        const auto r = cell.toFloat();
+                        const float radius = juce::jmin (r.getWidth(), r.getHeight()) * .46f;
+                        juce::ColourGradient vinyl (c.interpolatedWith (juce::Colours::white, .96f),
+                                                   r.getX(), r.getY(), c.darker (.54f), r.getX(), r.getBottom(), false);
+                        vinyl.addColour (.18, c.interpolatedWith (juce::Colours::white, .74f));
+                        vinyl.addColour (.21, c.interpolatedWith (juce::Colours::white, .13f));
+                        vinyl.addColour (.39, c);
+                        vinyl.addColour (.77, c);
+                        vinyl.addColour (.80, c.darker (.23f));
+                        g.setGradientFill (vinyl);
+                        g.fillRoundedRectangle (r, radius);
+                        if (cw >= 5 && trackH >= 8)
+                        {
+                            g.setColour (ink.withAlpha (.55f));
+                            g.drawRoundedRectangle (r.reduced (.4f), radius - .4f, .8f);
+                        }
+                    }
+                    else
+                    {
+                        const int d = juce::jmin (cw, trackH);
+                        g.fillEllipse (cell.withSizeKeepingCentre (d, d).toFloat());
+                    }
+                }
+                else if ((race || md) && skew > 0)
                 {
                     juce::Path led;
                     led.addQuadrilateral ((float) (x + skew), (float) y,
@@ -1467,7 +1550,20 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
         if (! live) continue;
         const bool held = vuBarDetail::shouldDrawPeak (peakHold, peak, minDisplayDb());
         const int capX = held ? juce::roundToInt (linearXFor (peak)) : end;
-        if (sticker && starPad > 0 && (end > left || held))
+        if (dv && (end > left || held))
+        {
+            const int d = juce::jlimit (2, 7, width / 40);
+            const int x = juce::jlimit (left, right - d, capX - d / 2);
+            const auto colour = held && peak >= warnDbfs ? vuAlertColour() : theme ? second : active;
+            g.setColour (colour);
+            g.fillRect (x, y, d, trackH);
+            g.setColour (PinkXP::readableInkOn (colour));
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (Box (x, y, d, trackH));
+            for (int i = 0; i < trackH + d; i += 5)
+                g.drawLine ((float) x, (float) (y + i), (float) (x + d), (float) (y + i - d), 1.6f);
+        }
+        else if (sticker && starPad > 0 && (end > left || held))
         {
             const float radius = juce::jmin ((float) starPad, trackH * 0.58f);
             juce::Path sparkle;

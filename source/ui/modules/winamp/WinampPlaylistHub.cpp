@@ -24,6 +24,28 @@ namespace
     // Keep the opaque list and scrollbar inside the chamfered / rounded frame.
     constexpr int kListInset = 4;
 
+    // The radio list is painted on content, but the text sits on a separate
+    // keycap. Resolve its contrast against the cap after tinting.
+    void paintHubTag (juce::Graphics& g, juce::Rectangle<int> area, juce::Colour fill,
+                      juce::Colour border, juce::Colour lettering)
+    {
+        if (PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()))
+        {
+            const auto cap = PinkXP::content.overlaidWith (fill);
+            PinkXP::Millennium::drawKey (g, area, cap, PinkXP::Millennium::Relief::recessed);
+            g.setColour (PinkXP::Craft::readableAccentOn (lettering.withAlpha (1.f), cap, 6.5f));
+            return;
+        }
+        g.setColour (fill);
+        g.fillRect (area);
+        if (! border.isTransparent())
+        {
+            g.setColour (border);
+            g.drawRect (area, 1);
+        }
+        g.setColour (lettering);
+    }
+
     juce::String formatMinSec (double sec)
     {
         if (sec <= 0.0 || ! std::isfinite (sec))
@@ -614,13 +636,12 @@ namespace
                 const auto badgeCol = r.isMissing ? juce::Colour (0xFFD94A4A)
                                     : r.isStream  ? PinkXP::sel
                                                   : PinkXP::face;
-                g.setColour (r.isStream || r.isMissing ? badgeCol.withAlpha (0.24f) : badgeCol);
-                g.fillRect (badgeR);
-                g.setColour (r.isStream || r.isMissing ? badgeCol : PinkXP::skinHairlineOn (bg, 0.35f));
-                g.drawRect (badgeR, 1);
-                g.setColour (r.isMissing ? juce::Colour (0xFFFF6B6B)
-                           : r.isStream  ? PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 3.0f)
-                                         : fg.withAlpha (0.76f));
+                const bool tagged = r.isStream || r.isMissing;
+                paintHubTag (g, badgeR, tagged ? badgeCol.withAlpha (0.24f) : badgeCol,
+                             tagged ? badgeCol : PinkXP::skinHairlineOn (bg, 0.35f),
+                             r.isMissing ? juce::Colour (0xFFFF6B6B)
+                             : r.isStream ? PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 3.0f)
+                                          : fg.withAlpha (0.76f));
                 g.setFont (makeHubFont (9.5f));
                 g.drawText (r.isMissing ? "MISS" : (r.isStream ? "NET" : "FILE"),
                             badgeR, juce::Justification::centred, false);
@@ -835,12 +856,10 @@ namespace
 
                 const int badgeW = juce::jlimit (64, 128, badge.length() * 6 + 14);
                 const juce::Rectangle<int> badgeR (playR.getX() - badgeW - 8, rr.getY() + 6, badgeW, 18);
-                g.setColour (PinkXP::face);
-                g.fillRect (badgeR);
-                g.setColour (PinkXP::skinHairlineOn (bg, 0.35f));
-                g.drawRect (badgeR, 1);
-                g.setColour (accentInk);
-                g.setFont (makeHubFont (10.0f));
+                const bool themed = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin());
+                const auto cap = themed ? PinkXP::face.interpolatedWith (bg, .25f) : PinkXP::face;
+                paintHubTag (g, badgeR, cap, PinkXP::skinHairlineOn (bg, 0.35f), accentInk);
+                g.setFont (themed ? makeHubFont (11.5f).boldened() : makeHubFont (10.0f));
                 g.drawText (badge, badgeR, juce::Justification::centred, true);
 
                 const int textW = juce::jmax (40, badgeR.getX() - rr.getX() - 14);
@@ -1644,10 +1663,8 @@ public:
                                              48, nowPlayingChipRect_.getHeight() - 8);
             const auto tagBg = radioErr ? juce::Colour (0xFFD93848)
                                         : (activeRadio ? PinkXP::sel : PinkXP::face);
-            g.setColour (tagBg);
-            g.fillRect (tagR);
-            g.setColour (radioErr ? juce::Colours::white
-                                  : (activeRadio ? PinkXP::readableInkOn (PinkXP::sel) : PinkXP::readableInkOn (PinkXP::face)));
+            paintHubTag (g, tagR, tagBg, juce::Colours::transparentBlack,
+                         radioErr ? juce::Colours::white : PinkXP::readableInkOn (tagBg));
             g.setFont (makeHubFont (9.5f));
             const juce::String badgeText = radioErr ? "ERR"
                                                     : (activeRadio
@@ -1852,11 +1869,8 @@ private:
 
         const int pillW = juce::jlimit (56, 118, stLabel.length() * 8 + 18);
         const auto pillR = inner.removeFromLeft (pillW);
-        g.setColour (stActive ? stCol.withAlpha (0.18f) : PinkXP::face);
-        g.fillRect (pillR);
-        g.setColour (stActive ? stCol : PinkXP::skinHairlineOn (bg, 0.35f));
-        g.drawRect (pillR, 1);
-        g.setColour (stCol);
+        paintHubTag (g, pillR, stActive ? stCol.withAlpha (0.18f) : PinkXP::face,
+                     stActive ? stCol : PinkXP::skinHairlineOn (bg, 0.35f), stCol);
         g.setFont (makeHubFont (10.5f));
         g.drawText (stLabel, pillR, juce::Justification::centred, true);
 
@@ -1895,10 +1909,16 @@ private:
             const auto barR = inner.reduced (2, 6);
             if (barR.getWidth() >= 24 && barR.getHeight() >= 4)
             {
-                g.setColour (PinkXP::face);
-                g.fillRect (barR);
-                g.setColour (PinkXP::skinHairlineOn (bg, 0.35f));
-                g.drawRect (barR, 1);
+                const bool themed = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin());
+                if (themed)
+                    PinkXP::Millennium::drawKey (g, barR, PinkXP::face, PinkXP::Millennium::Relief::recessed);
+                else
+                {
+                    g.setColour (PinkXP::face);
+                    g.fillRect (barR);
+                    g.setColour (PinkXP::skinHairlineOn (bg, 0.35f));
+                    g.drawRect (barR, 1);
+                }
 
                 const float ratio = juce::jlimit (0.0f, 1.0f,
                                                   meta.bufferedSec / juce::jmax (2.0f, meta.targetBufferSec));
@@ -1908,8 +1928,14 @@ private:
                     const auto barCol = (meta.status == RadioStreamStatus::buffering)
                                             ? juce::Colour (0xFFFFB74D)
                                             : PinkXP::sel;
-                    g.setColour (barCol);
-                    g.fillRect (barR.getX() + 1, barR.getY() + 1, fw, barR.getHeight() - 2);
+                    const auto fill = barR.reduced (1).withWidth (fw);
+                    if (themed)
+                        PinkXP::Millennium::drawCell (g, fill, PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 2.8f), true);
+                    else
+                    {
+                        g.setColour (barCol);
+                        g.fillRect (fill);
+                    }
                 }
             }
         }

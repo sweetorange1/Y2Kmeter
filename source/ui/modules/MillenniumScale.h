@@ -6,6 +6,46 @@
 // exactly the same integer cells in the software and direct GL renderers.
 namespace PinkXP::Millennium::Scale
 {
+    // These skins use a narrow bitmap face. Keep the original boxes and
+    // preserve the calibrated plot size when making small marks readable.
+    inline float axisSize (float original) noexcept
+    {
+        return hasTrioDisplayRim (getCurrentSkin()) ? juce::jmax (11.f, original) : original;
+    }
+
+    inline juce::Colour axisInk (float alpha) noexcept
+    {
+        return hasTrioDisplayRim (getCurrentSkin()) ? readableInkOn (content).withAlpha (juce::jmax (.85f, alpha))
+                                                    : ink.withAlpha (alpha);
+    }
+
+    struct SignalInks { juce::Colour body, highlight; };
+
+    // Keep the stripe, channel and needle distinct under a palette override.
+    // Neutral palettes use two luminance steps, with no invented second hue.
+    inline SignalInks signalInks() noexcept
+    {
+        const auto distance = [] (juce::Colour a, juce::Colour b)
+        {
+            return juce::jmax (std::abs (a.getRed() - b.getRed()), std::abs (a.getGreen() - b.getGreen()),
+                               std::abs (a.getBlue() - b.getBlue()));
+        };
+        const bool dark = content.getPerceivedBrightness() < .5f;
+        auto body = Craft::readableAccentOn (chartAnchor, content, dark ? 7.f : 3.35f);
+        auto peak = Craft::readableAccentOn (sel, content, dark ? 5.f : 3.2f);
+        if (distance (peak, body) < 54)
+        {
+            peak = Craft::readableAccentOn (accent2, content, dark ? 7.f : 4.5f);
+            if (distance (peak, body) < 54 || ! Craft::hasDistinctAccent2())
+            {
+                body = Craft::readableAccentOn (chartAnchor.interpolatedWith (content, .25f), content,
+                                                dark ? 6.8f : 4.7f);
+                peak = Craft::readableAccentOn (chartAnchor, content, dark ? 15.f : 12.f);
+            }
+        }
+        return { body, peak };
+    }
+
     inline bool enabled() noexcept
     {
         return isMillenniumSkin (getCurrentSkin()) && ! isChromaKeySkin() && ! shouldHideModuleGuides();
@@ -49,6 +89,17 @@ namespace PinkXP::Millennium::Scale
                 break;
             case SkinId::flipPhone: // LCD
                 for (int i : { 0, 3 }) for (int j : { 0, 3 }) rect (i, j, 2, 2);
+                break;
+            case SkinId::airPop:
+                rect (1, 0, 3, 1); rect (0, 1, 1, 3); rect (4, 1, 1, 3); rect (1, 4, 3, 1);
+                rect (1, 1, 1, 1);
+                break;
+            case SkinId::miniDV:
+                rect (0, 0, 2, 1); rect (0, 1, 1, 1); rect (2, 2, 1, 1);
+                rect (3, 4, 2, 1); rect (4, 3, 1, 1);
+                break;
+            case SkinId::redline:
+                for (int i = 0; i < 5; ++i) rect (2 - i/2, i, 3, 1);
                 break;
             default: break;
         }

@@ -1,5 +1,6 @@
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1607,14 +1608,14 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
             }));
     out.push_back (ParamDef::choice ("needleDialStyle", "Dial style",
         { "Studio", "Vintage", "Dual arc", "Retro warm" },
-        "Studio: classic 180-degree semicircle dial. "
+        "Studio: a calibrated dial whose shape follows the skin. "
         "Vintage: narrow fan-shaped hardware window with percent sub-scale. "
         "Dual arc: wide 240-degree illuminated ring gauge. "
         "Retro warm: classic backlit broadcast VU unit.")
         .in ("Style").when ([this] { return meterType_ == MeterType::needle; }));
     out.push_back (ParamDef::choice ("barDialStyle", "Bar style",
         { "Studio bar", "LED blocks", "LED ladder", "Mirrored", "Minimal" },
-        "Studio bar: continuous horizontal level bar. "
+        "Studio bar: a horizontal level meter whose design follows the skin. "
         "LED blocks: segmented hardware LED brick row. "
         "LED ladder: stepped rising-height LED columns. "
         "Mirrored: symmetrical dual bars flanking a center dB spine. "

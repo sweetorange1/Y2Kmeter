@@ -24,7 +24,10 @@ namespace y2k::test
             { Id::dolphinDeck,  "03-dolphin-deck.png" },
             { Id::purikura,     "04-purikura.png" },
             { Id::basementRave, "05-basement-rave.png" },
-            { Id::flipPhone,    "06-flip-phone.png" }
+            { Id::flipPhone,    "06-flip-phone.png" },
+            { Id::airPop,       "07-air-pop.png" },
+            { Id::miniDV,       "08-mini-dv.png" },
+            { Id::redline,      "09-redline.png" }
         };
         constexpr int width = 720, height = 210, block = 512;
         constexpr double rate = 48000.0;
@@ -124,6 +127,26 @@ namespace y2k::test
                             && directory.getChildFile (shot.filename).replaceWithData (output.getData(), output.getDataSize());
             if (changed < 50 || ! saved) ++failures;
             std::cout << shot.filename << " changed VU samples=" << changed << " saved=" << saved << "\n";
+            if (shot.skin == Id::redline)
+            {
+                const auto original = vu.saveModuleSpecificState();
+                vu.setParamValue ("meterType", 0);
+                vu.setParamValue ("needleDialStyle", 0);
+                if (! drive (true)) ++failures;
+                const auto firstDial = paint();
+                if (! drive (false)) ++failures;
+                const auto secondDial = paint();
+                int delta[2] {};
+                for (int y = 46; y < height; ++y)
+                    for (int x = 12; x < 12 + width; ++x)
+                        delta[(x - 12) / (width / 2)] += firstDial.getPixelAt (x, y) != secondDial.getPixelAt (x, y);
+                juce::MemoryOutputStream dial;
+                if (delta[0] < 50 || delta[1] < 50 || ! juce::PNGImageFormat().writeImageToStream (secondDial, dial)
+                    || ! directory.getChildFile ("10-redline-dials.png").replaceWithData (dial.getData(), dial.getDataSize()))
+                    ++failures;
+                std::cout << "Redline L/R changed pixels " << delta[0] << "/" << delta[1] << "\n";
+                vu.restoreModuleSpecificState (original);
+            }
             if (shot.skin == Id::midnightVCD)
             {
                 const auto original = vu.saveModuleSpecificState();

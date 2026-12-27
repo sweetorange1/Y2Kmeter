@@ -2778,7 +2778,8 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
     const juce::Colour badgeFill   = badge.fill;
     const juce::Colour badgeBorder = badge.border;
     const juce::Colour badgeText   = badge.text;
-    const float labelPt = isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
+    const float labelPt = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? 11.5f
+                        : isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
     g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));
     const int minSpacingPx = isVertical() ? ((isCrt || isNeon) ? 38 : 32) : 18;

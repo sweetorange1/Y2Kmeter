@@ -799,20 +799,21 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
         const float cx = (float) inner.getCentreX();
         const float cy = (float) inner.getCentreY();
         const float R  = (float) juce::jmin (inner.getWidth(), inner.getHeight()) * 0.48f;
-        const auto axisStrong = PinkXP::ink.withAlpha (0.85f);
-        const auto axisWeak   = PinkXP::ink.withAlpha (0.55f);
+        const auto axisStrong = PinkXP::Millennium::Scale::axisInk (.85f);
+        const auto axisWeak   = PinkXP::Millennium::Scale::axisInk (.55f);
+        const auto axisPt     = PinkXP::Millennium::Scale::axisSize (9.f);
         PinkXP::drawCachedText (g, "M",
                                 clampLabelRect ({ juce::roundToInt (cx) - 10, juce::roundToInt (cy - R) - 12, 20, 12 }, safe),
-                                juce::Justification::centred, 9.0f, juce::Font::bold, axisStrong, true);
+                                juce::Justification::centred, axisPt, juce::Font::bold, axisStrong, true);
         PinkXP::drawCachedText (g, "S",
                                 clampLabelRect ({ juce::roundToInt (cx + R) + 2, juce::roundToInt (cy) - 6, 12, 12 }, safe),
-                                juce::Justification::centred, 9.0f, juce::Font::bold, axisStrong, true);
+                                juce::Justification::centred, axisPt, juce::Font::bold, axisStrong, true);
         PinkXP::drawCachedText (g, "L",
                                 clampLabelRect ({ juce::roundToInt (cx - R) - 12, juce::roundToInt (cy - R) - 12, 12, 12 }, safe),
-                                juce::Justification::centred, 9.0f, juce::Font::bold, axisWeak, true);
+                                juce::Justification::centred, axisPt, juce::Font::bold, axisWeak, true);
         PinkXP::drawCachedText (g, "R",
                                 clampLabelRect ({ juce::roundToInt (cx + R), juce::roundToInt (cy - R) - 12, 12, 12 }, safe),
-                                juce::Justification::centred, 9.0f, juce::Font::bold, axisWeak, true);
+                                juce::Justification::centred, axisPt, juce::Font::bold, axisWeak, true);
     }
 
     // ---- Dial 刻度 + CORR 读数 ----
@@ -845,8 +846,8 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
                     const int lx = tokens.pixelSnapped ? (juce::roundToInt (px) - 12) : ((int) px - 12);
                     const int ly = tokens.pixelSnapped ? (juce::roundToInt (py) - 6)  : ((int) py - 6);
                     PinkXP::drawCachedText (g, m.s, clampLabelRect ({ lx, ly, 24, 12 }, dialSafe),
-                                            juce::Justification::centred, 8.0f, juce::Font::plain,
-                                            PinkXP::ink.withAlpha (0.75f), true);
+                                            juce::Justification::centred, PinkXP::Millennium::Scale::axisSize (8.f),
+                                            juce::Font::plain, PinkXP::Millennium::Scale::axisInk (.75f), true);
                 }
 
                 PinkXP::drawCachedText (g, "CORR",
@@ -2541,15 +2542,15 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
             }
 
             const auto safe = staticAreaGonio.reduced(3);
-            sg.setColour(PinkXP::ink.withAlpha(0.85f));
-            sg.setFont(PinkXP::getAxisFont(9.0f, juce::Font::bold));
+            sg.setColour (PinkXP::Millennium::Scale::axisInk (.85f));
+            sg.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (9.f), juce::Font::bold));
             sg.drawText(y2k::tr ("M"),
                         clampLabelRect({ juce::roundToInt(cx) - 10, juce::roundToInt(cy - R) - 12, 20, 12 }, safe),
                         juce::Justification::centred, false);
             sg.drawText(y2k::tr ("S"),
                         clampLabelRect({ juce::roundToInt(cx + R) + 2, juce::roundToInt(cy) - 6, 12, 12 }, safe),
                         juce::Justification::centred, false);
-            sg.setColour(PinkXP::ink.withAlpha(0.55f));
+            sg.setColour (PinkXP::Millennium::Scale::axisInk (.55f));
             sg.drawText(y2k::tr ("L"),
                         clampLabelRect({ juce::roundToInt(cx - R) - 12, juce::roundToInt(cy - R) - 12, 12, 12 }, safe),
                         juce::Justification::centred, false);
@@ -2804,8 +2805,8 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
                 }
             }
 
-            sg.setColour(PinkXP::ink.withAlpha(0.75f));
-            sg.setFont(PinkXP::getAxisFont(8.0f, juce::Font::plain));
+            sg.setColour (PinkXP::Millennium::Scale::axisInk (.75f));
+            sg.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (8.f), juce::Font::plain));
             for (auto& m : marks)
             {
                 const float th = thetaFor(m.v);

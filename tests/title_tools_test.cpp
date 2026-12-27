@@ -253,7 +253,7 @@ namespace
                 }
             }
         }
-        check (attempts == 8 * 15 * 2 * 6 * 2 && attempts == passes,
+        check (attempts == 8 * 18 * 2 * 6 * 2 && attempts == passes,
                "Toolbar geometry, hit areas and settings access in " + juce::String (passes) + " layouts");
         check (attempts == stableLayouts, "Same right-side buttons and bounds without a track in "
                + juce::String (stableLayouts) + " layouts");
@@ -495,11 +495,14 @@ namespace
                 { Skin::dolphinDeck, 0, pixel, pixel, "Audiowide" },
                 { Skin::purikura, 0, pixel, pixel, "Nunito" },
                 { Skin::basementRave, 0, pixel, pixel, "Barlow" },
-                { Skin::flipPhone, 0, pixel, pixel, "Silkscreen" }
+                { Skin::flipPhone, 0, pixel, pixel, "Silkscreen" },
+                { Skin::airPop, 0, pixel, pixel, "Audiowide" },
+                { Skin::miniDV, 0, pixel, pixel, "VT323" },
+                { Skin::redline, 0, pixel, pixel, "Audiowide" }
             };
             juce::Image sheet;
             if (output != juce::File {})
-                sheet = juce::Image (juce::Image::ARGB, 566, 440, true, juce::SoftwareImageType {});
+                sheet = juce::Image (juce::Image::ARGB, 566, 560, true, juce::SoftwareImageType {});
             int row = 0;
             for (const auto& s : styles)
             {
@@ -547,7 +550,7 @@ namespace
             }
             if (sheet.isValid())
             {
-                check (row == 11, "Eleven Chinese control samples");
+                check (row == 14, "Fourteen Chinese control samples");
                 saveImage (sheet, "40-chinese-controls-" + juce::String (language) + ".png");
             }
             // The selected body typeface stays the same across these three.
@@ -575,7 +578,7 @@ namespace
         y2k::i18n::setLanguage ("zh-CN");
         ModuleWorkspace ws;
         WindowTools tools (ws);
-        juce::Image sheet (juce::Image::ARGB, 644, 15 * 37 + 8, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, 644, 18 * 37 + 8, true, juce::SoftwareImageType {});
         juce::Graphics proof (sheet);
         proof.fillAll (juce::Colour (0xff19151d));
         int row = 0, checked = 0;
@@ -651,7 +654,7 @@ namespace
        #else
         constexpr int keysPerFinish = 7;
        #endif
-        check (row == 15 && checked == 15 * 13 * keysPerFinish,
+        check (row == 18 && checked == 18 * 13 * keysPerFinish,
                juce::String (checked) + " title buttons with four distinct states and stable bounds");
         if (output != juce::File {}) saveImage (sheet, "09-window-tool-states.png");
     }
@@ -661,7 +664,7 @@ namespace
         using namespace PinkXP::Millennium;
         constexpr int nGlyphs = int (Glyph::expand) + 1, nModules = int (ModuleType::trackCard);
         constexpr int keyCount = int (Glyph::view) + 1;
-        juce::Image contact (juce::Image::RGB, nGlyphs * 26, 6 * 58, true, juce::SoftwareImageType {});
+        juce::Image contact (juce::Image::RGB, nGlyphs * 26, 9 * 58, true, juce::SoftwareImageType {});
         juce::Graphics proof (contact);
         int row = 0;
         for (int size : { 12, 16, 21 })
@@ -720,7 +723,7 @@ namespace
                     check (unique, "Action and module symbols remain distinct on identical paper" + context);
                     ++row;
                 }
-                check (row == 6, "Six symbol sets");
+                check (row == 9, "Nine symbol sets");
             }
         }
         if (output != juce::File {}) saveImage (contact, "41-action-and-module-symbols.png");
@@ -770,7 +773,7 @@ namespace
                     solid &= menu.getPixelAt (x, y).isOpaque();
             check (solid, "Two-row menu has a complete backing " + name);
         }
-        check (surfaces.size() == 6, "Every millennium material compared");
+        check (surfaces.size() == 9, "Every millennium material compared");
         selectStyle (Skin::pixelClassic, 0);
     }
 
@@ -779,7 +782,7 @@ namespace
         using namespace PinkXP;
         const auto originalScale = uiScale();
         y2k::i18n::setLanguage ("zh-CN");
-        juce::Image sheet (juce::Image::ARGB, 704, 15 * 34, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, 704, 18 * 34, true, juce::SoftwareImageType {});
         juce::Graphics proof (sheet);
         proof.fillAll (juce::Colour (0xff34323a));
         for (const auto scale : { .75f, 1.f, 1.3f })
@@ -824,6 +827,13 @@ namespace
                 for (int variant = 0; variant < variants; ++variant, ++row)
                 {
                     selectStyle (family.id, variant);
+                    if (hasTrioDisplayRim (family.id))
+                    {
+                        const auto normal = renderTool (*a, 0);
+                        const auto hover = renderTool (*a, 1);
+                        check (different (normal, hover) && different (hover, renderTool (*a, 2)),
+                               "Close key distinguishes rest, hover and press " + juce::String (family.displayName) + suffix);
+                    }
                     for (int state : { 0, 1, 2 })
                     {
                         const auto ref = renderTool (*a, state);
@@ -843,7 +853,7 @@ namespace
                     }
                 }
             }
-            check (matched && row == 15, "Fifteen finishes share close geometry, normal, hover and press pixels" + suffix);
+            check (matched && row == 18, "Eighteen finishes share close geometry, normal, hover and press pixels" + suffix);
             a->onClick();
             check (! ws.isGainPopupVisible(), "Title close button dismisses audio" + suffix);
             ws.setLookAndFeel (nullptr);
@@ -1204,13 +1214,13 @@ namespace
         if (output == juce::File {}) return;
         y2k::i18n::setLanguage ("zh-CN");
         const int w = editor.getWidth(), h = tools.getHeight(), gap = 8;
-        juce::Image sheet (juce::Image::ARGB, w, 15 * h + 14 * gap, true, juce::SoftwareImageType {});
+        juce::Image sheet (juce::Image::ARGB, w, 18 * h + 17 * gap, true, juce::SoftwareImageType {});
         const auto stripWidth = PinkXP::ui (6 * 38) + 2 * gap;
         auto image = [&] (int width) { return juce::Image (juce::Image::ARGB, width, sheet.getHeight(),
                                                            true, juce::SoftwareImageType {}); };
         auto expanded = image (w), motion = image (stripWidth * 5 + 4 * gap), orange = image (motion.getWidth());
         const double durations[] { 144., 118., 156., 162., 190., 112., 176., 154., 180.,
-                                   138., 160., 124., 148., 110., 169. };
+                                   138., 160., 124., 148., 110., 169., 175., 150., 118. };
         int row = 0;
         {
             juce::Graphics g (sheet), expandedG (expanded), motionG (motion), orangeG (orange);
@@ -1271,7 +1281,7 @@ namespace
                 }
             }
         }
-        check (row == 15, "Fifteen complete title bars");
+        check (row == 18, "Eighteen complete title bars");
         saveImage (sheet, "08-title-bars.png");
         saveImage (motion, "10-title-motion.png");
         saveImage (orange, "11-title-motion-orange.png");

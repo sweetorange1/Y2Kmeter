@@ -23,7 +23,11 @@ namespace
     using arrangement::Layout;
     using Area = juce::Rectangle<int>;
     using Skin = PinkXP::SkinId;
-    constexpr int pickerWidth = 596;
+    // Eighteen previews fit six columns on a desktop and three in a
+    // narrow plugin. Reserve six rows even at fractional UI scales.
+    constexpr int pickerWidth = 696;
+    constexpr int gridHeight = 294;
+    constexpr int gridEnd = 78 + gridHeight;
 
     void label (juce::Graphics& g, const juce::String& text, Area r, juce::Colour colour,
                 float size, int align = juce::Justification::centred, int lines = 1)
@@ -465,7 +469,7 @@ public:
         owner.repaint();
     }
 
-    int desiredHeight() const { return ui (424); }
+    int desiredHeight() const { return ui (gridEnd + 96); }
 
     void resized() override
     {
@@ -486,19 +490,18 @@ public:
         {
             tabs[i].setBounds (distribute (row (38, 30), i, 3, 1));
             // The entire popup keeps the same bounds across tab changes.
-            // On displays narrower than five readable cards, wrap to 3 x 5.
-            const int nx = i == styles ? (w >= ui (510) ? 5 : 3) : 2;
+            const int nx = i == styles ? (w >= ui (650) ? 6 : w >= ui (432) ? 4 : 3) : 2;
             const int ny = (cards[i].size() + nx - 1) / nx;
             int k = 0;
             for (auto* c : cards[i])
-                c->setBounds (distribute (row (78, 250), k++, nx, ny));
+                c->setBounds (distribute (row (78, gridHeight), k++, nx, ny));
         }
-        auto options = row (337, 29);
+        auto options = row (gridEnd + 9, 29);
         edit.setBounds (options.removeFromRight (w * 36 / 100));
         original.setBounds (edit.getBounds());
         options.removeFromRight (gap);
         match.setBounds (options);
-        auto bottom = row (381, 32);
+        auto bottom = row (gridEnd + 53, 32);
         preview.setBounds (bottom.removeFromLeft (w * 37 / 100));
         apply.setBounds (bottom.removeFromRight (w * 31 / 100));
         cancel.setBounds (bottom.reduced (gap, 0));
@@ -522,9 +525,9 @@ public:
             label (g, hint, match.getBounds(), ink, 10.f, juce::Justification::centredLeft, 2);
         g.setColour (PinkXP::skinHairlineOn (PinkXP::face, .38f));
         if (PinkXP::Millennium::enabled())
-            y2k::ui::devicePanel::rule (g, {ui (12), ui (373) - 2, getWidth() - ui (24), 5}, PinkXP::face);
+            y2k::ui::devicePanel::rule (g, {ui (12), ui (gridEnd + 45) - 2, getWidth() - ui (24), 5}, PinkXP::face);
         else
-            g.fillRect (ui (12), ui (373), getWidth() - ui (24), 1);
+            g.fillRect (ui (12), ui (gridEnd + 45), getWidth() - ui (24), 1);
     }
 
     AppearancePanel& owner;

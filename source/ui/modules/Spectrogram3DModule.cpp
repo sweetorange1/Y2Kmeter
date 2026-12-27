@@ -2057,6 +2057,44 @@ void Spectrogram3DModule::drawStageFloorGrid (std::vector<float>& verts,
         {
             const float v = (float) row / (float) rows;
             const auto rail = craft.priRgba.withAlpha (row == 0 ? 0.66f : 0.24f);
+            if (skin == Id::miniDV)
+            {
+                for (int col = 0; col <= columns; ++col)
+                {
+                    const float u = (float) col / columns;
+                    line (juce::jmax (0.f, u - .021f), v, juce::jmin (1.f, u + .021f), v, rail, .9f);
+                    line (u, juce::jmax (0.f, v - .031f), u, juce::jmin (1.f, v + .031f), rail, .9f);
+                }
+                continue;
+            }
+            if (skin == Id::airPop)
+            {
+                // Small pressure rings, kept on the projected floor plane.
+                for (int col = 0; col < columns; ++col)
+                {
+                    const float u = (col + .5f) / columns;
+                    const float z = .05f + v * .90f;
+                    const auto rim = (col + row) % 2 == 0 ? rail : craft.secRgba.withAlpha (.31f);
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        constexpr float da = juce::MathConstants<float>::pi * .25f;
+                        line (u + .018f * std::cos (da * i), z + .020f * std::sin (da * i),
+                              u + .018f * std::cos (da * (i + 1)), z + .020f * std::sin (da * (i + 1)), rim, .74f);
+                    }
+                }
+                continue;
+            }
+            if (skin == Id::redline)
+            {
+                for (const float x : { .06f, .94f })
+                    line (x, v, x, juce::jmin (1.f, v + .24f), rail, 1.f);
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float u = .435f + k * .043f;
+                    line (u, .9f * v, u + .042f, .9f * v + .08f, rail, 2.f);
+                }
+                continue;
+            }
             if (skin == Id::midnightVCD)
             {
                 // Two-channel karaoke bars with an unfilled lead-in.
@@ -4884,7 +4922,8 @@ void Spectrogram3DModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int
 
     const juce::Colour effSceneBg = useThemeColours() ? PinkXP::content : juce::Colour (8, 8, 24);
     const auto badge = PinkXP::Craft::axisBadgeColours (effSceneBg);
-    const float labelPt = isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
+    const float labelPt = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? 11.5f
+                        : isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
     const auto cam = computeCameraFit (canvas);
 

@@ -44,6 +44,8 @@ ToolInk drawKey (Graphics& g, Box box, bool hover, bool down, bool selected)
     const bool hot = hover || down;
     const auto highlight = Craft::hasDistinctAccent2() ? accent2 : sel;
     auto base = btnFace;
+    if (getCurrentSkin() == SkinId::miniDV || getCurrentSkin() == SkinId::redline)
+        base = face.interpolatedWith (juce::Colours::black, .69f);
     if (selected) base = base.interpolatedWith (sel, .38f);
     auto letters = readableInkOn (base);
     auto line = letters;
@@ -354,6 +356,9 @@ double durationMs()
         case SkinId::purikura: return 148.;
         case SkinId::basementRave: return 110.;
         case SkinId::flipPhone: return 169.;
+        case SkinId::airPop: return 175.;
+        case SkinId::miniDV: return 150.;
+        case SkinId::redline: return 118.;
         default:             return 144.;
     }
 }
@@ -476,6 +481,50 @@ void revealDevice (Graphics& g, Box bounds, const juce::String& name, const juce
             const int split = y + (h * juce::jmin (6,(int)(7*t)) + 3)/6;
             { Graphics::ScopedSaveState part (g); if (g.reduceClipRegion (bounds.withTop (split))) drawIcon(); }
             if (g.reduceClipRegion (bounds.withBottom (split))) label();
+            break;
+        }
+        case SkinId::airPop:
+        {
+            // Release the old glyph like a bubble. Inflate the label from
+            // the bottom of the valve, keeping the neighbouring keys still.
+            if (t < .52f)
+            {
+                Graphics::ScopedSaveState bubble (g);
+                const float a = t/.52f;
+                g.addTransform (juce::AffineTransform::translation (0.f,-h*a*a));
+                drawIcon();
+            }
+            if (t > .34f)
+            {
+                const float a = (t-.34f)/.66f;
+                const float q = (1.f-a)*(1.f-a);
+                g.addTransform (juce::AffineTransform::scale (1.f-.26f*q, 1.f-.65f*q, (float)cx, (float)(y+h)));
+                label (juce::roundToInt (q*h*.65f));
+            }
+            break;
+        }
+        case SkinId::miniDV:
+        {
+            // Camcorder autofocus. The crop closes on the icon, then
+            // opens on the new text without flashing a full white frame.
+            const int lens = juce::roundToInt (h * std::abs (t-.5f));
+            const auto frame = bounds.withSizeKeepingCentre (w, juce::jmax (2,lens*2));
+            if (!g.reduceClipRegion (frame)) return;
+            if (t < .5f) drawIcon(); else label();
+            g.setColour (accent);
+            for (int left : {x,x+w-4})
+                for (int top : {frame.getY(),frame.getBottom()-1})
+                    g.fillRect (left,top,4,1);
+            break;
+        }
+        case SkinId::redline:
+        {
+            // A single racing stripe separates the two moving decals.
+            const int dx = juce::roundToInt ((w+6)*eased);
+            { Graphics::ScopedSaveState part (g); g.setOrigin (dx,0); drawIcon(); }
+            { Graphics::ScopedSaveState part (g); g.setOrigin (dx-w-6,0); label(); }
+            g.setColour (accent);
+            g.drawLine ((float)(x+dx-1),y+1.f,(float)(x+dx-5),y+h-1.f,2.f);
             break;
         }
         default: break;

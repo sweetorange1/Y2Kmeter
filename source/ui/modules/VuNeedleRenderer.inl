@@ -1385,11 +1385,162 @@ namespace VuNeedleDetail
     }
 } // namespace VuNeedleDetail
 
+// The studio face can split into two real, independently calibrated instruments.
+// Retain the coaxial studio renderer where there is no room for two dials.
+bool VuMeterModule::usesDeviceDial (juce::Rectangle<int> area) const noexcept
+{
+    return needleDialStyle_ == NeedleDialStyle::studio
+        && PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin())
+        && area.getWidth() >= (isStereoMode() ? 104 : 52) && area.getHeight() >= 48;
+}
+
+void VuMeterModule::drawDeviceDial (juce::Graphics& g, juce::Rectangle<int> area, bool overlay) const
+{
+    using Id = PinkXP::SkinId;
+    using Point = juce::Point<float>;
+    const auto skin = PinkXP::getCurrentSkin();
+    const bool air = skin == Id::airPop, dv = skin == Id::miniDV;
+    const bool bare = useKeyedVuMeter(), stereo = isStereoMode();
+    const bool guides = ! bare && ! PinkXP::shouldHideModuleGuides();
+    const bool dark = VuNeedleDetail::isDarkCanvas();
+    const auto bg = PinkXP::content;
+    const auto ink = PinkXP::readableInkOn (bg);
+    const auto inks = PinkXP::Millennium::Scale::signalInks();
+    const auto accent = inks.highlight;
+    const auto scale = inks.body;
+    const auto readoutInk = PinkXP::Craft::readableAccentOn (scale, bg, 7.f);
+    const int count = stereo ? 2 : 1;
+    const float step = (float) (area.getWidth() - 6) / count;
+    const float radius = .5f * juce::jmin (step - 6.f, area.getHeight() - 12.f);
+    const float spacing = juce::jmin (step, radius * 2.22f);
+    const float pivotY = area.toFloat().getCentreY();
+    const auto label = [&] (Point centre, float w, float h, juce::String s, juce::Colour c)
+    {
+        g.setColour (c);
+        g.setFont (PinkXP::getAxisFont (h).withHeight (h));
+        g.drawFittedText (s, juce::Rectangle<float> (w, h).withCentre (centre).toNearestInt(),
+                          juce::Justification::centred, 1, .58f);
+    };
+    std::vector<VuScaleTick> ticks;
+    if (! overlay)
+    {
+        dialGeom.dualSide = stereo;
+        dialGeom.valid = true;
+        dialGeom.angleEnd = dv ? 1.92f : 2.12f;
+        dialGeom.angleStart = -dialGeom.angleEnd;
+        dialGeom.radius = dialGeom.radiusR = radius;
+        dialGeom.needleLen = dialGeom.needleLenR = .91f * radius;
+        dialGeom.tailLen = .12f * radius;
+        if (! bare)
+            PinkXP::Craft::drawPanelWell (g, area, bg, PinkXP::WellKind::canvas);
+        if (guides) getScaleTicks (ticks);
+    }
+
+    for (int i = 0; i < count; ++i)
+    {
+        const Point centre { area.toFloat().getCentreX() + (stereo ? (i - .5f) * spacing : 0.f), pivotY };
+        const auto at = [=] (float angle, float r)
+        {
+            return centre + Point (std::sin (angle), -std::cos (angle)) * (r * radius);
+        };
+        const auto second = i == 1 || (! stereo && channelMode_ == ChannelMode::right);
+        const auto face = juce::Rectangle<float> (2 * radius, 2 * radius).withCentre (centre);
+        const float type = juce::jlimit (10.f, 23.f, radius * .20f);
+        const auto display = juce::Rectangle<float> (type * 3.8f, type * 1.25f)
+                                .withCentre ({centre.x, centre.y + radius * .56f});
+        const bool readout = showReadout_ && radius >= 30.f;
+        if (! overlay)
+        {
+            (i == 0 ? dialGeom.pivot : dialGeom.pivotR) = centre;
+            if (! guides) continue;
+            g.setColour (bg.interpolatedWith (scale, backlight_ ? .067f : 0.f));
+            if (dv) g.fillRect (face);
+            else g.fillEllipse (face);
+            g.setColour (scale);
+            if (dv)
+            {
+                g.drawRect (face, 1.f);
+                g.fillRect (face.getX(), face.getY(), radius * .34f, 3.f);
+                g.fillRect (face.getRight() - radius * .34f, face.getBottom() - 3.f, radius * .34f, 3.f);
+            }
+            else
+            {
+                g.drawEllipse (face, air ? 2.6f : 1.6f);
+                g.setColour (ink.withAlpha (.35f));
+                g.drawEllipse (face.reduced (2.8f), .95f);
+                if (air)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (.84f));
+                    g.strokePath (VuNeedleDetail::makeArcPath (centre.x, centre.y, radius, -1.06f, -.22f),
+                                  juce::PathStrokeType (1.7f));
+                }
+            }
+            const float typeTick = juce::jlimit (9.f, 16.f, radius * .141f);
+            float lastAngle = -10.f;
+            for (const auto& tick : ticks)
+            {
+                if (radius < 32.f && ! tick.major) continue;
+                const auto t = needleAngleFor (tick.db);
+                const auto c = tick.db >= cautionDbfs() ? accent : ink;
+                g.setColour (c);
+                if (air && tick.major)
+                {
+                    const float d = juce::jlimit (2.f, 6.f, radius * .065f);
+                    g.fillEllipse (juce::Rectangle<float> (d, d).withCentre (at (t, .855f)));
+                }
+                else
+                    g.drawLine ({at (t, tick.major ? .746f : .848f), at (t, .915f)},
+                                tick.major && radius >= 47.f ? 2.2f : 1.f);
+                if (! tick.label || radius < 42.f || (t - lastAngle) * radius * .624f < typeTick * 1.82f)
+                    continue;
+                label (at (t, .624f), typeTick * 2.24f, typeTick, tick.label, c);
+                lastAngle = t;
+            }
+            if (radius >= 32.f)
+                label ({centre.x, centre.y - radius * .277f}, radius * .52f, type * 1.2f,
+                       stereo || isSingleChannelMode() ? (second ? "R" : "L") : "VU", ink);
+            if (readout)
+            {
+                g.setColour (bg);
+                g.fillRect (display);
+                g.setColour (ink.withAlpha (.34f));
+                g.drawRect (display, 1.f);
+                if (radius >= 55.f)
+                    label ({ centre.x, centre.y + radius * .804f }, radius * .65f, type * .78f, "dBFS", ink);
+            }
+            continue;
+        }
+        const float db = stereo ? (second ? displayedR : displayedL) : activeSingleDbfs();
+        const float peak = stereo ? (second ? peakHoldR : peakHoldL) : activeSinglePeakDbfs();
+        const auto col = db >= warnDbfs ? vuAlertColour()
+                       : colorMap_ == ColorMap::theme ? (air && ! second ? scale : accent)
+                       : vuPaletteColour (dialTFor (db), db, dark);
+        const float thickness = juce::jlimit (1.5f, 4.2f, .038f * radius);
+        if (peakHold && std::isfinite (peak) && peak > minDisplayDb())
+            drawNeedlePointer (g, centre, dialGeom.needleLen, 0, needleAngleFor (peak),
+                               ink, thickness * .7f, NeedleShape::thin, .54f);
+        drawNeedlePointer (g, centre, dialGeom.needleLen, dialGeom.tailLen, needleAngleFor (db),
+                           col, thickness, needleShape_);
+        const auto pin = face.withSizeKeepingCentre (radius * .196f, radius * .196f);
+        g.setColour (bg);
+        g.fillEllipse (pin);
+        g.setColour (col);
+        g.drawEllipse (pin, thickness * .78f);
+        g.setColour (ink);
+        g.fillEllipse (pin.reduced (radius * .059f));
+        if (readout)
+            label (display.getCentre(), display.getWidth() - 2.f, type, formatDbReadout (db),
+                   db >= warnDbfs ? vuAlertColour() : readoutInk);
+    }
+}
+
 // ============================================================================
 // 1. Studio Dial (180 deg Classic Studio Semicircular Analog Meter)
 // ============================================================================
 void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
 {
+    if (usesDeviceDial (dialArea))
+        return drawDeviceDial (g, dialArea, false);
     if (dialArea.getWidth() < 36 || dialArea.getHeight() < 28)
         return;
 
@@ -4015,6 +4166,8 @@ void VuMeterModule::drawNeedlePointer (juce::Graphics& g,
 // ============================================================================
 void VuMeterModule::drawNeedleOverlay (juce::Graphics& g, juce::Rectangle<int> dialArea) const
 {
+    if (usesDeviceDial (dialArea))
+        return drawDeviceDial (g, dialArea, true);
     if (! dialGeom.valid || dialGeom.radius <= 8.0f)
         return;
 

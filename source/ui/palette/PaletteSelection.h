@@ -158,10 +158,10 @@ namespace y2k::ui::paletteSelection
         }
         const int x = strip.getX() + juce::roundToInt (juce::jlimit (0.f, 1.f, value) * (strip.getWidth() - 1));
         const int y = strip.getY(), h = strip.getHeight();
-        const bool oval = id == Skin::glass || id == Skin::purikura || id == Skin::flipPhone
+        const bool oval = id == Skin::glass || id == Skin::purikura || id == Skin::flipPhone || id == Skin::airPop
                        || (id == Skin::chrome && PinkXP::getSkinVariant (id) == 1);
         const bool wedge = id == Skin::neon || id == Skin::dolphinDeck || id == Skin::basementRave
-                        || id == Skin::blueberryMD;
+                        || id == Skin::blueberryMD || id == Skin::redline;
         for (const int dx : {-1, 1})
         {
             g.setColour (juce::Colours::black);
@@ -232,12 +232,13 @@ namespace y2k::ui::paletteSelection
         if (r.isEmpty()) return;
         using Skin = PinkXP::SkinId;
         const auto skin = PinkXP::getCurrentSkin();
-        const bool rounded = skin == Skin::glass || skin == Skin::purikura || skin == Skin::flipPhone
+        const bool rounded = skin == Skin::glass || skin == Skin::purikura || skin == Skin::flipPhone || skin == Skin::airPop
                           || (skin == Skin::chrome && PinkXP::getSkinVariant (skin) == 1);
         const float edge = (float) juce::jmin (r.getWidth(), r.getHeight());
         const auto box = r.toFloat();
         juce::Path shape;
-        if (rounded) shape.addRoundedRectangle (box, juce::jmin (edge * .5f, (float) PinkXP::ui (6)));
+        if (skin == Skin::redline) shape = PinkXP::Millennium::frameOutline (r, 0.f);
+        else if (rounded) shape.addRoundedRectangle (box, juce::jmin (edge * .5f, (float) PinkXP::ui (6)));
         else shape.addRectangle (box);
         juce::Graphics::ScopedSaveState guard (g);
         if (! g.reduceClipRegion (shape)) return;
@@ -258,8 +259,11 @@ namespace y2k::ui::paletteSelection
         const auto badge = r.withSizeKeepingCentre (side, side);
         const juce::Colour field (0xff211830);
         g.setColour (field);
-        g.fillEllipse (badge.toFloat());
-        if (PinkXP::Millennium::enabled())
+        if (skin == Skin::redline || skin == Skin::miniDV) g.fillRect (badge);
+        else g.fillEllipse (badge.toFloat());
+        if (PinkXP::hasTrioDisplayRim (skin))
+            PinkXP::Millennium::drawSwatchMark (g, badge.reduced (1), juce::Colours::white);
+        else if (PinkXP::Millennium::enabled())
             PinkXP::Millennium::drawGlyph (g, badge.reduced (1), PinkXP::Millennium::Glyph::tick,
                                            juce::Colours::white, juce::Colour (0xff7bffff));
         else

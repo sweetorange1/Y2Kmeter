@@ -600,6 +600,19 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
         if (w < 8 || h < 8) return;
         switch (skin)
         {
+            case Id::airPop:
+                appendQuad (v, { x + 2, y + 1, w - 4, 1 }, fill.brighter (.55f));
+                appendQuad (v, { x + 2, y + h - 2, w - 4, 1 }, aux);
+                break;
+            case Id::miniDV:
+                for (float sx : { x, x + w - 4 })
+                    for (float sy : { y, y + h - 1 })
+                        appendQuad (v, { sx, sy, 4, 1 }, aux);
+                break;
+            case Id::redline:
+                appendQuad (v, { x, y, w * .23f, 2 }, PinkXP::sel);
+                appendQuad (v, { x + w * .77f, y + h - 2, w * .23f, 2 }, PinkXP::sel);
+                break;
             case Id::blueberryMD:
                 appendQuad (v, { x + 2, y + h - 2, w - 4, 1 }, fill.brighter (0.48f));
                 for (float side : { x, x + w - 2 })
@@ -892,6 +905,37 @@ void GlDirectModuleBase::appendStyledBarCell (std::vector<float>& v,
         if (! lit) col = col.withMultipliedAlpha (tokens.unlitCellAlpha);
         const float x = rect.getX(), y = rect.getY(), w = rect.getWidth(), h = rect.getHeight();
         using Id = PinkXP::SkinId;
+        if (skin == Id::airPop && w >= 3 && h >= 3)
+        {
+            appendRoundedQuad (v, rect, col, .5f * juce::jmin (w,h), 3);
+            if (lit && w >= 5 && h >= 5)
+                appendQuad (v, { x + w * .28f, y + 1, w * .44f, 1 },
+                            juce::Colours::white.withAlpha (col.getFloatAlpha() * .72f));
+            return;
+        }
+        if (skin == Id::redline && w >= 3 && h >= 2)
+        {
+            // Shear inside the original bounds. Keep both the segment gap and
+            // the calibrated height at every zoom level.
+            const float cut = juce::jmin (w * .36f, h * .45f, 4.f);
+            const size_t start = v.size();
+            v.resize (start + 36);
+            auto* out = v.data() + start;
+            const auto point = [&] (float px, float py)
+            {
+                writeVertex6 (out, px, py, col.getFloatRed(), col.getFloatGreen(), col.getFloatBlue(), col.getFloatAlpha());
+            };
+            point (x + cut, y); point (x + w, y); point (x, y + h);
+            point (x, y + h); point (x + w, y); point (x + w - cut, y + h);
+            return;
+        }
+        if (skin == Id::miniDV && h >= 6)
+        {
+            const float step = juce::jmax (4.f, std::ceil (h / 48.f));
+            for (float dy = 0; dy < h; dy += step)
+                appendQuad (v, { x, y + dy, w, juce::jmin (step - 1, h - dy) }, col);
+            return;
+        }
         if (skin == Id::blueberryMD && w >= 5 && h >= 5)
         {
             const int cut = juce::jmin ((int) w / 3, (int) h / 3, 4);

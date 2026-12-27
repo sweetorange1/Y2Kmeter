@@ -138,7 +138,7 @@ namespace
                     }
             }
         }
-        check (styles == 15 && visible && contained,
+        check (styles == 18 && visible && contained,
                "All picker corners remain visible without touching neighbouring controls");
     }
 

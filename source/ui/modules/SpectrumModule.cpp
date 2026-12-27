@@ -1,6 +1,7 @@
 #include "source/ui/modules/SpectrumModule.h"
 #include "source/ui/modules/MillenniumDolphin.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1975,37 +1976,91 @@ void SpectrumModule::computeBandLevels (std::vector<float>& outMainDb,
         aggregateSeries (secondaryDb, secondaryHz, *outSecondaryDb);
 }
 
-bool SpectrumModule::usesDeckOrTicket() const noexcept
+bool SpectrumModule::usesHardwareBands() const noexcept
 {
     const auto skin = PinkXP::getCurrentSkin();
-    return (skin == PinkXP::SkinId::dolphinDeck || skin == PinkXP::SkinId::basementRave)
+    return (skin == PinkXP::SkinId::dolphinDeck || skin == PinkXP::SkinId::basementRave
+            || PinkXP::hasTrioDisplayRim (skin))
         && (fillStyle == FillStyle::energy || fillStyle == FillStyle::bars || fillStyle == FillStyle::led);
 }
 
 // Identical integer geometry on the GL and software/export paths. Keep the real
 // frequency scale, dB range, secondary curve, hover and peak state in control.
-template <typename Fill>
-void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) const
+template <typename Surface>
+void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& surface) const
 {
     if (inner.isEmpty()) return;
-    const bool deck = PinkXP::getCurrentSkin() == PinkXP::SkinId::dolphinDeck;
+    using Id = PinkXP::SkinId;
+    using Rect = juce::Rectangle<int>;
+    const auto skin = PinkXP::getCurrentSkin();
+    const bool deck = skin == Id::dolphinDeck, ticket = skin == Id::basementRave;
+    const bool air = skin == Id::airPop, dv = skin == Id::miniDV, race = skin == Id::redline;
+    const auto fill = [&] (Rect r, juce::Colour colour)
+    {
+        if constexpr (std::is_same_v<Surface, juce::Graphics>)
+        {
+            surface.setColour (colour);
+            surface.fillRect (r);
+        }
+        else
+            appendQuad (surface, r.toFloat(), colour);
+    };
+    const auto capsule = [&] (Rect r, juce::Colour colour)
+    {
+        if (r.isEmpty()) return;
+        const float radius = .5f * juce::jmin (r.getWidth(), r.getHeight(), 11);
+        if constexpr (std::is_same_v<Surface, juce::Graphics>)
+        {
+            surface.setColour (colour);
+            surface.fillRoundedRectangle (r.toFloat(), radius);
+        }
+        else
+            appendRoundedQuad (surface, r.toFloat(), colour, radius, 3);
+    };
+    // Both ends stay inside this FFT bin even at high band counts.
+    const auto slash = [&] (Rect r, juce::Colour colour)
+    {
+        const int skew = juce::jmin (r.getWidth() / 3, r.getHeight() / 2);
+        if (skew < 1) return fill (r, colour);
+        const float x = (float) r.getX(), right = (float) r.getRight();
+        const float y = (float) r.getY(), base = (float) r.getBottom();
+        if constexpr (std::is_same_v<Surface, juce::Graphics>)
+        {
+            juce::Path p;
+            p.addQuadrilateral (x + skew, y, right, y, right - skew, base, x, base);
+            surface.setColour (colour);
+            surface.fillPath (p);
+        }
+        else
+        {
+            y2k::lab::pushVertex (surface, x + skew, y, colour);
+            y2k::lab::pushVertex (surface, right, y, colour);
+            y2k::lab::pushVertex (surface, right - skew, base, colour);
+            y2k::lab::pushVertex (surface, x + skew, y, colour);
+            y2k::lab::pushVertex (surface, right - skew, base, colour);
+            y2k::lab::pushVertex (surface, x, base, colour);
+        }
+    };
     const bool theme = colorMap == ColorMap::theme;
     const bool bare = PinkXP::shouldHideModuleBackplate();
     const int w = inner.getWidth(), h = inner.getHeight();
     const int bottom = inner.getBottom();
     const auto bg = PinkXP::content;
-    const auto primary = theme ? PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f)
-                               : sampleEnergyPalette (0.90f);
-    const auto cap = theme ? PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.5f)
-                           : sampleEnergyPalette (1.0f);
+    const auto inks = deck || ticket ? PinkXP::Millennium::Scale::SignalInks {
+        PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.0f),
+        PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 2.5f) } : PinkXP::Millennium::Scale::signalInks();
+    const auto primary = theme ? inks.body : sampleEnergyPalette (0.90f);
+    const auto cap = theme ? inks.highlight : sampleEnergyPalette (1.0f);
     const auto norm = [this] (float db)
     {
         return juce::jlimit (0.0f, 1.0f, (db - floorDb) / juce::jmax (1.0f, ceilDb - floorDb));
     };
     const auto midTone = theme ? primary.withRotatedHue (0.090f) : sampleEnergyPalette (0.54f);
     const auto lowTone = theme ? primary.withRotatedHue (0.143f) : sampleEnergyPalette (0.28f);
-    const bool segmented = fillStyle == FillStyle::led || (deck && fillStyle == FillStyle::energy);
-    const int steps = juce::jlimit (2, fillStyle == FillStyle::led ? 36 : 22, h / 5);
+    const bool energy = fillStyle == FillStyle::energy;
+    const bool segmented = fillStyle == FillStyle::led || ((deck || dv || race) && energy);
+    const int steps = juce::jlimit (2, fillStyle == FillStyle::led ? 36 : 22,
+                                   h / (race ? 9 : dv ? 6 : 5));
     const int n = getBarBandCount();
     computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
 
@@ -2041,7 +2096,7 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
         }
     }
 
-    if (! deck && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides() && w >= 172 && h >= 76)
+    if (ticket && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides() && w >= 172 && h >= 76)
     {
         // Print the perforated B1 stub under the spectrum. Never reserve any
         // of the frequency axis for artwork or cover a peak/hover marker.
@@ -2064,8 +2119,11 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
     }
     const bool sockets = segmented && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides();
     const float ledContrast = fillStyle == FillStyle::energy ? 1.25f / juce::jmax (0.5f, energyContrast) : 1.0f;
-    const auto off = bg.interpolatedWith (midTone, 0.13f);
-    const int groupCount = juce::jmin (n, w);
+    const auto off = bg.interpolatedWith (deck || ticket ? midTone : PinkXP::readableInkOn (bg), 0.13f);
+    // Only auto-size the energy view. Explicit bar and LED settings keep the chosen band count.
+    int groupCount = juce::jmin (n, w);
+    if (energy && (air || dv || race))
+        while (groupCount >= 16 && groupCount % 2 == 0 && w / groupCount < 8) groupCount /= 2;
     for (int i = 0; i < groupCount; ++i)
     {
         const int start = i * n / groupCount;
@@ -2082,11 +2140,83 @@ void SpectrumModule::drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) 
         // Width variation is confined to the gap. The barcode never shifts
         // adjacent FFT bands or rescales their heights.
         static constexpr int gaps[] { 2, 5, 1, 1, 4, 3, 6, 2, 1, 4, 1, 3, 5 };
-        const int gap = pitch <= 2 ? 0 : juce::jmax (1, deck ? pitch / 6 : pitch * gaps[i % 13] / 9);
+        const int gap = pitch <= 2 ? 0 : juce::jmax (1, ticket ? pitch * gaps[i % 13] / 9 : pitch / 6);
         const int width = pitch - gap;
         const float contrast = fillStyle == FillStyle::energy ? std::pow (level, energyContrast) : level;
         const auto ink = ghostTint (theme ? primary : sampleEnergyPalette (0.16f + 0.84f * contrast), PinkXP::sel);
         const int top = bottom - juce::roundToInt (level * h);
+        if (air || dv || race)
+        {
+            const auto colour = theme && energy ? bg.interpolatedWith (ink, .91f + .09f * contrast) : ink;
+            if (segmented)
+            {
+                const int lit = juce::roundToInt (steps * level);
+                for (int k = 0; k < (sockets ? steps : lit); ++k)
+                {
+                    const int y = bottom - (k + 1) * h / steps;
+                    const int cellH = juce::jmax (1, bottom - k * h / steps - y - (race ? 2 : 1));
+                    const auto c = k >= lit ? off : theme && (float) k / steps > .8f ? cap : colour;
+                    const Rect cell (x, y, width, cellH);
+                    if (race) slash (cell, c);
+                    else if (air && width >= 4)
+                    {
+                        // Only lit lenses need an arc fan. A single etched dash
+                        // marks an idle socket, even in the 128 x 36 LED view.
+                        if (k < lit) capsule (cell, c);
+                        else fill ({x + 1, y + cellH / 2, width - 2, 1}, c);
+                    }
+                    else fill (cell, c);
+                }
+            }
+            else if (top < bottom)
+            {
+                const Rect band (x, top, width, bottom - top);
+                if (air)
+                {
+                    capsule (band, colour.darker (.35f));
+                    if (width >= 4 && band.getHeight() > 4)
+                    {
+                        const auto lit = band.reduced (1);
+                        capsule (lit, colour);
+                        const int glint = juce::jlimit (1, 8, lit.getHeight() / 6);
+                        capsule (lit.withHeight (glint), colour.interpolatedWith (juce::Colours::white, .78f));
+                        if (lit.getHeight() >= 12)
+                            fill ({x + 1, top + glint + 2, 1, lit.getHeight() - glint - 4},
+                                  colour.interpolatedWith (juce::Colours::white, .52f));
+                    }
+                }
+                else
+                {
+                    fill (band, colour);
+                    if (race) slash (band.withHeight (juce::jmin (band.getHeight(), 6)), cap);
+                }
+            }
+            // The cap follows the live crest unless peak hold has been enabled.
+            const bool held = peakHoldEnabled && peak > 0.f;
+            if (held || ((air || dv) && top < bottom))
+            {
+                const int edge = held ? bottom - juce::roundToInt (peak * h) : top;
+                const int d = juce::jmin (h, width, air ? 7 : dv ? 5 : 2);
+                const int y = juce::jlimit (inner.getY(), bottom - d, edge - d - (air ? 2 : 0));
+                if (air)
+                {
+                    Rect bubble (x + (width - d) / 2, y, d, d);
+                    capsule (bubble, cap);
+                    if (d >= 4)
+                        fill ({bubble.getX() + 1, y + 1, d - 2, 1}, cap.interpolatedWith (juce::Colours::white, .7f));
+                }
+                else if (dv)
+                {
+                    fill ({x, y, width, d}, cap);
+                    const auto zebra = PinkXP::readableInkOn (cap);
+                    for (int row = 0; row < d; ++row)
+                        for (int j = d - row - 1; j < width; j += 5)
+                            fill ({x + j, y + row, juce::jmin (2, width - j), 1}, zebra);
+                }
+                else fill ({x, y, width, d}, cap);
+            }
+            continue;
+        }
         if (segmented)
         {
             const int lit = juce::roundToInt (steps * level);
@@ -2232,14 +2362,11 @@ void SpectrumModule::buildGlSnapshot()
 
     snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
-    const bool hardwareBands = usesDeckOrTicket();
+    const bool hardwareBands = usesHardwareBands();
     if (hardwareBands)
     {
         ensureEnergyLut();
-        drawDeckOrTicket (inner, [&] (juce::Rectangle<int> r, juce::Colour c)
-        {
-            appendQuad (snap->vertices, r.toFloat(), c);
-        });
+        drawHardwareBands (inner, snap->vertices);
     }
 
     if (N <= 1)
@@ -3167,15 +3294,11 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     const int N = (int) smoothedDb.size();
     auto inner = canvas.reduced(2);
     if (inner.getWidth() <= 2) return;
-    const bool hardwareBands = usesDeckOrTicket();
+    const bool hardwareBands = usesHardwareBands();
     if (hardwareBands)
     {
         ensureEnergyLut();
-        drawDeckOrTicket (inner, [&g] (juce::Rectangle<int> r, juce::Colour c)
-        {
-            g.setColour (c);
-            g.fillRect (r);
-        });
+        drawHardwareBands (inner, g);
     }
     if (N <= 1) return;
 
@@ -3971,9 +4094,10 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
     const juce::Colour chipFill    = badge.fill;
     const juce::Colour chipBorder  = badge.border;
     const juce::Colour labelColour = badge.text;
-    const float axisPt = isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
+    const bool device = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin());
+    const float axisPt = device ? 12.f : isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
-    const int pad     = 3;
+    const int pad     = device ? 5 : 3;
     const int hzChipH = 13;
     const int hzTop   = canvas.getBottom() - pad - hzChipH;
 

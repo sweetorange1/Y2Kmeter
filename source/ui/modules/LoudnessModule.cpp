@@ -556,7 +556,8 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     const bool  chromeScale = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
     const bool  neonScale   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool  crtScale    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const float labelAlpha  = modernScale ? 0.72f : (chromeScale ? 0.85f : ((neonScale || crtScale) ? 0.88f : 0.84f));
+    const bool deviceAxis = PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin());
+    const float labelAlpha  = deviceAxis ? 1.f : modernScale ? 0.72f : (chromeScale ? 0.85f : ((neonScale || crtScale) ? 0.88f : 0.84f));
 
     if (PinkXP::Millennium::enabled() && ! tokens.isChromaKey)
         PinkXP::Millennium::drawDivider (g, { scaleArea.getX(), aligned.getY(), 2, aligned.getHeight() }, scaleBg);
@@ -677,7 +678,7 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         PinkXP::drawCachedText(g, label,
                                juce::Rectangle<int>(scaleArea.getX() + 5, labelY,
                                                     scaleArea.getWidth() - 5, 10),
-                               juce::Justification::centredLeft, 9.0f, juce::Font::plain,
+                               juce::Justification::centredLeft, deviceAxis ? 10.5f : 9.0f, juce::Font::plain,
                                scaleInk.withAlpha(labelAlpha), true);
     }
 

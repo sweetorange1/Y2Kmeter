@@ -368,6 +368,65 @@ inline void paintWallpaperOrb (juce::Graphics& g, juce::Rectangle<int> bounds,
                 for (int y : { 34, 38, 42 }) for (int x : { 15, 23, 31 }) rect (x, y, 4, 2, key);
                 break;
             }
+            case SkinId::airPop:
+            {
+                // Heat-sealed float with an air valve and a rising bubble EQ.
+                dot (25,25,22,ink); dot (25,25,20.5f,shell);
+                dot (25,25,17,key); dot (25,25,16,paper);
+                for (int i = 0; i < 3; ++i)
+                {
+                    const float x = 18.f + i*7.f;
+                    const float h = i == 1 ? 15.f-4.f*hot : 7.f+2.f*i+5.f*hot;
+                    g.setColour (i == 1 ? peak : led);
+                    g.fillRoundedRectangle (x-2.6f,34.f-h,5.2f,h,2.55f);
+                    dot (x,31.f-h,2.f,i == 1 ? led : peak);
+                    dot (x-.55f,30.4f-h,.7f,white);
+                }
+                dot (12,12,2.4f,white); dot (16,9,1.2f,white);
+                dot (37,39,6,key); dot (37,39,5,shell);
+                dot (37,39,3,key); dot (37,39,1.3f,paper);
+                break;
+            }
+            case SkinId::miniDV:
+            {
+                // A flip-out viewfinder, zoom bars and a real cassette window.
+                rect (4,7,42,37,ink); rect (5,8,40,35,shell);
+                rect (7,10,36,22,paper);
+                const int focus = roundToInt (hot*3.f);
+                for (int sign : { -1,1 })
+                {
+                    const int x = 25 + sign*(13-focus);
+                    rect (x,14,1,3,ink); rect (x,25,1,3,ink);
+                    for (int y : {14,27}) rect (x-(sign>0?3:0),y,4,1,ink);
+                }
+                dot (25,21,3.f+hot,readableAccentOn (accent,paper,4.5f));
+                rect (24,20,2,2,paper);
+                PinkXP::Millennium::drawCassette (g,{9,32,32,11},false);
+                for (int i = 0; i < 4; ++i)
+                    rect (14+i*3,5,2,2, i <= roundToInt (3.f*hot) ? second : rim);
+                break;
+            }
+            case SkinId::redline:
+            {
+                // Recessed tachometer. Approach pulls its needle into redline.
+                const auto zone = readableAccentOn (accent,paper,4.5f);
+                dot (25,25,23,ink); dot (25,25,22,shell);
+                dot (25,25,20,key); dot (25,25,19,paper);
+                const Point<float> hub (25,25);
+                for (int i=0; i<=18; ++i)
+                {
+                    const auto angle = (i-9)*.26f;
+                    g.setColour (i>=14 ? zone : ink);
+                    g.drawLine (Line<float> (hub.getPointOnCircumference (i%3==0 ? 13.f : 15.f,angle),
+                                             hub.getPointOnCircumference (17.f,angle)), i%3==0 ? 1.8f : 1.f);
+                }
+                g.setColour (zone);
+                g.drawLine (Line<float> (hub,hub.getPointOnCircumference (15.5f,-1.52f+3.2f*hot)),2.2f);
+                dot (25,25,3.7f,zone); dot (25,25,1.9f,ink);
+                g.setColour (peak);
+                for (int i : { -1,0,1 }) g.drawLine (24.f+i*4,37.f,26.f+i*4,32.f,2.4f);
+                break;
+            }
             default: break;
         }
     }

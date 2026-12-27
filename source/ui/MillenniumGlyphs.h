@@ -46,6 +46,7 @@ namespace PinkXP::Millennium
     void drawPeakCap (juce::Graphics&, Box, juce::Colour);
     void drawDivider (juce::Graphics&, Box, juce::Colour base);
     void drawGrip (juce::Graphics&, Box, juce::Colour base, bool vertical, bool down);
+    void drawSwatchMark (juce::Graphics&, Box area, juce::Colour ink);
     void drawSwatch (juce::Graphics&, Box, juce::Colour, bool active, bool hover);
     void drawCursor (juce::Graphics&, Box canvas, int x, int y);
 }

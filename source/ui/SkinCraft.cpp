@@ -362,14 +362,15 @@ namespace PinkXP
             return t;
         }
 
-        // All six use square pixel geometry. Grid, trace, LED and dial cues
+        // Grid, trace, LED and dial cues
         // stay available even when the user hides the panel or keying is on.
         constexpr SkinTokens makeMillenniumTokens (SkinId id) noexcept
         {
             auto t = makePinkXPTokens();
             t.pixelCornerAccents = false;
             t.useTextShadow = id == SkinId::midnightVCD;
-            t.antiAliasStrokes = id == SkinId::blueberryMD || id == SkinId::purikura;
+            t.antiAliasStrokes = id == SkinId::blueberryMD || id == SkinId::purikura
+                              || id == SkinId::airPop || id == SkinId::redline;
             t.cellHighlightAlpha = 0.f;
             t.needleShadow = t.needleHardPixelShadow = t.useTextShadow;
             switch (id)
@@ -401,6 +402,26 @@ namespace PinkXP
                     t.unlitCellAlpha = .09f; t.strokeWidthScale = 1.65f;
                     t.gridMajorAlpha = .36f; t.gridMinorAlpha = .08f;
                     break;
+                case SkinId::airPop:
+                    t.pixelSnapped = false; t.preferLinearGl = true;
+                    t.controlRadius = 10.f; t.cardRadius = 13.f; t.badgeRadius = 7.f; t.tabRadius = 9.f;
+                    t.sliderThumbRadius = 8.f; t.sliderTrackRadius = 5.f;
+                    t.defaultCellGapPx = 1; t.unlitCellAlpha = .14f; t.cellHighlightAlpha = .72f;
+                    t.gridStyle = GridStyle::dottedPixel; t.gridMinorAlpha = .09f;
+                    t.strokeWidthScale = 1.44f; t.areaFillAlphaScale = .63f;
+                    break;
+                case SkinId::miniDV:
+                    t.gridStyle = GridStyle::solidHairline;
+                    t.gridMajorAlpha = .23f; t.gridMinorAlpha = .12f;
+                    t.unlitCellAlpha = .17f; t.defaultCellGapPx = 2;
+                    t.strokeWidthScale = 1.14f; t.areaFillAlphaScale = .55f;
+                    break;
+                case SkinId::redline:
+                    t.gridStyle = GridStyle::solidHairline;
+                    t.gridMajorAlpha = .25f; t.gridMinorAlpha = .12f;
+                    t.defaultCellGapPx = 2; t.unlitCellAlpha = .18f;
+                    t.strokeWidthScale = 1.28f; t.areaFillAlphaScale = .72f;
+                    break;
                 case SkinId::flipPhone:
                     t.controlRadius = 9.f; t.cardRadius = 15.f; t.badgeRadius = 8.f; t.tabRadius = 9.f;
                     t.sliderThumbRadius = 8.f; t.sliderTrackRadius = 5.f;
@@ -424,8 +445,12 @@ namespace PinkXP
             makeMillenniumTokens (SkinId::dolphinDeck),
             makeMillenniumTokens (SkinId::purikura),
             makeMillenniumTokens (SkinId::basementRave),
-            makeMillenniumTokens (SkinId::flipPhone)
+            makeMillenniumTokens (SkinId::flipPhone),
+            makeMillenniumTokens (SkinId::airPop),
+            makeMillenniumTokens (SkinId::miniDV),
+            makeMillenniumTokens (SkinId::redline)
         };
+        static_assert (std::size (kNormalTable) == 7 + (int) SkinId::redline - (int) SkinId::blueberryMD);
 
         static constexpr auto kKeyedTable = [] {
             std::array<SkinTokens, std::size (kNormalTable)> keyed {};
@@ -1214,7 +1239,21 @@ namespace PinkXP
             const juce::Colour baseFill = isDisabled ? fill.withMultipliedAlpha (0.65f) : fill;
             if (Millennium::enabled())
             {
-                const auto key = isHover ? baseFill.interpolatedWith (sel, .14f) : baseFill;
+                // A coloured close key already uses the selection pigment.
+                // Move its surface away from its glyph on hover, even in grey.
+                auto key = baseFill;
+                if (isHover)
+                {
+                    if (baseFill == sel)
+                    {
+                        const auto lightGlyph = readableInkOn (baseFill).getPerceivedBrightness() > .5f;
+                        key = baseFill.interpolatedWith (lightGlyph ? juce::Colours::black : juce::Colours::white, .30f);
+                        if (key == baseFill)
+                            key = baseFill.interpolatedWith (readableInkOn (baseFill), .16f);
+                    }
+                    else
+                        key = baseFill.interpolatedWith (sel, .14f);
+                }
                 Millennium::drawKey (g, r, key, isPressed || isActive ? Millennium::Relief::pressed
                                                                       : Millennium::Relief::raised);
                 if (isActive && r.getHeight() >= 8)

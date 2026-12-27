@@ -60,10 +60,11 @@ namespace
 
             // JUCE restores the clip between paint() and each child. Keep an
             // outer mask around cached panels with child controls as well.
-            // Flip Phone already seals its child viewport in paintOverChildren.
+            // Flip Phone and Air Pop seal their child viewports in paintOverChildren.
             // Reapplying the outer mask to the cached surface fades its arcs.
             if (PinkXP::ModuleGeometry::needsUnderlay() && owner.getNumChildComponents() > 1
-                && PinkXP::getCurrentSkin() != PinkXP::SkinId::flipPhone)
+                && PinkXP::getCurrentSkin() != PinkXP::SkinId::flipPhone
+                && PinkXP::getCurrentSkin() != PinkXP::SkinId::airPop)
                 if (auto* panel = dynamic_cast<ModulePanel*> (&owner))
                     if (! panel->isPanelChromeHidden()
                         && ! (PinkXP::isChromaKeySkin() && PinkXP::shouldHideModuleChrome (*panel)))
@@ -3081,9 +3082,11 @@ void ModulePanel::paint(juce::Graphics& g)
         {
             const bool device = PinkXP::Millennium::enabled();
             juce::Graphics::ScopedSaveState captionState (g);
-            if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone)
+            const auto rimStyle = PinkXP::getCurrentSkin();
+    if ((rimStyle == PinkXP::SkinId::flipPhone || PinkXP::hasTrioDisplayRim (rimStyle))
+                || PinkXP::getCurrentSkin() == PinkXP::SkinId::airPop)
                 g.reduceClipRegion (PinkXP::ModuleGeometry::outline (bounds,
-                    PinkXP::ModuleGeometry::radius (PinkXP::SkinId::flipPhone, bounds), 2.f));
+                    PinkXP::ModuleGeometry::radius (PinkXP::getCurrentSkin(), bounds), 2.f));
             if (device)
             {
                 const int actions = 1 + int (hasControlPanel()) + int (popOutEnabled_ || isFloating_);
@@ -3103,7 +3106,13 @@ void ModulePanel::paint(juce::Graphics& g)
                                             || titleFrameStyle == PinkXP::FrameStyle::crtPhosphor);
             auto resolveCraftTitleFill = [&] (bool pressed, bool active) -> juce::Colour
             {
-                if (device) return (pressed || active) ? PinkXP::sel : PinkXP::btnFace;
+                if (device)
+                {
+                    if (pressed || active) return PinkXP::sel;
+                    const auto skin = PinkXP::getCurrentSkin();
+                    return skin == PinkXP::SkinId::miniDV || skin == PinkXP::SkinId::redline
+                        ? PinkXP::face.interpolatedWith (juce::Colours::black, .69f) : PinkXP::btnFace;
+                }
                 if (titleFrameStyle == PinkXP::FrameStyle::machinedChrome)
                     return (pressed || active) ? PinkXP::pink100 : PinkXP::btnFace;
                 if (titleFrameStyle == PinkXP::FrameStyle::crtPhosphor)
@@ -3278,10 +3287,16 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
         }
     }
 
-    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
+    const auto rimStyle = PinkXP::getCurrentSkin();
+    if ((rimStyle == PinkXP::SkinId::flipPhone || PinkXP::hasTrioDisplayRim (rimStyle))
         && ! isPanelChromeHidden() && moduleType != ModuleType::virtuPet
         && ! PinkXP::shouldHideModuleBackplate() && ! PinkXP::shouldHideModuleChrome (*this))
-        PinkXP::Millennium::drawPhoneDisplayRim (g, getLocalBounds(), getContentBounds());
+    {
+        if (rimStyle == PinkXP::SkinId::flipPhone)
+            PinkXP::Millennium::drawPhoneDisplayRim (g, getLocalBounds(), getContentBounds());
+        else
+            PinkXP::Millennium::drawTrioDisplayRim (g, getLocalBounds(), getContentBounds());
+    }
 
     // 绿幕：未悬停时把外壳（标题栏 / 边框 / 按钮 / 控件条 / 抽屉）整块盖成纯绿，
     //   只留 getChromaKeyCanvas() 返回的数据画布（不支持的模块返回空 = 整块纯绿）。

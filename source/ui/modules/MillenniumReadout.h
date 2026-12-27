@@ -49,6 +49,27 @@ namespace PinkXP::Millennium::Readout
                 g.fillRoundedRectangle (float (r.getCentreX() - 10), y + 1.f, 20.f, 2.f, 1.f);
                 for (int i : { -1, 0, 1 }) g.fillRect (r.getCentreX() + 5 * i - 1, bottom - 3, 3, 2);
                 break;
+            case SkinId::airPop:
+                for (auto p : { juce::Point<int> (x + 8, y + 2), juce::Point<int> (right - 9, bottom - 3) })
+                {
+                    g.fillEllipse (p.x - 2.f, p.y - 2.f, 4.f, 4.f);
+                    g.setColour (juce::Colours::white.withAlpha (.86f));
+                    g.fillEllipse (p.x - 1.f, p.y - 1.f, 1.6f, 1.6f);
+                    g.setColour (colour.withAlpha (.84f));
+                }
+                break;
+            case SkinId::miniDV:
+                for (const int dx : { 1, 3, 5, 9, 13 })
+                {
+                    g.fillRect (x + dx, y + 1, 1, 3);
+                    g.fillRect (right - dx - 1, bottom - 4, 1, 3);
+                }
+                break;
+            case SkinId::redline:
+                for (int n : { 8, 12, 16 })
+                    g.drawLine (float (x + n), y + 3.f, float (x + n + 1), y + 1.f, 2.f);
+                g.fillRect (right - 19, bottom - 3, 12, 2);
+                break;
             default: break;
         }
     }
@@ -62,7 +83,8 @@ namespace PinkXP::Millennium::Readout
         const int gap = id == SkinId::dolphinDeck || id == SkinId::basementRave ? 2 : 1;
         const int pitch = id == SkinId::flipPhone ? 6 : id == SkinId::dolphinDeck ? 9
                         : id == SkinId::blueberryMD ? 11 : id == SkinId::basementRave ? 16
-                        : id == SkinId::purikura ? 8 : 13;
+                        : id == SkinId::purikura ? 8 : id == SkinId::airPop ? 10
+                        : id == SkinId::miniDV ? 4 : id == SkinId::redline ? 7 : 13;
         const int n = juce::jlimit (1, 60, r.getWidth() / pitch);
         const int filled = juce::roundToInt (juce::jlimit (0.f, 1.f, fraction) * r.getWidth());
         const bool emptySlots = ! shouldHideModuleBackplate();
@@ -76,7 +98,10 @@ namespace PinkXP::Millennium::Readout
             if (emptySlots && filled < x + width)
             {
                 g.setColour (dim);
-                g.fillRect (cell);
+                if (id == SkinId::airPop || id == SkinId::miniDV || id == SkinId::redline)
+                    drawCell (g, cell, readableInkOn (base), false);
+                else
+                    g.fillRect (cell);
             }
             if (filled > x)
                 drawCell (g, cell.withWidth (juce::jmin (width, filled - x)), lit, true);
@@ -115,6 +140,14 @@ namespace PinkXP::Millennium::Readout
                 else { bar (-1.f, -.16f, 0); bar (.16f, 1.f, 0); }
                 break;
             case SkinId::dolphinDeck: bar (-1.f, 1.f, .50f); break;
+            case SkinId::miniDV:
+                bar (-1.f, .26f, 0.f);
+                if (h >= 2.f) bar (.56f, 1.f, 0.f);
+                break;
+            case SkinId::redline: bar (-1.15f, 1.15f, .32f); break;
+            case SkinId::airPop:
+                marks.addRoundedRectangle (p.x - w, p.y - h, 2*w, 2*h, juce::jmin (w, h));
+                break;
             case SkinId::purikura:
             {
                 const auto a = juce::jmin (w, h);

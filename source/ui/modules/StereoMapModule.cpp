@@ -1345,7 +1345,7 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
             const juce::Colour labelR = PinkXP::Craft::readableAccentOn (
                 sampleRamp (makeSideRamp (rightSideAnchor (colorMode)), 0.72f), PinkXP::content, 3.8f);
 
-            g.setFont (PinkXP::getAxisFont (10.0f, juce::Font::bold));
+            g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (10.f), juce::Font::bold));
             g.setColour (labelL.withAlpha (0.88f));
             g.drawText (y2k::tr ("L"), plot.getX() - 18, plot.getY() - 2, 14, 12, juce::Justification::centredRight, false);
             g.setColour (axisInk.withAlpha (0.74f));
@@ -1372,8 +1372,8 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
                         juce::Justification::centredRight, false);
         }
 
-        g.setColour (axisInk.withAlpha (0.64f));
-        g.setFont (PinkXP::getAxisFont (9.0f, juce::Font::plain));
+        g.setColour (axisInk.withAlpha (PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()) ? .89f : .64f));
+        g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (9.f), juce::Font::plain));
         gridLinesScratch_.clear();
         gridLabelsScratch_.clear();
         gridFreqs (gridLinesScratch_, gridLabelsScratch_);

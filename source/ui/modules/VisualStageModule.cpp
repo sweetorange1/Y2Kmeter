@@ -1343,18 +1343,30 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
             using Id = PinkXP::SkinId;
             const auto id = PinkXP::getCurrentSkin();
             const float width = id == Id::basementRave ? (s % 3 == 0 ? 1.16f : .62f)
+                              : id == Id::airPop ? .79f : id == Id::miniDV ? .71f
+                              : id == Id::redline ? (s % 4 == 0 ? 1.05f : .86f)
                               : id == Id::purikura ? .82f : 1.f;
             const float length = val * barMaxLen;
-            const float pitch = id == Id::dolphinDeck ? 5.f : id == Id::flipPhone ? 7.f : 0.f;
+            const float pitch = id == Id::dolphinDeck ? 5.f : id == Id::flipPhone ? 7.f
+                              : id == Id::miniDV ? 4.f : id == Id::redline ? 9.f : 0.f;
             const int n = pitch > 0.f ? juce::jlimit (1, 10, (int) (length / pitch)) : 1;
             const float step = length / (float) n;
             const float a0 = a - halfArc * width, a1 = a + halfArc * width;
             const float c0 = std::cos (a0), s0 = std::sin (a0);
             const float c1 = std::cos (a1), s1 = std::sin (a1);
+            if (id == Id::airPop && length > 3.f)
+            {
+                const float radial = baseR + 2.f + length;
+                const float r = juce::jmin (3.5f, halfArc * radial * width, length * .47f);
+                y2k::lab::appendClippedDisc (v, cx + cosA * (radial - r), cy + sinA * (radial - r),
+                                             r, cOut, clip, 8);
+            }
             for (int k = 0; k < n && step > 0.f; ++k)
             {
                 const float start = baseR + 2.f + (float) k * step;
-                const float end = start + step - (k == n - 1 ? 0.f : 1.f);
+                const float end = start + step - (k == n - 1 ? 0.f : 1.f)
+                                - (id == Id::airPop && length > 3.f
+                                    ? juce::jmin (3.5f, halfArc * (start + step) * width, length * .47f) : 0.f);
                 const auto colour = k + 1 == n ? cOut : cIn;
                 y2k::lab::appendClippedRingSectorPrecomp (v, cx, cy, start, end, c0, s0, c1, s1,
                                                           colour, colour, clip);

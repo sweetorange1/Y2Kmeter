@@ -642,7 +642,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
             }
         }
         if (panel.currentPage() == WelcomePanel::Page::styles)
-            check (styleCount == 15 && colourCount == (int) PinkXP::getAllThemes().size(), "all styles and colours visible");
+            check (styleCount == 18 && colourCount == (int) PinkXP::getAllThemes().size(), "all styles and colours visible");
         savePngIfRequested (dir, file + ".png", image);
     };
     check (inputCalls == 0 && playCalls == 0, "first page never enables mic or playback on its own");
@@ -687,7 +687,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     click ("welcome-next");
     namespace choices = y2k::ui::skinMenu;
     const auto& order = choices::browseOrder();
-    check (order.size() == 15, "Fifteen quick picks including the six millennium skins");
+    check (order.size() == 18, "Eighteen quick picks including the nine millennium skins");
     for (int k = 1; k <= (int) order.size(); ++k)
     {
         if (k <= 9) panel.keyPressed (juce::KeyPress ('0' + k));
@@ -695,12 +695,12 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
         check (choices::currentChoice() == order[(size_t) k - 1], "Picker selects the intended menu item");
         snap (1200, "choice-" + juce::String (k));
     }
-    check (! panel.keyPressed (juce::KeyPress (';')) && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+    check (! panel.keyPressed (juce::KeyPress (';')) && PinkXP::getCurrentSkin() == PinkXP::SkinId::redline,
            "Style slots above nine never bind punctuation");
     check (panel.keyPressed (juce::KeyPress (juce::KeyPress::rightKey))
            && PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic
            && panel.keyPressed (juce::KeyPress (juce::KeyPress::leftKey))
-           && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+           && PinkXP::getCurrentSkin() == PinkXP::SkinId::redline,
            "Both arrow directions wrap through all styles");
     click ("colour-0");
     check (choices::fixedPaletteSelected (PinkXP::ThemeId::bubblegum) && ! choices::matchColours(),
@@ -709,7 +709,7 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     const auto themeGeneration = PinkXP::getAppearanceGeneration();
     click ("welcome-match");
     check (choices::themePaletteSelected() && PinkXP::getAppearanceGeneration() == themeGeneration
-           && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+           && PinkXP::getCurrentSkin() == PinkXP::SkinId::redline,
            "The first-run theme palette applies immediately and a repeated click leaves it selected");
     click ("welcome-restore");
     check (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic

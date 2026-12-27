@@ -29,8 +29,11 @@ void symbol (Graphics& g, SkinId skin, Box b, Colour c)
         {0x030, 0x070, 0x1fc, 0x3fe, 0x6e7, 0x7b3, 0x630, 0x402, 0x007, 0x005, 0x000},
         {0x000, 0x38e, 0x7df, 0x5ff, 0x7ff, 0x3fe, 0x1fc, 0x0f8, 0x070, 0x020, 0x000},
         {0x783, 0x4c7, 0x4c3, 0x4c3, 0x783, 0x4c3, 0x4c3, 0x4c3, 0x783, 0x000, 0x7ff},
-        {0x000, 0x7ff, 0x401, 0x603, 0x506, 0x48d, 0x471, 0x401, 0x401, 0x7ff, 0x000}};
-    static_assert (std::size (marks) == (size_t)SkinId::flipPhone - (size_t)SkinId::blueberryMD + 1);
+        {0x000, 0x7ff, 0x401, 0x603, 0x506, 0x48d, 0x471, 0x401, 0x401, 0x7ff, 0x000},
+        {0x0f8, 0x104, 0x202, 0x421, 0x421, 0x4f9, 0x421, 0x421, 0x202, 0x104, 0x0f8},
+        {0x000, 0x791, 0x451, 0x451, 0x451, 0x451, 0x451, 0x44a, 0x44a, 0x784, 0x000},
+        {0x000, 0x1b6, 0x1b6, 0x1b6, 0x36c, 0x36c, 0x36c, 0x6d8, 0x6d8, 0x6d8, 0x000}};
+    static_assert (std::size (marks) == (size_t)SkinId::redline - (size_t)SkinId::blueberryMD + 1);
     if (!isMillenniumSkin (skin) || b.isEmpty ())
         return;
     auto& mask = marks[(int)skin - (int)SkinId::blueberryMD];
@@ -293,6 +296,95 @@ Colour rubber ()
 {
     return dark (mix (face, content, .25f), .08f);
 }
+
+// Use the selected pigment under two colourless texture maps, even in
+// monochrome. One tiled fill is enough for an entire desktop or title.
+void texture (Graphics& g, Box b, bool woven, float opacity = 1.f)
+{
+    static const auto grain = [] {
+        juce::Image tile (juce::Image::ARGB, 7, 5, true, juce::SoftwareImageType{});
+        tile.setPixelAt (2, 0, black.withAlpha (.23f));
+        tile.setPixelAt (5, 3, white.withAlpha (.16f));
+        return tile;
+    } ();
+    static const auto twill = [] {
+        juce::Image tile (juce::Image::ARGB, 6, 6, true, juce::SoftwareImageType{});
+        Graphics brush (tile);
+        for (int i : {0, 3})
+        {
+            rect (brush, {i, i, 3, 2}, white.withAlpha (.18f));
+            rect (brush, {i, i + 2, 3, 1}, black.withAlpha (.44f));
+        }
+        return tile;
+    } ();
+    g.setTiledImageFill (woven ? twill : grain, b.getX (), b.getY (), opacity);
+    g.fillRect (b);
+}
+
+// The pinched seam and the broad upper reflection are part of the vinyl,
+// not the text layer. Keep the brightest band above the lettering.
+void inflate (Graphics& g, const Path& shape, Colour base, bool pressed = false)
+{
+    auto r = shape.getBounds ();
+    juce::ColourGradient film (light (base, .48f), r.getX (), r.getY (),
+                               dark (base, .36f), r.getX (), r.getBottom (), false);
+    film.addColour (.1, light (base, pressed ? .21f : .82f));
+    film.addColour (.24, light (base, pressed ? .04f : .14f));
+    film.addColour (.45, base);
+    film.addColour (.79, dark (base, .10f));
+    film.addColour (.91, light (base, pressed ? .08f : .42f));
+    g.setGradientFill (film);
+    g.fillPath (shape);
+}
+
+void valve (Graphics& g, float x, float y, float r, Colour pigment, Colour pen)
+{
+    const auto disc = roundBox ({x - r, y - r, r * 2, r * 2}, r);
+    inflate (g, disc, pigment);
+    stroke (g, disc, pen, .95f);
+    g.setColour (white.withAlpha (.91f));
+    g.drawEllipse (disc.getBounds ().reduced (1.3f), 1.2f);
+    g.setColour (pen);
+    g.fillEllipse (x - r * .42f, y - r * .42f, r * .84f, r * .84f);
+    const auto cross = Craft::readableAccentOn (pigment, pen, 3.f);
+    line (g, x - r * .26f, y, x + r * .26f, y, cross);
+    line (g, x, y - r * .26f, x, y + r * .26f, cross);
+}
+
+void stripes (Graphics& g, F area, Colour tint, int count)
+{
+    const float step = area.getWidth () / (count + .35f);
+    for (int i = 0; i < count; ++i)
+        fill (g, ribbon (area.withX (area.getX () + step * i).withWidth (step * 1.35f), step * .8f), tint);
+}
+
+// Short, printed identifiers for the space between a localized title and
+// the actions. These describe the instrument, never a simulated reading.
+const char* instrumentTag (int type, bool camera = false)
+{
+    static constexpr const char* race[] = {
+        "", "LEVEL", "TRACE", "BOOST", "PHASE", "DYN", "LUFS", "PEAK", "TRACE", "CORR", "BAL",
+        "METER", "RANGE", "CREST", "WAVE", "TWIN", "SCAN", "3D", "FIELD", "MAP", "PET",
+        "VIS", "BPM", "TAPE", "SYS", "KIT", "WEAVE", "KEY", "STAGE", "AMP", "TRACK"
+    };
+    static constexpr const char* dv[] = {
+        "", "AUDIO", "SCOPE", "FFT", "SYNC", "GAIN", "LUFS", "PEAK", "SCOPE", "CORR", "BAL",
+        "LEVEL", "DR", "CREST", "WAVE", "AUDIO", "SCAN", "3D", "FIELD", "MAP", "PET",
+        "VIS", "BPM", "TAPE", "SYS", "TOOLS", "WEAVE", "KEY", "STAGE", "PLAY", "TITLE"
+    };
+    static_assert (std::size (race) == (size_t)ModuleType::trackCard + 1 && std::size (dv) == std::size (race));
+    if (type <= 0 || type >= (int)std::size (race)) return "";
+    return camera ? dv[type] : race[type];
+}
+
+void imprint (Graphics& g, F r, const juce::String& text, Colour colour, bool italic = false)
+{
+    const float size = juce::jmin (r.getHeight () * .85f, float (ui (12)));
+    auto font = PinkXP::getAxisFont (size).withHeight (size).boldened ();
+    g.setFont (italic ? font.italicised () : font);
+    g.setColour (colour);
+    g.drawText (text, r.toNearestInt (), juce::Justification::centred, false);
+}
 }
 juce::Colour titleBase () noexcept
 {
@@ -310,6 +402,11 @@ juce::Colour titleBase () noexcept
         return graphite ();
     case SkinId::flipPhone:
         return rubber ();
+    case SkinId::airPop:
+    case SkinId::miniDV:
+        return face;
+    case SkinId::redline:
+        return ink;
     default:
         return face;
     }
@@ -323,7 +420,10 @@ juce::Colour titleInk () noexcept
         return light (face, .95f);
     if (id == SkinId::dolphinDeck)
         return light (sel, .66f);
-    return Craft::readableAccentOn (id == SkinId::flipPhone ? ink : sel, titleBase (), 6.f);
+    if (id == SkinId::redline)
+        return Craft::readableAccentOn (face, titleBase (), 6.f);
+    const bool printed = id == SkinId::flipPhone || id == SkinId::airPop || id == SkinId::miniDV;
+    return Craft::readableAccentOn (printed ? ink : sel, titleBase (), 6.f);
 }
 juce::Colour edgeInk (Colour b) noexcept
 {
@@ -331,6 +431,22 @@ juce::Colour edgeInk (Colour b) noexcept
 }
 void drawMark (Graphics& g, Box b, Colour c, bool active)
 {
+    const auto id = getCurrentSkin ();
+    if (id == SkinId::airPop && b.getWidth () >= 9 && b.getHeight () >= 9)
+        return valve (g, b.getCentreX (), b.getCentreY (), .46f * juce::jmin (b.getWidth (), b.getHeight ()),
+                      face, active ? c : c.withMultipliedAlpha (.52f));
+    if (id == SkinId::redline && b.getWidth () >= 7)
+    {
+        if (c == titleInk ()) c = Craft::readableAccentOn (sel, titleBase (), 2.3f);
+        return stripes (g, b.toFloat (), active ? c : c.withMultipliedAlpha (.52f), 3);
+    }
+    if (id == SkinId::miniDV && b.getWidth () >= 13 && b.getHeight () >= 9)
+    {
+        const auto pad = dark (face, .69f);
+        rect (g, b, pad);
+        symbol (g, id, b.reduced (1), Craft::readableAccentOn (active ? sel : c, pad, 4.5f));
+        return;
+    }
     if (getCurrentSkin () == SkinId::purikura)
     {
         auto p = heart (b.getCentreX (), b.getCentreY (), b.getHeight () * .39f);
@@ -341,6 +457,38 @@ void drawMark (Graphics& g, Box b, Colour c, bool active)
     }
     symbol (g, getCurrentSkin (), b, active ? c : c.withMultipliedAlpha (.52f));
 }
+void drawCassette (Graphics& g, Box b, bool playing)
+{
+    if (b.getWidth () < 20 || b.getHeight () < 8) return;
+    Graphics::ScopedSaveState state (g);
+    if (!g.reduceClipRegion (b)) return;
+    const auto r = b.toFloat ().reduced (.55f);
+    const auto housing = roundBox (r, 1.65f);
+    const auto drum = dark (face, .69f);
+    const auto rim = light (drum, .80f);
+    const auto spokes = Craft::readableAccentOn (sel, drum, 4.f);
+    fill (g, housing, drum);
+    stroke (g, housing, dark (drum, .63f), 1.f);
+    const float mid = r.getCentreY (), radius = juce::jmin (r.getHeight () * .33f, r.getWidth () * .18f);
+    const float span = r.getWidth () * .25f;
+    line (g, r.getCentreX () - span, mid + radius, r.getCentreX () + span, mid + radius, rim);
+    const auto time = playing ? juce::Time::getMillisecondCounter () : 0u;
+    for (int i = 0; i < 2; ++i)
+    {
+        const float x = r.getCentreX () + (i == 0 ? -span : span);
+        g.setColour (rim);
+        g.drawEllipse (x - radius, mid - radius, radius * 2, radius * 2, .95f);
+        const auto period = i == 0 ? 5700u : 3900u;
+        for (int j = 0; j < 3; ++j)
+        {
+            const auto angle = (float (time % period) / float (period) + j / 3.f + i * .17f)
+                               * juce::MathConstants<float>::twoPi;
+            const float dx = radius * std::cos (angle), dy = radius * std::sin (angle);
+            line (g, x + dx * .18f, mid + dy * .18f, x + dx * .77f, mid + dy * .77f, spokes, 1.15f);
+        }
+    }
+}
+
 void drawPhotoLabel (Graphics& g, Box label)
 {
     Graphics::ScopedSaveState state (g);
@@ -382,6 +530,15 @@ void phoneCase (Graphics& g, Box bounds, int radius)
     rect (g, bounds, seam);
     wash (g, ModuleGeometry::outline (bounds, radius, 1.6f),
           light (base, darkFinish ? .22f : .48f), light (base, darkFinish ? .04f : .25f));
+}
+
+void airCase (Graphics& g, Box b)
+{
+    // A single solid edge under the clipped silhouette keeps the arcs crisp.
+    const int radius = ModuleGeometry::radius (SkinId::airPop, b);
+    rect (g, b, mix (face, titleInk (), .80f));
+    fill (g, ModuleGeometry::outline (b, radius, 1.12f), light (face, .64f));
+    fill (g, ModuleGeometry::outline (b, radius, 1.95f), face);
 }
 }
 
@@ -483,6 +640,21 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
         phoneCase (g, b, radius);
         break;
     }
+    case SkinId::airPop:
+    {
+        airCase (g, b);
+        rect (g, {b.getX () + 2, bar.getBottom (), b.getWidth () - 4, 1}, mix (face, titleInk (), .7f));
+        break;
+    }
+    case SkinId::miniDV:
+        rect (g, b, dark (base, .78f));
+        g.setColour (light (base, .42f));
+        g.drawRect (b.reduced (1));
+        break;
+    case SkinId::redline:
+        rect (g, b, dark (base, .87f));
+        texture (g, b.reduced (1), true);
+        break;
     default:
         break;
     }
@@ -517,16 +689,88 @@ void drawPhoneDisplayRim (Graphics& g, Box bounds, Box plot)
     stroke (g, edge, groove, 1.7f);
 }
 
+void drawTrioDisplayRim (Graphics& g, Box bounds, Box plot)
+{
+    if (plot.getWidth () < 12 || plot.getHeight () < 10) return;
+    const auto clip = g.getClipBounds ().getIntersection (plot);
+    if (clip.isEmpty () || plot.reduced (ui (13)).contains (clip)) return;
+    Graphics::ScopedSaveState guard (g);
+    if (!g.reduceClipRegion (plot)) return;
+    const auto id = getCurrentSkin ();
+    if (id == SkinId::airPop)
+    {
+        // Fill the cut-outs after all children, including rectangular
+        // hardware surfaces. Never resize the plot to make room for the lip.
+        const auto edge = frameOutline (plot);
+        Path mask;
+        mask.addRectangle (plot.toFloat ());
+        mask.addPath (edge);
+        mask.setUsingNonZeroWinding (false);
+        {
+            Graphics::ScopedSaveState seam (g);
+            if (g.reduceClipRegion (mask)) airCase (g, bounds);
+        }
+        stroke (g, edge, light (face, .78f), 2.6f);
+        stroke (g, edge, mix (face, titleInk (), .71f), .95f);
+        if (plot.getWidth () > 90 && plot.getHeight () > 40)
+        {
+            const float width = juce::jmin (float (ui (68)), plot.getWidth () * .26f);
+            const auto seam = roundBox ({plot.getCentreX () - width * .5f, plot.getBottom () - 2.6f,
+                                         width, 3.5f}, 1.7f);
+            inflate (g, seam, face);
+            stroke (g, seam, edgeInk (face), .7f);
+        }
+        return;
+    }
+    if (plot.getWidth () < ui (55) || plot.getHeight () < ui (31)) return;
+    const float x = plot.getX () + 1.f, y = plot.getY () + 1.f;
+    const float end = plot.getRight () - 1.f, foot = plot.getBottom () - 1.f;
+    if (id == SkinId::miniDV)
+    {
+        // The finder sits in the margin, outside the first column of labels.
+        const auto guide = Craft::readableAccentOn (ink, content, 4.5f).withAlpha (.82f);
+        const float l = juce::jmin (float (ui (10)), plot.getHeight () * .12f);
+        for (float dx : {1.f, -1.f})
+            for (float dy : {1.f, -1.f})
+            {
+                const float a = (dx > 0 ? x : end) + 1.5f * dx;
+                const float b = (dy > 0 ? y : foot) + 1.5f * dy;
+                line (g, a - .67f * dx, b, a + dx * l, b, guide, 1.35f);
+                line (g, a, b, a, b + dy * l, guide, 1.35f);
+            }
+    }
+    if (id == SkinId::redline)
+    {
+        const auto trim = Craft::readableAccentOn (sel, content, 3.f);
+        const float len = juce::jmin (float (ui (49)), plot.getWidth () * .17f);
+        for (float side : {1.f, -1.f})
+        {
+            const float a = side > 0 ? x : end, b = side > 0 ? y : foot;
+            Path rail;
+            rail.startNewSubPath (a, b + side * 8.f);
+            rail.lineTo (a + side * 8.f, b);
+            rail.lineTo (a + side * len, b);
+            stroke (g, rail, trim, 1.85f);
+            coin (g, a + side * 2.55f, (side > 0 ? foot : y) - side * 2.55f, 2.7f, face);
+        }
+    }
+}
+
 Path frameOutline (Box b, float inset)
 {
     const auto id = getCurrentSkin ();
-    if (!isMillenniumSkin (id) || id == SkinId::midnightVCD || b.getHeight () < 9 || b.getWidth () < 11)
+    if (!isMillenniumSkin (id) || id == SkinId::midnightVCD || id == SkinId::miniDV
+        || b.getHeight () < 9 || b.getWidth () < 11)
         return {};
     const auto f = b.toFloat ().reduced (inset);
     if (f.isEmpty ()) return {};
 
     // Inset both the image and focus ring relative to the bevel centreline.
     const float d = inset - .85f;
+    if (id == SkinId::airPop)
+        return roundBox (f, juce::jmax (0.f, float (ui (10)) - d));
+    if (id == SkinId::redline)
+        return bevelBox (f, juce::jmax (0.f, float (ui (7)) - d * (2.f - juce::MathConstants<float>::sqrt2)), true);
     if (id == SkinId::purikura || id == SkinId::flipPhone)
         return roundBox (f, juce::jmax (0.f, (id == SkinId::purikura ? 7.f : 11.f) - d));
     const float cut = (id == SkinId::basementRave ? 6.f : 4.f) - d * (2.f - juce::MathConstants<float>::sqrt2);
@@ -550,6 +794,17 @@ void drawFrame (Graphics& g, Box b, Colour base, Relief depth)
     }
     const auto f = b.toFloat ().reduced (.85f);
     const bool up = depth == Relief::raised;
+    if (id == SkinId::miniDV)
+    {
+        g.setColour (dark (base, .75f));
+        g.drawRect (b);
+        g.setColour (light (base, .36f));
+        g.drawRect (b.reduced (1));
+        const int size = juce::jmin (b.getWidth () / 6, 12);
+        for (int x : {b.getX () + 2, b.getRight () - 2 - size})
+            rect (g, {x, up ? b.getY () : b.getBottom () - 1, size, 1}, light (base, .64f));
+        return;
+    }
     if (id == SkinId::midnightVCD)
     {
         g.setColour (c);
@@ -563,6 +818,24 @@ void drawFrame (Graphics& g, Box b, Colour base, Relief depth)
         return;
     }
     auto shell = frameOutline (b);
+    if (id == SkinId::airPop)
+    {
+        stroke (g, shell, light (base, .77f), 3.25f);
+        stroke (g, shell, mix (base, Craft::readableAccentOn (ink, base, 5.f), .74f), 1.05f);
+        return;
+    }
+    if (id == SkinId::redline)
+    {
+        stroke (g, shell, mix (base, Craft::readableAccentOn (ink, base, 5.f), .8f), 1.7f);
+        const auto accent = Craft::readableAccentOn (sel, base, 2.f);
+        const float length = juce::jmin (f.getWidth () * .17f, 33.f);
+        if (length > 9.f)
+        {
+            line (g, f.getX () + 8.f, f.getY (), f.getX () + length, f.getY (), accent, 1.6f);
+            line (g, f.getRight () - length, f.getBottom (), f.getRight () - 8.f, f.getBottom (), accent, 1.6f);
+        }
+        return;
+    }
     if (id == SkinId::purikura)
     {
         auto shadow = shell;
@@ -599,7 +872,10 @@ void drawKey (Graphics& g, Box b, Colour base, Relief depth)
     auto edge = graphite ();
     if (w < 10 || h < 9 || h > 48 || (recess && h > 36) || (h > 26 && w > h * 10))
     {
-        rect (g, b, base);
+        const bool shaped = id == SkinId::airPop || id == SkinId::redline;
+        const auto path = shaped ? frameOutline (b) : Path{};
+        if (path.isEmpty ()) rect (g, b, base);
+        else fill (g, path, base);
         drawFrame (g, b, base, depth);
         return;
     }
@@ -617,6 +893,44 @@ void drawKey (Graphics& g, Box b, Colour base, Relief depth)
     auto bb = f.reduced (.8f).withTrimmedTop (d);
     switch (id)
     {
+    case SkinId::airPop:
+    {
+        auto p = roundBox (bb, recess ? 7.f : 13.f);
+        if (recess) fill (g, p, base);
+        else inflate (g, p, base, down);
+        const auto seam = Craft::readableAccentOn (ink, base, 4.5f);
+        stroke (g, p, mix (base, seam, recess ? .64f : .81f), 1.f);
+        if (!down && !recess && w > 15 && h > 13)
+        {
+            const float inset = juce::jmin (bb.getHeight () * .29f, bb.getWidth () * .27f);
+            g.setColour (white.withAlpha (.79f));
+            g.fillRoundedRectangle (bb.reduced (inset, 1.3f).withHeight (h > 20 ? 1.8f : 1.1f), 1.f);
+        }
+        break;
+    }
+    case SkinId::miniDV:
+    {
+        const auto pad = roundBox (bb, 1.7f);
+        fill (g, pad, base);
+        stroke (g, pad, dark (base, .64f), 1.2f);
+        line (g, x + 2.f, y + d + 1.5f, x + w - 2.f, y + d + 1.5f,
+              down || recess ? dark (base, .41f) : light (base, .58f));
+        line (g, x + 2.f, y + h - 1.5f, x + w - 2.f, y + h - 1.5f,
+              down || recess ? light (base, .36f) : dark (base, .26f));
+        break;
+    }
+    case SkinId::redline:
+    {
+        const float k = juce::jmin (6.f, w * .18f, h * .28f);
+        const auto pad = bevelBox (bb, k, true);
+        fill (g, pad, base);
+        const auto seam = Craft::readableAccentOn (ink, base, 4.5f);
+        stroke (g, pad, mix (base, seam, down ? .91f : .68f), down ? 1.65f : 1.f);
+        if (!recess && w > 26 && k > 3)
+            line (g, bb.getX () + .4f, bb.getY () + k, bb.getX () + k, bb.getY () + .4f,
+                  Craft::readableAccentOn (sel, base, 2.4f), 1.55f);
+        break;
+    }
     case SkinId::blueberryMD:
     {
         auto p = bevelBox (bb, 4.f, true);
@@ -707,8 +1021,138 @@ void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType, 
     const float span = end - start;
     const bool space = (module || labelWidth > 0) && span >= 26 && h >= 13;
     const auto f = b.toFloat ();
+    // The app paints the inlay in a second pass after reserving status,
+    // playback and window actions. A module has its own action count.
+    const float limit = module && rightInsetPx > 0 ? b.getRight () - rightInsetPx - ui (2) : end;
+    const float room = limit - start;
+    const bool decorate = (module || labelWidth > 0) && room >= ui (23) && h >= 12;
     switch (id)
     {
+    case SkinId::airPop:
+    {
+        if (!insert)
+        {
+            const auto bubble = roundBox (f.reduced (.52f), float (ui (11)));
+            inflate (g, bubble, base);
+            stroke (g, bubble, mix (fg, base, .23f), 1.f);
+        }
+        if (!decorate) break;
+        const float centre = (start + limit) * .5f;
+        if (insert)
+        {
+            const float step = ui (15);
+            const int pairs = juce::jmin (5, int ((room - step) / (2.f * step)));
+            for (int i = -pairs; i <= pairs; ++i)
+            {
+                const float r = juce::jmin (h * .28f, float (ui (i % 3 == 0 ? 5 : 3)));
+                const auto bead = roundBox ({centre + i * step - r, m - r, 2 * r, 2 * r}, r);
+                inflate (g, bead, i % 2 == 0 ? sel : accent2);
+                stroke (g, bead, fg.withAlpha (.65f), .7f);
+            }
+            break;
+        }
+        const float r = juce::jmin (h * .36f, float (ui (7)));
+        const float right = limit - (moduleType > 0 && room > ui (54) ? ui (32) : 0);
+        valve (g, right - r - 1, m, r, base, fg);
+        if (right != limit)
+            imprint (g, {right, y, limit - right, h}, "P " + juce::String (moduleType), fg);
+        const float length = right - start - 2.f * r - ui (7);
+        const int count = juce::jmin (9, int (length / ui (12)));
+        const float first = start + (length - (count - 1) * ui (12)) * .5f;
+        for (int i = 0; i < count; ++i)
+        {
+            const float px = first + i * ui (12);
+            g.setColour (light (base, .81f));
+            g.fillEllipse (px - 1.2f, m - 1.2f, 2.4f, 2.4f);
+            g.setColour (fg.withAlpha (.65f));
+            g.drawEllipse (px - 1.2f, m - 1.2f, 2.4f, 2.4f, .55f);
+        }
+        break;
+    }
+    case SkinId::miniDV:
+    {
+        const auto housing = dark (base, .69f);
+        if (!insert)
+        {
+            rect (g, b, base);
+            texture (g, b, false);
+            rect (g, b.withHeight (1), light (base, .35f));
+            rect (g, b.withTop (b.getBottom () - 1), housing);
+        }
+        if (!decorate) break;
+        if (insert)
+        {
+            const float step = ui (7);
+            const int n = juce::jmin (16, int ((room - 5) / (step * 2)));
+            for (int i = -n; i <= n; ++i)
+            {
+                const float at = (start + limit) * .5f + step * i;
+                line (g, at, m - h * .21f, at, m + h * (i % 5 == 0 ? .27f : .07f), housing, 1.4f);
+                line (g, at + 1, m - h * .21f, at + 1, m + h * (i % 5 == 0 ? .27f : .07f), light (base, .23f), .6f);
+            }
+            break;
+        }
+        const auto cassette = F (start, y + 2, juce::jmin (room, float (ui (36))), h - 4);
+        drawCassette (g, cassette.toNearestInt (), false);
+        if (room < ui (94) || moduleType < 1) break;
+        const bool grip = room >= ui (114);
+        const auto badge = F (limit - ui (grip ? 67 : 47), y + 2, float (ui (47)), h - 4);
+        fill (g, roundBox (badge, 1.15f), housing);
+        imprint (g, badge, "DV " + juce::String (moduleType), Craft::readableAccentOn (sel, housing, 5.f));
+        if (grip)
+            for (int i = 1; i <= 7; ++i)
+                rect (g, {int (limit) - ui (i * 2), b.getY () + 3, 1, b.getHeight () - 6}, dark (base, .61f));
+        if (badge.getX () - cassette.getRight () >= ui (48))
+            imprint (g, {cassette.getRight (), y, badge.getX () - cassette.getRight (), h},
+                     instrumentTag (moduleType, true), fg);
+        break;
+    }
+    case SkinId::redline:
+    {
+        const auto mesh = dark (base, .78f);
+        const auto flag = Craft::readableAccentOn (sel, base, 1.85f);
+        if (!insert)
+        {
+            rect (g, b, mesh);
+            fill (g, bevelBox (f, module ? 7.f : 3.f, true), base);
+        }
+        if (!decorate) break;
+        if (insert)
+        {
+            const float width = juce::jmin (room, float (ui (279)));
+            const auto patch = F ((start + limit - width) * .5f, y, width, h);
+            const auto weave = ribbon (patch.expanded (0, 1), h * .64f);
+            g.reduceClipRegion (weave);
+            rect (g, patch.toNearestInt (), mesh);
+            texture (g, patch.toNearestInt (), true);
+            const bool showTag = room >= ui (125);
+            const float left = patch.getCentreX () - ui (showTag ? 54 : 16);
+            stripes (g, {left, y + 2, float (ui (32)), h - 4}, sel, 4);
+            if (showTag)
+                imprint (g, {left + ui (37), y, float (ui (74)), h}, "TYPE 02", white, true);
+            break;
+        }
+        const bool numbered = moduleType > 0 && room >= ui (68);
+        const bool tag = moduleType > 0 && room >= ui (119);
+        if (numbered)
+        {
+            const auto plate = F (start, y, float (ui (40)), h);
+            fill (g, ribbon (plate.expanded (0, 1), h * .55f), flag);
+            imprint (g, plate, juce::String (moduleType).paddedLeft ('0', 2),
+                     Craft::readableAccentOn (black, flag, 5.f), true);
+        }
+        const float left = numbered ? start + ui (39) : start;
+        const float length = juce::jmin (limit - left, float (ui (33)));
+        stripes (g, {left, y + 1, length, h - 2}, flag, length >= ui (28) ? 5 : 3);
+        if (tag)
+        {
+            const auto plaque = F (left + length, y + 1, juce::jmin (limit - left - length, float (ui (84))), h - 2);
+            const auto plate = ribbon (plaque, h * .54f);
+            fill (g, plate, mesh);
+            imprint (g, plaque, instrumentTag (moduleType), white, true);
+        }
+        break;
+    }
     case SkinId::blueberryMD:
     {
         auto p = bevelBox (f.reduced (.4f), 3.5f, true);
@@ -925,6 +1369,42 @@ void drawCell (Graphics& g, Box b, Colour col, bool lit)
     if (!lit)
         col = col.withMultipliedAlpha (getSkinTokens ().unlitCellAlpha);
     int x = b.getX (), y = b.getY (), w = b.getWidth (), h = b.getHeight ();
+    if (id == SkinId::airPop && w >= 3 && h >= 3)
+    {
+        const auto cell = b.toFloat ();
+        const float radius = juce::jmin (cell.getWidth (), cell.getHeight ()) * .47f;
+        g.setColour (col);
+        g.fillRoundedRectangle (cell, radius);
+        if (lit && w >= 5 && h >= 5)
+        {
+            const float pad = radius * .53f;
+            g.setColour (white.withAlpha (.72f * col.getFloatAlpha ()));
+            g.fillRoundedRectangle (cell.reduced (pad, h >= 8 ? 1.4f : .72f)
+                                        .withHeight (juce::jmin (3.f, h * .22f)), 1.f);
+            g.setColour (black.withAlpha (.27f * col.getFloatAlpha ()));
+            g.fillRoundedRectangle (cell.reduced (pad, .65f).withTop (y + h - 1.7f), .5f);
+        }
+        return;
+    }
+    if (id == SkinId::redline && w >= 4 && h >= 3)
+    {
+        // The rake stays inside the original slot so adjacent LEDs never
+        // overlap on narrow plots. Use a flat top at the true signal level.
+        const float rake = juce::jmin (h * .45f, w * .36f, 5.f);
+        Path cell;
+        cell.startNewSubPath (x + rake, y);
+        cell.lineTo (x + w, y);
+        cell.lineTo (x + w - rake, y + h);
+        cell.lineTo (x, y + h);
+        cell.closeSubPath ();
+        fill (g, cell, col);
+        return;
+    }
+    if (id == SkinId::miniDV && w >= 4 && h >= 4)
+    {
+        rect (g, w > h ? b.withTrimmedBottom (1) : b.withTrimmedRight (1), col);
+        return;
+    }
     if (id == SkinId::blueberryMD && w >= 5 && h >= 5)
     {
         const int cut = juce::jmin (w / 3, h / 3, 4);
@@ -961,6 +1441,20 @@ void desktopDetail (Graphics& g, Box b)
     if (!g.reduceClipRegion (b))
         return;
     const auto c = edgeInk (desktop).withAlpha (.10f);
+    if (getCurrentSkin () == SkinId::miniDV || getCurrentSkin () == SkinId::redline)
+        return texture (g, b, getCurrentSkin () == SkinId::redline, .25f);
+    if (getCurrentSkin () == SkinId::airPop)
+    {
+        g.setColour (c);
+        for (int y = b.getY () + 33; y < b.getBottom (); y += 154)
+            for (int x = b.getX () + 44; x < b.getRight (); x += 213)
+            {
+                g.drawEllipse (float (x), float (y), 16.f, 16.f, 1.1f);
+                g.drawEllipse (x + 17.f, y - 4.f, 7.f, 7.f, 1.f);
+                g.fillEllipse (x + 4.f, y + 3.f, 4.f, 2.f);
+            }
+        return;
+    }
     if (getCurrentSkin () == SkinId::blueberryMD)
         for (int y = b.getY () + 23; y < b.getBottom (); y += 139)
             for (int x = b.getX () + 17; x < b.getRight (); x += 203)
@@ -980,9 +1474,11 @@ juce::Image workspaceLogo (SkinId id)
         return {};
     constexpr unsigned int art[][3]{{0x361471, 0xbda4ff, 0x54f4fe}, {0x0718cd, 0x47ff91, 0xfff23c},
                                     {0x061628, 0x65faff, 0xff8838}, {0xffcee8, 0x3b1030, 0xf52a89},
-                                    {0x10100a, 0xdcff21, 0xff4823}, {0x162711, 0xc3d878, 0x91ad54}};
+                                    {0x10100a, 0xdcff21, 0xff4823}, {0x162711, 0xc3d878, 0x91ad54},
+                                    {0x9fede6, 0x113544, 0xff418b}, {0x10161a, 0x9edfe3, 0xffb625},
+                                    {0x211e24, 0xf5e9cf, 0xff5024}};
     const auto idx = (size_t)id - (size_t)SkinId::blueberryMD;
-    static_assert (std::size (art) == (size_t)SkinId::flipPhone - (size_t)SkinId::blueberryMD + 1);
+    static_assert (std::size (art) == (size_t)SkinId::redline - (size_t)SkinId::blueberryMD + 1);
     static std::array<juce::Image, std::size (art)> images;
     auto& image = images[idx];
     if (image.isValid ())
@@ -991,10 +1487,35 @@ juce::Image workspaceLogo (SkinId id)
     Graphics g (image);
     const auto bg = Colour (art[idx][0] | 0xff000000u), fg = Colour (art[idx][1] | 0xff000000u);
     const auto spotInk = Colour (art[idx][2] | 0xff000000u);
-    rect (g, {20, 26, 1040, 348}, bg);
-    g.setColour (fg);
-    g.drawRect (40, 46, 1000, 308, 6);
-    symbol (g, id, {92, 96, 209, 209}, spotInk);
+    if (id == SkinId::airPop)
+    {
+        inflate (g, roundBox ({20, 26, 1040, 348}, 124), bg);
+        stroke (g, roundBox ({38, 44, 1004, 312}, 106), fg, 5.f);
+        stroke (g, roundBox ({48, 54, 984, 292}, 96), white, 3.f);
+        valve (g, 197, 200, 94, spotInk, fg);
+    }
+    else if (id == SkinId::redline)
+    {
+        const auto plate = bevelBox ({20, 26, 1040, 348}, 64.f, true);
+        fill (g, plate, bg);
+        stroke (g, plate, fg, 5.f);
+        g.reduceClipRegion (plate);
+        texture (g, {20, 26, 1040, 348}, true, .57f);
+        stripes (g, {65, 92, 245, 217}, spotInk, 4);
+    }
+    else
+    {
+        rect (g, {20, 26, 1040, 348}, bg);
+        g.setColour (fg);
+        g.drawRect (40, 46, 1000, 308, 6);
+        if (id == SkinId::miniDV)
+        {
+            texture (g, {20, 26, 1040, 348}, false);
+            rect (g, {42, 96, 996, 208}, bg);
+            rect (g, {92, 48, 896, 304}, bg);
+        }
+        symbol (g, id, {92, 96, 209, 209}, spotInk);
+    }
     static constexpr int word[][7]{{17, 17, 10, 4, 4, 4, 4},     {14, 17, 1, 6, 8, 16, 31},
                                    {17, 18, 20, 24, 20, 18, 17}, {17, 27, 21, 21, 17, 17, 17},
                                    {31, 16, 16, 30, 16, 16, 31}, {31, 4, 4, 4, 4, 4, 4},
@@ -1008,8 +1529,12 @@ juce::Image workspaceLogo (SkinId id)
                 const bool big = letter < 3;
                 const int dx = big ? 36 : 22, dy = big ? 20 : 12;
                 const int left = 350 + (big ? letter : letter - 3) * dx * 6;
-                const int gap = id == SkinId::flipPhone ? 3 : id == SkinId::dolphinDeck ? 2 : 0;
-                rect (g, {left + x * dx, (big ? 76 : 242) + y * dy, dx - gap, dy - gap}, big ? fg : spotInk);
+                const int gap = id == SkinId::flipPhone || id == SkinId::miniDV ? 3 : id == SkinId::dolphinDeck ? 2 : 0;
+                const Box cell (left + x * dx, (big ? 76 : 242) + y * dy, dx - gap, dy - gap);
+                if (id == SkinId::airPop)
+                    inflate (g, roundBox (cell.toFloat (), 6.f), big ? fg : spotInk);
+                else
+                    rect (g, cell.translated (id == SkinId::redline ? 20 - 5 * y : 0, 0), big ? fg : spotInk);
             }
     return image;
 }

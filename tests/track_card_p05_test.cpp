@@ -288,7 +288,7 @@ const std::vector<CardSkin>& trackCardSkins()
     return choices;
 }
 
-constexpr int kCardSkinCount = 15;
+constexpr int kCardSkinCount = 18;
 constexpr int kCardCombinations = kCardSkinCount * TrackCardModule::kStyleCount;
 
 void testTrackCardRenderingSkinsAndBadges()
@@ -319,7 +319,7 @@ void testTrackCardRenderingSkinsAndBadges()
     card.setPeakDbOverrideForTest (true, -8.5f);
 
     const auto& skins = trackCardSkins();
-    check (skins.size() == kCardSkinCount, "T2.0c TrackCard matrix covers all 15 menu choices");
+    check (skins.size() == kCardSkinCount, "T2.0c TrackCard matrix covers all 18 menu choices");
     int okCombos = 0;
     juce::String missed;
     for (const auto& skin : skins)
@@ -346,7 +346,7 @@ void testTrackCardRenderingSkinsAndBadges()
     PinkXP::restoreSkin (PinkXP::SkinId::pinkXP, 0, 0);
     PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
     check (okCombos == kCardCombinations,
-           "T2.1 TrackCard renders non-blank with valid badge & title across all 15 skins x 6 styles", missed);
+           "T2.1 TrackCard renders non-blank with valid badge & title across all 18 skins x 6 styles", missed);
 
     // 校验 Y2K METER // FREE 常驻强制显示（无法关闭、零 WS #ID 残留）
     card.setStyle (TrackCardModule::Style::studioPlate);
@@ -2107,7 +2107,7 @@ void testSkinOrthogonalityAndThemeOverlay()
             }
         }
         check (distinctPairs == kCardSkinCount * (kCardSkinCount - 1) / 2,
-               "T12.1 All 15 TrackCard skins diverge by >400 pixels per pair (105/105 pairs)",
+               "T12.1 All 18 TrackCard skins diverge by >400 pixels per pair (153/153 pairs)",
                "distinctPairs=" + juce::String (distinctPairs) + " minDiff=" + juce::String (minDiff) + collisions);
     }
 
@@ -2168,7 +2168,7 @@ void testSkinOrthogonalityAndThemeOverlay()
         }
         PinkXP::applyBackdropMode (prevBackdrop);
         check (greenOpaque == kCardCombinations && greenNonPurple == kCardCombinations,
-               "T12.2 All 15 skins x 6 layouts have opaque green-screen centres and zero rogue purple under Jungle",
+               "T12.2 All 18 skins x 6 layouts have opaque green-screen centres and zero rogue purple under Jungle",
                "opaque=" + juce::String (greenOpaque) + " nonPurple=" + juce::String (greenNonPurple) + missed);
     }
 
@@ -2216,7 +2216,7 @@ void testSkinOrthogonalityAndThemeOverlay()
         }
         PinkXP::applyBackdropMode (prevBackdrop);
         check (achromatic == kCardSkinCount,
-               "T12.3 Void Grey stays achromatic on all 15 transparent Studio Plates", missed);
+               "T12.3 Void Grey stays achromatic on all 18 transparent Studio Plates", missed);
     }
 
     // T12.4: 全 15 款 × 6 版式下纯亮黄封面中心亮度保持饱满，杜绝 g.setOpacity 污染发灰。
@@ -2268,7 +2268,7 @@ void testSkinOrthogonalityAndThemeOverlay()
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
         PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
         check (vividCover == kCardCombinations,
-               "T12.4 Vivid cover centre preserved across all 15 skins x 6 layouts", missed);
+               "T12.4 Vivid cover centre preserved across all 18 skins x 6 layouts", missed);
     }
 }
 

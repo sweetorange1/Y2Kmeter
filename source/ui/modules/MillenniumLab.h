@@ -70,6 +70,16 @@ namespace y2k::lab::device
                 for (float dx : { -r, .14f * r }) for (float dy : { -r, .14f * r })
                     rect (dx, dy, .86f * r, .86f * r);
                 break;
+            case Id::airPop:
+                appendClippedDisc (v, x, y, r, c, clip, 8);
+                break;
+            case Id::miniDV:
+                rect (-r, -r, r, .42f * r); rect (-r, -r, .42f * r, r);
+                rect (0, .58f * r, r, .42f * r); rect (.58f * r, 0, .42f * r, r);
+                break;
+            case Id::redline:
+                appendClippedLine (v, x - .48f * r, y + r, x + .48f * r, y - r, .63f * r, c, clip);
+                break;
             default: break;
         }
     }
@@ -102,6 +112,13 @@ namespace y2k::lab::device
                 break;
             case Id::basementRave: weight *= 1.36f; break;
             case Id::flipPhone: weight *= .70f; break;
+            case Id::airPop:
+                if (! keyed)
+                    appendClippedLine (v, x0, y0, x1, y1, halfWidth + 1.3f, c.withMultipliedAlpha (.39f), clip);
+                weight *= 1.08f;
+                break;
+            case Id::miniDV: weight *= .78f; break;
+            case Id::redline: weight *= 1.14f; break;
             default: break;
         }
         appendClippedLine (v, x0, y0, x1, y1, juce::jmax (.55f, weight), c, clip);
@@ -113,7 +130,7 @@ namespace y2k::lab::device
                       juce::Colour major, juce::Colour minor, Clip clip)
     {
         const auto skin = PinkXP::getCurrentSkin();
-        const int subdivisions = radius < 36.f ? 1 : (skin == Id::basementRave ? 6 : 3);
+        const int subdivisions = radius < 36.f ? 1 : (skin == Id::basementRave || skin == Id::redline ? 6 : 3);
         const int count = 12 * subdivisions;
         const float r = juce::jlimit (1.45f, 3.5f, radius * .045f);
         for (int i = 0; i < count; ++i)

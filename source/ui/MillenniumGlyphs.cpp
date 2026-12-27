@@ -103,17 +103,23 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
     const bool md = id == SkinId::blueberryMD, video = id == SkinId::midnightVCD;
     const bool deck = id == SkinId::dolphinDeck, photo = id == SkinId::purikura;
     const bool rave = id == SkinId::basementRave;
+    const bool air = id == SkinId::airPop, dv = id == SkinId::miniDV, race = id == SkinId::redline;
     const bool metal = id == SkinId::chrome;
-    const bool soft = id == SkinId::glass || (metal && getSkinVariant (id) == 1);
+    const bool soft = air || id == SkinId::glass || (metal && getSkinVariant (id) == 1);
     const bool tube = id == SkinId::neon;
-    const float weight = rave ? 3.f : video || metal ? 2.15f : deck ? 1.9f : photo || tube ? 1.95f : 1.7f;
-    const float corner = photo || soft ? 2.3f : md || tube ? 1.4f : .12f;
+    const float weight = air ? 2.28f : dv ? 2.45f : race ? 2.7f
+                       : rave ? 3.f : video || metal ? 2.15f : deck ? 1.9f : photo || tube ? 1.95f : 1.7f;
+    const float corner = air ? 4.f : photo || soft ? 2.3f : md || tube ? 1.4f : .12f;
     const Stroke pen (weight, photo || soft || tube ? Stroke::curved : Stroke::beveled,
                       photo || md || soft || tube ? Stroke::rounded : Stroke::butt);
     const auto matrix = juce::AffineTransform::scale (side / 16.f).translated ((float) b.getX(), (float) b.getY());
     g.addTransform (matrix);
     if (photo && side >= 12)
         g.addTransform (juce::AffineTransform::rotation (-.115f, 8.f, 8.f));
+    // The italic is part of the decal, never of the surrounding key. Fit its
+    // widest stroke into the same 16-unit square as the upright symbols.
+    if (race)
+        g.addTransform (juce::AffineTransform (.84f, -.16f, 2.56f, 0.f, 1.f, 0.f));
     auto path = [] (std::initializer_list<Point> points)
     {
         Path p;
@@ -146,7 +152,7 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
     };
     auto bezel = [&] (float x, float y, float w, float h)
     {
-        if (deck || md)
+        if (deck || md || race)
         {
             const float c = deck ? 2.f : 0.f;
             auto p = path ({{x+2,y},{x+w-c,y},{x+w,y+c},{x+w,y+h-2},{x+w-2,y+h},{x+c,y+h},{x,y+h-c},{x,y+2}});
@@ -158,12 +164,26 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
     switch (glyph)
     {
         case Glyph::palette:
+            if (air)
+            {
+                g.drawEllipse (1.2f,4.8f,9.8f,9.8f,1.9f);
+                g.setColour (detail);
+                disc (5.f,8.f,1.35f); disc (12.f,3.5f,3.f);
+                break;
+            }
+            if (dv)
+            {
+                bezel (1.5f,3.f,13.f,10.f);
+                g.setColour (detail);
+                disc (5.4f,8.f,1.9f); disc (10.6f,8.f,1.9f);
+                break;
+            }
             // Three colour chips with the same edge treatment as this device.
             for (int i=0; i<3; ++i)
             {
                 const float x = 1.f + 5*i;
                 g.setColour (i == 1 ? detail : i == 0 ? ink : ink.interpolatedWith (detail,.5f));
-                if (rave || md)
+                if (rave || md || race)
                     block ({{x+1,2},{x+4,2},{x+3,14},{x,14}});
                 else if (video)
                 {
@@ -174,7 +194,33 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             }
             break;
         case Glyph::appearance:
-            if (md)
+            if (air)
+            {
+                for (int y : { 3, 8, 13 })
+                {
+                    g.setColour (ink);
+                    trace ({{2.f,(float)y},{14.f,(float)y}});
+                    g.setColour (detail);
+                    disc (y == 8 ? 11.f : 5.f, (float)y, 2.1f);
+                }
+            }
+            else if (dv)
+            {
+                // Camcorder menu key with a highlighted row selector.
+                g.fillRect (1,2,14,2); g.fillRect (1,12,14,2);
+                g.fillRect (7,7,8,2);
+                g.setColour (detail);
+                block ({{1,5},{5,8},{1,11}});
+            }
+            else if (race)
+            {
+                for (int y : { 2, 7, 12 })
+                {
+                    g.setColour (ink); g.fillRect (1,y,9,3);
+                    g.setColour (detail); g.fillRect (12,y,3,3);
+                }
+            }
+            else if (md)
             {
                 // A MiniDisc and the crescent of its shutter.
                 g.drawEllipse (1.2f,1.2f,13.6f,13.6f,1.9f);
@@ -212,7 +258,23 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             break;
 
         case Glyph::backdrop:
-            if (photo)
+            if (air)
+            {
+                g.drawEllipse (1.3f,1.3f,9.2f,9.2f,weight);
+                g.setColour (detail); disc (10.5f,10.5f,4.4f);
+            }
+            else if (dv)
+            {
+                trace ({{2,10},{2,2},{11,2}});
+                bezel (6,6,8,8);
+                g.setColour (detail); g.fillRect (9,9,2,2);
+            }
+            else if (race)
+            {
+                trace ({{2,10},{2,4},{4,2},{12,2}});
+                bezel (6,6,8,8);
+            }
+            else if (photo)
             {
                 trace ({{2,11},{1.6f,1.6f},{11,2}});
                 bezel (5,5,9,9);
@@ -244,7 +306,7 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             g.setColour (detail);
             if (sideways) g.fillRoundedRectangle (3.5f,offset,9.f,4.f,corner);
             else g.fillRoundedRectangle (offset,3.5f,4.f,9.f,corner);
-            if (deck || video) g.fillRect (sideways ? 5 : (offset > 6 ? 4 : 10),
+            if (deck || video || dv) g.fillRect (sideways ? 5 : (offset > 6 ? 4 : 10),
                                            sideways ? (offset > 6 ? 4 : 10) : 5,
                                            sideways ? 6 : 2, sideways ? 2 : 6);
             break;
@@ -261,7 +323,10 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
                 bezel (1.5f,1.5f,13,10);
                 g.fillRect (4,13,8,2);
                 g.setColour (detail);
-                if (video) block ({{6,3},{12,6.5f},{6,10}});
+                if (air) { disc (6.2f,7.f,2.2f); disc (10.6f,5.f,1.5f); }
+                else if (dv) { g.fillRect (4,5,4,3); block ({{9,6.5f},{12,4},{12,9}}); }
+                else if (race) { trace ({{4,9},{6,4}}); trace ({{9,9},{11,4}}); }
+                else if (video) block ({{6,3},{12,6.5f},{6,10}});
                 else if (deck)
                 {
                     for (int k = 0; k < 3; ++k)
@@ -280,7 +345,10 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
                 g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::halfPi,8,8));
             }
             g.setColour (detail);
-            if (photo) star (8,8,5);
+            if (air) disc (8,8,3.2f);
+            else if (dv) { g.fillRect (4,7,8,2); g.fillRect (7,4,2,8); }
+            else if (race) trace ({{5,11},{11,5}});
+            else if (photo) star (8,8,5);
             else if (md) g.drawEllipse (5,5,6,6,1.6f);
             else if (video) block ({{6,4},{12,8},{6,12}});
             else if (deck) trace ({{5,10},{8,5},{11,10}});
@@ -300,11 +368,23 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
                 }
                 wheel.addEllipse (3.5f,3.5f,9,9);
             }
+            else if (air)
+            {
+                wheel.addEllipse (2.3f,2.3f,11.4f,11.4f);
+                for (int k=0; k<8; ++k)
+                {
+                    auto p = Point (8,8).getPointOnCircumference (6.1f, k*juce::MathConstants<float>::pi/4);
+                    disc (p.x, p.y, 1.55f);
+                }
+            }
+            else if (dv) wheel.addStar ({8,8},8,5.1f,8.4f,.19f);
+            else if (race) wheel.addPolygon ({8,8},6,8,.52f);
             else if (deck) wheel.addPolygon ({8,8},6,8);
             else if (rave) wheel.addStar ({8,8}, 6,5.2f,8.8f,.25f);
             else if (video) wheel.addStar ({8,8},8,4.8f,8.9f);
             else wheel.addStar ({8,8}, 10,5.65f,8.1f,.15f);
             if (photo) wheel.addEllipse (5.8f,5.8f,4.4f,4.4f);
+            else if (race) wheel.addPolygon ({8,8},6,3.85f,.52f);
             else wheel.addEllipse (5,5,6,6);
             g.fillPath (wheel);
             if (side >= 14 && (md || deck)) { g.setColour (detail); disc (8,8,1.25f); }
@@ -314,7 +394,10 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             bezel (1.5f,1.5f,13,13);
             trace ({{1,5.6f},{15,5.6f}});
             g.setColour (detail);
-            if (photo) star (8,10,3.7f);
+            if (air) { disc (5.6f,10.f,1.7f); disc (10.4f,10.f,1.7f); }
+            else if (dv) { g.fillRect (4,8,3,4); g.fillRect (9,8,3,4); }
+            else if (race) trace ({{10,6},{6,14}});
+            else if (photo) star (8,10,3.7f);
             else if (video) g.fillRect (3,8,10,3);
             else trace ({{deck ? 9.f : 6.f,6},{rave ? 4.f : deck ? 9.f : 6.f,14}});
             break;
@@ -332,7 +415,8 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             }
             break;
         case Glyph::minimise:
-            if (photo) trace ({{2,11},{7,12},{14,11}});
+            if (air || dv || race) trace ({{2,8},{14,8}});
+            else if (photo) trace ({{2,11},{7,12},{14,11}});
             else if (md || rave) block ({{1,13},{3,10},{15,10},{13,13}});
             else { g.fillRect (2,10,12,3); if (deck) g.fillRect (5,6,6,2); }
             break;
@@ -345,7 +429,12 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             else trace ({{6,3},{6,10},{13,10}});
             break;
         case Glyph::pin:
-            if (photo)
+            if (air)
+            {
+                trace ({{8,8},{8,14}});
+                g.setColour (detail); disc (8,5.5f,4.8f);
+            }
+            else if (photo)
             {
                 trace ({{8,7},{8,14}});
                 g.setColour (detail); heart (8,5.7f,6);
@@ -362,14 +451,20 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             const float angle = glyph == Glyph::previous ? 2.f : glyph == Glyph::down ? 1.f
                               : glyph == Glyph::up ? -1.f : 0.f;
             g.addTransform (juce::AffineTransform::rotation (angle*juce::MathConstants<float>::halfPi,8,8));
-            if (glyph == Glyph::play || video)
+            if (dv && (glyph == Glyph::previous || glyph == Glyph::next))
+            {
+                block ({{1,2},{8,8},{1,14}});
+                g.setColour (detail);
+                block ({{8,2},{15,8},{8,14}});
+            }
+            else if (glyph == Glyph::play || video)
             {
                 block ({{3,1},{15,8},{3,15}});
                 if (deck || md) { g.setColour (detail); g.fillRect (0,2,2,12); }
                 if (photo) { g.setColour (detail); star (12,3,3); }
             }
             else if (deck) { trace ({{1,2},{7,8},{1,14}}); trace ({{8,2},{14,8},{8,14}}); }
-            else if (rave) block ({{1,2},{8,2},{15,8},{8,14},{1,14},{8,8}});
+            else if (rave || race) block ({{1,2},{8,2},{15,8},{8,14},{1,14},{8,8}});
             else
             {
                 trace ({{4,2},{12,8},{4,14}});
@@ -414,13 +509,13 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
         case Glyph::more:
             for (float x : {3,8,13})
                 if (photo) star (x,8,2.5f);
-                else if (md || deck) disc (x,8,1.8f);
+                else if (md || deck || air) disc (x,8,air && x == 8.f ? 2.4f : 1.8f);
                 else g.fillRect (x-2,6.f,3.6f,4.f);
             break;
         case Glyph::note:
             trace ({{7,12},{7,2},{14,4},{14,6}});
             if (photo) heart (5,11,4.4f);
-            else g.fillRoundedRectangle (1.f,9.f,7.f,6.f,deck || md ? 3.f : .1f);
+            else g.fillRoundedRectangle (1.f,9.f,7.f,6.f,deck || md || air ? 3.f : .1f);
             break;
         case Glyph::folder:
             trace ({{1.5f,13},{1.5f,2},{6,2},{8,4},{13,4}});
@@ -448,16 +543,30 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             block ({{0,5},{4,5},{9,1},{9,15},{4,11},{0,11}});
             g.setColour (detail);
             if (photo) heart (13,8,3.6f);
-            else if (deck || video) { g.fillRect (10,6,2,4); g.fillRect (13,3,2,10); }
+            else if (air) { disc (12,8,1.5f); disc (14,4,1.35f); }
+            else if (deck || video || dv) { g.fillRect (10,6,2,4); g.fillRect (13,3,2,10); }
             else trace ({{12,4},{15,8},{12,12}});
             break;
         case Glyph::gain:
+            if (air)
+            {
+                trace ({{1,8},{4,8}}); trace ({{12,8},{15,8}});
+                g.drawEllipse (3.9f,3.9f,8.2f,8.2f,1.9f);
+                g.setColour (detail); disc (8,8,1.5f);
+                break;
+            }
+            if (dv)
+            {
+                for (int x : { 1,4,7,13 }) g.fillRect (x,4,2,8);
+                g.setColour (detail); g.fillRect (9,2,3,12);
+                break;
+            }
             for (int i=0; i<4; ++i)
             {
                 const float y = i == 0 ? 5.f : i == 1 ? 1.f : i == 2 ? 3.f : 6.f;
                 if (i == 2) g.setColour (detail);
                 const float x = 4.f*i + 1.7f;
-                if (md || rave) trace ({{x+1,y},{x-1,16-y}});
+                if (md || rave || race) trace ({{x+1,y},{x-1,16-y}});
                 else if (deck || video) { g.fillRect (x-1.5f,y,3.f,7.5f-y); g.fillRect (x-1.5f,8.5f,3.f,7.5f-y); }
                 else g.fillRoundedRectangle (x-1.5f,y,3.f,16-2*y,corner);
             }
@@ -491,6 +600,16 @@ void drawPeakCap (juce::Graphics& g, Box b, juce::Colour colour)
         case SkinId::flipPhone:
             for (int x=0; x<w; x+=4) g.fillRect (b.withTrimmedLeft (x).withWidth (juce::jmin (3,w-x)));
             break;
+        case SkinId::airPop:
+            g.fillRoundedRectangle (b.reduced (1,0).toFloat(),2.f); break;
+        case SkinId::miniDV:
+            // Zebra peaking. The upper row above stays on the actual peak.
+            for (int x=0; x<w; x+=4) g.fillRect (b.withTrimmedLeft (x).withWidth (juce::jmin (2,w-x)));
+            break;
+        case SkinId::redline:
+            g.fillRect (b.withTrimmedRight (1));
+            g.setColour (readableInkOn (colour).withAlpha (.64f));
+            g.fillRect (b.withX (b.getX() + w/3).withWidth (1)); break;
         default: g.fillRect (b); break;
     }
 }
@@ -509,7 +628,27 @@ void drawDivider (juce::Graphics& g, Box r, juce::Colour base)
         else   g.fillRect (r.getX()+from, r.getY()+dx, len, 1);
     };
     g.setColour (c.withAlpha (id == SkinId::purikura ? .38f : .55f));
-    if (id == SkinId::basementRave || id == SkinId::flipPhone)
+    if (id == SkinId::airPop)
+    {
+        const int gap = n >= 12 ? 3 : 0;
+        segment (0,n/2-gap);
+        segment (n/2+gap,n-n/2-gap);
+        if (gap) segment (n/2-1,2);
+    }
+    else if (id == SkinId::miniDV || id == SkinId::redline)
+    {
+        // Lens indices alternate in length. The racing stripe has paired cuts.
+        const bool lens = id == SkinId::miniDV;
+        const int pitch = lens ? 4 : 10;
+        for (int a=0; a<n; a+=pitch)
+        {
+            segment (a,juce::jmin (lens ? 2 : 6,n-a));
+            if (!lens && a+7 < n) segment (a+7,1);
+            if (lens && a%12 == 0 && (v ? r.getWidth() : r.getHeight()) >= 2)
+                segment (a,juce::jmin (2,n-a),1);
+        }
+    }
+    else if (id == SkinId::basementRave || id == SkinId::flipPhone)
     {
         const int pitch = id == SkinId::flipPhone ? 3 : 6;
         for (int a=0; a<n; a+=pitch) segment (a, juce::jmin (pitch-2,n-a));
@@ -538,6 +677,32 @@ void drawGrip (juce::Graphics& g, Box r, juce::Colour base, bool vertical, bool 
     if (juce::jmin (w,h) < 7) return;
     const int cx = r.getCentreX(), cy = r.getCentreY();
     g.setColour (c.withAlpha (.86f));
+    if (id == SkinId::airPop)
+    {
+        const int d = juce::jmin (w, h, 13) - 3;
+        g.drawEllipse (r.withSizeKeepingCentre (d,d).toFloat(),1.f);
+        if (d >= 6) g.fillEllipse (r.withSizeKeepingCentre (3,3).toFloat());
+        return;
+    }
+    if (id == SkinId::miniDV)
+    {
+        // Zoom rocker with a centre index. The index is never moved by press.
+        const auto pad = r.reduced (2);
+        g.setColour (Craft::readableAccentOn (sel, base, 3.4f));
+        g.fillRect (vertical ? pad.withSizeKeepingCentre (pad.getWidth(),3)
+                             : pad.withSizeKeepingCentre (3,pad.getHeight()));
+        return;
+    }
+    if (id == SkinId::redline)
+    {
+        juce::Graphics::ScopedSaveState clip (g);
+        if (!g.reduceClipRegion (r.reduced (1))) return;
+        const float span = .5f * (float) juce::jmin (10, (vertical ? w : h) - 3);
+        for (int i : {-2,2})
+            if (vertical) g.drawLine (cx-span,cy+i+1.2f,cx+span,cy+i-1.2f,2.f);
+            else g.drawLine (cx+i+1.2f,cy-span,cx+i-1.2f,cy+span,2.f);
+        return;
+    }
     if (id == SkinId::purikura && w >= 10 && h >= 10)
     {
         drawMark (g, r.withSizeKeepingCentre (8,8), c);
@@ -560,6 +725,35 @@ void drawGrip (juce::Graphics& g, Box r, juce::Colour base, bool vertical, bool 
     }
 }
 
+void drawSwatchMark (juce::Graphics& g, Box area, juce::Colour ink)
+{
+    const auto id = getCurrentSkin();
+    const int d = juce::jmin (area.getWidth(), area.getHeight(), ui (15));
+    if (d <= 0) return;
+    const auto b = area.withSizeKeepingCentre (d, d);
+    g.setColour (ink);
+    if (d < 4) return g.fillRect (b);
+    if (id == SkinId::airPop)
+    {
+        g.drawEllipse (b.toFloat().reduced (.55f), d >= 9 ? 1.5f : 1.f);
+        const int port = juce::jmax (1, d / 3);
+        g.fillEllipse (b.withSizeKeepingCentre (port,port).toFloat());
+    }
+    else if (id == SkinId::miniDV)
+    {
+        const int line = d >= 13 ? 2 : 1, arm = juce::jmax (1,d/3);
+        for (int x : {b.getX(), b.getRight()-arm})
+            for (int y : {b.getY(), b.getBottom()-line})
+                g.fillRect (x,y,arm,line);
+        for (int x : {b.getX(), b.getRight()-line})
+            for (int y : {b.getY(), b.getBottom()-arm})
+                g.fillRect (x,y,line,arm);
+        const int dot = juce::jmax (2,d/3);
+        g.fillEllipse (b.withSizeKeepingCentre (dot,dot).toFloat());
+    }
+    else drawGlyph (g, b, Glyph::tick, ink, ink);
+}
+
 void drawSwatch (juce::Graphics& g, Box box, juce::Colour colour, bool active, bool hover)
 {
     if (box.isEmpty()) return;
@@ -567,8 +761,10 @@ void drawSwatch (juce::Graphics& g, Box box, juce::Colour colour, bool active, b
     const auto b = box.toFloat().reduced (.55f);
     Path p;
     if (id == SkinId::purikura) p.addEllipse (b);
+    else if (id == SkinId::airPop) p.addRoundedRectangle (b, juce::jmin (7.f, b.getHeight()*.5f));
     else if (id == SkinId::flipPhone) p.addRoundedRectangle (b,3);
-    else if (id == SkinId::midnightVCD) p.addRectangle (b);
+    else if (id == SkinId::miniDV) p.addRoundedRectangle (b,1.55f);
+    else if (id == SkinId::midnightVCD || id == SkinId::redline) p.addRectangle (b);
     else
     {
         const auto cut = juce::jmin (b.getWidth()*.25f,b.getHeight()*.25f);
@@ -585,7 +781,10 @@ void drawSwatch (juce::Graphics& g, Box box, juce::Colour colour, bool active, b
     if (active)
     {
         const auto fg = readableInkOn (colour);
-        drawGlyph (g, box.reduced (2), Glyph::tick, fg, fg);
+        if (id == SkinId::airPop || id == SkinId::miniDV || id == SkinId::redline)
+            drawSwatchMark (g, box.reduced (juce::jmin (box.getWidth(),box.getHeight()) < 10 ? 1 : 2), fg);
+        else
+            drawGlyph (g, box.reduced (2), Glyph::tick, fg, fg);
     }
 }
 
@@ -601,7 +800,8 @@ void drawCursor (juce::Graphics& g, Box canvas, int x, int y)
         juce::Graphics::ScopedSaveState arms (g);
         g.excludeClipRegion (point);
         g.setColour (fg.withAlpha (.44f));
-        const bool broken = id == SkinId::basementRave || id == SkinId::flipPhone;
+        const bool broken = id == SkinId::basementRave || id == SkinId::flipPhone
+                         || id == SkinId::miniDV || id == SkinId::redline;
         if (broken)
         {
             drawDivider (g, { x,canvas.getY(),1,canvas.getHeight() }, content);
@@ -619,6 +819,11 @@ void drawCursor (juce::Graphics& g, Box canvas, int x, int y)
         spark.addStar ({x+.5f,y+.5f},4,2.3f,6.2f);
         g.setColour (content); g.fillPath (spark);
         g.setColour (c); g.strokePath (spark, Stroke (1.45f));
+    }
+    else if (id == SkinId::airPop)
+    {
+        g.setColour (fg); g.drawEllipse (point.reduced (1).toFloat(),1.4f);
+        g.setColour (c); g.fillEllipse (point.reduced (5).toFloat());
     }
     else drawGlyph (g, point, Glyph::focus, fg, c);
 }

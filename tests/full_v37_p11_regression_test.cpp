@@ -661,7 +661,7 @@ void runAllTests (const juce::File& dumpDir)
         const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt" };
         bool logosOk = true;
         juce::String logoDiff;
-        for (int idx : { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 8 })
+        for (int idx : { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 8 })
         {
             PinkXP::applySkin (PinkXP::skinFromInt (idx));
             const auto* name = idx > 8 ? "millennium" : artNames[idx == 8 ? 0 : idx];
@@ -823,7 +823,7 @@ void runAllTests (const juce::File& dumpDir)
             for (auto* item : { (ModulePanel*) &tools, (ModulePanel*) &monitor, &meter })
             {
                 stage.addAndMakeVisible (item);
-                for (auto skin : { SkinId::glass, SkinId::purikura, SkinId::flipPhone })
+                for (auto skin : { SkinId::glass, SkinId::purikura, SkinId::flipPhone, SkinId::airPop })
                 {
                     applySkin (skin);
                     composited &= ! item->isOpaque();
@@ -966,7 +966,7 @@ void runAllTests (const juce::File& dumpDir)
 
             ModuleControlDrawer drawer (meter);
             bool drawerCorners = drawer.isOpaque();
-            for (auto skin : { SkinId::purikura, SkinId::glass, SkinId::flipPhone })
+            for (auto skin : { SkinId::purikura, SkinId::glass, SkinId::flipPhone, SkinId::airPop })
             {
                 applySkin (skin);
                 drawerCorners &= ! drawer.isOpaque();
@@ -1063,7 +1063,7 @@ void runAllTests (const juce::File& dumpDir)
             }
             restoreSkin (previous, pixel, metal);
             applyTheme (previousColour);
-            check (finishes >= 15 && actions, "T3.1g6 Every menu exposes its action, with a check taking priority");
+            check (finishes == 18 && actions, "T3.1g6 Every menu exposes its action, with a check taking priority");
             check (controls, "T3.1g7 Focus, disabled and checked states survive light and dark overrides");
             check (clipped, "T3.1g8 Narrow hover rulers preserve the final note and stay in the plot");
         }
@@ -2587,7 +2587,7 @@ void testSkinVariantMenuAndState()
         menu::addChoices (popup, canRestore);
         const bool windows = getCurrentSkin() == SkinId::pinkXP;
         const auto& skins = getAllSkins();
-        constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14 };
+        constexpr int storedIds[] = { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17 };
         if (skins.size() != std::size (storedIds) || popup.getNumItems() != (int) skins.size() + 1 + (int) windows + (int) canRestore)
             return false;
         juce::PopupMenu::MenuItemIterator rows (popup);
@@ -2632,11 +2632,11 @@ void testSkinVariantMenuAndState()
 
     const auto initial = getAppearanceGeneration();
     const std::vector<int> order { 9, menu::classic, menu::luna, menu::silver, menu::mercury, 3, 4, 5, 6,
-                                   30, 31, 32, 33, 34, 35 };
+                                   30, 31, 32, 33, 34, 35, 36, 37, 38 };
     check (menuMatches() && menuMatches (true) && menu::browseOrder() == order
            && ! menu::applyChoice (0) && ! menu::applyChoice (7) && ! menu::applyChoice (8) && ! menu::applyChoice (100)
            && getAppearanceGeneration() == initial,
-           "T13.1 Thirteen ordered rows and fifteen choices skip retired IDs, cancellation and backdrop actions");
+           "T13.1 Sixteen ordered rows and eighteen choices skip retired IDs, cancellation and backdrop actions");
 
     const auto matches = [] (SkinId current, int pixel, int metal)
     {
@@ -2735,7 +2735,7 @@ void testSkinVariantMenuAndState()
                            BackdropMode::transparentClickThrough })
         {
             applyBackdropMode (mode);
-            for (int id = 9; id <= 14; ++id)
+            for (int id = 9; id <= 17; ++id)
             {
                 const auto skin = (SkinId) id;
                 restoreSkin (skin, 1, 1);
@@ -2752,10 +2752,10 @@ void testSkinVariantMenuAndState()
             }
         }
     }
-    check (overlays && cases == 288, "T13.7b Six finishes x twelve palettes x four backdrops keep separate colour and keying state");
+    check (overlays && cases == 432, "T13.7b Nine finishes x twelve palettes x four backdrops keep separate colour and keying state");
     setBackdropVisibility (vis);
     applyBackdropMode (BackdropMode::normal);
-    for (int id = 9; id <= 14; ++id)
+    for (int id = 9; id <= 17; ++id)
     {
         auto skin = (SkinId) id;
         restoreSkin (skin, 1, 1);
@@ -2832,7 +2832,7 @@ void testStyleMigrationAndMatching()
                 && generation == getAppearanceGeneration();
         matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
     }
-    check (matched, "T16.2 All fifteen matching palettes preserve manual icons and support colour undo");
+    check (matched, "T16.2 All eighteen matching palettes preserve manual icons and support colour undo");
     if (auto modern = skinPaletteSpec (SkinId::modern, 0))
     {
         applySkin (SkinId::modern);
@@ -2898,7 +2898,7 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeId() == ThemeId::starlight && followsThemeIcon(),
            "T16.3d Pixel Classic imports keep the Workshop palette and both local variant choices");
-    for (int id = 9; id <= 14; ++id)
+    for (int id = 9; id <= 17; ++id)
     {
         theme.skinId = id;
         check (ed->applyWorkshopPresetPackage (legacy, err, options) && getCurrentSkin() == (SkinId) id
@@ -2954,7 +2954,7 @@ void testStyleMigrationAndMatching()
            && getSkinVariant (SkinId::pinkXP) == 1 && getSkinVariant (SkinId::chrome) == 1
            && getCurrentThemeSpec().canonicalEquals (manual) && ! followsThemeIcon(),
            "T16.8 Pixel Classic archives keep edited colours and the manual icon even with matching enabled");
-    for (int id = 9; id <= 14; ++id)
+    for (int id = 9; id <= 17; ++id)
     {
         restoreSkin ((SkinId) id, 1, 1);
         const bool ok = ed->exportLocalSettingsFileFromEditor (file, err);

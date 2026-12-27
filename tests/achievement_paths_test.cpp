@@ -138,7 +138,8 @@ void testIndividualPaths()
     check (props.getIntValue ("steam.skinsMask", 0) == legacy, "legacy variant bits remain stable");
     int expectedMask = legacy, bit = 11;
     for (const auto id : { SkinId::blueberryMD, SkinId::midnightVCD, SkinId::dolphinDeck,
-                           SkinId::purikura, SkinId::basementRave, SkinId::flipPhone })
+                           SkinId::purikura, SkinId::basementRave, SkinId::flipPhone,
+                           SkinId::airPop, SkinId::miniDV, SkinId::redline })
     {
         PinkXP::restoreSavedSkin ((int) id, -1, -1);
         check (props.getIntValue ("steam.skinsMask", 0) == expectedMask, "new saved styles never award exploration");

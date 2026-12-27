@@ -201,9 +201,9 @@ private:
     void         computeBandLevels     (std::vector<float>& outMainDb,
                                         std::vector<float>* outPeakDb,
                                         std::vector<float>* outSecondaryDb) const;
-    bool usesDeckOrTicket() const noexcept;
-    template <typename Fill>
-    void drawDeckOrTicket (juce::Rectangle<int> inner, Fill&& fill) const;
+    bool usesHardwareBands() const noexcept;
+    template <typename Surface>
+    void drawHardwareBands (juce::Rectangle<int> inner, Surface& surface) const;
 
     // ---- 绘制 ----
     void drawBackground(juce::Graphics& g, juce::Rectangle<int> canvas) const;

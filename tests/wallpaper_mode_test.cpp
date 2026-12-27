@@ -1491,7 +1491,7 @@ int main (int argc, char* argv[])
                 if (entry.id == Skin::pinkXP || entry.id == Skin::chrome)
                     finishes.push_back ({ entry.id, 1 });
             }
-            check (finishes.size() == 15, "T10.3h All 15 wallpaper finishes registered");
+            check (finishes.size() == 18, "T10.3h All 18 wallpaper finishes registered");
             juce::Image sheet (juce::Image::ARGB, size * (int) finishes.size(), size, true, juce::SoftwareImageType {});
             juce::Graphics row (sheet);
             std::vector<juce::MemoryBlock> frames;

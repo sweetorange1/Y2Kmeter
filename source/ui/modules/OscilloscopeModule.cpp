@@ -1,5 +1,6 @@
 #include "source/ui/modules/OscilloscopeModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1277,9 +1278,19 @@ OscilloscopeModule::WaveColours OscilloscopeModule::waveColours() const
     const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
     if (waveColor == y2k::palette::PaletteId::theme)
     {
+        const auto id = PinkXP::getCurrentSkin();
+        if (PinkXP::hasTrioDisplayRim (id))
+        {
+            const auto inks = PinkXP::Millennium::Scale::signalInks();
+            c.lMain = inks.highlight;
+            c.rMain = inks.body;
+            c.lGlow = c.lMain.withAlpha (.35f);
+            c.rGlow = c.rMain.withAlpha (.35f);
+            return c;
+        }
         const auto lCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
         // The phone LCD uses two ink densities even when both accents have the same hue.
-        const auto rCol = PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
+        const auto rCol = id == PinkXP::SkinId::flipPhone
                               ? PinkXP::Craft::readableAccentOn (PinkXP::accent2, PinkXP::content, 3.0f)
                               : y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::chartRamp[6], darkCanvas ? 2.8f : 2.5f);
         c.lMain = lCol;
@@ -1772,6 +1783,48 @@ void OscilloscopeModule::appendWaveformChannelGl (std::vector<float>& vertices,
 // buildGlSnapshot —— GL 直渲染快照（v2.9.3，覆盖三种显示模式；
 //   v2.9.4 迁移到统一框架，单段 GL_TRIANGLES 顶点流）
 // ----------------------------------------------------------
+namespace
+{
+    // Use the same registration geometry for live GL, detached and exported views.
+    template <typename Fill>
+    void scopeRegistration (juce::Rectangle<int> r, Fill&& fill)
+    {
+        using Id = PinkXP::SkinId;
+        const auto id = PinkXP::getCurrentSkin();
+        if (! PinkXP::hasTrioDisplayRim (id)
+            || r.getWidth() < 68 || r.getHeight() < 48 || PinkXP::shouldHideModuleGuides()) return;
+        const int cx = r.getCentreX(), cy = r.getCentreY();
+        const auto colour = PinkXP::readableInkOn (PinkXP::content).withAlpha (id == Id::miniDV ? .78f : .30f);
+        if (id == Id::miniDV)
+        {
+            const int x = juce::jmin (30, r.getWidth() / 8);
+            const int y = juce::jmin (25, r.getHeight() / 6);
+            const int len = juce::jmin (9, x / 2, y / 2);
+            for (int i : { -1, 1 }) for (int j : { -1, 1 })
+            {
+                const int u = cx + x * i - (i > 0 ? 1 : 0), v = cy + y * j - (j > 0 ? 1 : 0);
+                fill ({ u - (i > 0 ? len - 1 : 0), v, len, 2 }, colour);
+                fill ({ u, v - (j > 0 ? len - 1 : 0), 2, len }, colour);
+            }
+            fill ({cx - 7, cy, 15, 1}, colour);
+            fill ({cx, cy - 7, 1, 15}, colour);
+        }
+        else if (id == Id::redline)
+        {
+            for (int i = 1; i < 8; i += 2)
+                fill ({r.getX() + i * r.getWidth() / 8, r.getY(), 1, r.getHeight()}, colour.withAlpha (.14f));
+        }
+        else
+        {
+            for (int i = 1; i < 8; ++i) for (int j = 1; j < 4; ++j)
+            {
+                const int x = r.getX() + i * r.getWidth() / 8, y = r.getY() + j * r.getHeight() / 4;
+                fill ({x - 1, y, 3, 1}, colour); fill ({x, y - 1, 1, 3}, colour);
+            }
+        }
+    }
+}
+
 void OscilloscopeModule::buildGlSnapshot()
 {
     if (! wantsGlSnapshot())
@@ -1882,6 +1935,10 @@ void OscilloscopeModule::buildGlSnapshot()
                                 (float) inner.getRight(), (float) q3y, false, PinkXP::pink300);
             }
 
+            scopeRegistration (inner, [&] (juce::Rectangle<int> r, juce::Colour c)
+            {
+                appendQuad (glStaticBgVerts_, r.toFloat(), c);
+            });
             if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
             {
                 // Millennium Chrome：示波器主十字激光蚀刻分度微刻度（1/8 步进）
@@ -2246,6 +2303,33 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
 
     if (displayMode == DisplayMode::waveform)
     {
+        if (PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()))
+        {
+            if (canvas.getWidth() < 50 || canvas.getHeight() < 28) return;
+            const auto colour = PinkXP::readableInkOn (PinkXP::content);
+            const auto wc = waveColours();
+            const int start = canvas.getX() + 10, y = canvas.getBottom() - 18;
+            const auto tag = [&] (int x, const char* label, juce::Colour c)
+            {
+                PinkXP::drawCachedText (g, label, juce::Rectangle<int> (x, y, 20, 13),
+                                        juce::Justification::centredLeft, 12.f, juce::Font::plain, colour, true);
+                g.setColour (c);
+                g.fillRect (x + 9, y + 5, 11, 3);
+            };
+            if (waveChannel == 2 && canvas.getWidth() >= 70)
+            {
+                tag (start, "L", wc.lMain);
+                tag (start + 27, "R", wc.rMain);
+            }
+            else
+                PinkXP::drawCachedText (g, waveChannel == 0 ? "L" : waveChannel == 1 ? "R" : "L+R",
+                                        juce::Rectangle<int> (start, y, 30, 13), juce::Justification::centredLeft,
+                                        12.f, juce::Font::plain, colour, true);
+            if (canvas.getWidth() >= 140)
+                PinkXP::drawCachedText (g, getWaveModeTag(), juce::Rectangle<int> (canvas.getRight() - 86, y, 76, 13),
+                                        juce::Justification::centredRight, 11.f, juce::Font::plain, colour, true);
+            return;
+        }
         const bool legend = (waveChannel == 2);
         if (legend)
         {
@@ -2454,6 +2538,11 @@ void OscilloscopeModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> 
                                     (float) inner.getRight(), (float) q3y, false, PinkXP::pink300);
     }
 
+    scopeRegistration (inner, [&] (juce::Rectangle<int> r, juce::Colour c)
+    {
+        g.setColour (c);
+        g.fillRect (r);
+    });
     if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
     {
         const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.5f;
@@ -2521,6 +2610,9 @@ void OscilloscopeModule::drawWaveform(juce::Graphics& g, juce::Rectangle<int> ca
 
     if (tokens.isChromaKey)
         return;   // 绿幕：不画通道说明
+
+    if (PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin()))
+        return paintGlOverlay (g, canvas);
 
     // 左下角说明（与 GL overlay 一致）
     g.setColour(PinkXP::ink.withAlpha(0.85f));

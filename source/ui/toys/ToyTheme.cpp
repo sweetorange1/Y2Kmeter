@@ -70,6 +70,9 @@ const ToyObjectSet* millenniumToyObjects (PinkXP::SkinId skin) noexcept
     static constexpr ToyObjectSet sticker { E::SparklingHeart, E::Sparkles, E::Cherry, E::BlackHeart, E::Ribbon, E::Camera };
     static constexpr ToyObjectSet ticket  { E::DiscoBall, E::Boom, E::Bolt, E::Skull, E::PartyFace, E::Headphone };
     static constexpr ToyObjectSet phone   { E::Satellite, E::Plus, E::ButtonSquare, E::SpaceInvader, E::Notes, E::Hourglass };
+    static constexpr ToyObjectSet soda    { E::CupWithStraw, E::Sparkles, E::Drop, E::Crab, E::Sunglasses, E::Lollipop };
+    static constexpr ToyObjectSet dv      { E::CameraOld, E::Plus, E::RedCircle, E::Alien, E::Vhs, E::FrameSquare };
+    static constexpr ToyObjectSet race    { E::Flag, E::Boom, E::SoccerBall, E::Skull, E::Bolt, E::Clamp };
     switch (skin)
     {
         case S::blueberryMD:  return &md;
@@ -78,6 +81,9 @@ const ToyObjectSet* millenniumToyObjects (PinkXP::SkinId skin) noexcept
         case S::purikura:     return &sticker;
         case S::basementRave: return &ticket;
         case S::flipPhone:    return &phone;
+        case S::airPop:       return &soda;
+        case S::miniDV:       return &dv;
+        case S::redline:      return &race;
         default:              return nullptr;
     }
 }

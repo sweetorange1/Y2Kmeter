@@ -20,9 +20,9 @@ namespace
 {
     constexpr auto systemId = "loopback:default";
     constexpr auto micId = "input:default";
-    // Nine originals followed by the six hardware/club designs. At small
-    // widths, three equal rows keep the setup controls above the fold.
-    int columnsFor (int width) { return width >= 936 ? 9 : 5; }
+    // Full rows for both nine-column and six-column previews. At phone
+    // widths retain enough horizontal space for translated labels.
+    int columnsFor (int width) { return width >= 936 ? 9 : width >= 608 ? 6 : 5; }
     void label (juce::Graphics& g, juce::String text, juce::Rectangle<int> bounds,
                 float size, juce::Colour ink, int align = juce::Justification::centredLeft, int lines = 1)
     {

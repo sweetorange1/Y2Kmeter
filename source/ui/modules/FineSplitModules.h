@@ -178,6 +178,8 @@ private:
     void rebuildStaticDialIfNeeded (juce::Rectangle<int> content, juce::Rectangle<int> area, float scale);
 
     // ---- 指针式渲染器（实现于 VuNeedleRenderer.inl）----
+    bool usesDeviceDial (juce::Rectangle<int> area) const noexcept;
+    void drawDeviceDial (juce::Graphics& g, juce::Rectangle<int> area, bool overlay) const;
     void drawNeedleStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
     void drawNeedleVintageDial   (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
     void drawNeedleDualArcDial   (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;

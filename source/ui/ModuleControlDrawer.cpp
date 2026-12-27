@@ -56,7 +56,8 @@ namespace
     bool roundedDrawer() noexcept
     {
         using namespace PinkXP;
-        return Liquid::enabled() || getCurrentSkin() == SkinId::purikura || getCurrentSkin() == SkinId::flipPhone;
+        return Liquid::enabled() || getCurrentSkin() == SkinId::purikura
+            || getCurrentSkin() == SkinId::flipPhone || getCurrentSkin() == SkinId::airPop;
     }
 
     bool drawerIsOpaque (bool desktop) noexcept

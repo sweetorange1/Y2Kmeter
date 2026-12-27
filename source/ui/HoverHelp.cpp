@@ -490,6 +490,13 @@ namespace y2k::help
                 pose = pose.translated (dx, -dx * .62f); break;
             case Skin::flipPhone:     // LCD folds up around the bottom hinge
                 pose = pose.scaled (1.f, 1.f - .35f * q, b.getCentreX(), b.getBottom()); break;
+            case Skin::airPop:        // A bubble inflates as it lifts off the valve.
+                pose = pose.scaled (1.f - .09f*q, 1.f - .21f*q, b.getCentreX(), b.getBottom())
+                           .translated (0.f, dx*.8f); break;
+            case Skin::miniDV:        // Lens zoom and focus settle on the centre.
+                pose = pose.scaled (1.f - .14f*q, 1.f - .14f*q, b.getCentreX(), b.getCentreY()); break;
+            case Skin::redline:       // Fast left-to-right entry on the rising stripe.
+                pose = pose.translated (-dx*1.6f, dx*.34f); break;
             default: break;
         }
         // Top-level peers cannot grow across a DPI seam. Keep the *entire*

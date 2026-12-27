@@ -2546,7 +2546,7 @@ private:
                 g.setColour (accent.withAlpha (.63f));
                 if (id == Id::flipPhone)
                     g.drawRoundedRectangle (dialRect, rad * .34f, 1.4f);
-                else if (id == Id::midnightVCD)
+                else if (id == Id::midnightVCD || id == Id::miniDV)
                 {
                     for (float x : { -1.f, 1.f }) for (float y : { -1.f, 1.f })
                     {
@@ -2554,6 +2554,24 @@ private:
                         g.drawLine (corner.x, corner.y, corner.x - x * rad * .21f, corner.y, 2.f);
                         g.drawLine (corner.x, corner.y, corner.x, corner.y - y * rad * .21f, 2.f);
                     }
+                }
+                else if (id == Id::airPop)
+                {
+                    g.drawEllipse (dialRect, 2.1f);
+                    juce::Path glint;
+                    glint.addCentredArc (c.x, c.y, rad - 2.f, rad - 2.f, 0.f, -1.21f, -.24f, true);
+                    g.setColour (juce::Colours::white.withAlpha (.9f));
+                    g.strokePath (glint, juce::PathStrokeType (1.8f));
+                }
+                else if (id == Id::redline)
+                {
+                    g.drawEllipse (dialRect, 1.2f);
+                    g.setColour (ink.withAlpha (.34f));
+                    g.drawEllipse (dialRect.reduced (2.1f), .9f);
+                    juce::Path redZone;
+                    redZone.addCentredArc (c.x, c.y, rad, rad, 0.f, .62f, 1.64f, true);
+                    g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.f));
+                    g.strokePath (redZone, juce::PathStrokeType (2.7f));
                 }
                 else if (id == Id::blueberryMD || id == Id::purikura)
                 {

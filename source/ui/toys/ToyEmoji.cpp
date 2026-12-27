@@ -1592,6 +1592,24 @@ namespace
             "....######x#....", "....#xxaaxx#....", "....#wXwXwX#....", "....#XXXXXX#....",
             "....#wXwXwX#....", "....#XxXxXX#....", ".....######.....", "................"
         }};
+        static constexpr Grid soda {{
+            "..........####..", ".........#aww#..", "........#aw##...", ".....####a#####.",
+            "....#wwwwwwwww#.", "....###########.", "....#awwaaxaa#..", "....#awaawaax#..",
+            "....#awaaaxax#..", "....#awaawaax#..", ".....#waaaax#...", ".....#wawaxx#...",
+            ".....#aaaaax#...", ".....#XXXXXX#...", "......######....", "................"
+        }};
+        static constexpr Grid camcorder {{
+            "................", "....#######.....", "...#wxxxxx#.....", ".############...",
+            ".#wwwwwwwwwX#.##", ".#X#######x###w#", ".#X#wwwww#xX#ax#", ".#X#waaww#xX#ax#",
+            ".#X#waaww#xX#ax#", ".#X#wwwww#x###x#", ".#X#######xX#.##", ".#XaaXXXXXXX#...",
+            "..##########....", "................", "................", "................"
+        }};
+        static constexpr Grid chequer {{
+            "................", "..######........", ".#ww##ww####....", ".#ww##ww##ww###.",
+            ".#XXww##ww##XX#.", ".#XXww##ww##XX#.", ".#ww##ww##ww###.", ".#ww##ww##ww##..",
+            ".#aa####ww##w#..", ".#ax#...######..", ".#ax#...........", ".#ax#...........",
+            ".#ax#...........", ".#ax#...........", "..##............", "................"
+        }};
         const Grid* grid = nullptr;
         if      (skin == S::blueberryMD  && id == E::Cd)        grid = &md;
         else if (skin == S::midnightVCD  && id == E::Vhs)       grid = &tape;
@@ -1599,6 +1617,9 @@ namespace
         else if (skin == S::purikura     && id == E::Camera)    grid = &camera;
         else if (skin == S::basementRave && id == E::DiscoBall) grid = &mirror;
         else if (skin == S::flipPhone    && id == E::Satellite) grid = &phone;
+        else if (skin == S::airPop       && id == E::CupWithStraw) grid = &soda;
+        else if (skin == S::miniDV       && id == E::CameraOld) grid = &camcorder;
+        else if (skin == S::redline      && id == E::Flag)      grid = &chequer;
         else return {};
 
         const auto black = juce::Colour (0xff161724);

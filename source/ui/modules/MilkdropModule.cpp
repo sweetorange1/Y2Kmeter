@@ -3212,10 +3212,14 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
   // Keep the same LCD opening above its local controls, even while exporting.
   const juce::ScopeGuard display { [&]
   {
-    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone
-        && !owner_.isPanelChromeHidden() && !PinkXP::shouldHideModuleBackplate()
-        && !PinkXP::shouldHideModuleChrome (owner_))
+    if (owner_.isPanelChromeHidden() || PinkXP::shouldHideModuleBackplate()
+        || PinkXP::shouldHideModuleChrome (owner_))
+      return;
+    const auto id = PinkXP::getCurrentSkin();
+    if (id == PinkXP::SkinId::flipPhone)
       PinkXP::Millennium::drawPhoneDisplayRim (g, owner_.getLocalBounds() - getPosition(), getLocalBounds());
+    else if (PinkXP::hasTrioDisplayRim (id))
+      PinkXP::Millennium::drawTrioDisplayRim (g, owner_.getLocalBounds() - getPosition(), getLocalBounds());
   } };
   auto content = owner_.getContentBounds();
   const auto offset = getPosition();

@@ -70,7 +70,7 @@ namespace
                 && y2kpal::wcagContrast (p.selInk, p.sel) >= 4.5f, "device text and selection contrast");
             check (y2kpal::wcagContrast (p.chartAnchor, p.content) >= 3.f, "device chart contrast");
         }
-        check (count == 6, "all six device styles covered");
+        check (count == 9, "all nine device styles covered");
     }
 
     void testPeakEnvelopeCoverage()
@@ -937,7 +937,7 @@ namespace
             std::vector<PinkXP::SkinId> allSkins;
             for (const auto& family : PinkXP::getAllSkins())
                 if (family.id != PinkXP::SkinId::pixelClassic) allSkins.push_back (family.id);
-            check (allSkins.size() == 12, "all 12 distinct 3D stages registered");
+            check (allSkins.size() == 15, "all 15 distinct 3D stages registered");
             const PinkXP::ThemeId testThemes[2] = {
                 PinkXP::ThemeId::blackPink,
                 PinkXP::ThemeId::bubblegum
@@ -1005,7 +1005,7 @@ namespace
                     else
                         hashes.push_back (h);
                 }
-                check (hashes.size() == 6, "Lab module renders six distinct device interiors");
+                check (hashes.size() == 9, "Lab module renders nine distinct device interiors");
             };
             HarmonicRollModule roll (hub);
             roll.setBounds (0, 0, 260, 180);
@@ -1631,7 +1631,7 @@ struct StereoMapRenderTest
                 }
             }
         }
-        check (styles == 15, "StereoMap checks all fifteen visual styles");
+        check (styles == 18, "StereoMap checks all eighteen visual styles");
         PinkXP::restoreSkin (skin, pixel, metal);
         PinkXP::applyTheme (theme);
     }

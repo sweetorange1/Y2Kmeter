@@ -868,12 +868,20 @@ namespace PinkXP
         dolphinDeck = 11,
         purikura = 12,
         basementRave = 13,
-        flipPhone = 14
+        flipPhone = 14,
+        airPop = 15,
+        miniDV = 16,
+        redline = 17
     };
 
     inline constexpr bool isMillenniumSkin (SkinId id) noexcept
     {
-        return id >= SkinId::blueberryMD && id <= SkinId::flipPhone;
+        return id >= SkinId::blueberryMD && id <= SkinId::redline;
+    }
+
+    inline constexpr bool hasTrioDisplayRim (SkinId id) noexcept
+    {
+        return id == SkinId::airPop || id == SkinId::miniDV || id == SkinId::redline;
     }
 
     inline constexpr bool usesPixelBevel (SkinId id) noexcept

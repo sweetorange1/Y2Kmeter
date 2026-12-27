@@ -533,8 +533,8 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
 
         if (showRings)
         {
-            g.setColour (PinkXP::ink.withAlpha (0.55f));
-            g.setFont (PinkXP::getAxisFont (juce::jmax (6.0f, labelFontSize - 1.5f), juce::Font::plain));
+            g.setColour (PinkXP::Millennium::Scale::axisInk (.55f));
+            g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (juce::jmax (6.0f, labelFontSize - 1.5f)), juce::Font::plain));
             const float frac[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
             for (int ri = 0; ri < 4; ++ri)
             {
@@ -548,7 +548,7 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
         const int actualMargin = plot.getWidth() / 2 - R;
         const int labelH = juce::jmax (10, (int) std::ceil (labelFontSize) + 4);
         const int y = baseY - labelH;
-        const auto lcrColour = PinkXP::ink.withAlpha (0.7f);
+        const auto lcrColour = PinkXP::Millennium::Scale::axisInk (.7f);
         const float lrFontSize = juce::jmin (labelFontSize, 11.0f);
         PinkXP::drawCachedText (g, "C", juce::Rectangle<int> (cx - 8, y, 16, labelH), juce::Justification::centred,
                                 labelFontSize, juce::Font::bold, lcrColour, true);
@@ -561,7 +561,7 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
         if (std::abs (autoGainFactor - 1.0f) > 0.05f)
         {
             g.setColour (PinkXP::ink.withAlpha (0.6f));
-            g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::plain));
+            g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (8.f), juce::Font::plain));
             g.drawText (y2k::tr (juce::String (autoGainFactor, 1) + "x"),
                         canvas.getRight() - 48, canvas.getY() + 3, 44, 12,
                         juce::Justification::centredRight, false);
@@ -1322,8 +1322,8 @@ void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
         if (showLabels)
         {
             const float frac[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
-            g.setColour (PinkXP::ink.withAlpha (0.55f));
-            g.setFont (PinkXP::getAxisFont (juce::jmax (6.0f, labelFontSize - 1.5f),
+            g.setColour (PinkXP::Millennium::Scale::axisInk (.55f));
+            g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (juce::jmax (6.0f, labelFontSize - 1.5f)),
                                             juce::Font::plain));
             for (int ri = 0; ri < 4; ++ri)
             {
@@ -1343,7 +1343,7 @@ void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
         const int labelH = juce::jmax (10, (int) std::ceil (labelFontSize) + 4);
         const int y      = baseY - labelH;
 
-        g.setColour (PinkXP::ink.withAlpha (0.7f));
+        g.setColour (PinkXP::Millennium::Scale::axisInk (.7f));
         g.setFont (PinkXP::getAxisFont (labelFontSize, juce::Font::bold));
         g.drawText (y2k::tr ("C"), cx - 8, y, 16, labelH,
                     juce::Justification::centred, false);
@@ -1358,7 +1358,7 @@ void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
         if (std::abs (autoGainFactor - 1.0f) > 0.05f)
         {
             g.setColour (PinkXP::ink.withAlpha (0.6f));
-            g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::plain));
+            g.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (8.f), juce::Font::plain));
             g.drawText (y2k::tr (juce::String (autoGainFactor, 1) + "x"),
                         canvas.getRight() - 48, canvas.getY() + 3, 44, 12,
                         juce::Justification::centredRight, false);

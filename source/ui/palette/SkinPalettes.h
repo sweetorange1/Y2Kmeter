@@ -61,7 +61,16 @@ namespace PinkXP
               0x10100a, 0xff4823, 0xafc715, 0xdcff21, 0xccf21a, 0x10100a, 0x10100a, 0xdcff21 },
             { SkinId::flipPhone, 0, "Flip Phone", y2kpal::Brightness::Light,
               1.08f, 1.60f, .00f, y2kpal::Harmony::Mono, y2kpal::Pattern::ScanGrid,
-              0x162711, 0x405122, 0x7f924a, 0xc3d878, 0xb1ca6a, 0x162711, 0x162711, 0xc3d878 }
+              0x162711, 0x405122, 0x7f924a, 0xc3d878, 0xb1ca6a, 0x162711, 0x162711, 0xc3d878 },
+            { SkinId::airPop, 0, "Air Pop", y2kpal::Brightness::Light,
+              1.45f, 1.22f, .14f, y2kpal::Harmony::Complementary, y2kpal::Pattern::Bubbles,
+              0xff418b, 0x03c7be, 0x61afaf, 0xe2ffff, 0x9fede6, 0x008f96, 0x063947, 0x261126 },
+            { SkinId::miniDV, 0, "Mini DV", y2kpal::Brightness::Dark,
+              1.18f, .42f, .05f, y2kpal::Harmony::Split, y2kpal::Pattern::ScanGrid,
+              0xffb625, 0x9edfe3, 0x393b41, 0x10171b, 0x5a5c65, 0x9edfe3, 0xf4faed, 0x151820 },
+            { SkinId::redline, 0, "Redline 02", y2kpal::Brightness::Dark,
+              1.55f, .56f, .06f, y2kpal::Harmony::Analogous, y2kpal::Pattern::CrossHatch,
+              0xff5024, 0xffcb42, 0x8d8278, 0x1c1b20, 0x373339, 0xffcb42, 0xf5e9cf, 0x160d09 }
         };
 
         inline const Recipe* find (SkinId skin, int variant) noexcept

@@ -423,6 +423,57 @@ namespace moduleInk
                        ".##---------##."
                        "...#########..."
                        "...++..#..++...";
+            // Inflated seal, glint on the crown and a tiny valve at 4 o'clock.
+            case SkinId::airPop:
+                return "....~#####~...."
+                       "..~#...~~~.#~.."
+                       ".~#..++.....#~."
+                       ".#..+........#."
+                       "~............~#"
+                       "#............~#"
+                       "#............~#"
+                       "#............~#"
+                       "#............~#"
+                       "#............~#"
+                       "~.............~"
+                       ".#...........+."
+                       ".~#........~+#+"
+                       "..~#......#~.+."
+                       "....~#####~....";
+            // DV safe frame, status lamp and the tape counter along the foot.
+            case SkinId::miniDV:
+                return "#####.....#####"
+                       "#......++.....#"
+                       "#.............#"
+                       "#.............#"
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "#.............#"
+                       "#.............#"
+                       "#.....+.+.....#"
+                       "#####.....#####";
+            // Cut vinyl race number panel, two diagonal slashes at either end.
+            case SkinId::redline:
+                return "...##.##.~~~~~~"
+                       "..##.##.......~"
+                       ".##.##........."
+                       "##............."
+                       "#.............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............."
+                       "..............#"
+                       ".............##"
+                       ".........##.##."
+                       "~.......##.##.."
+                       "~~~~~~.##.##...";
             default: return nullptr;
         }
     }
@@ -482,7 +533,7 @@ void drawModuleMark (juce::Graphics& g, Box slot, ModuleType type, juce::Colour 
         return;
     }
     const bool ticket = id == SkinId::basementRave;
-    const bool italic = id == SkinId::dolphinDeck && side >= 15;
+    const bool italic = (id == SkinId::dolphinDeck || id == SkinId::redline) && side >= 15;
     int edge[16];
     for (int i = 0; i <= 15; ++i)
         edge[i] = moduleInk::boundary (i, side);

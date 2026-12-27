@@ -5,6 +5,7 @@
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/WindowTools.h"
 #include "source/i18n/Localisation.h"
 #include <algorithm>
 
@@ -17,6 +18,13 @@ namespace
     using PinkXP::ui;
 
     bool localPlayer (const Track& t) { return t.sourceAppId == "y2k:winamp"; }
+
+    Rect cassetteBounds (int width, int height)
+    {
+        const int h = juce::jmin (height - 4, ui (15)), w = juce::jmin (ui (36), h * 3);
+        if (width < ui (176) || h < 8 || w < 20) return {};
+        return { width-ui (7)-w, (height-h)/2, w, h };
+    }
 
     bool sameTrack (const Track& a, const Track& b)
     {
@@ -206,6 +214,12 @@ void TitlePlayback::refresh (const std::vector<WinampModule*>& players)
     if (changed || clearError || appearance_ != PinkXP::getAppearanceGeneration()
         || language_ != y2k::i18n::getGeneration())
         updateDescription();
+    else if (shown_.active && shown_.playing && PinkXP::getCurrentSkin() == Skin::miniDV && isShowing())
+    {
+        // Reuse the media poll. Only the tape moves while the title is steady.
+        const auto tape = cassetteBounds (getWidth(), getHeight());
+        if (!tape.isEmpty() && !WindowTools::prefersReducedMotion()) repaint (tape);
+    }
 }
 
 void TitlePlayback::updateDescription()
@@ -372,15 +386,26 @@ void TitlePlayback::paintButton (juce::Graphics& g, bool hovered, bool pressed)
         case Skin::purikura:
         case Skin::basementRave:
         case Skin::flipPhone:
+        case Skin::airPop:
+        case Skin::miniDV:
+        case Skin::redline:
         {
             using namespace PinkXP::Millennium;
             drawKey (g, box, screen, Relief::recessed);
-            cap = readable (skin == Skin::midnightVCD || skin == Skin::purikura ? accent : primary, screen);
+            const bool second = skin == Skin::midnightVCD || skin == Skin::purikura || skin == Skin::airPop;
+            cap = readable (second ? accent : primary, screen);
             drawKey (g, glyph, cap, pressed ? Relief::pressed : Relief::raised);
-            if (wide)
+            const auto tape = cassetteBounds (w, h);
+            if (skin == Skin::miniDV && !tape.isEmpty())
+            {
+                drawCassette (g, tape, shown_.playing);
+                end = tape.getX() - ui (5);
+            }
+            else if (wide)
             {
                 const int side = juce::jmin (h - 6, ui (14));
-                drawMark (g, { end - side, (h - side) / 2, side, side }, readable (accent, screen), shown_.playing);
+                const auto indicator = skin == Skin::airPop ? primary : accent;
+                drawMark (g, { end - side, (h - side) / 2, side, side }, readable (indicator, screen), shown_.playing);
                 end -= side + ui (5);
             }
             break;

@@ -286,7 +286,7 @@ void testStyleGrid()
     namespace menu = y2k::ui::skinMenu;
     const auto& choices = menu::browseOrder();
     const auto scale = PinkXP::uiScale();
-    check (choices.size() == 15, "All finishes appear in both pickers");
+    check (choices.size() == 18, "All finishes appear in both pickers");
     for (auto zoom : { .75f, 1.f, 1.3f })
         for (bool plugin : { false, true })
         {

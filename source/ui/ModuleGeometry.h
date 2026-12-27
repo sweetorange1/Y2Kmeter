@@ -37,6 +37,7 @@ namespace PinkXP::ModuleGeometry
             case SkinId::glass:     r = ui (10); break;
             case SkinId::purikura:  r = ui (12); break;
             case SkinId::flipPhone: r = ui (14); break;
+            case SkinId::airPop:    r = ui (13); break;
             default: return 0;
         }
         return juce::jlimit (0, r, juce::jmin (b.getWidth(), b.getHeight()) / 2);

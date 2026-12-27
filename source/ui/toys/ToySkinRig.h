@@ -47,6 +47,9 @@ namespace y2ktoy
             case PinkXP::SkinId::purikura:
             case PinkXP::SkinId::basementRave:
             case PinkXP::SkinId::flipPhone:
+            case PinkXP::SkinId::airPop:
+            case PinkXP::SkinId::miniDV:
+            case PinkXP::SkinId::redline:
             case PinkXP::SkinId::pixelClassic:
             case PinkXP::SkinId::pinkXP: return ToySkin::pinkXP;
             case PinkXP::SkinId::chrome: return ToySkin::chrome;
@@ -87,11 +90,17 @@ namespace y2ktoy
             // The probe, note and stereo tags can cross a bright signal trace.
             // Provide a backing and keep every pixel of the original text box.
             const auto r = area.expanded (3, 1);
-            const auto bg = device == S::basementRave || device == S::midnightVCD
+            const auto bg = device == S::basementRave || device == S::midnightVCD || device == S::redline
                           ? PinkXP::sel : PinkXP::content;
             const auto edge = PinkXP::readableInkOn (bg).withAlpha (fade);
             g.setColour (bg.withAlpha (.96f * fade));
-            g.fillRect (r);
+            if (device == S::airPop)
+            {
+                g.fillRect (r.reduced (2,0));
+                for (int col : {r.getX(),r.getRight()-2})
+                    g.fillRect (col,r.getY()+2,2,juce::jmax (1,r.getHeight()-4));
+            }
+            else g.fillRect (r);
             g.setColour (edge);
             const int x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
             switch (device)
@@ -131,6 +140,24 @@ namespace y2ktoy
                     for (int col : { x, x + w - 1 })
                         g.fillRect (col, y + 2, 1, h - 4);
                     g.fillRect (x + w / 2 - 5, y + h - 2, 10, 1);
+                    break;
+                case S::airPop:
+                    for (int row : { y,y+h-1 }) g.fillRect (x+2,row,w-4,1);
+                    for (int col : { x,x+w-1 }) g.fillRect (col,y+2,1,juce::jmax (1,h-4));
+                    g.fillRect (x+1,y+1,2,1);
+                    g.fillRect (x+w-3,y+h-2,2,1);
+                    break;
+                case S::miniDV:
+                    for (int col : {x,x+w-3}) for (int row : {y,y+h-1})
+                        g.fillRect (col,row,3,1);
+                    for (int col : {x,x+w-1}) for (int row : {y,y+h-3})
+                        g.fillRect (col,row,1,3);
+                    break;
+                case S::redline:
+                    // Chequered ends in the reserved 3px gutters.
+                    for (int col : {x,x+w-3})
+                        for (int row=0; row<h; row+=2)
+                            g.fillRect (col+((row/2)&1),y+row,2,juce::jmin (2,h-row));
                     break;
                 default: break;
             }
@@ -342,6 +369,26 @@ namespace y2ktoy
                 for (int dx : { -r, 1 }) for (int dy : { -r, 1 })
                     rect (dx, dy, r, r, c);
                 break;
+            case S::airPop: // soda bubble and a two-pixel glint
+                rect (1-r,-r,d-2,1,c);
+                rect (-r,1-r,d,d-2,c);
+                rect (1-r,r,d-2,1,c);
+                rect (1-r,1-r,2,1,edge);
+                break;
+            case S::miniDV: // AF brackets and a pinpoint target
+                for (int dx : {-r,r}) rect (dx,-r,1,d,c);
+                for (int dy : {-r,r}) for (int dx : {1-r,1}) rect (dx,dy,r-1,1,c);
+                rect (0,0,1,1,c);
+                break;
+            case S::redline: // paired cut vinyl stripes
+                for (int row=0; row<d; ++row)
+                {
+                    const int offset = (2*r-row)/2;
+                    const int width = juce::jmax (1,r/2);
+                    rect (offset-r,row-r,width,1,c);
+                    rect (offset-width+1,row-r,width,1,c);
+                }
+                break;
             default: break;
         }
     }
@@ -413,7 +460,10 @@ namespace y2ktoy
                               || (skin == S::dolphinDeck && n % 5 >= 3)
                               || (skin == S::purikura && n % 8 >= 5)
                               || (skin == S::basementRave && n % 7 >= 4)
-                              || (skin == S::flipPhone && n % 3 == 2);
+                              || (skin == S::flipPhone && n % 3 == 2)
+                              || (skin == S::airPop && n % 9 >= 6)
+                              || (skin == S::miniDV && n % 12 >= 9)
+                              || (skin == S::redline && n % 8 >= 6);
                 if (! gap)
                 {
                     if (skin == S::midnightVCD)
@@ -422,7 +472,19 @@ namespace y2ktoy
                         g.fillRect (x0 + 1, y0 + 1, sz, sz);
                         g.setColour (stroke);
                     }
-                    if (skin == S::flipPhone)
+                    if (skin == S::airPop && n%9 == 2)
+                    {
+                        drawDeviceCursor (g,skin,x0,y0,2,col,alpha);
+                        g.setColour (stroke);
+                    }
+                    else if (skin == S::miniDV && n%12 == 0)
+                        g.fillRect (x0,y0-2,1,5);
+                    else if (skin == S::redline)
+                    {
+                        g.fillRect (x0,y0-1,2,1);
+                        g.fillRect (x0-1,y0,2,1);
+                    }
+                    else if (skin == S::flipPhone)
                         g.fillRect (x0, y0, 1, 1);
                     else if (skin == S::basementRave)
                         g.fillRect (x0 - 1, y0 - 1, 3, 3);
@@ -491,8 +553,10 @@ namespace y2ktoy
         if (PinkXP::isMillenniumSkin (skin))
         {
             using S = PinkXP::SkinId;
-            const int sy = skin == S::dolphinDeck ? juce::jmax (2, rad / 2) : rad;
-            const int corner = skin == S::purikura ? rad : juce::jmax (2, rad / 3);
+            const int sy = skin == S::dolphinDeck ? juce::jmax (2, rad / 2)
+                         : skin == S::miniDV ? juce::jmax (2,rad*3/4) : rad;
+            const int corner = skin == S::purikura ? rad
+                             : skin == S::airPop ? juce::jmax (2,rad/2) : juce::jmax (2, rad / 3);
             g.setColour (col.withAlpha (alpha));
             for (int sign : { -1, 1 })
             {
@@ -547,12 +611,24 @@ namespace y2ktoy
         const auto skin = PinkXP::getCurrentSkin();
         if (PinkXP::isMillenniumSkin (skin))
         {
-            const int pitch = juce::jmax (4, (y1 - y0 + 95) / 96);
+            using S = PinkXP::SkinId;
+            const int pitch = juce::jmax (skin == S::airPop ? 6 : skin == S::miniDV ? 3 : 4, (y1 - y0 + 95) / 96);
             g.setColour (col.withAlpha (alpha));
             for (int y = y1; y > y0; y -= pitch)
             {
                 const int h = juce::jmin (pitch - 1, y - y0);
-                g.fillRect (x0, y - h, x1 - x0, h);
+                if (skin == S::airPop && x1-x0 >= 4 && h >= 3)
+                {
+                    g.fillRect (x0+1,y-h,x1-x0-2,1);
+                    g.fillRect (x0,y-h+1,x1-x0,h-2);
+                    g.fillRect (x0+1,y-1,x1-x0-2,1);
+                }
+                else if (skin == S::redline && x1-x0 >= 4 && h >= 2)
+                {
+                    g.fillRect (x0+1,y-h,x1-x0-1,h/2);
+                    g.fillRect (x0,y-h+h/2,x1-x0-1,h-h/2);
+                }
+                else g.fillRect (x0, y - h, x1 - x0, h);
             }
             drawDeviceCursor (g, skin, (x0 + x1) / 2, y0, 2, col, alpha);
             return;

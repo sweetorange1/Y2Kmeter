@@ -307,7 +307,7 @@ namespace
                     && pixelRoundTrip.package.theme.skinId == 8 && pixelRoundTrip.package.theme.skinVariant == -1
                     && pixelRoundTrip.package.theme.followThemeIcon == 0,
                 "Pixel Classic uses ID 8 and keeps the icon preference without a variant suffix");
-        for (int id = 9; id <= 14; ++id)
+        for (int id = 9; id <= 17; ++id)
         {
             pixel.theme.skinId = id;
             pixel.theme.skinVariant = 1;
@@ -316,7 +316,7 @@ namespace
                      && recovered.package.theme.skinVariant == -1 && recovered.package.theme.followThemeIcon == 0,
                     "New finishes preserve IDs and manual icons without a variant suffix");
         }
-        for (const auto id : { 7, 15, 30 })
+        for (const auto id : { 7, 18, 30 })
         {
             pixel.theme.skinId = id;
             const auto ignored = y2k::preset::decodeDeskShortCode (y2k::preset::encodeDeskShortCode (pixel).code);
