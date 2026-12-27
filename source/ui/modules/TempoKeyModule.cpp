@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/TempoKeyModule.h"
 #include "source/ui/LiquidGlass.h"
@@ -871,6 +872,37 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         if (col.getWidth() <= 12 || col.getHeight() <= 18)
             return;
 
+        if (isThemeExclusive())
+        {
+            const int d = juce::jmin(col.getHeight(),col.getWidth()/3);
+            const auto pen = y2k::exclusive::pigment(valueAccent);
+            if (d>=20)
+            {
+                auto badge=col.removeFromLeft(d).withSizeKeepingCentre(d,d);
+                const auto c=badge.getCentre().toFloat();
+                const float radius=d*.435f;
+                const bool tempo = labelText.startsWith("BPM");
+                const int segments = tempo ? 16 : 12;
+                const float cursor = tempo ? juce::jlimit(0.f,1.f,(float)latest.bpm / 240.f)
+                                           : (float)latest.keyRoot/12.f;
+                for(int j=0;j<segments;++j){
+                    const float a=j*juce::MathConstants<float>::twoPi/segments;
+                    const auto ray=juce::Point<float>(std::sin(a),-std::cos(a));
+                    const bool active=valid && (tempo ? j%4==0 : j==latest.keyRoot);
+                    g.setColour(pen.withAlpha(active?1.f:.30f));
+                    g.drawLine(juce::Line<float>(c+ray*radius*(active?.58f:.78f),c+ray*radius),active?3.5f:1.5f);
+                }
+                if (valid) {
+                    const float ang=cursor*juce::MathConstants<float>::twoPi;
+                    const auto ray=juce::Point<float>(std::sin(ang),-std::cos(ang));
+                    g.setColour(pen);
+                    g.drawLine(juce::Line<float>(c,c+ray*(radius*.91f)),1.6f);
+                }
+                y2k::exclusive::head(g,c,radius*.42f,pen,cursor);
+                col.removeFromLeft(2);
+            }
+
+        }
         auto labelArea = col.removeFromTop (labelPx);
         auto ageArea   = col.removeFromBottom (agePx);
         auto confArea  = (confPx > 0) ? col.removeFromBottom (confPx) : juce::Rectangle<int>();
@@ -949,7 +981,9 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             auto pctArea = confArea.removeFromRight (juce::jmin (34, confArea.getWidth() / 2));
             auto bar = confArea.reduced (0, juce::jmax (1, confArea.getHeight() / 4));
 
-            drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : barAccent, rule);
+            if (isThemeExclusive())
+                y2k::exclusive::strip(g,confArea.reduced(0,1).toFloat(),confidence,provisional ? PinkXP::warn : barAccent,false);
+            else drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : barAccent, rule);
 
             g.setFont (PinkXP::getAxisFont (clampFont ((float) confPx * 0.72f, 6.0f, 8.5f),
                                             juce::Font::bold));

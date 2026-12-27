@@ -4463,3 +4463,8 @@
 "Beat markers" = "Метки ритма"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "Наносит бегущие метки долей и тактов прямо на временную шкалу водопада."
 "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers." = "- Вкладка «Контур»: топо-дизеринг / изолинии / террасы, L/R зеркало, экспоненциальное искажение времени и бегущие метки ритма."
+
+"Theme exclusive" = "Стиль темы"
+"Theme exclusive follows the current visual style." = "Вид меняется вместе с визуальным стилем."
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "Переключение мини-визуализатора между спектром, осциллографом, отключением и стилем темы."
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "Нажимайте слева или справа для выбора формы волны, включая стиль темы."

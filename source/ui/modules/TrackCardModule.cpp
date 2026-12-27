@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -2776,7 +2777,7 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if ((ledDirty || spinDirty) && (isSoftwarePaintTarget() || (nowSec - lastFramePaintSec_) >= 0.065))
     {
         lastFramePaintSec_ = nowSec;
-        if (! isSoftwarePaintTarget() && ! spinDirty && ledDirty && ! peakLedRc_.isEmpty())
+        if (! isThemeExclusive() && ! isSoftwarePaintTarget() && ! spinDirty && ledDirty && ! peakLedRc_.isEmpty())
             repaint (peakLedRc_.expanded (2));
         else
             repaintFrameContent();
@@ -3905,17 +3906,44 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
         PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
+    const int skin = y2k::exclusive::index();
+    const bool special = isThemeExclusive();
+    static constexpr Style layouts[] = {
+        Style::compactBar, Style::studioPlate, Style::posterHero, Style::cdJewel,
+        Style::cdJewel, Style::editorialMinimal, Style::posterHero, Style::cassetteTape,
+        Style::studioPlate, Style::cdJewel, Style::cassetteTape, Style::studioPlate,
+        Style::posterHero, Style::editorialMinimal, Style::compactBar, Style::posterHero,
+        Style::studioPlate, Style::cassetteTape
+    };
+    const auto selected = special ? layouts[skin] : style_;
     const int pad = juce::jmax (4, PinkXP::ui (6));
-    const auto inner = contentBounds.reduced (pad);
+    auto inner = contentBounds.reduced (pad);
+    if (special && inner.getHeight()>95)
+    {
+        auto rail=inner.removeFromBottom(juce::jmin(22,inner.getHeight()/7));
+        const float level = y2k::exclusive::unit(1.f+(peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_)/60.f);
+        const auto c=y2k::exclusive::pigment(moduleAccent(PinkXP::chartAnchor));
+        const int d=rail.getHeight();
+        y2k::exclusive::head(g,rail.removeFromLeft(d*2).getCentre().toFloat(),.45f*d,c,level);
+        const int b = rail.getCentreX();
+        auto a=rail.removeFromLeft(b-rail.getX()).reduced(1,2);
+        y2k::exclusive::strip(g,rail.reduced(1,2).toFloat(),level,c,false);
+        {
+            juce::Graphics::ScopedSaveState mirror(g);
+            g.addTransform(juce::AffineTransform::scale(-1.f,1.f).translated(float(a.getX()+a.getRight()),0));
+            y2k::exclusive::strip(g,a.toFloat(),level,c,false);
+        }
+        inner.removeFromBottom(2);
+    }
     if (inner.getWidth() >= 80 && inner.getHeight() >= 34)
     {
-        if (style_ == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
+        if (selected == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
         {
             paintCompactBar (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
         }
         else
         {
-            switch (style_)
+            switch (selected)
             {
                 case Style::posterHero:
                     paintPosterHero (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);

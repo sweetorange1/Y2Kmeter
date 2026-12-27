@@ -406,6 +406,8 @@ private:
     void buildLayerStrands (int layerIdx, const LayoutGeom& geom, const FrameColourCache& colCache,
                             float effectiveGain, float energyScale,
                             float effGlow, WovenRenderIR& ir);
+    void themeExclusiveChanged() override { markVisualDirtyAndRequestFrame(); }
+    void emitLacing (std::vector<float>&) const;
     void rebuildRenderIR (juce::Rectangle<int> canvas);
 
     enum class StrandPass { halo, glow, body, core };

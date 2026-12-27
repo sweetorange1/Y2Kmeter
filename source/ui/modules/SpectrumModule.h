@@ -47,6 +47,7 @@ public:
     void mouseUp   (const juce::MouseEvent& e) override;
     bool isBulletTimeActive() const noexcept { return bulletTimeActive; }
 
+    void themeExclusiveChanged() override;
     void setPeakHoldEnabled(bool b);
     bool isPeakHoldEnabled() const noexcept { return peakHoldEnabled; }
 

@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/StereoMapModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -986,7 +987,7 @@ bool StereoMapModule::prepareLiveTrace (juce::Rectangle<int> plot) const
 
     livePoints_.resize (n);
     liveColours_.resize (n);
-    liveFill_.resize (visualStyle == VisualStyle::fill ? n - 1 : 0);
+    liveFill_.resize (! isThemeExclusive() && visualStyle == VisualStyle::fill ? n - 1 : 0);
     bool anyVisible = false;
     for (size_t i = 0; i < n; ++i)
     {
@@ -1200,6 +1201,14 @@ void StereoMapModule::buildGlSnapshot()
             if (! prepareLiveTrace (plot))
                 return;
 
+            // Replace only the live trace. Both map modes draw the held
+            // envelope afterwards, including while the signal fades out.
+            if (isThemeExclusive())
+            {
+                y2k::exclusive::map (snap->vertices, plot.toFloat(), baseline, livePoints_, liveColours_);
+                return;
+            }
+
             drawTraceDetails (livePoints_, liveColours_, liveFill_,
                 [&] (juce::Point<float> a, juce::Point<float> b, juce::Colour tint)
                 {
@@ -1222,7 +1231,7 @@ void StereoMapModule::buildGlSnapshot()
                 const SideRamp leftRamp  = makeSideRamp (leftSideAnchor (colorMode));
                 const SideRamp rightRamp = makeSideRamp (rightSideAnchor (colorMode));
 
-                if (visualStyle == VisualStyle::bars)
+                if (! isThemeExclusive() && visualStyle == VisualStyle::bars)
                 {
                     const int step = juce::jmax (2, n / juce::jmax (16, plot.getWidth() / 4));
                     const float barW = juce::jmax (1.5f, (float) plot.getWidth() / (float) (n / step + 1) - (float) tokens.defaultCellGapPx);
@@ -1281,7 +1290,7 @@ void StereoMapModule::buildGlSnapshot()
                 const float baseY = (float) plot.getY() + 1.0f;
                 const float spanH = (float) juce::jmax (1, plot.getHeight() - 1);
 
-                if (visualStyle == VisualStyle::bars)
+                if (! isThemeExclusive() && visualStyle == VisualStyle::bars)
                 {
                     const int step = juce::jmax (2, n / juce::jmax (16, plot.getWidth() / 4));
                     const float barW = juce::jmax (1.5f, (float) plot.getWidth() / (float) (n / step + 1) - (float) tokens.defaultCellGapPx);
@@ -1865,6 +1874,15 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
         if (! prepareLiveTrace (plot))
             return;
 
+        if (isThemeExclusive())
+        {
+            y2k::exclusive::cpu (g, plot, [&] (std::vector<float>& mesh)
+            {
+                y2k::exclusive::map (mesh, plot.toFloat(), baseline, livePoints_, liveColours_);
+            });
+            return;
+        }
+
         drawTraceDetails (livePoints_, liveColours_, liveFill_,
             [&] (juce::Point<float> a, juce::Point<float> b, juce::Colour tint)
             {
@@ -1938,7 +1956,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
         const float baseY = (float) plot.getY() + 1.0f;
         const float spanH = (float) juce::jmax (1, plot.getHeight() - 1);
 
-        if (visualStyle == VisualStyle::bars)
+        if (! isThemeExclusive() && visualStyle == VisualStyle::bars)
         {
             const int step = juce::jmax (2, n / juce::jmax (16, plot.getWidth() / 4));
             const float barW = juce::jmax (1.5f, (float) plot.getWidth() / (float) (n / step + 1) - (float) tokens.defaultCellGapPx);
@@ -1993,7 +2011,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
     const SideRamp leftRamp  = makeSideRamp (leftSideAnchor (colorMode));
     const SideRamp rightRamp = makeSideRamp (rightSideAnchor (colorMode));
 
-    if (visualStyle == VisualStyle::bars)
+    if (! isThemeExclusive() && visualStyle == VisualStyle::bars)
     {
         const int step = juce::jmax (2, n / juce::jmax (16, plot.getWidth() / 4));
         const float barW = juce::jmax (1.5f, (float) plot.getWidth() / (float) (n / step + 1) - (float) tokens.defaultCellGapPx);

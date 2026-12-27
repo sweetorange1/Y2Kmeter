@@ -58,6 +58,7 @@ public:
     enum class ReadoutStyle { bigDigits = 0, barReadout = 1, bandEnergy = 2 };
 
 protected:
+    void themeExclusiveChanged() override;
     void layoutContent(juce::Rectangle<int> contentBounds) override;
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds(); }

@@ -64,6 +64,9 @@ protected:
 
     // ---- GlDirectModuleBase 钩子（v2.9.4 迁移）----
     void buildGlSnapshot() override;
+    void themeExclusiveChanged() override { invalidateStaticLayer(); GlDirectModuleBase::themeExclusiveChanged(); }
+    void buildExclusiveGonio (std::vector<float>&, juce::Rectangle<int>) const;
+    void drawCompactCorrelation (juce::Graphics&, juce::Rectangle<int>) const;
     juce::Rectangle<int> getGlCanvasBounds (juce::Rectangle<int> contentBounds) override;
     void paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas) override;
     void paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;

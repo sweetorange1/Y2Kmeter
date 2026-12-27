@@ -4463,3 +4463,8 @@
 "Beat markers" = "Marcadores de batida"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "Estampa marcadores rolantes de batida e compasso diretamente na linha do tempo da cascata."
 "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers." = "- Aba Contorno: isolinhas Pontilhado topo / Curvas de nível / Terraços, Espelho L/R, distorção temporal exponencial e marcadores de batida."
+
+"Theme exclusive" = "Do tema"
+"Theme exclusive follows the current visual style." = "A exibição exclusiva acompanha o estilo visual."
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "Alterne entre espectro, osciloscópio, desligado e exibição do tema."
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "Clique na metade esquerda ou direita para alternar as formas de onda, incluindo a do tema."

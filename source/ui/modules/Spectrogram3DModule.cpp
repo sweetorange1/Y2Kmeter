@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
@@ -917,7 +918,7 @@ Spectrogram3DModule::Spectrogram3DModule (AnalyserHub& h)
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
         const bool live = PinkXP::isThemeLivePreviewActive();
-        if (! useThemeColours() && renderStyle != StyleMode::joyRidges)
+        if (! isThemeExclusive() && ! useThemeColours() && renderStyle != StyleMode::joyRidges)
         {
             imageCacheDirty = true;
             cachedAppearanceGen_ = 0;
@@ -1187,6 +1188,7 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Organic acoustic breeze undulation for Floating Silk and Starlight Drift. 0% locks strictly to raw spectral elevation.")
         .in ("3D View").when ([this]
         {
+            if (isThemeExclusive()) return false;
             return renderStyle == StyleMode::floatingSilk
                 || renderStyle == StyleMode::starlightDrift;
         }));
@@ -1202,6 +1204,7 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Draw crisp highlight outlines along crests in Terrain and Voxel Pillars modes.")
         .in ("3D View").when ([this]
         {
+            if (isThemeExclusive()) return false;
             return renderStyle == StyleMode::terrain
                 || renderStyle == StyleMode::voxelPillars;
         }));
@@ -1431,8 +1434,16 @@ void Spectrogram3DModule::resized()
     ModulePanel::resized();
 }
 
+void Spectrogram3DModule::themeExclusiveChanged()
+{
+    imageCacheDirty = depthPalettesDirty = true;
+    settledSilentKey_ = 0;
+    buildGlSnapshot();
+}
+
 int Spectrogram3DModule::targetRowsForStyle() const noexcept
 {
+    if (isThemeExclusive()) return 28;
     switch (renderStyle)
     {
         case StyleMode::floatingSilk:   return 44;
@@ -1938,7 +1949,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         silentCommitRun_ = 0;
 
     const bool hasIdleBreeze = (silkFlowPct > 0.01f)
-                            && (renderStyle == StyleMode::floatingSilk
+                            && (isThemeExclusive() || renderStyle == StyleMode::floatingSilk
                              || renderStyle == StyleMode::cyberGrid
                              || renderStyle == StyleMode::joyRidges)
                             && ! PinkXP::isChromaKeySkin();
@@ -1958,6 +1969,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         auto mixK = [&skey] (juce::uint64 v) noexcept { skey ^= v; skey *= 1099511628211ull; };
         mixK ((juce::uint64) (juce::uint32) canvas.getWidth() | ((juce::uint64) (juce::uint32) canvas.getHeight() << 32));
         mixK (PinkXP::getAppearanceGeneration());
+        mixK ((juce::uint64) isThemeExclusive());
         mixK ((juce::uint64) renderStyle | ((juce::uint64) colourMode << 8) | ((juce::uint64) (showGrid ? 1u : 0u) << 16)
               | ((juce::uint64) (showLabels ? 2u : 0u) << 16) | ((juce::uint64) (showRidges ? 4u : 0u) << 16));
         mixK ((juce::uint64) juce::roundToInt (effectiveYawDeg() * 100.0f)
@@ -2600,7 +2612,8 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     outVerts.assign (stageFloorVertsCache_.begin(), stageFloorVertsCache_.end());
 
     const int  targetRows = targetRowsForStyle();
-    const bool allowIdleMesh = (renderStyle == StyleMode::floatingSilk
+    const int sculpture = isThemeExclusive() ? y2k::exclusive::index() : -1;
+    const bool allowIdleMesh = (sculpture >= 0 || renderStyle == StyleMode::floatingSilk
                              || renderStyle == StyleMode::cyberGrid
                              || renderStyle == StyleMode::joyRidges)
                             && ! tokens.isChromaKey;
@@ -2637,7 +2650,7 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     //   · 按真实三维视点 (eyeX, eyeZ) 到柱底中心的精确水平欧氏距离平方降序排列，并用视点与六面平面的有向位置判定可见面，
     //     即使将视角拉平到时间轴侧面 (±90° / 低仰角 8°)，近排到远排透视遮挡依然 100% 物理精确。
     // ----------------------------------------------------------
-    if (renderStyle == StyleMode::voxelPillars)
+    if (sculpture < 0 && renderStyle == StyleMode::voxelPillars)
     {
         // All distance keys are derived from this shared camera and scroll
         // phase. Reject an invalid frame before populating the sort buffer.
@@ -2971,7 +2984,8 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     // ----------------------------------------------------------
     // Modes 0..4 共用连续三维传送带网格（rowStride = 1 + 亚切片连续 Z 位移，彻底根治跨步跳变与慢速闪烁）
     // ----------------------------------------------------------
-    const int gridCols = (renderStyle == StyleMode::cyberGrid)      ? 38
+    const int gridCols = sculpture >= 0 ? 48
+                       : (renderStyle == StyleMode::cyberGrid)      ? 38
                        : (renderStyle == StyleMode::starlightDrift) ? 44
                        : (renderStyle == StyleMode::floatingSilk)   ? 72
                        : (renderStyle == StyleMode::joyRidges)      ? 72
@@ -2990,10 +3004,10 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
     gridV_.resize ((size_t) numGridRows);
     gridSerial_.resize ((size_t) numGridRows);
 
-    const bool smoothSilk = (renderStyle == StyleMode::floatingSilk
+    const bool smoothSilk = (sculpture >= 0 || renderStyle == StyleMode::floatingSilk
                           || renderStyle == StyleMode::joyRidges
                           || renderStyle == StyleMode::cyberGrid);
-    const bool floatLift  = (renderStyle == StyleMode::floatingSilk
+    const bool floatLift  = sculpture < 0 && (renderStyle == StyleMode::floatingSilk
                           || renderStyle == StyleMode::starlightDrift);
     const float flowAmt   = (silkFlowPct * 0.01f) * (floatLift ? 1.0f : 0.0f);
     const float phaseT    = (float) std::fmod (simTime_, 628.31853);
@@ -3036,7 +3050,7 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
                                    : 0.0f;
             colBaseFloat[(size_t) c] = tokens.isChromaKey ? 0.02f : (0.085f * hMaxWorld + arch);
         }
-        else if (renderStyle == StyleMode::joyRidges)
+        else if (sculpture < 0 && renderStyle == StyleMode::joyRidges)
         {
             const float edgeTaper = std::sin (juce::MathConstants<float>::pi * juce::jlimit (0.02f, 0.98f, u));
             colJoyShape[(size_t) c] = std::pow (edgeTaper, 0.28f);
@@ -3115,7 +3129,7 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
                 const float r = rawRow[(size_t) juce::jmin (gridCols - 1, c + 1)];
                 smoothA[(size_t) c] = 0.23f * l + 0.54f * m + 0.23f * r;
             }
-            if (renderStyle == StyleMode::floatingSilk)
+            if (sculpture < 0 && renderStyle == StyleMode::floatingSilk)
             {
                 for (int c = 0; c < gridCols; ++c)
                 {
@@ -3152,7 +3166,7 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
                 const float breeze = breezeAmp * (0.60f * wave1 + 0.40f * wave2);
                 wy = colBaseFloat[(size_t) c] + hNorm * (hMaxWorld * 0.88f) + breeze;
             }
-            else if (renderStyle == StyleMode::joyRidges)
+            else if (sculpture < 0 && renderStyle == StyleMode::joyRidges)
             {
                 const float shaped = colJoyShape[(size_t) c];
                 wy = (hNorm * hNorm * 0.35f + hNorm * 0.65f) * hMaxWorld * shaped;
@@ -3190,6 +3204,158 @@ void Spectrogram3DModule::buildSceneVertices (std::vector<float>& outVerts,
         const float exitW  = (vDepth > 0.88f) ? juce::jlimit (0.0f, 1.0f, (1.0f - vDepth) / 0.12f) : 1.0f;
         return emerge * exitW;
     };
+
+    if (sculpture >= 0)
+    {
+        // Same projection, camera and calibrated elevation in the two render
+        // paths. Change the construction of the mesh, not the source spectra.
+        // Assign the pattern by stored row serial to avoid crawling or flicker.
+        for (int slot=dStart;slot!=dEnd;slot+=dStep)
+        {
+            const auto serial = gridSerial_[(size_t)slot];
+            const float depth = gridV_[(size_t)slot];
+            const float fade = slotRibbonWeight (slot,depth)*(1.f-.55f*depth*depthFadePct*.01f);
+            if (fade < .01f) continue;
+            const auto* pal = lutRowAt (depthPalettesRgba_,depth);
+            const int prev = slot-dStep;
+            const bool bridge = prev>=0 && prev<numGridRows;
+            const auto prevRow = (size_t)juce::jmax (0,prev)*(size_t)gridCols;
+            const auto row = (size_t)slot*(size_t)gridCols;
+            for (int i=cCellStart;i!=cCellEnd;i+=cCellStep)
+            {
+                const size_t k=row+(size_t)i, l=k+1;
+                const size_t j=prevRow+(size_t)i;
+                const float h=gridH01_[k], hn=gridH01_[l];
+                const float amount = juce::jmax (h,hn);
+                if (tokens.isChromaKey && amount<.045f) continue;
+                const float opacity = fade*(tokens.isChromaKey ? juce::jmin(1.f,2.f*amount) : .28f+.72f*amount);
+                const auto ink = rgbaFromLutA (pal[juce::jmax (72,(int)gridColIdx_[k])],opacity);
+                const auto next = rgbaFromLutA (pal[juce::jmax (72,(int)gridColIdx_[l])],opacity);
+                const auto shine = darkScene ? ink.mixWhite(.45f) : ink.scaleRgb(.47f);
+                const auto shadow = ink.mulAlpha(.21f);
+                const float x=gridSX_[k], y=gridSY_[k], xn=gridSX_[l], yn=gridSY_[l];
+                const float fx=gridFX_[k], fy=gridFY_[k];
+                const float scale=juce::jlimit (.58f,1.5f,gridW_[k]);
+                auto link = [&](float w)
+                {
+                    pushCrispSegment(outVerts,x,y,ink,xn,yn,next,w*scale,pxUnit);
+                };
+                auto stitch = [&](bool diagonal, float w)
+                {
+                    if (!bridge) return;
+                    const size_t p=j+(diagonal?1:0);
+                    pushCrispSegment(outVerts,x,y,ink,gridSX_[p],gridSY_[p],next,w*scale,pxUnit);
+                };
+                auto post = [&](float w)
+                {
+                    pushCrispSegment(outVerts,fx,fy,shadow,x,y,ink,w*scale,pxUnit);
+                };
+                auto fold = [&](float strength)
+                {
+                    if (!bridge) return;
+                    auto lit=ink.mulAlpha(strength);
+                    auto dim=next.mulAlpha(.52f*strength);
+                    pushTri(outVerts,x,y,lit,xn,yn,dim,gridSX_[j],gridSY_[j],dim);
+                };
+                switch (sculpture)
+                {
+                    case 0: // Tile islands and floating pixel caps
+                        if (i%2==0) post(1.17f);
+                        pushPixelRect(outVerts,x,y,scale*(1.f+h),scale*.85f,shine,pxUnit);
+                        break;
+                    case 1: // Progress trains, thin legs under each join
+                        if ((i%5)!=0) link(1.04f); else post(.62f);
+                        if (i%5==1) stitch(false,.38f);
+                        break;
+                    case 2: // Gel ridges with rounded highlights
+                        pushGlowFilament(outVerts,x,y,ink,xn,yn,next,1.7f*scale,pxUnit);
+                        if (!(serial%4)) link(.57f);
+                        break;
+                    case 3: // Silver faceted triangular sail
+                        fold(1.f); stitch(!((serial+i)%2),.46f);
+                        if (hn>h) link(.72f);
+                        break;
+                    case 4: // Streamwise mercury veins
+                        stitch(false,.79f);
+                        if (h>.23f && h>=hn) pushDiamondOrb(outVerts,x,y,1.19f,1.7f,shine,false,pxUnit);
+                        if (slot==1) link(.5f);
+                        break;
+                    case 5: // Paper folds
+                        fold(.91f);
+                        if (i%6==0) stitch(false,.33f);
+                        if (!(serial%4)) link(.49f);
+                        break;
+                    case 6: // Perspex sheets with a narrow polished edge
+                        if ((serial%3)==0 || slot==0)
+                        {
+                            pushQuad(outVerts,x,y,ink.mulAlpha(.6f),xn,yn,next.mulAlpha(.6f),
+                                     gridFX_[l],gridFY_[l],shadow,fx,fy,shadow);
+                            link(.56f);
+                        }
+                        break;
+                    case 7: // Diagonal laser lattice
+                        stitch(true,.45f);
+                        if (!(serial%3)) pushGlowFilament(outVerts,x,y,shine,xn,yn,next,1.31f*scale,pxUnit);
+                        break;
+                    case 8: // Wire traces and bright phosphor ticks
+                        link(.46f);
+                        if (i%5==0) pushPixelRect(outVerts,x,y,1.1f,.72f,shine,pxUnit);
+                        break;
+                    case 9: // Write heads riding optical tracks
+                        if (i%3==0) stitch(false,.77f);
+                        if (serial%5==0) link(.43f);
+                        if (h>.12f && i%3==1 && serial%3==0)
+                            pushPixelCrossStar(outVerts,x,y,2.05f,.59f,ink,shine,pxUnit);
+                        break;
+                    case 10: // Chapter strips, interlaced between beats
+                        if (serial%3==0) link(1.2f);
+                        else if ((serial+i)%2==0) link(.5f);
+                        if (i==0 || i==gridCols-2) post(.9f);
+                        break;
+                    case 11: // Wave train with a crest and breaking spray
+                        pushGlowFilament(outVerts,x,y,ink,xn,yn,next,1.24f*scale,pxUnit);
+                        if (h>hn+.05f && h>.31f) pushDiamondOrb(outVerts,x,y-2.f,1.48f,1.42f,shine,false,pxUnit);
+                        if (i%8==0) post(.39f);
+                        break;
+                    case 12: // Alternating stitch rows and sequins
+                        if ((serial+i)%3!=0) link(.62f);
+                        if (i%7==0 && serial%4==0)
+                            pushPixelCrossStar(outVerts,x,y,scale*(1.7f+2.3f*h),.68f,ink,shine,pxUnit);
+                        break;
+                    case 13: // Perforated stubs, alternating blade widths
+                        if (serial%4==0)
+                            post((i%5==0?1.43f:.58f));
+                        else if (i%3!=0) link(.44f);
+                        break;
+                    case 14: // LCD dashes, backlit at high peaks
+                        pushPixelRect(outVerts,x,y,scale*1.56f,scale*.64f,ink,pxUnit);
+                        if (h>.41f) pushPixelRect(outVerts,x,y-1,.72f,.64f,shine,pxUnit);
+                        break;
+                    case 15: // Beads, with moving pin highlights
+                    {
+                        const float r=scale*(.72f+2.87f*h);
+                        pushDiamondOrb(outVerts,x,y,r,r,ink,false,pxUnit);
+                        if (h>.25f) pushPixelRect(outVerts,x-r*.25f,y-r*.4f,.6f,.56f,shine,pxUnit);
+                        break;
+                    }
+                    case 16: // Focus slices with active zebra gates
+                        if (h>.38f) { if ((serial+i)%2==0) stitch(true,.94f); }
+                        else if (!(serial%2)) link(.62f);
+                        if (i%12==0) stitch(false,.35f);
+                        break;
+                    case 17: // Raked shift fins
+                        if ((serial%3)==0)
+                        {
+                            pushTri(outVerts,x,y,ink,xn,yn,shine,fx,fy,shadow);
+                            post(.46f);
+                        }
+                        else stitch(true,.44f);
+                        break;
+                }
+            }
+        }
+        return;
+    }
 
     std::array<RgbaF, 256> lineCols, coreCols;
     std::array<float, 256> lineW, glowW;

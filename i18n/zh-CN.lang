@@ -4972,3 +4972,8 @@
 
 # Independent drivers, fluid interaction and shared colour maps
 "Colour the stereo image or mono loss. Severe cancellation stays red." = "为立体声声像或单声道损失着色，严重抵消仍显示为红色。"
+
+"Theme exclusive" = "主题限定"
+"Theme exclusive follows the current visual style." = "主题限定会随当前风格切换。"
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "循环切换迷你可视化的频谱、示波器、关闭和主题限定。"
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "点击左半边或右半边循环切换波形，可选主题限定。"

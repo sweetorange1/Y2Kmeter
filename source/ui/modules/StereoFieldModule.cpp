@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/StereoFieldModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -166,7 +167,7 @@ void StereoFieldModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Side length of each dot.").in ("Dots"));
     out.push_back (ParamDef::slider ("fadeSpeed", "Fade speed", 0.2, 4.0, 0.1, "x",
         "How fast old dots disappear. 1.0 is the classic trail; higher is shorter, lower leaves long tails.")
-        .in ("Dots"));
+        .in ("Dots").when ([this] { return ! isThemeExclusive(); }));
     out.push_back (ParamDef::toggle ("autoGain", "Auto zoom",
         "Scales the picture so the loudest point stays inside the screen.")
         .in ("Dots"));
@@ -589,6 +590,20 @@ void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
 
     drawBackground (g, canvas);
 
+    if (isThemeExclusive())
+    {
+        const auto radar = computeRadarGeometry (canvas.reduced(6));
+        collectPoints (canvas.reduced (6), ptsScratch_);
+        auto draw = [&](std::vector<float>& mesh)
+        {
+            y2k::exclusive::field(mesh,canvas.reduced(6).toFloat(),
+                {(float)radar.cx,(float)radar.baseY},(float)radar.radius,ptsScratch_,dotSize);
+        };
+        y2k::exclusive::cpu(g,canvas,draw);
+        if (hoverActive) drawHoverRuler(g,canvas);
+        return;
+    }
+
     if (trailNeedsUpdate)
     {
         updateTrail (canvas);
@@ -900,6 +915,21 @@ void StereoFieldModule::buildGlSnapshot()
         }
 
         snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
+    }
+    if (isThemeExclusive())
+    {
+        const auto radar = computeRadarGeometry (canvas.reduced(6));
+        collectPoints (canvas.reduced (6), ptsScratch_);
+        auto draw = [&](std::vector<float>& mesh)
+        {
+            y2k::exclusive::field(mesh,canvas.reduced(6).toFloat(),
+                {(float)radar.cx,(float)radar.baseY},(float)radar.radius,ptsScratch_,dotSize);
+        };
+        draw(snap->vertices);
+        snap->trailFbo=false; snap->texW=snap->texH=0;
+        snap->segments.push_back({0,(int)snap->vertices.size()/6,Primitive::Triangles});
+        publishGlSnapshot (std::move(snap));
+        return;
     }
     snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
     snap->trailSegStart = (int) snap->segments.size();

@@ -60,6 +60,9 @@ namespace y2k::test
         vu.restoreModuleSpecificState (legacy);
         spectrum.setFloorDb (-72.0f);
         spectrum.setFillStyle (SpectrumModule::FillStyle::energy);
+        spectrum.setFullParamValue ("fillStyle", 7);
+        vu.setFullParamValue ("meterType", 2);
+        if (! spectrum.isThemeExclusive() || ! vu.isThemeExclusive()) return 1;
         auto paint = [&]
         {
             juce::Image img (juce::Image::RGB, width + 24, 2 * height + 32, true, juce::SoftwareImageType {});
@@ -80,6 +83,7 @@ namespace y2k::test
             PinkXP::restoreSkin (shot.skin, -1, -1);
             PinkXP::applyThemeFromSpec (*palette, PinkXP::skinPaletteName (shot.skin, 0));
             PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            vu.setParamValue ("exclusiveVuBlocks", PinkXP::hasTrioDisplayRim (shot.skin) ? 1 : 0);
             // A deterministic analyser test signal. Reverse the channel levels
             // first to verify that the rendered bars change in both directions.
             juce::Random random (0x1234);
@@ -130,8 +134,7 @@ namespace y2k::test
             if (shot.skin == Id::redline)
             {
                 const auto original = vu.saveModuleSpecificState();
-                vu.setParamValue ("meterType", 0);
-                vu.setParamValue ("needleDialStyle", 0);
+                vu.setParamValue ("exclusiveVuBlocks", 0);
                 if (! drive (true)) ++failures;
                 const auto firstDial = paint();
                 if (! drive (false)) ++failures;
@@ -150,7 +153,7 @@ namespace y2k::test
             if (shot.skin == Id::midnightVCD)
             {
                 const auto original = vu.saveModuleSpecificState();
-                vu.setParamValue ("barDialStyle", 1);
+                vu.setParamValue ("exclusiveVuBlocks", 1);
                 auto previous = img;
                 for (int density = 0; density < 3; ++density)
                 {

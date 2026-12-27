@@ -18,6 +18,7 @@ public:
 
 protected:
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;
+    void themeExclusiveChanged() override;
     void advanceVisual (float dt) override;
     bool wantsIdleFrames() const noexcept override;
     void onToyInteractionEnabledChanged (bool) override;

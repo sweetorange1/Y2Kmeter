@@ -30,6 +30,13 @@ namespace
     constexpr uint8_t  kMaxStateValBytes    = 64;
     constexpr uint8_t  kSkinVariantTag      = 'V';
     constexpr uint8_t  kFollowThemeIconTag  = 'I';
+    // Floating records in v1 contain geometry only. Each optional E pair names a
+    // wire slot (low nibble) and its two visual flags, without sharing other state.
+    constexpr uint8_t  kFloatingStyleTag   = 'E';
+    constexpr uint8_t  kFloatingSlotMask   = 0x0f;
+    constexpr uint8_t  kFloatingExclusive  = 0x10;
+    constexpr uint8_t  kFloatingVuBlocks   = 0x20;
+    constexpr size_t   kMaxFloatingSlots   = kFloatingSlotMask + 1;
 
     // Stable 1-byte module type table (append-only; 0xFF = literal string fallback)
     constexpr const char* const kModuleTypeTable[] = {
@@ -224,7 +231,7 @@ namespace
             "polar_color", "polar_speed", "polar_react", "polar_glitch", "polar_reticle",
             "shaper", "resolution", "fftMode", "polar_fft", "fftWindow",
             "renderStyle", "cameraPreset", "camYaw", "camPitch", "camZoom", "silkFlow",
-            "itemRoll", "itemWheel", "itemTuner", "toyEmojiBurst"
+            "itemRoll", "itemWheel", "itemTuner", "toyEmojiBurst", "themeExclusive", "exclusiveVuBlocks"
         };
         return kAllowed.find (key.toStdString()) != kAllowed.end();
     }
@@ -795,10 +802,12 @@ namespace
             pkg.layoutTree = layout;
         }
 
+        // Keep the original wire indices even when a retired pet record is skipped.
+        std::array<juce::ValueTree, kMaxFloatingSlots> floatingSlots;
         if (hasFloating)
         {
             const uint8_t fCount = r.u8();
-            if (fCount > 16)
+            if (fCount > kMaxFloatingSlots)
             {
                 outError = "Floating module count exceeds safety ceiling.";
                 return false;
@@ -850,6 +859,7 @@ namespace
                 m.setProperty ("relScreenX",   (double) rx / 255.0, nullptr);
                 m.setProperty ("relScreenY",   (double) ry / 255.0, nullptr);
                 fl.appendChild (m, nullptr);
+                floatingSlots[(size_t) i] = m;
                 if (! pkg.moduleTypes.contains (typeStr))
                     pkg.moduleTypes.add (typeStr);
             }
@@ -919,19 +929,34 @@ namespace
 
         // Optional tag/value pairs follow every variable-length block. v1 readers
         // stop before the suffix, or after the first V pair. Ignore unknown pairs.
-        if (hasTheme)
+        // Layout-only codes can carry E even when there is no theme block.
+        while (r.remaining() >= 2)
         {
-            while (r.remaining() >= 2)
+            const auto tag = r.u8();
+            const int value = (int) r.u8();
+            if (hasTheme && tag == kSkinVariantTag)
+                pkg.theme.skinVariant = value;
+            else if (hasTheme && tag == kFollowThemeIconTag && value <= 1)
+                pkg.theme.followThemeIcon = value;
+            else if (tag == kFloatingStyleTag && hasFloating)
             {
-                const auto tag = r.u8();
-                const int value = (int) r.u8();
-                if (tag == kSkinVariantTag)
-                    pkg.theme.skinVariant = value;
-                else if (tag == kFollowThemeIconTag && value <= 1)
-                    pkg.theme.followThemeIcon = value;
+                if ((value & ~(kFloatingSlotMask | kFloatingExclusive | kFloatingVuBlocks)) != 0)
+                    continue;
+                auto& m = floatingSlots[value & kFloatingSlotMask];
+                if (! m.isValid())
+                    continue;
+                const bool exclusive = (value & kFloatingExclusive) != 0;
+                const bool blocks = (value & kFloatingVuBlocks) != 0 && m.getProperty ("type").toString() == "vu_meter";
+                if (exclusive || blocks)
+                {
+                    auto state = m.getOrCreateChildWithName ("state", nullptr);
+                    if (exclusive) state.setProperty ("themeExclusive", true, nullptr);
+                    if (blocks) state.setProperty ("exclusiveVuBlocks", true, nullptr);
+                }
             }
-            pkg.theme.resolveImportedSkin();
         }
+        if (hasTheme)
+            pkg.theme.resolveImportedSkin();
 
         if (pkg.kind == PresetKind::paletteOnly && ! pkg.theme.present)
         {
@@ -1017,7 +1042,7 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
     std::vector<juce::ValueTree> floats;
     if (pkg.kind != PresetKind::paletteOnly && pkg.floatingTree.isValid())
     {
-        for (int i = 0; i < pkg.floatingTree.getNumChildren() && (int) floats.size() < 16; ++i)
+        for (int i = 0; i < pkg.floatingTree.getNumChildren() && floats.size() < kMaxFloatingSlots; ++i)
         {
             const auto child = pkg.floatingTree.getChild (i);
             if (child.hasType ("Module")
@@ -1150,8 +1175,13 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
             const auto st = typeStr == "vu_meter" ? sanitizeModuleStateForShare (typeStr, rawState) : rawState;
             if (st.isValid())
             {
+                // Prioritise the selected style within the fixed v1 property budget.
+                if ((bool) st.getProperty ("themeExclusive", false))
+                    props.emplace_back ("themeExclusive", "1");
                 if (typeStr == "vu_meter")
                 {
+                    if ((bool) st.getProperty ("exclusiveVuBlocks", false))
+                        props.emplace_back ("exclusiveVuBlocks", "1");
                     const auto display = encodeVuDisplay (st);
                     if (display.isNotEmpty()) props.emplace_back (vuDisplayKey, display);
                     // Only the two user-authored meter labels may leave this
@@ -1171,7 +1201,7 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
                 for (int p = 0; p < st.getNumProperties() && (int) props.size() < kMaxStatePropsPerMod; ++p)
                 {
                     const auto k = st.getPropertyName (p).toString();
-                    if (! isSafeVisualStatePropKey (k))
+                    if (k == "themeExclusive" || k == "exclusiveVuBlocks" || ! isSafeVisualStatePropKey (k))
                         continue;
                     const auto v = st.getProperty (st.getPropertyName (p)).toString().trim();
                     if (v.isEmpty() || v.getNumBytesAsUTF8() > kMaxStateValBytes)
@@ -1297,6 +1327,24 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
     {
         w.u8 (kFollowThemeIconTag);
         w.u8 ((uint8_t) pkg.theme.followThemeIcon);
+    }
+
+    // Leave older short codes byte-identical when no floating styles are set.
+    // Filtering to these two bits also excludes paths, captions and live metadata.
+    for (size_t i = 0; i < floats.size(); ++i)
+    {
+        const auto& m = floats[i];
+        const auto state = m.getChildWithName ("state");
+        uint8_t flags = 0;
+        if ((bool) state.getProperty ("themeExclusive", false))
+            flags |= kFloatingExclusive;
+        if (m.getProperty ("type").toString().trim() == "vu_meter" && (bool) state.getProperty ("exclusiveVuBlocks", false))
+            flags |= kFloatingVuBlocks;
+        if (flags != 0)
+        {
+            w.u8 (kFloatingStyleTag);
+            w.u8 ((uint8_t) (i | flags));
+        }
     }
 
     const auto& rawBody = w.data();

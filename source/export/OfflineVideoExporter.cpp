@@ -12,6 +12,7 @@
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/LoudnessModule.h"
+#include "source/ui/modules/MilkdropExclusive.h"
 #include "source/ui/modules/OscilloscopeModule.h"
 #include "source/ui/modules/PhaseModule.h"
 #include "source/ui/modules/RecorderModule.h"
@@ -121,6 +122,14 @@ public:
     }
 
     void setRenderedFrame (juce::Image img) noexcept { frameImg_ = std::move (img); }
+    void restoreModuleSpecificState (const juce::ValueTree& state) override
+    {
+        wave_ = y2k::exclusive::waveKnobs (state.getChildWithName ("wave"));
+    }
+    void feedWave (const float* l, const float* r, int count, float dt)
+    {
+        if (isThemeExclusive()) stage_.read (l, r, count, 1, dt);
+    }
 
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override
     {
@@ -133,9 +142,14 @@ public:
             g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
             g.drawImage (frameImg_, contentBounds.toFloat(), juce::RectanglePlacement::stretchToFit);
         }
+        if (isThemeExclusive())
+            stage_.paint (g, contentBounds, moduleAccent(PinkXP::chartAnchor,.76f),
+                          moduleAccent(PinkXP::accent2,.4f), wave_);
     }
 
 private:
+    y2k::exclusive::StageWave stage_;
+    MilkdropWaveState wave_;
     juce::Image frameImg_;
 };
 
@@ -1868,11 +1882,11 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         if (panel == nullptr)
             continue;
         if (fm.type != ModuleType::winampPlayer && fm.moduleState.isValid())
-            panel->restoreModuleSpecificState (fm.moduleState);
+            panel->restorePersistentState (fm.moduleState);
         else if (fm.type == ModuleType::winampPlayer && ! spec.hasWinampSnapshot && fm.moduleState.isValid())
         {
             WinampModule::ScopedPreviewMode previewGuard;
-            panel->restoreModuleSpecificState (fm.moduleState);
+            panel->restorePersistentState (fm.moduleState);
         }
 
         const int fw = juce::jlimit (48, srcW, fm.boundsInCanvas.getWidth()  > 0 ? fm.boundsInCanvas.getWidth()  : panel->getWidth());
@@ -2203,6 +2217,7 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
             const auto cb = md->getContentBounds();
             const int mw  = juce::jmax (64, cb.getWidth());
             const int mh  = juce::jmax (64, cb.getHeight());
+            md->feedWave (lastL.data(), lastR.data(), 512, 1.f/60.f);
             if (previewSpec.liveMilkdropSnapshot.isValid())
                 md->setRenderedFrame (previewSpec.liveMilkdropSnapshot);
             else
@@ -2803,6 +2818,7 @@ void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameConte
         if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
         {
             const auto cb = md->getContentBounds();
+            md->feedWave (ctx.frameL.data(), ctx.frameR.data(), frameSamps, (float) dtSec);
             const int scaledW = juce::jlimit (64, 3840, juce::roundToInt ((float) juce::jmax (64, cb.getWidth())  * canvasDrawScale_));
             const int scaledH = juce::jlimit (64, 2160, juce::roundToInt ((float) juce::jmax (64, cb.getHeight()) * canvasDrawScale_));
             ctx.mdWidth  = juce::jmax (ctx.mdWidth,  scaledW);

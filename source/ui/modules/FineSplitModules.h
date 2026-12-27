@@ -64,6 +64,7 @@ public:
     bool            isBacklightEnabled() const noexcept { return backlight_; }
     bool            isReadoutEnabled()   const noexcept { return showReadout_; }
 
+    void themeExclusiveChanged() override;
     void onFrame (const AnalyserHub::FrameSnapshot& frame) override;
 
     // ---- 持久化 + 4 标签页控制面板（Style / Meter / Ballistics / Scale）----
@@ -106,6 +107,7 @@ private:
     std::array<juce::String, 2> karaokeText_;
     mutable std::array<juce::Image, 2> karaokeMasks_;
     ScaleRange      scaleRange_      = ScaleRange::r36; // -36..+3 dB
+    bool            exclusiveVuBlocks_ = false;
     bool            showLed          = true;
     bool            showReadout_     = true;
     bool            backlight_       = true;
@@ -152,7 +154,9 @@ private:
     mutable DialGeom dialGeom;
 
     // ---- 共享辅助 API（FineSplitModules.cpp 实现，供 VuNeedleRenderer.inl / VuBarRenderer.inl 调用）----
-    bool  isLinearStyle()       const noexcept { return meterType_ == MeterType::bar; }
+    bool  isLinearStyle() const noexcept;
+    BarDialStyle activeBar() const noexcept;
+    NeedleDialStyle activeNeedle() const noexcept;
     bool  isStereoMode()        const noexcept { return channelMode_ == ChannelMode::stereo; }
     bool  isSingleChannelMode() const noexcept { return channelMode_ == ChannelMode::left || channelMode_ == ChannelMode::right; }
     float minDisplayDb()  const noexcept;
@@ -194,7 +198,7 @@ private:
     void drawNeedleOverlay       (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
 
     // ---- 横向条形渲染器（实现于 VuBarRenderer.inl）----
-    void drawMillenniumBar    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const;
+    void drawExclusiveBar    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const;
     void drawBarStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
     void drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
     void drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;

@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/SkinCraft.h"
@@ -1110,7 +1111,19 @@ struct StereoSpeakersModule::Speakers
     std::array<SpeakerPoke, 2> pokes;
     Driver driver = Driver::automatic;
     int colourMap = 0;
-    BoxModel model = BoxModel::classic;
+    BoxModel selectedModel = BoxModel::classic;
+    bool limited = false;
+    BoxModel activeModel() const noexcept
+    {
+        if (! limited) return selectedModel;
+        using B = BoxModel;
+        constexpr B cabinetFor[] {
+            B::monitor, B::classic, B::wood, B::sub, B::orb, B::tower, B::orb,
+            B::monitor, B::horn, B::tape, B::classic, B::sub, B::wood, B::tower,
+            B::classic, B::orb, B::monitor, B::sub
+        };
+        return cabinetFor[y2k::exclusive::index()];
+    }
     float reel = 0.f;
     int orientation = 0, colourMode = 0;
     float travel = 1.f, light = 1.f, response = 1.f, gain = 1.f, gap = .09f;
@@ -1130,6 +1143,7 @@ struct StereoSpeakersModule::Speakers
     // and stacked cassette deck. Hit testing doesn't allocate any textures.
     Placement place (SpeakerRect bounds) const
     {
+        const auto model = activeModel();
         Placement p;
         p.vertical = orientation == 2 || (orientation == 0 &&
             bounds.getHeight() > bounds.getWidth() * (model == BoxModel::tower ? 1.98f : 1.f));
@@ -1192,6 +1206,7 @@ struct StereoSpeakersModule::Speakers
 
     bool hitTest (SpeakerRect bounds, juce::Point<int> pt, ToyHit& hit) const
     {
+        const auto model = activeModel();
         const auto p = place (bounds);
         const auto& b = p.main;
         if (b.radius < 2.f) return false;
@@ -1227,11 +1242,13 @@ struct StereoSpeakersModule::Speakers
 
     bool rails() const
     {
+        const auto model = activeModel();
         return meters && cabinet && model == BoxModel::classic && box.side >= 86.f;
     }
 
     void prepareBox (const Placement& p)
     {
+        const auto model = activeModel();
         const int w = p.main.w, h = p.main.h;
         const auto palette = y2k::palette::standardVizRoster()[(size_t) colourMap];
         const bool stale = box.w != w || box.h != h || kit.mode != colourMode || kit.dyeModel != model ||
@@ -1268,8 +1285,125 @@ struct StereoSpeakersModule::Speakers
         if (rails() && ! f.key) sideLights (g, box, f.idle, 1.f, f);
     }
 
+    // The moving suspension is drawn between the dust cap and the surround,
+    // not on a separate overlay. Each side reacts to its own spring travel,
+    // midrange, treble and Toybox impulse. The user-selected cone stays visible.
+    void paintDiaphragm (juce::Graphics& g, const BoxGeometry& b, int side, float excursion,
+                         float cap, float paper, float power, SpeakerColour lightColour) const
+    {
+        const auto& f = kit.finish;
+        const int style = y2k::exclusive::index();
+        const auto& ch = motion[(size_t)side];
+        const float push = unitValue (excursion);
+        const float twist = (side ? 1.f : -1.f)*(.28f*excursion+.11f*travel*ch.middle);
+        const float r = b.radius;
+        const float inner = cap + .04f*r;
+        const float gapR = paper-inner;
+        if (gapR < 1.f) return;
+        const auto metal = f.rim.interpolatedWith (lightColour,ring ? .36f+.64f*power : 0.f);
+        const auto hot = metal.interpolatedWith (f.shine,.25f+.34f*push);
+        const auto dark = f.dark.withAlpha (.80f);
+        auto at = [&](float angle, float rad)
+        {
+            return juce::Point<float> (b.cx+rad*std::cos(angle),b.cy+rad*std::sin(angle));
+        };
+        auto line = [&](juce::Point<float> p, juce::Point<float> q, float width, SpeakerColour colour)
+        {
+            g.setColour (colour);
+            g.drawLine ({p,q},std::max (.55f,width));
+        };
+        constexpr int teeth[] {16,12,8,12,6,3,5,8,28,16,24,12,5,24,8,9,6,5};
+        const int count = teeth[style];
+        const float step = speakerTau/count;
+        for (int i=0;i<count;i++)
+        {
+            const float a = i*step - speakerTau*.25f;
+            const float mid = inner + gapR*.53f;
+            const float blade = gapR*(.53f+.38f*push);
+            const auto p = at (a+twist,inner);
+            const auto q = at (a,paper);
+            const auto c = at (a+twist*.7f,mid);
+            const auto lit = (i+.5f)/count <= power ? hot : metal;
+            switch (style)
+            {
+                case 0: case 14: // pixel studs, or three ranks of phone LCDs
+                {
+                    const int n=style==0 ? 1 : 3;
+                    for (int j=0;j<n;j++)
+                    {
+                        const auto d=at(a+twist,inner+gapR*(j+.5f)/n);
+                        const float w=gapR*(style==0?.39f+.20f*push:.24f);
+                        g.setColour (j==0 || power*3>j ? lit : f.idle);
+                        g.fillRect (juce::Rectangle<float>(w,w).withCentre (d));
+                    }
+                    break;
+                }
+                case 1: // sliding fader pins
+                    line(p,q,.058f*r,dark);
+                    line(p,at(a,inner+blade),.031f*r,lit);
+                    disc(g,q.x,q.y,.024f*r,hot);
+                    break;
+                case 2: case 6: case 15: // gel keys, clear lenses, soda bubbles
+                {
+                    const auto d = at(a+twist*.6f,style==15 ? inner+blade*.72f : mid);
+                    const float radius = gapR*(style==6 ? .47f : style==2 ? .39f : i%2?.24f:.39f);
+                    disc (g,d.x,d.y,radius,metal.withAlpha (style==6?.16f:.51f));
+                    ringLine(g,d.x,d.y,radius,std::max (.72f,.014f*r),lit);
+                    disc (g,d.x-radius*.38f,d.y-radius*.49f,radius*.23f,f.shine);
+                    if (style==15 && i%2) ringLine(g,q.x,q.y,.061f*r,.012f*r+.48f,hot);
+                    if (style==6) line(c,at(a+step+twist*.6f,mid),.013f*r,hot);
+                    break;
+                }
+                case 4: case 12: // mercury bridges and a petal surround
+                {
+                    const float spread = step * (style==12 ? .37f : .21f);
+                    juce::Path flower;
+                    flower.startNewSubPath(p);
+                    flower.quadraticTo(at(a-spread,paper+blade*.24f),q);
+                    flower.quadraticTo(at(a+spread,paper+blade*.24f),p);
+                    g.setColour(metal.withAlpha(.61f)); g.fillPath(flower);
+                    g.setColour(hot); g.strokePath(flower,juce::PathStrokeType(std::max(.7f,.016f*r)));
+                    if (style==4) disc(g,c.x,c.y,.045f*r,hot);
+                    else disc(g,q.x,q.y,.038f*r,f.shine);
+                    break;
+                }
+                case 5: case 9: case 10: // cutouts, etched MD grooves, VCD index marks
+                    glassArc(g,b.cx,b.cy,mid,(a+twist)/speakerTau,(a+twist+step*(style==9?.64f:.88f))/speakerTau,
+                             std::max(.8f,gapR*(style==5?.13f:style==9?.38f:.21f)),lit);
+                    if (style==5) disc(g,c.x,c.y,.031f*r,hot);
+                    if (style==9 && i==0) line(p,q,.055f*r,hot);
+                    if (style==10 && i%3==0) line(c,q,.021f*r,hot);
+                    break;
+                case 7: case 11: // laser spokes and deck wave
+                    line(p,at(a+step*.51f,paper),.024f*r,lit);
+                    line(at(a+step*.51f,paper),at(a+step+twist,inner),.017f*r,hot);
+                    if (style==7) line(q,at(a+step,paper),.017f*r,metal);
+                    if (style==11) disc(g,c.x,c.y,.037f*r,hot);
+                    break;
+                case 8: case 13: // phosphor vanes and barcode stabs
+                    line(p,at(a+twist,inner+(style==13 && i%3 ? blade*.69f : blade)),
+                         (style==13 && i%4==0?.073f:.023f)*r,lit);
+                    break;
+                default: // silver iris / camera shutter / turbine blades
+                {
+                    float bladeTwist = twist + (style==16?.58f:style==17?.92f:.19f);
+                    auto l=at (a+bladeTwist,inner);
+                    auto end=at (a+step*.64f,paper);
+                    juce::Path panel;
+                    panel.addTriangle(l,q,end);
+                    g.setColour(i%2 && style==3 ? f.shine.withAlpha(.58f) : metal.withAlpha(.57f));
+                    g.fillPath(panel);
+                    line(l,q,.023f*r,hot);
+                    line(l,end,.013f*r,dark);
+                    break;
+                }
+            }
+        }
+    }
+
     void paintOne (juce::Graphics& g, int index, int x, int y) const
     {
+        const auto model = activeModel();
         const auto& f = kit.finish;
         const auto& s = motion[(size_t) index];
         const auto& poke = pokes[(size_t) index];
@@ -1319,6 +1453,8 @@ struct StereoSpeakersModule::Speakers
                                                  : .299f + .073f * excursion);
             const float hubY = b.cy - .009f * b.radius * excursion;
             partImage (g, texture, b.cx, b.cy - b.radius * .003f * excursion, paper);
+            if (limited)
+                paintDiaphragm (g,b,index,excursion,cap,paper,unitValue ((s.treble+s.level)*light+flash),active);
             disc (g, b.cx, hubY, cap + b.radius * .037f, f.dark);
             if (ring)
                 ringLine (g, b.cx, hubY, cap + b.radius * .017f, std::max (.65f, b.radius * .0105f), active);
@@ -1436,11 +1572,17 @@ StereoSpeakersModule::StereoSpeakersModule (AnalyserHub& h)
 }
 StereoSpeakersModule::~StereoSpeakersModule() = default;
 
+void StereoSpeakersModule::themeExclusiveChanged()
+{
+    speakers->limited = isThemeExclusive();
+    speakers->chassis = {};
+}
+
 void StereoSpeakersModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
     // A saved layout can be applied to an existing instance. Missing fields
     // must not inherit the previous layout's manual driver or cabinet.
-    if (! state.hasProperty ("speakerModel")) speakers->model = BoxModel::classic;
+    if (! state.hasProperty ("speakerModel")) speakers->selectedModel = BoxModel::classic;
     if (! state.hasProperty ("speakerDriver")) speakers->driver = Driver::automatic;
     if (! state.hasProperty ("colorMap")) speakers->colourMap = 0;
     LiveVisualModule::restoreModuleSpecificState (state);
@@ -1495,7 +1637,7 @@ void StereoSpeakersModule::advanceVisual (float dt)
     if (! isToyInteractionEnabled()) s.pokes = {};
     s.motion[0].tick (drive().left, dt, s.gain, s.response);
     s.motion[1].tick (drive().right, dt, s.gain, s.response);
-    if (s.model == BoxModel::tape && drive().level > .01f)
+    if (s.activeModel() == BoxModel::tape && drive().level > .01f)
         s.reel = std::fmod (s.reel + std::min (dt, .1f) * 2.7f, speakerTau);
 }
 
@@ -1548,7 +1690,7 @@ void StereoSpeakersModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::slider ("speakerGap", "Cabinet gap", 0, 30, 1, "%").in ("Cabinets"));
     out.push_back (ParamDef::toggle ("speakerBody", "Show cabinets").in ("Cabinets"));
     out.push_back (ParamDef::toggle ("speakerTreble", "Show tweeters").in ("Cabinets")
-                   .when ([this] { return hasHighDriver (speakers->model); }));
+                   .when ([this] { return hasHighDriver (speakers->activeModel()); }));
     out.push_back (ParamDef::toggle ("speakerLabels", "L / R badges").in ("Cabinets"));
     out.push_back (ParamDef::choice ("colorMap", "Color map", y2k::palette::standardVizLabels()).in ("Lighting"));
     out.push_back (ParamDef::choice ("speakerColours", "Speaker lights",
@@ -1557,13 +1699,13 @@ void StereoSpeakersModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::toggle ("speakerRing", "Treble rings",
         "High frequencies brighten each ring independently.").in ("Lighting"));
     out.push_back (ParamDef::toggle ("speakerMeters", "Side level lights").in ("Lighting")
-                   .when ([this] { return speakers->cabinet && (speakers->model == BoxModel::classic ||
-                       speakers->model == BoxModel::orb || speakers->model == BoxModel::tape); }));
+                   .when ([this] { return speakers->cabinet && (speakers->activeModel() == BoxModel::classic ||
+                       speakers->activeModel() == BoxModel::orb || speakers->activeModel() == BoxModel::tape); }));
 }
 double StereoSpeakersModule::getParamValue (const juce::String& id) const
 {
     const auto& s = *speakers;
-    if (id == "speakerModel") return (int) s.model;
+    if (id == "speakerModel") return (int) s.selectedModel;
     if (id == "speakerDriver") return (int) s.driver;
     if (id == "colorMap") return s.colourMap;
     if (id == "speakerGain") return s.gain;
@@ -1586,7 +1728,7 @@ void StereoSpeakersModule::setParamValue (const juce::String& id, double value)
     auto& s = *speakers;
     const bool on = value >= .5;
     const auto x = (float) value;
-    if (id == "speakerModel") s.model = (BoxModel) juce::roundToInt (std::clamp (x, 0.f, 7.f));
+    if (id == "speakerModel") s.selectedModel = (BoxModel) juce::roundToInt (std::clamp (x, 0.f, 7.f));
     else if (id == "speakerDriver") s.driver = (Driver) juce::roundToInt (std::clamp (x, 0.f, 8.f));
     else if (id == "colorMap") s.colourMap = juce::roundToInt (std::clamp (x, 0.f, (float) (y2k::palette::kStandardVizCount - 1)));
     else if (id == "speakerGain") s.gain = std::clamp (x, .25f, 2.5f);

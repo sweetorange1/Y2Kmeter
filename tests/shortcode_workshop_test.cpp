@@ -276,6 +276,88 @@ namespace
                 "Only meter captions are shared, without local paths or metadata on other modules");
     }
 
+    void testFloatingThemeStyles()
+    {
+        using namespace y2k::preset;
+        auto pkg = makeRichSamplePackage();
+        pkg.theme.skinId = (int) PinkXP::SkinId::chrome;
+        pkg.theme.skinVariant = 1;
+        pkg.theme.followThemeIcon = 0;
+        auto floats = pkg.floatingTree;
+        // A retired pet should not shift the remaining sixteen wire slots.
+        juce::ValueTree pet ("Module");
+        pet.setProperty ("type", "virtuPet", nullptr);
+        floats.addChild (pet, 0, nullptr);
+        for (int i = 1; i < 16; ++i)
+        {
+            juce::ValueTree m ("Module");
+            m.setProperty ("type", i == 2 || i == 15 ? "vu_meter" : "spectrum", nullptr);
+            m.setProperty ("sw", 400 + i, nullptr);
+            floats.appendChild (m, nullptr);
+        }
+        const auto legacy = encodeDeskShortCode (pkg);
+        const auto readLegacy = decodeDeskShortCode (legacy.code);
+        auto first = floats.getChild (1).getOrCreateChildWithName ("state", nullptr);
+        auto ledOnly = floats.getChild (3).getOrCreateChildWithName ("state", nullptr);
+        auto last = floats.getChild (16).getOrCreateChildWithName ("state", nullptr);
+        first.setProperty ("themeExclusive", false, nullptr);
+        last.setProperty ("exclusiveVuBlocks", false, nullptr);
+        expect (legacy.ok && readLegacy.isValid() && legacy.code == encodeDeskShortCode (pkg).code
+                    && ! readLegacy.package.floatingTree.getChild (15).getChildWithName ("state").isValid(),
+                "Default floating styles omit the extension and keep v1 geometry-only records");
+
+        first.setProperty ("themeExclusive", true, nullptr);
+        ledOnly.setProperty ("exclusiveVuBlocks", true, nullptr);
+        last.setProperty ("themeExclusive", true, nullptr);
+        last.setProperty ("exclusiveVuBlocks", true, nullptr);
+        const auto encoded = encodeDeskShortCode (pkg);
+        first.setProperty ("exclusiveVuBlocks", true, nullptr); // Invalid on Winamp.
+        first.setProperty ("skinPath", "C:/Users/demo/skin.wsz", nullptr);
+        first.setProperty ("liveTitle", "Private title", nullptr);
+        last.setProperty ("vcdLineL", "Private label", nullptr);
+        last.setProperty ("liveArtist", "Private artist", nullptr);
+        expect (encoded.ok && encoded.code != legacy.code && encoded.code == encodeDeskShortCode (pkg).code,
+                "Floating styles share only two flags and restrict the LED flag to VU panels");
+
+        for (auto kind : { PresetKind::fullSetup, PresetKind::layoutOnly })
+        {
+            pkg.kind = kind;
+            const auto decoded = decodeDeskShortCode (encodeDeskShortCode (pkg).code);
+            const auto& copy = decoded.package;
+            const auto fl = copy.floatingTree;
+            const auto player = fl.getChild (0).getChildWithName ("state");
+            const auto led = fl.getChild (2).getChildWithName ("state");
+            const auto vu = fl.getChild (15).getChildWithName ("state");
+            expect (decoded.isValid() && fl.getNumChildren() == 16 && (int) fl.getChild (15).getProperty ("sw") == 415
+                        && player.getNumProperties() == 1 && (bool) player.getProperty ("themeExclusive")
+                        && ! fl.getChild (1).getChildWithName ("state").isValid()
+                        && led.getNumProperties() == 1 && (bool) led.getProperty ("exclusiveVuBlocks")
+                        && vu.getNumProperties() == 2 && (bool) vu.getProperty ("themeExclusive")
+                        && (bool) vu.getProperty ("exclusiveVuBlocks"),
+                    "Floating slot zero, a saved LED preference and slot fifteen round-trip independently");
+            expect (copy.milkdrop.presetFileName == pkg.milkdrop.presetFileName
+                        && (kind == PresetKind::layoutOnly ? ! copy.theme.present
+                            : copy.theme.skinVariant == 1 && copy.theme.followThemeIcon == 0),
+                    "Floating styles coexist with MilkDrop and optional skin and icon tags");
+        }
+
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (48000.0, 512);
+        hub->setExternalFrameClock (true);
+        VuMeterModule meter (*hub);
+        const auto decoded = decodeDeskShortCode (encoded.code);
+        meter.restorePersistentState (decoded.package.floatingTree.getChild (15).getChildWithName ("state"));
+        expect (meter.isThemeExclusive() && meter.getParamValue ("exclusiveVuBlocks") == 1.0,
+                "A floating VU can restore theme-exclusive LED blocks through the public panel API");
+        pkg.layoutTree.getChildWithProperty ("type", "vu_meter").appendChild (meter.savePersistentState(), nullptr);
+        const auto docked = decodeDeskShortCode (encodeDeskShortCode (pkg).code);
+        VuMeterModule restored (*hub);
+        restored.restorePersistentState (docked.package.layoutTree.getChildWithProperty ("type", "vu_meter")
+                                                               .getChildWithName ("state"));
+        expect (docked.isValid() && restored.isThemeExclusive() && restored.getParamValue ("exclusiveVuBlocks") == 1.0,
+                "Docking a floating VU preserves both flags within the twelve-property budget");
+    }
+
     void testShortCodeCodecAndExtraction()
     {
         auto pkg = makeRichSamplePackage();
@@ -1961,6 +2043,7 @@ int main()
     testShortCodeCodecAndExtraction();
     testDeviceModuleSharing();
     testVuShortCode();
+    testFloatingThemeStyles();
     testZipPackUnpackAndSecurity();
     testDualSourceFacadeIsolation();
     testRealWebWorkshopBackendNoDeadlockAndLifecycle();

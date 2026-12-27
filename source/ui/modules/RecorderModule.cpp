@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Paper.h"
 #include "source/ui/modules/RecorderModule.h"
@@ -467,7 +468,7 @@ RecorderModule::FaceLayout RecorderModule::faceLayout (juce::Rectangle<int> inst
 
     // Keep the drawing and the pointer in the same design space, including
     // the margins on wide, tall or scaled instruments.
-    if (display == Display::cassette || display == Display::needles)
+    if (activeDisplay() == Display::cassette || activeDisplay() == Display::needles)
     {
         f.scale = jmin (w / 266.f, h / 82.f);
         f.design = {roundToInt (jmin (315.f, w / f.scale)), roundToInt (jmin (100.f, h / f.scale))};
@@ -475,13 +476,13 @@ RecorderModule::FaceLayout RecorderModule::faceLayout (juce::Rectangle<int> inst
     else
     {
         f.scale = jmin (PinkXP::uiScale (), w / 170.f, h / 55.f);
-        if (display == Display::digital)
+        if (activeDisplay() == Display::digital)
             f.scale = jmax (f.scale, jmin (w / 280.f, h / 84.f));
         f.design = {roundToInt (w / f.scale), roundToInt (h / f.scale)};
     }
     f.origin = instrument.toFloat ().getCentre () - f.design.toFloat ().getCentre () * f.scale;
     const auto d = f.design;
-    switch (display)
+    switch (activeDisplay())
     {
         case Display::history:
             f.control = d.reduced (9, 7).withTrimmedBottom (12);
@@ -509,9 +510,9 @@ RecorderModule::LookbackHit RecorderModule::lookbackHit (juce::Point<int> point,
     if (!face.design.toFloat ().contains (p)) return LookbackHit::none;
     const auto box = face.control.toFloat ();
     const float pad = jmax (6.f, PinkXP::ui (6) / face.scale);
-    if (display == Display::history || display == Display::digital)
+    if (activeDisplay() == Display::history || activeDisplay() == Display::digital)
     {
-        const bool wave = display == Display::history;
+        const bool wave = activeDisplay() == Display::history;
         const auto region = wave ? box.expanded (pad, 4.f) : box.expanded (pad, 3.f);
         if (region.contains (p) && std::abs (p.x - recface::markerX (face.control, selectedSeconds)) <= pad)
             return LookbackHit::handle;
@@ -529,7 +530,7 @@ RecorderModule::LookbackHit RecorderModule::lookbackHit (juce::Point<int> point,
                 return LookbackHit::wind;
         }
     }
-    else if (display == Display::cassette)
+    else if (activeDisplay() == Display::cassette)
     {
         const auto counter = recface::TapeLayout (face.design).counter.toFloat ();
         if (box.contains (p) || counter.expanded (3, 5).contains (p))
@@ -667,7 +668,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         const auto design = layout.design;
         const bool hot = lookbackHovered || draggingLookback;
         g.addTransform (AffineTransform::scale (layout.scale).translated (layout.origin.x, layout.origin.y));
-        switch (display)
+        switch (activeDisplay())
         {
             case Display::history:
                 history (g, design, layout.control, monitor, selectedSeconds, keying, hot, *this);
@@ -696,8 +697,58 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                 rightMeter.removeFromLeft (5);
                 const float pow0 = meterLive ? monitor.channels[0].power : 0.f;
                 const float pow1 = meterLive ? monitor.channels[1].power : 0.f;
-                needle (g, leftMeter, true, pow0, *this);
-                needle (g, rightMeter, false, pow1, *this);
+                if (isThemeExclusive())
+                {
+                    for (int i=0; i<2; ++i)
+                    {
+                        auto deck = (i==0 ? leftMeter : rightMeter).reduced(4,2);
+                        const auto pen=y2k::exclusive::pigment(accentInk(*this,text,paper,i==0?.66f:.96f));
+                        const int d = jmin(deck.getWidth()/2, deck.getHeight());
+                        const auto spindle = i==0?deck.removeFromLeft(d):deck.removeFromRight(d);
+                        const auto level = meterLive ? monitor.channels[i].peak : 0.f;
+                        const float norm = jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(level,-60.f)/60.f);
+                        const auto reel=spindle.withSizeKeepingCentre(d,d).toFloat().reduced(1);
+                        const auto centre=reel.getCentre();
+                        float radius=reel.getWidth()*.5f;
+                        const float a=(float)std::fmod(seconds*(i==0 ? 2.6 : 2.0),6.2831853);
+                        const auto matte=paper.interpolatedWith(pen,.26f);
+                        g.setColour(matte);
+                        g.fillEllipse(reel);
+                        g.setColour(pen);
+                        g.drawEllipse(reel,1.4f);
+                        g.drawEllipse(reel.reduced(2.5f),.75f);
+                        for(int hole=0;hole<5;++hole)
+                        {
+                            const float q=a+hole*MathConstants<float>::twoPi/5;
+                            const auto arm=Point<float>(std::cos(q),std::sin(q));
+                            const auto p=centre+arm*radius*.64f;
+                            g.setColour(paper);
+                            g.fillEllipse(p.x-radius*.2f,p.y-radius*.2f,radius*.4f,radius*.4f);
+                            g.setColour(pen);
+                            g.drawLine(Line<float>(centre+arm*radius*.18f,centre+arm*radius*.45f),1.f);
+                        }
+                        y2k::exclusive::head(g,centre,radius*.33f,pen,a);
+                        if (meterLive)
+                        {
+                            Path arc; arc.addCentredArc(centre.x,centre.y,radius-3,radius-3,0,-2.55f,-2.55f+5.1f*norm,true);
+                            g.setColour(pen);g.strokePath(arc,PathStrokeType(2.6f));
+                        }
+                        deck.removeFromBottom(20);
+                        g.setColour(text);
+                        g.setFont(PinkXP::getAxisFont(11,Font::bold));
+                        auto line=deck.removeFromTop(15);
+                        g.drawFittedText(i==0?"L  /  INPUT":"R  /  INPUT",line,Justification::centred,1,.6f);
+                        auto val=deck.removeFromBottom(18);
+                        g.setFont(PinkXP::instrumentFont(14));
+                        g.drawFittedText((level>0 ? String(Decibels::gainToDecibels(level),1):String("--"))+" dB",val,Justification::centred,1);
+                        y2k::exclusive::strip(g,deck.reduced(2).toFloat(),norm,pen);
+                    }
+                }
+                else
+                {
+                    needle (g, leftMeter, true, pow0, *this);
+                    needle (g, rightMeter, false, pow1, *this);
+                }
                 thumbwheel (g, layout.control, selectedSeconds, hot, *this);
                 lastPaintedNeedleL_ = recface::needlePositionForPower (pow0);
                 lastPaintedNeedleR_ = recface::needlePositionForPower (pow1);
@@ -1039,11 +1090,11 @@ ModulePanel::HoverHelp RecorderModule::getHoverHelp (juce::Point<int> localPos) 
             help.text = y2k::help::make ("Lookback", "Drag left for more time, right for less. Only buffered audio will be saved.");
             return help;
         }
-        if (display == Display::history)
+        if (activeDisplay() == Display::history)
             help.text = y2k::help::make ("History Waveform", "The highlighted range is the audio SAVE LAST will write. Red ticks mark peaks at or above 0 dBFS.");
-        else if (display == Display::needles)
+        else if (activeDisplay() == Display::needles)
             help.text = y2k::help::make ("Twin VU Meters", "0 VU = -18 dBFS RMS");
-        else if (display == Display::digital)
+        else if (activeDisplay() == Display::digital)
             help.text = y2k::help::make ("Digital Levels", "L / R   dBFS");
         else
             help.text = y2k::help::make ("Cassette Deck", "REC");
@@ -1123,7 +1174,9 @@ void RecorderModule::timerCallback ()
         bool needInstrumentRepaint = false;
         if (!r.instrument.isEmpty ())
         {
-            if (display == Display::cassette)
+            if (isThemeExclusive())
+                needInstrumentRepaint = timeChanged || frameChanged;
+            else if (activeDisplay() == Display::cassette)
             {
                 needInstrumentRepaint = timeChanged;
             }
@@ -1136,7 +1189,7 @@ void RecorderModule::timerCallback ()
                 {
                     needInstrumentRepaint = true;
                 }
-                else if (display == Display::history)
+                else if (activeDisplay() == Display::history)
                 {
                     if (!lastPaintedHistoryAllZero_ || !monitor.isHistoryAllZero ())
                     {
@@ -1151,7 +1204,7 @@ void RecorderModule::timerCallback ()
                         needInstrumentRepaint = (curFilled != lastPaintedHistoryFilled_);
                     }
                 }
-                else if (display == Display::digital)
+                else if (activeDisplay() == Display::digital)
                 {
                     const float p0 = live ? monitor.channels[0].peak : 0.f;
                     const float p1 = live ? monitor.channels[1].peak : 0.f;
@@ -1162,7 +1215,7 @@ void RecorderModule::timerCallback ()
                                               && pk0 == lastPaintedDigitalPk0_
                                               && pk1 == lastPaintedDigitalPk1_);
                 }
-                else if (display == Display::needles)
+                else if (activeDisplay() == Display::needles)
                 {
                     const float posL = recface::needlePositionForPower (live ? monitor.channels[0].power : 0.f);
                     const float posR = recface::needlePositionForPower (live ? monitor.channels[1].power : 0.f);

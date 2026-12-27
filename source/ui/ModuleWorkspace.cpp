@@ -3836,6 +3836,8 @@ void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anch
     juce::PopupMenu m;
     if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
     {
+        if (auto* md = dynamic_cast<MilkdropModule*> (sourcePanel))
+            md->addWaveStyleMenu (m);
         sourcePanel->addAccentMenu (m);
         m.addSeparator();
     }

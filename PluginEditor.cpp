@@ -8550,13 +8550,13 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
     //   · 保留上方 ~70% 干净开放桌面作为像素宠物的陪伴活动场（告别满屏 7 个专业表头的压迫感）
     //   · 底部 30% 放置 2 个精致音频互动条（频谱 + 波形），边听歌边看宠物随音乐蹦迪孵化
     //   · 保留已有 VirtuPet 并居中安放到上方开放空区，彻底杜绝 HUD 与任何模块标题栏重叠
-    struct VirtuPetState { juce::String roleName; float hunger; float health; };
-    juce::Array<VirtuPetState> savedPets;
+    // Keep common appearance (including Theme exclusive), pet preferences and
+    // companion progress together when this layout reconstructs the panels.
+    juce::Array<juce::ValueTree> savedPets;
     for (int i = 0; i < workspace->getNumModules(); ++i)
     {
         if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
-            if (auto* t = dynamic_cast<VirtuPetModule*> (m))
-                savedPets.add ({ t->getRoleName(), t->getHunger(), t->getHealth() });
+            savedPets.add (m->savePersistentState());
     }
 
     workspace->clearAllModules();
@@ -8598,8 +8598,7 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
     {
         if (auto* restored = workspace->addModuleByType (ModuleType::virtuPet))
         {
-            if (auto* vp = dynamic_cast<VirtuPetModule*> (restored))
-                vp->restorePersistentState (st.roleName, st.hunger, st.health);
+            restored->restorePersistentState (st);
             positionVirtuPetInOpenPlayground (*restored);
         }
     }
@@ -8626,7 +8625,7 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
     {
         if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
             if (auto* vp = dynamic_cast<VirtuPetModule*> (m))
-                savedVirtuPets.add (vp->saveModuleSpecificState());
+                savedVirtuPets.add (vp->savePersistentState());
     }
 
     workspace->clearAllModules();
@@ -8699,7 +8698,7 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
         {
             const VirtuPetModule::ScopedDeferInitialRoleLoad deferPetLoad;
             virtuPet = std::make_unique<VirtuPetModule>();
-            virtuPet->restoreModuleSpecificState (state);
+            virtuPet->restorePersistentState (state);
         }
         else
         {
@@ -9462,7 +9461,7 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         auto* m = workspace->getModule (i);
         if (m->getModuleType() == ModuleType::virtuPet)
             if (auto* t = dynamic_cast<VirtuPetModule*> (m))
-                virtuPetStates.add (t->saveModuleSpecificState());
+                virtuPetStates.add (t->savePersistentState());
     }
 
     // 说明：浮动模块不参与本次重建，也不会被 clearAllModules 清掉 ——
@@ -9824,7 +9823,7 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         {
             const VirtuPetModule::ScopedDeferInitialRoleLoad deferPetLoad;
             virtuPet = std::make_unique<VirtuPetModule>();
-            virtuPet->restoreModuleSpecificState (state);
+            virtuPet->restorePersistentState (state);
         }
         else
         {
@@ -24149,7 +24148,7 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
 
                 y2k::video_export::FloatingModuleSnapshot fm;
                 fm.type        = hosted->getModuleType();
-                fm.moduleState = hosted->saveModuleSpecificState();
+                fm.moduleState = hosted->savePersistentState();
 
                 const auto wScreen = wnd->getScreenBounds();
                 if (! canvasScreenRc.isEmpty() && wScreen.getWidth() > 0 && wScreen.getHeight() > 0)

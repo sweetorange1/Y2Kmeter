@@ -547,6 +547,8 @@ private:
     void paintWszEqDeck          (juce::Graphics& g, bool shaded);
     void paintWszPlaylistDeck    (juce::Graphics& g, int logicalW, int logicalH, bool shaded);
     void paintWszMiniVisualizer  (juce::Graphics& g);
+    void selectVisualizer (int choice);
+    void paintExclusiveVis (juce::Graphics& g, float x, float y, float scale) const;
     void paintWszMarqueeText     (juce::Graphics& g);
     void paintMagneticSnapSeams  (juce::Graphics& g);
 

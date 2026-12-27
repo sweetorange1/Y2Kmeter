@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumLab.h"
@@ -804,7 +805,7 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
         attractorStrength *= std::exp (-dt * 3.2f);
     }
 
-    if (mode == (int) Mode::sonicSonar)
+    if (interactionMode() == (int) Mode::sonicSonar)
     {
         sonarAngle = std::fmod (sonarAngle + dt * (1.05f + rotationSpeed * 2.5f), y2k::lab::kTwoPi);
         const float decay = std::exp (-dt * (activeCraftSkin() == CraftSkin::crt ? 0.42f : 0.62f));
@@ -828,7 +829,7 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
         }
         lastSonarSlot = curSlot;
     }
-    else if (mode == (int) Mode::lissajousRose)
+    else if (interactionMode() == (int) Mode::lissajousRose)
     {
         for (auto& rt : roseTrails)
             rt.alpha *= std::exp (-dt * 2.6f);
@@ -850,7 +851,7 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
             roseTrailWrite = (roseTrailWrite + 1) % kRoseTrailCount;
         }
     }
-    else if (mode == (int) Mode::vortexTunnel)
+    else if (interactionMode() == (int) Mode::vortexTunnel)
     {
         const int activeRings = tunnelActiveRingsFor (barCountIdx);
         if (lastTunnelActiveRings != activeRings)
@@ -877,7 +878,7 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
             }
         }
     }
-    else if (mode == (int) Mode::gravityNebula)
+    else if (interactionMode() == (int) Mode::gravityNebula)
     {
         const int activeN = juce::jlimit (36, kMaxParticles, nBars);
         for (int i = 0; i < activeN; ++i)
@@ -2333,6 +2334,123 @@ void VisualStageModule::buildPrismKaleidoVerts (std::vector<float>& v, juce::Rec
 // ==========================================================
 // Vertex Stream Assembly & GL/CPU Rendering
 // ==========================================================
+void VisualStageModule::themeExclusiveChanged()
+{
+    draggingInteractive = false;
+    buildGlSnapshot();
+}
+
+// The left and right spectra deform two separate walls of a resonator.
+// Evaluate in normalised coordinates so all curves, including the notches,
+// can be reconstructed at a new size without a cached bitmap.
+void VisualStageModule::buildResonator (std::vector<float>& v, juce::Rectangle<float> clip,
+                                         float cx, float cy, float maxR) const
+{
+    using P = juce::Point<float>;
+    const int style = y2k::exclusive::index();
+    const int count = kPolarBarChoices[juce::jlimit (0,3,barCountIdx)];
+    const int steps = 2*count;
+    const float phase = wrappedPhase (phaseAngle, 1.);
+    const float hit = .10f*bassPulse + .19f*bassEnergy;
+    const float tremor = glitchKick ? glitchTimer * .35f : 0.f;
+    const float stretch = juce::jlimit (1.f,1.5f,clip.getWidth()/clip.getHeight());
+    const float weight = juce::jlimit (.78f,2.7f,maxR/108.f);
+    const auto craft = activeCraftSkin();
+    const bool key = PinkXP::isChromaKeySkin();
+    drawSkinReticle (v,cx,cy,maxR,.5f*maxR,clip);
+    for (const auto& wave : shockwaves)
+        if (wave.alpha > .015f)
+            y2k::lab::appendClippedCircleOutline (v,cx,cy,maxR*(.33f+.74f*wave.radius01),
+                1.35f*weight,sampleColor (.78f,.59f*wave.alpha),clip,48);
+
+    auto locus = [=](float t)
+    {
+        const float x = std::cos(t), y = std::sin(t);
+        const float wobble = .11f*midEnergy*std::cos(phase*2.f + 3.f*t);
+        const auto polygon = [=](int sides)
+        {
+            const float half = y2k::lab::kPi / sides;
+            return std::cos (half)/std::cos (std::remainder (t,2.f*half));
+        };
+        float r = 1;
+        switch (style)
+        {
+            case 0: return P { .2f*std::round (5.f*x),.2f*std::round (5.f*y) }; // pixel stair
+            case 1: return P { std::clamp (1.49f*x,-.94f,.94f),std::clamp (1.49f*y,-.74f,.74f) };
+            case 2: return P { x,.68f*y+.27f*std::sin (3.f*x+phase) };
+            case 3: r=.55f+.44f*std::pow (std::abs (std::cos (2.f*t)),5.f); break;
+            case 4: return P { x,1.56f*x*y + wobble };
+            case 5: r=polygon(3); break;
+            case 6: r=.68f+.26f*y+wobble; break;
+            case 7: return P { .65f*x+.37f*std::cos(4*t+phase),.65f*y-.37f*std::sin(4*t+phase) };
+            case 8: return P { std::sin (2*t),.68f*std::sin(3*t+phase*.3f) };
+            case 9: r=polygon(8)*(.93f+.11f*std::cos (t*8+phase)); break;
+            case 10: return P { .96f*x,.62f*y-.27f*x }; // tilted disc
+            case 11: return P { x,.58f*y+.25f*std::sin (6.f*x+phase) };
+            case 12: return P { 1.02f*x*x*x,.78f*y-.32f*std::cos(2*t)+.079f*std::sin(3*t)-.12f };
+            case 13: r=.80f+.174f*((int)(t*9.f)&1); break;
+            case 14: return P { x*(.33f+.88f*std::abs(y)),y };
+            case 15: r=.76f+.16f*std::cos(6*t+phase)+wobble; break;
+            case 16: r=polygon(6); break;
+            default: r=.83f + .15f*std::sin(3*t-phase); break;
+        }
+        return P {r*x,r*y};
+    };
+    auto cord = [&](P a, P b, float width, juce::Colour ink)
+    {
+        y2k::lab::appendClippedLine (v,a.x,a.y,b.x,b.y,width,ink,clip);
+    };
+    const P centre {cx,cy};
+    P lastL, lastR, lastMid;
+    for (int i=0;i<=steps;++i)
+    {
+        const int k = i % steps;
+        const size_t j = (size_t)(k<count ? k : steps-1-k);
+        const float t = y2k::lab::kTwoPi*k/steps;
+        const auto q = locus(t);
+        const P axis {q.x*stretch,q.y};
+        const float levL=barValL[j],levR=barValR[j];
+        const float separation=.06f+.042f*stereoWidth;
+        const float radius=.609f+hit + tremor*std::sin(11.f*t);
+        const auto left = centre + axis * (maxR*(radius+separation+.32f*levL));
+        const auto right = centre + axis * (maxR*(radius-separation-.25f*levR));
+        const auto middle = centre + axis * (maxR*radius);
+        const auto colL=sampleColor (.19f+.48f*levL+.21f*(float)j/count,.92f);
+        const auto colR=sampleColor (.86f-.52f*levR,.98f);
+        if (i)
+        {
+            if (style!=0 && style!=14)
+            {
+                cord (lastL,left,weight*1.55f,colL);
+                cord (lastR,right,weight*1.17f,colR);
+                if (style==9 || style==10 || style==3)
+                    cord(lastMid,middle,weight*.9f,sampleColor(.55f,.8f));
+            }
+            if (style==16 || style==17 || style==7)
+                cord(lastR,left,weight,colL.withAlpha(.52f));
+            if (style==15 || style==6)
+            {
+                if ((k&3)==0)
+                    y2k::lab::appendClippedCircleOutline(v,left.x,left.y,(.022f+.069f*levL)*maxR,
+                                                          weight,colL,clip,12);
+            }
+            else if (style==0 || style==14 || style==1)
+            {
+                const float d=weight*(2.2f+3.f*levR);
+                y2k::lab::appendClippedQuad (v,juce::Rectangle<float>(d,d).withCentre(left),clip,colL);
+                y2k::lab::appendClippedQuad (v,juce::Rectangle<float>(d,d).withCentre(right),clip,colR);
+            }
+            else if ((i%8)==0)
+                appendCraftNode(v,left.x,left.y,weight*(1.4f+levL*2.f),colL,clip,craft,key);
+            if (style!=5 || (k%4)==0)
+                cord(left,right,weight*(style==13?2.0f:.87f),colL.withAlpha(.19f+.49f*levR));
+        }
+        lastL=left;lastR=right;lastMid=middle;
+    }
+    if (style!=4 && style!=8)
+        drawSkinCoreHub (v,cx,cy,maxR*(.065f+.105f*bassEnergy+.045f*bassPulse),bassEnergy,clip);
+}
+
 void VisualStageModule::populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const
 {
     const auto clip = canvas.toFloat();
@@ -2348,7 +2466,9 @@ void VisualStageModule::populateVertexStream (VertexStream& stream, juce::Rectan
 
     appendWellFrame (stream.vertices, canvas, PinkXP::content);
 
-    switch ((Mode) juce::jlimit (0, 7, mode))
+    if (isThemeExclusive())
+        buildResonator (stream.vertices,clip,cx,cy,maxR);
+    else switch ((Mode) juce::jlimit (0, 7, mode))
     {
         case Mode::orbitalRing:   buildOrbitalRingVerts   (stream.vertices, clip, cx, cy, maxR); break;
         case Mode::sonicSonar:    buildSonicSonarVerts    (stream.vertices, clip, cx, cy, maxR); break;
@@ -2399,6 +2519,7 @@ void VisualStageModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
         case Mode::prismKaleido:  tag = "PRISM KALEIDO"; break;
     }
 
+    if (isThemeExclusive()) tag = "RESONATOR";
     PinkXP::drawCachedText (g, tag, juce::Rectangle<int> (canvas.getX() + 10, canvas.getY() + 8, 130, 13),
                             juce::Justification::centredLeft, 8.0f, juce::Font::bold, ink, true);
 
@@ -2407,7 +2528,7 @@ void VisualStageModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
     else if (mode == (int) Mode::lissajousRose)  hint = "DRAG TO WARP";
     else if (mode == (int) Mode::gravityNebula)  hint = "HOLD TO ATTRACT";
 
-    if (hint != nullptr)
+    if (hint != nullptr && ! isThemeExclusive())
         PinkXP::drawCachedText (g, hint, juce::Rectangle<int> (canvas.getRight() - 118, canvas.getBottom() - 21, 106, 13),
                                 juce::Justification::centredRight, 7.5f, juce::Font::plain, ink.withMultipliedAlpha (0.82f), true);
 }
@@ -2445,12 +2566,12 @@ void VisualStageModule::mouseDown (const juce::MouseEvent& e)
     if (! canvas.contains (e.getPosition()))
         return;
 
-    if (mode == (int) Mode::wireframe3D || mode == (int) Mode::lissajousRose)
+    if (interactionMode() == (int) Mode::wireframe3D || interactionMode() == (int) Mode::lissajousRose)
     {
         draggingInteractive = true;
         lastDragPos = e.getPosition();
     }
-    else if (mode == (int) Mode::gravityNebula)
+    else if (interactionMode() == (int) Mode::gravityNebula)
     {
         draggingInteractive = true;
         attractorNorm = {
@@ -2469,7 +2590,7 @@ void VisualStageModule::mouseDrag (const juce::MouseEvent& e)
         ModulePanel::mouseDrag (e);
         return;
     }
-    if (draggingInteractive && mode == (int) Mode::wireframe3D)
+    if (draggingInteractive && interactionMode() == (int) Mode::wireframe3D)
     {
         const auto d = e.getPosition() - lastDragPos;
         lastDragPos = e.getPosition();
@@ -2479,7 +2600,7 @@ void VisualStageModule::mouseDrag (const juce::MouseEvent& e)
         velX  = juce::jlimit (-6.0f, 6.0f, (float) d.y * 0.14f);
         return;
     }
-    if (draggingInteractive && mode == (int) Mode::lissajousRose)
+    if (draggingInteractive && interactionMode() == (int) Mode::lissajousRose)
     {
         const auto d = e.getPosition() - lastDragPos;
         lastDragPos = e.getPosition();
@@ -2487,7 +2608,7 @@ void VisualStageModule::mouseDrag (const juce::MouseEvent& e)
         roseWarpY = juce::jlimit (-1.5f, 1.5f, roseWarpY + (float) d.y * 0.012f);
         return;
     }
-    if (draggingInteractive && mode == (int) Mode::gravityNebula)
+    if (draggingInteractive && interactionMode() == (int) Mode::gravityNebula)
     {
         const auto canvas = canvasBounds();
         attractorNorm = {
@@ -2518,7 +2639,7 @@ bool VisualStageModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) cons
     if (! canvas.contains (panelPos))
         return false;
 
-    out.kind = 1 + juce::jlimit (0, 7, mode);
+    out.kind = 1 + juce::jlimit (0, 7, interactionMode());
     out.rect = canvas.toFloat();
     out.pos  = panelPos.toFloat();
     return true;
@@ -2537,9 +2658,9 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 
     int symmetryCount = 0;
     const int fIdx = juce::jlimit (0, 2, foldsIdx);
-    if (mode == (int) Mode::lissajousRose)     symmetryCount = kRosePetalChoices[fIdx];
-    else if (mode == (int) Mode::vortexTunnel) symmetryCount = kTunnelSideChoices[fIdx];
-    else if (mode == (int) Mode::prismKaleido) symmetryCount = kKaleidoFoldChoices[fIdx];
+    if (interactionMode() == (int) Mode::lissajousRose)     symmetryCount = kRosePetalChoices[fIdx];
+    else if (interactionMode() == (int) Mode::vortexTunnel) symmetryCount = kTunnelSideChoices[fIdx];
+    else if (interactionMode() == (int) Mode::prismKaleido) symmetryCount = kKaleidoFoldChoices[fIdx];
 
     juce::Component::SafePointer<VisualStageModule> safe (this);
     auto isDragging = [safe]() -> bool
@@ -2548,7 +2669,7 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     };
 
     ctx.addModuleActorCapped (
-        makePolarRadarToyActor (hit.pos, canvas, mode, symmetryCount, std::move (isDragging)), 6);
+        makePolarRadarToyActor (hit.pos, canvas, interactionMode(), symmetryCount, std::move (isDragging)), 6);
 
     // Subtle real-time visual feedback coupled to the active visualizer
     const auto clip = canvas.toFloat();
@@ -2560,7 +2681,7 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     const float clickR = std::hypot (dx, dy);
     bool touchedVisual = false;
 
-    if (mode == (int) Mode::orbitalRing)
+    if (interactionMode() == (int) Mode::orbitalRing)
     {
         const float baseR = maxR * 0.40f;
         const float rNorm = juce::jlimit (0.02f, 0.85f, (clickR - baseR) / juce::jmax (1.0f, maxR - baseR));
@@ -2568,7 +2689,7 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         nextShockwave = (nextShockwave + 1) % kMaxShockwaves;
         touchedVisual = true;
     }
-    else if (mode == (int) Mode::sonicSonar && ! sonarGrid.empty())
+    else if (interactionMode() == (int) Mode::sonicSonar && ! sonarGrid.empty())
     {
         const float innerR = maxR * 0.12f;
         const float rNorm = juce::jlimit (0.0f, 0.999f, (clickR - innerR) / juce::jmax (1.0f, maxR - innerR));
@@ -2591,7 +2712,7 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         if (rIdx + 1 < kSonarRings) boostCell (slot, rIdx + 1, 0.50f);
         touchedVisual = true;
     }
-    else if (mode == (int) Mode::vortexTunnel)
+    else if (interactionMode() == (int) Mode::vortexTunnel)
     {
         const int activeRings = tunnelActiveRingsFor (barCountIdx);
         int bestIdx = 0;
@@ -2606,7 +2727,7 @@ void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         tunnelRings[(size_t) bestIdx].kick = juce::jmin (1.0f, tunnelRings[(size_t) bestIdx].kick + 0.60f);
         touchedVisual = true;
     }
-    else if (mode == (int) Mode::gravityNebula)
+    else if (interactionMode() == (int) Mode::gravityNebula)
     {
         const int nBars   = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
         const int activeN = juce::jlimit (36, kMaxParticles, nBars);
@@ -2652,13 +2773,13 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                                      { "Icosahedron", "4D Hypercube", "Cyber Torus", "Octa-Core" },
                                      y2k::help::make ("3D geometry", "Select the 3D/4D wireframe polyhedron. Drag canvas to orbit!"))
                        .in ("Visual")
-                       .when ([this] { return mode == (int) Mode::wireframe3D; }));
+                       .when ([this] { return ! isThemeExclusive() && mode == (int) Mode::wireframe3D; }));
 
     out.push_back (ParamDef::choice ("polar_mirror", "Symmetry",
                                      { "Mirrored", "Full 360", "Stereo L|R" },
                                      y2k::help::make ("Symmetry", "How spectrum bars wrap around the orbital ring."))
                        .in ("Visual")
-                       .when ([this] { return mode == (int) Mode::orbitalRing; }));
+                       .when ([this] { return ! isThemeExclusive() && mode == (int) Mode::orbitalRing; }));
 
     out.push_back (ParamDef::choice ("polar_folds", "Symmetry folds",
                                      { "Low", "Medium", "High" },
@@ -2666,6 +2787,7 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                        .in ("Visual")
                        .when ([this]
                        {
+                           if (isThemeExclusive()) return false;
                            return mode == (int) Mode::lissajousRose
                                || mode == (int) Mode::vortexTunnel
                                || mode == (int) Mode::prismKaleido;

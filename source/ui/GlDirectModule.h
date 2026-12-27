@@ -140,6 +140,7 @@ public:
     bool isGlHostAvailable() const noexcept { return glHostAvailable_.load (std::memory_order_acquire); }
 
     // 切换宿主 GL 上下文（停靠 ↔ 脱离 / 恢复 GL）后强制立即重建一帧快照
+    void themeExclusiveChanged() override { forceRebuildGlSnapshot(); requestGlFrameOnly(); }
     void forceRebuildGlSnapshot()
     {
         lastGlCanvasW_ = 0;

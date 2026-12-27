@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/MillenniumReadout.h"
@@ -118,7 +119,8 @@ juce::ValueTree DynamicsModule::saveModuleSpecificState() const
     s.setProperty ("itemHist",    items.hist,    nullptr);
     s.setProperty ("style",       (int) readoutStyle, nullptr);
     const bool customFloor = std::any_of (bandFloors.begin(),bandFloors.end(),[] (float v) { return v != -60.f; });
-    if (bands || bandSpan != 4 || customFloor || bandLowHz != 200.f || bandHighHz != 2000.f || !bandSlow || !bandGrid)
+    if (readoutStyle == ReadoutStyle::bandEnergy || bandSpan != 4 || customFloor
+        || bandLowHz != 200.f || bandHighHz != 2000.f || !bandSlow || !bandGrid)
     {
         s.setProperty ("bandSpan", bandSpan, nullptr);
         // Older builds can only show one floor. Use the low row for that fallback.
@@ -403,10 +405,21 @@ float DynamicsModule::drRowValue (int row) const noexcept
 // ----------------------------------------------------------
 // 三频动态只在启用时订阅连续双声道环形缓冲区。
 // ----------------------------------------------------------
+void DynamicsModule::themeExclusiveChanged()
+{
+    // Keep the saved ordinary choice. Only the active view owns a three-band
+    // analyser, so the drawer, frame updates, hover and toys all switch together.
+    switchStyle (readoutStyle);
+    hoverActive = false;
+    settledSilentKey_ = 0;
+    invalidateStaticLayer();
+}
+
 void DynamicsModule::switchStyle (ReadoutStyle style)
 {
-    if (style == readoutStyle) return;
-    if (style == ReadoutStyle::bandEnergy)
+    const bool useBands = ! isThemeExclusive() && style == ReadoutStyle::bandEnergy;
+    if (style == readoutStyle && useBands == (bands != nullptr)) return;
+    if (useBands)
     {
         bands = std::make_unique<BandState>();
         // Spectrum owns the continuous stereo PCM ring. The oscilloscope window
@@ -489,7 +502,8 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     smoothedCrest   = smoothNum(smoothedCrest,   s.crest,        0.3f);
 
     // 带进度条读数样式的闪白 / 心跳（数值刚变化时闪一下）
-    if (readoutStyle == ReadoutStyle::barReadout && items.drCount() > 0)
+    const bool animateDrBars = ! isThemeExclusive() && readoutStyle == ReadoutStyle::barReadout && items.drCount() > 0;
+    if (animateDrBars)
     {
         const float th = juce::jmax (0.05f, dtSec * y2k::pacing::kRefHz);
         for (int r = 0; r < numDrRows; ++r)
@@ -529,7 +543,7 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                          && (! items.rms  || (bRmsL.smoothed  <= -143.5f && bRmsR.smoothed  <= -143.5f
                                            && bRmsL.peakHold  <= -143.5f && bRmsR.peakHold  <= -143.5f));
     const bool drSilent = (smoothedShortDR < 0.04f && smoothedIntegDR < 0.04f && smoothedCrest < 0.04f)
-                       && (flash[0] <= 0.0f && flash[1] <= 0.0f && flash[2] <= 0.0f);
+                       && (! animateDrBars || (flash[0] <= 0.0f && flash[1] <= 0.0f && flash[2] <= 0.0f));
     const bool histSilent = (! items.hist) || (silentCrestRun_ >= crestHistLen);
     if (barsSilent && drSilent && histSilent && ! hoverActive)
     {
@@ -730,7 +744,17 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
             if (n <= 0 || areaDr.isEmpty())
                 return;
             juce::Rectangle<int> cell = areaDr;
-            if (readoutStyle == ReadoutStyle::barReadout)
+            if (isThemeExclusive())
+            {
+                auto remaining = areaDr;
+                for (int left = n; left > 0; --left)
+                {
+                    cell = remaining.removeFromTop (remaining.getHeight() / left);
+                    if (cell.contains (hit.pos.toInt())) break;
+                }
+                cell = cell.reduced (1);
+            }
+            else if (readoutStyle == ReadoutStyle::barReadout)
             {
                 auto a = areaDr;
                 const int h = juce::jmax (44, a.getHeight() / n - 3);
@@ -1326,7 +1350,7 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     if (bands) { drawBands (g,content); return; }
     const bool chromaKey = PinkXP::isChromaKeySkin();
     bool hasStatic = false;
-    if (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
+    if (! isThemeExclusive() && ! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
     {
         const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
         const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
@@ -1367,7 +1391,31 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     }
 
     drawMeterGroup(g, areaMeters, hasStatic);
-    if (readoutStyle == ReadoutStyle::barReadout) drawDrReadouts (g, areaDr);
+    if (isThemeExclusive() && ! areaDr.isEmpty())
+    {
+        auto group = areaDr;
+        const char* names[] = { "DR SHORT", "DR INTEG", "CREST" };
+        int left = items.drCount();
+        for (int i=0; i<numDrRows; ++i)
+        {
+            if (! drRowEnabled (i)) continue;
+            auto row = group.removeFromTop (group.getHeight()/left--).reduced(1);
+            const auto v = drRowValue(i);
+            const auto ink = y2k::exclusive::pigment(dbToColour(-18.f, i==1).withAlpha(1.f),4.8f);
+            const int d=juce::jmin(row.getHeight(),row.getWidth()/2);
+            if(d>12) y2k::exclusive::dial (g,row.removeFromLeft(d).toFloat(),v/24.f,ink);
+            if (row.getWidth()>30 && row.getHeight()>=20)
+            {
+                g.setColour(PinkXP::readableInkOn(PinkXP::content));
+                g.setFont(PinkXP::getAxisFont(11.f,juce::Font::bold));
+                g.drawFittedText(names[i],row.removeFromTop(juce::jmin(16,row.getHeight()/3)),juce::Justification::centred,1);
+            }
+            g.setColour(PinkXP::readableInkOn(PinkXP::content));
+            g.setFont(PinkXP::instrumentFont(juce::jlimit(8.f,30.f,(float)row.getHeight()*.78f)));
+            g.drawFittedText(juce::String(v,1)+" dB",row,juce::Justification::centred,1,.54f);
+        }
+    }
+    else if (readoutStyle == ReadoutStyle::barReadout) drawDrReadouts (g, areaDr);
     else                                          drawDrBigDigits (g, areaDr, hasStatic);
     drawCrestBand (g, areaCrest, hasStatic);
 
@@ -1477,6 +1525,22 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
     const int rows    = juce::jmax(1, (inner.getHeight() + cellGap) / step);
 
     const float norm = dbToNorm(bar.smoothed);
+    if (isThemeExclusive())
+    {
+        juce::Graphics::ScopedSaveState state(g);
+        g.reduceClipRegion(inner);
+        g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi)
+            .translated((float)inner.getX(), (float)inner.getBottom()));
+        const float width=(float)inner.getHeight(), height=(float)inner.getWidth();
+        const auto ink = y2k::exclusive::pigment(dbToColour(bar.smoothed, isRmsBar).withAlpha (1.f), 4.5f);
+        y2k::exclusive::strip (g,{0,0,width,height},norm,ink,false);
+        if(showPeakHold && bar.peakHold > barFloorDb)
+        {
+            g.setColour(PinkXP::readableInkOn(PinkXP::content));
+            g.fillRect(width*dbToNorm(bar.peakHold)-1.f,0.f,2.f,height);
+        }
+        return;
+    }
     const int litRows = (int) std::round(norm * rows);
 
     if (hasStaticLayer || tokens.isChromaKey)

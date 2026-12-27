@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/modules/UtilityModule.h"
 
 #include "source/i18n/Localisation.h"
@@ -202,6 +203,17 @@ void UtilityModule::syncBackdropMode()
     }
     if (auto* cache = getCachedComponentImage())
         cache->invalidateAll();
+}
+
+void UtilityModule::themeExclusiveChanged()
+{
+    // Keep the live editor, caret, current stopwatch and undo buffer.
+    if (view != nullptr)
+    {
+        view->resized();
+        view->repaint();
+    }
+    invalidateSurfaceCacheAndRepaint();
 }
 
 void UtilityModule::lookAndFeelChanged()

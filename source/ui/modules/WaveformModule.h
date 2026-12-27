@@ -215,6 +215,7 @@ private:
     // ---- 增量环形像素缓冲（GL / 浮窗软绘统一数据源，O(新增列数)）----
     void ensureRingSurface (int innerW, int innerH);
     void invalidateRingVisuals();
+    void themeExclusiveChanged() override { invalidateRingVisuals(); forceRebuildGlSnapshot(); }
     void rasterizeColumnSlot (int slot);
     void rasterizeAllRingColumns();
     void updateRingAfterDrain (int drainedCount);

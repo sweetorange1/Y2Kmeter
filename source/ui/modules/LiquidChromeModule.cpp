@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/LiquidChromeModule.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
@@ -187,16 +188,17 @@ struct Shape
     bool rotated = false;
     float scale = 1, mx = 0, my = 0;
     void layout (int w, int h, const Motion& m, int drops, float zoom, float stretch,
-                 int mode = 0, int petals = 6, float angle = -.30f)
+                 int mode = 0, int petals = 6, float angle = -.30f, int sculpture = -1)
     {
-        const bool vertical = mode != 4 && h > w*1.18f;
+        const bool vertical = (sculpture >= 0 || mode != 4) && h > w*1.18f;
         rotated = vertical;
         const float ratio = vertical ? (float)h/w : (float)w/h;
         const float narrow = sat ((1.95f-ratio)*1.18f);
         const float majorRadii[] { (drops > 0 ? 1.69f : 1.37f) - narrow*(drops > 0 ? .22f : .16f),
                                   1.22f,1.07f,.96f,.78f,1.23f };
         const float minorRadii[] { .91f+.04f*narrow, .865f, .91f, .91f, .90f, .81f };
-        const float major = majorRadii[mode], minor = minorRadii[mode];
+        const float major = sculpture < 0 ? majorRadii[mode] : 1.19f;
+        const float minor = sculpture < 0 ? minorRadii[mode] : .92f;
         scale = zoom*.5f * std::min ((vertical ? h : w)/major, (vertical ? w : h)/minor);
         mx = w*.5f + .043f*m.pan*scale;
         my = h*.5f;
@@ -205,7 +207,7 @@ struct Shape
         ringStart = ringEnd = -1;
         auto add = [&] (float x, float y, float radius, float sx = 1, float sy = 1)
         {
-            if (mode == 0) x *= 1-.125f*narrow;
+            if (sculpture < 0 && mode == 0) x *= 1-.125f*narrow;
             balls[(size_t) count++] = vertical ? Sphere { -y,x,radius*sy,radius*sx,radius }
                                                : Sphere { x,y,radius*sx,radius*sy,radius };
         };
@@ -214,6 +216,185 @@ struct Shape
         const float sway = std::sin (t)*drift;
         const float shift = .082f*sway;
         const float spread = stretch*(.14f*b+.14f*a);
+        if (sculpture >= 0)
+        {
+            // A different implicit surface for each style. Up to 40 kernels
+            // form the main body, with seven spare for the user's droplets.
+            // Same field for drag hit-testing, normals, refraction and export.
+            const float puff = .031f*b + .008f*m.sparkle;
+            const float wave = .045f*sway;
+            auto loop = [&] (int n, auto stamp)
+            {
+                for (int i=0;i<n;++i)
+                {
+                    const float p = tau*i/n;
+                    stamp (p, std::cos (p), std::sin (p));
+                }
+            };
+            switch (sculpture)
+            {
+                case 0: // 8-bit invader
+                    for (int i=-3;i<=3;++i)
+                    {
+                        const int j = std::abs(i);
+                        add (.245f*i,.11f,.15f+puff,1.f,1.07f);
+                        if (j<3 && j!=1) add (.245f*i,-.145f,.16f);
+                        if (j<3) add (.245f*i,-.375f,.153f);
+                        if (j==1 || j==3) add (.245f*i,.35f+wave,.133f);
+                        if (j==2) add (.245f*i,-.59f-shift,.104f);
+                    }
+                    break;
+                case 1: // Desktop pointer
+                    for (int j=0;j<6;++j)
+                    {
+                        add (-.13f*j, .35f-.18f*j, .195f+puff, 1.05f,1.08f);
+                        if (j<5) add (.49f-.25f*j, -.09f-.105f*j, .17f);
+                    }
+                    add (-.25f,-.09f,.34f+puff);
+                    add (.21f,.23f+wave,.21f);
+                    add (.39f,.48f+wave,.21f+puff);
+                    add (.74f,-.40f-shift,.114f+puff);
+                    break;
+                case 2: // Four waving panes
+                    for (int side:{-1,1}) for (int row:{-1,1})
+                        add (side*(.44f+.05f*b) - row*.079f,row*.31f+side*(.073f+wave),
+                             .275f+puff,1.34f, .93f);
+                    break;
+                case 3: // Four-point chrome flare
+                    add (0,0,.36f + puff);
+                    for (int side:{-1,1})
+                        for (int j=0;j<5;++j)
+                        {
+                            float r = .204f-j*.03f+puff*.65f;
+                            add (side*(.285f+j*.16f+spread*.16f),wave,r,1.38f,.94f);
+                            add (-wave,side*(.25f+j*.114f+spread*.11f),r,.82f,1.22f);
+                        }
+                    break;
+                case 4: // Infinity, channel levels pull the lobes apart
+                    loop (34,[&](float,float c,float d)
+                    {
+                        add ((.78f+.12f*(c>0 ? m.right : m.left))*c, .88f*c*d + wave*c, .145f+puff);
+                    });
+                    break;
+                case 5: // Minimal hanging mobile
+                    add (-.52f,-.15f+shift,.42f+puff);
+                    add (.31f,.19f-wave,.51f-puff);
+                    add (.67f,-.49f-shift,.16f+puff);
+                    add (-.80f,.42f,.109f);
+                    break;
+                case 6: // Droplet breaking through an elliptical ripple
+                    add (wave,-.175f+shift,.355f+puff);
+                    add (wave,-.50f+shift,.17f);
+                    add (0,-.66f+shift,.092f);
+                    loop (28,[&](float,float c,float d)
+                    {
+                        add ((.87f+.20f*spread)*c, .385f + .23f*d, .109f+puff*.45f,1.28f,.83f);
+                    });
+                    break;
+                case 7: // Crossed orbital paths
+                    for (int s:{-1,1}) loop (20,[&](float,float c,float d)
+                    {
+                        add (.74f*c, .265f*d+s*(.48f+wave)*c,.11f+puff);
+                    });
+                    break;
+                case 8: // Phosphor sweep
+                    for (int i=0;i<27;++i)
+                    {
+                        const float x = (i-13)/13.f;
+                        const float y = (.45f+.11f*b)*std::sin (x*6.4f+wave*6);
+                        add (x,y,.102f+puff,1.f,1.24f);
+                    }
+                    break;
+                case 9: // MD, cut-corner cartridge
+                    for (int s:{-1,1}) for (int j=-4;j<=4;++j)
+                    {
+                        if (!(s<0 && j==4)) add (.179f*j,s*.54f+wave,.146f+puff);
+                        if (std::abs (j)<3) add (.72f*s,.19f*j,.151f+puff);
+                    }
+                    add (.53f,-.34f+wave,.196f);
+                    add (0,0,.254f+puff);
+                    break;
+                case 10: // VCD hub and read head
+                    loop (24,[&](float,float c,float d)
+                    {
+                        add (-.16f+.57f*c, .515f*d,.168f+puff);
+                    });
+                    add (-.16f,0,.15f+puff*.55f);
+                    for (int i=0;i<6;i++)
+                        add (.415f+.1f*i,.39f-.126f*i+shift,.126f);
+                    break;
+                case 11: // Leaping dolphin, dorsal fin and two tail lobes
+                    add (-.40f,-.205f+shift,.318f+puff,1.31f,.95f);
+                    add (-.011f,-.285f+shift,.28f+puff,1.45f,1.f);
+                    add (.31f,-.176f+shift,.235f+puff);
+                    add (.544f,.015f,.162f+puff);
+                    add (.65f,.206f-wave,.112f+puff,1.f,1.36f);
+                    add (.785f,.445f-shift,.118f,1.74f,.88f);
+                    add (.521f,.475f-shift,.119f,1.51f,.9f);
+                    add (-.84f,-.04f+shift,.139f,1.47f,.80f);
+                    add (-.082f,-.56f+shift,.155f);
+                    add (.034f,-.693f+shift,.095f);
+                    add (-.18f,.072f+shift,.124f);
+                    add (-.11f,.184f+shift,.099f);
+                    break;
+                case 12: // Purikura, inflated heart
+                    for (int s:{-1,1})
+                    {
+                        add (s*(.338f+wave),-.254f,.432f+puff);
+                        add (s*.24f,.07f,.376f+puff);
+                        add (s*.124f,.348f,.263f);
+                    }
+                    add (0,.56f,.15f+puff);
+                    break;
+                case 13: // B1 bank of sliding faders
+                    for (int i=-3;i<=3;i++)
+                    {
+                        const float x = i*.3f;
+                        const float move = std::sin (t*1.3f+i*2.11f);
+                        add (x,.08f+move*.165f,.11f+puff*.5f,1.f,3.2f+move+spread);
+                        add (x,-.53f+move*.115f,.092f+puff);
+                    }
+                    break;
+                case 14: // Hinged clamshell, centre pivot
+                    for (int s:{-1,1})
+                    {
+                        for (int j=-2;j<=2;++j)
+                            add (.255f*j,.405f*s+.043f*j*(s+wave),.19f+puff,1.1f,1.47f);
+                    }
+                    add (0,0,.113f,3.89f,.94f);
+                    break;
+                case 15: // Bubbles coalescing on a strong beat
+                    for (int i=0;i<10;i++)
+                    {
+                        const float p = tau*i/10.f;
+                        const float r = .135f+.117f*(.5f+.5f*std::sin (p*3.f)) + puff;
+                        add (.786f*std::cos (p),(.529f-.08f*b)*std::sin(p)+wave,r);
+                    }
+                    add (0,0,.354f+puff);
+                    break;
+                case 16: // Handheld camcorder and lens hood
+                    for (int j=-1;j<=1;++j)
+                        add (-.31f+.304f*j,wave,.269f+puff,1.10f,1.56f);
+                    add (-.44f,-.49f+wave,.17f,1.85f,.84f);
+                    for (int j=0;j<4;++j)
+                        add (.36f+.16f*j,0,.108f+puff,1.f,1.35f+.78f*j);
+                    break;
+                default: // Three chrome shift slashes
+                    for (int j=-1;j<=1;++j) for (int i=-3;i<=3;++i)
+                        add (.552f*j-.086f*i,.164f*i+.05f*j*drift,.162f+puff,1.07f,1.f);
+                    break;
+            }
+            firstDrop = count;
+            for (int j=0;j<count;j++)
+                if (balls[(size_t)j].ry > balls[(size_t)hero].ry) hero = j;
+            const float edgeX = std::min (1.55f,.5f*(vertical ? h : w)/scale-.065f);
+            for (int j=0;j<drops;++j)
+            {
+                float x = (j%2 ? 1.f : -1.f)*edgeX*(.87f+.075f*std::sin (t+j));
+                add (x,.64f*std::cos (j*2.39996f+t*.33f),.042f+.011f*std::cos (j*4.f));
+            }
+            return;
+        }
         if (mode != 0)
         {
             const float breath = .035f*drift*std::cos (t*2);
@@ -934,7 +1115,7 @@ struct LiquidChromeModule::Scene
     bool stars = true, glints = true;
     bool transparent = false, dirty = true, reservedClick = false;
     float elapsed = 1;
-    int cachedFinish = -1, cachedMap = -1;
+    int cachedFinish = -1, cachedMap = -1, sculpture = -1;
     juce::uint32 appearance = 0;
 
     void rasterise (int width, int height, int activeDrops)
@@ -944,7 +1125,7 @@ struct LiquidChromeModule::Scene
             image = juce::Image (juce::Image::ARGB, width, height, false, juce::SoftwareImageType());
         if (! image.isValid()) return;
         shown = motion;
-        shape.layout (width,height,shown,activeDrops,zoom,stretch,mode,petals,angle*tau/360.f);
+        shape.layout (width,height,shown,activeDrops,zoom,stretch,mode,petals,angle*tau/360.f,sculpture);
         juce::Image::BitmapData raw (image,juce::Image::BitmapData::writeOnly);
         auto* pixels = raw.data;
         const auto stride = raw.lineStride;
@@ -1066,7 +1247,7 @@ void LiquidChromeModule::startRipple (juce::Point<float> pos, bool held)
         auto canvas = getContentBounds().reduced (PinkXP::shouldHideModuleBackplate() ? 0 : 2);
         if (canvas.isEmpty()) return;
         s.shape.layout (canvas.getWidth(),canvas.getHeight(),s.motion,s.droplets,s.zoom,s.stretch,
-                        s.mode,s.petals,s.angle*liquid_chrome::tau/360.f);
+                        s.mode,s.petals,s.angle*liquid_chrome::tau/360.f, isThemeExclusive() ? y2k::exclusive::index() : -1);
     }
     auto& g = s.gesture;
     g = {};
@@ -1127,7 +1308,7 @@ void LiquidChromeModule::advanceVisual (float dt)
     auto& s = *scene;
     const auto& d = drive();
     s.elapsed += dt;
-    const bool channels = s.mode == 1 && (s.motion.left != d.left.level || s.motion.right != d.right.level);
+    const bool channels = (s.mode == 1 || isThemeExclusive()) && (s.motion.left != d.left.level || s.motion.right != d.right.level);
     s.motion.left = d.left.level; s.motion.right = d.right.level;
     const bool moved = s.motion.tick (dt,d.low*s.bass,d.mid,d.high,d.hit*s.bass,d.balance,d.level,s.speed,s.damping);
     const bool disturbed = s.gesture.tick (dt,s.damping);
@@ -1141,12 +1322,19 @@ void LiquidChromeModule::advanceVisual (float dt)
     }
 }
 
+void LiquidChromeModule::themeExclusiveChanged()
+{
+    scene->dirty = true;
+}
+
 void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
 {
     if (area.getWidth() < 5 || area.getHeight() < 5) return;
     juce::Graphics::ScopedSaveState scope (g);
     if (! g.reduceClipRegion (area)) return;
     auto& s = *scene;
+    const int sculpture = isThemeExclusive() ? y2k::exclusive::index() : -1;
+    if (s.sculpture != sculpture) { s.sculpture = sculpture; s.dirty = true; }
     const auto generation = PinkXP::getAppearanceGeneration();
     if (s.appearance != generation || s.cachedMap != s.colourMap || s.cachedFinish != s.finish)
     {
@@ -1215,9 +1403,9 @@ void LiquidChromeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (D::choice ("colorMap","Color map",y2k::palette::standardVizLabels(),
                               "Recolour the studio lights, shadows and reflected highlights.").in ("Style"));
     out.push_back (D::slider ("lcPetals","Petal count",4,10,1)
-                        .in ("Style").when ([this] { return scene->mode == 3; }));
+                        .in ("Style").when ([this] { return ! isThemeExclusive() && scene->mode == 3; }));
     out.push_back (D::slider ("lcInclination","Ring tilt",-25,25,1,"deg")
-                        .in ("Style").when ([this] { return scene->mode == 2 || scene->mode == 5; }));
+                        .in ("Style").when ([this] { return ! isThemeExclusive() && (scene->mode == 2 || scene->mode == 5); }));
     out.push_back (D::slider ("lcScale","Body size",.65,1.08,.01,"x").in ("Display"));
     out.push_back (D::slider ("lcDrops","Suspended droplets",0,7,1,"",
                               "Narrow panels hide the small droplets automatically.").in ("Display"));

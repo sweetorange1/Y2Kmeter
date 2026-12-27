@@ -294,6 +294,11 @@ public:
     juce::Colour moduleAccent (juce::Colour themeColour, float t = 0.7f) const;
     void addAccentMenu (juce::PopupMenu&);
     ModuleType   getModuleType() const noexcept { return moduleType; }
+    // The final entry of the primary style selector. The original enum remains
+    // unchanged so old layouts and the rest of the parameter set keep their meaning.
+    bool isThemeExclusive() const noexcept { return themeExclusive_; }
+    void setThemeExclusive (bool enabled);
+    virtual void themeExclusiveChanged() {}
     juce::String getModuleId()   const noexcept { return moduleId; }
     void setModuleId(const juce::String& id) { moduleId = id; }
 
@@ -779,6 +784,7 @@ private:
 
     bool usesAccentPalette() const noexcept;
     int accentPaletteIndex_ = 0;
+    bool themeExclusive_ = false;
     ModuleType   moduleType;
     juce::String moduleId;
 

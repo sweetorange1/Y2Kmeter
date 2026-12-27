@@ -156,6 +156,7 @@ private:
     void ensureHistory (int newLength);
     void pushCommittedRow (const std::vector<float>& mags);
     void pushFrame (const juce::Array<float>& mags);
+    void themeExclusiveChanged() override;
     int  targetRowsForStyle() const noexcept;
     juce::Colour sampleDepthColour (uint8_t ci, float depthFrac) const noexcept;
 

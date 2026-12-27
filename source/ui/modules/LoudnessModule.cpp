@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -139,10 +140,10 @@ void LoudnessModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Scale"));
     out.push_back (ParamDef::toggle ("peakHold", "Peak hold",
         "Show the slowly falling peak-hold marker on each LED bar.")
-        .in ("Scale").when ([this] { return style == Style::ledBars; }));
+        .in ("Scale").when ([this] { return ! isThemeExclusive() && style == Style::ledBars; }));
     out.push_back (ParamDef::slider ("peakHoldSec", "Peak hold time", 0.5, 5.0, 0.5, " s",
         "How long the peak marker stays before falling.")
-        .in ("Scale").when ([this] { return style == Style::ledBars && showPeakHold; }));
+        .in ("Scale").when ([this] { return ! isThemeExclusive() && style == Style::ledBars && showPeakHold; }));
 }
 
 double LoudnessModule::getParamValue (const juce::String& id) const
@@ -265,7 +266,7 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float dt = frame.dtSec;
     const auto& snap = frame.loudness;
 
-    if (style == Style::ledBars)
+    if (! isThemeExclusive() && style == Style::ledBars)
     {
         const float deltaMs = dt * 1000.0f;
         const float holdMs  = peakHoldSec * 1000.0f;
@@ -336,7 +337,7 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if ((frame.tickCount & 1ull) != 0)
         return;
 
-    if (style == Style::ledBars)
+    if (! isThemeExclusive() && style == Style::ledBars)
     {
         bool allSettledFloor = true;
         for (const auto& s : slots)
@@ -704,7 +705,7 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
 // ==========================================================
 bool LoudnessModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
-    if (style == Style::ledBars)
+    if (! isThemeExclusive() && style == Style::ledBars)
     {
         for (int i = 0; i < (int) barAreas.size(); ++i)
         {
@@ -734,7 +735,7 @@ bool LoudnessModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
 void LoudnessModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
-    if (style == Style::ledBars)
+    if (! isThemeExclusive() && style == Style::ledBars)
     {
         if (slots.empty()) return;
         const int i = juce::jlimit (0, (int) slots.size() - 1, hit.kind);
@@ -785,7 +786,7 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
     readoutRects.clear();
 
-    if (style == Style::ledBars)
+    if (! isThemeExclusive() && style == Style::ledBars)
     {
         const int previousWidth = barAreas.empty() ? 0 : barAreas.front().getWidth();
         computeBarGeometry (contentBounds, barAreas, areaScale);
@@ -828,12 +829,12 @@ void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
         g.setColour (PinkXP::chromaKeyGreen());
         g.fillRect (contentBounds);
     }
-    else if (style != Style::ledBars && ! PinkXP::shouldHideModuleBackplate())
+    else if ((isThemeExclusive() || style != Style::ledBars) && ! PinkXP::shouldHideModuleBackplate())
     {
         PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
-    if (style == Style::ledBars) paintLedBars (g, contentBounds);
+    if (! isThemeExclusive() && style == Style::ledBars) paintLedBars (g, contentBounds);
     else                         paintReadouts (g, contentBounds);
 }
 
@@ -850,6 +851,48 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
         const float v = rdValue[r];
         const float tNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (v, floorDb, 0.0f, 0.0f, 1.0f));
         const bool compact = rr.second.getHeight() < 44;
+        if (isThemeExclusive())
+        {
+            auto card = rr.second;
+            if (card.isEmpty()) continue;
+            const auto ink = PinkXP::readableInkOn (PinkXP::content);
+            const auto signal = y2k::exclusive::pigment (y2k::palette::levelMeterAccentCap (colorMode,
+                r == rTp && v >= 0.f ? PinkXP::danger : (slot % 2 ? PinkXP::accent2 : PinkXP::chartAnchor)));
+            const int h = card.getHeight(), w = card.getWidth();
+            auto name = card.removeFromLeft (juce::jlimit (20, 76, w / 5));
+            auto amount = card.removeFromRight (juce::jmin (card.getWidth(), juce::jlimit (27, 102, w/4)));
+            g.setColour (ink);
+            g.setFont (PinkXP::getAxisFont (juce::jlimit (7.f, 14.f, h*.45f), juce::Font::bold));
+            g.drawFittedText (y2k::tr (titles[r]), name, juce::Justification::centredLeft, 1,.52f);
+            const auto readout = !std::isfinite(v) || v<=-140.f ? juce::String ("--") : juce::String(v,1);
+            g.setColour (r==rTp && v>=0 ? PinkXP::danger : ink);
+            g.setFont (PinkXP::instrumentFont (juce::jlimit (8.f,23.f,h*.59f)));
+            g.drawFittedText (readout + (w>=360 ? juce::String(" ")+units[r] : ""), amount, juce::Justification::centredRight,1,.55f);
+            auto track=card.reduced (3,juce::jmax(1,h/5));
+            y2k::exclusive::strip (g,track.toFloat(),tNorm,signal,false);
+            if (track.getWidth()>90 && h>=30 && !PinkXP::shouldHideModuleGuides())
+            {
+                for(int db=0;db>=floorDb;db-=3)
+                {
+                    const int x=track.getX()+juce::roundToInt((1.f-db/floorDb)*track.getWidth());
+                    g.setColour(ink.withAlpha(db%12?.35f:.81f));
+                    g.fillRect(x,track.getBottom()+1,1,db%12?2:4);
+                }
+            }
+            if (tNorm>0.f && h>=22)
+            {
+                const float travel = track.getX()+track.getWidth()*tNorm;
+                const auto marker = signal.interpolatedWith(ink,.43f);
+                y2k::exclusive::head(g,{travel,(float)track.getY()},juce::jmin(6.f,h*.18f),marker,2.f*tNorm);
+            }
+            if (r<=rI && tgt>=floorDb && tgt<=0 && !PinkXP::shouldHideModuleGuides())
+            {
+                g.setColour (ink);
+                g.fillRect (track.getX()+juce::roundToInt ((1.f-tgt/floorDb)*track.getWidth()),card.getY(),2,h);
+            }
+            ++slot;
+            continue;
+        }
         if (compact)
         {
             // Keep every enabled metric visible, even when another full card

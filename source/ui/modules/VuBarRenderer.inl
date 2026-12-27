@@ -1206,7 +1206,7 @@ namespace vuBarDetail
 
 // Keep the ballistics, range, peak-hold switch and channel selection of the
 // original meter. The paper, ruler and empty cells live on its static plate.
-void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> area, RenderPass pass) const
+void VuMeterModule::drawExclusiveBar (juce::Graphics& g, juce::Rectangle<int> area, RenderPass pass) const
 {
     using Id = PinkXP::SkinId;
     using Box = juce::Rectangle<int>;
@@ -1221,7 +1221,8 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     const bool theme = colorMap_ == ColorMap::theme;
     const bool stereo = isStereoMode();
     const int rows = stereo ? 2 : 1;
-    const bool blocks = barDialStyle_ == BarDialStyle::ledBlocks;
+    const int style = y2k::exclusive::index();
+    const bool blocks = exclusiveVuBlocks_;
     const int w = area.getWidth(), h = area.getHeight();
     const int margin = juce::jlimit (3, 18, w / 35);
     const int nameW = w >= 79 ? juce::jlimit (12, 35, w / 14) : 0;
@@ -1266,7 +1267,8 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     dialGeom.ladderRows = rows;
     if (paper && legend > 0)
     {
-        const char* title = md ? "MDLP" : vcd ? "VCD 2.0" : sticker ? "LOVE METER"
+        const char* title = style < 9 ? y2k::exclusive::vu::legend (style)
+                          : md ? "MDLP" : vcd ? "VCD 2.0" : sticker ? "LOVE METER"
                           : air ? "AIR PRESSURE" : dv ? "AUDIO LEVEL" : race ? "BOOST"
                           : phone ? "Y2K MOBILE" : ticket ? "B1 / LEVEL" : "CAR AUDIO";
         const int lastX = showLed ? ledBounds (area).getX() - 5 : area.getRight() - margin;
@@ -1398,7 +1400,21 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
                   juce::jmin ((float) trackH, numberW * (device ? .385f : .32f)),
                   db >= warnDbfs ? vuAlertColour() : ink, juce::Justification::centredRight);
 
-        if (lyrics)
+        int lastSocket = end;
+        if (style < 9)
+        {
+            const auto levelColour = [&] (float fraction)
+            {
+                const auto value = juce::jmap (fraction, minDisplayDb(), maxDisplayDb());
+                if (value >= warnDbfs) return vuAlertColour();
+                if (! theme) return vuPaletteColour (fraction, value, dark);
+                return value >= cautionDbfs() ? second : active;
+            };
+            const auto current = db >= warnDbfs ? vuAlertColour() : active;
+            y2k::exclusive::vu::rail (g,style,track,end,paper,live,blocks,blockCount,
+                                      current,theme ? second : current,ink,bg,levelColour);
+        }
+        else if (lyrics)
         {
             // Cache raw (untranslated) subtitle glyphs as a tintable alpha mask.
             // Text and underline share the exact, unquantised RMS endpoint.
@@ -1478,6 +1494,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
             const int skew = race ? juce::jmin (width / cells, trackH / 2)
                            : md ? juce::jmin (width / cells / 2, trackH / 4) : 0;
             auto cellX = [=] (int i) { return left + i * (width - skew) / cells; };
+            lastSocket = cellX (lit);
             for (int i = 0; i < cells; ++i)
             {
                 // Never bake the first frame's signal into the cached dial.
@@ -1553,6 +1570,23 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
             }
         }
         if (! live) continue;
+        if (skin == Id::dolphinDeck && ! bare && trackH >= 16 && width >= 95 && end > left)
+        {
+            // The dolphin follows the true calibrated endpoint, never a timer.
+            const int scale = juce::jlimit (1, 4, juce::jmin (trackH/16, width/116));
+            const int px = juce::jlimit (left, right-28*scale, end-14*scale);
+            const Box sprite (px,cy-8*scale,28*scale,16*scale);
+            // Reverse the sprite at the boundary between lit and unlit LEDs.
+            // A single dark silhouette loses its tail on the dark socket bed.
+            for (const bool lit : {true, false})
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                if (! g.reduceClipRegion (lit ? track.withRight (lastSocket) : track.withLeft (lastSocket))) continue;
+                const auto body = lit ? PinkXP::readableInkOn (active) : PinkXP::readableInkOn (dim);
+                y2k::millennium::drawDolphin (g, sprite, body,
+                    body.interpolatedWith (lit ? active : dim, .4f));
+            }
+        }
         const bool held = vuBarDetail::shouldDrawPeak (peakHold, peak, minDisplayDb());
         const int capX = held ? juce::roundToInt (linearXFor (peak)) : end;
         if (dv && (end > left || held))
@@ -1601,8 +1635,8 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
 // ============================================================================
 void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
-    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()) && barFinish_ == BarFinish::smooth)
-        return drawMillenniumBar (g, dialArea, pass);
+    if (isThemeExclusive())
+        return drawExclusiveBar (g, dialArea, pass);
 
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)
@@ -1885,8 +1919,8 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
 // ============================================================================
 void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
-    if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()))
-        return drawMillenniumBar (g, dialArea, pass);
+    if (isThemeExclusive())
+        return drawExclusiveBar (g, dialArea, pass);
 
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)

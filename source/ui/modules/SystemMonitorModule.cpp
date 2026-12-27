@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/LiquidGlass.h"
@@ -813,7 +814,7 @@ void SystemMonitorModule::timerCallback()
         shownFrac[(size_t) v.item]  = (v.frac >= 0.0f) ? v.frac : 0.0f;
     }
 
-    const auto newInfoText = (infoBar && style != Style::compact) ? buildInfoBarText() : juce::String();
+    const auto newInfoText = (infoBar && (isThemeExclusive() || style != Style::compact)) ? buildInfoBarText() : juce::String();
     const auto newCoreHash = (perCore && snap.numCores > 0) ? computeCoreLoadHash() : (juce::uint64) 0;
 
     std::array<ItemVisualState, numItems> nextVisual {};
@@ -844,7 +845,8 @@ void SystemMonitorModule::timerCallback()
     const bool hasCoresNow = (snap.numCores > 0);
     const bool hasBatNow   = (snap.serial > 0 && snap.hasBattery);
 
-    const bool canPartialRepaint = ! firstSampleArrived
+    const bool canPartialRepaint = ! isThemeExclusive()
+                                && ! firstSampleArrived
                                 && hasPaintedDirtyBaseline_
                                 && ! hitTiles.empty()
                                 && lastPaintedBounds_      == contentClip
@@ -1736,7 +1738,7 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
     const float scale     = quantiseDeviceScale (g);
 
     bool hasStatic = false;
-    if (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
+    if (! isThemeExclusive() && ! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
     {
         rebuildStaticBackdropIfNeeded (contentBounds, scale, views);
         if (staticBackdropImage_.isValid())
@@ -1772,7 +1774,7 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
     lastCoreRowRect_ = {};
     lastInfoBarRect_ = {};
 
-    if (infoBar && style != Style::compact && area.getHeight() >= 96)
+    if (infoBar && (isThemeExclusive() || style != Style::compact) && area.getHeight() >= 96)
     {
         const int barH = juce::jlimit (10, 14, area.getHeight() / 14);
         lastInfoBarRect_ = area.removeFromTop (barH);
@@ -1791,6 +1793,43 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
         return;
     }
 
+    if (isThemeExclusive())
+    {
+        auto tiles=gridTiles(area,(int)views.size(),4);
+        for (size_t i=0; i<views.size() && i<tiles.size(); ++i)
+        {
+            const auto& v=views[i]; auto tile=tiles[i].reduced(1);
+            const auto ink=PinkXP::readableInkOn(PinkXP::content);
+            const auto color=y2k::exclusive::pigment(v.available?v.colour:ink.withAlpha(.55f));
+            if (tile.isEmpty()) continue;
+            // Register every tile before clipping so partial repaints keep hover and toy targets.
+            hitTiles.emplace_back (v.item, tile);
+            cardTileRect_[(size_t) v.item] = tile;
+            juce::Graphics::ScopedSaveState scoped(g);
+            if(!g.reduceClipRegion(tile))continue;
+            if (!PinkXP::shouldHideModuleBackplate())
+            {
+                g.setColour(PinkXP::content.interpolatedWith(color,.06f));
+                g.fillRect(tile);
+                g.setColour(color.withAlpha(.55f));
+                g.fillRect(tile.removeFromLeft(2));
+            }
+            tile.reduce(3,1);
+            auto line=tile.removeFromTop(juce::jmin(17,tile.getHeight()/3));
+            if (line.getHeight()>10 && line.getWidth()>64)
+                y2k::exclusive::head(g,line.removeFromRight(18).getCentre().toFloat(),5.f,color,v.frac*3.f);
+            g.setColour(ink);
+            drawFitted(g,y2k::tr(v.label),line,juce::Justification::centredLeft,12.f,6.f,juce::Font::bold);
+            if(tile.getHeight()>32 && v.sub.isNotEmpty())
+                drawFitted(g,v.sub,tile.removeFromBottom(14),juce::Justification::centredLeft,10.f,6.f,juce::Font::plain);
+            if(tile.getHeight()>26 && v.available)
+                y2k::exclusive::strip(g,tile.removeFromBottom(juce::jmin(22,tile.getHeight()/3)).toFloat(),v.frac,color,false);
+            g.setColour(v.available?y2k::exclusive::pigment(color,4.8f):ink);
+            drawFitted(g,v.value,tile,juce::Justification::centredLeft,24.f,6.f,juce::Font::bold);
+        }
+        hasPaintedDirtyBaseline_=false;
+        return;
+    }
     switch (style)
     {
         case Style::cards:   paintCards   (g, area, views, hasStatic); break;
@@ -2784,11 +2823,11 @@ void SystemMonitorModule::buildParamDefs (std::vector<ParamDef>& out) const
 
     out.push_back (ParamDef::toggle ("perCore", "Per-core CPU bars",
         "Small bars for every logical processor under the CPU reading.")
-        .in ("Options").when ([this] { return enabled[itemCpu] && (style == Style::cards || style == Style::bars); }));
+        .in ("Options").when ([this] { return ! isThemeExclusive() && enabled[itemCpu] && (style == Style::cards || style == Style::bars); }));
 
     out.push_back (ParamDef::toggle ("infoBar", "Info bar",
         "A line at the top with the CPU and GPU model and the system uptime.")
-        .in ("Options").when ([this] { return style != Style::compact; }));
+        .in ("Options").when ([this] { return isThemeExclusive() || style != Style::compact; }));
 
     out.push_back (ParamDef::toggle ("colourByLoad", "Colour by load",
         "Turn readings amber when busy / warm and red when maxed out / hot. Off = theme colour only.")
@@ -2804,7 +2843,7 @@ void SystemMonitorModule::buildParamDefs (std::vector<ParamDef>& out) const
 
     out.push_back (ParamDef::slider ("histSpan", "History span", 15.0, 600.0, 15.0, " s",
         "Time covered by the history curves.", 120.0)
-        .in ("Options").when ([this] { return style == Style::cards || style == Style::graphs; }));
+        .in ("Options").when ([this] { return ! isThemeExclusive() && (style == Style::cards || style == Style::graphs); }));
 }
 
 double SystemMonitorModule::getParamValue (const juce::String& id) const

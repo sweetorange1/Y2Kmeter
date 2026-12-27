@@ -4463,3 +4463,8 @@
 "Beat markers" = "비트 마커"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "스크롤되는 워터폴 타임라인에 박자 및 마디 펄스 눈금을 직접 새깁니다."
 "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers." = "- 등고선 탭: 토포 디더 / 등고선 라인 / 계단식 단채, L/R 미러, 지수 시간 워프 및 스크롤 비트 마커 지원."
+
+"Theme exclusive" = "테마 전용"
+"Theme exclusive follows the current visual style." = "테마 전용 표시는 현재 스타일에 따라 달라집니다."
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "미니 비주얼라이저를 스펙트럼, 오실로스코프, 끄기, 테마 전용 순으로 전환합니다."
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "왼쪽 또는 오른쪽을 클릭하여 테마 전용을 포함한 파형을 전환합니다."

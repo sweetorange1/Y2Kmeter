@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveInstruments.h"
 #include "source/ui/modules/UtilityTools.h"
 #include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/modules/MillenniumReadout.h"
@@ -61,6 +62,74 @@ namespace
     juce::Colour inkOnContent()
     {
         return PinkXP::readableInkOn (PinkXP::content);
+    }
+
+    bool limitedTool (const juce::Component& c)
+    {
+        auto* host = c.findParentComponentOfClass<ModulePanel>();
+        return host && host->isThemeExclusive();
+    }
+
+    // A number wheel per character. Colons, signs and decimal separators
+    // deliberately have no button face and do not share the digit slots.
+    void counter (juce::Graphics& g, const juce::String& value, juce::Rectangle<int> region,
+                  juce::Colour ink, juce::Colour accent, bool alignRight = false)
+    {
+        if (region.isEmpty() || value.isEmpty()) return;
+        const int n = value.length();
+        const float h = (float) region.getHeight();
+        const float pitch = juce::jmin (h*.79f,region.getWidth()/(float)n);
+        if (pitch < 8 || h < 11 || ! value.containsOnly ("0123456789.:+-"))
+        {
+            g.setColour(ink);
+            drawFitted (g,value,region,alignRight ? juce::Justification::centredRight
+                                                 : juce::Justification::centred,h*.86f,7.f,juce::Font::bold);
+            return;
+        }
+        const float left = alignRight ? region.getRight()-pitch*n : region.getCentreX()-pitch*n*.5f;
+        const auto tint=PinkXP::content.interpolatedWith(accent,.11f);
+        const auto type=y2k::exclusive::index();
+        const bool paper=! PinkXP::shouldHideModuleBackplate();
+        const float radius=type==4 || type==15 ? .44f*pitch :
+                           type==2 || type==6 || type==12 || type==14 ? .22f*pitch:0.f;
+        for(int i=0;i<n;i++)
+        {
+            const auto ch=value[i];
+            const auto cell=juce::Rectangle<float> (left+pitch*i+1,(float)region.getY(),pitch-2,h);
+            const bool numeric=ch>='0' && ch<='9';
+            auto glyph=cell;
+            if (numeric && paper)
+            {
+                g.setColour(tint);g.fillRoundedRectangle(cell,radius);
+                if (type==7 || type==14 || type==1 || type==16)
+                {
+                    g.setColour (accent.withAlpha(.54f));
+                    g.drawRoundedRectangle(cell.reduced(.5f),radius,1.f);
+                }
+                if (type==3 || type==4 || type==9 || type==10 || type==11 || type==17)
+                {
+                    g.setColour (accent.withAlpha(.11f));
+                    g.fillRoundedRectangle(cell.withHeight(h*.47f),radius);
+                }
+                if (type==8 || type==13 || type==0)
+                {
+                    g.setColour(accent.withAlpha(.12f));
+                    for(float y=cell.getY()+2;y<cell.getBottom()-1;y+=type==8?3.f:5.f)
+                        g.fillRect(cell.getX(),y,cell.getWidth(),1.f);
+                }
+            }
+            if (numeric && pitch>=18 && h>=25)
+            {
+                const float track=juce::jlimit(3.f,9.f,h*.13f);
+                glyph.removeFromBottom(track+1.f);
+                y2k::exclusive::strip (g,cell.withTrimmedBottom(1.f).withHeight(h-1.f)
+                                        .withTrimmedTop(h-1.f-track).reduced(1.f,0.f),
+                                       (ch-'0')/9.f,accent,false);
+            }
+            g.setColour(numeric ? ink : accent);
+            drawFitted(g,juce::String::charToString(ch),glyph.toNearestInt(),juce::Justification::centred,
+                       glyph.getHeight()*.88f,6.f,juce::Font::bold);
+        }
     }
 
     // 工具内嵌显示框：Modern / Glass 圆角卡片，Chrome 拉丝金属面板，CRT 0px 磷光终端卡片；Pixel XP / Neon 为凹槽
@@ -346,7 +415,18 @@ class CalculatorView : public ToolView
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             if (getHeight() >= 18)
-                return juce::TextButton::paintButton (g, over, down);
+            {
+                juce::TextButton::paintButton (g, over, down);
+                // The operators carry a physical function key in addition to
+                // their text. Keep the hit boxes, keyboard and hover behaviour.
+                if (getWidth() >= 47 && ! getButtonText().containsOnly ("0123456789.") && limitedTool (*this))
+                {
+                    const auto ink = PinkXP::readableInkOn (findColour (buttonColourId));
+                    const float r=juce::jmin(6.f,getHeight()*.22f);
+                    y2k::exclusive::head (g,{r*1.6f+2.f,getHeight()*.5f+(down?1.f:0.f)},r,ink.withAlpha(.67f));
+                }
+                return;
+            }
             getLookAndFeel().drawButtonBackground (g, *this, findColour (buttonColourId), over, down);
             auto area = getLocalBounds().reduced (1, 0);
             if (area.isEmpty()) return;
@@ -537,7 +617,20 @@ public:
         }
 
         g.setColour (error ? PinkXP::danger : ink);
-        drawFitted (g, error ? y2k::tr (errorText) : entry, inner, juce::Justification::centredRight,
+        if (! error && limitedTool (*this))
+        {
+            const auto led = exclusive::pigment (accent (PinkXP::sel,.79f));
+            const float w=juce::jmin ((float)inner.getHeight(),inner.getWidth()*.31f);
+            if (entry.length() * 13 < inner.getWidth()-w && w>=13)
+            {
+                // The last typed digit moves the wheel to one of ten stops.
+                const auto digits = entry.retainCharacters ("0123456789");
+                const int digit = digits.isNotEmpty() ? digits.getLastCharacter()-'0' : 0;
+                exclusive::dial (g,inner.removeFromLeft ((int)w).toFloat(),digit/9.f,led);
+            }
+            counter(g,entry,inner,ink,led,true);
+        }
+        else drawFitted (g, error ? y2k::tr (errorText) : entry, inner, juce::Justification::centredRight,
                     (float) inner.getHeight() * 0.92f, 8.0f, juce::Font::bold);
 
         PinkXP::Craft::drawCanvasFinishOverlay (g, displayRect.reduced (2));
@@ -973,6 +1066,27 @@ public:
             g.drawRect (centre.expanded (1.0f), 1.0f);
             g.setColour (juce::Colours::white);
             g.drawRect (centre, 1.0f);
+        }
+        else if (limitedTool (*this) && swatchRect.getHeight()>=30 && swatchRect.getWidth()>=38)
+        {
+            // Never tint the sample or the loupe. Three calibrated tracks
+            // below it read R, G and B from the actual selected colour.
+            auto block=swatchRect;
+            const int h=juce::jlimit(3,12,block.getHeight()/9);
+            auto rails=block.removeFromBottom(3*h+2);
+            g.setColour(current);
+            g.fillRect(block);
+            const juce::Colour inks[] {juce::Colour(0xffe84468),juce::Colour(0xff34d58a),juce::Colour(0xff4f92ff)};
+            const float levels[] {current.getFloatRed(),current.getFloatGreen(),current.getFloatBlue()};
+            for (int i=0;i<3;i++)
+            {
+                if(i) rails.removeFromTop(1);
+                auto line=rails.removeFromTop(h);
+                auto id=line.removeFromLeft(juce::jmin(h,8));
+                g.setColour(inks[i]);g.fillRect(id);
+                line.removeFromLeft(1);
+                exclusive::strip(g,line.toFloat(),levels[i],exclusive::pigment(inks[i]),false);
+            }
         }
         else if (chromaKey)
         {
@@ -1458,7 +1572,27 @@ public:
     {
         PinkXP::Millennium::Readout::panel (g, displayRect, PinkXP::content);
         g.setColour (PinkXP::Craft::readableAccentOn (accent (inkOnContent(), .80f), PinkXP::content, 4.5f));
-        drawFitted (g, formatDuration (elapsedMs(), hundredths), displayRect.reduced (6, 4),
+        if (limitedTool(*this))
+        {
+            const auto elapsed=elapsedMs();
+            const auto lamp=exclusive::pigment(accent(PinkXP::sel,.62f));
+            auto well=displayRect.reduced(5,3);
+            const float seconds=(float)(std::fmod(elapsed,60000.)/60000.);
+            if(well.getWidth()>150 && well.getHeight()>=27)
+            {
+                const int size=juce::jmin(well.getHeight(),well.getWidth()/4);
+                exclusive::dial(g,well.removeFromLeft(size).toFloat(),seconds,lamp);
+                well.removeFromLeft(4);
+            }
+            if(well.getHeight()>46)
+            {
+                auto race=well.removeFromBottom(juce::jlimit(6,13,well.getHeight()/5));
+                exclusive::strip(g,race.toFloat(),seconds,lamp);
+                well.removeFromBottom(3);
+            }
+            counter(g,formatDuration(elapsed,hundredths),well,inkOnContent(),lamp);
+        }
+        else drawFitted (g, formatDuration (elapsedMs(), hundredths), displayRect.reduced (6, 4),
                     juce::Justification::centred, (float) displayRect.getHeight() * 0.7f, 8.0f, juce::Font::bold);
         PinkXP::Craft::drawCanvasFinishOverlay (g, displayRect.reduced (2));
 
@@ -1486,6 +1620,12 @@ public:
             const double split = total - (i > 0 ? laps[(size_t) i - 1] : 0.0);
             juce::Rectangle<int> line (lapsRect.getX(), y, lapsRect.getWidth(), lineH);
 
+            if(limitedTool(*this) && line.getWidth()>180)
+            {
+                auto lap=line.removeFromLeft(juce::jmin(58,line.getWidth()/5));
+                exclusive::strip(g,lap.reduced(2,2).toFloat(),(float)(split/juce::jmax(1.,total)),
+                                 exclusive::pigment(accent(PinkXP::sel,.81f)));
+            }
             g.setColour (PinkXP::ink.withAlpha (0.5f));
             drawFitted (g, y2k::trf ("LAP {0}", i + 1), line.removeFromLeft (line.getWidth() / 4),
                         juce::Justification::centredLeft, (float) lineH * 0.75f);
@@ -1729,14 +1869,18 @@ public:
         const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
         const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
         const bool device = PinkXP::Millennium::enabled();
-        const int barH = (device || isChrome || isGlass || isNeon || isCrt)
+        const bool themed = limitedTool(*this);
+        const int barH = themed ? juce::jlimit(3,18,inner.getHeight()/6)
+                       : (device || isChrome || isGlass || isNeon || isCrt)
                              ? juce::jlimit (4, 7, inner.getHeight() / 12)
                              : juce::jlimit (2, 5, inner.getHeight() / 14);
         auto bar = inner.removeFromBottom (barH);
         inner.removeFromBottom (2);
         const float frac = juce::jlimit (0.0f, 1.0f, durationMs > 0.0 ? (float) (remaining() / durationMs) : 0.0f);
         const auto barCol = finished ? PinkXP::danger : accent (PinkXP::pink500, .56f);
-        if (device)
+        if (themed)
+            exclusive::strip(g,bar.toFloat(),frac,exclusive::pigment(barCol));
+        else if (device)
             PinkXP::Millennium::Readout::strip (g, bar, frac, barCol, bg);
         else if (isChrome)
         {
@@ -1840,7 +1984,18 @@ public:
                     labelRow, juce::Justification::centred, (float) labelRow.getHeight());
 
         g.setColour (finished ? (flashOn ? (tokens.isChromaKey ? PinkXP::pink500 : ink) : PinkXP::danger) : ink);
-        drawFitted (g, formatDuration (std::ceil (remaining() / 1000.0) * 1000.0, false), inner,
+        if (themed && !finished)
+        {
+            const auto lamp=exclusive::pigment(barCol);
+            if (inner.getWidth()>=150 && inner.getHeight()>=28)
+            {
+                const int size=juce::jmin(inner.getHeight(),inner.getWidth()/4);
+                exclusive::dial(g,inner.removeFromRight(size).toFloat(),frac,lamp);
+                inner.removeFromRight(4);
+            }
+            counter(g,formatDuration(std::ceil(remaining()/1000.)*1000.,false),inner,ink,lamp);
+        }
+        else drawFitted (g, formatDuration (std::ceil (remaining() / 1000.0) * 1000.0, false), inner,
                     juce::Justification::centred, (float) inner.getHeight() * 0.85f, 8.0f, juce::Font::bold);
 
         PinkXP::Craft::drawCanvasFinishOverlay (g, displayRect.reduced (2));
@@ -2066,7 +2221,8 @@ public:
         auto r = getLocalBounds();
         const int gap = 3;
 
-        auto tabRow = r.removeFromTop (juce::jlimit (16, 22, r.getHeight() / 7));
+        const bool tight = limitedTool (*this) && r.getHeight() < 62;
+        auto tabRow = r.removeFromTop (tight ? 13 : juce::jlimit (16, 22, r.getHeight() / 7));
         const int tw = (tabRow.getWidth() - gap * 3) / 4;
         for (int i = 0; i < 4; ++i)
         {
@@ -2074,8 +2230,8 @@ public:
             tabs[(size_t) i]->setBounds (x, tabRow.getY(), i == 3 ? tabRow.getRight() - x : tw, tabRow.getHeight());
         }
 
-        r.removeFromTop (4);
-        auto inRow = r.removeFromTop (juce::jlimit (18, 24, r.getHeight() / 5));
+        r.removeFromTop (tight ? 1 : 4);
+        auto inRow = r.removeFromTop (tight ? 16 : juce::jlimit (18, 24, r.getHeight() / 5));
         inputLabelRect = inRow.removeFromLeft (juce::jlimit (36, 80, inRow.getWidth() / 4));
         inRow.removeFromLeft (4);
 
@@ -2091,7 +2247,7 @@ public:
         }
 
         input.setBounds (inRow);
-        r.removeFromTop (4);
+        r.removeFromTop (tight ? 1 : 4);
         resultRect = r;
     }
 
@@ -2118,11 +2274,13 @@ public:
         drawFitted (g, y2k::tr (inputLabels[mode]), inputLabelRect, juce::Justification::centredLeft,
                     11.0f, 6.0f, juce::Font::bold);
 
-        if (resultRect.getHeight() < 14)
+        const bool themed = limitedTool (*this);
+        const bool singleLine = themed && resultRect.getHeight() < 26;
+        if (resultRect.getHeight() < (singleLine ? 8 : 14))
             return;
 
         PinkXP::Millennium::Readout::panel (g, resultRect, PinkXP::content, displayWellKind());
-        auto area = resultRect.reduced (6, 4);
+        auto area = resultRect.reduced (6, singleLine ? 1 : 4);
 
         std::vector<std::array<juce::String, 4>> rows;
         int columns = 2;
@@ -2136,6 +2294,51 @@ public:
             return;
         }
 
+        const auto railInk=exclusive::pigment(accent(PinkXP::sel,.66f));
+        if (singleLine)
+        {
+            // Keep the primary *output* visible in a one-row viewport.
+            // Select the inverse result when the input is already Hz or x.
+            double midi = 0.0;
+            const size_t primary = mode == 0 ? 3u                            // 1/4
+                                 : mode == 1 ? (parseNote (inputs[1], midi) ? 1u : 0u)
+                                 : mode == 2 ? (inputs[2].containsIgnoreCase ("x") ? 0u : 1u)
+                                 : 1u;                                        // 48 kHz
+            const auto& row = rows[primary];
+            if (area.getWidth() >= 82 && area.getHeight() >= 9)
+            {
+                auto mark = area.removeFromLeft (12);
+                exclusive::head (g, mark.getCentre().toFloat(), 4.f, railInk);
+            }
+            g.setColour (inkOnContent());
+            drawFitted (g, row[0] + "   " + row[1], area, juce::Justification::centred,
+                        (float) juce::jmin (14, area.getHeight()), 6.f, juce::Font::bold);
+            PinkXP::Craft::drawCanvasFinishOverlay (g, resultRect.reduced (2));
+            return;
+        }
+        if (themed && area.getHeight()>=(int)rows.size()*10+15 && area.getWidth()>58)
+        {
+            // Repeat length / pitch class / gain / buffer duration. Reuse
+            // the converted outputs and leave the user's input untouched.
+            float ratio=0.f;
+            if (mode==0)
+                ratio=juce::jmin(1.f,inputs[0].getFloatValue()/240.f);
+            else if (mode==1)
+            {
+                const auto midi=rows[2][1].getDoubleValue();
+                ratio=(float)((midi-std::floor(midi/12.)*12.)/12.);
+            }
+            else if (mode==2)
+                ratio=(rows[0][1].getFloatValue()+60.f)/72.f;
+            else if (mode==3)
+            {
+                const auto result=rows[1][1];
+                const float ms48=result.getFloatValue()*(result.endsWith("smp")?1.f/48.f:result.endsWith(" s")?1000.f:1.f);
+                ratio=ms48/(25.f+ms48);
+            }
+            exclusive::strip(g,area.removeFromTop(juce::jmin(15,area.getHeight()/8)).toFloat(),ratio,railInk);
+            area.removeFromTop(2);
+        }
         const int lineH = juce::jlimit (9, 20, area.getHeight() / (int) rows.size());
         const int shownRows = juce::jmin ((int) rows.size(), area.getHeight() / lineH);
         const auto ink = PinkXP::Craft::readableAccentOn (accent (inkOnContent(), .80f), PinkXP::content, 4.5f);
@@ -2145,6 +2348,20 @@ public:
             juce::Rectangle<int> line (area.getX(), area.getY() + i * lineH, area.getWidth(), lineH);
             const auto& row = rows[(size_t) i];
             const bool header = row[0].startsWithChar ('#');
+            if(themed && ! PinkXP::shouldHideModuleBackplate() && (i&1))
+            {
+                g.setColour(railInk.withAlpha(.092f));
+                g.fillRect(line);
+            }
+            const bool divisionTrack = themed && mode==0 && i>0 && i<7 && line.getWidth()>225 && lineH>=9;
+            if (divisionTrack)
+            {
+                // The straight delay halves on each row. Keep the four
+                // existing text columns aligned by using the gap after NOTE.
+                const float w=line.getWidth()*.114f;
+                exclusive::strip(g,{line.getX()+line.getWidth()*.121f,(float)line.getCentreY()-3.f,w,6.f},
+                                 1.f/(float)(1<<(i-1)),railInk,false);
+            }
 
             if (columns == 2)
             {
@@ -2160,6 +2377,8 @@ public:
                 for (int c = 0; c < columns; ++c)
                 {
                     auto cell = c == columns - 1 ? line : line.removeFromLeft (cw);
+                    if (divisionTrack && c == 0)
+                        cell = cell.withWidth (area.getWidth() * 12 / 100);
                     auto text = row[(size_t) c];
                     if (header && c == 0) text = text.substring (1);
 
@@ -2448,7 +2667,9 @@ public:
         if (showDate && r.getHeight() >= 40)
             dateRow = r.removeFromBottom (juce::jlimit (9, 16, r.getHeight() / 6));
 
-        if (analogue) paintAnalogue (g, r, now, ink);
+        if (limitedTool(*this))
+            paintChronograph(g,r,now,ink);
+        else if (analogue) paintAnalogue (g, r, now, ink);
         else          paintDigital (g, r, now, ink);
 
         if (! dateRow.isEmpty())
@@ -2464,6 +2685,67 @@ public:
     }
 
 private:
+    void paintChronograph (juce::Graphics& g, juce::Rectangle<int> r, const juce::Time& now, juce::Colour ink)
+    {
+        if(r.isEmpty())return;
+        const int hh=now.getHours(),mm=now.getMinutes(),ss=now.getSeconds();
+        const auto lamp=exclusive::pigment(accent(PinkXP::sel,.73f));
+        const auto aux=exclusive::pigment(accent(PinkXP::accent2,.38f));
+        const int hour=h24 ? hh : 1+(hh+11)%12;
+        if(r.getHeight()<35 || r.getWidth()<88)
+        {
+            if(r.getHeight()>=18)
+                exclusive::strip(g,r.removeFromBottom(4).toFloat(),(seconds?ss:mm)/60.f,lamp);
+            paintDigital(g,r,now,ink);
+            return;
+        }
+        const int n=seconds?3:2;
+        const int values[]={hour,mm,ss};
+        const float progress[]={h24?hh/24.f:(hh%12)/12.f,mm/60.f,ss/60.f};
+        const int style=exclusive::index();
+        const bool reels=style==0 || style==1 || style==8 || style==10 || style==13 || style==14 || style==16;
+        if(!h24)
+        {
+            auto ap=r.removeFromRight(juce::jlimit(17,32,r.getWidth()/8));
+            g.setColour(ink);
+            drawFitted(g,hh>=12?"PM":"AM",ap,juce::Justification::centred,13.f,6.f,juce::Font::bold);
+        }
+        const auto full=r;
+        for(int i=0;i<n;i++)
+        {
+            const auto hue=i==1?aux:lamp;
+            auto cell = r.removeFromLeft (i == n - 1 ? r.getWidth() : full.getWidth() / n).reduced (3, 1);
+            if(reels || cell.getHeight()<55)
+            {
+                const int plateH=juce::jlimit(6,18,cell.getHeight()/6);
+                auto track=cell.removeFromBottom(plateH);
+                cell.removeFromBottom(2);
+                if(cell.getHeight()>54)
+                {
+                    auto cap=cell.removeFromTop(juce::jmin(28,cell.getHeight()/3));
+                    exclusive::head(g,cap.getCentre().toFloat(),cap.getHeight()*.42f,hue,progress[i]*exclusive::pi*2);
+                }
+                counter(g,two(values[i]),cell,ink,hue);
+                exclusive::strip(g,track.toFloat(),progress[i],hue);
+            }
+            else
+            {
+                const int side=juce::jmin(cell.getWidth(),cell.getHeight()*2/3);
+                auto housing=cell.removeFromTop(side);
+                exclusive::dial(g,housing.toFloat(),progress[i],hue);
+                counter(g,two(values[i]),cell,ink,hue);
+            }
+            if(i<n-1)
+            {
+                g.setColour (ink.withAlpha (.84f));
+                const float radius = juce::jlimit (1.2f, 2.f, cell.getHeight() * .05f);
+                for (int sign : { -1, 1 })
+                    g.fillEllipse (r.getX() - radius, cell.getCentreY() + sign * cell.getHeight() * .13f - radius,
+                                   2.f * radius, 2.f * radius);
+            }
+        }
+    }
+
     void paintDigital (juce::Graphics& g, juce::Rectangle<int> r, const juce::Time& now, juce::Colour ink)
     {
         int hour = now.getHours();
@@ -3119,6 +3401,7 @@ public:
         editor.onTextChange = [this]
         {
             pendingUserEdit = true;
+            if(limitedTool(*this)) repaint();
             startTimer (700); // 停止输入 0.7 s 后再存档
         };
         addAndMakeVisible (editor);
@@ -3200,13 +3483,44 @@ public:
     void paint (juce::Graphics& g) override
     {
         PinkXP::Millennium::Readout::panel (g, getLocalBounds(), PinkXP::content, displayWellKind());
-        if (PinkXP::Millennium::enabled() && ! PinkXP::shouldHideModuleBackplate() && getWidth() >= 90 && getHeight() >= 42)
+        if (limitedTool(*this) && ! PinkXP::shouldHideModuleBackplate() && getWidth()>=78 && getHeight()>=38)
+        {
+            // A notebook binding sits outside the actual text editor. Count
+            // characters from the existing buffer, not a second copy of the note.
+            const auto ink=exclusive::pigment(accent(PinkXP::sel,.78f));
+            const int left=juce::jlimit(11,24,getWidth()/13);
+            const int count=editor.getTotalNumChars();
+            const auto body=getLocalBounds().reduced(4,3);
+            const auto binding=body.withWidth(left);
+            const int slots=juce::jlimit(1,5,binding.getHeight()/34);
+            if(count>0 && body.getHeight()>80)
+            {
+                auto ticket=body.withTrimmedLeft(left+2).withHeight(13);
+                auto number=ticket.removeFromRight(juce::jmin(52,ticket.getWidth()/3));
+                g.setColour (ink);
+                drawFitted(g,juce::String(count),number,juce::Justification::centredRight,12.f);
+                exclusive::strip(g,ticket.reduced(0,2).toFloat(),1.f,ink,false);
+            }
+            else if(body.getHeight()>80)
+                exclusive::strip(g,body.withTrimmedLeft(left+2).withHeight(10).toFloat(),1.f,ink,false);
+            g.setColour (ink.withAlpha(.19f));g.fillRect(binding);
+            for(int i=0;i<slots;i++)
+                exclusive::head(g,{(float)binding.getCentreX(),binding.getY()+(i+.5f)*binding.getHeight()/slots},
+                                 left*.34f,ink,((count%32)+i)*.19635f);
+        }
+        else if (PinkXP::Millennium::enabled() && ! PinkXP::shouldHideModuleBackplate() && getWidth() >= 90 && getHeight() >= 42)
             PinkXP::Millennium::drawDivider (g, {6, 6, 2, getHeight() - 12}, PinkXP::content);
     }
 
     void resized() override
     {
         const auto fs = PinkXP::getSkinTokens().frameStyle;
+        if(limitedTool(*this) && ! PinkXP::shouldHideModuleBackplate() && getWidth()>=78 && getHeight()>=38)
+        {
+            auto body=getLocalBounds().reduced(4,3);
+            if(body.getHeight()>80) body.removeFromTop(14);
+            return editor.setBounds(body.withTrimmedLeft(juce::jlimit(11,24,getWidth()/13)+2));
+        }
         if (PinkXP::Millennium::enabled() && getWidth() >= 90 && getHeight() >= 42)
             return editor.setBounds (getLocalBounds().reduced (5, 4).withTrimmedLeft (5));
         const int inset = (fs == PinkXP::FrameStyle::modernStudio || fs == PinkXP::FrameStyle::frostedGlass) ? 3 : 2;

@@ -64,6 +64,7 @@ protected:
 private:
     enum class Display { history = 0, digital, cassette, needles };
     Display display = Display::history;
+    Display activeDisplay() const noexcept { return isThemeExclusive() ? Display::needles : display; }
     RecorderMonitor monitor;
     bool meterLive = false;
 

@@ -4463,3 +4463,8 @@
 "Beat markers" = "節拍刻度線"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "將即時節拍與小節脈衝刻度直接壓印到捲動語譜圖時間軸上。"
 "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers." = "- 等高線頁：支援像素抖動地形 / 純等高線 / 階梯色帶、L/R 中軸鏡像、時間軸魚眼與捲動節拍刻度。"
+
+"Theme exclusive" = "主題限定"
+"Theme exclusive follows the current visual style." = "主題限定會隨目前的風格切換。"
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "循環切換迷你視覺化的頻譜、示波器、關閉和主題限定。"
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "點擊左半邊或右半邊循環切換波形，可選主題限定。"

@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/OscilloscopeModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -539,17 +540,18 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
 
 void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
-    const auto isWave = [this] { return displayMode == DisplayMode::waveform; };
+    const auto hasWaveTrace = [this] { return isThemeExclusive() || displayMode == DisplayMode::waveform; };
+    const auto isWave = [this] { return ! isThemeExclusive() && displayMode == DisplayMode::waveform; };
     const auto isPitchWave = [this]
     {
-        return displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch;
+        return ! isThemeExclusive() && displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch;
     };
     const auto hasTimeWindow = [this]
     {
-        return displayMode == DisplayMode::waveform
+        return ! isThemeExclusive() && displayMode == DisplayMode::waveform
             && ! (waveSyncMode == WaveSyncMode::pitch && pitchCycle == PitchCycle::single);
     };
-    const auto isScatter = [this] { return displayMode != DisplayMode::waveform; };
+    const auto isScatter = [this] { return ! isThemeExclusive() && displayMode != DisplayMode::waveform; };
 
     out.push_back (ParamDef::choice ("displayMode", "Display type",
         { "Waveform", "X-Y", "Lissajous" },
@@ -571,13 +573,13 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Waveform").when (isPitchWave));
     out.push_back (ParamDef::choice ("waveChannel", "Channels",
         { "Left", "Right", "Both" },
-        "Which channel traces to draw.").in ("Waveform").when (isWave));
+        "Which channel traces to draw.").in ("Waveform").when (hasWaveTrace));
     out.push_back (ParamDef::slider ("timeScale", "Time window", 0.10, 1.0, 0.05, " x",
         "Zooms the horizontal time span. Lower values magnify fewer waveform cycles.", 0.50)
         .in ("Waveform").when (hasTimeWindow));
     out.push_back (ParamDef::slider ("waveGainDb", "Vertical zoom", -12.0, 18.0, 1.0, " dB",
         "Boosts or attenuates waveform display height without changing audio.")
-        .in ("Waveform").when (isWave));
+        .in ("Waveform").when (hasWaveTrace));
     out.push_back (ParamDef::slider ("lineWidth", "Line thickness", 1.0, 4.0, 0.2, " px",
         "Stroke thickness of the oscilloscope trace.")
         .in ("Waveform").when (isWave));
@@ -594,39 +596,39 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Scales the picture so the loudest point stays inside the screen.").in ("Scatter").when (isScatter));
     out.push_back (ParamDef::slider ("scatterGainDb", "Manual zoom", -12.0, 18.0, 1.0, " dB",
         "Fixed zoom level for X-Y / Lissajous when Auto zoom is turned OFF.")
-        .in ("Scatter").when ([this] { return displayMode != DisplayMode::waveform && ! autoGain; }));
+        .in ("Scatter").when ([this] { return ! isThemeExclusive() && displayMode != DisplayMode::waveform && ! autoGain; }));
     out.push_back (ParamDef::toggle ("showRings", "Level rings",
         "Concentric rings with dB labels behind the dots.").in ("Scatter").when (isScatter));
 
     out.push_back (ParamDef::choice ("waveColor", "Colour mode",
         y2k::palette::standardVizLabels ({ "Phosphor" }),
         "Waveform trace colour scheme. Dual Accent contrasts Left vs Right even on monochrome themes.")
-        .in ("Colour").when (isWave));
+        .in ("Colour").when (hasWaveTrace));
     out.push_back (ParamDef::toggle ("bandColour", "3-Band colour",
         "Split audio into Low, Mid and High frequency bands and colour each band separately.")
         .in ("Colour").when (isScatter));
     out.push_back (ParamDef::choice ("scatterColor", "Colour mode",
         y2k::palette::scatterLabels(),
         "Radial scatter colour scheme when 3-Band colour is OFF: Theme, Dual Accent (centre-to-rim contrast), or studio palettes.")
-        .in ("Colour").when ([this] { return displayMode != DisplayMode::waveform && ! bandColour; }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && displayMode != DisplayMode::waveform && ! bandColour; }));
     out.push_back (ParamDef::colour ("bandLowColour", "Low colour",
         y2k::bands::kDefaultLowRgb24,
         "Colour for low-frequency band dots below the Low / mid split.")
-        .in ("Colour").when ([this] { return xyBandActive(); }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && xyBandActive(); }));
     out.push_back (ParamDef::colour ("bandMidColour", "Mid colour",
         y2k::bands::kDefaultMidRgb24,
         "Colour for mid-frequency band dots between the two split frequencies.")
-        .in ("Colour").when ([this] { return xyBandActive(); }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && xyBandActive(); }));
     out.push_back (ParamDef::colour ("bandHighColour", "High colour",
         y2k::bands::kDefaultHighRgb24,
         "Colour for high-frequency band dots above the Mid / high split.")
-        .in ("Colour").when ([this] { return xyBandActive(); }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && xyBandActive(); }));
     out.push_back (ParamDef::slider ("crossLow", "Low / mid split", 80.0, 1000.0, 10.0, " Hz",
         "Frequencies below this crossover belong to the Low band.", 200.0)
-        .in ("Colour").when ([this] { return xyBandActive(); }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && xyBandActive(); }));
     out.push_back (ParamDef::slider ("crossHigh", "Mid / high split", 500.0, 10000.0, 100.0, " Hz",
         "Frequencies above this crossover belong to the High band.", 2000.0)
-        .in ("Colour").when ([this] { return xyBandActive(); }));
+        .in ("Colour").when ([this] { return ! isThemeExclusive() && xyBandActive(); }));
 
     out.push_back (ParamDef::slider ("holdSlowdown", "Slowdown",
         (double) kMinHoldSlowdown, (double) kHoldFreezeSliderValue, 1.0, "x",
@@ -1978,6 +1980,21 @@ void OscilloscopeModule::buildGlSnapshot()
     snap->vertices.reserve (glStaticBgVerts_.size() + 4096u);
     snap->vertices.insert (snap->vertices.end(), glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
+    if (isThemeExclusive())
+    {
+        const auto shades = waveColours();
+        auto draw = [&] (std::vector<float>& vertices)
+        {
+            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),snapshotL,snapshotR,
+                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f));
+        };
+        draw (snap->vertices);
+        snap->trailFbo = false;
+        snap->segments.push_back ({0,(int)snap->vertices.size()/6,Primitive::Triangles});
+        publishGlSnapshot (std::move(snap));
+        return;
+    }
+
     // ---- XY / Lissajous：标尺环 + 点云 ----
     if (scatterMode)
     {
@@ -2290,6 +2307,8 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
     if (PinkXP::shouldHideModuleGuides())
         return;
 
+    if (isThemeExclusive()) return;
+
     // 接管时只画图例/说明文字（GL 内容之上的 overlay）
     g.setColour (PinkXP::ink.withAlpha (0.85f));
     g.setFont   (PinkXP::getAxisFont (9.0f, juce::Font::plain));
@@ -2425,6 +2444,19 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
 
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)
         return;
+
+    if (isThemeExclusive())
+    {
+        const auto shades = waveColours();
+        auto draw = [&] (std::vector<float>& vertices)
+        {
+            y2k::exclusive::osc (vertices,canvas.reduced(4).toFloat(),snapshotL,snapshotR,
+                                 shades.lMain,shades.rMain,waveChannel,std::pow(10.f,waveGainDb*.05f));
+        };
+        y2k::exclusive::cpu(g,canvas,draw);
+        paintGlOverlay(g,canvas);
+        return;
+    }
 
     const bool largeSwCanvas = ((juce::int64) canvas.getWidth() * (juce::int64) canvas.getHeight() > 360000);
     if (kOscUseImageCache && ! largeSwCanvas)

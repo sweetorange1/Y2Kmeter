@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -98,7 +99,7 @@ SpectrogramModule::SpectrogramModule (AnalyserHub& h)
 
         const bool themeDrivenPalette = (colourScheme == ColourScheme::Theme
                                       || colourScheme == ColourScheme::DualAccent);
-        if (! themeDrivenPalette)
+        if (! themeDrivenPalette && ! isThemeExclusive())
         {
             if (PinkXP::isThemeLivePreviewActive() && requestGlFrameOnly())
                 return;
@@ -160,7 +161,7 @@ void SpectrogramModule::syncBeatAnalysisSubscription() noexcept
 
 bool SpectrogramModule::effectiveTexLinear() const noexcept
 {
-    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced)
+    if (isThemeExclusive() || contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced)
         return false;
     if (contourMode == ContourMode::ContourLines)
         return smoothPixels && (cellPx == 1);
@@ -475,7 +476,7 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::slider ("contourLevels", "Contour levels", 2.0, 8.0, 1.0, "",
         "Number of topographic elevation rings and terraces sliced between Floor and Ceiling.")
         .in ("Contour")
-        .when ([this] { return contourMode != ContourMode::Off; }));
+        .when ([this] { return usesTerrain(); }));
     out.push_back (ParamDef::choice ("channelView", "Channel view",
         { "L+R Merged", "L/R Mirror", "L/R Split" },
         "L+R Merged sums L+R across the full height. L/R Mirror unfolds Left up and Right down from a shared bass equator. L/R Split stacks Left above Right.")
@@ -716,6 +717,12 @@ void SpectrogramModule::setResolutionMode (ResolutionMode m)
     lastMonoTotal_ = 0;
     std::fill (smoothColDb.begin(), smoothColDb.end(), kSilenceDb);
     repaint();
+}
+
+void SpectrogramModule::themeExclusiveChanged()
+{
+    // Keep the raw dB ring. Regrade the entire waterfall, including warped history.
+    invalidateVisualGrading (true, false);
 }
 
 void SpectrogramModule::setContourMode (ContourMode m)
@@ -998,6 +1005,7 @@ juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
 
 void SpectrogramModule::rebuildPaletteLut()
 {
+    printPlate_ = isThemeExclusive() ? y2k::exclusive::index() : -1;
     for (int i = 0; i < 256; ++i)
     {
         const float lin = (float) i * (1.0f / 255.0f);
@@ -1146,7 +1154,7 @@ float SpectrogramModule::rawDbToElevation (float rawDb, int r) const noexcept
 
 float SpectrogramModule::sampleRingElevation (int r, int c) const noexcept
 {
-    if (contourMode == ContourMode::Off)
+    if (! usesTerrain())
         return rawDbToElevation (at (r, c), r);
 
     int lo = 0, hi = rows - 1;
@@ -1169,7 +1177,7 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
 {
     juce::uint32 argb = topoBgArgb_;
 
-    if (contourMode == ContourMode::Off)
+    if (! usesTerrain())
     {
         const int idx = juce::jlimit (0, 255, (int) (juce::jlimit (0.0f, 1.0f, h) * 255.0f + 0.5f));
         argb = paletteLut_[(size_t) idx];
@@ -1190,7 +1198,78 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         const bool isIso = (tier != tierT) || (tier != tierF);
         const int  maxCross = juce::jmax (tier, juce::jmax (tierT, tierF));
 
-        if (isIso)
+        if (printPlate_ >= 0)
+        {
+            // Screen each cell in time/frequency space. The time coordinate is
+            // the acquisition serial, so moving history carries the marks with it.
+            // Warp uses the projected time column instead, as do the normal isolines.
+            const int x = ditherX, y = ditherY;
+            const int a = (x & 15) - 8, b = (y & 15) - 8;
+            const int radius2 = a*a + b*b;
+            const int u = (int) (h * 255.f);
+            const int phase = (int) (h * invStep * 16.f) & 15;
+            const int t = (x + 2*y + 3*tier) & 15;
+            const int edge = (int) ((h - hFreqNeighbor) * 650.f);
+            const int attack = (int) ((h - hTimePrev) * 650.f);
+            int intensity = u, glint = isIso ? 90 : 0;
+            switch (printPlate_)
+            {
+                case 0:  // Pixel clusters expand as the note grows.
+                    intensity = u * (((x & 3) + (y & 3)) * 28 <= u ? 5 : 1) / 4; break;
+                case 1:  // Bevelled progress slugs.
+                    intensity = ((x & 7) == 7 || (y & 3) == 3) ? u / 4 : u + ((y & 3) == 0 ? u / 2 : 0); break;
+                case 2:  // Pill highlights with a scooped profile.
+                    intensity = u * (68 - b*b + 2*b) / 53;
+                    glint = ((y + tier) & 15) == 6 ? 85 : glint / 3; break;
+                case 3:  // The direction of each harmonic ridge sets its specular edge.
+                    intensity = u / 2 + edge - attack / 2 + u * std::abs (phase - 8) / 8;
+                    glint = isIso && edge > 0 ? 148 : 0; break;
+                case 4:  // Liquid metal, opposing reflections at bends.
+                    intensity = u * (7 + std::abs (phase - 7)) / 10 - edge / 2 + attack; break;
+                case 5:  // Contour cut paper, no repeated halftone.
+                    intensity = isIso ? u + 60 : (tier * 138) / nLvls;
+                    glint = (isIso && tierF != tier) ? 124 : 0; break;
+                case 6:  // Raised lens over a frosted base.
+                    intensity = (u * (64 + 8*phase)) / 125 + std::abs (edge);
+                    glint = phase > 12 ? 88 : glint / 2; break;
+                case 7:  // Etched wirefield. Trace each terrace, leave open interiors.
+                    intensity = isIso ? 180 + u / 4 : ((x ^ y) & 7) == 0 ? u : u / 3; break;
+                case 8:  // Lit phosphor triads, beam relief at the attack.
+                    intensity = u * ((y & 1) ? 3 : (x % 3 == 2) ? 6 : 11) / 7 + attack; break;
+                case 9:  // MD tracks with a moving write halo.
+                    intensity = u * (10 + (((radius2 + u) >> 3) & 7)) / 15;
+                    glint = ((radius2 + u) & 31) < 6 ? 110 : glint; break;
+                case 10: // VCD chapter leaders and a karaoke underline.
+                    intensity = (x & 31) >= 30 ? u / 2 : u * (11 + (x & 15)) / 19;
+                    glint = edge < -17 ? 145 : glint / 5; break;
+                case 11: // Deck wake travelling through the strongest bands.
+                    intensity = u * ((((y + (std::abs (a) >> 1) + tier) & 7) < 3) ? 2 : 5) / 4;
+                    glint = isIso && edge > 0 ? 124 : 0; break;
+                case 12: // Hand-screened hearts, sparse enough to leave room for the lines.
+                    intensity = u * ((std::abs (a) < 6 && b > -6 + std::abs (std::abs (a) - 3) &&
+                                      b <= 5 - std::abs (a)) ? 6 : 3) / 4;
+                    glint = isIso ? 60 : 0; break;
+                case 13: // Punched entrance stubs and a variable-width barcode.
+                    intensity = ((x & 15) == 0 && (y & 3) < 3) ? 0 : u * (((0xb725u >> (x & 15)) & 1) ? 6 : 2) / 4; break;
+                case 14: // Discrete LCD cells.
+                    intensity = ((x & 3) && (y & 3)) ? (tier + 1) * 245 / (nLvls + 1) : u / 3; break;
+                case 15: // Bubbles start at the local floor and open along louder tracks.
+                    intensity = u * (radius2 < (u >> 2) ? 3 : 5) / 5;
+                    glint = std::abs (radius2 - (u >> 2)) < 8 ? 127 : glint / 2; break;
+                case 16: // Separate fields on alternate scan lines. Zebra stripes on peaks.
+                    intensity = u > 148 ? (t < 6 ? 226 : 104) : u + ((y & 1) ? attack : -attack);
+                    glint = (transient255 > 130 && (y & 3) == 0) ? 95 : 0; break;
+                case 17: // Slanted shift teeth, with a redline at the local crest.
+                    intensity = u * (t < 3 ? 1 : t < 7 ? 6 : 4) / 4;
+                    glint = tier == nLvls ? 118 : isIso ? 62 : 0; break;
+            }
+            // Bound contrast around the local reading. Never paint idle or keyed silence.
+            intensity = juce::jlimit (u / 5, juce::jmin (255, u * 2), intensity);
+            argb = paletteLut_[(size_t) intensity];
+            if (glint && u > 24)
+                argb = blendArgbFast (argb, contourHiArgb_, juce::jmin (glint, u));
+        }
+        else if (isIso)
         {
             argb = (maxCross >= 2) ? contourHiArgb_ : contourLoArgb_;
         }
@@ -1280,7 +1359,7 @@ juce::uint32 SpectrogramModule::ringCellToArgb (int r, int c) const noexcept
     const float h    = sampleRingElevation (r, c);
     const float hT   = (cPrev == c) ? h : sampleRingElevation (r, cPrev);
     const float hF   = (rFreq == r) ? h : sampleRingElevation (rFreq, c);
-    const int   dx   = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 3u) : (c & 3);
+    const int   dx   = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 0xffffu) : c;
     const auto  tr   = (c < (int) colTransient_.size()) ? colTransient_[(size_t) c] : (juce::uint8) 0;
     const auto  bm   = (c < (int) colBeatMeta_.size())  ? colBeatMeta_[(size_t) c]  : (juce::uint8) 0;
     return shadeSpectrogramCell (r, h, hT, hF, dx, r, tr, bm);
@@ -1450,7 +1529,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         }
         lastMonoTotal_ = curTotal;
 
-        const bool contourActive = (contourMode != ContourMode::Off);
+        const bool contourActive = (usesTerrain());
         const bool needClassic   = contourActive || (displayMode == DisplayMode::Classic || displayMode == DisplayMode::Sharp);
         const bool needReass     = (displayMode == DisplayMode::Sharp || displayMode == DisplayMode::Sharper);
         const float effRelAlpha  = contourActive ? juce::jmax (relAlpha, 0.44f) : relAlpha;
@@ -2244,7 +2323,7 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
     }
 
     const float* elevGrid = warpedRawElev_.data();
-    if (contourMode != ContourMode::Off)
+    if (usesTerrain())
     {
         warpedSmoothElev_.resize (totalPix);
         for (int r = 0; r < rows; ++r)

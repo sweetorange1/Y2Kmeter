@@ -2234,9 +2234,95 @@ void ModulePanel::addAccentMenu (juce::PopupMenu& menu)
     menu.addSubMenu (y2k::tr ("Colour mode"), choices);
 }
 
+namespace
+{
+    struct PrimaryStyle
+    {
+        const char* id;
+        int exclusive;
+    };
+
+    // Stable public choice indices. Never pass the extra entry through an
+    // old enum setter (many of them clamp unknown indices to the last style).
+    PrimaryStyle primaryStyle (ModuleType type)
+    {
+        using T = ModuleType;
+        switch (type)
+        {
+            case T::spectrum:       return { "fillStyle", 7 };
+            case T::vuMeter:        return { "meterType", 2 };
+            case T::loudness:       return { "style", 2 };
+            case T::oscilloscope:   return { "displayMode", 3 };
+            case T::phase:          return { "gonioStyle", 2 };
+            case T::dynamics:       return { "style", 3 };
+            case T::waveform:       return { "symmetric", 2 };
+            case T::wovenScope:     return { "stylePreset", 6 };
+            case T::visualStage:    return { "polar_mode", 8 };
+            case T::liquidChrome:   return { "lcShape", 6 };
+            case T::stereoSpeakers: return { "speakerModel", 8 };
+            case T::spectrogram:    return { "contourMode", 4 };
+            case T::spectrogram3d:  return { "renderStyle", 6 };
+            case T::stereoField:    return { "dotShape", 2 };
+            case T::stereoMap:      return { "style", 3 };
+            case T::recorder:       return { "recorderDisplay", 4 };
+            case T::systemMonitor:  return { "style", 4 };
+            case T::trackCard:      return { "style", 6 };
+            case T::harmonicRoll:
+            case T::tempoKey:
+            case T::utility:        return { "displayStyle", 1 };
+            default:                return { "", -1 }; // Native menus.
+        }
+    }
+}
+
+void ModulePanel::setThemeExclusive (bool enabled)
+{
+    if (themeExclusive_ == enabled) return;
+    captureFactoryParamDefaultsIfNeeded();
+    themeExclusive_ = enabled;
+    themeExclusiveChanged();
+    resized();
+    refreshControlPanel();
+    repaint();
+}
+
 void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 {
     buildParamDefs (out);
+
+    const auto style = primaryStyle (moduleType);
+    if (style.exclusive > 0)
+    {
+        if (juce::String (style.id) == "displayStyle")
+        {
+            auto first = ParamDef::choice (style.id, "Display style", { "Standard" });
+            if (! out.empty()) first.group = out.front().group;
+            if (moduleType == ModuleType::utility)
+                first.visibleIf = [this] { return getParamValue ("tool") != 5; };
+            out.insert (out.begin(), std::move (first));
+        }
+        for (auto& d : out)
+        {
+            const bool clock = moduleType == ModuleType::utility && d.id == "clkStyle";
+            if (! clock && d.id != style.id) continue;
+            if (moduleType == ModuleType::waveform)
+            {
+                d.kind = ParamDef::Kind::choice;
+                d.label = "Display style";
+                d.choices = juce::StringArray { "Waveform", "Symmetric" };
+            }
+            if (moduleType == ModuleType::phase)
+            {
+                d.label = "Display style";
+                d.visibleIf = {};
+            }
+            jassert (d.kind == ParamDef::Kind::choice && d.choices.size() == (clock ? 2 : style.exclusive));
+            d.choices.add ("Theme exclusive");
+            d.maxV = d.choices.size() - 1;
+            d.tip = y2k::tr (d.tip) + (d.tip.isEmpty() ? juce::String() : juce::String ("\n"))
+                + y2k::tr ("Theme exclusive follows the current visual style.");
+        }
+    }
 
     if (usesAccentPalette())
         out.push_back (ParamDef::choice ("colorMap", "Colour mode", y2k::palette::standardVizLabels(),
@@ -2253,6 +2339,13 @@ void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 
 double ModulePanel::getFullParamValue (const juce::String& id) const
 {
+    const auto style = primaryStyle (moduleType);
+    if (style.exclusive > 0 && id == style.id)
+    {
+        if (isThemeExclusive()) return style.exclusive;
+        if (id == "displayStyle") return 0;
+    }
+    if (moduleType == ModuleType::utility && id == "clkStyle" && isThemeExclusive()) return 2;
     if (id == "colorMap" && usesAccentPalette()) return (double) accentPaletteIndex_;
     if (id == kParamToyInteract)   return toyInteractionEnabled_ ? 1.0 : 0.0;
     if (id == kParamToyEmojiBurst) return toyEmojiBurstEnabled_  ? 1.0 : 0.0;
@@ -2262,6 +2355,17 @@ double ModulePanel::getFullParamValue (const juce::String& id) const
 void ModulePanel::setFullParamValue (const juce::String& id, double v)
 {
     captureFactoryParamDefaultsIfNeeded();
+    const auto style = primaryStyle (moduleType);
+    const bool clock = moduleType == ModuleType::utility && id == "clkStyle";
+    if (clock || (style.exclusive > 0 && id == style.id))
+    {
+        if (! std::isfinite (v)) return;
+        const int last = clock ? 2 : style.exclusive;
+        if (v < 0 || v > last) return;
+        const bool exclusive = juce::roundToInt (v) == last;
+        setThemeExclusive (exclusive);
+        if (exclusive || id == "displayStyle") return;
+    }
     if (id == "colorMap" && usesAccentPalette())
     {
         if (std::isfinite (v))
@@ -2306,6 +2410,10 @@ void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const
         else
             state.removeProperty ("accentPaletteId", nullptr);
     }
+    if (isThemeExclusive())
+        state.setProperty ("themeExclusive", true, nullptr);
+    else
+        state.removeProperty ("themeExclusive", nullptr);
     if (! toyInteractionEnabled_)
         state.setProperty (kParamToyInteract, false, nullptr);
     else
@@ -2319,6 +2427,7 @@ void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const
 
 void ModulePanel::restoreCommonStateFrom (const juce::ValueTree& state)
 {
+    setThemeExclusive ((bool) state.getProperty ("themeExclusive", false));
     if (usesAccentPalette())
     {
         y2k::palette::PaletteId id = y2k::palette::PaletteId::theme;
@@ -2350,7 +2459,7 @@ void ModulePanel::restoreCommonStateFrom (const juce::ValueTree& state)
 juce::ValueTree ModulePanel::savePersistentState() const
 {
     auto state = saveModuleSpecificState();
-    const bool hasCustomCommon = (! toyInteractionEnabled_) || toyEmojiBurstEnabled_ || accentPaletteIndex_ != 0;
+    const bool hasCustomCommon = isThemeExclusive() || (! toyInteractionEnabled_) || toyEmojiBurstEnabled_ || accentPaletteIndex_ != 0;
     if (! state.isValid() && hasCustomCommon)
         state = juce::ValueTree ("state");
     if (state.isValid())
@@ -2454,6 +2563,9 @@ namespace
             return true;
         }
 
+        if (def.id == "displayStyle"
+            || (def.choices.contains ("Theme exclusive") && currentValue == def.choices.size() - 1))
+            return true;
         if (type == ModuleType::utility && def.id == "tool")
             return true; // 保留用户当前正在使用的小工具种类，仅随机其视觉样式
 
@@ -2555,7 +2667,7 @@ void ModulePanel::randomizeSettings (juce::Random& rng)
     {
         const double cur = getFullParamValue (d.id);
         if (! isProtectedFromRandomize (moduleType, d, cur))
-            before.push_back ({ d.id, cur, d.kind, d.choices.size() });
+            before.push_back ({ d.id, cur, d.kind, d.choices.size() - int (d.choices.contains ("Theme exclusive")) });
     }
     if (before.empty())
         return;
@@ -2632,7 +2744,7 @@ void ModulePanel::randomizeSettings (juce::Random& rng)
         }
         else if (d.kind == ParamDef::Kind::choice)
         {
-            const int n = d.choices.size();
+            const int n = d.choices.size() - int (d.choices.contains ("Theme exclusive"));
             if (n <= 1)
                 continue;
 

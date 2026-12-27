@@ -21,6 +21,7 @@ public:
     void onToyInteractionEnabledChanged (bool) override;
 
 protected:
+    void themeExclusiveChanged() override;
     bool wantsIdleFrames() const noexcept override;
     void advanceVisual (float dt) override;
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;

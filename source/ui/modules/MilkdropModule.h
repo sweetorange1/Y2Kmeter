@@ -14,6 +14,7 @@
 #include "source/ui/modules/MilkdropVisualState.h"
 #include "source/ui/modules/MilkdropEffect.h"
 #include "source/ui/modules/MilkdropWaveState.h"
+#include "source/ui/modules/MilkdropExclusive.h"
 #include "source/ui/modules/MilkdropAutoEngine.h"
 #include "source/ui/GlOpacityPass.h"
 
@@ -317,6 +318,8 @@ public:
     bool isFocused() const noexcept { return focused_; }  ///< overlay 控制栏当前是否可见（供 Editor 同步 resize 斜线显隐）
     bool isColorPanelOpen() const noexcept { return isColorPanelOpen_; }
     bool isEffectsPanelOpen() const noexcept { return isEffectsPanelOpen_; }
+    void addWaveStyleMenu (juce::PopupMenu&);
+    void themeExclusiveChanged() override;
     bool isWavePanelOpen() const noexcept { return isWavePanelOpen_; }
     bool isTweakPanelOpen() const noexcept { return isTweakPanelOpen_; }
     bool isFilterPanelOpen() const noexcept { return isFilterPanelOpen_; }
@@ -945,6 +948,9 @@ private:
     int getEffectsRowCount(juce::Rectangle<int> panel) const;           ///< 根据列数计算总行数
 
     // ---- 波形样式控制（wave 按钮 + 简单波形样式编辑）----
+    void drawExclusiveWave (juce::Graphics&, juce::Rectangle<int>) const;
+    void selectWaveShape (int);
+    y2k::exclusive::StageWave exclusiveStage_;
     void toggleWavePanel();                                             ///< 展开/收起波形样式控制器
     void paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topBar);
     juce::Rectangle<int> getWavePanelBounds(juce::Rectangle<int> topBar) const;

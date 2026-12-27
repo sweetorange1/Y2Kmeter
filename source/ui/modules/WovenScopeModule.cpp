@@ -1,3 +1,4 @@
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/SkinCraft.h"
@@ -2315,6 +2316,7 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
     if (slot.mode == LayerMode::off || rawWriteTotal < 32)
         return;
 
+    const int loom = isThemeExclusive() ? y2k::exclusive::index() : -1;
     const float scopeW = geom.scopeRect.getWidth();
     if (scopeW < 6.0f)
         return;
@@ -2408,7 +2410,42 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             const float y = juce::jlimit (geom.inner.getY() + 1.0f,
                                           geom.inner.getBottom() - 1.0f,
                                           geom.midY - shaped * (geom.halfH * heightMult));
-            st.pts[(size_t) i] = { x, y, a, energy };
+            // Keep the source knots, but change the weave path in the
+            // shared IR so GPU, export and the Toybox use the same points.
+            float yy = y;
+            if (loom >= 0)
+            {
+                const float d = y-geom.midY;
+                const float p = juce::MathConstants<float>::twoPi*u;
+                const float side = (ir.activeStrands&1) ? -1.f : 1.f;
+                const float span = energy*geom.halfH;
+                const float shuttle = p*2.f+layerIdx*1.4f+side*.86f;
+                auto snap = [d](float pitch) {return std::round(d/pitch)*pitch;};
+                switch (loom)
+                {
+                    case 0: yy=geom.midY+snap(4); break;
+                    case 1: yy=geom.midY+snap(7); break;
+                    case 2: yy+=span*.28f*std::sin(shuttle); break;
+                    case 3: yy+=side*(u-.5f)*span*.51f; break;
+                    case 4: yy+=span*.4f*side*std::cos (p*1.5f); break;
+                    case 5: yy=geom.midY+side*std::abs(d); break;
+                    case 6: yy+=side*span*.19f; break;
+                    case 7: yy+=span*.25f*std::sin(shuttle*2); break;
+                    case 8: yy=geom.midY+snap(2.f); a*=i%8<2?.37f:1.f; break;
+                    case 9: yy+=side*span*.45f*std::sin(p); break;
+                    case 10: yy+=side*span*.28f; a*=i%20<4?.26f:1.f; break;
+                    case 11: yy+=span*.28f*std::cos(shuttle*.83f); break;
+                    case 12: yy+=span*.31f*std::sin(shuttle*1.5f); a*=i%16<4?.19f:1.f; break;
+                    case 13: yy=geom.midY+snap(6); a*=i%7<3?.14f:1.f; break;
+                    case 14: yy=geom.midY+snap(3.5f)+side*.14f*span; break;
+                    case 15: yy+=side*span*.31f*std::abs (std::sin(p*2.f)); break;
+                    case 16: yy+=side*std::floor(energy*6.f)*1.5f; break;
+                    case 17: yy+=span*side*.29f*(u*6.f-std::floor(u*6.f)); break;
+                    default: break;
+                }
+                yy = juce::jlimit (geom.inner.getY()+1,geom.inner.getBottom()-1,yy);
+            }
+            st.pts[(size_t) i] = { x, yy, a, energy };
         }
     };
 
@@ -3491,6 +3528,102 @@ void WovenScopeModule::emitSeamGl (std::vector<float>& verts, const SeamBeamIR& 
     }
 }
 
+// Wind the cross-threads between real audio samples. Disable the
+// cross-thread entirely when the corresponding source layer is disabled.
+void WovenScopeModule::emitLacing (std::vector<float>& out) const
+{
+    const auto& ir=renderIR_;
+    const auto& clip=ir.geom.inner;
+    const int style=y2k::exclusive::index();
+    const float mid=ir.geom.midY;
+    auto line = [&](float x,float y,float a,float b,float w,juce::Colour col)
+    {
+        y2k::lab::appendClippedLine(out,x,y,a,b,w,col,clip);
+    };
+    // History and waveform are produced separately, so the history still
+    // has a material when all three waveform layers are turned off.
+    auto stamp = [&](float x,float top,float bottom,float alpha,juce::Colour ink,int i)
+    {
+        if (bottom-top<3.f || alpha<.04f) return;
+        auto col=ink.withAlpha (.73f*alpha);
+        switch (style)
+        {
+            case 0: case 14:
+                for (float y=mid; y<bottom;y+=style==0?7.f:4.f)
+                    line(x,y,x+2.f,y,1.5f,col);
+                break;
+            case 1: case 13: case 16: case 17:
+                line(x,top,x+(style==17?9.f:style==16?-4.f:0.f),bottom,
+                     style==13 && i%3 ? 2.f:.91f,col); break;
+            case 5: case 8: case 9: case 10:
+                line(x,mid,x+(style==5?6.f:3.f),top,1,col);
+                if (style==9 || style==10) line(x,mid,x-3,bottom,1,col);
+                break;
+            case 12: case 15: case 6:
+                y2k::lab::appendClippedCircleOutline(out,x,top,style==15?2.75f:1.6f,.9f,col,clip,10);break;
+            default:
+                line(x,top,x+4.f,mid,.94f,col);
+                line(x+4.f,mid,x,bottom,.94f,col);
+                break;
+        }
+    };
+    int k=0;
+    for (const auto& b : ir.bars)
+        stamp(b.x+b.w*.5f,b.topY,b.botY,b.alpha,b.tipColour,k++);
+    for (const auto& b : ir.solidCols)
+        if (b.active && (++k%5)==0) stamp(b.x,b.topY,b.botY,b.alpha,b.contourColour,k/5);
+
+    const int count = ir.activeStrands;
+    if (count<1) return;
+    const auto& lead = ir.strands[(size_t)count-1];
+    const auto& mate = ir.strands[(size_t)juce::jmax(0,count-2)];
+    if (lead.pts.empty() || mate.pts.size()!=lead.pts.size()) return;
+    const int n=(int) lead.pts.size();
+    const int steps[] {3,5,6,3,2,8,4,3,2,6,4,5,8,3,3,7,5,4};
+    const int step=steps[style];
+    for (int i=0;i<n-step;i+=step)
+    {
+        const auto& p=lead.pts[(size_t)i];
+        const auto& q=mate.pts[(size_t)i];
+        const auto& w=mate.pts[(size_t)(i+step)];
+        const float amp=juce::jmax (p.energy,q.energy);
+        if (amp<.025f || p.a<.05f) continue;
+        const auto col=lead.lowColour.interpolatedWith (lead.highColour,amp).withAlpha (p.a*(.42f+.48f*amp));
+        const auto dim=col.withMultipliedAlpha(.6f);
+        const float end=count>1 ? q.y:mid;
+        const float radius=1.07f+amp*3.77f;
+        const float center=(p.y+end)*.5f;
+        switch (style)
+        {
+            case 0: case 14:
+                line(p.x,p.y,w.x,p.y,1.65f,col);
+                line(w.x,p.y,w.x,end,.83f,dim);
+                if (style==14) line(p.x,end,w.x,end,1.25f,col);
+                break;
+            case 1: case 8: case 13: case 16:
+                line(p.x,p.y,p.x,style==8 ? mid:end,style==13 && i%4==0?2.6f:.84f,dim);
+                if (style==1) line(p.x-2,p.y,p.x+2,p.y,2.4f,col);
+                if (style==16) line(p.x,p.y,w.x,w.y,1.f,col);
+                break;
+            case 2: case 6: case 9: case 15:
+                if (style==2 || style==9) line(p.x,p.y,p.x,end,1.2f,dim);
+                if (style==2 || style==6) y2k::lab::appendClippedDisc (out,p.x,center,radius*.76f,dim,clip,10);
+                else y2k::lab::appendClippedCircleOutline (out,p.x,style==15?p.y:center,radius,.97f,col,clip,12);
+                break;
+            case 3: case 5: case 7: case 12: case 17:
+                line(p.x,p.y,w.x,w.y,style==17?1.85f:.92f,dim);
+                if (style==7 || style==12) line(p.x,end,w.x,lead.pts[(size_t)(i+step)].y,1.15f,col);
+                if (style==3 || style==5) line(p.x,p.y,p.x,end,.72f,dim);
+                break;
+            default:
+                line(p.x,p.y,w.x,center,1.18f,dim);
+                line(w.x,center,p.x,end,1.18f,dim);
+                if (style==11) y2k::lab::appendClippedDisc(out,p.x,p.y,radius*.58f,col,clip,8);
+                break;
+        }
+    }
+}
+
 void WovenScopeModule::buildGlSnapshot()
 {
     const auto canvas = getCanvasBounds (getContentBounds());
@@ -3738,6 +3871,8 @@ void WovenScopeModule::buildGlSnapshot()
                                    b.coreColour.withAlpha (clamp01 (b.alpha * 0.65f)), clip);
         }
     }
+
+    if (isThemeExclusive()) emitLacing (verts);
 
     // Precompute strand miters ONCE per active strand (shared across halo/glow/body/core passes)
     for (int si = 0; si < renderIR_.activeStrands; ++si)
@@ -4177,6 +4312,12 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         }
     }
 
+    if (isThemeExclusive())
+    {
+        VertexStream lacing;
+        emitLacing (lacing.vertices);
+        y2k::lab::paintVertexStreamCpu (g,lacing,canvas);
+    }
     // Woven strands halo & glow passes
     if (renderIR_.showDarkHalo)
     {

@@ -60,7 +60,7 @@ public:
                 float renderScale,
                 const std::array<float, 19>& visBars,
                 const std::array<float, 19>& visPeaks,
-                const std::array<juce::Colour, 16>& visRamp = {});
+                const std::array<juce::Colour, 16>& visRamp = {}, bool exclusive = false);
 
     // Pixel-accurate hit test against opaque skin pixels (false in transparent cutouts)
     bool hitTestPixel (juce::Point<int> localPx, float renderScale) const;
@@ -93,6 +93,7 @@ public:
 
 private:
     std::array<juce::Colour, 16> effectsRamp_ {};
+    bool exclusiveEffects_ = false;
     struct ElementInstance;
     struct ViewInstance;
     struct HitTarget;

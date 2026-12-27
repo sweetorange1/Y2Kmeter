@@ -1,4 +1,5 @@
 #include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/WinampExclusive.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -2455,6 +2456,7 @@ void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId 
         if (deck == DeckId::main)
         {
             y2k::winamp::WinampVectorRenderer::paintMainDeck (g, renderState, ox, oy, ds.shaded);
+            if (!ds.shaded && isThemeExclusive()) paintExclusiveVis (g, ox, oy, sc);
         }
         else if (deck == DeckId::eq)
         {
@@ -3017,6 +3019,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
     plScrollRow_       = 0;
     showRemaining_     = false;
     skinMaskEnabled_   = true;
+    setThemeExclusive (false);
     visMode_           = VisMode::spectrum;
     setFullParamValue ("colorMap", 0);
     renderScale_       = scaleForPresetIndex (computeDefaultScalePresetIndexForCurrentDisplay());
@@ -3627,7 +3630,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
 
         // ---- Main Deck Displays, Sliders & Clutterbar ----
         case HitZone::mainVis:
-            return { y2k::help::make ("Mini Visualizer", "Click to cycle Spectrum -> Oscilloscope -> Off."), false };
+            return { y2k::help::make ("Mini Visualizer", "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive."), false };
         case HitZone::mainTime:
             return { y2k::help::make ("Time Display", "Click to toggle Elapsed / Remaining time."), false };
         case HitZone::mainMarquee:
@@ -3664,7 +3667,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::clutterD:
             return { y2k::help::make ("Double Size (D)", "Quickly toggle between 1x and 2x Winamp scale."), false };
         case HitZone::clutterV:
-            return { y2k::help::make ("Visualizer Mode (V)", "Cycle the Mini Visualizer between Spectrum, Oscilloscope, and Off."), false };
+            return { y2k::help::make ("Visualizer Mode (V)", "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive."), false };
 
         // ---- Transport & Skin Store (Main + Playlist Mini Transport) ----
         case HitZone::btnPrev:
@@ -3818,7 +3821,7 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     if (hasRadioTelemetryOverride_ && rmeta.status == y2k::winamp::RadioStreamStatus::playing)
         st.playState = y2k::winamp::PlayState::playing;
 
-    st.visMode            = visMode_;
+    st.visMode            = isThemeExclusive() ? VisMode::off : visMode_;
     st.visBars            = visBars_;
     st.visPeaks           = visPeaks_;
     st.visScope           = visScope_;
@@ -3957,7 +3960,7 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
     const float sc = getRenderScale();
     if (isUsingWmpFreeformSkin())
     {
-        wmpRuntime_->paint (g, sc, visBars_, visPeaks_, visualizerRamp (*this));
+        wmpRuntime_->paint (g, sc, visBars_, visPeaks_, visualizerRamp (*this), isThemeExclusive());
 
         if (fileDragOver_)
         {
@@ -4023,6 +4026,7 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
             if (id == DeckId::main)
             {
                 y2k::winamp::WinampVectorRenderer::paintMainDeck (g, renderState, ox, oy, ds.shaded);
+                if (!ds.shaded && isThemeExclusive()) paintExclusiveVis (g, ox, oy, sc);
             }
             else if (id == DeckId::eq)
             {
@@ -4368,8 +4372,26 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
     WinampSkin::blitSprite (g, skin_->shufrepBmp, { 0,  repY,  28, 15 }, { 210, 89, 28, 15 });
 }
 
+void WinampModule::selectVisualizer (int choice)
+{
+    if (choice == (isThemeExclusive() ? 3 : (int) visMode_)) return;
+    beginUndoGesture();
+    setThemeExclusive (choice == 3);
+    if (choice != 3) visMode_ = static_cast<VisMode> (choice);
+    static constexpr const char* label[] = { "VIS: SPECTRUM", "VIS: OSCILLOSCOPE", "VIS: OFF", "VIS: THEME EXCLUSIVE" };
+    setMarqueeStatus (label[choice]);
+    commitInlineLayoutChange (y2k::tr ("Mini Visualizer"));
+}
+
+void WinampModule::paintExclusiveVis (juce::Graphics& g, float x, float y, float scale) const
+{
+    y2k::exclusive::deck (g, {x+24.f*scale, y+43.f*scale, 76.f*scale, 16.f*scale},
+                          visBars_, visPeaks_, visualizerRamp (*this), true);
+}
+
 void WinampModule::paintWszMiniVisualizer (juce::Graphics& g)
 {
+    if (isThemeExclusive()) return paintExclusiveVis (g, 0.f, 0.f, 1.f);
     const juce::Rectangle<int> vr (24, 43, 76, 16);
     auto vc = skin_->visColors;
 
@@ -5944,10 +5966,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
             }
             case HitZone::clutterV:
             case HitZone::mainVis:
-                visMode_ = (VisMode) (((int) visMode_ + 1) % 3);
-                setMarqueeStatus (visMode_ == VisMode::spectrum ? "VIS: SPECTRUM"
-                                  : (visMode_ == VisMode::oscilloscope ? "VIS: OSCILLOSCOPE" : "VIS: OFF"));
-                notifyUserStateChanged();
+                selectVisualizer (isThemeExclusive() ? 0 : (int) visMode_ + 1);
                 break;
             case HitZone::mainTime:
                 showRemaining_ = ! showRemaining_;
@@ -7213,6 +7232,20 @@ void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp
 
     menu.addItem (1, y2k::tr ("Online Skin Store..."));
     menu.addItem (4, y2k::tr ("Restore Built-in Skin"), ! isUsingBuiltInSkin());
+    juce::PopupMenu vis;
+    static constexpr const char* items[] = { "Spectrum", "Oscilloscope", "Off", "Theme exclusive" };
+    for (int i = 0; i < 4; ++i)
+    {
+        // Freeform players specify their own effects canvas in the skin.
+        if (isWmp && (i == 1 || i == 2)) continue;
+        vis.addItem (y2k::tr (isWmp && i == 0 ? "Skin" : items[i]), true,
+                     isThemeExclusive() ? i == 3 : isWmp ? i == 0 : i == (int) visMode_,
+                     [weak = juce::Component::SafePointer<WinampModule>(&owner), i]
+                     {
+                         if (weak) weak->selectVisualizer(i);
+                     });
+    }
+    menu.addSubMenu (y2k::tr ("Mini Visualizer"), vis);
     owner.addAccentMenu (menu);
 
     menu.addSeparator();

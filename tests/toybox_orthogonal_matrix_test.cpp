@@ -234,33 +234,37 @@ struct ModuleSpec
 {
     ModuleType  type;
     const char* name;
+    // Independent expectations for the drawer's stable public IDs and indices.
+    // The three native menus have no drawer selector.
+    const char* styleId;
+    int         ordinaryStyles;
 };
 
 constexpr ModuleSpec kModules[] {
-    { ModuleType::loudness,      "Loudness"      },
-    { ModuleType::oscilloscope,  "Oscilloscope"  },
-    { ModuleType::spectrum,      "Spectrum"      },
-    { ModuleType::phase,         "Phase"         },
-    { ModuleType::dynamics,      "Dynamics"      },
-    { ModuleType::waveform,      "Waveform"      },
-    { ModuleType::vuMeter,       "VuMeter"       },
-    { ModuleType::spectrogram,   "Spectrogram"   },
-    { ModuleType::spectrogram3d, "Spectrogram3D" },
-    { ModuleType::stereoField,   "StereoField"   },
-    { ModuleType::stereoMap,     "StereoMap"     },
-    { ModuleType::virtuPet,      "VirtuPet"      },
-    { ModuleType::milkdrop,      "Milkdrop"      },
-    { ModuleType::tempoKey,      "TempoKey"      },
-    { ModuleType::recorder,      "Recorder"      },
-    { ModuleType::systemMonitor, "SystemMonitor" },
-    { ModuleType::utility,       "Utility"       },
-    { ModuleType::wovenScope,    "WovenScope"    },
-    { ModuleType::harmonicRoll,  "HarmonicRoll"  },
-    { ModuleType::visualStage,   "VisualStage"   },
-    { ModuleType::winampPlayer,  "Winamp"        },
-    { ModuleType::trackCard,     "TrackCard"     },
-    { ModuleType::liquidChrome,   "LiquidChrome"   },
-    { ModuleType::stereoSpeakers, "StereoSpeakers" },
+    { ModuleType::loudness,        "Loudness",        "style",            2 },
+    { ModuleType::oscilloscope,    "Oscilloscope",    "displayMode",      3 },
+    { ModuleType::spectrum,        "Spectrum",        "fillStyle",        7 },
+    { ModuleType::phase,           "Phase",           "gonioStyle",       2 },
+    { ModuleType::dynamics,        "Dynamics",        "style",            3 },
+    { ModuleType::waveform,        "Waveform",        "symmetric",        2 },
+    { ModuleType::vuMeter,         "VuMeter",         "meterType",        2 },
+    { ModuleType::spectrogram,     "Spectrogram",     "contourMode",      4 },
+    { ModuleType::spectrogram3d,   "Spectrogram3D",   "renderStyle",      6 },
+    { ModuleType::stereoField,     "StereoField",     "dotShape",         2 },
+    { ModuleType::stereoMap,       "StereoMap",       "style",            3 },
+    { ModuleType::virtuPet,        "VirtuPet",        nullptr,            0 },
+    { ModuleType::milkdrop,        "Milkdrop",        nullptr,            0 },
+    { ModuleType::tempoKey,        "TempoKey",        "displayStyle",     1 },
+    { ModuleType::recorder,        "Recorder",        "recorderDisplay",  4 },
+    { ModuleType::systemMonitor,   "SystemMonitor",   "style",            4 },
+    { ModuleType::utility,         "Utility",         "displayStyle",     1 },
+    { ModuleType::wovenScope,      "WovenScope",      "stylePreset",      6 },
+    { ModuleType::harmonicRoll,    "HarmonicRoll",    "displayStyle",     1 },
+    { ModuleType::visualStage,     "VisualStage",     "polar_mode",       8 },
+    { ModuleType::winampPlayer,    "Winamp",          nullptr,            0 },
+    { ModuleType::trackCard,       "TrackCard",       "style",            6 },
+    { ModuleType::liquidChrome,    "LiquidChrome",    "lcShape",          6 },
+    { ModuleType::stereoSpeakers,  "StereoSpeakers",  "speakerModel",     8 },
 };
 constexpr int kModuleCount = (int) std::size (kModules);
 
@@ -1140,6 +1144,84 @@ void testPaletteChoices (const ModuleSpec& ms, ModulePanel& panel, ModulePanel& 
     }
 }
 
+void testExclusiveStyle (const ModuleSpec& ms, ModulePanel& panel, ModulePanel& restored)
+{
+    const bool native = ms.styleId == nullptr;
+    const juce::String id = native ? "native" : ms.styleId;
+    const auto label = "M2.style " + juce::String (ms.name) + "/" + id;
+    const int last = ms.ordinaryStyles;
+    const auto select = [&] (ModulePanel& m, int index)
+    {
+        if (native) m.setThemeExclusive (index == last);
+        else m.setFullParamValue (id, index);
+    };
+    const auto selected = [&] (const ModulePanel& m, int index)
+    {
+        return m.isThemeExclusive() == (index == last) && (native || m.getFullParamValue (id) == index);
+    };
+
+    // Check both sides of a transition. In particular, hiding the primary row
+    // while exclusive is active would trap the user in the new mode.
+    const auto validSelector = [&]
+    {
+        std::vector<ParamDef> defs;
+        panel.buildFullParamDefs (defs);
+        int visibleEntries = 0, matchingRows = 0;
+        for (const auto& d : defs)
+        {
+            if (d.id == "themeExclusive" || d.label == "Theme exclusive") return false;
+            if (d.visibleIf && ! d.visibleIf()) continue;
+            visibleEntries += (int) std::count (d.choices.begin(), d.choices.end(), juce::String ("Theme exclusive"));
+            if (d.id != id) continue;
+            ++matchingRows;
+            if (d.kind != ParamDef::Kind::choice || d.minV != 0 || d.maxV != last
+                || d.choices.size() != last + 1 || d.choices[last] != "Theme exclusive")
+                return false;
+        }
+        return visibleEntries == (native ? 0 : 1) && matchingRows == visibleEntries;
+    };
+
+    check (! panel.isThemeExclusive() && ! restored.isThemeExclusive() && validSelector(),
+           label + (native ? " starts in ordinary mode without an extra drawer row"
+                           : " appends exactly one visible entry to its existing style choice"));
+
+    // The panel must be able to exit via every ordinary choice, even if it
+    // selects the same underlying enum value as before entering exclusive mode.
+    for (int i = 0; i < last; ++i)
+    {
+        select (panel, i);
+        const bool regular = selected (panel, i);
+        select (panel, last);
+        const bool exclusive = selected (panel, last);
+        select (panel, i);
+        check (regular && exclusive && selected (panel, i) && ! panel.savePersistentState().hasProperty ("themeExclusive"),
+               label + " round-trips ordinary choice #" + juce::String (i));
+    }
+
+    // Exercise the original Energy mode explicitly. Stripping the new state
+    // field simulates opening this same layout in a pre-exclusive client.
+    const int ordinary = native ? -1 : ms.type == ModuleType::spectrum ? 4 : 0;
+    select (panel, ordinary);
+    select (panel, last);
+    const auto saved = panel.savePersistentState();
+    check (selected (panel, last) && validSelector() && (bool) saved.getProperty ("themeExclusive", false),
+           label + " keeps the active selector accessible and saves its selection");
+    select (restored, ordinary);
+    restored.restorePersistentState (saved);
+    check (selected (restored, last), label + " restores exclusive into another panel");
+
+    auto legacy = saved.createCopy();
+    legacy.removeProperty ("themeExclusive", nullptr);
+    restored.restorePersistentState (legacy);
+    check (selected (restored, ordinary), label + " restores the original ordinary style without a flag");
+    select (panel, ordinary);
+    check (selected (panel, ordinary) && ! panel.savePersistentState().hasProperty ("themeExclusive"),
+           label + " exits exclusive without writing a new property to ordinary layouts");
+    select (restored, last);
+    restored.restorePersistentState ({});
+    check (! restored.isThemeExclusive(), label + " empty legacy state clears an earlier selection");
+}
+
 void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)
 {
     std::cout << "\n=== M2: Universal Default-ON Settings Toggle, Native Menus & Persistence ===\n";
@@ -1223,6 +1305,16 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
                    juce::String (ms.name) + " ToyDirector stays silent when disabled and resumes after restore");
         }
         testPaletteChoices (ms, *restoredOn, *restored);
+        if (ms.type == ModuleType::utility)
+            restoredOn->setFullParamValue ("tool", (int) y2k::util::ToolKind::calculator);
+        testExclusiveStyle (ms, *restoredOn, *restored);
+        if (ms.type == ModuleType::utility)
+        {
+            // Clock has an existing style choice. It replaces the general
+            // Standard/Theme exclusive row while this tool is visible.
+            restoredOn->setFullParamValue ("tool", (int) y2k::util::ToolKind::clock);
+            testExclusiveStyle ({ ms.type, ms.name, "clkStyle", 2 }, *restoredOn, *restored);
+        }
         if (! (acceptedWhenOn && specialized && blockedWhenOff && restoredOffOk && restoredOnOk))
         {
             allToggleAndSave = false;

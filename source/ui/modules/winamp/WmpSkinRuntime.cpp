@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WmpSkinRuntime.h"
+#include "source/ui/modules/WinampExclusive.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/i18n/Localisation.h"
@@ -4859,12 +4860,13 @@ void WmpSkinRuntime::paint (juce::Graphics& g,
                             float renderScale,
                             const std::array<float, 19>& visBars,
                             const std::array<float, 19>& visPeaks,
-                            const std::array<juce::Colour, 16>& visRamp)
+                            const std::array<juce::Colour, 16>& visRamp, bool exclusive)
 {
     if (openViews_.empty() || renderScale <= 0.0f)
         return;
 
     effectsRamp_ = visRamp;
+    exclusiveEffects_ = exclusive;
     g.setImageResamplingQuality (renderScale == 1.0f ? juce::Graphics::lowResamplingQuality
                                                      : juce::Graphics::mediumResamplingQuality);
 
@@ -6163,6 +6165,9 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
         const auto inner = r.reduced (4, 4);
         if (inner.getWidth() < 16 || inner.getHeight() < 12)
             return;
+
+        if (exclusiveEffects_)
+            return y2k::exclusive::deck (cg, inner.toFloat(), visBars, visPeaks, effectsRamp_, false);
 
         const int nBars = (int) visBars.size();
         const float slotW = (float) inner.getWidth() / (float) nBars;

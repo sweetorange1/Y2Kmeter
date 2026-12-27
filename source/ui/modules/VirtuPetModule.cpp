@@ -1,4 +1,5 @@
 #include "source/ui/modules/VirtuPetModule.h"
+#include "source/ui/modules/VirtuPetStage.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/Millennium.h"
@@ -1209,6 +1210,7 @@ void VirtuPetModule::setDesktopScale (int scale)
 
 void VirtuPetModule::setAudioReactionMode (AudioReactionMode mode) noexcept
 {
+    setThemeExclusive (false);
     audioReactionMode_ = mode;
     if (mode == AudioReactionMode::silentCompanion)
     {
@@ -1639,6 +1641,16 @@ void VirtuPetModule::paint (juce::Graphics& g)
             drawW = sz.x + squashPx;
             drawX = x - squashPx / 2;
             drawY = y + (sz.y - drawH);
+        }
+
+        if (isThemeExclusive() && pose.sink < .98f && motionMode != MotionMode::dead)
+        {
+            const float drive = juce::jmax(signalLevel01,audioTelemetry_.bassEnergy01);
+            const float treble = audioTelemetry_.hasSpectrum ? audioTelemetry_.highEnergy01 : signalLevel01;
+            y2k::exclusive::petStage (g, drawX+drawW/2, drawY+drawH, spriteScale,
+                (drawH-getStableVisualTopInsetPx()) / juce::jmax(1,spriteScale), drive, treble,
+                audioTelemetry_.stereoBalance, stagePhase_, moduleAccent(PinkXP::chartAnchor,.72f),
+                moduleAccent(PinkXP::accent2,.42f));
         }
 
         const bool shouldMirrorPatrol = (motionMode == MotionMode::patrol)
@@ -3553,6 +3565,13 @@ void VirtuPetModule::stepSimulationTick()
         stepOneFrame();
     }
 
+    if (isThemeExclusive() && !hiddenInTray_)
+    {
+        const float drive = juce::jmax(signalLevel01, audioTelemetry_.bassEnergy01);
+        stagePhase_ = std::fmod(stagePhase_ + drive * currentTickDtSec * 3.f, juce::MathConstants<float>::twoPi);
+        if (drive > .001f || stageActive_ || hasQueuedPetDirty) enqueuePetDirtyRepaint (getLocalBounds());
+        stageActive_ = drive > .001f;
+    }
     const auto nextInteractiveDirty = getInteractiveOverlayVisualBounds();
     if (hadInteractiveFx || hasActiveFeedInteraction() || ! nextInteractiveDirty.isEmpty())
     {
@@ -4571,7 +4590,7 @@ void VirtuPetModule::stepAudioReactivity()
         return;
     }
 
-    if (audioReactionMode_ == AudioReactionMode::silentCompanion
+    if ((!isThemeExclusive() && audioReactionMode_ == AudioReactionMode::silentCompanion)
         || motionMode == MotionMode::carried
         || motionMode == MotionMode::falling
         || motionMode == MotionMode::dead)
@@ -4580,7 +4599,7 @@ void VirtuPetModule::stepAudioReactivity()
         return;
     }
 
-    const bool gentle = (audioReactionMode_ == AudioReactionMode::gentleListening);
+    const bool gentle = !isThemeExclusive() && audioReactionMode_ == AudioReactionMode::gentleListening;
 
     // 1) 自适应慢基准包络更新（dB 归一化 [0..1] 空间用加性差值）
     const float prevBassSlow    = bassSlowEma_;
@@ -5503,7 +5522,8 @@ void VirtuPetModule::enqueuePetDirtyRepaint (juce::Rectangle<int> area)
     // 反馈修复（外网 #2）：脏区向外扩 1px —— 动画帧切换/镜像路径的最近邻采样
     // 可能在计算边界的相邻像素上留下旧帧残影，扩张后 repaintSelfAndParent
     // 会把旧帧边缘也彻底清底，杜绝细黑线残留。
-    area = area.expanded (1);
+    if (isThemeExclusive()) area = getLocalBounds();
+    else area = area.expanded (1);
     area = area.getIntersection (getLocalBounds());
     if (area.isEmpty())
         return;
@@ -6850,11 +6870,12 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         juce::PopupMenu audioMenu;
         audioMenu.setLookAndFeel (&getLookAndFeel());
         audioMenu.addItem (21, y2k::tr ("Full Beat Dance (Kick + Drop + Clip)"), true,
-                           audioReactionMode_ == AudioReactionMode::fullBeatDance);
+                           !isThemeExclusive() && audioReactionMode_ == AudioReactionMode::fullBeatDance);
         audioMenu.addItem (22, y2k::tr ("Gentle Listening"), true,
-                           audioReactionMode_ == AudioReactionMode::gentleListening);
+                           !isThemeExclusive() && audioReactionMode_ == AudioReactionMode::gentleListening);
         audioMenu.addItem (23, y2k::tr ("Silent Companion"), true,
-                           audioReactionMode_ == AudioReactionMode::silentCompanion);
+                           !isThemeExclusive() && audioReactionMode_ == AudioReactionMode::silentCompanion);
+        audioMenu.addItem (24, y2k::tr ("Theme exclusive"), true, isThemeExclusive());
         settingsMenu.addSubMenu (y2k::tr ("Audio Dance Mode"), audioMenu);
         addAccentMenu (settingsMenu);
 
@@ -6955,12 +6976,19 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
             safeThis->openPetProfileDialog (anchorScreenRect);
         else if (result >= 11 && result <= 14)
             safeThis->setDesktopScale (result - 10);
-        else if (result == 21)
-            safeThis->setAudioReactionMode (AudioReactionMode::fullBeatDance);
-        else if (result == 22)
-            safeThis->setAudioReactionMode (AudioReactionMode::gentleListening);
-        else if (result == 23)
-            safeThis->setAudioReactionMode (AudioReactionMode::silentCompanion);
+        else if (result >= 21 && result <= 24)
+        {
+            if (safeThis->onWillChangeParamByUser) safeThis->onWillChangeParamByUser (*safeThis);
+            if (result == 24)
+            {
+                safeThis->setThemeExclusive (true);
+                if (safeThis->stageCallbacks_.onPersistentStateChanged)
+                    safeThis->stageCallbacks_.onPersistentStateChanged();
+            }
+            else safeThis->setAudioReactionMode (static_cast<AudioReactionMode>(result-21));
+            if (safeThis && safeThis->onParamChangedByUser) safeThis->onParamChangedByUser (*safeThis);
+            if (safeThis && safeThis->onParamGestureEnded) safeThis->onParamGestureEnded (*safeThis);
+        }
         else if (result == 31)
             safeThis->setTaskbarClickThroughEnabled (! safeThis->isTaskbarClickThroughEnabled());
         else if (result == 32)

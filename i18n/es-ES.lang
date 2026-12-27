@@ -4463,3 +4463,8 @@
 "Beat markers" = "Marcas de pulso"
 "Stamp scrolling beat and bar pulse markers directly into the waterfall timeline." = "Estampa marcas desplazables de pulso y compás directamente en la línea temporal del espectrograma."
 "- Contour tab: Topo Dither / Contour Lines / Terraced isolines, L/R Mirror, exponential Time warp and scrolling Beat markers." = "- Pestaña Contorno: isolíneas Tramado topo / Líneas de nivel / Terrazas, Espejo L/R, deformación temporal exponencial y marcas de pulso."
+
+"Theme exclusive" = "Del tema"
+"Theme exclusive follows the current visual style." = "Esta vista cambia con el estilo visual."
+"Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "Alterna entre espectro, osciloscopio, apagado y vista del tema."
+"Click the left or right half to cycle waveform shapes, including Theme exclusive." = "Haz clic a la izquierda o a la derecha para cambiar de forma de onda, incluida la del tema."

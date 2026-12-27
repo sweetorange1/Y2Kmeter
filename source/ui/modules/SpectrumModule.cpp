@@ -1,4 +1,5 @@
 #include "source/ui/modules/SpectrumModule.h"
+#include "source/ui/modules/ExclusiveSpectrum.h"
 #include "source/ui/modules/MillenniumDolphin.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -442,8 +443,8 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Shapes how sharply high-energy peaks stand out from quiet valleys in Energy and Mirror modes.")
         .in ("Style").when ([this]
         {
-            return fillStyle == FillStyle::energy
-                || fillStyle == FillStyle::mirror;
+            return ! isThemeExclusive() && (fillStyle == FillStyle::energy
+                                          || fillStyle == FillStyle::mirror);
         }));
     out.push_back (ParamDef::choice ("barBands", "Bar bands",
         { "31", "64", "96", "128" },
@@ -451,7 +452,7 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "(31 is classic 1/3-octave; 128 gives fine studio resolution).")
         .in ("Style").when ([this]
         {
-            return fillStyle == FillStyle::bars
+            return isThemeExclusive() || fillStyle == FillStyle::bars
                 || fillStyle == FillStyle::led;
         }));
     out.push_back (ParamDef::choice ("curve", "Curve",
@@ -460,7 +461,7 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Raw: one point per bin joined by straight lines - maximum spike detail.")
         .in ("Style").when ([this]
         {
-            return fillStyle != FillStyle::bars
+            return ! isThemeExclusive() && fillStyle != FillStyle::bars
                 && fillStyle != FillStyle::led;
         }));
 
@@ -483,7 +484,7 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "into crisp lines instead of wide humps.")
         .in ("Signal").when ([this]
         {
-            return fillStyle != FillStyle::bars
+            return ! isThemeExclusive() && fillStyle != FillStyle::bars
                 && fillStyle != FillStyle::led;
         }));
     out.push_back (ParamDef::toggle ("peakHold", "Peak hold",
@@ -604,11 +605,21 @@ int SpectrumModule::getBarBandCount() const noexcept
     }
 }
 
+void SpectrumModule::themeExclusiveChanged()
+{
+    sharpLines.clear();
+    barPeakDb.clear();
+    lastSettledSilentKey_ = 0;
+    curve_cache_dirty_ = true;
+    buildGlSnapshot();
+    repaint();
+}
+
 void SpectrumModule::setFillStyle (FillStyle s)
 {
     if (fillStyle == s) return;
     fillStyle = s;
-    if (fillStyle == FillStyle::bars || fillStyle == FillStyle::led)
+    if (isThemeExclusive() || fillStyle == FillStyle::bars || fillStyle == FillStyle::led)
     {
         barPeakDb.clear();
         sharpLines.clear();
@@ -1165,7 +1176,7 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     // Sharper：重分配谱峰 → 谱线追踪（柱形图 / LED 砖柱模式下不启用锐化）
-    const bool allowSharp = sharpEnabled
+    const bool allowSharp = sharpEnabled && ! isThemeExclusive()
                             && fillStyle != FillStyle::bars
                             && fillStyle != FillStyle::led;
     if (allowSharp)
@@ -1209,7 +1220,7 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     // Bars / LED 模式的浮空峰帽 / 峰砖（仅在开启「峰值保持」时追踪与显示）
-    if (peakHoldEnabled && (fillStyle == FillStyle::bars || fillStyle == FillStyle::led) && smoothedDb.size() > 1)
+    if (peakHoldEnabled && (isThemeExclusive() || fillStyle == FillStyle::bars || fillStyle == FillStyle::led) && smoothedDb.size() > 1)
     {
         const int numBands = getBarBandCount();
         if ((int) barPeakDb.size() != numBands)
@@ -1273,6 +1284,7 @@ void SpectrumModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         mixKey ((juce::uint64) (juce::uint32) cBounds.getWidth() | ((juce::uint64) (juce::uint32) cBounds.getHeight() << 32));
         mixKey ((juce::uint64) (juce::uint32) cBounds.getX()     | ((juce::uint64) (juce::uint32) cBounds.getY() << 32));
         mixKey (PinkXP::getAppearanceGeneration());
+        mixKey ((juce::uint64) isThemeExclusive());
         mixKey ((juce::uint64) fillStyle | ((juce::uint64) colorMap << 8) | ((juce::uint64) curveMode << 16)
                 | ((juce::uint64) channelMode << 24) | ((juce::uint64) fftScale << 32)
                 | ((juce::uint64) freqRange << 40) | ((juce::uint64) barBands << 48)
@@ -1964,7 +1976,7 @@ void SpectrumModule::computeBandLevels (std::vector<float>& outMainDb,
     {
         if (peakHoldEnabled && (int) peakDb.size() == N)
             aggregateSeries (peakDb, smoothedHz, *outPeakDb);
-        const bool useBars = (fillStyle == FillStyle::bars || fillStyle == FillStyle::led)
+        const bool useBars = (isThemeExclusive() || fillStyle == FillStyle::bars || fillStyle == FillStyle::led)
                           && (int) barPeakDb.size() == numBands;
         for (size_t b = 0; b < outPeakDb->size(); ++b)
             (*outPeakDb)[b] = juce::jmax ((*outPeakDb)[b], outMainDb[b],
@@ -1977,10 +1989,7 @@ void SpectrumModule::computeBandLevels (std::vector<float>& outMainDb,
 
 bool SpectrumModule::usesHardwareBands() const noexcept
 {
-    const auto skin = PinkXP::getCurrentSkin();
-    return (skin == PinkXP::SkinId::dolphinDeck || skin == PinkXP::SkinId::basementRave
-            || PinkXP::hasTrioDisplayRim (skin))
-        && (fillStyle == FillStyle::energy || fillStyle == FillStyle::bars || fillStyle == FillStyle::led);
+    return isThemeExclusive();
 }
 
 // Identical integer geometry on the GL and software/export paths. Keep the real
@@ -2056,12 +2065,22 @@ void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& sur
     };
     const auto midTone = theme ? primary.withRotatedHue (0.090f) : sampleEnergyPalette (0.54f);
     const auto lowTone = theme ? primary.withRotatedHue (0.143f) : sampleEnergyPalette (0.28f);
-    const bool energy = fillStyle == FillStyle::energy;
-    const bool segmented = fillStyle == FillStyle::led || ((deck || dv || race) && energy);
-    const int steps = juce::jlimit (2, fillStyle == FillStyle::led ? 36 : 22,
+    const bool segmented = deck || dv || race;
+    const int steps = juce::jlimit (2, 22,
                                    h / (race ? 9 : dv ? 6 : 5));
     const int n = getBarBandCount();
     computeBandLevels (bandLevelScratch_, peakHoldEnabled ? &bandPeakScratch_ : nullptr, nullptr);
+
+    if (! (deck || ticket || air || dv || race))
+    {
+        y2k::exclusive::fft::instruments (surface, inner, n, primary, cap, bare, bandLevelScratch_,
+            peakHoldEnabled ? &bandPeakScratch_ : nullptr,
+            [&] (float level)
+            {
+                return ghostTint (theme ? primary : sampleEnergyPalette (.16f + .84f * level), PinkXP::sel);
+            }, norm);
+        return;
+    }
 
     if (deck && ! bare && w >= 90 && h >= 40)
     {
@@ -2117,12 +2136,8 @@ void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& sur
         stamp (7, 10, 5, 1);
     }
     const bool sockets = segmented && ! bare && showGrid && ! PinkXP::shouldHideModuleGuides();
-    const float ledContrast = fillStyle == FillStyle::energy ? 1.25f / juce::jmax (0.5f, energyContrast) : 1.0f;
     const auto off = bg.interpolatedWith (deck || ticket ? midTone : PinkXP::readableInkOn (bg), 0.13f);
-    // Only auto-size the energy view. Explicit bar and LED settings keep the chosen band count.
-    int groupCount = juce::jmin (n, w);
-    if (energy && (air || dv || race))
-        while (groupCount >= 16 && groupCount % 2 == 0 && w / groupCount < 8) groupCount /= 2;
+    const int groupCount = juce::jmin (n, w);
     for (int i = 0; i < groupCount; ++i)
     {
         const int start = i * n / groupCount;
@@ -2141,12 +2156,12 @@ void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& sur
         static constexpr int gaps[] { 2, 5, 1, 1, 4, 3, 6, 2, 1, 4, 1, 3, 5 };
         const int gap = pitch <= 2 ? 0 : juce::jmax (1, ticket ? pitch * gaps[i % 13] / 9 : pitch / 6);
         const int width = pitch - gap;
-        const float contrast = fillStyle == FillStyle::energy ? std::pow (level, energyContrast) : level;
+        const float contrast = std::pow (level, 1.25f);
         const auto ink = ghostTint (theme ? primary : sampleEnergyPalette (0.16f + 0.84f * contrast), PinkXP::sel);
         const int top = bottom - juce::roundToInt (level * h);
         if (air || dv || race)
         {
-            const auto colour = theme && energy ? bg.interpolatedWith (ink, .91f + .09f * contrast) : ink;
+            const auto colour = theme ? bg.interpolatedWith (ink, .91f + .09f * contrast) : ink;
             if (segmented)
             {
                 const int lit = juce::roundToInt (steps * level);
@@ -2224,7 +2239,7 @@ void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& sur
                 const int y = bottom - (k + 1) * h / steps;
                 const int cellH = juce::jmax (1, bottom - k * h / steps - y - 1);
                 if (k >= lit && deck && y < inner.getY() + h / 2) continue;
-                const float t = (float) k / steps * ledContrast;
+                const float t = (float) k / steps;
                 const auto c = k >= lit ? off : ! deck ? ink
                              : t < 0.18f ? lowTone : t < 0.40f ? midTone : ink;
                 fill ({ x, y, width, cellH }, c);
@@ -2232,7 +2247,7 @@ void SpectrumModule::drawHardwareBands (juce::Rectangle<int> inner, Surface& sur
         }
         else if (top < bottom)
         {
-            const auto colour = ! deck && theme && fillStyle == FillStyle::energy
+            const auto colour = ! deck && theme
                               ? bg.interpolatedWith (ink, 0.76f + 0.24f * contrast) : ink;
             fill ({ x, top, width, bottom - top }, colour);
         }
@@ -2390,9 +2405,9 @@ void SpectrumModule::buildGlSnapshot()
     const bool isLedMode    = (fillStyle == FillStyle::led);
     const bool isGlowMode   = (fillStyle == FillStyle::glow);
     const bool isEnergyMode = (fillStyle == FillStyle::energy && ! hardwareBands);
-    const bool isMirrorMode = (fillStyle == FillStyle::mirror);
+    const bool isMirrorMode = (fillStyle == FillStyle::mirror && ! hardwareBands);
     const bool isBandMode   = (isBarsMode || isLedMode || hardwareBands);
-    const bool wantsFill    = (channelMode == ChannelMode::mid)
+    const bool wantsFill    = ! hardwareBands && (channelMode == ChannelMode::mid)
                               && (fillStyle == FillStyle::fill || fillStyle == FillStyle::glow);
 
     const bool  darkCanvas    = (PinkXP::content.getPerceivedBrightness() < 0.50f);
@@ -2981,7 +2996,7 @@ void SpectrumModule::buildGlSnapshot()
     }
 
     // ---- 4) Sharper：重分配谱线（柱形图 / LED 砖柱模式下不显示锐化谱线）----
-    if (sharpEnabled && ! isBarsMode && ! isLedMode && ! sharpLines.empty())
+    if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
     {
         const float yBotF = (float) inner.getBottom();
         const bool forceDual   = (colorMap == ColorMap::dualAccent);
@@ -3133,7 +3148,7 @@ void SpectrumModule::drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canv
     const float freqHz = xToFreq((float) hoverPos.x, canvas);
     float t = (float)(canvas.getBottom() - hoverPos.y)
             / juce::jmax(1.0f, (float) canvas.getHeight());
-    if (fillStyle == FillStyle::mirror)
+    if (! isThemeExclusive() && fillStyle == FillStyle::mirror)
     {
         const float yMid  = 0.5f * (float) (canvas.getY() + canvas.getBottom());
         const float halfH = juce::jmax (1.0f, 0.5f * (float) canvas.getHeight());
@@ -3400,9 +3415,9 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     const bool isLedMode    = (fillStyle == FillStyle::led);
     const bool isGlowMode   = (fillStyle == FillStyle::glow);
     const bool isEnergyMode = (fillStyle == FillStyle::energy && ! hardwareBands);
-    const bool isMirrorMode = (fillStyle == FillStyle::mirror);
+    const bool isMirrorMode = (fillStyle == FillStyle::mirror && ! hardwareBands);
     const bool isBandMode   = (isBarsMode || isLedMode || hardwareBands);
-    const bool wantsFill    = (channelMode == ChannelMode::mid)
+    const bool wantsFill    = ! hardwareBands && (channelMode == ChannelMode::mid)
                               && (fillStyle == FillStyle::fill || fillStyle == FillStyle::glow);
 
     const float spanH         = juce::jmax (1.0f, yBot - yTop);
@@ -4032,7 +4047,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     }
 
     // 4) Sharper：重分配谱线（柱形图 / LED 砖柱模式下不显示锐化谱线）
-    if (sharpEnabled && ! isBarsMode && ! isLedMode && ! sharpLines.empty())
+    if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
     {
         const bool forceDual   = (colorMap == ColorMap::dualAccent);
         const bool useSecSharp = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());

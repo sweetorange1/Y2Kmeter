@@ -185,7 +185,10 @@ private:
     void syncBeatAnalysisSubscription() noexcept;
 
     bool  isTimeWarped() const noexcept { return timeWarpPct > 0.05f; }
-    bool  usesCustomCellShading() const noexcept { return contourMode != ContourMode::Off || showBeatGrid; }
+    void themeExclusiveChanged() override;
+    int printPlate_ = -1;
+    bool  usesTerrain() const noexcept { return printPlate_ >= 0 || contourMode != ContourMode::Off; }
+    bool  usesCustomCellShading() const noexcept { return usesTerrain() || showBeatGrid; }
     bool  effectiveTexLinear() const noexcept;
     float warpAgeFromNewestU (float u01) const noexcept;
     double rowToFreqUnit (int r) const noexcept;

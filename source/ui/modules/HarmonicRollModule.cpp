@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumLab.h"
@@ -1463,6 +1464,25 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
                 if (wRun <= 0.05f || xRun1 <= rollClip.getX() || xRun0 >= rollClip.getRight())
                     continue;
 
+                if (isThemeExclusive())
+                {
+                    y2k::exclusive::Trace track {v,rollClip};
+                    const float cy=ry+.5f*rh;
+                    const auto x0=juce::jmax(rollClip.getX(),xRun0);
+                    const auto x1=juce::jmin(rollClip.getRight(),xRun1);
+                    const int pieces=juce::jlimit(1,40,juce::roundToInt((x1-x0)/12.f));
+                    for(int seg=0;seg<pieces;++seg)
+                    {
+                        const float x=x0+(x1-x0)*seg/pieces;
+                        const float end=x0+(x1-x0)*(seg+1)/pieces;
+                        const auto col=colourAt(rowEnergy[(size_t)(runStart+(runEnd-runStart)*seg/pieces)],x);
+                        track.span ({x,cy},{end,cy},col,seg,rh);
+                        if(seg==0 && runStart<2)
+                            track.joint ({x+3,cy},juce::jmin(6.f,juce::jmax(2.f,rh*.83f)),col,i);
+                    }
+                    continue;
+                }
+
                 // 1) 整段底影 / 外发光（按连续音符条一次性绘制，绝无逐列重叠闪缝）
                 if (! chromaKey)
                 {
@@ -2297,6 +2317,32 @@ void HarmonicRollModule::populateVertexStream (VertexStream& stream, juce::Recta
     if (showWheel && ! panes.wheel.isEmpty()) buildChromaWheelVerts (stream.vertices, panes.wheel);
     if (showTuner && ! panes.tuner.isEmpty()) buildTunerVerts       (stream.vertices, panes.tuner);
 
+    if (isThemeExclusive())
+    {
+        if (showWheel && !panes.wheel.isEmpty())
+        {
+            const auto pane=panes.wheel.toFloat();
+            y2k::exclusive::Trace t{stream.vertices,pane};
+            const float r=juce::jmin(pane.getWidth(),pane.getHeight())*.43f;
+            for (int i=0;i<12;++i)
+            {
+                const float a=(i-3)*juce::MathConstants<float>::pi/6.f;
+                const auto ray=juce::Point<float>(std::cos(a),std::sin(a));
+                const auto col=noteColour(60+i,.85f);
+                const auto root=pane.getCentre()+ray*(r*.79f);
+                const auto tip=root+ray*r*.26f*y2k::exclusive::unit(chroma[i]);
+                t.span(root,tip,col,i,r*.21f);
+                t.joint(tip,juce::jlimit(1.f,6.f,r*.09f),col,i);
+            }
+        }
+        if (showTuner && !panes.tuner.isEmpty())
+        {
+            auto rail=panes.tuner.reduced(5).toFloat();
+            y2k::exclusive::Trace t{stream.vertices,rail};
+            const float x=rail.getX()+rail.getWidth()*y2k::exclusive::unit(.5f+tunerSmoothCent/100.f);
+            t.joint({x,rail.getBottom()-6},5.f,y2k::lab::primaryAccent(),1);
+        }
+    }
     // Skin-crafted dividers between active sub-panes
     if (! chromaKey)
     {

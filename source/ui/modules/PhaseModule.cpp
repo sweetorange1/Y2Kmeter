@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/PhaseModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
@@ -521,7 +522,8 @@ PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> rawContent) c
     if (content.isEmpty())
         return a;
 
-    const int barH    = 20;
+    const int barH = isThemeExclusive() && (items.corr || items.gonio)
+        ? juce::jlimit (12, 20, content.getHeight() / 5) : 20;
     const int barGap  = 2;
     const bool hasUpper = items.gonio || items.corr;
     const int  barRows  = (items.width ? 1 : 0) + (items.bal ? 1 : 0);
@@ -792,7 +794,7 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
     const auto areaBalance = areas.balance;
 
     // ---- Gonio 轴标签（绿幕不画，夹紧在凹槽内框里防贴边裁切）----
-    if (! chromaKey && ! areaGonio.isEmpty() && showGonioGrid)
+    if (! chromaKey && ! areaGonio.isEmpty() && showGonioGrid && (! isThemeExclusive() || areaGonio.getWidth() >= 54))
     {
         auto inner = areaGonio.reduced (6);
         const auto safe = areaGonio.reduced (3);
@@ -816,6 +818,7 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
                                 juce::Justification::centred, axisPt, juce::Font::bold, axisWeak, true);
     }
 
+    drawCompactCorrelation (g, areaDial);
     // ---- Dial 刻度 + CORR 读数 ----
     if (! areaDial.isEmpty())
     {
@@ -904,6 +907,90 @@ void PhaseModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas
     }
 }
 
+namespace
+{
+    void addPhaseMarkers (std::vector<float>& mesh, juce::Rectangle<int> dial,
+                          juce::Rectangle<int> width, juce::Rectangle<int> balance,
+                          float corr, float spread, float pan)
+    {
+        using namespace y2k::exclusive;
+        const auto ink = pigment (PinkXP::pink600);
+        if (! dial.isEmpty())
+        {
+            const auto face = dial.reduced (6);
+            const float radius = juce::jmin (face.getWidth() * .46f, (float) face.getHeight() - kDialReadoutReserve);
+            if (radius > 13.f)
+            {
+                const float a = unit (corr * .5f + .5f) * pi;
+                const Pt origin ((float) face.getCentreX(), (float) face.getBottom());
+                Trace { mesh, dial.toFloat() }.joint (origin - Pt (std::cos(a), std::sin(a)) * (radius - 4.f),
+                                                      juce::jlimit (2.f,5.f,radius*.09f),ink,0);
+            }
+        }
+        auto marker = [&] (juce::Rectangle<int> row, float fraction, int lane)
+        {
+            if (row.isEmpty()) return;
+            const auto track = layoutBarRow (row).barRect.reduced (2).toFloat();
+            if (track.getWidth() < 10.f || track.getHeight() < 3.f) return;
+            const float r = juce::jlimit (2.f, 5.f, track.getHeight() * .48f);
+            const Pt p (track.getX() + unit (fraction) * track.getWidth(), track.getCentreY());
+            Trace { mesh, row.toFloat() }.joint (p, r, ink, lane);
+        };
+        marker (width, spread, 1);
+        marker (balance, pan * .5f + .5f, 2);
+    }
+}
+
+void PhaseModule::buildExclusiveGonio (std::vector<float>& mesh, juce::Rectangle<int> area) const
+{
+    const auto box = area.reduced (6).toFloat();
+    if (box.isEmpty()) return;
+    auto draw = [&] (const auto& left, const auto& right, juce::Colour colour, bool guides)
+    {
+        y2k::exclusive::phase (mesh, box, gonioGain, left, right, y2k::exclusive::pigment (colour),
+                               smoothedCorr, gonioSize, guides && showGonioGrid);
+    };
+    if (gonioBandActive() && (int) lowL.size() == oscL.size())
+    {
+        draw (lowL, lowR, y2k::palette::rgb24ToColour (bandLowRgb24, 1.f), false);
+        draw (midL, midR, y2k::palette::rgb24ToColour (bandMidRgb24, 1.f), false);
+        draw (highL, highR, y2k::palette::rgb24ToColour (bandHighRgb24, 1.f), true);
+        return;
+    }
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> inks;
+    y2k::palette::buildRadialScatterLut (scatterColor, inks, 1.f);
+    draw (oscL, oscR, y2k::palette::sampleRadialScatterLut (inks, .72f), true);
+}
+
+void PhaseModule::drawCompactCorrelation (juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    // The regular dial needs space for the scale and needle. Keep a bipolar
+    // readout available down to the two-row layout.
+    if (! isThemeExclusive() || area.isEmpty() || (area.getHeight() >= 70 && area.getWidth() >= 34)) return;
+    auto cell = area.reduced (2);
+    if (cell.isEmpty()) return;
+    const auto colour = y2k::exclusive::pigment (smoothedCorr < 0 ? PinkXP::accent2 : PinkXP::pink600, 4.5f);
+    if (cell.getHeight() >= 23)
+    {
+        auto rail = cell.removeFromBottom (7).reduced (2, 1).toFloat();
+        if (! rail.isEmpty())
+        {
+            g.setColour (colour.withAlpha (.19f));
+            g.fillRect (rail);
+            const float centre = rail.getCentreX();
+            const float x = centre + rail.getWidth() * .5f * juce::jlimit (-1.f, 1.f, smoothedCorr);
+            g.setColour (colour);
+            g.fillRect (juce::jmin (x,centre), rail.getY(), std::abs (x-centre), rail.getHeight());
+            y2k::exclusive::head (g, {x,rail.getCentreY()}, 3.5f, colour, 0.f);
+        }
+    }
+    auto label = cell.getWidth() >= 76 ? y2k::tr ("CORR") + "  " : juce::String();
+    label += (smoothedCorr < 0.f ? "" : "+") + juce::String (smoothedCorr, 2);
+    g.setColour (PinkXP::readableInkOn (phaseBackdropColour()));
+    g.setFont (PinkXP::getFont (juce::jlimit (9.f, 16.f, cell.getHeight() * .70f), juce::Font::bold));
+    g.drawFittedText (label, cell, juce::Justification::centred, 1);
+}
+
 void PhaseModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> content)
 {
     const auto areas = computeAreas (content);
@@ -926,11 +1013,20 @@ void PhaseModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> co
         drawStaticLayer (g, content);
     }
 
-    drawGonio     (g, areas.gonio);
+    if (isThemeExclusive() && ! areas.gonio.isEmpty())
+    {
+        y2k::exclusive::cpu (g, areas.gonio, [&] (auto& mesh) { buildExclusiveGonio (mesh, areas.gonio); });
+    }
+    else drawGonio (g,areas.gonio);
     drawCorrDial  (g, areas.dial);
+    drawCompactCorrelation (g, areas.dial);
     drawWidthBar  (g, areas.width);
     drawBalanceBar(g, areas.balance);
 
+    if (isThemeExclusive())
+        y2k::exclusive::cpu (g, content, [&] (auto& mesh) {
+            addPhaseMarkers (mesh, areas.dial, areas.width, areas.balance, smoothedCorr, smoothedWidth, smoothedBalance);
+        });
     PinkXP::Craft::drawCanvasFinishOverlay (g, content);
 }
 
@@ -1124,7 +1220,11 @@ void PhaseModule::buildGlSnapshot()
     snap->vertices.insert (snap->vertices.end(), glStaticBgVerts_.begin(), glStaticBgVerts_.end());
 
     // ---- Goniometer ----
-    if (! areaGonio.isEmpty())
+    if (isThemeExclusive() && !areaGonio.isEmpty())
+    {
+        buildExclusiveGonio (snap->vertices, areaGonio);
+    }
+    else if (! areaGonio.isEmpty())
     {
         auto inner = areaGonio.reduced (6);
         if (inner.getWidth() > 4 && inner.getHeight() > 4)
@@ -1833,6 +1933,8 @@ void PhaseModule::buildGlSnapshot()
         }
     }
 
+    if (isThemeExclusive())
+        addPhaseMarkers (snap->vertices, areaDial, areaWidth, areaBalance, smoothedCorr, smoothedWidth, smoothedBalance);
     snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
     publishGlSnapshot (std::move (snap));
 }
@@ -2541,22 +2643,25 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
                 }
             }
 
-            const auto safe = staticAreaGonio.reduced(3);
-            sg.setColour (PinkXP::Millennium::Scale::axisInk (.85f));
-            sg.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (9.f), juce::Font::bold));
-            sg.drawText(y2k::tr ("M"),
-                        clampLabelRect({ juce::roundToInt(cx) - 10, juce::roundToInt(cy - R) - 12, 20, 12 }, safe),
-                        juce::Justification::centred, false);
-            sg.drawText(y2k::tr ("S"),
-                        clampLabelRect({ juce::roundToInt(cx + R) + 2, juce::roundToInt(cy) - 6, 12, 12 }, safe),
-                        juce::Justification::centred, false);
-            sg.setColour (PinkXP::Millennium::Scale::axisInk (.55f));
-            sg.drawText(y2k::tr ("L"),
-                        clampLabelRect({ juce::roundToInt(cx - R) - 12, juce::roundToInt(cy - R) - 12, 12, 12 }, safe),
-                        juce::Justification::centred, false);
-            sg.drawText(y2k::tr ("R"),
-                        clampLabelRect({ juce::roundToInt(cx + R), juce::roundToInt(cy - R) - 12, 12, 12 }, safe),
-                        juce::Justification::centred, false);
+            if (! isThemeExclusive() || staticAreaGonio.getWidth() >= 54)
+            {
+                const auto safe = staticAreaGonio.reduced(3);
+                sg.setColour (PinkXP::Millennium::Scale::axisInk (.85f));
+                sg.setFont (PinkXP::getAxisFont (PinkXP::Millennium::Scale::axisSize (9.f), juce::Font::bold));
+                sg.drawText(y2k::tr ("M"),
+                            clampLabelRect({ juce::roundToInt(cx) - 10, juce::roundToInt(cy - R) - 12, 20, 12 }, safe),
+                            juce::Justification::centred, false);
+                sg.drawText(y2k::tr ("S"),
+                            clampLabelRect({ juce::roundToInt(cx + R) + 2, juce::roundToInt(cy) - 6, 12, 12 }, safe),
+                            juce::Justification::centred, false);
+                sg.setColour (PinkXP::Millennium::Scale::axisInk (.55f));
+                sg.drawText(y2k::tr ("L"),
+                            clampLabelRect({ juce::roundToInt(cx - R) - 12, juce::roundToInt(cy - R) - 12, 12, 12 }, safe),
+                            juce::Justification::centred, false);
+                sg.drawText(y2k::tr ("R"),
+                            clampLabelRect({ juce::roundToInt(cx + R), juce::roundToInt(cy - R) - 12, 12, 12 }, safe),
+                            juce::Justification::centred, false);
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/i18n/Localisation.h"
@@ -1527,7 +1528,44 @@ void WaveformModule::rasterizeColumnSlot (int slot)
         const auto hiTarget   = darkCanvas ? juce::Colours::white : PinkXP::hl;
 
         const auto device = PinkXP::getCurrentSkin();
-        if (PinkXP::hasTrioDisplayRim (device))
+        if (isThemeExclusive())
+        {
+            // Write into the same circular surface as the regular waveform.
+            // The pattern scrolls with the sample and survives partial GPU uploads.
+            const int k = y2k::exclusive::index();
+            const auto glint = baseCol.interpolatedWith(hiTarget,.66f).withAlpha(baseCol.getFloatAlpha());
+            const auto shadow = baseCol.withMultipliedAlpha(.22f);
+            const int phase = slot%24;
+            for (int y=yTop; y<yBot; ++y)
+            {
+                const int u=y-yTop, z=yBot-1-y, edge=juce::jmin(u,z);
+                const int t=std::abs(cy-y);
+                int coat=1;
+                switch(k)
+                {
+                    case 0: coat=slot%6==0||t%6==0?0:1;break;
+                    case 1: coat=slot%14==0?0:slot%14==1||u==2?2:1;break;
+                    case 2: coat=t%16<3?2:t%16==15?0:1;break;
+                    case 3: coat=(slot+t)%15<5?2:1;break;
+                    case 4: coat=edge<3?2:((t+int(6.f*std::sin(slot*.17f)))%21<5?0:1);break;
+                    case 5: coat=phase<=12?(u<hCol*phase/12?0:1):(z<hCol*(phase-12)/12?0:1);break;
+                    case 6: coat=edge<2||t%13<2?2:(phase+t)%13<7?0:1;break;
+                    case 7: coat=edge<3?2:(t+slot)%9<3?1:0;break;
+                    case 8: coat=t%3==0?0:phase==0?2:1;break;
+                    case 9: coat=int(std::hypot(float(phase-12),float(t%24-12)))%6<2?0:1;break;
+                    case 10: coat=t%16<=2?0:phase<6?2:1;break;
+                    case 11: coat=t%7==0||slot%8==0?0:t%7==1?2:1;break;
+                    case 12: coat=std::abs(phase-12)+std::abs(t%24-12)<6?2:edge%9==2?0:1;break;
+                    case 13: coat=phase==0||phase==2||phase==7||phase>18?0:1;break;
+                    case 14: coat=slot%4==0||t%4==0?0:1;break;
+                    case 15: {const int d=(phase-12)*(phase-12)+(t%24-12)*(t%24-12);coat=d>100?0:d>57?2:1;break;}
+                    case 16: coat=t%3==0?0:edge<6&&(slot+y)%7<4?2:1;break;
+                    case 17: coat=(slot+t/2)%12<3?0:edge<4?2:1;break;
+                }
+                fillColumnSolid(colDst,ringH_,y,y+1,edge==0?baseCol:coat==2?glint:coat==1?baseCol:shadow,false);
+            }
+        }
+        else if (PinkXP::hasTrioDisplayRim (device))
         {
             fillColumnSolid (colDst, ringH_, yTop, yBot, baseCol, false);
             // Pattern the actual sample column, leaving its positive and negative peaks intact.

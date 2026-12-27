@@ -61,6 +61,7 @@ protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override;
+    void themeExclusiveChanged() override;
     void onMeterOnlyModeChanged (bool enabled) override;
 
 private:

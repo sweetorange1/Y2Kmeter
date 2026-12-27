@@ -2515,20 +2515,7 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
   if (auto wt = state.getChildWithName("wave"); wt.isValid())
   {
     const MilkdropWaveState prevW = (editor_ != nullptr) ? editor_->GetMilkdropWaveState() : waveState_;
-    MilkdropWaveState w;
-    w.enabled  = (bool) wt.getProperty("enabled", false);
-    w.mode     = juce::jlimit(0, 15, (int) wt.getProperty("mode", 6));
-    w.x        = (float) (double) wt.getProperty("x", 0.5);
-    w.y        = (float) (double) wt.getProperty("y", 0.5);
-    w.r        = (float) (double) wt.getProperty("r", 1.0);
-    w.g        = (float) (double) wt.getProperty("g", 1.0);
-    w.b        = (float) (double) wt.getProperty("b", 1.0);
-    w.a        = (float) (double) wt.getProperty("a", 1.0);
-    w.mystery  = (float) (double) wt.getProperty("mystery", 0.0);
-    w.usedots  = (bool) wt.getProperty("usedots", false);
-    w.thick    = (bool) wt.getProperty("thick", false);
-    w.additive = (bool) wt.getProperty("additive", false);
-    w.brighten = (bool) wt.getProperty("brighten", false);
+    const auto w = y2k::exclusive::waveKnobs (wt);
     waveChanged = (w.enabled != prevW.enabled || w.mode != prevW.mode
                    || std::fabs(w.x - prevW.x) > 1e-4f || std::fabs(w.y - prevW.y) > 1e-4f
                    || std::fabs(w.r - prevW.r) > 1e-4f || std::fabs(w.g - prevW.g) > 1e-4f
@@ -2782,6 +2769,11 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       return;
     }
 
+    if (isThemeExclusive())
+    {
+      drawExclusiveWave (g, content);
+      return;
+    }
     g.setColour(juce::Colours::grey.withAlpha(0.55f));
     g.setFont(PinkXP::getFont(11.0f, juce::Font::bold));
     g.drawText(y2k::tr ("MILKDROP"), content, juce::Justification::centred, false);
@@ -2949,6 +2941,9 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
       drawStatusAvoidingOverlay (y2k::tr ("Milkdrop initializing..."));
   }
 
+  if (isThemeExclusive() && !usesLocalFloatingGl() && !isExportBusy())
+    drawExclusiveWave (g, content);
+
   if (! transparentHidden && glView != nullptr && glView->IsRenderReady())
     PaintLoadingIndicator(g, content);
 
@@ -3022,6 +3017,12 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (! isFloating() && ! isExportBusy() && y2k::lab::shouldSkipLiveFrameWhenHidden (*this))
         return;
 
+    if (isThemeExclusive() && !isExportBusy())
+    {
+        exclusiveStage_.read (frame.oscL.data(), frame.oscR.data(), (int) frame.oscL.size(), 1, frame.dtSec);
+        if (usesLocalFloatingGl()) glView->repaint();
+        else repaintFrameContent();
+    }
     if (! usesLocalFloatingGl() && (editor_ == nullptr || ! editor_->isEditorGlAttached()))
         return;
 
@@ -3278,6 +3279,9 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
     g.restoreState();
     return;
   }
+
+  if (owner_.isThemeExclusive())
+    owner_.drawExclusiveWave (g, getLocalBounds());
 
   if (owner_.toyState != nullptr && ! owner_.toyState->actors.empty())
   {
@@ -5563,6 +5567,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
             if (!focused_)
                 setFocusVisual(true);
             touchOverlayIdleTimer();
+            setThemeExclusive (false);
             waveState_.reset();
             applyWaveToEditor();
             reloadCurrentPresetForWave();
@@ -5573,7 +5578,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
             return;
         }
 
-        // mode stepper：左半区 -1，右半区 +1（循环 0~15）
+        // mode stepper：左半区 -1，右半区 +1（16 种普通波形和 1 种主题限定）
         auto stepper = getWaveModeStepperBounds(panel);
         if (stepper.contains(e.getPosition()))
         {
@@ -5583,10 +5588,8 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
             touchOverlayIdleTimer();
             const int delta = (e.getPosition().x < stepper.getCentreX()) ? -1 : +1;
             waveModeStepperPressed_ = (delta < 0) ? 0 : 1;
-            waveState_.mode = (waveState_.mode + delta + 16) % 16;
-            waveState_.enabled = true;
-            applyWaveToEditor();
-            reloadCurrentPresetForWave();
+            const int current = isThemeExclusive() ? 16 : waveState_.mode;
+            selectWaveShape ((current + delta + 17) % 17);
             notifyAfterUserEdit (y2k::tr ("MilkDrop wave"), "wave");
             repaint(topBar);
             repaint(panel);
@@ -6509,8 +6512,8 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
             return tip (make ("Reset wave", "Drop all wave overrides and use the preset's own waveform."));
 
         if (getWaveModeStepperBounds (panel).contains (pos))
-            return tip (make (y2k::trf ("Wave shape: {0}", y2k::tr (GetWaveModeName (waveState_.mode))),
-                              "Click the left / right half to step through the 16 waveform shapes."));
+            return tip (make (y2k::trf ("Wave shape: {0}", y2k::tr (isThemeExclusive() ? "Theme exclusive" : GetWaveModeName (waveState_.mode))),
+                              "Click the left or right half to cycle waveform shapes, including Theme exclusive."));
 
         static const char* const kSwitchHelp[][2] = {
             { "Dots",   "Draw the waveform as dots instead of a line." },
@@ -7096,7 +7099,7 @@ bool MilkdropModule::hasAnyUserVisualOverrides() const
         return true;
 
     const MilkdropWaveState wv = (editor_ != nullptr) ? editor_->GetMilkdropWaveState() : waveState_;
-    return ! isWaveStateDefault (wv);
+    return isThemeExclusive() || ! isWaveStateDefault (wv);
 }
 
 void MilkdropModule::resetAllUserEffects()
@@ -7107,7 +7110,7 @@ void MilkdropModule::resetAllUserEffects()
     syncVisualFromEditor();
     syncWaveFromEditor();
 
-    if (visualState_.isNeutral() && isWaveStateDefault (waveState_))
+    if (!isThemeExclusive() && visualState_.isNeutral() && isWaveStateDefault (waveState_))
         return;
 
     notifyBeforeUserEdit();
@@ -7125,6 +7128,7 @@ void MilkdropModule::resetAllUserEffects()
     visualState_.offset.reset();
 
     const bool hadWave = waveState_.enabled;
+    setThemeExclusive (false);
     waveState_.reset();
 
     applyVisualToEditor();
@@ -10137,6 +10141,55 @@ void MilkdropModule::toggleEffectsPanel()
   glView->repaint();
 }
 
+void MilkdropModule::addWaveStyleMenu (juce::PopupMenu& menu)
+{
+  syncWaveFromEditor();
+  juce::PopupMenu child;
+  const auto current = isThemeExclusive() ? 16 : waveState_.enabled ? waveState_.mode : -1;
+  for (int i = -1; i <= 16; ++i)
+  {
+    auto text = y2k::tr (i < 0 ? "Reset" : i == 16 ? "Theme exclusive" : GetWaveModeName (i));
+    child.addItem (text, !isExportBusy(), current == i, [weak = juce::Component::SafePointer<MilkdropModule>(this), i]
+    {
+      if (!weak || weak->isExportBusy()) return;
+      weak->notifyBeforeUserEdit();
+      weak->selectWaveShape (i);
+      weak->notifyAfterUserEdit (y2k::tr ("MilkDrop wave"), "wave");
+    });
+  }
+  menu.addSubMenu (y2k::tr ("Wave"), child);
+}
+
+void MilkdropModule::selectWaveShape (int choice)
+{
+  setThemeExclusive (choice == 16);
+  if (choice != 16)
+  {
+    if (choice < 0) waveState_.reset();
+    else
+    {
+      waveState_.mode = choice;
+      waveState_.enabled = true;
+    }
+    applyWaveToEditor();
+    reloadCurrentPresetForWave();
+  }
+  repaint();
+  if (glView) glView->repaint();
+}
+
+void MilkdropModule::themeExclusiveChanged()
+{
+  exclusiveStage_ = {};
+  if (glView) glView->repaint();
+}
+
+void MilkdropModule::drawExclusiveWave (juce::Graphics& g, juce::Rectangle<int> area) const
+{
+  exclusiveStage_.paint (g, area, moduleAccent(PinkXP::chartAnchor,.76f),
+                          moduleAccent(PinkXP::accent2,.4f), waveState_);
+}
+
 void MilkdropModule::toggleWavePanel()
 {
   isWavePanelOpen_ = !isWavePanelOpen_;
@@ -10799,7 +10852,7 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
     const bool override_on = waveState_.enabled;
     g.setColour(override_on ? hudTitle : juce::Colour(0xDD, 0xDD, 0xDD));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-    g.drawText(y2k::tr (juce::String(GetWaveModeName(waveState_.mode))),
+    g.drawText(y2k::tr (isThemeExclusive() ? "Theme exclusive" : GetWaveModeName(waveState_.mode)),
                nameRect, juce::Justification::centred, false);
   }
 

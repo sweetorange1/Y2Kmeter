@@ -1,6 +1,8 @@
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumScale.h"
+#include "source/ui/modules/MillenniumDolphin.h"
+#include "source/ui/modules/ExclusiveVu.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -536,6 +538,33 @@ juce::Colour VuMeterModule::vuAlertColour() const noexcept
     }
 }
 
+void VuMeterModule::themeExclusiveChanged()
+{
+    invalidateCaches();
+    dialGeom = {};
+    settledSilent_ = false;
+    repaint();
+}
+
+bool VuMeterModule::isLinearStyle() const noexcept
+{
+    if (isThemeExclusive())
+        return exclusiveVuBlocks_ || ! usesDeviceDial (getContentBounds());
+    return meterType_ == MeterType::bar;
+}
+
+VuMeterModule::BarDialStyle VuMeterModule::activeBar() const noexcept
+{
+    if (isThemeExclusive())
+        return exclusiveVuBlocks_ ? BarDialStyle::ledBlocks : BarDialStyle::studioBar;
+    return barDialStyle_;
+}
+
+VuMeterModule::NeedleDialStyle VuMeterModule::activeNeedle() const noexcept
+{
+    return isThemeExclusive() ? NeedleDialStyle::studio : needleDialStyle_;
+}
+
 void VuMeterModule::invalidateCaches() noexcept
 {
     karaokeMasks_ = {};
@@ -911,7 +940,7 @@ void VuMeterModule::toyPokeLinear (const ToyHit& hit, ToyContext& ctx)
     const float maxDb   = maxDisplayDb();
     const bool  darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.45f);
 
-    switch (barDialStyle_)
+    switch (activeBar())
     {
         case BarDialStyle::studioBar:
         {
@@ -923,7 +952,7 @@ void VuMeterModule::toyPokeLinear (const ToyHit& hit, ToyContext& ctx)
         case BarDialStyle::ledBlocks:
         case BarDialStyle::ledLadder:
         {
-            const bool isLadder = (barDialStyle_ == BarDialStyle::ledLadder);
+            const bool isLadder = (activeBar() == BarDialStyle::ledLadder);
             int row = 0;
             if (dialGeom.ladderRows == 2 && hit.pos.y > dialGeom.rowBot[0])
                 row = 1;
@@ -1164,9 +1193,9 @@ void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
 
     const auto appGen        = PinkXP::getAppearanceGeneration();
     const auto fontGen       = PinkXP::getFontGeneration();
-    const int  meterTypeInt  = (int) meterType_;
-    const int  needleInt     = (int) needleDialStyle_;
-    const int  barInt        = (int) barDialStyle_;
+    const int  meterTypeInt  = isThemeExclusive() ? 2 : (int) meterType_;
+    const int  needleInt     = (int) activeNeedle();
+    const int  barInt        = (int) activeBar();
     const int  mapInt        = (int) colorMap_;
     const int  densityInt    = (int) barDensity_;
     const int  finishInt     = (int) barFinish_;
@@ -1213,7 +1242,7 @@ void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
         if (linear)
         {
             PinkXP::Craft::drawPanelWell (sg, area, PinkXP::content, PinkXP::WellKind::canvas);
-            switch (barDialStyle_)
+            switch (activeBar())
             {
                 case BarDialStyle::ledBlocks: drawBarLedBlocksDial (sg, area, RenderPass::staticOnly); break;
                 case BarDialStyle::ledLadder: drawBarLedLadderDial (sg, area, RenderPass::staticOnly); break;
@@ -1225,7 +1254,7 @@ void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
         }
         else
         {
-            switch (needleDialStyle_)
+            switch (activeNeedle())
             {
                 case NeedleDialStyle::vintage:
                     dialGeom.angleStart = -fanHalfAngle;
@@ -1325,13 +1354,13 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
 
             if (! linear)
             {
-                if (needleDialStyle_ == NeedleDialStyle::dualArc)
+                if (activeNeedle() == NeedleDialStyle::dualArc)
                     drawNeedleDualArcDial (g, dialArea, RenderPass::dynamicOnly);
                 drawNeedleOverlay (g, dialArea);
             }
             else
             {
-                switch (barDialStyle_)
+                switch (activeBar())
                 {
                     case BarDialStyle::ledBlocks: drawBarLedBlocksDial (g, dialArea, RenderPass::dynamicOnly); break;
                     case BarDialStyle::ledLadder: drawBarLedLadderDial (g, dialArea, RenderPass::dynamicOnly); break;
@@ -1375,7 +1404,7 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
 
     if (! linear)
     {
-        switch (needleDialStyle_)
+        switch (activeNeedle())
         {
             case NeedleDialStyle::vintage:
                 dialGeom.angleStart = -fanHalfAngle;
@@ -1404,7 +1433,7 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     }
     else
     {
-        switch (barDialStyle_)
+        switch (activeBar())
         {
             case BarDialStyle::ledBlocks: drawBarLedBlocksDial (g, dialArea, RenderPass::full); break;
             case BarDialStyle::ledLadder: drawBarLedLadderDial (g, dialArea, RenderPass::full); break;
@@ -1469,6 +1498,8 @@ void VuMeterModule::setParamText (const juce::String& id, const juce::String& te
 juce::ValueTree VuMeterModule::saveModuleSpecificState() const
 {
     juce::ValueTree s ("state");
+    if (exclusiveVuBlocks_)
+        s.setProperty ("exclusiveVuBlocks", true, nullptr);
     s.setProperty ("meterType",       (int) meterType_,       nullptr);
     s.setProperty ("needleDialStyle", (int) needleDialStyle_, nullptr);
     s.setProperty ("barDialStyle",    (int) barDialStyle_,    nullptr);
@@ -1499,6 +1530,7 @@ void VuMeterModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (! state.isValid())
         return;
 
+    exclusiveVuBlocks_ = (bool) state.getProperty ("exclusiveVuBlocks", false);
     if (! state.hasProperty ("meterType"))
     {
         // 旧版 XML 存档迁移（dialStyle 0..5 + needleStyle 0..2）
@@ -1598,15 +1630,15 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Needle", "Bar" },
         "Switch between analog swinging-needle VU dials and modern horizontal bar meters.")
         .in ("Style"));
+    out.push_back (ParamDef::choice ("exclusiveVuBlocks", "Dial style", { "Studio", "LED blocks" })
+        .in ("Style").when ([this] { return isThemeExclusive(); }));
     for (int i = 0; i < 2; ++i)
         out.push_back (ParamDef::text (karaokeIds[i], i == 0 ? "KARAOKE L" : "KARAOKE R",
                                        defaultKaraokeText (i), karaokeLimit)
             .in ("Style").when ([this, i]
             {
                 return PinkXP::getCurrentSkin() == PinkXP::SkinId::midnightVCD
-                    && meterType_ == MeterType::bar
-                    && (barDialStyle_ == BarDialStyle::ledBlocks
-                        || (barDialStyle_ == BarDialStyle::studioBar && barFinish_ == BarFinish::smooth))
+                    && isThemeExclusive()
                     && (isStereoMode() || (i == 1) == (channelMode_ == ChannelMode::right));
             }));
     out.push_back (ParamDef::choice ("needleDialStyle", "Dial style",
@@ -1615,7 +1647,7 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Vintage: narrow fan-shaped hardware window with percent sub-scale. "
         "Dual arc: wide 240-degree illuminated ring gauge. "
         "Retro warm: classic backlit broadcast VU unit.")
-        .in ("Style").when ([this] { return meterType_ == MeterType::needle; }));
+        .in ("Style").when ([this] { return ! isThemeExclusive() && meterType_ == MeterType::needle; }));
     out.push_back (ParamDef::choice ("barDialStyle", "Bar style",
         { "Studio bar", "LED blocks", "LED ladder", "Mirrored", "Minimal" },
         "Studio bar: a horizontal level meter whose design follows the skin. "
@@ -1623,7 +1655,7 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         "LED ladder: stepped rising-height LED columns. "
         "Mirrored: symmetrical dual bars flanking a center dB spine. "
         "Minimal: oversized digital dB readout over a slim ribbon.")
-        .in ("Style").when ([this] { return meterType_ == MeterType::bar; }));
+        .in ("Style").when ([this] { return ! isThemeExclusive() && meterType_ == MeterType::bar; }));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
         y2k::palette::standardVizLabels ({ "Studio", "Warm VU" }),
         "Choose a spectrum palette for the dial and bars, or use Studio or Warm VU. The warning level stays red.")
@@ -1631,22 +1663,21 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::choice ("needleShape", "Needle",
         { "Thin", "Tapered", "Glow" },
         "Visual shape of the analog pointer: crisp hairline, classic tapered spear, or luminous neon glow.")
-        .in ("Style").when ([this] { return meterType_ == MeterType::needle; }));
+        .in ("Style").when ([this] { return ! isLinearStyle(); }));
     out.push_back (ParamDef::choice ("barDensity", "Density",
         { "Chunky", "Medium", "Fine" },
         "LED segment density for LED blocks and LED ladder styles.")
         .in ("Style").when ([this]
         {
-            return meterType_ == MeterType::bar
-                && (barDialStyle_ == BarDialStyle::ledBlocks
-                    || barDialStyle_ == BarDialStyle::ledLadder);
+            return isLinearStyle() && (activeBar() == BarDialStyle::ledBlocks
+                                     || activeBar() == BarDialStyle::ledLadder);
         }));
     out.push_back (ParamDef::choice ("barFinish", "Finish",
         { "Smooth", "Notched", "Glow" },
         "Surface styling for continuous horizontal bars: smooth gradient, broadcast notched divisions, or luminous neon bloom.")
         .in ("Style").when ([this]
         {
-            return meterType_ == MeterType::bar
+            return ! isThemeExclusive() && meterType_ == MeterType::bar
                 && (barDialStyle_ == BarDialStyle::studioBar
                     || barDialStyle_ == BarDialStyle::mirrored);
         }));
@@ -1665,14 +1696,14 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Show a compact live digital dB value readout on the meter face.")
         .in ("Meter").when ([this]
         {
-            return ! (meterType_ == MeterType::bar && barDialStyle_ == BarDialStyle::minimal);
+            return ! (isLinearStyle() && activeBar() == BarDialStyle::minimal);
         }));
     out.push_back (ParamDef::toggle ("peakHold", "Peak hold",
         "Show a slowly falling ghost needle or tick at the recent peak level.")
         .in ("Meter"));
     out.push_back (ParamDef::toggle ("backlight", "Backlight",
         "Soft illuminated dial plate glow and subtle glass sheen on analog needle meters.")
-        .in ("Meter").when ([this] { return meterType_ == MeterType::needle; }));
+        .in ("Meter").when ([this] { return ! isLinearStyle(); }));
 
     // ---- Group 3: Ballistics ----
     out.push_back (ParamDef::choice ("ballistics", "Response",
@@ -1702,6 +1733,7 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
 
 double VuMeterModule::getParamValue (const juce::String& id) const
 {
+    if (id == "exclusiveVuBlocks") return exclusiveVuBlocks_ ? 1.0 : 0.0;
     if (id == "meterType")       return (double) (int) meterType_;
     if (id == "needleDialStyle") return (double) (int) needleDialStyle_;
     if (id == "barDialStyle")    return (double) (int) barDialStyle_;
@@ -1731,7 +1763,8 @@ double VuMeterModule::getParamValue (const juce::String& id) const
 
 void VuMeterModule::setParamValue (const juce::String& id, double v)
 {
-    if      (id == "meterType")       meterType_       = (MeterType)       juce::jlimit (0, 1, juce::roundToInt (v));
+    if      (id == "exclusiveVuBlocks") exclusiveVuBlocks_ = v >= 0.5;
+    else if (id == "meterType")       meterType_       = (MeterType)       juce::jlimit (0, 1, juce::roundToInt (v));
     else if (id == "needleDialStyle") needleDialStyle_ = (NeedleDialStyle) juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "barDialStyle")    barDialStyle_    = (BarDialStyle)    juce::jlimit (0, 4, juce::roundToInt (v));
     else if (id == "colorMap")        colorMap_        = vuColorMapFromUiIndex (juce::roundToInt (v));

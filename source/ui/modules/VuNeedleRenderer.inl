@@ -1409,11 +1409,11 @@ namespace VuNeedleDetail
     }
 } // namespace VuNeedleDetail
 
-// The studio face can split into two real, independently calibrated instruments.
-// Retain the coaxial studio renderer where there is no room for two dials.
+// The exclusive device face can split into independently calibrated gauges.
+// When two dials would not fit, isLinearStyle() uses the same device's rails.
 bool VuMeterModule::usesDeviceDial (juce::Rectangle<int> area) const noexcept
 {
-    return needleDialStyle_ == NeedleDialStyle::studio
+    return isThemeExclusive() && ! exclusiveVuBlocks_
         && PinkXP::hasTrioDisplayRim (PinkXP::getCurrentSkin())
         && area.getWidth() >= (isStereoMode() ? 104 : 52) && area.getHeight() >= 48;
 }
