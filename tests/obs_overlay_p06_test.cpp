@@ -58,7 +58,7 @@ void check (bool cond, const juce::String& name, const juce::String& detail = {}
 {
     if (cond)
     {
-        std::cout << "[PASS] " << name << "\n";
+        std::cout << "[PASS] " << name << std::endl;
         return;
     }
     ++gFailures;
@@ -1275,6 +1275,52 @@ void testPresetAccordionRealDesktopPeerClicks()
         PinkXP::restoreThemeIconMode (oldFollow ? 1 : 0);
         PalettePanel::restorePalette (oldPalette, false);
         style::setMatchColours (oldMatch);
+    }
+
+    // Use the workspace's own peer, including its asynchronous action handler.
+    // The next press must land on the same tool even on an initially empty desk.
+    {
+        using Popup = y2k::ui::PresetAccordionPopup;
+        using Icon = y2k::ui::PresetAccordionIcon;
+        auto* ws = ed->getWorkspace();
+        ws->setLayoutLocked (false);
+        juce::Random rng (123);
+        ws->replaceCanvasModules (false, rng);
+        ws->resetUndoHistory();
+        ws->openPresetAccordionPopup();
+        pumpWin32MessagesForTest();
+        juce::Component::SafePointer<Popup> menu;
+        auto& desktop = juce::Desktop::getInstance();
+        for (int i = 0; i < desktop.getNumComponents(); ++i)
+            if (auto* p = dynamic_cast<Popup*> (desktop.getComponent (i)))
+                if (! p->isDismissed()) menu = p;
+        bool repeated = menu != nullptr && ws->getNumModules() == 0;
+        if (menu != nullptr)
+        {
+            const auto initial = menu->getScreenBounds();
+            const auto button = menu->getUtilityBoundsForTest (Icon::fillCanvas);
+            for (int i = 1; repeated && i <= 3; ++i)
+            {
+                repeated = ! button.isEmpty() && sendRealDesktopPeerClick (*menu, button.getCentre());
+                pumpWin32MessagesForTest (5);
+                repeated &= menu != nullptr && ! menu->isDismissed() && menu->isOnDesktop()
+                         && menu->getScreenBounds() == initial
+                         && menu->getUtilityBoundsForTest (Icon::fillCanvas) == button
+                         && ws->getNumModules() > 0 && ws->getUndoDepth() == i;
+            }
+            if (menu != nullptr)
+            {
+                const auto& tools = menu->getState().utilityItems;
+                repeated &= std::any_of (tools.begin(), tools.end(), [] (const auto& item)
+                    { return item.icon == Icon::clearCanvas && item.enabled; });
+                menu->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                pumpWin32MessagesForTest();
+            }
+        }
+        check (repeated && (menu == nullptr || menu->isDismissed()) && ws->undo() && ws->getUndoDepth() == 2
+               && ws->undo() && ws->undo() && ws->getNumModules() == 0,
+               "T5.11n Random Fill repeats at the same screen position, Escape closes, each click undoes separately");
+        ws->closePresetAccordionPopup();
     }
    #else
     check (true, "T5.2 Non-Windows real desktop-peer click regression skipped cleanly");

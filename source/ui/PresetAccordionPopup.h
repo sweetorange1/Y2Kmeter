@@ -147,6 +147,7 @@ struct PresetAccordionState
     int                               expandedGroupIndex = -1; // -1 == all collapsed (default)
     int                               focusedRowIndex    = -1;
     juce::String                      searchQuery;
+    int                               repeatActionId     = 0;
 
     void toggleBackdrop() noexcept
     {
@@ -503,6 +504,8 @@ public:
     void                        toggleGroupAt (int groupIndex);
     void                        toggleBackdropSection();
     void                        setSearchQueryText (const juce::String& query);
+    void                        reflectRandomFill (int undoId, const juce::String& undoLabel);
+    juce::Rectangle<int>        getUtilityBoundsForTest (PresetAccordionIcon icon) const noexcept;
     juce::Rectangle<int>        getSearchBoxBoundsForTest() const noexcept { return searchBarBounds_; }
     juce::Point<int>            computeIdealSize() const noexcept;
 

@@ -2275,6 +2275,14 @@ int PresetAccordionPopup::rowIndexAt (juce::Point<int> pt) const noexcept
     return -1;
 }
 
+juce::Rectangle<int> PresetAccordionPopup::getUtilityBoundsForTest (PresetAccordionIcon icon) const noexcept
+{
+    for (const auto& cell : utilCells_)
+        if (cell.item.icon == icon)
+            return scrollTools_ ? getLocalArea (listContent_.get(), cell.bounds) : cell.bounds;
+    return {};
+}
+
 juce::Rectangle<int> PresetAccordionPopup::getGroupHeaderBoundsForTest (int groupIndex) const noexcept
 {
     for (int i = 0; i < (int) rowLayouts_.size(); ++i)
@@ -3233,9 +3241,35 @@ void PresetAccordionPopup::focusLost (FocusChangeType)
     });
 }
 
+void PresetAccordionPopup::reflectRandomFill (int undoId, const juce::String& undoLabel)
+{
+    // Leave the peer, viewport, and tool slots in place. The restore banner
+    // offers undo immediately. New menu rows are added on the next open.
+    for (auto& item : state_.utilityItems)
+    {
+        if (item.icon == PresetAccordionIcon::clearCanvas)
+            item.enabled = true;
+        if (item.id == undoId)
+            item.label = undoLabel;
+    }
+    for (auto& group : state_.groups)
+        for (auto& item : group.items)
+            item.active = false;
+    rebuildRowLayouts();
+    repaint();
+}
+
 void PresetAccordionPopup::triggerAction (int actionId)
 {
     if (dismissed_) return;
+    if (actionId > 0 && actionId == state_.repeatActionId)
+    {
+        // A callback may destroy the owner. Invoke a copy and leave the
+        // original installed for the next click or Return key.
+        if (auto cb = onActionSelected_)
+            cb (actionId);
+        return;
+    }
     // Close the desktop peer before the selection can resize or move its owner.
     auto cb = std::move (onActionSelected_);
     onActionSelected_ = nullptr;

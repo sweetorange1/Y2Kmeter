@@ -6662,8 +6662,14 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
             switch (id)
             {
                 case kPresetActionFillCanvas:
+                    if (safe->replaceCanvasModules (true, juce::Random::getSystemRandom())
+                        && safe != nullptr && safe->presetAccordionPopup_ != nullptr
+                        && ! safe->presetAccordionPopup_->isDismissed())
+                        safe->presetAccordionPopup_->reflectRandomFill (kPresetActionUndoCanvas,
+                            y2k::tr ("Undo") + "  " + y2k::tr ("Random Fill"));
+                    break;
                 case kPresetActionClearCanvas:
-                    safe->replaceCanvasModules (id == kPresetActionFillCanvas, juce::Random::getSystemRandom());
+                    safe->replaceCanvasModules (false, juce::Random::getSystemRandom());
                     break;
                 case kPresetActionUndoCanvas:
                     if (safe->canUndoCanvasCommand()) safe->undo();
@@ -6816,6 +6822,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         {
             return m->getModuleType() != ModuleType::virtuPet;
         });
+        st.repeatActionId = kPresetActionFillCanvas;
         st.utilityItems.push_back ({ kPresetActionFillCanvas, y2k::tr ("Random Fill"), false,
                                      editable && factory != nullptr && canvas.getWidth() >= 64 && canvas.getHeight() >= 64,
                                      Icon::fillCanvas, "shuffle random" });
