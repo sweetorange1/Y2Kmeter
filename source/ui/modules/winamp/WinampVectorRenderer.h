@@ -134,6 +134,7 @@ struct RenderState
     bool      showPl               = true;
     bool      showCover            = false;
     bool      activeFocus          = true;
+    bool      showTitleSticker     = true;
 
     // Cover / ART 4th deck snapshot (works for both local Winamp tracks & SMTC/macOS follow)
     CoverArtMode   coverArtMode       = CoverArtMode::pixelCover;

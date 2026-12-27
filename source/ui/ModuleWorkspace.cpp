@@ -1,4 +1,6 @@
 #include "source/ui/CanvasGrid.h"
+#include "source/ui/ModuleGeometry.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/PopupChrome.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -691,7 +693,7 @@ public:
     bool chooseStyle (int choice, bool preview = false)
     {
         namespace menu = y2k::ui::skinMenu;
-        if (choice == menu::matchColoursItem || choice == menu::currentChoice())
+        if (choice == menu::currentChoice() || (choice == menu::matchColoursItem && menu::themePaletteSelected()))
             return menu::applyChoice (choice);
 
         auto visit = beginVisit (preview);
@@ -707,7 +709,7 @@ public:
     {
         if (id == PinkXP::ThemeId::custom || y2kpal::findBuiltinPresetSpec ((int) id) == nullptr)
             return false;
-        if (id == PinkXP::getCurrentThemeId()) return true;
+        if (! y2k::ui::skinMenu::matchColours() && id == PinkXP::getCurrentThemeId()) return true;
         auto visit = beginVisit (true);
         if (! visit.paletteSaved)
         {
@@ -716,7 +718,9 @@ public:
         }
         {
             const juce::ScopedValueSetter<bool> applying (applyingStyle_, true);
-            PinkXP::restorePresetDecor (id, -1, PinkXP::getCurrentThemeSpec().titleIcon);
+            y2k::ui::skinMenu::setMatchColours (false);
+            if (id != PinkXP::getCurrentThemeId())
+                PinkXP::restorePresetDecor (id, -1, PinkXP::getCurrentThemeSpec().titleIcon);
             PinkXP::applyTheme (id);
         }
         showVisit (std::move (visit), true);
@@ -1859,9 +1863,25 @@ ModuleWorkspace::ModuleWorkspace()
         if (!PinkXP::isThemeLivePreviewActive()) themeBar.refreshLabels();
         if (presetRestoreBanner_ != nullptr)
             presetRestoreBanner_->appearanceChanged();
-        if (PinkXP::isSkinVariantChange())
+        const auto invalidatePreviews = [this]
         {
             hoverPreviewCache.clear();
+            if (! addMenuOpen_ || ! hoverPreviewActive) return;
+            // A stationary pointer won't re-enter the menu item. Rebuild on
+            // the message thread after theme listeners finish, never in paint.
+            const juce::Component::SafePointer<ModuleWorkspace> ws (this);
+            juce::MessageManager::callAsync ([ws]
+            {
+                if (ws == nullptr || ! ws->addMenuOpen_ || ! ws->hoverPreviewActive
+                    || ws->findCachedHoverPreviewImage (ws->hoverPreviewType).isValid()) return;
+                const auto old = ws->hoverPreviewBounds_;
+                (void) ws->getHoverPreviewImage (ws->hoverPreviewType);
+                ws->repaint (old.getUnion (ws->hoverPreviewBounds_).expanded (4));
+            });
+        };
+        if (PinkXP::isSkinVariantChange())
+        {
+            invalidatePreviews();
             if (toolbarBackdrop != nullptr) toolbarBackdrop->repaint();
             repaint();
             return;
@@ -1899,11 +1919,6 @@ ModuleWorkspace::ModuleWorkspace()
         stickToggleBtn.repaint();
        #endif
 
-        // hover 预览快照使用旧主题配色渲染，主题变更后必须清空重建
-        // （实时拖动预览期跳过重复清空，松手终帧提交时统一清空）
-        if (! livePreview)
-            hoverPreviewCache.clear();
-
         // 背景模式 / 视觉风格 / 字体切换时才需要重排工具栏与同步透明态；
         // 纯颜色调整不会改变字体与控件宽度，跳过 relayoutToolbarOnly() 避免每次主题变动
         // 都重跑整个 resized() 与 ~10 次 GlyphArrangement 文本宽度测量。
@@ -1914,6 +1929,9 @@ ModuleWorkspace::ModuleWorkspace()
         const bool layoutNeedsRefresh = (curSkin != lastThemeLayoutSkin_)
                                      || (curBackdrop != lastThemeLayoutBackdrop_)
                                      || (curFontGen != lastThemeLayoutFontGen_);
+        // Continuous colour edits can reuse a preview. A new shell cannot.
+        if (! livePreview || layoutNeedsRefresh)
+            invalidatePreviews();
         const bool backdropChanged    = (curBackdrop != lastThemeLayoutBackdrop_);
         lastThemeLayoutSkin_     = curSkin;
         lastThemeLayoutBackdrop_ = curBackdrop;
@@ -4867,6 +4885,50 @@ void ModuleWorkspace::raiseToolbarOverlay()
                 confirm->toFront (false);
 }
 
+namespace
+{
+    int previewRadius (juce::Rectangle<int> box)
+    {
+        return PinkXP::ModuleGeometry::needsUnderlay()
+            ? PinkXP::ModuleGeometry::radius (PinkXP::getCurrentSkin(), box) : 0;
+    }
+
+    void drawModuleDropPreview (juce::Graphics& g, juce::Rectangle<int> box,
+                                juce::Colour fill, juce::Colour edge, int thickness)
+    {
+        if (box.isEmpty() || ! g.clipRegionIntersects (box)) return;
+        int radius = previewRadius (box);
+        // A detached player is outside the workspace's module list. JUCE
+        // keeps mouse capture on the original component throughout a drag.
+        if (radius > 0)
+            for (const auto& source : juce::Desktop::getInstance().getMouseSources())
+            {
+                if (! source.isDragging()) continue;
+                auto* target = source.getComponentUnderMouse();
+                if (target == nullptr) continue;
+                auto* panel = dynamic_cast<ModulePanel*> (target);
+                if (panel == nullptr) panel = target->findParentComponentOfClass<ModulePanel>();
+                if (panel != nullptr && (panel->isPanelChromeHidden() || panel->getModuleType() == ModuleType::virtuPet))
+                {
+                    radius = 0;
+                    break;
+                }
+            }
+        g.setColour (fill);
+        if (radius > 0)
+        {
+            g.fillPath (PinkXP::ModuleGeometry::outline (box, radius));
+            g.setColour (edge);
+            g.strokePath (PinkXP::ModuleGeometry::outline (box, radius, thickness * 0.5f),
+                          juce::PathStrokeType ((float) thickness));
+            return;
+        }
+        g.fillRect (box);
+        g.setColour (edge);
+        g.drawRect (box, thickness);
+    }
+}
+
 void ModuleWorkspace::paint(juce::Graphics& g)
 {
     // 诊断：工作区自身被绘制的次数（≈ 组件层合成次数）
@@ -5046,13 +5108,8 @@ void ModuleWorkspace::paint(juce::Graphics& g)
             g.fillRect(canvas.getX(), drawY, canvas.getWidth(), 1);
         }
 
-        if (! dragPreview.isEmpty())
-        {
-            g.setColour(PinkXP::pink300.withAlpha(0.25f));
-            g.fillRect(dragPreview);
-            g.setColour(PinkXP::pink500.withAlpha(0.75f));
-            g.drawRect(dragPreview, 1);
-        }
+        drawModuleDropPreview (g, dragPreview, PinkXP::pink300.withAlpha (0.25f),
+                               PinkXP::pink500.withAlpha (0.75f), 1);
     }
 }
 
@@ -5269,6 +5326,8 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
     {
         const auto canvas = getCanvasArea();
         const auto box = hoverPreviewBounds_;
+        const int radius = (hoverPreviewType == ModuleType::virtuPet || hoverPreviewType == ModuleType::winampPlayer)
+                               ? 0 : previewRadius (box);
 
         // 裁剪到 canvas 区域，避免预览覆盖 toolbar
         juce::Graphics::ScopedSaveState save (g);
@@ -5287,17 +5346,25 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         else
         {
             // Fallback：factory 未绑定 / 渲染失败时，退回简易占位样式
-            g.setOpacity (0.55f);
-            PinkXP::drawRaised (g, box, PinkXP::content);
-
-            const int titleH = 20;
-            const juce::Rectangle<int> titleBar { box.getX(), box.getY(), box.getWidth(), titleH };
+            juce::Graphics::ScopedSaveState fallback (g);
+            if (radius > 0)
+            {
+                g.reduceClipRegion (PinkXP::ModuleGeometry::outline (box, radius));
+                g.setColour (PinkXP::content.withAlpha (0.55f));
+                g.fillRect (box);
+            }
+            else
+            {
+                g.setOpacity (0.55f);
+                PinkXP::drawRaised (g, box, PinkXP::content);
+            }
+            const auto titleBar = radius > 0 ? PinkXP::ModuleGeometry::title (box) : box.withHeight (20);
             if (PinkXP::Millennium::enabled())
                 PinkXP::Millennium::drawModuleCaption (g, titleBar, getModuleDisplayName (hoverPreviewType),
                                                        11.0f, hoverPreviewType, 6);
             else PinkXP::drawPinkTitleBar (g, titleBar, getModuleDisplayName (hoverPreviewType), 11.0f);
 
-            const auto body = box.withTrimmedTop (titleH).reduced (1);
+            const auto body = radius > 0 ? PinkXP::ModuleGeometry::plot (box) : box.withTrimmedTop (20).reduced (1);
             g.setColour (PinkXP::ink.withAlpha (0.35f));
             g.setFont   (PinkXP::getFont (28.0f, juce::Font::bold));
             g.drawText  (y2k::tr ("+"), body, juce::Justification::centred, false);
@@ -5308,10 +5375,14 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         g.setColour (PinkXP::pink500.withAlpha (0.85f));
         const float dashes[] = { 5.0f, 4.0f };
         juce::Path frame;
-        frame.addRectangle (box.toFloat());
+        if (radius > 0)
+            frame = PinkXP::ModuleGeometry::outline (box, radius, 0.75f);
+        else
+            frame.addRectangle (box.toFloat());
         juce::Path dashed;
         juce::PathStrokeType (1.5f).createDashedStroke (dashed, frame, dashes, 2);
-        g.strokePath (dashed, juce::PathStrokeType (1.5f));
+        if (radius > 0) g.fillPath (dashed);
+        else            g.strokePath (dashed, juce::PathStrokeType (1.5f));
     }
 
     // 外部独立浮窗在主界面内拖动时的实时吸附辅助线 & 落位预览框（画在所有嵌入模块之上，确保密排工作区依然清晰可见）
@@ -5335,13 +5406,9 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
                 g.fillRect (canvas.getX(), drawY, canvas.getWidth(), 1);
             }
 
-            if (! dragPreview.isEmpty())
-            {
-                g.setColour (PinkXP::pink300.withAlpha (dragPreviewAutoDock_ ? 0.32f : 0.16f));
-                g.fillRect (dragPreview);
-                g.setColour ((dragPreviewAutoDock_ ? PinkXP::pink500 : PinkXP::pink400).withAlpha (0.95f));
-                g.drawRect (dragPreview, 2);
-            }
+            drawModuleDropPreview (g, dragPreview,
+                                   PinkXP::pink300.withAlpha (dragPreviewAutoDock_ ? 0.32f : 0.16f),
+                                   (dragPreviewAutoDock_ ? PinkXP::pink500 : PinkXP::pink400).withAlpha (0.95f), 2);
         }
     }
 
@@ -8096,7 +8163,9 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
 {
     if (chip_.isEmpty()) return;
     const auto ink = PinkXP::readableInkOn (PinkXP::btnFace);
-    if (PinkXP::Millennium::enabled())
+    if (y2k::ui::skinMenu::themePaletteSelected())
+        y2k::ui::paletteSelection::themeChip (g, chip_, true, hoverHit_ == -1 || showingNavigationFocus());
+    else if (PinkXP::Millennium::enabled())
     {
         using namespace PinkXP::Millennium;
         const bool hot = hoverHit_ == -1 || showingNavigationFocus();
@@ -8119,11 +8188,11 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         g.fillPath (triangle);
         if (inner.getWidth() >= PinkXP::ui (20))
         {
-            auto box = inner.reduced (PinkXP::ui (2)).withSize (PinkXP::ui (7), PinkXP::ui (7));
+            const int n = juce::jmin (PinkXP::ui (12), inner.getWidth(), inner.getHeight());
+            const auto box = inner.withSize (n, n);
             g.setColour (PinkXP::chartAnchor);
-            g.fillRect (box);
-            g.setColour (PinkXP::readableInkOn (PinkXP::chartAnchor));
-            g.drawRect (box);
+            g.fillEllipse (box.toFloat());
+            y2k::ui::paletteSelection::mark (g, box, PinkXP::chartAnchor);
         }
         if (hoverHit_ == -1 || showingNavigationFocus())
         {
@@ -8143,7 +8212,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
     {
         const auto& th = themes[(size_t) i];
         const auto box = swatches_[(size_t) i].reduced (1);
-        const bool active = !PinkXP::isCustomThemeActive() && th.id == PinkXP::getCurrentThemeId();
+        const bool active = y2k::ui::skinMenu::fixedPaletteSelected (th.id);
         const bool hover = hoverHit_ == i;
         if (PinkXP::Millennium::enabled())
         {
@@ -8151,7 +8220,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
             continue;
         }
         if (PinkXP::Metal::enabled()) PinkXP::Metal::drawSwatch (g, box, th.swatch, active, hover, false);
-        else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, th.swatch, active, hover, false);
+        else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, th.swatch, false, hover, false);
         else
         {
             g.setColour (th.swatch);
@@ -8162,10 +8231,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
             g.fillRect (box.getX(), box.getBottom() - 1, box.getWidth(), 1);
         }
         if (active)
-        {
-            g.setColour (PinkXP::readableInkOn (th.swatch));
-            g.drawRect (box.reduced (juce::jmax (1, box.getWidth()/5)), 2);
-        }
+            y2k::ui::paletteSelection::mark (g, box.reduced (1), th.swatch);
         if (hover)
         {
             g.setColour (ink);
@@ -8211,9 +8277,9 @@ void ThemeSwatchBar::mouseDown (const juce::MouseEvent& e)
         return;
     }
     const auto id = PinkXP::getAllThemes()[(size_t) n].id;
-    y2k::ui::skinMenu::setMatchColours (false);
-    if (!PinkXP::isCustomThemeActive() && PinkXP::getCurrentThemeId() == id) return;
+    if (! y2k::ui::skinMenu::matchColours() && PinkXP::getCurrentThemeId() == id) return;
     PalettePanel::capturePreviousPaletteSnapshot();
+    y2k::ui::skinMenu::setMatchColours (false);
     PinkXP::applyTheme (id);
     if (auto* top = getTopLevelComponent()) top->repaint();
     else repaint();
@@ -8314,16 +8380,17 @@ void ThemeSwatchBar::showPresetOverflowMenu()
 {
     juce::PopupMenu m;
     m.setLookAndFeel (&getPinkXPLookAndFeel());
+    y2k::ui::skinMenu::addThemePalette (m);
+    m.addSeparator();
 
     const auto& themes = PinkXP::getAllThemes();
-    const auto current = PinkXP::getCurrentThemeId();
-    const bool isCustom = PinkXP::isCustomThemeActive();
+    const bool isCustom = PinkXP::isCustomThemeActive() && ! y2k::ui::skinMenu::themePaletteSelected();
 
     for (int i = 0; i < (int) themes.size(); ++i)
     {
         const auto& th = themes[(size_t) i];
         // 用色票颜色作文字色：一眼能看出是哪种配色
-        m.addColouredItem (i + 1, y2k::tr (th.displayName), th.swatch, true, ! isCustom && th.id == current);
+        m.addColouredItem (i + 1, y2k::tr (th.displayName), th.swatch, true, y2k::ui::skinMenu::fixedPaletteSelected (th.id));
     }
 
     const auto& lib = PinkXP::ThemeLibrary::instance();
@@ -8354,8 +8421,11 @@ void ThemeSwatchBar::showPresetOverflowMenu()
         if (result <= 0 || safe == nullptr)
             return;
 
-        if (result != 2000) y2k::ui::skinMenu::setMatchColours (false);
-        if (result == 2000)
+        if (result == y2k::ui::skinMenu::matchColoursItem)
+        {
+            y2k::ui::skinMenu::applyChoice (result);
+        }
+        else if (result == 2000)
         {
             PalettePanel::undoPreviousPalette();
         }
@@ -8365,6 +8435,7 @@ void ThemeSwatchBar::showPresetOverflowMenu()
             if (uIdx >= 0 && uIdx < PinkXP::ThemeLibrary::instance().size())
             {
                 PalettePanel::capturePreviousPaletteSnapshot();
+                y2k::ui::skinMenu::setMatchColours (false);
                 PinkXP::ThemeLibrary::instance().applyThemeAt (uIdx);
             }
         }
@@ -8375,8 +8446,11 @@ void ThemeSwatchBar::showPresetOverflowMenu()
             if (index < 0 || index >= (int) list.size())
                 return;
 
+            const auto id = list[(size_t) index].id;
+            if (! y2k::ui::skinMenu::matchColours() && id == PinkXP::getCurrentThemeId()) return;
             PalettePanel::capturePreviousPaletteSnapshot();
-            PinkXP::applyTheme (list[(size_t) index].id);
+            y2k::ui::skinMenu::setMatchColours (false);
+            PinkXP::applyTheme (id);
         }
 
         if (safe == nullptr)
@@ -11098,7 +11172,7 @@ bool ModuleWorkspace::previewVisualStyle (int menuItemId)
         namespace menu = y2k::ui::skinMenu;
         // This session already owns the full palette snapshot. Do not push
         // individual preview clicks onto the global palette or strip history.
-        const bool refreshPair = menuItemId == menu::currentChoice() || menuItemId == menu::matchColoursItem;
+        const bool refreshPair = menuItemId == menu::currentChoice() && ! menu::themePaletteSelected();
         bool alreadySaved = true;
         if (! menu::applyChoice (menuItemId, &alreadySaved)) return false;
         if (refreshPair && menu::matchColours()) PinkXP::applyMatchingSkinPalette();
@@ -11115,12 +11189,11 @@ bool ModuleWorkspace::previewVisualPalette (PinkXP::ThemeId id)
     {
         if (id == PinkXP::ThemeId::custom || y2kpal::findBuiltinPresetSpec ((int) id) == nullptr)
             return false;
+        if (id == PinkXP::getCurrentThemeId() && ! y2k::ui::skinMenu::matchColours()) return true;
         y2k::ui::skinMenu::setMatchColours (false);
         if (id != PinkXP::getCurrentThemeId())
-        {
             PinkXP::restorePresetDecor (id, -1, PinkXP::getCurrentThemeSpec().titleIcon);
-            PinkXP::applyTheme (id);
-        }
+        PinkXP::applyTheme (id);
         return true;
     }
     return ensureRestoreBanner().previewPalette (id);

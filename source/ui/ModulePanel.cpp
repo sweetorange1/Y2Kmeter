@@ -1,3 +1,4 @@
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/Millennium.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/LiquidGlass.h"
@@ -59,11 +60,11 @@ namespace
 
             // JUCE restores the clip between paint() and each child. Keep an
             // outer mask around cached panels with child controls as well.
-            if (PinkXP::Liquid::enabled() && owner.getNumChildComponents() > 1)
+            if (PinkXP::ModuleGeometry::needsUnderlay() && owner.getNumChildComponents() > 1)
                 if (auto* panel = dynamic_cast<ModulePanel*> (&owner))
                     if (! panel->isPanelChromeHidden()
                         && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*panel)))
-                        PinkXP::Liquid::clipShell (g, panel->getLocalBounds());
+                        PinkXP::ModuleGeometry::clipShell (g, panel->getLocalBounds());
 
             auto& ctx = g.getInternalContext();
 
@@ -257,28 +258,6 @@ namespace
     // 按 ModulePanel 实例管理背景模式（Normal / Green Screen / Transparent）与悬停显露订阅：
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
     //   · 透明模式未悬停时切换 setOpaque(false) 并跳过外壳/标题栏/按钮绘制，保持纯 alpha=0。
-    enum class PanelLayout { standard, glass, metal, rim3, rim4, rim6, rim7 };
-    PanelLayout currentPanelLayout() noexcept
-    {
-        if (PinkXP::Liquid::enabled()) return PanelLayout::glass;
-        if (PinkXP::Metal::enabled()) return PanelLayout::metal;
-        if (PinkXP::Millennium::enabled())
-        {
-            // Keep child layout, title hit boxes and GL snapshot in sync during a live skin change.
-            switch (PinkXP::getCurrentSkin())
-            {
-                case PinkXP::SkinId::blueberryMD:
-                case PinkXP::SkinId::dolphinDeck: return PanelLayout::rim6;
-                case PinkXP::SkinId::purikura:
-                case PinkXP::SkinId::flipPhone: return PanelLayout::rim7;
-                case PinkXP::SkinId::midnightVCD: return PanelLayout::rim3;
-                case PinkXP::SkinId::basementRave: return PanelLayout::rim4;
-                default: break;
-            }
-        }
-        return PanelLayout::standard;
-    }
-
     void repaintPanelAndParentIfNonOpaque (ModulePanel& panel)
     {
         if (auto* cache = panel.getCachedComponentImage())
@@ -793,7 +772,7 @@ struct ModulePanel::PanelChromaState
 {
     PinkXP::Liquid::Panel glass;
     std::unique_ptr<PinkXP::Metal::Glint> glint;
-    PanelLayout layout = currentPanelLayout();
+    PinkXP::SkinId skin = PinkXP::getCurrentSkin();
     int  themeSubToken         = -1;
     int  revealSubToken        = -1;
     bool forcedNonOpaque       = false;
@@ -833,7 +812,7 @@ void ModulePanel::syncPanelBackdropState (bool forceRepaint)
     const bool transparentBackdrop = PinkXP::isTransparentBackdrop() && ! isBareMode();
     // Rounded panels expose the real parent or a stacked module at their corners,
     // even on an opaque desktop. JUCE must paint those pixels first.
-    const bool wantTransparent = transparentBackdrop || ((PinkXP::Liquid::enabled() || PinkXP::Millennium::enabled()) && ! isPanelChromeHidden());
+    const bool wantTransparent = transparentBackdrop || (PinkXP::ModuleGeometry::needsUnderlay() && ! isPanelChromeHidden());
     bool changed = false;
 
     if (wantTransparent)
@@ -905,7 +884,7 @@ ModulePanel::ModulePanel(ModuleType type)
                 // 色环实时拖动期仅改色相、绝不切换背景模式；跳过强制清光每块面板的软件位图缓存，
                 // 避免 60Hz 全模块 SoftwareImage 重绘与 GL 纹理上传风暴（松手终帧会完整刷新）。
                 if (PinkXP::isThemeLivePreviewActive() && self->chromaState_ != nullptr
-                    && self->chromaState_->layout == currentPanelLayout())
+                    && self->chromaState_->skin == PinkXP::getCurrentSkin())
                 {
                     self->repaint();
                     return;
@@ -913,12 +892,12 @@ ModulePanel::ModulePanel(ModuleType type)
                 if (self->chromaState_ == nullptr)
                     return;
                 auto& state = *self->chromaState_;
-                const auto layout = currentPanelLayout();
+                const auto skin = PinkXP::getCurrentSkin();
                 if (! PinkXP::Metal::enabled()) state.glint.reset();
                 if (! PinkXP::Liquid::enabled()) state.glass = {};
-                if (state.layout != layout)
+                if (state.skin != skin)
                 {
-                    state.layout = layout;
+                    state.skin = skin;
                     if (! self->isPanelChromeHidden())
                     {
                         self->resized();
@@ -1353,19 +1332,8 @@ void ModulePanel::setTitleText(const juce::String& s)
 
 juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
 {
-    if (isPanelChromeHidden())
-        return {};
-    if (PinkXP::Millennium::enabled())
-    {
-        const int edge = PinkXP::Millennium::rim (getLocalBounds());
-        return getLocalBounds().reduced (edge).withHeight (PinkXP::meterTitleHeight());
-    }
-    // 标题栏在外框 2px 内（高度随 UI 密度缩放，低分辨率下更紧凑）
-    if (PinkXP::Metal::enabled())
-        return PinkXP::Metal::titleBounds (getLocalBounds());
-    if (PinkXP::Liquid::enabled())
-        return PinkXP::Liquid::titleBounds (getLocalBounds());
-    return juce::Rectangle<int>(2, 2, getWidth() - 4, PinkXP::meterTitleHeight());
+    if (isPanelChromeHidden()) return {};
+    return PinkXP::ModuleGeometry::title (getLocalBounds());
 }
 
 juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
@@ -1373,9 +1341,6 @@ juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
     auto tb = getTitleBarBounds();
     if (tb.isEmpty())
         return {};
-    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
-        return tb.withSizeKeepingCentre (PinkXP::ui (20), PinkXP::ui (18))
-                 .withRightX (tb.getRight() - PinkXP::ui (8));
     const int s = PinkXP::ui(closeButtonSize);
     const int y = tb.getY() + (tb.getHeight() - s) / 2;
     return juce::Rectangle<int>(tb.getRight() - 4 - s, y, s, s);
@@ -1388,8 +1353,6 @@ juce::Rectangle<int> ModulePanel::getPopOutButtonBounds() const
         return {};
     constexpr int gap = 2;
     const int s = PinkXP::ui(popOutButtonSize);
-    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
-        return cb.translated (-cb.getWidth() - PinkXP::ui (gap), 0);
     return juce::Rectangle<int>(cb.getX() - gap - s,
                                  cb.getY(), s, s);
 }
@@ -1403,8 +1366,6 @@ juce::Rectangle<int> ModulePanel::getControlButtonBounds() const
         return {};
     constexpr int gap = 2;
     const int s = PinkXP::ui(popOutButtonSize);
-    if (PinkXP::Liquid::enabled() && PinkXP::Liquid::spacious (getLocalBounds()))
-        return anchor.translated (-anchor.getWidth() - PinkXP::ui (gap), 0);
     return juce::Rectangle<int>(anchor.getX() - gap - s, anchor.getY(), s, s);
 }
 
@@ -2179,27 +2140,7 @@ void ModulePanel::setMeterOnlyMode (bool enabled)
 
 juce::Rectangle<int> ModulePanel::getContentBounds() const
 {
-    // 裸模式、纯仪表隐藏模式或自定义无框外壳：内容区 = 整个面板（无通用标题栏/边框）
-    if (isPanelChromeHidden())
-        return getLocalBounds();
-
-    if (PinkXP::Millennium::enabled())
-    {
-        const int edge = PinkXP::Millennium::rim (getLocalBounds());
-        return getLocalBounds().reduced (edge).withTrimmedTop (PinkXP::meterTitleHeight()+2);
-    }
-    // 去掉外边框 2px + 标题栏高度 + 1px 分割线（标题栏高度随 UI 密度缩放）
-    if (PinkXP::Metal::enabled())
-        return PinkXP::Metal::plotBounds (getLocalBounds());
-    if (PinkXP::Liquid::enabled())
-        return PinkXP::Liquid::plotBounds (getLocalBounds());
-
-    const int th = PinkXP::meterTitleHeight();
-    return juce::Rectangle<int>(
-        2,
-        2 + th + 1,
-        getWidth() - 4,
-        getHeight() - 4 - th - 1);
+    return isPanelChromeHidden() ? getLocalBounds() : PinkXP::ModuleGeometry::plot (getLocalBounds());
 }
 
 // ----------------------------------------------------------
@@ -2889,7 +2830,7 @@ void ModulePanel::paint(juce::Graphics& g)
 
     const bool framed = ! transparentHidden && ! isPanelChromeHidden();
     const bool liquid = framed && PinkXP::Liquid::enabled();
-    if (liquid) PinkXP::Liquid::clipShell (g, bounds);
+    if (framed) PinkXP::ModuleGeometry::clipShell (g, bounds);
     const bool metal = framed && PinkXP::Metal::enabled();
     const bool paper = framed && PinkXP::Paper::enabled();
     const bool signal = framed && PinkXP::SignalChrome::enabled();
@@ -3296,14 +3237,10 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     // 诊断：组件层真正被合成的次数（与 GL 出帧数对比，即可判断"合成饥饿"）
     ++diagPaints;
 
-    // Restore only the optical lip after child views, never an opaque patch.
-    if (chromaState_ != nullptr && PinkXP::Liquid::enabled() && ! isPanelChromeHidden()
-        && moduleType != ModuleType::virtuPet
+    // Hover and drag overlays must respect the same silhouette as the frame.
+    if (! isPanelChromeHidden() && moduleType != ModuleType::virtuPet
         && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this)))
-    {
-        PinkXP::Liquid::clipShell (g, getLocalBounds());
-        chromaState_->glass.drawCorners (g, getLocalBounds(), getContentBounds());
-    }
+        PinkXP::ModuleGeometry::clipShell (g, getLocalBounds());
 
     // 重绘合并标记在这里统一清理：
     // 某些模块（如 VirtuPet）会重写 paint()，导致 ModulePanel::paint() 不一定执行；

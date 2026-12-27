@@ -1112,9 +1112,14 @@ void testPresetAccordionRealDesktopPeerClicks()
         PinkXP::restoreThemeIconMode (0);
         PalettePanel::clearPreviousPaletteSnapshotForTest();
         style::setMatchColours (false);
-        check (ws->selectVisualStyle (style::matchColoursItem) && style::matchColours()
-               && ws->selectVisualStyle (4) && ! ws->isPresetRestoreBannerVisible(),
-               "T5.11a Matching toggles and a repeat selection never start a style preview");
+        const bool paired = ws->selectVisualStyle (style::matchColoursItem) && style::themePaletteSelected();
+        const auto afterMatch = PinkXP::getAppearanceGeneration();
+        check (paired && ws->selectVisualStyle (style::matchColoursItem) && ws->selectVisualStyle (4)
+               && PinkXP::getAppearanceGeneration() == afterMatch && ! ws->isPresetRestoreBannerVisible()
+               && PalettePanel::undoPreviousPalette() && ! PalettePanel::canUndoPreviousPalette()
+               && ! style::matchColours() && PinkXP::getCurrentThemeSpec().canonicalEquals (custom),
+               "T5.11a Theme palette applies once without a banner and undo restores manual colour mode");
+        style::setMatchColours (true);
         const auto pixelClassic = style::choiceId (SkinId::pixelClassic, 0);
         bool ordered = ws->selectVisualStyle (pixelClassic) && PinkXP::getCurrentSkin() == SkinId::pixelClassic;
         const auto firstStyleBounds = ws->visiblePresetBannerBounds();
@@ -1224,9 +1229,12 @@ void testPresetAccordionRealDesktopPeerClicks()
         PalettePanel::clearPreviousPaletteSnapshotForTest();
         bool strip = ! ws->previewVisualPalette (PinkXP::ThemeId::custom)
                   && ! ws->previewVisualStyle (0) && ! ws->canRestoreVisualStyle()
-                  && ws->previewVisualPalette (PinkXP::ThemeId::jungle)
+                  && ws->previewVisualPalette (PinkXP::ThemeId::jungle) && ! style::matchColours()
                   && ws->previewVisualStyle (style::classic) && ! ws->isPresetRestoreBannerVisible()
+                  && style::fixedPaletteSelected (PinkXP::ThemeId::jungle)
+                  && ws->previewVisualStyle (style::matchColoursItem) && style::themePaletteSelected()
                   && ws->previewVisualStyle (style::silver)
+                  && style::themePaletteSelected()
                   && ws->previewVisualPalette (PinkXP::ThemeId::starlight)
                   && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight
                   && PinkXP::getCurrentThemeSpec().titleIcon == 7 && ! PinkXP::followsThemeIcon()

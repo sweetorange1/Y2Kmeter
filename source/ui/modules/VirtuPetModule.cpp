@@ -2,6 +2,7 @@
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/Millennium.h"
 #include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/PurikuraStickers.h"
 #include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
 #include "source/steam/Y2KAchievements.h"
@@ -2229,15 +2230,23 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     const auto fg = PinkXP::readableInkOn (fill);
                     return PinkXP::Millennium::drawGlyph (g, innerBtn, PinkXP::Millennium::Glyph::more, fg, fg);
                 }
-                if (withHeart && rc.getWidth() >= 34)
-                {
-                    const auto heartCol = (fill == PinkXP::sel) ? PinkXP::readableInkOn (fill)
-                                                                : juce::Colour (0xffff4d94);
-                    drawMiniPixelHeart (g, innerBtn.getX() + 1, innerBtn.getCentreY() - 2, heartCol);
-                    innerBtn.removeFromLeft (7);
-                }
                 const auto btnFont = PinkXP::fitFontToHeight (PinkXP::getFont (8.0f, juce::Font::bold),
                                                               (float) juce::jmax (1, innerBtn.getHeight()));
+                // Reuse the feed button's icon slot. The two status bars and
+                // the hit targets keep exactly the same widths in every skin.
+                if (withHeart && rc.getWidth() >= 34)
+                {
+                    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::purikura && ! isMeterOnlyMode() && ! isBareMode()
+                        && innerBtn.getWidth() >= 18 + PinkXP::SymbolGlyphs::getTextWidth (label, btnFont))
+                        PinkXP::Purikura::draw (g, innerBtn.removeFromLeft (17), ModuleType::virtuPet);
+                    else
+                    {
+                        const auto heartCol = (fill == PinkXP::sel) ? PinkXP::readableInkOn (fill)
+                                                                    : juce::Colour (0xffff4d94);
+                        drawMiniPixelHeart (g, innerBtn.getX() + 1, innerBtn.getCentreY() - 2, heartCol);
+                        innerBtn.removeFromLeft (7);
+                    }
+                }
                 g.setColour (PinkXP::readableInkOn (fill));
                 PinkXP::SymbolGlyphs::drawText (g, label, innerBtn, juce::Justification::centred, btnFont);
             };

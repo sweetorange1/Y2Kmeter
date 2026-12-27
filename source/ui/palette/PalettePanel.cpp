@@ -2,6 +2,7 @@
 // PalettePanel.cpp —— 调色面板实现
 // ==========================================================
 #include "source/ui/palette/PalettePanel.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/DevicePanel.h"
@@ -86,6 +87,7 @@ namespace
     GlobalPaletteUndoEntry captureCurrentGlobalPaletteEntry()
     {
         GlobalPaletteUndoEntry e;
+        e.matchColours = y2k::ui::skinMenu::matchColours();
         e.wasCustom  = PinkXP::isCustomThemeActive();
         e.themeId    = (int) PinkXP::getCurrentThemeId();
         e.spec       = PinkXP::getCurrentThemeSpec();
@@ -100,7 +102,7 @@ namespace
 
     bool sameGlobalPaletteEntry (const GlobalPaletteUndoEntry& a, const GlobalPaletteUndoEntry& b)
     {
-        if (a.wasCustom != b.wasCustom)
+        if (a.matchColours != b.matchColours || a.wasCustom != b.wasCustom)
             return false;
         if (a.wasCustom)
             return a.customName == b.customName && a.spec.canonicalEquals (b.spec);
@@ -180,6 +182,7 @@ void PalettePanel::restorePalette (const SavedPalette& prev, bool clearMatchingU
         && sameGlobalPaletteEntry (gPaletteUndoStack.back(), prev))
         gPaletteUndoStack.pop_back();
     const juce::ScopedValueSetter<bool> guard (gApplyingPaletteUndo, true);
+    y2k::ui::skinMenu::setMatchColours (prev.matchColours);
     if (prev.wasCustom)
     {
         PinkXP::applyThemeFromSpec (prev.spec,
@@ -196,6 +199,25 @@ void PalettePanel::restorePalette (const SavedPalette& prev, bool clearMatchingU
         PinkXP::setPresetDecor (d);
         PinkXP::applyTheme ((PinkXP::ThemeId) prev.themeId);
     }
+}
+
+void PalettePanel::ThemeChoice::paintButton (juce::Graphics& g, bool hover, bool down)
+{
+    auto area = getLocalBounds();
+    const auto box = area.removeFromLeft (26).reduced (1);
+    y2k::ui::paletteSelection::themeChip (g, box, y2k::ui::skinMenu::themePaletteSelected(),
+                                          hover || down || hasKeyboardFocus (false));
+    const auto title = y2k::tr ("Theme palette");
+    g.setColour (PinkXP::readableInkOn (PinkXP::content));
+    area.removeFromLeft (3);
+    auto font = PinkXP::SymbolGlyphs::buttonFont (title, 10.f, juce::Font::plain);
+    // The phone's all-caps face is wider at 130%. Fit the full name while
+    // keeping the spectrum and the row of mode buttons at their native size.
+    const auto width = PinkXP::SymbolGlyphs::getTextWidth (title, font);
+    if (width * .76f > area.getWidth() && area.getWidth() > 0)
+        font.setHeight (font.getHeight() * area.getWidth() / (width * .76f));
+    g.setFont (font);
+    g.drawFittedText (title, area, juce::Justification::centredLeft, 1, .55f);
 }
 
 // ==========================================================
@@ -332,10 +354,7 @@ void HueRing::paint(juce::Graphics& g)
     const int py = cy + (int) std::lroundf(rr * std::sin(rad));
     if (PinkXP::Millennium::enabled())
         return PinkXP::Millennium::drawGrip (g, {px - 5, py - 5, 11, 11}, PinkXP::btnFace, false, dragging_);
-    g.setColour(PinkXP::ink);
-    g.fillEllipse((float) px - 5.0f, (float) py - 5.0f, 10.0f, 10.0f);
-    g.setColour(PinkXP::hl);
-    g.fillEllipse((float) px - 3.0f, (float) py - 3.0f, 6.0f, 6.0f);
+    y2k::ui::paletteSelection::mark (g, {px-6, py-6, 13, 13}, centerCol);
 }
 
 void HueRing::mouseDown(const juce::MouseEvent& e)
@@ -540,12 +559,7 @@ void SvHuePicker::paint(juce::Graphics& g)
     // 选点标记
     const int mx = svRect_.getX() + (int) std::lroundf(sat_ * (svRect_.getWidth() - 1));
     const int my = svRect_.getY() + (int) std::lroundf((1.0f - val_) * (svRect_.getHeight() - 1));
-    if (PinkXP::Millennium::enabled())
-        PinkXP::Millennium::drawCursor (g, svRect_, mx, my);
-    g.setColour(PinkXP::ink);
-    g.drawRect(mx - 3, my - 3, 6, 6, 2);
-    g.setColour(juce::Colours::white);
-    g.drawRect(mx - 4, my - 4, 8, 8, 1);
+    y2k::ui::paletteSelection::point (g, svRect_, mx, my, current_);
 
     // 色相条
     in.removeFromTop(4);
@@ -1104,6 +1118,17 @@ PalettePanel::PalettePanel()
         endLiveDrag(true);
     };
     addAndMakeVisible(*hueRing_);
+    themeChoice_.setComponentID ("palette-theme");
+    themeChoice_.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    themeChoice_.onClick = [this]
+    {
+        namespace menu = y2k::ui::skinMenu;
+        if (compareHeld_ || namePromptVisible_ || pickingRole_ >= 0 || menu::themePaletteSelected()) return;
+        capturePaletteStep (editorHistory());
+        bool saved = true;
+        menu::applyChoice (menu::matchColoursItem, &saved);
+    };
+    addAndMakeVisible (themeChoice_);
 
     // ---- 明暗两段（R5；Auto 已删除）----
     modeDarkBtn_.setButtonText("Dark");
@@ -1849,6 +1874,8 @@ void PalettePanel::refreshRoleRows()
 
 void PalettePanel::refreshBadge()
 {
+    themeChoice_.setButtonText (y2k::tr ("Theme palette"));
+    themeChoice_.setToggleState (y2k::ui::skinMenu::themePaletteSelected(), juce::dontSendNotification);
     const auto iconInk = PinkXP::readableInkOn (PinkXP::content);
     followThemeIcon_.setColour (juce::ToggleButton::textColourId, iconInk);
     followThemeIcon_.setColour (juce::ToggleButton::tickColourId, iconInk);
@@ -1942,31 +1969,21 @@ void PalettePanel::buttonStateChanged(juce::Button* b)
 void PalettePanel::enterCompare()
 {
     if (compareHeld_) return;
+    beforeCompare_ = currentPalette();
     compareHeld_ = true;
     const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
-    if (snapshot_.wasCustom)
-        PinkXP::applyThemeFromSpec(snapshot_.spec,
-                                   snapshot_.customName.isNotEmpty() ? snapshot_.customName : juce::String("Custom"));
-    else
-        restoreSnapshotPreset();
+    // A temporary comparison must not write a different user preference.
+    auto shown = snapshot_;
+    shown.matchColours = beforeCompare_.matchColours;
+    restorePalette (shown, false);
 }
 
 void PalettePanel::exitCompare()
 {
     if (!compareHeld_) return;
     compareHeld_ = false;
-    applySpecImmediately();
-}
-
-void PalettePanel::restoreSnapshotPreset()
-{
-    PinkXP::PresetDecor d;
-    d.active         = snapshot_.decorActive;
-    d.id             = (PinkXP::ThemeId) snapshot_.decorThemeId;
-    d.pattern        = snapshot_.decorPattern;
-    d.titleIconIndex = snapshot_.decorIcon;
-    PinkXP::setPresetDecor(d);
-    PinkXP::applyTheme((PinkXP::ThemeId) snapshot_.themeId);
+    const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+    restorePalette (beforeCompare_, false);
 }
 
 // ==================================================
@@ -1976,11 +1993,7 @@ void PalettePanel::revertToSnapshot()
 {
     {
         const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
-        if (snapshot_.wasCustom)
-            PinkXP::applyThemeFromSpec(snapshot_.spec,
-                                       snapshot_.customName.isNotEmpty() ? snapshot_.customName : juce::String("Custom"));
-        else
-            restoreSnapshotPreset();
+        restorePalette (snapshot_, false);
     }
 
     activeCustomName_ = (snapshot_.wasCustom && snapshot_.customName.isNotEmpty())
@@ -2234,20 +2247,10 @@ void PalettePanel::importFromFile()
 void PalettePanel::show()
 {
     // 快照当前主题（还原点）
-    snapshot_.wasCustom  = PinkXP::isCustomThemeActive();
-    snapshot_.themeId    = (int) PinkXP::getCurrentThemeId();
-    snapshot_.spec       = PinkXP::getCurrentThemeSpec();
-    snapshot_.customName = snapshot_.wasCustom ? PinkXP::getCustomThemeName() : juce::String();
+    snapshot_ = currentPalette();
     activeCustomName_    = (snapshot_.wasCustom && snapshot_.customName.trim().isNotEmpty())
                                ? snapshot_.customName.trim()
                                : juce::String("Custom");
-    {
-        const auto decor = PinkXP::getPresetDecor();
-        snapshot_.decorActive  = decor.active;
-        snapshot_.decorThemeId = (int) decor.id;
-        snapshot_.decorPattern = decor.pattern;
-        snapshot_.decorIcon    = decor.titleIconIndex;
-    }
 
     // 编辑起点 = 当前主题的真实 ThemeSpec（SSOT 零反推、零漂移）
     spec_ = PinkXP::getCurrentThemeSpec();
@@ -2605,9 +2608,9 @@ void PalettePanel::paint(juce::Graphics& g)
         const auto& choice = palettes[(size_t) i];
         const auto slot = paletteChoiceBounds (hueRing_->getBounds(), i);
         const auto swatch = slot.reduced (1);
+        const bool selected = y2k::ui::skinMenu::fixedPaletteSelected (choice.id);
         if (PinkXP::Millennium::enabled())
         {
-            const bool selected = !PinkXP::isCustomThemeActive() && choice.id == PinkXP::getCurrentThemeId();
             PinkXP::Millennium::drawSwatch (g, swatch, choice.swatch, selected, false);
             continue;
         }
@@ -2615,8 +2618,8 @@ void PalettePanel::paint(juce::Graphics& g)
         g.fillRect (swatch);
         g.setColour (PinkXP::readableInkOn (choice.swatch));
         g.drawRect (swatch);
-        if (!PinkXP::isCustomThemeActive() && choice.id == PinkXP::getCurrentThemeId())
-            g.drawRect (swatch.reduced (3), 2);
+        if (selected)
+            y2k::ui::paletteSelection::mark (g, swatch.reduced (1), choice.swatch);
     }
 
     // 命名输入栏可见时：输入框四周画 PinkXP 凹陷边框（贴合项目像素风）
@@ -2664,9 +2667,9 @@ void PalettePanel::mouseDown (const juce::MouseEvent& e)
     {
         if (!paletteChoiceBounds (hueRing_->getBounds(), i).contains (e.getPosition())) continue;
         const auto id = palettes[(size_t) i].id;
-        y2k::ui::skinMenu::setMatchColours (false);
-        if (!PinkXP::isCustomThemeActive() && id == PinkXP::getCurrentThemeId()) return;
+        if (! y2k::ui::skinMenu::matchColours() && id == PinkXP::getCurrentThemeId()) return;
         capturePaletteStep (editorHistory());
+        y2k::ui::skinMenu::setMatchColours (false);
         PinkXP::applyTheme (id);
         return;
     }
@@ -2749,6 +2752,7 @@ void PalettePanel::resized()
         // 左列
         auto left = main.removeFromLeft(194);
         modeLabel_.setBounds(left.getX() + 12, left.getY() + 4, 60, 16);
+        themeChoice_.setBounds (left.getX() + 78, left.getY() + 3, 112, 18);
         modeDarkBtn_.setBounds(left.getX() + 12, left.getY() + 22, 60, 20);
         modeLightBtn_.setBounds(left.getX() + 78, left.getY() + 22, 60, 20);
 

@@ -1,4 +1,5 @@
 #include "source/ui/WelcomePanel.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/DevicePanel.h"
 #include "source/ui/PopupChrome.h"
 #include "source/ui/HoverHelp.h"
@@ -110,25 +111,14 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
     auto r = getLocalBounds();
     const auto id = getComponentID();
     const bool primary = id == "welcome-next";
-    const bool checkBox = id == "welcome-match";
-    const bool active = primary || (! checkBox && getToggleState());
-    if (checkBox)
+    const bool themePalette = id == "welcome-match";
+    const bool active = primary || (! themePalette && getToggleState());
+    if (themePalette)
     {
-        auto box = r.removeFromLeft (juce::jmin (PinkXP::ui (20), r.getHeight())).reduced (2, 0);
-        box = box.withSizeKeepingCentre (box.getWidth(), box.getWidth());
-        if (PinkXP::Millennium::enabled())
-            y2k::ui::devicePanel::checkBox (g, box, getToggleState(), hover || down);
-        else
-        {
-            g.setColour (PinkXP::ink);
-            g.drawRect (box, hover ? 2 : 1);
-        }
-        if (getToggleState() && ! PinkXP::Millennium::enabled())
-        {
-            const auto c = box.toFloat().getCentre();
-            g.drawLine (c.x - 4, c.y, c.x - 1, c.y + 3, 1.8f);
-            g.drawLine (c.x - 1, c.y + 3, c.x + 5, c.y - 4, 1.8f);
-        }
+        const auto chip = r.removeFromLeft (juce::jmin (r.getWidth() / 3, PinkXP::ui (30)));
+        y2k::ui::paletteSelection::themeChip (g, chip.withSizeKeepingCentre (chip.getWidth(),
+                                             juce::jmin (chip.getHeight() - 2, PinkXP::ui (21))),
+                                             getToggleState(), hover || down || showingNavigationFocus());
     }
     else if (active)
     {
@@ -159,7 +149,7 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
     y2k::ui::drawNavigationFocus (g, *this, ink);
     auto text = getButtonText();
     auto area = r.reduced (juce::jmin (r.getWidth() / 10, PinkXP::ui (7)), 1);
-    auto font = PinkXP::SymbolGlyphs::buttonFont (text, checkBox ? 9.f : 10.f, juce::Font::bold);
+    auto font = PinkXP::SymbolGlyphs::buttonFont (text, themePalette ? 9.f : 10.f, juce::Font::bold);
     const float width = juce::GlyphArrangement::getStringWidth (font, text);
     const auto fit = (float) area.getWidth() / juce::jmax (1.f, width);
     const bool wrap = fit < .72f && text.containsChar (' ');
@@ -167,7 +157,7 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
         font.setHeight (area.getHeight() * .48f);
     g.setFont (font);
     g.setColour (ink.withMultipliedAlpha (isEnabled() ? 1.0f : .56f));
-    g.drawFittedText (text, area, checkBox ? juce::Justification::centredLeft : juce::Justification::centred,
+    g.drawFittedText (text, area, themePalette ? juce::Justification::centredLeft : juce::Justification::centred,
                       wrap ? 2 : 1, .45f);
 }
 
@@ -186,6 +176,12 @@ public:
         setComponentID ("colour-" + juce::String ((int) colour.id));
     }
 
+    void syncColour()
+    {
+        if (palette != nullptr)
+            setToggleState (menu::fixedPaletteSelected (palette->id), juce::dontSendNotification);
+    }
+
     void translate()
     {
         setName (y2k::tr (title));
@@ -199,7 +195,7 @@ public:
     {
         const auto bounds = getLocalBounds();
         const bool selected = palette != nullptr
-            ? ! PinkXP::isCustomThemeActive() && palette->id == PinkXP::getCurrentThemeId()
+            ? menu::fixedPaletteSelected (palette->id)
             : skin == PinkXP::getCurrentSkin() && variant == PinkXP::getSkinVariant (skin);
         const auto accent = PinkXP::sel.contrasting (PinkXP::face, .42f);
         const auto rim = selected ? accent : hover || showingNavigationFocus()
@@ -210,11 +206,17 @@ public:
             PinkXP::Millennium::drawFrame (g, bounds, PinkXP::face, selected ? PinkXP::Millennium::Relief::pressed
                                                                                : PinkXP::Millennium::Relief::raised);
             if (hover || showingNavigationFocus() || selected)
-                g.drawRect (bounds.reduced (2), 1);
+            {
+                const auto ring = PinkXP::Millennium::frameOutline (bounds, 2.5f);
+                if (ring.isEmpty()) g.drawRect (bounds.reduced (2), 1);
+                else                g.strokePath (ring, juce::PathStrokeType (1.f));
+            }
         }
         else
             g.drawRect (bounds, selected ? 2 : 1);
         auto r = bounds.reduced (3);
+        if (const auto path = PinkXP::Millennium::frameOutline (bounds, 3.f); ! path.isEmpty())
+            g.reduceClipRegion (path);
         if (palette != nullptr)
         {
             if (PinkXP::Millennium::enabled())
@@ -222,11 +224,7 @@ public:
             g.setColour (palette->swatch);
             g.fillRect (r);
             if (selected)
-            {
-                auto dot = r.withSizeKeepingCentre (6, 6);
-                g.setColour (palette->swatch.contrasting());
-                g.fillRect (dot);
-            }
+                y2k::ui::paletteSelection::mark (g, r, palette->swatch);
             return;
         }
         auto caption = r.removeFromBottom (juce::jmin (PinkXP::ui (23), r.getHeight() / 3));
@@ -292,10 +290,9 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
         if (workspace != nullptr) workspace->selectVisualStyle (menu::restoreStyleItem);
         syncButtons();
     });
-    match.setClickingTogglesState (true);
     button (match, "welcome-match", [this]
     {
-        menu::setMatchColours (match.getToggleState());
+        if (workspace != nullptr) workspace->previewVisualStyle (menu::matchColoursItem);
         syncButtons();
     });
     button (more, "welcome-more", [this]
@@ -322,7 +319,6 @@ WelcomePanel::WelcomePanel (ModuleWorkspace& ws, AnalyserHub& analyser, bool onb
         addChildComponent (colour);
         colour->onClick = [this, id = theme.id]
         {
-            if (! setup) menu::setMatchColours (false);
             if (workspace != nullptr) workspace->previewVisualPalette (id);
             syncButtons();
         };
@@ -407,7 +403,7 @@ void WelcomePanel::refresh()
     file.setTooltip (demo ? actions.bundledTrack.getFileNameWithoutExtension() : file.getButtonText());
     source.setButtonText (y2k::tr ("Use microphone"));
     output.setButtonText (y2k::tr ("Use system output"));
-    match.setButtonText (y2k::tr ("Match colors to style"));
+    match.setButtonText (y2k::tr ("Theme palette"));
     more.setButtonText (y2k::tr ("Backdrop Mode"));
     resetButton.setButtonText (y2k::tr ("Restore style and colors"));
     skip.setButtonText (y2k::tr ("Skip setup"));
@@ -423,7 +419,8 @@ void WelcomePanel::refresh()
 
 void WelcomePanel::syncButtons()
 {
-    match.setToggleState (menu::matchColours(), juce::dontSendNotification);
+    match.setToggleState (menu::themePaletteSelected(), juce::dontSendNotification);
+    for (auto* tile : colours) tile->syncColour();
     resetButton.setEnabled (workspace != nullptr && workspace->canRestoreVisualStyle());
     const auto id = workspace != nullptr ? workspace->getSelectedAudioSourceId() : juce::String{};
     source.setToggleState (id == micId, juce::dontSendNotification);
@@ -722,7 +719,7 @@ void WelcomePanel::timerCallback()
             repaint (meter.getUnion (tip));
         }
     }
-    else if (match.getToggleState() != menu::matchColours()
+    else if (match.getToggleState() != menu::themePaletteSelected()
              || resetButton.isEnabled() != workspace->canRestoreVisualStyle())
         syncButtons();
 }

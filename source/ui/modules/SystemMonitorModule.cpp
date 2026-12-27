@@ -625,8 +625,7 @@ SystemMonitorModule::~SystemMonitorModule()
 
 void SystemMonitorModule::syncBackdropMode()
 {
-    const bool transparent = PinkXP::isTransparentBackdrop();
-    setOpaque (! transparent && (! PinkXP::Liquid::enabled() || isPanelChromeHidden()));
+    // ModulePanel owns opacity, including during preview, dragging and focus mode.
     y2k::ui::setGlSafeImageCache (*this, false);
     invalidateCaches();
 }

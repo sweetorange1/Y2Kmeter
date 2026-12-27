@@ -51,6 +51,7 @@
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/Paper.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/palette/PalettePanel.h"
@@ -480,6 +481,60 @@ void runAllTests (const juce::File& dumpDir)
             }
         }
         check (wholeRow, "T1.1c Palette Studio opens all 12 colours below the wheel without changing the skin");
+        {
+            namespace menu = y2k::ui::skinMenu;
+            auto* special = dynamic_cast<juce::Button*> (pal.findChildWithID ("palette-theme"));
+            bool exclusive = ring && special && special->onClick && special->isVisible()
+                          && pal.getComponentAt (special->getBounds().getCentre()) == special
+                          && special->getButtonText() == y2k::tr ("Theme palette");
+            if (exclusive)
+            {
+                PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+                special->onClick();
+                const auto generation = PinkXP::getAppearanceGeneration();
+                special->onClick();
+                exclusive &= special->getToggleState() && menu::themePaletteSelected()
+                          && ! menu::fixedPaletteSelected (PinkXP::ThemeId::blackPink)
+                          && generation == PinkXP::getAppearanceGeneration();
+                int i = 0;
+                for (const auto& t : PinkXP::getAllThemes())
+                {
+                    if (t.id == PinkXP::ThemeId::blackPink)
+                    {
+                        const juce::Point<int> p { ring->getBounds().getCentreX() - 83 + i * 15, ring->getBottom() + 14 };
+                        pal.mouseDown (makeSynthMouse (pal, p));
+                    }
+                    ++i;
+                }
+                exclusive &= menu::fixedPaletteSelected (PinkXP::ThemeId::blackPink)
+                          && ! menu::matchColours() && ! special->getToggleState()
+                          && PalettePanel::undoPreviousPalette() && menu::themePaletteSelected()
+                          && special->getToggleState() && ! menu::fixedPaletteSelected (PinkXP::ThemeId::blackPink);
+            }
+            check (exclusive, "T1.1d Theme palette and its identical fixed swatch are exclusive and reversible");
+            ThemeSwatchBar bar;
+            bar.setVisible (true); // JUCE hit testing ignores hidden components.
+            bar.setSize (220, 30);
+            bool footer = bar.getVisibleSwatchCountForTest() == 12 && menu::themePaletteSelected();
+            int index = 0;
+            for (const auto& theme : PinkXP::getAllThemes())
+            {
+                if (theme.id == PinkXP::ThemeId::blackPink)
+                {
+                    const juce::Point<int> p { 28 + 8 + (index % 6) * 16, 8 + (index / 6) * 14 };
+                    footer &= bar.getComponentAt (p) == &bar;
+                    bar.mouseDown (makeSynthMouse (bar, p));
+                    const auto fixed = PinkXP::getAppearanceGeneration();
+                    bar.mouseDown (makeSynthMouse (bar, p));
+                    footer &= fixed == PinkXP::getAppearanceGeneration();
+                }
+                ++index;
+            }
+            check (footer && ! menu::matchColours() && menu::fixedPaletteSelected (PinkXP::ThemeId::blackPink)
+                   && ! special->getToggleState() && PalettePanel::undoPreviousPalette()
+                   && menu::themePaletteSelected() && special->getToggleState(),
+                   "T1.1e A real footer click fixes the same colour, updates the open studio and undoes in one step");
+        }
         pal.dismiss();
         y2k::ui::skinMenu::setMatchColours (originalMatching);
 
@@ -654,7 +709,7 @@ void runAllTests (const juce::File& dumpDir)
             const auto plot = panel.getContentBounds();
             check (title.contains (close) && title.contains (gear) && title.contains (pop)
                    && gear.getRight() < pop.getX() && pop.getRight() < close.getX()
-                   && plot.getY() == title.getBottom() && plot.getWidth() == panel.getWidth() - 6
+                   && plot == standard && plot.getY() == title.getBottom() + 1 && plot.getWidth() == panel.getWidth() - 4
                    && panel.getLocalBounds().contains (plot),
                    "T3.1c Glass controls fit the raised title with the plot below it");
             panel.setMeterOnlyMode (true);
@@ -736,6 +791,111 @@ void runAllTests (const juce::File& dumpDir)
             ws->setHideRestoreBannerForCapture (false);
             ws->hidePresetRestoreBanner();
             PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        }
+
+        // Repaint only a moving panel's damage on a retained surface. A false
+        // isOpaque() contract makes JUCE skip the stripes below the cut-outs.
+        {
+            using namespace PinkXP;
+            using Rect = juce::Rectangle<int>;
+            struct Pattern final : juce::Component
+            {
+                void paint (juce::Graphics& g) override
+                {
+                    g.fillAll (juce::Colour (0xfff7e5ee));
+                    g.setColour (juce::Colour (0xffdcadcc));
+                    for (int x = 0; x < getWidth(); x += 9) g.fillRect (x, 0, 2, getHeight());
+                    for (int y = 0; y < getHeight(); y += 9) g.fillRect (0, y, getWidth(), 2);
+                }
+            } pattern;
+            juce::Component stage;
+            stage.setSize (472, 302);
+            stage.addAndMakeVisible (pattern);
+            const auto background = paintOffscreen (pattern, stage.getWidth(), stage.getHeight(), juce::Colours::transparentBlack);
+            applySkin (SkinId::purikura);
+            UtilityModule tools;
+            SystemMonitorModule monitor;
+            ModulePanel meter (ModuleType::spectrum);
+            bool composited = ! tools.isOpaque() && ! monitor.isOpaque();
+            bool consistent = true, rounded = true, focus = true;
+            for (auto* item : { (ModulePanel*) &tools, (ModulePanel*) &monitor, &meter })
+            {
+                stage.addAndMakeVisible (item);
+                for (auto skin : { SkinId::glass, SkinId::purikura, SkinId::flipPhone })
+                {
+                    applySkin (skin);
+                    composited &= ! item->isOpaque();
+                    auto retained = background.createCopy();
+                    int step = 0;
+                    juce::Image first;
+                    for (auto target : { Rect (10, 9, 384, 240), Rect (28, 27, 384, 240),
+                                         Rect (69, 53, 165, 95), Rect (57, 49, 164, 95),
+                                         Rect (52, 37, 165, 94), Rect (15, 19, 120, 96),
+                                         Rect (34, 23, 280, 180) })
+                    {
+                        const auto dirty = item->getBounds().getUnion (target);
+                        if (step == 2) beginInteractiveWindowResize();
+                        if (step == 5) endInteractiveWindowResize();
+                        item->setBounds (target);
+                        {
+                            juce::Graphics g (retained);
+                            g.reduceClipRegion (dirty);
+                            stage.paintEntireComponent (g, true);
+                        }
+                        if (doDump)
+                            savePng (retained, dumpDir.getChildFile ("corners-" + juce::String ((int) skin) + "-"
+                                + juce::String ((int) item->getModuleType()) + "-" + juce::String (step) + ".png"));
+                        for (int x : {target.getX(), target.getRight() - 1})
+                            for (int y : {target.getY(), target.getBottom() - 1})
+                                composited &= retained.getPixelAt (x, y) == background.getPixelAt (x, y);
+                        juce::Image alone (juce::Image::ARGB, target.getWidth(), target.getHeight(), true, juce::SoftwareImageType {});
+                        { juce::Graphics g (alone); item->paintEntireComponent (g, true); }
+                        if (step == 0) first = alone;
+                        for (int y = 0; y < 6; ++y)
+                            for (int x = 0; x < 6; ++x)
+                            {
+                                const auto a = alone.getPixelAt (x, y).getAlpha();
+                                const auto b = first.getPixelAt (x, y).getAlpha();
+                                if (x + y < 2) rounded &= a == 0;
+                                if (skin != SkinId::glass) rounded &= (a > 127) == (b > 127);
+                                if (x < 2 && y < 2)
+                                    for (int px : {x, alone.getWidth() - 1 - x})
+                                        for (int py : {y, alone.getHeight() - 1 - y})
+                                            rounded &= alone.getPixelAt (px, py).isTransparent();
+                            }
+                        ++step;
+                    }
+                    item->setMeterOnlyMode (true);
+                    focus &= item->isOpaque() && item->getContentBounds() == item->getLocalBounds();
+                    item->setMeterOnlyMode (false);
+                    focus &= ! item->isOpaque();
+                }
+                applySkin (SkinId::pinkXP);
+                focus &= item->isOpaque();
+                stage.removeChildComponent (item);
+            }
+            for (float scale : { .75f, 1.0f, 1.3f })
+            {
+                setUiScale (scale);
+                for (auto size : { Rect (120, 96), Rect (164, 94), Rect (165, 95), Rect (384, 240), Rect (640, 120) })
+                {
+                    meter.setBounds (size);
+                    for (const auto& skin : getAllSkins())
+                    for (int v = 0; v < (skin.id == SkinId::pinkXP || skin.id == SkinId::chrome ? 2 : 1); ++v)
+                    {
+                        applySkinVariant (skin.id, v);
+                        const auto title = size.reduced (2).withHeight (meterTitleHeight());
+                        const auto plot = size.reduced (2).withTrimmedTop (meterTitleHeight() + 1);
+                        consistent &= meter.getTitleBarBoundsForTest() == title && meter.getContentBounds() == plot;
+                    }
+                }
+            }
+            setUiScale (1.0f);
+            applySkin (SkinId::pinkXP);
+            check (composited, "T3.1g1 Tool, monitor and meter corners expose the live sibling throughout a move");
+            check (rounded, "T3.1g2 Round module corner profiles stay fixed across compact breakpoints");
+            check (focus, "T3.1g3 Framed vs meter-only mode restores the correct occlusion after a theme switch");
+            check (consistent, "T3.1g4 All skins share identical title and plot rectangles across UI scales");
         }
 
         // Pin state is persistent. Hover and mouse-down must not impersonate a latch.
@@ -2140,7 +2300,7 @@ void testTitleVariants()
                               && title.contains (spectrum.getCloseButtonBoundsForTest())
                               && title.contains (spectrum.getPopOutButtonBoundsForTest())
                               && title.contains (spectrum.getControlButtonBoundsForTest());
-                    if (skin == SkinId::chrome) boundsOk &= plot.getY() < ui (26);
+                    boundsOk &= plot.getY() == meterTitleHeight() + 3;
                 }
             }
             setUiScale (1.f);
@@ -2296,7 +2456,8 @@ void testSkinVariantMenuAndState()
         if (canRestore && (rows.getItem().itemID != menu::restoreStyleItem || ! rows.next())) return false;
         if (windows && (rows.getItem().itemID != menu::legacyPixelItem || ! rows.next())) return false;
         const auto& option = rows.getItem();
-        return option.itemID == menu::matchColoursItem && option.isTicked == menu::matchColours() && ! rows.next();
+        return option.itemID == menu::matchColoursItem && option.customComponent != nullptr
+            && option.text == y2k::tr ("Theme palette") && option.isTicked == menu::themePaletteSelected() && ! rows.next();
     };
 
     const auto initial = getAppearanceGeneration();
@@ -2313,10 +2474,15 @@ void testSkinVariantMenuAndState()
             && getSkinVariant (SkinId::chrome) == metal;
     };
     const bool wasMatching = menu::matchColours();
-    menu::setMatchColours (true);
-    check (menu::applyChoice (menu::matchColoursItem) && ! menu::matchColours()
-           && getAppearanceGeneration() == initial && menuMatches(),
-           "T13.1b Toggling matched colours preserves the active palette");
+    menu::setMatchColours (false);
+    const auto originalPalette = PalettePanel::currentPalette();
+    const bool chosen = menu::applyChoice (menu::matchColoursItem) && menu::themePaletteSelected()
+                     && menu::matchColours() && getAppearanceGeneration() != initial && menuMatches();
+    const auto once = getAppearanceGeneration();
+    check (chosen && menu::applyChoice (menu::matchColoursItem) && getAppearanceGeneration() == once
+           && menu::themePaletteSelected() && PalettePanel::undoPreviousPalette() && ! menu::matchColours()
+           && PalettePanel::samePalette (originalPalette, PalettePanel::currentPalette()) && menuMatches(),
+           "T13.1b Theme palette applies at once, repeat is inert and a single Undo restores fixed colours");
     bool refresh = true;
     for (int id : { menu::luna, 9, menu::silver, menu::mercury, menu::classic })
     {
@@ -2475,7 +2641,9 @@ void testStyleMigrationAndMatching()
         auto spec = skinPaletteSpec (skin, getSkinVariant (skin));
         if (! spec) { matched = false; continue; }
         spec->titleIcon = 7;
-        matched &= getCurrentThemeSpec().canonicalEquals (*spec) && ! followsThemeIcon();
+        matched &= getCurrentThemeSpec().canonicalEquals (*spec) && ! followsThemeIcon()
+                && menu::themePaletteSelected();
+        for (const auto& fixed : getAllThemes()) matched &= ! menu::fixedPaletteSelected (fixed.id);
         if (skin == SkinId::pixelClassic)
             matched &= getCurrentThemeId() == ThemeId::blackPink;
         if (choice == 5 || choice == 6)
@@ -2490,7 +2658,8 @@ void testStyleMigrationAndMatching()
             check (ramp && chartRamp[1] == graphite, "T16.2a Paper middle tones apply only to the paired modern skin");
         }
         const auto generation = getAppearanceGeneration();
-        matched &= menu::applyChoice (choice) && generation == getAppearanceGeneration();
+        matched &= menu::applyChoice (choice) && menu::applyChoice (menu::matchColoursItem)
+                && generation == getAppearanceGeneration();
         matched &= PalettePanel::undoPreviousPalette() && getCurrentThemeSpec().canonicalEquals (previous);
     }
     check (matched, "T16.2 All fifteen matching palettes preserve manual icons and support colour undo");

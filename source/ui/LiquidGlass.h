@@ -43,7 +43,6 @@ namespace PinkXP::Liquid
         int width = 0, height = 0, inset = 0, radiusCached = 0, baseHeight = 0, bevelDepth = 0, pointerX = -1;
         juce::Point<int> origin;
         bool transmitted = false, waterfallCached = false;
-        void drawCorners (juce::Graphics&, Rect bounds, Rect contentArea) const;
         void draw (juce::Graphics&, Rect bounds, Rect title, Rect contentArea,
                    juce::Point<int> canvasOrigin, ModuleType, const juce::String& titleText,
                    const Button& settings, const Button& dock, const Button& close,

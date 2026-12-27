@@ -703,7 +703,14 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
            && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
            "Both arrow directions wrap through all styles");
     click ("colour-0");
-    check (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::bubblegum, "swatch previews palette");
+    check (choices::fixedPaletteSelected (PinkXP::ThemeId::bubblegum) && ! choices::matchColours(),
+           "A fixed swatch clears the first-run theme choice");
+    click ("welcome-match");
+    const auto themeGeneration = PinkXP::getAppearanceGeneration();
+    click ("welcome-match");
+    check (choices::themePaletteSelected() && PinkXP::getAppearanceGeneration() == themeGeneration
+           && PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone,
+           "The first-run theme palette applies immediately and a repeated click leaves it selected");
     click ("welcome-restore");
     check (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic
            && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::blackPink, "entire welcome visit restores once");
@@ -711,6 +718,23 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
     check (sceneCalls == 1 && closeCalls == 0 && inputCalls == 2 && playCalls == beforeNext, "scene advance has no extra input work");
     WelcomePanel daily (*ws, hub, false, WelcomePanel::Page::input, actions);
     check (daily.currentPage() == WelcomePanel::Page::styles && ! daily.inSetup(), "daily style strip skips audio");
+    auto* paired = dynamic_cast<juce::Button*> (daily.findChildWithID ("welcome-match"));
+    auto* fixed = dynamic_cast<juce::Button*> (daily.findChildWithID (
+        "colour-" + juce::String ((int) PinkXP::ThemeId::blackPink)));
+    bool exclusive = paired && fixed && paired->onClick && fixed->onClick;
+    if (exclusive)
+    {
+        paired->onClick();
+        exclusive &= paired->getToggleState() && ! fixed->getToggleState()
+                  && paired->getButtonText() == y2k::tr ("Theme palette");
+        fixed->onClick();
+        exclusive &= ! paired->getToggleState() && fixed->getToggleState() && ! choices::matchColours()
+                  && choices::fixedPaletteSelected (PinkXP::ThemeId::blackPink);
+        paired->onClick();
+        exclusive &= paired->getToggleState() && ! fixed->getToggleState() && choices::themePaletteSelected();
+        ws->selectVisualStyle (choices::restoreStyleItem);
+    }
+    check (exclusive, "Daily picker distinguishes linked and fixed black-pink swatches with identical RGB");
     const juce::Rectangle<int> sample (100, 120, 1136, 674), monitor (0, 0, 1920, 1080);
     check (daily.desiredBounds (sample, monitor).getBottom() == sample.getBottom() - ws->getToolbarHeightPx(),
            "Footer style picker stays directly above the swatches");
@@ -2620,7 +2644,6 @@ void testSkinUiPerfAndCacheInvariants()
                         btnSet, btnDock, btnClose, false, false);
             PinkXP::Liquid::drawSurface (g, plot.reduced (8).toFloat(), PinkXP::Liquid::Surface::panel,
                                          PinkXP::content, PinkXP::accent2, 8.0f);
-            panel.drawCorners (g, bounds, plot);
             return img;
         };
 
@@ -2649,7 +2672,22 @@ void testSkinUiPerfAndCacheInvariants()
                                          juce::Rectangle<int> (20, 120, 380, 170) })
             {
                 const auto clipped = renderPanel (pClip, physScale, ModuleType::spectrum, subClip, &fullImg);
-                check (maxImageByteDiffExact (fullImg, clipped) == 0,
+                const auto delta = maxImageByteDiffExact (fullImg, clipped);
+                if (delta != 0)
+                {
+                    int n = 0;
+                    juce::Rectangle<int> damage;
+                    for (int y = 0; y < fullImg.getHeight(); ++y)
+                        for (int x = 0; x < fullImg.getWidth(); ++x)
+                            if (fullImg.getPixelAt (x, y) != clipped.getPixelAt (x, y))
+                            {
+                                damage = damage.getUnion ({x, y, 1, 1});
+                                ++n;
+                            }
+                    std::printf ("Glass repaint scale %.2f clip %s: %d pixels at %s, max difference %d\n",
+                                 physScale, subClip.toString().toRawUTF8(), n, damage.toString().toRawUTF8(), (int) delta);
+                }
+                check (delta == 0,
                        "LiquidGlass partial-clip render (actions / pointerX glint / tall surface) has 0 byte diff vs full render");
             }
         }

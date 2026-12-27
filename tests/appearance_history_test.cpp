@@ -3,8 +3,10 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/SkinVariantMenu.h"
 #include "source/ui/ModuleStickyBackup.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include <cstdlib>
 #include <iostream>
+#include <set>
 
 namespace
 {
@@ -48,6 +50,96 @@ namespace
         PinkXP::setFollowsThemeIcon (false);
         menu::setMatchColours (true);
         PalettePanel::clearPreviousPaletteSnapshotForTest();
+    }
+
+    void testPaletteMarks()
+    {
+        using namespace y2k::ui::paletteSelection;
+        for (auto background : {juce::Colours::black, juce::Colours::white})
+        {
+            for (int side : {5, 8, 9, 14})
+            {
+                std::set<std::string> shapes;
+                bool visible = true, contained = true;
+                for (const auto& family : PinkXP::getAllSkins())
+                {
+                    if (PinkXP::isMillenniumSkin (family.id)) continue;
+                    const int variants = family.id == Skin::pinkXP || family.id == Skin::chrome ? 2 : 1;
+                    for (int v = 0; v < variants; ++v)
+                    {
+                        PinkXP::restoreSkin (family.id, v, v);
+                        const Bounds chip (4, 4, side, side);
+                        juce::Image img (juce::Image::RGB, 22, 22, true, juce::SoftwareImageType {});
+                        {
+                            juce::Graphics g (img);
+                            g.fillAll (background);
+                            mark (g, chip, background);
+                        }
+                        // Compare only geometry. Colour changes alone must not
+                        // count as a distinct mark across desktop variants.
+                        std::string mask;
+                        int changed = 0;
+                        for (int y = 0; y < img.getHeight(); ++y)
+                            for (int x = 0; x < img.getWidth(); ++x)
+                            {
+                                const auto pixel = img.getPixelAt (x, y);
+                                if (!chip.contains (x, y))
+                                {
+                                    contained &= pixel == background;
+                                    continue;
+                                }
+                                const auto delta = std::abs (pixel.getPerceivedBrightness() - background.getPerceivedBrightness());
+                                mask += delta > .42f ? '1' : '0';
+                                if (delta > .42f) ++changed;
+                            }
+                        visible &= changed >= 5 && changed < side*side*4/5;
+                        shapes.insert (mask);
+                    }
+                }
+                check (contained && visible, "Selected palette glyph contrasts with the swatch and stays inside it");
+                check (shapes.size() == 9, "All nine desktop finishes have distinct swatch silhouettes");
+            }
+        }
+    }
+
+    void testPickerCorners()
+    {
+        const Bounds field (8, 8, 44, 32);
+        bool visible = true, contained = true;
+        int styles = 0;
+        for (const auto& family : PinkXP::getAllSkins())
+        {
+            const int variants = family.id == Skin::pinkXP || family.id == Skin::chrome ? 2 : 1;
+            for (int v = 0; v < variants; ++v)
+            {
+                PinkXP::restoreSkin (family.id, v, v);
+                ++styles;
+                for (int x : {field.getX(), field.getRight()-1})
+                    for (int y : {field.getY(), field.getBottom()-1})
+                    {
+                        const auto bg = y == field.getY() ? juce::Colours::white : juce::Colours::black;
+                        juce::Image img (juce::Image::RGB, 60, 48, true, juce::SoftwareImageType {});
+                        {
+                            juce::Graphics g (img);
+                            g.fillAll (bg);
+                            y2k::ui::paletteSelection::point (g, field, x, y, bg);
+                        }
+                        int changed = 0;
+                        for (int j = 0; j < img.getHeight(); ++j)
+                            for (int i = 0; i < img.getWidth(); ++i)
+                            {
+                                const auto c = img.getPixelAt (i, j);
+                                if (!field.expanded (4).contains (i, j)) contained &= c == bg;
+                                if (std::abs (x-i) <= 4 && std::abs (y-j) <= 4
+                                    && std::abs (c.getPerceivedBrightness()-bg.getPerceivedBrightness()) > .4f)
+                                    ++changed;
+                            }
+                        visible &= changed >= 8;
+                    }
+            }
+        }
+        check (styles == 15 && visible && contained,
+               "All picker corners remain visible without touching neighbouring controls");
     }
 
     void testHistory()
@@ -233,6 +325,42 @@ namespace
                && opening.current() && ! PalettePanel::canUndoPreviousPalette(),
                "Cancelling the appearance editor preserves the prior footer restore exactly once");
     }
+
+    void testPaletteChoice()
+    {
+        originalLook();
+        ModuleWorkspace ws;
+        ws.setSize (1100, 720);
+        check (menu::matchColours() && ! menu::themePaletteSelected(),
+               "An older desk with a different custom palette never displays a false theme selection");
+        bool exclusive = true;
+        for (const auto skin : {Skin::pixelClassic, Skin::neon, Skin::crt})
+        {
+            PinkXP::applySkin (skin);
+            PinkXP::applyMatchingSkinPalette();
+            const auto id = PinkXP::getCurrentThemeId();
+            const auto before = PinkXP::getCurrentThemeSpec();
+            const Look linked;
+            ws.beginAppearancePreview();
+            exclusive &= menu::themePaletteSelected() && ! menu::fixedPaletteSelected (id)
+                      && ws.previewVisualPalette (id) && menu::fixedPaletteSelected (id)
+                      && ! menu::matchColours() && ! y2k::prefs::getBool (menu::matchColoursPref, true)
+                      && before.canonicalEquals (PinkXP::getCurrentThemeSpec())
+                      && ws.appearanceColoursOrStyleChanged();
+            const auto fixed = PinkXP::getAppearanceGeneration();
+            exclusive &= ws.previewVisualPalette (id) && fixed == PinkXP::getAppearanceGeneration()
+                      && ws.previewVisualStyle (menu::matchColoursItem)
+                      && y2k::prefs::getBool (menu::matchColoursPref, false)
+                      && menu::themePaletteSelected() && ! menu::fixedPaletteSelected (id)
+                      && linked.current() && ! ws.appearanceColoursOrStyleChanged();
+            const auto paired = PinkXP::getAppearanceGeneration();
+            exclusive &= ws.previewVisualStyle (menu::matchColoursItem)
+                      && paired == PinkXP::getAppearanceGeneration() && ws.previewVisualPalette (id);
+            ws.endAppearancePreview (false);
+            exclusive &= linked.current() && ! PalettePanel::canUndoPreviousPalette() && ! ws.canUndo();
+        }
+        check (exclusive, "All three matching built-ins remember explicit selection and cancel without global history");
+    }
 }
 
 int main()
@@ -248,6 +376,9 @@ int main()
     testHistory();
     testPalettePage();
     testFooterVisit();
+    testPaletteChoice();
+    testPaletteMarks();
+    testPickerCorners();
     std::cout << "APPEARANCE_HISTORY_FAILURES=" << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

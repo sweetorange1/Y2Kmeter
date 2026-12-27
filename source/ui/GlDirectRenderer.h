@@ -11,7 +11,7 @@
 #include "source/diag/Y2KDiagLog.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/GlLiquidLens.h"
-#include "source/ui/LiquidGlass.h"
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/Y2KLogging.h"
@@ -327,11 +327,11 @@ public:
         if (! isReady())
             return;
 
-        // A glass panel has transparent corners. Its GPU clear and plot must
-        // not replace a lower meter or the desktop outside the content area.
+        // Keep GPU clears and readouts inside the plot. Rounded and cut-out
+        // shells must leave the underlying sibling or desktop intact.
         const auto outerClip = hostClipPx;
         const bool glassFrame = PinkXP::Liquid::enabled() && ! mod.isPanelChromeHidden();
-        if (glassFrame)
+        if (! mod.isPanelChromeHidden() && PinkXP::ModuleGeometry::needsUnderlay())
         {
             const auto plot = hostComponent.getLocalArea (&mod, mod.getContentBounds());
             const auto pixels = GlLiquidLens::toPixels (plot, dpiScale, hostPhysH);

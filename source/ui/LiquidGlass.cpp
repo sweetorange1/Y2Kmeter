@@ -1,3 +1,4 @@
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/i18n/Localisation.h"
@@ -17,7 +18,7 @@ namespace PinkXP::Liquid
     // The corner is a shared physical detail. Only clamp it when two arcs would overlap.
     int shellRadius (Rect bounds) noexcept
     {
-        return jlimit (0, ui (10), jmin (bounds.getWidth(), bounds.getHeight()) / 2);
+        return ModuleGeometry::radius (SkinId::glass, bounds);
     }
 
     void clipShell (Graphics& g, Rect bounds)
@@ -36,16 +37,8 @@ namespace PinkXP::Liquid
         g.reduceClipRegion (lens);
     }
 
-    Rect titleBounds (Rect b) noexcept
-    {
-        return b.reduced (2).withHeight (meterTitleHeight());
-    }
-
-    Rect plotBounds (Rect b) noexcept
-    {
-        const int rim = spacious (b) ? 3 : 2;
-        return b.reduced (rim).withTop (titleBounds (b).getBottom() + (spacious (b) ? 0 : 1));
-    }
+    Rect titleBounds (Rect b) noexcept { return ModuleGeometry::title (b); }
+    Rect plotBounds (Rect b) noexcept { return ModuleGeometry::plot (b); }
 
     namespace
     {
@@ -687,25 +680,6 @@ namespace PinkXP::Liquid
         }
     }
 
-    void Panel::drawCorners (Graphics& g, Rect bounds, Rect plot) const
-    {
-        const auto shell = bounds; // Shared edges must stay flush, even at the spacious breakpoint.
-        const int radius = shellRadius (shell);
-        const int y = shell.getBottom() - radius;
-        if (radius < 1 || g.getClipBounds().getBottom() <= y) return;
-        const bool cached = bottom.isValid() && generation == getAppearanceGeneration()
-                         && width == shell.getWidth() && height == shell.getHeight() && radiusCached == radius;
-        if (! cached || isThemeLivePreviewActive() || isInteractiveWindowResizeActive()) return;
-        for (const int x : { shell.getX(), shell.getRight() - radius })
-        {
-            const auto tile = Rect (x, y, radius, radius).getIntersection (plot);
-            if (tile.isEmpty() || ! g.clipRegionIntersects (tile)) continue;
-            Graphics::ScopedSaveState state (g);
-            g.reduceClipRegion (tile);
-            g.drawImageAt (bottom, shell.getX(), y);
-        }
-    }
-
     void Panel::draw (Graphics& g, Rect bounds, Rect title, Rect plot, Point<int> pos, ModuleType kind,
                       const String& label, const Button& settings, const Button& dock, const Button& close,
                       bool direct, bool dragging)
@@ -715,9 +689,11 @@ namespace PinkXP::Liquid
         const bool large = spacious (bounds);
         const auto shell = bounds; // Shared edges must stay flush, even at the spacious breakpoint.
         if (shell.isEmpty()) return;
-        const int cap = jlimit (1, shell.getHeight(), plot.getY());
+        // The divider has its own opaque seam below the optical strip.
+        const int cap = jlimit (1, shell.getHeight(), title.getBottom());
         const int baseH = jlimit (1, shell.getHeight(), bounds.getHeight() - plot.getBottom());
         const int radius = jmax (1, shellRadius (shell));
+        const int lowerRadius = ModuleGeometry::footRadius (radius);
         const auto topBox = shell.withHeight (cap);
         const auto foot = shell.withTop (shell.getBottom() - baseH);
         const bool draft = dragging || isInteractiveWindowResizeActive() || isThemeLivePreviewActive();
@@ -736,7 +712,14 @@ namespace PinkXP::Liquid
         const auto gen = getAppearanceGeneration();
         const int depth = ui (5);
         const bool waterfall = kind == ModuleType::spectrogram || kind == ModuleType::spectrogram3d;
-        if (! draft && (top.isNull() || width != shell.getWidth() || height != shell.getHeight()
+        // JUCE interpolates each damaged scanline separately. At fractional
+        // DPI its rounding can change a pixel between a full and a partial
+        // repaint. Sample the narrow title once, anchored to the panel origin.
+        const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        const float sample = scale > 0.f && std::abs (scale - std::round (scale)) > .001f ? scale : 1.f;
+        const int topW = jmax (1, roundToInt (sample * shell.getWidth()));
+        const int topH = jmax (1, roundToInt (sample * cap));
+        if (! draft && (top.getWidth() != topW || top.getHeight() != topH || width != shell.getWidth() || height != shell.getHeight()
                         || generation != gen || inset != cap || radiusCached != radius
                         || baseHeight != baseH || bevelDepth != depth
                         || origin != pos || transmitted != showThrough || waterfallCached != waterfall))
@@ -752,16 +735,17 @@ namespace PinkXP::Liquid
             transmitted = showThrough;
             waterfallCached = waterfall;
             top = makeStrip (m, width, cap, radius, depth, pos, false, waterfall, showThrough);
-            bottom = makeStrip (m, width, radius, radius, baseH,
-                                pos.translated (0, height - radius), true, waterfall, false);
+            if (sample != 1.f) top = top.rescaled (topW, topH, Graphics::mediumResamplingQuality);
+            bottom = makeStrip (m, width, lowerRadius, lowerRadius, baseH,
+                                pos.translated (0, height - lowerRadius), true, waterfall, false);
         }
-        if (draft || cap + radius > shell.getHeight()) clipShell (g, shell);
+        if (draft || cap + lowerRadius > shell.getHeight()) ModuleGeometry::clipShell (g, shell);
         for (int side : { -1, 1 })
         {
             const int x = side < 0 ? shell.getX() : plot.getRight();
             const int w = jmax (1, plot.getX());
             // End the straight rail where the lower cached arc starts.
-            const int end = draft ? plot.getBottom() : jmin (plot.getBottom(), shell.getBottom() - radius);
+            const int end = draft ? plot.getBottom() : jmin (plot.getBottom(), shell.getBottom() - lowerRadius);
             const Rect rail (x, plot.getY(), w, jmax (0, end - plot.getY()));
             if (! clip.intersects (rail)) continue;
             g.setColour (blend (m.plate, side < 0 ? m.chart : m.first, .30f));
@@ -779,11 +763,15 @@ namespace PinkXP::Liquid
         }
         else
         {
-            if (clip.getBottom() > shell.getBottom() - radius)
-                g.drawImageAt (bottom, foot.getX(), shell.getBottom() - radius);
-            if (clip.intersects (topBox)) g.drawImageAt (top, topBox.getX(), topBox.getY());
+            if (clip.getBottom() > shell.getBottom() - lowerRadius)
+                g.drawImageAt (bottom, foot.getX(), shell.getBottom() - lowerRadius);
+            if (clip.intersects (topBox))
+                g.drawImage (top, topBox.toFloat(), RectanglePlacement::stretchToFit);
         }
 
+        // The seam is outside the optical transmission strip.
+        g.setColour (m.seam);
+        g.fillRect (shell.getX(), title.getBottom(), shell.getWidth(), ModuleGeometry::divider);
         if (! clip.intersects (title)) return;
         if (pointerX >= 0)
         {

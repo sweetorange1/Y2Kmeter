@@ -8,6 +8,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/palette/ModulePalette.h"
+#include "source/ui/palette/PaletteSelection.h"
 
 #include <array>
 #include <cmath>
@@ -779,23 +780,13 @@ public:
                 PinkXP::Millennium::drawSwatch (g, r, y2k::palette::rgb24ToColour (rgb), rgb == currentRgb_, false);
                 continue;
             }
-            g.setColour (y2k::palette::rgb24ToColour (rgb));
+            const auto colour = y2k::palette::rgb24ToColour (rgb);
+            g.setColour (colour);
             g.fillRect (r);
+            g.setColour (PinkXP::dark.withAlpha (0.78f));
+            g.drawRect (r, 1);
             if (rgb == currentRgb_)
-            {
-                g.setColour (PinkXP::ink);
-                g.drawRect (r, 1);
-                if (r.getWidth() >= 4 && r.getHeight() >= 4)
-                {
-                    g.setColour (juce::Colours::white);
-                    g.drawRect (r.reduced (1), 1);
-                }
-            }
-            else
-            {
-                g.setColour (PinkXP::dark.withAlpha (0.78f));
-                g.drawRect (r, 1);
-            }
+                y2k::ui::paletteSelection::mark (g, r.reduced (1), colour);
         }
 
         // 2. 2D 像素风 SV 取色方块（16x10 格，不模糊、零渐变漂移）
@@ -826,12 +817,7 @@ public:
 
             const int mx = x0 + (int) std::lround (sat_ * (float) (w - 1));
             const int my = y0 + (int) std::lround ((1.0f - val_) * (float) (h - 1));
-            if (PinkXP::Millennium::enabled())
-                PinkXP::Millennium::drawCursor (g, svRect_, mx, my);
-            g.setColour (juce::Colours::black);
-            g.drawRect (mx - 4, my - 4, 8, 8, 1);
-            g.setColour (juce::Colours::white);
-            g.drawRect (mx - 3, my - 3, 6, 6, 1);
+            y2k::ui::paletteSelection::point (g, svRect_, mx, my, y2k::palette::rgb24ToColour (currentRgb_));
         }
 
         // 3. 36 段水平色相条

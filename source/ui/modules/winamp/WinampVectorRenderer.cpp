@@ -9,6 +9,7 @@
 #include "source/ui/SignalChrome.h"
 #include "source/ui/Millennium.h"
 #include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/PurikuraStickers.h"
 #include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/AcidMetal.h"
@@ -740,7 +741,8 @@ namespace
                            float sc,
                            bool drawStripes,
                            juce::Rectangle<int> leftStripeBand = {},
-                           juce::Rectangle<int> rightStripeBand = {})
+                           juce::Rectangle<int> rightStripeBand = {},
+                           bool mainSticker = false)
     {
         if (tbRect.isEmpty())
             return;
@@ -769,7 +771,10 @@ namespace
                     else
                         PinkXP::drawSelectedTitleIcon (g, icon, p.titleInk);
                 }
-                if (rightStripeBand.getWidth() >= 13 && rightStripeBand.getHeight() >= 9)
+                if (mainSticker && PinkXP::getCurrentSkin() == PinkXP::SkinId::purikura)
+                    PinkXP::Purikura::draw (g, tbRect.withX (rightStripeBand.getX()).withWidth (rightStripeBand.getWidth()),
+                                            ModuleType::winampPlayer);
+                else if (rightStripeBand.getWidth() >= 13 && rightStripeBand.getHeight() >= 9)
                     PinkXP::Millennium::drawMark (g, rightStripeBand.reduced (1), p.titleInk, p.activeFocus);
             }
             return;
@@ -2581,7 +2586,8 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                                     | ((uint64_t) (state.showPl    ? 1u : 0u) << 5)
                                     | ((uint64_t) (state.shuffle   ? 1u : 0u) << 6)
                                     | ((uint64_t) (state.repeat    ? 1u : 0u) << 7)
-                                    | ((uint64_t) (state.showCover ? 1u : 0u) << 8));
+                                    | ((uint64_t) (state.showCover ? 1u : 0u) << 8)
+                                    | ((uint64_t) (state.showTitleSticker ? 1u : 0u) << 9));
     staticKey = hashMix64 (staticKey, hashFloatBits (state.volume));
     staticKey = hashMix64 (staticKey, hashFloatBits (state.balance));
     staticKey = hashMix64 (staticKey, (uint64_t) (kbps & 0xFFFF) | ((uint64_t) (khz & 0xFF) << 16) | ((uint64_t) (numCh & 0xFF) << 24));
@@ -2627,7 +2633,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
                 const int stripeH = juce::jmax (4, lTbRect.getHeight() - juce::jmax (1, lTbRect.getHeight() / 6) * 2);
                 drawDeckTitleBar (cg, lTbRect, p, sc, true,
                                   { ls.getX(), stripeY, ls.getWidth(), stripeH },
-                                  { rs.getX(), stripeY, rs.getWidth(), stripeH });
+                                  { rs.getX(), stripeY, rs.getWidth(), stripeH }, state.showTitleSticker);
                 if (p.finish == DeckFinish::signal && lTbRect.getHeight() >= 10)
                     PinkXP::SignalChrome::drawMark (cg, lrm.rect (98.f, 1.f, 13.f, 12.f)
                         .getIntersection (lTbRect.reduced (0, 1)), ModuleType::winampPlayer);

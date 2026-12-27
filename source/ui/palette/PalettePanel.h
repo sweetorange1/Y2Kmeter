@@ -267,6 +267,7 @@ public:
         int               decorThemeId = 0;
         y2kpal::Pattern   decorPattern = y2kpal::Pattern::Checker;
         int               decorIcon    = -1;
+        bool              matchColours = false;
     };
     static SavedPalette currentPalette();
     static bool samePalette (const SavedPalette&, const SavedPalette&);
@@ -303,23 +304,15 @@ private:
     bool editingAppearance_ = false;
     std::vector<SavedPalette> appearanceHistory_;
     std::vector<SavedPalette>& editorHistory() noexcept;
-    // ---- 打开面板时的快照（还原点，R3）----
-    struct Snapshot
+    class ThemeChoice final : public juce::TextButton
     {
-        bool wasCustom = false;
-        int  themeId = 0;
-        y2kpal::ThemeSpec spec;
-        juce::String customName;
-
-        // 打开时的官方预设装饰覆盖（PinkXP::PresetDecor 的展开，避免头文件依赖 PinkXPStyle）
-        bool            decorActive  = false;
-        int             decorThemeId = 0;
-        y2kpal::Pattern decorPattern = y2kpal::Pattern::Checker;
-        int             decorIcon    = -1;
+    public:
+        void paintButton (juce::Graphics&, bool hover, bool down) override;
     };
 
     // ---- 控件 ----
     std::unique_ptr<HueRing> hueRing_;
+    ThemeChoice themeChoice_;
     juce::TextButton modeDarkBtn_, modeLightBtn_;
     juce::Slider vibeSlider_, neonSlider_, tintSlider_;
     juce::Label vibeLabel_, neonLabel_, tintLabel_, modeLabel_, harmonyLabel_, patternLabel_, patternTintLabel_, iconLabel_, noteLabel_, badgeLabel_;
@@ -361,7 +354,7 @@ private:
     y2kpal::ThemeSpec hueAnchorSpec_;   // 色环拖动起点快照（消除连续帧 RGB8 量化漂移）
     y2kpal::ThemeSpec toneAnchorSpec_;  // Vibe/Neon/Tint 滑条锚点（支持经 Vibe=0 归灰再拉回无损复原原色相）
     y2kpal::GeneratedTheme lastGen_;
-    Snapshot snapshot_;
+    SavedPalette snapshot_, beforeCompare_;
     juce::String activeCustomName_ { "Custom" };
     bool visible_ = false;
     bool compareHeld_ = false;
@@ -386,8 +379,6 @@ private:
     void flushLiveApply();
     void endLiveDrag(bool commitFinal = true);
     void syncNameEditorColours();
-
-    void restoreSnapshotPreset();     // 对比 / 还原：恢复打开时的预设 + 其装饰覆盖
 
     // 标题栏 × 按钮 hover/pressed 状态（自绘，复刻 ModulePanel 样式）
     bool closeHovered_  = false;

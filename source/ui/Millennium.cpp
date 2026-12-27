@@ -1,5 +1,7 @@
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/Millennium.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/PurikuraStickers.h"
 
 namespace PinkXP::Millennium
 {
@@ -339,28 +341,6 @@ void drawMark (Graphics& g, Box b, Colour c, bool active)
     }
     symbol (g, getCurrentSkin (), b, active ? c : c.withMultipliedAlpha (.52f));
 }
-int rim (Box b) noexcept
-{
-    if (b.getWidth () < 165 || b.getHeight () < 95)
-        return 2;
-    switch (getCurrentSkin ())
-    {
-    case SkinId::blueberryMD:
-        return ui (6);
-    case SkinId::midnightVCD:
-        return ui (3);
-    case SkinId::dolphinDeck:
-        return ui (6);
-    case SkinId::purikura:
-        return ui (7);
-    case SkinId::basementRave:
-        return ui (4);
-    case SkinId::flipPhone:
-        return ui (7);
-    default:
-        return 2;
-    }
-}
 void drawPhotoLabel (Graphics& g, Box label)
 {
     Graphics::ScopedSaveState state (g);
@@ -399,7 +379,8 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
         return;
     g.excludeClipRegion (plot);
     const auto f = b.toFloat ();
-    const float w = f.getWidth (), h = f.getHeight (), r = rim (b);
+    const float w = f.getWidth (), h = f.getHeight ();
+    const int radius = ModuleGeometry::radius (getCurrentSkin (), b);
     const auto edge = graphite (), base = titleBase ();
     if (w < 32 || h < 30)
     {
@@ -410,22 +391,17 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
     {
     case SkinId::blueberryMD:
     {
-        auto outer = bevelBox (f.reduced (.7f), r * 1.55f, true);
+        auto outer = bevelBox (f.reduced (.55f), 4.f, true);
         wash (g, outer, light (base, .36f), dark (base, .48f));
-        stroke (g, outer, dark (base, .6f), 1.5f);
-        stroke (g, bevelBox (f.reduced (2), r * 1.34f, true), light (base, .62f), 1.35f);
-        stroke (g, bevelBox (f.reduced (3.8f), r, true), dark (base, .2f), 1.f);
-        if (r > 3)
+        stroke (g, outer, dark (base, .6f), 1.1f);
+        stroke (g, bevelBox (f.reduced (1.55f), 3.f, true), light (base, .62f), .9f);
+        for (float x : {1.5f, w - 1.5f})
         {
-            for (float x : {3.f, w - 3.f})
-            {
-                line (g, x, 38, x, h * .66f, mix (base, sel, .3f), 1.5f);
-                line (g, x, h * .32f, x, h * .52f, white.withAlpha (.42f));
-                line (g, x, h * .71f, x, h - 16, dark (base, .38f));
-            }
-            rect (g, {int (w * .23f), int (h - 5), int (w * .45f), 2}, dark (base, .32f));
-            rect (g, {int (w * .25f), int (h - 4), int (w * .24f), 1}, light (base, .57f));
+            line (g, x, h * .32f, x, h * .52f, white.withAlpha (.62f));
+            line (g, x, h * .71f, x, h - 9, dark (base, .38f));
         }
+        rect (g, {int (w * .23f), int (h - 2), int (w * .45f), 1}, dark (base, .32f));
+        rect (g, {int (w * .25f), int (h - 2), int (w * .24f), 1}, light (base, .57f));
         break;
     }
     case SkinId::midnightVCD:
@@ -436,53 +412,36 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
         for (int x : {0, b.getWidth () - 17})
             for (int y : {0, b.getHeight () - 2})
                 rect (g, {x, y, 17, 2}, titleInk ());
-        rect (g, {0, bar.getBottom (), b.getWidth (), 2}, edge);
+        rect (g, {0, bar.getBottom (), b.getWidth (), ModuleGeometry::divider}, edge);
         break;
     }
     case SkinId::dolphinDeck:
     {
         auto s = steel ();
-        auto shell = bevelBox (f.reduced (.8f), r * 1.45f);
+        auto shell = bevelBox (f.reduced (.6f), 4.f);
         wash (g, shell, light (s, .61f), dark (s, .62f), .065f, .41f);
-        stroke (g, shell, edge, 1.6f);
-        stroke (g, bevelBox (f.reduced (2.f), r * 1.1f), light (s, .62f), 1.f);
-        stroke (g, bevelBox (f.reduced (3.5f), r), dark (s, .57f), 2.f);
-        rect (g, {int (w * .19f), int (h - 4), int (w * .62f), 2}, edge);
-        rect (g, {int (w * .42f), int (h - 4), int (w * .16f), 1}, titleInk ());
+        stroke (g, shell, edge, 1.2f);
+        stroke (g, bevelBox (f.reduced (1.55f), 3.f), light (s, .62f), .9f);
+        rect (g, {int (w * .19f), int (h - 2), int (w * .62f), 1}, edge);
+        rect (g, {int (w * .42f), int (h - 2), int (w * .16f), 1}, titleInk ());
         break;
     }
     case SkinId::purikura:
     {
         const auto rimInk = paperInk ();
-        auto shell = roundBox (f.reduced (1.3f).withTrimmedBottom (1.7f).withTrimmedRight (1.4f), r * 1.72f);
-        auto shadow = shell;
-        shadow.applyTransform (juce::AffineTransform::translation (2.f, 2.f));
-        fill (g, shadow, rimInk);
-        stroke (g, shadow, rimInk, 1.3f);
+        auto shell = ModuleGeometry::outline (b, radius, .75f);
         fill (g, shell, paper ());
-        stroke (g, shell, rimInk, 2.0f);
-        const auto seat = plot.toFloat ().expanded (1.1f);
-        g.setColour (rimInk);
-        g.drawRoundedRectangle (seat, 1.3f, 1.35f);
-        if (r >= 5 && type % 3 == 0)
+        stroke (g, shell, rimInk, 1.55f);
+        line (g, 2.f, float (bar.getBottom ()) + .5f, w - 2.f, float (bar.getBottom ()) + .5f, rimInk);
+        if (w > 220 && type % 3 == 0)
         {
-            const float tx = (w - 66.f) * (.30f + .09f * (type % 4));
-            maskingTape (g, tx, .5f, 41.f + float (type % 4) * 3.f, r * 1.37f, type % 2 ? .085f : -.075f);
+            const float tx = (w - 66.f) * .63f;
+            maskingTape (g, tx, -.8f, 34.f + float (type % 4) * 3.f, 6.f, type % 2 ? .065f : -.055f);
         }
-        if (r >= 5 && type % 3 == 2 && w > 210)
+        if (type % 3 != 0)
         {
-            // The folded corner sits on the paper margin, clear of the plot.
-            Path fold;
-            fold.addTriangle (w - 19.f, h - 2.6f, w - 11.f, h - 6.6f, w - 7.f, h - 2.7f);
-            fill (g, fold, mix (face, sel, .21f));
-            stroke (g, fold, rimInk, 1.1f);
-        }
-        if (r >= 5 && type % 3 == 1)
-        {
-            Path mark;
-            mark.startNewSubPath (13, h - 3.9f);
-            mark.quadraticTo (31, h - 6.5f, 56, h - 4.5f);
-            stroke (g, mark, rimInk.withAlpha (.62f), 1.25f);
+            const float start = type % 3 == 1 ? 14.f : w - 46.f;
+            line (g, start, h - 1.4f, start + 29.f, h - 1.f, mix (sel, paper (), .47f), 1.05f);
         }
         break;
     }
@@ -492,7 +451,7 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
         p.addRectangle (f.reduced (1));
         p.setUsingNonZeroWinding (false);
         const float notch = bar.getRight () - 64;
-        if (w > 180 && r >= 4)
+        if (w > 180)
         {
             p.addEllipse (notch - 3.6f, -2.8f, 7.2f, 7.2f);
             p.addEllipse (notch - 3.6f, h - 4.4f, 7.2f, 7.2f);
@@ -500,28 +459,40 @@ void drawShell (Graphics& g, Box b, Box bar, Box plot, int type)
         }
         fill (g, p, edge);
         stroke (g, p, edge, 1.9f);
-        rect (g, {3, int (h) - 3, int (w) - 6, 1}, face);
+        rect (g, {3, int (h) - 2, int (w) - 6, 1}, face);
         break;
     }
     case SkinId::flipPhone:
     {
-        auto shell = roundBox (f.reduced (1.f), r * 2.55f);
+        auto shell = ModuleGeometry::outline (b, radius, .6f);
         wash (g, shell, light (base, .58f), dark (base, .36f));
-        stroke (g, shell, dark (base, .66f), 1.75f);
-        stroke (g, roundBox (f.reduced (2.35f), r * 2.34f), light (base, .58f), 1.25f);
-        stroke (g, roundBox (plot.toFloat ().expanded (1.1f), r * .70f), dark (base, .68f), 2.4f);
-        if (r > 3.f)
-        {
-            auto grip = roundBox (F (w * .5f - 19, h - 5, 38, 3), 1.5f);
-            wash (g, grip, dark (base, .62f), light (base, .13f));
-            stroke (g, grip, dark (base, .6f), .7f);
-        }
+        stroke (g, shell, dark (base, .66f), 1.2f);
+        stroke (g, ModuleGeometry::outline (b, radius, 1.55f), light (base, .58f), .9f);
+        const float grip = juce::jmin (19.f, w * .2f);
+        line (g, w * .5f - grip, h - 1.5f, w * .5f + grip, h - 1.5f, dark (base, .62f));
+        line (g, w * .5f - grip + 2, h - .5f, w * .5f + grip - 2, h - .5f, light (base, .28f));
         break;
     }
     default:
         break;
     }
 }
+Path frameOutline (Box b, float inset)
+{
+    const auto id = getCurrentSkin ();
+    if (!isMillenniumSkin (id) || id == SkinId::midnightVCD || b.getHeight () < 9 || b.getWidth () < 11)
+        return {};
+    const auto f = b.toFloat ().reduced (inset);
+    if (f.isEmpty ()) return {};
+
+    // Inset both the image and focus ring relative to the bevel centreline.
+    const float d = inset - .85f;
+    if (id == SkinId::purikura || id == SkinId::flipPhone)
+        return roundBox (f, juce::jmax (0.f, (id == SkinId::purikura ? 7.f : 11.f) - d));
+    const float cut = (id == SkinId::basementRave ? 6.f : 4.f) - d * (2.f - juce::MathConstants<float>::sqrt2);
+    return bevelBox (f, juce::jmax (0.f, cut), id != SkinId::dolphinDeck);
+}
+
 void drawFrame (Graphics& g, Box b, Colour base, Relief depth)
 {
     if (b.isEmpty ())
@@ -551,9 +522,7 @@ void drawFrame (Graphics& g, Box b, Colour base, Relief depth)
                 rect (g, {x, y, t, 2}, c);
         return;
     }
-    auto shell = id == SkinId::purikura || id == SkinId::flipPhone
-                     ? roundBox (f, id == SkinId::purikura ? 7.f : 11.f)
-                     : bevelBox (f, id == SkinId::basementRave ? 6.f : 4.f, id != SkinId::dolphinDeck);
+    auto shell = frameOutline (b);
     if (id == SkinId::purikura)
     {
         auto shadow = shell;
@@ -684,7 +653,7 @@ void drawKey (Graphics& g, Box b, Colour base, Relief depth)
     }
 }
 
-void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType)
+void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType, int rightInsetPx)
 {
     Graphics::ScopedSaveState guard (g);
     if (!g.reduceClipRegion (b) || b.isEmpty ())
@@ -794,7 +763,11 @@ void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType)
             rect (g, b, light (surface, .45f));
         if (!insert && labelWidth > 0)
         {
-            const float tagWidth = juce::jmin (w - 3.f, juce::jmax (36.f, start - x + 5.f));
+            // The cut edge and shadow stop before the first action. If only
+            // the icon fits, keep its paper underneath it at large UI scales.
+            const float limit = module && rightInsetPx > 0
+                ? juce::jmax (float (ui (4) + ui (16) + 4), w - rightInsetPx) : w;
+            const float tagWidth = juce::jmin (w - 3.f, limit, juce::jmax (36.f, start - x + 5.f));
             auto tab = paperSlip ({x + .9f, y + .25f, tagWidth, h - 2.1f}, moduleType);
             const float cx = x + tagWidth + 3.5f;
             auto shadow = tab;
@@ -803,7 +776,15 @@ void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType)
             stroke (g, shadow, inkLine, 1.45f);
             fill (g, tab, base);
             stroke (g, tab, inkLine, 1.35f);
-            if (span >= 32.f)
+            if (module && moduleType > 0)
+            {
+                const int left = juce::roundToInt (cx - 5.f);
+                const int room = b.getRight() - (rightInsetPx > 0 ? rightInsetPx : ui (67)) - left;
+                if (room >= b.getHeight())
+                    Purikura::draw (g, {left, b.getY(), juce::jmin (room, b.getHeight() * 3 / 2), b.getHeight()},
+                                    static_cast<ModuleType> (moduleType));
+            }
+            else if (span >= 32.f)
             {
                 if (moduleType == 0 || moduleType % 3 == 1)
                 {

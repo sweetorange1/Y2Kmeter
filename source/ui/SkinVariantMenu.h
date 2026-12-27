@@ -4,6 +4,7 @@
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/UiPrefs.h"
 #include "source/ui/palette/PalettePanel.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/i18n/Localisation.h"
 
@@ -21,8 +22,50 @@ namespace y2k::ui::skinMenu
     constexpr int millenniumOffset = firstMillenniumItem - (int) PinkXP::SkinId::blueberryMD;
     inline constexpr char matchColoursPref[] = "matchSkinColours";
 
-    inline bool matchColours() { return y2k::prefs::getBool (matchColoursPref, true); }
-    inline void setMatchColours (bool enabled) { y2k::prefs::setBool (matchColoursPref, enabled); }
+    // All selectors run on the message thread. UiPrefs reads a file, so read
+    // it once, never per swatch or animation frame.
+    inline bool& matchPreference()
+    {
+        static bool enabled = y2k::prefs::getBool (matchColoursPref, true);
+        return enabled;
+    }
+
+    inline bool matchColours() { return matchPreference(); }
+    inline void setMatchColours (bool enabled)
+    {
+        if (matchPreference() == enabled) return;
+        matchPreference() = enabled;
+        y2k::prefs::setBool (matchColoursPref, enabled);
+    }
+
+    // Restoring a desk can supply colours independent of the user's local
+    // preference. Show its real palette until a style or colour is chosen.
+    inline bool themePaletteSelected()
+    {
+        if (! matchColours()) return false;
+        static juce::uint32 seen = 0;
+        static bool selected = false;
+        const auto generation = PinkXP::getAppearanceGeneration();
+        if (seen == generation) return selected;
+        seen = generation;
+        const auto skin = PinkXP::getCurrentSkin();
+        const auto variant = PinkXP::getSkinVariant (skin);
+        if (const auto* builtin = PinkXP::skinPaletteDetail::builtin (skin, variant))
+            selected = (int) PinkXP::getCurrentThemeId() == builtin->themeId;
+        else if (auto spec = PinkXP::skinPaletteSpec (skin, variant))
+        {
+            const auto actual = PinkXP::getCurrentThemeSpec();
+            spec->titleIcon = actual.titleIcon;
+            selected = PinkXP::isCustomThemeActive() && spec->canonicalEquals (actual);
+        }
+        else selected = false;
+        return selected;
+    }
+
+    inline bool fixedPaletteSelected (PinkXP::ThemeId id)
+    {
+        return ! themePaletteSelected() && ! PinkXP::isCustomThemeActive() && PinkXP::getCurrentThemeId() == id;
+    }
 
     inline int rowHeight()
     {
@@ -182,7 +225,35 @@ namespace y2k::ui::skinMenu
 
     inline juce::String activePaletteLabel()
     {
+        if (themePaletteSelected()) return y2k::tr ("Theme palette");
         return y2k::trf ("Palette: {0}", activePaletteName());
+    }
+
+    inline void addThemePalette (juce::PopupMenu& menu)
+    {
+        class PaletteRow final : public juce::PopupMenu::CustomComponent
+        {
+        public:
+            PaletteRow() : CustomComponent (true) { setInterceptsMouseClicks (false, false); }
+            void getIdealSize (int& w, int& h) override
+            {
+                getLookAndFeel().getIdealPopupMenuItemSize (y2k::tr ("Theme palette"), false, rowHeight(), w, h);
+            }
+            void paint (juce::Graphics& g) override
+            {
+                const auto hot = isItemHighlighted();
+                getLookAndFeel().drawPopupMenuItem (g, getLocalBounds(), false, true, hot,
+                                                    false, false, y2k::tr ("Theme palette"), {}, nullptr, nullptr);
+                const int side = juce::jmin (16, getHeight() - 2);
+                paletteSelection::themeChip (g, { 4, (getHeight() - side) / 2, side, side },
+                                             getItem() != nullptr && getItem()->isTicked, hot);
+            }
+        };
+        juce::PopupMenu::Item item (y2k::tr ("Theme palette"));
+        item.itemID = matchColoursItem;
+        item.isTicked = themePaletteSelected();
+        item.customComponent = new PaletteRow();
+        menu.addItem (std::move (item));
     }
 
     inline void addChoices (juce::PopupMenu& menu, bool canRestore = false)
@@ -227,16 +298,25 @@ namespace y2k::ui::skinMenu
             menu.addItem (restoreStyleItem, y2k::tr ("Restore style and colors"));
         if (active == PinkXP::SkinId::pinkXP)
             menu.addItem (legacyPixelItem, y2k::tr ("Use legacy pixel look (keep colors)"));
-        menu.addItem (matchColoursItem, y2k::tr ("Match colors to style"), true, matchColours());
+        addThemePalette (menu);
     }
 
     // Only an explicit menu choice may replace the current palette. Loading
     // projects, workshop items and undo snapshots still uses restoreSkin directly.
     inline bool applyChoice (int result, bool* paletteSaved = nullptr)
     {
+        const auto capture = [paletteSaved]
+        {
+            if (paletteSaved != nullptr && *paletteSaved) return;
+            PalettePanel::capturePreviousPaletteSnapshot();
+            if (paletteSaved != nullptr) *paletteSaved = true;
+        };
         if (result == matchColoursItem)
         {
-            setMatchColours (! matchColours());
+            if (themePaletteSelected()) return true;
+            capture();
+            setMatchColours (true);
+            PinkXP::applyMatchingSkinPalette();
             return true;
         }
 
@@ -266,11 +346,7 @@ namespace y2k::ui::skinMenu
 
         const bool match = matchColours();
         // Repeated arrow clicks represent one visit to the style browser.
-        if (match && (paletteSaved == nullptr || ! *paletteSaved))
-        {
-            PalettePanel::capturePreviousPaletteSnapshot();
-            if (paletteSaved != nullptr) *paletteSaved = true;
-        }
+        if (match) capture();
         if (variant >= 0)
             PinkXP::applySkinVariant (skin, variant);
         else

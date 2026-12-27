@@ -5176,8 +5176,9 @@ namespace PinkXP
         const auto text = y2k::tr (title);
         const auto font = fitFontToHeight (captionFont (text, fontHeight), (float) juce::jmax (1, bounds.getHeight() - 2));
         const auto fg = Millennium::titleInk();
+        const int reserved = ui (rightInset);
         Millennium::drawBand (g, bounds, module != nullptr, (int) std::ceil (SymbolGlyphs::getTextWidth (text, font)),
-                              module != nullptr ? (int) *module : 0);
+                              module != nullptr ? (int) *module : 0, reserved);
         const int side = juce::jmin (ui (16), bounds.getHeight() - 2, bounds.getWidth() - ui (4));
         if (side <= 0) return;
         const auto area = bounds.withTrimmedLeft (ui (4)).withWidth (side);
@@ -5188,7 +5189,8 @@ namespace PinkXP
             else Millennium::drawMark (g, area, fg);
         }
         if (text.isEmpty()) return;
-        const auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (ui (rightInset));
+        const int cutGap = module != nullptr && gCurrentSkin == SkinId::purikura ? 4 : 0;
+        const auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (reserved + cutGap);
         juce::Graphics::ScopedSaveState state (g);
         if (line.isEmpty() || ! g.reduceClipRegion (line)) return;
         if (gCurrentSkin == SkinId::midnightVCD)

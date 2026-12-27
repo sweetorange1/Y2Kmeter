@@ -3770,6 +3770,7 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     st.showEq             = dockLayout_.isDeckVisible (DeckId::eq);
     st.showPl             = dockLayout_.isDeckVisible (DeckId::playlist);
     st.showCover          = dockLayout_.isDeckVisible (DeckId::cover);
+    st.showTitleSticker   = ! isMeterOnlyMode() && ! isBareMode();
     st.activeFocus        = true;
     st.coverArtMode       = coverArtMode_;
     st.coverVinylAngleRad = coverVinylAngleRad_;

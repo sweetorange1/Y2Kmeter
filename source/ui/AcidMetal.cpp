@@ -1,3 +1,4 @@
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/i18n/Localisation.h"
@@ -397,15 +398,8 @@ namespace PinkXP::Metal
         }
     }
 
-    Rect titleBounds (Rect bounds) noexcept
-    {
-        return bounds.reduced (1).withHeight (jlimit (0, jmax (0,bounds.getHeight()-2), meterTitleHeight()));
-    }
-
-    Rect plotBounds (Rect bounds) noexcept
-    {
-        return bounds.reduced (2).withTop (titleBounds (bounds).getBottom() + 1);
-    }
+    Rect titleBounds (Rect bounds) noexcept { return ModuleGeometry::title (bounds); }
+    Rect plotBounds (Rect bounds) noexcept { return ModuleGeometry::plot (bounds); }
 
     void drawPanel (Graphics& g, Rect bounds, Rect title, Rect plot, ModuleType kind, const String& titleText,
                     Button settings, Button dock, Button close, bool dragging, float pointerX, float phase)
@@ -452,10 +446,12 @@ namespace PinkXP::Metal
         g.setColour (shade());
         g.fillRect (inset.expanded (2).withHeight (1));
         drawPlate (g, band);
-        // Keep the machined lip at the same pitch as neighbouring module headers.
-        // The rest of the reflection scales with the independent player zoom.
-        if (! g.reduceClipRegion (band.withHeight (2))) return;
-        deck (g, band.withHeight (meterTitleHeight() + 1), mercury(), true);
+        // drawPanel runs the gradient from the inner frame edge through the
+        // divider. Match its pitch at the lip only, leaving player zoom intact.
+        const int lipHeight = ModuleGeometry::frame - 1;
+        if (! g.reduceClipRegion (band.withHeight (lipHeight + 1))) return;
+        const int panelHeight = lipHeight + meterTitleHeight() + ModuleGeometry::divider;
+        deck (g, band.withHeight (panelHeight), mercury(), true);
         g.setColour (white.withAlpha (bright() ? .76f : .29f));
         g.fillRect (band.withHeight (1));
     }

@@ -2,7 +2,6 @@
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
-#include "source/ui/LiquidGlass.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
@@ -192,7 +191,7 @@ float UtilityModule::getNotesFontSizeForTest() const
 void UtilityModule::syncBackdropMode()
 {
     const bool transparent = PinkXP::isTransparentBackdrop();
-    setOpaque (! transparent && (! PinkXP::Liquid::enabled() || isPanelChromeHidden()));
+    // ModulePanel owns opacity, including during preview, dragging and focus mode.
     y2k::ui::setGlSafeImageCache (*this, true);
 
     if (view != nullptr)

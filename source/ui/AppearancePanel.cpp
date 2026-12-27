@@ -1,4 +1,5 @@
 #include "source/ui/AppearancePanel.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/DevicePanel.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PopupChrome.h"
@@ -150,38 +151,48 @@ namespace
             juce::Path outline;
             outline.addRoundedRectangle (area.toFloat(), radius);
             g.reduceClipRegion (outline);
-            auto caption = area;
-            if (palette)
+            const auto frame = PinkXP::Millennium::frameOutline (area);
             {
-                const auto face = palette->face.interpolatedWith (palette->sel, down ? .28f : over ? .16f : .0f);
-                ink = PinkXP::Craft::readableAccentOn (palette->ink, face, 4.5f);
-                g.setColour (face);
-                g.fillRect (area);
-                swatch (g, caption.removeFromLeft (area.getWidth() * 38 / 100), *palette);
-                if (selected)
+                // Keep thumbnail, caption, palette sample and plan inside the
+                // same edge. The paper shadow is drawn outside this clip.
+                juce::Graphics::ScopedSaveState content (g);
+                if (! frame.isEmpty()) g.reduceClipRegion (frame);
+                auto caption = area;
+                if (palette)
                 {
-                    auto mark = caption.removeFromRight (ui (23)).withSizeKeepingCentre (ui (15), ui (15));
-                    g.setColour (palette->sel);
-                    g.fillEllipse (mark.toFloat());
-                    tick (g, mark, PinkXP::readableInkOn (palette->sel));
+                    const auto face = palette->face.interpolatedWith (palette->sel, down ? .28f : over ? .16f : .0f);
+                    ink = PinkXP::Craft::readableAccentOn (palette->ink, face, 4.5f);
+                    g.setColour (face);
+                    g.fillRect (area);
+                    swatch (g, caption.removeFromLeft (area.getWidth() * 38 / 100), *palette);
+                    if (selected)
+                    {
+                        auto mark = caption.removeFromRight (ui (23)).withSizeKeepingCentre (ui (15), ui (15));
+                        g.setColour (palette->sel);
+                        g.fillEllipse (mark.toFloat());
+                        if (PinkXP::Millennium::enabled())
+                            tick (g, mark, PinkXP::readableInkOn (palette->sel));
+                        else
+                            y2k::ui::paletteSelection::mark (g, mark, palette->sel);
+                    }
+                    label (g, getName(), caption.reduced (ui (6), 0), ink, 11.f, juce::Justification::centredLeft);
                 }
-                label (g, getName(), caption.reduced (ui (6), 0), ink, 11.f, juce::Justification::centredLeft);
-            }
-            else
-            {
-                g.setColour (field);
-                g.fillRect (area);
-                const bool layout = kind != Arrangement::original;
-                if (layout)
-                    drawPlan (g, caption.removeFromLeft (area.getWidth() * 46 / 100));
                 else
                 {
-                    const int captionHeight = juce::jmin (ui (23), area.getHeight() / 3);
-                    y2k::ui::drawStyleThumbnail (g, caption.removeFromTop (area.getHeight() - captionHeight), skin, variant);
+                    const bool layout = kind != Arrangement::original;
+                    g.setColour (field);
+                    g.fillRect (area);
+                    if (layout)
+                        drawPlan (g, caption.removeFromLeft (area.getWidth() * 46 / 100));
+                    else
+                    {
+                        const int captionHeight = juce::jmin (ui (23), area.getHeight() / 3);
+                        y2k::ui::drawStyleThumbnail (g, caption.removeFromTop (area.getHeight() - captionHeight), skin, variant);
+                    }
+                    if (selected) tick (g, caption.removeFromRight (ui (16)), ink);
+                    label (g, getName(), caption.reduced (ui (3), 0), ink, layout ? 11.f : 10.f,
+                           juce::Justification::centred, layout ? 2 : 1);
                 }
-                if (selected) tick (g, caption.removeFromRight (ui (16)), ink);
-                label (g, getName(), caption.reduced (ui (3), 0), ink, layout ? 11.f : 10.f,
-                       juce::Justification::centred, layout ? 2 : 1);
             }
             if (PinkXP::Millennium::enabled())
                 PinkXP::Millennium::drawFrame (g, area, field, selected ? PinkXP::Millennium::Relief::pressed
@@ -193,6 +204,7 @@ namespace
             }
             if (! isEnabled())
             {
+                if (! frame.isEmpty()) g.reduceClipRegion (frame);
                 g.setColour (PinkXP::face.withAlpha (.52f));
                 g.fillRect (area);
             }
@@ -203,24 +215,18 @@ namespace
     class Action final : public y2k::ui::NavigationControl<juce::TextButton>
     {
     public:
-        bool primary = false, check = false;
+        bool primary = false, themePalette = false;
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             auto r = getLocalBounds();
-            const bool active = primary || (getToggleState() && ! check);
+            const bool active = primary || (getToggleState() && ! themePalette);
             auto colour = PinkXP::ink;
-            if (check)
+            if (themePalette)
             {
-                auto box = r.removeFromLeft (ui (19)).withSizeKeepingCentre (ui (15), ui (15));
-                if (PinkXP::Millennium::enabled())
-                    y2k::ui::devicePanel::checkBox (g, box, getToggleState(), over || down);
-                else
-                {
-                    g.setColour (colour);
-                    g.drawRect (box, over ? 2 : 1);
-                    if (getToggleState()) tick (g, box, colour);
-                }
-                r.removeFromLeft (ui (3));
+                const auto chip = r.removeFromLeft (juce::jmin (r.getWidth() / 3, ui (30)));
+                y2k::ui::paletteSelection::themeChip (g, chip.withSizeKeepingCentre (chip.getWidth(),
+                                                     juce::jmin (chip.getHeight() - 2, ui (21))),
+                                                     getToggleState(), over || down || showingNavigationFocus());
             }
             else if (active)
             {
@@ -243,7 +249,7 @@ namespace
                 colour = PinkXP::readableInkOn (PinkXP::btnFace);
             }
             label (g, getButtonText(), r.reduced (ui (4), 2), colour.withMultipliedAlpha (isEnabled() ? 1.f : .45f),
-                   check ? 10.f : 11.f, check ? juce::Justification::centredLeft : juce::Justification::centred);
+                   themePalette ? 10.f : 11.f, themePalette ? juce::Justification::centredLeft : juce::Justification::centred);
             y2k::ui::drawNavigationFocus (g, *this, colour);
         }
     };
@@ -301,7 +307,7 @@ public:
             c->kind = (Arrangement) (i + 1);
             add (*c, "arrange-" + juce::String (i + 1), [this, c] { place (c->kind); });
         }
-        match.check = true;
+        match.themePalette = true;
         add (match, "match", [this]
         {
             if (workspace) workspace->previewVisualStyle (menu::matchColoursItem);
@@ -346,7 +352,7 @@ public:
         name (tabs[colours], "Colors");
         name (tabs[layout], "Arrange");
         name (close, "Close");
-        name (match, "Match colors to style");
+        name (match, "Theme palette");
         name (edit, "Edit palette");
         name (restore, "Restore style and colors");
         name (original, "Original layout");
@@ -425,14 +431,14 @@ public:
         if (! workspace) return;
         if (language != y2k::i18n::getGeneration()) translate();
         generation = PinkXP::getAppearanceGeneration();
-        match.setToggleState (menu::matchColours(), juce::dontSendNotification);
+        match.setToggleState (menu::themePaletteSelected(), juce::dontSendNotification);
         const auto editName = y2k::tr ("Edit palette");
         edit.setButtonText (PinkXP::isCustomThemeActive() ? editName + "   /   " + menu::activePaletteName() : editName);
         edit.setTitle (edit.getButtonText());
         for (auto* c : cards[styles])
             c->setToggleState (menu::choiceId (c->skin, c->variant) == menu::currentChoice(), juce::dontSendNotification);
         for (auto* c : cards[colours])
-            c->setToggleState (PinkXP::getCurrentThemeId() == c->palette->id, juce::dontSendNotification);
+            c->setToggleState (menu::fixedPaletteSelected (c->palette->id), juce::dontSendNotification);
         restore.setVisible (workspace->appearanceColoursOrStyleChanged());
         original.setEnabled (current != Arrangement::original);
         if (page == layout)

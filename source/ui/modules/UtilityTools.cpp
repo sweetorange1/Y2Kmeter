@@ -1,4 +1,5 @@
 #include "source/ui/modules/UtilityTools.h"
+#include "source/ui/palette/PaletteSelection.h"
 #include "source/ui/modules/MillenniumReadout.h"
 #include "source/ui/LiquidGlass.h"
 
@@ -1069,6 +1070,8 @@ public:
                     g.setColour (history[i]);
                     g.fillRect (s >= 6 ? sq.reduced (2) : sq.reduced (1));
                 }
+                if (!chromaKey && !device && history[i] == current)
+                    y2k::ui::paletteSelection::mark (g, sq.reduced (1), history[i]);
                 historyRects.add (sq);
                 x += s + 3;
             }

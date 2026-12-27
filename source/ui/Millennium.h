@@ -11,10 +11,11 @@ namespace PinkXP::Millennium
     juce::Colour titleBase() noexcept;
     juce::Colour titleInk() noexcept;
     juce::Colour edgeInk (juce::Colour) noexcept;
+    // Empty for a rectangular frame. Insets follow its inner contour.
+    juce::Path frameOutline (Box, float inset = .85f);
     void drawFrame (juce::Graphics&, Box, juce::Colour, Relief);
     void drawKey (juce::Graphics&, Box, juce::Colour, Relief);
-    void drawBand (juce::Graphics&, Box, bool module, int labelWidth, int moduleType = 0);
-    int rim (Box) noexcept;
+    void drawBand (juce::Graphics&, Box, bool module, int labelWidth, int moduleType = 0, int rightInsetPx = 0);
     void drawShell (juce::Graphics&, Box bounds, Box title, Box plot, int moduleType);
     void drawPhotoLabel (juce::Graphics&, Box);
     void drawMark (juce::Graphics&, Box, juce::Colour, bool active = true);
