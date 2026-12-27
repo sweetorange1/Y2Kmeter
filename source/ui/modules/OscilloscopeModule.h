@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "source/ui/modules/ScatterAutoGain.h"
 #include <memory>
 #include <vector>
 #include "source/ui/GlDirectModule.h"
@@ -268,11 +269,9 @@ private:
     std::vector<XYPoint>           xyPtsScratch_;
 
     // XY / Lissajous 自动缩放（v1.8.5）
+    y2k::meter::ScatterAutoGain zoom;
     float autoGainFactor              = 1.0f;    // 当前增益系数 [0.1, 10]
-    float periodicMaxAccum            = 0.0f;    // 当前周期内累积的样本最大距离
-    float prevPeriodicMax             = 1.0f;
     float lastDrawnAutoGain           = 1.0f;    // 上次绘制时的 autoGainFactor，用于动态层脏标记
-    double lastPeriodicGainUpdateMs   = 0.0;
 
     // 大画布静态 GL 背景+点阵网格顶点前缀缓存（避免 2560x1440 Pixel XP 每帧重建 57,600 个点阵 quad）
     std::vector<float>   glStaticBgVerts_;

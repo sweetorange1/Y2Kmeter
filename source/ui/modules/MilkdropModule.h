@@ -631,6 +631,8 @@ private:
 
         // 降分辨率离屏 FBO（GL 线程独占，仅在 local_render_scale_ > 1 时使用）
         // 流程：projectM 渲染到 scale_fbo_（小尺寸），再 blit 到默认 framebuffer（全屏）
+        // GL thread only. The direct path has no scale FBO to remember its size.
+        int liveWidth_ = 0, liveHeight_ = 0;
         GLuint scale_fbo_     = 0;   ///< 离屏 framebuffer object
         GLuint scale_texture_ = 0;   ///< 附加到 scale_fbo_ 的颜色纹理
         int    scale_fbo_w_   = 0;   ///< 当前 FBO 宽度（像素）

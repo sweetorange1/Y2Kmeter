@@ -32,8 +32,16 @@ namespace y2k::exclusive::fft
         const float scale=juce::jmin(sx,sy);
         const bool compactFit=scale<.48f;
         const float t=(float)std::fmod(motion.travel, 200.*juce::MathConstants<double>::twoPi);
+        // Cycle rates are multiples of 0.001 turns per unit of travel. Wrapping
+        // their input at the trigonometric period would teleport moving details.
+        const float turns=(float)std::fmod(motion.travel,1000.);
         const float bass=motion.bass, mid=motion.middle, high=motion.treble;
         const float level=motion.activity, hit=motion.attack;
+        float opacity=1.f;
+        Ink visible (Ink colour) const noexcept
+        {
+            return opacity>=1.f ? colour : colour.withMultipliedAlpha(opacity);
+        }
         P map(P p) const { return {box.getX()+p.x*sx, box.getY()+p.y*sy}; }
 
         float get (float u, int age=0) const
@@ -55,21 +63,22 @@ namespace y2k::exclusive::fft
             auto p=map(from), q=map(to);
             if constexpr(cpu)
             {
-                out.setColour(colour);
+                out.setColour(visible(colour));
                 out.drawLine({p,q},px);
             }
-            else lab::appendClippedLine(out,p.x,p.y,q.x,q.y,.5f*px,colour,box);
+            else lab::appendClippedLine(out,p.x,p.y,q.x,q.y,.5f*px,visible(colour),box);
         }
         void rect (float x,float y,float width,float height, Ink colour)
         {
             if (width<=0 || height<=0 || colour.isTransparent()) return;
             const auto r=juce::Rectangle<float>(map({x,y}),map({x+width,y+height})).getIntersection(box);
             if (r.isEmpty()) return;
-            if constexpr(cpu) {out.setColour(colour);out.fillRect(r);}
-            else GlDirectModuleBase::appendQuad(out,r,colour);
+            if constexpr(cpu) {out.setColour(visible(colour));out.fillRect(r);}
+            else GlDirectModuleBase::appendQuad(out,r,visible(colour));
         }
         void tri (P p,P q,P r,Ink colour)
         {
+            colour=visible(colour);
             p=map(p); q=map(q); r=map(r);
             if constexpr(cpu)
             {
@@ -87,7 +96,7 @@ namespace y2k::exclusive::fft
                 juce::Path poly;
                 p=map(p);q=map(q);r=map(r);s=map(s);
                 poly.addQuadrilateral(p.x,p.y,q.x,q.y,r.x,r.y,s.x,s.y);
-                out.setColour(colour);out.fillPath(poly);
+                out.setColour(visible(colour));out.fillPath(poly);
             }
             else {tri(p,q,r,colour); tri(r,s,p,colour);}
         }
@@ -101,7 +110,7 @@ namespace y2k::exclusive::fft
                 path.preallocateSpace((steps+1)*3);
                 path.startNewSubPath(map(prev));
                 for (int i=1;i<=steps;++i) path.lineTo(map(points((float)i/steps)));
-                out.setColour(colour);
+                out.setColour(visible(colour));
                 out.strokePath(path,juce::PathStrokeType(juce::jmax(.74f,width*scale),juce::PathStrokeType::curved));
             }
             else for (int i=1;i<=steps;++i)
@@ -121,7 +130,7 @@ namespace y2k::exclusive::fft
                 path.startNewSubPath(map(top(0.f)));
                 for (int i=1;i<=steps;++i) path.lineTo(map(top((float)i/steps)));
                 for (int i=steps;i>=0;--i) path.lineTo(map(bottom((float)i/steps)));
-                path.closeSubPath(); out.setColour(colour);out.fillPath(path);
+                path.closeSubPath(); out.setColour(visible(colour));out.fillPath(path);
             }
             else
             {
@@ -140,7 +149,7 @@ namespace y2k::exclusive::fft
             if constexpr(cpu)
             {
                 const auto bounds=juce::Rectangle<float>(map(centre-P(rx,ry)),map(centre+P(rx,ry)));
-                out.setColour(colour);
+                out.setColour(visible(colour));
                 if(width>0) out.drawEllipse(bounds,juce::jmax(.75f,width*scale));
                 else out.fillEllipse(bounds);
             }
@@ -228,7 +237,7 @@ namespace y2k::exclusive::fft
             }
             for(int i=0;i<2;++i)
             {
-                const float x=cycle(.036f*t+.24f+.47f*i)*550-70,y=36.f-15.f*high+12.f*i;
+                const float x=cycle(.036f*turns+.24f+.47f*i)*550-70,y=36.f-15.f*high+12.f*i;
                 // A coloured underside keeps the clouds visible even on white Luna.
                 for(int layer=0;layer<2;++layer) {
                     const auto cloud=bg.interpolatedWith(a,layer==0?.36f:.075f);
@@ -257,7 +266,7 @@ namespace y2k::exclusive::fft
                     return P(x,mix(103,38+i*24.f,u)-40.f*smooth(x/410)*u);
                 };
                 stroke(n,ray,i%2?a:b,2.f);
-                flare(ray(cycle(.40f*t+i*.22f)),4.3f,ink);
+                flare(ray(cycle(.40f*turns+i*.22f)),4.3f,ink);
             }
         }
         void mercury()
@@ -316,7 +325,7 @@ namespace y2k::exclusive::fft
             const P origin(205,horizon);
             for(int i=0;i<5;i++)
             {
-                const auto r=cycle(t*.23f+.2f*i);
+                const auto r=cycle(turns*.23f+.2f*i);
                 float w=16+223*r*r, h=w*.46f;
                 for(float sign:{-1.f,1.f})
                 {
@@ -345,7 +354,7 @@ namespace y2k::exclusive::fft
                 ribbon(2*n,ridge,floor,tint(bg,.81f));
                 stroke(2*n,ridge,tint(a,1.f-.21f*age),age==0?2.1f:1.35f);
                 if(!age) {
-                    const auto spot=ridge(cycle(t*.39f));
+                    const auto spot=ridge(cycle(turns*.39f));
                     line({spot.x,spot.y},{spot.x,195},tint(a,.61f));
                     rect(spot.x-2,spot.y-2,4,4,ink);
                 }
@@ -390,7 +399,7 @@ namespace y2k::exclusive::fft
         }
         void karaoke()
         {
-            const float x=cycle(.24f*t)*410;
+            const float x=cycle(.24f*turns)*410;
             const auto track=[&](float u){return P(u*410,184-120*get(u));};
             auto second=[&](float u){return P(u*410,192-82*get(u,2));};
             stroke(2*n,second,tint(ink,.47f),2.f);
@@ -420,8 +429,8 @@ namespace y2k::exclusive::fft
             {
                 const auto area=r.translated((int)box.getX(),(int)box.getY()).getIntersection(box.toNearestInt());
                 if(area.isEmpty())return;
-                if constexpr(cpu){out.setColour(colour);out.fillRect(area);}
-                else GlDirectModuleBase::appendQuad(out,area.toFloat(),colour);
+                if constexpr(cpu){out.setColour(visible(colour));out.fillRect(area);}
+                else GlDirectModuleBase::appendQuad(out,area.toFloat(),visible(colour));
             };
             for(int i=0;i<count;++i)
             {
@@ -458,7 +467,7 @@ namespace y2k::exclusive::fft
                 pixel({x-unit,sy0,unit*2+1,1},a);pixel({x,sy0-unit,1,unit*2+1},a);
                 for(int j=0;j<4;j++)
                 {
-                    const float q=cycle(.82f*t+j*.25f);
+                    const float q=cycle(.82f*turns+j*.25f);
                     const int py=waterline-juce::roundToInt(h*.55f*q*(1-q)*jump);
                     pixel({cx+sign*(int)(unit*(8+18*q)),py,2,2},tint(a,(1-q)*level));
                 }
@@ -577,7 +586,7 @@ namespace y2k::exclusive::fft
                     rect(x,start,edge,std::abs(top-y(i-1))+2,a);
                 }
             }
-            const int position=(int)(cycle(t*.11f)*steps);
+            const int position=(int)(cycle(turns*.11f)*steps);
             const float x=dx*(position+.5f),top=y(position);
             rect(x-2,top-29,3,29,ink);rect(x,top-29,14,5,a);rect(x,top-24,10,5,b);
             for(int i=0;i<5;++i)rect(326+6*i,31-3*i,4,5+3*i,i<level*5?a:tint(a,.22f));
@@ -588,7 +597,7 @@ namespace y2k::exclusive::fft
             auto surface=[&](float u){return P(410*u,191-161*smooth(u));};
             ribbon(2*n,surface,floor,tint(a,.22f));
             for(int i=0;i<14;++i){
-                const float phase=cycle(i*.37f+t*(.14f+.04f*(i%4)));
+                const float phase=cycle(i*.37f+turns*(.14f+.04f*(i%4)));
                 const float u=(i+.5f)/14+.016f*std::sin(t*1.17f+i);
                 const float y=mix(205,juce::jmax(8.f,172-139*smooth(u,2)-46*level),phase);
                 const float r=(5+(i*7)%11)*(.58f+.7f*smooth(u,1));
@@ -641,12 +650,12 @@ namespace y2k::exclusive::fft
                 stripe(.91f*sign,.94f*sign,0,1,c);
                 stripe(1.10f*sign,1.13f*sign,0,1,b);
                 for(int i=0;i<9;++i){
-                    const float q=(i+cycle(t*1.65f))/9, u=q*q, v=clamp((q+.052f)*(q+.052f));
+                    const float q=(i+cycle(turns*1.65f))/9, u=q*q, v=clamp((q+.052f)*(q+.052f));
                     stripe(.96f*sign,1.1f*sign,u,v,sign>0?b:a);
                     stripe(.31f*sign,.34f*sign,u,v,tint(ink,.78f));
                 }
                 for(int i=0;i<4;++i){
-                    const float q=cycle(i*.25f+.175f*t),u=q*q,v=clamp((q+.22f)*(q+.22f)),d=1.3f+.22f*i;
+                    const float q=cycle(i*.25f+.175f*turns),u=q*q,v=clamp((q+.22f)*(q+.22f)),d=1.3f+.22f*i;
                     const Ink lamp=i%2?b:a;
                     stripe(d*sign,(d+.043f)*sign,u,v,tint(lamp,.64f+.32f*bass));
                     line(coord(u,d*sign),coord(v,d*sign),tint(lamp,.22f),5);
@@ -676,8 +685,12 @@ namespace y2k::exclusive::fft
                 signal[(size_t)i]=value;
                 peak=juce::jmax(value,peak);
             }
+            // Avoid switching a whole backdrop on/off as a single band
+            // crosses the display floor. Keep held peaks independent.
+            const float fade=clamp(peak*juce::jmax(1.f,ceilDb-floorDb)/3.f);
+            opacity=fade*fade*(3.f-2.f*fade);
             const int skin=y2k::exclusive::index();
-            if (peak>.00001f)
+            if (opacity>0.f)
             {
                 switch(skin) {
                     case  0: pixelIslands(); break;
@@ -708,6 +721,7 @@ namespace y2k::exclusive::fft
                 if(!bare) stroke(2*n,trace,tint(bg,.71f),3.6f);
                 stroke(2*n,trace,bare?a:ink,bare?2.1f:1.15f);
             }
+            opacity=1.f;
             if(peaks){
                 const float step=410.f/n;
                 for(int i=0;i<n;++i){

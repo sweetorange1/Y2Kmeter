@@ -482,15 +482,18 @@ void DynamicsModule::updateBands (const AnalyserHub::FrameSnapshot& frame)
 void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
-    if (bands) { updateBands (frame); return; }
+    if (bands) updateBands (frame);
     if (! frame.has (AnalyserHub::Kind::Dynamics)) return;
 
     // v2.9：使用分发器提供的高精度帧间隔
     const float dtSec = frame.dtSec;
 
     const auto& s = frame.dynamics;
-    if (items.peak) { bPeakL.update(s.peakL, dtSec); bPeakR.update(s.peakR, dtSec); }
-    if (items.rms)  { bRmsL .update(s.rmsL,  dtSec); bRmsR .update(s.rmsR,  dtSec); }
+    // Keep peak holds live while rows are hidden or the band view is active.
+    bPeakL.update (s.peakL, dtSec);
+    bPeakR.update (s.peakR, dtSec);
+    bRmsL.update (s.rmsL, dtSec);
+    bRmsR.update (s.rmsR, dtSec);
 
     auto smoothNum = [dtSec](float cur, float target, float a)
     {
@@ -500,6 +503,8 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     smoothedShortDR = smoothNum(smoothedShortDR, s.shortDR,      0.2f);
     smoothedIntegDR = smoothNum(smoothedIntegDR, s.integratedDR, 0.05f);
     smoothedCrest   = smoothNum(smoothedCrest,   s.crest,        0.3f);
+
+    if (bands) return; // The band meter owns its repaint.
 
     // 带进度条读数样式的闪白 / 心跳（数值刚变化时闪一下）
     const bool animateDrBars = ! isThemeExclusive() && readoutStyle == ReadoutStyle::barReadout && items.drCount() > 0;
@@ -533,10 +538,6 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             silentCrestRun_ = (crestVal <= 0.01f) ? juce::jmin (crestHistLen + 8, silentCrestRun_ + 1) : 0;
         }
     }
-
-    // v2.9.2：读数类模块 30Hz 重绘（数据每帧更新，仅重绘分频）
-    if ((frame.tickCount & 1ull) != 0)
-        return;
 
     const bool barsSilent = (! items.peak || (bPeakL.smoothed <= -143.5f && bPeakR.smoothed <= -143.5f
                                            && bPeakL.peakHold <= -143.5f && bPeakR.peakHold <= -143.5f))

@@ -1,3 +1,4 @@
+#include "source/ui/modules/HistoryClock.h"
 #include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
@@ -713,11 +714,11 @@ void WaveformModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
         if (available > 0)
         {
-            // 环形缓冲只保留最近 snapshotLen 个样本：超出的部分只能丢弃（否则会
-            //   落后于实时）。正常帧率下 available 远小于 2048，不会触发。
+            // The captured tail can be shorter than a display interval.
             const int numToAppend = (int) juce::jmin<juce::uint64> (available, (juce::uint64) snapshotLen);
 
-            pushHistorySamples (frame.oscL.data(), frame.oscR.data(), snapshotLen, numToAppend);
+            pushHistorySamples (frame.oscL.data(), frame.oscR.data(), snapshotLen, numToAppend,
+                                y2k::history::sampleStep (available, numToAppend, cachedSampleRate));
         }
     }
 
@@ -747,7 +748,7 @@ void WaveformModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 //   长期平均列率严格等于 pixelsPerSecond 列/秒，且**每个样本只被统计一次**。
 // ----------------------------------------------------------
 void WaveformModule::pushHistorySamples (const float* L, const float* R,
-                                         int snapshotLen, int numToAppend)
+                                         int snapshotLen, int numToAppend, float step)
 {
     const int colCap = (int) columnHistory.size();
     if (colCap <= 0 || samplesPerColumn <= 0.0f) return;
@@ -798,7 +799,7 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
         }
         ++accCount;
 
-        samplesUntilNextColumn -= 1.0f;
+        samplesUntilNextColumn -= step;
         if (samplesUntilNextColumn > 0.0f)
             continue;
 

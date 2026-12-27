@@ -51,6 +51,51 @@ namespace
         }
     }
 
+    void checkDrawerGesture (ModulePanel& panel, const juce::String& sliderId)
+    {
+        int began = 0, commits = 0, ended = 0;
+        juce::String hint;
+        panel.onWillChangeParamByUser = [&] (ModulePanel&) { ++began; };
+        panel.onParamChangedByUser = [&] (ModulePanel& p)
+        {
+            ++commits;
+            hint = p.getLastChangedParamFocusHint();
+        };
+        panel.onParamGestureEnded = [&] (ModulePanel&) { ++ended; };
+
+        ModuleControlDrawer drawer (panel);
+        drawer.setSize (drawer.getPreferredOuterWidth(), 360);
+        drawer.revealParam (sliderId);
+        int tested = 0;
+        const auto visit = [&] (auto&& self, juce::Component& parent) -> void
+        {
+            for (auto* child : parent.getChildren())
+            {
+                if (! child->isVisible()) continue;
+                if (auto* slider = dynamic_cast<juce::Slider*> (child))
+                {
+                    if (! slider->onDragStart || ! slider->onDragEnd) continue;
+                    began = commits = ended = 0;
+                    slider->onDragStart();
+                    slider->setValue (slider->getMinimum(), juce::sendNotificationSync);
+                    slider->setValue (slider->getMaximum(), juce::sendNotificationSync);
+                    check (began == 1 && commits == 0 && ended == 0,
+                           "Live slider preview must not consume the undo snapshot");
+                    slider->onDragEnd();
+                    check (commits == 1 && ended == 1 && hint.startsWith ("drawer:"),
+                           "A complete drawer drag emits exactly one targeted undo step");
+                    if (hint == "drawer:" + sliderId) ++tested;
+                }
+                else self (self, *child);
+            }
+        };
+        visit (visit, drawer);
+        check (tested == 1, "Requested slider was exercised");
+        panel.onWillChangeParamByUser = nullptr;
+        panel.onParamChangedByUser = nullptr;
+        panel.onParamGestureEnded = nullptr;
+    }
+
     void testDevicePalettes()
     {
         int count = 0;
@@ -539,6 +584,12 @@ namespace
                 check (! drawer.isColourEditorOpen(), "Closing inline colour editor must clear active state");
                 check (drawer.getPreferredTotalHeight (prefW) == collapsedH,
                        "Closing inline colour editor must restore collapsed drawer height");
+                check (drawer.openColourEditorForParam ("bandLowColour"), "Reopen picker before undo");
+                const int colourPage = drawer.getActiveTabIndex();
+                drawer.revealParam ("showRings");
+                check (drawer.getActiveTabIndex() != colourPage && ! drawer.isColourEditorOpen()
+                       && drawer.getHighlightedParamId() == "showRings",
+                       "Undo across tabs must dismiss the old colour picker before handling Escape");
             }
 
             PhaseModule ph (hub);
@@ -793,6 +844,8 @@ namespace
             HarmonicRollModule hr2 (hub);
             hr2.restoreModuleSpecificState (hr.saveModuleSpecificState());
             check (juce::roundToInt (hr2.getParamValue ("fftWindow")) == 1, "HarmonicRoll roundtrips Fast 4K");
+            checkDrawerGesture (vs, "polar_speed");
+            checkDrawerGesture (hr, "sensitivity");
         }
 
         // 2. Audio-thread zero-FFT proof & pushStereo speed benchmark

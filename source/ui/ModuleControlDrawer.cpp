@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 // ==========================================================
 // ModuleControlDrawer —— 模块外部弹出式参数面板（分类标签页 + 卡片化）
@@ -2171,7 +2172,14 @@ void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
     if (activeDragRow_ >= 0 && activeDragRow_ != (int) rowIndex)
         finishActiveSliderDrag (true);
 
-    owner.setFullParamValue (rows[rowIndex]->def.id, value);
+    // Some setters also serve direct controls (e.g. the recorder's format menu)
+    // and notify the workspace themselves. Here the drawer owns the undo step,
+    // including its focus hint and the snapshot captured before a slider drag.
+    {
+        auto notify = std::exchange (owner.onParamChangedByUser, nullptr);
+        const juce::ScopeGuard restore { [&] { owner.onParamChangedByUser = std::move (notify); } };
+        owner.setFullParamValue (rows[rowIndex]->def.id, value);
+    }
     // 模块可能联动改了别的参数（互斥 / 可见性），整体回读一遍
     const bool visChanged = syncFromModuleInternal();
     if (visChanged || layoutDirty_)
@@ -2566,6 +2574,9 @@ void ModuleControlDrawer::revealParam (const juce::String& paramId)
         if (targetTab >= 0 && targetTab != activeTabIndex_)
         {
             finishActiveSliderDrag (true);
+            // A hidden picker must not consume Escape on the newly revealed page.
+            if (activeColourRow_ >= 0)
+                closeColourEditor();
             activeTabIndex_  = targetTab;
             activeGroupName_ = groups_[(size_t) targetTab].name;
             layoutDirty_     = true;

@@ -121,6 +121,7 @@ public:
         bool  trailFreeze = false;          // true = 冻结既有残影 FBO（跳过衰减、清残与重绘点云，仅合成）
 
         juce::uint64 version = 0;
+        juce::uint64 trailResetVersion = 0; // Last clear request in this run of trail snapshots.
         std::vector<float> vertices;
 
         struct Segment

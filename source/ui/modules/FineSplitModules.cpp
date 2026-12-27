@@ -162,12 +162,10 @@ void VuMeterModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     targetL = msToDb (meanSqL);
     targetR = msToDb (meanSqR);
 
-    // 读数类 30Hz 重绘 —— 隔帧推进弹道（dt 翻倍保持时间常数一致）。
-    const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    lastOnFrameMs = nowMs;
-    lastTickMs    = nowMs;
-    if ((frame.tickCount & 1ull) == 0)
-        advanceBallistics (frame.dtSec * 2000.0f);
+    // Each snapshot has its own duration. Decimating by parity loses short
+    // peaks and doubles the wrong interval when frame delivery is uneven.
+    lastTickMs = lastOnFrameMs = juce::Time::getMillisecondCounterHiRes();
+    advanceBallistics (frame.dtSec * 1000.0f);
 }
 
 void VuMeterModule::timerCallback()

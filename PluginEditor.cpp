@@ -18857,8 +18857,10 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
   //   按下一次到期时刻累加，长期平均严格等于 kMilkdropTargetFps。
   const double projectMIntervalSec = 1.0 / (double) kMilkdropTargetFps;
   const bool skipProjectMRender =
-      ! forceRender && (nowSec + 0.0005 < milkdrop_next_render_sec_);
+      ! forceRender && ! need_realloc && ! need_resize && (nowSec + 0.0005 < milkdrop_next_render_sec_);
   if (! skipProjectMRender) {
+    if (need_resize || need_realloc)
+      milkdrop_next_render_sec_ = nowSec;
     milkdrop_next_render_sec_ += projectMIntervalSec;
     if (milkdrop_next_render_sec_ < nowSec)
       milkdrop_next_render_sec_ = nowSec + projectMIntervalSec;   // 落后太多：重置相位
@@ -18877,6 +18879,17 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
       api.setWindowSize(milkdrop_pm_handle_,
                         static_cast<std::size_t>(fbo_w),
                         static_cast<std::size_t>(fbo_h));
+      // Feedback presets can output a blank frame when their textures change
+      // size. Prime the new target once, without submitting PCM a second time.
+      if (need_resize && ! need_realloc) {
+        api.openglRenderFrameFbo (milkdrop_pm_handle_, milkdrop_render_fbo_);
+        juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, milkdrop_render_fbo_);
+        juce::gl::glViewport (0, 0, fbo_w, fbo_h);
+        juce::gl::glScissor (0, 0, fbo_w, fbo_h);
+        juce::gl::glEnable (juce::gl::GL_SCISSOR_TEST);
+        juce::gl::glClearColor (0.f, 0.f, 0.f, 1.f);
+        juce::gl::glClear (juce::gl::GL_COLOR_BUFFER_BIT);
+      }
       Y2K_DIAG_PHASE ("gl:projectM renderFrameFbo");
       api.openglRenderFrameFbo(milkdrop_pm_handle_, milkdrop_render_fbo_);
       milkdrop_last_render_sec_ = nowSec;
@@ -19837,6 +19850,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
 
   // 收集最大模块尺寸 → projectM 窗口和 offscreen FBO 大小
   int max_w = 256, max_h = 256;
+  bool draggingMilkdrop = false;
   int floating_cw = 0, floating_ch = 0;  // 浮动 Milkdrop 模块 content 尺寸（独立追踪）
   {
     // 仅平面扫描 workspace（及顶层自身）直属子组件，避免在持 MessageManager::Lock 下递归进入按钮/滑块/抽屉子树
@@ -19854,6 +19868,8 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
             auto cl = milk->GetContentLocalBounds();
             if (cl.getWidth() > 0 && cl.getHeight() > 0)
             {
+              // Module-edge drags do not enter the OS window-resize guard.
+              draggingMilkdrop |= milk->isMouseButtonDown (true);
               max_w = (std::max) (max_w, cl.getWidth());
               max_h = (std::max) (max_h, cl.getHeight());
             }
@@ -19894,7 +19910,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   // 窗口边界实时拖拽缩放期：保持当前离屏 FBO 尺寸不变，使 renderOpenGLPreLock() 锁外预渲染
   // 100% 命中 reusePre，由硬件 glBlitFramebuffer(GL_LINEAR) 实时拉伸到新模块矩形，
   // 消除持 MessageManager 锁期 glTexImage2D 重分配与 projectM 双渲染卡顿；松手后首帧即重建精确分辨率。
-  if (PinkXP::isInteractiveWindowResizeActive()
+  if ((draggingMilkdrop || PinkXP::isInteractiveWindowResizeActive())
       && milkdrop_render_fbo_ != 0
       && milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
   {

@@ -188,7 +188,7 @@ private:
     // ---- 列推进 ----
     // 从 oscilloscope 快照末尾追加 numToAppend 个新样本；用"倒计时"推进列，
     // 保证长期平均列率精确且不丢样本（旧实现的余数回填会被直接丢弃）
-    void pushHistorySamples (const float* L, const float* R, int snapshotLen, int numToAppend);
+    void pushHistorySamples (const float* L, const float* R, int snapshotLen, int numToAppend, float step);
 
     // ---- 列写入节流（突发平滑）----
     //   数据是按块到达的：主机块大小、loopback 补零块、甚至"静音后突然补齐"，

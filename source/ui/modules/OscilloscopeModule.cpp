@@ -516,12 +516,8 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
     if (state.hasProperty ("holdFreeze"))    holdFreeze    = (bool) state.getProperty ("holdFreeze");
 
     if (! autoGain)
-    {
-        autoGainFactor           = std::pow (10.0f, scatterGainDb * 0.05f);
-        periodicMaxAccum         = 0.0f;
-        prevPeriodicMax          = 1.0f;
-        lastPeriodicGainUpdateMs = 0.0;
-    }
+        autoGainFactor = std::pow (10.0f, scatterGainDb * 0.05f);
+    zoom.reset (autoGainFactor);
     liveSync.setTriggerChannel (waveChannel);
     if (holdSync != nullptr)
         holdSync->setTriggerChannel (waveChannel);
@@ -782,9 +778,7 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
             autoGain = next;
             if (! autoGain)
                 autoGainFactor = std::pow (10.0f, scatterGainDb * 0.05f);
-            periodicMaxAccum         = 0.0f;
-            prevPeriodicMax          = 1.0f;
-            lastPeriodicGainUpdateMs = 0.0;
+            zoom.reset (autoGainFactor);
             trailNeedsClear          = true;
             invalidateStaticLayer();
         }
@@ -1180,8 +1174,8 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
     bool overlayDirty = false;
 
     // v1.8.5 XY/Lissajous 自动缩放：峰值驱动（避免 RMS 过度补偿）
-    //   · 每帧取样本最大欧氏距离 sqrt(L²+R²)，累积到 periodicMaxAccum
-    //   · 每秒结算一次：gain = 1.0 / periodicMaxAccum → 峰值落在边界
+    //   · 每帧取样本最大欧氏距离 sqrt(L²+R²)，累计一秒后平滑缩放
+    //   · 每秒结算一次：gain = 1.0 / 周期峰值 → 峰值落在边界
     //   · 与上周期的 gain 差 <10% 则不缩放，避免频繁抖动
     if (scatter && autoGain && n > 0 && ! frozenHoldSteady)
     {
@@ -1197,33 +1191,12 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
             if (distSq > frameMaxSq) frameMaxSq = distSq;
         }
         const float frameMax = (frameMaxSq > 0.0f) ? std::sqrt (frameMaxSq) : 0.0f;
-        if (frameMax > periodicMaxAccum)
-            periodicMaxAccum = frameMax;
-
-        const double nowMs2 = juce::Time::getMillisecondCounterHiRes();
-        constexpr double kPeriodMs       = 1000.0;
-        constexpr float  kTargetFraction = 1.00f;
-        constexpr float  kDeadZone       = 0.10f;
-
-        if ((nowMs2 - lastPeriodicGainUpdateMs) >= kPeriodMs)
+        const float next = zoom.advance (autoGainFactor, frameMax, 1.f, frame.dtSec);
+        if (next != autoGainFactor)
         {
-            // 静音周期不重算：与 StereoFieldModule 一致，避免静音时把增益顶到上限 10x，
-            //   导致下一段声音刚进来时画面突然炸出画布。
-            if (periodicMaxAccum > 1.0e-3f)
-            {
-                const float targetGain = juce::jlimit (0.1f, 10.0f, kTargetFraction / periodicMaxAccum);
-
-                if (std::abs (targetGain - autoGainFactor) > autoGainFactor * kDeadZone)
-                {
-                    autoGainFactor = targetGain;
-                    dynamicLayerDirty = true;
-                    overlayDirty = true;
-                }
-            }
-
-            prevPeriodicMax            = periodicMaxAccum;
-            periodicMaxAccum           = 0.0f;
-            lastPeriodicGainUpdateMs   = nowMs2;
+            autoGainFactor = next;
+            dynamicLayerDirty = true;
+            overlayDirty = true;
         }
     }
 

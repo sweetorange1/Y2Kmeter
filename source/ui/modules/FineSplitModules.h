@@ -51,6 +51,7 @@ public:
     explicit VuMeterModule (AnalyserHub& hub);
     ~VuMeterModule() override;
 
+    float getDisplayedLeftDbForTest() const noexcept { return displayedL; }
     MeterType       getMeterType()       const noexcept { return meterType_; }
     NeedleDialStyle getNeedleDialStyle() const noexcept { return needleDialStyle_; }
     BarDialStyle    getBarDialStyle()    const noexcept { return barDialStyle_; }

@@ -83,6 +83,7 @@
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/HistoryClock.h"
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
@@ -1931,6 +1932,150 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
     }
 }
 
+// Compare the actual displayed faces, not only the audio values in the hub.
+// The clocks and snapshots below are synthetic. No sleeps or desktop peer.
+void testM6MotionContinuity (AnalyserHub& hub)
+{
+    auto prepare = [] (ModulePanel& panel)
+    {
+        panel.setSoftwarePaintTarget (true);
+        panel.setVisible (true);
+        panel.setSize (410, 222);
+    };
+    auto picture = [] (ModulePanel& panel)
+    {
+        juce::Image image (juce::Image::ARGB, 410, 222, true, juce::SoftwareImageType {});
+        juce::Graphics g (image);
+        panel.paintEntireComponent (g, true);
+        return hashOverlayImage (image).hash64;
+    };
+    auto frame = makeRichFrame (1);
+    auto vuAfter = [&] (bool reverse, bool pulse)
+    {
+        VuMeterModule meter (hub);
+        prepare (meter);
+        meter.setParamValue ("peakHold", 0);
+        // Settle below the target. Alternate 8.33/25 ms over exactly 100 ms.
+        for (int i = 1; i <= 126; ++i)
+        {
+            const bool odd = (i & 1) != 0;
+            const float level = i <= 120 || (pulse && ! odd) ? .0125f : .5f;
+            frame.oscL.fill (level);
+            frame.oscR.fill (level);
+            frame.tickCount = (juce::uint64) i;
+            frame.dtSec = i <= 120 ? 1.f / 60.f : (odd != reverse ? 1.f / 120.f : .025f);
+            meter.onFrame (frame);
+        }
+        return meter.getDisplayedLeftDbForTest();
+    };
+    check (std::abs (vuAfter (false, false) - vuAfter (true, false)) < .001f,
+           "M6.1 VU response follows elapsed time, independent of frame parity");
+    check (vuAfter (false, true) < vuAfter (true, true) - .5f,
+           "M6.2 VU responds to peaks that occur only on odd ticks");
+
+    auto afterSilence = [&] (int face, int middle, bool hide)
+    {
+        LoudnessModule loud (hub);
+        DynamicsModule dyn (hub);
+        prepare (loud);
+        prepare (dyn);
+        loud.setFullParamValue ("style", face);
+        loud.setParamValue ("itemTp", 1);
+        auto enable = [&] (int on)
+        {
+            loud.setParamValue ("itemRms", on);
+            dyn.setParamValue ("itemPeak", on);
+            dyn.setParamValue ("itemRms", on);
+        };
+        enable (1);
+        auto step = [&] (int ticks, float db)
+        {
+            frame.dtSec = 1.f / 60.f;
+            auto& l = frame.loudness;
+            l.lufsM = l.lufsS = l.lufsI = l.truePeakL = l.truePeakR = l.rmsL = l.rmsR = db;
+            auto& d = frame.dynamics;
+            d.peakL = d.peakR = d.rmsL = d.rmsR = db;
+            while (ticks-- > 0)
+            {
+                ++frame.tickCount;
+                loud.onFrame (frame);
+                dyn.onFrame (frame);
+            }
+        };
+        step (120, -3.f);
+        loud.setFullParamValue ("style", middle);
+        if (hide) enable (0);
+        step (90 * 60, -144.f);
+        loud.setFullParamValue ("style", face);
+        enable (1);
+        step (1, -144.f);
+        return std::make_pair (picture (loud), picture (dyn));
+    };
+    for (int face = 0; face < 3; ++face)
+    {
+        const auto reference = afterSilence (face, face, false);
+        for (int other = 0; other < 3; ++other)
+            check (afterSilence (face, other, true) == reference,
+                   "M6.3 No stale peak after hidden rows or face change "
+                       + juce::String (face) + " via " + juce::String (other));
+    }
+    for (int rate : { 48000, 96000, 192000 })
+        for (int hz : { 30, 60, 120 })
+        {
+            const int elapsed = rate / hz;
+            const int retained = std::min (elapsed, AnalyserHub::oscilloscopeBufferSize);
+            const double step = y2k::history::sampleStep ((std::uint64_t) elapsed, retained, rate);
+            check (std::abs (step * retained * hz / rate - 1.) < .00001,
+                   "M6.4 History retains a one-second axis at " + juce::String (rate) + "/" + juce::String (hz));
+        }
+
+    // Fixed signal, dropped frames and offline playback must use the same
+    // zoom clock as real time. Neither a wall clock nor a one-frame jump can
+    // satisfy both the intermediate position and equal elapsed-time result.
+    float referenceGain = 0.f;
+    for (int hz : { 30, 60, 120 })
+    {
+        y2k::meter::ScatterAutoGain gain;
+        float current = 1.f;
+        for (int i = 0; i < hz; ++i)
+            current = gain.advance (current, .125f, 1.f, 1.f / hz);
+        const float first = gain.advance (current, .125f, 1.f, 1.f / hz);
+        check (std::abs (current - 1.f) < .001f && first > 1.f && first < 1.5f,
+               "M6.8 Scatter zoom eases into the next peak window at " + juce::String (hz));
+        current = first;
+        for (int i = 1; i < hz / 2; ++i)
+            current = gain.advance (current, .125f, 1.f, 1.f / hz);
+        if (hz == 30) referenceGain = current;
+        check (current > 6.f && current < 8.f && std::abs (current - referenceGain) < .001f,
+               "M6.9 Scatter zoom follows elapsed time at " + juce::String (hz));
+    }
+
+    struct TrailProbe : OscilloscopeModule
+    {
+        using OscilloscopeModule::OscilloscopeModule;
+        juce::uint64 submit (bool trail, bool reset)
+        {
+            auto next = beginGlSnapshot();
+            next->trailFbo = trail;
+            next->trailClear = reset;
+            const auto version = next->version;
+            publishGlSnapshot (std::move (next));
+            return version;
+        }
+    };
+    TrailProbe trails (hub);
+    const auto first = trails.submit (true, false);
+    trails.submit (true, false);
+    check (trails.getGlSnapshot()->trailResetVersion == first, "M6.5 Initial trail survives dropped frame");
+    const auto reset = trails.submit (true, true);
+    for (int i = 0; i < 8; ++i) trails.submit (true, false);
+    check (trails.getGlSnapshot()->trailResetVersion == reset, "M6.6 Pending trail clear survives skipped snapshots");
+    trails.submit (false, false);
+    const auto next = trails.submit (true, false);
+    trails.submit (true, false);
+    check (trails.getGlSnapshot()->trailResetVersion == next, "M6.7 Switching back starts an empty trail");
+}
+
 } // namespace
 
 #include "source/ui/toys/MetronomeGeometry.h"
@@ -1989,6 +2134,7 @@ int main()
             testM3HoldReadAnd3DOrbitDecoupling (proc.getAnalyserHub());
             testM4ChildControlExclusionsAndFloatingDispatch (proc, *ed, testDirector);
             testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (proc.getAnalyserHub(), testDirector);
+            testM6MotionContinuity (proc.getAnalyserHub());
             exportToyPanelsIfRequested (proc.getAnalyserHub(), testDirector);
         }
     }

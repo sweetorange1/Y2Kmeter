@@ -374,7 +374,7 @@ private:
     void queueHistoryColumn (const HistoryColumn& col);
     int  drainPendingColumns (int maxColumns);
     int  columnBudgetForDt (float dtSec) const;
-    void pushHistorySample (float l, float r);
+    void pushHistorySample (float l, float r, float step);
 
     float computeEffectiveGain() const noexcept;
     static float softShape (float v) noexcept;
@@ -529,7 +529,6 @@ private:
     float         autoGainEnv      = 0.22f;
     float         instantEnv       = 0.0f;
     float         silenceTimerSec  = 0.0f;
-    double        lastFrameTimeMs  = 0.0;
 
     // Reusable analysis helpers (liveSync_ allocated lazily only when Pitch sync / Cycle layer active)
     y2k::osc::OscilloscopeSync& ensureLiveSync();

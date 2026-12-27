@@ -47,8 +47,6 @@ StereoFieldModule::StereoFieldModule (AnalyserHub& h)
     setTitleText   ("Stereo Field");
     setControlPanelEnabled (true);
 
-    // 自动缩放：首个结算周期从"现在"起算，用满 1 s 的真实数据再定增益
-    lastPeriodicGainUpdateMs = juce::Time::getMillisecondCounterHiRes();
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
@@ -144,8 +142,7 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
 
     if (! autoGain)
         autoGainFactor = std::pow (10.0f, manualGainDb * 0.05f);
-    periodicMaxAccum         = 0.0f;
-    lastPeriodicGainUpdateMs = autoGain ? juce::Time::getMillisecondCounterHiRes() : 0.0;
+    zoom.reset (autoGainFactor);
     splitter.setCrossover (crossLowHz, crossHighHz);
     if (isBandActive())
         refreshBandSplit();
@@ -242,8 +239,7 @@ void StereoFieldModule::setParamValue (const juce::String& id, double v)
             autoGain = next;
             if (! autoGain)
                 autoGainFactor = std::pow (10.0f, manualGainDb * 0.05f);
-            periodicMaxAccum         = 0.0f;
-            lastPeriodicGainUpdateMs = 0.0;
+            zoom.reset (autoGainFactor);
             invalidateTrail();
             buildGlSnapshot();
         }
@@ -442,8 +438,7 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // 自动缩放：累积本帧峰值，每 1 s 结算一次增益（与 XY / Lissajous 同策略）
     const float prevAutoGain = autoGainFactor;
     if (autoGain)
-        updateAutoGain (snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
-                        juce::jmin (snapshotL.size(), snapshotR.size()));
+        autoGainFactor = zoom.advance (autoGainFactor, framePeak, kAutoGainTarget, frame.dtSec);
     const bool overlayDirty = hoverActive || (std::abs (autoGainFactor - prevAutoGain) > 1.0e-4f);
 
     // v2.9.5：GPU trail 累积 —— 衰减在 GPU 每帧执行（decay 按累计 dt 换算，
@@ -464,51 +459,6 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // GL 已接管且无悬停标尺 / 自动缩放标签变化时，直接唤醒宿主 GL 线程出帧（免 60Hz 软件 CachedImage 重绘）
     if (overlayDirty || ! requestGlFrameOnly())
         repaintFrameContent();
-}
-
-// ----------------------------------------------------------
-// updateAutoGain —— 自动缩放（参考 OscilloscopeModule::onFrame）
-//   · 峰值驱动：统计 max(|L|,|R|)（散点半径的驱动量），累积到 1 s 周期
-//   · gain = kAutoGainTarget / 周期峰值 → 峰值落在半径的 90%
-//   · 与当前 gain 差 < 10% 不更新（死区），避免画面持续缩放抖动
-//   · 静音周期不重算：否则 gain 会顶到上限，下一段声音进来时突然炸开
-// ----------------------------------------------------------
-void StereoFieldModule::updateAutoGain (const float* left, const float* right, int numSamples)
-{
-    if (! autoGain || left == nullptr || right == nullptr || numSamples <= 0)
-        return;
-
-    float frameMax = 0.0f;
-    for (int i = 0; i < numSamples; ++i)
-    {
-        const float l = std::abs (left[i]);
-        const float r = std::abs (right[i]);
-        const float peak = juce::jmax (l, r);
-
-        if (std::isfinite (peak) && peak > frameMax)
-            frameMax = peak;
-    }
-
-    if (frameMax > periodicMaxAccum)
-        periodicMaxAccum = frameMax;
-
-    const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    constexpr double kPeriodMs = 1000.0;
-
-    if (nowMs - lastPeriodicGainUpdateMs < kPeriodMs)
-        return;
-
-    lastPeriodicGainUpdateMs = nowMs;
-
-    if (periodicMaxAccum > 1.0e-3f)
-    {
-        const float targetGain = juce::jlimit (0.1f, 10.0f, kAutoGainTarget / periodicMaxAccum);
-
-        if (std::abs (targetGain - autoGainFactor) > autoGainFactor * kAutoGainDeadZone)
-            autoGainFactor = targetGain;
-    }
-
-    periodicMaxAccum = 0.0f;
 }
 
 // ----------------------------------------------------------

@@ -317,7 +317,7 @@ public:
     void renderModule (juce::Component& hostComponent,
                        GlDirectModuleBase& mod,
                        float dpiScale,
-                       int hostLogicalH,
+                       int /*hostLogicalH*/,
                        int hostPhysH,
                        int vw,
                        int vh,
@@ -416,14 +416,11 @@ public:
         // 先清底色，防止 FBO/blit 异常或跨上下文首帧未清底产生上一帧拖影（透明模式跳过）
         if (! isTransparentBackdrop)
         {
-            const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int> (0, 0));
-            const auto br = hostComponent.getLocalPoint (&mod, juce::Point<int> (mod.getWidth(), mod.getHeight()));
-            const int gx = (int) std::floor ((double) tl.x * dpiScale);
-            const int gy = (int) std::floor ((double) (hostLogicalH - br.y) * dpiScale);
-            const int gw = juce::jmax (1, (int) std::ceil ((double) br.x * dpiScale) - gx);
-            const int gh = juce::jmax (1, (int) std::ceil ((double) (hostLogicalH - tl.y) * dpiScale) - gy);
-
-            juce::Rectangle<int> clearRect (gx, gy, gw, gh);
+            // Use the same physical origin and rounded edges as the other
+            // passes. Flipping in logical pixels first can erase a neighbour's
+            // last row at fractional desktop scaling.
+            auto clearRect = GlLiquidLens::toPixels (hostComponent.getLocalArea (&mod, mod.getLocalBounds()),
+                                                     dpiScale, hostPhysH);
             if (hasHostClip)
                 clearRect = clearRect.getIntersection (hostClipPx);
 
@@ -785,8 +782,12 @@ public:
             glDisable (GL_SCISSOR_TEST);
             for (int li = 0; li < layerCount; ++li)
             {
-                const bool needsClear = (! gpu.glTrailCleared[li] || snap->trailClear || forceClearTrail);
-                if (snap->trailFreeze && ! needsClear)
+                // Repainting a cached snapshot (hover, resize, compositor wake)
+                // must not age the trail or blend the same samples twice.
+                const bool needsClear = ! gpu.glTrailCleared[li] || forceClearTrail
+                                     || snap->trailResetVersion > gpu.lastUploadedVersion
+                                     || (needUpload && snap->trailClear);
+                if ((! needUpload || snap->trailFreeze) && ! needsClear)
                     continue;   // 完全静止：保留现有残影纹理，不做衰减 / -2/255 清残 / 叠点
 
                 glBindFramebuffer (GL_FRAMEBUFFER, gpu.glTrailFbo[li]);

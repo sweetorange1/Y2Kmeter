@@ -3489,6 +3489,7 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
 }
 
 void MilkdropModule::GLView::newOpenGLContextCreated() {
+  liveWidth_ = liveHeight_ = 0;
   // 诊断：浮动态独立 GL 上下文的创建（projectM handle / GLEW / 预设扫描）
   //   在这一步卡住时，整个 JUCE GL 线程都会被占住 → 所有 GL 模块一起"卡死"。
   y2k::diag::setThreadTag ("GL");
@@ -4486,7 +4487,38 @@ void MilkdropModule::GLView::renderOpenGL() {
 
   // 需要离屏渲染的情况：染色后处理，或降分辨率（local_render_scale_ > 1）。
   const GLuint target_fbo = open_gl_context_.getFrameBufferID();
-  const bool need_offscreen = tint_active || (local_render_scale_ > 1);
+  // During an edge drag, scale the existing render target to the surface.
+  // Reset projectM's feedback textures only at the final, settled size.
+  const bool keepSize = api.hasOpenglRenderFrameFbo() && liveWidth_ > 0 && liveHeight_ > 0
+                        && PinkXP::isInteractiveWindowResizeActive()
+                        && (liveWidth_ != render_w || liveHeight_ != render_h);
+  if (keepSize) {
+    render_w = liveWidth_;
+    render_h = liveHeight_;
+  }
+  const bool need_offscreen = tint_active || (local_render_scale_ > 1) || keepSize;
+  const bool resizedTarget = liveWidth_ > 0 && (liveWidth_ != render_w || liveHeight_ != render_h);
+  liveWidth_ = render_w;
+  liveHeight_ = render_h;
+  const auto primeResizedTarget = [&] (GLuint fbo) {
+    if (! resizedTarget) return;
+    using namespace juce::gl;
+    glBindFramebuffer (GL_FRAMEBUFFER, fbo);
+    glViewport (0, 0, render_w, render_h);
+    glScissor (0, 0, render_w, render_h);
+    glEnable (GL_SCISSOR_TEST);
+    if (fbo != 0)
+      api.openglRenderFrameFbo (local_pm_handle_, fbo);
+    else
+      api.openglRenderFrame (local_pm_handle_);
+    glBindFramebuffer (GL_FRAMEBUFFER, fbo);
+    glViewport (0, 0, render_w, render_h);
+    glScissor (0, 0, render_w, render_h);
+    glEnable (GL_SCISSOR_TEST);
+    glClearColor (0.f, 0.f, 0.f, 1.f);
+    glClear (GL_COLOR_BUFFER_BIT);
+    if (fbo == 0) glDisable (GL_SCISSOR_TEST);
+  };
 
   // 诊断日志节流：前 30 帧每帧输出，之后每 300 帧输出一次，避免刷屏。
   static int glDbgFrame = 0;
@@ -4522,6 +4554,7 @@ void MilkdropModule::GLView::renderOpenGL() {
       api.setWindowSize (local_pm_handle_,
                          static_cast<std::size_t>(render_w),
                          static_cast<std::size_t>(render_h));
+      primeResizedTarget (scale_fbo_);
       Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrameFbo");
       api.openglRenderFrameFbo (local_pm_handle_, scale_fbo_);
       juce::gl::glDisable (juce::gl::GL_SCISSOR_TEST);
@@ -4637,6 +4670,7 @@ void MilkdropModule::GLView::renderOpenGL() {
       juce::gl::glEnable (juce::gl::GL_SCISSOR_TEST);
       juce::gl::glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
       juce::gl::glClear (juce::gl::GL_COLOR_BUFFER_BIT);
+      primeResizedTarget (target_fbo);
       Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrameFbo (1:1 target)");
       api.openglRenderFrameFbo (local_pm_handle_, target_fbo);
       juce::gl::glDisable (juce::gl::GL_SCISSOR_TEST);
@@ -4656,6 +4690,7 @@ void MilkdropModule::GLView::renderOpenGL() {
     } else {
       juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
       juce::gl::glViewport (0, 0, surface_w, surface_h);
+      primeResizedTarget (0);
       Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrame (1:1)");
       api.openglRenderFrame (local_pm_handle_);
     }

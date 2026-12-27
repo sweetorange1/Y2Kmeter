@@ -266,17 +266,19 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float dt = frame.dtSec;
     const auto& snap = frame.loudness;
 
-    if (! isThemeExclusive() && style == Style::ledBars)
+    // Switching faces or temporarily disabling an item must not freeze its
+    // peak hold. Advance both views from the same sample, paint only one.
     {
         const float deltaMs = dt * 1000.0f;
         const float holdMs  = peakHoldSec * 1000.0f;
-        if (items.m)   barM.update(snap.lufsM, deltaMs, holdMs);
-        if (items.s)   barS.update(snap.lufsS, deltaMs, holdMs);
-        if (items.i)   barI.update(snap.lufsI, deltaMs, holdMs);
-        if (items.tp)  { barTpL.update(snap.truePeakL, deltaMs, holdMs); barTpR.update(snap.truePeakR, deltaMs, holdMs); }
-        if (items.rms) { barRmsL.update(snap.rmsL, deltaMs, holdMs);     barRmsR.update(snap.rmsR, deltaMs, holdMs); }
+        barM.update    (snap.lufsM,     deltaMs, holdMs);
+        barS.update    (snap.lufsS,     deltaMs, holdMs);
+        barI.update    (snap.lufsI,     deltaMs, holdMs);
+        barTpL.update  (snap.truePeakL, deltaMs, holdMs);
+        barTpR.update  (snap.truePeakR, deltaMs, holdMs);
+        barRmsL.update (snap.rmsL,      deltaMs, holdMs);
+        barRmsR.update (snap.rmsR,      deltaMs, holdMs);
     }
-    else
     {
         using namespace y2k::pacing;
         const float prev[numReadRows] = { rdValue[rM], rdValue[rS], rdValue[rI], rdValue[rTp], rdValue[rRms] };
@@ -332,10 +334,6 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     // 成就：响度达标的判定在 AnalyserHub::dispatch()（fanout 之前统一判一次）。
     //   ⚠️ 这里不要再调用，否则会重复累计。
-
-    // v2.9.2：读数类模块 30Hz 重绘（数据每帧更新，仅重绘分频）
-    if ((frame.tickCount & 1ull) != 0)
-        return;
 
     if (! isThemeExclusive() && style == Style::ledBars)
     {

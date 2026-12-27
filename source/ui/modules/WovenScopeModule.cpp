@@ -1,3 +1,4 @@
+#include "source/ui/modules/HistoryClock.h"
 #include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/ExclusiveWeave.h"
 #include "source/ui/modules/WovenScopeModule.h"
@@ -1502,7 +1503,7 @@ int WovenScopeModule::columnBudgetForDt (float dtSec) const
     return juce::jlimit (1, 32, budget);
 }
 
-void WovenScopeModule::pushHistorySample (float l, float r)
+void WovenScopeModule::pushHistorySample (float l, float r, float step)
 {
     const float mono = 0.5f * (l + r);
     const float hi   = juce::jmax (mono, juce::jmax (l, r));
@@ -1520,7 +1521,7 @@ void WovenScopeModule::pushHistorySample (float l, float r)
     accSumSq += 0.5f * (l * l + r * r);
     ++accCount;
 
-    samplesUntilNextColumn -= 1.0f;
+    samplesUntilNextColumn -= step;
     while (samplesUntilNextColumn <= 0.0f)
     {
         HistoryColumn col;
@@ -1561,10 +1562,7 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     if (! frame.has (AnalyserHub::Kind::Oscilloscope))
         return;
 
-    const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    float dtSec = (lastFrameTimeMs > 0.0) ? (float) ((nowMs - lastFrameTimeMs) * 0.001) : (1.0f / 60.0f);
-    dtSec = juce::jlimit (0.001f, 0.10f, dtSec);
-    lastFrameTimeMs = nowMs;
+    float dtSec = std::isfinite (frame.dtSec) ? juce::jlimit (.001f, .1f, frame.dtSec) : 1.f / 60.f;
 
     const double srNow = hub.getSampleRate();
     if (srNow > 0.0 && std::abs (srNow - cachedSampleRate) > 0.5)
@@ -1605,6 +1603,7 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     }
 
     int fresh = 0;
+    std::uint64_t elapsedSamples = 0;
     if (! oscTotalValid || total < lastOscTotal)
     {
         lastOscTotal  = total;
@@ -1613,18 +1612,19 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     }
     else
     {
-        const std::uint64_t diff = total - lastOscTotal;
+        elapsedSamples = total - lastOscTotal;
         lastOscTotal = total;
-        fresh = (int) std::min<std::uint64_t> (diff, (std::uint64_t) winLen);
+        fresh = (int) std::min<std::uint64_t> (elapsedSamples, (std::uint64_t) winLen);
     }
 
     if (isThemeExclusive() && fresh > 0)
-        dtSec = motionDt_ = juce::jlimit (.001f, .1f, (float) (fresh / cachedSampleRate));
+        dtSec = motionDt_ = juce::jlimit (.001f, .1f, (float) (elapsedSamples / cachedSampleRate));
 
     float framePeak = 0.0f;
     if (fresh > 0)
     {
         const int startIdx = winLen - fresh;
+        const float step = y2k::history::sampleStep (elapsedSamples, fresh, cachedSampleRate);
         const bool needSync = (syncMode == SyncMode::pitch)
                               || layers[0].mode == LayerMode::cycle
                               || layers[1].mode == LayerMode::cycle
@@ -1657,7 +1657,7 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
             if (pk > framePeak)
                 framePeak = pk;
 
-            pushHistorySample (l, r);
+            pushHistorySample (l, r, step);
         }
 
         // Power per channel avoids cancellation of out-of-phase stereo.

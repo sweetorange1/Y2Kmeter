@@ -349,6 +349,11 @@ void GlDirectModuleBase::publishGlSnapshot (std::shared_ptr<VertexStream> snap)
     }
 
     const juce::SpinLock::ScopedLockType sl (glSnapshotLock);
+    // The compositor may skip any number of published frames. Carry the
+    // reset forward instead of losing it with a discarded one-shot snapshot.
+    if (snap != nullptr && snap->trailFbo)
+        snap->trailResetVersion = snap->trailClear || glSnapshot == nullptr || ! glSnapshot->trailFbo
+                                    ? snap->version : glSnapshot->trailResetVersion;
     glSnapshot = std::move (snap);
 
     // 同步记录已消费的外观/字体代次：派生类在 themeSubToken 中已同步调用 buildGlSnapshot() 时，

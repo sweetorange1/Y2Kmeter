@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "source/ui/modules/ScatterAutoGain.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/palette/ModulePalette.h"
@@ -98,14 +99,11 @@ private:
     // ---- 自动缩放（参考 OscilloscopeModule 的 X-Y / Lissajous）----
     //   · 逐帧累积 max(|L|,|R|) 的峰值，每 1 s 结算一次增益
     //   · gain = kAutoGainTarget / 周期峰值，限幅 [0.1, 10]，10% 死区防抖
-    void updateAutoGain (const float* left, const float* right, int numSamples);
 
     static constexpr float kAutoGainTarget   = 0.90f;   // 峰值落点（占半径比例）
-    static constexpr float kAutoGainDeadZone = 0.10f;   // 波动小于 10% 不重算
 
+    y2k::meter::ScatterAutoGain zoom;
     float  autoGainFactor           = 1.0f;   // 当前增益 [0.1, 10]
-    float  periodicMaxAccum         = 0.0f;   // 本周期内累积的峰值
-    double lastPeriodicGainUpdateMs = 0.0;    // 上次周期性结算时间戳（ms）
 
     // 悬停十字辅助线 + 读数框（反馈 #10）
     void drawHoverRuler (juce::Graphics& g, juce::Rectangle<int> canvas);
