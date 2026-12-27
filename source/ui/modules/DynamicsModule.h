@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -139,7 +140,8 @@ private:
     ReadoutStyle readoutStyle = ReadoutStyle::bigDigits;
     std::unique_ptr<BandState> bands;
     int bandSpan = 4;
-    float bandFloor = -60.f, bandLowHz = 200.f, bandHighHz = 2000.f;
+    std::array<float,3> bandFloors { -60.f, -60.f, -60.f };
+    float bandLowHz = 200.f, bandHighHz = 2000.f;
     bool bandSlow = true, bandGrid = true;
     y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme;
     float histSpanSec = 1.0f;     // 默认 1 s = 旧 Dynamics 的实际窗口（120 格 × 1/120 s）

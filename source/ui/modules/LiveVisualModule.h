@@ -27,6 +27,8 @@ public:
 protected:
     const Drive& drive() const noexcept { return current; }
     virtual void advanceVisual (float) {}
+    // Mouse-driven motion can outlast audio. Let it settle on the same frame clock.
+    virtual bool wantsIdleFrames() const noexcept { return false; }
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds(); }
 private:
     struct Analysis;

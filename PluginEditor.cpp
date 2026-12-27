@@ -2400,7 +2400,7 @@ static juce::String extraSearchAliasesForModule (ModuleType t)
         case ModuleType::liquidChrome:
             return juce::String::fromUTF8 ("liquid chrome mercury 液态铬 水银 金属");
         case ModuleType::stereoSpeakers:
-            return juce::String::fromUTF8 ("stereo speakers bass 双音箱 低音 喇叭");
+            return juce::String::fromUTF8 ("stereo speakers bass 双音箱 音箱 低音 喇叭");
         case ModuleType::winampPlayer:
             return juce::String::fromUTF8 ("winamp player mp3 radio skin \xe6\x92\xad\xe6\x94\xbe\xe5\x99\xa8 \xe5\x90\xac\xe6\xad\x8c \xe7\x94\xb5\xe5\x8f\xb0");
         case ModuleType::trackCard:

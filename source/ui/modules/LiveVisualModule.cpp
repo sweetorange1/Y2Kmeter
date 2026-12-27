@@ -75,9 +75,18 @@ struct LiveVisualModule::Analysis
         const int count = juce::jlimit (256, capacity, juce::roundToInt (sr * .054));
         position = hub.getStereoHistorySnapshot (l.data(), r.data(), count);
         if (position == 0) return false;
-        split.split (l.data(), r.data(), count, ll.data(), lr.data(), ml.data(), mr.data(), hl.data(), hr.data());
         const int window = count * 7 / 9;
         auto level = [count] (const auto& s, int n) { return rms (s.data() + count - n, n); };
+        const float a = level (l, window), b = level (r, window);
+        // Loopback and some hosts keep pushing silence. The windowed splitter
+        // has no history to flush, so leave it asleep during silent gestures.
+        if (energy (std::max (a, b), .065f) <= .0001f)
+        {
+            left = right = {};
+            pan = 0;
+            return false;
+        }
+        split.split (l.data(), r.data(), count, ll.data(), lr.data(), ml.data(), mr.data(), hl.data(), hr.data());
         auto band = [&] (const auto& lo, const auto& mid, const auto& hi, float amplitude)
         {
             Channel e;
@@ -89,7 +98,6 @@ struct LiveVisualModule::Analysis
             e.wave = std::isfinite (v) ? std::tanh (4.0f * v) : 0.0f;
             return e;
         };
-        const float a = level (l, window), b = level (r, window);
         left = band (ll, ml, hl, a);
         right = band (lr, mr, hr, b);
         pan = (b - a) / (a + b + .001f);
@@ -121,7 +129,15 @@ void LiveVisualModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float dt = std::isfinite (frame.dtSec) ? std::clamp (frame.dtSec, .001f, .10f) : 1.0f / 60;
     const bool fresh = frame.has (AnalyserHub::Kind::Spectrum) && a.measure (source, dt);
     const bool audible = fresh && std::max (a.left.level, a.right.level) > .0001f;
-    if (! audible && a.idle >= 2.0f) return;
+    if (! audible && a.idle >= 2.0f)
+    {
+        if (wantsIdleFrames())
+        {
+            advanceVisual (dt);
+            repaintFrameContent();
+        }
+        return;
+    }
     a.idle = audible ? 0.0f : a.idle + dt;
     update (current.left, audible ? a.left : Channel {}, dt);
     update (current.right, audible ? a.right : Channel {}, dt);

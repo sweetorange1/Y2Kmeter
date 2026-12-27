@@ -94,6 +94,99 @@ void continuity()
     for (int i=1;i<=18;++i) m.ingest(x.data(),nullptr,rate,(i+1)*rate,i+1.);
     require (m.at(201).fast[1]==m.silence && m.at(m.size()-3200).fast[1]>-20.f,"bounded ring");
 }
+void pixelGrid()
+{
+    constexpr int left = 93;
+    for (float scale : {.5f,.75f,1.f,1.1f,1.25f,1.5f,1.75f,2.f,2.25f,3.f,4.f})
+        for (int width : {5,101,227,980,1753})
+        {
+            const y2k::bands::BarGrid grid (left,width,scale);
+            const auto pixelWidth = grid.barWidth()*scale;
+            const auto pitch = (grid.xAt(1)-grid.xAt(0))*scale;
+            require (grid.count>=1 && pixelWidth>=.9999f && pitch>pixelWidth+.999f,"fixed positive bar and gap");
+            require (grid.xAt(0)>=left-.001f && grid.xAt(grid.count-1)+grid.barWidth()<=left+width+.001f,
+                     "columns stay inside the viewport");
+            bool aligned = true;
+            for (int i=0;i<grid.count;++i)
+            {
+                const float x = grid.xAt(i)*scale;
+                aligned &= std::abs (x-std::round(x))<.001f && std::abs (x+pixelWidth-std::round(x+pixelWidth))<.001f;
+                aligned &= std::abs ((grid.xAt(i+1)-grid.xAt(i))*scale-pitch)<.001f;
+            }
+            require (aligned,"constant integer device-pixel pitch and edges");
+        }
+}
+double energy (float db)
+{
+    return db<=BandDynamics::silence ? 0. : std::pow (10.,db*.1);
+}
+void projection()
+{
+    constexpr int rate = 48000;
+    constexpr int ticks = BandDynamics::historyHz;
+    BandDynamics m;
+    m.prepare (rate,200,2000);
+    const auto tonal = tone (rate,800.);
+    m.ingest (tonal.data(),nullptr,rate,rate,1.);
+    m.ingest (tonal.data(),nullptr,rate,rate*2,2.);
+    std::vector<BandDynamics::Reading> out (1001);
+    const auto ref = m.latest();
+    for (int frame=1;frame<=13;++frame)
+    {
+        const int end = rate*2+67*frame;
+        m.ingest (tonal.data()+67*(frame-1),nullptr,67,end,end/(double)rate);
+        m.project (out.data(),(int)out.size(),ticks);
+        bool stable = true;
+        for (const auto& value : out)
+            for (size_t k=0;k<3;++k)
+                stable &= std::abs(value.fast[k]-ref.fast[k])<.001f && std::abs(value.slow[k]-ref.slow[k])<.001f;
+        require (stable,"steady tone stays constant on every sub-tick and column");
+    }
+
+    // Keep one transient well away from both boundaries, then advance the audio
+    // by less than one history tick. No column split may gain or lose power.
+    m.prepare (rate,200,2000);
+    std::vector<float> pulse (rate,0.f);
+    pulse[rate/4]=1.f;
+    m.ingest (pulse.data(),nullptr,rate,rate,1.);
+    double power=0., slowPower=0., moment=0.;
+    for (int i=0;i<ticks;++i)
+    {
+        const auto point = m.at(i);
+        const auto p = energy (point.fast[2]);
+        power += p;
+        slowPower += energy (point.slow[2]);
+        moment += p*(i+.5);
+    }
+    require (power>0. && slowPower>0.,"impulse energy recorded");
+    for (int frame=1;frame<=13;++frame)
+    {
+        const int end = rate+67*frame;
+        m.ingest (pulse.data(),nullptr,67,end,end/(double)rate);
+        for (int count : {1,19,137,200,1001})
+        {
+            m.project (out.data(),count,ticks);
+            const auto width = ticks/(double)count;
+            double sum=0., slowSum=0., projectedMoment=0.;
+            for (int i=0;i<count;++i)
+            {
+                const auto p = energy (out[(size_t)i].fast[2])*width;
+                sum += p;
+                slowSum += energy (out[(size_t)i].slow[2])*width;
+                projectedMoment += p*(i+.5)*width;
+            }
+            nearValue ((float)(sum/power),1.,.00001,"integrated fast energy invariant with zoom and phase");
+            nearValue ((float)(slowSum/slowPower),1.,.00001,"integrated slow energy invariant with zoom and phase");
+            if (count==ticks)
+                nearValue ((float)(projectedMoment/sum),moment/power-67.*frame*ticks/rate,.0001,"sub-tick sample clock");
+        }
+    }
+    m.ingest (nullptr,nullptr,0,rate+13*67,2.);
+    m.project (out.data(),(int)out.size(),ticks);
+    require (std::all_of (out.begin(),out.end(),[] (const auto& v) {
+        return v.fast[2]==BandDynamics::silence && v.slow[2]==BandDynamics::silence;
+    }),"stopped projection clears every bar and line");
+}
 }
 int main()
 {
@@ -109,6 +202,8 @@ int main()
             measure(sr,100,0,100,3500);
         }
         continuity();
+        pixelGrid();
+        projection();
         std::cout << checks << " band dynamics checks passed\n";
         return 0;
     }

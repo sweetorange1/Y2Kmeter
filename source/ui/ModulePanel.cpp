@@ -641,7 +641,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::winampPlayer:      return "Winamp Player";
         case ModuleType::trackCard:         return "Track Card";
         case ModuleType::liquidChrome:      return "Liquid Chrome";
-        case ModuleType::stereoSpeakers:    return "Stereo Speakers";
+        case ModuleType::stereoSpeakers:    return "Speakers";
 
         default:                            return "Module";
 

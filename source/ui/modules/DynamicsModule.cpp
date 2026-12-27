@@ -10,9 +10,16 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/BandDynamics.h"
 
+namespace
+{
+constexpr const char* bandFloorIds[] = { "bandLowFloor", "bandMidFloor", "bandHighFloor" };
+constexpr const char* bandFloorLabels[] = { "Low band floor", "Mid band floor", "High band floor" };
+}
+
 struct DynamicsModule::BandState
 {
     y2k::bands::BandDynamics meter;
+    std::vector<y2k::bands::BandDynamics::Reading> columns;
     std::array<float,AnalyserHub::stereoHistoryBufferSize> left {}, right {};
     juce::Rectangle<int> plot;
     double lastPaint = -1.;
@@ -88,10 +95,14 @@ juce::ValueTree DynamicsModule::saveModuleSpecificState() const
     s.setProperty ("itemCrest",   items.crest,   nullptr);
     s.setProperty ("itemHist",    items.hist,    nullptr);
     s.setProperty ("style",       (int) readoutStyle, nullptr);
-    if (bands || bandSpan != 4 || bandFloor != -60.f || bandLowHz != 200.f || bandHighHz != 2000.f || !bandSlow || !bandGrid)
+    const bool customFloor = std::any_of (bandFloors.begin(),bandFloors.end(),[] (float v) { return v != -60.f; });
+    if (bands || bandSpan != 4 || customFloor || bandLowHz != 200.f || bandHighHz != 2000.f || !bandSlow || !bandGrid)
     {
         s.setProperty ("bandSpan", bandSpan, nullptr);
-        s.setProperty ("bandFloor", (double)bandFloor, nullptr);
+        // Older builds can only show one floor. Use the low row for that fallback.
+        s.setProperty ("bandFloor", (double)bandFloors[0], nullptr);
+        for (size_t k=0;k<bandFloors.size();++k)
+            s.setProperty (bandFloorIds[k], (double)bandFloors[k], nullptr);
         s.setProperty ("bandLowHz", (double)bandLowHz, nullptr);
         s.setProperty ("bandHighHz", (double)bandHighHz, nullptr);
         s.setProperty ("bandSlow", bandSlow, nullptr);
@@ -136,7 +147,10 @@ void DynamicsModule::restoreModuleSpecificState (const juce::ValueTree& state)
     };
     const auto prevLow = bandLowHz, prevHigh = bandHighHz;
     bandSpan = juce::roundToInt (readBand ("bandSpan",(float)bandSpan,1.f,16.f));
-    bandFloor = readBand ("bandFloor",bandFloor,-96.f,-24.f);
+    if (state.hasProperty ("bandFloor"))
+        bandFloors.fill (readBand ("bandFloor",-60.f,-96.f,-24.f));
+    for (size_t k=0;k<bandFloors.size();++k)
+        bandFloors[k] = readBand (bandFloorIds[k],bandFloors[k],-96.f,-24.f);
     bandLowHz = readBand ("bandLowHz",bandLowHz,60.f,500.f);
     bandHighHz = readBand ("bandHighHz",bandHighHz,1000.f,8000.f);
     getB ("bandSlow",bandSlow);
@@ -178,8 +192,9 @@ void DynamicsModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Style"));
     out.push_back (ParamDef::slider ("bandSpan", "History span", 1., 16., 1., " s",
         "Time shown across all three bands.").in ("Band energy").when (threeBands));
-    out.push_back (ParamDef::slider ("bandFloor", "Meter floor", -96., -24., 3., " dB",
-        "Hide bars below this level without changing the RMS measurements.").in ("Band energy").when (threeBands));
+    for (size_t k=0;k<bandFloors.size();++k)
+        out.push_back (ParamDef::slider (bandFloorIds[k], bandFloorLabels[k], -96., -24., 3., " dB",
+            "Hide bars below this level without changing the RMS measurements.").in ("Band energy").when (threeBands));
     out.push_back (ParamDef::slider ("bandLowHz", "Low / mid split", 60., 500., 5., " Hz",
         "The low band uses a 50 ms RMS window. Mid and high use 20 ms.").in ("Band energy").when (threeBands));
     out.push_back (ParamDef::slider ("bandHighHz", "Mid / high split", 1000., 8000., 50., " Hz",
@@ -224,7 +239,9 @@ void DynamicsModule::buildParamDefs (std::vector<ParamDef>& out) const
 double DynamicsModule::getParamValue (const juce::String& id) const
 {
     if (id == "bandSpan") return bandSpan;
-    if (id == "bandFloor") return bandFloor;
+    if (id == "bandFloor") return bandFloors[0];
+    for (size_t k=0;k<bandFloors.size();++k)
+        if (id == bandFloorIds[k]) return bandFloors[k];
     if (id == "bandLowHz") return bandLowHz;
     if (id == "bandHighHz") return bandHighHz;
     if (id == "bandSlow") return bandSlow ? 1. : 0.;
@@ -258,7 +275,7 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     if (id.startsWith ("band"))
     {
         if (id == "bandSpan") bandSpan = juce::roundToInt (juce::jlimit (1.,16.,v));
-        else if (id == "bandFloor") bandFloor = (float)juce::jlimit (-96.,-24.,v);
+        else if (id == "bandFloor") bandFloors.fill ((float)juce::jlimit (-96.,-24.,v));
         else if (id == "bandSlow") bandSlow = on;
         else if (id == "bandGrid") bandGrid = on;
         else if (id == "bandLowHz" || id == "bandHighHz")
@@ -266,6 +283,11 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
             if (id == "bandLowHz") bandLowHz = (float)juce::jlimit (60.,500.,v);
             else bandHighHz = (float)juce::jlimit (1000.,8000.,v);
             if (bands) resetBands();
+        }
+        else
+        {
+            for (size_t k=0;k<bandFloors.size();++k)
+                if (id == bandFloorIds[k]) bandFloors[k] = (float)juce::jlimit (-96.,-24.,v);
         }
         repaint();
         return;
@@ -1028,11 +1050,12 @@ void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
                                   : meter.size()-1;
     const auto live = meter.latest();
 
-    // Align all three plots to the same sample clock. The absolute column boundaries
-    // stay on that clock so peaks do not hop between bins while scrolling.
-    const int columns = std::clamp (plot.getWidth()/2,1,ticks);
-    const double step = ticks/(double)columns;
-    const auto start = (int64_t)std::floor (first/step);
+    // The slit pattern stays fixed in device pixels. Scroll only the measured
+    // power through it, on exactly the same time axis for all three rows.
+    const y2k::bands::BarGrid grid (plot.getX(),plot.getWidth(),g.getInternalContext().getPhysicalPixelScaleFactor());
+    auto& columns = bands->columns;
+    columns.resize ((size_t)grid.count);
+    meter.project (columns.data(),grid.count,ticks);
     const int divisions = std::min (bandSpan,plot.getWidth()>=620 ? 8 : plot.getWidth()>=245 ? 4 : plot.getWidth()>=140 ? 2 : 1);
     if (bandGrid && !key)
     {
@@ -1113,32 +1136,29 @@ void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
             const auto y = (float)(row.getBottom()-1);
             PinkXP::Craft::drawGridLine (g,(float)row.getX(),y,(float)row.getRight(),y,true,ink);
         }
+        const float bandFloor = bandFloors[k];
         const auto height = [&] (float db)
         {
             return juce::jlimit (0.f,1.f,1.f-db/bandFloor)*row.getHeight();
         };
-        juce::RectangleList<int> bars;
+        juce::RectangleList<float> bars;
         juce::Path line;
         bool started = false;
-        for (int j=0;j<=columns;++j)
+        for (int j=0;j<grid.count;++j)
         {
-            const int64_t lo = std::max<int64_t> (std::max<int64_t>(0,first), (int64_t)std::llround ((start+j)*step));
-            const int64_t hi = std::min<int64_t> (meter.size(), (int64_t)std::llround ((start+j+1)*step));
-            if (lo>=hi) continue;
-            float db = Meter::silence;
-            for (auto t=lo;t<hi;++t) db = std::max (db,meter.at(t).fast[k]);
-            const int x0 = row.getX()+juce::roundToInt ((lo-first)*(double)row.getWidth()/ticks);
-            const int x1 = row.getX()+juce::roundToInt ((hi-first)*(double)row.getWidth()/ticks);
+            const auto& point = columns[(size_t)j];
+            const auto db = point.fast[k];
+            const float x0 = grid.xAt (j);
             if (db>bandFloor)
             {
-                const int h = std::max (1,juce::roundToInt (height (db)));
-                bars.addWithoutMerging (R(x0,row.getBottom()-h,std::max (1,x1-x0-1),h));
+                const float h = height (db);
+                bars.addWithoutMerging (juce::Rectangle<float> (x0,row.getBottom()-h,grid.barWidth(),h));
             }
             if (bandSlow)
             {
-                const float slow = meter.at(hi-1).slow[k];
+                const float slow = point.slow[k];
                 if (slow<=bandFloor) { started=false; continue; }
-                const auto x = (x0+x1-1)*.5f;
+                const auto x = x0+.5f*grid.barWidth();
                 const auto y = row.getBottom()-height(slow);
                 if (!started) line.startNewSubPath (x,y);
                 else line.lineTo (x,y);

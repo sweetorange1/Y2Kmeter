@@ -12,13 +12,19 @@ public:
     void buildParamDefs (std::vector<ParamDef>&) const override;
     double getParamValue (const juce::String&) const override;
     void setParamValue (const juce::String&, double) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void onToyInteractionEnabledChanged (bool) override;
 
 protected:
+    bool wantsIdleFrames() const noexcept override;
     void advanceVisual (float dt) override;
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;
 
 private:
     struct Scene;
+    juce::Point<float> surfacePoint (juce::Point<float>) const;
     std::unique_ptr<Scene> scene;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LiquidChromeModule)
 };

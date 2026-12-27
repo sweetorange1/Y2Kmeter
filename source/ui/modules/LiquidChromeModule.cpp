@@ -37,6 +37,7 @@ constexpr Stop lights[] {
 struct Material
 {
     std::array<RGB, 1025> ramp {};
+    std::array<RGB, 256> film {};
     RGB sky { 8,5,21 }, haze { 25,7,40 }, rim { 141,197,244 };
     RGB neon { 250,88,190 }, white { 255,247,255 };
     float rimPower = 1, sheen = 1;
@@ -55,6 +56,12 @@ struct Material
         sky = colour ({ 8,5,21 }); haze = colour ({ 25,7,40 });
         white = colour ({ 255,247,255 }); rim = colour ({ 141,197,244 });
         neon = colour ({ 250,88,190 });
+        for (int i=0; i<256; ++i)
+        {
+            const float a = tau*i/256.f;
+            film[(size_t)i] = colour ({ 154+100*std::cos(a),154+100*std::cos(a-2.0944f),
+                                        154+100*std::cos(a+2.0944f) });
+        }
     }
 };
 
@@ -63,6 +70,7 @@ struct Material
 struct Motion
 {
     float pressure = 0, velocity = 0, reach = 0, sparkle = 0, pan = 0, phase = 0, level = 0;
+    float left = 0, right = 0;
     bool tick (float dt, float low, float mid, float high, float hit, float balance, float energy,
                float speed, float damping)
     {
@@ -92,26 +100,84 @@ struct Motion
     }
 };
 
+// Interaction is expressed in the same coordinates as the liquid. The
+// handle follows the pointer quickly, and a separate spring restores rest.
+// No state from the pointer is written to a preset or to the audio path.
+struct Gesture
+{
+    float x = 0, y = 0, downX = 0, downY = 0;
+    float dx = 0, dy = 0, vx = 0, vy = 0, targetX = 0, targetY = 0;
+    float waveAge = 1, waveAmount = 0, releaseTime = 0;
+    bool held = false;
+    bool active() const noexcept { return held || waveAge < 1 || dx != 0 || dy != 0 || vx != 0 || vy != 0; }
+    void drag (float px, float py, float strength) noexcept
+    {
+        targetX = (px-downX)*strength;
+        targetY = (py-downY)*strength;
+        const float distance = std::sqrt (targetX*targetX + targetY*targetY);
+        const float scale = 1.24f/std::max (1.24f,distance);
+        targetX *= scale; targetY *= scale;
+    }
+    void release() noexcept
+    {
+        held = false; targetX = targetY = releaseTime = 0;
+    }
+    bool tick (float dt, float damping) noexcept
+    {
+        if (! active()) return false;
+        const bool ripple = waveAge < 1;
+        waveAge = std::min (1.f,waveAge+dt*1.14f);
+        const float beforeX = dx, beforeY = dy;
+        const int steps = std::max (1,(int) std::ceil (dt * 150));
+        const float h = dt/steps;
+        const float k = held ? 51.f : 16.f;
+        const float z = held ? .86f : std::clamp (damping*.83f,.34f,.87f);
+        for (int i=0; i<steps; ++i)
+        {
+            vx += ((targetX-dx)*k*k-2*z*k*vx)*h;
+            vy += ((targetY-dy)*k*k-2*z*k*vy)*h;
+            dx += h*vx; dy += h*vy;
+        }
+        if (! held) releaseTime += dt;
+        if (std::abs (dx-targetX)+std::abs (dy-targetY)+std::abs (vx)+std::abs (vy) < .001f
+            || (! held && releaseTime >= 1.5f))
+        {
+            dx = targetX; dy = targetY; vx = vy = 0;
+        }
+        return ripple || beforeX != dx || beforeY != dy;
+    }
+};
+
 struct Sphere { float x, y, rx, ry, radius; };
+constexpr int maxStamps = 64; // core + 40 orbit beads + 7 satellites + 13 thread stamps
 struct Shape
 {
-    std::array<Sphere,12> balls {};
-    int count = 0;
+    std::array<Sphere,maxStamps> balls {};
+    int count = 0, dropsUsed = 0, firstDrop = 0, hero = 0;
+    int ringStart = -1, ringEnd = -1;
+    float tilt = 0;
+    bool rotated = false;
     float scale = 1, mx = 0, my = 0;
-    void layout (int w, int h, const Motion& m, int drops, float zoom, float stretch)
+    void layout (int w, int h, const Motion& m, int drops, float zoom, float stretch,
+                 int mode = 0, int petals = 6, float angle = -.30f)
     {
-        const bool vertical = h > w*1.18f;
+        const bool vertical = mode != 4 && h > w*1.18f;
+        rotated = vertical;
         const float ratio = vertical ? (float)h/w : (float)w/h;
         const float narrow = sat ((1.95f-ratio)*1.18f);
-        const float major = (drops > 0 ? 1.69f : 1.37f) - narrow*(drops > 0 ? .22f : .16f);
-        const float minor = .91f + .04f*narrow;
+        const float majorRadii[] { (drops > 0 ? 1.69f : 1.37f) - narrow*(drops > 0 ? .22f : .16f),
+                                  1.22f,1.07f,.96f,.78f,1.23f };
+        const float minorRadii[] { .91f+.04f*narrow, .865f, .91f, .91f, .90f, .81f };
+        const float major = majorRadii[mode], minor = minorRadii[mode];
         scale = zoom*.5f * std::min ((vertical ? h : w)/major, (vertical ? w : h)/minor);
         mx = w*.5f + .043f*m.pan*scale;
         my = h*.5f;
-        count = 0;
+        count = hero = 0;
+        dropsUsed = drops;
+        ringStart = ringEnd = -1;
         auto add = [&] (float x, float y, float radius, float sx = 1, float sy = 1)
         {
-            x *= 1-.125f*narrow;
+            if (mode == 0) x *= 1-.125f*narrow;
             balls[(size_t) count++] = vertical ? Sphere { -y,x,radius*sy,radius*sx,radius }
                                                : Sphere { x,y,radius*sx,radius*sy,radius };
         };
@@ -120,6 +186,96 @@ struct Shape
         const float sway = std::sin (t)*drift;
         const float shift = .082f*sway;
         const float spread = stretch*(.14f*b+.14f*a);
+        if (mode != 0)
+        {
+            const float breath = .035f*drift*std::cos (t*2);
+            if (mode == 1)
+            {
+                // The two ends respond to the original channels independently.
+                const float gap = .49f + .19f*spread - .059f*b;
+                const float lr = .454f+.064f*m.left, rr = .454f+.064f*m.right;
+                add (-gap,-.17f+shift,lr,1+.13f*b,1-.095f*b);
+                add ( gap, .17f-shift,rr,1+.13f*b,1-.095f*b);
+                hero = m.left >= m.right ? 0 : 1;
+            }
+            else if (mode == 2)
+            {
+                // A closed, undulating annulus with an open centre.
+                tilt = std::tan (angle)+.048f*sway;
+                for (int j=0; j<12; ++j)
+                {
+                    const float p = tau*j/12.f + t*.5f;
+                    const float r = .542f+.068f*spread+.026f*a*std::sin (p*3+t);
+                    const float size = .202f+.019f*b+.016f*drift*std::sin (p*2-t);
+                    const float x = r*1.22f*std::cos(p);
+                    add (x,r*(.96f-.09f*b)*std::sin(p)+tilt*x,size);
+                    if (balls[(size_t)j].y < balls[(size_t)hero].y) hero = j;
+                }
+            }
+            else if (mode == 3)
+            {
+                add (0,0,.412f+.034f*b,1+.11f*b,1-.12f*b);
+                for (int j=0; j<petals; ++j)
+                {
+                    const float p = tau*j/petals + t*.25f;
+                    const float r = .491f + .12f*spread + .023f*drift*std::cos (p*2-t);
+                    const float size = .288f - .014f*(petals-6) + .014f*b;
+                    add (r*std::cos(p),r*std::sin(p),size);
+                }
+            }
+            else if (mode == 4)
+            {
+                // Offset phases give a vertical exchange of volume. The
+                // droplets return to a stable asymmetric stack in silence.
+                const float lift = std::sin (t*1.35f)*(.10f*drift+.09f*a*stretch);
+                add (.065f+.105f*sway,-.053f+.36f*lift,.403f+.044f*b,1+.12f*b,1-.09f*b);
+                add (-.269f+.084f*sway, .441f-std::max (0.f,lift)-.072f*b,.302f-breath);
+                add (.09f-.15f*sway,-.552f-std::min (0.f,lift)+.057f*b,.206f+breath);
+                hero = 2;
+            }
+            else
+            {
+                // Keep the globe and orbital belt in separate depth layers.
+                add (0,0,.501f+.034f*b,1+.13f*b,1-.11f*b);
+                tilt = std::tan (angle)+.043f*sway;
+                ringStart = count;
+                for (int j=0; j<40; ++j)
+                {
+                    const float p = tau*j/40.f+t*.45f;
+                    const float x = (.973f+.106f*spread)*std::cos(p);
+                    const float y = (.17f+.025f*a)*std::sin(p) + tilt*x;
+                    add (x,y,.070f+.008f*b+.004f*m.sparkle*std::cos (p*4));
+                }
+                ringEnd = count;
+            }
+            firstDrop = count;
+            // Keep the decorative drops in negative space. Their excursions
+            // contract in a compact panel, independent of the selected zoom.
+            const float spanX = std::min (1.31f,.5f*(vertical ? h : w)/scale-.08f);
+            const float spanY = std::min (.84f,.5f*(vertical ? w : h)/scale-.08f);
+            constexpr float dropX[] { -.92f, .93f, -.64f, .63f, -.99f, .98f, .29f };
+            constexpr float dropY[] { .62f, -.67f, -.88f, .82f, .04f, .12f, -.96f };
+            for (int j=0; j<drops; ++j)
+            {
+                const auto p = t*.4f + j*2.39996f;
+                const float sign = j%2==0 ? -1.f : 1.f;
+                float x = spanX*(dropX[j]+.048f*drift*std::sin(p));
+                float y = spanY*(dropY[j]+.095f*drift*std::cos(p));
+                float r = .035f+.012f*std::cos(p*3);
+                if (mode == 1 && j<2) { x = sign*.185f+shift; y = -sign*(.561f+breath); r = j==0 ? .095f : .115f; }
+                if (mode == 4) x *= .78f;
+                if (mode == 4 && j<2) { x = -sign*.50f+shift; y = -sign*.32f+.16f*sway; r = j==0 ? .124f : .094f; }
+                if (mode == 5 && j==0)
+                {
+                    const float orbit = t*.55f-.56f;
+                    x = .972f*std::cos(orbit); y = tilt*x+.165f*std::sin(orbit);
+                    r = .139f+.026f*a;
+                    ringEnd = count+1;
+                }
+                add (x,y,r);
+            }
+            return;
+        }
         // The first lobe broadens under transient pressure. Lobes 1..4 fuse
         // with the body via the same smooth field as the small satellites.
         add (.02f*sway,.02f-.043f*b,.624f,1+.17f*b,1-.20f*b);
@@ -127,6 +283,8 @@ struct Shape
         add (.47f+1.12f*spread,.15f-shift,.43f*(1-.06f*drift*std::sin (2*t)));
         add (.17f-.115f*sway,-.43f-.144f*a+.026f*b,.24f);
         add (-.28f+.104f*sway,.36f+.13f*a+.036f*b,.254f);
+        firstDrop = count;
+        hero = 3;
         auto satellite = [&] (float x,float y,float r, float offset)
         {
             if (count >= 5+drops) return;
@@ -140,6 +298,31 @@ struct Shape
         satellite (.88f,.63f,.078f, 3);
         satellite (-.85f,-.62f,.046f, 5);
         satellite (-1.44f,.06f,.035f, 2.3f);
+    }
+
+    void pull (const Gesture& g)
+    {
+        const float distance = std::sqrt (g.dx*g.dx+g.dy*g.dy);
+        if (distance < .001f) return;
+        for (int j=0; j<count; ++j)
+        {
+            auto& s = balls[(size_t)j];
+            const float x = s.x-g.x, y = s.y-g.y;
+            const float weight = std::exp (-3.4f*(x*x+y*y)) * (.65f-.65f*s.radius);
+            s.x += weight*g.dx; s.y += weight*g.dy;
+            s.rx *= 1+.21f*weight*std::abs (g.dx);
+            s.ry *= 1+.21f*weight*std::abs (g.dy);
+        }
+        // A tapered filament connects the moving bead to the nearest lobe.
+        // Its radius collapses continuously while the handle springs back.
+        const float amount = sat (distance*5.5f);
+        const int n = std::clamp ((int) std::ceil (distance*10),2,12);
+        for (int j=0; j<=n && count < maxStamps; ++j)
+        {
+            const float u = j/(float)n;
+            const float r = (.071f+.055f*(1-u)*(1-u)+.068f*u*u*u*u)*amount;
+            balls[(size_t)count++] = { g.x+u*g.dx,g.y+u*g.dy,r,r,r };
+        }
     }
 };
 
@@ -193,8 +376,8 @@ struct Stamp
 
 struct Raster
 {
-    std::array<Stamp,12> stamps;
-    std::vector<Accum> accum;
+    std::array<Stamp,maxStamps> stamps;
+    std::vector<Accum> accum, belt;
     std::array<float,4097> logScale {};
     std::array<float,4096> sinTable {};
 
@@ -221,10 +404,13 @@ struct Raster
     // from the unnormalised surface gradient, saving one square root.
     template<class Pixel>
     void render (int w, int h, const Shape& shape, const Motion& m, const Material& mat,
-                 bool transparent, float shineAmount, int finish, Pixel write)
+                 bool transparent, float shineAmount, int finish, Pixel write, const Gesture& gesture = {})
     {
         for (int i=0; i<shape.count; ++i) stamps[(size_t)i].prepare (shape,shape.balls[(size_t)i],w,h);
         accum.resize ((size_t)w);
+        const bool planet = shape.ringStart >= 0;
+        if (planet) belt.resize ((size_t)w);
+        const float wave = (1-gesture.waveAge)*gesture.waveAmount;
         const float inv = 1/shape.scale;
         const float refPhase = .75f*m.pressure + .25f*std::sin (m.phase) + .32f*m.sparkle;
         const float tilt = .28f + m.pan*.16f;
@@ -235,15 +421,40 @@ struct Raster
         for (int j=0; j<h; ++j)
         {
             std::fill (accum.begin(), accum.end(), Accum {});
-            for (int i=0; i<shape.count; ++i) stamps[(size_t)i].apply (j,accum.data());
+            if (planet) std::fill (belt.begin(), belt.end(), Accum {});
+            for (int i=0; i<shape.count; ++i)
+            {
+                const bool orbit = i>=shape.ringStart && i<shape.ringEnd;
+                stamps[(size_t)i].apply (j, orbit ? belt.data() : accum.data());
+            }
             const float y = (j+.5f-shape.my)*inv;
             const float ySky = 1-y*y*1.30f;
             for (int i=0; i<w; ++i)
             {
-                const auto& f = accum[(size_t)i];
+                auto f = accum[(size_t)i];
                 const float x = (i+.5f-shape.mx)*inv;
+                if (planet)
+                {
+                    const auto& ring = belt[(size_t)i];
+                    const float depth = shape.rotated ? -x - shape.tilt*y : y - shape.tilt*x;
+                    if ((depth>0 && ring.a>=1) || (f.a<1 && ring.a>f.a)) f = ring;
+                }
                 const RGB bg = mat.sky + mat.haze*std::max (0.f,ySky-x*x*.27f);
                 if (f.a < .4f) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
+                if (wave>0)
+                {
+                    // Perturb the surface normal, not its colour, so the wave
+                    // refracts the actual studio lights of the chosen finish.
+                    const float dx = x-gesture.x, dy = y-gesture.y;
+                    const float radius = std::sqrt (dx*dx+dy*dy+1e-7f);
+                    const float q = radius - (.04f+gesture.waveAge*1.95f);
+                    const float envelope = 1-std::abs(q)*3.f;
+                    if (envelope>0)
+                    {
+                        const float slope = sine (25*q)*wave*envelope*envelope*std::sqrt (f.n*f.a)*.6f/radius;
+                        f.u += slope*dx; f.v += slope*dy;
+                    }
+                }
                 const float normal2 = f.u*f.u + f.v*f.v;
                 const float coverage = sat (.5f + (f.a-1)*edge / std::sqrt (normal2 + 1e-8f));
                 if (coverage <= 0) { write (i,j,bg,transparent ? 0.f : 1.f); continue; }
@@ -255,11 +466,28 @@ struct Raster
                 const float z = 2 * std::sqrt (nz2) * norm;
                 const float X = f.u*z, Y = -f.v*z, Z = nz2*norm*2-1;
                 const float t = Y + tilt*X + cycle*sine (5*X+2*Z+refPhase) + .08f*sine (5*Z-2*Y+tau*.25f);
-                const RGB colour = mat.ramp[(size_t)(1024*sat (.5f+.49f*t)+.5f)];
+                RGB colour = mat.ramp[(size_t)(1024*sat (.5f+.49f*t)+.5f)];
                 const float rim = 1-std::sqrt (nz2*norm);
                 const float hot = pow18 (sat (.43f*X+.79f*Y+.44f*Z));
                 const float strip = pow18 (sat (1-1.6f*std::abs (X-.36f*Y+.35f*Z+.19f))) * sat (Z+.3f);
                 const float sweep = pow18 (sat (1-2.1f*std::abs (X+beam-.28f*Y)));
+                if (finish == 3)
+                {
+                    const float line = pow18 (sat (1-.69f*std::abs (t+.104f)));
+                    colour = colour*.18f + mat.rim*(.075f*hot+.64f*line+.22f*rim);
+                }
+                else if (finish == 4)
+                {
+                    const int phase = (int) (256*(.64f*Z+.19f*X+.25f*Y+.11f*refPhase));
+                    const auto film = mat.film[(size_t)(phase & 255)];
+                    colour = colour*.57f + film*(.28f+.0012f*(colour.r+colour.g+colour.b));
+                }
+                else if (finish == 5)
+                {
+                    const float diffuse = sat (.52f+.18f*Y-.14f*X+.33f*Z);
+                    colour = RGB::mix (mat.rim,mat.white,diffuse)*(.52f+.41f*diffuse)
+                           + colour*.13f + mat.neon*(.18f*rim);
+                }
                 const RGB metal = colour*(.58f+.42f*sat (Z*3+.6f)) + mat.rim*(rim*rim*rim*mat.rimPower)
                                 + mat.white*((hot*hot*hot + strip*.83f)*mat.sheen) + mat.neon*(sweep*highlight);
                 write (i,j, transparent ? metal : RGB::mix (bg,metal,coverage), transparent ? coverage : 1.f);
@@ -289,7 +517,7 @@ static void updateMaterial (Material& m, int finish)
     const bool paired = PinkXP::Craft::hasDistinctAccent2();
     const float rotation = base.getHue() - juce::Colour (0xffec4d85).getHue();
     const float chroma = std::clamp (base.getSaturation()*1.18f+.22f, .20f, 1.f);
-    const float saturation = finish == 1 ? 1.23f : finish == 2 ? .38f : 1.f;
+    const float saturation = finish == 1 ? 1.23f : finish == 2 ? .38f : finish == 3 ? .59f : 1.f;
     const bool glass = style == Style::frostedGlass;
     const bool phosphor = style == Style::crtPhosphor;
     const bool neon = style == Style::neonTube;
@@ -308,7 +536,7 @@ static void updateMaterial (Material& m, int finish)
             return rgb (hue.interpolatedWith (juce::Colours::white,sat ((light-.70f)*2.9f))) * light;
         }
         auto hue = ref.withRotatedHue (rotation).withSaturation (sat (ref.getSaturation()*vivid));
-        if (paired)
+        if (paired && finish != 4)
         {
             // Tint the two studio lights separately. Rotating a whole pink/cyan
             // rig towards blue would turn its blue-black shadows green.
@@ -328,6 +556,8 @@ static void updateMaterial (Material& m, int finish)
     });
     if (steel) m.rim = RGB::mix (m.rim,m.white,.40f);
     if (finish == 2) { m.haze = m.haze*.53f; m.rimPower *= .78f; }
+    if (finish == 3) { m.sky = m.sky*.58f; m.haze = m.haze*.56f; m.rimPower *= 1.27f; }
+    if (finish == 5) { m.rimPower *= .71f; m.sheen *= .72f; }
 }
 
 static void glint (juce::Graphics& g, float x, float y, float r, juce::Colour colour)
@@ -353,8 +583,10 @@ struct LiquidChromeModule::Scene
     liquid_chrome::Motion motion, shown;
     liquid_chrome::Shape shape;
     liquid_chrome::Raster renderer;
+    liquid_chrome::Gesture gesture;
     juce::Image image;
-    int finish = 0, droplets = 7, quality = 1;
+    int finish = 0, droplets = 7, quality = 1, mode = 0, petals = 6;
+    float angle = -17, ripple = 1, pull = 1;
     float bass = 1, stretch = 1, shine = 1, damping = .62f, speed = 1, zoom = 1;
     bool stars = true, glints = true;
     bool transparent = false, dirty = true;
@@ -369,7 +601,8 @@ struct LiquidChromeModule::Scene
             image = juce::Image (juce::Image::ARGB, width, height, false, juce::SoftwareImageType());
         if (! image.isValid()) return;
         shown = motion;
-        shape.layout (width,height,shown,activeDrops,zoom,stretch);
+        shape.layout (width,height,shown,activeDrops,zoom,stretch,mode,petals,angle*tau/360.f);
+        shape.pull (gesture);
         juce::Image::BitmapData raw (image,juce::Image::BitmapData::writeOnly);
         auto* pixels = raw.data;
         const auto stride = raw.lineStride;
@@ -381,7 +614,7 @@ struct LiquidChromeModule::Scene
             p.setARGB ((juce::uint8) px (255*coverage), (juce::uint8) px(c.r),
                        (juce::uint8) px(c.g), (juce::uint8) px(c.b));
             if (coverage < 1) p.premultiply();
-        });
+        },gesture);
         if (stars && ! transparent && width > 135 && height > 85)
         {
             // Position the stars deterministically. Hide them under the liquid.
@@ -403,18 +636,117 @@ struct LiquidChromeModule::Scene
 };
 
 LiquidChromeModule::LiquidChromeModule (AnalyserHub& h)
-    : LiveVisualModule (ModuleType::liquidChrome,h), scene (std::make_unique<Scene>()) {}
+    : LiveVisualModule (ModuleType::liquidChrome,h), scene (std::make_unique<Scene>())
+{
+    getProperties().set ("toy.optOut",true);
+}
 LiquidChromeModule::~LiquidChromeModule() = default;
+
+bool LiquidChromeModule::wantsIdleFrames() const noexcept
+{
+    return scene && scene->gesture.active();
+}
+
+void LiquidChromeModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (enabled || ! scene) return;
+    scene->gesture = {};
+    scene->dirty = true;
+    repaint();
+}
+
+juce::Point<float> LiquidChromeModule::surfacePoint (juce::Point<float> p) const
+{
+    const auto canvas = getContentBounds().reduced (PinkXP::shouldHideModuleBackplate() ? 0 : 2);
+    const auto& s = *scene;
+    const auto& shape = s.shape;
+    const int w = std::max (1,canvas.getWidth()), h = std::max (1,canvas.getHeight());
+    const float x = (p.x-canvas.getX())*(s.image.isValid() ? s.image.getWidth() : w)/w;
+    const float y = (p.y-canvas.getY())*(s.image.isValid() ? s.image.getHeight() : h)/h;
+    return { (x-shape.mx)/shape.scale,(y-shape.my)/shape.scale };
+}
+
+void LiquidChromeModule::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || e.mods.isAltDown() || e.mods.isCommandDown())
+        return ModulePanel::mouseDown (e);
+    ModulePanel::mouseDown (e);
+    const auto pos = e.getPosition();
+    if (! isToyInteractionEnabled() || isPanelChromePointerActive() || isResizeEdgePoint (pos)
+        || getControlDrawerBounds().contains (pos) || ! toyAccepts (pos)) return;
+    auto& s = *scene;
+    if (s.ripple<=0 && s.pull<=0) return;
+    if (! s.image.isValid())
+    {
+        auto canvas = getContentBounds().reduced (PinkXP::shouldHideModuleBackplate() ? 0 : 2);
+        if (canvas.isEmpty()) return;
+        s.shape.layout (canvas.getWidth(),canvas.getHeight(),s.motion,s.droplets,s.zoom,s.stretch,
+                        s.mode,s.petals,s.angle*liquid_chrome::tau/360.f);
+    }
+    auto& g = s.gesture;
+    g = {};
+    const auto p = surfacePoint (e.position);
+    g.x = g.downX = p.x; g.y = g.downY = p.y;
+    // An empty centre (the ring) or the area around a drop still works.
+    // Anchor the distortion on the nearest surface while preserving the
+    // initial pointer for drift-free, relative dragging.
+    float best = 1e12f;
+    for (int i=0; i<s.shape.count; ++i)
+    {
+        const auto& b = s.shape.balls[(size_t)i];
+        const float dx = (p.x-b.x)/b.rx, dy = (p.y-b.y)/b.ry;
+        const float d = std::sqrt (dx*dx+dy*dy);
+        if (d<=1) { g.x = p.x; g.y = p.y; break; }
+        if ((d-1)*b.radius < best)
+        {
+            best = (d-1)*b.radius;
+            g.x = b.x+(p.x-b.x)*.80f/d;
+            g.y = b.y+(p.y-b.y)*.80f/d;
+        }
+    }
+    g.held = true;
+    g.waveAmount = s.ripple;
+    g.waveAge = s.ripple>0 ? 0.f : 1.f;
+    s.dirty = true;
+    repaint();
+}
+
+void LiquidChromeModule::mouseDrag (const juce::MouseEvent& e)
+{
+    auto& s = *scene;
+    if (! s.gesture.held || isPanelChromePointerActive()) return ModulePanel::mouseDrag (e);
+    const auto p = surfacePoint (e.position);
+    const bool initial = s.gesture.targetX == 0 && s.gesture.targetY == 0;
+    s.gesture.drag (p.x,p.y,s.pull);
+    if (initial)
+    {
+        // A short flick can start and finish between two display frames.
+        s.gesture.dx = .56f*s.gesture.targetX;
+        s.gesture.dy = .56f*s.gesture.targetY;
+        s.dirty = true;
+        repaint();
+    }
+}
+
+void LiquidChromeModule::mouseUp (const juce::MouseEvent& e)
+{
+    if (scene->gesture.held) scene->gesture.release();
+    ModulePanel::mouseUp (e);
+}
 
 void LiquidChromeModule::advanceVisual (float dt)
 {
     auto& s = *scene;
     const auto& d = drive();
     s.elapsed += dt;
+    const bool channels = s.mode == 1 && (s.motion.left != d.left.level || s.motion.right != d.right.level);
+    s.motion.left = d.left.level; s.motion.right = d.right.level;
     const bool moved = s.motion.tick (dt,d.low*s.bass,d.mid,d.high,d.hit*s.bass,d.balance,d.level,s.speed,s.damping);
+    const bool disturbed = s.gesture.tick (dt,s.damping);
     const float period = 1.f / (s.quality == 0 ? 24.f : 36.f);
     // Carry fractional time so 60/120 Hz screens do not change fluid speed.
-    if (moved && (s.elapsed >= period || d.level < .001f))
+    if ((moved || channels || disturbed) && (s.elapsed >= period || (moved && d.level < .001f)
+                                               || (disturbed && ! s.gesture.active())))
     {
         s.dirty = true;
         s.elapsed = std::fmod (s.elapsed,period);
@@ -450,7 +782,7 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
     const float scale = std::min ({ 1.f, std::sqrt (budget/((float)w*h)), 1280.f / std::max (w,h) });
     const int iw = std::max (1,juce::roundToInt (scale*w)), ih = std::max (1,juce::roundToInt (scale*h));
     const int drops = std::min (w,h) < 100 || std::max (w,h) < 174 ? 0 : s.droplets;
-    if (s.dirty || s.image.getWidth()!=iw || s.image.getHeight()!=ih || s.shape.count!=5+drops)
+    if (s.dirty || s.image.getWidth()!=iw || s.image.getHeight()!=ih || s.shape.dropsUsed!=drops)
         s.rasterise (iw,ih,drops);
     if (! s.image.isValid()) return;
     g.setOpacity (1);
@@ -474,7 +806,9 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
             const float radius = strength * shape.scale * w/iw * (.024f+.069f*light);
             liquid_chrome::glint (g,x,y,radius,liquid_chrome::juceColour (s.material.white).withAlpha (light));
         };
-        flash (3,1.f); flash (6,.45f); flash (7,.38f);
+        flash (shape.hero,1.f);
+        if (drops>1) flash (shape.firstDrop+1,.45f);
+        if (drops>2) flash (shape.firstDrop+2,.38f);
     }
     if (! hide) PinkXP::Craft::drawCanvasFinishOverlay (g,canvas);
 }
@@ -482,27 +816,45 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
 void LiquidChromeModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     using D = ParamDef;
-    out.push_back (D::choice ("lcMaterial","Metal finish", { "Polished chrome","Iridescent alloy","Dark silver" },
-                              "Reflections follow the active theme and skin.").in ("Liquid Chrome"));
-    out.push_back (D::slider ("lcScale","Body size",.65,1.08,.01,"x"));
+    out.push_back (D::choice ("lcShape","Liquid shape",
+                              { "Original liquid","Twin drops","Star ring","Flower crown","Lava lamp","Planet" },
+                              "Twin drops respond to the left and right channels independently.").in ("Style"));
+    out.push_back (D::choice ("lcMaterial","Metal finish",
+                              { "Polished chrome","Iridescent alloy","Dark silver","Black titanium",
+                                "Iridescent film","Pearlescent ceramic" },
+                              "Reflections follow the active theme and skin.").in ("Style"));
+    out.push_back (D::slider ("lcPetals","Petal count",4,10,1)
+                        .in ("Style").when ([this] { return scene->mode == 3; }));
+    out.push_back (D::slider ("lcInclination","Ring tilt",-25,25,1,"deg")
+                        .in ("Style").when ([this] { return scene->mode == 2 || scene->mode == 5; }));
+    out.push_back (D::slider ("lcScale","Body size",.65,1.08,.01,"x").in ("Display"));
     out.push_back (D::slider ("lcDrops","Suspended droplets",0,7,1,"",
-                              "Narrow panels hide the small droplets automatically."));
+                              "Narrow panels hide the small droplets automatically.").in ("Display"));
     out.push_back (D::slider ("lcBass","Bass pressure",0,2,.05,"x",
                               "Low notes and bass attacks compress the central body.").in ("Motion"));
     out.push_back (D::slider ("lcStretch","Lobe extension",.25,1.5,.05,"x",
-                              "Midrange energy stretches the liquid toward its satellites."));
+                              "Midrange energy stretches the liquid toward its satellites.").in ("Motion"));
     out.push_back (D::slider ("lcShine","Treble sweep",0,1.8,.05,"x",
-                              "High frequencies move a narrow reflection across the surface."));
-    out.push_back (D::slider ("lcDamping","Liquid damping",.35,1,.05));
-    out.push_back (D::slider ("lcSpeed","Flow speed",.25,2,.05,"x"));
+                              "High frequencies move a narrow reflection across the surface.").in ("Motion"));
+    out.push_back (D::slider ("lcDamping","Liquid damping",.35,1,.05).in ("Motion"));
+    out.push_back (D::slider ("lcSpeed","Flow speed",.25,2,.05,"x").in ("Motion"));
     out.push_back (D::toggle ("lcFlares","Star glints").in ("Display"));
-    out.push_back (D::toggle ("lcSky","Star field"));
+    out.push_back (D::toggle ("lcSky","Star field").in ("Display"));
     out.push_back (D::choice ("lcDetail","Surface detail", { "Power saver","Balanced","Fine detail" },
-                              "Limits the rendering resolution independently of the window size."));
+                              "Limits the rendering resolution independently of the window size.").in ("Display"));
+    out.push_back (D::slider ("lcRipple","Ripple strength",0,2,.05,"x",
+                              "Click to send a ripple across the surface, even when the music stops.").in ("Interact"));
+    out.push_back (D::slider ("lcPull","Drag stretch",0,2,.05,"x",
+                              "Drag out a liquid thread and release to let it spring back.").in ("Interact"));
 }
 double LiquidChromeModule::getParamValue (const juce::String& id) const
 {
     const auto& s = *scene;
+    if (id == "lcShape") return s.mode;
+    if (id == "lcPetals") return s.petals;
+    if (id == "lcInclination") return s.angle;
+    if (id == "lcRipple") return s.ripple;
+    if (id == "lcPull") return s.pull;
     if (id == "lcMaterial") return s.finish;
     if (id == "lcScale") return s.zoom;
     if (id == "lcDrops") return s.droplets;
@@ -521,7 +873,16 @@ void LiquidChromeModule::setParamValue (const juce::String& id, double value)
     if (! std::isfinite (value)) return;
     const float v = (float) std::clamp (value,0.0,7.0);
     auto& s = *scene;
-    if (id == "lcMaterial") s.finish = std::clamp (juce::roundToInt (v),0,2);
+    if (id == "lcShape")
+    {
+        s.mode = std::clamp (juce::roundToInt (v),0,5);
+        s.gesture = {};
+    }
+    else if (id == "lcPetals") s.petals = juce::roundToInt (std::clamp (value,4.,10.));
+    else if (id == "lcInclination") s.angle = (float) std::clamp (value,-25.,25.);
+    else if (id == "lcRipple") s.ripple = std::min (v,2.f);
+    else if (id == "lcPull") s.pull = std::min (v,2.f);
+    else if (id == "lcMaterial") s.finish = std::clamp (juce::roundToInt (v),0,5);
     else if (id == "lcScale") s.zoom = std::clamp (v,.65f,1.08f);
     else if (id == "lcDrops") s.droplets = juce::roundToInt (v);
     else if (id == "lcBass") s.bass = std::min (v,2.f);

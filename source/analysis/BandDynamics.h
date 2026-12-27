@@ -9,6 +9,29 @@
 // Used on the message thread with the analyser's existing stereo history snapshots.
 namespace y2k::bands
 {
+// Bar edges never follow the audio clock. Both pitch and gap are integral device
+// pixels even at fractional desktop zoom. Only the height varies from frame to frame.
+struct BarGrid
+{
+    BarGrid (int x, int width, float pixelScale) noexcept
+        : scale (std::isfinite (pixelScale) ? std::clamp (pixelScale,.25f,8.f) : 1.f)
+    {
+        const int left = (int)std::ceil (x*scale);
+        const int pixels = std::max (1,(int)std::floor ((x+width)*scale)-left);
+        pitch = std::max (2,(int)std::lround (2.f*scale));
+        bar = std::min (pixels,pitch-std::max (1,(int)std::lround (.75f*scale)));
+        count = 1+(pixels-bar)/pitch;
+        first = left+(pixels-bar-(count-1)*pitch)/2;
+    }
+    float xAt (int index) const noexcept { return (first+index*pitch)/scale; }
+    float barWidth() const noexcept { return bar/scale; }
+    int count;
+
+private:
+    float scale;
+    int first, pitch, bar;
+};
+
 class BandDynamics
 {
 public:
@@ -41,10 +64,46 @@ public:
     int64_t size() const noexcept { return ticks; }
     Reading at (int64_t index) const noexcept
     {
-        if (index < 0 || index >= ticks || ticks-index > capacity) return {};
-        return history[(size_t) (index % capacity)];
+        return toDb (powerAt (index),1.);
     }
     Reading latest() const noexcept { return at (ticks-1); }
+
+    // Project the sliding RMS envelopes onto stationary columns. Integrating the
+    // piecewise-linear power over each footprint conserves short attacks when
+    // zoomed out, interpolates when zoomed in, and avoids averaging dB values.
+    void project (Reading* dest, int columns, int spanTicks) const noexcept
+    {
+        if (!dest || columns<=0) return;
+        const int span = std::clamp (spanTicks,1,capacity);
+        const int64_t first = ticks-span;
+        const double phase = work.count/(double)(nextEnd-samples+work.count);
+        const double width = span/(double)columns;
+        const auto point = [&] (int i) { return powerAt (first+std::clamp (i,0,span-1)); };
+        // Each 5 ms reading sits at the centre of a cell. The latest complete
+        // reading is held at the right edge until the next bucket is available.
+        double begin = phase-.5;
+        for (int j=0;j<columns;++j)
+        {
+            const double end = phase-.5+(j+1)*width;
+            Power sum;
+            while (begin < end)
+            {
+                const int i = (int)std::floor (begin);
+                const double stop = std::min (end,i+1.);
+                const auto& a = point (i);
+                const auto& b = point (i+1);
+                const double wb = (stop-begin)*(.5*(begin+stop)-i);
+                const double wa = stop-begin-wb;
+                for (size_t k=0;k<3;++k)
+                {
+                    sum.fast[k] += wa*a.fast[k] + wb*b.fast[k];
+                    sum.slow[k] += wa*a.slow[k] + wb*b.slow[k];
+                }
+                begin = stop;
+            }
+            dest[j] = toDb (sum,width);
+        }
+    }
 
     // 'total' is the absolute count at the end of this snapshot, not a UI timestamp.
     // Return true only if the displayed history changed. Polls without new samples
@@ -65,7 +124,6 @@ public:
         if (gap || !l || !count) clearSignal();
         if (!l || !count) return true;
 
-        const auto oldTicks = ticks;
         for (int i = n-(int)count; i < n; ++i)
         {
             const auto a = channels[0].split (clean (l[i]));
@@ -75,7 +133,7 @@ public:
             ++work.count;
             if (++samples == nextEnd) emit();
         }
-        return gap || oldTicks != ticks;
+        return gap || ticks>0;
     }
 
 private:
@@ -128,10 +186,29 @@ private:
     {
         return std::isfinite (x) ? std::clamp ((double)x,-64.,64.) : 0.;
     }
-    static float level (double power, int count) noexcept
+    struct Power
+    {
+        std::array<double,3> fast {}, slow {};
+    };
+    Power powerAt (int64_t index) const noexcept
+    {
+        if (index < 0 || index >= ticks || ticks-index > capacity) return {};
+        return history[(size_t)(index % capacity)];
+    }
+    static float level (double power, double count) noexcept
     {
         if (count <= 0 || power <= 0.) return silence;
         return (float) std::max ((double)silence,10.*std::log10 (power/count));
+    }
+    static Reading toDb (const Power& power, double count) noexcept
+    {
+        Reading result;
+        for (size_t k=0;k<3;++k)
+        {
+            result.fast[k] = level (power.fast[k],count);
+            result.slow[k] = level (power.slow[k],count);
+        }
+        return result;
     }
     void clearSignal() noexcept
     {
@@ -147,7 +224,7 @@ private:
         // subtracting tiny powers. At 44.1 kHz successive widths are 221 and 220.
         buckets[(size_t)(ticks%bucketCount)] = work;
         work = {};
-        Reading point;
+        Power point;
         Bucket sum;
         const int n = (int) std::min<int64_t> (ticks+1,bucketCount);
         for (int j = 0; j < n; ++j)
@@ -158,11 +235,11 @@ private:
             {
                 sum.power[k] += source.power[k];
                 if (j+1 == shortMs ((int)k)*historyHz/1000)
-                    point.fast[k] = level (sum.power[k],sum.count);
+                    point.fast[k] = sum.power[k]/sum.count;
             }
         }
         if (n == bucketCount)
-            for (size_t k=0;k<3;++k) point.slow[k] = level (sum.power[k],sum.count);
+            for (size_t k=0;k<3;++k) point.slow[k] = sum.power[k]/sum.count;
         history[(size_t) (ticks % capacity)] = point;
         ++ticks;
         nextEnd = (int64_t)std::llround ((ticks+1)*rate/historyHz);
@@ -179,7 +256,7 @@ private:
     Channel channels[2];
     Bucket work;
     std::array<Bucket,bucketCount> buckets;
-    std::array<Reading,capacity> history;
+    std::array<Power,capacity> history;
     double rate = 48000., lastUpdate = 0.;
     uint64_t lastTotal = 0;
     int64_t ticks = 0, samples = 0, nextEnd = 240;

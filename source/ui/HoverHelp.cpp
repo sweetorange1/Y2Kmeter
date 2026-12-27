@@ -100,7 +100,7 @@ namespace y2k::help
                 return make (name,
                     "Dynamics overview: peak and RMS bars for L / R, crest factor (peak minus RMS),\n"
                     "dynamic range (DR) and a crest history graph.\n"
-                    "Every row can be switched off; the history span sits behind the gear button.\n"
+                    "Choose Band energy in Display style to adjust each band's meter floor independently.\n"
                     "Hover the history graph to read values.");
 
             case ModuleType::lufsRealtime:
@@ -266,10 +266,10 @@ namespace y2k::help
                     "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or drag-and-drop audio / playlists / .wsz skins directly onto the player.");
 
             case ModuleType::liquidChrome:
-                return make (name, "Bass flexes the metal, mids stretch the droplets and treble sweeps the reflections.");
+                return make (name, "Click for ripples. Drag the liquid and release to watch it spring back, even in silence. Choose a shape and a finish in settings.");
 
             case ModuleType::stereoSpeakers:
-                return make (name, "The cones follow left and right bass independently. The rings respond to treble.");
+                return make (name, "Pick one of eight speaker designs in settings. Each cone follows the bass in its channel. Treble lights up the rings.");
 
             case ModuleType::trackCard:
                 return make (name,
