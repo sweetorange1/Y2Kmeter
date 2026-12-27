@@ -16,6 +16,14 @@ namespace recface
 
     const auto black = hex (0), white = hex (0xffffff);
 
+    // Recorder faces may be dark on a light desktop, or vice versa.
+    // Match the selected ink against the actual LCD / tape / VU surface.
+    Ink accentInk (const ModulePanel& owner, Ink original, Ink surface, float t, float contrast = 4.5f)
+    {
+        const auto sampled = owner.moduleAccent (original, t);
+        return sampled == original ? original : PinkXP::Craft::readableAccentOn (sampled, surface, contrast);
+    }
+
     void rect (Graphics& g, Box r, Ink c)
     {
         g.setColour (c);
@@ -75,12 +83,12 @@ namespace recface
         g.drawLine (x1, y1, x2, y2, t);
     }
 
-    void panel (Graphics& g, Box r, Ink bg, Ink top, Ink edgeCol)
+    void panel (Graphics& g, Box r, Ink bg, Ink top, Ink edgeCol, const ModulePanel& owner)
     {
         const auto skin = PinkXP::getCurrentSkin ();
         if (skin == PinkXP::SkinId::crt || PinkXP::usesPixelBevel (skin))
         {
-            rect (g, r, skin == PinkXP::SkinId::crt ? PinkXP::sel : mix (edgeCol, black, .63f));
+            rect (g, r, skin == PinkXP::SkinId::crt ? owner.moduleAccent (PinkXP::sel) : mix (edgeCol, black, .63f));
             rect (g, r.reduced (1), black);
             gradBox (g, r.reduced (2), 0.f, top, bg);
             return;
@@ -146,7 +154,7 @@ namespace recface
         }
     }
 
-    void key (Graphics& g, Box box, bool recording, float pressure, bool hover)
+    void key (Graphics& g, Box box, bool recording, float pressure, bool hover, const ModulePanel& owner)
     {
         float x = box.getCentreX (), y = box.getCentreY ();
         int size = jmin (box.getWidth (), box.getHeight ());
@@ -158,7 +166,7 @@ namespace recface
         g.setGradientFill (metal);
         g.fillEllipse (x - r, y - r, r * 2, r * 2);
         circle (g, x, y, r - 1.35f, mix (PinkXP::content, black, .47f));
-        if (hover) rim (g, x, y, r - 1.f, PinkXP::chartAnchor.withAlpha (.75f), 1.3f);
+        if (hover) rim (g, x, y, r - 1.f, owner.moduleAccent (PinkXP::chartAnchor).withAlpha (.75f), 1.3f);
         int d = jmax (2, int (std::round (.77f * size)));
         PinkXP::Liquid::drawRecordKey (g, Box (d, d).withCentre (box.getCentre ()), recording, pressure);
     }
@@ -202,13 +210,14 @@ namespace recface
     };
 
     // Knurled time wheel in the shared lower bezel, clear of both needles.
-    void thumbwheel (Graphics& g, Box seat, double seconds, bool hot)
+    void thumbwheel (Graphics& g, Box seat, double seconds, bool hot, const ModulePanel& owner)
     {
         using namespace PinkXP;
         auto edge = mix (content, black, .66f);
         auto drum = mix (content, black, .87f);
         auto ink = hot ? Craft::readableAccentOn (chartAnchor, drum, 5.f) : mix (white, chartAnchor, .23f);
         if (getCurrentSkin () == SkinId::crt) ink = sel;
+        ink = accentInk (owner, ink, drum, hot ? .93f : .71f, 5.f);
         const float radius = usesPixelBevel (getCurrentSkin ()) || getCurrentSkin () == SkinId::crt ? 0.f : 3.f;
         gradBox (g, seat, radius, hot ? ink : mix (content, white, .25f), edge);
         auto inner = seat.reduced (1);
@@ -249,7 +258,8 @@ namespace recface
         return position;
     }
 
-    void digital (Graphics& g, Box r, const RecorderMonitor& data, bool live, double seconds, bool hot)
+    void digital (Graphics& g, Box r, const RecorderMonitor& data, bool live, double seconds, bool hot,
+                  const ModulePanel& owner)
     {
         using namespace PinkXP;
         const bool pale = content.getPerceivedBrightness () > .47f;
@@ -257,8 +267,9 @@ namespace recface
         Ink bg = luna ? mix (hex (0xb4c6ad), chartAnchor, .07f)
                       : mix (content, pale ? hex (0x97b1b0) : black, pale ? .38f : .4f);
         const auto dark = luna ? hex (0x202e25) : mix (content, black, .84f);
-        auto fg = pale ? dark : mix (chartAnchor, white, .36f);
-        panel (g, r, bg, mix (bg, black, pale ? .24f : .25f), face);
+        const auto original = pale ? dark : mix (chartAnchor, white, .36f);
+        const auto fg = accentInk (owner, original, bg, .74f);
+        panel (g, r, bg, mix (bg, black, pale ? .24f : .25f), face, owner);
         auto inner = r.reduced (5);
         int x = inner.getX () + 20, y = inner.getY (), w = inner.getWidth () - 60, h = inner.getHeight ();
         for (int a = 0; a < h; a += 2)
@@ -277,6 +288,10 @@ namespace recface
             if (n < 10) rect (g, {phase (marks[n] + 2), y0 + 12, 1, 2}, fg.withAlpha (.52f));
         }
         micro (g, {inner.getRight () - 35, y0 - 1, 35, 13}, "dBFS", 10, fg);
+        std::array<Ink,40> leds;
+        for (int j = 0; j < 40; ++j)
+            leds[(size_t)j] = j >= 36 && !luna ? mix (original, hex (0xff5f53), .85f)
+                                               : accentInk (owner, original, bg, .32f + .016f*j, 2.55f);
         for (int i = 0; i < 2; ++i)
         {
             const auto& ch = data.channels[(size_t)i];
@@ -285,16 +300,16 @@ namespace recface
             const auto value = peak < .001f ? String ("--") : String (Decibels::gainToDecibels (peak), 1);
             micro (g, {inner.getX (), sy, 16, hh}, i ? "R" : "L", 15, fg);
             micro (g, {inner.getRight () - 35, sy, 34, hh}, value, 14,
-                   peak >= 1.f ? mix (fg, hex (0xff412d), .86f) : fg);
+                   peak >= 1.f ? mix (original, hex (0xff412d), .86f) : fg);
             for (int j = 0; j < 40; j++)
             {
-                auto c = j >= 36 && !luna ? mix (fg, hex (0xff5f53), .85f) : fg;
+                const auto c = leds[(size_t)j];
                 rect (g, {phase (j), sy, jmax (1, phase (j + 1) - phase (j) - 1), hh},
                       j < on || j == pk ? c : c.withAlpha (.12f));
             }
         }
         const auto track = layout.track;
-        const auto ink = hot ? Craft::readableAccentOn (chartAnchor, bg, 4.5f) : fg;
+        const auto ink = hot ? Craft::readableAccentOn (owner.moduleAccent (chartAnchor, .9f), bg, 4.5f) : fg;
         const int pos = markerX (track, seconds), baseY = track.getCentreY ();
         rect (g, {x, baseY, w, 1}, fg.withAlpha (.38f));
         rect (g, {pos, baseY - 1, track.getRight () - pos, 2}, ink.withAlpha (.86f));
@@ -312,20 +327,23 @@ namespace recface
         micro (g, {inner.getRight () - 35, baseY - 6, 34, 12}, lengthText (seconds), 12, ink);
     }
 
-    void cassette (Graphics& g, Box r, double seconds, double requested, bool hot)
+    void cassette (Graphics& g, Box r, double seconds, double requested, bool hot, const ModulePanel& owner)
     {
         using namespace PinkXP;
         const auto skin = getCurrentSkin ();
         const bool crt = skin == SkinId::crt, neon = skin == SkinId::neon;
         const bool darkStock = crt || neon;
         const auto dark = mix (hex (0x101217), content, .16f);
-        const auto silver = crt ? mix (sel, white, .2f) : neon ? mix (accent2, white, .65f) : hex (0xf1ebda);
-        const auto slate = mix (hex (0x555660), chartAnchor, .4f);
-        auto hi = mix (chartAnchor, silver, .48f);
-        auto shell = darkStock ? mix (content, chartAnchor, .24f) : mix (content, hex (0x22222b), .65f);
+        const auto primary = owner.moduleAccent (chartAnchor, .7f);
+        const auto edge = owner.moduleAccent (sel, .86f);
+        const auto secondary = owner.moduleAccent (accent2, .42f);
+        const auto silver = crt ? mix (edge, white, .2f) : neon ? mix (secondary, white, .65f) : hex (0xf1ebda);
+        const auto slate = mix (hex (0x555660), primary, .4f);
+        auto hi = mix (primary, silver, .48f);
+        auto shell = darkStock ? mix (content, primary, .24f) : mix (content, hex (0x22222b), .65f);
         const auto stock = darkStock ? mix (content, black, .40f) : mix (white, hi, .20f);
-        const auto bk = Craft::readableAccentOn (crt ? sel : neon ? accent2 : hex (0x07080b), stock, 4.5f);
-        gradBox (g, r, 6.f, darkStock ? sel : slate, black);
+        const auto bk = Craft::readableAccentOn (crt ? edge : neon ? secondary : hex (0x07080b), stock, 4.5f);
+        gradBox (g, r, 6.f, darkStock ? edge : slate, black);
         roundBox (g, r.reduced (1), 5.f, black);
         gradBox (g, r.reduced (2), 4.5f, mix (shell, white, .13f), shell);
         auto b = r.reduced (9, 6);
@@ -347,7 +365,8 @@ namespace recface
             stripes = {hi, chartAnchor, sel, mix (sel, black, .55f)};
         for (int i = 0; i < 4; i++)
         {
-            rect (g, {x + 2, cy - 2 * bandH + i * bandH, w - 4, bandH}, stripes[(size_t)i]);
+            rect (g, {x + 2, cy - 2 * bandH + i * bandH, w - 4, bandH},
+                  owner.moduleAccent (stripes[(size_t)i], .91f - .21f*i));
         }
         rect (g, {x + 2, cy - 2 * bandH, w - 4, bandH * 4}, black.withAlpha (.18f));
         const TapeLayout layout (r);
@@ -371,7 +390,8 @@ namespace recface
             micro (g, {cx - 12, cy - 9, 24, 18}, code, 16, silver);
         };
         patch ((x + window.getX ()) / 2, "A");
-        const auto led = hot ? Craft::readableAccentOn (chartAnchor, dark, 5.f) : silver;
+        const auto led = hot ? Craft::readableAccentOn (owner.moduleAccent (chartAnchor, .9f), dark, 5.f)
+                             : accentInk (owner, silver, dark, .78f);
         roundBox (g, layout.counter, 1.5f, dark.withAlpha (.92f));
         micro (g, layout.counter, lengthText (requested), 13, led);
         if (hot)
@@ -431,25 +451,24 @@ namespace recface
               float (window.getY () + 3), white.withAlpha (.4f), .8f);
     }
 
-    void needle (Graphics& g, Box r, bool leftChannel, float power)
+    void needle (Graphics& g, Box r, bool leftChannel, float power, const ModulePanel& owner)
     {
         using namespace PinkXP;
         const auto skin = getCurrentSkin ();
         const bool glass = skin == SkinId::glass, crt = skin == SkinId::crt, neon = skin == SkinId::neon;
-        const auto field = glass ? hex (0xfff0cd) : mix (content, chartAnchor, crt ? .025f : .085f);
-        const auto edge = glass ? mix (hex (0xd9ad6e), chartAnchor, .12f) : mix (field, black, .18f);
-        const auto body = glass ? hex (0x171718)
-                                : Craft::readableAccentOn (neon  ? accent2
-                                                           : crt ? sel
-                                                                 : chartAnchor,
-                                                           field, 4.5f);
+        const auto tint = owner.moduleAccent (chartAnchor, leftChannel ? .54f : .74f);
+        const auto field = glass ? hex (0xfff0cd) : mix (content, tint, crt ? .025f : .085f);
+        const auto edge = glass ? mix (hex (0xd9ad6e), tint, .12f) : mix (field, black, .18f);
+        const auto original = glass ? hex (0x171718)
+                                    : Craft::readableAccentOn (neon ? accent2 : crt ? sel : chartAnchor, field, 4.5f);
+        const auto body = accentInk (owner, original, field, leftChannel ? .47f : .81f);
         const auto print = glass ? hex (0x3f3228) : crt ? body : mix (readableInkOn (field), body, .25f);
         const auto hot = glass ? hex (0xb13316)
                                : Craft::readableAccentOn (crt    ? mix (sel, white, .67f)
                                                           : neon ? sel
                                                                  : hex (0xe63020),
                                                           field, 3.7f);
-        panel (g, r, field, edge, face);
+        panel (g, r, field, edge, face, owner);
         Graphics::ScopedSaveState state (g);
         auto ir = r.reduced (3);
         g.reduceClipRegion (ir);
@@ -575,7 +594,8 @@ namespace recface
         }
     }
 
-    void history (Graphics& g, Box r, Box plot, const RecorderMonitor& data, double requested, bool transparent, bool hot)
+    void history (Graphics& g, Box r, Box plot, const RecorderMonitor& data, double requested, bool transparent,
+                  bool hot, const ModulePanel& owner)
     {
         using namespace PinkXP;
         const bool light = content.getPerceivedBrightness () > .48f;
@@ -583,11 +603,11 @@ namespace recface
         const auto signal = getCurrentSkin () == SkinId::neon ? accent2
                             : Paper::enabled ()               ? Paper::accent ()
                                                               : mix (chartAnchor, white, .55f);
-        const auto key = Craft::readableAccentOn (signal, bg, 4.5f);
-        const auto trace = mix (chartAnchor, hex (0xadc1e0), .30f);
+        const auto key = Craft::readableAccentOn (owner.moduleAccent (signal, .83f), bg, 4.5f);
+        const auto trace = owner.moduleAccent (mix (chartAnchor, hex (0xadc1e0), .30f), .42f);
         auto muted = Craft::readableAccentOn (mix (bg, trace, .79f), bg, 2.75f);
-        if (getCurrentSkin () == SkinId::crt) muted = mix (bg, sel, .58f);
-        if (!transparent) panel (g, r, bg, mix (content, black, light ? .84f : .56f), face);
+        if (getCurrentSkin () == SkinId::crt) muted = mix (bg, owner.moduleAccent (sel, .56f), .58f);
+        if (!transparent) panel (g, r, bg, mix (content, black, light ? .84f : .56f), face, owner);
 
         const int x = plot.getX (), w = plot.getWidth (), y = plot.getY (), h = plot.getHeight ();
         if (w < 1 || h < 2) return;

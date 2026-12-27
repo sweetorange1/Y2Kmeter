@@ -109,10 +109,10 @@ public:
     };
 
     // UI 线程：按当前 PinkXP 主题色算出 5 锚点，并同步到供 GL 线程无锁读取的原子缓存
-    static ThemeGrade computeThemeGradeForCurrentTheme() noexcept;
-    static void       refreshActiveThemeGradeFromUi() noexcept;
+    static ThemeGrade computeThemeGradeForCurrentTheme (const ModulePanel* panel = nullptr) noexcept;
+    static void       refreshActiveThemeGradeFromUi (const ModulePanel* panel = nullptr) noexcept;
     // 任意线程（含 GL 渲染线程）：无锁读取当前激活的主题染色 5 锚点
-    static ThemeGrade getCachedThemeGrade() noexcept;
+    static ThemeGrade getCachedThemeGrade (int accentIndex = 0) noexcept;
 
     explicit MilkdropTintPass (juce::OpenGLContext& context);
 
@@ -127,7 +127,7 @@ public:
     // 返回 false 表示这一帧**没有画成功**（program 未就绪 / 绘制留下 GL 错误）。
     //   调用方必须据此把 post FBO 标记为无效并回退到 projectM 原始输出，
     //   否则会把"未被写入的空 post FBO"当成有效画面去 blit（整块纯黑）。
-    bool apply (GLuint srcTex, const MilkdropVisualState& state);
+    bool apply (GLuint srcTex, const MilkdropVisualState& state, int accentIndex = 0);
 
     bool isReady() const noexcept { return ready_; }
     juce::String getLastError() const { return lastError_; }
@@ -231,6 +231,7 @@ public:
 
 protected:
     void onMeterOnlyModeChanged (bool enabled) override;
+    void onAccentPaletteChanged (int index) override;
 
 public:
 
@@ -784,6 +785,7 @@ private:
     AnalyserHub* hub;                       ///< 可为 nullptr（无音频源）
     bool         hubRetained = false;       ///< 标记是否成功 retain（析构时 release）
     Y2KmeterAudioProcessorEditor* editor_;  ///< Editor 引用，脱离浮动窗口后仍可用于桥接 projectM
+    std::atomic<int> tintPalette_ { 0 };    // 本地 GL 线程只读色板索引，不访问 UI 色表。
     std::unique_ptr<GLView> glView;
     juce::Component::SafePointer<juce::Component> activeModalDialog_;
     void closeActiveModalDialogNow();
@@ -828,6 +830,14 @@ private:
     bool focused_ { false };
 
     // 叠加层按钮类型
+    juce::Colour milkdropHudAccent() const noexcept;
+    juce::Colour milkdropHudTitleAccent() const noexcept;
+    void drawMilkdropOverlaySurface (juce::Graphics&, juce::Rectangle<int>, bool isTopBar) const;
+    juce::Colour drawMilkdropOverlayButton (juce::Graphics&, juce::Rectangle<int>, bool active,
+                                            bool hovered, bool pressed, bool muted = false,
+                                            bool accentAlert = false, bool translucentActive = false) const;
+    void drawMilkdropOverlaySlider (juce::Graphics&, juce::Rectangle<int>, float proportion,
+                                    juce::Colour, bool dragging, float neutralProportion = -1.0f) const;
     enum class OverlayButton { kNone, kPrev, kNext, kRandom, kPresetName, kFilter, kAuto, kTheme, kRenderScale, kColor, kEffects, kWave, kTweak, kResetAll, kKeyLock, kLike, kLibraryToggle };
     OverlayButton hoveredOverlayBtn_ { OverlayButton::kNone };
     OverlayButton pressedOverlayBtn_ { OverlayButton::kNone };

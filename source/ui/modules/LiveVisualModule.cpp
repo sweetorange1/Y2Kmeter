@@ -1,4 +1,5 @@
 #include "LiveVisualModule.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/BandSplit.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include <cmath>
@@ -160,6 +161,10 @@ juce::ValueTree LiveVisualModule::saveModuleSpecificState() const
     buildParamDefs (params);
     for (const auto& def : params)
         state.setProperty (def.id, getParamValue (def.id), nullptr);
+    if (state.hasProperty ("colorMap"))
+        y2k::palette::savePaletteId (state, "paletteId", y2k::palette::paletteAtRoster (
+            y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount,
+            juce::roundToInt ((double) state.getProperty ("colorMap"))));
     return state;
 }
 
@@ -168,11 +173,24 @@ void LiveVisualModule::restoreModuleSpecificState (const juce::ValueTree& state)
     std::vector<ParamDef> params;
     buildParamDefs (params);
     for (const auto& def : params)
+    {
+        if (def.id == "colorMap")
+        {
+            y2k::palette::PaletteId pid {};
+            if (y2k::palette::loadPaletteId (state, "paletteId", pid))
+            {
+                setParamValue (def.id, y2k::palette::indexInRoster (y2k::palette::standardVizRoster().data(),
+                                                                    y2k::palette::kStandardVizCount, pid, 0));
+                continue;
+            }
+            setParamValue (def.id, 0.0);
+        }
         if (state.hasProperty (def.id))
         {
             const double value = state[def.id];
             if (std::isfinite (value))
                 setParamValue (def.id, juce::jlimit (def.minV, def.maxV, value));
         }
+    }
     repaint();
 }

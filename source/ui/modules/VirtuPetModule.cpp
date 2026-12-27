@@ -29,10 +29,15 @@ bool isPanelLayoutLocked (const juce::Component& panel) noexcept
 // 键控模式（绿幕 / 透明）下 Craft::drawPanelWell / drawBadgePill 会为普通仪表画布早退；
 //   VirtuPet 悬停 HUD、对话气泡与确认弹窗属于显式交互 chrome，需按当前 SkinId（tokens.frameStyle）
 //   忠实呈现对应视觉风格工艺（Pixel XP 0px 硬斜角 vs Modern 圆角微胶囊 vs Chrome/Glass/Neon/CRT）。
+struct PetTrim
+{
+    juce::Colour edge = PinkXP::sel, glint = PinkXP::accent2;
+};
+
 void drawKeyedPetCard (juce::Graphics& g,
                        juce::Rectangle<int> rect,
                        juce::Colour fill,
-                       const PinkXP::SkinTokens& tokens)
+                       const PinkXP::SkinTokens& tokens, PetTrim trim = {})
 {
     if (rect.isEmpty())
         return;
@@ -85,7 +90,7 @@ void drawKeyedPetCard (juce::Graphics& g,
             const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f);
             if (PinkXP::Liquid::enabled())
             {
-                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::panel, fill, PinkXP::accent2, rad);
+                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::panel, fill, trim.glint, rad);
                 break;
             }
             g.setColour (fill);
@@ -119,12 +124,12 @@ void drawKeyedPetCard (juce::Graphics& g,
             const float rad = juce::jmin (2.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.25f);
             g.setColour (fill);
             g.fillRoundedRectangle (rf, rad);
-            g.setColour (PinkXP::sel.withAlpha (0.32f));
+            g.setColour (trim.edge.withAlpha (0.32f));
             g.drawRoundedRectangle (rf.reduced (0.5f), rad, 2.0f);
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.32f).withAlpha (0.88f));
+            g.setColour (trim.edge.interpolatedWith (juce::Colours::white, 0.32f).withAlpha (0.88f));
             g.drawRoundedRectangle (rf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 1.0f);
             PinkXP::drawPixelCorners (g, rect.reduced (1),
-                                      PinkXP::sel.interpolatedWith (juce::Colours::white, 0.52f), 4, 1);
+                                      trim.edge.interpolatedWith (juce::Colours::white, 0.52f), 4, 1);
             break;
         }
 
@@ -132,11 +137,11 @@ void drawKeyedPetCard (juce::Graphics& g,
             // CRT Terminal：0px 锐利荧光终端卡片 + 1px 荧光边 + 微荧光内细线
             g.setColour (fill);
             g.fillRect (rect);
-            g.setColour (PinkXP::sel.withAlpha (0.82f));
+            g.setColour (trim.edge.withAlpha (0.82f));
             g.drawRect (rect, 1);
             if (rect.getWidth() >= 6 && rect.getHeight() >= 6)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.20f));
+                g.setColour (trim.edge.withAlpha (0.20f));
                 g.drawRect (rect.reduced (1), 1);
             }
             break;
@@ -158,7 +163,7 @@ void drawKeyedPetCard (juce::Graphics& g,
 void drawKeyedPetBadge (juce::Graphics& g,
                         juce::Rectangle<int> rect,
                         juce::Colour fill,
-                        const PinkXP::SkinTokens& tokens)
+                        const PinkXP::SkinTokens& tokens, PetTrim trim = {})
 {
     if (rect.isEmpty())
         return;
@@ -207,9 +212,9 @@ void drawKeyedPetBadge (juce::Graphics& g,
             const float rad = juce::jmin (2.0f, rf.getHeight() * 0.30f);
             g.setColour (fill.interpolatedWith (juce::Colours::black, 0.22f));
             g.fillRoundedRectangle (rf, rad);
-            g.setColour (PinkXP::sel.withAlpha (0.34f));
+            g.setColour (trim.edge.withAlpha (0.34f));
             g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.8f);
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.30f).withAlpha (0.86f));
+            g.setColour (trim.edge.interpolatedWith (juce::Colours::white, 0.30f).withAlpha (0.86f));
             g.drawRoundedRectangle (rf.reduced (0.75f), juce::jmax (0.5f, rad - 0.5f), 0.9f);
             break;
         }
@@ -217,7 +222,7 @@ void drawKeyedPetBadge (juce::Graphics& g,
         case PinkXP::FrameStyle::crtPhosphor:
             g.setColour (fill);
             g.fillRect (rect);
-            g.setColour (PinkXP::sel.withAlpha (0.84f));
+            g.setColour (trim.edge.withAlpha (0.84f));
             g.drawRect (rect, 1);
             break;
 
@@ -227,7 +232,7 @@ void drawKeyedPetBadge (juce::Graphics& g,
             const float rad = juce::jmin (tokens.badgeRadius, rf.getHeight() * 0.5f);
             if (PinkXP::Liquid::enabled())
             {
-                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, fill, PinkXP::accent2, rad);
+                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, fill, trim.glint, rad);
                 break;
             }
             g.setColour (fill);
@@ -262,7 +267,7 @@ void drawKeyedPetTrough (juce::Graphics& g,
                          juce::Rectangle<int> rect,
                          juce::Colour fill,
                          const PinkXP::SkinTokens& tokens,
-                         bool isDarkFace)
+                         bool isDarkFace, PetTrim trim)
 {
     if (rect.isEmpty())
         return;
@@ -307,9 +312,9 @@ void drawKeyedPetTrough (juce::Graphics& g,
             const float rad = juce::jmin (2.0f, rf.getHeight() * 0.30f);
             g.setColour (fill);
             g.fillRoundedRectangle (rf, rad);
-            g.setColour (PinkXP::sel.withAlpha (0.30f));
+            g.setColour (trim.edge.withAlpha (0.30f));
             g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.8f);
-            g.setColour (PinkXP::sel.withAlpha (0.82f));
+            g.setColour (trim.edge.withAlpha (0.82f));
             g.drawRoundedRectangle (rf.reduced (0.75f), juce::jmax (0.5f, rad - 0.5f), 0.9f);
             break;
         }
@@ -317,7 +322,7 @@ void drawKeyedPetTrough (juce::Graphics& g,
         case PinkXP::FrameStyle::crtPhosphor:
             g.setColour (fill);
             g.fillRect (rect);
-            g.setColour (PinkXP::sel.withAlpha (0.78f));
+            g.setColour (trim.edge.withAlpha (0.78f));
             g.drawRect (rect, 1);
             break;
 
@@ -1550,6 +1555,8 @@ void VirtuPetModule::paint (juce::Graphics& g)
 
 {
     const auto& tokens = PinkXP::getSkinTokens();
+    const PetTrim trim { moduleAccent (PinkXP::sel, .71f), moduleAccent (PinkXP::accent2, .46f) };
+    const bool mapped = getFullParamValue ("colorMap") > 0;
     const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this) && ! isFloating();
     auto bounds = getLocalBounds();
 
@@ -1801,7 +1808,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
             // 最爱零食微闪金星提示（同步缩放）
             if (snack.kind == favKind && ((snack.idleTick / 5) % 2 == 0))
             {
-                g.setColour (juce::Colour (0xffffdf4d));
+                g.setColour (moduleAccent (juce::Colour (0xffffdf4d), .94f));
                 g.fillRect (sx + 11 * spriteScale, sy - spriteScale, spriteScale, 3 * spriteScale);
                 g.fillRect (sx + 10 * spriteScale, sy,               3 * spriteScale, spriteScale);
             }
@@ -1887,7 +1894,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 g.setColour (bubbleFill);
                 g.fillRect (bubble);
 
-                const auto borderCol = interactiveBubbleIsClipAlert_ ? juce::Colour (0xffff3868) : PinkXP::dark;
+                const auto borderCol = interactiveBubbleIsClipAlert_ ? juce::Colour (0xffff3868) : moduleAccent (PinkXP::dark, .66f);
                 g.setColour (borderCol);
                 g.fillRect (bubble.getX(), bubble.getY(), bubble.getWidth(), 2);
                 g.fillRect (bubble.getX(), bubble.getBottom() - 2, bubble.getWidth(), 2);
@@ -1929,7 +1936,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     for (int py = bubble.getY() + 2; py < bubble.getBottom() - 1; py += 2)
                         g.fillRect (bubble.getX() + 1, py, bubble.getWidth() - 2, 1);
                 }
-                g.setColour (PinkXP::sel);
+                g.setColour (trim.edge);
                 g.drawRect (bubble, 1);
                 if (drawTail)
                 {
@@ -1938,7 +1945,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     g.fillRect (tailX - 2, ty,     4, 1);
                     g.fillRect (tailX - 1, ty + 1, 3, 1);
                     g.fillRect (tailX,     ty + 2, 2, 1);
-                    g.setColour (PinkXP::sel);
+                    g.setColour (trim.edge);
                     g.fillRect (tailX - 3, ty,     1, 1);
                     g.fillRect (tailX + 2, ty,     1, 1);
                     g.fillRect (tailX - 2, ty + 1, 1, 1);
@@ -1955,11 +1962,11 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                               ? bubbleFill.interpolatedWith (juce::Colours::black, 0.22f)
                                               : bubbleFill;
                 if (tokens.isChromaKey)
-                    drawKeyedPetCard (g, bubble, neonBubbleFill, tokens);
+                    drawKeyedPetCard (g, bubble, neonBubbleFill, tokens, trim);
                 else
                     PinkXP::Craft::drawPanelWell (g, bubble, neonBubbleFill, PinkXP::WellKind::card);
                 PinkXP::drawPixelCorners (g, bubble,
-                                          PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f), 4, 1);
+                                          trim.edge.interpolatedWith (juce::Colours::white, 0.55f), 4, 1);
                 if (drawTail)
                 {
                     juce::Path tail;
@@ -1969,7 +1976,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     tail.closeSubPath();
                     g.setColour (neonBubbleFill);
                     g.fillPath (tail);
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.92f));
+                    g.setColour (trim.edge.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.92f));
                     g.drawLine ((float) (tailX - 3), (float) (bubble.getBottom() - 1),
                                 (float) tailX,       (float) (bubble.getBottom() + 3), 1.0f);
                     g.drawLine ((float) (tailX + 3), (float) (bubble.getBottom() - 1),
@@ -1986,7 +1993,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 }
 
                 if (tokens.isChromaKey)
-                    drawKeyedPetCard (g, bubble, bubbleFill, tokens);
+                    drawKeyedPetCard (g, bubble, bubbleFill, tokens, trim);
                 else
                     PinkXP::Craft::drawPanelWell (g, bubble, bubbleFill, PinkXP::WellKind::card);
 
@@ -1997,7 +2004,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.52f)
                                            .withAlpha (isDarkBubble ? 0.34f : 0.78f));
                     g.fillRect (bubble.getX() + 1, bubble.getY() + 1, bubble.getWidth() - 2, 1);
-                    g.setColour (PinkXP::sel.withAlpha (0.75f));
+                    g.setColour (trim.edge.withAlpha (0.75f));
                     g.fillRect (bubble.getX() + 1, bubble.getY() + 1, 3, 1);
                     g.fillRect (bubble.getRight() - 4, bubble.getY() + 1, 3, 1);
                 }
@@ -2026,9 +2033,9 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 // Modern / Frosted Glass：遵循 tokens.cardRadius 的干净圆角气泡
                 const auto rf   = bubble.toFloat();
                 const float rad = juce::jmin (tokens.cardRadius, rf.getHeight() * 0.45f);
-                const auto borderCol = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                const auto borderCol = moduleAccent ((tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                                            ? PinkXP::dark.withAlpha (0.34f)
-                                           : PinkXP::skinHairlineOn (bubbleFill, 0.24f);
+                                           : PinkXP::skinHairlineOn (bubbleFill, 0.24f), .74f);
 
                 if (! PinkXP::isGreenScreenBackdrop())
                 {
@@ -2038,7 +2045,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 }
 
                 if (PinkXP::Liquid::enabled())
-                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, bubbleFill, PinkXP::accent2, rad);
+                    PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::key, bubbleFill, trim.glint, rad);
                 else
                 {
                     g.setColour (bubbleFill);
@@ -2114,7 +2121,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 g.setColour (PinkXP::dark.withAlpha (0.30f));
                 g.fillRect (pillRc.translated (2, 2));
             }
-            drawKeyedPetCard (g, pillRc, cardFill, tokens);
+            drawKeyedPetCard (g, pillRc, cardFill, tokens, trim);
 
             // 胶囊底缘居中像素小三角指向宠物头顶，形成清晰的视觉与热区锚点
             {
@@ -2137,9 +2144,9 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 auto barsArea = topRow.withRight (juce::jmax (topRow.getX(), intimacyRc.getX() - 3));
                 const int halfBarW = barsArea.getWidth() / 2;
                 drawPixelBar (g, barsArea.withWidth (halfBarW).reduced (0, 1),
-                              hunger / 100.0f, juce::Colour (0xfff39c3d), "HNG");
+                              hunger / 100.0f, moduleAccent (juce::Colour (0xfff39c3d), .46f), "HNG");
                 drawPixelBar (g, barsArea.withTrimmedLeft (halfBarW + 2).reduced (0, 1),
-                              health / 100.0f, juce::Colour (0xff5bd48a), "HP");
+                              health / 100.0f, moduleAccent (juce::Colour (0xff5bd48a), .83f), "HP");
 
                 const int lv = getIntimacyLevel();
                 const bool isDarkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
@@ -2147,10 +2154,12 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                                ? (isDarkFace ? PinkXP::face.interpolatedWith (juce::Colours::white, 0.10f)
                                                              : PinkXP::content)
                                                : PinkXP::btnFace;
-                const auto badgeFill = lvBadgePressed ? PinkXP::pink100
+                auto badgeFill = lvBadgePressed ? PinkXP::pink100
                                      : lvBadgeHovered ? PinkXP::pink200
                                                       : baseBadgeFill;
-                drawKeyedPetBadge (g, intimacyRc, badgeFill, tokens);
+                if (mapped)
+                    badgeFill = baseBadgeFill.interpolatedWith (trim.glint, lvBadgePressed ? .85f : lvBadgeHovered ? .6f : .19f);
+                drawKeyedPetBadge (g, intimacyRc, badgeFill, tokens, trim);
 
                 // Lv.X 徽章底部 2px 硬边像素经验进度条（直观展示好感升级进度，单击打开宠物档案迷你卡）
                 const int lvFloor = getIntimacyThresholdForLevel (lv);
@@ -2166,7 +2175,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 g.fillRect (intimacyRc.getX() + 2, intimacyRc.getBottom() - 3, xpTrackW, 2);
                 if (xpFillW > 0)
                 {
-                    g.setColour (lv >= 9 ? juce::Colour (0xffffb830) : PinkXP::pink500);
+                    g.setColour (moduleAccent (lv >= 9 ? juce::Colour (0xffffb830) : PinkXP::pink500, .50f + .44f * lvRatio));
                     g.fillRect (intimacyRc.getX() + 2, intimacyRc.getBottom() - 3, xpFillW, 2);
                 }
 
@@ -2176,7 +2185,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 const int hy = innerLv.getCentreY() - 2;
                 if (lv >= 9)
                 {
-                    drawMiniPixelCrown (g, hx, hy, juce::Colour (0xffffcf33));
+                    drawMiniPixelCrown (g, hx, hy, moduleAccent (juce::Colour (0xffffcf33), .92f));
                 }
                 else
                 {
@@ -2184,7 +2193,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                         : (lv >= 7)                  ? juce::Colour (0xffffb830)
                                         : (lv >= 5)                  ? juce::Colour (0xffff2e88)
                                                                      : juce::Colour (0xffff4d94);
-                    drawMiniPixelHeart (g, hx, hy, heartCol);
+                    drawMiniPixelHeart (g, hx, hy, mapped ? PinkXP::Craft::readableAccentOn (trim.edge, badgeFill, 3.f) : heartCol);
                 }
 
                 auto lvTextRc = innerLv.withTrimmedRight (8);
@@ -2203,11 +2212,13 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 const auto st = pressed ? PinkXP::ControlState::pressed
                               : hovered ? PinkXP::ControlState::hover
                                         : PinkXP::ControlState::normal;
-                const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (pressed || hovered))
+                auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (pressed || hovered))
                                     ? PinkXP::sel
                                 : pressed ? PinkXP::pink100
                                 : (hovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
                                                                            : PinkXP::btnFace;
+                if (mapped)
+                    fill = PinkXP::btnFace.interpolatedWith (trim.edge, pressed ? .92f : hovered ? .64f : .14f);
                 PinkXP::Craft::drawControlChrome (g, rc, fill, st);
 
                 auto innerBtn = rc.reduced (3, 1);
@@ -2217,7 +2228,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 {
                     const auto heartCol = (fill == PinkXP::sel) ? PinkXP::readableInkOn (fill)
                                                                 : juce::Colour (0xffff4d94);
-                    drawMiniPixelHeart (g, innerBtn.getX() + 1, innerBtn.getCentreY() - 2, heartCol);
+                    drawMiniPixelHeart (g, innerBtn.getX() + 1, innerBtn.getCentreY() - 2, mapped ? PinkXP::Craft::readableAccentOn (trim.glint, fill, 3.f) : heartCol);
                     innerBtn.removeFromLeft (7);
                 }
                 const auto btnFont = PinkXP::fitFontToHeight (PinkXP::getFont (8.0f, juce::Font::bold),
@@ -2246,11 +2257,13 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 const auto st = minimiseBtnPressed ? PinkXP::ControlState::pressed
                               : minimiseBtnHovered ? PinkXP::ControlState::hover
                                                : PinkXP::ControlState::normal;
-                const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (minimiseBtnPressed || minimiseBtnHovered))
+                auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (minimiseBtnPressed || minimiseBtnHovered))
                                     ? PinkXP::sel
                                 : minimiseBtnPressed ? PinkXP::pink100
                                 : (minimiseBtnHovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
                                                                                   : PinkXP::btnFace;
+                if (mapped)
+                    fill = PinkXP::btnFace.interpolatedWith (trim.edge, minimiseBtnPressed ? .92f : minimiseBtnHovered ? .64f : .14f);
                 PinkXP::Craft::drawControlChrome (g, minimiseRc, fill, st);
                 auto iconRc = minimiseRc.reduced (4, 3);
                 if (minimiseBtnPressed)
@@ -4863,7 +4876,7 @@ void VirtuPetModule::drawPixelBar (juce::Graphics& g,
                                                  : PinkXP::content)
                                    : PinkXP::btnFace;
         if (tokens.isChromaKey)
-            drawKeyedPetBadge (g, labelArea, badgeFill, tokens);
+            drawKeyedPetBadge (g, labelArea, badgeFill, tokens, { moduleAccent (PinkXP::sel), moduleAccent (PinkXP::accent2, .46f) });
         else
             PinkXP::Craft::drawBadgePill (g, labelArea, badgeFill);
 
@@ -4881,6 +4894,9 @@ void VirtuPetModule::drawPixelBar (juce::Graphics& g,
                       : PinkXP::face.darker (0.11f))
         : PinkXP::dark.interpolatedWith (PinkXP::content, 0.12f).darker (0.28f);
 
+    if (getFullParamValue ("colorMap") > 0)
+        fill = PinkXP::Craft::readableAccentOn (fill, troughFill, 3.f);
+
     if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
     {
         // Modern Minimal：精致圆角微胶囊凹槽 + 细腻 1px 描边
@@ -4893,7 +4909,7 @@ void VirtuPetModule::drawPixelBar (juce::Graphics& g,
     }
     else if (tokens.isChromaKey)
     {
-        drawKeyedPetTrough (g, area, troughFill, tokens, isDarkFace);
+        drawKeyedPetTrough (g, area, troughFill, tokens, isDarkFace, { moduleAccent (PinkXP::sel), moduleAccent (PinkXP::accent2, .46f) });
     }
     else
     {
@@ -6795,6 +6811,7 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         audioMenu.addItem (23, y2k::tr ("Silent Companion"), true,
                            audioReactionMode_ == AudioReactionMode::silentCompanion);
         settingsMenu.addSubMenu (y2k::tr ("Audio Dance Mode"), audioMenu);
+        addAccentMenu (settingsMenu);
 
         settingsMenu.addSeparator();
         settingsMenu.addItem (36, y2k::tr ("Toybox interaction"),         true, isToyInteractionEnabled());
@@ -8690,7 +8707,7 @@ void VirtuPetModule::drawPixelSnack (juce::Graphics& g, SnackKind kind, int left
     }
 }
 
-void VirtuPetModule::drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale)
+void VirtuPetModule::drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale) const
 {
     const float alpha = juce::jlimit (0.18f, 1.0f,
                                       (float) p.ticksLeft / (float) juce::jmax (1, p.maxTicks));
@@ -8702,7 +8719,12 @@ void VirtuPetModule::drawFeedParticle (juce::Graphics& g, const FeedParticle& p,
         g.fillRect (px + ox * ps, py + oy * ps, w * ps, h * ps);
     };
 
-    g.setColour (p.colour.withAlpha (alpha));
+    // Clip alerts keep their warning colour. Decorative particles use the
+    // active map at draw time, including particles already in flight.
+    const float tint = p.kind == ParticleKind::heart ? .68f : p.kind == ParticleKind::note ? .45f :
+                       p.kind == ParticleKind::star ? .93f : .56f;
+    const auto ink = p.kind == ParticleKind::alert ? p.colour : moduleAccent (p.colour, tint);
+    g.setColour (ink.withAlpha (alpha));
     switch (p.kind)
     {
         case ParticleKind::heart:
@@ -10067,8 +10089,8 @@ void VirtuPetModule::drawPlayAreaBoundaryOverlay (juce::Graphics& g, int stageBo
     const int boxH    = bottomY - topY + 1;
 
     const auto darkOutline = juce::Colour (0xff2b1628);
-    const auto accentPink  = PinkXP::pink500;
-    const auto accentCyan  = juce::Colour (0xff38d9ff);
+    const auto accentPink  = moduleAccent (PinkXP::pink500, .75f);
+    const auto accentCyan  = moduleAccent (juce::Colour (0xff38d9ff), .43f);
 
     // 1) 轻盈 Y2K 像素虚线围栏 + 四角硬边取景框（拿零食逗宠 / 拖弹力球期间常显；弹球撞墙瞬间淡影回显）
     const float frameAlpha = showGuideFrame ? 0.78f
@@ -10694,7 +10716,7 @@ void VirtuPetModule::drawBeatCatchVinyl (juce::Graphics& g, int cx, int cy, int 
     }
 }
 
-void VirtuPetModule::drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick)
+void VirtuPetModule::drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick) const
 {
     const int p = juce::jmax (1, pixelScale);
     if (kind == DesktopToyKind::bouncyBall)
@@ -10703,11 +10725,11 @@ void VirtuPetModule::drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kin
         g.setColour (juce::Colour (0xff2b0815));
         g.fillRect (cx - 4 * p, cy - 5 * p, 8 * p, 10 * p);
         g.fillRect (cx - 5 * p, cy - 4 * p, 10 * p, 8 * p);
-        g.setColour (juce::Colour (0xffff4d94));
+        g.setColour (moduleAccent (juce::Colour (0xffff4d94), .60f));
         g.fillRect (cx - 3 * p, cy - 4 * p, 6 * p, 8 * p);
         g.fillRect (cx - 4 * p, cy - 3 * p, 8 * p, 6 * p);
         // 像素高光 + 复古横带
-        g.setColour (juce::Colour (0xffffdf4d));
+        g.setColour (moduleAccent (juce::Colour (0xffffdf4d), .92f));
         g.fillRect (cx - 4 * p, cy, 8 * p, 2 * p);
         g.setColour (juce::Colours::white);
         g.fillRect (cx - 2 * p, cy - 3 * p, 2 * p, 2 * p);
@@ -10718,12 +10740,12 @@ void VirtuPetModule::drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kin
         const bool spinB = ((animTick / 20) % 2) != 0; // 经典 1 FPS 卷轴旋转
         g.setColour (juce::Colour (0xff241c30));
         g.fillRect (cx - 7 * p, topY, 14 * p, 9 * p);
-        g.setColour (juce::Colour (0xff5ef2ff));
+        g.setColour (moduleAccent (juce::Colour (0xff5ef2ff), .46f));
         g.fillRect (cx - 6 * p, topY + p, 12 * p, 3 * p);
         g.setColour (juce::Colour (0xfffff5d6));
         g.fillRect (cx - 4 * p, topY + 5 * p, 2 * p, 2 * p);
         g.fillRect (cx + 2 * p, topY + 5 * p, 2 * p, 2 * p);
-        g.setColour (juce::Colour (0xffff4d94));
+        g.setColour (moduleAccent (juce::Colour (0xffff4d94), .80f));
         g.fillRect (cx - 4 * p + (spinB ? p : 0), topY + 5 * p, p, p);
         g.fillRect (cx + 2 * p + (spinB ? 0 : p), topY + 6 * p, p, p);
     }

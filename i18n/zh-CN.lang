@@ -4918,3 +4918,25 @@
 "Car subwoofers" = "车载低音炮"
 "Millennium spheres" = "千禧透明球"
 "Vintage horns" = "复古号角"
+
+# Independent drivers, fluid interaction and shared colour maps
+"Change the surface finish without changing its palette." = "单独切换材质，保留当前色谱。"
+"Recolour the studio lights, shadows and reflected highlights." = "改变灯光、暗部和反射高光的颜色。"
+"Drag the surface to stretch the liquid. Release to let it flow back." = "按住拖动可拉伸液面，松手后自然回流。"
+"Speaker driver" = "振动单元"
+"Match cabinet" = "跟随箱体"
+"Black silk" = "丝膜黑盆"
+"Ivory paper" = "象牙纸盆"
+"Studio colour" = "彩色监听"
+"Brushed chrome" = "拉丝银铬"
+"Carbon weave" = "编织碳纤"
+"Honeycomb cone" = "蜂窝振膜"
+"Clear crystal" = "透明水晶"
+"Coaxial" = "同轴双芯"
+"Choose a driver independently of the cabinet. Click a speaker to make its cone bounce." = "振动单元可自由搭配箱体。点击任一侧音箱，让该侧振膜弹跳。"
+"Choose a spectrum palette, follow the theme or use Studio for green, amber and red level zones." = "可选频谱配色或跟随主题。演播室模式用绿、琥珀、红标出不同电平区间。"
+"Choose a spectrum palette for the dial and bars, or use Studio or Warm VU. The warning level stays red." = "表盘和电平条可选频谱配色、演播室或暖金 VU。警戒区保持红色。"
+"Apply a colour map to this module's accents and indicators." = "将所选色谱应用于此模块的强调色和指示器。"
+
+# Independent drivers, fluid interaction and shared colour maps
+"Colour the stereo image or mono loss. Severe cancellation stays red." = "为立体声声像或单声道损失着色，严重抵消仍显示为红色。"

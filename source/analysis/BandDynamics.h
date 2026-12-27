@@ -68,23 +68,59 @@ public:
     }
     Reading latest() const noexcept { return at (ticks-1); }
 
-    // Project the sliding RMS envelopes onto stationary columns. Integrating the
-    // piecewise-linear power over each footprint conserves short attacks when
-    // zoomed out, interpolates when zoomed in, and avoids averaging dB values.
+    // Continuous power integration, for measurements on a requested time grid.
     void project (Reading* dest, int columns, int spanTicks) const noexcept
     {
         if (!dest || columns<=0) return;
         const int span = std::clamp (spanTicks,1,capacity);
-        const int64_t first = ticks-span;
-        const double phase = work.count/(double)(nextEnd-samples+work.count);
+        integrate (dest,columns,span,span/(double)columns,fractionalTick()-.5);
+    }
+
+    // Display needs columns+1 values. Anchor each RMS integration interval to
+    // the *audio* timeline, not the moving viewport. A transient must not split
+    // into two nearly full-height dB bars as it crosses a screen column.
+    // Return how far the bins have scrolled left, in units of one bar pitch.
+    float displayBins (Reading* dest, int columns, int spanTicks) const noexcept
+    {
+        if (!dest || columns<=0) return 0.f;
+        const int span = std::clamp (spanTicks,1,capacity);
+        const double tick = fractionalTick();
         const double width = span/(double)columns;
-        const auto point = [&] (int i) { return powerAt (first+std::clamp (i,0,span-1)); };
+        const double offset = std::fmod (((ticks%span)*columns%span + tick*columns)/span,1.);
+        integrate (dest,columns+1,span,width,tick-.5-offset*width);
+        return (float)offset;
+    }
+
+    // Fractional translation of two adjacent, already scaled bars. Their
+    // overlap is always opaque. Only the exposed top uses fractional coverage.
+    // This preserves BOTH the tip height and the total displayed ink of a
+    // moving hit. Cross-fading whole rectangles would darken their overlap.
+    struct Coverage
+    {
+        float base, extra, slow;
+        bool outgoing;
+    };
+    static Coverage coverage (const Reading& a, const Reading& b, size_t band,
+                              float floorDb, float offset) noexcept
+    {
+        const auto height = [=] (float db) { return std::clamp (1.f-db/floorDb,0.f,1.f); };
+        const auto ha = height (a.fast[band]), hb = height (b.fast[band]);
+        const auto sa = height (a.slow[band]), sb = height (b.slow[band]);
+        return {std::min (ha,hb),std::abs (ha-hb),sa+(sb-sa)*offset,ha>hb};
+    }
+
+private:
+    double fractionalTick() const noexcept { return work.count/(double)(nextEnd-samples+work.count); }
+    void integrate (Reading* dest, int count, int span, double width, double origin) const noexcept
+    {
+        const int64_t first = ticks-span;
+        const auto point = [&] (int i) { return powerAt (first+std::clamp (i,span-capacity,span-1)); };
         // Each 5 ms reading sits at the centre of a cell. The latest complete
         // reading is held at the right edge until the next bucket is available.
-        double begin = phase-.5;
-        for (int j=0;j<columns;++j)
+        double begin = origin;
+        for (int j=0;j<count;++j)
         {
-            const double end = phase-.5+(j+1)*width;
+            const double end = origin+(j+1)*width;
             Power sum;
             while (begin < end)
             {
@@ -105,6 +141,7 @@ public:
         }
     }
 
+public:
     // 'total' is the absolute count at the end of this snapshot, not a UI timestamp.
     // Return true only if the displayed history changed. Polls without new samples
     // must neither double-count the existing tail nor leave a stopped input lit.

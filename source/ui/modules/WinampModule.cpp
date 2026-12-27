@@ -5,6 +5,7 @@
 #include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
 #include "source/ui/toys/ToyKit.h"
@@ -21,6 +22,18 @@
 
 namespace
 {
+    // The native LCD and classic 76x16 visualizer share 16 intensity rows.
+    // An empty ramp leaves every original colour, including viscolor.txt,
+    // unchanged. The skin itself can be shared by several player instances.
+    std::array<juce::Colour, 16> visualizerRamp (const ModulePanel& panel)
+    {
+        std::array<juce::Colour, 16> ramp {};
+        if (panel.getFullParamValue ("colorMap") > 0)
+            for (size_t i = 0; i < ramp.size(); ++i)
+                ramp[i] = panel.moduleAccent (juce::Colours::white, .22f + .78f * (float) i / 15.f);
+        return ramp;
+    }
+
    #if JUCE_WINDOWS
     bool setWinampHostDwmCloak (juce::Component* top, bool cloak) noexcept
     {
@@ -1049,7 +1062,7 @@ void WinampModule::syncFollowSystemWithPlaylistEntry (bool allowAutoOpenCover, b
 WinampModule::OfflineExportState WinampModule::captureOfflineExportState() const
 {
     OfflineExportState st;
-    st.moduleState        = saveModuleSpecificState();
+    st.moduleState        = savePersistentState();
     st.hasEq              = dockLayout_.isDeckVisible (DeckId::eq);
     st.hasPlaylist        = dockLayout_.isDeckVisible (DeckId::playlist);
     st.hasArtDeck         = dockLayout_.isDeckVisible (DeckId::cover);
@@ -1105,7 +1118,7 @@ juce::Image WinampModule::captureSoftwareDeckSnapshot() const
 void WinampModule::applyOfflineExportState (const OfflineExportState& st)
 {
     if (st.moduleState.isValid())
-        restoreModuleSpecificState (st.moduleState);
+        restorePersistentState (st.moduleState);
 
     offlineExportStepping_     = true;
     offlineExportElapsedSec_   = 0.0;
@@ -1212,7 +1225,7 @@ void WinampModule::saveStickyProfile() const
         return;
 
     file.getParentDirectory().createDirectory();
-    const auto state = saveModuleSpecificState();
+    const auto state = savePersistentState();
     if (auto xml = state.createXml())
         file.replaceWithText (xml->toString());
 }
@@ -1250,7 +1263,7 @@ bool WinampModule::loadStickyProfileIfPresent()
         const auto tree = juce::ValueTree::fromXml (*xml);
         if (tree.isValid())
         {
-            restoreModuleSpecificState (tree);
+            restorePersistentState (tree);
             if (migratedFromLegacy)
             {
                 saveStickyProfile();
@@ -2989,6 +3002,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
     showRemaining_     = false;
     skinMaskEnabled_   = true;
     visMode_           = VisMode::spectrum;
+    setFullParamValue ("colorMap", 0);
     renderScale_       = scaleForPresetIndex (computeDefaultScalePresetIndexForCurrentDisplay());
     wheelTargetScale_  = renderScale_;
     cancelWheelScaleAnimation();
@@ -3791,6 +3805,7 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     st.visBars            = visBars_;
     st.visPeaks           = visPeaks_;
     st.visScope           = visScope_;
+    st.visRamp            = visualizerRamp (*this);
 
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     if (now < transientMarqueeUntilSec_ && transientMarquee_.isNotEmpty())
@@ -3925,7 +3940,7 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
     const float sc = getRenderScale();
     if (isUsingWmpFreeformSkin())
     {
-        wmpRuntime_->paint (g, sc, visBars_, visPeaks_);
+        wmpRuntime_->paint (g, sc, visBars_, visPeaks_, visualizerRamp (*this));
 
         if (fileDragOver_)
         {
@@ -4339,7 +4354,7 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
 void WinampModule::paintWszMiniVisualizer (juce::Graphics& g)
 {
     const juce::Rectangle<int> vr (24, 43, 76, 16);
-    const auto& vc = skin_->visColors;
+    auto vc = skin_->visColors;
 
     if (skin_->visBgDotImg.isValid())
     {
@@ -4357,6 +4372,16 @@ void WinampModule::paintWszMiniVisualizer (juce::Graphics& g)
 
     if (visMode_ == VisMode::off)
         return;
+
+    const auto ramp = visualizerRamp (*this);
+    if (! ramp.front().isTransparent())
+    {
+        for (size_t i = 0; i < ramp.size(); ++i)
+            vc[17 - i] = PinkXP::Craft::readableAccentOn (ramp[i], vc[0], 2.9f);
+        for (size_t i = 0; i < 5; ++i)
+            vc[18 + i] = PinkXP::Craft::readableAccentOn (ramp[6 + 2 * i], vc[0], 4.2f);
+        vc[23] = PinkXP::Craft::readableAccentOn (ramp.back(), vc[0], 4.5f);
+    }
 
     if (visMode_ == VisMode::spectrum)
     {
@@ -7142,7 +7167,8 @@ void WinampModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp, bool locked) const
 {
     // Free Window Scale slider (50% - 300%, live drag, double-click for 100%, wheel supported)
-    menu.addCustomItem (30, std::make_unique<ScaleSliderMenuItem> (const_cast<WinampModule&> (*this), ! locked));
+    auto& owner = const_cast<WinampModule&> (*this);
+    menu.addCustomItem (30, std::make_unique<ScaleSliderMenuItem> (owner, ! locked));
     menu.addSeparator();
 
     if (! isWmp)
@@ -7160,6 +7186,7 @@ void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp
 
     menu.addItem (1, y2k::tr ("Online Skin Store..."));
     menu.addItem (4, y2k::tr ("Restore Built-in Skin"), ! isUsingBuiltInSkin());
+    owner.addAccentMenu (menu);
 
     menu.addSeparator();
 

@@ -15459,6 +15459,8 @@ void Y2KmeterAudioProcessorEditor::showPureMeterContextMenu (juce::Point<int> sc
         return;
 
     auto menu = buildPureMeterContextMenu (sourcePanel);
+    if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
+        sourcePanel->addAccentMenu (menu);
     auto opts = buildContextMenuOptionsAt (screenPos, sourcePanel);
 
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
@@ -15516,6 +15518,8 @@ void Y2KmeterAudioProcessorEditor::showFloatingModuleContextMenu (juce::Point<in
         return;
 
     auto menu = buildFloatingModuleContextMenu (sourcePanel);
+    if (sourcePanel.getModuleType() == ModuleType::milkdrop)
+        sourcePanel.addAccentMenu (menu);
     auto opts = buildContextMenuOptionsAt (screenPos, &sourcePanel);
 
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
@@ -18972,7 +18976,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
       //   不能让 projectM / 前面步骤残留的错误污染判定。
       for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
-      const bool tintOk = milkdrop_tint_pass_->apply(milkdrop_render_tex_, visual_state);
+      const bool tintOk = milkdrop_tint_pass_->apply(milkdrop_render_tex_, visual_state, milkdropAccentIndex.load());
       juce::gl::glBindFramebuffer(juce::gl::GL_FRAMEBUFFER, 0);
 
       // 只有真的画成功才把 post FBO 当"有效画面"。
@@ -24474,7 +24478,7 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
             {
                 glViewport (0, 0, renderW, renderH);
                 for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
-                if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state))
+                if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state, milkdropAccentIndex.load()))
                     readFbo = milkdrop_export_post_fbo_;
             }
         }

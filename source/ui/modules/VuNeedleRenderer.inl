@@ -594,6 +594,23 @@ namespace VuNeedleDetail
             s.bezelBot = PinkXP::shdw.interpolatedWith (juce::Colour (0xff8a8078), 0.45f);
         }
 
+        if (vuUsesSharedRamp (map))
+        {
+            // Retro and neon have an illuminated face rather than a graduated
+            // safe arc. Tint their lamp, dial and printed scale with the same LUT.
+            const bool neon = isNeonRings() && darkCanvas;
+            const auto paper = darkCanvas ? juce::Colour (0xff090b11) : juce::Colour (0xfff9f8f6);
+            const auto ink = darkCanvas ? juce::Colours::white : juce::Colour (0xff0e1014);
+            const auto tint = vuRampColour (map,.52f,darkCanvas);
+            s.faceIsDark = darkCanvas;
+            s.lampCol = vuRampColour (map,neon ? .72f : .82f,darkCanvas);
+            s.faceCenter = PinkXP::interpolateOkLab (paper,tint,backlightOn ? (neon ? .26f : .36f) : .15f);
+            s.faceEdge = PinkXP::interpolateOkLab (paper,tint,darkCanvas ? .10f : .42f);
+            s.scaleInk = PinkXP::Craft::readableAccentOn (PinkXP::interpolateOkLab (ink,s.lampCol,.36f),
+                                                           s.faceCenter,5.f);
+            return s;
+        }
+
         switch (map)
         {
             case VuMeterModule::ColorMap::warmVu:
@@ -780,6 +797,13 @@ namespace VuNeedleDetail
                        : PinkXP::dark.interpolatedWith (PinkXP::chartRamp[4], 0.38f);
         }
 
+        if (vuUsesSharedRamp (map))
+        {
+            // A fixed secondary hue keeps the channel identity stable as the
+            // left pointer follows the live level up and down the colour ramp.
+            const auto partner = vuRampColour (map,faceIsDark ? .39f : .30f,faceIsDark);
+            return PinkXP::Craft::readableAccentOn (partner,surface,3.0f);
+        }
         if (map == VuMeterModule::ColorMap::ice)
             return faceIsDark ? juce::Colour (0xffffcc5c) : juce::Colour (0xffb85012);
 

@@ -722,6 +722,11 @@ namespace vuBarDetail
             return y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.3f);
         if (map == VuMeterModule::ColorMap::theme)
             return y2k::palette::meterSecondaryOn (PinkXP::content, false, fallback, 2.3f);
+        if (vuUsesSharedRamp (map))
+        {
+            const auto cap = y2k::palette::levelMeterAccentCap (vuColorMapToPaletteId (map),fallback);
+            return PinkXP::Craft::readableAccentOn (cap,PinkXP::content,3.0f);
+        }
         return fallback;
     }
 

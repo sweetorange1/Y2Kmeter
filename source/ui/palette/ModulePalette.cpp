@@ -264,6 +264,7 @@ namespace y2k::palette
                     };
                     return sampleStopsOkLab (stops, 5, t);
                 }
+                case PaletteId::pitch:
                 case PaletteId::rainbow:
                 {
                     if (lightCanvas)
@@ -359,6 +360,7 @@ namespace y2k::palette
             case PaletteId::viridis:    return "viridis";
             case PaletteId::mono:       return "mono";
             case PaletteId::rainbow:    return "rainbow";
+            case PaletteId::pitch:      return "pitch";
             case PaletteId::phosphor:   return "phosphor";
             case PaletteId::studio:     return "studio";
             case PaletteId::warmVu:     return "warm_vu";
@@ -380,7 +382,8 @@ namespace y2k::palette
         if (s == "ice")         { out = PaletteId::ice;        return true; }
         if (s == "viridis")     { out = PaletteId::viridis;    return true; }
         if (s == "mono" || s == "grey") { out = PaletteId::mono; return true; }
-        if (s == "rainbow" || s == "chromatic" || s == "pitch") { out = PaletteId::rainbow; return true; }
+        if (s == "rainbow") { out = PaletteId::rainbow; return true; }
+        if (s == "pitch" || s == "chromatic") { out = PaletteId::pitch; return true; }
         if (s == "phosphor")    { out = PaletteId::phosphor;   return true; }
         if (s == "studio")      { out = PaletteId::studio;     return true; }
         if (s == "warm_vu")     { out = PaletteId::warmVu;     return true; }
@@ -940,6 +943,11 @@ namespace y2k::palette
 
     juce::Colour levelMeterZoneColour (PaletteId mode, float db, bool isLufs) noexcept
     {
+        if (mode != PaletteId::studio && ! isThemeLinked (mode))
+        {
+            const auto position = isLufs ? (db + 54.0f) / 48.0f : (db + 48.0f) / 48.0f;
+            return samplePalette (mode, 0.20f + 0.78f * clamp01 (position), ! isDarkSurface (PinkXP::content));
+        }
         const float hiThresh  = isLufs ? -9.0f  : -3.0f;
         const float midThresh = isLufs ? -14.0f : -9.0f;
         const int zoneIdx = (db > hiThresh) ? 2 : ((db > midThresh) ? 1 : 0);
@@ -1013,6 +1021,8 @@ namespace y2k::palette
             return dark ? juce::Colour (0xffff6068) : juce::Colour (0xffd61e32);
         if (mode == PaletteId::dualAccent)
             return synthDualSecondaryOn (PinkXP::content, dark ? 2.8f : 2.4f);
+        if (! isThemeLinked (mode))
+            return samplePalette (mode, 0.95f, ! dark);
         return PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoFallback, dark ? 2.6f : 2.3f);
     }
 

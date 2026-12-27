@@ -3240,7 +3240,7 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         }
         if (isLayoutLocked()) return;
         const auto canvasPos = p.getBounds().getTopLeft() + localPos;
-        showAddMenu (screenPos, canvasPos);
+        showAddMenu (screenPos, canvasPos, {}, {}, &p);
     };
     // bug2：点击任何模块（无论标题栏 / 内容区 / 缩放边缘）都取消图片聚焦
     //   · ModulePanel::mouseDown 最开头就会 toFront(true) + onBroughtToFront(*this)，
@@ -3741,9 +3741,15 @@ void ModuleWorkspace::autoLayout()
 void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
                                    juce::Point<int> placeAtCanvasPos,
                                    const juce::Array<ModuleType>& enabledOnlyTypes,
-                                   std::function<void()> onMenuClosed)
+                                   std::function<void()> onMenuClosed,
+                                   ModulePanel* sourcePanel)
 {
     juce::PopupMenu m;
+    if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
+    {
+        sourcePanel->addAccentMenu (m);
+        m.addSeparator();
+    }
     m.setLookAndFeel(&getLookAndFeel());
 
     if (isLayoutLocked() || minimalMode_ || addMenuOpen_ || getCanvasArea().isEmpty())

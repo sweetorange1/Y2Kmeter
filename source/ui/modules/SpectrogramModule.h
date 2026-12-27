@@ -74,7 +74,8 @@ public:
         Plasma     = 6,
         Viridis    = 7,
         DualAccent = 8,
-        MiniMeter  = 9
+        MiniMeter  = 9,
+        Rainbow    = 10
     };
 
     // 频率视野预设：全频 / 音乐主频 / 人声 / 低频重低音

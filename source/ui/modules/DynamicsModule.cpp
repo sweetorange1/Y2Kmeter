@@ -14,6 +14,19 @@ namespace
 {
 constexpr const char* bandFloorIds[] = { "bandLowFloor", "bandMidFloor", "bandHighFloor" };
 constexpr const char* bandFloorLabels[] = { "Low band floor", "Mid band floor", "High band floor" };
+
+bool useSpectralRamp (y2k::palette::PaletteId id) noexcept
+{
+    return ! y2k::palette::isThemeLinked (id) && id != y2k::palette::PaletteId::studio;
+}
+
+juce::Colour rampAccent (y2k::palette::PaletteId id, float position, float contrast)
+{
+    const auto surface = PinkXP::content;
+    const bool light = !y2k::palette::isDarkSurface (surface);
+    const auto colour = y2k::palette::samplePalette (id,position,light);
+    return PinkXP::Craft::readableAccentOn (colour,surface,contrast);
+}
 }
 
 struct DynamicsModule::BandState
@@ -22,8 +35,7 @@ struct DynamicsModule::BandState
     std::vector<y2k::bands::BandDynamics::Reading> columns;
     std::array<float,AnalyserHub::stereoHistoryBufferSize> left {}, right {};
     juce::Rectangle<int> plot;
-    double lastPaint = -1.;
-    bool dirty = false;
+    std::array<juce::Path,3> bars;
 };
 
 // ==========================================================
@@ -188,7 +200,7 @@ void DynamicsModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Style"));
     out.push_back (ParamDef::choice ("colorMode", "Colour mode",
         y2k::palette::levelMeterLabels(),
-        "Theme: follows active skin. Dual Accent: separates Peak vs RMS bars & Crest history in contrasting dual accents even on monochrome themes. Studio: classic broadcast green / amber / red zones.")
+        "Choose a spectrum palette, follow the theme or use Studio for green, amber and red level zones.")
         .in ("Style"));
     out.push_back (ParamDef::slider ("bandSpan", "History span", 1., 16., 1., " s",
         "Time shown across all three bands.").in ("Band energy").when (threeBands));
@@ -411,7 +423,7 @@ void DynamicsModule::resetBands()
     const auto total = hub.getStereoHistorySnapshot (nullptr,nullptr,0);
     bands->meter.prepare (hub.getSampleRate(),bandLowHz,bandHighHz,total,
                           juce::Time::getMillisecondCounterHiRes()*.001);
-    bands->dirty = true;
+    repaintFrameContent();
 }
 
 void DynamicsModule::updateBands (const AnalyserHub::FrameSnapshot& frame)
@@ -421,7 +433,7 @@ void DynamicsModule::updateBands (const AnalyserHub::FrameSnapshot& frame)
     const double sr = hub.getSampleRate();
     if (!s.meter.validRate (sr))
     {
-        if (s.meter.size() > 0) { resetBands(); repaintFrameContent(); }
+        if (s.meter.size() > 0) resetBands();
         return;
     }
     if (s.meter.sampleRate() != sr) resetBands();
@@ -438,14 +450,10 @@ void DynamicsModule::updateBands (const AnalyserHub::FrameSnapshot& frame)
         n = (int)std::min<uint64_t> (cap,delta+4096);
         total = hub.getStereoHistorySnapshot (s.left.data(),s.right.data(),n);
     }
+    // The hub already paces frames to vblank. A second 15 ms gate skips
+    // alternating frames near 60 Hz and drops every other update at 120 Hz.
     if (s.meter.ingest (s.left.data(),s.right.data(),n,total,now))
-        s.dirty = true;
-    if (s.dirty && now-s.lastPaint >= .015)
-    {
-        s.lastPaint = now;
-        s.dirty = false;
         repaintFrameContent();
-    }
 }
 
 void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
@@ -669,7 +677,9 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
                                                   (float) barW,
                                                   (float) barRow.getHeight());
             const bool isRmsBar = items.rms && (! items.peak || idx >= 2);
-            const juce::Colour col = isRmsBar ? PinkXP::accent2 : PinkXP::sel;
+            const auto col = useSpectralRamp (colorMode)
+                ? rampAccent (colorMode,isRmsBar ? .51f : .84f,3.f)
+                : (isRmsBar ? PinkXP::accent2 : PinkXP::sel);
             ctx.addModuleActorCapped (makeMeterBarLaunchActor (barRect, hit.pos.y, col), 6);
             break;
         }
@@ -1054,8 +1064,8 @@ void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
     // power through it, on exactly the same time axis for all three rows.
     const y2k::bands::BarGrid grid (plot.getX(),plot.getWidth(),g.getInternalContext().getPhysicalPixelScaleFactor());
     auto& columns = bands->columns;
-    columns.resize ((size_t)grid.count);
-    meter.project (columns.data(),grid.count,ticks);
+    columns.resize ((size_t)grid.count+1);
+    const auto offset = meter.displayBins (columns.data(),grid.count,ticks);
     const int divisions = std::min (bandSpan,plot.getWidth()>=620 ? 8 : plot.getWidth()>=245 ? 4 : plot.getWidth()>=140 ? 2 : 1);
     if (bandGrid && !key)
     {
@@ -1098,9 +1108,11 @@ void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
         auto row = R(plot.getX(),top,plot.getWidth(),rowH).reduced (0,rowH>40 ? 4 : 1);
         if (row.getHeight()<1) continue;
         const bool dual = colorMode == y2k::palette::PaletteId::dualAccent;
-        auto primary = colorMode == y2k::palette::PaletteId::studio
-             ? y2k::palette::levelMeterZoneColour (colorMode,band==0 ? -18.f : band==1 ? -7.f : -1.f,false)
-             : y2k::palette::sampleDualPole (1.f-.5f*band,canvas,dual,3.2f);
+        auto primary = useSpectralRamp (colorMode)
+             ? y2k::palette::samplePalette (colorMode,(dark ? .40f : .28f)+.25f*band,!dark)
+             : colorMode == y2k::palette::PaletteId::studio
+                ? y2k::palette::levelMeterZoneColour (colorMode,band==0 ? -18.f : band==1 ? -7.f : -1.f,false)
+                : y2k::palette::sampleDualPole (1.f-.5f*band,canvas,dual,3.2f);
         if (dual && band == 1 && primary.getSaturation() < .42f)
         {
             // Preserve a visible middle hue when opposing accents average to grey.
@@ -1136,42 +1148,54 @@ void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
             const auto y = (float)(row.getBottom()-1);
             PinkXP::Craft::drawGridLine (g,(float)row.getX(),y,(float)row.getRight(),y,true,ink);
         }
-        const float bandFloor = bandFloors[k];
-        const auto height = [&] (float db)
+        // A JUCE Direct2D rectangle list can switch between aliased sprites and
+        // antialiased rectangles for the whole row if ONE fading bar falls below
+        // a device pixel. Keep all heights on a single antialiased path backend.
+        auto& bars = bands->bars;
+        for (auto& path : bars)
         {
-            return juce::jlimit (0.f,1.f,1.f-db/bandFloor)*row.getHeight();
-        };
-        juce::RectangleList<float> bars;
+            path.clear();
+            path.preallocateSpace (grid.count*13);
+        }
         juce::Path line;
         bool started = false;
         for (int j=0;j<grid.count;++j)
         {
-            const auto& point = columns[(size_t)j];
-            const auto db = point.fast[k];
+            const auto pix = Meter::coverage (columns[(size_t)j],columns[(size_t)j+1],k,bandFloors[k],offset);
             const float x0 = grid.xAt (j);
-            if (db>bandFloor)
+            const auto h = pix.base*row.getHeight();
+            const auto edge = pix.extra*row.getHeight();
+            if (h>0.f) bars[0].addRectangle (x0,row.getBottom()-h,grid.barWidth(),h);
+            if (edge>0.f)
+                bars[pix.outgoing ? 1 : 2].addRectangle (x0,row.getBottom()-h-edge,grid.barWidth(),edge);
+            if (bandSlow && pix.slow>0.f)
             {
-                const float h = height (db);
-                bars.addWithoutMerging (juce::Rectangle<float> (x0,row.getBottom()-h,grid.barWidth(),h));
-            }
-            if (bandSlow)
-            {
-                const float slow = point.slow[k];
-                if (slow<=bandFloor) { started=false; continue; }
                 const auto x = x0+.5f*grid.barWidth();
-                const auto y = row.getBottom()-height(slow);
+                const auto y = row.getBottom()-pix.slow*row.getHeight();
                 if (!started) line.startNewSubPath (x,y);
                 else line.lineTo (x,y);
                 started = true;
             }
+            else started = false;
         }
-        if (!bars.isEmpty())
+        // Quantise once, then subtract. Together the two exposed portions
+        // have exactly the same 8-bit alpha as a stationary bar at any phase.
+        const int full = dark || key ? 247 : 224;
+        const int incoming = juce::roundToInt (offset*full);
+        const int weights[] = {full,full-incoming,incoming};
+        for (size_t i=0;i<bars.size();++i)
         {
-            g.setColour (colour.withAlpha (dark || key ? .97f : .88f));
-            g.fillRectList (bars);
+            if (bars[i].isEmpty() || weights[i]==0) continue;
+            g.setColour (colour.withAlpha ((juce::uint8)weights[i]));
+            g.fillPath (bars[i]);
         }
         if (!line.isEmpty())
-            PinkXP::Craft::drawStyledStroke (g,line,ink.withAlpha(.96f),wide ? 1.6f : 1.3f);
+        {
+            const auto trace = useSpectralRamp (colorMode)
+                ? PinkXP::Craft::readableAccentOn (y2k::palette::contourColourFor (colorMode,dark),canvas,5.f)
+                : ink;
+            PinkXP::Craft::drawStyledStroke (g,line,trace.withAlpha(.96f),wide ? 1.6f : 1.3f);
+        }
     }
 
     if (hovered && cursor>=0 && plot.getWidth()>=130)
@@ -1433,7 +1457,8 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
     const int rowH = inner.getHeight() / items.drCount();
 
     const auto cardInk  = PinkXP::readableInkOn (PinkXP::content);
-    const auto valueCol = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+    const auto valueCol = useSpectralRamp (colorMode) ? rampAccent (colorMode,.73f,4.5f)
+        : PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
     const float curScale = juce::jlimit (0.5f, 4.0f,
         std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
 
@@ -1720,7 +1745,8 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
 
         const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
         const bool hasSec = (colorMode != y2k::palette::PaletteId::theme) || PinkXP::Craft::hasDistinctAccent2();
-        const auto crestStrokeCol = (colorMode == y2k::palette::PaletteId::studio)
+        const auto crestStrokeCol = useSpectralRamp (colorMode) ? rampAccent (colorMode,.69f,3.2f)
+                                    : (colorMode == y2k::palette::PaletteId::studio)
                                         ? (darkCanvas ? juce::Colour (0xff2bd46c) : juce::Colour (0xff1a964a))
                                         : y2k::palette::meterSecondaryOn (PinkXP::content,
                                                                           colorMode == y2k::palette::PaletteId::dualAccent,

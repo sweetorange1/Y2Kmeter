@@ -15,6 +15,9 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    bool toyAccepts (juce::Point<int>) const override;
+    bool toyHitTest (juce::Point<int>, ToyHit&) const override;
+    void toyPoke (const ToyHit&, ToyContext&) override;
     void onToyInteractionEnabledChanged (bool) override;
 
 protected:
@@ -24,6 +27,7 @@ protected:
 
 private:
     struct Scene;
+    void startRipple (juce::Point<float>, bool held);
     juce::Point<float> surfacePoint (juce::Point<float>) const;
     std::unique_ptr<Scene> scene;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LiquidChromeModule)

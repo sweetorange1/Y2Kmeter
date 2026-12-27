@@ -13,29 +13,17 @@
 
 namespace
 {
-    constexpr int kPolarColorCount = 11;
-    constexpr y2k::palette::PaletteId kPolarColorRoster[kPolarColorCount] = {
-        y2k::palette::PaletteId::theme,
-        y2k::palette::PaletteId::dualAccent,
-        y2k::palette::PaletteId::miniMeter,
-        y2k::palette::PaletteId::heat,
-        y2k::palette::PaletteId::magma,
-        y2k::palette::PaletteId::inferno,
-        y2k::palette::PaletteId::plasma,
-        y2k::palette::PaletteId::ice,
-        y2k::palette::PaletteId::viridis,
-        y2k::palette::PaletteId::phosphor,
-        y2k::palette::PaletteId::mono
-    };
+    constexpr auto kPolarColorRoster = y2k::palette::withStandardIds (y2k::palette::PaletteId::phosphor);
+    constexpr int kPolarColorCount = (int) kPolarColorRoster.size();
 
     inline y2k::palette::PaletteId polarColorAt (int idx) noexcept
     {
-        return y2k::palette::paletteAtRoster (kPolarColorRoster, kPolarColorCount, idx);
+        return y2k::palette::paletteAtRoster (kPolarColorRoster.data(), kPolarColorCount, idx);
     }
 
     inline int polarColorIndexFor (y2k::palette::PaletteId pid) noexcept
     {
-        return y2k::palette::indexInRoster (kPolarColorRoster, kPolarColorCount, pid, 0);
+        return y2k::palette::indexInRoster (kPolarColorRoster.data(), kPolarColorCount, pid, 0);
     }
 
     // Migrate legacy polar_color integer (0=Theme, 1=Dual Accent, 2=Heat, 3=Ice, 4=Phosphor)
@@ -2661,8 +2649,7 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                        .in ("Visual"));
 
     out.push_back (ParamDef::choice ("polar_color", "Colour mode",
-                                     { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
-                                       "Inferno", "Plasma", "Ice", "Viridis", "Phosphor", "Mono" },
+                                     y2k::palette::standardVizLabels ({ "Phosphor" }),
                                      y2k::help::make ("Colour mode", "Theme & Dual Accent follow your active Y2K Theme (Dual Accent auto-pairs contrasting hues even on Mono themes); or pick any unified studio palette."))
                        .in ("Visual"));
 

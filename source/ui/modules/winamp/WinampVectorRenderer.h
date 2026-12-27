@@ -165,6 +165,7 @@ struct RenderState
     std::array<float, 19> visBars  {};
     std::array<float, 19> visPeaks {};
     std::array<float, 76> visScope {};
+    std::array<juce::Colour, 16> visRamp {}; // Transparent = original skin LCD colours
 
     // Marquee
     juce::String transientMarquee;            // non-empty while active status text should display

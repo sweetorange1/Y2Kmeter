@@ -611,7 +611,9 @@ void RecorderModule::CtrlWheelPassThroughSlider::paint (juce::Graphics& g)
               x = juce::jlimit (start, end, juce::roundToInt (getPositionOfValue (getValue ())));
     const auto bg = PinkXP::content;
     const auto base = PinkXP::readableInkOn (bg);
-    const auto hi = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bg, 3.5f);
+    const auto* owner = findParentComponentOfClass<RecorderModule>();
+    const auto tint = owner ? owner->moduleAccent (PinkXP::chartAnchor, .76f) : PinkXP::chartAnchor;
+    const auto hi = PinkXP::Craft::readableAccentOn (tint, bg, 3.5f);
     const int t = juce::jmax (1, juce::roundToInt (size * .35f));
     roundBox (g, {start, y - t, end - start, t * 2}, float (t), base.withAlpha (.22f));
     if (x > start) roundBox (g, {start, y - t, x - start, t * 2}, float (t), hi);
@@ -644,9 +646,9 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     const float density = PinkXP::uiScale ();
     const bool light = paper.getPerceivedBrightness () > .54f;
     const bool crt = PinkXP::getCurrentSkin () == PinkXP::SkinId::crt;
-    const Ink main =
-        crt ? PinkXP::Craft::readableAccentOn (PinkXP::sel, paper, 4.5f) : PinkXP::readableInkOn (paper);
-    const Ink muted = mix (main, paper, .26f);
+    const Ink text = crt ? PinkXP::Craft::readableAccentOn (PinkXP::sel, paper, 4.5f) : PinkXP::readableInkOn (paper);
+    const Ink main = accentInk (*this, text, paper, .79f);
+    const Ink muted = mix (text, paper, .26f);
     const Ink red = light ? hex (0xbc1230) : hex (0xff6071);
     if (r.instrument.getWidth () >= 16 && r.instrument.getHeight () >= 10 && g.clipRegionIntersects (r.instrument))
     {
@@ -659,7 +661,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         switch (display)
         {
             case Display::history:
-                history (g, design, layout.control, monitor, selectedSeconds, keying, hot);
+                history (g, design, layout.control, monitor, selectedSeconds, keying, hot, *this);
                 lastPaintedHistoryAllZero_ = monitor.isHistoryAllZero ();
                 lastPaintedHistoryFilled_ =
                     layout.control.getRight ()
@@ -667,7 +669,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                 break;
             case Display::digital:
             {
-                digital (g, design, monitor, meterLive, selectedSeconds, hot);
+                digital (g, design, monitor, meterLive, selectedSeconds, hot, *this);
                 const float p0 = meterLive ? monitor.channels[0].peak : 0.f;
                 const float p1 = meterLive ? monitor.channels[1].peak : 0.f;
                 lastPaintedDigitalSilent_ = (p0 < .001f && p1 < .001f);
@@ -676,7 +678,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                 break;
             }
             case Display::cassette:
-                cassette (g, design, seconds, selectedSeconds, hot);
+                cassette (g, design, seconds, selectedSeconds, hot, *this);
                 break;
             case Display::needles:
             {
@@ -685,9 +687,9 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                 rightMeter.removeFromLeft (5);
                 const float pow0 = meterLive ? monitor.channels[0].power : 0.f;
                 const float pow1 = meterLive ? monitor.channels[1].power : 0.f;
-                needle (g, leftMeter, true, pow0);
-                needle (g, rightMeter, false, pow1);
-                thumbwheel (g, layout.control, selectedSeconds, hot);
+                needle (g, leftMeter, true, pow0, *this);
+                needle (g, rightMeter, false, pow1, *this);
+                thumbwheel (g, layout.control, selectedSeconds, hot, *this);
                 lastPaintedNeedleL_ = recface::needlePositionForPower (pow0);
                 lastPaintedNeedleR_ = recface::needlePositionForPower (pow1);
                 break;
@@ -706,7 +708,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         const float pressure = dotPressed ? 1.f
                                : t >= 1.f ? 0.f
                                           : (1.f - t) * std::exp (-3.3f * t) * std::cos (6.1f * t);
-        if (!r.dot.isEmpty ()) recface::key (g, r.dot, taking, pressure, dotHovered);
+        if (!r.dot.isEmpty ()) recface::key (g, r.dot, taking, pressure, dotHovered, *this);
         timecode (g, r.time, formatElapsed (taking ? seconds : 0.), main);
         const auto status = recorder.getStatusText ();
         const bool error = status.startsWithIgnoreCase ("ERROR");

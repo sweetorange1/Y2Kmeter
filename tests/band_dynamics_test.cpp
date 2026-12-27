@@ -187,6 +187,103 @@ void projection()
         return v.fast[2]==BandDynamics::silence && v.slow[2]==BandDynamics::silence;
     }),"stopped projection clears every bar and line");
 }
+
+// Compare an actual moving, multi-band envelope against the earlier sliding
+// power projection. The event stays fully inside the viewport: any change
+// in integrated bar brightness or peak height can only come from scrolling.
+void movingSignal()
+{
+    constexpr int span = 4*BandDynamics::historyHz;
+    constexpr float floors[] = { -72.f,-54.f,-60.f };
+    double maxOldVariation = 0., maxNewVariation = 0., maxPeakDrift = 0.;
+    int transitions = 0;
+    for (int rate : {44100,48000})
+    {
+        std::vector<float> audio ((size_t)rate*4);
+        for (int n=0;n<(int)audio.size();++n)
+        {
+            const auto t = n/(double)rate - 1.35;
+            if (t<0. || t>.9) continue;
+            // Decaying bass drum, pitched chirp and bright, very short attacks.
+            double x = .67*std::exp (-t*15.)*std::sin (2.*pi*(44.*t+3.*(1.-std::exp(-25.*t))));
+            if (t>.13 && t<.43)
+            {
+                const auto s = t-.13;
+                x += .32*std::sin (2.*pi*(350.*s+4800.*s*s))*std::exp (-s*15.);
+            }
+            for (double onset : {.036,.211,.369,.579,.734})
+            {
+                const auto s = t-onset;
+                if (s>=0.) x += .51*std::sin (2.*pi*7136.*s)*std::exp (-s*450.);
+            }
+            audio[(size_t)n] = (float)x;
+        }
+        for (float scale : {1.f,1.25f,1.5f,2.f})
+        {
+            const y2k::bands::BarGrid grid (75,243,scale);
+            const int count = grid.count;
+            std::vector<BandDynamics::Reading> old ((size_t)count), bins ((size_t)count+1);
+            BandDynamics meter;
+            meter.prepare (rate,200,2000);
+            int n = rate*11/4;
+            meter.ingest (audio.data(),nullptr,n,n,n/(double)rate);
+            double oldMin[] = {1.e5,1.e5,1.e5}, oldMax[3] {}, newMin[] = {1.e5,1.e5,1.e5}, newMax[3] {};
+            double peak[3] {}, centre[3] {};
+            bool previous[3] {};
+            constexpr int blocks[] = {256,512,384,768,1024,640,512,128};
+            for (int frame=0;frame<80;++frame)
+            {
+                const auto samples = blocks[frame%8];
+                meter.ingest (audio.data()+n,nullptr,samples,n+samples,(n+samples)/(double)rate);
+                n += samples;
+                meter.project (old.data(),count,span);
+                const auto phase = meter.displayBins (bins.data(),count,span);
+                require (phase>=0.f && phase<=1.f,"valid sub-column phase");
+                for (size_t k=0;k<3;++k)
+                {
+                    bool tiny = false;
+                    double before=0., after=0., moment=0., tallest=0.;
+                    for (size_t i=0;i<old.size();++i)
+                    {
+                        const auto h = std::clamp (1.f-old[i].fast[k]/floors[k],0.f,1.f);
+                        before += h;
+                        // The former Direct2D rectangle batch switches mode when
+                        // even one element drops below one device pixel.
+                        tiny |= h>0.f && h*49.f*scale<1.f;
+                        const auto c = BandDynamics::coverage (bins[i],bins[i+1],k,floors[k],phase);
+                        const double weighted = c.base+c.extra*(c.outgoing ? 1.-phase : phase);
+                        after += weighted;
+                        moment += weighted*(i+.5);
+                        tallest = std::max (tallest,(double)(c.base+c.extra));
+                    }
+                    if (frame==0) peak[k] = tallest;
+                    else
+                    {
+                        transitions += tiny!=previous[k];
+                        const auto step = samples*count/(4.*rate);
+                        nearValue ((float)(centre[k]-moment/after),step,.001,"moving signal tracks exact sample count");
+                    }
+                    previous[k] = tiny;
+                    centre[k] = moment/after;
+                    maxPeakDrift = std::max (maxPeakDrift,std::abs (tallest-peak[k]));
+                    oldMin[k] = std::min (oldMin[k],before); oldMax[k] = std::max (oldMax[k],before);
+                    newMin[k] = std::min (newMin[k],after); newMax[k] = std::max (newMax[k],after);
+                }
+            }
+            for (size_t k=0;k<3;++k)
+            {
+                require (newMin[k]>0.1 && peak[k]>.1,"nonempty moving note");
+                maxOldVariation = std::max (maxOldVariation,oldMax[k]/oldMin[k]-1.);
+                maxNewVariation = std::max (maxNewVariation,newMax[k]/newMin[k]-1.);
+            }
+        }
+    }
+    std::cout << "Moving signal: bar area range " << 100.*maxOldVariation << "% -> "
+              << 100.*maxNewVariation << "%, peak drift " << maxPeakDrift
+              << ", former Direct2D sub-pixel branch changes " << transitions << "\n";
+    require (maxOldVariation>.04 && transitions>20,"moving test exposes past aliasing");
+    require (maxNewVariation<.00001 && maxPeakDrift<.00001,"moving darkness and tips remain stable");
+}
 }
 int main()
 {
@@ -204,6 +301,7 @@ int main()
         continuity();
         pixelGrid();
         projection();
+        movingSignal();
         std::cout << checks << " band dynamics checks passed\n";
         return 0;
     }

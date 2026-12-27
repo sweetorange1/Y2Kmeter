@@ -177,6 +177,8 @@ namespace y2k::meter
                 else if (t < 0.88f) base = PinkXP::Craft::interpolateVivid (dualPri, dualSec, (t - 0.55f) / 0.33f);
                 else               base = dualSec;
             }
+            else if (colorMode != y2k::palette::PaletteId::theme)
+                base = y2k::palette::samplePalette (colorMode, 0.20f + 0.78f * t, ! darkSurface);
             else
             {
                 if (t < 0.7f)       base = PinkXP::pink300.interpolatedWith (PinkXP::pink600, t / 0.7f);

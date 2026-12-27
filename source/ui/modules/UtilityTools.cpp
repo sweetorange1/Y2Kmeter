@@ -480,7 +480,7 @@ public:
 
         if (juce::Time::getMillisecondCounter() < copiedUntil)
         {
-            g.setColour (PinkXP::pink500);
+            g.setColour (accent (PinkXP::pink500, .56f));
             drawFitted (g, y2k::tr ("COPIED"), exprRow, juce::Justification::centredLeft, (float) exprH, 6.0f, juce::Font::bold);
         }
 
@@ -961,35 +961,35 @@ public:
                 if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                     || tokens.frameStyle == PinkXP::FrameStyle::neonTube)
                 {
-                    g.setColour (PinkXP::pink500.withAlpha (tokens.frameStyle == PinkXP::FrameStyle::neonTube ? 0.18f : 0.14f));
+                    g.setColour (accent (PinkXP::pink500, .56f).withAlpha (tokens.frameStyle == PinkXP::FrameStyle::neonTube ? 0.18f : 0.14f));
                     g.fillRect (line);
-                    g.setColour (PinkXP::sel);
+                    g.setColour (accent (PinkXP::sel, .78f));
                     g.fillRect (line.getX(), line.getY() + 1, 2, juce::jmax (1, line.getHeight() - 2));
                 }
                 else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.20f));
+                    g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.20f));
                     g.fillRect (line);
-                    g.setColour (PinkXP::sel.withAlpha (0.58f));
+                    g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.58f));
                     g.drawRect (line, 1);
                 }
                 else if (PinkXP::Liquid::enabled())
                 {
                     PinkXP::Liquid::drawSurface (g, line.toFloat(), PinkXP::Liquid::Surface::key,
-                                                PinkXP::content.interpolatedWith (PinkXP::sel, .22f),
+                                                PinkXP::content.interpolatedWith (accent (PinkXP::sel, .78f), .22f),
                                                 PinkXP::accent2, 4.f);
                 }
                 else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
                 {
                     const float rad = juce::jmin (4.0f, (float) line.getHeight() * 0.35f);
-                    g.setColour (PinkXP::pink500.withAlpha (0.16f));
+                    g.setColour (accent (PinkXP::pink500, .56f).withAlpha (0.16f));
                     g.fillRoundedRectangle (line.toFloat(), rad);
                     g.setColour (juce::Colours::white.withAlpha (0.30f));
                     g.drawRoundedRectangle (line.toFloat().reduced (0.5f), juce::jmax (0.5f, rad - 0.5f), 0.8f);
                 }
                 else
                 {
-                    g.setColour (PinkXP::pink500.withAlpha (0.14f));
+                    g.setColour (accent (PinkXP::pink500, .56f).withAlpha (0.14f));
                     const float rad = juce::jmin (tokens.badgeRadius, (float) line.getHeight() * 0.35f);
                     if (rad > 0.5f) g.fillRoundedRectangle (line.toFloat(), rad);
                     else            g.fillRect (line);
@@ -1008,7 +1008,7 @@ public:
 
         if (juce::Time::getMillisecondCounter() < copiedUntil && copiedLine >= 0)
         {
-            g.setColour (PinkXP::pink500);
+            g.setColour (accent (PinkXP::pink500, .56f));
             drawFitted (g, y2k::tr ("COPIED"), lineRects[copiedLine].reduced (2, 0),
                         juce::Justification::centredRight, (float) lineH * 0.6f, 6.0f, juce::Font::bold);
         }
@@ -1392,7 +1392,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         PinkXP::Craft::drawReadoutCard (g, displayRect, PinkXP::content);
-        g.setColour (inkOnContent());
+        g.setColour (PinkXP::Craft::readableAccentOn (accent (inkOnContent(), .80f), PinkXP::content, 4.5f));
         drawFitted (g, formatDuration (elapsedMs(), hundredths), displayRect.reduced (6, 4),
                     juce::Justification::centred, (float) displayRect.getHeight() * 0.7f, 8.0f, juce::Font::bold);
         PinkXP::Craft::drawCanvasFinishOverlay (g, displayRect.reduced (2));
@@ -1669,7 +1669,7 @@ public:
         auto bar = inner.removeFromBottom (barH);
         inner.removeFromBottom (2);
         const float frac = juce::jlimit (0.0f, 1.0f, durationMs > 0.0 ? (float) (remaining() / durationMs) : 0.0f);
-        const auto barCol = finished ? PinkXP::danger : PinkXP::pink500;
+        const auto barCol = finished ? PinkXP::danger : accent (PinkXP::pink500, .56f);
         if (isChrome)
         {
             const bool isDark = bg.getPerceivedBrightness() < 0.45f;
@@ -1720,7 +1720,7 @@ public:
             {
                 g.setColour (juce::Colours::black.withAlpha (0.45f));
                 g.fillRect (bar);
-                g.setColour (PinkXP::sel.withAlpha (0.38f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.38f));
                 g.drawRect (bar, 1);
             }
             const auto innerBar = (! tokens.isChromaKey && bar.getHeight() >= 4) ? bar.reduced (1) : bar;
@@ -1733,9 +1733,9 @@ public:
         {
             if (! tokens.isChromaKey)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.14f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.14f));
                 g.fillRect (bar);
-                g.setColour (PinkXP::sel.withAlpha (0.48f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.48f));
                 g.drawRect (bar, 1);
             }
             const auto innerBar = (! tokens.isChromaKey && bar.getHeight() >= 4) ? bar.reduced (1) : bar;
@@ -2070,7 +2070,7 @@ public:
 
         const int lineH = juce::jlimit (9, 20, area.getHeight() / (int) rows.size());
         const int shownRows = juce::jmin ((int) rows.size(), area.getHeight() / lineH);
-        const auto ink = inkOnContent();
+        const auto ink = PinkXP::Craft::readableAccentOn (accent (inkOnContent(), .80f), PinkXP::content, 4.5f);
 
         for (int i = 0; i < shownRows; ++i)
         {
@@ -2422,7 +2422,7 @@ private:
 
         if (! smallArea.isEmpty())
         {
-            g.setColour (PinkXP::pink500);
+            g.setColour (accent (PinkXP::pink500, .56f));
             drawFitted (g, smallText, smallArea.reduced (3, 0), juce::Justification::centredLeft,
                         (float) r.getHeight() * 0.35f, 6.0f, juce::Font::bold);
         }
@@ -2512,32 +2512,32 @@ private:
                     g.setColour (PinkXP::content.interpolatedWith (juce::Colours::black, isDarkDial ? 0.22f : 0.10f));
                     g.fillEllipse (dialRect.reduced (1.0f));
                 }
-                g.setColour (PinkXP::sel.withAlpha (0.26f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.26f));
                 g.drawEllipse (dialRect.reduced (0.8f), 3.8f);
-                g.setColour (PinkXP::sel.withAlpha (0.86f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.86f));
                 g.drawEllipse (dialRect.reduced (0.8f), 1.45f);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.82f));
+                g.setColour (accent (PinkXP::sel, .78f).interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.82f));
                 g.drawEllipse (dialRect.reduced (0.8f), 0.7f);
 
                 if (rad >= 20.0f)
                 {
-                    g.setColour (y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::sel, 2.5f).withAlpha (0.48f));
+                    g.setColour (y2k::palette::meterSecondaryOn (PinkXP::content, false, accent (PinkXP::sel, .78f), 2.5f).withAlpha (0.48f));
                     g.drawEllipse (dialRect.reduced (4.0f), 0.85f);
                 }
             }
             else if (isCrt)
             {
                 // Tektronix CRT 矢量示波器磷光表盘：平滑磷光外环 + 内同心微刻度环 + 暗十字准星
-                g.setColour (PinkXP::sel.withAlpha (0.22f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.22f));
                 g.drawEllipse (dialRect.reduced (0.6f), 3.2f);
-                g.setColour (PinkXP::sel.withAlpha (0.86f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.86f));
                 g.drawEllipse (dialRect.reduced (0.6f), 1.25f);
 
                 if (! tokens.isChromaKey && rad >= 24.0f)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.18f));
+                    g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.18f));
                     g.drawEllipse (dialRect.reduced (rad * 0.24f), 0.7f);
-                    g.setColour (PinkXP::sel.withAlpha (0.13f));
+                    g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.13f));
                     g.drawLine (c.x - rad * 0.78f, c.y, c.x + rad * 0.78f, c.y, 0.7f);
                     g.drawLine (c.x, c.y - rad * 0.78f, c.x, c.y + rad * 0.78f, 0.7f);
                 }
@@ -2621,7 +2621,7 @@ private:
             }
             else
             {
-                g.setColour ((isNeon || isCrt) ? PinkXP::sel : ink.withAlpha (0.55f));
+                g.setColour ((isNeon || isCrt) ? accent (PinkXP::sel, .78f) : ink.withAlpha (0.55f));
                 g.drawEllipse (dialRect, isModern ? 1.0f : 1.25f);
             }
         }
@@ -2651,8 +2651,8 @@ private:
                                   || (isGlass && rad >= 30.0f)
                                   || ((isChrome || isNeon || isCrt) && rad >= 26.0f)))
             {
-                const auto minCol = isCrt  ? PinkXP::sel.withAlpha (0.34f)
-                                  : isNeon ? PinkXP::sel.withAlpha (0.28f)
+                const auto minCol = isCrt  ? accent (PinkXP::sel, .78f).withAlpha (0.34f)
+                                  : isNeon ? accent (PinkXP::sel, .78f).withAlpha (0.28f)
                                   : isChrome ? ink.withAlpha (isDarkDial ? 0.28f : 0.22f)
                                              : ink.withAlpha (0.18f);
                 g.setColour (minCol);
@@ -2699,12 +2699,12 @@ private:
                 }
                 else if (isNeon && cardinal && ! greenScreen)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.34f));
+                    g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.34f));
                     g.strokePath (tick, juce::PathStrokeType (tickW * 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 }
 
                 const auto tickCol = ((isNeon || isCrt) && cardinal)
-                                         ? PinkXP::sel
+                                         ? accent (PinkXP::sel, .78f)
                                          : (cardinal ? ink.withAlpha (isChrome ? 0.92f : 0.88f)
                                                      : ink.withAlpha ((isChrome || isNeon || isCrt) ? 0.62f : 0.42f));
                 g.setColour (tickCol);
@@ -2712,7 +2712,7 @@ private:
 
                 if (isNeon && cardinal)
                 {
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.60f));
+                    g.setColour (accent (PinkXP::sel, .78f).interpolatedWith (juce::Colours::white, 0.60f));
                     g.strokePath (tick, juce::PathStrokeType (juce::jmax (0.75f, tickW * 0.36f),
                                                               juce::PathStrokeType::mitered, cap));
                 }
@@ -2740,7 +2740,7 @@ private:
             }
             if (tokens.needleGlow && ! greenScreen)
             {
-                g.setColour ((isNeon ? PinkXP::sel : col).withAlpha (isNeon ? 0.34f : 0.26f));
+                g.setColour ((isNeon ? accent (PinkXP::sel, .78f) : col).withAlpha (isNeon ? 0.34f : 0.26f));
                 g.strokePath (p, juce::PathStrokeType (baseW * (isNeon ? 1.75f : 1.45f),
                                                        juce::PathStrokeType::curved,
                                                        juce::PathStrokeType::rounded));
@@ -2809,7 +2809,7 @@ private:
                               juce::AffineTransform::translation (0.9f, 1.2f));
             }
             PinkXP::Craft::drawStyledStroke (g, secPath,
-                                             (isChrome || isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500,
+                                             (isChrome || isNeon || isCrt) ? accent (PinkXP::sel, .78f) : accent (PinkXP::pink500, .56f),
                                              juce::jmax (1.0f, unit * 0.48f));
         }
 
@@ -2821,7 +2821,7 @@ private:
             const juce::Rectangle<int> piv (juce::roundToInt (c.x) - pivSz / 2,
                                             juce::roundToInt (c.y) - pivSz / 2,
                                             pivSz, pivSz);
-            g.setColour (PinkXP::pink500);
+            g.setColour (accent (PinkXP::pink500, .56f));
             g.fillRect (piv);
             g.setColour (PinkXP::dark.withAlpha (0.75f));
             g.drawRect (piv, 1);
@@ -2857,7 +2857,7 @@ private:
             }
 
             const auto pinRect = hubRect.reduced (hubR * 0.54f);
-            g.setColour (PinkXP::sel);
+            g.setColour (accent (PinkXP::sel, .78f));
             g.fillEllipse (pinRect);
             if (pinRect.getWidth() >= 2.2f)
             {
@@ -2877,8 +2877,8 @@ private:
                 g.setColour (juce::Colours::black.withAlpha (0.20f));
                 g.fillEllipse (hubRect.translated (0.0f, 1.0f));
             }
-            juce::ColourGradient jewel (PinkXP::sel.darker (0.22f), hubRect.getCentreX(), hubRect.getY(),
-                                        PinkXP::sel.interpolatedWith (juce::Colours::white, 0.52f),
+            juce::ColourGradient jewel (accent (PinkXP::sel, .78f).darker (0.22f), hubRect.getCentreX(), hubRect.getY(),
+                                        accent (PinkXP::sel, .78f).interpolatedWith (juce::Colours::white, 0.52f),
                                         hubRect.getCentreX(), hubRect.getBottom(), false);
             g.setGradientFill (jewel);
             g.fillEllipse (hubRect);
@@ -2895,14 +2895,14 @@ private:
             const auto hubRect = juce::Rectangle<float> (hubR * 2.0f, hubR * 2.0f).withCentre (c);
             if (! greenScreen)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.36f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.36f));
                 g.drawEllipse (hubRect, 3.0f);
             }
             g.setColour (PinkXP::dark.darker (0.45f));
             g.fillEllipse (hubRect);
-            g.setColour (PinkXP::sel);
+            g.setColour (accent (PinkXP::sel, .78f));
             g.drawEllipse (hubRect.reduced (0.3f), 1.35f);
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.65f));
+            g.setColour (accent (PinkXP::sel, .78f).interpolatedWith (juce::Colours::white, 0.65f));
             g.drawEllipse (hubRect.reduced (0.3f), 0.65f);
         }
         else if (isCrt)
@@ -2912,10 +2912,10 @@ private:
             const auto hubRect = juce::Rectangle<float> (hubR * 2.0f, hubR * 2.0f).withCentre (c);
             if (! greenScreen)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.28f));
+                g.setColour (accent (PinkXP::sel, .78f).withAlpha (0.28f));
                 g.drawEllipse (hubRect, 2.6f);
             }
-            g.setColour (PinkXP::sel);
+            g.setColour (accent (PinkXP::sel, .78f));
             g.drawEllipse (hubRect, 1.25f);
             g.fillEllipse (c.x - 1.0f, c.y - 1.0f, 2.0f, 2.0f);
         }
@@ -2923,7 +2923,7 @@ private:
         {
             const float hubR = juce::jmax (2.5f, unit * 1.35f);
             const auto hubRect = juce::Rectangle<float> (hubR * 2.0f, hubR * 2.0f).withCentre (c);
-            g.setColour (PinkXP::pink500);
+            g.setColour (accent (PinkXP::pink500, .56f));
             g.fillEllipse (hubRect);
             g.setColour (PinkXP::content);
             g.fillEllipse (hubRect.reduced (hubR * 0.52f));

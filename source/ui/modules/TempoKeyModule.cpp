@@ -54,7 +54,8 @@ namespace
     }
 
     // 置信度 / 电平进度条：Pixel XP / CRT 为分段像素 LED 格，平滑风格为连续进度条
-    void drawTempoProgressBar (juce::Graphics& g, juce::Rectangle<int> bar, float frac, juce::Colour col)
+    void drawTempoProgressBar (juce::Graphics& g, juce::Rectangle<int> bar, float frac,
+                               juce::Colour col, juce::Colour outline)
     {
         if (bar.getWidth() < 4 || bar.getHeight() < 2)
             return;
@@ -67,7 +68,7 @@ namespace
             const bool isCrt = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
             if (isCrt && ! tokens.isChromaKey && bar.getHeight() >= 5)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.38f));
+                g.setColour (outline.withAlpha (0.38f));
                 g.drawRect (bar, 1);
                 bar = bar.reduced (1);
                 if (bar.getWidth() < 2 || bar.getHeight() < 1)
@@ -109,7 +110,7 @@ namespace
             {
                 g.setColour (juce::Colours::black.withAlpha (0.42f));
                 g.fillRect (bar);
-                g.setColour (PinkXP::sel.withAlpha (0.34f));
+                g.setColour (outline.withAlpha (0.34f));
                 g.drawRect (bar, 1);
             }
             const auto innerBar = (! tokens.isChromaKey && bar.getHeight() >= 4) ? bar.reduced (1) : bar;
@@ -759,6 +760,13 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
     const bool isDarkCard = PinkXP::content.getPerceivedBrightness() < 0.45f;
+    const auto rule = moduleAccent (PinkXP::sel, .6f);
+    const auto readout = [this] (juce::Colour original, float position, float contrast)
+    {
+        const auto sampled = moduleAccent (original, position);
+        return sampled == original ? original
+                                   : PinkXP::Craft::readableAccentOn (sampled, PinkXP::content, contrast);
+    };
 
     if (showBpm && showKey)
     {
@@ -793,10 +801,10 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             const int divH = juce::jmax (2, keyCol.getHeight() - 4);
             if (! PinkXP::isGreenScreenBackdrop())
             {
-                g.setColour (PinkXP::sel.withAlpha (0.22f));
+                g.setColour (rule.withAlpha (0.22f));
                 g.fillRect (divX - 1, divY, 3, divH);
             }
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.85f));
+            g.setColour (rule.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.85f));
             g.fillRect (divX, divY, 1, divH);
         }
         else if (isCrt && ! tokens.isChromaKey)
@@ -805,7 +813,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             const int divX = keyCol.getX() - 3;
             const int divY = keyCol.getY() + 1;
             const int divH = juce::jmax (2, keyCol.getHeight() - 2);
-            g.setColour (PinkXP::sel.withAlpha (0.56f));
+            g.setColour (rule.withAlpha (0.56f));
             g.fillRect (divX, divY, 1, divH);
             const int step = juce::jmax (10, divH / 5);
             for (int ty = divY + step; ty < divY + divH - 2; ty += step)
@@ -817,7 +825,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             const float padY = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 4.0f : 0.0f;
             PinkXP::Craft::drawGridLine (g, divX, (float) keyCol.getY() + padY,
                                          divX, (float) keyCol.getBottom() - padY,
-                                         true, PinkXP::pink600);
+                                         true, moduleAccent (PinkXP::pink600, .58f));
         }
     }
 
@@ -854,6 +862,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                            bool valid,
                            bool stale,
                            bool provisional,
+                           juce::Colour valueAccent,
                            juce::Colour barAccent)
     {
         if (col.getWidth() <= 12 || col.getHeight() <= 18)
@@ -898,8 +907,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (valueH, juce::Font::bold),
                                                 (float) col.getHeight()));
             g.setColour (stale ? PinkXP::ink.withAlpha (0.28f)
-                               : (provisional ? PinkXP::pink700.withAlpha (0.55f)
-                                              : PinkXP::pink700));
+                               : (provisional ? valueAccent.withAlpha (0.55f)
+                                              : valueAccent));
             g.drawText (y2k::tr (valueText), col, juce::Justification::centred, false);
         }
 
@@ -937,7 +946,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             auto pctArea = confArea.removeFromRight (juce::jmin (34, confArea.getWidth() / 2));
             auto bar = confArea.reduced (0, juce::jmax (1, confArea.getHeight() / 4));
 
-            drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : barAccent);
+            drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : barAccent, rule);
 
             g.setFont (PinkXP::getAxisFont (clampFont ((float) confPx * 0.72f, 6.0f, 8.5f),
                                             juce::Font::bold));
@@ -958,7 +967,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     latest.bpmValid,
                     bpmStale,
                     bpmProv,
-                    PinkXP::pink500);
+                    readout (PinkXP::pink700, .82f, 4.5f),
+                    readout (PinkXP::pink500, .76f, 2.5f));
 
     // ---- KEY 列 ----
     if (showKey)
@@ -1001,7 +1011,9 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     latest.keyValid,
                     keyStale,
                     keyProv,
-                    y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::pink500, 2.3f));
+                    readout (PinkXP::pink700, .46f, 4.5f),
+                    readout (y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::pink500, 2.3f),
+                             .44f, 2.5f));
     }
 
     // ---- 状态行 ----
@@ -1021,16 +1033,16 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             const int ruleY = statusRow.getY() - 2;
             if (! PinkXP::isGreenScreenBackdrop())
             {
-                g.setColour (PinkXP::sel.withAlpha (0.18f));
+                g.setColour (rule.withAlpha (0.18f));
                 g.fillRect (statusRow.getX(), ruleY - 1, statusRow.getWidth(), 3);
             }
-            g.setColour (PinkXP::sel.withAlpha (0.58f));
+            g.setColour (rule.withAlpha (0.58f));
             g.fillRect (statusRow.getX(), ruleY, statusRow.getWidth(), 1);
         }
         else if (isCrt && ! tokens.isChromaKey)
         {
             const int ruleY = statusRow.getY() - 2;
-            g.setColour (PinkXP::sel.withAlpha (0.48f));
+            g.setColour (rule.withAlpha (0.48f));
             g.fillRect (statusRow.getX(), ruleY, statusRow.getWidth(), 1);
         }
         else if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlass)
@@ -1065,8 +1077,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             const float norm = juce::jlimit (0.0f, 1.0f, (latest.levelDb + 60.0f) / 60.0f);
             const auto barCol = (latest.status == y2k::music::Status::noSignal)
                                     ? PinkXP::ink.withAlpha (0.35f)
-                                    : PinkXP::pink500;
-            drawTempoProgressBar (g, bar, norm, barCol);
+                                    : readout (PinkXP::pink500, .32f+.54f*norm, 2.5f);
+            drawTempoProgressBar (g, bar, norm, barCol, rule);
         }
     }
 

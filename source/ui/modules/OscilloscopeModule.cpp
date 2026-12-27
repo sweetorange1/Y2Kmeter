@@ -298,15 +298,8 @@ namespace
         return true;
     }
 
-    constexpr int kOscWaveColorCount = 6;
-    constexpr y2k::palette::PaletteId kOscWaveColorRoster[kOscWaveColorCount] = {
-        y2k::palette::PaletteId::theme,
-        y2k::palette::PaletteId::dualAccent,
-        y2k::palette::PaletteId::miniMeter,
-        y2k::palette::PaletteId::ice,
-        y2k::palette::PaletteId::phosphor,
-        y2k::palette::PaletteId::mono
-    };
+    constexpr auto kOscWaveColorRoster = y2k::palette::withStandardIds (y2k::palette::PaletteId::phosphor);
+    constexpr int kOscWaveColorCount = (int) kOscWaveColorRoster.size();
 }
 
 OscilloscopeModule::OscilloscopeModule(AnalyserHub& h)
@@ -605,7 +598,7 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Concentric rings with dB labels behind the dots.").in ("Scatter").when (isScatter));
 
     out.push_back (ParamDef::choice ("waveColor", "Colour mode",
-        { "Theme", "Dual Accent", "MiniMeter", "Ice", "Phosphor", "Mono" },
+        y2k::palette::standardVizLabels ({ "Phosphor" }),
         "Waveform trace colour scheme. Dual Accent contrasts Left vs Right even on monochrome themes.")
         .in ("Colour").when (isWave));
     out.push_back (ParamDef::toggle ("bandColour", "3-Band colour",
@@ -675,7 +668,7 @@ double OscilloscopeModule::getParamValue (const juce::String& id) const
     if (id == "waveGainDb")     return (double) waveGainDb;
     if (id == "lineWidth")      return (double) lineWidth;
     if (id == "fillWave")       return fillWave ? 1.0 : 0.0;
-    if (id == "waveColor")      return (double) y2k::palette::indexInRoster (kOscWaveColorRoster, kOscWaveColorCount, waveColor, 0);
+    if (id == "waveColor")      return (double) y2k::palette::indexInRoster (kOscWaveColorRoster.data(), kOscWaveColorCount, waveColor, 0);
     if (id == "scatterColor")   return (double) y2k::palette::indexInRoster (y2k::palette::scatterRoster().data(), y2k::palette::kScatterCount, scatterColor, 1);
     if (id == "gradientColour") return (scatterColor != y2k::palette::PaletteId::theme && ! bandColour) ? 1.0 : 0.0;
     if (id == "bandColour")     return bandColour ? 1.0 : 0.0;
@@ -732,7 +725,7 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
     else if (id == "fillWave")    fillWave    = v >= 0.5;
     else if (id == "waveColor")
     {
-        waveColor = y2k::palette::paletteAtRoster (kOscWaveColorRoster, kOscWaveColorCount, juce::roundToInt (v));
+        waveColor = y2k::palette::paletteAtRoster (kOscWaveColorRoster.data(), kOscWaveColorCount, juce::roundToInt (v));
     }
     else if (id == "scatterColor")
     {

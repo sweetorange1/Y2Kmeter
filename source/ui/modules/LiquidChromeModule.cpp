@@ -1,5 +1,8 @@
 #include "source/ui/modules/LiquidChromeModule.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
+#include "source/ui/toys/ToyKit.h"
+#include "source/ui/toys/ToySkinRig.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -107,49 +110,73 @@ struct Gesture
 {
     float x = 0, y = 0, downX = 0, downY = 0;
     float dx = 0, dy = 0, vx = 0, vy = 0, targetX = 0, targetY = 0;
+    float tailX = 0, tailY = 0, tailVx = 0, tailVy = 0;
+    float extentX = 2, extentY = 2;
     float waveAge = 1, waveAmount = 0, releaseTime = 0;
     bool held = false;
-    bool active() const noexcept { return held || waveAge < 1 || dx != 0 || dy != 0 || vx != 0 || vy != 0; }
+    bool moving() const noexcept
+    {
+        return dx!=0 || dy!=0 || vx!=0 || vy!=0 || tailX!=0 || tailY!=0 || tailVx!=0 || tailVy!=0;
+    }
+    bool active() const noexcept { return held || waveAge < 1 || moving(); }
     void drag (float px, float py, float strength) noexcept
     {
-        targetX = (px-downX)*strength;
-        targetY = (py-downY)*strength;
+        targetX = std::clamp ((px-downX)*strength, std::min (0.f,-extentX-x), std::max (0.f,extentX-x));
+        targetY = std::clamp ((py-downY)*strength, std::min (0.f,-extentY-y), std::max (0.f,extentY-y));
         const float distance = std::sqrt (targetX*targetX + targetY*targetY);
-        const float scale = 1.24f/std::max (1.24f,distance);
-        targetX *= scale; targetY *= scale;
+        if (distance > .5f)
+        {
+            // Smoothly stiffen at full extension instead of clipping to a hard stop.
+            const float scale = (.5f+.52f*std::tanh ((distance-.5f)/.52f))/distance;
+            targetX *= scale; targetY *= scale;
+        }
     }
     void release() noexcept
     {
         held = false; targetX = targetY = releaseTime = 0;
+        // Retain momentum from a flick, without flinging the body off screen.
+        const float cap = 3.8f/std::max (3.8f,std::sqrt (vx*vx+vy*vy));
+        vx *= cap; vy *= cap;
+        const float extension = std::sqrt (dx*dx+dy*dy);
+        if (waveAge>.42f && waveAmount>0 && extension>.15f)
+        {
+            waveAmount *= .56f*sat (extension*1.7f);
+            waveAge = 0;
+        }
     }
     bool tick (float dt, float damping) noexcept
     {
         if (! active()) return false;
         const bool ripple = waveAge < 1;
         waveAge = std::min (1.f,waveAge+dt*1.14f);
-        const float beforeX = dx, beforeY = dy;
+        const float beforeX = dx, beforeY = dy, beforeTailX = tailX, beforeTailY = tailY;
         const int steps = std::max (1,(int) std::ceil (dt * 150));
         const float h = dt/steps;
-        const float k = held ? 51.f : 16.f;
-        const float z = held ? .86f : std::clamp (damping*.83f,.34f,.87f);
+        const float k = held ? 62.f : 15.f;
+        const float z = held ? .85f : std::clamp (damping*.89f,.37f,.89f);
         for (int i=0; i<steps; ++i)
         {
             vx += ((targetX-dx)*k*k-2*z*k*vx)*h;
             vy += ((targetY-dy)*k*k-2*z*k*vy)*h;
             dx += h*vx; dy += h*vy;
+            const float loss = held ? 23.f : 13.f+7.f*damping;
+            tailVx += ((dx-tailX)*184.f-loss*tailVx)*h;
+            tailVy += ((dy-tailY)*184.f-loss*tailVy)*h;
+            tailX += h*tailVx; tailY += h*tailVy;
         }
         if (! held) releaseTime += dt;
-        if (std::abs (dx-targetX)+std::abs (dy-targetY)+std::abs (vx)+std::abs (vy) < .001f
-            || (! held && releaseTime >= 1.5f))
+        if (std::abs (dx-targetX)+std::abs (dy-targetY)+std::abs (vx)+std::abs (vy)
+            +std::abs (tailX-targetX)+std::abs (tailY-targetY)+std::abs (tailVx)+std::abs (tailVy) < .001f
+            || (! held && releaseTime >= 1.65f))
         {
-            dx = targetX; dy = targetY; vx = vy = 0;
+            dx = tailX = targetX; dy = tailY = targetY; vx = vy = tailVx = tailVy = 0;
         }
-        return ripple || beforeX != dx || beforeY != dy;
+        return ripple || beforeX != dx || beforeY != dy || beforeTailX != tailX || beforeTailY != tailY;
     }
 };
 
 struct Sphere { float x, y, rx, ry, radius; };
-constexpr int maxStamps = 64; // core + 40 orbit beads + 7 satellites + 13 thread stamps
+constexpr int maxStamps = 48; // core + 40 orbit beads + 7 satellites
 struct Shape
 {
     std::array<Sphere,maxStamps> balls {};
@@ -300,30 +327,6 @@ struct Shape
         satellite (-1.44f,.06f,.035f, 2.3f);
     }
 
-    void pull (const Gesture& g)
-    {
-        const float distance = std::sqrt (g.dx*g.dx+g.dy*g.dy);
-        if (distance < .001f) return;
-        for (int j=0; j<count; ++j)
-        {
-            auto& s = balls[(size_t)j];
-            const float x = s.x-g.x, y = s.y-g.y;
-            const float weight = std::exp (-3.4f*(x*x+y*y)) * (.65f-.65f*s.radius);
-            s.x += weight*g.dx; s.y += weight*g.dy;
-            s.rx *= 1+.21f*weight*std::abs (g.dx);
-            s.ry *= 1+.21f*weight*std::abs (g.dy);
-        }
-        // A tapered filament connects the moving bead to the nearest lobe.
-        // Its radius collapses continuously while the handle springs back.
-        const float amount = sat (distance*5.5f);
-        const int n = std::clamp ((int) std::ceil (distance*10),2,12);
-        for (int j=0; j<=n && count < maxStamps; ++j)
-        {
-            const float u = j/(float)n;
-            const float r = (.071f+.055f*(1-u)*(1-u)+.068f*u*u*u*u)*amount;
-            balls[(size_t)count++] = { g.x+u*g.dx,g.y+u*g.dy,r,r,r };
-        }
-    }
 };
 
 // Separable Gaussian stamps. A sphere needs O(width+height) exponentials,
@@ -374,8 +377,159 @@ struct Stamp
     }
 };
 
+struct V2
+{
+    float x = 0, y = 0;
+    V2 operator+ (V2 p) const noexcept { return { x+p.x,y+p.y }; }
+    V2 operator- (V2 p) const noexcept { return { x-p.x,y-p.y }; }
+    V2 operator* (float amount) const noexcept { return { x*amount,y*amount }; }
+    float dot (V2 p) const noexcept { return x*p.x+y*p.y; }
+};
+
+// A moving 2-D stream function, psi = (D.x*y-D.y*x) / (1+b*r^2)^2.
+// Its curl has zero divergence: material follows the fingertip while the
+// sides return around it. A slow, uniform component gives the rest of the
+// body inertia. Integrating backwards finds the original material point,
+// including holes and layered surfaces, without adding any new geometry.
+struct Flow
+{
+    V2 origin, travel, step;
+    float b = 0;
+    int steps = 0;
+    explicit Flow (const Gesture& g)
+    {
+        origin = { g.x,g.y };
+        travel = { g.dx,g.dy };
+        const V2 local = travel - V2 { g.tailX,g.tailY }*.37f;
+        const float len = std::sqrt (local.dot (local));
+        const float width = .455f+.48f*len;
+        b = .5f/(width*width);
+        steps = 2+(int) (len*6);
+        step = local*(1.f/steps);
+    }
+    V2 reverseStep (V2 p) const noexcept
+    {
+        const float h = 1.f / (1.f+b*p.dot (p));
+        const float curl = (step.x*p.y-step.y*p.x)*4.f*b*h*h*h;
+        return step*(1-h*h) + V2 { p.y*curl,-p.x*curl };
+    }
+    V2 map (V2 pos, bool backwards) const noexcept
+    {
+        V2 p = pos-origin;
+        if (backwards) p = p-travel;
+        const float sign = backwards ? 1.f : -1.f;
+        for (int i=0; i<steps; ++i)
+        {
+            const auto mid = p + reverseStep (p)*(.5f*sign);
+            p = p + reverseStep (mid)*sign;
+        }
+        return (backwards ? origin : origin+travel) + p;
+    }
+};
+
+// The inverse map is smooth on the scale of the liquid. Reuse a sparse
+// grid of positions and Jacobians. Only the mapping is interpolated:
+// field values, visibility, surface normals and lighting are evaluated
+// from the live implicit geometry at every pixel.
+struct Deformation
+{
+    struct Node
+    {
+        V2 p, du, dv;
+        Node blend (const Node& n, float f) const noexcept
+        {
+            return { p+(n.p-p)*f, du+(n.du-du)*f, dv+(n.dv-dv)*f };
+        }
+    };
+    struct Cell { uint8_t count = 0; uint8_t ids[maxStamps] {}; };
+    struct Kernel { float x,y,invX,invY,depth; };
+    static constexpr int bins = 24;
+    std::array<Cell,bins*bins> cells {};
+    std::array<Kernel,maxStamps> kernels {};
+    std::array<float,4097> falloff {};
+    std::vector<Node> grid;
+    int stride = 0;
+    float spacing = 0;
+
+    Deformation()
+    {
+        for (size_t i=0; i<falloff.size(); ++i)
+            falloff[i] = std::exp (1.7f*(1-i/640.f));
+    }
+    static int bin (float p) noexcept { return std::clamp ((int) ((p+2.f)*(bins*.25f)),0,bins-1); }
+    void prepare (const Shape& shape, int w, int h, const Gesture& gesture)
+    {
+        for (auto& c : cells) c.count = 0;
+        for (int i=0; i<shape.count; ++i)
+        {
+            const auto& s = shape.balls[(size_t)i];
+            kernels[(size_t)i] = { s.x,s.y,1/(s.rx*s.rx),1/(s.ry*s.ry),1/(s.radius*s.radius) };
+            const int x0 = std::max (0,bin (s.x-2.14f*s.rx)), x1 = std::min (bins-1,bin (s.x+2.14f*s.rx));
+            const int y0 = std::max (0,bin (s.y-2.14f*s.ry)), y1 = std::min (bins-1,bin (s.y+2.14f*s.ry));
+            for (int y=y0; y<=y1; ++y)
+                for (int x=x0; x<=x1; ++x)
+                {
+                    auto& c = cells[(size_t)(y*bins+x)];
+                    c.ids[c.count++] = (uint8_t)i;
+                }
+        }
+        const Flow flow (gesture);
+        const int pitch = std::clamp ((int)(shape.scale*.049f),2,12);
+        spacing = 1.f/pitch;
+        stride = w/pitch+4;
+        const int rows = h/pitch+4;
+        grid.resize ((size_t)stride*rows);
+        const float unit = 1.f/shape.scale;
+        for (int y=0; y<rows; ++y)
+            for (int x=0; x<stride; ++x)
+                grid[(size_t)(y*stride+x)].p = flow.map ({ ((x-1)*pitch+.5f-shape.mx)*unit,
+                                                           ((y-1)*pitch+.5f-shape.my)*unit },true);
+        const float diff = .5f*shape.scale*spacing;
+        for (int y=1; y<rows-1; ++y)
+            for (int x=1; x<stride-1; ++x)
+            {
+                auto* n = &grid[(size_t)(y*stride+x)];
+                n->du = (n[1].p-n[-1].p)*diff;
+                n->dv = (n[stride].p-n[-stride].p)*diff;
+            }
+    }
+    Node sample (int x, int y) const noexcept
+    {
+        const float u = x*spacing, v = y*spacing;
+        const int i = (int)u, j = (int)v;
+        const auto* g = &grid[(size_t)((j+1)*stride+i+1)];
+        return g[0].blend (g[1],u-i).blend (g[stride].blend (g[stride+1],u-i),v-j);
+    }
+    Accum evaluate (const Shape& shape, V2 p) const noexcept
+    {
+        if (std::abs (p.x)>=2 || std::abs (p.y)>=2) return {};
+        const auto& c = cells[(size_t)(bin (p.y)*bins+bin (p.x))];
+        Accum body {}, ring {};
+        for (int k=0; k<c.count; ++k)
+        {
+            const int i = c.ids[k];
+            const auto& a = kernels[(size_t)i];
+            const float x = p.x-a.x, y = p.y-a.y, u = x*a.invX, v = y*a.invY;
+            if (x*u>4.56f || y*v>4.56f) continue;
+            const float r2 = (x*u+y*v)*640;
+            if (r2>=4096) continue;
+            const auto idx = (size_t)r2;
+            const float w = falloff[idx]+(r2-(float)idx)*(falloff[idx+1]-falloff[idx]);
+            auto& f = i>=shape.ringStart && i<shape.ringEnd ? ring : body;
+            f.a += w; f.u += u*w; f.v += v*w; f.n += w*a.depth;
+        }
+        if (shape.ringStart>=0)
+        {
+            const float depth = shape.rotated ? -p.x-shape.tilt*p.y : p.y-shape.tilt*p.x;
+            if ((depth>0 && ring.a>=1) || (body.a<1 && ring.a>body.a)) return ring;
+        }
+        return body;
+    }
+};
+
 struct Raster
 {
+    Deformation deformation;
     std::array<Stamp,maxStamps> stamps;
     std::vector<Accum> accum, belt;
     std::array<float,4097> logScale {};
@@ -406,7 +560,11 @@ struct Raster
     void render (int w, int h, const Shape& shape, const Motion& m, const Material& mat,
                  bool transparent, float shineAmount, int finish, Pixel write, const Gesture& gesture = {})
     {
-        for (int i=0; i<shape.count; ++i) stamps[(size_t)i].prepare (shape,shape.balls[(size_t)i],w,h);
+        const bool warped = gesture.moving();
+        if (warped)
+            deformation.prepare (shape,w,h,gesture);
+        else
+            for (int i=0; i<shape.count; ++i) stamps[(size_t)i].prepare (shape,shape.balls[(size_t)i],w,h);
         accum.resize ((size_t)w);
         const bool planet = shape.ringStart >= 0;
         if (planet) belt.resize ((size_t)w);
@@ -420,12 +578,15 @@ struct Raster
         const float cycle = finish == 1 ? .13f : finish == 2 ? .06f : .101f;
         for (int j=0; j<h; ++j)
         {
-            std::fill (accum.begin(), accum.end(), Accum {});
-            if (planet) std::fill (belt.begin(), belt.end(), Accum {});
-            for (int i=0; i<shape.count; ++i)
+            if (! warped)
             {
-                const bool orbit = i>=shape.ringStart && i<shape.ringEnd;
-                stamps[(size_t)i].apply (j, orbit ? belt.data() : accum.data());
+                std::fill (accum.begin(), accum.end(), Accum {});
+                if (planet) std::fill (belt.begin(), belt.end(), Accum {});
+                for (int i=0; i<shape.count; ++i)
+                {
+                    const bool orbit = i>=shape.ringStart && i<shape.ringEnd;
+                    stamps[(size_t)i].apply (j, orbit ? belt.data() : accum.data());
+                }
             }
             const float y = (j+.5f-shape.my)*inv;
             const float ySky = 1-y*y*1.30f;
@@ -433,7 +594,13 @@ struct Raster
             {
                 auto f = accum[(size_t)i];
                 const float x = (i+.5f-shape.mx)*inv;
-                if (planet)
+                Deformation::Node point;
+                if (warped)
+                {
+                    point = deformation.sample (i,j);
+                    f = deformation.evaluate (shape,point.p);
+                }
+                else if (planet)
                 {
                     const auto& ring = belt[(size_t)i];
                     const float depth = shape.rotated ? -x - shape.tilt*y : y - shape.tilt*x;
@@ -445,7 +612,8 @@ struct Raster
                 {
                     // Perturb the surface normal, not its colour, so the wave
                     // refracts the actual studio lights of the chosen finish.
-                    const float dx = x-gesture.x, dy = y-gesture.y;
+                    const float dx = (warped ? point.p.x : x)-gesture.x;
+                    const float dy = (warped ? point.p.y : y)-gesture.y;
                     const float radius = std::sqrt (dx*dx+dy*dy+1e-7f);
                     const float q = radius - (.04f+gesture.waveAge*1.95f);
                     const float envelope = 1-std::abs(q)*3.f;
@@ -454,6 +622,11 @@ struct Raster
                         const float slope = sine (25*q)*wave*envelope*envelope*std::sqrt (f.n*f.a)*.6f/radius;
                         f.u += slope*dx; f.v += slope*dy;
                     }
+                }
+                if (warped)
+                {
+                    const V2 normal { f.u,f.v };
+                    f.u = point.du.dot (normal); f.v = point.dv.dot (normal);
                 }
                 const float normal2 = f.u*f.u + f.v*f.v;
                 const float coverage = sat (.5f + (f.a-1)*edge / std::sqrt (normal2 + 1e-8f));
@@ -509,7 +682,7 @@ static RGB rgb (juce::Colour c) noexcept
 {
     return { (float) c.getRed(), (float) c.getGreen(), (float) c.getBlue() };
 }
-static void updateMaterial (Material& m, int finish)
+static void updateMaterial (Material& m, int finish, int colourMap)
 {
     using Style = PinkXP::FrameStyle;
     const auto style = PinkXP::getSkinTokens().frameStyle;
@@ -524,11 +697,32 @@ static void updateMaterial (Material& m, int finish)
     const bool steel = style == Style::machinedChrome;
     const bool plain = style == Style::modernStudio;
     const float vivid = chroma * saturation * (neon ? 1.2f : steel ? .69f : glass ? .84f : 1.f);
+    const auto palette = y2k::palette::paletteAtRoster (y2k::palette::standardVizRoster().data(),
+                                                       y2k::palette::kStandardVizCount,colourMap);
+    // The actual studio is dark in every skin. Sample the dark-surface LUT
+    // during material setup only, including all shadow, rim and sky stops.
+    const auto* lut = colourMap == 0 ? nullptr : &y2k::palette::getPaletteLut (palette,false);
     m.sheen = neon ? 1.28f : glass ? 1.17f : phosphor ? .66f : plain ? .79f : 1.f;
     m.rimPower = neon ? 1.32f : glass ? 1.14f : plain ? .78f : 1.f;
     m.prepare ([=] (RGB c)
     {
         const auto ref = juceColour (c);
+        if (lut != nullptr)
+        {
+            // Treat the two physical light strips as distinct stops, even
+            // when they have similar luminance. Keep highlights nearly white.
+            const float light = ref.getPerceivedBrightness();
+            const auto index = (size_t) px (255.f*(.075f+.82f*light)+.39f*(c.r-c.g));
+            const auto lamp = (*lut)[index];
+            const float finishChroma = saturation*(neon ? 1.2f : steel ? .77f : glass ? .87f : plain ? .82f : 1.f);
+            const float strength = sat (lamp.getSaturation()*finishChroma*(.42f+.85f*ref.getSaturation())
+                                        *sat ((1-light)*4.6f));
+            const float value = sat (light*.63f+ref.getBrightness()*.37f+.1f*strength*light);
+            auto out = rgb (lamp.withSaturation (strength).withBrightness (value));
+            if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic)
+                out = { 4.f*std::round (out.r*.25f),4.f*std::round (out.g*.25f),4.f*std::round (out.b*.25f) };
+            return out;
+        }
         if (phosphor)
         {
             const float light = ref.getPerceivedBrightness();
@@ -575,6 +769,63 @@ static void glint (juce::Graphics& g, float x, float y, float r, juce::Colour co
     g.setColour (colour);
     g.fillPath (star);
 }
+
+// ToyDirector owns the splash lifetime and invalidation. These specular
+// splinters decay independently of the liquid's ongoing motion and clock.
+struct Splash final : ToyActor
+{
+    juce::Point<float> origin;
+    juce::Colour hot, cool, white;
+    float span, angle;
+    int rays;
+    Splash (const ToyHit& hit, const ToyContext& ctx, const Material& mat)
+        : origin (hit.pos), hot (juceColour (mat.neon)), cool (juceColour (mat.rim)),
+          white (juceColour (mat.white)), angle (.53f*hit.kind+.29f*hit.id)
+    {
+        const auto level = ctx.level();
+        const float scale = std::min (hit.rect.getWidth(),hit.rect.getHeight());
+        const float factor = level == ToyLevel::Chill ? .7f : level == ToyLevel::Party ? 1.23f : 1.f;
+        span = std::min (68.f*ctx.uiScale(),scale*.27f)*factor*(.89f+.28f*ctx.audioEnergy());
+        rays = level == ToyLevel::Chill ? 5 : level == ToyLevel::Party ? 12 : 8;
+        ttl = .56f*factor;
+    }
+    void step (float dt, ToyDirector&) override
+    {
+        age += dt;
+        alive = age<ttl;
+    }
+    juce::Rectangle<float> getBounds() const override
+    {
+        const float r = span*1.29f+5;
+        return { origin.x-r,origin.y-r,2*r,2*r };
+    }
+    void paint (juce::Graphics& g, ToyDirector&) override
+    {
+        const float p = sat (age/ttl), fade = 1-p;
+        const auto skin = y2ktoy::resolveToySkin();
+        for (int i=0; i<rays; ++i)
+        {
+            const float a = angle + tau*i/rays + .23f*std::sin (i*5.f);
+            const float r = span*(.73f+.25f*std::cos (i*1.8f));
+            const juce::Point<float> dir { std::cos (a),std::sin (a) };
+            const auto at = origin + dir*(r*(1-.9f*fade*fade)) + juce::Point<float> (0,.23f*span*p*p);
+            const auto end = at - dir*(r*.24f*fade);
+            const auto tint = i%2==0 ? cool : hot;
+            if (y2ktoy::isWindowsDesktopToy())
+            {
+                // Raised edge on a slender desktop glint.
+                g.setColour (PinkXP::dark.withAlpha (.61f*fade));
+                g.drawLine ({ end.translated (1,1),at.translated (1,1) },1.4f);
+                g.setColour (tint.interpolatedWith (white,.4f).withAlpha (.86f*fade));
+                g.drawLine ({ end,at },1.3f);
+            }
+            else
+                y2ktoy::drawSkinSegment (g,skin,end,at,tint,white,.74f*fade);
+            if (i%3==0)
+                glint (g,at.x,at.y,(1.7f+.047f*span)*fade,white.withAlpha (fade));
+        }
+    }
+};
 }
 
 struct LiquidChromeModule::Scene
@@ -585,14 +836,14 @@ struct LiquidChromeModule::Scene
     liquid_chrome::Raster renderer;
     liquid_chrome::Gesture gesture;
     juce::Image image;
-    int finish = 0, droplets = 7, quality = 1, mode = 0, petals = 6;
+    int finish = 0, droplets = 7, quality = 1, mode = 0, petals = 6, colourMap = 0;
     float angle = -17, ripple = 1, pull = 1;
     float bass = 1, stretch = 1, shine = 1, damping = .62f, speed = 1, zoom = 1;
     bool stars = true, glints = true;
-    bool transparent = false, dirty = true;
+    bool transparent = false, dirty = true, reservedClick = false;
     float elapsed = 1;
-    int cachedSkin = -1, cachedFinish = -1;
-    juce::uint32 cachedBase = 0, cachedSecondary = 0;
+    int cachedFinish = -1, cachedMap = -1;
+    juce::uint32 appearance = 0;
 
     void rasterise (int width, int height, int activeDrops)
     {
@@ -602,7 +853,6 @@ struct LiquidChromeModule::Scene
         if (! image.isValid()) return;
         shown = motion;
         shape.layout (width,height,shown,activeDrops,zoom,stretch,mode,petals,angle*tau/360.f);
-        shape.pull (gesture);
         juce::Image::BitmapData raw (image,juce::Image::BitmapData::writeOnly);
         auto* pixels = raw.data;
         const auto stride = raw.lineStride;
@@ -638,7 +888,6 @@ struct LiquidChromeModule::Scene
 LiquidChromeModule::LiquidChromeModule (AnalyserHub& h)
     : LiveVisualModule (ModuleType::liquidChrome,h), scene (std::make_unique<Scene>())
 {
-    getProperties().set ("toy.optOut",true);
 }
 LiquidChromeModule::~LiquidChromeModule() = default;
 
@@ -666,14 +915,58 @@ juce::Point<float> LiquidChromeModule::surfacePoint (juce::Point<float> p) const
     return { (x-shape.mx)/shape.scale,(y-shape.my)/shape.scale };
 }
 
+bool LiquidChromeModule::toyAccepts (juce::Point<int> pos) const
+{
+    return isToyInteractionEnabled() && ! scene->reservedClick && ModulePanel::toyAccepts (pos)
+           && ! isPanelChromePointerActive() && ! isResizeEdgePoint (pos)
+           && ! getControlDrawerBounds().contains (pos);
+}
+
+bool LiquidChromeModule::toyHitTest (juce::Point<int> pos, ToyHit& out) const
+{
+    if (! toyAccepts (pos)) return false;
+    out.kind = 1 + scene->mode;
+    out.rect = getContentBounds().toFloat();
+    out.pos = pos.toFloat();
+    const auto& shape = scene->shape;
+    auto p = surfacePoint (out.pos);
+    if (scene->gesture.moving())
+    {
+        const auto loc = liquid_chrome::Flow (scene->gesture).map ({ p.x,p.y },true);
+        p = { loc.x,loc.y };
+    }
+    float nearest = 1e12f;
+    for (int i=0; i<shape.count; ++i)
+    {
+        const auto& b = shape.balls[(size_t)i];
+        const float u = (p.x-b.x)/b.rx, v = (p.y-b.y)/b.ry;
+        const float distance = (std::sqrt (u*u+v*v)-1)*b.radius;
+        if (distance<nearest) { nearest = distance; out.id = i; }
+    }
+    out.v[0] = p.x; out.v[1] = p.y; out.v[2] = scene->motion.level;
+    return true;
+}
+
+void LiquidChromeModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    if (! toyAccepts (hit.pos.roundToInt()) || ctx.level() == ToyLevel::Off) return;
+    // The native JUCE mouseDown normally started this same ripple. An
+    // independently dispatched Toybox poke also works, without grabbing.
+    if (! scene->gesture.held) startRipple (hit.pos,false);
+    ctx.addModuleActorCapped (std::make_unique<liquid_chrome::Splash> (hit,ctx,scene->material),5);
+}
+
 void LiquidChromeModule::mouseDown (const juce::MouseEvent& e)
 {
-    if (! e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || e.mods.isAltDown() || e.mods.isCommandDown())
-        return ModulePanel::mouseDown (e);
+    scene->reservedClick = ! e.mods.isLeftButtonDown() || e.mods.isPopupMenu()
+                           || e.mods.isAltDown() || e.mods.isCommandDown();
+    if (scene->reservedClick) return ModulePanel::mouseDown (e);
     ModulePanel::mouseDown (e);
-    const auto pos = e.getPosition();
-    if (! isToyInteractionEnabled() || isPanelChromePointerActive() || isResizeEdgePoint (pos)
-        || getControlDrawerBounds().contains (pos) || ! toyAccepts (pos)) return;
+    if (toyAccepts (e.getPosition())) startRipple (e.position,true);
+}
+
+void LiquidChromeModule::startRipple (juce::Point<float> pos, bool held)
+{
     auto& s = *scene;
     if (s.ripple<=0 && s.pull<=0) return;
     if (! s.image.isValid())
@@ -685,8 +978,10 @@ void LiquidChromeModule::mouseDown (const juce::MouseEvent& e)
     }
     auto& g = s.gesture;
     g = {};
-    const auto p = surfacePoint (e.position);
+    const auto p = surfacePoint (pos);
     g.x = g.downX = p.x; g.y = g.downY = p.y;
+    g.extentX = .92f*s.shape.mx/s.shape.scale;
+    g.extentY = .92f*s.shape.my/s.shape.scale;
     // An empty centre (the ring) or the area around a drop still works.
     // Anchor the distortion on the nearest surface while preserving the
     // initial pointer for drift-free, relative dragging.
@@ -704,7 +999,7 @@ void LiquidChromeModule::mouseDown (const juce::MouseEvent& e)
             g.y = b.y+(p.y-b.y)*.80f/d;
         }
     }
-    g.held = true;
+    g.held = held;
     g.waveAmount = s.ripple;
     g.waveAge = s.ripple>0 ? 0.f : 1.f;
     s.dirty = true;
@@ -730,6 +1025,7 @@ void LiquidChromeModule::mouseDrag (const juce::MouseEvent& e)
 
 void LiquidChromeModule::mouseUp (const juce::MouseEvent& e)
 {
+    scene->reservedClick = false;
     if (scene->gesture.held) scene->gesture.release();
     ModulePanel::mouseUp (e);
 }
@@ -759,12 +1055,11 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
     juce::Graphics::ScopedSaveState scope (g);
     if (! g.reduceClipRegion (area)) return;
     auto& s = *scene;
-    const auto base = PinkXP::chartAnchor.getARGB(), secondary = PinkXP::accent2.getARGB();
-    const int skin = (int) PinkXP::getCurrentSkin();
-    if (s.cachedSkin != skin || s.cachedBase != base || s.cachedSecondary != secondary || s.cachedFinish != s.finish)
+    const auto generation = PinkXP::getAppearanceGeneration();
+    if (s.appearance != generation || s.cachedMap != s.colourMap || s.cachedFinish != s.finish)
     {
-        s.cachedSkin = skin; s.cachedBase = base; s.cachedSecondary = secondary; s.cachedFinish = s.finish;
-        liquid_chrome::updateMaterial (s.material,s.finish);
+        s.appearance = generation; s.cachedMap = s.colourMap; s.cachedFinish = s.finish;
+        liquid_chrome::updateMaterial (s.material,s.finish,s.colourMap);
         s.dirty = true;
     }
     const bool hide = PinkXP::shouldHideModuleBackplate();
@@ -800,8 +1095,10 @@ void LiquidChromeModule::paintContent (juce::Graphics& g, juce::Rectangle<int> a
         {
             if (ballIndex >= shape.count) return;
             const auto& ball = shape.balls[(size_t)ballIndex];
-            const float x = canvas.getX() + (shape.mx+(ball.x-.27f*ball.rx)*shape.scale) * w/iw;
-            const float y = canvas.getY() + (shape.my+(ball.y-.73f*ball.ry)*shape.scale) * h/ih;
+            liquid_chrome::V2 point { ball.x-.27f*ball.rx,ball.y-.73f*ball.ry };
+            if (s.gesture.moving()) point = liquid_chrome::Flow (s.gesture).map (point,false);
+            const float x = canvas.getX() + (shape.mx+point.x*shape.scale) * w/iw;
+            const float y = canvas.getY() + (shape.my+point.y*shape.scale) * h/ih;
             const float light = liquid_chrome::sat (s.shown.sparkle*s.shine);
             const float radius = strength * shape.scale * w/iw * (.024f+.069f*light);
             liquid_chrome::glint (g,x,y,radius,liquid_chrome::juceColour (s.material.white).withAlpha (light));
@@ -822,7 +1119,9 @@ void LiquidChromeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (D::choice ("lcMaterial","Metal finish",
                               { "Polished chrome","Iridescent alloy","Dark silver","Black titanium",
                                 "Iridescent film","Pearlescent ceramic" },
-                              "Reflections follow the active theme and skin.").in ("Style"));
+                              "Change the surface finish without changing its palette.").in ("Style"));
+    out.push_back (D::choice ("colorMap","Color map",y2k::palette::standardVizLabels(),
+                              "Recolour the studio lights, shadows and reflected highlights.").in ("Style"));
     out.push_back (D::slider ("lcPetals","Petal count",4,10,1)
                         .in ("Style").when ([this] { return scene->mode == 3; }));
     out.push_back (D::slider ("lcInclination","Ring tilt",-25,25,1,"deg")
@@ -845,11 +1144,12 @@ void LiquidChromeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (D::slider ("lcRipple","Ripple strength",0,2,.05,"x",
                               "Click to send a ripple across the surface, even when the music stops.").in ("Interact"));
     out.push_back (D::slider ("lcPull","Drag stretch",0,2,.05,"x",
-                              "Drag out a liquid thread and release to let it spring back.").in ("Interact"));
+                              "Drag the surface to stretch the liquid. Release to let it flow back.").in ("Interact"));
 }
 double LiquidChromeModule::getParamValue (const juce::String& id) const
 {
     const auto& s = *scene;
+    if (id == "colorMap") return s.colourMap;
     if (id == "lcShape") return s.mode;
     if (id == "lcPetals") return s.petals;
     if (id == "lcInclination") return s.angle;
@@ -878,6 +1178,8 @@ void LiquidChromeModule::setParamValue (const juce::String& id, double value)
         s.mode = std::clamp (juce::roundToInt (v),0,5);
         s.gesture = {};
     }
+    else if (id == "colorMap")
+        s.colourMap = juce::roundToInt (std::clamp (value,0.,double (y2k::palette::kStandardVizCount-1)));
     else if (id == "lcPetals") s.petals = juce::roundToInt (std::clamp (value,4.,10.));
     else if (id == "lcInclination") s.angle = (float) std::clamp (value,-25.,25.);
     else if (id == "lcRipple") s.ripple = std::min (v,2.f);

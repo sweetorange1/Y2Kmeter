@@ -80,6 +80,13 @@ namespace y2k::util
             return true;
         }
 
+        // Local panel palette. Only chrome and indicators use it, never sampled colours or notes.
+        std::function<juce::Colour (juce::Colour, float)> accentFor;
+        juce::Colour accent (juce::Colour fallback, float t) const
+        {
+            return accentFor ? accentFor (fallback, t) : fallback;
+        }
+
         std::function<void()> onStateChanged;
 
     protected:

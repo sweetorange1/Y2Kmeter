@@ -275,7 +275,7 @@ void testMouse (ModulePanel& panel, Source& src)
     panel.setBounds (bounds);
 }
 
-void testSelector (ModulePanel& panel, const juce::String& key, int n)
+void testSelector (ModulePanel& panel, const juce::String& key, int n, int first = 0)
 {
     const auto saved = panel.savePersistentState();
     std::vector<ParamDef> defs;
@@ -284,7 +284,7 @@ void testSelector (ModulePanel& panel, const juce::String& key, int n)
     expect (it != defs.end() && it->kind == ParamDef::Kind::choice && it->choices.size() == n, key+" selector");
     if (it == defs.end()) return;
     std::vector<juce::Image> seen;
-    for (int i = 0; i < n; ++i)
+    for (int i = first; i < n; ++i)
     {
         panel.setParamValue (key, i);
         const auto selection = panel.savePersistentState();
@@ -293,7 +293,7 @@ void testSelector (ModulePanel& panel, const juce::String& key, int n)
         expect (panel.getParamValue (key) == i, key + " selection restores");
         auto result = paint (panel, 440, 251);
         for (const auto& other : seen)
-            expect (changedInside (result, other, { 10, 32, 420, 210 }) > 500, key + " visibly distinct choices");
+            expect (changedInside (result, other, { 10, 32, 420, 210 }) > 500, key + " visibly distinct choice " + juce::String (i));
         seen.push_back (result);
     }
     panel.restorePersistentState (saved);
@@ -310,7 +310,9 @@ juce::Image gallery (ModulePanel& panel, const juce::String& key, int cols, int 
         for (const auto& def : defs) if (def.id == name) return def.choices;
         return {};
     };
-    const auto names = options (key);
+    auto names = options (key);
+    const bool drivers = key == "speakerDriver";
+    if (drivers) names.remove (0);
     const auto finishes = options ("lcMaterial");
     juce::Image page (juce::Image::RGB, cols*w+8, (names.size()+cols-1)/cols*(h+31)+8, true, juce::SoftwareImageType());
     juce::Graphics g (page);
@@ -318,7 +320,7 @@ juce::Image gallery (ModulePanel& panel, const juce::String& key, int cols, int 
     g.setFont (juce::Font (juce::FontOptions ("Microsoft YaHei UI", 17.f, juce::Font::bold)));
     for (int i = 0; i < names.size(); ++i)
     {
-        panel.setParamValue (key, i);
+        panel.setParamValue (key, i + (drivers ? 1 : 0));
         if (pairFinishes) panel.setParamValue ("lcMaterial", i);
         const int x = 8+(i%cols)*w, y = 8+(i/cols)*(h+31);
         g.drawImageAt (paint (panel, w-8, h), x, y);
@@ -395,6 +397,24 @@ int main (int argc, char** argv)
     testSelector (*panels[0], "lcShape", 6);
     testSelector (*panels[0], "lcMaterial", 6);
     testSelector (*panels[1], "speakerModel", 8);
+    for (int cabinet = 0; cabinet < 8; ++cabinet)
+    {
+        panels[1]->setParamValue ("speakerModel", cabinet);
+        testSelector (*panels[1], "speakerDriver", 9, 1);
+        expect (panels[1]->getParamValue ("speakerModel") == cabinet, "driver preserves cabinet");
+    }
+    auto oldSpeaker = panels[1]->savePersistentState();
+    oldSpeaker.removeProperty ("speakerDriver", nullptr);
+    oldSpeaker.removeProperty ("paletteId", nullptr);
+    oldSpeaker.removeProperty ("colorMap", nullptr);
+    panels[1]->setParamValue ("speakerDriver", 8);
+    panels[1]->setParamValue ("colorMap", 9);
+    panels[1]->restorePersistentState (oldSpeaker);
+    expect (panels[1]->getParamValue ("speakerDriver") == 0 &&
+            panels[1]->getParamValue ("colorMap") == 0, "old speaker restores original cone and theme");
+    panels[1]->setParamValue ("speakerModel", 0);
+    testSelector (*panels[0], "colorMap", 11);
+    testSelector (*panels[1], "colorMap", 11);
     testMouse (*panels[0], src);
     testBandDisplay (*panels[2], src);
     for (int j = 0; j < 275; ++j) src.push (800, 0, 0, 0, true);
@@ -453,6 +473,7 @@ int main (int argc, char** argv)
                     for (int m = 0; m < 8; ++m)
                     {
                         panels[1]->setParamValue ("speakerModel", m);
+                        panels[1]->setParamValue ("speakerDriver", 1 + (m+(int)k)%8);
                         checkRender (*panels[1], size);
                     }
                     for (int n = 0; n < 6; ++n)
@@ -467,6 +488,7 @@ int main (int argc, char** argv)
                 panels[0]->setParamValue ("lcShape", 0);
                 panels[0]->setParamValue ("lcMaterial", 0);
                 panels[1]->setParamValue ("speakerModel", 0);
+                panels[1]->setParamValue ("speakerDriver", 0);
                 if (argc > 1 && (key == PinkXP::ThemeId::bubblegum || key == PinkXP::ThemeId::starlight || key == PinkXP::ThemeId::blackPink))
                     saveImage (dest.getChildFile (juce::String (styles) + (key == PinkXP::ThemeId::bubblegum ? "-pink" : key == PinkXP::ThemeId::starlight ? "-blue" : "-black") + ".png"), atlas());
             }
@@ -479,6 +501,8 @@ int main (int argc, char** argv)
     if (argc > 2)
     {
         saveImage (dest.getChildFile ("speakers.png"), gallery (*panels[1], "speakerModel", 4, 362, 197, false));
+        saveImage (dest.getChildFile ("drivers.png"), gallery (*panels[1], "speakerDriver", 4, 362, 197, false));
+        saveImage (dest.getChildFile ("palettes.png"), gallery (*panels[0], "colorMap", 4, 362, 197, false));
         saveImage (dest.getChildFile ("metal.png"), gallery (*panels[0], "lcShape", 3, 482, 246, true));
         for (auto& panel : panels) saveImage (dest.getChildFile (moduleTypeToString (panel->getModuleType()) + "-small.png"),
                                              paint (*panel, 176, 127));
@@ -493,6 +517,10 @@ int main (int argc, char** argv)
             if (j%54 == 0)
             {
                 panels[1]->setParamValue ("speakerModel", scene);
+                panels[1]->setParamValue ("speakerDriver", 1 + (scene + 3) % 8);
+                const int colours[] = { 0, 5, 8, 2, 10, 7, 6, 0 };
+                panels[2]->setParamValue ("colorMode", colours[scene]);
+                for (int i = 0; i < 2; ++i) panels[i]->setParamValue ("colorMap", colours[scene]);
                 panels[0]->setParamValue ("lcShape", shapes[scene]);
                 panels[0]->setParamValue ("lcMaterial", materials[scene]);
             }

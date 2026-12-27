@@ -46,9 +46,10 @@ public:
         plasma    = 7, // Perceptual Plasma
         ice       = 8, // Arctic Ice cyan
         viridis   = 9, // Perceptual Viridis
-        mono      = 10 // Studio OLED monochrome
+        mono      = 10, // Studio OLED monochrome
+        rainbow   = 11
     };
-    static constexpr int kNumColorModes = 11;
+    static constexpr int kNumColorModes = 12;
 
     static constexpr int kMinMidi      = y2k::harmonic::kMinMidi;
     static constexpr int kNumSemitones = y2k::harmonic::kNumNotes;

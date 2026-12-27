@@ -289,6 +289,9 @@ public:
     explicit ModulePanel(ModuleType type);
     ~ModulePanel() override;
 
+    // Local accent control for panels without a signal-specific palette.
+    juce::Colour moduleAccent (juce::Colour themeColour, float t = 0.7f) const;
+    void addAccentMenu (juce::PopupMenu&);
     ModuleType   getModuleType() const noexcept { return moduleType; }
     juce::String getModuleId()   const noexcept { return moduleId; }
     void setModuleId(const juce::String& id) { moduleId = id; }
@@ -681,6 +684,7 @@ protected:
     bool isLayoutLockedInHost() const noexcept;
 
     // 派生类在构造里调用：声明本模块有控制面板（标题栏出现齿轮按钮）
+    virtual void onAccentPaletteChanged (int) {}
     void setControlPanelEnabled (bool enabled) noexcept;
 
     // 派生类可覆写：关闭模块互动时立刻中止正在进行的按住慢放/冻结/弹琴/拖拽等交互
@@ -772,6 +776,8 @@ private:
     std::vector<FactoryDefaultParam> factoryParamDefaults_;
     bool                             factoryDefaultsCaptured_ = false;
 
+    bool usesAccentPalette() const noexcept;
+    int accentPaletteIndex_ = 0;
     ModuleType   moduleType;
     juce::String moduleId;
 
@@ -1587,7 +1593,8 @@ public:
     void showAddMenu(juce::Point<int> anchorScreenPos,
                      juce::Point<int> placeAtCanvasPos = { -1, -1 },
                      const juce::Array<ModuleType>& enabledOnlyTypes = {},
-                     std::function<void()> onMenuClosed = nullptr);
+                     std::function<void()> onMenuClosed = nullptr,
+                     ModulePanel* sourcePanel = nullptr);
 
     // 被 ModulePanel 在 drag 过程中调用，更新吸附预览线
     void updateDragPreview(ModulePanel& movingPanel);
