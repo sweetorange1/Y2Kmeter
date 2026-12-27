@@ -52,6 +52,7 @@
 #endif
 
 #include <JuceHeader.h>
+#include "scoped_test_gui.h"
 
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
@@ -87,7 +88,9 @@
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
-#include "source/standalone/WallpaperOrb.h"
+#if JUCE_WINDOWS
+ #include "source/standalone/WallpaperOrb.h"
+#endif
 #include "source/ui/palette/ModulePalette.h"
 
 #include <algorithm>
@@ -638,7 +641,9 @@ void testDeviceOrbsAndRoles()
     const auto oldSkin = PinkXP::getCurrentSkin();
     const auto oldTheme = PinkXP::getCurrentThemeId();
     PinkXP::applyTheme (PinkXP::ThemeId::aquaPearl);
+   #if JUCE_WINDOWS
     std::set<uint64_t> orbs;
+   #endif
     std::set<ToyObjectSet> objects;
     for (const auto& style : kStyles)
     {
@@ -653,6 +658,8 @@ void testDeviceOrbsAndRoles()
                    && toyRoleEmoji (ToyRole::Flame) == EmojiId::Fire,
                    juce::String (style.name) + " role semantics");
         }
+       #if JUCE_WINDOWS
+        // The wallpaper console exists only in the Windows standalone app.
         for (int state = 0; state < 3; ++state)
         {
             juce::Image image (juce::Image::ARGB, 74, 74, true, juce::SoftwareImageType {});
@@ -666,9 +673,12 @@ void testDeviceOrbsAndRoles()
             check (result.nonZeroPx > 0 && image.getPixelAt (0, 0).isTransparent()
                    && image.getPixelAt (73, 73).isTransparent(), juce::String (style.name) + " orb bounds");
         }
+       #endif
     }
     check (objects.size() == 9, "device fountains have distinct object pools");
+   #if JUCE_WINDOWS
     check (orbs.size() == kStyles.size(), "all wallpaper orbs have distinct idle artwork");
+   #endif
     PinkXP::applySkin (oldSkin);
     PinkXP::applyTheme (oldTheme);
 }
@@ -2118,7 +2128,7 @@ int main()
     setenv ("Y2KM_DISABLE_OS_AUTOSTART", "1", 1);
    #endif
 
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    y2k::test::ScopedTestGui juceInit;
     const auto secondScreen = juce::SystemStats::getEnvironmentVariable ("Y2KM_SECOND_SCREEN_DUMP", {});
     if (secondScreen.isNotEmpty())
         return dumpSecondScreen (juce::File::getCurrentWorkingDirectory().getChildFile (secondScreen));

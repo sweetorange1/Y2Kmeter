@@ -11,6 +11,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "scoped_test_gui.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1824,7 +1825,7 @@ struct StereoMapRenderTest
 
 int main()
 {
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    y2k::test::ScopedTestGui juceInit;
 
     testSerialization();
     testDevicePalettes();

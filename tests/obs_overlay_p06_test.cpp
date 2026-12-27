@@ -17,6 +17,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "scoped_test_gui.h"
 
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
@@ -2077,7 +2078,7 @@ int main (int argc, char** argv)
     if (juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_POPUP_DISPLAYS", {}) == "1")
         juce::JUCEApplicationBase::createInstance = [] () -> juce::JUCEApplicationBase* { return nullptr; };
    #endif
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    y2k::test::ScopedTestGui juceInit;
     WinampModule::setStickyProfileEnabled (false);
     WinampModule::setAutoPlayOnLoadOverrideForTest (false);
 

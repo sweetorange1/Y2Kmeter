@@ -26,6 +26,7 @@
 // ============================================================================
 
 #include <JuceHeader.h>
+#include "scoped_test_gui.h"
 
 #include "PluginEditor.h"
 #include <Y2KmeterAssets.h>
@@ -3670,7 +3671,7 @@ int main (int argc, char** argv)
     setenv ("Y2KM_DISABLE_OS_AUTOSTART", "1", 1);
    #endif
 
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    y2k::test::ScopedTestGui juceInit;
     check (y2k::prefs::getString (y2k::ui::skinMenu::matchColoursPref, {}).isEmpty()
            && y2k::ui::skinMenu::matchColours(), "T0.1 Fresh preferences match colours to style by default");
     if (argc == 3 && juce::String (argv[1]) == "--dump-audio")

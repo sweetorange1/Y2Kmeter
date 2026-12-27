@@ -21,6 +21,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "scoped_test_gui.h"
 
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
@@ -2827,7 +2828,7 @@ void testV373IterationRequirements()
 
 int main (int argc, char* argv[])
 {
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    y2k::test::ScopedTestGui juceInit;
     const auto sixShots = juce::SystemStats::getEnvironmentVariable ("Y2KM_SIX_SHOTS", {});
     if (sixShots.isNotEmpty())
         return y2k::test::renderMillenniumMeters (juce::File (sixShots));
