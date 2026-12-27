@@ -75,23 +75,8 @@ namespace
         g.setColour (pen);
         g.setFont (font);
         g.drawFittedText (text, group.removeFromLeft (w), juce::Justification::centred, lines, .45f);
-        const auto a = group.removeFromRight (arrow).toFloat().reduced (1.f, 0.f);
-        const float x = a.getRight(), y = r.getHeight() * .5f, d = a.getWidth() * .42f;
-        juce::Path path;
-        path.startNewSubPath (a.getX(), y);
-        path.lineTo (x, y);
-        path.startNewSubPath (x - d, y - d);
-        path.lineTo (x, y);
-        path.lineTo (x - d, y + d);
-        if (Millennium::enabled())
-        {
-            juce::Graphics::ScopedSaveState saved (g);
-            y2k::ui::devicePanel::glyph (g, a.toNearestInt(), Millennium::Glyph::next,
-                                         pen, y2k::ui::devicePanel::detail (field));
-        }
-        else
-            g.strokePath (path, juce::PathStrokeType (juce::jmax (1.3f, h * .055f),
-                                                      juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        y2k::ui::devicePanel::glyph (g, group.removeFromRight (arrow).reduced (1, 0), Millennium::Glyph::next,
+                                     pen, y2k::ui::devicePanel::detail (field));
 
         if (focus && ! PinkXP::Desktop::enabled())
         {
@@ -131,17 +116,10 @@ void WelcomePanel::ActionButton::paintButton (juce::Graphics& g, bool hover, boo
             g.fillRoundedRectangle (r.toFloat(), r.getHeight() * .45f);
         else
             g.fillRect (r);
-        if (! primary && PinkXP::Millennium::enabled())
+        if (! primary)
             y2k::ui::devicePanel::glyph (g, r.removeFromLeft (juce::jmin (28, r.getWidth() / 7)),
                                          PinkXP::Millennium::Glyph::tick, PinkXP::readableInkOn (field),
                                          y2k::ui::devicePanel::detail (field));
-        else if (! primary)
-        {
-            auto mark = r.removeFromLeft (juce::jmin (28, r.getWidth() / 7)).toFloat().getCentre();
-            g.setColour (PinkXP::selInk);
-            g.drawLine (mark.x - 3, mark.y, mark.x, mark.y + 3, 1.8f);
-            g.drawLine (mark.x, mark.y + 3, mark.x + 5, mark.y - 4, 1.8f);
-        }
     }
     else
         getLookAndFeel().drawButtonBackground (g, *this, PinkXP::btnFace, hover, down);
@@ -233,17 +211,9 @@ public:
         g.setColour (selected ? PinkXP::sel : PinkXP::ink.withAlpha (down ? .22f : hover ? .15f : .055f));
         g.fillRect (caption);
         const auto ink = selected ? PinkXP::selInk : PinkXP::ink;
-        if (selected && PinkXP::Millennium::enabled())
+        if (selected)
             y2k::ui::devicePanel::glyph (g, caption.removeFromRight (juce::jmin (16, caption.getWidth() / 6)),
                                          PinkXP::Millennium::Glyph::tick, ink, y2k::ui::devicePanel::detail (PinkXP::sel));
-        else if (selected)
-        {
-            const auto mark = caption.removeFromRight (juce::jmin (16, caption.getWidth() / 6)).toFloat();
-            const auto c = mark.getCentre();
-            g.setColour (ink);
-            g.drawLine (c.x - 4, c.y, c.x - 1, c.y + 3, 1.8f);
-            g.drawLine (c.x - 1, c.y + 3, c.x + 4, c.y - 4, 1.8f);
-        }
         const auto text = getName();
         caption = caption.reduced (3, 0);
         auto font = PinkXP::SymbolGlyphs::buttonFont (text, 9.5f, juce::Font::bold);

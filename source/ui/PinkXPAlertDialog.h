@@ -6,7 +6,7 @@
 //      Blocks PinkXPLookAndFeel's global ASCII bitmap font override inside
 //      JUCE 8 DirectWrite/CoreText TextEditor (eliminating R-006 HarfBuzz
 //      glyph-ID corruption on skin/language/DPI transitions) while painting
-//      crisp Y2K PinkXP 0px-corner hard borders.
+//      the current skin’s field outline.
 //   2. y2k::ui::PinkXPAlertDialog:
 //      Replaces JUCE LookAndFeel_V4 dark-gray rounded AlertWindow and OS
 //      NativeMessageBox with an authentic Y2K PinkXP hard-2px top-level dialog
@@ -54,11 +54,8 @@ namespace PinkXP
             if (col.isTransparent())
                 return;
 
-            if (Millennium::enabled())
-                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
-                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
-            g.setColour (col);
-            g.drawRect (0, 0, w, h, focused ? 2 : 1);
+            y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
+                                              ed.findColour (juce::TextEditor::backgroundColourId), focused);
         }
     };
 

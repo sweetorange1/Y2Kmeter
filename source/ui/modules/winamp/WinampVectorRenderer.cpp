@@ -1983,12 +1983,17 @@ namespace
         if (vr.isEmpty())
             return;
 
+        // A held peak or the trace end cap may reach beyond the last sample.
+        juce::Graphics::ScopedSaveState guard (g);
+        if (! g.reduceClipRegion (vr)) return;
         g.setColour (p.lcdBg);
         g.fillRect (vr);
 
         // Background micro grid tailored to skin
         const int gStep = juce::jmax (3, (int) std::round (2.5f * sc));
-        if (p.style == PinkXP::FrameStyle::pixelBevel || p.style == PinkXP::FrameStyle::crtPhosphor)
+        if (p.millennium)
+            PinkXP::Craft::drawCanvasFinishOverlay (g, vr);
+        else if (p.style == PinkXP::FrameStyle::pixelBevel || p.style == PinkXP::FrameStyle::crtPhosphor)
         {
             g.setColour (p.lcdGrid);
             for (int gy = vr.getY() + 1; gy < vr.getBottom() - 1; gy += gStep)
@@ -2012,7 +2017,7 @@ namespace
         {
             const float slotW = (float) vr.getWidth() / 19.0f;
             const int barGap  = juce::jmax (1, (int) std::round (0.9f * sc));
-            const int segStep = juce::jmax (2, (int) std::round (1.5f * sc));
+            const int segStep = juce::jmax (2, (int) std::round ((p.millennium ? 2.5f : 1.5f) * sc));
             const float cellRad = isLiquidDeck (p) ? 0.f : (p.style == PinkXP::FrameStyle::frostedGlass) ? juce::jmin (2.0f, sc)
                                 : (p.style == PinkXP::FrameStyle::modernStudio) ? juce::jmin (1.25f, sc * 0.7f)
                                                                                 : 0.0f;
@@ -2034,7 +2039,9 @@ namespace
                     const int sh = juce::jmin (juce::jmax (1, segStep - 1), hPx - yOff);
                     const int sy = vr.getBottom() - yOff - sh;
 
-                    if (p.style == PinkXP::FrameStyle::neonTube && ! p.isGreenScreen)
+                    if (p.millennium)
+                        PinkXP::Millennium::drawCell (g, { bx, sy, bwBar, sh }, segCol, true);
+                    else if (p.style == PinkXP::FrameStyle::neonTube && ! p.isGreenScreen)
                     {
                         g.setColour (segCol.withAlpha (0.30f));
                         g.fillRect (bx - 1, sy, bwBar + 2, sh);
@@ -2063,6 +2070,14 @@ namespace
                 if (pkPx > 0 || state.visPeaks[(size_t) b] > 0.02f)
                 {
                     const auto peakCol = PinkXP::Craft::adaptiveNeonCore (p.lcdHot, 0.42f);
+                    if (p.millennium)
+                    {
+                        const int cap = juce::jlimit (1, 3, (int) std::round (sc * 1.5f));
+                        const int top = juce::jlimit (vr.getY(), juce::jmax (vr.getY(), vr.getBottom() - cap),
+                                                     vr.getBottom() - 1 - pkPx);
+                        PinkXP::Millennium::drawPeakCap (g, { bx, top, bwBar, cap }, peakCol);
+                        continue;
+                    }
                     if (p.tokens.peakCapGlow && ! p.isGreenScreen)
                     {
                         g.setColour (peakCol.withAlpha (0.34f));
@@ -3451,7 +3466,12 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                                        (float) (W - kPlWidth - 6), 18.0f);
         if (midSpace.getWidth() >= 10)
         {
-            if (p.style == PinkXP::FrameStyle::pixelBevel)
+            if (p.millennium)
+            {
+                drawDeckWell (g, midSpace, p.bodyDark, p, sc, false, 1);
+                PinkXP::Millennium::drawGrip (g, midSpace.reduced (3, 2), p.bodyDark, false, false);
+            }
+            else if (p.style == PinkXP::FrameStyle::pixelBevel)
             {
                 drawHardBevel (g, midSpace, p.bodyDark, p.bevelHi, p.bevelLo, 1, true);
                 g.setColour (p.bodyInk.withAlpha (0.18f));

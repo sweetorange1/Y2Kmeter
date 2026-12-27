@@ -6,6 +6,7 @@
 #include "source/ui/SignalChrome.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/MillenniumGlyphs.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/UiPrefs.h"
 #include "source/steam/Y2KAchievements.h"
@@ -2327,10 +2328,12 @@ namespace PinkXP
     void drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canvas,
                         juce::Point<int> pos, const juce::String& readoutSource)
     {
-        if (readoutSource.isEmpty())
+        if (readoutSource.isEmpty() || canvas.isEmpty())
             return;
 
         juce::Graphics::ScopedSaveState savedState (g);
+
+        if (! g.reduceClipRegion (canvas)) return;
 
         // 读数里的文字部分按界面语言翻译（数字走模板：如 "PAN L{0}"）
         const juce::String readout = y2k::tr (readoutSource);
@@ -2455,8 +2458,9 @@ namespace PinkXP
         const int   padY  = 4;
         const auto  readoutFont = getFont ((float) fontH, juce::Font::plain);
         const int   textH = juce::jmax (16, (int) std::ceil (readoutFont.getHeight()));
-        const int   boxH  = textH + padY * 2;
-        const int   textW = juce::jmax (40, (int) std::ceil (SymbolGlyphs::getTextWidth (readout, readoutFont)) + padX * 2);
+        const int   boxH  = juce::jmin (canvas.getHeight(), textH + padY * 2);
+        const auto  labelWidth = SymbolGlyphs::getTextWidth (readout, readoutFont);
+        const int   textW = juce::jmin (canvas.getWidth(), juce::jmax (40, (int) std::ceil (labelWidth) + 1 + padX * 2));
 
         int bx = x + 12;
         int by = y - boxH - 8;
@@ -2578,7 +2582,19 @@ namespace PinkXP
         }
 
         g.setColour (textCol);
-        SymbolGlyphs::drawText (g, readout, Millennium::enabled() ? box.getIntersection (canvas).reduced (3,0) : box, juce::Justification::centred, readoutFont);
+        // Fit the complete, translated run (including units, note names and
+        // fallback symbols). Never let the trailing glyph fall off a narrow plot.
+        const auto label = box.reduced (juce::jmin (padX, textW / 6), 0);
+        if (label.isEmpty()) return;
+        if (const auto width = (int) std::ceil (labelWidth) + 1; width > label.getWidth())
+        {
+            const float sx = (float) label.getWidth() / (float) width;
+            g.addTransform (juce::AffineTransform::scale (sx, 1.f).translated ((float) label.getX(), 0.f));
+            SymbolGlyphs::drawText (g, readout, { 0, label.getY(), width, label.getHeight() },
+                                    juce::Justification::centred, readoutFont);
+        }
+        else
+            SymbolGlyphs::drawText (g, readout, label, juce::Justification::centred, readoutFont);
     }
 
     // ==========================================================
@@ -5221,12 +5237,12 @@ namespace PinkXP
         }
         if (SignalChrome::enabled())
         {
-            SignalChrome::drawTitle (g, bounds, title, fontHeight);
+            SignalChrome::drawTitle (g, bounds, title, fontHeight, module);
             return bounds;
         }
         if (Paper::enabled())
         {
-            Paper::drawBar (g, bounds, false);
+            Paper::drawBar (g, bounds, false, module);
             if (title.isNotEmpty())
             {
                 const auto text = y2k::tr (title);
@@ -5244,10 +5260,14 @@ namespace PinkXP
             if (desktop)
             {
                 Desktop::drawBar (g, bounds);
-                Desktop::drawMark (g, bounds.withTrimmedLeft (ui (7)).withWidth (ui (16)));
+                const auto slot = bounds.withTrimmedLeft (ui (7)).withWidth (ui (16));
+                if (module != nullptr && followsThemeIcon())
+                    Desktop::drawModuleMark (g, slot, *module);
+                else
+                    Desktop::drawMark (g, slot);
             }
             else
-                Metal::drawBar (g, bounds, false);
+                Metal::drawBar (g, bounds, false, -1.f, 0.f, 0, -1, module);
             if (text.isNotEmpty())
             {
                 g.setColour (desktop ? Desktop::textColour() : Metal::textColour());
@@ -5258,7 +5278,7 @@ namespace PinkXP
         }
         if (Liquid::enabled())
         {
-            Liquid::drawBar (g, bounds, false);
+            Liquid::drawBar (g, bounds, false, module);
             if (title.isNotEmpty())
             {
                 const auto text = y2k::tr (title);
@@ -6333,6 +6353,12 @@ namespace
         lf.setColour (juce::Slider::textBoxBackgroundColourId, PinkXP::content);
         lf.setColour (juce::Slider::textBoxOutlineColourId,    juce::Colours::transparentBlack);
 
+        lf.setColour (juce::ToggleButton::textColourId,        PinkXP::readableInkOn (PinkXP::face));
+        lf.setColour (juce::TextEditor::backgroundColourId,    PinkXP::content);
+        lf.setColour (juce::TextEditor::textColourId,          PinkXP::readableInkOn (PinkXP::content));
+        lf.setColour (juce::TextEditor::highlightColourId,     PinkXP::sel);
+        lf.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::readableInkOn (PinkXP::sel));
+        lf.setColour (juce::CaretComponent::caretColourId,    PinkXP::readableInkOn (PinkXP::content));
         lf.setColour (juce::Label::textColourId,               PinkXP::ink);
         lf.setColour (juce::Label::backgroundColourId,         juce::Colours::transparentBlack);
 
@@ -6484,6 +6510,96 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
                                   juce::Colours::transparentBlack, false);
 }
 
+namespace y2k::ui::devicePanel
+{
+    void checkBox (Graphics& g, Box r, bool on, bool hot, bool down, bool interactive)
+    {
+        if (r.getWidth() < 5 || r.getHeight() < 5) return;
+        Graphics::ScopedSaveState state (g);
+        if (! g.reduceClipRegion (r)) return;
+        const bool hover = hot && interactive;
+        const bool pressed = down && interactive;
+        const auto base = on ? PinkXP::sel : PinkXP::content;
+        const auto field = base.interpolatedWith (PinkXP::readableInkOn (base),
+                                                   pressed ? .21f : hover ? .10f : 0.f);
+        if (! interactive) g.beginTransparencyLayer (.50f);
+        if (PinkXP::Desktop::enabled())
+            PinkXP::Desktop::drawCheck (g, r, on, pressed, hover);
+        else
+        {
+            if (enabled())
+                drawKey (g, r, field, pressed ? Relief::pressed : on ? Relief::raised : Relief::recessed);
+            else if (PinkXP::Liquid::enabled())
+                PinkXP::Liquid::drawSurface (g, pressed ? r.toFloat().reduced (.65f) : r.toFloat(),
+                                             on ? PinkXP::Liquid::Surface::key : PinkXP::Liquid::Surface::well,
+                                             field, PinkXP::chartAnchor, r.getHeight() * .34f);
+            else if (PinkXP::Metal::enabled())
+                PinkXP::Metal::drawControl (g, r, field, pressed, hover, on);
+            else if (PinkXP::Paper::enabled())
+                PinkXP::Paper::drawControl (g, r, field, pressed, hover, on);
+            else
+                PinkXP::drawSunken (g, r, field);
+
+            if (on)
+            {
+                const auto mark = r.reduced (juce::jlimit (1, 3, r.getHeight() / 5));
+                const auto ink = PinkXP::readableInkOn (field, 5.f);
+                drawGlyph (g, mark, Glyph::tick, ink, detail (field));
+            }
+        }
+        if (! interactive) g.endTransparencyLayer();
+    }
+
+    void editorRim (Graphics& g, Box r, Ink field, bool focused)
+    {
+        if (field.isTransparent() || r.isEmpty()) return;
+        Graphics::ScopedSaveState state (g);
+        if (! g.reduceClipRegion (r)) return;
+        const auto ink = PinkXP::readableInkOn (field);
+        const auto accent = PinkXP::Craft::readableAccentOn (PinkXP::sel, field, 3.5f);
+        if (enabled())
+        {
+            drawFrame (g, r, field, Relief::recessed);
+            if (focused && r.getWidth() > 16 && r.getHeight() > 8)
+            {
+                g.setColour (detail (field));
+                g.fillRect (r.reduced (6, 2).withTop (r.getBottom() - 4));
+            }
+            return;
+        }
+
+        // Draw only in the existing inset. Never cover the selection or caret.
+        const auto skin = PinkXP::getCurrentSkin();
+        const bool metal = skin == PinkXP::SkinId::chrome;
+        const bool glass = skin == PinkXP::SkinId::glass;
+        const bool round = glass || (metal && PinkXP::getSkinVariant (skin) == 1);
+        g.setColour (focused ? accent : ink.withAlpha (glass ? .50f : .65f));
+        if (round && r.getHeight() >= 8)
+            g.drawRoundedRectangle (r.toFloat().reduced (focused ? 1.f : .5f),
+                                    glass ? 4.f : 2.5f, focused ? 2.f : 1.f);
+        else
+            g.drawRect (r, 1);
+        if (PinkXP::usesPixelBevel (skin) || (metal && ! round))
+        {
+            g.setColour (focused ? accent : PinkXP::shdw);
+            g.fillRect (r.withHeight (1));
+            g.fillRect (r.withWidth (1));
+            g.setColour (focused ? accent : PinkXP::hl);
+            g.fillRect (r.withTop (r.getBottom() - 1));
+            g.fillRect (r.withLeft (r.getRight() - 1));
+        }
+        else if (PinkXP::SignalChrome::enabled())
+        {
+            PinkXP::drawPixelCorners (g, r, focused ? accent : ink, focused ? 5 : 3, focused ? 2 : 1);
+        }
+        if (focused && ! round && r.getHeight() >= 8)
+        {
+            g.setColour (accent);
+            g.fillRect (r.withTop (r.getBottom() - 2));
+        }
+    }
+}
+
 void PinkXPLookAndFeel::drawToggleButton (juce::Graphics& g,
                                           juce::ToggleButton& button,
                                           bool shouldDrawButtonAsHighlighted,
@@ -6500,42 +6616,10 @@ void PinkXPLookAndFeel::drawToggleButton (juce::Graphics& g,
     const float tickX     = 3.0f;
     const float tickY     = (h - tickSize) * 0.5f;
 
-    if (PinkXP::Millennium::enabled())
-    {
-        const bool on = button.getToggleState();
-        const auto base = (on ? PinkXP::sel : PinkXP::btnFace)
-            .interpolatedWith (PinkXP::accent2, shouldDrawButtonAsHighlighted ? .18f : 0.f);
-        const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize).toNearestInt();
-        using namespace PinkXP::Millennium;
-        drawKey (g, box, base, shouldDrawButtonAsDown ? Relief::pressed : on ? Relief::raised : Relief::recessed);
-        if (on)
-        {
-            const auto c = PinkXP::readableInkOn (base).withMultipliedAlpha (button.isEnabled() ? 1.f : .45f);
-            drawGlyph (g, box.reduced (3), Glyph::tick, c, c);
-        }
-    }
-    else if (PinkXP::Liquid::enabled())
-    {
-        const bool on = button.getToggleState();
-        const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize);
-        const auto base = (on ? PinkXP::sel : PinkXP::btnFace)
-            .interpolatedWith (PinkXP::accent2, shouldDrawButtonAsHighlighted ? .18f : 0.f);
-        PinkXP::Liquid::drawSurface (g, shouldDrawButtonAsDown ? box.reduced (1.f) : box,
-                                     on ? PinkXP::Liquid::Surface::key : PinkXP::Liquid::Surface::well,
-                                     base, PinkXP::chartAnchor, tickSize * .34f, button.isEnabled() ? 1.f : .5f);
-        if (on)
-        {
-            g.setColour (PinkXP::readableInkOn (base).withMultipliedAlpha (button.isEnabled() ? 1.f : .5f));
-            auto tick = getTickShape (tickSize);
-            g.fillPath (tick, tick.getTransformToScaleToFit (box.reduced (3.f), true));
-        }
-    }
-    else
-        drawTickBox (g, button, tickX, tickY, tickSize, tickSize,
-                     button.getToggleState(),
-                     button.isEnabled(),
-                     shouldDrawButtonAsHighlighted,
-                     shouldDrawButtonAsDown);
+    const auto box = juce::Rectangle<float> (tickX, tickY, tickSize, tickSize).toNearestInt();
+    y2k::ui::devicePanel::checkBox (g, box, button.getToggleState(),
+                                    shouldDrawButtonAsHighlighted || button.hasKeyboardFocus (false),
+                                    shouldDrawButtonAsDown, button.isEnabled());
 
     const auto textArea = button.getLocalBounds()
                               .withTrimmedLeft (juce::roundToInt (tickX + tickSize) + 6)
@@ -6684,7 +6768,7 @@ void PinkXPLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int w,
             g.drawRoundedRectangle (track.toFloat().reduced (.65f), tokens.sliderTrackRadius, 1.3f);
         }
         else
-            PinkXP::drawSunken (g, track, PinkXP::Millennium::enabled() ? PinkXP::content : juce::Colours::white);
+            PinkXP::drawSunken (g, track, PinkXP::content);
 
         const int thumbW = isVertical ? juce::jmin(w - 4, 18) : 12;
         const int thumbH = isVertical ? 12 : juce::jmin(h - 4, 18);
@@ -7999,54 +8083,32 @@ void PinkXPLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Rectang
     const juce::String shown = y2k::tr (text);
 
     auto textArea = area.reduced(8, 0);
-    if (PinkXP::Millennium::enabled())
-    {
-        using namespace PinkXP::Millennium;
-        const auto base = isHighlighted && isActive ? PinkXP::sel : PinkXP::btnFace;
-        const auto fg = PinkXP::readableInkOn (base,5.f).withMultipliedAlpha (isActive ? 1.f : .45f);
-        g.setColour (fg);
-        auto tick = textArea.removeFromLeft (14);
-        if (isTicked) drawGlyph (g,tick.withSizeKeepingCentre (11,11),Glyph::tick,fg,fg);
-        else if (const auto* symbol = dynamic_cast<const MenuGlyph*> (icon))
-        {
-            const auto colour = PinkXP::Craft::readableAccentOn (PinkXP::accent2, base, 4.f)
-                                    .withMultipliedAlpha (isActive ? 1.f : .45f);
-            drawGlyph (g, tick.withSizeKeepingCentre (12,12).translated (-2,0), symbol->symbol, fg, colour, symbol->edge);
-        }
-        if (hasSubMenu)
-        {
-            auto arrow = textArea.removeFromRight (14);
-            drawGlyph (g,arrow.withSizeKeepingCentre (10,10),Glyph::next,fg,fg);
-        }
-        return PinkXP::SymbolGlyphs::drawText (g,shown,textArea,juce::Justification::centredLeft,popupLabelFont (shown));
-    }
+    // Reserve the same slot for actions and checks. A checked action must
+    // remain recognisable as selected in every palette, including disabled rows.
+    using namespace PinkXP::Millennium;
+    const bool hot = isHighlighted && isActive;
+    const auto base = PinkXP::Desktop::enabled()
+        ? (hot ? PinkXP::Desktop::menuHighlight() : PinkXP::Desktop::menuPaper())
+        : hot ? PinkXP::sel : PinkXP::Paper::enabled() ? PinkXP::Paper::paper() : PinkXP::btnFace;
+    const float opacity = isActive ? 1.f : .45f;
+    const auto fg = PinkXP::readableInkOn (base, 5.f).withMultipliedAlpha (opacity);
+    const auto detail = PinkXP::Craft::readableAccentOn (PinkXP::accent2, base, 4.f)
+                            .withMultipliedAlpha (opacity);
+    const auto slot = textArea.removeFromLeft (14);
+    const auto iconArea = slot.withSizeKeepingCentre (12, 12).translated (-2, 0);
     if (isTicked)
-    {
-        auto tick = textArea.removeFromLeft(14);
-        // ✓ 属于"中文像素字体画不出来"的装饰符号：经 SymbolGlyphs 切英文字体渲染
-        const auto tickFont = PinkXP::SymbolGlyphs::getFont (juce::String::fromUTF8("\xe2\x9c\x93"),
-                                                             12.0f, juce::Font::bold);
-        PinkXP::SymbolGlyphs::drawText (g, juce::String::fromUTF8("\xe2\x9c\x93"), tick,
-                                        juce::Justification::centredLeft, tickFont); // ✓
-    }
-    else
-    {
-        textArea.removeFromLeft(14);
-    }
-
-    if (hasSubMenu)
-        textArea.removeFromRight (14);
-
-    // 菜单条目可能中英/符号混排（如「高级 ▸」）：按 run 绘制
-    const auto itemFont = popupLabelFont (shown);
-    PinkXP::SymbolGlyphs::drawText (g, shown, textArea, juce::Justification::centredLeft, itemFont);
-
+        drawGlyph (g, iconArea, Glyph::tick, fg, detail);
+    else if (const auto* symbol = dynamic_cast<const MenuGlyph*> (icon))
+        drawGlyph (g, iconArea, symbol->symbol, fg, detail, symbol->edge);
+    else if (icon != nullptr)
+        icon->drawWithin (g, iconArea.toFloat(), juce::RectanglePlacement::centred, opacity);
     if (hasSubMenu)
     {
-        auto arrow = area.withLeft (area.getRight() - 16);
-        const auto arrowFont = PinkXP::SymbolGlyphs::getFont (">", 12.0f, juce::Font::bold);
-        PinkXP::SymbolGlyphs::drawText (g, ">", arrow, juce::Justification::centred, arrowFont);
+        auto arrow = textArea.removeFromRight (12);
+        drawGlyph (g, arrow.withSizeKeepingCentre (10, 10), Glyph::next, fg, detail);
     }
+    if (PinkXP::Millennium::enabled()) g.setColour (fg);
+    PinkXP::SymbolGlyphs::drawText (g, shown, textArea, juce::Justification::centredLeft, popupLabelFont (shown));
 }
 
 juce::Font PinkXPLookAndFeel::getPopupMenuFont()
@@ -8098,7 +8160,7 @@ void PinkXPLookAndFeel::getIdealPopupMenuItemSize(const juce::String& text, bool
     const auto shown    = y2k::tr (text);
     const auto font     = popupLabelFont (shown);
     const int  textPx   = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shown, font));
-    constexpr int hPad  = 8 + 14 + 18;  // 左侧 8+14（打勾区）+ 右侧 18（兼顾子菜单 ">" 箭头留白）
+    constexpr int hPad  = 8 + 14 + 12 + 8; // action slot, submenu arrow and margins
 
     idealWidth  = textPx + hPad + 2;
     idealHeight = (standardMenuItemHeight > 0)

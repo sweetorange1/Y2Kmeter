@@ -313,32 +313,7 @@ namespace y2k::ui
             const int boxY  = bounds.getCentreY() - boxSz / 2;
             const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
 
-            const auto fill = checked ? PinkXP::sel : PinkXP::content;
-            if (PinkXP::Millennium::enabled())
-                devicePanel::checkBox (g, box, checked, hovered_);
-            else if (PinkXP::Desktop::enabled())
-                PinkXP::Desktop::drawCheck (g, box, checked, isMouseButtonDown(), hovered_);
-            else if (PinkXP::Liquid::enabled())
-                PinkXP::Liquid::drawSurface (g, box.toFloat(), checked ? PinkXP::Liquid::Surface::key
-                                                                       : PinkXP::Liquid::Surface::well,
-                                              fill, PinkXP::chartAnchor, boxSz * .34f);
-            else if (PinkXP::Metal::enabled())
-                PinkXP::Metal::drawControl (g, box, fill, isMouseButtonDown(), hovered_, checked);
-            else
-                PinkXP::drawSunken (g, box, fill);
-            if (checked && ! PinkXP::Desktop::enabled() && ! PinkXP::Millennium::enabled())
-            {
-                const auto checkCol = PinkXP::readableInkOn (PinkXP::sel);
-                g.setColour (checkCol);
-                const float x0 = (float) box.getX() + (float) boxSz * 0.22f;
-                const float y0 = (float) box.getY() + (float) boxSz * 0.52f;
-                const float x1 = (float) box.getX() + (float) boxSz * 0.43f;
-                const float y1 = (float) box.getY() + (float) boxSz * 0.74f;
-                const float x2 = (float) box.getX() + (float) boxSz * 0.80f;
-                const float y2 = (float) box.getY() + (float) boxSz * 0.26f;
-                g.drawLine (x0, y0, x1, y1, 2.0f);
-                g.drawLine (x1, y1, x2, y2, 2.0f);
-            }
+            devicePanel::checkBox (g, box, checked, hovered_, isMouseButtonDown());
 
             const auto text = y2k::tr (labelKey_);
             const auto font = backdropLabelFont (text);
@@ -521,29 +496,13 @@ namespace y2k::ui
             const auto bounds   = getLocalBounds();
             const bool selected = isSelected_ ? isSelected_() : false;
 
-            auto ink = PinkXP::ink;
-            if (PinkXP::Millennium::enabled())
-                ink = backdropOptionInk (g, bounds, hovered_);
-            else if (hovered_)
-            {
-                g.setColour (PinkXP::pink100.withAlpha (0.45f));
-                g.fillRect (bounds.reduced (2, 1));
-            }
-
+            const auto ink = backdropOptionInk (g, bounds, hovered_);
             const int boxSz = juce::jmax (12, PinkXP::ui (12));
             const int boxX  = bounds.getX() + PinkXP::ui (10);
             const int boxY  = bounds.getCentreY() - boxSz / 2;
             const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
 
-            if (PinkXP::Millennium::enabled())
-                devicePanel::checkBox (g, box, selected, hovered_);
-            else
-                PinkXP::drawSunken (g, box, PinkXP::content);
-            if (selected && ! PinkXP::Millennium::enabled())
-            {
-                g.setColour (PinkXP::sel);
-                g.fillRect (box.reduced (3));
-            }
+            devicePanel::checkBox (g, box, selected, hovered_, isMouseButtonDown());
 
             const auto text = y2k::tr (labelKey_);
             const auto font = backdropLabelFont (text, selected ? juce::Font::bold : juce::Font::plain);

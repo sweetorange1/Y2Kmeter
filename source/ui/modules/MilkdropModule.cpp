@@ -2684,7 +2684,8 @@ void MilkdropModule::paint(juce::Graphics& g) {
 
   // 2. 玫瑰粉标题栏
   auto tb = getTitleBarBounds();
-  PinkXP::drawPinkTitleBar(g, tb, titleText, 12.0f);
+  const auto type = getModuleType();
+  PinkXP::drawPinkTitleBar(g, tb, titleText, 12.0f, &type);
 
   // 标题栏下沿深色分割线（v2.9.9：加厚到 2 行）
   //   嵌入态下 content 区域在 CPU 组件层是透明的（透出 GL 视频帧），而 1 逻辑

@@ -1306,8 +1306,12 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
             last = x;
         }
         if (numberW >= 36)
-            text ({right + starPad, top - ruler, numberW, ruler - 2}, "dBFS",
-                  0.8f * ruler, ink, juce::Justification::centredRight);
+        {
+            Box unit (right + starPad, top - ruler, numberW, ruler - 2);
+            if (showLed && unit.intersects (ledBounds (area).expanded (2)))
+                unit.setRight (ledBounds (area).getX() - 2);
+            text (unit, "dBFS", 0.8f * ruler, ink, juce::Justification::centredRight);
+        }
     }
 
     for (int row = 0; row < rows; ++row)

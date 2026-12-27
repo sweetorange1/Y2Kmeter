@@ -786,7 +786,10 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 
     if (style == Style::ledBars)
     {
+        const int previousWidth = barAreas.empty() ? 0 : barAreas.front().getWidth();
         computeBarGeometry (contentBounds, barAreas, areaScale);
+        if (! barAreas.empty() && previousWidth != barAreas.front().getWidth())
+            for (auto& label : readoutCache_) label = {};
         return;
     }
 
@@ -800,15 +803,15 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
     if (n == 0) return;
 
     auto area = contentBounds.reduced(4);
-    const int h = juce::jmax(44, area.getHeight() / n - 3);
+    const int gap = area.getHeight() / n < 25 ? 1 : 3;
     int slot = 0;
     for (int r = 0; r < numReadRows; ++r)
     {
         if (! rowOn[r]) continue;
         const bool last = (slot == n - 1);
-        auto cell = last ? area : area.removeFromTop (h);
+        auto cell = last ? area : area.removeFromTop (juce::jmax (0, (area.getHeight() + gap) / (n - slot) - gap));
         readoutRects.emplace_back (r, cell);
-        if (! last) area.removeFromTop (3);
+        if (! last) area.removeFromTop (gap);
         ++slot;
     }
 }
@@ -845,8 +848,39 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
         const int r = rr.first;
         const float v = rdValue[r];
         const float tNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (v, floorDb, 0.0f, 0.0f, 1.0f));
-        y2k::meter::drawReadout (g, rr.second, titles[r], v, units[r], tNorm,
-                                 rdFlash[r], pulsePhase + 2.0f * (float) slot, colorMode);
+        const bool compact = rr.second.getHeight() < 44;
+        if (compact)
+        {
+            // Keep every enabled metric visible, even when another full card
+            // cannot fit. Preserve the value, unit, target and level indication.
+            const auto row = rr.second;
+            if (row.isEmpty()) continue;
+            juce::Graphics::ScopedSaveState guard (g);
+            if (! g.reduceClipRegion (row)) continue;
+            const bool card = row.getHeight() >= 22;
+            if (card) PinkXP::Craft::drawReadoutCard (g, row, PinkXP::content);
+            auto text = row.reduced (6, card ? 2 : 0);
+            const int line = card ? 3 : 1;
+            const auto progress = text.removeFromBottom (line);
+            const auto unit = text.removeFromRight (text.getWidth() / 4);
+            const auto label = text.removeFromLeft (text.getWidth() / 2);
+            const auto ink = PinkXP::readableInkOn (PinkXP::content);
+            const auto number = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+            const auto value = ! std::isfinite (v) || v <= -60.0f ? juce::String ("-144")
+                                                                   : juce::String (juce::jmin (v, 99.9f), 1);
+            g.setColour (ink);
+            g.setFont (PinkXP::fitFontToHeight (PinkXP::getAxisFont (10.f), (float) juce::jmax (1, text.getHeight())));
+            g.drawFittedText (y2k::tr (titles[r]), label, juce::Justification::centredLeft, 1, .55f);
+            g.drawFittedText (units[r], unit, juce::Justification::centredRight, 1, .55f);
+            g.setColour (number.interpolatedWith (ink, .45f * rdFlash[r]));
+            g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (14.f, juce::Font::bold), (float) juce::jmax (1, text.getHeight())));
+            g.drawFittedText (value, text, juce::Justification::centredRight, 1, .55f);
+            g.setColour (y2k::palette::levelMeterAccentCap (colorMode, number));
+            g.fillRect (progress.withWidth (juce::roundToInt ((float) progress.getWidth() * tNorm)));
+        }
+        else
+            y2k::meter::drawReadout (g, rr.second, titles[r], v, units[r], tNorm,
+                                     rdFlash[r], pulsePhase + 2.0f * (float) slot, colorMode);
 
         // 在 LUFS 读数卡片底部进度条位置绘制目标响度参考刻度
         if (r <= rI && tgt >= floorDb && tgt <= 0.0f && ! PinkXP::shouldHideModuleGuides())
@@ -856,8 +890,11 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
             const auto monoTgt = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
             const auto tgtCol  = y2k::palette::levelMeterAccentCap (colorMode, monoTgt);
             g.setColour (tgtCol);
-            g.fillRect (x - 1, rr.second.getBottom() - 12, 2, 9);
-            if (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::machinedChrome)
+            if (compact)
+                g.fillRect (x - 1, rr.second.getBottom() - 4, 2, 4);
+            else
+                g.fillRect (x - 1, rr.second.getBottom() - 12, 2, 9);
+            if (! compact && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::machinedChrome)
             {
                 g.setColour (PinkXP::Craft::adaptiveNeonCore (tgtCol, 0.48f));
                 g.fillRect (x - 1, rr.second.getBottom() - 12, 1, 9);
@@ -945,7 +982,7 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
             readoutCacheScale_[idx]  = curScale;
             readoutCacheColour_[idx] = rc;
             readoutCache_[idx] = y2k::meter::rasterizeLocalText (
-                g, readout, 9.0f, juce::Font::plain, rc, false, true);
+                g, readout, 9.0f, juce::Font::plain, rc, false, true, barW);
         }
 
         if (readoutCache_[idx].isValid())
@@ -954,7 +991,7 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
             const int readoutY = labelY + labelH
                     + juce::jmax(0, (readoutH - readoutCache_[idx].getHeight()) / 2);
             readoutCache_[idx].drawAt (g,
-                                       (float) (x + (barW - readoutCache_[idx].getWidth()) / 2),
+                                       (float) x + ((float) barW - readoutCache_[idx].textWidth) * .5f,
                                        (float) readoutY);
         }
         else

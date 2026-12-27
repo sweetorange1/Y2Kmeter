@@ -19,7 +19,7 @@ namespace PinkXP::Paper
     juce::Colour textColour();
     juce::Colour ruleColour();
     juce::Font numberFont (float height);
-    void drawBar (juce::Graphics&, Rect, bool toolbar);
+    void drawBar (juce::Graphics&, Rect, bool toolbar, const ModuleType* module = nullptr);
     void drawAction (juce::Graphics&, Button);
     void drawControl (juce::Graphics&, Rect, juce::Colour base, bool down, bool hover, bool active = false);
     void drawSwatch (juce::Graphics&, Rect, juce::Colour fill, bool current, bool hovered, bool cornerMark);

@@ -151,16 +151,8 @@ namespace
             else
                 PinkXP::drawSunken (g, bounds, field);
 
-            if (device && focused)
+            if (focused)
                 y2k::ui::devicePanel::editorRim (g, bounds, field, true);
-            else if (focused)
-            {
-                g.setColour (accent);
-                if (glass)
-                    g.drawRoundedRectangle (bounds.toFloat().reduced (.6f), (float) PinkXP::ui (8), 1.2f);
-                else
-                    g.drawRect (bounds);
-            }
         }
 
         // Reserve the most reflective surfaces for the group headers. The action
@@ -309,7 +301,7 @@ namespace
             }
             if (active && ! hot)
             {
-                g.setColour (accent);
+                g.setColour (PinkXP::Craft::readableAccentOn (accent, base, 3.f));
                 if (glass)
                     g.drawRoundedRectangle (r.toFloat().reduced (.5f), (float) PinkXP::ui (7), 1.f);
                 else
@@ -338,8 +330,8 @@ namespace
                 g.setColour (desktop ? ink.withAlpha (.43f) : PinkXP::dark);
                 g.drawRect (r);
             }
-            g.setColour (themed ? PinkXP::readableInkOn (base)
-                                : hot ? juce::Colours::white : active ? PinkXP::selInk : normalInk);
+            g.setColour (themed || hot || active ? PinkXP::readableInkOn (base)
+                                                  : PinkXP::Craft::readableAccentOn (normalInk, base, 4.5f));
         }
     };
 

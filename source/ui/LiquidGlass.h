@@ -50,7 +50,7 @@ namespace PinkXP::Liquid
     };
 
     juce::Colour textColour();
-    void drawBar (juce::Graphics&, Rect, bool toolbar);
+    void drawBar (juce::Graphics&, Rect, bool toolbar, const ModuleType* module = nullptr);
     void drawMark (juce::Graphics&, Rect);
     void drawSignalMark (juce::Graphics&, Rect, ModuleType, juce::Colour);
     void drawAction (juce::Graphics&, Button);

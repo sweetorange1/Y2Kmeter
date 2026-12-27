@@ -767,16 +767,18 @@ void drawScenarioMiniPreview (juce::Graphics& g,
         return;
 
     const bool device = PinkXP::Millennium::enabled();
-    const auto crtBg = device ? PinkXP::content : juce::Colour (0xff190b15);
-    const auto crtPanel = device ? crtBg.interpolatedWith (PinkXP::face, .44f) : juce::Colour (0xff261121);
+    // Miniatures sit on the chosen skin. In particular a dark CRT theme
+    // needs a legible pet silhouette and Ctrl+P hint on its own screen.
+    const auto crtBg = PinkXP::content;
+    const auto crtPanel = crtBg.interpolatedWith (PinkXP::face, .44f);
     const auto neonPink = device ? PinkXP::Millennium::edgeInk (crtPanel)
-                                 : highlighted ? PinkXP::sel : PinkXP::pink400;
-    const auto neonSoft = device ? PinkXP::readableInkOn (crtPanel) : PinkXP::pink200;
-    const auto neonCyan = device ? y2k::ui::devicePanel::detail (crtPanel) : juce::Colour (0xff52f2ff);
-    const auto neonGreen = device ? PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, crtPanel, 3.f)
-                                  : juce::Colour (0xff38e86b);
-    const auto neonYellow = device ? neonCyan : juce::Colour (0xffffd84a);
-    const auto lineDim = (device ? neonPink : PinkXP::shdw).withAlpha (.55f);
+                                 : PinkXP::Craft::readableAccentOn (highlighted ? PinkXP::sel : PinkXP::pink400,
+                                                                    crtPanel, 3.f);
+    const auto neonSoft = PinkXP::readableInkOn (crtPanel);
+    const auto neonCyan = y2k::ui::devicePanel::detail (crtPanel);
+    const auto neonGreen = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, crtPanel, 3.f);
+    const auto neonYellow = device ? neonCyan : PinkXP::Craft::readableAccentOn (PinkXP::warn, crtPanel, 3.f);
+    const auto lineDim = neonPink.withAlpha (.55f);
 
     PinkXP::drawSunken (g, area, crtBg);
     auto inner = area.reduced (2);
@@ -811,7 +813,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             auto lcd = juce::Rectangle<int> (leftPane.getX() + 4, leftPane.getY() + 7,
                                              juce::jmax (44, (leftPane.getWidth() * 38) / 100),
                                              juce::jmax (14, leftPane.getHeight() - 16));
-            g.setColour (device ? crtBg : juce::Colour (0xff0b050b));
+            g.setColour (crtBg);
             g.fillRect (lcd);
             g.setColour (neonGreen);
             // Pixel-exact 3x5 bitmap digits "02:47" (zero ambiguity)
@@ -868,7 +870,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             }
 
             // Right: MilkDrop concentric pixel frames + horizon bars
-            g.setColour (device ? crtBg : juce::Colour (0xff120824));
+            g.setColour (crtBg);
             g.fillRect (rightPane);
             g.setColour (lineDim);
             g.drawRect (rightPane, 1);
@@ -897,7 +899,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
         case Scenario::pixelPet:
         {
             // Retro desktop sky + bottom taskbar + dancing pixel VirtuPet + music notes
-            g.setColour (device ? crtBg : juce::Colour (0xff23132b));
+            g.setColour (crtBg);
             g.fillRect (inner);
             // Subtle pixel starfield dots
             g.setColour (neonSoft.withAlpha (0.45f));
@@ -944,7 +946,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
                 {
                     const char ch = kPet[r][c];
                     if (ch == '.') continue;
-                    g.setColour (ch == '#' ? (device ? crtPanel : juce::Colour (0xff12040d))
+                    g.setColour (ch == '#' ? crtPanel
                                : ch == 'R' ? neonPink
                                            : neonSoft);
                     g.fillRect (petX + c * px, petY + r * px, px, px);
@@ -1070,8 +1072,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
                 for (int x = ix; x < ix + iw; x += cell)
                 {
                     const bool odd = (((x - ix) / cell) + ((y - iy) / cell)) & 1;
-                    g.setColour (device ? (odd ? crtBg : crtBg.interpolatedWith (neonSoft, .10f))
-                                        : (odd ? juce::Colour (0xff271d29) : juce::Colour (0xff1a121c)));
+                    g.setColour (odd ? crtBg : crtBg.interpolatedWith (neonSoft, .10f));
                     g.fillRect (x, y, cell, cell);
                 }
             }
@@ -1084,7 +1085,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
 
             // Centered horizontal OBS audio bar
             auto bar = juce::Rectangle<int> (ix + 13, iy + 5, iw - 17, ih - 10);
-            g.setColour (device ? crtPanel : juce::Colour (0xff140914));
+            g.setColour (crtPanel);
             g.fillRect (bar);
             g.setColour (neonPink);
             g.drawRect (bar, 1);
@@ -1167,7 +1168,7 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             const int rw = juce::jmax (36, ix + iw - rx - 3);
             const int cardH = juce::jmax (16, (ih - 8) * 56 / 100);
             auto tc = juce::Rectangle<int> (rx, iy + 3, rw, cardH);
-            g.setColour (device ? crtPanel : juce::Colour (0xff140914));
+            g.setColour (crtPanel);
             g.fillRect (tc);
             g.setColour (neonPink);
             g.drawRect (tc, 1);
@@ -1182,9 +1183,8 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             const int tw = juce::jmax (12, tc.getRight() - tx - 3);
             g.setColour (neonGreen);
             g.fillRect (tx, tc.getY() + 3, juce::jmin (tw, 24), 3);
-            g.setColour (device ? neonSoft : juce::Colours::white);
-            g.fillRect (tx, tc.getY() + 8, juce::jmin (tw, 42), 2);
             g.setColour (neonSoft);
+            g.fillRect (tx, tc.getY() + 8, juce::jmin (tw, 42), 2);
             g.fillRect (tc.getRight() - juce::jmin (tw, 26) - 2, tc.getBottom() - 5, juce::jmin (tw, 26), 2);
 
             auto bot = juce::Rectangle<int> (rx, tc.getBottom() + 2, rw, (iy + ih - 3) - (tc.getBottom() + 2));
@@ -1733,7 +1733,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         y2k::ui::devicePanel::panel (g, goBox, active ? PinkXP::sel : PinkXP::btnFace,
                                      active ? PinkXP::dark : PinkXP::shdw, 1,
                                      pressed ? PinkXP::Millennium::Relief::pressed : PinkXP::Millennium::Relief::raised);
-        g.setColour (active ? PinkXP::selInk : PinkXP::ink);
+        g.setColour (PinkXP::readableInkOn (active ? PinkXP::sel : PinkXP::btnFace));
         PinkXP::SymbolGlyphs::drawText (g, goText, goBox, juce::Justification::centred, tagFont);
 
         // 左侧 3 个硬边框特性标签（根据卡片实测余宽自适配间距，杜绝英/中文 150% DPI 裁切或挤碰 GO >）
@@ -1744,7 +1744,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
             const auto& label = tagLayout.labels[(size_t) ti];
             const auto chipBase = active ? PinkXP::face : PinkXP::pink50;
             y2k::ui::devicePanel::panel (g, chip, chipBase, PinkXP::shdw);
-            g.setColour (PinkXP::Millennium::enabled() ? PinkXP::readableInkOn (chipBase) : PinkXP::ink);
+            g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::ink, chipBase, 4.5f));
             PinkXP::SymbolGlyphs::drawText (g, label, chip, juce::Justification::centred, tagLayout.font);
         }
     }
@@ -1759,33 +1759,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
                                              optRow.getCentreY() - boxSz / 2,
                                              boxSz, boxSz);
 
-        if (PinkXP::Millennium::enabled())
-            y2k::ui::devicePanel::checkBox (g, checkBox, autostartChecked_, autostartHovered_);
-        else if (autostartChecked_)
-        {
-            // 高对比实心主题色勾选盒 + 粗体 2px 高反差硬边缘像素对勾（100% & 150% DPI 均一眼可辨）
-            g.setColour (autostartHovered_ ? PinkXP::pink400 : PinkXP::sel);
-            g.fillRect (checkBox);
-            g.setColour (PinkXP::dark);
-            g.drawRect (checkBox, 2);
-
-            g.setColour (PinkXP::selInk);
-            const int unit = juce::jmax (1, boxSz / 8);
-            const int cx   = checkBox.getX() + (boxSz - unit * 6) / 2;
-            const int cy   = checkBox.getCentreY();
-            g.fillRect (cx,            cy,            unit, unit * 2);
-            g.fillRect (cx + unit,     cy + unit,     unit, unit * 2);
-            g.fillRect (cx + unit * 2, cy + unit,     unit, unit * 2);
-            g.fillRect (cx + unit * 3, cy,            unit, unit * 2);
-            g.fillRect (cx + unit * 4, cy - unit,     unit, unit * 2);
-            g.fillRect (cx + unit * 5, cy - unit * 2, unit, unit * 2);
-        }
-        else
-        {
-            PinkXP::drawSunken (g, checkBox, autostartHovered_ ? PinkXP::pink100 : PinkXP::content);
-            g.setColour (PinkXP::dark);
-            g.drawRect (checkBox, 1);
-        }
+        y2k::ui::devicePanel::checkBox (g, checkBox, autostartChecked_, autostartHovered_);
 
         auto labelArea = optRow.withTrimmedLeft (boxSz + PinkXP::ui (7));
         const int  labelNeedW  = juce::jmax (0, hitBox.getWidth() - boxSz - PinkXP::ui (7));
@@ -1801,7 +1775,8 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
             labelArea.removeFromRight (PinkXP::ui (8));
         }
 
-        g.setColour (autostartHovered_ ? PinkXP::sel : PinkXP::ink);
+        g.setColour (PinkXP::Craft::readableAccentOn (autostartHovered_ ? PinkXP::sel : PinkXP::ink,
+                                                        PinkXP::face, 4.5f));
         PinkXP::SymbolGlyphs::drawText (
             g, y2k::tr ("Start Y2K Meter at login (can disable anytime in System Tray)"),
             labelArea, juce::Justification::centredLeft,

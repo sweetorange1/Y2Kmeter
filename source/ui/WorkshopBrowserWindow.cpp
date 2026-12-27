@@ -281,17 +281,11 @@ namespace
         void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
         {
             const bool focused = ed.hasKeyboardFocus (true);
-            if (PinkXP::Millennium::enabled())
-                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
-                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
-            const auto col = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
-                                                    : juce::TextEditor::outlineColourId);
-            g.setColour (col);
-            const int bw = focused ? 2 : 1;
-            g.fillRect (0, 0, w, bw);
-            g.fillRect (0, h - bw, w, bw);
-            g.fillRect (0, 0, bw, h);
-            g.fillRect (w - bw, 0, bw, h);
+            const auto field = ed.findColour (juce::TextEditor::backgroundColourId);
+            const auto outline = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
+                                                        : juce::TextEditor::outlineColourId);
+            if (! field.isTransparent() && ! outline.isTransparent())
+                y2k::ui::devicePanel::editorRim (g, { 0, 0, w, h }, field, focused);
         }
     };
 
@@ -314,14 +308,17 @@ namespace
         ed.setColour (juce::CaretComponent::caretColourId, fg);
         ed.setColour (juce::TextEditor::outlineColourId, outline);
         ed.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
-        ed.setColour (juce::TextEditor::highlightColourId, PinkXP::sel.withAlpha (0.45f));
-        ed.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::readableInkOn (PinkXP::sel));
+        // JUCE halves selection alpha on blur but leaves the selected ink unchanged.
+        // Keep that ink readable on both the field and the fully focused selection.
+        const auto selected = PinkXP::Craft::readableAccentOn (bg.interpolatedWith (PinkXP::sel, 0.45f), fg, 4.5f);
+        ed.setColour (juce::TextEditor::highlightColourId, selected);
+        ed.setColour (juce::TextEditor::highlightedTextColourId, fg);
 
         const auto f = PinkXP::getNoteFont (fontPt);
         ed.setFont (f);
         ed.applyFontToAllText (f, true);
         ed.applyColourToAllText (fg, true);
-        ed.setTextToShowWhenEmpty (y2k::tr (placeholderEn), fg.withAlpha (0.45f));
+        ed.setTextToShowWhenEmpty (y2k::tr (placeholderEn), PinkXP::Craft::readableAccentOn (bg.interpolatedWith (fg, 0.58f), bg, 4.5f));
     }
 
     class ThemedResizeCorner final : public juce::ResizableCornerComponent,
@@ -629,8 +626,9 @@ namespace
                         const int gw = juce::jlimit (48, thumbRect.getWidth() - 56,
                                                      (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, geoText)) + 10);
                         const juce::Rectangle<int> geoBadge (pillX, pillY, gw, 15);
-                        y2k::ui::devicePanel::panel (g, geoBadge, PinkXP::dark.withAlpha (0.86f), PinkXP::hl.withAlpha (0.65f));
-                        g.setColour (juce::Colours::white);
+                        const auto geoFill = PinkXP::dark.interpolatedWith (PinkXP::content, 0.14f);
+                        y2k::ui::devicePanel::panel (g, geoBadge, geoFill, PinkXP::hl.withAlpha (0.65f));
+                        g.setColour (PinkXP::readableInkOn (geoFill));
                         g.setFont (badgeFont);
                         g.drawText (geoText, geoBadge, juce::Justification::centred, true);
                         pillX = geoBadge.getRight() + 4;
@@ -705,7 +703,8 @@ namespace
                     juce::Colour bg = primary ? PinkXP::sel : PinkXP::face;
                     if (dangerStyle) bg = PinkXP::danger;
                     if (isHov) bg = bg.brighter (0.14f);
-                    PinkXP::drawRaised (g, r, bg);
+                    PinkXP::Craft::drawControlChrome (g, r, bg, isHov ? PinkXP::ControlState::hover
+                                                                        : PinkXP::ControlState::normal);
                     g.setColour (PinkXP::readableInkOn (bg));
                     g.setFont (badgeBoldFont);
                     g.drawText (label, r, juce::Justification::centred, true);
@@ -772,7 +771,9 @@ namespace
                     const bool isHov = hovered && (hoverBtn_ == HitBtn::vote);
                     juce::Colour bg  = voted ? PinkXP::ok : PinkXP::face;
                     if (isHov) bg = bg.brighter (0.14f);
-                    PinkXP::drawRaised (g, rects.vote, bg);
+                    PinkXP::Craft::drawControlChrome (g, rects.vote, bg, voted ? PinkXP::ControlState::pressed
+                                                               : isHov ? PinkXP::ControlState::hover
+                                                                       : PinkXP::ControlState::normal);
                     g.setColour (PinkXP::readableInkOn (bg));
                     g.setFont (badgeBoldFont);
                     g.drawText (y2k::tr ("+1"), rects.vote, juce::Justification::centred, true);
@@ -1789,6 +1790,8 @@ public:
             if (! uploadBarRect_.isEmpty())
             {
                 PinkXP::drawSunken (g, uploadBarRect_, PinkXP::content);
+                const auto inner = uploadBarRect_.reduced (2);
+                auto fill = inner.withWidth (0);
                 if (uploadProgress_.active)
                 {
                     float frac = 0.15f;
@@ -1798,15 +1801,23 @@ public:
                     else
                         frac = juce::jlimit (0.1f, 0.95f, ((int) uploadProgress_.stage) / 5.0f);
 
-                    auto fill = uploadBarRect_.reduced (2);
-                    fill.setWidth (juce::jmax (4, (int) std::round (fill.getWidth() * frac)));
+                    fill.setWidth (juce::jmax (4, juce::roundToInt ((float) inner.getWidth() * frac)));
                     g.setColour (PinkXP::sel);
                     g.fillRect (fill);
                 }
-                g.setColour (PinkXP::readableInkOn (PinkXP::content));
+                // Draw the same label through two clips so a partially filled
+                // progress bar never hides the first half of the upload status.
                 g.setFont (PinkXP::getNoteFont (11.0f, juce::Font::bold));
-                g.drawText (publishStatusText_, uploadBarRect_.reduced (6, 0),
-                            juce::Justification::centred, true);
+                const auto label = uploadBarRect_.reduced (6, 0);
+                const auto drawLabel = [&] (juce::Rectangle<int> clip, juce::Colour base)
+                {
+                    juce::Graphics::ScopedSaveState saved (g);
+                    if (! g.reduceClipRegion (clip)) return;
+                    g.setColour (PinkXP::readableInkOn (base));
+                    g.drawText (publishStatusText_, label, juce::Justification::centred, true);
+                };
+                drawLabel (fill, PinkXP::sel);
+                drawLabel (uploadBarRect_.withLeft (fill.getRight()), PinkXP::content);
             }
         }
 

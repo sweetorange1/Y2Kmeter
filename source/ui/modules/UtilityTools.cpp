@@ -338,6 +338,27 @@ void buildToolParams (ToolKind k, std::vector<ParamDef>& out)
 // ==========================================================
 class CalculatorView : public ToolView
 {
+    // Compact Latin keys have no descenders. The standard button reserves
+    // space for a full text line, leaving only a few pixels for the numeral.
+    struct Key final : juce::TextButton
+    {
+        using juce::TextButton::TextButton;
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            if (getHeight() >= 18)
+                return juce::TextButton::paintButton (g, over, down);
+            getLookAndFeel().drawButtonBackground (g, *this, findColour (buttonColourId), over, down);
+            auto area = getLocalBounds().reduced (1, 0);
+            if (area.isEmpty()) return;
+            const int offset = down && getHeight() >= 13 ? 1 : 0;
+            const auto colour = findColour (down ? textColourOnId : textColourOffId);
+            g.setColour (colour.isOpaque() ? colour : PinkXP::ink);
+            g.setFont (PinkXP::SymbolGlyphs::iconFont (14.f, juce::Font::bold)
+                           .withHeight ((float) getHeight() * 1.12f));
+            g.drawFittedText (getButtonText(), area.expanded (0, 5).translated (offset, offset),
+                              juce::Justification::centred, 1, .5f);
+        }
+    };
 public:
     CalculatorView()
     {
@@ -351,7 +372,7 @@ public:
 
         for (auto* l : labels)
         {
-            auto b = std::make_unique<juce::TextButton> (l);
+            auto b = std::make_unique<Key> (l);
             prepButton (*b);
             // 纯拉丁/符号标签：整颗按钮用英文 UI 像素字体（与英文界面完全一致）。
             //   否则中文界面下 "C"/数字/"x" 会落到没有粗体的中文字体上，与
@@ -423,7 +444,29 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        const int gap = 3;
+        // A shallow panel cannot stack the display and five rows of keys.
+        // Keep the number pad together and put the display beside it.
+        if (r.getHeight() < 96 && r.getWidth() >= 100)
+        {
+            tapeH = 0;
+            displayRect = r.removeFromLeft (juce::jmin (r.getWidth() / 3, r.getWidth() - 76));
+            r.removeFromLeft (2);
+            constexpr int order[] { 4, 5, 6,  3,  0,   // 7 8 9 / C
+                                    8, 9,10,  7,  1,   // 4 5 6 x <-
+                                   12,13,14, 11,  2,   // 1 2 3 - +/-
+                                   17,18,16, 15, 19 }; // 0 . % + =
+            const int gap = r.getHeight() >= 60 ? 2 : 1;
+            for (int i = 0; i < (int) std::size (order); ++i)
+            {
+                const int col = i % 5, row = i / 5;
+                const int x = (r.getWidth() + gap) * col / 5, y = (r.getHeight() + gap) * row / 4;
+                const int right = (r.getWidth() + gap) * (col + 1) / 5 - gap;
+                const int bottom = (r.getHeight() + gap) * (row + 1) / 4 - gap;
+                buttons[(size_t) order[i]]->setBounds (r.getX() + x, r.getY() + y, right - x, juce::jmax (0, bottom - y));
+            }
+            return;
+        }
+        const int gap = r.getHeight() < 105 ? 1 : 3;
 
         int displayH = juce::jlimit (26, 64, r.getHeight() / 4);
         tapeH = (showTape && r.getHeight() >= 190) ? juce::jlimit (0, 90, r.getHeight() / 5) : 0;

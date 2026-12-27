@@ -358,14 +358,14 @@ namespace y2k::help
             target.addAndMakeVisible (*this);
             repaint();
         }
-        if (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin()) && ! WindowTools::prefersReducedMotion())
+        if (! PinkXP::isClickThroughBackdrop() && ! WindowTools::prefersReducedMotion())
             start (onDismiss ? *this : target, false);
     }
 
     void TipMotion::dismiss (juce::Component& target, bool animate)
     {
         auto* host = onDismiss ? &target : target.getParentComponent();
-        if (! animate || text.isEmpty() || ! PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+        if (! animate || text.isEmpty()
             || ! isCurrent() || ! y2k::help::isEnabled() || ! host || ! host->isVisible()
             || host->isCurrentlyBlockedByAnotherModalComponent() || PinkXP::isClickThroughBackdrop()
             || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()
@@ -456,6 +456,28 @@ namespace y2k::help
         using Skin = PinkXP::SkinId;
         switch (PinkXP::getCurrentSkin())
         {
+            case Skin::pinkXP:
+                // Keep bitmapped lettering on integer pixels.
+                pose = PinkXP::getSkinVariant (Skin::pinkXP) == 0
+                     ? pose.translated (0.f, std::floor (dx * .5f))
+                     : pose.translated (-std::floor (dx * .5f), std::floor (dx * .5f));
+                break;
+            case Skin::pixelClassic:
+                pose = pose.translated (std::floor (dx * .5f), 0.f); break;
+            case Skin::chrome:
+                pose = PinkXP::getSkinVariant (Skin::chrome) == 0
+                     ? pose.translated (dx * .7f, 0.f)
+                     : pose.scaled (1.f - .06f * q, 1.f, b.getCentreX(), b.getCentreY());
+                break;
+            case Skin::glass:
+                pose = pose.scaled (1.f - .035f * q, 1.f - .035f * q, b.getCentreX(), b.getCentreY())
+                           .translated (0.f, dx * .5f); break;
+            case Skin::modern: // a quiet dissolve
+                break;
+            case Skin::neon:
+                pose = pose.translated (0.f, -dx * .5f); break;
+            case Skin::crt:
+                pose = pose.scaled (1.f, 1.f - .18f * q, b.getCentreX(), b.getCentreY()); break;
             case Skin::blueberryMD:   // cartridge slides into the latch
                 pose = pose.translated (-dx, 0.f); break;
             case Skin::midnightVCD:   // OSD opens outward from a scan line

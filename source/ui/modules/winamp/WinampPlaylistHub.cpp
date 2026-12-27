@@ -145,22 +145,12 @@ namespace
                       : hovered ? PinkXP::face.interpolatedWith (PinkXP::sel, 0.28f)
                                 : PinkXP::face;
         const auto fg = PinkXP::readableInkOn (bg);
-        const auto bd = active ? PinkXP::sel : PinkXP::skinHairlineOn (PinkXP::content, 0.45f);
-
-        if (PinkXP::Millennium::enabled())
-        {
-            using namespace PinkXP::Millennium;
-            drawKey (g, r, bg, active ? Relief::pressed : Relief::raised);
-            if (symbol)
-                return drawGlyph (g, r.reduced (3), *symbol, fg, edgeInk (bg));
-        }
-        else
-        {
-            g.setColour (bg);
-            g.fillRect (r);
-            g.setColour (bd);
-            g.drawRect (r, 1);
-        }
+        const auto state = active ? PinkXP::ControlState::active
+                         : hovered ? PinkXP::ControlState::hover : PinkXP::ControlState::normal;
+        PinkXP::Craft::drawControlChrome (g, r, bg, state);
+        if (symbol)
+            return PinkXP::Millennium::drawGlyph (g, r.reduced (2), *symbol, fg,
+                                                    PinkXP::Craft::readableAccentOn (PinkXP::accent2, bg, 4.f));
 
         g.setColour (fg);
         g.setFont (makeHubFont (11.0f));
@@ -229,104 +219,30 @@ namespace
                                            ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.22f)
                                            : PinkXP::btnFace);
 
-            if (PinkXP::Millennium::enabled())
+            using PinkXP::Millennium::Glyph;
+            const auto state = ! isEnabled() ? PinkXP::ControlState::disabled
+                             : shouldDrawButtonAsDown ? PinkXP::ControlState::pressed
+                             : activePlay ? PinkXP::ControlState::active
+                             : shouldDrawButtonAsHighlighted ? PinkXP::ControlState::hover
+                             : PinkXP::ControlState::normal;
+            PinkXP::Craft::drawControlChrome (g, b, baseBg, state);
+            const auto symbol = kind_ == HubTransportIcon::prev ? Glyph::previous
+                              : kind_ == HubTransportIcon::next ? Glyph::next
+                              : kind_ == HubTransportIcon::stop ? Glyph::stop
+                              : activePlay ? Glyph::pause : Glyph::play;
+            const float opacity = isEnabled() ? 1.f : .4f;
+            const auto fg = PinkXP::readableInkOn (baseBg).withAlpha (opacity);
+            const int side = juce::jmin (PinkXP::ui (15), b.getHeight() - 4, b.getWidth() - 4);
+            if (side < 5) return;
+            auto icon = b.withSizeKeepingCentre (side, side);
+            if (shouldDrawButtonAsDown) icon.translate (1, 1);
+            if (symbol == Glyph::previous || symbol == Glyph::next)
             {
-                using namespace PinkXP::Millennium;
-                drawKey (g, b, baseBg, shouldDrawButtonAsDown ? Relief::pressed : Relief::raised);
-                const auto symbol = kind_ == HubTransportIcon::prev ? Glyph::previous
-                                  : kind_ == HubTransportIcon::next ? Glyph::next
-                                  : kind_ == HubTransportIcon::stop ? Glyph::stop
-                                  : activePlay ? Glyph::pause : Glyph::play;
-                const float opacity = isEnabled() ? 1.f : .4f;
-                const auto fg = PinkXP::readableInkOn (baseBg).withAlpha (opacity);
-                const int side = juce::jmin (PinkXP::ui (15), b.getHeight() - 4, b.getWidth() - 4);
-                auto icon = b.withSizeKeepingCentre (side, side);
-                if (shouldDrawButtonAsDown) icon.translate (1, 1);
-                if (symbol == Glyph::previous || symbol == Glyph::next)
-                {
-                    g.setColour (fg);
-                    g.fillRect (symbol == Glyph::previous ? icon.removeFromLeft (2) : icon.removeFromRight (2));
-                }
-                return drawGlyph (g, icon, symbol, fg, edgeInk (baseBg).withAlpha (opacity));
+                g.setColour (fg);
+                g.fillRect (symbol == Glyph::previous ? icon.removeFromLeft (2) : icon.removeFromRight (2));
             }
-            if (shouldDrawButtonAsDown)
-                PinkXP::drawSunken (g, b, baseBg);
-            else
-                PinkXP::drawRaised (g, b, baseBg);
-
-            // Hard 2px Y2K highlight border on hover or active playing state (zero gradients / zero blur)
-            if (shouldDrawButtonAsHighlighted || activePlay)
-            {
-                const auto borderCol = activePlay
-                                           ? PinkXP::readableInkOn (PinkXP::sel).withAlpha (0.75f)
-                                           : PinkXP::sel;
-                g.setColour (borderCol);
-                g.fillRect (b.getX(), b.getY(), b.getWidth(), 2);
-                g.fillRect (b.getX(), b.getBottom() - 2, b.getWidth(), 2);
-                g.fillRect (b.getX(), b.getY(), 2, b.getHeight());
-                g.fillRect (b.getRight() - 2, b.getY(), 2, b.getHeight());
-            }
-
-            auto iconCol = PinkXP::readableInkOn (baseBg);
-            if (! isEnabled())
-                iconCol = iconCol.withAlpha (0.40f);
-            g.setColour (iconCol);
-
-            const int ox = shouldDrawButtonAsDown ? 1 : 0;
-            const int oy = shouldDrawButtonAsDown ? 1 : 0;
-            const int cx = b.getCentreX() + ox;
-            const int cy = b.getCentreY() + oy;
-
-            switch (kind_)
-            {
-                case HubTransportIcon::prev:
-                {
-                    // Vertical stop bar on left + crisp left-pointing triangle
-                    g.fillRect (cx - 6, cy - 5, 2, 10);
-                    juce::Path tri;
-                    tri.addTriangle ((float) (cx - 3), (float) cy,
-                                     (float) (cx + 5), (float) (cy - 5),
-                                     (float) (cx + 5), (float) (cy + 5));
-                    g.fillPath (tri);
-                    break;
-                }
-                case HubTransportIcon::playPause:
-                {
-                    if (playingActive_)
-                    {
-                        // Crisp symmetric twin Pause bars
-                        g.fillRect (cx - 5, cy - 5, 3, 10);
-                        g.fillRect (cx + 2, cy - 5, 3, 10);
-                    }
-                    else
-                    {
-                        // Optically centered crisp Play triangle
-                        juce::Path tri;
-                        tri.addTriangle ((float) (cx - 4), (float) (cy - 5),
-                                         (float) (cx + 6), (float) cy,
-                                         (float) (cx - 4), (float) (cy + 5));
-                        g.fillPath (tri);
-                    }
-                    break;
-                }
-                case HubTransportIcon::stop:
-                {
-                    // Centered crisp 9x9 solid Stop square
-                    g.fillRect (cx - 4, cy - 4, 9, 9);
-                    break;
-                }
-                case HubTransportIcon::next:
-                {
-                    // Crisp right-pointing triangle + vertical bar on right
-                    juce::Path tri;
-                    tri.addTriangle ((float) (cx - 5), (float) (cy - 5),
-                                     (float) (cx + 3), (float) cy,
-                                     (float) (cx - 5), (float) (cy + 5));
-                    g.fillPath (tri);
-                    g.fillRect (cx + 4, cy - 5, 2, 10);
-                    break;
-                }
-            }
+            const auto detail = PinkXP::Craft::readableAccentOn (PinkXP::accent2, baseBg, 4.f);
+            PinkXP::Millennium::drawGlyph (g, icon, symbol, fg, detail.withAlpha (opacity));
         }
 
     private:

@@ -45,25 +45,9 @@ namespace y2k::ui::devicePanel
             drawGlyph (g, slot.withSizeKeepingCentre (s, s), kind, ink, accent);
     }
 
-    inline void checkBox (Graphics& g, Box r, bool on, bool hot)
-    {
-        const auto base = on ? PinkXP::sel : PinkXP::content;
-        auto field = hot ? base.interpolatedWith (PinkXP::readableInkOn (base), .12f) : base;
-        drawKey (g, r, field, on ? Relief::pressed : Relief::recessed);
-        if (on)
-            glyph (g, r.reduced (2), Glyph::tick, PinkXP::readableInkOn (field), detail (field));
-    }
-
-    // Keep the field colour and caret metrics supplied by each editor.
-    inline void editorRim (Graphics& g, Box r, Ink field, bool focused)
-    {
-        drawFrame (g, r, field, Relief::recessed);
-        if (focused && r.getWidth() > 16 && r.getHeight() > 8)
-        {
-            g.setColour (detail (field));
-            g.fillRect (r.reduced (6, 2).withTop (r.getBottom() - 4));
-        }
-    }
+    // Shared by native toggles, setup, backdrop menus and the OBS guide.
+    void checkBox (Graphics&, Box, bool on, bool hot, bool down = false, bool interactive = true);
+    void editorRim (Graphics&, Box, Ink field, bool focused);
 
     // A short terminal at the end of a divider, sized to the actual line.
     inline void rule (Graphics& g, Box line, Ink field)

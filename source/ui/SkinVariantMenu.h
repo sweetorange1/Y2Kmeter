@@ -120,7 +120,9 @@ namespace y2k::ui::skinMenu
 
             const auto ink = PinkXP::Desktop::enabled()
                 ? PinkXP::readableInkOn (hot ? PinkXP::Desktop::menuHighlight() : PinkXP::Desktop::menuPaper())
-                : (hot ? PinkXP::selInk : PinkXP::ink);
+                : PinkXP::Millennium::enabled()
+                    ? PinkXP::readableInkOn (hot ? PinkXP::sel : PinkXP::btnFace, 5.f)
+                    : (hot ? PinkXP::selInk : PinkXP::ink);
             auto content = getLocalBounds().withTrimmedLeft (22).withTrimmedRight (parent ? 22 : 8);
             if (! parent)
             {

@@ -353,8 +353,10 @@ juce::Rectangle<int> UtilityModule::computeTabBarBounds (juce::Rectangle<int> co
         return {};
 
     const int padX = juce::jmin (4, juce::jmax (1, contentBounds.getWidth() / 24));
-    const int padTop = 3;
-    const int barH = PinkXP::ui (contentBounds.getHeight() >= 140 ? 19 : 16);
+    const int padTop = contentBounds.getHeight() < 64 ? 2 : 3;
+    const int preferredH = PinkXP::ui (contentBounds.getHeight() >= 140 ? 19 : 16);
+    // Leave at least four rows of usable controls below the quick switch bar.
+    const int barH = juce::jmin (preferredH, juce::jmax (12, contentBounds.getHeight() - 50));
     return { contentBounds.getX() + padX,
              contentBounds.getY() + padTop,
              juce::jmax (1, contentBounds.getWidth() - padX * 2),
@@ -476,7 +478,7 @@ void UtilityModule::layoutContent (juce::Rectangle<int> contentBounds)
     {
         auto body = contentBounds.withTop (tabBar.getBottom() + 2);
         const int padX = juce::jmin (4, juce::jmax (0, body.getWidth() / 16));
-        const int padBottom = juce::jmin (4, juce::jmax (0, body.getHeight() / 16));
+        const int padBottom = body.getHeight() <= 44 ? 1 : juce::jmin (4, body.getHeight() / 16);
         view->setBounds (body.withTrimmedLeft (padX).withTrimmedRight (padX).withTrimmedBottom (padBottom));
     }
     else

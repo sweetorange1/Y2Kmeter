@@ -481,7 +481,8 @@ namespace PinkXP::Metal
         g.fillEllipse (-4.5f,-4.f,9.f,8.f);
     }
 
-    void drawBar (Graphics& g, Rect r, bool toolbar, float pointerX, float phase, int textWidth, int decorationEnd)
+    void drawBar (Graphics& g, Rect r, bool toolbar, float pointerX, float phase, int textWidth, int decorationEnd,
+                  const ModuleType* module)
     {
         if (r.isEmpty() || ! g.clipRegionIntersects (r)) return;
         Graphics::ScopedSaveState state (g);
@@ -491,7 +492,11 @@ namespace PinkXP::Metal
         const Reflection light (pointerX, phase);
         if (! toolbar)
         {
-            drawMark (g, r.withTrimmedLeft (ui (8)).withWidth (ui (16)));
+            const auto slot = r.withTrimmedLeft (ui (8)).withWidth (ui (16));
+            if (module != nullptr && followsThemeIcon())
+                Liquid::drawSignalMark (g, slot, *module, textColour());
+            else
+                drawMark (g, slot);
             // Keep the emblem at its natural width on wide windows. On small
             // setups it compresses, then drops out before it could reach text or keys.
             const int start = r.getX() + ui (46) + textWidth;

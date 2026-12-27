@@ -37,12 +37,14 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/GlobalSettings.h"
 #include "source/ui/AcidMetal.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/Millennium.h"
+#include "source/ui/DevicePanel.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/LiquidGlass.h"
 #include "source/ui/modules/FineSplitModules.h"
@@ -962,6 +964,108 @@ void runAllTests (const juce::File& dumpDir)
             applySkin (SkinId::pinkXP);
             check (bezel, "T3.1g5 Phone LCD rounds all four opaque child corners and preserves partial paints and bare mode");
 
+            ModuleControlDrawer drawer (meter);
+            bool drawerCorners = drawer.isOpaque();
+            for (auto skin : { SkinId::purikura, SkinId::glass, SkinId::flipPhone })
+            {
+                applySkin (skin);
+                drawerCorners &= ! drawer.isOpaque();
+                for (float density : { .75f, 1.f, 1.3f })
+                {
+                    setUiScale (density);
+                    const auto shot = paintOffscreen (drawer, 320, 246, juce::Colours::transparentBlack);
+                    for (int x : {0, 319})
+                        for (int y : {0, 245})
+                            drawerCorners &= shot.getPixelAt (x, y).isTransparent();
+                    drawerCorners &= ! shot.getPixelAt (160, 123).isTransparent();
+                }
+                setUiScale (1.f);
+                applySkin (SkinId::pinkXP);
+                drawerCorners &= drawer.isOpaque();
+            }
+            check (drawerCorners, "T3.1g9 Reused drawers restore opacity and expose all four rounded corners");
+
+        }
+
+        // Each visible variant has to keep action, check, focus and disabled
+        // states distinct when the palette is overridden independently.
+        {
+            using namespace PinkXP;
+            using namespace PinkXP::Millennium;
+            using Rect = juce::Rectangle<int>;
+            const auto previous = getCurrentSkin();
+            const int pixel = getSkinVariant (SkinId::pinkXP);
+            const int metal = getSkinVariant (SkinId::chrome);
+            const auto previousColour = getCurrentThemeId();
+            const auto scale = uiScale();
+            int finishes = 0;
+            bool actions = true, controls = true, clipped = true;
+            for (const auto& skin : getAllSkins())
+            {
+                const bool variants = skin.id == SkinId::pinkXP || skin.id == SkinId::chrome;
+                for (int v = 0; v <= (int) variants; ++v)
+                {
+                    restoreSkin (skin.id, v, v);
+                    ++finishes;
+                    for (auto palette : { ThemeId::voidGrey, ThemeId::paperGrey })
+                    {
+                        applyTheme (palette);
+                        const auto render = [] (auto paint)
+                        {
+                            juce::Image image (juce::Image::ARGB, 192, 64, true, juce::SoftwareImageType {});
+                            juce::Graphics g (image);
+                            paint (g);
+                            return image;
+                        };
+                        const Rect row (0, 0, 160, 22);
+                        auto menu = [&] (bool action, bool on)
+                        {
+                            auto icon = action ? menuGlyph (Glyph::settings) : nullptr;
+                            return render ([&] (juce::Graphics& g)
+                            {
+                                getPinkXPLookAndFeel().drawPopupMenuItem (g, row, false, true, true,
+                                    on, true, "Settings", {}, icon.get(), nullptr);
+                            });
+                        };
+                        const auto item = menu (true, false);
+                        actions &= countDifferentPixels (item, menu (false, false), row.withWidth (22)) >= 4;
+                        actions &= countDifferentPixels (item, menu (true, true), row.withWidth (22)) >= 4;
+                        const auto state = [&] (bool on, bool interactive)
+                        {
+                            return render ([&] (juce::Graphics& g)
+                            {
+                                y2k::ui::devicePanel::checkBox (g, {2, 2, 16, 16}, on, false, false, interactive);
+                                y2k::ui::devicePanel::editorRim (g, {24, 1, 128, 20}, content, on);
+                            });
+                        };
+                        const auto checked = state (true, true);
+                        const auto off = state (false, true);
+                        controls &= countDifferentPixels (checked, off, row.withWidth (20)) >= 4;
+                        controls &= countDifferentPixels (checked, state (true, false), row.withWidth (20)) >= 4;
+                        controls &= countDifferentPixels (checked, off, row.withTrimmedLeft (22)) >= 4;
+
+                        setUiScale (1.3f);
+                        const Rect plot (10, 6, 156, 50);
+                        const auto ruler = [&] (const juce::String& suffix)
+                        {
+                            return render ([&] (juce::Graphics& g)
+                            {
+                                drawHoverRuler (g, plot, plot.getCentre(), "12345.67 Hz  -123.4 dBFS  " + suffix);
+                            });
+                        };
+                        const auto low = ruler ("C1");
+                        clipped &= countDifferentPixels (low, ruler ("F9"), plot) > 0;
+                        const auto empty = render ([] (juce::Graphics&) {});
+                        clipped &= countDifferentPixels (empty, low, low.getBounds()) == countDifferentPixels (empty, low, plot);
+                        setUiScale (scale);
+                    }
+                }
+            }
+            restoreSkin (previous, pixel, metal);
+            applyTheme (previousColour);
+            check (finishes >= 15 && actions, "T3.1g6 Every menu exposes its action, with a check taking priority");
+            check (controls, "T3.1g7 Focus, disabled and checked states survive light and dark overrides");
+            check (clipped, "T3.1g8 Narrow hover rulers preserve the final note and stay in the plot");
         }
 
         // Pin state is persistent. Hover and mouse-down must not impersonate a latch.

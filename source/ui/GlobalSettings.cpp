@@ -42,27 +42,14 @@ namespace
             getLookAndFeel().drawButtonBackground (g, *this, PinkXP::btnFace, over || hasKeyboardFocus (false), down);
             const auto fill = PinkXP::Paper::enabled() ? (on ? PinkXP::sel : PinkXP::Paper::paper())
                                                       : (on || down ? PinkXP::pink100 : PinkXP::btnFace);
-            g.setColour (PinkXP::Desktop::enabled() ? PinkXP::Desktop::bodyInk() : PinkXP::readableInkOn (fill));
+            const auto ink = PinkXP::Desktop::enabled() ? PinkXP::Desktop::bodyInk() : PinkXP::readableInkOn (fill);
             auto bounds = getLocalBounds().reduced (ui (8), 2);
             if (down) bounds.translate (1, 1);
-            const auto p = bounds.removeFromLeft (ui (17)).getCentre().toFloat();
-            const auto unit = (float) ui (5);
-            if (PinkXP::Millennium::enabled())
-            {
-                juce::Graphics::ScopedSaveState state (g);
-                const auto sz = ui (12);
-                const auto mark = Area (0, 0, sz, sz).withCentre (p.roundToInt());
-                PinkXP::Millennium::drawGlyph (g, mark, on ? PinkXP::Millennium::Glyph::tick
-                                                           : PinkXP::Millennium::Glyph::minimise,
-                                               PinkXP::readableInkOn (fill), y2k::ui::devicePanel::detail (fill));
-            }
-            else if (on)
-            {
-                g.drawLine (p.x - unit, p.y, p.x - 0.25f * unit, p.y + 0.75f * unit, 2.0f);
-                g.drawLine (p.x - 0.4f * unit, p.y + 0.75f * unit, p.x + unit, p.y - unit, 2.0f);
-            }
-            else
-                g.drawLine (p.x - unit, p.y, p.x + unit, p.y, 2.0f);
+            const auto mark = bounds.removeFromLeft (ui (17));
+            y2k::ui::devicePanel::glyph (g, mark, on ? PinkXP::Millennium::Glyph::tick
+                                                     : PinkXP::Millennium::Glyph::minimise,
+                                         ink, y2k::ui::devicePanel::detail (fill));
+            g.setColour (ink);
             const auto text = y2k::tr (getButtonText());
             g.setFont (PinkXP::captionFont (text, 11.0f));
             g.drawFittedText (text, bounds, juce::Justification::centred, 1, 0.72f);

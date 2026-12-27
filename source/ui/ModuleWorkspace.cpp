@@ -297,13 +297,21 @@ namespace
                                                 /*shortcutKey*/ juce::String(),
                                                 /*icon*/        nullptr,
                                                 /*textColour*/  nullptr);
-            if (PinkXP::Millennium::enabled())
             {
-                const auto base = itemEnabled && isItemHighlighted() ? PinkXP::sel : PinkXP::btnFace;
+                const bool hot = itemEnabled && isItemHighlighted();
+                const auto base = PinkXP::Desktop::enabled()
+                    ? (hot ? PinkXP::Desktop::menuHighlight() : PinkXP::Desktop::menuPaper())
+                    : hot ? PinkXP::sel : PinkXP::btnFace;
                 const auto fg = PinkXP::readableInkOn (base);
                 const int side = juce::jmin (16, getHeight()-4);
                 if (!itemEnabled) g.beginTransparencyLayer (.48f);
-                PinkXP::Millennium::drawModuleMark (g, {4,(getHeight()-side)/2,side,side}, moduleType, fg, base);
+                const juce::Rectangle<int> slot (4, (getHeight()-side)/2, side, side);
+                if (PinkXP::Desktop::enabled() || PinkXP::getCurrentSkin() == PinkXP::SkinId::pixelClassic)
+                    PinkXP::Desktop::drawModuleMark (g, slot, moduleType);
+                else if (PinkXP::Metal::enabled() || PinkXP::Paper::enabled() || PinkXP::Liquid::enabled())
+                    PinkXP::Liquid::drawSignalMark (g, slot, moduleType, fg);
+                else
+                    PinkXP::Millennium::drawModuleMark (g, slot, moduleType, fg, base);
                 if (!itemEnabled) g.endTransparencyLayer();
             }
         }
@@ -5546,12 +5554,12 @@ namespace
         const bool share = button.getComponentID() == "footer-share";
         const bool shop = button.getComponentID() == "footer-workshop";
         const bool style = button.getComponentID() == "footer-style";
-        const bool device = PinkXP::Millennium::enabled();
-        const bool more = device && button.getComponentID() == "footer-more";
-        const bool view = device && button.getComponentID() == "footer-view";
+        const bool more = button.getComponentID() == "footer-more";
+        const bool view = button.getComponentID() == "footer-view";
+        const bool pixel = PinkXP::usesPixelBevel (PinkXP::getCurrentSkin());
         using Icon = PinkXP::Millennium::Glyph;
-        const auto detail = device ? PinkXP::Craft::readableAccentOn (PinkXP::sel,fill,3.8f)
-                                     .withMultipliedAlpha (button.isEnabled() ? 1.f : .46f) : ink;
+        const auto detail = PinkXP::Craft::readableAccentOn (PinkXP::sel, fill, 3.8f)
+                                .withMultipliedAlpha (button.isEnabled() ? 1.f : .46f);
         const int u = PinkXP::ui (2);
         const bool iconOnly = more || (view && caption == "...") || (style && bounds.getWidth() < PinkXP::ui (64))
                            || (preset && (bounds.getWidth() < PinkXP::ui (60) || area.getWidth() < textW * 3/4 + 6*u));
@@ -5565,17 +5573,17 @@ namespace
         if (arrow)
         {
             const auto p = area.removeFromRight (arrowW).getCentre().translated (u, 0);
-            if (device)
+            if (! pixel)
                 PinkXP::Millennium::drawGlyph (g,juce::Rectangle<int> (5*u,5*u).withCentre (p),Icon::up,ink,detail);
             else for (int i = 0; i < 3; ++i)
                 g.fillRect (p.x - u*i, p.y + (i-1)*u, u*(2*i+1), u);
         }
-        if (iconW && device)
+        if (iconW && (! pixel || more || view))
         {
             const auto command = preset ? Icon::folder : share ? Icon::share : shop ? Icon::workshop
                                : more ? Icon::more : view ? Icon::view : Icon::appearance;
             auto slot = area.removeFromLeft (iconW);
-            const int side = juce::jmin (PinkXP::ui (15), slot.getHeight()-2);
+            const int side = juce::jmin (PinkXP::ui (15), slot.getHeight() - 2, slot.getWidth() - 1);
             PinkXP::Millennium::drawGlyph (g,slot.withSizeKeepingCentre (side,side),command,ink,detail);
         }
         else if (iconW)
@@ -5587,7 +5595,7 @@ namespace
             const auto* glyph = preset ? folder : share ? send : style ? tiles : market;
             const auto p = area.removeFromLeft (iconW).getCentre().translated (iconOnly ? -7*u/2 : -9*u/2, -7*u/2);
             if (std::abs (PinkXP::sel.getPerceivedBrightness() - fill.getPerceivedBrightness()) > .35f)
-                g.setColour (PinkXP::sel);
+                g.setColour (detail);
             for (int row = 0; row < 7; ++row)
                 for (int col = 0; col < 7; ++col)
                     if ((glyph[row] & (64 >> col)) != 0)
@@ -8221,6 +8229,17 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         }
         if (PinkXP::Metal::enabled()) PinkXP::Metal::drawSwatch (g, box, th.swatch, active, hover, false);
         else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, th.swatch, false, hover, false);
+        else if (PinkXP::Liquid::enabled())
+        {
+            // Solid pigment under a glass lip. Keep the centre true to the sample.
+            const auto bead = box.toFloat().reduced (.55f);
+            g.setColour (th.swatch);
+            g.fillRoundedRectangle (bead, 3.f);
+            g.setColour (ink.withAlpha (hover ? 1.f : .6f));
+            g.drawRoundedRectangle (bead, 3.f, hover ? 1.8f : 1.f);
+            g.setColour (juce::Colours::white.withAlpha (.62f));
+            g.fillRect (box.getX() + 3, box.getY() + 1, juce::jmax (1, box.getWidth() / 3), 1);
+        }
         else
         {
             g.setColour (th.swatch);
@@ -8232,7 +8251,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         }
         if (active)
             y2k::ui::paletteSelection::mark (g, box.reduced (1), th.swatch);
-        if (hover)
+        if (hover && ! PinkXP::Metal::enabled() && ! PinkXP::Liquid::enabled() && ! PinkXP::Paper::enabled())
         {
             g.setColour (ink);
             g.drawRect (box.expanded (1));

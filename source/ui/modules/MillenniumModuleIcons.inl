@@ -445,7 +445,7 @@ void drawModuleMark (juce::Graphics& g, Box slot, ModuleType type, juce::Colour 
     const auto id = getCurrentSkin();
     const auto* body = moduleInk::housing (id);
     const auto* art = moduleInk::symbol (type);
-    if (body == nullptr || art == nullptr) return;
+    if (art == nullptr) return;
     const int width = juce::jmin (slot.getWidth(), slot.getHeight());
     const int side = width == 16 ? 15 : width;
     const auto tile = slot.withSizeKeepingCentre (side, side);
@@ -453,6 +453,34 @@ void drawModuleMark (juce::Graphics& g, Box slot, ModuleType type, juce::Colour 
     const auto detail = Craft::readableAccentOn (accent2, surface, 4.5f).withAlpha (fg.getAlpha());
     const auto mid = surface.interpolatedWith (fg, .52f).withAlpha (fg.getAlpha());
     const auto back = surface.withAlpha (fg.getAlpha());
+    if (body == nullptr)
+    {
+        // Legacy finishes use the same module pictograms. Keep the centre
+        // unobstructed, with only the material's perimeter in the outer gutter.
+        if (side < 5) return;
+        juce::Graphics::ScopedSaveState guard (g);
+        if (! g.reduceClipRegion (tile)) return;
+        g.setColour (mid);
+        if (id == SkinId::glass || (id == SkinId::chrome && getSkinVariant (id) == 1))
+            g.drawRoundedRectangle (tile.toFloat().reduced (.55f), 4.f, 1.f);
+        else if (id == SkinId::neon || id == SkinId::crt)
+            drawPixelCorners (g, tile, detail, 3, 1);
+        else if (id == SkinId::chrome || (id == SkinId::pinkXP && getSkinVariant (id) == 1))
+            g.drawRect (tile, 1);
+        const int span = juce::jlimit (5, 12, side - 3);
+        const auto square = tile.withSizeKeepingCentre (span, span);
+        for (int y = 0; y < 9; ++y)
+            for (int x = 0; x < 9; ++x)
+            {
+                const auto c = art[9 * y + x];
+                if (c == '.') continue;
+                g.setColour (c == '+' ? detail : fg);
+                const auto at = [span] (int n) { return (n * span + 4) / 9; };
+                g.fillRect (square.getX() + at (x), square.getY() + at (y),
+                            at (x + 1) - at (x), at (y + 1) - at (y));
+            }
+        return;
+    }
     const bool ticket = id == SkinId::basementRave;
     const bool italic = id == SkinId::dolphinDeck && side >= 15;
     int edge[16];

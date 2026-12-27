@@ -79,17 +79,37 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
     auto b = area.withSizeKeepingCentre (side, side);
     if (! g.reduceClipRegion (b)) return;
     g.setColour (ink);
-    if (id == SkinId::flipPhone && side >= 9)
+    const bool bitmap = id == SkinId::pixelClassic || id == SkinId::pinkXP || id == SkinId::crt;
+    if ((id == SkinId::flipPhone || bitmap) && side >= 9)
+    {
+        if (bitmap && glyph == Glyph::tick)
+        {
+            // Align the tick to whole pixels, including at 125% UI scale.
+            const int size = side - 2;
+            const auto grid = b.reduced (1);
+            const auto at = [size] (int n) { return (n * size + 3) / 7; };
+            for (int x = 0; x < 7; ++x)
+            {
+                const int y = x < 2 ? x + 3 : 7 - x;
+                g.fillRect (grid.getX() + at (x), grid.getY() + at (y),
+                            at (x + 1) - at (x), at (y + 2) - at (y));
+            }
+            return;
+        }
         return handset (g, b, glyph, edge);
+    }
 
     // 16-unit vector masters. Preserve a clear counter at the 10px caption size.
     const bool md = id == SkinId::blueberryMD, video = id == SkinId::midnightVCD;
     const bool deck = id == SkinId::dolphinDeck, photo = id == SkinId::purikura;
     const bool rave = id == SkinId::basementRave;
-    const float weight = rave ? 3.f : video ? 2.15f : deck ? 1.9f : photo ? 1.95f : 1.7f;
-    const float corner = photo ? 2.3f : md ? 1.4f : .12f;
-    const Stroke pen (weight, photo ? Stroke::curved : Stroke::beveled,
-                      photo || md ? Stroke::rounded : Stroke::butt);
+    const bool metal = id == SkinId::chrome;
+    const bool soft = id == SkinId::glass || (metal && getSkinVariant (id) == 1);
+    const bool tube = id == SkinId::neon;
+    const float weight = rave ? 3.f : video || metal ? 2.15f : deck ? 1.9f : photo || tube ? 1.95f : 1.7f;
+    const float corner = photo || soft ? 2.3f : md || tube ? 1.4f : .12f;
+    const Stroke pen (weight, photo || soft || tube ? Stroke::curved : Stroke::beveled,
+                      photo || md || soft || tube ? Stroke::rounded : Stroke::butt);
     const auto matrix = juce::AffineTransform::scale (side / 16.f).translated ((float) b.getX(), (float) b.getY());
     g.addTransform (matrix);
     if (photo && side >= 12)
@@ -361,6 +381,11 @@ void drawGlyph (juce::Graphics& g, Box area, Glyph glyph, juce::Colour ink, juce
             trace ({{1,8},{6,13},{15,2}});
             if (photo) { g.setColour (detail); star (5,4,3.2f); }
             else if (video) g.fillRect (11,12,5,2);
+            else if (tube || soft)
+            {
+                g.setColour (detail);
+                disc (13,4,1.7f);
+            }
             break;
         case Glyph::reset:
         {

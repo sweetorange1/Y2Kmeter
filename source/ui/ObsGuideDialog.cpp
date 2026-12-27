@@ -398,25 +398,7 @@ void ObsGuideContent::paint (juce::Graphics& g)
         auto r2 = inner.removeFromTop (PinkXP::ui (24));
         g.drawText (y2k::tr ("Window"), r2.withWidth (lblW), juce::Justification::centredLeft, true);
 
-        // Lock Window Size checkbox (via Craft::drawControlChrome for skin-consistent corners)
-        const auto cbFill  = state_.windowSizeLocked
-                                 ? PinkXP::sel
-                                 : (lockHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace);
-        const auto cbState = state_.windowSizeLocked
-                                 ? PinkXP::ControlState::pressed
-                                 : (lockHovered_ ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
-        PinkXP::Craft::drawControlChrome (g, lockBoxRc_, cbFill, cbState);
-        if (state_.windowSizeLocked && PinkXP::Millennium::enabled())
-            y2k::ui::devicePanel::glyph (g, lockBoxRc_.reduced (2), PinkXP::Millennium::Glyph::tick,
-                                         PinkXP::readableInkOn (cbFill), y2k::ui::devicePanel::detail (cbFill));
-        else if (state_.windowSizeLocked)
-        {
-            g.setColour (PinkXP::readableInkOn (cbFill));
-            const auto ck = lockBoxRc_.reduced (PinkXP::ui (3));
-            g.fillRect (ck.getX(),                  ck.getCentreY(),                  PinkXP::ui (3), PinkXP::ui (3));
-            g.fillRect (ck.getX() + PinkXP::ui (3), ck.getBottom() - PinkXP::ui (4),  PinkXP::ui (3), PinkXP::ui (3));
-            g.fillRect (ck.getX() + PinkXP::ui (6), ck.getY() + PinkXP::ui (1),       PinkXP::ui (3), PinkXP::ui (6));
-        }
+        y2k::ui::devicePanel::checkBox (g, lockBoxRc_, state_.windowSizeLocked, lockHovered_);
 
         const auto activeAccent = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 4.5f);
         const auto cbTextRc     = lockRowRc_.withLeft (lockBoxRc_.getRight() + PinkXP::ui (8));

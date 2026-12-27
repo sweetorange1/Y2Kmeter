@@ -154,44 +154,69 @@ namespace PinkXP::Liquid
             return img;
         }
 
-        int symbolFor (ModuleType kind)
+        enum SignalSymbol
+        {
+            spectrumBars, waterfallRows, historyTrace, vuNeedle, sineWave, stereoRings, levelBars,
+            appWave = 7, phaseOrbit, dynamicsKnee, waterfall3D, stereoBands, paw, drop, notes,
+            recordDot, monitor, wrench, braid, pianoRoll, stageCube, player, trackBadge
+        };
+
+        SignalSymbol symbolFor (ModuleType kind)
         {
             switch (kind)
             {
-                case ModuleType::spectrum:     return 0;
-                case ModuleType::spectrogram:
-                case ModuleType::spectrogram3d:
-                case ModuleType::harmonicRoll: return 1;
-                case ModuleType::waveform:
-                case ModuleType::wovenScope:   return 2;
-                case ModuleType::vuMeter:
-                case ModuleType::dynamics:     return 3;
+                case ModuleType::spectrum:      return spectrumBars;
+                case ModuleType::spectrogram:   return waterfallRows;
+                case ModuleType::waveform:      return historyTrace;
+                case ModuleType::vuMeter:       return vuNeedle;
                 case ModuleType::oscilloscope:
-                case ModuleType::phase:        return 4;
-                case ModuleType::stereoMap:
-                case ModuleType::stereoField:  return 5;
-                case ModuleType::loudness:     return 6;
-                default:                        return 7;
+                case ModuleType::oscilloscopeWave: return sineWave;
+                case ModuleType::phaseBalance:
+                case ModuleType::stereoField:   return stereoRings;
+                case ModuleType::lufsRealtime:
+                case ModuleType::truePeak:
+                case ModuleType::loudness:      return levelBars;
+                case ModuleType::phaseCorrelation:
+                case ModuleType::phase:         return phaseOrbit;
+                case ModuleType::dynamicsMeters:
+                case ModuleType::dynamicsDr:
+                case ModuleType::dynamicsCrest:
+                case ModuleType::dynamics:      return dynamicsKnee;
+                case ModuleType::spectrogram3d: return waterfall3D;
+                case ModuleType::stereoMap:     return stereoBands;
+                case ModuleType::virtuPet:      return paw;
+                case ModuleType::milkdrop:      return drop;
+                case ModuleType::tempoKey:      return notes;
+                case ModuleType::recorder:      return recordDot;
+                case ModuleType::systemMonitor: return monitor;
+                case ModuleType::utility:       return wrench;
+                case ModuleType::wovenScope:    return braid;
+                case ModuleType::harmonicRoll:  return pianoRoll;
+                case ModuleType::visualStage:   return stageCube;
+                case ModuleType::winampPlayer:  return player;
+                case ModuleType::trackCard:     return trackBadge;
             }
+            return appWave;
         }
 
-        void signalMark (Graphics& g, Rect area, int index, Colour colour)
+        void signalMark (Graphics& g, Rect area, SignalSymbol index, Colour colour)
         {
             Graphics::ScopedSaveState state (g);
-            const float scale = jmin (1.6f, (float) area.getWidth() / 16.f);
+            if (area.isEmpty() || ! g.reduceClipRegion (area)) return;
+            const float scale = jmin (1.6f, (float) jmin (area.getWidth(), area.getHeight()) / 16.f);
             g.addTransform (AffineTransform::scale (scale).translated ((float) area.getCentreX(), (float) area.getCentreY()));
             g.setColour (colour);
-            if (index == 0 || index >= 6)
+            if (index == spectrumBars || index == levelBars || index == appWave)
             {
                 constexpr float bars[][6] = { {4,10,7,13,6,3}, {11,6,12,8,12,7}, {4,10,14,7,12,5} };
                 for (int i = 0; i < 6; ++i)
                 {
-                    const float h = bars[index == 0 ? 0 : index == 6 ? 1 : 2][i];
-                    g.fillRoundedRectangle (-6.5f + 2.45f * (float) i, index == 7 ? -h * .5f : 6.f - h,
+                    const float h = bars[index == spectrumBars ? 0 : index == levelBars ? 1 : 2][i];
+                    g.fillRoundedRectangle (-6.5f + 2.45f * (float) i, index == appWave ? -h * .5f : 6.f - h,
                                             1.65f, h, .74f);
                 }
             }
-            else if (index == 1)
+            else if (index == waterfallRows)
             {
                 for (int i = -2; i <= 2; ++i)
                 {
@@ -200,29 +225,121 @@ namespace PinkXP::Liquid
                     g.drawLine ((float) i, y, 5.f + (float) (i % 2), y, 1.5f);
                 }
             }
-            else if (index == 5)
+            else if (index == stereoRings)
             {
                 for (float x : { -7.f, -2.6f }) g.drawEllipse (x, -5.f, 9.6f, 10.f, 1.25f);
             }
             else
             {
                 Path p;
-                if (index == 3)
+                const bool compactIcon = scale < .9f;
+                switch (index)
                 {
+                case vuNeedle:
                     p.addCentredArc (0.f, 3.f, 6.f, 6.f, 0.f, -1.7f, 1.7f, true);
                     g.fillEllipse (-1.4f, 1.6f, 2.8f, 2.8f);
                     g.drawLine (0.f, 3.f, 4.f, -4.f, 1.35f);
-                }
-                else
+                    break;
+                case sineWave:
+                    p.startNewSubPath (-7.f, 0.f);
+                    p.cubicTo (-2.f, -18.f, 2.f, 18.f, 7.f, 0.f);
+                    break;
+                case historyTrace:
                 {
                     p.startNewSubPath (-7.f, 0.f);
-                    if (index == 4) p.cubicTo (-2.f, -18.f, 2.f, 18.f, 7.f, 0.f);
-                    else
+                    float x = -7.f;
+                    for (auto v : { 0, 2, -5, 1, -2, 6, -1, 0, 0 })
+                        p.lineTo (x += 1.5f, (float) v);
+                    break;
+                }
+                case phaseOrbit:
+                    p.addEllipse (-3.f, -6.8f, 6.f, 13.6f);
+                    p.applyTransform (AffineTransform::rotation (.7854f));
+                    g.fillEllipse (-1.2f, -1.2f, 2.4f, 2.4f);
+                    break;
+                case dynamicsKnee:
+                    p.startNewSubPath (-6.f, -6.f); p.lineTo (-6.f, 6.f); p.lineTo (6.f, 6.f);
+                    p.startNewSubPath (-3.f, 3.f); p.lineTo (1.f, -3.f); p.lineTo (6.f, -4.f);
+                    if (! compactIcon) g.fillEllipse (-.7f, -4.7f, 3.4f, 3.4f);
+                    break;
+                case waterfall3D:
+                    p.startNewSubPath (-7.f, 1.f); p.lineTo (-3.f, -5.f);
+                    p.lineTo (0.f, -2.f); p.lineTo (3.f, -6.f); p.lineTo (7.f, 0.f);
+                    p.startNewSubPath (-6.f, 6.f); p.lineTo (-2.f, 0.f);
+                    p.lineTo (1.f, 4.f); p.lineTo (4.f, 1.f); p.lineTo (7.f, 5.f);
+                    break;
+                case stereoBands:
+                    p.startNewSubPath (-7.f, 0.f); p.lineTo (7.f, 0.f);
+                    g.fillRoundedRectangle (-6.f, -6.f, 3.f, 4.5f, .8f);
+                    g.fillRoundedRectangle (-1.5f, 1.5f, 3.f, 5.f, .8f);
+                    g.fillRoundedRectangle (3.f, -4.5f, 3.f, 3.f, .8f);
+                    break;
+                case paw:
+                    g.fillEllipse (-4.6f, -.3f, 9.2f, 6.8f);
+                    for (float x : {-5.f, 0.f, 5.f})
+                        g.fillEllipse (x - 1.65f, x == 0.f ? -7.f : -5.f, 3.3f, 4.f);
+                    return;
+                case drop:
+                    p.startNewSubPath (0.f, -7.f);
+                    p.cubicTo (1.f, -5.f, 5.f, -1.f, 5.f, 2.f);
+                    p.cubicTo (5.f, 8.f, -5.f, 8.f, -5.f, 2.f);
+                    p.cubicTo (-5.f, -1.f, -1.f, -5.f, 0.f, -7.f);
+                    if (! compactIcon) g.fillEllipse (-3.f, 1.f, 2.3f, 2.3f);
+                    break;
+                case notes:
+                    p.startNewSubPath (-3.f, 4.f); p.lineTo (-3.f, -4.f);
+                    p.lineTo (5.f, -6.f); p.lineTo (5.f, 2.f);
+                    g.fillEllipse (-7.f, 2.f, 5.f, 4.f);
+                    g.fillEllipse (1.f, .2f, 5.f, 4.f);
+                    break;
+                case recordDot:
+                    g.drawEllipse (-6.3f, -6.3f, 12.6f, 12.6f, 1.5f);
+                    g.fillEllipse (-3.f, -3.f, 6.f, 6.f);
+                    return;
+                case monitor:
+                    g.drawRoundedRectangle (-6.6f, -5.5f, 13.2f, 9.f, 1.5f, 1.5f);
+                    g.fillRoundedRectangle (-4.f, 5.f, 8.f, 1.8f, .8f);
+                    if (compactIcon) return;
+                    p.startNewSubPath (-4.f, 0.f); p.lineTo (-2.f, 0.f);
+                    p.lineTo (-.5f, -3.f); p.lineTo (1.f, 1.f); p.lineTo (4.f, -1.f);
+                    break;
+                case wrench:
+                    p.startNewSubPath (6.f, -3.f); p.lineTo (4.f, -1.f);
+                    p.lineTo (1.f, -4.f); p.lineTo (3.f, -6.f);
+                    p.cubicTo (-1.f, -7.f, -3.f, -4.f, -2.f, -1.f);
+                    p.lineTo (-6.f, 3.f); p.cubicTo (-8.f, 5.f, -5.f, 8.f, -3.f, 6.f);
+                    p.lineTo (1.f, 2.f); p.cubicTo (4.f, 3.f, 7.f, 0.f, 6.f, -3.f);
+                    g.fillPath (p);
+                    return;
+                case braid:
+                    for (float y : {-4.f, 4.f})
                     {
-                        float x = -7.f;
-                        for (auto v : { 0, 2, -5, 1, -2, 6, -1, 0, 0 })
-                            p.lineTo (x += 1.5f, (float) v);
+                        p.startNewSubPath (-7.f, y);
+                        p.cubicTo (-2.f, y, 2.f, -y, 7.f, -y);
+                        p.startNewSubPath (-7.f, y); p.lineTo (-7.f, y * .45f);
                     }
+                    break;
+                case pianoRoll:
+                    for (int i = 0; i < 3; ++i)
+                        g.fillRoundedRectangle (-7.f + 4.f * (float) i, 3.5f - 4.7f * (float) i, 6.f, 2.6f, .9f);
+                    return;
+                case stageCube:
+                    p.startNewSubPath (0.f, -7.f); p.lineTo (6.f, -3.5f); p.lineTo (6.f, 3.5f);
+                    p.lineTo (0.f, 7.f); p.lineTo (-6.f, 3.5f); p.lineTo (-6.f, -3.5f); p.closeSubPath();
+                    p.startNewSubPath (-6.f, -3.5f); p.lineTo (0.f, 0.f); p.lineTo (6.f, -3.5f);
+                    p.startNewSubPath (0.f, 0.f); p.lineTo (0.f, 7.f);
+                    break;
+                case player:
+                    p.addTriangle (-6.f, -6.f, 3.f, 0.f, -6.f, 6.f);
+                    g.fillPath (p);
+                    g.fillRoundedRectangle (4.5f, -5.5f, 2.f, 11.f, .8f);
+                    return;
+                case trackBadge:
+                    g.drawRoundedRectangle (-6.8f, -5.f, 13.6f, 10.f, 1.6f, 1.4f);
+                    g.fillRoundedRectangle (-5.f, -2.5f, 4.f, 5.f, .7f);
+                    for (float y : {-1.6f, 1.6f}) g.drawLine (1.f, y, 5.f, y, 1.4f);
+                    return;
+                default: return;
                 }
                 g.strokePath (p, PathStrokeType (1.45f, PathStrokeType::curved, PathStrokeType::rounded));
             }
@@ -233,7 +350,7 @@ namespace PinkXP::Liquid
     void drawMark (Graphics& g, Rect r)
     {
         const auto m = Material();
-        if (followsThemeIcon()) signalMark (g, r, 7, m.accent);
+        if (followsThemeIcon()) signalMark (g, r, appWave, m.accent);
         else                    drawSelectedTitleIcon (g, r, m.type);
     }
     void drawSignalMark (Graphics& g, Rect r, ModuleType type, Colour c)
@@ -241,7 +358,7 @@ namespace PinkXP::Liquid
         signalMark (g, r, symbolFor (type), c);
     }
 
-    void drawBar (Graphics& g, Rect r, bool toolbar)
+    void drawBar (Graphics& g, Rect r, bool toolbar, const ModuleType* module)
     {
         if (r.isEmpty()) return;
         Graphics::ScopedSaveState state (g);
@@ -253,7 +370,13 @@ namespace PinkXP::Liquid
         }
         drawSurface (g, r.toFloat(), Surface::panel, m.plate, m.first, (float) shellRadius (r));
         if (! toolbar)
-            drawMark (g, r.withTrimmedLeft (ui (8)).withWidth (ui (16)));
+        {
+            const auto icon = r.withTrimmedLeft (ui (8)).withWidth (ui (16)).getIntersection (r);
+            if (module != nullptr && followsThemeIcon())
+                drawSignalMark (g, icon, *module, m.accent);
+            else
+                drawMark (g, icon);
+        }
     }
 
     void drawControl (Graphics& g, Rect r, Colour base, bool down, bool hover, bool active, bool recessed)

@@ -311,37 +311,33 @@ namespace
                 const bool loading = (dlIt != activeDownloads_.end());
                 const float dlProgress = loading ? dlIt->second : -1.0f;
 
-                // Theme & 6-skin consistent raised card surface
                 const auto fill = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.14f)
                                           : PinkXP::btnFace;
                 PinkXP::drawRaised (g, card, fill);
-
-                if (loading || hovered)
+                if (loading || hovered || item.isSupporterDlc)
                 {
-                    g.setColour (loading ? PinkXP::accent2 : PinkXP::sel);
-                    g.fillRect (card.getX(), card.getY(), card.getWidth(), 2);
-                    g.fillRect (card.getX(), card.getBottom() - 2, card.getWidth(), 2);
-                    g.fillRect (card.getX(), card.getY(), 2, card.getHeight());
-                    g.fillRect (card.getRight() - 2, card.getY(), 2, card.getHeight());
-                }
-                else if (item.isSupporterDlc)
-                {
-                    // Hard 2px collector gold accent border for Supporter Pack DLC gift skins
-                    const auto dlcBorder = (PinkXP::btnFace.getPerceivedBrightness() > 0.62f)
-                                               ? juce::Colour (0xFFD48800)
-                                               : juce::Colour (0xFFFFC440);
-                    g.setColour (dlcBorder);
-                    g.fillRect (card.getX(), card.getY(), card.getWidth(), 2);
-                    g.fillRect (card.getX(), card.getBottom() - 2, card.getWidth(), 2);
-                    g.fillRect (card.getX(), card.getY(), 2, card.getHeight());
-                    g.fillRect (card.getRight() - 2, card.getY(), 2, card.getHeight());
+                    // Keep the collector badge gold, but never paint square
+                    // corners on top of a curved shell or a clipped ticket.
+                    const auto gold = juce::Colour (0xffffc440);
+                    const auto colour = loading ? PinkXP::accent2 : hovered ? PinkXP::sel : gold;
+                    g.setColour (PinkXP::Craft::readableAccentOn (colour, fill, 3.f));
+                    auto contour = PinkXP::Millennium::frameOutline (card, 1.5f);
+                    if (contour.isEmpty())
+                    {
+                        const auto radius = PinkXP::getSkinTokens().controlRadius;
+                        contour.addRoundedRectangle (card.toFloat().reduced (1.5f), radius);
+                    }
+                    g.strokePath (contour, juce::PathStrokeType (2.f));
                 }
 
-                // Preview image well with crisp theme-adaptive 1px hairline border
+                // Only the well follows our palette. Third-party artwork is
+                // composited at its native colour and aspect ratio below.
                 const auto imgBox = card.reduced (5).removeFromTop (kCardH - 36);
-                g.setColour (juce::Colour (0xFF0A0B14));
+                const auto well = PinkXP::content;
+                const auto previewInk = PinkXP::readableInkOn (well);
+                g.setColour (well);
                 g.fillRect (imgBox);
-                g.setColour (PinkXP::skinHairlineOn (PinkXP::btnFace, 0.35f));
+                g.setColour (PinkXP::skinHairlineOn (well, 0.35f));
                 g.drawRect (imgBox, 1);
 
                 auto itThumb = thumbs_.find (item.md5);
@@ -388,15 +384,16 @@ namespace
                 {
                     // Clean Y2K pixel-retro placeholder when remote preview is unavailable
                     const auto inner = imgBox.reduced (6, 18);
-                    g.setColour (juce::Colour (0xFF13172B));
+                    const auto inset = well.interpolatedWith (previewInk, .055f);
+                    const auto accent = PinkXP::Craft::readableAccentOn (item.isWmpFreeform ? PinkXP::accent2 : PinkXP::sel, inset, 4.5f);
+                    g.setColour (inset);
                     g.fillRect (inner);
-                    g.setColour (item.isWmpFreeform ? juce::Colour (0xFF00B89C).withAlpha (0.70f)
-                                                    : PinkXP::sel.withAlpha (0.65f));
+                    g.setColour (accent.withAlpha (.7f));
                     g.drawRect (inner, 1);
 
                     const juce::String extTag = item.isWmpFreeform ? ".WMZ" : ".WSZ";
                     g.setFont (PinkXP::getNoteFont (12.0f));
-                    g.setColour (item.isWmpFreeform ? juce::Colour (0xFF00DFBE) : juce::Colour (0xFFDCE4FF));
+                    g.setColour (accent);
                     g.drawText (extTag, inner.getX(), inner.getY() + 6, inner.getWidth(), 18,
                                 juce::Justification::centred, false);
 
@@ -405,17 +402,17 @@ namespace
                                                      ? (sizeStr.isNotEmpty() ? (sizeStr + " | ARCHIVE") : juce::String ("WMP ARCHIVE"))
                                                      : (sizeStr.isNotEmpty() ? sizeStr : y2k::tr ("No preview"));
                     g.setFont (badgeFont);
-                    g.setColour (juce::Colour (0xFF9AA4C8));
+                    g.setColour (previewInk);
                     g.drawText (subTag, inner.getX() + 4, inner.getY() + 26, inner.getWidth() - 8, 16,
                                 juce::Justification::centred, true);
 
-                    g.setColour (juce::Colour (0xFF6F789E));
+                    g.setColour (previewInk.withAlpha (.80f));
                     g.drawText (item.displayName, inner.getX() + 6, inner.getY() + 44, inner.getWidth() - 12, 16,
                                 juce::Justification::centred, true);
                 }
                 else
                 {
-                    g.setColour (juce::Colour (0xFF8A90B0));
+                    g.setColour (previewInk.withAlpha (.85f));
                     g.setFont (badgeFont);
                     g.drawText (y2k::tr ("Loading preview..."), imgBox, juce::Justification::centred, false);
                 }

@@ -37,13 +37,7 @@ namespace
 
     void tick (juce::Graphics& g, Area r, juce::Colour ink)
     {
-        if (PinkXP::Millennium::enabled())
-            return y2k::ui::devicePanel::glyph (g, r, PinkXP::Millennium::Glyph::tick, ink, ink);
-        const auto c = r.toFloat().getCentre();
-        const float d = juce::jmin (r.getHeight(), r.getWidth()) * .30f;
-        g.setColour (ink);
-        g.drawLine (c.x - d, c.y, c.x - .28f * d, c.y + d * .72f, 1.8f);
-        g.drawLine (c.x - d * .28f, c.y + d * .72f, c.x + d, c.y - d * .86f, 1.8f);
+        y2k::ui::devicePanel::glyph (g, r, PinkXP::Millennium::Glyph::tick, ink, ink);
     }
 
     // Show the same trace against each preset's own plotting surface. Keep

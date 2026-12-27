@@ -1,4 +1,5 @@
 #include "source/ui/PixelDesktop.h"
+#include "source/ui/modules/MillenniumModuleIcons.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/i18n/Localisation.h"
@@ -303,7 +304,7 @@ namespace PinkXP::Desktop
         {
             if (r.isEmpty()) return;
             const Sprite px { g, r, 16 };
-            if (type == ModuleType::vuMeter || type == ModuleType::dynamics)
+            if (type == ModuleType::vuMeter)
             {
                 px (0, 2, 16, 13, black);
                 px (0, 2, 15, 12, paper);
@@ -314,8 +315,7 @@ namespace PinkXP::Desktop
                 px (6, 10, 3, 2, black);
                 return;
             }
-            if (type == ModuleType::stereoField || type == ModuleType::stereoMap
-                || type == ModuleType::phaseBalance || type == ModuleType::phaseCorrelation)
+            if (type == ModuleType::stereoField)
             {
                 for (int dx : { 0, 6 })
                 {
@@ -335,11 +335,38 @@ namespace PinkXP::Desktop
             px (0, 1, 16, 14, black);
             px (0, 1, 15, 13, white);
             px (1, 2, 14, 12, screen);
+
+            // Keep the desktop CRT and its original bespoke traces. For the
+            // other displays, fit the shared 9px symbol inside the phosphor
+            // area and clip off the extra caption rim used by Luna.
+            const auto display = [&] (Colour ink)
+            {
+                const int side = jmin (r.getWidth(), r.getHeight());
+                const int size = jmin (side, juce::jlimit (12, 15, (side * 9 + 8) / 16 + 3));
+                const auto slot = r.withSizeKeepingCentre (size, size);
+                juce::Graphics::ScopedSaveState saved (g);
+                if (g.reduceClipRegion (slot.reduced (1)))
+                    Millennium::drawModuleMark (g, slot, type, ink, screen);
+            };
+
             switch (type)
             {
+                case ModuleType::loudness:         return display (lime);
+                case ModuleType::phase:            return display (aqua);
+                case ModuleType::dynamics:         return display (lemon);
+                case ModuleType::spectrogram3d:    return display (aqua);
+                case ModuleType::stereoMap:        return display (rose);
+                case ModuleType::virtuPet:         return display (lemon);
+                case ModuleType::milkdrop:         return display (aqua);
+                case ModuleType::systemMonitor:    return display (lime);
+                case ModuleType::utility:          return display (white);
+                case ModuleType::wovenScope:       return display (lime);
+                case ModuleType::harmonicRoll:     return display (white);
+                case ModuleType::visualStage:      return display (rose);
+                case ModuleType::winampPlayer:     return display (Colour (0xffffac20));
+                case ModuleType::trackCard:        return display (aqua);
+
                 case ModuleType::spectrogram:
-                case ModuleType::spectrogram3d:
-                case ModuleType::harmonicRoll:
                 {
                     const Colour lines[] { aqua, lemon, rose, lime, aqua };
                     constexpr int offsets[] { 2, 0, 4, 1, 3 }, widths[] { 4, 10, 5, 3, 7 };
@@ -351,14 +378,11 @@ namespace PinkXP::Desktop
                     break;
                 }
                 case ModuleType::waveform:
-                case ModuleType::wovenScope:
                 case ModuleType::oscilloscope:
-                case ModuleType::oscilloscopeWave:
-                case ModuleType::phase:
                 {
                     constexpr int wave[] { 1, 3, 6, 2, 8, 4, 2, 9, 5, 3, 5, 1 };
                     constexpr int sinus[] { 1, 4, 7, 9, 8, 5, 3, 1, 0, 1, 4, 6 };
-                    const bool history = type == ModuleType::waveform || type == ModuleType::wovenScope;
+                    const bool history = type == ModuleType::waveform;
                     px (2, 8, 12, 1, Colour (0xff5a6684));
                     for (int i = 0; i < 12; ++i)
                         px (i + 2, history ? 8 - wave[i] / 2 : 12 - sinus[i], 1,
@@ -371,17 +395,20 @@ namespace PinkXP::Desktop
                     px (6, 5, 2, 1, white);
                     break;
                 case ModuleType::tempoKey:
-                case ModuleType::trackCard:
                     px (6, 4, 6, 2, aqua);
                     px (6, 4, 2, 7, aqua);
                     px (3, 9, 4, 3, aqua);
                     break;
-                default:
+                case ModuleType::spectrum:
+                {
                     constexpr int heights[] { 4, 8, 5, 10 };
                     for (int i = 0; i < 4; ++i)
                         for (int j = 0; j < heights[i]; j += 2)
                             px (2 + i * 3, 12 - j, 2, 1, j > 7 ? rose : j > 4 ? lemon : lime);
                     break;
+                }
+                default: // Split meters restored from legacy layouts.
+                    return display (aqua);
             }
         }
 

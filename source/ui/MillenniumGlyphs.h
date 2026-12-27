@@ -40,7 +40,7 @@ namespace PinkXP::Millennium
 
     inline std::unique_ptr<juce::Drawable> menuGlyph (Glyph symbol, int edge = -1)
     {
-        return enabled() ? std::make_unique<MenuGlyph> (symbol, edge) : nullptr;
+        return std::make_unique<MenuGlyph> (symbol, edge);
     }
 
     void drawPeakCap (juce::Graphics&, Box, juce::Colour);

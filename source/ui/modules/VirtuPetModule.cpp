@@ -1,5 +1,6 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/LiquidGlass.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/Millennium.h"
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/PurikuraStickers.h"
@@ -43,6 +44,8 @@ void drawKeyedPetCard (juce::Graphics& g,
     juce::Graphics::ScopedSaveState ss (g);
     if (PinkXP::Millennium::enabled())
         return PinkXP::Millennium::drawKey (g, rect, fill, PinkXP::Millennium::Relief::raised);
+    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+        return PinkXP::Desktop::drawControl (g, rect, fill, false, false);
     const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
 
     switch (tokens.frameStyle)
@@ -2220,7 +2223,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                 : pressed ? PinkXP::pink100
                                 : (hovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
                                                                            : PinkXP::btnFace;
-                PinkXP::Craft::drawControlChrome (g, rc, fill, st);
+                if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+                    PinkXP::Desktop::drawControl (g, rc, fill, pressed, hovered);
+                else
+                    PinkXP::Craft::drawControlChrome (g, rc, fill, st);
 
                 auto innerBtn = rc.reduced (3, 1);
                 if (pressed)
@@ -2276,7 +2282,10 @@ void VirtuPetModule::paint (juce::Graphics& g)
                                 : minimiseBtnPressed ? PinkXP::pink100
                                 : (minimiseBtnHovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
                                                                                   : PinkXP::btnFace;
-                PinkXP::Craft::drawControlChrome (g, minimiseRc, fill, st);
+                if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+                    PinkXP::Desktop::drawControl (g, minimiseRc, fill, minimiseBtnPressed, minimiseBtnHovered);
+                else
+                    PinkXP::Craft::drawControlChrome (g, minimiseRc, fill, st);
                 auto iconRc = minimiseRc.reduced (4, 3);
                 if (minimiseBtnPressed)
                     iconRc.translate (1, 1);

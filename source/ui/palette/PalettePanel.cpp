@@ -564,30 +564,12 @@ void SvHuePicker::paint(juce::Graphics& g)
     // 色相条
     in.removeFromTop(4);
     hueRect_ = in.removeFromTop(16).reduced(2);
-    const int segments = 36;
-    const int sw = hueRect_.getWidth() / segments;
-    for (int i = 0; i < segments; ++i)
-    {
-        // fromHSV 的 hue 范围是 [0,1]（不是度数）
-        g.setColour(juce::Colour::fromHSV((float) i / (float) segments, 1.0f, 1.0f, 1.0f));
-        g.fillRect(hueRect_.getX() + i * sw, hueRect_.getY(), sw + 1, hueRect_.getHeight());
-    }
-    const int hx = hueRect_.getX() + (int) std::lroundf(hue_ * (hueRect_.getWidth() - 1));
-    g.setColour(PinkXP::ink);
-    g.fillRect(hx - 1, hueRect_.getY() - 2, 3, hueRect_.getHeight() + 4);
+    y2k::ui::paletteSelection::hueStrip (g, hueRect_, hue_);
 
     // 当前色 + OK
     in.removeFromTop(8);
     auto row = in.removeFromTop(22);
-    if (PinkXP::Millennium::enabled())
-        PinkXP::Millennium::drawSwatch (g, row.removeFromLeft (30), current_, false, false);
-    else
-    {
-        g.setColour(current_);
-        g.fillRect(row.removeFromLeft(30));
-        g.setColour(PinkXP::dark);
-        g.drawRect(row.getX() - 30, row.getY(), 30, row.getHeight(), 1);
-    }
+    y2k::ui::paletteSelection::sample (g, row.removeFromLeft (30), current_, false);
     okRect_ = row.removeFromRight(44).reduced(0, 2);
     PinkXP::drawRaised(g, okRect_, PinkXP::btnFace);
     g.setColour(PinkXP::ink);

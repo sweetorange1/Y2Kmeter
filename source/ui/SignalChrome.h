@@ -18,7 +18,7 @@ namespace PinkXP::SignalChrome
     void drawBand (juce::Graphics&, Rect, bool app = false);
     void drawMark (juce::Graphics&, Rect, ModuleType);
     void drawAction (juce::Graphics&, Button);
-    void drawTitle (juce::Graphics&, Rect, const juce::String&, float height);
+    void drawTitle (juce::Graphics&, Rect, const juce::String&, float height, const ModuleType* module = nullptr);
     void drawPanel (juce::Graphics&, Rect bounds, Rect title, Rect plot, ModuleType,
                     const juce::String&, Button settings, Button dock, Button close, bool dragging);
 }

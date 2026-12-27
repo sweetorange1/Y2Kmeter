@@ -19,7 +19,7 @@ namespace PinkXP::Paper
         return Craft::readableAccentOn (Craft::hasDistinctAccent2() ? accent2 : sel, paper(), 2.35f);
     }
 
-    void drawBar (Graphics& g, Rect r, bool toolbar)
+    void drawBar (Graphics& g, Rect r, bool toolbar, const ModuleType* module)
     {
         if (r.isEmpty()) return;
         const auto sheet = desktop.interpolatedWith (paper(), .16f);
@@ -41,6 +41,11 @@ namespace PinkXP::Paper
         if (! followsThemeIcon())
         {
             drawSelectedTitleIcon (g, logo.reduced (1), readableInkOn (key));
+            return;
+        }
+        if (module != nullptr)
+        {
+            Liquid::drawSignalMark (g, logo, *module, readableInkOn (key));
             return;
         }
         g.setColour (readableInkOn (key));

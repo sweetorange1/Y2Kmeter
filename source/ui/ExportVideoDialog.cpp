@@ -109,7 +109,7 @@ void drawCraftBtn (juce::Graphics& g,
     else if (disabled)
     {
         fill  = PinkXP::btnFace;
-        fg    = PinkXP::readableInkOn (PinkXP::content).withAlpha (0.38f);
+        fg    = PinkXP::readableInkOn (fill).withAlpha (0.58f);
         state = PinkXP::ControlState::disabled;
     }
     else if (danger)
@@ -1354,14 +1354,11 @@ void ExportVideoContent::paint (juce::Graphics& g)
         // #02: Theme-adaptive high-contrast (>= 4.5:1) waveform well, unselected ghost bars, and vivid selected trim bars!
         const juce::Colour wfBg = isLight
                                       ? PinkXP::content.interpolatedWith (juce::Colours::white, 0.38f)
-                                      : PinkXP::face.interpolatedWith (juce::Colour (0xff0c0912), 0.78f);
+                                      : PinkXP::content.darker (0.16f);
         const juce::Colour selBarCol = PinkXP::Craft::readableAccentOn (PinkXP::sel, wfBg, 5.2f);
-        const juce::Colour dimBarCol = isLight
-                                           ? wfBg.interpolatedWith (PinkXP::ink, 0.22f)
-                                           : wfBg.interpolatedWith (juce::Colours::white, 0.20f);
-        const juce::Colour centerLineCol = isLight
-                                               ? PinkXP::ink.withAlpha (0.14f)
-                                               : juce::Colours::white.withAlpha (0.12f);
+        const auto wfInk = PinkXP::readableInkOn (wfBg);
+        const auto dimBarCol = wfBg.interpolatedWith (wfInk, 0.24f);
+        const auto centerLineCol = wfInk.withAlpha (0.14f);
 
         PinkXP::drawSunken (g, waveformRc_, wfBg);
         const auto wfInner = waveformRc_.reduced (3);
@@ -1404,9 +1401,9 @@ void ExportVideoContent::paint (juce::Graphics& g)
                                                     wfInner.getY(), hW, wfInner.getHeight());
             const juce::Rectangle<int> rightHandle (juce::jlimit (wfInner.getX(), wfInner.getRight() - hW, xEnd - hW / 2),
                                                     wfInner.getY(), hW, wfInner.getHeight());
-            const juce::Colour handleFill   = isLight ? selBarCol : juce::Colours::white;
-            const juce::Colour handleBorder = isLight ? juce::Colours::white : PinkXP::dark;
-            const juce::Colour handleGrip   = isLight ? juce::Colours::white : selBarCol;
+            const auto handleFill = isLight ? selBarCol : wfInk;
+            const auto handleBorder = PinkXP::readableInkOn (handleFill);
+            const auto handleGrip = PinkXP::Craft::readableAccentOn (isLight ? wfBg : selBarCol, handleFill, 4.5f);
 
             g.setColour (handleFill);
             g.fillRect (leftHandle);
@@ -1571,10 +1568,10 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         PinkXP::drawSunken (g, progressBarRc_, PinkXP::face);
         const auto pInner = progressBarRc_.reduced (2);
+        const auto bar = prog.completed ? PinkXP::ok : PinkXP::sel;
         const int fillW = juce::roundToInt (prog.fraction * (double) pInner.getWidth());
         if (fillW > 0)
         {
-            const auto bar = prog.completed ? PinkXP::ok : PinkXP::sel;
             if (PinkXP::Millennium::enabled())
                 PinkXP::Millennium::drawCell (g, pInner.withWidth (fillW), bar, true);
             else
@@ -1610,8 +1607,18 @@ void ExportVideoContent::paint (juce::Graphics& g)
         }
 
         g.setFont (smallFont);
-        g.setColour (PinkXP::readableInkOn (fillW > pInner.getWidth() / 2 ? (prog.completed ? PinkXP::ok : PinkXP::sel) : PinkXP::face));
-        g.drawText (progText, pInner.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
+        // The moving edge can bisect the label. Keep its position fixed and
+        // choose ink for each side independently, including at exactly 50%.
+        const auto label = pInner.reduced (PinkXP::ui (6), 0);
+        const auto drawLabel = [&] (juce::Rectangle<int> clip, juce::Colour base)
+        {
+            juce::Graphics::ScopedSaveState saved (g);
+            if (! g.reduceClipRegion (clip)) return;
+            g.setColour (PinkXP::readableInkOn (base));
+            g.drawText (progText, label, juce::Justification::centred, true);
+        };
+        drawLabel (pInner.withWidth (fillW), bar);
+        drawLabel (pInner.withTrimmedLeft (fillW), PinkXP::face);
 
         const juce::String displayStatus = prog.running
             ? (prog.finalizing
@@ -1628,9 +1635,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         g.setFont (PinkXP::getNoteFont (9.5f, (statusIsSuccess_ || statusIsError_) ? juce::Font::bold : juce::Font::plain));
         const auto noticeInk = statusIsError_ ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::face);
-        g.setColour (PinkXP::Millennium::enabled()
-                         ? PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f)
-                         : noticeInk);
+        g.setColour (PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f));
         g.drawText (displayStatus, statusStripRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
 
         if (busy)
@@ -1660,8 +1665,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         const juce::Colour badgeBg = busy       ? PinkXP::danger
                                    : isComplete ? PinkXP::ok
                                                 : PinkXP::sel;
-        const juce::Colour badgeFg = busy && ! PinkXP::Millennium::enabled()
-                                       ? juce::Colours::white : PinkXP::readableInkOn (badgeBg);
+        const auto badgeFg = PinkXP::readableInkOn (badgeBg);
         const juce::String badgeText = busy
             ? y2k::tr ("LIVE RENDER")
             : (isComplete ? y2k::tr ("COMPLETE") : y2k::tr ("LIVE PREVIEW"));
@@ -1700,10 +1704,8 @@ void ExportVideoContent::paint (juce::Graphics& g)
                       false, false, false, busy,
                       hoveredId_ == "refresh_preview", pressedId_ == "refresh_preview");
 
-        const juce::Colour monBg   = isLight ? PinkXP::content.interpolatedWith (juce::Colour (0xffe4e4ec), 0.45f)
-                                             : juce::Colour (0xff0c0910);
-        const juce::Colour monGrid = isLight ? PinkXP::dark.withAlpha (0.09f)
-                                             : juce::Colour (0xff1a1424);
+        const auto monBg = PinkXP::content.interpolatedWith (PinkXP::face, 0.25f).darker (isLight ? 0.04f : 0.16f);
+        const auto monGrid = PinkXP::readableInkOn (monBg).withAlpha (0.09f);
         PinkXP::drawSunken (g, previewWellRc_, monBg);
         {
             const auto wellInner = previewWellRc_.reduced (2);
@@ -1716,7 +1718,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         if (previewScaledCache_.isValid() && ! previewDrawRc_.isEmpty())
         {
-            g.setColour (isLight ? PinkXP::dark.withAlpha (0.32f) : juce::Colour (0xff040206));
+            g.setColour (monBg.darker (0.58f).withAlpha (0.64f));
             g.fillRect (previewDrawRc_.translated (4, 4));
             g.setOpacity (1.0f);
             g.drawImageAt (previewScaledCache_, previewDrawRc_.getX(), previewDrawRc_.getY());
@@ -1742,8 +1744,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
         g.setColour (PinkXP::readableInkOn (PinkXP::face));
         g.drawText (resStr, metaInner, juce::Justification::centredLeft, true);
-        g.setColour (busy ? PinkXP::danger
-                          : (isComplete ? PinkXP::ok : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f)));
+        g.setColour (PinkXP::Craft::readableAccentOn (badgeBg, PinkXP::face, 4.5f));
         g.drawText (tcStr, metaInner, juce::Justification::centredRight, true);
     }
 
@@ -1766,7 +1767,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
 
         g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
-        g.setColour (PinkXP::Millennium::enabled() ? PinkXP::readableInkOn (PinkXP::danger) : juce::Colours::white);
+        g.setColour (PinkXP::readableInkOn (PinkXP::danger));
         g.drawText (y2k::tr ("ABORT VIDEO EXPORT?"),
                     hdrRc.reduced (PinkXP::ui (10), 0), juce::Justification::centredLeft, true);
 

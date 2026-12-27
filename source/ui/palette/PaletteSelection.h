@@ -139,6 +139,92 @@ namespace y2k::ui::paletteSelection
         g.fillPath (shape);
     }
 
+    // The two editors share the same discrete samples and pixel mapping.
+    // Leave the centre column exposed and move only the end caps at 0/1.
+    inline void hueStrip (juce::Graphics& g, Rect strip, float value)
+    {
+        if (strip.isEmpty()) return;
+        juce::Graphics::ScopedSaveState guard (g);
+        if (!g.reduceClipRegion (strip.expanded (2))) return;
+        using Skin = PinkXP::SkinId;
+        const auto id = PinkXP::getCurrentSkin();
+        const int count = juce::jmin (36, strip.getWidth());
+        for (int i = 0; i < count; ++i)
+        {
+            const int a = i * strip.getWidth() / count;
+            const int b = (i + 1) * strip.getWidth() / count;
+            g.setColour (juce::Colour::fromHSV ((float) i / (float) count, 1.f, 1.f, 1.f));
+            g.fillRect (strip.getX() + a, strip.getY(), b - a, strip.getHeight());
+        }
+        const int x = strip.getX() + juce::roundToInt (juce::jlimit (0.f, 1.f, value) * (strip.getWidth() - 1));
+        const int y = strip.getY(), h = strip.getHeight();
+        const bool oval = id == Skin::glass || id == Skin::purikura || id == Skin::flipPhone
+                       || (id == Skin::chrome && PinkXP::getSkinVariant (id) == 1);
+        const bool wedge = id == Skin::neon || id == Skin::dolphinDeck || id == Skin::basementRave
+                        || id == Skin::blueberryMD;
+        for (const int dx : {-1, 1})
+        {
+            g.setColour (juce::Colours::black);
+            g.fillRect (x + dx * 2, y, 1, h);
+            g.setColour (juce::Colours::white);
+            g.fillRect (x + dx, y, 1, h);
+        }
+        for (const int end : {y, y + h - 1})
+        {
+            const int sign = end == y ? 1 : -1;
+            g.setColour (juce::Colours::black);
+            if (oval)
+            {
+                const auto cap = Rect (x-3, end-2, 7, 5).toFloat();
+                g.fillEllipse (cap);
+                g.setColour (juce::Colours::white);
+                g.fillEllipse (cap.reduced (1.f));
+            }
+            else
+            {
+                g.fillRect (x-3, end-sign, 7, 1);
+                g.fillRect (x-2, end, 5, 1);
+                if (wedge) g.fillRect (x-1, end+sign, 3, 1);
+                g.setColour (juce::Colours::white);
+                g.fillRect (x-1, end, 3, 1);
+                if (wedge) g.fillRect (x, end+sign, 1, 1);
+            }
+        }
+    }
+
+    // A preview is a colour sample, so keep the fill flat even on metal.
+    inline void sample (juce::Graphics& g, Rect box, juce::Colour colour, bool selected)
+    {
+        if (box.isEmpty()) return;
+        if (PinkXP::Millennium::enabled())
+        {
+            PinkXP::Millennium::drawSwatch (g, box, colour, selected, false);
+            return;
+        }
+        using Skin = PinkXP::SkinId;
+        const auto id = PinkXP::getCurrentSkin();
+        const bool metal = id == Skin::chrome;
+        const bool round = metal || id == Skin::glass || (id == Skin::pinkXP && PinkXP::getSkinVariant (id) == 1);
+        const auto edge = PinkXP::readableInkOn (PinkXP::face).withAlpha (.68f);
+        if (round)
+        {
+            const auto bead = box.toFloat().reduced (.55f);
+            const float radius = metal ? 6.f : 3.f;
+            g.setColour (colour);
+            g.fillRoundedRectangle (bead, radius);
+            g.setColour (edge);
+            g.drawRoundedRectangle (bead, radius, 1.f);
+        }
+        else
+        {
+            g.setColour (colour);
+            g.fillRect (box);
+            g.setColour (edge);
+            g.drawRect (box);
+        }
+        if (selected) mark (g, box.reduced (1), colour);
+    }
+
     // A spectrum stays recognisable when the current palette is monochrome.
     // Use the same selection glyph as the single-colour samples.
     inline void themeChip (juce::Graphics& g, Rect r, bool selected, bool hover)

@@ -101,7 +101,7 @@ namespace
         if (disabled)
         {
             fill  = PinkXP::btnFace;
-            fg    = PinkXP::readableInkOn (PinkXP::face).withAlpha (0.40f);
+            fg    = PinkXP::readableInkOn (fill).withAlpha (0.58f);
             state = PinkXP::ControlState::disabled;
         }
         else if (primary || active)
@@ -778,10 +778,8 @@ void ShareCardContent::paint (juce::Graphics& g)
 
     // 3) Center sunken preview well
     const bool isLightTheme = (PinkXP::content.getPerceivedBrightness() >= 0.50f);
-    const juce::Colour wellBg   = isLightTheme ? PinkXP::content.interpolatedWith (juce::Colour (0xffe4e4ec), 0.45f)
-                                               : juce::Colour (0xff0c0910);
-    const juce::Colour wellGrid = isLightTheme ? PinkXP::dark.withAlpha (0.09f)
-                                               : juce::Colour (0xff1a1424);
+    const auto wellBg = PinkXP::content.interpolatedWith (PinkXP::face, 0.25f).darker (isLightTheme ? 0.04f : 0.16f);
+    const auto wellGrid = PinkXP::readableInkOn (wellBg).withAlpha (0.09f);
     PinkXP::drawSunken (g, previewWellRc_, wellBg);
     {
         const auto wellInner = previewWellRc_.reduced (2);
@@ -794,7 +792,7 @@ void ShareCardContent::paint (juce::Graphics& g)
 
     if (previewThumb_.isValid() && ! previewDrawRc_.isEmpty())
     {
-        g.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.35f) : juce::Colour (0xff040206));
+        g.setColour (wellBg.darker (0.58f).withAlpha (0.64f));
         g.fillRect (previewDrawRc_.translated (4, 4));
         g.setOpacity (1.0f);
         g.drawImageAt (previewThumb_, previewDrawRc_.getX(), previewDrawRc_.getY());
@@ -812,9 +810,7 @@ void ShareCardContent::paint (juce::Graphics& g)
     y2k::ui::devicePanel::status (g, statusStripRc_, stBg, stBd);
     g.setFont (PinkXP::getNoteFont (9.2f, statusIsSuccess_ || statusIsError_ ? juce::Font::bold : juce::Font::plain));
     const auto noticeInk = statusIsError_ ? PinkXP::danger : PinkXP::ink;
-    g.setColour (PinkXP::Millennium::enabled()
-                     ? PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f)
-                     : noticeInk);
+    g.setColour (PinkXP::Craft::readableAccentOn (noticeInk, PinkXP::face.overlaidWith (stBg), 4.5f));
     g.drawText (resolveStatusNote(), statusStripRc_.reduced (8, 0), juce::Justification::centredLeft, true);
 
     const auto chipFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);

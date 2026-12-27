@@ -31,16 +31,11 @@ namespace
         void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
         {
             const bool focused = ed.hasKeyboardFocus (true);
-            if (PinkXP::Millennium::enabled())
-                return y2k::ui::devicePanel::editorRim (g, {0, 0, w, h},
-                                                       ed.findColour (juce::TextEditor::backgroundColourId), focused);
-            g.setColour (ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
-                                                : juce::TextEditor::outlineColourId));
-            const int bw = focused ? 2 : 1;
-            g.fillRect (0, 0, w, bw);
-            g.fillRect (0, h - bw, w, bw);
-            g.fillRect (0, 0, bw, h);
-            g.fillRect (w - bw, 0, bw, h);
+            const auto field = ed.findColour (juce::TextEditor::backgroundColourId);
+            const auto outline = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
+                                                        : juce::TextEditor::outlineColourId);
+            if (! field.isTransparent() && ! outline.isTransparent())
+                y2k::ui::devicePanel::editorRim (g, { 0, 0, w, h }, field, focused);
         }
     };
 } // namespace
@@ -252,14 +247,17 @@ private:
         editor_.setColour (juce::CaretComponent::caretColourId, fg);
         editor_.setColour (juce::TextEditor::outlineColourId, PinkXP::shdw);
         editor_.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
-        editor_.setColour (juce::TextEditor::highlightColourId, PinkXP::sel.withAlpha (0.45f));
-        editor_.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::readableInkOn (PinkXP::sel));
+        // JUCE halves selection alpha on blur but leaves the selected ink unchanged.
+        // Keep that ink readable on both the field and the fully focused selection.
+        const auto selected = PinkXP::Craft::readableAccentOn (bg.interpolatedWith (PinkXP::sel, 0.45f), fg, 4.5f);
+        editor_.setColour (juce::TextEditor::highlightColourId, selected);
+        editor_.setColour (juce::TextEditor::highlightedTextColourId, fg);
         const auto f = PinkXP::getNoteFont (12.5f);
         editor_.setFont (f);
         editor_.applyFontToAllText (f, true);
         editor_.applyColourToAllText (fg, true);
         editor_.setTextToShowWhenEmpty (y2k::tr ("Paste Y2K-SET://1-... or Y2K-WKS://... here"),
-                                        fg.withAlpha (0.48f));
+                                        PinkXP::Craft::readableAccentOn (bg.interpolatedWith (fg, 0.58f), bg, 4.5f));
 
         pasteBtn_.setButtonText  (y2k::tr ("Paste Clipboard"));
         applyBtn_.setButtonText  (y2k::tr ("Apply Setup"));

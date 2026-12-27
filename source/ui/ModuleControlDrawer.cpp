@@ -53,9 +53,15 @@ namespace
     constexpr int kTabThresholdRows  = 6;    // 可见行数 > 6 且分组 >= 2 时启用分类标签条
     constexpr juce::uint32 kHighlightPulseMs = 900;
 
+    bool roundedDrawer() noexcept
+    {
+        using namespace PinkXP;
+        return Liquid::enabled() || getCurrentSkin() == SkinId::purikura || getCurrentSkin() == SkinId::flipPhone;
+    }
+
     bool drawerIsOpaque (bool desktop) noexcept
     {
-        return PinkXP::getCurrentSkin() != PinkXP::SkinId::flipPhone
+        return ! roundedDrawer()
             || (desktop && ! juce::Desktop::canUseSemiTransparentWindows());
     }
 
@@ -782,18 +788,7 @@ public:
             if (r.isEmpty())
                 continue;
             const juce::uint32 rgb = swatches[(size_t) i];
-            if (PinkXP::Millennium::enabled())
-            {
-                PinkXP::Millennium::drawSwatch (g, r, y2k::palette::rgb24ToColour (rgb), rgb == currentRgb_, false);
-                continue;
-            }
-            const auto colour = y2k::palette::rgb24ToColour (rgb);
-            g.setColour (colour);
-            g.fillRect (r);
-            g.setColour (PinkXP::dark.withAlpha (0.78f));
-            g.drawRect (r, 1);
-            if (rgb == currentRgb_)
-                y2k::ui::paletteSelection::mark (g, r.reduced (1), colour);
+            y2k::ui::paletteSelection::sample (g, r, y2k::palette::rgb24ToColour (rgb), rgb == currentRgb_);
         }
 
         // 2. 2D 像素风 SV 取色方块（16x10 格，不模糊、零渐变漂移）
@@ -828,38 +823,8 @@ public:
         }
 
         // 3. 36 段水平色相条
-        if (hueRect_.getWidth() > 4 && hueRect_.getHeight() > 2)
-        {
-            constexpr int segs = 36;
-            const int x0 = hueRect_.getX();
-            const int y0 = hueRect_.getY();
-            const int w  = hueRect_.getWidth();
-            const int h  = hueRect_.getHeight();
-            for (int i = 0; i < segs; ++i)
-            {
-                const int px0 = x0 + (i * w) / segs;
-                const int px1 = x0 + ((i + 1) * w) / segs;
-                g.setColour (juce::Colour::fromHSV ((float) i / (float) segs, 1.0f, 1.0f, 1.0f));
-                g.fillRect (px0, y0, juce::jmax (1, px1 - px0), h);
-            }
-            g.setColour (PinkXP::dark);
-            g.drawRect (hueRect_, 1);
-
-            const int hx = x0 + (int) std::lround (hue_ * (float) (w - 1));
-            g.setColour (juce::Colours::black);
-            g.fillRect (hx - 2, y0 - 1, 5, h + 2);
-            g.setColour (juce::Colours::white);
-            g.fillRect (hx - 1, y0, 3, h);
-        }
-
-        // 4. 底部当前颜色小色块
-        if (! previewRect_.isEmpty())
-        {
-            g.setColour (y2k::palette::rgb24ToColour (currentRgb_));
-            g.fillRect (previewRect_);
-            g.setColour (PinkXP::dark);
-            g.drawRect (previewRect_, 1);
-        }
+        y2k::ui::paletteSelection::hueStrip (g, hueRect_, hue_);
+        y2k::ui::paletteSelection::sample (g, previewRect_, y2k::palette::rgb24ToColour (currentRgb_), false);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -1304,11 +1269,16 @@ void ModuleControlDrawer::Inner::paintOverChildren (juce::Graphics& g)
                     const auto base = getCardFillColour();
                     // The existing 900 ms locate animation also drives the device rim.
                     g.beginTransparencyLayer (a);
-                    g.setColour (accent.withAlpha (.11f));
-                    g.fillRect (box);
+                    {
+                        juce::Graphics::ScopedSaveState guard (g);
+                        const auto contour = PinkXP::Millennium::frameOutline (box);
+                        if (! contour.isEmpty()) g.reduceClipRegion (contour);
+                        g.setColour (accent.withAlpha (.11f));
+                        g.fillRect (box);
+                        const int w = juce::jmin (box.getWidth(), 44);
+                        y2k::ui::devicePanel::rule (g, box.withTrimmedLeft (box.getWidth() - w).withHeight (4), base);
+                    }
                     PinkXP::Millennium::drawFrame (g, box, base, PinkXP::Millennium::Relief::raised);
-                    const int w = juce::jmin (box.getWidth(), 44);
-                    y2k::ui::devicePanel::rule (g, box.withTrimmedLeft (box.getWidth() - w).withHeight (4), base);
                     g.endTransparencyLayer();
                     break;
                 }
@@ -3782,13 +3752,17 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds();
     const auto tb = getHeaderBarBounds();
-    const bool phone = PinkXP::getCurrentSkin() == PinkXP::SkinId::flipPhone;
-    if (phone)
+    const auto skin = PinkXP::getCurrentSkin();
+    const bool rounded = roundedDrawer();
+    if (rounded)
     {
         // Native peers without per-pixel alpha still need a stable backing.
         if (isOpaque())
             g.fillAll (PinkXP::face);
         PinkXP::ModuleGeometry::clipShell (g, bounds);
+    }
+    if (rounded && PinkXP::Millennium::enabled())
+    {
         const auto body = bounds.reduced (PinkXP::ModuleGeometry::frame)
                                 .withTrimmedTop (tb.getHeight() + PinkXP::ModuleGeometry::divider);
         g.setColour (PinkXP::face);
@@ -3802,13 +3776,16 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
     if (tb.getWidth() > 4 && tb.getHeight() > 4)
     {
         juce::Graphics::ScopedSaveState captionState (g);
-        if (phone)
+        if (rounded)
             g.reduceClipRegion (PinkXP::ModuleGeometry::outline (bounds,
-                PinkXP::ModuleGeometry::radius (PinkXP::SkinId::flipPhone, bounds), 2.f));
+                PinkXP::ModuleGeometry::radius (skin, bounds), 2.f));
         if (PinkXP::Millennium::enabled())
             PinkXP::Millennium::drawModuleCaption (g, tb, owner.getTitleText(), 10.5f, owner.getModuleType(), 24);
         else
-            PinkXP::drawPinkTitleBar (g, tb, owner.getTitleText(), 10.5f);
+        {
+            const auto type = owner.getModuleType();
+            PinkXP::drawPinkTitleBar (g, tb, owner.getTitleText(), 10.5f, &type);
+        }
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 

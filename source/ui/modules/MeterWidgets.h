@@ -74,7 +74,8 @@ namespace y2k::meter
                                                   int styleFlags,
                                                   juce::Colour colour,
                                                   bool axisFont = false,
-                                                  bool translate = true)
+                                                  bool translate = true,
+                                                  int maxTextWidth = 0)
     {
         const juce::String shown = translate ? y2k::tr (rawText) : rawText;
         if (shown.isEmpty())
@@ -82,10 +83,16 @@ namespace y2k::meter
 
         const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
         const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
-        const juce::Font font = axisFont ? PinkXP::getAxisFont (fontHeight, styleFlags)
-                                         : PinkXP::getFont (fontHeight, styleFlags);
+        auto font = axisFont ? PinkXP::getAxisFont (fontHeight, styleFlags)
+                             : PinkXP::getFont (fontHeight, styleFlags);
 
-        const float textW = juce::GlyphArrangement::getStringWidth (font, shown);
+        float textW = juce::GlyphArrangement::getStringWidth (font, shown);
+        if (maxTextWidth > 0 && textW > (float) maxTextWidth)
+        {
+            // Fit before rasterising so the narrow readout remains pixel aligned.
+            font = font.withHorizontalScale (font.getHorizontalScale() * (float) maxTextWidth / textW);
+            textW = (float) maxTextWidth;
+        }
         if ((int) std::ceil (textW) <= 0 || (int) std::ceil (font.getHeight()) <= 0)
             return {};
 

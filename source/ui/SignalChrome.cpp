@@ -503,13 +503,13 @@ namespace PinkXP::SignalChrome
         SymbolGlyphs::drawText (g, name, r, juce::Justification::centredLeft, font);
     }
 
-    void drawTitle (Graphics &g, Rect r, const juce::String &text, float height)
+    void drawTitle (Graphics &g, Rect r, const juce::String &text, float height, const ModuleType* module)
     {
         drawBand (g, r, true);
         auto area = r.reduced (ui (4), 0);
         if (area.getWidth () > ui (56))
         {
-            drawMark (g, area.removeFromLeft (ui (19)), static_cast<ModuleType> (0));
+            drawMark (g, area.removeFromLeft (ui (19)), module != nullptr ? *module : static_cast<ModuleType> (0));
             area.removeFromLeft (ui (5));
         }
         label (g, area.withTrimmedRight (ui (26)), text, height);
