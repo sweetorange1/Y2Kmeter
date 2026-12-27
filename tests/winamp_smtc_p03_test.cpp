@@ -252,6 +252,18 @@ void testWinampSmtcFusionAndId3Cover()
     const auto marquee = winamp.buildFollowSystemMarqueeText();
     check (marquee.contains ("Plastic Love"),
            "T3.3 Winamp marquee syncs SMTC title", marquee);
+    // Successive publications must refresh the cached title without requiring a timer tick.
+    auto nextSnap = snap;
+    nextSnap.title = "After midnight";
+    svc.setMockSnapshotOverride (true, nextSnap);
+    check (winamp.buildFollowSystemMarqueeText().contains (nextSnap.title),
+           "T3.3a Follow shows the next title as soon as it is published");
+    svc.setMockSnapshotOverride (true, {});
+    check (winamp.buildFollowSystemMarqueeText().isEmpty(),
+           "T3.3b An inactive publication clears the previous title");
+    svc.setMockSnapshotOverride (true, snap);
+    check (winamp.buildFollowSystemMarqueeText() == marquee,
+           "T3.3c Follow restores the active title after a blank snapshot");
 
     // 切换封面样式（Pixel Cover <-> Spinning Vinyl）与持久化往返
     winamp.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);

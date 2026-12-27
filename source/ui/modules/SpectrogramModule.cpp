@@ -3103,8 +3103,8 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
         const juce::String arrD  = juce::String::fromUTF8 (" \xe2\x86\x93");
 
         // 词表收录的是默认方向的完整提示。先翻译，再按当前滚动方向重排箭头。
-        const auto older = y2k::tr (arrL + "older").removeCharacters (arrL.trim()).trim();
-        const auto newer = y2k::tr ("newer" + arrR).removeCharacters (arrR.trim()).trim();
+        const auto older = y2k::tr (juce::String::fromUTF8 ("← older")).removeCharacters (arrL.trim()).trim();
+        const auto newer = y2k::tr (juce::String::fromUTF8 ("newer →")).removeCharacters (arrR.trim()).trim();
         const int bh = 13;
         const int bw = juce::jmax ((isCrt || isNeon) ? 68 : 60,
                                     18 + 6 * juce::jmax (older.length(), newer.length()));

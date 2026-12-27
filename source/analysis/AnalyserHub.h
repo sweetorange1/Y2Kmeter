@@ -19,6 +19,18 @@
 // 两者实现分别在 LoudnessMeter.cpp 与 AnalyserHub.cpp 中。
 // ============================================================
 
+namespace y2k::analysis::detail
+{
+    // Only the hub can opt into the fast path after checking both channels.
+    // Direct meter calls always retain the per-sample checks.
+    inline float meterInput (float sample, bool knownClean) noexcept
+    {
+        if (knownClean)
+            return sample;
+        return std::isfinite (sample) ? juce::jlimit (-1.0e6f, 1.0e6f, sample) : 0.0f;
+    }
+}
+
 // ==========================================================
 // LoudnessMeter —— ITU-R BS.1770-4 响度计
 //
@@ -70,6 +82,9 @@ public:
     Snapshot getSnapshot() const;
 
 private:
+    friend class AnalyserHub;
+    void pushStereoImpl(const float* left, const float* right, int numSamples, int numChannels, bool knownClean);
+
     // ---- K-weighting 滤波器系数（每通道两级 biquad）----
     struct BiquadCoeffs
     {
@@ -204,6 +219,9 @@ private:
     int    momentaryHistWrite = 0;
     double momentarySlideSumL = 0.0;
     double momentarySlideSumR = 0.0;
+    // Sum the newly written prefix of each ring in index order. This is also
+    // the exact replacement sum at wrap, without a whole-window audio-thread scan.
+    double momentaryPrefixL = 0.0, momentaryPrefixR = 0.0;
 
     // 短期（Short-term）：最近 30 个 100ms 子块 = 3.0 s（EBU Tech 3341 / BS.1770）
     static constexpr int shortTermSubBlocks = 30;
@@ -245,6 +263,7 @@ private:
     int rmsHistCount = 0;
     int rmsHistWrite = 0;
     double rmsSumL = 0.0, rmsSumR = 0.0;
+    double rmsPrefixL = 0.0, rmsPrefixR = 0.0;
 
     // 快照（SpinLock 保护）
     mutable juce::SpinLock snapshotLock;
@@ -290,6 +309,9 @@ public:
     Snapshot getSnapshot() const;
 
 private:
+    friend class AnalyserHub;
+    void pushStereoImpl(const float* left, const float* right, int numSamples, bool knownClean);
+
     // EMA 系数（时间常数 ~50ms）
     double alpha = 0.0f;
 
@@ -347,6 +369,9 @@ public:
     Snapshot getSnapshot() const;
 
 private:
+    friend class AnalyserHub;
+    void pushStereoImpl(const float* left, const float* right, int numSamples, bool knownClean);
+
     double sampleRate = 44100.0;
 
     // 100ms 块

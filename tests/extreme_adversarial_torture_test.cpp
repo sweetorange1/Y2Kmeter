@@ -999,6 +999,63 @@ void testGap02PathologicalAudioAndDspTorture()
 
         check (matrixOk, "T02.4 Extreme SRs (8k..384kHz), block sizes (0..65536), channels (0..8), DC/1e6 spikes & silence-blast-silence all finite");
     }
+
+    // Compare the hub's validated block path with the independently checked meter inputs.
+    // Use a fresh loudness reference after each partial-window reset to catch stale sums.
+    {
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->stopFrameDispatcher();
+        for (auto kind : { AnalyserHub::Kind::Loudness, AnalyserHub::Kind::Dynamics, AnalyserHub::Kind::Phase })
+            hub->retain (kind);
+        auto loud = std::make_unique<LoudnessMeter>();
+        PhaseCorrelator phase;
+        DynamicRangeMeter dr;
+        std::array<float, 1021> l {}, r {};
+        bool equal = true;
+        for (double sr : { 11025.0, 48000.0, 192000.0 })
+        {
+            hub->prepare (sr, 128);
+            loud->prepare (sr, 128);
+            phase.prepare (sr);
+            dr.prepare (sr);
+            for (int b = 0; b < 440; ++b)
+            {
+                if (b == 41)
+                {
+                    hub->resetLoudness();
+                    loud = std::make_unique<LoudnessMeter>();
+                    loud->prepare (sr, 128);
+                }
+                const int n = 1 + (b * 239) % (int) l.size();
+                for (int i = 0; i < n; ++i)
+                {
+                    l[(size_t) i] = (float) ((i + b) % 17 - 8) * 0.0625f;
+                    r[(size_t) i] = (float) ((i - b) % 13) * 0.03125f;
+                }
+                const int channels = b % 5 == 0 ? 1 : 2;
+                const bool same = channels == 1 && b % 15 != 0;
+                if (b % 15 == 0) r[0] = std::numeric_limits<float>::infinity();
+                if (b % 43 == 1) l[0] = std::numeric_limits<float>::quiet_NaN();
+                if (b == 40) l[0] = 1.0e8f;
+                const float* right = same ? l.data() : r.data();
+                hub->pushStereo (l.data(), right, n, channels);
+                loud->pushStereo (l.data(), right, n, channels);
+                phase.pushStereo (l.data(), right, n);
+                dr.pushStereo (l.data(), right, n);
+                const auto values = [] (const auto& a, const auto& p, const auto& d)
+                {
+                    return std::array<float, 18> { a.lufsM, a.lufsS, a.lufsI, a.rmsL, a.rmsR,
+                        a.truePeakL, a.truePeakR, a.integrated ? 1.0f : 0.0f, p.correlation, p.width,
+                        p.balance, d.peakL, d.peakR, d.rmsL, d.rmsR, d.crest, d.shortDR, d.integratedDR };
+                };
+                equal &= values (hub->getLoudnessSnapshot(), hub->getPhaseSnapshot(), hub->getDynamicsSnapshot())
+                      == values (loud->getSnapshot(), phase.getSnapshot(), dr.getSnapshot());
+            }
+        }
+        for (auto kind : { AnalyserHub::Kind::Loudness, AnalyserHub::Kind::Dynamics, AnalyserHub::Kind::Phase })
+            hub->release (kind);
+        check (equal, "T02.5 Hub and checked meter snapshots match across ring wraps, resets and malformed input");
+    }
 }
 
 // ============================================================================

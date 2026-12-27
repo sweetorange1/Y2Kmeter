@@ -2,6 +2,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/modules/VisualStageModule.h"
+#include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -23,6 +24,41 @@ void check (bool cond, const char* msg)
         std::printf ("FAIL: %s\n", msg);
         ++failures;
     }
+}
+
+void testMeshAndScatterParity()
+{
+    using namespace y2k::lab;
+    const ColorVert a { 2, 3, 1, 0, 0, 0.25f }, b { 5, 6, 0, 1, 0, 0.5f }, c { 7, 8, 0, 0, 1, 1 };
+    std::vector<float> vertices { -1.0f };
+    appendClippedTri (vertices, a, b, c, { 0, 0, 10, 10 });
+    check (vertices == std::vector<float> { -1, 2, 3, 1, 0, 0, 0.25f, 5, 6, 0, 1, 0, 0.5f, 7, 8, 0, 0, 1, 1 },
+           "Mesh must preserve vertex order, colour channels and previous data");
+
+    // Overlap is deliberate. Merging ellipses into a single path changes alpha.
+    auto draw = [] (bool reuse)
+    {
+        juce::Image image (juce::Image::ARGB, 91, 63, true, juce::SoftwareImageType {});
+        juce::Graphics g (image);
+        g.addTransform (juce::AffineTransform::scale (1.25f));
+        ScatterDots dots (g);
+        for (int i = 0; i < 400; ++i)
+        {
+            const auto x = (float) (i % 73) - 1.75f;
+            const auto y = (float) (i % 25) * 2.05f;
+            const auto d = 0.85f + (float) (i % 7);
+            g.setColour (i % 2 ? juce::Colour (0x55ff4477u) : juce::Colour (0x9977eeffu));
+            if (reuse) dots.fill (x, y, d, d);
+            else       g.fillEllipse (x, y, d, d);
+        }
+        return image;
+    };
+    auto reference = draw (false), actual = draw (true);
+    juce::Image::BitmapData before (reference, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData after (actual, juce::Image::BitmapData::readOnly);
+    for (int y = 0; y < actual.getHeight(); ++y)
+        check (std::memcmp (before.getLinePointer (y), after.getLinePointer (y),
+                            (size_t) actual.getWidth() * 4) == 0, "Scatter coverage at 125% must match JUCE");
 }
 
 class TestPolarRadar : public VisualStageModule
@@ -803,6 +839,7 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    testMeshAndScatterParity();
     runUnitTests();
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     std::printf (failures == 0 ? "ALL_OK\n" : "FAILED: %d checks\n", failures);

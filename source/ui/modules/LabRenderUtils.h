@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <type_traits>
 #include <vector>
 
@@ -38,17 +39,6 @@ namespace y2k::lab
         v.push_back (c.getFloatGreen());
         v.push_back (c.getFloatBlue());
         v.push_back (c.getFloatAlpha());
-    }
-
-    inline void pushVertexRgba (std::vector<float>& v, float x, float y,
-                                float r, float g, float b, float a)
-    {
-        v.push_back (x);
-        v.push_back (y);
-        v.push_back (r);
-        v.push_back (g);
-        v.push_back (b);
-        v.push_back (a);
     }
 
     // Liang-Barsky segment clipping against axis-aligned rectangle.
@@ -153,7 +143,6 @@ namespace y2k::lab
         pushVertex (v, x0, y1, cL);
     }
 
-    // Sutherland-Hodgman clip of a per-vertex colored triangle against clip rect.
     struct ColorVert
     {
         float x, y, r, g, b, a;
@@ -164,6 +153,18 @@ namespace y2k::lab
         return { x, y, c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), c.getFloatAlpha() };
     }
 
+    // Submit a complete triangle with one capacity check. Keep the on-wire
+    // x, y, r, g, b, a order explicit, independent of ColorVert padding.
+    inline void pushTriangle (std::vector<float>& v, const ColorVert& a,
+                              const ColorVert& b, const ColorVert& c)
+    {
+        const float data[] = { a.x, a.y, a.r, a.g, a.b, a.a,
+                               b.x, b.y, b.r, b.g, b.b, b.a,
+                               c.x, c.y, c.r, c.g, c.b, c.a };
+        v.insert (v.end(), std::begin (data), std::end (data));
+    }
+
+    // Sutherland-Hodgman clip of a per-vertex colored triangle against clip rect.
     inline void appendClippedTri (std::vector<float>& v,
                                   const ColorVert& a,
                                   const ColorVert& b,
@@ -182,9 +183,7 @@ namespace y2k::lab
         if (a.x >= minX && a.x <= maxX && b.x >= minX && b.x <= maxX && c.x >= minX && c.x <= maxX
             && a.y >= minY && a.y <= maxY && b.y >= minY && b.y <= maxY && c.y >= minY && c.y <= maxY)
         {
-            pushVertexRgba (v, a.x, a.y, a.r, a.g, a.b, a.a);
-            pushVertexRgba (v, b.x, b.y, b.r, b.g, b.b, b.a);
-            pushVertexRgba (v, c.x, c.y, c.r, c.g, c.b, c.a);
+            pushTriangle (v, a, b, c);
             return;
         }
 
@@ -248,9 +247,7 @@ namespace y2k::lab
 
         for (int i = 1; i + 1 < count; ++i)
         {
-            pushVertexRgba (v, bufA[0].x,   bufA[0].y,   bufA[0].r,   bufA[0].g,   bufA[0].b,   bufA[0].a);
-            pushVertexRgba (v, bufA[i].x,   bufA[i].y,   bufA[i].r,   bufA[i].g,   bufA[i].b,   bufA[i].a);
-            pushVertexRgba (v, bufA[i+1].x, bufA[i+1].y, bufA[i+1].r, bufA[i+1].g, bufA[i+1].b, bufA[i+1].a);
+            pushTriangle (v, bufA[0], bufA[i], bufA[i + 1]);
         }
     }
 
@@ -340,9 +337,9 @@ namespace y2k::lab
             const float s1 = (i + 1 == segs) ? 0.0f : (s0 * dCos + c0 * dSin);
             if (fullyInside)
             {
-                pushVertexRgba (v, cx, cy, cr, cg, cb, ca);
-                pushVertexRgba (v, cx + c0 * radius, cy + s0 * radius, cr, cg, cb, ca);
-                pushVertexRgba (v, cx + c1 * radius, cy + s1 * radius, cr, cg, cb, ca);
+                pushTriangle (v, { cx, cy, cr, cg, cb, ca },
+                                 { cx + c0 * radius, cy + s0 * radius, cr, cg, cb, ca },
+                                 { cx + c1 * radius, cy + s1 * radius, cr, cg, cb, ca });
             }
             else
             {
@@ -389,12 +386,12 @@ namespace y2k::lab
             const float ix1 = cx + c1 * rInner, iy1 = cy + s1 * rInner;
             if (fullyInside)
             {
-                pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
-                pushVertexRgba (v, ox0, oy0, or_, og, ob, oa);
-                pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
-                pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
-                pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
-                pushVertexRgba (v, ix1, iy1, ir, ig, ib, ia);
+                pushTriangle (v, { ix0, iy0, ir, ig, ib, ia },
+                                 { ox0, oy0, or_, og, ob, oa },
+                                 { ox1, oy1, or_, og, ob, oa });
+                pushTriangle (v, { ix0, iy0, ir, ig, ib, ia },
+                                 { ox1, oy1, or_, og, ob, oa },
+                                 { ix1, iy1, ir, ig, ib, ia });
             }
             else
             {
@@ -436,12 +433,12 @@ namespace y2k::lab
         {
             const float ir = colInner.getFloatRed(), ig = colInner.getFloatGreen(), ib = colInner.getFloatBlue(), ia = colInner.getFloatAlpha();
             const float or_ = colOuter.getFloatRed(), og = colOuter.getFloatGreen(), ob = colOuter.getFloatBlue(), oa = colOuter.getFloatAlpha();
-            pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
-            pushVertexRgba (v, ox0, oy0, or_, og, ob, oa);
-            pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
-            pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
-            pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
-            pushVertexRgba (v, ix1, iy1, ir, ig, ib, ia);
+            pushTriangle (v, { ix0, iy0, ir, ig, ib, ia },
+                             { ox0, oy0, or_, og, ob, oa },
+                             { ox1, oy1, or_, og, ob, oa });
+            pushTriangle (v, { ix0, iy0, ir, ig, ib, ia },
+                             { ox1, oy1, or_, og, ob, oa },
+                             { ix1, iy1, ir, ig, ib, ia });
         }
         else
         {
@@ -683,6 +680,33 @@ namespace y2k::lab
             g.fillRect (contentBounds);
         }
     }
+
+    // JUCE's software fillEllipse builds a temporary Path per call. Retain its
+    // storage across a scatter pass, still rasterising and compositing every
+    // point separately. Native Direct2D/CoreGraphics ellipses stay native.
+    class ScatterDots
+    {
+    public:
+        explicit ScatterDots (juce::Graphics& g)
+            : context (g.getInternalContext()),
+              software (dynamic_cast<juce::LowLevelGraphicsSoftwareRenderer*> (&context) != nullptr) {}
+
+        void fill (float x, float y, float w, float h)
+        {
+            const juce::Rectangle<float> bounds { x, y, w, h };
+            if (! software)
+                return context.fillEllipse (bounds);
+
+            path.clear();
+            path.addEllipse (bounds);
+            context.fillPath (path, {});
+        }
+
+    private:
+        juce::LowLevelGraphicsContext& context;
+        const bool software;
+        juce::Path path;
+    };
 
     inline void paintVertexStreamCpu (juce::Graphics& g,
                                       const GlDirectModuleBase::VertexStream& stream,

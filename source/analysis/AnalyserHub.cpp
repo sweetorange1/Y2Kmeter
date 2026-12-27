@@ -2617,8 +2617,12 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
     const bool wantDynamics = refCounts[static_cast<size_t> (Kind::Dynamics    )].load (std::memory_order_relaxed) > 0;
     const bool wantMusic    = refCounts[static_cast<size_t> (Kind::MusicAnalysis)].load (std::memory_order_relaxed) > 0;
 
-    if (wantOsc)      pushSamplesToOscilloscope (left, right, numSamples, allFinite);
-    if (wantSpec)     pushSamplesToSpectrum     (left, right, numSamples, allFinite && allSpecBounded);
+    // The RMS pass checks both inputs only for distinct stereo. A mono call
+    // with two distinct pointers must still sanitise the uninspected channel.
+    const bool knownFinite = allFinite && (numChannels >= 2 || right == left);
+    const bool knownClean  = knownFinite && allSpecBounded;
+    if (wantOsc)      pushSamplesToOscilloscope (left, right, numSamples, knownFinite);
+    if (wantSpec)     pushSamplesToSpectrum     (left, right, numSamples, knownClean);
 
     if (wantLoud)
     {
@@ -2627,7 +2631,7 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
                                      y2k::perf::Partition::audioAnalysis,
                                      y2k::perf::ThreadRole::audio);
 #endif
-        loudnessMeter.pushStereo (left, right, numSamples, numChannels);
+        loudnessMeter.pushStereoImpl (left, right, numSamples, numChannels, knownClean);
     }
 
     if (wantPhase)
@@ -2637,7 +2641,7 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
                                      y2k::perf::Partition::audioAnalysis,
                                      y2k::perf::ThreadRole::audio);
 #endif
-        phaseCorrelator.pushStereo(left, right, numSamples);
+        phaseCorrelator.pushStereoImpl (left, right, numSamples, knownClean);
     }
 
     if (wantDynamics)
@@ -2647,7 +2651,7 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
                                      y2k::perf::Partition::audioAnalysis,
                                      y2k::perf::ThreadRole::audio);
 #endif
-        dynamicsMeter.pushStereo (left, right, numSamples);
+        dynamicsMeter.pushStereoImpl (left, right, numSamples, knownClean);
     }
 
     if (wantMusic)

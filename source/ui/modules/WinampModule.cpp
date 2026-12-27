@@ -977,20 +977,9 @@ int WinampModule::findSystemFollowPlaylistIndex() const noexcept
 const y2k::media::SystemMediaSnapshot& WinampModule::getCachedSystemMediaSnapshot() const
 {
     auto& svc = y2k::media::SystemMediaService::getInstance();
-    if (svc.isMockOverrideEnabled())
-    {
-        cachedSysMediaSnap_    = svc.getSnapshot();
-        cachedSysMediaSerial_  = 0;
-        hasCachedSysMediaSnap_ = false;
-        return cachedSysMediaSnap_;
-    }
-    if (! hasCachedSysMediaSnap_)
-    {
-        cachedSysMediaSnap_    = svc.getSnapshot();
-        cachedSysMediaSerial_  = svc.getSerial();
-        hasCachedSysMediaSnap_ = true;
-        return cachedSysMediaSnap_;
-    }
+    // Serial zero denotes the default empty snapshot. Live updates, mock
+    // updates and clearing the mock all publish a serial under the same lock.
+    // Never read the contents and their serial in separate transactions.
     svc.getSnapshotIfChanged (cachedSysMediaSerial_, cachedSysMediaSnap_);
     return cachedSysMediaSnap_;
 }
@@ -1858,7 +1847,7 @@ void WinampModule::updateTimerCadence()
     bool sysPlaying         = false;
     if (followSys)
     {
-        const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        const auto& snap = getCachedSystemMediaSnapshot();
         sysPlaying = snap.active && snap.playing;
     }
     const bool coverVisible = dockLayout_.isDeckVisible (DeckId::cover) && ! dockLayout_.isDeckShaded (DeckId::cover);

@@ -876,8 +876,25 @@ namespace PinkXP::Liquid
             origin = pos;
             transmitted = showThrough;
             waterfallCached = waterfall;
-            top = makeStrip (m, width, cap, radius, depth, pos, false, waterfall, showThrough);
-            if (sample != 1.f) top = top.rescaled (topW, topH, Graphics::mediumResamplingQuality);
+            const auto strip = makeStrip (m, width, cap, radius, depth, pos, false, waterfall, showThrough);
+            if (strip.getWidth() == topW && strip.getHeight() == topH)
+                top = strip;
+            else if (strip.isValid())
+            {
+                // Moving the glass changes its illumination without changing its size.
+                // Keep JUCE's resampling transform and clear alpha before reusing the target.
+                if (top.getWidth() == topW && top.getHeight() == topH && top.getReferenceCount() == 1)
+                    top.clear (top.getBounds());
+                else
+                    top = Image (Image::ARGB, topW, topH, true, SoftwareImageType {});
+
+                Graphics scaled (top);
+                scaled.setImageResamplingQuality (Graphics::mediumResamplingQuality);
+                scaled.drawImageTransformed (strip, AffineTransform::scale ((float) topW / (float) strip.getWidth(),
+                                                                            (float) topH / (float) strip.getHeight()));
+            }
+            else
+                top = {};
             bottom = makeStrip (m, width, lowerRadius, lowerRadius, baseH,
                                 pos.translated (0, height - lowerRadius), true, waterfall, false);
         }

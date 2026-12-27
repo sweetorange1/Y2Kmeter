@@ -110,7 +110,7 @@ Usage:
   ./build_macos_installer.sh [options]
 
 Options:
-  --version VER     Override version (default: parsed from CMakeLists.txt).
+  --version VER     Override the installer version only. Bundles must match CMakeLists.txt.
   --build-dir DIR   Build directory to take artifacts from
                     (default: ./cmake-build-release, the CLion Release dir).
                     e.g. --build-dir build  (CLI cmake build)
@@ -232,14 +232,12 @@ parse_version() {
   printf '%s' "${v}"
 }
 
-if [[ -z "${VERSION}" ]]; then
-  VERSION="$(parse_version)"
-fi
-
-if [[ -z "${VERSION}" ]]; then
-  echo "[ERROR] Could not resolve VERSION from CMakeLists.txt. Use --version x.y.z" >&2
+PROJECT_VERSION="$(parse_version)"
+if [[ -z "${PROJECT_VERSION}" ]]; then
+  echo "[ERROR] Could not resolve VERSION from CMakeLists.txt." >&2
   exit 1
 fi
+VERSION="${VERSION:-${PROJECT_VERSION}}"
 
 PKG_NAME="${PRODUCT_NAME}-${VERSION}-macOS.pkg"
 PKG_PATH="${DIST_DIR}/${PKG_NAME}"
@@ -291,12 +289,32 @@ else
   log "  - Milkdrop plug-in: skipped (--skip-milkdrop)"
 fi
 
-# ---- 双架构校验：任一产物缺少 arm64 或 x86_64 就告警 ------------------------
+# Check all selected bundles before replacing any previous installer. A common
+# failure after a version bump is to rebuild only Standalone in the IDE.
 ARCH_TEXT=""
 UNIVERSAL_OK=1
 verify_universal() {
-  local archs
-  archs="$(bundle_archs "$1")"
+  local bundle="$1" version archs arch
+  local lib="${bundle}/Contents/Frameworks/libprojectM-4.dylib"
+  version="$(plutil -extract CFBundleShortVersionString raw -o - "${bundle}/Contents/Info.plist")" || {
+    echo "[ERROR] Could not read the bundle version in ${bundle}" >&2
+    exit 1
+  }
+  if [[ "${version}" != "${PROJECT_VERSION}" ]]; then
+    echo "[ERROR] ${bundle} contains ${version}, expected ${PROJECT_VERSION}. Rebuild Y2Kmeter_All in Release." >&2
+    exit 1
+  fi
+  archs="$(bundle_archs "${bundle}")"
+  if [[ -z "${archs}" || "${archs}" == unknown ]]; then
+    echo "[ERROR] Missing or invalid binary in ${bundle}" >&2
+    exit 1
+  fi
+  for arch in ${archs}; do
+    if ! /usr/bin/lipo "${lib}" -verify_arch "${arch}"; then
+      echo "[ERROR] Missing projectM runtime for ${arch} in ${bundle}" >&2
+      exit 1
+    fi
+  done
   [[ -n "${ARCH_TEXT}" ]] || ARCH_TEXT="${archs}"
   if [[ "${archs}" != *arm64* || "${archs}" != *x86_64* ]]; then
     log "[WARN] Not a universal binary: $1 -> ${archs}"

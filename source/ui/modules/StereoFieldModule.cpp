@@ -1502,6 +1502,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
             continue;
         }
 
+        y2k::lab::ScatterDots dots (tg);
         // 平滑风格（Modern / Chrome / Glass / Neon）：圆形散点（与 GL 同构）
         if (usesPerPointColour())
         {
@@ -1512,17 +1513,17 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                 if ((userGlow || skinNeon) && ! greenScreen)
                 {
                     tg.setColour (coreCol.withMultipliedAlpha (haloAlphaScale));
-                    tg.fillEllipse (p.x - haloR, p.y - haloR, haloR * 2.0f, haloR * 2.0f);
+                    dots.fill (p.x - haloR, p.y - haloR, haloR * 2.0f, haloR * 2.0f);
                 }
                 else if (skinGlass)
                 {
                     const float gh = hs * 1.45f + 0.4f;
                     tg.setColour (coreCol.withMultipliedAlpha (0.16f));
-                    tg.fillEllipse (p.x - gh, p.y - gh, gh * 2.0f, gh * 2.0f);
+                    dots.fill (p.x - gh, p.y - gh, gh * 2.0f, gh * 2.0f);
                 }
                 tg.setColour (coreCol);
                 if (ds >= 1.5f)
-                    tg.fillEllipse (p.x - hs, p.y - hs, ds, ds);
+                    dots.fill (p.x - hs, p.y - hs, ds, ds);
                 else
                     tg.fillRect (p.x - hs, p.y - hs, ds, ds);
                 if (chromePin || (skinGlass && ds >= 1.5f))
@@ -1530,13 +1531,13 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                     tg.setColour ((skinGlass ? juce::Colours::white
                                              : PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f))
                                       .withAlpha (coreCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)));
-                    tg.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
                 else if (skinNeon && ds >= 2.0f)
                 {
                     tg.setColour (PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f)
                                          .withAlpha (coreCol.getFloatAlpha() * 0.78f));
-                    tg.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
             }
         }
@@ -1549,20 +1550,20 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
             {
                 tg.setColour (baseCol.withMultipliedAlpha (haloAlphaScale));
                 for (const auto& p : pts)
-                    tg.fillEllipse (p.x - haloR, p.y - haloR, haloR * 2.0f, haloR * 2.0f);
+                    dots.fill (p.x - haloR, p.y - haloR, haloR * 2.0f, haloR * 2.0f);
             }
             else if (skinGlass)
             {
                 const float gh = hs * 1.45f + 0.4f;
                 tg.setColour (baseCol.withMultipliedAlpha (0.16f));
                 for (const auto& p : pts)
-                    tg.fillEllipse (p.x - gh, p.y - gh, gh * 2.0f, gh * 2.0f);
+                    dots.fill (p.x - gh, p.y - gh, gh * 2.0f, gh * 2.0f);
             }
             tg.setColour (baseCol);
             if (ds >= 1.5f)
             {
                 for (const auto& p : pts)
-                    tg.fillEllipse (p.x - hs, p.y - hs, ds, ds);
+                    dots.fill (p.x - hs, p.y - hs, ds, ds);
             }
             else
             {
@@ -1578,14 +1579,14 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                                          : PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f))
                                   .withAlpha (baseCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)));
                 for (const auto& p : pts)
-                    tg.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
             }
             else if (skinNeon && ds >= 2.0f)
             {
                 tg.setColour (PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f)
                                      .withAlpha (baseCol.getFloatAlpha() * 0.78f));
                 for (const auto& p : pts)
-                    tg.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
             }
         }
     }

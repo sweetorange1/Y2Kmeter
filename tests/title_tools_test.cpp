@@ -832,7 +832,7 @@ namespace
             auto* trigger = findControl<juce::Button> (ws, "source-gain");
             if (trigger) trigger->onClick();
             auto* audio = ws.findChildWithID ("source-gain-panel");
-            GlobalSettings settings (ws, false, "3.8.0");
+            GlobalSettings settings (ws, false, JucePlugin_VersionString);
             AppearancePanel appearance (ws);
             auto* a = findControl<TitleBarCloseButton> (ws, "source-gain-close");
             auto* b = findControl<TitleBarCloseButton> (settings, "settings-close");

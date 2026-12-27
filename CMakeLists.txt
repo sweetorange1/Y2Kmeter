@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.8.0 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.9.0 LANGUAGES C CXX)
 
 option(Y2K_INSTALL_PLUGINS "Copy plugins and runtime libraries to system plugin directories" ON)
 option(Y2K_LIVE_VISUAL_PREVIEW "Open a separate standalone profile with the live visuals layout" OFF)
@@ -425,6 +425,13 @@ if (APPLE)
   )
 endif()
 
+# On macOS the finished bundle needs projectM, assets and a signature first.
+# Defer JUCE's copy step so no incomplete plug-in is ever installed.
+set(Y2KM_COPY_AFTER_BUILD ${Y2K_INSTALL_PLUGINS})
+if (APPLE)
+  set(Y2KM_COPY_AFTER_BUILD OFF)
+endif()
+
 juce_add_plugin(
 Y2Kmeter
         PRODUCT_NAME "Y2Kmeter"
@@ -433,7 +440,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.8.0
+        VERSION 3.9.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -451,7 +458,7 @@ Y2Kmeter
         # 已经从下方 target_compile_definitions 中移除。projectM DLL 通过
         # LoadLibrary 动态加载，见 source/ui/modules/ProjectMApi.cpp。
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
+        COPY_PLUGIN_AFTER_BUILD ${Y2KM_COPY_AFTER_BUILD}
         # Used only for user-selected input. System audio uses ScreenCaptureKit
         # and its own usage description on the Standalone target below.
         MICROPHONE_PERMISSION_ENABLED TRUE
@@ -477,7 +484,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.8.0
+        VERSION 3.9.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -489,7 +496,7 @@ Y2Kmeter_milkdrop
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
+        COPY_PLUGIN_AFTER_BUILD ${Y2KM_COPY_AFTER_BUILD}
 )
 
 juce_generate_juce_header(Y2Kmeter_milkdrop)
@@ -1602,6 +1609,15 @@ if (APPLE)
       VERBATIM
     )
 
+    # All five products embed the theme fonts. Keep their notices in each
+    # bundle, including plug-ins distributed independently of Standalone.
+    add_custom_command(TARGET ${tgt} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+              "${Y2KM_SKIN_FONT_DIR}/licenses"
+              "$<TARGET_BUNDLE_DIR:${tgt}>/Contents/Resources/licenses"
+      VERBATIM
+    )
+
     # 5) Sign after resources are sealed. Developer builds of Standalone use
     # the same local identity as PKG builds when it exists in the keychain.
     if (tgt STREQUAL "Y2Kmeter_Standalone")
@@ -1621,27 +1637,6 @@ if (APPLE)
       )
     endif()
 
-    # 6) 重新同步完整 bundle 到系统插件目录（宿主实际加载的是系统目录里的插件）。
-    #    COPY_PLUGIN_AFTER_BUILD 在 juce_add_plugin 内部注册的拷贝命令先于本函数的
-    #    dylib / 预设 / 纹理 POST_BUILD 命令执行，导致系统目录里的 bundle 缺少这些
-    #    运行时资源。这里在资源全部拷贝进构建产物 bundle 之后，再把完整 bundle 重新
-    #    同步到 JUCE 的插件拷贝目录（VST3 → ~/Library/Audio/Plug-Ins/VST3，
-    #    AU → ~/Library/Audio/Plug-Ins/Components），并对同步后的 bundle 重新签名，
-    #    保证宿主加载到资源完整且签名有效的插件。
-    get_target_property(_y2km_copy_dir ${tgt} JUCE_PLUGIN_COPY_DIR)
-    if(_y2km_copy_dir)
-      add_custom_command(TARGET ${tgt} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E remove_directory
-                "${_y2km_copy_dir}/$<TARGET_BUNDLE_DIR_NAME:${tgt}>"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "$<TARGET_BUNDLE_DIR:${tgt}>"
-                "${_y2km_copy_dir}/$<TARGET_BUNDLE_DIR_NAME:${tgt}>"
-        COMMAND /usr/bin/codesign --force --deep --sign - --timestamp=none
-                "${_y2km_copy_dir}/$<TARGET_BUNDLE_DIR_NAME:${tgt}>"
-        COMMENT "Y2Kmeter[${tgt}]: re-sync full bundle (dylib/presets/textures) to system plugin dir"
-        VERBATIM
-      )
-    endif()
   endfunction()
 
   if (TARGET Y2Kmeter_Standalone)
@@ -1665,6 +1660,11 @@ if (APPLE)
   endif()
   if (TARGET Y2Kmeter_milkdrop_AU)
     y2km_deploy_projectm_into_bundle(Y2Kmeter_milkdrop_AU)
+  endif()
+
+  if (Y2K_INSTALL_PLUGINS)
+    juce_enable_copy_plugin_step(Y2Kmeter)
+    juce_enable_copy_plugin_step(Y2Kmeter_milkdrop)
   endif()
 endif()
 

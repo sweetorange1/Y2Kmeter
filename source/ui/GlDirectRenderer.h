@@ -338,6 +338,22 @@ public:
             hostClipPx = outerClip.isEmpty() ? pixels : pixels.getIntersection (outerClip);
             if (hostClipPx.isEmpty()) return;
         }
+        auto snap = mod.getGlSnapshot();
+        if (snap == nullptr)
+        {
+            mod.diagSetVisible (true);
+            return;
+        }
+
+        // A resize can precede the next analyser frame. Restrict the stale
+        // texture and its overlay to this module, preserving any tighter clip.
+        if (! snap->texTargetRect.isEmpty() && ! mod.getLocalBounds().contains (snap->texTargetRect))
+        {
+            const auto area = hostComponent.getLocalArea (&mod, mod.getLocalBounds());
+            const auto pixels = GlLiquidLens::toPixels (area, dpiScale, hostPhysH);
+            hostClipPx = hostClipPx.isEmpty() ? pixels : pixels.getIntersection (hostClipPx);
+            if (hostClipPx.isEmpty()) return;
+        }
         const bool hasHostClip = ! hostClipPx.isEmpty();
         auto applyHostScissor = [&] ()
         {
@@ -367,13 +383,6 @@ public:
                 Y2K_DIAG ("GL", juce::String ("module GL error @ ") + where
                                       + " = 0x" + juce::String::toHexString ((int) e));
         };
-
-        auto snap = mod.getGlSnapshot();
-        if (snap == nullptr)
-        {
-            mod.diagSetVisible (true);
-            return;
-        }
 
         auto& gpu = moduleStates_[mod.glResourceKey];
 
@@ -591,7 +600,8 @@ public:
             const float fboScaleX   = (float) fboW / (float) snap->logicalW;
             const float fboScaleY   = (float) fboH / (float) snap->logicalH;
 
-            if (gpu.glFbo == 0 || gpu.glFboW != fboW || gpu.glFboH != fboH)
+            const bool rebuildFbo = gpu.glFbo == 0 || gpu.glFboW != fboW || gpu.glFboH != fboH;
+            if (rebuildFbo)
             {
                 if (gpu.glFbo != 0)
                 {
@@ -625,38 +635,45 @@ public:
                 gpu.glFboH = fboH;
             }
 
-            Y2K_DIAG_PHASE ("gl:draw module (logical FBO)");
-            glDisable (GL_SCISSOR_TEST);
-            glBindFramebuffer (GL_FRAMEBUFFER, gpu.glFbo);
-            glViewport (0, 0, fboW, fboH);
-            if (isTransparentBackdrop)
+            // The offscreen shader only uses local snapshot geometry and the
+            // physical size above. Reuse those pixels on compositor wakeups.
+            // Host position, clipping, skin effects and blending still run below.
+            if (needUpload || rebuildFbo || gpu.glFboTransparent != isTransparentBackdrop)
             {
-                glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
-                glClear (GL_COLOR_BUFFER_BIT);
-            }
-            glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            ndcUniform_->set (2.0f / (float) fboW, 2.0f / (float) fboH, -1.0f, -1.0f);
-            transformUniform_->set (fboScaleX, -fboScaleY,
-                                    -(float) snap->canvasLocal.getX() * fboScaleX,
-                                    (float) fboH + (float) snap->canvasLocal.getY() * fboScaleY);
-            snapUniform_->set (0.0f);
+                gpu.glFboTransparent = isTransparentBackdrop;
+                Y2K_DIAG_PHASE ("gl:draw module (logical FBO)");
+                glDisable (GL_SCISSOR_TEST);
+                glBindFramebuffer (GL_FRAMEBUFFER, gpu.glFbo);
+                glViewport (0, 0, fboW, fboH);
+                if (isTransparentBackdrop)
+                {
+                    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+                    glClear (GL_COLOR_BUFFER_BIT);
+                }
+                glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                ndcUniform_->set (2.0f / (float) fboW, 2.0f / (float) fboH, -1.0f, -1.0f);
+                transformUniform_->set (fboScaleX, -fboScaleY,
+                                        -(float) snap->canvasLocal.getX() * fboScaleX,
+                                        (float) fboH + (float) snap->canvasLocal.getY() * fboScaleY);
+                snapUniform_->set (0.0f);
 
-            if (needUpload && ! snap->vertices.empty())
-            {
-                glBindBuffer (GL_ARRAY_BUFFER, gpu.glVbo);
-                uploadModuleVbo (gpu, snap->vertices);
+                if (needUpload && ! snap->vertices.empty())
+                {
+                    glBindBuffer (GL_ARRAY_BUFFER, gpu.glVbo);
+                    uploadModuleVbo (gpu, snap->vertices);
+                }
+                if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
+                {
+                    setVertexAttribs();
+                    const int availVerts = (int) (snap->vertices.size() / 6u);
+                    for (const auto& seg : snap->segments)
+                        if (seg.count > 0 && seg.offset >= 0 && seg.offset + seg.count <= availVerts)
+                            glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
+                                          seg.offset, seg.count);
+                    disableVertexAttribs();
+                }
+                diagCheckGl ("logical-draw");
             }
-            if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
-            {
-                setVertexAttribs();
-                const int availVerts = (int) (snap->vertices.size() / 6u);
-                for (const auto& seg : snap->segments)
-                    if (seg.count > 0 && seg.offset >= 0 && seg.offset + seg.count <= availVerts)
-                        glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
-                                      seg.offset, seg.count);
-                disableVertexAttribs();
-            }
-            diagCheckGl ("logical-draw");
 
             const auto cPos = hostComponent.getLocalPoint (&mod, snap->canvasLocal.getPosition());
             const auto cBR  = hostComponent.getLocalPoint (&mod, snap->canvasLocal.getBottomRight());
@@ -923,7 +940,11 @@ public:
 
             if (snap->texW > 0 && snap->texH > 0 && texShader_ != nullptr)
             {
-                const bool needFullUpload = snap->texDirty
+                // texDirty and row patches describe immutable *snapshot* data. A
+                // compositor wakeup may draw the same snapshot many times. The
+                // texture belongs to this module in this context, so a new or
+                // resized texture still needs a full upload even on a redraw.
+                const bool needFullUpload = (needUpload && snap->texDirty)
                                          || gpu.glTex == 0
                                          || gpu.glTexW != snap->texW
                                          || gpu.glTexH != snap->texH;
@@ -991,7 +1012,7 @@ public:
                         mod.glTexUploadedGen.store (snap->texDataGen, std::memory_order_release);
                     }
                 }
-                else if (! needFullUpload && ! snap->texRowPatches.empty()
+                else if (needUpload && ! needFullUpload && ! snap->texRowPatches.empty()
                          && gpu.glTex != 0 && gpu.glTexW == snap->texW && gpu.glTexH == snap->texH)
                 {
                     Y2K_DIAG_PHASE ("gl:TexSubImage2D (module incremental patch)");
@@ -1220,6 +1241,7 @@ private:
         size_t       glVboCapBytes = 0;
         int          glVboLowUsageFrames = 0;
         unsigned     glFbo = 0, glFboTex = 0;
+        bool         glFboTransparent = false;
         int          glFboW = 0, glFboH = 0;
         unsigned     glTex = 0;
         int          glTexW = 0, glTexH = 0;

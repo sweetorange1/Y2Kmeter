@@ -173,6 +173,8 @@ void LoudnessMeter::reset()
     momentaryHistCount = 0;
     momentaryHistWrite = 0;
     momentarySlideSumL = momentarySlideSumR = 0.0;
+    momentaryPrefixL = momentaryPrefixR = 0.0;
+    rmsPrefixL = rmsPrefixR = 0.0;
 
     energy100Count = 0;
     energy100Write = 0;
@@ -210,6 +212,11 @@ void LoudnessMeter::reset()
 // ==========================================================
 void LoudnessMeter::pushStereo(const float* left, const float* right, int numSamples, int numChannels)
 {
+    pushStereoImpl (left, right, numSamples, numChannels, false);
+}
+
+void LoudnessMeter::pushStereoImpl(const float* left, const float* right, int numSamples, int numChannels, bool knownClean)
+{
     if (left == nullptr || right == nullptr || numSamples <= 0)
         return;
 
@@ -230,6 +237,8 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
     if (! std::isfinite (tpL.peak) || tpL.peak < 0.0f) tpL.peak = 0.0f;
     if (! std::isfinite (tpR.peak) || tpR.peak < 0.0f) tpR.peak = 0.0f;
 
+    double momL = momentaryPrefixL, momR = momentaryPrefixR;
+    double rmsL = rmsPrefixL, rmsR = rmsPrefixR;
     const float invMaxL1 = 1.0f / tpMaxPhaseL1Gain;
 
 #if defined(Y2K_LOUDNESS_SSE2)
@@ -302,8 +311,8 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
     {
         const float rawL = left[i];
         const float rawR = right[i];
-        const float fl   = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
-        const float fr   = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
+        const float fl   = y2k::analysis::detail::meterInput (rawL, knownClean);
+        const float fr   = y2k::analysis::detail::meterInput (rawR, knownClean);
         const double l   = (double) fl;
         const double r   = (double) fr;
 
@@ -336,18 +345,14 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
             momentarySlideSumL += kl2 - oldL2;
             momentarySlideSumR += kr2 - oldR2;
         }
+        momL += kl2;
+        momR += kr2;
         if (++momentaryHistWrite >= momWin)
         {
             momentaryHistWrite = 0;
-            // 每 400ms 环回精确重算一次滑动和，彻底消除 +36 dB 高增益脉冲后的浮点尾差残留
-            double exactL = 0.0, exactR = 0.0;
-            for (int j = 0; j < momentaryHistCount; ++j)
-            {
-                exactL += momentaryHistL[(size_t) j];
-                exactR += momentaryHistR[(size_t) j];
-            }
-            momentarySlideSumL = exactL;
-            momentarySlideSumR = exactR;
+            momentarySlideSumL = momL;
+            momentarySlideSumR = momR;
+            momL = momR = 0.0;
         }
         if (! std::isfinite (momentarySlideSumL) || momentarySlideSumL < 0.0) momentarySlideSumL = 0.0;
         if (! std::isfinite (momentarySlideSumR) || momentarySlideSumR < 0.0) momentarySlideSumR = 0.0;
@@ -373,17 +378,14 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
                 rmsSumL += rl2 - oldL2;
                 rmsSumR += rr2 - oldR2;
             }
+            rmsL += rl2;
+            rmsR += rr2;
             if (++rmsHistWrite >= rmsWin)
             {
                 rmsHistWrite = 0;
-                double exactL = 0.0, exactR = 0.0;
-                for (int j = 0; j < rmsHistCount; ++j)
-                {
-                    exactL += rmsHistL[(size_t) j];
-                    exactR += rmsHistR[(size_t) j];
-                }
-                rmsSumL = exactL;
-                rmsSumR = exactR;
+                rmsSumL = rmsL;
+                rmsSumR = rmsR;
+                rmsL = rmsR = 0.0;
             }
             if (! std::isfinite (rmsSumL) || rmsSumL < 0.0) rmsSumL = 0.0;
             if (! std::isfinite (rmsSumR) || rmsSumR < 0.0) rmsSumR = 0.0;
@@ -448,6 +450,10 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         }
     }
 
+    momentaryPrefixL = momL;
+    momentaryPrefixR = momR;
+    rmsPrefixL = rmsL;
+    rmsPrefixR = rmsR;
     filterL.sanitizeEndOfBlock();
     filterR.sanitizeEndOfBlock();
 
@@ -463,8 +469,8 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
                 if (silenceSamples >= sampleRate * silenceResetSeconds)
                 {
                     // 精确重算滑动能量和，避免长时间静音后浮点残差导致幽灵读数
-                    double exactMomL = 0.0, exactMomR = 0.0;
-                    for (int j = 0; j < momentaryHistCount; ++j)
+                    double exactMomL = momL, exactMomR = momR;
+                    for (int j = momentaryHistWrite; j < momentaryHistCount; ++j)
                     {
                         exactMomL += momentaryHistL[(size_t) j];
                         exactMomR += momentaryHistR[(size_t) j];

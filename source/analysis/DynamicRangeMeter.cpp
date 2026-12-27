@@ -202,6 +202,11 @@ void DynamicRangeMeter::finishBlock()
 
 void DynamicRangeMeter::pushStereo(const float* left, const float* right, int numSamples)
 {
+    pushStereoImpl (left, right, numSamples, false);
+}
+
+void DynamicRangeMeter::pushStereoImpl(const float* left, const float* right, int numSamples, bool knownClean)
+{
     if (left == nullptr || right == nullptr || numSamples <= 0 || blockSize <= 0)
         return;
 
@@ -223,8 +228,8 @@ void DynamicRangeMeter::pushStereo(const float* left, const float* right, int nu
         {
             const float rawL = pL[k];
             const float rawR = pR[k];
-            const float L = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
-            const float R = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
+            const float L = y2k::analysis::detail::meterInput (rawL, knownClean);
+            const float R = y2k::analysis::detail::meterInput (rawR, knownClean);
             const float absL = std::abs (L);
             const float absR = std::abs (R);
 

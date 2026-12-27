@@ -736,7 +736,6 @@ private:
     double            coverLastRepaintSec_ = 0.0;
     uint64_t          lastSysMediaSig_     = 0;
     mutable uint32_t  cachedSysMediaSerial_ = 0;
-    mutable bool      hasCachedSysMediaSnap_ = false;
     mutable y2k::media::SystemMediaSnapshot cachedSysMediaSnap_ {};
     juce::String      cachedLocalArtworkPath_;
     juce::Image       cachedLocalArtwork_;

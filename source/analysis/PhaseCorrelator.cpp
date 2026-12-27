@@ -32,6 +32,11 @@ void PhaseCorrelator::reset()
 
 void PhaseCorrelator::pushStereo(const float* left, const float* right, int numSamples)
 {
+    pushStereoImpl (left, right, numSamples, false);
+}
+
+void PhaseCorrelator::pushStereoImpl(const float* left, const float* right, int numSamples, bool knownClean)
+{
     if (left == nullptr || right == nullptr || numSamples <= 0)
         return;
 
@@ -57,8 +62,8 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
     {
         const float rawL = left[i];
         const float rawR = right[i];
-        const double L = std::isfinite (rawL) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0;
-        const double R = std::isfinite (rawR) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0;
+        const double L = y2k::analysis::detail::meterInput (rawL, knownClean);
+        const double R = y2k::analysis::detail::meterInput (rawR, knownClean);
 
         const __m128d inLR = _mm_setr_pd (L, R);
         const __m128d inMS = _mm_mul_pd (_mm_setr_pd (L + R, L - R), vHalf);
@@ -80,8 +85,8 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
     {
         const float rawL = left[i];
         const float rawR = right[i];
-        const double L = std::isfinite (rawL) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0;
-        const double R = std::isfinite (rawR) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0;
+        const double L = y2k::analysis::detail::meterInput (rawL, knownClean);
+        const double R = y2k::analysis::detail::meterInput (rawR, knownClean);
         const double M = (L + R) * 0.5;
         const double S = (L - R) * 0.5;
 

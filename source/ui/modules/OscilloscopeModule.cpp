@@ -2764,6 +2764,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
     const float pinR        = juce::jmax (0.42f, hs * 0.42f);
     const float pinOff      = hs * 0.18f;
 
+    y2k::lab::ScatterDots dots (g);
     auto paintCloud = [&] (const std::vector<XYPoint>& points, int filterLayer, juce::Colour baseCol)
     {
         const auto mainCol = baseCol.withAlpha (dotAlpha);
@@ -2826,7 +2827,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
-                g.fillEllipse (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
+                dots.fill (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
             }
         }
         else if (glassDot)
@@ -2836,7 +2837,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
-                g.fillEllipse (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
+                dots.fill (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
             }
         }
 
@@ -2846,7 +2847,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
-                g.fillEllipse (p.x - hs, p.y - hs, ds, ds);
+                dots.fill (p.x - hs, p.y - hs, ds, ds);
             }
         }
         else
@@ -2873,7 +2874,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
-                g.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
+                dots.fill (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
             }
         }
         else if (neonHalo && ds >= 2.0f)
@@ -2882,7 +2883,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
-                g.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
+                dots.fill (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
             }
         }
     };
@@ -2924,17 +2925,17 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
                 {
                     const float hr = hs * 2.15f + 0.9f;
                     g.setColour (p.col.withAlpha (dotAlpha * 0.26f * tokens.glowIntensity));
-                    g.fillEllipse (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
+                    dots.fill (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
                 }
                 else if (glassDot)
                 {
                     const float hr = hs * 1.45f + 0.4f;
                     g.setColour (p.col.withAlpha (dotAlpha * 0.16f));
-                    g.fillEllipse (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
+                    dots.fill (p.x - hr, p.y - hr, hr * 2.0f, hr * 2.0f);
                 }
                 g.setColour (mainCol);
                 if (ds >= 2.0f)
-                    g.fillEllipse (p.x - hs, p.y - hs, ds, ds);
+                    dots.fill (p.x - hs, p.y - hs, ds, ds);
                 else
                     g.fillRect (p.x - hs, p.y - hs, ds, ds);
 
@@ -2943,12 +2944,12 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
                     g.setColour ((glassDot ? juce::Colours::white
                                            : PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f))
                                      .withAlpha (dotAlpha * (glassDot ? 0.62f : 0.82f)));
-                    g.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
                 else if (neonHalo && ds >= 2.0f)
                 {
                     g.setColour (PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f).withAlpha (dotAlpha * 0.78f));
-                    g.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
+                    dots.fill (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
             }
         }
