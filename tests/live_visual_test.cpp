@@ -496,12 +496,14 @@ int main (int argc, char** argv)
                 panels[0]->setParamValue ("lcShape", shapes[scene]);
                 panels[0]->setParamValue ("lcMaterial", materials[scene]);
             }
-            if (j == 347 || j == 368) hand.press();
-            if (j == 348 || j == 394) hand.release();
-            if (j >= 369 && j < 394)
+            // Keep the entire drag within one scene. A shape selection
+            // deliberately releases the active pointer before drawing the new body.
+            if (j == 347 || j == 380) hand.press();
+            if (j == 348 || j == 405) hand.release();
+            if (j >= 381 && j < 405)
             {
-                const float f = (j-368)/25.f;
-                hand.move (143.f*f, -61.f*std::sin (f*2.3f));
+                const float f = std::min (1.f, (j-380)/19.f);
+                hand.move (173.f*f, -96.f*std::sin (f*1.65f));
             }
             for (int i = 0; i < 2; ++i)
             {
@@ -509,7 +511,7 @@ int main (int argc, char** argv)
                 else src.push (800, 0, 0, 0);
             }
             auto im = atlas();
-            if (j >= 347 && j <= 394)
+            if ((j >= 347 && j < 355) || (j >= 380 && j <= 405))
             {
                 juce::Graphics g (im);
                 juce::Path cursor;
@@ -524,7 +526,7 @@ int main (int argc, char** argv)
                 cursor.closeSubPath();
                 g.setColour (juce::Colours::black);
                 g.strokePath (cursor, juce::PathStrokeType (2.5f));
-                g.setColour ((j==347 || j>=368) ? juce::Colour (0xff89fdef) : juce::Colours::white);
+                g.setColour ((j==347 || j>=380) ? juce::Colour (0xff89fdef) : juce::Colours::white);
                 g.fillPath (cursor);
             }
             saveImage (frames.getChildFile (juce::String (j).paddedLeft ('0', 3) + ".png"), im);
