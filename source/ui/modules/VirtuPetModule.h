@@ -634,7 +634,7 @@ private:
     static void drawPixelPoop (juce::Graphics& g, int cx, int bottomY, int pixelScale, bool steamPhaseB);
     static void drawPixelCapsule (juce::Graphics& g, int leftX, int topY, int pixelScale);
     static void drawBeatCatchVinyl (juce::Graphics& g, int cx, int cy, int pixelScale, int animTick, bool isCassette);
-    static void drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick);
+    void drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick) const;
 
     enum class PlayWallEdge : int
     {
@@ -673,7 +673,7 @@ private:
     int  tryGrantFeedBondPoints (int requestedPoints, bool& outHitDailyCap) noexcept;
     void stepCompanionBondTime (double dtSec, bool musicActive);
     static void drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY, int pixelScale = 1, float activeDpi = 1.0f);
-    static void drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale = 1);
+    void drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale = 1) const;
     void spawnBeatSparkParticles (float centerX, float footY, int count, bool includeNotes);
     void spawnLandingDustParticles (float centerX, float footY, int count, bool includeStars);
     void spawnClipAlertParticles (float centerX, float topY);

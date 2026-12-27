@@ -450,8 +450,16 @@ namespace
         };
         drawButton ("Source and gain", 112);
         drawButton ("Presets", 76);
+        drawButton ("FFT", 56);
+        g.setColour (PinkXP::readableInkOn (PinkXP::face));
+        g.setFont (PinkXP::instrumentFont (17.f));
+        g.drawFittedText ("-13.7 dB", x, 8, 88, 24, juce::Justification::centred, 1);
+        x += 94;
         g.setOrigin (x, 6);
         const int width = sheet.getWidth() - x - 12;
+        // Native menus own their entire paint clip and may call fillAll().
+        // Match that clip here so one menu cannot erase the preceding samples.
+        g.reduceClipRegion (0, 0, width, 28);
         look.drawPopupMenuBackground (g, width, 28);
         look.drawPopupMenuItem (g, { 2, 2, width - 4, 24 }, false, true, false, false, true,
                                 "Add Module", {}, nullptr, nullptr);
@@ -490,19 +498,19 @@ namespace
                 { Skin::glass, 0, "Y2KMeterRound", "Y2KMeterRound", "Nunito" },
                 { Skin::neon, 0, "Y2KMeterTech", "Y2KMeterTech", "Orbitron" },
                 { Skin::crt, 0, pixel, pixel, "VT323" },
-                { Skin::blueberryMD, 0, pixel, pixel, "Audiowide" },
+                { Skin::blueberryMD, 0, "Y2KMeterCondensed", "Y2KMeterCondensed", "Audiowide" },
                 { Skin::midnightVCD, 0, pixel, pixel, "VT323" },
-                { Skin::dolphinDeck, 0, pixel, pixel, "Audiowide" },
-                { Skin::purikura, 0, pixel, pixel, "Nunito" },
-                { Skin::basementRave, 0, pixel, pixel, "Barlow" },
+                { Skin::dolphinDeck, 0, "Y2KMeterTech", "Y2KMeterTech", "Orbitron" },
+                { Skin::purikura, 0, "Y2KMeterRound", "Y2KMeterRound", "Y2KMeterRound" },
+                { Skin::basementRave, 0, "Y2KMeterCondensed", "Y2KMeterCondensed", "Barlow" },
                 { Skin::flipPhone, 0, pixel, pixel, "Silkscreen" },
-                { Skin::airPop, 0, pixel, pixel, "Audiowide" },
-                { Skin::miniDV, 0, pixel, pixel, "VT323" },
-                { Skin::redline, 0, pixel, pixel, "Audiowide" }
+                { Skin::airPop, 0, "Y2KMeterRound", "Y2KMeterRound", "Audiowide" },
+                { Skin::miniDV, 0, "Y2KMeterCondensed", "Y2KMeterCondensed", "Inter" },
+                { Skin::redline, 0, "Y2KMeterTech", "Y2KMeterTech", "Exo 2" }
             };
             juce::Image sheet;
             if (output != juce::File {})
-                sheet = juce::Image (juce::Image::ARGB, 566, 560, true, juce::SoftwareImageType {});
+                sheet = juce::Image (juce::Image::ARGB, 722, 560, true, juce::SoftwareImageType {});
             int row = 0;
             for (const auto& s : styles)
             {
@@ -532,15 +540,30 @@ namespace
                 PinkXP::setUiScale (1.f);
                 check (ok, label + " caption / button / menu at 75, 100, 130%: " + name (title (mixed))
                            + " / " + name (button (presets)) + " / " + name (menu (add)));
-                if (s.latin.isNotEmpty())
+                if (s.latin.isNotEmpty() && ! PinkXP::isMillenniumSkin (s.skin))
                     check (name (title ("FFT")).contains (s.latin)
                            && ! name (button ("FFT")).startsWith ("Y2KMeter")
                            && ! name (menu ("FFT")).startsWith ("Y2KMeter"), label + " preserves Latin labels");
+                if (PinkXP::isMillenniumSkin (s.skin))
+                {
+                    const auto meter = PinkXP::instrumentFont (13.f);
+                    check (name (title ("FFT")).contains (s.latin) && name (button ("FFT")).contains (s.latin)
+                           && name (menu ("BPM")).contains (s.latin)
+                           && name (meter).contains (s.latin) && meter.getHeight() == 13.f,
+                           label + " instrument labels, controls and fixed-height readings share the Latin face");
+                    const auto before = name (title (mixed));
+                    PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+                    check (name (title (mixed)) == before && name (PinkXP::instrumentFont (13.f)) == name (meter),
+                           label + " manual palette keeps both typefaces");
+                }
                 if (s.control.startsWith ("Y2KMeter"))
                 {
                     const auto localized = juce::String::fromUTF8 ("佈局與頻譜 / 尝试回溯");
                     check (name (button (localized)) == s.control && name (menu (localized)) == s.control,
                            label + " covers Chinese controls including traditional variants");
+                    const auto additions = juce::String::fromUTF8 ("涩澀豚蜂窝碳膜陶瓷滴岛島鏤镂牆");
+                    check (name (title (additions)) == s.caption && name (menu (additions)) == s.control,
+                           label + " keeps new speaker materials and theme names in the display subset");
                     const auto rare = mixed + juce::String::charToString (0x9f98);
                     check (name (title (rare)).contains (noto) && name (button (rare)).contains (noto)
                            && name (menu (rare)).contains (noto) && name (title (mixed)) == s.caption
@@ -550,11 +573,24 @@ namespace
             }
             if (sheet.isValid())
             {
-                check (row == 14, "Fourteen Chinese control samples");
+                bool distinctRows = true;
+                const auto first = sheet.getClippedImage ({ 12, 9, 196, 22 });
+                for (int i = 1; i < row; ++i)
+                    distinctRows &= different (first, sheet.getClippedImage ({ 12, i * 40 + 9, 196, 22 }));
+                check (row == 14 && distinctRows, "Fourteen Chinese control samples retain their own title bars");
                 saveImage (sheet, "40-chinese-controls-" + juce::String (language) + ".png");
             }
             // The selected body typeface stays the same across these three.
             // The cached button texture still needs to follow the display face.
+            selectStyle (Skin::airPop, 0);
+            PinkXP::restoreSkin (Skin::miniDV, 0, 0);
+            check (! PinkXP::activeTypefaceStale() && name (button (presets)) == "Y2KMeterCondensed"
+                   && name (title ("FFT")).contains ("Inter"),
+                   "Mini DV replaces Air Pop display faces while keeping the Chinese body");
+            PinkXP::restoreSkin (Skin::redline, 0, 0);
+            check (name (button (presets)) == "Y2KMeterTech"
+                   && name (PinkXP::instrumentFont (13.f)).contains ("Exo 2"),
+                   "Redline replaces Mini DV instrument and Chinese faces in a live preview");
             selectStyle (Skin::glass, 0);
             const auto gen = PinkXP::getFontGeneration();
             PinkXP::restoreSkin (Skin::neon, 0, 0);
@@ -662,9 +698,9 @@ namespace
     void checkMillenniumSymbols()
     {
         using namespace PinkXP::Millennium;
-        constexpr int nGlyphs = int (Glyph::expand) + 1, nModules = int (ModuleType::trackCard);
+        constexpr int nGlyphs = int (Glyph::expand) + 1, nModules = int (ModuleType::stereoSpeakers);
         constexpr int keyCount = int (Glyph::view) + 1;
-        juce::Image contact (juce::Image::RGB, nGlyphs * 26, 9 * 58, true, juce::SoftwareImageType {});
+        juce::Image contact (juce::Image::RGB, juce::jmax (nGlyphs, nModules) * 26, 9 * 58, true, juce::SoftwareImageType {});
         juce::Graphics proof (contact);
         int row = 0;
         for (int size : { 12, 16, 21 })

@@ -88,6 +88,9 @@ juce::String moduleTypeNameById(int id)
         case 27: return "harmonicRoll";
         case 28: return "visualStage";
         case 29: return "winampPlayer";
+        case 30: return "trackCard";
+        case 31: return "liquidChrome";
+        case 32: return "stereoSpeakers";
         default: return juce::String("unknown(") + juce::String(id) + ")";
     }
 }

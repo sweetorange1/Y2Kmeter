@@ -1189,17 +1189,19 @@ namespace
         juce::Colour accent;        // 可读主强调色
         juce::Colour accentHot;     // 霓虹 / 磷光亮芯强调色
         juce::Colour accent2;       // 双色主题次强调色（单色主题零串色）
+        juce::Colour selection;    // Solid badge fill and heading glow
         juce::Colour hairline;      // 细边框 / 分割线基准色
         bool         isDark      = false;
         bool         overlay     = false;
         bool         greenScreen = false;
     };
 
-    CardPalette resolveCardPalette (bool overlayMode, bool greenScreenOverlay) noexcept
+    CardPalette resolveCardPalette (const ModulePanel& owner, bool overlayMode, bool greenScreenOverlay) noexcept
     {
         CardPalette p;
         p.overlay     = overlayMode;
         p.greenScreen = greenScreenOverlay;
+        p.selection  = owner.moduleAccent (PinkXP::sel, .74f);
 
         if (! overlayMode)
         {
@@ -1211,8 +1213,8 @@ namespace
             p.pillBg     = PinkXP::face;
             p.titleInk   = PinkXP::ink;
             p.prodInk    = PinkXP::ink.withAlpha (0.76f);
-            p.accent     = PinkXP::Craft::readableAccentOn (PinkXP::sel, p.surface, 3.2f);
-            p.accentHot  = p.isDark ? PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.36f) : p.accent;
+            p.accent     = PinkXP::Craft::readableAccentOn (p.selection, p.surface, 3.2f);
+            p.accentHot  = p.isDark ? PinkXP::Craft::adaptiveNeonCore (p.selection, 0.36f) : p.accent;
             p.accent2    = PinkXP::Craft::secondaryAccentOn (p.surface, p.accent, 3.0f);
             p.hairline   = p.isDark ? PinkXP::ink.withAlpha (0.24f) : PinkXP::dark.withAlpha (0.32f);
             p.pillBorder = p.isDark ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.72f);
@@ -1230,12 +1232,15 @@ namespace
             p.pillBg     = baseDark.interpolatedWith (PinkXP::face.withAlpha (1.0f), 0.14f).withAlpha (1.0f);
             p.titleInk   = PinkXP::readableInkOn (baseDark);
             p.prodInk    = p.titleInk.withAlpha (0.78f);
-            p.accent     = PinkXP::Craft::readableAccentOn (PinkXP::sel, baseDark, 3.4f);
-            p.accentHot  = PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.40f);
+            p.accent     = PinkXP::Craft::readableAccentOn (p.selection, baseDark, 3.4f);
+            p.accentHot  = PinkXP::Craft::adaptiveNeonCore (p.selection, 0.40f);
             p.accent2    = PinkXP::Craft::secondaryAccentOn (baseDark, p.accent, 3.0f);
             p.hairline   = p.titleInk.withAlpha (0.24f);
             p.pillBorder = p.accent.withAlpha (0.68f);
         }
+        const auto secondary = owner.moduleAccent (p.accent2, .42f);
+        if (secondary != p.accent2)
+            p.accent2 = PinkXP::Craft::readableAccentOn (secondary, p.surface, 3.0f);
         return p;
     }
 
@@ -1263,7 +1268,8 @@ namespace
                                 const juce::Font& font,
                                 juce::Colour col,
                                 bool useEllipses = true,
-                                bool heroTitleTreatment = false)
+                                bool heroTitleTreatment = false,
+                                juce::Colour halo = PinkXP::sel)
     {
         if (bounds.isEmpty() || text.isEmpty())
             return;
@@ -1279,12 +1285,12 @@ namespace
                                 || (PinkXP::content.getPerceivedBrightness() < 0.45f);
             if (tok.frameStyle == PinkXP::FrameStyle::neonTube && isDark && ! PinkXP::isGreenScreenBackdrop())
             {
-                g.setColour (PinkXP::sel.withAlpha (0.26f));
+                g.setColour (halo.withAlpha (0.26f));
                 g.drawText (text, rf.translated (0.0f, 1.0f), just, useEllipses);
             }
             else if (tok.frameStyle == PinkXP::FrameStyle::crtPhosphor && isDark && ! PinkXP::isGreenScreenBackdrop())
             {
-                g.setColour (PinkXP::sel.withAlpha (0.22f));
+                g.setColour (halo.withAlpha (0.22f));
                 g.drawText (text, rf.translated (1.0f, 0.0f), just, useEllipses);
             }
             else if (tok.frameStyle == PinkXP::FrameStyle::machinedChrome && ! PinkXP::isGreenScreenBackdrop())
@@ -3492,7 +3498,7 @@ void TrackCardModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         return;
 
     ctx.addModuleActorCapped (
-        makeTrackCardToyActor (hit.pos, zr, hit.kind, static_cast<int> (coverStyle_), PinkXP::sel),
+        makeTrackCardToyActor (hit.pos, zr, hit.kind, static_cast<int> (coverStyle_), moduleAccent (PinkXP::sel, .74f)),
         6);
 }
 
@@ -3568,9 +3574,9 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
                                                  (field == InlineEditField::title || isTagField) ? juce::Font::bold : juce::Font::plain));
     inlineEditor_->setColour (juce::TextEditor::backgroundColourId,     PinkXP::content);
     inlineEditor_->setColour (juce::TextEditor::textColourId,           PinkXP::ink);
-    inlineEditor_->setColour (juce::TextEditor::outlineColourId,        PinkXP::sel);
-    inlineEditor_->setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
-    inlineEditor_->setColour (juce::CaretComponent::caretColourId,      PinkXP::sel);
+    inlineEditor_->setColour (juce::TextEditor::outlineColourId,        moduleAccent (PinkXP::sel, .74f));
+    inlineEditor_->setColour (juce::TextEditor::focusedOutlineColourId, moduleAccent (PinkXP::sel, .74f));
+    inlineEditor_->setColour (juce::CaretComponent::caretColourId,      moduleAccent (PinkXP::sel, .74f));
 
     juce::String initText;
     if (field == InlineEditField::title)         initText = trackTitle_;
@@ -3992,7 +3998,7 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
     if (box.getWidth() < 16 || box.getHeight() < 16)
         return;
 
-    const auto  pal   = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto  pal   = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok   = PinkXP::getSkinTokens();
     const float physScale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
     const bool  spinningNow = playingIndicator || (discAngularVel_ > 0.08f) || computeDesiredSpinActive();
@@ -4654,7 +4660,7 @@ void TrackCardModule::drawPeakLedMeter (juce::Graphics& g,
     if (area.getWidth() < 28 || area.getHeight() < 8)
         return;
 
-    const auto  pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto  pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     const int ledH  = juce::jlimit (7, 11, area.getHeight());
     const juce::Rectangle<int> strip (area.getX(), area.getCentreY() - ledH / 2, area.getWidth(), ledH);
@@ -4733,7 +4739,7 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
     if (row.getWidth() < 60 || row.getHeight() < 12)
         return;
 
-    const auto  pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto  pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     auto work = row;
     const float gentleScale = juce::jlimit (0.90f, 1.12f, 0.85f + 0.15f * fontScaleFactor());
@@ -4802,7 +4808,7 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
 
         const auto innerBar = track.reduced (tok.frameStyle == PinkXP::FrameStyle::pixelBevel ? 2 : 1);
         const float litW = (float) innerBar.getWidth() * juce::jlimit (0.0f, 1.0f, progress01);
-        const auto barCol = activeTransport ? PinkXP::chartAnchor : PinkXP::shdw;
+        const auto barCol = activeTransport ? moduleAccent (PinkXP::chartAnchor, .7f) : PinkXP::shdw;
         if (! overlayMode && ! tok.isChromaKey)
             PinkXP::Craft::drawPanelWell (g, track, PinkXP::content.darker (pal.isDark ? 0.14f : 0.05f), PinkXP::WellKind::trough);
         if (litW > 0.5f)
@@ -4837,7 +4843,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                         bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
@@ -4927,10 +4933,10 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                 *outHitRc = rc;
             if (clipRc.intersects (rc.expanded (2)))
             {
-                const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+                const auto fgCol = accent ? PinkXP::readableInkOn (pal.selection) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
                 const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
                 drawTagPill (g, rc, txt, tagFont,
-                             accent ? PinkXP::sel : pal.pillBg,
+                             accent ? pal.selection : pal.pillBg,
                              bdCol, fgCol, overlayMode);
             }
             topRow.removeFromLeft (PinkXP::ui (4));
@@ -4973,7 +4979,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
 
     if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
         && clipRc.intersects (titleHitRc_.expanded (4)))
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
         && clipRc.intersects (producerHitRc_.expanded (4)))
@@ -5005,7 +5011,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                        bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
@@ -5097,10 +5103,10 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                 bpmHitRc_ = rc;
             else if (t.kind == CompactTagKind::key)
                 keyHitRc_ = rc;
-            const auto fgCol = t.accent ? PinkXP::readableInkOn (PinkXP::sel) : (t.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto fgCol = t.accent ? PinkXP::readableInkOn (pal.selection) : (t.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
             const auto bdCol = t.accent ? pal.accent : (t.dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
             drawTagPill (g, rc, t.text, tagFont,
-                         t.accent ? PinkXP::sel : pal.pillBg,
+                         t.accent ? pal.selection : pal.pillBg,
                          bdCol, fgCol, overlayMode);
             if (i + 1 < selectedTags.size())
                 tagsZone.removeFromLeft (tagGap);
@@ -5116,7 +5122,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         const auto prodFont  = makeScaledCardFont (9.8f,  juce::jmax (11, producerHitRc_.getHeight()), juce::Font::plain);
 
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-            drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+            drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
         if (! producerHitRc_.isEmpty() && prodText.isNotEmpty()
             && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
         {
@@ -5131,7 +5137,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                       ? (titleText + juce::String ("  //  ") + prodText)
                                       : titleText;
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-            drawCardTextOptically (g, line, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+            drawCardTextOptically (g, line, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
     }
 
     drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, true);
@@ -5148,7 +5154,7 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
                                        bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const float scale = fontScaleFactor();
     auto work = area;
 
@@ -5228,7 +5234,7 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
 
     if ((! isInlineEditingActive() || inlineField_ != InlineEditField::title)
         && clipRc.intersects (titleHitRc_.expanded (4)))
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer)
         && clipRc.intersects (producerHitRc_.expanded (4)))
@@ -5276,9 +5282,9 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
             if (x + it.w > tagRowRc.getRight()) break;
             const juce::Rectangle<int> rc (x, tagRowRc.getCentreY() - pillH / 2, it.w, pillH);
             if (it.hit != nullptr) *it.hit = rc;
-            const auto fgCol = it.accent ? PinkXP::readableInkOn (PinkXP::sel) : (it.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto fgCol = it.accent ? PinkXP::readableInkOn (pal.selection) : (it.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
             const auto bdCol = it.accent ? pal.accent : (it.dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
-            drawTagPill (g, rc, it.txt, tagFont, it.accent ? PinkXP::sel : pal.pillBg, bdCol, fgCol, overlayMode);
+            drawTagPill (g, rc, it.txt, tagFont, it.accent ? pal.selection : pal.pillBg, bdCol, fgCol, overlayMode);
             x += it.w + gap;
         }
         if (drawLed && x + ledW <= tagRowRc.getRight())
@@ -5308,7 +5314,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
                                     bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
@@ -5451,7 +5457,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
     producerHitRc_   = pairRc;
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
@@ -5495,7 +5501,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
 
                 const bool acc = cells[(size_t) i].accent;
                 const bool dim = cells[(size_t) i].dimmed;
-                const auto bgCol = acc ? PinkXP::sel : pal.pillBg;
+                const auto bgCol = acc ? pal.selection : pal.pillBg;
                 const auto bdCol = acc ? pal.accent : (dim ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
                 drawTagPill (g, rc, {}, specValFont, bgCol, bdCol, pal.titleInk, overlayMode);
 
@@ -5512,7 +5518,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
                 const auto kInk = acc ? juce::Colours::white : pal.titleInk.withAlpha (0.76f);
                 drawCardTextOptically (g, cells[(size_t) i].key, kRc, juce::Justification::centred, specKeyFont, kInk, false);
 
-                const auto vInk = acc ? PinkXP::readableInkOn (PinkXP::sel)
+                const auto vInk = acc ? PinkXP::readableInkOn (pal.selection)
                                       : (dim ? pal.titleInk.withAlpha (0.50f) : pal.titleInk);
                 drawCardTextOptically (g, cells[(size_t) i].val, rc.reduced (PinkXP::ui (4), 0),
                                        juce::Justification::centredLeft, specValFont, vInk, true);
@@ -5537,7 +5543,7 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
                                          bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
@@ -5566,9 +5572,9 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     const int bannerH = PinkXP::ui (20);
     {
         auto banner = work.removeFromTop (bannerH);
-        drawSkinHeaderStrip (g, banner, PinkXP::sel, pal, /*accentStyle=*/true);
+        drawSkinHeaderStrip (g, banner, pal.selection, pal, /*accentStyle=*/true);
 
-        const auto bannerInk = PinkXP::readableInkOn (PinkXP::sel);
+        const auto bannerInk = PinkXP::readableInkOn (pal.selection);
         const int sx = banner.getX() + PinkXP::ui (5);
         const int sy = banner.getCentreY() - 2;
         g.setColour (bannerInk.withAlpha (0.78f));
@@ -5640,7 +5646,7 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     const auto prodFont  = makeScaledCardFont (10.8f, juce::jmax (12, producerHitRc_.getHeight()), juce::Font::plain);
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     // 磁带 J-Card 标尺实线（随皮肤正交）
     drawSkinDivider (g, titleHitRc_.getX(), titleHitRc_.getBottom() - 1, titleHitRc_.getWidth(), 0, pal, false);
@@ -5676,9 +5682,9 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
             if (tagRow.getWidth() < w) return;
             const auto rc = tagRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
             if (outHit != nullptr) *outHit = rc;
-            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto fgCol = accent ? PinkXP::readableInkOn (pal.selection) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
             const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
-            drawTagPill (g, rc, txt, tagFont, accent ? PinkXP::sel : pal.pillBg, bdCol, fgCol, overlayMode);
+            drawTagPill (g, rc, txt, tagFont, accent ? pal.selection : pal.pillBg, bdCol, fgCol, overlayMode);
             tagRow.removeFromLeft (PinkXP::ui (4));
         };
 
@@ -5707,7 +5713,7 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
                                              bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
-    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto pal = resolveCardPalette (*this, overlayMode, greenScreenOverlay);
     const float scale = fontScaleFactor();
     auto work = area;
 
@@ -5792,7 +5798,7 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
     producerHitRc_   = pairRc;
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true, pal.selection);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {

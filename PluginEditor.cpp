@@ -51,6 +51,8 @@
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/LiquidChromeModule.h"
+#include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/preset/VerticalFramePresets.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/modules/MilkdropModule.h"
@@ -2336,6 +2338,8 @@ static juce::String shortWireframeTagForModule (ModuleType t)
         case ModuleType::wovenScope:     return "WOVE";
         case ModuleType::harmonicRoll:   return "ROLL";
         case ModuleType::visualStage:    return "POLR";
+        case ModuleType::liquidChrome:   return "CHRM";
+        case ModuleType::stereoSpeakers: return "SPKR";
         case ModuleType::winampPlayer:   return "AMP";
         case ModuleType::trackCard:      return "CARD";
         default:                         return "MOD";
@@ -2394,6 +2398,10 @@ static juce::String extraSearchAliasesForModule (ModuleType t)
             return juce::String::fromUTF8 ("harmonic roll transcriber piano chord fifths tuner \xe6\x89\x92\xe8\xb0\xb1 \xe9\x92\xa2\xe7\x90\xb4 \xe8\xb0\x83\xe9\x9f\xb3 \xe4\xba\x94\xe5\xba\xa6\xe5\x9c\x88");
         case ModuleType::visualStage:
             return juce::String::fromUTF8 ("polar radar stage aurora \xe6\x9e\x81\xe5\x85\x89 \xe9\x9b\xb7\xe8\xbe\xbe");
+        case ModuleType::liquidChrome:
+            return juce::String::fromUTF8 ("liquid chrome mercury 液态铬 水银 金属");
+        case ModuleType::stereoSpeakers:
+            return juce::String::fromUTF8 ("stereo speakers bass 双音箱 音箱 低音 喇叭");
         case ModuleType::winampPlayer:
             return juce::String::fromUTF8 ("winamp player mp3 radio skin \xe6\x92\xad\xe6\x94\xbe\xe5\x99\xa8 \xe5\x90\xac\xe6\xad\x8c \xe7\x94\xb5\xe5\x8f\xb0");
         case ModuleType::trackCard:
@@ -5667,6 +5675,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // Transcriber (real-time harmonic pitch / chord / tuner) & Polar Radar (8-mode polar visualizer)
         ModuleType::harmonicRoll,
         ModuleType::visualStage,
+        ModuleType::liquidChrome,
+        ModuleType::stereoSpeakers,
 
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
@@ -10200,6 +10210,10 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
 
         case ModuleType::visualStage:
             return wireGlRequester (std::make_unique<VisualStageModule>(processor.getAnalyserHub()));
+        case ModuleType::liquidChrome:
+            return std::make_unique<LiquidChromeModule> (processor.getAnalyserHub());
+        case ModuleType::stereoSpeakers:
+            return std::make_unique<StereoSpeakersModule> (processor.getAnalyserHub());
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());
@@ -11235,22 +11249,34 @@ void Y2KmeterAudioProcessorEditor::setStickSuspendedForWallpaper (bool suspended
 // instances so no device resources survive a plugin window being closed.
 static juce::Image workspaceLogoForSkin (PinkXP::SkinId skin)
 {
-    if (PinkXP::isMillenniumSkin (skin)) return PinkXP::Millennium::workspaceLogo (skin);
     struct Logo { const char* bytes; int size; };
     static const Logo artwork[] = {
-        { Y2KmeterAssets::workspace_pixel_png,  Y2KmeterAssets::workspace_pixel_pngSize },
+        { Y2KmeterAssets::workspace_pixel_png, Y2KmeterAssets::workspace_pixel_pngSize },
         { Y2KmeterAssets::workspace_chrome_png, Y2KmeterAssets::workspace_chrome_pngSize },
         { Y2KmeterAssets::workspace_modern_png, Y2KmeterAssets::workspace_modern_pngSize },
-        { Y2KmeterAssets::workspace_glass_png,  Y2KmeterAssets::workspace_glass_pngSize },
-        { Y2KmeterAssets::workspace_neon_png,   Y2KmeterAssets::workspace_neon_pngSize },
-        { Y2KmeterAssets::workspace_crt_png,    Y2KmeterAssets::workspace_crt_pngSize }
+        { Y2KmeterAssets::workspace_glass_png, Y2KmeterAssets::workspace_glass_pngSize },
+        { Y2KmeterAssets::workspace_neon_png, Y2KmeterAssets::workspace_neon_pngSize },
+        { Y2KmeterAssets::workspace_crt_png, Y2KmeterAssets::workspace_crt_pngSize },
+        { Y2KmeterAssets::workspace_blueberry_md_png, Y2KmeterAssets::workspace_blueberry_md_pngSize },
+        { Y2KmeterAssets::workspace_midnight_vcd_png, Y2KmeterAssets::workspace_midnight_vcd_pngSize },
+        { Y2KmeterAssets::workspace_dolphin_deck_png, Y2KmeterAssets::workspace_dolphin_deck_pngSize },
+        { Y2KmeterAssets::workspace_purikura_png, Y2KmeterAssets::workspace_purikura_pngSize },
+        { Y2KmeterAssets::workspace_b1_rave_png, Y2KmeterAssets::workspace_b1_rave_pngSize },
+        { Y2KmeterAssets::workspace_flip_phone_png, Y2KmeterAssets::workspace_flip_phone_pngSize },
+        { Y2KmeterAssets::workspace_air_pop_png, Y2KmeterAssets::workspace_air_pop_pngSize },
+        { Y2KmeterAssets::workspace_mini_dv_png, Y2KmeterAssets::workspace_mini_dv_pngSize },
+        { Y2KmeterAssets::workspace_redline_02_png, Y2KmeterAssets::workspace_redline_02_pngSize },
     };
-    static_assert (std::size (artwork) == (size_t) PinkXP::SkinId::crt + 1);
+    constexpr auto originalCount = (size_t) PinkXP::SkinId::crt + 1;
+    constexpr auto deviceStart = (size_t) PinkXP::SkinId::blueberryMD;
+    static_assert (std::size (artwork) == originalCount + (size_t) PinkXP::SkinId::redline - deviceStart + 1);
     static std::array<juce::Image, std::size (artwork)> images;
     // Pixel Classic and Windows Classic share the original pixel artwork.
     // Persisted skin IDs also contain retired slots and aren't artwork indices.
     const auto resolved = PinkXP::skinFromInt ((int) skin);
-    const auto index = PinkXP::usesPixelBevel (resolved) ? size_t (0) : (size_t) resolved;
+    const auto index = PinkXP::usesPixelBevel (resolved)  ? size_t (0)
+                     : PinkXP::isMillenniumSkin (resolved) ? originalCount + ((size_t) resolved - deviceStart)
+                                                          : (size_t) resolved;
     if (index >= images.size()) return {};
     auto& image = images[index];
     if (image.isNull())
@@ -15465,6 +15491,8 @@ void Y2KmeterAudioProcessorEditor::showPureMeterContextMenu (juce::Point<int> sc
         return;
 
     auto menu = buildPureMeterContextMenu (sourcePanel);
+    if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
+        sourcePanel->addAccentMenu (menu);
     auto opts = buildContextMenuOptionsAt (screenPos, sourcePanel);
 
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
@@ -15522,6 +15550,8 @@ void Y2KmeterAudioProcessorEditor::showFloatingModuleContextMenu (juce::Point<in
         return;
 
     auto menu = buildFloatingModuleContextMenu (sourcePanel);
+    if (sourcePanel.getModuleType() == ModuleType::milkdrop)
+        sourcePanel.addAccentMenu (menu);
     auto opts = buildContextMenuOptionsAt (screenPos, &sourcePanel);
 
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
@@ -18978,7 +19008,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
       //   不能让 projectM / 前面步骤残留的错误污染判定。
       for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
-      const bool tintOk = milkdrop_tint_pass_->apply(milkdrop_render_tex_, visual_state);
+      const bool tintOk = milkdrop_tint_pass_->apply(milkdrop_render_tex_, visual_state, milkdropAccentIndex.load());
       juce::gl::glBindFramebuffer(juce::gl::GL_FRAMEBUFFER, 0);
 
       // 只有真的画成功才把 post FBO 当"有效画面"。
@@ -24480,7 +24510,7 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
             {
                 glViewport (0, 0, renderW, renderH);
                 for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
-                if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state))
+                if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state, milkdropAccentIndex.load()))
                     readFbo = milkdrop_export_post_fbo_;
             }
         }

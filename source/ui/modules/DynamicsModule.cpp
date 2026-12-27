@@ -1,5 +1,7 @@
 #include "source/ui/MillenniumGlyphs.h"
 #include "source/ui/modules/DynamicsModule.h"
+#include "source/ui/modules/MillenniumReadout.h"
+#include "source/ui/modules/MillenniumScale.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include <cmath>
 
@@ -9,6 +11,42 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
+#include "source/analysis/BandDynamics.h"
+
+namespace
+{
+constexpr const char* bandFloorIds[] = { "bandLowFloor", "bandMidFloor", "bandHighFloor" };
+constexpr const char* bandFloorLabels[] = { "Low band floor", "Mid band floor", "High band floor" };
+
+bool useSpectralRamp (y2k::palette::PaletteId id) noexcept
+{
+    return ! y2k::palette::isThemeLinked (id) && id != y2k::palette::PaletteId::studio;
+}
+
+juce::Colour rampAccent (y2k::palette::PaletteId id, float position, float contrast)
+{
+    const auto surface = PinkXP::content;
+    const bool light = !y2k::palette::isDarkSurface (surface);
+    const auto colour = y2k::palette::samplePalette (id,position,light);
+    return PinkXP::Craft::readableAccentOn (colour,surface,contrast);
+}
+}
+
+struct DynamicsModule::BandState
+{
+    y2k::bands::BandDynamics meter;
+    std::vector<y2k::bands::BandDynamics::Reading> columns;
+    std::array<float,AnalyserHub::stereoHistoryBufferSize> left {}, right {};
+    juce::Rectangle<int> plot;
+    std::array<juce::Path,3> bars;
+    std::array<juce::Colour,3> bandInk;
+
+    juce::Rectangle<int> lane (int band) const noexcept
+    {
+        const int h = plot.getHeight()/3;
+        return plot.withY (plot.getY()+band*h).withHeight (h).reduced (0,h>40 ? 4 : 1);
+    }
+};
 
 // ==========================================================
 // DynamicsModule（动态模块）
@@ -62,6 +100,7 @@ DynamicsModule::~DynamicsModule()
     }
 
     hub.removeFrameListener(this);
+    if (bands) hub.release (AnalyserHub::Kind::Spectrum);
     hub.release(AnalyserHub::Kind::Dynamics);
 }
 
@@ -78,6 +117,19 @@ juce::ValueTree DynamicsModule::saveModuleSpecificState() const
     s.setProperty ("itemCrest",   items.crest,   nullptr);
     s.setProperty ("itemHist",    items.hist,    nullptr);
     s.setProperty ("style",       (int) readoutStyle, nullptr);
+    const bool customFloor = std::any_of (bandFloors.begin(),bandFloors.end(),[] (float v) { return v != -60.f; });
+    if (bands || bandSpan != 4 || customFloor || bandLowHz != 200.f || bandHighHz != 2000.f || !bandSlow || !bandGrid)
+    {
+        s.setProperty ("bandSpan", bandSpan, nullptr);
+        // Older builds can only show one floor. Use the low row for that fallback.
+        s.setProperty ("bandFloor", (double)bandFloors[0], nullptr);
+        for (size_t k=0;k<bandFloors.size();++k)
+            s.setProperty (bandFloorIds[k], (double)bandFloors[k], nullptr);
+        s.setProperty ("bandLowHz", (double)bandLowHz, nullptr);
+        s.setProperty ("bandHighHz", (double)bandHighHz, nullptr);
+        s.setProperty ("bandSlow", bandSlow, nullptr);
+        s.setProperty ("bandGrid", bandGrid, nullptr);
+    }
     s.setProperty ("histSpan",    (double) histSpanSec, nullptr);
     s.setProperty ("barFloorDb",  (double) barFloorDb, nullptr);
     s.setProperty ("peakHold",    showPeakHold, nullptr);
@@ -110,9 +162,24 @@ void DynamicsModule::restoreModuleSpecificState (const juce::ValueTree& state)
     }
     items = it;
 
-    if (state.hasProperty ("style"))
-        readoutStyle = (int) state.getProperty ("style") == 1 ? ReadoutStyle::barReadout
-                                                              : ReadoutStyle::bigDigits;
+    const auto readBand = [&state] (const char* id, float fallback, float lo, float hi)
+    {
+        const float v = (float)(double) state.getProperty (id,(double)fallback);
+        return std::isfinite (v) ? juce::jlimit (lo,hi,v) : fallback;
+    };
+    const auto prevLow = bandLowHz, prevHigh = bandHighHz;
+    bandSpan = juce::roundToInt (readBand ("bandSpan",(float)bandSpan,1.f,16.f));
+    if (state.hasProperty ("bandFloor"))
+        bandFloors.fill (readBand ("bandFloor",-60.f,-96.f,-24.f));
+    for (size_t k=0;k<bandFloors.size();++k)
+        bandFloors[k] = readBand (bandFloorIds[k],bandFloors[k],-96.f,-24.f);
+    bandLowHz = readBand ("bandLowHz",bandLowHz,60.f,500.f);
+    bandHighHz = readBand ("bandHighHz",bandHighHz,1000.f,8000.f);
+    getB ("bandSlow",bandSlow);
+    getB ("bandGrid",bandGrid);
+    const auto style = (int)state.getProperty ("style",(int)readoutStyle);
+    if (style == 2 && bands && (prevLow != bandLowHz || prevHigh != bandHighHz)) resetBands();
+    switchStyle (style == 2 ? ReadoutStyle::bandEnergy : style == 1 ? ReadoutStyle::barReadout : ReadoutStyle::bigDigits);
     if (state.hasProperty ("histSpan"))
         histSpanSec = juce::jlimit (1.0f, kMaxSpanSec, (float) (double) state.getProperty ("histSpan"));
     if (state.hasProperty ("barFloorDb"))
@@ -135,50 +202,72 @@ void DynamicsModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
 void DynamicsModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
+    const auto fullRange = [this] { return !bands; };
+    const auto threeBands = [this] { return bands != nullptr; };
+    out.push_back (ParamDef::choice ("style", "Display style",
+        { "Big digits", "Bars + digits", "Band energy" },
+        "Band energy shows low, mid and high RMS together. Other styles show full-range meters.")
+        .in ("Style"));
+    out.push_back (ParamDef::choice ("colorMode", "Colour mode",
+        y2k::palette::levelMeterLabels(),
+        "Choose a spectrum palette, follow the theme or use Studio for green, amber and red level zones.")
+        .in ("Style"));
+    out.push_back (ParamDef::slider ("bandSpan", "History span", 1., 16., 1., " s",
+        "Time shown across all three bands.").in ("Band energy").when (threeBands));
+    for (size_t k=0;k<bandFloors.size();++k)
+        out.push_back (ParamDef::slider (bandFloorIds[k], bandFloorLabels[k], -96., -24., 3., " dB",
+            "Hide bars below this level without changing the RMS measurements.").in ("Band energy").when (threeBands));
+    out.push_back (ParamDef::slider ("bandLowHz", "Low / mid split", 60., 500., 5., " Hz",
+        "The low band uses a 50 ms RMS window. Mid and high use 20 ms.").in ("Band energy").when (threeBands));
+    out.push_back (ParamDef::slider ("bandHighHz", "Mid / high split", 1000., 8000., 50., " Hz",
+        "The upper split is limited to 45% of the sample rate.").in ("Band energy").when (threeBands));
+    out.push_back (ParamDef::toggle ("bandSlow", "300 ms RMS line",
+        "Compare each attack with the sustained level in the same band.").in ("Band energy").when (threeBands));
+    out.push_back (ParamDef::toggle ("bandGrid", "Time grid").in ("Band energy").when (threeBands));
+
     out.push_back (ParamDef::toggle ("itemPeak", "Peak bars",
-        "Sample-peak level bars for the left and right channel, with a slowly falling hold line.").in ("Show"));
+        "Sample-peak level bars for the left and right channel, with a slowly falling hold line.").in ("Show").when (fullRange));
     out.push_back (ParamDef::toggle ("itemRms", "RMS bars",
-        "Average (RMS) level bars for the left and right channel.").in ("Show"));
+        "Average (RMS) level bars for the left and right channel.").in ("Show").when (fullRange));
     out.push_back (ParamDef::toggle ("itemDrShort", "DR short-term",
-        "Dynamic range of the recent programme: loudest 20% against the average.").in ("Show"));
+        "Dynamic range of the recent programme: loudest 20% against the average.").in ("Show").when (fullRange));
     out.push_back (ParamDef::toggle ("itemDrInt", "DR integrated",
-        "Dynamic range over the whole programme. Resets after a long silence.").in ("Show"));
+        "Dynamic range over the whole programme. Resets after a long silence.").in ("Show").when (fullRange));
     out.push_back (ParamDef::toggle ("itemCrest", "Crest factor",
-        "Peak minus RMS in dB right now. Low = squashed, high = punchy.").in ("Show"));
+        "Peak minus RMS in dB right now. Low = squashed, high = punchy.").in ("Show").when (fullRange));
     out.push_back (ParamDef::toggle ("itemHist", "Crest history graph",
-        "Scrolling graph of the crest factor over time.").in ("Show"));
+        "Scrolling graph of the crest factor over time.").in ("Show").when (fullRange));
 
     out.push_back (ParamDef::choice ("barFloorDb", "Meter floor",
         { "-72 dB", "-60 dB", "-48 dB", "-36 dB" },
         "Lowest level shown at the bottom of the Peak and RMS bars.")
-        .in ("Level bars").when ([this] { return items.barCount() > 0; }));
+        .in ("Level bars").when ([this] { return !bands && items.barCount() > 0; }));
     out.push_back (ParamDef::toggle ("peakHold", "Peak hold line",
         "Show the slowly falling peak-hold marker on the level bars.")
-        .in ("Level bars").when ([this] { return items.barCount() > 0; }));
-
-    out.push_back (ParamDef::choice ("style", "DR readout style",
-        { "Big digits", "Bars + digits" },
-        "Big digits: large numbers that fill the cell. Bars + digits: smaller numbers with a progress bar.")
-        .in ("Style").when ([this] { return items.drCount() > 0; }));
-    out.push_back (ParamDef::choice ("colorMode", "Colour mode",
-        y2k::palette::levelMeterLabels(),
-        "Theme: follows active skin. Dual Accent: separates Peak vs RMS bars & Crest history in contrasting dual accents even on monochrome themes. Studio: classic broadcast green / amber / red zones.")
-        .in ("Style"));
+        .in ("Level bars").when ([this] { return !bands && items.barCount() > 0; }));
 
     out.push_back (ParamDef::slider ("histSpan", "History span", 1.0, kMaxSpanSec, 1.0, " s",
         "How much time the crest history graph covers.")
-        .in ("History").when ([this] { return items.hist; }));
+        .in ("History").when ([this] { return !bands && items.hist; }));
     out.push_back (ParamDef::choice ("histStyle", "History style",
         { "Filled", "Curve" },
         "Filled: shaded area under the crest curve. Curve: clean line only.")
-        .in ("History").when ([this] { return items.hist; }));
+        .in ("History").when ([this] { return !bands && items.hist; }));
     out.push_back (ParamDef::slider ("histMaxDb", "Crest max", 15.0, 40.0, 5.0, " dB",
         "Top of the vertical crest scale. Lower zooms in on squashed masters; higher fits sharp transients.")
-        .in ("History").when ([this] { return items.hist; }));
+        .in ("History").when ([this] { return !bands && items.hist; }));
 }
 
 double DynamicsModule::getParamValue (const juce::String& id) const
 {
+    if (id == "bandSpan") return bandSpan;
+    if (id == "bandFloor") return bandFloors[0];
+    for (size_t k=0;k<bandFloors.size();++k)
+        if (id == bandFloorIds[k]) return bandFloors[k];
+    if (id == "bandLowHz") return bandLowHz;
+    if (id == "bandHighHz") return bandHighHz;
+    if (id == "bandSlow") return bandSlow ? 1. : 0.;
+    if (id == "bandGrid") return bandGrid ? 1. : 0.;
     if (id == "itemPeak")    return items.peak ? 1.0 : 0.0;
     if (id == "itemRms")     return items.rms ? 1.0 : 0.0;
     if (id == "itemDrShort") return items.drShort ? 1.0 : 0.0;
@@ -203,7 +292,28 @@ double DynamicsModule::getParamValue (const juce::String& id) const
 
 void DynamicsModule::setParamValue (const juce::String& id, double v)
 {
+    if (!std::isfinite (v)) return;
     const bool on = v >= 0.5;
+    if (id.startsWith ("band"))
+    {
+        if (id == "bandSpan") bandSpan = juce::roundToInt (juce::jlimit (1.,16.,v));
+        else if (id == "bandFloor") bandFloors.fill ((float)juce::jlimit (-96.,-24.,v));
+        else if (id == "bandSlow") bandSlow = on;
+        else if (id == "bandGrid") bandGrid = on;
+        else if (id == "bandLowHz" || id == "bandHighHz")
+        {
+            if (id == "bandLowHz") bandLowHz = (float)juce::jlimit (60.,500.,v);
+            else bandHighHz = (float)juce::jlimit (1000.,8000.,v);
+            if (bands) resetBands();
+        }
+        else
+        {
+            for (size_t k=0;k<bandFloors.size();++k)
+                if (id == bandFloorIds[k]) bandFloors[k] = (float)juce::jlimit (-96.,-24.,v);
+        }
+        repaint();
+        return;
+    }
     Items it = items;
 
     if      (id == "itemPeak")    it.peak = on;
@@ -228,8 +338,9 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     }
     else if (id == "style")
     {
-        readoutStyle = juce::roundToInt (v) == 1 ? ReadoutStyle::barReadout : ReadoutStyle::bigDigits;
+        switchStyle (static_cast<ReadoutStyle> (juce::roundToInt (juce::jlimit (0.,2.,v))));
         invalidateStaticLayer();
+        layoutContent (getContentBounds());
         repaint();
         return;
     }
@@ -290,11 +401,75 @@ float DynamicsModule::drRowValue (int row) const noexcept
 }
 
 // ----------------------------------------------------------
-// onFrame —— Hub 分发器回调（UI 线程）
+// 三频动态只在启用时订阅连续双声道环形缓冲区。
 // ----------------------------------------------------------
+void DynamicsModule::switchStyle (ReadoutStyle style)
+{
+    if (style == readoutStyle) return;
+    if (style == ReadoutStyle::bandEnergy)
+    {
+        bands = std::make_unique<BandState>();
+        // Spectrum owns the continuous stereo PCM ring. The oscilloscope window
+        // alone can miss samples at high sample rates or low display frame rates.
+        hub.retain (AnalyserHub::Kind::Spectrum);
+        resetBands();
+    }
+    else if (bands)
+    {
+        hub.release (AnalyserHub::Kind::Spectrum);
+        bands.reset();
+        std::fill (crestHist.begin(),crestHist.end(),0.f);
+        crestHistWrite = 0;
+        crestHistTotal = 0;
+        crestHistAccum = 0.f;
+        silentCrestRun_ = 0;
+    }
+    hoverActive = false;
+    readoutStyle = style;
+}
+
+void DynamicsModule::resetBands()
+{
+    const auto total = hub.getStereoHistorySnapshot (nullptr,nullptr,0);
+    bands->meter.prepare (hub.getSampleRate(),bandLowHz,bandHighHz,total,
+                          juce::Time::getMillisecondCounterHiRes()*.001);
+    repaintFrameContent();
+}
+
+void DynamicsModule::updateBands (const AnalyserHub::FrameSnapshot& frame)
+{
+    if (!frame.has (AnalyserHub::Kind::Spectrum)) return;
+    auto& s = *bands;
+    const double sr = hub.getSampleRate();
+    if (!s.meter.validRate (sr))
+    {
+        if (s.meter.size() > 0) resetBands();
+        return;
+    }
+    if (s.meter.sampleRate() != sr) resetBands();
+    const auto now = juce::Time::getMillisecondCounterHiRes()*.001;
+    const auto previous = s.meter.consumed();
+    auto total = hub.getStereoHistorySnapshot (nullptr,nullptr,0);
+    int n = 0;
+    if (total != previous)
+    {
+        // Allow a producer block to arrive between the cheap counter read and the
+        // locked copy. Ingest uses the second (coherent) count to select the tail.
+        const auto delta = total >= previous ? total-previous : total;
+        constexpr int cap = AnalyserHub::stereoHistoryBufferSize;
+        n = (int)std::min<uint64_t> (cap,delta+4096);
+        total = hub.getStereoHistorySnapshot (s.left.data(),s.right.data(),n);
+    }
+    // The hub already paces frames to vblank. A second 15 ms gate skips
+    // alternating frames near 60 Hz and drops every other update at 120 Hz.
+    if (s.meter.ingest (s.left.data(),s.right.data(),n,total,now))
+        repaintFrameContent();
+}
+
 void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (y2k::lab::shouldSkipLiveFrameWhenHidden (*this)) return;
+    if (bands) { updateBands (frame); return; }
     if (! frame.has (AnalyserHub::Kind::Dynamics)) return;
 
     // v2.9：使用分发器提供的高精度帧间隔
@@ -380,6 +555,7 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 void DynamicsModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
     areaMeters = areaDr = areaCrest = {};
+    if (bands) { bands->plot = {}; return; }
 
     const auto content = (contentBounds.getWidth() >= 20 && contentBounds.getHeight() >= 20)
                              ? contentBounds.reduced (4)
@@ -482,6 +658,22 @@ void DynamicsModule::layoutContent(juce::Rectangle<int> contentBounds)
 // ----------------------------------------------------------
 bool DynamicsModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
+    if (bands)
+    {
+        if (! bands->plot.contains (panelPos) || getControlDrawerBounds().contains (panelPos)
+            || isPanelChromePointerActive() || isResizeEdgePoint (panelPos)) return false;
+        for (int k = 0; k < 3; ++k)
+        {
+            const auto lane = bands->lane (k);
+            if (lane.getWidth() < 12 || lane.getHeight() < 16 || !lane.contains (panelPos)) continue;
+            out.kind = 4;
+            out.id = k;
+            out.rect = lane.toFloat();
+            out.pos = panelPos.toFloat();
+            return true;
+        }
+        return false;
+    }
     if (areaCrest.contains (panelPos))      { out.kind = 3; out.rect = areaCrest.toFloat(); }
     else if (areaDr.contains (panelPos))    { out.kind = 2; out.rect = areaDr.toFloat(); }
     else if (areaMeters.contains (panelPos)){ out.kind = 1; out.rect = areaMeters.toFloat(); }
@@ -492,6 +684,20 @@ bool DynamicsModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 
 void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
+    if (bands)
+    {
+        if (hit.kind != 4 || hit.id < 0 || hit.id > 2 || ! isToyInteractionEnabled()
+            || ctx.level() == ToyLevel::Off) return;
+        // The bar actor extends four pixels past its cap. Keep that overshoot
+        // inside the clicked lane and leave the labels and other bands alone.
+        const auto range = bands->lane (hit.id).reduced (4).toFloat();
+        if (range.getWidth() < 3 || range.getHeight() < 8) return;
+        const auto width = std::min (range.getWidth(), std::clamp (range.getHeight()*.22f, 7.f, 21.f));
+        const auto x = juce::jlimit (range.getX(), range.getRight()-width, hit.pos.x-width*.5f);
+        ctx.addModuleActorCapped (makeMeterBarLaunchActor (range.withX (x).withWidth (width), hit.pos.y,
+                                                         bands->bandInk[(size_t) hit.id]), 6);
+        return;
+    }
     switch (hit.kind)
     {
         case 1:
@@ -511,7 +717,9 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
                                                   (float) barW,
                                                   (float) barRow.getHeight());
             const bool isRmsBar = items.rms && (! items.peak || idx >= 2);
-            const juce::Colour col = isRmsBar ? PinkXP::accent2 : PinkXP::sel;
+            const auto col = useSpectralRamp (colorMode)
+                ? rampAccent (colorMode,isRmsBar ? .51f : .84f,3.f)
+                : (isRmsBar ? PinkXP::accent2 : PinkXP::sel);
             ctx.addModuleActorCapped (makeMeterBarLaunchActor (barRect, hit.pos.y, col), 6);
             break;
         }
@@ -882,8 +1090,240 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
 // ----------------------------------------------------------
 // paintContent
 // ----------------------------------------------------------
+void DynamicsModule::drawBands (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    using Meter = y2k::bands::BandDynamics;
+    using R = juce::Rectangle<int>;
+    using S = juce::String;
+    using C = juce::Colour;
+    const auto& meter = bands->meter;
+    const auto& skin = PinkXP::getSkinTokens();
+    const auto canvas = PinkXP::content;
+    const auto ink = PinkXP::Craft::readableAccentOn (PinkXP::ink,canvas,5.f);
+    const bool dark = y2k::palette::isDarkSurface (canvas);
+    const bool key = skin.isChromaKey;
+    const bool plated = PinkXP::Millennium::enabled() && !key && !PinkXP::shouldHideModuleBackplate();
+    const bool gridVisible = bandGrid && !key && !PinkXP::shouldHideModuleGuides();
+    juce::Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (area);
+    if (plated) PinkXP::Millennium::Readout::panel (g,area,canvas,PinkXP::WellKind::canvas);
+    else if (!key && !PinkXP::shouldHideModuleBackplate())
+        PinkXP::Craft::drawPanelWell (g,area,canvas,PinkXP::WellKind::canvas);
+    else if (PinkXP::isGreenScreenBackdrop()) { g.setColour (PinkXP::chromaKeyGreen()); g.fillRect (area); }
+
+    auto inner = area.reduced (area.getWidth()>=240 ? 7 : 3,area.getHeight()>=130 ? 6 : 2);
+    bands->plot = {};
+    if (inner.getWidth()<10 || inner.getHeight()<10) return;
+    const int w = inner.getWidth();
+    const bool wide = w>=450;
+    const bool compact = w<225;
+    auto axis = gridVisible && w>=165 && inner.getHeight()>=115
+                    ? inner.removeFromBottom (17) : R();
+    const int rowH = inner.getHeight()/3;
+    const bool labels = !key && rowH>=12;
+    const bool info = labels && !compact && rowH>=35;
+    const int left = !labels ? 0 : w<95 ? 12 : compact ? 26 : info ? (wide ? 86 : 65) : 38;
+    const int right = !labels || w<105 ? 0 : compact ? 38 : (wide ? 87 : 60);
+    const auto plot = inner.withTrimmedLeft (left).withTrimmedRight (right);
+    if (plot.getWidth()<5) return;
+    bands->plot = plot;
+    const auto stamp = [&] (const S& text, R box, C colour, float height, int align, bool caption=false)
+    {
+        if (key || box.getWidth()<4 || box.getHeight()<6) return;
+        auto font = caption && PinkXP::Millennium::enabled()
+                  ? PinkXP::instrumentFont (std::min ((float)box.getHeight(),height * PinkXP::uiScale() * 1.35f))
+                  : caption ? PinkXP::captionFont (text,height) : PinkXP::getAxisFont (height);
+        g.setFont (PinkXP::fitFontToHeight (font,(float)box.getHeight()));
+        g.setColour (colour);
+        g.drawFittedText (text,box,juce::Justification (align),1,.72f);
+    };
+    constexpr int leftAlign = juce::Justification::centredLeft;
+    constexpr int centre = juce::Justification::centred;
+    const int ticks = bandSpan*Meter::historyHz;
+    const auto first = meter.size()-ticks;
+    const bool hovered = !key && hoverActive && plot.contains (hoverPos);
+    const int64_t cursor = hovered ? first + (int64_t)((hoverPos.x-plot.getX())*(ticks-1.)/std::max(1,plot.getWidth()-1))
+                                  : meter.size()-1;
+    const auto live = meter.latest();
+
+    // The slit pattern stays fixed in device pixels. Scroll only the measured
+    // power through it, on exactly the same time axis for all three rows.
+    const y2k::bands::BarGrid grid (plot.getX(),plot.getWidth(),g.getInternalContext().getPhysicalPixelScaleFactor());
+    auto& columns = bands->columns;
+    columns.resize ((size_t)grid.count+1);
+    const auto offset = meter.displayBins (columns.data(),grid.count,ticks);
+    const int divisions = std::min (bandSpan,plot.getWidth()>=620 ? 8 : plot.getWidth()>=245 ? 4 : plot.getWidth()>=140 ? 2 : 1);
+    if (gridVisible)
+    {
+        for (int j=0;j<=divisions;++j)
+        {
+            const auto x = plot.getX() + juce::roundToInt ((plot.getWidth()-1)*j/(double)divisions);
+            if (j<divisions)
+                PinkXP::Craft::drawGridLine (g,(float)x,(float)plot.getY(),(float)x,(float)plot.getBottom(),true,ink.withAlpha(.7f));
+            if (!axis.isEmpty())
+            {
+                const double seconds = bandSpan * (j/(double)divisions-1.);
+                const auto t = j==divisions ? S("LIVE") : (std::abs (seconds-std::round(seconds))<.001
+                           ? S(juce::roundToInt (seconds)) : S(seconds,2).trimCharactersAtEnd ("0"))+" s";
+                R box(x-25,axis.getY(),50,axis.getHeight());
+                if (j==0) box.setX (plot.getX());
+                if (j==divisions) box.setX (plot.getRight()-box.getWidth());
+                stamp (t,box,ink.withAlpha(.84f),11.f,j==0 ? leftAlign : j==divisions ? juce::Justification::centredRight : centre);
+            }
+        }
+    }
+
+    const auto formatHz = [] (float hz)
+    {
+        if (hz<1000.f) return S(juce::roundToInt(hz));
+        return S(hz*.001f,2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")+"k";
+    };
+    const S splitLo = formatHz (bandLowHz);
+    const S splitHi = formatHz (std::min (bandHighHz,(float)meter.sampleRate()*.45f));
+    const S ranges[] = { "< "+splitLo+" Hz",splitLo+" - "+splitHi,"> "+splitHi+" Hz" };
+    const char* names[] = { "LOW","MID","HIGH" };
+    const auto levelText = [] (float db, bool precise)
+    {
+        if (db<=Meter::silence+.01f) return S("--");
+        return precise ? S(db,1) : S(juce::roundToInt (db));
+    };
+    for (int band=0;band<3;++band)
+    {
+        const auto k = (size_t)band;
+        const int top = inner.getY()+band*rowH;
+        auto row = bands->lane (band);
+        if (row.getHeight()<1) continue;
+        const bool dual = colorMode == y2k::palette::PaletteId::dualAccent;
+        auto primary = useSpectralRamp (colorMode)
+             ? y2k::palette::samplePalette (colorMode,(dark ? .40f : .28f)+.25f*band,!dark)
+             : colorMode == y2k::palette::PaletteId::studio
+                ? y2k::palette::levelMeterZoneColour (colorMode,band==0 ? -18.f : band==1 ? -7.f : -1.f,false)
+                : y2k::palette::sampleDualPole (1.f-.5f*band,canvas,dual,3.2f);
+        if (dual && band == 1 && primary.getSaturation() < .42f)
+        {
+            // Preserve a visible middle hue when opposing accents average to grey.
+            const auto lo = y2k::palette::synthDualSecondaryOn (canvas,3.2f);
+            const auto hi = y2k::palette::meterPrimaryOn (canvas,3.2f);
+            if (std::max (hi.getSaturation(),lo.getSaturation()) >= .15f)
+            {
+                const float arc = std::remainder (hi.getHue()-lo.getHue(),1.f);
+                primary = lo.withRotatedHue (arc * .5f).withBrightness (dark ? 1.f : .75f)
+                            .withSaturation (dark ? .43f : .68f);
+            }
+        }
+        const auto colour = PinkXP::Craft::readableAccentOn (primary,canvas,3.2f);
+        bands->bandInk[k] = colour;
+        const auto textColour = PinkXP::Craft::readableAccentOn (colour,canvas,4.5f);
+        // Keep device trim outside the plot. All three bands retain the
+        // same physical slits, opacity interpolation and cursor coordinates.
+        if (plated && band && rowH>40)
+            PinkXP::Millennium::drawDivider (g,{inner.getX(),top-1,w,2},canvas);
+        if (labels)
+        {
+            const int captionH = info ? std::min (16,rowH/3) : 0;
+            const int valueH = std::min (rowH-captionH,wide ? 25 : 20);
+            const int y = top + (rowH-captionH-valueH)/2;
+            auto title = S(names[k]);
+            if (left<20) title = title.substring(0,1);
+            auto titleArea = R(inner.getX(),y,left-2,valueH);
+            if (plated && info)
+            {
+                PinkXP::Millennium::Scale::mark (g,(float)titleArea.getX()+3.f,
+                                                 (float)titleArea.getCentreY(),textColour);
+                titleArea.removeFromLeft (11);
+            }
+            stamp (title,titleArea,textColour,wide ? 13.f : 11.f,leftAlign,true);
+            if (right)
+            {
+                auto digits = R(plot.getRight()+2,y,right-2,valueH);
+                if (plated && info)
+                {
+                    // A key's reflective fill would change the background under
+                    // the digits. Keep the themed lip and the same canvas as the label.
+                    PinkXP::Millennium::drawFrame (g,digits,canvas,PinkXP::Millennium::Relief::recessed);
+                    digits.reduce (4,2);
+                }
+                stamp (levelText (live.fast[k],!compact),digits,textColour,compact ? 12.f : wide ? 20.f : 16.f,centre,true);
+            }
+            if (info)
+            {
+                stamp (ranges[k],R(inner.getX(),y+valueH,left-4,captionH),ink.withAlpha(.85f),11.f,leftAlign);
+                stamp ("dBFS RMS",R(plot.getRight()+2,y+valueH,right-2,captionH),ink.withAlpha(.85f),11.f,centre);
+            }
+        }
+        juce::Graphics::ScopedSaveState rowClip (g);
+        g.reduceClipRegion (row);
+        if (gridVisible)
+        {
+            const auto y = (float)(row.getBottom()-1);
+            PinkXP::Craft::drawGridLine (g,(float)row.getX(),y,(float)row.getRight(),y,true,ink);
+        }
+        // A JUCE Direct2D rectangle list can switch between aliased sprites and
+        // antialiased rectangles for the whole row if ONE fading bar falls below
+        // a device pixel. Keep all heights on a single antialiased path backend.
+        auto& bars = bands->bars;
+        for (auto& path : bars)
+        {
+            path.clear();
+            path.preallocateSpace (grid.count*13);
+        }
+        juce::Path line;
+        bool started = false;
+        for (int j=0;j<grid.count;++j)
+        {
+            const auto pix = Meter::coverage (columns[(size_t)j],columns[(size_t)j+1],k,bandFloors[k],offset);
+            const float x0 = grid.xAt (j);
+            const auto h = pix.base*row.getHeight();
+            const auto edge = pix.extra*row.getHeight();
+            if (h>0.f) bars[0].addRectangle (x0,row.getBottom()-h,grid.barWidth(),h);
+            if (edge>0.f)
+                bars[pix.outgoing ? 1 : 2].addRectangle (x0,row.getBottom()-h-edge,grid.barWidth(),edge);
+            if (bandSlow && pix.slow>0.f)
+            {
+                const auto x = x0+.5f*grid.barWidth();
+                const auto y = row.getBottom()-pix.slow*row.getHeight();
+                if (!started) line.startNewSubPath (x,y);
+                else line.lineTo (x,y);
+                started = true;
+            }
+            else started = false;
+        }
+        // Quantise once, then subtract. Together the two exposed portions
+        // have exactly the same 8-bit alpha as a stationary bar at any phase.
+        const int full = dark || key ? 247 : 224;
+        const int incoming = juce::roundToInt (offset*full);
+        const int weights[] = {full,full-incoming,incoming};
+        for (size_t i=0;i<bars.size();++i)
+        {
+            if (bars[i].isEmpty() || weights[i]==0) continue;
+            g.setColour (colour.withAlpha ((juce::uint8)weights[i]));
+            g.fillPath (bars[i]);
+        }
+        if (!line.isEmpty())
+        {
+            const auto trace = useSpectralRamp (colorMode)
+                ? PinkXP::Craft::readableAccentOn (y2k::palette::contourColourFor (colorMode,dark),canvas,5.f)
+                : ink;
+            PinkXP::Craft::drawStyledStroke (g,line,trace.withAlpha(.96f),wide ? 1.6f : 1.3f);
+        }
+    }
+
+    if (hovered && cursor>=0 && plot.getWidth()>=130)
+    {
+        const auto read = meter.at (cursor);
+        const int band = juce::jlimit (0,2,(hoverPos.y-plot.getY())/rowH);
+        const auto k = (size_t)band;
+        const S time ((cursor+1-meter.size())/(double)Meter::historyHz,2);
+        S text = time+" s   "+S(Meter::shortMs (band))+" ms  "+levelText (read.fast[k],true);
+        if (bandSlow && plot.getWidth()>245) text+="   300 ms  "+levelText(read.slow[k],true);
+        PinkXP::drawHoverRuler (g,plot,hoverPos,text+" dBFS");
+    }
+    if (!key) PinkXP::Craft::drawCanvasFinishOverlay (g,area);
+}
+
 void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> content)
 {
+    if (bands) { drawBands (g,content); return; }
     const bool chromaKey = PinkXP::isChromaKeySkin();
     bool hasStatic = false;
     if (! chromaKey && ! PinkXP::isInteractiveWindowResizeActive())
@@ -941,12 +1381,13 @@ void DynamicsModule::mouseMove(const juce::MouseEvent& e)
     ModulePanel::mouseMove(e);
 
     const auto pos    = e.getPosition();
-    const bool inside = items.hist && areaCrest.contains(pos) && ! getControlDrawerBounds().contains (pos);
+    const bool inside = (bands ? bands->plot.contains (pos) : items.hist && areaCrest.contains(pos))
+                        && ! getControlDrawerBounds().contains (pos);
     if (inside != hoverActive || (inside && pos != hoverPos))
     {
         hoverActive = inside;
         hoverPos    = pos;
-        repaintHover (areaCrest);
+        repaintHover (bands ? getContentBounds() : areaCrest);
     }
 }
 
@@ -956,8 +1397,8 @@ void DynamicsModule::mouseExit(const juce::MouseEvent& e)
     if (hoverActive)
     {
         hoverActive = false;
-        // 标尺只画在 Crest 历史带内，擦除只需失效该区域（不走浮动态限流）
-        repaint (areaCrest);
+        // 三频标尺走内容区；全频样式只需擦除 Crest 历史带。
+        repaint (bands ? getContentBounds() : areaCrest);
     }
 }
 
@@ -1129,7 +1570,8 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
     const int rowH = inner.getHeight() / items.drCount();
 
     const auto cardInk  = PinkXP::readableInkOn (PinkXP::content);
-    const auto valueCol = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+    const auto valueCol = useSpectralRamp (colorMode) ? rampAccent (colorMode,.73f,4.5f)
+        : PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
     const float curScale = juce::jlimit (0.5f, 4.0f,
         std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
 
@@ -1415,7 +1857,8 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
 
         const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
         const bool hasSec = (colorMode != y2k::palette::PaletteId::theme) || PinkXP::Craft::hasDistinctAccent2();
-        const auto crestStrokeCol = (colorMode == y2k::palette::PaletteId::studio)
+        const auto crestStrokeCol = useSpectralRamp (colorMode) ? rampAccent (colorMode,.69f,3.2f)
+                                    : (colorMode == y2k::palette::PaletteId::studio)
                                         ? (darkCanvas ? juce::Colour (0xff2bd46c) : juce::Colour (0xff1a964a))
                                         : y2k::palette::meterSecondaryOn (PinkXP::content,
                                                                           colorMode == y2k::palette::PaletteId::dualAccent,

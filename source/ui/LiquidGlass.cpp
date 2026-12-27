@@ -158,7 +158,7 @@ namespace PinkXP::Liquid
         {
             spectrumBars, waterfallRows, historyTrace, vuNeedle, sineWave, stereoRings, levelBars,
             appWave = 7, phaseOrbit, dynamicsKnee, waterfall3D, stereoBands, paw, drop, notes,
-            recordDot, monitor, wrench, braid, pianoRoll, stageCube, player, trackBadge
+            recordDot, monitor, wrench, braid, pianoRoll, stageCube, player, trackBadge, mercuryDrop, cabinets
         };
 
         SignalSymbol symbolFor (ModuleType kind)
@@ -195,6 +195,8 @@ namespace PinkXP::Liquid
                 case ModuleType::visualStage:   return stageCube;
                 case ModuleType::winampPlayer:  return player;
                 case ModuleType::trackCard:     return trackBadge;
+                case ModuleType::liquidChrome:  return mercuryDrop;
+                case ModuleType::stereoSpeakers: return cabinets;
             }
             return appWave;
         }
@@ -333,6 +335,23 @@ namespace PinkXP::Liquid
                     p.addTriangle (-6.f, -6.f, 3.f, 0.f, -6.f, 6.f);
                     g.fillPath (p);
                     g.fillRoundedRectangle (4.5f, -5.5f, 2.f, 11.f, .8f);
+                    return;
+                case mercuryDrop:
+                    p.startNewSubPath (-.5f, -7.f);
+                    p.cubicTo (-1.f, -5.f, -6.f, -1.f, -6.f, 2.f);
+                    p.cubicTo (-6.f, 8.5f, 5.f, 8.5f, 5.f, 2.f);
+                    p.quadraticTo (5.f, -.5f, -.5f, -7.f);
+                    p.closeSubPath();
+                    p.startNewSubPath (-3.f, 1.f); p.quadraticTo (-3.f, 3.f, -1.5f, 3.5f);
+                    g.fillEllipse (3.8f, -6.3f, 3.1f, 3.1f);
+                    break;
+                case cabinets:
+                    for (const float x : {-7.f, 1.f})
+                    {
+                        g.drawRoundedRectangle (x, -6.f, 6.f, 12.f, 1.2f, 1.2f);
+                        g.fillEllipse (x + 2.f, -4.f, 2.f, 2.f);
+                        g.drawEllipse (x + 1.35f, .4f, 3.3f, 3.3f, 1.f);
+                    }
                     return;
                 case trackBadge:
                     g.drawRoundedRectangle (-6.8f, -5.f, 13.6f, 10.f, 1.6f, 1.4f);

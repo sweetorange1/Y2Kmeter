@@ -8,6 +8,7 @@
 #include "source/ui/MetalGlint.h"
 #include "source/ui/PixelDesktop.h"
 #include "source/ui/ModulePanel.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
@@ -355,6 +356,8 @@ namespace
             case ModuleType::visualStage:      return "visual_stage";
             case ModuleType::winampPlayer:     return "winamp_player";
             case ModuleType::trackCard:        return "track_card";
+            case ModuleType::liquidChrome:     return "liquid_chrome";
+            case ModuleType::stereoSpeakers:   return "stereo_speakers";
             default:                           return "module";
         }
     }
@@ -639,6 +642,8 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::visualStage:       return "Polar Radar";
         case ModuleType::winampPlayer:      return "Winamp Player";
         case ModuleType::trackCard:         return "Track Card";
+        case ModuleType::liquidChrome:      return "Liquid Chrome";
+        case ModuleType::stereoSpeakers:    return "Speakers";
 
         default:                            return "Module";
 
@@ -2187,9 +2192,55 @@ void ModulePanel::setToyEmojiBurstEnabled (bool enabled)
     toyEmojiBurstEnabled_ = enabled;
 }
 
+bool ModulePanel::usesAccentPalette() const noexcept
+{
+    switch (moduleType)
+    {
+        case ModuleType::systemMonitor:
+        case ModuleType::trackCard:
+        case ModuleType::recorder:
+        case ModuleType::tempoKey:
+        case ModuleType::utility:
+        case ModuleType::milkdrop:
+        case ModuleType::winampPlayer:
+        case ModuleType::virtuPet: return true;
+        default: return false;
+    }
+}
+
+juce::Colour ModulePanel::moduleAccent (juce::Colour themeColour, float t) const
+{
+    if (accentPaletteIndex_ == 0) return themeColour;
+    const auto id = y2k::palette::standardVizRoster()[(size_t) accentPaletteIndex_];
+    return y2k::palette::samplePalette (id, t, ! y2k::palette::isDarkSurface (PinkXP::content))
+        .withAlpha (themeColour.getFloatAlpha());
+}
+
+void ModulePanel::addAccentMenu (juce::PopupMenu& menu)
+{
+    if (! usesAccentPalette()) return;
+    juce::PopupMenu choices;
+    const auto labels = y2k::palette::standardVizLabels();
+    for (int i = 0; i < labels.size(); ++i)
+        choices.addItem (y2k::tr (labels[i]), true, i == accentPaletteIndex_,
+                         [panel = juce::Component::SafePointer<ModulePanel> (this), i]
+        {
+            if (! panel || panel->accentPaletteIndex_ == i) return;
+            panel->setFullParamValue ("colorMap", i);
+            panel->refreshControlPanel();
+            panel->setLastChangedParamActionLabel (y2k::tr ("Colour mode"));
+            if (panel->onParamChangedByUser) panel->onParamChangedByUser (*panel);
+        });
+    menu.addSubMenu (y2k::tr ("Colour mode"), choices);
+}
+
 void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 {
     buildParamDefs (out);
+
+    if (usesAccentPalette())
+        out.push_back (ParamDef::choice ("colorMap", "Colour mode", y2k::palette::standardVizLabels(),
+            "Apply a colour map to this module's accents and indicators.").in ("Colour"));
 
     out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
         "ON: clicking inside this module triggers interactive Toybox effects. "
@@ -2202,6 +2253,7 @@ void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
 
 double ModulePanel::getFullParamValue (const juce::String& id) const
 {
+    if (id == "colorMap" && usesAccentPalette()) return (double) accentPaletteIndex_;
     if (id == kParamToyInteract)   return toyInteractionEnabled_ ? 1.0 : 0.0;
     if (id == kParamToyEmojiBurst) return toyEmojiBurstEnabled_  ? 1.0 : 0.0;
     return getParamValue (id);
@@ -2210,6 +2262,16 @@ double ModulePanel::getFullParamValue (const juce::String& id) const
 void ModulePanel::setFullParamValue (const juce::String& id, double v)
 {
     captureFactoryParamDefaultsIfNeeded();
+    if (id == "colorMap" && usesAccentPalette())
+    {
+        if (std::isfinite (v))
+        {
+            accentPaletteIndex_ = juce::roundToInt (juce::jlimit (0.0, (double) y2k::palette::kStandardVizCount - 1, v));
+            onAccentPaletteChanged (accentPaletteIndex_);
+            repaint();
+        }
+        return;
+    }
     if (id == kParamToyInteract)
     {
         setToyInteractionEnabled (v >= 0.5);
@@ -2237,6 +2299,13 @@ void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const
 {
     if (! state.isValid())
         return;
+    if (usesAccentPalette())
+    {
+        if (accentPaletteIndex_ != 0)
+            y2k::palette::savePaletteId (state, "accentPaletteId", y2k::palette::standardVizRoster()[(size_t) accentPaletteIndex_]);
+        else
+            state.removeProperty ("accentPaletteId", nullptr);
+    }
     if (! toyInteractionEnabled_)
         state.setProperty (kParamToyInteract, false, nullptr);
     else
@@ -2250,6 +2319,20 @@ void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const
 
 void ModulePanel::restoreCommonStateFrom (const juce::ValueTree& state)
 {
+    if (usesAccentPalette())
+    {
+        y2k::palette::PaletteId id = y2k::palette::PaletteId::theme;
+        y2k::palette::loadPaletteId (state, "accentPaletteId", id);
+        const int index = y2k::palette::indexInRoster (y2k::palette::standardVizRoster().data(),
+                                                       y2k::palette::kStandardVizCount, id, 0);
+        if (index != accentPaletteIndex_)
+        {
+            accentPaletteIndex_ = index;
+            onAccentPaletteChanged (accentPaletteIndex_);
+            refreshControlPanel();
+            repaint();
+        }
+    }
     const bool nextInteract = state.isValid()
                                   ? (bool) state.getProperty (kParamToyInteract, true)
                                   : true;
@@ -2267,7 +2350,7 @@ void ModulePanel::restoreCommonStateFrom (const juce::ValueTree& state)
 juce::ValueTree ModulePanel::savePersistentState() const
 {
     auto state = saveModuleSpecificState();
-    const bool hasCustomCommon = (! toyInteractionEnabled_) || toyEmojiBurstEnabled_;
+    const bool hasCustomCommon = (! toyInteractionEnabled_) || toyEmojiBurstEnabled_ || accentPaletteIndex_ != 0;
     if (! state.isValid() && hasCustomCommon)
         state = juce::ValueTree ("state");
     if (state.isValid())

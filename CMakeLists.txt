@@ -70,6 +70,12 @@ endif()
 
 project(Y2Kmeter VERSION 3.8.0 LANGUAGES C CXX)
 
+option(Y2K_INSTALL_PLUGINS "Copy plugins and runtime libraries to system plugin directories" ON)
+option(Y2K_LIVE_VISUAL_PREVIEW "Open a separate standalone profile with the live visuals layout" OFF)
+if (Y2K_LIVE_VISUAL_PREVIEW)
+    set_property(SOURCE source/standalone/Y2KStandaloneApp.cpp APPEND PROPERTY COMPILE_DEFINITIONS Y2K_LIVE_VISUAL_PREVIEW=1)
+endif()
+
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
 #   · OFF（默认）：不编译 Steamworks 后端、不链接 steam_api64.lib、
@@ -445,7 +451,7 @@ Y2Kmeter
         # 已经从下方 target_compile_definitions 中移除。projectM DLL 通过
         # LoadLibrary 动态加载，见 source/ui/modules/ProjectMApi.cpp。
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD TRUE
+        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
         # Used only for user-selected input. System audio uses ScreenCaptureKit
         # and its own usage description on the Standalone target below.
         MICROPHONE_PERMISSION_ENABLED TRUE
@@ -483,7 +489,7 @@ Y2Kmeter_milkdrop
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
         VST3_AUTO_MANIFEST FALSE
-        COPY_PLUGIN_AFTER_BUILD TRUE
+        COPY_PLUGIN_AFTER_BUILD ${Y2K_INSTALL_PLUGINS}
 )
 
 juce_generate_juce_header(Y2Kmeter_milkdrop)
@@ -532,7 +538,8 @@ configure_file("${Y2KM_LOGO_SRC}" "${Y2KM_RES_DIR}/logo.png" COPYONLY)
 # Keep the library name stable for the standalone, both plug-ins and test probes.
 # A generic BinaryData.h from an older build may precede JUCE's generated path.
 set(Y2KM_WORKSPACE_LOGOS)
-foreach(_style IN ITEMS pixel chrome modern glass neon crt)
+foreach(_style IN ITEMS pixel chrome modern glass neon crt
+        blueberry_md midnight_vcd dolphin_deck purikura b1_rave flip_phone air_pop mini_dv redline_02)
   set(_logo "${CMAKE_CURRENT_SOURCE_DIR}/assets/workspace_logos/workspace_${_style}.png")
   if(NOT EXISTS "${_logo}")
     message(FATAL_ERROR "Missing workspace logo: ${_logo}")
@@ -947,6 +954,10 @@ source/ui/modules/OscilloscopeModule.cpp
   # P05：录屏美学「歌曲信息铭牌 / Track Card」（Standalone + VST3/AU 双端）
   source/ui/modules/TrackCardModule.h
   source/ui/modules/TrackCardModule.cpp
+  source/ui/modules/LiveVisualModule.cpp
+  source/ui/modules/LiquidChromeModule.cpp
+  source/ui/modules/StereoSpeakersModule.cpp
+  source/analysis/BandDynamics.h
   # v3.3：小工具模块（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
   source/ui/modules/UtilityModule.h
   source/ui/modules/UtilityModule.cpp
@@ -1785,7 +1796,7 @@ endif()
 #     C:\Program Files\Common Files\VST3\Y2Kmeter.vst3\Contents\x86_64-win\，
 #     无需额外 cmake --install 步骤即可让 DAW 加载到完整插件。
 # ==========================================================
-if (WIN32 AND TARGET Y2Kmeter_VST3)
+if (WIN32 AND Y2K_INSTALL_PLUGINS AND TARGET Y2Kmeter_VST3)
   set(Y2KM_VST3_INSTALL_DEST
       "$ENV{CommonProgramFiles}/VST3/Y2Kmeter.vst3/Contents/x86_64-win")
 
@@ -1805,7 +1816,7 @@ endif()
 
 # Milkdrop-only VST3 系统部署：projectM DLL 同步到系统 VST3 目录。
 # 预设/纹理与完整版共享 {userappdata}\Y2Kmeter\（由完整版安装包 seed）。
-if (WIN32 AND TARGET Y2Kmeter_milkdrop_VST3)
+if (WIN32 AND Y2K_INSTALL_PLUGINS AND TARGET Y2Kmeter_milkdrop_VST3)
   set(Y2KM_MILKDROP_VST3_INSTALL_DEST
       "$ENV{CommonProgramFiles}/VST3/Y2Kmeter_milkdrop.vst3/Contents/x86_64-win")
 
@@ -1826,6 +1837,21 @@ endif()
 #   · --golden：输出 12 组代表参数的黄金色板快照（AC8 存档）
 # ==========================================================
 enable_testing()
+
+add_executable(band_dynamics_test tests/band_dynamics_test.cpp)
+target_compile_features(band_dynamics_test PRIVATE cxx_std_17)
+target_include_directories(band_dynamics_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME band_dynamics COMMAND band_dynamics_test)
+
+add_executable(Y2Kmeter_live_visual_test tests/live_visual_test.cpp)
+target_include_directories(Y2Kmeter_live_visual_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>)
+target_link_libraries(Y2Kmeter_live_visual_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+    target_compile_options(band_dynamics_test PRIVATE /utf-8)
+    target_compile_options(Y2Kmeter_live_visual_test PRIVATE /utf-8)
+endif()
+add_test(NAME live_visual COMMAND Y2Kmeter_live_visual_test)
 add_executable(Y2Kmeter_palette_test
   tests/palette_test.cpp
   source/ui/palette/ThemeSpec.cpp

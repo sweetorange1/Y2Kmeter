@@ -58,7 +58,8 @@ public:
         mono       = 7,
         pitch      = 8,
         dualAccent = 9,
-        heat       = 10
+        heat       = 10,
+        rainbow    = 11
     };
 
     enum class LayerMode
@@ -106,7 +107,7 @@ public:
 
     static constexpr int   kNumLayers              = 3;
     static constexpr int   kNumStylePresets        = 6; // custom + 5 curated presets
-    static constexpr int   kNumColorMaps           = 11;
+    static constexpr int   kNumColorMaps           = 12;
     static constexpr int   kPaletteLutSize         = 256;
     static constexpr int   kPitchLutSteps          = 64;
     static constexpr int   kPitchConfSteps         = 16;

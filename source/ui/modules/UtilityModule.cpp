@@ -256,7 +256,10 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
     tool = kind;
     view = y2k::util::createToolView (kind);
     if (view != nullptr)
+    {
+        view->accentFor = [this] (juce::Colour c, float t) { return moduleAccent (c, t); };
         view->setPluginHostMode (isPluginHost_);
+    }
 
     const bool prevSuppress = suppressStickySave_;
     suppressStickySave_ = true;
@@ -531,8 +534,8 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             const auto fill = isActive
                                 ? ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
                                        ? PinkXP::btnFace
-                                       : PinkXP::sel)
-                                : (isHovered ? PinkXP::pink200 : PinkXP::btnFace);
+                                       : moduleAccent (PinkXP::sel, .67f))
+                                : (isHovered ? moduleAccent (PinkXP::pink200, .44f) : PinkXP::btnFace);
 
             PinkXP::Craft::drawControlChrome (g, tabRc, fill, state);
 
@@ -540,7 +543,7 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             if (isActive && ! PinkXP::Millennium::enabled() && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
                 && tabRc.getWidth() >= 6 && tabRc.getHeight() >= 6)
             {
-                g.setColour (PinkXP::sel);
+                g.setColour (moduleAccent (PinkXP::sel, .67f));
                 g.fillRect (tabRc.reduced (2));
             }
 
@@ -753,7 +756,7 @@ void UtilityModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
         return;
 
     ctx.addModuleActorCapped (
-        makeUtilityToyActor (hit.pos, vr, hit.kind, PinkXP::sel),
+        makeUtilityToyActor (hit.pos, vr, hit.kind, moduleAccent (PinkXP::sel)),
         6);
 }
 

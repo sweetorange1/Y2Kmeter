@@ -290,6 +290,19 @@ namespace PinkXP::SignalChrome
                     circle (6, 5, 2, true);
                     path ({6, 5, 11, 0}, true);
                     break;
+                case ModuleType::liquidChrome:
+                    circle (5, 6, 4);
+                    circle (10, 2, 2, true);
+                    line (3, 5, 4, 4, true);
+                    break;
+                case ModuleType::stereoSpeakers:
+                    for (int x : { 0, 7 })
+                    {
+                        path ({ x, 0, x + 5, 0, x + 5, 10, x, 10, x, 0 });
+                        circle (x + 2, 7, 1, true);
+                        line (x + 2, 2, x + 3, 2);
+                    }
+                    break;
                 case ModuleType::winampPlayer:
                     path ({7, 0, 1, 6, 6, 6, 4, 10, 11, 4, 6, 4, 7, 0});
                     break;

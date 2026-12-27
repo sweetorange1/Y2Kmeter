@@ -139,7 +139,7 @@ namespace
             "tempo_key", "recorder", "system_monitor", "utility",
             "woven_scope", "harmonic_roll",
             "visual_stage", "polar_radar", "retro_deck", "beat_matrix", "glyph_matrix",
-            "winamp_player", "winamp", "track_card"
+            "winamp_player", "winamp", "track_card", "liquid_chrome", "stereo_speakers"
         };
         return kAllowed.find (typeStr.toStdString()) != kAllowed.end();
     }

@@ -983,7 +983,7 @@ juce::String SystemMonitorModule::formatTemp (float c) const
 
 juce::Colour SystemMonitorModule::levelColour (Item item, float frac, float raw) const
 {
-    const auto accent = PinkXP::pink500;
+    const auto accent = moduleAccent (PinkXP::pink500, .38f + .5f * (std::isfinite (frac) ? frac : 0.f));
 
     if (! colourByLoad)
         return accent;
@@ -2112,7 +2112,7 @@ void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> 
 
                 if (v.dualSeries)
                     drawSeries (Metric::netUp, histB,
-                                y2k::palette::meterSecondaryOn (PinkXP::content, true, PinkXP::pink500, 2.5f).withAlpha (0.9f),
+                                moduleAccent (y2k::palette::meterSecondaryOn (PinkXP::content, true, PinkXP::pink500, 2.5f), .86f).withAlpha (0.9f),
                                 false, 1.2f);
             }
         }
@@ -2441,7 +2441,7 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
                             [&] (float pos)
                             {
                                 if (! colourByLoad || ! loadLike) return v.colour;
-                                return pos >= 0.85f ? PinkXP::danger : pos >= 0.60f ? PinkXP::warn : PinkXP::pink500;
+                                return pos >= 0.85f ? PinkXP::danger : pos >= 0.60f ? PinkXP::warn : moduleAccent (PinkXP::pink500, .38f+.5f*pos);
                             },
                             hasStaticBackdrop);
 

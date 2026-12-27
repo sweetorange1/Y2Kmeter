@@ -31,6 +31,7 @@ namespace
             case SpectrogramModule::ColourScheme::Ice:        return y2k::palette::PaletteId::ice;
             case SpectrogramModule::ColourScheme::Viridis:    return y2k::palette::PaletteId::viridis;
             case SpectrogramModule::ColourScheme::Grey:       return y2k::palette::PaletteId::mono;
+            case SpectrogramModule::ColourScheme::Rainbow:       return y2k::palette::PaletteId::rainbow;
             case SpectrogramModule::ColourScheme::Theme:
             default:                                          return y2k::palette::PaletteId::theme;
         }
@@ -49,6 +50,7 @@ namespace
             case y2k::palette::PaletteId::ice:        return SpectrogramModule::ColourScheme::Ice;
             case y2k::palette::PaletteId::viridis:    return SpectrogramModule::ColourScheme::Viridis;
             case y2k::palette::PaletteId::mono:       return SpectrogramModule::ColourScheme::Grey;
+            case y2k::palette::PaletteId::rainbow:       return SpectrogramModule::ColourScheme::Rainbow;
             default:                                  return SpectrogramModule::ColourScheme::Theme;
         }
     }
@@ -303,7 +305,7 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
         }
         else if (state.hasProperty ("colour"))
         {
-            const auto c = (ColourScheme) juce::jlimit (0, 9, (int) state.getProperty ("colour"));
+            const auto c = (ColourScheme) juce::jlimit (0, 10, (int) state.getProperty ("colour"));
             if (colourScheme != c) { colourScheme = c; paletteDirty = true; gradingChanged = true; }
         }
     }

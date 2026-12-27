@@ -44,7 +44,8 @@ namespace y2k::palette
         studio     = 12, // "studio"     : Broadcast green -> amber -> red (or L/R cyan-orange on StereoMap)
         warmVu     = 13, // "warm_vu"    : Vintage warm amber VU lamp + red overload
         threeBand  = 14, // "three_band" : 3-band frequency split (red low / violet-blue mid / cyan high)
-        COUNT      = 15
+        pitch      = 15, // Pitch class, independent of the continuous rainbow ramp
+        COUNT      = 16
     };
 
     static constexpr int kPaletteLutSize   = 256;
@@ -172,55 +173,57 @@ namespace y2k::palette
     void         saveRgb24 (juce::ValueTree& state, const juce::Identifier& propName, juce::uint32 rgb24);
     bool         loadRgb24 (const juce::ValueTree& state, const juce::Identifier& propName, juce::uint32& outRgb24);
 
+    // Waveform, Woven Scope and Harmonic Roll used "rainbow" for pitch before
+    // adopting the continuous ramp. A layout without this flag keeps its old meaning.
+    inline void savePitchAwarePalette (juce::ValueTree& state, PaletteId id)
+    {
+        savePaletteId (state, "paletteId", id);
+        if (id == PaletteId::rainbow)
+            state.setProperty ("continuousRainbow", true, nullptr);
+    }
+
+    inline bool loadPitchAwarePalette (const juce::ValueTree& state, PaletteId& id)
+    {
+        if (! loadPaletteId (state, "paletteId", id)) return false;
+        if (id == PaletteId::rainbow && ! (bool) state.getProperty ("continuousRainbow", false))
+            id = PaletteId::pitch;
+        return true;
+    }
+
     // ---- Shared parameter choices helpers ----
-    // 10-item canonical visualizer list: Theme, Dual Accent, MiniMeter, Heat, Magma, Inferno, Plasma, Ice, Viridis, Mono
-    static constexpr int kStandardVizCount = 10;
-    inline const std::array<PaletteId, kStandardVizCount>& standardVizRoster() noexcept
+    // Always append specialist modes after the shared choices. Persist IDs, not menu offsets.
+    inline constexpr std::array standardIds {
+        PaletteId::theme, PaletteId::dualAccent, PaletteId::miniMeter, PaletteId::heat,
+        PaletteId::magma, PaletteId::inferno, PaletteId::plasma, PaletteId::ice,
+        PaletteId::viridis, PaletteId::mono, PaletteId::rainbow
+    };
+    inline constexpr int kStandardVizCount = (int) standardIds.size();
+    inline constexpr const auto& standardVizRoster() noexcept { return standardIds; }
+
+    template <typename... Extra>
+    constexpr auto withStandardIds (Extra... extra) noexcept
     {
-        static constexpr std::array<PaletteId, kStandardVizCount> r = {
-            PaletteId::theme, PaletteId::dualAccent, PaletteId::miniMeter, PaletteId::heat,
-            PaletteId::magma, PaletteId::inferno, PaletteId::plasma, PaletteId::ice,
-            PaletteId::viridis, PaletteId::mono
-        };
-        return r;
+        std::array<PaletteId, standardIds.size() + sizeof... (Extra)> result {};
+        size_t i = 0;
+        for (auto id : standardIds) result[i++] = id;
+        ((result[i++] = extra), ...);
+        return result;
     }
 
-    inline juce::StringArray standardVizLabels()
+    inline juce::StringArray standardVizLabels (std::initializer_list<const char*> extras = {})
     {
-        return { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
-                 "Inferno", "Plasma", "Ice", "Viridis", "Mono" };
+        juce::StringArray labels { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
+                                   "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Rainbow" };
+        for (auto label : extras) labels.add (label);
+        return labels;
     }
 
-    // 7-item canonical scatter palette list (Oscilloscope X-Y/Liss, StereoField, Phase Gonio)
-    // Note: 3-Band frequency colouring is controlled by a dedicated toggle + per-band colours.
-    static constexpr int kScatterCount = 7;
-    inline const std::array<PaletteId, kScatterCount>& scatterRoster() noexcept
-    {
-        static constexpr std::array<PaletteId, kScatterCount> r = {
-            PaletteId::theme, PaletteId::dualAccent,
-            PaletteId::miniMeter, PaletteId::heat, PaletteId::magma,
-            PaletteId::plasma, PaletteId::ice
-        };
-        return r;
-    }
+    inline constexpr int kScatterCount = kStandardVizCount;
+    inline constexpr const auto& scatterRoster() noexcept { return standardIds; }
+    inline juce::StringArray scatterLabels() { return standardVizLabels(); }
 
-    inline juce::StringArray scatterLabels()
-    {
-        return { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma", "Plasma", "Ice" };
-    }
-
-    // 3-item canonical level-meter list (Loudness, Dynamics, FineSplit level meters)
-    static constexpr int kLevelMeterCount = 3;
-    inline const std::array<PaletteId, kLevelMeterCount>& levelMeterRoster() noexcept
-    {
-        static constexpr std::array<PaletteId, kLevelMeterCount> r = {
-            PaletteId::theme, PaletteId::dualAccent, PaletteId::studio
-        };
-        return r;
-    }
-
-    inline juce::StringArray levelMeterLabels()
-    {
-        return { "Theme", "Dual Accent", "Studio" };
-    }
+    inline constexpr auto levelIds = withStandardIds (PaletteId::studio);
+    inline constexpr int kLevelMeterCount = (int) levelIds.size();
+    inline constexpr const auto& levelMeterRoster() noexcept { return levelIds; }
+    inline juce::StringArray levelMeterLabels() { return standardVizLabels ({ "Studio" }); }
 } // namespace y2k::palette

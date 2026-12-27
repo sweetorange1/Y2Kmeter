@@ -27,7 +27,7 @@ SOURCES = {
 def alphabet():
     chars = set(range(32, 127))
     # Retain less frequent characters shipped in prior UI builds and preset names.
-    chars.update(map(ord, '邀灣磨释港材译拒澳艺藝'))
+    chars.update(map(ord, '邀灣磨释港材译拒澳艺藝牆'))
     for locale in ('zh-CN', 'zh-TW'):
         lines = (ROOT / 'i18n' / (locale + '.lang')).read_text(encoding='utf-8-sig').splitlines()
         for line in lines:

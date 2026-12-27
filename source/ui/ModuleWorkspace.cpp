@@ -382,6 +382,8 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
         case ModuleType::trackCard:         return "track_card";
+        case ModuleType::liquidChrome:      return "liquid_chrome";
+        case ModuleType::stereoSpeakers:    return "stereo_speakers";
     }
 
     return "unknown";
@@ -432,6 +434,8 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "winamp",            ModuleType::winampPlayer },
         { "track_card",        ModuleType::trackCard },
         { "trackcard",         ModuleType::trackCard },
+        { "liquid_chrome",     ModuleType::liquidChrome },
+        { "stereo_speakers",   ModuleType::stereoSpeakers },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -3314,7 +3318,7 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         }
         if (isLayoutLocked()) return;
         const auto canvasPos = p.getBounds().getTopLeft() + localPos;
-        showAddMenu (screenPos, canvasPos);
+        showAddMenu (screenPos, canvasPos, {}, {}, &p);
     };
     // bug2：点击任何模块（无论标题栏 / 内容区 / 缩放边缘）都取消图片聚焦
     //   · ModulePanel::mouseDown 最开头就会 toFront(true) + onBroughtToFront(*this)，
@@ -3815,19 +3819,26 @@ void ModuleWorkspace::autoLayout()
 void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
                                    juce::Point<int> placeAtCanvasPos,
                                    const juce::Array<ModuleType>& enabledOnlyTypes,
-                                   std::function<void()> onMenuClosed)
+                                   std::function<void()> onMenuClosed,
+                                   ModulePanel* sourcePanel)
 {
     const auto placement = placeAtCanvasPos == juce::Point<int> (-1, -1)
                          ? AddPlacement::fillLargest : AddPlacement::atPoint;
-    showAddMenu (placement, anchorScreenPos, placeAtCanvasPos, enabledOnlyTypes, std::move (onMenuClosed));
+    showAddMenu (placement, anchorScreenPos, placeAtCanvasPos, enabledOnlyTypes, std::move (onMenuClosed), sourcePanel);
 }
 
 void ModuleWorkspace::showAddMenu (AddPlacement placement, juce::Point<int> anchorScreenPos,
                                    juce::Point<int> placeAtCanvasPos,
                                    const juce::Array<ModuleType>& enabledOnlyTypes,
-                                   std::function<void()> onMenuClosed)
+                                   std::function<void()> onMenuClosed,
+                                   ModulePanel* sourcePanel)
 {
     juce::PopupMenu m;
+    if (sourcePanel && sourcePanel->getModuleType() == ModuleType::milkdrop)
+    {
+        sourcePanel->addAccentMenu (m);
+        m.addSeparator();
+    }
     m.setLookAndFeel(&getLookAndFeel());
 
     if (isLayoutLocked() || minimalMode_ || addMenuOpen_ || getCanvasArea().isEmpty())
@@ -4169,6 +4180,8 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
         case ModuleType::trackCard:        sz = { 420, 146 }; break;
+        case ModuleType::liquidChrome:
+        case ModuleType::stereoSpeakers:   sz = { 460, 258 }; break;
         default:                           sz = { 320, 220 }; break;
     }
 

@@ -1,5 +1,6 @@
 #include "source/ui/modules/winamp/WmpSkinRuntime.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinCraft.h"
 #include "source/i18n/Localisation.h"
 #include "source/Y2KLogging.h"
 
@@ -4857,11 +4858,13 @@ juce::Rectangle<float> WmpSkinRuntime::computeEffectiveTextRect (const ViewInsta
 void WmpSkinRuntime::paint (juce::Graphics& g,
                             float renderScale,
                             const std::array<float, 19>& visBars,
-                            const std::array<float, 19>& visPeaks)
+                            const std::array<float, 19>& visPeaks,
+                            const std::array<juce::Colour, 16>& visRamp)
 {
     if (openViews_.empty() || renderScale <= 0.0f)
         return;
 
+    effectsRamp_ = visRamp;
     g.setImageResamplingQuality (renderScale == 1.0f ? juce::Graphics::lowResamplingQuality
                                                      : juce::Graphics::mediumResamplingQuality);
 
@@ -6145,9 +6148,9 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
     auto paintUnmasked = [&] (juce::Graphics& cg, juce::Rectangle<int> r)
     {
         cg.reduceClipRegion (r);
+        juce::Colour bg (0xFF080A12);
         if (! (el.tag == "bars" && el.barsTransparent))
         {
-            juce::Colour bg (0xFF080A12);
             parseWmpColor (el.backgroundColor, bg);
             cg.setColour (bg);
             cg.fillRect (r);
@@ -6179,6 +6182,15 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
                 pkCol = barCol.brighter (0.35f);
         }
 
+        auto ramp = effectsRamp_;
+        const bool mapped = ! ramp.front().isTransparent();
+        if (mapped)
+        {
+            for (auto& row : ramp)
+                row = PinkXP::Craft::readableAccentOn (row, bg, 2.9f);
+            barCol = ramp[9];
+            pkCol = ramp.back();
+        }
         const bool playing = (engine_.getPlayState() == PlayState::playing);
 
         if (style == 1) // Neon Oscilloscope Wave
@@ -6197,7 +6209,7 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
                 if (i == 0) wave.startNewSubPath (px, py);
                 else        wave.lineTo (px, py);
             }
-            const juce::Colour waveCol = (el.tag == "bars") ? barCol : juce::Colour (0xFF66FFE0);
+            const juce::Colour waveCol = (mapped || el.tag == "bars") ? barCol : juce::Colour (0xFF66FFE0);
             cg.setColour (waveCol.withAlpha (0.30f));
             cg.strokePath (wave, juce::PathStrokeType (4.0f));
             cg.setColour (waveCol);
@@ -6219,7 +6231,7 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
             {
                 const float halfH = juce::jlimit (2.0f, (float) inner.getHeight() * 0.48f, lvl * (float) inner.getHeight() * 0.48f);
                 const float midY  = (float) inner.getCentreY();
-                cg.setColour (barCol);
+                cg.setColour (mapped ? ramp[(size_t) (i * 15 / (nBars - 1))] : barCol);
                 cg.fillRect (bx, midY - halfH, barW, halfH * 2.0f);
                 cg.setColour (pkCol);
                 cg.fillRect (bx, midY - halfH, barW, 2.0f);
@@ -6235,12 +6247,13 @@ void WmpSkinRuntime::paintEffectsCanvas (juce::Graphics& g,
             for (float sy = (float) inner.getBottom() - segH; sy >= by; sy -= (float) (segH + segGap))
             {
                 const float normY = ((float) inner.getBottom() - sy) / (float) inner.getHeight();
-                cg.setColour (normY > 0.72f ? pkCol : barCol);
+                cg.setColour (mapped ? ramp[(size_t) juce::roundToInt (normY * 15.f)]
+                                     : (normY > 0.72f ? pkCol : barCol));
                 cg.fillRect (bx, sy, barW, (float) segH);
             }
 
             const float py = (float) inner.getBottom() - juce::jlimit (2.0f, (float) inner.getHeight(), pk * (float) inner.getHeight());
-            cg.setColour (el.tag == "bars" ? pkCol : juce::Colours::white.withAlpha (0.85f));
+            cg.setColour (mapped || el.tag == "bars" ? pkCol : juce::Colours::white.withAlpha (0.85f));
             cg.fillRect (bx, py, barW, 2.0f);
         }
     };

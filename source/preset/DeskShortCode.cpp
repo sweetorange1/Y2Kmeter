@@ -66,7 +66,9 @@ namespace
         "beat_matrix",       // 30
         "glyph_matrix",      // 31
         "winamp_player",     // 32
-        "track_card"         // 33
+        "track_card",        // 33
+        "liquid_chrome",     // 34
+        "stereo_speakers"    // 35
     };
     constexpr int kNumModuleTypeCodes = (int) (sizeof (kModuleTypeTable) / sizeof (kModuleTypeTable[0]));
 
@@ -134,6 +136,71 @@ namespace
         return value.substring (0, 16).replaceCharacters ("\t\n\r", "   ").trim();
     }
 
+    // The v1 wire format has 12 slots per panel. Pack only the numeric
+    // controls belonging to the indicated module. Palette IDs stay independent.
+    // Values have at most two decimals in the parameter definitions. A dash
+    // preserves an absent key, so partial presets still use the panel defaults.
+    struct VisualGroup
+    {
+        const char* module;
+        const char* key;
+        std::array<const char*, 9> fields;
+    };
+    constexpr VisualGroup visualGroups[] {
+        { "liquid_chrome", "lcLook1", { "lcShape", "lcMaterial", "lcPetals", "lcInclination",
+            "lcScale", "lcDrops", "lcFlares", "lcSky", "lcDetail" } },
+        { "liquid_chrome", "lcMotion1", { "lcBass", "lcStretch", "lcShine", "lcDamping",
+            "lcSpeed", "lcRipple", "lcPull" } },
+        { "stereo_speakers", "cabinet1", { "speakerModel", "speakerDriver", "speakerLayout",
+            "speakerGap", "speakerBody", "speakerTreble", "speakerLabels" } },
+        { "stereo_speakers", "driver1", { "speakerGain", "speakerTravel", "speakerReturn",
+            "speakerColours", "speakerLight", "speakerRing", "speakerMeters" } },
+        { "dynamics", "bands1", { "bandSpan", "bandFloor", "bandLowFloor", "bandMidFloor",
+            "bandHighFloor", "bandLowHz", "bandHighHz", "bandSlow", "bandGrid" } }
+    };
+
+    juce::String packVisualGroup (const VisualGroup& group, const juce::ValueTree& state)
+    {
+        juce::StringArray parts;
+        bool present = false;
+        for (auto* field : group.fields)
+        {
+            if (field == nullptr) break;
+            const double v = state.getProperty (field, 0);
+            if (state.hasProperty (field) && std::isfinite (v) && v >= -100.0 && v <= 8000.0)
+            {
+                parts.add (juce::String (juce::roundToInt (v * 100.0)));
+                present = true;
+            }
+            else parts.add ("-");
+        }
+        const auto text = parts.joinIntoString (",");
+        return present && text.length() <= kMaxStateValBytes ? text : juce::String();
+    }
+
+    void unpackVisualGroup (const juce::String& module, juce::ValueTree& state,
+                            const juce::String& key, const juce::String& text)
+    {
+        for (const auto& group : visualGroups)
+        {
+            if (key != group.key || module != group.module) continue;
+            const auto parts = juce::StringArray::fromTokens (text, ",", "");
+            const int n = (int) std::count_if (group.fields.begin(), group.fields.end(),
+                                                [] (auto* field) { return field != nullptr; });
+            if (parts.size() != n) return;
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& v = parts[i];
+                if (v == "-") continue;
+                if (v.isEmpty() || v.length() > 6 || juce::String (v.getIntValue()) != v) return;
+            }
+            for (int i = 0; i < n; ++i)
+                if (parts[i] != "-")
+                    state.setProperty (group.fields[(size_t) i], parts[i].getIntValue() / 100.0, nullptr);
+            return;
+        }
+    }
+
     bool isSafeVisualStatePropKey (const juce::String& key)
     {
         static const std::unordered_set<std::string> kAllowed = {
@@ -147,7 +214,7 @@ namespace
             "paletteMode", "colorMode", "smoothing", "logScale", "dbRange",
             // Real persisted module state keys (Utility / TrackCard / Spectrum / Waveform / VU / Polar / Harmonic / 3D)
             "tool", "coverStyle", "showBpmKey", "showCoverSlot", "showTransportBar", "pixelCoverFilter", "fontScale",
-            "fillStyle", "colorMap", "colorSource", "colourMode", "paletteId", "scatterPaletteId",
+            "fillStyle", "colorMap", "colorSource", "colourMode", "paletteId", "scatterPaletteId", "accentPaletteId",
             "meterType", "needleDialStyle", "ballistics", "showPeakLed",
             "fftScale", "freqRange", "curve", "slope", "sharp", "barBands",
             "floorDb", "ceilDb", "showGrid", "showLabels", "showGuides", "showRms", "showRidges",
@@ -697,6 +764,7 @@ namespace
                                 continue;
                             stateTree.setProperty (juce::Identifier (k), v, nullptr);
                         }
+                        else unpackVisualGroup (typeStr, stateTree, k, v);
                     }
                 }
 
@@ -1094,6 +1162,12 @@ ShortCodeEncodeResult encodeDeskShortCode (const PresetPackage& pkg)
                         if (value.isNotEmpty()) props.emplace_back (caption, value);
                     }
                 }
+                for (const auto& group : visualGroups)
+                    if (typeStr == group.module)
+                    {
+                        const auto text = packVisualGroup (group, st);
+                        if (text.isNotEmpty()) props.emplace_back (group.key, text);
+                    }
                 for (int p = 0; p < st.getNumProperties() && (int) props.size() < kMaxStatePropsPerMod; ++p)
                 {
                     const auto k = st.getPropertyName (p).toString();

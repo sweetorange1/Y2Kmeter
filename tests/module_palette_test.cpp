@@ -23,6 +23,7 @@
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/SpectrumModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
@@ -292,7 +293,7 @@ namespace
             const auto* cm = findParam (defs, "colorMap");
             const auto* st = findParam (defs, "sibThreshold");
             check (cs != nullptr && cs->choices.size() == 3, "Waveform exposes 3 colorSource choices");
-            check (cm != nullptr && cm->choices.size() == 11, "Waveform exposes 11 colorMap choices");
+            check (cm != nullptr && cm->choices.size() == 12, "Waveform exposes 12 colorMap choices");
             check (cm != nullptr && (! cm->visibleIf || cm->visibleIf()), "Waveform colorMap visible in Pitch mode");
             mod.setParamValue ("colorSource", 2.0); // Sibilance
             check (cm != nullptr && cm->visibleIf && ! cm->visibleIf(),
@@ -337,13 +338,13 @@ namespace
             check (mig.getColorMap() == SpectrumModule::ColorMap::ice, "Spectrum legacy colorMap=5 migrates to Ice");
         }
 
-        // 3. Spectrogram & Spectrogram3D: 10 canonical choices + roundtrip + legacy migration
+        // 3. Spectrogram & Spectrogram3D: 11 canonical choices + roundtrip + legacy migration
         {
             SpectrogramModule sg (hub);
             std::vector<ParamDef> defs;
             sg.buildParamDefs (defs);
             const auto* c = findParam (defs, "colour");
-            check (c != nullptr && c->choices.size() == 10, "Spectrogram exposes 10 canonical choices");
+            check (c != nullptr && c->choices.size() == 11, "Spectrogram exposes 11 canonical choices");
             sg.setParamValue ("colour", 1.0); // Dual Accent
             const auto saved = sg.saveModuleSpecificState();
             SpectrogramModule sg2 (hub);
@@ -354,7 +355,7 @@ namespace
             defs.clear();
             sg3.buildParamDefs (defs);
             const auto* c3 = findParam (defs, "colourMode");
-            check (c3 != nullptr && c3->choices.size() == 10, "Spectrogram3D exposes 10 canonical choices");
+            check (c3 != nullptr && c3->choices.size() == 11, "Spectrogram3D exposes 11 canonical choices");
             sg3.setParamValue ("colourMode", 1.0); // Dual Accent
             const auto saved3 = sg3.saveModuleSpecificState();
             Spectrogram3DModule sg3b (hub);
@@ -378,26 +379,44 @@ namespace
             std::vector<ParamDef> defs;
             hr.buildParamDefs (defs);
             const auto* cm = findParam (defs, "colorMode");
-            check (cm != nullptr && cm->choices.size() == 11, "HarmonicRoll exposes 11 colorMode choices");
-            hr.setParamValue ("colorMode", 2.0); // Dual Accent
+            check (cm != nullptr && cm->choices.size() == 12, "HarmonicRoll exposes 12 colorMode choices");
+            hr.setParamValue ("colorMode", 1.0); // Dual Accent
             const auto saved = hr.saveModuleSpecificState();
             HarmonicRollModule hr2 (hub);
             hr2.restoreModuleSpecificState (saved);
-            check (juce::roundToInt (hr2.getParamValue ("colorMode")) == 2, "HarmonicRoll roundtrip Dual Accent");
+            check (juce::roundToInt (hr2.getParamValue ("colorMode")) == 1, "HarmonicRoll roundtrip Dual Accent");
+
+            juce::ValueTree oldPitch ("state");
+            oldPitch.setProperty ("paletteId", "rainbow", nullptr);
+            WaveformModule wave (hub);
+            WovenScopeModule woven (hub);
+            auto verifyPitch = [&] (ModulePanel& module, const juce::String& id)
+            {
+                module.restoreModuleSpecificState (oldPitch);
+                check (module.getParamValue (id) == 11., "Old rainbow keeps its 12-note pitch colouring");
+                module.setParamValue (id, 10.);
+                auto spectral = module.saveModuleSpecificState();
+                module.setParamValue (id, 0.);
+                module.restoreModuleSpecificState (spectral);
+                check (module.getParamValue (id) == 10., "Continuous rainbow and pitch round-trip independently");
+            };
+            verifyPitch (wave, "colorMap");
+            verifyPitch (woven, "colorMap");
+            verifyPitch (hr, "colorMode");
 
             VisualStageModule vs (hub);
             defs.clear();
             vs.buildParamDefs (defs);
             const auto* pc = findParam (defs, "polar_color");
-            check (pc != nullptr && pc->choices.size() == 11, "Polar Radar exposes 11 polar_color choices");
+            check (pc != nullptr && pc->choices.size() == 12, "Polar Radar exposes 12 polar_color choices");
             juce::ValueTree legacyVs ("state");
             legacyVs.setProperty ("polar_color", 4, nullptr); // old Phosphor
             vs.restoreModuleSpecificState (legacyVs);
-            check (juce::roundToInt (vs.getParamValue ("polar_color")) == 9,
-                   "Polar Radar legacy polar_color=4 migrates cleanly to Phosphor (idx 9)");
+            check (juce::roundToInt (vs.getParamValue ("polar_color")) == 11,
+                   "Polar Radar legacy polar_color=4 migrates cleanly to Phosphor (idx 11)");
         }
 
-        // 5. Oscilloscope, StereoField, Phase: separate 3-Band toggle + 3 custom band colours + 7-choice scatterColor
+        // 5. Oscilloscope, StereoField, Phase: separate 3-Band toggle + 3 custom band colours + 11-choice scatterColor
         {
             auto verifyScatterModule = [&] (ModulePanel& mod, const char* tag)
             {
@@ -412,7 +431,7 @@ namespace
                 const auto* ch = findParam (defs, "crossHigh");
 
                 check (bc != nullptr && bc->kind == ParamDef::Kind::toggle, tag);
-                check (sc != nullptr && sc->choices.size() == 7 && ! sc->choices.contains ("3-Band"), tag);
+                check (sc != nullptr && sc->choices.size() == 11 && ! sc->choices.contains ("3-Band"), tag);
                 check (lo != nullptr && lo->kind == ParamDef::Kind::colour, tag);
                 check (mi != nullptr && mi->kind == ParamDef::Kind::colour, tag);
                 check (hi != nullptr && hi->kind == ParamDef::Kind::colour, tag);
@@ -426,7 +445,7 @@ namespace
                 check (cl != nullptr && cl->visibleIf && ! cl->visibleIf(), tag);
 
                 // Pick Plasma (idx 5) in Colour mode, then toggle 3-Band ON + customize all 3 band colours
-                mod.setParamValue ("scatterColor", 5.0);
+                mod.setParamValue ("scatterColor", 6.0);
                 mod.setParamValue ("bandColour", 1.0);
                 check (sc != nullptr && sc->visibleIf && ! sc->visibleIf(), tag);
                 check (lo != nullptr && lo->visibleIf && lo->visibleIf(), tag);
@@ -440,7 +459,7 @@ namespace
 
                 // Toggling 3-Band OFF must preserve Plasma + custom band colours
                 mod.setParamValue ("bandColour", 0.0);
-                check (juce::roundToInt (mod.getParamValue ("scatterColor")) == 5, tag);
+                check (juce::roundToInt (mod.getParamValue ("scatterColor")) == 6, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandLowColour"))  == 0xFF5511u, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandMidColour"))  == 0x22DD88u, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandHighColour")) == 0x3399FFu, tag);
@@ -453,7 +472,7 @@ namespace
                 mod.setParamValue ("bandLowColour", (double) 0x111111u);
                 mod.restoreModuleSpecificState (saved);
                 check (mod.getParamValue ("bandColour") >= 0.5, tag);
-                check (juce::roundToInt (mod.getParamValue ("scatterColor")) == 5, tag);
+                check (juce::roundToInt (mod.getParamValue ("scatterColor")) == 6, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandLowColour"))  == 0xFF5511u, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandMidColour"))  == 0x22DD88u, tag);
                 check (y2k::palette::paramDoubleToRgb24 (mod.getParamValue ("bandHighColour")) == 0x3399FFu, tag);
@@ -465,7 +484,7 @@ namespace
                 std::vector<ParamDef> defs;
                 osc.buildParamDefs (defs);
                 const auto* wc = findParam (defs, "waveColor");
-                check (wc != nullptr && wc->choices.size() == 6, "Oscilloscope exposes 6 waveColor choices");
+                check (wc != nullptr && wc->choices.size() == 12, "Oscilloscope exposes 12 waveColor choices");
                 check (findParam (defs, "gradientColour") == nullptr,
                        "Oscilloscope legacy gradientColour toggle replaced by Colour mode dropdown");
             }
@@ -533,7 +552,7 @@ namespace
             std::vector<ParamDef> defs;
             sm.buildParamDefs (defs);
             const auto* smC = findParam (defs, "colorMode");
-            check (smC != nullptr && smC->choices.size() == 3, "StereoMap exposes 3 colorMode choices");
+            check (smC != nullptr && smC->choices.size() == 12, "StereoMap exposes 12 colorMode choices");
             sm.setParamValue ("colorMode", 1.0); // Dual Accent
             const auto smSaved = sm.saveModuleSpecificState();
             StereoMapModule sm2 (hub);
@@ -544,7 +563,7 @@ namespace
             defs.clear();
             vu.buildParamDefs (defs);
             const auto* vuC = findParam (defs, "colorMap");
-            check (vuC != nullptr && vuC->choices.size() == 6, "VuMeter exposes 6 colorMap choices");
+            check (vuC != nullptr && vuC->choices.size() == 13, "VuMeter exposes 13 colorMap choices");
             vu.setParamValue ("colorMap", 1.0); // Dual Accent
             check (vu.getColorMap() == VuMeterModule::ColorMap::dualAccent, "VuMeter UI index 1 maps to dualAccent");
             const auto vuSaved = vu.saveModuleSpecificState();
@@ -560,18 +579,18 @@ namespace
             defs.clear();
             ld.buildParamDefs (defs);
             const auto* ldC = findParam (defs, "colorMode");
-            check (ldC != nullptr && ldC->choices.size() == 3, "Loudness exposes 3 colorMode choices");
-            ld.setParamValue ("colorMode", 2.0); // Studio
+            check (ldC != nullptr && ldC->choices.size() == 12, "Loudness exposes 12 colorMode choices");
+            ld.setParamValue ("colorMode", 11.0); // Studio
             const auto ldSaved = ld.saveModuleSpecificState();
             LoudnessModule ld2 (hub);
             ld2.restoreModuleSpecificState (ldSaved);
-            check (juce::roundToInt (ld2.getParamValue ("colorMode")) == 2, "Loudness roundtrip Studio");
+            check (juce::roundToInt (ld2.getParamValue ("colorMode")) == 11, "Loudness roundtrip Studio");
 
             DynamicsModule dyn (hub);
             defs.clear();
             dyn.buildParamDefs (defs);
             const auto* dynC = findParam (defs, "colorMode");
-            check (dynC != nullptr && dynC->choices.size() == 3, "Dynamics exposes 3 colorMode choices");
+            check (dynC != nullptr && dynC->choices.size() == 12, "Dynamics exposes 12 colorMode choices");
             dyn.setParamValue ("colorMode", 1.0); // Dual Accent
             const auto dynSaved = dyn.saveModuleSpecificState();
             DynamicsModule dyn2 (hub);

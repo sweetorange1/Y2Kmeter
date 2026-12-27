@@ -722,6 +722,11 @@ namespace vuBarDetail
             return y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.3f);
         if (map == VuMeterModule::ColorMap::theme)
             return y2k::palette::meterSecondaryOn (PinkXP::content, false, fallback, 2.3f);
+        if (vuUsesSharedRamp (map))
+        {
+            const auto cap = y2k::palette::levelMeterAccentCap (vuColorMapToPaletteId (map),fallback);
+            return PinkXP::Craft::readableAccentOn (cap,PinkXP::content,3.0f);
+        }
         return fallback;
     }
 
@@ -1253,7 +1258,7 @@ void VuMeterModule::drawMillenniumBar (juce::Graphics& g, juce::Rectangle<int> a
     {
         if (box.isEmpty()) return;
         g.setColour (c);
-        g.setFont (PinkXP::getAxisFont (size).withHeight (size));
+        g.setFont (PinkXP::instrumentFont (size));
         g.drawFittedText (s, box, align, 1, 0.55f);
     };
     dialGeom.leftX = (float) left;

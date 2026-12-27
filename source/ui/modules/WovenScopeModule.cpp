@@ -40,6 +40,7 @@ namespace
         WovenScopeModule::ColorMap::ice,
         WovenScopeModule::ColorMap::viridis,
         WovenScopeModule::ColorMap::mono,
+        WovenScopeModule::ColorMap::rainbow,
         WovenScopeModule::ColorMap::pitch
     };
 
@@ -71,7 +72,8 @@ namespace
             case CM::ice:        return P::ice;
             case CM::viridis:    return P::viridis;
             case CM::mono:       return P::mono;
-            case CM::pitch:      return P::rainbow;
+            case CM::pitch:      return P::pitch;
+            case CM::rainbow:    return P::rainbow;
             case CM::theme:
             default:             return P::theme;
         }
@@ -92,7 +94,8 @@ namespace
             case P::ice:        return CM::ice;
             case P::viridis:    return CM::viridis;
             case P::mono:       return CM::mono;
-            case P::rainbow:    return CM::pitch;
+            case P::pitch:      return CM::pitch;
+            case P::rainbow:    return CM::rainbow;
             case P::theme:
             default:            return CM::theme;
         }
@@ -302,7 +305,7 @@ juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
     juce::ValueTree s ("state");
     s.setProperty ("stylePreset",     (int) stylePreset,       nullptr);
     s.setProperty ("colorMap",        (int) colorMap,          nullptr);
-    y2k::palette::savePaletteId (s, "paletteId", wovenColorMapToPaletteId (colorMap));
+    y2k::palette::savePitchAwarePalette (s, wovenColorMapToPaletteId (colorMap));
     s.setProperty ("darkHalo",        darkHalo,                nullptr);
 
     for (int i = 0; i < kNumLayers; ++i)
@@ -349,7 +352,7 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
     const bool hasModernColorMap = state.hasProperty ("paletteId") || state.hasProperty ("colorMap");
     y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
-    if (y2k::palette::loadPaletteId (state, "paletteId", savedPid))
+    if (y2k::palette::loadPitchAwarePalette (state, savedPid))
     {
         setColorMap (paletteIdToWovenColorMap (savedPid));
     }
@@ -486,7 +489,7 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Style"));
 
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Pitch" },
+        y2k::palette::standardVizLabels ({ "Pitch" }),
         "Unified studio colour maps aligned with Spectrum, Spectrogram & Waveform. Theme, Dual Accent and Pitch follow the active Y2Kmeter skin; studio maps use a deep dark canvas (unless Transparent or Green Screen backdrop is active).")
         .in ("Style"));
 
@@ -1819,6 +1822,7 @@ juce::Colour WovenScopeModule::resolveStudioBgColour() const noexcept
         case ColorMap::plasma:    return juce::Colour (0xff080614);
         case ColorMap::ice:       return juce::Colour (0xff040914);
         case ColorMap::viridis:   return juce::Colour (0xff060b12);
+        case ColorMap::rainbow:
         case ColorMap::mono:      return juce::Colour (0xff08090c);
         case ColorMap::theme:
         case ColorMap::dualAccent:

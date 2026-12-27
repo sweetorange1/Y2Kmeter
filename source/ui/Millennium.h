@@ -24,5 +24,4 @@ namespace PinkXP::Millennium
     void drawMark (juce::Graphics&, Box, juce::Colour, bool active = true);
     void drawCell (juce::Graphics&, Box, juce::Colour, bool lit);
     void desktopDetail (juce::Graphics&, Box);
-    juce::Image workspaceLogo (SkinId);
 }

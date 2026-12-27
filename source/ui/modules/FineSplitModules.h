@@ -24,7 +24,7 @@
 //            · LED ladder —— 逐格加高阶梯 LED 柱（立体声上下镜像）
 //            · Mirrored   —— 中脊 dB 刻度 + 上下对称镜像条
 //            · Minimal    —— 大号数字读数 + 极简精密水平丝带
-//   · 5 套色谱（ColorMap）：Theme（默认跟随当前皮肤）/ Studio / Warm VU / MiniMeter / Ice
+//   · 统一频谱配色 + Studio / Warm VU，保留旧存档数字，不与菜单顺序绑定。
 //   · 4 档量程（ScaleRange）：-24..+3 / -36..+3 / -48..+3 / -60..0 dBFS
 //   · 数据源：订阅 AnalyserHub::Kind::Oscilloscope 2048 样本原始波形自算瞬时 RMS，
 //     后端音频线程零新增计算。
@@ -37,7 +37,11 @@ public:
     enum class MeterType       { needle = 0, bar = 1 };
     enum class NeedleDialStyle { studio = 0, vintage = 1, dualArc = 2, retroWarm = 3 };
     enum class BarDialStyle    { studioBar = 0, ledBlocks = 1, ledLadder = 2, mirrored = 3, minimal = 4 };
-    enum class ColorMap        { theme = 0, studio = 1, warmVu = 2, miniMeter = 3, ice = 4, dualAccent = 5 };
+    enum class ColorMap
+    {
+        theme = 0, studio = 1, warmVu = 2, miniMeter = 3, ice = 4, dualAccent = 5,
+        heat = 6, magma = 7, inferno = 8, plasma = 9, viridis = 10, mono = 11, rainbow = 12
+    };
     enum class NeedleShape     { thin = 0, tapered = 1, glow = 2 };
     enum class BarDensity      { chunky = 0, medium = 1, fine = 2 };
     enum class BarFinish       { smooth = 0, notched = 1, glow = 2 };

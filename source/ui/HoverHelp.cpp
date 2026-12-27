@@ -102,7 +102,7 @@ namespace y2k::help
                 return make (name,
                     "Dynamics overview: peak and RMS bars for L / R, crest factor (peak minus RMS),\n"
                     "dynamic range (DR) and a crest history graph.\n"
-                    "Every row can be switched off; the history span sits behind the gear button.\n"
+                    "Choose Band energy in Display style to adjust each band's meter floor independently.\n"
                     "Hover the history graph to read values.");
 
             case ModuleType::lufsRealtime:
@@ -267,6 +267,12 @@ namespace y2k::help
                     "Classic Winamp 2.x audio player (Standalone only) with 10-band EQ, playlist editor, magnetic Album Cover / Spinning Vinyl deck (ART), Follow System Playing (SMTC / macOS), and .wsz skin engine.\n"
                     "- Click ART on the titlebar (or right-click) to toggle the magnetic square album cover & spinning pixel vinyl deck.\n"
                     "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or drag-and-drop audio / playlists / .wsz skins directly onto the player.");
+
+            case ModuleType::liquidChrome:
+                return make (name, "Click for ripples. Drag the liquid and release to watch it spring back, even in silence. Choose a shape and a finish in settings.");
+
+            case ModuleType::stereoSpeakers:
+                return make (name, "Pick one of eight speaker designs in settings. Each cone follows the bass in its channel. Treble lights up the rings.");
 
             case ModuleType::trackCard:
                 return make (name,

@@ -23,6 +23,7 @@ namespace
             case 9:  return y2k::palette::PaletteId::miniMeter;
             case 1:  return y2k::palette::PaletteId::heat;
             case 2:  return y2k::palette::PaletteId::mono;
+            case 10:  return y2k::palette::PaletteId::rainbow;
             case 3:  return y2k::palette::PaletteId::ice;
             case 4:  return y2k::palette::PaletteId::magma;
             case 5:  return y2k::palette::PaletteId::inferno;
@@ -41,6 +42,7 @@ namespace
             case y2k::palette::PaletteId::miniMeter:  return 9;
             case y2k::palette::PaletteId::heat:       return 1;
             case y2k::palette::PaletteId::mono:       return 2;
+            case y2k::palette::PaletteId::rainbow:       return 10;
             case y2k::palette::PaletteId::ice:        return 3;
             case y2k::palette::PaletteId::magma:      return 4;
             case y2k::palette::PaletteId::inferno:    return 5;
@@ -1089,7 +1091,7 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
         if (y2k::palette::loadPaletteId (state, "paletteId", pid))
             colourMode = spec3dFromPaletteId (pid);
         else if (state.hasProperty ("colourMode"))
-            colourMode = juce::jlimit (0, 9, (int) state.getProperty ("colourMode"));
+            colourMode = juce::jlimit (0, 10, (int) state.getProperty ("colourMode"));
         else if (state.hasProperty ("useThemeColours"))
             colourMode = (bool) state.getProperty ("useThemeColours") ? 0 : 1;
     }

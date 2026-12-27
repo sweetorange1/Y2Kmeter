@@ -365,14 +365,14 @@ const char* instrumentTag (int type, bool camera = false)
     static constexpr const char* race[] = {
         "", "LEVEL", "TRACE", "BOOST", "PHASE", "DYN", "LUFS", "PEAK", "TRACE", "CORR", "BAL",
         "METER", "RANGE", "CREST", "WAVE", "TWIN", "SCAN", "3D", "FIELD", "MAP", "PET",
-        "VIS", "BPM", "TAPE", "SYS", "KIT", "WEAVE", "KEY", "STAGE", "AMP", "TRACK"
+        "VIS", "BPM", "TAPE", "SYS", "KIT", "WEAVE", "KEY", "STAGE", "AMP", "TRACK", "FLOW", "BASS"
     };
     static constexpr const char* dv[] = {
         "", "AUDIO", "SCOPE", "FFT", "SYNC", "GAIN", "LUFS", "PEAK", "SCOPE", "CORR", "BAL",
         "LEVEL", "DR", "CREST", "WAVE", "AUDIO", "SCAN", "3D", "FIELD", "MAP", "PET",
-        "VIS", "BPM", "TAPE", "SYS", "TOOLS", "WEAVE", "KEY", "STAGE", "PLAY", "TITLE"
+        "VIS", "BPM", "TAPE", "SYS", "TOOLS", "WEAVE", "KEY", "STAGE", "PLAY", "TITLE", "METAL", "SPKR"
     };
-    static_assert (std::size (race) == (size_t)ModuleType::trackCard + 1 && std::size (dv) == std::size (race));
+    static_assert (std::size (race) == (size_t)ModuleType::stereoSpeakers + 1 && std::size (dv) == std::size (race));
     if (type <= 0 || type >= (int)std::size (race)) return "";
     return camera ? dv[type] : race[type];
 }
@@ -380,8 +380,12 @@ const char* instrumentTag (int type, bool camera = false)
 void imprint (Graphics& g, F r, const juce::String& text, Colour colour, bool italic = false)
 {
     const float size = juce::jmin (r.getHeight () * .85f, float (ui (12)));
-    auto font = PinkXP::getAxisFont (size).withHeight (size).boldened ();
-    g.setFont (italic ? font.italicised () : font);
+    const Graphics::ScopedSaveState saved (g);
+    // JUCE's synthetic italic resets a pinned typeface. Slant the plate
+    // lettering about its own centre instead, keeping the selected glyphs.
+    if (italic)
+        g.addTransform (juce::AffineTransform::shear (-.18f, 0.f).translated (.18f * r.getCentreY (), 0.f));
+    g.setFont (PinkXP::instrumentFont (size));
     g.setColour (colour);
     g.drawText (text, r.toNearestInt (), juce::Justification::centred, false);
 }
@@ -1315,7 +1319,7 @@ void drawBand (Graphics& g, Box b, bool module, int labelWidth, int moduleType, 
             if (tab >= 22)
             {
                 g.setColour (Craft::readableAccentOn (graphite (), stub, 5.f));
-                g.setFont (PinkXP::getAxisFont (h * .74f).withHeight (h * .76f).boldened ());
+                g.setFont (PinkXP::instrumentFont (h * .76f));
                 const auto serial =
                     moduleType > 0 ? juce::String (moduleType).paddedLeft ('0', 2) : juce::String ("B1");
                 g.drawText (serial, int (end - tab + 2), int (y), int (tab - 2), int (h),
@@ -1464,78 +1468,5 @@ void desktopDetail (Graphics& g, Box b)
                 line (g, x + 54, y + 12, x + 90, y + 12, c);
                 studs (g, x + 90, y + 8, c);
             }
-}
-
-juce::Image workspaceLogo (SkinId id)
-{
-    // Fixed artwork, like the six embedded PNGs. A single raster per finish,
-    // drawn lazily at a size suitable for 4K. No file or system-font dependency.
-    if (!isMillenniumSkin (id))
-        return {};
-    constexpr unsigned int art[][3]{{0x361471, 0xbda4ff, 0x54f4fe}, {0x0718cd, 0x47ff91, 0xfff23c},
-                                    {0x061628, 0x65faff, 0xff8838}, {0xffcee8, 0x3b1030, 0xf52a89},
-                                    {0x10100a, 0xdcff21, 0xff4823}, {0x162711, 0xc3d878, 0x91ad54},
-                                    {0x9fede6, 0x113544, 0xff418b}, {0x10161a, 0x9edfe3, 0xffb625},
-                                    {0x211e24, 0xf5e9cf, 0xff5024}};
-    const auto idx = (size_t)id - (size_t)SkinId::blueberryMD;
-    static_assert (std::size (art) == (size_t)SkinId::redline - (size_t)SkinId::blueberryMD + 1);
-    static std::array<juce::Image, std::size (art)> images;
-    auto& image = images[idx];
-    if (image.isValid ())
-        return image;
-    image = juce::Image (juce::Image::ARGB, 1080, 400, true, juce::SoftwareImageType{});
-    Graphics g (image);
-    const auto bg = Colour (art[idx][0] | 0xff000000u), fg = Colour (art[idx][1] | 0xff000000u);
-    const auto spotInk = Colour (art[idx][2] | 0xff000000u);
-    if (id == SkinId::airPop)
-    {
-        inflate (g, roundBox ({20, 26, 1040, 348}, 124), bg);
-        stroke (g, roundBox ({38, 44, 1004, 312}, 106), fg, 5.f);
-        stroke (g, roundBox ({48, 54, 984, 292}, 96), white, 3.f);
-        valve (g, 197, 200, 94, spotInk, fg);
-    }
-    else if (id == SkinId::redline)
-    {
-        const auto plate = bevelBox ({20, 26, 1040, 348}, 64.f, true);
-        fill (g, plate, bg);
-        stroke (g, plate, fg, 5.f);
-        g.reduceClipRegion (plate);
-        texture (g, {20, 26, 1040, 348}, true, .57f);
-        stripes (g, {65, 92, 245, 217}, spotInk, 4);
-    }
-    else
-    {
-        rect (g, {20, 26, 1040, 348}, bg);
-        g.setColour (fg);
-        g.drawRect (40, 46, 1000, 308, 6);
-        if (id == SkinId::miniDV)
-        {
-            texture (g, {20, 26, 1040, 348}, false);
-            rect (g, {42, 96, 996, 208}, bg);
-            rect (g, {92, 48, 896, 304}, bg);
-        }
-        symbol (g, id, {92, 96, 209, 209}, spotInk);
-    }
-    static constexpr int word[][7]{{17, 17, 10, 4, 4, 4, 4},     {14, 17, 1, 6, 8, 16, 31},
-                                   {17, 18, 20, 24, 20, 18, 17}, {17, 27, 21, 21, 17, 17, 17},
-                                   {31, 16, 16, 30, 16, 16, 31}, {31, 4, 4, 4, 4, 4, 4},
-                                   {31, 16, 16, 30, 16, 16, 31}, {30, 17, 17, 30, 20, 18, 17}};
-    for (int letter = 0; letter < 8; ++letter)
-        for (int y = 0; y < 7; ++y)
-            for (int x = 0; x < 5; ++x)
-            {
-                if ((word[letter][y] & (16 >> x)) == 0)
-                    continue;
-                const bool big = letter < 3;
-                const int dx = big ? 36 : 22, dy = big ? 20 : 12;
-                const int left = 350 + (big ? letter : letter - 3) * dx * 6;
-                const int gap = id == SkinId::flipPhone || id == SkinId::miniDV ? 3 : id == SkinId::dolphinDeck ? 2 : 0;
-                const Box cell (left + x * dx, (big ? 76 : 242) + y * dy, dx - gap, dy - gap);
-                if (id == SkinId::airPop)
-                    inflate (g, roundBox (cell.toFloat (), 6.f), big ? fg : spotInk);
-                else
-                    rect (g, cell.translated (id == SkinId::redline ? 20 - 5 * y : 0, 0), big ? fg : spotInk);
-            }
-    return image;
 }
 }

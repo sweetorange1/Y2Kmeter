@@ -3,7 +3,7 @@
 //   All-Module x All-Style Orthogonal Toybox Click Interaction,
 //   Hold-Read Decoupling, Universal Settings Toggle & Floating Z-Order Suite:
 //
-//   M1: All current ModulePanel classes x 15 appearances, with the same palette.
+//   M1: All current ModulePanel classes x 18 appearances, with the same palette.
 //      Step the actual module actors to t = 0.12s, then hash the isolated
 //      overlay. The 13 families must stay distinct even without the extra
 //      Windows drag marquee. Classic and Luna share a motion model, as
@@ -61,6 +61,8 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/DynamicsModule.h"
+#include "source/ui/modules/LiquidChromeModule.h"
+#include "source/ui/modules/StereoSpeakersModule.h"
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/LoudnessModule.h"
@@ -85,6 +87,7 @@
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/ToySkinRig.h"
 #include "source/standalone/WallpaperOrb.h"
+#include "source/ui/palette/ModulePalette.h"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +99,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 juce::String getDesktopToyReadoutForTest (const ModulePanel&);
@@ -255,6 +259,8 @@ constexpr ModuleSpec kModules[] {
     { ModuleType::visualStage,   "VisualStage"   },
     { ModuleType::winampPlayer,  "Winamp"        },
     { ModuleType::trackCard,     "TrackCard"     },
+    { ModuleType::liquidChrome,   "LiquidChrome"   },
+    { ModuleType::stereoSpeakers, "StereoSpeakers" },
 };
 constexpr int kModuleCount = (int) std::size (kModules);
 
@@ -345,6 +351,8 @@ std::unique_ptr<ModulePanel> createModuleInstance (ModuleType mt, AnalyserHub& h
         case ModuleType::visualStage:   return std::make_unique<VisualStageModule> (hub);
         case ModuleType::winampPlayer:  return std::make_unique<WinampModule>();
         case ModuleType::trackCard:     return std::make_unique<TrackCardModule> (hub, false);
+        case ModuleType::liquidChrome:   return std::make_unique<LiquidChromeModule> (hub);
+        case ModuleType::stereoSpeakers: return std::make_unique<StereoSpeakersModule> (hub);
         default:                        return nullptr;
     }
 }
@@ -585,21 +593,6 @@ bool findDeterministicToyHitPoint (ModulePanel& mod, juce::Point<int>& outPt, To
             }
         }
     }
-    // Fallback if a module uses generic toyAccepts without specialized toyHitTest
-    for (int y = 24; y < h - 16; y += 16)
-    {
-        for (int x = 16; x < w - 16; x += 16)
-        {
-            const juce::Point<int> p (x, y);
-            if (mod.toyAccepts (p))
-            {
-                outPt = p;
-                outHit = {};
-                outHit.pos = p.toFloat();
-                return true;
-            }
-        }
-    }
     return false;
 }
 
@@ -745,8 +738,6 @@ void testM1AllModulesByStyle (AnalyserHub& hub, ToyDirector& director)
             ctx.hit      = hit;
 
             mod->toyPoke (hit, ctx);
-            if (mod->toyState->actors.empty())
-                director.spawnGenericFallback (*mod, pt.toFloat());
 
             // Step 3 deterministic 40ms frames -> t = 0.12s
             for (int step = 0; step < 3; ++step)
@@ -1069,6 +1060,86 @@ void exportToyPanelsIfRequested (AnalyserHub& hub, ToyDirector& director)
 // ============================================================================
 // M2: Universal Default-ON Settings Toggle, Native UI Menus & Persistence Gate
 // ============================================================================
+// Drive the same ordering as a panel mouse event followed by the recursive
+// editor listener. The panel's own drag code is not proof of Toybox dispatch.
+void clickWithDirector (ModulePanel& panel, ToyDirector& director, juce::Point<int> point)
+{
+    const auto down = makeMouseEv (panel, point, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), point);
+    const auto up = makeMouseEv (panel, point, juce::ModifierKeys(), point);
+    panel.mouseDown (down);
+    director.mouseDown (down);
+    panel.mouseUp (up);
+    director.mouseUp (up);
+}
+
+void testPaletteChoices (const ModuleSpec& ms, ModulePanel& panel, ModulePanel& restored)
+{
+    // Keep this expectation independent of the roster implementation: a
+    // change to the shared order would otherwise change both sides at once.
+    const juce::StringArray expected { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma", "Inferno",
+                                       "Plasma", "Ice", "Viridis", "Mono", "Rainbow" };
+    auto verify = [&] (const juce::String& id)
+    {
+        const auto label = "M2.palette " + juce::String (ms.name) + "/" + id;
+        std::vector<ParamDef> defs;
+        panel.buildFullParamDefs (defs);
+        const auto matches = [&] (const ParamDef& d) { return d.id == id; };
+        const auto it = std::find_if (defs.begin(), defs.end(), matches);
+        const bool valid = it != defs.end() && std::count_if (defs.begin(), defs.end(), matches) == 1
+                           && it->kind == ParamDef::Kind::choice && it->choices.size() >= expected.size()
+                           && it->minV == 0 && it->maxV >= expected.size()-1 && (! it->visibleIf || it->visibleIf());
+        check (valid, label + " has one accessible shared colour selector");
+        if (! valid) return;
+        for (int i = 0; i < expected.size(); ++i)
+        {
+            panel.setFullParamValue (id, i);
+            const double selected = panel.getFullParamValue (id);
+            const auto state = panel.savePersistentState();
+            // A no-op restore must fail, including on the default Theme entry.
+            const int other = (i + 1) % expected.size();
+            restored.setFullParamValue (id, other);
+            const double changed = restored.getFullParamValue (id);
+            restored.restorePersistentState (state);
+            const double loaded = restored.getFullParamValue (id);
+            check (it->choices[i] == expected[i] && selected == i && state.isValid()
+                   && changed == other && loaded == i,
+                   label + " #" + juce::String (i) + " " + expected[i],
+                   "actual=" + it->choices[i] + " set=" + juce::String (selected)
+                   + " before restore=" + juce::String (changed) + " loaded=" + juce::String (loaded));
+        }
+    };
+    switch (ms.type)
+    {
+        case ModuleType::oscilloscope:
+            panel.setFullParamValue ("displayMode", 0);
+            verify ("waveColor");
+            panel.setFullParamValue ("displayMode", 1);
+            panel.setFullParamValue ("bandColour", 0);
+            verify ("scatterColor");
+            break;
+        case ModuleType::phase:
+        case ModuleType::stereoField:
+            if (ms.type == ModuleType::phase) panel.setFullParamValue ("itemGonio", 1);
+            panel.setFullParamValue ("bandColour", 0);
+            verify ("scatterColor");
+            break;
+        case ModuleType::loudness:
+        case ModuleType::dynamics:
+        case ModuleType::harmonicRoll:
+        case ModuleType::stereoMap:
+            if (ms.type == ModuleType::stereoMap) panel.setFullParamValue ("mode", 0);
+            verify ("colorMode");
+            break;
+        case ModuleType::visualStage:   verify ("polar_color"); break;
+        case ModuleType::spectrogram3d: verify ("colourMode"); break;
+        case ModuleType::spectrogram:   verify ("colour"); break;
+        default:
+            if (ms.type == ModuleType::waveform) panel.setFullParamValue ("colorSource", 0);
+            verify ("colorMap");
+            break;
+    }
+}
+
 void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector& director)
 {
     std::cout << "\n=== M2: Universal Default-ON Settings Toggle, Native Menus & Persistence ===\n";
@@ -1094,17 +1165,37 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
 
         juce::Point<int> pt (320, 190);
         ToyHit hit;
-        findDeterministicToyHitPoint (*mod, pt, hit);
-        const bool acceptedWhenOn = mod->toyAccepts (pt);
+        const bool acceptedWhenOn = findDeterministicToyHitPoint (*mod, pt, hit);
 
         mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
         ToyContext ctx { &director, mod.get(), mod->toyState.get(), hit };
-        mod->toyPoke (hit, ctx);
-        if (mod->toyState->actors.empty())
-            director.spawnGenericFallback (*mod, pt.toFloat());
+        if (acceptedWhenOn) mod->toyPoke (hit, ctx);
+        const bool specialized = ! mod->toyState->actors.empty();
+        const bool visual = ms.type == ModuleType::liquidChrome || ms.type == ModuleType::stereoSpeakers;
+        const std::type_info* nativeType = nullptr;
+        if (visual)
+        {
+            // Capture the dedicated actor class, then discard that direct
+            // poke. A desktop selection or generic burst must not pass.
+            if (specialized)
+            {
+                auto* actor = mod->toyState->actors.front().get();
+                if (actor && dynamic_cast<SparkBurstActor*> (actor) == nullptr) nativeType = &typeid (*actor);
+            }
+            mod->toyState->clear();
+            clickWithDirector (*mod, director, pt);
+            const auto& actors = mod->toyState->actors;
+            const bool routed = nativeType && std::any_of (actors.begin(), actors.end(), [nativeType] (const auto& a)
+            {
+                auto* actor = a.get();
+                return actor && actor->alive && typeid (*actor) == *nativeType;
+            });
+            check (routed, juce::String (ms.name) + " ToyDirector routes a real click to its own actor");
+        }
 
         // Toggle OFF -> clears active actors and blocks toyAccepts
         mod->setToyInteractionEnabled (false);
+        if (visual) clickWithDirector (*mod, director, pt);
         const bool blockedWhenOff = ! mod->toyAccepts (pt) && mod->toyState->actors.empty();
 
         // Persist OFF state -> restore into fresh module -> verify OFF -> toggle ON -> persist & restore ON
@@ -1112,7 +1203,9 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         auto restored = createModuleInstance (ms.type, hub);
         warmModuleLayoutAndTelemetry (*restored);
         restored->restorePersistentState (vtOff);
-        const bool restoredOffOk = ! restored->isToyInteractionEnabled() && ! restored->toyAccepts (pt);
+        if (visual) clickWithDirector (*restored, director, pt);
+        const bool restoredOffOk = ! restored->isToyInteractionEnabled() && ! restored->toyAccepts (pt)
+                                   && (! restored->toyState || restored->toyState->actors.empty());
 
         restored->setToyInteractionEnabled (true);
         const auto vtOn = restored->savePersistentState();
@@ -1121,12 +1214,22 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         restoredOn->restorePersistentState (vtOn);
         const bool restoredOnOk = restoredOn->isToyInteractionEnabled() && restoredOn->toyAccepts (pt);
 
-        if (! (acceptedWhenOn && blockedWhenOff && restoredOffOk && restoredOnOk))
+        if (visual)
+        {
+            clickWithDirector (*restoredOn, director, pt);
+            const auto* actor = restoredOn->toyState && ! restoredOn->toyState->actors.empty()
+                                    ? restoredOn->toyState->actors.front().get() : nullptr;
+            check (blockedWhenOff && restoredOffOk && nativeType && actor && typeid (*actor) == *nativeType,
+                   juce::String (ms.name) + " ToyDirector stays silent when disabled and resumes after restore");
+        }
+        testPaletteChoices (ms, *restoredOn, *restored);
+        if (! (acceptedWhenOn && specialized && blockedWhenOff && restoredOffOk && restoredOnOk))
         {
             allToggleAndSave = false;
             if (failDetail.isEmpty())
                 failDetail = juce::String (ms.name)
                            + " on=" + juce::String ((int) acceptedWhenOn)
+                           + " actor=" + juce::String ((int) specialized)
                            + " off=" + juce::String ((int) blockedWhenOff)
                            + " restOff=" + juce::String ((int) restoredOffOk)
                            + " restOn=" + juce::String ((int) restoredOnOk);
@@ -1191,6 +1294,25 @@ void testM2UniversalSettingsToggleAndPersistence (AnalyserHub& hub, ToyDirector&
         check (! chipRc.isEmpty() && wasOn && toggledOff && toggledBackOn,
                "M2.4 MilkdropModule [tweak] panel 'Toybox interaction' chip toggles ON -> OFF -> ON cleanly");
 
+        check (WinampModule::getStickyProfileFile() == juce::File(),
+               "M2.5a Winamp test sessions never open the user profile");
+        juce::TemporaryFile scratchProfile (".settings");
+        WinampModule::setStickyProfileFileOverride (scratchProfile.getFile());
+        juce::ValueTree savedPlayer;
+        {
+            WinampModule player;
+            player.setFullParamValue ("colorMap", 7);
+            player.setToyInteractionEnabled (false);
+            savedPlayer = player.savePersistentState();
+        }
+        {
+            WinampModule reopened;
+            check (reopened.getFullParamValue ("colorMap") == 7 && reopened.isToyInteractionEnabled(),
+                   "M2.5b Re-inserting Winamp remembers the palette but starts a fresh Toybox");
+            reopened.restorePersistentState (savedPlayer);
+            check (! reopened.isToyInteractionEnabled(), "M2.5c Restoring a layout respects its own Toybox switch");
+        }
+        WinampModule::setStickyProfileFileOverride ({});
         WinampModule wa;
         warmModuleLayoutAndTelemetry (wa);
         juce::PopupMenu waMenu;
@@ -1466,13 +1588,14 @@ void testM5Smooth120HzPinkXPWaterfallLockAndStereoMapLCR (AnalyserHub& hub, ToyD
             juce::Point<int> pt (320, 190);
             ToyHit hit;
             if (! findDeterministicToyHitPoint (*mod, pt, hit))
-                pt = mod->getContentBounds().getCentre();
+            {
+                if (smoothFail.isEmpty()) smoothFail = juce::String (ms.name) + " no dedicated hit";
+                continue;
+            }
 
             mod->toyState = std::make_unique<ModuleToyState> (*mod, director);
             ToyContext ctx { &director, mod.get(), mod->toyState.get(), hit };
             mod->toyPoke (hit, ctx);
-            if (mod->toyState->actors.empty())
-                director.spawnGenericFallback (*mod, pt.toFloat());
 
             const int ow = juce::jmax (64, mod->getWidth());
             const int oh = juce::jmax (64, mod->getHeight());

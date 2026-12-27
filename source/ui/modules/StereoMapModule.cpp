@@ -95,6 +95,8 @@ namespace
         const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
         if (colorMode == y2k::palette::PaletteId::studio)
             return darkCanvas ? juce::Colour (0xff26d0ff) : juce::Colour (0xff0082c8);
+        if (! y2k::palette::isThemeLinked (colorMode))
+            return y2k::palette::samplePalette (colorMode, 0.44f, ! darkCanvas);
         return y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.3f);
     }
 
@@ -103,6 +105,8 @@ namespace
         const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
         if (colorMode == y2k::palette::PaletteId::studio)
             return darkCanvas ? juce::Colour (0xffff7838) : juce::Colour (0xffd64d14);
+        if (! y2k::palette::isThemeLinked (colorMode))
+            return y2k::palette::samplePalette (colorMode, 0.84f, ! darkCanvas);
         const bool forceDual = (colorMode == y2k::palette::PaletteId::dualAccent);
         return y2k::palette::meterSecondaryOn (PinkXP::content, forceDual,
                                                PinkXP::chartRamp[darkCanvas ? 6 : 5],
@@ -264,14 +268,19 @@ namespace
     //   低端混向画布（贴底的"没问题"频段自然沉入背景），高端落到主题的
     //   danger 色（语义色：过载/危险），并按画布明暗做加深/提亮。
     // ==========================================================
-    SideRamp makeSeverityRamp()
+    SideRamp makeSeverityRamp (y2k::palette::PaletteId colorMode)
     {
         const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
 
-        // Pure semantic severity ramp: ok (safe mono) -> warn (partial loss) -> danger (heavy cancellation)
+        // Keep heavy cancellation distinctly red in every palette.
         SideRamp r;
         r.lo  = PinkXP::interpolateOkLab (PinkXP::ok, PinkXP::content, darkCanvas ? 0.52f : 0.45f);
         r.mid = PinkXP::warn;
+        if (colorMode != y2k::palette::PaletteId::theme && colorMode != y2k::palette::PaletteId::studio)
+        {
+            r.lo  = y2k::palette::samplePalette (colorMode, .36f, ! darkCanvas);
+            r.mid = y2k::palette::samplePalette (colorMode, .76f, ! darkCanvas);
+        }
         r.hi  = PinkXP::interpolateOkLab (PinkXP::danger,
                                           darkCanvas ? PinkXP::hl : PinkXP::ink,
                                           0.22f);
@@ -594,8 +603,8 @@ void StereoMapModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("View"));
     out.push_back (ParamDef::choice ("colorMode", "Colour mode",
         y2k::palette::levelMeterLabels(),
-        "Pan L/R colour scheme: Theme (follows skin), Dual Accent (vivid L/R contrast even on monochrome themes), or Studio (cyan L vs coral orange R).")
-        .in ("View").when ([this] { return mode == Mode::pan; }));
+        "Colour the stereo image or mono loss. Severe cancellation stays red.")
+        .in ("View"));
     out.push_back (ParamDef::slider ("smoothing", "Response speed", 0.2, 3.0, 0.1, " x",
         "Controls how fast the stereo curve responds. Lower smooths jitter; higher catches fast panning moves.")
         .in ("View"));
@@ -967,7 +976,7 @@ bool StereoMapModule::prepareLiveTrace (juce::Rectangle<int> plot) const
         return false;
 
     const auto& tokens = PinkXP::getSkinTokens();
-    const auto left = pan ? makeSideRamp (leftSideAnchor (colorMode)) : makeSeverityRamp();
+    const auto left = pan ? makeSideRamp (leftSideAnchor (colorMode)) : makeSeverityRamp (colorMode);
     const auto right = pan ? makeSideRamp (rightSideAnchor (colorMode)) : left;
     const float base = pan ? (float) plot.getCentreY() : (float) plot.getY() + 1.0f;
     const float scale = pan ? -(float) juce::jmax (1, plot.getHeight() / 2)
@@ -1076,7 +1085,7 @@ void StereoMapModule::buildGlSnapshot()
                 }
                 else
                 {
-                    const SideRamp sev = makeSeverityRamp();
+                    const SideRamp sev = makeSeverityRamp (colorMode);
 
                     appendGridLine (glStaticBgVerts_, x0, yTop, x1, yTop, true, sampleRamp (sev, 0.10f));
                     appendGridLine (glStaticBgVerts_, x0, yMid, x1, yMid, true, PinkXP::ink);
@@ -1268,7 +1277,7 @@ void StereoMapModule::buildGlSnapshot()
             if (n > 1)
             {
                 const int start = (int) snap->vertices.size() / 6;
-                const SideRamp sev = makeSeverityRamp();
+                const SideRamp sev = makeSeverityRamp (colorMode);
                 const float baseY = (float) plot.getY() + 1.0f;
                 const float spanH = (float) juce::jmax (1, plot.getHeight() - 1);
 
@@ -1355,7 +1364,7 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
         }
         else
         {
-            const SideRamp sev = makeSeverityRamp();
+            const SideRamp sev = makeSeverityRamp (colorMode);
             const int midPct = juce::roundToInt ((1.0f - cancelFullScale * 0.5f) * 100.0f);
             const int botPct = juce::roundToInt ((1.0f - cancelFullScale) * 100.0f);
 
@@ -1670,7 +1679,7 @@ void StereoMapModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
             toyCurveScratch_[(size_t) k] = juce::jlimit (yMin, yMax, baseY + cancelToDisplay (cancelVal) * spanH);
         }
 
-        const SideRamp sev = makeSeverityRamp();
+        const SideRamp sev = makeSeverityRamp (colorMode);
         leftOrPrimaryCol = sampleRamp (sev, 0.08f);
         rightOrDangerCol = sampleRamp (sev, 0.92f);
 
@@ -1728,7 +1737,7 @@ void StereoMapModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> ca
     }
     else
     {
-        const SideRamp sev = makeSeverityRamp();
+        const SideRamp sev = makeSeverityRamp (colorMode);
 
         // 倒置后：顶 = 兼容（色阶低端）/ 底 = 满幅抵消（色阶高端）
         PinkXP::Craft::drawGridLine (g, x0, yTop, x1, yTop, true, sampleRamp (sev, 0.10f));
@@ -1925,7 +1934,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
         if (n <= 1)
             return;
 
-        const SideRamp sev = makeSeverityRamp();
+        const SideRamp sev = makeSeverityRamp (colorMode);
         const float baseY = (float) plot.getY() + 1.0f;
         const float spanH = (float) juce::jmax (1, plot.getHeight() - 1);
 

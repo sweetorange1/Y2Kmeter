@@ -658,18 +658,19 @@ void runAllTests (const juce::File& dumpDir)
         ed->endInteractiveWindowResize();
         check (! PinkXP::isInteractiveWindowResizeActive() && ! PinkXP::isThemeLivePreviewActive(),
                "T3.1a Desktop is in the settled rendering path");
-        const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt" };
+        const char* artNames[] = { "pixel", "chrome", "modern", "glass", "neon", "crt", nullptr, nullptr,
+                                   "pixel", "blueberry_md", "midnight_vcd", "dolphin_deck", "purikura",
+                                   "b1_rave", "flip_phone", "air_pop", "mini_dv", "redline_02" };
         bool logosOk = true;
         juce::String logoDiff;
         for (int idx : { 8, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 8 })
         {
             PinkXP::applySkin (PinkXP::skinFromInt (idx));
-            const auto* name = idx > 8 ? "millennium" : artNames[idx == 8 ? 0 : idx];
+            const auto* name = artNames[idx];
             const auto key = juce::String ("workspace_") + name + "_png";
             int size = 0;
             const auto* data = Y2KmeterAssets::getNamedResource (key.toRawUTF8(), size);
             auto art = data ? y2k::winwic::decodeMemorySafe (data, (size_t) size) : juce::Image {};
-            if (idx > 8) art = PinkXP::Millennium::workspaceLogo ((PinkXP::SkinId) idx);
             const auto rc = ws->getBounds();
             auto base = PinkXP::getSharedDesktopTexture (rc.getWidth(), rc.getHeight());
             if (! art.isValid() || ! base.isValid()) { logosOk = false; continue; }

@@ -33,20 +33,8 @@ namespace
     constexpr float kPitchLowNote  = 24.0f;
     constexpr float kPitchHighNote = 96.0f;
 
-    constexpr int kWavePaletteCount = 11;
-    constexpr std::array<y2k::palette::PaletteId, kWavePaletteCount> kWavePaletteRoster = {
-        y2k::palette::PaletteId::theme,
-        y2k::palette::PaletteId::dualAccent,
-        y2k::palette::PaletteId::rainbow,
-        y2k::palette::PaletteId::miniMeter,
-        y2k::palette::PaletteId::heat,
-        y2k::palette::PaletteId::magma,
-        y2k::palette::PaletteId::inferno,
-        y2k::palette::PaletteId::plasma,
-        y2k::palette::PaletteId::ice,
-        y2k::palette::PaletteId::viridis,
-        y2k::palette::PaletteId::mono
-    };
+    constexpr auto kWavePaletteRoster = y2k::palette::withStandardIds (y2k::palette::PaletteId::pitch);
+    constexpr int kWavePaletteCount = (int) kWavePaletteRoster.size();
 
     juce::String windowHintText (float seconds, bool rightwards)
     {
@@ -220,7 +208,7 @@ juce::ValueTree WaveformModule::saveModuleSpecificState() const
     juce::ValueTree s("state");
     s.setProperty("pixelsPerSecond", (double) pixelsPerSecond, nullptr);
     s.setProperty("colorSource", (int) colorSource, nullptr);
-    y2k::palette::savePaletteId (s, "paletteId", colorMap);
+    y2k::palette::savePitchAwarePalette (s, colorMap);
     s.setProperty("dual", dualChannel, nullptr);
     s.setProperty("sibThreshold", (double) sibThresholdDb, nullptr);
     s.setProperty("symmetric", symmetric, nullptr);
@@ -251,7 +239,7 @@ void WaveformModule::restoreModuleSpecificState(const juce::ValueTree& state)
 
     {
         y2k::palette::PaletteId restoredPal = y2k::palette::PaletteId::theme;
-        if (y2k::palette::loadPaletteId (state, "paletteId", restoredPal))
+        if (y2k::palette::loadPitchAwarePalette (state, restoredPal))
             setColorMap (restoredPal);
         else
             setColorMap (y2k::palette::PaletteId::theme);
@@ -286,8 +274,7 @@ void WaveformModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Pitch: colour follows the musical note. Loudness: colour ramps with level (dBFS). "
         "Sibilance: highlights 's' sounds (5 - 12 kHz).").in ("Colours"));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "Dual Accent", "Chromatic", "MiniMeter", "Heat",
-          "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono" },
+        y2k::palette::standardVizLabels ({ "Chromatic" }),
         "Colour palette driven by Pitch or Loudness. Theme follows your active Y2K theme; "
         "Dual Accent clashes Primary & Accent 2; Chromatic maps 12 musical pitch classes.")
         .in ("Colours").when ([this] { return colorSource != ColorSource::sibilance; }));
@@ -1015,7 +1002,7 @@ juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidenc
     const float w = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
     juce::Colour c;
 
-    if (colorMap == y2k::palette::PaletteId::rainbow)
+    if (colorMap == y2k::palette::PaletteId::pitch)
     {
         // Chromatic 12-semitone pitch-class colour (C..B)
         c = y2k::palette::samplePitchChromatic (noteNumber, darkCanvas, confidence);

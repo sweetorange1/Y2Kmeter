@@ -251,14 +251,12 @@ namespace PinkXP
     void initCustomTypeface(juce::Typeface::Ptr ptr);
 
     // 加载当前界面语言对应的字体：
-    //   · 英文 / 未声明字体的语言 → 内置 Silkscreen-Regular.ttf
-    //   · 其它语言 → 语言包 @font 指定的字体（如中文 ChillBitmap_16px）
     //   同一字体只创建一次 Typeface（进程内缓存，见 releaseTypefaceCache）。
     //   v3.4：字体同时跟随视觉风格（Skin）——
     //   · 英文 / 无 @font 语言：按风格取内置英文字体（像素复古 Silkscreen /
     //     千禧金属 Exo 2 / 现代简约 Inter / 玻璃 Nunito / 霓虹 Orbitron /
     //     CRT VT323 / 绿幕 Inter）；
-    //   · 中文：像素复古 / CRT 沿用语言包像素字（ChillBitmap），其余风格改用
+    //   · 中文：像素复古、CRT、午夜 VCD、翻盖待机沿用语言包像素字，其余风格正文用
     //     Noto Sans SC（思源黑体）；其它带 @font 的语言始终用语言包字体。
     juce::Typeface::Ptr loadActiveTypeface();
 
@@ -287,6 +285,8 @@ namespace PinkXP
     // Window and module headings. A localised caption falls back as a whole
     // when the display face lacks a glyph. Numeric scales retain getAxisFont.
     juce::Font captionFont (const juce::String& shown, float height);
+    // Fixed Latin instrument labels and values, with an already scaled line box.
+    juce::Font instrumentFont (float lineHeight);
     // Short translated controls only. Use the same result to measure and draw.
     // The caller's font is retained for other languages and unsupported names.
     juce::Font controlLabelFont (const juce::String& shown, const juce::Font& base);

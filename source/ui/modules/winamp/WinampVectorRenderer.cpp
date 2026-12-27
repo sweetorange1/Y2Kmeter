@@ -1989,25 +1989,31 @@ namespace
         g.setColour (p.lcdBg);
         g.fillRect (vr);
 
+        auto ramp = state.visRamp;
+        const bool mapped = ! ramp.front().isTransparent() && state.visMode != VisMode::off;
+        if (mapped)
+            for (auto& row : ramp)
+                row = PinkXP::Craft::readableAccentOn (row, p.lcdBg, 2.9f);
+
         // Background micro grid tailored to skin
         const int gStep = juce::jmax (3, (int) std::round (2.5f * sc));
         if (p.millennium)
             PinkXP::Craft::drawCanvasFinishOverlay (g, vr);
         else if (p.style == PinkXP::FrameStyle::pixelBevel || p.style == PinkXP::FrameStyle::crtPhosphor)
         {
-            g.setColour (p.lcdGrid);
+            g.setColour (mapped ? ramp[6].withAlpha (.30f) : p.lcdGrid);
             for (int gy = vr.getY() + 1; gy < vr.getBottom() - 1; gy += gStep)
                 for (int gx = vr.getX() + 1; gx < vr.getRight() - 1; gx += gStep)
                     g.fillRect (gx, gy, 1, 1);
         }
         else if (p.style == PinkXP::FrameStyle::neonTube)
         {
-            g.setColour (p.accent.withAlpha (0.13f));
+            g.setColour ((mapped ? ramp[6] : p.accent).withAlpha (0.13f));
             g.fillRect (vr.getX(), vr.getCentreY(), vr.getWidth(), 1);
         }
         else
         {
-            g.setColour (p.lcdGrid.withAlpha (0.55f));
+            g.setColour (mapped ? ramp[6].withAlpha (.27f) : p.lcdGrid.withAlpha (0.55f));
             g.fillRect (vr.getX(), vr.getCentreY(), vr.getWidth(), 1);
         }
 
@@ -2033,7 +2039,8 @@ namespace
                 for (int yOff = 0; yOff < hPx; yOff += segStep)
                 {
                     const float ratio = (float) yOff / (float) juce::jmax (1, vr.getHeight());
-                    const auto segCol = p.dualAccent
+                    const auto segCol = mapped ? ramp[(size_t) juce::roundToInt (ratio * 15.f)]
+                                        : p.dualAccent
                                             ? PinkXP::Craft::interpolateVivid (p.lcdPrimary, p.lcdHot, ratio)
                                             : p.lcdPrimary.interpolatedWith (p.lcdHot, ratio);
                     const int sh = juce::jmin (juce::jmax (1, segStep - 1), hPx - yOff);
@@ -2069,7 +2076,7 @@ namespace
                                                (int) std::lround (state.visPeaks[(size_t) b] * (float) (vr.getHeight() - 1)));
                 if (pkPx > 0 || state.visPeaks[(size_t) b] > 0.02f)
                 {
-                    const auto peakCol = PinkXP::Craft::adaptiveNeonCore (p.lcdHot, 0.42f);
+                    const auto peakCol = PinkXP::Craft::adaptiveNeonCore (mapped ? ramp.back() : p.lcdHot, 0.42f);
                     if (p.millennium)
                     {
                         const int cap = juce::jlimit (1, 3, (int) std::round (sc * 1.5f));
@@ -2100,7 +2107,8 @@ namespace
                 if (i == 0) wave.startNewSubPath (wx, wy);
                 else        wave.lineTo (wx, wy);
             }
-            PinkXP::Craft::drawStyledStroke (g, wave, p.lcdPrimary, juce::jmax (1.15f, 1.05f * sc));
+            const auto ink = mapped ? PinkXP::Craft::readableAccentOn (ramp[10], p.lcdBg, 4.5f) : p.lcdPrimary;
+            PinkXP::Craft::drawStyledStroke (g, wave, ink, juce::jmax (1.15f, 1.05f * sc));
         }
 
         applyLcdPostFx (g, vr, p);

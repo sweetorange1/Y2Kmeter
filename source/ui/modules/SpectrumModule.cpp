@@ -434,8 +434,7 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "LED: segmented retro LED brick stacks. Mirror: symmetrical vertical energy mirror.")
         .in ("Style"));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
-          "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Rainbow" },
+        y2k::palette::standardVizLabels (),
         "Unified colour palette for all display modes. Theme follows your active Y2K theme; "
         "Dual Accent clashes Primary & Accent 2 across fill, curves, bars and peaks.")
         .in ("Style"));

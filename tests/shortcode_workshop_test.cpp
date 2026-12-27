@@ -28,6 +28,9 @@
 #include "source/ui/ShareCardDialog.h"
 #include "source/ui/WinWicImageLoader.h"
 #include "source/ui/modules/FineSplitModules.h"
+#include "source/ui/modules/StereoSpeakersModule.h"
+#include "source/ui/modules/LiquidChromeModule.h"
+#include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -152,6 +155,69 @@ namespace
         pkg.milkdrop.visual.tint_r  = 1.4f;
         pkg.milkdrop.visual.brightness = 1.25f;
         return pkg;
+    }
+
+    void testDeviceModuleSharing()
+    {
+        using namespace y2k::preset;
+        auto pkg = makeRichSamplePackage();
+        auto hub = std::make_unique<AnalyserHub>();
+        hub->prepare (48000.0, 512);
+        hub->setExternalFrameClock (true);
+        LiquidChromeModule liquid (*hub);
+        StereoSpeakersModule speakers (*hub);
+        DynamicsModule bands (*hub);
+        liquid.setParamValue ("lcShape", 5);
+        liquid.setParamValue ("lcMaterial", 4);
+        liquid.setParamValue ("lcInclination", -17);
+        liquid.setParamValue ("lcScale", .87);
+        liquid.setParamValue ("lcPull", 1.75);
+        liquid.setParamValue ("colorMap", 3);
+        speakers.setParamValue ("speakerModel", 6);
+        speakers.setParamValue ("speakerDriver", 8);
+        speakers.setParamValue ("speakerGain", 1.25);
+        speakers.setParamValue ("speakerMeters", 0);
+        speakers.setParamValue ("colorMap", 4);
+        bands.setParamValue ("style", 2);
+        bands.setParamValue ("bandLowFloor", -76);
+        bands.setParamValue ("bandMidFloor", -65);
+        bands.setParamValue ("bandHighFloor", -57);
+        bands.setParamValue ("bandGrid", 0);
+        bands.setParamValue ("bandHighHz", 4200);
+        std::array<ModulePanel*, 3> panels { &liquid, &speakers, &bands };
+        for (int i = 0; i < (int) panels.size(); ++i)
+        {
+            auto m = pkg.layoutTree.getChild (i);
+            m.setProperty ("type", moduleTypeToString (panels[i]->getModuleType()), nullptr);
+            m.appendChild (panels[i]->savePersistentState(), nullptr);
+        }
+        std::vector<BundledSticker> ignored;
+        pkg.layoutTree = sanitizeLayoutTreeForShare (pkg.layoutTree, false, ignored);
+        expect (pkg.layoutTree.getNumChildren() == 4, "Workshop keeps both live panels and three-band dynamics");
+        const auto encoded = encodeDeskShortCode (pkg);
+        const auto decoded = decodeDeskShortCode (encoded.code);
+        expect (encoded.ok && decoded.isValid(), "Device layout fits the v1 short code");
+        auto load = [&] (ModulePanel& target)
+        {
+            const auto type = moduleTypeToString (target.getModuleType());
+            const auto panel = decoded.package.layoutTree.getChildWithProperty ("type", type);
+            target.restorePersistentState (panel.getChildWithName ("state"));
+        };
+        LiquidChromeModule liquidCopy (*hub);
+        StereoSpeakersModule speakerCopy (*hub);
+        DynamicsModule bandCopy (*hub);
+        load (liquidCopy);
+        load (speakerCopy);
+        load (bandCopy);
+        for (auto id : { "lcShape", "lcMaterial", "lcInclination", "lcScale", "lcPull", "colorMap" })
+            expect (std::abs (liquidCopy.getParamValue (id) - liquid.getParamValue (id)) < .001,
+                    juce::String ("Imported liquid control ") + id);
+        for (auto id : { "speakerModel", "speakerDriver", "speakerGain", "speakerMeters", "colorMap" })
+            expect (std::abs (speakerCopy.getParamValue (id) - speakers.getParamValue (id)) < .001,
+                    juce::String ("Imported speaker control ") + id);
+        for (auto id : { "style", "bandLowFloor", "bandMidFloor", "bandHighFloor", "bandGrid", "bandHighHz" })
+            expect (bandCopy.getParamValue (id) == bands.getParamValue (id),
+                    juce::String ("Imported band control ") + id);
     }
 
     void testVuShortCode()
@@ -1893,6 +1959,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     testShortCodeCodecAndExtraction();
+    testDeviceModuleSharing();
     testVuShortCode();
     testZipPackUnpackAndSecurity();
     testDualSourceFacadeIsolation();

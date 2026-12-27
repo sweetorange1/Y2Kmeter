@@ -57,6 +57,7 @@ class Y2KmeterAudioProcessorEditor : public juce::AudioProcessorEditor,
                                      private juce::Timer
 {
 public:
+    std::atomic<int> milkdropAccentIndex { 0 };
     // TooltipClient：标题栏自绘按钮（× / 置顶 / 最小化 / L / 标题文字）的悬停提示，
     //   按当前 hover 状态返回对应说明（详见 source/ui/HoverHelp.h）。
     juce::String getTooltip() override;

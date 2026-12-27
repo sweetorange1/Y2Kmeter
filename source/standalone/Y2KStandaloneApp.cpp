@@ -48,6 +48,9 @@
 
 // 我们需要直接访问 Y2KmeterAudioProcessorEditor（填音频源下拉 + 订阅回调）
 #include "../../PluginEditor.h"
+#if defined(Y2K_LIVE_VISUAL_PREVIEW)
+ #include "../ui/ModuleWorkspace.h"
+#endif
 #include "../../PluginProcessor.h"
 #include "../analysis/AnalyserHub.h"
 #include "../perf/PerformanceCounterSystem.h"
@@ -255,10 +258,24 @@ class Y2KStandaloneApp  : public juce::JUCEApplication,
                          public juce::Timer   // 200ms 心跳：Steam 回调泵（RunCallbacks）
 {
 public:
+    static bool supportsLoginLaunch()
+    {
+       #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+        return false;
+       #else
+        return y2k::standalone::isAutostartPlatformSupported();
+       #endif
+    }
+
     Y2KStandaloneApp()
     {
         juce::PropertiesFile::Options options;
-        options.applicationName     = juce::CharPointer_UTF8 (JucePlugin_Name);
+        options.applicationName = getApplicationName();
+       #if defined(Y2K_LIVE_VISUAL_PREVIEW) && JUCE_WINDOWS
+        // Keep the preview from changing the installed program's startup registration.
+        ::SetEnvironmentVariableW(L"Y2KM_DISABLE_OS_AUTOSTART", L"1");
+        _wputenv_s(L"Y2KM_DISABLE_OS_AUTOSTART",L"1");
+       #endif
         options.filenameSuffix      = ".settings";
         options.osxLibrarySubFolder = "Application Support";
        #if JUCE_LINUX || JUCE_BSD
@@ -270,7 +287,13 @@ public:
         appProperties.setStorageParameters (options);
     }
 
-    const juce::String getApplicationName()    override { return juce::CharPointer_UTF8 (JucePlugin_Name); }
+    const juce::String getApplicationName() override {
+       #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+        return "Y2Kmeter Live Visuals";
+       #else
+        return juce::CharPointer_UTF8 (JucePlugin_Name);
+       #endif
+    }
     const juce::String getApplicationVersion() override { return JucePlugin_VersionString; }
 
     bool moreThanOneInstanceAllowed() override
@@ -674,7 +697,7 @@ public:
             if (cleanedRetired)
                 s.saveIfNeeded();
 
-            if (y2k::standalone::isAutostartPlatformSupported())
+            if (supportsLoginLaunch())
             {
                 const bool currentOsEnabled        = y2k::standalone::isLaunchAtLoginEnabled();
                 const bool defaultAutostartAllowed = y2k::standalone::isDefaultAutostartAllowedByMachineRegistry();
@@ -1048,7 +1071,7 @@ public:
                             PinkXP::applyBackdropMode (mode);
                     };
                    #endif
-                    if (y2k::standalone::isAutostartPlatformSupported())
+                    if (supportsLoginLaunch())
                     {
                         y2kEditor->onAutostartPreferenceChanged = [this] (bool enabled)
                         {
@@ -1307,6 +1330,16 @@ public:
         //    物理像素贴合，见下方 callAsync 里的 restorePseudoFullScreen()。
         //    若不存在历史 bounds（首次启动），默认贴到当前屏幕 userArea 顶部，
         //    与默认 horizontal bar(t) 预设的定位语义保持一致（不再居中）。
+       #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+        if (! getUserSettings().getBoolValue ("liveVisuals.demoLayout", false))
+        {
+            const auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+            const auto area = screen != nullptr ? screen->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
+            mainWindow->setBounds (area.withSizeKeepingCentre (juce::jmin (1210, area.getWidth()),
+                                                                juce::jmin (738, area.getHeight())));
+        }
+        else
+       #endif
         if (! restoreMainWindowBounds())
         {
             const auto& displays = juce::Desktop::getInstance().getDisplays();
@@ -1630,6 +1663,38 @@ public:
                 }
                #endif
 
+               #if defined(Y2K_LIVE_VISUAL_PREVIEW)
+                // The preview has a private profile. Only seed the canvas once, preserving later edits.
+                if (! getUserSettings().getBoolValue ("liveVisuals.demoLayout", false)
+                    && ! hiddenInTray_ && ! wallpaperModeActive_)
+                {
+                    if (auto* ws = cachedEditor->getWorkspace())
+                    {
+                        const auto a = ws->getCanvasArea();
+                        if (a.getWidth() >= 400 && a.getHeight() >= 280)
+                        {
+                            ws->clearAllModules();
+                            const int w = (a.getWidth() - 4) / 2;
+                            const int h = (a.getHeight() - 4) * 3 / 5;
+                            if (auto* liquid = ws->addModuleByType (ModuleType::liquidChrome))
+                                liquid->setBounds (a.getX(), a.getY(), w, h);
+                            if (auto* speakers = ws->addModuleByType (ModuleType::stereoSpeakers))
+                                speakers->setBounds (a.getX() + w + 4, a.getY(), a.getWidth() - w - 4, h);
+                            if (auto* bands = ws->addModuleByType (ModuleType::dynamics))
+                            {
+                                bands->setParamValue ("style", 2.0);
+                                bands->setParamValue ("colorMode", 1.0); // Pair the outer bands with the speaker lamps.
+                                bands->setBounds (a.withTrimmedTop (h + 4));
+                            }
+                            ws->finishArrangementChange();
+                            ws->resetUndoHistory();
+                            firstRunCompleted_ = true;
+                            getUserSettings().setValue ("ui.firstRunCompleted", true);
+                            getUserSettings().setValue ("liveVisuals.demoLayout", true);
+                        }
+                    }
+                }
+               #endif
                 // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 5 选 1」向导（壁纸模式下不弹不可点击的引导框）
                 if (! hiddenInTray_ && ! wallpaperModeActive_ && ! firstRunCompleted_)
                     cachedEditor->startFirstRunOnboardingIfNeeded();
@@ -4166,7 +4231,7 @@ private:
             recordDailyUserInteraction();
             if (enabled != autoPowerSave_) toggleAutoPowerSavePreference();
         };
-        if (y2k::standalone::isAutostartPlatformSupported())
+        if (supportsLoginLaunch())
         {
             options.autostart.read = [this] { return autostartEnabled_; };
             options.autostart.write = [this] (bool enabled)
@@ -4382,7 +4447,7 @@ private:
             }
         };
         trayCb.onToggleMinimizeToTray    = [this]() { recordDailyUserInteraction(); toggleMinimizeToTrayPreference(); };
-        if (y2k::standalone::isAutostartPlatformSupported())
+        if (supportsLoginLaunch())
         {
             trayCb.isAutostartEnabled          = [this]() { return autostartEnabled_; };
             trayCb.onToggleAutostart           = [this]() { recordDailyUserInteraction(); toggleAutostartPreference(); };
@@ -6075,7 +6140,7 @@ private:
 
     void setAutostartPreference (bool enabled)
     {
-        if (shuttingDown_ || ! y2k::standalone::isAutostartPlatformSupported())
+        if (shuttingDown_ || ! supportsLoginLaunch())
             return;
 
         const auto effectiveSteamMode = y2k::steam::backendLinked()
@@ -6114,7 +6179,7 @@ private:
             return;
         // Commit only after the active login entry accepts the new arguments.
         // If the OS denies the write both the tray and the panel retain the old mode.
-        if (autostartEnabled_ && y2k::standalone::isAutostartPlatformSupported())
+        if (autostartEnabled_ && supportsLoginLaunch())
         {
             const auto effectiveMode = y2k::steam::backendLinked()
                                            ? mode

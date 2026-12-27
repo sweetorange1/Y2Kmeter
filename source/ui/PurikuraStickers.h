@@ -250,6 +250,21 @@ namespace detail
                 s.oval (15, 5.5f, 1.5f, 1.5f, outline, 0);
                 s.shape (Pen (4, 13).line (6, 10).line (15, 10).line (17, 13), paleMint, 1);
                 break;
+            case ModuleType::liquidChrome: // jelly drop and a tiny satellite bubble
+                s.shape (Pen (9, 0).curl (8, 4, 1, 6, 2, 11).curl (3, 18, 16, 17, 16, 10)
+                    .bend (16, 6, 9, 0), mint);
+                s.oval (6, 8, 1.1f, 1.5f, white, 0);
+                s.smile (10, 11, 2.6f);
+                s.oval (19, 3, 2.1f, 2.1f, blush);
+                break;
+            case ModuleType::stereoSpeakers: // matching heart speakers
+                for (float x : {0.f, 11.f})
+                {
+                    s.box (x, 1, 9, 14, 1.6f, x == 0 ? blush : paleMint);
+                    s.oval (x + 4.5f, 4, 1.2f, 1.2f, outline, 0);
+                    s.heart (x + 4.5f, 10, 3.2f, x == 0 ? candy : mint);
+                }
+                break;
             case ModuleType::trackCard: // signed instant photo
                 s.shape (Pen (0, 3).line (12, 0).line (15, 13).line (3, 16), white);
                 s.shape (Pen (2, 4).line (11, 2).line (13, 9).line (4, 11), paleMint, .9f);
@@ -314,7 +329,7 @@ inline void draw (juce::Graphics& g, juce::Rectangle<int> slot, ModuleType type)
     if (getCurrentSkin() != SkinId::purikura || slot.getHeight() < 10 || slot.getWidth() < 14
         || ! g.clipRegionIntersects (slot))
         return;
-    static constexpr int count = static_cast<int> (ModuleType::trackCard);
+    static constexpr int count = static_cast<int> (ModuleType::stereoSpeakers);
     const int index = static_cast<int> (type) - 1;
     if (! juce::isPositiveAndBelow (index, count))
         return;

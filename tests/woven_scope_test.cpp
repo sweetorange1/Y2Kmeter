@@ -302,7 +302,7 @@ void runUnitTests()
         if (d.id == "colorMap")
         {
             foundColorMap = true;
-            check (d.choices.size() == 11, "colorMap must expose 11 aligned studio choices");
+            check (d.choices.size() == 12, "colorMap must expose 11 standard choices plus Pitch");
         }
         if (d.id == "oledTint" || d.id == "colorMode")
             foundOldOledTint = true;

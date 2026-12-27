@@ -105,45 +105,48 @@ namespace PinkXP
     // ---- 风格字体表 ----
     //   scale：在语言包 @fontScale 之上再乘的字号系数 —— UI 尺寸按 Silkscreen
     //   调校，换字体后用它把视觉字高拉回接近（Silkscreen = 1.0，零回归）。
-    //   pixelCjk：中文界面是否继续用语言包像素字（像素复古 / CRT）。
+    //   Chinese display subsets are only used for short labels. Body text
+    //   and user names always have a full face to fall back to.
+    enum class ChineseFace { pixel, sans, condensed, round, tech };
     struct SkinFontSpec
     {
         const char* id;
         const char* data;
         int         size;
         float       scale;
-        bool        pixelCjk;
+        ChineseFace chinese;
     };
 
     static SkinFontSpec skinFontSpec (SkinId s) noexcept
     {
         using namespace Y2KSkinFontData;
+        using C = ChineseFace;
         switch (s)
         {
-            case SkinId::blueberryMD:
-            case SkinId::airPop:
-            case SkinId::redline:
-            case SkinId::dolphinDeck: return { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 0.90f, true };
-            case SkinId::miniDV:
-            case SkinId::midnightVCD: return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,    1.30f, true };
-            case SkinId::purikura:    return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,   1.07f, true };
-            case SkinId::basementRave:return { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.04f, true };
+            case SkinId::blueberryMD: return { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, .90f, C::condensed };
+            case SkinId::airPop:      return { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, .90f, C::round };
+            case SkinId::redline:     return { "skin:Exo2",     Exo2_ttf,     Exo2_ttfSize,     .98f, C::tech };
+            case SkinId::dolphinDeck: return { "skin:Orbitron", Orbitron_ttf, Orbitron_ttfSize, .86f, C::tech };
+            case SkinId::miniDV:      return { "skin:Inter",    Inter_ttf,    Inter_ttfSize,   1.00f, C::condensed };
+            case SkinId::midnightVCD: return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,   1.30f, C::pixel };
+            case SkinId::purikura:    return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,  1.07f, C::round };
+            case SkinId::basementRave:return { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.04f, C::condensed };
             case SkinId::flipPhone:   return skinFontSpec (SkinId::pixelClassic);
-            case SkinId::chrome:      return { "skin:Exo2",     Exo2_ttf,     Exo2_ttfSize,     0.95f, false };
+            case SkinId::chrome:      return { "skin:Exo2",     Exo2_ttf,     Exo2_ttfSize,    0.95f, C::condensed };
             case SkinId::modern:
-            case SkinId::fluent:      return { "skin:Inter",    Inter_ttf,    Inter_ttfSize,    1.00f, false };
-            case SkinId::glass:       return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,   1.02f, false };
-            case SkinId::neon:        return { "skin:Orbitron", Orbitron_ttf, Orbitron_ttfSize, 0.86f, false };
-            case SkinId::crt:         return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,    1.30f, true  };
+            case SkinId::fluent:      return { "skin:Inter",    Inter_ttf,    Inter_ttfSize,   1.00f, C::sans };
+            case SkinId::glass:       return { "skin:Nunito",   Nunito_ttf,   Nunito_ttfSize,  1.02f, C::round };
+            case SkinId::neon:        return { "skin:Orbitron", Orbitron_ttf, Orbitron_ttfSize, .86f, C::tech };
+            case SkinId::crt:         return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,   1.30f, C::pixel };
             case SkinId::greenScreen:
                 return (gCurrentSkin != SkinId::greenScreen)
                            ? skinFontSpec (gCurrentSkin)
-                           : SkinFontSpec { "skin:Inter", Inter_ttf, Inter_ttfSize, 1.00f, false };
+                           : SkinFontSpec { "skin:Inter", Inter_ttf, Inter_ttfSize, 1.00f, C::sans };
             case SkinId::pixelClassic:
             case SkinId::pinkXP:
             default:
                 return { "builtin:Silkscreen", Y2KmeterAssets::SilkscreenRegular_ttf,
-                         Y2KmeterAssets::SilkscreenRegular_ttfSize, 1.0f, true };
+                         Y2KmeterAssets::SilkscreenRegular_ttfSize, 1.0f, C::pixel };
         }
     }
 
@@ -168,6 +171,7 @@ namespace PinkXP
     static ActiveFontKind gActiveFontKind = ActiveFontKind::languagePack;
     static SkinId         gLoadedFontSkin = SkinId::pixelClassic;
     static juce::String   gLoadedFontId;
+    static std::atomic<bool> gExternalFont { false };
 
     static bool currentLanguageIsChinese()
     {
@@ -183,7 +187,9 @@ namespace PinkXP
         if (y2k::i18n::getCurrentFontData (c.data, c.size, c.id))
         {
             c.kind = ActiveFontKind::languagePack;
-            if (! spec.pixelCjk && currentLanguageIsChinese())
+            // An explicit @font path in a custom language pack takes priority.
+            if (isMillenniumSkin (gCurrentSkin) && c.id.startsWith ("file:")) return c;
+            if (spec.chinese != ChineseFace::pixel && currentLanguageIsChinese())
             {
                 c.data = Y2KSkinFontData::NotoSansSC_otf;
                 c.size = (size_t) Y2KSkinFontData::NotoSansSC_otfSize;
@@ -359,6 +365,7 @@ namespace PinkXP
         gActiveFontKind = choice.kind;
         gLoadedFontSkin = gCurrentSkin;
         gLoadedFontId   = choice.id;
+        gExternalFont.store (choice.id.startsWith ("file:"));
         gFontMetricsLoaded = false;   // 字号换算随字体种类变化，下次取字体时重算
 
         return typefaceFromCache (choice.id, choice.data, choice.size);
@@ -447,6 +454,7 @@ namespace PinkXP
         gNoteBoldItalicTypeface = nullptr;
         gInfinityTypeface = nullptr;
         gLoadedFontId.clear();
+        gExternalFont.store (false);
     }
 
     juce::uint32 getAppearanceGeneration() noexcept
@@ -1209,22 +1217,27 @@ namespace PinkXP
         int key;
         SkinFontSpec spec {};
         float labelScale;
-        if (Metal::enabled())
+        // The older metal, glass and neon finishes suppress their display
+        // faces on a chroma key. Keep their existing background policy.
+        if (! Millennium::enabled() && ! Metal::enabled() && ! Liquid::enabled() && ! SignalChrome::enabled())
+            return base;
+        const auto face = skinFontSpec (getCurrentSkin()).chinese;
+        if (face == ChineseFace::condensed)
         {
             key = condensedCN;
-            spec = { "display:Condensed", Y2KMeterCondensed_ttf, Y2KMeterCondensed_ttfSize, 1.23f, false };
+            spec = { "display:Condensed", Y2KMeterCondensed_ttf, Y2KMeterCondensed_ttfSize, 1.23f, ChineseFace::sans };
             labelScale = .74f;
         }
-        else if (Liquid::enabled())
+        else if (face == ChineseFace::round)
         {
             key = roundCN;
-            spec = { "display:Round", Y2KMeterRound_ttf, Y2KMeterRound_ttfSize, 1.62f, false };
+            spec = { "display:Round", Y2KMeterRound_ttf, Y2KMeterRound_ttfSize, 1.62f, ChineseFace::sans };
             labelScale = 1.03f;
         }
-        else if (getCurrentSkin() == SkinId::neon && SignalChrome::enabled())
+        else if (face == ChineseFace::tech)
         {
             key = techCN;
-            spec = { "display:Tech", Y2KMeterTech_ttf, Y2KMeterTech_ttfSize, 1.68f, false };
+            spec = { "display:Tech", Y2KMeterTech_ttf, Y2KMeterTech_ttfSize, 1.68f, ChineseFace::sans };
             labelScale = 1.f;
         }
         else if (getCurrentSkin() == SkinId::crt && SignalChrome::enabled())
@@ -1262,15 +1275,49 @@ namespace PinkXP
         return font;
     }
 
+    // Device legends are always Latin, even on a localised panel. Use the
+    // requested physical line height, without applying a language scale again.
+    juce::Font instrumentFont (float lineHeight)
+    {
+        const auto id = getCurrentSkin();
+        if (! isMillenniumSkin (id) || gExternalFont.load()) return getAxisFont (lineHeight).withHeight (lineHeight);
+        constexpr int millenniumLatin = 14;
+        const int key = millenniumLatin + (int) id - (int) SkinId::blueberryMD;
+        return cachedFont (key, lineHeight, 0, [&]
+        {
+            const auto spec = skinFontSpec (id);
+            // The bundled variable Nunito opens at weight 200 in JUCE.
+            // Use the rounded Medium face's complete ASCII set for these
+            // short labels. Longer multilingual text keeps its full font.
+            const auto tf = id == SkinId::purikura
+                ? typefaceFromCache ("display:Round", Y2KSkinFontData::Y2KMeterRound_ttf,
+                                     Y2KSkinFontData::Y2KMeterRound_ttfSize)
+                : typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
+            return juce::Font ((tf != nullptr ? juce::FontOptions (tf) : juce::FontOptions())
+                                  .withFallbacks (uiFallbackFamilies()).withHeight (lineHeight));
+        });
+    }
+
     juce::Font controlLabelFont (const juce::String& shown, const juce::Font& base)
     {
+        if (Millennium::enabled() && gExternalFont.load()) return base;
+        // FFT, BPM and other English controls remain device labels in Chinese.
+        // Do not replace a custom editor font, an icon or a translated sentence.
+        if (Millennium::enabled() && ! shown.isEmpty()
+            && (currentLanguageIsChinese()
+                || (getCurrentSkin() == SkinId::purikura && gActiveFontKind == ActiveFontKind::skinLatin))
+            && ! requiresLanguageFont (shown) && ! SymbolGlyphs::isSymbolsOnly (shown)
+            && ! SymbolGlyphs::needsSymbolFont (shown)
+            && base.getTypefacePtr() == getFont (12.f).getTypefacePtr())
+            return instrumentFont (base.getHeight() * skinFontSpec (getCurrentSkin()).scale / gFontScale);
         return chineseDisplayFont (shown, base);
     }
 
     juce::Font captionFont (const juce::String& text, float height)
     {
         const auto fallback = [&] { return SymbolGlyphs::getFont (text, height, juce::Font::bold); };
-        if (text.isEmpty() || SymbolGlyphs::needsSymbolFont (text))
+        if (text.isEmpty() || SymbolGlyphs::needsSymbolFont (text)
+            || (Millennium::enabled() && gExternalFont.load()))
             return fallback();
 
         // Choose by the actual caption. The Latin logotype must survive a switch
@@ -1279,19 +1326,11 @@ namespace PinkXP
         const bool latin = ! requiresLanguageFont (text);
         const bool chinese = ! latin && currentLanguageIsChinese();
         SkinFontSpec spec {};
-        enum DisplayFace { pixel = 2, luna, mirror, glass, desktopCN = 8, paperLatin, neonLatin = 11, crtLatin,
-                           millenniumLatin = 14 };
+        enum DisplayFace { pixel = 2, luna, mirror, glass, desktopCN = 8, paperLatin, neonLatin = 11, crtLatin };
         int key;
         if (Millennium::enabled() && latin)
-        {
-            // Several of these styles share the same CJK body. Do not share
-            // their Latin caption entries when the language stays Chinese.
-            const auto id = getCurrentSkin();
-            key = millenniumLatin + (int) id - (int) SkinId::blueberryMD;
-            spec = skinFontSpec (id);
-            spec.scale *= 1.43f;
-        }
-        else if (SignalChrome::enabled() && latin)
+            return instrumentFont (height * uiScale() * 1.43f * skinFontSpec (getCurrentSkin()).scale);
+        if (SignalChrome::enabled() && latin)
         {
             const bool crt = getCurrentSkin() == SkinId::crt;
             key = crt ? crtLatin : neonLatin;
@@ -1301,17 +1340,17 @@ namespace PinkXP
         else if (Metal::enabled() && latin)
         {
             key = mirror;
-            spec = { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 1.24f, false };
+            spec = { "display:Audiowide", Audiowide_ttf, Audiowide_ttfSize, 1.24f, ChineseFace::sans };
         }
         else if (Desktop::enabled() && Desktop::luna() && latin)
         {
             key = luna;
-            spec = { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.61f, false };
+            spec = { "display:Barlow", BarlowSemiCondensed_ttf, BarlowSemiCondensed_ttfSize, 1.61f, ChineseFace::sans };
         }
         else if (((Desktop::enabled() && Desktop::luna()) || Paper::enabled()) && chinese)
         {
             key = desktopCN;
-            spec = { kCjkSkinFontId, NotoSansSC_otf, NotoSansSC_otfSize, 1.72f, false };
+            spec = { kCjkSkinFontId, NotoSansSC_otf, NotoSansSC_otfSize, 1.72f, ChineseFace::sans };
         }
         else if (Paper::enabled() && latin)
         {

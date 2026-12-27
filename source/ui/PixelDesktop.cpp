@@ -365,6 +365,8 @@ namespace PinkXP::Desktop
                 case ModuleType::visualStage:      return display (rose);
                 case ModuleType::winampPlayer:     return display (Colour (0xffffac20));
                 case ModuleType::trackCard:        return display (aqua);
+                case ModuleType::liquidChrome:     return display (white);
+                case ModuleType::stereoSpeakers:   return display (lemon);
 
                 case ModuleType::spectrogram:
                 {

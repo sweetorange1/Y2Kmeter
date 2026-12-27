@@ -20,7 +20,6 @@ namespace
 {
     constexpr int kHarmonicColorCount = HarmonicRollModule::kNumColorModes;
     constexpr HarmonicRollModule::ColorMode kHarmonicUiRoster[kHarmonicColorCount] = {
-        HarmonicRollModule::ColorMode::pitch,
         HarmonicRollModule::ColorMode::theme,
         HarmonicRollModule::ColorMode::dual,
         HarmonicRollModule::ColorMode::miniMeter,
@@ -30,7 +29,9 @@ namespace
         HarmonicRollModule::ColorMode::plasma,
         HarmonicRollModule::ColorMode::ice,
         HarmonicRollModule::ColorMode::viridis,
-        HarmonicRollModule::ColorMode::mono
+        HarmonicRollModule::ColorMode::mono,
+        HarmonicRollModule::ColorMode::rainbow,
+        HarmonicRollModule::ColorMode::pitch
     };
 
     inline int harmonicColorToUiIndex (HarmonicRollModule::ColorMode m) noexcept
@@ -38,7 +39,7 @@ namespace
         for (int i = 0; i < kHarmonicColorCount; ++i)
             if (kHarmonicUiRoster[i] == m)
                 return i;
-        return 1;
+        return 0;
     }
 
     inline HarmonicRollModule::ColorMode harmonicColorFromUiIndex (int idx) noexcept
@@ -52,7 +53,8 @@ namespace
         using P  = y2k::palette::PaletteId;
         switch (m)
         {
-            case CM::pitch:     return P::rainbow;
+            case CM::pitch:      return P::pitch;
+            case CM::rainbow:    return P::rainbow;
             case CM::dual:      return P::dualAccent;
             case CM::miniMeter: return P::miniMeter;
             case CM::heat:      return P::heat;
@@ -73,7 +75,8 @@ namespace
         using P  = y2k::palette::PaletteId;
         switch (id)
         {
-            case P::rainbow:    return CM::pitch;
+            case P::pitch:      return CM::pitch;
+            case P::rainbow:    return CM::rainbow;
             case P::dualAccent: return CM::dual;
             case P::miniMeter:  return CM::miniMeter;
             case P::heat:       return CM::heat;
@@ -2976,8 +2979,7 @@ void HarmonicRollModule::buildParamDefs (std::vector<ParamDef>& out) const
 
     // Tab 3: Style
     out.push_back (ParamDef::choice ("colorMode", "Colour mode",
-                                     { "Pitch", "Theme", "Dual Accent", "MiniMeter", "Heat",
-                                       "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono" },
+                                     y2k::palette::standardVizLabels ({ "Pitch" }),
                                      y2k::help::make ("Colour mode", "Color notes by 12-tone pitch class, active theme, vivid dual accent, or unified studio colormaps."))
                        .in ("Style"));
     out.push_back (ParamDef::slider ("scrollSpeed", "Scroll speed", 20.0, 180.0, 5.0, " px/s",
@@ -3050,7 +3052,7 @@ juce::ValueTree HarmonicRollModule::saveModuleSpecificState() const
     st.setProperty ("itemTuner",      showTuner, nullptr);
     st.setProperty ("octaveRange",    (int) octaveRange, nullptr);
     st.setProperty ("colorMode",      (int) colorMode, nullptr);
-    y2k::palette::savePaletteId (st, "paletteId", harmonicColorToPaletteId (colorMode));
+    y2k::palette::savePitchAwarePalette (st, harmonicColorToPaletteId (colorMode));
     st.setProperty ("polyMode",       polyphonic ? 0 : 1, nullptr);
     st.setProperty ("fftWindow",      (int) fftWindow, nullptr);
     st.setProperty ("harmonicReject", harmonicReject, nullptr);
@@ -3072,7 +3074,7 @@ void HarmonicRollModule::restoreModuleSpecificState (const juce::ValueTree& st)
 
     if (st.hasProperty ("octaveRange"))    octaveRange    = (OctaveRange) juce::jlimit (0, 3, (int) st.getProperty ("octaveRange"));
     y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
-    if (y2k::palette::loadPaletteId (st, "paletteId", savedPid))
+    if (y2k::palette::loadPitchAwarePalette (st, savedPid))
         colorMode = paletteIdToHarmonicColor (savedPid);
     else if (st.hasProperty ("colorMode"))
         colorMode = (ColorMode) juce::jlimit (0, kNumColorModes - 1, (int) st.getProperty ("colorMode"));

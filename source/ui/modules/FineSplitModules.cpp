@@ -14,59 +14,48 @@
 
 namespace
 {
-    constexpr int kVuColorMapCount = 6;
-    constexpr VuMeterModule::ColorMap kVuColorUiRoster[kVuColorMapCount] = {
-        VuMeterModule::ColorMap::theme,
-        VuMeterModule::ColorMap::dualAccent,
-        VuMeterModule::ColorMap::studio,
-        VuMeterModule::ColorMap::warmVu,
-        VuMeterModule::ColorMap::miniMeter,
-        VuMeterModule::ColorMap::ice
+    using VuPalette = y2k::palette::PaletteId;
+    constexpr auto kVuUiIds = y2k::palette::withStandardIds (VuPalette::studio,VuPalette::warmVu);
+    // Numeric "colorMap" in old state files is the original enum, NOT an index
+    // into the menu. Only append to this table. Prefer paletteId when available.
+    constexpr std::array kVuStoredIds {
+        VuPalette::theme, VuPalette::studio, VuPalette::warmVu, VuPalette::miniMeter,
+        VuPalette::ice, VuPalette::dualAccent, VuPalette::heat, VuPalette::magma,
+        VuPalette::inferno, VuPalette::plasma, VuPalette::viridis, VuPalette::mono,
+        VuPalette::rainbow
     };
+    constexpr int kVuColorMapCount = (int)kVuStoredIds.size();
+    static_assert (kVuUiIds.size() == kVuStoredIds.size());
+
+    inline VuPalette vuColorMapToPaletteId (VuMeterModule::ColorMap m) noexcept
+    {
+        return y2k::palette::paletteAtRoster (kVuStoredIds.data(),kVuColorMapCount,(int)m);
+    }
+
+    inline VuMeterModule::ColorMap paletteIdToVuColorMap (VuPalette id) noexcept
+    {
+        return (VuMeterModule::ColorMap)y2k::palette::indexInRoster (kVuStoredIds.data(),kVuColorMapCount,id);
+    }
 
     inline int vuColorMapToUiIndex (VuMeterModule::ColorMap m) noexcept
     {
-        for (int i = 0; i < kVuColorMapCount; ++i)
-            if (kVuColorUiRoster[i] == m)
-                return i;
-        return 0;
+        return y2k::palette::indexInRoster (kVuUiIds.data(),kVuColorMapCount,vuColorMapToPaletteId (m));
     }
 
     inline VuMeterModule::ColorMap vuColorMapFromUiIndex (int idx) noexcept
     {
-        return kVuColorUiRoster[juce::jlimit (0, kVuColorMapCount - 1, idx)];
+        return paletteIdToVuColorMap (y2k::palette::paletteAtRoster (kVuUiIds.data(),kVuColorMapCount,idx));
     }
 
-    inline y2k::palette::PaletteId vuColorMapToPaletteId (VuMeterModule::ColorMap m) noexcept
+    inline bool vuUsesSharedRamp (VuMeterModule::ColorMap map) noexcept
     {
-        using CM = VuMeterModule::ColorMap;
-        using P  = y2k::palette::PaletteId;
-        switch (m)
-        {
-            case CM::dualAccent: return P::dualAccent;
-            case CM::studio:     return P::studio;
-            case CM::warmVu:     return P::warmVu;
-            case CM::miniMeter:  return P::miniMeter;
-            case CM::ice:        return P::ice;
-            case CM::theme:
-            default:             return P::theme;
-        }
+        // The original six maps have their own calibrated faces and warning colours.
+        return map >= VuMeterModule::ColorMap::heat;
     }
 
-    inline VuMeterModule::ColorMap paletteIdToVuColorMap (y2k::palette::PaletteId id) noexcept
+    inline juce::Colour vuRampColour (VuMeterModule::ColorMap map, float t, bool dark) noexcept
     {
-        using CM = VuMeterModule::ColorMap;
-        using P  = y2k::palette::PaletteId;
-        switch (id)
-        {
-            case P::dualAccent: return CM::dualAccent;
-            case P::studio:     return CM::studio;
-            case P::warmVu:     return CM::warmVu;
-            case P::miniMeter:  return CM::miniMeter;
-            case P::ice:        return CM::ice;
-            case P::theme:
-            default:            return CM::theme;
-        }
+        return y2k::palette::samplePalette (vuColorMapToPaletteId (map),t,!dark);
     }
 
     struct VuCoreStop
@@ -534,6 +523,7 @@ void VuMeterModule::getScaleTicks (std::vector<VuScaleTick>& out) const
 
 juce::Colour VuMeterModule::vuAlertColour() const noexcept
 {
+    if (vuUsesSharedRamp (colorMap_)) return juce::Colour (0xffed3049);
     switch (colorMap_)
     {
         case ColorMap::studio:    return juce::Colour (0xffe8263a);
@@ -638,6 +628,19 @@ juce::Colour VuMeterModule::vuPaletteColourUncached (float t01, float dbVal, boo
     const float overT  = (maxDb > warnDbfs + 0.05f)
                              ? juce::jlimit (0.0f, 1.0f, (dbVal - warnDbfs) / (maxDb - warnDbfs))
                              : 0.0f;
+
+    if (vuUsesSharedRamp (colorMap_))
+    {
+        if (dbVal >= warnDbfs)
+        {
+            const auto alert = vuAlertColour();
+            return PinkXP::interpolateOkLab (alert,darkCanvas ? alert.brighter (.44f) : alert.darker (.22f),overT);
+        }
+        // A VU face may have the opposite polarity to the current skin.
+        const auto face = darkCanvas ? juce::Colour (0xff12141c) : juce::Colour (0xfff6f4f4);
+        const auto raw = vuRampColour (colorMap_,.20f+.78f*t,darkCanvas);
+        return PinkXP::Craft::readableAccentOn (raw,face,2.4f);
+    }
 
     switch (colorMap_)
     {
@@ -1622,9 +1625,8 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Minimal: oversized digital dB readout over a slim ribbon.")
         .in ("Style").when ([this] { return meterType_ == MeterType::bar; }));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "Dual Accent", "Studio", "Warm VU", "MiniMeter", "Ice" },
-        "Color palette for arcs, bars and glow accents. "
-        "Theme follows the active skin; Dual Accent drives full Chart-to-Accent2 contrast even on monochrome themes; Studio uses classic green-amber-red broadcast zones.")
+        y2k::palette::standardVizLabels ({ "Studio", "Warm VU" }),
+        "Choose a spectrum palette for the dial and bars, or use Studio or Warm VU. The warning level stays red.")
         .in ("Style"));
     out.push_back (ParamDef::choice ("needleShape", "Needle",
         { "Thin", "Tapered", "Glow" },
