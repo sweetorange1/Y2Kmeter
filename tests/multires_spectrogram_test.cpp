@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "scoped_test_gui.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/MultiResSpectrogramEngine.h"
 #include "source/ui/PinkXPStyle.h"
@@ -1677,7 +1678,7 @@ void renderV390SpecSheets (const juce::File& outDir)
 
 int main (int argc, char** argv)
 {
-    juce::ScopedJuceInitialiser_GUI initialise;
+    y2k::test::ScopedTestGui initialise;
     PinkXP::ThemeLibrary::instance().setLibraryFile (
         juce::File::getCurrentWorkingDirectory().getChildFile ("multires-spectrogram-test.themeLibrary.xml"));
 

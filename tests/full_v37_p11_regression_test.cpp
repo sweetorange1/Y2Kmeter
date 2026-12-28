@@ -2817,6 +2817,30 @@ void testSkinVariantMenuAndState()
     using namespace PinkXP;
     namespace menu = y2k::ui::skinMenu;
 
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+    auto processor = std::make_unique<Y2KmeterAudioProcessor>();
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    check (processor->editorStyle != nullptr, "T13.0 VST3 owns a private editor appearance");
+    const juce::UICallbackContext::Scope editor (processor->editorStyle);
+
+    // Simulate a host calling the state API while a different editor is active.
+    const auto neighbour = createInstanceStyle();
+    const auto hostState = [&] (juce::MemoryBlock& block, bool saving)
+    {
+        const juce::UICallbackContext::Scope other (neighbour);
+        restoreSkin (SkinId::modern, 0, 0);
+        applyTheme (ThemeId::paperGrey);
+        applyBackdropMode (BackdropMode::transparent);
+        if (saving)
+            processor->getStateInformation (block);
+        else
+            processor->setStateInformation (block.getData(), (int) block.getSize());
+        check (getCurrentSkin() == SkinId::modern && getSkinVariant (SkinId::pinkXP) == 0
+               && getSkinVariant (SkinId::chrome) == 0 && getCurrentThemeId() == ThemeId::paperGrey
+               && getBackdropMode() == BackdropMode::transparent,
+               "T13 Host state operations leave the neighbouring editor untouched");
+    };
+
     applyStyle ("zh-CN", ThemeId::starlight, SkinId::pinkXP);
     restoreSkin (SkinId::pinkXP, 0, 0);
     applyBackdropMode (BackdropMode::transparent);
@@ -2918,19 +2942,15 @@ void testSkinVariantMenuAndState()
            && getCurrentThemeId() == ThemeId::paperGrey && getBackdropMode() == BackdropMode::transparent,
            "T13.3 Both choices survive a palette change and all single-style skins");
 
-    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
-    auto processor = std::make_unique<Y2KmeterAudioProcessor>();
-    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
-
     juce::MemoryBlock data;
-    processor->getStateInformation (data);
+    hostState (data, true);
     const auto xml = juce::AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
     const bool stored = xml != nullptr && xml->getIntAttribute ("skinId", -1) == 1
         && xml->getIntAttribute ("pixelVariant", -1) == 0 && xml->getIntAttribute ("metalVariant", -1) == 1
         && xml->getIntAttribute ("followThemeIcon", -1) == (followsThemeIcon() ? 1 : 0)
         && ! xml->hasAttribute ("backdropMode");
     restoreSkin (SkinId::pinkXP, 1, 0);
-    processor->setStateInformation (data.getData(), (int) data.getSize());
+    hostState (data, false);
     check (stored && matches (SkinId::chrome, 0, 1) && getBackdropMode() == BackdropMode::normal,
            "T13.4 VST3 state restores both preferences and the active skin, never the overlay");
 
@@ -2941,11 +2961,12 @@ void testSkinVariantMenuAndState()
         juce::XmlElement legacy ("PBEQ_State");
         legacy.setAttribute ("skinId", oldId);
         juce::AudioProcessor::copyXmlToBinary (legacy, data);
-        processor->setStateInformation (data.getData(), (int) data.getSize());
+        hostState (data, false);
         compatible &= matches (oldId == 6 ? SkinId::modern : SkinId::pinkXP, 1, 1)
                    && getBackdropMode() == BackdropMode::normal;
     }
     check (compatible, "T13.5 Legacy skin IDs 6 and 7 migrate without overwriting the remembered variants");
+    compatible = true;
     for (int id : { 0, 1 })
     {
         restoreSkin (SkinId::glass, 1, 1);
@@ -2954,14 +2975,14 @@ void testSkinVariantMenuAndState()
         legacy.setAttribute ("themeId", (int) ThemeId::starlight);
         legacy.setAttribute ("presetIcon", id == 0 ? 0 : -1);
         juce::AudioProcessor::copyXmlToBinary (legacy, data);
-        processor->setStateInformation (data.getData(), (int) data.getSize());
+        hostState (data, false);
         compatible &= matches (skinFromInt (id), id, 1 - id) && followsThemeIcon() == (id == 1);
     }
     check (compatible, "T13.6 Legacy plugin states reset only the loaded family and respect a manual icon at index zero");
     restoreSkin (SkinId::pixelClassic, 1, 1);
-    processor->getStateInformation (data);
+    hostState (data, true);
     restoreSkin (SkinId::pinkXP, 0, 0);
-    processor->setStateInformation (data.getData(), (int) data.getSize());
+    hostState (data, false);
     check (matches (SkinId::pixelClassic, 1, 1) && getSkinVariant (SkinId::pixelClassic) == 0,
            "T13.7 VST3 keeps Pixel Classic separate from the remembered Luna and Mercury finishes");
     const auto vis = getBackdropVisibility();
@@ -3001,10 +3022,10 @@ void testSkinVariantMenuAndState()
         auto skin = (SkinId) id;
         restoreSkin (skin, 1, 1);
         applyTheme (ThemeId::starlight);
-        processor->getStateInformation (data);
+        hostState (data, true);
         restoreSkin (SkinId::pinkXP, 0, 0);
         applyTheme (ThemeId::paperGrey);
-        processor->setStateInformation (data.getData(), (int) data.getSize());
+        hostState (data, false);
         check (matches (skin, 1, 1) && getCurrentThemeId() == ThemeId::starlight && getSkinVariant (skin) == 0,
                "T13.8 VST3 round-trip retains palette and both saved variants for " + juce::String (id));
     }

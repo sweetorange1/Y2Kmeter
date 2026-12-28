@@ -1,3 +1,4 @@
+#include "scoped_test_gui.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -1279,7 +1280,7 @@ void renderToyboxShowcase (const juce::File& outFile)
 
 int main (int argc, char** argv)
 {
-    juce::ScopedJuceInitialiser_GUI initialise;
+    y2k::test::ScopedTestGui initialise;
     PinkXP::ThemeLibrary::instance().setLibraryFile (
         juce::File::getCurrentWorkingDirectory().getChildFile ("polar-radar-test.themeLibrary.xml"));
 
