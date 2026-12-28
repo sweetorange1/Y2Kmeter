@@ -260,12 +260,8 @@ Api::~Api()
 void Api::unloadLibrary()
 {
     std::lock_guard<std::recursive_mutex> lock (apiMutex_);
-    if (activeHandles_.load (std::memory_order_acquire) > 0
-        || instanceSlots_.load (std::memory_order_acquire) > 0)
-    {
-        glewInitialized = false;
+    if (activeHandles_.load (std::memory_order_acquire) > 0)
         return;
-    }
    #if defined (_WIN32)
     if (moduleHandle != nullptr)
     {
@@ -312,37 +308,13 @@ void Api::resetSymbols()
 void Api::reload()
 {
     std::lock_guard<std::recursive_mutex> lock (apiMutex_);
-    // 若仍有其他插件实例或浮动 GLView 持有存活 handle/槽位，绝不卸载 projectM-4.dll / glew32.dll！
-    if (activeHandles_.load (std::memory_order_acquire) > 0
-        || instanceSlots_.load (std::memory_order_acquire) > 0)
-    {
-        glewInitialized = false;
+    // 若仍有其他插件实例或浮动 GLView 持有存活 handle，绝不卸载 projectM-4.dll / glew32.dll！
+    if (activeHandles_.load (std::memory_order_acquire) > 0)
         return;
-    }
     unloadLibrary();
     loadLibrary();
     if (moduleHandle != nullptr)
         resolveSymbols();
-}
-
-void Api::resetGlewInitialization() noexcept
-{
-    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
-    glewInitialized = false;
-}
-
-bool Api::tryAcquireSingleInstanceSlot() noexcept
-{
-    const int prev = instanceSlots_.fetch_add (1, std::memory_order_acq_rel);
-    if (prev == 0)
-        return true;
-    instanceSlots_.fetch_sub (1, std::memory_order_acq_rel);
-    return false;
-}
-
-void Api::releaseSingleInstanceSlot() noexcept
-{
-    instanceSlots_.fetch_sub (1, std::memory_order_acq_rel);
 }
 
 // ============================================================
@@ -556,7 +528,7 @@ namespace {
 }
 #endif
 
-projectm_handle Api::create() const
+projectm_handle Api::create()
 {
     std::lock_guard<std::recursive_mutex> lock (apiMutex_);
     if (! available || fn_create == nullptr)
@@ -565,6 +537,10 @@ projectm_handle Api::create() const
         return nullptr;
     }
 
+    // One critical section from GLEW initialisation to publishing a live handle:
+    // a second editor must not reinitialise the DLL while its peer is rendering.
+    if (! initGlew())
+        return nullptr;
     projectm_handle h = nullptr;
    #if defined (_WIN32)
     DWORD sehCode = 0;
@@ -586,7 +562,8 @@ void Api::destroy (projectm_handle h) const
     if (available && h != nullptr && fn_destroy != nullptr)
     {
         fn_destroy (h);
-        activeHandles_.fetch_sub (1, std::memory_order_acq_rel);
+        if (activeHandles_.fetch_sub (1, std::memory_order_acq_rel) == 1)
+            glewInitialized = false;
     }
 }
 

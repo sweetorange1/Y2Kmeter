@@ -42,6 +42,8 @@ struct HostPlayheadSnapshot
 class Y2KmeterAudioProcessor : public juce::AudioProcessor
 {
 public:
+    std::shared_ptr<juce::UICallbackContext> editorStyle;
+
     Y2KmeterAudioProcessor();
     ~Y2KmeterAudioProcessor() override;
 

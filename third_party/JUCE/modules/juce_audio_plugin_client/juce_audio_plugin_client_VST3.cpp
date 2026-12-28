@@ -2069,6 +2069,15 @@ private:
 
             component->setSize (rect.getWidth(), rect.getHeight());
 
+           #if JUCE_WINDOWS && JUCE_WIN_PER_MONITOR_DPI_AWARE
+            // [Y2Kmeter patch] Preserve accepted physical VST3 dimensions. The editor's
+            // integer logical size may round back to one extra pixel at fractional DPI.
+            const auto actual = convertToHostBounds (component->getSizeToContainChild().withZeroOrigin().toFloat());
+            if (std::abs (actual.getWidth() - newSize->getWidth()) <= 1
+                && std::abs (actual.getHeight() - newSize->getHeight()) <= 1)
+                lastReportedSize = ViewRect (0, 0, newSize->getWidth(), newSize->getHeight());
+           #endif
+
            #if JUCE_MAC
             if (cubase10Workaround != nullptr)
             {
@@ -2440,6 +2449,7 @@ private:
                     {
                         auto editorBounds = getSizeToContainChild();
                         auto newSize = convertToHostBounds (editorBounds.withZeroOrigin().toFloat());
+                        owner.lastReportedSize.reset();
 
                         {
                             const ScopedValueSetter<bool> resizingParentSetter (resizingParent, true);

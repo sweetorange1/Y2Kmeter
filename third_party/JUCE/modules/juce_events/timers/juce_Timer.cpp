@@ -167,6 +167,7 @@ public:
 
             JUCE_TRY
             {
+                const UICallbackContext::Scope uiScope (timer->timerUIContext);
                 timer->timerCallback();
             }
             JUCE_CATCH_EXCEPTION

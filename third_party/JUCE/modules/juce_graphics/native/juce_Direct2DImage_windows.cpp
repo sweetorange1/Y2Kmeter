@@ -1018,6 +1018,11 @@ auto Direct2DPixelData::getNativeExtensions() -> NativeExtensions
 //==============================================================================
 ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int width, int height, bool clearImage) const
 {
+    // [Y2Kmeter patch] Match the Windows plug-in peer. Offscreen images must
+    // not spin up a separate DirectX device on every editor open / close.
+    if (! JUCEApplicationBase::isStandaloneApp())
+        return new SoftwarePixelData { format, width, height, clearImage };
+
     SharedResourcePointer<DirectX> directX;
 
     if (directX->adapters.getFactory() == nullptr)

@@ -409,6 +409,7 @@ public:
 
     RenderStatus renderFrame (MessageManager::Lock& mmLock)
     {
+        const UICallbackContext::Scope uiScope (component.getUIContext());
         ScopedContextActivator contextActivator;
 
         if (! isFlagSet (state, StateFlags::initialised))

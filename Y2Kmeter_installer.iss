@@ -153,7 +153,7 @@ Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\{#MyAppExeName}
     Components: standalone
 
 ; Standalone Winamp 内置默认演示音频（首次打开 Winamp 预置播放列表第 1 首）
-Source: "assets\winamp_demo\Toshiki Kadomatsu - Weekend Fly To The Sun.mp3"; \
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\assets\winamp_demo\Millennium CRT Showroom.mp3"; \
     DestDir: "{app}\assets\winamp_demo"; \
     Flags: ignoreversion; \
     Components: standalone

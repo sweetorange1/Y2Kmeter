@@ -1746,12 +1746,8 @@ if (WIN32)
       "Standalone"
       SKIP_TEXTURES)
 
-    # Keep the two distributions separate, including incremental rebuilds.
-    if (Y2K_STEAM_BUILD)
-      set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo_steam/Millennium CRT Showroom.mp3")
-    else()
-      set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo/Toshiki Kadomatsu - Weekend Fly To The Sun.mp3")
-    endif()
+    # Use the same project-provided demo in both Windows distributions.
+    set(Y2KM_WINAMP_DEMO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo_steam/Millennium CRT Showroom.mp3")
     if (NOT EXISTS "${Y2KM_WINAMP_DEMO_FILE}")
       message(FATAL_ERROR "Missing Winamp demo: ${Y2KM_WINAMP_DEMO_FILE}")
     endif()

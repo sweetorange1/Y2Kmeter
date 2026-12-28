@@ -143,6 +143,67 @@ void testGeometry()
         check (plan (Rect (127, 64), two, kind).empty(), "Infeasible plans do not shrink below minimum");
 }
 
+void testPluginRecall()
+{
+    auto a = PinkXP::createInstanceStyle();
+    auto b = PinkXP::createInstanceStyle();
+    const juce::UICallbackContext::Scope first (a);
+    PinkXP::applySkin (PinkXP::SkinId::purikura);
+    PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+    const auto inkA = PinkXP::ink;
+    const auto rampA = PinkXP::chartRamp[4];
+    int notifications = 0;
+    auto token = PinkXP::subscribeThemeChanged ([&] { ++notifications; });
+    {
+        const juce::UICallbackContext::Scope second (b);
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        check (PinkXP::ink != inkA && PinkXP::chartRamp[4] != rampA, "Second editor uses its own colours");
+    }
+    PinkXP::unsubscribeThemeChanged (token);
+    check (notifications == 0 && PinkXP::getCurrentSkin() == PinkXP::SkinId::purikura
+           && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::bubblegum
+           && PinkXP::ink == inkA && PinkXP::chartRamp[4] == rampA, "Nested editor restores first skin and colours");
+
+    ModuleWorkspace initial;
+    initial.setPluginHostMode (true);
+    initial.setSize (700, 440);
+    const auto canvas = initial.getCanvasArea(); // excludes the workspace toolbar
+    for (int i = 0; i < 4; ++i)
+    {
+        auto p = std::make_unique<ModulePanel> (ModuleType::spectrum);
+        const auto w = canvas.getWidth() / 2, h = canvas.getHeight() / 2;
+        p->setBounds (canvas.getX() + w * (i % 2), canvas.getY() + h * (i / 2), w, h);
+        initial.addModule (std::move (p), false);
+    }
+
+    ModuleWorkspace ws;
+    ws.setPluginHostMode (true);
+    ws.setSize (initial.getWidth(), initial.getHeight());
+    ws.setModuleFactory ([] (ModuleType t) { return std::make_unique<ModulePanel> (t); });
+    check (ws.loadLayoutFromTree (initial.saveLayoutTree()), "Restore plug-in workspace");
+    auto geometry = [&]
+    {
+        std::vector<Rect> result;
+        for (const auto& child : ws.saveLayoutTree (false))
+            if (child.hasType ("Module"))
+                result.emplace_back ((int) child["x"], (int) child["y"], (int) child["w"], (int) child["h"]);
+        return result;
+    };
+    const auto saved = geometry();
+    ws.setSize (1280, 664);
+    check (saved.size() == 4 && geometry() != saved, "First restored resize fills the larger canvas");
+    ws.setSize (initial.getWidth(), initial.getHeight());
+    check (geometry() == saved, "First resize round trip preserves saved bounds");
+    for (auto size : { Rect (70, 50), Rect (700, 50), Rect (80, 404) })
+    {
+        ws.setSize (size.getWidth(), size.getHeight());
+        check (geometry() == saved, "Host thumbnail dimensions cannot overwrite module positions");
+        ws.setSize (initial.getWidth(), initial.getHeight());
+        check (geometry() == saved, "Restore from transient thumbnail");
+    }
+}
+
 void testWorkspace()
 {
     juce::TemporaryFile sticker (juce::String (".png"));
@@ -341,6 +402,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     testGeometry();
+    testPluginRecall();
     testWorkspace();
     testStyleGrid();
     if (failures == 0) std::cout << "APPEARANCE_LAYOUT_OK\n";

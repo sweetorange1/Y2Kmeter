@@ -42,10 +42,12 @@ public:
 
     void messageCallback() override
     {
+        const UICallbackContext::Scope uiScope (uiContext);
         if (shouldDeliver.compareAndSetBool (0, 1))
             owner.handleAsyncUpdate();
     }
 
+    UICallbackContext::Ref uiContext = UICallbackContext::capture();
     AsyncUpdater& owner;
     Atomic<int> shouldDeliver;
 

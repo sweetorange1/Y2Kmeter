@@ -10,7 +10,7 @@
   - Windows 弹出浮动窗口前启用 **`DWMWA_CLOAK`** + `CloakRevealTimer` 遮罩，直至首帧 GL `SwapBuffers` 完成且子 GL HWND 可见后才解除遮罩，消除脱离瞬间白/黑闪；停靠/关闭过渡期由 `glPreserveActiveOnClose_` 保持子模块 GL 状态位不提前回退 CPU 路径，Z-order 协调统一经 `source/ui/ModuleZOrder.h`。
   - `FloatingModuleWindow::detachGlContext()` 必须带 `std::atomic<bool> glClosing_` 守卫，无条件调用 `glContext_.detach()` → `setRenderer(nullptr)` → `glDirectRenderer_.reset()`，绝不在 GL 线程可能仍活跃时提前销毁 `glDirectRenderer_` 或子组件。
   - 从浮动窗口点击「停靠 / 关闭」必须经 `MessageManager::callAsync` + `SafePointer` 推迟到 `WM_LBUTTONUP` 之后，通过 `clearContentComponent()` 卸载内容（绝不用 `setContentNonOwned(panel, false)` 覆盖），再同步释放窗口，彻底杜绝 `WM_LBUTTONUP` 同步毁窗与 `std::function` 自覆写 UAF。
-- **Milkdrop**（libprojectM 4 native OpenGL）用**独立** GL context（`componentPaintingEnabled=false`），单实例互斥（`std::atomic gActiveProjectMInstances`）。
+- **Milkdrop**（libprojectM 4 native OpenGL）用**独立** GL context（`componentPaintingEnabled=false`），每个编辑器持有独立的 projectM 句柄，同一进程的插件实例可以同时预览。
 
 ### 1.2 真透明模式与 Windows DWM 硬件 Alpha（v3.5.0）
 
@@ -66,7 +66,7 @@
 - **Airspace Problem 无 API workaround**：GL HWND 覆盖 GDI 客户区只能靠"主窗口 GPU 合成管线"根治。
 - DPI 用**物理像素**：`getWidth()` 是逻辑尺寸，`glReadPixels/glViewport` 需物理尺寸，在 `renderOpenGL` 里 `glGetIntegerv(GL_VIEWPORT)` 获取。
 - projectM 内部强制 `glBindFramebuffer(0)`，**不要用自定义 FBO 限制它**。
-- GLEW 函数指针绑定 HGLRC：重建 context 后必须 `FreeLibrary`+`LoadLibrary` 全量 reload。
+- 同一插件库内由 ProjectMApi 串行创建和释放句柄。存在活动句柄时禁止重载图形库，最后一个关闭后才重置 GLEW 初始化状态。
 - projectM handle 必须在 GL 线程创建/销毁；析构先同步 detach 等 GL 收尾。
 - `componentPaintingEnabled(true)` 下 CachedImage 会被 ModulePanel 底色覆盖 → paintContent 用 `drawImageAt` 覆盖。
 - `GLint/GLuint` 是全局作用域（khrplatform.h），**不加** `juce::gl::` 前缀。

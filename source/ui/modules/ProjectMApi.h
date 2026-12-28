@@ -135,23 +135,11 @@ public:
      */
     void reload();
 
-    /**
-     * @brief 仅复位 GLEW 初始化标记，不卸载 projectM / GLEW DLL。
-     *
-     * OpenGL context 关闭或在 Editor / 浮动窗口之间切换渲染所有权时，需要让
-     * 下一个 context 重新执行 glewInit()。但在 JUCE 正在释放 OpenGL cached image
-     * 的回调里 FreeLibrary(projectM-4.dll / glew32.dll) 会导致退出卡死，因此这些
-     * GL 生命周期回调只能使用本轻量复位。
-     */
-    void resetGlewInitialization() noexcept;
-
-    /** 进程级单实例槽位与存活 handle 计数（防止多实例并发初始化 GLEW 或在存活 handle 期间 FreeLibrary）。 */
-    bool tryAcquireSingleInstanceSlot() noexcept;
-    void releaseSingleInstanceSlot() noexcept;
+    // Each live GL context holds its own projectM handle. GLEW is shared.
     int  activeHandleCount() const noexcept { return activeHandles_.load (std::memory_order_acquire); }
 
     // --- Core -------------------------------------------------------------
-    projectm_handle create() const;
+    projectm_handle create();
     void destroy (projectm_handle instance) const;
 
     // --- Window / Rendering ---------------------------------------------
@@ -211,7 +199,7 @@ private:
     void  resetSymbols();
 
     /** 首次成功后置位，避免重复 glewInit。reload() 会复位。 */
-    bool  glewInitialized = false;
+    mutable bool glewInitialized = false;
     /** 惰性加载的 glew32.dll 句柄；随主 DLL 一同 unload。 */
     void* glewModule = nullptr;
     void* resolveOptional (const char* name);
@@ -264,7 +252,6 @@ private:
 
     mutable std::recursive_mutex apiMutex_;
     mutable std::atomic<int>     activeHandles_ { 0 };
-    std::atomic<int>             instanceSlots_ { 0 };
 };
 
 } // namespace projectm_api

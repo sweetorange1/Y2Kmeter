@@ -79,6 +79,19 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_gui_basics/windows/juce_TooltipWindow.cpp|parent->getMouseXYRelative()"
   # 0017 内嵌透明菜单由皮肤绘制边缘
   "modules/juce_gui_basics/menus/juce_PopupMenu.cpp|if (options.getParentComponent() && isOpaque())"
+  # 0018 VST3 per-instance UI, fractional DPI and Windows peer lifecycle
+  "modules/juce_events/messages/juce_MessageManager.h|struct UICallbackContext"
+  "modules/juce_events/broadcasters/juce_AsyncUpdater.cpp|uiScope (uiContext)"
+  "modules/juce_events/timers/juce_Timer.h|timerUIContext"
+  "modules/juce_events/timers/juce_Timer.cpp|uiScope (timer->timerUIContext)"
+  "modules/juce_gui_basics/components/juce_Component.h|componentUIContext"
+  "modules/juce_gui_basics/components/juce_Component.cpp|uiScope (target->getUIContext())"
+  "modules/juce_gui_basics/windows/juce_ComponentPeer.cpp|uiScope (target->getUIContext())"
+  "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|uiScope (component.getUIContext())"
+  "modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp|Preserve accepted physical VST3 dimensions"
+  "modules/juce_graphics/native/juce_Direct2DImage_windows.cpp|Match the Windows plug-in peer"
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|D2D swap chain can block"
+  "modules/juce_gui_basics/native/juce_VBlank_windows.cpp|VST3 only needs the output for WaitForVBlank"
 )
 
 function(y2k_verify_juce_patches juce_dir)

@@ -44,6 +44,8 @@ namespace juce
 class JUCE_API  Component  : public MouseListener
 {
 public:
+    const UICallbackContext::Ref& getUIContext() const noexcept { return componentUIContext; }
+
     //==============================================================================
     /** Creates a component.
 
@@ -2640,6 +2642,8 @@ public:
     /** @endcond */
 
 private:
+    UICallbackContext::Ref componentUIContext = UICallbackContext::capture();
+
 
     //==============================================================================
     friend class ComponentPeer;

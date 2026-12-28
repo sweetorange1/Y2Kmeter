@@ -8017,6 +8017,11 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree,
     //   因此恢复后统一把图片层抬到模块之上。
     raisePerlerLayersAboveModules();
 
+    // The plug-in editor has already restored its saved size. Waiting for the
+    // first host resize would pair the saved bounds with the NEW canvas.
+    if (pluginHostMode_ && ! startupRestorePending_)
+        captureResizeReference();
+
     if (! undoSuspended_)
         syncUndoBaseline();
 
@@ -12081,6 +12086,12 @@ void ModuleWorkspace::adaptModulesToCanvasResize()
     // 极小过渡画布保护（<120×64）：仅做边界夹紧且绝不覆写参考快照，避免污染用户布局
     if (canvas.getWidth() < PinkXP::ui (120) || canvas.getHeight() < PinkXP::ui (64))
     {
+        // Hosts may briefly report thumbnail dimensions while closing a view.
+        // Clamping children here also changes the bounds used by getState()
+        // and would rebase the next resize on the collapsed rectangles.
+        if (pluginHostMode_)
+            return;
+
         bool tinyChanged = false;
         for (auto* m : eligible)
         {

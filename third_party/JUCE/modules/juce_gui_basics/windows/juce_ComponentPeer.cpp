@@ -199,6 +199,7 @@ bool ComponentPeer::handleKeyPress (const KeyPress& keyInfo)
 
     for (auto* target = getTargetForKeyPress(); target != nullptr; target = target->getParentComponent())
     {
+        const UICallbackContext::Scope uiScope (target->getUIContext());
         const WeakReference<Component> deletionChecker (target);
 
         if (auto* keyListeners = target->keyListeners.get())
@@ -238,6 +239,7 @@ bool ComponentPeer::handleKeyUpOrDown (const bool isKeyDown)
 
     for (auto* target = getTargetForKeyPress(); target != nullptr; target = target->getParentComponent())
     {
+        const UICallbackContext::Scope uiScope (target->getUIContext());
         const WeakReference<Component> deletionChecker (target);
 
         keyWasUsed = target->keyStateChanged (isKeyDown);

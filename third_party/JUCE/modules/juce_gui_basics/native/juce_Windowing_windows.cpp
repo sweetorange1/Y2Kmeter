@@ -4871,7 +4871,10 @@ private:
 
 ComponentPeer* Component::createNewPeer (int styleFlags, void* parentHWND)
 {
-    return new HWNDComponentPeer { *this, styleFlags, (HWND) parentHWND, false, 1 };
+    // [Y2Kmeter patch] The plug-in renders through OpenGL. A second, short-lived
+    // D2D swap chain can block in WARP on teardown inside the host.
+    const auto engine = JUCEApplicationBase::isStandaloneApp() ? 1 : 0;
+    return new HWNDComponentPeer { *this, styleFlags, (HWND) parentHWND, false, engine };
 }
 
 Image createSnapshotOfNativeWindow (void* nativeWindowHandle)

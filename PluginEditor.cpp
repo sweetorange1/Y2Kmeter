@@ -2909,6 +2909,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paintOverChildren (juce
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::newOpenGLContextCreated()
 {
+    PinkXP::syncRenderPalette();
     glContext_.setImageCacheSize (32 * 1024 * 1024);
     // Only allocate & compile GlDirectRenderer shaders for GlDirectModuleBase modules.
     // Non-GL modules (e.g. WinampModule, SystemMonitor, Loudness, Utility) use the
@@ -2924,6 +2925,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::newOpenGLContextCreated
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
 {
+    PinkXP::syncRenderPalette();
     using namespace juce::gl;
 
     if (glClosing_.load (std::memory_order_acquire))
@@ -7511,6 +7513,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
 Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 {
+    const juce::UICallbackContext::Scope styleScope (processor.editorStyle);
     // 进入析构：后续宿主/JUCE 对 Editor 的任何 resize（包括 FL Studio 关闭
     //   嵌入子窗口时塞给我们的 ~175×85 极小中间态）都不应被 resized() 回写到
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
@@ -7782,7 +7785,8 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         PinkXP::invalidateDesktopTextureCache();
 
         getPinkXPLookAndFeel().setDefaultSansSerifTypeface (nullptr);
-        juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (nullptr);
+        if (processor.editorStyle == nullptr)
+            juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (nullptr);
 
         juce::ImageCache::releaseUnusedImages();
         juce::Typeface::clearTypefaceCache();
@@ -17894,8 +17898,7 @@ namespace {
       (int) (sizeof (kMilkdropQualityLadder) / sizeof (kMilkdropQualityLadder[0]));
   constexpr double kMilkdropPresetDuration = 20.0;
   constexpr double kMilkdropSoftCut        = 1.0;
-  // 进程内 projectM handle 计数（libprojectM Windows/GLEW 全局指针表限制）
-  std::atomic<int> gEditorProjectMInstances{0};
+
 
   // ----------------------------------------------------------------
   // Milkdrop 现场诊断（v3.0.5 诊断包）
@@ -18489,37 +18492,13 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     return;
   }
 
-  // 单实例防护（对称 fetch_add/fetch_sub + ProjectMApi 跨 Editor/浮窗全局引用计数，L0-02D）
-  if (!api.tryAcquireSingleInstanceSlot()) {
-    milkdrop_last_init_fail_ms_ = nowMs;
-    SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
-    return;
-  }
-  if (gEditorProjectMInstances.fetch_add (1, std::memory_order_acq_rel) != 0) {
-    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
-    api.releaseSingleInstanceSlot();
-    milkdrop_last_init_fail_ms_ = nowMs;
-    SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
-    return;
-  }
-
-  // GLEW init（Editor GL 上下文中，一次性）
-  if (!api.initGlew()) {
-    SetMilkdropError (api.loadError());
-    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
-    api.releaseSingleInstanceSlot();
-    milkdrop_last_init_fail_ms_ = nowMs;
-    return;
-  }
-
   milkdrop_pm_handle_ = api.create();
   Y2K_LOG(juce::String("[EditorGL] projectm_create -> ")
           + juce::String(milkdrop_pm_handle_ != nullptr ? "OK" : "NULL")
           + " hasFboAPI=" + juce::String(api.hasOpenglRenderFrameFbo() ? 1 : 0));
   if (milkdrop_pm_handle_ == nullptr) {
-    SetMilkdropError ("projectm_create() returned NULL.");
-    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
-    api.releaseSingleInstanceSlot();
+    SetMilkdropError (!api.loadError().empty() ? api.loadError()
+                                                  : "projectm_create() returned NULL.");
     milkdrop_last_init_fail_ms_ = nowMs;
     return;
   }
@@ -18675,6 +18654,7 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
 }
 
 void Y2KmeterAudioProcessorEditor::newOpenGLContextCreated() {
+    PinkXP::syncRenderPalette();
   Y2K_LOG("[EditorGL] newOpenGLContextCreated fired");
 
   // ---- 诊断：GL 线程身份 + 驱动能力 ----
@@ -19538,6 +19518,7 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
 // ================================================================
 void Y2KmeterAudioProcessorEditor::renderOpenGLPreLock()
 {
+    PinkXP::syncRenderPalette();
   // 工作区运行时首次添加 Milkdrop 模块时，在锁外完成 projectM 懒初始化（零消息线程阻塞）
   if (! milkdrop_render_ready_.load (std::memory_order_acquire)
       && milkdrop_pm_handle_ == nullptr
@@ -19771,6 +19752,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
 }
 
 void Y2KmeterAudioProcessorEditor::renderOpenGL() {
+    PinkXP::syncRenderPalette();
   using namespace juce::gl;
 
   // ---- 诊断：GL 帧入口 ----
@@ -20449,11 +20431,6 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources (bool preserve
     auto& api = projectm_api::Api::instance();
     api.destroy(milkdrop_pm_handle_);
     milkdrop_pm_handle_ = nullptr;
-    // Reset GLEW state BEFORE releasing the single-instance slot so a concurrent second
-    // DAW instance can never acquire the slot before GLEW is clean.
-    api.resetGlewInitialization();
-    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
-    api.releaseSingleInstanceSlot();
   }
   milkdrop_last_init_fail_ms_ = 0.0;
   // 销毁整体染色后处理着色器与 post FBO

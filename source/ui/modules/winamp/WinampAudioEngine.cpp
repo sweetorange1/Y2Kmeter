@@ -1600,7 +1600,7 @@ juce::File WinampAudioEngine::findBundledDemoMp3 (bool installedOnly)
 {
     // Standalone registers its backend before main, including offline and --no-steam launches.
     // SharedCode is also linked by non-Steam targets, so a compile-time Y2K_STEAM check fails here.
-    if (y2k::steam::backendLinked())
+    if (y2k::steam::backendLinked() || installedDemo (kSteamDemoMp3FileName).existsAsFile())
     {
         const auto track = installedDemo (kSteamDemoMp3FileName);
         return track.existsAsFile() ? track : juce::File {};
@@ -1679,11 +1679,17 @@ juce::File WinampAudioEngine::findBundledDemoMp3 (bool installedOnly)
 
 bool WinampAudioEngine::resolveSavedLocalTrack (TrackEntry& entry) const
 {
-    // Only the old file in this Steam installation belongs to us. Never substitute
+    // Only the old file in this installation belongs to us. Never substitute
     // a user's own file with the same name or insert a demo they previously removed.
     if (entry.file.getFileName().equalsIgnoreCase (kBundledDemoMp3FileName)
-        && y2k::steam::backendLinked() && entry.file == installedDemo (kBundledDemoMp3FileName))
-        return readSteamDemo (entry);
+        && entry.file == installedDemo (kBundledDemoMp3FileName))
+    {
+        const auto replacement = installedDemo (kSteamDemoMp3FileName);
+        if (replacement.existsAsFile())
+            return tryProbeAudioFile (replacement, entry);
+        if (y2k::steam::backendLinked())
+            return false;
+    }
     return entry.file.existsAsFile();
 }
 

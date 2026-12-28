@@ -140,6 +140,7 @@ public:
 private:
     class TimerThread;
     size_t positionInQueue = (size_t) -1;
+    UICallbackContext::Ref timerUIContext = UICallbackContext::capture();
     int timerPeriodMs = 0;
     SharedResourcePointer<TimerThread> timerThread;
 

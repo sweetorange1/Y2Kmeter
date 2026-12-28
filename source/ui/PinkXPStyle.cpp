@@ -50,39 +50,122 @@ namespace
 // ==========================================================
 namespace PinkXP
 {
-    static juce::Typeface::Ptr gTypeface;
+    enum class ActiveFontKind { languagePack, skinLatin, skinCjk };
+    static std::atomic<juce::uint32> nextFontGeneration { 0 };
+
+    // The complete set of colour slots lives in one list for both directions.
+    // Only the 32 resolved colours cross threads, never a mutable LookAndFeel.
+    static auto paletteSlots()
+    {
+        return std::array {
+            &pink50, &pink100, &pink200, &pink300, &pink400, &pink500, &pink600, &pink700,
+            &hl, &face, &shdw, &dark, &ink, &sel, &selInk, &desktop, &desktop2, &content,
+            &btnFace, &accent2, &chartAnchor, &danger, &warn, &ok,
+            &chartRamp[0], &chartRamp[1], &chartRamp[2], &chartRamp[3],
+            &chartRamp[4], &chartRamp[5], &chartRamp[6], &chartRamp[7]
+        };
+    }
+
+    struct InstanceStyle final : juce::UICallbackContext
+    {
+        InstanceStyle()
+        {
+            // Capture the unbound defaults before the first editor can change
+            // them. New instances must not inherit the current editor's colours.
+            static const auto defaults = []
+            {
+                const auto slots = paletteSlots();
+                decltype (colours) result;
+                for (size_t i = 0; i < slots.size(); ++i)
+                    result[i] = *slots[i];
+                return result;
+            }();
+            colours = defaults;
+        }
+        void enter() override;
+        void leave() override;
+
+        void publish()
+        {
+            const auto slots = paletteSlots();
+            const juce::SpinLock::ScopedLockType guard (paletteLock);
+            for (size_t i = 0; i < slots.size(); ++i)
+                colours[i] = *slots[i];
+        }
+        void bindPalette()
+        {
+            const auto slots = paletteSlots();
+            const juce::SpinLock::ScopedLockType guard (paletteLock);
+            for (size_t i = 0; i < slots.size(); ++i)
+                *slots[i] = colours[i];
+        }
+
+        juce::SpinLock paletteLock;
+        std::array<juce::Colour, std::tuple_size_v<decltype (paletteSlots())>> colours;
+        std::unique_ptr<PinkXPLookAndFeel> lookAndFeel;
+        std::atomic<bool> followIcon { y2k::prefs::getBool ("followThemeIcon", true) };
+        juce::Typeface::Ptr typeface;
+        SkinId             currentSkin        = SkinId::pixelClassic;
+        int pixelVariant = 0, metalVariant = 0;
+        bool variantChange = false;
+        BackdropMode       backdropMode       = BackdropMode::normal;
+        std::atomic<float> transparentOpacity { 1.0f };
+        std::atomic<juce::uint32> styleEditGeneration { 1 };
+        std::atomic<bool> themeLivePreviewActive { false };
+        std::atomic<int>  interactiveWindowResizeDepth { 0 };
+        float fontScale     = 1.0f;
+        float minFontHeight = 0.0f;
+        bool  fontMetricsLoaded = false;
+        std::atomic<juce::uint32> fontGeneration { ++nextFontGeneration };
+        juce::Typeface::Ptr symbolTypeface;
+        juce::String        symbolTypefaceId;
+        ActiveFontKind activeFontKind = ActiveFontKind::languagePack;
+        SkinId         loadedFontSkin = SkinId::pixelClassic;
+        juce::String   loadedFontId;
+        std::atomic<bool> externalFont { false };
+        float uiScale = 1.0f;
+        bool stickDockActive = false;
+        bool stickDockBottom = false;
+        ThemeId currentThemeId = ThemeId::blackPink;
+        juce::Colour customPrimary { 0xffec4d85 };
+        juce::Colour customSecondary { 0xffffffff };
+        y2kpal::ThemeSpec customSpec;
+        juce::String customThemeName;
+        Theme customTheme;
+        PresetDecor presetDecor;
+        Theme       decoratedPreset;
+    };
+
+    static thread_local InstanceStyle* boundStyle = nullptr;
+    static InstanceStyle& instanceStyle()
+    {
+        if (boundStyle != nullptr) return *boundStyle;
+        static InstanceStyle standalone;
+        return standalone;
+    }
+
+    std::shared_ptr<juce::UICallbackContext> createInstanceStyle()
+    {
+        return std::make_shared<InstanceStyle>();
+    }
+
+    void InstanceStyle::enter() { boundStyle = this; bindPalette(); }
+    void InstanceStyle::leave() { boundStyle = nullptr; instanceStyle().bindPalette(); }
+    void syncRenderPalette() { if (boundStyle == nullptr) instanceStyle().bindPalette(); }
+
     static juce::SpinLock& activeTypefaceLock()
     {
         static auto& lk = *new juce::SpinLock();
         return lk;
     }
 
-    // 当前视觉风格与背景模式（字体选择依赖 gCurrentSkin，与 gBackdropMode 100% 正交）
-    static SkinId             gCurrentSkin        = SkinId::pixelClassic;
-    static int gPixelVariant = 0, gMetalVariant = 0;
-    static bool gVariantChange = false;
-    static BackdropMode       gBackdropMode       = BackdropMode::normal;
-    static std::atomic<float> gTransparentOpacity { 1.0f };
-
     // 外观代次（主题 / 皮肤 / 配色任一变化 +1）：整组件位图缓存据此整体失效。
     static std::atomic<juce::uint32> gAppearanceGeneration { 1 };
-    static std::atomic<juce::uint32> gStyleEditGeneration { 1 };
-
-    // 调色工作室实时拖动预览态（见头文件 setThemeLivePreviewActive 说明）
-    static std::atomic<bool> gThemeLivePreviewActive { false };
-    // 窗口边界实时拖拽缩放态（引用计数，支持主窗/浮窗嵌套且防负值）
-    static std::atomic<int>  gInteractiveWindowResizeDepth { 0 };
 
     // 当前语言字号换算（initCustomTypeface 时从 y2k::i18n 读取）
-    static float gFontScale     = 1.0f;
-    static float gMinFontHeight = 0.0f;
-    static bool  gFontMetricsLoaded = false;
-    static std::atomic<juce::uint32> gFontGeneration { 1 };
 
     // 英文 UI 字体（随风格）的 Typeface —— 装饰符号的渲染基底
     //   （SymbolGlyphs 用；releaseTypefaceCache 里与语言字体缓存一起释放）
-    static juce::Typeface::Ptr gSymbolTypeface;
-    static juce::String        gSymbolTypefaceId;
 
     // 便签专用系统 CJK 字体缓存（macOS 显式绑定 Hiragino Sans GB 避开 PingFang SC；
     //   在 releaseTypefaceCache 中与其它 Typeface 一同释放，避免静态析构崩溃）
@@ -139,8 +222,8 @@ namespace PinkXP
             case SkinId::neon:        return { "skin:Orbitron", Orbitron_ttf, Orbitron_ttfSize, .86f, C::tech };
             case SkinId::crt:         return { "skin:VT323",    VT323_ttf,    VT323_ttfSize,   1.30f, C::pixel };
             case SkinId::greenScreen:
-                return (gCurrentSkin != SkinId::greenScreen)
-                           ? skinFontSpec (gCurrentSkin)
+                return (instanceStyle().currentSkin != SkinId::greenScreen)
+                           ? skinFontSpec (instanceStyle().currentSkin)
                            : SkinFontSpec { "skin:Inter", Inter_ttf, Inter_ttfSize, 1.00f, C::sans };
             case SkinId::pixelClassic:
             case SkinId::pinkXP:
@@ -158,7 +241,6 @@ namespace PinkXP
     static constexpr float kCjkSkinMinFontHeight = 10.0f;
     static constexpr const char* kCjkSkinFontId  = "skin:NotoSansSC";
 
-    enum class ActiveFontKind { languagePack, skinLatin, skinCjk };
 
     struct FontChoice
     {
@@ -168,10 +250,6 @@ namespace PinkXP
         ActiveFontKind kind = ActiveFontKind::skinLatin;
     };
 
-    static ActiveFontKind gActiveFontKind = ActiveFontKind::languagePack;
-    static SkinId         gLoadedFontSkin = SkinId::pixelClassic;
-    static juce::String   gLoadedFontId;
-    static std::atomic<bool> gExternalFont { false };
 
     static bool currentLanguageIsChinese()
     {
@@ -182,13 +260,13 @@ namespace PinkXP
     static FontChoice chooseActiveFont()
     {
         FontChoice c;
-        const auto spec = skinFontSpec (gCurrentSkin);
+        const auto spec = skinFontSpec (instanceStyle().currentSkin);
 
         if (y2k::i18n::getCurrentFontData (c.data, c.size, c.id))
         {
             c.kind = ActiveFontKind::languagePack;
             // An explicit @font path in a custom language pack takes priority.
-            if (isMillenniumSkin (gCurrentSkin) && c.id.startsWith ("file:")) return c;
+            if (isMillenniumSkin (instanceStyle().currentSkin) && c.id.startsWith ("file:")) return c;
             if (spec.chinese != ChineseFace::pixel && currentLanguageIsChinese())
             {
                 c.data = Y2KSkinFontData::NotoSansSC_otf;
@@ -211,26 +289,26 @@ namespace PinkXP
         const auto& lang = y2k::i18n::getCurrentLanguage();
         const float langScale = lang.fontScale > 0.0f ? lang.fontScale : 1.0f;
 
-        switch (gActiveFontKind)
+        switch (instanceStyle().activeFontKind)
         {
             case ActiveFontKind::skinCjk:
-                gFontScale     = kCjkSkinFontScale;
-                gMinFontHeight = kCjkSkinMinFontHeight;
+                instanceStyle().fontScale     = kCjkSkinFontScale;
+                instanceStyle().minFontHeight = kCjkSkinMinFontHeight;
                 break;
 
             case ActiveFontKind::skinLatin:
                 // 英文字体：语言包换算 × 风格字号系数（像素复古 = 1.0，与旧版一致）
-                gFontScale     = langScale * skinFontSpec (gLoadedFontSkin).scale;
-                gMinFontHeight = lang.minFontHeight;
+                instanceStyle().fontScale     = langScale * skinFontSpec (instanceStyle().loadedFontSkin).scale;
+                instanceStyle().minFontHeight = lang.minFontHeight;
                 break;
 
             case ActiveFontKind::languagePack:
             default:
-                gFontScale     = langScale;
-                gMinFontHeight = lang.minFontHeight;
+                instanceStyle().fontScale     = langScale;
+                instanceStyle().minFontHeight = lang.minFontHeight;
                 break;
         }
-        gFontMetricsLoaded = true;
+        instanceStyle().fontMetricsLoaded = true;
     }
 
     namespace
@@ -239,17 +317,16 @@ namespace PinkXP
 
         std::atomic<bool>& followThemeIconPreference()
         {
-            static std::atomic<bool> follow { y2k::prefs::getBool (kFollowThemeIcon, true) };
-            return follow;
+            return instanceStyle().followIcon;
         }
 
         void displayThemeIcons (bool follow)
         {
             if (followThemeIconPreference().exchange (follow, std::memory_order_relaxed) == follow)
                 return;
-            ++gStyleEditGeneration;
+            ++instanceStyle().styleEditGeneration;
             // Redraw title artwork without restarting GL trails or MilkDrop.
-            const juce::ScopedValueSetter<bool> changingVariant (gVariantChange, true);
+            const juce::ScopedValueSetter<bool> changingVariant (instanceStyle().variantChange, true);
             notifyThemeSubscribers();
         }
 
@@ -313,16 +390,17 @@ namespace PinkXP
         (void) followsThemeIcon();
         {
             const juce::SpinLock::ScopedLockType sl (activeTypefaceLock());
-            gTypeface = ptr;
+            instanceStyle().typeface = ptr;
             refreshFontMetricsFromLanguage();
-            ++gFontGeneration;
+            instanceStyle().fontGeneration = ++nextFontGeneration;
         }
 
         // 全平台字体一致性注入：
         //   让所有走 JUCE 默认字体路径的控件（未显式 setFont 的 Label/Menu 等）
         //   也统一使用自定义 Typeface。macOS 下若不注入会回退系统字体；Windows
         //   下同样收益（彻底避免 JUCE 8 新字体栈在某些控件上回退到系统字体）。
-        juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (ptr);
+        if (boundStyle == nullptr)
+            juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (ptr);
 
         // 主界面实际使用的是 PinkXPLookAndFeel，需同步注入同一 Typeface；
         // 否则会出现"弹窗字体已变更，但主界面仍回退系统字体"的不一致。
@@ -362,25 +440,25 @@ namespace PinkXP
     {
         const auto choice = chooseActiveFont();
 
-        gActiveFontKind = choice.kind;
-        gLoadedFontSkin = gCurrentSkin;
-        gLoadedFontId   = choice.id;
-        gExternalFont.store (choice.id.startsWith ("file:"));
-        gFontMetricsLoaded = false;   // 字号换算随字体种类变化，下次取字体时重算
+        instanceStyle().activeFontKind = choice.kind;
+        instanceStyle().loadedFontSkin = instanceStyle().currentSkin;
+        instanceStyle().loadedFontId   = choice.id;
+        instanceStyle().externalFont.store (choice.id.startsWith ("file:"));
+        instanceStyle().fontMetricsLoaded = false;   // 字号换算随字体种类变化，下次取字体时重算
 
         return typefaceFromCache (choice.id, choice.data, choice.size);
     }
 
     bool activeTypefaceStale()
     {
-        if (gLoadedFontId.isEmpty())
+        if (instanceStyle().loadedFontId.isEmpty())
             return false;   // 还没加载过（Editor 构造的异步加载会按当前风格取）
 
         // 同一字体但字号系数不同（如 modern ↔ greenScreen 都是 Inter，系数相同；
         //   像素复古 ↔ CRT 的中文都是语言包字体）也算过期：换算要跟着刷新
-        return chooseActiveFont().id != gLoadedFontId
-            || (gActiveFontKind == ActiveFontKind::skinLatin
-                && skinFontSpec (gLoadedFontSkin).scale != skinFontSpec (gCurrentSkin).scale);
+        return chooseActiveFont().id != instanceStyle().loadedFontId
+            || (instanceStyle().activeFontKind == ActiveFontKind::skinLatin
+                && skinFontSpec (instanceStyle().loadedFontSkin).scale != skinFontSpec (instanceStyle().currentSkin).scale);
     }
 
     // 定义见下方（Font 实例缓存 / 静态文本位图缓存）
@@ -446,15 +524,15 @@ namespace PinkXP
         releaseFontOpticsCache();
         const juce::ScopedLock sl (typefaceCacheLock());
         gTypefaceCache.clear();
-        gSymbolTypeface = nullptr;
-        gSymbolTypefaceId.clear();
+        instanceStyle().symbolTypeface = nullptr;
+        instanceStyle().symbolTypefaceId.clear();
         gNoteTypeface = nullptr;
         gNoteBoldTypeface = nullptr;
         gNoteItalicTypeface = nullptr;
         gNoteBoldItalicTypeface = nullptr;
         gInfinityTypeface = nullptr;
-        gLoadedFontId.clear();
-        gExternalFont.store (false);
+        instanceStyle().loadedFontId.clear();
+        instanceStyle().externalFont.store (false);
     }
 
     juce::uint32 getAppearanceGeneration() noexcept
@@ -464,31 +542,28 @@ namespace PinkXP
 
     juce::uint32 getStyleEditGeneration() noexcept
     {
-        return gStyleEditGeneration.load();
+        return instanceStyle().styleEditGeneration.load();
     }
 
     juce::uint32 getFontGeneration() noexcept
     {
-        return gFontGeneration.load();
+        return instanceStyle().fontGeneration.load();
     }
 
     // ==========================================================
     // UI 密度缩放（低分辨率适配）
     // ==========================================================
-    static float gUiScale = 1.0f;
 
     // stick 驻留态（Windows AppBar）：供 LnF 调整 PopupMenu / ComboBox 的弹出锚点
-    static bool gStickDockActive = false;
-    static bool gStickDockBottom = false;
 
     void setStickDockState (bool active, bool bottom) noexcept
     {
-        gStickDockActive = active;
-        gStickDockBottom = active && bottom;
+        instanceStyle().stickDockActive = active;
+        instanceStyle().stickDockBottom = active && bottom;
     }
 
-    bool isStickDockActive() noexcept { return gStickDockActive; }
-    bool isStickDockBottom() noexcept { return gStickDockBottom; }
+    bool isStickDockActive() noexcept { return instanceStyle().stickDockActive; }
+    bool isStickDockBottom() noexcept { return instanceStyle().stickDockBottom; }
 
     // ==========================================================
     // 全屏菜单宿主（Windows 专项）—— 详见头文件说明
@@ -560,11 +635,11 @@ namespace PinkXP
        #endif
     }
 
-    float uiScale() noexcept { return gUiScale; }
+    float uiScale() noexcept { return instanceStyle().uiScale; }
 
     void setUiScale (float s) noexcept
     {
-        gUiScale = juce::jlimit (0.75f, 1.3f, s);
+        instanceStyle().uiScale = juce::jlimit (0.75f, 1.3f, s);
     }
 
     int ui (int px) noexcept
@@ -644,13 +719,13 @@ namespace PinkXP
     //   只有 plain 样式（如抬头 iisaacbeats.cn 那一行）仍能命中自定义 Typeface，
     //   其余 bold/italic 文本全部变成系统字体——这正是本次字体异常的根因。
     //
-    //   修复：改用 juce::FontOptions(gTypeface).withHeight(height)，
+    //   修复：改用 juce::FontOptions(instanceStyle().typeface).withHeight(height)，
     //   直接锁定 Typeface 实例，不走 family name 再查询的回退路径；
     //   并忽略 styleFlags（Silkscreen 只有一种字形，bold/italic 仅靠
     //   调用方做伪粗/伪斜即可，不应触发 Typeface 替换）。
     //
     // 踩坑记录（Debug 崩溃）：
-    //   最初写法 juce::FontOptions(height).withTypeface(gTypeface) 在 Debug 下会
+    //   最初写法 juce::FontOptions(height).withTypeface(instanceStyle().typeface) 在 Debug 下会
     //   触发 juce_FontOptions.h:126 附近的 jassert：
     //       jassert (x == nullptr || style.isEmpty());
     //   原因是 FontOptions(float) 会级联调用 (String&, String&, float) 版本，
@@ -693,15 +768,15 @@ namespace PinkXP
             auto& s = fontCacheState();
             const juce::SpinLock::ScopedLockType sl (s.lock);
 
-            const auto gen = gFontGeneration.load();
-            if (s.generation != gen || s.fontScale != gFontScale
-                || s.minFontHeight != gMinFontHeight || s.uiScaleValue != gUiScale)
+            const auto gen = instanceStyle().fontGeneration.load();
+            if (s.generation != gen || s.fontScale != instanceStyle().fontScale
+                || s.minFontHeight != instanceStyle().minFontHeight || s.uiScaleValue != instanceStyle().uiScale)
             {
                 s.fonts.clear();
                 s.generation    = gen;
-                s.fontScale     = gFontScale;
-                s.minFontHeight = gMinFontHeight;
-                s.uiScaleValue  = gUiScale;
+                s.fontScale     = instanceStyle().fontScale;
+                s.minFontHeight = instanceStyle().minFontHeight;
+                s.uiScaleValue  = instanceStyle().uiScale;
             }
 
             const auto key = std::make_tuple (kind, height, styleFlags);
@@ -728,8 +803,8 @@ namespace PinkXP
         float fontScale = 1.0f;
         {
             const juce::SpinLock::ScopedLockType sl (activeTypefaceLock());
-            tf        = gTypeface;
-            fontScale = gFontScale;
+            tf        = instanceStyle().typeface;
+            fontScale = instanceStyle().fontScale;
         }
 
         // 界面语言字号换算：不同字体的 em 框 / 字面比例差异很大
@@ -753,7 +828,7 @@ namespace PinkXP
 
     static juce::Font makeFontRaw(float height, int styleFlags)
     {
-        if (! gFontMetricsLoaded)
+        if (! instanceStyle().fontMetricsLoaded)
             refreshFontMetricsFromLanguage();
 
         return cachedFont (0, height, styleFlags,
@@ -764,7 +839,7 @@ namespace PinkXP
     // 坐标轴/刻度数字请显式使用 getAxisFont 以不放大
     juce::Font getFont(float height, int styleFlags)
     {
-        if (! gFontMetricsLoaded)
+        if (! instanceStyle().fontMetricsLoaded)
             refreshFontMetricsFromLanguage();
 
         return cachedFont (1, height, styleFlags, [&]
@@ -773,8 +848,8 @@ namespace PinkXP
             auto f = makeFontRawUncached(scaled * uiScale(), styleFlags);
 
             // 语言包最小字号（CJK 像素字过小会糊成一团；坐标轴字体不受此限制）
-            if (gMinFontHeight > 0.0f && f.getHeight() < gMinFontHeight)
-                f = f.withHeight (gMinFontHeight);
+            if (instanceStyle().minFontHeight > 0.0f && f.getHeight() < instanceStyle().minFontHeight)
+                f = f.withHeight (instanceStyle().minFontHeight);
             return f;
         });
     }
@@ -904,20 +979,20 @@ namespace PinkXP
 
     juce::Typeface::Ptr SymbolGlyphs::getSymbolTypeface()
     {
-        // 英文 UI 字体随风格切换：英文界面下与 gTypeface 是同一个缓存对象
+        // 英文 UI 字体随风格切换：英文界面下与 instanceStyle().typeface 是同一个缓存对象
         //   （指针相等 → needsSymbolFont 直接 no-op，零额外字体）
-        const auto spec = skinFontSpec (gCurrentSkin);
+        const auto spec = skinFontSpec (instanceStyle().currentSkin);
         {
             const juce::ScopedLock sl (typefaceCacheLock());
-            if (gSymbolTypeface != nullptr && gSymbolTypefaceId == spec.id)
-                return gSymbolTypeface;
+            if (instanceStyle().symbolTypeface != nullptr && instanceStyle().symbolTypefaceId == spec.id)
+                return instanceStyle().symbolTypeface;
         }
 
         auto tf = typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
         const juce::ScopedLock sl (typefaceCacheLock());
-        gSymbolTypeface   = tf;
-        gSymbolTypefaceId = spec.id;
-        return gSymbolTypeface;
+        instanceStyle().symbolTypeface   = tf;
+        instanceStyle().symbolTypefaceId = spec.id;
+        return instanceStyle().symbolTypeface;
     }
 
     juce::Font SymbolGlyphs::makeSymbolFont (float height)
@@ -940,10 +1015,10 @@ namespace PinkXP
             return false;
 
         // 当前语言字体尚未就绪 / 与英文 UI 字体相同（英文界面）→ 无需切换
-        if (gTypeface == nullptr)
+        if (instanceStyle().typeface == nullptr)
             return false;
         const auto sym = getSymbolTypeface();
-        if (sym == nullptr || sym == gTypeface)
+        if (sym == nullptr || sym == instanceStyle().typeface)
             return false;
 
         // 混排（含 CJK / 西里尔文 / 重音拉丁）：不能整串换为英文 UI 字体
@@ -971,10 +1046,10 @@ namespace PinkXP
 
     bool SymbolGlyphs::cjkFontActive()
     {
-        if (gTypeface == nullptr)
+        if (instanceStyle().typeface == nullptr)
             return false;
         const auto sym = getSymbolTypeface();
-        return sym != nullptr && sym != gTypeface;
+        return sym != nullptr && sym != instanceStyle().typeface;
     }
 
     // ==========================================================
@@ -1280,7 +1355,7 @@ namespace PinkXP
     juce::Font instrumentFont (float lineHeight)
     {
         const auto id = getCurrentSkin();
-        if (! isMillenniumSkin (id) || gExternalFont.load()) return getAxisFont (lineHeight).withHeight (lineHeight);
+        if (! isMillenniumSkin (id) || instanceStyle().externalFont.load()) return getAxisFont (lineHeight).withHeight (lineHeight);
         constexpr int millenniumLatin = 14;
         const int key = millenniumLatin + (int) id - (int) SkinId::blueberryMD;
         return cachedFont (key, lineHeight, 0, [&]
@@ -1300,16 +1375,16 @@ namespace PinkXP
 
     juce::Font controlLabelFont (const juce::String& shown, const juce::Font& base)
     {
-        if (Millennium::enabled() && gExternalFont.load()) return base;
+        if (Millennium::enabled() && instanceStyle().externalFont.load()) return base;
         // FFT, BPM and other English controls remain device labels in Chinese.
         // Do not replace a custom editor font, an icon or a translated sentence.
         if (Millennium::enabled() && ! shown.isEmpty()
             && (currentLanguageIsChinese()
-                || (getCurrentSkin() == SkinId::purikura && gActiveFontKind == ActiveFontKind::skinLatin))
+                || (getCurrentSkin() == SkinId::purikura && instanceStyle().activeFontKind == ActiveFontKind::skinLatin))
             && ! requiresLanguageFont (shown) && ! SymbolGlyphs::isSymbolsOnly (shown)
             && ! SymbolGlyphs::needsSymbolFont (shown)
             && base.getTypefacePtr() == getFont (12.f).getTypefacePtr())
-            return instrumentFont (base.getHeight() * skinFontSpec (getCurrentSkin()).scale / gFontScale);
+            return instrumentFont (base.getHeight() * skinFontSpec (getCurrentSkin()).scale / instanceStyle().fontScale);
         return chineseDisplayFont (shown, base);
     }
 
@@ -1317,7 +1392,7 @@ namespace PinkXP
     {
         const auto fallback = [&] { return SymbolGlyphs::getFont (text, height, juce::Font::bold); };
         if (text.isEmpty() || SymbolGlyphs::needsSymbolFont (text)
-            || (Millennium::enabled() && gExternalFont.load()))
+            || (Millennium::enabled() && instanceStyle().externalFont.load()))
             return fallback();
 
         // Choose by the actual caption. The Latin logotype must survive a switch
@@ -1409,7 +1484,7 @@ namespace PinkXP
         //   因此高度只走"语言无关"的换算：1.5x 主字号放大 + uiScale 密度缩放，
         //   **不**应用语言包 @fontScale / @minFontHeight（否则中文模式下图标会
         //   比英文模式缩小、居中位置跟着微移）。
-        //   英文界面下 gFontScale=1 / 无 minFontHeight，本路径与 getFont 结果相同。
+        //   英文界面下 instanceStyle().fontScale=1 / 无 minFontHeight，本路径与 getFont 结果相同。
         const float scaled = (height >= 8.0f) ? height * 1.5f : height;
         const float h = scaled * uiScale();
 
@@ -1436,7 +1511,7 @@ namespace PinkXP
         g.setColour (colour);
 
         // 像素复古：保持旧版逐像素外观（行框居中 + 调用方手调偏移）
-        if (usesPixelBevel (gCurrentSkin))
+        if (usesPixelBevel (instanceStyle().currentSkin))
         {
             g.setFont (font);
             g.drawText (shown, area.translated (pixelSkinDx, pixelSkinDy),
@@ -2642,7 +2717,7 @@ namespace PinkXP
     // ==========================================================
     // 视觉风格（Skin）—— 与颜色主题正交，只决定形状与质感
     //   pinkXP 分支保持旧代码逐像素不变（默认风格外观零回归）。
-    //   gCurrentSkin 定义在文件开头（字体选择同样依赖它）。
+    //   instanceStyle().currentSkin 定义在文件开头（字体选择同样依赖它）。
     // ==========================================================
     const std::vector<SkinInfo>& getAllSkins()
     {
@@ -2667,7 +2742,7 @@ namespace PinkXP
         return skins;
     }
 
-    SkinId getCurrentSkin() noexcept { return gCurrentSkin; }
+    SkinId getCurrentSkin() noexcept { return instanceStyle().currentSkin; }
 
     SkinId skinFromInt (int raw) noexcept
     {
@@ -2688,11 +2763,11 @@ namespace PinkXP
         }
     }
 
-    bool isSkinVariantChange() noexcept { return gVariantChange; }
+    bool isSkinVariantChange() noexcept { return instanceStyle().variantChange; }
 
     int getSkinVariant (SkinId id) noexcept
     {
-        return id == SkinId::pinkXP ? gPixelVariant : id == SkinId::chrome ? gMetalVariant : 0;
+        return id == SkinId::pinkXP ? instanceStyle().pixelVariant : id == SkinId::chrome ? instanceStyle().metalVariant : 0;
     }
 
     // Keep all historical skin bits, including the legacy pixel style. The
@@ -2700,13 +2775,13 @@ namespace PinkXP
     static int selectedSkinBit() noexcept
     {
         // Achievement bits 9 and 10 belong to Luna and Mercury in existing saves.
-        if (isMillenniumSkin (gCurrentSkin)) return (int) gCurrentSkin + 2;
-        if (getSkinVariant (gCurrentSkin) == 1)
+        if (isMillenniumSkin (instanceStyle().currentSkin)) return (int) instanceStyle().currentSkin + 2;
+        if (getSkinVariant (instanceStyle().currentSkin) == 1)
         {
-            if (gCurrentSkin == SkinId::pinkXP) return 9;
-            if (gCurrentSkin == SkinId::chrome) return 10;
+            if (instanceStyle().currentSkin == SkinId::pinkXP) return 9;
+            if (instanceStyle().currentSkin == SkinId::chrome) return 10;
         }
-        return (int) gCurrentSkin;
+        return (int) instanceStyle().currentSkin;
     }
 
     void applySkin (SkinId id)
@@ -2726,7 +2801,7 @@ namespace PinkXP
     void restoreSavedSkin (int rawSkin, int pixelVariant, int metalVariant)
     {
         // A new document can have exactly the same visible style.
-        ++gStyleEditGeneration;
+        ++instanceStyle().styleEditGeneration;
         // Do not inherit the previous document's variant when this file names
         // the family explicitly. A partial import leaves unrelated choices alone.
         if (rawSkin == (int) SkinId::pinkXP) pixelVariant = pixelVariant == 1 ? 1 : 0;
@@ -2801,34 +2876,34 @@ namespace PinkXP
         }
         if (id == SkinId::fluent)
             id = SkinId::modern;
-        const int before = getSkinVariant (gCurrentSkin);
-        const int previousPixel = gPixelVariant, previousMetal = gMetalVariant;
-        if (pixelVariant == 0 || pixelVariant == 1) gPixelVariant = pixelVariant;
-        if (metalVariant == 0 || metalVariant == 1) gMetalVariant = metalVariant;
-        if (id != gCurrentSkin || previousPixel != gPixelVariant || previousMetal != gMetalVariant)
+        const int before = getSkinVariant (instanceStyle().currentSkin);
+        const int previousPixel = instanceStyle().pixelVariant, previousMetal = instanceStyle().metalVariant;
+        if (pixelVariant == 0 || pixelVariant == 1) instanceStyle().pixelVariant = pixelVariant;
+        if (metalVariant == 0 || metalVariant == 1) instanceStyle().metalVariant = metalVariant;
+        if (id != instanceStyle().currentSkin || previousPixel != instanceStyle().pixelVariant || previousMetal != instanceStyle().metalVariant)
         {
-            ++gStyleEditGeneration;
+            ++instanceStyle().styleEditGeneration;
             // Metal, glass and neon share the same Chinese body face. A cached
             // button bitmap must still be invalidated when their display face changes.
-            ++gFontGeneration;
+            instanceStyle().fontGeneration = ++nextFontGeneration;
         }
-        if (id == gCurrentSkin)
+        if (id == instanceStyle().currentSkin)
         {
             // A second selection in the same family changes only the window chrome.
             // Refresh subscribers once without re-awarding a skin or changing the backdrop.
             if (before != getSkinVariant (id))
             {
-                const juce::ScopedValueSetter<bool> changingVariant (gVariantChange, true);
+                const juce::ScopedValueSetter<bool> changingVariant (instanceStyle().variantChange, true);
                 syncPinkXPColours (getPinkXPLookAndFeel());
                 notifyThemeSubscribers();
             }
             return;
         }
-        gCurrentSkin = id;
+        instanceStyle().currentSkin = id;
         if (usesPaperPair()) syncChartRamp (getCurrentTheme());
         syncPinkXPColours (getPinkXPLookAndFeel());
 
-        // 视觉风格与背景模式 100% 正交：切风格不重置 gBackdropMode 也不销毁 ChromaHoverTracker
+        // 视觉风格与背景模式 100% 正交：切风格不重置 instanceStyle().backdropMode 也不销毁 ChromaHoverTracker
         invalidateDesktopTextureCache();
         notifyThemeSubscribers();
     }
@@ -2849,7 +2924,7 @@ namespace PinkXP
     // ==========================================================
     // 背景模式（Normal / GreenScreen / Transparent / TransparentClickThrough）与悬停显露
     // ==========================================================
-    BackdropMode getBackdropMode() noexcept { return gBackdropMode; }
+    BackdropMode getBackdropMode() noexcept { return instanceStyle().backdropMode; }
 
     BackdropMode backdropModeFromInt (int raw) noexcept
     {
@@ -2865,9 +2940,9 @@ namespace PinkXP
 
     void applyBackdropMode (BackdropMode mode)
     {
-        if (mode == gBackdropMode)
+        if (mode == instanceStyle().backdropMode)
             return;
-        gBackdropMode = mode;
+        instanceStyle().backdropMode = mode;
 
         if (mode == BackdropMode::normal || mode == BackdropMode::transparentClickThrough)
             releaseChromaHoverTracker();
@@ -2884,20 +2959,20 @@ namespace PinkXP
 
     bool isChromaKeySkin() noexcept
     {
-        return gBackdropMode != BackdropMode::normal || isWallpaperCleanOverlay();
+        return instanceStyle().backdropMode != BackdropMode::normal || isWallpaperCleanOverlay();
     }
-    bool isGreenScreenBackdrop() noexcept  { return gBackdropMode == BackdropMode::greenScreen; }
+    bool isGreenScreenBackdrop() noexcept  { return instanceStyle().backdropMode == BackdropMode::greenScreen; }
     bool isOsWindowTransparentBackdrop() noexcept
     {
-        return (gBackdropMode == BackdropMode::transparent
-             || gBackdropMode == BackdropMode::transparentClickThrough)
+        return (instanceStyle().backdropMode == BackdropMode::transparent
+             || instanceStyle().backdropMode == BackdropMode::transparentClickThrough)
             && ! isWallpaperRuntimeActive();
     }
     bool isTransparentBackdrop() noexcept
     {
         return isOsWindowTransparentBackdrop() || isWallpaperCleanOverlay();
     }
-    bool isClickThroughBackdrop() noexcept { return gBackdropMode == BackdropMode::transparentClickThrough; }
+    bool isClickThroughBackdrop() noexcept { return instanceStyle().backdropMode == BackdropMode::transparentClickThrough; }
 
     namespace
     {
@@ -2918,17 +2993,17 @@ namespace PinkXP
 
     float getTransparentOpacity() noexcept
     {
-        return gTransparentOpacity.load (std::memory_order_relaxed);
+        return instanceStyle().transparentOpacity.load (std::memory_order_relaxed);
     }
 
     void setTransparentOpacity (float opacity)
     {
         const float clamped = juce::jlimit (kMinTransparentOpacity, 1.0f, opacity);
-        const float prev    = gTransparentOpacity.load (std::memory_order_relaxed);
+        const float prev    = instanceStyle().transparentOpacity.load (std::memory_order_relaxed);
         if (std::abs (clamped - prev) < 1.0e-4f)
             return;
 
-        gTransparentOpacity.store (clamped, std::memory_order_relaxed);
+        instanceStyle().transparentOpacity.store (clamped, std::memory_order_relaxed);
 
         std::vector<int> tokens;
         tokens.reserve (opacitySubs().size());
@@ -4133,7 +4208,7 @@ namespace PinkXP
     {
         juce::Graphics::ScopedSaveState savedState (g);
         if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::raised);
-        switch (gCurrentSkin)
+        switch (instanceStyle().currentSkin)
         {
             case SkinId::chrome:
                 fillChrome (g, r, fill, false);
@@ -4177,7 +4252,7 @@ namespace PinkXP
     {
         juce::Graphics::ScopedSaveState savedState (g);
         if (Millennium::enabled()) return Millennium::drawFrame (g, r, face, Millennium::Relief::raised);
-        switch (gCurrentSkin)
+        switch (instanceStyle().currentSkin)
         {
             case SkinId::chrome:
                 chromeFrame (g, r, false);
@@ -4226,7 +4301,7 @@ namespace PinkXP
     {
         juce::Graphics::ScopedSaveState savedState (g);
         if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::recessed);
-        if (gCurrentSkin == SkinId::chrome)
+        if (instanceStyle().currentSkin == SkinId::chrome)
         {
             const bool isDark = fill.getPerceivedBrightness() < 0.45f;
             const float fa = fill.getFloatAlpha();
@@ -4253,13 +4328,13 @@ namespace PinkXP
             chromeFrame (g, r, true);
             return;
         }
-        if (gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::fluent
-            || gCurrentSkin == SkinId::greenScreen)
+        if (instanceStyle().currentSkin == SkinId::modern || instanceStyle().currentSkin == SkinId::fluent
+            || instanceStyle().currentSkin == SkinId::greenScreen)
         {
             modernFillAndOutline (g, r, fill, false, true);
             return;
         }
-        if (gCurrentSkin == SkinId::glass)
+        if (instanceStyle().currentSkin == SkinId::glass)
         {
             const bool  isDark = fill.getPerceivedBrightness() < 0.45f;
             const auto  rf     = r.toFloat();
@@ -4276,7 +4351,7 @@ namespace PinkXP
             glassFrame (g, r, true);
             return;
         }
-        if (gCurrentSkin == SkinId::neon)
+        if (instanceStyle().currentSkin == SkinId::neon)
         {
             const bool isDark = fill.getPerceivedBrightness() < 0.45f;
             g.setColour (fill.interpolatedWith (juce::Colours::black, isDark ? 0.16f : 0.06f)
@@ -4286,7 +4361,7 @@ namespace PinkXP
             neonFrame (g, r, true, false);
             return;
         }
-        if (gCurrentSkin == SkinId::crt)
+        if (instanceStyle().currentSkin == SkinId::crt)
         {
             g.setColour (fill);
             g.fillRect (r);
@@ -4316,31 +4391,31 @@ namespace PinkXP
     {
         juce::Graphics::ScopedSaveState savedState (g);
         if (Millennium::enabled()) return Millennium::drawKey (g, r, fill, Millennium::Relief::pressed);
-        if (gCurrentSkin == SkinId::chrome)
+        if (instanceStyle().currentSkin == SkinId::chrome)
         {
             fillChrome (g, r, fill, true);
             chromeFrame (g, r, true);
             return;
         }
-        if (gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::fluent
-            || gCurrentSkin == SkinId::greenScreen)
+        if (instanceStyle().currentSkin == SkinId::modern || instanceStyle().currentSkin == SkinId::fluent
+            || instanceStyle().currentSkin == SkinId::greenScreen)
         {
             modernFillAndOutline (g, r, fill, true, false);
             return;
         }
-        if (gCurrentSkin == SkinId::glass)
+        if (instanceStyle().currentSkin == SkinId::glass)
         {
             glassFill (g, r, fill, true);
             if (! Liquid::enabled() || fill.isTransparent()) glassFrame (g, r, true);
             return;
         }
-        if (gCurrentSkin == SkinId::neon)
+        if (instanceStyle().currentSkin == SkinId::neon)
         {
             neonFill (g, r, fill, true);
             neonFrame (g, r, false, true);
             return;
         }
-        if (gCurrentSkin == SkinId::crt)
+        if (instanceStyle().currentSkin == SkinId::crt)
         {
             crtFill (g, r, fill, true);
             crtFrame (g, r, false, true);
@@ -4381,7 +4456,7 @@ namespace PinkXP
                 g.fillRoundedRectangle (r.translated (offset,offset).toFloat(), radius);
                 return;
             }
-            switch (gCurrentSkin)
+            switch (instanceStyle().currentSkin)
             {
                 case SkinId::greenScreen:
                     return;   // 绿幕：不画阴影（会在抠像边缘留下一圈脏边）
@@ -4405,7 +4480,7 @@ namespace PinkXP
             }
         }
 
-        g.setColour (gCurrentSkin == SkinId::chrome ? dark.withAlpha (0.55f) : dark);
+        g.setColour (instanceStyle().currentSkin == SkinId::chrome ? dark.withAlpha (0.55f) : dark);
         g.fillRect(r.getRight(), r.getY() + offset, offset, r.getHeight());
         g.fillRect(r.getX() + offset, r.getBottom(), r.getWidth(), offset);
     }
@@ -4509,12 +4584,12 @@ namespace PinkXP
         {
             g.setColour (desktop);
             g.fillRect (r);
-            overlayPattern (texBase.withMultipliedAlpha (gCurrentSkin == SkinId::purikura ? .16f : .38f), texHiBase.withAlpha (.05f));
+            overlayPattern (texBase.withMultipliedAlpha (instanceStyle().currentSkin == SkinId::purikura ? .16f : .38f), texHiBase.withAlpha (.05f));
             Millennium::desktopDetail (g, r);
             return;
         }
 
-        if (gCurrentSkin == SkinId::glass)
+        if (instanceStyle().currentSkin == SkinId::glass)
         {
             // 极光：桌面色 → 强调色的斜向渐变 + 三团大号柔光（模拟毛玻璃后的彩色背景）
             const auto rf = r.toFloat();
@@ -4542,7 +4617,7 @@ namespace PinkXP
             blob (0.55f, 0.88f, 0.40f, juce::Colours::white, 0.14f);
             return;
         }
-        if (gCurrentSkin == SkinId::neon)
+        if (instanceStyle().currentSkin == SkinId::neon)
         {
             // 合成波：深色天空（叠用户纹理）+ 地平线辉光 + 透视网格
             const auto black = juce::Colours::black;
@@ -4595,7 +4670,7 @@ namespace PinkXP
             }
             return;
         }
-        if (gCurrentSkin == SkinId::crt)
+        if (instanceStyle().currentSkin == SkinId::crt)
         {
             // 荧光屏：暗底 + 中心磷光余辉 + 扫描线 + 四角暗角
             const auto rf = r.toFloat();
@@ -4621,7 +4696,7 @@ namespace PinkXP
             g.fillRect (r);
             return;
         }
-        if (gCurrentSkin == SkinId::chrome)
+        if (instanceStyle().currentSkin == SkinId::chrome)
         {
             // 拉丝金属：上亮下暗 + 一道斜上方的反光带
             juce::ColourGradient grad (desktop.interpolatedWith (juce::Colours::white, 0.10f),
@@ -4660,7 +4735,7 @@ namespace PinkXP
             }
             return;
         }
-        if (gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::fluent)
+        if (instanceStyle().currentSkin == SkinId::modern || instanceStyle().currentSkin == SkinId::fluent)
         {
             g.setColour (desktop);
             g.fillRect (r);
@@ -4699,7 +4774,7 @@ namespace PinkXP
             return;
         }
         const auto rf = r.toFloat();
-        switch (gCurrentSkin)
+        switch (instanceStyle().currentSkin)
         {
             case SkinId::glass:
             {
@@ -5049,7 +5124,7 @@ namespace PinkXP
         const juce::ScopedLock sl (getDesktopTextureCacheLock());
         auto& cache = getDesktopTextureCache();
         const auto currentTheme = getCurrentThemeId();
-        const int  curVariant   = getSkinVariant (gCurrentSkin);
+        const int  curVariant   = getSkinVariant (instanceStyle().currentSkin);
         const auto curAppGen    = getAppearanceGeneration();
 
         // 查找既存条目
@@ -5057,9 +5132,9 @@ namespace PinkXP
         {
             auto& e = cache[i];
             if (e.theme == currentTheme
-                && e.skin == gCurrentSkin
+                && e.skin == instanceStyle().currentSkin
                 && e.skinVariant == curVariant
-                && e.backdrop == gBackdropMode
+                && e.backdrop == instanceStyle().backdropMode
                 && e.appearanceGen == curAppGen
                 && e.width == width
                 && e.height == height
@@ -5091,7 +5166,7 @@ namespace PinkXP
                 tileW = 32;
                 tileH = 32;
             }
-            else if (usesPixelBevel (gCurrentSkin) || gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::fluent)
+            else if (usesPixelBevel (instanceStyle().currentSkin) || instanceStyle().currentSkin == SkinId::modern || instanceStyle().currentSkin == SkinId::fluent)
             {
                 const DesktopPattern pat = getCurrentTheme().desktopPattern;
                 if (pat == DesktopPattern::checker)       { tileW = 16; tileH = 16; }
@@ -5135,7 +5210,7 @@ namespace PinkXP
         if (cache.size() >= kMaxDesktopTextureEntries)
             cache.erase(cache.begin());
 
-        cache.push_back({ currentTheme, gCurrentSkin, curVariant, gBackdropMode, curAppGen, width, height, kDesktopPatternVersion, img });
+        cache.push_back({ currentTheme, instanceStyle().currentSkin, curVariant, instanceStyle().backdropMode, curAppGen, width, height, kDesktopPatternVersion, img });
         return cache.back().image;
     }
 
@@ -5251,11 +5326,11 @@ namespace PinkXP
             else Millennium::drawMark (g, area, fg);
         }
         if (text.isEmpty()) return;
-        const int cutGap = module != nullptr && gCurrentSkin == SkinId::purikura ? 4 : 0;
+        const int cutGap = module != nullptr && instanceStyle().currentSkin == SkinId::purikura ? 4 : 0;
         const auto line = bounds.withTrimmedLeft (ui (25)).withTrimmedRight (reserved + cutGap);
         juce::Graphics::ScopedSaveState state (g);
         if (line.isEmpty() || ! g.reduceClipRegion (line)) return;
-        if (gCurrentSkin == SkinId::midnightVCD)
+        if (instanceStyle().currentSkin == SkinId::midnightVCD)
         {
             g.setColour (Millennium::titleBase().darker (1.f));
             SymbolGlyphs::drawText (g, text, line.translated (1, 1), juce::Justification::centredLeft, font);
@@ -5274,7 +5349,7 @@ namespace PinkXP
                                           juce::Rectangle<int> bounds,
                                           const juce::String& title,
                                           float fontHeight,
-                                          const ModuleType* module)
+                                          const ModuleType* module, int captionRight)
     {
         if (Millennium::enabled())
         {
@@ -5336,7 +5411,7 @@ namespace PinkXP
             return bounds;
         }
 
-        if (gCurrentSkin == SkinId::chrome)
+        if (instanceStyle().currentSkin == SkinId::chrome)
         {
             // 千禧金属：4-Stop 铬质折痕标题栏（38% 锐利折痕 + 1px 镜面顶光 + 1px 铣削底边）
             const float y0 = (float) bounds.getY();
@@ -5352,8 +5427,8 @@ namespace PinkXP
             g.setColour (sel.darker (0.55f));
             g.fillRect (bounds.getX(), bounds.getBottom() - 1, bounds.getWidth(), 1);
         }
-        else if (gCurrentSkin == SkinId::modern || gCurrentSkin == SkinId::greenScreen
-                 || gCurrentSkin == SkinId::fluent)
+        else if (instanceStyle().currentSkin == SkinId::modern || instanceStyle().currentSkin == SkinId::greenScreen
+                 || instanceStyle().currentSkin == SkinId::fluent)
         {
             // 现代简约 / 绿幕（悬停显示）：干净纯色 + 底部 1px 微分割线
             g.setColour (sel);
@@ -5361,7 +5436,7 @@ namespace PinkXP
             g.setColour (sel.darker (0.22f));
             g.fillRect (bounds.getX(), bounds.getBottom() - 1, bounds.getWidth(), 1);
         }
-        else if (gCurrentSkin == SkinId::glass)
+        else if (instanceStyle().currentSkin == SkinId::glass)
         {
             // 玻璃：强调色上亮下实 + 顶部 40% 凸面玻璃穹顶反光 + 1px 冰光顶沿 + 底微折光
             const float y0 = (float) bounds.getY();
@@ -5381,7 +5456,7 @@ namespace PinkXP
             g.setColour (juce::Colours::white.withAlpha (0.20f));
             g.fillRect (bounds.getX(), bounds.getBottom() - 1, bounds.getWidth(), 1);
         }
-        else if (gCurrentSkin == SkinId::neon)
+        else if (instanceStyle().currentSkin == SkinId::neon)
         {
             // 霓虹：灯箱抬头 —— 颜色完全来自调色工作室的 Accent（sel）与 Accent2（accent2）
             //   · 旧实现上沿压到 55% 明度、上下再各压一条近白灯芯 → "中间发黑、两边发亮"；
@@ -5415,7 +5490,7 @@ namespace PinkXP
             g.setColour (neonTitleBottomCore());
             g.fillRect (bounds.getX(), bounds.getBottom() - 2, bounds.getWidth(), 2);
         }
-        else if (gCurrentSkin == SkinId::crt)
+        else if (instanceStyle().currentSkin == SkinId::crt)
         {
             // CRT：磷光色实底 + 克制扫描线 + 1px 顶部磷光亮沿
             g.setColour (sel);
@@ -5453,7 +5528,7 @@ namespace PinkXP
         auto iconRect = juce::Rectangle<int>(bounds.getX() + 5,
                                              bounds.getY() + (bounds.getHeight() - 14) / 2,
                                              16, 14);
-        if (module != nullptr && gCurrentSkin == SkinId::pixelClassic && followsThemeIcon())
+        if (module != nullptr && instanceStyle().currentSkin == SkinId::pixelClassic && followsThemeIcon())
             Desktop::drawModuleMark (g, iconRect.withSizeKeepingCentre (16, 16), *module);
         else
             drawTitleIconText(g, iconRect, juce::String::fromUTF8(th.titleIconText), selInk, sel.darker(0.50f), fontHeight + 0.6f);
@@ -5462,6 +5537,13 @@ namespace PinkXP
         //   组件每帧全量重绘时标题不再逐帧塑形/逐 glyph 上传，单次 quad 绘制）
         auto textRect = bounds.reduced(6, 0);
         textRect.removeFromLeft(19); // 给左侧图标留空间
+        if (captionRight >= 0)
+            textRect.setRight (juce::jmin (captionRight, textRect.getRight()));
+        if (textRect.getWidth() < ui (9))
+            return bounds;
+
+        juce::Graphics::ScopedSaveState titleClip (g);
+        g.reduceClipRegion (textRect);
 
         const auto titleImg = cachedStaticText (
             g, title, fontHeight, juce::Font::bold, selInk, titleShadow);
@@ -5475,7 +5557,16 @@ namespace PinkXP
             const float imgY = (float) textRect.getY()
                              + ((float) textRect.getHeight() - titleImg.boxHeight) * 0.5f
                              - titleImg.boxTop;
-            titleImg.drawAt (g, (float) textRect.getX() - titleImg.originX, imgY);
+            if (captionRight >= 0 && titleImg.textWidth > (float) textRect.getWidth())
+            {
+                // Fit short labels and use an ellipsis instead of painting through the controls.
+                const auto shown = y2k::tr (title);
+                g.setColour (selInk);
+                g.setFont (getFont (fontHeight, juce::Font::bold));
+                g.drawFittedText (shown, textRect, juce::Justification::centredLeft, 1, 0.82f);
+            }
+            else
+                titleImg.drawAt (g, (float) textRect.getX() - titleImg.originX, imgY);
         }
         else
         {
@@ -5503,7 +5594,7 @@ namespace PinkXP
         if (Liquid::enabled()) return face.interpolatedWith (content, .6f);
         // 霓虹：用灯管亮色代替深色硬线 —— 深色线会把标题栏底部的辉光切断，
         //   整条抬头立刻"发闷"；换成亮芯后光会顺着缝隙漏进内容区。
-        if (gCurrentSkin == SkinId::neon)
+        if (instanceStyle().currentSkin == SkinId::neon)
             return neonTitleBottomCore();
 
         return dark;
@@ -5895,25 +5986,12 @@ namespace PinkXP
         return buildThemes();
     }
 
-    // 当前主题状态
-    static ThemeId gCurrentThemeId = ThemeId::blackPink;
-
     // 主题变更回调表
-    struct ThemeSub { int token; ThemeChangedCallback cb; };
+    struct ThemeSub { int token; ThemeChangedCallback cb; InstanceStyle* owner = &instanceStyle(); };
     static std::vector<ThemeSub> gThemeSubs;
     static int gNextThemeSubToken = 1;
 
-    // 自定义主题状态
-    static juce::Colour gCustomPrimary { 0xffec4d85 };     // 默认粉色
-    static juce::Colour gCustomSecondary { 0xffffffff };    // 默认白色
-    // 生成器主题的原始 ThemeSpec + 动态显示名
-    static y2kpal::ThemeSpec gCustomSpec;
-    static juce::String gCustomThemeName;
-    static Theme gCustomTheme;                              // 运行时动态构建的完整Theme
-
     // 官方预设的装饰覆盖（兼容旧存档 ui.presetPattern/Icon）+ 叠加覆盖后的预设副本
-    static PresetDecor gPresetDecor;
-    static Theme       gDecoratedPreset;
 
     static const Theme& findPresetTheme(ThemeId id)
     {
@@ -5926,37 +6004,37 @@ namespace PinkXP
 
     static void rebuildDecoratedPreset()
     {
-        if (! gPresetDecor.active || gPresetDecor.id == ThemeId::custom)
+        if (! instanceStyle().presetDecor.active || instanceStyle().presetDecor.id == ThemeId::custom)
         {
-            gPresetDecor.active = false;
+            instanceStyle().presetDecor.active = false;
             return;
         }
-        gDecoratedPreset = findPresetTheme(gPresetDecor.id);
-        gDecoratedPreset.desktopPattern = patternFromSpec(gPresetDecor.pattern);
-        if (gPresetDecor.titleIconIndex >= 0 && gPresetDecor.titleIconIndex < y2kpal::kTitleIconCount)
-            gDecoratedPreset.titleIconText = kTitleIconCandidates[gPresetDecor.titleIconIndex];
+        instanceStyle().decoratedPreset = findPresetTheme(instanceStyle().presetDecor.id);
+        instanceStyle().decoratedPreset.desktopPattern = patternFromSpec(instanceStyle().presetDecor.pattern);
+        if (instanceStyle().presetDecor.titleIconIndex >= 0 && instanceStyle().presetDecor.titleIconIndex < y2kpal::kTitleIconCount)
+            instanceStyle().decoratedPreset.titleIconText = kTitleIconCandidates[instanceStyle().presetDecor.titleIconIndex];
     }
 
-    juce::Colour getCustomPrimary()  { return gCustomPrimary; }
-    juce::Colour getCustomSecondary() { return gCustomSecondary; }
-    bool isCustomThemeActive() { return gCurrentThemeId == ThemeId::custom; }
+    juce::Colour getCustomPrimary()  { return instanceStyle().customPrimary; }
+    juce::Colour getCustomSecondary() { return instanceStyle().customSecondary; }
+    bool isCustomThemeActive() { return instanceStyle().currentThemeId == ThemeId::custom; }
 
-    ThemeId getCurrentThemeId() { return gCurrentThemeId; }
+    ThemeId getCurrentThemeId() { return instanceStyle().currentThemeId; }
 
     const Theme& getCurrentTheme()
     {
-        if (gCurrentThemeId == ThemeId::custom)
-            return gCustomTheme;
-        if (gPresetDecor.active && gPresetDecor.id == gCurrentThemeId)
-            return gDecoratedPreset;
-        return findPresetTheme(gCurrentThemeId);
+        if (instanceStyle().currentThemeId == ThemeId::custom)
+            return instanceStyle().customTheme;
+        if (instanceStyle().presetDecor.active && instanceStyle().presetDecor.id == instanceStyle().currentThemeId)
+            return instanceStyle().decoratedPreset;
+        return findPresetTheme(instanceStyle().currentThemeId);
     }
 
     // 把 Theme 的全部槽位写入全局调色板并通知订阅者
     //   （applyTheme / applyThemeFromSpec 共用，保证写入 + 通知流程一致）
     void commitTheme(const Theme& t)
     {
-        ++gStyleEditGeneration;
+        ++instanceStyle().styleEditGeneration;
         pink50 = t.pink50;   pink100 = t.pink100; pink200 = t.pink200; pink300 = t.pink300;
         pink400 = t.pink400; pink500 = t.pink500; pink600 = t.pink600; pink700 = t.pink700;
 
@@ -5995,6 +6073,7 @@ namespace PinkXP
 
     void notifyThemeSubscribers()
     {
+        instanceStyle().publish();
         ++gAppearanceGeneration;
 
         // 通知所有订阅者。每个回调单独 try/catch 隔离：任一订阅者抛异常
@@ -6005,7 +6084,8 @@ namespace PinkXP
         std::vector<int> tokens;
         tokens.reserve (gThemeSubs.size());
         for (auto& s : gThemeSubs)
-            tokens.push_back (s.token);
+            if (s.owner == &instanceStyle())
+                tokens.push_back (s.token);
 
         for (const int token : tokens)
         {
@@ -6036,9 +6116,9 @@ namespace PinkXP
     void applyTheme(ThemeId id)
     {
         // 装饰覆盖只属于它登记的那个预设：切到别的主题即失效
-        if (gPresetDecor.active && gPresetDecor.id != id)
-            gPresetDecor.active = false;
-        gCurrentThemeId = id;
+        if (instanceStyle().presetDecor.active && instanceStyle().presetDecor.id != id)
+            instanceStyle().presetDecor.active = false;
+        instanceStyle().currentThemeId = id;
         rebuildDecoratedPreset();
         commitTheme(getCurrentTheme());
     }
@@ -6097,8 +6177,8 @@ namespace PinkXP
 
     void applyCustomTheme(juce::Colour primary, juce::Colour secondary)
     {
-        gCustomPrimary   = primary;
-        gCustomSecondary = secondary;
+        instanceStyle().customPrimary   = primary;
+        instanceStyle().customSecondary = secondary;
 
         // v2.10 调色板重构（R20 迁移）：双色 fit 成 ThemeSpec → OKLCH 生成器。
         //   accent/background 锁定为旧双色（视觉接近旧外观），其余角色由
@@ -6113,34 +6193,34 @@ namespace PinkXP
 
     void setThemeLivePreviewActive (bool active) noexcept
     {
-        const bool prev = gThemeLivePreviewActive.exchange (active, std::memory_order_acq_rel);
+        const bool prev = instanceStyle().themeLivePreviewActive.exchange (active, std::memory_order_acq_rel);
         if (prev && ! active)
             invalidateDesktopTextureCache();
     }
 
     bool isThemeLivePreviewActive() noexcept
     {
-        return gThemeLivePreviewActive.load (std::memory_order_acquire);
+        return instanceStyle().themeLivePreviewActive.load (std::memory_order_acquire);
     }
 
     void beginInteractiveWindowResize() noexcept
     {
-        gInteractiveWindowResizeDepth.fetch_add (1, std::memory_order_acq_rel);
+        instanceStyle().interactiveWindowResizeDepth.fetch_add (1, std::memory_order_acq_rel);
     }
 
     void endInteractiveWindowResize() noexcept
     {
-        int cur = gInteractiveWindowResizeDepth.load (std::memory_order_acquire);
+        int cur = instanceStyle().interactiveWindowResizeDepth.load (std::memory_order_acquire);
         while (cur > 0)
         {
-            if (gInteractiveWindowResizeDepth.compare_exchange_weak (cur, cur - 1, std::memory_order_acq_rel))
+            if (instanceStyle().interactiveWindowResizeDepth.compare_exchange_weak (cur, cur - 1, std::memory_order_acq_rel))
                 return;
         }
     }
 
     bool isInteractiveWindowResizeActive() noexcept
     {
-        return gInteractiveWindowResizeDepth.load (std::memory_order_acquire) > 0;
+        return instanceStyle().interactiveWindowResizeDepth.load (std::memory_order_acquire) > 0;
     }
 
     // ==================================================
@@ -6149,47 +6229,47 @@ namespace PinkXP
     void applyThemeFromSpec(const y2kpal::ThemeSpec& spec, const juce::String& displayName,
                             y2kpal::GeneratedTheme* outGen)
     {
-        gCustomSpec = spec.quantized();
-        gCustomThemeName = displayName.isNotEmpty() ? displayName : juce::String("Custom");
-        gPresetDecor.active = false;   // 离开预设：预设装饰覆盖随之失效
+        instanceStyle().customSpec = spec.quantized();
+        instanceStyle().customThemeName = displayName.isNotEmpty() ? displayName : juce::String("Custom");
+        instanceStyle().presetDecor.active = false;   // 离开预设：预设装饰覆盖随之失效
 
-        const y2kpal::GeneratedTheme gen = y2kpal::generate(gCustomSpec);
+        const y2kpal::GeneratedTheme gen = y2kpal::generate(instanceStyle().customSpec);
         if (outGen != nullptr)
             *outGen = gen;
 
-        gCustomTheme = buildThemeFromGenerated(gCustomSpec, gen, ThemeId::custom,
-                                               gCustomThemeName, "Custom palette");
+        instanceStyle().customTheme = buildThemeFromGenerated(instanceStyle().customSpec, gen, ThemeId::custom,
+                                               instanceStyle().customThemeName, "Custom palette");
 
         if (! isThemeLivePreviewActive())
-            Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) gCustomSpec.brightness)
-                     + " hue=" + juce::String (gCustomSpec.hue, 1)
-                     + " vibe=" + juce::String (gCustomSpec.vibe, 2)
-                     + " neon=" + juce::String (gCustomSpec.neon, 2)
-                     + " desktop=" + gCustomTheme.desktop.toDisplayString (false));
+            Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) instanceStyle().customSpec.brightness)
+                     + " hue=" + juce::String (instanceStyle().customSpec.hue, 1)
+                     + " vibe=" + juce::String (instanceStyle().customSpec.vibe, 2)
+                     + " neon=" + juce::String (instanceStyle().customSpec.neon, 2)
+                     + " desktop=" + instanceStyle().customTheme.desktop.toDisplayString (false));
 
         // 预览方块/色票条使用的双色快照
-        gCustomPrimary   = gCustomTheme.sel;
-        gCustomSecondary = gCustomTheme.desktop;
+        instanceStyle().customPrimary   = instanceStyle().customTheme.sel;
+        instanceStyle().customSecondary = instanceStyle().customTheme.desktop;
 
-        gCurrentThemeId = ThemeId::custom;
-        commitTheme(gCustomTheme);
+        instanceStyle().currentThemeId = ThemeId::custom;
+        commitTheme(instanceStyle().customTheme);
     }
 
     y2kpal::ThemeSpec getCurrentThemeSpec()
     {
-        if (gCurrentThemeId == ThemeId::custom)
-            return gCustomSpec;
+        if (instanceStyle().currentThemeId == ThemeId::custom)
+            return instanceStyle().customSpec;
 
         // SSOT：直接返回内置预设的真实 ThemeSpec（零反推、零截断、零漂移）
-        const auto* def = y2kpal::findBuiltinPresetSpec((int) gCurrentThemeId);
+        const auto* def = y2kpal::findBuiltinPresetSpec((int) instanceStyle().currentThemeId);
         y2kpal::ThemeSpec spec = (def != nullptr) ? def->spec
                                                   : y2kpal::getBuiltinPresetSpecs().front().spec;
 
-        if (gPresetDecor.active && gPresetDecor.id == gCurrentThemeId)
+        if (instanceStyle().presetDecor.active && instanceStyle().presetDecor.id == instanceStyle().currentThemeId)
         {
-            spec.pattern = gPresetDecor.pattern;
-            if (gPresetDecor.titleIconIndex >= 0 && gPresetDecor.titleIconIndex < y2kpal::kTitleIconCount)
-                spec.titleIcon = (uint8_t) gPresetDecor.titleIconIndex;
+            spec.pattern = instanceStyle().presetDecor.pattern;
+            if (instanceStyle().presetDecor.titleIconIndex >= 0 && instanceStyle().presetDecor.titleIconIndex < y2kpal::kTitleIconCount)
+                spec.titleIcon = (uint8_t) instanceStyle().presetDecor.titleIconIndex;
         }
         return spec;
     }
@@ -6206,14 +6286,14 @@ namespace PinkXP
 
     PresetDecor getPresetDecor()
     {
-        return gPresetDecor;
+        return instanceStyle().presetDecor;
     }
 
     void setPresetDecor(const PresetDecor& decor)
     {
-        gPresetDecor = decor;
-        if (gPresetDecor.titleIconIndex < -1 || gPresetDecor.titleIconIndex >= y2kpal::kTitleIconCount)
-            gPresetDecor.titleIconIndex = -1;
+        instanceStyle().presetDecor = decor;
+        if (instanceStyle().presetDecor.titleIconIndex < -1 || instanceStyle().presetDecor.titleIconIndex >= y2kpal::kTitleIconCount)
+            instanceStyle().presetDecor.titleIconIndex = -1;
         rebuildDecoratedPreset();
     }
 
@@ -6240,24 +6320,24 @@ namespace PinkXP
         if (titleIconIndex < -1 || titleIconIndex >= y2kpal::kTitleIconCount)
             titleIconIndex = -1;
 
-        if (gCurrentThemeId == ThemeId::custom)
+        if (instanceStyle().currentThemeId == ThemeId::custom)
         {
-            y2kpal::ThemeSpec spec = gCustomSpec;
+            y2kpal::ThemeSpec spec = instanceStyle().customSpec;
             spec.pattern = pattern;
             if (titleIconIndex >= 0)
                 spec.titleIcon = (uint8_t) titleIconIndex;
-            applyThemeFromSpec(spec, gCustomThemeName);
+            applyThemeFromSpec(spec, instanceStyle().customThemeName);
             return;
         }
 
         int icon = titleIconIndex;
-        if (icon < 0 && gPresetDecor.active && gPresetDecor.id == gCurrentThemeId)
-            icon = gPresetDecor.titleIconIndex;
+        if (icon < 0 && instanceStyle().presetDecor.active && instanceStyle().presetDecor.id == instanceStyle().currentThemeId)
+            icon = instanceStyle().presetDecor.titleIconIndex;
 
-        gPresetDecor.active         = true;
-        gPresetDecor.id             = gCurrentThemeId;
-        gPresetDecor.pattern        = pattern;
-        gPresetDecor.titleIconIndex = icon;
+        instanceStyle().presetDecor.active         = true;
+        instanceStyle().presetDecor.id             = instanceStyle().currentThemeId;
+        instanceStyle().presetDecor.pattern        = pattern;
+        instanceStyle().presetDecor.titleIconIndex = icon;
         rebuildDecoratedPreset();
         commitTheme(getCurrentTheme());
     }
@@ -6269,7 +6349,7 @@ namespace PinkXP
 
     juce::String getCustomThemeName()
     {
-        return gCustomThemeName;
+        return instanceStyle().customThemeName;
     }
 
     // ==================================================
@@ -8225,8 +8305,8 @@ juce::Typeface::Ptr PinkXPLookAndFeel::getTypefaceForFont (const juce::Font& f)
     // 使用已缓存的 Typeface 而非每次调用 loadActiveTypeface()。
     // loadActiveTypeface() 内部会创建 SharedResourcePointer<Direct2DFactories>，
     // 每次调用开销大且在 DWrite 未就绪时可能崩溃。
-    if (PinkXP::gTypeface != nullptr)
-        return PinkXP::gTypeface;
+    if (PinkXP::instanceStyle().typeface != nullptr)
+        return PinkXP::instanceStyle().typeface;
     return juce::LookAndFeel_V4::getTypefaceForFont (f);
 }
 
@@ -8984,6 +9064,7 @@ void PinkXPLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text
 
 PinkXPLookAndFeel& getPinkXPLookAndFeel()
 {
-    static PinkXPLookAndFeel lnf;
-    return lnf;
+    auto& lnf = PinkXP::instanceStyle().lookAndFeel;
+    if (lnf == nullptr) lnf = std::make_unique<PinkXPLookAndFeel>();
+    return *lnf;
 }

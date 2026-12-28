@@ -3302,7 +3302,12 @@ void ModulePanel::paint(juce::Graphics& g)
                 PinkXP::Millennium::drawModuleCaption (g, tb, titleText, 12.0f, moduleType, 10 + actions * 18);
             }
             else
-                PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType);
+            {
+                const auto firstButton = hasControlPanel() ? getControlButtonBounds()
+                    : (popOutEnabled_ || isFloating_) ? getPopOutButtonBounds() : getCloseButtonBounds();
+                PinkXP::drawPinkTitleBar (g, tb, titleText, 12.0f, &moduleType,
+                                          firstButton.getX() - PinkXP::ui (2));
+            }
 
             // 标题栏下沿分割线（凸出边框外 1px；霓虹风格下是灯管亮色，让光漏进内容区）
             g.setColour (PinkXP::titleBarDividerColour());

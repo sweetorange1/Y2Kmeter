@@ -1,0 +1,404 @@
+diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+index adf2d3e5..6a014ba0 100644
+--- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
++++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+@@ -2069,6 +2069,15 @@ private:
+
+             component->setSize (rect.getWidth(), rect.getHeight());
+
++           #if JUCE_WINDOWS && JUCE_WIN_PER_MONITOR_DPI_AWARE
++            // [Y2Kmeter patch] Preserve accepted physical VST3 dimensions. The editor's
++            // integer logical size may round back to one extra pixel at fractional DPI.
++            const auto actual = convertToHostBounds (component->getSizeToContainChild().withZeroOrigin().toFloat());
++            if (std::abs (actual.getWidth() - newSize->getWidth()) <= 1
++                && std::abs (actual.getHeight() - newSize->getHeight()) <= 1)
++                lastReportedSize = ViewRect (0, 0, newSize->getWidth(), newSize->getHeight());
++           #endif
++
+            #if JUCE_MAC
+             if (cubase10Workaround != nullptr)
+             {
+@@ -2440,6 +2449,7 @@ private:
+                     {
+                         auto editorBounds = getSizeToContainChild();
+                         auto newSize = convertToHostBounds (editorBounds.withZeroOrigin().toFloat());
++                        owner.lastReportedSize.reset();
+
+                         {
+                             const ScopedValueSetter<bool> resizingParentSetter (resizingParent, true);
+diff --git a/modules/juce_events/broadcasters/juce_AsyncUpdater.cpp b/modules/juce_events/broadcasters/juce_AsyncUpdater.cpp
+index 2a7f2ce4..499bb9e3 100644
+--- a/modules/juce_events/broadcasters/juce_AsyncUpdater.cpp
++++ b/modules/juce_events/broadcasters/juce_AsyncUpdater.cpp
+@@ -42,10 +42,12 @@ public:
+
+     void messageCallback() override
+     {
++        const UICallbackContext::Scope uiScope (uiContext);
+         if (shouldDeliver.compareAndSetBool (0, 1))
+             owner.handleAsyncUpdate();
+     }
+
++    UICallbackContext::Ref uiContext = UICallbackContext::capture();
+     AsyncUpdater& owner;
+     Atomic<int> shouldDeliver;
+
+diff --git a/modules/juce_events/messages/juce_MessageManager.h b/modules/juce_events/messages/juce_MessageManager.h
+index 62edeaf5..8d69fa64 100644
+--- a/modules/juce_events/messages/juce_MessageManager.h
++++ b/modules/juce_events/messages/juce_MessageManager.h
+@@ -36,6 +36,47 @@ namespace juce
+ {
+
+ class MessageManagerLock;
++
++// [Y2Kmeter patch] Preserve the owning editor across host / GUI dispatch.
++// Queued work must not keep the processor alive. A nested callback may enter
++// another editor, so restore the previous binding on return.
++struct UICallbackContext : std::enable_shared_from_this<UICallbackContext>
++{
++    virtual ~UICallbackContext() = default;
++    virtual void enter() = 0;
++    virtual void leave() = 0;
++    using Ref = std::weak_ptr<UICallbackContext>;
++    static Ref capture() noexcept { return current != nullptr ? current->weak_from_this() : Ref{}; }
++
++    struct Scope
++    {
++        explicit Scope (const Ref& ref) noexcept : held (ref.lock()), previous (current)
++        {
++            if (held != nullptr && previous != held.get())
++            {
++                current = held.get();
++                current->enter();
++            }
++        }
++        ~Scope()
++        {
++            if (current != previous)
++            {
++                current->leave();
++                current = previous;
++                if (current != nullptr)
++                    current->enter();
++            }
++        }
++        Scope (const Scope&) = delete;
++        Scope& operator= (const Scope&) = delete;
++    private:
++        std::shared_ptr<UICallbackContext> held;
++        UICallbackContext* previous;
++    };
++private:
++    inline static thread_local UICallbackContext* current = nullptr;
++};
+ class ThreadPoolJob;
+ class ActionListener;
+ class ActionBroadcaster;
+@@ -120,7 +161,8 @@ public:
+         struct AsyncCallInvoker final : public MessageBase
+         {
+             explicit AsyncCallInvoker (NonRef f) : fn (std::move (f)) {}
+-            void messageCallback() override { fn(); }
++            void messageCallback() override { UICallbackContext::Scope scope (uiContext); fn(); }
++            UICallbackContext::Ref uiContext = UICallbackContext::capture();
+             NonRef fn;
+         };
+
+diff --git a/modules/juce_events/timers/juce_Timer.cpp b/modules/juce_events/timers/juce_Timer.cpp
+index 3136e37c..250ba026 100644
+--- a/modules/juce_events/timers/juce_Timer.cpp
++++ b/modules/juce_events/timers/juce_Timer.cpp
+@@ -167,6 +167,7 @@ public:
+
+             JUCE_TRY
+             {
++                const UICallbackContext::Scope uiScope (timer->timerUIContext);
+                 timer->timerCallback();
+             }
+             JUCE_CATCH_EXCEPTION
+diff --git a/modules/juce_events/timers/juce_Timer.h b/modules/juce_events/timers/juce_Timer.h
+index f77303c3..f766e710 100644
+--- a/modules/juce_events/timers/juce_Timer.h
++++ b/modules/juce_events/timers/juce_Timer.h
+@@ -140,6 +140,7 @@ public:
+ private:
+     class TimerThread;
+     size_t positionInQueue = (size_t) -1;
++    UICallbackContext::Ref timerUIContext = UICallbackContext::capture();
+     int timerPeriodMs = 0;
+     SharedResourcePointer<TimerThread> timerThread;
+
+diff --git a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+index 46a13ef8..54002018 100644
+--- a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
++++ b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+@@ -1018,6 +1018,11 @@ auto Direct2DPixelData::getNativeExtensions() -> NativeExtensions
+ //==============================================================================
+ ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int width, int height, bool clearImage) const
+ {
++    // [Y2Kmeter patch] Match the Windows plug-in peer. Offscreen images must
++    // not spin up a separate DirectX device on every editor open / close.
++    if (! JUCEApplicationBase::isStandaloneApp())
++        return new SoftwarePixelData { format, width, height, clearImage };
++
+     SharedResourcePointer<DirectX> directX;
+
+     if (directX->adapters.getFactory() == nullptr)
+diff --git a/modules/juce_gui_basics/components/juce_Component.cpp b/modules/juce_gui_basics/components/juce_Component.cpp
+index 65eb5239..4e0de00c 100644
+--- a/modules/juce_gui_basics/components/juce_Component.cpp
++++ b/modules/juce_gui_basics/components/juce_Component.cpp
+@@ -907,6 +907,7 @@ void Component::sendMovedResizedMessagesIfPending()
+
+ void Component::sendMovedResizedMessages (bool wasMoved, bool wasResized)
+ {
++    const UICallbackContext::Scope uiScope (getUIContext());
+     BailOutChecker checker (this);
+
+     if (wasMoved)
+@@ -1713,6 +1714,7 @@ void Component::paintWithinParentContext (Graphics& g)
+
+ void Component::paintComponentAndChildren (Graphics& g)
+ {
++    const UICallbackContext::Scope uiScope (getUIContext());
+    #if JUCE_ETW_TRACELOGGING
+     {
+         int depth = 0;
+@@ -2138,6 +2140,7 @@ void Component::removeMouseListener (MouseListener* listenerToRemove)
+ //==============================================================================
+ void Component::internalMouseEnter (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     if (target->isCurrentlyBlockedByAnotherModalComponent())
+     {
+         // if something else is modal, always just show a normal mouse cursor
+@@ -2176,6 +2179,7 @@ void Component::internalMouseEnter (SafePointer<Component> target, MouseInputSou
+
+ void Component::internalMouseExit (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     if (target->isCurrentlyBlockedByAnotherModalComponent())
+     {
+         // if something else is modal, always just show a normal mouse cursor
+@@ -2214,6 +2218,7 @@ void Component::internalMouseDown (SafePointer<Component> target,
+                                    const detail::PointerState& relativePointerState,
+                                    Time time)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     auto& desktop = Desktop::getInstance();
+
+     const auto me = makeMouseEvent (source,
+@@ -2282,6 +2287,7 @@ void Component::internalMouseUp (SafePointer<Component> target,
+                                  Time time,
+                                  const ModifierKeys oldModifiers)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     const auto originalTarget = target;
+
+     const auto me = makeMouseEvent (source,
+@@ -2337,6 +2343,7 @@ void Component::internalMouseUp (SafePointer<Component> target,
+
+ void Component::internalMouseDrag (SafePointer<Component> target, MouseInputSource source, const detail::PointerState& relativePointerState, Time time)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     if (! target->isCurrentlyBlockedByAnotherModalComponent())
+     {
+         const auto me = makeMouseEvent (source,
+@@ -2364,6 +2371,7 @@ void Component::internalMouseDrag (SafePointer<Component> target, MouseInputSour
+
+ void Component::internalMouseMove (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     auto& desktop = Desktop::getInstance();
+
+     if (target->isCurrentlyBlockedByAnotherModalComponent())
+@@ -2399,6 +2407,7 @@ void Component::internalMouseMove (SafePointer<Component> target, MouseInputSour
+ void Component::internalMouseWheel (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos,
+                                     Time time, const MouseWheelDetails& wheel)
+ {
++    const UICallbackContext::Scope uiScope (target->getUIContext());
+     auto& desktop = Desktop::getInstance();
+
+     const auto me = makeMouseEvent (source,
+@@ -2524,6 +2533,7 @@ void Component::focusOfChildComponentChanged (FocusChangeType) {}
+
+ void Component::internalKeyboardFocusGain (FocusChangeType cause)
+ {
++    const UICallbackContext::Scope uiScope (getUIContext());
+     internalKeyboardFocusGain (cause, WeakReference<Component> (this), FocusChangeDirection::unknown);
+ }
+
+@@ -2531,6 +2541,7 @@ void Component::internalKeyboardFocusGain (FocusChangeType cause,
+                                            const WeakReference<Component>& safePointer,
+                                            FocusChangeDirection direction)
+ {
++    const UICallbackContext::Scope uiScope (getUIContext());
+     focusGainedWithDirection (cause, direction);
+     focusGained (cause);
+
+@@ -2549,6 +2560,7 @@ void Component::internalKeyboardFocusGain (FocusChangeType cause,
+
+ void Component::internalKeyboardFocusLoss (FocusChangeType cause)
+ {
++    const UICallbackContext::Scope uiScope (getUIContext());
+     const WeakReference<Component> safePointer (this);
+
+     focusLost (cause);
+diff --git a/modules/juce_gui_basics/components/juce_Component.h b/modules/juce_gui_basics/components/juce_Component.h
+index f24b29ae..7aeee291 100644
+--- a/modules/juce_gui_basics/components/juce_Component.h
++++ b/modules/juce_gui_basics/components/juce_Component.h
+@@ -44,6 +44,8 @@ namespace juce
+ class JUCE_API  Component  : public MouseListener
+ {
+ public:
++    const UICallbackContext::Ref& getUIContext() const noexcept { return componentUIContext; }
++
+     //==============================================================================
+     /** Creates a component.
+
+@@ -2640,6 +2642,8 @@ public:
+     /** @endcond */
+
+ private:
++    UICallbackContext::Ref componentUIContext = UICallbackContext::capture();
++
+
+     //==============================================================================
+     friend class ComponentPeer;
+diff --git a/modules/juce_gui_basics/native/juce_VBlank_windows.cpp b/modules/juce_gui_basics/native/juce_VBlank_windows.cpp
+index 0fe22166..22f0819e 100644
+--- a/modules/juce_gui_basics/native/juce_VBlank_windows.cpp
++++ b/modules/juce_gui_basics/native/juce_VBlank_windows.cpp
+@@ -215,25 +215,44 @@ public:
+         if (threadWithListener != threads.end())
+             removeListener (threadWithListener, listener);
+
+-        for (const auto& adapter : directX->adapters.getAdapterArray())
++        const auto attachToOutput = [&] (IDXGIAdapter1* adapter)
+         {
+             for (UINT i = 0;; ++i)
+             {
+                 ComSmartPtr<IDXGIOutput> output;
+-                const auto result = adapter->dxgiAdapter->EnumOutputs (i, output.resetAndGetPointerAddress());
+-
+-                if (result == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)
+-                    break;
++                if (FAILED (adapter->EnumOutputs (i, output.resetAndGetPointerAddress())))
++                    return false;
++
++                if (VBlankThread::getMonitorFromOutput (output) == monitor)
++                {
++                    threads.emplace_back (std::make_unique<VBlankThread> (output, monitor, listener));
++                    return true;
++                }
++            }
++        };
+
+-                if (result == DXGI_ERROR_NOT_FOUND)
++        if (directX.has_value())
++        {
++            for (const auto& adapter : (*directX)->adapters.getAdapterArray())
++                if (attachToOutput (adapter->dxgiAdapter))
+                     break;
++            return;
++        }
+
+-                if (VBlankThread::getMonitorFromOutput (output) != monitor)
+-                    continue;
++        // [Y2Kmeter patch] VST3 only needs the output for WaitForVBlank.
++        // Enumerating through DirectX also creates a D3D11 device for every
++        // adapter, including WARP, which can deadlock on the last view close.
++        ComSmartPtr<IDXGIFactory2> factory;
++        if (FAILED (CreateDXGIFactory2 (0, __uuidof (IDXGIFactory2),
++                                       (void**) factory.resetAndGetPointerAddress())))
++            return;
+
+-                threads.emplace_back (std::make_unique<VBlankThread> (output, monitor, listener));
++        for (UINT i = 0;; ++i)
++        {
++            ComSmartPtr<IDXGIAdapter1> adapter;
++            if (FAILED (factory->EnumAdapters1 (i, adapter.resetAndGetPointerAddress()))
++                || attachToOutput (adapter))
+                 break;
+-            }
+         }
+     }
+
+@@ -246,7 +265,8 @@ public:
+
+     void reconfigureDisplays()
+     {
+-        directX->adapters.updateAdapters();
++        if (directX.has_value())
++            (*directX)->adapters.updateAdapters();
+
+         for (auto& thread : threads)
+             thread->updateMonitor();
+@@ -265,6 +285,8 @@ private:
+
+     VBlankDispatcher()
+     {
++        if (JUCEApplicationBase::isStandaloneApp())
++            directX.emplace();
+         reconfigureDisplays();
+     }
+
+@@ -291,7 +313,7 @@ private:
+
+     //==============================================================================
+     Threads threads;
+-    SharedResourcePointer<DirectX> directX;
++    std::optional<SharedResourcePointer<DirectX>> directX;
+
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VBlankDispatcher)
+     JUCE_DECLARE_NON_MOVEABLE (VBlankDispatcher)
+diff --git a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+index bfd0f539..01667a20 100644
+--- a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
++++ b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+@@ -4871,7 +4871,10 @@ private:
+
+ ComponentPeer* Component::createNewPeer (int styleFlags, void* parentHWND)
+ {
+-    return new HWNDComponentPeer { *this, styleFlags, (HWND) parentHWND, false, 1 };
++    // [Y2Kmeter patch] The plug-in renders through OpenGL. A second, short-lived
++    // D2D swap chain can block in WARP on teardown inside the host.
++    const auto engine = JUCEApplicationBase::isStandaloneApp() ? 1 : 0;
++    return new HWNDComponentPeer { *this, styleFlags, (HWND) parentHWND, false, engine };
+ }
+
+ Image createSnapshotOfNativeWindow (void* nativeWindowHandle)
+diff --git a/modules/juce_gui_basics/windows/juce_ComponentPeer.cpp b/modules/juce_gui_basics/windows/juce_ComponentPeer.cpp
+index 479265d1..594c6660 100644
+--- a/modules/juce_gui_basics/windows/juce_ComponentPeer.cpp
++++ b/modules/juce_gui_basics/windows/juce_ComponentPeer.cpp
+@@ -199,6 +199,7 @@ bool ComponentPeer::handleKeyPress (const KeyPress& keyInfo)
+
+     for (auto* target = getTargetForKeyPress(); target != nullptr; target = target->getParentComponent())
+     {
++        const UICallbackContext::Scope uiScope (target->getUIContext());
+         const WeakReference<Component> deletionChecker (target);
+
+         if (auto* keyListeners = target->keyListeners.get())
+@@ -238,6 +239,7 @@ bool ComponentPeer::handleKeyUpOrDown (const bool isKeyDown)
+
+     for (auto* target = getTargetForKeyPress(); target != nullptr; target = target->getParentComponent())
+     {
++        const UICallbackContext::Scope uiScope (target->getUIContext());
+         const WeakReference<Component> deletionChecker (target);
+
+         keyWasUsed = target->keyStateChanged (isKeyDown);
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+index 4ae74396..5d92ea9d 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+@@ -409,6 +409,7 @@ public:
+
+     RenderStatus renderFrame (MessageManager::Lock& mmLock)
+     {
++        const UICallbackContext::Scope uiScope (component.getUIContext());
+         ScopedContextActivator contextActivator;
+
+         if (! isFlagSet (state, StateFlags::initialised))

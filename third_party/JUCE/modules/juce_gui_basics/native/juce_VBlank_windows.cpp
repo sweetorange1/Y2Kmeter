@@ -215,25 +215,44 @@ public:
         if (threadWithListener != threads.end())
             removeListener (threadWithListener, listener);
 
-        for (const auto& adapter : directX->adapters.getAdapterArray())
+        const auto attachToOutput = [&] (IDXGIAdapter1* adapter)
         {
             for (UINT i = 0;; ++i)
             {
                 ComSmartPtr<IDXGIOutput> output;
-                const auto result = adapter->dxgiAdapter->EnumOutputs (i, output.resetAndGetPointerAddress());
+                if (FAILED (adapter->EnumOutputs (i, output.resetAndGetPointerAddress())))
+                    return false;
 
-                if (result == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)
-                    break;
-
-                if (result == DXGI_ERROR_NOT_FOUND)
-                    break;
-
-                if (VBlankThread::getMonitorFromOutput (output) != monitor)
-                    continue;
-
-                threads.emplace_back (std::make_unique<VBlankThread> (output, monitor, listener));
-                break;
+                if (VBlankThread::getMonitorFromOutput (output) == monitor)
+                {
+                    threads.emplace_back (std::make_unique<VBlankThread> (output, monitor, listener));
+                    return true;
+                }
             }
+        };
+
+        if (directX.has_value())
+        {
+            for (const auto& adapter : (*directX)->adapters.getAdapterArray())
+                if (attachToOutput (adapter->dxgiAdapter))
+                    break;
+            return;
+        }
+
+        // [Y2Kmeter patch] VST3 only needs the output for WaitForVBlank.
+        // Enumerating through DirectX also creates a D3D11 device for every
+        // adapter, including WARP, which can deadlock on the last view close.
+        ComSmartPtr<IDXGIFactory2> factory;
+        if (FAILED (CreateDXGIFactory2 (0, __uuidof (IDXGIFactory2),
+                                       (void**) factory.resetAndGetPointerAddress())))
+            return;
+
+        for (UINT i = 0;; ++i)
+        {
+            ComSmartPtr<IDXGIAdapter1> adapter;
+            if (FAILED (factory->EnumAdapters1 (i, adapter.resetAndGetPointerAddress()))
+                || attachToOutput (adapter))
+                break;
         }
     }
 
@@ -246,7 +265,8 @@ public:
 
     void reconfigureDisplays()
     {
-        directX->adapters.updateAdapters();
+        if (directX.has_value())
+            (*directX)->adapters.updateAdapters();
 
         for (auto& thread : threads)
             thread->updateMonitor();
@@ -265,6 +285,8 @@ private:
 
     VBlankDispatcher()
     {
+        if (JUCEApplicationBase::isStandaloneApp())
+            directX.emplace();
         reconfigureDisplays();
     }
 
@@ -291,7 +313,7 @@ private:
 
     //==============================================================================
     Threads threads;
-    SharedResourcePointer<DirectX> directX;
+    std::optional<SharedResourcePointer<DirectX>> directX;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VBlankDispatcher)
     JUCE_DECLARE_NON_MOVEABLE (VBlankDispatcher)

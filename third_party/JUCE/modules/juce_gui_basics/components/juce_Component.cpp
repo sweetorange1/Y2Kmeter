@@ -907,6 +907,7 @@ void Component::sendMovedResizedMessagesIfPending()
 
 void Component::sendMovedResizedMessages (bool wasMoved, bool wasResized)
 {
+    const UICallbackContext::Scope uiScope (getUIContext());
     BailOutChecker checker (this);
 
     if (wasMoved)
@@ -1713,6 +1714,7 @@ void Component::paintWithinParentContext (Graphics& g)
 
 void Component::paintComponentAndChildren (Graphics& g)
 {
+    const UICallbackContext::Scope uiScope (getUIContext());
    #if JUCE_ETW_TRACELOGGING
     {
         int depth = 0;
@@ -2138,6 +2140,7 @@ void Component::removeMouseListener (MouseListener* listenerToRemove)
 //==============================================================================
 void Component::internalMouseEnter (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     if (target->isCurrentlyBlockedByAnotherModalComponent())
     {
         // if something else is modal, always just show a normal mouse cursor
@@ -2176,6 +2179,7 @@ void Component::internalMouseEnter (SafePointer<Component> target, MouseInputSou
 
 void Component::internalMouseExit (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     if (target->isCurrentlyBlockedByAnotherModalComponent())
     {
         // if something else is modal, always just show a normal mouse cursor
@@ -2214,6 +2218,7 @@ void Component::internalMouseDown (SafePointer<Component> target,
                                    const detail::PointerState& relativePointerState,
                                    Time time)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     auto& desktop = Desktop::getInstance();
 
     const auto me = makeMouseEvent (source,
@@ -2282,6 +2287,7 @@ void Component::internalMouseUp (SafePointer<Component> target,
                                  Time time,
                                  const ModifierKeys oldModifiers)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     const auto originalTarget = target;
 
     const auto me = makeMouseEvent (source,
@@ -2337,6 +2343,7 @@ void Component::internalMouseUp (SafePointer<Component> target,
 
 void Component::internalMouseDrag (SafePointer<Component> target, MouseInputSource source, const detail::PointerState& relativePointerState, Time time)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     if (! target->isCurrentlyBlockedByAnotherModalComponent())
     {
         const auto me = makeMouseEvent (source,
@@ -2364,6 +2371,7 @@ void Component::internalMouseDrag (SafePointer<Component> target, MouseInputSour
 
 void Component::internalMouseMove (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos, Time time)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     auto& desktop = Desktop::getInstance();
 
     if (target->isCurrentlyBlockedByAnotherModalComponent())
@@ -2399,6 +2407,7 @@ void Component::internalMouseMove (SafePointer<Component> target, MouseInputSour
 void Component::internalMouseWheel (SafePointer<Component> target, MouseInputSource source, Point<float> relativePos,
                                     Time time, const MouseWheelDetails& wheel)
 {
+    const UICallbackContext::Scope uiScope (target->getUIContext());
     auto& desktop = Desktop::getInstance();
 
     const auto me = makeMouseEvent (source,
@@ -2524,6 +2533,7 @@ void Component::focusOfChildComponentChanged (FocusChangeType) {}
 
 void Component::internalKeyboardFocusGain (FocusChangeType cause)
 {
+    const UICallbackContext::Scope uiScope (getUIContext());
     internalKeyboardFocusGain (cause, WeakReference<Component> (this), FocusChangeDirection::unknown);
 }
 
@@ -2531,6 +2541,7 @@ void Component::internalKeyboardFocusGain (FocusChangeType cause,
                                            const WeakReference<Component>& safePointer,
                                            FocusChangeDirection direction)
 {
+    const UICallbackContext::Scope uiScope (getUIContext());
     focusGainedWithDirection (cause, direction);
     focusGained (cause);
 
@@ -2549,6 +2560,7 @@ void Component::internalKeyboardFocusGain (FocusChangeType cause,
 
 void Component::internalKeyboardFocusLoss (FocusChangeType cause)
 {
+    const UICallbackContext::Scope uiScope (getUIContext());
     const WeakReference<Component> safePointer (this);
 
     focusLost (cause);

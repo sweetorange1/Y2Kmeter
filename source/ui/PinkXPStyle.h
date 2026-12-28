@@ -20,46 +20,51 @@ namespace PinkXP
     // ---- 调色板（运行时可变——由当前主题写入）----
     //   注意：去掉了 const，让 applyTheme() 能覆盖这些变量；
     //   所有模块仍使用 PinkXP::pink300 / pink500 等符号，无需改动。
-    inline juce::Colour pink50  { 0xffffe9f2 };
-    inline juce::Colour pink100 { 0xffffd6e7 };
-    inline juce::Colour pink200 { 0xffffb6d1 };
-    inline juce::Colour pink300 { 0xffff8fb5 };
-    inline juce::Colour pink400 { 0xffff6fa0 };
-    inline juce::Colour pink500 { 0xffec4d85 };
-    inline juce::Colour pink600 { 0xffc23368 };
-    inline juce::Colour pink700 { 0xff8a2048 };
+    // Each processor owns its appearance. Keep hot drawing reads thread-local
+    // so a different editor on the GL thread never repaints with our palette.
+    std::shared_ptr<juce::UICallbackContext> createInstanceStyle();
+    void syncRenderPalette();
+
+    inline thread_local juce::Colour pink50  { 0xffffe9f2 };
+    inline thread_local juce::Colour pink100 { 0xffffd6e7 };
+    inline thread_local juce::Colour pink200 { 0xffffb6d1 };
+    inline thread_local juce::Colour pink300 { 0xffff8fb5 };
+    inline thread_local juce::Colour pink400 { 0xffff6fa0 };
+    inline thread_local juce::Colour pink500 { 0xffec4d85 };
+    inline thread_local juce::Colour pink600 { 0xffc23368 };
+    inline thread_local juce::Colour pink700 { 0xff8a2048 };
 
     // Win95 四色边框（会被主题覆盖）
-    inline juce::Colour hl      { 0xffffffff };   // 高光（左上）
-    inline juce::Colour face    { 0xffffd6e7 };   // 按钮面
-    inline juce::Colour shdw    { 0xffc23368 };   // 阴影（内层）
-    inline juce::Colour dark    { 0xff4a0d2a };   // 最外层深色
+    inline thread_local juce::Colour hl      { 0xffffffff };   // 高光（左上）
+    inline thread_local juce::Colour face    { 0xffffd6e7 };   // 按钮面
+    inline thread_local juce::Colour shdw    { 0xffc23368 };   // 阴影（内层）
+    inline thread_local juce::Colour dark    { 0xff4a0d2a };   // 最外层深色
 
-    inline juce::Colour ink     { 0xff2b0815 };   // 正文墨色
-    inline juce::Colour sel     { 0xffec4d85 };   // 选中色（标题栏粉）
-    inline juce::Colour selInk  { 0xffffffff };
+    inline thread_local juce::Colour ink     { 0xff2b0815 };   // 正文墨色
+    inline thread_local juce::Colour sel     { 0xffec4d85 };   // 选中色（标题栏粉）
+    inline thread_local juce::Colour selInk  { 0xffffffff };
 
-    inline juce::Colour desktop  { 0xffc23368 };  // 桌面主色
-    inline juce::Colour desktop2 { 0xffa12654 };  // 桌面纹理色
+    inline thread_local juce::Colour desktop  { 0xffc23368 };  // 桌面主色
+    inline thread_local juce::Colour desktop2 { 0xffa12654 };  // 桌面纹理色
 
     // 模块内容画布底色（跟随主题，深色主题下也保持浅色以保证 ink 文字可读）
-    inline juce::Colour content  { 0xfffff8fc };
+    inline thread_local juce::Colour content  { 0xfffff8fc };
 
     // 按钮/小控件专用底色（深色主题下也保持浅色，保证按钮文字/图标可读）
-    inline juce::Colour btnFace  { 0xffffd6e7 };
+    inline thread_local juce::Colour btnFace  { 0xffffd6e7 };
 
     // ---- 调色板重构扩展槽位（S3：向后兼容，原 19 槽位语义不变）----
-    inline juce::Colour accent2     { 0xffec4d85 }; // 次强调色（和谐方式派生）
-    inline juce::Colour chartAnchor { 0xffec4d85 }; // 仪表主色锚点（Role::Chart；Starlight 蓝 / Matcha 绿 / Cyber Lilac 紫）
-    inline juce::Colour chartRamp[8] {             // 图表渐变 8 阶（OKLab 均匀）
+    inline thread_local juce::Colour accent2     { 0xffec4d85 }; // 次强调色（和谐方式派生）
+    inline thread_local juce::Colour chartAnchor { 0xffec4d85 }; // 仪表主色锚点（Role::Chart；Starlight 蓝 / Matcha 绿 / Cyber Lilac 紫）
+    inline thread_local juce::Colour chartRamp[8] {             // 图表渐变 8 阶（OKLab 均匀）
         juce::Colour(0xffffe9f2), juce::Colour(0xffffd6e7),
         juce::Colour(0xffffb6d1), juce::Colour(0xffff8fb5),
         juce::Colour(0xffff6fa0), juce::Colour(0xffec4d85),
         juce::Colour(0xffc23368), juce::Colour(0xff8a2048)
     };
-    inline juce::Colour danger { 0xffe0403c };     // 语义状态色（过载）
-    inline juce::Colour warn   { 0xffe0a028 };     // 语义状态色（临界）
-    inline juce::Colour ok     { 0xff3cae58 };     // 语义状态色（安全）
+    inline thread_local juce::Colour danger { 0xffe0403c };     // 语义状态色（过载）
+    inline thread_local juce::Colour warn   { 0xffe0a028 };     // 语义状态色（临界）
+    inline thread_local juce::Colour ok     { 0xff3cae58 };     // 语义状态色（安全）
 
     // ---- 图表渐变采样（调色板重构 A3/S4）----
     //   sampleChartRamp(t)：t∈[0,1] → 在 8 阶 chartRamp 上做 OKLab 空间插值。
@@ -121,7 +126,8 @@ namespace PinkXP
                                           juce::Rectangle<int> bounds,
                                           const juce::String& title,
                                           float fontHeight = 11.0f,
-                                          const ModuleType* module = nullptr);
+                                          const ModuleType* module = nullptr,
+                                          int captionRight = -1);
 
     // 标题栏下沿分割线的颜色（调用方在 drawPinkTitleBar 之后自己画 1~2px）。
     //   · 默认 = pinkXP 的深色硬线（dark）；

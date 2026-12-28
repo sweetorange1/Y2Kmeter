@@ -563,16 +563,8 @@ namespace
     constexpr double kPresetDuration    = 20.0;   // 秒
     constexpr double kSoftCutDuration   = 1.0;    // 秒（projectM 预设间视觉渐变过渡时长）
 
-    // 进程内当前已拥有 projectM handle 的 Milkdrop GLView 数。
-    // libprojectM 4 (Windows/GLEW) 依赖进程全局的函数指针表，
-    // 同一时刻跨多个 juce::OpenGLContext 共存会导致新挂的
-    // context 里 GLEW 未重新初始化——表现为 projectm_create 内部跳到
-    // 0x0 崩溃。因此运行时硬限 1 个实例（UI 层的"菜单置灰"
-    // 只是前置防御；即便布局反序列化或拖拽复制插入了第二个
-    // Milkdrop，此处的计数也会拒绝挂 projectM，换为兑底提示。
-    //
-    // 注：v2.3 GPU 改造后 projectM 由 Editor::newOpenGLContextCreated 创建，
-    //     该处有自己的 gEditorProjectMInstances 原子防护。此处只保留注释。
+    // Each editor or detached view owns its projectM handle. The API serialises
+    // creation and destruction and keeps GLEW loaded while any handle is live.
 
     // 用于 showPresetJumpDialog：enterModalState 是非阻塞的（立即返回），
     // 不能在其后直接 setVisible(true)。此类作为 ModalComponentManager::Callback
@@ -3513,36 +3505,16 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
       + juce::String(api.isAvailable() ? 1 : 0)
       + " hasFboAPI=" + juce::String(api.hasOpenglRenderFrameFbo() ? 1 : 0)
       + " loadErr=" + api.loadError());
-  api.resetGlewInitialization();
   if (!api.isAvailable()) {
     local_error_ = api.loadError();
     Y2K_LOG("[MilkdropGLView] projectM unavailable: " + local_error_);
     return;
   }
-#if defined(_WIN32)
-  if (!api.tryAcquireSingleInstanceSlot()) {
-    local_error_ = "Only 1 Milkdrop instance allowed (libprojectM limit).";
-    Y2K_LOG("[MilkdropGLView] single-instance slot busy");
-    return;
-  }
-#endif
-  if (!api.initGlew()) {
-#if defined(_WIN32)
-    api.releaseSingleInstanceSlot();
-#endif
-    local_error_ = api.loadError();
-    Y2K_LOG("[MilkdropGLView] glewInit failed: " + local_error_);
-    return;
-  }
-
   local_pm_handle_ = api.create();
   Y2K_LOG("[MilkdropGLView] projectm_create -> "
       + juce::String(local_pm_handle_ != nullptr ? "OK" : "NULL"));
   if (local_pm_handle_ == nullptr) {
-#if defined(_WIN32)
-    api.releaseSingleInstanceSlot();
-#endif
-    local_error_ = "projectm_create() returned NULL.";
+    local_error_ = !api.loadError().empty() ? api.loadError() : "projectm_create() returned NULL.";
     return;
   }
 
@@ -3638,10 +3610,6 @@ void MilkdropModule::GLView::openGLContextClosing() {
     auto& api = projectm_api::Api::instance();
     api.destroy(local_pm_handle_);
     local_pm_handle_ = nullptr;
-#if defined(_WIN32)
-    api.releaseSingleInstanceSlot();
-#endif
-    api.resetGlewInitialization();
   }
   local_render_ready_ = false;
 }

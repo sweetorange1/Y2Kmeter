@@ -39,6 +39,8 @@ Y2KmeterAudioProcessor::Y2KmeterAudioProcessor()
     ),
       analyserHub(std::make_unique<AnalyserHub>())
 {
+    if (wrapperType != wrapperType_Standalone && wrapperType != wrapperType_Undefined)
+        editorStyle = PinkXP::createInstanceStyle();
     gLiveProcessorInstances.fetch_add (1, std::memory_order_acq_rel);
     analyserHub->setStandalonePreviewMode (wrapperType == wrapperType_Standalone);
 
@@ -577,6 +579,7 @@ void Y2KmeterAudioProcessor::getSpectrumSnapshot(juce::Array<float>& dest)
 // ---- AudioProcessor 标准接口 ----
 juce::AudioProcessorEditor* Y2KmeterAudioProcessor::createEditor()
 {
+    const juce::UICallbackContext::Scope styleScope (editorStyle);
     return new Y2KmeterAudioProcessorEditor(*this);
 }
 bool Y2KmeterAudioProcessor::hasEditor() const { return true; }
@@ -605,6 +608,7 @@ void Y2KmeterAudioProcessor::changeProgramName(int, const juce::String&) {}
 
 void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
+    const juce::UICallbackContext::Scope styleScope (editorStyle);
     // P4：如果 Editor 在运行，debounce 合并中的 workspace 布局变更可能
     //   还没落到 savedLayoutXml。仅在 Message Thread 上同步 flush，避免 DAW
     //   后台保存线程并发遍历 UI 组件树导致竞争/崩溃。
@@ -851,6 +855,7 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    const juce::UICallbackContext::Scope styleScope (editorStyle);
     auto xml = juce::AudioProcessor::getXmlFromBinary(data, sizeInBytes);
     if (xml == nullptr) return;
 

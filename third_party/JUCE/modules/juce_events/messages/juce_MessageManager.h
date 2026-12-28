@@ -36,6 +36,47 @@ namespace juce
 {
 
 class MessageManagerLock;
+
+// [Y2Kmeter patch] Preserve the owning editor across host / GUI dispatch.
+// Queued work must not keep the processor alive. A nested callback may enter
+// another editor, so restore the previous binding on return.
+struct UICallbackContext : std::enable_shared_from_this<UICallbackContext>
+{
+    virtual ~UICallbackContext() = default;
+    virtual void enter() = 0;
+    virtual void leave() = 0;
+    using Ref = std::weak_ptr<UICallbackContext>;
+    static Ref capture() noexcept { return current != nullptr ? current->weak_from_this() : Ref{}; }
+
+    struct Scope
+    {
+        explicit Scope (const Ref& ref) noexcept : held (ref.lock()), previous (current)
+        {
+            if (held != nullptr && previous != held.get())
+            {
+                current = held.get();
+                current->enter();
+            }
+        }
+        ~Scope()
+        {
+            if (current != previous)
+            {
+                current->leave();
+                current = previous;
+                if (current != nullptr)
+                    current->enter();
+            }
+        }
+        Scope (const Scope&) = delete;
+        Scope& operator= (const Scope&) = delete;
+    private:
+        std::shared_ptr<UICallbackContext> held;
+        UICallbackContext* previous;
+    };
+private:
+    inline static thread_local UICallbackContext* current = nullptr;
+};
 class ThreadPoolJob;
 class ActionListener;
 class ActionBroadcaster;
@@ -120,7 +161,8 @@ public:
         struct AsyncCallInvoker final : public MessageBase
         {
             explicit AsyncCallInvoker (NonRef f) : fn (std::move (f)) {}
-            void messageCallback() override { fn(); }
+            void messageCallback() override { UICallbackContext::Scope scope (uiContext); fn(); }
+            UICallbackContext::Ref uiContext = UICallbackContext::capture();
             NonRef fn;
         };
 
