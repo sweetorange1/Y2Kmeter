@@ -323,80 +323,313 @@ namespace y2k::exclusive
             lab::makeColorVert(a.x,a.y,first),lab::makeColorVert(b.x,b.y,second),t.clip);
     }
 
+    struct RadarFanOptions
+    {
+        int   pointerStyle   = 0;     // 0=Needle, 1=Arrow, 2=Beacon, 3=Bracket, 4=Minimal
+        int   fillStyle      = 0;     // 0=Dual Layer, 1=Tri-Band, 2=Outline, 3=Ribbon
+        bool  showPeakArc    = true;  // outer peak-hold rim & perimeter degree ticks
+        float edgeWidth      = 1.6f;  // contour stroke weight
+        float smoothedAngle  = -1.0f; // optional smoothed centroid angle in [0, pi]; <0 uses instantaneous
+        float smoothedSpread = -1.0f; // optional smoothed angular spread in [0, pi*0.5]; <0 uses instantaneous
+        const float* peakHoldBins = nullptr; // optional peak-hold radii [0..1] indexed 0..peakHoldBinCount-1
+        int   peakHoldBinCount    = 0;
+    };
+
+    // Clean, neutral studio-grade polar dual-layer energy fan + stereo balance pointer.
+    // Respects the active module palette / 3-band colours and supports configurable
+    // layering (Dual Layer / Tri-Band / Outline / Ribbon), pointer styles (Needle /
+    // Arrow / Beacon / Bracket / Minimal), and an optional decaying peak-hold rim.
+    template <class Points>
+    inline void radarFan (std::vector<float>& v, Box box, Pt origin, float radius,
+                          const Points& points, const RadarFanOptions& opt)
+    {
+        if (radius <= 0.f || box.isEmpty()) return;
+        Trace t { v, box };
+        constexpr int maxBins = 73;
+        const int last = 2 * juce::jlimit (9, 36, int (radius * .14f));
+        struct Bin { float top = 0.f, power = 0.f, weight = 0.f; Ink ink; };
+        Bin fan[3][maxBins] {};
+        float sum = 0.f, moment = 0.f, radialMoment = 0.f;
+        int layers = 1;
+
+        for (const auto& p : points)
+        {
+            const float x = p.x - origin.x, y = juce::jmax (0.f, origin.y - p.y);
+            const float r = unit (std::hypot (x, y) / radius);
+            if (r < .001f) continue;
+            const float angle = std::atan2 (y, -x); // 0 = left, pi/2 = center, pi = right
+            const float pos = last * angle / pi;
+            const int layer = juce::jlimit (0, 2, p.layer);
+            layers = juce::jmax (layers, layer + 1);
+            for (int i = juce::jmax (0, int (pos) - 1); i <= juce::jmin (last, int (pos) + 2); ++i)
+            {
+                const float delta = pos - i;
+                const float weight = unit (1.f - delta * delta * .26f);
+                auto& bin = fan[layer][i];
+                bin.power += r * r * weight;
+                bin.weight += weight;
+                if (r * weight > bin.top) { bin.top = r * weight; bin.ink = p.col; }
+            }
+            const float w = r * r;
+            moment += angle * w;
+            radialMoment += r * w;
+            sum += w;
+        }
+
+        const bool guides = ! PinkXP::shouldHideModuleGuides();
+        const bool greenScreen = PinkXP::isGreenScreenBackdrop();
+        const auto ink = PinkXP::readableInkOn (PinkXP::content);
+        const auto pri = pigment (lab::primaryAccent(), 3.0f);
+        const auto sec = pigment (lab::secondaryAccent (true), 2.8f);
+        const float edgeW = juce::jlimit (.95f, 3.2f, opt.edgeWidth);
+
+        // Optional perimeter degree ticks when peak-hold rim mode is enabled.
+        if (opt.showPeakArc && guides && radius >= 24.f)
+        {
+            for (int deg = -75; deg <= 75; deg += 15)
+            {
+                const bool major = (deg % 30 == 0);
+                const float a = pi * 0.5f + (float) deg * (pi / 180.f);
+                const Pt ray (-std::cos (a), -std::sin (a));
+                const float len = major ? 5.0f : 2.6f;
+                t.line (origin + ray * (radius - len), origin + ray * (radius + 0.5f),
+                        major ? 1.25f : 0.8f, ink.withAlpha (major ? .44f : .22f));
+            }
+        }
+
+        // Render polar energy fan according to chosen fillStyle (0=Dual, 1=Tri-Band, 2=Outline, 3=Ribbon).
+        const int fillMode = juce::jlimit (0, 3, opt.fillStyle);
+        for (int layer = 0; layer < layers; ++layer)
+        {
+            Pt prev = origin, prevBody = origin;
+            Ink previous;
+            for (int i = 0; i <= last; ++i)
+            {
+                const auto& bin = fan[layer][i];
+                const float angle = pi * (float) i / (float) last;
+                const Pt ray (-std::cos (angle), -std::sin (angle));
+                const float rms = std::sqrt (bin.power / juce::jmax (.0001f, bin.weight));
+                const float bodyR = juce::jmin (bin.top, rms);
+                const auto peak = origin + ray * (radius * bin.top);
+                const auto body = origin + ray * (radius * bodyR);
+                const auto col = bin.top > .001f ? pigment (bin.ink, 2.8f) : Ink();
+
+                if (i > 0 && (bin.top > .001f || ! previous.isTransparent()))
+                {
+                    auto start = previous.isTransparent() ? col : previous;
+                    auto end   = col.isTransparent() ? start : col;
+                    const auto hiCol = end.interpolatedWith (juce::Colours::white, 0.35f);
+
+                    if (fillMode == 0 || fillMode == 1)
+                    {
+                        // Dual Layer / Tri-Band: translucent peak cone + richer sustained RMS inner fan.
+                        const float peakA = (layers > 1) ? .14f : .22f;
+                        const float bodyA = (layers > 1) ? .21f : .27f;
+                        stereoWedge (t, origin, prev, peak, end.withAlpha (.02f), start.withAlpha (peakA), end.withAlpha (peakA));
+                        stereoWedge (t, origin, prevBody, body, end.withAlpha (.04f), start.withAlpha (bodyA), end.withAlpha (bodyA));
+                        if (! greenScreen)
+                            t.line (prev, peak, edgeW * 1.9f, end.withAlpha (.16f));
+                        t.line (prev, peak, edgeW * (fillMode == 1 ? 1.08f : 1.0f), end.withAlpha (.94f));
+                        t.line (prevBody, body, juce::jmax (.9f, edgeW * .64f), hiCol.withAlpha (.76f));
+                    }
+                    else if (fillMode == 2)
+                    {
+                        // Outline: surgical vector contour with whisper tint and radial energy ticks.
+                        stereoWedge (t, origin, prev, peak, end.withAlpha (.005f), start.withAlpha (.045f), end.withAlpha (.045f));
+                        if (! greenScreen)
+                            t.line (prev, peak, edgeW * 2.1f, end.withAlpha (.18f));
+                        t.line (prev, peak, edgeW * 1.15f, end.withAlpha (.96f));
+                        t.line (prevBody, body, juce::jmax (.85f, edgeW * .58f), start.withAlpha (.64f));
+                        if ((i % 4) == 0 && bin.top > bodyR + .02f)
+                            t.line (body, peak, .85f, end.withAlpha (.42f));
+                    }
+                    else
+                    {
+                        // Ribbon: suspended energy band between RMS floor and Peak crest.
+                        const auto loS = start.withAlpha (.14f), loE = end.withAlpha (.14f);
+                        const auto hiS = start.withAlpha (.42f), hiE = end.withAlpha (.42f);
+                        lab::appendClippedTri (t.v, lab::makeColorVert (prevBody.x, prevBody.y, loS),
+                                               lab::makeColorVert (prev.x, prev.y, hiS),
+                                               lab::makeColorVert (peak.x, peak.y, hiE), t.clip);
+                        lab::appendClippedTri (t.v, lab::makeColorVert (prevBody.x, prevBody.y, loS),
+                                               lab::makeColorVert (peak.x, peak.y, hiE),
+                                               lab::makeColorVert (body.x, body.y, loE), t.clip);
+                        if (! greenScreen)
+                            t.line (prev, peak, edgeW * 2.0f, end.withAlpha (.20f));
+                        t.line (prev, peak, edgeW * 1.15f, hiCol.withAlpha (.95f));
+                        t.line (prevBody, body, juce::jmax (.95f, edgeW * .66f), start.withAlpha (.78f));
+                    }
+                }
+                prev = peak;
+                prevBody = body;
+                previous = col;
+            }
+        }
+
+        // Optional decaying peak-hold outer rim contour.
+        if (opt.showPeakArc && opt.peakHoldBins != nullptr && opt.peakHoldBinCount >= 3)
+        {
+            const int pLast = opt.peakHoldBinCount - 1;
+            const auto rimCol = pri.interpolatedWith (ink, 0.35f);
+            Pt prevHold = origin;
+            bool hasPrev = false;
+            for (int i = 0; i <= pLast; ++i)
+            {
+                const float hr = unit (opt.peakHoldBins[i]);
+                const float angle = pi * (float) i / (float) pLast;
+                const Pt ray (-std::cos (angle), -std::sin (angle));
+                const auto cur = origin + ray * (radius * hr);
+                if (hasPrev && hr > .012f)
+                {
+                    if (! greenScreen)
+                        t.line (prevHold, cur, 2.7f, rimCol.withAlpha (.18f));
+                    t.line (prevHold, cur, 1.3f, rimCol.withAlpha (.78f));
+                }
+                prevHold = cur;
+                hasPrev = (hr > .012f);
+            }
+        }
+
+        // Energy-weighted stereo balance pointer (5 distinct studio styles).
+        if (sum > .0001f && guides && radius > 22.f)
+        {
+            const float instAngle = moment / sum;
+            const float angle = (opt.smoothedAngle >= 0.f) ? juce::jlimit (0.f, pi, opt.smoothedAngle) : instAngle;
+            const float meanR = juce::jlimit (0.18f, 0.88f, radialMoment / sum);
+            float spread = opt.smoothedSpread;
+            if (spread < 0.f)
+            {
+                float var = 0.f;
+                for (const auto& p : points)
+                {
+                    const float x = p.x - origin.x, y = juce::jmax (0.f, origin.y - p.y);
+                    const float r = unit (std::hypot (x, y) / radius);
+                    if (r < .001f) continue;
+                    const float d = std::atan2 (y, -x) - instAngle;
+                    var += d * d * r * r;
+                }
+                spread = std::sqrt (var / juce::jmax (.0001f, sum));
+            }
+            spread = juce::jlimit (0.11f, pi * 0.44f, spread);
+
+            const Pt ray (-std::cos (angle), -std::sin (angle));
+            const Pt perp (std::sin (angle), -std::cos (angle)); // perpendicular to ray
+            const float sz = juce::jlimit (3.2f, 8.5f, radius * .062f);
+            const int ptr = juce::jlimit (0, 4, opt.pointerStyle);
+
+            switch (ptr)
+            {
+                case 0: // Needle: full tapered studio pointer + origin hub + bright tip pip
+                {
+                    const Pt tip = origin + ray * (radius * .94f);
+                    const Pt bL  = origin + perp * 2.1f;
+                    const Pt bR  = origin - perp * 2.1f;
+                    const Pt tL  = tip + perp * 0.55f;
+                    const Pt tR  = tip - perp * 0.55f;
+                    if (! greenScreen)
+                        t.line (origin, tip, 3.4f, pri.withAlpha (.22f));
+                    lab::appendClippedTri (t.v, lab::makeColorVert (bL.x, bL.y, ink.withAlpha (.86f)),
+                                           lab::makeColorVert (bR.x, bR.y, ink.withAlpha (.86f)),
+                                           lab::makeColorVert (tR.x, tR.y, ink.withAlpha (.95f)), t.clip);
+                    lab::appendClippedTri (t.v, lab::makeColorVert (bL.x, bL.y, ink.withAlpha (.86f)),
+                                           lab::makeColorVert (tR.x, tR.y, ink.withAlpha (.95f)),
+                                           lab::makeColorVert (tL.x, tL.y, ink.withAlpha (.95f)), t.clip);
+                    t.line (origin + ray * (radius * .12f), tip, 1.0f, pri.withAlpha (.82f));
+                    t.dot (tip, juce::jmax (1.9f, sz * .34f), pri);
+                    t.dot (origin, juce::jmax (3.0f, sz * .62f), ink);
+                    t.dot (origin, juce::jmax (1.3f, sz * .28f), PinkXP::content);
+                    break;
+                }
+                case 1: // Arrow: crisp floating perimeter chevron pointing inward + subtle sight line
+                {
+                    const Pt tip   = origin + ray * (radius * .80f);
+                    const Pt notch = origin + ray * (radius * .93f);
+                    const Pt wingL = origin + ray * (radius * .99f) + perp * (sz * 1.15f);
+                    const Pt wingR = origin + ray * (radius * .99f) - perp * (sz * 1.15f);
+                    t.line (origin + ray * (radius * .14f), tip, .9f, ink.withAlpha (.30f));
+                    lab::appendClippedTri (t.v, lab::makeColorVert (tip.x, tip.y, ink),
+                                           lab::makeColorVert (wingL.x, wingL.y, ink),
+                                           lab::makeColorVert (notch.x, notch.y, ink), t.clip);
+                    lab::appendClippedTri (t.v, lab::makeColorVert (tip.x, tip.y, ink),
+                                           lab::makeColorVert (notch.x, notch.y, ink),
+                                           lab::makeColorVert (wingR.x, wingR.y, ink), t.clip);
+                    const Pt iTip = origin + ray * (radius * .84f);
+                    const Pt iWL  = origin + ray * (radius * .96f) + perp * (sz * .65f);
+                    const Pt iWR  = origin + ray * (radius * .96f) - perp * (sz * .65f);
+                    lab::appendClippedTri (t.v, lab::makeColorVert (iTip.x, iTip.y, pri),
+                                           lab::makeColorVert (iWL.x, iWL.y, pri),
+                                           lab::makeColorVert (iWR.x, iWR.y, pri), t.clip);
+                    break;
+                }
+                case 2: // Beacon: polar centroid reticle target sitting at (angle, meanR)
+                {
+                    const Pt pos = origin + ray * (radius * meanR);
+                    const Pt rim = origin + ray * (radius * .98f);
+                    t.line (origin, rim, .85f, ink.withAlpha (.26f));
+                    if (! greenScreen)
+                        lab::appendClippedDisc (t.v, pos.x, pos.y, sz * 1.65f, pri.withAlpha (.20f), t.clip, 18);
+                    lab::appendClippedCircleOutline (t.v, pos.x, pos.y, sz * 1.05f, 1.5f, ink.withAlpha (.92f), t.clip, 20);
+                    lab::appendClippedCircleOutline (t.v, pos.x, pos.y, sz * 0.62f, 1.1f, pri.withAlpha (.92f), t.clip, 16);
+                    for (float s : { -1.f, 1.f })
+                    {
+                        t.line (pos + ray * (s * sz * 1.15f),  pos + ray * (s * sz * 1.75f),  1.3f, ink);
+                        t.line (pos + perp * (s * sz * 1.15f), pos + perp * (s * sz * 1.75f), 1.3f, ink);
+                    }
+                    t.dot (pos, juce::jmax (1.8f, sz * .30f), sec);
+                    t.dot (rim, 2.0f, ink.withAlpha (.75f));
+                    break;
+                }
+                case 3: // Bracket: curved perimeter spread bracket + center diamond pip
+                {
+                    const float a0 = juce::jlimit (0.03f, pi - 0.03f, angle - spread);
+                    const float a1 = juce::jlimit (0.03f, pi - 0.03f, angle + spread);
+                    // Convert stereo angle (0=left, pi/2=top, pi=right) to screen ring angle (-pi=left, -pi/2=top, 0=right)
+                    const float sa0 = -pi + a0;
+                    const float sa1 = -pi + a1;
+                    if (sa1 > sa0 + 0.02f)
+                    {
+                        if (! greenScreen)
+                            lab::appendClippedRingArc (t.v, origin.x, origin.y, radius * .935f, radius * 1.015f,
+                                                       sa0, sa1, 20, pri.withAlpha (.18f), pri.withAlpha (.26f), t.clip);
+                        lab::appendClippedRingArc (t.v, origin.x, origin.y, radius * .960f, radius * .995f,
+                                                   sa0, sa1, 20, ink.withAlpha (.88f), pri.withAlpha (.92f), t.clip);
+                        for (float endA : { a0, a1 })
+                        {
+                            const Pt er (-std::cos (endA), -std::sin (endA));
+                            t.line (origin + er * (radius * .88f), origin + er * (radius * 1.02f), 1.8f, ink);
+                        }
+                    }
+                    t.line (origin, origin + ray * (radius * .94f), .9f, ink.withAlpha (.34f));
+                    const Pt midP = origin + ray * (radius * .975f);
+                    const float d = juce::jmax (2.8f, sz * .55f);
+                    lab::appendClippedTri (t.v, lab::makeColorVert ((midP + ray * d).x, (midP + ray * d).y, pri),
+                                           lab::makeColorVert ((midP + perp * d).x, (midP + perp * d).y, pri),
+                                           lab::makeColorVert ((midP - ray * d).x, (midP - ray * d).y, pri), t.clip);
+                    lab::appendClippedTri (t.v, lab::makeColorVert ((midP + ray * d).x, (midP + ray * d).y, pri),
+                                           lab::makeColorVert ((midP - ray * d).x, (midP - ray * d).y, pri),
+                                           lab::makeColorVert ((midP - perp * d).x, (midP - perp * d).y, pri), t.clip);
+                    break;
+                }
+                default: // 4 = Minimal: surgical perimeter notch tick + micro pip
+                {
+                    t.line (origin + ray * (radius * .78f), origin + ray * (radius * .90f), .85f, ink.withAlpha (.24f));
+                    t.line (origin + ray * (radius * .90f), origin + ray * (radius * 1.03f), 2.1f, ink);
+                    t.dot (origin + ray * (radius * .965f), 2.3f, pri);
+                    break;
+                }
+            }
+        }
+    }
+
     // Soft, overlapping angular bins retain narrow sources (especially mono).
     // Low/mid/high keep independent ink and radii; an isolated transient can
     // light the outer rim without moving the centre of energy across the fan.
     template <class Points>
     inline void field (std::vector<float>& v, Box box, Pt origin, float radius, const Points& points, float dotSize)
     {
-        if (radius <= 0.f || box.isEmpty() || points.empty()) return;
-        Trace t{v,box};
-        constexpr int maxBins = 73;
-        const int last = 2 * juce::jlimit(9,36,int(radius*.14f));
-        struct Bin { float top=0, power=0, weight=0; Ink ink; };
-        Bin fan[3][maxBins]{};
-        float sum=0, moment=0;
-        int layers=1;
-        for (const auto& p : points)
-        {
-            const float x=p.x-origin.x, y=juce::jmax(0.f,origin.y-p.y);
-            const float r=unit(std::hypot(x,y)/radius);
-            if (r<.001f) continue;
-            const float angle=std::atan2(y,-x);
-            const float pos=last*angle/pi;
-            const int layer=juce::jlimit(0,2,p.layer);
-            layers=juce::jmax(layers,layer+1);
-            for (int i=juce::jmax(0,int(pos)-1); i<=juce::jmin(last,int(pos)+2); ++i)
-            {
-                const float delta=pos-i;
-                const float weight=unit(1.f-delta*delta*.26f);
-                auto& bin=fan[layer][i];
-                bin.power+=r*r*weight;
-                bin.weight+=weight;
-                if (r*weight>bin.top) { bin.top=r*weight; bin.ink=p.col; }
-            }
-            moment+=angle*r*r;
-            sum+=r*r;
-        }
-        for (int layer=0; layer<layers; ++layer)
-        {
-            Pt prev=origin, prevBody=origin;
-            Ink previous;
-            for (int i=0; i<=last; ++i)
-            {
-                const auto& bin=fan[layer][i];
-                const float angle=pi*i/last;
-                const Pt ray(-std::cos(angle),-std::sin(angle));
-                const float rms=std::sqrt(bin.power/juce::jmax(.0001f,bin.weight));
-                const auto peak=origin+ray*(radius*bin.top);
-                const auto body=origin+ray*(radius*juce::jmin(bin.top,rms));
-                const auto col=bin.top>.001f ? pigment(bin.ink) : Ink();
-                if (i && (bin.top>.001f || !previous.isTransparent()))
-                {
-                    auto start=previous.isTransparent()?col:previous;
-                    auto end=col.isTransparent()?start:col;
-                    // A sudden wide transient can fill the entire fan. Keep
-                    // the exact peak edge, but let sustained power carry the
-                    // brighter fill so a short attack cannot flash the panel.
-                    const float power = layers > 1 ? .135f : .22f;
-                    stereoWedge (t,origin,prev,peak,end.withAlpha (.015f),start.withAlpha (power),end.withAlpha (power));
-                    stereoWedge (t,origin,prevBody,body,end.withAlpha (.03f),start.withAlpha (.22f),end.withAlpha (.22f));
-                    stereoEdge(t,prev,peak,end,juce::jlimit(.9f,2.7f,dotSize*.75f));
-                    t.line(prevBody,body,1.f,start.withAlpha(.73f));
-                }
-                prev=peak; prevBody=body; previous=col;
-            }
-        }
-        if (sum>.0001f && ! PinkXP::shouldHideModuleGuides() && radius>26)
-        {
-            const float angle=moment/sum;
-            const Pt ray(-std::cos(angle),-std::sin(angle));
-            const auto ink=PinkXP::readableInkOn(PinkXP::content);
-            const auto p=origin+ray*(radius*.91f);
-            t.line(origin,p,1.1f,ink.withAlpha(.5f));
-            const float size=juce::jlimit(2.f,5.5f,radius*.038f);
-            t.joint(p,size,ink,(t.skin==11 && radius<118)?1:0);
-        }
+        RadarFanOptions opt;
+        opt.edgeWidth = juce::jlimit (.9f, 2.7f, dotSize * .75f);
+        radarFan (v, box, origin, radius, points, opt);
     }
 
     template <class Samples>

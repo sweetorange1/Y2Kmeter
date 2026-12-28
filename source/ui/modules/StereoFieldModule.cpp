@@ -52,9 +52,37 @@ StereoFieldModule::StereoFieldModule (AnalyserHub& h)
     {
         // 点颜色与视觉风格跟随主题/皮肤 → 清空残影、重建 GL 快照并重绘（静音态也立即刷新）
         invalidateTrail();
+        if (isThemeExclusive())
+        {
+            collectPolarPoints (polarPtsScratch_);
+            exclusiveAnim_.refreshColours (polarPtsScratch_);
+        }
         buildGlSnapshot();
         repaint();
     });
+}
+
+void StereoFieldModule::themeExclusiveChanged()
+{
+    invalidateTrail();
+    if (isBandActive())
+    {
+        splitter.setCrossover (crossLowHz, crossHighHz);
+        refreshBandSplit();
+    }
+    if (isThemeExclusive())
+    {
+        collectPolarPoints (polarPtsScratch_);
+        exclusiveAnim_.advance (0.0f, snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
+                                juce::jmin (snapshotL.size(), snapshotR.size()),
+                                autoGainFactor, polarPtsScratch_, fadeSpeed);
+    }
+    else if (dotShape == 2)
+    {
+        updateRadarFanPeaks (0.0f);
+    }
+    GlDirectModuleBase::themeExclusiveChanged();
+    repaint();
 }
 
 StereoFieldModule::~StereoFieldModule()
@@ -79,8 +107,11 @@ juce::ValueTree StereoFieldModule::saveModuleSpecificState() const
     s.setProperty ("fadeSpeed",    (double) fadeSpeed, nullptr);
     s.setProperty ("autoGain",     autoGain, nullptr);
     s.setProperty ("manualGainDb", (double) manualGainDb, nullptr);
-    s.setProperty ("dotShape",     dotShape, nullptr);
-    s.setProperty ("showRings",    showRings, nullptr);
+    s.setProperty ("dotShape",        dotShape, nullptr);
+    s.setProperty ("fanFillStyle",    fanFillStyle, nullptr);
+    s.setProperty ("fanPointerStyle", fanPointerStyle, nullptr);
+    s.setProperty ("fanPeakArc",      fanPeakArc, nullptr);
+    s.setProperty ("showRings",       showRings, nullptr);
     s.setProperty ("showLabels",   showLabels, nullptr);
     y2k::palette::savePaletteId (s, "scatterPaletteId", scatterColor);
     s.setProperty ("gradientColour", scatterColor != y2k::palette::PaletteId::theme && ! bandColour, nullptr);
@@ -100,8 +131,11 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
     if (state.hasProperty ("fadeSpeed"))    fadeSpeed    = juce::jlimit (0.2f, 4.0f, (float) (double) state.getProperty ("fadeSpeed"));
     if (state.hasProperty ("autoGain"))     autoGain     = (bool) state.getProperty ("autoGain");
     if (state.hasProperty ("manualGainDb")) manualGainDb = juce::jlimit (-12.0f, 18.0f, (float) (double) state.getProperty ("manualGainDb"));
-    if (state.hasProperty ("dotShape"))     dotShape     = juce::jlimit (0, 1, (int) state.getProperty ("dotShape"));
-    if (state.hasProperty ("showRings"))    showRings    = (bool) state.getProperty ("showRings");
+    if (state.hasProperty ("dotShape"))        dotShape        = juce::jlimit (0, 2, (int) state.getProperty ("dotShape"));
+    fanFillStyle    = state.hasProperty ("fanFillStyle")    ? juce::jlimit (0, 3, (int) state.getProperty ("fanFillStyle"))    : 0;
+    fanPointerStyle = state.hasProperty ("fanPointerStyle") ? juce::jlimit (0, 4, (int) state.getProperty ("fanPointerStyle")) : 0;
+    fanPeakArc      = state.hasProperty ("fanPeakArc")      ? (bool) state.getProperty ("fanPeakArc") : true;
+    if (state.hasProperty ("showRings"))       showRings       = (bool) state.getProperty ("showRings");
     if (state.hasProperty ("showLabels"))   showLabels   = (bool) state.getProperty ("showLabels");
 
     bandColour    = false;
@@ -146,6 +180,19 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
     splitter.setCrossover (crossLowHz, crossHighHz);
     if (isBandActive())
         refreshBandSplit();
+    fanPeakBins_.fill (0.0f);
+    fanHasAngle_ = false;
+    if (isThemeExclusive())
+    {
+        collectPolarPoints (polarPtsScratch_);
+        exclusiveAnim_.advance (0.0f, snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
+                                juce::jmin (snapshotL.size(), snapshotR.size()),
+                                autoGainFactor, polarPtsScratch_, fadeSpeed);
+    }
+    else if (dotShape == 2)
+    {
+        updateRadarFanPeaks (0.0f);
+    }
     trailNeedsClear = true;
 
     invalidateTrail();
@@ -156,10 +203,21 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
 
 void StereoFieldModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
-    out.push_back (ParamDef::choice ("dotShape", "Dot style",
-        { "Square", "Glow" },
-        "Square: crisp Y2K pixel dots. Glow: soft luminous halo around each radar point.")
+    out.push_back (ParamDef::choice ("dotShape", "Display style",
+        { "Square", "Glow", "Radar Fan" },
+        "Square: crisp pixel dots. Glow: soft luminous halo. Radar Fan: dual-layer polar energy fan with stereo balance pointer.")
         .in ("Dots"));
+    out.push_back (ParamDef::choice ("fanFillStyle", "Fan style",
+        { "Dual Layer", "Tri-Band", "Outline", "Ribbon" },
+        "Radar Fan layering: Dual Layer (peak + RMS body), Tri-Band (Low/Mid/High fans), Outline (contour only), or Ribbon (RMS-to-peak band).")
+        .in ("Dots").when ([this] { return ! isThemeExclusive() && dotShape == 2; }));
+    out.push_back (ParamDef::choice ("fanPointerStyle", "Balance pointer",
+        { "Needle", "Arrow", "Beacon", "Bracket", "Minimal" },
+        "Visual style for the energy-weighted stereo balance pointer in Radar Fan mode.")
+        .in ("Dots").when ([this] { return ! isThemeExclusive() && dotShape == 2; }));
+    out.push_back (ParamDef::toggle ("fanPeakArc", "Peak hold rim",
+        "Show the decaying outer peak-hold contour and perimeter degree ticks in Radar Fan mode.")
+        .in ("Dots").when ([this] { return ! isThemeExclusive() && dotShape == 2; }));
     out.push_back (ParamDef::slider ("dotSize", "Dot size", 1.0, 6.0, 1.0, " px",
         "Side length of each dot.").in ("Dots"));
     out.push_back (ParamDef::slider ("fadeSpeed", "Fade speed", 0.2, 4.0, 0.1, "x",
@@ -208,8 +266,11 @@ void StereoFieldModule::buildParamDefs (std::vector<ParamDef>& out) const
 
 double StereoFieldModule::getParamValue (const juce::String& id) const
 {
-    if (id == "dotShape")       return (double) dotShape;
-    if (id == "dotSize")        return (double) dotSize;
+    if (id == "dotShape")        return (double) dotShape;
+    if (id == "fanFillStyle")    return (double) fanFillStyle;
+    if (id == "fanPointerStyle") return (double) fanPointerStyle;
+    if (id == "fanPeakArc")      return fanPeakArc ? 1.0 : 0.0;
+    if (id == "dotSize")         return (double) dotSize;
     if (id == "fadeSpeed")      return (double) fadeSpeed;
     if (id == "autoGain")       return autoGain ? 1.0 : 0.0;
     if (id == "manualGainDb")   return (double) manualGainDb;
@@ -228,8 +289,34 @@ double StereoFieldModule::getParamValue (const juce::String& id) const
 
 void StereoFieldModule::setParamValue (const juce::String& id, double v)
 {
-    if      (id == "dotShape")   { dotShape = juce::jlimit (0, 1, juce::roundToInt (v)); invalidateTrail(); buildGlSnapshot(); }
-    else if (id == "dotSize")    dotSize    = juce::jlimit (1.0f, 6.0f, (float) v);
+    if      (id == "dotShape")
+    {
+        dotShape = juce::jlimit (0, 2, juce::roundToInt (v));
+        if (isBandActive()) { splitter.setCrossover (crossLowHz, crossHighHz); refreshBandSplit(); }
+        if (dotShape == 2) updateRadarFanPeaks (0.0f);
+        invalidateTrail();
+        buildGlSnapshot();
+    }
+    else if (id == "fanFillStyle")
+    {
+        fanFillStyle = juce::jlimit (0, 3, juce::roundToInt (v));
+        if (isBandActive()) { splitter.setCrossover (crossLowHz, crossHighHz); refreshBandSplit(); }
+        if (! isThemeExclusive() && dotShape == 2) updateRadarFanPeaks (0.0f);
+        buildGlSnapshot();
+    }
+    else if (id == "fanPointerStyle")
+    {
+        fanPointerStyle = juce::jlimit (0, 4, juce::roundToInt (v));
+        buildGlSnapshot();
+    }
+    else if (id == "fanPeakArc")
+    {
+        fanPeakArc = (v >= 0.5);
+        if (! fanPeakArc) fanPeakBins_.fill (0.0f);
+        else if (! isThemeExclusive() && dotShape == 2) updateRadarFanPeaks (0.0f);
+        buildGlSnapshot();
+    }
+    else if (id == "dotSize")    { dotSize   = juce::jlimit (1.0f, 6.0f, (float) v); buildGlSnapshot(); }
     else if (id == "fadeSpeed")  fadeSpeed  = juce::jlimit (0.2f, 4.0f, (float) v);
     else if (id == "autoGain")
     {
@@ -302,7 +389,7 @@ void StereoFieldModule::setParamValue (const juce::String& id, double v)
     else if (id == "crossLow")   { crossLowHz  = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (isBandActive()) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
     else if (id == "crossHigh")  { crossHighHz = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (isBandActive()) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
     else if (id == "showRings")  { showRings  = (v >= 0.5); buildGlSnapshot(); }
-    else if (id == "showLabels") { showLabels = (v >= 0.5); }
+    else if (id == "showLabels") { showLabels = (v >= 0.5); buildGlSnapshot(); }
     else return;
     repaint();
 }
@@ -401,6 +488,126 @@ void StereoFieldModule::collectPoints (const juce::Rectangle<int>& plot, std::ve
     }
 }
 
+void StereoFieldModule::collectPolarPoints (std::vector<y2k::exclusive::stereofield::PolarPoint>& out) const
+{
+    out.clear();
+    const int N = juce::jmin (snapshotL.size(), snapshotR.size());
+    if (N <= 1)
+        return;
+
+    constexpr int kMaxPoints = 512;
+    const int stride = juce::jmax (1, N / kMaxPoints);
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    const auto baseCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f).withAlpha (0.92f);
+    const bool useBand = isBandActive() && (int) lowL.size() == N;
+    const bool useRadialGradient = (! useBand) && usesPerPointColour();
+
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> radialLut;
+    if (useRadialGradient)
+        y2k::palette::buildRadialScatterLut (scatterColor, radialLut, 0.92f);
+
+    auto pushPolar = [&] (const float* srcL, const float* srcR, juce::Colour col, int layer, bool radialTint)
+    {
+        for (int i = 0; i < N; i += stride)
+        {
+            const float rawL = srcL[i];
+            const float rawR = srcR[i];
+            if (! std::isfinite (rawL) || ! std::isfinite (rawR)) continue;
+
+            const float l = std::abs (rawL);
+            const float r = std::abs (rawR);
+            const float sum = l + r;
+            if (sum < 1.0e-4f) continue;
+
+            const float bal = juce::jlimit (-1.0f, 1.0f, (r - l) / sum);
+            const float rad = juce::jlimit (0.0f, 1.0f, juce::jmax (l, r) * autoGainFactor);
+            juce::Colour dotC = col;
+            if (radialTint)
+                dotC = y2k::palette::sampleRadialScatterLut (radialLut, rad);
+            out.push_back ({ bal, rad, dotC, layer });
+        }
+    };
+
+    if (useBand)
+    {
+        out.reserve ((size_t) (3 * (N / stride + 1)));
+        pushPolar (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  0.92f), 0, false);
+        pushPolar (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  0.92f), 1, false);
+        pushPolar (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 0.92f), 2, false);
+    }
+    else
+    {
+        out.reserve ((size_t) (N / stride + 1));
+        pushPolar (snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(), baseCol, 0, useRadialGradient);
+    }
+}
+
+void StereoFieldModule::updateRadarFanPeaks (float dtSec)
+{
+    constexpr int kBins = 73;
+    constexpr float kPi = juce::MathConstants<float>::pi;
+    const float dt = juce::jlimit (0.0f, 0.10f, dtSec);
+    const float decay = (dt > 0.0f) ? std::exp (-dt * (1.25f * juce::jmax (0.2f, fadeSpeed))) : 1.0f;
+
+    for (auto& b : fanPeakBins_)
+        b *= decay;
+
+    const int N = juce::jmin (snapshotL.size(), snapshotR.size());
+    if (N <= 1)
+        return;
+
+    const int stride = juce::jmax (1, N / 512);
+    float sum = 0.0f, moment = 0.0f;
+    for (int i = 0; i < N; i += stride)
+    {
+        const float rawL = snapshotL[i];
+        const float rawR = snapshotR[i];
+        if (! std::isfinite (rawL) || ! std::isfinite (rawR)) continue;
+        const float l = std::abs (rawL), r = std::abs (rawR);
+        const float s = l + r;
+        if (s < 1.0e-4f) continue;
+
+        const float bal = juce::jlimit (-1.0f, 1.0f, (r - l) / s);
+        const float rad = juce::jlimit (0.0f, 1.0f, juce::jmax (l, r) * autoGainFactor);
+        const float angle = (bal * 0.5f + 0.5f) * kPi; // 0 = left, pi/2 = center, pi = right
+        const float pos = (float) (kBins - 1) * (angle / kPi);
+        const int i0 = juce::jmax (0, (int) pos - 1);
+        const int i1 = juce::jmin (kBins - 1, (int) pos + 2);
+        for (int b = i0; b <= i1; ++b)
+        {
+            const float d = pos - (float) b;
+            const float w = juce::jlimit (0.0f, 1.0f, 1.0f - d * d * 0.26f);
+            fanPeakBins_[(size_t) b] = juce::jmax (fanPeakBins_[(size_t) b], rad * w);
+        }
+        const float w2 = rad * rad;
+        moment += angle * w2;
+        sum    += w2;
+    }
+
+    if (sum > 1.0e-4f)
+    {
+        const float instAngle = moment / sum;
+        float var = 0.0f;
+        for (int i = 0; i < N; i += stride)
+        {
+            const float rawL = snapshotL[i], rawR = snapshotR[i];
+            if (! std::isfinite (rawL) || ! std::isfinite (rawR)) continue;
+            const float l = std::abs (rawL), r = std::abs (rawR);
+            const float s = l + r;
+            if (s < 1.0e-4f) continue;
+            const float bal = juce::jlimit (-1.0f, 1.0f, (r - l) / s);
+            const float rad = juce::jlimit (0.0f, 1.0f, juce::jmax (l, r) * autoGainFactor);
+            const float d = (bal * 0.5f + 0.5f) * kPi - instAngle;
+            var += d * d * rad * rad;
+        }
+        const float instSpread = juce::jlimit (0.11f, kPi * 0.44f, std::sqrt (var / sum));
+        const float alpha = (! fanHasAngle_ || dt <= 0.0f) ? 1.0f : (1.0f - std::exp (-dt / 0.065f));
+        fanSmoothedAngle_  += (instAngle  - fanSmoothedAngle_)  * alpha;
+        fanSmoothedSpread_ += (instSpread - fanSmoothedSpread_) * alpha;
+        fanHasAngle_ = true;
+    }
+}
+
 // ----------------------------------------------------------
 // onFrame：Hub 分发器回调
 // ----------------------------------------------------------
@@ -441,6 +648,17 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         autoGainFactor = zoom.advance (autoGainFactor, framePeak, kAutoGainTarget, frame.dtSec);
     const bool overlayDirty = hoverActive || (std::abs (autoGainFactor - prevAutoGain) > 1.0e-4f);
 
+    if (isThemeExclusive())
+    {
+        collectPolarPoints (polarPtsScratch_);
+        exclusiveAnim_.advance (frame.dtSec, snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
+                                n, autoGainFactor, polarPtsScratch_, fadeSpeed);
+    }
+    else if (dotShape == 2)
+    {
+        updateRadarFanPeaks (frame.dtSec);
+    }
+
     // v2.9.5：GPU trail 累积 —— 衰减在 GPU 每帧执行（decay 按累计 dt 换算，
     //   残影时长与帧率无关）；点云每帧画进 trail FBO（GPU 光栅化，不再需要
     //   旧版"隔帧 + CPU 全图 multiplyAlpha"）。
@@ -475,8 +693,8 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
     auto plot = canvas.reduced (6);
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8) return;
 
-    // 绿幕：隐藏所有静态刻度/方位/增益标签，只保留活体散点（悬停标尺仍可用）
-    if (! PinkXP::isChromaKeySkin() && showLabels)
+    // 绿幕 / 主题限定：隐藏通用刻度/方位/增益标签（主题限定自绘匹配外观的刻度与读数；悬停标尺仍可用）
+    if (! isThemeExclusive() && ! PinkXP::isChromaKeySkin() && showLabels)
     {
         const auto geo = computeRadarGeometry (plot);
         const int cx = geo.cx, baseY = geo.baseY, R = geo.radius;
@@ -538,19 +756,64 @@ void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
         return;
     }
 
-    drawBackground (g, canvas);
-
     if (isThemeExclusive())
     {
-        const auto radar = computeRadarGeometry (canvas.reduced(6));
-        collectPoints (canvas.reduced (6), ptsScratch_);
-        auto draw = [&](std::vector<float>& mesh)
+        if (PinkXP::shouldHideModuleBackplate())
         {
-            y2k::exclusive::field(mesh,canvas.reduced(6).toFloat(),
-                {(float)radar.cx,(float)radar.baseY},(float)radar.radius,ptsScratch_,dotSize);
+            if (PinkXP::isGreenScreenBackdrop())
+            {
+                g.setColour (PinkXP::chromaKeyGreen());
+                g.fillRect (canvas);
+            }
+        }
+        else
+        {
+            PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
+        }
+
+        collectPolarPoints (polarPtsScratch_);
+        if (! polarPtsScratch_.empty() && exclusiveAnim_.level <= 1.0e-4f)
+            exclusiveAnim_.advance (0.0f, snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
+                                    juce::jmin (snapshotL.size(), snapshotR.size()),
+                                    autoGainFactor, polarPtsScratch_, fadeSpeed);
+        else
+            exclusiveAnim_.refreshColours (polarPtsScratch_);
+
+        auto draw = [&] (std::vector<float>& mesh)
+        {
+            y2k::exclusive::stereofield::render (mesh, canvas.toFloat(), exclusiveAnim_,
+                                                 polarPtsScratch_, dotSize, showRings, showLabels);
         };
-        y2k::exclusive::cpu(g,canvas,draw);
-        if (hoverActive) drawHoverRuler(g,canvas);
+        y2k::exclusive::cpu (g, canvas, draw);
+        if (hoverActive) drawHoverRuler (g, canvas);
+        return;
+    }
+
+    drawBackground (g, canvas);
+
+    if (dotShape == 2)
+    {
+        const auto plot = canvas.reduced (6);
+        const auto radar = computeRadarGeometry (plot);
+        collectPoints (plot, ptsScratch_);
+        y2k::exclusive::RadarFanOptions fanOpt;
+        fanOpt.pointerStyle     = fanPointerStyle;
+        fanOpt.fillStyle        = fanFillStyle;
+        fanOpt.showPeakArc      = fanPeakArc;
+        fanOpt.edgeWidth        = juce::jlimit (0.95f, 3.0f, dotSize * 0.78f);
+        fanOpt.smoothedAngle    = fanHasAngle_ ? fanSmoothedAngle_ : -1.0f;
+        fanOpt.smoothedSpread   = fanHasAngle_ ? fanSmoothedSpread_ : -1.0f;
+        fanOpt.peakHoldBins     = fanPeakArc ? fanPeakBins_.data() : nullptr;
+        fanOpt.peakHoldBinCount = fanPeakArc ? (int) fanPeakBins_.size() : 0;
+        auto draw = [&] (std::vector<float>& mesh)
+        {
+            y2k::exclusive::radarFan (mesh, plot.toFloat(),
+                                      { (float) radar.cx, (float) radar.baseY },
+                                      (float) radar.radius, ptsScratch_, fanOpt);
+        };
+        y2k::exclusive::cpu (g, canvas, draw);
+        PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);
+        if (hoverActive) drawHoverRuler (g, canvas);
         return;
     }
 
@@ -689,6 +952,29 @@ void StereoFieldModule::buildGlSnapshot()
 
     constexpr float kPi = juce::MathConstants<float>::pi;
     auto plot = canvas.reduced (6);
+
+    // ---- 主题限定：18 套创意硬件/亚文化包装声场（独立外壳 + 实时声场 + 音频响应动画）----
+    if (isThemeExclusive())
+    {
+        snap->vertices.reserve (chromaKey ? 2048u : 12288u);
+        appendWellFrame (snap->vertices, canvas, PinkXP::content);
+        collectPolarPoints (polarPtsScratch_);
+        if (! polarPtsScratch_.empty() && exclusiveAnim_.level <= 1.0e-4f)
+            exclusiveAnim_.advance (0.0f, snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
+                                    juce::jmin (snapshotL.size(), snapshotR.size()),
+                                    autoGainFactor, polarPtsScratch_, fadeSpeed);
+        else
+            exclusiveAnim_.refreshColours (polarPtsScratch_);
+
+        y2k::exclusive::stereofield::render (snap->vertices, canvas.toFloat(), exclusiveAnim_,
+                                             polarPtsScratch_, dotSize, showRings, showLabels);
+        snap->trailFbo = false;
+        snap->texW = snap->texH = 0;
+        snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
+        publishGlSnapshot (std::move (snap));
+        return;
+    }
+
     snap->vertices.reserve (chromaKey ? 64u : 8192u);
 
     // ---- 背景段（segments[0]）：凹槽 + 平滑反走样雷达几何（绿幕只铺纯绿；透明模式 0 顶点保持 alpha=0）----
@@ -866,19 +1152,26 @@ void StereoFieldModule::buildGlSnapshot()
 
         snap->vertices.assign (glStaticBgVerts_.begin(), glStaticBgVerts_.end());
     }
-    if (isThemeExclusive())
+    if (dotShape == 2)
     {
-        const auto radar = computeRadarGeometry (canvas.reduced(6));
-        collectPoints (canvas.reduced (6), ptsScratch_);
-        auto draw = [&](std::vector<float>& mesh)
-        {
-            y2k::exclusive::field(mesh,canvas.reduced(6).toFloat(),
-                {(float)radar.cx,(float)radar.baseY},(float)radar.radius,ptsScratch_,dotSize);
-        };
-        draw(snap->vertices);
-        snap->trailFbo=false; snap->texW=snap->texH=0;
-        snap->segments.push_back({0,(int)snap->vertices.size()/6,Primitive::Triangles});
-        publishGlSnapshot (std::move(snap));
+        const auto radar = computeRadarGeometry (plot);
+        collectPoints (plot, ptsScratch_);
+        y2k::exclusive::RadarFanOptions fanOpt;
+        fanOpt.pointerStyle     = fanPointerStyle;
+        fanOpt.fillStyle        = fanFillStyle;
+        fanOpt.showPeakArc      = fanPeakArc;
+        fanOpt.edgeWidth        = juce::jlimit (0.95f, 3.0f, dotSize * 0.78f);
+        fanOpt.smoothedAngle    = fanHasAngle_ ? fanSmoothedAngle_ : -1.0f;
+        fanOpt.smoothedSpread   = fanHasAngle_ ? fanSmoothedSpread_ : -1.0f;
+        fanOpt.peakHoldBins     = fanPeakArc ? fanPeakBins_.data() : nullptr;
+        fanOpt.peakHoldBinCount = fanPeakArc ? (int) fanPeakBins_.size() : 0;
+        y2k::exclusive::radarFan (snap->vertices, plot.toFloat(),
+                                  { (float) radar.cx, (float) radar.baseY },
+                                  (float) radar.radius, ptsScratch_, fanOpt);
+        snap->trailFbo = false;
+        snap->texW = snap->texH = 0;
+        snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
+        publishGlSnapshot (std::move (snap));
         return;
     }
     snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });

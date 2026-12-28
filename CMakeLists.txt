@@ -1906,13 +1906,16 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_harmonic_pitch_test COMMAND Y2Kmeter_harmonic_pitch_test)
 
-# 多分辨率单帧解析重分配语谱图 DSP 核心测试（零 JUCE 依赖，校验高低频共存/颤音/交叉频段/时间中心对齐）
+# 多分辨率单帧解析重分配语谱图 DSP 核心 + 18 主题限定视觉 + 等高线/鱼眼防闪烁回归测试
 add_executable(Y2Kmeter_multires_spectrogram_test
   tests/multires_spectrogram_test.cpp
-  source/analysis/music/RealFft.cpp
 )
 target_compile_features(Y2Kmeter_multires_spectrogram_test PRIVATE cxx_std_17)
-target_include_directories(Y2Kmeter_multires_spectrogram_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(Y2Kmeter_multires_spectrogram_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_multires_spectrogram_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
 if (MSVC)
   target_compile_options(Y2Kmeter_multires_spectrogram_test PRIVATE /utf-8)
 endif()

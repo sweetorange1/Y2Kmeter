@@ -2497,12 +2497,450 @@ void VisualStageModule::themeExclusiveChanged()
     GlDirectModuleBase::themeExclusiveChanged();
 }
 
+// Shibuya Purikura Theme Exclusive (style == 12):
+// Clean, iconic, uncluttered Y2K Purikura scalloped pastel sticker-charm medallion
+// with a glossy circular photo-window, smooth audio-reactive berry/mint halo ribbons,
+// plump glossy center heart sticker, dainty ribbon bow clasp, and airy sparkles.
+void VisualStageModule::buildPurikuraExclusive (std::vector<float>& v, juce::Rectangle<float> clip,
+                                                float cx, float cy, float) const
+{
+    const float minDim = juce::jmin (clip.getWidth(), clip.getHeight());
+    if (minDim < 18.0f)
+        return;
+
+    const float R = minDim * 0.415f;
+    const float u = R / 100.0f;
+
+    const auto bg   = PinkXP::content;
+    const bool dark = bg.getPerceivedBrightness() < 0.5f;
+    const bool bare = PinkXP::isChromaKeySkin();
+    const bool guides = showReticle && ! PinkXP::shouldHideModuleGuides() && ! bare;
+    const auto ink  = PinkXP::readableInkOn (bg);
+
+    auto readable = [this, bg] (float pos)
+    {
+        return PinkXP::Craft::readableAccentOn (sampleColor (pos), bg, 3.1f);
+    };
+    auto accentA = readable (0.65f);
+    auto accentB = readable (0.10f);
+    if (polarColorAt (colorMode) == y2k::palette::PaletteId::theme)
+    {
+        accentA = y2k::palette::meterPrimaryOn (bg, 3.2f);
+        accentB = y2k::palette::meterSecondaryOn (bg, false, accentA, 3.1f);
+    }
+
+    const float kick = juce::jlimit (0.0f, 1.0f, bassPulse * 1.35f);
+    const float gate = glitchKick ? juce::jlimit (0.0f, 1.0f, glitchTimer / 0.15f) : 0.0f;
+
+    const auto stickerWhite = juce::Colours::white;
+    const auto berryInk     = dark ? juce::Colour (0xff2b0d35).interpolatedWith (accentA, 0.18f)
+                                   : ink.interpolatedWith (accentA, 0.15f);
+    const auto outerContour = dark ? stickerWhite : berryInk;
+    const auto stickerRim   = stickerWhite;
+    const auto pastelFrame  = dark ? accentA.interpolatedWith (stickerWhite, 0.28f)
+                                   : accentA.interpolatedWith (stickerWhite, 0.72f);
+    const auto innerWindow  = dark ? bg.interpolatedWith (accentA, 0.08f)
+                                   : bg.interpolatedWith (stickerWhite, 0.62f);
+    const auto softBlush    = accentA.interpolatedWith (stickerWhite, dark ? 0.24f : 0.46f);
+    const auto ribbonFill   = dark ? accentB.interpolatedWith (stickerWhite, 0.22f)
+                                   : accentB.interpolatedWith (stickerWhite, 0.28f);
+
+    auto smoothDisc = [&] (float x, float y, float rad, juce::Colour col)
+    {
+        if (rad <= 0.25f || col.getFloatAlpha() <= 0.002f) return;
+        const int segs = juce::jlimit (12, 48, (int) (std::sqrt (rad) * 5.2f) + 6);
+        y2k::lab::appendClippedDisc (v, x, y, rad, col, clip, segs);
+    };
+
+    auto smoothRing = [&] (float x, float y, float rad, float thickness, juce::Colour col)
+    {
+        if (rad <= 0.5f || col.getFloatAlpha() <= 0.002f) return;
+        const int segs = juce::jlimit (18, 64, (int) (std::sqrt (rad) * 6.0f) + 8);
+        y2k::lab::appendClippedCircleOutline (v, x, y, rad, juce::jmax (0.85f, thickness), col, clip, segs);
+    };
+
+    // Unified 12-scallop die-cut Purikura biscuit-lace silhouette
+    constexpr int kScallops = 12;
+    const float frameRot = wrappedPhase (phaseAngle, 0.075);
+    auto drawScallopSeal = [&] (float ox, float oy, float baseR, float lobeRingR, float lobeR, juce::Colour col)
+    {
+        smoothDisc (ox, oy, baseR, col);
+        for (int i = 0; i < kScallops; ++i)
+        {
+            const float a = frameRot - y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / (float) kScallops);
+            smoothDisc (ox + std::cos (a) * lobeRingR, oy + std::sin (a) * lobeRingR, lobeR, col);
+        }
+    };
+
+    // Smooth symmetrical plump Y2K parametric heart sticker
+    auto drawPlumpHeart = [&] (float hx, float hy, float sz, float tilt, juce::Colour col, bool softenCleft)
+    {
+        if (sz <= 0.5f || col.getFloatAlpha() <= 0.002f) return;
+        constexpr int kSteps = 36;
+        const float ct = std::cos (tilt);
+        const float st = std::sin (tilt);
+        const auto cVert = y2k::lab::makeColorVert (hx, hy, col);
+        auto heartPt = [&] (int idx) noexcept -> juce::Point<float>
+        {
+            const float th = ((float) idx / (float) kSteps) * y2k::lab::kTwoPi;
+            const float s  = std::sin (th);
+            const float lx = (16.0f * s * s * s) / 16.0f;
+            const float ly = (-(13.0f * std::cos (th) - 5.0f * std::cos (2.0f * th)
+                              - 2.0f * std::cos (3.0f * th) - std::cos (4.0f * th)) - 1.8f) / 16.0f;
+            return { hx + (lx * ct - ly * st) * sz, hy + (lx * st + ly * ct) * sz };
+        };
+        auto prev = heartPt (0);
+        for (int i = 1; i <= kSteps; ++i)
+        {
+            const auto cur = heartPt (i % kSteps);
+            y2k::lab::appendClippedTri (v, cVert,
+                                        y2k::lab::makeColorVert (prev.x, prev.y, col),
+                                        y2k::lab::makeColorVert (cur.x, cur.y, col), clip);
+            prev = cur;
+        }
+        if (softenCleft)
+        {
+            const float cleftOff = -0.38f * sz;
+            smoothDisc (hx - cleftOff * st, hy + cleftOff * ct, sz * 0.24f, col);
+        }
+    };
+
+    // Clean 4-point kawaii Purikura gel-pen sparkle
+    auto drawSparkle4 = [&] (float sx, float sy, float rad, float rot, float innerRatio, juce::Colour col)
+    {
+        if (rad <= 0.5f || col.getFloatAlpha() <= 0.002f) return;
+        const auto cv = y2k::lab::makeColorVert (sx, sy, col);
+        auto spPt = [&] (int k) noexcept -> juce::Point<float>
+        {
+            const float a = rot - y2k::lab::kPi * 0.5f + (float) k * (y2k::lab::kPi * 0.25f);
+            const float rr = (k & 1) ? (rad * innerRatio) : rad;
+            return { sx + std::cos (a) * rr, sy + std::sin (a) * rr };
+        };
+        auto prev = spPt (0);
+        for (int k = 1; k <= 8; ++k)
+        {
+            const auto cur = spPt (k % 8);
+            y2k::lab::appendClippedTri (v, cv,
+                                        y2k::lab::makeColorVert (prev.x, prev.y, col),
+                                        y2k::lab::makeColorVert (cur.x, cur.y, col), clip);
+            prev = cur;
+        }
+    };
+
+    // ------------------------------------------------------------------
+    // 1. Airy Outer Dotted Halo Guide (only when roomy & guides enabled)
+    // ------------------------------------------------------------------
+    if (guides && R >= 46.0f)
+    {
+        constexpr int kGuideDots = 24;
+        const float gR = R * 1.075f;
+        const auto gCol = accentA.withAlpha (dark ? 0.24f : 0.22f);
+        for (int i = 0; i < kGuideDots; ++i)
+        {
+            const float a = -frameRot * 0.5f + (float) i * (y2k::lab::kTwoPi / (float) kGuideDots);
+            smoothDisc (cx + std::cos (a) * gR, cy + std::sin (a) * gR, juce::jmax (1.1f, 1.35f * u), gCol);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Hero Focal Silhouette: 12-Scallop Die-Cut Pastel Sticker Medallion
+    // ------------------------------------------------------------------
+    const float sealPulse = 1.0f + 0.018f * bassEnergy + 0.025f * kick;
+    const float su = u * sealPulse;
+
+    if (! bare)
+        drawScallopSeal (cx + 2.0f * u, cy + 2.8f * u, 86.2f * su, 76.0f * su, 22.6f * su,
+                         ink.withAlpha (0.12f));
+
+    drawScallopSeal (cx, cy, 86.0f * su, 76.0f * su, 22.5f * su, outerContour);
+    drawScallopSeal (cx, cy, 83.6f * su, 76.0f * su, 20.1f * su, stickerRim);
+    drawScallopSeal (cx, cy, 79.4f * su, 76.0f * su, 15.9f * su, berryInk.withAlpha (0.88f));
+    drawScallopSeal (cx, cy, 77.9f * su, 76.0f * su, 14.4f * su, pastelFrame);
+
+    // 12 dainty scallop pearl beads gently twinkling with real 12-band audio energy
+    const int nBars = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
+    for (int i = 0; i < kScallops; ++i)
+    {
+        const float a = frameRot - y2k::lab::kPi * 0.5f + (float) i * (y2k::lab::kTwoPi / (float) kScallops);
+        const int bIdx = juce::jlimit (0, nBars - 1, (i * nBars) / kScallops);
+        const float bandE = 0.5f * (barValL[(size_t) bIdx] + barValR[(size_t) bIdx]);
+        const float px = cx + std::cos (a) * 79.0f * su;
+        const float py = cy + std::sin (a) * 79.0f * su;
+        const float pr = juce::jmax (1.4f, (2.5f + 1.15f * bandE) * su);
+        smoothDisc (px, py, pr + juce::jmax (0.6f, 0.8f * su), stickerWhite.withAlpha (0.94f));
+        const auto gemCol = (i % 2 == 0)
+            ? accentA.interpolatedWith (stickerWhite, 0.45f * (1.0f - bandE))
+            : accentB.interpolatedWith (stickerWhite, 0.45f * (1.0f - bandE));
+        smoothDisc (px, py, pr * 0.72f, gemCol);
+    }
+
+    // ------------------------------------------------------------------
+    // 3. Clean Glossy Circular Photo-Booth Window
+    // ------------------------------------------------------------------
+    const float winR = 64.5f * u;
+    smoothDisc (cx, cy, winR + juce::jmax (1.4f, 2.2f * u), berryInk);
+    smoothDisc (cx, cy, winR + juce::jmax (0.6f, 0.8f * u), stickerWhite);
+    smoothDisc (cx, cy, winR - juce::jmax (0.5f, 0.8f * u), innerWindow);
+
+    // Soft laminated inner sheen ring + glossy top-left crescent
+    smoothRing (cx, cy, winR - 3.2f * u, juce::jmax (1.0f, 1.8f * u), pastelFrame.withAlpha (dark ? 0.20f : 0.34f));
+    y2k::lab::appendClippedRingArc (v, cx, cy, winR * 0.84f, winR * 0.93f,
+                                    -2.48f, -1.18f, 18,
+                                    stickerWhite.withAlpha (dark ? 0.02f : 0.08f),
+                                    stickerWhite.withAlpha (dark ? 0.16f : 0.74f), clip);
+
+    // ------------------------------------------------------------------
+    // 4. Clean Audio-Reactive Pastel Halo, Stereo Shimmer & Peak Pearls
+    // ------------------------------------------------------------------
+    // Bass-kick & Toybox pastel shockwave ripples cleanly bounded inside window
+    for (const auto& sw : shockwaves)
+    {
+        if (sw.alpha > 0.02f)
+        {
+            const float sr = (23.0f + sw.radius01 * 37.0f) * u;
+            if (sr < winR - 2.0f * u)
+                smoothRing (cx, cy, sr, juce::jmax (1.0f, 1.8f * u),
+                            accentB.withAlpha (sw.alpha * (1.0f - sw.radius01 * 0.65f) * 0.62f));
+        }
+    }
+
+    // Smooth 48-point radial audio halo (mirrored L/R spectrum + gentle waveform breath)
+    constexpr int kHaloPts = 48;
+    std::array<juce::Point<float>, kHaloPts> haloPts {};
+    std::array<juce::Point<float>, kHaloPts> mintPts {};
+    const float baseHaloR = (35.5f + 2.6f * bassEnergy + 3.2f * kick) * u;
+    const float mintSpin  = -wrappedPhase (phaseAngle, 0.24);
+    const float panShiftX = juce::jlimit (-4.0f, 4.0f, stereoPan * 4.0f) * u;
+
+    for (int i = 0; i < kHaloPts; ++i)
+    {
+        const float frac = (float) i / (float) kHaloPts;
+        const float theta = -y2k::lab::kPi * 0.5f + frac * y2k::lab::kTwoPi;
+
+        // Symmetrical left/right stereo spectrum lookup with smooth 3-tap filtering
+        const bool rightSide = (i < kHaloPts / 2);
+        const int halfIdx = rightSide ? i : (kHaloPts - 1 - i);
+        const int bin = juce::jlimit (0, nBars - 1, (halfIdx * nBars) / (kHaloPts / 2));
+        const int binM = juce::jmax (0, bin - 1);
+        const int binP = juce::jmin (nBars - 1, bin + 1);
+        const auto& src = rightSide ? barValR : barValL;
+        const float spec = 0.25f * src[(size_t) binM] + 0.50f * src[(size_t) bin] + 0.25f * src[(size_t) binP];
+
+        const size_t wi = (size_t) ((i * (int) waveSamples.size()) / kHaloPts);
+        const float wMono = std::tanh (0.5f * (waveSamples[wi] + waveSamplesR[wi]));
+        const float wSide = std::tanh (0.5f * (waveSamples[wi] - waveSamplesR[wi]));
+
+        const float rPink = juce::jlimit (24.0f * u, winR - 5.5f * u,
+                                          baseHaloR + spec * 17.0f * u + wMono * 2.6f * u);
+        haloPts[(size_t) i] = { cx + std::cos (theta) * rPink, cy + std::sin (theta) * rPink };
+
+        const float thetaM = theta + mintSpin;
+        const float rMint = juce::jlimit (23.0f * u, winR - 6.5f * u,
+                                          baseHaloR * (0.88f + 0.07f * juce::jmin (1.4f, stereoWidth))
+                                          + spec * 9.5f * u + wSide * (4.2f + 2.8f * highEnergy) * u);
+        mintPts[(size_t) i] = { cx + panShiftX + std::cos (thetaM) * rMint,
+                                cy + std::sin (thetaM) * rMint };
+    }
+
+    // Soft pastel watercolor aura fill inside the primary berry halo
+    const auto auraCenter = y2k::lab::makeColorVert (cx, cy, accentA.withAlpha (dark ? 0.14f : 0.08f));
+    const auto auraEdgeCol = accentA.withAlpha (dark ? 0.30f : 0.22f);
+    for (int i = 0; i < kHaloPts; ++i)
+    {
+        const auto& p0 = haloPts[(size_t) i];
+        const auto& p1 = haloPts[(size_t) ((i + 1) % kHaloPts)];
+        y2k::lab::appendClippedTri (v, auraCenter,
+                                    y2k::lab::makeColorVert (p0.x, p0.y, auraEdgeCol),
+                                    y2k::lab::makeColorVert (p1.x, p1.y, auraEdgeCol), clip);
+    }
+
+    // Secondary Harajuku-mint stereo shimmer ribbon
+    const float mintHw = juce::jmax (0.65f, 1.10f * u);
+    const auto mintCol = accentB.withAlpha (0.76f + 0.18f * highEnergy);
+    for (int i = 0; i < kHaloPts; ++i)
+    {
+        const auto& a = mintPts[(size_t) i];
+        const auto& b = mintPts[(size_t) ((i + 1) % kHaloPts)];
+        y2k::lab::appendClippedLine (v, a.x, a.y, b.x, b.y, mintHw, mintCol, clip);
+    }
+
+    // Primary glossy berry-pink audio halo ribbon (crisp white sticker gleam + bold pink stroke)
+    const float pinkHw = juce::jmax (0.90f, 1.55f * u);
+    for (int i = 0; i < kHaloPts; ++i)
+    {
+        const auto& a = haloPts[(size_t) i];
+        const auto& b = haloPts[(size_t) ((i + 1) % kHaloPts)];
+        y2k::lab::appendClippedLine (v, a.x, a.y, b.x, b.y, pinkHw + juce::jmax (0.6f, 0.9f * u),
+                                     stickerWhite.withAlpha (dark ? 0.22f : 0.88f), clip);
+        if (gate > 0.05f)
+        {
+            const float gs = gate * 2.2f * u;
+            y2k::lab::appendClippedLine (v, a.x + gs, a.y, b.x + gs, b.y,
+                                         pinkHw * 0.72f, accentB.withAlpha (0.45f * gate), clip);
+        }
+        y2k::lab::appendClippedLine (v, a.x, a.y, b.x, b.y, pinkHw, accentA, clip);
+    }
+
+    // 12 dainty spectrum peak pearl beads floating cleanly outside the berry halo
+    for (int i = 0; i < 12; ++i)
+    {
+        const int idx = i * (kHaloPts / 12);
+        const bool rightSide = (idx < kHaloPts / 2);
+        const int halfIdx = rightSide ? idx : (kHaloPts - 1 - idx);
+        const int bin = juce::jlimit (0, nBars - 1, (halfIdx * nBars) / (kHaloPts / 2));
+        const float pk = rightSide ? peakValR[(size_t) bin] : peakValL[(size_t) bin];
+        if (pk < 0.06f) continue;
+
+        const float theta = -y2k::lab::kPi * 0.5f + ((float) idx / (float) kHaloPts) * y2k::lab::kTwoPi;
+        const float baseDist = haloPts[(size_t) idx].getDistanceFrom ({ cx, cy });
+        const float beadR = juce::jmin (winR - 3.6f * u, baseDist + (3.2f + pk * 5.2f) * u);
+        const float bx = cx + std::cos (theta) * beadR;
+        const float by = cy + std::sin (theta) * beadR;
+        const float dotRad = juce::jmax (1.2f, (1.55f + 1.05f * pk) * u);
+        smoothDisc (bx, by, dotRad + juce::jmax (0.45f, 0.65f * u), stickerWhite.withAlpha (0.92f));
+        smoothDisc (bx, by, dotRad, (i % 2 == 0) ? accentA : accentB);
+    }
+
+    // ------------------------------------------------------------------
+    // 5. Iconic Adorable Glossy Center Heart Sticker (pumps with bass!)
+    // ------------------------------------------------------------------
+    const float heartSz   = (16.2f + 3.2f * bassEnergy + 3.8f * kick) * u;
+    const float heartTilt = juce::jlimit (-0.18f, 0.18f,
+                                          stereoPan * 0.16f + 0.03f * std::sin (wrappedPhase (simTime, 2.2)));
+
+    if (! bare)
+        drawPlumpHeart (cx + 1.0f * u, cy + 1.8f * u, heartSz + 3.0f * u, heartTilt,
+                        ink.withAlpha (0.14f), true);
+
+    drawPlumpHeart (cx, cy, heartSz + 3.2f * u, heartTilt, outerContour, true);
+    drawPlumpHeart (cx, cy, heartSz + 1.85f * u, heartTilt, stickerRim, true);
+    drawPlumpHeart (cx, cy, heartSz + 0.45f * u, heartTilt, berryInk.withAlpha (0.92f), false);
+    drawPlumpHeart (cx, cy, heartSz - 0.55f * u, heartTilt, accentA, false);
+    drawPlumpHeart (cx - 0.8f * u, cy - 1.3f * u, heartSz * 0.66f, heartTilt,
+                    softBlush.withAlpha (0.52f), false);
+
+    // Glossy white jelly-bean highlight on top-left lobe + twinkle on top-right lobe
+    const float hct = std::cos (heartTilt);
+    const float hst = std::sin (heartTilt);
+    auto hLocal = [&] (float lx, float ly) noexcept -> juce::Point<float>
+    {
+        return { cx + (lx * hct - ly * hst) * heartSz, cy + (lx * hst + ly * hct) * heartSz };
+    };
+    const auto glA = hLocal (-0.42f, -0.34f);
+    const auto glB = hLocal (-0.22f, -0.50f);
+    y2k::lab::appendClippedLine (v, glA.x, glA.y, glB.x, glB.y, juce::jmax (0.9f, 0.115f * heartSz),
+                                 stickerWhite.withAlpha (0.94f), clip);
+    smoothDisc (glA.x, glA.y, juce::jmax (0.9f, 0.125f * heartSz), stickerWhite.withAlpha (0.95f));
+    smoothDisc (glB.x, glB.y, juce::jmax (0.7f, 0.095f * heartSz), stickerWhite.withAlpha (0.92f));
+    const auto glStar = hLocal (0.38f, -0.32f);
+    drawSparkle4 (glStar.x, glStar.y, (0.20f + 0.14f * highEnergy + 0.10f * kick) * heartSz,
+                  heartTilt, 0.28f, stickerWhite.withAlpha (0.94f));
+
+    // ------------------------------------------------------------------
+    // 6. Cute Compact Top Ribbon Bow Clasp (perks cleanly on bass pulse!)
+    // ------------------------------------------------------------------
+    {
+        const float bowY = cy - (90.5f + 1.8f * kick) * su;
+        const float bowW = 11.2f * su * (1.0f + 0.04f * kick);
+
+        auto drawBowLayer = [&] (float expand, juce::Colour col, float ox = 0.0f, float oy = 0.0f)
+        {
+            for (float side : { -1.0f, 1.0f })
+            {
+                const float lx0 = cx + ox + side * 3.0f * su;
+                const float ly0 = bowY + oy;
+                const float lx1 = cx + ox + side * bowW;
+                const float ly1 = bowY + oy - 2.6f * su;
+                const float lx2 = cx + ox + side * (bowW * 0.90f);
+                const float ly2 = bowY + oy + 2.6f * su;
+                // Plump rounded bow loop using smooth overlapping discs + outer pillow edge
+                smoothDisc (lx1, ly1, 4.3f * su + expand, col);
+                smoothDisc (lx2, ly2, 3.8f * su + expand, col);
+                y2k::lab::appendClippedLine (v, lx0, ly0, lx1, ly1, 3.2f * su + expand, col, clip);
+                y2k::lab::appendClippedLine (v, lx0, ly0, lx2, ly2, 2.8f * su + expand, col, clip);
+                y2k::lab::appendClippedLine (v, lx1, ly1, lx2, ly2, 3.6f * su + expand, col, clip);
+                // Short dainty ribbon tail tucked beneath the knot
+                const float tx = cx + ox + side * 4.8f * su;
+                const float ty = bowY + oy + 6.4f * su;
+                y2k::lab::appendClippedLine (v, cx + ox + side * 1.4f * su, bowY + oy + 2.0f * su,
+                                             tx, ty, 2.1f * su + expand, col, clip);
+                smoothDisc (tx, ty, 2.1f * su + expand, col);
+            }
+            smoothDisc (cx + ox, bowY + oy, 4.2f * su + expand, col);
+        };
+
+        if (! bare)
+            drawBowLayer (2.4f * su, ink.withAlpha (0.13f), 1.0f * su, 1.6f * su);
+        drawBowLayer (2.5f * su, outerContour);
+        drawBowLayer (1.35f * su, stickerRim);
+        drawBowLayer (0.35f * su, berryInk.withAlpha (0.90f));
+        drawBowLayer (-0.45f * su, ribbonFill);
+        // Cute center knot highlight & loop shine dots
+        for (float side : { -1.0f, 1.0f })
+            smoothDisc (cx + side * bowW * 0.90f, bowY - 2.4f * su, juce::jmax (0.8f, 1.5f * su),
+                        stickerWhite.withAlpha (0.88f));
+        smoothDisc (cx, bowY - 0.8f * su, juce::jmax (0.8f, 1.4f * su), stickerWhite.withAlpha (0.90f));
+    }
+
+    // ------------------------------------------------------------------
+    // 7. Restrained, Airy Floating Purikura Deco Accents (zero clutter!)
+    // ------------------------------------------------------------------
+    const float maxAvailX = clip.getWidth() * 0.5f - 14.0f * u;
+    const float maxAvailY = clip.getHeight() * 0.5f - 12.0f * u;
+    const float xSpread   = juce::jlimit (R * 0.94f, R * 1.32f, juce::jmin (maxAvailX, R * 1.16f));
+    const float ySpread   = juce::jlimit (R * 0.54f, R * 0.82f, juce::jmin (maxAvailY, R * 0.76f));
+    const float tw1 = 0.5f + 0.5f * std::sin (wrappedPhase (simTime, 2.4));
+    const float tw2 = 0.5f + 0.5f * std::cos (wrappedPhase (simTime, 2.1) + 1.1f);
+
+    if (maxAvailX > R * 0.94f)
+    {
+        // Upper-Right: Crisp Die-Cut 4-Point Mint Sticker Sparkle
+        const float urX = cx + xSpread;
+        const float urY = cy - ySpread * 0.94f - 2.5f * highEnergy * u;
+        const float urR = (9.5f + 3.2f * highEnergy + 2.4f * kick) * u;
+        drawSparkle4 (urX, urY, urR + 2.8f * u, 0.0f, 0.36f, outerContour);
+        drawSparkle4 (urX, urY, urR + 1.5f * u, 0.0f, 0.33f, stickerRim);
+        drawSparkle4 (urX, urY, urR,            0.0f, 0.29f, accentB);
+        smoothDisc (urX, urY, juce::jmax (0.9f, 1.8f * u), stickerWhite.withAlpha (0.92f));
+
+        // Lower-Left: Mini Puffy Pastel Heart Sticker
+        const float llX = cx - xSpread;
+        const float llY = cy + ySpread * 0.90f - 3.0f * midEnergy * u;
+        const float llSz = (7.2f + 2.2f * midEnergy + 1.6f * kick) * u;
+        drawPlumpHeart (llX, llY, llSz + 2.4f * u, -0.18f, outerContour, true);
+        drawPlumpHeart (llX, llY, llSz + 1.3f * u, -0.18f, stickerRim, true);
+        drawPlumpHeart (llX, llY, llSz,            -0.18f, accentA, false);
+        smoothDisc (llX - 2.2f * u, llY - 2.2f * u, juce::jmax (0.8f, 1.3f * u), stickerWhite.withAlpha (0.92f));
+
+        // Upper-Left & Lower-Right: Delicate Airy Gel-Pen Twinkles
+        if (R >= 36.0f)
+        {
+            const float ulX = cx - xSpread * 0.96f;
+            const float ulY = cy - ySpread * 0.86f;
+            const float ulR = (6.0f + 3.2f * tw1 * (0.4f + highEnergy)) * u;
+            drawSparkle4 (ulX, ulY, ulR, 0.0f, 0.26f, accentA.withAlpha (0.85f));
+            smoothDisc (ulX + 8.5f * u, ulY - 5.5f * u, juce::jmax (1.0f, 1.7f * u), accentB.withAlpha (0.82f));
+
+            const float lrX = cx + xSpread * 0.96f;
+            const float lrY = cy + ySpread * 0.86f;
+            const float lrR = (5.6f + 3.0f * tw2 * (0.4f + highEnergy)) * u;
+            drawSparkle4 (lrX, lrY, lrR, 0.0f, 0.26f, accentB.withAlpha (0.85f));
+            smoothDisc (lrX - 8.5f * u, lrY + 5.0f * u, juce::jmax (1.0f, 1.6f * u), accentA.withAlpha (0.82f));
+        }
+    }
+}
+
 // The envelope belongs to the mechanism, never to the silhouette. A single
 // uniform design scale keeps the object circular even in wide floating windows.
 void VisualStageModule::buildResonator (std::vector<float>& v, juce::Rectangle<float> clip,
-                                        float cx, float cy, float) const
+                                        float cx, float cy, float maxR) const
 {
     const int style = y2k::exclusive::index();
+    if (style == 12)
+    {
+        buildPurikuraExclusive (v, clip, cx, cy, maxR);
+        return;
+    }
     static constexpr float spans[] = { 356,332,320,352,320,320,285,316,304,
                                        308,333,350,328,286,304,316,333,370 };
     const float scale = juce::jmin (clip.getWidth() / spans[style], clip.getHeight() / 196.f);

@@ -254,7 +254,7 @@ constexpr ModuleSpec kModules[] {
     { ModuleType::vuMeter,         "VuMeter",         "meterType",        2 },
     { ModuleType::spectrogram,     "Spectrogram",     "displayStyle",     1 },
     { ModuleType::spectrogram3d,   "Spectrogram3D",   "renderStyle",      6 },
-    { ModuleType::stereoField,     "StereoField",     "dotShape",         2 },
+    { ModuleType::stereoField,     "StereoField",     "dotShape",         3 },
     { ModuleType::stereoMap,       "StereoMap",       "style",            3 },
     { ModuleType::virtuPet,        "VirtuPet",        nullptr,            0 },
     { ModuleType::milkdrop,        "Milkdrop",        nullptr,            0 },

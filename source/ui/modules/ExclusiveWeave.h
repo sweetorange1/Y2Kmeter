@@ -1254,90 +1254,292 @@ struct Scene
     }
 
     // =========================================================================
-    // 12: SHIBUYA PURIKURA -- Lush Winged Heart Medallion + Sticker Garland
+    // 12: SHIBUYA PURIKURA -- Handcrafted Die-Cut Winged Heart Sticker & Lace
     // =========================================================================
     void drawShibuyaPurikura()
     {
         softScopeBed (A, 0.08f, 0.02f);
 
+        const bool darkBg = bg.getPerceivedBrightness() < 0.5f;
+        const Ink berryInk     = darkBg ? mix (juce::Colour (0xff2b0d35), A, 0.18f)
+                                        : mix (ink, A, 0.18f);
+        const Ink stickerWhite = juce::Colours::white;
+        const Ink outerContour = darkBg ? stickerWhite : berryInk;
+        const Ink stickerRim   = stickerWhite;
+        const Ink wingCream    = mix (stickerWhite, A, 0.07f);
+        const Ink wingBlush    = mix (stickerWhite, A, 0.28f);
+        const Ink wingTipRose  = mix (stickerWhite, A, 0.42f);
+        const Ink covertPink   = mix (stickerWhite, A, 0.19f);
+        const Ink stitchInk    = mix (A, berryInk, 0.16f).withAlpha (0.76f);
+        const Ink stitchMint   = B.withAlpha (0.82f);
+
         // Scalloped Purikura sticker-lace audio wave gently framing the WovenScope
         auto laceY = [&] (float u) -> Pt
         {
-            const float scallop = std::abs (std::sin (u * pi * 18.0f)) * 5.5f;
-            const float h = 3.0f + scallop + (16.0f + 12.0f * mid) * sampleHorizonAmp (u);
+            const float scallop = std::abs (std::sin (u * pi * 18.0f)) * 5.2f;
+            const float h = 3.0f + scallop + (15.5f + 11.5f * mid) * sampleHorizonAmp (u);
             return { 410.0f * u, horizonY - h };
         };
-        strokeCurve (72, laceY, 4.4f, juce::Colours::white);
+        strokeCurve (72, laceY, 4.4f, stickerWhite);
         strokeCurve (72, laceY, 2.0f, B);
         for (int i = 1; i < 18; i += 2)
         {
             const Pt p = laceY ((float) i / 18.0f);
-            dot (p, 2.8f + 1.5f * highHit, juce::Colours::white);
-            dot (p, 1.7f + 1.0f * highHit, i % 4 == 1 ? A : B);
+            dot (p, 2.8f + 1.4f * highHit, stickerWhite);
+            dot (p, 1.7f + 0.9f * highHit, i % 4 == 1 ? A : B);
         }
 
-        // LUSH CENTERED WINGED HEART MEDALLION (35% larger, NO lollipop stick!)
-        const Pt heartC (seamX, juce::jmax (34.0f, horizonY * 0.46f - 6.0f * lowHit));
-        const float heartS = 1.24f + 0.18f * low + 0.24f * lowHit;
+        // LUSH CENTERED WINGED HEART MEDALLION (hand-cut Purikura deco sticker)
+        const Pt heartC (seamX, juce::jmax (38.0f, horizonY * 0.49f - 4.8f * lowHit));
+        const float heartS = 1.22f + 0.17f * low + 0.22f * lowHit;
         seamGlowBridge (heartC.y + 12.0f, A, 22.0f);
 
-        // Articulated 4-feather Angel Wings (Left wing flaps with envL, Right wing flaps with envR!)
+        // Smooth curved organic feather lobe in isotropic coords around heartC
+        auto drawPlumpLobe = [&] (Pt p0, Pt p1, Pt p2, float r0, float rMid, float rTip,
+                                  float pad, Ink col, float uStart = 0.0f, float uEnd = 1.0f)
+        {
+            if (col.getFloatAlpha() <= 0.002f) return;
+            constexpr int segs = 12;
+            auto evalPos = [&] (float u) noexcept -> Pt
+            {
+                const float v = 1.0f - u;
+                return p0 * (v * v) + p1 * (2.0f * v * u) + p2 * (u * u);
+            };
+            auto evalTan = [&] (float u) noexcept -> Pt
+            {
+                const Pt d = (p1 - p0) * (2.0f * (1.0f - u)) + (p2 - p1) * (2.0f * u);
+                const float len = std::hypot (d.x, d.y);
+                return len > 1.0e-4f ? Pt (d.x / len, d.y / len) : Pt (1.0f, 0.0f);
+            };
+            auto evalRad = [&] (float u) noexcept -> float
+            {
+                const float swell = 4.0f * u * (1.0f - u) * (rMid - 0.5f * (r0 + rTip));
+                return juce::jmax (0.35f, lerp (r0, rTip, u) + swell + pad);
+            };
+
+            Pt prevA, prevB;
+            for (int i = 0; i <= segs; ++i)
+            {
+                const float u = lerp (uStart, uEnd, (float) i / (float) segs);
+                const Pt q = evalPos (u);
+                const Pt t = evalTan (u);
+                const Pt n (-t.y, t.x);
+                const float r = evalRad (u);
+                const Pt a = iso (heartC, q.x + n.x * r, q.y + n.y * r);
+                const Pt b = iso (heartC, q.x - n.x * r, q.y - n.y * r);
+                if (i > 0)
+                    quad (prevA, a, b, prevB, col);
+                prevA = a;
+                prevB = b;
+            }
+            const Pt q0 = evalPos (uStart);
+            const Pt q1 = evalPos (uEnd);
+            dot (iso (heartC, q0.x, q0.y), evalRad (uStart), col, 0.0f, 16);
+            dot (iso (heartC, q1.x, q1.y), evalRad (uEnd),   col, 0.0f, 20);
+        };
+
+        // Handcrafted Y2K Purikura die-cut angel wings (Left reacts to envL, Right to envR)
+        struct FeatherDef
+        {
+            Pt p0, p1, p2;
+            float r0, rMid, rTip;
+        };
+
         for (float side : { -1.0f, 1.0f })
         {
             const float ch = side < 0.0f ? envL : envR;
-            const float flap = 0.28f * ch + 0.24f * lowHit;
-            for (int f = 0; f < 4; ++f)
+            const float breath = 0.042f * std::sin (time * 2.35f + (side < 0.0f ? 0.0f : 0.75f));
+            const float flap   = 0.19f * ch + 0.15f * lowHit + breath;
+            const float wScale = (0.94f + 0.11f * ch + 0.07f * lowHit)
+                               * juce::jlimit (0.86f, 1.14f, heartS * 0.78f);
+            const float pivotX = side * 10.5f * heartS;
+            const float pivotY = 0.5f * heartS;
+            const float cF = std::cos (-flap);
+            const float sF = std::sin (-flap);
+
+            auto wPt = [&] (float lx, float ly, Pt shift = {}) noexcept -> Pt
             {
-                const float ang = -0.44f + (float) f * 0.25f - flap;
-                const float len = (42.0f - (float) f * 6.8f) * (0.94f + 0.18f * ch);
-                const float wid = 8.2f - (float) f * 0.9f;
-                const Pt root = iso (heartC, side * 12.0f * heartS, (float) f * 3.4f - 3.5f);
-                const Pt tip  = iso (heartC, side * (12.0f * heartS + std::cos (ang) * len),
-                                             (float) f * 3.4f - 3.5f + std::sin (ang) * len);
-                const Pt perp = Pt (-std::sin (ang) * side, std::cos (ang));
-                const Pt midA = (root + tip) * 0.5f + Pt (perp.x * wid * unit / sx, perp.y * wid * unit / sy);
-                const Pt midB = (root + tip) * 0.5f - Pt (perp.x * wid * 0.5f * unit / sx, perp.y * wid * 0.5f * unit / sy);
-                line (root, tip, wid * 1.48f, ink);
-                line (root, tip, wid * 1.18f, juce::Colours::white);
-                face (root, midA, tip, mix (side < 0 ? A : B, juce::Colours::white, 0.52f));
-                face (root, tip, midB, juce::Colours::white);
+                const float sx0 = lx * wScale;
+                const float sy0 = ly * wScale;
+                const float rx  = sx0 * cF - sy0 * sF;
+                const float ry  = sx0 * sF + sy0 * cF;
+                return { pivotX + side * rx + shift.x, pivotY + ry + shift.y };
+            };
+
+            const float wWave0 = (1.2f + 1.4f * midHit) * std::sin (time * 3.1f + side * 0.5f);
+            const float wWave1 = (1.0f + 1.1f * midHit) * std::sin (time * 3.1f - 0.7f + side * 0.5f);
+            const float wWave2 = (0.8f + 0.8f * midHit) * std::sin (time * 3.1f - 1.4f + side * 0.5f);
+
+            // Plump shoulder bridge + 4 soft scalloped cloud-feather tiers
+            const FeatherDef feathers[5] = {
+                { { 0.0f, -2.5f }, {  9.5f,  -7.0f }, { 18.0f,  -5.5f },         8.0f, 8.8f, 8.0f }, // shoulder pad
+                { { 4.0f, -4.8f }, { 24.5f, -14.2f }, { 43.0f,  -8.0f + wWave0 }, 7.3f, 8.2f, 6.9f }, // top primary plume
+                { { 4.8f, -0.4f }, { 21.5f,  -4.8f }, { 37.5f,   2.8f + wWave1 }, 7.0f, 7.6f, 6.5f }, // upper-mid plume
+                { { 4.4f,  3.8f }, { 17.2f,   5.2f }, { 29.8f,  11.8f + wWave2 }, 6.4f, 6.8f, 5.9f }, // lower-mid plume
+                { { 3.0f,  7.0f }, { 11.8f,  11.8f }, { 20.4f,  16.6f },          5.5f, 5.8f, 5.2f }  // bottom baby puff
+            };
+
+            auto drawWingSilhouette = [&] (float padUnits, Ink col, Pt shift = {})
+            {
+                for (int k = 0; k < 5; ++k)
+                {
+                    const auto& f = feathers[k];
+                    drawPlumpLobe (wPt (f.p0.x, f.p0.y, shift),
+                                   wPt (f.p1.x, f.p1.y, shift),
+                                   wPt (f.p2.x, f.p2.y, shift),
+                                   f.r0 * wScale, f.rMid * wScale, f.rTip * wScale,
+                                   padUnits * wScale, col);
+                }
+            };
+
+            // Pass 1: Warm craft paper drop shadow (subtle tactile lift)
+            if (! bare)
+                drawWingSilhouette (3.15f, ink.withAlpha (0.14f), { 1.5f, 2.1f });
+
+            // Pass 2: Bold outer die-cut contour (berry-chocolate ink on light, white on dark)
+            drawWingSilhouette (3.35f, outerContour);
+
+            // Pass 3: Crisp white die-cut sticker rim wrapping all scalloped tiers cleanly
+            drawWingSilhouette (1.85f, stickerRim);
+
+            // Pass 4: Inner hand-inked marker contour inside the white sticker margin
+            drawWingSilhouette (0.55f, berryInk.withAlpha (0.90f));
+
+            // Pass 5: Creamy marshmallow pastel paper base fill
+            drawWingSilhouette (-0.50f, wingCream);
+
+            // Pass 6: Soft layered pastel blush shading inside outer feather tips
+            for (int k = 1; k < 5; ++k)
+            {
+                const auto& f = feathers[k];
+                const Ink tipCol = (k <= 2) ? wingBlush : mix (wingBlush, B, 0.14f);
+                drawPlumpLobe (wPt (f.p0.x, f.p0.y), wPt (f.p1.x, f.p1.y), wPt (f.p2.x, f.p2.y),
+                               f.r0 * wScale, f.rMid * wScale, f.rTip * wScale,
+                               -1.55f * wScale, tipCol, 0.38f, 0.96f);
+                drawPlumpLobe (wPt (f.p0.x, f.p0.y), wPt (f.p1.x, f.p1.y), wPt (f.p2.x, f.p2.y),
+                               f.r0 * wScale, f.rMid * wScale, f.rTip * wScale,
+                               -2.55f * wScale, wingTipRose.withAlpha (0.62f), 0.66f, 0.96f);
+            }
+
+            // Pass 7: Delicate hand-inked feather tuck creases (short curved notches between scallops)
+            const Pt creaseDefs[3][3] = {
+                { { 30.8f, -1.6f + wWave0 * 0.4f }, { 24.5f, -3.5f }, { 18.2f, -3.2f } },
+                { { 24.8f,  7.4f + wWave1 * 0.4f }, { 19.6f,  5.6f }, { 14.4f,  4.2f } },
+                { { 17.5f, 13.4f + wWave2 * 0.4f }, { 13.5f, 11.4f }, {  9.6f,  9.2f } }
+            };
+            for (int c = 0; c < 3; ++c)
+            {
+                const Pt c0 = wPt (creaseDefs[c][0].x, creaseDefs[c][0].y);
+                const Pt c1 = wPt (creaseDefs[c][1].x, creaseDefs[c][1].y);
+                const Pt c2 = wPt (creaseDefs[c][2].x, creaseDefs[c][2].y);
+                auto evalC = [&] (float u) noexcept -> Pt
+                {
+                    const float v = 1.0f - u;
+                    const Pt p = c0 * (v * v) + c1 * (2.0f * v * u) + c2 * (u * u);
+                    return iso (heartC, p.x, p.y);
+                };
+                strokeCurve (6, evalC, 1.15f * wScale, berryInk.withAlpha (0.72f));
+                dot (evalC (0.0f), 0.62f * wScale, berryInk.withAlpha (0.72f), 0.0f, 8);
+                dot (evalC (1.0f), 0.52f * wScale, berryInk.withAlpha (0.60f), 0.0f, 8);
+            }
+
+            // Pass 8: Plump inner covert-feather scallop tier (2-layer cut craft paper feel!)
+            const Pt covertPos[3] = { { 14.5f, -5.8f }, { 15.2f, 0.6f }, { 12.2f, 6.5f } };
+            const float covertRad[3] = { 5.4f, 4.9f, 4.3f };
+            for (int m = 0; m < 3; ++m)
+            {
+                const Pt rimP = wPt (covertPos[m].x + 0.9f, covertPos[m].y + 0.55f);
+                dot (iso (heartC, rimP.x, rimP.y), (covertRad[m] + 0.75f) * wScale,
+                     berryInk.withAlpha (0.50f), 0.0f, 16);
+            }
+            for (int m = 0; m < 3; ++m)
+            {
+                const Pt fillP = wPt (covertPos[m].x, covertPos[m].y);
+                dot (iso (heartC, fillP.x, fillP.y), covertRad[m] * wScale, covertPink, 0.0f, 16);
+            }
+            // Soft shoulder cream highlight blending coverts seamlessly into the wing root
+            const Pt shHi = wPt (8.5f, -3.8f);
+            dot (iso (heartC, shHi.x, shHi.y), 5.0f * wScale, wingCream.withAlpha (0.85f), 0.0f, 14);
+
+            // Pass 9: Tiny hand-stitched craft dashes & glossy gel-pen pearl accents
+            const Pt& topF0 = feathers[1].p0;
+            const Pt& topF1 = feathers[1].p1;
+            const Pt& topF2 = feathers[1].p2;
+            auto evalTopArch = [&] (float u) noexcept -> Pt
+            {
+                const float v = 1.0f - u;
+                const Pt q = topF0 * (v * v) + topF1 * (2.0f * v * u) + topF2 * (u * u);
+                return { q.x, q.y - 3.6f };
+            };
+            for (int st = 0; st < 4; ++st)
+            {
+                const float u0 = 0.22f + (float) st * 0.18f;
+                const float u1 = u0 + 0.09f;
+                const Pt a = evalTopArch (u0);
+                const Pt b = evalTopArch (u1);
+                const Pt pa = wPt (a.x, a.y);
+                const Pt pb = wPt (b.x, b.y);
+                const Ink sCol = (st % 2 == 0) ? stitchInk : stitchMint;
+                line (iso (heartC, pa.x, pa.y), iso (heartC, pb.x, pb.y), 1.05f * wScale, sCol);
+            }
+
+            // Glossy white gel-pen highlight pills on upper feather crests + audio twinkle
+            const Pt gl0 = wPt (37.5f, -11.6f + wWave0 * 0.7f);
+            const Pt gl1 = wPt (33.5f, -1.6f + wWave1 * 0.7f);
+            const Pt gl2 = wPt (13.8f, -7.2f);
+            dot (iso (heartC, gl0.x, gl0.y), 2.15f * wScale, stickerWhite.withAlpha (0.94f), 0.0f, 12);
+            dot (iso (heartC, gl1.x, gl1.y), 1.65f * wScale, stickerWhite.withAlpha (0.88f), 0.0f, 10);
+            dot (iso (heartC, gl2.x, gl2.y), 1.35f * wScale, stickerWhite.withAlpha (0.90f), 0.0f, 10);
+
+            if (highHit > 0.14f || ch > 0.45f)
+            {
+                const Pt tipSpark = wPt (47.5f, -15.5f + wWave0);
+                star4 (iso (heartC, tipSpark.x, tipSpark.y),
+                       (2.4f + 3.4f * highHit + 1.2f * ch) * wScale,
+                       stickerWhite.withAlpha (0.78f + 0.22f * highHit));
             }
         }
 
-        auto drawHeart = [&] (Pt hc, float scaleMul, Ink fillCol)
+        // Hero Center Heart Medallion (pasted cleanly over the wing roots with matching die-cut craft)
+        auto drawHeart = [&] (Pt hc, float scaleMul, Ink fillCol, Pt shift = {})
         {
-            const Pt lLobe = iso (hc, -7.8f * scaleMul, -4.6f * scaleMul);
-            const Pt rLobe = iso (hc,  7.8f * scaleMul, -4.6f * scaleMul);
-            const Pt tip   = iso (hc,  0.0f,             16.0f * scaleMul);
+            const Pt c = iso (hc, shift.x, shift.y);
+            const Pt lLobe = iso (c, -7.8f * scaleMul, -4.6f * scaleMul);
+            const Pt rLobe = iso (c,  7.8f * scaleMul, -4.6f * scaleMul);
+            const Pt tip   = iso (c,  0.0f,             16.0f * scaleMul);
             dot (lLobe, 9.5f * scaleMul, fillCol);
             dot (rLobe, 9.5f * scaleMul, fillCol);
-            face (iso (hc, -16.2f * scaleMul, -1.5f * scaleMul),
-                  iso (hc,  16.2f * scaleMul, -1.5f * scaleMul), tip, fillCol);
+            face (iso (c, -16.2f * scaleMul, -1.5f * scaleMul),
+                  iso (c,  16.2f * scaleMul, -1.5f * scaleMul), tip, fillCol);
         };
-        drawHeart (heartC, 1.24f * heartS, ink);
-        drawHeart (heartC, 1.13f * heartS, juce::Colours::white);
-        drawHeart (heartC, 0.98f * heartS, A);
-        drawHeart (heartC, 0.68f * heartS, mix (A, juce::Colours::white, 0.34f));
-        dot (iso (heartC, -6.5f * heartS, -6.0f * heartS), 3.2f * heartS, juce::Colours::white);
-        star4 (iso (heartC, 7.5f * heartS, -5.5f * heartS), 4.5f + 3.8f * highHit, juce::Colours::white);
+        if (! bare)
+            drawHeart (heartC, 1.24f * heartS, ink.withAlpha (0.16f), { 1.4f, 2.0f });
+        drawHeart (heartC, 1.26f * heartS, outerContour);
+        drawHeart (heartC, 1.14f * heartS, stickerRim);
+        drawHeart (heartC, 1.03f * heartS, berryInk.withAlpha (0.90f));
+        drawHeart (heartC, 0.96f * heartS, A);
+        drawHeart (heartC, 0.66f * heartS, mix (A, stickerWhite, 0.34f));
+        dot (iso (heartC, -6.4f * heartS, -5.8f * heartS), 3.1f * heartS, stickerWhite);
+        dot (iso (heartC, -3.2f * heartS, -8.0f * heartS), 1.4f * heartS, stickerWhite.withAlpha (0.92f));
+        star4 (iso (heartC, 7.2f * heartS, -5.2f * heartS), 4.2f + 3.6f * highHit, stickerWhite);
 
         // Mini Purikura charm heart stickers & sparkles flanking left & right (reacting to L/R stereo!)
         for (float s : { -1.0f, 1.0f })
         {
             const float ch = s < 0.0f ? envL : envR;
-            const Pt miniH (juce::jlimit (30.0f, 380.0f, seamX + s * 136.0f),
-                            horizonY * 0.42f - 8.0f * ch + 4.0f * std::sin (time * 1.4f + s));
-            const float ms = 0.48f + 0.16f * ch + 0.14f * midHit;
-            drawHeart (miniH, 1.26f * ms, ink);
-            drawHeart (miniH, 1.12f * ms, juce::Colours::white);
+            const Pt miniH (juce::jlimit (30.0f, 380.0f, seamX + s * 138.0f),
+                            horizonY * 0.44f - 7.5f * ch + 3.8f * std::sin (time * 1.4f + s));
+            const float ms = 0.48f + 0.15f * ch + 0.13f * midHit;
+            drawHeart (miniH, 1.26f * ms, outerContour);
+            drawHeart (miniH, 1.12f * ms, stickerRim);
             drawHeart (miniH, 0.94f * ms, s < 0.0f ? B : A);
 
-            const Pt st1 (juce::jlimit (22.0f, 388.0f, seamX + s * 92.0f), 22.0f + 5.0f * std::sin (time * 1.6f + s));
-            const Pt st2 (juce::jlimit (18.0f, 392.0f, seamX + s * 172.0f), 32.0f - 6.0f * high);
-            star4 (st1, 6.5f + 5.8f * highHit, s > 0 ? B : A);
-            star4 (st2, 4.8f + 4.2f * midHit,  s > 0 ? A : B);
-            dot (st1 + Pt (s * 14.0f, 12.0f), 2.8f, ink);
-            dot (st1 + Pt (s * 14.0f, 12.0f), 1.8f, juce::Colours::white);
+            const Pt st1 (juce::jlimit (22.0f, 388.0f, seamX + s * 98.0f), 20.0f + 4.5f * std::sin (time * 1.6f + s));
+            const Pt st2 (juce::jlimit (18.0f, 392.0f, seamX + s * 174.0f), 32.0f - 5.5f * high);
+            star4 (st1, 6.2f + 5.2f * highHit, s > 0 ? B : A);
+            star4 (st2, 4.6f + 4.0f * midHit,  s > 0 ? A : B);
+            dot (st1 + Pt (s * 14.0f, 12.0f), 2.7f, outerContour);
+            dot (st1 + Pt (s * 14.0f, 12.0f), 1.7f, stickerWhite);
         }
     }
 

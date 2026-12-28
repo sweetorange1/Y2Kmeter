@@ -186,7 +186,7 @@ namespace y2k::help
                 return make (name,
                     "Stereo field radar. Direction = L / R balance, distance = level.\n"
                     "Auto-scales to the recent peak; the dB rings show the current scale.\n"
-                    "Dot size, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button.");
+                    "Display style (Square, Glow, Radar Fan, Theme exclusive), Radar Fan layering & balance pointer, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button.");
 
             case ModuleType::stereoMap:
                 return make (name,

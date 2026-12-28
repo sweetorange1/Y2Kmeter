@@ -227,6 +227,7 @@ namespace
             "floorDb", "ceilDb", "showGrid", "showLabels", "showGuides", "showRms", "showRidges",
             "pixelsPerSecond", "dual", "symmetric", "direction", "depthDir", "depthFade",
             "heightScale", "useThemeColours", "dotSize", "dotShape", "fadeSpeed", "showRings",
+            "fanFillStyle", "fanPointerStyle", "fanPeakArc",
             "polar_mode", "polar_wireShape", "polar_mirror", "polar_folds", "polar_bars",
             "polar_color", "polar_speed", "polar_react", "polar_glitch", "polar_reticle",
             "shaper", "resolution", "fftMode", "polar_fft", "fftWindow",

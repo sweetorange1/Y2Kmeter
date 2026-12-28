@@ -607,6 +607,148 @@ void runUnitTests()
             check (toyMod.toyState->actors.empty(), "Toybox actor expires cleanly after ttl");
         }
     }
+
+    // 6. Verify Shibuya Purikura Theme Exclusive: audio reactivity, backdrops, compact/wide/large & CPU fallback
+    {
+        PinkXP::applySkinVariant (PinkXP::SkinId::purikura, 0);
+        PinkXP::applyMatchingSkinPalette();
+
+        TestPolarRadar quietMod (hub);
+        TestPolarRadar loudMod (hub);
+        quietMod.setBounds (0, 0, 420, 320);
+        loudMod.setBounds (0, 0, 420, 320);
+        quietMod.setThemeExclusive (true);
+        loudMod.setThemeExclusive (true);
+        quietMod.setParamValue ("polar_color", 0.0);
+        loudMod.setParamValue ("polar_color", 0.0);
+
+        AnalyserHub::FrameSnapshot silentSnap;
+        silentSnap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum)
+                              | (1u << (int) AnalyserHub::Kind::Oscilloscope)
+                              | (1u << (int) AnalyserHub::Kind::Phase);
+        silentSnap.dtSec = 1.0f / 60.0f;
+        silentSnap.phase.width = 0.25f;
+        silentSnap.phase.correlation = 0.9f;
+        for (int f = 0; f < 10; ++f)
+        {
+            silentSnap.tickCount = (juce::uint64) (f + 1);
+            silentSnap.timeSec = (double) (f + 1) / 60.0;
+            quietMod.feedFrame (silentSnap);
+        }
+        feedMusicalAudio (hub, loudMod, 80);
+
+        for (auto bd : { PinkXP::BackdropMode::normal, PinkXP::BackdropMode::transparent, PinkXP::BackdropMode::greenScreen })
+        {
+            PinkXP::applyBackdropMode (bd);
+            for (auto sz : { juce::Point<int> (128, 85), juce::Point<int> (420, 320), juce::Point<int> (640, 360) })
+            {
+                loudMod.setBounds (0, 0, sz.x, sz.y);
+                loudMod.forceBuildGlSnapshot();
+                verifyVertexStream (loudMod.getGlSnapshot(), "Purikura Polar Radar exclusive GL stream");
+            }
+        }
+
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        loudMod.setBounds (0, 0, 420, 320);
+        quietMod.forceBuildGlSnapshot();
+        loudMod.forceBuildGlSnapshot();
+        const auto qVs = quietMod.getGlSnapshot();
+        const auto lVs = loudMod.getGlSnapshot();
+        check (qVs != nullptr && lVs != nullptr, "Purikura Polar Radar quiet/loud snapshots valid");
+        if (qVs != nullptr && lVs != nullptr)
+        {
+            const auto qImg = rasterizeGlStream (*qVs);
+            const auto lImg = rasterizeGlStream (*lVs);
+            int changed = 0;
+            for (int y = 4; y < lImg.getHeight() - 4; y += 2)
+                for (int x = 4; x < lImg.getWidth() - 4; x += 2)
+                    if (qImg.getPixelAt (x, y) != lImg.getPixelAt (x, y))
+                        ++changed;
+            check (changed >= 120, "Purikura Polar Radar must visibly react to live audio");
+        }
+
+        juce::Image cpuImg (juce::Image::ARGB, 420, 320, true, juce::SoftwareImageType());
+        juce::Graphics cg (cpuImg);
+        loudMod.renderCpu (cg, loudMod.getContentBounds());
+    }
+}
+
+void renderPurikuraShowcase (const juce::File& outFile)
+{
+    AnalyserHub hub;
+    hub.prepare (48000.0, 800);
+
+    constexpr int pad    = 14;
+    constexpr int labelH = 22;
+    constexpr int heroW  = 480, heroH = 420;
+    constexpr int wideW  = 520, wideH = 280;
+    constexpr int subW   = 252, subH  = 180;
+    const int sheetW = pad + heroW + pad + wideW + pad;
+    const int sheetH = pad + labelH + juce::jmax (heroH, wideH + pad + labelH + subH) + pad;
+
+    juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+    juce::Graphics sg (sheet);
+    sg.fillAll (juce::Colour (0xff17131d));
+
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::applySkinVariant (PinkXP::SkinId::purikura, 0);
+    PinkXP::applyMatchingSkinPalette();
+
+    auto drawGlTile = [&] (TestPolarRadar& mod, int x, int y, int w, int h, const char* title)
+    {
+        mod.setBounds (0, 0, w + 8, h + 28);
+        mod.forceBuildGlSnapshot();
+
+        sg.setColour (juce::Colour (0xffffeaf4));
+        sg.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        sg.drawText (title, x, y, w, labelH - 2, juce::Justification::centredLeft);
+
+        if (auto vs = mod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            {
+                juce::Graphics og (glImg);
+                PinkXP::Craft::drawCanvasFinishOverlay (og, glImg.getBounds());
+                mod.renderOverlay (og, glImg.getBounds());
+            }
+            sg.drawImage (glImg, x, y + labelH, w, h, 0, 0, glImg.getWidth(), glImg.getHeight());
+        }
+    };
+
+    // 1. Left Large Hero Close-Up (480x420)
+    TestPolarRadar heroMod (hub);
+    heroMod.setThemeExclusive (true);
+    heroMod.setParamValue ("polar_color", 0.0);
+    heroMod.setParamValue ("polar_reticle", 1.0);
+    heroMod.setParamValue ("polar_bars", 2.0);
+    feedMusicalAudio (hub, heroMod, 84);
+    drawGlTile (heroMod, pad, pad, heroW, heroH, "Shibuya Purikura Polar Radar -- Hero Close-Up (GL 2x SSAA)");
+
+    // 2. Top-Right Wide Aspect Layout (520x280)
+    const int rightX = pad + heroW + pad;
+    drawGlTile (heroMod, rightX, pad, wideW, wideH, "Wide Aspect Ratio Layout (GL 2x SSAA)");
+
+    // 3. Bottom-Right Left Tile: Compact Size (252x180)
+    const int botY = pad + labelH + wideH + pad;
+    drawGlTile (heroMod, rightX, botY, subW, subH, "Compact Module Size (GL)");
+
+    // 4. Bottom-Right Right Tile: CPU Fallback Parity (252x180)
+    {
+        const int cpuX = rightX + subW + (wideW - subW * 2);
+        heroMod.setBounds (0, 0, subW + 8, subH + 28);
+        sg.setColour (juce::Colour (0xffffeaf4));
+        sg.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        sg.drawText ("CPU Fallback Parity", cpuX, botY, subW, labelH - 2, juce::Justification::centredLeft);
+
+        juce::Image cpuImg (juce::Image::ARGB, subW + 8, subH + 28, true, juce::SoftwareImageType());
+        juce::Graphics cg (cpuImg);
+        heroMod.renderCpu (cg, heroMod.getContentBounds());
+        const auto cb = heroMod.getContentBounds();
+        sg.drawImage (cpuImg, cpuX, botY + labelH, subW, subH,
+                      cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight());
+    }
+
+    savePng (sheet, outFile);
 }
 
 void render8x6Matrix (const juce::File& outFile, PinkXP::ThemeId themeId, const char* headerTitle)
@@ -836,6 +978,11 @@ int main (int argc, char** argv)
         render8x6Matrix (dir.getChildFile ("polar_8x6_light.png"), PinkXP::ThemeId::bubblegum, "Polar Radar: 8 Modes x 6 Skins (Light Theme: Bubblegum)");
         renderThemeShowcase (dir.getChildFile ("polar_themes.png"));
         renderToyboxShowcase (dir.getChildFile ("polar_toybox.png"));
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp (argv[1], "--render-purikura") == 0)
+    {
+        renderPurikuraShowcase (juce::File (argv[2]));
         return 0;
     }
 

@@ -1,13 +1,23 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <numeric>
 #include <random>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
+#include "source/analysis/AnalyserHub.h"
 #include "source/analysis/MultiResSpectrogramEngine.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/ThemeExclusive.h"
+#include "source/ui/modules/SpectrogramModule.h"
+#include "source/ui/palette/SkinPalettes.h"
+#include "source/ui/palette/ThemeLibrary.h"
 
 namespace
 {
@@ -607,10 +617,657 @@ void testSingleWindowPresetsAndSharedBorrow()
     }
 }
 
+// =========================================================================
+// SpectrogramModule UI + Anti-Flicker + 18 Theme Exclusive Verification
+// =========================================================================
+
+struct ThemeEntry18
+{
+    PinkXP::SkinId skin;
+    int            variant;
+    const char*    title;
+};
+
+constexpr ThemeEntry18 kAll18Themes[18] = {
+    { PinkXP::SkinId::pixelClassic, 0, "00 Pixel Classic" },
+    { PinkXP::SkinId::pinkXP,       0, "01 Classic Desktop" },
+    { PinkXP::SkinId::pinkXP,       1, "02 Luna Desktop" },
+    { PinkXP::SkinId::chrome,       0, "03 Mirror Silver" },
+    { PinkXP::SkinId::chrome,       1, "04 Liquid Mercury" },
+    { PinkXP::SkinId::modern,       0, "05 Paper White" },
+    { PinkXP::SkinId::glass,        0, "06 Liquid Glass" },
+    { PinkXP::SkinId::neon,         0, "07 Neon Cyber" },
+    { PinkXP::SkinId::crt,          0, "08 CRT Terminal" },
+    { PinkXP::SkinId::blueberryMD,  0, "09 Blueberry MD" },
+    { PinkXP::SkinId::midnightVCD,  0, "10 Midnight VCD" },
+    { PinkXP::SkinId::dolphinDeck,  0, "11 Dolphin Deck" },
+    { PinkXP::SkinId::purikura,     0, "12 Shibuya Purikura" },
+    { PinkXP::SkinId::basementRave, 0, "13 B1 Rave" },
+    { PinkXP::SkinId::flipPhone,    0, "14 Flip Phone" },
+    { PinkXP::SkinId::airPop,       0, "15 Air Pop" },
+    { PinkXP::SkinId::miniDV,       0, "16 Mini DV" },
+    { PinkXP::SkinId::redline,      0, "17 Redline 02" }
+};
+
+class TestSpectrogram : public SpectrogramModule
+{
+public:
+    using SpectrogramModule::SpectrogramModule;
+
+    void forceBuildGlSnapshot()
+    {
+        buildGlSnapshot();
+    }
+
+    juce::Image renderCpuImage()
+    {
+        const int w = juce::jmax (1, getWidth());
+        const int h = juce::jmax (1, getHeight());
+        juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        juce::Graphics g (img);
+        paintLegacyContent (g, getContentBounds());
+        return img;
+    }
+
+    juce::Rectangle<int> getPlotRect() const
+    {
+        return getContentBounds().reduced (2);
+    }
+};
+
+// Feed a steady multi-harmonic tone stream (constant amplitude, continuous phase across frames)
+void feedSteadyToneFrames (AnalyserHub& hub, TestSpectrogram& mod, int numFrames,
+                           juce::uint64& sampleCounter, juce::uint64& tickCounter)
+{
+    constexpr double sr = 48000.0;
+    constexpr int hop = 800; // exact 60 fps @ 48 kHz
+    std::vector<float> bufL ((size_t) hop), bufR ((size_t) hop);
+
+    AnalyserHub::FrameSnapshot snap;
+    snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum);
+    snap.dtSec = 1.0f / 60.0f;
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        for (int i = 0; i < hop; ++i)
+        {
+            const double t = (double) (sampleCounter + (juce::uint64) i) / sr;
+            const double s = 0.36 * std::sin (2.0 * kPi * 110.0  * t)
+                           + 0.32 * std::sin (2.0 * kPi * 440.0  * t)
+                           + 0.22 * std::sin (2.0 * kPi * 880.0  * t)
+                           + 0.14 * std::sin (2.0 * kPi * 1760.0 * t)
+                           + 0.08 * std::sin (2.0 * kPi * 3520.0 * t);
+            bufL[(size_t) i] = (float) s;
+            bufR[(size_t) i] = (float) s;
+        }
+        sampleCounter += (juce::uint64) hop;
+        hub.pushStereo (bufL.data(), bufR.data(), hop, 2);
+
+        snap.tickCount = ++tickCounter;
+        snap.timeSec   = (double) tickCounter / 60.0;
+        mod.onFrame (snap);
+    }
+}
+
+// Feed rich musical audio (pulsing bassline, kick transients, chord pads, vibrato lead, hi-hats)
+void feedRichMusicalFrames (AnalyserHub& hub, TestSpectrogram& mod, int numFrames,
+                            juce::uint64& sampleCounter, juce::uint64& tickCounter)
+{
+    constexpr double sr = 48000.0;
+    constexpr int hop = 800; // 60 fps @ 48 kHz
+    std::vector<float> bufL ((size_t) hop), bufR ((size_t) hop);
+    std::mt19937 rng (1337u + (unsigned) (sampleCounter & 0xffffu));
+    std::uniform_real_distribution<float> noiseDist (-1.0f, 1.0f);
+
+    AnalyserHub::FrameSnapshot snap;
+    snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum);
+    snap.dtSec = 1.0f / 60.0f;
+
+    double leadPhase = 0.0;
+    double bassPhase = 0.0;
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        for (int i = 0; i < hop; ++i)
+        {
+            const double t = (double) (sampleCounter + (juce::uint64) i) / sr;
+            // 120 BPM beat phase (2 beats/sec)
+            const double beatPhase = std::fmod (t * 2.0, 1.0);
+            const double kickEnv   = std::exp (-beatPhase * 9.5);
+            const double kickFreq  = 48.0 + 95.0 * std::exp (-beatPhase * 28.0);
+            const double kick      = 0.42 * kickEnv * std::sin (2.0 * kPi * kickFreq * beatPhase * 0.5);
+
+            // Stepping sub-bass notes (55 -> 65.4 -> 73.4 -> 82.4 Hz)
+            const int barStep = ((int) std::floor (t * 1.0)) & 3;
+            static constexpr double kBassHz[4] = { 55.0, 65.41, 73.42, 82.41 };
+            bassPhase += 2.0 * kPi * kBassHz[barStep] / sr;
+            const double bass = 0.28 * std::sin (bassPhase) + 0.14 * std::sin (2.0 * bassPhase);
+
+            // Warm mid chord with gentle swell
+            const double swell = 0.45 + 0.35 * (0.5 + 0.5 * std::sin (2.0 * kPi * 0.45 * t));
+            const double chord = swell * (0.16 * std::sin (2.0 * kPi * 261.63 * t)
+                                        + 0.14 * std::sin (2.0 * kPi * 329.63 * t)
+                                        + 0.12 * std::sin (2.0 * kPi * 392.00 * t)
+                                        + 0.10 * std::sin (2.0 * kPi * 523.25 * t));
+
+            // Soaring vibrato lead melody sweeping 900 -> 2600 Hz
+            const double melodyCenter = 1450.0 + 750.0 * std::sin (2.0 * kPi * 0.32 * t);
+            const double vibHz        = melodyCenter * (1.0 + 0.028 * std::sin (2.0 * kPi * 5.5 * t));
+            leadPhase += 2.0 * kPi * vibHz / sr;
+            const double lead = 0.19 * std::sin (leadPhase) + 0.08 * std::sin (2.0 * leadPhase);
+
+            // Crisp off-beat hi-hat shimmer around 7-11 kHz
+            const double hatPhase = std::fmod (t * 4.0 + 0.5, 1.0);
+            const double hatEnv   = std::exp (-hatPhase * 22.0);
+            const double hat      = 0.12 * hatEnv * (0.65 * std::sin (2.0 * kPi * 7800.0 * t)
+                                                   + 0.35 * (double) noiseDist (rng));
+
+            const float sample = (float) std::clamp (kick + bass + chord + lead + hat, -0.98, 0.98);
+            bufL[(size_t) i] = sample;
+            bufR[(size_t) i] = sample;
+        }
+        sampleCounter += (juce::uint64) hop;
+        hub.pushStereo (bufL.data(), bufR.data(), hop, 2);
+
+        snap.tickCount = ++tickCounter;
+        snap.timeSec   = (double) tickCounter / 60.0;
+        mod.onFrame (snap);
+    }
+}
+
+double computeMeanLuma (const juce::Image& img, juce::Rectangle<int> region)
+{
+    const auto r = region.getIntersection (img.getBounds());
+    if (r.isEmpty()) return 0.0;
+    double sum = 0.0;
+    int count = 0;
+    for (int y = r.getY(); y < r.getBottom(); ++y)
+    {
+        for (int x = r.getX(); x < r.getRight(); ++x)
+        {
+            const auto c = img.getPixelAt (x, y);
+            sum += 0.2126 * (double) c.getRed() + 0.7152 * (double) c.getGreen() + 0.0722 * (double) c.getBlue();
+            ++count;
+        }
+    }
+    return count > 0 ? (sum / (double) count) : 0.0;
+}
+
+double computeMeanAbsPixelDiff (const juce::Image& a, const juce::Image& b, juce::Rectangle<int> region)
+{
+    const auto r = region.getIntersection (a.getBounds()).getIntersection (b.getBounds());
+    if (r.isEmpty()) return 0.0;
+    double sum = 0.0;
+    int count = 0;
+    for (int y = r.getY(); y < r.getBottom(); y += 2)
+    {
+        for (int x = r.getX(); x < r.getRight(); x += 2)
+        {
+            const auto pa = a.getPixelAt (x, y);
+            const auto pb = b.getPixelAt (x, y);
+            sum += (std::abs ((int) pa.getRed()   - (int) pb.getRed())
+                  + std::abs ((int) pa.getGreen() - (int) pb.getGreen())
+                  + std::abs ((int) pa.getBlue()  - (int) pb.getBlue())) / 3.0;
+            ++count;
+        }
+    }
+    return count > 0 ? (sum / (double) count) : 0.0;
+}
+
+// ---- Test 11: Contour Mode Anti-Flicker (Fisheye OFF & ON, Theme Exclusive OFF & ON) ----
+void testContourAntiFlicker()
+{
+    PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+    PinkXP::applyMatchingSkinPalette();
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    AnalyserHub hub;
+    hub.prepare (48000.0, 800);
+
+    TestSpectrogram mod (hub);
+    mod.setVisible (true);
+    mod.setBounds (0, 0, 320, 150);
+    mod.setShowLabels (false);
+    mod.setShowGrid (false);
+    mod.setScrollSpeed (60.0f);
+    mod.setContourLevels (4);
+    mod.setGlHostAvailable (false);
+
+    juce::uint64 sampleCounter = 0;
+    juce::uint64 tickCounter   = 0;
+
+    // Warm up the entire ring buffer with rock-solid steady harmonic tones
+    mod.setContourMode (SpectrogramModule::ContourMode::ContourLines);
+    feedSteadyToneFrames (hub, mod, 360, sampleCounter, tickCounter);
+
+    struct ModeCase
+    {
+        SpectrogramModule::ContourMode mode;
+        const char* name;
+    };
+    constexpr ModeCase kContourModes[] = {
+        { SpectrogramModule::ContourMode::TopoDither,    "TopoDither" },
+        { SpectrogramModule::ContourMode::ContourLines,  "ContourLines" },
+        { SpectrogramModule::ContourMode::Terraced,      "Terraced" },
+        { SpectrogramModule::ContourMode::PaperTerraces, "PaperTerraces" },
+        { SpectrogramModule::ContourMode::NeonCoil,      "NeonCoil" },
+        { SpectrogramModule::ContourMode::MercuryRelief, "MercuryRelief" },
+        { SpectrogramModule::ContourMode::ZebraExposure, "ZebraExposure" }
+    };
+
+    const auto plot = mod.getPlotRect();
+    const auto rightHalf = plot.withTrimmedLeft (plot.getWidth() / 2);
+
+    for (bool exclusiveOn : { false, true })
+    {
+        mod.setThemeExclusive (exclusiveOn);
+        for (float warpPct : { 0.0f, 70.0f })
+        {
+            mod.setTimeWarp (warpPct);
+            for (const auto& mc : kContourModes)
+            {
+                mod.setContourMode (mc.mode);
+                // Settle 4 frames after mode switch
+                feedSteadyToneFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+                constexpr int kFrames = 12;
+                double fullLuma[kFrames] {};
+                double rightLuma[kFrames] {};
+                double maxDeltaFull  = 0.0;
+                double maxDeltaRight = 0.0;
+                int    signFlips     = 0;
+
+                for (int f = 0; f < kFrames; ++f)
+                {
+                    feedSteadyToneFrames (hub, mod, 1, sampleCounter, tickCounter);
+                    const auto img = mod.renderCpuImage();
+                    fullLuma[f]  = computeMeanLuma (img, plot);
+                    rightLuma[f] = computeMeanLuma (img, rightHalf);
+
+                    if (f > 0)
+                    {
+                        const double dF = std::fabs (fullLuma[f]  - fullLuma[f - 1]);
+                        const double dR = std::fabs (rightLuma[f] - rightLuma[f - 1]);
+                        maxDeltaFull  = std::max (maxDeltaFull,  dF);
+                        maxDeltaRight = std::max (maxDeltaRight, dR);
+                        if (f >= 2)
+                        {
+                            const double prevSigned = rightLuma[f - 1] - rightLuma[f - 2];
+                            const double curSigned  = rightLuma[f]     - rightLuma[f - 1];
+                            if (prevSigned * curSigned < 0.0 && std::min (std::fabs (prevSigned), std::fabs (curSigned)) > 0.45)
+                                ++signFlips;
+                        }
+                    }
+                }
+
+                // Also verify GL snapshot builds cleanly and contains finite vertices + valid texture
+                mod.setGlHostAvailable (true);
+                mod.forceBuildGlSnapshot();
+                const auto snap = mod.getGlSnapshot();
+                mod.setGlHostAvailable (false);
+
+                const bool glOk = (snap != nullptr && snap->texW > 0 && snap->texH > 0);
+                const std::string tag = std::string (mc.name)
+                    + (warpPct > 0.0f ? " [Fisheye 70%]" : " [Linear]")
+                    + (exclusiveOn ? " [Exclusive]" : " [Standard]");
+
+                check (glOk && maxDeltaFull < 0.90 && maxDeltaRight < 1.10 && signFlips == 0,
+                       "Contour steady anti-flicker " + tag
+                       + " (maxDeltaFull=" + std::to_string (maxDeltaFull)
+                       + ", maxDeltaRight=" + std::to_string (maxDeltaRight)
+                       + ", strobeFlips=" + std::to_string (signFlips) + ")");
+            }
+        }
+    }
+
+    // Smooth frequency sweep with Fisheye ON (70%): verify zero 2-state strobing during live movement
+    {
+        mod.setThemeExclusive (false);
+        mod.setTimeWarp (70.0f);
+        mod.setContourMode (SpectrogramModule::ContourMode::ContourLines);
+
+        constexpr double sr = 48000.0;
+        constexpr int hop = 800;
+        std::vector<float> buf ((size_t) hop);
+        AnalyserHub::FrameSnapshot snap;
+        snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum);
+        snap.dtSec = 1.0f / 60.0f;
+
+        double sweepPhase = 0.0;
+        auto pushSweepFrame = [&] (int stepIdx)
+        {
+            const double freq = 220.0 * std::pow (2.0, (double) stepIdx / 120.0); // smooth 1-octave/2s glide
+            for (int i = 0; i < hop; ++i)
+            {
+                sweepPhase += 2.0 * kPi * freq / sr;
+                buf[(size_t) i] = (float) (0.55 * std::sin (sweepPhase));
+            }
+            sampleCounter += (juce::uint64) hop;
+            hub.pushStereo (buf.data(), buf.data(), hop, 2);
+            snap.tickCount = ++tickCounter;
+            snap.timeSec   = (double) tickCounter / 60.0;
+            mod.onFrame (snap);
+        };
+
+        for (int s = 0; s < 40; ++s) pushSweepFrame (s);
+        double prevL = computeMeanLuma (mod.renderCpuImage(), plot);
+        double prevDiff = 0.0;
+        int sweepStrobes = 0;
+        double maxJump = 0.0;
+        for (int s = 40; s < 56; ++s)
+        {
+            pushSweepFrame (s);
+            const double curL = computeMeanLuma (mod.renderCpuImage(), plot);
+            const double diff = curL - prevL;
+            maxJump = std::max (maxJump, std::fabs (diff));
+            if (s > 40 && diff * prevDiff < 0.0 && std::min (std::fabs (diff), std::fabs (prevDiff)) > 0.8)
+                ++sweepStrobes;
+            prevDiff = diff;
+            prevL = curL;
+        }
+        check (sweepStrobes == 0 && maxJump < 2.2,
+               "Smooth sweep with ContourLines + Fisheye 70% has zero 2-state strobing (strobes="
+               + std::to_string (sweepStrobes) + ", maxJump=" + std::to_string (maxJump) + ")");
+    }
+}
+
+// ---- Test 12: All 18 Theme Exclusive Spectrogram Styles Distinct, Non-Empty, Finite ----
+void testAll18ThemeExclusiveStyles()
+{
+    AnalyserHub hub;
+    hub.prepare (48000.0, 800);
+
+    TestSpectrogram mod (hub);
+    mod.setVisible (true);
+    mod.setBounds (0, 0, 320, 152);
+    mod.setShowLabels (true);
+    mod.setShowGrid (true);
+    mod.setTimeWarp (0.0f);
+    mod.setContourMode (SpectrogramModule::ContourMode::Off);
+    mod.setThemeExclusive (true);
+    mod.setGlHostAvailable (false);
+
+    juce::uint64 sampleCounter = 0;
+    juce::uint64 tickCounter   = 0;
+    feedRichMusicalFrames (hub, mod, 340, sampleCounter, tickCounter);
+
+    std::array<juce::Image, 18> renders;
+    const auto plot = mod.getPlotRect();
+
+    for (int i = 0; i < 18; ++i)
+    {
+        PinkXP::applySkinVariant (kAll18Themes[i].skin, kAll18Themes[i].variant);
+        PinkXP::applyMatchingSkinPalette();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        check (y2k::exclusive::index() == i,
+               std::string ("Theme exclusive index matches ") + kAll18Themes[i].title);
+
+        mod.setBounds (0, 0, 320, 152);
+        renders[(size_t) i] = mod.renderCpuImage();
+
+        // Count unique colors & verify rich non-empty contrast inside plot
+        std::unordered_set<juce::uint32> uniqueCols;
+        double minL = 255.0, maxL = 0.0;
+        for (int y = plot.getY(); y < plot.getBottom(); y += 2)
+        {
+            for (int x = plot.getX(); x < plot.getRight(); x += 2)
+            {
+                const auto c = renders[(size_t) i].getPixelAt (x, y);
+                uniqueCols.insert (c.getARGB());
+                const double l = 0.2126 * c.getRed() + 0.7152 * c.getGreen() + 0.0722 * c.getBlue();
+                minL = std::min (minL, l);
+                maxL = std::max (maxL, l);
+            }
+        }
+        const double lumaRange = maxL - minL;
+        check (uniqueCols.size() >= 12 && lumaRange >= 32.0,
+               std::string ("Theme ") + kAll18Themes[i].title + " renders non-empty rich visual (colors="
+               + std::to_string (uniqueCols.size()) + ", lumaRange=" + std::to_string (lumaRange) + ")");
+
+        // Verify GL texture snapshot builds validly & all vertices are finite
+        mod.setGlHostAvailable (true);
+        mod.forceBuildGlSnapshot();
+        const auto vs = mod.getGlSnapshot();
+        bool glFinite = (vs != nullptr && vs->texW > 0 && vs->texH > 0);
+        if (vs != nullptr)
+        {
+            for (float v : vs->vertices)
+                if (! std::isfinite (v)) { glFinite = false; break; }
+        }
+        check (glFinite, std::string ("Theme ") + kAll18Themes[i].title + " GL snapshot finite & non-empty");
+        mod.setGlHostAvailable (false);
+
+        // Verify chroma-key / transparent backdrop does not crash
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        (void) mod.renderCpuImage();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+        (void) mod.renderCpuImage();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+
+    // Verify all 18*17/2 = 153 theme pairs are visually distinct
+    int indistinctPairs = 0;
+    double minPairDiff = 1e9;
+    std::string closestPair;
+    for (int i = 0; i < 18; ++i)
+    {
+        for (int j = i + 1; j < 18; ++j)
+        {
+            const double diff = computeMeanAbsPixelDiff (renders[(size_t) i], renders[(size_t) j], plot);
+            if (diff < minPairDiff)
+            {
+                minPairDiff = diff;
+                closestPair = std::string (kAll18Themes[i].title) + " vs " + kAll18Themes[j].title;
+            }
+            if (diff < 3.5)
+                ++indistinctPairs;
+        }
+    }
+    check (indistinctPairs == 0,
+           "All 153 pairs of 18 Theme Exclusive spectrograms are distinct (indistinct="
+           + std::to_string (indistinctPairs) + ", minDiff=" + std::to_string (minPairDiff)
+           + " [" + closestPair + "])");
+}
+
+// ---- Visual QA Contact Sheets (--render-v390-spec <outDir>) ----
+void writePngFile (const juce::Image& img, const juce::File& file, const char* tag)
+{
+    file.getParentDirectory().createDirectory();
+    juce::FileOutputStream os (file);
+    if (os.openedOk())
+    {
+        os.setPosition (0);
+        os.truncate();
+        juce::PNGImageFormat png;
+        png.writeImageToStream (img, os);
+        std::printf ("%s: %s\n", tag, file.getFullPathName().toRawUTF8());
+    }
+    else
+    {
+        std::fprintf (stderr, "ERROR: Failed to open output PNG: %s\n", file.getFullPathName().toRawUTF8());
+    }
+}
+
+void renderV390SpecSheets (const juce::File& outDir)
+{
+    outDir.createDirectory();
+
+    // 1) 18-Theme Exclusive Contact Sheet: spectrogram_exclusive_18.png
+    {
+        AnalyserHub hub;
+        hub.prepare (48000.0, 800);
+
+        constexpr int cellW  = 420;
+        constexpr int cellH  = 172;
+        constexpr int labelH = 22;
+        constexpr int pad    = 14;
+        constexpr int colsN  = 3;
+        constexpr int rowsN  = 6;
+
+        TestSpectrogram mod (hub);
+        mod.setVisible (true);
+        mod.setBounds (0, 0, cellW, cellH);
+        mod.setShowLabels (true);
+        mod.setShowGrid (true);
+        mod.setScrollSpeed (60.0f);
+        mod.setContourMode (SpectrogramModule::ContourMode::Off);
+        mod.setTimeWarp (0.0f);
+        mod.setThemeExclusive (true);
+        mod.setGlHostAvailable (false);
+
+        juce::uint64 sampleCounter = 0;
+        juce::uint64 tickCounter   = 0;
+        feedRichMusicalFrames (hub, mod, 440, sampleCounter, tickCounter);
+
+        const int sheetW = pad + colsN * (cellW + pad);
+        const int sheetH = pad + rowsN * (cellH + labelH + pad);
+        juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+        juce::Graphics sg (sheet);
+        sg.fillAll (juce::Colour (0xff0d0f15));
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        for (int i = 0; i < 18; ++i)
+        {
+            const int c = i % colsN;
+            const int r = i / colsN;
+            const int x = pad + c * (cellW + pad);
+            const int y = pad + r * (cellH + labelH + pad);
+
+            PinkXP::applySkinVariant (kAll18Themes[i].skin, kAll18Themes[i].variant);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setBounds (0, 0, cellW, cellH);
+            const auto cellImg = mod.renderCpuImage();
+
+            sg.setColour (juce::Colour (0xffeef2fa));
+            sg.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            sg.drawText (kAll18Themes[i].title, x, y, cellW, labelH - 2, juce::Justification::centredLeft);
+
+            const auto cb = mod.getContentBounds();
+            sg.drawImage (cellImg, x, y + labelH, cellW, cellH,
+                          cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight());
+            sg.setColour (juce::Colour (0xff2c3345));
+            sg.drawRect (x, y + labelH, cellW, cellH, 1);
+        }
+
+        writePngFile (sheet, outDir.getChildFile ("spectrogram_exclusive_18.png"), "SPEC_EXCLUSIVE_18_WRITTEN");
+    }
+
+    // 2) Contour + Fisheye Multi-Frame Stability Strip: spectrogram_contour_fisheye.png
+    {
+        PinkXP::applySkinVariant (PinkXP::SkinId::neon, 0);
+        PinkXP::applyMatchingSkinPalette();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        AnalyserHub hub;
+        hub.prepare (48000.0, 800);
+
+        constexpr int cellW  = 290;
+        constexpr int cellH  = 136;
+        constexpr int labelH = 22;
+        constexpr int pad    = 12;
+        constexpr int numFrames = 4;
+
+        struct StripRow
+        {
+            const char* name;
+            SpectrogramModule::ContourMode mode;
+            bool themeEx;
+            PinkXP::SkinId skin;
+            int variant;
+        };
+        const StripRow stripRows[] = {
+            { "Contour Lines + Fisheye 70% (Steady)",     SpectrogramModule::ContourMode::ContourLines,  false, PinkXP::SkinId::neon,        0 },
+            { "Topo Dither + Fisheye 70% (Steady)",       SpectrogramModule::ContourMode::TopoDither,    false, PinkXP::SkinId::pixelClassic,0 },
+            { "Topo Dither + Exclusive + Fisheye 70%",    SpectrogramModule::ContourMode::TopoDither,    true,  PinkXP::SkinId::pixelClassic,0 },
+            { "Terraced + Fisheye 70% (Steady)",          SpectrogramModule::ContourMode::Terraced,      false, PinkXP::SkinId::chrome,      1 },
+            { "Zebra Exposure + Fisheye 70% (Steady)",    SpectrogramModule::ContourMode::ZebraExposure, false, PinkXP::SkinId::miniDV,      0 }
+        };
+        constexpr int numRows = (int) std::size (stripRows);
+
+        TestSpectrogram mod (hub);
+        mod.setVisible (true);
+        mod.setBounds (0, 0, cellW, cellH);
+        mod.setShowLabels (false);
+        mod.setShowGrid (false);
+        mod.setScrollSpeed (60.0f);
+        mod.setContourLevels (4);
+        mod.setTimeWarp (70.0f);
+        mod.setGlHostAvailable (false);
+
+        juce::uint64 sampleCounter = 0;
+        juce::uint64 tickCounter   = 0;
+        mod.setContourMode (SpectrogramModule::ContourMode::ContourLines);
+        feedSteadyToneFrames (hub, mod, 320, sampleCounter, tickCounter);
+
+        const int sheetW = pad + numFrames * (cellW + pad);
+        const int sheetH = pad + 26 + numRows * (cellH + labelH + pad);
+        juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+        juce::Graphics sg (sheet);
+        sg.fillAll (juce::Colour (0xff0c0e14));
+
+        sg.setColour (juce::Colour (0xffffffff));
+        sg.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+        sg.drawText ("Contour + Fisheye 70% Consecutive Frame Stability Strip (T+0 .. T+3, zero 2-state flicker)",
+                     pad, pad, sheetW - 2 * pad, 22, juce::Justification::centredLeft);
+
+        const auto plot = mod.getPlotRect();
+
+        for (int r = 0; r < numRows; ++r)
+        {
+            const auto& rowSpec = stripRows[r];
+            PinkXP::applySkinVariant (rowSpec.skin, rowSpec.variant);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setThemeExclusive (rowSpec.themeEx);
+            mod.setContourMode (rowSpec.mode);
+            feedSteadyToneFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+            double prevL = -1.0;
+            const int y = pad + 26 + r * (cellH + labelH + pad);
+            for (int f = 0; f < numFrames; ++f)
+            {
+                feedSteadyToneFrames (hub, mod, 1, sampleCounter, tickCounter);
+                const auto img = mod.renderCpuImage();
+                const double luma = computeMeanLuma (img, plot);
+                const double dL = (prevL >= 0.0) ? std::fabs (luma - prevL) : 0.0;
+                prevL = luma;
+
+                const int x = pad + f * (cellW + pad);
+                sg.setColour (juce::Colour (0xffdce4f5));
+                sg.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                char hdr[160];
+                if (f == 0)
+                    std::snprintf (hdr, sizeof (hdr), "%s | T+0  L=%.2f", rowSpec.name, luma);
+                else
+                    std::snprintf (hdr, sizeof (hdr), "Frame T+%d  |  L=%.2f  (dL=%.3f)", f, luma, dL);
+                sg.drawText (hdr, x, y, cellW, labelH - 2, juce::Justification::centredLeft);
+
+                const auto cb = mod.getContentBounds();
+                sg.drawImage (img, x, y + labelH, cellW, cellH,
+                              cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight());
+                sg.setColour (juce::Colour (0xff2b3346));
+                sg.drawRect (x, y + labelH, cellW, cellH, 1);
+            }
+        }
+
+        writePngFile (sheet, outDir.getChildFile ("spectrogram_contour_fisheye.png"), "SPEC_CONTOUR_FISHEYE_WRITTEN");
+    }
+}
+
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
+    juce::ScopedJuceInitialiser_GUI initialise;
+    PinkXP::ThemeLibrary::instance().setLibraryFile (
+        juce::File::getCurrentWorkingDirectory().getChildFile ("multires-spectrogram-test.themeLibrary.xml"));
+
+    if (argc >= 3 && std::strcmp (argv[1], "--render-v390-spec") == 0)
+    {
+        renderV390SpecSheets (juce::File (argv[2]));
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        return 0;
+    }
+
     testForwardRealComplex();
     testLoudBassQuietHighMelody();
     testHighFreqVibratoContinuity();
@@ -621,12 +1278,16 @@ int main()
     testScrollPacer();
     testUpgradedSharpBlend();
     testSingleWindowPresetsAndSharedBorrow();
+    testContourAntiFlicker();
+    testAll18ThemeExclusiveStyles();
+
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
 
     if (gFailures > 0)
     {
         std::cerr << "\nFAILED: " << gFailures << " check(s) failed.\n";
         return 1;
     }
-    std::cout << "\nALL MultiResSpectrogramEngine TESTS PASSED!\n";
+    std::cout << "\nALL MultiResSpectrogramEngine + SpectrogramModule TESTS PASSED!\n";
     return 0;
 }

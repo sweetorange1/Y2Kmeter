@@ -64,6 +64,41 @@ namespace
         { 15,  7, 13,  5 }
     };
 
+    // Clustered circular print halftone screen (B1 Rave brutalist risograph)
+    constexpr juce::uint8 kHalftone4x4[4][4] =
+    {
+        { 12,  5,  6, 13 },
+        {  4,  0,  1,  7 },
+        { 11,  3,  2,  8 },
+        { 15, 10,  9, 14 }
+    };
+
+    // 6x6 glossy candy bubble cell height & top-left specular crescent (Air Pop)
+    // 0 = rim/outside, 1..4 = dome height, 9 = glossy white highlight crescent
+    constexpr juce::uint8 kBubble6x6[6][6] =
+    {
+        { 0, 1, 2, 2, 1, 0 },
+        { 1, 9, 9, 4, 3, 1 },
+        { 2, 9, 4, 4, 3, 2 },
+        { 2, 4, 4, 3, 2, 2 },
+        { 1, 3, 3, 2, 1, 1 },
+        { 0, 1, 2, 2, 1, 0 }
+    };
+
+    inline float smoothstep01 (float edge0, float edge1, float x) noexcept
+    {
+        const float denom = edge1 - edge0;
+        const float t = (denom > 1.0e-6f) ? juce::jlimit (0.0f, 1.0f, (x - edge0) / denom)
+                                          : (x >= edge1 ? 1.0f : 0.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    inline int triWave16 (int v) noexcept
+    {
+        const int m = v & 15;
+        return (m < 8) ? m : (15 - m); // 0..7 smooth triangle wave
+    }
+
     inline juce::uint32 blendArgbFast (juce::uint32 a, juce::uint32 b, int w256) noexcept
     {
         const int w = juce::jlimit (0, 256, w256);
@@ -75,6 +110,27 @@ namespace
         const juce::uint32 og  = (((a >>  8) & 0xffu) * (juce::uint32) iw + ((b >>  8) & 0xffu) * (juce::uint32) w) >> 8;
         const juce::uint32 ob  = (( a        & 0xffu) * (juce::uint32) iw + ( b        & 0xffu) * (juce::uint32) w) >> 8;
         return (oa << 24) | (or_ << 16) | (og << 8) | ob;
+    }
+
+    // Scale RGB channels by factor256 / 256 while preserving alpha (0..512)
+    inline juce::uint32 scaleRgbArgbFast (juce::uint32 argb, int factor256) noexcept
+    {
+        const int f = juce::jlimit (0, 512, factor256);
+        const juce::uint32 a = argb & 0xff000000u;
+        const juce::uint32 r = juce::jmin (255u, (((argb >> 16) & 0xffu) * (juce::uint32) f) >> 8);
+        const juce::uint32 g = juce::jmin (255u, (((argb >>  8) & 0xffu) * (juce::uint32) f) >> 8);
+        const juce::uint32 b = juce::jmin (255u, (( argb        & 0xffu) * (juce::uint32) f) >> 8);
+        return a | (r << 16) | (g << 8) | b;
+    }
+
+    inline juce::Colour makeGradient4 (float t,
+                                       juce::Colour c0, juce::Colour c1,
+                                       juce::Colour c2, juce::Colour c3) noexcept
+    {
+        const float u = juce::jlimit (0.0f, 1.0f, t);
+        if (u < 0.3333f) return c0.interpolatedWith (c1, u * 3.0f);
+        if (u < 0.6667f) return c1.interpolatedWith (c2, (u - 0.3333f) * 3.0f);
+        return c2.interpolatedWith (c3, (u - 0.6667f) * 3.0f);
     }
 }
 
@@ -161,10 +217,13 @@ void SpectrogramModule::syncBeatAnalysisSubscription() noexcept
 
 bool SpectrogramModule::effectiveTexLinear() const noexcept
 {
-    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::Terraced
-        || contourMode == ContourMode::PaperTerraces || contourMode == ContourMode::ZebraExposure)
+    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::ZebraExposure)
         return false;
-    if (contourMode == ContourMode::ContourLines)
+    // Pixel-grid / halftone / dot-matrix LCD / Win95 beveled-tile Theme Exclusive styles stay razor crisp
+    if (waterfallStyle_ == 0 || waterfallStyle_ == 1 || waterfallStyle_ == 13 || waterfallStyle_ == 14)
+        return false;
+    if (contourMode == ContourMode::ContourLines || contourMode == ContourMode::Terraced
+        || contourMode == ContourMode::PaperTerraces)
         return smoothPixels && (cellPx == 1);
     return smoothPixels;
 }
@@ -1006,14 +1065,17 @@ juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
 
 void SpectrogramModule::rebuildPaletteLut()
 {
-    waterfallStyle_ = isThemeExclusive() ? y2k::exclusive::index() : -1;
+    waterfallStyle_ = isThemeExclusive() ? juce::jlimit (0, 17, y2k::exclusive::index()) : -1;
     for (int i = 0; i < 256; ++i)
     {
         const float lin = (float) i * (1.0f / 255.0f);
         const float curved = std::pow (lin, contrastGamma);
         paletteLut_[(size_t) i] = intensityToColour (curved).getARGB();
         if (waterfallStyle_ >= 0)
-            waterfallLut_[(size_t) i] = intensityToColour (lin).getARGB();
+        {
+            waterfallLut_[(size_t) i]    = intensityToColour (lin).getARGB();
+            waterfallAltLut_[(size_t) i] = waterfallLut_[(size_t) i];
+        }
     }
 
     for (int i = 0; i < 1024; ++i)
@@ -1026,33 +1088,8 @@ void SpectrogramModule::rebuildPaletteLut()
     const bool keyed     = PinkXP::isChromaKeySkin();
     const bool transKey  = keyed && PinkXP::isTransparentBackdrop();
 
-    // A secondary ink in the middle of the ribbon leaves the calibrated
-    // floor, peak and custom studio colour maps untouched. Derive it from the
-    // selected colour so the same material survives palette changes.
-    if (waterfallStyle_ >= 0 && colourScheme == ColourScheme::Theme && ! keyed)
-    {
-        const auto ink = PinkXP::chartRamp[5];
-        if (ink.getSaturation() >= .08f)
-        {
-            // Signed hue offsets in turns. An achromatic reflection on
-            // metallic skins, chromatic bloom on neon, surf and video.
-            static constexpr std::array<float, 18> offset {
-                .05f, .04f, -.054f, 0.f, .04f, 0.f, -.08f, .15f, 0.f,
-                .085f, -.087f, .071f, -.05f, -.037f, 0.f, -.092f, -.11f, -.08f };
-            const bool metal = waterfallStyle_ == 3 || waterfallStyle_ == 4;
-            const auto hue = ink.withRotatedHue (offset[(size_t) waterfallStyle_]);
-            const auto tint = hue.withSaturation (metal ? .12f : juce::jmin (.95f, ink.getSaturation() * 1.45f));
-            const float mix = waterfallStyle_ == 5 || waterfallStyle_ == 14 ? .16f : .65f;
-            for (int i = 1; i < 255; ++i)
-            {
-                const auto source = juce::Colour (waterfallLut_[(size_t) i]);
-                const float t = (float) i / 255.f;
-                const float weight = mix * 4.f * t * (1.f - t);
-                waterfallLut_[(size_t) i] = source.interpolatedWith (
-                    tint.withBrightness (source.getBrightness()), weight).getARGB();
-            }
-        }
-    }
+    exDarkCanvas_ = darkBg;
+    exChromaKey_  = keyed;
 
     const juce::Colour bgCol = keyed
                                    ? (transKey ? juce::Colours::transparentBlack : PinkXP::chromaKeyGreen())
@@ -1112,6 +1149,342 @@ void SpectrogramModule::rebuildPaletteLut()
 
     barLineArgb_  = hiCol.getARGB();
     beatLineArgb_ = loCol.getARGB();
+
+    // ---- 18 Theme Exclusive material LUTs & auxiliary inks ----
+    // Derived from active PinkXP theme roles so custom Palette Studio edits stay coherent,
+    // while each of the 18 styles gets its own unmistakable optical & structural soul.
+    if (waterfallStyle_ >= 0)
+    {
+        const juce::Colour liveChart  = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, bgCol, 2.3f);
+        const juce::Colour liveSel    = PinkXP::Craft::readableAccentOn (PinkXP::sel, bgCol, 2.3f);
+        const juce::Colour liveAcc2   = PinkXP::Craft::secondaryAccentOn (bgCol, liveSel.withRotatedHue (0.14f), 2.3f);
+        const juce::Colour liveInk    = PinkXP::readableInkOn (bgCol);
+        const juce::Colour pureWhite  = juce::Colours::white;
+        const juce::Colour deepInk    = darkBg ? juce::Colour (0xff05060b) : PinkXP::dark.interpolatedWith (liveInk, 0.5f);
+
+        exBgArgb_     = bgCol.getARGB();
+        exGridArgb_   = bgCol.interpolatedWith (liveChart, darkBg ? 0.16f : 0.14f).getARGB();
+        exMidArgb_    = bgCol.interpolatedWith (liveChart, 0.52f).getARGB();
+        exHiArgb_     = (darkBg ? pureWhite : pureWhite.interpolatedWith (PinkXP::hl, 0.35f)).getARGB();
+        exAccentArgb_ = liveAcc2.getARGB();
+        exShadowArgb_ = deepInk.getARGB();
+
+        auto bakeRamp = [&] (std::array<juce::uint32, 256>& dst,
+                             juce::Colour c0, juce::Colour c1,
+                             juce::Colour c2, juce::Colour c3)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float t = (float) i * (1.0f / 255.0f);
+                auto col = makeGradient4 (t, c0, c1, c2, c3);
+                if (keyed)
+                    col = PinkXP::chromaKeyFade (col, t);
+                dst[(size_t) i] = col.getARGB();
+            }
+        };
+
+        const bool customizeMainLut = (colourScheme == ColourScheme::Theme && ! keyed);
+
+        switch (waterfallStyle_)
+        {
+            case 0: // Pixel Classic: 8-bit arcade cabinet neon-pink / violet / hot-white blocks
+            {
+                const auto cLo = bgCol.interpolatedWith (liveChart.withRotatedHue (-0.09f), 0.42f);
+                const auto cHi = liveChart.interpolatedWith (pureWhite, 0.72f);
+                const auto cSpk = liveChart.withRotatedHue (0.42f).withSaturation (0.92f).withBrightness (0.98f);
+                exGridArgb_   = bgCol.interpolatedWith (liveChart, 0.24f).getARGB();
+                exAccentArgb_ = cSpk.getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exShadowArgb_ = bgCol.darker (0.65f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, cLo, liveChart.withSaturation (juce::jmin (1.0f, liveChart.getSaturation() * 1.2f)), cHi);
+                bakeRamp (waterfallAltLut_, bgCol, cSpk.darker (0.45f), cSpk, pureWhite);
+                break;
+            }
+            case 1: // Classic Desktop (Win95/98): embossed 3D raised heat tiles (teal -> navy -> hot accent)
+            {
+                const auto tileLo  = bgCol.interpolatedWith (liveChart, 0.28f);
+                const auto tileMid = liveChart;
+                const auto tileHi  = liveSel.interpolatedWith (liveInk, 0.12f);
+                exGridArgb_   = bgCol.interpolatedWith (PinkXP::shdw, 0.22f).getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exShadowArgb_ = PinkXP::dark.interpolatedWith (juce::Colour (0xff202830), 0.35f).getARGB();
+                exAccentArgb_ = liveSel.getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, tileLo, tileMid, tileHi);
+                bakeRamp (waterfallAltLut_, bgCol, PinkXP::face, liveSel, tileHi);
+                break;
+            }
+            case 2: // Luna Desktop (WinXP): glossy aqua gel ribbons + overhead sky sheen
+            {
+                const auto aquaLo  = bgCol.interpolatedWith (liveChart.withRotatedHue (-0.04f), 0.34f);
+                const auto aquaMid = liveChart.interpolatedWith (liveSel, 0.45f);
+                const auto aquaHi  = liveSel.interpolatedWith (juce::Colour (0xff00b4ff), 0.38f);
+                exGridArgb_   = bgCol.interpolatedWith (liveChart, 0.12f).getARGB();
+                exHiArgb_     = juce::Colour (0xfff5fcff).getARGB();
+                exAccentArgb_ = liveAcc2.getARGB();
+                exShadowArgb_ = liveSel.darker (0.45f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, aquaLo, aquaMid, aquaHi);
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.interpolatedWith (bgCol, 0.55f), liveAcc2, pureWhite);
+                break;
+            }
+            case 3: // Mirror Silver: machined brushed chrome specular ridges
+            {
+                const auto chromeBase = bgCol.interpolatedWith (juce::Colour (0xff788ca4), 0.38f);
+                const auto chromeDark = liveChart.interpolatedWith (juce::Colour (0xff1c2d42), 0.45f);
+                const auto chromeSpec = pureWhite;
+                exGridArgb_   = bgCol.interpolatedWith (juce::Colour (0xff64768c), 0.18f).getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exShadowArgb_ = chromeDark.getARGB();
+                exAccentArgb_ = liveAcc2.interpolatedWith (juce::Colour (0xff6a5cff), 0.35f).getARGB();
+                if (customizeMainLut)
+                {
+                    // Classic dual-lobe chrome reflection curve (bright silver -> dark reflection trough -> dazzling mirror white!)
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const float t = (float) i / 255.0f;
+                        juce::Colour col;
+                        if (t < 0.36f)
+                            col = bgCol.interpolatedWith (chromeBase, t / 0.36f);
+                        else if (t < 0.62f)
+                            col = chromeBase.interpolatedWith (chromeDark, (t - 0.36f) / 0.26f);
+                        else if (t < 0.84f)
+                            col = chromeDark.interpolatedWith (liveChart.interpolatedWith (chromeSpec, 0.65f), (t - 0.62f) / 0.22f);
+                        else
+                            col = liveChart.interpolatedWith (chromeSpec, 0.65f).interpolatedWith (chromeSpec, (t - 0.84f) / 0.16f);
+                        waterfallLut_[(size_t) i] = col.getARGB();
+                    }
+                }
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.interpolatedWith (bgCol, 0.4f), liveAcc2, pureWhite);
+                break;
+            }
+            case 4: // Liquid Mercury: fluid molten silver contour ripples + acid-lime transient rim
+            {
+                const auto pool   = bgCol;
+                const auto pewter = bgCol.interpolatedWith (liveChart, 0.48f);
+                const auto silver = liveSel.interpolatedWith (pureWhite, 0.72f);
+                const auto lime   = liveAcc2;
+                exGridArgb_   = bgCol.interpolatedWith (liveChart, 0.14f).getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exShadowArgb_ = juce::Colour (0xff060812).getARGB();
+                exAccentArgb_ = lime.getARGB();
+                if (customizeMainLut)
+                {
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const float t = (float) i / 255.0f;
+                        juce::Colour col;
+                        if (t < 0.34f)
+                            col = pool.interpolatedWith (pewter, t / 0.34f);
+                        else if (t < 0.56f)
+                            col = pewter.interpolatedWith (juce::Colour (0xff121728), (t - 0.34f) / 0.22f);
+                        else if (t < 0.84f)
+                            col = juce::Colour (0xff121728).interpolatedWith (silver, (t - 0.56f) / 0.28f);
+                        else
+                            col = silver.interpolatedWith (pureWhite, (t - 0.84f) / 0.16f);
+                        waterfallLut_[(size_t) i] = col.getARGB();
+                    }
+                }
+                bakeRamp (waterfallAltLut_, pool, lime.darker (0.55f), lime, pureWhite);
+                break;
+            }
+            case 5: // Paper White: minimalist architectural topographic ink sheet + vermilion peak marks
+            {
+                const auto wash1 = bgCol.interpolatedWith (liveInk, 0.18f);
+                const auto wash2 = bgCol.interpolatedWith (liveInk, 0.54f);
+                const auto sumi  = liveInk;
+                exGridArgb_   = bgCol.interpolatedWith (liveInk, 0.13f).getARGB();
+                exHiArgb_     = bgCol.brighter (0.08f).getARGB();
+                exShadowArgb_ = sumi.getARGB();
+                exAccentArgb_ = liveAcc2.getARGB(); // architectural vermilion
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, wash1, wash2, sumi);
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.interpolatedWith (bgCol, 0.45f), liveAcc2, liveAcc2.darker (0.25f));
+                break;
+            }
+            case 6: // Liquid Glass: translucent crystal prism & rose/aqua caustic refractions
+            {
+                const auto glassLo  = bgCol.interpolatedWith (liveChart, 0.38f);
+                const auto glassMid = liveChart.interpolatedWith (liveSel, 0.42f);
+                const auto glassHi  = liveSel.interpolatedWith (pureWhite, 0.72f);
+                exGridArgb_   = bgCol.interpolatedWith (liveChart, 0.16f).getARGB();
+                exHiArgb_     = liveSel.interpolatedWith (pureWhite, 0.62f).getARGB();
+                exAccentArgb_ = liveAcc2.getARGB(); // aqua caustic
+                exShadowArgb_ = bgCol.darker (0.5f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, glassLo, glassMid, glassHi);
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.darker (0.4f), liveAcc2, pureWhite);
+                break;
+            }
+            case 7: // Neon Cyber: glowing laser scan grid + incandescent white-hot neon core
+            {
+                const auto gridCol = bgCol.interpolatedWith (liveChart, 0.26f);
+                const auto glowLo  = bgCol.interpolatedWith (liveSel, 0.46f);
+                const auto glowMid = liveSel.withSaturation (juce::jmin (1.0f, liveSel.getSaturation() * 1.25f));
+                const auto coreHot = pureWhite;
+                exGridArgb_   = gridCol.getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exAccentArgb_ = liveAcc2.withSaturation (juce::jmin (1.0f, liveAcc2.getSaturation() * 1.2f)).getARGB();
+                exShadowArgb_ = juce::Colour (0xff04030a).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, glowLo, glowMid, coreHot);
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.darker (0.4f), liveAcc2, pureWhite);
+                break;
+            }
+            case 8: // CRT Terminal: phosphor beam bloom + aperture grille + scanlines
+            {
+                const auto phos = liveChart.withSaturation (juce::jmin (1.0f, liveChart.getSaturation() * 1.15f));
+                const auto phosLo = bgCol.interpolatedWith (phos, 0.32f);
+                const auto phosHot = phos.interpolatedWith (pureWhite, 0.78f);
+                exGridArgb_   = bgCol.interpolatedWith (phos, 0.18f).getARGB();
+                exHiArgb_     = phosHot.getARGB();
+                exAccentArgb_ = phos.getARGB();
+                exShadowArgb_ = juce::Colour (0xff030704).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, phosLo, phos, phosHot);
+                bakeRamp (waterfallAltLut_, bgCol, phos.darker (0.5f), phos, pureWhite);
+                break;
+            }
+            case 9: // Blueberry MD: iridescent optical disc grooves (cyan <-> lavender <-> lime diffraction)
+            {
+                const auto grooveLo = bgCol.interpolatedWith (liveChart, 0.30f);
+                const auto discMid  = liveChart;
+                const auto discIr   = liveSel;
+                const auto laserHi  = pureWhite;
+                exGridArgb_   = bgCol.interpolatedWith (liveSel, 0.22f).getARGB();
+                exHiArgb_     = liveChart.interpolatedWith (pureWhite, 0.72f).getARGB();
+                exAccentArgb_ = liveAcc2.getARGB(); // lime diffraction glint
+                exShadowArgb_ = bgCol.darker (0.45f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, grooveLo, discMid, laserHi);
+                bakeRamp (waterfallAltLut_, bgCol, discIr.darker (0.25f), discIr.interpolatedWith (liveAcc2, 0.45f), pureWhite);
+                break;
+            }
+            case 10: // Midnight VCD: royal-blue VCR backdrop + yellow-gold / emerald VHS chroma bleed
+            {
+                const auto vcdBg   = bgCol;
+                const auto vcdGrn  = liveSel;   // #47ff91 emerald
+                const auto vcdYel  = liveChart; // #fff23c OSD yellow
+                const auto vcdHot  = pureWhite;
+                exGridArgb_   = bgCol.interpolatedWith (vcdGrn, 0.18f).getARGB();
+                exHiArgb_     = vcdYel.interpolatedWith (pureWhite, 0.65f).getARGB();
+                exAccentArgb_ = vcdGrn.getARGB();
+                exShadowArgb_ = bgCol.darker (0.45f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, vcdBg, vcdBg.interpolatedWith (vcdGrn, 0.55f), vcdYel, vcdHot);
+                bakeRamp (waterfallAltLut_, vcdBg, vcdGrn.darker (0.3f), vcdGrn, vcdYel);
+                break;
+            }
+            case 11: // Dolphin Deck: bioluminescent aqua caustics + seafoam crests + coral sparks
+            {
+                const auto abyss  = bgCol;
+                const auto pelagic = bgCol.interpolatedWith (liveChart, 0.35f);
+                const auto aqua   = liveChart;
+                const auto foam   = pureWhite;
+                exGridArgb_   = bgCol.interpolatedWith (aqua, 0.26f).getARGB();
+                exHiArgb_     = aqua.interpolatedWith (pureWhite, 0.75f).getARGB();
+                exAccentArgb_ = liveAcc2.getARGB(); // coral bioluminescence
+                exShadowArgb_ = juce::Colour (0xff03070e).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, abyss, pelagic, aqua, foam);
+                bakeRamp (waterfallAltLut_, abyss, liveAcc2.darker (0.4f), liveAcc2, foam);
+                break;
+            }
+            case 12: // Shibuya Purikura: cream paper + strawberry-berry candy bands + mint lace & glitter
+            {
+                const auto blush  = bgCol.interpolatedWith (liveSel, 0.30f);
+                const auto berry  = liveSel;
+                const auto deepPk = liveChart.interpolatedWith (liveInk, 0.18f);
+                exGridArgb_   = bgCol.interpolatedWith (liveSel, 0.16f).getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exAccentArgb_ = liveAcc2.getARGB(); // pastel mint trim
+                exShadowArgb_ = liveInk.getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, bgCol, blush, berry, deepPk);
+                bakeRamp (waterfallAltLut_, bgCol, liveAcc2.interpolatedWith (bgCol, 0.5f), liveAcc2, pureWhite);
+                break;
+            }
+            case 13: // B1 Rave: acid-lime flyer stock + jet-black brutalist halftone + hyper-orange peaks
+            {
+                const auto stock  = bgCol;
+                const auto midInk = bgCol.interpolatedWith (liveInk, 0.55f);
+                const auto jetInk = customizeMainLut ? liveInk : juce::Colour (waterfallLut_[200]);
+                const auto orange = customizeMainLut ? liveAcc2 : juce::Colour (waterfallLut_[250]);
+                exGridArgb_   = bgCol.interpolatedWith (jetInk, 0.18f).getARGB();
+                exHiArgb_     = stock.getARGB();
+                exShadowArgb_ = jetInk.getARGB();
+                exAccentArgb_ = orange.getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, stock, midInk, jetInk, orange);
+                bakeRamp (waterfallAltLut_, stock, orange.interpolatedWith (stock, 0.45f), orange, orange.darker (0.15f));
+                break;
+            }
+            case 14: // Flip Phone: sage-green dot-matrix LCD with 4 authentic monochrome ink levels
+            {
+                const auto lcdGap  = bgCol;
+                const auto lcdInk  = customizeMainLut ? liveInk : juce::Colour (waterfallLut_[225]);
+                const auto lcdOff  = bgCol.interpolatedWith (lcdInk, 0.09f);
+                const auto lcdMid  = bgCol.interpolatedWith (lcdInk, 0.48f);
+                exBgArgb_     = lcdGap.getARGB();
+                exGridArgb_   = lcdOff.getARGB();
+                exMidArgb_    = lcdMid.getARGB();
+                exHiArgb_     = lcdGap.brighter (0.08f).getARGB();
+                exShadowArgb_ = lcdInk.getARGB();
+                exAccentArgb_ = lcdInk.getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, lcdGap, lcdOff.interpolatedWith (lcdMid, 0.5f), lcdMid, lcdInk);
+                bakeRamp (waterfallAltLut_, lcdGap, lcdMid, lcdInk, lcdInk);
+                break;
+            }
+            case 15: // Air Pop: bright mint-aqua sky + glossy 3D candy bubbles + bubblegum pink bounce
+            {
+                const auto sky    = bgCol;
+                const auto mint   = liveAcc2;
+                const auto teal   = liveChart;
+                const auto candy  = liveSel;
+                exGridArgb_   = bgCol.interpolatedWith (mint, 0.16f).getARGB();
+                exHiArgb_     = pureWhite.getARGB();
+                exAccentArgb_ = candy.getARGB();
+                exShadowArgb_ = teal.darker (0.28f).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, sky, mint.interpolatedWith (sky, 0.35f), teal, candy);
+                bakeRamp (waterfallAltLut_, sky, candy.interpolatedWith (sky, 0.45f), candy, pureWhite);
+                break;
+            }
+            case 16: // Mini DV: camcorder EVF matte + cyan-to-amber thermal + 45-deg overexposure zebra
+            {
+                const auto evfBg  = bgCol;
+                const auto slate  = bgCol.interpolatedWith (liveChart, 0.36f);
+                const auto cyan   = liveChart;
+                const auto amber  = liveSel;
+                exGridArgb_   = bgCol.interpolatedWith (cyan, 0.14f).getARGB();
+                exHiArgb_     = juce::Colour (0xfff6fbff).getARGB();
+                exAccentArgb_ = amber.getARGB();
+                exShadowArgb_ = juce::Colour (0xff070b0e).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, evfBg, slate, cyan, amber);
+                bakeRamp (waterfallAltLut_, evfBg, amber.darker (0.35f), amber, pureWhite);
+                break;
+            }
+            case 17: // Redline 02: carbon-fiber dash + JDM tachometer gold -> blistering redline crimson
+            {
+                const auto carbon = bgCol;
+                const auto bronze = bgCol.interpolatedWith (liveChart, 0.36f);
+                const auto gold   = liveChart;
+                const auto red    = liveSel;
+                exGridArgb_   = bgCol.interpolatedWith (pureWhite, 0.07f).getARGB();
+                exHiArgb_     = gold.interpolatedWith (pureWhite, 0.72f).getARGB();
+                exAccentArgb_ = red.getARGB();
+                exShadowArgb_ = juce::Colour (0xff0c0b10).getARGB();
+                if (customizeMainLut)
+                    bakeRamp (waterfallLut_, carbon, bronze, gold, red);
+                bakeRamp (waterfallAltLut_, carbon, red.darker (0.3f), red, pureWhite);
+                break;
+            }
+            default: break;
+        }
+    }
 }
 
 double SpectrogramModule::rowToFreqUnit (int r) const noexcept
@@ -1175,6 +1548,24 @@ int SpectrogramModule::freqNeighborRow (int r) const noexcept
     return juce::jmax (half, r - 1);
 }
 
+int SpectrogramModule::freqOppositeRow (int r) const noexcept
+{
+    if (rows <= 1)
+        return 0;
+
+    if (channelView == ChannelView::Mono || rows < 4)
+        return juce::jmin (rows - 1, r + 1);
+
+    const int half = rows / 2;
+    if (r < half)
+        return juce::jmin (half - 1, r + 1);
+
+    if (channelView == ChannelView::LrMirror)
+        return juce::jmax (half, r - 1);
+
+    return juce::jmin (rows - 1, r + 1);
+}
+
 float SpectrogramModule::rawDbToElevation (float rawDb, int r) const noexcept
 {
     const float tilt = (r >= 0 && r < (int) rowTiltDb_.size()) ? rowTiltDb_[(size_t) r] : 0.0f;
@@ -1197,121 +1588,501 @@ float SpectrogramModule::sampleRingElevation (int r, int c) const noexcept
          + 0.25f * rawDbToElevation (at (rP, c), rP);
 }
 
-// Colour a continuous time/frequency sample without changing its position, the
-// FFT, the attack/release envelope or the raw history. x follows the source
-// column and all highlights follow measured harmonics or attacks.
-juce::uint32 SpectrogramModule::shadeWaterfall (float h, float prev, float neighbour,
-                                              int x, int y, juce::uint8 transient) const noexcept
+// Separable 2D binomial kernel [0.25, 0.50, 0.25]_freq x [0.25, 0.50, 0.25]_time.
+// Exact zero frequency response at 2-frame alternating Nyquist strobe while preserving smooth slopes.
+float SpectrogramModule::sampleRingElevation2D (int r, int c, int oldestCol, int newestCol) const noexcept
 {
-    const int u = juce::jlimit (0, 255, (int) (h * 255.f + 0.5f));
-    if (u < 8) return waterfallLut_[(size_t) u];
+    if (! usesTerrain())
+        return rawDbToElevation (at (r, c), r);
 
-    const int edge = juce::jlimit (-100, 100, (int) ((h - neighbour) * 425.f));
-    const int top = juce::jmax (0, edge), bottom = juce::jmax (0, -edge);
-    const int attack = juce::jlimit (0, 100, (int) ((h - prev) * 400.f));
-    const int release = juce::jlimit (0, 100, (int) ((prev - h) * 320.f));
-    const int pulse = transient * u / 255;
-    // Signal-weighted specular lobe. Never introduce a mark in a silent bin.
-    const auto gleam = [u] (int at) { return juce::jmax (0, 128 - 3 * std::abs (u - at)); };
-    int value = u, core = 0, accent = 0;
+    const int cOld = (c == oldestCol) ? c : ((c - 1 + cols) % cols);
+    const int cNew = (c == newestCol) ? c : ((c + 1) % cols);
+    return 0.25f * sampleRingElevation (r, cOld)
+         + 0.50f * sampleRingElevation (r, c)
+         + 0.25f * sampleRingElevation (r, cNew);
+}
+
+// 18-theme signature structural, material, quantization, and audio-coupled spectrogram shader.
+// Runs identically in GL texture and CPU fallback paths with zero per-pixel heap allocations.
+juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
+                                                int x, int y, juce::uint8 transient) const noexcept
+{
+    const int u = juce::jlimit (0, 255, (int) (h * 255.0f + 0.5f));
+
+    // Chroma-key / transparent backdrop: keep silent pixels strictly keyed
+    if (exChromaKey_ && u < 8)
+        return topoBgArgb_;
+
+    const int edge    = juce::jlimit (-128, 128, (int) (dHdf * 520.0f));
+    const int top     = juce::jmax (0, edge);
+    const int bottom  = juce::jmax (0, -edge);
+    const int attack  = juce::jlimit (0, 128, (int) (dHdt * 520.0f));
+    const int release = juce::jlimit (0, 128, (int) (-dHdt * 420.0f));
+    const int pulse   = ((int) transient * u) >> 8;
+
+    // ---- Silent / Instrument Bed Layer (u < 8, non-chroma) ----
+    if (u < 8)
+    {
+        switch (waterfallStyle_)
+        {
+            case 0: // Pixel Classic: subtle 8x8 arcade dot matrix on dark CRT void
+                return (((x & 7) == 0) && ((y & 7) == 0))
+                    ? blendArgbFast (exBgArgb_, exGridArgb_, 135)
+                    : exBgArgb_;
+
+            case 1: // Classic Desktop: crisp 12x12 Win95 recessed graph-paper grid
+                return (((x % 12) == 0) || ((y % 12) == 0))
+                    ? exGridArgb_
+                    : exBgArgb_;
+
+            case 2: // Luna Desktop: airy XP sky with soft horizontal glossy gel bands
+            {
+                const int band = (y & 15) < 2 ? 42 : (((y >> 4) & 1) ? 16 : 0);
+                return band > 0 ? blendArgbFast (exBgArgb_, exGridArgb_, band) : exBgArgb_;
+            }
+
+            case 3: // Mirror Silver: anisotropic horizontal brushed-aluminum micro-grain (y-only -> zero flicker)
+            {
+                const int grain = ((y * 37) ^ (y >> 1)) & 7;
+                return (grain >= 5) ? blendArgbFast (exBgArgb_, exHiArgb_, 48)
+                     : (grain <= 1) ? blendArgbFast (exBgArgb_, exGridArgb_, 64)
+                                    : exBgArgb_;
+            }
+
+            case 4: // Liquid Mercury: deep obsidian metallic pool with subtle vertical horizon sheen
+            {
+                const int sheen = triWave16 (y >> 2) * 5;
+                return sheen > 0 ? blendArgbFast (exBgArgb_, exGridArgb_, sheen) : exBgArgb_;
+            }
+
+            case 5: // Paper White: warm cotton rag drafting sheet with 16x16 crosshair dots + subtle fiber
+            {
+                const int gx = x & 15, gy = y & 15;
+                if ((gx == 0 && gy <= 1) || (gy == 0 && gx <= 1))
+                    return blendArgbFast (exBgArgb_, exGridArgb_, 165);
+                const int fiber = ((x * 17 + y * 31) & 7);
+                return (fiber == 0) ? blendArgbFast (exBgArgb_, exGridArgb_, 22) : exBgArgb_;
+            }
+
+            case 6: // Liquid Glass: subtle diagonal prism refraction ribbons in midnight crystal
+            {
+                const int wave = triWave16 ((x + y * 2) >> 3);
+                return (wave >= 5) ? blendArgbFast (exBgArgb_, exGridArgb_, (wave - 4) * 20) : exBgArgb_;
+            }
+
+            case 7: // Neon Cyber: glowing synthwave laser scan grid + bright intersection nodes
+            {
+                const bool gx = (x & 15) == 0;
+                const bool gy = (y & 15) == 0;
+                if (gx && gy) return blendArgbFast (exBgArgb_, exAccentArgb_, 120);
+                if (gx || gy) return blendArgbFast (exBgArgb_, exGridArgb_, 105);
+                return exBgArgb_;
+            }
+
+            case 8: // CRT Terminal: phosphor graticule dots + faint scanline glass dark
+            {
+                const bool tick = (((x & 15) == 0) && ((y & 7) == 0)) || (((y & 15) == 0) && ((x & 7) == 0));
+                if (tick) return blendArgbFast (exBgArgb_, exGridArgb_, 150);
+                return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 208) : exBgArgb_;
+            }
+
+            case 9: // Blueberry MD: concentric-style fine horizontal optical disc tracks + index grooves
+            {
+                if ((y & 15) == 0) return blendArgbFast (exBgArgb_, exGridArgb_, 115);
+                return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 222)
+                               : blendArgbFast (exBgArgb_, exGridArgb_, 38);
+            }
+
+            case 10: // Midnight VCD: iconic cobalt VCR blue screen + subtle interlaced scanlines
+                return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 234) : exBgArgb_;
+
+            case 11: // Dolphin Deck: shimmering underwater diamond caustic lattice on abyssal ocean floor
+            {
+                const int ca = std::abs (((x + y) & 15) - 8);
+                const int cb = std::abs (((x - y + 6) & 15) - 8);
+                const int web = juce::jmax (0, 6 - juce::jmin (ca, cb) * 2);
+                return web > 0 ? blendArgbFast (exBgArgb_, exGridArgb_, web * 18) : exBgArgb_;
+            }
+
+            case 12: // Shibuya Purikura: warm cream photo paper with dainty pastel polka dots
+            {
+                const int gx = x & 15, gy = y & 15;
+                if (gx == 4 && gy == 4)   return blendArgbFast (exBgArgb_, exGridArgb_, 140);
+                if (gx == 12 && gy == 12) return blendArgbFast (exBgArgb_, exAccentArgb_, 48);
+                return exBgArgb_;
+            }
+
+            case 13: // B1 Rave: screaming acid-lime flyer stock with brutalist crop-grid micro-marks
+            {
+                const int gx = x % 24, gy = y % 24;
+                if ((gx == 0 && gy <= 2) || (gy == 0 && gx <= 2))
+                    return blendArgbFast (exBgArgb_, exShadowArgb_, 92);
+                return exBgArgb_;
+            }
+
+            case 14: // Flip Phone: unmistakable unlit 4x4 sage-green LCD dot-matrix ghost cells
+                return (((x & 3) == 3) || ((y & 3) == 3)) ? exBgArgb_ : exGridArgb_;
+
+            case 15: // Air Pop: airy ice-mint sky with faint soft bubble-grid sparkle points
+            {
+                const int gx = x % 18, gy = y % 18;
+                if (gx == 9 && gy == 9) return blendArgbFast (exBgArgb_, exHiArgb_, 160);
+                if (gx == 0 && gy == 0) return blendArgbFast (exBgArgb_, exGridArgb_, 60);
+                return exBgArgb_;
+            }
+
+            case 16: // Mini DV: matte camcorder EVF scan bed with subtle interlaced field lines
+                return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 236) : exBgArgb_;
+
+            case 17: // Redline 02: dark woven carbon-fiber cockpit dash texture
+            {
+                const int weaveA = (x + y) & 3;
+                const int weaveB = (x - y) & 3;
+                if (weaveA == 0) return exGridArgb_;
+                if (weaveB == 0) return exShadowArgb_;
+                return exBgArgb_;
+            }
+
+            default:
+                return waterfallLut_[(size_t) u];
+        }
+    }
+
+    // ---- Active Signal Material & Structural Shaders (u >= 8) ----
     switch (waterfallStyle_)
     {
-        case 0: // Pixel ribbon with staggered brick joints.
-            value = (u + 2 * ((u + 12) & ~31)) / 3;
-            if (((x + (y & 4)) & 7) == 7 || (y & 3) == 3) value -= u / 5;
-            core = top; accent = attack * 2;
-            break;
-        case 1: // Desktop progress track, raised segments.
-            value += edge / 2;
-            if ((x & 15) == 15) value -= u / 3;
-            core = top + ((x & 15) == 0 ? u / 3 : 0);
-            accent = (x & 15) > 10 ? attack : bottom;
-            break;
-        case 2: // Luna gel, broad coloured base and a soft overhead reflection.
-            value += u * (255 - u) / 570;
-            core = top + gleam (167) / 2; accent = bottom + release / 2;
-            break;
-        case 3: // Brushed metal, opposing glints along the grain.
-            value += edge / 2 - attack / 4;
-            core = gleam (143) + gleam (221) + top; accent = bottom;
-            break;
-        case 4: // Mercury: dark horizon between a reflected sky and a silver foot.
-            value += (gleam (113) - gleam (166)) / 3;
-            core = bottom + gleam (203); accent = top + gleam (105) / 2;
-            break;
-        case 5: // Paper and ink. Tapered pooling at the leading edge, no grain.
-            value = u * (190 + u / 2) / 256 + attack / 3;
-            core = top / 2 + attack; accent = release / 3;
-            break;
-        case 6: // Glass, separated light and refracted rims.
-            value -= u * (255 - u) / 840;
-            core = top * 2 + attack; accent = bottom * 2 + release;
-            break;
-        case 7: // Neon tubing: colour in the halo, a fine white-hot core.
-            value += u * (255 - u) / 980;
-            core = juce::jmax (0, (u - 153) * 3) + top;
-            accent = gleam (108) + bottom;
-            break;
-        case 8: // CRT phosphor persists on trailing edges.
-            value += release / 2 - ((y & 3) == 3 ? u / 4 : 0);
-            core = attack + top / 2; accent = release;
-            break;
-        case 9: // MiniDisc: paired optical tracks and a bright recording head.
-            value += (y & 1) ? -u / 10 : u / 12;
-            core = 2 * attack + pulse / 2; accent = gleam (142) + bottom;
-            break;
-        case 10: // Karaoke: a two-ink wipe, with an underline on the low side.
-            value += bottom / 2;
-            accent = juce::jlimit (0, 192, 110 + attack - release * 3 - top);
-            core = 2 * bottom + release;
-            break;
-        case 11: // Surf: bright foam rides the crest. The trough is tinted, not filled.
-            value += edge / 2 + u * (255 - u) / 670;
-            core = 2 * top + attack + pulse / 2 + juce::jmax (0, u - 155);
-            accent = bottom + gleam (106) / 2;
-            break;
-        case 12: // Purikura: hand-stitched trim along the outside of the ribbon.
-            value += u / 12;
-            core = top + ((x & 15) < 10 ? top + bottom : 0);
-            accent = (x & 15) < 10 ? bottom * 2 : top + attack;
-            break;
-        case 13: // Torn admission ticket, perforations only on the attack.
-            value = u - u / 8 + attack;
-            core = (y & 7) < 5 ? attack * 2 : 0;
-            accent = ((x + y) & 31) < 16 ? gleam (167) + attack : bottom;
-            break;
-        case 14: // Handset LCD: primary signal stays continuous under the cell mask.
-            value = (u + 2 * ((u + 24) / 48 * 48)) / 3;
-            if ((x & 3) == 3 || (y & 3) == 3) value -= u / 3;
-            core = top / 2;
-            break;
-        case 15: // Air Pop, separate inner highlight and coloured lower meniscus.
-            value += u * (255 - u) / 520;
-            core = (top * 3 + gleam (180)) / 2; accent = bottom + gleam (115);
-            break;
-        case 16: // MiniDV: colour delay at moving boundaries, no frame noise.
-            value += (attack - release) / 3;
-            accent = 2 * release + bottom; core = attack + top;
-            break;
-        case 17: // Redline: facets cut only across the hot part of a harmonic.
-            value += attack / 2;
-            if (u > 138 && ((x + y * 2) & 31) < 11) core = (u - 138) * 2;
-            accent = juce::jmax (0, (u - 126) * 2) + attack;
-            break;
+        case 0: // Pixel Classic: 6-step Bayer-dithered arcade pixel blocks + crisp 4x4 seams + attack sparks
+        {
+            const int bayer = (int) kBayer4x4[y & 3][x & 3];
+            const int qStep = juce::jlimit (1, 6, (u * 6 + bayer * 12) >> 8);
+            const int lutI  = juce::jlimit (18, 255, qStep * 42);
+            juce::uint32 col = waterfallLut_[(size_t) lutI];
+            const int bx = x & 3, by = y & 3;
+            if (bx == 3 || by == 3)
+                col = blendArgbFast (col, exShadowArgb_, 115);
+            else if (bx == 0 && by == 0 && u > 96)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (185, (u - 80) + top));
+            if (attack > 14 && u > 48)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (165, attack * 2 + pulse));
+            return col;
+        }
+
+        case 1: // Classic Desktop: Win95 6x6 3D embossed bevel heat tiles
+        {
+            const int bx = x % 6, by = y % 6;
+            const int qStep = juce::jlimit (1, 5, (u * 5 + 32) >> 8);
+            const int lutI  = juce::jlimit (32, 255, qStep * 50);
+            juce::uint32 col = waterfallLut_[(size_t) lutI];
+            if (by == 0 || bx == 0)
+                col = blendArgbFast (col, exHiArgb_, 192);
+            else if (by == 5 || bx == 5)
+                col = blendArgbFast (col, exShadowArgb_, 152);
+            else if (u > 168 && (bx == 1 || by == 1))
+                col = blendArgbFast (col, exAccentArgb_, 95);
+            if (attack > 20 && bx >= 1 && bx <= 4 && by >= 1 && by <= 4)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (110, attack));
+            return col;
+        }
+
+        case 2: // Luna Desktop: glossy XP aqua gel tubes with overhead sky-white sheen + emerald meniscus
+        {
+            const int by = y & 7;
+            const int boosted = juce::jlimit (0, 255, u + (u * (255 - u)) / 520);
+            juce::uint32 col = waterfallLut_[(size_t) boosted];
+            if (by <= 1)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (205, 88 + (u >> 1) + top));
+            else if (by == 2)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (96, 28 + (u >> 2)));
+            else if (by >= 6)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (128, 42 + (u >> 2) + bottom));
+            if (top > 10)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (150, top + attack));
+            return col;
+        }
+
+        case 3: // Mirror Silver: anisotropic brushed chrome ridges + dual specular highlight lobes
+        {
+            const int grain = (((y * 37) ^ (y >> 1)) & 7) - 3; // -3..+4 horizontal brush streak
+            const int v = juce::jlimit (8, 255, u + (edge >> 1) + grain * 5);
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            const int specA = juce::jmax (0, 148 - 4 * std::abs (u - 165));
+            const int specB = juce::jmax (0, 185 - 4 * std::abs (u - 232));
+            if (specA + specB + top > 0)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (228, specA + specB + top));
+            if (bottom > 10)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (135, bottom + (u >> 3)));
+            return col;
+        }
+
+        case 4: // Liquid Mercury: molten liquid-metal environment-mapped ripples + acid-lime transient rim
+        {
+            // Smooth continuous periodic metallic ripple (triWave has zero hard threshold jump!)
+            const int ripple = (triWave16 ((u * 3) >> 4) - 3) * 11;
+            const int v = juce::jlimit (8, 255, u + ripple + ((top - bottom) >> 1));
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            const int skyGlint = juce::jmax (0, 168 - 4 * std::abs (u - 196)) + bottom;
+            if (skyGlint > 0)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (224, skyGlint));
+            const int limeRim = juce::jmax (0, 96 - 4 * std::abs (u - 118)) + top + attack + pulse;
+            if (limeRim > 12 && u > 34)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (185, limeRim));
+            return col;
+        }
+
+        case 5: // Paper White: architectural stepped ink washes + crisp drafting contour lines + vermilion peaks
+        {
+            // Smooth 5-step architectural ink wash (anti-aliased transitions, zero flicker)
+            const float s = (float) u * (5.0f / 255.0f);
+            const float fl = std::floor (s);
+            const float fr = s - fl;
+            const float smoothS = fl + smoothstep01 (0.80f, 1.0f, fr);
+            const int washIdx = juce::jlimit (12, 236, (int) (smoothS * 47.0f + 0.5f));
+            juce::uint32 col = waterfallLut_[(size_t) washIdx];
+
+            // Crisp architectural contour ink line along smooth elevation steps
+            const float distStep = std::abs (s - std::floor (s + 0.5f));
+            const float grad = std::hypot (dHdt, dHdf) * 5.0f;
+            if (grad > 0.03f && s >= 0.45f)
+            {
+                const float pxD = distStep / juce::jmax (0.14f, grad);
+                const float lineCov = (1.0f - smoothstep01 (0.28f, 0.85f, pxD)) * smoothstep01 (0.03f, 0.10f, grad);
+                if (lineCov > 0.01f)
+                    col = blendArgbFast (col, exShadowArgb_, (int) (lineCov * 215.0f));
+            }
+            // Vermilion architectural registration accent strictly on hot transient peaks
+            const float verm = smoothstep01 (168.0f, 224.0f, (float) (u + attack));
+            if (verm > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (verm * 220.0f));
+            return col;
+        }
+
+        case 6: // Liquid Glass: hollow translucent crystal + rose upper refraction & aqua lower caustics
+        {
+            // Translucent hollow glass body so chromatic rims glow like cut crystal
+            const int hollow = juce::jlimit (8, 255, u - (u * (255 - u)) / 420);
+            juce::uint32 col = waterfallLut_[(size_t) hollow];
+            const int causticWave = triWave16 ((x + y * 2) >> 2);
+            if (causticWave >= 5 && u > 40)
+                col = blendArgbFast (col, waterfallAltLut_[(size_t) u], (causticWave - 4) * 32);
+            if (top + attack > 6)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (228, top * 2 + attack + (u > 190 ? (u - 190) * 2 : 0)));
+            if (bottom + release > 6)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, bottom * 2 + release));
+            return col;
+        }
+
+        case 7: // Neon Cyber: laser scan grid underneath + incandescent white-hot neon tube core
+        {
+            const int boosted = juce::jlimit (8, 255, u + (u * (255 - u)) / 640);
+            juce::uint32 col = waterfallLut_[(size_t) boosted];
+            // Subtle laser scanline pulse through halo
+            if ((y & 3) == 0 && u < 175)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (96, 26 + (u >> 2)));
+            // Secondary cyan/magenta outer edge glow
+            if (bottom > 8)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (185, bottom * 2 + (u >> 3)));
+            // Incandescent white-hot laser filament core on peaks
+            const int hotCore = juce::jmax (0, (u - 146) * 3) + top + (attack >> 1);
+            if (hotCore > 0)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (240, hotCore));
+            return col;
+        }
+
+        case 8: // CRT Terminal: strong phosphor scanlines + high-voltage beam bloom + phosphor persistence
+        {
+            const int persist = juce::jlimit (8, 255, u + (release * 2) / 3 + (attack >> 1));
+            juce::uint32 col = waterfallLut_[(size_t) persist];
+            // Authentic CRT scanlines: dark gaps at low/mid intensity that bloom & merge at hot peaks
+            if ((y & 1) == 1)
+            {
+                const int bloom = juce::jlimit (0, 108, juce::jmax (0, (u - 145) * 108 / 110));
+                col = scaleRgbArgbFast (col, 146 + bloom);
+            }
+            // Subtle phosphor slot triad micro-shimmer
+            else if ((x % 3) == 0 && u > 48)
+            {
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (72, u >> 2));
+            }
+            // Leading electron-beam bright flash & peak halation
+            const int beamHot = attack + juce::jmax (0, (u - 172) * 2) + (top >> 1);
+            if (beamHot > 0)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (225, beamHot));
+            return col;
+        }
+
+        case 9: // Blueberry MD: iridescent optical disc grooves + holographic diffraction shimmer
+        {
+            // Optical track lane modulation + fine data pit ticks
+            const int trackDelta = (y & 1) ? -(u / 5) : (u / 8);
+            const int v = juce::jlimit (8, 255, u + trackDelta);
+            // Angle-dependent diffraction phase blends cyan primary & lavender/lime iridescent alt LUT
+            const int iridPhase = triWave16 (((y >> 2) + (u >> 4) + (edge >> 4)));
+            const int iridMix   = juce::jlimit (0, 210, iridPhase * 28);
+            juce::uint32 col = blendArgbFast (waterfallLut_[(size_t) v], waterfallAltLut_[(size_t) v], iridMix);
+            // Tiny optical pit specular dashes along active tracks
+            if ((y & 1) == 0 && ((x + (y & 2)) & 7) == 0 && u > 64)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (145, u >> 1));
+            // Bright laser recording pickup head glint on attacks
+            if (attack + pulse > 10)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (215, attack * 2 + pulse));
+            return col;
+        }
+
+        case 10: // Midnight VCD: cobalt VCR screen + horizontal VHS emerald/yellow chroma bleed
+        {
+            const int v = juce::jlimit (8, 255, u + (bottom >> 1));
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            // Classic composite video horizontal chroma smear: emerald bleed on trailing edges, bright yellow on attacks
+            if (release > 6)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, 48 + release * 2));
+            if (attack + top > 8)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (224, attack * 2 + top));
+            // Subtle interlaced VHS field lines
+            if ((y & 1) == 1)
+                col = scaleRgbArgbFast (col, 216);
+            return col;
+        }
+
+        case 11: // Dolphin Deck: bioluminescent aqua caustics + bright seafoam crests + coral sparks
+        {
+            const int ca = std::abs (((x + y) & 15) - 8);
+            const int cb = std::abs (((x - y + 6) & 15) - 8);
+            const int caustic = juce::jmax (0, 7 - juce::jmin (ca, cb) * 2);
+            const int v = juce::jlimit (8, 255, u + caustic * 7 + (edge >> 1));
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            // Luminous white-aqua seafoam crests riding upper harmonic ridges
+            const int foam = top * 2 + juce::jmax (0, (u - 164) * 2) + caustic * 12;
+            if (foam > 8)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (232, foam));
+            // Bioluminescent coral-orange plankton sparks on transients & attacks
+            const int coral = pulse + attack + (bottom >> 1);
+            if (coral > 24 && u > 52)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (195, (coral - 16) * 2));
+            return col;
+        }
+
+        case 12: // Shibuya Purikura: pastel candy-stripe sticker bands + mint lace trim + twinkling pixel glitter
+        {
+            const int v = juce::jlimit (12, 255, u);
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            // Delicate diagonal pastel gingham/candy stripe inside ribbon
+            if (((x + y) & 7) < 2 && u < 185)
+                col = blendArgbFast (col, exHiArgb_, 78);
+            // Crisp white die-cut sticker highlight on upper ridge
+            if (top > 6)
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (232, 64 + top * 2));
+            // Sweet pastel mint lace trim on lower ridge
+            if (bottom > 6)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, 48 + bottom * 2));
+            // Cute twinkling 4-point pixel glitter diamonds on bright harmonic peaks
+            if (u > 128)
+            {
+                const int gx = x & 7, gy = y & 7;
+                const bool diamond = (gx == 3 && gy >= 2 && gy <= 4) || (gy == 3 && gx >= 2 && gx <= 4);
+                if (diamond)
+                    col = blendArgbFast (col, exHiArgb_, juce::jmin (240, (u - 110) * 2));
+            }
+            return col;
+        }
+
+        case 13: // B1 Rave: brutalist clustered 4x4 circular halftone screen + hyper-orange overprint peaks
+        {
+            const int dotVal = (int) kHalftone4x4[y & 3][x & 3]; // 0..15 radial print dot
+            const int inkCov = (u * 18) >> 8;                    // 0..17
+            const bool isOrangePeak = (u > 168) || (attack > 28 && u > 110) || (pulse > 95 && u > 120);
+            if (isOrangePeak)
+            {
+                // Blistering fluorescent hyper-orange overprint on loudest strobe peaks
+                const bool solid = (dotVal < juce::jmin (16, inkCov - 2));
+                return solid ? exAccentArgb_ : blendArgbFast (exBgArgb_, exAccentArgb_, 170);
+            }
+            if (dotVal < inkCov)
+                return exShadowArgb_; // crisp jet-black brutalist print dot
+            if (dotVal == inkCov && u > 44)
+                return blendArgbFast (exBgArgb_, exShadowArgb_, 128); // subtle AA dot fringe
+            return exBgArgb_; // electric acid-lime flyer stock showing cleanly between dots
+        }
+
+        case 14: // Flip Phone: authentic 4x4 monochrome dot-matrix LCD cells with 4 strict contrast tiers
+        {
+            const int bx = x & 3, by = y & 3;
+            if (bx == 3 || by == 3)
+                return exBgArgb_; // crisp 1px bright sage LCD inter-pixel glass gap
+            // Strict 4-shade LCD quantization (ghost / light-olive / dark-olive / deep ink)
+            juce::uint32 col;
+            if (u < 44)       col = blendArgbFast (exBgArgb_, exShadowArgb_, 58);
+            else if (u < 104) col = blendArgbFast (exBgArgb_, exShadowArgb_, 126);
+            else if (u < 168) col = blendArgbFast (exBgArgb_, exShadowArgb_, 192);
+            else              col = exShadowArgb_;
+            // Subtle twisted-nematic LCD shadow edge on bottom-right inside cell
+            if ((bx == 2 || by == 2) && u >= 44)
+                col = blendArgbFast (col, exBgArgb_, 32);
+            return col;
+        }
+
+        case 15: // Air Pop: glossy 3D 6x6 inflated candy bubbles with white specular crescents & pink glow
+        {
+            const int bx = x % 6, by = y % 6;
+            const int cellH = (int) kBubble6x6[by][bx];
+            // Bubble radius grows smoothly with energy u (tiny pearl droplets at low u, lush bubbles at high u)
+            const int minNeeded = (u > 135) ? 1 : (u > 72 ? 2 : 3);
+            if (cellH == 0 || (cellH < minNeeded && cellH != 9))
+                return blendArgbFast (exBgArgb_, waterfallLut_[(size_t) (u >> 1)], juce::jmin (110, u >> 1));
+            if (cellH == 9)
+                return blendArgbFast (waterfallLut_[(size_t) u], exHiArgb_, juce::jmin (242, 145 + (u >> 1)));
+            juce::uint32 col = waterfallLut_[(size_t) juce::jlimit (36, 255, u + cellH * 14)];
+            // Juicy candy-pink subsurface bounce on lower bubble meniscus & peaks
+            if (by >= 4 || u > 152)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (175, (by >= 4 ? 72 : 0) + juce::jmax (0, u - 140)));
+            return col;
+        }
+
+        case 16: // Mini DV: camcorder EVF thermal + smooth 45-deg overexposure zebra hatching on hot peaks
+        {
+            const int v = juce::jlimit (8, 255, u + ((attack - release) >> 2));
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            // Smoothly fade in 45-degree EVF 80-IRE exposure zebra stripes on hot harmonics (zero hard flicker!)
+            const float zebraAmt = smoothstep01 (144.0f, 184.0f, (float) (u + (attack >> 1)));
+            if (zebraAmt > 0.01f)
+            {
+                const bool stripe = (((x + y) & 7) < 3);
+                const juce::uint32 zCol = stripe ? exHiArgb_ : exShadowArgb_;
+                col = blendArgbFast (col, zCol, (int) (zebraAmt * (stripe ? 215.0f : 145.0f)));
+            }
+            if (attack > 16)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (145, attack * 2));
+            if ((y & 1) == 1)
+                col = scaleRgbArgbFast (col, 224);
+            return col;
+        }
+
+        case 17: // Redline 02: JDM automotive telemetry segmented RPM LED bars + redline crimson peak flash
+        {
+            // Horizontal channel groove every 4px + slanted racing segment notch every 8px
+            const bool hGap = ((y & 3) == 3);
+            const bool sGap = (((x + (y >> 1)) & 7) == 7);
+            if (hGap || sGap)
+                return blendArgbFast (exShadowArgb_, waterfallLut_[(size_t) (u >> 2)], 48);
+            const int v = juce::jlimit (8, 255, u + (attack >> 1));
+            juce::uint32 col = waterfallLut_[(size_t) v];
+            // Blistering redline crimson shift zone above 148 + incandescent shift-light flash above 196
+            if (u > 140)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (220, (u - 140) * 2 + attack));
+            if (u > 192 || (attack > 24 && u > 140))
+                col = blendArgbFast (col, exHiArgb_, juce::jmin (210, juce::jmax (0, (u - 190) * 3) + attack));
+            return col;
+        }
+
+        default:
+            return waterfallLut_[(size_t) u];
     }
-    const int limit = juce::jmin (u / 2, 52);
-    auto colour = waterfallLut_[(size_t) juce::jlimit (u - limit, juce::jmin (255, u + limit), value)];
-    if (accent > 0)
-        colour = blendArgbFast (colour, transientCrestArgb_, juce::jmin (accent, u - 8, 162));
-    if (core > 0)
-        colour = blendArgbFast (colour, contourHiArgb_, juce::jmin (core, u - 8, 224));
-    return colour;
 }
 
 juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
                                                       float h,
-                                                      float hTimePrev,
-                                                      float hFreqNeighbor,
+                                                      float dHdtScreen,
+                                                      float dHdtAcoustic,
+                                                      float dHdf,
                                                       int ditherX,
                                                       int ditherY,
                                                       juce::uint8 transient255,
@@ -1323,59 +2094,86 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
     {
         const int idx = juce::jlimit (0, 255, (int) (juce::jlimit (0.0f, 1.0f, h) * 255.0f + 0.5f));
         argb = waterfallStyle_ >= 0
-            ? shadeWaterfall (h, hTimePrev, hFreqNeighbor, ditherX, ditherY, transient255)
+            ? shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255)
             : paletteLut_[(size_t) idx];
     }
     else
     {
+        // ---- Flicker-free gradient-normalized sub-pixel anti-aliased iso-contours ----
         const int   nLvls   = juce::jlimit (2, 8, contourLevels);
         const float step    = 0.96f / (float) (nLvls + 1);
         const float invStep = 1.0f / step;
-        auto tierOf = [nLvls, invStep] (float val) noexcept -> int
-        {
-            return (val < 1.0e-5f) ? 0 : juce::jlimit (0, nLvls, (int) (val * invStep));
-        };
 
-        const int  tier  = tierOf (h);
-        const int  tierT = tierOf (hTimePrev);
-        const int  tierF = tierOf (hFreqNeighbor);
-        const bool isIso = (tier != tierT) || (tier != tierF);
-        const int  maxCross = juce::jmax (tier, juce::jmax (tierT, tierF));
+        const float s        = juce::jmax (0.0f, h * invStep);
+        const int   tier     = (h < 1.0e-5f) ? 0 : juce::jlimit (0, nLvls, (int) std::floor (s));
+        const int   nearestK = juce::jlimit (1, nLvls, (int) std::floor (s + 0.5f));
+        const float distTier = std::abs (s - (float) nearestK);
 
-        // Four favourite print finishes from the original skin-specific terrain.
-        // Their contours are now available in every skin, in either display style.
+        // Screen-space gradient in tier units per pixel -> uniform contour width across Fisheye & Linear
+        const float gradT   = std::abs (dHdtScreen) * invStep;
+        const float gradF   = std::abs (dHdf)       * invStep;
+        const float rawGrad = std::hypot (gradT, gradF);
+
+        // Gate suppresses noise puddles on flat plateaus hovering near k*step
+        const float slopeGate = smoothstep01 (0.016f, 0.075f, rawGrad);
+        const float effGrad   = juce::jmax (0.14f, rawGrad);
+        const float pxDist    = distTier / effGrad;
+        // Energy-conserving anti-aliasing when compressed Fisheye slopes pack >1 contour per pixel
+        const float aaFade    = (rawGrad > 0.85f) ? juce::jlimit (0.48f, 1.0f, 0.85f / rawGrad) : 1.0f;
+        const float isoCov    = slopeGate * aaFade * (1.0f - smoothstep01 (0.34f, 1.04f, pxDist));
+        const int   isoW256   = (int) (isoCov * 256.0f + 0.5f);
+
+        // Smooth sub-pixel blend across terrace boundary (eliminates 1-bit pop on steady tones)
+        const float fracInTier = juce::jlimit (0.0f, 1.0f, s - (float) tier);
+        const float upperBlend = (tier < nLvls)
+                                     ? smoothstep01 (0.5f - 0.35f * effGrad, 0.5f + 0.35f * effGrad,
+                                                     fracInTier - 0.5f)
+                                     : 0.0f;
+        const int upperW256 = (int) (upperBlend * 256.0f + 0.5f);
+
         if (contourMode >= ContourMode::PaperTerraces)
         {
-            const int u = juce::jlimit (0, 255, (int) (255.f * h + .5f));
-            const int slope = juce::jlimit (-64, 64, (int) ((h - hFreqNeighbor) * 310.f));
-            const int hit = juce::jlimit (0, 48, (int) ((h - hTimePrev) * 260.f));
-            const int crest = juce::jmax (0, slope), drop = juce::jmax (0, -slope);
-            const int band = tier * 230 / nLvls;
-            const int rim = isIso && u > 90 ? 32 : 0;
+            const int u = juce::jlimit (0, 255, (int) (255.0f * h + 0.5f));
+            const int slope = juce::jlimit (-64, 64, (int) (dHdf * 310.0f));
+            const int hit   = juce::jlimit (0, 48, (int) (dHdtAcoustic * 260.0f));
+            const int crest = juce::jmax (0, slope);
+            const int drop  = juce::jmax (0, -slope);
+
+            // Smooth anti-aliased terrace elevation (flat plateaus, silky 14% step transitions)
+            const float smoothS = juce::jlimit (0.0f, (float) nLvls,
+                                                (float) tier + smoothstep01 (0.84f, 1.0f, fracInTier));
+            const int band = (int) (smoothS * (230.0f / (float) nLvls) + 0.5f);
+
+            // Continuous smooth rim (replaces old hard `isIso && u > 90 ? 32 : 0` cliff!)
+            const float rimSmooth = isoCov * smoothstep01 (54.0f, 118.0f, (float) u);
+            const int rim = (int) (rimSmooth * 40.0f + 0.5f);
+
             int value = u, glint = 0, accent = 0;
             switch (contourMode)
             {
                 case ContourMode::PaperTerraces:
-                    value = (u + band * 2) / 3;
-                    glint = 2 * rim;
+                    value  = (u + band * 2) / 3;
+                    glint  = 2 * rim;
                     accent = rim + hit;
                     break;
                 case ContourMode::NeonCoil:
-                    value = (u * 4 + band) / 6 + std::abs (slope) / 2;
-                    glint = 3 * rim + crest;
-                    accent = isIso ? 2 * drop + hit : 0;
+                    value  = (u * 4 + band) / 6 + std::abs (slope) / 2;
+                    glint  = 3 * rim + crest;
+                    accent = (int) (isoCov * (float) (2 * drop + hit) + 0.5f);
                     break;
                 case ContourMode::MercuryRelief:
                     value += (hit - slope) / 2;
-                    glint = drop + hit + rim;
+                    glint  = drop + hit + rim;
                     accent = crest * 2 + hit;
                     break;
                 case ContourMode::ZebraExposure:
                 {
-                    const bool stripe = tier == nLvls && ((ditherX + ditherY) & 15) < 6;
+                    const float topZone = smoothstep01 ((float) nLvls - 0.18f, (float) nLvls + 0.04f, s);
+                    const bool  stripe  = (((ditherX + ditherY) & 15) < 6);
+                    const float zWeight = stripe ? topZone : 0.0f;
                     value += (hit - drop) / 2;
-                    glint = rim + hit + (stripe ? 82 : 0);
-                    accent = stripe ? transient255 / 2 + hit * 2 : 0;
+                    glint  = rim + hit + (int) (zWeight * 86.0f + 0.5f);
+                    accent = (int) (zWeight * (float) (transient255 / 2 + hit * 2) + 0.5f);
                     break;
                 }
                 default: break;
@@ -1387,60 +2185,91 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
             if (accent > 0 && u > 54)
                 argb = blendArgbFast (argb, transientCrestArgb_, juce::jmin (accent, u - 54, 165));
         }
-        else if (isIso)
+        else
         {
-            argb = (maxCross >= 2) ? contourHiArgb_ : contourLoArgb_;
-        }
-        else if (tier <= 0)
-        {
-            argb = topoBgArgb_;
-        }
-        else if (contourMode == ContourMode::ContourLines)
-        {
-            argb = contourTintArgb_[(size_t) tier];
-        }
-        else if (contourMode == ContourMode::Terraced)
-        {
-            argb = terraceFillArgb_[(size_t) tier];
-        }
-        else // ContourMode::TopoDither
-        {
-            const float localT = juce::jlimit (0.0f, 1.0f, (h - (float) tier * step) * invStep);
-            const int   dx4    = ditherX & 3;
-            const int   dy4    = ditherY & 3;
-            const int   bayer  = (int) kBayer4x4[dy4][dx4];
+            if (tier <= 0)
+            {
+                argb = topoBgArgb_;
+                if (upperW256 > 0)
+                {
+                    const juce::uint32 nextBase = (contourMode == ContourMode::ContourLines)
+                                                      ? contourTintArgb_[1]
+                                                      : (contourMode == ContourMode::Terraced
+                                                             ? terraceFillArgb_[1]
+                                                             : terraceBaseArgb_[1]);
+                    argb = blendArgbFast (argb, nextBase, upperW256);
+                }
+            }
+            else if (contourMode == ContourMode::ContourLines)
+            {
+                argb = contourTintArgb_[(size_t) tier];
+                if (upperW256 > 0 && tier < nLvls)
+                    argb = blendArgbFast (argb, contourTintArgb_[(size_t) (tier + 1)], upperW256);
+            }
+            else if (contourMode == ContourMode::Terraced)
+            {
+                argb = terraceFillArgb_[(size_t) tier];
+                if (upperW256 > 0 && tier < nLvls)
+                    argb = blendArgbFast (argb, terraceFillArgb_[(size_t) (tier + 1)], upperW256);
+            }
+            else // ContourMode::TopoDither
+            {
+                const float localT = fracInTier;
+                const int   dx4    = ditherX & 3;
+                const int   dy4    = ditherY & 3;
+                const int   bayer  = (int) kBayer4x4[dy4][dx4];
 
-            if (tier == nLvls)
-            {
-                juce::uint32 core = terraceFillArgb_[(size_t) nLvls];
-                if (localT > 0.35f && (int) ((localT - 0.35f) * 24.0f) > bayer)
-                    core = blendArgbFast (core, contourHiArgb_, 108);
-                if (transient255 > 118 && h > 0.56f)
-                    core = blendArgbFast (core, transientCrestArgb_,
-                                          juce::jlimit (0, 152, ((int) transient255 - 118) * 152 / 137));
-                argb = core;
+                if (tier == nLvls)
+                {
+                    juce::uint32 core = terraceFillArgb_[(size_t) nLvls];
+                    if (localT > 0.35f && (int) ((localT - 0.35f) * 24.0f) > bayer)
+                        core = blendArgbFast (core, contourHiArgb_, 108);
+                    if (transient255 > 118 && h > 0.56f)
+                        core = blendArgbFast (core, transientCrestArgb_,
+                                              juce::jlimit (0, 152, ((int) transient255 - 118) * 152 / 137));
+                    argb = core;
+                }
+                else if (tier >= (nLvls + 1) / 2)
+                {
+                    const int  thresh16  = juce::jlimit (2, 15, 3 + (int) (localT * 12.5f));
+                    const bool anchorDot = (dx4 == 1 && dy4 == 1);
+                    const bool lit       = anchorDot || (bayer < thresh16);
+                    argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                }
+                else
+                {
+                    const bool dotA  = (dx4 == 0 && dy4 == 0);
+                    const bool dotB  = (localT > 0.34f) && (dx4 == 2 && dy4 == 2);
+                    const bool cross = (localT > 0.68f) && ((dx4 == 0 && dy4 == 1) || (dx4 == 1 && dy4 == 0));
+                    const bool lit   = dotA || dotB || cross;
+                    argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                }
             }
-            else if (tier >= (nLvls + 1) / 2)
+
+            // Blend theme exclusive surface texture into non-contour fill before stamping crisp AA isoline
+            if (waterfallStyle_ >= 0 && (argb != topoBgArgb_ || ! exChromaKey_))
             {
-                const int  thresh16  = juce::jlimit (2, 15, 3 + (int) (localT * 12.5f));
-                const bool anchorDot = (dx4 == 1 && dy4 == 1);
-                const bool lit       = anchorDot || (bayer < thresh16);
-                argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255);
+                const int mixW = (argb == topoBgArgb_)
+                                     ? 72
+                                     : (contourMode == ContourMode::ContourLines ? 58 : 112);
+                argb = blendArgbFast (argb, surface, mixW);
             }
-            else
+
+            // Stamp smooth anti-aliased iso-contour line on top (zero 2-state flicker!)
+            if (isoW256 > 0)
             {
-                const bool dotA  = (dx4 == 0 && dy4 == 0);
-                const bool dotB  = (localT > 0.34f) && (dx4 == 2 && dy4 == 2);
-                const bool cross = (localT > 0.68f) && ((dx4 == 0 && dy4 == 1) || (dx4 == 1 && dy4 == 0));
-                const bool lit   = dotA || dotB || cross;
-                argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                const juce::uint32 isoCol = (nearestK >= 2) ? contourHiArgb_ : contourLoArgb_;
+                argb = blendArgbFast (argb, isoCol, isoW256);
             }
         }
-        // Keep isolines and cutouts intact when a contour is layered on a themed waterfall.
-        if (waterfallStyle_ >= 0 && ! isIso && argb != topoBgArgb_)
+
+        // For print contour modes (PaperTerraces..ZebraExposure), blend theme exclusive material smoothly
+        if (waterfallStyle_ >= 0 && contourMode >= ContourMode::PaperTerraces && (h >= 0.03f || ! exChromaKey_))
         {
-            const auto surface = shadeWaterfall (h, hTimePrev, hFreqNeighbor, ditherX, ditherY, transient255);
-            argb = blendArgbFast (argb, surface, contourMode == ContourMode::ContourLines ? 42 : 100);
+            const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255);
+            const int bodyMix = juce::jmax (24, 118 - (isoW256 >> 1));
+            argb = blendArgbFast (argb, surface, bodyMix);
         }
     }
 
@@ -1478,15 +2307,31 @@ juce::uint32 SpectrogramModule::ringCellToArgb (int r, int c) const noexcept
     if (! usesCustomCellShading())
         return dbRowToArgb (at (r, c), r);
 
-    const int cPrev  = (c == writeCol) ? c : ((c - 1 + cols) % cols);
-    const int rFreq  = freqNeighborRow (r);
-    const float h    = sampleRingElevation (r, c);
-    const float hT   = (cPrev == c) ? h : sampleRingElevation (r, cPrev);
-    const float hF   = (rFreq == r) ? h : sampleRingElevation (rFreq, c);
-    const int   dx   = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 0xffffu) : c;
-    const auto  tr   = (c < (int) colTransient_.size()) ? colTransient_[(size_t) c] : (juce::uint8) 0;
-    const auto  bm   = (c < (int) colBeatMeta_.size())  ? colBeatMeta_[(size_t) c]  : (juce::uint8) 0;
-    return shadeSpectrogramCell (r, h, hT, hF, dx, r, tr, bm);
+    const int oldestCol = writeCol;
+    const int newestCol = (writeCol - 1 + cols) % cols;
+    const int cOld      = (c == oldestCol) ? c : ((c - 1 + cols) % cols);
+    const int cNew      = (c == newestCol) ? c : ((c + 1) % cols);
+    const int rAbove    = freqNeighborRow (r);
+    const int rBelow    = freqOppositeRow (r);
+
+    const float h       = sampleRingElevation2D (r, c, oldestCol, newestCol);
+    const float hTPrev  = (cOld == c)   ? h : sampleRingElevation2D (r, cOld, oldestCol, newestCol);
+    const float hTNext  = (cNew == c)   ? h : sampleRingElevation2D (r, cNew, oldestCol, newestCol);
+    const float hFAbove = (rAbove == r) ? h : sampleRingElevation2D (rAbove, c, oldestCol, newestCol);
+    const float hFBelow = (rBelow == r) ? h : sampleRingElevation2D (rBelow, c, oldestCol, newestCol);
+
+    // Symmetric central differences eliminate 1-sided directional phase bias
+    const float dHdt = (cOld == c) ? (hTNext - h)
+                     : (cNew == c) ? (h - hTPrev)
+                                   : 0.5f * (hTNext - hTPrev);
+    const float dHdf = (rAbove == r) ? (hFBelow - h)
+                     : (rBelow == r) ? (h - hFAbove)
+                                     : 0.5f * (hFBelow - hFAbove);
+
+    const int  dx = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 0xffffu) : c;
+    const auto tr = (c < (int) colTransient_.size()) ? colTransient_[(size_t) c] : (juce::uint8) 0;
+    const auto bm = (c < (int) colBeatMeta_.size())  ? colBeatMeta_[(size_t) c]  : (juce::uint8) 0;
+    return shadeSpectrogramCell (r, h, dHdt, dHdt, dHdf, dx, r, tr, bm);
 }
 
 void SpectrogramModule::rebuildRowTiltLut()
@@ -1975,7 +2820,10 @@ juce::Rectangle<int> SpectrogramModule::getGlCanvasBounds (juce::Rectangle<int> 
 
 void SpectrogramModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas)
 {
-    drawAxisLabels (g, canvas.reduced (2));
+    const auto plot = canvas.reduced (2);
+    if (waterfallStyle_ >= 0 && plot.getWidth() > 8 && plot.getHeight() > 8)
+        drawThemeExclusiveOverlay (g, plot);
+    drawAxisLabels (g, plot);
     if (hoverActive)
         drawHoverRuler (g, canvas);
 }
@@ -2078,6 +2926,8 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
         PinkXP::Craft::drawCanvasFinishOverlay (g, plot);
     }
 
+    if (waterfallStyle_ >= 0)
+        drawThemeExclusiveOverlay (g, plot);
     drawAxisLabels (g, plot);
     if (hoverActive)
         drawHoverRuler (g, canvas);
@@ -2136,17 +2986,10 @@ void SpectrogramModule::buildGlSnapshot()
         snap->texH           = texCacheH_;
         snap->texTransposed  = transposedHoriz;
         snap->texWrapRepeatT = false;
-        if (transposedHoriz && effLinear && cols >= 2)
-        {
-            const float invCols = 1.0f / (float) cols;
-            snap->texScrollU = 0.5f * invCols;
-            snap->texWinW    = (float) (cols - 1) * invCols;
-        }
-        else
-        {
-            snap->texScrollU = 0.0f;
-            snap->texWinW    = 1.0f;
-        }
+        // GL_CLAMP_TO_EDGE never wraps across seams: keep exact 1:1 texel-center mapping
+        // to avoid sub-pixel phase beat on contour lines and warped textures.
+        snap->texScrollU = 0.0f;
+        snap->texWinW    = 1.0f;
         snap->texTargetRect = plot;
         snap->fxRect        = snap->texTargetRect;
         snap->texDataGen    = ringSeq_;
@@ -2182,7 +3025,8 @@ void SpectrogramModule::buildGlSnapshot()
     snap->fxRect         = snap->texTargetRect;
 
     const float invCols = 1.0f / (float) juce::jmax (1, cols);
-    if (effLinear && cols >= 2)
+    const bool needHalfTexelSeamInset = effLinear && cols >= 2 && plot.getWidth() > cols;
+    if (needHalfTexelSeamInset)
     {
         const float spanCols = (float) (cols - 1);
         if (direction == Direction::Left)
@@ -2265,7 +3109,10 @@ void SpectrogramModule::buildGlSnapshot()
                                     : ((writeCol - lastBuiltWriteCol_ + cols) % cols);
             if (pending > 0)
             {
-                for (int k = 0; k < pending; ++k)
+                // When 2D smoothing / symmetric gradients are active, also refresh the 2 preceding
+                // columns whose newer neighbors just finalized so incremental updates match full redraws.
+                const int refreshCols = juce::jmin (cols, pending + (customShade ? 2 : 0));
+                for (int k = 0; k < refreshCols; ++k)
                     rasterizeCol ((writeCol - 1 - k + cols) % cols);
             }
             lastBuiltWriteCol_ = writeCol;
@@ -2290,7 +3137,7 @@ void SpectrogramModule::buildGlSnapshot()
         {
             snap->texDirty = false;
             const int delta     = (int) (ringSeq_ - uploaded);
-            const int count     = juce::jmin (cols, delta + 1);
+            const int count     = juce::jmin (cols, delta + (customShade ? 3 : 1));
             const int start     = (writeCol - count + cols) % cols;
             const int firstRun  = juce::jmin (count, cols - start);
             const int secondRun = count - firstRun;
@@ -2326,31 +3173,94 @@ void SpectrogramModule::ensureWarpTable() const
         return;
 
     if (warpTableCols_ == cols && std::abs (warpTablePct_ - timeWarpPct) < 1.0e-4f
-        && (int) warpTable_.size() == cols)
+        && (int) warpTable_.size() == cols && ! warpWeights_.empty())
         return;
 
     warpTable_.resize ((size_t) cols);
+    warpWeights_.clear();
+    warpWeights_.reserve ((size_t) cols * 4u);
     warpTableCols_ = cols;
     warpTablePct_  = timeWarpPct;
 
     const float denom = (float) juce::jmax (1, cols - 1);
+    float localW[16];
+
     for (int q = 0; q < cols; ++q)
     {
         const float u   = (cols > 1) ? ((float) q / denom) : 1.0f;
         const float lag = warpAgeFromNewestU (u) * denom;
 
-        WarpTap tap;
-        tap.lag0 = juce::jlimit (0, cols - 1, (int) std::floor (lag));
-        tap.lag1 = juce::jmin (cols - 1, tap.lag0 + 1);
-        tap.frac = juce::jlimit (0.0f, 1.0f, lag - (float) tap.lag0);
-
-        const float uOlder = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q - 0.5f) / denom) : 0.0f;
-        const float uNewer = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q + 0.5f) / denom) : 1.0f;
+        const float uOlder   = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q - 0.5f) / denom) : 0.0f;
+        const float uNewer   = (cols > 1) ? juce::jlimit (0.0f, 1.0f, ((float) q + 0.5f) / denom) : 1.0f;
         const float lagOlder = (q == 0)        ? denom : (warpAgeFromNewestU (uOlder) * denom);
         const float lagNewer = (q == cols - 1) ? 0.0f  : (warpAgeFromNewestU (uNewer) * denom);
 
-        tap.spanLo = juce::jlimit (0, cols - 1, (int) std::floor (lagNewer));
-        tap.spanHi = juce::jlimit (tap.spanLo, juce::jmin (cols - 1, tap.spanLo + 5), (int) std::ceil (lagOlder));
+        WarpTap tap;
+        tap.centerLag    = lag;
+        tap.lagWidth     = juce::jmax (0.05f, lagOlder - lagNewer);
+        tap.weightOffset = (int) warpWeights_.size();
+
+        // Exact C1-continuous piecewise-linear footprint integration over [lagNewer, lagOlder]:
+        // eliminates discontinuous lerp <-> avg+max jumps and unweighted integer box aliasing!
+        const float a = juce::jlimit (0.0f, denom, lagNewer);
+        const float b = juce::jlimit (a,    denom, lagOlder);
+        const float span = b - a;
+
+        if (span <= 1.0e-3f || cols == 1)
+        {
+            const int i0 = juce::jlimit (0, cols - 1, (int) std::floor (lag));
+            const int i1 = juce::jmin (cols - 1, i0 + 1);
+            const float f = juce::jlimit (0.0f, 1.0f, lag - (float) i0);
+            tap.startLag = i0;
+            if (i0 == i1)
+            {
+                tap.weightCount = 1;
+                warpWeights_.push_back (1.0f);
+            }
+            else
+            {
+                tap.weightCount = 2;
+                warpWeights_.push_back (1.0f - f);
+                warpWeights_.push_back (f);
+            }
+        }
+        else
+        {
+            const int iMin = juce::jlimit (0, cols - 1, (int) std::floor (a));
+            int       iMax = juce::jlimit (iMin, cols - 1, (int) std::ceil (b));
+            if (iMax - iMin >= 15)
+                iMax = iMin + 15;
+            const int count = iMax - iMin + 1;
+            for (int k = 0; k < count; ++k)
+                localW[k] = 0.0f;
+
+            if (iMin == iMax)
+            {
+                localW[0] = 1.0f;
+            }
+            else
+            {
+                for (int i = iMin; i < iMax; ++i)
+                {
+                    const float segLo = juce::jmax (a, (float) i);
+                    const float segHi = juce::jmin (b, (float) (i + 1));
+                    const float dt    = segHi - segLo;
+                    if (dt <= 0.0f) continue;
+                    const float tm = juce::jlimit (0.0f, 1.0f, 0.5f * (segLo + segHi) - (float) i);
+                    localW[i - iMin]     += dt * (1.0f - tm);
+                    localW[i - iMin + 1] += dt * tm;
+                }
+            }
+
+            float sumW = 0.0f;
+            for (int k = 0; k < count; ++k) sumW += localW[k];
+            const float invSum = (sumW > 1.0e-6f) ? (1.0f / sumW) : (1.0f / (float) count);
+
+            tap.startLag    = iMin;
+            tap.weightCount = count;
+            for (int k = 0; k < count; ++k)
+                warpWeights_.push_back ((sumW > 1.0e-6f) ? (localW[k] * invSum) : invSum);
+        }
 
         // 严格不相交整数历史滞后区间，确保拉伸端节拍线恒为 1 列锐线、压缩端永不漏拍
         tap.beatLo = (q == cols - 1) ? 0 : juce::jmin (cols, (int) std::floor (lagNewer) + 1);
@@ -2376,6 +3286,7 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
 
     const size_t totalPix = (size_t) rows * (size_t) cols;
     warpedRawElev_.resize (totalPix);
+    warpedRowElevScratch_.resize ((size_t) cols);
     warpedTransient_.resize ((size_t) cols);
     warpedBeatMeta_.resize ((size_t) cols);
 
@@ -2386,16 +3297,14 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
     for (int q = 0; q < cols; ++q)
     {
         const auto& tap = warpTable_[(size_t) q];
-        const int c0 = (newestCol - tap.lag0 + cols) % cols;
-        const int c1 = (newestCol - tap.lag1 + cols) % cols;
-        const float t0 = (c0 < trSize) ? (float) colTransient_[(size_t) c0] : 0.0f;
-        const float t1 = (c1 < trSize) ? (float) colTransient_[(size_t) c1] : 0.0f;
-        float trVal = t0 + (t1 - t0) * tap.frac;
-        for (int L = tap.spanLo; L <= tap.spanHi; ++L)
+        const float* const wPtr = warpWeights_.data() + tap.weightOffset;
+        float trVal = 0.0f;
+        for (int k = 0; k < tap.weightCount; ++k)
         {
-            const int cL = (newestCol - L + cols) % cols;
-            if (cL < trSize)
-                trVal = juce::jmax (trVal, (float) colTransient_[(size_t) cL]);
+            int c = newestCol - (tap.startLag + k);
+            if (c < 0) c += cols;
+            if (c < trSize)
+                trVal += wPtr[k] * (float) colTransient_[(size_t) c];
         }
         warpedTransient_[(size_t) q] = (juce::uint8) juce::jlimit (0, 255, (int) (trVal + 0.5f));
 
@@ -2416,39 +3325,31 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
     {
         const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
         float* const       dstRow = warpedRawElev_.data() + (size_t) r * (size_t) cols;
+        float* const       rowE   = warpedRowElevScratch_.data();
+
+        for (int c = 0; c < cols; ++c)
+            rowE[c] = rawDbToElevation (srcRow[c], r);
 
         for (int q = 0; q < cols; ++q)
         {
             const auto& tap = warpTable_[(size_t) q];
-            if (tap.spanHi <= tap.spanLo + 1)
+            const float* const wPtr = warpWeights_.data() + tap.weightOffset;
+            float acc = 0.0f;
+            for (int k = 0; k < tap.weightCount; ++k)
             {
-                const int c0 = (newestCol - tap.lag0 + cols) % cols;
-                const int c1 = (newestCol - tap.lag1 + cols) % cols;
-                const float e0 = rawDbToElevation (srcRow[c0], r);
-                const float e1 = rawDbToElevation (srcRow[c1], r);
-                dstRow[q] = e0 + (e1 - e0) * tap.frac;
+                int c = newestCol - (tap.startLag + k);
+                if (c < 0) c += cols;
+                acc += wPtr[k] * rowE[c];
             }
-            else
-            {
-                float sumE = 0.0f, maxE = 0.0f;
-                int cnt = 0;
-                for (int L = tap.spanLo; L <= tap.spanHi; ++L)
-                {
-                    const int cL = (newestCol - L + cols) % cols;
-                    const float e = rawDbToElevation (srcRow[cL], r);
-                    sumE += e;
-                    maxE  = juce::jmax (maxE, e);
-                    ++cnt;
-                }
-                const float avgE = (cnt > 0) ? (sumE / (float) cnt) : 0.0f;
-                dstRow[q] = 0.58f * avgE + 0.42f * maxE;
-            }
+            dstRow[q] = acc;
         }
     }
 
     const float* elevGrid = warpedRawElev_.data();
     if (usesTerrain())
     {
+        // Separable 2D binomial pre-filter [0.25, 0.50, 0.25]_freq x [0.25, 0.50, 0.25]_time:
+        // completely kills 2-state Nyquist contour strobe across warped screen columns!
         warpedSmoothElev_.resize (totalPix);
         for (int r = 0; r < rows; ++r)
         {
@@ -2463,7 +3364,24 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
             for (int q = 0; q < cols; ++q)
                 dst[q] = 0.25f * rowM[q] + 0.50f * row0[q] + 0.25f * rowP[q];
         }
-        elevGrid = warpedSmoothElev_.data();
+        // Horizontal 3-tap binomial pass back into warpedRawElev_ (zero extra allocation)
+        for (int r = 0; r < rows; ++r)
+        {
+            const float* src = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+            float*       dst = warpedRawElev_.data()    + (size_t) r * (size_t) cols;
+            if (cols == 1)
+            {
+                dst[0] = src[0];
+            }
+            else
+            {
+                dst[0] = 0.75f * src[0] + 0.25f * src[1];
+                for (int q = 1; q < cols - 1; ++q)
+                    dst[q] = 0.25f * src[q - 1] + 0.50f * src[q] + 0.25f * src[q + 1];
+                dst[cols - 1] = 0.25f * src[cols - 2] + 0.75f * src[cols - 1];
+            }
+        }
+        elevGrid = warpedRawElev_.data();
     }
 
     outW = rows;
@@ -2473,20 +3391,34 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
 
     for (int r = 0; r < rows; ++r)
     {
-        const int rFreq = freqNeighborRow (r);
-        const float* const curRow  = elevGrid + (size_t) r     * (size_t) cols;
-        const float* const freqRow = elevGrid + (size_t) rFreq * (size_t) cols;
+        const int rAbove = freqNeighborRow (r);
+        const int rBelow = freqOppositeRow (r);
+        const float* const curRow   = elevGrid + (size_t) r      * (size_t) cols;
+        const float* const aboveRow = elevGrid + (size_t) rAbove * (size_t) cols;
+        const float* const belowRow = elevGrid + (size_t) rBelow * (size_t) cols;
 
         for (int q = 0; q < cols; ++q)
         {
-            const float h  = curRow[q];
-            const float hT = (q > 0) ? curRow[q - 1] : h;
-            const float hF = freqRow[q];
-            const int dispQ = waterfallStyle_ >= 0 || contourMode == ContourMode::ZebraExposure
-                ? (int) ((nextColSerial_ - 1u - (juce::uint32) warpTable_[(size_t) q].lag0) & 0xffffu)
-                : (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
+            const float h       = curRow[q];
+            const float hTPrev  = (q > 0)        ? curRow[q - 1] : h;
+            const float hTNext  = (q + 1 < cols) ? curRow[q + 1] : h;
+            const float hFAbove = aboveRow[q];
+            const float hFBelow = belowRow[q];
+
+            const float dHdtScreen = (q == 0)        ? (hTNext - h)
+                                   : (q == cols - 1) ? (h - hTPrev)
+                                                     : 0.5f * (hTNext - hTPrev);
+            const float lagSpan = juce::jmax (0.35f, warpTable_[(size_t) q].lagWidth);
+            const float dHdtAcoustic = juce::jlimit (-1.0f, 1.0f, dHdtScreen / lagSpan);
+            const float dHdf = (rAbove == r) ? (hFBelow - h)
+                             : (rBelow == r) ? (h - hFAbove)
+                                             : 0.5f * (hFBelow - hFAbove);
+
+            // Screen-space column index eliminates Fisheye stretched-band parity strobe across all
+            // dither, halftone, LCD, zebra, and Theme Exclusive surface patterns!
+            const int dispQ = (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
             const juce::uint32 argb = shadeSpectrogramCell (
-                r, h, hT, hF, dispQ, r, warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q]);
+                r, h, dHdtScreen, dHdtAcoustic, dHdf, dispQ, r, warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q]);
 
             if (transposedHorizontal)
             {
@@ -2871,20 +3803,25 @@ void SpectrogramModule::writeLatestColumnToImage()
 
     const int justWrittenCol = (writeCol - 1 + cols) % cols;
     const bool customShade   = usesCustomCellShading();
+    const int nUpdate = customShade ? juce::jmin (cols, 3) : 1;
     juce::Image::BitmapData bmp (imageBuf, juce::Image::BitmapData::writeOnly);
 
     for (int r = 0; r < rows; ++r)
     {
         auto* row = (juce::PixelARGB*) bmp.getLinePointer (r);
-        const juce::uint32 argb = customShade ? ringCellToArgb (r, justWrittenCol)
-                                              : dbRowToArgb (at (r, justWrittenCol), r);
-        juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
-                            (juce::uint8) ((argb >> 16) & 0xff),
-                            (juce::uint8) ((argb >>  8) & 0xff),
-                            (juce::uint8) ( argb        & 0xff));
-        px.premultiply();
-        row[justWrittenCol]        = px;
-        row[justWrittenCol + cols] = px;
+        for (int k = 0; k < nUpdate; ++k)
+        {
+            const int c = (justWrittenCol - k + cols) % cols;
+            const juce::uint32 argb = customShade ? ringCellToArgb (r, c)
+                                                  : dbRowToArgb (at (r, c), r);
+            juce::PixelARGB px ((juce::uint8) ((argb >> 24) & 0xff),
+                                (juce::uint8) ((argb >> 16) & 0xff),
+                                (juce::uint8) ((argb >>  8) & 0xff),
+                                (juce::uint8) ( argb        & 0xff));
+            px.premultiply();
+            row[c]        = px;
+            row[c + cols] = px;
+        }
     }
 }
 
@@ -2900,6 +3837,391 @@ void SpectrogramModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
         return;
     }
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
+}
+
+// ----------------------------------------------------------
+// 18-Theme Exclusive Spectrogram Overlay / Reticle / HUD Craft
+//   Runs identically in GL overlay and CPU fallback paths; skipped in chroma-key
+//   or guide-hidden modes. Never overlaps frequency pills or older/newer badges.
+// ----------------------------------------------------------
+void SpectrogramModule::drawThemeExclusiveOverlay (juce::Graphics& g, juce::Rectangle<int> plot) const
+{
+    if (waterfallStyle_ < 0 || PinkXP::isChromaKeySkin() || PinkXP::shouldHideModuleGuides())
+        return;
+
+    const int w = plot.getWidth();
+    const int h = plot.getHeight();
+    if (w < 40 || h < 28)
+        return;
+
+    juce::Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (plot);
+
+    const int x0 = plot.getX();
+    const int y0 = plot.getY();
+    const int x1 = plot.getRight();
+    const int y1 = plot.getBottom();
+    const bool hasLrBadge = (channelView != ChannelView::Mono && ! isVertical());
+    const int hudRightInset = hasLrBadge ? 24 : 5;
+
+    const juce::Colour cBg     (exBgArgb_);
+    const juce::Colour cHi     (exHiArgb_);
+    const juce::Colour cAccent (exAccentArgb_);
+    const juce::Colour cShadow (exShadowArgb_);
+    const juce::Colour cInk    = PinkXP::readableInkOn (cBg);
+    const juce::Colour cChart  = PinkXP::Craft::readableAccentOn (PinkXP::chartAnchor, cBg, 3.0f);
+
+    auto drawCorners = [&] (int arm, int thick, juce::Colour col, int inset = 2)
+    {
+        g.setColour (col);
+        const int lx = x0 + inset, rx = x1 - inset;
+        const int ty = y0 + inset, by = y1 - inset;
+        g.fillRect (lx, ty, arm, thick);
+        g.fillRect (lx, ty, thick, arm);
+        g.fillRect (rx - arm, ty, arm, thick);
+        g.fillRect (rx - thick, ty, thick, arm);
+        g.fillRect (lx, by - thick, arm, thick);
+        g.fillRect (lx, by - arm, thick, arm);
+        g.fillRect (rx - arm, by - thick, arm, thick);
+        g.fillRect (rx - thick, by - arm, thick, arm);
+    };
+
+    auto drawMicroTag = [&] (const char* txt, juce::Colour fillCol, juce::Colour borderCol, juce::Colour textCol)
+    {
+        if (w < 96) return;
+        const int tw = juce::jlimit (36, 72, (int) std::strlen (txt) * 6 + 10);
+        const int th = 12;
+        const juce::Rectangle<int> tag (x1 - hudRightInset - tw, y0 + 3, tw, th);
+        g.setColour (fillCol);
+        g.fillRect (tag);
+        g.setColour (borderCol);
+        PinkXP::fillRectOutline1Px (g, tag, borderCol);
+        g.setColour (textCol);
+        g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::bold));
+        g.drawText (txt, tag, juce::Justification::centred, false);
+    };
+
+    switch (waterfallStyle_)
+    {
+        case 0: // Pixel Classic: crisp 8-bit arcade L-brackets + stepped top/bottom ruler pips
+        {
+            drawCorners (8, 2, cChart.withAlpha (0.85f), 2);
+            g.setColour (cAccent.withAlpha (0.65f));
+            for (int px = x0 + 18; px < x1 - 18; px += 16)
+            {
+                const int tickH = ((px - x0) % 32 == 18) ? 4 : 2;
+                g.fillRect (px, y0 + 1, 2, tickH);
+                g.fillRect (px, y1 - 1 - tickH, 2, tickH);
+            }
+            break;
+        }
+
+        case 1: // Classic Desktop (Win95): recessed 1px inner bevel + crisp pixel ruler strip along top
+        {
+            g.setColour (cShadow.withAlpha (0.55f));
+            g.fillRect (x0, y0, w, 1);
+            g.fillRect (x0, y0, 1, h);
+            g.setColour (cHi.withAlpha (0.85f));
+            g.fillRect (x0, y1 - 1, w, 1);
+            g.fillRect (x1 - 1, y0, 1, h);
+            g.setColour (cInk.withAlpha (0.52f));
+            for (int px = x0 + 12; px < x1 - 8; px += 12)
+            {
+                const int th = ((px - x0) % 36 == 0) ? 5 : 3;
+                g.fillRect (px, y0 + 1, 1, th);
+            }
+            drawMicroTag ("WIN95", PinkXP::face.withAlpha (0.90f), cShadow.withAlpha (0.75f), cInk);
+            break;
+        }
+
+        case 2: // Luna Desktop (WinXP): glossy overhead glass sheen band + aqua pill rim
+        {
+            const int sheenH = juce::jlimit (10, 28, h / 6);
+            juce::ColourGradient gloss (cHi.withAlpha (0.44f), (float) x0, (float) y0,
+                                        cHi.withAlpha (0.0f),  (float) x0, (float) (y0 + sheenH), false);
+            g.setGradientFill (gloss);
+            g.fillRect (x0, y0, w, sheenH);
+            PinkXP::fillRectOutline1Px (g, plot.reduced (1), cChart.withAlpha (0.48f));
+            g.setColour (cAccent.withAlpha (0.70f));
+            g.fillRect (x0 + 3, y1 - 3, w - 6, 2);
+            break;
+        }
+
+        case 3: // Mirror Silver: brushed chrome diagonal glare + precision vernier ticks
+        {
+            juce::Path glare;
+            glare.startNewSubPath ((float) (x0 + w * 0.58f), (float) y0);
+            glare.lineTo ((float) (x0 + w * 0.72f), (float) y0);
+            glare.lineTo ((float) (x0 + w * 0.44f), (float) y1);
+            glare.lineTo ((float) (x0 + w * 0.30f), (float) y1);
+            glare.closeSubPath();
+            g.setColour (cHi.withAlpha (0.14f));
+            g.fillPath (glare);
+            PinkXP::fillRectOutline1Px (g, plot, cShadow.withAlpha (0.52f));
+            PinkXP::fillRectOutline1Px (g, plot.reduced (1), cHi.withAlpha (0.78f));
+            g.setColour (cShadow.withAlpha (0.60f));
+            for (int px = x0 + 8; px < x1 - 8; px += 8)
+            {
+                const int th = ((px - x0) % 32 == 0) ? 5 : 2;
+                g.fillRect (px, y0 + 2, 1, th);
+                g.fillRect (px, y1 - 2 - th, 1, th);
+            }
+            break;
+        }
+
+        case 4: // Liquid Mercury: metallic inner horizon frame + acid-lime corner telemetry pips
+        {
+            PinkXP::fillRectOutline1Px (g, plot.reduced (1), cHi.withAlpha (0.34f));
+            g.setColour (cHi.withAlpha (0.16f));
+            g.fillRect (x0 + 2, y0 + 2, w - 4, 2);
+            g.setColour (cAccent.withAlpha (0.88f));
+            const int pip = 3;
+            g.fillRect (x0 + 4, y0 + 4, pip, pip);
+            g.fillRect (x1 - 4 - pip, y0 + 4, pip, pip);
+            g.fillRect (x0 + 4, y1 - 4 - pip, pip, pip);
+            g.fillRect (x1 - 4 - pip, y1 - 4 - pip, pip, pip);
+            drawMicroTag ("HG-LIQ", cBg.withAlpha (0.78f), cAccent.withAlpha (0.75f), cAccent);
+            break;
+        }
+
+        case 5: // Paper White: architectural drafting border + corner crop marks + vermilion dot
+        {
+            PinkXP::fillRectOutline1Px (g, plot.reduced (3), cInk.withAlpha (0.36f));
+            g.setColour (cInk.withAlpha (0.68f));
+            const int cx[2] = { x0 + 7, x1 - 8 };
+            const int cy[2] = { y0 + 7, y1 - 8 };
+            for (int px : cx)
+                for (int py : cy)
+                {
+                    g.fillRect (px - 3, py, 7, 1);
+                    g.fillRect (px, py - 3, 1, 7);
+                }
+            // Signature architectural vermilion registration dot
+            g.setColour (cAccent);
+            g.fillEllipse ((float) (x1 - hudRightInset - 8), (float) (y0 + 6), 6.0f, 6.0f);
+            break;
+        }
+
+        case 6: // Liquid Glass: prismatic dual-chromatic rim (rose top/left + aqua bottom/right) + top sheen
+        {
+            g.setColour (cHi.withAlpha (0.62f));
+            g.fillRect (x0 + 1, y0 + 1, w - 2, 1);
+            g.fillRect (x0 + 1, y0 + 1, 1, h - 2);
+            g.setColour (cAccent.withAlpha (0.62f));
+            g.fillRect (x0 + 1, y1 - 2, w - 2, 1);
+            g.fillRect (x1 - 2, y0 + 1, 1, h - 2);
+            juce::ColourGradient glassGlow (cHi.withAlpha (0.18f), (float) x0, (float) y0,
+                                            cAccent.withAlpha (0.0f), (float) x0, (float) (y0 + h / 4), false);
+            g.setGradientFill (glassGlow);
+            g.fillRect (x0 + 2, y0 + 2, w - 4, h / 4);
+            break;
+        }
+
+        case 7: // Neon Cyber: dual-pass glowing laser target brackets + top/bottom scan rails
+        {
+            drawCorners (11, 3, cChart.withAlpha (0.30f), 2);
+            drawCorners (10, 1, cHi.withAlpha (0.90f), 3);
+            g.setColour (cAccent.withAlpha (0.55f));
+            g.fillRect (x0 + 16, y0 + 2, w - 32, 1);
+            g.fillRect (x0 + 16, y1 - 3, w - 32, 1);
+            drawMicroTag ("CYBER", cBg.withAlpha (0.80f), cAccent.withAlpha (0.85f), cHi);
+            break;
+        }
+
+        case 8: // CRT Terminal: phosphor bezel vignette edges + calibration cross-ticks
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.42f));
+            PinkXP::fillRectOutline1Px (g, plot, juce::Colours::black.withAlpha (0.65f));
+            PinkXP::fillRectOutline1Px (g, plot.reduced (1), juce::Colours::black.withAlpha (0.35f));
+            g.setColour (cChart.withAlpha (0.68f));
+            const int midY = y0 + h / 2;
+            const int midX = x0 + w / 2;
+            g.fillRect (midX - 5, y0 + 3, 11, 1);
+            g.fillRect (midX, y0 + 2, 1, 5);
+            g.fillRect (midX - 5, y1 - 4, 11, 1);
+            g.fillRect (midX, y1 - 7, 1, 5);
+            g.fillRect (x1 - 7, midY, 5, 1);
+            drawCorners (7, 1, cChart.withAlpha (0.72f), 3);
+            break;
+        }
+
+        case 9: // Blueberry MD: optical disc track index rail + MD TOC micro-tag
+        {
+            g.setColour (cChart.withAlpha (0.55f));
+            for (int px = x0 + 8; px < x1 - 8; px += 10)
+            {
+                const bool major = ((px - x0) % 40 == 8);
+                g.fillRect (px, y0 + 2, major ? 4 : 2, major ? 3 : 2);
+            }
+            g.setColour (cAccent.withAlpha (0.55f));
+            g.fillRect (x0 + 4, y1 - 3, w - 8, 1);
+            drawMicroTag ("MD TOC", cBg.withAlpha (0.84f), cChart.withAlpha (0.80f), cChart);
+            break;
+        }
+
+        case 10: // Midnight VCD: VCR/VCD glowing OSD corner cues + VCD SP tag + head-switch line
+        {
+            drawCorners (9, 2, cHi.withAlpha (0.82f), 3);
+            // Authentic VHS/VCD bottom head-switching tracking hairline
+            g.setColour (cAccent.withAlpha (0.52f));
+            for (int px = x0 + 4; px < x1 - 4; px += 8)
+                g.fillRect (px, y1 - 4, 5, 1);
+            drawMicroTag ("VCD SP", cBg.withAlpha (0.86f), cAccent.withAlpha (0.85f), cHi);
+            break;
+        }
+
+        case 11: // Dolphin Deck: bioluminescent sonar corner arcs + right depth-gauge scale + coral beacon
+        {
+            const float r = 10.0f;
+            g.setColour (cChart.withAlpha (0.68f));
+            juce::Path arcTL, arcBR;
+            arcTL.addCentredArc ((float) (x0 + 3), (float) (y0 + 3), r, r, 0.0f,
+                                 juce::MathConstants<float>::halfPi, juce::MathConstants<float>::pi, true);
+            arcBR.addCentredArc ((float) (x1 - 3), (float) (y1 - 3), r, r, 0.0f,
+                                 -juce::MathConstants<float>::halfPi, 0.0f, true);
+            g.strokePath (arcTL, juce::PathStrokeType (1.4f));
+            g.strokePath (arcBR, juce::PathStrokeType (1.4f));
+            // Right-edge depth gauge ticks
+            for (int py = y0 + 18; py < y1 - 18; py += 12)
+            {
+                const int len = ((py - y0) % 24 == 18) ? 5 : 3;
+                g.fillRect (x1 - 2 - len, py, len, 1);
+            }
+            // Coral sonar ping dot top-right
+            g.setColour (cAccent.withAlpha (0.92f));
+            g.fillEllipse ((float) (x1 - hudRightInset - 7), (float) (y0 + 5), 5.0f, 5.0f);
+            break;
+        }
+
+        case 12: // Shibuya Purikura: handcrafted scalloped pastel sticker-lace rim + tiny star & heart charm!
+        {
+            // Scalloped white + pastel berry sticker-lace edging along top & bottom
+            const int step = 10;
+            for (int px = x0 + 5; px < x1 - 5; px += step)
+            {
+                g.setColour (cHi.withAlpha (0.88f));
+                g.fillEllipse ((float) (px - 3), (float) (y0 - 2), 7.0f, 6.0f);
+                g.fillEllipse ((float) (px - 3), (float) (y1 - 4), 7.0f, 6.0f);
+                g.setColour (cAccent.withAlpha (0.72f));
+                g.fillRect (px, y0 + 2, 1, 1);
+                g.fillRect (px, y1 - 3, 1, 1);
+            }
+            // Cute pixel 4-point sparkle + mini berry heart in top-right corner
+            const int sx = x1 - hudRightInset - 14;
+            const int sy = y0 + 6;
+            g.setColour (cHi);
+            g.fillRect (sx + 2, sy, 1, 5);
+            g.fillRect (sx, sy + 2, 5, 1);
+            g.setColour (PinkXP::sel);
+            const int hx = sx + 7, hy = sy;
+            g.fillRect (hx,     hy + 1, 2, 2);
+            g.fillRect (hx + 3, hy + 1, 2, 2);
+            g.fillRect (hx + 1, hy + 2, 3, 2);
+            g.fillRect (hx + 2, hy + 4, 1, 1);
+            break;
+        }
+
+        case 13: // B1 Rave: brutalist heavy crop marks + ticket perforation dots + B1 stamp
+        {
+            drawCorners (10, 2, cShadow.withAlpha (0.92f), 2);
+            // Perforated admission-ticket cut line along right edge
+            g.setColour (cShadow.withAlpha (0.78f));
+            for (int py = y0 + 18; py < y1 - 18; py += 6)
+                g.fillRect (x1 - 4, py, 2, 3);
+            drawMicroTag ("B1 //", cShadow.withAlpha (0.94f), cAccent, cBg);
+            break;
+        }
+
+        case 14: // Flip Phone: crisp 1px LCD bezel + authentic monochrome signal bars & battery icon
+        {
+            PinkXP::fillRectOutline1Px (g, plot.reduced (1), cShadow.withAlpha (0.68f));
+            if (w >= 90)
+            {
+                const int bx = x1 - hudRightInset - 28;
+                const int by = y0 + 4;
+                g.setColour (cBg.withAlpha (0.88f));
+                g.fillRect (bx - 2, by - 1, 30, 10);
+                g.setColour (cShadow);
+                // 4 ascending monochrome pixel signal bars
+                for (int b = 0; b < 4; ++b)
+                {
+                    const int bh = 2 + b * 2;
+                    g.fillRect (bx + b * 3, by + (8 - bh), 2, bh);
+                }
+                // Crisp pixel battery icon
+                const int batX = bx + 15;
+                g.drawRect (batX, by + 1, 10, 6, 1);
+                g.fillRect (batX + 10, by + 3, 2, 2);
+                g.fillRect (batX + 2, by + 3, 2, 2);
+                g.fillRect (batX + 5, by + 3, 2, 2);
+            }
+            break;
+        }
+
+        case 15: // Air Pop: glossy bubble dome sheen + cute floating iridescent bubble rings
+        {
+            const int sheenH = juce::jlimit (8, 22, h / 7);
+            juce::ColourGradient sheen (cHi.withAlpha (0.52f), (float) x0, (float) y0,
+                                        cHi.withAlpha (0.0f),  (float) x0, (float) (y0 + sheenH), false);
+            g.setGradientFill (sheen);
+            g.fillRect (x0, y0, w, sheenH);
+            // Cute floating glossy bubble rings in top-right corner
+            const int bx = x1 - hudRightInset - 14;
+            const int by = y0 + 5;
+            g.setColour (cHi.withAlpha (0.85f));
+            g.drawEllipse ((float) bx, (float) by, 9.0f, 9.0f, 1.2f);
+            g.fillEllipse ((float) (bx + 2), (float) (by + 2), 2.5f, 2.5f);
+            g.setColour (cAccent.withAlpha (0.72f));
+            g.drawEllipse ((float) (bx + 8), (float) (by + 7), 5.5f, 5.5f, 1.0f);
+            break;
+        }
+
+        case 16: // Mini DV: camcorder EVF framing brackets + center '+' crosshair + REC/ZEBRA HUD
+        {
+            drawCorners (11, 2, cHi.withAlpha (0.82f), 4);
+            // Subtle center EVF '+' reticle
+            const int mx = x0 + w / 2;
+            const int my = y0 + h / 2;
+            g.setColour (cHi.withAlpha (0.48f));
+            g.fillRect (mx - 6, my, 4, 1);
+            g.fillRect (mx + 3, my, 4, 1);
+            g.fillRect (mx, my - 6, 1, 4);
+            g.fillRect (mx, my + 3, 1, 4);
+            // Top-right EVF REC badge
+            if (w >= 110)
+            {
+                const int tw = 46, th = 12;
+                const juce::Rectangle<int> tag (x1 - hudRightInset - tw, y0 + 5, tw, th);
+                g.setColour (cBg.withAlpha (0.82f));
+                g.fillRect (tag);
+                g.setColour (juce::Colour (0xffff3b30));
+                g.fillEllipse ((float) (tag.getX() + 4), (float) (tag.getY() + 3), 6.0f, 6.0f);
+                g.setColour (cHi);
+                g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::bold));
+                g.drawText ("REC", tag.withTrimmedLeft (11), juce::Justification::centredLeft, false);
+            }
+            break;
+        }
+
+        case 17: // Redline 02: JDM tachometer RPM top scale transitioning gold -> redline crimson + chevrons
+        {
+            const int redStart = x0 + (w * 72) / 100;
+            for (int px = x0 + 6; px < x1 - 6; px += 8)
+            {
+                const bool inRed = (px >= redStart);
+                const bool major = ((px - x0) % 24 == 6);
+                g.setColour ((inRed ? cAccent : cChart).withAlpha (inRed ? 0.92f : 0.65f));
+                g.fillRect (px, y0 + 1, major ? 3 : 2, major ? 5 : 3);
+            }
+            // Redline danger bar under right 28% of top edge
+            g.setColour (cAccent.withAlpha (0.85f));
+            g.fillRect (redStart, y0 + 1, juce::jmax (4, x1 - 4 - redStart), 2);
+            drawMicroTag ("RPM x1K", cBg.withAlpha (0.86f), cAccent.withAlpha (0.90f), cAccent);
+            break;
+        }
+
+        default: break;
+    }
 }
 
 // ----------------------------------------------------------

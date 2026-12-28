@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/modules/ScatterAutoGain.h"
+#include "source/ui/modules/ExclusiveStereoField.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/palette/ModulePalette.h"
@@ -63,6 +64,7 @@ public:
     void   buildParamDefs (std::vector<ParamDef>& out) const override;
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
+    void   themeExclusiveChanged() override;
 
 protected:
     // ---- GlDirectModuleBase 钩子（v2.9.5 迁移，trail 累积通道）----
@@ -138,7 +140,10 @@ private:
     float fadeSpeed  = 1.0f;     // 点消失速度倍率
     bool  autoGain   = true;     // 自动缩放开关（关闭后按 manualGainDb 固定）
     float manualGainDb = 0.0f;   // 手动缩放增益（-12..+18 dB，仅 autoGain=OFF）
-    int   dotShape   = 0;        // 0 Square（像素方块）/ 1 Glow（核心+柔光晕）
+    int   dotShape   = 0;        // 0 Square（像素方块）/ 1 Glow（核心+柔光晕）/ 2 Radar Fan（能量扇雷达）
+    int   fanFillStyle    = 0;   // 0 Dual Layer / 1 Tri-Band / 2 Outline / 3 Ribbon
+    int   fanPointerStyle = 0;   // 0 Needle / 1 Arrow / 2 Beacon / 3 Bracket / 4 Minimal
+    bool  fanPeakArc      = true;// Radar Fan 外沿峰值保持包络与角度刻度
     bool  showRings  = true;     // 同心能量环与 45° 参考线
     bool  showLabels = true;     // L/C/R 与能量环 dB 文字标签
     y2k::palette::PaletteId scatterColor = y2k::palette::PaletteId::dualAccent; // 径向着色方案（Theme / Dual Accent / Studio）
@@ -149,7 +154,10 @@ private:
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz
     float crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;   // 2 kHz
 
-    bool isBandActive() const noexcept { return bandColour; }
+    bool isBandActive() const noexcept
+    {
+        return bandColour || (! isThemeExclusive() && dotShape == 2 && fanFillStyle == 1);
+    }
     bool usesPerPointColour() const noexcept
     {
         return bandColour
@@ -161,6 +169,8 @@ private:
     //   layer = 写进哪一层残影（三频段染色时 0/1/2 对应低/中/高）
     struct Pt { float x, y; juce::Colour col; int layer = 0; };
     void collectPoints (const juce::Rectangle<int>& plot, std::vector<Pt>& out) const;
+    void collectPolarPoints (std::vector<y2k::exclusive::stereofield::PolarPoint>& out) const;
+    void updateRadarFanPeaks (float dtSec);
     void refreshBandSplit();
 
     y2k::bands::BandSplitter splitter;
@@ -170,6 +180,12 @@ private:
 
     // Persistent point scratch + static GL radar background cache (0 per-frame heap allocs / 530 trig save)
     std::vector<Pt>      ptsScratch_;
+    std::vector<y2k::exclusive::stereofield::PolarPoint> polarPtsScratch_;
+    std::array<float, 73> fanPeakBins_ {};
+    float                 fanSmoothedAngle_  = juce::MathConstants<float>::halfPi;
+    float                 fanSmoothedSpread_ = 0.25f;
+    bool                  fanHasAngle_       = false;
+    y2k::exclusive::stereofield::AnimState exclusiveAnim_;
     std::vector<float>   glStaticBgVerts_;
     juce::Rectangle<int> glStaticBgCanvas_;
     juce::uint32         glStaticBgAppGen_ = 0;

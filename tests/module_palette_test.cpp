@@ -1823,9 +1823,386 @@ struct StereoMapRenderTest
     }
 };
 
-int main()
+namespace
+{
+    void testStereoFieldRadarFanAndExclusiveSuite (const juce::String& renderOutDir)
+    {
+        std::printf ("  [StereoField Permanent Radar Fan + 18-Theme Creative Exclusive Suite]\n");
+        const auto prevSkin     = PinkXP::getCurrentSkin();
+        const auto prevTheme    = PinkXP::getCurrentThemeId();
+        const auto prevBackdrop = PinkXP::getBackdropMode();
+        const int  prevXp       = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+        const int  prevChrome   = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        PinkXP::applySkin (PinkXP::SkinId::modern);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+
+        // 1. ParamDefs, backward compatibility, visibleIf & persistence roundtrip
+        {
+            StereoFieldModule sf (hub);
+            std::vector<ParamDef> fullDefs;
+            sf.buildFullParamDefs (fullDefs);
+
+            const auto* ds = findParam (fullDefs, "dotShape");
+            const auto* ff = findParam (fullDefs, "fanFillStyle");
+            const auto* fp = findParam (fullDefs, "fanPointerStyle");
+            const auto* fa = findParam (fullDefs, "fanPeakArc");
+
+            check (ds != nullptr && ds->choices.size() == 4
+                   && ds->choices[0] == "Square"
+                   && ds->choices[1] == "Glow"
+                   && ds->choices[2] == "Radar Fan"
+                   && ds->choices[3] == "Theme exclusive",
+                   "StereoField dotShape exposes Square(0), Glow(1), Radar Fan(2), Theme exclusive(3)");
+            check (ff != nullptr && ff->choices.size() == 4, "StereoField exposes 4 fanFillStyle choices");
+            check (fp != nullptr && fp->choices.size() == 5, "StereoField exposes 5 fanPointerStyle choices");
+            check (fa != nullptr && fa->kind == ParamDef::Kind::toggle, "StereoField exposes fanPeakArc toggle");
+
+            // Secondary Radar Fan params hidden in Square (0), Glow (1), and Theme exclusive (3)
+            sf.setFullParamValue ("dotShape", 0.0);
+            check (ff != nullptr && ff->visibleIf && ! ff->visibleIf(), "fanFillStyle hidden in Square");
+            check (fp != nullptr && fp->visibleIf && ! fp->visibleIf(), "fanPointerStyle hidden in Square");
+            check (fa != nullptr && fa->visibleIf && ! fa->visibleIf(), "fanPeakArc hidden in Square");
+
+            sf.setFullParamValue ("dotShape", 1.0);
+            check (ff != nullptr && ff->visibleIf && ! ff->visibleIf(), "fanFillStyle hidden in Glow");
+
+            sf.setFullParamValue ("dotShape", 3.0);
+            check (sf.isThemeExclusive(), "dotShape=3 activates Theme exclusive");
+            check (ff != nullptr && ff->visibleIf && ! ff->visibleIf(), "fanFillStyle hidden in Theme exclusive");
+
+            // Secondary Radar Fan params visible in Radar Fan (2)
+            sf.setFullParamValue ("dotShape", 2.0);
+            check (! sf.isThemeExclusive() && juce::roundToInt (sf.getFullParamValue ("dotShape")) == 2,
+                   "dotShape=2 activates permanent Radar Fan mode");
+            check (ff != nullptr && ff->visibleIf && ff->visibleIf(), "fanFillStyle visible in Radar Fan");
+            check (fp != nullptr && fp->visibleIf && fp->visibleIf(), "fanPointerStyle visible in Radar Fan");
+            check (fa != nullptr && fa->visibleIf && fa->visibleIf(), "fanPeakArc visible in Radar Fan");
+
+            // Persistence roundtrip of all new Radar Fan params
+            sf.setFullParamValue ("fanFillStyle", 3.0);    // Ribbon
+            sf.setFullParamValue ("fanPointerStyle", 3.0); // Bracket
+            sf.setFullParamValue ("fanPeakArc", 0.0);
+            const auto saved = sf.savePersistentState();
+
+            StereoFieldModule restored (hub);
+            restored.restorePersistentState (saved);
+            check (! restored.isThemeExclusive()
+                   && juce::roundToInt (restored.getFullParamValue ("dotShape")) == 2
+                   && juce::roundToInt (restored.getFullParamValue ("fanFillStyle")) == 3
+                   && juce::roundToInt (restored.getFullParamValue ("fanPointerStyle")) == 3
+                   && restored.getFullParamValue ("fanPeakArc") < 0.5,
+                   "StereoField Radar Fan mode & all new parameters roundtrip cleanly");
+
+            // Legacy state backward compatibility (dotShape=0/1 without fan* keys)
+            juce::ValueTree legacy ("state");
+            legacy.setProperty ("dotShape", 1, nullptr);
+            restored.restoreModuleSpecificState (legacy);
+            check (juce::roundToInt (restored.getParamValue ("dotShape")) == 1
+                   && juce::roundToInt (restored.getParamValue ("fanFillStyle")) == 0
+                   && juce::roundToInt (restored.getParamValue ("fanPointerStyle")) == 0
+                   && restored.getParamValue ("fanPeakArc") >= 0.5,
+                   "Legacy StereoField state keeps dotShape=1 and defaults new Radar Fan params safely");
+        }
+
+        // Helper: feed lively, wide musical stereo signal (centered bass + wide mid chorus + right-leaning melody + stereo sparkle)
+        auto feedMusicalStereo = [] (StereoFieldModule& sf, int numFrames, float panBias = 0.24f)
+        {
+            constexpr double fs = 48000.0;
+            constexpr double twoPi = 6.28318530717958647692;
+            constexpr int N = (int) AnalyserHub::oscilloscopeBufferSize;
+            AnalyserHub::FrameSnapshot frame {};
+            frame.activeMask = 1u << (int) AnalyserHub::Kind::Oscilloscope;
+            frame.dtSec = 1.0f / 60.0f;
+
+            for (int f = 0; f < numFrames; ++f)
+            {
+                frame.timeSec = (double) f / 60.0;
+                const float beatEnv = (f % 24 < 6) ? std::exp (-0.38f * (float) (f % 24)) : 0.08f;
+                const float swell = 0.65f + 0.35f * std::sin (0.14f * (float) f);
+                const float panL = juce::jlimit (0.15f, 1.0f, 0.85f - panBias * 0.65f);
+                const float panR = juce::jlimit (0.15f, 1.0f, 0.85f + panBias * 0.65f);
+
+                for (int i = 0; i < N; ++i)
+                {
+                    const double t = ((double) f * 800.0 + (double) i) / fs;
+                    // Centered bass foundation (82 Hz)
+                    const float bass = beatEnv * 0.44f * (float) std::sin (twoPi * 82.4 * t);
+                    // Wide stereo mid synth chord (310 Hz L / 465 Hz R with slight phase offset)
+                    const float midL = swell * 0.34f * (float) std::sin (twoPi * 310.0 * t + 0.25)
+                                     + 0.22f * (float) std::sin (twoPi * 620.0 * t);
+                    const float midR = swell * 0.38f * (float) std::sin (twoPi * 465.0 * t + 1.45)
+                                     + 0.26f * (float) std::sin (twoPi * 740.0 * t);
+                    // High stereo shimmer & panned lead (2.6 kHz / 4.2 kHz)
+                    const float hiL  = 0.20f * (float) std::sin (twoPi * 2650.0 * t) * (0.5f + 0.5f * std::sin (0.21f * (float) f));
+                    const float hiR  = 0.34f * (float) std::sin (twoPi * 3840.0 * t) * (0.6f + 0.4f * std::cos (0.19f * (float) f));
+
+                    frame.oscL[(size_t) i] = juce::jlimit (-0.98f, 0.98f, bass + panL * midL + hiL);
+                    frame.oscR[(size_t) i] = juce::jlimit (-0.98f, 0.98f, bass + panR * midR + hiR);
+                }
+                sf.onFrame (frame);
+            }
+        };
+
+        auto renderSf = [] (StereoFieldModule& sf, int w, int h) -> juce::Image
+        {
+            sf.setBounds (0, 0, w, h);
+            juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            g.fillAll (PinkXP::face);
+            sf.paintEntireComponent (g, false);
+            return img;
+        };
+
+        auto hashImg = [] (const juce::Image& img) -> juce::uint64
+        {
+            juce::uint64 h = 14695981039346656037ull;
+            for (int y = 0; y < img.getHeight(); ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                    h = (h ^ (juce::uint64) img.getPixelAt (x, y).getARGB()) * 1099511628211ull;
+            return h;
+        };
+
+        auto hashGlVerts = [] (const StereoFieldModule& sf) -> juce::uint64
+        {
+            const auto snap = sf.getGlSnapshot();
+            if (snap == nullptr || snap->vertices.empty()) return 0ull;
+            juce::uint64 h = 14695981039346656037ull;
+            bool allFinite = true;
+            for (float v : snap->vertices)
+            {
+                if (! std::isfinite (v)) { allFinite = false; break; }
+                const int q = juce::roundToInt (v * 100.0f);
+                h = (h ^ (juce::uint64) (juce::uint32) q) * 1099511628211ull;
+            }
+            return allFinite ? h : 0ull;
+        };
+
+        // 2. Verify all 4 Radar Fan fill styles, all 5 pointer styles, and Peak Hold Rim ON/OFF
+        {
+            StereoFieldModule sf (hub);
+            sf.setVisible (true);
+            sf.setBounds (0, 0, 310, 210);
+            sf.setGlHostAvailable (true);
+            sf.setFullParamValue ("dotShape", 2.0); // Radar Fan
+            sf.setFullParamValue ("scatterColor", 1.0); // Dual Accent
+            sf.setFullParamValue ("fanPeakArc", 1.0);
+            feedMusicalStereo (sf, 42, 0.28f);
+
+            // Check 4 fanFillStyle modes
+            std::vector<juce::uint64> fillHashes;
+            juce::Image fillImgs[4];
+            for (int f = 0; f < 4; ++f)
+            {
+                sf.setFullParamValue ("fanFillStyle", (double) f);
+                const auto vh = hashGlVerts (sf);
+                check (vh != 0ull, "Radar Fan fillStyle produces finite non-empty GL geometry");
+                fillImgs[f] = renderSf (sf, 310, 210);
+                const auto ih = hashImg (fillImgs[f]);
+                check (std::find (fillHashes.begin(), fillHashes.end(), ih) == fillHashes.end(),
+                       "Each Radar Fan fillStyle (Dual Layer / Tri-Band / Outline / Ribbon) renders distinctly");
+                fillHashes.push_back (ih);
+            }
+
+            // Check Peak Hold Rim OFF vs ON
+            sf.setFullParamValue ("fanFillStyle", 0.0);
+            sf.setFullParamValue ("fanPeakArc", 0.0);
+            const auto imgPeakOff = renderSf (sf, 310, 210);
+            check (hashImg (imgPeakOff) != fillHashes[0],
+                   "Radar Fan Peak hold rim toggle visibly toggles outer peak-hold rim & ticks");
+
+            // Check 5 fanPointerStyle modes
+            sf.setFullParamValue ("fanPeakArc", 1.0);
+            feedMusicalStereo (sf, 18, 0.30f);
+            std::vector<juce::uint64> ptrHashes;
+            juce::Image ptrImgs[5];
+            for (int p = 0; p < 5; ++p)
+            {
+                sf.setFullParamValue ("fanPointerStyle", (double) p);
+                const auto vh = hashGlVerts (sf);
+                check (vh != 0ull, "Radar Fan pointerStyle produces finite non-empty GL geometry");
+                ptrImgs[p] = renderSf (sf, 310, 210);
+                const auto ih = hashImg (ptrImgs[p]);
+                check (std::find (ptrHashes.begin(), ptrHashes.end(), ih) == ptrHashes.end(),
+                       "Each Radar Fan pointerStyle (Needle / Arrow / Beacon / Bracket / Minimal) renders distinctly");
+                ptrHashes.push_back (ih);
+            }
+
+            // Optional render: stereofield_radar_params.png
+            if (renderOutDir.isNotEmpty())
+            {
+                juce::File outDir (renderOutDir);
+                outDir.createDirectory();
+                constexpr int tileW = 310, tileH = 210, gap = 12, lblH = 22, hdrH = 38;
+                const int sheetW = gap + 5 * (tileW + gap);
+                const int sheetH = hdrH + gap + 2 * (tileH + lblH + gap);
+                juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+                juce::Graphics g (sheet);
+                g.fillAll (juce::Colour (0xff14161e));
+                g.setColour (juce::Colours::white);
+                g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+                g.drawText ("StereoField - Permanent Radar Fan Mode: Fan Layering (Top) & Balance Pointers (Bottom)",
+                            gap, 6, sheetW - 2 * gap, hdrH - 8, juce::Justification::centredLeft, false);
+
+                const char* row1Labels[5] = {
+                    "Fan: Dual Layer (Peak Rim ON)",
+                    "Fan: Tri-Band (Low / Mid / High)",
+                    "Fan: Outline (Contour Only)",
+                    "Fan: Ribbon (RMS-to-Peak Band)",
+                    "Fan: Dual Layer (Peak Rim OFF)"
+                };
+                const char* row2Labels[5] = {
+                    "Pointer: Needle",
+                    "Pointer: Arrow",
+                    "Pointer: Beacon",
+                    "Pointer: Bracket (Spread)",
+                    "Pointer: Minimal"
+                };
+
+                auto drawTile = [&] (int col, int row, const juce::Image& im, const char* caption)
+                {
+                    const int x = gap + col * (tileW + gap);
+                    const int y = hdrH + gap + row * (tileH + lblH + gap);
+                    g.setColour (juce::Colour (0xff232836));
+                    g.fillRect (x, y, tileW, lblH);
+                    g.setColour (juce::Colour (0xffe8edf7));
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawText (caption, x + 6, y, tileW - 12, lblH, juce::Justification::centredLeft, false);
+                    g.drawImageAt (im, x, y + lblH);
+                    g.setColour (juce::Colour (0xff3c445c));
+                    g.drawRect (x, y, tileW, lblH + tileH, 1);
+                };
+
+                for (int c = 0; c < 4; ++c) drawTile (c, 0, fillImgs[c], row1Labels[c]);
+                drawTile (4, 0, imgPeakOff, row1Labels[4]);
+                for (int c = 0; c < 5; ++c) drawTile (c, 1, ptrImgs[c], row2Labels[c]);
+
+                auto outFile = outDir.getChildFile ("stereofield_radar_params.png");
+                outFile.deleteFile();
+                if (auto stream = outFile.createOutputStream())
+                    juce::PNGImageFormat().writeImageToStream (sheet, *stream);
+            }
+        }
+
+        // 3. Verify ALL 18 Brand-New Creative Packaged StereoField Theme Exclusive Themes
+        {
+            struct SkinEntry { PinkXP::SkinId id; int variant; const char* label; };
+            static constexpr SkinEntry k18Skins[18] = {
+                { PinkXP::SkinId::pixelClassic, 0, "00 Pixel Classic" },
+                { PinkXP::SkinId::pinkXP,       0, "01 Classic Desktop" },
+                { PinkXP::SkinId::pinkXP,       1, "02 Luna Desktop" },
+                { PinkXP::SkinId::chrome,       0, "03 Mirror Silver" },
+                { PinkXP::SkinId::chrome,       1, "04 Liquid Mercury" },
+                { PinkXP::SkinId::modern,       0, "05 Paper White" },
+                { PinkXP::SkinId::glass,        0, "06 Liquid Glass" },
+                { PinkXP::SkinId::neon,         0, "07 Neon Cyber" },
+                { PinkXP::SkinId::crt,          0, "08 CRT Terminal" },
+                { PinkXP::SkinId::blueberryMD,  0, "09 Blueberry MD" },
+                { PinkXP::SkinId::midnightVCD,  0, "10 Midnight VCD" },
+                { PinkXP::SkinId::dolphinDeck,  0, "11 Dolphin Deck" },
+                { PinkXP::SkinId::purikura,     0, "12 Purikura" },
+                { PinkXP::SkinId::basementRave, 0, "13 B1 Rave" },
+                { PinkXP::SkinId::flipPhone,    0, "14 Flip Phone" },
+                { PinkXP::SkinId::airPop,       0, "15 Air Pop" },
+                { PinkXP::SkinId::miniDV,       0, "16 Mini DV" },
+                { PinkXP::SkinId::redline,      0, "17 Redline 02" }
+            };
+
+            StereoFieldModule sf (hub);
+            sf.setVisible (true);
+            sf.setBounds (0, 0, 316, 224);
+            sf.setGlHostAvailable (true);
+            sf.setFullParamValue ("dotShape", 3.0); // Theme exclusive
+            feedMusicalStereo (sf, 46, 0.22f);
+
+            // First check all 18 skins on the SAME fixed palette to prove genuine structural distinctness!
+            std::vector<juce::uint64> fixedPaletteHashes;
+            for (int i = 0; i < 18; ++i)
+            {
+                PinkXP::applySkinVariant (k18Skins[i].id, k18Skins[i].variant);
+                PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+                sf.forceRebuildGlSnapshot();
+                const auto vh = hashGlVerts (sf);
+                check (vh != 0ull, "StereoField Theme Exclusive skin emits finite non-empty GL vertex mesh");
+                check (std::find (fixedPaletteHashes.begin(), fixedPaletteHashes.end(), vh) == fixedPaletteHashes.end(),
+                       "Every one of the 18 StereoField Theme Exclusive skins has distinct geometry on an identical palette");
+                fixedPaletteHashes.push_back (vh);
+
+                // Also verify compact size & light palette safety
+                PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+                const auto compactImg = renderSf (sf, 110, 74);
+                check (hashImg (compactImg) != 0ull, "StereoField Theme Exclusive renders safely at compact size on light palette");
+                sf.setBounds (0, 0, 316, 224);
+            }
+            check (fixedPaletteHashes.size() == 18, "All 18 StereoField Theme Exclusive skins verified");
+
+            // Optional 6x3 contact sheet render with each theme's matching signature palette!
+            if (renderOutDir.isNotEmpty())
+            {
+                juce::File outDir (renderOutDir);
+                outDir.createDirectory();
+                constexpr int cols = 6, rows = 3;
+                constexpr int tileW = 316, tileH = 224, gap = 10, lblH = 22, hdrH = 38;
+                const int sheetW = gap + cols * (tileW + gap);
+                const int sheetH = hdrH + gap + rows * (tileH + lblH + gap);
+                juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+                juce::Graphics g (sheet);
+                g.fillAll (juce::Colour (0xff12141c));
+                g.setColour (juce::Colours::white);
+                g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+                g.drawText ("StereoField - 18-Theme Creative Packaged Theme Exclusive Suite (Signature Palettes + Live Stereo Signal)",
+                            gap, 6, sheetW - 2 * gap, hdrH - 8, juce::Justification::centredLeft, false);
+
+                for (int i = 0; i < 18; ++i)
+                {
+                    PinkXP::applySkinVariant (k18Skins[i].id, k18Skins[i].variant);
+                    PinkXP::applyMatchingSkinPalette();
+                    // Advance a couple frames so animations sit at lively distinct phases
+                    feedMusicalStereo (sf, 5, 0.24f * std::sin ((float) i * 0.7f));
+                    const auto tile = renderSf (sf, tileW, tileH);
+
+                    const int col = i % cols;
+                    const int row = i / cols;
+                    const int x = gap + col * (tileW + gap);
+                    const int y = hdrH + gap + row * (tileH + lblH + gap);
+
+                    g.setColour (juce::Colour (0xff212634));
+                    g.fillRect (x, y, tileW, lblH);
+                    g.setColour (juce::Colour (0xfff0f4fc));
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawText (k18Skins[i].label, x + 6, y, tileW - 12, lblH, juce::Justification::centredLeft, false);
+                    g.drawImageAt (tile, x, y + lblH);
+                    g.setColour (juce::Colour (0xff3c445c));
+                    g.drawRect (x, y, tileW, lblH + tileH, 1);
+                }
+
+                auto outFile = outDir.getChildFile ("stereofield_exclusive_18.png");
+                outFile.deleteFile();
+                if (auto stream = outFile.createOutputStream())
+                    juce::PNGImageFormat().writeImageToStream (sheet, *stream);
+            }
+        }
+
+        PinkXP::applyBackdropMode (prevBackdrop);
+        PinkXP::restoreSkin (prevSkin, prevXp, prevChrome);
+        PinkXP::applyTheme (prevTheme);
+    }
+}
+
+int main (int argc, char** argv)
 {
     y2k::test::ScopedTestGui juceInit;
+
+    juce::String stereoFieldRenderDir;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (juce::String (argv[i]) == "--render-stereofield-v390" && i + 1 < argc)
+            stereoFieldRenderDir = juce::String (argv[++i]);
+    }
 
     testSerialization();
     testDevicePalettes();
@@ -1836,6 +2213,7 @@ int main()
     testAllModulesParamsAndPersistence();
     testPerModuleFftRulesAndSharedDeduplication();
     testSpectrogramContourAndLegacyParity();
+    testStereoFieldRadarFanAndExclusiveSuite (stereoFieldRenderDir);
 
     if (gFailures == 0)
     {

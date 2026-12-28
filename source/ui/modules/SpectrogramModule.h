@@ -193,19 +193,23 @@ private:
     int waterfallStyle_ = -1;
     bool  usesTerrain() const noexcept { return contourMode != ContourMode::Off; }
     bool  usesCustomCellShading() const noexcept { return waterfallStyle_ >= 0 || usesTerrain() || showBeatGrid; }
-    juce::uint32 shadeWaterfall (float h, float prev, float neighbour, int x, int y,
+    juce::uint32 shadeWaterfall (float h, float dHdt, float dHdf, int x, int y,
                                  juce::uint8 transient) const noexcept;
+    void  drawThemeExclusiveOverlay (juce::Graphics& g, juce::Rectangle<int> plot) const;
     bool  effectiveTexLinear() const noexcept;
     float warpAgeFromNewestU (float u01) const noexcept;
     double rowToFreqUnit (int r) const noexcept;
     int   freqNeighborRow (int r) const noexcept;
+    int   freqOppositeRow (int r) const noexcept;
     void  rowChannelBand (int r, int& outBandLo, int& outBandHi) const noexcept;
     float rawDbToElevation (float rawDb, int r) const noexcept;
     float sampleRingElevation (int r, int c) const noexcept;
+    float sampleRingElevation2D (int r, int c, int oldestCol, int newestCol) const noexcept;
     juce::uint32 shadeSpectrogramCell (int r,
                                        float h,
-                                       float hTimePrev,
-                                       float hFreqNeighbor,
+                                       float dHdtScreen,
+                                       float dHdtAcoustic,
+                                       float dHdf,
                                        int ditherX,
                                        int ditherY,
                                        juce::uint8 transient255,
@@ -214,13 +218,13 @@ private:
 
     struct WarpTap
     {
-        int   lag0   = 0;
-        int   lag1   = 0;
-        float frac   = 0.0f;
-        int   spanLo = 0;
-        int   spanHi = 0;
-        int   beatLo = 0;
-        int   beatHi = -1;
+        int   weightOffset = 0;
+        int   weightCount  = 0;
+        int   startLag     = 0;
+        float centerLag    = 0.0f;
+        float lagWidth     = 1.0f;
+        int   beatLo       = 0;
+        int   beatHi       = -1;
     };
     void ensureWarpTable() const;
     void buildWarpedGridPixels (std::vector<juce::uint32>& out,
@@ -314,6 +318,7 @@ private:
     // 256 级 ARGB 查表 + 1024 级幂次高程查表 + 等高线/网点调色表 + 每行高频倾斜补偿（dB）
     std::array<juce::uint32, 256> paletteLut_ {};
     std::array<juce::uint32, 256> waterfallLut_ {}; // rawDbToElevation already applied gamma
+    std::array<juce::uint32, 256> waterfallAltLut_ {}; // secondary theme exclusive ramp (caustics/bleed/iridescence)
     std::array<float, 1024>       gammaLut_ {};
     juce::uint32                  topoBgArgb_         = 0xff000000u;
     juce::uint32                  contourLoArgb_      = 0xffffffffu;
@@ -321,6 +326,14 @@ private:
     juce::uint32                  transientCrestArgb_ = 0xffffffffu;
     juce::uint32                  beatLineArgb_       = 0xffffffffu;
     juce::uint32                  barLineArgb_        = 0xffffffffu;
+    juce::uint32                  exBgArgb_           = 0xff000000u;
+    juce::uint32                  exGridArgb_         = 0xff202020u;
+    juce::uint32                  exMidArgb_          = 0xff808080u;
+    juce::uint32                  exHiArgb_           = 0xffffffffu;
+    juce::uint32                  exAccentArgb_       = 0xffff4080u;
+    juce::uint32                  exShadowArgb_       = 0xff000000u;
+    bool                          exDarkCanvas_       = true;
+    bool                          exChromaKey_        = false;
     std::array<juce::uint32, 9>   terraceFillArgb_ {};
     std::array<juce::uint32, 9>   terraceBaseArgb_ {};
     std::array<juce::uint32, 9>   contourTintArgb_ {};
@@ -330,8 +343,10 @@ private:
 
     // 时间拉伸（Time Warp）预计算采样表与展开帧工作缓冲
     mutable std::vector<WarpTap>      warpTable_;
+    mutable std::vector<float>        warpWeights_;
     mutable int                       warpTableCols_ = 0;
     mutable float                     warpTablePct_  = -1.0f;
+    mutable std::vector<float>        warpedRowElevScratch_;
     mutable std::vector<float>        warpedRawElev_;
     mutable std::vector<float>        warpedSmoothElev_;
     mutable std::vector<juce::uint8>  warpedTransient_;

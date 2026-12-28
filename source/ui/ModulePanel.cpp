@@ -2262,7 +2262,7 @@ namespace
             case T::stereoSpeakers: return { "speakerModel", 8 };
             case T::spectrogram:    return { "displayStyle", 1 };
             case T::spectrogram3d:  return { "renderStyle", 6 };
-            case T::stereoField:    return { "dotShape", 2 };
+            case T::stereoField:    return { "dotShape", 3 };
             case T::stereoMap:      return { "style", 3 };
             case T::recorder:       return { "recorderDisplay", 4 };
             case T::systemMonitor:  return { "style", 4 };
@@ -2553,6 +2553,21 @@ namespace
             if (def.id == "pixelCoverFilter") { outVal = 0.0;   return true; }
             if (def.id == "followSystem")     { outVal = 0.0;   return true; }
         }
+        else if (type == ModuleType::stereoField)
+        {
+            if (def.id == "dotShape")        { outVal = 0.0; return true; }
+            if (def.id == "fanFillStyle")    { outVal = 0.0; return true; }
+            if (def.id == "fanPointerStyle") { outVal = 0.0; return true; }
+            if (def.id == "fanPeakArc")      { outVal = 1.0; return true; }
+            if (def.id == "dotSize")         { outVal = 2.0; return true; }
+            if (def.id == "fadeSpeed")       { outVal = 1.0; return true; }
+            if (def.id == "autoGain")        { outVal = 1.0; return true; }
+            if (def.id == "manualGainDb")    { outVal = 0.0; return true; }
+            if (def.id == "bandColour")      { outVal = 0.0; return true; }
+            if (def.id == "scatterColor")    { outVal = 1.0; return true; }
+            if (def.id == "showRings")       { outVal = 1.0; return true; }
+            if (def.id == "showLabels")      { outVal = 1.0; return true; }
+        }
         return false;
     }
 
@@ -2813,7 +2828,7 @@ void ModulePanel::randomizeSettings (juce::Random& rng)
                 onProb = (moduleType == ModuleType::wovenScope) ? 0.25 : 0.78;
             else if (d.id == "showGrid" || d.id == "showLabels" || d.id == "showGuides" || d.id == "showRings" || d.id == "polar_reticle")
                 onProb = 0.62;
-            else if (d.id == "backlight" || d.id == "showRidges" || d.id == "showRms" || d.id == "peakHold")
+            else if (d.id == "backlight" || d.id == "showRidges" || d.id == "showRms" || d.id == "peakHold" || d.id == "fanPeakArc")
                 onProb = 0.68;
             else if (d.id == "pixelCoverFilter")
                 onProb = 0.30;

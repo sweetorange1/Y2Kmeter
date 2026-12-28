@@ -148,6 +148,8 @@ private:
     void themeExclusiveChanged() override;
     int interactionMode() const noexcept { return isThemeExclusive() ? (int) Mode::orbitalRing : mode; }
     void buildResonator (std::vector<float>&, juce::Rectangle<float>,float,float,float) const;
+    void buildPurikuraExclusive (std::vector<float>& v, juce::Rectangle<float> clip,
+                                 float cx, float cy, float maxR) const;
 
     // 8 Visual Mode vertex builders
     void buildOrbitalRingVerts   (std::vector<float>& v, juce::Rectangle<float> clip, float cx, float cy, float maxR) const;

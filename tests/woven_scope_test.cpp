@@ -471,6 +471,112 @@ void runUnitTests()
     }
 }
 
+void renderPurikuraCloseup (const juce::File& outFile)
+{
+    AnalyserHub hub;
+    hub.prepare (48000.0, 512);
+
+    constexpr int pad    = 16;
+    constexpr int labelH = 24;
+    constexpr int heroW  = 960;
+    constexpr int heroH  = 340;
+    constexpr int subW   = (heroW - pad) / 2;
+    constexpr int subH   = 186;
+
+    const int sheetW = heroW + pad * 2;
+    const int sheetH = pad + labelH + heroH + pad + labelH + subH + pad;
+    juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+    juce::Graphics sg (sheet);
+    sg.fillAll (juce::Colour (0xff17131d));
+
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::applySkinVariant (PinkXP::SkinId::purikura, 0);
+    PinkXP::applyMatchingSkinPalette();
+
+    // 1. Large Crisp Hero Close-Up (Energetic Beat Frame)
+    {
+        TestWovenScope heroMod (hub);
+        heroMod.setBounds (0, 0, heroW, heroH);
+        heroMod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+        heroMod.setThemeExclusive (true);
+        feedSyntheticAudio (heroMod, 111);
+        heroMod.forceBuildGlSnapshot();
+
+        sg.setColour (juce::Colour (0xffffeaf4));
+        sg.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        sg.drawText ("Shibuya Purikura WovenScope -- Handcrafted Sticker Wings Close-Up (Beat Frame, GL 2x SSAA)",
+                     pad, pad, heroW, labelH - 2, juce::Justification::centredLeft);
+
+        if (auto vs = heroMod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            sg.drawImageAt (glImg, pad + vs->canvasLocal.getX(), pad + labelH + vs->canvasLocal.getY());
+        }
+    }
+
+    const int row2Y = pad + labelH + heroH + pad;
+
+    // 2. Bottom-Left: Resting / Quiet State
+    {
+        TestWovenScope quietMod (hub);
+        quietMod.setBounds (0, 0, subW, subH);
+        quietMod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+        quietMod.setThemeExclusive (true);
+        AnalyserHub::FrameSnapshot silentSnap;
+        silentSnap.activeMask = (1u << (int) AnalyserHub::Kind::Oscilloscope);
+        silentSnap.dtSec = 1.0f / 60.0f;
+        for (int f = 0; f < 10; ++f)
+        {
+            silentSnap.oscTotalSamples = (juce::uint64) ((f + 1) * 800);
+            silentSnap.tickCount = (juce::uint64) (f + 1);
+            quietMod.feedFrame (silentSnap);
+        }
+        quietMod.forceBuildGlSnapshot();
+
+        sg.setColour (juce::Colour (0xffffeaf4));
+        sg.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        sg.drawText ("Resting / Quiet Wings State (GL)", pad, row2Y, subW, labelH - 2, juce::Justification::centredLeft);
+
+        if (auto vs = quietMod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            sg.drawImageAt (glImg, pad + vs->canvasLocal.getX(), row2Y + labelH + vs->canvasLocal.getY());
+        }
+    }
+
+    // 3. Bottom-Right: CPU Fallback Parity Render
+    {
+        TestWovenScope cpuMod (hub);
+        cpuMod.setBounds (0, 0, subW, subH);
+        cpuMod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+        cpuMod.setThemeExclusive (true);
+        feedSyntheticAudio (cpuMod, 111);
+
+        const int rx = pad + subW + pad;
+        sg.setColour (juce::Colour (0xffffeaf4));
+        sg.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        sg.drawText ("Standard Size CPU Fallback Parity", rx, row2Y, subW, labelH - 2, juce::Justification::centredLeft);
+
+        juce::Image cpuImg (juce::Image::ARGB, subW, subH, true, juce::SoftwareImageType());
+        juce::Graphics cg (cpuImg);
+        cpuMod.renderCpu (cg, cpuMod.getContentBounds());
+        const auto cb = cpuMod.getContentBounds().reduced (1);
+        sg.drawImage (cpuImg, rx + cb.getX(), row2Y + labelH + cb.getY(), cb.getWidth(), cb.getHeight(),
+                      cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight());
+    }
+
+    outFile.getParentDirectory().createDirectory();
+    juce::FileOutputStream os (outFile);
+    if (os.openedOk())
+    {
+        os.setPosition (0);
+        os.truncate();
+        juce::PNGImageFormat png;
+        png.writeImageToStream (sheet, os);
+        std::printf ("PURIKURA_WOVEN_WRITTEN: %s\n", outFile.getFullPathName().toRawUTF8());
+    }
+}
+
 void renderExclusive18Sheet (const juce::File& outFile)
 {
     AnalyserHub hub;
@@ -665,6 +771,11 @@ int main (int argc, char** argv)
     if (argc >= 3 && std::strcmp (argv[1], "--render-exclusive-18") == 0)
     {
         renderExclusive18Sheet (juce::File (argv[2]));
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp (argv[1], "--render-purikura") == 0)
+    {
+        renderPurikuraCloseup (juce::File (argv[2]));
         return 0;
     }
 
