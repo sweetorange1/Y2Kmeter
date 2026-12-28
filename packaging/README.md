@@ -8,12 +8,13 @@ This directory contains ready-to-submit manifests for Windows (`winget`, `scoop`
 
 ## Release Update Workflow
 
-After publishing the final signed/packaged installers to GitHub Releases (`v<version>`), run one command to fill exact SHA-256 hashes across all three manifests:
+After publishing the final packaged installers to GitHub Releases (`v<version>`), run one command to fill exact SHA-256 hashes across all three manifests (starting from `v3.9.0`, macOS is split into Apple Silicon and Intel `.dmg` packages to reduce download size by ~40%–42%):
 
 ```powershell
-py packaging/update_hashes.py --version 3.7.0 `
-    --win-exe dist/Y2Kmeter_Setup_3.7.0_x64.exe `
-    --mac-dmg dist/Y2Kmeter-3.7.0-macOS.dmg
+py packaging/update_hashes.py --version 3.9.0 `
+    --win-exe dist/Y2Kmeter_Setup_3.9.0_x64.exe `
+    --mac-arm64-dmg dist/Y2Kmeter-3.9.0-Apple-Silicon.dmg `
+    --mac-intel-dmg dist/Y2Kmeter-3.9.0-Intel.dmg
 ```
 
 ## Upstream Submission Checklist

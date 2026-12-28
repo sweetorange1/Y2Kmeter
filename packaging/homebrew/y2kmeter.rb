@@ -1,8 +1,11 @@
 cask "y2kmeter" do
-  version "3.7.2"
-  sha256 "b7fec047b0669354e48bea5381116662757564361967dd03d24d1743140440f9"
+  arch arm: "Apple-Silicon", intel: "Intel"
 
-  url "https://github.com/sweetorange1/Y2Kmeter/releases/download/v#{version}/Y2Kmeter-#{version}-macOS.dmg"
+  version "3.9.0"
+  sha256 arm:   "535c545ee6075bc9fd8accdf8dfdc43bc3118e8678e9244578566579d6618b66",
+         intel: "19b6d7c2cdbb4213ed2779425489202eadf660729c8c5463095d52f827c6bb9d"
+
+  url "https://github.com/sweetorange1/Y2Kmeter/releases/download/v#{version}/Y2Kmeter-#{version}-#{arch}.dmg"
   name "Y2Kmeter"
   desc "Open-source Y2K audio visualizer, desktop meter suite, Milkdrop, and VST3/AU plugin"
   homepage "https://github.com/sweetorange1/Y2Kmeter"
@@ -14,7 +17,13 @@ cask "y2kmeter" do
 
   depends_on macos: ">= :monterey"
 
-  pkg "Y2Kmeter-#{version}-macOS.pkg"
+  on_arm do
+    pkg "Y2Kmeter-3.9.0-macOS-Apple-Silicon-M-Series-arm64-f863dc41.pkg"
+  end
+
+  on_intel do
+    pkg "Y2Kmeter-3.9.0-macOS-Intel-Mac-x86_64-f863dc41.pkg"
+  end
 
   uninstall pkgutil: [
     "cn.iisaacbeats.y2kmeter.standalone",
