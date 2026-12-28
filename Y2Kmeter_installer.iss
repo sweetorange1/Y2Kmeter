@@ -53,7 +53,9 @@ DefaultDirName={autopf64}\iisaacbeats.cn\{#MyAppName}
 DefaultGroupName={#MyAppName}
 OutputDir={#MyOutputDir}
 OutputBaseFilename={#MyAppName}_Setup_{#MyAppVersion}{#MyOutputSuffix}_x64
-Compression=lzma2
+Compression=lzma2/ultra64
+LZMADictionarySize=98304
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
@@ -146,65 +148,13 @@ Type: dirifempty;     Name: "{userappdata}\Y2Kmeter"
 ; 文件：按组件分别复制
 ; -----------------------------------------------------------------------
 [Files]
-; Standalone EXE
+; 1) 三个主二进制紧挨排在最前（均约 61 MB，含同一份 BinaryData 字体与主题 PNG），
+;    配合 96 MB LZMA2 固实字典实现跨 EXE / VST3 / Milkdrop-VST3 完美去重，
+;    不改任何代码与运行行为即可大幅缩小安装包体积。
 Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\{#MyAppExeName}"; \
     DestDir: "{app}"; \
     Flags: ignoreversion; \
     Components: standalone
-
-; Standalone Winamp 内置默认演示音频（首次打开 Winamp 预置播放列表第 1 首）
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\assets\winamp_demo\Millennium CRT Showroom.mp3"; \
-    DestDir: "{app}\assets\winamp_demo"; \
-    Flags: ignoreversion; \
-    Components: standalone
-
-; Standalone Milkdrop 运行时 DLL（projectM 渲染库 + OpenGL 扩展加载器 + App-Local VC++ CRT）
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\projectM-4.dll"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion; \
-    Components: standalone
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\glew32.dll"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion; \
-    Components: standalone
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\msvcp140.dll"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion; \
-    Components: standalone
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140.dll"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion; \
-    Components: standalone
-Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140_1.dll"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion; \
-    Components: standalone
-
-; VirtuPet 动画资源（打包为 ZIP 以加速安装，2652 个 PNG 文件合并为 1 个，内部路径保留 VirtuPet/ 前缀）
-;   · 同时服务 Standalone 与 VST3（宿主 CWD 非安装目录时从 %APPDATA%\Y2Kmeter\VirtuPet 读取）
-;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 解压到 {userappdata}\Y2Kmeter（及勾选 standalone 时的 {app}\assets）
-Source: "assets\virtupet_assets.zip"; \
-    DestDir: "{userappdata}\Y2Kmeter"; \
-    Flags: ignoreversion; \
-    Components: vst3 standalone
-
-; Milkdrop 预设（打包为单一 ZIP 以加速安装）
-;   · ZIP 预置于 assets/milkdrop_presets.zip，更新预设后需重新手动打包
-;   · v2.3.1: 预设集中存放于 %APPDATA%\Y2Kmeter\，Standalone 和 VST3 共享同一份
-;   · v2.5.6: 不再绑定 standalone 组件，VST3 单独安装时也部署预设到 AppData
-;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 自动解压
-Source: "assets\milkdrop_presets.zip"; \
-    DestDir: "{userappdata}\Y2Kmeter"; \
-    Flags: ignoreversion
-
-; Milkdrop 纹理（打包为 ZIP 以加速安装）
-;   · ZIP 预置于 assets/milkdrop_textures.zip，更新纹理后需重新手动打包
-;   · v2.3.1: 纹理集中存放于 %APPDATA%\Y2Kmeter\，Standalone 和 VST3 共享同一份
-;   · v2.5.6: 不再绑定 standalone 组件，VST3 单独安装时也部署纹理到 AppData
-;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 自动解压
-Source: "assets\milkdrop_textures.zip"; \
-    DestDir: "{userappdata}\Y2Kmeter"; \
-    Flags: ignoreversion
 
 ; VST3（整个 .vst3 bundle 目录递归复制）
 ;   v2.3.1: 排除 milkdrop_presets/ 和 milkdrop_textures/，预设和纹理已集中存放于
@@ -228,6 +178,61 @@ Source: "{#MyBuildDir}\Y2Kmeter_milkdrop_artefacts\{#MyConfig}\VST3\{#MyPluginBu
     Flags: ignoreversion recursesubdirs createallsubdirs; \
     Excludes: "*.pdb,*.ilk,*.exp,*.lib"; \
     Components: vst3
+
+; 2) Standalone Milkdrop 运行时 DLL（projectM 渲染库 + OpenGL 扩展加载器 + App-Local VC++ CRT；紧跟 VST3 便于 DLL 去重）
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\projectM-4.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\glew32.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\msvcp140.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140_1.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+
+; 3) 已压缩媒体与 ZIP 资源放最后且跳过二次压缩，避免污染固实字典并加快打包与安装速度
+; Standalone Winamp 内置默认演示音频（首次打开 Winamp 预置播放列表第 1 首）
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\assets\winamp_demo\Millennium CRT Showroom.mp3"; \
+    DestDir: "{app}\assets\winamp_demo"; \
+    Flags: ignoreversion nocompression; \
+    Components: standalone
+
+; VirtuPet 动画资源（打包为 ZIP 以加速安装，2652 个 PNG 文件合并为 1 个，内部路径保留 VirtuPet/ 前缀）
+;   · 同时服务 Standalone 与 VST3（宿主 CWD 非安装目录时从 %APPDATA%\Y2Kmeter\VirtuPet 读取）
+;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 解压到 {userappdata}\Y2Kmeter（及勾选 standalone 时的 {app}\assets）
+Source: "assets\virtupet_assets.zip"; \
+    DestDir: "{userappdata}\Y2Kmeter"; \
+    Flags: ignoreversion nocompression; \
+    Components: vst3 standalone
+
+; Milkdrop 预设（打包为单一 ZIP 以加速安装）
+;   · ZIP 预置于 assets/milkdrop_presets.zip，更新预设后需重新手动打包
+;   · v2.3.1: 预设集中存放于 %APPDATA%\Y2Kmeter\，Standalone 和 VST3 共享同一份
+;   · v2.5.6: 不再绑定 standalone 组件，VST3 单独安装时也部署预设到 AppData
+;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 自动解压
+Source: "assets\milkdrop_presets.zip"; \
+    DestDir: "{userappdata}\Y2Kmeter"; \
+    Flags: ignoreversion nocompression
+
+; Milkdrop 纹理（打包为 ZIP 以加速安装）
+;   · ZIP 预置于 assets/milkdrop_textures.zip，更新纹理后需重新手动打包
+;   · v2.3.1: 纹理集中存放于 %APPDATA%\Y2Kmeter\，Standalone 和 VST3 共享同一份
+;   · v2.5.6: 不再绑定 standalone 组件，VST3 单独安装时也部署纹理到 AppData
+;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 自动解压
+Source: "assets\milkdrop_textures.zip"; \
+    DestDir: "{userappdata}\Y2Kmeter"; \
+    Flags: ignoreversion nocompression
 
 ; -----------------------------------------------------------------------
 ; 快捷方式：仅 Standalone 组件安装时创建
