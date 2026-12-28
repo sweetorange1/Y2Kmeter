@@ -4475,3 +4475,13 @@
 "Theme exclusive follows the current visual style." = "Вид меняется вместе с визуальным стилем."
 "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "Переключение мини-визуализатора между спектром, осциллографом, отключением и стилем темы."
 "Click the left or right half to cycle waveform shapes, including Theme exclusive." = "Нажимайте слева или справа для выбора формы волны, включая стиль темы."
+
+# Wallpaper Console Theme & Colors
+"Theme & Colors" = "Тема и цвета"
+"Color Theme" = "Цветовая тема"
+"Switch to the previous visual style." = "Переключиться на предыдущий визуальный стиль."
+"Switch to the next visual style." = "Переключиться на следующий визуальный стиль."
+"Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode." = "Выберите любой из 18 визуальных стилей Y2Kmeter прямо из режима обоев."
+"Pick a preset color palette, Theme palette, or one of your saved custom themes." = "Выберите встроенную палитру, палитру стиля или одну из сохранённых пользовательских тем."
+"Match colors to the active visual style's signature palette." = "Подобрать фирменную палитру для текущего визуального стиля."
+"Apply the {0} color theme immediately to your live wallpaper and meters." = "Мгновенно применить цветовую тему «{0}» к живым обоям и индикаторам."

@@ -1621,6 +1621,13 @@ int main (int argc, char* argv[])
                 assertTipAt (consoleWin.getSliderRowBoundsForTest (i), "sliderRow");
             for (int i = 0; i < 4; ++i)
                 assertTipAt (consoleWin.getToggleBoundsForTest (i), "toggleCell");
+            assertTipAt (consoleWin.getPrevStyleButtonBoundsForTest(),       "prevStyleBtn");
+            assertTipAt (consoleWin.getStyleDropdownButtonBoundsForTest(),   "styleDropdownBtn");
+            assertTipAt (consoleWin.getNextStyleButtonBoundsForTest(),       "nextStyleBtn");
+            assertTipAt (consoleWin.getPaletteDropdownButtonBoundsForTest(), "paletteDropdownBtn");
+            assertTipAt (consoleWin.getThemePaletteChipBoundsForTest(),      "themePaletteChip");
+            for (int i = 0; i < consoleWin.getColorSwatchCountForTest(); ++i)
+                assertTipAt (consoleWin.getColorSwatchBoundsForTest (i), "colorSwatch");
 
             consoleWin.triggerHoverTooltipNowForTest (consoleWin.getStyleButtonBoundsForTest (1).getCentre());
             const bool tipPopupShown = consoleWin.isTooltipPopupVisibleForTest()
@@ -1668,7 +1675,15 @@ int main (int argc, char* argv[])
                 "Darken your original desktop photo (0%-85%) so bright wallpapers never wash out meter curves.",
                 "Adjust original wallpaper colour saturation from monochrome (0%) to vivid (150%).",
                 "Control the strength of the active retro wallpaper filter (10%-100%).",
-                "Adjust live meter overlay opacity above the wallpaper (15%-100%)."
+                "Adjust live meter overlay opacity above the wallpaper (15%-100%).",
+                "Theme & Colors",
+                "Color Theme",
+                "Switch to the previous visual style.",
+                "Switch to the next visual style.",
+                "Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode.",
+                "Pick a preset color palette, Theme palette, or one of your saved custom themes.",
+                "Match colors to the active visual style's signature palette.",
+                "Apply the {0} color theme immediately to your live wallpaper and meters."
             };
             bool tipI18nOk = true;
             juce::String tipI18nMissing;
@@ -1688,6 +1703,91 @@ int main (int argc, char* argv[])
             if (prevLang.isNotEmpty())
                 y2k::i18n::setLanguage (prevLang);
             check (tipI18nOk, "T11.1b All 7 .lang packs translate all new Wallpaper Console tooltip strings", tipI18nMissing);
+
+            // T11.1c: Wallpaper Console Theme & Colors interactive controls (swatches, style steppers, theme palette chip)
+            {
+                const auto savedSkin  = PinkXP::getCurrentSkin();
+                const int  savedPix   = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+                const int  savedMet   = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+                const auto savedTheme = PinkXP::getCurrentThemeId();
+                const bool savedMatch = y2k::ui::skinMenu::matchColours();
+
+                int appearanceEvents = 0;
+                WallpaperConsoleWindow::Callbacks themeCb;
+                themeCb.onAppearanceChanged = [&]() { ++appearanceEvents; };
+                WallpaperConsoleWindow themeConsole (std::move (themeCb));
+                themeConsole.showExpandedConsole (workArea);
+
+                auto clickBtn = [&] (juce::Rectangle<int> rc)
+                {
+                    auto ms = juce::Desktop::getInstance().getMainMouseSource();
+                    const auto tNow = juce::Time::getCurrentTime();
+                    const auto p = rc.getCentre().toFloat();
+                    themeConsole.mouseDown (juce::MouseEvent (ms, p, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &themeConsole, &themeConsole, tNow, p, tNow, 1, false));
+                    themeConsole.mouseUp   (juce::MouseEvent (ms, p, juce::ModifierKeys (),
+                                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &themeConsole, &themeConsole, tNow, p, tNow, 1, false));
+                };
+
+                const int swatchCount = themeConsole.getColorSwatchCountForTest();
+                bool allSwatchesApply = (swatchCount == (int) PinkXP::getAllThemes().size() && swatchCount >= 12);
+                for (int i = 0; i < swatchCount && allSwatchesApply; ++i)
+                {
+                    const auto expectedId = PinkXP::getAllThemes()[(size_t) i].id;
+                    clickBtn (themeConsole.getColorSwatchBoundsForTest (i));
+                    if (PinkXP::getCurrentThemeId() != expectedId || y2k::ui::skinMenu::matchColours())
+                        allSwatchesApply = false;
+                }
+
+                // Step style forward then back -> round-trip exact skin/variant
+                const int styleBefore = y2k::ui::skinMenu::currentChoice();
+                clickBtn (themeConsole.getNextStyleButtonBoundsForTest());
+                const int styleAfterNext = y2k::ui::skinMenu::currentChoice();
+                clickBtn (themeConsole.getPrevStyleButtonBoundsForTest());
+                const int styleAfterPrev = y2k::ui::skinMenu::currentChoice();
+
+                // Theme palette chip re-enables style-matched palette
+                clickBtn (themeConsole.getThemePaletteChipBoundsForTest());
+                const bool matchedAfterChip = y2k::ui::skinMenu::themePaletteSelected();
+
+                if (dumpDir != juce::File {})
+                {
+                    PinkXP::applySkin (PinkXP::SkinId::pixelClassic);
+                    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+                    y2k::ui::skinMenu::setMatchColours (false);
+                    themeConsole.repaint();
+                    juce::Image darkSnap (juce::Image::ARGB, themeConsole.getWidth(), themeConsole.getHeight(), true, juce::SoftwareImageType {});
+                    { juce::Graphics g (darkSnap); themeConsole.paintEntireComponent (g, true); }
+                    savePng (darkSnap, dumpDir.getChildFile ("05b_wallpaper_console_theme_dark.png"));
+
+                    PinkXP::applySkin (PinkXP::SkinId::dolphinDeck);
+                    PinkXP::applyMatchingSkinPalette();
+                    y2k::ui::skinMenu::setMatchColours (true);
+                    themeConsole.repaint();
+                    juce::Image deckSnap (juce::Image::ARGB, themeConsole.getWidth(), themeConsole.getHeight(), true, juce::SoftwareImageType {});
+                    { juce::Graphics g (deckSnap); themeConsole.paintEntireComponent (g, true); }
+                    savePng (deckSnap, dumpDir.getChildFile ("05c_wallpaper_console_theme_dolphin.png"));
+
+                    PinkXP::applySkin (PinkXP::SkinId::purikura);
+                    PinkXP::applyMatchingSkinPalette();
+                    themeConsole.repaint();
+                    juce::Image lightSnap (juce::Image::ARGB, themeConsole.getWidth(), themeConsole.getHeight(), true, juce::SoftwareImageType {});
+                    { juce::Graphics g (lightSnap); themeConsole.paintEntireComponent (g, true); }
+                    savePng (lightSnap, dumpDir.getChildFile ("05d_wallpaper_console_theme_purikura.png"));
+                }
+
+                themeConsole.closeFloatingUi();
+                y2k::ui::skinMenu::setMatchColours (savedMatch);
+                PinkXP::restoreSkin (savedSkin, savedPix, savedMet);
+                PinkXP::applyTheme (savedTheme);
+
+                check (allSwatchesApply
+                       && styleAfterNext != styleBefore
+                       && styleAfterPrev == styleBefore
+                       && matchedAfterChip
+                       && appearanceEvents >= swatchCount + 2,
+                       "T11.1c WallpaperConsoleWindow Theme & Colors swatches, style steppers, and Theme palette chip apply live");
+            }
         }
 
         // T11.3: Hover-cascade "Transparent / Green Screen Options" flyout inside PresetAccordionPopup

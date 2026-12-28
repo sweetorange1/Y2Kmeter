@@ -4983,3 +4983,13 @@
 "Theme exclusive follows the current visual style." = "主题限定会随当前风格切换。"
 "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "循环切换迷你可视化的频谱、示波器、关闭和主题限定。"
 "Click the left or right half to cycle waveform shapes, including Theme exclusive." = "点击左半边或右半边循环切换波形，可选主题限定。"
+
+# Wallpaper Console Theme & Colors
+"Theme & Colors" = "主题与配色"
+"Color Theme" = "颜色主题"
+"Switch to the previous visual style." = "切换到上一个视觉风格。"
+"Switch to the next visual style." = "切换到下一个视觉风格。"
+"Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode." = "在壁纸模式控制台内直接切换全部 18 套 Y2Kmeter 视觉风格。"
+"Pick a preset color palette, Theme palette, or one of your saved custom themes." = "选择官方预设配色、主题配套配色或你保存的自定义主题。"
+"Match colors to the active visual style's signature palette." = "一键还原为当前视觉风格的专属配套配色。"
+"Apply the {0} color theme immediately to your live wallpaper and meters." = "立即将「{0}」颜色主题应用到当前动态壁纸与仪表。"

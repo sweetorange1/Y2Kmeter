@@ -1,6 +1,8 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/palette/SkinPalettes.h"
 #include "source/ui/palette/ThemeLibrary.h"
 
 #include <algorithm>
@@ -378,6 +380,176 @@ void runUnitTests()
     mod.setColorMap (WovenScopeModule::ColorMap::pitch);
     mod.forceBuildGlSnapshot();
     verifyVertexStream (mod.getGlSnapshot(), "Pitch colormap GL vertex stream");
+
+    // 9. Theme Exclusive across ALL 18 visual themes: finite clipped GL + CPU + audio reactivity + seam linkage
+    {
+        using Skin = PinkXP::SkinId;
+        struct ThemeEntry { Skin skin; int variant; const char* name; };
+        constexpr ThemeEntry kAll18[18] = {
+            { Skin::pixelClassic, 0, "00 Pixel Classic" },
+            { Skin::pinkXP,       0, "01 Classic Desktop" },
+            { Skin::pinkXP,       1, "02 Luna Desktop" },
+            { Skin::chrome,       0, "03 Mirror Silver" },
+            { Skin::chrome,       1, "04 Liquid Mercury" },
+            { Skin::modern,       0, "05 Paper White" },
+            { Skin::glass,        0, "06 Liquid Glass" },
+            { Skin::neon,         0, "07 Neon Cyber" },
+            { Skin::crt,          0, "08 CRT Terminal" },
+            { Skin::blueberryMD,  0, "09 Blueberry MD" },
+            { Skin::midnightVCD,  0, "10 Midnight VCD" },
+            { Skin::dolphinDeck,  0, "11 Dolphin Deck" },
+            { Skin::purikura,     0, "12 Shibuya Purikura" },
+            { Skin::basementRave, 0, "13 B1 Rave" },
+            { Skin::flipPhone,    0, "14 Flip Phone" },
+            { Skin::airPop,       0, "15 Air Pop" },
+            { Skin::miniDV,       0, "16 Mini DV" },
+            { Skin::redline,      0, "17 Redline 02" }
+        };
+
+        TestWovenScope quietMod (hub);
+        TestWovenScope loudMod (hub);
+        quietMod.setBounds (0, 0, 480, 180);
+        loudMod.setBounds (0, 0, 480, 180);
+        quietMod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+        loudMod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+        quietMod.setThemeExclusive (true);
+        loudMod.setThemeExclusive (true);
+
+        // Feed quiet silence frames to quietMod and punchy beat audio to loudMod
+        feedSyntheticAudio (loudMod, 111);
+        {
+            AnalyserHub::FrameSnapshot silentSnap;
+            silentSnap.activeMask = (1u << (int) AnalyserHub::Kind::Oscilloscope);
+            silentSnap.dtSec = 1.0f / 60.0f;
+            for (int f = 0; f < 8; ++f)
+            {
+                silentSnap.oscTotalSamples = (juce::uint64) ((f + 1) * 800);
+                silentSnap.tickCount = (juce::uint64) (f + 1);
+                quietMod.feedFrame (silentSnap);
+            }
+        }
+
+        for (int i = 0; i < 18; ++i)
+        {
+            PinkXP::applySkinVariant (kAll18[i].skin, kAll18[i].variant);
+            PinkXP::applyMatchingSkinPalette();
+            check (y2k::exclusive::index() == i, "exclusive theme index must match 0..17 table");
+
+            for (auto bd : backdrops)
+            {
+                PinkXP::applyBackdropMode (bd);
+                loudMod.setSplitRatio (0.50f);
+                loudMod.forceBuildGlSnapshot();
+                verifyVertexStream (loudMod.getGlSnapshot(), kAll18[i].name);
+
+                juce::Image cpuImg (juce::Image::ARGB, 480, 180, true, juce::SoftwareImageType());
+                juce::Graphics cg (cpuImg);
+                loudMod.renderCpu (cg, loudMod.getContentBounds());
+            }
+
+            // Verify strong audio reactivity in Normal backdrop: loud beat vs quiet differs substantially in upper hero area!
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            quietMod.forceBuildGlSnapshot();
+            loudMod.forceBuildGlSnapshot();
+            const auto qVs = quietMod.getGlSnapshot();
+            const auto lVs = loudMod.getGlSnapshot();
+            check (qVs != nullptr && lVs != nullptr, "exclusive quiet/loud snapshots valid");
+            if (qVs != nullptr && lVs != nullptr)
+            {
+                const auto qImg = rasterizeGlStream (*qVs);
+                const auto lImg = rasterizeGlStream (*lVs);
+                int heroChanged = 0;
+                const int heroH = (int) ((float) lImg.getHeight() * 0.58f);
+                for (int y = 2; y < heroH; y += 2)
+                    for (int x = 2; x < lImg.getWidth() - 2; x += 2)
+                        if (qImg.getPixelAt (x, y) != lImg.getPixelAt (x, y))
+                            ++heroChanged;
+                check (heroChanged >= 40, "theme exclusive hero must visibly react to audio across all 18 themes");
+            }
+        }
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+}
+
+void renderExclusive18Sheet (const juce::File& outFile)
+{
+    AnalyserHub hub;
+    hub.prepare (48000.0, 512);
+    TestWovenScope mod (hub);
+    constexpr int cellW = 460;
+    constexpr int cellH = 176;
+    constexpr int pad   = 14;
+    constexpr int labelH = 22;
+    mod.setBounds (0, 0, cellW, cellH);
+    mod.applyStylePreset (WovenScopeModule::StylePreset::silkRibbon, false);
+    mod.setThemeExclusive (true);
+    feedSyntheticAudio (mod, 111);
+
+    using Skin = PinkXP::SkinId;
+    struct Entry { Skin skin; int variant; const char* title; };
+    constexpr Entry kAll18[18] = {
+        { Skin::pixelClassic, 0, "00 Pixel Classic" },
+        { Skin::pinkXP,       0, "01 Classic Desktop" },
+        { Skin::pinkXP,       1, "02 Luna Desktop" },
+        { Skin::chrome,       0, "03 Mirror Silver" },
+        { Skin::chrome,       1, "04 Liquid Mercury" },
+        { Skin::modern,       0, "05 Paper White" },
+        { Skin::glass,        0, "06 Liquid Glass" },
+        { Skin::neon,         0, "07 Neon Cyber" },
+        { Skin::crt,          0, "08 CRT Terminal" },
+        { Skin::blueberryMD,  0, "09 Blueberry MD" },
+        { Skin::midnightVCD,  0, "10 Midnight VCD" },
+        { Skin::dolphinDeck,  0, "11 Dolphin Deck" },
+        { Skin::purikura,     0, "12 Shibuya Purikura" },
+        { Skin::basementRave, 0, "13 B1 Rave" },
+        { Skin::flipPhone,    0, "14 Flip Phone" },
+        { Skin::airPop,       0, "15 Air Pop" },
+        { Skin::miniDV,       0, "16 Mini DV" },
+        { Skin::redline,      0, "17 Redline 02" }
+    };
+
+    constexpr int cols = 3;
+    constexpr int rows = 6;
+    const int sheetW = pad + cols * (cellW + pad);
+    const int sheetH = pad + rows * (cellH + labelH + pad);
+    juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+    juce::Graphics sg (sheet);
+    sg.fillAll (juce::Colour (0xff0e1016));
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    for (int i = 0; i < 18; ++i)
+    {
+        const int c = i % cols;
+        const int r = i / cols;
+        const int x = pad + c * (cellW + pad);
+        const int y = pad + r * (cellH + labelH + pad);
+
+        PinkXP::applySkinVariant (kAll18[i].skin, kAll18[i].variant);
+        PinkXP::applyMatchingSkinPalette();
+        mod.setBounds (0, 0, cellW, cellH);
+        mod.forceBuildGlSnapshot();
+
+        sg.setColour (juce::Colour (0xffeef2fa));
+        sg.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        sg.drawText (kAll18[i].title, x, y, cellW, labelH - 2, juce::Justification::centredLeft);
+
+        if (auto vs = mod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            sg.drawImageAt (glImg, x + vs->canvasLocal.getX(), y + labelH + vs->canvasLocal.getY());
+        }
+    }
+
+    outFile.getParentDirectory().createDirectory();
+    juce::FileOutputStream os (outFile);
+    if (os.openedOk())
+    {
+        os.setPosition (0);
+        os.truncate();
+        juce::PNGImageFormat png;
+        png.writeImageToStream (sheet, os);
+        std::printf ("EXCLUSIVE18_WRITTEN: %s\n", outFile.getFullPathName().toRawUTF8());
+    }
 }
 
 void renderPreviewSheet (const juce::File& outFile)
@@ -488,6 +660,11 @@ int main (int argc, char** argv)
     if (argc >= 3 && std::strcmp (argv[1], "--render-preview") == 0)
     {
         renderPreviewSheet (juce::File (argv[2]));
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp (argv[1], "--render-exclusive-18") == 0)
+    {
+        renderExclusive18Sheet (juce::File (argv[2]));
         return 0;
     }
 

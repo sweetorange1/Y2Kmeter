@@ -411,11 +411,25 @@ private:
     void themeExclusiveChanged() override
     {
         for (auto& strand : renderIR_.strands) strand.filtered.clear();
-        motionEnv_ = {}; poleLow_ = {}; poleMid_ = {};
+        motionEnv_ = {};
+        motionFast_ = {};
+        motionSlow_ = {};
+        motionHit_ = {};
+        motionStereo_ = {};
+        motionStereoWidth_ = 0.0f;
+        motionActivity_ = 0.0f;
+        poleLow_ = {};
+        poleMid_ = {};
         markVisualDirtyAndRequestFrame();
     }
     void emitLoom (std::vector<float>&) const;
-    std::array<float, 3> motionEnv_ {};
+    std::array<float, 3> motionEnv_  {};
+    std::array<float, 3> motionFast_ {};
+    std::array<float, 3> motionSlow_ {};
+    std::array<float, 3> motionHit_  {};
+    std::array<float, 2> motionStereo_ {};
+    float                motionStereoWidth_ = 0.0f;
+    float                motionActivity_    = 0.0f;
     std::array<float, 2> poleLow_ {}, poleMid_ {};
     double motionTime_ = 0.0;
     float motionDt_ = 1.f / 60.f;

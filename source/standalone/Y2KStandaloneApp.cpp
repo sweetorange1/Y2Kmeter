@@ -5797,6 +5797,14 @@ private:
                 s.setValue ("ui.wallpaperOrbY", pt.y);
                 s.saveIfNeeded();
             };
+            cb.onAppearanceChanged = [this, alive]()
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                recordDailyUserInteraction();
+                saveUiAndAudioState();
+                appProperties.saveIfNeeded();
+            };
             wallpaperConsole_ = std::make_unique<y2k::standalone::WallpaperConsoleWindow> (std::move (cb));
         }
 

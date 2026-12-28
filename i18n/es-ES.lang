@@ -4475,3 +4475,13 @@
 "Theme exclusive follows the current visual style." = "Esta vista cambia con el estilo visual."
 "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "Alterna entre espectro, osciloscopio, apagado y vista del tema."
 "Click the left or right half to cycle waveform shapes, including Theme exclusive." = "Haz clic a la izquierda o a la derecha para cambiar de forma de onda, incluida la del tema."
+
+# Wallpaper Console Theme & Colors
+"Theme & Colors" = "Tema y colores"
+"Color Theme" = "Tema de color"
+"Switch to the previous visual style." = "Cambia al estilo visual anterior."
+"Switch to the next visual style." = "Cambia al siguiente estilo visual."
+"Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode." = "Elige cualquiera de los 18 estilos visuales de Y2Kmeter directamente desde el modo fondo."
+"Pick a preset color palette, Theme palette, or one of your saved custom themes." = "Elige una paleta predefinida, la paleta del tema o uno de tus temas guardados."
+"Match colors to the active visual style's signature palette." = "Ajusta los colores a la paleta oficial del estilo visual activo."
+"Apply the {0} color theme immediately to your live wallpaper and meters." = "Aplica al instante el tema de color {0} al fondo animado y los medidores."

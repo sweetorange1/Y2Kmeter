@@ -1144,11 +1144,15 @@ WovenScopeModule::LayoutGeom WovenScopeModule::computeLayout (juce::Rectangle<in
     if (g.inner.getWidth() < 12.0f || g.inner.getHeight() < 8.0f)
         return g;
 
-    // Keep the real, adjustable history / live seam along the selvedge.
+    // Unified full-canvas theme-exclusive stage: the refactored theme artwork spans 100%
+    // of the canvas while the real WovenScope (scrolling history + draggable seam + braided
+    // strands) anchors seamlessly along the lower ~42% acoustic horizon.
     if (isThemeExclusive() && g.inner.getHeight() >= 22.f)
     {
-        const auto strip = juce::jlimit (8.f, 64.f, std::round (g.inner.getHeight() * .145f));
-        g.stage = g.inner.removeFromTop (g.inner.getHeight() - strip);
+        g.stage = g.inner;
+        const auto strip = juce::jlimit (14.f, g.inner.getHeight() * 0.56f,
+                                         std::round (g.inner.getHeight() * 0.42f));
+        g.inner = g.inner.removeFromBottom (strip);
     }
 
     // Integer-align splitX and midY in logical coordinates so history columns and seam needle never shimmer
@@ -1190,8 +1194,7 @@ bool WovenScopeModule::isOverSeam (juce::Point<int> pos) const
     const auto g = computeLayout (canvas);
     if (! g.valid)
         return false;
-    return (g.stage.isEmpty() || (float) pos.y >= g.inner.getY() - 3.f)
-        && std::abs ((float) pos.x - g.splitX) <= 8.0f;
+    return std::abs ((float) pos.x - g.splitX) <= 8.0f;
 }
 
 void WovenScopeModule::layoutContent (juce::Rectangle<int> contentBounds)
@@ -1660,39 +1663,68 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
             pushHistorySample (l, r, step);
         }
 
-        // Power per channel avoids cancellation of out-of-phase stereo.
-        // Drive the folds and highlights with envelopes, never a raw sample.
+        // Multi-band RMS, punchy beat transients, and independent L/R stereo energy
+        // driving the unified Theme Exclusive stage directly from real audio.
         if (isThemeExclusive())
         {
             const auto pole = [this] (double hz)
             { return (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * hz / cachedSampleRate)); };
-            const float lo = pole (170.), hi = pole (2400.);
+            const float lo = pole (170.0), hi = pole (2400.0);
             std::array<float, 3> power {};
+            float pwrL = 0.0f, pwrR = 0.0f, pwrSide = 0.0f;
             for (int j = 0; j < fresh; ++j)
             {
                 const auto index = (size_t) ((writeStart + (std::uint64_t) j) & kRawRingMask);
+                const float xL = rawRingL[index];
+                const float xR = rawRingR[index];
+                pwrL    += xL * xL;
+                pwrR    += xR * xR;
+                const float sd = 0.5f * (xL - xR);
+                pwrSide += sd * sd;
+
                 for (size_t ch = 0; ch < 2; ++ch)
                 {
-                    const float x = ch ? rawRingR[index] : rawRingL[index];
+                    const float x = ch ? xR : xL;
                     auto& l = poleLow_[ch];
                     auto& m = poleMid_[ch];
                     l += lo * (x - l);
                     m += hi * (x - m);
-                    power[0] += l*l;
-                    power[1] += (m-l)*(m-l);
-                    power[2] += (x-m)*(x-m);
+                    power[0] += l * l;
+                    power[1] += (m - l) * (m - l);
+                    power[2] += (x - m) * (x - m);
                 }
             }
-            const float gain = framePeak < juce::Decibels::decibelsToGain (floorDb) ? 0.f : computeEffectiveGain();
-            constexpr float scale[] { 3.f, 4.f, 7.f };
-            for (size_t j = 0; j < power.size(); ++j)
+            const float gain = framePeak < juce::Decibels::decibelsToGain (floorDb) ? 0.0f : computeEffectiveGain();
+            constexpr float scale[3] { 3.2f, 4.4f, 7.6f };
+            const float invFresh = 1.0f / (float) juce::jmax (1, fresh);
+            for (size_t j = 0; j < 3; ++j)
             {
-                const float target = clamp01 (gain * scale[j] * std::sqrt (power[j] / (2.f * (float) fresh)));
-                auto& value = motionEnv_[j];
-                value += (target - value) * (1.f - std::exp (-dtSec / (target > value ? .075f : .26f)));
+                const float target = clamp01 (gain * scale[j] * std::sqrt (power[j] * (0.5f * invFresh)));
+                auto& smoothV = motionEnv_[j];
+                smoothV += (target - smoothV) * (1.0f - std::exp (-dtSec / (target > smoothV ? 0.036f : 0.19f)));
+
+                auto& fastV = motionFast_[j];
+                fastV += (target - fastV) * (1.0f - std::exp (-dtSec / (target > fastV ? 0.010f : 0.085f)));
+
+                auto& slowV = motionSlow_[j];
+                slowV += (target - slowV) * (1.0f - std::exp (-dtSec / (target > slowV ? 0.24f : 0.32f)));
+
+                const float onset = clamp01 ((fastV - slowV * 0.72f) * 2.8f);
+                auto& hitV = motionHit_[j];
+                hitV += (onset - hitV) * (1.0f - std::exp (-dtSec / (onset > hitV ? 0.012f : 0.11f)));
             }
-            const float drive = juce::jmax (motionEnv_[0], motionEnv_[1], motionEnv_[2]);
-            motionTime_ += dtSec * clamp01 (drive * 12.f) * (.72f + .42f * motionEnv_[0]);
+
+            const float tgtL = clamp01 (gain * 2.8f * std::sqrt (pwrL * invFresh));
+            const float tgtR = clamp01 (gain * 2.8f * std::sqrt (pwrR * invFresh));
+            const float tgtS = clamp01 (gain * 3.6f * std::sqrt (pwrSide * invFresh));
+            motionStereo_[0] += (tgtL - motionStereo_[0]) * (1.0f - std::exp (-dtSec / (tgtL > motionStereo_[0] ? 0.025f : 0.16f)));
+            motionStereo_[1] += (tgtR - motionStereo_[1]) * (1.0f - std::exp (-dtSec / (tgtR > motionStereo_[1] ? 0.025f : 0.16f)));
+            motionStereoWidth_ += (tgtS - motionStereoWidth_) * (1.0f - std::exp (-dtSec / 0.12f));
+
+            const float drive = juce::jmax (motionEnv_[0], juce::jmax (motionEnv_[1], motionEnv_[2]));
+            const float actTarget = clamp01 (drive * 4.5f);
+            motionActivity_ += (actTarget - motionActivity_) * (1.0f - std::exp (-dtSec / (actTarget > motionActivity_ ? 0.04f : 0.35f)));
+            motionTime_ += dtSec * motionActivity_ * (0.62f + 0.85f * motionEnv_[0] + 1.15f * motionHit_[0]);
         }
 
         const bool settledZeroDsp = (framePeak == 0.0f)
@@ -1801,11 +1833,14 @@ void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& f
     // no pending columns are queued, and transparent-mode fade has settled, the output pixels are invariant.
     const bool fading = renderIR_.transparentBg || (isThemeExclusive() && renderIR_.greenScreenBg);
     const bool fadeSettled = ! fading || silenceTimerSec >= 3.05f;
+    const bool exclusiveSettled = ! isThemeExclusive()
+                               || (motionActivity_ < 1.0e-3f && motionHit_[0] < 1.0e-3f && motionEnv_[0] < 1.0e-3f);
     const bool steadySilent = (framePeak < floorLin * 1.25f)
                            && (silentSamplesRun_ >= (std::uint64_t) kRawRingSize)
                            && (! hadActiveHistoryCols_)
                            && (pendingCount_ == 0)
                            && (instantEnv < 1.0e-4f)
+                           && exclusiveSettled
                            && fadeSettled
                            && (! hoveringSeam && ! draggingSeam);
     if (steadySilent && steadySilentSnapshotPublished_ && ! irDirty_)
@@ -3558,8 +3593,8 @@ void WovenScopeModule::emitSeamGl (std::vector<float>& verts, const SeamBeamIR& 
     }
 }
 
-// Wind the cross-threads between real audio samples. Disable the
-// cross-thread entirely when the corresponding source layer is disabled.
+// Emit unified full-canvas theme-exclusive scene tightly coupled to real audio,
+// live stereo waveform, scrolling history envelope, and draggable seam position.
 void WovenScopeModule::emitLoom (std::vector<float>& out) const
 {
     const auto& ir = renderIR_;
@@ -3567,6 +3602,7 @@ void WovenScopeModule::emitLoom (std::vector<float>& out) const
     const bool bare = ir.transparentBg || ir.greenScreenBg;
     const auto fade = bare ? 1.f - smoothstep (1.5f, 3.f, silenceTimerSec) : 1.f;
     if (fade <= 0.f) return;
+
     FrameColourCache cache;
     updateFrameColourCache (cache);
     const auto bg = ir.bgColour;
@@ -3586,21 +3622,65 @@ void WovenScopeModule::emitLoom (std::vector<float>& out) const
         second = PinkXP::Craft::readableAccentOn (accent.withRotatedHue (offset), bg, 2.6f);
     }
     const auto third = themed ? colour (.36f).interpolatedWith (accent, .22f) : colour (.38f);
+
+    const float stW = juce::jmax (1.0f, ir.geom.stage.getWidth());
+    const float stH = juce::jmax (1.0f, ir.geom.stage.getHeight());
+    const float splitU    = clamp01 ((ir.geom.splitX - ir.geom.stage.getX()) / stW);
+    const float horizonV  = clamp01 ((ir.geom.inner.getY() - ir.geom.stage.getY()) / stH);
+    const float scopeMidV = clamp01 ((ir.geom.midY - ir.geom.stage.getY()) / stH);
+    const float pitchNorm = clamp01 ((currentPitchNote - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
+
     y2k::loom::Scene scene { out, ir.geom.stage, bg, PinkXP::readableInkOn (bg), accent, second, third,
-                             (float) motionTime_, motionEnv_[0], motionEnv_[1], motionEnv_[2],
-                             ir.effectiveGlow, lineWidth, bare };
-    for (int lane = 0; lane < 2 && ir.activeStrands > 0; ++lane)
+                             (float) motionTime_,
+                             motionEnv_[0], motionEnv_[1], motionEnv_[2],
+                             motionHit_[0], motionHit_[1], motionHit_[2],
+                             motionStereo_[0], motionStereo_[1], motionStereoWidth_,
+                             motionActivity_, pitchNorm, currentPitchConf,
+                             ir.effectiveGlow, lineWidth,
+                             splitU, horizonV, scopeMidV, mirror, bare };
+
+    // Feed real live stereo L/R waveform samples from the raw ring buffer
+    const float effGain = computeEffectiveGain();
+    if (rawWriteTotal > 16)
     {
-        const auto& strand = ir.strands[(size_t) juce::jmax (0, ir.activeStrands - lane - 1)];
-        if (strand.pts.empty()) continue;
-        auto& samples = scene.inlay[(size_t) lane];
-        for (size_t i = 0; i < samples.size(); ++i)
+        const double span = juce::jlimit (64.0, (double) (kRawRingSize / 2),
+                                          cachedSampleRate * (double) (scopeTimeMs * 0.001f));
+        const double startAbs = (double) (rawWriteTotal - 1) - span;
+        for (size_t i = 0; i < scene.waveL.size(); ++i)
         {
-            const auto pos = (mirror ? samples.size() - 1 - i : i) * (strand.pts.size() - 1) / (samples.size() - 1);
-            const auto& pt = strand.pts[pos];
-            samples[i] = (ir.geom.midY - pt.y) * strand.alpha / ir.geom.halfH;
+            const double u = (double) i / (double) (scene.waveL.size() - 1);
+            const double absPos = startAbs + u * span;
+            if (absPos < 0.0) continue;
+            const std::uint64_t idx0 = (std::uint64_t) absPos;
+            const float fr = (float) (absPos - (double) idx0);
+            const size_t p0 = (size_t) (idx0 & (std::uint64_t) kRawRingMask);
+            const size_t p1 = (size_t) ((idx0 + 1u) & (std::uint64_t) kRawRingMask);
+            const float l = rawRingL[p0] + (rawRingL[p1] - rawRingL[p0]) * fr;
+            const float r = rawRingR[p0] + (rawRingR[p1] - rawRingR[p0]) * fr;
+            scene.waveL[i] = softShape (l * effGain);
+            scene.waveR[i] = softShape (r * effGain);
         }
     }
+
+    // Feed real scrolling history peak & RMS envelope (aligned left-to-right with historyRect)
+    if (historyValidCols > 0)
+    {
+        const int visibleCols = juce::jlimit (1, historyValidCols,
+                                              juce::jmax (1, (int) std::round (ir.geom.historyRect.getWidth())));
+        for (size_t i = 0; i < scene.histPeak.size(); ++i)
+        {
+            const float u = (float) i / (float) (scene.histPeak.size() - 1);
+            // !mirror: left=oldest, right=newest at seam; mirror: left=newest at seam, right=oldest
+            const float ageNorm = ! mirror ? (1.0f - u) : u;
+            const int age = juce::jlimit (0, historyValidCols - 1,
+                                          (int) std::round (ageNorm * (float) (visibleCols - 1)));
+            const int idx = (historyWriteIdx - 1 - age + kHistoryCapacity * 2) % kHistoryCapacity;
+            const auto& col = historyCols[(size_t) idx];
+            scene.histPeak[i] = clamp01 (std::abs (softShape (col.peakAbs * effGain)));
+            scene.histRms[i]  = clamp01 (std::abs (softShape (col.rms * effGain)));
+        }
+    }
+
     const auto first = out.size();
     scene.draw (y2k::exclusive::index());
     if (fade < 1.f)
