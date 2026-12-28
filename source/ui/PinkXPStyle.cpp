@@ -1343,10 +1343,18 @@ namespace PinkXP
         });
         // A user-supplied name can contain arbitrary characters. Keep its
         // original typeface for the whole line if the subset cannot draw it.
+        // Skip decorative symbols routed to makeSymbolFont() by SymbolGlyphs
+        // (e.g. ▸ ▾ ↑ ↓ ✎ ×) so mixed controls like "我的颜色 ▸" and "高级 ▸"
+        // keep the active theme's Chinese display typeface.
         const auto tf = font.getTypefacePtr();
         for (auto it = text.getCharPointer(); ! it.isEmpty();)
-            if (tf == nullptr || ! tf->getNominalGlyphForCodepoint (it.getAndAdvance()).has_value())
+        {
+            const auto cp = it.getAndAdvance();
+            if (kBrokenSymbolGlyphs.containsChar (cp))
+                continue;
+            if (tf == nullptr || ! tf->getNominalGlyphForCodepoint (cp).has_value())
                 return base;
+        }
         return font;
     }
 
@@ -7589,11 +7597,12 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
         // 字号上限：行高明显超过标签可用高度时收回来（高行框字体在窄条里会溢出）。
         //   +1 容差：像素复古 11pt→16.5px 落在 16px 标签里保持旧观感，不触发收缩。
         const bool combo = dynamic_cast<juce::ComboBox*> (label.getParentComponent()) != nullptr;
+        const bool useControlFace = combo || (bool) label.getProperties().getWithDefault ("y2k.controlLabelFont", false);
         const auto baseFont = [&]
         {
             if (readout) return PinkXP::Metal::readoutFont (shown, label.getHeight());
             auto font = getLabelFont (label);
-            if (combo)
+            if (useControlFace)
                 font = PinkXP::Metal::enabled() && ! PinkXP::requiresLanguageFont (shown)
                          ? PinkXP::captionFont (shown, 10.5f) : PinkXP::controlLabelFont (shown, font);
             return PinkXP::fitFontToHeight (font, (float) textArea.getHeight() + 1.f);
@@ -7607,7 +7616,11 @@ void PinkXPLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
 
         if (needsRunLayout && ! shown.containsChar ('\n'))
         {
-            PinkXP::SymbolGlyphs::drawText (g, shown, textArea, justification, baseFont);
+            auto fitFont = baseFont;
+            const float measuredW = PinkXP::SymbolGlyphs::getTextWidth (shown, fitFont);
+            if (measuredW > (float) textArea.getWidth() && textArea.getWidth() > 0 && measuredW > 1.0f)
+                fitFont.setHeight (juce::jmax (7.0f, fitFont.getHeight() * (float) textArea.getWidth() / measuredW));
+            PinkXP::SymbolGlyphs::drawText (g, shown, textArea, justification, fitFont);
         }
         else
         {

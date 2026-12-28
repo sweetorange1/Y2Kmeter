@@ -832,7 +832,7 @@ public:
     {
         standalonePreviewMode.store (isStandalone, std::memory_order_release);
     }
-    void pianoPreviewNoteOn  (int midi, float velocity = 1.0f);
+    void pianoPreviewNoteOn  (int midi, float velocity = 1.0f, int timbre = -1);
     void pianoPreviewNoteOff (int midi) noexcept;
     void pianoPreviewAllNotesOff() noexcept;
     bool hasActivePianoPreview() const noexcept { return pianoSynth.isAudible(); }

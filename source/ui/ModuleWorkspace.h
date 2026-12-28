@@ -122,23 +122,47 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
     // The preview chip, colour label and selected palette name open the same editor.
     std::function<void()> onPreviewClicked;
+    std::function<void()> onPreferredWidthChanged;
     void showStyleOptions (juce::Component* previewButton = nullptr, bool styleOnly = false);
     void refreshLabels();
+    int getPreferredWidth (int barHeight) const;
     bool keyPressed (const juce::KeyPress&) override;
     int getVisibleSwatchCountForTest() const noexcept { return swatchCount_; }
+    int getVisibleUserSwatchCountForTest() const noexcept { return userSwatchCount_; }
+    bool isOverflowButtonVisibleForTest() const noexcept { return ! overflowRect_.isEmpty(); }
+    juce::Rectangle<int> getChipBoundsForTest() const noexcept { return chip_; }
+    juce::Rectangle<int> getNameBoundsForTest() const noexcept { return name_; }
+    juce::Rectangle<int> getSwatchBoundsForTest (int index) const noexcept
+    {
+        return (index >= 0 && index < swatchCount_) ? swatches_[(size_t) index] : juce::Rectangle<int>();
+    }
+    juce::Rectangle<int> getUserSwatchBoundsForTest (int index) const noexcept
+    {
+        return (index >= 0 && index < userSwatchCount_) ? userSwatches_[(size_t) index] : juce::Rectangle<int>();
+    }
+    juce::Rectangle<int> getOverflowBoundsForTest() const noexcept { return overflowRect_; }
 
 private:
-    int swatchAt (juce::Point<int>) const;
-    void showPresetOverflowMenu();
+    static constexpr int kMaxVisibleUserSwatches = 6;
+    static constexpr int kHitUserBase = 100;
+    static constexpr int kHitOverflow = 200;
+
+    int hitAt (juce::Point<int>) const;
+    void showPresetOverflowMenu (juce::Rectangle<int> anchorLocal = {});
     struct StyleButton final : public y2k::ui::NavigationControl<juce::TextButton>
     {
         void paintButton (juce::Graphics&, bool, bool) override;
         void mouseDown (const juce::MouseEvent&) override;
     } style_;
-    juce::Rectangle<int> chip_, name_;
+    juce::Rectangle<int> chip_, name_, userDivider_, overflowRect_;
     std::array<juce::Rectangle<int>, 12> swatches_;
+    std::array<juce::Rectangle<int>, kMaxVisibleUserSwatches> userSwatches_;
     int swatchCount_ = 0;
+    int userSwatchCount_ = 0;
+    int totalUserThemes_ = 0;
     int hoverHit_ = -2;
+    int libToken_ = -1;
+    int lastPreferredW_ = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ThemeSwatchBar)
 };

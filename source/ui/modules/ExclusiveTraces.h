@@ -146,11 +146,10 @@ namespace y2k::exclusive
         Trace pen {v, b};
         const int skin = pen.skin;
         const bool stereo = channel == 2, bare = PinkXP::shouldHideModuleBackplate();
-        const bool orbit = skin == 9 || skin == 3 || skin == 4;
         const float w = b.getWidth(), h = b.getHeight();
         const float scale = juce::jlimit (.56f, 1.65f, juce::jmin (w / 384.f, h / 170.f));
         const float width = scale * lineWidth;
-        const int count = juce::jlimit (32, 760, (int) (orbit ? (w+h)*.72f : w*.84f));
+        const int count = juce::jlimit (32, 760, (int) (w * .84f));
         const auto paper = PinkXP::content;
         const auto ink = PinkXP::readableInkOn (paper);
         const bool step = skin == 0 || skin == 14;
@@ -165,11 +164,12 @@ namespace y2k::exclusive
             const auto light = col.interpolatedWith (juce::Colours::white, .73f);
             const float sign = lane ? 1.f : -1.f;
             const float separation = ! stereo ? 0.f : skin == 17 ? .24f : skin == 12 ? .14f
+                                          : skin == 3 || skin == 4 || skin == 9 ? .155f
                                           : skin == 11 ? .105f : skin == 5 ? .02f
                                           : skin == 13 || skin == 1 || skin == 16 ? .20f : .085f;
             const float amplitude = stereo ? juce::jmin (.355f,.46f-separation) : .45f;
             const float base = b.getCentreY() + sign*separation*h;
-            if (! orbit && ! PinkXP::shouldHideModuleGuides() && ! bare)
+            if (! PinkXP::shouldHideModuleGuides() && ! bare)
             {
                 pen.line ({b.getX()+padX,base},{b.getRight()-padX,base},.74f,col.withAlpha (.22f));
                 // A fixed channel mark, wholly outside the sampling path.
@@ -197,12 +197,6 @@ namespace y2k::exclusive
             };
             auto point = [&] (float u, float sample)
             {
-                if (orbit)
-                {
-                    const float a = pi*(.65f + 1.7f*u);
-                    const float rad = .69f - (stereo ? sign*.134f : 0.f) + sample*(stereo ? .148f : .265f);
-                    return b.getCentre()+Pt (std::cos(a)*w*.46f,std::sin(a)*h*.49f)*rad;
-                }
                 return Pt (b.getX()+padX+u*(w-2*padX),base - sample*h*amplitude);
             };
 

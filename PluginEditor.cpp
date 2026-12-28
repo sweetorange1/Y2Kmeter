@@ -945,9 +945,9 @@ struct PresetLayoutSpec
 static const PresetTile kPresetDefaultWorkspace[] =
 {
     { ModuleType::spectrum,                0.0000f, 0.0000f, 0.4300f, 0.4800f, "fillStyle", 0.0, "peakHold", 1.0 },
-    themed ({ ModuleType::spectrogram,     0.4300f, 0.0000f, 0.7900f, 0.4800f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.4300f, 0.0000f, 0.7900f, 0.4800f, "shaper", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.4800f, 0.7900f, 0.6900f, "colorSource", 1.0, "showRms", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.6900f, 0.2700f, 1.0000f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.6900f, 0.2700f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::oscilloscope,            0.2700f, 0.6900f, 0.5500f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::stereoField,             0.5500f, 0.6900f, 0.7900f, 1.0000f, "dotShape", 0.0 },
     { ModuleType::loudness,                0.7900f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
@@ -957,18 +957,18 @@ static const PresetTile kPresetDefaultWorkspace[] =
 static const PresetTile kPresetCompactMiniBar[] =
 {
     { ModuleType::vuMeter,                 0.0000f, 0.0000f, 0.2300f, 1.0000f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    themed ({ ModuleType::spectrum,        0.2300f, 0.0000f, 0.6200f, 1.0000f }),
+    { ModuleType::spectrum,        0.2300f, 0.0000f, 0.6200f, 1.0000f },
     { ModuleType::waveform,                0.6200f, 0.0000f, 0.8200f, 1.0000f, "colorSource", 1.0 },
-    themed ({ ModuleType::loudness,        0.8200f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 })
+    { ModuleType::loudness,        0.8200f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 5) Desktop Companion（1360×720）：时钟、电脑状态和便签分列音箱两侧
 static const PresetTile kPresetDesktopCompanion[] =
 {
-    themed ({ ModuleType::utility,         0.0000f, 0.0000f, 0.2400f, 0.3700f, "tool", 5.0, "clk24h", 1.0 }),
+    { ModuleType::utility,         0.0000f, 0.0000f, 0.2400f, 0.3700f, "tool", 5.0, "clk24h", 1.0 },
     { ModuleType::systemMonitor,           0.0000f, 0.3700f, 0.2400f, 1.0000f, "style", 2.0 },
     { ModuleType::stereoSpeakers,          0.2400f, 0.0000f, 0.7400f, 0.6600f, "speakerModel", 1.0, "speakerDriver", 2.0 },
-    themed ({ ModuleType::spectrum,        0.2400f, 0.6600f, 0.7400f, 1.0000f, "fillStyle", 3.0 }),
+    { ModuleType::spectrum,        0.2400f, 0.6600f, 0.7400f, 1.0000f, "fillStyle", 3.0 },
     { ModuleType::utility,                 0.7400f, 0.0000f, 1.0000f, 0.5800f, "tool", 6.0 },
     { ModuleType::vuMeter,                 0.7400f, 0.5800f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 }
 };
@@ -979,7 +979,7 @@ static const PresetTile kPresetMixingConsole[] =
     { ModuleType::spectrum,                0.0000f, 0.0000f, 0.4700f, 0.4600f, "fillStyle", 0.0, "channel", 2.0, "curve", 1.0 },
     { ModuleType::spectrogram,             0.4700f, 0.0000f, 0.8200f, 0.4600f, "shaper", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.4600f, 0.8200f, 0.6800f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.6800f, 0.2100f, 1.0000f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.6800f, 0.2100f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::phase,                   0.2100f, 0.6800f, 0.4000f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::stereoMap,               0.4000f, 0.6800f, 0.6300f, 1.0000f, "style", 1.0, "mode", 0.0 },
     { ModuleType::dynamics,                0.6300f, 0.6800f, 0.8200f, 1.0000f, "style", 1.0 },
@@ -995,7 +995,7 @@ static const PresetTile kPresetMasteringBroadcast[] =
     { ModuleType::phase,                   0.2100f, 0.6800f, 0.4200f, 1.0000f, "gonioStyle", 0.0 },
     { ModuleType::stereoMap,               0.4200f, 0.6800f, 0.7600f, 1.0000f, "style", 1.0, "mode", 1.0 },
     { ModuleType::dynamics,                0.7600f, 0.0000f, 1.0000f, 0.5600f, "style", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.7600f, 0.5600f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 })
+    { ModuleType::vuMeter,         0.7600f, 0.5600f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 }
 };
 
 // 8) Vocal & Podcast（1280×680）：响度着色波形 + 频谱 + 32-bit 录音 + 响度/复古表 + 调性 + 秒表（禁用齿音模式）
@@ -1004,7 +1004,7 @@ static const PresetTile kPresetVocalPodcast[] =
     { ModuleType::waveform,                0.0000f, 0.0000f, 0.5800f, 0.3100f, "colorSource", 1.0, "showRms", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.3100f, 0.5800f, 0.6900f, "fillStyle", 0.0, "curve", 1.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.6900f, 0.2900f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0 },
-    themed ({ ModuleType::tempoKey,        0.2900f, 0.6900f, 0.5800f, 1.0000f }),
+    { ModuleType::tempoKey,        0.2900f, 0.6900f, 0.5800f, 1.0000f },
     { ModuleType::loudness,                0.5800f, 0.0000f, 0.7600f, 1.0000f, "style", 1.0, "targetLufs", 2.0 },
     { ModuleType::recorder,                0.7600f, 0.0000f, 1.0000f, 0.6600f, "recorderDisplay", 1.0 },
     { ModuleType::utility,                 0.7600f, 0.6600f, 1.0000f, 1.0000f, "tool", 2.0 }
@@ -1015,26 +1015,26 @@ static const PresetTile kPresetDjBeatLive[] =
 {
     { ModuleType::tempoKey,                0.0000f, 0.0000f, 0.2400f, 0.3500f, "keyNotation", 2.0 },
     { ModuleType::waveform,                0.2400f, 0.0000f, 0.7600f, 0.3500f, "colorSource", 0.0, "dual", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.7600f, 0.0000f, 1.0000f, 0.3500f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.7600f, 0.0000f, 1.0000f, 0.3500f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::stereoSpeakers,          0.0000f, 0.3500f, 0.3600f, 1.0000f, "speakerModel", 5.0, "speakerDriver", 5.0 },
     { ModuleType::spectrum,                0.3600f, 0.3500f, 0.7500f, 1.0000f, "fillStyle", 5.0, "barBands", 2.0, "peakHold", 1.0 },
-    themed ({ ModuleType::visualStage,     0.7500f, 0.3500f, 1.0000f, 1.0000f })
+    { ModuleType::visualStage,     0.7500f, 0.3500f, 1.0000f, 1.0000f }
 };
 
 // 10) Stream / OBS Overlay（1200×280）：极简直播挂件条（VU + 频谱 + 波形 + 极坐标声环，适配绿幕 / 透明覆层）
 static const PresetTile kPresetStreamOverlay[] =
 {
-    themed ({ ModuleType::visualStage,     0.0000f, 0.0000f, 0.1900f, 1.0000f }),
+    { ModuleType::visualStage,     0.0000f, 0.0000f, 0.1900f, 1.0000f },
     { ModuleType::spectrum,                0.1900f, 0.0000f, 0.5300f, 1.0000f, "fillStyle", 3.0, "peakHold", 0.0 },
-    themed ({ ModuleType::waveform,        0.5300f, 0.0000f, 0.8000f, 1.0000f, "colorSource", 1.0 }),
+    { ModuleType::waveform,        0.5300f, 0.0000f, 0.8000f, 1.0000f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.8000f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 }
 };
 
 // Polar Stage & Transcriber: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
 static const PresetTile kPresetLabShowcase[] =
 {
-    themed ({ ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.5500f, 1.0000f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 }),
-    themed ({ ModuleType::visualStage,     0.5500f, 0.0000f, 0.7750f, 0.5000f }),
+    { ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.5500f, 1.0000f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::visualStage,     0.5500f, 0.0000f, 0.7750f, 0.5000f },
     { ModuleType::visualStage,             0.7750f, 0.0000f, 1.0000f, 0.5000f, "polar_mode", 5.0, "polar_folds", 1.0 },
     { ModuleType::visualStage,             0.5500f, 0.5000f, 0.7750f, 1.0000f, "polar_mode", 6.0, "polar_bars", 2.0 },
     { ModuleType::visualStage,             0.7750f, 0.5000f, 1.0000f, 1.0000f, "polar_mode", 7.0, "polar_folds", 1.0 }
@@ -1044,10 +1044,10 @@ static const PresetTile kPresetLabShowcase[] =
 static const PresetTile kPresetMusicVisualizerMv[] =
 {
     { ModuleType::spectrogram3d,           0.0000f, 0.0000f, 0.1800f, 0.4100f, "renderStyle", 4.0, "cameraPreset", 5.0, "showLabels", 0.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.4100f, 0.1800f, 0.7200f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.4100f, 0.1800f, 0.7200f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::tempoKey,                0.0000f, 0.7200f, 0.1800f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::milkdrop,                0.1800f, 0.0000f, 0.8200f, 1.0000f },
-    themed ({ ModuleType::liquidChrome,    0.8200f, 0.0000f, 1.0000f, 0.4100f, "lcDrops", 2.0 }),
+    { ModuleType::liquidChrome,    0.8200f, 0.0000f, 1.0000f, 0.4100f, "lcDrops", 2.0 },
     { ModuleType::spectrum,                0.8200f, 0.4100f, 1.0000f, 0.7200f, "fillStyle", 4.0 },
     { ModuleType::waveform,                0.8200f, 0.7200f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
@@ -1069,7 +1069,7 @@ static const PresetTile kPresetFullDeepAnalysis[] =
     { ModuleType::stereoMap,               0.1800f, 0.6300f, 0.3600f, 1.0000f, "style", 2.0, "mode", 1.0 },
     { ModuleType::phase,                   0.3600f, 0.6300f, 0.5000f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::oscilloscope,            0.5000f, 0.6300f, 0.6400f, 1.0000f, "displayMode", 1.0 },
-    themed ({ ModuleType::stereoField,     0.6400f, 0.6300f, 0.8300f, 1.0000f }),
+    { ModuleType::stereoField,     0.6400f, 0.6300f, 0.8300f, 1.0000f },
     { ModuleType::loudness,                0.8300f, 0.0000f, 1.0000f, 0.5900f, "style", 1.0 },
     { ModuleType::dynamics,                0.8300f, 0.5900f, 1.0000f, 1.0000f, "style", 1.0 }
 };
@@ -1077,42 +1077,42 @@ static const PresetTile kPresetFullDeepAnalysis[] =
 // 14) Full: All-in-One（全屏）：覆盖全部 23 种可嵌入模块，各一块
 static const PresetTile kPresetFullAllInOne[] =
 {
-    themed ({ ModuleType::spectrum,        0.0000f, 0.0000f, 0.2100f, 0.2100f, "fillStyle", 5.0, "channel", 2.0 }),
+    { ModuleType::spectrum,        0.0000f, 0.0000f, 0.2100f, 0.2100f, "fillStyle", 5.0, "channel", 2.0 },
     { ModuleType::waveform,                0.2100f, 0.0000f, 0.4200f, 0.2100f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::wovenScope,              0.4200f, 0.0000f, 0.6100f, 0.2100f, "stylePreset", 2.0, "colorMap", 0.0 },
     { ModuleType::tempoKey,                0.6100f, 0.0000f, 0.7400f, 0.2100f, "keyNotation", 2.0 },
     { ModuleType::systemMonitor,           0.7400f, 0.0000f, 0.8900f, 0.2100f, "style", 1.0 },
     { ModuleType::utility,                 0.8900f, 0.0000f, 1.0000f, 0.2100f, "tool", 5.0, "clk24h", 1.0 },
-    themed ({ ModuleType::spectrogram,     0.0000f, 0.2100f, 0.1700f, 0.4500f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.0000f, 0.2100f, 0.1700f, 0.4500f, "shaper", 1.0 },
     { ModuleType::spectrogram3d,           0.1700f, 0.2100f, 0.3400f, 0.4500f, "renderStyle", 1.0, "cameraPreset", 5.0, "showLabels", 0.0 },
     { ModuleType::harmonicRoll,            0.0000f, 0.4500f, 0.3400f, 0.7000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
     { ModuleType::milkdrop,                0.3400f, 0.2100f, 0.6400f, 0.7000f },
     { ModuleType::winampPlayer,            0.0000f, 0.7000f, 0.1200f, 1.0000f },
     { ModuleType::trackCard,               0.1200f, 0.7000f, 0.3300f, 1.0000f, "style", 3.0, "coverStyle", 2.0 },
-    themed ({ ModuleType::stereoSpeakers,  0.3300f, 0.7000f, 0.4900f, 1.0000f }),
+    { ModuleType::stereoSpeakers,  0.3300f, 0.7000f, 0.4900f, 1.0000f },
     { ModuleType::vuMeter,                 0.4900f, 0.7000f, 0.6200f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 1.0 },
     { ModuleType::loudness,                0.6200f, 0.7000f, 0.7300f, 1.0000f, "style", 0.0 },
     { ModuleType::dynamics,                0.7300f, 0.7000f, 0.8600f, 1.0000f, "style", 1.0 },
     { ModuleType::recorder,                0.8600f, 0.7000f, 1.0000f, 1.0000f, "recorderDisplay", 1.0 },
-    themed ({ ModuleType::oscilloscope,    0.6400f, 0.2100f, 0.7600f, 0.4500f, "displayMode", 0.0, "waveChannel", 2.0 }),
+    { ModuleType::oscilloscope,    0.6400f, 0.2100f, 0.7600f, 0.4500f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::phase,                   0.7600f, 0.2100f, 0.8800f, 0.4500f, "gonioStyle", 1.0 },
     { ModuleType::stereoField,             0.8800f, 0.2100f, 1.0000f, 0.4500f, "dotShape", 0.0 },
-    themed ({ ModuleType::visualStage,     0.6400f, 0.4500f, 0.7600f, 0.7000f }),
+    { ModuleType::visualStage,     0.6400f, 0.4500f, 0.7600f, 0.7000f },
     { ModuleType::liquidChrome,            0.7600f, 0.4500f, 0.8800f, 0.7000f, "lcShape", 0.0, "lcDrops", 2.0 },
-    themed ({ ModuleType::stereoMap,       0.8800f, 0.4500f, 1.0000f, 0.7000f, "style", 1.0 })
+    { ModuleType::stereoMap,       0.8800f, 0.4500f, 1.0000f, 0.7000f, "style", 1.0 }
 };
 
 // 18) Full: Center Stage（全屏）：中央舞台与两翼等宽的视听仪表
 static const PresetTile kPresetFullCenterStage[] =
 {
-    themed ({ ModuleType::spectrogram,     0.0000f, 0.0000f, 0.2000f, 0.3200f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.0000f, 0.0000f, 0.2000f, 0.3200f, "shaper", 1.0 },
     { ModuleType::liquidChrome,            0.0000f, 0.3200f, 0.2000f, 0.7100f, "lcShape", 2.0, "lcInclination", 15.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.7100f, 0.2000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 },
     { ModuleType::spectrum,                0.2000f, 0.0000f, 0.8000f, 0.1600f, "fillStyle", 4.0, "channel", 1.0 },
     { ModuleType::milkdrop,                0.2000f, 0.1600f, 0.8000f, 0.8200f },
-    themed ({ ModuleType::waveform,        0.2000f, 0.8200f, 0.8000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }),
+    { ModuleType::waveform,        0.2000f, 0.8200f, 0.8000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::spectrogram3d,           0.8000f, 0.0000f, 1.0000f, 0.3200f, "renderStyle", 1.0, "cameraPreset", 5.0, "showLabels", 0.0 },
-    themed ({ ModuleType::stereoSpeakers,  0.8000f, 0.3200f, 1.0000f, 0.7100f }),
+    { ModuleType::stereoSpeakers,  0.8000f, 0.3200f, 1.0000f, 0.7100f },
     { ModuleType::tempoKey,                0.8000f, 0.7100f, 1.0000f, 1.0000f, "keyNotation", 2.0 }
 };
 
@@ -1122,7 +1122,7 @@ static const PresetTile kPresetFullStudioMasterWall[] =
     { ModuleType::vuMeter,                 0.0000f, 0.0000f, 0.2100f, 0.2400f, "meterType", 1.0, "barDialStyle", 1.0, "channels", 1.0 },
     { ModuleType::tempoKey,                0.2100f, 0.0000f, 0.3600f, 0.2400f, "keyNotation", 2.0 },
     { ModuleType::dynamics,                0.3600f, 0.0000f, 0.5700f, 0.2400f, "style", 1.0 },
-    themed ({ ModuleType::systemMonitor,   0.5700f, 0.0000f, 0.7600f, 0.2400f, "style", 1.0 }),
+    { ModuleType::systemMonitor,   0.5700f, 0.0000f, 0.7600f, 0.2400f, "style", 1.0 },
     { ModuleType::utility,                 0.7600f, 0.0000f, 1.0000f, 0.2400f, "tool", 4.0 },
     { ModuleType::spectrum,                0.0000f, 0.2400f, 0.3800f, 0.5400f, "fillStyle", 0.0, "channel", 1.0, "curve", 1.0, "peakHold", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.5400f, 0.3800f, 0.7200f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
@@ -1133,7 +1133,7 @@ static const PresetTile kPresetFullStudioMasterWall[] =
     { ModuleType::stereoMap,               0.0000f, 0.7200f, 0.2000f, 1.0000f, "style", 1.0, "mode", 0.0, "peakHold", 1.0 },
     { ModuleType::stereoMap,               0.2000f, 0.7200f, 0.4000f, 1.0000f, "style", 2.0, "mode", 1.0 },
     { ModuleType::phase,                   0.4000f, 0.7200f, 0.5400f, 1.0000f, "gonioStyle", 1.0 },
-    themed ({ ModuleType::stereoField,     0.5400f, 0.7200f, 0.6800f, 1.0000f }),
+    { ModuleType::stereoField,     0.5400f, 0.7200f, 0.6800f, 1.0000f },
     { ModuleType::loudness,                0.6800f, 0.7200f, 0.8400f, 1.0000f, "style", 1.0, "targetLufs", 3.0 },
     { ModuleType::recorder,                0.8400f, 0.7200f, 1.0000f, 1.0000f, "recorderDisplay", 3.0 }
 };
@@ -1141,15 +1141,15 @@ static const PresetTile kPresetFullStudioMasterWall[] =
 // 20) Full: Cyber Cockpit（全屏）：液态铬主屏与右侧四排遥测仪表
 static const PresetTile kPresetFullCyberCockpit[] =
 {
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.4500f, 0.6100f, "lcMaterial", 1.0, "lcDrops", 4.0 }),
-    themed ({ ModuleType::spectrogram,     0.0000f, 0.6100f, 0.2100f, 1.0000f, "shaper", 2.0, "direction", 2.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.4500f, 0.6100f, "lcMaterial", 1.0, "lcDrops", 4.0 },
+    { ModuleType::spectrogram,     0.0000f, 0.6100f, 0.2100f, 1.0000f, "shaper", 2.0, "direction", 2.0 },
     { ModuleType::spectrogram3d,           0.2100f, 0.6100f, 0.4500f, 1.0000f, "renderStyle", 3.0, "cameraPreset", 5.0, "heightScale", 1.25 },
     { ModuleType::spectrum,                0.4500f, 0.0000f, 0.6900f, 0.2300f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
     { ModuleType::systemMonitor,           0.6900f, 0.0000f, 0.8600f, 0.2300f, "style", 1.0 },
     { ModuleType::utility,                 0.8600f, 0.0000f, 1.0000f, 0.2300f, "tool", 5.0, "clkStyle", 0.0 },
     { ModuleType::wovenScope,              0.4500f, 0.2300f, 0.6600f, 0.4800f, "stylePreset", 2.0, "colorMap", 0.0 },
     { ModuleType::oscilloscope,            0.6600f, 0.2300f, 0.8200f, 0.4800f, "displayMode", 2.0, "gradientColour", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.8200f, 0.2300f, 1.0000f, 0.4800f, "meterType", 1.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.8200f, 0.2300f, 1.0000f, 0.4800f, "meterType", 1.0, "channels", 1.0 },
     { ModuleType::phase,                   0.4500f, 0.4800f, 0.5900f, 0.7300f, "gonioStyle", 1.0 },
     { ModuleType::stereoField,             0.5900f, 0.4800f, 0.7400f, 0.7300f, "dotShape", 1.0 },
     { ModuleType::stereoMap,               0.7400f, 0.4800f, 1.0000f, 0.7300f, "style", 2.0, "mode", 0.0 },
@@ -1162,13 +1162,13 @@ static const PresetTile kPresetFullCyberCockpit[] =
 // 21) Full: Producer Desk Wall（全屏）：扒谱主屏、录音和时钟/便签双工具
 static const PresetTile kPresetFullProducerDeskWall[] =
 {
-    themed ({ ModuleType::trackCard,       0.0000f, 0.0000f, 0.2700f, 0.2100f, "coverStyle", 4.0 }),
+    { ModuleType::trackCard,       0.0000f, 0.0000f, 0.2700f, 0.2100f, "coverStyle", 4.0 },
     { ModuleType::waveform,                0.2700f, 0.0000f, 0.7600f, 0.2100f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
     { ModuleType::vuMeter,                 0.7600f, 0.0000f, 1.0000f, 0.2100f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.2100f, 0.2400f, 0.4500f, "fillStyle", 3.0, "channel", 2.0 },
     { ModuleType::spectrogram,             0.0000f, 0.4500f, 0.2400f, 0.7000f, "shaper", 2.0 },
-    themed ({ ModuleType::harmonicRoll,    0.2400f, 0.2100f, 0.6300f, 0.7000f, "itemWheel", 1.0, "itemTuner", 1.0 }),
-    themed ({ ModuleType::visualStage,     0.6300f, 0.2100f, 0.7800f, 0.4500f }),
+    { ModuleType::harmonicRoll,    0.2400f, 0.2100f, 0.6300f, 0.7000f, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::visualStage,     0.6300f, 0.2100f, 0.7800f, 0.4500f },
     { ModuleType::wovenScope,              0.7800f, 0.2100f, 1.0000f, 0.4500f, "stylePreset", 1.0 },
     { ModuleType::phase,                   0.6300f, 0.4500f, 0.7500f, 0.7000f, "gonioStyle", 0.0 },
     { ModuleType::stereoField,             0.7500f, 0.4500f, 0.8700f, 0.7000f, "dotShape", 1.0 },
@@ -1186,7 +1186,7 @@ static const PresetTile kPresetFullProducerDeskWall[] =
 static const PresetTile kStripClassic[] =
 {
     { ModuleType::spectrogram3d,           0.0000f, 0.0000f, 0.1600f, 1.0000f, "renderStyle", 5.0, "cameraPreset", 5.0, "showLabels", 0.0 },
-    themed ({ ModuleType::vuMeter,         0.1600f, 0.0000f, 0.3000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.1600f, 0.0000f, 0.3000f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::spectrum,                0.3000f, 0.0000f, 0.5600f, 1.0000f, "fillStyle", 0.0, "channel", 1.0 },
     { ModuleType::oscilloscope,            0.5600f, 0.0000f, 0.7100f, 1.0000f, "displayMode", 0.0 },
     { ModuleType::waveform,                0.7100f, 0.0000f, 0.8800f, 1.0000f, "colorSource", 1.0 },
@@ -1198,7 +1198,7 @@ static const PresetTile kStripBottom[] =
     { ModuleType::loudness,                0.0000f, 0.0000f, 0.1300f, 1.0000f, "style", 1.0 },
     { ModuleType::waveform,                0.1300f, 0.0000f, 0.3300f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::liquidChrome,            0.3300f, 0.0000f, 0.4500f, 1.0000f, "lcShape", 1.0, "lcDrops", 0.0 },
-    themed ({ ModuleType::spectrum,        0.4500f, 0.0000f, 0.7000f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 }),
+    { ModuleType::spectrum,        0.4500f, 0.0000f, 0.7000f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::stereoField,             0.7000f, 0.0000f, 0.8300f, 1.0000f, "dotShape", 1.0 },
     { ModuleType::vuMeter,                 0.8300f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0, "barDialStyle", 3.0, "channels", 1.0 }
 };
@@ -1210,34 +1210,34 @@ static const PresetTile kStripMixing[] =
     { ModuleType::waveform,                0.4100f, 0.0000f, 0.5800f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::stereoMap,               0.5800f, 0.0000f, 0.7100f, 1.0000f, "style", 1.0, "mode", 0.0 },
     { ModuleType::phase,                   0.7100f, 0.0000f, 0.8200f, 1.0000f, "gonioStyle", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.8200f, 0.0000f, 0.9100f, 1.0000f, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.8200f, 0.0000f, 0.9100f, 1.0000f, "channels", 1.0 },
     { ModuleType::loudness,                0.9100f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
 static const PresetTile kStripVisuals[] =
 {
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.1400f, 1.0000f, "lcShape", 2.0, "lcDrops", 2.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.1400f, 1.0000f, "lcShape", 2.0, "lcDrops", 2.0 },
     { ModuleType::wovenScope,              0.1400f, 0.0000f, 0.3000f, 1.0000f, "stylePreset", 1.0 },
     { ModuleType::milkdrop,                0.3000f, 0.0000f, 0.6000f, 1.0000f },
     { ModuleType::visualStage,             0.6000f, 0.0000f, 0.7300f, 1.0000f, "polar_mode", 5.0 },
-    themed ({ ModuleType::spectrum,        0.7300f, 0.0000f, 0.8900f, 1.0000f }),
+    { ModuleType::spectrum,        0.7300f, 0.0000f, 0.8900f, 1.0000f },
     { ModuleType::vuMeter,                 0.8900f, 0.0000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 }
 };
 
 static const PresetTile kStripDeskCompanion[] =
 {
-    themed ({ ModuleType::systemMonitor,   0.0000f, 0.0000f, 0.2300f, 1.0000f, "style", 1.0 }),
+    { ModuleType::systemMonitor,   0.0000f, 0.0000f, 0.2300f, 1.0000f, "style", 1.0 },
     { ModuleType::utility,                 0.2300f, 0.0000f, 0.3500f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::stereoSpeakers,          0.3500f, 0.0000f, 0.5300f, 1.0000f, "speakerModel", 3.0 },
     { ModuleType::spectrum,                0.5300f, 0.0000f, 0.7500f, 1.0000f, "fillStyle", 1.0 },
-    themed ({ ModuleType::waveform,        0.7500f, 0.0000f, 0.8700f, 1.0000f, "colorSource", 1.0 }),
+    { ModuleType::waveform,        0.7500f, 0.0000f, 0.8700f, 1.0000f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.8700f, 0.0000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 static const PresetTile kStripTranscriber[] =
 {
     { ModuleType::harmonicRoll,            0.0000f, 0.0000f, 0.4000f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-    themed ({ ModuleType::visualStage,     0.4000f, 0.0000f, 0.5600f, 1.0000f }),
+    { ModuleType::visualStage,     0.4000f, 0.0000f, 0.5600f, 1.0000f },
     { ModuleType::spectrum,                0.5600f, 0.0000f, 0.7500f, 1.0000f, "fillStyle", 1.0 },
     { ModuleType::vuMeter,                 0.7500f, 0.0000f, 0.8600f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::tempoKey,                0.8600f, 0.0000f, 1.0000f, 1.0000f, "keyNotation", 2.0 }
@@ -1245,7 +1245,7 @@ static const PresetTile kStripTranscriber[] =
 
 static const PresetTile kStripPolar[] =
 {
-    themed ({ ModuleType::visualStage,     0.0000f, 0.0000f, 0.1700f, 1.0000f }),
+    { ModuleType::visualStage,     0.0000f, 0.0000f, 0.1700f, 1.0000f },
     { ModuleType::spectrum,                0.1700f, 0.0000f, 0.3300f, 1.0000f, "fillStyle", 5.0, "barBands", 0.0 },
     { ModuleType::harmonicRoll,            0.3300f, 0.0000f, 0.5700f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
     { ModuleType::wovenScope,              0.5700f, 0.0000f, 0.7500f, 1.0000f, "stylePreset", 2.0, "colorMap", 0.0 },
@@ -1256,7 +1256,7 @@ static const PresetTile kStripPolar[] =
 // 竖向侧栏 / 左・右 Stick 吸附专用预设（面向 360px × 屏幕高竖排比例）
 static const PresetTile kSideClassic[] =
 {
-    themed ({ ModuleType::spectrum,        0.0000f, 0.0000f, 1.0000f, 0.2400f }),
+    { ModuleType::spectrum,        0.0000f, 0.0000f, 1.0000f, 0.2400f },
     { ModuleType::vuMeter,                 0.0000f, 0.2400f, 0.5000f, 0.4400f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::stereoField,             0.5000f, 0.2400f, 1.0000f, 0.4400f, "dotShape", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.4400f, 1.0000f, 0.6500f, "colorSource", 1.0, "dual", 1.0 },
@@ -1266,7 +1266,7 @@ static const PresetTile kSideClassic[] =
 
 static const PresetTile kSideRight[] =
 {
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.0000f, 1.0000f, 0.2300f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.0000f, 1.0000f, 0.2300f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.2300f, 1.0000f, 0.4700f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::liquidChrome,            0.0000f, 0.4700f, 0.4900f, 0.7000f, "lcShape", 1.0, "lcDrops", 0.0 },
     { ModuleType::stereoField,             0.4900f, 0.4700f, 1.0000f, 0.7000f, "dotShape", 1.0 },
@@ -1277,17 +1277,17 @@ static const PresetTile kSideRight[] =
 static const PresetTile kSideTranscriber[] =
 {
     { ModuleType::harmonicRoll,            0.0000f, 0.0000f, 1.0000f, 0.5000f, "itemTuner", 1.0, "itemWheel", 0.0 },
-    themed ({ ModuleType::visualStage,     0.0000f, 0.5000f, 1.0000f, 0.7700f }),
+    { ModuleType::visualStage,     0.0000f, 0.5000f, 1.0000f, 0.7700f },
     { ModuleType::spectrum,                0.0000f, 0.7700f, 0.5700f, 1.0000f, "fillStyle", 1.0 },
     { ModuleType::vuMeter,                 0.5700f, 0.7700f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
 static const PresetTile kSidePolar[] =
 {
-    themed ({ ModuleType::visualStage,     0.0000f, 0.0000f, 0.5000f, 0.3300f }),
+    { ModuleType::visualStage,     0.0000f, 0.0000f, 0.5000f, 0.3300f },
     { ModuleType::visualStage,             0.5000f, 0.0000f, 1.0000f, 0.3300f, "polar_mode", 4.0 },
     { ModuleType::spectrum,                0.0000f, 0.3300f, 1.0000f, 0.5500f, "fillStyle", 3.0 },
-    themed ({ ModuleType::wovenScope,      0.0000f, 0.5500f, 1.0000f, 0.8000f, "stylePreset", 1.0 }),
+    { ModuleType::wovenScope,      0.0000f, 0.5500f, 1.0000f, 0.8000f, "stylePreset", 1.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.8000f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 3.0 }
 };
 
@@ -1298,12 +1298,12 @@ static const PresetTile kSideMixing[] =
     { ModuleType::dynamics,                0.5000f, 0.2700f, 1.0000f, 0.5500f, "style", 1.0 },
     { ModuleType::phase,                   0.0000f, 0.5500f, 0.4500f, 0.7900f, "gonioStyle", 1.0 },
     { ModuleType::stereoMap,               0.4500f, 0.5500f, 1.0000f, 0.7900f, "style", 1.0, "mode", 0.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.7900f, 1.0000f, 1.0000f, "channels", 1.0 })
+    { ModuleType::vuMeter,         0.0000f, 0.7900f, 1.0000f, 1.0000f, "channels", 1.0 }
 };
 
 static const PresetTile kSideDeskCompanion[] =
 {
-    themed ({ ModuleType::systemMonitor,   0.0000f, 0.0000f, 1.0000f, 0.2800f, "style", 1.0 }),
+    { ModuleType::systemMonitor,   0.0000f, 0.0000f, 1.0000f, 0.2800f, "style", 1.0 },
     { ModuleType::utility,                 0.0000f, 0.2800f, 0.4900f, 0.5200f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::liquidChrome,            0.4900f, 0.2800f, 1.0000f, 0.5200f, "lcShape", 3.0, "lcMaterial", 5.0, "lcDrops", 0.0 },
     { ModuleType::spectrum,                0.0000f, 0.5200f, 1.0000f, 0.6900f, "fillStyle", 1.0 },
@@ -1315,7 +1315,7 @@ static const PresetTile kPresetTranscriberStudio[] =
 {
     { ModuleType::harmonicRoll,            0.0000f, 0.0000f, 0.6900f, 0.6300f, "itemTuner", 1.0, "itemWheel", 1.0, "itemRoll", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.6300f, 0.3500f, 1.0000f, "fillStyle", 1.0, "peakHold", 1.0 },
-    themed ({ ModuleType::wovenScope,      0.3500f, 0.6300f, 0.6900f, 1.0000f }),
+    { ModuleType::wovenScope,      0.3500f, 0.6300f, 0.6900f, 1.0000f },
     { ModuleType::tempoKey,                0.6900f, 0.0000f, 1.0000f, 0.2500f, "keyNotation", 2.0 },
     { ModuleType::recorder,                0.6900f, 0.2500f, 1.0000f, 0.6800f, "recorderDisplay", 0.0 },
     { ModuleType::vuMeter,                 0.6900f, 0.6800f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
@@ -1324,9 +1324,9 @@ static const PresetTile kPresetTranscriberStudio[] =
 // 32) Beat & Pitch Lab（1400×780）：扒谱 + 极光雷达律动实验室
 static const PresetTile kPresetBeatPitchLab[] =
 {
-    themed ({ ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.5500f, 0.6800f, "itemRoll", 1.0, "itemTuner", 1.0 }),
+    { ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.5500f, 0.6800f, "itemRoll", 1.0, "itemTuner", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.6800f, 0.5500f, 1.0000f, "fillStyle", 4.0 },
-    themed ({ ModuleType::visualStage,     0.5500f, 0.0000f, 1.0000f, 0.6800f }),
+    { ModuleType::visualStage,     0.5500f, 0.0000f, 1.0000f, 0.6800f },
     { ModuleType::tempoKey,                0.5500f, 0.6800f, 0.7800f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::vuMeter,                 0.7800f, 0.6800f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 }
 };
@@ -1334,9 +1334,9 @@ static const PresetTile kPresetBeatPitchLab[] =
 // 33) Stream: Polar & Pitch（1280×300）：直播挂件条（极光雷达 + 扒谱 + 频谱 + VU）
 static const PresetTile kPresetStreamPolarPitch[] =
 {
-    themed ({ ModuleType::visualStage,     0.0000f, 0.0000f, 0.2100f, 1.0000f }),
+    { ModuleType::visualStage,     0.0000f, 0.0000f, 0.2100f, 1.0000f },
     { ModuleType::harmonicRoll,            0.2100f, 0.0000f, 0.6100f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
-    themed ({ ModuleType::spectrum,        0.6100f, 0.0000f, 0.8400f, 1.0000f, "fillStyle", 1.0 }),
+    { ModuleType::spectrum,        0.6100f, 0.0000f, 0.8400f, 1.0000f, "fillStyle", 1.0 },
     { ModuleType::vuMeter,                 0.8400f, 0.0000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0 }
 };
 
@@ -1345,10 +1345,10 @@ static const PresetTile kPresetPolarRadarStage[] =
 {
     { ModuleType::visualStage,             0.0000f, 0.0000f, 0.1900f, 0.3800f, "polar_mode", 1.0 },
     { ModuleType::visualStage,             0.0000f, 0.3800f, 0.1900f, 0.7600f, "polar_mode", 2.0 },
-    themed ({ ModuleType::visualStage,     0.1900f, 0.0000f, 0.8100f, 0.7600f }),
+    { ModuleType::visualStage,     0.1900f, 0.0000f, 0.8100f, 0.7600f },
     { ModuleType::visualStage,             0.8100f, 0.0000f, 1.0000f, 0.3800f, "polar_mode", 5.0, "polar_folds", 1.0 },
     { ModuleType::visualStage,             0.8100f, 0.3800f, 1.0000f, 0.7600f, "polar_mode", 6.0, "polar_bars", 2.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.7600f, 0.1800f, 1.0000f, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.7600f, 0.1800f, 1.0000f, "channels", 1.0 },
     { ModuleType::harmonicRoll,            0.1800f, 0.7600f, 0.4900f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
     { ModuleType::spectrum,                0.4900f, 0.7600f, 0.7600f, 1.0000f, "fillStyle", 3.0 },
     { ModuleType::waveform,                0.7600f, 0.7600f, 1.0000f, 1.0000f, "colorSource", 1.0 }
@@ -1357,12 +1357,12 @@ static const PresetTile kPresetPolarRadarStage[] =
 // 35) Full: Transcriber & Polar（全屏）：扒谱、双极光雷达和横向分析区
 static const PresetTile kPresetFullTranscriberPolar[] =
 {
-    themed ({ ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.4200f, 0.5100f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 }),
-    themed ({ ModuleType::visualStage,     0.4200f, 0.0000f, 0.7000f, 0.5100f }),
+    { ModuleType::harmonicRoll,    0.0000f, 0.0000f, 0.4200f, 0.5100f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::visualStage,     0.4200f, 0.0000f, 0.7000f, 0.5100f },
     { ModuleType::visualStage,             0.7000f, 0.0000f, 1.0000f, 0.5100f, "polar_mode", 7.0, "polar_folds", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.5100f, 0.3400f, 0.7200f, "fillStyle", 3.0, "peakHold", 1.0 },
     { ModuleType::wovenScope,              0.3400f, 0.5100f, 0.6800f, 0.7200f, "stylePreset", 2.0, "colorMap", 0.0 },
-    themed ({ ModuleType::spectrogram,     0.6800f, 0.5100f, 1.0000f, 0.7200f, "shaper", 2.0 }),
+    { ModuleType::spectrogram,     0.6800f, 0.5100f, 1.0000f, 0.7200f, "shaper", 2.0 },
     { ModuleType::tempoKey,                0.0000f, 0.7200f, 0.1600f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::recorder,                0.1600f, 0.7200f, 0.3300f, 1.0000f, "recorderDisplay", 1.0 },
     { ModuleType::vuMeter,                 0.3300f, 0.7200f, 0.4900f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
@@ -1382,22 +1382,22 @@ static const PresetTile kPresetOrganicMusicDesk[] =
 {
     { ModuleType::liquidChrome,            0.0000f, 0.0000f, 0.3700f, 0.6800f, "lcShape", 3.0, "lcMaterial", 5.0, "lcPetals", 6.0, "lcDrops", 1.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.6800f, 0.3700f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 },
-    themed ({ ModuleType::harmonicRoll,    0.3700f, 0.0000f, 0.7500f, 0.4900f, "itemWheel", 1.0, "itemTuner", 0.0 }),
+    { ModuleType::harmonicRoll,    0.3700f, 0.0000f, 0.7500f, 0.4900f, "itemWheel", 1.0, "itemTuner", 0.0 },
     { ModuleType::wovenScope,              0.3700f, 0.4900f, 0.7500f, 0.7300f, "stylePreset", 1.0 },
     { ModuleType::waveform,                0.3700f, 0.7300f, 0.7500f, 1.0000f, "colorSource", 0.0 },
     { ModuleType::visualStage,             0.7500f, 0.0000f, 1.0000f, 0.4500f, "polar_mode", 4.0, "polar_mirror", 2.0 },
-    themed ({ ModuleType::spectrum,        0.7500f, 0.4500f, 1.0000f, 0.7300f }),
+    { ModuleType::spectrum,        0.7500f, 0.4500f, 1.0000f, 0.7300f },
     { ModuleType::stereoSpeakers,          0.7500f, 0.7300f, 1.0000f, 1.0000f, "speakerModel", 1.0 }
 };
 
 // 42) Cyber Radio Cockpit (1440x820, inspired by WS 3852817930)
 static const PresetTile kPresetCyberRadioCockpit[] =
 {
-    themed ({ ModuleType::stereoSpeakers,  0.0000f, 0.0000f, 0.2400f, 0.4100f }),
+    { ModuleType::stereoSpeakers,  0.0000f, 0.0000f, 0.2400f, 0.4100f },
     { ModuleType::systemMonitor,           0.0000f, 0.4100f, 0.2400f, 0.6800f, "style", 2.0 },
     { ModuleType::tempoKey,                0.0000f, 0.6800f, 0.2400f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::trackCard,               0.2400f, 0.0000f, 0.7600f, 0.2300f, "style", 3.0, "coverStyle", 2.0 },
-    themed ({ ModuleType::visualStage,     0.2400f, 0.2300f, 0.7600f, 0.7700f }),
+    { ModuleType::visualStage,     0.2400f, 0.2300f, 0.7600f, 0.7700f },
     { ModuleType::spectrum,                0.2400f, 0.7700f, 0.7600f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::spectrogram3d,           0.7600f, 0.0000f, 1.0000f, 0.4100f, "renderStyle", 3.0, "cameraPreset", 5.0, "showLabels", 0.0 },
     { ModuleType::spectrogram,             0.7600f, 0.4100f, 1.0000f, 0.6800f, "shaper", 2.0, "contourMode", 5.0 },
@@ -1408,10 +1408,10 @@ static const PresetTile kPresetCyberRadioCockpit[] =
 static const PresetTile kPresetWinampRetroDeck[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2800f, 0.3000f, "style", 3.0, "coverStyle", 2.0 },
-    themed ({ ModuleType::winampPlayer,    0.0000f, 0.3000f, 0.2800f, 1.0000f }),
+    { ModuleType::winampPlayer,    0.0000f, 0.3000f, 0.2800f, 1.0000f },
     { ModuleType::spectrum,                0.2800f, 0.0000f, 0.7000f, 0.3800f, "fillStyle", 5.0, "peakHold", 1.0, "barBands", 1.0 },
     { ModuleType::stereoSpeakers,          0.2800f, 0.3800f, 0.7000f, 1.0000f, "speakerModel", 3.0, "speakerDriver", 4.0 },
-    themed ({ ModuleType::visualStage,     0.7000f, 0.0000f, 1.0000f, 0.6000f }),
+    { ModuleType::visualStage,     0.7000f, 0.0000f, 1.0000f, 0.6000f },
     { ModuleType::vuMeter,                 0.7000f, 0.6000f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
 };
 
@@ -1423,7 +1423,7 @@ static const PresetTile kPresetDawAbletonClassic[] =
     { ModuleType::oscilloscope,            0.4900f, 0.0000f, 0.6700f, 0.5000f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::spectrogram,             0.6700f, 0.0000f, 0.8600f, 0.5000f, "shaper", 1.0 },
     { ModuleType::loudness,                0.8600f, 0.0000f, 1.0000f, 0.5000f, "style", 1.0 },
-    themed ({ ModuleType::wovenScope,      0.0000f, 0.5000f, 0.2300f, 1.0000f, "stylePreset", 4.0 }),
+    { ModuleType::wovenScope,      0.0000f, 0.5000f, 0.2300f, 1.0000f, "stylePreset", 4.0 },
     { ModuleType::stereoMap,               0.2300f, 0.5000f, 0.4200f, 1.0000f, "style", 1.0, "mode", 0.0 },
     { ModuleType::phase,                   0.4200f, 0.5000f, 0.5500f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::vuMeter,                 0.5500f, 0.5000f, 0.7100f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 },
@@ -1438,14 +1438,14 @@ static const PresetTile kPresetDawFlStudioStrip[] =
     { ModuleType::spectrum,                0.1500f, 0.0000f, 0.3800f, 1.0000f, "fillStyle", 0.0, "peakHold", 1.0 },
     { ModuleType::oscilloscope,            0.3800f, 0.0000f, 0.5500f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::waveform,                0.5500f, 0.0000f, 0.7700f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
-    themed ({ ModuleType::stereoField,     0.7700f, 0.0000f, 0.8800f, 1.0000f }),
+    { ModuleType::stereoField,     0.7700f, 0.0000f, 0.8800f, 1.0000f },
     { ModuleType::loudness,                0.8800f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
 // 46) Liquid Chrome Mastering (1440x820, inspired by WS 3852818084)
 static const PresetTile kPresetLiquidChromeMastering[] =
 {
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.3700f, 0.7700f, "lcMaterial", 0.0, "lcDrops", 3.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.3700f, 0.7700f, "lcMaterial", 0.0, "lcDrops", 3.0 },
     { ModuleType::spectrum,                0.3700f, 0.0000f, 0.6600f, 0.4100f, "fillStyle", 0.0, "channel", 1.0, "fftMode", 4.0, "peakHold", 1.0 },
     { ModuleType::phase,                   0.3700f, 0.4100f, 0.6600f, 0.7700f, "gonioStyle", 1.0 },
     { ModuleType::dynamics,                0.6600f, 0.0000f, 0.8400f, 0.4100f, "style", 1.0 },
@@ -1458,10 +1458,10 @@ static const PresetTile kPresetLiquidChromeMastering[] =
 static const PresetTile kPresetCybergothVisualWall[] =
 {
     { ModuleType::visualStage,             0.0000f, 0.0000f, 0.2100f, 0.4100f, "polar_mode", 2.0, "polar_color", 3.0 },
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.4100f, 0.2100f, 0.7700f, "lcMaterial", 3.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.4100f, 0.2100f, 0.7700f, "lcMaterial", 3.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.7700f, 0.2100f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 2.0 },
     { ModuleType::milkdrop,                0.2100f, 0.0000f, 0.7900f, 0.7700f },
-    themed ({ ModuleType::wovenScope,      0.2100f, 0.7700f, 0.7900f, 1.0000f }),
+    { ModuleType::wovenScope,      0.2100f, 0.7700f, 0.7900f, 1.0000f },
     { ModuleType::visualStage,             0.7900f, 0.0000f, 1.0000f, 0.4100f, "polar_mode", 5.0, "polar_folds", 2.0 },
     { ModuleType::spectrogram,             0.7900f, 0.4100f, 1.0000f, 0.7700f, "shaper", 2.0, "contourMode", 5.0 },
     { ModuleType::spectrum,                0.7900f, 0.7700f, 1.0000f, 1.0000f, "fillStyle", 4.0 }
@@ -1470,20 +1470,20 @@ static const PresetTile kPresetCybergothVisualWall[] =
 // 48) CRT Phosphor Terminal (1440x820, inspired by WS 3852817990)
 static const PresetTile kPresetCrtPhosphorTerminal[] =
 {
-    themed ({ ModuleType::systemMonitor,   0.0000f, 0.0000f, 0.2600f, 0.4400f, "style", 1.0 }),
+    { ModuleType::systemMonitor,   0.0000f, 0.0000f, 0.2600f, 0.4400f, "style", 1.0 },
     { ModuleType::utility,                 0.0000f, 0.4400f, 0.2600f, 0.6500f, "tool", 5.0, "clkStyle", 0.0, "clkSeconds", 1.0 },
     { ModuleType::oscilloscope,            0.0000f, 0.6500f, 0.2600f, 1.0000f, "displayMode", 1.0, "bandColour", 1.0 },
     { ModuleType::visualStage,             0.2600f, 0.0000f, 0.7400f, 0.5600f, "polar_mode", 1.0 },
     { ModuleType::wovenScope,              0.2600f, 0.5600f, 0.7400f, 0.7800f, "stylePreset", 4.0 },
     { ModuleType::spectrum,                0.2600f, 0.7800f, 0.7400f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
-    themed ({ ModuleType::spectrogram,     0.7400f, 0.0000f, 1.0000f, 0.6500f, "shaper", 2.0 }),
+    { ModuleType::spectrogram,     0.7400f, 0.0000f, 1.0000f, 0.6500f, "shaper", 2.0 },
     { ModuleType::stereoField,             0.7400f, 0.6500f, 1.0000f, 1.0000f, "dotShape", 0.0 }
 };
 
 // 49) DAW Screen-Rec Studio (1280x720: TrackCard + Spectrum over Oscilloscope + VisualStage + Loudness)
 static const PresetTile kPresetDawScreenRecStudio[] =
 {
-    themed ({ ModuleType::trackCard,       0.0000f, 0.0000f, 0.3200f, 0.3700f, "coverStyle", 3.0 }),
+    { ModuleType::trackCard,       0.0000f, 0.0000f, 0.3200f, 0.3700f, "coverStyle", 3.0 },
     { ModuleType::visualStage,             0.0000f, 0.3700f, 0.3200f, 1.0000f, "polar_mode", 0.0 },
     { ModuleType::spectrum,                0.3200f, 0.0000f, 0.8300f, 0.5500f, "fillStyle", 0.0, "channel", 2.0 },
     { ModuleType::oscilloscope,            0.3200f, 0.5500f, 0.8300f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
@@ -1497,9 +1497,9 @@ static const PresetTile kPresetFullRetroOsCommandDeck[] =
     { ModuleType::vuMeter,                 0.1900f, 0.0000f, 0.3600f, 0.2300f, "meterType", 1.0, "barDialStyle", 1.0, "channels", 1.0 },
     { ModuleType::spectrum,                0.3600f, 0.0000f, 0.6500f, 0.2300f, "fillStyle", 5.0, "channel", 2.0, "peakHold", 1.0 },
     { ModuleType::wovenScope,              0.6500f, 0.0000f, 0.8500f, 0.2300f, "stylePreset", 2.0, "colorMap", 0.0 },
-    themed ({ ModuleType::utility,         0.8500f, 0.0000f, 1.0000f, 0.2300f, "tool", 5.0, "clkStyle", 0.0 }),
+    { ModuleType::utility,         0.8500f, 0.0000f, 1.0000f, 0.2300f, "tool", 5.0, "clkStyle", 0.0 },
     { ModuleType::milkdrop,                0.0000f, 0.2300f, 0.3300f, 0.7100f },
-    themed ({ ModuleType::spectrogram,     0.3300f, 0.2300f, 0.5600f, 0.4700f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.3300f, 0.2300f, 0.5600f, 0.4700f, "shaper", 1.0 },
     { ModuleType::oscilloscope,            0.5600f, 0.2300f, 0.7300f, 0.4700f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::phase,                   0.7300f, 0.2300f, 0.8600f, 0.4700f, "gonioStyle", 1.0 },
     { ModuleType::stereoField,             0.8600f, 0.2300f, 1.0000f, 0.4700f, "dotShape", 1.0 },
@@ -1517,7 +1517,7 @@ static const PresetTile kPresetFullRetroOsCommandDeck[] =
 // 51) Side: Focused Transcriber (Side Stick 360xH, inspired by WS 3852334990)
 static const PresetTile kSideFocusedTranscriber[] =
 {
-    themed ({ ModuleType::tempoKey,        0.0000f, 0.0000f, 1.0000f, 0.1900f }),
+    { ModuleType::tempoKey,        0.0000f, 0.0000f, 1.0000f, 0.1900f },
     { ModuleType::harmonicRoll,            0.0000f, 0.1900f, 1.0000f, 1.0000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 0.0 }
 };
 
@@ -1530,7 +1530,7 @@ static const PresetTile kPresetLofiStudyDesk[] =
 {
     { ModuleType::utility,                 0.0000f, 0.0000f, 0.3000f, 0.6000f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::utility,                 0.0000f, 0.6000f, 0.3000f, 1.0000f, "tool", 3.0 },
-    themed ({ ModuleType::winampPlayer,    0.3000f, 0.0000f, 0.6100f, 0.7300f }),
+    { ModuleType::winampPlayer,    0.3000f, 0.0000f, 0.6100f, 0.7300f },
     { ModuleType::spectrum,                0.3000f, 0.7300f, 0.6100f, 1.0000f, "fillStyle", 1.0 },
     { ModuleType::utility,                 0.6100f, 0.0000f, 1.0000f, 0.6400f, "tool", 6.0 },
     { ModuleType::stereoSpeakers,          0.6100f, 0.6400f, 1.0000f, 1.0000f, "speakerModel", 1.0, "speakerDriver", 2.0 }
@@ -1541,7 +1541,7 @@ static const PresetTile kPresetMinimalAnalogClock[] =
 {
     { ModuleType::utility,                 0.0000f, 0.0000f, 0.5800f, 1.0000f, "tool", 5.0, "clkStyle", 1.0, "clkSeconds", 1.0, "clkDate", 0.0 },
     { ModuleType::vuMeter,                 0.5800f, 0.0000f, 1.0000f, 0.6200f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
-    themed ({ ModuleType::spectrum,        0.5800f, 0.6200f, 1.0000f, 1.0000f })
+    { ModuleType::spectrum,        0.5800f, 0.6200f, 1.0000f, 1.0000f }
 };
 
 // 54) Hi-Fi Stereo Rack (1040x760)
@@ -1550,7 +1550,7 @@ static const PresetTile kPresetHiFiRackStack[] =
     { ModuleType::winampPlayer,            0.0000f, 0.0000f, 0.3400f, 0.6500f },
     { ModuleType::vuMeter,                 0.0000f, 0.6500f, 0.3400f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 1.0 },
     { ModuleType::stereoSpeakers,          0.3400f, 0.0000f, 1.0000f, 0.5700f, "speakerModel", 1.0, "speakerDriver", 2.0 },
-    themed ({ ModuleType::spectrum,        0.3400f, 0.5700f, 1.0000f, 0.8100f, "barBands", 1.0 }),
+    { ModuleType::spectrum,        0.3400f, 0.5700f, 1.0000f, 0.8100f, "barBands", 1.0 },
     { ModuleType::waveform,                0.3400f, 0.8100f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }
 };
 
@@ -1560,9 +1560,9 @@ static const PresetTile kPresetCoffeeShopRadio[] =
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2900f, 0.3200f, "style", 5.0, "coverStyle", 4.0 },
     { ModuleType::winampPlayer,            0.0000f, 0.3200f, 0.2900f, 1.0000f },
     { ModuleType::stereoSpeakers,          0.2900f, 0.0000f, 0.6900f, 0.5500f, "speakerModel", 7.0, "speakerDriver", 2.0 },
-    themed ({ ModuleType::waveform,        0.2900f, 0.5500f, 0.6900f, 0.7400f, "colorSource", 1.0 }),
+    { ModuleType::waveform,        0.2900f, 0.5500f, 0.6900f, 0.7400f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.2900f, 0.7400f, 0.6900f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 },
-    themed ({ ModuleType::utility,         0.6900f, 0.0000f, 1.0000f, 0.4300f, "tool", 5.0, "clkStyle", 1.0 }),
+    { ModuleType::utility,         0.6900f, 0.0000f, 1.0000f, 0.4300f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::utility,                 0.6900f, 0.4300f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
 
@@ -1572,7 +1572,7 @@ static const PresetTile kPresetMidnightCoderDesk[] =
     { ModuleType::systemMonitor,           0.0000f, 0.0000f, 0.3300f, 0.6900f, "style", 2.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.6900f, 0.3300f, 1.0000f, "meterType", 1.0, "barDialStyle", 4.0, "channels", 1.0 },
     { ModuleType::utility,                 0.3300f, 0.0000f, 0.7300f, 0.6500f, "tool", 6.0 },
-    themed ({ ModuleType::spectrum,        0.3300f, 0.6500f, 0.7300f, 1.0000f }),
+    { ModuleType::spectrum,        0.3300f, 0.6500f, 0.7300f, 1.0000f },
     { ModuleType::utility,                 0.7300f, 0.0000f, 1.0000f, 0.2700f, "tool", 5.0, "clkStyle", 0.0, "clkSeconds", 1.0 },
     { ModuleType::utility,                 0.7300f, 0.2700f, 1.0000f, 0.5700f, "tool", 3.0 },
     { ModuleType::liquidChrome,            0.7300f, 0.5700f, 1.0000f, 1.0000f, "lcShape", 5.0, "lcMaterial", 2.0, "lcDrops", 2.0 }
@@ -1583,7 +1583,7 @@ static const PresetTile kPresetDualVuShowcase[] =
 {
     { ModuleType::vuMeter,                 0.0000f, 0.0000f, 0.5000f, 0.7500f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 2.0 },
     { ModuleType::vuMeter,                 0.5000f, 0.0000f, 1.0000f, 0.7500f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 3.0 },
-    themed ({ ModuleType::waveform,        0.0000f, 0.7500f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 })
+    { ModuleType::waveform,        0.0000f, 0.7500f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }
 };
 
 // 58) Cassette Tape Deck (1080x560)
@@ -1592,7 +1592,7 @@ static const PresetTile kPresetCassetteTapePlayer[] =
     { ModuleType::winampPlayer,            0.0000f, 0.0000f, 0.2900f, 0.7900f },
     { ModuleType::vuMeter,                 0.0000f, 0.7900f, 0.2900f, 1.0000f, "meterType", 1.0, "barDialStyle", 1.0, "channels", 1.0 },
     { ModuleType::trackCard,               0.2900f, 0.0000f, 1.0000f, 0.7000f, "style", 4.0, "showCoverSlot", 1.0, "coverStyle", 5.0 },
-    themed ({ ModuleType::waveform,        0.2900f, 0.7000f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 })
+    { ModuleType::waveform,        0.2900f, 0.7000f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }
 };
 
 // 59) Ultra-Slim Mini Meter (880x190)
@@ -1600,7 +1600,7 @@ static const PresetTile kPresetUltraSlimMiniMeter[] =
 {
     { ModuleType::spectrum,                0.0000f, 0.0000f, 0.3400f, 1.0000f, "fillStyle", 5.0, "barBands", 0.0 },
     { ModuleType::oscilloscope,            0.3400f, 0.0000f, 0.5700f, 1.0000f, "displayMode", 0.0 },
-    themed ({ ModuleType::vuMeter,         0.5700f, 0.0000f, 0.8100f, 1.0000f, "meterType", 1.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.5700f, 0.0000f, 0.8100f, 1.0000f, "meterType", 1.0, "channels", 1.0 },
     { ModuleType::loudness,                0.8100f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
 
@@ -1608,7 +1608,7 @@ static const PresetTile kPresetUltraSlimMiniMeter[] =
 static const PresetTile kPresetSystemTelemetryHud[] =
 {
     { ModuleType::systemMonitor,           0.0000f, 0.0000f, 0.5500f, 0.7200f, "style", 0.0 },
-    themed ({ ModuleType::systemMonitor,   0.5500f, 0.0000f, 1.0000f, 0.7200f, "style", 2.0 }),
+    { ModuleType::systemMonitor,   0.5500f, 0.0000f, 1.0000f, 0.7200f, "style", 2.0 },
     { ModuleType::utility,                 0.0000f, 0.7200f, 0.2500f, 1.0000f, "tool", 5.0, "clkStyle", 0.0 },
     { ModuleType::spectrum,                0.2500f, 0.7200f, 0.7400f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::utility,                 0.7400f, 0.7200f, 1.0000f, 1.0000f, "tool", 2.0 }
@@ -1617,7 +1617,7 @@ static const PresetTile kPresetSystemTelemetryHud[] =
 // 61) Square Desktop Widget (640x640)
 static const PresetTile kPresetSquareDesktopWidget[] =
 {
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.5400f, 0.6000f, "lcMaterial", 1.0, "lcDrops", 2.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.0000f, 0.5400f, 0.6000f, "lcMaterial", 1.0, "lcDrops", 2.0 },
     { ModuleType::utility,                 0.5400f, 0.0000f, 1.0000f, 0.6000f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.6000f, 0.5600f, 1.0000f, "fillStyle", 3.0 },
     { ModuleType::vuMeter,                 0.5600f, 0.6000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 }
@@ -1628,7 +1628,7 @@ static const PresetTile kPresetSubBassInspector[] =
 {
     { ModuleType::spectrum,                0.0000f, 0.0000f, 0.5600f, 0.5800f, "fillStyle", 0.0, "fftMode", 5.0, "curve", 2.0, "peakHold", 1.0 },
     { ModuleType::stereoMap,               0.0000f, 0.5800f, 0.5600f, 1.0000f, "style", 1.0, "mode", 1.0 },
-    themed ({ ModuleType::stereoSpeakers,  0.5600f, 0.0000f, 0.8300f, 0.4100f, "speakerModel", 5.0, "speakerGain", 1.5 }),
+    { ModuleType::stereoSpeakers,  0.5600f, 0.0000f, 0.8300f, 0.4100f, "speakerModel", 5.0, "speakerGain", 1.5 },
     { ModuleType::oscilloscope,            0.5600f, 0.4100f, 0.8300f, 0.7200f, "displayMode", 0.0, "waveSyncMode", 1.0 },
     { ModuleType::phase,                   0.5600f, 0.7200f, 0.8300f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::loudness,                0.8300f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
@@ -1638,7 +1638,7 @@ static const PresetTile kPresetSubBassInspector[] =
 static const PresetTile kPresetStereoWidthClinic[] =
 {
     { ModuleType::stereoField,             0.0000f, 0.0000f, 0.3600f, 0.6600f, "dotShape", 0.0, "bandColour", 1.0 },
-    themed ({ ModuleType::stereoSpeakers,  0.0000f, 0.6600f, 0.3600f, 1.0000f, "speakerLayout", 1.0 }),
+    { ModuleType::stereoSpeakers,  0.0000f, 0.6600f, 0.3600f, 1.0000f, "speakerLayout", 1.0 },
     { ModuleType::oscilloscope,            0.3600f, 0.0000f, 0.5900f, 0.5400f, "displayMode", 1.0 },
     { ModuleType::phase,                   0.5900f, 0.0000f, 0.8300f, 0.5400f, "gonioStyle", 1.0, "bandColour", 1.0 },
     { ModuleType::stereoMap,               0.3600f, 0.5400f, 0.8300f, 1.0000f, "style", 1.0, "mode", 0.0, "peakHold", 1.0 },
@@ -1650,7 +1650,7 @@ static const PresetTile kPresetTransientPunchLab[] =
 {
     { ModuleType::waveform,                0.0000f, 0.0000f, 0.8200f, 0.4400f, "colorSource", 1.0, "dual", 1.0, "showRms", 1.0 },
     { ModuleType::oscilloscope,            0.0000f, 0.4400f, 0.4300f, 0.7600f, "displayMode", 0.0, "waveChannel", 2.0 },
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.7600f, 0.4300f, 1.0000f, "meterType", 1.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.7600f, 0.4300f, 1.0000f, "meterType", 1.0, "channels", 1.0 },
     { ModuleType::dynamics,                0.4300f, 0.4400f, 0.8200f, 1.0000f, "style", 1.0 },
     { ModuleType::loudness,                0.8200f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
@@ -1662,7 +1662,7 @@ static const PresetTile kPresetEdmClubMaster[] =
     { ModuleType::stereoSpeakers,          0.0000f, 0.5200f, 0.3000f, 1.0000f, "speakerModel", 5.0, "speakerDriver", 5.0 },
     { ModuleType::stereoMap,               0.3000f, 0.5200f, 0.6300f, 1.0000f, "style", 1.0, "mode", 1.0 },
     { ModuleType::dynamics,                0.6300f, 0.0000f, 0.8200f, 0.5300f, "style", 2.0 },
-    themed ({ ModuleType::tempoKey,        0.6300f, 0.5300f, 0.8200f, 1.0000f, "keyNotation", 2.0 }),
+    { ModuleType::tempoKey,        0.6300f, 0.5300f, 0.8200f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::loudness,                0.8200f, 0.0000f, 1.0000f, 0.6500f, "style", 1.0, "targetLufs", 4.0 },
     { ModuleType::phase,                   0.8200f, 0.6500f, 1.0000f, 1.0000f, "gonioStyle", 1.0 }
 };
@@ -1671,7 +1671,7 @@ static const PresetTile kPresetEdmClubMaster[] =
 static const PresetTile kPresetAcousticJazzSuite[] =
 {
     { ModuleType::vuMeter,                 0.0000f, 0.0000f, 0.4100f, 0.5200f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 },
-    themed ({ ModuleType::harmonicRoll,    0.4100f, 0.0000f, 1.0000f, 0.5200f, "itemTuner", 0.0, "itemWheel", 1.0 }),
+    { ModuleType::harmonicRoll,    0.4100f, 0.0000f, 1.0000f, 0.5200f, "itemTuner", 0.0, "itemWheel", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.5200f, 0.4100f, 1.0000f, "fillStyle", 1.0, "curve", 1.0 },
     { ModuleType::phase,                   0.4100f, 0.5200f, 0.6200f, 1.0000f, "gonioStyle", 0.0 },
     { ModuleType::dynamics,                0.6200f, 0.5200f, 0.8000f, 1.0000f, "style", 1.0 },
@@ -1681,7 +1681,7 @@ static const PresetTile kPresetAcousticJazzSuite[] =
 // 67) Film Scoring Console (1480x820)
 static const PresetTile kPresetFilmScoringConsole[] =
 {
-    themed ({ ModuleType::spectrogram3d,   0.0000f, 0.0000f, 0.6100f, 0.5300f, "renderStyle", 4.0, "cameraPreset", 5.0, "showLabels", 0.0 }),
+    { ModuleType::spectrogram3d,   0.0000f, 0.0000f, 0.6100f, 0.5300f, "renderStyle", 4.0, "cameraPreset", 5.0, "showLabels", 0.0 },
     { ModuleType::harmonicRoll,            0.0000f, 0.5300f, 0.6100f, 1.0000f, "itemRoll", 1.0, "itemTuner", 0.0 },
     { ModuleType::stereoField,             0.6100f, 0.0000f, 0.8200f, 0.4200f, "dotShape", 1.0 },
     { ModuleType::dynamics,                0.8200f, 0.0000f, 1.0000f, 0.4200f, "style", 1.0 },
@@ -1693,7 +1693,7 @@ static const PresetTile kPresetFilmScoringConsole[] =
 // 68) Podcast & Voice Chain (1280x660)
 static const PresetTile kPresetPodcastVoiceChain[] =
 {
-    themed ({ ModuleType::recorder,        0.0000f, 0.0000f, 0.2600f, 0.6900f }),
+    { ModuleType::recorder,        0.0000f, 0.0000f, 0.2600f, 0.6900f },
     { ModuleType::utility,                 0.0000f, 0.6900f, 0.2600f, 1.0000f, "tool", 2.0 },
     { ModuleType::waveform,                0.2600f, 0.0000f, 0.8200f, 0.3500f, "colorSource", 1.0, "showRms", 1.0 },
     { ModuleType::spectrum,                0.2600f, 0.3500f, 0.8200f, 0.7300f, "fillStyle", 0.0, "peakHold", 1.0 },
@@ -1707,7 +1707,7 @@ static const PresetTile kPresetGuitarBassTunerRig[] =
     { ModuleType::harmonicRoll,            0.0000f, 0.0000f, 0.7000f, 0.5900f, "itemWheel", 0.0, "itemTuner", 1.0, "polyMode", 1.0, "fftWindow", 3.0 },
     { ModuleType::oscilloscope,            0.0000f, 0.5900f, 0.3500f, 1.0000f, "displayMode", 0.0, "waveSyncMode", 1.0 },
     { ModuleType::spectrum,                0.3500f, 0.5900f, 0.7000f, 1.0000f, "fillStyle", 1.0, "fftMode", 4.0 },
-    themed ({ ModuleType::tempoKey,        0.7000f, 0.0000f, 1.0000f, 0.3800f, "keyNotation", 2.0 }),
+    { ModuleType::tempoKey,        0.7000f, 0.0000f, 1.0000f, 0.3800f, "keyNotation", 2.0 },
     { ModuleType::recorder,                0.7000f, 0.3800f, 1.0000f, 1.0000f, "recorderDisplay", 0.0 }
 };
 
@@ -1717,7 +1717,7 @@ static const PresetTile kPresetSynthSoundDesign[] =
     { ModuleType::spectrogram3d,           0.0000f, 0.0000f, 0.5100f, 0.5700f, "renderStyle", 2.0, "cameraPreset", 5.0, "fftMode", 1.0, "heightScale", 1.3 },
     { ModuleType::spectrogram,             0.0000f, 0.5700f, 0.5100f, 1.0000f, "shaper", 1.0, "contourMode", 4.0 },
     { ModuleType::oscilloscope,            0.5100f, 0.0000f, 0.7600f, 0.5700f, "displayMode", 2.0 },
-    themed ({ ModuleType::liquidChrome,    0.7600f, 0.0000f, 1.0000f, 0.5700f, "lcShape", 1.0, "lcMaterial", 1.0 }),
+    { ModuleType::liquidChrome,    0.7600f, 0.0000f, 1.0000f, 0.5700f, "lcShape", 1.0, "lcMaterial", 1.0 },
     { ModuleType::wovenScope,              0.5100f, 0.5700f, 0.7800f, 1.0000f, "stylePreset", 2.0, "colorMap", 0.0 },
     { ModuleType::phase,                   0.7800f, 0.5700f, 1.0000f, 1.0000f, "gonioStyle", 1.0 }
 };
@@ -1729,7 +1729,7 @@ static const PresetTile kPresetDawLogicProStrip[] =
     { ModuleType::vuMeter,                 0.3000f, 0.0000f, 0.4900f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 1.0 },
     { ModuleType::phase,                   0.4900f, 0.0000f, 0.6200f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::dynamics,                0.6200f, 0.0000f, 0.7700f, 1.0000f, "style", 1.0 },
-    themed ({ ModuleType::tempoKey,        0.7700f, 0.0000f, 0.8900f, 1.0000f }),
+    { ModuleType::tempoKey,        0.7700f, 0.0000f, 0.8900f, 1.0000f },
     { ModuleType::loudness,                0.8900f, 0.0000f, 1.0000f, 1.0000f, "style", 0.0 }
 };
 
@@ -1738,7 +1738,7 @@ static const PresetTile kPresetVerticalLofiVinyl[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.4600f, "style", 2.0, "showCoverSlot", 1.0, "coverStyle", 1.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.4600f, 1.0000f, 0.6700f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 },
-    themed ({ ModuleType::spectrum,        0.0000f, 0.6700f, 1.0000f, 0.8400f }),
+    { ModuleType::spectrum,        0.0000f, 0.6700f, 1.0000f, 0.8400f },
     { ModuleType::waveform,                0.0000f, 0.8400f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
 
@@ -1747,7 +1747,7 @@ static const PresetTile kPresetVerticalDjBooth[] =
 {
     { ModuleType::tempoKey,                0.0000f, 0.0000f, 0.5200f, 0.1700f, "keyNotation", 2.0 },
     { ModuleType::vuMeter,                 0.5200f, 0.0000f, 1.0000f, 0.1700f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    themed ({ ModuleType::stereoSpeakers,  0.0000f, 0.1700f, 1.0000f, 0.5300f, "speakerModel", 5.0 }),
+    { ModuleType::stereoSpeakers,  0.0000f, 0.1700f, 1.0000f, 0.5300f, "speakerModel", 5.0 },
     { ModuleType::spectrum,                0.0000f, 0.5300f, 1.0000f, 0.7300f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.7300f, 1.0000f, 0.8800f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::loudness,                0.0000f, 0.8800f, 1.0000f, 1.0000f, "style", 1.0 }
@@ -1756,7 +1756,7 @@ static const PresetTile kPresetVerticalDjBooth[] =
 // 74) 9:16 Producer Breakdown (540x960, full-bleed)
 static const PresetTile kPresetVerticalProducerBreakdown[] =
 {
-    themed ({ ModuleType::trackCard,       0.0000f, 0.0000f, 1.0000f, 0.1500f, "coverStyle", 2.0 }),
+    { ModuleType::trackCard,       0.0000f, 0.0000f, 1.0000f, 0.1500f, "coverStyle", 2.0 },
     { ModuleType::harmonicRoll,            0.0000f, 0.1500f, 1.0000f, 0.5500f, "itemTuner", 0.0 },
     { ModuleType::spectrum,                0.0000f, 0.5500f, 1.0000f, 0.8000f, "fillStyle", 0.0, "channel", 2.0 },
     { ModuleType::oscilloscope,            0.0000f, 0.8000f, 0.5700f, 1.0000f, "displayMode", 0.0, "waveChannel", 2.0 },
@@ -1768,7 +1768,7 @@ static const PresetTile kPresetVerticalPolarKaleidoscope[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1200f, "style", 1.0, "coverStyle", 4.0 },
     { ModuleType::visualStage,             0.0000f, 0.1200f, 1.0000f, 0.6600f, "polar_mode", 7.0, "polar_folds", 2.0, "polar_bars", 3.0 },
-    themed ({ ModuleType::spectrogram,     0.0000f, 0.6600f, 1.0000f, 0.8400f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.0000f, 0.6600f, 1.0000f, 0.8400f, "shaper", 1.0 },
     { ModuleType::waveform,                0.0000f, 0.8400f, 1.0000f, 1.0000f, "colorSource", 1.0 }
 };
 
@@ -1776,7 +1776,7 @@ static const PresetTile kPresetVerticalPolarKaleidoscope[] =
 static const PresetTile kPresetVerticalWovenSynthMv[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1300f, "style", 1.0, "coverStyle", 3.0 },
-    themed ({ ModuleType::wovenScope,      0.0000f, 0.1300f, 1.0000f, 0.5500f }),
+    { ModuleType::wovenScope,      0.0000f, 0.1300f, 1.0000f, 0.5500f },
     { ModuleType::spectrogram3d,           0.0000f, 0.5500f, 1.0000f, 0.8000f, "renderStyle", 3.0, "cameraPreset", 5.0, "showLabels", 0.0 },
     { ModuleType::vuMeter,                 0.0000f, 0.8000f, 0.5000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 },
     { ModuleType::tempoKey,                0.5000f, 0.8000f, 1.0000f, 1.0000f, "keyNotation", 2.0 }
@@ -1787,7 +1787,7 @@ static const PresetTile kPresetVerticalWinampShorts[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1300f, "style", 1.0, "coverStyle", 2.0 },
     { ModuleType::milkdrop,                0.0000f, 0.1300f, 1.0000f, 0.5700f },
-    themed ({ ModuleType::winampPlayer,    0.0000f, 0.5700f, 0.5700f, 1.0000f }),
+    { ModuleType::winampPlayer,    0.0000f, 0.5700f, 0.5700f, 1.0000f },
     { ModuleType::spectrum,                0.5700f, 0.5700f, 1.0000f, 0.7800f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::stereoSpeakers,          0.5700f, 0.7800f, 1.0000f, 1.0000f, "speakerModel", 3.0 }
 };
@@ -1796,17 +1796,17 @@ static const PresetTile kPresetVerticalWinampShorts[] =
 static const PresetTile kPresetYoutubeTypeBeatMv[] =
 {
     { ModuleType::milkdrop,                0.0000f, 0.0000f, 0.6900f, 0.8100f },
-    themed ({ ModuleType::waveform,        0.0000f, 0.8100f, 0.6900f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }),
+    { ModuleType::waveform,        0.0000f, 0.8100f, 0.6900f, 1.0000f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::trackCard,               0.6900f, 0.0000f, 1.0000f, 0.4800f, "style", 2.0, "coverStyle", 4.0 },
     { ModuleType::vuMeter,                 0.6900f, 0.4800f, 1.0000f, 0.7400f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
-    themed ({ ModuleType::spectrum,        0.6900f, 0.7400f, 1.0000f, 1.0000f })
+    { ModuleType::spectrum,        0.6900f, 0.7400f, 1.0000f, 1.0000f }
 };
 
 // 79) SoundCloud Banner Stage (1280x420)
 static const PresetTile kPresetSoundcloudBannerStage[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.3200f, 1.0000f, "style", 5.0, "coverStyle", 1.0 },
-    themed ({ ModuleType::wovenScope,      0.3200f, 0.0000f, 0.7300f, 1.0000f }),
+    { ModuleType::wovenScope,      0.3200f, 0.0000f, 0.7300f, 1.0000f },
     { ModuleType::liquidChrome,            0.7300f, 0.0000f, 1.0000f, 1.0000f, "lcShape", 2.0, "lcMaterial", 1.0, "lcDrops", 2.0 }
 };
 
@@ -1815,14 +1815,14 @@ static const PresetTile kPresetSquareAlbumCoverMv[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.5000f, 0.5500f, "style", 2.0, "showCoverSlot", 1.0, "coverStyle", 4.0, "fontScale", 145.0 },
     { ModuleType::liquidChrome,            0.5000f, 0.0000f, 1.0000f, 0.5500f, "lcShape", 2.0, "lcMaterial", 1.0, "lcDrops", 2.0 },
-    themed ({ ModuleType::spectrum,        0.0000f, 0.5500f, 1.0000f, 0.8100f }),
+    { ModuleType::spectrum,        0.0000f, 0.5500f, 1.0000f, 0.8100f },
     { ModuleType::waveform,                0.0000f, 0.8100f, 1.0000f, 1.0000f, "colorSource", 1.0, "dual", 1.0 }
 };
 
 // 81) VTuber Corner HUD (720x320)
 static const PresetTile kPresetVtuberCornerHud[] =
 {
-    themed ({ ModuleType::visualStage,     0.0000f, 0.0000f, 0.3000f, 1.0000f }),
+    { ModuleType::visualStage,     0.0000f, 0.0000f, 0.3000f, 1.0000f },
     { ModuleType::spectrum,                0.3000f, 0.0000f, 0.6800f, 1.0000f, "fillStyle", 3.0 },
     { ModuleType::tempoKey,                0.6800f, 0.0000f, 1.0000f, 1.0000f, "keyNotation", 2.0 }
 };
@@ -1832,7 +1832,7 @@ static const PresetTile kPresetTwitchBottomRibbon[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2600f, 1.0000f, "style", 1.0, "coverStyle", 2.0 },
     { ModuleType::liquidChrome,            0.2600f, 0.0000f, 0.4000f, 1.0000f, "lcShape", 1.0, "lcDrops", 0.0 },
-    themed ({ ModuleType::spectrum,        0.4000f, 0.0000f, 0.6600f, 1.0000f }),
+    { ModuleType::spectrum,        0.4000f, 0.0000f, 0.6600f, 1.0000f },
     { ModuleType::waveform,                0.6600f, 0.0000f, 0.8600f, 1.0000f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.8600f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 1.0 }
 };
@@ -1840,17 +1840,17 @@ static const PresetTile kPresetTwitchBottomRibbon[] =
 // 83) MilkDrop & Winamp Theater (1360x760)
 static const PresetTile kPresetMilkdropDualDeck[] =
 {
-    themed ({ ModuleType::milkdrop,        0.0000f, 0.0000f, 0.7300f, 0.8000f }),
+    { ModuleType::milkdrop,        0.0000f, 0.0000f, 0.7300f, 0.8000f },
     { ModuleType::spectrum,                0.0000f, 0.8000f, 0.7300f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::trackCard,               0.7300f, 0.0000f, 1.0000f, 0.1700f, "style", 1.0, "coverStyle", 2.0 },
-    themed ({ ModuleType::winampPlayer,    0.7300f, 0.1700f, 1.0000f, 0.8200f }),
+    { ModuleType::winampPlayer,    0.7300f, 0.1700f, 1.0000f, 0.8200f },
     { ModuleType::vuMeter,                 0.7300f, 0.8200f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 3.0 }
 };
 
 // 84) 3D Spectral Art Gallery (1360x760: 4 contrasting Auto-Orbit 3D Spectrogram sculptures + Woven Scope)
 static const PresetTile kPresetSpectral3dGallery[] =
 {
-    themed ({ ModuleType::spectrogram3d,   0.0000f, 0.0000f, 0.5500f, 0.8000f, "cameraPreset", 5.0, "showLabels", 0.0 }),
+    { ModuleType::spectrogram3d,   0.0000f, 0.0000f, 0.5500f, 0.8000f, "cameraPreset", 5.0, "showLabels", 0.0 },
     { ModuleType::spectrogram3d,           0.5500f, 0.0000f, 1.0000f, 0.4000f, "renderStyle", 4.0, "cameraPreset", 5.0, "silkFlow", 80.0, "showLabels", 0.0 },
     { ModuleType::spectrogram3d,           0.5500f, 0.4000f, 0.7750f, 0.8000f, "renderStyle", 2.0, "cameraPreset", 5.0, "heightScale", 1.25, "showLabels", 0.0 },
     { ModuleType::spectrogram3d,           0.7750f, 0.4000f, 1.0000f, 0.8000f, "renderStyle", 5.0, "cameraPreset", 5.0, "heightScale", 1.2, "showLabels", 0.0 },
@@ -1860,7 +1860,7 @@ static const PresetTile kPresetSpectral3dGallery[] =
 // 85) Woven Oscilloscope Stage (1280x720)
 static const PresetTile kPresetWovenNeonStage[] =
 {
-    themed ({ ModuleType::wovenScope,      0.0000f, 0.0000f, 0.7100f, 0.7100f }),
+    { ModuleType::wovenScope,      0.0000f, 0.0000f, 0.7100f, 0.7100f },
     { ModuleType::spectrum,                0.0000f, 0.7100f, 0.7100f, 1.0000f, "fillStyle", 3.0 },
     { ModuleType::oscilloscope,            0.7100f, 0.0000f, 1.0000f, 0.5000f, "displayMode", 2.0, "gradientColour", 1.0 },
     { ModuleType::liquidChrome,            0.7100f, 0.5000f, 1.0000f, 1.0000f, "lcShape", 2.0, "lcMaterial", 1.0, "lcDrops", 2.0 }
@@ -1869,11 +1869,11 @@ static const PresetTile kPresetWovenNeonStage[] =
 // 86) Beatmaker Live Stream (1360x760)
 static const PresetTile kPresetBeatmakerLiveStream[] =
 {
-    themed ({ ModuleType::trackCard,       0.0000f, 0.0000f, 0.2800f, 0.2900f, "coverStyle", 2.0 }),
+    { ModuleType::trackCard,       0.0000f, 0.0000f, 0.2800f, 0.2900f, "coverStyle", 2.0 },
     { ModuleType::recorder,                0.0000f, 0.2900f, 0.2800f, 0.7200f, "recorderDisplay", 3.0 },
     { ModuleType::tempoKey,                0.0000f, 0.7200f, 0.2800f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::harmonicRoll,            0.2800f, 0.0000f, 0.8300f, 0.5900f, "itemRoll", 1.0, "itemTuner", 1.0 },
-    themed ({ ModuleType::visualStage,     0.2800f, 0.5900f, 0.5100f, 1.0000f }),
+    { ModuleType::visualStage,     0.2800f, 0.5900f, 0.5100f, 1.0000f },
     { ModuleType::spectrum,                0.5100f, 0.5900f, 0.8300f, 1.0000f, "fillStyle", 5.0, "barBands", 1.0 },
     { ModuleType::loudness,                0.8300f, 0.0000f, 1.0000f, 1.0000f, "style", 1.0 }
 };
@@ -1882,7 +1882,7 @@ static const PresetTile kPresetBeatmakerLiveStream[] =
 static const PresetTile kPresetMinimalMilkdropBar[] =
 {
     { ModuleType::milkdrop,                0.0000f, 0.0000f, 1.0000f, 0.8300f },
-    themed ({ ModuleType::trackCard,       0.0000f, 0.8300f, 1.0000f, 1.0000f, "coverStyle", 2.0 })
+    { ModuleType::trackCard,       0.0000f, 0.8300f, 1.0000f, 1.0000f, "coverStyle", 2.0 }
 };
 
 // 88) Full: MilkDrop Cinema (Full Screen)
@@ -1891,7 +1891,7 @@ static const PresetTile kPresetFullMilkdropCinema[] =
     { ModuleType::milkdrop,                0.0000f, 0.0000f, 1.0000f, 0.8200f },
     { ModuleType::trackCard,               0.0000f, 0.8200f, 0.3100f, 1.0000f, "style", 1.0, "coverStyle", 2.0 },
     { ModuleType::spectrum,                0.3100f, 0.8200f, 0.6800f, 1.0000f, "fillStyle", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.6800f, 0.8200f, 0.8500f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 3.0 }),
+    { ModuleType::vuMeter,         0.6800f, 0.8200f, 0.8500f, 1.0000f, "meterType", 1.0, "channels", 1.0, "barDialStyle", 3.0 },
     { ModuleType::tempoKey,                0.8500f, 0.8200f, 1.0000f, 1.0000f, "keyNotation", 2.0 }
 };
 
@@ -1904,7 +1904,7 @@ static const PresetTile kPresetFullMasteringLab[] =
     { ModuleType::stereoMap,               0.0000f, 0.6400f, 0.2300f, 1.0000f, "style", 1.0, "mode", 1.0 },
     { ModuleType::oscilloscope,            0.2300f, 0.6400f, 0.4000f, 1.0000f, "displayMode", 1.0 },
     { ModuleType::phase,                   0.4000f, 0.6400f, 0.5800f, 1.0000f, "gonioStyle", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.5800f, 0.6400f, 0.8100f, 1.0000f, "meterType", 0.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.5800f, 0.6400f, 0.8100f, 1.0000f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::loudness,                0.8100f, 0.0000f, 1.0000f, 0.6400f, "style", 1.0, "targetLufs", 3.0 },
     { ModuleType::dynamics,                0.8100f, 0.6400f, 1.0000f, 1.0000f, "style", 1.0 }
 };
@@ -1912,10 +1912,10 @@ static const PresetTile kPresetFullMasteringLab[] =
 // 90) Full: Beatmaker Command Wall (Full Screen)
 static const PresetTile kPresetFullBeatmakerWall[] =
 {
-    themed ({ ModuleType::trackCard,       0.0000f, 0.0000f, 0.2400f, 0.2900f, "coverStyle", 2.0 }),
+    { ModuleType::trackCard,       0.0000f, 0.0000f, 0.2400f, 0.2900f, "coverStyle", 2.0 },
     { ModuleType::recorder,                0.0000f, 0.2900f, 0.2400f, 0.6800f, "recorderDisplay", 2.0 },
     { ModuleType::utility,                 0.0000f, 0.6800f, 0.2400f, 1.0000f, "tool", 6.0 },
-    themed ({ ModuleType::liquidChrome,    0.2400f, 0.0000f, 0.7900f, 0.4400f, "lcMaterial", 1.0, "lcDrops", 4.0 }),
+    { ModuleType::liquidChrome,    0.2400f, 0.0000f, 0.7900f, 0.4400f, "lcMaterial", 1.0, "lcDrops", 4.0 },
     { ModuleType::harmonicRoll,            0.2400f, 0.4400f, 0.7900f, 0.7800f, "itemTuner", 0.0, "itemRoll", 1.0 },
     { ModuleType::wovenScope,              0.2400f, 0.7800f, 0.7900f, 1.0000f, "stylePreset", 2.0, "colorMap", 0.0 },
     { ModuleType::spectrum,                0.7900f, 0.0000f, 1.0000f, 0.3200f, "fillStyle", 3.0 },
@@ -1927,9 +1927,9 @@ static const PresetTile kPresetFullBeatmakerWall[] =
 static const PresetTile kPresetFullDualVisualStage[] =
 {
     { ModuleType::milkdrop,                0.0000f, 0.0000f, 0.5100f, 0.8000f },
-    themed ({ ModuleType::liquidChrome,    0.5100f, 0.0000f, 1.0000f, 0.8000f, "lcMaterial", 1.0 }),
+    { ModuleType::liquidChrome,    0.5100f, 0.0000f, 1.0000f, 0.8000f, "lcMaterial", 1.0 },
     { ModuleType::trackCard,               0.0000f, 0.8000f, 0.2500f, 1.0000f, "style", 1.0, "coverStyle", 2.0 },
-    themed ({ ModuleType::spectrum,        0.2500f, 0.8000f, 0.5800f, 1.0000f }),
+    { ModuleType::spectrum,        0.2500f, 0.8000f, 0.5800f, 1.0000f },
     { ModuleType::waveform,                0.5800f, 0.8000f, 0.8200f, 1.0000f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.8200f, 0.8000f, 1.0000f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 2.0 }
 };
@@ -1944,7 +1944,7 @@ static const PresetTile kPresetFullBroadcastControl[] =
     { ModuleType::phase,                   0.4500f, 0.3900f, 0.6000f, 0.7200f, "gonioStyle", 1.0 },
     { ModuleType::stereoMap,               0.6000f, 0.3900f, 0.7800f, 0.7200f, "style", 1.0, "mode", 1.0 },
     { ModuleType::utility,                 0.2000f, 0.7200f, 0.4300f, 1.0000f, "tool", 5.0, "clkStyle", 0.0, "clkSeconds", 1.0 },
-    themed ({ ModuleType::systemMonitor,   0.4300f, 0.7200f, 0.7800f, 1.0000f, "style", 1.0 }),
+    { ModuleType::systemMonitor,   0.4300f, 0.7200f, 0.7800f, 1.0000f, "style", 1.0 },
     { ModuleType::utility,                 0.7800f, 0.0000f, 1.0000f, 0.3000f, "tool", 2.0 },
     { ModuleType::recorder,                0.7800f, 0.3000f, 1.0000f, 0.6900f, "recorderDisplay", 1.0 },
     { ModuleType::utility,                 0.7800f, 0.6900f, 1.0000f, 1.0000f, "tool", 3.0 }
@@ -1954,11 +1954,11 @@ static const PresetTile kPresetFullBroadcastControl[] =
 static const PresetTile kPresetFullSoundDesignerWall[] =
 {
     { ModuleType::spectrogram3d,           0.0000f, 0.0000f, 0.4300f, 0.5700f, "renderStyle", 4.0, "cameraPreset", 5.0, "silkFlow", 65.0 },
-    themed ({ ModuleType::wovenScope,      0.4300f, 0.0000f, 0.7300f, 0.5700f }),
+    { ModuleType::wovenScope,      0.4300f, 0.0000f, 0.7300f, 0.5700f },
     { ModuleType::spectrogram,             0.7300f, 0.0000f, 1.0000f, 0.5700f, "shaper", 2.0, "contourMode", 6.0 },
     { ModuleType::harmonicRoll,            0.0000f, 0.5700f, 0.3100f, 1.0000f, "itemWheel", 1.0, "itemTuner", 0.0 },
     { ModuleType::oscilloscope,            0.3100f, 0.5700f, 0.5000f, 1.0000f, "displayMode", 2.0 },
-    themed ({ ModuleType::liquidChrome,    0.5000f, 0.5700f, 0.7100f, 1.0000f, "lcShape", 1.0, "lcMaterial", 2.0 }),
+    { ModuleType::liquidChrome,    0.5000f, 0.5700f, 0.7100f, 1.0000f, "lcShape", 1.0, "lcMaterial", 2.0 },
     { ModuleType::spectrum,                0.7100f, 0.5700f, 1.0000f, 1.0000f, "fillStyle", 1.0, "curve", 2.0 }
 };
 
@@ -1968,8 +1968,8 @@ static const PresetTile kPresetFullLofiRadioLounge[] =
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2500f, 0.4100f, "style", 2.0, "coverStyle", 1.0 },
     { ModuleType::stereoSpeakers,          0.0000f, 0.4100f, 0.2500f, 0.7300f, "speakerModel", 1.0, "speakerDriver", 2.0 },
     { ModuleType::utility,                 0.0000f, 0.7300f, 0.2500f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
-    themed ({ ModuleType::visualStage,     0.2500f, 0.0000f, 0.7500f, 0.6700f }),
-    themed ({ ModuleType::waveform,        0.2500f, 0.6700f, 0.7500f, 0.8200f, "colorSource", 1.0 }),
+    { ModuleType::visualStage,     0.2500f, 0.0000f, 0.7500f, 0.6700f },
+    { ModuleType::waveform,        0.2500f, 0.6700f, 0.7500f, 0.8200f, "colorSource", 1.0 },
     { ModuleType::spectrum,                0.2500f, 0.8200f, 0.7500f, 1.0000f, "fillStyle", 1.0 },
     { ModuleType::utility,                 0.7500f, 0.0000f, 1.0000f, 0.6500f, "tool", 6.0 },
     { ModuleType::vuMeter,                 0.7500f, 0.6500f, 1.0000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 3.0, "channels", 1.0 }
@@ -1980,23 +1980,23 @@ static const PresetTile kPresetFullLofiRadioLounge[] =
 static const PresetTile kPresetFullModuleTestBench[] =
 {
     { ModuleType::spectrum,                0.0000f, 0.0000f, 0.2000f, 0.2300f, "fillStyle", 0.0, "channel", 2.0 },
-    themed ({ ModuleType::spectrogram,     0.2000f, 0.0000f, 0.3900f, 0.2300f, "shaper", 1.0 }),
+    { ModuleType::spectrogram,     0.2000f, 0.0000f, 0.3900f, 0.2300f, "shaper", 1.0 },
     { ModuleType::spectrogram3d,           0.3900f, 0.0000f, 0.5600f, 0.2300f, "renderStyle", 3.0, "cameraPreset", 5.0 },
     { ModuleType::waveform,                0.5600f, 0.0000f, 0.7400f, 0.2300f, "colorSource", 1.0, "dual", 1.0 },
     { ModuleType::loudness,                0.7400f, 0.0000f, 0.8700f, 0.2300f, "style", 0.0 },
-    themed ({ ModuleType::dynamics,        0.8700f, 0.0000f, 1.0000f, 0.2300f, "style", 1.0 }),
+    { ModuleType::dynamics,        0.8700f, 0.0000f, 1.0000f, 0.2300f, "style", 1.0 },
     { ModuleType::oscilloscope,            0.0000f, 0.2300f, 0.1500f, 0.4600f, "displayMode", 0.0, "waveChannel", 2.0 },
     { ModuleType::oscilloscope,            0.1500f, 0.2300f, 0.3000f, 0.4600f, "displayMode", 1.0 },
     { ModuleType::oscilloscope,            0.3000f, 0.2300f, 0.4500f, 0.4600f, "displayMode", 2.0 },
-    themed ({ ModuleType::wovenScope,      0.4500f, 0.2300f, 0.6500f, 0.4600f }),
+    { ModuleType::wovenScope,      0.4500f, 0.2300f, 0.6500f, 0.4600f },
     { ModuleType::stereoMap,               0.6500f, 0.2300f, 0.8300f, 0.4600f, "style", 1.0, "mode", 0.0 },
     { ModuleType::stereoField,             0.8300f, 0.2300f, 1.0000f, 0.4600f, "dotShape", 1.0 },
     { ModuleType::milkdrop,                0.0000f, 0.4600f, 0.1900f, 0.7100f },
-    themed ({ ModuleType::visualStage,     0.1900f, 0.4600f, 0.3200f, 0.7100f }),
+    { ModuleType::visualStage,     0.1900f, 0.4600f, 0.3200f, 0.7100f },
     { ModuleType::harmonicRoll,            0.3200f, 0.4600f, 0.5300f, 0.7100f, "itemTuner", 1.0, "itemWheel", 0.0 },
-    themed ({ ModuleType::liquidChrome,    0.5300f, 0.4600f, 0.6500f, 0.7100f }),
+    { ModuleType::liquidChrome,    0.5300f, 0.4600f, 0.6500f, 0.7100f },
     { ModuleType::stereoSpeakers,          0.6500f, 0.4600f, 0.7800f, 0.7100f, "speakerModel", 2.0 },
-    themed ({ ModuleType::phase,           0.7800f, 0.4600f, 0.8900f, 0.7100f, "gonioStyle", 1.0 }),
+    { ModuleType::phase,           0.7800f, 0.4600f, 0.8900f, 0.7100f, "gonioStyle", 1.0 },
     { ModuleType::vuMeter,                 0.8900f, 0.4600f, 1.0000f, 0.7100f, "meterType", 0.0, "channels", 1.0 },
     { ModuleType::winampPlayer,            0.0000f, 0.7100f, 0.1200f, 1.0000f },
     { ModuleType::trackCard,               0.1200f, 0.7100f, 0.3600f, 1.0000f, "style", 3.0, "coverStyle", 2.0 },
@@ -2011,7 +2011,7 @@ static const PresetTile kStripBeatmaker[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2300f, 1.0000f, "style", 1.0, "coverStyle", 2.0 },
     { ModuleType::spectrum,                0.2300f, 0.0000f, 0.4300f, 1.0000f, "fillStyle", 5.0 },
-    themed ({ ModuleType::wovenScope,      0.4300f, 0.0000f, 0.6200f, 1.0000f }),
+    { ModuleType::wovenScope,      0.4300f, 0.0000f, 0.6200f, 1.0000f },
     { ModuleType::tempoKey,                0.6200f, 0.0000f, 0.7600f, 1.0000f, "keyNotation", 2.0 },
     { ModuleType::recorder,                0.7600f, 0.0000f, 0.8900f, 1.0000f, "recorderDisplay", 1.0 },
     { ModuleType::vuMeter,                 0.8900f, 0.0000f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0 }
@@ -2020,7 +2020,7 @@ static const PresetTile kStripBeatmaker[] =
 // 96) Bar: Mastering (0x250)
 static const PresetTile kStripMastering[] =
 {
-    themed ({ ModuleType::vuMeter,         0.0000f, 0.0000f, 0.1500f, 1.0000f, "meterType", 1.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.0000f, 0.0000f, 0.1500f, 1.0000f, "meterType", 1.0, "channels", 1.0 },
     { ModuleType::spectrum,                0.1500f, 0.0000f, 0.4300f, 1.0000f, "fillStyle", 0.0, "peakHold", 1.0, "fftMode", 4.0 },
     { ModuleType::phase,                   0.4300f, 0.0000f, 0.5500f, 1.0000f, "gonioStyle", 1.0 },
     { ModuleType::stereoMap,               0.5500f, 0.0000f, 0.7400f, 1.0000f, "style", 1.0, "mode", 1.0 },
@@ -2034,7 +2034,7 @@ static const PresetTile kStripRadio[] =
     { ModuleType::trackCard,               0.0000f, 0.0000f, 0.2600f, 1.0000f, "style", 1.0, "coverStyle", 1.0 },
     { ModuleType::utility,                 0.2600f, 0.0000f, 0.3700f, 1.0000f, "tool", 5.0, "clkStyle", 1.0 },
     { ModuleType::stereoSpeakers,          0.3700f, 0.0000f, 0.5500f, 1.0000f, "speakerModel", 1.0 },
-    themed ({ ModuleType::waveform,        0.5500f, 0.0000f, 0.7600f, 1.0000f, "colorSource", 1.0 }),
+    { ModuleType::waveform,        0.5500f, 0.0000f, 0.7600f, 1.0000f, "colorSource", 1.0 },
     { ModuleType::vuMeter,                 0.7600f, 0.0000f, 0.8800f, 1.0000f, "meterType", 0.0, "channels", 1.0, "needleDialStyle", 3.0 },
     { ModuleType::utility,                 0.8800f, 0.0000f, 1.0000f, 1.0000f, "tool", 6.0 }
 };
@@ -2044,7 +2044,7 @@ static const PresetTile kSideBeatmaker[] =
 {
     { ModuleType::trackCard,               0.0000f, 0.0000f, 1.0000f, 0.1600f, "style", 1.0, "coverStyle", 2.0 },
     { ModuleType::tempoKey,                0.0000f, 0.1600f, 0.5300f, 0.3800f, "keyNotation", 2.0 },
-    themed ({ ModuleType::vuMeter,         0.5300f, 0.1600f, 1.0000f, 0.3800f, "meterType", 1.0, "channels", 1.0 }),
+    { ModuleType::vuMeter,         0.5300f, 0.1600f, 1.0000f, 0.3800f, "meterType", 1.0, "channels", 1.0 },
     { ModuleType::recorder,                0.0000f, 0.3800f, 1.0000f, 0.6500f, "recorderDisplay", 1.0 },
     { ModuleType::spectrum,                0.0000f, 0.6500f, 1.0000f, 0.8300f, "fillStyle", 5.0 },
     { ModuleType::wovenScope,              0.0000f, 0.8300f, 1.0000f, 1.0000f, "stylePreset", 2.0, "colorMap", 0.0 }
@@ -2058,15 +2058,15 @@ static const PresetTile kSideMastering[] =
     { ModuleType::spectrum,                0.0000f, 0.3100f, 1.0000f, 0.5600f, "fillStyle", 0.0, "peakHold", 1.0, "fftMode", 4.0 },
     { ModuleType::stereoMap,               0.0000f, 0.5600f, 1.0000f, 0.7700f, "style", 1.0, "mode", 1.0 },
     { ModuleType::phase,                   0.0000f, 0.7700f, 0.5000f, 1.0000f, "gonioStyle", 1.0 },
-    themed ({ ModuleType::vuMeter,         0.5000f, 0.7700f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0 })
+    { ModuleType::vuMeter,         0.5000f, 0.7700f, 1.0000f, 1.0000f, "meterType", 1.0, "channels", 1.0 }
 };
 
 // 100) Side: Visuals (360x0)
 static const PresetTile kSideVisuals[] =
 {
-    themed ({ ModuleType::liquidChrome,    0.0000f, 0.0000f, 1.0000f, 0.3700f, "lcMaterial", 1.0 }),
+    { ModuleType::liquidChrome,    0.0000f, 0.0000f, 1.0000f, 0.3700f, "lcMaterial", 1.0 },
     { ModuleType::visualStage,             0.0000f, 0.3700f, 1.0000f, 0.6300f, "polar_mode", 5.0 },
-    themed ({ ModuleType::wovenScope,      0.0000f, 0.6300f, 1.0000f, 0.8200f }),
+    { ModuleType::wovenScope,      0.0000f, 0.6300f, 1.0000f, 0.8200f },
     { ModuleType::spectrum,                0.0000f, 0.8200f, 1.0000f, 1.0000f, "fillStyle", 3.0 }
 };
 
@@ -25016,7 +25016,7 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
                                PinkXP::ThemeLibrary::kMaxUserThemes);
             return false;
         }
-        outMsg = y2k::trf ("Saved palette '{0}' to My Themes!", name);
+        outMsg = y2k::trf ("Saved palette '{0}' to My Colors!", name);
         return true;
     };
 

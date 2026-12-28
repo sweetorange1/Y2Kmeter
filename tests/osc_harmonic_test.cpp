@@ -4,11 +4,15 @@
 #include "source/ui/HoldSlowMo.h"
 #include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinVariantMenu.h"
+#include "source/ui/modules/ExclusiveTraces.h"
 #include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/OscilloscopeModule.h"
 #include "source/ui/modules/RecorderModule.h"
 #include "source/ui/modules/SpectrumModule.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/palette/PalettePanel.h"
+#include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/toys/ToyKit.h"
 
 #include <cmath>
@@ -344,6 +348,51 @@ void testPianoSineSynthDsp()
     std::vector<float> relPoly ((size_t) (sr * 1.2), 0.0f);
     synth.renderAdd (relPoly.data(), nullptr, (int) relPoly.size(), sr);
     check (! synth.isAudible(), "allNotesOff silences all polyphonic voices");
+
+    // 5) 18 套主题限定钢琴音色：每套均为有限幅值、准确基频(440 Hz)、与纯正弦有明显音色差异、松开静音
+    std::vector<float> refSine ((size_t) (sr * 0.25), 0.0f);
+    synth.reset();
+    synth.noteOn (69, 1.0f, -1);
+    synth.renderAdd (refSine.data(), nullptr, (int) refSine.size(), sr);
+
+    int distinctFromSine = 0;
+    bool allTimbresValid = true;
+    for (int timbre = 0; timbre < y2k::audio::PianoSineSynth::kNumExclusiveTimbres; ++timbre)
+    {
+        synth.reset();
+        synth.noteOn (69, 1.0f, timbre);
+        std::vector<float> tL ((size_t) (sr * 0.25), 0.0f);
+        std::vector<float> tR ((size_t) (sr * 0.25), 0.0f);
+        synth.renderAdd (tL.data(), tR.data(), (int) tL.size(), sr);
+
+        float tPeak = 0.0f;
+        double diffEnergy = 0.0;
+        bool finiteOk = true;
+        for (size_t i = 0; i < tL.size(); ++i)
+        {
+            if (! std::isfinite (tL[i]) || ! std::isfinite (tR[i])) { finiteOk = false; break; }
+            tPeak = std::max (tPeak, std::max (std::abs (tL[i]), std::abs (tR[i])));
+            const double d = (double) tL[i] - (double) refSine[i];
+            diffEnergy += d * d;
+        }
+        const double fEst = estimateDominantFreqHz (tL, sr, 425.0, 455.0);
+        synth.noteOff (69);
+        std::vector<float> rel ((size_t) (sr * 1.6), 0.0f);
+        synth.renderAdd (rel.data(), nullptr, (int) rel.size(), sr);
+        const bool silentAfter = ! synth.isAudible() && std::abs (rel.back()) < 1e-4f;
+        const bool ok = finiteOk && tPeak > 0.08f && tPeak <= 0.66f
+                     && std::abs (fEst - 440.0) < 3.0 && silentAfter;
+        if (diffEnergy > 0.5)
+            ++distinctFromSine;
+        if (! ok)
+        {
+            std::printf ("  [FAIL timbre=%d] finite=%d peak=%.3f freq=%.2f silent=%d\n",
+                         timbre, (int) finiteOk, tPeak, fEst, (int) silentAfter);
+            allTimbresValid = false;
+        }
+    }
+    check (allTimbresValid && distinctFromSine == y2k::audio::PianoSineSynth::kNumExclusiveTimbres,
+           "all 18 theme-exclusive piano timbres are finite, pitch-accurate, distinct from pure sine, and clickless");
 }
 
 void testHarmonicRollPianoAndToybox()
@@ -598,11 +647,353 @@ void testUniversalInteractTabAndPersistence()
     check (! recRestored.isToyInteractionEnabled() && recRestored.isToyEmojiBurstEnabled(),
            "Recorder restores persisted interaction toggles");
 }
+
+void saveTestPng (const juce::Image& img, const juce::File& file)
+{
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    if (auto os = file.createOutputStream())
+    {
+        juce::PNGImageFormat fmt;
+        fmt.writeImageToStream (img, *os);
+    }
+}
+
+void testV390Stage2Adjustments (const juce::File& renderDir)
+{
+    std::printf ("[v3.9.0 Stage 2 Adjustments: Piano Timbres / Osc Straight / SwatchBar / My Colors Fonts]\n");
+
+    // Isolate ThemeLibrary storage to temp file so we never touch user data
+    const auto tempLibFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2kmeter_osc_harmonic_test_library.xml");
+    tempLibFile.deleteFile();
+    auto& lib = PinkXP::ThemeLibrary::instance();
+    lib.setLibraryFile (tempLibFile);
+    lib.ensureLoadedFromLibraryFile();
+
+    // ---- 1) HarmonicRoll Theme Exclusive switches piano timbre per theme ----
+    {
+        AnalyserHub hub;
+        hub.prepare (48000.0, 512);
+        hub.setStandalonePreviewMode (false);
+        HarmonicRollModule mod (hub);
+        mod.setBounds (0, 0, 620, 320);
+
+        auto renderKey = [&] ()
+        {
+            hub.getPianoSineSynthForTest().reset();
+            mod.releasePianoKey();
+            mod.pressPianoKey (69);
+            juce::AudioBuffer<float> b (2, 8000);
+            b.clear();
+            hub.renderPianoPreviewAdd (b, 48000.0);
+            mod.releasePianoKey();
+            std::vector<float> out (8000);
+            for (int i = 0; i < 8000; ++i) out[(size_t) i] = b.getSample (0, i);
+            return out;
+        };
+
+        auto l2diff = [] (const std::vector<float>& a, const std::vector<float>& b)
+        {
+            double s = 0.0;
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                const double d = (double) a[i] - (double) b[i];
+                s += d * d;
+            }
+            return s;
+        };
+
+        mod.setThemeExclusive (false);
+        const auto plainSine = renderKey();
+
+        mod.setThemeExclusive (true);
+        PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+        const auto pixelTone = renderKey();
+        PinkXP::applySkinVariant (PinkXP::SkinId::chrome, 1);
+        const auto mercuryTone = renderKey();
+        PinkXP::applySkinVariant (PinkXP::SkinId::blueberryMD, 0);
+        const auto blueberryTone = renderKey();
+        PinkXP::applySkinVariant (PinkXP::SkinId::purikura, 0);
+        const auto purikuraTone = renderKey();
+
+        check (l2diff (plainSine, pixelTone) > 0.5, "HarmonicRoll Theme Exclusive Pixel Classic differs from pure sine");
+        check (l2diff (plainSine, mercuryTone) > 0.5, "HarmonicRoll Theme Exclusive Liquid Mercury differs from pure sine");
+        check (l2diff (plainSine, blueberryTone) > 0.5, "HarmonicRoll Theme Exclusive Blueberry MD differs from pure sine");
+        check (l2diff (pixelTone, purikuraTone) > 0.5, "HarmonicRoll Theme Exclusive switches timbre across visual themes");
+
+        mod.setThemeExclusive (false);
+        const auto backToPlain = renderKey();
+        check (l2diff (plainSine, backToPlain) < 1e-6, "HarmonicRoll restores exact pure sine when leaving Theme Exclusive");
+    }
+
+    // ---- 2) Oscilloscope Theme Exclusive: Liquid Mercury / Blueberry MD / Mirror Silver draw 2 straight horizontal rails ----
+    {
+        struct OscCase { PinkXP::SkinId skin; int variant; const char* name; };
+        const OscCase cases[] {
+            { PinkXP::SkinId::chrome, 1, "Liquid Mercury" },
+            { PinkXP::SkinId::blueberryMD, 0, "Blueberry MD" },
+            { PinkXP::SkinId::chrome, 0, "Mirror Silver" }
+        };
+
+        std::vector<float> zeroL (512, 0.0f), zeroR (512, 0.0f);
+        const juce::Rectangle<float> box (0.0f, 0.0f, 380.0f, 160.0f);
+        for (const auto& c : cases)
+        {
+            PinkXP::applySkinVariant (c.skin, c.variant);
+            PinkXP::applyMatchingSkinPalette();
+            std::vector<float> vertsL, vertsR;
+            y2k::exclusive::osc (vertsL, box, zeroL, zeroR, 0.0, 511.0, PinkXP::sel, PinkXP::accent2, 0, 1.0f, 1.8f);
+            y2k::exclusive::osc (vertsR, box, zeroL, zeroR, 0.0, 511.0, PinkXP::sel, PinkXP::accent2, 1, 1.0f, 1.8f);
+            check (! vertsL.empty() && ! vertsR.empty(), "exclusive::osc generates vertices for horizontal rail");
+
+            auto ySpan = [] (const std::vector<float>& v)
+            {
+                float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+                for (size_t i = 0; i + 5 < v.size(); i += 6)
+                {
+                    minX = std::min (minX, v[i]);
+                    maxX = std::max (maxX, v[i]);
+                    minY = std::min (minY, v[i + 1]);
+                    maxY = std::max (maxY, v[i + 1]);
+                }
+                return std::pair<float, float> (maxX - minX, maxY - minY);
+            };
+            const auto spanL = ySpan (vertsL);
+            const auto spanR = ySpan (vertsR);
+            // Straight horizontal trace on zero signal: spans >85% of box width, Y-span < 25px (circular arc would span ~110px in Y!)
+            check (spanL.first > box.getWidth() * 0.85f && spanL.second < 25.0f
+                   && spanR.first > box.getWidth() * 0.85f && spanR.second < 25.0f,
+                   "Liquid Mercury / Blueberry MD / Mirror Silver exclusive osc traces are straight horizontal lines, not circles");
+        }
+
+        if (renderDir != juce::File {})
+        {
+            std::vector<float> waveL (512), waveR (512);
+            for (int i = 0; i < 512; ++i)
+            {
+                const float t = (float) i / 512.0f;
+                waveL[(size_t) i] = 0.65f * std::sin (t * 6.283185f * 3.0f) + 0.22f * std::sin (t * 6.283185f * 7.0f);
+                waveR[(size_t) i] = 0.60f * std::cos (t * 6.283185f * 4.0f) + 0.25f * std::sin (t * 6.283185f * 9.0f);
+            }
+            juce::Image sheet (juce::Image::ARGB, 3 * 400 + 40, 220, true, juce::SoftwareImageType {});
+            juce::Graphics g (sheet);
+            g.fillAll (juce::Colour (0xff121318));
+            for (int idx = 0; idx < 3; ++idx)
+            {
+                PinkXP::applySkinVariant (cases[idx].skin, cases[idx].variant);
+                PinkXP::applyMatchingSkinPalette();
+                const juce::Rectangle<int> cell (10 + idx * 410, 32, 390, 174);
+                g.setColour (PinkXP::content);
+                g.fillRect (cell);
+                y2k::exclusive::cpu (g, cell, [&] (std::vector<float>& v)
+                {
+                    y2k::exclusive::osc (v, cell.reduced (4).toFloat(), waveL, waveR, 0.0, 511.0,
+                                         PinkXP::chartAnchor, PinkXP::accent2, 2, 1.0f, 1.8f);
+                });
+                g.setColour (juce::Colours::white);
+                g.setFont (14.0f);
+                g.drawText (cases[idx].name, cell.getX(), 6, cell.getWidth(), 22, juce::Justification::centredLeft);
+            }
+            saveTestPng (sheet, renderDir.getChildFile ("osc_exclusive_straight.png"));
+        }
+    }
+
+    // ---- 3) ThemeSwatchBar: tight spacing + up to 6 user saved colors + "..." overflow ----
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+        PinkXP::applyMatchingSkinPalette();
+        y2k::ui::skinMenu::setMatchColours (true);
+
+        ModuleWorkspace ws;
+        ws.setLookAndFeel (&getPinkXPLookAndFeel());
+        ws.setLayoutPresetUiVisible (true);
+        ws.setAudioSourceUiVisible (true);
+        ws.setWorkshopUiVisible (true);
+        ws.setSize (1200, 520);
+        ws.resized();
+        auto* bar = dynamic_cast<ThemeSwatchBar*> (ws.findChildWithID ("footer-palette"));
+        check (bar != nullptr, "footer-palette ThemeSwatchBar exists");
+
+        if (bar != nullptr)
+        {
+            // 0 user themes
+            const auto name0 = bar->getNameBoundsForTest();
+            const auto sw0 = bar->getSwatchBoundsForTest (0);
+            check (bar->getVisibleSwatchCountForTest() == 12
+                   && bar->getVisibleUserSwatchCountForTest() == 0
+                   && ! bar->isOverflowButtonVisibleForTest(),
+                   "ThemeSwatchBar with 0 saved colors shows 12 built-in, 0 user, no ellipsis");
+            check (! name0.isEmpty() && ! sw0.isEmpty() && (sw0.getX() - name0.getRight()) <= PinkXP::ui (8),
+                   "ThemeSwatchBar removes dead gap between leftmost Theme palette label and color swatches");
+
+            auto addSaved = [&] (int count)
+            {
+                while (lib.size() > 0) lib.removeTheme (0);
+                for (int i = 0; i < count; ++i)
+                {
+                    y2kpal::ThemeSpec s;
+                    s.hue = std::fmod (20.0f + (float) i * 38.0f, 360.0f);
+                    s.vibe = 1.35f;
+                    s.neon = 0.7f;
+                    s.brightness = (i % 2 == 0) ? y2kpal::Brightness::Dark : y2kpal::Brightness::Light;
+                    lib.saveTheme (juce::String::fromUTF8 ("自定配色 ") + juce::String (i + 1), s);
+                }
+                ws.resized();
+            };
+
+            addSaved (3);
+            check (bar->getVisibleUserSwatchCountForTest() == 3 && ! bar->isOverflowButtonVisibleForTest(),
+                   "ThemeSwatchBar shows all 3 saved user colors without ellipsis");
+
+            addSaved (6);
+            check (bar->getVisibleUserSwatchCountForTest() == 6 && ! bar->isOverflowButtonVisibleForTest(),
+                   "ThemeSwatchBar shows all 6 saved user colors without ellipsis");
+
+            addSaved (9);
+            check (bar->getVisibleUserSwatchCountForTest() == 6 && bar->isOverflowButtonVisibleForTest(),
+                   "ThemeSwatchBar caps visible user colors at first 6 and displays '...' overflow button for 9 saved colors");
+
+            // Clicking 2nd user swatch applies that exact custom color!
+            const auto u1 = bar->getUserSwatchBoundsForTest (1);
+            check (! u1.isEmpty(), "2nd user swatch has valid clickable bounds");
+            const auto clickPt = u1.getCentre().toFloat();
+            const auto ev = juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                              clickPt, juce::ModifierKeys::leftButtonModifier,
+                                              1.0f, 0.0f, 0.0f, 0.0f, 0.0f, bar, bar,
+                                              juce::Time::getCurrentTime(), clickPt,
+                                              juce::Time::getCurrentTime(), 1, false);
+            bar->mouseDown (ev);
+            check (PinkXP::isCustomThemeActive()
+                   && PinkXP::getCustomThemeName() == juce::String::fromUTF8 ("自定配色 2"),
+                   "Clicking a user color swatch on ThemeSwatchBar applies that saved color immediately");
+
+            if (renderDir != juce::File {})
+            {
+                juce::Image stripSheet (juce::Image::ARGB, 1200, 4 * 56 + 16, true, juce::SoftwareImageType {});
+                juce::Graphics g (stripSheet);
+                g.fillAll (juce::Colour (0xff14161e));
+                const int counts[4] = { 0, 3, 6, 9 };
+                for (int r = 0; r < 4; ++r)
+                {
+                    addSaved (counts[r]);
+                    if (r == 0 || r == 1)
+                    {
+                        y2k::ui::skinMenu::setMatchColours (true);
+                        PinkXP::applyMatchingSkinPalette();
+                    }
+                    else
+                    {
+                        y2k::ui::skinMenu::setMatchColours (false);
+                        lib.applyThemeAt (1);
+                    }
+                    ws.resized();
+                    const auto tb = ws.getToolbarArea();
+                    const auto snap = ws.createComponentSnapshot (tb);
+                    g.setColour (juce::Colours::white);
+                    g.setFont (12.0f);
+                    g.drawText ("Saved User Colors = " + juce::String (counts[r]),
+                                10, 6 + r * 56, 300, 16, juce::Justification::centredLeft);
+                    g.drawImageAt (snap, 0, 22 + r * 56);
+                }
+                saveTestPng (stripSheet, renderDir.getChildFile ("theme_swatch_bar_states.png"));
+            }
+        }
+        ws.setLookAndFeel (nullptr);
+    }
+
+    // ---- 4) PalettePanel: "我的颜色" renamed + special theme font check ----
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        while (lib.size() > 0) lib.removeTheme (0);
+        {
+            y2kpal::ThemeSpec s1; s1.hue = 328.0f; s1.vibe = 1.4f; s1.neon = 0.8f; s1.brightness = y2kpal::Brightness::Dark;
+            lib.saveTheme (juce::String::fromUTF8 ("赛博霓虹粉"), s1);
+            y2kpal::ThemeSpec s2; s2.hue = 210.0f; s2.vibe = 1.2f; s2.neon = 0.5f; s2.brightness = y2kpal::Brightness::Light;
+            lib.saveTheme ("My Palette 1", s2);
+            y2kpal::ThemeSpec s3; s3.hue = 152.0f; s3.vibe = 1.3f; s3.neon = 0.7f; s3.brightness = y2kpal::Brightness::Dark;
+            lib.saveTheme (juce::String::fromUTF8 ("海豚蓝莓 ✦"), s3);
+        }
+
+        const auto myColorsLabel = y2k::tr (juce::String::fromUTF8 ("My Colors \xE2\x96\xB8"));
+        check (myColorsLabel == juce::String::fromUTF8 ("我的颜色 ▸"),
+               "zh-CN translates 'My Colors ▸' to '我的颜色 ▸'");
+
+        struct FontSkinCase { PinkXP::SkinId skin; int variant; const char* expectedFace; const char* title; };
+        const FontSkinCase fontCases[] {
+            { PinkXP::SkinId::purikura,    0, "Y2KMeterRound",     "Purikura (Round)" },
+            { PinkXP::SkinId::neon,        0, "Y2KMeterTech",      "Neon Cyber (Tech)" },
+            { PinkXP::SkinId::blueberryMD, 0, "Y2KMeterCondensed", "Blueberry MD (Condensed)" },
+            { PinkXP::SkinId::flipPhone,   0, "",                  "Flip Phone (Pixel)" }
+        };
+
+        juce::Image palSheet;
+        if (renderDir != juce::File {})
+            palSheet = juce::Image (juce::Image::ARGB, 2 * 680 + 20, 2 * 490 + 20, true, juce::SoftwareImageType {});
+
+        for (int idx = 0; idx < 4; ++idx)
+        {
+            PinkXP::applySkinVariant (fontCases[idx].skin, fontCases[idx].variant);
+            PinkXP::applyMatchingSkinPalette();
+            if (fontCases[idx].expectedFace[0] != '\0')
+            {
+                const auto f = PinkXP::SymbolGlyphs::buttonFont (myColorsLabel, 12.0f, juce::Font::bold);
+                check (f.getTypefacePtr() != nullptr
+                       && f.getTypefacePtr()->getName().contains (fontCases[idx].expectedFace),
+                       "My Colors toggle applies active theme's special Chinese display typeface");
+            }
+            if (palSheet.isValid())
+            {
+                PalettePanel pal;
+                pal.setLookAndFeel (&getPinkXPLookAndFeel());
+                pal.show();
+                // Trigger My Colors toggle open
+                for (auto* child : pal.getChildren())
+                {
+                    if (auto* btn = dynamic_cast<juce::TextButton*> (child))
+                    {
+                        if (btn->getButtonText().startsWith ("My Colors"))
+                        {
+                            if (btn->onClick) btn->onClick();
+                            break;
+                        }
+                    }
+                }
+                pal.resized();
+                const auto snap = pal.createComponentSnapshot (pal.getLocalBounds());
+                juce::Graphics g (palSheet);
+                const int col = idx % 2;
+                const int row = idx / 2;
+                g.setColour (juce::Colour (0xff121318));
+                g.fillRect (10 + col * 680, 10 + row * 490, 670, 480);
+                g.setColour (juce::Colours::white);
+                g.setFont (13.0f);
+                g.drawText (fontCases[idx].title, 16 + col * 680, 14 + row * 490, 660, 20, juce::Justification::centredLeft);
+                g.drawImageAt (snap, 10 + col * 680, 36 + row * 490);
+                pal.dismiss();
+                pal.setLookAndFeel (nullptr);
+            }
+        }
+        if (palSheet.isValid())
+            saveTestPng (palSheet, renderDir.getChildFile ("palette_my_colors_fonts.png"));
+    }
+
+    while (lib.size() > 0) lib.removeTheme (0);
+    tempLibFile.deleteFile();
+}
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    juce::File renderDir;
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (juce::String (argv[i]) == "--render-v390-check")
+            renderDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+    }
 
     testHoldSlowMoMath();
     testOscilloscopeHoldTabAndFreeze();
@@ -610,6 +1001,7 @@ int main()
     testHarmonicRollPianoAndToybox();
     testHarmonicRollAntiFlickerScroll();
     testUniversalInteractTabAndPersistence();
+    testV390Stage2Adjustments (renderDir);
 
     if (gFailures == 0)
     {

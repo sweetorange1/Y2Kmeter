@@ -1323,12 +1323,12 @@ void runAllTests (const juce::File& dumpDir)
                 else
                     allInOneOk = complete && ws->getNumModules() == 23;
             }
-            if ((layout == Layout::onlyMilkdrop) != (exclusive == 0)
-                || item.searchKeywords.containsIgnoreCase ("theme exclusive") != (exclusive > 0)
+            if (exclusive != 0
+                || item.searchKeywords.containsIgnoreCase ("theme exclusive")
                 || (layout == Layout::dualVuShowcase && needleChannels != 3)
                 || (layout == Layout::liquidChromeMastering && ! types[(int) ModuleType::liquidChrome])
                 || (layout == Layout::hiFiRackStack && ! types[(int) ModuleType::stereoSpeakers]))
-                styleErrors << item.id << " wrong style or missing module; ";
+                styleErrors << item.id << " wrong style, unexpected exclusive, or missing module; ";
             if (shotPath.isNotEmpty())
             {
                 primeLayoutCapture (proc.getAnalyserHub(), *ws, captureClock);
@@ -1422,11 +1422,13 @@ void runAllTests (const juce::File& dumpDir)
                "T3.2a All 101 built-in presets fit without overlapping or off-canvas modules",
                "tested=" + juce::String (tested) + " " + geometryErrors.substring (0, 1200));
         check (benchOk, "T3.2b Module Test Bench includes 23 dockable module types and three different oscilloscopes");
+        bool anyThemed = false;
         for (int i = 1; i <= lastType; ++i)
-            if (! isRetiredModuleType ((ModuleType) i) && (ModuleType) i != ModuleType::virtuPet && ! themedTypes[i])
-                styleErrors << "No themed example for " << moduleTypeToString ((ModuleType) i) << " ";
+            anyThemed |= themedTypes[i];
+        if (anyThemed)
+            styleErrors << "Built-in presets must not enable Theme exclusive; ";
         check (allInOneOk && styleErrors.isEmpty(),
-               "T3.2c All-in-One covers all 23 dockable modules and preset styles preserve named features",
+               "T3.2c All-in-One covers all 23 dockable modules and all built-in presets keep Theme exclusive off",
                styleErrors);
 
         // Verify search finds new doubled presets
@@ -1509,7 +1511,7 @@ void runAllTests (const juce::File& dumpDir)
                 covered += b.getWidth() * b.getHeight();
                 if (m->isThemeExclusive()) ++exclusive;
             }
-            ok &= covered == canvas.getWidth() * canvas.getHeight() && exclusive > 0;
+            ok &= covered == canvas.getWidth() * canvas.getHeight() && exclusive == 0;
             if (shotPath.isNotEmpty() && i < 8)
             {
                 ws->setHideRestoreBannerForCapture (true);

@@ -2777,7 +2777,8 @@ void HarmonicRollModule::pressPianoKey (int midi)
     keyBadgeAlpha     = 1.0f;
     keyPressFlash[(size_t) (midi - kMinMidi)] = 1.0f;
 
-    hub.pianoPreviewNoteOn (midi, 1.0f);
+    const int timbre = isThemeExclusive() ? y2k::exclusive::index() : -1;
+    hub.pianoPreviewNoteOn (midi, 1.0f, timbre);
 
     if (wantsGlSnapshot())
         buildGlSnapshot();

@@ -945,15 +945,32 @@ void MyThemesList::paint(juce::Graphics& g)
         g.setColour(PinkXP::dark);
         g.drawRect(sw, 1);
 
-        // 名字（行底色是 face：Starlight / Cyber Lilac 下 ink 与 face 撞色，需兜底）
-        //   用户命名的主题可能含装饰符号 → 走 run 化绘制
-        g.setColour(PinkXP::readableInkOn(rowBase));
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr (t.name), r.withTrimmedLeft(4).withTrimmedRight(device ? 148 : 0),
-                                        juce::Justification::centredLeft,
-                                        PinkXP::getFont(10.0f, juce::Font::bold));
-
-        // 右侧按钮区（Apply ↑ ↓ ✎ ×）
+        // 右侧按钮区（Apply ↑ ↓ ✎ ×）：先切出按钮区，避免非设备皮肤长名称撞入按钮
         auto btnArea = r.removeFromRight(148);
+        const auto nameArea = r.withTrimmedLeft(4).withTrimmedRight(4);
+
+        // 名字（行底色是 face：Starlight / Cyber Lilac 下 ink 与 face 撞色，需兜底）
+        //   按当前视觉主题特殊字体绘制（如圆体/窄体/科技体/像素体/拉丁装饰体）；
+        //   若处于英文等非 CJK 界面且用户自拟了中日韩名称，则安全回退系统 CJK 字体避免方块乱码。
+        const auto shownName = y2k::tr (t.name);
+        bool hasCjkCodepoint = false;
+        for (auto it = shownName.getCharPointer(); ! it.isEmpty();)
+        {
+            const auto cp = it.getAndAdvance();
+            if (cp >= 0x2E80 && cp <= 0xD7AF) { hasCjkCodepoint = true; break; }
+        }
+        const auto langCode = y2k::i18n::getCurrentLanguageCode();
+        const bool uiIsCjk = langCode.startsWith ("zh") || langCode.startsWith ("ja") || langCode.startsWith ("ko");
+        auto nameFont = (! uiIsCjk && hasCjkCodepoint)
+                            ? PinkXP::getNoteFont (12.0f, juce::Font::bold)
+                            : PinkXP::SymbolGlyphs::buttonFont (shownName, 10.0f, juce::Font::bold);
+        nameFont = PinkXP::fitFontToHeight (nameFont, (float) juce::jmax (10, nameArea.getHeight() - 2));
+        const float nameW = PinkXP::SymbolGlyphs::getTextWidth (shownName, nameFont);
+        if (nameW > (float) nameArea.getWidth() && nameArea.getWidth() > 0 && nameW > 1.0f)
+            nameFont.setHeight (juce::jmax (7.5f, nameFont.getHeight() * (float) nameArea.getWidth() / nameW));
+        g.setColour(PinkXP::readableInkOn(rowBase));
+        PinkXP::SymbolGlyphs::drawText (g, shownName, nameArea, juce::Justification::centredLeft, nameFont);
+
         auto applyR  = btnArea.removeFromLeft(36).reduced(1, 2);
         auto upR     = btnArea.removeFromLeft(22).reduced(1, 2);
         auto dnR     = btnArea.removeFromLeft(22).reduced(1, 2);
@@ -966,13 +983,18 @@ void MyThemesList::paint(juce::Graphics& g)
         PinkXP::drawRaised(g, rnR,    PinkXP::btnFace);
         PinkXP::drawRaised(g, delR,   PinkXP::btnFace);
 
-        // "Use ↑ ↓ ✎ ×"：Use 的译文是中文（"应用"），必须用当前语言字体；
-        //   四个图标是纯符号，各自走 SymbolGlyphs（英文 UI 字体，字形固定）。
+        // "Use ↑ ↓ ✎ ×"：Use 走 buttonFont 严格跟随当前视觉主题字体（含特殊中英文字体），
+        //   四个图标走 SymbolGlyphs 固定图标字形。
         const auto ink = device ? PinkXP::readableInkOn (PinkXP::btnFace) : PinkXP::ink;
         g.setColour(ink);
-        PinkXP::SymbolGlyphs::drawText (g, y2k::tr("Use"), applyR,
-                                        juce::Justification::centred,
-                                        PinkXP::getFont(8.0f, juce::Font::bold));
+        const auto useText = y2k::tr("Use");
+        auto useFont = PinkXP::fitFontToHeight (
+            PinkXP::SymbolGlyphs::buttonFont (useText, 9.5f, juce::Font::bold),
+            (float) juce::jmax (8, applyR.getHeight() - 2));
+        const float useW = PinkXP::SymbolGlyphs::getTextWidth (useText, useFont);
+        if (useW > (float) (applyR.getWidth() - 4) && applyR.getWidth() > 6 && useW > 1.0f)
+            useFont.setHeight (juce::jmax (7.0f, useFont.getHeight() * (float) (applyR.getWidth() - 4) / useW));
+        PinkXP::SymbolGlyphs::drawText (g, useText, applyR, juce::Justification::centred, useFont);
         if (device)
         {
             using PinkXP::Millennium::Glyph;
@@ -1141,6 +1163,7 @@ PalettePanel::PalettePanel()
                      &patternLabel_, &patternTintLabel_, &iconLabel_ })
     {
         l->setFont(PinkXP::getFont(10.0f, juce::Font::bold));
+        l->getProperties().set ("y2k.controlLabelFont", true);
         addAndMakeVisible(*l);
     }
     modeLabel_.setText("Mode", juce::dontSendNotification);
@@ -1302,7 +1325,7 @@ PalettePanel::PalettePanel()
     addAndMakeVisible(revertBtn_);
 
     saveBtn_.setButtonText("SAVE");
-    saveBtn_.setTooltip("Apply current palette and save it to My Themes");
+    saveBtn_.setTooltip("Apply current palette and save it to My Colors");
     saveBtn_.onClick = [this] { saveCurrentAsUserTheme(); };
     addAndMakeVisible(saveBtn_);
 
@@ -1449,13 +1472,13 @@ PalettePanel::PalettePanel()
     };
     addChildComponent(svPicker_);
 
-    // ---- 我的主题区（P4）----
-    myThemesToggle_.setButtonText(juce::String::fromUTF8("My Themes \xE2\x96\xB8"));
+    // ---- 我的颜色区（P4）----
+    myThemesToggle_.setButtonText(juce::String::fromUTF8("My Colors \xE2\x96\xB8"));
     myThemesToggle_.onClick = [this]
     {
         myThemesOpen_ = !myThemesOpen_;
         myThemesToggle_.setButtonText(juce::String::fromUTF8(
-            myThemesOpen_ ? "My Themes \xE2\x96\xBE" : "My Themes \xE2\x96\xB8"));
+            myThemesOpen_ ? "My Colors \xE2\x96\xBE" : "My Colors \xE2\x96\xB8"));
         updatePanelHeight (myThemesOpen_ ? myThemesViewport_.get() : nullptr);
     };
     addAndMakeVisible(myThemesToggle_);
@@ -1466,6 +1489,7 @@ PalettePanel::PalettePanel()
     addChildComponent(*myThemesViewport_);
 
     myThemesHint_.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
+    myThemesHint_.getProperties().set ("y2k.controlLabelFont", true);
     myThemesHint_.setColour(juce::Label::textColourId, PinkXP::ink);
     myThemesHint_.setText(juce::String::fromUTF8(
                               "Use=apply   \xE2\x86\x91\xE2\x86\x93=sort   \xE2\x9C\x8E=rename   \xC3\x97=delete"),
@@ -2791,7 +2815,7 @@ void PalettePanel::resized()
         place(compareBtn_, 40);
         place(revertBtn_, 66);
         place(saveBtn_, 66);
-        myThemesToggle_.setBounds(x, btnRow.getY() + 3, 90, 24);
+        myThemesToggle_.setBounds(x, btnRow.getY() + 3, 114, 24);
     }
 
     // ---- 高级区（P3，折叠：8 个原子语义角色，前 3 行突出展示 Accent / Accent 2 / Meter Base）----

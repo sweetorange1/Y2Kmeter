@@ -561,6 +561,10 @@ namespace
                     const auto localized = juce::String::fromUTF8 ("佈局與頻譜 / 尝试回溯");
                     check (name (button (localized)) == s.control && name (menu (localized)) == s.control,
                            label + " covers Chinese controls including traditional variants");
+                    const auto myColorsBtn = y2k::tr (juce::String::fromUTF8 ("My Colors \xE2\x96\xB8"));
+                    const auto advancedBtn = y2k::tr (juce::String::fromUTF8 ("Advanced \xE2\x96\xB8"));
+                    check (name (button (myColorsBtn)) == s.control && name (button (advancedBtn)) == s.control,
+                           label + " preserves display font on mixed-symbol My Colors & Advanced toggles");
                     const auto additions = juce::String::fromUTF8 ("涩澀豚蜂窝碳膜陶瓷滴岛島鏤镂牆");
                     check (name (title (additions)) == s.caption && name (menu (additions)) == s.control,
                            label + " keeps new speaker materials and theme names in the display subset");

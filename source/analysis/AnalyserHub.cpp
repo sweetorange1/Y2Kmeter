@@ -2447,7 +2447,7 @@ AnalyserHub::~AnalyserHub()
     }
 }
 
-void AnalyserHub::pianoPreviewNoteOn (int midi, float velocity)
+void AnalyserHub::pianoPreviewNoteOn (int midi, float velocity, int timbre)
 {
     if (standalonePreviewMode.load (std::memory_order_acquire))
     {
@@ -2455,7 +2455,7 @@ void AnalyserHub::pianoPreviewNoteOn (int midi, float velocity)
             pianoPreviewOutput = std::make_unique<PianoPreviewOutput> (pianoSynth);
         pianoPreviewOutput->ensureOpen();
     }
-    pianoSynth.noteOn (midi, velocity);
+    pianoSynth.noteOn (midi, velocity, timbre);
 }
 
 void AnalyserHub::pianoPreviewNoteOff (int midi) noexcept

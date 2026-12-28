@@ -1437,6 +1437,15 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible(themeBar);
     Y2K_LOG ("[boot] themeBar added");
 
+    themeBar.onPreferredWidthChanged = [this]()
+    {
+        if (! getLocalBounds().isEmpty() && isToolbarShown())
+        {
+            layoutFooter();
+            repaint (getToolbarArea());
+        }
+    };
+
     // 首次点击预览色、调色或配色名时再构造完整面板。
     themeBar.onPreviewClicked = [this]()
     {
@@ -5642,6 +5651,7 @@ void ModuleWorkspace::FooterActionButton::paintButton (juce::Graphics& g, bool h
 
 void ModuleWorkspace::layoutFooter()
 {
+    toolbarDividerXs.clear();
     const bool plugin = isPluginHostMode();
     const bool hasShare = ! plugin && (onOpenShareCardClicked || onCopyDeskShortCodeClicked || onOpenExportVideoClicked);
     const bool hasWorkshop = ! plugin && workshopUiVisible && (onWorkshopClicked || onWorkshopPublishClicked);
@@ -5680,7 +5690,8 @@ void ModuleWorkspace::layoutFooter()
     const int audioW = PinkXP::ui (plugin ? 142 : (zh ? 264 : 284));
     const int extraW = (hasWorkshop ? m.shopW + gap : 0) + (hasShare ? m.shareW + gap : 0)
                      + (plugin ? m.viewW + gap : 0);
-    const int idealPalette = PinkXP::ui (zh ? 380 : 462);
+    const int themeBarH = juce::jmax (1, tb.getHeight() - PinkXP::ui (4));
+    const int idealPalette = themeBar.getPreferredWidth (themeBarH);
     const int minPalette = PinkXP::ui (220);
     const bool full = w >= minPalette + 3 * gap + (hasPreset ? m.presetW : 0) + extraW
                          + PinkXP::ui (plugin ? 118 : 180);
@@ -6592,7 +6603,8 @@ bool ModuleWorkspace::replaceCanvasModules (bool randomFill, juce::Random& rng)
                     continue;
                 panel->captureFactoryParamDefaultsIfNeeded();
                 if (entry.second == T::utility) panel->setParamValue ("tool", 5); // clock
-                panel->randomiseBaseStyle (rng, i == 0 || (i > 1 && rng.nextInt (100) < 40));
+                // Theme exclusive is an opt-in Easter egg; Random Fill stays on standard module styles.
+                panel->randomiseBaseStyle (rng, false);
                 panel->setBounds (cell);
                 next.push_back (std::move (panel));
                 used.push_back (entry.second);
@@ -8255,11 +8267,57 @@ ThemeSwatchBar::ThemeSwatchBar()
         else showStyleOptions (&style_, true);
     };
     addChildComponent (style_);
+    libToken_ = PinkXP::ThemeLibrary::instance().subscribe ([this]
+    {
+        const int nextW = getPreferredWidth (getHeight() > 0 ? getHeight() : PinkXP::ui (30));
+        const bool widthChanged = (nextW != lastPreferredW_);
+        lastPreferredW_ = nextW;
+        if (widthChanged && onPreferredWidthChanged)
+            onPreferredWidthChanged();
+        resized();
+        repaint();
+    });
     refreshLabels();
     y2k::ui::setGlSafeImageCache (*this, true);
 }
 
-ThemeSwatchBar::~ThemeSwatchBar() = default;
+ThemeSwatchBar::~ThemeSwatchBar()
+{
+    if (libToken_ >= 0)
+        PinkXP::ThemeLibrary::instance().unsubscribe (libToken_);
+}
+
+int ThemeSwatchBar::getPreferredWidth (int barHeight) const
+{
+    const bool shortBar = barHeight < PinkXP::ui (27);
+    const bool dual = ! shortBar;
+    const int side = PinkXP::ui (shortBar ? 22 : 24);
+    const int dx = PinkXP::ui (dual ? 16 : 13);
+    const int rows = dual ? 2 : 1;
+    const int builtinCols = dual ? 6 : 8;
+    const int gap = PinkXP::ui (8);
+    const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
+    const int styleW = PinkXP::ui (zh ? 136 : 158);
+
+    const auto caption = activePaletteLabel();
+    const auto captionFont = PinkXP::SymbolGlyphs::buttonFont (caption, 11.5f, juce::Font::plain);
+    const int nameW = juce::jlimit (PinkXP::ui (48), PinkXP::ui (zh ? 108 : 136),
+                                    (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (caption, captionFont))
+                                        + PinkXP::ui (6));
+
+    const int userCount = PinkXP::ThemeLibrary::instance().size();
+    int userW = 0;
+    if (userCount > 0)
+    {
+        const int shownUsers = juce::jmin (userCount, kMaxVisibleUserSwatches);
+        const int userCols = (shownUsers + rows - 1) / rows;
+        const bool needEllipsis = userCount > kMaxVisibleUserSwatches;
+        userW = PinkXP::ui (5) + userCols * dx + (needEllipsis ? PinkXP::ui (18) : 0);
+    }
+
+    return side + PinkXP::ui (4) + nameW + PinkXP::ui (4)
+         + builtinCols * dx + userW + gap + styleW;
+}
 
 void ThemeSwatchBar::refreshLabels()
 {
@@ -8269,6 +8327,15 @@ void ThemeSwatchBar::refreshLabels()
     style_.setTitle (y2k::trf ("Style: {0}", name));
     style_.setTooltip (style_.getTitle());
     if (hoverHit_ == -1) setTooltip (y2k::help::make ("Palette Studio", getTitle()));
+    const int nextW = getPreferredWidth (getHeight() > 0 ? getHeight() : PinkXP::ui (30));
+    if (nextW != lastPreferredW_)
+    {
+        lastPreferredW_ = nextW;
+        if (onPreferredWidthChanged)
+            onPreferredWidthChanged();
+    }
+    if (! getLocalBounds().isEmpty())
+        resized();
     repaint();
 }
 
@@ -8295,6 +8362,13 @@ void ThemeSwatchBar::StyleButton::paintButton (juce::Graphics& g, bool hover, bo
 void ThemeSwatchBar::resized()
 {
     hoverHit_ = -2;
+    name_ = {};
+    userDivider_ = {};
+    overflowRect_ = {};
+    swatchCount_ = 0;
+    userSwatchCount_ = 0;
+    totalUserThemes_ = PinkXP::ThemeLibrary::instance().size();
+
     auto rc = getLocalBounds();
     const bool wide = getWidth() >= PinkXP::ui (210);
     const bool shortBar = getHeight() < PinkXP::ui (27);
@@ -8308,12 +8382,12 @@ void ThemeSwatchBar::resized()
     const int maxCols = dual ? 6 : wide ? 8 : 4;
     const int gap = PinkXP::ui (wide ? 8 : 4);
     const int afterBand = rc.getWidth() - maxCols * dx - gap;
+    const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
     int styleWidth = 0;
     if (wide)
     {
-        const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
         styleWidth = juce::jmin (PinkXP::ui (zh ? 136 : 158), afterBand);
-        if (afterBand - styleWidth < PinkXP::ui (64)) styleWidth = afterBand;
+        if (afterBand - styleWidth < PinkXP::ui (44) && totalUserThemes_ == 0) styleWidth = afterBand;
     }
     else if (afterBand >= PinkXP::ui (24))
         styleWidth = afterBand >= PinkXP::ui (78) ? afterBand : PinkXP::ui (26);
@@ -8321,26 +8395,136 @@ void ThemeSwatchBar::resized()
     style_.setVisible (styleWidth > 0);
     if (styleWidth > 0)
     {
-        const auto slot = rc.removeFromRight (styleWidth);
-        style_.setBounds (slot.withSizeKeepingCentre (slot.getWidth(), side));
+        rc.removeFromRight (styleWidth);
         rc.removeFromRight (gap);
     }
-    const int labelWidth = rc.getWidth() - maxCols * dx;
-    name_ = wide && labelWidth >= PinkXP::ui (64) ? rc.removeFromLeft (labelWidth).reduced (1, 0)
-                                                   : juce::Rectangle<int>();
-    const int availableCols = juce::jmin (maxCols, rc.getWidth() / dx);
+
+    const int availMid = rc.getWidth();
+    const int availableCols = juce::jmin (maxCols, availMid / juce::jmax (1, dx));
     const int cols = availableCols < 2 ? 0 : availableCols;
-    swatchCount_ = juce::jmin (rows * cols, (int) PinkXP::getAllThemes().size());
-    auto band = rc.removeFromLeft (cols * dx);
-    const int startY = band.getCentreY() - rows * dy / 2;
+    const auto& themes = PinkXP::getAllThemes();
+    swatchCount_ = juce::jmin (rows * cols, (int) themes.size());
+    const int builtinW = cols * dx;
+
+    const int dividerW = PinkXP::ui (5);
+    const int ellipsisW = PinkXP::ui (18);
+    const int wantUsers = juce::jmin (totalUserThemes_, kMaxVisibleUserSwatches);
+    const int wantUserCols = wantUsers > 0 ? (wantUsers + rows - 1) / rows : 0;
+    const bool alwaysOverflowUsers = totalUserThemes_ > kMaxVisibleUserSwatches;
+
+    int nameW = 0;
+    int nameGap = 0;
+    int userCols = 0;
+    bool showEllipsis = false;
+
+    const int extra = juce::jmax (0, availMid - builtinW);
+    const auto caption = activePaletteLabel();
+    const auto captionFont = PinkXP::SymbolGlyphs::buttonFont (caption, 11.5f, juce::Font::plain);
+    const int idealNameW = juce::jlimit (PinkXP::ui (48), PinkXP::ui (zh ? 108 : 136),
+                                         (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (caption, captionFont))
+                                             + PinkXP::ui (6));
+    const int minNameW = PinkXP::ui (44);
+
+    if (totalUserThemes_ > 0 && cols > 0)
+    {
+        const int fullUserW = dividerW + wantUserCols * dx + (alwaysOverflowUsers ? ellipsisW : 0);
+        if (wide && extra >= fullUserW + minNameW + PinkXP::ui (4))
+        {
+            nameGap = PinkXP::ui (4);
+            nameW = juce::jmin (idealNameW, extra - fullUserW - nameGap);
+            userCols = wantUserCols;
+            showEllipsis = alwaysOverflowUsers;
+        }
+        else if (extra >= fullUserW)
+        {
+            userCols = wantUserCols;
+            showEllipsis = alwaysOverflowUsers;
+        }
+        else
+        {
+            int rem = extra;
+            if (wide && rem >= minNameW + PinkXP::ui (4) + dividerW + dx + ellipsisW)
+            {
+                nameGap = PinkXP::ui (4);
+                nameW = juce::jmin (idealNameW, rem - nameGap - dividerW - dx - ellipsisW);
+                rem -= (nameW + nameGap);
+            }
+            if (rem >= dividerW + dx + ellipsisW)
+            {
+                userCols = juce::jmin (wantUserCols, (rem - dividerW - ellipsisW) / dx);
+                showEllipsis = true;
+            }
+            else if (rem >= ellipsisW)
+            {
+                userCols = 0;
+                showEllipsis = true;
+            }
+        }
+        userSwatchCount_ = juce::jmin (wantUsers, userCols * rows);
+        if (userSwatchCount_ < totalUserThemes_)
+            showEllipsis = true;
+    }
+    else if (wide && extra >= minNameW + PinkXP::ui (4))
+    {
+        nameGap = PinkXP::ui (4);
+        nameW = juce::jmin (idealNameW, extra - nameGap);
+        if (swatchCount_ < (int) themes.size() && (extra - nameW - nameGap) >= ellipsisW)
+            showEllipsis = true;
+    }
+    else if (cols > 0 && swatchCount_ < (int) themes.size() && extra >= ellipsisW)
+    {
+        showEllipsis = true;
+    }
+
+    int curX = rc.getX();
+    if (nameW > 0)
+    {
+        name_ = { curX, rc.getY(), nameW, rc.getHeight() };
+        curX = name_.getRight() + nameGap;
+    }
+
+    const int startY = rc.getCentreY() - rows * dy / 2;
     for (int i = 0; i < swatchCount_; ++i)
-        swatches_[(size_t) i] = { band.getX() + (i % cols) * dx, startY + (i / cols) * dy, dx, dy };
+        swatches_[(size_t) i] = { curX + (i % cols) * dx, startY + (i / cols) * dy, dx, dy };
+    curX += builtinW;
+
+    if (userSwatchCount_ > 0)
+    {
+        userDivider_ = { curX + PinkXP::ui (2), startY + PinkXP::ui (2), 1, juce::jmax (4, rows * dy - PinkXP::ui (4)) };
+        curX += dividerW;
+        for (int i = 0; i < userSwatchCount_; ++i)
+        {
+            const int col = i / rows;
+            const int row = i % rows;
+            userSwatches_[(size_t) i] = { curX + col * dx, startY + row * dy, dx, dy };
+        }
+        curX += userCols * dx;
+    }
+
+    if (showEllipsis)
+    {
+        const int padEll = userSwatchCount_ > 0 ? PinkXP::ui (2) : PinkXP::ui (3);
+        const int ellW = juce::jmax (PinkXP::ui (14), ellipsisW - padEll);
+        overflowRect_ = { curX + padEll, startY + 1, ellW, juce::jmax (10, rows * dy - 2) };
+        curX = overflowRect_.getRight();
+    }
+
+    if (styleWidth > 0)
+    {
+        const int styleX = juce::jmin (getWidth() - styleWidth, curX + gap);
+        style_.setBounds (juce::Rectangle<int> (styleX, 0, styleWidth, getHeight())
+                              .withSizeKeepingCentre (styleWidth, side));
+    }
 }
 
-int ThemeSwatchBar::swatchAt (juce::Point<int> p) const
+int ThemeSwatchBar::hitAt (juce::Point<int> p) const
 {
     for (int i = 0; i < swatchCount_; ++i)
         if (swatches_[(size_t) i].contains (p)) return i;
+    for (int i = 0; i < userSwatchCount_; ++i)
+        if (userSwatches_[(size_t) i].contains (p)) return kHitUserBase + i;
+    if (! overflowRect_.isEmpty() && overflowRect_.contains (p))
+        return kHitOverflow;
     return -1;
 }
 
@@ -8390,27 +8574,23 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         const auto caption = activePaletteLabel();
         g.setColour (ink);
         g.setFont (PinkXP::SymbolGlyphs::buttonFont (caption, 11.5f, juce::Font::plain));
-        g.drawFittedText (caption, name_.withTrimmedRight (PinkXP::ui (4)), juce::Justification::centredLeft, 1, .78f);
+        g.drawFittedText (caption, name_.withTrimmedRight (PinkXP::ui (2)), juce::Justification::centredLeft, 1, .78f);
     }
-    const auto& themes = PinkXP::getAllThemes();
-    for (int i = 0; i < swatchCount_ && i < (int) themes.size(); ++i)
+
+    auto drawOneSwatch = [&] (juce::Rectangle<int> box, juce::Colour sw, bool active, bool hover)
     {
-        const auto& th = themes[(size_t) i];
-        const auto box = swatches_[(size_t) i].reduced (1);
-        const bool active = y2k::ui::skinMenu::fixedPaletteSelected (th.id);
-        const bool hover = hoverHit_ == i;
         if (PinkXP::Millennium::enabled())
         {
-            PinkXP::Millennium::drawSwatch (g, box, th.swatch, active, hover);
-            continue;
+            PinkXP::Millennium::drawSwatch (g, box, sw, active, hover);
+            return;
         }
-        if (PinkXP::Metal::enabled()) PinkXP::Metal::drawSwatch (g, box, th.swatch, active, hover, false);
-        else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, th.swatch, false, hover, false);
+        if (PinkXP::Metal::enabled()) PinkXP::Metal::drawSwatch (g, box, sw, active, hover, false);
+        else if (PinkXP::Paper::enabled()) PinkXP::Paper::drawSwatch (g, box, sw, false, hover, false);
         else if (PinkXP::Liquid::enabled())
         {
             // Solid pigment under a glass lip. Keep the centre true to the sample.
             const auto bead = box.toFloat().reduced (.55f);
-            g.setColour (th.swatch);
+            g.setColour (sw);
             g.fillRoundedRectangle (bead, 3.f);
             g.setColour (ink.withAlpha (hover ? 1.f : .6f));
             g.drawRoundedRectangle (bead, 3.f, hover ? 1.8f : 1.f);
@@ -8419,7 +8599,7 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         }
         else
         {
-            g.setColour (th.swatch);
+            g.setColour (sw);
             g.fillRect (box);
             g.setColour (juce::Colours::black.withAlpha (.55f));
             g.drawRect (box);
@@ -8427,22 +8607,101 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
             g.fillRect (box.getX(), box.getBottom() - 1, box.getWidth(), 1);
         }
         if (active)
-            y2k::ui::paletteSelection::mark (g, box.reduced (1), th.swatch);
+            y2k::ui::paletteSelection::mark (g, box.reduced (1), sw);
         if (hover && ! PinkXP::Metal::enabled() && ! PinkXP::Liquid::enabled() && ! PinkXP::Paper::enabled())
         {
             g.setColour (ink);
             g.drawRect (box.expanded (1));
         }
+    };
+
+    const auto& themes = PinkXP::getAllThemes();
+    for (int i = 0; i < swatchCount_ && i < (int) themes.size(); ++i)
+    {
+        const auto& th = themes[(size_t) i];
+        drawOneSwatch (swatches_[(size_t) i].reduced (1), th.swatch,
+                       y2k::ui::skinMenu::fixedPaletteSelected (th.id),
+                       hoverHit_ == i);
+    }
+
+    if (! userDivider_.isEmpty())
+    {
+        g.setColour (ink.withAlpha (0.28f));
+        g.fillRect (userDivider_);
+    }
+
+    const auto& lib = PinkXP::ThemeLibrary::instance();
+    const bool isCustom = PinkXP::isCustomThemeActive() && ! y2k::ui::skinMenu::themePaletteSelected();
+    const juce::String curCustomName = isCustom ? PinkXP::getCustomThemeName().trim() : juce::String();
+    for (int i = 0; i < userSwatchCount_ && i < lib.size(); ++i)
+    {
+        const auto& ut = lib.themes()[(size_t) i];
+        const auto sw = quickSwatchForSpec (ut.spec);
+        const bool active = isCustom && curCustomName == ut.name.trim();
+        drawOneSwatch (userSwatches_[(size_t) i].reduced (1), sw, active, hoverHit_ == kHitUserBase + i);
+    }
+
+    if (! overflowRect_.isEmpty())
+    {
+        const bool hot = hoverHit_ == kHitOverflow;
+        if (PinkXP::Millennium::enabled())
+        {
+            using namespace PinkXP::Millennium;
+            const auto base = hot ? PinkXP::sel : PinkXP::btnFace;
+            drawKey (g, overflowRect_, base, hot ? Relief::pressed : Relief::raised);
+        }
+        else if (PinkXP::Metal::enabled())
+        {
+            PinkXP::Metal::drawControl (g, overflowRect_, PinkXP::btnFace, false, hot, false);
+        }
+        else if (PinkXP::Paper::enabled())
+        {
+            PinkXP::Paper::drawControl (g, overflowRect_, PinkXP::Paper::paper(), false, hot, false);
+        }
+        else if (PinkXP::Liquid::enabled())
+        {
+            PinkXP::Liquid::drawSurface (g, overflowRect_.toFloat(), PinkXP::Liquid::Surface::key,
+                                         hot ? PinkXP::sel : PinkXP::btnFace, PinkXP::chartAnchor, 3.f);
+        }
+        else
+        {
+            PinkXP::drawRaised (g, overflowRect_, hot ? PinkXP::sel : PinkXP::btnFace);
+        }
+        const auto dotCol = hot ? PinkXP::readableInkOn (PinkXP::sel) : ink;
+        g.setColour (dotCol);
+        const int dotSz = juce::jmax (2, PinkXP::ui (2));
+        const int step = juce::jmax (4, dotSz + 2);
+        const int cy = overflowRect_.getCentreY() - dotSz / 2;
+        const int cx = overflowRect_.getCentreX() - dotSz / 2;
+        g.fillRect (cx - step, cy, dotSz, dotSz);
+        g.fillRect (cx,        cy, dotSz, dotSz);
+        g.fillRect (cx + step, cy, dotSz, dotSz);
     }
 }
 
 void ThemeSwatchBar::mouseMove (const juce::MouseEvent& e)
 {
-    const auto n = swatchAt (e.getPosition());
+    const auto n = hitAt (e.getPosition());
     if (n == hoverHit_) return;
     hoverHit_ = n;
     if (n < 0)
-        setTooltip (y2k::help::make ("Palette Studio", activePaletteLabel() + "\nOpen the theme designer: hue wheel, mood, harmony, readability guard, My Themes, share codes and desktop textures."));
+    {
+        setTooltip (y2k::help::make ("Palette Studio", activePaletteLabel() + "\nOpen the theme designer: hue wheel, mood, harmony, readability guard, My Colors, share codes and desktop textures."));
+    }
+    else if (n == kHitOverflow)
+    {
+        setTooltip (y2k::help::make ("More Colors", "Show all built-in presets, My Colors and Undo Palette."));
+    }
+    else if (n >= kHitUserBase)
+    {
+        const int uIdx = n - kHitUserBase;
+        const auto& lib = PinkXP::ThemeLibrary::instance();
+        if (uIdx >= 0 && uIdx < lib.size())
+        {
+            const auto& ut = lib.themes()[(size_t) uIdx];
+            setTooltip (y2k::help::make (ut.name, "One of My Colors - click to apply. Rename, reorder or share it in Palette Studio."));
+        }
+    }
     else
     {
         const auto& t = PinkXP::getAllThemes()[(size_t) n];
@@ -8466,10 +8725,29 @@ void ThemeSwatchBar::mouseDown (const juce::MouseEvent& e)
         return;
     }
     if (!e.mods.isLeftButtonDown()) return;
-    const int n = swatchAt (e.getPosition());
+    const int n = hitAt (e.getPosition());
     if (n < 0)
     {
         if (onPreviewClicked) onPreviewClicked();
+        return;
+    }
+    if (n == kHitOverflow)
+    {
+        showPresetOverflowMenu (overflowRect_);
+        return;
+    }
+    if (n >= kHitUserBase)
+    {
+        const int uIdx = n - kHitUserBase;
+        auto& lib = PinkXP::ThemeLibrary::instance();
+        if (uIdx >= 0 && uIdx < lib.size())
+        {
+            PalettePanel::capturePreviousPaletteSnapshot();
+            y2k::ui::skinMenu::setMatchColours (false);
+            lib.applyThemeAt (uIdx);
+            if (auto* top = getTopLevelComponent()) top->repaint();
+            else repaint();
+        }
         return;
     }
     const auto id = PinkXP::getAllThemes()[(size_t) n].id;
@@ -8571,8 +8849,8 @@ void ThemeSwatchBar::showStyleOptions (juce::Component* previewButton, bool styl
                      });
 }
 
-// bug3：宽度装不下的官方预设与用户主题收进"…"菜单 —— 任何窗口宽度下都能选到全部配色与一键撤回。
-void ThemeSwatchBar::showPresetOverflowMenu()
+// bug3：宽度装不下的官方预设与用户颜色收进"…"菜单 —— 任何窗口宽度下都能选到全部配色与一键撤回。
+void ThemeSwatchBar::showPresetOverflowMenu (juce::Rectangle<int> anchorLocal)
 {
     juce::PopupMenu m;
     m.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -8605,7 +8883,7 @@ void ThemeSwatchBar::showPresetOverflowMenu()
     m.addSeparator();
     m.addItem (2000, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
 
-    const auto area = localAreaToGlobal (chip_);
+    const auto area = localAreaToGlobal (anchorLocal.isEmpty() ? chip_ : anchorLocal);
     auto options = PinkXP::withFullScreenMenuArea (
         juce::PopupMenu::Options().withTargetComponent (this)
                                   .withTargetScreenArea (area),

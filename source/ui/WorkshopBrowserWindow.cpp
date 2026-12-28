@@ -1056,8 +1056,8 @@ namespace
                 }
                 else
                 {
-                    setTooltip (y2k::help::make ("Save Palette to My Themes",
-                        "Save this preset's color theme into your local Palette Studio 'My Themes' library (subscribe/download first if needed)."));
+                    setTooltip (y2k::help::make ("Save Palette to My Colors",
+                        "Save this preset's color theme into your local Palette Studio 'My Colors' library (subscribe/download first if needed)."));
                 }
                 return;
             }
