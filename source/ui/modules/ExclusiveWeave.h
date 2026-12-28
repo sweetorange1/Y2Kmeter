@@ -1,621 +1,1779 @@
 #pragma once
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/modules/MillenniumDolphin.h"
 
-// Shared triangle geometry for GL, the software compositor and offline export.
-// The garment is defined in fixed coordinates; samples drive the thread INSIDE
-// the cloth. Transient level changes cannot swap the crossing order.
+#include <array>
+#include <cmath>
+#include <vector>
+
+// Unified full-canvas theme-exclusive visuals for WovenScopeModule.
+// Shared triangle geometry drives OpenGL (2x SSAA), CPU fallback, and offline export.
+// Every one of the 18 themes blends seamlessly across the entire canvas with the real
+// WovenScope (scrolling history + draggable splitX seam + braided live strands),
+// directly driven by live stereo waveform, scrolling history peaks, 3-band RMS,
+// and punchy transient beat impulses.
 namespace y2k::loom
 {
-using Pt = juce::Point<float>;
+using Pt  = juce::Point<float>;
 using Ink = juce::Colour;
 using Box = juce::Rectangle<float>;
-constexpr float pi = juce::MathConstants<float>::pi, tau = pi * 2.f;
+
+constexpr float pi  = juce::MathConstants<float>::pi;
+constexpr float tau = pi * 2.0f;
 
 struct Scene
 {
     std::vector<float>& mesh;
-    Box clip;
-    Ink bg, ink, A, B, C;
-    float time, low, mid, high, glow, width;
-    bool bare;
-    std::array<std::array<float,128>,2> inlay {};
-    float sx = clip.getWidth()/410.f, sy = clip.getHeight()/196.f;
-    float unit = juce::jmin(sx,sy);
-    static constexpr int maxN = 180;
+    Box   clip;
+    Ink   bg, ink, A, B, C;
+    float time       = 0.0f;
+    float low        = 0.0f;
+    float mid        = 0.0f;
+    float high       = 0.0f;
+    float lowHit     = 0.0f;
+    float midHit     = 0.0f;
+    float highHit    = 0.0f;
+    float envL       = 0.0f;
+    float envR       = 0.0f;
+    float stereoW    = 0.0f;
+    float activity   = 0.0f;
+    float pitchNorm  = 0.5f;
+    float pitchConf  = 0.0f;
+    float glow       = 0.0f;
+    float width      = 1.8f;
+    float splitU     = 0.5f;
+    float horizonV   = 0.58f;
+    float scopeMidV  = 0.79f;
+    bool  mirror     = false;
+    bool  bare       = false;
 
-    struct Path
+    std::array<float, 128> waveL    {};
+    std::array<float, 128> waveR    {};
+    std::array<float, 64>  histPeak {};
+    std::array<float, 64>  histRms  {};
+
+    // Logical 410 x 196 scene space mapped to full canvas clip.
+    float sx       = juce::jmax (1.0e-4f, clip.getWidth()  / 410.0f);
+    float sy       = juce::jmax (1.0e-4f, clip.getHeight() / 196.0f);
+    float unit     = juce::jmin (sx, sy);
+    float seamX    = juce::jlimit (40.0f, 370.0f, splitU * 410.0f);
+    float horizonY = juce::jlimit (56.0f, 148.0f, horizonV * 196.0f);
+    float scopeY   = juce::jlimit (80.0f, 184.0f, scopeMidV * 196.0f);
+
+    static float clamp01 (float v) noexcept { return juce::jlimit (0.0f, 1.0f, v); }
+    static float lerp    (float a, float b, float t) noexcept { return a + (b - a) * t; }
+    static float frac    (float x) noexcept { return x - std::floor (x); }
+    static Ink   mix     (Ink a, Ink b, float s) noexcept { return a.interpolatedWith (b, clamp01 (s)); }
+    static Pt    ray     (float a) noexcept { return { std::cos (a), std::sin (a) }; }
+
+    // Screen mapping helpers.
+    Pt pt (Pt v) const noexcept { return { clip.getX() + v.x * sx, clip.getY() + v.y * sy }; }
+
+    // Aspect-preserving offset around `centre` so circular/emblematic heroes never stretch.
+    Pt iso (Pt centre, float dx, float dy) const noexcept
     {
-        int n;
-        std::array<Pt,maxN+1> p;
-        Pt at (float f) const
+        return centre + Pt (dx * unit / sx, dy * unit / sy);
+    }
+
+    Pt circle (Pt centre, float r, float angle) const noexcept
+    {
+        return iso (centre, std::cos (angle) * r, std::sin (angle) * r);
+    }
+
+    // Real-time audio samplers (0..1 across x).
+    float sampleWaveL (float u) const noexcept
+    {
+        const float f = clamp01 (u) * 127.0f;
+        const int   i = juce::jmin (126, (int) f);
+        return lerp (waveL[(size_t) i], waveL[(size_t) (i + 1)], f - (float) i);
+    }
+
+    float sampleWaveR (float u) const noexcept
+    {
+        const float f = clamp01 (u) * 127.0f;
+        const int   i = juce::jmin (126, (int) f);
+        return lerp (waveR[(size_t) i], waveR[(size_t) (i + 1)], f - (float) i);
+    }
+
+    float sampleWaveMono (float u) const noexcept
+    {
+        return 0.5f * (sampleWaveL (u) + sampleWaveR (u));
+    }
+
+    float sampleWaveAbsDynamic (float u) const noexcept
+    {
+        // Preserve authentic waveform peaks & troughs (avoid washing out into a flat bar).
+        const float wL = std::abs (sampleWaveL (u));
+        const float wR = std::abs (sampleWaveR (u));
+        const float raw = juce::jmax (wL, wR);
+        const float n1  = std::abs (sampleWaveMono (u - 0.008f));
+        const float n2  = std::abs (sampleWaveMono (u + 0.008f));
+        const float env = clamp01 (0.64f * raw + 0.18f * (n1 + n2));
+        return std::pow (env, 1.18f);
+    }
+
+    float sampleHistPeak (float u) const noexcept
+    {
+        const float f = clamp01 (u) * 63.0f;
+        const int   i = juce::jmin (62, (int) f);
+        return lerp (histPeak[(size_t) i], histPeak[(size_t) (i + 1)], f - (float) i);
+    }
+
+    float sampleHistRms (float u) const noexcept
+    {
+        const float f = clamp01 (u) * 63.0f;
+        const int   i = juce::jmin (62, (int) f);
+        return lerp (histRms[(size_t) i], histRms[(size_t) (i + 1)], f - (float) i);
+    }
+
+    // Dynamic left-to-right horizon heightfield driven by real History on the history side
+    // and dynamic live waveform peaks on the scope side (with natural edge taper and seam energy).
+    float sampleHorizonAmp (float u) const noexcept
+    {
+        const float sU = juce::jlimit (0.18f, 0.82f, splitU);
+        const bool inHist = (! mirror) ? (u <= sU) : (u >= sU);
+        if (inHist)
         {
-            const float u = juce::jlimit(0.f,1.f,f)*n;
-            const auto i = juce::jmin(n-1,(int)u);
-            return p[i]+(p[i+1]-p[i])*(u-i);
+            const float hu = (! mirror) ? (u / sU) : ((u - sU) / juce::jmax (0.05f, 1.0f - sU));
+            return clamp01 (0.76f * sampleHistPeak (hu) + 0.24f * sampleHistRms (hu));
         }
-    };
-
-    template<class F>
-    Path track (F fn, int n=84) const
-    {
-        Path v;
-        v.n = juce::jlimit(2,maxN,n);
-        for(int i=0;i<=v.n;i++) v.p[i]=fn((float)i/v.n);
-        return v;
+        const float su = (! mirror) ? ((u - sU) / juce::jmax (0.05f, 1.0f - sU)) : (1.0f - u / sU);
+        const float wv = sampleWaveAbsDynamic (su);
+        // Sculpt gentle musical arch from seam (bass-weighted) toward outer edge (treble-weighted)
+        const float arch = lerp (0.95f + 0.20f * low, 0.42f + 0.55f * high, su);
+        return clamp01 (wv * arch + 0.14f * lowHit * (1.0f - su));
     }
 
-    Path curve (std::initializer_list<Pt> knots, int pieces=25) const
-    {
-        const int count=(int)(knots.size()-1)/3;
-        const auto* pts=knots.begin();
-        return track([&](float f){
-            int j=juce::jmin(count-1,(int)(f*count));
-            const auto* p=pts+3*j;
-            const float u=f*count-j, v=1-u;
-            return p[0]*(v*v*v)+p[1]*(3*v*v*u)+p[2]*(3*v*u*u)+p[3]*(u*u*u);
-        }, pieces*count);
-    }
-
-    static Pt ray (float a) { return { std::cos(a),std::sin(a) }; }
-    static Ink mix (Ink a, Ink b, float s) { return a.interpolatedWith(b,s); }
-    static float frac (float x) { return x-std::floor(x); }
-    Pt pt (Pt v) const { return {clip.getX()+v.x*sx,clip.getY()+v.y*sy}; }
-    Pt circle (Pt centre, float r, float angle) const
-    {
-        auto v=ray(angle)*(r*unit);
-        return centre+Pt(v.x/sx,v.y/sy);
-    }
+    // ---- Low-level clipped primitives ----
     void tri (Pt a, Pt b, Pt c, Ink col)
     {
-        lab::appendClippedTri(mesh,lab::makeColorVert(a.x,a.y,col),
-                                   lab::makeColorVert(b.x,b.y,col),
-                                   lab::makeColorVert(c.x,c.y,col),clip);
+        if (col.getFloatAlpha() <= 0.002f) return;
+        lab::appendClippedTri (mesh, lab::makeColorVert (a.x, a.y, col),
+                                     lab::makeColorVert (b.x, b.y, col),
+                                     lab::makeColorVert (c.x, c.y, col), clip);
     }
-    void face (Pt a, Pt b, Pt c, Ink col) { tri(pt(a),pt(b),pt(c),col); }
+
+    void face (Pt a, Pt b, Pt c, Ink col) { tri (pt (a), pt (b), pt (c), col); }
+
+    void quad (Pt a, Pt b, Pt c, Pt d, Ink col)
+    {
+        if (col.getFloatAlpha() <= 0.002f) return;
+        const auto pa = pt (a), pb = pt (b), pc = pt (c), pd = pt (d);
+        tri (pa, pb, pc, col);
+        tri (pa, pc, pd, col);
+    }
+
+    void gradQuadV (Pt tl, Pt tr, Pt br, Pt bl, Ink topCol, Ink botCol)
+    {
+        if (topCol.getFloatAlpha() <= 0.002f && botCol.getFloatAlpha() <= 0.002f) return;
+        const auto p0 = pt (tl), p1 = pt (tr), p2 = pt (br), p3 = pt (bl);
+        const auto v0 = lab::makeColorVert (p0.x, p0.y, topCol);
+        const auto v1 = lab::makeColorVert (p1.x, p1.y, topCol);
+        const auto v2 = lab::makeColorVert (p2.x, p2.y, botCol);
+        const auto v3 = lab::makeColorVert (p3.x, p3.y, botCol);
+        lab::appendClippedTri (mesh, v0, v1, v2, clip);
+        lab::appendClippedTri (mesh, v0, v2, v3, clip);
+    }
+
     void rect (float x, float y, float w, float h, Ink col)
     {
-        lab::appendClippedQuad(mesh,{pt({x,y}).x,pt({x,y}).y,w*sx,h*sy},clip,col);
+        if (w <= 0.0f || h <= 0.0f || col.getFloatAlpha() <= 0.002f) return;
+        const auto p = pt ({ x, y });
+        lab::appendClippedQuad (mesh, { p.x, p.y, w * sx, h * sy }, clip, col);
     }
-    void dot (Pt pos, float r, Ink col, float stroke=0.f)
+
+    void gradRectV (float x, float y, float w, float h, Ink topCol, Ink botCol)
     {
-        const auto q=pt(pos);
-        if(stroke>0)
-            lab::appendClippedCircleOutline(mesh,q.x,q.y,r*unit,juce::jmax(.65f,stroke*unit),col,clip,r>12?42:14);
-        else lab::appendClippedDisc(mesh,q.x,q.y,r*unit,col,clip,r>12?40:14);
+        if (w <= 0.0f || h <= 0.0f) return;
+        const auto p = pt ({ x, y });
+        lab::appendClippedGradQuadV (mesh, { p.x, p.y, w * sx, h * sy }, clip, topCol, botCol);
     }
+
+    void isoRect (Pt centre, float dx, float dy, float w, float h, Ink col)
+    {
+        if (w <= 0.0f || h <= 0.0f || col.getFloatAlpha() <= 0.002f) return;
+        const auto p0 = pt (iso (centre, dx, dy));
+        lab::appendClippedQuad (mesh, { p0.x, p0.y, w * unit, h * unit }, clip, col);
+    }
+
     void line (Pt a, Pt b, float w, Ink col)
     {
-        auto u=pt(a), v=pt(b);
-        lab::appendClippedLine(mesh,u.x,u.y,v.x,v.y,juce::jmax(.32f,w*unit*.5f),col,clip);
+        if (col.getFloatAlpha() <= 0.002f) return;
+        const auto u = pt (a), v = pt (b);
+        lab::appendClippedLine (mesh, u.x, u.y, v.x, v.y, juce::jmax (0.35f, w * unit * 0.5f), col, clip);
     }
-    void trace (const Path& r, Ink col, float w=1.5f, int step=1)
+
+    void dot (Pt pos, float r, Ink col, float stroke = 0.0f, int segs = 0)
     {
-        for(int i=0;i<r.n;i+=step)line(r.p[i],r.p[i+1],w,col);
+        if (r <= 0.1f || col.getFloatAlpha() <= 0.002f) return;
+        const auto q = pt (pos);
+        const int n = segs > 0 ? segs : (r > 24.0f ? 42 : (r > 10.0f ? 28 : 16));
+        if (stroke > 0.0f)
+            lab::appendClippedCircleOutline (mesh, q.x, q.y, r * unit, juce::jmax (0.65f, stroke * unit), col, clip, n);
+        else
+            lab::appendClippedDisc (mesh, q.x, q.y, r * unit, col, clip, n);
     }
-    void star (Pt at, float s, Ink col)
+
+    void arc (Pt pos, float rInner, float rOuter, float a0, float a1, int segs, Ink colIn, Ink colOut)
     {
-        for(float side : {-1.f,1.f})for(float dir : {-1.f,1.f}){
-            auto m=at+Pt(side,dir)*(.23f*s);
-            face(at,m,at+Pt(side*s,0),col);
-            face(at,m,at+Pt(0,dir*s*1.32f),col);
+        if (rOuter <= rInner + 0.1f) return;
+        const auto q = pt (pos);
+        lab::appendClippedRingArc (mesh, q.x, q.y, rInner * unit, rOuter * unit, a0, a1, segs, colIn, colOut, clip);
+    }
+
+    void star4 (Pt at, float s, Ink col)
+    {
+        if (s <= 0.3f || col.getFloatAlpha() <= 0.002f) return;
+        for (float side : { -1.0f, 1.0f })
+            for (float dir : { -1.0f, 1.0f })
+            {
+                const auto m = iso (at, side * 0.22f * s, dir * 0.22f * s);
+                face (at, m, iso (at, side * s, 0.0f), col);
+                face (at, m, iso (at, 0.0f, dir * s * 1.28f), col);
+            }
+    }
+
+    void corners (float x0, float y0, float x1, float y1, float arm, float strokeW, Ink col)
+    {
+        for (float x : { x0, x1 })
+            for (float y : { y0, y1 })
+            {
+                const float dx = (x == x0) ? arm : -arm;
+                const float dy = (y == y0) ? arm : -arm;
+                line ({ x, y }, { x + dx, y }, strokeW, col);
+                line ({ x, y }, { x, y + dy }, strokeW, col);
+            }
+    }
+
+    template <class Fn>
+    void fillRibbon (int steps, Fn topFn, float baseY, Ink topCol, Ink botCol)
+    {
+        if (steps < 2) return;
+        auto prevTop = pt (topFn (0.0f));
+        auto prevBot = pt ({ topFn (0.0f).x, baseY });
+        for (int i = 1; i <= steps; ++i)
+        {
+            const float u = (float) i / (float) steps;
+            const auto tPt = topFn (u);
+            const auto curTop = pt (tPt);
+            const auto curBot = pt ({ tPt.x, baseY });
+            const auto v0 = lab::makeColorVert (prevTop.x, prevTop.y, topCol);
+            const auto v1 = lab::makeColorVert (curTop.x,  curTop.y,  topCol);
+            const auto v2 = lab::makeColorVert (curBot.x,  curBot.y,  botCol);
+            const auto v3 = lab::makeColorVert (prevBot.x, prevBot.y, botCol);
+            lab::appendClippedTri (mesh, v0, v1, v2, clip);
+            lab::appendClippedTri (mesh, v0, v2, v3, clip);
+            prevTop = curTop;
+            prevBot = curBot;
         }
     }
 
-    // Geometry is offset along screen-space normals to preserve a consistent
-    // physical strip width and prevent bevels from cracking at tight turns.
-    enum class Finish { silk, satin, road, chrome, glass, beam, tape };
-    void ribbon (const Path& r, Ink col, int lane, float radius,
-                 Finish finish=Finish::silk, float speed=0.f, float ripple=.16f)
+    template <class Fn>
+    void strokeCurve (int steps, Fn fn, float w, Ink col)
     {
-        const auto white=juce::Colours::white;
-        const auto light=mix(col,white,.70f);
-        const auto trim=mix(col,ink,.42f);
-        const bool bow=finish==Finish::satin, road=finish==Finish::road;
-        const bool tape=finish==Finish::tape;
-        const bool closed=r.p[0].getDistanceFrom(r.p[r.n])<.01f;
-        const auto shell=bow?white:bare?mix(col,bg,.55f):bg;
-        const auto ground=mix(col,bg,bow?.24f:road?.78f:tape?.68f:.48f);
-        const float rim=juce::jmax(.55f,unit*1.24f);
-        std::array<Pt,maxN+1> centre,normal;
-        std::array<float,maxN+1> radii;
-        for(int i=0;i<=r.n;i++){
-            const float u=(float)i/r.n;
-            centre[i]=pt(r.p[i]);
-            const int left = i>0 ? i-1 : closed ? r.n-1 : 0;
-            const int right = i<r.n ? i+1 : closed ? 1 : r.n;
-            const Pt d=pt(r.p[right])-pt(r.p[left]);
-            const float len=juce::jmax(.001f,std::sqrt(d.x*d.x+d.y*d.y));
-            normal[i]={-d.y/len,d.x/len};
-            const float gain=closed && finish==Finish::chrome
-                                ? .47f+(.31f+.105f*std::sin(time*.82f+lane*2.f))*(1-std::cos(2*tau*u))
-                                : road ? .1f+std::pow(u,1.35f)
-                                : bow ? .79f+.32f*std::sin(pi*u)
-                                : 1+ripple*std::sin(tau*1.6f*u+time*.82f+lane*2.f);
-            radii[i]=juce::jmax(.62f,unit*radius*gain);
+        if (steps < 1 || col.getFloatAlpha() <= 0.002f) return;
+        Pt prev = fn (0.0f);
+        for (int i = 1; i <= steps; ++i)
+        {
+            const Pt cur = fn ((float) i / (float) steps);
+            line (prev, cur, w, col);
+            prev = cur;
         }
-        auto edge=[&](int i,float d,float plus=0.f){return centre[i]+normal[i]*(radii[i]*d+plus);};
-        auto band=[&](float a,float b,Ink k,float expand=0.f,int step=1){
-            for(int i=0;i<r.n;i+=step){
-                const auto l=edge(i,a,-expand),m=edge(i,b,expand);
-                const auto n=edge(i+1,b,expand),q=edge(i+1,a,-expand);
-                tri(l,m,n,k);tri(l,n,q,k);
+    }
+
+    // Seamless full-canvas vertical glow/reflection transition into the WovenScope bed.
+    void softScopeBed (Ink tintCol, float topAlpha, float botAlpha)
+    {
+        if (bare) return;
+        gradRectV (0.0f, horizonY - 12.0f, 410.0f, 196.0f - (horizonY - 12.0f),
+                   tintCol.withAlpha (topAlpha), tintCol.withAlpha (botAlpha));
+    }
+
+    // Soft glowing seam energy column linking hero centerpiece seamlessly down to scopeY.
+    void seamGlowBridge (float topY, Ink col, float halfW = 14.0f)
+    {
+        if (bare) return;
+        const float a = (0.10f + 0.16f * activity + 0.14f * lowHit);
+        gradQuadV ({ seamX - halfW * 0.45f, topY }, { seamX + halfW * 0.45f, topY },
+                   { seamX + halfW, scopeY }, { seamX - halfW, scopeY },
+                   col.withAlpha (a), col.withAlpha (0.0f));
+    }
+
+    // =========================================================================
+    // 0: PIXEL CLASSIC -- 8-Bit Arcade Equalizer Skyline + Pulsing Pixel Heart
+    // =========================================================================
+    void drawPixelClassic()
+    {
+        softScopeBed (A, 0.08f, 0.02f);
+
+        // Full-canvas faint arcade dot matrix so top & bottom feel like one CRT cabinet
+        if (! bare)
+        {
+            const Ink dotCol = ink.withAlpha (0.07f);
+            for (int gx = 12; gx < 404; gx += 20)
+                for (int gy = 12; gy < 188; gy += 18)
+                    rect ((float) gx, (float) gy, 2.0f, 2.0f, dotCol);
+        }
+
+        // Stepped 8-bit equalizer skyline rising smoothly from horizonY (with mirror reflection below!)
+        constexpr int cols = 44;
+        const float colW = 410.0f / (float) cols;
+        const float maxH = juce::jmax (28.0f, horizonY - 22.0f);
+        for (int i = 0; i < cols; ++i)
+        {
+            const float u = ((float) i + 0.5f) / (float) cols;
+            const float amp = sampleHorizonAmp (u);
+            const float stepH = 4.5f * std::round ((amp * maxH) / 4.5f);
+            if (stepH < 2.0f) continue;
+            const bool isHistSide = (! mirror) ? (u <= splitU) : (u >= splitU);
+            const Ink col = isHistSide ? A : B;
+            const float x = (float) i * colW + 1.0f;
+            const float w = juce::jmax (2.0f, colW - 2.0f);
+            const float y = horizonY - stepH;
+            rect (x, y, w, stepH, col.withAlpha (0.20f));
+            for (float by = y; by < horizonY - 1.5f; by += 5.0f)
+                rect (x, by, w, 3.0f, col.withAlpha (by < y + 6.0f ? 0.90f : 0.44f));
+            rect (x, y - 2.5f, w, 2.5f, mix (col, juce::Colours::white, 0.60f));
+            // Faint mirrored pixel reflection fading into the WovenScope bed
+            if (! bare)
+                rect (x, horizonY + 2.0f, w, juce::jmin (22.0f, stepH * 0.34f), col.withAlpha (0.08f));
+        }
+
+        // Flank L/R stereo pixel mini-towers
+        for (int side = 0; side < 2; ++side)
+        {
+            const float lvl = side == 0 ? envL : envR;
+            const float bx  = side == 0 ? 7.0f : 393.0f;
+            const Ink   c   = side == 0 ? A : B;
+            for (int seg = 0; seg < 7; ++seg)
+            {
+                const float sy0 = horizonY - 11.0f - (float) seg * 8.0f;
+                const bool lit = lvl * 7.0f > (float) seg;
+                if (! lit && bare) continue;
+                rect (bx, sy0, 10.0f, 5.0f, lit ? (seg >= 5 ? B : c) : ink.withAlpha (0.12f));
+            }
+        }
+
+        // Dashed pixel horizon ticks (integrates without a heavy solid wall)
+        for (float hx = 6.0f; hx < 404.0f; hx += 9.0f)
+            rect (hx, horizonY - 1.0f, 5.0f, 1.5f, A.withAlpha (0.45f));
+
+        // Hero pixel heart turret floating over seamX, pumping boldly on lowHit
+        const Pt heartC (seamX, juce::jmax (32.0f, horizonY * 0.38f - 8.0f * lowHit));
+        seamGlowBridge (heartC.y + 10.0f, A, 16.0f);
+        const float px = 3.2f + 1.05f * lowHit + 0.42f * low;
+        static constexpr const char* kHeart[7] = {
+            ".11.11.",
+            "1111111",
+            "1221111",
+            "1211111",
+            ".11111.",
+            "..111..",
+            "...1..."
+        };
+        const Ink hiC = mix (A, juce::Colours::white, 0.78f);
+        for (int r = 0; r < 7; ++r)
+            for (int c = 0; c < 7; ++c)
+                if (kHeart[r][c] != '.')
+                    isoRect (heartC, ((float) c - 3.5f) * px - 1.2f, ((float) r - 3.5f) * px - 1.2f,
+                             px + 2.4f, px + 2.4f, bare ? bg.withAlpha (0.85f) : ink);
+        for (int r = 0; r < 7; ++r)
+            for (int c = 0; c < 7; ++c)
+                if (kHeart[r][c] != '.')
+                    isoRect (heartC, ((float) c - 3.5f) * px, ((float) r - 3.5f) * px,
+                             px, px, kHeart[r][c] == '2' ? hiC : A);
+
+        // Twin pixel equalizer sparkles flanking the heart (burst on highHit!)
+        const float sp = 2.6f + 3.2f * highHit + 1.4f * high;
+        for (float s : { -1.0f, 1.0f })
+        {
+            const Pt spPt = iso (heartC, s * (22.0f + 12.0f * mid), -5.0f + 4.0f * std::sin (time * 2.4f + s));
+            isoRect (spPt, -sp, -1.1f, sp * 2.0f, 2.2f, B.withAlpha (0.60f + 0.40f * highHit));
+            isoRect (spPt, -1.1f, -sp, 2.2f, sp * 2.0f, B.withAlpha (0.60f + 0.40f * highHit));
+        }
+
+        corners (5.0f, 5.0f, 405.0f, 191.0f, 8.0f, 1.6f, A.withAlpha (0.50f));
+    }
+
+    // =========================================================================
+    // 1: CLASSIC DESKTOP -- Win95/98 Dual Inspector Windows + Audio Bus Bridge
+    // =========================================================================
+    void drawClassicDesktop()
+    {
+        softScopeBed (ink, 0.04f, 0.015f);
+
+        const float padX   = 12.0f;
+        const float gap    = 14.0f;
+        const float winTop = 8.0f;
+        const float winBot = horizonY - 8.0f;
+        const float winH   = juce::jmax (36.0f, winBot - winTop);
+        const float leftW  = juce::jmax (70.0f, seamX - padX - gap * 0.5f);
+        const float rightX = seamX + gap * 0.5f;
+        const float rightW = juce::jmax (70.0f, 410.0f - padX - rightX);
+
+        auto drawWin95Box = [&] (float x, float y, float w, float h, Ink titleCol, float bob, bool isScopeWin)
+        {
+            const float wy = y - bob;
+            const Ink face = bare ? bg.withAlpha (0.78f) : mix (bg, ink, 0.08f);
+            const Ink hi   = mix (bg, juce::Colours::white, 0.75f);
+            const Ink sh   = ink.withAlpha (0.74f);
+
+            if (! bare)
+                rect (x + 3.0f, wy + 3.0f, w, h, ink.withAlpha (0.26f));
+
+            rect (x, wy, w, h, sh);
+            rect (x, wy, w - 1.5f, h - 1.5f, hi);
+            rect (x + 1.5f, wy + 1.5f, w - 3.0f, h - 3.0f, face);
+
+            const float tbH = juce::jmin (14.0f, h * 0.24f);
+            rect (x + 3.0f, wy + 3.0f, w - 6.0f, tbH, titleCol);
+            const float btnS = juce::jmax (5.0f, tbH - 4.0f);
+            const float bx1  = x + w - 5.0f - btnS;
+            const float bx0  = bx1 - btnS - 2.0f;
+            const float by0  = wy + 3.0f + (tbH - btnS) * 0.5f;
+            for (float bx : { bx0, bx1 })
+            {
+                rect (bx, by0, btnS, btnS, sh);
+                rect (bx, by0, btnS - 1.0f, btnS - 1.0f, hi);
+                rect (bx + 1.0f, by0 + 1.0f, btnS - 2.0f, btnS - 2.0f, face);
+            }
+            rect (x + 7.0f, wy + 3.0f + tbH * 0.42f,
+                  juce::jmin (w * 0.45f, 24.0f + 26.0f * (isScopeWin ? envR : envL)),
+                  2.2f, mix (titleCol, juce::Colours::white, 0.85f));
+
+            const float cx = x + 4.0f;
+            const float cy = wy + 5.0f + tbH;
+            const float cw = w - 8.0f;
+            const float ch = h - tbH - 9.0f;
+            if (cw < 10.0f || ch < 10.0f) return;
+
+            rect (cx, cy, cw, ch, hi);
+            rect (cx, cy, cw - 1.0f, ch - 1.0f, sh);
+            rect (cx + 1.0f, cy + 1.0f, cw - 2.0f, ch - 2.0f, bg.withAlpha (bare ? 0.55f : 0.96f));
+
+            if (! isScopeWin)
+            {
+                constexpr int bars = 18;
+                const float bw = (cw - 6.0f) / (float) bars;
+                for (int i = 0; i < bars; ++i)
+                {
+                    const float u  = ((float) i + 0.5f) / (float) bars;
+                    const float pk = sampleHistPeak (u);
+                    const float rm = sampleHistRms (u);
+                    const float bh = pk * (ch - 6.0f);
+                    const float rh = rm * (ch - 6.0f);
+                    const float bx = cx + 3.0f + (float) i * bw;
+                    const float bwDraw = juce::jmax (1.5f, bw - 1.5f);
+                    if (bh > 0.8f)
+                        rect (bx, cy + ch - 3.0f - bh, bwDraw, bh, titleCol.withAlpha (0.86f));
+                    if (rh > 0.8f)
+                        rect (bx, cy + ch - 3.0f - rh, bwDraw, rh, B.withAlpha (0.72f));
+                }
+            }
+            else
+            {
+                const float midY = cy + ch * 0.5f;
+                line ({ cx + 2.0f, midY }, { cx + cw - 2.0f, midY }, 0.8f, ink.withAlpha (0.18f));
+                strokeCurve (48, [&] (float u)
+                {
+                    return Pt (cx + 3.0f + u * (cw - 6.0f), midY - sampleWaveR (u) * (ch * 0.43f));
+                }, 1.3f, A.withAlpha (0.62f));
+                strokeCurve (48, [&] (float u)
+                {
+                    return Pt (cx + 3.0f + u * (cw - 6.0f), midY - sampleWaveL (u) * (ch * 0.43f));
+                }, 1.7f, titleCol);
             }
         };
-        if(glow>.02f)band(-1,1,col.withAlpha(.20f*glow),rim*(1.5f+2.5f*glow));
-        band(-1,1,shell,rim);
-        band(-1,1,ground);
-        switch(finish)
+
+        const float bobL = 3.5f * lowHit * (0.5f + 0.5f * envL);
+        const float bobR = 3.5f * lowHit * (0.5f + 0.5f * envR);
+        drawWin95Box (padX,   winTop, leftW,  winH, A, bobL, mirror);
+        drawWin95Box (rightX, winTop, rightW, winH, B, bobR, ! mirror);
+
+        // Animated pixel data-bus connecting both windows straight down into the WovenScope seam!
+        const float busY = winTop + winH * 0.52f;
+        line ({ padX + leftW, busY }, { rightX, busY }, 2.0f, ink.withAlpha (0.68f));
+        line ({ seamX, busY }, { seamX, scopeY - 6.0f }, 1.6f, A.withAlpha (0.58f));
+        const float pkt = frac (time * 0.85f);
+        const Pt pktPt (seamX, lerp (busY, scopeY - 8.0f, pkt));
+        rect (pktPt.x - 3.0f, pktPt.y - 3.0f, 6.0f, 6.0f, ink);
+        rect (pktPt.x - 2.0f, pktPt.y - 2.0f, 4.0f, 4.0f, highHit > 0.22f ? B : A);
+
+        // Recessed Win95 pane frame wrapping the lower WovenScope cleanly (no awkward gap)
+        if (! bare)
         {
-            case Finish::road:
-                band(-1,-.76f,col);band(.76f,1,col);
-                band(-.64f,-.59f,light);band(.59f,.64f,light);
-                for(int j=0;j<10;j++){
-                    const float f=frac(j*.10f+time*.14f),v=f*f;
-                    line(r.at(v),r.at(v+.012f+.033f*v),1.1f+v,light.withAlpha(juce::jmin(.86f,v*12,(1-v)*10)));
-                }
-                break;
-            case Finish::chrome:
-                band(-1,-.48f,trim);band(-.92f,-.72f,white);band(-.66f,-.37f,col);
-                band(.1f,.48f,mix(white,col,.4f));band(.48f,.84f,trim);band(.82f,.96f,light);
-                break;
-            case Finish::glass:
-                band(-1,-.81f,light);band(-.70f,-.51f,col);band(.56f,.98f,col);
-                band(.73f,.85f,white);
-                break;
-            case Finish::beam:
-                band(-.72f,.72f,col);band(-.30f,.30f,light);break;
-            case Finish::tape:
-                band(-.98f,-.86f,col);band(.86f,.98f,col);
-                band(-.76f,-.52f,light,0,3);band(.52f,.76f,light,0,3);
-                break;
-            default:
-                band(-.93f,-.48f,col);band(-.90f,-.77f,light);band(.52f,.80f,col);
-                if(bow){band(-.26f,.25f,light);band(.62f,.73f,white,0,2);}
-                break;
+            const float px = padX, py = horizonY - 2.0f, pw = 410.0f - padX * 2.0f, ph = 196.0f - py - 4.0f;
+            rect (px, py, pw, 1.2f, ink.withAlpha (0.38f));
+            rect (px, py, 1.2f, ph, ink.withAlpha (0.38f));
+            rect (px, py + ph - 1.2f, pw, 1.2f, mix (bg, juce::Colours::white, 0.72f));
+            rect (px + pw - 1.2f, py, 1.2f, ph, mix (bg, juce::Colours::white, 0.72f));
         }
-        const auto& wave=inlay[lane&1];
-        Pt prev;
-        for(int i=0;i<=r.n;i++)
+    }
+
+    // =========================================================================
+    // 2: LUNA DESKTOP -- WinXP Bliss Rolling Audio Hills + Radiant Beat Sun
+    // =========================================================================
+    void drawLunaDesktop()
+    {
+        // Continuous sky-to-meadow atmospheric wash across the full canvas
+        if (! bare)
+            gradRectV (0.0f, 0.0f, 410.0f, horizonY + 12.0f,
+                       A.withAlpha (0.18f), bg.withAlpha (0.0f));
+        softScopeBed (B, 0.14f, 0.02f);
+
+        // Radiant Luna Sun positioned cleanly inside upper sky with beat halo rings
+        const Pt sunC (seamX < 205.0f ? 324.0f : 86.0f, juce::jmax (33.0f, horizonY * 0.36f));
+        const float sunR = 10.5f + 4.0f * low + 4.5f * lowHit;
+        dot (sunC, sunR + 13.0f * (0.4f + lowHit), A.withAlpha (0.12f + 0.15f * lowHit));
+        dot (sunC, sunR + 5.0f, B.withAlpha (0.28f + 0.22f * lowHit), 1.5f);
+        dot (sunC, sunR, mix (A, juce::Colours::white, 0.35f));
+        dot (iso (sunC, -sunR * 0.26f, -sunR * 0.28f), sunR * 0.38f, juce::Colours::white.withAlpha (0.90f));
+
+        // Fluffy drifting Bliss clouds reacting to treble
+        for (int ci = 0; ci < 2; ++ci)
         {
-            float f=127.f*i/r.n;int idx=juce::jmin(126,(int)f);
-            const float y=wave[idx]+(f-idx)*(wave[idx+1]-wave[idx]);
-            const float wrap=closed ? juce::jmin(1.f,i*.25f,(r.n-i)*.25f) : 1.f;
-            const Pt q=edge(i,y*wrap*(bow?.20f:.48f));
-            if(i>0)lab::appendClippedLine(mesh,prev.x,prev.y,q.x,q.y,juce::jmax(.38f,.34f*width*unit),
-                                          bow||finish==Finish::beam?mix(ink,col,.5f):light,clip);
-            prev=q;
+            const float cx = frac (time * (0.032f + 0.014f * ci) + 0.28f + 0.46f * ci) * 480.0f - 35.0f;
+            const float cy = 24.0f + 15.0f * ci - 5.5f * high;
+            const Ink cloudShadow = mix (A, bg, 0.42f).withAlpha (0.44f);
+            const Ink cloudTop    = mix (juce::Colours::white, bg, 0.08f).withAlpha (0.92f);
+            for (int v : { -1, 1, 0 })
+            {
+                const float r = (v == 0 ? 13.5f : 9.5f) + 2.2f * highHit;
+                dot ({ cx + (float) v * 13.0f, cy + 2.0f }, r, cloudShadow);
+                dot ({ cx + (float) v * 13.0f, cy - (v == 0 ? 2.5f : 0.0f) }, r * 0.92f, cloudTop);
+            }
         }
-        if(speed>0.f){
-            const float f=frac(time*speed+.37f*lane);
-            const auto c=white.withAlpha(juce::jmin(1.f,f*16,(1-f)*16));
-            for(int j=0;j<6;j++)line(r.at(f-.008f*j),r.at(f-.008f*(j+1)),2.2f,c);
-            dot(r.at(f),2.4f+high,c);
-        }
-    }
 
-    void surf()
-    {
-        const float lift=8*low+4*std::sin(time*1.55f),flow=8*std::sin(.91f*time);
-        const auto deep=mix(C,A,.20f);
-        for(int j=0;j<3;j++)
-            trace(track([&](float u){return Pt(410*u,137.f+j*14+(13+j*1.5f)*std::sin(u*9+time*.66f+j*.44f));}),
-                  (j==1?A:deep).withAlpha(.48f),.95f);
-        ribbon(curve({{-26,112},{44,192},{116,37-lift},{171,62-lift},{214,83-lift},{185,130},{156,114},
-                      {114,88},{195,32-lift},{261,50-lift},{334,70},{375,153},{430,70-flow}}),
-               deep,1,6+4*mid,Finish::silk,.145f,.31f);
-        ribbon(curve({{-25,91},{39,71},{78,159},{152,149},{221,139},{230,76},{283,73-lift},
-                      {347,68-lift},{338,141},{291,136},{248,132},{270,84},{305,95},{344,114},{360,175},{431,128+flow}}),
-               A,0,8+3*low,Finish::silk,.162f,.31f);
-        trace(curve({{-7,72},{30,66},{82,119},{116,124},{176,144},{191,119},{212,104}}),mix(A,ink,.34f),1.2f);
-        trace(curve({{307,46-lift},{353,49-lift},{346,113},{423,48}}),A,1.55f);
-        const auto glint=curve({{-14,146},{66,175},{169,14-lift},{261,27-lift},{332,38-lift},{341,112},{424,84}});
-        trace(glint,B,1.3f);
-        for(int j=0;j<4;j++){
-            const auto q=glint.at(frac(j*.25f+time*.102f));
-            dot(q,2.8f,B);dot(q-Pt(.6f,.8f),1.f,ink);
-        }
-        for(auto q : { Pt(54,66),Pt(71,53),Pt(195,50),Pt(370,139),Pt(361,156),Pt(93,156) })
-            dot(q+Pt(3*std::cos(time*.78f+q.x),6*std::sin(time*.98f+q.y)),
-                2.6f+(q.x==71?2.f:0.f)+high*.7f,mix(ink,A,.38f),1.1f);
-    }
-
-    void bow()
-    {
-        const float tilt=3.2f*std::sin(.95f*time),breathe=3*std::cos(1.29f*time)+6*low;
-        const Pt at(205,95+tilt);
-        const auto pink=mix(A,bg,.16f),teal=mix(B,bg,.11f);
-        for(float s : {-1.f,1.f}){
-            auto flip=[&](Path r){
-                for(int i=0;i<=r.n;i++){
-                    const auto q=r.p[i];
-                    r.p[i]=at+Pt(q.x*s,q.y+q.x*s*.034f*std::sin(time*.93f));
-                }
-                return r;
-            };
-            ribbon(flip(curve({{3,7},{39,26},{60,81-breathe},{93,66-breathe},{121,53-breathe},{129,18},
-                               {163,23},{192,28},{218,60+tilt},{245,26}})), s<0?teal:pink,s>0,8+2*mid,Finish::satin);
-            ribbon(flip(curve({{0,-4},{53,-42-breathe},{111,-93-breathe},{124,-40-breathe},
-                               {140,22-breathe},{57,19},{0,2}},38)),s<0?pink:teal,s<0,12+low,Finish::satin);
-            trace(flip(curve({{4,0},{30,-10},{68,-36},{88,-29-breathe},{113,-21-breathe},{71,3},{35,-3}})),
-                  (s<0?A:B).withAlpha(.61f),1.2f);
-            star(at+Pt(s*158,-21+6*std::cos(time+s)),7.3f+high,s>0?A:B);
-            star(at+Pt(s*59,34+2*std::sin(time*.72f)),4.7f,s>0?B:A);
-            dot(at+Pt(s*169,-36),2.8f,s>0?A:B);
-        }
-        const float r=1+.067f*low;
-        auto jewel=[&](Pt q){return at+Pt(q.x*unit/sx,q.y*unit/sy)*r;};
-        auto heart=curve({{0,21},{-3,18},{-29,-2},{-18,-14},{-9,-23},{-2,-13},{0,-9},
-                          {2,-13},{9,-23},{18,-14},{29,-2},{3,18},{0,21}},14);
-        for(int i=0;i<=heart.n;i++)heart.p[i]=jewel(heart.p[i]);
-        trace(heart,juce::Colours::white,10);trace(heart,ink,4);
-        for(int i=0;i<heart.n;i++)face(at,heart.p[i],heart.p[i+1],A);
-        line(jewel({-13,-7}),jewel({-9,-11}),2.8f,juce::Colours::white);
-        star(jewel({9,1}),3.4f+high,juce::Colours::white);
-    }
-
-    void optical()
-    {
-        const Pt hub(205,98);
-        for(int j=0;j<4;j++){
-            const float r=40.f+j*j*11;
-            trace(track([&](float u){return hub+Pt(r*1.4f*std::cos(tau*u),r*.9f*std::sin(tau*u));}),
-                  C.withAlpha(.22f),1.f);
-        }
-        for(int i=0;i<5;i++){
-            const float phi=i*tau/5+.15f*std::sin(time*.44f)-.19f;
-            auto point=[&](float u){
-                const float theta=phi+2.40f*u+.04f*mid*std::sin(pi*u),r=23+(224+11*low)*std::pow(u,1.55f);
-                return Pt(4.4f*std::sin(time*.57f)*u+1.33f*r*std::cos(theta),.74f*r*std::sin(theta));
-            };
-            const auto strand=track([&](float u){return hub+point(u);},120);
-            ribbon(strand,i==3?B:(i==0||i==2?C:A),i,6+mid,Finish::glass,.20f+i*.013f,.35f);
-            trace(track([&](float u){return hub+point(u)*(1+.16f*u);}), (i==3?B:C).withAlpha(.72f),1);
-        }
-        dot(hub,31,bg);dot(hub,29,C,1.6f);dot(hub,25,mix(C,bg,.65f));
-        for(int i=0;i<3;i++){
-            const float ang=i*tau/3+time*.52f;
-            trace(track([&](float u){return circle(hub,21,ang+u*1.7f);},19),i==0?A:i==1?B:C,5.4f);
-        }
-        dot(hub,14,bg);dot(hub,10.5f,B,1.6f);dot(hub,4+low,A);
-    }
-
-    void racing()
-    {
-        const float swing=(6+7*low)*std::sin(time*.77f);
-        auto road=[&](float u,float s){
-            return Pt(205+std::sin(1.68f*pi*u+.01f+s*.05f)*s*(29+u*177+swing),
-                      24+197*std::pow(u,1.57f)+s*9*std::sin(pi*u)+3*(low-.5f)*u);
+        // Back rolling audio hill fading softly into meadow below
+        auto backHill = [&] (float u) -> Pt
+        {
+            const float h = 14.0f + 22.0f * std::sin (pi * u) + (28.0f + 16.0f * low) * sampleHorizonAmp (u);
+            return { 410.0f * u, juce::jmax (16.0f, horizonY - h) };
         };
-        for(float s : {-1.f,1.f}){
-            for(int i=0;i<3;i++)
-                trace(track([&](float u){return road(u,s)+Pt(s*(22.f+i*11)*u,18*u);}),
-                      (s>0?A:B).withAlpha(.22f),1);
-            line({205+s*9,20},{205+s*85,20},1,A);
-            line({205+s*85,20},{205+s*126,29},1,A);
-            line({205+s*126,29},{205+s*210,29},1,A);
-            for(int i=0;i<3;i++){
-                const float x=205+s*(142+i*14),y=60+2*std::sin(time*.79f+i*.2f);
-                const auto pen=(s>0?A:B).withAlpha(.9f-i*.23f);
-                line({x+s*6,y-8},{x-s*3,y},3.4f,pen);line({x-s*3,y},{x+s*6,y+8},3.4f,pen);
-            }
-        }
-        for(float s : {1.f,-1.f})
-            ribbon(track([&](float u){return road(u,s);},140),s>0?A:B,s<0,21+3*mid,Finish::road);
+        fillRibbon (68, backHill, horizonY + 18.0f, A.withAlpha (0.34f), A.withAlpha (0.0f));
+        strokeCurve (68, backHill, 1.8f, A.withAlpha (0.85f));
+
+        // Front lush Bliss meadow hill seamlessly merging down into the WovenScope bed (NO hard cut!)
+        auto frontHill = [&] (float u) -> Pt
+        {
+            const float swell = 10.0f + 15.0f * std::sin (pi * u * 1.15f + 0.4f)
+                              + (24.0f + 14.0f * mid) * sampleWaveAbsDynamic (u);
+            return { 410.0f * u, juce::jmax (24.0f, horizonY - swell) };
+        };
+        fillRibbon (68, frontHill, horizonY + 32.0f, B.withAlpha (0.42f), B.withAlpha (0.0f));
+        strokeCurve (68, frontHill, 2.2f, B);
+        strokeCurve (68, [&] (float u) { return frontHill (u) - Pt (0.0f, 1.5f); },
+                     1.1f, juce::Colours::white.withAlpha (0.65f));
+
+        // Glossy Luna orb riding right on the hill crest at seamX + soft glow into seam
+        const Pt bead = frontHill (splitU);
+        seamGlowBridge (bead.y, B, 14.0f);
+        const float br = 6.0f + 3.2f * lowHit;
+        dot (bead, br + 1.8f, juce::Colours::white.withAlpha (0.88f));
+        dot (bead, br, A);
+        dot (iso (bead, -br * 0.28f, -br * 0.30f), br * 0.34f, juce::Colours::white);
     }
 
-    void pixels()
+    // =========================================================================
+    // 3: MIRROR SILVER -- Y2K Chrome Optical Prism + Refracted Soundwave Beams
+    // =========================================================================
+    void drawMirrorSilver()
     {
-        // A soft voice moves the shuttle continuously between fixed pixels.
-        for(int ch=0;ch<2;ch++){
-            const float s=ch?1.f:-1.f;
-            const Ink col=ch?A:B;
-            const int cells=24;
-            auto knot=[&](int i){
-                const float u=(float)i/cells;
-                return Pt(5+400*u,98+s*(49+10*low)*std::sin(3*pi*u)+6*std::sin(time+tau*u));
+        softScopeBed (C, 0.09f, 0.01f);
+
+        // Subtle full-canvas brushed aluminum sheen lines
+        if (! bare)
+            for (int i = 0; i < 8; ++i)
+            {
+                const float y = 14.0f + (float) i * 22.0f;
+                line ({ 0.0f, y }, { 410.0f, y }, 0.65f, ink.withAlpha (0.055f));
+            }
+
+        const Pt prismC (seamX, horizonY * 0.56f);
+        const float pr = juce::jmin (42.0f, horizonY * 0.42f) * (1.0f + 0.09f * lowHit);
+        const Pt top   = iso (prismC, 0.0f, -pr);
+        const Pt left  = iso (prismC, -pr * 0.94f, pr * 0.68f);
+        const Pt right = iso (prismC,  pr * 0.94f, pr * 0.68f);
+        const Pt entry = (top + left) * 0.5f + Pt (0.0f, -4.0f * (pitchNorm - 0.5f));
+        const Pt exitP = (top + right) * 0.5f;
+
+        // Soft luminous prism reflection cone pouring down into the WovenScope seam (NO lollipop stick!)
+        seamGlowBridge (right.y, A, 28.0f);
+        if (! bare)
+            gradQuadV (left, right, { seamX + 44.0f, scopeY + 10.0f }, { seamX - 44.0f, scopeY + 10.0f },
+                       B.withAlpha (0.14f + 0.14f * midHit), B.withAlpha (0.0f));
+
+        // Incoming focused silver beam from history side
+        const float inStartX = mirror ? 410.0f : 0.0f;
+        const Pt inSrc (inStartX, entry.y + 12.0f * std::sin (time * 0.6f) * mid);
+        const Pt inHit  = mirror ? exitP : entry;
+        const Pt outHit = mirror ? entry : exitP;
+        const float beamW = 2.2f + 3.6f * activity + 2.8f * lowHit;
+        line (inSrc, inHit, beamW + 3.5f, A.withAlpha (0.20f + 0.25f * glow));
+        line (inSrc, inHit, beamW, mix (A, juce::Colours::white, 0.68f));
+        line (inSrc, inHit, 1.2f, juce::Colours::white);
+
+        // Refracted 3-band spectral chrome beams fanning across the live scope side
+        const float outEndX = mirror ? 0.0f : 410.0f;
+        const Ink rayCols[3] = { A, B, C };
+        const float bandAmps[3] = { low, mid, high };
+        for (int b = 0; b < 3; ++b)
+        {
+            const float spread = ((float) b - 1.0f) * (22.0f + 16.0f * (0.4f + mid));
+            auto rayFn = [&] (float u) -> Pt
+            {
+                const float x = lerp (outHit.x, outEndX, u);
+                const float wv = (b == 0 ? sampleWaveL (u) : b == 1 ? sampleWaveMono (u) : sampleWaveR (u));
+                const float y = lerp (outHit.y, juce::jlimit (14.0f, horizonY - 8.0f, prismC.y + spread), u)
+                              - wv * (12.0f + 18.0f * bandAmps[b]) * u;
+                return { x, juce::jlimit (8.0f, horizonY + 4.0f, y) };
             };
-            auto at=[&](float u){
-                const int i=juce::jmin(cells-1,(int)(u*cells));
-                const auto a=knot(i),b=knot(i+1);
-                const float u3=(u*cells-i)*3.f;
-                if(u3<1)return Pt(a.x+u3*(b.x-a.x)*.5f,a.y);
-                if(u3<2)return Pt((a.x+b.x)*.5f,a.y+(b.y-a.y)*(u3-1));
-                return Pt(b.x+(u3-3)*(b.x-a.x)*.5f,b.y);
-            };
-            auto tracePath=track(at,cells*3);
-            trace(tracePath,bg,14.f);trace(tracePath,col,8.f);
-            for (int i=0;i<3;i++) {
-                const float x=71.f+i*134, y=ch?173.f:23.f;
-                for (int k=-2;k<=2;k++) {
-                    const float h=(5.f+12.f*mid)*(1-.32f*std::abs(k));
-                    rect(x+7*k-2,y-h*.5f,4,h,col.withAlpha(.56f+.38f*high));
+            strokeCurve (40, rayFn, 4.0f + 2.5f * bandAmps[b], rayCols[b].withAlpha (0.24f));
+            strokeCurve (40, rayFn, 1.8f + 1.2f * bandAmps[b], rayCols[b]);
+            if (b == 1)
+                strokeCurve (40, rayFn, 0.85f, juce::Colours::white.withAlpha (0.82f));
+
+            const float fu = frac (time * (0.28f + 0.06f * b) + 0.31f * b);
+            star4 (rayFn (fu), 3.6f + 4.8f * highHit + 2.0f * bandAmps[b],
+                   mix (rayCols[b], juce::Colours::white, 0.72f));
+        }
+
+        // Crisp faceted Chrome Prism body at seamX
+        face (top, left, right, mix (bg, C, 0.22f).withAlpha (bare ? 0.65f : 0.94f));
+        face (top, left, prismC, mix (A, juce::Colours::white, 0.48f).withAlpha (0.50f));
+        face (top, prismC, right, ink.withAlpha (0.16f));
+        face (left, prismC, right, B.withAlpha (0.26f + 0.24f * midHit));
+        line (entry, exitP, 2.5f + 1.5f * mid, mix (B, juce::Colours::white, 0.68f));
+        line (top, left, 2.0f, ink);
+        line (top, right, 2.0f, A);
+        line (left, right, 2.0f, ink);
+        line (prismC, top, 1.15f, juce::Colours::white.withAlpha (0.82f));
+        line (prismC, left, 1.0f, ink.withAlpha (0.45f));
+        line (prismC, right, 1.0f, ink.withAlpha (0.45f));
+        star4 (top, 5.2f + 5.2f * highHit, juce::Colours::white);
+        star4 (iso (prismC, -pr * 1.65f, -pr * 0.45f), 3.8f + 3.5f * highHit, A);
+    }
+
+    // =========================================================================
+    // 4: LIQUID MERCURY -- Molten Ferrofluid Meniscus + Levitating Chrome Orbs
+    // =========================================================================
+    void drawLiquidMercury()
+    {
+        softScopeBed (A, 0.12f, 0.02f);
+
+        // Sculpted molten quicksilver surface smoothly fading down behind the WovenScope!
+        auto meniscus = [&] (float u) -> Pt
+        {
+            const float baseAmp = sampleHorizonAmp (u);
+            const float wv = sampleWaveAbsDynamic (u);
+            const float ferro = lowHit * (12.0f + 20.0f * baseAmp)
+                              * std::pow (0.5f + 0.5f * std::sin (u * tau * 5.0f + time * 1.4f), 3.0f);
+            const float h = 8.0f + (26.0f + 18.0f * low) * (0.52f * baseAmp + 0.48f * wv) + ferro;
+            return { 410.0f * u, juce::jmax (18.0f, horizonY - h) };
+        };
+
+        // Liquid chrome pool melts smoothly down behind the WovenScope (ZERO hard horizontal edge!)
+        fillRibbon (84, meniscus, horizonY + 38.0f, mix (A, bg, 0.25f).withAlpha (0.68f), bg.withAlpha (0.0f));
+        strokeCurve (84, meniscus, 5.0f, A.withAlpha (0.34f));
+        strokeCurve (84, meniscus, 2.5f, ink);
+        strokeCurve (84, [&] (float u) { return meniscus (u) + Pt (0.0f, 2.5f); },
+                     1.35f, mix (B, juce::Colours::white, 0.58f));
+
+        // 5 Levitating specular mercury orbs reacting to stereo L/R & 3-band energy
+        const float orbUs[5]   = { 0.13f, 0.31f, splitU, 0.69f, 0.87f };
+        const float orbAmps[5] = { envL, low, juce::jmax (low, mid) + 0.65f * lowHit, high, envR };
+        for (int i = 0; i < 5; ++i)
+        {
+            const float u = orbUs[i];
+            const float amp = clamp01 (orbAmps[i]);
+            const auto surfPt = meniscus (u);
+            const bool isCenter = (i == 2);
+            const float r = (isCenter ? 14.5f : (7.5f + 2.8f * (i % 2))) + (isCenter ? 6.5f : 4.5f) * amp;
+            const float lift = (isCenter ? 24.0f : 18.0f) + (18.0f + 18.0f * amp) * (0.45f + 0.55f * std::sin (time * 1.6f + (float) i * 1.3f));
+            const Pt c (surfPt.x, juce::jmax (r + 4.0f, surfPt.y - lift));
+
+            // Organic tapered molten mercury neck (not a thin straight stick!)
+            if (isCenter)
+            {
+                const float neckTopW = r * 0.24f * (unit / sx);
+                const float neckBotW = (r * 0.72f + 6.0f * lowHit) * (unit / sx);
+                const Ink neckCol = mix (A, bg, 0.35f).withAlpha (0.72f);
+                quad ({ c.x - neckTopW, c.y + r * 0.6f * unit / sy },
+                      { c.x + neckTopW, c.y + r * 0.6f * unit / sy },
+                      { surfPt.x + neckBotW, surfPt.y + 3.0f },
+                      { surfPt.x - neckBotW, surfPt.y + 3.0f }, neckCol);
+                line ({ c.x - neckTopW * 0.3f, c.y + r * 0.6f * unit / sy },
+                      { surfPt.x - neckBotW * 0.25f, surfPt.y + 1.0f }, 1.2f, juce::Colours::white.withAlpha (0.65f));
+            }
+
+            dot (c, r + 1.3f, B.withAlpha (0.55f + 0.42f * highHit));
+            dot (c, r, mix (A, bg, 0.42f));
+            dot (iso (c, -r * 0.14f, -r * 0.18f), r * 0.68f, mix (A, juce::Colours::white, 0.52f));
+            dot (iso (c, -r * 0.30f, -r * 0.34f), r * 0.28f, juce::Colours::white);
+            dot (iso (c,  r * 0.30f,  r * 0.30f), r * 0.16f, B.withAlpha (0.88f));
+        }
+
+        seamGlowBridge (meniscus (splitU).y, B, 14.0f);
+    }
+
+    // =========================================================================
+    // 5: PAPER WHITE -- Swiss Architectural Precision Origami + Drafting Sheet
+    // =========================================================================
+    void drawPaperWhite()
+    {
+        softScopeBed (ink, 0.03f, 0.01f);
+
+        // Full-canvas Swiss architectural drafting hairlines (unifies top origami & bottom scope!)
+        if (! bare)
+        {
+            const Ink hair = ink.withAlpha (0.085f);
+            for (int gx = 41; gx < 410; gx += 41)
+                line ({ (float) gx, 6.0f }, { (float) gx, 190.0f }, 0.65f, hair);
+            line ({ 8.0f, horizonY * 0.5f }, { 402.0f, horizonY * 0.5f }, 0.65f, hair);
+        }
+
+        // Crisp folded architectural origami ridge (every facet driven by real audio!)
+        constexpr int folds = 12;
+        const float maxH = juce::jmax (26.0f, horizonY - 16.0f);
+        for (int j = 0; j < folds; ++j)
+        {
+            const float u0 = (float) j / (float) folds;
+            const float u1 = (float) (j + 1) / (float) folds;
+            const float um = 0.5f * (u0 + u1);
+            const float a0 = sampleHorizonAmp (u0);
+            const float a1 = sampleHorizonAmp (u1);
+            const float am = juce::jmax (sampleHorizonAmp (um), 0.5f * (a0 + a1) + 0.10f * mid);
+            const Pt p0 (410.0f * u0, horizonY - 3.0f - a0 * maxH * 0.48f);
+            const Pt p1 (410.0f * u1, horizonY - 3.0f - a1 * maxH * 0.48f);
+            const Pt apex (410.0f * um, juce::jmax (12.0f, horizonY - 10.0f - am * maxH));
+            const Pt baseM (410.0f * um, horizonY);
+
+            face ({ 410.0f * u0, horizonY }, apex, baseM, ink.withAlpha (0.075f + 0.10f * am));
+            face (baseM, apex, { 410.0f * u1, horizonY }, A.withAlpha (0.14f + 0.16f * am));
+            line (p0, apex, 1.15f, ink.withAlpha (0.72f));
+            line (apex, p1, 1.15f, ink.withAlpha (0.42f));
+            line (apex, baseM, 0.85f, ink.withAlpha (0.26f));
+
+            if (am > 0.28f)
+                dot (apex, 2.2f + 1.8f * highHit, B);
+        }
+
+        // Precision millimeter ruler ticks along horizonY
+        line ({ 8.0f, horizonY }, { 402.0f, horizonY }, 1.1f, ink.withAlpha (0.55f));
+        for (int tx = 10; tx <= 400; tx += 10)
+        {
+            const bool major = (tx % 50 == 0);
+            line ({ (float) tx, horizonY - (major ? 6.0f : 3.0f) }, { (float) tx, horizonY + (major ? 3.0f : 0.0f) },
+                  major ? 1.1f : 0.7f, ink.withAlpha (major ? 0.65f : 0.30f));
+        }
+
+        // Precision Swiss vermilion vernier axis extending straight down to scopeY!
+        line ({ seamX, 8.0f }, { seamX, scopeY }, 1.2f, B.withAlpha (0.88f));
+        const float markerY = juce::jlimit (14.0f, horizonY - 14.0f,
+                                            horizonY - 14.0f - clamp01 (0.55f * low + 0.45f * mid + 0.35f * lowHit) * (horizonY - 28.0f));
+        face ({ seamX, markerY }, iso ({ seamX, markerY }, -7.5f, -4.5f), iso ({ seamX, markerY }, -7.5f, 4.5f), B);
+        face ({ seamX, markerY }, iso ({ seamX, markerY },  7.5f, -4.5f), iso ({ seamX, markerY },  7.5f, 4.5f), ink);
+        dot ({ seamX, horizonY }, 4.0f + 1.5f * lowHit, bg);
+        dot ({ seamX, horizonY }, 4.0f + 1.5f * lowHit, B, 1.45f);
+    }
+
+    // =========================================================================
+    // 6: LIQUID GLASS -- Soft Caustic Aurora Shafts + Refractive Glass Lenses
+    // =========================================================================
+    void drawLiquidGlass()
+    {
+        softScopeBed (A, 0.11f, 0.02f);
+
+        // Soft vertical-gradient aurora caustic curtains flowing seamlessly past horizonY!
+        for (int j = 0; j < 5; ++j)
+        {
+            const float bx = 36.0f + (float) j * 84.0f;
+            const float drift = (12.0f + 16.0f * mid) * std::sin (time * 0.68f + (float) j * 1.1f);
+            const float w = 18.0f + 18.0f * (j % 2 ? high : low);
+            const Ink shaftCol = (j % 2 ? B : A);
+            const float a = (0.14f + 0.12f * activity) * (bare ? 0.55f : 1.0f);
+            gradQuadV ({ bx + drift - w * 0.4f, 0.0f }, { bx + drift + w * 0.4f, 0.0f },
+                       { bx - drift + w * 1.2f, 186.0f }, { bx - drift - w * 1.2f, 186.0f },
+                       shaftCol.withAlpha (a), shaftCol.withAlpha (0.0f));
+        }
+
+        // Shimmering caustic water-ribbon waving across horizonY (NO rigid straight bar!)
+        auto causticLine = [&] (float u) -> Pt
+        {
+            const float ripple = 4.0f * std::sin (u * tau * 2.5f + time * 1.2f)
+                               + (10.0f + 8.0f * mid) * sampleWaveMono (u);
+            return { 410.0f * u, horizonY - 2.0f + ripple * 0.45f };
+        };
+        strokeCurve (64, causticLine, 5.0f, A.withAlpha (0.20f));
+        strokeCurve (64, causticLine, 1.6f, mix (B, juce::Colours::white, 0.62f).withAlpha (0.68f));
+
+        // Three floating frosted-crystal refractive spheres magnifying live L / Mono / R waveforms!
+        const float lensX[3] = { juce::jmax (52.0f, seamX * 0.46f), seamX, juce::jmin (358.0f, seamX + (410.0f - seamX) * 0.54f) };
+        const float lensE[3] = { envL, 0.5f * (low + mid) + 0.55f * lowHit, envR };
+        for (int i = 0; i < 3; ++i)
+        {
+            const bool center = (i == 1);
+            const float r = (center ? 29.0f : 20.5f) + (center ? 6.5f : 4.5f) * lensE[i];
+            const float cy = horizonY * (center ? 0.48f : 0.46f)
+                           + 5.0f * std::sin (time * 0.88f + (float) i * 2.1f) - 6.0f * lensE[i];
+            const Pt c (lensX[i], juce::jlimit (r + 5.0f, horizonY - r * 0.72f, cy));
+            const Ink rimCol = center ? A : (i == 0 ? B : C);
+
+            if (glow > 0.04f && ! bare)
+                dot (c, r + 6.0f, rimCol.withAlpha (0.14f * glow));
+            dot (c, r, bg.withAlpha (bare ? 0.36f : 0.68f));
+            dot (c, r, rimCol.withAlpha (0.18f + 0.16f * lensE[i]));
+
+            // Live refracted audio waveform glowing inside the glass sphere
+            strokeCurve (26, [&] (float u)
+            {
+                const float lx = (u * 2.0f - 1.0f) * r * 0.82f;
+                const float dome = std::sqrt (juce::jmax (0.0f, 1.0f - (u * 2.0f - 1.0f) * (u * 2.0f - 1.0f)));
+                const float wv = (i == 0 ? sampleWaveL (u) : i == 2 ? sampleWaveR (u) : sampleWaveMono (u));
+                return iso (c, lx, -wv * r * 0.60f * dome);
+            }, center ? 2.2f : 1.6f, center ? B : A);
+
+            // Outer crystal rim + bright specular crescent + floating satellite micro-bead
+            dot (c, r, mix (rimCol, juce::Colours::white, 0.25f).withAlpha (0.88f), 1.7f);
+            arc (c, r - 3.6f, r - 1.4f, pi * 1.06f, pi * 1.50f, 14,
+                 juce::Colours::white.withAlpha (0.90f), juce::Colours::white.withAlpha (0.28f));
+            dot (iso (c, r * 0.34f, r * 0.34f), r * 0.13f, mix (B, juce::Colours::white, 0.78f).withAlpha (0.82f));
+            if (center)
+                seamGlowBridge (c.y + r * 0.5f * unit / sy, A, 18.0f);
+        }
+    }
+
+    // =========================================================================
+    // 7: NEON CYBER -- Synthwave Sliced Sun + Waveform Mountains + Laser Grid
+    // =========================================================================
+    void drawNeonCyber()
+    {
+        // Full perspective Synthwave laser floor grid rushing right behind the WovenScope!
+        if (! bare)
+            gradRectV (0.0f, horizonY, 410.0f, 196.0f - horizonY,
+                       A.withAlpha (0.16f), bg.withAlpha (0.0f));
+        const Pt vanish (seamX, horizonY);
+        for (int k = -7; k <= 7; ++k)
+        {
+            const float bx = seamX + (float) k * 52.0f;
+            line (vanish, { bx, 196.0f }, 0.95f, C.withAlpha (0.26f + 0.16f * low));
+        }
+        for (int r = 0; r < 6; ++r)
+        {
+            const float f = frac (time * 0.36f + (float) r * (1.0f / 6.0f));
+            const float gy = lerp (horizonY, 196.0f, f * f);
+            line ({ 0.0f, gy }, { 410.0f, gy }, 0.85f + 0.85f * f, A.withAlpha ((0.20f + 0.28f * lowHit) * f));
+        }
+
+        // Iconic Sliced Synthwave Sun centered above horizon at seamX!
+        const float sunR = juce::jmin (48.0f, horizonY * 0.46f) * (1.0f + 0.14f * low + 0.16f * lowHit);
+        const Pt sunC (seamX, horizonY - sunR * 0.34f);
+        constexpr int slices = 9;
+        for (int s = 0; s < slices; ++s)
+        {
+            const float f0 = (float) s / (float) slices;
+            const float f1 = (float) (s + 1) / (float) slices;
+            const float yTop = sunC.y - sunR * (1.0f - f0 * 1.44f);
+            const float gap  = (s < 3) ? 0.4f : (1.2f + (float) (s - 2) * 0.85f);
+            const float yBot = juce::jmin (horizonY, sunC.y - sunR * (1.0f - f1 * 1.44f) - gap);
+            if (yBot <= yTop + 0.4f) continue;
+            const float dy = ((yTop + yBot) * 0.5f - sunC.y) / juce::jmax (1.0f, sunR);
+            if (std::abs (dy) >= 0.99f) continue;
+            const float halfW = std::sqrt (1.0f - dy * dy) * sunR * (unit / sx) * (1.0f + 0.08f * mid);
+            const Ink col = mix (B, A, f0);
+            if (glow > 0.04f && ! bare)
+                rect (sunC.x - halfW - 3.5f, yTop - 1.0f, halfW * 2.0f + 7.0f, (yBot - yTop) + 2.0f,
+                      col.withAlpha (0.24f * glow));
+            rect (sunC.x - halfW, yTop, halfW * 2.0f, yBot - yTop, col.withAlpha (0.94f));
+        }
+
+        // Flanking neon wireframe synthwave mountains sculpted by real audio!
+        auto mountain = [&] (float u) -> Pt
+        {
+            const float distFromSun = std::abs (u - splitU);
+            const float valley = clamp01 (distFromSun * 3.0f);
+            const float amp = sampleHorizonAmp (u);
+            const float h = valley * (10.0f + (48.0f + 18.0f * mid) * amp);
+            return { 410.0f * u, juce::jmax (10.0f, horizonY - h) };
+        };
+        fillRibbon (64, mountain, horizonY, bg.withAlpha (bare ? 0.50f : 0.88f), bg.withAlpha (bare ? 0.40f : 0.92f));
+        // Wireframe ridge ribs descending into the horizon
+        for (int j = 2; j < 18; ++j)
+        {
+            const float u = (float) j / 19.0f;
+            if (std::abs (u - splitU) < 0.14f) continue;
+            const Pt mp = mountain (u);
+            line (mp, { lerp (seamX, mp.x, 0.86f), horizonY }, 0.8f, B.withAlpha (0.28f));
+        }
+        if (glow > 0.04f && ! bare)
+            strokeCurve (64, mountain, 6.0f, B.withAlpha (0.24f * glow));
+        strokeCurve (64, mountain, 2.1f, B);
+        strokeCurve (64, mountain, 0.9f, juce::Colours::white.withAlpha (0.76f));
+
+        // Glowing horizon laser
+        if (glow > 0.04f && ! bare)
+            line ({ 0.0f, horizonY }, { 410.0f, horizonY }, 6.5f, A.withAlpha (0.26f * glow));
+        line ({ 0.0f, horizonY }, { 410.0f, horizonY }, 1.8f, A);
+        line ({ 0.0f, horizonY }, { 410.0f, horizonY }, 0.8f, juce::Colours::white.withAlpha (0.86f));
+    }
+
+    // =========================================================================
+    // 8: CRT TERMINAL -- Full-Canvas Phosphor Graticule + REAL X-Y Lissajous
+    // =========================================================================
+    void drawCrtTerminal()
+    {
+        // Full-canvas green-phosphor CRT scanlines & calibration graticule (0..196 unified!)
+        if (! bare)
+        {
+            for (int y = 3; y < 196; y += 4)
+                rect (0.0f, (float) y, 410.0f, 1.0f, juce::Colours::black.withAlpha (0.14f));
+        }
+        const Ink grat = A.withAlpha (0.18f);
+        for (int i = 1; i < 10; ++i)
+            line ({ 41.0f * (float) i, 6.0f }, { 41.0f * (float) i, 190.0f }, 0.7f, grat);
+        line ({ 6.0f, horizonY * 0.5f }, { 404.0f, horizonY * 0.5f }, 0.85f, A.withAlpha (0.26f));
+        for (int tx = 14; tx < 400; tx += 10)
+            line ({ (float) tx, horizonY * 0.5f - 2.5f }, { (float) tx, horizonY * 0.5f + 2.5f }, 0.7f, A.withAlpha (0.34f));
+
+        // REAL LIVE STEREO X-Y LISSAJOUS VECTOR SCOPE (larger, crisp circular phosphor reticle)
+        const float lissR = juce::jmin (42.0f, horizonY * 0.43f);
+        const Pt lissC (seamX > 205.0f ? 82.0f : 328.0f, horizonY * 0.50f);
+        dot (lissC, lissR, bg.withAlpha (bare ? 0.52f : 0.88f));
+        dot (lissC, lissR, A.withAlpha (0.62f), 1.5f);
+        dot (lissC, lissR * 0.56f, A.withAlpha (0.24f), 0.8f);
+        line (iso (lissC, -lissR, 0.0f), iso (lissC, lissR, 0.0f), 0.75f, A.withAlpha (0.26f));
+        line (iso (lissC, 0.0f, -lissR), iso (lissC, 0.0f, lissR), 0.75f, A.withAlpha (0.26f));
+
+        // Real stereo (L, R) rotated 45 deg (Mid vertical, Side horizontal)
+        Pt prevP;
+        for (int i = 0; i < 64; ++i)
+        {
+            const float l = waveL[(size_t) (i * 2)];
+            const float r = waveR[(size_t) (i * 2)];
+            const float side = (l - r) * 0.68f;
+            const float midS = (l + r) * 0.68f;
+            const Pt cur = iso (lissC, juce::jlimit (-0.92f, 0.92f, side) * lissR,
+                                       juce::jlimit (-0.92f, 0.92f, -midS) * lissR);
+            if (i > 0)
+            {
+                if (glow > 0.05f && ! bare)
+                    line (prevP, cur, 3.8f, A.withAlpha (0.20f * glow));
+                line (prevP, cur, 1.45f, mix (A, juce::Colours::white, 0.38f));
+            }
+            prevP = cur;
+        }
+
+        // Opposite side: Dual-beam phosphor persistence trace
+        const float trX0 = (lissC.x < 205.0f) ? 148.0f : 14.0f;
+        const float trX1 = (lissC.x < 205.0f) ? 398.0f : 262.0f;
+        const float trMidY = horizonY * 0.50f;
+        const float trAmp  = horizonY * 0.36f;
+        strokeCurve (60, [&] (float u) { return Pt (lerp (trX0, trX1, u), trMidY - sampleWaveR (u) * trAmp); },
+                     1.4f, B.withAlpha (0.55f));
+        if (glow > 0.05f && ! bare)
+            strokeCurve (60, [&] (float u) { return Pt (lerp (trX0, trX1, u), trMidY - sampleWaveL (u) * trAmp); },
+                         4.5f, A.withAlpha (0.22f * glow));
+        strokeCurve (60, [&] (float u) { return Pt (lerp (trX0, trX1, u), trMidY - sampleWaveL (u) * trAmp); },
+                     1.7f, A);
+
+        // Electron-beam calibration cursor running smoothly down into the WovenScope seam!
+        line ({ seamX, 6.0f }, { seamX, scopeY }, 1.15f, A.withAlpha (0.58f));
+        const float beamY = trMidY - sampleWaveMono (splitU) * trAmp;
+        dot ({ seamX, beamY }, 3.4f + 2.6f * highHit, juce::Colours::white);
+        if (glow > 0.04f && ! bare)
+            dot ({ seamX, beamY }, 9.0f + 5.5f * lowHit, A.withAlpha (0.26f * glow));
+        // Broken graticule ticks at horizonY (instead of solid cut line)
+        for (int tx = 14; tx < 400; tx += 12)
+            line ({ (float) tx, horizonY - 2.0f }, { (float) tx, horizonY + 2.0f }, 0.8f, A.withAlpha (0.45f));
+    }
+
+    // =========================================================================
+    // 9: BLUEBERRY MD -- Translucent MiniDisc Cartridge + Optical Laser Beam
+    // =========================================================================
+    void drawBlueberryMd()
+    {
+        softScopeBed (A, 0.12f, 0.03f);
+
+        // Full-canvas translucent MD cartridge chamfered corner brackets
+        corners (8.0f, 6.0f, 402.0f, 190.0f, 12.0f, 1.6f, C.withAlpha (0.60f));
+
+        // Centered large spinning MiniDisc platter
+        const Pt discC (205.0f, horizonY * 0.50f);
+        const float discR = juce::jmin (49.0f, horizonY * 0.46f);
+
+        // Translucent cartridge shell outline behind disc (unmistakable MiniDisc cartridge!)
+        if (! bare)
+        {
+            const float shW = discR * 2.55f * (unit / sx);
+            const float shH = discR * 1.88f * (unit / sy);
+            rect (discC.x - shW * 0.5f, discC.y - shH * 0.5f, shW, shH, A.withAlpha (0.12f));
+            // Left metallic MD shutter door strip
+            const float doorW = shW * 0.22f;
+            rect (discC.x - shW * 0.5f, discC.y - shH * 0.5f, doorW, shH, C.withAlpha (0.16f));
+            line ({ discC.x - shW * 0.5f + doorW, discC.y - shH * 0.5f },
+                  { discC.x - shW * 0.5f + doorW, discC.y + shH * 0.5f }, 1.2f, C.withAlpha (0.55f));
+        }
+
+        // Outer disc rim & translucent body
+        dot (discC, discR + 2.0f, C.withAlpha (0.80f), 1.8f);
+        dot (discC, discR, mix (A, bg, 0.66f).withAlpha (bare ? 0.65f : 0.94f));
+
+        // 4 Rotating iridescent optical sheen wedges driven by audio momentum
+        const float spin = time * 1.25f;
+        for (int j = 0; j < 4; ++j)
+        {
+            const float a0 = spin + (float) j * (pi * 0.5f);
+            const Ink col = (j % 2 == 0) ? C.withAlpha (0.30f + 0.18f * high) : A.withAlpha (0.32f + 0.18f * mid);
+            arc (discC, discR * 0.30f, discR * 0.96f, a0, a0 + 0.46f, 8, col, col.withAlpha (0.06f));
+            arc (discC, discR * 0.30f, discR * 0.96f, a0 + 0.15f, a0 + 0.24f, 4,
+                 juce::Colours::white.withAlpha (0.48f + 0.28f * highHit), juce::Colours::white.withAlpha (0.12f));
+        }
+
+        for (float rf : { 0.42f, 0.58f, 0.74f, 0.88f })
+            dot (discC, discR * rf * (1.0f + 0.03f * lowHit), A.withAlpha (0.40f), 0.95f);
+
+        // Metallic center hub & spindle
+        dot (discC, discR * 0.30f, bg);
+        dot (discC, discR * 0.28f, C, 1.6f);
+        dot (discC, discR * 0.17f, mix (A, juce::Colours::white, 0.48f));
+        dot (discC, discR * 0.08f, bg);
+
+        // Flanking radial L/R optical level arcs + side telemetry readouts
+        for (int s = 0; s < 2; ++s)
+        {
+            const float lvl = s == 0 ? envL : envR;
+            const float aStart = s == 0 ? (pi * 0.72f) : (-pi * 0.28f);
+            const float span   = pi * 0.56f * clamp01 (0.16f + 0.84f * lvl);
+            arc (discC, discR + 6.0f, discR + 11.0f, aStart, aStart + span, 14,
+                 (s == 0 ? C : B).withAlpha (0.86f), (s == 0 ? C : B).withAlpha (0.86f));
+
+            const float rx = s == 0 ? 18.0f : 326.0f;
+            for (int k = 0; k < 6; ++k)
+            {
+                const float by = 18.0f + (float) k * ((horizonY - 30.0f) / 6.0f);
+                const float w  = 14.0f + 48.0f * clamp01 (0.20f + 0.80f * (k % 2 ? lvl : sampleHorizonAmp (s == 0 ? 0.14f : 0.86f)));
+                rect (s == 0 ? rx : rx + 66.0f - w, by, w, 3.5f,
+                      (k == 0 ? B : C).withAlpha (0.45f + 0.48f * activity));
+            }
+        }
+
+        // Optical laser beam firing directly from the spinning MiniDisc groove straight into the WovenScope seam!
+        const Pt seamTarget (seamX, scopeY - 4.0f);
+        const Pt laserOrigin = circle (discC, discR * (0.48f + 0.36f * mid),
+                                       std::atan2 ((seamTarget.y - discC.y) * sy, (seamTarget.x - discC.x) * sx));
+        seamGlowBridge (laserOrigin.y, C, 18.0f);
+        if (glow > 0.04f && ! bare)
+            line (laserOrigin, seamTarget, 6.0f, B.withAlpha (0.26f * glow));
+        line (laserOrigin, seamTarget, 2.0f, B);
+        line (laserOrigin, seamTarget, 0.85f, juce::Colours::white);
+        star4 (laserOrigin, 4.8f + 5.5f * highHit, juce::Colours::white);
+    }
+
+    // =========================================================================
+    // 10: MIDNIGHT VCD -- Twin Spinning VCD 2.0 Discs + Bold Karaoke OSD
+    // =========================================================================
+    void drawMidnightVcd()
+    {
+        softScopeBed (A, 0.11f, 0.02f);
+
+        // Subtle VCD blue-screen OSD scanlines across full canvas
+        if (! bare)
+            for (int y = 6; y < 192; y += 8)
+                rect (0.0f, (float) y, 410.0f, 1.0f, juce::Colours::white.withAlpha (0.035f));
+
+        // Larger twin spinning optical VCD discs (Left = L, Right = R)
+        const float discRad = juce::jmin (44.0f, horizonY * 0.42f);
+        const Pt discL (94.0f,  horizonY * 0.50f);
+        const Pt discR (316.0f, horizonY * 0.50f);
+
+        auto drawVcdDisc = [&] (Pt c, float chEnv, float dir, Ink accent)
+        {
+            const float r = discRad * (1.0f + 0.06f * chEnv + 0.07f * lowHit);
+            dot (c, r + 1.8f, ink.withAlpha (0.78f), 1.6f);
+            dot (c, r, mix (accent, bg, 0.58f).withAlpha (bare ? 0.65f : 0.94f));
+            const float ang = time * 1.45f * dir;
+            for (int w = 0; w < 2; ++w)
+            {
+                const float a0 = ang + (float) w * pi;
+                arc (c, r * 0.28f, r * 0.96f, a0, a0 + 0.62f, 10,
+                     B.withAlpha (0.50f + 0.30f * chEnv), A.withAlpha (0.16f));
+                arc (c, r * 0.28f, r * 0.96f, a0 + 0.24f, a0 + 0.34f, 5,
+                     juce::Colours::white.withAlpha (0.72f), juce::Colours::white.withAlpha (0.20f));
+            }
+            dot (c, r * 0.68f, accent.withAlpha (0.48f), 1.0f);
+            dot (c, r * 0.27f, bg);
+            dot (c, r * 0.25f, B, 1.6f);
+            dot (c, r * 0.11f, ink.withAlpha (0.88f));
+        };
+
+        drawVcdDisc (discL, envL,  1.0f, A);
+        drawVcdDisc (discR, envR, -1.0f, B);
+
+        // Bold classic blocky pixel "VCD" OSD emblem (with crisp drop shadow!)
+        static constexpr const char* kVcd[5] = {
+            "#...#.####..####.",
+            "#...#.#.....#...#",
+            "#...#.#.....#...#",
+            ".#.#..#.....#...#",
+            "..#...####..####."
+        };
+        const float px = 4.2f;
+        const Pt badgeC (205.0f, horizonY * 0.32f - 4.5f * lowHit);
+        const float sweepU = clamp01 (splitU);
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 17; ++c)
+                if (kVcd[r][c] == '#')
+                {
+                    const bool swept = ((float) c / 17.0f) <= sweepU;
+                    isoRect (badgeC, ((float) c - 8.5f) * px + 1.2f, ((float) r - 2.5f) * px + 1.2f,
+                             px, px, juce::Colours::black.withAlpha (0.45f));
+                    isoRect (badgeC, ((float) c - 8.5f) * px, ((float) r - 2.5f) * px,
+                             px - 0.2f, px - 0.2f, swept ? B : A);
                 }
-            }
-            for(int i=0;i<=cells;i+=3){
-                const auto q=knot(i);rect(q.x-6,q.y-6,12,12,col);
-                rect(q.x-3,q.y-3,6,6,bg);
-            }
-            trace(track([&](float u){return at(u)+Pt(0,2.6f*inlay[ch][(int)(u*127)]);},144),ink,1.f);
-            const auto q=at(frac(time*.12f+.48f*ch));
-            rect(q.x-11,q.y-4,22,8,ink);rect(q.x-4,q.y-11,8,22,ink);rect(q.x-3,q.y-3,6,6,col);
-        }
-    }
 
-    void windows()
-    {
-        for(float s : {-1.f,1.f}){
-            const auto col=s>0?A:B;
-            const float lift=50.f+8*mid;
-            const auto path=track([&](float u){
-                return Pt(u*436-13,98+s*lift*std::sin(tau*u-.9f)+4*std::sin(time+u*pi));
-            });
-            ribbon(path,col,s>0,13,Finish::silk,.13f,0);
-            const float f=.5f+s*.17f+.047f*std::sin(time*.84f+s);
-            const auto q=path.at(f);
-            rect(q.x-24,q.y-13,48,26,ink);
-            rect(q.x-22,q.y-11,44,22,mix(bg,ink,.21f));
-            rect(q.x-20,q.y-9,40,18,col);
-            for(int j=0;j<3;j++){
-                const auto x=q.x-17+12*j;
-                rect(x,q.y-6,10,12,bg);rect(x+1,q.y-5,8,10,ink.withAlpha(.23f));
-                line({x+2,q.y+2},{x+8,q.y+2},1.5f,ink);
-                if(j>0)line({x+2,q.y-2},{x+8,q.y-2},1.5f,ink);
+        // Twin glowing OSD stereo level bars below VCD badge
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float lvl = ch == 0 ? envL : envR;
+            const float by  = horizonY * 0.64f + (float) ch * 12.0f;
+            for (int seg = 0; seg < 12; ++seg)
+            {
+                const float sx0 = 158.0f + (float) seg * 7.8f;
+                const bool lit = lvl * 12.0f > (float) seg;
+                if (! lit && bare) continue;
+                rect (sx0, by, 6.2f, 7.0f, lit ? (seg >= 8 ? B : A) : ink.withAlpha (0.14f));
             }
         }
-        for(float x : {105.f,305.f}){
-            dot({x,98},17,bg);dot({x,98},16,ink,1.6f);dot({x,98},12,mix(bg,A,.55f));
-            line(circle({x,98},10,time),circle({x,98},10,time+pi),2,ink);
-        }
+
+        // Karaoke sweep beam linking seamlessly into WovenScope seam (NO full hard wall!)
+        seamGlowBridge (horizonY * 0.82f, B, 14.0f);
+        rect (14.0f, horizonY - 2.5f, juce::jmax (0.0f, seamX - 14.0f), 2.5f, B.withAlpha (0.85f));
+        rect (seamX, horizonY - 2.5f, juce::jmax (0.0f, 396.0f - seamX), 2.5f, ink.withAlpha (0.20f));
+        rect (seamX - 2.0f, horizonY - 6.0f, 4.0f, 9.5f, juce::Colours::white);
     }
 
-    void luna()
+    // =========================================================================
+    // 11: DOLPHIN DECK -- 2000s Car Audio OEL Ocean + Leaping Pixel Dolphin!
+    // =========================================================================
+    void drawDolphinDeck()
     {
-        for(int j=0;j<3;j++){
-            const float a=tau*j/3;
-            auto path=track([&](float u){return Pt(430*u-10,98+(50+6*low)*std::sin(a+tau*u+.13f*std::sin(time)));});
-            ribbon(path,j==0?C:j==1?A:B,j,7+mid*3,Finish::glass,.124f+j*.02f);
-            const auto centre=path.at(.20f+.30f*j+.065f*std::sin(time*.66f+a));
-            const float r=14+4*mid;
-            dot(centre,r+2,bg);dot(centre,r,j==0?B:A);dot(centre,r-3,mix(j==0?B:A,bg,.34f));
-            dot(centre+Pt(-r*.26f,-r*.34f),r*.33f,mix(ink,juce::Colours::white,.80f));
-            dot(centre+Pt(r*.37f,r*.36f),r*.11f,ink);
-        }
-    }
+        softScopeBed (A, 0.14f, 0.03f);
 
-    void foil()
-    {
-        for(float s : {1.f,-1.f}){
-            const float rise=56+6*mid;
-            auto fold=curve({{-33,98+rise*s},{44,98+rise*s},{78,98-rise*s},{131,98-rise*s},
-                             {192,98-rise*s},{218,98+rise*s},{276,98+rise*s},{334,98+rise*s},
-                             {359,98-rise*s},{453,98-rise*s}});
-            ribbon(fold,s>0?A:B,s<0,14+2*low,Finish::chrome,.159f,.53f);
-            auto q=fold.at(.5f+.34f*std::sin(time*.72f+s*1.79f));
-            star(q,5+5*high,ink);
+        // Glowing sunset-orange & cyan OEL sonar rings radiating from behind the leaping dolphin
+        const Pt sonarC (seamX, horizonY + 6.0f);
+        for (int rIdx = 1; rIdx <= 3; ++rIdx)
+        {
+            const float rad = (float) rIdx * (24.0f + 8.0f * mid) + 8.0f * frac (time * 0.45f);
+            const Ink rc = (rIdx == 1) ? B : A;
+            arc (sonarC, rad - 1.2f, rad, pi * 1.04f, pi * 1.96f, 28,
+                 rc.withAlpha (0.34f / (float) rIdx + 0.18f * highHit),
+                 rc.withAlpha (0.34f / (float) rIdx + 0.18f * highHit));
         }
-    }
 
-    void mercury()
-    {
-        for(int j=0;j<2;j++){
-            const float s=j?1.f:-1.f;
-            auto pipe=track([&](float u){
-                const float x=std::cos(tau*u), y=std::sin(tau*u);
-                // Keep endpoint derivatives non-zero even as the two ellipses
-                // tilt. The travelling ripple only bends their long sides.
-                return Pt(205+164*x,98+(51+8*low)*y
-                           +s*(17+4*mid)*x+10*y*y*std::sin(3*tau*u+time*.56f+s));
-            },128);
-            ribbon(pipe,j?A:B,j,12+3*mid,Finish::chrome,.124f+j*.028f,.67f);
-            for(int i=0;i<3;i++){
-                const auto q=pipe.at(frac(.16f*i+.5f*j+time*.067f));
-                const float r=7+i*3+5*high;
-                dot(q,r+1,bg);dot(q,r,j?A:B);dot(q,r*.74f,mix(C,bg,.41f));dot(q-Pt(2,3),r*.34f,juce::Colours::white);
+        // Iconic car-audio dot-matrix cyan ocean waves with dynamic swells + underwater reflection!
+        constexpr int waveCols = 48;
+        const float cw = 410.0f / (float) waveCols;
+        const float maxWaveH = juce::jmax (20.0f, horizonY * 0.40f);
+        auto waveCrestY = [&] (float u) -> float
+        {
+            const float swell = 0.5f + 0.5f * std::sin (u * tau * 2.2f - time * 1.55f);
+            const float amp   = sampleHorizonAmp (u);
+            return horizonY - 2.0f - maxWaveH * (0.22f * swell + 0.78f * amp);
+        };
+
+        for (int i = 0; i < waveCols; ++i)
+        {
+            const float u = ((float) i + 0.5f) / (float) waveCols;
+            const float topY = waveCrestY (u);
+            const float x = (float) i * cw + 0.8f;
+            const float w = juce::jmax (1.5f, cw - 1.6f);
+            for (float y = horizonY - 2.0f; y >= topY; y -= 4.0f)
+            {
+                const float depth = clamp01 ((horizonY - y) / maxWaveH);
+                const Ink col = (y <= topY + 3.8f) ? B : mix (C, A, depth);
+                rect (x, y, w, 2.8f, col.withAlpha (y <= topY + 3.8f ? 0.96f : 0.62f));
+            }
+            // Underwater dot-matrix shimmer seamlessly fading into the WovenScope bed (NO hard bar!)
+            if (! bare)
+            {
+                const float refH = juce::jmin (20.0f, (horizonY - topY) * 0.45f);
+                for (float ry = horizonY + 2.5f; ry < horizonY + 2.5f + refH; ry += 4.5f)
+                    rect (x, ry, w, 2.2f, A.withAlpha (0.14f * (1.0f - (ry - horizonY) / 22.0f)));
             }
         }
-    }
 
-    void negativeSpace()
-    {
-        const float turn=.11f*std::sin(.58f*time);
-        for(int j=0;j<2;j++){
-            const auto arc=track([&](float u){
-                const float v=(j+u)*pi, h=(52+9*low)*std::sin(v*2+turn);
-                return Pt(205+155*std::cos(v),98+h);
-            },112);
-            if(j){
-                trace(arc,ink,15);trace(arc,bg,12);
-                for(int i=0;i<arc.n;i++){
-                    const auto a=arc.p[i]+Pt(0,5*inlay[1][i]),b=arc.p[i+1]+Pt(0,5*inlay[1][i+1]);
-                    line(a,b,1.35f,ink);
-                }
-            }else ribbon(arc,A,0,8+2*mid,Finish::beam,.0f,.15f);
-            for (float side : {0.f,1.f}) {
-                const auto end=arc.at(side);
-                dot(end,11.6f,bg); dot(end,9.4f,ink); dot(end,7.f,bg); dot(end,3.f,A);
+        // LARGER ICONIC PIXEL DOLPHIN leaping heroically over the seamX wave crest on bass kicks!
+        const float jump = clamp01 (0.42f * low + 0.88f * lowHit + 0.22f * mid);
+        const float dUnit = juce::jlimit (1.5f, 4.0f, juce::jmin (clip.getWidth() / 118.0f, (horizonY * sy) / 28.0f));
+        const float dW = 28.0f * dUnit;
+        const float dH = 16.0f * dUnit;
+        const float crestAtSeam = waveCrestY (splitU);
+        const float dxCenter = clip.getX() + seamX * sx + std::sin (time * 1.3f) * 8.0f * unit * activity;
+        const float dyTop = juce::jlimit (
+            clip.getY() + 3.0f,
+            clip.getY() + crestAtSeam * sy - dH * 0.40f,
+            clip.getY() + crestAtSeam * sy - dH * (0.78f + 0.92f * jump));
+        const juce::Rectangle<int> sprite (
+            juce::roundToInt (dxCenter - dW * 0.5f),
+            juce::roundToInt (dyTop),
+            juce::roundToInt (dW),
+            juce::roundToInt (dH));
+
+        auto emitPx = [&] (juce::Rectangle<int> r, Ink col)
+        {
+            lab::appendClippedQuad (mesh, r.toFloat(), clip, col);
+        };
+        for (auto off : { juce::Point<int> (1, 0), juce::Point<int> (-1, 0),
+                          juce::Point<int> (0, 1), juce::Point<int> (0, -1) })
+            y2k::millennium::dolphinRuns (sprite.translated (off.x, off.y), bg, bg, emitPx);
+        y2k::millennium::dolphinRuns (sprite, A, mix (A, B, 0.58f), emitPx);
+
+        // Pixel splash droplets spraying from the wave crest on beats!
+        for (int s : { -1, 1 })
+            for (int k = 0; k < 5; ++k)
+            {
+                const float p = frac (time * 0.72f + (float) k * 0.20f);
+                const float px = seamX + (float) s * (14.0f + 32.0f * p);
+                const float py = crestAtSeam - (14.0f + 30.0f * jump) * 4.0f * p * (1.0f - p);
+                rect (px - 1.6f, py - 1.6f, 3.2f, 3.2f,
+                      (k % 2 ? B : A).withAlpha ((1.0f - p) * (0.40f + 0.60f * activity)));
             }
-            const auto q=arc.at(.50f+.40f*std::sin(time*.68f+pi*j));
-            dot(q,6.5f,bg);dot(q,4.2f,A);
-        }
-    }
 
-    void refraction()
-    {
-        for(float s : {1.f,-1.f}){
-            const auto v=track([&](float u){return Pt(450*u-20,98+s*(42+8*low)*std::cos(tau*1.5f*u)
-                       +6*std::sin(time*.72f+u*4));},132);
-            ribbon(v,s>0?A:B,s>0,11+2*mid,Finish::glass,.120f);
-        }
-        for(int j=0;j<3;j++){
-            const Pt q(55.f+150*j,98+6*std::sin(time*.72f+(j+.5f)*4/3));
-            const float r=j==1?28+3*mid:17+2*high;
-            dot(q,r,bg.withAlpha(.78f));
-            dot(q,r,A,1.5f);
-            for(float s : {-1.f,1.f}){
-                const auto arc=track([&](float u){
-                    return q+Pt((u*2-1)*r*.73f,s*(u-.5f)*r*1.28f+3*std::sin(pi*u));
-                },32);
-                ribbon(arc,s>0?A:B,s>0,3+low,Finish::glass);
-            }
-            trace(track([&](float u){return circle(q,r-3,pi+.28f+u);},12),juce::Colours::white,2.f);
-        }
-    }
-
-    void neon()
-    {
-        for(int j=0;j<5;j++){
-            const float u=frac(.12f*time+j*.2f),f=.12f+u*u;
-            const auto gate=track([&](float v){return Pt(205+198*f*std::cos(tau*v),98+103*f*std::sin(tau*v));},8);
-            trace(gate,C.withAlpha(.36f*std::sin(pi*u)),1.4f);
-        }
-        auto node=[&](float u,float s){return Pt(430*u-10,98+s*(52+8*mid)*std::sin(tau*u*2+time*.72f));};
-        for(int i=1;i<16;i++){
-            const float u=i/16.f;
-            line(node(u,-1),node(u,1),1.4f,C.withAlpha(.44f));
-        }
-        for(float s : {-1.f,1.f}){
-            ribbon(track([&](float u){return node(u,s);},144),s>0?A:B,s>0,4+low,Finish::beam,.19f);
-            for(int i=1;i<10;i+=2)dot(node(i*.1f,s),3+high,ink);
-        }
-    }
-
-    void crt()
-    {
-        for(float s : {-1.f,1.f}){
-            const float x=205+s*180;
-            for(int i=-2;i<=2;i++)rect(x+s*(i==0?4.f:0.f)-3,92.f+i*15,6,11,A);
-            const auto arc=curve({{25,98},{91,98},{64,98+s*(77+9*low)},{139,98+s*48},
-                                  {197,98+s*33},{212,98-s*53},{279,98-s*47},
-                                  {338,98-s*45},{325,98},{385,98}});
-            ribbon(arc,s<0?A:B,s>0,3+mid,Finish::beam,s>0?.15f:.17f);
-        }
-        const float u=frac(.24f*time),x=25+360*u;
-        const auto tint=A.withAlpha(.70f*std::sin(pi*u));
-        line({x,17},{x,179},1.3f,tint);
-        rect(x-5,16,10,4,tint);rect(x-5,176,10,4,tint);
-    }
-
-    void tapeDeck()
-    {
-        for(float s : {1.f,-1.f}){
-            const float rise=49+3*mid+7*s;
-            auto tape=curve({{117,98+s*rise},{183,98+s*rise},{227,98-s*rise},{293,98-s*rise},
-                              {355,98-s*rise},{360,98+s*rise},{293,98+s*rise},{229,98+s*rise},
-                              {181,98-s*rise},{117,98-s*rise},{50,98-s*rise},{54,98+s*rise},{117,98+s*rise}});
-            ribbon(tape,s>0?A:B,s>0,5+low,Finish::tape,.09f,0);
-        }
-        for(float s : {-1.f,1.f}){
-            const Pt centre(205+s*88,98);
-            const auto col=s>0?A:B;
-            dot(centre,38,bg);dot(centre,37,col,2);dot(centre,32,mix(col,bg,.33f),1);
-            for(int j=0;j<5;j++){
-                const auto q=circle(centre,22,time*1.2f*s+tau*j/5);
-                dot(q,7+2*low,col);dot(q,5,bg);
-            }
-            dot(centre,9,col);dot(centre,4,bg);
-        }
-    }
-
-    void rave()
-    {
-        for(float s : {-1.f,1.f}){
-            const auto col=s>0?A:B;
-            for(int i=0;i<3;i++){
-                const Pt q(205+166*s,43.f+55*i);
-                rect(q.x-25,q.y-25,50,50,col);rect(q.x-23,q.y-23,46,46,bg);
-                dot(q,19,col,2);dot(q,11+5*low,mix(bg,col,.53f));dot(q,6,col);
-            }
-            for(int i=0;i<3;i++){
-                auto rayPath=track([&](float u){
-                    return Pt(205+s*(141-282*u),43.f+55*i+u*(58-55*i+53*std::sin(time*1.4f+i+s)));
-                },54);
-                ribbon(rayPath,col,i%2,1.3f+mid,Finish::beam,.25f+i*.01f);
+        // Car-deck flank stereo OEL micro-bars
+        for (int s = 0; s < 2; ++s)
+        {
+            const float lvl = s == 0 ? envL : envR;
+            const float bx = s == 0 ? 10.0f : 374.0f;
+            for (int b = 0; b < 5; ++b)
+            {
+                const bool lit = lvl * 5.0f > (float) b;
+                if (! lit && bare) continue;
+                rect (bx + (float) b * 5.0f, 10.0f, 3.6f, 7.5f, lit ? (b >= 4 ? B : A) : A.withAlpha (0.16f));
             }
         }
     }
 
-    void hinge()
+    // =========================================================================
+    // 12: SHIBUYA PURIKURA -- Lush Winged Heart Medallion + Sticker Garland
+    // =========================================================================
+    void drawShibuyaPurikura()
     {
-        const float fold=18+8*low+6*std::sin(time);
-        for(float s : {-1.f,1.f}){
-            const auto col=s<0?A:B;
-            for(float d : {-1.f,1.f}){
-                line({205+s*10,98+d*77},{205+s*169,98+d*(77-fold)},3,col);
-                line({205+s*169,98+d*(77-fold)},{205+s*169,98},3,col);
-                auto r=track([&](float u){return Pt(205+s*(8+156*u),
-                          98+d*(38+6*mid)*std::cos(u*tau+.16f*std::sin(time)));});
-                ribbon(r,d<0?A:B,d>0,6+high,Finish::silk,.21f,0.f);
+        softScopeBed (A, 0.08f, 0.02f);
+
+        // Scalloped Purikura sticker-lace audio wave gently framing the WovenScope
+        auto laceY = [&] (float u) -> Pt
+        {
+            const float scallop = std::abs (std::sin (u * pi * 18.0f)) * 5.5f;
+            const float h = 3.0f + scallop + (16.0f + 12.0f * mid) * sampleHorizonAmp (u);
+            return { 410.0f * u, horizonY - h };
+        };
+        strokeCurve (72, laceY, 4.4f, juce::Colours::white);
+        strokeCurve (72, laceY, 2.0f, B);
+        for (int i = 1; i < 18; i += 2)
+        {
+            const Pt p = laceY ((float) i / 18.0f);
+            dot (p, 2.8f + 1.5f * highHit, juce::Colours::white);
+            dot (p, 1.7f + 1.0f * highHit, i % 4 == 1 ? A : B);
+        }
+
+        // LUSH CENTERED WINGED HEART MEDALLION (35% larger, NO lollipop stick!)
+        const Pt heartC (seamX, juce::jmax (34.0f, horizonY * 0.46f - 6.0f * lowHit));
+        const float heartS = 1.24f + 0.18f * low + 0.24f * lowHit;
+        seamGlowBridge (heartC.y + 12.0f, A, 22.0f);
+
+        // Articulated 4-feather Angel Wings (Left wing flaps with envL, Right wing flaps with envR!)
+        for (float side : { -1.0f, 1.0f })
+        {
+            const float ch = side < 0.0f ? envL : envR;
+            const float flap = 0.28f * ch + 0.24f * lowHit;
+            for (int f = 0; f < 4; ++f)
+            {
+                const float ang = -0.44f + (float) f * 0.25f - flap;
+                const float len = (42.0f - (float) f * 6.8f) * (0.94f + 0.18f * ch);
+                const float wid = 8.2f - (float) f * 0.9f;
+                const Pt root = iso (heartC, side * 12.0f * heartS, (float) f * 3.4f - 3.5f);
+                const Pt tip  = iso (heartC, side * (12.0f * heartS + std::cos (ang) * len),
+                                             (float) f * 3.4f - 3.5f + std::sin (ang) * len);
+                const Pt perp = Pt (-std::sin (ang) * side, std::cos (ang));
+                const Pt midA = (root + tip) * 0.5f + Pt (perp.x * wid * unit / sx, perp.y * wid * unit / sy);
+                const Pt midB = (root + tip) * 0.5f - Pt (perp.x * wid * 0.5f * unit / sx, perp.y * wid * 0.5f * unit / sy);
+                line (root, tip, wid * 1.48f, ink);
+                line (root, tip, wid * 1.18f, juce::Colours::white);
+                face (root, midA, tip, mix (side < 0 ? A : B, juce::Colours::white, 0.52f));
+                face (root, tip, midB, juce::Colours::white);
             }
         }
-        rect(193,15,24,166,bg);
-        for(int j=0;j<3;j++){
-            rect(197,19.f+j*54,16,50,A);rect(200,19.f+j*54,4,50,ink);
+
+        auto drawHeart = [&] (Pt hc, float scaleMul, Ink fillCol)
+        {
+            const Pt lLobe = iso (hc, -7.8f * scaleMul, -4.6f * scaleMul);
+            const Pt rLobe = iso (hc,  7.8f * scaleMul, -4.6f * scaleMul);
+            const Pt tip   = iso (hc,  0.0f,             16.0f * scaleMul);
+            dot (lLobe, 9.5f * scaleMul, fillCol);
+            dot (rLobe, 9.5f * scaleMul, fillCol);
+            face (iso (hc, -16.2f * scaleMul, -1.5f * scaleMul),
+                  iso (hc,  16.2f * scaleMul, -1.5f * scaleMul), tip, fillCol);
+        };
+        drawHeart (heartC, 1.24f * heartS, ink);
+        drawHeart (heartC, 1.13f * heartS, juce::Colours::white);
+        drawHeart (heartC, 0.98f * heartS, A);
+        drawHeart (heartC, 0.68f * heartS, mix (A, juce::Colours::white, 0.34f));
+        dot (iso (heartC, -6.5f * heartS, -6.0f * heartS), 3.2f * heartS, juce::Colours::white);
+        star4 (iso (heartC, 7.5f * heartS, -5.5f * heartS), 4.5f + 3.8f * highHit, juce::Colours::white);
+
+        // Mini Purikura charm heart stickers & sparkles flanking left & right (reacting to L/R stereo!)
+        for (float s : { -1.0f, 1.0f })
+        {
+            const float ch = s < 0.0f ? envL : envR;
+            const Pt miniH (juce::jlimit (30.0f, 380.0f, seamX + s * 136.0f),
+                            horizonY * 0.42f - 8.0f * ch + 4.0f * std::sin (time * 1.4f + s));
+            const float ms = 0.48f + 0.16f * ch + 0.14f * midHit;
+            drawHeart (miniH, 1.26f * ms, ink);
+            drawHeart (miniH, 1.12f * ms, juce::Colours::white);
+            drawHeart (miniH, 0.94f * ms, s < 0.0f ? B : A);
+
+            const Pt st1 (juce::jlimit (22.0f, 388.0f, seamX + s * 92.0f), 22.0f + 5.0f * std::sin (time * 1.6f + s));
+            const Pt st2 (juce::jlimit (18.0f, 392.0f, seamX + s * 172.0f), 32.0f - 6.0f * high);
+            star4 (st1, 6.5f + 5.8f * highHit, s > 0 ? B : A);
+            star4 (st2, 4.8f + 4.2f * midHit,  s > 0 ? A : B);
+            dot (st1 + Pt (s * 14.0f, 12.0f), 2.8f, ink);
+            dot (st1 + Pt (s * 14.0f, 12.0f), 1.8f, juce::Colours::white);
         }
     }
 
-    void soda()
+    // =========================================================================
+    // 13: B1 RAVE -- Acid-Lime Vinyl Deck + Twin Subwoofers + Full-Canvas Lasers
+    // =========================================================================
+    void drawBasementRave()
     {
-        for(int j=0;j<2;j++){
-            const float side=j?1.f:-1.f;
-            auto straw=track([&](float u){return Pt(470*u-30,98+side*(49+7*low)*
-                std::sin(tau*u*1.42f+std::sin(time*.83f)*.18f));},130);
-            const auto col=j?A:B;
-            ribbon(straw,col,j,15+mid,Finish::glass,.0f,.03f);
-            for(int i=0;i<7;i++){
-                const float f=frac(time*.085f*side+i/7.f);
-                const auto q=straw.at(f);
-                const float r=4.f+4.f*(i%2)+high;
-                dot(q,r,bg);dot(q,r-1,mix(col,bg,.72f));dot(q-Pt(r*.26f,r*.33f),r*.32f,juce::Colours::white);
-            }
+        softScopeBed (ink, 0.06f, 0.02f);
+
+        // Full-canvas club strobe laser truss shooting straight through to the floor!
+        const float beamA = 0.22f + 0.54f * clamp01 (mid + highHit);
+        for (int i = 0; i < 4; ++i)
+        {
+            const float ox = 66.0f + (float) i * 92.0f;
+            const float sweep = std::sin (time * (1.3f + 0.25f * (float) i) + (float) i * 1.4f) * (76.0f + 48.0f * mid);
+            const Ink lCol = (i % 2 == 0) ? B : ink;
+            gradQuadV ({ ox - 2.0f, 0.0f }, { ox + 2.0f, 0.0f },
+                       { ox + sweep + 22.0f, 192.0f }, { ox + sweep - 22.0f, 192.0f },
+                       lCol.withAlpha (beamA * 0.30f), lCol.withAlpha (0.0f));
+            line ({ ox, 0.0f }, { ox + sweep, horizonY + 26.0f }, 1.25f + 1.1f * highHit, lCol.withAlpha (beamA));
+        }
+
+        // Center top-down Spinning Vinyl Turntable Platter
+        const Pt deckC (seamX, horizonY * 0.50f);
+        const float deckR = juce::jmin (44.0f, horizonY * 0.44f);
+        dot (deckC, deckR + 2.2f, ink);
+        dot (deckC, deckR, juce::Colour (0xff10100a));
+        for (float rf : { 0.52f, 0.68f, 0.84f })
+            dot (deckC, deckR * rf, mix (A, juce::Colours::white, 0.35f).withAlpha (0.30f), 0.85f);
+        for (int k = 0; k < 14; ++k)
+        {
+            const float a = time * 1.65f + (float) k * (tau / 14.0f);
+            dot (circle (deckC, deckR * 0.92f, a), 1.45f, (k % 3 == 0 ? B : A).withAlpha (0.88f));
+        }
+        const float lblR = deckR * (0.35f + 0.06f * lowHit);
+        dot (deckC, lblR, B);
+        line (circle (deckC, lblR * 0.85f, time * 1.65f), deckC, 2.2f, juce::Colour (0xff10100a));
+        dot (deckC, deckR * 0.075f, bg);
+        const Pt armPivot = iso (deckC, deckR * 1.22f, -deckR * 0.72f);
+        const Pt armHead  = circle (deckC, deckR * (0.58f + 0.22f * mid), 0.42f + 0.16f * std::sin (time));
+        dot (armPivot, 4.8f, ink);
+        line (armPivot, armHead, 2.3f, ink);
+        rect (armHead.x - 3.8f, armHead.y - 2.2f, 7.6f, 4.4f, B);
+
+        // Left & Right bold B1 club subwoofer cabinets slamming outward on L/R bass kicks!
+        for (int s = 0; s < 2; ++s)
+        {
+            const float ch = s == 0 ? envL : envR;
+            const float slam = 1.0f + 0.28f * lowHit + 0.20f * ch;
+            const float cx = s == 0 ? 46.0f : 364.0f;
+            const Pt spC (cx, horizonY * 0.50f);
+            const float boxS = juce::jmin (35.0f, horizonY * 0.38f);
+            isoRect (spC, -boxS, -boxS, boxS * 2.0f, boxS * 2.0f, ink);
+            isoRect (spC, -boxS + 2.2f, -boxS + 2.2f, boxS * 2.0f - 4.4f, boxS * 2.0f - 4.4f, bg);
+            dot (spC, boxS * 0.80f, ink, 2.2f);
+            dot (spC, boxS * 0.58f * slam, mix (B, ink, 0.30f));
+            dot (spC, boxS * 0.29f * slam, B);
+            dot (spC, boxS * 0.12f, ink);
+        }
+
+        // Bold industrial B1 hazard-stripe rail
+        rect (0.0f, horizonY - 4.0f, 410.0f, 4.0f, ink);
+        for (float hx = -10.0f; hx < 420.0f; hx += 16.0f)
+        {
+            const float shift = frac (time * 0.45f) * 16.0f;
+            quad ({ hx + shift, horizonY - 4.0f }, { hx + shift + 7.0f, horizonY - 4.0f },
+                  { hx + shift + 4.0f, horizonY }, { hx + shift - 3.0f, horizonY }, B);
         }
     }
 
-    void viewfinder()
+    // =========================================================================
+    // 14: FLIP PHONE -- Full-Canvas Nokia Dot-Matrix LCD + Big Hopping Pixel Pet
+    // =========================================================================
+    void drawFlipPhone()
     {
-        for(float s : {-1.f,1.f}){
-            for(float d : {-1.f,1.f}){
-                const Pt q(205+s*174,98+d*72);
-                line(q,q-Pt(s*28,0),2,ink);line(q,q-Pt(0,d*22),2,ink);
-            }
-            auto tape=curve({{-20,98+s*38},{59,98+s*38},{81,98-s*(44+6*low)},{155,98-s*30},
-                             {221,98-s*24},{197,98+s*26},{273,98+s*36},
-                             {338,98+s*47},{339,98-s*43},{439,98-s*43}});
-            ribbon(tape,s>0?A:B,s>0,12+mid,Finish::tape,.134f,.25f);
-            for(int j=0;j<2;j++){
-                const auto q=tape.at(.27f+j*.46f+.082f*std::sin(time+s));
-                dot(q,5,ink);dot(q,3,bg);
+        const Ink lcdDark = ink;
+        const Ink lcdMid  = ink.withAlpha (0.36f);
+        const Ink lcdSoft = ink.withAlpha (0.14f);
+
+        // Full-canvas dot-matrix LCD grid (0..196 unified monochrome screen!)
+        if (! bare)
+        {
+            for (int gx = 0; gx < 410; gx += 6)
+                rect ((float) gx, 0.0f, 0.6f, 196.0f, lcdSoft);
+            for (int gy = 0; gy < 196; gy += 6)
+                rect (0.0f, (float) gy, 410.0f, 0.6f, lcdSoft);
+        }
+
+        // Top Nokia/Docomo LCD Status Bar: 5-bar Signal Strength (L) + Loudness Battery (R)
+        for (int i = 0; i < 5; ++i)
+        {
+            const float bh = 4.5f + (float) i * 2.8f;
+            const bool lit = (activity * 0.45f + 0.55f * juce::jmax (low, mid)) * 5.0f > (float) i;
+            rect (12.0f + (float) i * 6.2f, 22.0f - bh, 4.2f, bh, lit ? lcdDark : lcdSoft);
+        }
+        for (int d = 0; d < 7; ++d)
+            rect (172.0f + (float) d * 10.0f, 12.0f, 3.0f, 3.0f, d == 3 ? lcdDark : lcdMid);
+        rect (366.0f, 8.0f, 28.0f, 13.0f, lcdDark);
+        rect (368.0f, 10.0f, 24.0f, 9.0f, bg);
+        rect (394.0f, 11.5f, 3.5f, 6.0f, lcdDark);
+        const int battBars = juce::jlimit (1, 4, 1 + (int) std::round (clamp01 (0.5f * low + 0.5f * mid) * 3.0f));
+        for (int b = 0; b < battBars; ++b)
+            rect (370.0f + (float) b * 5.4f, 11.5f, 4.0f, 6.0f, lcdDark);
+
+        // Quantized LCD stepped waveform terrain along horizonY
+        constexpr int steps = 44;
+        const float sw = 410.0f / (float) steps;
+        const float maxH = juce::jmax (18.0f, horizonY * 0.36f);
+        auto lcdTerrainY = [&] (float u) -> float
+        {
+            return horizonY - 4.5f * std::round ((sampleHorizonAmp (u) * maxH) / 4.5f);
+        };
+        for (int i = 0; i < steps; ++i)
+        {
+            const float u = ((float) i + 0.5f) / (float) steps;
+            const float ty = lcdTerrainY (u);
+            rect ((float) i * sw, ty, sw + 0.4f, horizonY - ty, lcdSoft);
+            rect ((float) i * sw, ty, sw + 0.4f, 2.8f, lcdDark);
+        }
+
+        // CHUNKY, EXPRESSIVE DOT-MATRIX PIXEL PET hopping on the waveform crest near seamX!
+        const bool happyJump = (lowHit > 0.20f || midHit > 0.26f);
+        const float hopY = (16.0f * lowHit + 7.0f * low);
+        const float groundY = lcdTerrainY (splitU);
+        const Pt petC (seamX, juce::jmax (38.0f, groundY - 22.0f - hopY));
+        const float pSz = 4.6f;
+        static constexpr const char* kPetIdle[8] = {
+            ".11...11.",
+            "111111111",
+            "11.111.11",
+            "111111111",
+            "111.1.111",
+            ".1111111.",
+            "..11.11..",
+            "..11.11.."
+        };
+        static constexpr const char* kPetHop[8] = {
+            "11.....11",
+            "111111111",
+            "1.11111.1",
+            "111111111",
+            "11.111.11",
+            "1.11111.1",
+            "..1...1..",
+            ".1.....1."
+        };
+        const auto* sprite = happyJump ? kPetHop : kPetIdle;
+        for (int r = 0; r < 8; ++r)
+            for (int c = 0; c < 9; ++c)
+                if (sprite[r][c] == '1')
+                    isoRect (petC, ((float) c - 4.5f) * pSz, ((float) r - 4.0f) * pSz,
+                             pSz - 0.55f, pSz - 0.55f, lcdDark);
+
+        // Crisp floating pixel music notes popping on high frequencies!
+        for (int n = 0; n < 2; ++n)
+        {
+            const float ph = frac (time * 0.55f + 0.5f * (float) n);
+            const float side = n == 0 ? -1.0f : 1.0f;
+            const Pt noteP = iso (petC, side * (28.0f + 10.0f * ph), -8.0f - 20.0f * ph);
+            if (activity > 0.08f)
+            {
+                const float na = (1.0f - ph) * clamp01 (0.50f + 0.50f * highHit + 0.4f * high);
+                const Ink nc = lcdDark.withAlpha (na);
+                isoRect (noteP, -3.2f, 2.4f, 5.5f, 4.2f, nc);
+                isoRect (noteP,  1.2f, -6.5f, 2.2f, 10.5f, nc);
+                isoRect (noteP,  1.2f, -6.5f, 6.2f, 2.4f, nc);
             }
         }
-        for(float s : {-1.f,1.f}){
-            line({205,98+s*6},{205,98+s*14},1.5f,ink);
-            line({205+s*6,98},{205+s*14,98},1.5f,ink);
-        }
-        dot({333,34},4+2*high,B);
+
+        // Subtle dotted LCD separator ticks
+        for (float x = 4.0f; x < 406.0f; x += 8.0f)
+            rect (x, horizonY - 1.5f, 4.0f, 1.5f, lcdMid);
     }
 
+    // =========================================================================
+    // 15: AIR POP -- Glossy Inflatable Soda Ring + Bubbles Rising From Scope!
+    // =========================================================================
+    void drawAirPop()
+    {
+        softScopeBed (B, 0.14f, 0.02f);
+
+        // Undulating glossy translucent soda meniscus melting smoothly down into the WovenScope bed!
+        auto sodaTop = [&] (float u) -> Pt
+        {
+            const float wv = sampleWaveMono (u);
+            const float amp = sampleHorizonAmp (u);
+            const float y = horizonY - 6.0f - (24.0f + 16.0f * low) * amp - wv * (8.0f + 8.0f * mid);
+            return { 410.0f * u, juce::jlimit (22.0f, horizonY + 2.0f, y) };
+        };
+
+        fillRibbon (68, sodaTop, horizonY + 34.0f, B.withAlpha (0.28f), B.withAlpha (0.0f));
+        strokeCurve (68, sodaTop, 5.4f, B.withAlpha (0.34f));
+        strokeCurve (68, sodaTop, 2.2f, B);
+        strokeCurve (68, [&] (float u) { return sodaTop (u) - Pt (0.0f, 1.6f); },
+                     1.2f, juce::Colours::white.withAlpha (0.90f));
+
+        // JUICY INFLATABLE GLOSSY SODA RING buoying right on the seamX wave crest (NO lollipop stick!)
+        const Pt crest = sodaTop (splitU);
+        const Pt ringC (seamX, juce::jmax (32.0f, crest.y - 16.0f - 10.0f * lowHit));
+        const float ringR = juce::jmin (33.0f, horizonY * 0.34f) * (1.0f + 0.14f * low + 0.18f * lowHit);
+        seamGlowBridge (ringC.y + ringR * 0.5f * unit / sy, A, 22.0f);
+        dot (ringC, ringR, A.withAlpha (0.20f));
+        arc (ringC, ringR * 0.45f, ringR, 0.0f, tau, 36, A.withAlpha (0.86f), A.withAlpha (0.95f));
+        dot (ringC, ringR * 0.45f, bg.withAlpha (bare ? 0.30f : 0.65f));
+        dot (ringC, ringR, ink.withAlpha (0.42f), 1.4f);
+        // Glossy plastic highlights
+        arc (ringC, ringR * 0.62f, ringR * 0.86f, pi * 1.10f, pi * 1.58f, 16,
+             juce::Colours::white.withAlpha (0.94f), juce::Colours::white.withAlpha (0.42f));
+        dot (iso (ringC, ringR * 0.56f, ringR * 0.42f), ringR * 0.15f, juce::Colours::white.withAlpha (0.88f));
+
+        // Buoyant translucent soda bubbles rising ALL THE WAY OUT OF THE WOVENSCOPE upward!
+        for (int i = 0; i < 16; ++i)
+        {
+            const float u = ((float) i + 0.5f) / 16.0f + 0.018f * std::sin (time * 1.4f + (float) i);
+            const float phase = frac (time * (0.20f + 0.045f * (float) (i % 4) + 0.15f * high) + (float) i * 0.37f);
+            const float y = lerp (scopeY + 14.0f, 8.0f, phase);
+            const float r = (4.2f + (float) ((i * 5) % 8)) * (0.68f + 0.55f * sampleHorizonAmp (u) + 0.35f * highHit);
+            const float fade = clamp01 (std::sin (pi * phase) * 3.0f) * (0.38f + 0.62f * activity)
+                             * (y > horizonY ? 0.45f : 1.0f);
+            const Pt bp (410.0f * u, y);
+            const Ink col = (i % 3 == 0) ? A : B;
+            dot (bp, r, col.withAlpha (0.24f * fade));
+            dot (bp, r, col.withAlpha (0.92f * fade), 1.4f);
+            dot (iso (bp, -r * 0.30f, -r * 0.32f), r * 0.30f, juce::Colours::white.withAlpha (0.94f * fade));
+        }
+    }
+
+    // =========================================================================
+    // 16: MINI DV -- Full-Canvas Handycam Viewfinder + Large 6-Blade Iris
+    // =========================================================================
+    void drawMiniDv()
+    {
+        softScopeBed (ink, 0.05f, 0.02f);
+
+        // Full-canvas Handycam viewfinder corner brackets (0..196 unified viewfinder!)
+        corners (9.0f, 7.0f, 401.0f, 189.0f, 15.0f, 1.8f, ink.withAlpha (0.64f));
+
+        // Top-left blinking REC indicator + crisp pixel "REC" glyph
+        const float recPulse = clamp01 (0.42f + 0.58f * (0.5f + 0.5f * std::sin (time * 3.0f)) + 0.55f * lowHit);
+        dot ({ 24.0f, 20.0f }, 5.0f + 1.6f * lowHit, A.withAlpha (recPulse));
+        static constexpr const char* kRec[5] = {
+            "###..###..###",
+            "#..#.#...#...",
+            "###..##..#...",
+            "#.#..#...#...",
+            "#..#.###..###"
+        };
+        const Pt recC (54.0f, 20.0f);
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 13; ++c)
+                if (kRec[r][c] == '#')
+                    isoRect (recC, ((float) c - 6.5f) * 2.1f, ((float) r - 2.5f) * 2.1f,
+                             2.0f, 2.0f, ink.withAlpha (0.82f));
+
+        // Top-right L/R camcorder stereo audio monitor bars
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float lvl = ch == 0 ? envL : envR;
+            const float by  = 14.0f + (float) ch * 7.2f;
+            for (int seg = 0; seg < 10; ++seg)
+            {
+                const bool lit = lvl * 10.0f > (float) seg;
+                if (! lit && bare) continue;
+                rect (314.0f + (float) seg * 7.4f, by, 5.4f, 4.8f,
+                      lit ? (seg >= 8 ? A : B) : ink.withAlpha (0.16f));
+            }
+        }
+
+        // Larger Centerpiece at seamX: 6-Blade Mechanical Camera Aperture Iris (NO lollipop stick!)
+        const Pt irisC (seamX, horizonY * 0.52f);
+        const float outerR = juce::jmin (44.0f, horizonY * 0.44f);
+        const float openF  = clamp01 (0.28f + 0.42f * low + 0.40f * lowHit);
+        const float innerR = outerR * lerp (0.24f, 0.74f, openF);
+        const float twist  = 0.35f + 0.46f * openF;
+
+        dot (irisC, outerR + 2.5f, ink.withAlpha (0.72f), 1.8f);
+        dot (irisC, outerR, bg.withAlpha (bare ? 0.52f : 0.90f));
+
+        for (int b = 0; b < 6; ++b)
+        {
+            const float a0 = twist + (float) b * (tau / 6.0f);
+            const float a1 = a0 + (tau / 6.0f);
+            const Pt o0 = circle (irisC, outerR, a0);
+            const Pt o1 = circle (irisC, outerR, a1);
+            const Pt i0 = circle (irisC, innerR, a0 + 0.36f);
+            const Pt i1 = circle (irisC, innerR, a1 + 0.36f);
+            const Ink bladeCol = (b % 2 == 0) ? mix (ink, bg, 0.60f) : mix (B, bg, 0.66f);
+            face (o0, o1, i1, bladeCol);
+            face (o0, i1, i0, bladeCol);
+            line (o0, i0, 1.35f, ink.withAlpha (0.86f));
+            line (i0, i1, 1.25f, B.withAlpha (0.84f));
+        }
+
+        dot (irisC, innerR * 0.94f, bg.withAlpha (0.88f));
+        dot (irisC, innerR * 0.56f, B.withAlpha (0.22f + 0.26f * highHit));
+        dot (iso (irisC, -innerR * 0.25f, -innerR * 0.25f), juce::jmax (2.0f, innerR * 0.18f),
+             juce::Colours::white.withAlpha (0.88f));
+
+        // Auto-focus tracking brackets tightening sharply on highHit!
+        const float afBox  = outerR * (1.26f - 0.18f * highHit) * (unit / sx);
+        const float afBoxY = outerR * (1.26f - 0.18f * highHit) * (unit / sy);
+        corners (irisC.x - afBox, irisC.y - afBoxY, irisC.x + afBox, irisC.y + afBoxY,
+                 9.0f, 1.7f, highHit > 0.24f ? A : B.withAlpha (0.86f));
+
+        // Sleek broken viewfinder exposure ticks along horizonY (NO solid cut bar!)
+        for (int tx = 20; tx <= 390; tx += 15)
+        {
+            if (std::abs ((float) tx - seamX) < 16.0f) continue;
+            const bool major = (tx % 45 == 0);
+            line ({ (float) tx, horizonY - (major ? 5.0f : 2.5f) }, { (float) tx, horizonY + (major ? 2.5f : 0.0f) },
+                  major ? 1.3f : 0.8f, major ? A : ink.withAlpha (0.38f));
+        }
+        seamGlowBridge (irisC.y + outerR * 0.7f * unit / sy, B, 14.0f);
+    }
+
+    // =========================================================================
+    // 17: REDLINE 02 -- JDM Twin Tachometer & Boost HUD + Midnight Speed Track
+    // =========================================================================
+    void drawRedline()
+    {
+        softScopeBed (A, 0.09f, 0.02f);
+
+        // Full-depth midnight asphalt perspective road stripes running THROUGH the WovenScope!
+        const Pt vp (seamX, horizonY * 0.84f);
+        for (float s : { -1.0f, 1.0f })
+        {
+            line ({ seamX + s * 22.0f, horizonY - 2.0f }, { seamX + s * 170.0f, 196.0f },
+                  1.4f, A.withAlpha (0.34f));
+            line ({ seamX + s * 28.0f, horizonY - 2.0f }, { seamX + s * 192.0f, 196.0f },
+                  0.85f, B.withAlpha (0.24f));
+        }
+        for (int k = 0; k < 4; ++k)
+        {
+            const float f = frac (time * 0.70f + (float) k * 0.25f);
+            const float y0 = lerp (horizonY + 2.0f, 192.0f, f * f);
+            const float y1 = lerp (horizonY + 2.0f, 192.0f, clamp01 ((f + 0.09f) * (f + 0.09f)));
+            line ({ seamX, y0 }, { seamX, y1 }, 1.2f + 1.8f * f, B.withAlpha (0.26f * f));
+        }
+
+        // Top brow: 10-LED JDM Sequential Shift-Light Bar
+        const float shiftLvl = clamp01 (0.50f * low + 0.30f * mid + 0.48f * lowHit);
+        for (int i = 0; i < 10; ++i)
+        {
+            const float lx = 112.0f + (float) i * 19.0f;
+            const bool lit = shiftLvl * 10.0f > (float) i;
+            if (! lit && bare) continue;
+            const Ink col = (i >= 7) ? A : (i >= 4 ? B : mix (B, juce::Colours::white, 0.35f));
+            rect (lx, 7.0f, 14.5f, 6.0f, lit ? col : ink.withAlpha (0.14f));
+        }
+
+        // Larger Twin JDM Circular Gauges flanking seamX
+        const float gaugeR = juce::jmin (44.0f, horizonY * 0.42f);
+        const Pt tachC  (juce::jlimit (54.0f, seamX - 48.0f, seamX * 0.48f), horizonY * 0.56f);
+        const Pt boostC (juce::jlimit (seamX + 48.0f, 356.0f, seamX + (410.0f - seamX) * 0.52f), horizonY * 0.56f);
+
+        auto drawGauge = [&] (Pt c, float val, float peakFlash, Ink mainCol, Ink hiCol)
+        {
+            const float aStart = pi * 0.78f;
+            const float aSpan  = pi * 1.44f;
+            dot (c, gaugeR + 2.2f, ink.withAlpha (0.48f), 1.8f);
+            dot (c, gaugeR, bg.withAlpha (bare ? 0.55f : 0.92f));
+            arc (c, gaugeR * 0.76f, gaugeR * 0.94f, aStart + aSpan * 0.72f, aStart + aSpan, 12,
+                 mainCol.withAlpha (0.38f + 0.58f * peakFlash), mainCol.withAlpha (0.60f + 0.40f * peakFlash));
+            constexpr int ticks = 15;
+            for (int t = 0; t <= ticks; ++t)
+            {
+                const float f = (float) t / (float) ticks;
+                const float a = aStart + f * aSpan;
+                const bool lit = f <= val;
+                const float rIn = (t % 3 == 0) ? gaugeR * 0.70f : gaugeR * 0.82f;
+                const Ink tc = (f >= 0.72f) ? mainCol : (lit ? hiCol : ink.withAlpha (0.30f));
+                line (circle (c, rIn, a), circle (c, gaugeR * 0.95f, a), t % 3 == 0 ? 1.9f : 1.0f, tc);
+            }
+            if (val > 0.02f)
+                arc (c, gaugeR * 0.60f, gaugeR * 0.70f, aStart, aStart + aSpan * val, 18,
+                     hiCol.withAlpha (0.24f), mainCol.withAlpha (0.82f));
+            const float needleA = aStart + aSpan * clamp01 (val);
+            const Pt tip  = circle (c, gaugeR * 0.89f, needleA);
+            const Pt tail = circle (c, gaugeR * 0.22f, needleA + pi);
+            if (glow > 0.04f && ! bare)
+                line (tail, tip, 4.8f, mainCol.withAlpha (0.28f * glow));
+            line (tail, tip, 2.3f, mainCol);
+            line (c, tip, 0.95f, juce::Colours::white);
+            dot (c, gaugeR * 0.16f, ink);
+            dot (c, gaugeR * 0.08f, mainCol);
+        };
+
+        const float rpmVal   = clamp01 (0.14f + 0.58f * low + 0.34f * mid + 0.34f * lowHit);
+        const float boostVal = clamp01 (0.10f + 0.54f * envR + 0.42f * high + 0.38f * highHit);
+        drawGauge (tachC,  rpmVal,   lowHit,  A, B);
+        drawGauge (boostC, boostVal, highHit, B, A);
+
+        // Center speed-tunnel chevrons rushing straight toward the WovenScope seam!
+        for (int k = 0; k < 4; ++k)
+        {
+            const float f = frac (time * 0.68f + (float) k * 0.25f);
+            const float y = lerp (22.0f, horizonY - 2.0f, f * f);
+            const float w = 4.0f + 18.0f * f;
+            const Ink col = (k % 2 == 0) ? A : B;
+            line ({ seamX - w, y - 4.0f }, { seamX, y + 3.5f }, 1.7f + f, col.withAlpha (0.38f + 0.60f * f));
+            line ({ seamX + w, y - 4.0f }, { seamX, y + 3.5f }, 1.7f + f, col.withAlpha (0.38f + 0.60f * f));
+        }
+
+        // Tapered redline taillight horizon streaks flanking the open center road
+        line ({ 8.0f, horizonY - 1.5f }, { seamX - 24.0f, horizonY - 1.5f }, 1.8f, A.withAlpha (0.70f));
+        line ({ seamX + 24.0f, horizonY - 1.5f }, { 402.0f, horizonY - 1.5f }, 1.8f, A.withAlpha (0.70f));
+    }
+
+    // =========================================================================
+    // Dispatch across all 18 visual themes (matches y2k::exclusive::index())
+    // =========================================================================
     void draw (int id)
     {
-        switch(id){
-            case 0: pixels(); break;
-            case 1: windows(); break;
-            case 2: luna(); break;
-            case 3: foil(); break;
-            case 4: mercury(); break;
-            case 5: negativeSpace(); break;
-            case 6: refraction(); break;
-            case 7: neon(); break;
-            case 8: crt(); break;
-            case 9: optical(); break;
-            case 10: tapeDeck(); break;
-            case 11: surf(); break;
-            case 12: bow(); break;
-            case 13: rave(); break;
-            case 14: hinge(); break;
-            case 15: soda(); break;
-            case 16: viewfinder(); break;
-            case 17: racing(); break;
-            default: negativeSpace(); break;
+        switch (id)
+        {
+            case 0:  drawPixelClassic();    break;
+            case 1:  drawClassicDesktop();  break;
+            case 2:  drawLunaDesktop();     break;
+            case 3:  drawMirrorSilver();    break;
+            case 4:  drawLiquidMercury();   break;
+            case 5:  drawPaperWhite();      break;
+            case 6:  drawLiquidGlass();     break;
+            case 7:  drawNeonCyber();       break;
+            case 8:  drawCrtTerminal();     break;
+            case 9:  drawBlueberryMd();     break;
+            case 10: drawMidnightVcd();     break;
+            case 11: drawDolphinDeck();     break;
+            case 12: drawShibuyaPurikura(); break;
+            case 13: drawBasementRave();    break;
+            case 14: drawFlipPhone();       break;
+            case 15: drawAirPop();          break;
+            case 16: drawMiniDv();          break;
+            case 17: drawRedline();         break;
+            default: drawPaperWhite();      break;
         }
     }
 };
-}
+} // namespace y2k::loom

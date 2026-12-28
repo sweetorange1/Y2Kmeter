@@ -4475,3 +4475,13 @@
 "Theme exclusive follows the current visual style." = "テーマ限定の表示は現在のスタイルに合わせて変化します。"
 "Cycle the mini visualizer through Spectrum, Oscilloscope, Off and Theme exclusive." = "ミニビジュアライザーをスペクトラム、オシロスコープ、オフ、テーマ限定の順に切り替えます。"
 "Click the left or right half to cycle waveform shapes, including Theme exclusive." = "左右をクリックすると、テーマ限定を含む波形を切り替えられます。"
+
+# Wallpaper Console Theme & Colors
+"Theme & Colors" = "テーマとカラー"
+"Color Theme" = "カラーテーマ"
+"Switch to the previous visual style." = "前のビジュアルスタイルに切り替えます。"
+"Switch to the next visual style." = "次のビジュアルスタイルに切り替えます。"
+"Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode." = "壁紙モードのまま 18 種類の Y2Kmeter ビジュアルスタイルを直接切り替えられます。"
+"Pick a preset color palette, Theme palette, or one of your saved custom themes." = "プリセット配色、テーマ配色、または保存済みのカスタムテーマを選択します。"
+"Match colors to the active visual style's signature palette." = "現在のビジュアルスタイル専用の標準配色に合わせます。"
+"Apply the {0} color theme immediately to your live wallpaper and meters." = "「{0}」カラーテーマをライブ壁紙とメーターに即時適用します。"

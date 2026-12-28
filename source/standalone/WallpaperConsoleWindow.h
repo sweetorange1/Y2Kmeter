@@ -19,7 +19,9 @@
 #include "source/ui/DevicePanel.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
+#include "source/ui/SkinVariantMenu.h"
 #include "source/ui/WindowTools.h"
+#include "source/ui/palette/ThemeLibrary.h"
 #include "WallpaperOrb.h"
 #include "source/i18n/Localisation.h"
 
@@ -45,11 +47,13 @@ public:
     {
         std::function<void()>                  onExitWallpaperRequested;
         std::function<void (juce::Point<int>)> onOrbPositionChanged;
+        std::function<void()>                  onAppearanceChanged;
     };
 
     static constexpr int    kOrbSizeLogical       = 50;
     static constexpr int    kDialogWidthBase      = 508;
-    static constexpr int    kDialogHeightBase     = 468;
+    static constexpr int    kDialogHeightBase     = 522;
+    static constexpr int    kMaxColorSwatches     = 16;
     static constexpr double kShrinkAnimDurationMs = 240.0;
     static constexpr int    kConsoleTipDelayMs    = 260;
 
@@ -281,6 +285,16 @@ public:
     juce::Rectangle<int> getSliderRowBoundsForTest (int idx) const noexcept         { return (idx >= 0 && idx < 4) ? sliders_[idx].rowRect : juce::Rectangle<int> {}; }
     juce::Rectangle<int> getToggleBoundsForTest (int idx) const noexcept            { return (idx >= 0 && idx < 4) ? toggles_[idx].hitRect : juce::Rectangle<int> {}; }
     juce::Rectangle<int> getGuideBannerBoundsForTest() const noexcept               { return guideBoxRect_; }
+    juce::Rectangle<int> getPrevStyleButtonBoundsForTest() const noexcept           { return prevStyleBtnRect_; }
+    juce::Rectangle<int> getStyleDropdownButtonBoundsForTest() const noexcept       { return styleMenuBtnRect_; }
+    juce::Rectangle<int> getNextStyleButtonBoundsForTest() const noexcept           { return nextStyleBtnRect_; }
+    juce::Rectangle<int> getPaletteDropdownButtonBoundsForTest() const noexcept     { return paletteMenuBtnRect_; }
+    juce::Rectangle<int> getThemePaletteChipBoundsForTest() const noexcept          { return themePaletteChipRect_; }
+    int                  getColorSwatchCountForTest() const noexcept                { return colorSwatchCount_; }
+    juce::Rectangle<int> getColorSwatchBoundsForTest (int idx) const noexcept
+    {
+        return (idx >= 0 && idx < colorSwatchCount_) ? colorSwatchRects_[(size_t) idx] : juce::Rectangle<int> {};
+    }
 
     int getTooltipSlotForLocalPoint (juce::Point<int> pt) const noexcept
     {
@@ -302,6 +316,20 @@ public:
             return 5;
         if (guideBoxRect_.contains (pt))
             return 6;
+
+        if (prevStyleBtnRect_.contains (pt))
+            return 50;
+        if (styleMenuBtnRect_.contains (pt))
+            return 51;
+        if (nextStyleBtnRect_.contains (pt))
+            return 52;
+        if (paletteMenuBtnRect_.contains (pt))
+            return 53;
+        if (themePaletteChipRect_.contains (pt))
+            return 54;
+        for (int i = 0; i < colorSwatchCount_; ++i)
+            if (colorSwatchRects_[(size_t) i].contains (pt))
+                return 60 + i;
 
         for (int i = 0; i < 3; ++i)
             if (styleRects_[i].contains (pt))
@@ -350,8 +378,40 @@ public:
                 return y2k::help::make (
                     "Live Wallpaper Active Below Desktop Icons",
                     "Meters are embedded below desktop icons. Minimize front windows or press Win+D to view; right-click desktop or use the tray icon anytime.");
+            case 50:
+                return y2k::help::make (
+                    "Previous style",
+                    "Switch to the previous visual style.");
+            case 51:
+                return y2k::help::make (
+                    "Visual Style",
+                    "Choose one of the 18 Y2Kmeter visual styles directly from Wallpaper Mode.");
+            case 52:
+                return y2k::help::make (
+                    "Next style",
+                    "Switch to the next visual style.");
+            case 53:
+                return y2k::help::make (
+                    "Color Theme",
+                    "Pick a preset color palette, Theme palette, or one of your saved custom themes.");
+            case 54:
+                return y2k::help::make (
+                    "Theme palette",
+                    "Match colors to the active visual style's signature palette.");
             default:
                 break;
+        }
+
+        if (slot >= 60 && slot < 60 + kMaxColorSwatches)
+        {
+            const auto& themes = PinkXP::getAllThemes();
+            const int idx = slot - 60;
+            if (idx >= 0 && idx < (int) themes.size())
+            {
+                const auto name = y2k::tr (themes[(size_t) idx].displayName);
+                return name + "\n"
+                     + y2k::trf ("Apply the {0} color theme immediately to your live wallpaper and meters.", name);
+            }
         }
 
         if (slot >= 10 && slot < 13)
@@ -475,6 +535,10 @@ public:
         if (! expanded_)
         {
             styleRects_[0] = styleRects_[1] = styleRects_[2] = {};
+            prevStyleBtnRect_ = styleMenuBtnRect_ = nextStyleBtnRect_ = {};
+            paletteMenuBtnRect_ = themePaletteChipRect_ = {};
+            colorSwatchCount_ = 0;
+            for (auto& r : colorSwatchRects_) r = {};
             for (auto& r : filterRects_) r = {};
             for (auto& s : sliders_) { s.rowRect = {}; s.labelRect = {}; s.trackRect = {}; s.valueRect = {}; }
             for (auto& t : toggles_) t.hitRect = {};
@@ -495,35 +559,71 @@ public:
         const int topBtnY  = titleBarRect_.getCentreY() - topBtnSz / 2;
         minToOrbBtnRect_ = { titleBarRect_.getRight() - PinkXP::ui (4) - topBtnSz, topBtnY, topBtnSz, topBtnSz };
 
-        int curY = titleBarRect_.getBottom() + PinkXP::ui (8);
+        int curY = titleBarRect_.getBottom() + PinkXP::ui (6);
         const int innerX = pad;
         const int innerW = juce::jmax (120, full.getWidth() - pad * 2);
 
         // 1) 顶部壁纸引导提示卡
-        guideBoxRect_ = { innerX, curY, innerW, PinkXP::ui (48) };
-        curY = guideBoxRect_.getBottom() + PinkXP::ui (8);
+        guideBoxRect_ = { innerX, curY, innerW, PinkXP::ui (44) };
+        curY = guideBoxRect_.getBottom() + PinkXP::ui (7);
 
         // 2) 底景与叠加方式（3 选 1 卡片按钮）
         sectionBackdropY_ = curY;
-        curY += PinkXP::ui (18);
+        curY += PinkXP::ui (16);
         const int styleGap = PinkXP::ui (6);
         const int styleW   = (innerW - styleGap * 2) / 3;
-        const int styleH   = PinkXP::ui (28);
+        const int styleH   = PinkXP::ui (26);
         for (int i = 0; i < 3; ++i)
         {
             const int x = innerX + i * (styleW + styleGap);
             const int w = (i == 2) ? (innerX + innerW - x) : styleW;
             styleRects_[i] = { x, curY, w, styleH };
         }
-        curY += styleH + PinkXP::ui (10);
+        curY += styleH + PinkXP::ui (8);
 
-        // 3) 壁纸复古滤镜（2x3 矩阵）+ 4 条实时像素滑条
+        // 3) 主题与配色（18 款视觉风格 + 12 款预设配色 + 主题调色 + 我的主题）
+        sectionThemeY_ = curY;
+        curY += PinkXP::ui (16);
+        const int themeRow1H = PinkXP::ui (25);
+        const int halfGap    = PinkXP::ui (6);
+        const int leftHalfW  = (innerW - halfGap) / 2;
+        const int stepBtnW   = PinkXP::ui (24);
+        const int stepGap    = PinkXP::ui (3);
+        prevStyleBtnRect_    = { innerX, curY, stepBtnW, themeRow1H };
+        const int menuX      = prevStyleBtnRect_.getRight() + stepGap;
+        const int menuW      = juce::jmax (40, leftHalfW - stepBtnW * 2 - stepGap * 2);
+        styleMenuBtnRect_    = { menuX, curY, menuW, themeRow1H };
+        nextStyleBtnRect_    = { styleMenuBtnRect_.getRight() + stepGap, curY,
+                                 innerX + leftHalfW - (styleMenuBtnRect_.getRight() + stepGap), themeRow1H };
+        const int palX       = innerX + leftHalfW + halfGap;
+        paletteMenuBtnRect_  = { palX, curY, innerX + innerW - palX, themeRow1H };
+        curY += themeRow1H + PinkXP::ui (5);
+
+        const int swatchRowH = PinkXP::ui (20);
+        const int swatchGap  = PinkXP::ui (4);
+        const auto& allThemes = PinkXP::getAllThemes();
+        colorSwatchCount_ = juce::jmin (kMaxColorSwatches, (int) allThemes.size());
+        const int totalSlots = 1 + colorSwatchCount_;
+        auto slotRect = [&] (int slotIdx) -> juce::Rectangle<int>
+        {
+            const int x0 = innerX + (slotIdx * (innerW + swatchGap)) / totalSlots;
+            const int x1 = innerX + ((slotIdx + 1) * (innerW + swatchGap)) / totalSlots - swatchGap;
+            return { x0, curY, juce::jmax (6, x1 - x0), swatchRowH };
+        };
+        themePaletteChipRect_ = slotRect (0);
+        for (int i = 0; i < colorSwatchCount_; ++i)
+            colorSwatchRects_[(size_t) i] = slotRect (i + 1);
+        for (int i = colorSwatchCount_; i < kMaxColorSwatches; ++i)
+            colorSwatchRects_[(size_t) i] = {};
+        curY += swatchRowH + PinkXP::ui (8);
+
+        // 4) 壁纸复古滤镜（2x3 矩阵）+ 4 条实时像素滑条
         sectionFilterY_ = curY;
-        curY += PinkXP::ui (18);
+        curY += PinkXP::ui (16);
         const int fltGapX = PinkXP::ui (6);
-        const int fltGapY = PinkXP::ui (5);
+        const int fltGapY = PinkXP::ui (4);
         const int fltW    = (innerW - fltGapX * 2) / 3;
-        const int fltH    = PinkXP::ui (24);
+        const int fltH    = PinkXP::ui (23);
         for (int i = 0; i < 6; ++i)
         {
             const int col = i % 3;
@@ -532,14 +632,15 @@ public:
             const int w   = (col == 2) ? (innerX + innerW - x) : fltW;
             filterRects_[i] = { x, curY + row * (fltH + fltGapY), w, fltH };
         }
-        curY += fltH * 2 + fltGapY + PinkXP::ui (8);
+        curY += fltH * 2 + fltGapY + PinkXP::ui (6);
 
-        const int sliderRowH = PinkXP::ui (24);
+        const int sliderRowH = PinkXP::ui (22);
+        const int sliderGap  = PinkXP::ui (2);
         const int labelW     = PinkXP::ui (118);
         const int valW       = PinkXP::ui (46);
         for (int i = 0; i < 4; ++i)
         {
-            const juce::Rectangle<int> row (innerX, curY + i * (sliderRowH + PinkXP::ui (3)), innerW, sliderRowH);
+            const juce::Rectangle<int> row (innerX, curY + i * (sliderRowH + sliderGap), innerW, sliderRowH);
             sliders_[i].rowRect   = row;
             sliders_[i].labelRect = { row.getX(), row.getY(), labelW, row.getHeight() };
             sliders_[i].valueRect = { row.getRight() - valW, row.getY(), valW, row.getHeight() };
@@ -548,29 +649,30 @@ public:
             const int trkH = PinkXP::ui (10);
             sliders_[i].trackRect = { trkX, row.getCentreY() - trkH / 2, trkW, trkH };
         }
-        curY += (sliderRowH + PinkXP::ui (3)) * 4 + PinkXP::ui (7);
+        curY += (sliderRowH + sliderGap) * 4 + PinkXP::ui (5);
 
-        // 4) 布局铺满与音频联动（2x2 像素复选框）
+        // 5) 布局铺满与音频联动（2x2 像素复选框）
         sectionBehaviorY_ = curY;
-        curY += PinkXP::ui (18);
+        curY += PinkXP::ui (16);
         const int togColW = (innerW - PinkXP::ui (8)) / 2;
-        const int togRowH = PinkXP::ui (22);
+        const int togRowH = PinkXP::ui (20);
+        const int togGap  = PinkXP::ui (2);
         for (int i = 0; i < 4; ++i)
         {
             const int col = i % 2;
             const int row = i / 2;
             toggles_[i].hitRect = {
                 innerX + col * (togColW + PinkXP::ui (8)),
-                curY + row * (togRowH + PinkXP::ui (3)),
+                curY + row * (togRowH + togGap),
                 togColW,
                 togRowH
             };
         }
 
-        // 5) 底部操作栏：[恢复默认] ... [收起为悬浮球] [退出壁纸模式]
-        const int footerH = PinkXP::ui (30);
+        // 6) 底部操作栏：[恢复默认] ... [收起为悬浮球] [退出壁纸模式]
+        const int footerH = PinkXP::ui (28);
         const int footerY = full.getHeight() - pad - footerH;
-        footerSepY_ = footerY - PinkXP::ui (7);
+        footerSepY_ = footerY - PinkXP::ui (6);
         const int exitW = PinkXP::ui (158);
         const int orbW  = PinkXP::ui (158);
         const int rstW  = innerW - exitW - orbW - PinkXP::ui (12);
@@ -952,9 +1054,15 @@ private:
         kBtnFooterMinToOrb = 2,
         kBtnResetDefaults  = 3,
         kBtnExitWallpaper  = 4,
+        kBtnPrevStyle      = 5,
+        kBtnStyleMenu      = 6,
+        kBtnNextStyle      = 7,
+        kBtnPaletteMenu    = 8,
+        kBtnThemePalette   = 9,
         kBtnStyleBase      = 10, // 10..12
         kBtnFilterBase     = 20, // 20..25
-        kBtnToggleBase     = 30  // 30..33
+        kBtnToggleBase     = 30, // 30..33
+        kBtnColorBase      = 50  // 50..65
     };
 
     void ensureDesktopPeerCreated()
@@ -1298,7 +1406,15 @@ private:
         if (footerOrbBtnRect_.contains (pt))     return kBtnFooterMinToOrb;
         if (resetBtnRect_.contains (pt))         return kBtnResetDefaults;
         if (exitWallpaperBtnRect_.contains (pt)) return kBtnExitWallpaper;
+        if (prevStyleBtnRect_.contains (pt))     return kBtnPrevStyle;
+        if (styleMenuBtnRect_.contains (pt))     return kBtnStyleMenu;
+        if (nextStyleBtnRect_.contains (pt))     return kBtnNextStyle;
+        if (paletteMenuBtnRect_.contains (pt))   return kBtnPaletteMenu;
+        if (themePaletteChipRect_.contains (pt)) return kBtnThemePalette;
 
+        for (int i = 0; i < colorSwatchCount_; ++i)
+            if (colorSwatchRects_[(size_t) i].contains (pt))
+                return kBtnColorBase + i;
         for (int i = 0; i < 3; ++i)
             if (styleRects_[i].contains (pt))
                 return kBtnStyleBase + i;
@@ -1309,6 +1425,143 @@ private:
             if (toggles_[i].hitRect.contains (pt))
                 return kBtnToggleBase + i;
         return 0;
+    }
+
+    void notifyAppearanceChanged()
+    {
+        repaint();
+        if (callbacks_.onAppearanceChanged)
+            callbacks_.onAppearanceChanged();
+    }
+
+    void stepVisualStyle (int delta)
+    {
+        const auto& order = y2k::ui::skinMenu::browseOrder();
+        if (order.empty())
+            return;
+        const int cur = y2k::ui::skinMenu::currentChoice();
+        int idx = 0;
+        for (int i = 0; i < (int) order.size(); ++i)
+            if (order[(size_t) i] == cur) { idx = i; break; }
+        const int n = (int) order.size();
+        const int nextIdx = ((idx + delta) % n + n) % n;
+        if (y2k::ui::skinMenu::applyChoice (order[(size_t) nextIdx]))
+            notifyAppearanceChanged();
+    }
+
+    void showVisualStyleMenu()
+    {
+        hideHoverTooltip();
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getPinkXPLookAndFeel());
+        y2k::ui::skinMenu::addChoices (menu, false);
+
+        const auto area = localAreaToGlobal (styleMenuBtnRect_);
+        auto options = PinkXP::withFullScreenMenuArea (
+            juce::PopupMenu::Options()
+                .withTargetComponent (this)
+                .withStandardItemHeight (y2k::ui::skinMenu::rowHeight())
+                .withDeletionCheck (*this)
+                .withTargetScreenArea (area),
+            *this);
+
+        juce::Component::SafePointer<WallpaperConsoleWindow> safe (this);
+        menu.showMenuAsync (options, [safe] (int res)
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr || res <= 0)
+                return;
+            if (y2k::ui::skinMenu::applyChoice (res))
+                self->notifyAppearanceChanged();
+        });
+    }
+
+    void showColorPaletteMenu()
+    {
+        hideHoverTooltip();
+        auto& lib = PinkXP::ThemeLibrary::instance();
+        lib.ensureLoadedFromLibraryFile();
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getPinkXPLookAndFeel());
+        y2k::ui::skinMenu::addThemePalette (menu);
+        menu.addSeparator();
+
+        const auto& themes = PinkXP::getAllThemes();
+        const bool isCustom = PinkXP::isCustomThemeActive() && ! y2k::ui::skinMenu::themePaletteSelected();
+        for (int i = 0; i < (int) themes.size(); ++i)
+        {
+            const auto& th = themes[(size_t) i];
+            menu.addColouredItem (100 + i, y2k::tr (th.displayName), th.swatch, true,
+                                  y2k::ui::skinMenu::fixedPaletteSelected (th.id));
+        }
+
+        if (lib.size() > 0)
+        {
+            menu.addSeparator();
+            const juce::String curCustomName = PinkXP::getCustomThemeName().trim();
+            for (int i = 0; i < lib.size(); ++i)
+            {
+                const auto& ut = lib.themes()[(size_t) i];
+                const auto rgb = y2kpal::computeSwatchRgb (ut.spec);
+                const bool ticked = isCustom && curCustomName == ut.name.trim();
+                menu.addColouredItem (1000 + i, ut.name, juce::Colour (rgb.r, rgb.g, rgb.b), true, ticked);
+            }
+        }
+
+        menu.addSeparator();
+        menu.addItem (2000, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
+
+        const auto area = localAreaToGlobal (paletteMenuBtnRect_);
+        auto options = PinkXP::withFullScreenMenuArea (
+            juce::PopupMenu::Options()
+                .withTargetComponent (this)
+                .withDeletionCheck (*this)
+                .withTargetScreenArea (area),
+            *this);
+
+        juce::Component::SafePointer<WallpaperConsoleWindow> safe (this);
+        menu.showMenuAsync (options, [safe] (int res)
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr || res <= 0)
+                return;
+            if (res == y2k::ui::skinMenu::matchColoursItem)
+            {
+                if (y2k::ui::skinMenu::applyChoice (res))
+                    self->notifyAppearanceChanged();
+                return;
+            }
+            if (res == 2000)
+            {
+                if (PalettePanel::undoPreviousPalette())
+                    self->notifyAppearanceChanged();
+                return;
+            }
+            if (res >= 100 && res < 100 + (int) PinkXP::getAllThemes().size())
+            {
+                const auto id = PinkXP::getAllThemes()[(size_t) (res - 100)].id;
+                if (! y2k::ui::skinMenu::matchColours() && PinkXP::getCurrentThemeId() == id)
+                    return;
+                PalettePanel::capturePreviousPaletteSnapshot();
+                y2k::ui::skinMenu::setMatchColours (false);
+                PinkXP::applyTheme (id);
+                self->notifyAppearanceChanged();
+                return;
+            }
+            if (res >= 1000 && res < 2000)
+            {
+                const int idx = res - 1000;
+                auto& themeLib = PinkXP::ThemeLibrary::instance();
+                if (idx >= 0 && idx < themeLib.size())
+                {
+                    PalettePanel::capturePreviousPaletteSnapshot();
+                    y2k::ui::skinMenu::setMatchColours (false);
+                    themeLib.applyThemeAt (idx);
+                    self->notifyAppearanceChanged();
+                }
+            }
+        });
     }
 
     void triggerButtonAction (int id)
@@ -1330,6 +1583,48 @@ private:
             closeFloatingUi();
             if (auto fn = callbacks_.onExitWallpaperRequested)
                 fn();
+            return;
+        }
+        if (id == kBtnPrevStyle)
+        {
+            stepVisualStyle (-1);
+            return;
+        }
+        if (id == kBtnNextStyle)
+        {
+            stepVisualStyle (+1);
+            return;
+        }
+        if (id == kBtnStyleMenu)
+        {
+            showVisualStyleMenu();
+            return;
+        }
+        if (id == kBtnPaletteMenu)
+        {
+            showColorPaletteMenu();
+            return;
+        }
+        if (id == kBtnThemePalette)
+        {
+            if (y2k::ui::skinMenu::applyChoice (y2k::ui::skinMenu::matchColoursItem))
+                notifyAppearanceChanged();
+            return;
+        }
+        if (id >= kBtnColorBase && id < kBtnColorBase + colorSwatchCount_)
+        {
+            const auto& themes = PinkXP::getAllThemes();
+            const int idx = id - kBtnColorBase;
+            if (idx >= 0 && idx < (int) themes.size())
+            {
+                const auto themeId = themes[(size_t) idx].id;
+                if (! y2k::ui::skinMenu::matchColours() && PinkXP::getCurrentThemeId() == themeId)
+                    return;
+                PalettePanel::capturePreviousPaletteSnapshot();
+                y2k::ui::skinMenu::setMatchColours (false);
+                PinkXP::applyTheme (themeId);
+                notifyAppearanceChanged();
+            }
             return;
         }
 
@@ -1537,6 +1832,77 @@ private:
                               static_cast<int> (opts.backdropStyle) == i);
         }
 
+        // 3.5) 主题与配色（风格步进 + 下拉 + 配色下拉 + 13 枚快捷色票）
+        drawSectionTitle (sectionThemeY_, "Theme & Colors");
+        paintPixelButton (g, prevStyleBtnRect_, "<", kBtnPrevStyle, false);
+        paintPixelButton (g, nextStyleBtnRect_, ">", kBtnNextStyle, false);
+
+        auto paintDropdownButton = [&] (juce::Rectangle<int> rc, const juce::String& text,
+                                        int btnId, bool showColourChip)
+        {
+            if (rc.isEmpty())
+                return;
+            const bool isDown  = (pressedBtnId_ == btnId);
+            const bool isHover = (hoveredBtnId_ == btnId);
+            const juce::Colour fill = isHover ? PinkXP::pink100 : PinkXP::btnFace;
+            if (isDown) PinkXP::drawPressed (g, rc, fill);
+            else        PinkXP::drawRaised  (g, rc, fill);
+
+            const auto inkCol = PinkXP::readableInkOn (fill);
+            auto inner = rc.reduced (PinkXP::ui (5), 2);
+            const int arrowW = PinkXP::ui (10);
+            const auto arrowBox = inner.removeFromRight (arrowW);
+            const int cx = arrowBox.getCentreX();
+            const int cy = arrowBox.getCentreY();
+            g.setColour (inkCol);
+            g.fillRect (cx - 3, cy - 1, 7, 1);
+            g.fillRect (cx - 2, cy,     5, 1);
+            g.fillRect (cx - 1, cy + 1, 3, 1);
+            g.fillRect (cx,     cy + 2, 1, 1);
+
+            if (showColourChip)
+            {
+                const int chipSz = juce::jmin (inner.getHeight() - 2, PinkXP::ui (14));
+                const auto chipRc = inner.removeFromLeft (chipSz).withSizeKeepingCentre (chipSz, chipSz);
+                if (y2k::ui::skinMenu::themePaletteSelected())
+                    y2k::ui::paletteSelection::themeChip (g, chipRc, false, false);
+                else
+                    y2k::ui::paletteSelection::sample (g, chipRc, PinkXP::getCurrentTheme().swatch, false);
+                inner.removeFromLeft (PinkXP::ui (5));
+            }
+
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.0f, juce::Font::bold);
+            g.setColour (inkCol);
+            drawConsoleLabel (g, text, inner, juce::Justification::centredLeft, font);
+        };
+
+        paintDropdownButton (styleMenuBtnRect_,
+                             y2k::trf ("Style: {0}", y2k::ui::skinMenu::currentName()),
+                             kBtnStyleMenu, false);
+        paintDropdownButton (paletteMenuBtnRect_,
+                             y2k::ui::skinMenu::activePaletteLabel(),
+                             kBtnPaletteMenu, true);
+
+        const bool themePalSelected = y2k::ui::skinMenu::themePaletteSelected();
+        y2k::ui::paletteSelection::themeChip (g, themePaletteChipRect_,
+                                              themePalSelected,
+                                              hoveredBtnId_ == kBtnThemePalette || pressedBtnId_ == kBtnThemePalette);
+
+        const auto& allThemes = PinkXP::getAllThemes();
+        for (int i = 0; i < colorSwatchCount_ && i < (int) allThemes.size(); ++i)
+        {
+            const auto& th = allThemes[(size_t) i];
+            const auto rc = colorSwatchRects_[(size_t) i];
+            const bool selected = y2k::ui::skinMenu::fixedPaletteSelected (th.id);
+            const bool hot      = (hoveredBtnId_ == kBtnColorBase + i) || (pressedBtnId_ == kBtnColorBase + i);
+            y2k::ui::paletteSelection::sample (g, rc, th.swatch, selected);
+            if (hot && ! selected)
+            {
+                g.setColour (PinkXP::readableInkOn (PinkXP::face));
+                g.drawRect (rc.expanded (1), 1);
+            }
+        }
+
         // 4) 6 款壁纸复古滤镜 + 4 条像素滑条
         drawSectionTitle (sectionFilterY_, "Retro Filter & Tone");
         static const char* const kFilterLabels[6] = {
@@ -1706,10 +2072,18 @@ private:
     juce::Rectangle<int> minToOrbBtnRect_;
     juce::Rectangle<int> guideBoxRect_;
     int                  sectionBackdropY_ = 0;
+    int                  sectionThemeY_    = 0;
     int                  sectionFilterY_   = 0;
     int                  sectionBehaviorY_ = 0;
     int                  footerSepY_       = 0;
     juce::Rectangle<int> styleRects_[3];
+    juce::Rectangle<int> prevStyleBtnRect_;
+    juce::Rectangle<int> styleMenuBtnRect_;
+    juce::Rectangle<int> nextStyleBtnRect_;
+    juce::Rectangle<int> paletteMenuBtnRect_;
+    juce::Rectangle<int> themePaletteChipRect_;
+    std::array<juce::Rectangle<int>, kMaxColorSwatches> colorSwatchRects_ {};
+    int                  colorSwatchCount_ = 0;
     juce::Rectangle<int> filterRects_[6];
     SliderRow            sliders_[4];
     ToggleCell           toggles_[4];
