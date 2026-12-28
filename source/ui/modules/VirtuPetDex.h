@@ -128,3 +128,67 @@ std::unique_ptr<juce::DocumentWindow> createPetProfileWindow (PetProfileSnapshot
                                                               juce::Rectangle<int> anchorScreenRect);
 
 } // namespace y2k::petdex
+
+// ============================================================================
+// y2k::petui —— Shared rounded/chamfered chrome geometry & transparent-corner
+//               rendering helpers for VirtuPet hover HUD, speech bubbles,
+//               confirm overlay, Pet Profile, and Pixel Dex dialogs.
+// ============================================================================
+namespace y2k::petui
+{
+
+struct SurfaceInsets
+{
+    int   left             = 4;
+    int   top              = 3;
+    int   right            = 4;
+    int   bottom           = 3;
+    float cornerRadius     = 0.0f;
+    bool  hasShapedCorners = false;
+};
+
+// Exact outer/inner clip path for a VirtuPet surface under the current skin.
+// Empty path means the active skin uses sharp 90-degree rectangular corners.
+juce::Path buildSurfaceClipPath (juce::Rectangle<int> rect, bool keyMode, float extraInset = 0.0f);
+
+// True when the active skin has transparent cutouts outside the 4 (or TL/BR) corners.
+bool skinHasTransparentCorners (juce::Rectangle<int> rect, bool keyMode) noexcept;
+// True specifically when ALL 4 corners (TL, TR, BL, BR) are transparent cutouts (rounded,
+// symmetric chamfer, or Luna stepped). Asymmetric chamfers (TL/BR only) return false here
+// and true in skinHasTransparentCorners().
+bool skinHasAllFourTransparentCorners (juce::Rectangle<int> rect, bool keyMode) noexcept;
+
+// Exact safe inner content insets so rectangular controls never poke outside rounded/chamfered rims.
+SurfaceInsets computeSafeContentInsets (juce::Rectangle<int> rect, bool keyMode) noexcept;
+
+// Paints a VirtuPet dialog/window/card shell with 100% transparent outer corners (alpha == 0).
+void drawDialogShell (juce::Graphics& g,
+                      juce::Rectangle<int> rect,
+                      juce::Colour fill,
+                      bool recessed = false);
+
+// Clips interior painting (title bar, dividers, cards) inside the dialog shell contour.
+void clipDialogInterior (juce::Graphics& g, juce::Rectangle<int> rect);
+
+// Paints the outer rim stroke over clipped interior contents so title bars never overwrite rounded rims.
+void drawDialogShellRimOverlay (juce::Graphics& g,
+                                juce::Rectangle<int> rect,
+                                juce::Colour fill,
+                                bool recessed = false);
+
+// Paints a dialog title bar adapted for Liquid Glass, Millennium, Luna Desktop, and classic skins.
+void drawDialogTitleBar (juce::Graphics& g,
+                         juce::Rectangle<int> shellBounds,
+                         juce::Rectangle<int> titleBarBounds,
+                         const juce::String& titleText,
+                         float fontHeight);
+
+// Paints a VirtuPet hover pill / speech bubble card with zero square-corner bleed on all 18 skins.
+void drawCardSurface (juce::Graphics& g,
+                      juce::Rectangle<int> rect,
+                      juce::Colour fill,
+                      bool keyMode,
+                      juce::Colour accentEdge,
+                      juce::Colour accentGlint);
+
+} // namespace y2k::petui

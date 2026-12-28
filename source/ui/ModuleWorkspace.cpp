@@ -5702,7 +5702,7 @@ void ModuleWorkspace::layoutFooter()
     const int minColour = juce::jmin (PinkXP::ui (30), avail / 3);
     const int audioSpace = full ? juce::jmin (audioW, avail - minPalette)
                                 : juce::jmin (avail - minColour, PinkXP::ui (plugin ? 114 : (w >= PinkXP::ui (320) ? 174 : 105)));
-    const int colorSpace = juce::jmin (avail - audioSpace, idealPalette);
+    const int colorSpace = juce::jmax (0, juce::jmin (avail - audioSpace, idealPalette));
     auto place = [&tb,h] (juce::Component& c, int width)
     {
         c.setVisible (width > 0);
@@ -5715,8 +5715,12 @@ void ModuleWorkspace::layoutFooter()
     auto audio = tb.removeFromRight (audioSpace);
     gainBtn.setBounds (audio.withSizeKeepingCentre (audio.getWidth(), h));
     gainBtn.setVisible (audio.getWidth() > 0);
-    themeBar.setBounds (tb.removeFromLeft (colorSpace).reduced (0, PinkXP::ui (2)));
+    const auto prevThemeBounds = themeBar.getBounds();
+    const auto nextThemeBounds = tb.removeFromLeft (colorSpace).reduced (0, PinkXP::ui (2));
+    themeBar.setBounds (nextThemeBounds);
     themeBar.setVisible (colorSpace > 0);
+    if (colorSpace > 0 && nextThemeBounds == prevThemeBounds)
+        themeBar.resized();
     if (full) toolbarDividerXs.push_back (tb.getX() + gap / 2);
     tb.removeFromLeft (gap);
     place (layoutPresetBox, presetW);
@@ -8305,14 +8309,20 @@ int ThemeSwatchBar::getPreferredWidth (int barHeight) const
                                     (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (caption, captionFont))
                                         + PinkXP::ui (6));
 
+    const int ellipsisW = juce::jmax (PinkXP::ui (18), PinkXP::ui (3) + PinkXP::ui (14));
+    const bool hiddenBuiltins = (builtinCols * rows) < (int) PinkXP::getAllThemes().size();
     const int userCount = PinkXP::ThemeLibrary::instance().size();
     int userW = 0;
     if (userCount > 0)
     {
         const int shownUsers = juce::jmin (userCount, kMaxVisibleUserSwatches);
         const int userCols = (shownUsers + rows - 1) / rows;
-        const bool needEllipsis = userCount > kMaxVisibleUserSwatches;
-        userW = PinkXP::ui (5) + userCols * dx + (needEllipsis ? PinkXP::ui (18) : 0);
+        const bool needEllipsis = (userCount > kMaxVisibleUserSwatches) || hiddenBuiltins;
+        userW = PinkXP::ui (5) + userCols * dx + (needEllipsis ? ellipsisW : 0);
+    }
+    else if (hiddenBuiltins)
+    {
+        userW = ellipsisW;
     }
 
     return side + PinkXP::ui (4) + nameW + PinkXP::ui (4)
@@ -8362,6 +8372,7 @@ void ThemeSwatchBar::StyleButton::paintButton (juce::Graphics& g, bool hover, bo
 void ThemeSwatchBar::resized()
 {
     hoverHit_ = -2;
+    chip_ = {};
     name_ = {};
     userDivider_ = {};
     overflowRect_ = {};
@@ -8370,44 +8381,80 @@ void ThemeSwatchBar::resized()
     totalUserThemes_ = PinkXP::ThemeLibrary::instance().size();
 
     auto rc = getLocalBounds();
+    if (rc.isEmpty())
+    {
+        style_.setVisible (false);
+        style_.setBounds ({});
+        return;
+    }
+
     const bool wide = getWidth() >= PinkXP::ui (210);
     const bool shortBar = getHeight() < PinkXP::ui (27);
     const int side = juce::jmin (PinkXP::ui (shortBar ? 22 : 24), rc.getHeight(), rc.getWidth());
     chip_ = rc.removeFromLeft (side).withSizeKeepingCentre (side, side);
-    rc.removeFromLeft (PinkXP::ui (4));
-    const bool dual = wide && !shortBar;
-    const int dx = PinkXP::ui (wide ? (dual ? 16 : 13) : 14);
-    const int dy = juce::jmin (PinkXP::ui (dual ? 14 : 17), dual ? getHeight()/2 : getHeight());
+    const int chipGap = juce::jmin (PinkXP::ui (4), rc.getWidth());
+    rc.removeFromLeft (chipGap);
+
+    const bool dual = wide && ! shortBar;
+    const int dx = juce::jmax (1, PinkXP::ui (wide ? (dual ? 16 : 13) : 14));
+    const int dy = juce::jmax (1, juce::jmin (PinkXP::ui (dual ? 14 : 17), dual ? getHeight() / 2 : getHeight()));
     const int rows = dual ? 2 : 1;
-    const int maxCols = dual ? 6 : wide ? 8 : 4;
+    const int maxCols = dual ? 6 : (wide ? 8 : 4);
     const int gap = PinkXP::ui (wide ? 8 : 4);
+
+    const int dividerW = PinkXP::ui (5);
+    const int padEllUser = PinkXP::ui (2);
+    const int padEllNoUser = PinkXP::ui (3);
+    const int minEllW = PinkXP::ui (14);
+    const int ellipsisW = juce::jmax (PinkXP::ui (18), padEllNoUser + minEllW);
+
     const int afterBand = rc.getWidth() - maxCols * dx - gap;
     const bool zh = y2k::i18n::getCurrentLanguageCode().startsWith ("zh");
+    const int maxStyleW = PinkXP::ui (zh ? 136 : 158);
     int styleWidth = 0;
     if (wide)
     {
-        styleWidth = juce::jmin (PinkXP::ui (zh ? 136 : 158), afterBand);
-        if (afterBand - styleWidth < PinkXP::ui (44) && totalUserThemes_ == 0) styleWidth = afterBand;
+        if (totalUserThemes_ > 0)
+        {
+            if (afterBand >= maxStyleW + ellipsisW)
+                styleWidth = maxStyleW;
+            else if (afterBand >= PinkXP::ui (68) + ellipsisW)
+                styleWidth = afterBand - ellipsisW;
+            else
+                styleWidth = juce::jmin (maxStyleW, afterBand);
+        }
+        else
+        {
+            styleWidth = juce::jmin (maxStyleW, afterBand);
+            if (afterBand - styleWidth < PinkXP::ui (44))
+                styleWidth = afterBand;
+        }
     }
     else if (afterBand >= PinkXP::ui (24))
-        styleWidth = afterBand >= PinkXP::ui (78) ? afterBand : PinkXP::ui (26);
-
-    style_.setVisible (styleWidth > 0);
-    if (styleWidth > 0)
     {
-        rc.removeFromRight (styleWidth);
-        rc.removeFromRight (gap);
+        if (totalUserThemes_ > 0 && afterBand >= PinkXP::ui (68) + ellipsisW)
+            styleWidth = juce::jmin (maxStyleW, afterBand - ellipsisW);
+        else
+            styleWidth = afterBand >= PinkXP::ui (78) ? juce::jmin (maxStyleW, afterBand) : PinkXP::ui (26);
     }
 
-    const int availMid = rc.getWidth();
-    const int availableCols = juce::jmin (maxCols, availMid / juce::jmax (1, dx));
-    const int cols = availableCols < 2 ? 0 : availableCols;
-    const auto& themes = PinkXP::getAllThemes();
-    swatchCount_ = juce::jmin (rows * cols, (int) themes.size());
-    const int builtinW = cols * dx;
+    // Reserve style_ and compute the strict right-edge ceiling BEFORE placing any swatches or "...".
+    styleWidth = juce::jlimit (0, juce::jmax (0, rc.getWidth() - gap), styleWidth);
+    if (styleWidth < PinkXP::ui (22))
+        styleWidth = 0;
 
-    const int dividerW = PinkXP::ui (5);
-    const int ellipsisW = PinkXP::ui (18);
+    style_.setVisible (styleWidth > 0);
+    if (styleWidth <= 0)
+        style_.setBounds ({});
+
+    const int maxContentRight = styleWidth > 0 ? (getWidth() - styleWidth - gap) : getWidth();
+    const int availMid = juce::jmax (0, maxContentRight - rc.getX());
+
+    const auto& themes = PinkXP::getAllThemes();
+    const int totalBuiltinThemes = (int) themes.size();
+    const int availableCols = juce::jmin (maxCols, availMid / dx);
+    int cols = availableCols < 2 ? 0 : availableCols;
+
     const int wantUsers = juce::jmin (totalUserThemes_, kMaxVisibleUserSwatches);
     const int wantUserCols = wantUsers > 0 ? (wantUsers + rows - 1) / rows : 0;
     const bool alwaysOverflowUsers = totalUserThemes_ > kMaxVisibleUserSwatches;
@@ -8417,7 +8464,6 @@ void ThemeSwatchBar::resized()
     int userCols = 0;
     bool showEllipsis = false;
 
-    const int extra = juce::jmax (0, availMid - builtinW);
     const auto caption = activePaletteLabel();
     const auto captionFont = PinkXP::SymbolGlyphs::buttonFont (caption, 11.5f, juce::Font::plain);
     const int idealNameW = juce::jlimit (PinkXP::ui (48), PinkXP::ui (zh ? 108 : 136),
@@ -8425,22 +8471,27 @@ void ThemeSwatchBar::resized()
                                              + PinkXP::ui (6));
     const int minNameW = PinkXP::ui (44);
 
-    if (totalUserThemes_ > 0 && cols > 0)
+    if (totalUserThemes_ > 0)
     {
-        const int fullUserW = dividerW + wantUserCols * dx + (alwaysOverflowUsers ? ellipsisW : 0);
-        if (wide && extra >= fullUserW + minNameW + PinkXP::ui (4))
+        const int builtinW0 = cols * dx;
+        const int extra = juce::jmax (0, availMid - builtinW0);
+        const bool needEllWhenFull = alwaysOverflowUsers
+                                  || (juce::jmin (rows * cols, totalBuiltinThemes) < totalBuiltinThemes);
+        const int fullUserW = dividerW + wantUserCols * dx + (needEllWhenFull ? ellipsisW : 0);
+
+        if (cols > 0 && wide && extra >= fullUserW + minNameW + PinkXP::ui (4))
         {
             nameGap = PinkXP::ui (4);
             nameW = juce::jmin (idealNameW, extra - fullUserW - nameGap);
             userCols = wantUserCols;
-            showEllipsis = alwaysOverflowUsers;
+            showEllipsis = needEllWhenFull;
         }
-        else if (extra >= fullUserW)
+        else if (cols > 0 && extra >= fullUserW)
         {
             userCols = wantUserCols;
-            showEllipsis = alwaysOverflowUsers;
+            showEllipsis = needEllWhenFull;
         }
-        else
+        else if (cols > 0)
         {
             int rem = extra;
             if (wide && rem >= minNameW + PinkXP::ui (4) + dividerW + dx + ellipsisW)
@@ -8459,38 +8510,81 @@ void ThemeSwatchBar::resized()
                 userCols = 0;
                 showEllipsis = true;
             }
+            else if (availMid >= ellipsisW)
+            {
+                // Trade built-in swatch columns so "..." remains cleanly visible & clickable
+                // strictly to the left of style_ without ever overlapping it.
+                const int fitCols = juce::jmin (maxCols, (availMid - ellipsisW) / dx);
+                cols = fitCols < 2 ? 0 : fitCols;
+                userCols = 0;
+                showEllipsis = true;
+            }
+            else
+            {
+                cols = 0;
+                userCols = 0;
+                showEllipsis = false;
+            }
         }
-        userSwatchCount_ = juce::jmin (wantUsers, userCols * rows);
-        if (userSwatchCount_ < totalUserThemes_)
+        else if (availMid >= ellipsisW)
+        {
+            userCols = 0;
             showEllipsis = true;
+        }
     }
-    else if (wide && extra >= minNameW + PinkXP::ui (4))
+    else
     {
-        nameGap = PinkXP::ui (4);
-        nameW = juce::jmin (idealNameW, extra - nameGap);
-        if (swatchCount_ < (int) themes.size() && (extra - nameW - nameGap) >= ellipsisW)
+        const int builtinW0 = cols * dx;
+        const int extra = juce::jmax (0, availMid - builtinW0);
+        const bool hiddenBuiltins = juce::jmin (rows * cols, totalBuiltinThemes) < totalBuiltinThemes;
+        if (wide && extra >= minNameW + PinkXP::ui (4))
+        {
+            nameGap = PinkXP::ui (4);
+            if (hiddenBuiltins && extra >= minNameW + nameGap + ellipsisW)
+            {
+                nameW = juce::jmin (idealNameW, extra - nameGap - ellipsisW);
+                showEllipsis = true;
+            }
+            else
+            {
+                nameW = juce::jmin (idealNameW, extra - nameGap);
+                if (hiddenBuiltins && (extra - nameW - nameGap) >= ellipsisW)
+                    showEllipsis = true;
+            }
+        }
+        else if (cols > 0 && hiddenBuiltins && extra >= ellipsisW)
+        {
             showEllipsis = true;
+        }
     }
-    else if (cols > 0 && swatchCount_ < (int) themes.size() && extra >= ellipsisW)
-    {
-        showEllipsis = true;
-    }
+
+    swatchCount_ = juce::jmin (rows * cols, totalBuiltinThemes);
+    userSwatchCount_ = juce::jmin (wantUsers, userCols * rows);
 
     int curX = rc.getX();
     if (nameW > 0)
     {
-        name_ = { curX, rc.getY(), nameW, rc.getHeight() };
-        curX = name_.getRight() + nameGap;
+        const int clampedNameW = juce::jmin (nameW, juce::jmax (0, maxContentRight - curX - nameGap));
+        if (clampedNameW > 0)
+        {
+            name_ = { curX, rc.getY(), clampedNameW, rc.getHeight() };
+            curX = name_.getRight() + nameGap;
+        }
     }
 
-    const int startY = rc.getCentreY() - rows * dy / 2;
+    const int startY = juce::jmax (0, (getHeight() - rows * dy) / 2);
     for (int i = 0; i < swatchCount_; ++i)
         swatches_[(size_t) i] = { curX + (i % cols) * dx, startY + (i / cols) * dy, dx, dy };
-    curX += builtinW;
+    curX += cols * dx;
 
     if (userSwatchCount_ > 0)
     {
-        userDivider_ = { curX + PinkXP::ui (2), startY + PinkXP::ui (2), 1, juce::jmax (4, rows * dy - PinkXP::ui (4)) };
+        const int divPad = PinkXP::ui (2);
+        const int divH = juce::jlimit (1, juce::jmax (1, rows * dy),
+                                       juce::jmax (4, rows * dy - 2 * divPad));
+        const int divY = juce::jlimit (0, juce::jmax (0, getHeight() - divH),
+                                       startY + (rows * dy - divH) / 2);
+        userDivider_ = { curX + PinkXP::ui (2), divY, 1, divH };
         curX += dividerW;
         for (int i = 0; i < userSwatchCount_; ++i)
         {
@@ -8503,17 +8597,26 @@ void ThemeSwatchBar::resized()
 
     if (showEllipsis)
     {
-        const int padEll = userSwatchCount_ > 0 ? PinkXP::ui (2) : PinkXP::ui (3);
-        const int ellW = juce::jmax (PinkXP::ui (14), ellipsisW - padEll);
-        overflowRect_ = { curX + padEll, startY + 1, ellW, juce::jmax (10, rows * dy - 2) };
-        curX = overflowRect_.getRight();
+        const int padEll = userSwatchCount_ > 0 ? padEllUser : padEllNoUser;
+        const int availForEll = maxContentRight - (curX + padEll);
+        const int ellW = juce::jmin (availForEll, juce::jmax (minEllW, ellipsisW - padEll));
+        if (ellW >= PinkXP::ui (10))
+        {
+            const int ellH = juce::jlimit (1, juce::jmax (1, getHeight()),
+                                           juce::jmax (PinkXP::ui (10), rows * dy - 2));
+            const int ellY = juce::jlimit (0, juce::jmax (0, getHeight() - ellH),
+                                           (getHeight() - ellH) / 2);
+            overflowRect_ = { curX + padEll, ellY, ellW, ellH };
+            curX = overflowRect_.getRight();
+        }
     }
 
     if (styleWidth > 0)
     {
         const int styleX = juce::jmin (getWidth() - styleWidth, curX + gap);
+        const int styleH = juce::jmin (side, getHeight());
         style_.setBounds (juce::Rectangle<int> (styleX, 0, styleWidth, getHeight())
-                              .withSizeKeepingCentre (styleWidth, side));
+                              .withSizeKeepingCentre (styleWidth, styleH));
     }
 }
 
@@ -8670,7 +8773,8 @@ void ThemeSwatchBar::paint (juce::Graphics& g)
         const auto dotCol = hot ? PinkXP::readableInkOn (PinkXP::sel) : ink;
         g.setColour (dotCol);
         const int dotSz = juce::jmax (2, PinkXP::ui (2));
-        const int step = juce::jmax (4, dotSz + 2);
+        const int maxStep = juce::jmax (dotSz + 1, (overflowRect_.getWidth() - dotSz - 4) / 2);
+        const int step = juce::jmin (juce::jmax (4, dotSz + 2), maxStep);
         const int cy = overflowRect_.getCentreY() - dotSz / 2;
         const int cx = overflowRect_.getCentreX() - dotSz / 2;
         g.fillRect (cx - step, cy, dotSz, dotSz);

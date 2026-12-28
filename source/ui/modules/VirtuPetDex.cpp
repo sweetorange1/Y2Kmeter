@@ -1,9 +1,14 @@
 #include "source/ui/modules/VirtuPetDex.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/ui/LiquidGlass.h"
+#include "source/ui/Millennium.h"
+#include "source/ui/ModuleGeometry.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PixelDesktop.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/SingleMonitorPopupGuard.h"
+#include "source/ui/SkinCraft.h"
 
 #include <cmath>
 #include <vector>
@@ -529,7 +534,7 @@ public:
                            : activeRole),
           callbacks_ (std::move (cbs))
     {
-        setOpaque (true);
+        setOpaque (false);
         entries_ = DexStore::getInstance().getAllEntries();
         selectedIdx_ = 0;
         for (int i = 0; i < (int) entries_.size(); ++i)
@@ -574,168 +579,187 @@ public:
 
     void resized() override
     {
-        const auto titleBar = getLocalBounds().withHeight (28).reduced (2, 2);
-        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBar));
+        const auto b = getLocalBounds();
+        const auto safe = y2k::petui::computeSafeContentInsets (b, false);
+        const auto titleBar = b.withHeight (28).reduced (2, 2);
+        const int closeRightMargin = juce::jmax (4, safe.right - 2);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (
+            titleBar, PinkXP::kDefaultTitleBarCloseSizePx, closeRightMargin));
     }
 
     void paint (juce::Graphics& g) override
     {
         const auto b = getLocalBounds();
-        PinkXP::drawRaised (g, b, PinkXP::face);
+        y2k::petui::drawDialogShell (g, b, PinkXP::face, false);
 
-        // 标题栏（全 ASCII 占位符键，经 PinkXP::getFont 自动匹配 CJK 像素字，零乱码）
-        const auto titleBar = b.withHeight (28).reduced (2, 2);
-        const int unlockedCount = DexStore::getInstance().getUnlockedCount();
-        const auto titleText = y2k::trf ("VirtuPet Pixel Dex - {0}/{1}",
-                                         juce::String (unlockedCount),
-                                         juce::String (kTotalSpeciesCount));
-        PinkXP::drawPinkTitleBar (g, titleBar, titleText, 10.5f);
-        g.setColour (PinkXP::titleBarDividerColour());
-        g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
-
-        // 4x5 精灵图鉴网格
-        const auto gridArea = getGridArea();
-        PinkXP::drawSunken (g, gridArea, PinkXP::content);
-
-        constexpr int kCols = 5;
-        constexpr int kRows = 4;
-        const auto inner = gridArea.reduced (6);
-        const int cellW = inner.getWidth() / kCols;
-        const int cellH = inner.getHeight() / kRows;
-
-        const auto badgeFont = PinkXP::getFont (7.0f, juce::Font::bold);
-        const auto nameFont  = PinkXP::getFont (8.0f, juce::Font::plain);
-        const auto nameBold  = PinkXP::getFont (8.0f, juce::Font::bold);
-
-        for (int idx = 0; idx < (int) entries_.size() && idx < kCols * kRows; ++idx)
         {
-            const int col = idx % kCols;
-            const int row = idx / kCols;
-            const auto cell = juce::Rectangle<int> (inner.getX() + col * cellW,
-                                                    inner.getY() + row * cellH,
-                                                    cellW,
-                                                    cellH).reduced (3);
-            const auto& e = entries_[(size_t) idx];
-            const bool isSelected = (idx == selectedIdx_);
-            const bool isActive   = (e.roleName == activeRole_);
+            juce::Graphics::ScopedSaveState interiorState (g);
+            y2k::petui::clipDialogInterior (g, b);
 
-            const auto bg = isSelected ? PinkXP::sel.withAlpha (0.20f)
-                                       : (e.unlocked ? PinkXP::face : PinkXP::shdw.withAlpha (0.16f));
-            g.setColour (bg);
-            g.fillRect (cell);
+            // 标题栏（全 ASCII 占位符键，经 PinkXP::getFont 自动匹配 CJK 像素字，零乱码）
+            const auto titleBar = b.withHeight (28).reduced (2, 2);
+            const int unlockedCount = DexStore::getInstance().getUnlockedCount();
+            const auto titleText = y2k::trf ("VirtuPet Pixel Dex - {0}/{1}",
+                                             juce::String (unlockedCount),
+                                             juce::String (kTotalSpeciesCount));
+            y2k::petui::drawDialogTitleBar (g, b, titleBar, titleText, 10.5f);
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
 
-            g.setColour (isSelected ? PinkXP::sel : (isActive ? PinkXP::pink500 : PinkXP::shdw));
-            g.drawRect (cell, isSelected ? 2 : 1);
+            // 4x5 精灵图鉴网格
+            const auto gridArea = getGridArea();
+            y2k::petui::drawDialogShell (g, gridArea, PinkXP::content, true);
 
-            // 统一 2x 整数像素比例绘制全部 20 种精灵（保证每颗原图像素格完全等大、高矮胖瘦严格还原拓麻歌子原比例！）
-            const auto spriteBox = cell.withTrimmedTop (15).withTrimmedBottom (18).reduced (4, 2);
-            const auto& srcMap = e.unlocked ? thumbnails_ : silhouettes_;
-            if (auto it = srcMap.find (e.roleName); it != srcMap.end() && it->second.isValid())
             {
-                const auto& img = it->second;
-                constexpr int kUniformDexScale = 2;
-                const int fitScale = juce::jmax (1, juce::jmin (spriteBox.getWidth()  / juce::jmax (1, img.getWidth()),
-                                                                spriteBox.getHeight() / juce::jmax (1, img.getHeight())));
-                const int mult  = juce::jmin (kUniformDexScale, fitScale);
-                const int drawW = img.getWidth()  * mult;
-                const int drawH = img.getHeight() * mult;
-                const int drawX = spriteBox.getCentreX() - drawW / 2;
-                const int drawY = spriteBox.getBottom()  - drawH;
-                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-                g.drawImage (img, drawX, drawY, drawW, drawH, 0, 0, img.getWidth(), img.getHeight());
+                juce::Graphics::ScopedSaveState gridClip (g);
+                y2k::petui::clipDialogInterior (g, gridArea);
+
+                constexpr int kCols = 5;
+                constexpr int kRows = 4;
+                const auto inner = gridArea.reduced (6);
+                const int cellW = inner.getWidth() / kCols;
+                const int cellH = inner.getHeight() / kRows;
+
+                const auto badgeFont = PinkXP::getFont (7.0f, juce::Font::bold);
+                const auto nameFont  = PinkXP::getFont (8.0f, juce::Font::plain);
+                const auto nameBold  = PinkXP::getFont (8.0f, juce::Font::bold);
+
+                for (int idx = 0; idx < (int) entries_.size() && idx < kCols * kRows; ++idx)
+                {
+                    const int col = idx % kCols;
+                    const int row = idx / kCols;
+                    const auto cell = juce::Rectangle<int> (inner.getX() + col * cellW,
+                                                            inner.getY() + row * cellH,
+                                                            cellW,
+                                                            cellH).reduced (3);
+                    const auto& e = entries_[(size_t) idx];
+                    const bool isSelected = (idx == selectedIdx_);
+                    const bool isActive   = (e.roleName == activeRole_);
+
+                    const auto bg = isSelected ? PinkXP::sel.withAlpha (0.20f)
+                                               : (e.unlocked ? PinkXP::face : PinkXP::shdw.withAlpha (0.16f));
+                    g.setColour (bg);
+                    g.fillRect (cell);
+
+                    g.setColour (isSelected ? PinkXP::sel : (isActive ? PinkXP::pink500 : PinkXP::shdw));
+                    g.drawRect (cell, isSelected ? 2 : 1);
+
+                    // 统一 2x 整数像素比例绘制全部 20 种精灵（保证每颗原图像素格完全等大、高矮胖瘦严格还原拓麻歌子原比例！）
+                    const auto spriteBox = cell.withTrimmedTop (15).withTrimmedBottom (18).reduced (4, 2);
+                    const auto& srcMap = e.unlocked ? thumbnails_ : silhouettes_;
+                    if (auto it = srcMap.find (e.roleName); it != srcMap.end() && it->second.isValid())
+                    {
+                        const auto& img = it->second;
+                        constexpr int kUniformDexScale = 2;
+                        const int fitScale = juce::jmax (1, juce::jmin (spriteBox.getWidth()  / juce::jmax (1, img.getWidth()),
+                                                                        spriteBox.getHeight() / juce::jmax (1, img.getHeight())));
+                        const int mult  = juce::jmin (kUniformDexScale, fitScale);
+                        const int drawW = img.getWidth()  * mult;
+                        const int drawH = img.getHeight() * mult;
+                        const int drawX = spriteBox.getCentreX() - drawW / 2;
+                        const int drawY = spriteBox.getBottom()  - drawH;
+                        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                        g.drawImage (img, drawX, drawY, drawW, drawH, 0, 0, img.getWidth(), img.getHeight());
+                    }
+
+                    // 顶部小徽章：当前在岗（值班）或最高等级（Lv.X）
+                    if (isActive)
+                    {
+                        const auto badge = juce::Rectangle<int> (cell.getX() + 3, cell.getY() + 3, 34, 14);
+                        g.setColour (PinkXP::pink500);
+                        g.fillRect (badge);
+                        g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+                                         ? PinkXP::readableInkOn (PinkXP::pink500) : juce::Colours::white);
+                        PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("NOW"), badge, juce::Justification::centred, badgeFont);
+                    }
+                    else if (e.unlocked)
+                    {
+                        const auto lvBadge = juce::Rectangle<int> (cell.getRight() - 34, cell.getY() + 3, 31, 14);
+                        g.setColour (PinkXP::sel);
+                        g.fillRect (lvBadge);
+                        g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
+                                         ? PinkXP::readableInkOn (PinkXP::sel) : juce::Colours::white);
+                        PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (e.maxIntimacyLevel),
+                                                        lvBadge, juce::Justification::centred, badgeFont);
+                    }
+
+                    // 精灵名称
+                    const auto nameArea = juce::Rectangle<int> (cell.getX() + 2, cell.getBottom() - 18, cell.getWidth() - 4, 16);
+                    g.setColour (e.unlocked ? PinkXP::ink : PinkXP::ink.withAlpha (0.50f));
+                    const auto shownName = e.unlocked ? y2k::tr (e.roleName) : juce::String ("???");
+                    PinkXP::SymbolGlyphs::drawText (g, shownName, nameArea, juce::Justification::centred,
+                                                    isSelected ? nameBold : nameFont);
+                }
             }
 
-            // 顶部小徽章：当前在岗（值班）或最高等级（Lv.X）
-            if (isActive)
-            {
-                const auto badge = juce::Rectangle<int> (cell.getX() + 3, cell.getY() + 3, 34, 14);
-                g.setColour (PinkXP::pink500);
-                g.fillRect (badge);
-                g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
-                                 ? PinkXP::readableInkOn (PinkXP::pink500) : juce::Colours::white);
-                PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("NOW"), badge, juce::Justification::centred, badgeFont);
-            }
-            else if (e.unlocked)
-            {
-                const auto lvBadge = juce::Rectangle<int> (cell.getRight() - 34, cell.getY() + 3, 31, 14);
-                g.setColour (PinkXP::sel);
-                g.fillRect (lvBadge);
-                g.setColour (PinkXP::isMillenniumSkin (PinkXP::getCurrentSkin())
-                                 ? PinkXP::readableInkOn (PinkXP::sel) : juce::Colours::white);
-                PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (e.maxIntimacyLevel),
-                                                lvBadge, juce::Justification::centred, badgeFont);
-            }
+            // 底部全宽详情栏（纯净展示：左侧档案与角色短评，右侧最爱零食 2x 像素图标）
+            const auto footer = b.withTop (b.getBottom() - 90).reduced (10, 6);
+            y2k::petui::drawDialogShell (g, footer, PinkXP::content, true);
 
-            // 精灵名称
-            const auto nameArea = juce::Rectangle<int> (cell.getX() + 2, cell.getBottom() - 18, cell.getWidth() - 4, 16);
-            g.setColour (e.unlocked ? PinkXP::ink : PinkXP::ink.withAlpha (0.50f));
-            const auto shownName = e.unlocked ? y2k::tr (e.roleName) : juce::String ("???");
-            PinkXP::SymbolGlyphs::drawText (g, shownName, nameArea, juce::Justification::centred,
-                                            isSelected ? nameBold : nameFont);
+            if (selectedIdx_ >= 0 && selectedIdx_ < (int) entries_.size())
+            {
+                juce::Graphics::ScopedSaveState footerClip (g);
+                y2k::petui::clipDialogInterior (g, footer);
+
+                const auto& sel = entries_[(size_t) selectedIdx_];
+                auto tx = footer.reduced (10, 5);
+                const auto titleFont = PinkXP::getFont (9.5f, juce::Font::bold);
+                const auto bodyFont  = PinkXP::getFont (8.3f, juce::Font::plain);
+                const auto smallFont = PinkXP::getFont (7.6f, juce::Font::bold);
+
+                if (! sel.unlocked)
+                {
+                    g.setColour (PinkXP::ink);
+                    PinkXP::SymbolGlyphs::drawText (g, "??? - " + y2k::tr ("Undiscovered Species"),
+                                                    tx.removeFromTop (21), juce::Justification::centredLeft, titleFont);
+                    g.setColour (PinkXP::ink.withAlpha (0.78f));
+                    PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Each newly hatched egg discovers a random species - all unlocked pets stay in your Dex forever!"),
+                                                    tx, juce::Justification::centredLeft, bodyFont);
+                }
+                else
+                {
+                    // 右侧「最爱零食 2x 像素图」展示卡片
+                    const auto snackPanel = tx.removeFromRight (126).reduced (2, 1);
+                    tx.removeFromRight (8);
+                    y2k::petui::drawDialogShell (g, snackPanel, PinkXP::face, false);
+                    const int favIdx = computeFavoriteSnackIndex (sel.roleName);
+                    auto spInner = snackPanel.reduced (4, 3);
+                    g.setColour (PinkXP::pink500);
+                    PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("FAVORITE (2x)"),
+                                                    spInner.removeFromTop (13), juce::Justification::centred, smallFont);
+                    const auto iconBox = spInner.removeFromTop (28);
+                    drawDexPixelSnack (g, favIdx, iconBox.getCentreX() - 12, iconBox.getCentreY() - 12, 2);
+                    g.setColour (PinkXP::ink);
+                    PinkXP::SymbolGlyphs::drawText (g, formatSnackNameByIndex (favIdx),
+                                                    spInner, juce::Justification::centred, smallFont);
+
+                    const auto compHrs  = juce::String (sel.companionSeconds / 3600.0, 1);
+                    const auto musicHrs = juce::String (sel.musicCompanionSeconds / 3600.0, 1);
+                    const auto persona  = callbacks_.formatTastePersona
+                                              ? callbacks_.formatTastePersona (sel.tastePersona)
+                                              : juce::String {};
+                    const auto headerLine = y2k::tr (sel.roleName) + "   Lv." + juce::String (sel.maxIntimacyLevel)
+                                            + (persona.isNotEmpty() ? ("   [" + persona + "]") : "");
+                    g.setColour (PinkXP::ink);
+                    PinkXP::SymbolGlyphs::drawText (g, headerLine, tx.removeFromTop (20),
+                                                    juce::Justification::centredLeft, titleFont);
+
+                    g.setColour (PinkXP::ink.withAlpha (0.86f));
+                    const auto statsLine = y2k::trf ("Companion: {0}h  |  Music: {1}h", compHrs, musicHrs)
+                                           + (sel.favoriteTrackTitle.isNotEmpty()
+                                                  ? ("   |   " + y2k::trf ("Favorite Track: {0}", sel.favoriteTrackTitle))
+                                                  : juce::String {});
+                    PinkXP::SymbolGlyphs::drawText (g, statsLine, tx.removeFromTop (18),
+                                                    juce::Justification::centredLeft, bodyFont);
+
+                    g.setColour (PinkXP::sel);
+                    PinkXP::SymbolGlyphs::drawText (g, getSpeciesDexBio (sel.roleName),
+                                                    tx, juce::Justification::centredLeft, bodyFont);
+                }
+            }
         }
 
-        // 底部全宽详情栏（纯净展示：左侧档案与角色短评，右侧最爱零食 2x 像素图标）
-        const auto footer = b.withTop (b.getBottom() - 90).reduced (10, 6);
-        PinkXP::drawSunken (g, footer, PinkXP::content);
-
-        if (selectedIdx_ >= 0 && selectedIdx_ < (int) entries_.size())
-        {
-            const auto& sel = entries_[(size_t) selectedIdx_];
-            auto tx = footer.reduced (10, 5);
-            const auto titleFont = PinkXP::getFont (9.5f, juce::Font::bold);
-            const auto bodyFont  = PinkXP::getFont (8.3f, juce::Font::plain);
-            const auto smallFont = PinkXP::getFont (7.6f, juce::Font::bold);
-
-            if (! sel.unlocked)
-            {
-                g.setColour (PinkXP::ink);
-                PinkXP::SymbolGlyphs::drawText (g, "??? - " + y2k::tr ("Undiscovered Species"),
-                                                tx.removeFromTop (21), juce::Justification::centredLeft, titleFont);
-                g.setColour (PinkXP::ink.withAlpha (0.78f));
-                PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Each newly hatched egg discovers a random species - all unlocked pets stay in your Dex forever!"),
-                                                tx, juce::Justification::centredLeft, bodyFont);
-            }
-            else
-            {
-                // 右侧「最爱零食 2x 像素图」展示卡片
-                const auto snackPanel = tx.removeFromRight (126).reduced (2, 1);
-                tx.removeFromRight (8);
-                PinkXP::drawRaised (g, snackPanel, PinkXP::face);
-                const int favIdx = computeFavoriteSnackIndex (sel.roleName);
-                auto spInner = snackPanel.reduced (4, 3);
-                g.setColour (PinkXP::pink500);
-                PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("FAVORITE (2x)"),
-                                                spInner.removeFromTop (13), juce::Justification::centred, smallFont);
-                const auto iconBox = spInner.removeFromTop (28);
-                drawDexPixelSnack (g, favIdx, iconBox.getCentreX() - 12, iconBox.getCentreY() - 12, 2);
-                g.setColour (PinkXP::ink);
-                PinkXP::SymbolGlyphs::drawText (g, formatSnackNameByIndex (favIdx),
-                                                spInner, juce::Justification::centred, smallFont);
-
-                const auto compHrs  = juce::String (sel.companionSeconds / 3600.0, 1);
-                const auto musicHrs = juce::String (sel.musicCompanionSeconds / 3600.0, 1);
-                const auto persona  = callbacks_.formatTastePersona
-                                          ? callbacks_.formatTastePersona (sel.tastePersona)
-                                          : juce::String {};
-                const auto headerLine = y2k::tr (sel.roleName) + "   Lv." + juce::String (sel.maxIntimacyLevel)
-                                        + (persona.isNotEmpty() ? ("   [" + persona + "]") : "");
-                g.setColour (PinkXP::ink);
-                PinkXP::SymbolGlyphs::drawText (g, headerLine, tx.removeFromTop (20),
-                                                juce::Justification::centredLeft, titleFont);
-
-                g.setColour (PinkXP::ink.withAlpha (0.86f));
-                const auto statsLine = y2k::trf ("Companion: {0}h  |  Music: {1}h", compHrs, musicHrs)
-                                       + (sel.favoriteTrackTitle.isNotEmpty()
-                                              ? ("   |   " + y2k::trf ("Favorite Track: {0}", sel.favoriteTrackTitle))
-                                              : juce::String {});
-                PinkXP::SymbolGlyphs::drawText (g, statsLine, tx.removeFromTop (18),
-                                                juce::Justification::centredLeft, bodyFont);
-
-                g.setColour (PinkXP::sel);
-                PinkXP::SymbolGlyphs::drawText (g, getSpeciesDexBio (sel.roleName),
-                                                tx, juce::Justification::centredLeft, bodyFont);
-            }
-        }
+        y2k::petui::drawDialogShellRimOverlay (g, b, PinkXP::face, false);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -807,7 +831,7 @@ public:
     PixelDexWindow (const juce::String& activeRole, DexWindowCallbacks cbs,
                     const juce::Component& source, juce::Rectangle<int> anchorScreenRect)
         : juce::DocumentWindow (y2k::tr ("VirtuPet Pixel Dex"),
-                                PinkXP::face,
+                                juce::Colours::transparentBlack,
                                 0,
                                 false /*addToDesktop*/),
           onClose_ (cbs.onCloseRequested)
@@ -816,6 +840,7 @@ public:
         setTitleBarHeight (0);
         setResizable (false, false);
         setDropShadowEnabled (false);
+        setOpaque (false);
         setAlwaysOnTop (true);
         setLookAndFeel (&getPinkXPLookAndFeel());
 
@@ -830,7 +855,10 @@ public:
        #endif
         themeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
         {
-            setBackgroundColour (PinkXP::face);
+            setBackgroundColour (juce::Colours::transparentBlack);
+            setOpaque (false);
+            if (auto* c = getContentComponent())
+                c->resized();
             sendLookAndFeelChange();
             repaint();
         });
@@ -852,6 +880,8 @@ public:
         setLookAndFeel (nullptr);
     }
 
+    void paint (juce::Graphics&) override {}
+
     void closeButtonPressed() override
     {
         if (onClose_)
@@ -870,7 +900,7 @@ public:
     PetProfileContent (PetProfileSnapshot snap, PetProfileCallbacks cbs)
         : snap_ (std::move (snap)), callbacks_ (std::move (cbs))
     {
-        setOpaque (true);
+        setOpaque (false);
         if (snap_.portrait.isValid())
         {
             const auto crop = findOpaqueCropBounds (snap_.portrait);
@@ -905,131 +935,152 @@ public:
 
     void resized() override
     {
-        const auto titleBar = getLocalBounds().withHeight (28).reduced (2, 2);
-        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBar));
-        dexBtn_.setBounds (12, getHeight() - 32, getWidth() - 24, 22);
+        const auto b = getLocalBounds();
+        const auto safe = y2k::petui::computeSafeContentInsets (b, false);
+        const auto titleBar = b.withHeight (28).reduced (2, 2);
+        const int closeRightMargin = juce::jmax (4, safe.right - 2);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (
+            titleBar, PinkXP::kDefaultTitleBarCloseSizePx, closeRightMargin));
+        const int btnMarginX = juce::jmax (12, safe.left + 2);
+        dexBtn_.setBounds (btnMarginX, getHeight() - 32, juce::jmax (24, getWidth() - btnMarginX * 2), 22);
     }
 
     void paint (juce::Graphics& g) override
     {
         const auto b = getLocalBounds();
-        PinkXP::drawRaised (g, b, PinkXP::face);
+        y2k::petui::drawDialogShell (g, b, PinkXP::face, false);
 
-        const auto titleBar = b.withHeight (28).reduced (2, 2);
-        PinkXP::drawPinkTitleBar (g, titleBar, y2k::tr ("VirtuPet Profile"), 10.0f);
-        g.setColour (PinkXP::titleBarDividerColour());
-        g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
-
-        auto body = b.withTrimmedTop (34).withTrimmedBottom (40).reduced (10, 0);
-
-        // 左侧 2x 像素立绘卡片
-        auto leftCol = body.removeFromLeft (104);
-        body.removeFromLeft (8);
-        PinkXP::drawSunken (g, leftCol, PinkXP::content);
-
-        const auto titleFont = PinkXP::getFont (9.2f, juce::Font::bold);
-        const auto bodyFont  = PinkXP::getFont (8.2f, juce::Font::plain);
-        const auto smallFont = PinkXP::getFont (7.6f, juce::Font::bold);
-
-        auto spriteBox = leftCol.reduced (6).withTrimmedBottom (34);
-        if (trimmedPortrait_.isValid())
         {
-            const int mult = juce::jmin (2, juce::jmax (1, juce::jmin (spriteBox.getWidth()  / juce::jmax (1, trimmedPortrait_.getWidth()),
-                                                                       spriteBox.getHeight() / juce::jmax (1, trimmedPortrait_.getHeight()))));
-            const int dw = trimmedPortrait_.getWidth()  * mult;
-            const int dh = trimmedPortrait_.getHeight() * mult;
-            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-            g.drawImage (trimmedPortrait_,
-                         spriteBox.getCentreX() - dw / 2,
-                         spriteBox.getBottom() - dh,
-                         dw, dh,
-                         0, 0, trimmedPortrait_.getWidth(), trimmedPortrait_.getHeight());
+            juce::Graphics::ScopedSaveState interiorState (g);
+            y2k::petui::clipDialogInterior (g, b);
+
+            const auto titleBar = b.withHeight (28).reduced (2, 2);
+            y2k::petui::drawDialogTitleBar (g, b, titleBar, y2k::tr ("VirtuPet Profile"), 10.0f);
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
+
+            auto body = b.withTrimmedTop (34).withTrimmedBottom (40).reduced (10, 0);
+
+            // 左侧 2x 像素立绘卡片
+            auto leftCol = body.removeFromLeft (104);
+            body.removeFromLeft (8);
+            y2k::petui::drawDialogShell (g, leftCol, PinkXP::content, true);
+
+            const auto titleFont = PinkXP::getFont (9.2f, juce::Font::bold);
+            const auto bodyFont  = PinkXP::getFont (8.2f, juce::Font::plain);
+            const auto smallFont = PinkXP::getFont (7.6f, juce::Font::bold);
+
+            {
+                juce::Graphics::ScopedSaveState leftClip (g);
+                y2k::petui::clipDialogInterior (g, leftCol);
+                auto spriteBox = leftCol.reduced (6).withTrimmedBottom (34);
+                if (trimmedPortrait_.isValid())
+                {
+                    const int mult = juce::jmin (2, juce::jmax (1, juce::jmin (spriteBox.getWidth()  / juce::jmax (1, trimmedPortrait_.getWidth()),
+                                                                               spriteBox.getHeight() / juce::jmax (1, trimmedPortrait_.getHeight()))));
+                    const int dw = trimmedPortrait_.getWidth()  * mult;
+                    const int dh = trimmedPortrait_.getHeight() * mult;
+                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                    g.drawImage (trimmedPortrait_,
+                                 spriteBox.getCentreX() - dw / 2,
+                                 spriteBox.getBottom() - dh,
+                                 dw, dh,
+                                 0, 0, trimmedPortrait_.getWidth(), trimmedPortrait_.getHeight());
+                }
+                auto nameBox = leftCol.reduced (4).removeFromBottom (34);
+                g.setColour (PinkXP::ink);
+                const auto dispName = snap_.isEgg ? y2k::tr ("Mystery Egg")
+                                                  : (snap_.roleName.isNotEmpty() ? y2k::tr (snap_.roleName) : y2k::tr ("VirtuPet"));
+                PinkXP::SymbolGlyphs::drawText (g, dispName, nameBox.removeFromTop (16), juce::Justification::centred, titleFont);
+                g.setColour (PinkXP::pink500);
+                PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (snap_.intimacyLevel) + " " + snap_.tierTitle,
+                                                nameBox, juce::Justification::centred, smallFont);
+            }
+
+            // 右侧数据档案面板
+            y2k::petui::drawDialogShell (g, body, PinkXP::content, true);
+            {
+                juce::Graphics::ScopedSaveState bodyClip (g);
+                y2k::petui::clipDialogInterior (g, body);
+                auto tx = body.reduced (8, 6);
+
+                // 好感度硬边像素经验条
+                const bool isMax = (snap_.intimacyLevel >= 9);
+                const int span = juce::jmax (1, snap_.nextLevelPoints - snap_.levelFloorPoints);
+                const float ratio = isMax ? 1.0f
+                                          : juce::jlimit (0.0f, 1.0f, (float) (snap_.intimacyPoints - snap_.levelFloorPoints) / (float) span);
+                const auto xpLabel = isMax
+                                         ? y2k::trf ("Bond: Lv.9 MAX ({0} pts)", juce::String (snap_.intimacyPoints))
+                                         : y2k::trf ("Bond XP: {0}/{1} pts",
+                                                     juce::String (snap_.intimacyPoints),
+                                                     juce::String (snap_.nextLevelPoints));
+                g.setColour (PinkXP::ink);
+                PinkXP::SymbolGlyphs::drawText (g, xpLabel, tx.removeFromTop (15), juce::Justification::centredLeft, smallFont);
+                const auto barRc = tx.removeFromTop (10);
+                tx.removeFromTop (6);
+                g.setColour (PinkXP::face);
+                g.fillRect (barRc);
+                const int fillW = (int) std::round ((float) juce::jmax (0, barRc.getWidth() - 2) * ratio);
+                if (fillW > 0)
+                {
+                    g.setColour (isMax ? juce::Colour (0xffffb830) : PinkXP::pink500);
+                    g.fillRect (barRc.getX() + 1, barRc.getY() + 1, fillW, juce::jmax (2, barRc.getHeight() - 2));
+                }
+                g.setColour (PinkXP::ink);
+                g.drawRect (barRc, 1);
+
+                // 今日互动上限进度
+                g.setColour (PinkXP::ink.withAlpha (0.88f));
+                PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Today: Pat {0}/{1} | Feed {2}/{3} | Catch {4}/{5}",
+                                                             juce::String (snap_.dailyPatEarned),
+                                                             juce::String (snap_.dailyPatCap),
+                                                             juce::String (snap_.dailyFeedEarned),
+                                                             juce::String (snap_.dailyFeedCap),
+                                                             juce::String (snap_.dailyCatchEarned),
+                                                             juce::String (snap_.dailyCatchCap)),
+                                                tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
+
+                // 陪伴与听歌时长
+                const auto compHrs  = juce::String (snap_.companionSeconds / 3600.0, 1);
+                const auto musicHrs = juce::String (snap_.musicCompanionSeconds / 3600.0, 1);
+                PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Companion: {0}h  |  Music: {1}h", compHrs, musicHrs),
+                                                tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
+
+                // 听歌口味人设
+                if (snap_.tastePersonaTitle.isNotEmpty())
+                {
+                    g.setColour (PinkXP::sel);
+                    PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Music Taste: {0}", snap_.tastePersonaTitle),
+                                                    tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
+                }
+
+                tx.removeFromTop (4);
+                // 最爱零食（2x 像素图标 + 名称）
+                auto favRow = tx.removeFromTop (28);
+                y2k::petui::drawDialogShell (g, favRow, PinkXP::face, false);
+                const auto favSafe = y2k::petui::computeSafeContentInsets (favRow, false);
+                auto favIn = favRow.reduced (juce::jmax (4, favSafe.left), 2);
+                drawDexPixelSnack (g, snap_.favoriteSnackIndex, favIn.getX() + 2, favIn.getCentreY() - 12, 2);
+                favIn.removeFromLeft (30);
+                g.setColour (PinkXP::ink);
+                PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Favorite: {0} (2x)", snap_.favoriteSnackName),
+                                                favIn, juce::Justification::centredLeft, smallFont);
+
+                if (tx.getHeight() >= 16)
+                {
+                    tx.removeFromTop (4);
+                    g.setColour (PinkXP::ink.withAlpha (0.76f));
+                    const auto bottomLine = snap_.isEgg
+                                                ? y2k::tr ("Play music or any audio to hatch this egg!")
+                                                : (snap_.favoriteTrackTitle.isNotEmpty()
+                                                       ? y2k::trf ("Favorite Track: {0}", snap_.favoriteTrackTitle)
+                                                       : getSpeciesDexBio (snap_.roleName));
+                    PinkXP::SymbolGlyphs::drawText (g, bottomLine, tx, juce::Justification::centredLeft, bodyFont);
+                }
+            }
         }
-        auto nameBox = leftCol.reduced (4).removeFromBottom (34);
-        g.setColour (PinkXP::ink);
-        const auto dispName = snap_.isEgg ? y2k::tr ("Mystery Egg")
-                                          : (snap_.roleName.isNotEmpty() ? y2k::tr (snap_.roleName) : y2k::tr ("VirtuPet"));
-        PinkXP::SymbolGlyphs::drawText (g, dispName, nameBox.removeFromTop (16), juce::Justification::centred, titleFont);
-        g.setColour (PinkXP::pink500);
-        PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (snap_.intimacyLevel) + " " + snap_.tierTitle,
-                                        nameBox, juce::Justification::centred, smallFont);
 
-        // 右侧数据档案面板
-        PinkXP::drawSunken (g, body, PinkXP::content);
-        auto tx = body.reduced (8, 6);
-
-        // 好感度硬边像素经验条
-        const bool isMax = (snap_.intimacyLevel >= 9);
-        const int span = juce::jmax (1, snap_.nextLevelPoints - snap_.levelFloorPoints);
-        const float ratio = isMax ? 1.0f
-                                  : juce::jlimit (0.0f, 1.0f, (float) (snap_.intimacyPoints - snap_.levelFloorPoints) / (float) span);
-        const auto xpLabel = isMax
-                                 ? y2k::trf ("Bond: Lv.9 MAX ({0} pts)", juce::String (snap_.intimacyPoints))
-                                 : y2k::trf ("Bond XP: {0}/{1} pts",
-                                             juce::String (snap_.intimacyPoints),
-                                             juce::String (snap_.nextLevelPoints));
-        g.setColour (PinkXP::ink);
-        PinkXP::SymbolGlyphs::drawText (g, xpLabel, tx.removeFromTop (15), juce::Justification::centredLeft, smallFont);
-        const auto barRc = tx.removeFromTop (10);
-        tx.removeFromTop (6);
-        g.setColour (PinkXP::face);
-        g.fillRect (barRc);
-        const int fillW = (int) std::round ((float) juce::jmax (0, barRc.getWidth() - 2) * ratio);
-        if (fillW > 0)
-        {
-            g.setColour (isMax ? juce::Colour (0xffffb830) : PinkXP::pink500);
-            g.fillRect (barRc.getX() + 1, barRc.getY() + 1, fillW, juce::jmax (2, barRc.getHeight() - 2));
-        }
-        g.setColour (PinkXP::ink);
-        g.drawRect (barRc, 1);
-
-        // 今日互动上限进度
-        g.setColour (PinkXP::ink.withAlpha (0.88f));
-        PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Today: Pat {0}/{1} | Feed {2}/{3} | Catch {4}/{5}",
-                                                     juce::String (snap_.dailyPatEarned),
-                                                     juce::String (snap_.dailyPatCap),
-                                                     juce::String (snap_.dailyFeedEarned),
-                                                     juce::String (snap_.dailyFeedCap),
-                                                     juce::String (snap_.dailyCatchEarned),
-                                                     juce::String (snap_.dailyCatchCap)),
-                                        tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
-
-        // 陪伴与听歌时长
-        const auto compHrs  = juce::String (snap_.companionSeconds / 3600.0, 1);
-        const auto musicHrs = juce::String (snap_.musicCompanionSeconds / 3600.0, 1);
-        PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Companion: {0}h  |  Music: {1}h", compHrs, musicHrs),
-                                        tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
-
-        // 听歌口味人设
-        if (snap_.tastePersonaTitle.isNotEmpty())
-        {
-            g.setColour (PinkXP::sel);
-            PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Music Taste: {0}", snap_.tastePersonaTitle),
-                                            tx.removeFromTop (18), juce::Justification::centredLeft, bodyFont);
-        }
-
-        tx.removeFromTop (4);
-        // 最爱零食（2x 像素图标 + 名称）
-        auto favRow = tx.removeFromTop (28);
-        PinkXP::drawRaised (g, favRow, PinkXP::face);
-        auto favIn = favRow.reduced (4, 2);
-        drawDexPixelSnack (g, snap_.favoriteSnackIndex, favIn.getX() + 2, favIn.getCentreY() - 12, 2);
-        favIn.removeFromLeft (30);
-        g.setColour (PinkXP::ink);
-        PinkXP::SymbolGlyphs::drawText (g, y2k::trf ("Favorite: {0} (2x)", snap_.favoriteSnackName),
-                                        favIn, juce::Justification::centredLeft, smallFont);
-
-        if (tx.getHeight() >= 16)
-        {
-            tx.removeFromTop (4);
-            g.setColour (PinkXP::ink.withAlpha (0.76f));
-            const auto bottomLine = snap_.isEgg
-                                        ? y2k::tr ("Play music or any audio to hatch this egg!")
-                                        : (snap_.favoriteTrackTitle.isNotEmpty()
-                                               ? y2k::trf ("Favorite Track: {0}", snap_.favoriteTrackTitle)
-                                               : getSpeciesDexBio (snap_.roleName));
-            PinkXP::SymbolGlyphs::drawText (g, bottomLine, tx, juce::Justification::centredLeft, bodyFont);
-        }
+        y2k::petui::drawDialogShellRimOverlay (g, b, PinkXP::face, false);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -1073,13 +1124,17 @@ class PetProfileWindow : public juce::DocumentWindow
 public:
     PetProfileWindow (PetProfileSnapshot snap, PetProfileCallbacks cbs,
                       const juce::Component& source, juce::Rectangle<int> anchorScreenRect)
-        : juce::DocumentWindow (y2k::tr ("VirtuPet Profile"), PinkXP::face, 0, false /*addToDesktop*/),
+        : juce::DocumentWindow (y2k::tr ("VirtuPet Profile"),
+                                juce::Colours::transparentBlack,
+                                0,
+                                false /*addToDesktop*/),
           onClose_ (cbs.onCloseRequested)
     {
         setUsingNativeTitleBar (false);
         setTitleBarHeight (0);
         setResizable (false, false);
         setDropShadowEnabled (false);
+        setOpaque (false);
         setAlwaysOnTop (true);
         setLookAndFeel (&getPinkXPLookAndFeel());
 
@@ -1094,7 +1149,10 @@ public:
        #endif
         themeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
         {
-            setBackgroundColour (PinkXP::face);
+            setBackgroundColour (juce::Colours::transparentBlack);
+            setOpaque (false);
+            if (auto* c = getContentComponent())
+                c->resized();
             sendLookAndFeelChange();
             repaint();
         });
@@ -1115,6 +1173,8 @@ public:
             PinkXP::unsubscribeThemeChanged (themeSubToken_);
         setLookAndFeel (nullptr);
     }
+
+    void paint (juce::Graphics&) override {}
 
     void closeButtonPressed() override
     {
@@ -1147,3 +1207,695 @@ std::unique_ptr<juce::DocumentWindow> createPetProfileWindow (PetProfileSnapshot
 }
 
 } // namespace y2k::petdex
+
+namespace y2k::petui
+{
+
+namespace
+{
+juce::Path makeRoundedRectPath (juce::Rectangle<float> r, float radius)
+{
+    juce::Path p;
+    if (r.isEmpty())
+        return p;
+    const float clamped = juce::jlimit (0.0f, juce::jmin (r.getWidth(), r.getHeight()) * 0.5f, radius);
+    if (clamped > 0.01f)
+        p.addRoundedRectangle (r, clamped);
+    else
+        p.addRectangle (r);
+    return p;
+}
+
+float computeChordSafeHorizontalInset (float radius, float borderAllowance, int padY, float minRatio) noexcept
+{
+    if (radius <= 0.5f)
+        return 4.0f;
+    const float rEff = juce::jmax (1.0f, radius - borderAllowance);
+    const float dy   = juce::jmax (0.0f, radius - (float) padY);
+    float chordX = radius;
+    if (dy < rEff)
+        chordX = radius - std::sqrt (juce::jmax (0.0f, rEff * rEff - dy * dy)) + 1.0f;
+    return juce::jmax (std::ceil (radius * minRatio), std::ceil (chordX));
+}
+} // namespace
+
+juce::Path buildSurfaceClipPath (juce::Rectangle<int> rect, bool keyMode, float extraInset)
+{
+    if (rect.isEmpty())
+        return {};
+
+    const auto f = rect.toFloat();
+    const float w = f.getWidth();
+    const float h = f.getHeight();
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+    const bool useKeyShape = keyMode && rect.getHeight() <= 48;
+
+    if (PinkXP::Liquid::enabled())
+    {
+        const float baseRad = useKeyShape
+                                  ? juce::jmin (tokens.cardRadius, juce::jmin (w, h) * 0.45f)
+                                  : (float) PinkXP::Liquid::shellRadius (rect);
+        return makeRoundedRectPath (f.reduced (extraInset), juce::jmax (0.0f, baseRad - extraInset));
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+    {
+        const float baseRad = juce::jmin (tokens.cardRadius, juce::jmin (w, h) * 0.45f);
+        return makeRoundedRectPath (f.reduced (extraInset), juce::jmax (0.0f, baseRad - extraInset));
+    }
+
+    if (PinkXP::Millennium::enabled())
+    {
+        if (skin == PinkXP::SkinId::midnightVCD)
+            return {};
+
+        if (skin == PinkXP::SkinId::miniDV)
+        {
+            if (useKeyShape)
+            {
+                if (extraInset <= 0.01f)
+                    return makeRoundedRectPath (f.reduced (0.5f), 2.3f);
+                return makeRoundedRectPath (f.reduced (0.5f + extraInset), juce::jmax (0.0f, 2.3f - extraInset));
+            }
+            return {};
+        }
+
+        if (useKeyShape)
+        {
+            const auto bb = f.reduced (0.8f + extraInset);
+            if (skin == PinkXP::SkinId::flipPhone)
+                return makeRoundedRectPath (bb, juce::jmax (0.0f, (h * 0.5f) - 0.8f - extraInset));
+            if (skin == PinkXP::SkinId::airPop)
+                return makeRoundedRectPath (bb, juce::jmax (0.0f, 13.0f - extraInset));
+            if (skin == PinkXP::SkinId::purikura)
+                return makeRoundedRectPath (bb, juce::jmax (0.0f, juce::jmin (8.0f, h * 0.42f) - extraInset));
+        }
+
+        if (extraInset <= 0.01f)
+        {
+            // Outer silhouette clip: leaves 100% alpha=0 outside all rounded/chamfered corners
+            // (including clipping Purikura's +1.6px offset shadow cleanly at the 4 corners).
+            if (skin == PinkXP::SkinId::purikura)
+                return makeRoundedRectPath (f, juce::jmin (7.0f, w * 0.5f, h * 0.5f));
+            if (skin == PinkXP::SkinId::flipPhone)
+                return makeRoundedRectPath (f, juce::jmin (9.5f, w * 0.5f, h * 0.5f));
+            if (skin == PinkXP::SkinId::airPop)
+                return makeRoundedRectPath (f, juce::jmin (juce::jmax (4.0f, (float) PinkXP::ui (10) - 0.8f),
+                                                           w * 0.5f, h * 0.5f));
+            return PinkXP::Millennium::frameOutline (rect, 0.0f);
+        }
+
+        return PinkXP::Millennium::frameOutline (rect, 0.85f + extraInset);
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+    {
+        const float baseRad = useKeyShape ? 3.0f : 4.0f;
+        return makeRoundedRectPath (f.reduced (extraInset), juce::jmax (0.0f, baseRad - extraInset));
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
+    {
+        const float baseRad = juce::jmin (2.0f, juce::jmin (w, h) * 0.25f);
+        return makeRoundedRectPath (f.reduced (extraInset), juce::jmax (0.0f, baseRad - extraInset));
+    }
+
+    return {};
+}
+
+bool skinHasTransparentCorners (juce::Rectangle<int> rect, bool keyMode) noexcept
+{
+    if (rect.getWidth() < 12 || rect.getHeight() < 10)
+        return false;
+
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+    const bool useKeyShape = keyMode && rect.getHeight() <= 48;
+
+    if (PinkXP::Liquid::enabled() || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        return true;
+
+    if (PinkXP::Millennium::enabled())
+    {
+        if (skin == PinkXP::SkinId::midnightVCD)
+            return false;
+        if (skin == PinkXP::SkinId::miniDV)
+            return useKeyShape;
+        return true;
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+        return true;
+
+    return false;
+}
+
+bool skinHasAllFourTransparentCorners (juce::Rectangle<int> rect, bool keyMode) noexcept
+{
+    if (! skinHasTransparentCorners (rect, keyMode))
+        return false;
+
+    const auto skin = PinkXP::getCurrentSkin();
+    // Blueberry MD, Basement Rave, and Redline 02 have asymmetric chamfers (TL + BR cut, TR + BL near-square).
+    if (skin == PinkXP::SkinId::blueberryMD
+        || skin == PinkXP::SkinId::basementRave
+        || skin == PinkXP::SkinId::redline)
+        return false;
+
+    return true;
+}
+
+SurfaceInsets computeSafeContentInsets (juce::Rectangle<int> rect, bool keyMode) noexcept
+{
+    SurfaceInsets in;
+    const int w = juce::jmax (1, rect.getWidth());
+    const int h = juce::jmax (1, rect.getHeight());
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+    const bool useKeyShape = keyMode && h <= 48;
+
+    if (PinkXP::Millennium::enabled())
+    {
+        switch (skin)
+        {
+            case PinkXP::SkinId::flipPhone:
+            {
+                in.hasShapedCorners = true;
+                if (useKeyShape)
+                {
+                    const float R = juce::jmin ((float) h * 0.5f, (float) w * 0.5f);
+                    in.cornerRadius = R;
+                    in.top = in.bottom = juce::jlimit (4, 6, h / 8);
+                    const int px = (int) computeChordSafeHorizontalInset (R, 3.0f, in.top, 0.68f);
+                    in.left = in.right = juce::jmin (px, w / 4);
+                }
+                else
+                {
+                    const float R = juce::jmin (11.0f, (float) w * 0.45f, (float) h * 0.45f);
+                    in.cornerRadius = R;
+                    in.top = in.bottom = 5;
+                    const int px = (int) computeChordSafeHorizontalInset (R, 2.6f, in.top, 0.72f);
+                    in.left = in.right = juce::jmin (juce::jmax (8, px), w / 4);
+                }
+                return in;
+            }
+
+            case PinkXP::SkinId::airPop:
+            {
+                in.hasShapedCorners = true;
+                if (useKeyShape)
+                {
+                    const float R = juce::jmin (13.0f, (float) w * 0.5f, (float) h * 0.5f);
+                    in.cornerRadius = R;
+                    in.top = in.bottom = 5;
+                    const int px = (int) computeChordSafeHorizontalInset (R, 2.5f, in.top, 0.75f);
+                    in.left = in.right = juce::jmin (juce::jmax (10, px), w / 4);
+                }
+                else
+                {
+                    const float R = juce::jmin ((float) PinkXP::ui (10), (float) w * 0.45f, (float) h * 0.45f);
+                    in.cornerRadius = R;
+                    in.top = in.bottom = 5;
+                    const int px = (int) computeChordSafeHorizontalInset (R, 2.5f, in.top, 0.75f);
+                    in.left = in.right = juce::jmin (juce::jmax (8, px), w / 4);
+                }
+                return in;
+            }
+
+            case PinkXP::SkinId::purikura:
+            {
+                in.hasShapedCorners = true;
+                if (useKeyShape)
+                {
+                    const float R = juce::jmin (8.0f, (float) h * 0.42f, (float) w * 0.5f);
+                    in.cornerRadius = R;
+                    in.top    = 5;
+                    in.bottom = 6; // +1px sticker drop shadow clearance
+                    const int px = (int) computeChordSafeHorizontalInset (R, 2.6f, in.top, 0.75f);
+                    in.left  = juce::jmin (juce::jmax (8, px), w / 4);
+                    in.right = juce::jmin (in.left + 1, w / 4);
+                }
+                else
+                {
+                    const float R = juce::jmin (7.0f, (float) w * 0.45f, (float) h * 0.45f);
+                    in.cornerRadius = R;
+                    in.top    = 5;
+                    in.bottom = 6;
+                    in.left   = juce::jmin (8, w / 4);
+                    in.right  = juce::jmin (9, w / 4);
+                }
+                return in;
+            }
+
+            case PinkXP::SkinId::redline:
+            {
+                in.hasShapedCorners = true;
+                in.cornerRadius = (float) PinkXP::ui (7);
+                in.top = in.bottom = 4;
+                in.left = in.right = juce::jmin (juce::jmax (8, PinkXP::ui (7) + 1), w / 4);
+                return in;
+            }
+
+            case PinkXP::SkinId::basementRave:
+            {
+                in.hasShapedCorners = true;
+                in.cornerRadius = useKeyShape ? 5.0f : 6.0f;
+                in.top = in.bottom = 4;
+                in.left = in.right = juce::jmin (8, w / 4);
+                return in;
+            }
+
+            case PinkXP::SkinId::blueberryMD:
+            case PinkXP::SkinId::dolphinDeck:
+            {
+                in.hasShapedCorners = true;
+                in.cornerRadius = 4.0f;
+                in.top = in.bottom = 4;
+                in.left = in.right = juce::jmin (7, w / 4);
+                return in;
+            }
+
+            case PinkXP::SkinId::miniDV:
+            {
+                in.hasShapedCorners = useKeyShape;
+                in.cornerRadius = useKeyShape ? 1.7f : 0.0f;
+                in.top = in.bottom = 4;
+                in.left = in.right = 5;
+                return in;
+            }
+
+            case PinkXP::SkinId::midnightVCD:
+            default:
+            {
+                in.top = 3;
+                in.left = 4;
+                in.bottom = 5;
+                in.right = 5;
+                return in;
+            }
+        }
+    }
+
+    if (PinkXP::Liquid::enabled() || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+    {
+        in.hasShapedCorners = true;
+        const float R = useKeyShape
+                            ? juce::jmin (tokens.cardRadius, juce::jmin ((float) w, (float) h) * 0.45f)
+                            : (float) PinkXP::Liquid::shellRadius (rect);
+        in.cornerRadius = R;
+        in.top = in.bottom = useKeyShape ? 4 : 5;
+        const int px = useKeyShape ? juce::jmax (7, (int) std::ceil (R) + 1)
+                                   : (int) computeChordSafeHorizontalInset (R, 2.2f, in.top, 0.75f);
+        in.left = in.right = juce::jmin (juce::jmax (7, px), w / 4);
+        return in;
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+    {
+        in.hasShapedCorners = true;
+        in.cornerRadius = useKeyShape ? 3.0f : 4.0f;
+        in.top = in.bottom = 4;
+        in.left = in.right = 5;
+        return in;
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
+    {
+        in.cornerRadius = 2.0f;
+        in.top = in.bottom = 4;
+        in.left = in.right = 5;
+        return in;
+    }
+
+    return in;
+}
+
+void drawDialogShell (juce::Graphics& g,
+                      juce::Rectangle<int> rect,
+                      juce::Colour fill,
+                      bool recessed)
+{
+    if (rect.isEmpty())
+        return;
+
+    juce::Graphics::ScopedSaveState ss (g);
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+
+    if (PinkXP::Liquid::enabled())
+    {
+        if (recessed)
+        {
+            const float rad = juce::jmin (6.0f, juce::jmin ((float) rect.getWidth(), (float) rect.getHeight()) * 0.35f);
+            PinkXP::Liquid::drawSurface (g, rect.toFloat(), PinkXP::Liquid::Surface::well,
+                                         fill, PinkXP::accent2, rad);
+        }
+        else
+        {
+            PinkXP::Liquid::drawPopupPanel (g, rect, fill, PinkXP::sel);
+        }
+        return;
+    }
+
+    if (PinkXP::Millennium::enabled())
+    {
+        if (const auto outerClip = buildSurfaceClipPath (rect, false, 0.0f); ! outerClip.isEmpty())
+            g.reduceClipRegion (outerClip);
+
+        const auto contour = PinkXP::Millennium::frameOutline (rect);
+        g.setColour (fill);
+        if (! contour.isEmpty())
+            g.fillPath (contour);
+        else
+            g.fillRect (rect);
+
+        PinkXP::Millennium::drawFrame (g, rect, fill,
+                                       recessed ? PinkXP::Millennium::Relief::recessed
+                                                : PinkXP::Millennium::Relief::raised);
+        return;
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+    {
+        const auto rf = rect.toFloat();
+        const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f);
+        const bool isDark = fill.getPerceivedBrightness() < 0.45f;
+        g.setColour (fill);
+        g.fillRoundedRectangle (rf, rad);
+        if (! recessed && rf.getHeight() >= 10.0f)
+        {
+            auto sheen = rf.reduced (1.5f);
+            sheen.setHeight (sheen.getHeight() * 0.35f);
+            juce::ColourGradient dome (juce::Colours::white.withAlpha (isDark ? 0.14f : 0.30f),
+                                       0.0f, sheen.getY(),
+                                       juce::Colours::white.withAlpha (0.02f),
+                                       0.0f, sheen.getBottom(), false);
+            g.setGradientFill (dome);
+            g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.5f));
+        }
+        g.setColour (PinkXP::dark.withAlpha (isDark ? 0.44f : 0.34f));
+        g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+        return;
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+    {
+        if (const auto outerClip = buildSurfaceClipPath (rect, false, 0.0f); ! outerClip.isEmpty())
+            g.reduceClipRegion (outerClip);
+
+        if (recessed)
+        {
+            g.setColour (fill);
+            g.fillRect (rect);
+            g.setColour (PinkXP::dark.withAlpha (0.45f));
+            g.drawRoundedRectangle (rect.toFloat().reduced (0.5f), 4.0f, 1.0f);
+        }
+        else
+        {
+            PinkXP::Desktop::dialogFrame (g, rect);
+        }
+        return;
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
+    {
+        const auto rf = rect.toFloat();
+        const float rad = juce::jmin (2.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.25f);
+        const bool isDark = fill.getPerceivedBrightness() < 0.45f;
+        g.setColour (recessed ? fill.interpolatedWith (juce::Colours::black, isDark ? 0.16f : 0.06f) : fill);
+        g.fillRoundedRectangle (rf, rad);
+        g.setColour (PinkXP::sel.withAlpha (recessed ? 0.55f : 0.85f));
+        g.drawRoundedRectangle (rf.reduced (0.75f), juce::jmax (0.5f, rad - 0.5f), 1.25f);
+        return;
+    }
+
+    if (recessed)
+        PinkXP::drawSunken (g, rect, fill);
+    else
+        PinkXP::drawRaised (g, rect, fill);
+}
+
+void clipDialogInterior (juce::Graphics& g, juce::Rectangle<int> rect)
+{
+    if (rect.isEmpty())
+        return;
+
+    if (PinkXP::Liquid::enabled())
+    {
+        PinkXP::Liquid::clipPopupInterior (g, rect);
+        return;
+    }
+
+    if (const auto inner = buildSurfaceClipPath (rect, false, 1.4f); ! inner.isEmpty())
+        g.reduceClipRegion (inner);
+}
+
+void drawDialogShellRimOverlay (juce::Graphics& g,
+                                juce::Rectangle<int> rect,
+                                juce::Colour fill,
+                                bool recessed)
+{
+    if (rect.isEmpty())
+        return;
+
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+
+    if (PinkXP::Millennium::enabled())
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        if (const auto outerClip = buildSurfaceClipPath (rect, false, 0.0f); ! outerClip.isEmpty())
+            g.reduceClipRegion (outerClip);
+        PinkXP::Millennium::drawFrame (g, rect, fill,
+                                       recessed ? PinkXP::Millennium::Relief::recessed
+                                                : PinkXP::Millennium::Relief::raised);
+        return;
+    }
+
+    if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && ! PinkXP::Liquid::enabled())
+    {
+        const auto rf = rect.toFloat();
+        const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f);
+        const bool isDark = fill.getPerceivedBrightness() < 0.45f;
+        g.setColour (PinkXP::dark.withAlpha (isDark ? 0.44f : 0.34f));
+        g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+        return;
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        if (const auto outerClip = buildSurfaceClipPath (rect, false, 0.0f); ! outerClip.isEmpty())
+            g.reduceClipRegion (outerClip);
+        g.setColour (PinkXP::sel.darker (0.38f));
+        g.drawRoundedRectangle (rect.toFloat().reduced (0.75f), 3.5f, 1.5f);
+    }
+}
+
+void drawDialogTitleBar (juce::Graphics& g,
+                         juce::Rectangle<int> shellBounds,
+                         juce::Rectangle<int> titleBarBounds,
+                         const juce::String& titleText,
+                         float fontHeight)
+{
+    if (titleBarBounds.isEmpty())
+        return;
+
+    using PinkXP::ui;
+    if (PinkXP::Liquid::enabled())
+    {
+        // Fill flush to the clipped glass shell rim (no double rounded inner title bar).
+        const auto band = titleBarBounds.withTop (shellBounds.getY())
+                                        .withLeft (shellBounds.getX())
+                                        .withRight (shellBounds.getRight());
+        PinkXP::Liquid::drawSurface (g, band.toFloat(), PinkXP::Liquid::Surface::band,
+                                     PinkXP::face, PinkXP::sel, 0.0f);
+        PinkXP::Liquid::drawMark (g, titleBarBounds.withTrimmedLeft (ui (8)).withWidth (ui (16)));
+        g.setColour (PinkXP::Liquid::textColour());
+        PinkXP::SymbolGlyphs::drawText (g, titleText,
+                                        titleBarBounds.withTrimmedLeft (ui (28)).withTrimmedRight (ui (30)),
+                                        juce::Justification::centredLeft,
+                                        PinkXP::captionFont (titleText, fontHeight));
+        return;
+    }
+
+    if (PinkXP::Millennium::enabled())
+    {
+        const auto band = titleBarBounds.withTop (shellBounds.getY() + 1)
+                                        .withLeft (shellBounds.getX() + 1)
+                                        .withRight (shellBounds.getRight() - 1);
+        PinkXP::drawPinkTitleBar (g, band, titleText, fontHeight);
+        return;
+    }
+
+    if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP && PinkXP::Desktop::luna())
+    {
+        const auto band = titleBarBounds.withTop (shellBounds.getY())
+                                        .withLeft (shellBounds.getX())
+                                        .withRight (shellBounds.getRight());
+        PinkXP::drawPinkTitleBar (g, band, titleText, fontHeight);
+        return;
+    }
+
+    PinkXP::drawPinkTitleBar (g, titleBarBounds, titleText, fontHeight);
+}
+
+void drawCardSurface (juce::Graphics& g,
+                      juce::Rectangle<int> rect,
+                      juce::Colour fill,
+                      bool keyMode,
+                      juce::Colour accentEdge,
+                      juce::Colour accentGlint)
+{
+    if (rect.isEmpty())
+        return;
+
+    juce::Graphics::ScopedSaveState ss (g);
+    const auto skin = PinkXP::getCurrentSkin();
+    const auto& tokens = PinkXP::getSkinTokens();
+    const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
+
+    if (PinkXP::Millennium::enabled())
+    {
+        if (keyMode && rect.getHeight() <= 48)
+        {
+            if (skin == PinkXP::SkinId::miniDV)
+                if (const auto outerClip = buildSurfaceClipPath (rect, true, 0.0f); ! outerClip.isEmpty())
+                    g.reduceClipRegion (outerClip);
+            PinkXP::Millennium::drawKey (g, rect, fill, PinkXP::Millennium::Relief::raised);
+            return;
+        }
+        drawDialogShell (g, rect, fill, false);
+        return;
+    }
+
+    if (skin == PinkXP::SkinId::pinkXP)
+    {
+        PinkXP::Desktop::drawControl (g, rect, fill, false, false);
+        return;
+    }
+
+    switch (tokens.frameStyle)
+    {
+        case PinkXP::FrameStyle::pixelBevel:
+            g.setColour (fill);
+            g.fillRect (rect);
+            g.setColour (PinkXP::shdw.withAlpha (isDark ? 0.62f : 0.48f));
+            g.drawRect (rect, 1);
+            if (rect.getWidth() >= 4 && rect.getHeight() >= 4)
+            {
+                g.setColour (PinkXP::hl.withAlpha (isDark ? 0.16f : 0.65f));
+                g.fillRect (rect.getX() + 1, rect.getY() + 1, rect.getWidth() - 2, 1);
+                g.fillRect (rect.getX() + 1, rect.getY() + 1, 1, rect.getHeight() - 2);
+            }
+            break;
+
+        case PinkXP::FrameStyle::machinedChrome:
+        {
+            juce::ColourGradient grad (fill.interpolatedWith (juce::Colours::white, isDark ? 0.14f : 0.24f),
+                                       0.0f, (float) rect.getY(),
+                                       fill.interpolatedWith (juce::Colours::black, isDark ? 0.12f : 0.08f),
+                                       0.0f, (float) rect.getBottom(), false);
+            grad.addColour (0.38, fill.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.10f));
+            grad.addColour (0.42, fill.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f));
+            g.setGradientFill (grad);
+            g.fillRect (rect);
+            g.setColour (PinkXP::dark.withAlpha (isDark ? 0.88f : 0.75f));
+            g.drawRect (rect, 1);
+            if (rect.getWidth() >= 4 && rect.getHeight() >= 4)
+            {
+                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.48f)
+                                       .withAlpha (isDark ? 0.28f : 0.72f));
+                g.fillRect (rect.getX() + 1, rect.getY() + 1, rect.getWidth() - 2, 1);
+                g.fillRect (rect.getX() + 1, rect.getY() + 1, 1, rect.getHeight() - 2);
+            }
+            break;
+        }
+
+        case PinkXP::FrameStyle::frostedGlass:
+        {
+            const auto rf = rect.toFloat();
+            const float rad = keyMode
+                                  ? juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f)
+                                  : (float) PinkXP::Liquid::shellRadius (rect);
+            if (PinkXP::Liquid::enabled())
+            {
+                PinkXP::Liquid::drawSurface (g, rf, PinkXP::Liquid::Surface::panel, fill, accentGlint, rad);
+                break;
+            }
+            g.setColour (fill);
+            g.fillRoundedRectangle (rf, rad);
+            if (rf.getHeight() >= 10.0f)
+            {
+                auto sheen = rf.reduced (1.5f);
+                sheen.setHeight (sheen.getHeight() * 0.40f);
+                juce::ColourGradient dome (juce::Colours::white.withAlpha (isDark ? 0.16f : 0.34f),
+                                           0.0f, sheen.getY(),
+                                           juce::Colours::white.withAlpha (0.02f),
+                                           0.0f, sheen.getBottom(), false);
+                g.setGradientFill (dome);
+                g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.5f));
+            }
+            g.setColour (PinkXP::dark.withAlpha (isDark ? 0.40f : 0.32f));
+            g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+            if (rect.getWidth() >= 10 && rect.getHeight() >= 8)
+            {
+                const int inset = juce::jmax (3, (int) std::round (rad * 0.60f));
+                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.30f : 0.72f));
+                g.fillRect (rect.getX() + inset, rect.getY() + 1, juce::jmax (1, rect.getWidth() - inset * 2), 1);
+            }
+            break;
+        }
+
+        case PinkXP::FrameStyle::neonTube:
+        {
+            const auto rf = rect.toFloat();
+            const float rad = juce::jmin (2.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.25f);
+            g.setColour (fill);
+            g.fillRoundedRectangle (rf, rad);
+            g.setColour (accentEdge.withAlpha (0.32f));
+            g.drawRoundedRectangle (rf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 2.0f);
+            g.setColour (accentEdge.interpolatedWith (juce::Colours::white, 0.32f).withAlpha (0.88f));
+            g.drawRoundedRectangle (rf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 1.0f);
+            PinkXP::drawPixelCorners (g, rect.reduced (1),
+                                      accentEdge.interpolatedWith (juce::Colours::white, 0.52f), 4, 1);
+            break;
+        }
+
+        case PinkXP::FrameStyle::crtPhosphor:
+            g.setColour (fill);
+            g.fillRect (rect);
+            g.setColour (accentEdge.withAlpha (0.82f));
+            g.drawRect (rect, 1);
+            if (rect.getWidth() >= 6 && rect.getHeight() >= 6)
+            {
+                g.setColour (accentEdge.withAlpha (0.20f));
+                g.drawRect (rect.reduced (1), 1);
+            }
+            break;
+
+        case PinkXP::FrameStyle::modernStudio:
+        default:
+        {
+            const auto rf = rect.toFloat();
+            const float rad = juce::jmin (tokens.cardRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.45f);
+            g.setColour (fill);
+            if (rad > 0.01f)
+            {
+                g.fillRoundedRectangle (rf, rad);
+                g.setColour (PinkXP::skinHairlineOn (PinkXP::face, 0.20f));
+                g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+            }
+            else
+            {
+                g.fillRect (rect);
+                g.setColour (PinkXP::skinHairlineOn (PinkXP::face, 0.20f));
+                g.drawRect (rect, 1);
+            }
+            break;
+        }
+    }
+}
+
+} // namespace y2k::petui

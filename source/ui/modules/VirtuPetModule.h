@@ -24,6 +24,8 @@ public:
     void mouseMove (const juce::MouseEvent& e) override;
 
     void dismiss();
+    juce::Rectangle<int> getDialogBoundsForTest() const noexcept { return dlgBounds; }
+    juce::Rectangle<int> getButtonBoundsForTest (int idx) const { return getButtonBounds (idx); }
 
 private:
     juce::Rectangle<int> moduleArea;   // 模块区域（相对本组件坐标）
@@ -358,9 +360,20 @@ public:
     int  getSnackPixelSizeForTest() const noexcept { return 12 * getPetSpriteScale(); }
     juce::Rectangle<int> getFloatingHudPillBoundsForTest() const { return getFloatingHudPillBounds(); }
     juce::Rectangle<int> getHoverHudBridgeBoundsForTest() const { return getHoverHudBridgeBounds(); }
+    juce::Rectangle<int> getFeedButtonBoundsForTest() const { return getFeedButtonBounds(); }
     juce::Rectangle<int> getTrickButtonBoundsForTest() const { return getTrickButtonBounds(); }
     juce::Rectangle<int> getScaleButtonBoundsForTest() const { return getScaleButtonBounds(); }
     juce::Rectangle<int> getMinimiseButtonBoundsForTest() const { return getMinimiseButtonBounds(); }
+    juce::Rectangle<int> getMenuButtonBoundsForTest() const { return getMenuButtonBounds(); }
+    juce::Rectangle<int> getIntimacyBadgeBoundsForTest() const { return getIntimacyBadgeBounds(); }
+    juce::Rectangle<int> getHoverPillSafeInnerBoundsForTest() const { return computeHoverPillLayout().innerBounds; }
+    bool isHoverPillWrappedForTest() const { return computeHoverPillLayout().wrappedTwoButtonRows; }
+    juce::Rectangle<int> getSpeechBubbleBoundsForTest() const { return computeSpeechBubbleBounds(); }
+    void showSpeechBubbleForTest (const juce::String& text, bool clipAlert = false)
+    {
+        interactiveBubbleIsClipAlert_ = clipAlert;
+        showInteractiveBubble (text, 60);
+    }
     juce::String getPerchedSurfaceIdForTest() const { return perchedSurfaceId_; }
     SurfaceKind  getPerchedSurfaceKindForTest() const noexcept { return perchedSurfaceKind_; }
     bool isDesktopMovementPausedForTest() const noexcept { return isDesktopMovementPaused(); }
@@ -542,6 +555,24 @@ private:
     int getTargetVisualHzForMode (MotionMode mode) const noexcept;
     void enqueuePetDirtyRepaint (juce::Rectangle<int> area);
     void flushVisualRepaintQueue (bool forceNow);
+
+    struct HoverPillLayout
+    {
+        juce::Rectangle<int> pillBounds;
+        juce::Rectangle<int> innerBounds;
+        juce::Rectangle<int> topRow;
+        juce::Rectangle<int> barsArea;
+        juce::Rectangle<int> intimacyBadge;
+        juce::Rectangle<int> feedBtn;
+        juce::Rectangle<int> trickBtn;
+        juce::Rectangle<int> scaleBtn;
+        juce::Rectangle<int> minimiseBtn;
+        juce::Rectangle<int> menuBtn;
+        bool wrappedTwoButtonRows = false;
+    };
+
+    HoverPillLayout computeHoverPillLayout() const;
+    juce::Rectangle<int> computeSpeechBubbleBounds() const;
 
     juce::Rectangle<int> getDeleteButtonBounds() const;
     juce::Rectangle<int> getFeedButtonBounds() const;

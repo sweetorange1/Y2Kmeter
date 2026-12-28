@@ -18,6 +18,7 @@
 #include "source/standalone/AutostartHelper.h"
 #include "source/standalone/MacCaptureAccess.h"
 #include "source/ui/modules/VirtuPetModule.h"
+#include "source/ui/modules/VirtuPetDex.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/WindowTools.h"
@@ -260,6 +261,9 @@ void testStylePickerTooltip (y2k::onboarding::WelcomePanel& panel, const juce::F
             };
             const auto background = render();
             tip->displayTip (panel.localPointToGlobal (pos), name);
+            // Settle TipMotion's t=0 entrance fade (alpha=0 when OS animations are enabled) so we verify the resting glass tooltip.
+            tip->setTransform ({});
+            tip->setAlpha (1.0f);
             const auto shown = render();
             const auto bounds = tip->getBounds() * scale;
             check (tip->isVisible() && ! bounds.isEmpty(), "real style name popup shown");
@@ -3086,6 +3090,515 @@ void testSkinUiPerfAndCacheInvariants()
     restoreAll();
 }
 
+void drawCheckerboardBackdrop (juce::Graphics& g, juce::Rectangle<int> area, int cell = 8)
+{
+    const juce::Colour lightCol (0xfff0f2f6);
+    const juce::Colour darkCol  (0xffd2d8e2);
+    for (int y = area.getY(); y < area.getBottom(); y += cell)
+    {
+        for (int x = area.getX(); x < area.getRight(); x += cell)
+        {
+            const bool alt = (((x - area.getX()) / cell + (y - area.getY()) / cell) & 1) != 0;
+            g.setColour (alt ? darkCol : lightCol);
+            g.fillRect (x, y,
+                        juce::jmin (cell, area.getRight() - x),
+                        juce::jmin (cell, area.getBottom() - y));
+        }
+    }
+}
+
+void renderVirtuPetShowcasePng (const juce::File& outFile)
+{
+    if (outFile == juce::File{})
+        return;
+
+    const auto savedSkin       = PinkXP::getCurrentSkin();
+    const int  savedPixelVar   = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    const int  savedMetalVar   = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+    const auto savedTheme      = PinkXP::getCurrentThemeId();
+    const bool savedCustom     = PinkXP::isCustomThemeActive();
+    const auto savedCustomSpec = PinkXP::getCurrentThemeSpec();
+    const auto savedCustomName = PinkXP::getCustomThemeName();
+    const auto savedBackdrop   = PinkXP::getBackdropMode();
+    const auto savedLang       = y2k::i18n::getCurrentLanguageCode();
+
+    struct ShowcaseSkin
+    {
+        PinkXP::SkinId skin;
+        int            variant;
+        const char*    label;
+    };
+    const ShowcaseSkin kSkins[] = {
+        { PinkXP::SkinId::flipPhone,    0, "Flip Phone" },
+        { PinkXP::SkinId::purikura,     0, "Purikura" },
+        { PinkXP::SkinId::airPop,       0, "Air Pop" },
+        { PinkXP::SkinId::glass,        0, "Liquid Glass" },
+        { PinkXP::SkinId::blueberryMD,  0, "Blueberry MD" },
+        { PinkXP::SkinId::pixelClassic, 0, "Pixel Classic" }
+    };
+
+    constexpr int kCols  = 6;
+    constexpr int kColW  = 372;
+    constexpr int kPad   = 10;
+    constexpr int kHdrH  = 26;
+    constexpr int kRow1H = 212; // 208x204 hover HUD + speech bubble
+    constexpr int kRow2H = 136; // 128x128 compact wrapped hover HUD
+    constexpr int kRow3H = 118; // VirtuPetConfirmOverlay
+    constexpr int kRow4H = 258; // PetProfileWindow (356x250)
+    const int totalW = kCols * kColW + (kCols + 1) * kPad;
+    const int totalH = kPad + kHdrH + kPad + kRow1H + kPad + kRow2H + kPad + kRow3H + kPad + kRow4H + kPad;
+
+    juce::Image canvas (juce::Image::ARGB, totalW, totalH, true, juce::SoftwareImageType {});
+    juce::Graphics g (canvas);
+    g.fillAll (juce::Colour (0xff1c1f28));
+
+    y2k::i18n::setLanguage ("en");
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+
+    for (int col = 0; col < kCols; ++col)
+    {
+        const auto& sk = kSkins[col];
+        if (sk.skin == PinkXP::SkinId::pinkXP || sk.skin == PinkXP::SkinId::chrome)
+            PinkXP::applySkinVariant (sk.skin, sk.variant);
+        else
+            PinkXP::applySkin (sk.skin);
+        PinkXP::applyMatchingSkinPalette();
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        const int cx = kPad + col * (kColW + kPad);
+        int cy = kPad;
+
+        // Column header
+        const juce::Rectangle<int> hdrRc (cx, cy, kColW, kHdrH);
+        g.setColour (juce::Colour (0xff2b3040));
+        g.fillRect (hdrRc);
+        g.setColour (juce::Colours::white);
+        g.setFont (PinkXP::getFont (10.0f, juce::Font::bold));
+        g.drawText (sk.label, hdrRc, juce::Justification::centred, false);
+        cy += kHdrH + kPad;
+
+        // Row 1: Standard 208x204 hover HUD + speech bubble on checkerboard
+        VirtuPetModule pet (true);
+        pet.restorePersistentState ("Kuchipatchi", 82.0f, 94.0f);
+        pet.setOfflineDeterministicClock (true);
+        pet.setFloating (true);
+        pet.setIntimacyPointsForTest (VirtuPetModule::getIntimacyThresholdForLevel (5));
+        {
+            VirtuPetModule::DesktopStageCallbacks stageCbs;
+            stageCbs.onMinimiseRequested = [] {};
+            pet.setDesktopStageCallbacks (std::move (stageCbs));
+        }
+
+        {
+            const juce::Rectangle<int> cellRc (cx, cy, kColW, kRow1H);
+            drawCheckerboardBackdrop (g, cellRc, 8);
+            pet.setDesktopScale (1);
+            pet.setSize (208, 204);
+            pet.setFocusVisual (true);
+            pet.showSpeechBubbleForTest ("Y2K Beat! OK");
+            const auto snap = renderComponentSoftware (pet, 208, 204);
+            g.drawImageAt (snap, cellRc.getCentreX() - 104, cellRc.getCentreY() - 102);
+            g.setColour (juce::Colour (0xff404658));
+            g.drawRect (cellRc, 1);
+            cy += kRow1H + kPad;
+        }
+
+        // Row 2: Compact 128x128 hover HUD (wrapped 2-button-row proof, clean without bubble)
+        {
+            const juce::Rectangle<int> cellRc (cx, cy, kColW, kRow2H);
+            drawCheckerboardBackdrop (g, cellRc, 8);
+            VirtuPetModule compactPet (true);
+            compactPet.restorePersistentState ("Kuchipatchi", 82.0f, 94.0f);
+            compactPet.setOfflineDeterministicClock (true);
+            compactPet.setFloating (true);
+            compactPet.setIntimacyPointsForTest (VirtuPetModule::getIntimacyThresholdForLevel (5));
+            VirtuPetModule::DesktopStageCallbacks compactCbs;
+            compactCbs.onMinimiseRequested = [] {};
+            compactPet.setDesktopStageCallbacks (std::move (compactCbs));
+            compactPet.setDesktopScale (1);
+            compactPet.setSize (128, 128);
+            compactPet.setFocusVisual (true);
+            const auto snap = renderComponentSoftware (compactPet, 128, 128);
+            g.drawImageAt (snap, cellRc.getCentreX() - 64, cellRc.getCentreY() - 64);
+            g.setColour (juce::Colour (0xff404658));
+            g.drawRect (cellRc, 1);
+            cy += kRow2H + kPad;
+        }
+
+        // Row 3: VirtuPetConfirmOverlay ("r u sure?" dialog) on checkerboard
+        {
+            const juce::Rectangle<int> cellRc (cx, cy, kColW, kRow3H);
+            drawCheckerboardBackdrop (g, cellRc, 8);
+            VirtuPetConfirmOverlay overlay ({ 0, 0, 208, 114 }, [] {}, [] {});
+            const auto snap = renderComponentSoftware (overlay, overlay.getWidth(), overlay.getHeight());
+            g.drawImageAt (snap, cellRc.getCentreX() - snap.getWidth() / 2, cellRc.getCentreY() - snap.getHeight() / 2);
+            g.setColour (juce::Colour (0xff404658));
+            g.drawRect (cellRc, 1);
+            cy += kRow3H + kPad;
+        }
+
+        // Row 4: PetProfileWindow (356x250 top-level DocumentWindow) on checkerboard
+        {
+            const juce::Rectangle<int> cellRc (cx, cy, kColW, kRow4H);
+            drawCheckerboardBackdrop (g, cellRc, 8);
+
+            y2k::petdex::PetProfileSnapshot pSnap;
+            pSnap.roleName              = "Kuchipatchi";
+            pSnap.intimacyLevel         = 5;
+            pSnap.tierTitle             = "Bestie";
+            pSnap.intimacyPoints        = 60;
+            pSnap.levelFloorPoints      = 50;
+            pSnap.nextLevelPoints       = 80;
+            pSnap.dailyPatEarned        = 2;
+            pSnap.dailyPatCap           = 3;
+            pSnap.dailyFeedEarned       = 3;
+            pSnap.dailyFeedCap          = 4;
+            pSnap.dailyCatchEarned      = 1;
+            pSnap.dailyCatchCap         = 2;
+            pSnap.companionSeconds      = 14400.0;
+            pSnap.musicCompanionSeconds = 9000.0;
+            pSnap.tastePersonaTitle     = "Bass Head";
+            pSnap.favoriteSnackIndex    = 2;
+            pSnap.favoriteSnackName     = "Berry Cake";
+            pSnap.unlockedDexCount      = 7;
+            pSnap.portrait              = VirtuPetModule::loadSpeciesPortraitForDex ("Kuchipatchi");
+
+            y2k::petdex::PetProfileCallbacks pCbs;
+            auto win = y2k::petdex::createPetProfileWindow (std::move (pSnap), std::move (pCbs), pet, { 80, 80, 200, 200 });
+            if (win != nullptr)
+            {
+                const auto snap = renderComponentSoftware (*win, win->getWidth(), win->getHeight());
+                g.drawImageAt (snap, cellRc.getCentreX() - snap.getWidth() / 2, cellRc.getCentreY() - snap.getHeight() / 2);
+                win.reset();
+            }
+            g.setColour (juce::Colour (0xff404658));
+            g.drawRect (cellRc, 1);
+        }
+    }
+
+    outFile.getParentDirectory().createDirectory();
+    juce::PNGImageFormat png;
+    if (auto stream = outFile.createOutputStream())
+    {
+        stream->setPosition (0);
+        stream->truncate();
+        png.writeImageToStream (canvas, *stream);
+        std::printf ("[VIRTUPET_RENDER] Wrote %s (%dx%d)\n",
+                     outFile.getFullPathName().toRawUTF8(), totalW, totalH);
+    }
+
+    PinkXP::applyBackdropMode (savedBackdrop);
+    PinkXP::restoreSkin (savedSkin, savedPixelVar, savedMetalVar);
+    if (savedCustom)
+        PinkXP::applyThemeFromSpec (savedCustomSpec, savedCustomName);
+    else
+        PinkXP::applyTheme (savedTheme);
+    y2k::i18n::setLanguage (savedLang);
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    pumpPendingMessages (10);
+}
+
+void testVirtuPetHoverMenuAndRoundedCorners (const juce::File& renderOutFile)
+{
+    const auto savedSkin       = PinkXP::getCurrentSkin();
+    const int  savedPixelVar   = PinkXP::getSkinVariant (PinkXP::SkinId::pinkXP);
+    const int  savedMetalVar   = PinkXP::getSkinVariant (PinkXP::SkinId::chrome);
+    const auto savedTheme      = PinkXP::getCurrentThemeId();
+    const bool savedCustom     = PinkXP::isCustomThemeActive();
+    const auto savedCustomSpec = PinkXP::getCurrentThemeSpec();
+    const auto savedCustomName = PinkXP::getCustomThemeName();
+    const auto savedBackdrop   = PinkXP::getBackdropMode();
+    const auto savedLang       = y2k::i18n::getCurrentLanguageCode();
+
+    struct SkinCase
+    {
+        PinkXP::SkinId skin;
+        int            variant;
+        const char*    name;
+    };
+    const SkinCase kAll18Skins[] = {
+        { PinkXP::SkinId::pixelClassic, 0, "Pixel Classic" },
+        { PinkXP::SkinId::pinkXP,       0, "Classic Desktop" },
+        { PinkXP::SkinId::pinkXP,       1, "Luna Desktop" },
+        { PinkXP::SkinId::chrome,       0, "Mirror Silver" },
+        { PinkXP::SkinId::chrome,       1, "Liquid Mercury" },
+        { PinkXP::SkinId::modern,       0, "Modern Minimal" },
+        { PinkXP::SkinId::glass,        0, "Liquid Glass" },
+        { PinkXP::SkinId::neon,         0, "Neon Cyber" },
+        { PinkXP::SkinId::crt,          0, "CRT Terminal" },
+        { PinkXP::SkinId::blueberryMD,  0, "Blueberry MD" },
+        { PinkXP::SkinId::midnightVCD,  0, "Midnight VCD" },
+        { PinkXP::SkinId::dolphinDeck,  0, "Dolphin Deck" },
+        { PinkXP::SkinId::purikura,     0, "Shibuya Purikura" },
+        { PinkXP::SkinId::basementRave, 0, "B1 Rave" },
+        { PinkXP::SkinId::flipPhone,    0, "Flip Phone" },
+        { PinkXP::SkinId::airPop,       0, "Air Pop" },
+        { PinkXP::SkinId::miniDV,       0, "Mini DV" },
+        { PinkXP::SkinId::redline,      0, "Redline 02" }
+    };
+    check ((int) std::size (kAll18Skins) == (int) y2k::ui::skinMenu::browseOrder().size(),
+           "VirtuPet test matrix covers all 18 visual themes");
+
+    auto checkCornersTransparent = [] (const juce::Image& img,
+                                       juce::Rectangle<int> rect,
+                                       bool keyMode,
+                                       const juce::String& label)
+    {
+        if (! y2k::petui::skinHasTransparentCorners (rect, keyMode))
+            return;
+
+        const bool allFour = y2k::petui::skinHasAllFourTransparentCorners (rect, keyMode);
+        const int x0 = rect.getX();
+        const int y0 = rect.getY();
+        const int x1 = rect.getRight() - 1;
+        const int y1 = rect.getBottom() - 1;
+        const int aTL = img.getPixelAt (x0, y0).getAlpha();
+        const int aTR = img.getPixelAt (x1, y0).getAlpha();
+        const int aBL = img.getPixelAt (x0, y1).getAlpha();
+        const int aBR = img.getPixelAt (x1, y1).getAlpha();
+        const bool ok = allFour ? (aTL == 0 && aTR == 0 && aBL == 0 && aBR == 0)
+                                : (aTL == 0 && aBR == 0);
+        if (! ok)
+        {
+            const auto msg = label + " corners alpha TL=" + juce::String (aTL)
+                           + " TR=" + juce::String (aTR)
+                           + " BL=" + juce::String (aBL)
+                           + " BR=" + juce::String (aBR);
+            check (false, msg.toRawUTF8());
+        }
+        else
+        {
+            check (true, label.toRawUTF8());
+        }
+    };
+
+    y2k::i18n::setLanguage ("en");
+    PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+
+    VirtuPetModule pet (true);
+    pet.restorePersistentState ("Kuchipatchi", 84.0f, 92.0f);
+    pet.setOfflineDeterministicClock (true);
+    pet.setFloating (true);
+    pet.setIntimacyPointsForTest (VirtuPetModule::getIntimacyThresholdForLevel (5));
+    VirtuPetModule::DesktopStageCallbacks stageCbs;
+    stageCbs.onMinimiseRequested = [] {};
+    pet.setDesktopStageCallbacks (std::move (stageCbs));
+
+    const std::array<juce::Point<int>, 4> kTestSizes = {{
+        { 208, 204 }, // standard 1x stage
+        { 248, 272 }, // standard 3x stage
+        { 144, 144 }, // compact square
+        { 128, 128 }  // narrow minimum size (triggers 2-button-row wrap)
+    }};
+
+    for (auto backdrop : { PinkXP::BackdropMode::normal, PinkXP::BackdropMode::transparent })
+    {
+        PinkXP::applyBackdropMode (backdrop);
+        const juce::String modeTag = (backdrop == PinkXP::BackdropMode::normal) ? "normal" : "transparent";
+
+        for (const auto& sc : kAll18Skins)
+        {
+            if (sc.skin == PinkXP::SkinId::pinkXP || sc.skin == PinkXP::SkinId::chrome)
+                PinkXP::applySkinVariant (sc.skin, sc.variant);
+            else
+                PinkXP::applySkin (sc.skin);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+            const juce::String skinTag = juce::String (sc.name) + " [" + modeTag + "]";
+
+            // 1) Issue 2: Hover menu buttons strictly inside rounded frame & safe inset at standard + compact sizes
+            for (const auto& sz : kTestSizes)
+            {
+                pet.setSize (sz.x, sz.y);
+                pet.setFocusVisual (true);
+
+                const auto pillRc   = pet.getFloatingHudPillBoundsForTest();
+                const auto safeRc   = pet.getHoverPillSafeInnerBoundsForTest();
+                const auto feedRc   = pet.getFeedButtonBoundsForTest();
+                const auto trickRc  = pet.getTrickButtonBoundsForTest();
+                const auto scaleRc  = pet.getScaleButtonBoundsForTest();
+                const auto minRc    = pet.getMinimiseButtonBoundsForTest();
+                const auto menuRc   = pet.getMenuButtonBoundsForTest();
+                const auto badgeRc  = pet.getIntimacyBadgeBoundsForTest();
+                const bool wrapped  = pet.isHoverPillWrappedForTest();
+
+                const auto ctx = skinTag + " (" + juce::String (sz.x) + "x" + juce::String (sz.y) + ")";
+                check (! pillRc.isEmpty() && pet.getLocalBounds().contains (pillRc),
+                       (ctx + ": hover pill inside module bounds").toRawUTF8());
+                check (! safeRc.isEmpty() && pillRc.contains (safeRc),
+                       (ctx + ": hover pill safe inner bounds inside pill").toRawUTF8());
+                check (! feedRc.isEmpty() && ! scaleRc.isEmpty() && ! minRc.isEmpty() && ! menuRc.isEmpty() && ! badgeRc.isEmpty(),
+                       (ctx + ": core hover buttons & intimacy badge non-empty").toRawUTF8());
+                check (! trickRc.isEmpty(),
+                       (ctx + ": Lv.5 trick button visible without disappearing").toRawUTF8());
+                check (scaleRc.getRight() < minRc.getX() && minRc.getRight() < menuRc.getX(),
+                       (ctx + ": utility buttons ordered left-to-right without overlap").toRawUTF8());
+
+                const std::array<juce::Rectangle<int>, 6> controls = {{
+                    feedRc, trickRc, scaleRc, minRc, menuRc, badgeRc
+                }};
+
+                bool allContained = true;
+                bool noOverlap = true;
+                for (size_t i = 0; i < controls.size(); ++i)
+                {
+                    if (controls[i].isEmpty())
+                        continue;
+                    if (! safeRc.contains (controls[i]) || ! pillRc.contains (controls[i]) || ! pet.getLocalBounds().contains (controls[i]))
+                        allContained = false;
+                    for (size_t j = i + 1; j < controls.size(); ++j)
+                        if (! controls[j].isEmpty() && controls[i].intersects (controls[j]))
+                            noOverlap = false;
+                }
+                check (allContained, (ctx + ": every hover control strictly inside rounded safe inset").toRawUTF8());
+                check (noOverlap,    (ctx + ": zero overlap between hover controls").toRawUTF8());
+
+                // Pixel-level proof: render bare hover pill card surface and assert ALL 4 corners of every control
+                // lie strictly on solid painted interior pixels (ZERO corner protrusion outside rounded/beveled arc!)
+                juce::Image cardImg (juce::Image::ARGB, pillRc.getWidth(), pillRc.getHeight(), true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics cg (cardImg);
+                    y2k::petui::drawCardSurface (cg, { 0, 0, pillRc.getWidth(), pillRc.getHeight() },
+                                                 PinkXP::content.withAlpha (0.94f),
+                                                 ! wrapped,
+                                                 PinkXP::sel, PinkXP::accent2);
+                }
+
+                bool pixelInside = true;
+                for (const auto& ctrl : controls)
+                {
+                    if (ctrl.isEmpty())
+                        continue;
+                    const auto rel = ctrl.translated (-pillRc.getX(), -pillRc.getY());
+                    for (int cx : { rel.getX(), rel.getRight() - 1 })
+                        for (int cy : { rel.getY(), rel.getBottom() - 1 })
+                            if (cardImg.getPixelAt (cx, cy).getAlpha() < 200)
+                                pixelInside = false;
+                }
+                check (pixelInside, (ctx + ": pixel-level proof all 4 corners of every hover button stay inside rounded bezel").toRawUTF8());
+
+                // Verify outer corners of hover pill itself are 100% alpha == 0 on rounded/beveled skins
+                checkCornersTransparent (cardImg, { 0, 0, pillRc.getWidth(), pillRc.getHeight() }, ! wrapped,
+                                         ctx + ": hover pill outer corners transparent");
+            }
+
+            // 2) Issue 3a: Full rendered VirtuPet hover pill + speech bubble outer corners alpha == 0
+            {
+                pet.setSize (208, 204);
+                pet.setFocusVisual (true);
+                pet.showSpeechBubbleForTest ("Y2K Beat! OK");
+                const auto pillRc   = pet.getFloatingHudPillBoundsForTest();
+                const auto bubbleRc = pet.getSpeechBubbleBoundsForTest();
+                const auto rendered = renderComponentSoftware (pet, 208, 204);
+
+                check (! bubbleRc.isEmpty() && pet.getLocalBounds().contains (bubbleRc),
+                       (skinTag + ": speech bubble inside module bounds").toRawUTF8());
+                check (! bubbleRc.intersects (pillRc),
+                       (skinTag + ": speech bubble clears hover menu").toRawUTF8());
+
+                checkCornersTransparent (rendered, pillRc, ! pet.isHoverPillWrappedForTest(),
+                                         skinTag + ": rendered hover pill outer corners alpha==0");
+                checkCornersTransparent (rendered, bubbleRc, false,
+                                         skinTag + ": rendered speech bubble outer corners alpha==0");
+                check (rendered.getPixelAt (bubbleRc.getCentreX(), bubbleRc.getCentreY()).getAlpha() >= 220,
+                       (skinTag + ": speech bubble interior opaque").toRawUTF8());
+
+                // Also verify unfocused speech bubble (with pointer tail visible) has alpha==0 outside corners
+                pet.setFocusVisual (false);
+                pet.showSpeechBubbleForTest ("Tail Check OK");
+                const auto tailBubbleRc = pet.getSpeechBubbleBoundsForTest();
+                const auto tailRendered = renderComponentSoftware (pet, 208, 204);
+                check (! tailBubbleRc.isEmpty() && pet.getLocalBounds().contains (tailBubbleRc),
+                       (skinTag + ": unfocused speech bubble inside module bounds").toRawUTF8());
+                checkCornersTransparent (tailRendered, tailBubbleRc, false,
+                                         skinTag + ": unfocused speech bubble (with tail) outer corners alpha==0");
+            }
+
+            // 3) Issue 3b: VirtuPetConfirmOverlay outer corners alpha == 0 & non-opaque
+            {
+                VirtuPetConfirmOverlay overlay ({ 0, 0, 208, 204 }, [] {}, [] {});
+                check (! overlay.isOpaque(), (skinTag + ": VirtuPetConfirmOverlay is non-opaque").toRawUTF8());
+                const auto dlgRc = overlay.getDialogBoundsForTest();
+                const auto img   = renderComponentSoftware (overlay, overlay.getWidth(), overlay.getHeight());
+                checkCornersTransparent (img, dlgRc, false, skinTag + ": confirm dialog outer corners alpha==0");
+                check (img.getPixelAt (dlgRc.getCentreX(), dlgRc.getCentreY()).getAlpha() >= 240,
+                       (skinTag + ": confirm dialog interior opaque").toRawUTF8());
+            }
+
+            // 4) Issue 3c: Top-level PetProfileWindow & PixelDexWindow non-opaque & outer corners alpha == 0
+            {
+                y2k::petdex::PetProfileSnapshot pSnap;
+                pSnap.roleName           = "Kuchipatchi";
+                pSnap.intimacyLevel      = 5;
+                pSnap.tierTitle          = "Bestie";
+                pSnap.intimacyPoints     = 60;
+                pSnap.levelFloorPoints   = 50;
+                pSnap.nextLevelPoints    = 80;
+                pSnap.favoriteSnackIndex = 2;
+                pSnap.favoriteSnackName  = "Berry Cake";
+                pSnap.unlockedDexCount   = 5;
+
+                auto profileWin = y2k::petdex::createPetProfileWindow (std::move (pSnap), {}, pet, { 60, 60, 200, 200 });
+                check (profileWin != nullptr && ! profileWin->isOpaque()
+                       && profileWin->getContentComponent() != nullptr
+                       && ! profileWin->getContentComponent()->isOpaque(),
+                       (skinTag + ": PetProfileWindow & content non-opaque").toRawUTF8());
+                if (profileWin != nullptr)
+                {
+                    const auto img = renderComponentSoftware (*profileWin, profileWin->getWidth(), profileWin->getHeight());
+                    checkCornersTransparent (img, { 0, 0, img.getWidth(), img.getHeight() }, false,
+                                             skinTag + ": PetProfileWindow outer corners alpha==0");
+                    check (img.getPixelAt (img.getWidth() / 2, img.getHeight() / 2).getAlpha() >= 240,
+                           (skinTag + ": PetProfileWindow interior opaque").toRawUTF8());
+                    profileWin.reset();
+                }
+
+                // Test PixelDexWindow on the key rounded/beveled/classic skins
+                const bool testDexHere = (sc.skin == PinkXP::SkinId::flipPhone
+                                          || sc.skin == PinkXP::SkinId::purikura
+                                          || sc.skin == PinkXP::SkinId::airPop
+                                          || sc.skin == PinkXP::SkinId::glass
+                                          || sc.skin == PinkXP::SkinId::dolphinDeck
+                                          || sc.skin == PinkXP::SkinId::blueberryMD
+                                          || sc.skin == PinkXP::SkinId::redline
+                                          || sc.skin == PinkXP::SkinId::pixelClassic
+                                          || (sc.skin == PinkXP::SkinId::pinkXP && sc.variant == 1));
+                if (testDexHere)
+                {
+                    auto dexWin = y2k::petdex::createPixelDexWindow ("Kuchipatchi", {}, pet, { 60, 60, 200, 200 });
+                    check (dexWin != nullptr && ! dexWin->isOpaque()
+                           && dexWin->getContentComponent() != nullptr
+                           && ! dexWin->getContentComponent()->isOpaque(),
+                           (skinTag + ": PixelDexWindow & content non-opaque").toRawUTF8());
+                    if (dexWin != nullptr)
+                    {
+                        const auto img = renderComponentSoftware (*dexWin, dexWin->getWidth(), dexWin->getHeight());
+                        checkCornersTransparent (img, { 0, 0, img.getWidth(), img.getHeight() }, false,
+                                                 skinTag + ": PixelDexWindow outer corners alpha==0");
+                        check (img.getPixelAt (img.getWidth() / 2, img.getHeight() / 2).getAlpha() >= 240,
+                               (skinTag + ": PixelDexWindow interior opaque").toRawUTF8());
+                        dexWin.reset();
+                    }
+                }
+            }
+        }
+    }
+
+    PinkXP::applyBackdropMode (savedBackdrop);
+    PinkXP::restoreSkin (savedSkin, savedPixelVar, savedMetalVar);
+    if (savedCustom)
+        PinkXP::applyThemeFromSpec (savedCustomSpec, savedCustomName);
+    else
+        PinkXP::applyTheme (savedTheme);
+    y2k::i18n::setLanguage (savedLang);
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    pumpPendingMessages (10);
+
+    if (renderOutFile != juce::File{})
+        renderVirtuPetShowcasePng (renderOutFile);
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -3094,18 +3607,44 @@ int main (int argc, char** argv)
 
     juce::File dumpDir;
     juce::File p04ShotDir;
-    for (int i = 1; i + 1 < argc; ++i)
+    juce::File virtuPetRenderFile;
+    bool virtuPetOnly = false;
+    for (int i = 1; i < argc; ++i)
     {
-        if (std::string (argv[i]) == "--dump-png")
+        const std::string arg (argv[i]);
+        if (arg == "--dump-png" && i + 1 < argc)
         {
-            dumpDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            dumpDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[++i]);
             dumpDir.createDirectory();
         }
-        else if (std::string (argv[i]) == "--dump-p04-screenshots")
+        else if (arg == "--dump-p04-screenshots" && i + 1 < argc)
         {
-            p04ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            p04ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[++i]);
             p04ShotDir.createDirectory();
         }
+        else if (arg == "--render-virtupet" && i + 1 < argc)
+        {
+            const juce::String rawPath (argv[++i]);
+            virtuPetRenderFile = juce::File::isAbsolutePath (rawPath)
+                                     ? juce::File (rawPath)
+                                     : juce::File::getCurrentWorkingDirectory().getChildFile (rawPath);
+        }
+        else if (arg == "--virtupet-only")
+        {
+            virtuPetOnly = true;
+        }
+    }
+
+    if (virtuPetOnly)
+    {
+        testVirtuPetHoverMenuAndRoundedCorners (virtuPetRenderFile);
+        if (gFailures == 0)
+        {
+            std::printf ("VIRTUPET_UI_TEST_OK\n");
+            return 0;
+        }
+        std::fprintf (stderr, "VIRTUPET_UI_TEST_FAILED (%d failure(s))\n", gFailures);
+        return 1;
     }
 
    #if JUCE_WINDOWS
@@ -3118,6 +3657,7 @@ int main (int argc, char** argv)
    #endif
     testMacCaptureAccess();
     testPetDesktopPixels (dumpDir);
+    testVirtuPetHoverMenuAndRoundedCorners (virtuPetRenderFile);
     testWelcomeSignal();
     testStateMachineAndDescriptors();
     testBubblePlacementGeometry();

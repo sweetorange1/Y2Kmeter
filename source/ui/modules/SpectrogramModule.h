@@ -189,12 +189,29 @@ private:
     void syncBeatAnalysisSubscription() noexcept;
 
     bool  isTimeWarped() const noexcept { return timeWarpPct > 0.05f; }
+    static bool isCellMatrixWaterfallStyle (int style) noexcept;
+    bool  usesScreenAnchoredGrid() const noexcept;
     void themeExclusiveChanged() override;
     int waterfallStyle_ = -1;
     bool  usesTerrain() const noexcept { return contourMode != ContourMode::Off; }
     bool  usesCustomCellShading() const noexcept { return waterfallStyle_ >= 0 || usesTerrain() || showBeatGrid; }
+
+    struct CellShadeContext
+    {
+        float       hDither       = 0.0f;
+        juce::uint8 trDither      = 0;
+        float       hStyle        = 0.0f;
+        float       dHdtStyle     = 0.0f;
+        float       dHdfStyle     = 0.0f;
+        juce::uint8 trStyle       = 0;
+        float       lagCompress   = 1.0f;
+        bool        hasDitherCell = false;
+        bool        hasStyleCell  = false;
+    };
+
     juce::uint32 shadeWaterfall (float h, float dHdt, float dHdf, int x, int y,
-                                 juce::uint8 transient) const noexcept;
+                                 juce::uint8 transient,
+                                 const CellShadeContext& ctx) const noexcept;
     void  drawThemeExclusiveOverlay (juce::Graphics& g, juce::Rectangle<int> plot) const;
     bool  effectiveTexLinear() const noexcept;
     float warpAgeFromNewestU (float u01) const noexcept;
@@ -213,7 +230,8 @@ private:
                                        int ditherX,
                                        int ditherY,
                                        juce::uint8 transient255,
-                                       juce::uint8 beatMeta) const noexcept;
+                                       juce::uint8 beatMeta,
+                                       const CellShadeContext& ctx) const noexcept;
     juce::uint32 ringCellToArgb (int r, int c) const noexcept;
 
     struct WarpTap
@@ -347,10 +365,13 @@ private:
     mutable int                       warpTableCols_ = 0;
     mutable float                     warpTablePct_  = -1.0f;
     mutable std::vector<float>        warpedRowElevScratch_;
+    mutable std::vector<float>        warpedRowLagScratch_;
     mutable std::vector<float>        warpedRawElev_;
     mutable std::vector<float>        warpedSmoothElev_;
     mutable std::vector<juce::uint8>  warpedTransient_;
     mutable std::vector<juce::uint8>  warpedBeatMeta_;
+    mutable std::vector<double>       elevSat_;
+    mutable std::vector<int>          trPrefix_;
 
     // GL 增量纹理像素缓存（Left/Right 列主序环形纹理 + texRowPatches；Up/Down 展开缓存共用）
     std::vector<juce::uint32> texPixelsCache_;

@@ -814,7 +814,203 @@ double computeMeanAbsPixelDiff (const juce::Image& a, const juce::Image& b, juce
     return count > 0 ? (sum / (double) count) : 0.0;
 }
 
-// ---- Test 11: Contour Mode Anti-Flicker (Fisheye OFF & ON, Theme Exclusive OFF & ON) ----
+struct FlickerMetrics
+{
+    double meanAbsDiff          = 0.0; // mean |L(t) - L(t-1)| per pixel (0..255)
+    double maxMeanLumaDelta     = 0.0; // max |meanL(t) - meanL(t-1)|
+    int    meanLumaFlips        = 0;   // sign flips of global mean luma > 0.45
+    double meanPixelOsc         = 0.0; // mean 3-frame reversal min(|d1|,|d2|) when d1*d2 < 0
+    double strobePixelFrac      = 0.0; // fraction of (pixel, triplet) with 3-frame osc > 18.0
+    double alternatingStrobeFrac = 0.0; // fraction of (pixel, 4-frame) with +-+ / -+- and min(|d1|,|d2|,|d3|) > 14.0
+    double multiFlipStrobeFrac  = 0.0; // fraction of pixels reversing direction >= 3 times (amp > 16.0) across sequence
+};
+
+FlickerMetrics analyzeTemporalFlicker (const std::vector<juce::Image>& frames, juce::Rectangle<int> region)
+{
+    FlickerMetrics m;
+    if (frames.size() < 4)
+        return m;
+
+    auto r = region;
+    for (const auto& img : frames)
+        r = r.getIntersection (img.getBounds());
+    if (r.isEmpty())
+        return m;
+
+    const int nFrames = (int) frames.size();
+    const int w = r.getWidth();
+    const int h = r.getHeight();
+    const int nPix = w * h;
+    std::vector<float> luma ((size_t) nFrames * (size_t) nPix, 0.0f);
+    std::vector<double> frameMean ((size_t) nFrames, 0.0);
+
+    for (int f = 0; f < nFrames; ++f)
+    {
+        double sum = 0.0;
+        float* dst = luma.data() + (size_t) f * (size_t) nPix;
+        int idx = 0;
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+        {
+            for (int x = r.getX(); x < r.getRight(); ++x)
+            {
+                const auto c = frames[(size_t) f].getPixelAt (x, y);
+                const float l = (float) (0.2126 * (double) c.getRed()
+                                       + 0.7152 * (double) c.getGreen()
+                                       + 0.0722 * (double) c.getBlue());
+                dst[idx++] = l;
+                sum += (double) l;
+            }
+        }
+        frameMean[(size_t) f] = sum / (double) std::max (1, nPix);
+        if (f > 0)
+            m.maxMeanLumaDelta = std::max (m.maxMeanLumaDelta,
+                                           std::fabs (frameMean[(size_t) f] - frameMean[(size_t) (f - 1)]));
+        if (f >= 2)
+        {
+            const double dPrev = frameMean[(size_t) (f - 1)] - frameMean[(size_t) (f - 2)];
+            const double dCur  = frameMean[(size_t) f]       - frameMean[(size_t) (f - 1)];
+            if (dPrev * dCur < 0.0 && std::min (std::fabs (dPrev), std::fabs (dCur)) > 0.45)
+                ++m.meanLumaFlips;
+        }
+    }
+
+    double sumAbsDiff   = 0.0;
+    double sumOsc       = 0.0;
+    int    strobeCount  = 0;
+    int    altCount     = 0;
+    int    multiFlipPix = 0;
+
+    for (int p = 0; p < nPix; ++p)
+    {
+        int prevSigSign = 0;
+        int sigFlips    = 0;
+        for (int f = 1; f < nFrames; ++f)
+        {
+            const double l0 = (double) luma[(size_t) (f - 1) * (size_t) nPix + (size_t) p];
+            const double l1 = (double) luma[(size_t) f       * (size_t) nPix + (size_t) p];
+            const double d1 = l1 - l0;
+            sumAbsDiff += std::fabs (d1);
+
+            if (std::fabs (d1) > 16.0)
+            {
+                const int s = (d1 > 0.0) ? 1 : -1;
+                if (prevSigSign != 0 && s != prevSigSign)
+                    ++sigFlips;
+                prevSigSign = s;
+            }
+
+            if (f >= 2)
+            {
+                const double lm = (double) luma[(size_t) (f - 2) * (size_t) nPix + (size_t) p];
+                const double dPrev = l0 - lm;
+                if (dPrev * d1 < 0.0)
+                {
+                    const double osc = std::min (std::fabs (dPrev), std::fabs (d1));
+                    sumOsc += osc;
+                    if (osc > 18.0)
+                        ++strobeCount;
+                }
+            }
+
+            if (f >= 3)
+            {
+                const double lm2 = (double) luma[(size_t) (f - 3) * (size_t) nPix + (size_t) p];
+                const double lm1 = (double) luma[(size_t) (f - 2) * (size_t) nPix + (size_t) p];
+                const double da  = lm1 - lm2;
+                const double db  = l0  - lm1;
+                const double dc  = d1;
+                if (da * db < 0.0 && db * dc < 0.0)
+                {
+                    const double altAmp = std::min ({ std::fabs (da), std::fabs (db), std::fabs (dc) });
+                    if (altAmp > 14.0)
+                        ++altCount;
+                }
+            }
+        }
+        if (sigFlips >= 3)
+            ++multiFlipPix;
+    }
+
+    m.meanAbsDiff           = sumAbsDiff / (double) std::max (1, nPix * (nFrames - 1));
+    m.meanPixelOsc          = sumOsc     / (double) std::max (1, nPix * (nFrames - 2));
+    m.strobePixelFrac       = (double) strobeCount  / (double) std::max (1, nPix * (nFrames - 2));
+    m.alternatingStrobeFrac = (double) altCount     / (double) std::max (1, nPix * (nFrames - 3));
+    m.multiFlipStrobeFrac   = (double) multiFlipPix / (double) std::max (1, nPix);
+    return m;
+}
+
+// Render an 8x-amplified temporal flicker heatmap (black = 0, indigo -> red -> hot yellow = strobe)
+juce::Image buildTemporalHeatmap (const std::vector<juce::Image>& frames,
+                                  juce::Rectangle<int> region,
+                                  bool rawAbsDiffMode)
+{
+    auto r = region;
+    for (const auto& img : frames)
+        r = r.getIntersection (img.getBounds());
+    const int w = std::max (1, r.getWidth());
+    const int h = std::max (1, r.getHeight());
+    juce::Image out (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+    if (frames.size() < 3 || r.isEmpty())
+        return out;
+
+    const int nFrames = (int) frames.size();
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            double peakVal = 0.0;
+            for (int f = 1; f < nFrames; ++f)
+            {
+                const auto c0 = frames[(size_t) (f - 1)].getPixelAt (r.getX() + x, r.getY() + y);
+                const auto c1 = frames[(size_t) f].getPixelAt       (r.getX() + x, r.getY() + y);
+                const double l0 = 0.2126 * c0.getRed() + 0.7152 * c0.getGreen() + 0.0722 * c0.getBlue();
+                const double l1 = 0.2126 * c1.getRed() + 0.7152 * c1.getGreen() + 0.0722 * c1.getBlue();
+                if (rawAbsDiffMode)
+                {
+                    peakVal = std::max (peakVal, std::fabs (l1 - l0));
+                }
+                else if (f >= 2)
+                {
+                    const auto cm = frames[(size_t) (f - 2)].getPixelAt (r.getX() + x, r.getY() + y);
+                    const double lm = 0.2126 * cm.getRed() + 0.7152 * cm.getGreen() + 0.0722 * cm.getBlue();
+                    const double d0 = l0 - lm;
+                    const double d1 = l1 - l0;
+                    if (d0 * d1 < 0.0)
+                        peakVal = std::max (peakVal, std::min (std::fabs (d0), std::fabs (d1)));
+                }
+            }
+
+            // 8x amplification so even tiny 4-level shimmers show up clearly
+            const double t = std::clamp ((peakVal * 8.0) / 255.0, 0.0, 1.0);
+            juce::uint8 R = 0, G = 0, B = 0;
+            if (t < 0.35)
+            {
+                const double u = t / 0.35;
+                R = (juce::uint8) (u * 90.0);
+                G = (juce::uint8) (u * 14.0);
+                B = (juce::uint8) (u * 110.0);
+            }
+            else if (t < 0.70)
+            {
+                const double u = (t - 0.35) / 0.35;
+                R = (juce::uint8) (90.0 + u * 165.0);
+                G = (juce::uint8) (14.0 + u * 70.0);
+                B = (juce::uint8) (110.0 * (1.0 - u));
+            }
+            else
+            {
+                const double u = (t - 0.70) / 0.30;
+                R = 255;
+                G = (juce::uint8) (84.0 + u * 171.0);
+                B = (juce::uint8) (u * 120.0);
+            }
+            out.setPixelAt (x, y, juce::Colour::fromRGB (R, G, B));
+        }
+    }
+    return out;
+}
+
+// ---- Test 11: Real Moving-Audio & Steady Anti-Flicker (Linear + Fisheye, Stretched Plot, Theme Exclusive) ----
 void testContourAntiFlicker()
 {
     PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
@@ -826,7 +1022,7 @@ void testContourAntiFlicker()
 
     TestSpectrogram mod (hub);
     mod.setVisible (true);
-    mod.setBounds (0, 0, 320, 150);
+    mod.setBounds (0, 0, 420, 210);
     mod.setShowLabels (false);
     mod.setShowGrid (false);
     mod.setScrollSpeed (60.0f);
@@ -836,9 +1032,10 @@ void testContourAntiFlicker()
     juce::uint64 sampleCounter = 0;
     juce::uint64 tickCounter   = 0;
 
-    // Warm up the entire ring buffer with rock-solid steady harmonic tones
+    // 11A) Steady multi-harmonic tones: per-pixel + global anti-flicker across all 7 contour modes
+    //      (both Linear and Fisheye 70%, both Standard and Theme Exclusive)
     mod.setContourMode (SpectrogramModule::ContourMode::ContourLines);
-    feedSteadyToneFrames (hub, mod, 360, sampleCounter, tickCounter);
+    feedSteadyToneFrames (hub, mod, 460, sampleCounter, tickCounter);
 
     struct ModeCase
     {
@@ -855,8 +1052,7 @@ void testContourAntiFlicker()
         { SpectrogramModule::ContourMode::ZebraExposure, "ZebraExposure" }
     };
 
-    const auto plot = mod.getPlotRect();
-    const auto rightHalf = plot.withTrimmedLeft (plot.getWidth() / 2);
+    const auto plot420 = mod.getPlotRect();
 
     for (bool exclusiveOn : { false, true })
     {
@@ -867,107 +1063,206 @@ void testContourAntiFlicker()
             for (const auto& mc : kContourModes)
             {
                 mod.setContourMode (mc.mode);
-                // Settle 4 frames after mode switch
                 feedSteadyToneFrames (hub, mod, 4, sampleCounter, tickCounter);
 
-                constexpr int kFrames = 12;
-                double fullLuma[kFrames] {};
-                double rightLuma[kFrames] {};
-                double maxDeltaFull  = 0.0;
-                double maxDeltaRight = 0.0;
-                int    signFlips     = 0;
-
+                constexpr int kFrames = 14;
+                std::vector<juce::Image> seq;
+                seq.reserve (kFrames);
                 for (int f = 0; f < kFrames; ++f)
                 {
                     feedSteadyToneFrames (hub, mod, 1, sampleCounter, tickCounter);
-                    const auto img = mod.renderCpuImage();
-                    fullLuma[f]  = computeMeanLuma (img, plot);
-                    rightLuma[f] = computeMeanLuma (img, rightHalf);
-
-                    if (f > 0)
-                    {
-                        const double dF = std::fabs (fullLuma[f]  - fullLuma[f - 1]);
-                        const double dR = std::fabs (rightLuma[f] - rightLuma[f - 1]);
-                        maxDeltaFull  = std::max (maxDeltaFull,  dF);
-                        maxDeltaRight = std::max (maxDeltaRight, dR);
-                        if (f >= 2)
-                        {
-                            const double prevSigned = rightLuma[f - 1] - rightLuma[f - 2];
-                            const double curSigned  = rightLuma[f]     - rightLuma[f - 1];
-                            if (prevSigned * curSigned < 0.0 && std::min (std::fabs (prevSigned), std::fabs (curSigned)) > 0.45)
-                                ++signFlips;
-                        }
-                    }
+                    seq.push_back (mod.renderCpuImage());
                 }
 
-                // Also verify GL snapshot builds cleanly and contains finite vertices + valid texture
+                const auto fm = analyzeTemporalFlicker (seq, plot420);
+
+                // Verify GL snapshot builds cleanly + static screen-anchored UVs for screen-anchored modes
                 mod.setGlHostAvailable (true);
                 mod.forceBuildGlSnapshot();
                 const auto snap = mod.getGlSnapshot();
                 mod.setGlHostAvailable (false);
 
-                const bool glOk = (snap != nullptr && snap->texW > 0 && snap->texH > 0);
+                const bool expectStaticUv = (warpPct > 0.05f)
+                                         || (mc.mode == SpectrogramModule::ContourMode::TopoDither)
+                                         || (mc.mode == SpectrogramModule::ContourMode::ZebraExposure)
+                                         || exclusiveOn;
+                const bool glUvOk = (! expectStaticUv)
+                                 || (snap != nullptr && ! snap->texWrapRepeatT
+                                     && std::fabs (snap->texScrollU) < 1.0e-5f
+                                     && std::fabs (snap->texWinW - 1.0f) < 1.0e-5f);
+                const bool glOk = (snap != nullptr && snap->texW > 0 && snap->texH > 0 && glUvOk);
                 const std::string tag = std::string (mc.name)
                     + (warpPct > 0.0f ? " [Fisheye 70%]" : " [Linear]")
                     + (exclusiveOn ? " [Exclusive]" : " [Standard]");
 
-                check (glOk && maxDeltaFull < 0.90 && maxDeltaRight < 1.10 && signFlips == 0,
-                       "Contour steady anti-flicker " + tag
-                       + " (maxDeltaFull=" + std::to_string (maxDeltaFull)
-                       + ", maxDeltaRight=" + std::to_string (maxDeltaRight)
-                       + ", strobeFlips=" + std::to_string (signFlips) + ")");
+                check (glOk && fm.maxMeanLumaDelta < 0.90 && fm.meanLumaFlips == 0
+                       && fm.meanAbsDiff < 2.2 && fm.meanPixelOsc < 0.85 && fm.strobePixelFrac < 0.005,
+                       "Contour steady per-pixel anti-flicker " + tag
+                       + " (meanDiff=" + std::to_string (fm.meanAbsDiff)
+                       + ", meanOsc=" + std::to_string (fm.meanPixelOsc)
+                       + ", strobeFrac=" + std::to_string (fm.strobePixelFrac) + ")");
             }
         }
     }
 
-    // Smooth frequency sweep with Fisheye ON (70%): verify zero 2-state strobing during live movement
+    // 11B) REAL MOVING AUDIO (beats + chords + vibrato sweeps) at stretched plot sizes (plotW != cols!):
+    //      Test both 420x210 (cellPx=1 & cellPx=2) and odd stretched 517x193 (cellPx=2 -> cols*2 != plotW)!
+    struct SizeSpec { int w; int h; int cellPx; const char* label; };
+    constexpr SizeSpec kMovingSizes[] = {
+        { 420, 210, 1, "420x210@1px" },
+        { 517, 193, 2, "517x193@2px(stretched)" }
+    };
+
+    for (const auto& sz : kMovingSizes)
     {
         mod.setThemeExclusive (false);
-        mod.setTimeWarp (70.0f);
-        mod.setContourMode (SpectrogramModule::ContourMode::ContourLines);
+        mod.setContourMode (SpectrogramModule::ContourMode::Off);
+        mod.setTimeWarp (0.0f);
+        mod.setCellPx (sz.cellPx);
+        mod.setScrollSpeed (60.0f * (float) sz.cellPx);
+        mod.setBounds (0, 0, sz.w, sz.h);
+        const auto plot = mod.getPlotRect();
+        const auto left25 = plot.withWidth (std::max (16, plot.getWidth() / 4));
 
-        constexpr double sr = 48000.0;
-        constexpr int hop = 800;
-        std::vector<float> buf ((size_t) hop);
-        AnalyserHub::FrameSnapshot snap;
-        snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum);
-        snap.dtSec = 1.0f / 60.0f;
+        // Fill history with rich musical beats + sweeps
+        feedRichMusicalFrames (hub, mod, 360, sampleCounter, tickCounter);
 
-        double sweepPhase = 0.0;
-        auto pushSweepFrame = [&] (int stepIdx)
+        // (1) TopoDither with Fisheye OFF (Linear) AND Fisheye ON (70%) on real moving audio
+        for (float warpPct : { 0.0f, 70.0f })
         {
-            const double freq = 220.0 * std::pow (2.0, (double) stepIdx / 120.0); // smooth 1-octave/2s glide
-            for (int i = 0; i < hop; ++i)
+            PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setThemeExclusive (false);
+            mod.setTimeWarp (warpPct);
+            mod.setContourMode (SpectrogramModule::ContourMode::TopoDither);
+            feedRichMusicalFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+            std::vector<juce::Image> seq;
+            seq.reserve (14);
+            for (int f = 0; f < 14; ++f)
             {
-                sweepPhase += 2.0 * kPi * freq / sr;
-                buf[(size_t) i] = (float) (0.55 * std::sin (sweepPhase));
+                feedRichMusicalFrames (hub, mod, 1, sampleCounter, tickCounter);
+                seq.push_back (mod.renderCpuImage());
             }
-            sampleCounter += (juce::uint64) hop;
-            hub.pushStereo (buf.data(), buf.data(), hop, 2);
-            snap.tickCount = ++tickCounter;
-            snap.timeSec   = (double) tickCounter / 60.0;
-            mod.onFrame (snap);
-        };
-
-        for (int s = 0; s < 40; ++s) pushSweepFrame (s);
-        double prevL = computeMeanLuma (mod.renderCpuImage(), plot);
-        double prevDiff = 0.0;
-        int sweepStrobes = 0;
-        double maxJump = 0.0;
-        for (int s = 40; s < 56; ++s)
-        {
-            pushSweepFrame (s);
-            const double curL = computeMeanLuma (mod.renderCpuImage(), plot);
-            const double diff = curL - prevL;
-            maxJump = std::max (maxJump, std::fabs (diff));
-            if (s > 40 && diff * prevDiff < 0.0 && std::min (std::fabs (diff), std::fabs (prevDiff)) > 0.8)
-                ++sweepStrobes;
-            prevDiff = diff;
-            prevL = curL;
+            const auto fm = analyzeTemporalFlicker (seq, plot);
+            const std::string tag = std::string ("TopoDither ") + sz.label
+                + (warpPct > 0.0f ? " [Fisheye 70%]" : " [Linear]");
+            check (fm.alternatingStrobeFrac < 0.008 && fm.multiFlipStrobeFrac < 0.015 && fm.meanPixelOsc < 2.2,
+                   "Moving-audio zero-strobe " + tag
+                   + " (meanOsc=" + std::to_string (fm.meanPixelOsc)
+                   + ", altStrobe=" + std::to_string (fm.alternatingStrobeFrac)
+                   + ", multiFlip=" + std::to_string (fm.multiFlipStrobeFrac) + ")");
         }
-        check (sweepStrobes == 0 && maxJump < 2.2,
-               "Smooth sweep with ContourLines + Fisheye 70% has zero 2-state strobing (strobes="
-               + std::to_string (sweepStrobes) + ", maxJump=" + std::to_string (maxJump) + ")");
+
+        // (2) ContourLines + Terraced + ZebraExposure left-most 25% compressed region in Fisheye 70%
+        constexpr SpectrogramModule::ContourMode kLeftEdgeModes[] = {
+            SpectrogramModule::ContourMode::ContourLines,
+            SpectrogramModule::ContourMode::Terraced,
+            SpectrogramModule::ContourMode::ZebraExposure
+        };
+        constexpr const char* kLeftEdgeNames[] = { "ContourLines", "Terraced", "ZebraExposure" };
+        for (int mi = 0; mi < 3; ++mi)
+        {
+            PinkXP::applySkinVariant (PinkXP::SkinId::neon, 0);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setThemeExclusive (false);
+            mod.setTimeWarp (70.0f);
+            mod.setContourMode (kLeftEdgeModes[mi]);
+            feedRichMusicalFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+            std::vector<juce::Image> seq;
+            seq.reserve (14);
+            for (int f = 0; f < 14; ++f)
+            {
+                feedRichMusicalFrames (hub, mod, 1, sampleCounter, tickCounter);
+                seq.push_back (mod.renderCpuImage());
+            }
+            const auto fmLeft = analyzeTemporalFlicker (seq, left25);
+            const std::string tag = std::string (kLeftEdgeNames[mi]) + " Left-25% Fisheye 70% " + sz.label;
+            check (fmLeft.meanPixelOsc < 1.8 && fmLeft.alternatingStrobeFrac < 0.006
+                   && fmLeft.multiFlipStrobeFrac < 0.012 && fmLeft.meanAbsDiff < 6.5,
+                   "Moving-audio compressed left-edge calm " + tag
+                   + " (leftDiff=" + std::to_string (fmLeft.meanAbsDiff)
+                   + ", leftOsc=" + std::to_string (fmLeft.meanPixelOsc)
+                   + ", altStrobe=" + std::to_string (fmLeft.alternatingStrobeFrac)
+                   + ", multiFlip=" + std::to_string (fmLeft.multiFlipStrobeFrac) + ")");
+        }
+
+        // (3) Theme Exclusive patterned skins: Classic Desktop (1), Flip Phone (14),
+        //     Pixel Classic (0), Purikura (12), B1 Rave (13), Air Pop (15), Redline 02 (17)
+        //     with Fisheye OFF (Linear) AND Fisheye ON (70%) on real moving audio!
+        constexpr int kPatternSkins[] = { 1, 14, 0, 12, 13, 15, 17 };
+        for (int skinIdx : kPatternSkins)
+        {
+            PinkXP::applySkinVariant (kAll18Themes[skinIdx].skin, kAll18Themes[skinIdx].variant);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setThemeExclusive (true);
+            mod.setContourMode (SpectrogramModule::ContourMode::Off);
+
+            for (float warpPct : { 0.0f, 70.0f })
+            {
+                mod.setTimeWarp (warpPct);
+                feedRichMusicalFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+                std::vector<juce::Image> seq;
+                seq.reserve (14);
+                for (int f = 0; f < 14; ++f)
+                {
+                    feedRichMusicalFrames (hub, mod, 1, sampleCounter, tickCounter);
+                    seq.push_back (mod.renderCpuImage());
+                }
+                const auto fm = analyzeTemporalFlicker (seq, plot);
+
+                // Verify GL snapshot also uses static screen-anchored UV (no scrolling texture beat!)
+                mod.setGlHostAvailable (true);
+                mod.forceBuildGlSnapshot();
+                const auto snap = mod.getGlSnapshot();
+                mod.setGlHostAvailable (false);
+                const bool glStaticUv = (snap != nullptr && snap->texW > 0 && snap->texH > 0
+                                         && ! snap->texWrapRepeatT
+                                         && std::fabs (snap->texScrollU) < 1.0e-5f
+                                         && std::fabs (snap->texWinW - 1.0f) < 1.0e-5f);
+
+                const std::string tag = std::string (kAll18Themes[skinIdx].title) + " " + sz.label
+                    + (warpPct > 0.0f ? " [Fisheye 70%]" : " [Linear]");
+                check (glStaticUv && fm.alternatingStrobeFrac < 0.008 && fm.multiFlipStrobeFrac < 0.015
+                       && fm.meanPixelOsc < 2.2,
+                       "Moving-audio Theme Exclusive zero-strobe " + tag
+                       + " (meanOsc=" + std::to_string (fm.meanPixelOsc)
+                       + ", altStrobe=" + std::to_string (fm.alternatingStrobeFrac)
+                       + ", multiFlip=" + std::to_string (fm.multiFlipStrobeFrac) + ")");
+            }
+        }
+    }
+
+    // 11C) Steady-tone verification specifically for Classic Desktop (1) & Flip Phone (14) Linear:
+    //      even in steady audio/silence, fixed screen matrices must have near-0.0 pixel diff!
+    mod.setCellPx (1);
+    mod.setScrollSpeed (60.0f);
+    mod.setBounds (0, 0, 420, 210);
+    mod.setContourMode (SpectrogramModule::ContourMode::Off);
+    mod.setTimeWarp (0.0f);
+    mod.setThemeExclusive (true);
+    feedSteadyToneFrames (hub, mod, 460, sampleCounter, tickCounter);
+    for (int skinIdx : { 1, 14, 0, 13, 15, 17 })
+    {
+        PinkXP::applySkinVariant (kAll18Themes[skinIdx].skin, kAll18Themes[skinIdx].variant);
+        PinkXP::applyMatchingSkinPalette();
+        feedSteadyToneFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+        std::vector<juce::Image> seq;
+        seq.reserve (12);
+        for (int f = 0; f < 12; ++f)
+        {
+            feedSteadyToneFrames (hub, mod, 1, sampleCounter, tickCounter);
+            seq.push_back (mod.renderCpuImage());
+        }
+        const auto fm = analyzeTemporalFlicker (seq, mod.getPlotRect());
+        check (fm.meanAbsDiff < 1.2 && fm.meanPixelOsc < 0.5 && fm.strobePixelFrac < 0.002,
+               std::string ("Steady-tone rock-solid matrix ") + kAll18Themes[skinIdx].title
+               + " [Linear] (meanDiff=" + std::to_string (fm.meanAbsDiff)
+               + ", meanOsc=" + std::to_string (fm.meanPixelOsc)
+               + ", strobeFrac=" + std::to_string (fm.strobePixelFrac) + ")");
     }
 }
 
@@ -1250,6 +1545,131 @@ void renderV390SpecSheets (const juce::File& outDir)
         }
 
         writePngFile (sheet, outDir.getChildFile ("spectrogram_contour_fisheye.png"), "SPEC_CONTOUR_FISHEYE_WRITTEN");
+    }
+
+    // 3) Real Moving-Audio Consecutive Frame + Temporal Diff Audit Sheet: spectrogram_flicker_audit.png
+    {
+        AnalyserHub hub;
+        hub.prepare (48000.0, 800);
+
+        constexpr int modW      = 420;
+        constexpr int modH      = 210;
+        constexpr int cellW     = 310;
+        constexpr int cellH     = 155;
+        constexpr int labelH    = 24;
+        constexpr int pad       = 12;
+        constexpr int dispCols  = 5; // T+0, T+1, T+2, T+3, Temporal Flicker Heatmap (8x)
+
+        struct AuditRow
+        {
+            const char* name;
+            SpectrogramModule::ContourMode mode;
+            bool themeEx;
+            float warpPct;
+            PinkXP::SkinId skin;
+            int variant;
+            bool leftEdgeZoom;
+        };
+        const AuditRow auditRows[] = {
+            { "TopoDither [Linear, Moving Beats+Sweep]",           SpectrogramModule::ContourMode::TopoDither,   false,  0.0f, PinkXP::SkinId::pixelClassic, 0, false },
+            { "ContourLines [Fisheye 70% Left-25% 3x Zoom]",       SpectrogramModule::ContourMode::ContourLines, false, 70.0f, PinkXP::SkinId::neon,         0, true  },
+            { "Classic Desktop Win95 [Linear, Moving Beats+Sweep]",SpectrogramModule::ContourMode::Off,          true,   0.0f, PinkXP::SkinId::pinkXP,       0, false },
+            { "Flip Phone LCD [Linear, Moving Beats+Sweep]",       SpectrogramModule::ContourMode::Off,          true,   0.0f, PinkXP::SkinId::flipPhone,    0, false },
+            { "TopoDither [Fisheye 70%, Moving Beats+Sweep]",      SpectrogramModule::ContourMode::TopoDither,   false, 70.0f, PinkXP::SkinId::pixelClassic, 0, false }
+        };
+        constexpr int numRows = (int) std::size (auditRows);
+
+        TestSpectrogram mod (hub);
+        mod.setVisible (true);
+        mod.setBounds (0, 0, modW, modH);
+        mod.setShowLabels (false);
+        mod.setShowGrid (false);
+        mod.setScrollSpeed (60.0f);
+        mod.setContourLevels (4);
+        mod.setGlHostAvailable (false);
+
+        juce::uint64 sampleCounter = 0;
+        juce::uint64 tickCounter   = 0;
+        feedRichMusicalFrames (hub, mod, 440, sampleCounter, tickCounter);
+
+        const int sheetW = pad + dispCols * (cellW + pad);
+        const int sheetH = pad + 30 + numRows * (cellH + labelH + pad);
+        juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+        juce::Graphics sg (sheet);
+        sg.fillAll (juce::Colour (0xff0b0d13));
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        sg.setColour (juce::Colour (0xffffffff));
+        sg.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+        sg.drawText ("Spectrogram Real Moving-Audio Flicker Audit (T+0..T+3 + 8x Temporal Flicker Heatmap | Black = Zero Flicker)",
+                     pad, pad, sheetW - 2 * pad, 24, juce::Justification::centredLeft);
+
+        const auto plot = mod.getPlotRect();
+        const auto left25 = plot.withWidth (std::max (24, plot.getWidth() / 4));
+
+        for (int r = 0; r < numRows; ++r)
+        {
+            const auto& spec = auditRows[r];
+            PinkXP::applySkinVariant (spec.skin, spec.variant);
+            PinkXP::applyMatchingSkinPalette();
+            mod.setThemeExclusive (spec.themeEx);
+            mod.setContourMode (spec.mode);
+            mod.setTimeWarp (spec.warpPct);
+            feedRichMusicalFrames (hub, mod, 4, sampleCounter, tickCounter);
+
+            constexpr int kAuditFrames = 10;
+            std::vector<juce::Image> seq;
+            seq.reserve (kAuditFrames);
+            for (int f = 0; f < kAuditFrames; ++f)
+            {
+                feedRichMusicalFrames (hub, mod, 1, sampleCounter, tickCounter);
+                seq.push_back (mod.renderCpuImage());
+            }
+
+            const auto evalRect = spec.leftEdgeZoom ? left25 : plot;
+            const auto fm = analyzeTemporalFlicker (seq, evalRect);
+            const auto heatmap = buildTemporalHeatmap (seq, evalRect, spec.leftEdgeZoom);
+            const int y = pad + 30 + r * (cellH + labelH + pad);
+
+            for (int c = 0; c < dispCols; ++c)
+            {
+                const int x = pad + c * (cellW + pad);
+                sg.setColour (c == dispCols - 1 ? juce::Colour (0xffffd37a) : juce::Colour (0xffdce4f5));
+                sg.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+
+                char hdr[200];
+                if (c == 0)
+                    std::snprintf (hdr, sizeof (hdr), "%s | T+0", spec.name);
+                else if (c < 4)
+                    std::snprintf (hdr, sizeof (hdr), "Scrolling Frame T+%d", c);
+                else
+                    std::snprintf (hdr, sizeof (hdr), "8x %s | osc=%.2f alt=%.2f%%",
+                                   spec.leftEdgeZoom ? "LeftDiff" : "OscMap",
+                                   fm.meanPixelOsc,
+                                   fm.alternatingStrobeFrac * 100.0);
+
+                sg.drawText (hdr, x, y, cellW, labelH - 2, juce::Justification::centredLeft);
+
+                if (c < 4)
+                {
+                    sg.setImageResamplingQuality (spec.leftEdgeZoom ? juce::Graphics::lowResamplingQuality
+                                                                    : juce::Graphics::mediumResamplingQuality);
+                    sg.drawImage (seq[(size_t) c], x, y + labelH, cellW, cellH,
+                                  evalRect.getX(), evalRect.getY(), evalRect.getWidth(), evalRect.getHeight());
+                }
+                else
+                {
+                    sg.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                    sg.drawImage (heatmap, x, y + labelH, cellW, cellH,
+                                  0, 0, heatmap.getWidth(), heatmap.getHeight());
+                }
+
+                sg.setColour (c == dispCols - 1 ? juce::Colour (0xff5c4b28) : juce::Colour (0xff2b3346));
+                sg.drawRect (x, y + labelH, cellW, cellH, 1);
+            }
+        }
+
+        writePngFile (sheet, outDir.getChildFile ("spectrogram_flicker_audit.png"), "SPEC_FLICKER_AUDIT_WRITTEN");
     }
 }
 

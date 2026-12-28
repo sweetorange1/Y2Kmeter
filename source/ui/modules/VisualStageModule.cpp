@@ -1,4 +1,5 @@
-#include "source/ui/modules/PolarScenes.h"
+#include "source/ui/ThemeExclusive.h"
+#include "source/ui/modules/ExclusiveVisualStage.h"
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
 #include "source/ui/modules/MillenniumLab.h"
@@ -2941,35 +2942,76 @@ void VisualStageModule::buildResonator (std::vector<float>& v, juce::Rectangle<f
         buildPurikuraExclusive (v, clip, cx, cy, maxR);
         return;
     }
-    static constexpr float spans[] = { 356,332,320,352,320,320,285,316,304,
-                                       308,333,350,328,286,304,316,333,370 };
-    const float scale = juce::jmin (clip.getWidth() / spans[style], clip.getHeight() / 196.f);
-    if (scale <= 0.f) return;
-    const bool guides = showReticle && ! PinkXP::shouldHideModuleGuides() && ! PinkXP::isChromaKeySkin();
-    const auto bg = PinkXP::content;
-    const auto ink = PinkXP::readableInkOn (bg);
-    auto readable = [this,bg](float u) {
-        return PinkXP::Craft::readableAccentOn(sampleColor(u),bg,3.1f);
-    };
-    auto accent = readable (.65f);
-    auto other = readable (.1f);
-    if (polarColorAt (colorMode) == y2k::palette::PaletteId::theme)
+    const float minDim = juce::jmin (clip.getWidth(), clip.getHeight());
+    if (minDim < 18.0f)
+        return;
+
+    const float R = minDim * 0.415f;
+    const float u = R / 100.0f;
+    const auto  bg = PinkXP::content;
+    const bool  dark = bg.getPerceivedBrightness() < 0.5f;
+    const bool  bare = PinkXP::isChromaKeySkin();
+    const bool  guides = showReticle && ! PinkXP::shouldHideModuleGuides() && ! bare;
+    const auto  ink = PinkXP::readableInkOn (bg);
+
+    auto readable = [this, bg] (float pos)
     {
-        accent = y2k::palette::meterPrimaryOn (bg, 3.2f);
-        other = y2k::palette::meterSecondaryOn (bg, false, accent, 3.1f);
+        return PinkXP::Craft::readableAccentOn (sampleColor (pos), bg, 3.1f);
+    };
+
+    const bool isThemePalette = (polarColorAt (colorMode) == y2k::palette::PaletteId::theme);
+    auto accentA   = readable (0.65f);
+    auto accentB   = readable (0.10f);
+    auto accentC   = readable (0.35f);
+    auto selAccent = readable (0.88f);
+
+    if (isThemePalette)
+    {
+        accentA = y2k::palette::meterPrimaryOn (bg, 3.2f);
+        const auto fallbackB = readable (dark ? 0.90f : 0.28f);
+        accentB = y2k::palette::meterSecondaryOn (bg, false, fallbackB, 3.1f);
+        selAccent = PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 3.0f);
+
+        auto hueDist = [] (juce::Colour c1, juce::Colour c2) noexcept -> float
+        {
+            const float dh = std::abs (c1.getHue() - c2.getHue());
+            return dh > 0.5f ? (1.0f - dh) : dh;
+        };
+        const bool a2CloseToA = (! PinkXP::Craft::hasDistinctAccent2())
+                             || (hueDist (accentA, accentB) < 0.07f && accentA.getSaturation() > 0.15f);
+        const bool selDistinct = (selAccent.getSaturation() > 0.22f
+                                  && (accentA.getSaturation() < 0.12f || hueDist (accentA, selAccent) > 0.055f));
+        if (a2CloseToA && selDistinct)
+            accentB = selAccent;
+
+        accentC = readable (0.35f).interpolatedWith (accentA, 0.16f);
     }
-    const float gate = glitchKick ? glitchTimer / .15f : 0.f;
-    // Keep the transient colour split on the moving parts. Never
-    // displace the whole frame or the axis labels on a kick.
-    other = other.interpolatedWith(ink,juce::jlimit(0.f,.23f,.23f*gate));
-    const float strength = juce::jlimit (0.f, 1.f, bassPulse * 1.5f);
-    const float phase = float (std::fmod(phaseAngle, juce::MathConstants<double>::twoPi * 100.));
-    // Rotary mechanisms wrap in radians, conveyor belts in cycles.
-    const float transport = float (std::fmod (phaseAngle, 100.0));
-    const y2k::polar::Scene object { v, clip, {cx,cy}, scale, barCountIdx, guides, phase, transport,
-        bassEnergy,midEnergy,highEnergy,strength,stereoPan,stereoWidth,correlation,
-        bg,ink,accent,other,readable(.35f).interpolatedWith(accent,.16f) };
-    object.draw (style,waveSamples,waveSamplesR);
+
+    const float gate = glitchKick ? juce::jlimit (0.0f, 1.0f, glitchTimer / 0.15f) : 0.0f;
+    const float kick = juce::jlimit (0.0f, 1.0f, bassPulse * 1.35f);
+    const int   nBars = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
+
+    std::array<float, kMaxShockwaves> shR {};
+    std::array<float, kMaxShockwaves> shA {};
+    for (int i = 0; i < kMaxShockwaves; ++i)
+    {
+        shR[(size_t) i] = shockwaves[(size_t) i].radius01;
+        shA[(size_t) i] = shockwaves[(size_t) i].alpha;
+    }
+
+    const y2k::polar_exclusive::Context ctx {
+        v, clip, cx, cy, R, u,
+        nBars, barCountIdx, dark, bare, guides, isThemePalette,
+        barValL.data(), barValR.data(), peakValL.data(), peakValR.data(),
+        waveSamples.data(), waveSamplesR.data(), (int) waveSamples.size(),
+        shR.data(), shA.data(), kMaxShockwaves,
+        bassEnergy, midEnergy, highEnergy, kick,
+        stereoWidth, stereoPan, correlation, gate,
+        phaseAngle, simTime,
+        bg, ink, accentA, accentB, accentC, selAccent,
+        PinkXP::face, PinkXP::hl, PinkXP::shdw
+    };
+    y2k::polar_exclusive::draw (style, ctx);
 }
 
 void VisualStageModule::populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const

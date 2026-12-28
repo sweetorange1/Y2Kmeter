@@ -93,6 +93,21 @@ namespace
         return t * t * (3.0f - 2.0f * t);
     }
 
+    // C2-continuous Cubic B-spline kernel (M4): exact linear ramp reproduction at scale=1,
+    // strictly non-negative (zero ringing), and sinc^4 (>53 dB) anti-aliasing on compressed Fisheye lags.
+    inline float cubicBSpline (float u) noexcept
+    {
+        const float a = std::abs (u);
+        if (a < 1.0f)
+            return (4.0f - 6.0f * a * a + 3.0f * a * a * a) * (1.0f / 6.0f);
+        if (a < 2.0f)
+        {
+            const float t = 2.0f - a;
+            return (t * t * t) * (1.0f / 6.0f);
+        }
+        return 0.0f;
+    }
+
     inline int triWave16 (int v) noexcept
     {
         const int m = v & 15;
@@ -213,6 +228,33 @@ void SpectrogramModule::syncBeatAnalysisSubscription() noexcept
         hub.release (AnalyserHub::Kind::MusicAnalysis);
         beatHubRetained_ = false;
     }
+}
+
+bool SpectrogramModule::isCellMatrixWaterfallStyle (int style) noexcept
+{
+    return style == 0 || style == 1 || style == 13 || style == 14 || style == 15 || style == 17;
+}
+
+bool SpectrogramModule::usesScreenAnchoredGrid() const noexcept
+{
+    if (isTimeWarped())
+        return true;
+    if (contourMode == ContourMode::TopoDither || contourMode == ContourMode::ZebraExposure)
+        return true;
+    if (waterfallStyle_ >= 0)
+    {
+        switch (waterfallStyle_)
+        {
+            case 2:  // Luna Desktop (y-only)
+            case 3:  // Mirror Silver (y-only)
+            case 4:  // Liquid Mercury (y-only)
+            case 10: // Midnight VCD (y-only)
+                return false;
+            default:
+                return true; // All horizontal-pattern Theme Exclusive styles anchor to screen coordinates
+        }
+    }
+    return false;
 }
 
 bool SpectrogramModule::effectiveTexLinear() const noexcept
@@ -829,7 +871,7 @@ void SpectrogramModule::setTimeWarp (float pct0To100)
     warpedImageDirty_ = true;
     if (! glDirectActive.load (std::memory_order_acquire))
     {
-        if (isTimeWarped())
+        if (usesScreenAnchoredGrid())
             ensureWarpedImage();
         else if (rows > 0 && cols > 0)
             ensureImage();
@@ -859,7 +901,7 @@ void SpectrogramModule::invalidateVisualGrading (bool paletteDirty, bool tiltDir
     // GL 直绘已接管时不重绘 CPU 软件位图（脱离/回退到软绘时由 ensureImage / ensureWarpedImage 按需重建）
     if (! glDirectActive.load (std::memory_order_acquire))
     {
-        if (isTimeWarped())
+        if (usesScreenAnchoredGrid())
         {
             if (warpedImageBuf_.isValid())
                 ensureWarpedImage();
@@ -953,11 +995,11 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
     const int spanRowsPx = isVertical() ? canvasW : canvasH;
     int newCols = juce::jmax (1, spanColsPx / cellPx);
     int newRows = juce::jmax (1, spanRowsPx / cellPx);
-    const bool warpedNow = isTimeWarped();
+    const bool screenGridNow = usesScreenAnchoredGrid();
 
-    // 时间拉伸（Time Warp）需每帧按非线性年龄重采样整屏历史：在超大窗/4K 全屏下限制展开网格至 960x540，
+    // 屏幕锚定网格（Time Warp / 像素抖动地形 / 主题限定纹理）每帧构建整屏帧缓存：在超大窗/4K 下限制上限至 960x540，
     //   保持 60/120Hz 稳态 CPU < 0.8ms，同时与 FoxScope 1024x256 地形密度相当。
-    if (warpedNow && (juce::int64) canvasW * (juce::int64) canvasH > 480000)
+    if (screenGridNow && (juce::int64) canvasW * (juce::int64) canvasH > 480000)
     {
         newCols = juce::jmin (newCols, 960);
         newRows = juce::jmin (newRows, 540);
@@ -976,13 +1018,13 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
 
     if (newRows == rows && newCols == cols && (int) gridData.size() == rows * cols)
     {
-        if (canvasW == lastCanvasW && canvasH == lastCanvasH && warpedNow == lastGridWarped_)
+        if (canvasW == lastCanvasW && canvasH == lastCanvasH && screenGridNow == lastGridWarped_)
             return;
 
-        // 网格行列数未变（如切换 Time Warp 开关或微调 1~2px 外框）：完整保留现有语谱瀑布历史，零黑屏重置
+        // 网格行列数未变（如切换 Time Warp / 主题限定 / 抖动地形或微调 1~2px 外框）：完整保留现有语谱瀑布历史，零黑屏重置
         lastCanvasW = canvasW;
         lastCanvasH = canvasH;
-        lastGridWarped_ = warpedNow;
+        lastGridWarped_ = screenGridNow;
         warpTableCols_ = 0;
         invalidateRingTexture();
         imageBufDirty_ = true;
@@ -1011,7 +1053,7 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
 
     lastCanvasW = canvasW;
     lastCanvasH = canvasH;
-    lastGridWarped_ = warpedNow;
+    lastGridWarped_ = screenGridNow;
     invalidateRingTexture();
     imageBufDirty_ = true;
     warpedImageDirty_ = true;
@@ -1605,32 +1647,63 @@ float SpectrogramModule::sampleRingElevation2D (int r, int c, int oldestCol, int
 // 18-theme signature structural, material, quantization, and audio-coupled spectrogram shader.
 // Runs identically in GL texture and CPU fallback paths with zero per-pixel heap allocations.
 juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
-                                                int x, int y, juce::uint8 transient) const noexcept
+                                                int x, int y, juce::uint8 transient,
+                                                const CellShadeContext& ctx) const noexcept
 {
-    const int u = juce::jlimit (0, 255, (int) (h * 255.0f + 0.5f));
+    const float       hEff    = ctx.hasStyleCell ? ctx.hStyle    : h;
+    const float       dHdtEff = ctx.hasStyleCell ? ctx.dHdtStyle : dHdt;
+    const float       dHdfEff = ctx.hasStyleCell ? ctx.dHdfStyle : dHdf;
+    const juce::uint8 trEff   = ctx.hasStyleCell ? ctx.trStyle   : transient;
+
+    const float uEffF = juce::jlimit (0.0f, 255.0f, hEff * 255.0f);
+    const int   u     = (int) (uEffF + 0.5f);
 
     // Chroma-key / transparent backdrop: keep silent pixels strictly keyed
-    if (exChromaKey_ && u < 8)
+    if (exChromaKey_ && u < 6)
         return topoBgArgb_;
 
-    const int edge    = juce::jlimit (-128, 128, (int) (dHdf * 520.0f));
-    const int top     = juce::jmax (0, edge);
-    const int bottom  = juce::jmax (0, -edge);
-    const int attack  = juce::jlimit (0, 128, (int) (dHdt * 520.0f));
-    const int release = juce::jlimit (0, 128, (int) (-dHdt * 420.0f));
-    const int pulse   = ((int) transient * u) >> 8;
-
-    // ---- Silent / Instrument Bed Layer (u < 8, non-chroma) ----
-    if (u < 8)
+    // Flip Phone (style 14) is a stationary 4x4 monochrome STN LCD panel whose unlit ghost cells
+    // transition continuously into all 4 ink contrast tiers with zero hard threshold cliff.
+    if (waterfallStyle_ == 14)
     {
+        const int bx = x & 3, by = y & 3;
+        if (bx == 3 || by == 3)
+            return exChromaKey_ ? topoBgArgb_ : exBgArgb_;
+
+        const float inkW = 23.0f
+                         + 45.0f * smoothstep01 (10.0f,  30.0f, uEffF)
+                         + 64.0f * smoothstep01 (46.0f,  74.0f, uEffF)
+                         + 64.0f * smoothstep01 (104.0f, 134.0f, uEffF)
+                         + 60.0f * smoothstep01 (164.0f, 194.0f, uEffF);
+        juce::uint32 col = blendArgbFast (exBgArgb_, exShadowArgb_, (int) (inkW + 0.5f));
+        if (bx == 2 || by == 2)
+        {
+            const float edgeSoft = smoothstep01 (38.0f, 82.0f, uEffF);
+            if (edgeSoft > 0.01f)
+                col = blendArgbFast (col, exBgArgb_, (int) (edgeSoft * 32.0f + 0.5f));
+        }
+        if (exChromaKey_)
+        {
+            const float actKey = smoothstep01 (6.0f, 24.0f, uEffF);
+            if (actKey < 0.999f)
+                col = blendArgbFast (topoBgArgb_, col, (int) (actKey * 256.0f + 0.5f));
+        }
+        return col;
+    }
+
+    auto computeSilentBed = [&] () noexcept -> juce::uint32
+    {
+        if (exChromaKey_)
+            return topoBgArgb_;
+
         switch (waterfallStyle_)
         {
-            case 0: // Pixel Classic: subtle 8x8 arcade dot matrix on dark CRT void
+            case 0: // Pixel Classic: stationary 8x8 arcade dot matrix on dark CRT void
                 return (((x & 7) == 0) && ((y & 7) == 0))
                     ? blendArgbFast (exBgArgb_, exGridArgb_, 135)
                     : exBgArgb_;
 
-            case 1: // Classic Desktop: crisp 12x12 Win95 recessed graph-paper grid
+            case 1: // Classic Desktop: stationary 12x12 Win95 recessed graph-paper grid
                 return (((x % 12) == 0) || ((y % 12) == 0))
                     ? exGridArgb_
                     : exBgArgb_;
@@ -1655,7 +1728,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return sheen > 0 ? blendArgbFast (exBgArgb_, exGridArgb_, sheen) : exBgArgb_;
             }
 
-            case 5: // Paper White: warm cotton rag drafting sheet with 16x16 crosshair dots + subtle fiber
+            case 5: // Paper White: stationary warm cotton rag drafting sheet with 16x16 crosshair dots + subtle fiber
             {
                 const int gx = x & 15, gy = y & 15;
                 if ((gx == 0 && gy <= 1) || (gy == 0 && gx <= 1))
@@ -1664,13 +1737,13 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return (fiber == 0) ? blendArgbFast (exBgArgb_, exGridArgb_, 22) : exBgArgb_;
             }
 
-            case 6: // Liquid Glass: subtle diagonal prism refraction ribbons in midnight crystal
+            case 6: // Liquid Glass: stationary diagonal prism refraction ribbons in midnight crystal
             {
                 const int wave = triWave16 ((x + y * 2) >> 3);
                 return (wave >= 5) ? blendArgbFast (exBgArgb_, exGridArgb_, (wave - 4) * 20) : exBgArgb_;
             }
 
-            case 7: // Neon Cyber: glowing synthwave laser scan grid + bright intersection nodes
+            case 7: // Neon Cyber: stationary glowing synthwave laser scan grid + bright intersection nodes
             {
                 const bool gx = (x & 15) == 0;
                 const bool gy = (y & 15) == 0;
@@ -1679,14 +1752,14 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return exBgArgb_;
             }
 
-            case 8: // CRT Terminal: phosphor graticule dots + faint scanline glass dark
+            case 8: // CRT Terminal: stationary phosphor graticule dots + faint scanline glass dark
             {
                 const bool tick = (((x & 15) == 0) && ((y & 7) == 0)) || (((y & 15) == 0) && ((x & 7) == 0));
                 if (tick) return blendArgbFast (exBgArgb_, exGridArgb_, 150);
                 return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 208) : exBgArgb_;
             }
 
-            case 9: // Blueberry MD: concentric-style fine horizontal optical disc tracks + index grooves
+            case 9: // Blueberry MD: stationary fine horizontal optical disc tracks + index grooves
             {
                 if ((y & 15) == 0) return blendArgbFast (exBgArgb_, exGridArgb_, 115);
                 return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 222)
@@ -1696,7 +1769,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
             case 10: // Midnight VCD: iconic cobalt VCR blue screen + subtle interlaced scanlines
                 return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 234) : exBgArgb_;
 
-            case 11: // Dolphin Deck: shimmering underwater diamond caustic lattice on abyssal ocean floor
+            case 11: // Dolphin Deck: stationary underwater diamond caustic lattice on abyssal ocean floor
             {
                 const int ca = std::abs (((x + y) & 15) - 8);
                 const int cb = std::abs (((x - y + 6) & 15) - 8);
@@ -1704,7 +1777,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return web > 0 ? blendArgbFast (exBgArgb_, exGridArgb_, web * 18) : exBgArgb_;
             }
 
-            case 12: // Shibuya Purikura: warm cream photo paper with dainty pastel polka dots
+            case 12: // Shibuya Purikura: stationary warm cream photo paper with dainty pastel polka dots
             {
                 const int gx = x & 15, gy = y & 15;
                 if (gx == 4 && gy == 4)   return blendArgbFast (exBgArgb_, exGridArgb_, 140);
@@ -1712,7 +1785,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return exBgArgb_;
             }
 
-            case 13: // B1 Rave: screaming acid-lime flyer stock with brutalist crop-grid micro-marks
+            case 13: // B1 Rave: stationary acid-lime flyer stock with brutalist crop-grid micro-marks
             {
                 const int gx = x % 24, gy = y % 24;
                 if ((gx == 0 && gy <= 2) || (gy == 0 && gx <= 2))
@@ -1720,10 +1793,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 return exBgArgb_;
             }
 
-            case 14: // Flip Phone: unmistakable unlit 4x4 sage-green LCD dot-matrix ghost cells
-                return (((x & 3) == 3) || ((y & 3) == 3)) ? exBgArgb_ : exGridArgb_;
-
-            case 15: // Air Pop: airy ice-mint sky with faint soft bubble-grid sparkle points
+            case 15: // Air Pop: stationary airy ice-mint sky with faint soft bubble-grid sparkle points
             {
                 const int gx = x % 18, gy = y % 18;
                 if (gx == 9 && gy == 9) return blendArgbFast (exBgArgb_, exHiArgb_, 160);
@@ -1734,7 +1804,7 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
             case 16: // Mini DV: matte camcorder EVF scan bed with subtle interlaced field lines
                 return (y & 1) ? scaleRgbArgbFast (exBgArgb_, 236) : exBgArgb_;
 
-            case 17: // Redline 02: dark woven carbon-fiber cockpit dash texture
+            case 17: // Redline 02: stationary dark woven carbon-fiber cockpit dash texture
             {
                 const int weaveA = (x + y) & 3;
                 const int weaveB = (x - y) & 3;
@@ -1746,102 +1816,134 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
             default:
                 return waterfallLut_[(size_t) u];
         }
-    }
+    };
 
-    // ---- Active Signal Material & Structural Shaders (u >= 8) ----
+    if (u < 6)
+        return computeSilentBed();
+
+    const int edge    = juce::jlimit (-128, 128, (int) (dHdfEff * 520.0f));
+    const int top     = juce::jmax (0, edge);
+    const int bottom  = juce::jmax (0, -edge);
+    const int attack  = juce::jlimit (0, 128, (int) (dHdtEff * 520.0f));
+    const int release = juce::jlimit (0, 128, (int) (-dHdtEff * 420.0f));
+    const int pulse   = ((int) trEff * u) >> 8;
+
+    juce::uint32 col = waterfallLut_[(size_t) u];
+    float bedFadeHi = 24.0f;
+
+    // ---- Active Signal Material & Structural Shaders (u >= 6) ----
     switch (waterfallStyle_)
     {
-        case 0: // Pixel Classic: 6-step Bayer-dithered arcade pixel blocks + crisp 4x4 seams + attack sparks
+        case 0: // Pixel Classic: stationary 4x4 arcade pixel blocks + block-coherent Bayer + attack sparks
         {
-            const int bayer = (int) kBayer4x4[y & 3][x & 3];
-            const int qStep = juce::jlimit (1, 6, (u * 6 + bayer * 12) >> 8);
-            const int lutI  = juce::jlimit (18, 255, qStep * 42);
-            juce::uint32 col = waterfallLut_[(size_t) lutI];
             const int bx = x & 3, by = y & 3;
+            const int bayerCell = (int) kBayer4x4[(y >> 2) & 3][(x >> 2) & 3];
+            const float sStep = juce::jlimit (0.0f, 6.0f, (uEffF * 6.0f + (float) bayerCell * 6.0f) * (1.0f / 255.0f));
+            const float fl = std::floor (sStep);
+            const float smoothStep = fl + smoothstep01 (0.55f, 1.0f, sStep - fl);
+            const int lutI = juce::jlimit (18, 255, (int) (smoothStep * 42.0f + 0.5f));
+            col = waterfallLut_[(size_t) lutI];
             if (bx == 3 || by == 3)
                 col = blendArgbFast (col, exShadowArgb_, 115);
-            else if (bx == 0 && by == 0 && u > 96)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (185, (u - 80) + top));
-            if (attack > 14 && u > 48)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (165, attack * 2 + pulse));
-            return col;
+            else if (bx == 0 && by == 0)
+            {
+                const float hiAmt = smoothstep01 (72.0f, 196.0f, uEffF + (float) top);
+                if (hiAmt > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (hiAmt * 185.0f + 0.5f));
+            }
+            const float atkAmt = smoothstep01 (12.0f, 52.0f, (float) attack) * smoothstep01 (38.0f, 84.0f, uEffF);
+            if (atkAmt > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (atkAmt * 165.0f + 0.5f));
+            bedFadeHi = 28.0f;
+            break;
         }
 
-        case 1: // Classic Desktop: Win95 6x6 3D embossed bevel heat tiles
+        case 1: // Classic Desktop: stationary Win95 6x6 3D embossed bevel heat tiles (zero strobing)
         {
             const int bx = x % 6, by = y % 6;
-            const int qStep = juce::jlimit (1, 5, (u * 5 + 32) >> 8);
-            const int lutI  = juce::jlimit (32, 255, qStep * 50);
-            juce::uint32 col = waterfallLut_[(size_t) lutI];
+            const float sStep = juce::jlimit (0.0f, 5.0f, hEff * 5.0f);
+            const float fl = std::floor (sStep);
+            const float smoothStep = fl + smoothstep01 (0.55f, 1.0f, sStep - fl);
+            const int lutI = juce::jlimit (32, 255, (int) (26.0f + smoothStep * 45.8f + 0.5f));
+            col = waterfallLut_[(size_t) lutI];
             if (by == 0 || bx == 0)
                 col = blendArgbFast (col, exHiArgb_, 192);
             else if (by == 5 || bx == 5)
                 col = blendArgbFast (col, exShadowArgb_, 152);
-            else if (u > 168 && (bx == 1 || by == 1))
-                col = blendArgbFast (col, exAccentArgb_, 95);
-            if (attack > 20 && bx >= 1 && bx <= 4 && by >= 1 && by <= 4)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (110, attack));
-            return col;
+            else if (bx == 1 || by == 1)
+            {
+                const float innerHi = smoothstep01 (145.0f, 200.0f, uEffF);
+                if (innerHi > 0.01f)
+                    col = blendArgbFast (col, exAccentArgb_, (int) (innerHi * 95.0f + 0.5f));
+            }
+            if (bx >= 1 && bx <= 4 && by >= 1 && by <= 4)
+            {
+                const float atkHi = smoothstep01 (14.0f, 56.0f, (float) attack);
+                if (atkHi > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (atkHi * 105.0f + 0.5f));
+            }
+            bedFadeHi = 34.0f;
+            break;
         }
 
         case 2: // Luna Desktop: glossy XP aqua gel tubes with overhead sky-white sheen + emerald meniscus
         {
             const int by = y & 7;
             const int boosted = juce::jlimit (0, 255, u + (u * (255 - u)) / 520);
-            juce::uint32 col = waterfallLut_[(size_t) boosted];
+            col = waterfallLut_[(size_t) boosted];
             if (by <= 1)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (205, 88 + (u >> 1) + top));
             else if (by == 2)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (96, 28 + (u >> 2)));
             else if (by >= 6)
                 col = blendArgbFast (col, exAccentArgb_, juce::jmin (128, 42 + (u >> 2) + bottom));
-            if (top > 10)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (150, top + attack));
-            return col;
+            const float topRim = smoothstep01 (4.0f, 44.0f, (float) top);
+            if (topRim > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (topRim * (float) juce::jmin (150, 90 + attack) + 0.5f));
+            break;
         }
 
         case 3: // Mirror Silver: anisotropic brushed chrome ridges + dual specular highlight lobes
         {
             const int grain = (((y * 37) ^ (y >> 1)) & 7) - 3; // -3..+4 horizontal brush streak
             const int v = juce::jlimit (8, 255, u + (edge >> 1) + grain * 5);
-            juce::uint32 col = waterfallLut_[(size_t) v];
+            col = waterfallLut_[(size_t) v];
             const int specA = juce::jmax (0, 148 - 4 * std::abs (u - 165));
             const int specB = juce::jmax (0, 185 - 4 * std::abs (u - 232));
             if (specA + specB + top > 0)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (228, specA + specB + top));
-            if (bottom > 10)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (135, bottom + (u >> 3)));
-            return col;
+            const float botRim = smoothstep01 (4.0f, 44.0f, (float) bottom);
+            if (botRim > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (botRim * (float) juce::jmin (135, 96 + (u >> 3)) + 0.5f));
+            break;
         }
 
         case 4: // Liquid Mercury: molten liquid-metal environment-mapped ripples + acid-lime transient rim
         {
-            // Smooth continuous periodic metallic ripple (triWave has zero hard threshold jump!)
             const int ripple = (triWave16 ((u * 3) >> 4) - 3) * 11;
             const int v = juce::jlimit (8, 255, u + ripple + ((top - bottom) >> 1));
-            juce::uint32 col = waterfallLut_[(size_t) v];
+            col = waterfallLut_[(size_t) v];
             const int skyGlint = juce::jmax (0, 168 - 4 * std::abs (u - 196)) + bottom;
             if (skyGlint > 0)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (224, skyGlint));
+            const float limeGate = smoothstep01 (24.0f, 56.0f, uEffF);
             const int limeRim = juce::jmax (0, 96 - 4 * std::abs (u - 118)) + top + attack + pulse;
-            if (limeRim > 12 && u > 34)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (185, limeRim));
-            return col;
+            if (limeRim > 8 && limeGate > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, juce::jmin (185, (int) ((float) limeRim * limeGate)));
+            break;
         }
 
         case 5: // Paper White: architectural stepped ink washes + crisp drafting contour lines + vermilion peaks
         {
-            // Smooth 5-step architectural ink wash (anti-aliased transitions, zero flicker)
             const float s = (float) u * (5.0f / 255.0f);
             const float fl = std::floor (s);
             const float fr = s - fl;
             const float smoothS = fl + smoothstep01 (0.80f, 1.0f, fr);
             const int washIdx = juce::jlimit (12, 236, (int) (smoothS * 47.0f + 0.5f));
-            juce::uint32 col = waterfallLut_[(size_t) washIdx];
+            col = waterfallLut_[(size_t) washIdx];
 
-            // Crisp architectural contour ink line along smooth elevation steps
             const float distStep = std::abs (s - std::floor (s + 0.5f));
-            const float grad = std::hypot (dHdt, dHdf) * 5.0f;
+            const float grad = std::hypot (dHdtEff, dHdfEff) * 5.0f;
             if (grad > 0.03f && s >= 0.45f)
             {
                 const float pxD = distStep / juce::jmax (0.14f, grad);
@@ -1849,233 +1951,255 @@ juce::uint32 SpectrogramModule::shadeWaterfall (float h, float dHdt, float dHdf,
                 if (lineCov > 0.01f)
                     col = blendArgbFast (col, exShadowArgb_, (int) (lineCov * 215.0f));
             }
-            // Vermilion architectural registration accent strictly on hot transient peaks
-            const float verm = smoothstep01 (168.0f, 224.0f, (float) (u + attack));
+            const float verm = smoothstep01 (168.0f, 224.0f, uEffF + (float) attack);
             if (verm > 0.01f)
                 col = blendArgbFast (col, exAccentArgb_, (int) (verm * 220.0f));
-            return col;
+            break;
         }
 
         case 6: // Liquid Glass: hollow translucent crystal + rose upper refraction & aqua lower caustics
         {
-            // Translucent hollow glass body so chromatic rims glow like cut crystal
             const int hollow = juce::jlimit (8, 255, u - (u * (255 - u)) / 420);
-            juce::uint32 col = waterfallLut_[(size_t) hollow];
+            col = waterfallLut_[(size_t) hollow];
             const int causticWave = triWave16 ((x + y * 2) >> 2);
-            if (causticWave >= 5 && u > 40)
-                col = blendArgbFast (col, waterfallAltLut_[(size_t) u], (causticWave - 4) * 32);
-            if (top + attack > 6)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (228, top * 2 + attack + (u > 190 ? (u - 190) * 2 : 0)));
-            if (bottom + release > 6)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, bottom * 2 + release));
-            return col;
+            const float caustGate = smoothstep01 (28.0f, 68.0f, uEffF);
+            if (causticWave >= 5 && caustGate > 0.01f)
+                col = blendArgbFast (col, waterfallAltLut_[(size_t) u],
+                                     (int) ((float) ((causticWave - 4) * 32) * caustGate));
+            const float hiPrism = smoothstep01 (4.0f, 52.0f, (float) (top * 2 + attack + juce::jmax (0, (u - 190) * 2)));
+            if (hiPrism > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (hiPrism * 224.0f + 0.5f));
+            const float loPrism = smoothstep01 (4.0f, 52.0f, (float) (bottom * 2 + release));
+            if (loPrism > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (loPrism * 206.0f + 0.5f));
+            break;
         }
 
         case 7: // Neon Cyber: laser scan grid underneath + incandescent white-hot neon tube core
         {
             const int boosted = juce::jlimit (8, 255, u + (u * (255 - u)) / 640);
-            juce::uint32 col = waterfallLut_[(size_t) boosted];
-            // Subtle laser scanline pulse through halo
-            if ((y & 3) == 0 && u < 175)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (96, 26 + (u >> 2)));
-            // Secondary cyan/magenta outer edge glow
-            if (bottom > 8)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (185, bottom * 2 + (u >> 3)));
-            // Incandescent white-hot laser filament core on peaks
+            col = waterfallLut_[(size_t) boosted];
+            if ((y & 3) == 0)
+            {
+                const float scanFade = 1.0f - smoothstep01 (145.0f, 195.0f, uEffF);
+                if (scanFade > 0.01f)
+                    col = blendArgbFast (col, exAccentArgb_, (int) ((float) juce::jmin (96, 26 + (u >> 2)) * scanFade));
+            }
+            const float botGlow = smoothstep01 (4.0f, 44.0f, (float) bottom);
+            if (botGlow > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (botGlow * (float) juce::jmin (185, 130 + (u >> 3)) + 0.5f));
             const int hotCore = juce::jmax (0, (u - 146) * 3) + top + (attack >> 1);
             if (hotCore > 0)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (240, hotCore));
-            return col;
+            break;
         }
 
-        case 8: // CRT Terminal: strong phosphor scanlines + high-voltage beam bloom + phosphor persistence
+        case 8: // CRT Terminal: strong phosphor scanlines + stationary aperture grille + beam bloom
         {
             const int persist = juce::jlimit (8, 255, u + (release * 2) / 3 + (attack >> 1));
-            juce::uint32 col = waterfallLut_[(size_t) persist];
-            // Authentic CRT scanlines: dark gaps at low/mid intensity that bloom & merge at hot peaks
+            col = waterfallLut_[(size_t) persist];
             if ((y & 1) == 1)
             {
                 const int bloom = juce::jlimit (0, 108, juce::jmax (0, (u - 145) * 108 / 110));
                 col = scaleRgbArgbFast (col, 146 + bloom);
             }
-            // Subtle phosphor slot triad micro-shimmer
-            else if ((x % 3) == 0 && u > 48)
+            else if ((x % 3) == 0)
             {
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (72, u >> 2));
+                const float triadAmt = smoothstep01 (36.0f, 96.0f, uEffF);
+                if (triadAmt > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (triadAmt * (float) juce::jmin (72, u >> 2)));
             }
-            // Leading electron-beam bright flash & peak halation
             const int beamHot = attack + juce::jmax (0, (u - 172) * 2) + (top >> 1);
             if (beamHot > 0)
                 col = blendArgbFast (col, exHiArgb_, juce::jmin (225, beamHot));
-            return col;
+            break;
         }
 
-        case 9: // Blueberry MD: iridescent optical disc grooves + holographic diffraction shimmer
+        case 9: // Blueberry MD: iridescent optical disc grooves + stationary pit specular glints
         {
-            // Optical track lane modulation + fine data pit ticks
             const int trackDelta = (y & 1) ? -(u / 5) : (u / 8);
             const int v = juce::jlimit (8, 255, u + trackDelta);
-            // Angle-dependent diffraction phase blends cyan primary & lavender/lime iridescent alt LUT
             const int iridPhase = triWave16 (((y >> 2) + (u >> 4) + (edge >> 4)));
             const int iridMix   = juce::jlimit (0, 210, iridPhase * 28);
-            juce::uint32 col = blendArgbFast (waterfallLut_[(size_t) v], waterfallAltLut_[(size_t) v], iridMix);
-            // Tiny optical pit specular dashes along active tracks
-            if ((y & 1) == 0 && ((x + (y & 2)) & 7) == 0 && u > 64)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (145, u >> 1));
-            // Bright laser recording pickup head glint on attacks
-            if (attack + pulse > 10)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (215, attack * 2 + pulse));
-            return col;
+            col = blendArgbFast (waterfallLut_[(size_t) v], waterfallAltLut_[(size_t) v], iridMix);
+            if ((y & 1) == 0 && ((x + (y & 2)) & 7) == 0)
+            {
+                const float pitAmt = smoothstep01 (48.0f, 96.0f, uEffF);
+                if (pitAmt > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (pitAmt * (float) juce::jmin (145, u >> 1)));
+            }
+            const float glintAmt = smoothstep01 (6.0f, 48.0f, (float) (attack + pulse));
+            if (glintAmt > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (glintAmt * 210.0f + 0.5f));
+            break;
         }
 
         case 10: // Midnight VCD: cobalt VCR screen + horizontal VHS emerald/yellow chroma bleed
         {
             const int v = juce::jlimit (8, 255, u + (bottom >> 1));
-            juce::uint32 col = waterfallLut_[(size_t) v];
-            // Classic composite video horizontal chroma smear: emerald bleed on trailing edges, bright yellow on attacks
-            if (release > 6)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, 48 + release * 2));
-            if (attack + top > 8)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (224, attack * 2 + top));
-            // Subtle interlaced VHS field lines
+            col = waterfallLut_[(size_t) v];
+            const float relBleed = smoothstep01 (4.0f, 46.0f, (float) release);
+            if (relBleed > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (relBleed * 205.0f + 0.5f));
+            const float atkBleed = smoothstep01 (4.0f, 46.0f, (float) (attack + top));
+            if (atkBleed > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (atkBleed * 220.0f + 0.5f));
             if ((y & 1) == 1)
                 col = scaleRgbArgbFast (col, 216);
-            return col;
+            break;
         }
 
-        case 11: // Dolphin Deck: bioluminescent aqua caustics + bright seafoam crests + coral sparks
+        case 11: // Dolphin Deck: bioluminescent stationary aqua caustics + seafoam crests + coral sparks
         {
             const int ca = std::abs (((x + y) & 15) - 8);
             const int cb = std::abs (((x - y + 6) & 15) - 8);
             const int caustic = juce::jmax (0, 7 - juce::jmin (ca, cb) * 2);
             const int v = juce::jlimit (8, 255, u + caustic * 7 + (edge >> 1));
-            juce::uint32 col = waterfallLut_[(size_t) v];
-            // Luminous white-aqua seafoam crests riding upper harmonic ridges
-            const int foam = top * 2 + juce::jmax (0, (u - 164) * 2) + caustic * 12;
-            if (foam > 8)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (232, foam));
-            // Bioluminescent coral-orange plankton sparks on transients & attacks
-            const int coral = pulse + attack + (bottom >> 1);
-            if (coral > 24 && u > 52)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (195, (coral - 16) * 2));
-            return col;
+            col = waterfallLut_[(size_t) v];
+            const float foamAmt = smoothstep01 (6.0f, 84.0f, (float) (top * 2 + juce::jmax (0, (u - 164) * 2) + caustic * 12));
+            if (foamAmt > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (foamAmt * 228.0f + 0.5f));
+            const float coralAmt = smoothstep01 (20.0f, 84.0f, (float) (pulse + attack + (bottom >> 1)))
+                                 * smoothstep01 (40.0f, 80.0f, uEffF);
+            if (coralAmt > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (coralAmt * 195.0f + 0.5f));
+            break;
         }
 
-        case 12: // Shibuya Purikura: pastel candy-stripe sticker bands + mint lace trim + twinkling pixel glitter
+        case 12: // Shibuya Purikura: stationary candy gingham + smooth mint lace trim + smooth pixel glitter diamonds
         {
             const int v = juce::jlimit (12, 255, u);
-            juce::uint32 col = waterfallLut_[(size_t) v];
-            // Delicate diagonal pastel gingham/candy stripe inside ribbon
-            if (((x + y) & 7) < 2 && u < 185)
-                col = blendArgbFast (col, exHiArgb_, 78);
-            // Crisp white die-cut sticker highlight on upper ridge
-            if (top > 6)
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (232, 64 + top * 2));
-            // Sweet pastel mint lace trim on lower ridge
-            if (bottom > 6)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (210, 48 + bottom * 2));
-            // Cute twinkling 4-point pixel glitter diamonds on bright harmonic peaks
-            if (u > 128)
+            col = waterfallLut_[(size_t) v];
+            if (((x + y) & 7) < 2)
+            {
+                const float stripeFade = 1.0f - smoothstep01 (155.0f, 200.0f, uEffF);
+                if (stripeFade > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (64.0f * stripeFade));
+            }
+            const float topLace = smoothstep01 (4.0f, 44.0f, (float) top);
+            if (topLace > 0.01f)
+                col = blendArgbFast (col, exHiArgb_, (int) (topLace * 224.0f + 0.5f));
+            const float botLace = smoothstep01 (4.0f, 44.0f, (float) bottom);
+            if (botLace > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (botLace * 204.0f + 0.5f));
+            const float glitAmt = smoothstep01 (122.0f, 182.0f, uEffF);
+            if (glitAmt > 0.01f)
             {
                 const int gx = x & 7, gy = y & 7;
                 const bool diamond = (gx == 3 && gy >= 2 && gy <= 4) || (gy == 3 && gx >= 2 && gx <= 4);
                 if (diamond)
-                    col = blendArgbFast (col, exHiArgb_, juce::jmin (240, (u - 110) * 2));
+                    col = blendArgbFast (col, exHiArgb_, (int) (glitAmt * 225.0f + 0.5f));
             }
-            return col;
+            break;
         }
 
-        case 13: // B1 Rave: brutalist clustered 4x4 circular halftone screen + hyper-orange overprint peaks
+        case 13: // B1 Rave: stationary 4x4 clustered circular halftone screen + smooth hyper-orange overprint
         {
-            const int dotVal = (int) kHalftone4x4[y & 3][x & 3]; // 0..15 radial print dot
-            const int inkCov = (u * 18) >> 8;                    // 0..17
-            const bool isOrangePeak = (u > 168) || (attack > 28 && u > 110) || (pulse > 95 && u > 120);
-            if (isOrangePeak)
+            const float dotPos  = (float) kHalftone4x4[y & 3][x & 3] + 0.5f;
+            const float inkCovF = juce::jlimit (0.0f, 17.5f, hEff * 18.0f);
+            const float dotCov  = smoothstep01 (dotPos - 1.65f, dotPos + 1.65f, inkCovF);
+            col = blendArgbFast (exBgArgb_, exShadowArgb_, (int) (dotCov * 256.0f + 0.5f));
+
+            const float orangeAmt = smoothstep01 (150.0f, 208.0f,
+                                                  uEffF + (float) attack * 0.50f + (float) pulse * 0.30f);
+            if (orangeAmt > 0.01f)
             {
-                // Blistering fluorescent hyper-orange overprint on loudest strobe peaks
-                const bool solid = (dotVal < juce::jmin (16, inkCov - 2));
-                return solid ? exAccentArgb_ : blendArgbFast (exBgArgb_, exAccentArgb_, 170);
+                const float orangeDot = smoothstep01 (dotPos - 1.65f, dotPos + 1.65f,
+                                                      juce::jmax (0.0f, inkCovF - 2.0f));
+                const juce::uint32 hiOrange = blendArgbFast (blendArgbFast (exBgArgb_, exAccentArgb_, 170),
+                                                             exAccentArgb_,
+                                                             (int) (orangeDot * 256.0f + 0.5f));
+                col = blendArgbFast (col, hiOrange, (int) (orangeAmt * 256.0f + 0.5f));
             }
-            if (dotVal < inkCov)
-                return exShadowArgb_; // crisp jet-black brutalist print dot
-            if (dotVal == inkCov && u > 44)
-                return blendArgbFast (exBgArgb_, exShadowArgb_, 128); // subtle AA dot fringe
-            return exBgArgb_; // electric acid-lime flyer stock showing cleanly between dots
+            bedFadeHi = 28.0f;
+            break;
         }
 
-        case 14: // Flip Phone: authentic 4x4 monochrome dot-matrix LCD cells with 4 strict contrast tiers
-        {
-            const int bx = x & 3, by = y & 3;
-            if (bx == 3 || by == 3)
-                return exBgArgb_; // crisp 1px bright sage LCD inter-pixel glass gap
-            // Strict 4-shade LCD quantization (ghost / light-olive / dark-olive / deep ink)
-            juce::uint32 col;
-            if (u < 44)       col = blendArgbFast (exBgArgb_, exShadowArgb_, 58);
-            else if (u < 104) col = blendArgbFast (exBgArgb_, exShadowArgb_, 126);
-            else if (u < 168) col = blendArgbFast (exBgArgb_, exShadowArgb_, 192);
-            else              col = exShadowArgb_;
-            // Subtle twisted-nematic LCD shadow edge on bottom-right inside cell
-            if ((bx == 2 || by == 2) && u >= 44)
-                col = blendArgbFast (col, exBgArgb_, 32);
-            return col;
-        }
-
-        case 15: // Air Pop: glossy 3D 6x6 inflated candy bubbles with white specular crescents & pink glow
+        case 15: // Air Pop: stationary glossy 3D 6x6 inflated candy bubbles with smooth inflation
         {
             const int bx = x % 6, by = y % 6;
             const int cellH = (int) kBubble6x6[by][bx];
-            // Bubble radius grows smoothly with energy u (tiny pearl droplets at low u, lush bubbles at high u)
-            const int minNeeded = (u > 135) ? 1 : (u > 72 ? 2 : 3);
-            if (cellH == 0 || (cellH < minNeeded && cellH != 9))
-                return blendArgbFast (exBgArgb_, waterfallLut_[(size_t) (u >> 1)], juce::jmin (110, u >> 1));
-            if (cellH == 9)
-                return blendArgbFast (waterfallLut_[(size_t) u], exHiArgb_, juce::jmin (242, 145 + (u >> 1)));
-            juce::uint32 col = waterfallLut_[(size_t) juce::jlimit (36, 255, u + cellH * 14)];
-            // Juicy candy-pink subsurface bounce on lower bubble meniscus & peaks
-            if (by >= 4 || u > 152)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (175, (by >= 4 ? 72 : 0) + juce::jmax (0, u - 140)));
-            return col;
+            const juce::uint32 haloCol = blendArgbFast (exBgArgb_, waterfallLut_[(size_t) (u >> 1)],
+                                                        juce::jmin (110, u >> 1));
+            if (cellH == 0)
+            {
+                col = haloCol;
+            }
+            else
+            {
+                juce::uint32 bubbleCol;
+                if (cellH == 9)
+                {
+                    bubbleCol = blendArgbFast (waterfallLut_[(size_t) u], exHiArgb_, juce::jmin (242, 145 + (u >> 1)));
+                }
+                else
+                {
+                    bubbleCol = waterfallLut_[(size_t) juce::jlimit (36, 255, u + cellH * 14)];
+                    const float pinkAmt = (by >= 4 ? 0.42f : 0.0f) + 0.58f * smoothstep01 (132.0f, 196.0f, uEffF);
+                    if (pinkAmt > 0.01f)
+                        bubbleCol = blendArgbFast (bubbleCol, exAccentArgb_,
+                                                   (int) (juce::jmin (1.0f, pinkAmt) * 175.0f + 0.5f));
+                }
+                const float heightVal = (cellH == 9) ? 4.2f : (float) cellH;
+                const float minNeeded = 3.45f - 2.95f * hEff;
+                const float domeCov   = smoothstep01 (minNeeded - 0.55f, minNeeded + 0.55f, heightVal);
+                col = blendArgbFast (haloCol, bubbleCol, (int) (domeCov * 256.0f + 0.5f));
+            }
+            bedFadeHi = 30.0f;
+            break;
         }
 
-        case 16: // Mini DV: camcorder EVF thermal + smooth 45-deg overexposure zebra hatching on hot peaks
+        case 16: // Mini DV: camcorder EVF thermal + stationary smooth 45-deg overexposure zebra hatching
         {
             const int v = juce::jlimit (8, 255, u + ((attack - release) >> 2));
-            juce::uint32 col = waterfallLut_[(size_t) v];
-            // Smoothly fade in 45-degree EVF 80-IRE exposure zebra stripes on hot harmonics (zero hard flicker!)
-            const float zebraAmt = smoothstep01 (144.0f, 184.0f, (float) (u + (attack >> 1)));
+            col = waterfallLut_[(size_t) v];
+            const float zebraAmt = smoothstep01 (144.0f, 184.0f, uEffF + (float) (attack >> 1));
             if (zebraAmt > 0.01f)
             {
                 const bool stripe = (((x + y) & 7) < 3);
                 const juce::uint32 zCol = stripe ? exHiArgb_ : exShadowArgb_;
                 col = blendArgbFast (col, zCol, (int) (zebraAmt * (stripe ? 215.0f : 145.0f)));
             }
-            if (attack > 16)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (145, attack * 2));
+            const float atkAmt = smoothstep01 (10.0f, 56.0f, (float) attack);
+            if (atkAmt > 0.01f)
+                col = blendArgbFast (col, exAccentArgb_, (int) (atkAmt * 145.0f + 0.5f));
             if ((y & 1) == 1)
                 col = scaleRgbArgbFast (col, 224);
-            return col;
+            break;
         }
 
-        case 17: // Redline 02: JDM automotive telemetry segmented RPM LED bars + redline crimson peak flash
+        case 17: // Redline 02: stationary JDM segmented 8x4 RPM LED bars + smooth redline crimson peak flash
         {
-            // Horizontal channel groove every 4px + slanted racing segment notch every 8px
             const bool hGap = ((y & 3) == 3);
             const bool sGap = (((x + (y >> 1)) & 7) == 7);
             if (hGap || sGap)
-                return blendArgbFast (exShadowArgb_, waterfallLut_[(size_t) (u >> 2)], 48);
-            const int v = juce::jlimit (8, 255, u + (attack >> 1));
-            juce::uint32 col = waterfallLut_[(size_t) v];
-            // Blistering redline crimson shift zone above 148 + incandescent shift-light flash above 196
-            if (u > 140)
-                col = blendArgbFast (col, exAccentArgb_, juce::jmin (220, (u - 140) * 2 + attack));
-            if (u > 192 || (attack > 24 && u > 140))
-                col = blendArgbFast (col, exHiArgb_, juce::jmin (210, juce::jmax (0, (u - 190) * 3) + attack));
-            return col;
+            {
+                col = blendArgbFast (exShadowArgb_, waterfallLut_[(size_t) (u >> 2)], 48);
+            }
+            else
+            {
+                const int v = juce::jlimit (8, 255, u + (attack >> 2));
+                col = waterfallLut_[(size_t) v];
+                const float redAmt = smoothstep01 (132.0f, 186.0f, uEffF + (float) attack * 0.45f);
+                if (redAmt > 0.01f)
+                    col = blendArgbFast (col, exAccentArgb_, (int) (redAmt * 220.0f + 0.5f));
+                const float shiftAmt = smoothstep01 (184.0f, 226.0f, uEffF + (float) attack * 0.75f);
+                if (shiftAmt > 0.01f)
+                    col = blendArgbFast (col, exHiArgb_, (int) (shiftAmt * 205.0f + 0.5f));
+            }
+            bedFadeHi = 28.0f;
+            break;
         }
 
         default:
-            return waterfallLut_[(size_t) u];
+            col = waterfallLut_[(size_t) u];
+            break;
     }
+
+    const float act = smoothstep01 (6.0f, bedFadeHi, uEffF);
+    if (act < 0.999f)
+        col = blendArgbFast (computeSilentBed(), col, (int) (act * 256.0f + 0.5f));
+    return col;
 }
 
 juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
@@ -2086,7 +2210,8 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
                                                       int ditherX,
                                                       int ditherY,
                                                       juce::uint8 transient255,
-                                                      juce::uint8 beatMeta) const noexcept
+                                                      juce::uint8 beatMeta,
+                                                      const CellShadeContext& ctx) const noexcept
 {
     juce::uint32 argb = topoBgArgb_;
 
@@ -2094,7 +2219,7 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
     {
         const int idx = juce::jlimit (0, 255, (int) (juce::jlimit (0.0f, 1.0f, h) * 255.0f + 0.5f));
         argb = waterfallStyle_ >= 0
-            ? shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255)
+            ? shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255, ctx)
             : paletteLut_[(size_t) idx];
     }
     else
@@ -2105,9 +2230,9 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         const float invStep = 1.0f / step;
 
         const float s        = juce::jmax (0.0f, h * invStep);
-        const int   tier     = (h < 1.0e-5f) ? 0 : juce::jlimit (0, nLvls, (int) std::floor (s));
         const int   nearestK = juce::jlimit (1, nLvls, (int) std::floor (s + 0.5f));
-        const float distTier = std::abs (s - (float) nearestK);
+        const float signedD  = s - (float) nearestK; // symmetric [-0.5, +0.5] across contour boundary k
+        const float distTier = std::abs (signedD);
 
         // Screen-space gradient in tier units per pixel -> uniform contour width across Fisheye & Linear
         const float gradT   = std::abs (dHdtScreen) * invStep;
@@ -2119,17 +2244,50 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         const float effGrad   = juce::jmax (0.14f, rawGrad);
         const float pxDist    = distTier / effGrad;
         // Energy-conserving anti-aliasing when compressed Fisheye slopes pack >1 contour per pixel
-        const float aaFade    = (rawGrad > 0.85f) ? juce::jlimit (0.48f, 1.0f, 0.85f / rawGrad) : 1.0f;
-        const float isoCov    = slopeGate * aaFade * (1.0f - smoothstep01 (0.34f, 1.04f, pxDist));
-        const int   isoW256   = (int) (isoCov * 256.0f + 0.5f);
+        const float aaFade    = (rawGrad > 0.72f)
+                                    ? juce::jlimit (0.18f, 1.0f, 0.72f / rawGrad)
+                                    : 1.0f;
+        // Compression-aware anti-aliasing & temporal-only damping on compressed Fisheye left-edge:
+        // preserves crisp horizontal sustained-note contours (gradT ~= 0) while eliminating slow-scroll
+        // beat-dot & compressed wavy-contour shimmer!
+        const float compFactor = smoothstep01 (0.92f, 1.60f, ctx.lagCompress);
+        float compAtten = 1.0f;
+        if (compFactor > 0.001f && rawGrad > 1.0e-5f)
+        {
+            const float temporalMotion = smoothstep01 (0.018f, 0.11f, gradT);
+            compAtten = 1.0f - 0.96f * compFactor * temporalMotion;
+        }
 
-        // Smooth sub-pixel blend across terrace boundary (eliminates 1-bit pop on steady tones)
-        const float fracInTier = juce::jlimit (0.0f, 1.0f, s - (float) tier);
-        const float upperBlend = (tier < nLvls)
-                                     ? smoothstep01 (0.5f - 0.35f * effGrad, 0.5f + 0.35f * effGrad,
-                                                     fracInTier - 0.5f)
-                                     : 0.0f;
-        const int upperW256 = (int) (upperBlend * 256.0f + 0.5f);
+        const bool  isTopoDither = (contourMode == ContourMode::TopoDither);
+        float topoIsoAtten = 1.0f;
+        if (isTopoDither)
+        {
+            // TopoDither ("双阶等高线"): keep crisp dual-tier topographic rims (outer base k=1 & peak crest k=nLvls)
+            // instead of stacking 4-8 white lines across Bayer gaps. Use exact per-frame tier crossing rate
+            // max(gradT, |dHdtAcoustic|*invStep) so stretched Fisheye right-side motion is damped identically to Linear!
+            const bool isDualTier = (nearestK == 1 || nearestK == nLvls);
+            if (! isDualTier)
+                topoIsoAtten = 0.0f;
+            else
+            {
+                const float frameTierRate = juce::jmax (gradT, std::abs (dHdtAcoustic) * invStep);
+                topoIsoAtten = 1.0f - 0.94f * smoothstep01 (0.025f, 0.13f, frameTierRate);
+            }
+        }
+
+        const float pxInner      = (isTopoDither ? 0.20f : 0.34f) - 0.14f * compFactor;
+        const float pxOuter      = (isTopoDither ? 1.38f : 1.04f) + 0.78f * compFactor;
+        const float isoCov       = slopeGate * aaFade * compAtten * topoIsoAtten
+                                 * (1.0f - smoothstep01 (pxInner, pxOuter, pxDist));
+        const float isoMaxAlpha  = isTopoDither ? (nearestK >= nLvls ? 148.0f : 108.0f) : 256.0f;
+        const int   isoW256      = (int) (isoCov * isoMaxAlpha + 0.5f);
+
+        // C1-continuous symmetric tier crossfade centered on every contour boundary k = 1..nLvls:
+        // guarantees zero 50% color step discontinuity as elevation glides across any contour ring!
+        const float halfW      = juce::jlimit (0.06f + 0.18f * compFactor, 0.48f,
+                                               (0.55f + 0.38f * compFactor) * effGrad);
+        const float blendHi    = smoothstep01 (-halfW, halfW, signedD);
+        const int   blendHi256 = (int) (blendHi * 256.0f + 0.5f);
 
         if (contourMode >= ContourMode::PaperTerraces)
         {
@@ -2139,12 +2297,11 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
             const int crest = juce::jmax (0, slope);
             const int drop  = juce::jmax (0, -slope);
 
-            // Smooth anti-aliased terrace elevation (flat plateaus, silky 14% step transitions)
+            // C1-continuous anti-aliased terrace elevation aligned symmetrically with iso-contour rings
             const float smoothS = juce::jlimit (0.0f, (float) nLvls,
-                                                (float) tier + smoothstep01 (0.84f, 1.0f, fracInTier));
+                                                (float) (nearestK - 1) + blendHi);
             const int band = (int) (smoothS * (230.0f / (float) nLvls) + 0.5f);
 
-            // Continuous smooth rim (replaces old hard `isIso && u > 90 ? 32 : 0` cliff!)
             const float rimSmooth = isoCov * smoothstep01 (54.0f, 118.0f, (float) u);
             const int rim = (int) (rimSmooth * 40.0f + 0.5f);
 
@@ -2168,7 +2325,7 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
                     break;
                 case ContourMode::ZebraExposure:
                 {
-                    const float topZone = smoothstep01 ((float) nLvls - 0.18f, (float) nLvls + 0.04f, s);
+                    const float topZone = smoothstep01 ((float) nLvls - 0.28f, (float) nLvls + 0.12f, s);
                     const bool  stripe  = (((ditherX + ditherY) & 15) < 6);
                     const float zWeight = stripe ? topZone : 0.0f;
                     value += (hit - drop) / 2;
@@ -2187,69 +2344,73 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         }
         else
         {
-            if (tier <= 0)
+            if (contourMode == ContourMode::ContourLines)
             {
-                argb = topoBgArgb_;
-                if (upperW256 > 0)
-                {
-                    const juce::uint32 nextBase = (contourMode == ContourMode::ContourLines)
-                                                      ? contourTintArgb_[1]
-                                                      : (contourMode == ContourMode::Terraced
-                                                             ? terraceFillArgb_[1]
-                                                             : terraceBaseArgb_[1]);
-                    argb = blendArgbFast (argb, nextBase, upperW256);
-                }
-            }
-            else if (contourMode == ContourMode::ContourLines)
-            {
-                argb = contourTintArgb_[(size_t) tier];
-                if (upperW256 > 0 && tier < nLvls)
-                    argb = blendArgbFast (argb, contourTintArgb_[(size_t) (tier + 1)], upperW256);
+                argb = blendArgbFast (contourTintArgb_[(size_t) (nearestK - 1)],
+                                      contourTintArgb_[(size_t) nearestK],
+                                      blendHi256);
             }
             else if (contourMode == ContourMode::Terraced)
             {
-                argb = terraceFillArgb_[(size_t) tier];
-                if (upperW256 > 0 && tier < nLvls)
-                    argb = blendArgbFast (argb, terraceFillArgb_[(size_t) (tier + 1)], upperW256);
+                argb = blendArgbFast (terraceFillArgb_[(size_t) (nearestK - 1)],
+                                      terraceFillArgb_[(size_t) nearestK],
+                                      blendHi256);
             }
-            else // ContourMode::TopoDither
+            else // ContourMode::TopoDither: stationary 4x4 Bayer halftone screen + cell-pooled monotonic density
             {
-                const float localT = fracInTier;
-                const int   dx4    = ditherX & 3;
-                const int   dy4    = ditherY & 3;
-                const int   bayer  = (int) kBayer4x4[dy4][dx4];
+                // Drive BOTH tier colors and Bayer dot density from cell-pooled hDither so every
+                // stationary 4x4 dither cell glides as a coherent unit with zero internal boiling!
+                const float       hCell      = ctx.hasDitherCell ? ctx.hDither  : h;
+                const juce::uint8 trCell     = ctx.hasDitherCell ? ctx.trDither : transient255;
+                const float       sCell      = juce::jmax (0.0f, hCell * invStep);
+                const int         cellK      = juce::jlimit (1, nLvls, (int) std::floor (sCell + 0.5f));
+                const float       cellSigned = sCell - (float) cellK;
+                const float       cellBlend  = smoothstep01 (-0.34f, 0.34f, cellSigned);
+                const int         cellB256   = (int) (cellBlend * 256.0f + 0.5f);
 
-                if (tier == nLvls)
+                const juce::uint32 baseCol = blendArgbFast (terraceBaseArgb_[(size_t) (cellK - 1)],
+                                                            terraceBaseArgb_[(size_t) cellK],
+                                                            cellB256);
+                const juce::uint32 fillCol = blendArgbFast (terraceFillArgb_[(size_t) (cellK - 1)],
+                                                            terraceFillArgb_[(size_t) cellK],
+                                                            cellB256);
+
+                if (baseCol == topoBgArgb_ && fillCol == topoBgArgb_)
                 {
-                    juce::uint32 core = terraceFillArgb_[(size_t) nLvls];
-                    if (localT > 0.35f && (int) ((localT - 0.35f) * 24.0f) > bayer)
-                        core = blendArgbFast (core, contourHiArgb_, 108);
-                    if (transient255 > 118 && h > 0.56f)
-                        core = blendArgbFast (core, transientCrestArgb_,
-                                              juce::jlimit (0, 152, ((int) transient255 - 118) * 152 / 137));
-                    argb = core;
-                }
-                else if (tier >= (nLvls + 1) / 2)
-                {
-                    const int  thresh16  = juce::jlimit (2, 15, 3 + (int) (localT * 12.5f));
-                    const bool anchorDot = (dx4 == 1 && dy4 == 1);
-                    const bool lit       = anchorDot || (bayer < thresh16);
-                    argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                    argb = topoBgArgb_;
                 }
                 else
                 {
-                    const bool dotA  = (dx4 == 0 && dy4 == 0);
-                    const bool dotB  = (localT > 0.34f) && (dx4 == 2 && dy4 == 2);
-                    const bool cross = (localT > 0.68f) && ((dx4 == 0 && dy4 == 1) || (dx4 == 1 && dy4 == 0));
-                    const bool lit   = dotA || dotB || cross;
-                    argb = lit ? terraceFillArgb_[(size_t) tier] : terraceBaseArgb_[(size_t) tier];
+                    const int   dx4      = ditherX & 3;
+                    const int   dy4      = ditherY & 3;
+                    const float bayerPos = (float) kBayer4x4[dy4][dx4] + 0.5f; // 0.5 .. 15.5
+
+                    // Single monotonic Bayer fill density across all elevation tiers with smooth dot transition:
+                    // 13 of 16 dots stay razor-sharp binary while boundary dots glide instead of popping!
+                    const float dotDensity = juce::jlimit (
+                        0.0f, 1.0f, 0.18f + 0.82f * smoothstep01 (0.70f, (float) nLvls + 0.25f, sCell));
+                    const float dotCov = smoothstep01 (bayerPos - 1.50f, bayerPos + 1.50f, dotDensity * 16.0f);
+                    argb = blendArgbFast (baseCol, fillCol, (int) (dotCov * 256.0f + 0.5f));
+
+                    // Smooth Bayer crest sparkle & transient glow on peak hills
+                    const float peakT = smoothstep01 ((float) nLvls - 0.15f, (float) nLvls + 0.85f, sCell);
+                    if (peakT > 0.01f)
+                    {
+                        const float hiDot = smoothstep01 (bayerPos - 1.50f, bayerPos + 1.50f, peakT * 14.0f);
+                        if (hiDot > 0.01f)
+                            argb = blendArgbFast (argb, contourHiArgb_, (int) (hiDot * 100.0f + 0.5f));
+                    }
+                    const float trAmt = smoothstep01 (118.0f, 232.0f, (float) trCell)
+                                      * smoothstep01 (0.48f, 0.72f, hCell);
+                    if (trAmt > 0.01f)
+                        argb = blendArgbFast (argb, transientCrestArgb_, (int) (trAmt * 136.0f + 0.5f));
                 }
             }
 
             // Blend theme exclusive surface texture into non-contour fill before stamping crisp AA isoline
             if (waterfallStyle_ >= 0 && (argb != topoBgArgb_ || ! exChromaKey_))
             {
-                const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255);
+                const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255, ctx);
                 const int mixW = (argb == topoBgArgb_)
                                      ? 72
                                      : (contourMode == ContourMode::ContourLines ? 58 : 112);
@@ -2259,7 +2420,10 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
             // Stamp smooth anti-aliased iso-contour line on top (zero 2-state flicker!)
             if (isoW256 > 0)
             {
-                const juce::uint32 isoCol = (nearestK >= 2) ? contourHiArgb_ : contourLoArgb_;
+                juce::uint32 isoCol = (nearestK >= 2) ? contourHiArgb_ : contourLoArgb_;
+                if (isTopoDither)
+                    isoCol = blendArgbFast (terraceFillArgb_[(size_t) nearestK], isoCol,
+                                            (nearestK >= nLvls) ? 140 : 96);
                 argb = blendArgbFast (argb, isoCol, isoW256);
             }
         }
@@ -2267,7 +2431,7 @@ juce::uint32 SpectrogramModule::shadeSpectrogramCell (int r,
         // For print contour modes (PaperTerraces..ZebraExposure), blend theme exclusive material smoothly
         if (waterfallStyle_ >= 0 && contourMode >= ContourMode::PaperTerraces && (h >= 0.03f || ! exChromaKey_))
         {
-            const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255);
+            const auto surface = shadeWaterfall (h, dHdtAcoustic, dHdf, ditherX, ditherY, transient255, ctx);
             const int bodyMix = juce::jmax (24, 118 - (isoW256 >> 1));
             argb = blendArgbFast (argb, surface, bodyMix);
         }
@@ -2331,7 +2495,8 @@ juce::uint32 SpectrogramModule::ringCellToArgb (int r, int c) const noexcept
     const int  dx = (c < (int) colSerial_.size()) ? (int) (colSerial_[(size_t) c] & 0xffffu) : c;
     const auto tr = (c < (int) colTransient_.size()) ? colTransient_[(size_t) c] : (juce::uint8) 0;
     const auto bm = (c < (int) colBeatMeta_.size())  ? colBeatMeta_[(size_t) c]  : (juce::uint8) 0;
-    return shadeSpectrogramCell (r, h, dHdt, dHdt, dHdf, dx, r, tr, bm);
+    const CellShadeContext defaultCtx;
+    return shadeSpectrogramCell (r, h, dHdt, dHdt, dHdf, dx, r, tr, bm, defaultCtx);
 }
 
 void SpectrogramModule::rebuildRowTiltLut()
@@ -2447,7 +2612,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     // 2) 采样 + 多分辨率单帧解析重分配 + 写入历史列
     const bool glActive   = glDirectActive.load (std::memory_order_acquire);
-    const bool timeWarped = isTimeWarped();
+    const bool screenGrid = usesScreenAnchoredGrid();
     if (glActive)
     {
         if (imageBuf.isValid())
@@ -2455,7 +2620,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         if (warpedImageBuf_.isValid())
             warpedImageBuf_ = juce::Image();
     }
-    else if (nCols > 0 && ! timeWarped)
+    else if (nCols > 0 && ! screenGrid)
     {
         ensureImage();
     }
@@ -2765,11 +2930,11 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
             const juce::uint8 beatForCol = (! sliceBeatEmitted) ? sliceBeatMeta : (juce::uint8) 0;
             sliceBeatEmitted = true;
             pushTopDownColumn (activeColDb, sliceTransient255, beatForCol);
-            if (! glActive && ! timeWarped)
+            if (! glActive && ! screenGrid)
                 writeLatestColumnToImage();
         }
 
-        if (nCols >= cols || timeWarped)
+        if (nCols >= cols || screenGrid)
             texCacheValid_ = false;
         if (nCols >= cols)
             invalidateRingTexture();
@@ -2796,7 +2961,7 @@ void SpectrogramModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
     else
     {
-        const bool cpuDirty = timeWarped ? warpedImageDirty_ : imageBufDirty_;
+        const bool cpuDirty = screenGrid ? warpedImageDirty_ : imageBufDirty_;
         if (! appearanceChanged && nCols == 0 && ! cpuDirty)
             return;
 
@@ -2855,7 +3020,7 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
 
     const bool effLinear = effectiveTexLinear();
 
-    if (isTimeWarped())
+    if (usesScreenAnchoredGrid())
     {
         self->ensureWarpedImage();
         if (! warpedImageBuf_.isValid())
@@ -2951,16 +3116,17 @@ void SpectrogramModule::buildGlSnapshot()
         return;
 
     const bool effLinear  = effectiveTexLinear();
-    const bool timeWarped = isTimeWarped();
+    const bool screenGrid = usesScreenAnchoredGrid();
 
     auto snap = beginGlSnapshot();
     snap->canvasLocal = canvas;
     snap->texLinear   = effLinear;
 
-    if (isVertical() || timeWarped)
+    if (isVertical() || screenGrid)
     {
-        // Up / Down 方向或启用 Time Warp 非线性时间轴：构建完整展开纹理缓存
-        const bool transposedHoriz = (! isVertical()) && timeWarped;
+        // Up / Down 方向或屏幕锚定网格（Time Warp / TopoDither / ZebraExposure / 水平纹理主题限定）：
+        // 构建静态 UV（texScrollU=0, texWinW=1）完整展开帧，彻底消除纹理滚动拍频与非 1:1 拉伸闪烁
+        const bool transposedHoriz = (! isVertical()) && screenGrid;
         const int  expectedW = rows;
         const int  expectedH = cols;
         const size_t expectedPix = (size_t) expectedW * (size_t) expectedH;
@@ -2973,7 +3139,7 @@ void SpectrogramModule::buildGlSnapshot()
                            && texPixelsCache_.size() == expectedPix;
         if (! cacheHit)
         {
-            if (timeWarped)
+            if (screenGrid)
                 buildWarpedGridPixels (texPixelsCache_, texCacheW_, texCacheH_, transposedHoriz);
             else
                 buildUnrolledTexture (texPixelsCache_, texCacheW_, texCacheH_);
@@ -3178,12 +3344,13 @@ void SpectrogramModule::ensureWarpTable() const
 
     warpTable_.resize ((size_t) cols);
     warpWeights_.clear();
-    warpWeights_.reserve ((size_t) cols * 4u);
+    warpWeights_.reserve ((size_t) cols * 8u);
     warpTableCols_ = cols;
     warpTablePct_  = timeWarpPct;
 
     const float denom = (float) juce::jmax (1, cols - 1);
-    float localW[16];
+    constexpr int kMaxWarpTaps = 64;
+    float localW[kMaxWarpTaps];
 
     for (int q = 0; q < cols; ++q)
     {
@@ -3200,66 +3367,55 @@ void SpectrogramModule::ensureWarpTable() const
         tap.lagWidth     = juce::jmax (0.05f, lagOlder - lagNewer);
         tap.weightOffset = (int) warpWeights_.size();
 
-        // Exact C1-continuous piecewise-linear footprint integration over [lagNewer, lagOlder]:
-        // eliminates discontinuous lerp <-> avg+max jumps and unweighted integer box aliasing!
-        const float a = juce::jlimit (0.0f, denom, lagNewer);
-        const float b = juce::jlimit (a,    denom, lagOlder);
-        const float span = b - a;
-
-        if (span <= 1.0e-3f || cols == 1)
+        if (cols == 1)
         {
-            const int i0 = juce::jlimit (0, cols - 1, (int) std::floor (lag));
-            const int i1 = juce::jmin (cols - 1, i0 + 1);
-            const float f = juce::jlimit (0.0f, 1.0f, lag - (float) i0);
-            tap.startLag = i0;
-            if (i0 == i1)
-            {
-                tap.weightCount = 1;
-                warpWeights_.push_back (1.0f);
-            }
-            else
-            {
-                tap.weightCount = 2;
-                warpWeights_.push_back (1.0f - f);
-                warpWeights_.push_back (f);
-            }
+            tap.startLag    = 0;
+            tap.weightCount = 1;
+            warpWeights_.push_back (1.0f);
         }
         else
         {
-            const int iMin = juce::jlimit (0, cols - 1, (int) std::floor (a));
-            int       iMax = juce::jlimit (iMin, cols - 1, (int) std::ceil (b));
-            if (iMax - iMin >= 15)
-                iMax = iMin + 15;
+            // True band-limited C2 Cubic B-spline anti-aliasing kernel (sinc^4, >53 dB stopband):
+            // - Stretched right side (lagWidth <= 0.85): s = 1.0 reproduces linear ramps identically (zero kinks).
+            // - Compressed left side (lagWidth > 0.85): s = 1 + 3.60*(lagWidth-0.85) cleanly band-limits short beat
+            //   dots & vibrato ripples so compressed far-left contours glide smoothly with zero popping!
+            const float scale  = (tap.lagWidth <= 0.85f) ? 1.0f : (1.0f + 3.60f * (tap.lagWidth - 0.85f));
+            const float radius = 2.0f * scale;
+            const float invS   = 1.0f / scale;
+
+            int iMin = juce::jlimit (0, cols - 1, (int) std::floor (lag - radius) + 1);
+            int iMax = juce::jlimit (iMin, cols - 1, (int) std::ceil (lag + radius) - 1);
+            if (iMax - iMin + 1 > kMaxWarpTaps)
+            {
+                const int mid = juce::jlimit (0, cols - 1, (int) std::round (lag));
+                iMin = juce::jlimit (0, cols - 1, mid - (kMaxWarpTaps / 2));
+                iMax = juce::jmin (cols - 1, iMin + kMaxWarpTaps - 1);
+                iMin = juce::jmax (0, iMax - kMaxWarpTaps + 1);
+            }
+
             const int count = iMax - iMin + 1;
-            for (int k = 0; k < count; ++k)
-                localW[k] = 0.0f;
-
-            if (iMin == iMax)
-            {
-                localW[0] = 1.0f;
-            }
-            else
-            {
-                for (int i = iMin; i < iMax; ++i)
-                {
-                    const float segLo = juce::jmax (a, (float) i);
-                    const float segHi = juce::jmin (b, (float) (i + 1));
-                    const float dt    = segHi - segLo;
-                    if (dt <= 0.0f) continue;
-                    const float tm = juce::jlimit (0.0f, 1.0f, 0.5f * (segLo + segHi) - (float) i);
-                    localW[i - iMin]     += dt * (1.0f - tm);
-                    localW[i - iMin + 1] += dt * tm;
-                }
-            }
-
             float sumW = 0.0f;
-            for (int k = 0; k < count; ++k) sumW += localW[k];
-            const float invSum = (sumW > 1.0e-6f) ? (1.0f / sumW) : (1.0f / (float) count);
+            for (int k = 0; k < count; ++k)
+            {
+                const float w = cubicBSpline (((float) (iMin + k) - lag) * invS);
+                localW[k] = w;
+                sumW += w;
+            }
 
             tap.startLag    = iMin;
             tap.weightCount = count;
-            for (int k = 0; k < count; ++k)
-                warpWeights_.push_back ((sumW > 1.0e-6f) ? (localW[k] * invSum) : invSum);
+            if (sumW > 1.0e-6f)
+            {
+                const float invSum = 1.0f / sumW;
+                for (int k = 0; k < count; ++k)
+                    warpWeights_.push_back (localW[k] * invSum);
+            }
+            else
+            {
+                const float invC = 1.0f / (float) count;
+                for (int k = 0; k < count; ++k)
+                    warpWeights_.push_back (invC);
+            }
         }
 
         // 严格不相交整数历史滞后区间，确保拉伸端节拍线恒为 1 列锐线、压缩端永不漏拍
@@ -3282,107 +3438,310 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
         return;
     }
 
-    ensureWarpTable();
+    const bool warped = isTimeWarped();
+    if (warped)
+        ensureWarpTable();
 
     const size_t totalPix = (size_t) rows * (size_t) cols;
     warpedRawElev_.resize (totalPix);
-    warpedRowElevScratch_.resize ((size_t) cols);
     warpedTransient_.resize ((size_t) cols);
     warpedBeatMeta_.resize ((size_t) cols);
 
     const int newestCol = (writeCol - 1 + cols) % cols;
     const int trSize    = (int) colTransient_.size();
     const int bmSize    = (int) colBeatMeta_.size();
+    const bool applyRingTimePrefilter = usesTerrain() || (waterfallStyle_ >= 0);
 
-    for (int q = 0; q < cols; ++q)
+    warpedRowElevScratch_.resize ((size_t) cols);
+    warpedRowLagScratch_.resize ((size_t) cols);
+
+    if (warped)
     {
-        const auto& tap = warpTable_[(size_t) q];
-        const float* const wPtr = warpWeights_.data() + tap.weightOffset;
-        float trVal = 0.0f;
-        for (int k = 0; k < tap.weightCount; ++k)
-        {
-            int c = newestCol - (tap.startLag + k);
-            if (c < 0) c += cols;
-            if (c < trSize)
-                trVal += wPtr[k] * (float) colTransient_[(size_t) c];
-        }
-        warpedTransient_[(size_t) q] = (juce::uint8) juce::jlimit (0, 255, (int) (trVal + 0.5f));
-
-        juce::uint8 beatMax = 0;
-        if (showBeatGrid && tap.beatLo <= tap.beatHi && bmSize == cols)
-        {
-            const int hiCap = juce::jmin (cols - 1, juce::jmin (tap.beatHi, tap.beatLo + 24));
-            for (int L = juce::jmax (0, tap.beatLo); L <= hiCap; ++L)
-            {
-                const int cL = (newestCol - L + cols) % cols;
-                beatMax = juce::jmax (beatMax, colBeatMeta_[(size_t) cL]);
-            }
-        }
-        warpedBeatMeta_[(size_t) q] = beatMax;
-    }
-
-    for (int r = 0; r < rows; ++r)
-    {
-        const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
-        float* const       dstRow = warpedRawElev_.data() + (size_t) r * (size_t) cols;
-        float* const       rowE   = warpedRowElevScratch_.data();
-
-        for (int c = 0; c < cols; ++c)
-            rowE[c] = rawDbToElevation (srcRow[c], r);
-
         for (int q = 0; q < cols; ++q)
         {
             const auto& tap = warpTable_[(size_t) q];
             const float* const wPtr = warpWeights_.data() + tap.weightOffset;
-            float acc = 0.0f;
+            float trVal = 0.0f;
             for (int k = 0; k < tap.weightCount; ++k)
             {
                 int c = newestCol - (tap.startLag + k);
                 if (c < 0) c += cols;
-                acc += wPtr[k] * rowE[c];
+                if (c < trSize)
+                    trVal += wPtr[k] * (float) colTransient_[(size_t) c];
             }
-            dstRow[q] = acc;
+            warpedTransient_[(size_t) q] = (juce::uint8) juce::jlimit (0, 255, (int) (trVal + 0.5f));
+
+            juce::uint8 beatMax = 0;
+            if (showBeatGrid && tap.beatLo <= tap.beatHi && bmSize == cols)
+            {
+                const int hiCap = juce::jmin (cols - 1, juce::jmin (tap.beatHi, tap.beatLo + 24));
+                for (int L = juce::jmax (0, tap.beatLo); L <= hiCap; ++L)
+                {
+                    const int cL = (newestCol - L + cols) % cols;
+                    beatMax = juce::jmax (beatMax, colBeatMeta_[(size_t) cL]);
+                }
+            }
+            warpedBeatMeta_[(size_t) q] = beatMax;
+        }
+
+        for (int r = 0; r < rows; ++r)
+        {
+            const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
+            float* const       dstRow = warpedRawElev_.data() + (size_t) r * (size_t) cols;
+            float* const       rowE   = warpedRowElevScratch_.data();
+            float* const       rowLag = warpedRowLagScratch_.data();
+
+            for (int c = 0; c < cols; ++c)
+                rowE[c] = rawDbToElevation (srcRow[c], r);
+
+            // Linearize in lag order (L = 0 newest .. cols-1 oldest) so pre-filter & B-spline
+            // dot-product run branch-free and auto-vectorize cleanly!
+            const int headRun = newestCol + 1;
+            for (int L = 0; L < headRun; ++L)
+                rowLag[L] = rowE[newestCol - L];
+            for (int L = headRun; L < cols; ++L)
+                rowLag[L] = rowE[newestCol + cols - L];
+
+            const float* lagSrc = rowLag;
+            if (applyRingTimePrefilter && cols >= 4)
+            {
+                // 7-tap ring-time binomial [1,6,15,20,15,6,1]/64 (sigma=1.22 ring cols ~= 20 ms):
+                // kills 2..4-col chord-beating & FFT noise ripples even on the stretched Fisheye right!
+                for (int L = 0; L < cols; ++L)
+                {
+                    const float lM3 = rowLag[juce::jmax (0, L - 3)];
+                    const float lM2 = rowLag[juce::jmax (0, L - 2)];
+                    const float lM1 = rowLag[juce::jmax (0, L - 1)];
+                    const float l0  = rowLag[L];
+                    const float lP1 = rowLag[juce::jmin (cols - 1, L + 1)];
+                    const float lP2 = rowLag[juce::jmin (cols - 1, L + 2)];
+                    const float lP3 = rowLag[juce::jmin (cols - 1, L + 3)];
+                    rowE[L] = (lM3 + 6.0f * lM2 + 15.0f * lM1 + 20.0f * l0
+                             + 15.0f * lP1 + 6.0f * lP2 + lP3) * (1.0f / 64.0f);
+                }
+                lagSrc = rowE;
+            }
+
+            for (int q = 0; q < cols; ++q)
+            {
+                const auto& tap = warpTable_[(size_t) q];
+                const float* const wPtr   = warpWeights_.data() + tap.weightOffset;
+                const float* const lagPtr = lagSrc + tap.startLag;
+                float acc = 0.0f;
+                for (int k = 0; k < tap.weightCount; ++k)
+                    acc += wPtr[k] * lagPtr[k];
+                dstRow[q] = acc;
+            }
+        }
+    }
+    else
+    {
+        // Fast linear screen-anchored unroll (q = 0 oldest = writeCol .. q = cols-1 newest)
+        const int firstRun = cols - writeCol;
+        if (trSize == cols)
+        {
+            for (int q = 0; q < firstRun; ++q)
+                warpedTransient_[(size_t) q] = colTransient_[(size_t) (writeCol + q)];
+            for (int q = firstRun; q < cols; ++q)
+                warpedTransient_[(size_t) q] = colTransient_[(size_t) (q - firstRun)];
+            if (applyRingTimePrefilter && cols >= 3)
+            {
+                // Light [1, 2, 1]/4 transient smoothing eliminates single-column attack flashes
+                int prev = (int) warpedTransient_[0];
+                for (int q = 1; q < cols - 1; ++q)
+                {
+                    const int cur  = (int) warpedTransient_[(size_t) q];
+                    const int next = (int) warpedTransient_[(size_t) (q + 1)];
+                    warpedTransient_[(size_t) q] = (juce::uint8) ((prev + 2 * cur + next + 2) >> 2);
+                    prev = cur;
+                }
+            }
+        }
+        else
+        {
+            std::fill (warpedTransient_.begin(), warpedTransient_.end(), (juce::uint8) 0);
+        }
+
+        if (showBeatGrid && bmSize == cols)
+        {
+            for (int q = 0; q < firstRun; ++q)
+                warpedBeatMeta_[(size_t) q] = colBeatMeta_[(size_t) (writeCol + q)];
+            for (int q = firstRun; q < cols; ++q)
+                warpedBeatMeta_[(size_t) q] = colBeatMeta_[(size_t) (q - firstRun)];
+        }
+        else
+        {
+            std::fill (warpedBeatMeta_.begin(), warpedBeatMeta_.end(), (juce::uint8) 0);
+        }
+
+        for (int r = 0; r < rows; ++r)
+        {
+            const float* const srcRow = gridData.data() + (size_t) r * (size_t) cols;
+            float* const       dstRow = warpedRawElev_.data() + (size_t) r * (size_t) cols;
+            if (applyRingTimePrefilter && cols >= 4)
+            {
+                float* const rowLin = warpedRowLagScratch_.data();
+                for (int q = 0; q < firstRun; ++q)
+                    rowLin[q] = rawDbToElevation (srcRow[writeCol + q], r);
+                for (int q = firstRun; q < cols; ++q)
+                    rowLin[q] = rawDbToElevation (srcRow[q - firstRun], r);
+
+                for (int q = 0; q < cols; ++q)
+                {
+                    const float lM3 = rowLin[juce::jmax (0, q - 3)];
+                    const float lM2 = rowLin[juce::jmax (0, q - 2)];
+                    const float lM1 = rowLin[juce::jmax (0, q - 1)];
+                    const float l0  = rowLin[q];
+                    const float lP1 = rowLin[juce::jmin (cols - 1, q + 1)];
+                    const float lP2 = rowLin[juce::jmin (cols - 1, q + 2)];
+                    const float lP3 = rowLin[juce::jmin (cols - 1, q + 3)];
+                    dstRow[q] = (lM3 + 6.0f * lM2 + 15.0f * lM1 + 20.0f * l0
+                               + 15.0f * lP1 + 6.0f * lP2 + lP3) * (1.0f / 64.0f);
+                }
+            }
+            else
+            {
+                for (int q = 0; q < firstRun; ++q)
+                    dstRow[q] = rawDbToElevation (srcRow[writeCol + q], r);
+                for (int q = firstRun; q < cols; ++q)
+                    dstRow[q] = rawDbToElevation (srcRow[q - firstRun], r);
+            }
         }
     }
 
     const float* elevGrid = warpedRawElev_.data();
-    if (usesTerrain())
+    if (usesTerrain() || waterfallStyle_ >= 0)
     {
         // Separable 2D binomial pre-filter [0.25, 0.50, 0.25]_freq x [0.25, 0.50, 0.25]_time:
-        // completely kills 2-state Nyquist contour strobe across warped screen columns!
+        // kills 2-state Nyquist contour strobe & 1px vertical edge sign-flips across all modes!
+        // Halftone screens (TopoDither / B1 Rave) run extra passes to match their bold 4x4 halftone scale.
         warpedSmoothElev_.resize (totalPix);
-        for (int r = 0; r < rows; ++r)
+        const int basePasses = (contourMode == ContourMode::TopoDither) ? 3
+                             : (waterfallStyle_ == 13 ? 2 : 1);
+        for (int pass = 0; pass < basePasses; ++pass)
         {
-            int lo = 0, hi = rows - 1;
-            rowChannelBand (r, lo, hi);
-            const int rM = juce::jmax (lo, r - 1);
-            const int rP = juce::jmin (hi, r + 1);
-            const float* rowM = warpedRawElev_.data() + (size_t) rM * (size_t) cols;
-            const float* row0 = warpedRawElev_.data() + (size_t) r  * (size_t) cols;
-            const float* rowP = warpedRawElev_.data() + (size_t) rP * (size_t) cols;
-            float*       dst  = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
-            for (int q = 0; q < cols; ++q)
-                dst[q] = 0.25f * rowM[q] + 0.50f * row0[q] + 0.25f * rowP[q];
-        }
-        // Horizontal 3-tap binomial pass back into warpedRawElev_ (zero extra allocation)
-        for (int r = 0; r < rows; ++r)
-        {
-            const float* src = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
-            float*       dst = warpedRawElev_.data()    + (size_t) r * (size_t) cols;
-            if (cols == 1)
+            for (int r = 0; r < rows; ++r)
             {
-                dst[0] = src[0];
+                int lo = 0, hi = rows - 1;
+                rowChannelBand (r, lo, hi);
+                const int rM = juce::jmax (lo, r - 1);
+                const int rP = juce::jmin (hi, r + 1);
+                const float* rowM = warpedRawElev_.data() + (size_t) rM * (size_t) cols;
+                const float* row0 = warpedRawElev_.data() + (size_t) r  * (size_t) cols;
+                const float* rowP = warpedRawElev_.data() + (size_t) rP * (size_t) cols;
+                float*       dst  = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+                for (int q = 0; q < cols; ++q)
+                    dst[q] = 0.25f * rowM[q] + 0.50f * row0[q] + 0.25f * rowP[q];
             }
-            else
+            for (int r = 0; r < rows; ++r)
             {
-                dst[0] = 0.75f * src[0] + 0.25f * src[1];
-                for (int q = 1; q < cols - 1; ++q)
-                    dst[q] = 0.25f * src[q - 1] + 0.50f * src[q] + 0.25f * src[q + 1];
-                dst[cols - 1] = 0.25f * src[cols - 2] + 0.75f * src[cols - 1];
+                const float* src = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+                float*       dst = warpedRawElev_.data()    + (size_t) r * (size_t) cols;
+                if (cols == 1)
+                {
+                    dst[0] = src[0];
+                }
+                else
+                {
+                    dst[0] = 0.75f * src[0] + 0.25f * src[1];
+                    for (int q = 1; q < cols - 1; ++q)
+                        dst[q] = 0.25f * src[q - 1] + 0.50f * src[q] + 0.25f * src[q + 1];
+                    dst[cols - 1] = 0.25f * src[cols - 2] + 0.75f * src[cols - 1];
+                }
+            }
+        }
+
+        // Compression-adaptive 3-pass 2D binomial smoothing on compressed Fisheye left-edge columns
+        // (lagWidth > 0.95): smoothly stabilizes slow-scrolling compressed history while leaving the
+        // stretched right side 100% crisp.
+        if (warped && cols > 2 && warpTable_[0].lagWidth > 0.95f)
+        {
+            int compEndQ = 0;
+            while (compEndQ + 1 < cols && warpTable_[(size_t) (compEndQ + 1)].lagWidth > 0.95f)
+                ++compEndQ;
+            const int vertEndQ = juce::jmin (cols - 1, compEndQ + 1);
+
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                for (int r = 0; r < rows; ++r)
+                {
+                    int lo = 0, hi = rows - 1;
+                    rowChannelBand (r, lo, hi);
+                    const int rM = juce::jmax (lo, r - 1);
+                    const int rP = juce::jmin (hi, r + 1);
+                    const float* rowM = warpedRawElev_.data() + (size_t) rM * (size_t) cols;
+                    const float* row0 = warpedRawElev_.data() + (size_t) r  * (size_t) cols;
+                    const float* rowP = warpedRawElev_.data() + (size_t) rP * (size_t) cols;
+                    float*       dst  = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+                    for (int q = 0; q <= vertEndQ; ++q)
+                        dst[q] = 0.25f * rowM[q] + 0.50f * row0[q] + 0.25f * rowP[q];
+                }
+                for (int r = 0; r < rows; ++r)
+                {
+                    const float* src = warpedSmoothElev_.data() + (size_t) r * (size_t) cols;
+                    float*       dst = warpedRawElev_.data()    + (size_t) r * (size_t) cols;
+                    for (int q = 0; q <= compEndQ; ++q)
+                    {
+                        const float s2 = (q == 0)
+                                             ? (0.75f * src[0] + 0.25f * src[1])
+                                             : (0.25f * src[q - 1] + 0.50f * src[q] + 0.25f * src[q + 1]);
+                        const float compW = smoothstep01 (0.95f, 1.95f, warpTable_[(size_t) q].lagWidth);
+                        dst[q] += compW * (s2 - dst[q]);
+                    }
+                }
             }
         }
         elevGrid = warpedRawElev_.data();
     }
+
+    const bool needDitherCell = (contourMode == ContourMode::TopoDither);
+    const bool needStyleCell  = isCellMatrixWaterfallStyle (waterfallStyle_);
+    const bool needSat        = needDitherCell || needStyleCell;
+    const int  styleCellW     = (waterfallStyle_ == 17) ? 8
+                              : ((waterfallStyle_ == 1 || waterfallStyle_ == 15) ? 6 : 4);
+    const int  styleCellH     = (waterfallStyle_ == 1 || waterfallStyle_ == 15) ? 6 : 4;
+    const int  satStride      = cols + 1;
+
+    if (needSat)
+    {
+        // Build O(1) double-precision 2D summed-area table + 1D transient prefix sum for coherent
+        // stationary physical-matrix cells (4x4 Bayer / LCD / Halftone / Arcade, 6x6 Win95 / Bubbles)
+        elevSat_.resize ((size_t) (rows + 1) * (size_t) satStride);
+        std::fill_n (elevSat_.data(), satStride, 0.0);
+        for (int r = 0; r < rows; ++r)
+        {
+            const float* const  src = elevGrid + (size_t) r * (size_t) cols;
+            const double* const up  = elevSat_.data() + (size_t) r * (size_t) satStride;
+            double* const       cur = elevSat_.data() + (size_t) (r + 1) * (size_t) satStride;
+            cur[0] = 0.0;
+            double rowSum = 0.0;
+            for (int q = 0; q < cols; ++q)
+            {
+                rowSum += (double) src[q];
+                cur[q + 1] = up[q + 1] + rowSum;
+            }
+        }
+
+        trPrefix_.resize ((size_t) (cols + 1));
+        trPrefix_[0] = 0;
+        for (int q = 0; q < cols; ++q)
+            trPrefix_[(size_t) (q + 1)] = trPrefix_[(size_t) q] + (int) warpedTransient_[(size_t) q];
+    }
+
+    auto querySatMean = [&] (int r0, int r1, int q0, int q1) noexcept -> float
+    {
+        r0 = juce::jlimit (0, rows - 1, r0);
+        r1 = juce::jlimit (r0, rows - 1, r1);
+        q0 = juce::jlimit (0, cols - 1, q0);
+        q1 = juce::jlimit (q0, cols - 1, q1);
+        const double* const rowTop = elevSat_.data() + (size_t) r0       * (size_t) satStride;
+        const double* const rowBot = elevSat_.data() + (size_t) (r1 + 1) * (size_t) satStride;
+        const double sum  = rowBot[q1 + 1] - rowBot[q0] - rowTop[q1 + 1] + rowTop[q0];
+        const double area = (double) ((r1 - r0 + 1) * (q1 - q0 + 1));
+        return (float) (sum / area);
+    };
+
+    const bool flipDispQ = ! (direction == Direction::Left || direction == Direction::Up);
 
     outW = rows;
     outH = cols;
@@ -3391,11 +3750,37 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
 
     for (int r = 0; r < rows; ++r)
     {
+        int bandLo = 0, bandHi = rows - 1;
+        rowChannelBand (r, bandLo, bandHi);
+        const bool mirroredBottom = (channelView == ChannelView::LrMirror && rows >= 4 && r >= rows / 2);
+
         const int rAbove = freqNeighborRow (r);
         const int rBelow = freqOppositeRow (r);
         const float* const curRow   = elevGrid + (size_t) r      * (size_t) cols;
         const float* const aboveRow = elevGrid + (size_t) rAbove * (size_t) cols;
         const float* const belowRow = elevGrid + (size_t) rBelow * (size_t) cols;
+
+        const int ditherHaloPad = warped ? 3 : 2;
+        const int ditherRLo     = juce::jmax (bandLo, (r / 4) * 4);
+        const int ditherRHi     = juce::jmin (bandHi, ditherRLo + 3);
+        const int ditherRLoHalo = juce::jmax (bandLo, ditherRLo - ditherHaloPad);
+        const int ditherRHiHalo = juce::jmin (bandHi, ditherRHi + ditherHaloPad);
+
+        const int styleRLo     = juce::jmax (bandLo, (r / styleCellH) * styleCellH);
+        const int styleRHi     = juce::jmin (bandHi, styleRLo + styleCellH - 1);
+        const int styleHaloPad = (waterfallStyle_ == 13) ? (warped ? 3 : 2) : 1;
+        const int styleRLoHalo = juce::jmax (bandLo, styleRLo - styleHaloPad);
+        const int styleRHiHalo = juce::jmin (bandHi, styleRHi + styleHaloPad);
+
+        int         lastDitherCellX = -1;
+        float       cachedHDither   = 0.0f;
+        juce::uint8 cachedTrDither  = 0;
+
+        int         lastStyleCellX  = -1;
+        float       cachedHStyle    = 0.0f;
+        float       cachedDHdtStyle = 0.0f;
+        float       cachedDHdfStyle = 0.0f;
+        juce::uint8 cachedTrStyle   = 0;
 
         for (int q = 0; q < cols; ++q)
         {
@@ -3408,17 +3793,96 @@ void SpectrogramModule::buildWarpedGridPixels (std::vector<juce::uint32>& out,
             const float dHdtScreen = (q == 0)        ? (hTNext - h)
                                    : (q == cols - 1) ? (h - hTPrev)
                                                      : 0.5f * (hTNext - hTPrev);
-            const float lagSpan = juce::jmax (0.35f, warpTable_[(size_t) q].lagWidth);
+            const float lagWidth     = warped ? warpTable_[(size_t) q].lagWidth : 1.0f;
+            const float lagSpan      = juce::jmax (0.35f, lagWidth);
             const float dHdtAcoustic = juce::jlimit (-1.0f, 1.0f, dHdtScreen / lagSpan);
             const float dHdf = (rAbove == r) ? (hFBelow - h)
                              : (rBelow == r) ? (h - hFAbove)
                                              : 0.5f * (hFBelow - hFAbove);
 
-            // Screen-space column index eliminates Fisheye stretched-band parity strobe across all
-            // dither, halftone, LCD, zebra, and Theme Exclusive surface patterns!
-            const int dispQ = (direction == Direction::Left || direction == Direction::Up) ? q : (cols - 1 - q);
+            // Screen-space column index anchors dither, halftone, LCD, Win95 tile, zebra,
+            // and all Theme Exclusive surface matrices solidly in display coordinates!
+            const int dispQ = flipDispQ ? (cols - 1 - q) : q;
+
+            CellShadeContext ctx;
+            ctx.lagCompress = lagWidth;
+
+            if (needDitherCell)
+            {
+                const int cellX = dispQ >> 2;
+                if (cellX != lastDitherCellX)
+                {
+                    lastDitherCellX = cellX;
+                    const int bx0 = cellX << 2;
+                    const int bx1 = juce::jmin (cols - 1, bx0 + 3);
+                    const int qLo = flipDispQ ? (cols - 1 - bx1) : bx0;
+                    const int qHi = flipDispQ ? (cols - 1 - bx0) : bx1;
+                    const float mCore = querySatMean (ditherRLo, ditherRHi, qLo, qHi);
+                    const float mHalo = querySatMean (ditherRLoHalo, ditherRHiHalo,
+                                                      juce::jmax (0, qLo - ditherHaloPad),
+                                                      juce::jmin (cols - 1, qHi + ditherHaloPad));
+                    cachedHDither  = 0.45f * mCore + 0.55f * mHalo;
+                    const int trSum = trPrefix_[(size_t) (qHi + 1)] - trPrefix_[(size_t) qLo];
+                    cachedTrDither = (juce::uint8) juce::jlimit (0, 255, trSum / juce::jmax (1, qHi - qLo + 1));
+                }
+                ctx.hDither       = cachedHDither;
+                ctx.trDither      = cachedTrDither;
+                ctx.hasDitherCell = true;
+            }
+
+            if (needStyleCell)
+            {
+                const int cellX = dispQ / styleCellW;
+                if (cellX != lastStyleCellX)
+                {
+                    lastStyleCellX = cellX;
+                    const int bx0 = cellX * styleCellW;
+                    const int bx1 = juce::jmin (cols - 1, bx0 + styleCellW - 1);
+                    const int qLo = flipDispQ ? (cols - 1 - bx1) : bx0;
+                    const int qHi = flipDispQ ? (cols - 1 - bx0) : bx1;
+                    const float mCore = querySatMean (styleRLo, styleRHi, qLo, qHi);
+                    const float mHalo = querySatMean (styleRLoHalo, styleRHiHalo,
+                                                      juce::jmax (0, qLo - styleHaloPad),
+                                                      juce::jmin (cols - 1, qHi + styleHaloPad));
+                    const float coreW = (waterfallStyle_ == 13) ? 0.45f : 0.55f;
+                    cachedHStyle = coreW * mCore + (1.0f - coreW) * mHalo;
+
+                    const float hOlder = (qLo > 0)
+                                             ? querySatMean (styleRLo, styleRHi,
+                                                             juce::jmax (0, qLo - styleCellW), qLo - 1)
+                                             : mCore;
+                    const float hNewer = (qHi + 1 < cols)
+                                             ? querySatMean (styleRLo, styleRHi,
+                                                             qHi + 1, juce::jmin (cols - 1, qHi + styleCellW))
+                                             : mCore;
+                    cachedDHdtStyle = juce::jlimit (
+                        -1.0f, 1.0f,
+                        0.5f * (hNewer - hOlder) / juce::jmax (1.0f, 0.5f * (float) styleCellW * lagSpan));
+
+                    const float hUp = (styleRLo > bandLo)
+                                          ? querySatMean (juce::jmax (bandLo, styleRLo - styleCellH),
+                                                          styleRLo - 1, qLo, qHi)
+                                          : mCore;
+                    const float hDn = (styleRHi < bandHi)
+                                          ? querySatMean (styleRHi + 1,
+                                                          juce::jmin (bandHi, styleRHi + styleCellH), qLo, qHi)
+                                          : mCore;
+                    const float rawDf = 0.5f * (hDn - hUp) / juce::jmax (1.0f, 0.5f * (float) styleCellH);
+                    cachedDHdfStyle   = juce::jlimit (-1.0f, 1.0f, mirroredBottom ? -rawDf : rawDf);
+
+                    const int trSum = trPrefix_[(size_t) (qHi + 1)] - trPrefix_[(size_t) qLo];
+                    cachedTrStyle   = (juce::uint8) juce::jlimit (0, 255, trSum / juce::jmax (1, qHi - qLo + 1));
+                }
+                ctx.hStyle       = cachedHStyle;
+                ctx.dHdtStyle    = cachedDHdtStyle;
+                ctx.dHdfStyle    = cachedDHdfStyle;
+                ctx.trStyle      = cachedTrStyle;
+                ctx.hasStyleCell = true;
+            }
+
             const juce::uint32 argb = shadeSpectrogramCell (
-                r, h, dHdtScreen, dHdtAcoustic, dHdf, dispQ, r, warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q]);
+                r, h, dHdtScreen, dHdtAcoustic, dHdf, dispQ, r,
+                warpedTransient_[(size_t) q], warpedBeatMeta_[(size_t) q], ctx);
 
             if (transposedHorizontal)
             {

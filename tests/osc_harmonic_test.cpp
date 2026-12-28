@@ -982,6 +982,386 @@ void testV390Stage2Adjustments (const juce::File& renderDir)
     while (lib.size() > 0) lib.removeTheme (0);
     tempLibFile.deleteFile();
 }
+
+void testThemeSwatchBarNarrowSweep (const juce::File& renderNarrowPng)
+{
+    std::printf ("[ThemeSwatchBar Narrow-Width Zero-Overlap Sweep]\n");
+
+    const float origScale = PinkXP::uiScale();
+    const auto origLang = y2k::i18n::getCurrentLanguageCode();
+    const auto tempLibFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2kmeter_swatchbar_narrow_sweep_library.xml");
+    tempLibFile.deleteFile();
+    auto& lib = PinkXP::ThemeLibrary::instance();
+    lib.setLibraryFile (tempLibFile);
+    lib.ensureLoadedFromLibraryFile();
+
+    auto seedSavedColors = [&] (int count)
+    {
+        while (lib.size() > 0) lib.removeTheme (0);
+        for (int i = 0; i < count; ++i)
+        {
+            y2kpal::ThemeSpec s;
+            s.hue = std::fmod (18.0f + (float) i * 39.0f, 360.0f);
+            s.vibe = 1.35f;
+            s.neon = 0.72f;
+            s.brightness = (i % 2 == 0) ? y2kpal::Brightness::Dark : y2kpal::Brightness::Light;
+            lib.saveTheme (juce::String::fromUTF8 ("自定配色 ") + juce::String (i + 1), s);
+        }
+    };
+
+    auto auditBarDisjoint = [] (ThemeSwatchBar& bar, int savedCount, juce::String& errOut) -> bool
+    {
+        const auto bounds = bar.getLocalBounds();
+        auto* styleBtn = bar.findChildWithID ("footer-style");
+        const auto styleRect = bar.getStyleBoundsForTest();
+        const bool styleVis = (styleBtn != nullptr && styleBtn->isVisible());
+        if (styleVis != ! styleRect.isEmpty())
+        {
+            errOut = "style visibility/bounds mismatch";
+            return false;
+        }
+
+        const auto chip = bar.getChipBoundsForTest();
+        const auto name = bar.getNameBoundsForTest();
+        const auto div  = bar.getUserDividerBoundsForTest();
+        const auto ell  = bar.getOverflowBoundsForTest();
+        const int swN   = bar.getVisibleSwatchCountForTest();
+        const int uN    = bar.getVisibleUserSwatchCountForTest();
+
+        std::vector<juce::Rectangle<int>> contentRects;
+        auto pushChecked = [&] (juce::Rectangle<int> r, const char* tag) -> bool
+        {
+            if (r.isEmpty()) return true;
+            if (! bounds.contains (r))
+            {
+                errOut = juce::String (tag) + " out of bounds " + r.toString() + " vs " + bounds.toString();
+                return false;
+            }
+            contentRects.push_back (r);
+            return true;
+        };
+
+        if (! pushChecked (chip, "chip")) return false;
+        if (! pushChecked (name, "name")) return false;
+        for (int i = 0; i < swN; ++i)
+            if (! pushChecked (bar.getSwatchBoundsForTest (i), "swatch")) return false;
+        if (! pushChecked (div, "divider")) return false;
+        for (int i = 0; i < uN; ++i)
+            if (! pushChecked (bar.getUserSwatchBoundsForTest (i), "userSwatch")) return false;
+        if (! pushChecked (ell, "overflow")) return false;
+
+        if (styleVis && ! bounds.contains (styleRect))
+        {
+            errOut = "style out of bounds " + styleRect.toString() + " vs " + bounds.toString();
+            return false;
+        }
+
+        // Strict pairwise zero-intersection across all content elements
+        for (size_t i = 0; i < contentRects.size(); ++i)
+            for (size_t j = i + 1; j < contentRects.size(); ++j)
+                if (contentRects[i].intersects (contentRects[j]))
+                {
+                    errOut = "content overlap " + contentRects[i].toString() + " vs " + contentRects[j].toString();
+                    return false;
+                }
+
+        const int expectedGap = PinkXP::ui (bar.getWidth() >= PinkXP::ui (210) ? 8 : 4);
+
+        // Strict zero-overlap + gap between ALL content elements and style_
+        if (styleVis)
+        {
+            for (const auto& r : contentRects)
+            {
+                if (r.intersects (styleRect) || r.getRight() + expectedGap > styleRect.getX())
+                {
+                    errOut = "style overlap/gap violation: content=" + r.toString()
+                           + " style=" + styleRect.toString() + " gap=" + juce::String (expectedGap);
+                    return false;
+                }
+            }
+            if (bar.isVisible() && bar.getComponentAt (styleRect.getCentre()) != styleBtn)
+            {
+                errOut = "style button hit-test occluded";
+                return false;
+            }
+        }
+
+        // "..." button must be directly hit-testable (never covered by style_)
+        if (! ell.isEmpty() && bar.isVisible() && bar.getComponentAt (ell.getCentre()) != &bar)
+        {
+            errOut = "overflow '...' button hit-test occluded by child component";
+            return false;
+        }
+
+        // Whenever user colors are hidden and enough space exists after chip, "..." must stay visible
+        if (savedCount > 0 && uN < savedCount)
+        {
+            const int maxContentRight = styleVis ? (bar.getWidth() - styleRect.getWidth() - expectedGap) : bar.getWidth();
+            if (! chip.isEmpty() && (maxContentRight - chip.getRight()) >= PinkXP::ui (22) && ell.isEmpty())
+            {
+                errOut = "overflow '...' unexpectedly hidden despite available space ("
+                       + juce::String (maxContentRight - chip.getRight()) + " >= " + juce::String (PinkXP::ui (22)) + ")";
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    // ---- A) Direct ThemeSwatchBar sweep: widths 160..1920 x heights 22/30 x scales 0.75/1.0/1.3/1.5 x zh/en/ja x 0/1/3/6/9 ----
+    {
+        PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+        PinkXP::applyMatchingSkinPalette();
+        y2k::ui::skinMenu::setMatchColours (true);
+
+        bool directOk = true;
+        int directSamples = 0;
+        juce::String firstErr;
+
+        const std::vector<int> barWidths {
+            160, 166, 170, 175, 180, 190, 200, 207, 209, 210, 211, 214, 220, 230, 240, 247,
+            260, 274, 290, 310, 340, 380, 420, 500, 640, 900, 1440, 1920
+        };
+
+        for (const char* lang : { "zh-CN", "en", "ja-JP" })
+        {
+            y2k::i18n::setLanguage (lang);
+            check (y2k::i18n::getCurrentLanguageCode() == lang, "ThemeSwatchBar direct sweep switched language");
+            for (float scale : { 0.75f, 1.0f, 1.3f, 1.5f })
+            {
+                PinkXP::setUiScale (scale);
+                for (int savedCount : { 0, 1, 3, 6, 9 })
+                {
+                    seedSavedColors (savedCount);
+                    ThemeSwatchBar bar;
+                    bar.setLookAndFeel (&getPinkXPLookAndFeel());
+                    bar.setVisible (true);
+                    bar.refreshLabels();
+
+                    for (int baseH : { 22, 30 })
+                    {
+                        const int h = PinkXP::ui (baseH);
+                        for (int w : barWidths)
+                        {
+                            bar.setSize (w, h);
+                            bar.resized();
+                            ++directSamples;
+                            juce::String err;
+                            if (! auditBarDisjoint (bar, savedCount, err))
+                            {
+                                directOk = false;
+                                if (firstErr.isEmpty())
+                                    firstErr = juce::String ("direct lang=") + lang + " scale=" + juce::String (scale, 2)
+                                             + " saved=" + juce::String (savedCount) + " size=" + juce::String (w) + "x" + juce::String (h)
+                                             + " -> " + err;
+                            }
+                        }
+                    }
+                    bar.setLookAndFeel (nullptr);
+                }
+            }
+        }
+
+        // Verify T1.1e exact geometry contract (220x30 at 1.0x, 0 saved colors)
+        PinkXP::setUiScale (1.0f);
+        y2k::i18n::setLanguage ("zh-CN");
+        seedSavedColors (0);
+        ThemeSwatchBar t11eBar;
+        t11eBar.setVisible (true);
+        t11eBar.setSize (220, 30);
+        const bool t11eOk = (t11eBar.getVisibleSwatchCountForTest() == 12)
+                         && (t11eBar.getSwatchBoundsForTest (0).getX() == 28)
+                         && t11eBar.getNameBoundsForTest().isEmpty()
+                         && ! t11eBar.getStyleBoundsForTest().isEmpty()
+                         && ! t11eBar.getStyleBoundsForTest().intersects (t11eBar.getSwatchBoundsForTest (5));
+        check (t11eOk, "ThemeSwatchBar preserves T1.1e geometry (220x30 -> 12 swatches starting at x=28)");
+        if (! directOk)
+            std::printf ("  first direct failure: %s\n", firstErr.toRawUTF8());
+        check (directOk && directSamples > 2000,
+               "ThemeSwatchBar direct sweep (160..1920 x compact/normal x 0.75/1.0/1.3/1.5 x zh/en/ja x 0..9 saved) has 0 overlap & 0 OOB");
+    }
+
+    // ---- B) ModuleWorkspace full-footer narrow sweep: 240..1200 step 10 x {0,3,6,9} x {zh-CN,en} x {1.0,1.5} ----
+    {
+        bool wsOk = true;
+        bool t17ContractsOk = true;
+        int wsSamples = 0;
+        juce::String firstWsErr;
+
+        for (const char* lang : { "zh-CN", "en" })
+        {
+            y2k::i18n::setLanguage (lang);
+            check (y2k::i18n::getCurrentLanguageCode() == lang, "ModuleWorkspace footer sweep switched language");
+            for (float scale : { 1.0f, 1.5f })
+            {
+                PinkXP::setUiScale (scale);
+                ModuleWorkspace ws;
+                ws.setLookAndFeel (&getPinkXPLookAndFeel());
+                ws.onOpenShareCardClicked = [] {};
+                ws.onWorkshopClicked = [] {};
+                ws.setWorkshopUiVisible (true);
+                ws.setLayoutPresetUiVisible (true);
+                ws.setAudioSourceUiVisible (true);
+                ws.setVisible (true);
+                auto* bar = dynamic_cast<ThemeSwatchBar*> (ws.findChildWithID ("footer-palette"));
+                check (bar != nullptr, "ModuleWorkspace narrow sweep found footer-palette");
+
+                for (int savedCount : { 0, 3, 6, 9 })
+                {
+                    seedSavedColors (savedCount);
+                    for (int baseH : { 420, 180 })
+                    {
+                        const int h = PinkXP::ui (baseH);
+                        for (int w = 240; w <= 1200; w += 10)
+                        {
+                            ws.setSize (w, h);
+                            ws.resized();
+                            ++wsSamples;
+                            if (bar != nullptr && bar->isVisible())
+                            {
+                                juce::String err;
+                                if (! auditBarDisjoint (*bar, savedCount, err))
+                                {
+                                    wsOk = false;
+                                    if (firstWsErr.isEmpty())
+                                        firstWsErr = juce::String ("ws lang=") + lang + " scale=" + juce::String (scale, 2)
+                                                   + " saved=" + juce::String (savedCount) + " size=" + juce::String (w) + "x" + juce::String (h)
+                                                   + " barW=" + juce::String (bar->getWidth()) + " -> " + err;
+                                }
+                                const auto tb = ws.getToolbarArea();
+                                if (! tb.contains (bar->getBounds())
+                                    || bar->getRight() > ws.getLayoutPresetDropdownForTest().getX())
+                                {
+                                    wsOk = false;
+                                    if (firstWsErr.isEmpty())
+                                        firstWsErr = juce::String ("ws toolbar containment/order fail at ")
+                                                   + juce::String (w) + "x" + juce::String (h);
+                                }
+                            }
+                        }
+
+                        // Spot-check exact T17.2 widths when savedCount == 0 at 1.0x
+                        if (savedCount == 0 && std::abs (scale - 1.0f) < 0.01f && bar != nullptr)
+                        {
+                            ws.setSize (1136, baseH);
+                            ws.resized();
+                            t17ContractsOk &= (bar->getVisibleSwatchCountForTest() == (baseH == 420 ? 12 : 8));
+                            if (baseH == 420)
+                            {
+                                ws.setSize (410, 420);
+                                ws.resized();
+                                t17ContractsOk &= (bar->getVisibleSwatchCountForTest() == 4)
+                                               && ! bar->getStyleBoundsForTest().isEmpty();
+                            }
+                        }
+                    }
+                }
+                ws.setLookAndFeel (nullptr);
+            }
+        }
+
+        if (! wsOk)
+            std::printf ("  first ws failure: %s\n", firstWsErr.toRawUTF8());
+        check (wsOk && wsSamples >= 3000,
+               "ModuleWorkspace footer sweep (240..1200 step 10 x 420/180 x 0/3/6/9 saved x zh/en x 1.0/1.5) has 0 overlap & 0 OOB");
+        check (t17ContractsOk,
+               "ModuleWorkspace preserves T17.2 swatch counts (1136x420=12, 1136x180=8, 410x420=4) with 0 saved colors");
+    }
+
+    // ---- C) Visual audit strip (--render-swatch-narrow <outPng>) ----
+    if (renderNarrowPng != juce::File {})
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        PinkXP::applySkinVariant (PinkXP::SkinId::pixelClassic, 0);
+        PinkXP::applyMatchingSkinPalette();
+        y2k::ui::skinMenu::setMatchColours (false);
+        seedSavedColors (9);
+        lib.applyThemeAt (1);
+
+        struct RowSpec { int winW; float scale; };
+        const RowSpec rows[] {
+            { 1100, 1.0f }, { 820, 1.0f }, { 760, 1.0f }, { 680, 1.0f },
+            {  540, 1.0f }, { 500, 1.0f }, { 420, 1.0f }, { 340, 1.0f },
+            { 1100, 1.5f }, { 820, 1.5f }, { 540, 1.5f }, { 420, 1.5f }
+        };
+        const int numRows = (int) (sizeof (rows) / sizeof (rows[0]));
+        const int sheetW = 1140;
+        const int padX = 16;
+        int totalH = 38;
+        for (int r = 0; r < numRows; ++r)
+            totalH += (rows[r].scale > 1.2f ? 78 : 62);
+
+        juce::Image sheet (juce::Image::ARGB, sheetW, totalH + 12, true, juce::SoftwareImageType {});
+        juce::Graphics g (sheet);
+        g.fillAll (juce::Colour (0xff14161e));
+        g.setColour (juce::Colours::white);
+        g.setFont (15.0f);
+        g.drawText ("ThemeSwatchBar Narrow-Window Zero-Overlap Audit (zh-CN, 9 Saved User Colors)",
+                    padX, 8, sheetW - 2 * padX, 22, juce::Justification::centredLeft);
+
+        int curY = 38;
+        for (int r = 0; r < numRows; ++r)
+        {
+            PinkXP::setUiScale (rows[r].scale);
+            ModuleWorkspace ws;
+            ws.setLookAndFeel (&getPinkXPLookAndFeel());
+            ws.onOpenShareCardClicked = [] {};
+            ws.onWorkshopClicked = [] {};
+            ws.setWorkshopUiVisible (true);
+            ws.setLayoutPresetUiVisible (true);
+            ws.setAudioSourceUiVisible (true);
+            ws.setVisible (true);
+            const int winH = PinkXP::ui (420);
+            ws.setSize (rows[r].winW, winH);
+            ws.resized();
+
+            auto* bar = dynamic_cast<ThemeSwatchBar*> (ws.findChildWithID ("footer-palette"));
+            const auto tb = ws.getToolbarArea();
+            const auto snap = ws.createComponentSnapshot (tb);
+
+            juce::String info = "W=" + juce::String (rows[r].winW) + "px | scale=" + juce::String (rows[r].scale, 1) + "x";
+            if (bar != nullptr)
+            {
+                const auto ell = bar->getOverflowBoundsForTest();
+                const auto st  = bar->getStyleBoundsForTest();
+                info += " | barW=" + juce::String (bar->getWidth())
+                      + " | builtIn=" + juce::String (bar->getVisibleSwatchCountForTest())
+                      + " user=" + juce::String (bar->getVisibleUserSwatchCountForTest());
+                if (! ell.isEmpty())
+                    info += " | ell=[" + juce::String (ell.getX()) + ".." + juce::String (ell.getRight()) + "]";
+                else
+                    info += " | ell=hidden";
+                if (! st.isEmpty())
+                    info += " | style=[" + juce::String (st.getX()) + ".." + juce::String (st.getRight()) + "]";
+                else
+                    info += " | style=hidden";
+                if (! ell.isEmpty() && ! st.isEmpty())
+                    info += " | gap=" + juce::String (st.getX() - ell.getRight()) + "px";
+            }
+
+            g.setColour (juce::Colour (0xffd2dcf0));
+            g.setFont (12.0f);
+            g.drawText (info, padX, curY, sheetW - 2 * padX, 16, juce::Justification::centredLeft);
+
+            const int imgY = curY + 18;
+            g.drawImageAt (snap, padX, imgY);
+            g.setColour (juce::Colour (0x8844e0ff));
+            g.drawRect (padX, imgY, snap.getWidth(), snap.getHeight(), 1);
+
+            ws.setLookAndFeel (nullptr);
+            curY += (rows[r].scale > 1.2f ? 78 : 62);
+        }
+
+        saveTestPng (sheet, renderNarrowPng);
+        std::printf ("RENDERED_SWATCH_NARROW: %s\n", renderNarrowPng.getFullPathName().toRawUTF8());
+    }
+
+    while (lib.size() > 0) lib.removeTheme (0);
+    tempLibFile.deleteFile();
+    PinkXP::setUiScale (origScale);
+    y2k::i18n::setLanguage (origLang);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -989,10 +1369,19 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     juce::File renderDir;
+    juce::File renderSwatchNarrowPng;
     for (int i = 1; i + 1 < argc; ++i)
     {
-        if (juce::String (argv[i]) == "--render-v390-check")
+        const juce::String arg (argv[i]);
+        if (arg == "--render-v390-check")
             renderDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        else if (arg == "--render-swatch-narrow")
+        {
+            const juce::String p (argv[i + 1]);
+            renderSwatchNarrowPng = juce::File::isAbsolutePath (p)
+                                        ? juce::File (p)
+                                        : juce::File::getCurrentWorkingDirectory().getChildFile (p);
+        }
     }
 
     testHoldSlowMoMath();
@@ -1002,6 +1391,7 @@ int main (int argc, char** argv)
     testHarmonicRollAntiFlickerScroll();
     testUniversalInteractTabAndPersistence();
     testV390Stage2Adjustments (renderDir);
+    testThemeSwatchBarNarrowSweep (renderSwatchNarrowPng);
 
     if (gFailures == 0)
     {

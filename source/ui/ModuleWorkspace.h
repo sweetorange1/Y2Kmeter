@@ -140,7 +140,12 @@ public:
     {
         return (index >= 0 && index < userSwatchCount_) ? userSwatches_[(size_t) index] : juce::Rectangle<int>();
     }
+    juce::Rectangle<int> getUserDividerBoundsForTest() const noexcept { return userDivider_; }
     juce::Rectangle<int> getOverflowBoundsForTest() const noexcept { return overflowRect_; }
+    juce::Rectangle<int> getStyleBoundsForTest() const noexcept
+    {
+        return style_.isVisible() ? style_.getBounds() : juce::Rectangle<int>();
+    }
 
 private:
     static constexpr int kMaxVisibleUserSwatches = 6;

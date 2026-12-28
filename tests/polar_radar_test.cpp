@@ -3,10 +3,12 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/LabRenderUtils.h"
+#include "source/ui/ThemeExclusive.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -671,6 +673,316 @@ void runUnitTests()
         juce::Graphics cg (cpuImg);
         loudMod.renderCpu (cg, loudMod.getContentBounds());
     }
+
+    // 7. Verify ALL 18 Theme Exclusive Polar Radar scenes:
+    //    - finite & strictly clipped across Normal / Transparent / GreenScreen and compact / std / wide sizes
+    //    - unmistakable audio reactivity AND true 360-deg azimuthal coverage (all 8 octants around center!)
+    //    - visually distinct across all 18 themes (no accidental duplicates)
+    //    - 100% GL / CPU rendering parity
+    {
+        struct ExclusiveStyleDef
+        {
+            int            index;
+            PinkXP::SkinId skin;
+            int            variant;
+            const char*    name;
+        };
+        static constexpr ExclusiveStyleDef kExclusive18[18] = {
+            {  0, PinkXP::SkinId::pixelClassic, 0, "00 Pixel Classic" },
+            {  1, PinkXP::SkinId::pinkXP,       0, "01 Classic Desktop" },
+            {  2, PinkXP::SkinId::pinkXP,       1, "02 Luna Desktop" },
+            {  3, PinkXP::SkinId::chrome,       0, "03 Mirror Silver" },
+            {  4, PinkXP::SkinId::chrome,       1, "04 Liquid Mercury" },
+            {  5, PinkXP::SkinId::modern,       0, "05 Paper White" },
+            {  6, PinkXP::SkinId::glass,        0, "06 Liquid Glass" },
+            {  7, PinkXP::SkinId::neon,         0, "07 Neon Cyber" },
+            {  8, PinkXP::SkinId::crt,          0, "08 CRT Terminal" },
+            {  9, PinkXP::SkinId::blueberryMD,  0, "09 Blueberry MD" },
+            { 10, PinkXP::SkinId::midnightVCD,  0, "10 Midnight VCD" },
+            { 11, PinkXP::SkinId::dolphinDeck,  0, "11 Dolphin Deck" },
+            { 12, PinkXP::SkinId::purikura,     0, "12 Shibuya Purikura" },
+            { 13, PinkXP::SkinId::basementRave, 0, "13 B1 Rave" },
+            { 14, PinkXP::SkinId::flipPhone,    0, "14 Flip Phone" },
+            { 15, PinkXP::SkinId::airPop,       0, "15 Air Pop" },
+            { 16, PinkXP::SkinId::miniDV,       0, "16 Mini DV" },
+            { 17, PinkXP::SkinId::redline,      0, "17 Redline 02" }
+        };
+
+        AnalyserHub quietHub;
+        quietHub.prepare (48000.0, 800);
+        TestPolarRadar quietMod (quietHub);
+        TestPolarRadar loudMod (hub);
+        quietMod.setBounds (0, 0, 260, 220);
+        loudMod.setBounds (0, 0, 260, 220);
+        quietMod.setThemeExclusive (true);
+        loudMod.setThemeExclusive (true);
+        quietMod.setParamValue ("polar_color", 0.0);
+        loudMod.setParamValue ("polar_color", 0.0);
+        quietMod.setParamValue ("polar_reticle", 1.0);
+        loudMod.setParamValue ("polar_reticle", 1.0);
+        quietMod.setParamValue ("polar_bars", 2.0);
+        loudMod.setParamValue ("polar_bars", 2.0);
+
+        AnalyserHub::FrameSnapshot silentSnap;
+        silentSnap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum)
+                              | (1u << (int) AnalyserHub::Kind::Oscilloscope)
+                              | (1u << (int) AnalyserHub::Kind::Phase);
+        silentSnap.dtSec = 1.0f / 60.0f;
+        silentSnap.phase.width = 0.20f;
+        silentSnap.phase.correlation = 0.90f;
+        for (int f = 0; f < 10; ++f)
+        {
+            silentSnap.tickCount = (juce::uint64) (f + 1);
+            silentSnap.timeSec = (double) (f + 1) / 60.0;
+            quietMod.feedFrame (silentSnap);
+        }
+        feedMusicalAudio (hub, loudMod, 84);
+
+        constexpr int kThumbW = 32, kThumbH = 24;
+        std::array<std::vector<float>, 18> thumbs;
+
+        for (int idx = 0; idx < 18; ++idx)
+        {
+            const auto& def = kExclusive18[idx];
+            PinkXP::applySkinVariant (def.skin, def.variant);
+            PinkXP::applyMatchingSkinPalette();
+            check (y2k::exclusive::index() == def.index, "exclusive style index matches canonical order");
+
+            // Backdrops & aspect ratios
+            for (auto bd : { PinkXP::BackdropMode::normal, PinkXP::BackdropMode::transparent, PinkXP::BackdropMode::greenScreen })
+            {
+                PinkXP::applyBackdropMode (bd);
+                for (auto sz : { juce::Point<int> (128, 85), juce::Point<int> (260, 220), juce::Point<int> (520, 260) })
+                {
+                    loudMod.setBounds (0, 0, sz.x, sz.y);
+                    loudMod.forceBuildGlSnapshot();
+                    verifyVertexStream (loudMod.getGlSnapshot(), def.name);
+                }
+            }
+
+            // Audio reactivity & true 360-deg azimuthal sound ring coverage
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            quietMod.setBounds (0, 0, 260, 220);
+            loudMod.setBounds (0, 0, 260, 220);
+            quietMod.forceBuildGlSnapshot();
+            loudMod.forceBuildGlSnapshot();
+            const auto qVs = quietMod.getGlSnapshot();
+            const auto lVs = loudMod.getGlSnapshot();
+            check (qVs != nullptr && lVs != nullptr, "18-exclusive quiet/loud snapshots valid");
+            if (qVs == nullptr || lVs == nullptr)
+                continue;
+
+            const auto qImg = rasterizeGlStream (*qVs);
+            const auto lImg = rasterizeGlStream (*lVs);
+            const int w = lImg.getWidth();
+            const int h = lImg.getHeight();
+            const float cx = (float) w * 0.5f;
+            const float cy = (float) h * 0.5f;
+            const float minDim = (float) juce::jmin (w, h);
+
+            int totalChanged = 0;
+            int ringChanged = 0;
+            double ringDistSum = 0.0;
+            int octantChanged[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+
+            for (int y = 2; y < h - 2; ++y)
+            {
+                for (int x = 2; x < w - 2; ++x)
+                {
+                    const auto c0 = qImg.getPixelAt (x, y);
+                    const auto c1 = lImg.getPixelAt (x, y);
+                    const int diff = std::abs ((int) c0.getRed() - (int) c1.getRed())
+                                   + std::abs ((int) c0.getGreen() - (int) c1.getGreen())
+                                   + std::abs ((int) c0.getBlue() - (int) c1.getBlue());
+                    if (diff > 12)
+                    {
+                        ++totalChanged;
+                        const float dx = ((float) x + 0.5f) - cx;
+                        const float dy = ((float) y + 0.5f) - cy;
+                        const float dist = std::hypot (dx, dy);
+                        if (dist >= minDim * 0.08f && dist <= minDim * 0.48f)
+                        {
+                            const float ang = std::atan2 (dy, dx) + juce::MathConstants<float>::pi;
+                            const int oct = juce::jlimit (0, 7, (int) (ang / (juce::MathConstants<float>::twoPi / 8.0f)));
+                            ++octantChanged[oct];
+                            ringDistSum += (double) dist;
+                            ++ringChanged;
+                        }
+                    }
+                }
+            }
+
+            int minOctant = octantChanged[0];
+            for (int o = 1; o < 8; ++o)
+                minOctant = juce::jmin (minOctant, octantChanged[o]);
+            const double meanRingR = (ringChanged > 0) ? (ringDistSum / (double) ringChanged) : 0.0;
+
+            if (totalChanged < 220 || minOctant < 16
+                || meanRingR < (double) minDim * 0.14 || meanRingR > (double) minDim * 0.44)
+            {
+                std::printf ("Exclusive polar ring check [%s]: total=%d ring=%d minOct=%d meanR=%.1f (minDim=%.0f)\n",
+                             def.name, totalChanged, ringChanged, minOctant, meanRingR, minDim);
+            }
+            check (totalChanged >= 220, "exclusive polar radar reacts strongly to live audio");
+            check (minOctant >= 16, "exclusive polar radar covers all 8 azimuthal octants (true 360-deg ring)");
+            check (meanRingR >= (double) minDim * 0.14 && meanRingR <= (double) minDim * 0.44,
+                   "exclusive polar radar audio motion forms a true centered ring");
+
+            // GL / CPU fallback parity check
+            juce::Image cpuImg (juce::Image::ARGB, 260, 220, true, juce::SoftwareImageType());
+            {
+                juce::Graphics cg (cpuImg);
+                loudMod.renderCpu (cg, loudMod.getContentBounds());
+            }
+            double cpuGlDiffSum = 0.0;
+            int cpuSamples = 0;
+            const auto cb = lVs->canvasLocal;
+            for (int y = 4; y < h - 4; y += 2)
+            {
+                for (int x = 4; x < w - 4; x += 2)
+                {
+                    const auto glC  = lImg.getPixelAt (x, y);
+                    const auto cpuC = cpuImg.getPixelAt (cb.getX() + x, cb.getY() + y);
+                    cpuGlDiffSum += (std::abs ((int) glC.getRed()   - (int) cpuC.getRed())
+                                   + std::abs ((int) glC.getGreen() - (int) cpuC.getGreen())
+                                   + std::abs ((int) glC.getBlue()  - (int) cpuC.getBlue())) / (3.0 * 255.0);
+                    ++cpuSamples;
+                }
+            }
+            const double cpuGlMad = (cpuSamples > 0) ? (cpuGlDiffSum / (double) cpuSamples) : 1.0;
+            if (cpuGlMad >= 0.18)
+                std::printf ("Exclusive GL/CPU parity [%s]: mad=%.4f\n", def.name, cpuGlMad);
+            check (cpuGlMad < 0.18, "exclusive polar radar preserves GL/CPU rendering parity");
+
+            // Store 32x24 thumbnail for cross-theme distinctness check
+            auto& th = thumbs[(size_t) idx];
+            th.resize ((size_t) (kThumbW * kThumbH * 3), 0.0f);
+            for (int ty = 0; ty < kThumbH; ++ty)
+            {
+                const int sy = juce::jlimit (0, h - 1, (ty * h) / kThumbH);
+                for (int tx = 0; tx < kThumbW; ++tx)
+                {
+                    const int sx = juce::jlimit (0, w - 1, (tx * w) / kThumbW);
+                    const auto c = lImg.getPixelAt (sx, sy);
+                    const size_t base = (size_t) ((ty * kThumbW + tx) * 3);
+                    th[base + 0] = c.getFloatRed();
+                    th[base + 1] = c.getFloatGreen();
+                    th[base + 2] = c.getFloatBlue();
+                }
+            }
+        }
+
+        for (int i = 0; i < 18; ++i)
+        {
+            for (int j = i + 1; j < 18; ++j)
+            {
+                const auto& a = thumbs[(size_t) i];
+                const auto& b = thumbs[(size_t) j];
+                double sum = 0.0;
+                for (size_t k = 0; k < a.size(); ++k)
+                    sum += std::abs ((double) a[k] - (double) b[k]);
+                const double mad = a.empty() ? 0.0 : (sum / (double) a.size());
+                if (mad <= 0.015)
+                    std::printf ("Distinctness collision: %s vs %s (mad=%.5f)\n",
+                                 kExclusive18[i].name, kExclusive18[j].name, mad);
+                check (mad > 0.015, "all 18 exclusive polar radar themes render visually distinct scenes");
+            }
+        }
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+}
+
+void renderExclusive18ContactSheet (const juce::File& outFile)
+{
+    struct Slot
+    {
+        PinkXP::SkinId skin;
+        int            variant;
+        const char*    label;
+    };
+    static constexpr Slot kSlots[18] = {
+        { PinkXP::SkinId::pixelClassic, 0, "00 Pixel Classic" },
+        { PinkXP::SkinId::pinkXP,       0, "01 Classic Desktop" },
+        { PinkXP::SkinId::pinkXP,       1, "02 Luna Desktop" },
+        { PinkXP::SkinId::chrome,       0, "03 Mirror Silver" },
+        { PinkXP::SkinId::chrome,       1, "04 Liquid Mercury" },
+        { PinkXP::SkinId::modern,       0, "05 Paper White" },
+        { PinkXP::SkinId::glass,        0, "06 Liquid Glass" },
+        { PinkXP::SkinId::neon,         0, "07 Neon Cyber" },
+        { PinkXP::SkinId::crt,          0, "08 CRT Terminal" },
+        { PinkXP::SkinId::blueberryMD,  0, "09 Blueberry MD" },
+        { PinkXP::SkinId::midnightVCD,  0, "10 Midnight VCD" },
+        { PinkXP::SkinId::dolphinDeck,  0, "11 Dolphin Deck" },
+        { PinkXP::SkinId::purikura,     0, "12 Shibuya Purikura" },
+        { PinkXP::SkinId::basementRave, 0, "13 B1 Rave" },
+        { PinkXP::SkinId::flipPhone,    0, "14 Flip Phone" },
+        { PinkXP::SkinId::airPop,       0, "15 Air Pop" },
+        { PinkXP::SkinId::miniDV,       0, "16 Mini DV" },
+        { PinkXP::SkinId::redline,      0, "17 Redline 02" }
+    };
+
+    constexpr int cols    = 6;
+    constexpr int rows    = 3;
+    constexpr int cellW   = 320;
+    constexpr int cellH   = 250;
+    constexpr int pad     = 12;
+    constexpr int headerH = 34;
+    constexpr int lblH    = 22;
+    const int sheetW = pad + cols * (cellW + pad);
+    const int sheetH = headerH + pad + rows * (cellH + lblH + pad);
+
+    juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+    juce::Graphics sg (sheet);
+    sg.fillAll (juce::Colour (0xFF13151Cu));
+
+    sg.setColour (juce::Colour (0xFFF4F6FCu));
+    sg.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    sg.drawText ("Polar Radar -- All 18 Theme Exclusive 360-deg Sound Rings (GL 2x SSAA, Live Audio)",
+                 pad, 6, sheetW - pad * 2, headerH - 8, juce::Justification::centredLeft);
+
+    AnalyserHub hub;
+    hub.prepare (48000.0, 800);
+    TestPolarRadar mod (hub);
+    mod.setBounds (0, 0, cellW + 8, cellH + 28);
+    mod.setThemeExclusive (true);
+    mod.setParamValue ("polar_color", 0.0);
+    mod.setParamValue ("polar_reticle", 1.0);
+    mod.setParamValue ("polar_glitch", 1.0);
+    mod.setParamValue ("polar_bars", 2.0);
+    feedMusicalAudio (hub, mod, 84);
+
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    for (int i = 0; i < 18; ++i)
+    {
+        const int col = i % cols;
+        const int row = i / cols;
+        const int x = pad + col * (cellW + pad);
+        const int y = headerH + pad + row * (cellH + lblH + pad);
+
+        PinkXP::applySkinVariant (kSlots[i].skin, kSlots[i].variant);
+        PinkXP::applyMatchingSkinPalette();
+        mod.forceBuildGlSnapshot();
+
+        sg.setColour (i == 12 ? juce::Colour (0xFFFF9BD2u) : juce::Colour (0xFFDCE4F5u));
+        sg.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        sg.drawText (kSlots[i].label, x, y, cellW, lblH - 2, juce::Justification::centredLeft);
+
+        if (auto vs = mod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            {
+                juce::Graphics og (glImg);
+                PinkXP::Craft::drawCanvasFinishOverlay (og, glImg.getBounds());
+                mod.renderOverlay (og, glImg.getBounds());
+            }
+            sg.drawImage (glImg, x, y + lblH, cellW, cellH, 0, 0, glImg.getWidth(), glImg.getHeight());
+            sg.setColour (juce::Colour (0x38FFFFFFu));
+            sg.drawRect (x, y + lblH, cellW, cellH, 1);
+        }
+    }
+
+    savePng (sheet, outFile);
 }
 
 void renderPurikuraShowcase (const juce::File& outFile)
@@ -983,6 +1295,11 @@ int main (int argc, char** argv)
     if (argc >= 3 && std::strcmp (argv[1], "--render-purikura") == 0)
     {
         renderPurikuraShowcase (juce::File (argv[2]));
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp (argv[1], "--render-exclusive-18") == 0)
+    {
+        renderExclusive18ContactSheet (juce::File (argv[2]));
         return 0;
     }
 
