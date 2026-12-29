@@ -1420,11 +1420,12 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                     if (ed->GetMilkdropTotalPresets() == (int) kShippedPresetTagCount)
                     {
                         const bool rejectedByFilter = ed->StepMilkdropFilteredPresetIndex (glowsticksIndex, 0) != glowsticksIndex;
-                        dockedMilk->setPresetFilter (kExcludeFastColours, true);
-                        const bool eligibleWithBrightFilterOff = ed->StepMilkdropFilteredPresetIndex (glowsticksIndex, 0) == glowsticksIndex;
+                        // The shipped catalogue flags 0006 for both filters (see T2.1e).
+                        dockedMilk->setPresetFilter (0u, true, false, false);
+                        const bool eligibleWithoutExclusions = ed->StepMilkdropFilteredPresetIndex (glowsticksIndex, 0) == glowsticksIndex;
                         dockedMilk->setPresetFilter (kDefaultExclusions, true);
-                        check (rejectedByFilter && eligibleWithBrightFilterOff,
-                               "T3.1c7 Preset 0006 is excluded by Skip bright flashes and eligible when it is off");
+                        check (rejectedByFilter && eligibleWithoutExclusions,
+                               "T3.1c7 Preset 0006 is excluded by default and eligible with both exclusions off");
 
                         const bool queued = ed->RequestMilkdropPresetByFileName (glowsticksName);
                         pumpAudioAndGl (240);
@@ -1451,7 +1452,8 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         pumpAudioAndGl (180);
                         check (reviewed && allowed(), "T3.1c8 Embedded GL can inspect preset 0006 and resumes the normal filter");
 
-                        constexpr std::array<int, 8> correctedIndices { 7, 16, 22, 33, 48, 51, 52, 127 };
+                        constexpr std::array<int, 7> correctedIndices { 7, 16, 22, 33, 51, 52, 127 };
+                        constexpr std::array<int, 3> dualFlagIndices { glowsticksIndex, 36, 48 };
                         const auto isEligible = [ed = ed.get()] (int rawIndex)
                         {
                             return ed->StepMilkdropFilteredPresetIndex (rawIndex, 0) == rawIndex;
@@ -1460,17 +1462,17 @@ void testReq3SteamOverlayPopOutGlParityAnd4KGate()
                         dockedMilk->setPresetFilter (kDefaultExclusions | kReviewExcluded, true, false, false);
                         const bool reviewSkips = std::none_of (correctedIndices.begin(), correctedIndices.end(), isEligible);
                         check (normalAccepts && reviewSkips,
-                               "T3.1c10 Eight reported false positives are eligible normally and absent from review");
+                               "T3.1c10 Seven cleared presets are eligible normally and absent from review");
                         bool matchesBoth = true;
                         for (auto rule : { kExcludeFlashes, kExcludeFastColours, kDefaultExclusions })
                         {
                             dockedMilk->setPresetFilter (rule, false, false, false);
-                            matchesBoth &= ! isEligible (36);
+                            matchesBoth &= std::none_of (dualFlagIndices.begin(), dualFlagIndices.end(), isEligible);
                             dockedMilk->setPresetFilter (rule | kReviewExcluded, false, false, false);
-                            matchesBoth &= isEligible (36);
+                            matchesBoth &= std::all_of (dualFlagIndices.begin(), dualFlagIndices.end(), isEligible);
                         }
                         dockedMilk->setPresetFilter (kDefaultExclusions, true);
-                        check (matchesBoth, "T3.1c11 Preset 0037 is excluded and reviewable by each rule independently");
+                        check (matchesBoth, "T3.1c11 Presets 0006, 0037 and 0049 are excluded and reviewable by each rule independently");
                     }
                    #if JUCE_WINDOWS
                     // Wallpaper entry/exit (including failed parent switches) detach

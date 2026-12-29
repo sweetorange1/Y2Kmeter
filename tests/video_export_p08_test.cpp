@@ -1358,7 +1358,7 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                    + " art=" + juce::String ((int) artBadgeClean) + " mig=" + juce::String ((int) legacyMigratedOk));
     }
 
-    // T6.8 Round 2 Challenge 3: ShareCard 5 visually distinct theme swatches + widened Organic Music Desk Loudness
+    // T6.8 ShareCard swatches and the current desktop and mastering presets.
     {
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         const auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
@@ -1382,6 +1382,23 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
         ed->resized();
         ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
         ed->resized();
+        // The refreshed Organic Music Desk has eight tiles and no dedicated Loudness column.
+        auto& desk = *ed->getWorkspace();
+        const ModuleType expected[] { ModuleType::liquidChrome, ModuleType::vuMeter, ModuleType::harmonicRoll,
+                                      ModuleType::wovenScope, ModuleType::waveform, ModuleType::visualStage,
+                                      ModuleType::spectrum, ModuleType::stereoSpeakers };
+        juce::Array<ModuleType> visibleTypes;
+        for (int i = 0; i < desk.getNumModules(); ++i)
+            if (auto* module = desk.getModule (i); module != nullptr && ! module->getBounds().isEmpty())
+                visibleTypes.add (module->getModuleType());
+        bool complete = desk.getNumModules() == (int) std::size (expected);
+        for (auto type : expected)
+            complete &= visibleTypes.contains (type);
+        check (complete, "T6.8a Organic Music Desk contains all eight tiles with non-empty bounds");
+
+        // Keep the original minimum width check on a preset with a full-height Loudness column.
+        desk.onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::liquidChromeMastering);
+        ed->resized();
         int loudnessW = 0;
         const int canvasW = juce::jmax (1, ed->getWorkspace()->getCanvasArea().getWidth());
         for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
@@ -1392,7 +1409,7 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
         ed.reset();
 
         check (minDistSq >= 68 * 68 && loudnessRatio >= 0.125,
-               "T6.8 ShareCard 5 swatches perceptually distinct & Organic Music Desk Loudness >= 12.5% width",
+               "T6.8b ShareCard 5 swatches perceptually distinct & Liquid Chrome Mastering Loudness >= 12.5% width",
                "minDist=" + juce::String (std::sqrt ((double) minDistSq), 1)
                    + " ldRatio=" + juce::String (loudnessRatio * 100.0, 1) + "%");
     }
@@ -2470,7 +2487,7 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         ed.reset();
     }
 
-    // 5) Screenshot 06: Expanded Preset Accordion (ZH) + widened Organic Music Desk layout (live meters!)
+    // 5) Screenshot 06: Expanded Preset Accordion (ZH) + Organic Music Desk layout (live meters!)
     {
         loadFreshLanguageAndTypeface ("zh-CN");
         ScopedStandaloneWrapper sa;
@@ -2484,7 +2501,7 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
         ed->setBounds (-24000, -24000, 1280, 740);
         ed->resized();
-        // Re-apply tiles cleanly at 1280x740 so screenshot shows exact widened Loudness at 1280 width
+        // Re-apply tiles at the final 1280x740 size.
         ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
         const int capW = juce::jmax (640, ed->getWidth());
         const int capH = juce::jmax (400, ed->getHeight());
@@ -2513,7 +2530,7 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         {
             juce::Graphics g (frame);
             ed->paintEntireComponent (g, true);
-            const int px = capW - psz.x - 240; // place left of Loudness column so widened Loudness stays 100% visible!
+            const int px = capW - psz.x - 240; // Leave space for the right-hand column.
             const int py = capH - psz.y - 52;
             PinkXP::drawHardShadow (g, { px, py, psz.x, psz.y }, 6);
             juce::Graphics::ScopedSaveState ss (g);
