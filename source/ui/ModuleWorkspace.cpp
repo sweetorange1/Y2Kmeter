@@ -1491,11 +1491,11 @@ ModuleWorkspace::ModuleWorkspace()
     //（否则 ComboBox 会使用 LookAndFeel_V4 的默认浅蓝色，跟粉色主题格格不入）
     audioSourceBox.setLookAndFeel (&getPinkXPLookAndFeel());
 
-    // 弹出前让宿主刷新动态条目（程序列表）
+    // 完整下拉框弹出前刷新全部设备和程序。
     audioSourceBox.onAboutToShowPopup = [this]()
     {
         if (onAudioSourceListRequested)
-            onAudioSourceListRequested();
+            onAudioSourceListRequested ({});
     };
 
     audioSourceBox.onChange = [this]()
@@ -2243,18 +2243,28 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
     closeBtn.onClick = [this] { owner.dismissAudioPanel(); };
     resetBtn.setButtonText ("Reset gain");
     resetBtn.onClick = [this] { owner.gainSlider.setValue (0., juce::sendNotificationSync); };
-    outputBtn.onClick = [this] { owner.chooseSource (outputBtn, kOutputSourceMenu, "loopback:default"); };
-    micBtn.onClick = [this] { owner.chooseSource (micBtn, kMicSourceMenu, "input:default"); };
+    outputBtn.onClick = [this] { owner.requestAudioSource ("loopback:default"); };
+    micBtn.onClick = [this] { owner.requestAudioSource ("input:default"); };
+    outputMenuBtn.onClick = [this] { owner.showSourceMenu (outputMenuBtn, kOutputSourceMenu); };
+    micMenuBtn.onClick = [this] { owner.showSourceMenu (micMenuBtn, kMicSourceMenu); };
+    // Report the checked source to accessibility tools. The host owns selection.
+    for (auto* row : { &outputBtn, &micBtn, &appsBtn }) row->setToggleable (true);
+    appsBtn.opensMenu = true;
     appsBtn.onClick = [this] { owner.showSourceMenu (appsBtn, kAppSourceMenu); };
     permissionsBtn.onClick = [this] { owner.requestAudioSource ("mac:settings"); };
     retryBtn.onClick = [this] { owner.requestAudioSource ("mac:retry"); };
-    for (auto* b : std::array<juce::Button*, 7> { &closeBtn, &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
+    for (auto* b : std::array<juce::Button*, 9> { &closeBtn, &outputBtn, &outputMenuBtn, &micBtn, &micMenuBtn,
+                                                &appsBtn, &permissionsBtn, &retryBtn, &resetBtn })
     {
         addAndMakeVisible (*b);
         b->setWantsKeyboardFocus (true);
     }
     outputBtn.setComponentID ("source-output");
+    outputMenuBtn.setComponentID ("source-output-menu");
     micBtn.setComponentID ("source-mic");
+    micMenuBtn.setComponentID ("source-mic-menu");
+    outputMenuBtn.setButtonText (">");
+    micMenuBtn.setButtonText (">");
     appsBtn.setComponentID ("source-app");
     resetBtn.setComponentID ("gain-reset");
     permissionsBtn.setButtonText ("Open System Settings");
@@ -2262,6 +2272,12 @@ ModuleWorkspace::GainPopupBackdrop::GainPopupBackdrop (ModuleWorkspace& ws) : ow
     addAndMakeVisible (owner.gainSlider);
     owner.gainSlider.setWantsKeyboardFocus (true);
     sync();
+}
+
+void ModuleWorkspace::GainPopupBackdrop::DeviceMenuButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    juce::TextButton::paintButton (g, over, down);
+    y2k::ui::drawNavigationFocus (g, *this, PinkXP::readableInkOn (PinkXP::btnFace));
 }
 
 void ModuleWorkspace::GainPopupBackdrop::Choice::paintButton (juce::Graphics& g, bool over, bool down)
@@ -2331,14 +2347,15 @@ void ModuleWorkspace::GainPopupBackdrop::sync()
         if (item.sourceId == "mac:settings") settings = true;
         if (item.sourceId == "mac:retry") retry = true;
     }
-    auto sourceButton = [this, source] (Choice& b, bool exists, bool checked, const char* menuName,
-                                       const juce::String& name, const juce::String& description)
+    auto sourceButton = [source] (Choice& b, bool exists, bool checked,
+                                  const juce::String& name, const juce::String& description)
     {
         b.setVisible (source && exists);
         b.label = name;
         b.detail = description;
-        b.opensMenu = owner.firstSourceInMenu (menuName) >= 0;
         b.setButtonText (name + "    " + description + (b.opensMenu ? "  >" : ""));
+        b.setTitle (name);
+        b.setDescription (description);
         b.setTooltip (b.getButtonText());
         b.setToggleState (checked, juce::dontSendNotification);
     };
@@ -2347,13 +2364,25 @@ void ModuleWorkspace::GainPopupBackdrop::sync()
     {
         return selected.startsWith (devicePrefix) ? owner.selectedSourceLabel() : y2k::tr (defaultText);
     };
-    sourceButton (outputBtn, output, selected.startsWith ("loopback:"), kOutputSourceMenu, outputName,
+    sourceButton (outputBtn, output, selected.startsWith ("loopback:"), outputName,
                   deviceDetail ("loopback:device:", "All computer audio"));
-    sourceButton (micBtn, mic, selected.startsWith ("input:"), kMicSourceMenu, y2k::tr (kMicSourceMenu),
+    sourceButton (micBtn, mic, selected.startsWith ("input:"), y2k::tr (kMicSourceMenu),
                   deviceDetail ("input:device:", "Default input"));
     const bool app = selected.startsWith ("app:");
-    sourceButton (appsBtn, apps, app, kAppSourceMenu, y2k::tr ("App audio"),
-                  app ? owner.selectedSourceLabel() : juce::String());
+    sourceButton (appsBtn, apps, app, y2k::tr ("App audio"), app ? owner.selectedSourceLabel() : juce::String());
+
+    auto deviceMenu = [this] (Choice& row, DeviceMenuButton& menu, const char* menuName,
+                              const char* defaultAction, const char* menuAction)
+    {
+        menu.setVisible (row.isVisible() && owner.firstSourceInMenu (menuName) >= 0);
+        if (! menu.isVisible()) return;
+        row.setTitle (y2k::tr (defaultAction));
+        row.setTooltip (row.getTitle());
+        menu.setTitle (y2k::tr (menuAction));
+        menu.setTooltip (menu.getTitle());
+    };
+    deviceMenu (outputBtn, outputMenuBtn, kOutputSourceMenu, "Use default playback device", "Choose playback device");
+    deviceMenu (micBtn, micMenuBtn, kMicSourceMenu, "Use default input device", "Choose input device");
     permissionsBtn.setVisible (source && settings);
     retryBtn.setVisible (source && retry);
     setTitle (y2k::tr (source ? "Source and gain" : "Meter gain"));
@@ -2382,8 +2411,22 @@ void ModuleWorkspace::GainPopupBackdrop::resized()
     const int unit = PinkXP::ui (28);
     area.removeFromTop (PinkXP::ui (6));
     meterRow = area.removeFromTop (owner.audioSourceUiVisible ? PinkXP::ui (28) : 0);
-    for (auto* b : std::array<juce::TextButton*, 5> { &outputBtn, &micBtn, &appsBtn, &permissionsBtn, &retryBtn })
-        if (b->isVisible()) b->setBounds (area.removeFromTop (PinkXP::ui (36)).reduced (0, PinkXP::ui (2)));
+    auto placeRow = [&area] (juce::TextButton& body, DeviceMenuButton* menu = nullptr)
+    {
+        if (! body.isVisible()) return;
+        auto row = area.removeFromTop (PinkXP::ui (36)).reduced (0, PinkXP::ui (2));
+        if (menu != nullptr && menu->isVisible())
+        {
+            menu->setBounds (row.removeFromRight (row.getHeight()));
+            row.removeFromRight (PinkXP::ui (2));
+        }
+        body.setBounds (row);
+    };
+    placeRow (outputBtn, &outputMenuBtn);
+    placeRow (micBtn, &micMenuBtn);
+    placeRow (appsBtn);
+    placeRow (permissionsBtn);
+    placeRow (retryBtn);
     sourceHint = area.removeFromTop (owner.audioSourceUiVisible ? PinkXP::ui (38) : 0);
     gainRow = area.removeFromTop (unit);
     resetBtn.setBounds (gainRow.withTrimmedLeft (juce::jmax (0, gainRow.getWidth() - PinkXP::ui (106))));
@@ -2502,7 +2545,6 @@ void ModuleWorkspace::setGainPopupVisible (bool visible)
         if (!isToolbarShown()) return;
         if (palettePanel != nullptr && palettePanel->isShowing()) palettePanel->dismiss();
         closePresetAccordionPopup();
-        if (audioSourceUiVisible && onAudioSourceListRequested) onAudioSourceListRequested();
         if (gainPopupBackdrop == nullptr) gainPopupBackdrop = std::make_unique<GainPopupBackdrop> (*this);
         gainPopupVisible = true;
         gainPopupBackdrop->sync();
@@ -6314,15 +6356,9 @@ int ModuleWorkspace::firstSourceInMenu (const juce::String& menuName) const
     return -1;
 }
 
-void ModuleWorkspace::chooseSource (juce::Component& anchor, const juce::String& menuName, const juce::String& defaultId)
-{
-    if (firstSourceInMenu (menuName) >= 0) showSourceMenu (anchor, menuName);
-    else requestAudioSource (defaultId);
-}
-
 void ModuleWorkspace::showSourceMenu (juce::Component& anchor, const juce::String& menuName)
 {
-    if (onAudioSourceListRequested) onAudioSourceListRequested();
+    if (onAudioSourceListRequested) onAudioSourceListRequested (menuName);
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
     juce::StringArray ids;

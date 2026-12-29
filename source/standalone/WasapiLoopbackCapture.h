@@ -61,7 +61,7 @@ public:
         bool         isDefault = false;  // 当前的系统默认端点
     };
 
-    // 枚举此刻可用的录音（isInput = true）/ 播放端点，按名字排序。消息线程调用；非 Windows 返回空表。
+    // 枚举可用的录音（isInput = true）/ 播放端点，按名字排序，同名按 ID 排序。消息线程调用；非 Windows 返回空表。
     static juce::Array<EndpointInfo> listEndpoints (bool isInput);
 
     WasapiLoopbackCapture();
@@ -86,7 +86,7 @@ public:
                                                           int          sourceChannels)>;
     AudioWithChannelsCallback onAudioWithChannels;
 
-    // 异步启动错误回调：后台采集线程首次建流失败时调用。
+    // 异步错误回调：首次建流失败或指定设备重连持续失败时调用。设备离线仅静音等待。
     //   stop() 或下一次 start() 调用后，旧代次的 onError 保证绝不再被触发。
     using ErrorCallback = std::function<void (ErrorCode code, const juce::String& message)>;
     ErrorCallback onError;

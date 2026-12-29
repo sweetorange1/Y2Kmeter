@@ -650,6 +650,25 @@ void testWelcomeStrip (Y2KmeterAudioProcessorEditor& ed, AnalyserHub& hub, const
         savePngIfRequested (dir, file + ".png", image);
     };
     check (inputCalls == 0 && playCalls == 0, "first page never enables mic or playback on its own");
+    // Refreshing the welcome page must reflect a fixed endpoint without switching to the default.
+    juce::Array<ModuleWorkspace::AudioSourceItem> endpoints {
+        { "Desk mic", "input:device:{mic}", false },
+        { "Headphones", "loopback:device:{out}", true },
+        { "Player", "app:player.exe", true }
+    };
+    auto* mic = dynamic_cast<juce::Button*> (panel.findChildWithID ("welcome-mic"));
+    auto* output = dynamic_cast<juce::Button*> (panel.findChildWithID ("welcome-system"));
+    for (const auto& endpoint : endpoints)
+    {
+        ws->setAudioSourceItems (endpoints, endpoint.sourceId);
+        panel.refresh();
+        check (mic != nullptr && output != nullptr && inputCalls == 0
+               && mic->getToggleState() == (endpoint.sourceId == "input:device:{mic}")
+               && output->getToggleState() == (endpoint.sourceId == "loopback:device:{out}"),
+               "welcome highlights only the selected endpoint category without changing audio");
+    }
+    ws->setAudioSourceItems ({});
+    panel.refresh();
     click ("welcome-mic");
     pumpPendingMessages (10);
     check (input == "input:default", "microphone only after click");

@@ -233,8 +233,8 @@ public:
     // 订阅下拉切换（sourceId 为添加时传入的 ID）
     std::function<void(const juce::String& sourceId, bool isLoopback)> onAudioSourceChanged;
 
-    // 下拉菜单即将弹出 → Standalone App 借此刷新程序列表（回调里调 setAudioSourceItems）
-    std::function<void()> onAudioSourceListRequested;
+    // 仅刷新即将展开的子菜单。旧版整张音源菜单传空串。
+    std::function<void(const juce::String& menuName)> onAudioSourceListRequested;
 
     // ======================================================
     // 预设 Save/Load 透传回调（由 ModuleWorkspace 的 Save/Load 按钮触发）

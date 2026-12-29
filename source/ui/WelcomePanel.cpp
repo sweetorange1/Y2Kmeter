@@ -564,7 +564,7 @@ void WelcomePanel::paint (juce::Graphics& g)
     if (g.clipRegionIntersects (heading.expanded (2)))
     {
         auto body = heading;
-        const bool microphone = lastSource == micId;
+        const bool microphone = lastSource.startsWith ("input:");
         label (g, microphone ? y2k::tr ("Microphone") : y2k::tr ("Play something first"),
                body.removeFromTop (unit (32)), 18.f, PinkXP::ink);
         label (g, microphone ? y2k::tr ("Speak into your microphone to test the input.")
@@ -614,9 +614,9 @@ void WelcomePanel::drawMeter (juce::Graphics& g)
     auto r = meter.reduced (unit (13), unit (8));
     auto status = r.removeFromTop (unit (24));
     auto device = status.removeFromRight (status.getWidth() * 42 / 100);
-    auto name = lastSource == micId ? y2k::tr ("Microphone")
+    auto name = lastSource.startsWith ("input:") ? y2k::tr ("Microphone")
         : lastSource.startsWith ("app:") ? lastSource.substring (4) :
-          lastSource == systemId ? y2k::tr ("System output") : y2k::tr ("Audio input");
+          lastSource.startsWith ("loopback:") ? y2k::tr ("System output") : y2k::tr ("Audio input");
     label (g, name, device, 10.f, text, juce::Justification::centredRight);
     label (g, levels.audible ? y2k::tr ("Sound detected") : y2k::tr ("Waiting for sound"), status, 11.f,
            levels.audible ? y2k::palette::meterPrimaryOn (surface, 4.5f) : text);

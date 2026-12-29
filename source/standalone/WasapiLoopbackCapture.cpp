@@ -442,10 +442,26 @@ namespace
             ComPtr<IMMEndpoint> endpoint;
             EDataFlow           actualFlow = eAll;
             DWORD               state      = 0;
-            if (FAILED (enumerator->GetDevice (wantedId.c_str(), &outDevice)) || outDevice == nullptr
-                || FAILED (outDevice->GetState (&state)) || state != DEVICE_STATE_ACTIVE
-                || FAILED (outDevice.As (&endpoint)) || FAILED (endpoint->GetDataFlow (&actualFlow))
-                || actualFlow != flow)
+            HRESULT hr = enumerator->GetDevice (wantedId.c_str(), &outDevice);
+            if (SUCCEEDED (hr) && outDevice != nullptr)
+                hr = outDevice->GetState (&state);
+            if (SUCCEEDED (hr) && state == DEVICE_STATE_ACTIVE)
+                hr = outDevice.As (&endpoint);
+            if (SUCCEEDED (hr) && endpoint != nullptr)
+                hr = endpoint->GetDataFlow (&actualFlow);
+
+            // 设备可在查询过程中被拔出。旧存档的无效 ID 也按离线处理；
+            // 权限或音频服务异常则保留 HRESULT，避免永远只显示“等待设备”。
+            if (FAILED (hr) && hr != HRESULT_FROM_WIN32 (ERROR_NOT_FOUND)
+                && hr != HRESULT_FROM_WIN32 (ERROR_DEVICE_NOT_CONNECTED)
+                && hr != HRESULT_FROM_WIN32 (ERROR_FILE_NOT_FOUND)
+                && hr != AUDCLNT_E_DEVICE_INVALIDATED && hr != E_INVALIDARG)
+            {
+                outDevice.Reset();
+                outCode = WasapiLoopbackCapture::ErrorCode::openFailed;
+                return "Failed to query the selected audio device (" + hrText (hr) + ")";
+            }
+            if (FAILED (hr) || state != DEVICE_STATE_ACTIVE || actualFlow != flow)
             {
                 outDevice.Reset();
                 outCode = WasapiLoopbackCapture::ErrorCode::noEndpoint;
@@ -1159,7 +1175,8 @@ juce::Array<WasapiLoopbackCapture::EndpointInfo> WasapiLoopbackCapture::listEndp
 
     std::sort (result.begin(), result.end(), [] (const EndpointInfo& a, const EndpointInfo& b)
     {
-        return a.name.compareIgnoreCase (b.name) < 0;
+        const int byName = a.name.compareIgnoreCase (b.name);
+        return byName != 0 ? byName < 0 : a.id < b.id;
     });
     return result;
 }
@@ -1489,8 +1506,9 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
 
     double fallbackSampleRate = 48000.0;
     int    fallbackChannels   = isInputCapture ? 1 : 2;
-    bool   everStarted        = false;
-    bool   reportedInitialErr = false;
+    bool   hasStartedOrWaited = false;
+    bool   reportedOpenError  = false;
+    std::chrono::steady_clock::time_point reconnectFailureSince {};
 
     while (! shouldAbort())
     {
@@ -1506,6 +1524,8 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
         waitingForTargetGen_.store (targetMissing ? gen : 0, std::memory_order_release);
         if (targetMissing)
         {
+            hasStartedOrWaited = true;
+            reconnectFailureSince = {};
             if (! waitInterruptibleMs (stopEvt, shouldAbort, 1000, &sink, fallbackSampleRate, fallbackChannels))
                 return;
             continue;
@@ -1517,7 +1537,9 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
                 fallbackSampleRate = (double) stream.activeFormat->nSamplesPerSec;
             fallbackChannels = (stream.activeFormat->nChannels >= 2 ? 2 : 1);
 
-            everStarted = true;
+            hasStartedOrWaited = true;
+            reportedOpenError = false;
+            reconnectFailureSince = {};
 
             EndpointChangeWatch endpointWatch (enumerator,
                                                isInputCapture ? eCapture : eRender,
@@ -1542,22 +1564,22 @@ void WasapiLoopbackCapture::runEndpointOrInputCapture (std::uint64_t gen,
             continue;
         }
 
-        if (! everStarted)
+        // 初次开流失败立即提示。指定设备重连时给驱动 2 秒完成初始化，
+        // 持续失败只提醒一次，成功后再允许提示。默认设备仍静默重连。
+        if (! reportedOpenError && (! hasStartedOrWaited || ! wantedId.empty()))
         {
-            // Keep retrying the selected endpoint. A missing output must never open a microphone.
-            if (! reportedInitialErr)
+            const auto now = std::chrono::steady_clock::now();
+            if (reconnectFailureSince == std::chrono::steady_clock::time_point {})
+                reconnectFailureSince = now;
+            if (! hasStartedOrWaited || now - reconnectFailureSince >= std::chrono::seconds (2))
             {
-                reportedInitialErr = true;
+                reportedOpenError = true;
                 notifyErrorOnce (gen, errCode == ErrorCode::none ? ErrorCode::openFailed : errCode, err);
             }
-
-            if (! waitInterruptibleMs (stopEvt, shouldAbort, 350, &sink, fallbackSampleRate, fallbackChannels))
-                return;
-            continue;
         }
 
-        // 运行中途设备被拔出或音频服务重启：持续输出静音并每 250ms 自动重试接回新默认端点
-        if (! waitInterruptibleMs (stopEvt, shouldAbort, 250, &sink, fallbackSampleRate, fallbackChannels))
+        if (! waitInterruptibleMs (stopEvt, shouldAbort, hasStartedOrWaited ? 250 : 350,
+                                   &sink, fallbackSampleRate, fallbackChannels))
             return;
     }
 }

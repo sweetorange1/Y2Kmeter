@@ -1285,9 +1285,8 @@ public:
     // 用户在下拉里选择后的回调（sourceId 为 setAudioSourceItems 时提供的 ID）
     std::function<void(const juce::String& sourceId, bool isLoopback)> onAudioSourceChanged;
 
-    // 下拉菜单即将弹出：宿主 App 借此刷新动态条目（当前正在运行 / 发声的程序列表），
-    //   在回调里直接调 setAudioSourceItems() 即可，菜单会按新内容弹出。
-    std::function<void()> onAudioSourceListRequested;
+    // 仅在展开菜单时刷新对应列表。旧版完整下拉框用空串请求全部条目。
+    std::function<void(const juce::String& menuName)> onAudioSourceListRequested;
 
     // 控制"信号源"下拉 + 前缀标签 + 其左侧分隔线的可见性。
     //   · 用于 VST3 / AU 等插件模式：宿主 DAW 直接给音频，不需要选择信号源，
@@ -1978,7 +1977,6 @@ private:
     void requestAudioSource (const juce::String& id);
     int  firstSourceInMenu (const juce::String& menuName) const;   // audioSourceItems 下标；没有这个菜单 = -1
     void showSourceMenu (juce::Component& anchor, const juce::String& menuName);
-    void chooseSource (juce::Component& anchor, const juce::String& menuName, const juce::String& defaultId);
     void positionAudioPanel();
     juce::Slider     gainSlider;
     bool             gainPopupVisible = false;
@@ -2012,9 +2010,14 @@ private:
         {
             void paintButton (juce::Graphics&, bool, bool) override;
             juce::String label, detail;
-            bool opensMenu = false;   // 右端画 ">"（单独占位，说明文字再长也不会把它挤掉）
+            bool opensMenu = false;   // 程序采集整行展开，设备另有独立按钮
         };
         Choice outputBtn, micBtn, appsBtn;
+        struct DeviceMenuButton : public y2k::ui::NavigationControl<juce::TextButton>
+        {
+            void paintButton (juce::Graphics&, bool, bool) override;
+        };
+        DeviceMenuButton outputMenuBtn, micMenuBtn;
         PinkXP::TitleBarCloseButton closeBtn;
         juce::TextButton resetBtn, permissionsBtn, retryBtn;
         juce::Rectangle<int> gainRow, meterRow, sourceHint;

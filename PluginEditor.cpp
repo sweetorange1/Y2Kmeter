@@ -6853,9 +6853,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         if (onAudioSourceChanged) onAudioSourceChanged (sourceId, isLoopback);
     };
-    workspace->onAudioSourceListRequested = [this]()
+    workspace->onAudioSourceListRequested = [this](const juce::String& menuName)
     {
-        if (onAudioSourceListRequested) onAudioSourceListRequested();
+        if (onAudioSourceListRequested) onAudioSourceListRequested (menuName);
     };
 
     // 4.3) FPS 限制按钮切换 → 修改 AnalyserHub 的 FrameDispatcher 频率
@@ -7916,7 +7916,6 @@ void Y2KmeterAudioProcessorEditor::changeWelcomeSource (const juce::String& id)
         return;
     if (id != "loopback:default" && id != "input:default") return;
     onAudioSourceChanged (id, id == "loopback:default");
-    if (auto update = onAudioSourceListRequested) update();
 }
 
 bool Y2KmeterAudioProcessorEditor::playWelcomeAudio (const juce::File& selected)
