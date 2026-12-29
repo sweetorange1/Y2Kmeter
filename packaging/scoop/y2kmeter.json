@@ -20,7 +20,13 @@
         "$mtZip = Get-ChildItem -Path $dir -Recurse -Filter 'milkdrop_textures.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
         "if ($mtZip) { Expand-Archive -LiteralPath $mtZip.FullName -DestinationPath (Join-Path $appDataY2K 'milkdrop_textures') -Force }"
     ],
-    "bin": "Y2Kmeter.exe",
+    "bin": [
+        [
+            "y2kmeter.com",
+            "y2kmeter"
+        ],
+        "Y2Kmeter.exe"
+    ],
     "shortcuts": [
         [
             "Y2Kmeter.exe",

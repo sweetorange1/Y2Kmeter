@@ -155,6 +155,10 @@ Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\{#MyAppExeName}
     DestDir: "{app}"; \
     Flags: ignoreversion; \
     Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\y2kmeter.com"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion skipifsourcedoesntexist; \
+    Components: standalone
 
 ; VST3（整个 .vst3 bundle 目录递归复制）
 ;   v2.3.1: 排除 milkdrop_presets/ 和 milkdrop_textures/，预设和纹理已集中存放于

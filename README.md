@@ -67,6 +67,23 @@ Y2Kmeter v2.1.0 起内置完整 **Milkdrop 可视化引擎**：
 
 ---
 
+## AI Agent 与命令行视频渲染（Headless CLI）
+
+Y2Kmeter 内置无窗离屏命令行渲染引擎（零 FFmpeg 依赖、不干扰桌面正在运行的实例、不改写用户配置），支持直接由 Claude Code / Codex / Cursor / Antigravity 等 AI Agent 驱动生成音频可视化视频，或将透明发光仪表直接叠加在 MV 背景视频上方。
+
+- **AI 接入文档**：给任意 AI 粘贴本仓库地址，或直接加载仓库内置的 [SKILL.md](SKILL.md) / [llms.txt](llms.txt)。
+- **Windows 免提权便携安装**：`irm https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.ps1 | iex`
+- **常用指令**：
+  ```bash
+  y2kmeter schema                                       # 输出全部模块/参数/皮肤/主题 JSON Schema
+  y2kmeter presets --json                               # 查看内置视频布局与 MV 透明叠加预设
+  y2kmeter validate --spec job.json                     # 校验布局、参数与音视频素材
+  y2kmeter preview  --spec job.json --filmstrip 4 --out preview.png   # 1 秒出预览图供 AI 自检
+  y2kmeter render   --bg-video mv.mp4 --preset mv_hud_overlay --skin neon --out mv_out.mp4
+  ```
+
+---
+
 ## 技术栈
 
 | 项目 | 版本 |

@@ -119,6 +119,7 @@ tools/MilkDrop 3.33
 # v3.0.0 补充：根目录一次性杂物（诊断文本 / 临时 diff / 散落预设 / 转储）
 #   仓库只保留 PROJECT_OVERVIEW.md 一份文档，其余临时产物一律不入库。
 /*.txt
+!llms.txt
 /*.tmp
 /*.log
 /*.dmp

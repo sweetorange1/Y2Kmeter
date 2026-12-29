@@ -1,0 +1,20 @@
+# Y2Kmeter — AI-Ready Headless Audio Visualizer & MV Renderer
+
+> Free, open-source (GPL-3.0) Y2K audio visualizer, desktop meter suite, VST3/AU plugin, and zero-FFmpeg offline MP4 renderer.
+
+## Quick Install (Zero Admin / UAC)
+- Windows PowerShell: `irm https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/install.ps1 | iex`
+- Windows Scoop: `scoop install https://raw.githubusercontent.com/sweetorange1/Y2Kmeter/main/packaging/scoop/y2kmeter.json`
+- macOS Homebrew: `brew install --cask y2kmeter`
+- Releases: https://github.com/sweetorange1/Y2Kmeter/releases
+
+## Headless CLI for AI Agents
+- `y2kmeter schema` — Machine-readable JSON schema of all 20+ modules, reflected `ParamDef` parameters, 16 visual skins, 12 themes, and presets
+- `y2kmeter presets --json` — Built-in standalone & transparent MV-overlay HUD presets
+- `y2kmeter validate --spec job.json` — Fast validation of layout, params, audio, and background video
+- `y2kmeter preview --spec job.json --filmstrip 4 --out preview.png` — <1s WYSIWYG PNG preview for multimodal self-check
+- `y2kmeter render --spec job.json --out out.mp4` — Hardware H.264/AAC MP4 render (JSONL progress + `Y2K-SET://` desktop short code)
+
+## Full Agent Playbook
+- [SKILL.md](SKILL.md): Complete layout/styling/background-video guide and `job.json` examples for AI agents.
+- [README.md](README.md): Project overview, features, and build instructions.

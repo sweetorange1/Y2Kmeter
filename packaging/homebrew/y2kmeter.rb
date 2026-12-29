@@ -25,6 +25,8 @@ cask "y2kmeter" do
     pkg "Y2Kmeter-3.9.1-macOS-Intel-Mac-x86_64-c4057c5a.pkg"
   end
 
+  binary "/Applications/Y2Kmeter.app/Contents/MacOS/Y2Kmeter", target: "y2kmeter"
+
   uninstall pkgutil: [
     "cn.iisaacbeats.y2kmeter.standalone",
     "cn.iisaacbeats.y2kmeter.plugins",

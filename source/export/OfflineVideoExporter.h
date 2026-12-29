@@ -23,6 +23,7 @@
 #include <JuceHeader.h>
 
 #include "source/export/Mp4VideoEncoder.h"
+#include "source/export/BackgroundVideoReader.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/WinampModule.h"
@@ -199,6 +200,16 @@ struct OfflineExportSpec
     double                              trimStartSec     = 0.0;
     double                              trimEndSec       = 5.0;
 
+    // Optional background video / static image composited underneath transparent backdrop
+    juce::File                          backgroundVideoFile;
+    juce::File                          backgroundImageFile;
+    BackgroundFit                       backgroundFit    = BackgroundFit::cover;
+    float                               backgroundDim    = 0.0f;
+    bool                                backgroundLoop   = true;
+    float                               overlayOpacity   = 1.0f;
+    double                              previewTimeSec   = -1.0;
+    uint32_t                            videoBitrateBpsOverride = 0; // 0 = recommendedVideoBitrateBps()
+
     juce::File                          outputFile;
     LoadedExportAudio                   audio;
 };
@@ -293,7 +304,9 @@ private:
     void finishAndEnqueueFrame (PendingFrameContext& ctx, const juce::Image& milkdropImg);
     void renderNextFrameAndEnqueue();
     void renderSourceCanvasFrameInto (juce::Image& dst);
-    void compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const;
+    void compositeSourceOntoOutputFrame (const juce::Image& srcCanvas,
+                                         juce::Image& outFullFrame,
+                                         const juce::Image* dynamicBackdrop = nullptr) const;
     void encoderWorkerLoop();
     void stopAndJoinWorker (bool abortEncoder);
     void teardownOfflineWorkspace (bool invokeExportFinishedCallback = true);
